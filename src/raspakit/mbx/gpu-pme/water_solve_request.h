@@ -2,12 +2,16 @@
 #include <cstddef>
 // Separate extension hook keeps the original borrowed request ABI unchanged.
 enum WaterAcceleration : unsigned {
+    WaterConditionalGraph = 1u, WaterPermanentOverlap = 2u, WaterNeighborPCG = 4u,
     WaterPMEFirst = 1u << 3,
     WaterPolarizableSitesOnly = 1u << 4,
     WaterConcurrentPIP = 1u << 5,
     WaterPCGFusion = 1u << 6,
     WaterDimerWarps = 1u << 7,
     WaterIncrementalField = 1u << 8,
+    WaterCuFFTDx = 1u << 9,
+    WaterMixedGuess = 1u << 10,
+    WaterESPGuess = 1u << 11,
     // Bit 12 belonged to the experimental ESP operator with an unspecified mesh.
     WaterESP = 1u << 13
 };

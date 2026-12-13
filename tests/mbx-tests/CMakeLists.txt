@@ -219,6 +219,8 @@ if(Python3_Interpreter_FOUND)
       add_test(NAME MBX.GPUPMEUnavailable COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/verify_gpu_pme.py" $<TARGET_FILE:raspa3> --cpu-build)
     endif()
+    add_test(NAME MBX.ClassicalBlock
+      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/verify_classical_block.py" $<TARGET_FILE:raspa3>)
     add_test(NAME MBX.GuestEwaldBlock
       COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/verify_guest_ewald_block.py" $<TARGET_FILE:raspa3>)
     add_test(NAME MBX.GuestEwaldBulk

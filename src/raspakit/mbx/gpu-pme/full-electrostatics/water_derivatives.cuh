@@ -1,5 +1,8 @@
 // Periodic OHHM gradients at stationary induced dipoles. The permanent
 // potential is also needed for the geometry derivative of the charges.
+extern "C" int mbx_gpu_set_water_damping_table(int value) noexcept;
+extern "C" int mbx_gpu_set_influence_layout(int value) noexcept;
+
 namespace water_full {
 __global__ void realDerivatives(int n, const TensorPair* pairs, const int* counts,
                                 const double* charge, const double* factor, const double3* mu,
@@ -69,11 +72,32 @@ struct DerivativeBuffers {
     Buffer<double> phi, grad, virial, chargeOnly;
 };
 struct DerivativeScope {
-    bool pcg = mbx_gpu::molecularPCG, guess = mbx_gpu::inductionGeometryGuess, native = nativeCGInitialGuess;
+    bool pcg = mbx_gpu::molecularPCG;
+    bool guess = mbx_gpu::inductionGeometryGuess;
+    bool native = nativeCGInitialGuess;
+    bool overlap = mbx_gpu::inductionStreamOverlap;
+    int graph = pcg_graph::graphOverride;
+    int damping = mbx_gpu_set_water_damping_table(1);
+    int layout = mbx_gpu_set_influence_layout(1);
+#ifdef MBX_HAS_WATER_DERIVATIVE_FAST_GATHER
+    bool fastGather = derivativeFastGather;
+#endif
+    DerivativeScope() {
+#ifdef MBX_HAS_WATER_DERIVATIVE_FAST_GATHER
+        mbx_set_water_derivative_fast_gather(1);
+#endif
+    }
     ~DerivativeScope() {
         mbx_gpu::molecularPCG = pcg;
         mbx_gpu::inductionGeometryGuess = guess;
         nativeCGInitialGuess = native;
+        mbx_gpu::inductionStreamOverlap = overlap;
+        pcg_graph::graphOverride = graph;
+        mbx_gpu_set_water_damping_table(damping);
+        mbx_gpu_set_influence_layout(layout);
+#ifdef MBX_HAS_WATER_DERIVATIVE_FAST_GATHER
+        mbx_set_water_derivative_fast_gather(fastGather ? 1 : 0);
+#endif
         saveChargePotential = nullptr;
     }
 };
@@ -98,6 +122,8 @@ extern "C" int raspa_gpu_water_electrostatic_derivatives(
         mbx_gpu::molecularPCG = pcg != 0;
         mbx_gpu::inductionGeometryGuess = false;
         nativeCGInitialGuess = true;
+        mbx_gpu::inductionStreamOverlap = true;
+        if (pcg != 0) pcg_graph::graphOverride = 1;
         int iterations{};
         mbx_full_water(nmol,xyz,q,pol,factor,box,mesh,influence,6,cutoff,alpha,0.4,1.2254167024651776,
                        coulomb,tolerance,maxiter,1,stats,stats+1,&iterations,stats+3);

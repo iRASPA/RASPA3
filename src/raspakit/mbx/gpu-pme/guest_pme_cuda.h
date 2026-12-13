@@ -64,6 +64,11 @@ extern "C" MBX_GPU_PME_IMPORT void mbx_full_water_framework(int nmol, const doub
     const double* hostField, const int* grid, const double* influence, int order, double cutoff, double alpha,
     double damping, double gamma34, double coulomb, double tolerance, int maxiter, int exact, double* permanent,
     double* external, double* induced, int* iterations, double* residual);
+extern "C" MBX_GPU_PME_IMPORT int mbx_gpu_co2_set_device_convergence(int enabled) noexcept;
+extern "C" MBX_GPU_PME_IMPORT int mbx_gpu_co2_set_pcg_fusion(int enabled) noexcept;
+extern "C" MBX_GPU_PME_IMPORT int mbx_gpu_co2_set_damping_table(int enabled) noexcept;
+extern "C" MBX_GPU_PME_IMPORT int mbx_gpu_co2_set_bulk_electrostatics(int enabled) noexcept;
+extern "C" MBX_GPU_PME_IMPORT int mbx_gpu_co2_get_bulk_electrostatics() noexcept;
 
 // Defined by the patched MBX (electrostatics.cpp), not by the companion. Returns MBX_GPU_PME_ABI_VERSION of
 // the patched MBX.

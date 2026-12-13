@@ -7,13 +7,17 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <vector>
 
 #include "dispersion_koide.cuh"
 
+extern "C" bool raspa_packed_terms_active();
+
 namespace
 {
+thread_local cudaStream_t current_stream = nullptr;
 constexpr unsigned geometryLimit = 16384;
 constexpr unsigned pairSlots = 1u << 19;
 constexpr int threads = 128;
@@ -35,16 +39,33 @@ struct Buffers
   unsigned* ids = nullptr;
   Entry* pairs = nullptr;
   double *partial = nullptr, *result = nullptr;
+  double* hostXyz = nullptr;
+  unsigned* hostIds = nullptr;
+  cudaEvent_t h2dDone = nullptr;
+  bool h2dPending = false;
+  cudaStream_t lastStream = nullptr;
   std::vector<unsigned char> seen;
   unsigned long long epoch = 0;
   int device = -1;
   void release()
   {
+    if (lastStream && lastStream == current_stream)
+    {
+      if (cudaStreamSynchronize(lastStream) != cudaSuccess) cudaGetLastError();
+    }
+    if (h2dDone) cudaEventDestroy(h2dDone);
+    if (hostXyz) cudaFreeHost(hostXyz);
+    if (hostIds) cudaFreeHost(hostIds);
     if (xyz) cudaFree(xyz);
     if (ids) cudaFree(ids);
     if (pairs) cudaFree(pairs);
     if (partial) cudaFree(partial);
     if (result) cudaFree(result);
+    hostXyz = nullptr;
+    hostIds = nullptr;
+    h2dDone = nullptr;
+    h2dPending = false;
+    lastStream = nullptr;
     xyz = nullptr;
     ids = nullptr;
     pairs = nullptr;
@@ -52,6 +73,20 @@ struct Buffers
     result = nullptr;
     epoch = 0;
     device = -1;
+  }
+  bool ensurePinned()
+  {
+    if (!hostXyz && cudaMallocHost(&hostXyz, geometryLimit * 9 * sizeof(double)) != cudaSuccess) return false;
+    if (!hostIds && cudaMallocHost(&hostIds, 2 * geometryLimit * sizeof(unsigned)) != cudaSuccess) return false;
+    if (!h2dDone && cudaEventCreateWithFlags(&h2dDone, cudaEventDisableTiming) != cudaSuccess) return false;
+    return true;
+  }
+  bool waitH2D()
+  {
+    if (!h2dPending) return true;
+    if (cudaEventSynchronize(h2dDone) != cudaSuccess) return false;
+    h2dPending = false;
+    return true;
   }
   bool init(int d)
   {
@@ -236,7 +271,7 @@ __global__ void reduce(const double* p, int n, double* result)
     *result = magnitude < 1.e6 ? sum : nan("");
   }
 }
-bool uploadCoordinates(Buffers& b, const unsigned* ids, const double* xyz, int count)
+bool uploadCoordinates(Buffers& b, const unsigned* ids, const double* xyz, int count, cudaStream_t stream)
 {
   for (int i = 0; i < count;)
   {
@@ -247,8 +282,15 @@ bool uploadCoordinates(Buffers& b, const unsigned* ids, const double* xyz, int c
     }
     int end = i + 1;
     while (end < count && ids[end] == ids[end - 1] + 1 && !b.seen[ids[end]]) ++end;
-    if (cudaMemcpy(b.xyz + 9 * ids[i], xyz + 9 * i, (end - i) * 9 * sizeof(double), cudaMemcpyHostToDevice) !=
-        cudaSuccess)
+    const size_t bytes = size_t(end - i) * 9 * sizeof(double);
+    if (stream)
+    {
+      double* staged = b.hostXyz + 9 * size_t(ids[i]);
+      std::memcpy(staged, xyz + 9 * size_t(i), bytes);
+      if (cudaMemcpyAsync(b.xyz + 9 * size_t(ids[i]), staged, bytes, cudaMemcpyHostToDevice, stream) != cudaSuccess)
+        return false;
+    }
+    else if (cudaMemcpy(b.xyz + 9 * size_t(ids[i]), xyz + 9 * size_t(i), bytes, cudaMemcpyHostToDevice) != cudaSuccess)
       return false;
     for (int j = i; j < end; ++j) b.seen[ids[j]] = 1;
     i = end;
@@ -258,8 +300,8 @@ bool uploadCoordinates(Buffers& b, const unsigned* ids, const double* xyz, int c
 }  // namespace
 
 static int evaluateReal(bool full, int n0, const unsigned* id0, const double* x0, int removed, int n1,
-                         const unsigned* id1, const double* x1, int added, const double* box, const double* inverse,
-                         const double* params, unsigned long long epoch, double* answer)
+                        const unsigned* id1, const double* x1, int added, const double* box, const double* inverse,
+                        const double* params, unsigned long long epoch, double* answer, cudaStream_t stream = nullptr)
 {
   if (n0 < 0 || n1 < 0 || n0 >= int(geometryLimit) || n1 >= int(geometryLimit) || removed >= n0 || added >= n1 ||
       removed < -1 || added < -1 || epoch == 0)
@@ -282,29 +324,51 @@ static int evaluateReal(bool full, int n0, const unsigned* id0, const double* x0
   int d = -1;
   if (cudaGetDevice(&d) != cudaSuccess || !buffers.init(d)) return fail();
   auto& b = buffers;
+  if (b.lastStream != stream)
+  {
+    if (cudaStreamSynchronize(b.lastStream) != cudaSuccess) return fail();
+    b.lastStream = stream;
+  }
   if (b.epoch != epoch)
   {
-    if (cudaMemset(b.pairs, 0, pairSlots * sizeof(Entry)) != cudaSuccess) return fail();
+    const cudaError_t clearStatus = stream ? cudaMemsetAsync(b.pairs, 0, pairSlots * sizeof(Entry), stream)
+                                           : cudaMemset(b.pairs, 0, pairSlots * sizeof(Entry));
+    if (clearStatus != cudaSuccess) return fail();
     std::fill(b.seen.begin(), b.seen.end(), 0);
     b.epoch = epoch;
   }
-  if (!uploadCoordinates(b, id0, x0, n0) || !uploadCoordinates(b, id1, x1, n1)) return fail();
-  if (n0 && cudaMemcpy(b.ids, id0, n0 * sizeof(unsigned), cudaMemcpyHostToDevice) != cudaSuccess) return fail();
-  if (n1 && cudaMemcpy(b.ids + n0, id1, n1 * sizeof(unsigned), cudaMemcpyHostToDevice) != cudaSuccess) return fail();
+  if (stream && (!b.ensurePinned() || !b.waitH2D())) return fail();
+  if (!uploadCoordinates(b, id0, x0, n0, stream) || !uploadCoordinates(b, id1, x1, n1, stream)) return fail();
+  if (stream)
+  {
+    if (n0) std::memcpy(b.hostIds, id0, size_t(n0) * sizeof(unsigned));
+    if (n1) std::memcpy(b.hostIds + n0, id1, size_t(n1) * sizeof(unsigned));
+    if (cudaMemcpyAsync(b.ids, b.hostIds, size_t(n) * sizeof(unsigned), cudaMemcpyHostToDevice, stream) != cudaSuccess)
+      return fail();
+    if (cudaEventRecord(b.h2dDone, stream) != cudaSuccess) return fail();
+    b.h2dPending = true;
+  }
+  else
+  {
+    if (n0 && cudaMemcpy(b.ids, id0, size_t(n0) * sizeof(unsigned), cudaMemcpyHostToDevice) != cudaSuccess)
+      return fail();
+    if (n1 && cudaMemcpy(b.ids + n0, id1, size_t(n1) * sizeof(unsigned), cudaMemcpyHostToDevice) != cudaSuccess)
+      return fail();
+  }
   Params m{};
   std::copy_n(box, 9, m.box);
   std::copy_n(inverse, 9, m.inverse);
   std::copy_n(params, 53, m.p);
   const int blocks = full ? std::min((n * n + threads - 1) / threads, 256) : (n + threads - 1) / threads;
   if (full)
-    fullReal<<<blocks, threads>>>(b.ids, b.xyz, m, n, b.partial);
+    fullReal<<<blocks, threads, 0, stream>>>(b.ids, b.xyz, m, n, b.partial);
   else
-    incident<<<blocks, threads>>>(b.ids, b.xyz, b.pairs, m, n0, n1, removed, added, b.partial);
+    incident<<<blocks, threads, 0, stream>>>(b.ids, b.xyz, b.pairs, m, n0, n1, removed, added, b.partial);
   if (cudaGetLastError() != cudaSuccess) return -1;
-  reduce<<<1, 1>>>(b.partial, blocks, b.result);
-  if (cudaGetLastError() != cudaSuccess ||
-      raspa_term_returns::read(raspa_term_returns::Real,answer,b.result,1) != cudaSuccess)
-    return fail();
+  reduce<<<1, 1, 0, stream>>>(b.partial, blocks, b.result);
+  if (cudaGetLastError() != cudaSuccess) return fail();
+  if (stream && !raspa_packed_terms_active() && cudaStreamSynchronize(stream) != cudaSuccess) return fail();
+  if (raspa_term_returns::read(raspa_term_returns::Real, answer, b.result, 1) != cudaSuccess) return fail();
   if (!std::isfinite(*answer) || std::abs(*answer) > 1.e6)
   {
     b.epoch = 0;
@@ -313,11 +377,33 @@ static int evaluateReal(bool full, int n0, const unsigned* id0, const double* x0
   return 1;
 }
 
+extern "C" cudaStream_t raspa_gpu_local_dispersion_set_stream(cudaStream_t stream)
+{
+  const cudaStream_t previous = current_stream;
+  current_stream = stream;
+  return previous;
+}
+
+extern "C" int raspa_gpu_local_dispersion_base_stream(int n, const unsigned* ids, const double* xyz, const double* box,
+                                                      const double* inverse, const double* params,
+                                                      unsigned long long epoch, double* answer, cudaStream_t stream)
+{
+  return evaluateReal(true, 0, nullptr, nullptr, -1, n, ids, xyz, -1, box, inverse, params, epoch, answer, stream);
+}
+
+extern "C" int raspa_gpu_local_dispersion_delta_stream(int n0, const unsigned* id0, const double* x0, int removed,
+                                                       int n1, const unsigned* id1, const double* x1, int added,
+                                                       const double* box, const double* inverse, const double* params,
+                                                       unsigned long long epoch, double* answer, cudaStream_t stream)
+{
+  return evaluateReal(false, n0, id0, x0, removed, n1, id1, x1, added, box, inverse, params, epoch, answer, stream);
+}
+
 extern "C" int raspa_gpu_local_dispersion_base(int n, const unsigned* ids, const double* xyz, const double* box,
                                                const double* inverse, const double* params, unsigned long long epoch,
                                                double* answer)
 {
-  return evaluateReal(true, 0, nullptr, nullptr, -1, n, ids, xyz, -1, box, inverse, params, epoch, answer);
+  return raspa_gpu_local_dispersion_base_stream(n, ids, xyz, box, inverse, params, epoch, answer, current_stream);
 }
 
 extern "C" int raspa_gpu_local_dispersion_delta(int n0, const unsigned* id0, const double* x0, int removed,
@@ -325,5 +411,6 @@ extern "C" int raspa_gpu_local_dispersion_delta(int n0, const unsigned* id0, con
                                                 const double* box, const double* inverse, const double* params,
                                                 unsigned long long epoch, double* answer)
 {
-  return evaluateReal(false, n0, id0, x0, removed, n1, id1, x1, added, box, inverse, params, epoch, answer);
+  return raspa_gpu_local_dispersion_delta_stream(n0, id0, x0, removed, n1, id1, x1, added, box, inverse, params, epoch,
+                                                 answer, current_stream);
 }

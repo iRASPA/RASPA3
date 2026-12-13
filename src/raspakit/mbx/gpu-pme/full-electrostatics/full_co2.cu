@@ -17,6 +17,7 @@
 #include <string>
 #include "co2_reciprocal.cuh"
 #include "device_workspace.cuh"
+#include "periodic_cell_list.cuh"
 #include "co2_pair_tensor_cache.cuh"
 #include "induction_streams.cuh"
 #include "../batched_induction_checks.h"
@@ -45,8 +46,57 @@ static thread_local unsigned long long espEvaluations = 0;
 static thread_local bool useNativeCgStart = false;
 thread_local bool pairTensorReuseRequested = false;
 thread_local bool pairPermanentReuseRequested = false;
+thread_local bool deviceConvergenceRequested = false;
+thread_local bool pcgFusionRequested = false;
+thread_local bool dampingTableRequested = false;
+thread_local bool bulkElectrostaticsRequested = false;
+thread_local bool cellListRequested = false;
+
+struct DampingTable {
+    Buffer<double2> device;
+    double classes[3]{};
+    bool valid = false;
+    unsigned long long uses = 0, builds = 0, fallback = 0;
+    ~DampingTable() {
+        const char* stats = std::getenv("RASPA_MBX_CACHE_STATS");
+        if (stats && std::strcmp(stats, "1") == 0 && (uses || fallback))
+            std::fprintf(stderr, "MBX_CO2_DAMPING_TABLE uses=%llu builds=%llu fallbacks=%llu\n", uses, builds, fallback);
+    }
+};
+
+__global__ void buildDampingTable(const double* factors, double2* table) {
+    const int k = threadIdx.x;
+    if (k >= 9) return;
+    const double product = factors[k / 3] * factors[k % 3];
+    if (product > DBL_EPSILON) {
+        const double inv = pow(product, -1.0 / 6.0);
+        table[k] = make_double2(inv, inv * inv);
+    } else {
+        table[k] = make_double2(-1.0, 0.0);
+    }
+}
+
+bool prepareDampingTable(DampingTable& table, const double* factors, int n, const double* deviceFactors) {
+    if (n < 3 || n % 3 || (n > 3 && std::memcmp(factors, factors + 3, sizeof(double) * (n - 3)) != 0) ||
+        !std::all_of(factors, factors + 3, [](double x) { return std::isfinite(x); })) {
+        ++table.fallback;
+        return false;
+    }
+    if (!table.valid || std::memcmp(factors, table.classes, sizeof(table.classes)) != 0) {
+        table.device.reserve(9);
+        buildDampingTable<<<1, 32>>>(deviceFactors, table.device.p);
+        check(cudaPeekAtLastError(), "CO2 damping table");
+        std::memcpy(table.classes, factors, sizeof(table.classes));
+        table.valid = true;
+        ++table.builds;
+    }
+    ++table.uses;
+    return true;
+}
 
 struct Work {
+    periodic_cells::List cellList{"CO2"};
+    DampingTable dampingTable;
     PairTensorCache pairTensorCache;
     induction_streams::Workspace inductionStreams{"co2"};
     molecular_pcg::Workspace pcg;
@@ -128,14 +178,14 @@ __device__ double block_sum(double val, double* shared) {
 
 // One block per receiving site. Ordered tiles compact the dipole tensors on the
 // GPU so all later SCF matvecs visit the same neighboring sites in the same order.
-template<bool reuseTensors, bool reusePermanent = false>
+template<bool reuseTensors, bool reusePermanent, bool useTable, class Candidates>
 __global__ void real_permanent(int n, const double3* xyz, const double* q,
                   const double* factor, Cell cell, const double* host_phi, const double3* host_field,
                   double cutoff2, double alpha,
                   double acc, double gamma34, bool exact, bool esp, double* phi, double3* field,
-                  TensorPair* tensors, int* nrows, double2* memo = nullptr,
-                  const unsigned char* unchanged = nullptr, unsigned long long* hitCounters = nullptr,
-                  double2* permanentWeights = nullptr) {
+                  TensorPair* tensors, int* nrows, double2* memo,
+                  const unsigned char* unchanged, unsigned long long* hitCounters,
+                  double2* permanentWeights, const double2* dampingTable, Candidates cells) {
     int i=blockIdx.x, tid=threadIdx.x;
     const double3 ri=xyz[i];
     double sumphi=0, x=0,y=0,z=0;
@@ -147,7 +197,7 @@ __global__ void real_permanent(int n, const double3* xyz, const double* q,
         const int j=tile+tid;
         double3 r={0,0,0};
         double r2=0, radial=0, iso=0;
-        if(j<n && i!=j) {
+        if(j<n && i!=j && cells.includes(i,j)) {
             const double3 rj=xyz[j];
             r=image(ri.x-rj.x,ri.y-rj.y,ri.z-rj.z,cell);
             r2=r.x*r.x+r.y*r.y+r.z*r.z;
@@ -173,12 +223,21 @@ __global__ void real_permanent(int n, const double3* xyz, const double* q,
                 const double arg=alpha*dist;
                 const auto split=esp ? co2_esp::radial(dist,sqrt(cutoff2)) : co2_esp::Radial{};
                 const double h=esp ? split.h : 2*invsqrtpi*alpha*exp(-arg*arg);
-                const double fac=factor[i]*factor[j];
-                // A pair without damping width takes the undamped limit by its own branch. (A stand-in width of
-                // 1e50 gave r^4 1e50 where its fourth power is 1e200: below 1e-11 A the damping came back.)
-                const bool damped=fac>DBL_EPSILON;
-                const double inv_a=damped?pow(fac,-1.0/6.0):0.0;
-                const double inv_a2=inv_a*inv_a;
+                double inv_a, inv_a2;
+                bool damped;
+                if constexpr (useTable) {
+                    const double2 entry=dampingTable[(i%3)*3+(j%3)];
+                    damped=entry.x>=0.0;
+                    inv_a=damped ? entry.x : 0.0;
+                    inv_a2=entry.y;
+                } else {
+                    const double fac=factor[i]*factor[j];
+                    // A pair without damping width takes the undamped limit by its own branch. (A stand-in width of
+                    // 1e50 gave r^4 1e50 where its fourth power is 1e200: below 1e-11 A the damping came back.)
+                    damped=fac>DBL_EPSILON;
+                    inv_a=damped?pow(fac,-1.0/6.0):0.0;
+                    inv_a2=inv_a*inv_a;
+                }
                 const double arg4=r2*r2*inv_a2*inv_a2;
                 const bool intra=(i/3==j/3);
                 const double dipoleDamping=intra ? 0.3 : 0.055;
@@ -209,7 +268,8 @@ __global__ void real_permanent(int n, const double3* xyz, const double* q,
                     base=scale_charges*r2*dist*decay_charges-erf(arg)*ri1;
                     radial_field=scale_charges*dist*decay_charges-alpha3*full_electrostatics::ewald_first(arg);
                 }
-                const double s0=base+((intra||!damped)?0.0:pow(acc,0.25)*inv_a*gamma34*gamma_q34(acc*arg4,gamma34));
+                const bool skipGamma=useTable && (damp*ri1 <= 0.0625*DBL_EPSILON*fabs(base));
+                const double s0=base+((intra||!damped||skipGamma)?0.0:pow(acc,0.25)*inv_a*gamma34*gamma_q34(acc*arg4,gamma34));
                 const double e=q[j]*radial_field;
                 if constexpr (reusePermanent) permanentWeights[size_t(i)*n+j]=make_double2(s0,radial_field);
                 sumphi+=q[j]*s0;
@@ -279,9 +339,14 @@ __global__ void real_permanent(int n, const double3* xyz, const double* q,
     }
     sumphi=block_sum(sumphi,scratch); x=block_sum(x,scratch); y=block_sum(y,scratch); z=block_sum(z,scratch);
     if(!tid) {
-        phi[i]+=sumphi-(esp?co2_esp::chargeSelf/sqrt(cutoff2):2*invsqrtpi*alpha)*q[i]+host_phi[i];
-        const double3 ext=host_field[i];
-        field[i].x+=x+ext.x; field[i].y+=y+ext.y; field[i].z+=z+ext.z;
+        double p_i=sumphi-(esp?co2_esp::chargeSelf/sqrt(cutoff2):2*invsqrtpi*alpha)*q[i];
+        if(host_phi) p_i+=host_phi[i];
+        phi[i]+=p_i;
+        if(host_field) {
+            const double3 ext=host_field[i];
+            x+=ext.x; y+=ext.y; z+=ext.z;
+        }
+        field[i].x+=x; field[i].y+=y; field[i].z+=z;
         if(exact) nrows[i]=used;
     }
 }
@@ -297,7 +362,9 @@ __global__ void initial_mu_native_cg(int dims,const double* pol,const double* fi
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i<dims) iterate[i]=pol[i/3]*field[i];
 }
-__global__ void scale(int dims,const double* pol,const double* v,double* physical,const int* active=nullptr) {
+__global__ void scale(int dims,const double* pol,const double* v,double* physical,const int* active=nullptr,
+                      const int* stopped=nullptr) {
+    if(stopped && *stopped) return;
     if(active) dims=3*(*active);
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i<dims) physical[i]=sqrt(pol[i/3])*v[i];
@@ -305,7 +372,9 @@ __global__ void scale(int dims,const double* pol,const double* v,double* physica
 template<bool realOnly>
 __global__ void apply_field(int n, const TensorPair* pairs, const int* counts,
                             const double3* v, const double3* recip, double self,
-                            const double* pol,const double3* original,double3* out,const int* active=nullptr) {
+                            const double* pol,const double3* original,double3* out,const int* active=nullptr,
+                            const int* stopped=nullptr) {
+    if(stopped && *stopped) return;
     const int i=blockIdx.x, t=threadIdx.x;
     // Row pitch follows the current packed neighbor list, including insertion and deletion trials.
     if(active){ n=*active; if(i>=n)return; }
@@ -330,7 +399,9 @@ __global__ void apply_field(int n, const TensorPair* pairs, const int* counts,
 }
 // Keep the additions and symmetric scaling in the same order as apply_field.
 __global__ void combine_field(int n,const double3* real,const double3* recip,const double3* physical,
-                              double self,const double* pol,const double3* original,double3* out,const int* active=nullptr) {
+                              double self,const double* pol,const double3* original,double3* out,const int* active=nullptr,
+                              const int* stopped=nullptr) {
+    if(stopped && *stopped) return;
     if(active)n=*active;
     const int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i>=n)return;
@@ -360,7 +431,9 @@ __global__ void update_direction(int dims,const Steps* s,const double* r,double*
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i<dims) p[i]=r[i]+(s->next_r2/s->r2)*p[i];
 }
-__global__ void dot_partial(int n,const double* a,const double* b,double* partial,const int* active=nullptr) {
+__global__ void dot_partial(int n,const double* a,const double* b,double* partial,const int* active=nullptr,
+                            const int* stopped=nullptr) {
+    if(stopped && *stopped) return;
     if(active)n=3*(*active);
     __shared__ double scratch[threads/32];
     int i=blockIdx.x*blockDim.x+threadIdx.x;
@@ -368,7 +441,9 @@ __global__ void dot_partial(int n,const double* a,const double* b,double* partia
     val=block_sum(val,scratch);
     if(!threadIdx.x) partial[blockIdx.x]=val;
 }
-__global__ void finish_dot(int n,const double* partial,double* out,const int* active=nullptr) {
+__global__ void finish_dot(int n,const double* partial,double* out,const int* active=nullptr,
+                           const int* stopped=nullptr) {
+    if(stopped && *stopped) return;
     if(active) n=(3*(*active)+threads-1)/threads;
     __shared__ double scratch[threads/32];
     double v=0;
@@ -376,39 +451,64 @@ __global__ void finish_dot(int n,const double* partial,double* out,const int* ac
     v=block_sum(v,scratch);
     if(!threadIdx.x) *out=v;
 }
-void dot(Work& w,int n,const double* a,const double* b,double* out,cudaStream_t stream=nullptr) {
+__global__ void combineAndDot(int dims,const double* real,const double* recip,const double* physical,
+                              double self,const double* pol,const double* v,double* out,double* partial,
+                              const int* active=nullptr,const int* stopped=nullptr) {
+    if(stopped && *stopped) return;
+    if(active) dims=3*(*active);
+    const int k=blockIdx.x*blockDim.x+threadIdx.x;
+    double product=0.;
+    if(k<dims) {
+        const double result=v[k]-sqrt(pol[k/3])*(real[k]+recip[k]+self*physical[k]);
+        out[k]=result;
+        product=v[k]*result;
+    }
+    __shared__ double scratch[threads/32];
+    product=block_sum(product,scratch);
+    if(!threadIdx.x) partial[blockIdx.x]=product;
+}
+void dot(Work& w,int n,const double* a,const double* b,double* out,cudaStream_t stream=nullptr,
+         const int* stopped=nullptr) {
     const int* active=stream ? w.pcg.graphCount : nullptr;
     const int extent=active ? 3*w.pcg.graphSites : n;
     int blocks=(extent+threads-1)/threads;
-    dot_partial<<<blocks,threads,0,stream>>>(extent,a,b,w.partial.p,active);
-    finish_dot<<<1,threads,0,stream>>>(blocks,w.partial.p,out,mbx_gpu::molecularPCG ? nullptr : active);
+    if(!(pcgFusionRequested && mbx_gpu::molecularPCG && mbx_gpu::inductionStreamOverlap && a==w.p.p && b==w.ap.p))
+        dot_partial<<<blocks,threads,0,stream>>>(extent,a,b,w.partial.p,active,stopped);
+    finish_dot<<<1,threads,0,stream>>>(blocks,w.partial.p,out,mbx_gpu::molecularPCG ? nullptr : active,stopped);
 }
-__global__ void finish_energy(Steps* s,double coulomb) {
+__global__ void finish_energy(Steps* s,double coulomb,bool hasExternal) {
     s->ep*=0.5*coulomb;
-    s->ext*=0.5*coulomb;
+    s->ext=hasExternal ? 0.5*coulomb*s->ext : 0.0;
     s->ei*=-0.5*coulomb;
 }
-void matvec(Work& w,int n,double self,const double* v,cudaStream_t mainStream=nullptr) {
+void matvec(Work& w,int n,double self,const double* v,cudaStream_t mainStream=nullptr,const int* stopped=nullptr) {
     const int* active=mainStream ? w.pcg.graphCount : nullptr;
     const int extent=active ? w.pcg.graphSites : n;
-    scale<<<(3*extent+threads-1)/threads,threads,0,mainStream>>>(3*extent,w.pol.p,v,w.physical.p,active);
+    scale<<<(3*extent+threads-1)/threads,threads,0,mainStream>>>(3*extent,w.pol.p,v,w.physical.p,active,stopped);
     const bool split=mbx_gpu::inductionStreamOverlap;
+    const bool fuse=pcgFusionRequested && mbx_gpu::molecularPCG;
     auto& streams=w.inductionStreams;
     if(!mainStream) streams.prepare(n,split);
     streams.apply(split,
         [&]{w.reciprocal.apply(nullptr,w.physical.p,nullptr,w.rec_field.p,mainStream,extent,active);},
         [&](cudaStream_t stream){
             apply_field<true><<<extent,threads,0,stream>>>(extent,w.pairs.p,w.neighbor_count.p,(double3*)w.physical.p,
-                                       nullptr,0.,nullptr,nullptr,streams.parts.p,active);
+                                       nullptr,0.,nullptr,nullptr,streams.parts.p,active,stopped);
         },
         [&]{
+            if(fuse && v==w.p.p) {
+                combineAndDot<<<(3*extent+threads-1)/threads,threads,0,mainStream>>>(3*extent,
+                    (const double*)streams.parts.p,w.rec_field.p,w.physical.p,self,w.pol.p,v,w.ap.p,w.partial.p,
+                    active,stopped);
+                return;
+            }
             combine_field<<<(extent+threads-1)/threads,threads,0,mainStream>>>(extent,streams.parts.p,(double3*)w.rec_field.p,
-                       (double3*)w.physical.p,self,w.pol.p,(const double3*)v,(double3*)w.ap.p,active);
+                       (double3*)w.physical.p,self,w.pol.p,(const double3*)v,(double3*)w.ap.p,active,stopped);
         },
         [&]{
             apply_field<false><<<extent,threads,0,mainStream>>>(extent,w.pairs.p,w.neighbor_count.p,(double3*)w.physical.p,
-                                     (double3*)w.rec_field.p,self,w.pol.p,(const double3*)v,(double3*)w.ap.p,active);
-        },mainStream);
+                                     (double3*)w.rec_field.p,self,w.pol.p,(const double3*)v,(double3*)w.ap.p,active,stopped);
+        },mainStream,fuse && split);
 }
 // Only capture the native CG work before the next convergence decision. The original
 // solver still reads the same FP64 residual and applies its original direction update.
@@ -476,14 +576,18 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
     double* eperm,double* eperm_ext,double* eind,int* iterations,double* residual) {
     using namespace co2_full;
     auto* framework = (!host_phi && !host_field) ? mbx_gpu_framework_field_active() : nullptr;
+    const bool bulkNoHost = !framework && !host_phi && !host_field && bulkElectrostaticsRequested;
     if(nmol<=0 || nmol>(INT_MAX-threads)/9 || !(alpha>0) || !(cutoff>0) || !(acc>0) ||
-       !(tolerance>0) || maxiter<=0 || !box || !inverse || (!framework && (!host_phi || !host_field)))
+       !(tolerance>0) || maxiter<=0 || !box || !inverse || (!framework && !bulkNoHost && (!host_phi || !host_field)))
         throw std::invalid_argument("invalid CO2 electrostatic parameters or missing framework fields");
     if(!xyz || !q || !pol || !polfac || !mesh || !influence || !eperm || !eperm_ext || !eind || !iterations || !residual)
         throw std::invalid_argument("missing CO2 GPU data");
     // (a coordinate that is not a number has no mesh point: its index would be outside the mesh)
-    for(long k=0;k<3L*3*nmol;++k) if(!std::isfinite(xyz[k]))
-        throw std::invalid_argument("nonfinite CO2 site coordinate");
+    double maxCoordinate=0.0;
+    for(long k=0;k<3L*3*nmol;++k) {
+        if(!std::isfinite(xyz[k])) throw std::invalid_argument("nonfinite CO2 site coordinate");
+        if(cellListRequested) maxCoordinate=std::max(maxCoordinate,std::abs(xyz[k]));
+    }
     Cell cell;
     std::copy_n(box,9,cell.box);
     std::copy_n(inverse,9,cell.inv);
@@ -532,7 +636,7 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
     } else if (framework) {
         framework->evaluate(n, reinterpret_cast<const double3*>(w.xyz.p), box, mesh, order, alpha, cutoff,
                             device_phi, device_field);
-    } else {
+    } else if (!bulkNoHost) {
         w.host_phi.upload(host_phi,n); w.host_field.upload(host_field,dims);
         device_phi=w.host_phi.p; device_field=w.host_field.p;
     }
@@ -540,21 +644,29 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
     w.reciprocal.apply(w.charge.p,nullptr,w.phi.p,w.field.p);
     const bool reuseTensors = exact && pairTensorReuseRequested && useNativeCgStart && !mbx_gpu::molecularPCG &&
         w.pairTensorCache.prepare(n,xyz,polfac,box,inverse,cutoff,alpha,esp,pairPermanentReuseRequested,acc,gamma34);
-    if (reuseTensors && w.pairTensorCache.permanentActive) {
-        real_permanent<true,true><<<n,threads>>>(n,(double3*)w.xyz.p,w.charge.p,w.factor.p,
-        cell,device_phi,reinterpret_cast<const double3*>(device_field),cutoff*cutoff,alpha,acc,gamma34,
-            true,esp,w.phi.p,(double3*)w.field.p,w.pairs.p,w.neighbor_count.p,w.pairTensorCache.coefficients.p,
-            w.pairTensorCache.unchanged.p,w.pairTensorCache.hitCounters.p,w.pairTensorCache.permanentWeights.p);
-    } else if (reuseTensors) {
-        real_permanent<true><<<n,threads>>>(n,(double3*)w.xyz.p,w.charge.p,w.factor.p,
-            cell,device_phi,reinterpret_cast<const double3*>(device_field),cutoff*cutoff,alpha,acc,gamma34,
-            true,esp,w.phi.p,(double3*)w.field.p,w.pairs.p,w.neighbor_count.p,
-            w.pairTensorCache.coefficients.p,w.pairTensorCache.unchanged.p,w.pairTensorCache.hitCounters.p);
-    } else {
-        real_permanent<false><<<n,threads>>>(n,(double3*)w.xyz.p,w.charge.p,w.factor.p,
-            cell,device_phi,reinterpret_cast<const double3*>(device_field),cutoff*cutoff,alpha,acc,gamma34,
-            exact!=0,esp,w.phi.p,(double3*)w.field.p,w.pairs.p,w.neighbor_count.p,nullptr,nullptr,nullptr);
-    }
+    const bool useTable = dampingTableRequested && prepareDampingTable(w.dampingTable, polfac, n, w.factor.p);
+    periodic_cells::View cells{};
+    if (cellListRequested)
+        cells=w.cellList.prepare(n,reinterpret_cast<const double3*>(w.xyz.p),inverse,cutoff,maxCoordinate);
+    auto launchReal = [&](auto reuse, auto permanent, auto table, auto candidates) {
+        real_permanent<decltype(reuse)::value,decltype(permanent)::value,decltype(table)::value><<<n,threads>>>(
+            n,(double3*)w.xyz.p,w.charge.p,w.factor.p,cell,device_phi,reinterpret_cast<const double3*>(device_field),
+            cutoff*cutoff,alpha,acc,gamma34,reuse ? true : (exact!=0),esp,w.phi.p,(double3*)w.field.p,
+            w.pairs.p,w.neighbor_count.p,reuse ? w.pairTensorCache.coefficients.p : nullptr,
+            reuse ? w.pairTensorCache.unchanged.p : nullptr,reuse ? w.pairTensorCache.hitCounters.p : nullptr,
+            permanent ? w.pairTensorCache.permanentWeights.p : nullptr,table ? w.dampingTable.device.p : nullptr,candidates);
+    };
+    auto dispatchReal = [&](auto reuse, auto permanent) {
+        auto dispatchCells = [&](auto table) {
+            if (cells.siteBins) launchReal(reuse, permanent, table, cells);
+            else launchReal(reuse, permanent, table, periodic_cells::Dense{});
+        };
+        if (useTable) dispatchCells(std::true_type{});
+        else dispatchCells(std::false_type{});
+    };
+    if (reuseTensors && w.pairTensorCache.permanentActive) dispatchReal(std::true_type{}, std::true_type{});
+    else if (reuseTensors) dispatchReal(std::true_type{}, std::false_type{});
+    else dispatchReal(std::false_type{}, std::false_type{});
     if(useNativeCgStart && exact && !mbx_gpu::molecularPCG) {
         static thread_local bool reported=false;
         if(!reported) {
@@ -573,10 +685,13 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
         init_residual<<<blocks,threads>>>(dims,w.pol.p,w.field.p,w.ap.p,w.residual.p,w.p.p);
         if (mbx_gpu::molecularPCG) {
             molecular_pcg::solve<3>(w,n,tolerance,self,maxiter,
-                [&](const double* v,cudaStream_t stream=nullptr) { matvec(w,n,self,v,stream); },
-                [&](const double* a,const double* b,double* result,cudaStream_t stream=nullptr) { dot(w,dims,a,b,result,stream); },
+                [&](const double* v,cudaStream_t stream=nullptr,const int* stopped=nullptr) { matvec(w,n,self,v,stream,stopped); },
+                [&](const double* a,const double* b,double* result,cudaStream_t stream=nullptr,const int* stopped=nullptr) {
+                    dot(w,dims,a,b,result,stream,stopped);
+                },
                 [&] { init_residual<<<blocks,threads>>>(dims,w.pol.p,w.field.p,w.ap.p,w.residual.p,w.p.p); },
-                mbx_gpu::batchInductionChecks,iterations,residual);
+                mbx_gpu::batchInductionChecks,iterations,residual,false,deviceConvergenceRequested,
+                pcgFusionRequested,pcgFusionRequested && mbx_gpu::inductionStreamOverlap);
         } else if (mbx_gpu::batchInductionChecks) {
             dot(w,dims,w.residual.p,w.residual.p,&s->r2);
             const bool graphReady=prepare_native_cg_graph<true>(w,n,self,tolerance);
@@ -613,7 +728,7 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
         scale<<<blocks,threads>>>(dims,w.pol.p,w.mu.p,w.physical.p);
     }
     dot(w,n,w.charge.p,w.phi.p,&s->ep);
-    dot(w,n,w.charge.p,device_phi,&s->ext);
+    if(device_phi) dot(w,n,w.charge.p,device_phi,&s->ext);
     dot(w,dims,exact?w.physical.p:w.mu.p,w.field.p,&s->ei);
     // For x=mu/sqrt(alpha), b=sqrt(alpha)*E and the true residual r=b-Ax,
     // F(x)=x^T A x/2-x^T b = -x^T b/2 - x^T r/2. The PCG exit
@@ -622,7 +737,7 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
                         (mbx_gpu::fp32DefectCorrection || mbx_gpu::hylleraasEnergy);
     const bool variational=trialPCG && mbx_gpu::hylleraasEnergy;
     if(variational) dot(w,dims,w.mu.p,w.residual.p,&s->xr);
-    finish_energy<<<1,1>>>(s,coulomb);
+    finish_energy<<<1,1>>>(s,coulomb,device_phi!=nullptr);
     // (a kernel above that did not start leaves the energies of an earlier call in its buffers)
     check(cudaGetLastError(),"launch CO2 electrostatic kernels");
     static_assert(offsetof(Steps,xr)==offsetof(Steps,ep)+3*sizeof(double));
@@ -647,6 +762,12 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
     if (esp) ++espEvaluations;
 }
 
+extern "C" int mbx_gpu_set_co2_real_space_cell_list(int enabled) noexcept {
+    const bool previous = co2_full::cellListRequested;
+    co2_full::cellListRequested = enabled != 0;
+    return previous;
+}
+
 extern "C" int mbx_gpu_set_co2_esp(int enabled) noexcept {
     const bool previous = co2_full::useESP;
     co2_full::useESP = enabled != 0;
@@ -661,4 +782,32 @@ extern "C" int mbx_gpu_co2_set_native_cg(int enabled) noexcept {
     const bool previous = co2_full::useNativeCgStart;
     co2_full::useNativeCgStart = enabled != 0;
     return previous;
+}
+
+extern "C" int mbx_gpu_co2_set_device_convergence(int enabled) noexcept {
+    const int previous = co2_full::deviceConvergenceRequested ? 1 : 0;
+    co2_full::deviceConvergenceRequested = enabled != 0;
+    return previous;
+}
+
+extern "C" int mbx_gpu_co2_set_pcg_fusion(int enabled) noexcept {
+    const int previous = co2_full::pcgFusionRequested ? 1 : 0;
+    co2_full::pcgFusionRequested = enabled != 0;
+    return previous;
+}
+
+extern "C" int mbx_gpu_co2_set_damping_table(int enabled) noexcept {
+    const int previous = co2_full::dampingTableRequested ? 1 : 0;
+    co2_full::dampingTableRequested = enabled != 0;
+    return previous;
+}
+
+extern "C" int mbx_gpu_co2_set_bulk_electrostatics(int enabled) noexcept {
+    const int previous = co2_full::bulkElectrostaticsRequested ? 1 : 0;
+    co2_full::bulkElectrostaticsRequested = enabled != 0;
+    return previous;
+}
+
+extern "C" int mbx_gpu_co2_get_bulk_electrostatics() noexcept {
+    return co2_full::bulkElectrostaticsRequested ? 1 : 0;
 }

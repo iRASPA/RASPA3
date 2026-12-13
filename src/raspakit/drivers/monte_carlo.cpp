@@ -162,6 +162,8 @@ void MonteCarlo::run()
     throw std::invalid_argument("MBXBlockWasteRecycling requires a positive MBXCBMCBlockLength");
   for (const System& system : systems)
   {
+    if (system.mbxBlockClassicalReference.value_or(false) && !configuredGrandBlockLength(system))
+      throw std::invalid_argument("MBXBlockClassicalReference requires a positive MBXCBMCBlockLength");
     if (system.mbxBlockDuringEquilibration.value_or(false) && !configuredGrandBlockLength(system))
       throw std::invalid_argument("MBXBlockDuringEquilibration requires a positive MBXCBMCBlockLength");
     const auto framePolicy = system.mbxMCAcceleration.requested.find("MBXWriteProductionFrames");
@@ -1709,7 +1711,9 @@ void MonteCarlo::output()
 
 Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const MonteCarlo& mc)
 {
-  archive << mc.versionNumber;
+  // Only an unfinished proposal needs the extra clock fields. Keep ordinary archives readable by v3.
+  const std::uint64_t archiveVersion = mc.mbxBlockClock.candidate ? mc.versionNumber : 3;
+  archive << archiveVersion;
 
   archive << mc.outputToFiles;
   archive << mc.random;
@@ -1769,7 +1773,10 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const MonteC
     archive << clock.oldInduction;
     archive << clock.oldDirect;
     archive << clock.guestEwaldReference;
-    if (clock.guestEwaldReference) archive << clock.oldGap;
+    archive << clock.classicalReference;
+    if (clock.guestEwaldReference || clock.classicalReference) archive << clock.oldGap;
+    archive << clock.pendingGPUPME.value_or(mc.systems.front().mbxUseGPUPME)
+            << clock.pendingHostField.value_or(mc.systems.front().mbxBlockUsesHostField());
     std::apply([&](const auto&... fields) { ((archive << fields), ...); }, *clock.candidate);
   }
 
@@ -1877,10 +1884,17 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarlo& 
       if (versionNumber >= 3)
       {
         archive >> clock.guestEwaldReference;
-        if (clock.guestEwaldReference)
+        if (versionNumber >= 4) archive >> clock.classicalReference;
+        if (clock.guestEwaldReference && clock.classicalReference)
+          throw std::runtime_error("Ambiguous MBX block reference in restart");
+        if (clock.guestEwaldReference || clock.classicalReference) archive >> clock.oldGap;
+        clock.restoredGuestEwaldCandidate = clock.guestEwaldReference;
+        if (versionNumber >= 4)
         {
-          archive >> clock.oldGap;
-          clock.restoredGuestEwaldCandidate = true;
+          bool gpu{}, host{};
+          archive >> gpu >> host;
+          clock.pendingGPUPME = gpu;
+          clock.pendingHostField = host;
         }
       }
       clock.candidate.emplace();

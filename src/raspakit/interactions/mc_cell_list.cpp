@@ -24,6 +24,12 @@ bool axisReduces(int n, double width, double cutOff)
   const int range = static_cast<int>(std::ceil(cutOff * static_cast<double>(n) / width));
   return 2 * range + 1 < n;
 }
+
+std::uint64_t nextCellListGeneration()
+{
+  static std::atomic<std::uint64_t> counter{1};
+  return counter.fetch_add(1, std::memory_order_relaxed);
+}
 }  // namespace
 
 int3 MCCellList::gridForSubdivision(const SimulationBox& simulationBox, double cutOff, int subdivision)
@@ -91,6 +97,7 @@ void MCCellList::build(std::span<const Atom> atoms, const SimulationBox& simulat
                        static_cast<std::size_t>(numberOfCells.z);
   enabled = totalNumberOfCells > 1;
   ++numberOfBuilds;
+  generation = nextCellListGeneration();
 
   if (!enabled)
   {
@@ -185,6 +192,12 @@ void MCCellList::copySlot(std::size_t to, std::size_t from)
   slotGroupId[to] = slotGroupId[from];
 }
 
+void MCCellList::invalidate()
+{
+  valid = false;
+  generation = nextCellListGeneration();
+}
+
 bool MCCellList::isCurrent(std::span<const Atom> atoms, const SimulationBox& simulationBox, double cutOffDistance) const
 {
   return valid && atoms.size() == numberOfAtoms && cutOffDistance == cutOff && simulationBox.cell == cellMatrix;
@@ -222,7 +235,7 @@ void MCCellList::updateAtoms(std::span<const Atom> atoms, std::size_t first, std
   if (!valid || !enabled) return;
   if (atoms.size() != numberOfAtoms || first + count > numberOfAtoms)
   {
-    valid = false;
+    invalidate();
     return;
   }
 
@@ -245,11 +258,12 @@ void MCCellList::updateAtoms(std::span<const Atom> atoms, std::size_t first, std
     if (!insertAtom(atom, i))
     {
       // bucket overflow: the list is rebuilt (with a larger capacity) by the owner on the next query
-      valid = false;
+      invalidate();
       return;
     }
   }
   numberOfAtomUpdates += count;
+  if (count > 0) generation = nextCellListGeneration();
 }
 
 bool MCCellList::verify(std::span<const Atom> atoms, const SimulationBox& simulationBox) const

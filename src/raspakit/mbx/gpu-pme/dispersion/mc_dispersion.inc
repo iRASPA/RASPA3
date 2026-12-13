@@ -194,6 +194,8 @@ struct MeshDelta {
 
     struct GPUDelete {void operator()(void* p)const{if(p && raspa_reciprocal_destroy)raspa_reciprocal_destroy(p);}};
     std::unique_ptr<void,GPUDelete> gpu;
+    std::array<int, 4> gpu_shape{0, 0, 0, 0};
+    bool gpu_kernel_dirty = false;
     bool use_gpu=false;
     double self_prefac=0;
     std::vector<RaspaReciprocalSite> gpu_rows;
@@ -201,12 +203,28 @@ struct MeshDelta {
         if(result!=0)throw std::runtime_error("GPU dispersion failed, status "+std::to_string(result));
     }
     void populate_gpu(Solver& solver, const Matrix& parameters, const Matrix& coordinates) {
+        if (gpu && (gpu_shape[0] != dimensions[0] || gpu_shape[1] != dimensions[1] ||
+                    gpu_shape[2] != dimensions[2] || gpu_shape[3] != order)) {
+            gpu.reset();
+            gpu_kernel_dirty = false;
+        }
         if (!gpu) {
             if(!raspa_reciprocal_create || !raspa_reciprocal_base || !raspa_reciprocal_delta ||
                !raspa_reciprocal_destroy || !raspa_reciprocal_invalidate_pairs)
                 throw std::runtime_error("GPU dispersion companion unavailable");
             void* ptr=nullptr;checked_status(raspa_reciprocal_create(&ptr,dimensions,order,kernel.data()));
             gpu.reset(ptr);
+            gpu_shape = {dimensions[0], dimensions[1], dimensions[2], order};
+            gpu_kernel_dirty = false;
+        } else if (gpu_kernel_dirty) {
+            if (raspa_reciprocal_update_kernel) {
+                checked_status(raspa_reciprocal_update_kernel(gpu.get(), kernel.data()));
+            } else {
+                gpu.reset();
+                void* ptr=nullptr;checked_status(raspa_reciprocal_create(&ptr,dimensions,order,kernel.data()));
+                gpu.reset(ptr);
+            }
+            gpu_kernel_dirty = false;
         }
         const size_t count=parameters.nRows();
         gpu_rows.resize(count);
@@ -622,6 +640,8 @@ struct SolverCache {
         }
     };
     std::array<std::unique_ptr<Entry>, 4> entries;
+    std::unique_ptr<void, MeshDelta::GPUDelete> spare_gpu;
+    std::array<int, 4> spare_shape{0, 0, 0, 0};
 
     Entry& acquire(Geometry current) {
         for (size_t i = 0; i < entries.size(); ++i) {
@@ -640,6 +660,29 @@ struct SolverCache {
         fresh->plan->setLatticeVectors(cell[0], cell[1], cell[2], cell[3], cell[4], cell[5],
                                        Solver::LatticeType::XAligned);
         fresh->geometry = std::move(current);
+        const bool mesh_ready = fresh->plan->raspaMeshAvailable();
+        const std::array<int, 4> fresh_shape = mesh_ready ? fresh->plan->raspaMeshShape() : std::array<int, 4>{0, 0, 0, 0};
+        if (entries.back() && entries.back()->delta.gpu) {
+            auto evicted = std::move(entries.back()->delta.gpu);
+            const auto evicted_shape = entries.back()->delta.gpu_shape;
+            if (mesh_ready && evicted_shape == fresh_shape) {
+                fresh->delta.gpu = std::move(evicted);
+                fresh->delta.gpu_shape = evicted_shape;
+                fresh->delta.gpu_kernel_dirty = true;
+            } else {
+                if (mesh_ready && spare_gpu && spare_shape == fresh_shape) {
+                    fresh->delta.gpu = std::move(spare_gpu);
+                    fresh->delta.gpu_shape = spare_shape;
+                    fresh->delta.gpu_kernel_dirty = true;
+                }
+                spare_gpu = std::move(evicted);
+                spare_shape = evicted_shape;
+            }
+        } else if (mesh_ready && spare_gpu && spare_shape == fresh_shape) {
+            fresh->delta.gpu = std::move(spare_gpu);
+            fresh->delta.gpu_shape = spare_shape;
+            fresh->delta.gpu_kernel_dirty = true;
+        }
         for (size_t i = entries.size() - 1; i > 0; --i) entries[i] = std::move(entries[i - 1]);
         entries[0] = std::move(fresh);
         if (statistics_enabled()) ++counts.builds;

@@ -32,7 +32,9 @@ struct Key {
     bool split;
     double self, tolerance;
     unsigned long long reciprocalGeneration;
-    std::array<const void*,16> buffers;
+    // Neighbor PCG captures three extra device addresses. Default entries
+    // are null when using the molecular block preconditioner alone.
+    std::array<const void*,19> buffers;
     bool operator==(const Key& other) const {
         return n==other.n && split==other.split && self==other.self && tolerance==other.tolerance &&
                reciprocalGeneration==other.reciprocalGeneration && buffers==other.buffers;

@@ -46,11 +46,45 @@ static std::optional<double> waterElectrostaticDerivatives(bblock::System& syste
       updateInfluenceFunction();
       return cachedInfluenceFunction_.data();
     }
-  } pme;
-  pme.SetFFTDimension(mesh);
-  pme.setup(1, alpha, 6, mesh[0], mesh[1], mesh[2], 1, 0);
-  pme.setLatticeVectors(box[0], box[4], box[8], 90, 90, 90, Mesh::LatticeType::XAligned);
-  if (pme.GetFFTDimension() != mesh) return {};
+    const double* cachedCoefficients() const { return cachedInfluenceFunction_.data(); }
+  };
+  struct CachedMesh
+  {
+    std::unique_ptr<Mesh> pme;
+    std::vector<int> mesh;
+    double alpha{};
+    std::array<double, 3> lengths{};
+    bool setupValid{};
+    bool influenceValid{};
+  };
+  thread_local CachedMesh cachedMesh;
+  const std::array<double, 3> lengths{box[0], box[4], box[8]};
+  if (!cachedMesh.setupValid || !cachedMesh.pme || cachedMesh.mesh != mesh || cachedMesh.alpha != alpha)
+  {
+    cachedMesh.setupValid = false;
+    cachedMesh.influenceValid = false;
+    auto fresh = std::make_unique<Mesh>();
+    fresh->SetFFTDimension(mesh);
+    fresh->setup(1, alpha, 6, mesh[0], mesh[1], mesh[2], 1, 0);
+    if (fresh->GetFFTDimension() != mesh) return {};
+    cachedMesh.pme = std::move(fresh);
+    cachedMesh.mesh = mesh;
+    cachedMesh.alpha = alpha;
+    cachedMesh.setupValid = true;
+  }
+  const double* influence = nullptr;
+  if (!cachedMesh.influenceValid || cachedMesh.lengths != lengths)
+  {
+    cachedMesh.influenceValid = false;
+    cachedMesh.pme->setLatticeVectors(lengths[0], lengths[1], lengths[2], 90, 90, 90, Mesh::LatticeType::XAligned);
+    influence = cachedMesh.pme->coefficients();
+    cachedMesh.lengths = lengths;
+    cachedMesh.influenceValid = true;
+  }
+  else
+  {
+    influence = cachedMesh.pme->cachedCoefficients();
+  }
 
   const auto xyz = system.GetXyz();
   const auto q = system.GetCharges();
@@ -58,11 +92,27 @@ static std::optional<double> waterElectrostaticDerivatives(bblock::System& syste
   const auto factor = system.GetPolarizabilityFactors();
   if (xyz.size() != 12*n || q.size() != 4*n || pol.size() != 4*n || factor.size() != 4*n)
     throw std::runtime_error("Unexpected water site layout in electrostatic derivatives");
-  std::vector<double> phi(4*n), g(12*n), v(9), dq(27*n), currentQ(4*n), bySite(12*n);
+  struct DerivativeScratch
+  {
+    std::vector<double> phi, g, v, dq, currentQ, bySite;
+  };
+  thread_local DerivativeScratch scratch;
+  auto& phi = scratch.phi;
+  auto& g = scratch.g;
+  auto& v = scratch.v;
+  auto& dq = scratch.dq;
+  auto& currentQ = scratch.currentQ;
+  auto& bySite = scratch.bySite;
+  phi.assign(4 * n, 0.0);
+  g.assign(12 * n, 0.0);
+  v.assign(9, 0.0);
+  dq.assign(27 * n, 0.0);
+  currentQ.assign(4 * n, 0.0);
+  bySite.resize(12 * n);
   constexpr double coulomb = MBXGuestEwald::coulomb;
   std::array<double, 4> result{};
   const int status = raspa_gpu_water_electrostatic_derivatives(static_cast<int>(n), xyz.data(), q.data(),
-      pol.data(), factor.data(), box.data(), mesh.data(), pme.coefficients(), cutoff, alpha, coulomb,
+      pol.data(), factor.data(), box.data(), mesh.data(), influence, cutoff, alpha, coulomb,
       system.GetDipoleTolerance(), static_cast<int>(system.GetMaxIterationsDipoles()), pcg, phi.data(), g.data(),
       v.data(), result.data());
   // Resource refusal precedes the solve and leaves the host accumulators untouched.

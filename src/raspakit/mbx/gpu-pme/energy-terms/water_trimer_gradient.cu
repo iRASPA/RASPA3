@@ -155,7 +155,27 @@ struct TrimerWorkspace {
     unsigned int capacity;
     int device;
     double* storage;
+    bool pooled;
 };
+struct CachedTrimerWorkspace {
+    TrimerWorkspace state{0, -1, nullptr, true};
+    bool in_use = false;
+    bool capped = false;
+    void releaseStorage() {
+        if (!state.storage) return;
+        int previous = -1;
+        const bool changed = state.device >= 0 && cudaGetDevice(&previous) == cudaSuccess && previous != state.device;
+        if (changed) cudaSetDevice(state.device);
+        cudaFree(state.storage);
+        if (changed) cudaSetDevice(previous);
+        state.storage = nullptr;
+        state.capacity = 0;
+        state.device = -1;
+        capped = false;
+    }
+    ~CachedTrimerWorkspace() { releaseStorage(); }
+};
+thread_local CachedTrimerWorkspace cached_workspace;
 }
 
 extern "C" int raspa_gpu_water_trimer_workspace_create(unsigned int requested, unsigned int* capacity, void** workspace) {
@@ -163,17 +183,54 @@ extern "C" int raspa_gpu_water_trimer_workspace_create(unsigned int requested, u
     *capacity = 0;
     *workspace = nullptr;
     int device = -1;
-    std::size_t free_bytes = 0, total_bytes = 0;
-    if (cudaGetDevice(&device) != cudaSuccess || cudaMemGetInfo(&free_bytes, &total_bytes) != cudaSuccess) {
+    if (cudaGetDevice(&device) != cudaSuccess) {
         cudaGetLastError();
         return 2;
     }
     if (!requested) return 0;
     constexpr std::size_t workspace_limit = 1536 * 1024 * 1024;
+    if (!cached_workspace.in_use) {
+        if (cached_workspace.state.storage && cached_workspace.state.device == device &&
+            (cached_workspace.state.capacity >= requested || cached_workspace.capped)) {
+            cached_workspace.in_use = true;
+            *capacity = cached_workspace.state.capacity;
+            *workspace = &cached_workspace.state;
+            return 0;
+        }
+        // Release an undersized or wrong-device pooled buffer before checking free memory.
+        cached_workspace.releaseStorage();
+        std::size_t free_bytes = 0, total_bytes = 0;
+        if (cudaMemGetInfo(&free_bytes, &total_bytes) != cudaSuccess) {
+            cudaGetLastError();
+            return 2;
+        }
+        const std::size_t budget = std::min(workspace_limit, free_bytes / 2);
+        const std::size_t max_count = budget / bytes_per_trimer;
+        const auto count = static_cast<unsigned int>(std::min<std::size_t>(requested, max_count));
+        if (!count) return 2;
+        if (cudaMalloc(&cached_workspace.state.storage, count * bytes_per_trimer) != cudaSuccess) {
+            cudaGetLastError();
+            cached_workspace.state.storage = nullptr;
+            return 2;
+        }
+        cached_workspace.state.capacity = count;
+        cached_workspace.state.device = device;
+        cached_workspace.state.pooled = true;
+        cached_workspace.capped = count < requested;
+        cached_workspace.in_use = true;
+        *capacity = count;
+        *workspace = &cached_workspace.state;
+        return 0;
+    }
+    std::size_t free_bytes = 0, total_bytes = 0;
+    if (cudaMemGetInfo(&free_bytes, &total_bytes) != cudaSuccess) {
+        cudaGetLastError();
+        return 2;
+    }
     const std::size_t budget = std::min(workspace_limit, free_bytes / 2);
     const auto count = static_cast<unsigned int>(std::min<std::size_t>(requested, budget / bytes_per_trimer));
     if (!count) return 2;
-    auto* state = new (std::nothrow) TrimerWorkspace{count, device, nullptr};
+    auto* state = new (std::nothrow) TrimerWorkspace{count, device, nullptr, false};
     if (!state) return 2;
     if (cudaMalloc(&state->storage, count * bytes_per_trimer) != cudaSuccess) {
         cudaGetLastError();
@@ -209,6 +266,10 @@ extern "C" int raspa_gpu_water_trimer_workspace_eval(void* workspace, unsigned i
 extern "C" void raspa_gpu_water_trimer_workspace_release(void* workspace) {
     auto* state = static_cast<TrimerWorkspace*>(workspace);
     if (!state) return;
+    if (state->pooled) {
+        cached_workspace.in_use = false;
+        return;
+    }
     int previous = -1;
     const bool changed = state->device >= 0 && cudaGetDevice(&previous) == cudaSuccess && previous != state->device;
     if (changed) cudaSetDevice(state->device);

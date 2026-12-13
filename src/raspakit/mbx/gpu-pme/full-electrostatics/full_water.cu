@@ -19,6 +19,8 @@ extern "C" int mbx_gpu_get_water_damping_table() noexcept;
 #include <string>
 #include "water_reciprocal.cuh"
 #include "device_workspace.cuh"
+#include "periodic_cell_list.cuh"
+#include "water_cell_list.cuh"
 #include "induction_streams.cuh"
 #include "../batched_induction_checks.h"
 #include "batched_induction_checks.cuh"
@@ -37,15 +39,26 @@ thread_local unsigned accelerationModes=0;
 extern "C" unsigned mbx_water_current_modes() noexcept { return accelerationModes; }
 extern "C" unsigned mbx_water_path_capabilities() noexcept {
     unsigned value=WaterPMEFirst|WaterPolarizableSitesOnly|WaterConcurrentPIP|WaterPCGFusion|
-                   WaterDimerWarps|WaterIncrementalField|WaterESP;
+                   WaterDimerWarps|WaterIncrementalField|WaterESP|WaterPermanentOverlap|
+                   WaterNeighborPCG|WaterMixedGuess|WaterESPGuess;
+#if CUDART_VERSION >= 12040
+    value|=WaterConditionalGraph;
+#endif
+#ifdef RASPA_WATER_CUFFTDX
+    value|=WaterCuFFTDx;
+#endif
     return value;
 }
 struct PathStats {
     unsigned long long pmeFirst{},active{},fusion{},retained{},fresh{};
     unsigned long long fullESP{},fullESPDirect{},espStencil{};
+    unsigned long long conditional{},overlap{},neighbor{},dx{},esp{},mixed{};
     int lastMesh[3]{};
     ~PathStats() {
         const char* flag=std::getenv("RASPA_MBX_CACHE_STATS");
+        if(flag && !std::strcmp(flag,"1") && (conditional || overlap || neighbor || dx || mixed || esp))
+            std::fprintf(stderr,"MBX_WATER_EXTENSIONS conditional=%llu permanent_overlap=%llu neighbor_pcg=%llu "
+                         "dx=%llu esp_guess=%llu mixed_guess=%llu\n",conditional,overlap,neighbor,dx,esp,mixed);
         if(flag && !std::strcmp(flag,"1") && (fullESP || fullESPDirect))
             std::fprintf(stderr,"MBX_WATER_ESP full=%llu direct=%llu pressure=%llu mesh=%dx%dx%d\n",
                          fullESP,fullESPDirect,espStencil,lastMesh[0],lastMesh[1],lastMesh[2]);
@@ -64,7 +77,12 @@ extern "C" unsigned mbx_exchange_water_acceleration(unsigned modes) noexcept {
     return old;
 }
 thread_local bool nativeCGInitialGuess = false;
+thread_local bool cellListRequested = false;
 thread_local double* saveChargePotential = nullptr;
+// Set by the periodic-water derivative path. The gather is bitwise identical.
+#define MBX_HAS_WATER_DERIVATIVE_FAST_GATHER 1
+thread_local bool derivativeFastGather = false;
+extern "C" void mbx_set_water_derivative_fast_gather(int enable) noexcept { derivativeFastGather = enable != 0; }
 constexpr int threads = 128;
 // Four electrostatic sites per water, each with three components. The
 // largest launch rounds that component count up to a whole block.
@@ -156,8 +174,16 @@ struct WaterESPGrid {
         target.prepare(n,xyz,cell,dims,water_esp::windowSize,1./cutoff,weights.data(),true);
     }
 };
+#include "permanent_streams.cuh"
+#include "water_predictor.cuh"
 struct Work {
     WaterESPGrid espGrid;
+    Predictor predictor;
+    PermanentStreams permanentStreams;
+    water_cells::List bulkCells;
+    periodic_cells::List frameworkCells{"WATER_FRAMEWORK"};
+    molecular_pcg::NeighborPCG neighborPCG;
+    molecular_pcg::ConditionalPCG conditional;
     FieldCache fields;
     unsigned paths{};
     GeometryCache siteCache;
@@ -178,7 +204,11 @@ struct Work {
         phi.reserve(n); field.reserve(3*n); mu.reserve(3*n); partial.reserve((3*n+threads-1)/threads);
         if (exact) {
             pairs.reserve(size_t(n)*n); neighbor_count.reserve(n); physical.reserve(3*n);
-            rec_field.reserve(3*n); residual.reserve(3*n); p.reserve(3*n); ap.reserve(3*n);
+            const size_t prevRecCap = rec_field.capacity;
+            rec_field.reserve(3*n);
+            if (rec_field.capacity > prevRecCap)
+                check(cudaMemset(rec_field.p,0,rec_field.capacity*sizeof(double)),"zero water reciprocal field");
+            residual.reserve(3*n); p.reserve(3*n); ap.reserve(3*n);
         }
         steps.reserve(1);
     }
@@ -252,13 +282,13 @@ __device__ double3 image(double x, double y, double z, const FrameworkCell& cell
 
 // One block per receiving site. Ordered tiles compact the dipole tensors on the
 // GPU so all later SCF matvecs visit the same neighboring sites in the same order.
-template<bool reuseTensors, bool useTable, bool reusePermanent, bool esp, class Geometry>
+template<bool reuseTensors, bool useTable, bool reusePermanent, bool esp, class Geometry, class Candidates>
 __global__ void real_permanent(int n, const double3* xyz, const double* q,
                   const double* factor, Geometry cell, double cutoff2, double alpha,
                   double acc, double gamma34, bool exact, double* phi, double3* field,
                   TensorPair* tensors, int* nrows, double2* memo, const unsigned char* same, const double2* dampingTable,
                   double2* permanent, unsigned* neighbors, const unsigned char* stationary, double4* realPart,
-                  CleanRows rows, bool inducedOnly) {
+                  CleanRows rows, bool inducedOnly, Candidates cells) {
     int i=blockIdx.x, tid=threadIdx.x;
     const double3 ri=xyz[i];
     // Rows with no changed source in either sphere retain the previous
@@ -291,7 +321,9 @@ __global__ void real_permanent(int n, const double3* xyz, const double* q,
         const size_t word=size_t(i)*words+j/32;
         const bool retained=neighbors && j<n && stationary[i] && stationary[j];
         const bool neighbor=retained && (neighbors[word] & (1u<<(j%32)));
-        if(j<n && i!=j && (!retained || neighbor)) {
+        // Cached adjacency is already exact for stationary sites. Only
+        // newly tested pairs need the broader spatial candidate filter.
+        if(j<n && i!=j && (retained ? neighbor : cells.includes(i,j))) {
             const double3 rj=xyz[j];
             if constexpr (framework)
                 r=image(ri.x-rj.x,ri.y-rj.y,ri.z-rj.z,cell);
@@ -316,67 +348,76 @@ __global__ void real_permanent(int n, const double3* xyz, const double* q,
                 radial=t.x;
                 iso=t.y;
             } else {
-                const double dist=sqrt(r2), ri1=rsqrt(r2), ri2=ri1*ri1;
-                const double arg=alpha*dist;
-                const auto split=esp ? water_esp::radial(dist,sqrt(cutoff2)) : water_esp::Radial{};
-                const double h=esp ? split.h : 2*invsqrtpi*alpha*exp(-arg*arg);
-                double inv_a, inv_a2;
-                bool damped;
-                if constexpr (useTable) {
-                    const double2 entry = dampingTable[(i % 4)*4+(j % 4)];
-                    damped = entry.x >= 0.0;
-                    inv_a = damped ? entry.x : 0.0;
-                    inv_a2 = entry.y;
-                } else {
-                    const double fac = factor[i]*factor[j];
-                    damped = fac > DBL_EPSILON;
-                    inv_a = damped ? pow(fac,-1.0/6.0) : 0.0;
-                    inv_a2 = inv_a*inv_a;
+                const double qj=q[j];
+                const bool needCharge=!useTable || reusePermanent || qj!=0.0 || !(r2>1.e-60);
+                const bool needTensor=exact && !(reuseTensors && same[i] && same[j]);
+                if(exact && !needTensor) {
+                    const double2 saved=memo[size_t(i)*n+j];
+                    radial=saved.x;
+                    iso=saved.y;
                 }
-                const double arg4=r2*r2*inv_a2*inv_a2;
-                const bool intra=(i/4==j/4);
-                const double alpha3=alpha*alpha*alpha;
-                // Water charge exclusions and Thole parameters are unchanged.
-                const double dipoleDamping=intra && ((i%4)==0 || (j%4)==0) ? 0.626 : 0.055;
-                const bool espContact=esp && damped && r2 < 1.e-6*cutoff2;
-                const auto finite=espContact ?
-                    water_esp::dampedContact(dist,sqrt(cutoff2),inv_a2,intra ? 0. : acc,dipoleDamping) :
-                    water_esp::DampedContact{};
-                const double erfc_arg=esp ? 0. : erfc(arg);
-                const double v=esp ? (intra ? -water_esp::splitIntegralOverX(r2/cutoff2)/sqrt(cutoff2) :
-                                               split.potential) : (intra?-erf(arg):erfc_arg)*ri1;
-                const double damp=(intra||!damped)?0.0:exp(-acc*arg4);
-                // Two damped sites that are close: erfc(a) - exp(-u) is 1 - 1 there, over r and r^3 (and r^5 in the
-                // tensor below). With (1 - exp(-u)) / u and the Ewald part without its singularity nothing cancels:
-                // the forms of mbxRealPermanent in device/kernel_source.cpp. (Not further out: there the two parts
-                // are 1/r^3 each and their sum exp(-a^2).)
-                const bool contact=!esp && damped && arg<1.0;
-                double base=v-damp*ri1;
-                double radial_field=(base+h)*ri2;
-                if(espContact) {
-                    base=finite.potential;
-                    radial_field=finite.field;
-                } else if(intra && !esp) {
-                    // (-erf(a)/r + h) / r^2 without its difference
-                    radial_field=-alpha3*full_electrostatics::ewald_first(arg);
-                } else if(contact) {
-                    const double scale_charges=acc*inv_a2*inv_a2;
-                    const double decay_charges=full_electrostatics::decay(acc*arg4);
-                    base=scale_charges*r2*dist*decay_charges-erf(arg)*ri1;
-                    radial_field=scale_charges*dist*decay_charges-alpha3*full_electrostatics::ewald_first(arg);
-                }
-                const double s0=base+((intra||!damped)?0.0:pow(acc,0.25)*inv_a*gamma34*gamma_q34(acc*arg4,gamma34));
-                if constexpr (reusePermanent) permanent[size_t(i)*n+j]=make_double2(s0,radial_field);
-                const double e=q[j]*radial_field;
-                sumphi+=q[j]*s0;
-                x+=r.x*e; y+=r.y*e; z+=r.z*e;
-                if(exact) {
-                    const size_t key = size_t(i)*n+j;
-                    if (reuseTensors && same[i] && same[j]) {
-                        const double2 saved = memo[key];
-                        radial=saved.x;
-                        iso=saved.y;
+                if(needCharge || needTensor) {
+                    const double dist=sqrt(r2), ri1=rsqrt(r2), ri2=ri1*ri1;
+                    const double arg=alpha*dist;
+                    const auto split=esp ? water_esp::radial(dist,sqrt(cutoff2)) : water_esp::Radial{};
+                    const double h=esp ? split.h : 2*invsqrtpi*alpha*exp(-arg*arg);
+                    double inv_a, inv_a2;
+                    bool damped;
+                    if constexpr (useTable) {
+                        const double2 entry = dampingTable[(i % 4)*4+(j % 4)];
+                        damped = entry.x >= 0.0;
+                        inv_a = damped ? entry.x : 0.0;
+                        inv_a2 = entry.y;
                     } else {
+                        const double fac = factor[i]*factor[j];
+                        damped = fac > DBL_EPSILON;
+                        inv_a = damped ? pow(fac,-1.0/6.0) : 0.0;
+                        inv_a2 = inv_a*inv_a;
+                    }
+                    const double arg4=r2*r2*inv_a2*inv_a2;
+                    const bool intra=(i/4==j/4);
+                    const double alpha3=alpha*alpha*alpha;
+                    // Water charge exclusions and Thole parameters are unchanged.
+                    const double dipoleDamping=intra && ((i%4)==0 || (j%4)==0) ? 0.626 : 0.055;
+                    const bool espContact=esp && damped && r2 < 1.e-6*cutoff2;
+                    const auto finite=espContact ?
+                        water_esp::dampedContact(dist,sqrt(cutoff2),inv_a2,intra ? 0. : acc,dipoleDamping) :
+                        water_esp::DampedContact{};
+                    const double erfc_arg=esp ? 0. : erfc(arg);
+                    const bool contact=!esp && damped && arg<1.0;
+                    if(needCharge) {
+                        const double v=esp ? (intra ? -water_esp::splitIntegralOverX(r2/cutoff2)/sqrt(cutoff2) :
+                                                       split.potential) : (intra?-erf(arg):erfc_arg)*ri1;
+                        const double damp=(intra||!damped)?0.0:exp(-acc*arg4);
+                        // Two damped sites that are close: erfc(a) - exp(-u) is 1 - 1 there, over r and r^3 (and r^5 in the
+                        // tensor below). With (1 - exp(-u)) / u and the Ewald part without its singularity nothing cancels:
+                        // the forms of mbxRealPermanent in device/kernel_source.cpp. (Not further out: there the two parts
+                        // are 1/r^3 each and their sum exp(-a^2).)
+                        double base=v-damp*ri1;
+                        double radial_field=(base+h)*ri2;
+                        if(espContact) {
+                            base=finite.potential;
+                            radial_field=finite.field;
+                        } else if(intra && !esp) {
+                            // (-erf(a)/r + h) / r^2 without its difference
+                            radial_field=-alpha3*full_electrostatics::ewald_first(arg);
+                        } else if(contact) {
+                            const double scale_charges=acc*inv_a2*inv_a2;
+                            const double decay_charges=full_electrostatics::decay(acc*arg4);
+                            base=scale_charges*r2*dist*decay_charges-erf(arg)*ri1;
+                            radial_field=scale_charges*dist*decay_charges-alpha3*full_electrostatics::ewald_first(arg);
+                        }
+                        // acc^(1/4) * inv_a * Gamma(3/4, acc*arg4) < exp(-acc*arg4) / r = damp * ri1.
+                        // Below 2^-56 * |base| (<= 1/8 ulp(base)), adding the tail rounds back to base.
+                        const bool skipGamma=useTable && (damp*ri1 <= 0.0625*DBL_EPSILON*fabs(base));
+                        const double s0=base+((intra||!damped||skipGamma)?0.0:pow(acc,0.25)*inv_a*gamma34*gamma_q34(acc*arg4,gamma34));
+                        if constexpr (reusePermanent) permanent[size_t(i)*n+j]=make_double2(s0,radial_field);
+                        const double e=qj*radial_field;
+                        sumphi+=qj*s0;
+                        x+=r.x*e; y+=r.y*e; z+=r.z*e;
+                    }
+                    if(needTensor) {
+                        const size_t key = size_t(i)*n+j;
                         const double add=dipoleDamping;
                         const double u=add*arg4;
                         const double b1=((esp ? split.potential : erfc_arg*ri1)+h)*ri2;
@@ -449,15 +490,23 @@ __global__ void initial_mu(int dims,const double* pol,const double* ef,bool exac
     if (exact) mu[i] = (nativeGuess ? p : sqrt(p)) * ef[i];
     else mu[i] = 0.8 * p * ef[i];
 }
-__global__ void scale(int dims,const double* pol,const double* v,double* physical) {
+__global__ void scale(int dims,const double* pol,const double* v,double* physical,const int* stopped=nullptr) {
+    if(stopped && *stopped) return;
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i<dims) physical[i]=sqrt(pol[i/3])*v[i];
 }
-template<bool realOnly>
+template<bool realOnly, bool guardZeroPol=false>
 __global__ void apply_field(int n, const TensorPair* pairs, const int* counts,
                             const double3* v, const double3* recip, double self,
-                            const double* pol,const double3* original,double3* out) {
+                            const double* pol,const double3* original,double3* out,const int* stopped=nullptr) {
+    if(stopped && *stopped) return;
     const int i=blockIdx.x, t=threadIdx.x;
+    if constexpr (!realOnly && guardZeroPol) {
+        if(pol[i]==0.0) {
+            if(!t) out[i]=original[i];
+            return;
+        }
+    }
     double x=0,y=0,z=0;
     for(int k=t;k<counts[i];k+=blockDim.x) {
         const TensorPair cp=pairs[size_t(i)*n+k];
@@ -478,12 +527,20 @@ __global__ void apply_field(int n, const TensorPair* pairs, const int* counts,
     }
 }
 // Keep the additions and symmetric scaling in the same order as apply_field.
+template<bool guardZeroPol=false>
 __global__ void combine_field(int n,const double3* real,const double3* recip,const double3* physical,
-                              double self,const double* pol,const double3* original,double3* out) {
+                              double self,const double* pol,const double3* original,double3* out,
+                              const int* stopped=nullptr) {
+    if(stopped && *stopped) return;
     const int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i>=n)return;
-    const double x=real[i].x,y=real[i].y,z=real[i].z,sq=sqrt(pol[i]);
-    const double3 u=physical[i], rec=recip[i], orig=original[i];
+    const double p=pol[i];
+    const double3 orig=original[i];
+    if constexpr (guardZeroPol) {
+        if(p==0.0) { out[i]=orig; return; }
+    }
+    const double x=real[i].x,y=real[i].y,z=real[i].z,sq=sqrt(p);
+    const double3 u=physical[i], rec=recip[i];
     out[i]=make_double3(orig.x-sq*(x+rec.x+self*u.x),orig.y-sq*(y+rec.y+self*u.y),
                         orig.z-sq*(z+rec.z+self*u.z));
 }
@@ -506,26 +563,29 @@ __global__ void update_direction(int dims,const Steps* s,const double* r,double*
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i<dims) p[i]=r[i]+(s->next_r2/s->r2)*p[i];
 }
-__global__ void dot_partial(int n,const double* a,const double* b,double* partial) {
+__global__ void dot_partial(int n,const double* a,const double* b,double* partial,const int* stopped=nullptr) {
+    if(stopped && *stopped) return;
     __shared__ double scratch[threads/32];
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     double val=i<n?a[i]*b[i]:0.;
     val=block_sum(val,scratch);
     if(!threadIdx.x) partial[blockIdx.x]=val;
 }
-__global__ void finish_dot(int n,const double* partial,double* out) {
+__global__ void finish_dot(int n,const double* partial,double* out,const int* stopped=nullptr) {
+    if(stopped && *stopped) return;
     __shared__ double scratch[threads/32];
     double v=0;
     for(int i=threadIdx.x;i<n;i+=blockDim.x) v+=partial[i];
     v=block_sum(v,scratch);
     if(!threadIdx.x) *out=v;
 }
-void dot(Work& w,int n,const double* a,const double* b,double* out,cudaStream_t stream=nullptr) {
+void dot(Work& w,int n,const double* a,const double* b,double* out,cudaStream_t stream=nullptr,
+         const int* stopped=nullptr) {
     int blocks=(n+threads-1)/threads;
     // The split, fused p^T A p matvec already wrote these partials.
     if(!(w.paths & WaterPCGFusion) || !mbx_gpu::inductionStreamOverlap || a!=w.p.p || b!=w.ap.p)
-        dot_partial<<<blocks,threads,0,stream>>>(n,a,b,w.partial.p);
-    finish_dot<<<1,threads,0,stream>>>(blocks,w.partial.p,out);
+        dot_partial<<<blocks,threads,0,stream>>>(n,a,b,w.partial.p,stopped);
+    finish_dot<<<1,threads,0,stream>>>(blocks,w.partial.p,out,stopped);
 }
 __global__ void finish_energy(Steps* s,double coulomb,bool framework) {
     s->ep*=0.5*coulomb;
@@ -534,32 +594,52 @@ __global__ void finish_energy(Steps* s,double coulomb,bool framework) {
     else s->ext=0.0;
 }
 #include "water_combined_dot.cuh"
-void matvec(Work& w,int n,double self,const double* v,cudaStream_t mainStream=nullptr) {
-    scale<<<(3*n+threads-1)/threads,threads,0,mainStream>>>(3*n,w.pol.p,v,w.physical.p);
+void matvec(Work& w,int n,double self,const double* v,cudaStream_t mainStream=nullptr,const int* stopped=nullptr) {
+    scale<<<(3*n+threads-1)/threads,threads,0,mainStream>>>(3*n,w.pol.p,v,w.physical.p,stopped);
     const bool split=mbx_gpu::inductionStreamOverlap;
+    const bool guardPol=w.reciprocal.skippingMSite();
     auto& streams=w.inductionStreams;
     if(!mainStream) streams.prepare(n,split);
     streams.apply(split,
-        [&]{w.reciprocal.apply(nullptr,w.physical.p,nullptr,w.rec_field.p,mainStream);},
+        [&]{w.reciprocal.apply(nullptr,w.physical.p,nullptr,w.rec_field.p,mainStream,stopped);},
         [&](cudaStream_t stream){
             apply_field<true><<<n,threads,0,stream>>>(n,w.pairs.p,w.neighbor_count.p,(double3*)w.physical.p,
-                                       nullptr,0.,nullptr,nullptr,streams.parts.p);
+                                       nullptr,0.,nullptr,nullptr,streams.parts.p,stopped);
         },
         [&]{
             if((w.paths & WaterPCGFusion) && v==w.p.p) {
-                combineAndDot<<<(3*n+threads-1)/threads,threads,0,mainStream>>>(3*n,
-                    (const double*)streams.parts.p,w.rec_field.p,w.physical.p,self,w.pol.p,v,w.ap.p,w.partial.p);
+                if(guardPol)
+                    combineAndDot<true><<<(3*n+threads-1)/threads,threads,0,mainStream>>>(3*n,
+                        (const double*)streams.parts.p,w.rec_field.p,w.physical.p,self,w.pol.p,v,w.ap.p,w.partial.p,stopped);
+                else
+                    combineAndDot<false><<<(3*n+threads-1)/threads,threads,0,mainStream>>>(3*n,
+                        (const double*)streams.parts.p,w.rec_field.p,w.physical.p,self,w.pol.p,v,w.ap.p,w.partial.p,stopped);
                 return;
             }
-            combine_field<<<(n+threads-1)/threads,threads,0,mainStream>>>(n,streams.parts.p,(double3*)w.rec_field.p,
-                       (double3*)w.physical.p,self,w.pol.p,(const double3*)v,(double3*)w.ap.p);
+            if(guardPol)
+                combine_field<true><<<(n+threads-1)/threads,threads,0,mainStream>>>(n,streams.parts.p,(double3*)w.rec_field.p,
+                           (double3*)w.physical.p,self,w.pol.p,(const double3*)v,(double3*)w.ap.p,stopped);
+            else
+                combine_field<false><<<(n+threads-1)/threads,threads,0,mainStream>>>(n,streams.parts.p,(double3*)w.rec_field.p,
+                           (double3*)w.physical.p,self,w.pol.p,(const double3*)v,(double3*)w.ap.p,stopped);
         },
         [&]{
-            apply_field<false><<<n,threads,0,mainStream>>>(n,w.pairs.p,w.neighbor_count.p,(double3*)w.physical.p,
-                                     (double3*)w.rec_field.p,self,w.pol.p,(const double3*)v,(double3*)w.ap.p);
+            if(guardPol)
+                apply_field<false,true><<<n,threads,0,mainStream>>>(n,w.pairs.p,w.neighbor_count.p,(double3*)w.physical.p,
+                                         (double3*)w.rec_field.p,self,w.pol.p,(const double3*)v,(double3*)w.ap.p,stopped);
+            else
+                apply_field<false,false><<<n,threads,0,mainStream>>>(n,w.pairs.p,w.neighbor_count.p,(double3*)w.physical.p,
+                                         (double3*)w.rec_field.p,self,w.pol.p,(const double3*)v,(double3*)w.ap.p,stopped);
         },mainStream,(w.paths & WaterPMEFirst)!=0);
 }
+#include "water_predictor_step.cuh"
 }  // namespace water_full
+
+extern "C" int mbx_gpu_set_water_real_space_cell_list(int enabled) noexcept {
+    const bool previous = water_full::cellListRequested;
+    water_full::cellListRequested = enabled != 0;
+    return previous;
+}
 
 extern "C" int mbx_gpu_water_set_native_cg(int enabled) noexcept {
     const bool saved = water_full::nativeCGInitialGuess;
@@ -601,8 +681,11 @@ static void solveWater(bool withFramework,int nmol,const double* xyz,const doubl
             throw std::invalid_argument("bulk-water GPU solver requires an orthorhombic cell");
     }
     // (a coordinate that is not a number has no mesh point: its index would be outside the mesh)
-    for(long k=0;k<3L*4*nmol;++k) if(!std::isfinite(xyz[k]))
-        throw std::invalid_argument("nonfinite water site coordinate");
+    double maxCoordinate=0.0;
+    for(long k=0;k<3L*4*nmol;++k) {
+        if(!std::isfinite(xyz[k])) throw std::invalid_argument("nonfinite water site coordinate");
+        if(cellListRequested) maxCoordinate=std::max(maxCoordinate,std::abs(xyz[k]));
+    }
     const int n=4*nmol, dims=3*n, blocks=(dims+threads-1)/threads;
     const double lengths[]={box[0],box[4],box[8]};
     Work& w = full_electrostatics::workspace<Work>();
@@ -613,10 +696,25 @@ static void solveWater(bool withFramework,int nmol,const double* xyz,const doubl
     // Include the direct-only decomposition printed after the MC run.
     const bool esp=!withFramework && activeRequest && (accelerationModes & WaterESP);
     const unsigned paths=req ? accelerationModes : (esp ? WaterESP : 0u);
+    const bool conditional=paths & WaterConditionalGraph;
+    const bool overlap=paths & WaterPermanentOverlap;
+    const bool neighborPCG=paths & WaterNeighborPCG;
+    const bool predict=paths & (WaterMixedGuess|WaterESPGuess);
+    const bool dx=paths & WaterCuFFTDx;
+    if((esp && (predict || dx)) || ((paths & WaterMixedGuess) && (paths & WaterESPGuess)))
+        throw std::invalid_argument("Select at most one water predictor and use PME for predictors and cuFFTDx");
+    if(dx && (mesh[0]!=63 || mesh[1]!=63 || mesh[2]!=63))
+        throw std::invalid_argument("Water cuFFTDx requires a 63 x 63 x 63 PME mesh");
+    if((conditional || neighborPCG) && mbx_gpu::fp32DefectCorrection)
+        throw std::invalid_argument("Conditional and neighbor PCG require the FP64 iteration loop");
+    w.reciprocal.useDx=dx;
     // A negative cache key distinguishes the ESP operator even at equal mesh dimensions.
     const double splitKey=esp ? -1./cutoff : alpha;
+    bool zeroMPol = (n % 4 == 0);
+    if(zeroMPol && ((paths & WaterPolarizableSitesOnly) || (req && req->fastInterpolation)))
+        for(int i=3;i<n;i+=4) if(pol[i]!=0.) { zeroMPol=false; break; }
     bool compact=paths & WaterPolarizableSitesOnly;
-    if(compact) for(int i=3;i<n;i+=4) if(pol[i]!=0.) { compact=false; break; }
+    if(!zeroMPol) compact=false;
     const unsigned selected=compact ? paths : paths & ~WaterPolarizableSitesOnly;
     if(w.paths!=selected) ++w.reciprocal.graphGeneration;
     const bool samePath=w.paths==selected;
@@ -632,7 +730,8 @@ static void solveWater(bool withFramework,int nmol,const double* xyz,const doubl
     if(geometryCached)
         w.siteCache.prepare(n,xyz,pol,polfac,lengths,cutoff,splitKey,acc,gamma34,neighbors,blocksCached);
     else w.siteCache.valid=false;
-    w.reciprocal.selectGather(req && req->fastInterpolation);
+    const bool skipMSite = req && req->fastInterpolation && zeroMPol && !mbx_gpu::fp32DefectCorrection;
+    w.reciprocal.selectGather((req && req->fastInterpolation) || derivativeFastGather, skipMSite);
     w.xyz.upload(xyz,dims);
     w.parameters.update(w.charge,w.pol,w.factor,q,pol,polfac,n);
     if(esp) {
@@ -657,7 +756,7 @@ static void solveWater(bool withFramework,int nmol,const double* xyz,const doubl
             check(cudaMemcpyAsync(saveChargePotential,w.phi.p,n*sizeof(double),cudaMemcpyDeviceToDevice),
                   "save reciprocal charge potential");
     };
-    reciprocalPermanent();
+    if(!overlap) reciprocalPermanent();
     bool reusePermanent = mbx_gpu::reuseWaterPermanent;
     const bool reuseTensors = !withFramework && exact && mbx_gpu::reuseWaterPairTensors &&
         w.tensorMemo.prepare(n,xyz,polfac,lengths,cutoff,splitKey,acc,gamma34,reusePermanent);
@@ -666,19 +765,27 @@ static void solveWater(bool withFramework,int nmol,const double* xyz,const doubl
     CleanRows rows;
     const bool reuseField=(paths & WaterIncrementalField) && reuseTensors && reusePermanent;
     if(reuseField) rows=w.fields.begin(fieldMatch,n,w.tensorMemo.same,q);
+    // Build on the input stream before the optional permanent-field fork.
+    water_cells::View cells{};
+    if(cellListRequested && !withFramework)
+        cells=w.bulkCells.prepare(n,reinterpret_cast<const double3*>(w.xyz.p),lengths,cutoff,maxCoordinate);
     auto realPermanent = [&](cudaStream_t stream,double4* realPart) {
-        auto kernel = [&](auto reuse, auto table, auto permanent, auto prolate) {
+        auto kernel = [&](auto reuse, auto table, auto permanent, auto prolate, auto candidates) {
             real_permanent<decltype(reuse)::value,decltype(table)::value,decltype(permanent)::value,decltype(prolate)::value><<<n,threads,0,stream>>>(
                 n,(double3*)w.xyz.p,w.charge.p,w.factor.p,make_double3(lengths[0],lengths[1],lengths[2]),
                 cutoff*cutoff,alpha,acc,gamma34,exact!=0,w.phi.p,(double3*)w.field.p,w.pairs.p,
                 w.neighbor_count.p,reuse ? w.tensorMemo.coefficients.p : nullptr,
                 reuse ? w.tensorMemo.reuse.p : nullptr,table ? w.dampingTable.device.p : nullptr,
                 permanent ? w.tensorMemo.permanent.p : nullptr,
-                neighbors ? w.siteCache.adjacency.p : nullptr, neighbors ? w.siteCache.device.p : nullptr,realPart,rows,compact);
+                neighbors ? w.siteCache.adjacency.p : nullptr, neighbors ? w.siteCache.device.p : nullptr,realPart,rows,compact,candidates);
         };
         auto dispatch = [&](auto reuse, auto table, auto permanent) {
-            if(esp) kernel(reuse,table,permanent,std::true_type{});
-            else kernel(reuse,table,permanent,std::false_type{});
+            auto dispatchCells = [&](auto prolate) {
+                if(cells.bins) kernel(reuse,table,permanent,prolate,cells);
+                else kernel(reuse,table,permanent,prolate,periodic_cells::Dense{});
+            };
+            if(esp) dispatchCells(std::true_type{});
+            else dispatchCells(std::false_type{});
         };
         auto launch = [&](auto reuse, auto permanent) {
             if (useTable) dispatch(reuse, std::true_type{}, permanent);
@@ -691,10 +798,20 @@ static void solveWater(bool withFramework,int nmol,const double* xyz,const doubl
     if(withFramework) {
         // Bulk cache keys store only three box lengths. Use live lattice
         // vectors and fresh tensor rows when the cell can be triclinic.
-        real_permanent<false,false,false,false><<<n,threads>>>(
-            n,(double3*)w.xyz.p,w.charge.p,w.factor.p,cell,cutoff*cutoff,alpha,acc,gamma34,exact!=0,
-            w.phi.p,(double3*)w.field.p,w.pairs.p,w.neighbor_count.p,
-            nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,rows,false);
+        periodic_cells::View periodic{};
+        if(cellListRequested)
+            periodic=w.frameworkCells.prepare(n,reinterpret_cast<const double3*>(w.xyz.p),inverse,cutoff,maxCoordinate);
+        auto launchFramework = [&](auto candidates) {
+            real_permanent<false,false,false,false><<<n,threads>>>(
+                n,(double3*)w.xyz.p,w.charge.p,w.factor.p,cell,cutoff*cutoff,alpha,acc,gamma34,exact!=0,
+                w.phi.p,(double3*)w.field.p,w.pairs.p,w.neighbor_count.p,
+                nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,rows,false,candidates);
+        };
+        if(periodic.siteBins) launchFramework(periodic);
+        else launchFramework(periodic_cells::Dense{});
+    } else if(overlap) {
+        w.permanentStreams.apply(n,realPermanent,reciprocalPermanent,w.phi.p,
+                                 reinterpret_cast<double3*>(w.field.p));
     } else realPermanent(nullptr,nullptr);
     if(reuseField)
         check(cudaMemcpyAsync(w.fields.previous.p,w.xyz.p,sizeof(double)*dims,cudaMemcpyDeviceToDevice),
@@ -716,13 +833,20 @@ static void solveWater(bool withFramework,int nmol,const double* xyz,const doubl
         if(warm) w.warm.begin(*req,n,pol,polfac,lengths,mesh,cutoff,splitKey,acc,gamma34,w.mu.p);
         matvec(w,n,self,w.mu.p);
         init_residual<<<blocks,threads>>>(dims,w.pol.p,w.field.p,w.ap.p,w.residual.p,w.p.p);
+        if(predict) {
+            if(!geometryGuess && !blocksCached) molecular_pcg::factorMolecules<4>(w,n);
+            predictCorrection(w,n,lengths,alpha,cutoff,self,tolerance,(paths & WaterESPGuess)!=0);
+        }
         if (mbx_gpu::molecularPCG) {
             molecular_pcg::solve<4>(w,n,tolerance,self,maxiter,
-                [&](const double* v,cudaStream_t stream=nullptr) { matvec(w,n,self,v,stream); },
-                [&](const double* a,const double* b,double* result,cudaStream_t stream=nullptr) { dot(w,dims,a,b,result,stream); },
+                [&](const double* v,cudaStream_t stream=nullptr,const int* stopped=nullptr) { matvec(w,n,self,v,stream,stopped); },
+                [&](const double* a,const double* b,double* result,cudaStream_t stream=nullptr,const int* stopped=nullptr) {
+                    dot(w,dims,a,b,result,stream,stopped);
+                },
                 [&] { init_residual<<<blocks,threads>>>(dims,w.pol.p,w.field.p,w.ap.p,w.residual.p,w.p.p); },
-                mbx_gpu::batchInductionChecks,iterations,residual,geometryGuess || blocksCached,checks,
-                (paths & WaterPCGFusion)!=0,(paths & WaterPMEFirst)!=0);
+                mbx_gpu::batchInductionChecks,iterations,residual,geometryGuess || blocksCached || predict,checks,
+                (paths & WaterPCGFusion)!=0,(paths & WaterPMEFirst)!=0,
+                conditional ? &w.conditional : nullptr,neighborPCG ? &w.neighborPCG : nullptr);
         } else if (mbx_gpu::batchInductionChecks) {
             dot(w,dims,w.residual.p,w.residual.p,&s->r2);
             induction_checks::solve(s,tolerance,maxiter,[&] {
@@ -798,6 +922,10 @@ static void solveWater(bool withFramework,int nmol,const double* xyz,const doubl
     }
     if (warm) w.warm.entries[w.warm.pending].valid=true;
     if(req) {
+        pathStats.conditional+=conditional;
+        pathStats.overlap+=overlap;
+        pathStats.neighbor+=neighborPCG;
+        pathStats.dx+=dx;
         pathStats.pmeFirst+=bool(paths & WaterPMEFirst);
         pathStats.active+=compact;
         pathStats.fusion+=bool(paths & WaterPCGFusion);

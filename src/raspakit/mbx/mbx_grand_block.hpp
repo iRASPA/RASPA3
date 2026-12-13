@@ -33,6 +33,12 @@ void validateGrandBlock(const std::vector<System>& systems)
     throw std::invalid_argument("MBX blocks need the mutual induction: they are unsupported with "
                                 "'MBXMutualInduction' false");
 
+  if (s.mbxBlockClassicalReference.value_or(false) && s.mbxBlockGuestEwald.value_or(false))
+    throw std::invalid_argument("MBXBlockClassicalReference and MBXBlockGuestEwald are mutually exclusive");
+  if (s.mbxBlockClassicalReference.value_or(false) &&
+      (s.components.size() != 1 || s.components.front().atoms.size() != 3 ||
+       (s.components[0].name != "co2" && (s.components[0].name != "h2o" || s.framework))))
+    throw std::invalid_argument("The classical MBX block reference supports one rigid CO2 component or bulk rigid water");
   bool volume{}, exchange{};
   for (const Component& component : s.components)
   {
@@ -140,20 +146,23 @@ bool useGuestEwaldReference(const System& s)
 class BlockSurrogateScope
 {
  public:
-  BlockSurrogateScope(System& s, bool guestEwald = false)
+  BlockSurrogateScope(System& s, bool guestEwald = false, bool classical = false)
       : system(s),
         logEnabled(s.writeEnergyLog),
         surrogate(s.mbxBlockSurrogate),
+        classicalActive(s.mbxBlockClassicalActive),
         guestEwaldActive(s.mbxBlockGuestEwaldActive)
   {
     system.writeEnergyLog = false;  // Inner moves use the reference potential of the block.
-    system.mbxBlockSurrogate = true;
+    system.mbxBlockClassicalActive = classical;
+    system.mbxBlockSurrogate = !classical;
     system.mbxBlockGuestEwaldActive = guestEwald;
   }
   ~BlockSurrogateScope()
   {
     system.mbxBlockGuestEwaldActive = guestEwaldActive;
     system.mbxBlockSurrogate = surrogate;
+    system.mbxBlockClassicalActive = classicalActive;
     system.writeEnergyLog = logEnabled;
   }
   BlockSurrogateScope(const BlockSurrogateScope&) = delete;
@@ -162,6 +171,7 @@ class BlockSurrogateScope
   System& system;
   bool logEnabled;
   bool surrogate;
+  bool classicalActive;
   bool guestEwaldActive;
 };
 
@@ -192,18 +202,36 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
   const auto oldHash = trace ? blockPositionHash(s) : 0;
   const bool continuing = clock.candidate.has_value();
   if (!continuing)
-    clock.guestEwaldReference = useGuestEwaldReference(s);
+  {
+    clock.classicalReference = s.mbxBlockClassicalReference.value_or(false);
+    clock.guestEwaldReference = !clock.classicalReference && useGuestEwaldReference(s);
+    clock.pendingGPUPME = s.mbxUseGPUPME;
+    clock.pendingHostField = s.mbxBlockUsesHostField();
+  }
   else if (clock.guestEwaldReference)
   {
     if (const auto reason = s.mbxGuestEwaldIneligibility(); !reason.empty())
       throw std::runtime_error(std::format(
           "The pending MBX block uses the guest Ewald reference, but the system is not eligible now: {}", reason));
   }
+  // Earlier archives only recorded device choices on System. Preserve the existing
+  // restart checks for those runs, then pin the effective choices on the pending block.
+  if (continuing)
+  {
+    if (!clock.pendingGPUPME) clock.pendingGPUPME = s.mbxUseGPUPME;
+    if (!clock.pendingHostField) clock.pendingHostField = s.mbxBlockUsesHostField();
+    if (*clock.pendingGPUPME != s.mbxUseGPUPME || *clock.pendingHostField != s.mbxBlockUsesHostField())
+      throw std::runtime_error("A pending MBX block requires the original PME device and framework field mode");
+  }
   const bool guestEwald = clock.guestEwaldReference;
+  const bool classical = clock.classicalReference;
   if (!continuing && !clock.retainedInduction)
   {
     std::array<double, 7> retainedTerms{};
-    s.runningEnergies.mbxEnergy = mbxStateEnergy(s, &retainedTerms);
+    if (classical)
+      s.runningEnergies = s.computeMBXEnergies(nullptr, retainedTerms);
+    else
+      s.runningEnergies.mbxEnergy = mbxStateEnergy(s, &retainedTerms);
     clock.retainedInduction = retainedTerms[6] / Units::EnergyToKCalPerMol;
   }
   if (!continuing && guestEwald && !clock.retainedGap)
@@ -222,7 +250,7 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
   // Their endpoint corrections are the mutual induction and the full target-minus-reference gap, respectively.
   double candidateInduction{}, candidateMutual{}, logRatio{}, uniform{}, trialPotentialEnergy{};
   System::MBXGuestEwaldGap gap{};
-  double candidateGap{}, gapError{};
+  double candidateGap{}, gapError{}, candidateTarget{}, candidateReference{}, referenceDrift{};
   std::size_t candidateN{};
   std::uint64_t candidateHash{};
   bool accepted{};
@@ -230,8 +258,14 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
   try
   {
     {
-      BlockSurrogateScope surrogate(s, guestEwald);
-      if (!continuing)
+      BlockSurrogateScope surrogate(s, guestEwald, classical);
+      if (!continuing && classical)
+      {
+        s.runningEnergies = s.computeClassicalEnergies();
+        clock.oldGap = oldEnergy.potentialEnergy() - s.runningEnergies.potentialEnergy();
+        clock.oldInduction = *clock.retainedInduction;
+      }
+      else if (!continuing)
       {
         std::array<double, 7> referenceTerms{};
         s.runningEnergies.mbxEnergy = mbxStateEnergy(s, &referenceTerms);
@@ -278,8 +312,44 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
     candidateN = s.numberOfMolecules();
     if (trace) candidateHash = blockPositionHash(s);
     const double candidateSurrogate = s.runningEnergies.mbxEnergy + clock.restoredCorrection;
-    const double candidateMBX = mbxStateEnergy(s, &exactTerms);
-    candidateInduction = exactTerms[6] / Units::EnergyToKCalPerMol;
+    double candidateMBX{};
+    if (classical)
+    {
+      // Compare the sum of all accepted inner differences with an independent full classical evaluation.
+      // The classical grand-canonical moves use the same fugacity, volume, ideal reference weight and
+      // reverse Rosenbluth sampling as the target. Only the difference of potential energies remains.
+      const double incremental = s.runningEnergies.potentialEnergy();
+      candidateReference = s.computeClassicalEnergies().potentialEnergy();
+      referenceDrift = incremental - candidateReference;
+      if (!isFiniteDouble(referenceDrift) ||
+          std::abs(referenceDrift) > 1e-8 * std::max({1.0, std::abs(incremental), std::abs(candidateReference)}))
+        throw std::runtime_error(std::format("Classical MBX block reference energy drift: {}", referenceDrift));
+      // In this single-component rigid-molecule block the cell and site parameters are fixed.
+      // Compare every position, including N through the range length, before reusing a self-transition.
+      const bool unchanged = std::ranges::equal(s.atomData, std::get<0>(*clock.candidate), [](const Atom& a, const Atom& b)
+      {
+        return a.position.x == b.position.x && a.position.y == b.position.y && a.position.z == b.position.z;
+      });
+      if (unchanged)
+      {
+        s.runningEnergies = oldEnergy;
+        candidateInduction = clock.oldInduction;
+        if (s.writeEnergyLog) (void)mbxStateEnergy(s, &exactTerms);
+      }
+      else
+      {
+        s.runningEnergies = s.computeMBXEnergies(nullptr, exactTerms);
+        candidateInduction = exactTerms[6] / Units::EnergyToKCalPerMol;
+      }
+      candidateTarget = s.runningEnergies.potentialEnergy();
+      candidateGap = unchanged ? clock.oldGap : candidateTarget - candidateReference;
+      logRatio = -s.beta * (candidateGap - clock.oldGap);
+    }
+    else
+    {
+      candidateMBX = mbxStateEnergy(s, &exactTerms);
+      candidateInduction = exactTerms[6] / Units::EnergyToKCalPerMol;
+    }
     if (guestEwald)
     {
       // The memo gives the full terms of the evaluation above. The reference terms are recalculated from the
@@ -308,7 +378,7 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
       // restoredCorrection applies only to the check above, and not to the ratio.
       logRatio = -s.beta * (candidateGap - clock.oldGap);
     }
-    else
+    else if (!classical)
     {
       std::array<double, 7> referenceTerms{};
       {
@@ -330,7 +400,7 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
     // (not log(uniform): the uniform number can be zero, and the infinity of its logarithm is not defined under
     // the fast-math flags)
     accepted = uniform < MC_Moves::boundedExp(logRatio);
-    s.runningEnergies.mbxEnergy = candidateMBX;
+    if (!classical) s.runningEnergies.mbxEnergy = candidateMBX;
     if (collectWasteRecycling)
     {
       trialPotentialEnergy = s.runningEnergies.potentialEnergy();
@@ -363,7 +433,8 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
   if (production && accepted)
   {
     const auto component = s.components.size() == 1 ? 0uz : std::numeric_limits<std::size_t>::max();
-    s.writeAcceptedEnergyLog(guestEwald ? "cbmc_guest_ewald_block" : "cbmc_induction_block", component, s.runningEnergies, exactTerms,
+    const auto label = classical ? "cbmc_classical_block" : guestEwald ? "cbmc_guest_ewald_block" : "cbmc_induction_block";
+    s.writeAcceptedEnergyLog(label, component, s.runningEnergies, exactTerms,
                              s.runningEnergies.potentialEnergy() - oldEnergy.potentialEnergy(),
                              std::exp(std::min(0.0, logRatio)));
   }
@@ -373,8 +444,12 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
                  production ? "MBX_BLOCK" : "MBX_EQUIL_BLOCK", clock.completed, clock.length, oldN, candidateN, s.numberOfMolecules(), clock.insertions, clock.deletions,
                  clock.oldInduction, candidateInduction, logRatio, uniform, accepted ? 1 : 0,
                  oldHash, candidateHash, blockPositionHash(s), s.runningEnergies.potentialEnergy(),
-                 guestEwald ? clock.oldGap : clock.oldInduction - clock.oldDirect,
-                 guestEwald ? candidateGap : candidateMutual);
+                 guestEwald || classical ? clock.oldGap : clock.oldInduction - clock.oldDirect,
+                 guestEwald || classical ? candidateGap : candidateMutual);
+  if (trace && classical)
+    std::println(std::cout, "MBX_FF_BLOCK,{},{},{:.17g},{:.17g},{:.17g},{:.17g},{:.17g},{:.17g},{:.17g},{},{:.17g}",
+                 clock.completed, production ? 1 : 0, oldEnergy.potentialEnergy(), oldEnergy.potentialEnergy() - clock.oldGap,
+                 candidateTarget, candidateReference, s.beta, logRatio, uniform, accepted ? 1 : 0, referenceDrift);
   // Gaps, beta and the error in internal units; the energy terms in kcal/mol.
   if (trace && guestEwald)
     std::println(std::cout,

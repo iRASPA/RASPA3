@@ -16,7 +16,7 @@ namespace device_co2
 }
 #include "../water_solve_request.h"
 extern "C" unsigned mbx_water_current_modes() noexcept;
-namespace raspa_term_returns { bool deferPair(cudaEvent_t); }
+namespace raspa_term_returns { bool deferPair(cudaEvent_t); cudaStream_t shortRangeStream() noexcept; }
 namespace pp
 {
 using full_electrostatics::Buffer;
@@ -28,20 +28,80 @@ struct Slot
 struct Workspace
 {
   Slot slot[4];
-  cudaStream_t side{};
-  cudaEvent_t inputs{}, done{};
+  cudaStream_t side{}, lastStream{};
+  cudaEvent_t inputs{}, done{}, h2dDone{};
+  double* hostDoubles{};
+  size_t hostDoubleCap{};
+  int* hostInts{};
+  size_t hostIntCap{};
+  bool h2dPending{};
   unsigned long long forks{}, spread{};
-  void prepareSide() {
+  void syncStreams() {
+    if (lastStream) checkCuda(cudaStreamSynchronize(lastStream),"sync pair PIP stream");
+    if (side) checkCuda(cudaStreamSynchronize(side),"sync water dimer side stream");
+    h2dPending = false;
+  }
+  template <class T>
+  void reserveOnStream(Buffer<T>& buf, size_t count, cudaStream_t stream) {
+    if (count <= buf.capacity) return;
+    if (buf.p && (stream || lastStream || side)) syncStreams();
+    buf.reserve(count);
+  }
+  void waitH2D() {
+    if (!h2dPending) return;
+    checkCuda(cudaEventSynchronize(h2dDone),"wait pair PIP H2D stage");
+    h2dPending = false;
+  }
+  double* ensureHostDoubles(size_t count) {
+    if (count > hostDoubleCap) {
+      waitH2D();
+      const size_t cap = std::max<size_t>(count, std::max<size_t>(256, hostDoubleCap + hostDoubleCap / 2));
+      if (hostDoubles) { cudaFreeHost(hostDoubles); hostDoubles = nullptr; hostDoubleCap = 0; }
+      checkCuda(cudaMallocHost(&hostDoubles, cap * sizeof(double)),"allocate pinned pair PIP doubles");
+      hostDoubleCap = cap;
+    }
+    return hostDoubles;
+  }
+  int* ensureHostInts(size_t count) {
+    if (count > hostIntCap) {
+      waitH2D();
+      const size_t cap = std::max<size_t>(count, std::max<size_t>(256, hostIntCap + hostIntCap / 2));
+      if (hostInts) { cudaFreeHost(hostInts); hostInts = nullptr; hostIntCap = 0; }
+      checkCuda(cudaMallocHost(&hostInts, cap * sizeof(int)),"allocate pinned pair PIP ints");
+      hostIntCap = cap;
+    }
+    return hostInts;
+  }
+  void ensureH2DEvent() {
+    if (!h2dDone) checkCuda(cudaEventCreateWithFlags(&h2dDone,cudaEventDisableTiming),"create pair PIP H2D event");
+  }
+  void recordH2D(cudaStream_t stream) {
+    ensureH2DEvent();
+    checkCuda(cudaEventRecord(h2dDone,stream),"record pair PIP H2D event");
+    h2dPending = true;
+  }
+  void bindStream(cudaStream_t stream) {
+    if (lastStream != stream) {
+      syncStreams();
+      lastStream = stream;
+    }
+    waitH2D();
+  }
+  void prepareSide(cudaStream_t parentStream) {
     if (!side) checkCuda(cudaStreamCreateWithFlags(&side,cudaStreamNonBlocking),"water dimer stream");
     if (!inputs) checkCuda(cudaEventCreateWithFlags(&inputs,cudaEventDisableTiming),"water dimer inputs");
     if (!done) checkCuda(cudaEventCreateWithFlags(&done,cudaEventDisableTiming),"water dimer completion");
-    checkCuda(cudaEventRecord(inputs,nullptr),"record water dimer inputs");
+    checkCuda(cudaEventRecord(inputs,parentStream),"record water dimer inputs");
     checkCuda(cudaStreamWaitEvent(side,inputs,0),"wait on water dimer inputs");
   }
   ~Workspace() {
+    if(lastStream && cudaStreamSynchronize(lastStream)!=cudaSuccess) cudaGetLastError();
     if(side) { cudaStreamSynchronize(side); cudaStreamDestroy(side); }
     if(inputs) cudaEventDestroy(inputs);
     if(done) cudaEventDestroy(done);
+    if(h2dDone) cudaEventDestroy(h2dDone);
+    if(hostDoubles) cudaFreeHost(hostDoubles);
+    if(hostInts) cudaFreeHost(hostInts);
     if((spread || forks) && std::getenv("RASPA_MBX_CACHE_STATS"))
         std::fprintf(stderr,"MBX_WATER_DIMER_PATHS forks=%llu spread=%llu\n",forks,spread);
   }
@@ -385,38 +445,105 @@ extern "C" int raspa_pair_pip_evaluate(void* opaque, int water, int slot, int ba
                                        const int* keys, double* values)
 {
   auto& w = *static_cast<pp::Workspace*>(opaque);
+  const cudaStream_t stream = raspa_term_returns::shortRangeStream();
+  w.bindStream(stream);
   auto& target = w.slot[slot];
-  target.xyz.reserve(9 * size_t(n));
-  target.energy.reserve(size_t(n) * n);
-  if (!w.geometry || !std::equal(w.savedBox.begin(), w.savedBox.end(), box))
+  w.reserveOnStream(target.xyz, 9 * size_t(n), stream);
+  w.reserveOnStream(target.energy, size_t(n) * n, stream);
+  const bool updateCell = !w.geometry || !std::equal(w.savedBox.begin(), w.savedBox.end(), box);
+  const size_t xyzCount = base < 0 ? 9 * size_t(n) : (added >= 0 ? size_t(9) : size_t(0));
+  if (stream && (updateCell || xyzCount || npairs))
   {
-    w.box.upload(box, 9);
-    w.inv.upload(inv, 9);
-    std::copy_n(box, 9, w.savedBox.begin());
-    w.geometry = true;
-  }
-  if (base < 0)
-  {
-    target.xyz.upload(xyz, 9 * size_t(n));
-    pp::checkCuda(cudaMemset(target.energy.p, 0, size_t(n) * n * sizeof(double)), "clear PIP pair ledger");
+    if (updateCell)
+    {
+      w.reserveOnStream(w.box, 9, stream);
+      w.reserveOnStream(w.inv, 9, stream);
+    }
+    if (base >= 0 && added >= 0) w.reserveOnStream(w.moved, 9, stream);
+    if (npairs) w.reserveOnStream(w.keys, 2 * size_t(npairs), stream);
+    double* staged = (updateCell || xyzCount) ? w.ensureHostDoubles((updateCell ? 18 : 0) + xyzCount) : nullptr;
+    int* stagedKeys = npairs ? w.ensureHostInts(2 * size_t(npairs)) : nullptr;
+    w.ensureH2DEvent();
+    struct H2DFailGuard {
+      cudaStream_t s;
+      ~H2DFailGuard() { if (s && cudaStreamSynchronize(s) != cudaSuccess) cudaGetLastError(); }
+    } h2dGuard{stream};
+    if (updateCell || xyzCount)
+    {
+      size_t off = 0;
+      if (updateCell)
+      {
+        std::memcpy(staged, box, 9 * sizeof(double));
+        std::memcpy(staged + 9, inv, 9 * sizeof(double));
+        pp::checkCuda(cudaMemcpyAsync(w.box.p, staged, 9 * sizeof(double), cudaMemcpyHostToDevice, stream),
+                      "upload PIP box");
+        pp::checkCuda(cudaMemcpyAsync(w.inv.p, staged + 9, 9 * sizeof(double), cudaMemcpyHostToDevice, stream),
+                      "upload PIP inverse box");
+        std::copy_n(box, 9, w.savedBox.begin());
+        w.geometry = true;
+        off = 18;
+      }
+      if (base < 0)
+      {
+        std::memcpy(staged + off, xyz, xyzCount * sizeof(double));
+        pp::checkCuda(cudaMemcpyAsync(target.xyz.p, staged + off, xyzCount * sizeof(double), cudaMemcpyHostToDevice,
+                                      stream),
+                      "upload PIP coordinates");
+      }
+      else if (added >= 0)
+      {
+        std::memcpy(staged + off, xyz, 9 * sizeof(double));
+        pp::checkCuda(cudaMemcpyAsync(w.moved.p, staged + off, 9 * sizeof(double), cudaMemcpyHostToDevice, stream),
+                      "upload moved PIP coordinates");
+      }
+    }
+    if (npairs)
+    {
+      std::memcpy(stagedKeys, keys, 2 * size_t(npairs) * sizeof(int));
+      pp::checkCuda(cudaMemcpyAsync(w.keys.p, stagedKeys, 2 * size_t(npairs) * sizeof(int), cudaMemcpyHostToDevice,
+                                    stream),
+                    "upload PIP pair keys");
+    }
+    w.recordH2D(stream);
+    h2dGuard.s = nullptr;
   }
   else
   {
-    if (added >= 0) w.moved.upload(xyz, 9);
-    pp::coordinates<<<(9 * n + 127) / 128, 128>>>(n, w.slot[base].xyz.p, w.moved.p, target.xyz.p, removed, added);
-    pp::copySurvivors<<<(size_t(n) * n + 127) / 128, 128>>>(n, prev, removed, added, w.slot[base].energy.p,
-                                                            target.energy.p);
+    if (updateCell)
+    {
+      w.box.upload(box, 9);
+      w.inv.upload(inv, 9);
+      std::copy_n(box, 9, w.savedBox.begin());
+      w.geometry = true;
+    }
+    if (base < 0)
+      target.xyz.upload(xyz, 9 * size_t(n));
+    else if (added >= 0)
+      w.moved.upload(xyz, 9);
+    if (npairs) w.keys.upload(keys, 2 * size_t(npairs));
+  }
+  if (base < 0)
+  {
+    pp::checkCuda(stream ? cudaMemsetAsync(target.energy.p, 0, size_t(n) * n * sizeof(double), stream)
+                         : cudaMemset(target.energy.p, 0, size_t(n) * n * sizeof(double)),
+                  "clear PIP pair ledger");
+  }
+  else
+  {
+    pp::coordinates<<<(9 * n + 127) / 128, 128, 0, stream>>>(n, w.slot[base].xyz.p, w.moved.p, target.xyz.p, removed,
+                                                             added);
+    pp::copySurvivors<<<(size_t(n) * n + 127) / 128, 128, 0, stream>>>(n, prev, removed, added,
+                                                                       w.slot[base].energy.p, target.energy.p);
   }
   if (npairs)
   {
-    w.keys.upload(keys, 2 * size_t(npairs));
-    pp::rawEnergies<<<(npairs + 63) / 64, 64>>>(n, water, npairs, w.keys.p, target.xyz.p, w.box.p, w.inv.p,
-                                                target.energy.p);
+    pp::rawEnergies<<<(npairs + 63) / 64, 64, 0, stream>>>(n, water, npairs, w.keys.p, target.xyz.p, w.box.p, w.inv.p,
+                                                           target.energy.p);
   }
-  w.row.reserve(2 * size_t(n));
-  w.result.reserve(2);
-  pp::rowSums<<<n, 128>>>(n, target.energy.p, w.row.p);
-  pp::result<<<1, 1>>>(n, w.row.p, w.result.p);
+  w.reserveOnStream(w.row, 2 * size_t(n), stream);
+  w.reserveOnStream(w.result, 2, stream);
+  pp::rowSums<<<n, 128, 0, stream>>>(n, target.energy.p, w.row.p);
+  pp::result<<<1, 1, 0, stream>>>(n, w.row.p, w.result.p);
   pp::checkCuda(cudaGetLastError(), "launch PIP pair ledger");
   pp::checkCuda(raspa_term_returns::read(raspa_term_returns::Pair,values,w.result.p,2),
                 "read PIP energy and rounding bound");
@@ -431,36 +558,77 @@ extern "C" int raspa_pair_pip_evaluate_v2(void* opaque, int water, int slot, int
                                           int* members, double* values, int* newPairs)
 {
   auto& w = *static_cast<pp::Workspace*>(opaque);
+  const cudaStream_t baseStream = raspa_term_returns::shortRangeStream();
+  w.bindStream(baseStream);
   auto& target = w.slot[slot];
-  target.xyz.reserve(size_t(9) * n);
-  if (!w.geometry || !std::equal(w.savedBox.begin(), w.savedBox.end(), box))
-  {
-    w.box.upload(box, 9);
-    w.inv.upload(inv, 9);
-    std::copy_n(box, 9, w.savedBox.begin());
-    w.geometry = true;
-  }
+  w.reserveOnStream(target.xyz, size_t(9) * n, baseStream);
+  const bool updateCell = !w.geometry || !std::equal(w.savedBox.begin(), w.savedBox.end(), box);
   const bool local = base >= 0;
   if (deviceList == 3 && local && !incremental && n > 0)
   {
-    target.energy.reserve(size_t(n)*n);
-    w.row.reserve(size_t(4)*n);
-    w.result.reserve(4);
-    if (added >= 0) w.moved.upload(xyz,9);
-    if (members) w.members.reserve(n);
-    w.keys.reserve(n);
-    w.count.reserve(1);
+    w.reserveOnStream(target.energy, size_t(n)*n, baseStream);
+    w.reserveOnStream(w.row, size_t(4)*n, baseStream);
+    w.reserveOnStream(w.result, 4, baseStream);
+    if (added >= 0) w.reserveOnStream(w.moved, 9, baseStream);
+    if (members) w.reserveOnStream(w.members, n, baseStream);
+    w.reserveOnStream(w.keys, n, baseStream);
+    w.reserveOnStream(w.count, 1, baseStream);
     auto* finished=reinterpret_cast<unsigned int*>(w.count.p);
     double* patch=w.row.p+2*size_t(n);
     const unsigned paths=water==1 ? mbx_water_current_modes() : 0u;
-    // The default stream remains the trimer stream. Wait at the collector,
-    // including before reading any dimer membership data on the host.
-    cudaStream_t stream=nullptr;
-    if(paths & WaterConcurrentPIP) { w.prepareSide(); stream=w.side; }
+    // The short-range stream remains the trimer/dispersion stream. Wait at the
+    // collector, including before reading any dimer membership data on the host.
+    const bool useSide = (paths & WaterConcurrentPIP) != 0;
+    cudaStream_t stream = baseStream;
+    if (useSide) { w.prepareSide(baseStream); stream = w.side; }
     struct SideGuard {
         cudaStream_t stream;
         ~SideGuard(){ if(stream) cudaStreamSynchronize(stream); }
-    } pending{stream};
+    } pending{useSide ? stream : nullptr};
+    if (stream)
+    {
+      if (updateCell || added >= 0)
+      {
+        if (updateCell)
+        {
+          w.reserveOnStream(w.box, 9, baseStream);
+          w.reserveOnStream(w.inv, 9, baseStream);
+        }
+        double* staged = w.ensureHostDoubles((updateCell ? 18 : 0) + (added >= 0 ? 9 : 0));
+        w.ensureH2DEvent();
+        size_t off = 0;
+        if (updateCell)
+        {
+          std::memcpy(staged, box, 9 * sizeof(double));
+          std::memcpy(staged + 9, inv, 9 * sizeof(double));
+          pp::checkCuda(cudaMemcpyAsync(w.box.p, staged, 9 * sizeof(double), cudaMemcpyHostToDevice, stream),
+                        "upload PIP box");
+          pp::checkCuda(cudaMemcpyAsync(w.inv.p, staged + 9, 9 * sizeof(double), cudaMemcpyHostToDevice, stream),
+                        "upload PIP inverse box");
+          std::copy_n(box, 9, w.savedBox.begin());
+          w.geometry = true;
+          off = 18;
+        }
+        if (added >= 0)
+        {
+          std::memcpy(staged + off, xyz, 9 * sizeof(double));
+          pp::checkCuda(cudaMemcpyAsync(w.moved.p, staged + off, 9 * sizeof(double), cudaMemcpyHostToDevice, stream),
+                        "upload moved PIP coordinates");
+        }
+        w.recordH2D(stream);
+      }
+    }
+    else
+    {
+      if (updateCell)
+      {
+        w.box.upload(box, 9);
+        w.inv.upload(inv, 9);
+        std::copy_n(box, 9, w.savedBox.begin());
+        w.geometry = true;
+      }
+      if (added >= 0) w.moved.upload(xyz, 9);
+    }
     const int width=paths & WaterDimerWarps ? 4 : 32;
     if(width==4) ++w.spread;
     pp::patchIncidentPairs<<<(n+width-1)/width,width,0,stream>>>(n,removed,added,water,cutoff*cutoff,
@@ -469,10 +637,10 @@ extern "C" int raspa_pair_pip_evaluate_v2(void* opaque, int water, int slot, int
     pp::commitDimerRows<<<n,128,0,stream>>>(n,prev,removed,added,w.slot[base].energy.p,patch,w.keys.p,
       target.energy.p,w.row.p,w.result.p,finished);
     pp::checkCuda(cudaGetLastError(),"launch changed dimer rows");
-    if(stream) {
+    if(useSide) {
         pp::checkCuda(cudaEventRecord(w.done,stream),"record pending dimer result");
         if(!raspa_term_returns::deferPair(w.done))
-            pp::checkCuda(cudaStreamWaitEvent(nullptr,w.done,0),"join unbatched dimer");
+            pp::checkCuda(cudaStreamWaitEvent(baseStream,w.done,0),"join unbatched dimer");
         else ++w.forks;
     }
     double summary[4]{};
@@ -483,12 +651,85 @@ extern "C" int raspa_pair_pip_evaluate_v2(void* opaque, int water, int slot, int
     if (members) pp::checkCuda(cudaMemcpy(members,w.members.p,n*sizeof(int),cudaMemcpyDeviceToHost),"check dimer row membership");
     return 0;
   }
-  if (!local)
-    target.xyz.upload(xyz, size_t(9) * n);
+  const bool uploadKeys = !(deviceList && local && added >= 0) && npairs > 0;
+  const size_t xyzCount = !local ? size_t(9) * n : (added >= 0 ? size_t(9) : size_t(0));
+  if (baseStream)
+  {
+    if (updateCell || xyzCount || uploadKeys)
+    {
+      if (updateCell)
+      {
+        w.reserveOnStream(w.box, 9, baseStream);
+        w.reserveOnStream(w.inv, 9, baseStream);
+      }
+      if (local && added >= 0) w.reserveOnStream(w.moved, 9, baseStream);
+      if (uploadKeys) w.reserveOnStream(w.keys, 2 * size_t(npairs), baseStream);
+      double* staged = (updateCell || xyzCount) ? w.ensureHostDoubles((updateCell ? 18 : 0) + xyzCount) : nullptr;
+      int* stagedKeys = uploadKeys ? w.ensureHostInts(2 * size_t(npairs)) : nullptr;
+      w.ensureH2DEvent();
+      struct H2DFailGuard {
+        cudaStream_t s;
+        ~H2DFailGuard() { if (s && cudaStreamSynchronize(s) != cudaSuccess) cudaGetLastError(); }
+      } h2dGuard{baseStream};
+      if (updateCell || xyzCount)
+      {
+        size_t off = 0;
+        if (updateCell)
+        {
+          std::memcpy(staged, box, 9 * sizeof(double));
+          std::memcpy(staged + 9, inv, 9 * sizeof(double));
+          pp::checkCuda(cudaMemcpyAsync(w.box.p, staged, 9 * sizeof(double), cudaMemcpyHostToDevice, baseStream),
+                        "upload PIP box");
+          pp::checkCuda(cudaMemcpyAsync(w.inv.p, staged + 9, 9 * sizeof(double), cudaMemcpyHostToDevice, baseStream),
+                        "upload PIP inverse box");
+          std::copy_n(box, 9, w.savedBox.begin());
+          w.geometry = true;
+          off = 18;
+        }
+        if (!local)
+        {
+          std::memcpy(staged + off, xyz, xyzCount * sizeof(double));
+          pp::checkCuda(cudaMemcpyAsync(target.xyz.p, staged + off, xyzCount * sizeof(double), cudaMemcpyHostToDevice,
+                                        baseStream),
+                        "upload PIP coordinates");
+        }
+        else if (added >= 0)
+        {
+          std::memcpy(staged + off, xyz, 9 * sizeof(double));
+          pp::checkCuda(cudaMemcpyAsync(w.moved.p, staged + off, 9 * sizeof(double), cudaMemcpyHostToDevice, baseStream),
+                        "upload moved PIP coordinates");
+        }
+      }
+      if (uploadKeys)
+      {
+        std::memcpy(stagedKeys, keys, 2 * size_t(npairs) * sizeof(int));
+        pp::checkCuda(cudaMemcpyAsync(w.keys.p, stagedKeys, 2 * size_t(npairs) * sizeof(int), cudaMemcpyHostToDevice,
+                                      baseStream),
+                      "upload PIP pair keys");
+      }
+      w.recordH2D(baseStream);
+      h2dGuard.s = nullptr;
+    }
+  }
   else
   {
-    if (added >= 0) w.moved.upload(xyz, 9);
-    pp::coordinates<<<(9 * n + 127) / 128, 128>>>(n, w.slot[base].xyz.p, w.moved.p, target.xyz.p, removed, added);
+    if (updateCell)
+    {
+      w.box.upload(box, 9);
+      w.inv.upload(inv, 9);
+      std::copy_n(box, 9, w.savedBox.begin());
+      w.geometry = true;
+    }
+    if (!local)
+      target.xyz.upload(xyz, size_t(9) * n);
+    else if (added >= 0)
+      w.moved.upload(xyz, 9);
+    if (uploadKeys) w.keys.upload(keys, 2 * size_t(npairs));
+  }
+  if (local)
+  {
+    pp::coordinates<<<(9 * n + 127) / 128, 128, 0, baseStream>>>(n, w.slot[base].xyz.p, w.moved.p, target.xyz.p,
+                                                                 removed, added);
   }
   double* ledger = nullptr;
   const int* ids = nullptr;
@@ -500,64 +741,73 @@ extern "C" int raspa_pair_pip_evaluate_v2(void* opaque, int water, int slot, int
       if (n > INT_MAX - 128) return 1;
       w.stride = n + 128;
       w.nextId = n;
-      w.epoch.reserve(size_t(w.stride) * w.stride);
-      pp::checkCuda(cudaMemset(w.epoch.p, 0, size_t(w.stride) * w.stride * sizeof(double)), "clear geometry epoch");
+      w.reserveOnStream(w.epoch, size_t(w.stride) * w.stride, baseStream);
+      pp::checkCuda(baseStream ? cudaMemsetAsync(w.epoch.p, 0, size_t(w.stride) * w.stride * sizeof(double), baseStream)
+                               : cudaMemset(w.epoch.p, 0, size_t(w.stride) * w.stride * sizeof(double)),
+                    "clear geometry epoch");
     }
     if (local && added >= 0 && w.nextId >= w.stride) return 1;
     int fresh = local && added >= 0 ? w.nextId++ : -1;
-    w.geometryIds[slot].reserve(n);
-    pp::assignGeometryIds<<<(n + 127) / 128, 128>>>(n, removed, added, fresh, local ? w.geometryIds[base].p : nullptr,
-                                                    w.geometryIds[slot].p);
+    w.reserveOnStream(w.geometryIds[slot], n, baseStream);
+    pp::assignGeometryIds<<<(n + 127) / 128, 128, 0, baseStream>>>(
+        n, removed, added, fresh, local ? w.geometryIds[base].p : nullptr, w.geometryIds[slot].p);
     ledger = w.epoch.p;
     stride = w.stride;
     ids = w.geometryIds[slot].p;
   }
   else
   {
-    target.energy.reserve(size_t(n) * n);
+    w.reserveOnStream(target.energy, size_t(n) * n, baseStream);
     ledger = target.energy.p;
     if (local)
-      pp::copySurvivors<<<(size_t(n) * n + 127) / 128, 128>>>(n, prev, removed, added, w.slot[base].energy.p, ledger);
+      pp::copySurvivors<<<(size_t(n) * n + 127) / 128, 128, 0, baseStream>>>(n, prev, removed, added,
+                                                                             w.slot[base].energy.p, ledger);
     else
-      pp::checkCuda(cudaMemset(ledger, 0, size_t(n) * n * sizeof(double)), "clear dimer ledger");
+      pp::checkCuda(baseStream ? cudaMemsetAsync(ledger, 0, size_t(n) * n * sizeof(double), baseStream)
+                               : cudaMemset(ledger, 0, size_t(n) * n * sizeof(double)),
+                    "clear dimer ledger");
   }
   *newPairs = npairs;
   if (deviceList && local && added >= 0)
   {
-    w.count.reserve(2);
-    pp::checkCuda(cudaMemset(w.count.p, 0, 2 * sizeof(int)), "clear dimer count");
-    if (members) w.members.reserve(n);
+    w.reserveOnStream(w.count, 2, baseStream);
+    pp::checkCuda(baseStream ? cudaMemsetAsync(w.count.p, 0, 2 * sizeof(int), baseStream)
+                             : cudaMemset(w.count.p, 0, 2 * sizeof(int)),
+                  "clear dimer count");
+    if (members) w.reserveOnStream(w.members, n, baseStream);
     if (deviceList == 2)
     {
-      w.keys.reserve(2 * size_t(n));
-      pp::compactRow<<<(n + 127) / 128, 128>>>(n, added, cutoff * cutoff, target.xyz.p, w.box.p, w.inv.p, w.keys.p,
-                                               members ? w.members.p : nullptr, w.count.p);
-      pp::compactEnergies<<<(n + 63) / 64, 64>>>(n, water, w.count.p, w.keys.p, target.xyz.p, w.box.p, w.inv.p, ids,
-                                                 stride, ledger);
+      w.reserveOnStream(w.keys, 2 * size_t(n), baseStream);
+      pp::compactRow<<<(n + 127) / 128, 128, 0, baseStream>>>(n, added, cutoff * cutoff, target.xyz.p, w.box.p,
+                                                              w.inv.p, w.keys.p, members ? w.members.p : nullptr,
+                                                              w.count.p);
+      pp::compactEnergies<<<(n + 63) / 64, 64, 0, baseStream>>>(n, water, w.count.p, w.keys.p, target.xyz.p, w.box.p,
+                                                                w.inv.p, ids, stride, ledger);
     }
     else
-      pp::evaluateRow<<<(n + 63) / 64, 64>>>(n, added, water, cutoff * cutoff, target.xyz.p, w.box.p, w.inv.p, ids,
-                                             stride, ledger, members ? w.members.p : nullptr, w.count.p);
+      pp::evaluateRow<<<(n + 63) / 64, 64, 0, baseStream>>>(n, added, water, cutoff * cutoff, target.xyz.p, w.box.p,
+                                                            w.inv.p, ids, stride, ledger,
+                                                            members ? w.members.p : nullptr, w.count.p);
   }
   else if (npairs)
   {
-    w.keys.upload(keys, 2 * size_t(npairs));
-    pp::evaluateKeys<<<(npairs + 63) / 64, 64>>>(water, npairs, w.keys.p, target.xyz.p, w.box.p, w.inv.p, ids, stride,
-                                                 ledger);
+    pp::evaluateKeys<<<(npairs + 63) / 64, 64, 0, baseStream>>>(water, npairs, w.keys.p, target.xyz.p, w.box.p,
+                                                                w.inv.p, ids, stride, ledger);
   }
-  w.result.reserve(4);
+  w.reserveOnStream(w.result, 4, baseStream);
   if (incremental && local)
   {
-    pp::incident<<<1, 128>>>(n, removed, w.geometryIds[base].p, prev, added, ids, stride, ledger, w.result.p);
+    pp::incident<<<1, 128, 0, baseStream>>>(n, removed, w.geometryIds[base].p, prev, added, ids, stride, ledger,
+                                            w.result.p);
   }
   else
   {
-    w.row.reserve(size_t(n) * 2);
+    w.reserveOnStream(w.row, size_t(n) * 2, baseStream);
     if (incremental)
-      pp::initialRows<<<n, 128>>>(n, stride, ledger, w.row.p);
+      pp::initialRows<<<n, 128, 0, baseStream>>>(n, stride, ledger, w.row.p);
     else
-      pp::rowSums<<<n, 128>>>(n, ledger, w.row.p);
-    pp::result<<<1, 1>>>(n, w.row.p, w.result.p);
+      pp::rowSums<<<n, 128, 0, baseStream>>>(n, ledger, w.row.p);
+    pp::result<<<1, 1, 0, baseStream>>>(n, w.row.p, w.result.p);
   }
   pp::checkCuda(cudaGetLastError(), "evaluate local dimer route");
   int counts[2]{};

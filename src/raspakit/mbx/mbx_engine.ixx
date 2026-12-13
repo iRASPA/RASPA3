@@ -141,6 +141,9 @@ export struct MBXEngine
     bool gpuCO2ESP{};
     bool gpuCO2PairTensorReuse{};
     bool gpuCO2PermanentPairReuse{};
+    bool gpuCO2PCGFusion{};
+    bool gpuCO2DampingTable{};
+    bool gpuBulkCO2Electrostatics{};
     bool gpuWaterDampingTable{};
     bool gpuPrelayoutInfluence{};
     bool gpuInductionGraphReuse{};
@@ -163,6 +166,15 @@ export struct MBXEngine
     bool gpuWaterDimerWarps{};
     bool gpuWaterIncrementalField{};
     bool gpuWaterESP{};
+    bool gpuInductionConditionalGraph{};
+    bool gpuWaterPermanentFieldOverlap{};
+    bool gpuInductionNeighborPreconditioner{};
+    bool gpuWaterCuFFTDx{};
+    bool gpuWaterMixedGuess{};
+    bool gpuWaterESPGuess{};
+    bool gpuRealSpaceCellList{};
+    bool gpuOverlapNonElectrostatics{};
+    bool overlapPolicySpecified{};
     bool gpuInductionBatchedChecks{};
     std::optional<bool> gpuCO2SplineReuse;
     // Ephemeral key for warm starts. Neither pointers nor dipoles are part of a restart.
@@ -171,7 +183,7 @@ export struct MBXEngine
     const double* espMeshCell{};
     /// Permanent guest and host energy of the block reference, in kcal/mol. Its MBX electrostatics is skipped.
     std::optional<double> guestEwaldPermanent{};
-    using LocalEnergyModes = std::array<bool, 61>;
+    using LocalEnergyModes = std::array<bool, 73>;
     LocalEnergyModes localEnergyModes(bool localWater) const
     {
       return std::array{localWater,
@@ -229,12 +241,24 @@ export struct MBXEngine
                         gpuWaterDimerWarps,
                         gpuWaterIncrementalField,
                         gpuWaterESP,
+                        gpuInductionConditionalGraph,
+                        gpuWaterPermanentFieldOverlap,
+                        gpuInductionNeighborPreconditioner,
+                        gpuWaterCuFFTDx,
+                        gpuWaterMixedGuess,
+                        gpuWaterESPGuess,
+                        gpuRealSpaceCellList,
+                        gpuOverlapNonElectrostatics,
+                        overlapPolicySpecified,
                         gpuInductionBatchedChecks,
                         gpuFlexibleWaterElectrostatics,
                         flexibleWater,
                         allowNativeWaterClusters,
                         gpuFP32DefectCorrection,
-                        gpuHylleraasEnergy};
+                        gpuHylleraasEnergy,
+                        gpuCO2PCGFusion,
+                        gpuCO2DampingTable,
+                        gpuBulkCO2Electrostatics};
     }
   };
 
@@ -328,7 +352,7 @@ export struct MBXEngine
 
   /// Check the full CUDA electrostatics route, built-in force field, and periodic cell for the MC cache defaults.
   static bool supportsClusterDefault(const std::string& settings, const Host& host, bool framework,
-                                     bool nativeCG = false, bool frameworkWater = false);
+                                     bool nativeCG = false, bool frameworkWater = false, bool bulkCO2 = false);
   static bool supportsReciprocalDispersion() noexcept;
 
   /// The energy terms of 'configuration' in 'host'. 'bareHostEnergy' is the electrostatic energy of the host

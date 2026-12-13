@@ -103,6 +103,27 @@ static constexpr auto setCO2PairReuse = static_cast<int (*)(int) noexcept>(nullp
 static constexpr auto setCO2PermanentReuse = static_cast<int (*)(int) noexcept>(nullptr);
 #endif
 #if defined(__ELF__) && !defined(RASPA_MBX_DEVICE_ELECTROSTATICS)
+extern "C" __attribute__((weak)) int mbx_gpu_co2_set_device_convergence(int) noexcept;
+extern "C" __attribute__((weak)) int mbx_gpu_co2_set_pcg_fusion(int) noexcept;
+extern "C" __attribute__((weak)) int mbx_gpu_set_water_real_space_cell_list(int) noexcept;
+extern "C" __attribute__((weak)) int mbx_gpu_set_co2_real_space_cell_list(int) noexcept;
+extern "C" __attribute__((weak)) int mbx_gpu_co2_set_damping_table(int) noexcept;
+extern "C" __attribute__((weak)) int mbx_gpu_co2_set_bulk_electrostatics(int) noexcept;
+static constexpr auto setCO2DeviceConvergence = &mbx_gpu_co2_set_device_convergence;
+static constexpr auto setCO2PCGFusion = &mbx_gpu_co2_set_pcg_fusion;
+static constexpr auto setWaterCellList = &mbx_gpu_set_water_real_space_cell_list;
+static constexpr auto setCO2CellList = &mbx_gpu_set_co2_real_space_cell_list;
+static constexpr auto setCO2Damping = &mbx_gpu_co2_set_damping_table;
+static constexpr auto setCO2BulkElectrostatics = &mbx_gpu_co2_set_bulk_electrostatics;
+#else
+static constexpr auto setCO2DeviceConvergence = static_cast<int (*)(int) noexcept>(nullptr);
+static constexpr auto setCO2PCGFusion = static_cast<int (*)(int) noexcept>(nullptr);
+static constexpr auto setWaterCellList = static_cast<int (*)(int) noexcept>(nullptr);
+static constexpr auto setCO2CellList = static_cast<int (*)(int) noexcept>(nullptr);
+static constexpr auto setCO2Damping = static_cast<int (*)(int) noexcept>(nullptr);
+static constexpr auto setCO2BulkElectrostatics = static_cast<int (*)(int) noexcept>(nullptr);
+#endif
+#if defined(__ELF__) && !defined(RASPA_MBX_DEVICE_ELECTROSTATICS)
 extern "C" __attribute__((weak)) int mbx_gpu_set_co2_esp(int) noexcept;
 extern "C" __attribute__((weak)) unsigned long long mbx_gpu_co2_esp_evaluations() noexcept;
 #elif defined(RASPA_MBX_HAS_CO2_ESP)
@@ -158,6 +179,7 @@ struct MBXEngine::Slot
   bool waterTrimerIncidentList{};
   bool gpuWaterTrimerParallelPIP{};
   bool gpuPackedTermResults{};
+  bool overlapNonElectrostatics{}, overlapPolicySpecified{};
   bool gpuFusedDimerRows{};
   bool localMonomerEnergy{}, genericLocalClusters{}, genericElectrostatics{}, generatedPIPs{};
   raspa_pair_pip::Model pairModel{raspa_pair_pip::Model::Native};
@@ -249,13 +271,15 @@ struct WaterSolveScope
   unsigned previousModes{};
   bool modesActive{};
   bool active{};
-  WaterSolveScope(const MBXEngine::Options& o, const MBXEngine::Configuration& next, const MBXEngine* owner)
+  WaterSolveScope(const MBXEngine::Options& o, const MBXEngine::Configuration& next, const MBXEngine* owner,
+                  bool bulkWaterSolver)
       : request{o.gpuInductionWarmStart, o.gpuInductionDeviceConvergence, o.gpuInductionBlockCache,
                 o.gpuWaterElectrostaticNeighborList, o.gpuOptimizedPMEInterpolation, next.xyz.data(),
                 o.acceptedWaterXYZ, next.xyz.size(), owner, o.espMeshCell}
   {
     if ((o.withoutInduction && !o.gpuWaterESP) || o.guestEwaldPermanent) return;
-    active = request.warm || request.deviceChecks || request.cacheBlocks || request.neighbors || request.fastInterpolation;
+    active = request.warm || (bulkWaterSolver && request.deviceChecks) || request.cacheBlocks || request.neighbors ||
+             request.fastInterpolation;
     const unsigned requested =
         (o.gpuWaterPMEFirst ? WaterPMEFirst : 0u) |
         (o.gpuWaterPolarizableSitesOnly ? WaterPolarizableSitesOnly : 0u) |
@@ -263,22 +287,26 @@ struct WaterSolveScope
         (o.gpuWaterPCGFusion ? WaterPCGFusion : 0u) |
         (o.gpuWaterDimerWarps ? WaterDimerWarps : 0u) |
         (o.gpuWaterIncrementalField ? WaterIncrementalField : 0u) |
+        (o.gpuInductionConditionalGraph ? WaterConditionalGraph : 0u) |
+        (o.gpuWaterPermanentFieldOverlap ? WaterPermanentOverlap : 0u) |
+        (o.gpuInductionNeighborPreconditioner ? WaterNeighborPCG : 0u) |
+        (o.gpuWaterCuFFTDx ? WaterCuFFTDx : 0u) |
+        (o.gpuWaterMixedGuess ? WaterMixedGuess : 0u) |
+        (o.gpuWaterESPGuess ? WaterESPGuess : 0u) |
         (o.gpuWaterESP ? WaterESP : 0u);
     if (requested && (!waterPathCapabilities || (waterPathCapabilities() & requested) != requested))
       throw std::invalid_argument("The selected water path requires a matching CUDA companion");
     const unsigned modes = requested;
     // Rigid water uses the same four-site CUDA operator, with its usual PCG initial guess.
-    // Only the stateless solver scheduling flags and the coordinate-checked field cache apply here.
-    constexpr unsigned rigidModes = WaterESP | WaterIncrementalField | WaterPMEFirst |
-                                    WaterPCGFusion | WaterPolarizableSitesOnly;
-    const bool rigidRequest = !o.flexibleWater && !active && !(modes & ~rigidModes);
+    // Only the accepted-state warm start requires flexible water.
+    const bool rigidRequest = !o.flexibleWater && !request.warm;
     active = active || modes != 0;
     if (active)
     {
       if (modes && !exchangeWaterAcceleration)
         throw std::invalid_argument("The CUDA library lacks water solver extensions");
-      if (!exchangeWaterRequest || (!o.gpuFlexibleWaterElectrostatics && !rigidRequest) || !o.gpuInductionMolecularPCG ||
-          (request.deviceChecks && o.gpuInductionPollInterval))
+      if (!exchangeWaterRequest || !bulkWaterSolver || (!o.gpuFlexibleWaterElectrostatics && !rigidRequest) ||
+          !o.gpuInductionMolecularPCG || (request.deviceChecks && o.gpuInductionPollInterval))
         throw std::invalid_argument("Water PCG options require the matching full CUDA water solver.");
       saved = exchangeWaterRequest(&request);
       if (exchangeWaterAcceleration)
@@ -315,6 +343,10 @@ struct GuestPMEScope
     if ((nativeCM590CG && fullCUDA && !setNativeCO2CG) ||
         (options.gpuCO2PairTensorReuse && (!nativeCM590CG || !fullCUDA || !setCO2PairReuse)) ||
         (options.gpuCO2PermanentPairReuse && (!options.gpuCO2PairTensorReuse || !setCO2PermanentReuse)) ||
+        (options.gpuCO2PCGFusion && (!setCO2PCGFusion || !fullCUDA || !options.gpuInductionMolecularPCG)) ||
+        (options.gpuRealSpaceCellList && (!fullCUDA || !setWaterCellList || !setCO2CellList)) ||
+        (options.gpuCO2DampingTable && (!setCO2Damping || !fullCUDA)) ||
+        (options.gpuBulkCO2Electrostatics && (!setCO2BulkElectrostatics || !fullCUDA)) ||
         (options.gpuWaterDampingTable && (!setDamping || !fullCUDA)) ||
         (options.gpuWaterPermanentPairReuse && (!options.gpuWaterPairTensorReuse || !setWaterPermanentReuse)) ||
         (options.gpuPrelayoutInfluence && (!setLayout || !fullCUDA)) ||
@@ -323,6 +355,9 @@ struct GuestPMEScope
          (!setIterationGraph || !setPollInterval || !fullCUDA ||
           (!options.gpuInductionMolecularPCG && !nativeCM590CG) ||
           (nativeCM590CG && options.gpuInductionPollInterval))) ||
+        (options.gpuInductionDeviceConvergence &&
+         (!setCO2DeviceConvergence || !fullCUDA || !options.gpuInductionMolecularPCG ||
+          options.gpuInductionPollInterval)) ||
         (options.gpuInductionStreamOverlap && (!setOverlap || !overlapCalls || !fullCUDA)) ||
         (options.gpuInductionGeometryGuess && (!setGuess || !guessCalls || !fullCUDA)))
     {
@@ -395,9 +430,24 @@ struct GuestPMEScope
     if (setWaterPairReuse) savedPairs = setWaterPairReuse(options.gpuWaterPairTensorReuse);
     if (setWaterPermanentReuse) savedWaterPermanent = setWaterPermanentReuse(options.gpuWaterPermanentPairReuse);
     if (setBatchedChecks) savedBatched = setBatchedChecks(options.gpuInductionBatchedChecks);
+    if (setCO2DeviceConvergence) savedCO2DeviceConvergence = setCO2DeviceConvergence(options.gpuInductionDeviceConvergence);
+    if (setCO2PCGFusion) savedCO2PCGFusion = setCO2PCGFusion(options.gpuCO2PCGFusion);
+    if (options.gpuRealSpaceCellList)
+    {
+      savedWaterCell = setWaterCellList(1);
+      savedCO2Cell = setCO2CellList(1);
+    }
+    if (setCO2Damping) savedCO2Damping = setCO2Damping(options.gpuCO2DampingTable);
+    if (setCO2BulkElectrostatics) savedCO2Bulk = setCO2BulkElectrostatics(options.gpuBulkCO2Electrostatics);
   }
   ~GuestPMEScope()
   {
+    if (savedCO2Bulk.has_value()) setCO2BulkElectrostatics(*savedCO2Bulk);
+    if (savedWaterCell.has_value()) setWaterCellList(*savedWaterCell);
+    if (savedCO2Cell.has_value()) setCO2CellList(*savedCO2Cell);
+    if (savedCO2Damping.has_value()) setCO2Damping(*savedCO2Damping);
+    if (savedCO2PCGFusion.has_value()) setCO2PCGFusion(*savedCO2PCGFusion);
+    if (savedCO2DeviceConvergence.has_value()) setCO2DeviceConvergence(*savedCO2DeviceConvergence);
     if (savedTrialPCG.has_value()) setTrialPCG(*savedTrialPCG);
     if (savedPCG.has_value()) setMolecularPCG(*savedPCG);
     if (savedOverlap) setOverlap(*savedOverlap);
@@ -418,6 +468,7 @@ struct GuestPMEScope
     if (savedSpline.has_value()) setSplineReuse(*savedSpline);
     mbx_gpu_pme_set_enabled(previous);
   }
+  std::optional<int> savedWaterCell, savedCO2Cell;
   std::optional<int> savedTrialPCG;
   std::optional<int> savedSpline, savedBatched, savedPairs, savedWaterPermanent, savedPCG, savedOverlap, savedGuess, savedGraph, savedPoll,
       savedGraphReuse;
@@ -425,7 +476,8 @@ struct GuestPMEScope
   GuestPMEScope& operator=(const GuestPMEScope&) = delete;
   std::optional<int> savedDamping;
   std::optional<int> savedLayout;
-  std::optional<int> savedESP, savedNativeWaterCG, savedNativeCO2CG, savedCO2Pairs, savedCO2Permanent;
+  std::optional<int> savedESP, savedNativeWaterCG, savedNativeCO2CG, savedCO2Pairs, savedCO2Permanent,
+      savedCO2DeviceConvergence, savedCO2PCGFusion, savedCO2Damping, savedCO2Bulk;
   int previous;
 };
 #endif
@@ -1059,6 +1111,32 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
                  });
         break;
       }
+      case 4:
+      {
+        term(4,
+             [&]
+             {
+#ifdef MBX_HAS_RASPA_GPU_FRAMEWORK_FIELD
+               if (framework)
+               {
+                 if (evaluateWithGPUFramework(engine, slot, framework->reuseSites, framework->systemAtFault))
+                 {
+                   ++engine.statistics.gpuFrameworkCalls;
+                   ++engine.statistics.fieldCalls;
+                   return mbx.GetPermanentElectrostaticEnergy() + mbx.GetInducedElectrostaticEnergy();
+                 }
+                 // The scoped probe stopped before MBX could use a missing or out-of-date CPU field.
+                 ++engine.statistics.gpuFrameworkFallbacks;
+                 applyHostField(engine, mbx, framework->reuseSites, framework->systemAtFault);
+               }
+#endif
+#if defined(BUILD_MBX_GPU_PME) && defined(MBX_HAS_RASPA_MC_ELECTROSTATICS)
+               if (!withGradients && !slot.genericElectrostatics) return raspa_mbx_mc_electrostatics(&mbx);
+#endif
+               return mbx.Electrostatics(withGradients);
+             });
+        break;
+      }
     }
   };
   // The CO2 route uses the same GPU dimer and dispersion result records as water.
@@ -1071,22 +1149,31 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
        ((slot.pairModel == raspa_pair_pip::Model::CO2CM590 || slot.pairModel == raspa_pair_pip::Model::CO2) &&
         slot.usePairCache && slot.omitCO2Trimer && !slot.useWaterTrimers && useLocalMonomer &&
         raspa_mbx::MonomerLedger::fourBodyDisabled(mbx)));
-  if (packShortRange)
+  // An omitted policy retains the original packed scheduler. A scalar CO2 trimer ledger must
+  // finish before entering the deferred-result callback. In this case only dispersion overlaps
+  // electrostatics. An explicit false joins all short-range tasks before the electrostatic call.
+  const bool overlapTerms = !referencePermanent && !withGradients &&
+      (slot.overlapPolicySpecified ? slot.overlapNonElectrostatics : packShortRange);
+  if (packShortRange || overlapTerms)
   {
     if (!raspa_run_packed_terms) throw std::runtime_error("Packed MBX results require the matching CUDA companion");
+    const unsigned totalSteps = overlapTerms ? 5u : 4u;
+    const unsigned firstStep = packShortRange ? 0u : 3u;
+    for (unsigned i = 0; i < firstStep; ++i) runComponent(i);
     struct Steps
     {
       decltype(runComponent)& compute;
       MBXEngine& engine;
+      unsigned limit = 4;
       unsigned next = 0;
       double elapsed = 0;
-    } steps{runComponent, engine};
+    } steps{runComponent, engine, totalSteps, firstStep};
     ++engine.statistics.packedTermCalls;
     raspa_run_packed_terms(
         [](void* raw)
         {
           auto& steps = *static_cast<Steps*>(raw);
-          while (steps.next < 4)
+          while (steps.next < steps.limit)
           {
             const auto component = steps.next++;
             const auto before = steps.elapsed;
@@ -1144,30 +1231,9 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
                              "prepares; they are not available with an installed MBX (MBX_ROOT)");
 #endif
   }
-  else
+  else if (!overlapTerms)
   {
-    term(4,
-         [&]
-         {
-#ifdef MBX_HAS_RASPA_GPU_FRAMEWORK_FIELD
-           if (framework)
-           {
-             if (evaluateWithGPUFramework(engine, slot, framework->reuseSites, framework->systemAtFault))
-             {
-               ++engine.statistics.gpuFrameworkCalls;
-               ++engine.statistics.fieldCalls;
-               return mbx.GetPermanentElectrostaticEnergy() + mbx.GetInducedElectrostaticEnergy();
-             }
-             // The scoped probe stopped before MBX could use a missing or out-of-date CPU field.
-             ++engine.statistics.gpuFrameworkFallbacks;
-             applyHostField(engine, mbx, framework->reuseSites, framework->systemAtFault);
-           }
-#endif
-#if defined(BUILD_MBX_GPU_PME) && defined(MBX_HAS_RASPA_MC_ELECTROSTATICS)
-           if (!withGradients && !slot.genericElectrostatics) return raspa_mbx_mc_electrostatics(&mbx);
-#endif
-           return mbx.Electrostatics(withGradients);
-         });
+    runComponent(4);
   }
   terms[MBXEngine::PermanentElectrostatics] = mbx.GetPermanentElectrostaticEnergy();
   switch (slot.hostMode)
@@ -1231,11 +1297,12 @@ bool MBXEngine::supportsReciprocalDispersion() noexcept
 
 bool MBXEngine::supportsClusterDefault([[maybe_unused]] const std::string& settings, [[maybe_unused]] const Host& host,
                                        [[maybe_unused]] bool framework, [[maybe_unused]] bool nativeCG,
-                                       [[maybe_unused]] bool frameworkWater)
+                                       [[maybe_unused]] bool frameworkWater, [[maybe_unused]] bool bulkCO2)
 {
 #if defined(BUILD_MBX_GPU_PME) && defined(MBX_HAS_RASPA_MC_ELECTROSTATICS) && !defined(RASPA_MBX_DEVICE_ELECTROSTATICS)
   const char* full = std::getenv("MBX_GPU_ELECTROSTATICS");
   if (!full || std::string_view(full) != "1") return false;
+  if (bulkCO2 && (framework || !host.charges.empty() || !setCO2BulkElectrostatics)) return false;
   if (frameworkWater)
   {
 #ifdef MBX_HAS_RASPA_GPU_WATER_FRAMEWORK
@@ -1262,11 +1329,12 @@ bool MBXEngine::supportsClusterDefault([[maybe_unused]] const std::string& setti
     if (!(alpha > 0.0 && density > 0.0 && order == 6 && cutoff > 3.0 && hostFieldSupports(host.cell, cutoff)))
       return false;
     probe.SetPBC(boxOf(host));
-    // The adsorption solver has a triclinic implementation. The legacy
+    // The adsorption and CO2 solvers have triclinic implementations. The legacy
     // bulk-water CUDA path still requires orthorhombic lattice vectors.
-    if (!framework && !raspa_water_clusters::diagonalCell(probe.GetBox())) return false;
-    if (nativeCG) return framework && setNativeCO2CG && raspa_co2_clusters::supported(probe, "co2cm590", false);
-    return framework && !frameworkWater ? raspa_co2_clusters::supported(probe) : raspa_water_clusters::supported(probe);
+    if (!framework && !bulkCO2 && !raspa_water_clusters::diagonalCell(probe.GetBox())) return false;
+    if (nativeCG) return (framework || bulkCO2) && setNativeCO2CG && raspa_co2_clusters::supported(probe, "co2cm590", false);
+    return ((framework && !frameworkWater) || bulkCO2) ? raspa_co2_clusters::supported(probe)
+                                                       : raspa_water_clusters::supported(probe);
   }
   catch (const std::exception&)
   {
@@ -1544,7 +1612,23 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
   auto model = pure ? raspa_mbx::modelTraits(pure->monomer) : raspa_mbx::ModelTraits{};
   if (pure && pure->siteNames.size() != model.atoms) model = {};
   const auto capabilities =
-      raspa_mbx::electrostaticsCapabilities(model, pure ? pure->numberOfMolecules : 0, !host.charges.empty());
+      raspa_mbx::electrostaticsCapabilities(model, pure ? pure->numberOfMolecules : 0, !host.charges.empty(),
+                                            options.gpuBulkCO2Electrostatics);
+  if ((options.gpuRealSpaceCellList || options.gpuOverlapNonElectrostatics) &&
+      (!options.gpuPME || options.genericElectrostatics || options.mixedMolecularPCG ||
+       (!configuration.xyz.empty() && !(capabilities.water || capabilities.co2 || capabilities.cm590))))
+    throw std::invalid_argument("Cell lists and short-range overlap require a dedicated CUDA electrostatics path");
+  if (options.gpuBulkCO2Electrostatics)
+  {
+#ifdef BUILD_MBX_GPU_PME
+    if (!options.gpuPME || !host.charges.empty() || options.genericElectrostatics || options.mixedMolecularPCG ||
+        (!configuration.xyz.empty() && !capabilities.bulkCO2))
+      throw std::invalid_argument(
+          "MBXGPUBulkCO2Electrostatics requires single-component bulk CO2 or co2cm590 and full CUDA electrostatics.");
+#else
+    throw std::invalid_argument("MBXGPUBulkCO2Electrostatics requires a CUDA build.");
+#endif
+  }
 #ifdef BUILD_MBX_GPU_PME
   if ((options.gpuWaterESP || options.gpuWaterIncrementalField || options.gpuWaterPMEFirst ||
        options.gpuWaterPCGFusion || options.gpuWaterPolarizableSitesOnly) &&
@@ -1682,6 +1766,8 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
     slot.waterTrimerIncidentList = options.waterTrimerIncidentList;
     slot.gpuWaterTrimerParallelPIP = options.gpuWaterTrimerParallelPIP;
     slot.gpuPackedTermResults = options.gpuPackedTermResults;
+    slot.overlapPolicySpecified = options.overlapPolicySpecified;
+    slot.overlapNonElectrostatics = options.gpuOverlapNonElectrostatics;
     slot.gpuFusedDimerRows = options.gpuFusedDimerRows;
     slot.localMonomerEnergy = options.localMonomerEnergy;
     slot.useWaterTrimers = options.waterTrimerCache && facts.builtInDatabase && model.water &&
@@ -1762,11 +1848,16 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
     const auto overlapBefore = overlap ? overlapCalls() : 0;
     const auto guessBefore = guess ? guessCalls() : 0;
     const auto waterESPBefore = options.gpuWaterESP ? waterESPEvaluations() : 0;
-    const WaterSolveScope waterScope(options, configuration, this);
+    const bool bulkWaterSolver =
+        capabilities.water && !capabilities.frameworkWater &&
+        (options.flexibleWater ? options.gpuFlexibleWaterElectrostatics : options.gpuPME);
+    const WaterSolveScope waterScope(options, configuration, this, bulkWaterSolver);
 #endif
     const bool requireWaterSolve =
         (options.gpuFlexibleWaterElectrostatics || options.gpuWaterESP) && !options.withoutInduction;
-    const auto waterSolvesBefore = requireWaterSolve ? fullWaterSolveCount() : 0;
+    const bool requireBulkCO2Solve =
+        options.gpuBulkCO2Electrostatics && !options.withoutInduction && !options.guestEwaldPermanent;
+    const auto waterSolvesBefore = (requireWaterSolve || requireBulkCO2Solve) ? fullWaterSolveCount() : 0;
     const bool useMixed = options.mixedMolecularPCG && !options.withoutInduction && !options.guestEwaldPermanent;
     const raspa_mbx::MixedPCGScope mixedScope(useMixed, options.gpuPME && options.gpuMixedDipoleField);
 #if defined(__ELF__)
@@ -1795,6 +1886,10 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
       throw std::runtime_error(
           "Water scalar energy did not execute the full CUDA induction solve. "
           "Check CG, sixth-order PME, the orthorhombic cell, real-space cutoff, and GPU memory.");
+    if (requireBulkCO2Solve && fullWaterSolveCount() - waterSolvesBefore != 1)
+      throw std::runtime_error(
+          "Bulk CO2 scalar energy did not execute the full CUDA induction solve. "
+          "Check CG, sixth-order PME, the periodic cell, real-space cutoff, and GPU memory.");
     if (options.guestEwaldPermanent) ++statistics.guestEwaldSkipped;
     if (hostMode == Slot::HostMode::Field)
       hostContribution = 2.0 * slot.system.GetPermanentElectrostaticEnergyExternalFieldContribution();

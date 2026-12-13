@@ -219,7 +219,15 @@ struct MBXPlan
     const auto model = single ? raspa_mbx::modelTraits(system.components.front().name) : raspa_mbx::ModelTraits{};
     // An empty adsorption box can acquire this species on the first insertion.
     const auto n = std::max(std::size_t{1}, system.numberOfIntegerMolecules());
-    const auto cap = raspa_mbx::electrostaticsCapabilities(model, n, framework);
+    const bool wantBulkCO2 = flag(input, "MBXGPUBulkCO2Electrostatics");
+    if (wantBulkCO2 &&
+        (framework || system.hasExternalField || !single || !model.carbonDioxide() || !system.components.front().rigid))
+      throw std::invalid_argument(
+          "MBXGPUBulkCO2Electrostatics requires single-component rigid CO2 or co2cm590 in a bulk box");
+    if (wantBulkCO2 && (flag(input, "MBXMolecularPCG") || !gpu))
+      throw std::invalid_argument(
+          "MBXGPUBulkCO2Electrostatics requires CUDA execution and conflicts with generic MBXMolecularPCG");
+    const auto cap = raspa_mbx::electrostaticsCapabilities(model, n, framework, wantBulkCO2);
     const bool compatible = single && (!framework || (system.framework->rigid && flag(input,"MBXCacheFrameworkField"))) &&
                             (system.components.front().rigid || flexible) && flag(input, "MBXMutualInduction", true);
     // The automatic bulk preset uses fixed-population caches. Only the
@@ -231,7 +239,10 @@ struct MBXPlan
     const bool exactGPU = !flag(input, "MBXMolecularPCG") && solverGPU && compatible && !variableBulkWater &&
                           (cap.water || cap.carbonDioxide()) &&
                           MBXEngine::supportsClusterDefault(system.mbxSettings, system.mbxHost(), framework,
-                                                            cap.cm590, frameworkWater);
+                                                            cap.cm590, frameworkWater, cap.bulkCO2);
+    if (wantBulkCO2 && !exactGPU)
+      throw std::invalid_argument(
+          "MBXGPUBulkCO2Electrostatics requires MBX_GPU_ELECTROSTATICS=1, mutual induction and compatible built-in CO2 PME settings");
     if (flexible && gpu && !exactGPU)
     {
       if (requireDevice) throw std::invalid_argument("This flexible water configuration has no full CUDA implementation");
@@ -265,7 +276,8 @@ struct MBXPlan
     nativeClusters = local && single && !model.known() && system.components.front().rigid &&
                      flag(input, "MBXMixtureClusterCache", true);
     route = !gpu ? "Native MBX" : !exactGPU ? "Native MBX + eligible reciprocal PME" :
-            frameworkWater ? "Water in framework CUDA" : cap.water ? "Water CUDA" : "Framework guest CUDA";
+            frameworkWater ? "Water in framework CUDA" : cap.water ? "Water CUDA" :
+            cap.bulkCO2 ? "Bulk CO2 CUDA" : "Framework guest CUDA";
     if (exactGPU) route += esp ? " ESP" : " PME";
     if (flag(input, "MBXMolecularPCG")) route += " + molecular PCG";
     if (!local)
@@ -284,9 +296,15 @@ struct MBXPlan
     if (!frameworkWater && (pcg || cap.cm590))
     {
       enable({"MBXGPUInductionStreamOverlap", "MBXGPUInductionGraph"});
-      if (pcg && !flexible && !flag(input,"MBXGPUInductionBatchedChecks"))
+      if (pcg && !flexible && !flag(input,"MBXGPUInductionBatchedChecks") &&
+          !flag(input,"MBXGPUInductionDeviceConvergence"))
         set(input,"MBXGPUInductionPollInterval",2);
-      if (framework && flag(input,"MBXGPUInductionGraph")) enable({"MBXGPUInductionGraphReuse"});
+      if ((framework || cap.bulkCO2) && flag(input,"MBXGPUInductionGraph")) enable({"MBXGPUInductionGraphReuse"});
+    }
+    if (cap.carbonDioxide())
+    {
+      enable({"MBXGPUCO2DampingTable"});
+      if (pcg) enable({"MBXGPUCO2PCGFusion"});
     }
     if (cap.water && !frameworkWater && pcg)
     {
@@ -307,7 +325,7 @@ struct MBXPlan
       if (!variableBulkWater && !flag(input, "MBXBlockGuestEwald"))
       {
         if (flag(input,"MBXGPUInductionStreamOverlap")) enable({"MBXGPUWaterPMEFirst"});
-        enable({"MBXGPUWaterPolarizableSitesOnly","MBXGPUWaterPCGFusion"});
+        enable({"MBXGPUWaterPolarizableSitesOnly","MBXGPUWaterPCGFusion","MBXGPUOptimizedPMEInterpolation"});
         if (cache && flag(input,"MBXGPUWaterPairTensorReuse")) enable({"MBXGPUWaterPermanentPairReuse"});
         if (cache && flag(input,"MBXGPUWaterPermanentPairReuse")) enable({"MBXGPUWaterIncrementalField"});
       }
@@ -344,7 +362,7 @@ struct MBXPlan
       if (flag(input,"MBXGPUFusedDimerRows") && flag(input,"MBXGPULocalRealSpaceDispersion") &&
           flag(input,"MBXGPUReciprocalDispersion")) enable({"MBXGPUPackedTermResults"});
     }
-    if (flexible && pcg && flag(input,"MBXGPUFusedDimerRows"))
+    if (!frameworkWater && pcg && flag(input,"MBXGPUFusedDimerRows"))
     {
       enable({"MBXGPUWaterDimerWarps"});
       if (flag(input,"MBXGPUPackedTermResults") && flag(input,"MBXGPUWaterTrimers")) enable({"MBXGPUWaterConcurrentPIP"});

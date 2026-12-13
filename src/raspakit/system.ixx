@@ -144,7 +144,7 @@ export struct System
          bool useGPUPME = false, MBXSettingOverrides mbxSettingOverrides = {}, bool flexibleWater = false,
          bool gpuFlexibleWaterElectrostatics = false, bool forMBXMinimization = false);
 
-  std::uint64_t versionNumber{29};
+  std::uint64_t versionNumber{31};
 
   // Settings are captured when the input is read and carried in binary checkpoints.
   std::string mbxSettings{};
@@ -238,6 +238,9 @@ export struct System
     bool gpuCO2ESP{};
     bool gpuCO2PairTensorReuse{};
     bool gpuCO2PermanentPairReuse{};
+    bool gpuCO2PCGFusion{};
+    bool gpuCO2DampingTable{};
+    bool gpuBulkCO2Electrostatics{};
     bool gpuWaterDampingTable{};
     bool gpuPrelayoutInfluence{};
     bool gpuInductionGraphReuse{};
@@ -265,6 +268,39 @@ export struct System
     bool gpuWaterDimerWarps{};
     bool gpuWaterIncrementalField{};
     bool gpuWaterESP{};
+    bool gpuInductionConditionalGraph{};
+    bool gpuWaterPermanentFieldOverlap{};
+    bool gpuInductionNeighborPreconditioner{};
+    bool gpuWaterCuFFTDx{};
+    bool gpuWaterMixedGuess{};
+    bool gpuWaterESPGuess{};
+    bool gpuRealSpaceCellList{};
+    bool gpuOverlapNonElectrostatics{};
+    bool overlapPolicySpecified{};
+
+    bool waterSolverExtension() const
+    {
+      return gpuInductionConditionalGraph || gpuWaterPermanentFieldOverlap ||
+             gpuInductionNeighborPreconditioner || gpuWaterCuFFTDx || gpuWaterMixedGuess || gpuWaterESPGuess;
+    }
+
+    void validateExperimentalSchedules(bool flexibleBulkPCG, bool dedicatedGPU) const
+    {
+      if (waterSolverExtension() && (!flexibleBulkPCG || !gpuInductionMolecularPCG))
+        throw std::invalid_argument("Water solver extensions require flexible bulk MB-pol MC with CUDA molecular PCG");
+      if (gpuInductionConditionalGraph && (!gpuInductionGraph || gpuInductionPollInterval))
+        throw std::invalid_argument("MBXGPUInductionConditionalGraph requires the induction graph and automatic polling");
+      if (gpuFP32DefectCorrection && (gpuInductionConditionalGraph || gpuInductionNeighborPreconditioner))
+        throw std::invalid_argument("FP32 defect correction cannot use the conditional graph or neighbor preconditioner");
+      if (gpuWaterMixedGuess && gpuWaterESPGuess)
+        throw std::invalid_argument("Select a single water dipole predictor");
+      if (gpuWaterESP && (gpuWaterMixedGuess || gpuWaterESPGuess || gpuWaterCuFFTDx))
+        throw std::invalid_argument("Full ESP cannot use PME predictors or cuFFTDx");
+      if (gpuRealSpaceCellList && !dedicatedGPU)
+        throw std::invalid_argument("MBXGPURealSpaceCellList requires dedicated water or CO2 CUDA electrostatics");
+      if (gpuOverlapNonElectrostatics && (!dedicatedGPU || !gpuReciprocalDispersion))
+        throw std::invalid_argument("MBXGPUOverlapNonElectrostatics requires dedicated GPU electrostatics and MBXGPUReciprocalDispersion");
+    }
     bool gpuInductionBatchedChecks{};
     bool gpuCO2SplineReuse{};
     std::map<std::string, bool> requested;
@@ -290,6 +326,9 @@ export struct System
   // The MBX PME settings of the input. The binary archive does not store them, because mbxSettings contains
   // their values.
   MBXSettingOverrides mbxSettingOverrides;
+  std::optional<bool> mbxBlockClassicalReference{};
+  bool mbxBlockClassicalActive{false};
+  [[nodiscard]] bool mbxBlockUsesHostField() const;
   std::optional<bool> mbxBlockGuestEwald{};  ///< Use the incremental permanent reference only when requested.
   bool mbxBlockGuestEwaldActive{false};      ///< True only in the reversible inner proposal.
   /// Electrostatic terms at the current configuration for the guest Ewald block reference, in kcal/mol.
@@ -404,7 +443,7 @@ export struct System
   /// induction as its first test.
   [[nodiscard]] bool mbxSingleTest(Move::Types move, std::size_t component) const
   {
-    return usesMBX() && (!mbxDelayedAcceptance || mbxBlockSurrogate || mbxFoldsSwap(move, component));
+    return usesMBX() && !mbxBlockClassicalActive && (!mbxDelayedAcceptance || mbxBlockSurrogate || mbxFoldsSwap(move, component));
   }
   /// The second test of a move of 'component' that the classical force field accepted on
   /// exp(-beta 'classicalEnergyDifference'): it accepts with min(1, exp(-beta (dU_sampled - dU_classical))), which

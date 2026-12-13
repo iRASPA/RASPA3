@@ -1,8 +1,9 @@
 // Local energy-only real-space dispersion for one all-local H2O or CO2 species.
 #include "../electrostatics/raspa_model_traits.hpp"
 #include <chrono>
+#include <cmath>
+#include <cstring>
 #include <limits>
-#include <map>
 #include <stdexcept>
 
 #if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
@@ -87,18 +88,151 @@ struct Snapshot
 };
 struct Cache
 {
-  std::map<Geometry, Id> tags;
+  static constexpr Id empty_bucket = std::numeric_limits<Id>::max();
+  static constexpr std::uint64_t empty_pair_key = std::numeric_limits<std::uint64_t>::max();
+  struct PairSlot
+  {
+    std::uint64_t key = empty_pair_key;
+    double value = 0.0;
+  };
+  std::vector<Id> tag_buckets;
   std::vector<Geometry> geometries;
-  std::unordered_map<std::uint64_t, double> energy;
+  std::vector<PairSlot> pair_buckets;
+  size_t pair_count = 0;
   std::vector<Snapshot> history;
+  std::vector<double> previous;
   Params params;
   unsigned long long epoch = 0, seen_forget = 0;
 
+  static std::uint64_t hashGeometry(const Geometry& g)
+  {
+    std::uint64_t h = 0x9e3779b97f4a7c15ull;
+    for (double v : g)
+    {
+      if (v == 0.0) v = 0.0;  // canonicalize -0.0 -> +0.0 to match std::map equivalence
+      std::uint64_t bits = 0;
+      std::memcpy(&bits, &v, sizeof(bits));
+      bits ^= bits >> 30;
+      bits *= 0xbf58476d1ce4e5b9ull;
+      bits ^= bits >> 27;
+      bits *= 0x94d049bb133111ebull;
+      bits ^= bits >> 31;
+      h ^= bits + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+    }
+    return h;
+  }
+
+  static std::uint64_t hashPairKey(std::uint64_t k)
+  {
+    k ^= k >> 30;
+    k *= 0xbf58476d1ce4e5b9ull;
+    k ^= k >> 27;
+    k *= 0x94d049bb133111ebull;
+    return k ^ (k >> 31);
+  }
+
+  static bool hasNaN(const Geometry& g)
+  {
+    for (double v : g)
+      if (std::isnan(v)) return true;
+    return false;
+  }
+
+  void rehashTags(size_t new_size)
+  {
+    tag_buckets.assign(new_size, empty_bucket);
+    const size_t mask = new_size - 1;
+    for (size_t i = 0; i < geometries.size(); ++i)
+    {
+      if (hasNaN(geometries[i])) continue;
+      size_t slot = static_cast<size_t>(hashGeometry(geometries[i])) & mask;
+      while (tag_buckets[slot] != empty_bucket) slot = (slot + 1) & mask;
+      tag_buckets[slot] = static_cast<Id>(i);
+    }
+  }
+
   Id tag(const Geometry& g)
   {
-    auto p = tags.emplace(g, static_cast<Id>(geometries.size()));
-    if (p.second) geometries.push_back(g);
-    return p.first->second;
+    if (hasNaN(g))
+    {
+      const Id id = static_cast<Id>(geometries.size());
+      geometries.push_back(g);
+      return id;
+    }
+    if (tag_buckets.empty())
+      rehashTags(2048);
+    else if ((geometries.size() + 1) * 2 > tag_buckets.size())
+      rehashTags(tag_buckets.size() * 2);
+    const size_t mask = tag_buckets.size() - 1;
+    size_t slot = static_cast<size_t>(hashGeometry(g)) & mask;
+    while (true)
+    {
+      const Id existing = tag_buckets[slot];
+      if (existing == empty_bucket)
+      {
+        const Id id = static_cast<Id>(geometries.size());
+        geometries.push_back(g);
+        tag_buckets[slot] = id;
+        return id;
+      }
+      if (geometries[existing] == g) return existing;
+      slot = (slot + 1) & mask;
+    }
+  }
+
+  void rehashPairs(size_t new_size)
+  {
+    std::vector<PairSlot> next(new_size);
+    const size_t mask = new_size - 1;
+    for (const auto& entry : pair_buckets)
+    {
+      if (entry.key == empty_pair_key) continue;
+      size_t slot = static_cast<size_t>(hashPairKey(entry.key)) & mask;
+      while (next[slot].key != empty_pair_key) slot = (slot + 1) & mask;
+      next[slot] = entry;
+    }
+    pair_buckets.swap(next);
+  }
+
+  bool findPair(std::uint64_t key, double& out) const
+  {
+    if (pair_buckets.empty()) return false;
+    const size_t mask = pair_buckets.size() - 1;
+    size_t slot = static_cast<size_t>(hashPairKey(key)) & mask;
+    while (true)
+    {
+      const auto& entry = pair_buckets[slot];
+      if (entry.key == empty_pair_key) return false;
+      if (entry.key == key)
+      {
+        out = entry.value;
+        return true;
+      }
+      slot = (slot + 1) & mask;
+    }
+  }
+
+  void insertPair(std::uint64_t key, double value)
+  {
+    if (pair_buckets.empty())
+      rehashPairs(4096);
+    else if ((pair_count + 1) * 2 > pair_buckets.size())
+      rehashPairs(pair_buckets.size() * 2);
+    const size_t mask = pair_buckets.size() - 1;
+    size_t slot = static_cast<size_t>(hashPairKey(key)) & mask;
+    while (true)
+    {
+      auto& entry = pair_buckets[slot];
+      if (entry.key == empty_pair_key)
+      {
+        entry.key = key;
+        entry.value = value;
+        ++pair_count;
+        return;
+      }
+      if (entry.key == key) return;
+      slot = (slot + 1) & mask;
+    }
   }
 
   // Return the index removed from the old state and added to the new state.
@@ -125,11 +259,11 @@ struct Cache
     const std::uint64_t key = (static_cast<std::uint64_t>(first) << 32) | second;
     // Coincident distinct monomers have different topology than a self pair. Never recycle their energy.
     const bool cacheable = (first != second || intra);
-    auto known = energy.find(key);
-    if (cacheable && known != energy.end())
+    double cached = 0.0;
+    if (cacheable && findPair(key, cached))
     {
       ++metrics.pair_hits;
-      return known->second;
+      return cached;
     }
     const auto& a = geometries[first];
     const auto& b = geometries[second];
@@ -171,7 +305,7 @@ struct Cache
       }
     }
     ++metrics.pairs;
-    if (cacheable && std::isfinite(sum)) energy.emplace(key, sum);
+    if (cacheable && std::isfinite(sum)) insertPair(key, sum);
     return sum;
   }
 
@@ -197,12 +331,13 @@ struct Cache
   double evaluate(const std::vector<double>& xyz, const Params& p, Native native)
   {
     auto generation = mc_dispersion::forgotten.load();
-    if (generation != seen_forget || !(p == params) || geometries.size() > 8192 || energy.size() > 262144)
+    if (generation != seen_forget || !(p == params) || geometries.size() > 8192 || pair_count > 262144)
     {
       history.clear();
-      tags.clear();
+      std::fill(tag_buckets.begin(), tag_buckets.end(), empty_bucket);
       geometries.clear();
-      energy.clear();
+      if (!pair_buckets.empty()) std::fill(pair_buckets.begin(), pair_buckets.end(), PairSlot{});
+      pair_count = 0;
       params = p;
       seen_forget = generation;
       epoch = next_epoch.fetch_add(1);
@@ -247,10 +382,13 @@ struct Cache
         int rc = 0;
         if (raspa_gpu_local_dispersion_delta)
         {
-          std::vector<double> previous;
-          previous.reserve(9 * parent.ids.size());
+          previous.resize(9 * parent.ids.size());
+          double* dst = previous.data();
           for (const auto id : parent.ids)
-            previous.insert(previous.end(), geometries[id].begin(), geometries[id].end());
+          {
+            std::memcpy(dst, geometries[id].data(), 9 * sizeof(double));
+            dst += 9;
+          }
           const auto fields = p.gpuFields();
           double d = 0;
           rc = raspa_gpu_local_dispersion_delta(static_cast<int>(parent.ids.size()), parent.ids.data(), previous.data(),

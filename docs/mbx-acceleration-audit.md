@@ -2,7 +2,7 @@
 
 [Switch inventory](mbx-acceleration-audit.csv) · [Input guide](mbx-options.md) · [Preset implementation](../src/raspakit/mbx/acceleration_plan.inc)
 
-This static comparison covers 108 reference and 116 current MBX system inputs and 40 runtime environment controls. It compares the checkout with [`f3ffe004`](https://github.com/Chung-Research-Group/RASPA3-MBX/commit/f3ffe00462bd845c588152afc80d1106fa3fdbc6). The inventory identifies 48 controls for which the preset can supply a value. A preset value may be false. Eligibility alone does not establish that a kernel ran or saved time.
+This static comparison covers 108 reference and 128 current MBX system inputs and 40 runtime environment controls. It compares the checkout with [`f3ffe004`](https://github.com/Chung-Research-Group/RASPA3-MBX/commit/f3ffe00462bd845c588152afc80d1106fa3fdbc6). The inventory identifies 51 controls for which the preset can supply a value. A preset value may be false. Eligibility alone does not establish that a kernel ran or saved time.
 
 ## What changed
 
@@ -12,17 +12,30 @@ This static comparison covers 108 reference and 116 current MBX system inputs an
 | `MBXAutoTuneMinGain` | absent | tuning input |
 | `MBXAutoTuneRepeats` | absent | tuning input |
 | `MBXAutoTuneSteps` | absent | tuning input |
+| `MBXBlockClassicalReference` | absent | outside preset |
 | `MBXESPValidationEvery` | absent | outside preset |
 | `MBXESPWarningThreshold` | absent | outside preset |
+| `MBXGPUBulkCO2Electrostatics` | absent | outside preset |
+| `MBXGPUCO2DampingTable` | absent | preset |
+| `MBXGPUCO2PCGFusion` | absent | preset |
 | `MBXGPUFP32DefectCorrection` | absent | outside preset |
 | `MBXGPUHylleraasEnergy` | absent | outside preset |
 | `MBXGPUInductionBatchedChecks` | preset incl. rigid fixed poll | preset guarded polling |
+| `MBXGPUInductionConditionalGraph` | absent | outside preset |
 | `MBXGPUInductionDeviceConvergence` | preset | preset guarded batching |
+| `MBXGPUInductionNeighborPreconditioner` | absent | outside preset |
 | `MBXGPUInductionPollInterval` | preset | preset guarded batching |
+| `MBXGPUOptimizedPMEInterpolation` | outside preset | preset |
+| `MBXGPUOverlapNonElectrostatics` | absent | outside preset |
+| `MBXGPURealSpaceCellList` | absent | outside preset |
+| `MBXGPUWaterCuFFTDx` | absent | outside preset |
 | `MBXGPUWaterESP` | explicit flexible only | explicit operator |
+| `MBXGPUWaterESPGuess` | absent | outside preset |
 | `MBXGPUWaterIncrementalField` | preset flexible only | preset bulk water |
+| `MBXGPUWaterMixedGuess` | absent | outside preset |
 | `MBXGPUWaterPCGFusion` | preset flexible only | preset bulk water |
 | `MBXGPUWaterPMEFirst` | preset flexible only | preset bulk water |
+| `MBXGPUWaterPermanentFieldOverlap` | absent | outside preset |
 | `MBXGPUWaterPermanentPairReuse` | preset flexible only | preset bulk water |
 | `MBXGPUWaterPolarizableSitesOnly` | preset flexible only | preset bulk water |
 | `MBXMixtureClusterCache` | explicit + implicit native ledger | explicit / native ledger |

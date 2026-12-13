@@ -1770,6 +1770,16 @@ void System::validateMBX() const
     if (!full || std::string_view(full) != "1")
       throw std::invalid_argument("Set MBX_GPU_ELECTROSTATICS=1 when using MBXGPUFlexibleWaterElectrostatics.");
   }
+  if (mbxMCAcceleration.gpuBulkCO2Electrostatics)
+  {
+    if (framework || hasExternalField || !mbxUseGPUPME || !mbxMutualInduction || components.size() != 1 ||
+        !components.front().rigid || !raspa_mbx::modelTraits(components.front().name).carbonDioxide())
+      throw std::invalid_argument(
+          "MBXGPUBulkCO2Electrostatics requires single-component rigid bulk CO2 or co2cm590 with CUDA PME and mutual induction.");
+    const char* full = std::getenv("MBX_GPU_ELECTROSTATICS");
+    if (!full || std::string_view(full) != "1")
+      throw std::invalid_argument("Set MBX_GPU_ELECTROSTATICS=1 when using MBXGPUBulkCO2Electrostatics.");
+  }
   // The strained energies of the GPU pressure estimator use full CUDA water electrostatics even with CPU trial
   // energies: refuse here what the first pressure sample of the production would refuse.
   if (usesIsotropicMBXPressure())
@@ -2368,6 +2378,9 @@ System::MBXGuestEwaldGap System::mbxGuestEwaldGap() const
                                    .gpuCO2ESP = mbxMCAcceleration.gpuCO2ESP,
                                    .gpuCO2PairTensorReuse = mbxMCAcceleration.gpuCO2PairTensorReuse,
                                    .gpuCO2PermanentPairReuse = mbxMCAcceleration.gpuCO2PermanentPairReuse,
+                                   .gpuCO2PCGFusion = mbxMCAcceleration.gpuCO2PCGFusion,
+                                   .gpuCO2DampingTable = mbxMCAcceleration.gpuCO2DampingTable,
+                                   .gpuBulkCO2Electrostatics = mbxMCAcceleration.gpuBulkCO2Electrostatics,
                                    .gpuWaterDampingTable = mbxMCAcceleration.gpuWaterDampingTable,
                                    .gpuPrelayoutInfluence = mbxMCAcceleration.gpuPrelayoutInfluence,
                                    .gpuInductionGraphReuse = mbxMCAcceleration.gpuInductionGraphReuse,
@@ -2390,6 +2403,15 @@ System::MBXGuestEwaldGap System::mbxGuestEwaldGap() const
                                    .gpuWaterDimerWarps = mbxMCAcceleration.gpuWaterDimerWarps,
                                    .gpuWaterIncrementalField = mbxMCAcceleration.gpuWaterIncrementalField,
                                    .gpuWaterESP = mbxMCAcceleration.gpuWaterESP,
+                                   .gpuInductionConditionalGraph = mbxMCAcceleration.gpuInductionConditionalGraph,
+                                   .gpuWaterPermanentFieldOverlap = mbxMCAcceleration.gpuWaterPermanentFieldOverlap,
+                                   .gpuInductionNeighborPreconditioner = mbxMCAcceleration.gpuInductionNeighborPreconditioner,
+                                   .gpuWaterCuFFTDx = mbxMCAcceleration.gpuWaterCuFFTDx,
+                                   .gpuWaterMixedGuess = mbxMCAcceleration.gpuWaterMixedGuess,
+                                   .gpuWaterESPGuess = mbxMCAcceleration.gpuWaterESPGuess,
+                                   .gpuRealSpaceCellList = mbxMCAcceleration.gpuRealSpaceCellList,
+                                   .gpuOverlapNonElectrostatics = mbxMCAcceleration.gpuOverlapNonElectrostatics,
+                                   .overlapPolicySpecified = mbxMCAcceleration.overlapPolicySpecified,
                                    .gpuInductionBatchedChecks = mbxMCAcceleration.gpuInductionBatchedChecks,
                                    .gpuCO2SplineReuse = mbxMCAcceleration.gpuCO2SplineReuse};
   MBXGuestEwaldGap result;
@@ -2458,6 +2480,9 @@ MBXEngine::Options System::mbxScalarOptions(bool directPolarizationOnly) const
                              .gpuCO2ESP = mbxMCAcceleration.gpuCO2ESP,
                              .gpuCO2PairTensorReuse = mbxMCAcceleration.gpuCO2PairTensorReuse,
                              .gpuCO2PermanentPairReuse = mbxMCAcceleration.gpuCO2PermanentPairReuse,
+                             .gpuCO2PCGFusion = mbxMCAcceleration.gpuCO2PCGFusion,
+                             .gpuCO2DampingTable = mbxMCAcceleration.gpuCO2DampingTable,
+                             .gpuBulkCO2Electrostatics = mbxMCAcceleration.gpuBulkCO2Electrostatics,
                              .gpuWaterDampingTable = mbxMCAcceleration.gpuWaterDampingTable,
                              .gpuPrelayoutInfluence = mbxMCAcceleration.gpuPrelayoutInfluence,
                              .gpuInductionGraphReuse = mbxMCAcceleration.gpuInductionGraphReuse,
@@ -2480,6 +2505,15 @@ MBXEngine::Options System::mbxScalarOptions(bool directPolarizationOnly) const
                              .gpuWaterDimerWarps = mbxMCAcceleration.gpuWaterDimerWarps,
                              .gpuWaterIncrementalField = mbxMCAcceleration.gpuWaterIncrementalField,
                              .gpuWaterESP = mbxMCAcceleration.gpuWaterESP,
+                             .gpuInductionConditionalGraph = mbxMCAcceleration.gpuInductionConditionalGraph,
+                             .gpuWaterPermanentFieldOverlap = mbxMCAcceleration.gpuWaterPermanentFieldOverlap,
+                             .gpuInductionNeighborPreconditioner = mbxMCAcceleration.gpuInductionNeighborPreconditioner,
+                             .gpuWaterCuFFTDx = mbxMCAcceleration.gpuWaterCuFFTDx,
+                             .gpuWaterMixedGuess = mbxMCAcceleration.gpuWaterMixedGuess,
+                             .gpuWaterESPGuess = mbxMCAcceleration.gpuWaterESPGuess,
+                             .gpuRealSpaceCellList = mbxMCAcceleration.gpuRealSpaceCellList,
+                             .gpuOverlapNonElectrostatics = mbxMCAcceleration.gpuOverlapNonElectrostatics,
+                             .overlapPolicySpecified = mbxMCAcceleration.overlapPolicySpecified,
                              .gpuInductionBatchedChecks = mbxMCAcceleration.gpuInductionBatchedChecks,
                              .gpuCO2SplineReuse = mbxMCAcceleration.gpuCO2SplineReuse};
   return options;
@@ -2714,7 +2748,8 @@ bool System::acceptMBX(RandomNumber& random, Move::Types move, std::size_t compo
                        const RunningEnergy& shortRange, double classicalEnergyDifference,
                        RunningEnergy& energyDifference, std::array<double, 7>* terms, double* acceptanceProbability)
 {
-  if (!usesMBX() || mbxSingleTest(move, component)) return true;
+  // The classical block corrects the entire path with one endpoint decision.
+  if (!usesMBX() || mbxBlockClassicalActive || mbxSingleTest(move, component)) return true;
   if (raspa27_da) raspa27_da(2);
   Raspa27Scope p27_correction("DA2_evaluation");
   std::string numericalRow;
@@ -2853,6 +2888,8 @@ std::string System::writeMBXStatistics() const
   std::print(stream, "\n");
   return stream.str();
 }
+
+bool System::mbxBlockUsesHostField() const { return blockUsesHostField(*this); }
 
 RunningEnergy System::computeTotalEnergies(bool* overlap, std::span<double> mbxEnergyTerms)
 {
@@ -4248,6 +4285,7 @@ std::string System::writeMBXStatus() const
       mbxGPUFlexibleWaterElectrostatics ? "CUDA (flexible-water permanent and induced energies; native CPU forces)"
                                         : (mbxUseGPUPME ? "CUDA (supported reciprocal terms)" : "CPU"),
       energyTermsDestination, widomEnergyTermsDestination, computeZeroLoadingHeatOfAdsorption ? "enabled" : "disabled",
+      mbxBlockClassicalReference.value_or(false) ? "classical block proposals with a full MBX endpoint correction" :
       mbxDelayedAcceptance ? (mbxVolumeDelayedAcceptance.value_or(false)
                                   ? "delayed for molecular and isotropic volume moves"
                                   : "delayed for molecular moves; single MBX test for volume moves")
@@ -4557,8 +4595,10 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
                         (mc.genericLocalClusters && s.components.size() > 1);
   const bool solverOptions = mc.gpuFP32DefectCorrection || mc.gpuHylleraasEnergy || mc.espValidationEvery ||
                              mc.espWarningThreshold != 1.0e-4;
-  const std::uint64_t archiveVersion = !mc.tuneSnapshot.empty() ? 29 :
-      solverOptions ? 28 : (extended ? 27 : (mc.gpuWaterESP ? 26 : 24));
+  const bool experimental = mc.waterSolverExtension() || mc.gpuRealSpaceCellList || mc.overlapPolicySpecified ||
+                            s.mbxBlockClassicalReference.value_or(false);
+  const std::uint64_t archiveVersion = experimental ? 31 : mc.gpuBulkCO2Electrostatics ? 30 :
+      (!mc.tuneSnapshot.empty() ? 29 : (solverOptions ? 28 : (extended ? 27 : (mc.gpuWaterESP ? 26 : 24))));
   archive << archiveVersion;
 
   archive << s.temperature;
@@ -4792,6 +4832,13 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   if (archiveVersion >= 28)
     archive << mc.gpuFP32DefectCorrection << mc.gpuHylleraasEnergy << mc.espValidationEvery << mc.espWarningThreshold;
   if (archiveVersion >= 29) archive << mc.tuneSnapshot;
+  if (archiveVersion >= 30) archive << mc.gpuBulkCO2Electrostatics;
+  if (archiveVersion >= 31)
+  {
+    archive << s.mbxBlockClassicalReference << mc.gpuRealSpaceCellList << mc.overlapPolicySpecified
+            << mc.gpuOverlapNonElectrostatics << mc.gpuInductionConditionalGraph << mc.gpuWaterPermanentFieldOverlap
+            << mc.gpuInductionNeighborPreconditioner << mc.gpuWaterCuFFTDx << mc.gpuWaterMixedGuess << mc.gpuWaterESPGuess;
+  }
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -5255,6 +5302,25 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
   }
   mc.tuneSnapshot.clear();
   if (versionNumber >= 29) archive >> mc.tuneSnapshot;
+  mc.gpuBulkCO2Electrostatics = false;
+  if (versionNumber >= 30) archive >> mc.gpuBulkCO2Electrostatics;
+  s.mbxBlockClassicalReference.reset();
+  s.mbxBlockClassicalActive = false;
+  mc.overlapPolicySpecified = false;
+  mc.gpuInductionConditionalGraph = false;
+  mc.gpuWaterPermanentFieldOverlap = false;
+  mc.gpuInductionNeighborPreconditioner = false;
+  mc.gpuWaterCuFFTDx = false;
+  mc.gpuWaterMixedGuess = false;
+  mc.gpuWaterESPGuess = false;
+  mc.gpuRealSpaceCellList = false;
+  mc.gpuOverlapNonElectrostatics = false;
+  if (versionNumber >= 31)
+  {
+    archive >> s.mbxBlockClassicalReference >> mc.gpuRealSpaceCellList >> mc.overlapPolicySpecified
+            >> mc.gpuOverlapNonElectrostatics >> mc.gpuInductionConditionalGraph >> mc.gpuWaterPermanentFieldOverlap
+            >> mc.gpuInductionNeighborPreconditioner >> mc.gpuWaterCuFFTDx >> mc.gpuWaterMixedGuess >> mc.gpuWaterESPGuess;
+  }
   if (s.mbxMinimizationCluster && (!forMinimization || !s.usesMBX()))
     throw std::invalid_argument("An isolated MBX cluster checkpoint requires the minimization driver");
   if (versionNumber >= 3)

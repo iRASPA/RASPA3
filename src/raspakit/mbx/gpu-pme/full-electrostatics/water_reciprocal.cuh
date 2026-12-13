@@ -3,6 +3,9 @@
 #include "water_esp.cuh"
 #include <cuda_runtime.h>
 #include <cufft.h>
+#ifdef RASPA_WATER_CUFFTDX
+#include "water_dx.cuh"
+#endif
 #include <cmath>
 #include <cstddef>
 #include <climits>
@@ -78,9 +81,11 @@ __device__ inline void storeField(const Grid& g,double* out,double x,double y,do
         out[0]=x; out[1]=y; out[2]=z;
     }
 }
-template<class Scalar>
-__global__ void assign(Grid g, const Axis* axes, const double* charge, const double* mu, Scalar* grid) {
-    int site = blockIdx.x;
+template<bool skipMSite=false,class Scalar>
+__global__ void assign(Grid g, const Axis* axes, const double* charge, const double* mu, Scalar* grid,
+                       const int* stopped=nullptr) {
+    if(stopped && *stopped) return;
+    int site = skipMSite ? (4*(blockIdx.x/3) + (blockIdx.x%3)) : blockIdx.x;
     const Axis* ax = axes+3*site;
     const double q = charge ? charge[site] : 0.0;
     double mx = mu ? mu[site*3] : 0.0, my = mu ? mu[site*3+1] : 0.0, mz = mu ? mu[site*3+2] : 0.0;
@@ -102,7 +107,9 @@ __global__ void assign(Grid g, const Axis* axes, const double* charge, const dou
         atomicAdd(grid+index, Scalar(v));
     }
 }
-__global__ void multiply(Grid g, const double* influence, cufftDoubleComplex* data, int count) {
+__global__ void multiply(Grid g, const double* influence, cufftDoubleComplex* data, int count,
+                         const int* stopped=nullptr) {
+    if(stopped && *stopped) return;
     int k=blockIdx.x*blockDim.x+threadIdx.x;
     if (k>=count) return;
     if (!k) { data[0]=make_cuDoubleComplex(0,0); return; }
@@ -114,9 +121,11 @@ __global__ void multiply(Grid g, const double* influence, cufftDoubleComplex* da
     }
     data[k].x*=v; data[k].y*=v;
 }
-template<bool warpReduce,class Scalar>
-__global__ void interpolate(Grid g,const Axis* axes,const Scalar* grid,double* phi,double* field) {
-    int site=blockIdx.x, lane=threadIdx.x;
+template<bool warpReduce,bool skipMSite=false,class Scalar>
+__global__ void interpolate(Grid g,const Axis* axes,const Scalar* grid,double* phi,double* field,
+                            const int* stopped=nullptr) {
+    if(stopped && *stopped) return;
+    int site = skipMSite ? (4*(blockIdx.x/3) + (blockIdx.x%3)) : blockIdx.x, lane=threadIdx.x;
     const Axis* ax=axes+3*site;
     double v=0, ex=0, ey=0, ez=0;
     for (int t=lane;t<Order*Order*Order;t+=Threads) {
@@ -186,6 +195,7 @@ __global__ void espAxes(int sites,Grid g,const double* xyz,Axis* axes) {
     }
     axes[k]=a;
 }
+#include "water_predictor_grid.cuh"
 class Operator {
 public:
     Operator()=default;
@@ -267,28 +277,56 @@ public:
     }
     unsigned long long graphGeneration{};
     bool fastGather{};
-    void selectGather(bool fast) {
-        if(fastGather!=fast) {fastGather=fast; ++graphGeneration;}
+    bool skipMSite{};
+    void selectGather(bool fast, bool skipM=false) {
+        if(fastGather!=fast || skipMSite!=skipM) {fastGather=fast; skipMSite=skipM; ++graphGeneration;}
+    }
+    bool skippingMSite() const noexcept { return skipMSite; }
+    bool useDx{};
+    void mixedField(PredictorGrid& grid,const double* mu,double* field) {
+        grid.prepare(g,real_count,freq_count);
+        cuda_ok(cudaMemsetAsync(grid.values,0,sizeof(float)*real_count),"zero FP32 guess mesh");
+        assign<<<sites,Threads>>>(g,axes,nullptr,mu,grid.values);
+        fft_ok(cufftExecR2C(grid.r2c,grid.values,grid.modes),"forward FP32 guess");
+        floatConvolution<<<(freq_count+127)/128,128>>>(g,freq_count,influence,layoutEnabled,grid.modes);
+        fft_ok(cufftExecC2R(grid.c2r,grid.modes,grid.values),"inverse FP32 guess");
+        interpolate<true><<<sites,Threads>>>(g,axes,grid.values,nullptr,field);
+        cuda_ok(cudaGetLastError(),"gather FP32 guess");
     }
     void setPlanStream(cudaStream_t stream) {
         fft_ok(cufftSetStream(forward,stream),"set PCG forward plan stream");
         fft_ok(cufftSetStream(backward,stream),"set PCG inverse plan stream");
     }
-    void apply(const double* d_charge,const double* d_mu,double* d_phi,double* d_field,cudaStream_t stream=nullptr) {
+    void apply(const double* d_charge,const double* d_mu,double* d_phi,double* d_field,cudaStream_t stream=nullptr,
+               const int* stopped=nullptr) {
+        const bool dipoleOnly = skipMSite && !d_charge && !d_phi && (sites % 4 == 0);
+        const int blocks = dipoleOnly ? 3*(sites/4) : sites;
         cuda_ok(cudaMemsetAsync(real,0,real_count*sizeof(double),stream),"water PME zero");
-        assign<<<sites,Threads,0,stream>>>(g,axes,d_charge,d_mu,real);
+        if (dipoleOnly) assign<true><<<blocks,Threads,0,stream>>>(g,axes,d_charge,d_mu,real,stopped);
+        else assign<false><<<sites,Threads,0,stream>>>(g,axes,d_charge,d_mu,real,stopped);
         cuda_ok(cudaGetLastError(),"water PME spread");
+#ifdef RASPA_WATER_CUFFTDX
+        if(useDx && d_mu && !d_charge) {
+            water_dx::convolve(real,freq,influence,layoutEnabled,stream);
+            cuda_ok(cudaGetLastError(),"water cuFFTDx convolution");
+        } else
+#endif
         {
             fft_ok(cufftExecD2Z(forward,real,freq),"water PME forward FFT");
             if (layoutEnabled)
                 mbx_influence_layout::multiply<<<(freq_count+127)/128,128,0,stream>>>(influence,freq,freq_count);
             else
-            multiply<<<(freq_count+127)/128,128,0,stream>>>(g,influence,freq,freq_count);
+            multiply<<<(freq_count+127)/128,128,0,stream>>>(g,influence,freq,freq_count,stopped);
             cuda_ok(cudaGetLastError(),"water PME influence");
             fft_ok(cufftExecZ2D(backward,freq,real),"water PME inverse FFT");
         }
-        if(fastGather) interpolate<true><<<sites,Threads,0,stream>>>(g,axes,real,d_phi,d_field);
-        else interpolate<false><<<sites,Threads,0,stream>>>(g,axes,real,d_phi,d_field);
+        if(dipoleOnly) {
+            if(fastGather) interpolate<true,true><<<blocks,Threads,0,stream>>>(g,axes,real,d_phi,d_field,stopped);
+            else interpolate<false,true><<<blocks,Threads,0,stream>>>(g,axes,real,d_phi,d_field,stopped);
+        } else {
+            if(fastGather) interpolate<true,false><<<sites,Threads,0,stream>>>(g,axes,real,d_phi,d_field,stopped);
+            else interpolate<false,false><<<sites,Threads,0,stream>>>(g,axes,real,d_phi,d_field,stopped);
+        }
         cuda_ok(cudaGetLastError(),"water PME interpolate");
     }
 

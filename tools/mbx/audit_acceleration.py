@@ -94,22 +94,34 @@ MBXESPValidationEvery|report|e:if (options.espValidationEvery|Optional CPU PME r
 MBXESPWarningThreshold|report|e:statistics.espEnergy.observe|Comparison threshold in kcal/mol per box. Does not set solver tolerance.
 MBXGPUInductionStreamOverlap|solver|e:savedOverlap =|Full CUDA molecular PCG or native co2cm590 CG. Framework water excluded from automatic overlap.
 MBXGPUInductionWarmStart|solver|e:request{o.gpuInductionWarmStart|Flexible bulk water with cache and molecular PCG. Depends on accepted state.
-MBXGPUInductionDeviceConvergence|solver|e:o.gpuInductionDeviceConvergence|Flexible bulk PCG with zero fixed polling interval.
-MBXGPUInductionBlockCache|solver|e:o.gpuInductionBlockCache|Manual flexible water molecular PCG preconditioner cache.
-MBXGPUWaterElectrostaticNeighborList|solver|e:o.gpuWaterElectrostaticNeighborList|Manual flexible water GPU molecular PCG.
-MBXGPUOptimizedPMEInterpolation|solver|e:o.gpuOptimizedPMEInterpolation|Manual flexible water GPU molecular PCG.
+MBXGPUInductionDeviceConvergence|solver|e:o.gpuInductionDeviceConvergence|Bulk water or dedicated CUDA CO2 PCG with zero fixed polling interval.
+MBXGPUInductionBlockCache|solver|e:o.gpuInductionBlockCache|Manual bulk water molecular PCG preconditioner cache.
+MBXGPUWaterElectrostaticNeighborList|solver|e:o.gpuWaterElectrostaticNeighborList|Manual bulk water GPU molecular PCG.
+MBXGPUOptimizedPMEInterpolation|solver|e:o.gpuOptimizedPMEInterpolation|Fixed-population bulk water GPU molecular PCG preset with M-site matvec block skip.
 MBXGPUWaterPMEFirst|solver|w:mainStream,(w.paths & WaterPMEFirst)|Requires overlap. Controls submission order.
 MBXGPUWaterPolarizableSitesOnly|solver|w:bool compact=paths|Skip only nonpolarizable dipole sites. Permanent sites are retained.
-MBXGPUWaterConcurrentPIP|local|a:paths & WaterConcurrentPIP|Flexible water with fused dimer rows, packed results and GPU trimers.
+MBXGPUWaterConcurrentPIP|local|a:paths & WaterConcurrentPIP|Bulk water preset with fused dimer rows, packed results and GPU trimers.
 MBXGPUWaterPCGFusion|solver|w:w.paths & WaterPCGFusion|Combine PCG vector work. Some fusion depends on overlap and matching device buffers.
-MBXGPUWaterDimerWarps|local|a:paths & WaterDimerWarps|Flexible water with fused GPU dimer rows.
+MBXGPUWaterDimerWarps|local|a:paths & WaterDimerWarps|Bulk water preset with fused GPU dimer rows.
 MBXGPUWaterIncrementalField|solver|w:const bool reuseField=|Requires both water pair caches. Reuse only if the local field row is unchanged.
+MBXBlockClassicalReference|sampling|b:mbxBlockClassicalReference.value_or|Explicit classical reference inside a corrected block. Requires a single rigid CO2 or bulk rigid water component and excludes guest Ewald blocks.
+MBXGPURealSpaceCellList|local|e:options.gpuRealSpaceCellList|Explicit periodic cell list on the dedicated water and CO2 CUDA paths.
+MBXGPUOverlapNonElectrostatics|local|e:slot.overlapPolicySpecified|Explicit overlap policy. Omission preserves packed-term scheduling. Enabling requires dedicated CUDA electrostatics and GPU reciprocal dispersion.
+MBXGPUInductionConditionalGraph|solver|e:o.gpuInductionConditionalGraph|Flexible bulk water molecular PCG. Requires the induction graph, automatic polling and CUDA 12.4 or later.
+MBXGPUWaterPermanentFieldOverlap|solver|e:o.gpuWaterPermanentFieldOverlap|Flexible bulk water molecular PCG. Overlap real and reciprocal permanent fields.
+MBXGPUInductionNeighborPreconditioner|solver|e:o.gpuInductionNeighborPreconditioner|Flexible bulk water molecular PCG. Excludes FP32 defect correction.
+MBXGPUWaterCuFFTDx|solver|e:o.gpuWaterCuFFTDx|Flexible bulk water molecular PCG. Requires MathDx and a 63 cubed PME grid.
+MBXGPUWaterMixedGuess|solver|e:o.gpuWaterMixedGuess|Flexible bulk water molecular PCG with a mixed precision predictor followed by the FP64 solve.
+MBXGPUWaterESPGuess|solver|e:o.gpuWaterESPGuess|Flexible bulk water molecular PCG with an ESP predictor followed by the FP64 PME solve.
 MBXGPUWaterESP|numerics|w:const bool esp=!withFramework|Explicit ESP electrostatic operator. Requires fixed-population bulk molecular PCG. Flexible water requires GPU pressure virial.
 MBXGPUInductionGeometryGuess|solver|e:savedGuess =|Bulk molecular water PCG. Uses current geometry and field.
 MBXGPUInductionGraph|solver|e:savedGraph =|Full molecular GPU PCG or native co2cm590 CG. Excludes host-bound water.
 MBXGPUCO2ESP|numerics|e:savedESP =|Explicit ESP for standard framework CO2 molecular PCG or framework co2cm590 native CG. Needs host field.
 MBXGPUCO2PairTensorReuse|solver|e:savedCO2Pairs =|Manual rigid framework co2cm590 native CG only. Requires cached host field.
 MBXGPUCO2PermanentPairReuse|solver|e:options.gpuCO2PermanentPairReuse)|Requires the co2cm590 native CG pair tensor option.
+MBXGPUCO2PCGFusion|solver|e:savedCO2PCGFusion =|Combine CO2 PCG field assembly, partial dot products, preconditioning updates and reciprocal-first overlap.
+MBXGPUCO2DampingTable|solver|e:savedCO2Damping =|Cache 3x3 CO2 Thole damping coefficients and skip sub-ulp far-field incomplete-gamma tails.
+MBXGPUBulkCO2Electrostatics|solver|e:savedCO2Bulk =|Opt-in dedicated full CUDA electrostatics for pure rigid bulk CO2 or co2cm590 boxes. Conflicts with generic MBXMolecularPCG.
 MBXGPUInductionPollInterval|solver|e:savedPoll =|Rigid molecular PCG preset 2. Native CG requires zero. Flexible fixed polling conflicts with batched and device checks.
 MBXGPUWaterTrimers|local|e:slot.gpuWaterTrimers =|Requires supported water trimer cache and local route.
 MBXGPUWaterDampingTable|solver|e:options.gpuWaterDampingTable)|Bulk water molecular PCG.

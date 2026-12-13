@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <cub/device/device_radix_sort.cuh>
 #include <limits>
 #include <map>
@@ -15,8 +16,11 @@
 
 #include "reciprocal_dispersion_api.hpp"
 
+extern "C" bool raspa_packed_terms_active();
+
 namespace
 {
+thread_local cudaStream_t current_stream = nullptr;
 constexpr int threads = 128, partials = 128, memoN = 1024;
 constexpr int memoCount = memoN * (memoN + 1) / 2;
 template <class T>
@@ -28,16 +32,41 @@ struct Buffer
   {
     if (p) cudaFree(p);
   }
-  bool need(size_t cap)
+  bool need(size_t cap, cudaStream_t stream = nullptr)
   {
     if (n >= cap) return true;
     if (p)
     {
+      if (stream && cudaStreamSynchronize(stream) != cudaSuccess) return false;
       cudaFree(p);
       p = nullptr;
       n = 0;
     }
     if (cudaMalloc(reinterpret_cast<void**>(&p), cap * sizeof(T)) != cudaSuccess) return false;
+    n = cap;
+    return true;
+  }
+};
+template <class T>
+struct PinnedBuffer
+{
+  T* p = nullptr;
+  size_t n = 0;
+  ~PinnedBuffer()
+  {
+    if (p) cudaFreeHost(p);
+  }
+  bool need(size_t cap, cudaStream_t stream = nullptr)
+  {
+    if (n >= cap) return true;
+    if (p)
+    {
+      if (stream && cudaStreamSynchronize(stream) != cudaSuccess) return false;
+      cudaFreeHost(p);
+      p = nullptr;
+      n = 0;
+    }
+    if (cudaMallocHost(reinterpret_cast<void**>(&p), cap * sizeof(T)) != cudaSuccess) return false;
     n = cap;
     return true;
   }
@@ -57,19 +86,64 @@ struct Ctx
   Buffer<unsigned char> radix;
   Buffer<RaspaReciprocalSite> sites;
   Buffer<unsigned> seen;
+  PinnedBuffer<RaspaReciprocalSite> hostSites;
+  cudaEvent_t h2dDone = nullptr;
+  bool h2dPending = false;
+  cudaStream_t lastStream = nullptr;
+  cudaStream_t planStream = nullptr;
   cufftHandle forward = 0, inverse = 0;
   bool hasForward = false, hasInverse = false;
   unsigned generation = 0;
   ~Ctx()
   {
+    if (lastStream && lastStream == current_stream)
+    {
+      if (cudaStreamSynchronize(lastStream) != cudaSuccess) cudaGetLastError();
+    }
+    if (h2dDone) cudaEventDestroy(h2dDone);
     if (hasForward) cufftDestroy(forward);
     if (hasInverse) cufftDestroy(inverse);
   }
-  bool bump()
+  bool bindStream(cudaStream_t stream)
+  {
+    if (lastStream != stream)
+    {
+      if (cudaStreamSynchronize(lastStream) != cudaSuccess) return false;
+      lastStream = stream;
+    }
+    if (planStream != stream)
+    {
+      if (hasForward && cufftSetStream(forward, stream) != CUFFT_SUCCESS) return false;
+      if (hasInverse && cufftSetStream(inverse, stream) != CUFFT_SUCCESS) return false;
+      planStream = stream;
+    }
+    return true;
+  }
+  bool copySites(const RaspaReciprocalSite* src, int n, cudaStream_t stream)
+  {
+    if (!stream)
+      return cudaMemcpy(sites.p, src, size_t(n) * sizeof(*src), cudaMemcpyHostToDevice) == cudaSuccess;
+    if (!h2dDone && cudaEventCreateWithFlags(&h2dDone, cudaEventDisableTiming) != cudaSuccess) return false;
+    if (h2dPending)
+    {
+      if (cudaEventSynchronize(h2dDone) != cudaSuccess) return false;
+      h2dPending = false;
+    }
+    if (!hostSites.need(size_t(n), stream)) return false;
+    std::memcpy(hostSites.p, src, size_t(n) * sizeof(*src));
+    if (cudaMemcpyAsync(sites.p, hostSites.p, size_t(n) * sizeof(*src), cudaMemcpyHostToDevice, stream) != cudaSuccess)
+      return false;
+    if (cudaEventRecord(h2dDone, stream) != cudaSuccess) return false;
+    h2dPending = true;
+    return true;
+  }
+  bool bump(cudaStream_t stream = nullptr)
   {
     if (++generation == 0 || generation == 1)
     {
-      if (cudaMemset(seen.p, 0, sizeof(unsigned) * memoCount) != cudaSuccess) return false;
+      const cudaError_t rc = stream ? cudaMemsetAsync(seen.p, 0, sizeof(unsigned) * memoCount, stream)
+                                    : cudaMemset(seen.p, 0, sizeof(unsigned) * memoCount);
+      if (rc != cudaSuccess) return false;
       generation = 1;
     }
     return true;
@@ -238,6 +312,12 @@ __global__ void deltaResult(const RaspaReciprocalSite* s, int n, const double* c
   }
 }
 }  // namespace
+extern "C" cudaStream_t raspa_reciprocal_set_stream(cudaStream_t stream)
+{
+  const cudaStream_t previous = current_stream;
+  current_stream = stream;
+  return previous;
+}
 extern "C" void raspa_reciprocal_destroy(void* context)
 {
   auto* c = static_cast<Ctx*>(context);
@@ -248,7 +328,8 @@ extern "C" void raspa_reciprocal_destroy(void* context)
   delete c;
   if (changed) cudaSetDevice(previous);
 }
-extern "C" int raspa_reciprocal_create(void** result, const int* dims, int order, const double* kernel)
+extern "C" int raspa_reciprocal_create_stream(void** result, const int* dims, int order, const double* kernel,
+                                              cudaStream_t stream)
 {
   *result = nullptr;
   if (order < 1 || order > 16 || std::min({dims[0], dims[1], dims[2]}) < order) return 1;
@@ -265,28 +346,63 @@ extern "C" int raspa_reciprocal_create(void** result, const int* dims, int order
     delete c;
     return 2;
   };
-  if (cudaGetDevice(&c->device) != cudaSuccess || !c->grid.need(n) || !c->phi.need(n) || !c->kernel.need(n) ||
-      !c->spectrum.need(f) || !c->influence.need(f) || !c->partials_buf.need(partials) || !c->tot.need(2) ||
-      !c->base_tot.need(3) || !c->seen.need(memoCount) || !c->pairMemo.need(memoCount))
+  if (cudaGetDevice(&c->device) != cudaSuccess || !c->grid.need(n, stream) || !c->phi.need(n, stream) ||
+      !c->kernel.need(n, stream) || !c->spectrum.need(f, stream) || !c->influence.need(f, stream) ||
+      !c->partials_buf.need(partials, stream) || !c->tot.need(2, stream) || !c->base_tot.need(3, stream) ||
+      !c->seen.need(memoCount, stream) || !c->pairMemo.need(memoCount, stream))
     return fail();
   if (cufftPlan3d(&c->forward, dims[2], dims[1], dims[0], CUFFT_D2Z) != CUFFT_SUCCESS) return fail();
   c->hasForward = true;
   if (cufftPlan3d(&c->inverse, dims[2], dims[1], dims[0], CUFFT_Z2D) != CUFFT_SUCCESS) return fail();
   c->hasInverse = true;
-  if (cudaMemcpy(c->kernel.p, kernel, n * sizeof(double), cudaMemcpyHostToDevice) != cudaSuccess ||
-      cufftExecD2Z(c->forward, c->kernel.p, c->influence.p) != CUFFT_SUCCESS)
+  if (!c->bindStream(stream)) return fail();
+  const cudaError_t copyStatus =
+      stream ? cudaMemcpyAsync(c->kernel.p, kernel, n * sizeof(double), cudaMemcpyHostToDevice, stream)
+             : cudaMemcpy(c->kernel.p, kernel, n * sizeof(double), cudaMemcpyHostToDevice);
+  if (copyStatus != cudaSuccess || cufftExecD2Z(c->forward, c->kernel.p, c->influence.p) != CUFFT_SUCCESS)
     return fail();
   *result = c;
   return 0;
 }
-extern "C" int raspa_reciprocal_invalidate_pairs(void* ctx)
+extern "C" int raspa_reciprocal_create(void** result, const int* dims, int order, const double* kernel)
 {
-  if (static_cast<Ctx*>(ctx)->bump()) return 0;
+  return raspa_reciprocal_create_stream(result, dims, order, kernel, current_stream);
+}
+extern "C" int raspa_reciprocal_update_kernel_stream(void* ctx, const double* kernel, cudaStream_t stream)
+{
+  auto* c = static_cast<Ctx*>(ctx);
+  if (!c || !kernel) return 1;
+  const auto fail = []()
+  {
+    cudaGetLastError();
+    return 2;
+  };
+  if (!c->bindStream(stream)) return fail();
+  const cudaError_t copyStatus =
+      stream ? cudaMemcpyAsync(c->kernel.p, kernel, c->mesh * sizeof(double), cudaMemcpyHostToDevice, stream)
+             : cudaMemcpy(c->kernel.p, kernel, c->mesh * sizeof(double), cudaMemcpyHostToDevice);
+  if (copyStatus != cudaSuccess || cufftExecD2Z(c->forward, c->kernel.p, c->influence.p) != CUFFT_SUCCESS ||
+      !c->bump(stream))
+    return fail();
+  return 0;
+}
+extern "C" int raspa_reciprocal_update_kernel(void* ctx, const double* kernel)
+{
+  return raspa_reciprocal_update_kernel_stream(ctx, kernel, current_stream);
+}
+extern "C" int raspa_reciprocal_invalidate_pairs_stream(void* ctx, cudaStream_t stream)
+{
+  auto* c = static_cast<Ctx*>(ctx);
+  if (c->bindStream(stream) && c->bump(stream)) return 0;
   cudaGetLastError();
   return 2;
 }
-extern "C" int raspa_reciprocal_base(void* ctx, int n, const RaspaReciprocalSite* sites, double zero, double prefac,
-                                     double* out)
+extern "C" int raspa_reciprocal_invalidate_pairs(void* ctx)
+{
+  return raspa_reciprocal_invalidate_pairs_stream(ctx, current_stream);
+}
+extern "C" int raspa_reciprocal_base_stream(void* ctx, int n, const RaspaReciprocalSite* sites, double zero,
+                                            double prefac, double* out, cudaStream_t stream)
 {
   auto& c = *static_cast<Ctx*>(ctx);
   const int o = c.d.o;
@@ -298,33 +414,40 @@ extern "C" int raspa_reciprocal_base(void* ctx, int n, const RaspaReciprocalSite
     cudaGetLastError();
     return 2;
   };
-  if (!c.sites.need(n) || !c.keys[0].need(m) || !c.keys[1].need(m) || !c.values[0].need(m) || !c.values[1].need(m) ||
-      !c.bump())
+  if (!c.bindStream(stream)) return fail();
+  if (!c.sites.need(n, stream) || !c.keys[0].need(m, stream) || !c.keys[1].need(m, stream) ||
+      !c.values[0].need(m, stream) || !c.values[1].need(m, stream) || !c.bump(stream))
     return fail();
-  if (cudaMemcpy(c.sites.p, sites, n * sizeof(*sites), cudaMemcpyHostToDevice) != cudaSuccess ||
-      cudaMemset(c.grid.p, 0, c.mesh * sizeof(double)) != cudaSuccess)
-    return fail();
-  prepareCharges<<<(m + threads - 1) / threads, threads>>>(c.sites.p, c.d, n, c.keys[0].p, c.values[0].p);
+  const cudaError_t clearStatus = stream ? cudaMemsetAsync(c.grid.p, 0, c.mesh * sizeof(double), stream)
+                                         : cudaMemset(c.grid.p, 0, c.mesh * sizeof(double));
+  if (!c.copySites(sites, n, stream) || clearStatus != cudaSuccess) return fail();
+  prepareCharges<<<(m + threads - 1) / threads, threads, 0, stream>>>(c.sites.p, c.d, n, c.keys[0].p, c.values[0].p);
   size_t bytes = 0;
-  if (cub::DeviceRadixSort::SortPairs(nullptr, bytes, c.keys[0].p, c.keys[1].p, c.values[0].p, c.values[1].p, m) !=
-          cudaSuccess ||
-      !c.radix.need(std::max(size_t(1), bytes)) ||
-      cub::DeviceRadixSort::SortPairs(c.radix.p, bytes, c.keys[0].p, c.keys[1].p, c.values[0].p, c.values[1].p, m) !=
-          cudaSuccess)
+  if (cub::DeviceRadixSort::SortPairs(nullptr, bytes, c.keys[0].p, c.keys[1].p, c.values[0].p, c.values[1].p, m, 0,
+                                      static_cast<int>(sizeof(int) * 8), stream) != cudaSuccess ||
+      !c.radix.need(std::max(size_t(1), bytes), stream) ||
+      cub::DeviceRadixSort::SortPairs(c.radix.p, bytes, c.keys[0].p, c.keys[1].p, c.values[0].p, c.values[1].p, m, 0,
+                                      static_cast<int>(sizeof(int) * 8), stream) != cudaSuccess)
     return fail();
-  collectCharge<<<(m + threads - 1) / threads, threads>>>(c.keys[1].p, c.values[1].p, m, c.grid.p);
+  collectCharge<<<(m + threads - 1) / threads, threads, 0, stream>>>(c.keys[1].p, c.values[1].p, m, c.grid.p);
   if (cufftExecD2Z(c.forward, c.grid.p, c.spectrum.p) != CUFFT_SUCCESS) return fail();
-  convolve<<<(c.freq + threads - 1) / threads, threads>>>(c.spectrum.p, c.influence.p, c.freq, 1. / double(c.mesh));
+  convolve<<<(c.freq + threads - 1) / threads, threads, 0, stream>>>(c.spectrum.p, c.influence.p, c.freq,
+                                                                     1. / double(c.mesh));
   if (cufftExecZ2D(c.inverse, c.spectrum.p, c.phi.p) != CUFFT_SUCCESS) return fail();
-  dotGrid<<<partials, threads>>>(c.grid.p, c.phi.p, int(c.mesh), c.partials_buf.p);
-  makeBase<<<1, threads>>>(c.sites.p, n, c.partials_buf.p, zero, prefac, c.tot.p, c.base_tot.p);
-  if (cudaGetLastError() != cudaSuccess ||
-      raspa_term_returns::read(raspa_term_returns::Reciprocal,out,c.tot.p,2) != cudaSuccess)
-    return fail();
+  dotGrid<<<partials, threads, 0, stream>>>(c.grid.p, c.phi.p, int(c.mesh), c.partials_buf.p);
+  makeBase<<<1, threads, 0, stream>>>(c.sites.p, n, c.partials_buf.p, zero, prefac, c.tot.p, c.base_tot.p);
+  if (cudaGetLastError() != cudaSuccess) return fail();
+  if (stream && !raspa_packed_terms_active() && cudaStreamSynchronize(stream) != cudaSuccess) return fail();
+  if (raspa_term_returns::read(raspa_term_returns::Reciprocal, out, c.tot.p, 2) != cudaSuccess) return fail();
   return 0;
 }
-extern "C" int raspa_reciprocal_delta(void* ctx, int n, const RaspaReciprocalSite* sites, double zero, double prefac,
-                                      double* out)
+extern "C" int raspa_reciprocal_base(void* ctx, int n, const RaspaReciprocalSite* sites, double zero, double prefac,
+                                     double* out)
+{
+  return raspa_reciprocal_base_stream(ctx, n, sites, zero, prefac, out, current_stream);
+}
+extern "C" int raspa_reciprocal_delta_stream(void* ctx, int n, const RaspaReciprocalSite* sites, double zero,
+                                             double prefac, double* out, cudaStream_t stream)
 {
   auto& c = *static_cast<Ctx*>(ctx);
   if (n < 0 || n > 32767) return 1;
@@ -334,18 +457,27 @@ extern "C" int raspa_reciprocal_delta(void* ctx, int n, const RaspaReciprocalSit
     cudaGetLastError();
     return 2;
   };
+  if (!c.bindStream(stream)) return fail();
   if (n == 0)
-    return raspa_term_returns::read(raspa_term_returns::Reciprocal,out,c.base_tot.p,2) == cudaSuccess ? 0 : fail();
-  if (!c.sites.need(n) || !c.quad.need(size_t(pairs) + n) ||
-      cudaMemcpy(c.sites.p, sites, n * sizeof(*sites), cudaMemcpyHostToDevice) != cudaSuccess)
+  {
+    if (stream && !raspa_packed_terms_active() && cudaStreamSynchronize(stream) != cudaSuccess) return fail();
+    return raspa_term_returns::read(raspa_term_returns::Reciprocal, out, c.base_tot.p, 2) == cudaSuccess ? 0 : fail();
+  }
+  if (!c.sites.need(n, stream) || !c.quad.need(size_t(pairs) + n, stream) || !c.copySites(sites, n, stream))
     return fail();
-  deltaPairs<<<pairs, threads>>>(c.sites.p, n, c.d, c.kernel.p, c.generation, c.seen.p, c.pairMemo.p, c.quad.p);
-  deltaLinear<<<n, threads>>>(c.sites.p, n, c.d, c.phi.p, c.quad.p + pairs);
-  deltaResult<<<1, threads>>>(c.sites.p, n, c.quad.p, c.base_tot.p, zero, prefac, c.tot.p);
-  if (cudaGetLastError() != cudaSuccess ||
-      raspa_term_returns::read(raspa_term_returns::Reciprocal,out,c.tot.p,2) != cudaSuccess)
-    return fail();
+  deltaPairs<<<pairs, threads, 0, stream>>>(c.sites.p, n, c.d, c.kernel.p, c.generation, c.seen.p, c.pairMemo.p,
+                                            c.quad.p);
+  deltaLinear<<<n, threads, 0, stream>>>(c.sites.p, n, c.d, c.phi.p, c.quad.p + pairs);
+  deltaResult<<<1, threads, 0, stream>>>(c.sites.p, n, c.quad.p, c.base_tot.p, zero, prefac, c.tot.p);
+  if (cudaGetLastError() != cudaSuccess) return fail();
+  if (stream && !raspa_packed_terms_active() && cudaStreamSynchronize(stream) != cudaSuccess) return fail();
+  if (raspa_term_returns::read(raspa_term_returns::Reciprocal, out, c.tot.p, 2) != cudaSuccess) return fail();
   return 0;
+}
+extern "C" int raspa_reciprocal_delta(void* ctx, int n, const RaspaReciprocalSite* sites, double zero, double prefac,
+                                      double* out)
+{
+  return raspa_reciprocal_delta_stream(ctx, n, sites, zero, prefac, out, current_stream);
 }
 
 #include "water_dispersion_gradient.cuh"

@@ -1360,6 +1360,9 @@ nlohmann::json System::jsonMBXMCExecution() const
           {"MBXGPUCO2ESP", mbxMCAcceleration.gpuCO2ESP},
           {"MBXGPUCO2PairTensorReuse", mbxMCAcceleration.gpuCO2PairTensorReuse},
           {"MBXGPUCO2PermanentPairReuse", mbxMCAcceleration.gpuCO2PermanentPairReuse},
+          {"MBXGPUCO2PCGFusion", mbxMCAcceleration.gpuCO2PCGFusion},
+          {"MBXGPUCO2DampingTable", mbxMCAcceleration.gpuCO2DampingTable},
+          {"MBXGPUBulkCO2Electrostatics", mbxMCAcceleration.gpuBulkCO2Electrostatics},
           {"MBXGPUWaterDampingTable", mbxMCAcceleration.gpuWaterDampingTable},
           {"MBXGPUPrelayoutInfluence", mbxMCAcceleration.gpuPrelayoutInfluence},
           {"MBXGPUInductionGraphReuse", mbxMCAcceleration.gpuInductionGraphReuse},
@@ -1386,6 +1389,16 @@ nlohmann::json System::jsonMBXMCExecution() const
           {"MBXGPUWaterDimerWarps", mbxMCAcceleration.gpuWaterDimerWarps},
           {"MBXGPUWaterIncrementalField", mbxMCAcceleration.gpuWaterIncrementalField},
           {"MBXGPUWaterESP", mbxMCAcceleration.gpuWaterESP},
+          {"MBXGPUInductionConditionalGraph", mbxMCAcceleration.gpuInductionConditionalGraph},
+          {"MBXGPUWaterPermanentFieldOverlap", mbxMCAcceleration.gpuWaterPermanentFieldOverlap},
+          {"MBXGPUInductionNeighborPreconditioner", mbxMCAcceleration.gpuInductionNeighborPreconditioner},
+          {"MBXGPUWaterCuFFTDx", mbxMCAcceleration.gpuWaterCuFFTDx},
+          {"MBXGPUWaterMixedGuess", mbxMCAcceleration.gpuWaterMixedGuess},
+          {"MBXGPUWaterESPGuess", mbxMCAcceleration.gpuWaterESPGuess},
+          {"MBXGPURealSpaceCellList", mbxMCAcceleration.gpuRealSpaceCellList},
+          {"MBXGPUOverlapNonElectrostatics", mbxMCAcceleration.overlapPolicySpecified
+              ? mbxMCAcceleration.gpuOverlapNonElectrostatics : mbxMCAcceleration.gpuPackedTermResults},
+          {"OverlapPolicyExplicit", mbxMCAcceleration.overlapPolicySpecified},
           {"MBXGPUInductionGeometryGuess", mbxMCAcceleration.gpuInductionGeometryGuess},
           {"MBXLocalWaterClusters", mbxMCAcceleration.localWaterClusters},
           {"MBXGPUInductionBatchedChecks", mbxMCAcceleration.gpuInductionBatchedChecks},
@@ -1494,6 +1507,7 @@ nlohmann::json System::jsonSystemStatus() const
     system["MBXUseGPUPME"] = mbxUseGPUPME;
     system.update(jsonMBXMCExecution());
     if (mbxBlockGuestEwald) system["MBXBlockGuestEwald"] = *mbxBlockGuestEwald;
+    if (mbxBlockClassicalReference) system["MBXBlockClassicalReference"] = *mbxBlockClassicalReference;
     // The MBX PME settings of simulation.json. Only the values that are set are reported.
     if (mbxSettingOverrides.ewaldAlphaElectrostatics)
       system["MBXEwaldAlphaElectrostatics"] = *mbxSettingOverrides.ewaldAlphaElectrostatics;

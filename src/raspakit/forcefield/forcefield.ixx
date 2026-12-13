@@ -142,6 +142,10 @@ export struct ForceField
   /// of operator==. A stale table (alpha differs) is never used; the pair potential then falls back to the exact
   /// library functions.
   EwaldRealSpaceTable ewaldRealSpaceTable{};
+  /// Process-wide monotonic version bumped whenever 'data' is built or updated. Not serialized and not part of
+  /// operator==; 0 means externally populated without going through ForceField mutators.
+  std::uint64_t dataVersion{0};
+  void markDataModified() noexcept;
   /// Set to false (before the table is (re)built) to evaluate the Ewald real-space term with the library erfc
   /// everywhere. The tabulated energy and gradient are accurate to 1e-9 relative, but their second derivative is
   /// only accurate to about 1e-6, so tests that finite-difference the energy against a closed-form Hessian through
@@ -229,7 +233,11 @@ export struct ForceField
    */
   ForceField(std::string filePath) noexcept(false);
 
-  VDWParameters &operator()(std::size_t row, std::size_t col) { return data[row * numberOfPseudoAtoms + col]; }
+  VDWParameters &operator()(std::size_t row, std::size_t col)
+  {
+    markDataModified();
+    return data[row * numberOfPseudoAtoms + col];
+  }
   const VDWParameters &operator[](std::size_t row) const { return data[row * numberOfPseudoAtoms + row]; }
   const VDWParameters &operator()(std::size_t row, std::size_t col) const
   {

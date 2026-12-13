@@ -43,8 +43,11 @@ std::optional<RunningEnergy> MC_Moves::rotationMove(RandomNumber &random, System
   double3 angle{};
   std::chrono::steady_clock::time_point time_begin, time_end;
   Move::Types move = Move::Types::Rotation;
-  MBXStageOneScope stageOne(&system, move,
-                            [&] { return system.usesMBX() && !system.mbxSingleTest(move, selectedComponent); });
+  MBXStageOneScope stageOne(
+      &system, move, [&]
+      {
+        return system.usesMBX() && !system.mbxBlockClassicalActive && !system.mbxSingleTest(move, selectedComponent);
+      });
   Component &component = system.components[selectedComponent];
 
   std::array<double3, 3> axes{double3(1.0, 0.0, 0.0), double3(0.0, 1.0, 0.0), double3(0.0, 0.0, 1.0)};

@@ -14,7 +14,36 @@ nvcc=${NVCC:-nvcc}
 host_flags=()
 if [[ -n ${CUDAHOSTCXX:-} ]]; then host_flags=(-ccbin "$CUDAHOSTCXX"); fi
 arch_flags=()
-if [[ -n ${CUDAARCH:-} ]]; then arch_flags=(-arch "$CUDAARCH"); fi
+if [[ -n ${CUDAARCHS:-} ]]; then
+    cuda_archs=$CUDAARCHS
+elif [[ -n ${CUDAARCH:-} ]]; then
+    arch_flags=(-arch "$CUDAARCH")
+    cuda_archs=
+else
+    cuda_archs="80;89;90"
+fi
+if [[ -n $cuda_archs ]]; then
+    IFS=';, ' read -r -a arch_list <<< "$cuda_archs"
+    last_arch=
+    for raw_arch in "${arch_list[@]}"; do
+        arch=${raw_arch#sm_}
+        arch=${arch#compute_}
+        [[ -n $arch ]] || continue
+        if [[ $arch == *-real ]]; then
+            num=${arch%-real}
+            arch_flags+=(-gencode "arch=compute_${num},code=sm_${num}")
+        elif [[ $arch == *-virtual ]]; then
+            num=${arch%-virtual}
+            arch_flags+=(-gencode "arch=compute_${num},code=compute_${num}")
+        else
+            arch_flags+=(-gencode "arch=compute_${arch},code=sm_${arch}")
+            last_arch=$arch
+        fi
+    done
+    if [[ -n $last_arch ]]; then
+        arch_flags+=(-gencode "arch=compute_${last_arch},code=compute_${last_arch}")
+    fi
+fi
 python3 "$tools_dir/prepare.py" "$source_dir" --with-cuda-framework-field
 objects=$(mktemp -d)
 trap 'rm -rf -- "$objects"' EXIT
@@ -32,9 +61,14 @@ for unit in term_result_batch accepted_pair_pip local_real_dispersion reciprocal
         -I"$objects" -I"$tools_dir/full-electrostatics" -I"$tools_dir/dispersion" \
         -c "$tools_dir/energy-terms/$unit.cu" -o "$objects/$unit.o"
 done
+dx_flags=()
+if [[ -n ${MATHDX_INCLUDE_DIR:-} ]]; then
+    test -r "$MATHDX_INCLUDE_DIR/cufftdx.hpp"
+    dx_flags=(-DRASPA_WATER_CUFFTDX -I"$MATHDX_INCLUDE_DIR")
+fi
 for unit in guest_pme_cuda full-electrostatics/full_water full-electrostatics/full_co2 full-electrostatics/mixed_real; do
     "$nvcc" -std=c++17 -O3 -Xcompiler=-fPIC "${arch_flags[@]}" "${host_flags[@]}" \
-        -c "$tools_dir/$unit.cu" -o "$objects/${unit##*/}.o"
+        "${dx_flags[@]}" -c "$tools_dir/$unit.cu" -o "$objects/${unit##*/}.o"
 done
 bash "$tools_dir/generated/install.sh" "$source_dir" "$objects" "$nvcc" "${arch_flags[@]}" "${host_flags[@]}"
 "$nvcc" --cudart shared -shared "${arch_flags[@]}" "${host_flags[@]}" "$objects"/*.o -lcufft \

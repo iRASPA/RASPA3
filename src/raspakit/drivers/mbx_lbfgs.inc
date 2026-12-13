@@ -9,6 +9,7 @@ class MBXLBFGS
   };
   std::deque<Correction> history;
   std::vector<double> scale;
+  std::optional<System> trialCache;
   static double dot(std::span<const double> a, std::span<const double> b)
   {
     return std::inner_product(a.begin(), a.end(), b.begin(), 0.0);
@@ -93,13 +94,34 @@ class MBXLBFGS
     DerivativeResults trialResults{.gradient = acceptedGradient, .hessian = unused};
     std::vector<double> displacement(gradient.size());
     std::string rejection;
+    const bool reuseTrial = cell.empty() && (!system.framework || system.framework->rigid);
     // Try the preconditioned steepest-descent direction if the secant approximation gives no admissible step.
     for (;;)
     {
       const double slope = dot(gradient, direction.displacement);
       for (double alpha = 1.0; slope < 0.0 && isFiniteValue(slope) && alpha >= 1e-10; alpha *= 0.5)
       {
-        System trial = system;
+        std::optional<System> freshTrial;
+        if (reuseTrial)
+        {
+          if (!trialCache)
+          {
+            trialCache.emplace(system);
+          }
+          else
+          {
+            // Keep trialCache->mbx slots warm while resetting all coordinates/orientations from system.
+            trialCache->atomData = system.atomData;
+            trialCache->moleculeData = system.moleculeData;
+            trialCache->groupData = system.groupData;
+            trialCache->frameworkGroupData = system.frameworkGroupData;
+          }
+        }
+        else
+        {
+          freshTrial.emplace(system);
+        }
+        System& trial = reuseTrial ? *trialCache : *freshTrial;
         std::ranges::transform(direction.displacement, displacement.begin(), [alpha](double d) { return alpha * d; });
         applyGeneralizedDisplacement(trial, layout, displacement);
         // A cell narrower than twice a cutoff, also at the strained cells of a numerical shear derivative, or an
@@ -115,7 +137,11 @@ class MBXLBFGS
               },
               rejection);
         }
-        if (failed) continue;
+        if (failed)
+        {
+          if (reuseTrial) trialCache.reset();
+          continue;
+        }
         if (!isFiniteValue(trialResults.energy) ||
             !std::ranges::all_of(acceptedGradient, [](double g) { return isFiniteValue(g); })) continue;
         const double change = trialResults.energy - energy;

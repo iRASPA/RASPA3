@@ -232,6 +232,9 @@ The following `Systems[]` options default to `false`.
 | `MBXGPUWaterDampingTable` | Cache homogeneous water-site damping factors for the permanent field. |
 | `MBXGPUCO2PairTensorReuse` | Reuse unchanged real-space dipole tensors in rigid framework `co2cm590` with native CG. |
 | `MBXGPUCO2PermanentPairReuse` | Also reuse unchanged permanent-field coefficients. Requires `MBXGPUCO2PairTensorReuse`. |
+| `MBXGPUCO2PCGFusion` | Fuse CO₂ molecular-PCG direction/residual updates with preconditioning, active-aware partial dot products and PME-first overlap. |
+| `MBXGPUCO2DampingTable` | Cache the 3×3 CO₂ site Thole damping factors and short-circuit sub-ulp incomplete-gamma tails. |
+| `MBXGPUBulkCO2Electrostatics` | Opt-in dedicated full CUDA electrostatics for pure rigid bulk `co2` or `co2cm590` boxes (`ext = 0`). Conflicts with generic `MBXMolecularPCG`; changing it across binary continuation requires a coordinate restart. |
 | `MBXGPUCBMCInlineRotations` | Pass host-drawn rotations to the GPU as kernel arguments. Requires parallel rigid CO₂ CBMC, GPU trial geometry and GPU trial energies. Repeat the flag in the input on binary continuation. |
 | `MBXGPUPackedTermResults` | Combine short-range dimer and dispersion transfers. Water also transfers changed trimer energies. Rigid CO₂ requires local monomer energy, inactive three-body and disabled four-body terms. |
 
@@ -240,6 +243,26 @@ For flexible water, use the full GPU electrostatics path with molecular PCG and 
 `MBXGPUInductionGraph` can capture native CG iterations for `co2cm590` with the default polling interval of zero. Checkpoint version 19 records the four electrostatic reuse options. Experimental v18 archives require a coordinate restart.
 
 The flexible NPT example defaults to direct volume acceptance. Its molecular PCG setting uses an MBX squared residual tolerance of `1e-22`.
+
+## Optional Monte Carlo and CUDA controls
+
+These Boolean keys belong in `Systems[]`. They are off by default except for the overlap policy, which inherits the existing scheduling when omitted. Neither `Auto` nor `AutoTune` opts into the new algorithms.
+
+| Key | Effect and requirements |
+| --- | --- |
+| `MBXBlockClassicalReference` | Use the classical force field for a block of `MBXCBMCBlockLength` attempts. Correct the endpoint with the change in target minus reference energy. Requires one rigid `co2` component or bulk rigid `h2o`, ordinary MC and mutual induction. Excludes `MBXBlockGuestEwald`. |
+| `MBXGPURealSpaceCellList` | Build a periodic cell list for the real-space interactions on the dedicated water and CO₂ GPU paths. The distance cutoff still applies to each candidate pair. |
+| `MBXGPUOverlapNonElectrostatics` | With GPU electrostatics and `MBXGPUReciprocalDispersion`, defer completion of eligible dispersion and packed short-range work until the electrostatic calculation finishes. Set to `false` to serialize this work. Omit the key to retain the original packed-term policy. |
+| `MBXGPUInductionConditionalGraph` | Evaluate the PCG stopping condition in a CUDA graph. Requires CUDA 12.4 or later, `MBXGPUInductionGraph` and automatic polling (interval 0). |
+| `MBXGPUWaterPermanentFieldOverlap` | Compute the real- and reciprocal-space permanent fields in separate CUDA streams. |
+| `MBXGPUInductionNeighborPreconditioner` | Include neighboring molecules in the induction preconditioner. |
+| `MBXGPUWaterCuFFTDx` | Use cuFFTDx on a 63 × 63 × 63 PME mesh. A different mesh, including after volume changes, raises an error. Set `MATHDX_INCLUDE_DIR` to the directory containing `cufftdx.hpp` when building the CUDA library. |
+| `MBXGPUWaterMixedGuess` | Form a mixed-precision initial dipole estimate for the double-precision PME solve. |
+| `MBXGPUWaterESPGuess` | Form an ESP initial dipole estimate for the double-precision PME solve. |
+
+The last six switches require flexible bulk MB-pol water in Monte Carlo with GPU molecular PCG. Choose at most one initial estimate. Both estimates retain the final PME residual check. The full `MBXGPUWaterESP` operator excludes both predictors and cuFFTDx. FP32 defect correction excludes conditional graphs and the neighbor preconditioner.
+
+A checkpoint with an unfinished block saves the reference and numerical settings for that proposal. Use the updated executable to read it. Rebuild the CUDA companion library alongside the executable. For a flexible-water replay, run `python tests/mbx-tests/verify_water_extensions.py /path/to/raspa3 NEW_RESULT_DIR`. To check block acceptance and restart behavior, run `python tests/mbx-tests/verify_classical_block.py /path/to/raspa3 --output NEW_RESULT_DIR` with or without `--gpu`.
 
 ## PME parameters
 
