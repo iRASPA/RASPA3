@@ -856,7 +856,8 @@ static void solveWater(bool withFramework,int nmol,const double* xyz,const doubl
         check(cudaMemcpyAsync(w.fields.previous.p,w.xyz.p,sizeof(double)*dims,cudaMemcpyDeviceToDevice),
               "record previous real field sources");
     initial_mu<<<blocks,threads>>>(dims,w.pol.p,w.field.p,exact!=0,
-                                   (nativeCGInitialGuess || withFramework) && !mbx_gpu::inductionGeometryGuess,w.mu.p);
+                                   (nativeCGInitialGuess || withFramework || !mbx_gpu::molecularPCG) &&
+                                   !mbx_gpu::inductionGeometryGuess,w.mu.p);
     Steps* s=w.steps.p;
     *iterations=0; *residual=0;
     if(exact) {

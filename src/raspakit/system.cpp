@@ -2639,6 +2639,25 @@ double System::mbxEnergyPrepared(std::size_t component, std::optional<std::size_
       options.warmRemoved = removed;
       options.warmAdded = added;
     }
+
+    // An in-place water trial preserves the site's identity. Reuse its full
+    // accepted correction as an initial guess, including the reciprocal field.
+    // Keep both content keys and the exact PCG stopping criterion unchanged.
+    if (!framework && !hasExternalField && components.size() == 1 && components.front().name == "h2o" &&
+        (components.front().rigid || mbxFlexibleWater) &&
+        next.xyz.size() == 9 * static_cast<std::size_t>(options.warmParentMolecules))
+    {
+      if (options.warmAdded >= 0 && options.warmAdded == options.warmRemoved)
+      {
+        options.warmRemoved = -1;
+        options.warmAdded = -1;
+      }
+      else if (options.warmAdded < 0 && options.warmRemoved < 0)
+      {
+        // Full-state refreshes populate the cache from a cold solve.
+        options.warmParent = 0;
+      }
+    }
   }
   if (mbxBlockGuestEwaldActive && !directPolarizationOnly)
   {

@@ -669,7 +669,9 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
     if (reuseTensors && w.pairTensorCache.permanentActive) dispatchReal(std::true_type{}, std::true_type{});
     else if (reuseTensors) dispatchReal(std::true_type{}, std::false_type{});
     else dispatchReal(std::false_type{}, std::false_type{});
-    if(useNativeCgStart && exact && !mbx_gpu::molecularPCG) {
+    // The native MBX CG initial iterate matters at a finite dipole tolerance.
+    // Do not enable the model-specific graph or tensor paths here.
+    if(exact && !mbx_gpu::molecularPCG) {
         static thread_local bool reported=false;
         if(!reported) {
             std::fprintf(stderr,"MBX GPU exact CO2 CG native initial iterate active\n");
