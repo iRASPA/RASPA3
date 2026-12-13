@@ -633,6 +633,13 @@ void MonteCarlo::performCycle()
       selectedInBlocks == 0 && !mbxBlockClock.candidate && configuredGrandBlockLength(systems.front()) == 0 &&
       systems.front().beginMBXTrialWindow())
     trialWindow.owner = &systems.front();
+  // Opt-in replay diagnostic for single-component, two-stage GCMC. The probe
+  // records the existing second draw without evaluating an extra trial or RNG.
+  const char* traceFlag = std::getenv("RASPA_MBX_TRACE_GCMC");
+  const bool traceGCMC = (production || equilibration) && traceFlag && std::string_view(traceFlag) == "1";
+  if (traceGCMC && (systems.size() != 1 || systems.front().components.size() != 1 || !systems.front().usesMBX() ||
+                    !systems.front().mbxDelayedAcceptance || selectedInBlocks || systems.front().tmmc.doTMMC))
+    throw std::runtime_error("RASPA_MBX_TRACE_GCMC requires single-component, unblocked delayed-acceptance MBX MC");
   for (std::size_t j = selectedInBlocks; j != numberOfStepsPerCycle; j++)
   {
     // move to 'slide' when implemented in llvm
@@ -656,6 +663,21 @@ void MonteCarlo::performCycle()
       sink.step = j + 1;
     }
 
+    Move::Types traceMove = Move::Types::Count;
+    std::size_t beforeN{};
+    double insertionsBefore{};
+    if (traceGCMC)
+    {
+      beforeN = selectedSystem.numberOfIntegerMolecules();
+      const auto& stats = selectedSystem.components[selectedComponent].mc_moves_statistics;
+      insertionsBefore = std::get<MoveStatistics<double3>>(stats[Move::Types::SwapCBMC]).totalCounts.x;
+      auto& probe = selectedSystem.mbxMCAcceleration;
+      probe.probing = true;
+      probe.probeDelta.reset();
+      probe.probeDraw.reset();
+      probe.probeAcceptance.reset();
+    }
+
     switch (simulationStage)
     {
       case SimulationStage::Uninitialized:
@@ -669,8 +691,8 @@ void MonteCarlo::performCycle()
                                                   fractionalMoleculeSystem);
         break;
       case SimulationStage::Equilibration:
-        MC_Moves::performRandomMoveEquilibration(random, selectedSystem, selectedSecondSystem, selectedComponent,
-                                                 fractionalMoleculeSystem);
+        traceMove = MC_Moves::performRandomMoveEquilibration(random, selectedSystem, selectedSecondSystem,
+                                                             selectedComponent, fractionalMoleculeSystem);
 
         selectedSystem.components[selectedComponent].lambdaGC.WangLandauIteration(
             PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample,
@@ -705,10 +727,56 @@ void MonteCarlo::performCycle()
         }
         break;
       case SimulationStage::Production:
-        MC_Moves::performRandomMoveProduction(random, selectedSystem, selectedSecondSystem, selectedComponent,
-                                              fractionalMoleculeSystem, estimation.currentBin);
+        traceMove =
+            MC_Moves::performRandomMoveProduction(random, selectedSystem, selectedSecondSystem, selectedComponent,
+                                                  fractionalMoleculeSystem, estimation.currentBin);
         numberOfSteps++;
         break;
+    }
+
+    if (traceGCMC)
+    {
+      auto& probe = selectedSystem.mbxMCAcceleration;
+      probe.probing = false;
+      const auto& stats = selectedSystem.components[selectedComponent].mc_moves_statistics;
+      std::string_view kind;
+      switch (traceMove)
+      {
+        case Move::Types::Translation:
+          kind = "translation";
+          break;
+        case Move::Types::Rotation:
+          kind = "rotation";
+          break;
+        case Move::Types::ReinsertionCBMC:
+          kind = "reinsertion_cbmc";
+          break;
+        case Move::Types::SwapCBMC:
+          kind = std::get<MoveStatistics<double3>>(stats[traceMove]).totalCounts.x > insertionsBefore ? "insertion_cbmc"
+                                                                                                      : "deletion_cbmc";
+          break;
+        default:
+          throw std::runtime_error("Unsupported move for RASPA_MBX_TRACE_GCMC");
+      }
+      static thread_local std::ofstream trace;
+      if (!trace.is_open())
+      {
+        trace.exceptions(std::ios::badbit | std::ios::failbit);
+        trace.open("mbx_gcmc_trace.csv");
+        trace << "phase,cycle,step,move,N_before,N_after,rng_count,stage2,accepted,dU_kcal_mol,draw,p2,U_kcal_mol\n";
+      }
+      const bool stage2 = probe.probeDraw.has_value();
+      const bool accepted = stage2 && *probe.probeDraw < probe.probeAcceptance.value();
+      std::print(trace, "{},{},{},{},{},{},{},{},{},", production ? "production" : "equilibration", currentCycle + 1,
+                 j + 1, kind, beforeN, selectedSystem.numberOfIntegerMolecules(), random.count, int(stage2),
+                 int(accepted));
+      if (stage2)
+        std::print(trace, "{:.17g},{:.17g},{:.17g},", probe.probeDelta.value(), *probe.probeDraw,
+                   probe.probeAcceptance.value());
+      else
+        trace << ",,,";
+      std::println(trace, "{:.17g}", selectedSystem.runningEnergies.potentialEnergy() * Units::EnergyToKCalPerMol);
+      if (j + 1 == numberOfStepsPerCycle) trace.flush();
     }
 
     selectedSystem.components[selectedComponent].lambdaGC.sampleOccupancy(
@@ -1664,7 +1732,8 @@ void MonteCarlo::output()
           {"fourBody (4B)", terms[3]},        {"dispersion", terms[4]},   {"permanentElectrostatics", terms[5]},
           {"inducedElectrostatics", terms[6]}, {"directPolarization", direct},
           {"mutualInduction", terms[6] - direct}};
-      output["mbxMutualInduction"] = system.mbxMutualInduction;
+      output["MBXPolarization"] = system.mbxPolarizationEnabled();
+      output["mbxMutualInduction"] = system.mbxPolarizationEnabled() && system.mbxMutualInduction;
     }
 
     outputJsons[system_id]["output"]["MCMoveStatistics"]["system"] = system.jsonMCMoveStatistics();

@@ -55,7 +55,8 @@ MBXBlockDuringEquilibration|sampling|d:const bool equilibrationBlocks|Manual. Re
 MBXDelayedAcceptance|sampling|s:if (mbxDelayedAcceptance)|Reader default true. Trial algorithm fixed by user and move support.
 MBXVolumeDelayedAcceptance|sampling|mc_moves/system/volume.cpp:system.mbxVolumeDelayedAcceptance|Requires global DA. Reader defaults to direct volume acceptance.
 MBXFlexibleWater|model|s:if (mbxFlexibleWater && (framework|Explicit bulk water geometry. Incompatible with TMMC.
-MBXMutualInduction|model|s:if (!mbxMutualInduction)|Enabled by default. Disabling it changes the target.
+MBXPolarization|model|i:mbx["raspa_permanent_only"] = true|Default true. False removes direct and mutual polarization for built-in rigid co2 in a rigid framework with dedicated CUDA PME and no induction block.
+MBXMutualInduction|model|s:if (!mbxMutualInduction)|Default true. False retains direct polarization and conflicts with MBXPolarization=false.
 MBXGPUCBMCTrialEnergies|CBMC|cbmc/energy/external_energy.cpp:mbxGPUCBMCTrialEnergies|CUDA and at least one compatible rigid CBMC component, compatible FF and box, no external field or applicable interpolation grid.
 MBXGPUCBMCResidentGuests|CBMC|g:mbxGPUCBMCResidentGuests|Manual. Requires GPU trial energies. Guest data must remain valid after updates.
 MBXGPUCBMCBufferedTransfers|CBMC|g:mbxGPUCBMCBufferedTransfers|Requires selected GPU trial energies.
@@ -139,7 +140,7 @@ MBXBufferedEnergyLog|io|s:if (!mbxMCAcceleration.bufferedEnergyLog|Explicit buff
 MBXLocalMonomerEnergy|local|e:slot.localMonomerEnergy =|Dedicated local updates except water in a framework.
 MBXGPUWaterPairTensorReuse|solver|w:const bool reuseTensors =|Bulk water cache, supported exact GPU solve and compatible site geometry.
 MBXGPUWaterPermanentPairReuse|solver|w:bool reusePermanent =|Requires water tensor reuse. Applies current site charges.
-MBXGPUCO2SplineReuse|solver|e:savedSpline =|Optional CO2 reciprocal spline reuse. Environment fallback.
+MBXGPUCO2SplineReuse|solver|e:savedSpline =|CO2 reciprocal spline reuse. Selected for permanent-only rigid framework CO2. Environment fallback.
 MBXGPUInductionBatchedChecks|solver|e:savedBatched =|Bulk molecular PCG. Check fixed polling before scheduling a batched test.
 MBXGPUFlexibleWaterElectrostatics|solver|s:.gpuFlexibleWaterElectrostatics =|Flexible bulk water full CUDA. Cannot request as a rigid water switch.
 MBXGPUFlexibleWaterPressureVirial|solver|s:if (mbxGPUFlexibleWaterPressureVirial|Required by flexible ESP. Rigid ESP enables scalar pressure independently. Opt-in for rigid bulk PME water on the CUDA trial backend with the local GPU probe route. Persistent per-endpoint probe engines.
@@ -200,6 +201,7 @@ RASPA_MBX_TIME_FLEX_VIRIAL|report|Flexible water virial timing.
 RASPA_MBX_TRACE_BLOCKS|report|Block timing and proposal diagnostics.
 RASPA_MBX_TRACE_FLEX_TRIALS|report|Flexible water trial tracing.
 RASPA_MBX_TRACE_FLEX_VIRIAL|report|Flexible water virial checks.
+RASPA_MBX_TRACE_GCMC|report|Per-attempt replay diagnostics for single-component, unblocked MBX GCMC with delayed acceptance.
 RASPA_MBX_VERIFY_GPU_CBMC|report|CBMC scoring checks.
 RASPA_PRESSURE_FD|report|Finite difference pressure diagnostics.
 RASPA_NVRTC_LIBRARY|device|Path to the CUDA runtime compiler for portable kernels.
@@ -314,7 +316,7 @@ def route(key, reader, plan):
     writes = re.findall(r'(?:enable\(\{([^}]+)\}|set\(input,\s*"(\w+)")', plan)
     if any(f'"{key}"' in names or key == direct for names, direct in writes):
         return "preset bulk water" if key in BULK else "preset"
-    if key in ("MBXDelayedAcceptance", "MBXMutualInduction", "MBXPerformanceSummary",
+    if key in ("MBXDelayedAcceptance", "MBXPolarization", "MBXMutualInduction", "MBXPerformanceSummary",
                "MBXGPUWaterTwoBodyRebuilds", "MBXGPUMixedDipoleField"):
         return "reader default"
     return "outside preset"

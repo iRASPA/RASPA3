@@ -3012,8 +3012,15 @@ std::string System::formatMBXW512Diagnostics(std::string_view label, const MBXEn
   return out.str();
 }
 
+bool System::mbxPolarizationEnabled() const
+{
+  if (mbxSettings.find("raspa_permanent_only") == std::string::npos) return true;
+  return !parseMBXSettings(mbxSettings, mbxSettingsFilePath).at("MBX").value("raspa_permanent_only", false);
+}
+
 double System::mbxDirectPolarization() const
 {
+  if (!mbxPolarizationEnabled()) return 0.0;
   std::array<double, 7> terms{};
   (void)mbxEnergy(0, {}, {}, &terms, true);
   return terms[MBXEngine::InducedElectrostatics];
@@ -4733,9 +4740,10 @@ std::string System::writeMBXStatus() const
                                                         ? "delayed for molecular and isotropic volume moves"
                                                         : "delayed for molecular moves; single MBX test for volume moves")
                                                  : "single test on the MBX energy",
-      mbxMutualInduction ? "full (the induced dipoles polarize each other; solved iteratively)"
-                         : "direct polarization only (MBXMutualInduction false): the dipoles follow the field of "
-                           "the permanent charges, without mutual induction. NOT the full MBX potential",
+      !mbxPolarizationEnabled() ? "off (permanent charges only, no induced dipoles)"
+      : mbxMutualInduction      ? "full (the induced dipoles polarize each other; solved iteratively)"
+                           : "direct polarization only (MBXMutualInduction false): the dipoles follow the field of "
+                             "the permanent charges, without mutual induction. NOT the full MBX potential",
       mbxFlexibleWater ? "Flexible water: MB-pol one-body deformation energy included\n" : "",
       mbxPressureEstimator() + ".", runningEnergies.mbxEnergy * Units::EnergyToKelvin,
       Units::displayedUnitOfEnergyString, frameworkPermanentInternal * Units::EnergyToKelvin,
@@ -5047,12 +5055,14 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
                            mc.gpuInductionDeviceConvergence || mc.gpuWaterDimerWarps || mc.gpuWaterConcurrentPIP;
   const bool rigidDispTune = mc.gpuRigidWaterDispersionRebuilds || mc.autoTunePressure;
   // The host check schedule cannot be inferred from poll=0 and device convergence off.
-  const std::uint64_t archiveVersion = mc.gpuInductionBatchedChecks ? 34
-                                       : rigidDispTune              ? 33
-                                       : waterTrials                ? 32
-                                       : extended                   ? 31
-                                       : mixedBackend               ? 30
-                                                                    : 24;
+  // v35 reserves the v34 payload for polarization OFF. Older readers must reject the new Hamiltonian.
+  const std::uint64_t archiveVersion = !s.mbxPolarizationEnabled()    ? 35
+                                       : mc.gpuInductionBatchedChecks ? 34
+                                       : rigidDispTune                ? 33
+                                       : waterTrials                  ? 32
+                                       : extended                     ? 31
+                                       : mixedBackend                 ? 30
+                                                                      : 24;
   archive << archiveVersion;
 
   archive << s.temperature;
@@ -5573,6 +5583,9 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
     archive >> s.mbxSettings;
     archive >> s.mbxFrameworkPermanentEnergy;
     archive >> s.mbxSettingsFilePath;
+    // Development checkpoints may already carry the marker in an older layout.
+    if (versionNumber == 35 && s.mbxPolarizationEnabled())
+      throw std::runtime_error("Missing permanent-only MBX setting in a version 35 System restart.");
     archive >> s.mbxCacheFrameworkField;
     archive >> s.mbxReuseStateEnergy;
     archive >> s.mbxCBMCBlockLength;

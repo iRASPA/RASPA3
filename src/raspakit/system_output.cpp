@@ -1521,6 +1521,7 @@ nlohmann::json System::jsonSystemStatus() const
     system["pressureEstimator"] = mbxPressureEstimator();
     system["pressureIsImposedInput"] = true;
     system["mbxSettingsFile"] = mbxSettingsFilePath;
+    system["MBXPolarization"] = mbxPolarizationEnabled();
     system["MBXUseGPUPME"] = mbxUseGPUPME;
     system.update(jsonMBXMCExecution());
     if (mbxBlockGuestEwald) system["MBXBlockGuestEwald"] = *mbxBlockGuestEwald;

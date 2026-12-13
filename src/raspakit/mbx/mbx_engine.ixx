@@ -471,6 +471,7 @@ export struct MBXEngine
   struct Facts
   {
     bool known{false};
+    bool permanentOnly{false};    ///< Nonpolarizable built-in CO2 in a rigid framework.
     bool builtInDatabase{false};  ///< No monomer, non-bonded or connectivity file of the user.
     bool automaticMesh{false};    ///< The mesh of the electrostatics follows from the density.
     double alpha{};

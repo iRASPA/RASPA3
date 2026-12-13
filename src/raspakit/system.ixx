@@ -144,7 +144,7 @@ export struct System
          bool useGPUPME = false, MBXSettingOverrides mbxSettingOverrides = {}, bool flexibleWater = false,
          bool gpuFlexibleWaterElectrostatics = false, bool forMBXMinimization = false);
 
-  std::uint64_t versionNumber{34};
+  std::uint64_t versionNumber{35};
 
   // Settings are captured when the input is read and carried in binary checkpoints.
   std::string mbxSettings{};
@@ -566,6 +566,7 @@ export struct System
   void validateMBXMonteCarloConfiguration(bool transitionMatrixDriver = false) const;
   static bool mbxAvailable() { return MBXEngine::available(); }
   bool usesMBX() const { return !mbxSettings.empty(); }
+  [[nodiscard]] bool mbxPolarizationEnabled() const;
   double waterDeformationDifference(std::span<const Atom> trial, std::span<const Atom> current) const;
   /// Throws when one of 'systems' uses MBX: for the drivers whose exchanges and estimators take the classical
   /// energy (the input reader refuses them; a system handed over through the library did not pass it).

@@ -64,6 +64,11 @@ extern "C" MBX_GPU_PME_IMPORT void mbx_full_water_framework(int nmol, const doub
     const double* hostField, const int* grid, const double* influence, int order, double cutoff, double alpha,
     double damping, double gamma34, double coulomb, double tolerance, int maxiter, int exact, double* permanent,
     double* external, double* induced, int* iterations, double* residual);
+// Optional ABI 2 extension, local to the calling host thread. Only the CO2
+// permanent energy is retained. The setter returns the previous setting.
+extern "C" MBX_GPU_PME_IMPORT int mbx_gpu_co2_set_permanent_only(int enabled) noexcept;
+extern "C" MBX_GPU_PME_IMPORT int mbx_gpu_co2_get_permanent_only() noexcept;
+extern "C" MBX_GPU_PME_IMPORT unsigned long long mbx_gpu_co2_permanent_only_calls() noexcept;
 extern "C" MBX_GPU_PME_IMPORT int mbx_gpu_co2_set_device_convergence(int enabled) noexcept;
 extern "C" MBX_GPU_PME_IMPORT int mbx_gpu_co2_set_pcg_fusion(int enabled) noexcept;
 extern "C" MBX_GPU_PME_IMPORT int mbx_gpu_co2_set_damping_table(int enabled) noexcept;

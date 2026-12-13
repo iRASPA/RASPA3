@@ -2,7 +2,7 @@
 
 [Switch inventory](mbx-acceleration-audit.csv) · [Input guide](mbx-options.md) · [Preset implementation](../src/raspakit/mbx/acceleration_plan.inc)
 
-This static comparison covers 88 reference and 134 current MBX system inputs and 40 runtime environment controls. It compares the checkout with [`b89200a7`](https://github.com/iRASPA/RASPA3/commit/b89200a783322284cdf50aa8b0108a0ed9e3ab02). The inventory identifies 54 controls for which the preset can supply a value. A preset value may be false. Eligibility alone does not establish that a kernel ran or saved time.
+This static comparison covers 88 reference and 135 current MBX system inputs and 41 runtime environment controls. It compares the checkout with [`b89200a7`](https://github.com/iRASPA/RASPA3/commit/b89200a783322284cdf50aa8b0108a0ed9e3ab02). The inventory identifies 55 controls for which the preset can supply a value. A preset value may be false. Eligibility alone does not establish that a kernel ran or saved time.
 
 ## What changed
 
@@ -20,6 +20,7 @@ This static comparison covers 88 reference and 134 current MBX system inputs and
 | `MBXGPUBulkCO2Electrostatics` | absent | outside preset |
 | `MBXGPUCO2DampingTable` | absent | preset |
 | `MBXGPUCO2PCGFusion` | absent | preset |
+| `MBXGPUCO2SplineReuse` | outside preset | preset |
 | `MBXGPUFP32DefectCorrection` | absent | outside preset |
 | `MBXGPUFlexibleWaterPressureVirial` | outside preset | preset |
 | `MBXGPUHylleraasEnergy` | absent | outside preset |
@@ -58,6 +59,7 @@ This static comparison covers 88 reference and 134 current MBX system inputs and
 | `MBXMinimizationMolecularPCG` | absent | outside preset |
 | `MBXMixtureClusterCache` | explicit + implicit native ledger | explicit / native ledger |
 | `MBXPCGLogEvery` | absent | outside preset |
+| `MBXPolarization` | absent | reader default |
 | `MBXWaterCBMCSharedNeighbors` | absent | outside preset |
 | `MBXWaterOneBodyDA` | absent | outside preset |
 

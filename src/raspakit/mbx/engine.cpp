@@ -151,6 +151,15 @@ static constexpr auto espEvaluations = static_cast<unsigned long long (*)() noex
 #endif
 #include "gpu-pme/water_pair_reuse.h"
 #include "potential/electrostatics/guest_pme_cuda.h"
+#if defined(__ELF__) && !defined(RASPA_MBX_DEVICE_ELECTROSTATICS)
+extern "C" __attribute__((weak)) int mbx_gpu_co2_set_permanent_only(int) noexcept;
+extern "C" __attribute__((weak)) unsigned long long mbx_gpu_co2_permanent_only_calls() noexcept;
+static constexpr auto setPermanentOnly = &mbx_gpu_co2_set_permanent_only;
+static constexpr auto permanentOnlyCount = &mbx_gpu_co2_permanent_only_calls;
+#else
+static constexpr auto setPermanentOnly = static_cast<int (*)(int) noexcept>(nullptr);
+static constexpr auto permanentOnlyCount = static_cast<unsigned long long (*)() noexcept>(nullptr);
+#endif
 #endif
 #ifdef RASPA_MBX_DIPOLE_SCALE
 // (of the MBX sources that mbx/gpu-pme/prepare.py prepared: the factor of the induced dipoles of this thread, and
@@ -376,6 +385,28 @@ struct WarmStartScope
   }
   WarmStartScope(const WarmStartScope&) = delete;
   WarmStartScope& operator=(const WarmStartScope&) = delete;
+};
+
+// Scope the switch to this energy call on this thread, including exception paths.
+struct PermanentOnlyScope
+{
+  bool active;
+  int previous{};
+  unsigned long long before{};
+  explicit PermanentOnlyScope(bool enable) : active(enable)
+  {
+    if (!active) return;
+    if (!setPermanentOnly || !permanentOnlyCount)
+      throw std::runtime_error("MBXPolarization=false requires the matching CO2 CUDA companion.");
+    before = permanentOnlyCount();
+    previous = setPermanentOnly(1);
+  }
+  ~PermanentOnlyScope()
+  {
+    if (active) setPermanentOnly(previous);
+  }
+  PermanentOnlyScope(const PermanentOnlyScope&) = delete;
+  PermanentOnlyScope& operator=(const PermanentOnlyScope&) = delete;
 };
 
 // The CUDA extension is switched on for the process; an evaluation sets it and puts it back.
@@ -611,6 +642,10 @@ void readFacts(MBXEngine& engine)
   // files of the user can change without the settings changing
   facts.builtInDatabase =
       config.at("monomers_file") == "" && config.at("nonbonded_file") == "" && config.at("connectivity_file") == "";
+  // The MBX parser normalizes away RASPA-only settings. Read the archived request once.
+  if (engine.settings.find("raspa_permanent_only") != std::string::npos)
+    facts.permanentOnly =
+        std::remove_cvref_t<decltype(config)>::parse(engine.settings).at("MBX").value("raspa_permanent_only", false);
   facts.automaticMesh = config.at("grid_fftdim_elec").empty();
   probe.GetEwaldParamsElectrostatics(facts.alpha, facts.meshDensity, facts.splineOrder);
   facts.cutOff = probe.GetRealspaceCutoff();
@@ -1847,7 +1882,11 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
       options.gpuRigidWaterDispersionRebuilds || options.reuseEnergies || (options.hostField && !host.charges.empty()))
     readFacts(*this);
 
+  if (!facts.known && settings.find("raspa_permanent_only") != std::string::npos) readFacts(*this);
   const bool gpuFramework = !options.genericElectrostatics && gpuFrameworkRequested(options) && !host.charges.empty();
+  if (facts.permanentOnly && (!gpuFramework || !model.co2 || !facts.builtInDatabase || options.withoutInduction ||
+                              options.guestEwaldPermanent || options.gpuInductionMolecularPCG || options.gpuCO2ESP))
+    throw std::runtime_error("MBXPolarization=false requires built-in framework CO2 CUDA PME.");
   const bool molecularPCG =
       !options.withoutInduction && !options.guestEwaldPermanent && options.gpuInductionMolecularPCG;
   const auto localModes = options.localEnergyModes(localWater);
@@ -1988,6 +2027,7 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
     const auto espBefore = requireESP ? espEvaluations() : 0;
     const auto frameworkBefore = statistics.gpuFrameworkCalls;
     const GuestPMEScope device(options, nativeCM590CG);
+    const PermanentOnlyScope noPolarization(facts.permanentOnly);
     const unsigned long long callsBefore = mbx_gpu_pme_call_count();
     const unsigned long long pcgBefore = molecularPCG ? molecularPCGCalls() : 0;
     const bool mutual = !options.withoutInduction && !options.guestEwaldPermanent;
@@ -2100,6 +2140,11 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
       statistics.mixedGPUFallbacks += endMixed[4] - beginMixed[4];
     }
 #endif
+#ifdef BUILD_MBX_GPU_PME
+    if (facts.permanentOnly && (permanentOnlyCount() - noPolarization.before != 1 ||
+                                statistics.gpuFrameworkCalls == frameworkBefore || terms[InducedElectrostatics] != 0.0))
+      throw std::runtime_error("MBXPolarization=false did not execute permanent-only CO2 CUDA PME.");
+#endif
     if (requireWaterSolve && fullWaterSolveCount() - waterSolvesBefore != 1)
       throw std::runtime_error(
           "Water scalar energy did not execute the full CUDA induction solve. "
@@ -2193,6 +2238,8 @@ MBXEngine::Terms MBXEngine::energyAndGradients(const std::string& settings, cons
                                                bool withVirial, bool includeOneBody)
 {
   const EvaluationMeasurement measure(*this);
+  if (settings.find("raspa_permanent_only") != std::string::npos)
+    throw std::invalid_argument("MBXPolarization=false is for scalar rigid-framework Monte Carlo only.");
   if (gradients.size() != configuration.xyz.size())
   {
     throw std::invalid_argument("[MBX]: three gradients per atom are required");

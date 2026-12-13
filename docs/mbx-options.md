@@ -27,6 +27,40 @@ For a new system, keep the MBX potential, site order, sampling moves, and propos
 
 Enable the full scalar CUDA path with `MBX_GPU_ELECTROSTATICS=1`. For framework electrostatics also set `MBX_GPU_FRAMEWORK_FIELD=1`. Individual input flags override generated defaults, subject to the existing compatibility checks. Automatic selection leaves delayed acceptance, move probabilities, tolerances and energy logging under user control.
 
+### Rigid CO₂ adsorption with polarization disabled
+
+For a controlled comparison, start with the same built-in `co2` input and change only
+`MBXPolarization` in the `Systems[]` entry. The following keys select permanent electrostatics.
+
+```json
+{
+  "UseMBX": true,
+  "MBXSettingsFile": "mbx.json",
+  "MBXAcceleration": "Auto",
+  "MBXDevice": "CUDA",
+  "MBXElectrostatics": "PME",
+  "MBXCBMCBlockLength": 0,
+  "MBXPolarization": false
+}
+```
+
+The target retains the permanent charges, CO₂ polynomials, dispersion and framework interactions.
+The permanent charge kernel reuses CO₂ damping factors and PME spline storage. The induced energy is zero.
+Keep `MBXMutualInduction` at its default. Setting that control to
+`false` on its own retains direct polarization. Keep `TrackMBXInductionFraction` enabled if desired
+to check the induced energy. The ratio is undefined when the interaction energy vanishes.
+
+This mode requires ordinary single-box Monte Carlo, a fixed rigid framework, one rigid `co2` species
+and the dedicated CUDA PME path. Use `Auto` or `Strict`, enable the framework field cache and set
+`MBX_GPU_ELECTROSTATICS=1` and `MBX_GPU_FRAMEWORK_FIELD=1`. Keep automatic mesh dimensions, order-6
+electrostatic interpolation and the built-in MBX parameters. Remove external parameter file references,
+including a previous zero-polarizability override. Hybrid MC, external fields, omitted polynomial terms, ESP,
+induction controls and molecular PCG are incompatible. For a change of model, start a new run from
+coordinates. New OFF checkpoints use System v35 so that older binaries reject them. Continue an OFF
+checkpoint with the same setting. Existing ON checkpoint layouts are unchanged.
+Verify each implementation against the same configurations evaluated with zero CO₂
+polarizabilities in native MBX.
+
 ### Rigid bulk water with CUDA PME and ESP
 
 For new fixed-population MB-pol runs using full CUDA electrostatics and molecular PCG, `Auto` and the starting profile of `AutoTune` select the following controls. These additions leave native CG, flexible water, adsorption, strict mode, external fields, block moves, FP32 defect correction and Hylleraas runs on their existing schedules.
@@ -220,6 +254,7 @@ Set `"UseMBX": true` and `"MBXSettingsFile": "mbx.json"` in the same `Systems[]`
 | `MBXLocalMonomerEnergy` | `false` | Monte Carlo. Recompute the deformation energy of changed monomers and reuse the accepted coordinates for eligible delayed-acceptance trials. |
 | `MBXMinimizationGPUWaterTrimer` | `false` | In fixed-cell minimization of three isolated MB-pol waters, evaluate the three-body polynomial energy and its Cartesian gradient on CUDA. The remaining terms use native MBX. Set this option again to use CUDA when resuming a minimization. |
 | `MBXGPUFlexibleWaterPressureVirial` | `false` | Evaluate isotropic pressure from two GPU energy evaluations at fixed PME dimensions. An explicit electrostatic or dispersion grid, a strain that crosses a mesh or cutoff boundary, or a non-orthorhombic cell selects the native analytic molecular virial of the same Hamiltonian in the unstrained cell. Even with CPU trial energies, set `MBX_GPU_ELECTROSTATICS=1` (checked at startup) and use matching MBX and CUDA libraries with water electrostatics, dimer, trimer and dispersion support. Native MBX provides analytic forces and the pressure tensor. Rigid bulk MB-pol water Monte Carlo can also select this estimator with `MBXUseGPUPME`; its default remains the native analytic virial, and `MBXGPURigidWaterPressureVirial` takes precedence when both are set. Both strained energies use the local GPU cluster, trimer and dispersion route; with the CUDA trial backend they add only the per-call solver schedules (no graph capture, warm start, energy memo, ESP validation or pair, field and block caches), and each strained endpoint keeps a persistent engine between samples. Changing the option requires a coordinate restart. |
+| `MBXPolarization` | `true` | Set to `false` to omit both direct and mutual polarization in [rigid CO₂ adsorption](#rigid-co₂-adsorption-with-polarization-disabled). |
 | `MBXMutualInduction` | `true` | Solve for mutually induced dipoles. Disabling this option selects a direct-polarization model. |
 | `MBXDelayedAcceptance` | `true` | Screen eligible molecular moves with the classical force field and apply the MBX correction to proposals that pass. |
 | `MBXVolumeDelayedAcceptance` | `false` | Isotropic volume moves use a direct MBX acceptance test by default. Enable both delayed-acceptance flags to screen them with the classical force field. |
@@ -271,7 +306,7 @@ The following `Systems[]` options default to `false`.
 | `MBXGPUCO2DampingTable` | Cache the 3×3 CO₂ site Thole damping factors and short-circuit sub-ulp incomplete-gamma tails. |
 | `MBXGPUBulkCO2Electrostatics` | Opt-in dedicated full CUDA electrostatics for pure rigid bulk `co2` or `co2cm590` boxes (`ext = 0`). Conflicts with generic `MBXMolecularPCG`; changing it across binary continuation requires a coordinate restart. |
 | `MBXGPUCBMCInlineRotations` | Pass host-drawn rotations to the GPU as kernel arguments. Requires parallel rigid CO₂ CBMC, GPU trial geometry and GPU trial energies. Repeat the flag in the input on binary continuation. |
-| `MBXGPUPackedTermResults` | Combine short-range dimer and dispersion transfers. Water also transfers changed trimer energies. Rigid CO₂ requires local monomer energy, inactive three-body and disabled four-body terms. |
+| `MBXGPUPackedTermResults` | Combine short-range dimer and dispersion transfers. Water also transfers changed trimer energies. Rigid CO₂ requires local monomer energy, a GPU trimer cache or an omitted three-body term, and disabled four-body terms. |
 
 For flexible water, use the full GPU electrostatics path with molecular PCG and mutual induction for graph capture, stream overlap, polling controls, the damping table and the prearranged influence function. Repeat all requested runtime flags in the input on binary continuation. See the [flexible water options](../examples/raspa3_mbx/10_flexible_water512/README.md#optional-acceleration).
 
@@ -329,6 +364,7 @@ When overriding mesh density, leave the corresponding `grid_fftdim_elec` or `gri
 | `MBX_GPU_FRAMEWORK_FIELD` | `0` | With full guest electrostatics and `MBXCacheFrameworkField`, evaluate the rigid framework potential and field at CO₂ sites on the device. |
 | `MBX_GPU_FULL_SETUP_REUSE` | `1` | Reuse compatible PME setup and molecular parameters on the full CUDA path. Coordinates update at each evaluation. |
 | `MBX_DISPERSION_ENERGY_ONLY` | `1` | Use the energy-only reciprocal dispersion routine for scalar evaluations in a prepared MBX build. Gradients and virials use the native routine. |
+| `RASPA_MBX_TRACE_GCMC` | `0` | Set to `1` for a short replay of unblocked, single-component MBX GCMC with delayed acceptance. Writes `mbx_gcmc_trace.csv` during equilibration and production for translation, rotation, CBMC reinsertion and CBMC swap. Leave disabled for timing runs. |
 | `RASPA_MBX_GPU_DEVICE` | Automatic | Select `metal`, `cuda` or `opencl` for the RASPA device backend, subject to build and hardware support. |
 
 Set `RASPA_MBX_CACHE_STATS=1` for energy, cache-hit and fallback counters, `MBX_DISPERSION_STATS=1` for dispersion reuse, or `MBX_GPU_PME_REUSE_STATS=1` for standalone CUDA mesh and transfer counters. [Supported devices and example launch settings](../src/raspakit/mbx/gpu-pme/README.md#run)
