@@ -5,6 +5,9 @@ namespace
 struct MBXPlan
 {
   bool enabled{}, strict{}, gpu{}, local{}, cache{}, full{}, esp{}, nativeClusters{}, generic{}, requireDevice{};
+  bool tune{};
+  std::size_t steps{128}, repeats{2};
+  double minGain{0.02};
   std::string solver, route;
   std::vector<std::string> automatic;
 
@@ -30,6 +33,10 @@ struct MBXPlan
 
   void prepare(auto& input, bool mc, bool framework)
   {
+    const bool tuneControls = input.contains("MBXAutoTuneSteps") || input.contains("MBXAutoTuneRepeats") ||
+                              input.contains("MBXAutoTuneMinGain");
+    if (tuneControls && !input.contains("MBXAcceleration"))
+      throw std::invalid_argument("MBXAutoTune controls require MBXAcceleration AutoTune");
     if (!(input.contains("MBXAcceleration") || input.contains("MBXDevice") ||
           input.contains("MBXElectrostatics") || input.contains("MBXPolarizationSolver") ||
           input.contains("MBXLocalUpdates") || input.contains("MBXCache"))) return;
@@ -46,7 +53,31 @@ struct MBXPlan
       }
       throw std::invalid_argument(std::string("Invalid setting for ") + name);
     };
-    const auto policy = choice("MBXAcceleration", {"Auto", "Strict", "Custom"});
+    const auto policy = choice("MBXAcceleration", {"Auto", "AutoTune", "Strict", "Custom"});
+    tune = policy == "AutoTune";
+    if (!tune && tuneControls)
+      throw std::invalid_argument("MBXAutoTune controls require MBXAcceleration AutoTune");
+    if (tune)
+    {
+      auto integer = [&](const char* key, std::size_t fallback, std::size_t low, std::size_t high)
+      {
+        if (!input.contains(key)) return fallback;
+        const auto& x = input.at(key);
+        if (!x.is_number_integer() || x < low || x > high)
+          throw std::invalid_argument(std::format("{} must be an integer in [{}, {}]", key, low, high));
+        return x.template get<std::size_t>();
+      };
+      steps = integer("MBXAutoTuneSteps", steps, 16, 4096);
+      repeats = integer("MBXAutoTuneRepeats", repeats, 2, 4);
+      if (repeats == 3) throw std::invalid_argument("MBXAutoTuneRepeats must be 2 or 4");
+      if (input.contains("MBXAutoTuneMinGain"))
+      {
+        const auto& gain = input.at("MBXAutoTuneMinGain");
+        if (!gain.is_number() || !(gain >= 0.0 && gain < 1.0))
+          throw std::invalid_argument("MBXAutoTuneMinGain must be a fraction in [0, 1)");
+        minGain = gain.template get<double>();
+      }
+    }
     if (policy == "Custom")
     {
       for (auto k : {"MBXDevice","MBXElectrostatics","MBXPolarizationSolver","MBXLocalUpdates","MBXCache"})
@@ -223,7 +254,7 @@ struct MBXPlan
     const bool pcg = flag(input, "MBXGPUInductionMolecularPCG", wantPCG);
     if ((solver != "Auto" && pcg != wantPCG) || (pcg && !(exactGPU && cap.molecularPCG)))
       throw std::invalid_argument("Requested molecular PCG is unavailable or conflicts with the explicit solver");
-    if (esp && (!exactGPU || !cap.supportsESP(pcg) || (cap.water && !flexible)))
+    if (esp && (!exactGPU || !cap.supportsESP(pcg)))
       throw std::invalid_argument("Requested ESP is unsupported for the model, ensemble or solver");
     if (input.contains("MBXElectrostatics") || esp)
     {
@@ -231,7 +262,8 @@ struct MBXPlan
       if (flag(input,key,esp) != esp) throw std::invalid_argument("Conflicting ESP switch");
       set(input,key,esp);
     }
-    nativeClusters = local && single && !model.known() && system.components.front().rigid;
+    nativeClusters = local && single && !model.known() && system.components.front().rigid &&
+                     flag(input, "MBXMixtureClusterCache", true);
     route = !gpu ? "Native MBX" : !exactGPU ? "Native MBX + eligible reciprocal PME" :
             frameworkWater ? "Water in framework CUDA" : cap.water ? "Water CUDA" : "Framework guest CUDA";
     if (exactGPU) route += esp ? " ESP" : " PME";
@@ -252,26 +284,32 @@ struct MBXPlan
     if (!frameworkWater && (pcg || cap.cm590))
     {
       enable({"MBXGPUInductionStreamOverlap", "MBXGPUInductionGraph"});
-      if (pcg && !flexible) set(input,"MBXGPUInductionPollInterval",2);
+      if (pcg && !flexible && !flag(input,"MBXGPUInductionBatchedChecks"))
+        set(input,"MBXGPUInductionPollInterval",2);
       if (framework && flag(input,"MBXGPUInductionGraph")) enable({"MBXGPUInductionGraphReuse"});
     }
     if (cap.water && !frameworkWater && pcg)
     {
-      if (!flexible || !input.contains("MBXGPUInductionPollInterval") || input.at("MBXGPUInductionPollInterval") == 0)
-        enable({"MBXGPUInductionBatchedChecks"});
-      enable({"MBXGPUInductionGeometryGuess",
-              "MBXGPUWaterDampingTable","MBXGPUPrelayoutInfluence"});
+      const bool polling = input.contains("MBXGPUInductionPollInterval") && input.at("MBXGPUInductionPollInterval") != 0;
+      enable({"MBXGPUInductionGeometryGuess","MBXGPUWaterDampingTable","MBXGPUPrelayoutInfluence"});
       if (cache) enable({"MBXGPUWaterPairTensorReuse"});
       if (flexible)
       {
         if (esp) enable({"MBXGPUFlexibleWaterPressureVirial"});
         if (cache) enable({"MBXGPUInductionWarmStart"});
-        if (!input.contains("MBXGPUInductionPollInterval") || input.at("MBXGPUInductionPollInterval") == 0)
+        if (!polling && !flag(input,"MBXGPUInductionBatchedChecks"))
           enable({"MBXGPUInductionDeviceConvergence"});
+      }
+      if (!polling && !flag(input,"MBXGPUInductionDeviceConvergence"))
+        enable({"MBXGPUInductionBatchedChecks"});
+      // Only the flexible pressure estimator and the warm start above need internal motion.
+      // Fixed-population rigid water uses the same GPU field and PCG kernels.
+      if (!variableBulkWater && !flag(input, "MBXBlockGuestEwald"))
+      {
         if (flag(input,"MBXGPUInductionStreamOverlap")) enable({"MBXGPUWaterPMEFirst"});
         enable({"MBXGPUWaterPolarizableSitesOnly","MBXGPUWaterPCGFusion"});
-        if (flag(input,"MBXGPUWaterPairTensorReuse")) enable({"MBXGPUWaterPermanentPairReuse"});
-        if (flag(input,"MBXGPUWaterPermanentPairReuse")) enable({"MBXGPUWaterIncrementalField"});
+        if (cache && flag(input,"MBXGPUWaterPairTensorReuse")) enable({"MBXGPUWaterPermanentPairReuse"});
+        if (cache && flag(input,"MBXGPUWaterPermanentPairReuse")) enable({"MBXGPUWaterIncrementalField"});
       }
     }
     if (!local) return;

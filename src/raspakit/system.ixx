@@ -144,7 +144,7 @@ export struct System
          bool useGPUPME = false, MBXSettingOverrides mbxSettingOverrides = {}, bool flexibleWater = false,
          bool gpuFlexibleWaterElectrostatics = false, bool forMBXMinimization = false);
 
-  std::uint64_t versionNumber{27};
+  std::uint64_t versionNumber{29};
 
   // Settings are captured when the input is read and carried in binary checkpoints.
   std::string mbxSettings{};
@@ -174,6 +174,40 @@ export struct System
     bool gpuMixedDipoleField{};
     std::string accelerationPlan{};
     std::vector<std::string> automaticOptions{};
+    bool autoTune{}, tuneWater{}, tuneCO2{}, tunePairs{}, tuneGeneric{};
+    std::size_t tuneSteps{128}, tuneRepeats{2};
+    double tuneMinGain{0.02};
+    std::shared_ptr<const nlohmann::json> tuneReport{};
+    bool probing{};
+    std::optional<double> probeDelta{};
+    std::string tuneSnapshot{};  // v29 only. No timings, random numbers or device allocations.
+
+    bool locked(const std::string& key) const
+    {
+      return requested.contains(key) && std::ranges::find(automaticOptions, key) == automaticOptions.end();
+    }
+
+    // Narrow whitelist shared by the pilot and binary continuation. Never include Hamiltonian,
+    // tolerances, proposal probabilities, precision, solver or pressure estimator here.
+    std::map<std::string, bool*> schedulingOptions()
+    {
+      return {{"MBXGPUInductionStreamOverlap", &gpuInductionStreamOverlap},
+              {"MBXGPUPrelayoutInfluence", &gpuPrelayoutInfluence},
+              {"MBXGPUInductionGraphReuse", &gpuInductionGraphReuse},
+              {"MBXGPUWaterPMEFirst", &gpuWaterPMEFirst},
+              {"MBXGPUWaterPCGFusion", &gpuWaterPCGFusion},
+              {"MBXGPUWaterPolarizableSitesOnly", &gpuWaterPolarizableSitesOnly},
+              {"MBXGPUWaterIncrementalField", &gpuWaterIncrementalField},
+              {"MBXGPUWaterPermanentPairReuse", &gpuWaterPermanentPairReuse},
+              {"MBXGPUWaterConcurrentPIP", &gpuWaterConcurrentPIP},
+              {"MBXGPUCO2SplineReuse", &gpuCO2SplineReuse},
+              {"MBXGPUCO2PairTensorReuse", &gpuCO2PairTensorReuse},
+              {"MBXGPUCO2PermanentPairReuse", &gpuCO2PermanentPairReuse},
+              {"MBXGPUPackedTermResults", &gpuPackedTermResults},
+              {"MBXGPUCBMCReusePacking", &gpuCBMCReusePacking},
+              {"MBXMixtureClusterCache", &genericLocalClusters}};
+    }
+
     bool acceptedDimerCache{};
     bool gpuAcceptedDimerCache{};
     bool localRealDispersion{};
@@ -191,6 +225,11 @@ export struct System
     bool gpuCompactDimerList{};
     void validateDimerSearch(bool gpuPME) const { MBXEngine::validateDimerSearch(*this, gpuPME); }
     bool gpuInductionMolecularPCG{};
+    bool gpuFP32DefectCorrection{};
+    bool gpuHylleraasEnergy{};
+    std::size_t espValidationEvery{};
+    std::size_t pcgLogEvery{};  // output cadence only, read from each continuation input
+    double espWarningThreshold{1.0e-4};  ///< Validation warning threshold in kcal/mol of the simulation box.
     bool gpuInductionStreamOverlap{};
     bool gpuInductionGeometryGuess{};
     bool gpuInductionGraph{};
@@ -336,8 +375,11 @@ export struct System
   /// The direct polarization of the configuration in kcal/mol: the induced energy of dipoles that follow the field
   /// of the permanent charges alone. The induced energy of MBX minus this is the mutual induction.
   [[nodiscard]] double mbxDirectPolarization() const;
-  /// What the reported pressure has of MBX: its gradients and virial, or (the energy without mutual induction of
-  /// an installed MBX, which has no gradients of it) nothing.
+  /// Water ESP has no analytic tensor. Its scalar pressure is automatic, including for rigid water.
+  [[nodiscard]] bool usesIsotropicMBXPressure() const noexcept
+  {
+    return mbxGPUFlexibleWaterPressureVirial || mbxMCAcceleration.gpuWaterESP;
+  }
   [[nodiscard]] std::string mbxPressureEstimator() const;
   /// The MBX energy of the molecules at 'moleculeAtoms'; its gradients are added to 'moleculeDynamics' and its
   /// strain derivative to '*strainDerivative'.
@@ -348,7 +390,7 @@ export struct System
   ForceField mbxRetainedForceField() const;
   RunningEnergy mbxTrialDifference(std::size_t component, std::optional<std::size_t> replacedMolecule,
                                    std::span<const Atom> trial, const RunningEnergy& shortRange,
-                                   std::array<double, 7>* terms = nullptr) const;
+                                   std::array<double, 7>* terms = nullptr, std::string* deferredRow = nullptr) const;
   /// Whether the transition matrix records the acceptance of this swap move: it is then tested once, with the MBX
   /// difference folded into its acceptance probability, so that the recorded probability is that of the sampled
   /// energy.
@@ -460,6 +502,10 @@ export struct System
   /// moving a System transfers ownership of the stream.
   struct EnergyTermsLogSink
   {
+    std::unique_ptr<std::ofstream> numerical{};
+    std::string numericalPath{};
+    std::string_view phase{"other"};
+    std::size_t cycle{}, step{}, pcgTrials{}, rows{}, compared{}, flips{};
     std::unique_ptr<std::ofstream> stream{};
     std::string filePath{};
     bool headerWritten{false};
@@ -471,6 +517,10 @@ export struct System
     EnergyTermsLogSink(const EnergyTermsLogSink&) noexcept {}
     EnergyTermsLogSink& operator=(const EnergyTermsLogSink&) noexcept
     {
+      numerical.reset();
+      numericalPath.clear();
+      phase = "other";
+      cycle = step = pcgTrials = rows = compared = flips = 0;
       stream.reset();
       filePath.clear();
       headerWritten = false;
@@ -2350,8 +2400,8 @@ export struct System
   void updateMolecularPressureForMC(double logVolumeStep = 1.e-5);
 
  private:
-  [[nodiscard]] std::optional<double> flexibleWaterIsotropicMBXVirial(double logVolumeStep,
-                                                                      std::string_view& backend) const;
+  [[nodiscard]] MBXEngine::Options mbxScalarOptions(bool directPolarizationOnly) const;
+  [[nodiscard]] std::optional<double> waterIsotropicMBXVirial(double logVolumeStep, std::string_view& backend) const;
   std::pair<EnergyStatus, double3x3> computeMolecularPressureImpl(bool symmetrize, bool separateMBXVirial);
 
  public:

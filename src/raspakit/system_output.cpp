@@ -898,7 +898,7 @@ std::string System::writeProductionStatusReportMC(const std::string& statusLine,
     {
       case Units::System::RASPA:
       {
-        if (!mbxGPUFlexibleWaterPressureVirial)
+        if (!usesIsotropicMBXPressure())
         {
           double3x3 pressureTensor =
               1e-5 * Units::PressureConversionFactor * average_pressure.first.totalPressureTensor;
@@ -931,7 +931,7 @@ std::string System::writeProductionStatusReportMC(const std::string& statusLine,
       break;
       case Units::System::ReducedUnits:
       {
-        if (!mbxGPUFlexibleWaterPressureVirial)
+        if (!usesIsotropicMBXPressure())
         {
           double3x3 pressureTensor = average_pressure.first.totalPressureTensor;
           double3x3 pressureTensorError = average_pressure.second.totalPressureTensor;
@@ -1232,7 +1232,7 @@ std::string System::writeProductionStatusReportMD(std::size_t currentCycle, std:
 
   std::pair<PressureData, PressureData> average_pressure = averagePressure.average();
 
-  if (!mbxGPUFlexibleWaterPressureVirial)
+  if (!usesIsotropicMBXPressure())
   {
     double3x3 pressureTensor = 1e-5 * Units::PressureConversionFactor * average_pressure.first.totalPressureTensor;
     double3x3 pressureTensorError =
@@ -1348,6 +1348,11 @@ nlohmann::json System::jsonMBXMCExecution() const
           {"MBXDimerSkipHostPairRecords", mbxMCAcceleration.dimerSkipHostPairRecords},
           {"MBXGPUCompactDimerList", mbxMCAcceleration.gpuCompactDimerList},
           {"MBXGPUInductionMolecularPCG", mbxMCAcceleration.gpuInductionMolecularPCG},
+          {"MBXGPUFP32DefectCorrection", mbxMCAcceleration.gpuFP32DefectCorrection},
+          {"MBXGPUHylleraasEnergy", mbxMCAcceleration.gpuHylleraasEnergy},
+          {"MBXESPValidationEvery", mbxMCAcceleration.espValidationEvery},
+          {"MBXPCGLogEvery", mbxMCAcceleration.pcgLogEvery},
+          {"MBXESPWarningThreshold", mbxMCAcceleration.espWarningThreshold},
           {"MBXGPUInductionStreamOverlap", mbxMCAcceleration.gpuInductionStreamOverlap},
           {"MBXGPUInductionGraph", mbxMCAcceleration.gpuInductionGraph},
           {"MBXGPUInductionPollInterval", mbxMCAcceleration.gpuInductionPollInterval},
@@ -1389,11 +1394,57 @@ nlohmann::json System::jsonMBXMCExecution() const
           {"MBXGPUCBMCBufferedTransfers", forceField.mbxGPUCBMCBufferedTransfers},
           {"MBXGPUCBMCResidentGuests", forceField.mbxGPUCBMCResidentGuests},
           {"MBXParallelCO2CBMC", forceField.mbxParallelCO2CBMC.value_or(false)}};
+  const auto& diagnostics = mbx.statistics;
+  if (const auto& sink = energyTermsLogSink; sink.numerical)
+  {
+    result["MBXNumericalDiagnostics"]["trial_log"] = {{"file", sink.numericalPath}, {"rows", sink.rows},
+        {"da2_replayed", sink.compared}, {"da2_decision_differences", sink.flips}};
+  }
+  if (mbxMCAcceleration.gpuFP32DefectCorrection || mbxMCAcceleration.gpuHylleraasEnergy)
+  {
+    auto& solver = result["MBXNumericalDiagnostics"]["molecular_pcg_run"];
+    solver = {{"solves", diagnostics.experimentalPCGSolves},
+              {"fp32_inner_steps", diagnostics.fp32InnerSteps},
+              {"corrections", diagnostics.fp32Corrections},
+              {"fp64_fallbacks", diagnostics.fp32Fallbacks}};
+    if (diagnostics.experimentalPCGSolves)
+    {
+      solver["max_true_residual_squared"] = diagnostics.experimentalMaxResidual2;
+      solver["max_abs_hylleraas_correction_kcal_mol"] = diagnostics.maxAbsHylleraasCorrection;
+    }
+  }
+  if (mbxMCAcceleration.espValidationEvery)
+  {
+    const auto values = [](const auto& d)
+    {
+      nlohmann::json row = {{"samples", d.samples}, {"above_threshold", d.aboveThreshold}};
+      if (d.samples)
+      {
+        row["signed_mean"] = d.mean();
+        row["rms"] = d.rms();
+        row["max_abs"] = d.maximum;
+      }
+      return row;
+    };
+    result["MBXNumericalDiagnostics"]["esp_validation_run"] = {
+        {"difference", "ESP minus native CPU PME, kcal/mol of box"},
+        {"every", mbxMCAcceleration.espValidationEvery},
+        {"threshold_kcal_mol", mbxMCAcceleration.espWarningThreshold},
+        {"eligible", diagnostics.espEligible},
+        {"reference_failures", diagnostics.espReferenceFailures},
+        {"reference_seconds", diagnostics.espReferenceSeconds},
+        {"retained_energy", values(diagnostics.espEnergy)},
+        {"permanent_electrostatics", values(diagnostics.espPermanent)},
+        {"induced_electrostatics", values(diagnostics.espInduced)},
+        {"molecular_trial_delta_u", values(diagnostics.espDeltaU)}};
+  }
   if (!mbxMCAcceleration.accelerationPlan.empty() || mbxMCAcceleration.genericLocalClusters ||
       mbxMCAcceleration.mixedMolecularPCG || mbxMCAcceleration.generatedPIPs || mbxMCAcceleration.generatedPIPGradients)
   {
     result["MBXAccelerationPlan"] = mbxMCAcceleration.accelerationPlan;
+    if (mbxMCAcceleration.tuneReport) result["MBXAutoTune"] = *mbxMCAcceleration.tuneReport;
     result["MBXAutomaticOptions"] = mbxMCAcceleration.automaticOptions;
+    result["MBXGPUPackedTermCalls"] = mbx.statistics.packedTermCalls;
     result["MBXGPUGeneratedPIPs"] = mbxMCAcceleration.generatedPIPs;
     result["MBXGPUGeneratedPIPGradients"] = mbxMCAcceleration.generatedPIPGradients;
     result["MBXMolecularPCG"] = mbxMCAcceleration.mixedMolecularPCG;

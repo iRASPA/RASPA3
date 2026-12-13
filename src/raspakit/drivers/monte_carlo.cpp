@@ -4,6 +4,9 @@ module;
 module monte_carlo;
 
 import std;
+import json;
+import mbx_engine;
+import move_statistics;
 
 import stringutils;
 import hardware_info;
@@ -58,6 +61,7 @@ import mbx_scope_diagnostics;
 import ewald_structure_factor;
 
 #include "../mbx/mbx_grand_block.hpp"
+#include "../mbx/autotune.inc"
 
 namespace
 {
@@ -380,6 +384,14 @@ void MonteCarlo::setup()
   }
 
   createInterpolationGrids();
+  for (std::size_t i=0; i<systems.size(); ++i)
+  {
+    System& system=systems[i];
+    if (!system.mbxMCAcceleration.autoTune) continue;
+    MBXTuning::tune(system,random.seed,systems.size()==1);
+    if (outputToFiles && system.mbxMCAcceleration.tuneReport)
+      streams.at(i) << "MBX AutoTune " << system.mbxMCAcceleration.tuneReport->dump() << '\n';
+  }
 }
 
 void MonteCarlo::tearDown()
@@ -629,6 +641,13 @@ void MonteCarlo::performCycle()
     const bool hasSecondSystem = &selectedSecondSystem != &selectedSystem;
 
     std::size_t selectedComponent = selectedSystem.randomComponent(random);
+    if (auto& sink = selectedSystem.energyTermsLogSink; sink.numerical)
+    {
+      sink.phase = production ? "production" : equilibration ? "equilibration" :
+                   simulationStage == SimulationStage::Initialization ? "initialization" : "preinitialization";
+      sink.cycle = currentCycle + 1;
+      sink.step = j + 1;
+    }
 
     switch (simulationStage)
     {
@@ -1498,6 +1517,8 @@ void MonteCarlo::output()
     std::print(stream, "========================================================================================================================\n\n");
 
     std::print(stream, "{}", system.writeMCMoveStatistics());
+    // Snapshot before the raw-energy report makes additional, non-sampling calls.
+    if (system.usesMBX()) outputJsons[system_id]["output"]["MBXMCExecution"] = system.jsonMBXMCExecution();
     std::print(stream, "{}", system.writeMBXStatistics());
 
     std::print(stream, "Production run counting of the MC moves summed over systems and components\n");
@@ -1544,7 +1565,7 @@ void MonteCarlo::output()
     if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
       std::print(stream, "{}",
-                 system.averagePressure.writeAveragesStatistics(!system.mbxGPUFlexibleWaterPressureVirial));
+                 system.averagePressure.writeAveragesStatistics(!system.usesIsotropicMBXPressure()));
     }
 
     std::print(
@@ -1623,7 +1644,7 @@ void MonteCarlo::output()
     {
       auto& output = outputJsons[system_id]["output"];
       output["pressureEstimator"] = system.mbxPressureEstimator();
-      if (system.mbxGPUFlexibleWaterPressureVirial && !system.lastFlexiblePressureBackend.empty())
+      if (system.usesIsotropicMBXPressure() && !system.lastFlexiblePressureBackend.empty())
         output["lastPressureSampleBackend"] = system.lastFlexiblePressureBackend;
       std::array<double, 7> terms{};
       // Report the terms of a new MBX calculation, not the stored terms.
@@ -1637,7 +1658,6 @@ void MonteCarlo::output()
           {"inducedElectrostatics", terms[6]}, {"directPolarization", direct},
           {"mutualInduction", terms[6] - direct}};
       output["mbxMutualInduction"] = system.mbxMutualInduction;
-      output["MBXMCExecution"] = system.jsonMBXMCExecution();
     }
 
     outputJsons[system_id]["output"]["MCMoveStatistics"]["system"] = system.jsonMCMoveStatistics();
@@ -1659,7 +1679,7 @@ void MonteCarlo::output()
     outputJsons[system_id]["properties"]["averageEnergies"] =
         system.averageEnergies.jsonAveragesStatistics(system.hasExternalField, system.framework, system.components);
     outputJsons[system_id]["properties"]["averagePressure"] =
-        system.averagePressure.jsonAveragesStatistics(!system.mbxGPUFlexibleWaterPressureVirial);
+        system.averagePressure.jsonAveragesStatistics(!system.usesIsotropicMBXPressure());
     outputJsons[system_id]["properties"]["averageLoadings"] = system.averageLoadings.jsonAveragesStatistics(
         system.components, system.frameworkMass(),
         system.framework.transform([](const Framework& f) { return f.numberOfUnitCells; }));

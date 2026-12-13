@@ -28,6 +28,9 @@ struct Workspace {
     Buffer<double> inverse, z;
     Buffer<double2> partial;
     Buffer<Scalars> scalars;
+    Buffer<float> inner;
+    Buffer<double> initial;
+    pcg_graph::Iteration innerGraph{"fp32-inner"};
     // Only the CO2 GCMC route sets an active-site count. Water and native launches retain their original shape.
     Buffer<int> activeCount;
     const int* graphCount=nullptr;
@@ -208,6 +211,8 @@ static __global__ void direction(int dims,const Scalars* s,const double* z,doubl
     if(i<dims && !s->progress.stopped) p[i]=z[i]+s->beta*p[i];
 }
 
+#include "molecular_pcg_defect.cuh"
+
 // M depends only on the current intramolecular geometry and polarizabilities.
 template<int Sites,class Work>
 void factorMolecules(Work& w,int n,const unsigned char* same=nullptr) {
@@ -229,10 +234,18 @@ void molecularGuess(Work& w,int n,const unsigned char* same=nullptr) {
 template<int Sites,class Work,class Matvec,class Dot,class Residual>
 void solve(Work& w,int n,double tolerance,double self,int maxiter,Matvec matvec,Dot dot,Residual buildResidual,
            bool batch,int* iterations,double* residual,bool factorReady=false, bool deviceChecks=false,
-           bool fuseUpdate=false) {
+           bool fuseUpdate=false, bool firstPME=false) {
     const int dims=3*n, nmol=n/Sites, blocks=(dims+threads-1)/threads;
     Workspace& ws=w.pcg;
     if (!factorReady) factorMolecules<Sites>(w,n);
+    lastDefect={};
+    if(mbx_gpu::fp32DefectCorrection &&
+       defect::refine<Sites>(w,n,tolerance,self,maxiter,matvec,dot,buildResidual,batch,iterations,residual,deviceChecks,firstPME)) {
+        ++statistics.calls;
+        statistics.iterations+=*iterations;
+        if(*residual>statistics.largestResidual) statistics.largestResidual=*residual;
+        return;
+    }
     const int applyBlocks=(nmol+threads/32-1)/(threads/32);
     const int capacity=ws.graphCount ? ws.graphSites : n;
     const int graphDims=3*capacity, graphMol=capacity/Sites;

@@ -545,6 +545,18 @@ extern "C" int mbx_gpu_set_water_pair_reuse(int value) noexcept {
     mbx_gpu::reuseWaterPairTensors = value != 0;
     return previous;
 }
+extern "C" int mbx_gpu_pme_set_trial_pcg(int flags) noexcept {
+    const int old = int(mbx_gpu::fp32DefectCorrection) | (int(mbx_gpu::hylleraasEnergy) << 1);
+    mbx_gpu::fp32DefectCorrection = flags & 1;
+    mbx_gpu::hylleraasEnergy = flags & 2;
+    mbx_gpu::lastTrialPCG = {};
+    return old;
+}
+
+extern "C" void mbx_gpu_pme_get_trial_pcg(MBXPcgTrialDiagnostics* result) noexcept {
+    if (result) *result = mbx_gpu::lastTrialPCG;
+}
+
 extern "C" int mbx_gpu_pme_set_molecular_pcg(int enabled) noexcept {
     const bool saved = mbx_gpu::molecularPCG;
     mbx_gpu::molecularPCG = enabled != 0;

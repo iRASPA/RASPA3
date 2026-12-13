@@ -3,6 +3,7 @@ module;
 module run_simulation;
 
 import std;
+import json;
 import minimization_cell_layout;
 import system;
 import forcefield;
@@ -144,6 +145,11 @@ void runSimulation(InputReader& inputReader)
             (options.mc.requested.contains("MBXGPUMixedDipoleField") &&
              stored.gpuMixedDipoleField != options.mc.gpuMixedDipoleField))
           throw std::runtime_error("Changing the MBX molecular solver or polynomial backend requires a coordinate restart.");
+        if ((options.mc.requested.contains("MBXGPUFP32DefectCorrection") &&
+             options.mc.gpuFP32DefectCorrection != stored.gpuFP32DefectCorrection) ||
+            (options.mc.requested.contains("MBXGPUHylleraasEnergy") &&
+             options.mc.gpuHylleraasEnergy != stored.gpuHylleraasEnergy))
+          throw std::runtime_error("Changing the GPU induction precision or energy requires a coordinate restart.");
         if (options.mc.requested.contains("MBXGPUWaterESP") && options.mc.gpuWaterESP != savedPairOptions.gpuWaterESP)
           throw std::runtime_error("Changing MBXGPUWaterESP requires a coordinate restart.");
         if (options.mc.requested.contains("MBXGPUCO2ESP") && options.mc.gpuCO2ESP != savedPairOptions.gpuCO2ESP)
@@ -242,6 +248,16 @@ void runSimulation(InputReader& inputReader)
         system.mbxMCAcceleration.validateDimerSearch(system.mbxUseGPUPME || system.mbxFlexibleWater);
         system.forceField.mbxProfileCBMC = system.mbxMCAcceleration.profileCBMC;
         system.mbxMCAcceleration.gpuInductionMolecularPCG = storedPCG;
+        system.mbxMCAcceleration.gpuFP32DefectCorrection = stored.gpuFP32DefectCorrection;
+        system.mbxMCAcceleration.gpuHylleraasEnergy = stored.gpuHylleraasEnergy;
+        if (!options.mc.requested.contains("MBXESPValidationEvery"))
+          system.mbxMCAcceleration.espValidationEvery = stored.espValidationEvery;
+        if (!options.mc.requested.contains("MBXESPWarningThreshold"))
+          system.mbxMCAcceleration.espWarningThreshold = stored.espWarningThreshold;
+        if (system.mbxMCAcceleration.pcgLogEvery && !(stored.gpuHylleraasEnergy || stored.gpuFP32DefectCorrection))
+          throw std::runtime_error("MBXPCGLogEvery requires a checkpoint with Hylleraas or FP32 defect correction.");
+        if (system.mbxMCAcceleration.espValidationEvery && !(stored.gpuWaterESP || stored.gpuCO2ESP))
+          throw std::runtime_error("MBXESPValidationEvery requires an ESP checkpoint.");
         if (!options.mc.requested.contains("MBXGPUInductionStreamOverlap"))
           system.mbxMCAcceleration.gpuInductionStreamOverlap = savedPairOptions.gpuInductionStreamOverlap;
         system.mbxMCAcceleration.gpuInductionGeometryGuess = savedPairOptions.gpuInductionGeometryGuess;
@@ -282,6 +298,38 @@ void runSimulation(InputReader& inputReader)
           system.mbxMCAcceleration.gpuFrameworkPairDifference = false;
           system.mbxMCAcceleration.gpuCBMCReusePacking = false;
           system.mbxMCAcceleration.mbxGPUCBMCTrialGeometry = false;
+        }
+        auto& resumed = system.mbxMCAcceleration;
+        if (resumed.autoTune && !stored.tuneSnapshot.empty())
+        {
+          // Only restore an AutoTune choice when continuing the same policy.
+          // Never start pilot moves on a resumed chain.
+          auto snapshot = nlohmann::json::parse(stored.tuneSnapshot);
+          const auto flags = resumed.schedulingOptions();
+          for (const auto& [key,value] : snapshot.at("overrides").items())
+          {
+            const auto it = flags.find(key);
+            if (it == flags.end() || !value.is_boolean() ||
+                (resumed.locked(key) && *it->second != value.get<bool>()) ||
+                (value.get<bool>() && key=="MBXMixtureClusterCache" && !resumed.tuneGeneric) ||
+                (value.get<bool>() && (key=="MBXGPUCO2PairTensorReuse" || key=="MBXGPUCO2PermanentPairReuse") &&
+                 !resumed.tunePairs) ||
+                (value.get<bool>() && key=="MBXGPUPackedTermResults" &&
+                 (!resumed.gpuFusedDimerRows || !resumed.gpuLocalRealDispersion ||
+                  !resumed.gpuReciprocalDispersion || !resumed.localMonomerEnergy)) ||
+                (!system.mbxUseGPUPME && key.starts_with("MBXGPU") && value.get<bool>()))
+              throw std::invalid_argument("Incompatible AutoTune continuation option " + key);
+            *it->second = value.get<bool>();
+          }
+          if ((resumed.gpuWaterPMEFirst && !resumed.gpuInductionStreamOverlap) ||
+              (resumed.gpuWaterPermanentPairReuse && !resumed.gpuWaterPairTensorReuse) ||
+              (resumed.gpuWaterIncrementalField && !resumed.gpuWaterPermanentPairReuse) ||
+              (resumed.gpuWaterConcurrentPIP && !resumed.gpuPackedTermResults) ||
+              (resumed.gpuCO2PermanentPairReuse && !resumed.gpuCO2PairTensorReuse))
+            throw std::invalid_argument("Incompatible AutoTune dependencies on binary continuation");
+          resumed.tuneSnapshot = stored.tuneSnapshot;
+          snapshot["status"] = "restored";
+          resumed.tuneReport = std::make_shared<nlohmann::json>(snapshot);
         }
         system.forceField.gpuFrameworkPairDifference = system.mbxMCAcceleration.gpuFrameworkPairDifference;
         system.forceField.gpuCBMCReusePacking = system.mbxMCAcceleration.gpuCBMCReusePacking;
@@ -341,20 +389,21 @@ void runSimulation(InputReader& inputReader)
         // stored choice stays otherwise, as for the options below)
         if (system.usesMBX() && options.delayedAcceptance) system.mbxDelayedAcceptance = *options.delayedAcceptance;
         const auto& accel = system.mbxMCAcceleration;
-        if (accel.gpuWaterESP && !system.mbxGPUFlexibleWaterPressureVirial)
-          throw std::runtime_error("Archived water ESP requires GPU isotropic pressure and compatible solver options.");
+        if ((accel.gpuWaterESP || accel.gpuWaterIncrementalField || accel.gpuWaterPMEFirst ||
+             accel.gpuWaterPolarizableSitesOnly || accel.gpuWaterPCGFusion) &&
+            (!system.usesMBX() || system.framework || system.components.size() != 1 ||
+             system.components.front().swappable || !system.mbxUseGPUPME || !system.mbxMutualInduction ||
+             !accel.gpuInductionMolecularPCG ||
+             (system.mbxFlexibleWater && (!system.mbxGPUFlexibleWaterElectrostatics ||
+                                          (accel.gpuWaterESP && !system.mbxGPUFlexibleWaterPressureVirial)))))
+          throw std::runtime_error("Archived water acceleration requires compatible solver and pressure settings.");
         if ((accel.gpuInductionWarmStart ||
              accel.gpuInductionDeviceConvergence ||
              accel.gpuInductionBlockCache ||
              accel.gpuWaterElectrostaticNeighborList ||
              accel.gpuOptimizedPMEInterpolation ||
-             accel.gpuWaterPMEFirst ||
-             accel.gpuWaterPolarizableSitesOnly ||
              accel.gpuWaterConcurrentPIP ||
-             accel.gpuWaterPCGFusion ||
-             accel.gpuWaterDimerWarps ||
-             accel.gpuWaterIncrementalField ||
-             accel.gpuWaterESP) &&
+             accel.gpuWaterDimerWarps) &&
             (!system.mbxFlexibleWater || !system.mbxGPUFlexibleWaterElectrostatics || !system.mbxMutualInduction ||
              !system.mbxUseGPUPME || !accel.gpuInductionMolecularPCG ||
              (accel.gpuInductionDeviceConvergence && accel.gpuInductionPollInterval)))

@@ -233,6 +233,13 @@ constexpr auto molecularPCGCalls = static_cast<unsigned long long (*)() noexcept
 constexpr auto setMolecularPCG = &mbx_gpu_pme_set_molecular_pcg;
 constexpr auto molecularPCGCalls = &mbx_gpu_pme_molecular_pcg_calls;
 #endif
+#if defined(__ELF__) && !defined(RASPA_MBX_DEVICE_ELECTROSTATICS)
+constexpr auto setTrialPCG = &mbx_gpu_pme_set_trial_pcg;
+constexpr auto getTrialPCG = &mbx_gpu_pme_get_trial_pcg;
+#else
+constexpr auto setTrialPCG = static_cast<int (*)(int) noexcept>(nullptr);
+constexpr auto getTrialPCG = static_cast<void (*)(MBXPcgTrialDiagnostics*) noexcept>(nullptr);
+#endif
 // Keep the extra water modes local to a scalar MC request. A companion
 // without this entry point remains valid with all five modes disabled.
 struct WaterSolveScope
@@ -260,14 +267,19 @@ struct WaterSolveScope
     if (requested && (!waterPathCapabilities || (waterPathCapabilities() & requested) != requested))
       throw std::invalid_argument("The selected water path requires a matching CUDA companion");
     const unsigned modes = requested;
+    // Rigid water uses the same four-site CUDA operator, with its usual PCG initial guess.
+    // Only the stateless solver scheduling flags and the coordinate-checked field cache apply here.
+    constexpr unsigned rigidModes = WaterESP | WaterIncrementalField | WaterPMEFirst |
+                                    WaterPCGFusion | WaterPolarizableSitesOnly;
+    const bool rigidRequest = !o.flexibleWater && !active && !(modes & ~rigidModes);
     active = active || modes != 0;
     if (active)
     {
       if (modes && !exchangeWaterAcceleration)
-        throw std::invalid_argument("The CUDA library lacks flexible-water solver extensions");
-      if (!exchangeWaterRequest || !o.gpuFlexibleWaterElectrostatics || !o.gpuInductionMolecularPCG ||
+        throw std::invalid_argument("The CUDA library lacks water solver extensions");
+      if (!exchangeWaterRequest || (!o.gpuFlexibleWaterElectrostatics && !rigidRequest) || !o.gpuInductionMolecularPCG ||
           (request.deviceChecks && o.gpuInductionPollInterval))
-        throw std::invalid_argument("Flexible water PCG options require the matching full CUDA water solver.");
+        throw std::invalid_argument("Water PCG options require the matching full CUDA water solver.");
       saved = exchangeWaterRequest(&request);
       if (exchangeWaterAcceleration)
       {
@@ -346,6 +358,14 @@ struct GuestPMEScope
             "MBXGPUInductionBatchedChecks requires the full CUDA companion and MBX_GPU_ELECTROSTATICS=1");
       }
     }
+    const int trialFlags = (options.withoutInduction || options.guestEwaldPermanent)
+                               ? 0
+                               : (int(options.gpuFP32DefectCorrection) | (int(options.gpuHylleraasEnergy) << 1));
+    if (trialFlags && (!setTrialPCG || !getTrialPCG || !options.gpuInductionMolecularPCG))
+    {
+      mbx_gpu_pme_set_enabled(previous);
+      throw std::invalid_argument("FP32 defect correction and Hylleraas energy require the extended CUDA molecular PCG solver.");
+    }
     if (options.gpuCO2SplineReuse.has_value())
     {
       if (setSplineReuse)
@@ -356,6 +376,7 @@ struct GuestPMEScope
         throw std::invalid_argument("MBXGPUCO2SplineReuse requires a GPU backend with spline workspace reuse");
       }
     }
+    if (setTrialPCG) savedTrialPCG = setTrialPCG(trialFlags);
     if (setMolecularPCG) savedPCG = setMolecularPCG(options.gpuInductionMolecularPCG);
     if (setOverlap) savedOverlap = setOverlap(options.gpuInductionStreamOverlap);
     // Keep the same current-geometry initial iterate for flexible CG and PCG; the preconditioner
@@ -377,6 +398,7 @@ struct GuestPMEScope
   }
   ~GuestPMEScope()
   {
+    if (savedTrialPCG.has_value()) setTrialPCG(*savedTrialPCG);
     if (savedPCG.has_value()) setMolecularPCG(*savedPCG);
     if (savedOverlap) setOverlap(*savedOverlap);
     if (savedCO2Permanent.has_value()) setCO2PermanentReuse(*savedCO2Permanent);
@@ -396,6 +418,7 @@ struct GuestPMEScope
     if (savedSpline.has_value()) setSplineReuse(*savedSpline);
     mbx_gpu_pme_set_enabled(previous);
   }
+  std::optional<int> savedTrialPCG;
   std::optional<int> savedSpline, savedBatched, savedPairs, savedWaterPermanent, savedPCG, savedOverlap, savedGuess, savedGraph, savedPoll,
       savedGraphReuse;
   GuestPMEScope(const GuestPMEScope&) = delete;
@@ -1058,6 +1081,7 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
       unsigned next = 0;
       double elapsed = 0;
     } steps{runComponent, engine};
+    ++engine.statistics.packedTermCalls;
     raspa_run_packed_terms(
         [](void* raw)
         {
@@ -1462,7 +1486,7 @@ unsigned long long fullWaterSolveCount()
     return calls;
   }
 #endif
-  throw std::runtime_error("MBXGPUFlexibleWaterElectrostatics requires the full CUDA MBX companion with SCF counters.");
+  throw std::runtime_error("Full CUDA water electrostatics requires the MBX companion with SCF counters.");
 }
 
 struct EvaluationMeasurement
@@ -1522,9 +1546,13 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
   const auto capabilities =
       raspa_mbx::electrostaticsCapabilities(model, pure ? pure->numberOfMolecules : 0, !host.charges.empty());
 #ifdef BUILD_MBX_GPU_PME
-  if (options.gpuWaterESP && !(options.flexibleWater && options.gpuPME && options.gpuFlexibleWaterElectrostatics &&
-                               options.gpuInductionMolecularPCG && waterESPEvaluations))
-    throw std::invalid_argument("Water ESP requires flexible MB-pol and the CUDA molecular PCG solver.");
+  if ((options.gpuWaterESP || options.gpuWaterIncrementalField || options.gpuWaterPMEFirst ||
+       options.gpuWaterPCGFusion || options.gpuWaterPolarizableSitesOnly) &&
+      (!options.gpuPME || !options.gpuInductionMolecularPCG || (options.gpuWaterESP && !waterESPEvaluations) ||
+       options.flexibleWater != options.gpuFlexibleWaterElectrostatics || options.genericElectrostatics ||
+       options.mixedMolecularPCG || options.guestEwaldPermanent || !host.charges.empty() ||
+       (!configuration.xyz.empty() && !capabilities.water)))
+    throw std::invalid_argument("Water electrostatic acceleration requires pure bulk MB-pol and the full CUDA molecular PCG solver.");
 #else
   if (options.gpuWaterESP) throw std::invalid_argument("Water ESP requires a CUDA build.");
 #endif
@@ -1733,12 +1761,11 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
     const bool guess = mutual && options.gpuInductionGeometryGuess;
     const auto overlapBefore = overlap ? overlapCalls() : 0;
     const auto guessBefore = guess ? guessCalls() : 0;
-    if (options.gpuWaterESP && (!waterESPEvaluations || options.guestEwaldPermanent))
-      throw std::invalid_argument("Full water ESP requires a compatible CUDA library and MBX permanent electrostatics");
     const auto waterESPBefore = options.gpuWaterESP ? waterESPEvaluations() : 0;
     const WaterSolveScope waterScope(options, configuration, this);
 #endif
-    const bool requireWaterSolve = options.gpuFlexibleWaterElectrostatics && !options.withoutInduction;
+    const bool requireWaterSolve =
+        (options.gpuFlexibleWaterElectrostatics || options.gpuWaterESP) && !options.withoutInduction;
     const auto waterSolvesBefore = requireWaterSolve ? fullWaterSolveCount() : 0;
     const bool useMixed = options.mixedMolecularPCG && !options.withoutInduction && !options.guestEwaldPermanent;
     const raspa_mbx::MixedPCGScope mixedScope(useMixed, options.gpuPME && options.gpuMixedDipoleField);
@@ -1766,7 +1793,7 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
 #endif
     if (requireWaterSolve && fullWaterSolveCount() - waterSolvesBefore != 1)
       throw std::runtime_error(
-          "Flexible-water scalar energy did not execute the full CUDA induction solve. "
+          "Water scalar energy did not execute the full CUDA induction solve. "
           "Check CG, sixth-order PME, the orthorhombic cell, real-space cutoff, and GPU memory.");
     if (options.guestEwaldPermanent) ++statistics.guestEwaldSkipped;
     if (hostMode == Slot::HostMode::Field)
@@ -1781,6 +1808,22 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
       throw std::runtime_error("The requested CUDA induction path did not execute.");
     if (molecularPCG && molecularPCGCalls() == pcgBefore)
       throw std::runtime_error("MBXGPUInductionMolecularPCG could not solve the requested configuration on CUDA");
+    if (molecularPCG && (options.gpuFP32DefectCorrection || options.gpuHylleraasEnergy))
+    {
+      MBXPcgTrialDiagnostics trial{};
+      getTrialPCG(&trial);
+      if (!trial.completed || !std::isfinite(trial.residual2) || !std::isfinite(trial.energyCorrection))
+        throw std::runtime_error("Missing or nonfinite GPU molecular PCG diagnostics.");
+      ++statistics.experimentalPCGSolves;
+      statistics.lastTrialResidual2 = trial.residual2;
+      statistics.lastTrialEnergyCorrection = trial.energyCorrection;
+      statistics.fp32InnerSteps += trial.innerSteps;
+      statistics.fp32Corrections += trial.corrections;
+      statistics.fp32Fallbacks += trial.fallbacks;
+      statistics.experimentalMaxResidual2 = std::max(statistics.experimentalMaxResidual2, trial.residual2);
+      statistics.maxAbsHylleraasCorrection =
+          std::max(statistics.maxAbsHylleraasCorrection, std::abs(trial.energyCorrection));
+    }
     statistics.gpuPMECalls += mbx_gpu_pme_call_count() - callsBefore;
 #endif
   }
@@ -1801,6 +1844,32 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
     measure.finish(statistics.perfSurrogateWallSeconds, &statistics.perfSurrogateTermSeconds);
   else
     measure.finish(statistics.perfExactWallSeconds, &statistics.perfExactTermSeconds, true);
+
+  // Count uncached ESP calls only. Run the reference outside all trial GPU scopes and scalar timings.
+  if (options.espValidationEvery && (options.gpuCO2ESP || options.gpuWaterESP) && !options.withoutInduction &&
+      !options.guestEwaldPermanent && !options.espMeshCell && !options.allowNativeWaterClusters &&
+      ++statistics.espEligible % options.espValidationEvery == 0)
+  {
+    const auto start = std::chrono::steady_clock::now();
+    try
+    {
+      const Terms ref = referencePME(settings, host, bareHostEnergy, configuration, options.flexibleWater);
+      const double difference = retainedEnergy(terms, options.flexibleWater) - retainedEnergy(ref, options.flexibleWater);
+      const double permanent = terms[PermanentElectrostatics] - ref[PermanentElectrostatics];
+      const double induced = terms[InducedElectrostatics] - ref[InducedElectrostatics];
+      if (!isFiniteDouble(difference) || !isFiniteDouble(permanent) || !isFiniteDouble(induced))
+        throw std::runtime_error("non-finite energy in ESP validation");
+      statistics.espEnergy.observe(difference, options.espWarningThreshold);
+      statistics.espPermanent.observe(permanent, options.espWarningThreshold);
+      statistics.espInduced.observe(induced, options.espWarningThreshold);
+    }
+    catch (const std::exception& e)
+    {
+      if (++statistics.espReferenceFailures == 1)
+        std::println(std::cerr, "MBX ESP validation warning: CPU PME reference failed ({})", e.what());
+    }
+    statistics.espReferenceSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  }
   return terms;
 }
 
@@ -2305,6 +2374,24 @@ MBXEngine::Statistics& MBXEngine::Statistics::operator+=(const Statistics& other
   perfPinWindows += other.perfPinWindows;
   perfPinnedQueries += other.perfPinnedQueries;
   perfSCFCounterAvailable |= other.perfSCFCounterAvailable;
+  if (other.experimentalPCGSolves)
+  {
+    lastTrialResidual2 = other.lastTrialResidual2;
+    lastTrialEnergyCorrection = other.lastTrialEnergyCorrection;
+  }
+  experimentalPCGSolves += other.experimentalPCGSolves;
+  fp32InnerSteps += other.fp32InnerSteps;
+  fp32Corrections += other.fp32Corrections;
+  fp32Fallbacks += other.fp32Fallbacks;
+  experimentalMaxResidual2 = std::max(experimentalMaxResidual2, other.experimentalMaxResidual2);
+  maxAbsHylleraasCorrection = std::max(maxAbsHylleraasCorrection, other.maxAbsHylleraasCorrection);
+  espEligible += other.espEligible;
+  espReferenceFailures += other.espReferenceFailures;
+  espReferenceSeconds += other.espReferenceSeconds;
+  espEnergy += other.espEnergy;
+  espPermanent += other.espPermanent;
+  espInduced += other.espInduced;
+  espDeltaU += other.espDeltaU;
   for (std::size_t i = 0; i < seconds.size(); ++i)
   {
     seconds[i] += other.seconds[i];

@@ -18,7 +18,7 @@ For a new system, keep the MBX potential, site order, sampling moves, and propos
 
 | Option | Values | Default with automatic selection |
 |---|---|---|
-| `MBXAcceleration` | `Auto`, `Strict` (require dedicated electrostatics if using CUDA), `Custom` (individual flags only) | `Auto` |
+| `MBXAcceleration` | `Auto`, `AutoTune` (short measured pilot), `Strict` (require dedicated electrostatics if using CUDA), `Custom` (individual flags only) | `Auto` |
 | `MBXDevice` | `Auto`, `CPU`, `CUDA` (requires the GPU PME build) | `Auto` |
 | `MBXElectrostatics` | `PME`, `ESP` (explicit request, checked against the model and solver) | `PME` |
 | `MBXPolarizationSolver` | `Auto`, `Native`, `MolecularPCG` | `Auto` |
@@ -27,9 +27,45 @@ For a new system, keep the MBX potential, site order, sampling moves, and propos
 
 Enable the full scalar CUDA path with `MBX_GPU_ELECTROSTATICS=1`. For framework electrostatics also set `MBX_GPU_FRAMEWORK_FIELD=1`. Individual input flags override generated defaults, subject to the existing compatibility checks. Automatic selection leaves delayed acceptance, move probabilities, tolerances and energy logging under user control.
 
+### Optional performance calibration
+
+For ordinary single-box Monte Carlo, add these settings to an existing `Systems[]` item. The example uses the default calibration controls.
+
+```json
+{
+  "UseMBX": true,
+  "MBXAcceleration": "AutoTune",
+  "MBXDevice": "CUDA",
+  "MBXElectrostatics": "PME",
+  "MBXAutoTuneSteps": 128,
+  "MBXAutoTuneRepeats": 2,
+  "MBXAutoTuneMinGain": 0.02
+}
+```
+
+| Control | Accepted values | Meaning |
+|---|---|---|
+| `MBXAutoTuneSteps` | integer 16–4096 | Timed attempted moves per candidate per pass |
+| `MBXAutoTuneRepeats` | 2 or 4 | Passes in alternating order |
+| `MBXAutoTuneMinGain` | fraction in [0, 1) | Minimum reduction in mean time per attempted move |
+
+Use a representative starting configuration. A warm-up of min(32, steps / 4) moves precedes each timed sample. Each candidate starts from the same coordinates with the same separate random stream. Each trial uses its own system, MBX engine and worker thread. The simulation RNG, move counts, adaptation, sampling, energy logs and checkpoints exclude these pilot moves. GPU libraries can print their own counters between `MBX_AUTOTUNE_PILOT_BEGIN` and `MBX_AUTOTUNE_PILOT_END`. The pilot contributes to elapsed startup time. Production timing excludes it.
+
+The trial set contains the resolved Auto preset and compatible variants of its scheduling and cache choices. User-supplied flags are locked. Candidates keep the same physical potential, solver, precision, PME or ESP operator, tolerances, proposal distribution and delayed-acceptance policy. Selection never suppresses a physical term. For instance, packed CO2 transfers are eligible only if the underlying model and current calculation actually enter the packed route. Water candidates vary field reuse, dipole sites, scheduling, transfer and fusion. The native CO2 pair cache needs the compatible native CG path and workspace. Generic native clusters can be tested where supported. See the [switch inventory](mbx-acceleration-audit.md).
+
+A candidate must reproduce the Auto move sequence, draw counts, acceptance counters, population and final coordinates and cell. Recorded molecular DA differences, per-step retained energies and final cold MBX components must agree within 1e-8 kcal/mol of the whole box. These checks cover the pilot only. Measured time excludes the cold check. The winner must clear the gain threshold and beat Auto in a strict majority of paired passes. The preset remains in place on a tie, an unreliable reference, or when no candidate qualifies. A short pilot need not predict the best full-cycle timing, particularly after a large loading change.
+
+The driver skips calibration for multiple systems, empty boxes, block MC, transition-matrix sampling, unsupported moves, explicit ESP reference sampling, missing alternatives and binary continuation. For an empty GCMC start, benchmark a separate representative coordinate restart and use its overrides in the empty-box input. Reuse of a rigid host field still requires the underlying compatible charge model. No tuning runs during production.
+
+Find the decision in `output.MBXMCExecution.MBXAutoTune` in the JSON output and the text output file. The report records the pilot seed, accepted and excluded candidates, trial timings in ms/step, numerical checks, winning overrides and pilot elapsed seconds. When Auto wins, the overrides object is empty. With the same AutoTune input a v29 binary restart restores the saved decision without replaying the pilot. To choose a new profile, start from a coordinate snapshot. Existing untuned checkpoints keep their previous layout. Keep the input's high-level device and cache settings consistent across restarts.
+
+Run `python tests/mbx_autotune_replay.py /path/to/raspa3 /path/to/prepared/input` on a CUDA host to compare the seeded Auto and AutoTune paths, including explicit false overrides and invalid control values.
+
+### Scope by system
+
 | Declared system | Eligible execution |
 |---|---|
-| Bulk water, fixed population | Water CUDA kernels, including 3B and molecular PCG. Flexible water can request ESP. |
+| Bulk water, fixed population | Water CUDA kernels, including 3B and molecular PCG. Rigid and flexible bulk water can request ESP. |
 | Rigid framework with one rigid MB-pol water species | Single-box MC or TMMC, variable population, CUDA PME with native CG or optional molecular PCG, local 2B/3B and eligible CBMC trials. |
 | Rigid framework with `co2` or `co2cm590` | Guest and framework kernels. Standard CO₂ supports molecular PCG. The cm590 variant defaults to native CG and allows explicit molecular PCG with PME. |
 | Other rigid single species | Native MBX with eligible GPU reciprocal terms. A bounded 2B/3B cache uses native MBX 1.4.0 scalar polynomials for eligible built-in models. |
@@ -117,6 +153,11 @@ Set `"UseMBX": true` and `"MBXSettingsFile": "mbx.json"` in the same `Systems[]`
 | `MBXFlexibleWater` | `false` | Sample flexible bulk MB-pol water with internal atomic displacements and include the monomer deformation energy. |
 | `MBXGPUFlexibleWaterElectrostatics` | `false` | Compute geometry-dependent permanent fields and mutual induction on CUDA. Requires the full water electrostatics backend. |
 | `MBXGPUInductionMolecularPCG` | `false` | Solve the mutual-induction equations using molecular block-Jacobi preconditioning on CUDA. For flexible water, rebuild each molecule's preconditioner from its current four electrostatic sites. |
+| `MBXGPUFP32DefectCorrection` | `false` | Use FP32 inner corrections in GPU molecular PCG. Certify each candidate with the FP64 operator. |
+| `MBXGPUHylleraasEnergy` | `false` | Evaluate the variational induction energy from the dipoles and their FP64 residual. |
+| `MBXPCGLogEvery` | `0` | Sample every Nth molecular trial with a PCG solve when Hylleraas or FP32 correction is enabled. Set again on binary restart. |
+| `MBXESPValidationEvery` | `0` | Compare every Nth eligible uncached scalar ESP evaluation with native CPU PME. Zero disables comparisons. |
+| `MBXESPWarningThreshold` | `1e-4` | Positive absolute warning level in kcal/mol for the simulation box. |
 | `MBXMinimizationBoundary` | `"Periodic"` | Use the periodic box or select `"Cluster"` for isolated molecules at fixed cell. |
 | `MinimizationAlgorithm` | `"Baker"` | Select `"LBFGS"` for a gradient-based MBX minimization. Required for a variable periodic cell, which minimizes U + PV at the hydrostatic `ExternalPressure` in Pa. |
 | `MBXMinimizationGPUWater` | `false` | Periodic pure MB-pol water. Evaluate 3B energies, Cartesian gradients and virials on CUDA. |
@@ -136,7 +177,7 @@ Set `"UseMBX": true` and `"MBXSettingsFile": "mbx.json"` in the same `Systems[]`
 | `MBXGPUWaterPCGFusion` | `false` | Combine PCG updates with molecular preconditioning and, with stream overlap, field assembly with partial dot products. |
 | `MBXGPUWaterDimerWarps` | `false` | Schedule four incident pairs per thread block. Requires fused dimer rows. |
 | `MBXGPUWaterIncrementalField` | `false` | Reuse a real-space field row only when no changed site contributes in either geometry. Requires water pair tensor and permanent pair reuse. |
-| `MBXGPUWaterESP` | `false` | Use Ewald summation with prolates for flexible water permanent electrostatics and mutual induction. See the W512 settings below. |
+| `MBXGPUWaterESP` | `false` | Use Ewald summation with prolates for fixed-population water permanent electrostatics and mutual induction. See the W512 settings below. |
 | `MBXGPUWaterPairTensorReuse` | `false` | Monte Carlo. Reuse real-space tensor coefficients only at unchanged water sites with matching damping parameters, cell and Ewald split. |
 | `MBXGPUWaterPermanentPairReuse` | `false` | Reuse radial coefficients for the potential and permanent field, using current charges. Requires `MBXGPUWaterPairTensorReuse` and GPU water electrostatics. |
 | `MBXWaterOneBodyDA` | `false` | Include the change in monomer energy in both delayed-acceptance tests for a flexible water bead move or H regrowth. Use zero classical bond and angle force constants to avoid counting deformation twice in the screen. |
@@ -152,11 +193,28 @@ Set `"UseMBX": true` and `"MBXSettingsFile": "mbx.json"` in the same `Systems[]`
 | `MBXGPUCO2ESP` | `false` | Use Ewald summation with prolates (ESP) for scalar CO₂ electrostatics in a rigid, charged framework. The default uses the configured PME operator. |
 | `MBXUseGPUPME` | `false` | Enable device PME for supported guest calculations. |
 
-The seven water options from `MBXGPUWaterPMEFirst` through `MBXGPUWaterESP` require flexible bulk water MC with mutual induction, `MBXUseGPUPME`, `MBXGPUFlexibleWaterElectrostatics`, `MBXGPUInductionMolecularPCG` and `MBX_GPU_ELECTROSTATICS=1`.
+**Bulk water.** Fixed-population rigid and flexible water MC can select `MBXGPUWaterPMEFirst`, `MBXGPUWaterPolarizableSitesOnly`, `MBXGPUWaterPCGFusion`, `MBXGPUWaterIncrementalField` and `MBXGPUWaterESP`. Use mutual induction, `MBXUseGPUPME`, molecular PCG and `MBX_GPU_ELECTROSTATICS=1`. The incremental field also needs both water pair reuse options. Flexible water requires `MBXGPUFlexibleWaterElectrostatics`. Auto now selects the eligible five rigid-water scheduling and cache optimizations, including permanent pair reuse. Explicit false switches preserve individual opt-outs. Set all five to false to reproduce the earlier rigid scheduling choices.
+
+**Rigid water.** For an existing automatic CUDA run use `"MBXElectrostatics": "ESP"` to switch the electrostatic operator. The rigid ESP pressure estimator uses a central difference in log volume at fixed molecular geometry. Only isotropic pressure is available. The PME path retains the analytical pressure calculation. Do not infer NPT performance from a fixed-volume timing.
 
 **Flexible water.** The [matched W512 inputs](../examples/raspa3_mbx/10_flexible_water512/README.md#matched-water-electrostatics) select PME or ESP. Water ESP uses a fixed 20 × 20 × 20 mesh, splitting parameter 16.5, window width 6 and window parameter 14.5. It changes the numerical electrostatic energy, including the operator in the polarization solve. Dispersion retains its own PME grid. The settings were tested near a 25 Å box length with a 9 Å real-space cutoff. Each orthorhombic cell length must satisfy `16.5 L < 20 π r_c`. Check energy differences before applying this grid to a different system.
 
-Water ESP also requires `MBXGPUFlexibleWaterPressureVirial`. The isotropic pressure calculation uses the same ESP settings in both strained cells. The run stops if the GPU operator or pressure calculation is unavailable. Analytic ESP forces are unsupported. Rebuild the CUDA companion together with RASPA3. Use coordinates to switch operators or to restart from experimental v25 archives. ESP checkpoints use v26 and retain the selected operator. PME without the new mixture options continues to write v24.
+Flexible water ESP also requires `MBXGPUFlexibleWaterPressureVirial`. The isotropic pressure calculation uses the same ESP settings in both strained cells. The run stops if the GPU operator or pressure calculation is unavailable. Analytic ESP forces are unsupported. Rebuild the CUDA companion together with RASPA3. Use coordinates to switch operators or to restart from experimental v25 archives. Standard ESP checkpoints use v26. Binary checkpoints with either experimental PCG option, an active ESP comparison or a nondefault warning level require v28. The options persist across restarts. Diagnostic counts refer to the current process.
+
+**Trial records.** Either logging interval opens `output/mbx_validation.energy_terms.s0.csv` independently of `PrintEnergyTerms`. Rows include cycle, step and move. For sampled molecular DA trials the logger records the actual second-stage uniform draw and decision. Where a CPU PME reference is available, the same draw gives a comparison decision with the original first stage held fixed. Blank reference columns mean that no reference was evaluated. These comparisons do not alter the Markov chain. Read the PCG residual, the signed Hylleraas correction, the box energy difference and the trial energy difference as distinct observables. CPU reference checks can be expensive. For a low-overhead record of PCG diagnostics alone, set `MBXGPUHylleraasEnergy` to true, `MBXPCGLogEvery` to 100 and `MBXESPValidationEvery` to zero. Neither a small residual nor the correction estimates the ESP grid error.
+
+**Numerical checks.** Rebuild both the executable and the CUDA companion. Set the following keys in the system object of an existing ESP run for a short accuracy test.
+
+```json
+{
+  "MBXESPValidationEvery": 53,
+  "MBXESPWarningThreshold": 0.0001
+}
+```
+
+The text report and `output.MBXMCExecution.MBXNumericalDiagnostics` in the JSON report summarize these checks. The `esp_validation_run` section gives counts, signed means, RMS and maximum absolute differences, and exceedances for retained MBX energy, permanent and induced electrostatics, and molecular trial ΔU. The reference uses native CPU PME with the configured input. Differences include solver and other backend effects. A trial comparison evaluates both ends of the same proposal before the decision, including proposals that can be rejected. Nontrial samples contribute only to state energies. Cache hits, surrogate steps, virial probes and gradients do not generate validation samples. Check the sample and failure counts. Use an interval of 1 on a short run to avoid sampling only one part of a periodic sequence. Reference failures are reported separately. Neither a warning nor a failed reference changes the MC acceptance test. Disable checks for timing.
+
+The two experimental induction options require GPU molecular PCG and mutual induction. Native CG for `co2cm590` with ESP supports validation only. The inner solve uses FP32 for the real-space contraction, preconditioning and search vectors. The reciprocal FFT, scalar reductions and final residual test retain FP64. A failed correction retries the FP64 solver from the saved iterate. The variational estimator uses the same operator A and residual r = b − Ax. In scaled dipole coordinates the energy is −(xᵀb + xᵀr)/2 before Coulomb unit conversion. This corrects incomplete dipole convergence. Grid discretization still needs an independent check. Inspect `molecular_pcg_run` for inner steps, corrections, FP64 retries, maximum true squared residual and maximum absolute variational correction. Neither switch changes the requested tolerance.
 
 **Rigid CO₂.** Build the standalone [CUDA companion](../src/raspakit/mbx/gpu-pme/README.md) with ESP support. The option is available in Monte Carlo for a single rigid MBX `co2` or `co2cm590` component. It uses the same Coulomb split for guest electrostatics, the framework field and mutual induction. Enable `UseMBX`, `MBXUseGPUPME`, `MBXCacheFrameworkField`, `MBXMutualInduction` and the solver for the selected model (molecular PCG for standard `co2`, native CG for `co2cm590`), and set `MBX_GPU_ELECTROSTATICS=1` and `MBX_GPU_FRAMEWORK_FIELD=1`. Change the operator when starting from coordinates. Read v16 binary checkpoints with the branch that wrote them because the laboratory and upstream v16 layouts differ. ESP forces and virials are unavailable. [ESP method](https://doi.org/10.1038/s41467-026-73232-8)
 

@@ -38,7 +38,7 @@ void check(cudaError_t status, const char* context) {
 using full_electrostatics::Buffer;
 
 struct TensorPair { double3 r; double radial, iso; int source; };
-struct Steps { double r2, next_r2, pap, ep, ext, ei; induction_checks::State convergence; };
+struct Steps { double r2, next_r2, pap, ep, ext, ei, xr; induction_checks::State convergence; };
 
 static thread_local bool useESP = false;
 static thread_local unsigned long long espEvaluations = 0;
@@ -615,12 +615,26 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
     dot(w,n,w.charge.p,w.phi.p,&s->ep);
     dot(w,n,w.charge.p,device_phi,&s->ext);
     dot(w,dims,exact?w.physical.p:w.mu.p,w.field.p,&s->ei);
+    // For x=mu/sqrt(alpha), b=sqrt(alpha)*E and the true residual r=b-Ax,
+    // F(x)=x^T A x/2-x^T b = -x^T b/2 - x^T r/2. The PCG exit
+    // has already applied the full periodic operator to this iterate.
+    const bool trialPCG=exact && mbx_gpu::molecularPCG &&
+                        (mbx_gpu::fp32DefectCorrection || mbx_gpu::hylleraasEnergy);
+    const bool variational=trialPCG && mbx_gpu::hylleraasEnergy;
+    if(variational) dot(w,dims,w.mu.p,w.residual.p,&s->xr);
     finish_energy<<<1,1>>>(s,coulomb);
     // (a kernel above that did not start leaves the energies of an earlier call in its buffers)
     check(cudaGetLastError(),"launch CO2 electrostatic kernels");
-    double result[3];
-    check(cudaMemcpy(result,&s->ep,sizeof(result),cudaMemcpyDeviceToHost),"CO2 electrostatic energies");
+    static_assert(offsetof(Steps,xr)==offsetof(Steps,ep)+3*sizeof(double));
+    double result[4];
+    check(cudaMemcpy(result,&s->ep,(variational ? 4 : 3)*sizeof(double),cudaMemcpyDeviceToHost),"CO2 electrostatic energies");
     *eperm=result[0]; *eperm_ext=result[1]; *eind=result[2];
+    if(trialPCG) {
+        const double correction=variational ? -0.5*coulomb*result[3] : 0.0;
+        *eind+=correction;
+        const auto& dc=molecular_pcg::lastDefect;
+        mbx_gpu::lastTrialPCG={dc.innerSteps,dc.corrections,dc.fallbacks,*residual,correction,true};
+    }
     if(!std::isfinite(*eperm) || !std::isfinite(*eperm_ext) || !std::isfinite(*eind))
         throw std::runtime_error("nonfinite MBX CUDA CO2 energy");
     if (exact) {

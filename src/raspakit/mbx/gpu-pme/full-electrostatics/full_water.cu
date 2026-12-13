@@ -84,7 +84,7 @@ void check(cudaError_t status, const char* context) {
 using full_electrostatics::Buffer;
 
 struct TensorPair { double3 r; double radial, iso; int source; };
-struct Steps { double r2, next_r2, pap, ep, ei, ext; induction_checks::State convergence; };
+struct Steps { double r2, next_r2, pap, ep, ei, ext, xr; induction_checks::State convergence; };
 
 // The four periodic indices are distinguished even when H1 and H2 match.
 struct DampingTable {
@@ -531,6 +531,7 @@ __global__ void finish_energy(Steps* s,double coulomb,bool framework) {
     s->ep*=0.5*coulomb;
     s->ei*=-0.5*coulomb;
     if(framework) s->ext*=0.5*coulomb;
+    else s->ext=0.0;
 }
 #include "water_combined_dot.cuh"
 void matvec(Work& w,int n,double self,const double* v,cudaStream_t mainStream=nullptr) {
@@ -721,7 +722,7 @@ static void solveWater(bool withFramework,int nmol,const double* xyz,const doubl
                 [&](const double* a,const double* b,double* result,cudaStream_t stream=nullptr) { dot(w,dims,a,b,result,stream); },
                 [&] { init_residual<<<blocks,threads>>>(dims,w.pol.p,w.field.p,w.ap.p,w.residual.p,w.p.p); },
                 mbx_gpu::batchInductionChecks,iterations,residual,geometryGuess || blocksCached,checks,
-                (paths & WaterPCGFusion)!=0);
+                (paths & WaterPCGFusion)!=0,(paths & WaterPMEFirst)!=0);
         } else if (mbx_gpu::batchInductionChecks) {
             dot(w,dims,w.residual.p,w.residual.p,&s->r2);
             induction_checks::solve(s,tolerance,maxiter,[&] {
@@ -763,6 +764,13 @@ static void solveWater(bool withFramework,int nmol,const double* xyz,const doubl
     }
     dot(w,n,w.charge.p,w.phi.p,&s->ep);
     dot(w,dims,exact?w.physical.p:w.mu.p,w.field.p,&s->ei);
+    // For x=mu/sqrt(alpha), b=sqrt(alpha)*E and the true residual r=b-Ax,
+    // F(x)=x^T A x/2-x^T b = -x^T b/2 - x^T r/2. The PCG exit
+    // has already applied the full periodic operator to this iterate.
+    const bool trialPCG=exact && mbx_gpu::molecularPCG &&
+                        (mbx_gpu::fp32DefectCorrection || mbx_gpu::hylleraasEnergy);
+    const bool variational=trialPCG && mbx_gpu::hylleraasEnergy;
+    if(variational) dot(w,dims,w.mu.p,w.residual.p,&s->xr);
     // MBX counts the first half of q * phi_host in ep. Report the other
     // half separately, independent of the induced dipole energy.
     if(withFramework) dot(w,n,w.charge.p,cell.phi,&s->ext);
@@ -770,10 +778,17 @@ static void solveWater(bool withFramework,int nmol,const double* xyz,const doubl
     // (a kernel above that did not start leaves the energies of an earlier call in its buffers)
     check(cudaGetLastError(),"launch water electrostatic kernels");
     static_assert(offsetof(Steps,ext)==offsetof(Steps,ep)+2*sizeof(double));
-    double result[3];
-    check(cudaMemcpy(result,&s->ep,(withFramework ? 3 : 2)*sizeof(double),cudaMemcpyDeviceToHost),"water electrostatic energies");
+    static_assert(offsetof(Steps,xr)==offsetof(Steps,ep)+3*sizeof(double));
+    double result[4];
+    check(cudaMemcpy(result,&s->ep,(variational ? 4 : withFramework ? 3 : 2)*sizeof(double),cudaMemcpyDeviceToHost),"water electrostatic energies");
     *eperm=result[0]; *eind=result[1];
     if(withFramework) *eperm_ext=result[2];
+    if(trialPCG) {
+        const double correction=variational ? -0.5*coulomb*result[3] : 0.0;
+        *eind+=correction;
+        const auto& dc=molecular_pcg::lastDefect;
+        mbx_gpu::lastTrialPCG={dc.innerSteps,dc.corrections,dc.fallbacks,*residual,correction,true};
+    }
     if(!std::isfinite(*eperm) || !std::isfinite(*eind) || (withFramework && !std::isfinite(*eperm_ext)))
         throw std::runtime_error("nonfinite MBX CUDA water energy");
     if(esp) {

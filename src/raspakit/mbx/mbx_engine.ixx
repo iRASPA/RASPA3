@@ -128,6 +128,10 @@ export struct MBXEngine
     bool dimerSkipHostPairRecords{};
     bool gpuCompactDimerList{};
     bool gpuInductionMolecularPCG{};
+    bool gpuFP32DefectCorrection{};
+    bool gpuHylleraasEnergy{};
+    std::size_t espValidationEvery{};
+    double espWarningThreshold{1.0e-4};  ///< Validation warning threshold in kcal/mol of the simulation box.
     bool gpuInductionStreamOverlap{};
     bool gpuInductionGeometryGuess{};
     bool gpuInductionGraph{};
@@ -167,7 +171,7 @@ export struct MBXEngine
     const double* espMeshCell{};
     /// Permanent guest and host energy of the block reference, in kcal/mol. Its MBX electrostatics is skipped.
     std::optional<double> guestEwaldPermanent{};
-    using LocalEnergyModes = std::array<bool, 59>;
+    using LocalEnergyModes = std::array<bool, 61>;
     LocalEnergyModes localEnergyModes(bool localWater) const
     {
       return std::array{localWater,
@@ -228,7 +232,9 @@ export struct MBXEngine
                         gpuInductionBatchedChecks,
                         gpuFlexibleWaterElectrostatics,
                         flexibleWater,
-                        allowNativeWaterClusters};
+                        allowNativeWaterClusters,
+                        gpuFP32DefectCorrection,
+                        gpuHylleraasEnergy};
     }
   };
 
@@ -248,6 +254,7 @@ export struct MBXEngine
     std::size_t generatedGradientCalls{};
     std::size_t pairUpdates{}, pairRebuilds{}, pairOldPairsReused{}, pairNewPairsEvaluated{}, pairGpuUpdates{},
         pairGpuRebuilds{}, pairFallbacks{};
+    std::size_t packedTermCalls{};   ///< Calls that reached the packed CUDA path.
     std::size_t fieldBuilds{};      ///< Host meshes made.
     std::size_t fieldCalls{};       ///< Evaluations that took the host from its mesh.
     std::size_t siteEvaluations{};  ///< Sites the host field was sampled at.
@@ -266,6 +273,42 @@ export struct MBXEngine
     std::size_t perfSCFSolves{}, perfSCFIterations{}, perfPinWindows{}, perfPinnedQueries{};
     std::size_t perfEmptyExact{}, perfEmptySurrogate{}, perfEmptyGradient{};
     bool perfSCFCounterAvailable{};
+
+    std::size_t experimentalPCGSolves{}, fp32InnerSteps{}, fp32Corrections{}, fp32Fallbacks{};
+    double experimentalMaxResidual2{}, maxAbsHylleraasCorrection{};
+    double lastTrialResidual2{}, lastTrialEnergyCorrection{};
+
+    // Scalar ESP minus CPU PME values, in kcal/mol of the complete simulation box.
+    struct Difference
+    {
+      std::size_t samples{}, aboveThreshold{};
+      double sum{}, squares{}, maximum{}, last{};
+
+      void observe(double value, double threshold) noexcept
+      {
+        ++samples;
+        last = value;
+        sum += value;
+        squares += value * value;
+        maximum = std::max(maximum, std::abs(value));
+        if (std::abs(value) > threshold) ++aboveThreshold;
+      }
+      double mean() const noexcept { return samples ? sum / double(samples) : 0.0; }
+      double rms() const noexcept { return samples ? std::sqrt(squares / double(samples)) : 0.0; }
+      Difference& operator+=(const Difference& other) noexcept
+      {
+        samples += other.samples;
+        aboveThreshold += other.aboveThreshold;
+        sum += other.sum;
+        squares += other.squares;
+        maximum = std::max(maximum, other.maximum);
+        if (other.samples) last = other.last;
+        return *this;
+      }
+    };
+    std::size_t espEligible{}, espReferenceFailures{};
+    double espReferenceSeconds{};
+    Difference espEnergy{}, espPermanent{}, espInduced{}, espDeltaU{};
 
     Statistics& operator+=(const Statistics& other) noexcept;
   };
@@ -292,6 +335,18 @@ export struct MBXEngine
   /// charges among themselves ('bareHostEnergy' below), which every evaluation with those charges contains.
   Terms energy(const std::string& settings, const Host& host, double bareHostEnergy, const Configuration& configuration,
                const Options& options, double* hostGuestPermanent = nullptr);
+
+  // Construct a private native CPU evaluator. It never consults the live MC engine or its CUDA trial caches.
+  static Terms referencePME(const std::string& settings, const Host& host, double bareHostEnergy,
+                            const Configuration& configuration, bool flexibleWater)
+  {
+    MBXEngine reference;
+    Options options{};
+    options.hostField = !host.charges.empty();
+    options.localWaterClusters = false;
+    options.flexibleWater = flexibleWater;
+    return reference.energy(settings, host, bareHostEnergy, configuration, options);
+  }
 
   /// Prepare the reference for one rigid CO2 or water template. Returns the reason when it cannot be used.
   std::string prepareGuestEwald(const std::string& settings, const Host& host, const Configuration& molecule,
