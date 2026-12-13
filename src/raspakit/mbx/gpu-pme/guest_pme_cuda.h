@@ -57,6 +57,13 @@ extern "C" MBX_GPU_PME_IMPORT void mbx_full_co2(int nmol, const double* xyz, con
     const double* hostField, const int* grid, const double* influence, int order, double cutoff, double alpha,
     double damping, double gamma34, double coulomb, double tolerance, int maxiter, int exact, double* permanent,
     double* external, double* induced, int* iterations, double* residual);
+// Optional extension of ABI 2. Like CO2, this entry accepts either host arrays
+// or an active device framework. Its water arrays include the fourth (M) site.
+extern "C" MBX_GPU_PME_IMPORT void mbx_full_water_framework(int nmol, const double* xyz, const double* charge,
+    const double* pol, const double* polfac, const double* box, const double* inverse, const double* hostPhi,
+    const double* hostField, const int* grid, const double* influence, int order, double cutoff, double alpha,
+    double damping, double gamma34, double coulomb, double tolerance, int maxiter, int exact, double* permanent,
+    double* external, double* induced, int* iterations, double* residual);
 
 // Defined by the patched MBX (electrostatics.cpp), not by the companion. Returns MBX_GPU_PME_ABI_VERSION of
 // the patched MBX.

@@ -174,7 +174,7 @@ The two systems are single-component rigid bulk water and CO₂ in a rigid frame
 | `Systems[]` key | Fresh-run default | Supported systems and effect |
 |---|---|---|
 | `MBXGPUInductionStreamOverlap` | `false` | Rigid bulk MB-pol water or CO₂ in a rigid framework. Evaluate the real-space dipole field concurrently with reciprocal-space PME during each CG or PCG matrix–vector product. |
-| `MBXGPUInductionGeometryGuess` | `false` | Rigid bulk MB-pol water with `MBXGPUInductionMolecularPCG`. Initialize the induced dipoles from the permanent field and molecular preconditioner at the current coordinates. |
+| `MBXGPUInductionGeometryGuess` | `false` | Rigid or flexible bulk MB-pol water with `MBXGPUInductionMolecularPCG`. Initialize the induced dipoles from the permanent field and molecular preconditioner at the current coordinates. |
 
 Both options apply to single-component Monte Carlo simulations and require mutual induction, `MBXUseGPUPME`, and the full CUDA electrostatics companion with `MBX_GPU_ELECTROSTATICS=1`. Framework CO₂ requires a cached framework field. The existing `MBXGPUInductionMolecularPCG` selects molecular preconditioning. The existing `MBXGPUInductionBatchedChecks` controls how often the host reads convergence, independently of the two new options.
 

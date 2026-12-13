@@ -38,24 +38,46 @@ struct Buffers
   std::vector<unsigned char> seen;
   unsigned long long epoch = 0;
   int device = -1;
+  void release()
+  {
+    if (xyz) cudaFree(xyz);
+    if (ids) cudaFree(ids);
+    if (pairs) cudaFree(pairs);
+    if (partial) cudaFree(partial);
+    if (result) cudaFree(result);
+    xyz = nullptr;
+    ids = nullptr;
+    pairs = nullptr;
+    partial = nullptr;
+    result = nullptr;
+    epoch = 0;
+    device = -1;
+  }
   bool init(int d)
   {
     if (device >= 0) return device == d && xyz && ids && pairs && partial && result;
-    device = d;
     seen.resize(geometryLimit);
-    return cudaMalloc(&xyz, geometryLimit * 9 * sizeof(double)) == cudaSuccess &&
-           cudaMalloc(&ids, 2 * geometryLimit * sizeof(unsigned)) == cudaSuccess &&
-           cudaMalloc(&pairs, pairSlots * sizeof(Entry)) == cudaSuccess &&
-           cudaMalloc(&partial, 2 * (2 * geometryLimit / threads + 2) * sizeof(double)) == cudaSuccess &&
-           cudaMalloc(&result, sizeof(double)) == cudaSuccess;
+    if (cudaMalloc(&xyz, geometryLimit * 9 * sizeof(double)) != cudaSuccess ||
+        cudaMalloc(&ids, 2 * geometryLimit * sizeof(unsigned)) != cudaSuccess ||
+        cudaMalloc(&pairs, pairSlots * sizeof(Entry)) != cudaSuccess ||
+        cudaMalloc(&partial, 2 * (2 * geometryLimit / threads + 2) * sizeof(double)) != cudaSuccess ||
+        cudaMalloc(&result, sizeof(double)) != cudaSuccess)
+    {
+      cudaGetLastError();
+      release();
+      return false;
+    }
+    device = d;
+    return true;
   }
   ~Buffers()
   {
-    cudaFree(xyz);
-    cudaFree(ids);
-    cudaFree(pairs);
-    cudaFree(partial);
-    cudaFree(result);
+    if (device < 0) return;
+    int previous = -1;
+    const bool changed = cudaGetDevice(&previous) == cudaSuccess && previous != device;
+    if (changed) cudaSetDevice(device);
+    release();
+    if (changed) cudaSetDevice(previous);
   }
 };
 thread_local Buffers buffers;
@@ -252,18 +274,23 @@ static int evaluateReal(bool full, int n0, const unsigned* id0, const double* x0
     *answer = 0;
     return 1;
   }
+  const auto fail = []()
+  {
+    cudaGetLastError();
+    return -1;
+  };
   int d = -1;
-  if (cudaGetDevice(&d) != cudaSuccess || !buffers.init(d)) return -1;
+  if (cudaGetDevice(&d) != cudaSuccess || !buffers.init(d)) return fail();
   auto& b = buffers;
   if (b.epoch != epoch)
   {
-    if (cudaMemset(b.pairs, 0, pairSlots * sizeof(Entry)) != cudaSuccess) return -1;
+    if (cudaMemset(b.pairs, 0, pairSlots * sizeof(Entry)) != cudaSuccess) return fail();
     std::fill(b.seen.begin(), b.seen.end(), 0);
     b.epoch = epoch;
   }
-  if (!uploadCoordinates(b, id0, x0, n0) || !uploadCoordinates(b, id1, x1, n1)) return -1;
-  if (n0 && cudaMemcpy(b.ids, id0, n0 * sizeof(unsigned), cudaMemcpyHostToDevice) != cudaSuccess) return -1;
-  if (n1 && cudaMemcpy(b.ids + n0, id1, n1 * sizeof(unsigned), cudaMemcpyHostToDevice) != cudaSuccess) return -1;
+  if (!uploadCoordinates(b, id0, x0, n0) || !uploadCoordinates(b, id1, x1, n1)) return fail();
+  if (n0 && cudaMemcpy(b.ids, id0, n0 * sizeof(unsigned), cudaMemcpyHostToDevice) != cudaSuccess) return fail();
+  if (n1 && cudaMemcpy(b.ids + n0, id1, n1 * sizeof(unsigned), cudaMemcpyHostToDevice) != cudaSuccess) return fail();
   Params m{};
   std::copy_n(box, 9, m.box);
   std::copy_n(inverse, 9, m.inverse);
@@ -277,7 +304,7 @@ static int evaluateReal(bool full, int n0, const unsigned* id0, const double* x0
   reduce<<<1, 1>>>(b.partial, blocks, b.result);
   if (cudaGetLastError() != cudaSuccess ||
       raspa_term_returns::read(raspa_term_returns::Real,answer,b.result,1) != cudaSuccess)
-    return -1;
+    return fail();
   if (!std::isfinite(*answer) || std::abs(*answer) > 1.e6)
   {
     b.epoch = 0;

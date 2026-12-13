@@ -1,0 +1,120 @@
+// Periodic OHHM gradients at stationary induced dipoles. The permanent
+// potential is also needed for the geometry derivative of the charges.
+namespace water_full {
+__global__ void realDerivatives(int n, const TensorPair* pairs, const int* counts,
+                                const double* charge, const double* factor, const double3* mu,
+                                const double* permanent, const double* reciprocalCharge,
+                                double alpha, double* phi, double* gradient, double* virial) {
+    const int i = blockIdx.x;
+    const double qi = charge[i];
+    const double mi[] = {mu[i].x, mu[i].y, mu[i].z};
+    double g[3]{}, potential = 0, v[6]{};
+    for (int k = threadIdx.x; k < counts[i]; k += threads) {
+        const auto pair = pairs[size_t(i) * n + k];
+        const int j = pair.source;
+        const double r[] = {pair.r.x, pair.r.y, pair.r.z};
+        const double mj[] = {mu[j].x, mu[j].y, mu[j].z};
+        const double r2 = r[0]*r[0] + r[1]*r[1] + r[2]*r[2];
+        const double d = sqrt(r2), inv = 1 / d, inv2 = 1 / r2;
+        const bool intra = i / 4 == j / 4;
+        const double product = factor[i]*factor[j];
+        const bool damp = product > DBL_EPSILON;
+        const double x = damp ? r2*r2*pow(product, -2.0 / 3.0) : 0.0;
+        const double uc = 0.4*x, ud = (intra && (i%4 == 0 || j%4 == 0) ? 0.626 : 0.055)*x;
+        const double h = 2*invsqrtpi*alpha*exp(-alpha*alpha*r2);
+        const double b1 = (erfc(alpha*d)*inv + h)*inv2;
+        const double b2 = (3*b1 + 2*alpha*alpha*h)*inv2;
+        const double b3 = (5*b2 + 4*alpha*alpha*alpha*alpha*h)*inv2;
+        const double dc = intra ? 1.0 : (damp ? exp(-uc) : 0.0);
+        const double s1 = b1 - dc*inv*inv2;
+        const double s2 = b2 - (intra ? 3.0 : (3 + 4*uc)*dc)*inv*inv2*inv2;
+        const double s3 = b3 - (damp ? (15+16*ud+16*ud*ud)*exp(-ud)*inv*inv2*inv2*inv2 : 0.0);
+        double ti = 0, tj = 0, dotMu = 0;
+        for (int a = 0; a < 3; ++a) {
+            ti += r[a]*mi[a];
+            tj += r[a]*mj[a];
+            dotMu += mi[a]*mj[a];
+        }
+        potential += tj*s1;
+        const double qj = charge[j];
+        const double radial = -qi*qj*s1 - (qi*tj-qj*ti)*s2 + ti*tj*s3 - dotMu*pair.radial;
+        double force[3];
+        for (int a = 0; a < 3; ++a) {
+            force[a] = radial*r[a] + (qi*mj[a]-qj*mi[a])*s1 - (ti*mj[a]+tj*mi[a])*pair.radial;
+            g[a] += force[a];
+        }
+        // Ordered pairs are visited twice. Use the symmetric strain derivative.
+        int p = 0;
+        for (int a = 0; a < 3; ++a)
+            for (int b = a; b < 3; ++b) v[p++] -= 0.25*(r[a]*force[b] + r[b]*force[a]);
+    }
+    __shared__ double tmp[threads/32];
+    potential = block_sum(potential, tmp);
+    for (int a = 0; a < 3; ++a) g[a] = block_sum(g[a], tmp);
+    for (int a = 0; a < 6; ++a) v[a] = block_sum(v[a], tmp);
+    if (!threadIdx.x) {
+        phi[i] += permanent[i] - reciprocalCharge[i] + potential;
+        int p = 0;
+        for (int a = 0; a < 3; ++a) {
+            gradient[3*i+a] += g[a];
+            for (int b = a; b < 3; ++b) {
+                atomicAdd(virial+3*a+b,v[p]);
+                if (a != b) atomicAdd(virial+3*b+a,v[p]);
+                ++p;
+            }
+        }
+    }
+}
+struct DerivativeBuffers {
+    Buffer<double> phi, grad, virial, chargeOnly;
+};
+struct DerivativeScope {
+    bool pcg = mbx_gpu::molecularPCG, guess = mbx_gpu::inductionGeometryGuess, native = nativeCGInitialGuess;
+    ~DerivativeScope() {
+        mbx_gpu::molecularPCG = pcg;
+        mbx_gpu::inductionGeometryGuess = guess;
+        nativeCGInitialGuess = native;
+        saveChargePotential = nullptr;
+    }
+};
+}  // namespace water_full
+
+extern "C" int raspa_gpu_water_electrostatic_derivatives(
+    int nmol, const double* xyz, const double* q, const double* pol, const double* factor,
+    const double* box, const int* mesh, const double* influence, double cutoff, double alpha, double coulomb,
+    double tolerance, int maxiter, int pcg, double* phi, double* gradient, double* virial, double* stats) {
+    using namespace water_full;
+    try {
+        if (!validPopulation(nmol) || !phi || !gradient || !virial || !stats) return 1;
+        const int n = nmol*4;
+        if (!mbx_full_water_reserve_pairs(n)) return 2;
+        auto& d = full_electrostatics::workspace<DerivativeBuffers>();
+        d.phi.reserve(n);
+        d.grad.reserve(3*n);
+        d.virial.reserve(9);
+        d.chargeOnly.reserve(n);
+        DerivativeScope restore;
+        saveChargePotential = d.chargeOnly.p;
+        mbx_gpu::molecularPCG = pcg != 0;
+        mbx_gpu::inductionGeometryGuess = false;
+        nativeCGInitialGuess = true;
+        int iterations{};
+        mbx_full_water(nmol,xyz,q,pol,factor,box,mesh,influence,6,cutoff,alpha,0.4,1.2254167024651776,
+                       coulomb,tolerance,maxiter,1,stats,stats+1,&iterations,stats+3);
+        stats[2] = iterations;
+        Work& w = full_electrostatics::workspace<Work>();
+        check(cudaMemset(d.virial.p,0,9*sizeof(double)), "zero electrostatic virial");
+        w.reciprocal.derivatives(w.charge.p,w.physical.p,d.phi.p,d.grad.p,d.virial.p,alpha);
+        realDerivatives<<<n,threads>>>(n,w.pairs.p,w.neighbor_count.p,w.charge.p,w.factor.p,
+                                     reinterpret_cast<const double3*>(w.physical.p),w.phi.p,d.chargeOnly.p,
+                                     alpha,d.phi.p,d.grad.p,d.virial.p);
+        check(cudaGetLastError(),"real-space electrostatic derivatives");
+        check(cudaMemcpy(phi,d.phi.p,n*sizeof(double),cudaMemcpyDeviceToHost),"water potential");
+        check(cudaMemcpy(gradient,d.grad.p,3*n*sizeof(double),cudaMemcpyDeviceToHost),"water gradients");
+        check(cudaMemcpy(virial,d.virial.p,9*sizeof(double),cudaMemcpyDeviceToHost),"water virial");
+        return 0;
+    } catch (const std::exception& e) {
+        std::fprintf(stderr,"MBX water electrostatics: %s\n",e.what());
+        return 3;
+    }
+}

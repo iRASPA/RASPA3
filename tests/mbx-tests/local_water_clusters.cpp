@@ -65,6 +65,52 @@ void checkIncidentList()
         "cutoff tie must use the native list");
 }
 
+void checkAdsorptionTrimers(bool gpu)
+{
+  // A short H2O triangle crosses the tilted b face of a rigid framework.
+  const XYZ box{28, 0, 0, -12, 24, 0, 0, 0, 26};
+  raspa_water_clusters::TrimerCache cache;
+  std::size_t updates = 0, rebuilds = 0;
+  const auto compare = [&](const XYZ& xyz)
+  {
+    std::array<bblock::System, 3> systems;
+    for (auto& system : systems)
+    {
+      for (std::size_t i = 0; i < xyz.size(); i += 9)
+        system.AddMonomer(XYZ(xyz.begin() + i, xyz.begin() + i + 9), {"O", "H", "H"}, "h2o", 1, 1 + i / 3);
+      system.SetUpFromJson(std::string(
+          R"({"MBX":{"twobody_cutoff":9.0,"threebody_cutoff":5.0,"ignore_2b_poly":[],"ignore_3b_poly":[]}})"));
+      system.SetExternalChargesAndPositions({0.5, -0.5}, {5., 5., 5., 9., 5., 5.}, {1, 1}, {1001, 1002});
+      system.SetPBC(box);
+      check(raspa_water_clusters::supported(system), "framework water cache unavailable");
+      system.OneBodyEnergy(false);
+    }
+    const auto reference = systems[0].ThreeBodyEnergy(false);
+    const auto local = cache.evaluate(systems[1], updates, rebuilds, gpu, true);
+    check(std::abs(reference - local) < 1.e-9, "adsorbed water 3B differs from native MBX");
+    raspa_water_clusters::TrimerCache fresh;
+    std::size_t ignored = 0, cold = 0;
+    check(local == fresh.evaluate(systems[2], ignored, cold, gpu, true), "3B sum depends on population history");
+  };
+  XYZ waters;
+  appendWater(waters, 0., 0., 0.);
+  compare(waters);
+  appendWater(waters, 2.8, 0., 0.);
+  compare(waters);
+  appendWater(waters, -10.6, 26.6, 0.);
+  compare(waters);
+  appendWater(waters, 4.2, 2.8, 0.1);
+  compare(waters);
+  auto trial = waters;
+  trial.erase(trial.begin() + 9, trial.begin() + 18);
+  compare(trial);
+  compare(waters);  // reject deletion
+  shift(waters, 2, 1, 0.15);
+  compare(waters);
+  check(updates >= 5 && rebuilds == 1 && cache.oldTermsReused && cache.unchangedTermsRetained,
+        "insertion or deletion bypassed water trimer reuse");
+}
+
 void run(XYZ base, const std::vector<double>& box, bool large, bool gpuRebuilds, bool trimerCache, bool gpuTrimers)
 {
   std::array<bblock::System, 2> systems;
@@ -192,7 +238,10 @@ void run(XYZ base, const std::vector<double>& box, bool large, bool gpuRebuilds,
     auto unsupported = box;
     unsupported[3] = 0.2;
     systems[0].SetPBC(unsupported);
-    check(!raspa_water_clusters::supported(systems[0]), "unexpected triclinic support");
+    check(raspa_water_clusters::supported(systems[0]), "skew cell rejected despite adequate plane spacings");
+    unsupported[4] = 17.9;
+    systems[0].SetPBC(unsupported);
+    check(!raspa_water_clusters::supported(systems[0]), "overlapping periodic search spheres");
   }
   check(updates >= 8, "local updates unused");
   if (trimerCache)
@@ -236,6 +285,7 @@ int main(int argc, char** argv)
     }
   }
 #endif
+  checkAdsorptionTrimers(gpuTrimers);
   const bool trimerCache = gpuTrimers || (argc > 1 && std::string(argv[1]) == "--trimer-cache");
   const int source = (gpuRebuilds || trimerCache) ? 2 : 1;
   if (argc == source + 1)

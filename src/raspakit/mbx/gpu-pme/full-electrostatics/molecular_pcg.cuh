@@ -23,6 +23,7 @@ struct Scalars {
     double rho, pap, beta;
     Progress progress;
 };
+
 struct Workspace {
     Buffer<double> inverse, z;
     Buffer<double2> partial;
@@ -54,7 +55,8 @@ struct Statistics {
 inline thread_local Statistics statistics;
 
 template<int Sites,class Pair>
-__global__ void prepare(int n, const Pair* pairs, const int* counts, const double* pol, double* inverse) {
+__global__ void prepare(int n, const Pair* pairs, const int* counts, const double* pol, double* inverse, const unsigned char* same) {
+    if (same && same[blockIdx.x]) return;
     constexpr int dim=3*Sites;
     __shared__ double lower[dim][dim];
     __shared__ bool good;
@@ -114,7 +116,9 @@ __global__ void prepare(int n, const Pair* pairs, const int* counts, const doubl
 }
 
 template<int Sites>
-__global__ void apply(int nmol,const double* inverse,const double* r,double* z,const int* active=nullptr) {
+__global__ void apply(int nmol,const double* inverse,const double* r,double* z,const int* active=nullptr,
+                     const Scalars* state=nullptr,const double* p=nullptr,const double* ap=nullptr,
+                     double* mu=nullptr,double* residual=nullptr) {
     if(active) nmol=*active/Sites;
     constexpr int dim=Sites*3;
     constexpr int molPerBlock=threads/32;
@@ -122,6 +126,15 @@ __global__ void apply(int nmol,const double* inverse,const double* r,double* z,c
     const int warp=threadIdx.x/32, row=threadIdx.x%32, mol=blockIdx.x*molPerBlock+warp;
     if(mol>=nmol) return;
     const size_t offset=size_t(mol)*dim;
+    if(state) {
+        if(row<dim && !state->progress.stopped) {
+            const int i=offset+row;
+            const double step=state->pap>0.0 ? state->rho/state->pap : CUDART_NAN;
+            mu[i]+=step*p[i];
+            residual[i]-=step*ap[i];
+        }
+        __syncwarp();
+    }
     const double* factor=inverse+offset*dim;
     if(row<dim) {
         double sum=0;
@@ -197,16 +210,16 @@ static __global__ void direction(int dims,const Scalars* s,const double* z,doubl
 
 // M depends only on the current intramolecular geometry and polarizabilities.
 template<int Sites,class Work>
-void factorMolecules(Work& w,int n) {
+void factorMolecules(Work& w,int n,const unsigned char* same=nullptr) {
     w.pcg.reserve(3*n,3*Sites);
-    prepare<Sites><<<n/Sites,threads>>>(n,w.pairs.p,w.neighbor_count.p,w.pol.p,w.pcg.inverse.p);
+    prepare<Sites><<<n/Sites,threads>>>(n,w.pairs.p,w.neighbor_count.p,w.pol.p,w.pcg.inverse.p,same);
 }
 
 // At entry mu contains b = sqrt(alpha) E_perm. The saved factor also supplies
 // the preconditioner for the ensuing solve at this same configuration.
 template<int Sites,class Work>
-void molecularGuess(Work& w,int n) {
-    factorMolecules<Sites>(w,n);
+void molecularGuess(Work& w,int n,const unsigned char* same=nullptr) {
+    factorMolecules<Sites>(w,n,same);
     const int blocks=(n/Sites+threads/32-1)/(threads/32);
     apply<Sites><<<blocks,threads>>>(n/Sites,w.pcg.inverse.p,w.mu.p,w.pcg.z.p);
     full_electrostatics::checkCuda(cudaMemcpy(w.mu.p,w.pcg.z.p,3*n*sizeof(double),cudaMemcpyDeviceToDevice),
@@ -215,7 +228,8 @@ void molecularGuess(Work& w,int n) {
 
 template<int Sites,class Work,class Matvec,class Dot,class Residual>
 void solve(Work& w,int n,double tolerance,double self,int maxiter,Matvec matvec,Dot dot,Residual buildResidual,
-           bool batch,int* iterations,double* residual,bool factorReady=false) {
+           bool batch,int* iterations,double* residual,bool factorReady=false, bool deviceChecks=false,
+           bool fuseUpdate=false) {
     const int dims=3*n, nmol=n/Sites, blocks=(dims+threads-1)/threads;
     Workspace& ws=w.pcg;
     if (!factorReady) factorMolecules<Sites>(w,n);
@@ -224,10 +238,11 @@ void solve(Work& w,int n,double tolerance,double self,int maxiter,Matvec matvec,
     const int graphDims=3*capacity, graphMol=capacity/Sites;
     const int graphBlocks=(graphDims+threads-1)/threads;
     const int graphApply=(graphMol+threads/32-1)/(threads/32);
-    auto products=[&](cudaStream_t stream=nullptr) {
+    auto products=[&](cudaStream_t stream=nullptr, bool advance=false) {
         const bool capturing=stream && ws.graphCount;
         apply<Sites><<<capturing ? graphApply : applyBlocks,threads,0,stream>>>(
-            capturing ? graphMol : nmol,ws.inverse.p,w.residual.p,ws.z.p,capturing ? ws.graphCount : nullptr);
+            capturing ? graphMol : nmol,ws.inverse.p,w.residual.p,ws.z.p,capturing ? ws.graphCount : nullptr,
+            advance ? ws.scalars.p : nullptr,w.p.p,w.ap.p,w.mu.p,w.residual.p);
         innerProducts<<<capturing ? graphBlocks : blocks,threads,0,stream>>>(
             capturing ? graphDims : dims,w.residual.p,ws.z.p,ws.partial.p,capturing ? ws.graphCount : nullptr);
     };
@@ -240,15 +255,16 @@ void solve(Work& w,int n,double tolerance,double self,int maxiter,Matvec matvec,
         const bool capturing=stream && ws.graphCount;
         const int nd=capturing ? graphDims : dims, nb=capturing ? graphBlocks : blocks;
         const int* active=capturing ? ws.graphCount : nullptr;
-        update<<<nb,threads,0,stream>>>(nd,s,w.p.p,w.ap.p,w.mu.p,w.residual.p,active);
-        products(stream);
+        if(!fuseUpdate) update<<<nb,threads,0,stream>>>(nd,s,w.p.p,w.ap.p,w.mu.p,w.residual.p,active);
+        products(stream,fuseUpdate);
         // Padded reduction blocks write exactly zero, including inactive lanes.
         finish<false><<<1,threads,0,stream>>>(nb,ws.partial.p,s,tolerance);
         direction<<<nb,threads,0,stream>>>(nd,s,ws.z.p,w.p.p,active);
     };
     bool graphReady=false;
+    pcg_graph::Key key{};
     if(pcg_graph::requested() && !w.inductionStreams.detailedProfiling()){
-        const pcg_graph::Key key{capacity,split,self,tolerance,w.reciprocal.graphGeneration,
+        key=pcg_graph::Key{capacity,split,self,tolerance,w.reciprocal.graphGeneration,
             {w.pol.p,w.physical.p,w.rec_field.p,w.pairs.p,w.neighbor_count.p,
              split ? w.inductionStreams.parts.p : nullptr,w.p.p,w.ap.p,w.mu.p,w.residual.p,w.partial.p,
              ws.scalars.p,ws.z.p,ws.inverse.p,ws.partial.p,ws.graphCount}};
@@ -269,7 +285,11 @@ void solve(Work& w,int n,double tolerance,double self,int maxiter,Matvec matvec,
         Progress state{};
         while(scheduled<remaining) {
             const bool pair=polling ? polling==2 : (batch && scheduled);
-            const int count=(pair && remaining-scheduled>=2) ? 2 : 1;
+            // Convergence is tested on the device each iteration. The update,
+            // direction and finish kernels freeze the first converged iterate.
+            // Only the readback is delayed. Never exceed the iteration budget.
+            const int group=deviceChecks ? (scheduled ? 2 : 11) : (pair ? 2 : 1);
+            const int count=int(std::min<long long>(group,remaining-scheduled));
             for(int i=0;i<count;++i) {
                 if(graphReady){
                     w.iterationGraph.launch(split);

@@ -11,7 +11,11 @@
 #include "water_trimer_model.cuh"
 
 namespace water_trimer {
-struct Cell { double length[3], inverse[3]; };
+struct Cell { double box[9], inverse[9]; bool diagonal; };
+
+__device__ inline double component(const double* matrix, const double* xyz, int axis) {
+    return matrix[axis]*xyz[0] + matrix[axis+3]*xyz[1] + matrix[axis+6]*xyz[2];
+}
 template<class T> struct Buffer {
     T* p=nullptr;
     size_t capacity=0;
@@ -65,10 +69,26 @@ __device__ inline void image(int i,const int* keys,const double* xyz,Cell cell,d
     // the center unchanged and independently images both neighboring waters to its oxygen.
     for(int j=1;j<=2;++j){
         const double* water=xyz+9*keys[3*i+j];
-        for(int axis=0;axis<3;++axis){
-            double shift=floor((cell.inverse[axis]*water[axis]-cell.inverse[axis]*center[axis])+0.5);
-            for(int atom=0;atom<3;++atom)
-                trimer[j*9+3*atom+axis]=cell.length[axis]*(cell.inverse[axis]*water[3*atom+axis]-shift);
+        if (cell.diagonal) {
+            for(int axis=0;axis<3;++axis){
+                const double inv=cell.inverse[4*axis];
+                const double shift=floor((inv*water[axis]-inv*center[axis])+0.5);
+                for(int atom=0;atom<3;++atom)
+                    trimer[j*9+3*atom+axis]=cell.box[4*axis]*(inv*water[3*atom+axis]-shift);
+            }
+        } else {
+            // In a skew framework cell, translate the entire OHH unit by the
+            // lattice shift of its oxygen, exactly as in GetCloseDimerImage.
+            double shift[3];
+            for (int axis=0;axis<3;++axis)
+                shift[axis]=floor(component(cell.inverse,water,axis)-component(cell.inverse,center,axis)+0.5);
+            for (int atom=0;atom<3;++atom) {
+                double frac[3];
+                for (int axis=0;axis<3;++axis)
+                    frac[axis]=component(cell.inverse,water+3*atom,axis)-shift[axis];
+                for (int axis=0;axis<3;++axis)
+                    trimer[j*9+3*atom+axis]=component(cell.box,frac,axis);
+            }
         }
     }
 }
@@ -130,6 +150,8 @@ extern "C" int raspa_gpu_water_trimer_set_parallel(void* context,int enabled){
     w.parallel=enabled!=0;
     return 0;
 }
+extern "C" int raspa_gpu_water_trimer_triclinic() { return 1; }
+
 // Packed topology: [3*nnew canonical molecule IDs, nrows centers, nrows+1 row offsets, nrefs term IDs].
 extern "C" int raspa_gpu_water_trimer_state(void* context,int n,const double* xyz,const double* box,const double* inverse,
         int target,int parent,int first,int nnew,int nrows,int nrefs,const int* packed,double* out){
@@ -147,7 +169,10 @@ extern "C" int raspa_gpu_water_trimer_state(void* context,int n,const double* xy
     // A cache hit returns directly on the host, before this interface.
     if(parent>=0 && cudaMemcpy(w.centers[target].p,w.centers[parent].p,n*sizeof(double),cudaMemcpyDeviceToDevice)!=cudaSuccess)return 2;
     const int* keys=w.topology.p;
-    Cell cell{{box[0],box[4],box[8]},{inverse[0],inverse[4],inverse[8]}};
+    Cell cell{};
+    std::copy_n(box,9,cell.box);
+    std::copy_n(inverse,9,cell.inverse);
+    cell.diagonal=box[1]==0 && box[2]==0 && box[3]==0 && box[5]==0 && box[6]==0 && box[7]==0;
     if(nnew && w.parallel)evaluateParallel<<<nnew,128,water_trimer_program::slots*sizeof(double)>>>(keys,w.coords.p,cell,w.ledger.p+first);
     else if(nnew)evaluateNew<<<(size_t(nnew)+31)/32,32>>>(nnew,keys,w.coords.p,cell,w.ledger.p+first);
     const int* centers=keys+3*size_t(nnew);const int* offsets=centers+nrows;

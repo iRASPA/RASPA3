@@ -15,13 +15,15 @@ namespace raspa_mbx
 // The framework, solver and ESP option checks at the call site still apply.
 struct ElectrostaticsCapabilities
 {
-  bool water{}, co2{}, cm590{}, molecularPCG{};
+  bool water{}, co2{}, cm590{}, molecularPCG{}, frameworkWater{};
 
   constexpr bool carbonDioxide() const noexcept { return co2 || cm590; }
   // The built-in cm590 charges and intramolecular dipole layout admit the CO2
   // block factorization. Its reference path and ESP stay on native CG.
-  constexpr bool defaultPCG() const noexcept { return molecularPCG && !cm590; }
-  constexpr bool supportsESP(bool pcg) const noexcept { return pcg ? co2 : cm590; }
+  // Match native MBX CG by default for adsorbed water. At loose tolerances
+  // PCG can stop at a different iterate even for the same electric field.
+  constexpr bool defaultPCG() const noexcept { return molecularPCG && !cm590 && !frameworkWater; }
+  constexpr bool supportsESP(bool pcg) const noexcept { return pcg ? ((water && !frameworkWater) || co2) : cm590; }
 };
 
 // The caller passes an empty model for mixtures, custom models or invalid atom
@@ -30,9 +32,11 @@ constexpr ElectrostaticsCapabilities electrostaticsCapabilities(ModelTraits mode
                                                                bool framework) noexcept
 {
   if (!molecules || molecules >= (INT_MAX - 128) / 12 || model.atoms != 3) return {};
-  const bool water = model.water && model.sites == 4 && !framework && molecules <= 512;
+  // MB-pol has three atoms and four electrostatic sites. The CUDA solver
+  // checks pair storage at the actual population before each exact solve.
+  const bool water = model.water && model.sites == 4;
   const bool co2 = model.co2 && model.sites == 3 && framework;
   const bool cm590 = model.cm590 && model.sites == 3 && framework;
-  return {water, co2, cm590, water || co2 || cm590};
+  return {water, co2, cm590, water || co2 || cm590, water && framework};
 }
 }  // namespace raspa_mbx

@@ -159,8 +159,8 @@ ForceField::ForceField(std::string filePath)
     if (!site.contains("selfInteraction")) continue;
     const std::string name = site.value("name", "");
     auto entry = site.at("selfInteraction");
-    if (name.empty() || !entry.is_object() || !entry.contains("type") || !entry.contains("parameters") ||
-        !entry.at("parameters").is_array() || entry.contains("name"))
+    if (name.empty() || !entry.is_object() || !entry.contains("type") ||
+        !entry.contains("parameters") || !entry.at("parameters").is_array() || entry.contains("name"))
       throw std::invalid_argument("selfInteraction requires type and parameters for pseudo-atom " + name);
     auto& entries = parsed_data["SelfInteractions"];
     for (const auto& [index, existing] : entries.items())
@@ -367,7 +367,7 @@ ForceField::ForceField(std::string filePath)
     for (std::size_t j = i + 1; j < numberOfPseudoAtoms; ++j)
     {
       if (!declaredVDW[i * numberOfPseudoAtoms + i] || !declaredVDW[j * numberOfPseudoAtoms + j]) continue;
-      if ((*this)(i, j).type != VDWParameters::Type::None || (*this)[i].type == VDWParameters::Type::None ||
+      if ((*this)(i,j).type != VDWParameters::Type::None || (*this)[i].type == VDWParameters::Type::None ||
           (*this)[j].type == VDWParameters::Type::None)
         declaredVDW[i * numberOfPseudoAtoms + j] = declaredVDW[j * numberOfPseudoAtoms + i] = true;
     }

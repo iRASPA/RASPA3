@@ -144,7 +144,7 @@ export struct System
          bool useGPUPME = false, MBXSettingOverrides mbxSettingOverrides = {}, bool flexibleWater = false,
          bool gpuFlexibleWaterElectrostatics = false, bool forMBXMinimization = false);
 
-  std::uint64_t versionNumber{30};
+  std::uint64_t versionNumber{27};
 
   // Settings are captured when the input is read and carried in binary checkpoints.
   std::string mbxSettings{};
@@ -211,6 +211,21 @@ export struct System
     bool gpuCBMCReusePacking{};
     bool mbxGPUCBMCTrialGeometry{};
     bool gpuWaterPairTensorReuse{};
+    bool gpuWaterPermanentPairReuse{};
+    bool waterOneBodyDA{};
+    bool waterCBMCSharedNeighbors{};
+    bool gpuInductionWarmStart{};
+    bool gpuInductionDeviceConvergence{};
+    bool gpuInductionBlockCache{};
+    bool gpuWaterElectrostaticNeighborList{};
+    bool gpuOptimizedPMEInterpolation{};
+    bool gpuWaterPMEFirst{};
+    bool gpuWaterPolarizableSitesOnly{};
+    bool gpuWaterConcurrentPIP{};
+    bool gpuWaterPCGFusion{};
+    bool gpuWaterDimerWarps{};
+    bool gpuWaterIncrementalField{};
+    bool gpuWaterESP{};
     bool gpuInductionBatchedChecks{};
     bool gpuCO2SplineReuse{};
     std::map<std::string, bool> requested;
@@ -223,6 +238,11 @@ export struct System
   std::optional<double>
       currentMBXIsotropicExcessPressure;  ///< Last sampled isotropic excess pressure when the scalar estimator is used.
   bool mbxFlexibleWater{false};        ///< Sample the MB-pol one-body deformation energy of unconstrained bulk water.
+  bool mbxMinimizationLBFGS{false};  ///< Runtime optimizer selection, including on binary continuation.
+  bool mbxNumericalShear{false};  ///< Runtime fallback for native libraries without the symmetric dipole virial.
+  unsigned mbxMinimizationWaterTerms{};  ///< Periodic derivatives: 1 dimer, 2 dispersion, 4 electrostatics, 8 molecular PCG.
+  std::array<double, 8> mbxWaterDerivativeStats{};  ///< Per-run counts and last polarization diagnostics, not checkpoint data.
+  bool mbxMinimizationGPUWater{false};  ///< Periodic water trimer energy, Cartesian gradients and virial on CUDA.
   bool mbxMinimizationCluster{false};  ///< Use the isolated native MBX Hamiltonian during fixed-cell minimization.
   // Trial and Hessian-displacement copies share the count of successful CUDA evaluations for this system.
   std::shared_ptr<std::atomic_size_t> mbxMinimizationGPUWaterTrimerCalls{};
@@ -276,6 +296,7 @@ export struct System
   void validateMBXMonteCarloConfiguration(bool transitionMatrixDriver = false) const;
   static bool mbxAvailable() { return MBXEngine::available(); }
   bool usesMBX() const { return !mbxSettings.empty(); }
+  double waterDeformationDifference(std::span<const Atom> trial, std::span<const Atom> current) const;
   /// Throws when one of 'systems' uses MBX: for the drivers whose exchanges and estimators take the classical
   /// energy (the input reader refuses them; a system handed over through the library did not pass it).
   static void requireWithoutMBX(std::span<const System> systems, std::string_view driver);
@@ -288,9 +309,11 @@ export struct System
   void validateMBX() const;
   void validateMBXComponentDefinitions(bool allowFlexible = false) const;
   void validateMBXMinimization() const;
-  /// Full native MBX energy and Cartesian gradients of a fixed-cell molecular box, in RASPA units.
+  void prepareMBXMinimizationMeshes();
+  std::string mbxMinimizationMeshesJSON() const;
+  /// Full MBX energy, atomic gradients and optional affine strain derivative in RASPA units.
   /// Overwrites the guest atom gradients. Unlike the rigid-MC target, includes monomer deformation.
-  double mbxMinimizationEnergyGradient();
+  double mbxMinimizationEnergyGradient(double3x3* strainDerivative = nullptr);
   /// The cell and the charges of the fixed framework, as MBX takes them.
   MBXEngine::Host mbxHost() const;
   /// The molecules of 'atoms' (those of the system, in its order) as MBX takes them. With 'replacedMolecule' that

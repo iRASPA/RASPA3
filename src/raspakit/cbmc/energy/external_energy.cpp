@@ -658,14 +658,13 @@ namespace
 {
 // Only the rigid trial *energy* path is generic. The separate tilt geometry
 // shortcut remains restricted to a carbon and two oxygens.
-bool rigidTrialSites(const ForceField &ff, const Component &c) noexcept
+bool rigidTrialSites(const ForceField& ff, const Component& c) noexcept
 {
   if (!c.rigid || c.atoms.empty() || c.atoms.size() > 3) return false;
-  for (const auto &a : c.atoms)
+  for (const auto& a : c.atoms)
     if (a.type >= ff.pseudoAtoms.size() || !ff.pseudoAtoms[a.type].atomicNumber ||
         (!ff.declaredElement.empty() && (a.type >= ff.declaredElement.size() || !ff.declaredElement[a.type])) ||
-        !isFiniteValue(a.charge))
-      return false;
+        !isFiniteValue(a.charge)) return false;
   return true;
 }
 }  // namespace
@@ -684,30 +683,29 @@ bool CBMC::rigidCO2Composition(const ForceField &forceField, const Component &co
   return carbon == 1 && oxygen == 2;
 }
 
-bool CBMC::rigidTrialGPUCompatible(const ForceField &ff, const Component &component, const SimulationBox &box) noexcept
+bool CBMC::rigidTrialGPUCompatible(const ForceField& ff, const Component& component,
+                                   const SimulationBox& box) noexcept
 {
 #ifdef RASPA_MBX_GPU_CBMC
   const auto n = ff.numberOfPseudoAtoms;
-  if (!rigidTrialSites(ff, component) || !n || n > 256 || ff.data.size() != n * n || ff.computePolarization ||
-      (ff.useCharge && ff.chargeMethod != ForceField::ChargeMethod::Ewald) ||
+  if (!rigidTrialSites(ff, component) || !n || n > 256 || ff.data.size() != n * n ||
+      ff.computePolarization || (ff.useCharge && ff.chargeMethod != ForceField::ChargeMethod::Ewald) ||
       (ff.truncationMethod != ForceField::TruncationMethod::Truncated &&
-       ff.truncationMethod != ForceField::TruncationMethod::Shifted))
-    return false;
-  for (const auto &site : component.atoms)
+       ff.truncationMethod != ForceField::TruncationMethod::Shifted)) return false;
+  for (const auto& site : component.atoms)
     if (site.type >= n) return false;
   const double cutoff = std::max({ff.cutOffFrameworkVDW, ff.cutOffMoleculeVDW, ff.useCharge ? ff.cutOffCoulomb : 0.0});
   if (!(cutoff > 0 && cutoff * cutoff < box.minimumImageRangeSquared())) return false;
   // The trial kernel indexes [background type, trial type]. Unsupported
   // interactions between two *other* species do not enter this trial.
-  for (const auto &site : component.atoms)
+  for (const auto& site : component.atoms)
     for (std::size_t other = 0; other < n; ++other)
     {
-      const auto &pair = ff(other, site.type);
+      const auto& pair = ff(other, site.type);
       if (pair.type == VDWParameters::Type::None) continue;
       if (pair.type != VDWParameters::Type::LennardJones && pair.type != VDWParameters::Type::Morse) return false;
       if (!isFiniteValue(pair.parameters.x) || !isFiniteValue(pair.parameters.y) || !isFiniteValue(pair.shift) ||
-          (pair.type == VDWParameters::Type::Morse && !isFiniteValue(pair.parameters.z)))
-        return false;
+          (pair.type == VDWParameters::Type::Morse && !isFiniteValue(pair.parameters.z))) return false;
     }
   return true;
 #else
@@ -743,9 +741,9 @@ std::optional<RunningEnergy> CBMC::gpuFrameworkDifference(const GrowContext &con
 {
 #ifdef RASPA_MBX_GPU_CBMC
   Raspa27Scope p27_fw_pair("framework_pair_difference");
-  if (context.frameworkAtoms.empty() ||
-      !rigidTrialGPUCompatible(context.forceField, component, context.simulationBox) ||
-      !context.moleculeAtoms.empty() || oldSites.size() != component.atoms.size() || newSites.size() != oldSites.size())
+  if (context.frameworkAtoms.empty() || !rigidTrialGPUCompatible(context.forceField, component, context.simulationBox) ||
+      !context.moleculeAtoms.empty() || oldSites.size() != component.atoms.size() ||
+      newSites.size() != oldSites.size())
     return {};
   const std::array<std::span<const Atom>, 2> sites{oldSites, newSites};
   GPUTrialEnergies result(2);
@@ -815,8 +813,9 @@ std::vector<std::optional<RunningEnergy>> CBMC::scoreRigidCO2TrialBatch(const Gr
   if (sets.empty()) return energies;
 #ifdef RASPA_MBX_GPU_CBMC
   if (context.forceField.mbxGPUCBMCTrialEnergies &&
-      rigidTrialGPUCompatible(context.forceField, component, context.simulationBox) && !context.hasExternalField &&
-      std::ranges::none_of(component.atoms, [&](const Atom &atom) { return readsFrameworkGrid(context, atom); }))
+      rigidTrialGPUCompatible(context.forceField, component, context.simulationBox) &&
+      !context.hasExternalField &&
+      std::ranges::none_of(component.atoms, [&](const Atom& atom) { return readsFrameworkGrid(context, atom); }))
   {
     thread_local GPUTrialCounts counts;
     if (gpuTrialPairs(context, component, sets, energies, oldGuestOverlap))

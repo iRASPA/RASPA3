@@ -535,6 +535,11 @@ extern "C" int mbx_gpu_pme_set_enabled(int value) noexcept {
     return previous;
 }
 
+extern "C" int mbx_gpu_set_water_permanent_reuse(int value) noexcept {
+    const bool previous = mbx_gpu::reuseWaterPermanent;
+    mbx_gpu::reuseWaterPermanent = value != 0;
+    return previous;
+}
 extern "C" int mbx_gpu_set_water_pair_reuse(int value) noexcept {
     const bool previous = mbx_gpu::reuseWaterPairTensors;
     mbx_gpu::reuseWaterPairTensors = value != 0;

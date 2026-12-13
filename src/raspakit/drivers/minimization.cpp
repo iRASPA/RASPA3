@@ -69,6 +69,52 @@ void clipCellStep(BakerStep& step, const MinimizationDofLayout& layout, const Ce
       std::sqrt(std::inner_product(step.displacement.begin(), step.displacement.end(), step.displacement.begin(), 0.0));
 }
 
+// A trial geometry of a line search can make the MBX evaluation fail: overlapping sites, a non-finite term, a
+// breakdown of the dipole solver, or a strained cell narrower than twice a cutoff. Such a trial is rejected like
+// an uphill one, and the step is shortened. Errors of the input or of the memory are not a property of the trial.
+template <class Evaluate>
+bool rejectedMBXTrial(Evaluate&& evaluate, std::string& reason)
+{
+  try
+  {
+    evaluate();
+    return false;
+  }
+  catch (const std::invalid_argument&)
+  {
+    throw;
+  }
+  catch (const std::bad_alloc&)
+  {
+    throw;
+  }
+  catch (const std::exception& e)
+  {
+    reason = e.what();
+    return true;
+  }
+}
+
+// Merge per-run GPU water derivative counters and latest polarization diagnostics from a trial copy back to the live system.
+struct WaterDerivativeStatsMerge
+{
+  System& target;
+  System& trial;
+  WaterDerivativeStatsMerge(System& dst, System& src) : target(dst), trial(src)
+  {
+    trial.mbxWaterDerivativeStats = {};
+  }
+  ~WaterDerivativeStatsMerge()
+  {
+    for (std::size_t k = 0; k < 4; ++k) target.mbxWaterDerivativeStats[k] += trial.mbxWaterDerivativeStats[k];
+    if (trial.mbxWaterDerivativeStats[2] > 0.0 || trial.mbxWaterDerivativeStats[3] > 0.0 ||
+        trial.mbxWaterDerivativeStats[4] != 0.0 || trial.mbxWaterDerivativeStats[5] != 0.0)
+      std::copy_n(trial.mbxWaterDerivativeStats.begin() + 4, 4, target.mbxWaterDerivativeStats.begin() + 4);
+  }
+};
+
+#include "mbx_lbfgs.inc"
+
 bool useNegativeModeEscape(BakerStep& step, std::span<const double> gradient, const MinimizationOptions& options)
 {
   if (step.negativeModes == 0 || step.lowestMode.size() != step.displacement.size())
@@ -107,6 +153,7 @@ double applyMBXDescentStep(System& system, const MinimizationDofLayout& layout, 
   DerivativeResults candidate{.gradient = trialGradient, .hessian = unusedHessian};
   const DerivativeCapabilities capabilities{.energy = true, .gradient = true};
   const double roundoff = 32.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, std::abs(energy));
+  std::string rejection;
 
   auto search = [&](bool negativeMode) -> double
   {
@@ -120,7 +167,15 @@ double applyMBXDescentStep(System& system, const MinimizationDofLayout& layout, 
       trial.groupData = system.groupData;
       std::ranges::transform(step.displacement, displacement.begin(), [alpha](double d) { return alpha * d; });
       applyGeneralizedDisplacement(trial, layout, displacement);
-      evaluateDerivatives(trial, layout, capabilities, candidate);
+      bool failed{};
+      {
+        WaterDerivativeStatsMerge mergeStats(system, trial);
+        failed = rejectedMBXTrial([&] { evaluateDerivatives(trial, layout, capabilities, candidate); }, rejection);
+      }
+      if (failed) continue;
+      if (!isFiniteValue(candidate.energy) ||
+          !std::ranges::all_of(trialGradient, [](double g) { return isFiniteValue(g); }))
+        continue;
       const bool downhill = candidate.energy < energy - roundoff && candidate.energy <= energy + 1.0e-4 * alpha * slope;
       // Near a minimum the final Newton step can change the energy by less than a double's resolution.
       // Accept that step only if it brings both gradient measures inside the specified tolerances.
@@ -149,7 +204,8 @@ double applyMBXDescentStep(System& system, const MinimizationDofLayout& layout, 
     if (double alpha = search(false); alpha > 0.0) return alpha;
   }
   throw std::runtime_error(std::format(
-      "MBX minimization could not resolve a downhill step; E={:.17g}, max gradient={:.6g}", energy, step.maxGradient));
+      "MBX minimization could not resolve a downhill step; E={:.17g}, max gradient={:.6g}{}{}", energy,
+      step.maxGradient, rejection.empty() ? "" : "; last rejected trial: ", rejection));
 }
 
 // Build a symmetry-aware default phonon band path (HPKOT high-symmetry points and recommended path) for the
@@ -486,15 +542,18 @@ void Minimization::setup()
       if (numberOfPreInitializationCycles || numberOfInitializationCycles || numberOfEquilibrationCycles)
         throw std::invalid_argument(
             "MBX minimization starts from the input geometry; MC preparation cycles must be zero");
-      if (options.computeElasticConstants || options.computePhononDispersion || options.computePhononDensityOfStates ||
-          !makeCellMinimizationLayout(system.cellMinimizationType, system.monoclinicAngleType).empty())
-        throw std::invalid_argument(
-            "MBX minimization supports fixed-cell coordinates and Gamma-point normal modes only");
+      const bool variableCell = !makeCellMinimizationLayout(system.cellMinimizationType, system.monoclinicAngleType).empty();
+      if (variableCell && (!system.mbxMinimizationLBFGS || system.mbxMinimizationCluster))
+        throw std::invalid_argument("Variable-cell MBX minimization requires periodic MBX and L-BFGS");
+      if (options.computeElasticConstants || options.computePhononDispersion || options.computePhononDensityOfStates)
+        throw std::invalid_argument("MBX minimization supports Gamma-point vibrational analysis only");
+      // Retain the initial integer FFT dimensions throughout the line search and across restarts.
+      if (variableCell) system.prepareMBXMinimizationMeshes();
       if (outputToFiles && !resumedFromBinaryRestart)
         std::print(streams[systemIndex],
-                   "{}\nMBX fixed-cell Baker minimization ({}): analytic gradients, central-difference Hessian\n"
-                   "MBX three-body energy and gradients: {}\n",
-                   system.writeOutputHeader(), system.mbxMinimizationCluster ? "Cluster" : "Periodic",
+                   "{}\nMBX {} minimization ({}), objective {}\nMBX three-body energy and gradients: {}\n",
+                   system.writeOutputHeader(), system.mbxMinimizationLBFGS ? "L-BFGS" : "Baker",
+                   system.mbxMinimizationCluster ? "Cluster" : "Periodic", variableCell ? "U + P V" : "U",
                    system.mbxMinimizationGPUWaterTrimerCalls ? "CUDA MB-pol water trimer" : "native CPU");
       continue;
     }
@@ -880,13 +939,20 @@ void Minimization::runPhase()
     // applyGeneralizedDisplacement advances the stored quaternions directly.
     system.initializeGroupData();
     system.initializeFrameworkGroupData();
-    GeneralizedHessian hessian(layout.numDofs(), 0);
+    const bool useLBFGS = system.usesMBX() && system.mbxMinimizationLBFGS;
+    std::optional<MBXLBFGS> lbfgs;
+    GeneralizedHessian hessian;
+    if (useLBFGS) lbfgs.emplace(system, layout, cellLayout);
+    else hessian.resize(layout.numDofs(), 0);
     std::vector<double> gradient(layout.numDofs(), 0.0);
+    std::vector<double> acceptedGradient(useLBFGS ? layout.numDofs() : 0);
+    double acceptedEnergy{};
+    bool haveAcceptedEvaluation = false;
 
     DerivativeCapabilities capabilities{};
     capabilities.energy = true;
     capabilities.gradient = true;
-    capabilities.hessianPositionPosition = true;
+    capabilities.hessianPositionPosition = !useLBFGS;
 
     DerivativeResults derivatives{.gradient = gradient, .hessian = hessian};
     const std::size_t startIteration = (systemIndex == startSystemIndex) ? resumeIteration : 0uz;
@@ -912,18 +978,32 @@ void Minimization::runPhase()
       const double3 widths = system.simulationBox.perpendicularWidths();
       return std::min({widths.x, widths.y, widths.z}) >= 2.0 * reach * (1.0 - 1.0e-12);
     };
-    const bool minimumImageHeldAtStart = layout.numberOfCellDofs() != 0 && minimumImageHolds();
+    const bool minimumImageHeldAtStart = !useLBFGS && layout.numberOfCellDofs() != 0 && minimumImageHolds();
     for (std::size_t iteration = startIteration; iteration < options.maximumNumberOfSteps; ++iteration)
     {
-      evaluateDerivatives(system, layout, capabilities, derivatives);
+      if (haveAcceptedEvaluation)
+      {
+        std::ranges::copy(acceptedGradient, gradient.begin());
+        derivatives.energy = acceptedEnergy;
+      }
+      else evaluateDerivatives(system, layout, capabilities, derivatives);
+      if (useLBFGS && !cellLayout.empty())
+      {
+        systemResult.finalCellGradient.assign(gradient.begin() + layout.numberOfPositionDofs(), gradient.end());
+        if (iteration == startIteration)
+        {
+          systemResult.initialCellGradient = systemResult.finalCellGradient;
+          systemResult.cellGradientStartIteration = iteration;
+        }
+      }
       if (!isFiniteValue(derivatives.energy))
       {
         throw std::runtime_error(std::format("Minimization system {} produced a non-finite energy", systemIndex));
       }
-      BakerStep step = computeBakerStep(hessian.positionPosition(), gradient, options);
+      BakerStep step = useLBFGS ? lbfgs->step(gradient, options) : computeBakerStep(hessian.positionPosition(), gradient, options);
       // also for a fixed cell: at a symmetric saddle the gradient has no component along the negative mode, the
       // rational-function step vanishes, and the minimization sat on the hilltop until the step limit
-      const bool negativeModeEscape = useNegativeModeEscape(step, gradient, options);
+      const bool negativeModeEscape = !useLBFGS && useNegativeModeEscape(step, gradient, options);
       clipCellStep(step, layout, cellLayout, options.maximumCellStepLength);
       if (iteration == 0)
       {
@@ -943,7 +1023,13 @@ void Minimization::runPhase()
       double acceptedScale = 1.0;
       if (!step.converged && iteration + 1 < options.maximumNumberOfSteps)
       {
-        if (system.usesMBX())
+        if (useLBFGS)
+        {
+          acceptedScale = lbfgs->advance(system, layout, cellLayout, options, step, gradient, derivatives.energy,
+                                         acceptedGradient, acceptedEnergy);
+          haveAcceptedEvaluation = true;
+        }
+        else if (system.usesMBX())
           acceptedScale =
               applyMBXDescentStep(system, layout, options, step, gradient, derivatives.energy, negativeModeEscape);
         else
@@ -969,7 +1055,10 @@ void Minimization::runPhase()
 
       if (iteration % std::max<std::size_t>(1, options.printEvery) == 0 || step.converged)
       {
-        const std::string status = std::format(
+        const std::string status = useLBFGS ? std::format(
+            "MBX L-BFGS s{} step {:6d}: {}={: .12e} rms(g)={:.5e} max(g)={:.5e} |dx|={:.5e} alpha={:.5e} V={:.8e}\n",
+            systemIndex, iteration, cellLayout.empty() ? "U" : "H", derivatives.energy, step.rmsGradient,
+            step.maxGradient, step.stepNorm, acceptedScale, currentVolume) : std::format(
             "Minimization s{} step {:6d}: E={: .12e} rms(g)={:.5e} max(g)={:.5e} "
             "negative={} zero={} |dx|={:.5e} alpha={:.5e} V={:.8e}{}\n",
             systemIndex, iteration, derivatives.energy, step.rmsGradient, step.maxGradient, step.negativeModes,
@@ -982,20 +1071,23 @@ void Minimization::runPhase()
         }
       }
 
-      // periodic binary-restart checkpoint: the displacement of this iteration has been applied,
-      // so a resumed run continues at 'iteration + 1' from the stored system state
+      const auto checkpointIteration =
+          useLBFGS && iteration + 1uz == options.maximumNumberOfSteps ? iteration : iteration + 1uz;
+      // A capped L-BFGS iteration has only evaluated the stored geometry. Repeat
+      // that evaluation on restart so the increased step limit permits a move.
+      // Otherwise the next evaluation follows the displacement just applied.
       if (writeBinaryRestartEvery != 0uz && (iteration + 1uz) % writeBinaryRestartEvery == 0uz && !step.converged &&
           outputToFiles)
       {
         runSystemIndex = systemIndex;
-        runIteration = iteration + 1uz;
+        runIteration = checkpointIteration;
         writeBinaryRestartFile();
       }
 
       if (GracefulShutdown::requested() && !step.converged)
       {
         runSystemIndex = systemIndex;
-        runIteration = iteration + 1uz;
+        runIteration = checkpointIteration;
         writeBinaryRestartFile();
         // std::exit skips stack unwinding: flush the text output streams explicitly
         for (std::ofstream& outputStream : streams) std::flush(outputStream);
@@ -1066,6 +1158,15 @@ void Minimization::runPhase()
       }
     }
 
+    if (useLBFGS && !systemResult.converged)
+    {
+      runSystemIndex = systemIndex;
+      // Preserve the checkpointed iteration when the step limit did not allow any new step to run.
+      if (startIteration < options.maximumNumberOfSteps) runIteration = systemResult.iterations;
+      if (writeBinaryRestartEvery != 0uz && outputToFiles) writeBinaryRestartFile();
+      // Preserve the unfinished system as the restart target.
+      break;
+    }
     // checkpoint after this system is fully done (its analyses are stored in the result), so a
     // resumed run continues with the next system
     runSystemIndex = systemIndex + 1uz;
@@ -1089,7 +1190,10 @@ void Minimization::runPhase()
       std::ranges::all_of(results, [](const MinimizationSystemResult& result) { return result.converged; });
   if (!allConverged)
   {
-    throw std::runtime_error("Baker minimization did not converge for all systems");
+    const bool anyLBFGS = std::ranges::any_of(systems, [](const System& s) { return s.usesMBX() && s.mbxMinimizationLBFGS; });
+    if (anyLBFGS && outputToFiles) output();
+    throw std::runtime_error(anyLBFGS ? "Minimization did not converge for all systems" :
+                                        "Baker minimization did not converge for all systems");
   }
 }
 
@@ -1158,13 +1262,16 @@ void Minimization::output()
   {
     System& system = systems[systemIndex];
     const MinimizationSystemResult& result = results[systemIndex];
+    if (simulationStage == SimulationStage::Run && systemIndex > runSystemIndex) break;
+    const bool useLBFGS = system.usesMBX() && system.mbxMinimizationLBFGS;
     std::ofstream json(std::format("output/minimization.s{}.json", systemIndex), std::ios::out);
     std::print(json,
-               "{{\n  \"converged\": {},\n  \"iterations\": {},\n  \"initialEnergy\": {:.17g},\n"
+               "{{\n  \"algorithm\": \"{}\",\n  \"converged\": {},\n  \"iterations\": {},\n  \"initialEnergy\": {:.17g},\n"
                "  \"finalEnergy\": {:.17g},\n  \"rmsGradient\": {:.17g},\n  \"maxGradient\": {:.17g},\n"
                "  \"negativeModes\": {},\n  \"zeroModes\": {},\n  \"atomPositions\": [\n",
-               result.converged, result.iterations, result.initialEnergy, result.finalEnergy, result.rmsGradient,
-               result.maxGradient, result.negativeModes, result.zeroModes);
+               useLBFGS ? "L-BFGS" : "Baker", result.converged, result.iterations, result.initialEnergy,
+               result.finalEnergy, result.rmsGradient, result.maxGradient,
+               useLBFGS ? "null" : std::to_string(result.negativeModes), useLBFGS ? "null" : std::to_string(result.zeroModes));
     const std::span<const Atom> atoms = system.spanOfMoleculeAtoms();
     for (std::size_t atom = 0; atom < atoms.size(); ++atom)
     {
@@ -1175,22 +1282,67 @@ void Minimization::output()
     std::print(json, "  ]");
     if (system.usesMBX())
     {
-      // Refresh real-atom gradients also when the result came from a binary checkpoint.
-      const double energy = system.mbxMinimizationEnergyGradient();
+      // A binary checkpoint of an already minimized system stores its coordinates, but no runtime gradient arrays.
+      const auto cell = makeCellMinimizationLayout(system.cellMinimizationType, system.monoclinicAngleType);
+      std::vector<double> finalCellGradient = result.finalCellGradient;
+      double energy{};
+      if (finalCellGradient.size() == cell.size())
+        energy = system.mbxMinimizationEnergyGradient();
+      else
+      {
+        const auto layout = buildMinimizationDofLayout(system.moleculeData, system.components,
+            system.spanOfFrameworkAtoms().size(), cell.size(), system.framework ? &*system.framework : nullptr);
+        std::vector<double> gradient(layout.numDofs());
+        GeneralizedHessian unused;
+        DerivativeResults final{.gradient = gradient, .hessian = unused};
+        evaluateDerivatives(system, layout, {.energy = true, .gradient = true}, final);
+        energy = final.energy - system.pressure * system.simulationBox.volume;
+        finalCellGradient.assign(gradient.begin() + layout.numberOfPositionDofs(), gradient.end());
+      }
       std::print(json,
-                 ",\n  \"mbx\": {{\"boundary\": \"{}\", \"initialEnergyKcalPerMol\": {:.17g}, "
-                 "\"energyKcalPerMol\": {:.17g}, \"gradientsKcalPerMolAngstrom\": [",
-                 system.mbxMinimizationCluster ? "Cluster" : "Periodic",
-                 Units::EnergyToKCalPerMol * result.initialEnergy, Units::EnergyToKCalPerMol * energy);
+                 ",\n  \"mbx\": {{\"boundary\": \"{}\", \"energyKcalPerMol\": {:.17g}, ",
+                 system.mbxMinimizationCluster ? "Cluster" : "Periodic", Units::EnergyToKCalPerMol * energy);
+      if (cell.empty())
+        std::print(json, "\"objective\": \"U\", \"initialEnergyKcalPerMol\": {:.17g}, ",
+                   Units::EnergyToKCalPerMol * result.initialEnergy);
+      else
+      {
+        const double pv = system.pressure * system.simulationBox.volume;
+        std::print(json, "\"objective\": \"U + PV\", \"initialEnthalpyKcalPerMol\": {:.17g}, "
+                         "\"enthalpyKcalPerMol\": {:.17g}, \"pressureVolumeKcalPerMol\": {:.17g}, "
+                         "\"externalPressurePa\": {:.17g}, \"volumeAngstrom3\": {:.17g}, \"cellVectorsAngstrom\": [",
+                   Units::EnergyToKCalPerMol * result.initialEnergy, Units::EnergyToKCalPerMol * (energy + pv),
+                   Units::EnergyToKCalPerMol * pv, system.pressure * Units::PressureConversionFactor, system.simulationBox.volume);
+        const auto& matrix = system.simulationBox.cell;
+        for (std::size_t col = 0; col < 3; ++col)
+          std::print(json, "{}[{:.17g}, {:.17g}, {:.17g}]", col ? ", " : "", matrix.mm[col][0], matrix.mm[col][1], matrix.mm[col][2]);
+        std::print(json, "], \"cellGradientStartIteration\": {}, \"shearDerivativeMethod\": \"{}\", "
+                         "\"initialCellGradientKcalPerMol\": ",
+                   result.cellGradientStartIteration,
+                   cell.size() == 1 ? "not applicable" : (system.mbxNumericalShear ? "central difference" : "virial"));
+        if (result.initialCellGradient.empty()) std::print(json, "null");
+        else writeArray(json, result.initialCellGradient, Units::EnergyToKCalPerMol);
+        std::print(json, ", \"finalCellGradientKcalPerMol\": ");
+        writeArray(json, finalCellGradient, Units::EnergyToKCalPerMol);
+        std::print(json, ", \"fixedPMEGrids\": {}, ", system.mbxMinimizationMeshesJSON());
+      }
+      const auto& ws = system.mbxWaterDerivativeStats;
+      std::print(json, "\"gpuWaterRequested\": {}, \"waterDerivativeTerms\": {}, "
+                       "\"gpuDimerCalls\": {}, \"gpuDispersionCalls\": {}, \"gpuElectrostaticCalls\": {}, "
+                       "\"nativeElectrostaticFallbacks\": {}, \"lastPermanentKcalMol\": {}, "
+                       "\"lastInducedKcalMol\": {}, \"lastIterations\": {}, \"lastResidual\": {}, "
+                       "\"gradientsKcalPerMolAngstrom\": [",
+                 system.mbxMinimizationGPUWater || system.mbxMinimizationWaterTerms != 0,
+                 system.mbxMinimizationWaterTerms, ws[0], ws[1], ws[2], ws[3], ws[4], ws[5], ws[6], ws[7]);
       const auto dynamics = system.spanOfMoleculeDynamics();
       for (std::size_t i = 0; i < dynamics.size(); ++i)
       {
         const double3 g = Units::EnergyToKCalPerMol * dynamics[i].gradient;
         std::print(json, "{}[{:.17g}, {:.17g}, {:.17g}]", i == 0 ? "" : ", ", g.x, g.y, g.z);
       }
+      const auto gpuTrimerCalls = system.mbxMinimizationGPUWaterTrimerCalls ? system.mbxMinimizationGPUWaterTrimerCalls->load() : 0uz;
       std::print(json, "], \"threeBodyBackend\": \"{}\", \"gpuWaterTrimerEnergyGradientCalls\": {}}}",
-                 system.mbxMinimizationGPUWaterTrimerCalls ? "CUDA" : "CPU",
-                 system.mbxMinimizationGPUWaterTrimerCalls ? system.mbxMinimizationGPUWaterTrimerCalls->load() : 0uz);
+                 gpuTrimerCalls != 0 ? "CUDA" : "CPU", gpuTrimerCalls);
     }
     if (result.elasticConstants)
     {

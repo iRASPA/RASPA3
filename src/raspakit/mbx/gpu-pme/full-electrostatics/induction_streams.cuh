@@ -64,16 +64,17 @@ public:
     // The scaled input, real-space tensor rows, and PME splines are produced on the default stream.
     // The child only reads them and writes parts. Only the joining kernel reads parts and recip.
     template<class Reciprocal,class Real,class Combine,class Fused>
-    void apply(bool split,Reciprocal reciprocal,Real real,Combine combine,Fused fused,cudaStream_t capture=nullptr) {
+    void apply(bool split,Reciprocal reciprocal,Real real,Combine combine,Fused fused,cudaStream_t capture=nullptr,bool firstPME=false) {
         if(capture) {
             // One DAG fork after scaling and one join before combining; the existing
             // nonblocking real stream and events were initialized by the first matvec.
             if(!split){reciprocal();fused();return;}
             checkCuda(cudaEventRecord(scaled_,capture),"capture induction fork");
             checkCuda(cudaStreamWaitEvent(real_,scaled_,0),"capture real dependency");
+            if(firstPME) reciprocal();
             real(real_);
             checkCuda(cudaEventRecord(realDone_,real_),"capture real completion");
-            reciprocal();
+            if(!firstPME) reciprocal();
             checkCuda(cudaStreamWaitEvent(capture,realDone_,0),"capture induction join");
             combine(); return;
         }
@@ -84,9 +85,10 @@ public:
             checkCuda(cudaEventRecord(scaled_,nullptr),"record scaled SCF vector");
             checkCuda(cudaStreamWaitEvent(real_,scaled_,0),"wait for scaled SCF vector");
             try {
+                if(firstPME){stamp(3);reciprocal();stamp(4);}
                 stamp(1,real_);real(real_);stamp(2,real_);
                 checkCuda(cudaEventRecord(realDone_,real_),"record real induction field");
-                stamp(3);reciprocal();stamp(4);
+                if(!firstPME){stamp(3);reciprocal();stamp(4);}
                 checkCuda(cudaStreamWaitEvent(nullptr,realDone_,0),"join induction field branches");
                 // The first mark on the critical path cannot be used as the start of combine:
                 // reciprocal or real may complete last. Subtract the later endpoint below.

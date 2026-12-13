@@ -28,6 +28,10 @@ export struct MinimizationSystemResult
   double maxGradient{};
   std::size_t negativeModes{};
   std::size_t zeroModes{};
+  // Runtime diagnostics in the cell basis; the initial value refers to the current run or restart segment.
+  // Secant history and strain gradients are regenerated after resuming and are not part of the archive format.
+  std::size_t cellGradientStartIteration{};
+  std::vector<double> initialCellGradient, finalCellGradient;
   std::optional<ElasticConstantsResult> elasticConstants{};
   std::optional<NormalModesResult> normalModes{};
   std::optional<PhononDispersionResult> phononDispersion{};

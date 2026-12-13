@@ -12,6 +12,15 @@ extern "C" {
  */
 int raspa_gpu_water_trimer_energy_gradient(const double* xyz27, double* energy, double* gradient27);
 
+/* Periodic triplets are imaged by native MBX. Each output row contains
+ * [energy, 27 positive Cartesian derivatives, 9 row-major native MBX virial entries].
+ * One workspace belongs to a single evaluation on the calling thread/device. The
+ * granted batch size can be smaller than requested. Requesting zero probes the device.
+ */
+int raspa_gpu_water_trimer_workspace_create(unsigned int requested, unsigned int* capacity, void** workspace);
+int raspa_gpu_water_trimer_workspace_eval(void* workspace, unsigned int count, const double* xyz, double* result);
+void raspa_gpu_water_trimer_workspace_release(void* workspace);
+
 #ifdef __cplusplus
 }
 #endif

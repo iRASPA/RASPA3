@@ -18,9 +18,10 @@ namespace raspa_pair_pip
 // Non-negative values are part of the CUDA companion ABI.
 enum class Model : int { Native = -1, CO2 = 0, Water = 1, CO2CM590 = 2 };
 
-constexpr Model specialization(raspa_mbx::ModelTraits model, bool framework)
+// Only guest monomers enter this PIP. Fixed framework charges enter the field separately.
+constexpr Model specialization(raspa_mbx::ModelTraits model)
 {
-  if (model.water && !framework) return Model::Water;
+  if (model.water) return Model::Water;
   if (model.co2) return Model::CO2;
   if (model.cm590) return Model::CO2CM590;
   return Model::Native;

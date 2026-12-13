@@ -14,6 +14,9 @@ namespace device_co2
 {
 #include "co2_dimer_generated.cuh"
 }
+#include "../water_solve_request.h"
+extern "C" unsigned mbx_water_current_modes() noexcept;
+namespace raspa_term_returns { bool deferPair(cudaEvent_t); }
 namespace pp
 {
 using full_electrostatics::Buffer;
@@ -25,6 +28,23 @@ struct Slot
 struct Workspace
 {
   Slot slot[4];
+  cudaStream_t side{};
+  cudaEvent_t inputs{}, done{};
+  unsigned long long forks{}, spread{};
+  void prepareSide() {
+    if (!side) checkCuda(cudaStreamCreateWithFlags(&side,cudaStreamNonBlocking),"water dimer stream");
+    if (!inputs) checkCuda(cudaEventCreateWithFlags(&inputs,cudaEventDisableTiming),"water dimer inputs");
+    if (!done) checkCuda(cudaEventCreateWithFlags(&done,cudaEventDisableTiming),"water dimer completion");
+    checkCuda(cudaEventRecord(inputs,nullptr),"record water dimer inputs");
+    checkCuda(cudaStreamWaitEvent(side,inputs,0),"wait on water dimer inputs");
+  }
+  ~Workspace() {
+    if(side) { cudaStreamSynchronize(side); cudaStreamDestroy(side); }
+    if(inputs) cudaEventDestroy(inputs);
+    if(done) cudaEventDestroy(done);
+    if((spread || forks) && std::getenv("RASPA_MBX_CACHE_STATS"))
+        std::fprintf(stderr,"MBX_WATER_DIMER_PATHS forks=%llu spread=%llu\n",forks,spread);
+  }
   Buffer<double> moved, box, inv, result, row;
   Buffer<int> keys, members, count, geometryIds[4];
   Buffer<double> epoch;
@@ -432,14 +452,32 @@ extern "C" int raspa_pair_pip_evaluate_v2(void* opaque, int water, int slot, int
     w.count.reserve(1);
     auto* finished=reinterpret_cast<unsigned int*>(w.count.p);
     double* patch=w.row.p+2*size_t(n);
-    pp::patchIncidentPairs<<<(n+31)/32,32>>>(n,removed,added,water,cutoff*cutoff,
+    const unsigned paths=water==1 ? mbx_water_current_modes() : 0u;
+    // The default stream remains the trimer stream. Wait at the collector,
+    // including before reading any dimer membership data on the host.
+    cudaStream_t stream=nullptr;
+    if(paths & WaterConcurrentPIP) { w.prepareSide(); stream=w.side; }
+    struct SideGuard {
+        cudaStream_t stream;
+        ~SideGuard(){ if(stream) cudaStreamSynchronize(stream); }
+    } pending{stream};
+    const int width=paths & WaterDimerWarps ? 4 : 32;
+    if(width==4) ++w.spread;
+    pp::patchIncidentPairs<<<(n+width-1)/width,width,0,stream>>>(n,removed,added,water,cutoff*cutoff,
       w.slot[base].xyz.p,w.moved.p,w.box.p,w.inv.p,target.xyz.p,patch,w.keys.p,finished,
       members ? w.members.p : nullptr);
-    pp::commitDimerRows<<<n,128>>>(n,prev,removed,added,w.slot[base].energy.p,patch,w.keys.p,
+    pp::commitDimerRows<<<n,128,0,stream>>>(n,prev,removed,added,w.slot[base].energy.p,patch,w.keys.p,
       target.energy.p,w.row.p,w.result.p,finished);
     pp::checkCuda(cudaGetLastError(),"launch changed dimer rows");
+    if(stream) {
+        pp::checkCuda(cudaEventRecord(w.done,stream),"record pending dimer result");
+        if(!raspa_term_returns::deferPair(w.done))
+            pp::checkCuda(cudaStreamWaitEvent(nullptr,w.done,0),"join unbatched dimer");
+        else ++w.forks;
+    }
     double summary[4]{};
     pp::checkCuda(raspa_term_returns::read(raspa_term_returns::Pair,summary,w.result.p,4),"read dimer rows");
+    pending.stream=nullptr;
     values[0]=summary[0]; values[1]=summary[1]; *newPairs=static_cast<int>(summary[2]);
     if (summary[3]!=0.0) return 2;
     if (members) pp::checkCuda(cudaMemcpy(members,w.members.p,n*sizeof(int),cudaMemcpyDeviceToHost),"check dimer row membership");

@@ -1,0 +1,36 @@
+--- a/src/potential/electrostatics/fields.cpp
++++ b/src/potential/electrostatics/fields.cpp
+@@ -36,4 +36,7 @@
+ #include <iomanip>
+ #include "tools/constants.h"
++
++// The real and reciprocal dipolar virials use the same symmetric shear convention.
++extern "C" int mbx_symmetric_dipole_virial_v1() { return 1; }
+
+ namespace elec {
+@@ -1396,9 +1399,9 @@
+             if (virial != 0) {
+                 v11_[0 * mon2_index_end + m] = -rijx * v0_[m] * constants::COULOMB;
+-                v11_[1 * mon2_index_end + m] = -rijx * v1_[m] * constants::COULOMB;
+-                v11_[2 * mon2_index_end + m] = -rijx * v2_[m] * constants::COULOMB;
++                v11_[1 * mon2_index_end + m] = -0.5 * (rijx * v1_[m] + rijy * v0_[m]) * constants::COULOMB;
++                v11_[2 * mon2_index_end + m] = -0.5 * (rijx * v2_[m] + rijz * v0_[m]) * constants::COULOMB;
+
+                 v11_[3 * mon2_index_end + m] = -rijy * v1_[m] * constants::COULOMB;
+-                v11_[4 * mon2_index_end + m] = -rijy * v2_[m] * constants::COULOMB;
++                v11_[4 * mon2_index_end + m] = -0.5 * (rijy * v2_[m] + rijz * v1_[m]) * constants::COULOMB;
+
+                 v11_[5 * mon2_index_end + m] = -rijz * v2_[m] * constants::COULOMB;
+@@ -1743,9 +1746,9 @@
+         for (size_t m = mon2_index_start; m < mon2_index_end; m++) {
+             v[0] += -rijx[m] * individual_gradx[m] * constants::COULOMB;
+-            v[1] += -rijx[m] * individual_grady[m] * constants::COULOMB;
+-            v[2] += -rijx[m] * individual_gradz[m] * constants::COULOMB;
++            v[1] += -0.5 * (rijx[m] * individual_grady[m] + rijy[m] * individual_gradx[m]) * constants::COULOMB;
++            v[2] += -0.5 * (rijx[m] * individual_gradz[m] + rijz[m] * individual_gradx[m]) * constants::COULOMB;
+
+             v[3] += -rijy[m] * individual_grady[m] * constants::COULOMB;
+-            v[4] += -rijy[m] * individual_gradz[m] * constants::COULOMB;
++            v[4] += -0.5 * (rijy[m] * individual_gradz[m] + rijz[m] * individual_grady[m]) * constants::COULOMB;
+
+             v[5] += -rijz[m] * individual_gradz[m] * constants::COULOMB;

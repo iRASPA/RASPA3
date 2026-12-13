@@ -569,13 +569,84 @@ void addPolarizationDerivatives(System& system, const MinimizationDofLayout& lay
 void evaluateMBXDerivatives(System& system, const MinimizationDofLayout& layout, DerivativeCapabilities capabilities,
                             DerivativeResults& results)
 {
-  if (layout.numberOfCellDofs() || capabilities.hessianPositionStrain || capabilities.hessianStrainStrain)
-    throw std::invalid_argument("MBX minimization supports position derivatives at fixed cell only");
+  const bool withCell = layout.numberOfCellDofs() != 0;
+  if (capabilities.hessianPositionStrain || capabilities.hessianStrainStrain ||
+      (withCell && capabilities.hessianPositionPosition))
+    throw std::invalid_argument("Variable-cell MBX minimization requires first derivatives only");
+  if (withCell && (system.mbxMinimizationCluster || !system.mbxMinimizationLBFGS))
+    throw std::invalid_argument("Variable-cell MBX requires periodic L-BFGS minimization");
 
   const std::size_t n = layout.numDofs();
   if (capabilities.gradient && results.gradient.size() != n)
     throw std::invalid_argument("MBX minimization gradient has the wrong size");
-  results.energy = system.mbxMinimizationEnergyGradient();
+  double3x3 strainDerivative{};
+  results.energy = system.mbxMinimizationEnergyGradient(withCell && capabilities.gradient ? &strainDerivative : nullptr);
+  if (withCell)
+  {
+    const double pressureVolume = system.pressure * system.simulationBox.volume;
+    results.energy += pressureVolume;
+    if (capabilities.gradient)
+    {
+      const auto cell = makeCellMinimizationLayout(system.cellMinimizationType, system.monoclinicAngleType);
+      const auto atoms = system.spanOfMoleculeAtoms();
+      const auto dynamics = system.spanOfMoleculeDynamics();
+      // MBX differentiates a fully affine strain. For each rigid body only its center
+      // follows the lattice, so subtract the internal lever arms from that derivative.
+      for (const RigidBodyDofInfo& body : layout.rigidBodies())
+      {
+        const auto& molecule = system.moleculeData[body.moleculeIndex];
+        const double3 center = rigidBodyCenterOfMass(system, body);
+        for (std::size_t i = 0; i < molecule.numberOfAtoms; ++i)
+        {
+          if (layout.atomRigidComDof(body.moleculeIndex, i) != body.base) continue;
+          const auto index = molecule.atomIndex + i;
+          const double3 arm = atoms[index].position - center;
+          const double3 g = dynamics[index].gradient;
+          strainDerivative -= double3x3(arm.x * g, arm.y * g, arm.z * g);
+        }
+      }
+      // In stock MBX 1.4 the real dipole virial copies one triangular product,
+      // but the reciprocal virial uses the symmetric product. Never use the
+      // resulting off-diagonal stress for a cell update. A rotated cell can
+      // mix off-diagonal terms into a lab-frame uniaxial derivative as well.
+      const auto& box = system.simulationBox.cell;
+      const bool rotated = box.ay != 0.0 || box.az != 0.0 || box.bz != 0.0;
+      for (std::size_t a = 0; a < cell.size(); ++a)
+      {
+        const std::size_t index = *layout.cellDof(a);
+        const auto& basis = cell.bases[a];
+        double dU = matrixContraction(strainDerivative, basis);
+        if (system.mbxNumericalShear && cell.size() > 1 && (rotated || basis.trace() == 0.0))
+        {
+          constexpr double h = 1.0e-5;
+          std::vector<double> direction(n, 0.0);
+          const auto displacedEnergy = [&](double strain)
+          {
+            System trial = system;
+            trial.mbxWaterDerivativeStats = {};
+            struct MergeStats
+            {
+              System& dst;
+              const System& src;
+              ~MergeStats()
+              {
+                for (std::size_t k = 0; k < 4; ++k) dst.mbxWaterDerivativeStats[k] += src.mbxWaterDerivativeStats[k];
+                if (src.mbxWaterDerivativeStats[2] > 0.0 || src.mbxWaterDerivativeStats[3] > 0.0 ||
+                    src.mbxWaterDerivativeStats[4] != 0.0 || src.mbxWaterDerivativeStats[5] != 0.0)
+                  std::copy_n(src.mbxWaterDerivativeStats.begin() + 4, 4, dst.mbxWaterDerivativeStats.begin() + 4);
+              }
+            } merge{system, trial};
+            direction[index] = strain;
+            applyGeneralizedDisplacement(trial, layout, direction);
+            trial.checkMinimumImageCutOffs();
+            return trial.mbxMinimizationEnergyGradient();
+          };
+          dU = (displacedEnergy(h) - displacedEnergy(-h)) / (2.0 * h);
+        }
+        results.gradient[index] = dU + pressureVolume * basis.trace();
+      }
+    }
+  }
   const auto project = [&](const System& state, std::span<double> gradient)
   {
     assemblePositionGradient(state, layout, state.spanOfMoleculeAtoms(), state.spanOfMoleculeDynamics(),
@@ -591,6 +662,19 @@ void evaluateMBXDerivatives(System& system, const MinimizationDofLayout& layout,
   // place a rigid translation or rotation just beyond the Baker negative-mode threshold.
   const double h = system.mbxMinimizationCluster ? 5.0e-5 : 2.0e-4;
   System trial = system;
+  trial.mbxWaterDerivativeStats = {};
+  struct MergeHessianStats
+  {
+    System& dst;
+    const System& src;
+    ~MergeHessianStats()
+    {
+      for (std::size_t k = 0; k < 4; ++k) dst.mbxWaterDerivativeStats[k] += src.mbxWaterDerivativeStats[k];
+      if (src.mbxWaterDerivativeStats[2] > 0.0 || src.mbxWaterDerivativeStats[3] > 0.0 ||
+          src.mbxWaterDerivativeStats[4] != 0.0 || src.mbxWaterDerivativeStats[5] != 0.0)
+        std::copy_n(src.mbxWaterDerivativeStats.begin() + 4, 4, dst.mbxWaterDerivativeStats.begin() + 4);
+    }
+  } mergeHessianStats{system, trial};
   std::vector<double> step(n), plus(n), minus(n);
   const auto displacedGradient = [&](std::size_t column, double displacement, std::span<double> gradient)
   {

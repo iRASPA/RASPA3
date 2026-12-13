@@ -16,6 +16,7 @@ __global__ void collect(Sources sources, Record* record) {
     } else if(i<18 && sources.counts) record->counts[i-16]=sources.counts[i-16];
 }
 struct Frame {
+    cudaEvent_t pairDone{};
     Sources sources{}; double* out[4]{}; int* countOut{};
     Callback next{}; void* ctx{}; unsigned mask{}, transfers{};
     cudaError_t failure=cudaSuccess;
@@ -42,10 +43,19 @@ struct Buffers {
     }
 };
 thread_local Buffers buffers;
+bool deferPair(cudaEvent_t ready) {
+    if(!active || active->pairDone || (active->mask & (1u<<Pair))) return false;
+    active->pairDone=ready;
+    return true;
+}
 void flush(Frame& f) {
     if(!f.mask || f.failure!=cudaSuccess)return;
     auto& b=buffers;
     if((f.failure=b.prepare())!=cudaSuccess)return;
+    if(f.pairDone) {
+        if((f.failure=cudaStreamWaitEvent(nullptr,f.pairDone,0))!=cudaSuccess)return;
+        f.pairDone=nullptr;
+    }
     collect<<<1,32>>>(f.sources,b.gpu);
     if((f.failure=cudaGetLastError())!=cudaSuccess)return;
     if((f.failure=cudaMemcpy(b.pinned,b.gpu,sizeof(Record),cudaMemcpyDeviceToHost))!=cudaSuccess)return;

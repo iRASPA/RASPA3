@@ -146,11 +146,28 @@ export struct MBXEngine
     bool gpuFusedDimerRows{};
     bool localMonomerEnergy{};
     bool gpuWaterPairTensorReuse{};
+    bool gpuWaterPermanentPairReuse{};
+    bool gpuInductionWarmStart{};
+    bool gpuInductionDeviceConvergence{};
+    bool gpuInductionBlockCache{};
+    bool gpuWaterElectrostaticNeighborList{};
+    bool gpuOptimizedPMEInterpolation{};
+    bool gpuWaterPMEFirst{};
+    bool gpuWaterPolarizableSitesOnly{};
+    bool gpuWaterConcurrentPIP{};
+    bool gpuWaterPCGFusion{};
+    bool gpuWaterDimerWarps{};
+    bool gpuWaterIncrementalField{};
+    bool gpuWaterESP{};
     bool gpuInductionBatchedChecks{};
     std::optional<bool> gpuCO2SplineReuse;
+    // Ephemeral key for warm starts. Neither pointers nor dipoles are part of a restart.
+    const double* acceptedWaterXYZ{};
+    // Only pressure probes constrain ESP mesh selection to the unstrained cell.
+    const double* espMeshCell{};
     /// Permanent guest and host energy of the block reference, in kcal/mol. Its MBX electrostatics is skipped.
     std::optional<double> guestEwaldPermanent{};
-    using LocalEnergyModes = std::array<bool, 46>;
+    using LocalEnergyModes = std::array<bool, 59>;
     LocalEnergyModes localEnergyModes(bool localWater) const
     {
       return std::array{localWater,
@@ -195,6 +212,19 @@ export struct MBXEngine
                         gpuFusedDimerRows,
                         localMonomerEnergy,
                         gpuWaterPairTensorReuse,
+                        gpuWaterPermanentPairReuse,
+                        gpuInductionWarmStart,
+                        gpuInductionDeviceConvergence,
+                        gpuInductionBlockCache,
+                        gpuWaterElectrostaticNeighborList,
+                        gpuOptimizedPMEInterpolation,
+                        gpuWaterPMEFirst,
+                        gpuWaterPolarizableSitesOnly,
+                        gpuWaterConcurrentPIP,
+                        gpuWaterPCGFusion,
+                        gpuWaterDimerWarps,
+                        gpuWaterIncrementalField,
+                        gpuWaterESP,
                         gpuInductionBatchedChecks,
                         gpuFlexibleWaterElectrostatics,
                         flexibleWater,
@@ -242,6 +272,8 @@ export struct MBXEngine
 
   /// Whether this build can evaluate MBX.
   [[nodiscard]] static bool available() noexcept;
+  /// Isolated MB-pol deformation energy in kcal/mol. Input contains O,H,H in angstroms.
+  [[nodiscard]] static double waterDeformation(const std::array<double, 9>& xyz);
   bool performanceTracking{};
 
   /// Whether this build has the gradients of the energy without mutual induction (it has with the MBX sources
@@ -253,7 +285,7 @@ export struct MBXEngine
 
   /// Check the full CUDA electrostatics route, built-in force field, and periodic cell for the MC cache defaults.
   static bool supportsClusterDefault(const std::string& settings, const Host& host, bool framework,
-                                     bool nativeCG = false);
+                                     bool nativeCG = false, bool frameworkWater = false);
   static bool supportsReciprocalDispersion() noexcept;
 
   /// The energy terms of 'configuration' in 'host'. 'bareHostEnergy' is the electrostatic energy of the host
@@ -284,9 +316,13 @@ export struct MBXEngine
 
   /// Native MBX total (including 1B) and its Cartesian derivatives in kcal/mol and kcal/(mol Angstrom).
   /// For minimization of the molecular system without an external host or an MC surrogate.
+  /// An optional virial is overwritten in native MBX order and units (kcal/mol, positive for compression).
+  /// gpuPeriodicWater replaces only the periodic water 3B polynomial with its CUDA energy and derivatives.
   double fullEnergyAndGradients(const std::string& settings, const Host& host, const Configuration& configuration,
                                 std::span<double> gradients, bool isolatedCluster,
-                                std::atomic_size_t* gpuWaterTrimerCalls = nullptr);
+                                std::atomic_size_t* gpuWaterTrimerCalls = nullptr, std::array<double, 9>* virial = nullptr,
+                                bool gpuPeriodicWater = false, unsigned waterTerms = 0,
+                                std::array<double, 8>* waterStats = nullptr);
 
   /// The permanent electrostatic energy of the host charges without any molecule.
   [[nodiscard]] double bareHostEnergy(const std::string& settings, const Host& host);
@@ -301,6 +337,14 @@ export struct MBXEngine
   /// The largest of the real-space, two-, three- and four-body cut-offs of 'settings', in Angstrom: the periodic
   /// cell has to hold a sphere of twice this radius.
   [[nodiscard]] double largestCutOff(const std::string& settings);
+
+  /// Whether the linked native library provides the symmetric real-space dipole virial.
+  [[nodiscard]] static bool symmetricDipoleVirial();
+
+  /// Resolve automatic electrostatics and dispersion PME grids once at the starting periodic cell.
+  /// Entries are electrostatics and dispersion, with zeros for disabled terms and explicit user meshes.
+  [[nodiscard]] static std::array<std::array<int, 3>, 2> minimizationMeshes(const std::string& settings,
+                                                                            const Host& initialHost);
 
   /// Forget everything but the statistics.
   void clear();

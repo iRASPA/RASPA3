@@ -144,7 +144,7 @@ std::array<std::vector<Move::Timing>, std::to_underlying(Move::Types::Count)> Mo
     // ReinsertionCBMC
     std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Ewald, Move::Timing::MBX},
     // PartialReinsertionCBMC
-    std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Ewald},
+    std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Ewald, Move::Timing::MBX},
     // IdentityChangeCBMC
     std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Tail, Move::Timing::Ewald},
     // IdentitySwitchCBMC
