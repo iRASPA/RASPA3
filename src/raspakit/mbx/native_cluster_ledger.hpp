@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -28,6 +29,7 @@ class NativeClusterLedger
   {
     std::array<std::string, 3> models;
     std::array<std::size_t, 3> atoms{};
+    bool operator==(const Family& b) const { return models == b.models && atoms == b.atoms; }
     bool operator<(const Family& b) const
     {
       return models != b.models ? models < b.models : atoms < b.atoms;
@@ -35,11 +37,102 @@ class NativeClusterLedger
   };
   struct Pending
   {
-    std::array<Coordinates,3> xyz;
-    std::vector<Coordinates> keys;
+    std::array<Coordinates, 3> xyz;
+    Coordinates keys;
     std::vector<std::size_t> indices;
   };
-  using Tables = std::map<Family, std::map<Coordinates,double>>;
+  struct FlatClusterTable
+  {
+    static constexpr std::uint32_t empty = std::numeric_limits<std::uint32_t>::max();
+    std::size_t stride{};
+    Coordinates coords;
+    Coordinates values;
+    std::vector<std::uint32_t> buckets;
+
+    static std::uint64_t hashKey(const double* data, std::size_t n)
+    {
+      std::uint64_t h = 0x9e3779b97f4a7c15ull;
+      for (std::size_t i = 0; i < n; ++i)
+      {
+        double v = data[i];
+        if (v == 0.0) v = 0.0;  // canonicalize -0.0 -> +0.0 to match std::map equivalence
+        std::uint64_t bits = 0;
+        std::memcpy(&bits, &v, sizeof(bits));
+        bits ^= bits >> 30;
+        bits *= 0xbf58476d1ce4e5b9ull;
+        bits ^= bits >> 27;
+        bits *= 0x94d049bb133111ebull;
+        bits ^= bits >> 31;
+        h ^= bits + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+      }
+      return h;
+    }
+
+    static bool equalKey(const double* a, const double* b, std::size_t n)
+    {
+      for (std::size_t i = 0; i < n; ++i)
+        if (a[i] != b[i]) return false;
+      return true;
+    }
+
+    void rehash(std::size_t newSize)
+    {
+      buckets.assign(newSize, empty);
+      const std::size_t mask = newSize - 1;
+      const std::size_t count = values.size();
+      for (std::uint32_t id = 0; id < count; ++id)
+      {
+        const double* key = coords.data() + static_cast<std::size_t>(id) * stride;
+        std::size_t slot = static_cast<std::size_t>(hashKey(key, stride)) & mask;
+        while (buckets[slot] != empty) slot = (slot + 1) & mask;
+        buckets[slot] = id;
+      }
+    }
+
+    bool find(const double* key, std::size_t n, double& out) const
+    {
+      if (buckets.empty() || n != stride) return false;
+      const std::size_t mask = buckets.size() - 1;
+      std::size_t slot = static_cast<std::size_t>(hashKey(key, n)) & mask;
+      while (true)
+      {
+        const std::uint32_t id = buckets[slot];
+        if (id == empty) return false;
+        if (equalKey(coords.data() + static_cast<std::size_t>(id) * stride, key, n))
+        {
+          out = values[id];
+          return true;
+        }
+        slot = (slot + 1) & mask;
+      }
+    }
+
+    void emplace(const double* key, std::size_t n, double value)
+    {
+      if (stride == 0) stride = n;
+      if (buckets.empty())
+        rehash(256);
+      else if ((values.size() + 1) * 2 > buckets.size())
+        rehash(buckets.size() * 2);
+      const std::size_t mask = buckets.size() - 1;
+      std::size_t slot = static_cast<std::size_t>(hashKey(key, n)) & mask;
+      while (true)
+      {
+        const std::uint32_t id = buckets[slot];
+        if (id == empty)
+        {
+          const auto nextId = static_cast<std::uint32_t>(values.size());
+          coords.insert(coords.end(), key, key + n);
+          values.push_back(value);
+          buckets[slot] = nextId;
+          return;
+        }
+        if (equalKey(coords.data() + static_cast<std::size_t>(id) * stride, key, n)) return;
+        slot = (slot + 1) & mask;
+      }
+    }
+  };
+  using Tables = std::map<Family, FlatClusterTable>;
   Tables terms_;
   Coordinates cell_;
   double cutoff_{};
@@ -114,9 +207,15 @@ class NativeClusterLedger
     bool newFamily=false;
     std::array<Coordinates,3> r;
     Coordinates key;
+    Family family;
+    bool hasLastFamily = false;
+    Family lastFamily;
+    Tables::iterator lastTable = terms_.end();
+    Pending* lastBatch = nullptr;
     for (std::size_t k=0; k<list.size(); k+=order)
     {
-      Family family;
+      family.atoms = {};
+      for (std::size_t j = order; j < 3; ++j) family.models[j].clear();
       auto& atoms=family.atoms;
       for (std::size_t j=0; j<order; ++j)
       {
@@ -133,33 +232,42 @@ class NativeClusterLedger
       key.clear();
       for (std::size_t j=0; j<order; ++j) key.insert(key.end(),r[j].begin(),r[j].end());
       if (!std::all_of(key.begin(),key.end(),[](double x){return std::isfinite(x);})) return fallback();
-      auto table=terms_.find(family);
-      if (retain && table!=terms_.end())
+      if (!hasLastFamily || !(family == lastFamily))
       {
-        const auto it=table->second.find(key);
-        if (it!=table->second.end())
+        lastFamily = family;
+        lastTable = terms_.find(family);
+        lastBatch = nullptr;
+        hasLastFamily = true;
+      }
+      if (retain && lastTable!=terms_.end())
+      {
+        double cached = 0.0;
+        if (lastTable->second.find(key.data(), key.size(), cached))
         {
           ++reused;
-          energies[k/order]=it->second;
+          energies[k/order]=cached;
           continue;
         }
       }
-      if (retain && table==terms_.end()) newFamily=true;
-      auto& batch=batches[family];
+      if (retain && lastTable==terms_.end()) newFamily=true;
+      if (!lastBatch) lastBatch = &batches[family];
+      auto& batch = *lastBatch;
       for (std::size_t j=0; j<order; ++j)
         batch.xyz[j].insert(batch.xyz[j].end(),r[j].begin(),r[j].end());
-      batch.keys.push_back(key);
+      batch.keys.insert(batch.keys.end(), key.begin(), key.end());
       batch.indices.push_back(k/order);
     }
     for (auto& [family,batch] : batches)
     {
       const auto& id=family.models;
       const auto count=batch.indices.size();
+      const std::size_t keyStride = 3 * (family.atoms[0] + family.atoms[1] + family.atoms[2]);
       Coordinates values(count);
       const auto& x=batch.xyz;
       const bool device=generated && raspa_pip::batch(id[0],id[1],id[2],count,x[0],x[1],x[2],values);
       if (device) gpuTerms+=count;
       if (generated && !device) ++fallbacks;
+      auto* targetTable = retain ? &terms_[family] : nullptr;
       for (std::size_t t=0;t<count;++t)
       {
         if (!device)
@@ -175,10 +283,10 @@ class NativeClusterLedger
         if (!std::isfinite(values[t])) return fallback();
         ++evaluated;
         energies[batch.indices[t]]=values[t];
-        if (retain)
+        if (targetTable)
         {
-          storage_+=batch.keys[t].size();
-          terms_[family].emplace(std::move(batch.keys[t]),values[t]);
+          storage_+=keyStride;
+          targetTable->emplace(batch.keys.data() + t * keyStride, keyStride, values[t]);
         }
       }
     }

@@ -165,8 +165,17 @@ def check_restart_options(binary, root, gpu, pcg):
     replay("restart-trimer-cache", {"mbxgpuwatertrimers": True}, "require MBXWaterTrimerCache on restart.")
     for index, (key, value) in enumerate((("MBXGPUWaterDampingTable", True), ("mbxgpuwaterdampingtable", True),
                                           ("mbxgpuinductionpollinterval", 2))):
-        replay(f"unsupported-{index}", {key: value}, "is unsupported with MBXFlexibleWater.", resume=False)
-    replay("fresh-missing-mode", {"MBXUseGPUPME": True}, "Use MBXGPUFlexibleWaterElectrostatics", resume=False)
+        # Solver controls now work for molecular PCG. They still need the CUDA device.
+        replay(f"no-device-{index}", {key: value, "MBXGPUFlexibleWaterElectrostatics": True,
+                                       "MBXUseGPUPME": False}, "requires MBXFlexibleWater and GPU PME", resume=False)
+    if gpu:
+        replay("fresh-missing-mode", {"MBXUseGPUPME": True}, "Use MBXGPUFlexibleWaterElectrostatics", resume=False)
+        replay("no-tensor", {"MBXGPUFlexibleWaterElectrostatics": True, "MBXUseGPUPME": True,
+                             "MBXGPUWaterPermanentPairReuse": True}, "requires water GPU electrostatics", resume=False)
+        replay("no-pcg", {"MBXGPUFlexibleWaterElectrostatics": True, "MBXUseGPUPME": True,
+                           "MBXGPUInductionGraph": True}, "require bulk MC", resume=False)
+    replay("no-da", {"MBXWaterOneBodyDA": True, "MBXDelayedAcceptance": False},
+           "requires delayed acceptance", resume=False)
 
 
 def water(center, length, angle):

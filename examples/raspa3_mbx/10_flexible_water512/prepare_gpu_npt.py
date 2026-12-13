@@ -21,7 +21,8 @@ SWITCHES = {
 }
 
 
-def prepare(source, destination, equilibration=1, production=5, disabled=(), dipole_tolerance=None, volume_da=False):
+def prepare(source, destination, equilibration=1, production=5, disabled=(), dipole_tolerance=None,
+            volume_da=False, preset=None, automatic=False):
     if dipole_tolerance is not None and (not math.isfinite(dipole_tolerance) or dipole_tolerance <= 0.0):
         raise ValueError("dipole tolerance must be positive and finite")
     deck = json.loads((source / "simulation.json").read_text(encoding="utf-8"))
@@ -43,6 +44,25 @@ def prepare(source, destination, equilibration=1, production=5, disabled=(), dip
                   PrintEnergyTerms=True, MBXBufferedEnergyLog=True, MBXKeepCacheOnCheckpointWrite=True,
                   VolumeMoveProbability=0.002, ExternalPressure=100000.0, ExternalTemperature=298.0,
                   MBXPerformanceSummary=True)
+    if preset is not None:
+        if preset not in ("pme", "esp"):
+            raise ValueError("Expected pme or esp")
+        if set(disabled) - {"checkpoint-cache", "buffered-log"}:
+            raise ValueError("The matched water presets require the full GPU and delayed-acceptance paths")
+        system.update(
+            MBXLocalMonomerEnergy=True, MBXMutualInduction=True, MBXWaterOneBodyDA=True,
+            MBXWaterCBMCSharedNeighbors=True, MBXVolumeDelayedAcceptance=True,
+            MBXGPUInductionGeometryGuess=True, MBXGPUWaterPairTensorReuse=True,
+            MBXGPUWaterPermanentPairReuse=True, MBXGPUInductionGraph=True,
+            MBXGPUInductionBatchedChecks=True, MBXGPUInductionStreamOverlap=True,
+            MBXGPUWaterDampingTable=True, MBXGPUPrelayoutInfluence=True,
+            MBXGPUInductionWarmStart=True, MBXGPUInductionDeviceConvergence=True,
+            MBXGPUInductionPollInterval=0, MBXGPUWaterPMEFirst=True,
+            MBXGPUWaterPolarizableSitesOnly=True, MBXGPUWaterConcurrentPIP=True,
+            MBXGPUWaterPCGFusion=True, MBXGPUWaterDimerWarps=True,
+            MBXGPUWaterIncrementalField=True, MBXGPUWaterESP=(preset == "esp"),
+        )
+        deck["Components"][0].update(PartialReinsertionProbability=0.25, NumberOfTrialMolecules=4)
     for feature in disabled:
         for key in SWITCHES[feature]:
             system[key] = False
@@ -65,6 +85,20 @@ def prepare(source, destination, equilibration=1, production=5, disabled=(), dip
         mbx["MBX"]["dipole_tolerance"] = dipole_tolerance
     elif system["MBXGPUInductionMolecularPCG"]:
         mbx["MBX"]["dipole_tolerance"] = 1e-22
+    if automatic:
+        if preset is None:
+            raise ValueError("--auto requires --preset pme or esp")
+        # Keep the force field and proposal settings independent of the device.
+        for key in list(system):
+            if key.startswith("MBXGPU") or key in {
+                "MBXUseGPUPME", "MBXAcceptedDimerCache", "MBXLocalMonomerEnergy",
+                "MBXLocalRealSpaceDispersion", "MBXLocalWaterClusters",
+                "MBXWaterTrimerIncidentList", "MBXWaterTrimerCache", "MBXReuseStateEnergy",
+            }:
+                del system[key]
+        system.update(MBXAcceleration="Auto", MBXDevice="CUDA", MBXElectrostatics=preset.upper())
+        if preset == "pme":
+            system["MBXGPUFlexibleWaterPressureVirial"] = True
     inputs = [source / name for name in ("h2o.json", "start.json")]
     for item in inputs:
         if not item.is_file():
@@ -84,7 +118,12 @@ if __name__ == "__main__":
     parser.add_argument("--disable", choices=SWITCHES, nargs="+", default=[], help="turn off the named features")
     parser.add_argument("--dipole-tolerance", type=float, help="squared residual tolerance for the induced dipoles")
     parser.add_argument("--volume-da", action="store_true", help="also apply delayed acceptance to volume changes")
+    parser.add_argument("--preset", choices=("pme", "esp"),
+                        help="matched W512 NPT presets with volume DA and partial reinsertion")
+    parser.add_argument("--auto", action="store_true", help="let RASPA select the GPU kernels for the chosen preset")
     args = parser.parse_args()
+    if args.auto and not args.preset:
+        parser.error("--auto requires --preset pme or esp")
     if args.equilibration < 0 or args.production < 1:
         parser.error("equilibration must be nonnegative and production must be positive")
-    prepare(Path(__file__).resolve().parent, args.destination, args.equilibration, args.production, args.disable, args.dipole_tolerance, args.volume_da)
+    prepare(Path(__file__).resolve().parent, args.destination, args.equilibration, args.production, args.disable, args.dipole_tolerance, args.volume_da, args.preset, args.auto)

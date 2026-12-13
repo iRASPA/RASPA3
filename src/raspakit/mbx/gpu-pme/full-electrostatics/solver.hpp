@@ -55,6 +55,7 @@ private:
 
 struct Stats {
     unsigned long long waterExact = 0, waterReference = 0, co2Exact = 0, co2Reference = 0;
+    unsigned long long frameworkWaterExact = 0, frameworkWaterReference = 0;
     unsigned long long iterations = 0, fallback = 0;
     int grid[3] = {};
     double maxResidual = 0;
@@ -63,14 +64,15 @@ struct Stats {
         if (flag && std::strcmp(flag, "1") == 0)
             std::fprintf(stderr, "MBX_GPU_ELEC_STATS water_exact=%llu water_reference=%llu co2_exact=%llu "
                 "co2_reference=%llu scf_iterations=%llu max_converged_residual=%.17g "
-                "grid_a=%d grid_b=%d grid_c=%d fallback=%llu\n", waterExact, waterReference, co2Exact,
-                co2Reference, iterations, maxResidual, grid[0], grid[1], grid[2], fallback);
+                "grid_a=%d grid_b=%d grid_c=%d fallback=%llu "
+                "framework_water_exact=%llu framework_water_reference=%llu\n", waterExact, waterReference, co2Exact,
+                co2Reference, iterations, maxResidual, grid[0], grid[1], grid[2], fallback, frameworkWaterExact, frameworkWaterReference);
     }
 };
 
 // Full real-space kernels visit the nearest periodic image of each pair once.
 inline bool supportedCell(const std::vector<double>& box, const std::vector<double>& inverse,
-                          double cutoff, bool water) {
+                          double cutoff, bool orthorhombicOnly) {
     // The kernels take the pairs of one molecule from the same cut-off sphere as the others: the cut-off has to
     // hold a molecule (O-O of CO2 is 2.33 A).
     if (box.size() != 9 || inverse.size() != 9 || !(cutoff > 3.0) || !std::isfinite(cutoff)) return false;
@@ -85,7 +87,7 @@ inline bool supportedCell(const std::vector<double>& box, const std::vector<doub
         if (!(norm > 0 && 2*cutoff*norm < 1)) return false;
     }
     for (int i : {3, 6, 7})
-        if (!std::isfinite(box[i]) || (water && !(std::abs(box[i]) <= 1.e-10))) return false;
+        if (!std::isfinite(box[i]) || (orthorhombicOnly && !(std::abs(box[i]) <= 1.e-10))) return false;
     return true;
 }
 
@@ -189,7 +191,8 @@ extern "C" bool raspa_mbx_try_cuda_framework_electrostatics(void* system, mbx_gp
     if (!field || !&mbx_gpu_framework_field_set_active || !&mbx_gpu_framework_field_active ||
         !&mbx_gpu_pme_is_enabled || !mbx_gpu_pme_is_enabled() || !mbx_full_electrostatics::requested() ||
         !&mbx_gpu_pme_library_version || mbx_gpu_pme_library_version() != MBX_GPU_PME_ABI_VERSION ||
-        !&mbx_full_co2 || !&mbx_full_co2_reserve_pairs)
+        ((!&mbx_full_co2 || !&mbx_full_co2_reserve_pairs) &&
+         (!&mbx_full_water_framework || !&mbx_full_water_reserve_pairs)))
         return false;
     mbx_full_electrostatics::FrameworkScope framework(field);
     mbx_full_electrostatics::ScalarScope scalar(true);

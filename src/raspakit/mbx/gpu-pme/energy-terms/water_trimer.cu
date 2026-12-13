@@ -10,18 +10,30 @@
 #include <vector>
 #include "water_trimer_model.cuh"
 
+namespace raspa_term_returns { cudaStream_t shortRangeStream() noexcept; }
+
 namespace water_trimer {
-struct Cell { double length[3], inverse[3]; };
+struct Cell { double box[9], inverse[9]; bool diagonal; };
+
+__device__ inline double component(const double* matrix, const double* xyz, int axis) {
+    return matrix[axis]*xyz[0] + matrix[axis+3]*xyz[1] + matrix[axis+6]*xyz[2];
+}
 template<class T> struct Buffer {
     T* p=nullptr;
     size_t capacity=0;
-    bool reserve(size_t n,bool preserve=false) {
+    bool reserve(size_t n,bool preserve=false,cudaStream_t stream=nullptr) {
         if(n<=capacity)return true;
+        if(stream && p && cudaStreamSynchronize(stream)!=cudaSuccess)return false;
         size_t size=std::max(n,capacity+capacity/2);
         T* fresh=nullptr;
         if(cudaMalloc(reinterpret_cast<void**>(&fresh),sizeof(T)*size)!=cudaSuccess)return false;
-        if(preserve && capacity && cudaMemcpy(fresh,p,sizeof(T)*capacity,cudaMemcpyDeviceToDevice)!=cudaSuccess){
-            cudaFree(fresh);return false;
+        if(preserve && capacity){
+            const cudaError_t rc=stream
+                ? cudaMemcpyAsync(fresh,p,sizeof(T)*capacity,cudaMemcpyDeviceToDevice,stream)
+                : cudaMemcpy(fresh,p,sizeof(T)*capacity,cudaMemcpyDeviceToDevice);
+            if(rc!=cudaSuccess || (stream && cudaStreamSynchronize(stream)!=cudaSuccess)){
+                cudaFree(fresh);return false;
+            }
         }
         if(p)cudaFree(p);
         p=fresh;capacity=size;return true;
@@ -32,18 +44,71 @@ struct Workspace {
     int device=-1;
     bool parallel=false;
     Buffer<double> coords,ledger,centers[4],scalar;
+    Buffer<double> snapshots[4];
+    bool resident=false;
+    int changed=-1, validN[4]{};
+    unsigned long long residentPatches=0, residentBases=0, reclaimed=0;
+    size_t previousEnd=0;
     Buffer<int> topology;
+    double* hostCoords=nullptr;
+    size_t hostCoordsCap=0;
+    int* hostTopology=nullptr;
+    size_t hostTopologyCap=0;
+    cudaEvent_t h2dDone=nullptr;
+    bool h2dPending=false;
+    cudaStream_t lastStream=nullptr;
     std::vector<double> mirror;
     unsigned long long calls=0,terms=0,coordBytes=0,indexBytes=0,scalarBytes=0;
     ~Workspace(){
+        if(residentPatches || residentBases || reclaimed)
+            std::fprintf(stderr,"MBX_GPU_TRIMER_SLOTS patches=%llu bases=%llu reclaimed_terms=%llu\n",
+                         residentPatches,residentBases,reclaimed);
         if(calls)std::fprintf(stderr,"MBX_GPU_WATER_TRIMERS calls=%llu new_terms=%llu coordinate_h2d_bytes=%llu index_h2d_bytes=%llu energy_d2h_bytes=%llu\n",
                               calls,terms,coordBytes,indexBytes,scalarBytes);
+        if(lastStream && cudaStreamSynchronize(lastStream)!=cudaSuccess)cudaGetLastError();
+        if(h2dDone)cudaEventDestroy(h2dDone);
+        if(hostCoords)cudaFreeHost(hostCoords);
+        if(hostTopology)cudaFreeHost(hostTopology);
     }
-    bool uploadCoordinates(int n,const double* xyz){
+    bool waitH2D(){
+        if(!h2dPending)return true;
+        if(cudaEventSynchronize(h2dDone)!=cudaSuccess)return false;
+        h2dPending=false;
+        return true;
+    }
+    bool ensurePinnedCoords(size_t count){
+        if(count<=hostCoordsCap)return true;
+        if(!waitH2D())return false;
+        const size_t cap=std::max(count,hostCoordsCap+hostCoordsCap/2);
+        if(hostCoords){cudaFreeHost(hostCoords);hostCoords=nullptr;hostCoordsCap=0;}
+        if(cudaMallocHost(reinterpret_cast<void**>(&hostCoords),cap*sizeof(double))!=cudaSuccess)return false;
+        hostCoordsCap=cap;
+        return true;
+    }
+    bool ensurePinnedTopology(size_t count){
+        if(count<=hostTopologyCap)return true;
+        if(!waitH2D())return false;
+        const size_t cap=std::max(count,hostTopologyCap+hostTopologyCap/2);
+        if(hostTopology){cudaFreeHost(hostTopology);hostTopology=nullptr;hostTopologyCap=0;}
+        if(cudaMallocHost(reinterpret_cast<void**>(&hostTopology),cap*sizeof(int))!=cudaSuccess)return false;
+        hostTopologyCap=cap;
+        return true;
+    }
+    bool uploadCoordinates(int n,const double* xyz,cudaStream_t stream){
         const size_t count=9*size_t(n);
-        if(!coords.reserve(count))return false;
         if(mirror.size()!=count){
-            if(cudaMemcpy(coords.p,xyz,count*sizeof(double),cudaMemcpyHostToDevice)!=cudaSuccess)return false;
+            if(stream){
+                std::memcpy(hostCoords,xyz,count*sizeof(double));
+                if(cudaMemcpyAsync(coords.p,hostCoords,count*sizeof(double),cudaMemcpyHostToDevice,stream)!=cudaSuccess){
+                    mirror.clear();
+                    return false;
+                }
+            } else {
+                if(cudaMemcpy(coords.p,xyz,count*sizeof(double),cudaMemcpyHostToDevice)!=cudaSuccess){
+                    mirror.clear();
+                    return false;
+                }
+            }
             mirror.assign(xyz,xyz+count);coordBytes+=count*sizeof(double);return true;
         }
         // Compare against the actual device geometry. This also detects rollback after a rejected sibling.
@@ -52,7 +117,18 @@ struct Workspace {
             int first=i++;
             while(i<n && std::memcmp(mirror.data()+9*i,xyz+9*i,9*sizeof(double)))++i;
             size_t bytes=size_t(i-first)*9*sizeof(double);
-            if(cudaMemcpy(coords.p+9*first,xyz+9*first,bytes,cudaMemcpyHostToDevice)!=cudaSuccess)return false;
+            if(stream){
+                std::memcpy(hostCoords+9*first,xyz+9*first,bytes);
+                if(cudaMemcpyAsync(coords.p+9*first,hostCoords+9*first,bytes,cudaMemcpyHostToDevice,stream)!=cudaSuccess){
+                    mirror.clear();
+                    return false;
+                }
+            } else {
+                if(cudaMemcpy(coords.p+9*first,xyz+9*first,bytes,cudaMemcpyHostToDevice)!=cudaSuccess){
+                    mirror.clear();
+                    return false;
+                }
+            }
             std::memcpy(mirror.data()+9*first,xyz+9*first,bytes);coordBytes+=bytes;
         }
         return true;
@@ -65,10 +141,26 @@ __device__ inline void image(int i,const int* keys,const double* xyz,Cell cell,d
     // the center unchanged and independently images both neighboring waters to its oxygen.
     for(int j=1;j<=2;++j){
         const double* water=xyz+9*keys[3*i+j];
-        for(int axis=0;axis<3;++axis){
-            double shift=floor((cell.inverse[axis]*water[axis]-cell.inverse[axis]*center[axis])+0.5);
-            for(int atom=0;atom<3;++atom)
-                trimer[j*9+3*atom+axis]=cell.length[axis]*(cell.inverse[axis]*water[3*atom+axis]-shift);
+        if (cell.diagonal) {
+            for(int axis=0;axis<3;++axis){
+                const double inv=cell.inverse[4*axis];
+                const double shift=floor((inv*water[axis]-inv*center[axis])+0.5);
+                for(int atom=0;atom<3;++atom)
+                    trimer[j*9+3*atom+axis]=cell.box[4*axis]*(inv*water[3*atom+axis]-shift);
+            }
+        } else {
+            // In a skew framework cell, translate the entire OHH unit by the
+            // lattice shift of its oxygen, exactly as in GetCloseDimerImage.
+            double shift[3];
+            for (int axis=0;axis<3;++axis)
+                shift[axis]=floor(component(cell.inverse,water,axis)-component(cell.inverse,center,axis)+0.5);
+            for (int atom=0;atom<3;++atom) {
+                double frac[3];
+                for (int axis=0;axis<3;++axis)
+                    frac[axis]=component(cell.inverse,water+3*atom,axis)-shift[axis];
+                for (int axis=0;axis<3;++axis)
+                    trimer[j*9+3*atom+axis]=component(cell.box,frac,axis);
+            }
         }
     }
 }
@@ -130,6 +222,18 @@ extern "C" int raspa_gpu_water_trimer_set_parallel(void* context,int enabled){
     w.parallel=enabled!=0;
     return 0;
 }
+extern "C" int raspa_gpu_water_trimer_resident(void* ctx,int enable,int changed){
+    if(!ctx)return 1;
+    auto& w=*static_cast<water_trimer::Workspace*>(ctx);
+    if(w.resident!=bool(enable)){
+        w.mirror.clear();
+        for(auto& n:w.validN)n=0;
+    }
+    w.resident=bool(enable);w.changed=changed;
+    return 0;
+}
+extern "C" int raspa_gpu_water_trimer_triclinic() { return 1; }
+
 // Packed topology: [3*nnew canonical molecule IDs, nrows centers, nrows+1 row offsets, nrefs term IDs].
 extern "C" int raspa_gpu_water_trimer_state(void* context,int n,const double* xyz,const double* box,const double* inverse,
         int target,int parent,int first,int nnew,int nrows,int nrefs,const int* packed,double* out){
@@ -140,19 +244,89 @@ extern "C" int raspa_gpu_water_trimer_state(void* context,int n,const double* xy
     auto& w=*static_cast<Workspace*>(context);
     int now=-1;if(cudaGetDevice(&now)!=cudaSuccess || (w.device>=0 && w.device!=now))return 2;
     w.device=now;
+    const cudaStream_t stream=raspa_term_returns::shortRangeStream();
+    if(w.lastStream!=stream){
+        if(cudaStreamSynchronize(w.lastStream)!=cudaSuccess)return 2;
+        w.h2dPending=false;
+        w.lastStream=stream;
+    }
+    if(!w.waitH2D())return 2;
+    const size_t coordCount=9*size_t(n);
     const size_t count=3*size_t(nnew)+2*size_t(nrows)+1+nrefs;
-    if(!w.uploadCoordinates(n,xyz) || !w.topology.reserve(count) || !w.ledger.reserve(size_t(first)+nnew,first!=0) ||
-       !w.centers[target].reserve(n) || !w.scalar.reserve(1))return 2;
-    if(cudaMemcpy(w.topology.p,packed,count*sizeof(int),cudaMemcpyHostToDevice)!=cudaSuccess)return 2;
+    // A larger coordinate buffer does not keep its contents. Forget the host mirror first: if a later
+    // allocation fails, the next call at the old population must not skip the upload into that buffer.
+    if(w.coords.capacity<coordCount)w.mirror.clear();
+    if(!w.coords.reserve(coordCount,false,stream) || !w.topology.reserve(count,false,stream) ||
+       !w.ledger.reserve(size_t(first)+nnew,first!=0,stream) ||
+       !w.centers[target].reserve(n,false,stream) || !w.scalar.reserve(1,false,stream))return 2;
+    if(stream){
+        if(!w.ensurePinnedCoords(coordCount) || !w.ensurePinnedTopology(count))return 2;
+        if(!w.h2dDone && cudaEventCreateWithFlags(&w.h2dDone,cudaEventDisableTiming)!=cudaSuccess)return 2;
+    }
+    const auto failAsync=[&](){
+        if(stream && cudaStreamSynchronize(stream)!=cudaSuccess)cudaGetLastError();
+        w.h2dPending=false;
+        return 2;
+    };
+    // Coordinates, center energies and the PIP ledger use the same immutable slots.
+    // The host has checked parent membership, periodic cell and every OHH coordinate.
+    // A rejection needs no reverse H2D copy. Clone the selected device state and
+    // transfer just the one changed OHH, including all three atoms on a rotation.
+    double* activeXYZ=w.coords.p;
+    if(w.resident){
+        if(!w.snapshots[target].reserve(coordCount,false,stream))return failAsync();
+        activeXYZ=w.snapshots[target].p;
+        w.validN[target]=0;
+        const bool patch=parent>=0 && w.validN[parent]==n && w.changed>=0 && w.changed<n;
+        if(patch && cudaMemcpyAsync(activeXYZ,w.snapshots[parent].p,coordCount*sizeof(double),
+                                    cudaMemcpyDeviceToDevice,stream)!=cudaSuccess)return failAsync();
+        const size_t off=patch ? 9*size_t(w.changed) : 0;
+        const size_t bytes=(patch ? 9 : coordCount)*sizeof(double);
+        if(stream){
+            std::memcpy(w.hostCoords,xyz+off,bytes);
+            if(cudaMemcpyAsync(activeXYZ+off,w.hostCoords,bytes,cudaMemcpyHostToDevice,stream)!=cudaSuccess)
+                return failAsync();
+        }else if(cudaMemcpy(activeXYZ+off,xyz+off,bytes,cudaMemcpyHostToDevice)!=cudaSuccess)return 2;
+        ++(patch ? w.residentPatches : w.residentBases);
+        w.validN[target]=n;
+        w.coordBytes+=bytes;
+    }else if(!w.uploadCoordinates(n,xyz,stream))return failAsync();
+    if(parent>=0 && size_t(first)<w.previousEnd)w.reclaimed+=w.previousEnd-size_t(first);
+    w.previousEnd=size_t(first)+nnew;
+    if(stream){
+        std::memcpy(w.hostTopology,packed,count*sizeof(int));
+        if(cudaMemcpyAsync(w.topology.p,w.hostTopology,count*sizeof(int),cudaMemcpyHostToDevice,stream)!=cudaSuccess)return failAsync();
+        if(cudaEventRecord(w.h2dDone,stream)!=cudaSuccess)return failAsync();
+        w.h2dPending=true;
+    } else {
+        if(cudaMemcpy(w.topology.p,packed,count*sizeof(int),cudaMemcpyHostToDevice)!=cudaSuccess)return 2;
+    }
     // A cache hit returns directly on the host, before this interface.
-    if(parent>=0 && cudaMemcpy(w.centers[target].p,w.centers[parent].p,n*sizeof(double),cudaMemcpyDeviceToDevice)!=cudaSuccess)return 2;
+    if(parent>=0){
+        const cudaError_t copyCenters=stream
+            ? cudaMemcpyAsync(w.centers[target].p,w.centers[parent].p,n*sizeof(double),cudaMemcpyDeviceToDevice,stream)
+            : cudaMemcpy(w.centers[target].p,w.centers[parent].p,n*sizeof(double),cudaMemcpyDeviceToDevice);
+        if(copyCenters!=cudaSuccess)return 2;
+    }
     const int* keys=w.topology.p;
-    Cell cell{{box[0],box[4],box[8]},{inverse[0],inverse[4],inverse[8]}};
-    if(nnew && w.parallel)evaluateParallel<<<nnew,128,water_trimer_program::slots*sizeof(double)>>>(keys,w.coords.p,cell,w.ledger.p+first);
-    else if(nnew)evaluateNew<<<(size_t(nnew)+31)/32,32>>>(nnew,keys,w.coords.p,cell,w.ledger.p+first);
-    const int* centers=keys+3*size_t(nnew);const int* offsets=centers+nrows;
-    if(nrows)sumRows<<<(nrows+63)/64,64>>>(nrows,centers,offsets,offsets+nrows+1,w.ledger.p,w.centers[target].p);
-    total<<<1,1>>>(n,w.centers[target].p,w.scalar.p);
+    Cell cell{};
+    std::copy_n(box,9,cell.box);
+    std::copy_n(inverse,9,cell.inverse);
+    cell.diagonal=box[1]==0 && box[2]==0 && box[3]==0 && box[5]==0 && box[6]==0 && box[7]==0;
+    auto* nodes=(nnew && nrows) ? raspa_term_returns::reserveGraphNodes(raspa_term_returns::Trimer,stream) : nullptr;
+    if(nodes){
+        const int* centers=keys+3*size_t(nnew);const int* offsets=centers+nrows;
+        if(w.parallel)nodes[0].set(nnew,128,water_trimer_program::slots*sizeof(double),evaluateParallel,keys,activeXYZ,cell,w.ledger.p+first);
+        else nodes[0].set((size_t(nnew)+31)/32,32,0,evaluateNew,nnew,keys,activeXYZ,cell,w.ledger.p+first);
+        nodes[1].set((nrows+63)/64,64,0,sumRows,nrows,centers,offsets,offsets+nrows+1,w.ledger.p,w.centers[target].p);
+        nodes[2].set(1,1,0,total,n,w.centers[target].p,w.scalar.p);
+    } else {
+      if(nnew && w.parallel)evaluateParallel<<<nnew,128,water_trimer_program::slots*sizeof(double),stream>>>(keys,activeXYZ,cell,w.ledger.p+first);
+      else if(nnew)evaluateNew<<<(size_t(nnew)+31)/32,32,0,stream>>>(nnew,keys,activeXYZ,cell,w.ledger.p+first);
+      const int* centers=keys+3*size_t(nnew);const int* offsets=centers+nrows;
+      if(nrows)sumRows<<<(nrows+63)/64,64,0,stream>>>(nrows,centers,offsets,offsets+nrows+1,w.ledger.p,w.centers[target].p);
+      total<<<1,1,0,stream>>>(n,w.centers[target].p,w.scalar.p);
+    }
     if(cudaGetLastError()!=cudaSuccess || raspa_term_returns::read(raspa_term_returns::Trimer,out,w.scalar.p,1)!=cudaSuccess)return 2;
     ++w.calls;w.terms+=nnew;w.scalarBytes+=sizeof(double);w.indexBytes+=count*sizeof(int);
     return 0;

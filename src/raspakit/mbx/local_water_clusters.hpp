@@ -4,6 +4,7 @@
 
 #include "bblock/system.h"
 #include "water_incident_trimers.hpp"
+#include "local_co2_clusters.hpp"  // Exact ordered nine-coordinate insertion/deletion test.
 #include "potential/3b/x3b-v2x.h"
 #include <memory>
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <cstring>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -28,19 +30,23 @@ inline constexpr auto gpuDimerEnergies = static_cast<void (*)(int, const double*
 
 // Optional energy-only CUDA route. Geometry and trimer membership stay under native MBX control.
 #if defined(__ELF__) && (defined(__clang__) || defined(__GNUC__))
+extern "C" int raspa_gpu_water_trimer_triclinic() __attribute__((weak));
 extern "C" void* raspa_water_trimer_create() __attribute__((weak));
 extern "C" void raspa_water_trimer_destroy(void*) __attribute__((weak));
 extern "C" int raspa_gpu_water_trimer_state(void*, int, const double*, const double*, const double*, int, int,
                                              int, int, int, int, const int*, double*) __attribute__((weak));
 #else
+inline constexpr auto raspa_gpu_water_trimer_triclinic = static_cast<int(*)()>(nullptr);
 inline constexpr auto raspa_water_trimer_create = static_cast<void*(*)()>(nullptr);
 inline constexpr auto raspa_water_trimer_destroy = static_cast<void(*)(void*)>(nullptr);
 inline constexpr auto raspa_gpu_water_trimer_state = static_cast<int(*)(void*, int, const double*, const double*,
     const double*, int, int, int, int, int, int, const int*, double*)>(nullptr);
 #endif
 #if defined(__ELF__) && (defined(__clang__) || defined(__GNUC__))
+extern "C" int raspa_gpu_water_trimer_resident(void*, int, int) __attribute__((weak));
 extern "C" int raspa_gpu_water_trimer_set_parallel(void*, int) __attribute__((weak));
 #else
+inline constexpr auto raspa_gpu_water_trimer_resident=static_cast<int(*)(void*,int,int)>(nullptr);
 inline constexpr auto raspa_gpu_water_trimer_set_parallel=static_cast<int(*)(void*,int)>(nullptr);
 #endif
 inline bool gpuWaterTrimerAvailable() {
@@ -88,11 +94,56 @@ inline bool supported(bblock::System& system) {
     for (const auto& pair : system.GetTTMnrgPairs())
         if (pair.first == "h2o" && pair.second == "h2o") return false;
     const double diameter = 2 * std::max(r2, r3);
-    for (std::size_t i = 0; i < 9; ++i) {
-        if (i % 4 == 0 ? !(box[i] > diameter) : box[i] != 0) return false;
+    // Each pair must have at most one image inside either MBX cluster cutoff.
+    const auto inverse = InvertUnitCell(box);
+    for (std::size_t k = 0; k < 3; ++k) {
+        const double reciprocal = std::hypot(inverse[k], inverse[k+3], inverse[k+6]);
+        if (!(reciprocal > 0 && diameter * reciprocal < 1.0)) return false;
     }
     return true;
 }
+
+inline bool diagonalCell(const std::vector<double>& box) {
+    return box[1]==0 && box[2]==0 && box[3]==0 && box[5]==0 && box[6]==0 && box[7]==0;
+}
+
+// A conservative fractional bound for skew cells. AddClusters still applies the exact radius.
+struct NearbyOxygen {
+    const std::vector<double>& box;
+    const std::vector<double>& inverse;
+    const bool diagonal;
+    double radius2;
+    std::array<double,3> bounds{};
+
+    NearbyOxygen(const std::vector<double>& cell, const std::vector<double>& inv, double cutoff)
+        : box(cell), inverse(inv), diagonal(diagonalCell(cell)) {
+        const auto eps = std::numeric_limits<double>::epsilon();
+        const double radius = cutoff + 64*eps*std::max({box[0],box[4],box[8]});
+        radius2 = radius*radius;
+        if (!diagonal)
+            for (std::size_t k=0; k<3; ++k)
+                bounds[k] = cutoff*std::hypot(inv[k], inv[k+3], inv[k+6]) + 128*eps;
+    }
+
+    bool operator()(const std::vector<double>& xyz, std::size_t a, std::size_t b) const {
+        if (!diagonal) {
+            const double dx=xyz[9*a]-xyz[9*b], dy=xyz[9*a+1]-xyz[9*b+1], dz=xyz[9*a+2]-xyz[9*b+2];
+            for (std::size_t k=0; k<3; ++k) {
+                const double f = inverse[k]*dx + inverse[k+3]*dy + inverse[k+6]*dz;
+                if (std::abs(f-std::nearbyint(f)) > bounds[k]) return false;
+            }
+            return true;
+        }
+        double d2=0;
+        for (std::size_t k=0; k<3; ++k) {
+            const double length=box[4*k];
+            double d=xyz[9*a+k]-xyz[9*b+k];
+            d-=length*std::nearbyint(d/length);
+            d2+=d*d;
+        }
+        return d2<=radius2;
+    }
+};
 
 // At least one edge of a contributing dimer or trimer joins the moved monomer to the native
 // cluster's center, unless the center is the moved monomer itself. A conservative O(N) scan
@@ -105,18 +156,10 @@ inline std::vector<std::size_t> localClusters(const std::vector<double>& xyz, st
     std::vector<std::size_t> centers, first(n), local(n, 1);
     std::vector<int> tags(3 * n);
     std::iota(tags.begin(), tags.end(), 1);
-    const double padding = 64 * std::numeric_limits<double>::epsilon() * std::max({box[0], box[4], box[8]});
-    const double radius = cutoff + padding;
-    for (std::size_t i = 0; i < n; ++i) {
-        first[i] = 3 * i;
-        double d2 = 0;
-        for (std::size_t axis = 0; axis < 3; ++axis) {
-            const double length = box[4 * axis];
-            double d = xyz[9 * i + axis] - xyz[9 * moved + axis];
-            d -= length * std::nearbyint(d / length);
-            d2 += d * d;
-        }
-        if (d2 <= radius * radius) centers.push_back(i);
+    const NearbyOxygen within(box,inverse,cutoff);
+    for (std::size_t i=0; i<n; ++i) {
+        first[i]=3*i;
+        if (within(xyz,i,moved)) centers.push_back(i);
     }
 
     std::vector<std::size_t> clusters;
@@ -294,6 +337,8 @@ class TrimerCache {
         double total{};
         unsigned depth{};  // Updates since the full list of trimers.
         int gpuSlot = -1;
+        std::size_t arenaEnd{};
+        std::vector<double> identity;
         std::size_t termCount{};
     };
 
@@ -378,17 +423,57 @@ class TrimerCache {
         next.byCenter[center] = std::make_shared<const Row>(std::move(row));
     }
 
+    // A stable insertion/deletion preserves the relative tags of every surviving
+    // OHH unit. MBX's trimer center and image are therefore unchanged for all
+    // surviving triples. Never mutate an old row or overwrite its device entries.
+    static std::size_t reindexRows(const State& parent, State& next, std::size_t n,
+                                   const raspa_co2_clusters::Change& change) {
+        const auto reindex = [&](std::size_t id) {
+            return id - (id > change.removed) + (id >= change.added);
+        };
+        std::size_t discarded = 0;
+        next.byCenter.resize(n);
+        if (change.added != raspa_co2_clusters::noMolecule)
+            next.byCenter[change.added] = std::make_shared<const Row>();
+        for (std::size_t i=0; i<parent.byCenter.size(); ++i) {
+            const auto& old = *parent.byCenter[i];
+            if (i == change.removed) {
+                discarded += old.size();
+                continue;
+            }
+            Row row;
+            row.reserve(old.size());
+            for (auto term : old) {
+                if (term.key[1] == change.removed || term.key[2] == change.removed) {
+                    ++discarded;
+                    continue;
+                }
+                for (auto& id : term.key) id = reindex(id);
+                row.push_back(term);
+            }
+            next.byCenter[reindex(i)] = std::make_shared<const Row>(std::move(row));
+        }
+        return discarded;
+    }
+
 public:
     // oldTermsReused counts removed incident entries whose old-state energy was available.
     // unchangedTermsRetained includes all untouched entries, including shared complete rows.
     std::size_t oldTermsReused{}, newTermsEvaluated{}, fullRebuildTerms{}, unchangedTermsRetained{};
 
     double evaluate(bblock::System& system, std::size_t& updates, std::size_t& rebuilds, bool gpuWaterTrimers=false,
-                    bool incidentList=false, bool parallelPIP=false) {
+                    bool incidentList=false, bool parallelPIP=false, bool resident=false,
+                    const std::vector<double>& retained = {}, const std::vector<double>& candidate = {}) {
         if (gpuWaterTrimers && !gpuWaterTrimerAvailable())
             throw std::runtime_error("MBXGPUWaterTrimers requires the CUDA water trimer companion");
         const auto box = system.GetBox(), inverse = InvertUnitCell(box);
         const double cutoff = system.Get3bCutoff();
+        if (!diagonalCell(box)) {
+            // The incident shortcut and pre-triclinic CUDA companions assume an orthogonal box.
+            incidentList = false;
+            if (gpuWaterTrimers && (!raspa_gpu_water_trimer_triclinic || !raspa_gpu_water_trimer_triclinic()))
+                throw std::invalid_argument("Skew cells require the triclinic CUDA water trimer companion");
+        }
         // Device slots are private to this cache. An independent copy starts its own epoch.
         if (box_ != box || cutoff_ != cutoff || gpuMode_!=gpuWaterTrimers || (gpu_ && !gpu_.unique())) {
             states_.clear();
@@ -419,6 +504,18 @@ public:
         systools::FixMonomerCoordinates(xyz, box, inverse, std::vector<std::size_t>(n, 3), first);
         system.SetPBC(box);
 
+        // The device ledger is append-only between rebuilds. Roll back by retaining
+        // the accepted slot and reclaiming only the suffix beyond its last referenced ID.
+        // A missing retained state (e.g. cell change) takes the normal geometry-verified path.
+        if (gpuWaterTrimers && !retained.empty()) {
+            const auto selected=std::find_if(states_.begin(),states_.end(),
+                [&](const State& st){return st.identity==retained;});
+            if (selected!=states_.end()) {
+                std::iter_swap(states_.begin(),selected);
+                states_.resize(1);
+                nextTerm_=states_.front().arenaEnd;
+            }
+        }
         // Keep the accepted parent available across a string of rejected sibling
         // trials. A state from a different phase can differ at several waters.
         constexpr std::size_t maxChanges = 4;
@@ -449,11 +546,37 @@ public:
             }
         }
 
+        // GCMC and TMMC also visit adjacent populations. A full exact match
+        // of all survivors is required, including after a rejected sibling.
+        std::optional<raspa_co2_clusters::Change> population;
+        if (source == states_.end() || moved.size() > 1) {
+            for (auto it=states_.begin(); it!=states_.end(); ++it) {
+                if (it->xyz.size() == xyz.size()) continue;
+                if (auto delta = raspa_co2_clusters::singleChange(it->xyz,xyz)) {
+                    source = it;
+                    population = delta;
+                    break;
+                }
+            }
+        }
         const bool local = source != states_.end();
-        std::vector<bool> changed, affected(n, !local);
+        std::vector<bool> changed, affected(n, !local || population.has_value());
         std::vector<std::size_t> clusters;
         State next;
-        if (local) {
+        const auto beforeRemoved = oldTermsReused;
+        if (population) {
+            std::rotate(states_.begin(), source, source+1);
+            const auto& parent = states_.front();
+            next.depth = parent.depth + 1;
+            oldTermsReused += reindexRows(parent,next,n,*population);
+            if (!gpuWaterTrimers) next.centerEnergy.resize(n);
+            changed.resize(n,false);
+            if (population->added != raspa_co2_clusters::noMolecule) {
+                changed[population->added] = true;
+                clusters = localClusters(xyz,population->added,3,cutoff,box,inverse);
+            }
+            ++updates;
+        } else if (local) {
             std::rotate(states_.begin(), source, source+1);
             const auto& parent = states_.front();
             next.byCenter = parent.byCenter;
@@ -463,18 +586,7 @@ public:
             for (const auto id : moved) changed[id] = true;
             // A native trimer touches a moved water only if its center is itself
             // moved or within cutoff of the moved O in the corresponding state.
-            const double padding = 64 * std::numeric_limits<double>::epsilon() * std::max({box[0],box[4],box[8]});
-            const double r2 = (cutoff+padding)*(cutoff+padding);
-            const auto within = [&](const auto& pos, std::size_t a, std::size_t b) {
-                double d2 = 0;
-                for (std::size_t axis=0; axis<3; ++axis) {
-                    const double length = box[4*axis];
-                    double d = pos[9*a+axis] - pos[9*b+axis];
-                    d -= length * std::nearbyint(d/length);
-                    d2 += d*d;
-                }
-                return d2 <= r2;
-            };
+            const NearbyOxygen within(box,inverse,cutoff);
             std::vector<std::size_t> centers;
             for (std::size_t i=0; i<n; ++i) {
                 bool trial = false;
@@ -513,7 +625,9 @@ public:
         auto& termIDs = scratch.ids;
         int parentSlot=-1;
         if (gpuWaterTrimers) {
-            if (local) parentSlot=states_.front().gpuSlot;
+            // Repack row references across N changes. The old device array has a
+            // different length, but its individual PIP entries remain valid.
+            if (local && !population) parentSlot=states_.front().gpuSlot;
             std::array<bool,4> used{};
             for (const auto& state:states_) used[state.gpuSlot]=true;
             next.gpuSlot=static_cast<int>(std::find(used.begin(),used.end(),false)-used.begin());
@@ -525,17 +639,17 @@ public:
         else newTerms=values(xyz,clusters,box,inverse,changed);
         if (local) newTermsEvaluated += newTerms.size();
         else fullRebuildTerms += newTerms.size();
+        next.identity = candidate;
         next.xyz = std::move(xyz);
         // Sorted by center first. A trimer is stored once, and untouched centers
         // share their entire row with the parent including after trial rollback.
-        const auto beforeRemoved=oldTermsReused;
         auto firstNew = newTerms.begin();
         for (std::size_t i=0; i<n; ++i) {
             if (!affected[i]) continue;
             auto endNew = firstNew;
             while (endNew != newTerms.end() && endNew->key[0] == i) ++endNew;
             Row row;
-            if (gpuWaterTrimers && incidentList && local) {
+            if (gpuWaterTrimers && incidentList && local && !population) {
                 const auto& old = *next.byCenter[i];
                 if (firstNew==endNew && std::none_of(old.begin(),old.end(),
                     [&](const Term& term){return term.touches(changed);})) continue;
@@ -582,11 +696,17 @@ public:
             packed.insert(packed.end(),gpuCenters.begin(),gpuCenters.end());
             packed.insert(packed.end(),rowOffsets.begin(),rowOffsets.end());
             packed.insert(packed.end(),termIDs.begin(),termIDs.end());
+            if (resident && !raspa_gpu_water_trimer_resident)
+                throw std::runtime_error("Resident water state requires the matching CUDA companion");
+            const int changedId=(parentSlot>=0 && moved.size()==1) ? static_cast<int>(moved.front()) : -1;
+            if (raspa_gpu_water_trimer_resident && raspa_gpu_water_trimer_resident(gpu_.get(),resident,changedId))
+                throw std::runtime_error("Unable to configure resident water state");
             const int status=raspa_gpu_water_trimer_state(gpu_.get(),static_cast<int>(n),next.xyz.data(),box.data(),inverse.data(),
                  next.gpuSlot,parentSlot,static_cast<int>(nextTerm_),static_cast<int>(newTerms.size()),
                  static_cast<int>(gpuCenters.size()),static_cast<int>(termIDs.size()),packed.data(),&next.total);
             if (status || !std::isfinite(next.total)) throw std::runtime_error("MBXGPUWaterTrimers energy evaluation failed");
             nextTerm_+=newTerms.size();
+            next.arenaEnd=nextTerm_;
             if (!local) arenaLimit_=std::max<std::size_t>(1u<<20,8*newTerms.size());
             if (const char* flag=std::getenv("MBX_VERIFY_GPU_WATER_TRIMERS"); flag && std::strcmp(flag,"1")==0) {
                 const double reference=system.ThreeBodyEnergy(false);

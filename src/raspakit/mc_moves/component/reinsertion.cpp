@@ -39,7 +39,10 @@ std::optional<RunningEnergy> MC_Moves::reinsertionMove(RandomNumber &random, Sys
 {
   Move::Types move = Move::Types::ReinsertionCBMC;
   MBXStageOneScope stageOne(&system, move,
-                            [&] { return system.usesMBX() && !system.mbxSingleTest(move, selectedComponent); });
+                            [&] {
+                              return system.usesMBX() && !system.mbxBlockClassicalActive &&
+                                     !system.mbxSingleTest(move, selectedComponent);
+                            });
   Component &component = system.components[selectedComponent];
 
   // Increment move counts for reinsertion CBMC statistics.

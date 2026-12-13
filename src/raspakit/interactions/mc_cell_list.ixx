@@ -117,6 +117,8 @@ export struct MCCellList
   // ---- statistics ---------------------------------------------------------------------------------------
   std::size_t numberOfBuilds{0};
   std::size_t numberOfAtomUpdates{0};
+  /// Process-wide monotonic generation bumped on build(), invalidate(), and updateAtoms(); 0 means never built.
+  std::uint64_t generation{0};
 
   /// The grid of 'subdivision' cells per cut-off for this box ('int3(1,1,1)' when it would be disabled).
   [[nodiscard]] static int3 gridForSubdivision(const SimulationBox& simulationBox, double cutOff, int subdivision);
@@ -135,7 +137,7 @@ export struct MCCellList
   void build(std::span<const Atom> atoms, const SimulationBox& simulationBox, double cutOff);
 
   /// Marks the list stale; the next query rebuilds it.
-  void invalidate() { valid = false; }
+  void invalidate();
 
   /// Whether the list describes exactly this atom array, box and cut-off.
   [[nodiscard]] bool isCurrent(std::span<const Atom> atoms, const SimulationBox& simulationBox, double cutOff) const;

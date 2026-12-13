@@ -18,9 +18,10 @@ namespace raspa_pair_pip
 // Non-negative values are part of the CUDA companion ABI.
 enum class Model : int { Native = -1, CO2 = 0, Water = 1, CO2CM590 = 2 };
 
-constexpr Model specialization(raspa_mbx::ModelTraits model, bool framework)
+// Only guest monomers enter this PIP. Fixed framework charges enter the field separately.
+constexpr Model specialization(raspa_mbx::ModelTraits model)
 {
-  if (model.water && !framework) return Model::Water;
+  if (model.water) return Model::Water;
   if (model.co2) return Model::CO2;
   if (model.cm590) return Model::CO2CM590;
   return Model::Native;
@@ -68,7 +69,7 @@ struct Term
 };
 struct State
 {
-  std::vector<double> xyz;
+  std::vector<double> xyz, identity;
   std::vector<Term> terms;
   double total{};
   // Long-double update limits cancellation when propagating individual trial totals.
@@ -153,6 +154,7 @@ class Cache
   Model model_{Model::Native};
   bool gpu_{};
   unsigned mode_{}, epochTrials_{};
+  std::size_t retainedFront_{}, restoredSlot_{};
   bool verifyLists_{flag("MBX_VERIFY_GPU_DIMER_LIST")}, verifyEnergies_{flag("MBX_VERIFY_GPU_DIMER_UPDATES")};
   std::unique_ptr<void, DeviceDelete> device_;
   static int reindex(int k, int removed, int added)
@@ -168,11 +170,15 @@ class Cache
   std::size_t skippedHostRecords{}, compactUpdates{};
   std::size_t linearUpdates{}, deviceListUpdates{}, incrementalUpdates{}, rebases{}, verifiedLists{},
       verifiedEnergies{};
+  std::size_t retainedFront() const noexcept { return retainedFront_; }
+  std::size_t restoredSlots() const noexcept { return restoredSlot_; }
   Cache() = default;
   Cache(Cache&&) noexcept = default;
   Cache& operator=(Cache&&) noexcept = default;
   ~Cache()
   {
+    if ((retainedFront_ || restoredSlot_) && flag("MBX_DIMER_ROUTE_COUNTS"))
+      std::fprintf(stderr, "MBX_GPU_RETAINED_PAIRS front=%zu restored=%zu\n", retainedFront_, restoredSlot_);
     if ((rebuilds || fallbacks) && flag("MBX_DIMER_ROUTE_COUNTS"))
       std::fprintf(stderr,
                    "PIP25 linear_updates=%zu device_list_updates=%zu incremental_updates=%zu rebases=%zu "
@@ -182,7 +188,8 @@ class Cache
   }
   double evaluate(bblock::System& system, Model model, bool gpu, bool modelCutoff = false, bool linear = false,
                   bool deviceList = false, bool incremental = false, bool skipHostRecords = false,
-                  bool compactDeviceList = false, bool fusedRows = false)
+                  bool compactDeviceList = false, bool fusedRows = false,
+                  const std::vector<double>& retained = {}, const std::vector<double>& candidate = {})
   {
     if (model == Model::Native) throw std::invalid_argument("No specialized accepted-dimer polynomial for this model");
     const bool water = model == Model::Water;
@@ -211,6 +218,7 @@ class Cache
       epochTrials_ = 0;
     }
     State trial;
+    trial.identity = candidate;
     trial.xyz = system.GetRealXyz();
     const auto n = trial.xyz.size() / 9;
     if (!n) return 0;
@@ -218,6 +226,19 @@ class Cache
     systools::FixMonomerCoordinates(trial.xyz, cell, inverse, std::vector<std::size_t>(n, 3),
                                     raspa_co2_clusters::firstAtoms(n));
     system.SetPBC(cell);
+    // Commit lazily, even across memo hits. The current accepted state is the authority,
+    // never the last proposed state. Retaining one slot also releases speculative GPU rows.
+    if (gpu && !retained.empty())
+    {
+      const auto selected = std::find_if(states_.begin(), states_.end(),
+                                         [&](const auto& s) { return s.identity == retained; });
+      if (selected != states_.end())
+      {
+        ++(selected == states_.begin() ? retainedFront_ : restoredSlot_);
+        std::iter_swap(states_.begin(), selected);
+        states_.resize(1);
+      }
+    }
     auto parent = states_.end();
     int removed = -1, added = -1;
     for (auto it = states_.begin(); it != states_.end(); ++it)
@@ -326,13 +347,25 @@ class Cache
         std::vector<int> members;
         if (verifyLists_ && deviceList && local && added >= 0) members.resize(n);
         Raspa27Scope p27_device("dimers_GPU_search_and_PIP");
-        status = raspa_pair_pip_evaluate_v2(device_.get(), static_cast<int>(model), trial.slot, local ? parent->slot : -1,
-                                            static_cast<int>(n), local ? static_cast<int>(parent->xyz.size() / 9) : 0,
-                                            removed, added, incoming, cell.data(), inverse.data(), newPairs,
-                                            keys.data(), cutoff, (fusedRows && deviceList && !incremental && !compactDeviceList) ? 3 : (compactDeviceList ? 2 : int(deviceList)), incremental,
-                                            members.empty() ? nullptr : members.data(), value, &newPairs);
+        try
+        {
+          status = raspa_pair_pip_evaluate_v2(device_.get(), static_cast<int>(model), trial.slot, local ? parent->slot : -1,
+                                              static_cast<int>(n), local ? static_cast<int>(parent->xyz.size() / 9) : 0,
+                                              removed, added, incoming, cell.data(), inverse.data(), newPairs,
+                                              keys.data(), cutoff, (fusedRows && deviceList && !incremental && !compactDeviceList) ? 3 : (compactDeviceList ? 2 : int(deviceList)), incremental,
+                                              members.empty() ? nullptr : members.data(), value, &newPairs);
+        }
+        catch (...)
+        {
+          // The companion may have consumed a geometry id before the failure. Drop every retained state,
+          // so that the next call rebuilds the epoch instead of drifting towards an exhausted ledger.
+          states_.clear();
+          epochTrials_ = 0;
+          throw;
+        }
         p27_device.stop();
-        if (status == 2)
+        // Status 1 on a local incremental update means the geometry epoch is full: rebuild like an overflow.
+        if (status == 2 || (status == 1 && local && incremental))
         {
           ++fallbacks;
           states_.clear();

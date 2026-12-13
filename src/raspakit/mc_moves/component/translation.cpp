@@ -47,7 +47,10 @@ std::optional<RunningEnergy> MC_Moves::translationMove(RandomNumber &random, Sys
   std::chrono::steady_clock::time_point time_begin, time_end;
   Move::Types move = Move::Types::Translation;
   MBXStageOneScope stageOne(&system, move,
-                            [&] { return system.usesMBX() && !system.mbxSingleTest(move, selectedComponent); });
+                            [&] {
+                              return system.usesMBX() && !system.mbxBlockClassicalActive &&
+                                     !system.mbxSingleTest(move, selectedComponent);
+                            });
   Component &component = system.components[selectedComponent];
 
   // Randomly select a direction (0 for x, 1 for y, 2 for z)

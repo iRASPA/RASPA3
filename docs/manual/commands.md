@@ -637,7 +637,7 @@ reported separately at the end of the simulation.
 -   `"SimulationType" : "Minimization"`\
     Performs an energy minimization of the initial configuration.
 
-    With `"UseMBX": true`, a fixed molecular box can be minimized on the full
+    With `"UseMBX": true`, a molecular box can be minimized on the full
     MBX potential, including the one-body distortion energy. Supply the starting
     coordinates, set the MC preparation cycles to zero, and specify the
     `MBXSettingsFile`. Flexible molecules can relax internally. The Baker
@@ -655,7 +655,83 @@ reported separately at the end of the simulation.
     model, `"MBXMinimizationGPUWaterTrimer": true` evaluates the three-body
     energy and Cartesian gradient on CUDA. The other terms use native MBX.
     Set this option on each invocation, including a binary continuation.
-    The output reports the backend and its number of successful evaluations.
+    The output reports the backend and the number of trimers evaluated on CUDA.
+
+    The default system options are `"CellType": "Fixed"` and
+    `"MinimizationAlgorithm": "Baker"`. For a large box, select `"LBFGS"`
+    to use analytic atomic gradients and eight displacement–gradient pairs
+    without building a dense Hessian. A periodic variable cell requires L-BFGS.
+    Set `ExternalPressure` in Pa. For example, these entries in `Systems[0]`
+    relax the volume and molecular coordinates at 1 bar.
+
+    ```json
+    {
+      "UseMBX": true,
+      "MBXSettingsFile": "mbx.json",
+      "MBXMinimizationBoundary": "Periodic",
+      "MinimizationAlgorithm": "LBFGS",
+      "CellType": "Isotropic",
+      "ExternalPressure": 100000,
+      "MBXMinimizationGPUWater": true
+    }
+    ```
+
+    The objective is the internal energy at fixed cell and the enthalpy
+    `U + P V` for a variable cell. This is a geometry optimization.
+    `Isotropic` preserves the cell shape, `Anisotropic` allows independent
+    axial strains and `Regular` includes the three shear strains. Rigid
+    molecules follow strain through their centers of mass. Flexible atoms
+    follow the lattice and can also move independently. All trial cells
+    must satisfy the minimum-image cutoff. The optimizer fixes the initial
+    electrostatic and dispersion FFT dimensions during the search. An
+    automatically chosen odd dimension is raised to the next even size
+    with prime factors at most seven. For a fixed-cell reference use the
+    same explicit grids as `mbx.fixedPMEGrids` in the output.
+
+    For periodic pure MB-pol water, select the CUDA derivative routines independently.
+    `MBXMinimizationGPUWater` selects the three-body polynomial.
+    `MBXMinimizationGPUWaterDimer`, `MBXMinimizationGPUWaterDispersion`
+    and `MBXMinimizationGPUWaterElectrostatics` select the two-body polynomial,
+    dispersion and permanent plus induced electrostatics, respectively.
+    `MBXMinimizationMolecularPCG` preconditions the electrostatic solve.
+    All five options default to false. Set them again on binary continuation.
+    The CPU evaluates the monomer deformation, maps the virtual-site gradient
+    to real atoms and applies the geometry-dependent charge derivatives.
+
+    Use the built-in MBX 1.4.0 water parameters, sixth-order splines and
+    even grids. For fixed cells give the selected terms explicit
+    `grid_fftdim_elec` and/or `grid_fftdim_disp` arrays in mbx.json.
+    The CUDA dipole solve uses `dipole_method = cg` and requires enough device
+    memory for the pair buffer in an orthorhombic box with lengths greater than twice
+    the real-space cutoff. If these conditions cease to hold, native MBX
+    evaluates the complete electrostatic term. The minimization JSON
+    records `gpuElectrostaticCalls`, `nativeElectrostaticFallbacks`,
+    `gpuDimerCalls`, `gpuDispersionCalls` and the last squared residual.
+    Check numeric agreement at the desired dipole tolerance before timing.
+
+    In flexible bulk water Monte Carlo the permitted moves are translation,
+    rotation, single-atom displacement, partial CBMC regrowth of one hydrogen
+    and volume change. Keep a positive `BeadDisplacementProbability`.
+    Full-molecule CBMC reinsertion remains disabled. The delayed-acceptance
+    correction includes the MB-pol deformation energy. Leave
+    `ReinsertionProbability` at zero. CUDA minimization options are independent
+    of the Monte Carlo options.
+
+    Stock MBX 1.4 uses different shear conventions for real and reciprocal
+    dipole interactions. With that library RASPA differentiates the energy
+    by central differences for shear and for axial strains in a rotated basis.
+    The [optional MBX patch](../../src/raspakit/mbx/patches/mbx-1.4-symmetric-virial.patch)
+    symmetrizes the real-space tensor. Apply it to a separate MBX 1.4
+    source checkout and rebuild the library. On ELF systems RASPA detects
+    its exported marker and uses the analytic virial. Check
+    `mbx.shearDerivativeMethod` in the output for the selected method.
+
+    On binary continuation, supply the solver and device options again.
+    The cell, coordinates and fixed grids come from the checkpoint. L-BFGS
+    rebuilds its history. `mbx.cellGradientStartIteration` identifies the
+    geometry for the initial cell gradient of the current segment. After
+    a step limit, increase `MaximumNumberOfMinimizationSteps` to continue.
+    Inspect `converged` before using a structure as a minimum.
 
     `"ComputeElasticConstants" : boolean` optionally computes the static,
     relaxed elastic tensor after convergence. The calculation uses the full
@@ -1860,11 +1936,15 @@ reported separately at the end of the simulation.
     Selects molecular block-Jacobi preconditioned conjugate gradients for mutual induction.
     The default is `false` (ordinary conjugate gradients). Requires `MBXUseGPUPME`,
     `MBX_GPU_ELECTROSTATICS=1` and a CUDA companion with PCG support. The full electrostatics
-    path supports a single rigid guest species: bulk MB-pol water (up to 512 molecules) or
-    CO₂ in a rigid framework with a cached framework field, using order-6 PME.
+    path supports bulk MB-pol water (rigid or flexible) or one rigid guest species
+    (MB-pol water or CO₂) in a rigid framework with a cached field, using order-6 PME.
+    Flexible water also requires `MBXGPUFlexibleWaterElectrostatics`. See the
+    [flexible MC settings](../../examples/raspa3_mbx/10_flexible_water512/README.md#optional-acceleration).
     Each PCG solve checks the squared norm of the residual reconstructed from the final dipoles.
     The two solvers can yield different energies at finite tolerance. A binary restart retains
     its solver. Use a coordinate snapshot when changing solvers.
+
+The [five optional water optimizations](../mbx-options.md) apply to scalar flexible-water MC energies with `MBXGPUFlexibleWaterElectrostatics`, `MBXGPUInductionMolecularPCG`, and mutual induction. Specify these execution options in `Systems[]` on each run, including binary restarts. Each defaults to `false`. The solver retains the full periodic residual check. Dipole and neighbor caches are rebuilt after a restart.
 
 See the [GPU mutual induction inputs](../mbx-cbmc-block.md#gpu-mutual-induction) for the optional overlapping CUDA streams (`MBXGPUInductionStreamOverlap`) and the molecular initial guess for water (`MBXGPUInductionGeometryGuess`). Both default to `false`.
 
@@ -3902,6 +3982,12 @@ molecules; do not combine it with insertion/deletion moves.
     `"Partial-reinsertion" : [[fixed atoms], [fixed atoms], ...]`, a list of
     sets of atom indices; each move picks one set at random, keeps those atoms
     where they are, and regrows all other atoms with `CBMC`.
+    For `MBXFlexibleWater`, an empty list selects either hydrogen with equal
+    probability. An explicit fixed set must contain the oxygen and one
+    hydrogen, either `[0,1]` or `[0,2]`. The component option
+    `NumberOfTrialMolecules` controls the number of forward and reverse trials.
+    See [flexible water](../../examples/raspa3_mbx/10_flexible_water512/README.md#partial-cbmc-regrowth).
+
     A fixed set may be disconnected in the bond graph. Fixed atoms on both sides
     of the regrown part make the move a fixed-endpoint (bridging) regrowth: the
     interior segment is grown from one fixed side and its last bead is closed

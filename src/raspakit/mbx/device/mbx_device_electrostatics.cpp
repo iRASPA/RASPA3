@@ -1186,7 +1186,9 @@ extern "C"
                       double alpha, double damping, double gamma34, double coulomb, double tolerance, int maxiter,
                       int exact, double* permanent, double* induced, int* iterations, double* residual)
   {
-    if (nmol > 512 || !box) throw std::invalid_argument("unsupported bulk-water device parameters");
+    // reservePairs checks the dense tensor budget. solve validates the active
+    // site count and indexes both the splines and tensors with checked sizes.
+    if (!box) throw std::invalid_argument("missing bulk-water device cell");
     for (const int k : {1, 2, 3, 5, 6, 7})
     {
       if (!isFiniteDouble(box[k]) || std::abs(box[k]) > 1.e-10)

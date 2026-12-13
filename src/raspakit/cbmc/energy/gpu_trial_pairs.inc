@@ -75,6 +75,13 @@ bool gpuTrialPairs(const CBMC::GrowContext& context, const Component& component,
   // Packed sites depend on the complete input atom values and on type-range eligibility.
   thread_local std::vector<std::byte> frameworkSnapshot;
   thread_local std::size_t frameworkTypes{};
+  thread_local const MCCellList* cachedFrameworkCellList{};
+  thread_local std::uint64_t cachedFrameworkCellGen{};
+  thread_local const Atom* cachedFrameworkData{};
+  thread_local std::size_t cachedFrameworkSize{};
+  thread_local std::size_t cachedFrameworkTypes{};
+  thread_local unsigned long long packedFrameworkVersion{};
+  static std::atomic<unsigned long long> nextPackedFrameworkVersion{1};
   guests.clear(); candidates.clear();
   // Only trial columns were validated in rigidTrialGPUCompatible. Ensure
   // partial regrowth and reordered candidates cannot access another column.
@@ -89,47 +96,104 @@ bool gpuTrialPairs(const CBMC::GrowContext& context, const Component& component,
   }
   static_assert(std::is_trivially_copyable_v<Atom>);
   const auto frameworkBytes = std::as_bytes(std::span<const Atom>(context.frameworkAtoms));
-  const bool reuseFramework = ff.gpuCBMCReusePacking && frameworkTypes == ff.numberOfPseudoAtoms &&
-                              frameworkSnapshot.size() == frameworkBytes.size() &&
-                              (frameworkBytes.empty() ||
-                               std::memcmp(frameworkSnapshot.data(), frameworkBytes.data(), frameworkBytes.size()) == 0);
-  if (!reuseFramework)
+  // System::frameworkCellList() is valid iff all framework atoms are rigid; its monotonic generation
+  // bumps on every build, invalidation, box change, or cutoff change.
+  const bool versionedFramework =
+      ff.gpuCBMCReusePacking && !context.frameworkAtoms.empty() && context.frameworkCellList &&
+      context.frameworkCellList->valid && context.frameworkCellList->generation != 0 &&
+      context.frameworkCellList->numberOfAtoms == context.frameworkAtoms.size();
+  const bool reuseFramework = [&]
+  {
+    if (versionedFramework)
+      return packedFrameworkVersion != 0 && cachedFrameworkCellList == context.frameworkCellList &&
+             cachedFrameworkCellGen == context.frameworkCellList->generation &&
+             cachedFrameworkData == context.frameworkAtoms.data() &&
+             cachedFrameworkSize == context.frameworkAtoms.size() &&
+             cachedFrameworkTypes == ff.numberOfPseudoAtoms;
+    return ff.gpuCBMCReusePacking && packedFrameworkVersion != 0 && frameworkTypes == ff.numberOfPseudoAtoms &&
+           frameworkSnapshot.size() == frameworkBytes.size() &&
+           (frameworkBytes.empty() ||
+            std::memcmp(frameworkSnapshot.data(), frameworkBytes.data(), frameworkBytes.size()) == 0);
+  }();
+  unsigned long long frameworkVersion = 0;
+  if (reuseFramework)
+  {
+    frameworkVersion = packedFrameworkVersion;
+  }
+  else
   {
     // Invalidate before packing: an ineligible trial or a partial failure must not publish its entries.
     frameworkTypes = 0;
     frameworkSnapshot.clear();
+    cachedFrameworkCellList = nullptr;
+    cachedFrameworkCellGen = 0;
+    cachedFrameworkData = nullptr;
+    cachedFrameworkSize = 0;
+    cachedFrameworkTypes = 0;
+    packedFrameworkVersion = 0;
     framework.clear();
+    framework.reserve(context.frameworkAtoms.size());
     for (const Atom& a : context.frameworkAtoms) if (!pack(a,framework)) return false;
-    if (ff.gpuCBMCReusePacking)
+    if (versionedFramework)
+    {
+      cachedFrameworkCellList = context.frameworkCellList;
+      cachedFrameworkCellGen = context.frameworkCellList->generation;
+      cachedFrameworkData = context.frameworkAtoms.data();
+      cachedFrameworkSize = context.frameworkAtoms.size();
+      cachedFrameworkTypes = ff.numberOfPseudoAtoms;
+      packedFrameworkVersion = nextPackedFrameworkVersion.fetch_add(1, std::memory_order_relaxed);
+      frameworkVersion = packedFrameworkVersion;
+    }
+    else if (ff.gpuCBMCReusePacking)
     {
       frameworkSnapshot.resize(frameworkBytes.size());
       if (!frameworkBytes.empty())
         std::memcpy(frameworkSnapshot.data(),frameworkBytes.data(),frameworkBytes.size());
       frameworkTypes = ff.numberOfPseudoAtoms;
+      packedFrameworkVersion = nextPackedFrameworkVersion.fetch_add(1, std::memory_order_relaxed);
+      frameworkVersion = packedFrameworkVersion;
     }
   }
   for (const Atom& a : inputGuests) if (!pack(a,guests)) return false;
 
   thread_local std::vector<Potential> potentials;
-  potentials.clear();
-  for (const auto& p : ff.data)
+  thread_local unsigned long long cachedPotentialsVersion{};
+  thread_local std::size_t cachedPotentialsTypes{};
+  const unsigned long long potentialsVersion = static_cast<unsigned long long>(ff.dataVersion);
+  const bool reusePotentials = potentialsVersion != 0 && cachedPotentialsVersion == potentialsVersion &&
+                               cachedPotentialsTypes == ff.numberOfPseudoAtoms &&
+                               potentials.size() == ff.data.size();
+  if (!reusePotentials)
   {
-    Potential entry{};
-    if (p.type==VDWParameters::Type::LennardJones)
+    cachedPotentialsVersion = 0;
+    cachedPotentialsTypes = 0;
+    potentials.clear();
+    potentials.reserve(ff.data.size());
+    for (const auto& p : ff.data)
     {
-      const double sigma2=p.parameters.y*p.parameters.y;
-      entry={4*p.parameters.x,sigma2*sigma2*sigma2,0.0,p.shift,1,0};
+      Potential entry{};
+      if (p.type==VDWParameters::Type::LennardJones)
+      {
+        const double sigma2=p.parameters.y*p.parameters.y;
+        entry={4*p.parameters.x,sigma2*sigma2*sigma2,0.0,p.shift,1,0};
+      }
+      else if (p.type==VDWParameters::Type::Morse)
+        entry={p.parameters.x,p.parameters.y,p.parameters.z,p.shift,2,0};
+      // Other columns retain a zero placeholder. They cannot be indexed by this batch.
+      potentials.push_back(entry);
     }
-    else if (p.type==VDWParameters::Type::Morse)
-      entry={p.parameters.x,p.parameters.y,p.parameters.z,p.shift,2,0};
-    // Other columns retain a zero placeholder. They cannot be indexed by this batch.
-    potentials.push_back(entry);
+    if (potentialsVersion != 0)
+    {
+      cachedPotentialsVersion = potentialsVersion;
+      cachedPotentialsTypes = ff.numberOfPseudoAtoms;
+    }
   }
   const auto& a=box.cell;
   const auto& b=box.inverseCell;
   const auto& t=ff.ewaldRealSpaceTable;
   const bool table=ff.useCharge && ff.useEwaldRealSpaceTable && t.alpha==ff.EwaldAlpha && !t.coefficients.empty();
   if (table && t.coefficients.size()>static_cast<std::size_t>(std::numeric_limits<int>::max())) return false;
+  const unsigned long long tableVersion = table ? static_cast<unsigned long long>(t.version) : 0ull;
   const Settings settings{
       {a.m11,a.m12,a.m13,a.m21,a.m22,a.m23,a.m31,a.m32,a.m33},
       {b.m11,b.m12,b.m13,b.m21,b.m22,b.m23,b.m31,b.m32,b.m33},
@@ -143,11 +207,12 @@ bool gpuTrialPairs(const CBMC::GrowContext& context, const Component& component,
   const auto packed = timed ? CBMCProfile::Clock::now() : CBMCProfile::Clock::time_point{};
   p27_cbmc_GPU_pack.next("cbmc_GPU_dispatch_and_return");
   double phaseSeconds[3]{};
-  if (!raspa_device_cbmc_pairs_buffered(&settings,framework.data(),static_cast<int>(framework.size()),
+  if (!raspa_device_cbmc_pairs_versioned(&settings,framework.data(),static_cast<int>(framework.size()),
                             guests.data(),static_cast<int>(guests.size()),candidates.data(),static_cast<int>(sets.size()),
                             static_cast<int>(sets.front().size()),potentials.data(),t.coefficients.data(),
                             table ? static_cast<int>(t.coefficients.size()) : 0,results.data(),ff.mbxGPUCBMCResidentGuests,
-                            context.acceptedGuestOwner, timed ? phaseSeconds : nullptr, ff.mbxGPUCBMCBufferedTransfers)) return false;
+                            context.acceptedGuestOwner, timed ? phaseSeconds : nullptr, ff.mbxGPUCBMCBufferedTransfers,
+                            frameworkVersion, potentialsVersion, tableVersion)) return false;
   if (timed)
   {
     if (reuseFramework) ++profile.frameworkHits; else ++profile.frameworkMisses;

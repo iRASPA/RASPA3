@@ -23,3 +23,10 @@ extern "C" MBX_GPU_FRAMEWORK_IMPORT void mbx_gpu_framework_field_set_site_reuse(
 // Activation is scoped by the caller and local to its thread. The handle is not shared.
 extern "C" MBX_GPU_FRAMEWORK_IMPORT mbx_gpu_framework_field* mbx_gpu_framework_field_set_active(mbx_gpu_framework_field*) noexcept;
 extern "C" MBX_GPU_FRAMEWORK_IMPORT mbx_gpu_framework_field* mbx_gpu_framework_field_active() noexcept;
+
+// Coordinates and results reside on the device. Results are owned by the handle
+// and are consumed before the next sample on the same thread.
+extern "C" MBX_GPU_FRAMEWORK_IMPORT void mbx_gpu_framework_field_sample(
+    mbx_gpu_framework_field* f, int nsites, const double* device_xyz, const double* cell, const int* dims,
+    int order, double alpha, double cutoff, const double** device_phi, const double** device_field);
+#define MBX_HAS_RASPA_GPU_WATER_FRAMEWORK 1

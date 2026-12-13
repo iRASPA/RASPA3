@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <map>
 #include <new>
 #include <vector>
 
@@ -27,21 +28,22 @@ struct Workspace {
 
     ~Workspace() {
         if (deviceData) {
-            int active = -1;
-            if (cudaGetDevice(&active) == cudaSuccess && active == device)
-                cudaFree(deviceData);
+            int previous = -1;
+            const bool changed = device >= 0 && cudaGetDevice(&previous) == cudaSuccess && previous != device;
+            if (changed) cudaSetDevice(device);
+            cudaFree(deviceData);
+            if (changed) cudaSetDevice(previous);
         }
     }
 
     bool reserve(std::size_t count, int active) {
-        // A workspace belongs to one device. The caller can use the native CPU
-        // implementation on a context switch, without dereferencing stale GPU data.
-        if (deviceData && device != active) return false;
         if (count <= capacity) return true;
         hostEnergies.resize(count);
         double* fresh = nullptr;
-        if (cudaMalloc(reinterpret_cast<void**>(&fresh), 22 * count * sizeof(double)) != cudaSuccess)
+        if (cudaMalloc(reinterpret_cast<void**>(&fresh), 22 * count * sizeof(double)) != cudaSuccess) {
+            cudaGetLastError();
             return false;
+        }
         if (deviceData) cudaFree(deviceData);
         deviceData = fresh;
         capacity = count;
@@ -52,7 +54,7 @@ struct Workspace {
 }
 
 // Input water arrays contain one O,H,H record per trimer. Output is summed in
-// MBX list order. Nonzero status leaves output unchanged for a native CPU retry.
+// MBX list order. Nonzero status leaves output unchanged and clears sticky CUDA errors.
 extern "C" int raspa_li_water_trimer_batch(std::size_t count, const double* waterA,
                                            const double* waterB, const double* lithium,
                                            double* energy) noexcept
@@ -66,27 +68,34 @@ extern "C" int raspa_li_water_trimer_batch(std::size_t count, const double* wate
     if (!waterA || !waterB || !lithium ||
         count > std::numeric_limits<std::size_t>::max() / (22 * sizeof(double)) ||
         (count - 1) / block >= std::numeric_limits<int>::max()) return 1;
+    const auto fail = [](int code) {
+        cudaGetLastError();
+        return code;
+    };
     int active = -1;
-    if (cudaGetDevice(&active) != cudaSuccess) return 2;
-    thread_local Workspace workspace;
+    if (cudaGetDevice(&active) != cudaSuccess) return fail(2);
+    // One workspace per CUDA device used by this host thread so device switches succeed cleanly.
+    thread_local std::map<int, Workspace> workspaces;
+    Workspace* workspace = nullptr;
     try {
-        if (!workspace.reserve(count, active)) return 2;
+        workspace = &workspaces[active];
+        if (!workspace->reserve(count, active)) return 2;
     } catch (const std::bad_alloc&) {
         return 2;
     }
-    double* a = workspace.deviceData;
+    double* a = workspace->deviceData;
     double* b = a + 9 * count;
     double* li = b + 9 * count;
     double* values = li + 3 * count;
     if (cudaMemcpy(a, waterA, 9*count*sizeof(double), cudaMemcpyHostToDevice) != cudaSuccess ||
         cudaMemcpy(b, waterB, 9*count*sizeof(double), cudaMemcpyHostToDevice) != cudaSuccess ||
-        cudaMemcpy(li, lithium, 3*count*sizeof(double), cudaMemcpyHostToDevice) != cudaSuccess) return 3;
+        cudaMemcpy(li, lithium, 3*count*sizeof(double), cudaMemcpyHostToDevice) != cudaSuccess) return fail(3);
     evaluate<<<static_cast<unsigned>(1 + (count-1)/block), block>>>(count, a, b, li, values);
     if (cudaGetLastError() != cudaSuccess ||
-        cudaMemcpy(workspace.hostEnergies.data(), values, count*sizeof(double),
-                   cudaMemcpyDeviceToHost) != cudaSuccess) return 4;
+        cudaMemcpy(workspace->hostEnergies.data(), values, count*sizeof(double),
+                   cudaMemcpyDeviceToHost) != cudaSuccess) return fail(4);
     double sum = 0.0;
-    for (std::size_t i = 0; i < count; ++i) sum += workspace.hostEnergies[i];
+    for (std::size_t i = 0; i < count; ++i) sum += workspace->hostEnergies[i];
     *energy = sum;
     return 0;
 }

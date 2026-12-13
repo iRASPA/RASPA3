@@ -47,7 +47,9 @@ struct MBXGrandBlockClock
   std::optional<double> retainedInduction;
   // A pending proposal must finish with the reference potential used for its first move.
   bool guestEwaldReference{};
-  double oldGap{};                    // Full minus guest Ewald reference at the block start, in internal energy units.
+  bool classicalReference{};
+  std::optional<bool> pendingGPUPME, pendingHostField;  // Actual numerical modes of the unfinished proposal.
+  double oldGap{};                    // Target minus reference at the block start, in internal energy units.
   std::optional<double> retainedGap;  // Derived again after a restart or a volume move.
   bool restoredGuestEwaldCandidate{};
   double restoredCorrection{};
@@ -141,7 +143,7 @@ export struct MonteCarlo
              std::optional<std::size_t> randomSeed, std::size_t numberOfBlocks, bool outputToFiles);
 
   std::uint64_t versionNumber{
-      3};  ///< Version 3 records the reference and starting energy gap of an unfinished MBX block.
+      4};  ///< Version 4 records the classical reference and numerical modes of an unfinished MBX block.
 
   bool outputToFiles{true};
   RandomNumber random;  ///< Random number generator.

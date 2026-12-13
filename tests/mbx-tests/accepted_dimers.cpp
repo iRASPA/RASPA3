@@ -8,11 +8,11 @@
 using Vec = std::vector<double>;
 using raspa_pair_pip::Model;
 void compare(Model model, bool gpu, bool compact, bool linear, bool list, bool sparse, bool skip = false,
-             bool compactList = false)
+             bool compactList = false, bool skewWater = false)
 {
   const bool water = model == Model::Water;
   const std::string monomer = water ? "h2o" : (model == Model::CO2CM590 ? "co2cm590" : "co2");
-  Vec cell = water ? Vec{27, 0, 0, 0, 27, 0, 0, 0, 27} : Vec{32, 0, 0, -16, 27.7128129211, 0, 0, 0, 27};
+  Vec cell = water && !skewWater ? Vec{27, 0, 0, 0, 27, 0, 0, 0, 27} : Vec{32, 0, 0, -16, 27.7128129211, 0, 0, 0, 27};
   Vec xyz;
   const auto append = [&](Vec& pos, double x, double y, double z)
   {
@@ -42,6 +42,7 @@ void compare(Model model, bool gpu, bool compact, bool linear, bool list, bool s
                      water ? std::vector<std::string>{"O", "H", "H"} : std::vector<std::string>{"C", "O", "O"}, monomer,
                      1, 1 + j / 3);
       s.SetUpFromJson(config);
+      if (skewWater) s.SetExternalChargesAndPositions({0.5, -0.5}, {5., 5., 5., 9., 5., 5.}, {1, 1}, {1001, 1002});
       s.SetPBC(cell);
       s.OneBodyEnergy(false);
     }
@@ -52,8 +53,8 @@ void compare(Model model, bool gpu, bool compact, bool linear, bool list, bool s
         throw std::runtime_error("Scaled CO2 is eligible only for the dimer PIP");
       if (sys[0].ThreeBodyEnergy(false) != 0.0) throw std::runtime_error("Unexpected native co2cm590 trimer energy");
     }
-    const double ref = sys[0].TwoBodyEnergy(false),
-                 val = cache.evaluate(sys[1], model, gpu, compact, linear, list, sparse, skip, compactList);
+    const double ref = sys[0].TwoBodyEnergy(false), val = cache.evaluate(sys[1], model, gpu, compact, linear, list,
+                                                                         sparse, skip, compactList, skewWater && gpu);
     const double diff = std::abs(val - ref);
     maxError = std::max(maxError, diff);
     if (!(diff <= 1e-8))
@@ -149,6 +150,7 @@ int main(int argc, char** argv)
   // Older companions may supply standard dimers without the scaled model.
   if (!gpu || (raspa_pair_pip::raspa_pair_pip_supports_cm590 && raspa_pair_pip::raspa_pair_pip_supports_cm590()))
     compare(Model::CO2CM590, gpu, true, true, gpu, false);
+  compare(Model::Water, gpu, true, true, gpu, false, false, false, true);
   for (Model model : {Model::Water, Model::CO2})
   {
     compare(model, gpu, false, false, false, false);

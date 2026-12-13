@@ -283,3 +283,12 @@ extern "C" void mbx_gpu_framework_field_destroy(mbx_gpu_framework_field* f) noex
     delete f;
     if (switched) cudaSetDevice(previous);
 }
+
+extern "C" void mbx_gpu_framework_field_sample(mbx_gpu_framework_field* f, int nsites, const double* device_xyz,
+    const double* cell, const int* dims, int order, double alpha, double cutoff, const double** device_phi,
+    const double** device_field) {
+    if (!f || nsites <= 0 || !device_xyz || !cell || !dims || !device_phi || !device_field)
+        throw std::invalid_argument("invalid device framework field request");
+    f->evaluate(nsites, reinterpret_cast<const double3*>(device_xyz), cell, dims, order, alpha, cutoff,
+                *device_phi, *device_field);
+}

@@ -1770,6 +1770,31 @@ void System::validateMBX() const
     if (!full || std::string_view(full) != "1")
       throw std::invalid_argument("Set MBX_GPU_ELECTROSTATICS=1 when using MBXGPUFlexibleWaterElectrostatics.");
   }
+  if (mbxMCAcceleration.gpuBulkCO2Electrostatics)
+  {
+    if (framework || hasExternalField || !mbxUseGPUPME || !mbxMutualInduction || components.size() != 1 ||
+        !components.front().rigid || !raspa_mbx::modelTraits(components.front().name).carbonDioxide())
+      throw std::invalid_argument(
+          "MBXGPUBulkCO2Electrostatics requires single-component rigid bulk CO2 or co2cm590 with CUDA PME and mutual "
+          "induction.");
+    const char* full = std::getenv("MBX_GPU_ELECTROSTATICS");
+    if (!full || std::string_view(full) != "1")
+      throw std::invalid_argument("Set MBX_GPU_ELECTROSTATICS=1 when using MBXGPUBulkCO2Electrostatics.");
+  }
+  // The strained energies of the GPU pressure estimator use full CUDA water electrostatics even with CPU trial
+  // energies: refuse here what the first pressure sample of the production would refuse.
+  if (mbxGPURigidWaterPressureVirial &&
+      (mbxFlexibleWater || !mbxUseGPUPME || !mbxMutualInduction || framework || hasExternalField || tmmc.doTMMC ||
+       components.size() != 1 || components.front().swappable || !components.front().rigid ||
+       components.front().name != "h2o" || mbxMCAcceleration.genericElectrostatics ||
+       mbxMCAcceleration.mixedMolecularPCG))
+    throw std::invalid_argument("Rigid GPU pressure requires fixed-N bulk MB-pol water with full CUDA induction.");
+  if (usesIsotropicMBXPressure())
+  {
+    const char* full = std::getenv("MBX_GPU_ELECTROSTATICS");
+    if (!full || std::string_view(full) != "1")
+      throw std::invalid_argument("Set MBX_GPU_ELECTROSTATICS=1 when using GPU isotropic water pressure.");
+  }
   if (mbxFlexibleWater && (framework || hasExternalField || tmmc.doTMMC || !mbxMutualInduction ||
                            mbxCBMCBlockLength.value_or(0) > 0 || mbxBlockGuestEwald.value_or(false)))
     throw std::invalid_argument(
@@ -1781,7 +1806,7 @@ void System::validateMBX() const
     if (mbxFlexibleWater)
     {
       if (move == Move::Types::Translation || move == Move::Types::Rotation || move == Move::Types::BeadDisplacement ||
-          move == Move::Types::VolumeChange)
+          move == Move::Types::PartialReinsertionCBMC || move == Move::Types::VolumeChange)
         continue;
     }
     else if (move == Move::Types::Translation || move == Move::Types::Rotation || move == Move::Types::Swap ||
@@ -1795,6 +1820,40 @@ void System::validateMBX() const
       throw std::runtime_error(std::format("Move '{}' is unsupported with MBX", Move::moveNames[i]));
   }
   validateMBXComponentDefinitions();
+}
+
+namespace
+{
+double3x3 alignMinimizationHost(MBXEngine::Host& host, const double3x3& cell)
+{
+  if (cell.ay == 0.0 && cell.az == 0.0 && cell.bz == 0.0) return double3x3::identity();
+  const double3 x = cell.v[0].normalized();
+  const double3 z = double3::cross(x, cell.v[1]).normalized();
+  const double3x3 frame(x, double3::cross(z, x), z);
+  const double3x3 aligned = frame.transpose() * cell;
+  host.cell = {aligned.ax, 0.0, 0.0, aligned.bx, aligned.by, 0.0, aligned.cx, aligned.cy, aligned.cz};
+  return frame;
+}
+}  // namespace
+
+void System::prepareMBXMinimizationMeshes()
+{
+  auto document = parseMBXSettings(mbxSettings, mbxSettingsFilePath);
+  auto host = mbxHost();
+  alignMinimizationHost(host, simulationBox.cell);
+  const auto meshes = MBXEngine::minimizationMeshes(mbxSettings, host);
+  mbxNumericalShear = !MBXEngine::symmetricDipoleVirial();
+  if (meshes[0][0] > 0) document["MBX"]["grid_fftdim_elec"] = meshes[0];
+  if (meshes[1][0] > 0) document["MBX"]["grid_fftdim_disp"] = meshes[1];
+  mbxSettings = document.dump();
+}
+
+std::string System::mbxMinimizationMeshesJSON() const
+{
+  const auto cfg = parseMBXSettings(mbxSettings, mbxSettingsFilePath).at("MBX");
+  return nlohmann::json{{"electrostatics", cfg.value("grid_fftdim_elec", nlohmann::json::array())},
+                        {"dispersion", cfg.value("grid_fftdim_disp", nlohmann::json::array())}}
+      .dump();
 }
 
 void System::validateMBXMinimization() const
@@ -1820,6 +1879,9 @@ void System::validateMBXMinimization() const
         "MC proposal, scalar cache and surrogate options cannot be used for native MBX minimization");
   for (const auto& [name, enabled] : mbxMCAcceleration.requested)
     if (enabled) throw std::invalid_argument(std::format("MBX minimization does not use the MC option '{}'", name));
+  if ((mbxMinimizationGPUWater || mbxMinimizationWaterTerms) &&
+      (mbxMinimizationCluster || components.size() != 1 || components.front().name != "h2o"))
+    throw std::invalid_argument("MBXMinimizationGPUWater requires a periodic box of pure MB-pol water");
   if (mbxMinimizationCluster)
   {
     const auto config = parseMBXSettings(mbxSettings, mbxSettingsFilePath).at("MBX");
@@ -1878,6 +1940,17 @@ void System::validateMBXMonteCarloConfiguration(bool transitionMatrixDriver) con
   if (!usesMBX()) return;
   validateMBX();
   if (mbxFlexibleWater &&
+      components.front().mc_moves_probabilities.getProbability(Move::Types::PartialReinsertionCBMC) > 0.0)
+  {
+    const auto& water = components.front();
+    if (water.numberOfTrialMolecules == 0)
+      throw std::invalid_argument("Flexible water CBMC requires NumberOfTrialMolecules >= 1");
+    for (const auto& fixed : water.partialReinsertionFixedAtoms)
+      if (fixed.size() != 2 || std::min(fixed[0], fixed[1]) != 0 || std::max(fixed[0], fixed[1]) < 1 ||
+          std::max(fixed[0], fixed[1]) > 2)
+        throw std::invalid_argument("Flexible water CBMC fixes O and one H. Use [0,1] or [0,2].");
+  }
+  if (mbxFlexibleWater &&
       components.front().mc_moves_probabilities.getProbability(Move::Types::BeadDisplacement) == 0.0)
     throw std::invalid_argument(
         "MC with MBXFlexibleWater requires a positive BeadDisplacementProbability "
@@ -1898,21 +1971,74 @@ struct PinnedMBXTrial
   std::optional<double> retained;
   std::optional<double> pending;
   std::array<double, 9> candidate{};
+  // Warm-start content keys of 'kept' and of the pending candidate configuration.
+  std::uint64_t key{}, pendingKey{};
 
   void clearState()
   {
     retained.reset();
     pending.reset();
+    key = pendingKey = 0;
   }
 };
 
 thread_local PinnedMBXTrial pinnedMBXTrial;
+
+// Content keys of MBX configurations for the accepted-state warm start: a sum over molecules of a strong 64-bit
+// mix of (index, nine coordinates), seeded by the cell and the molecule count. An in-place replacement updates a
+// key in O(1). A collision only changes the initial PCG iterate, never the converged tolerance.
+std::uint64_t mixWarmKey(std::uint64_t z)
+{
+  z += 0x9e3779b97f4a7c15ull;
+  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+  z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+  return z ^ (z >> 31);
+}
+std::uint64_t moleculeWarmKey(std::size_t index, const double* xyz)
+{
+  std::uint64_t h = mixWarmKey(0xd1b54a32d192ed03ull * (index + 1));
+  for (std::size_t k = 0; k < 9; ++k) h = mixWarmKey(h ^ std::bit_cast<std::uint64_t>(xyz[k]));
+  return h;
+}
+std::uint64_t cellWarmKey(const std::array<double, 9>& cell, std::size_t molecules)
+{
+  std::uint64_t h = mixWarmKey(0x8cb92ba72f3d8dd7ull ^ molecules);
+  for (const double x : cell) h = mixWarmKey(h ^ std::bit_cast<std::uint64_t>(x));
+  return h;
+}
+std::uint64_t configurationWarmKey(std::span<const double> xyz, const std::array<double, 9>& cell)
+{
+  const std::size_t n = xyz.size() / 9;
+  std::uint64_t key = cellWarmKey(cell, n);
+  for (std::size_t i = 0; i < n; ++i) key += moleculeWarmKey(i, xyz.data() + 9 * i);
+  return key;
+}
 }  // namespace
+
+double System::waterDeformationDifference(std::span<const Atom> trial, std::span<const Atom> current) const
+{
+  // A local proposal energy only. Leave both the target energy and its ledger untouched.
+  const auto monomer = [&](std::span<const Atom> atoms)
+  {
+    if (atoms.size() != 3) throw std::logic_error("Water deformation needs O,H,H");
+    std::array<double, 9> xyz{};
+    for (std::size_t h = 1; h < 3; ++h)
+    {
+      const double3 d = simulationBox.applyPeriodicBoundaryConditions(atoms[h].position - atoms[0].position);
+      xyz[3 * h] = d.x;
+      xyz[3 * h + 1] = d.y;
+      xyz[3 * h + 2] = d.z;
+    }
+    return MBXEngine::waterDeformation(xyz);
+  };
+  return (monomer(trial) - monomer(current)) / Units::EnergyToKCalPerMol;
+}
 
 bool System::beginMBXTrialWindow() const
 {
   if (!mbxMCAcceleration.localMonomerEnergy || !usesMBX() || !mbxDelayedAcceptance || mbxBlockSurrogate ||
-      mbxBlockGuestEwaldActive || tmmc.doTMMC || tmmc.joint || components.size() != 1 || !components[0].rigid ||
+      mbxBlockGuestEwaldActive || tmmc.doTMMC || tmmc.joint || components.size() != 1 ||
+      (!components[0].rigid && !(mbxFlexibleWater && components[0].name == "h2o")) ||
       components[0].hasFractionalMolecule || components[0].atoms.size() != 3 || !reuseMBXEnergies(*this) ||
       (framework && framework->hasMobileAtoms()) ||
       (components[0].name != "co2" && components[0].name != "co2cm590" && components[0].name != "h2o") ||
@@ -1923,7 +2049,10 @@ bool System::beginMBXTrialWindow() const
   for (std::size_t i = 0; i < std::to_underlying(Move::Types::Count); ++i)
   {
     const auto move = static_cast<Move::Types>(i);
-    if (move == Move::Types::Translation || move == Move::Types::Rotation || move == Move::Types::ReinsertionCBMC ||
+    // Flexible water submits all three OHH positions, including the two unchanged atoms.
+    // Its accepted full energy includes the updated 1B deformation energy.
+    if ((mbxFlexibleWater && (move == Move::Types::BeadDisplacement || move == Move::Types::PartialReinsertionCBMC)) ||
+        move == Move::Types::Translation || move == Move::Types::Rotation || move == Move::Types::ReinsertionCBMC ||
         move == Move::Types::Swap || move == Move::Types::SwapCBMC || move == Move::Types::VolumeChange)
       continue;
     if (components.front().mc_moves_probabilities.getProbability(move) > 0.0 ||
@@ -1946,7 +2075,7 @@ bool System::endMBXTrialWindow() const
 
 RunningEnergy System::mbxTrialDifference(std::size_t component, std::optional<std::size_t> replacedMolecule,
                                          std::span<const Atom> trial, const RunningEnergy& shortRange,
-                                         std::array<double, 7>* terms) const
+                                         std::array<double, 7>* terms, std::string* deferredRow) const
 {
   Raspa27Scope p27_trial_difference("trial_difference");
   RunningEnergy result;
@@ -1964,13 +2093,91 @@ RunningEnergy System::mbxTrialDifference(std::size_t component, std::optional<st
   // Both ends must be evaluated by the same physical model, including within a surrogate block.
   // The old-state cache can supply this value even if an accumulated or restored total has drifted.
   auto& window = pinnedMBXTrial;
+  // Pair only the current trial with its actual parent. An adjacent energy log entry can be
+  // another rejected proposal or pressure probe. The live atoms here still represent the parent.
+  auto& diagnostics = mbx.statistics;
+  auto& sink = energyTermsLogSink;
+  const auto trace = [&](std::size_t previousSamples, std::size_t previousSolves)
+  {
+    // Trace the actual molecular trial, including pinned evaluations, without altering its energy path.
+    if (mbxFlexibleWater && !mbxMCAcceleration.probing && terms && replacedMolecule && trial.size() == 3)
+    {
+      const char* enabled = std::getenv("RASPA_MBX_TRACE_FLEX_TRIALS");
+      if (enabled && std::string_view(enabled) == "1")
+        std::println(std::cerr,
+                     "FLEX_TRIAL {} {:.17g} {:.17g} {:.17g} {:.17g} {:.17g} {:.17g} "
+                     "{:.17g} {:.17g} {:.17g} {:.17g} {:.17g} {:.17g}",
+                     *replacedMolecule, result.potentialEnergy() * Units::EnergyToKCalPerMol,
+                     (*terms)[MBXEngine::PermanentElectrostatics], (*terms)[MBXEngine::InducedElectrostatics],
+                     trial[0].position.x, trial[0].position.y, trial[0].position.z, trial[1].position.x,
+                     trial[1].position.y, trial[1].position.z, trial[2].position.x, trial[2].position.y,
+                     trial[2].position.z);
+    }
+    if (!sink.numerical) return;
+    const bool checked = diagnostics.espDeltaU.samples != previousSamples;
+    const bool solved = diagnostics.experimentalPCGSolves != previousSolves;
+    const auto every = mbxMCAcceleration.pcgLogEvery;
+    const bool traceSolver = every && solved && ++sink.pcgTrials % every == 0;
+    if (!checked && !traceSolver) return;
+    const double du = result.potentialEnergy() * Units::EnergyToKCalPerMol;
+    std::string line = std::format("{},{},{},{},{},{},{:.17g},", sink.phase, sink.cycle, sink.step, component,
+                                   diagnostics.espEligible, checked, du);
+    if (checked)
+      line += std::format("{:.17g},{:.17g},{:.17g},{:.17g},{:.17g},{:.17g},{},", du - diagnostics.espDeltaU.last,
+                          diagnostics.espDeltaU.last, diagnostics.espEnergy.last, diagnostics.espPermanent.last,
+                          diagnostics.espInduced.last, mbxMCAcceleration.espWarningThreshold,
+                          std::abs(diagnostics.espDeltaU.last) > mbxMCAcceleration.espWarningThreshold);
+    else
+      line += ",,,,,,,";
+    if (solved)
+      line += std::format("{:.17g},{:.17g},", diagnostics.lastTrialResidual2, diagnostics.lastTrialEnergyCorrection);
+    else
+      line += ",,";
+    if (deferredRow)
+      *deferredRow = std::move(line);
+    else
+    {
+      std::println(*sink.numerical, "{}direct,,,,,,", line);
+      if (!*sink.numerical) throw std::runtime_error("Failed to write " + sink.numericalPath);
+      ++sink.rows;
+    }
+  };
+  const auto checkTrial = [&](std::size_t previousSamples, double oldEnergy)
+  {
+    if (diagnostics.espEnergy.samples == previousSamples) return;
+    const auto start = std::chrono::steady_clock::now();
+    try
+    {
+      const auto reference = MBXEngine::referencePME(mbxSettings, mbxHost(), mbxFrameworkPermanentEnergy,
+                                                     mbxConfiguration(spanOfMoleculeAtoms()), mbxFlexibleWater);
+      const double parentError =
+          oldEnergy * Units::EnergyToKCalPerMol - MBXEngine::retainedEnergy(reference, mbxFlexibleWater);
+      const double error = diagnostics.espEnergy.last - parentError;
+      if (!isFiniteDouble(error)) throw std::runtime_error("non-finite trial error in ESP validation");
+      diagnostics.espDeltaU.observe(error, mbxMCAcceleration.espWarningThreshold);
+      if (std::abs(error) > mbxMCAcceleration.espWarningThreshold && diagnostics.espDeltaU.aboveThreshold == 1)
+        std::println(std::cerr,
+                     "MBX ESP validation warning: signed trial delta U error {:.9e} kcal/mol exceeds "
+                     "the absolute threshold {:.9e} kcal/mol",
+                     error, mbxMCAcceleration.espWarningThreshold);
+    }
+    catch (const std::exception& e)
+    {
+      if (++diagnostics.espReferenceFailures == 1)
+        std::println(std::cerr, "MBX ESP validation warning: CPU PME reference failed ({})", e.what());
+    }
+    diagnostics.espReferenceSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  };
   if (window.owner == this && component == 0 && replacedMolecule && trial.size() == 3)
   {
     if (mbx.performanceTracking) ++mbx.statistics.perfPinnedQueries;
     if (!window.retained)
     {
       window.kept = mbxConfiguration(spanOfMoleculeAtoms());
-      window.retained = mbxEnergyPrepared(0, {}, {}, nullptr, false, &window.host, &window.kept);
+      const auto molecules = static_cast<int>(window.kept.xyz.size() / 9);
+      window.key = configurationWarmKey(window.kept.xyz, window.host.cell);
+      const MBXWarmKey self{window.key, window.key, molecules, -1, -1};
+      window.retained = mbxEnergyPrepared(0, {}, {}, nullptr, false, &window.host, &window.kept, &self);
     }
     if (*replacedMolecule >= window.kept.xyz.size() / 9)
       throw std::out_of_range("MBX trial molecule is outside the pinned configuration");
@@ -1983,10 +2190,19 @@ RunningEnergy System::mbxTrialDifference(std::size_t component, std::optional<st
       window.candidate[3 * i + 1] = trial[i].position.y;
       window.candidate[3 * i + 2] = trial[i].position.z;
     }
+    const auto previousSamples = diagnostics.espEnergy.samples;
+    const auto previousPairs = diagnostics.espDeltaU.samples;
+    const auto previousSolves = diagnostics.experimentalPCGSolves;
     std::copy(window.candidate.begin(), window.candidate.end(), xyz);
+    const auto molecule = static_cast<int>(*replacedMolecule);
+    window.pendingKey = window.key - moleculeWarmKey(*replacedMolecule, saved.data()) +
+                        moleculeWarmKey(*replacedMolecule, window.candidate.data());
+    const MBXWarmKey moveKey{window.key, window.pendingKey, static_cast<int>(window.kept.xyz.size() / 9), molecule,
+                             molecule};
     try
     {
-      window.pending = mbxEnergyPrepared(component, replacedMolecule, trial, terms, false, &window.host, &window.kept);
+      window.pending =
+          mbxEnergyPrepared(component, replacedMolecule, trial, terms, false, &window.host, &window.kept, &moveKey);
     }
     catch (...)
     {
@@ -1996,25 +2212,19 @@ RunningEnergy System::mbxTrialDifference(std::size_t component, std::optional<st
     }
     std::copy(saved.begin(), saved.end(), xyz);
     result.mbxEnergy = *window.pending - *window.retained;
+    if (mbxMCAcceleration.espValidationEvery) checkTrial(previousSamples, *window.retained);
+    trace(previousPairs, previousSolves);
     return result;
   }
   // Population-changing proposals re-establish the exact parent from live atoms.
   if (window.owner == this) window.clearState();
   const double oldMBXEnergy = mbxEnergy();
+  const auto previousSamples = diagnostics.espEnergy.samples;
+  const auto previousPairs = diagnostics.espDeltaU.samples;
+  const auto previousSolves = diagnostics.experimentalPCGSolves;
   result.mbxEnergy = mbxEnergy(component, replacedMolecule, trial, terms) - oldMBXEnergy;
-  if (mbxFlexibleWater && terms && replacedMolecule && trial.size() == 3)
-  {
-    const char* trace = std::getenv("RASPA_MBX_TRACE_FLEX_TRIALS");
-    if (trace && std::string_view(trace) == "1")
-      std::println(std::cerr,
-                   "FLEX_TRIAL {} {:.17g} {:.17g} {:.17g} {:.17g} {:.17g} {:.17g} "
-                   "{:.17g} {:.17g} {:.17g} {:.17g} {:.17g} {:.17g}",
-                   *replacedMolecule, result.potentialEnergy() * Units::EnergyToKCalPerMol,
-                   (*terms)[MBXEngine::PermanentElectrostatics], (*terms)[MBXEngine::InducedElectrostatics],
-                   trial[0].position.x, trial[0].position.y, trial[0].position.z, trial[1].position.x,
-                   trial[1].position.y, trial[1].position.z, trial[2].position.x, trial[2].position.y,
-                   trial[2].position.z);
-  }
+  if (mbxMCAcceleration.espValidationEvery) checkTrial(previousSamples, oldMBXEnergy);
+  trace(previousPairs, previousSolves);
   return result;
 }
 
@@ -2181,56 +2391,90 @@ System::MBXGuestEwaldGap System::mbxGuestEwaldGap() const
   const auto host = mbxHost();
   if (const auto reason = guestEwaldIneligibility(*this, host); !reason.empty()) throw std::runtime_error(reason);
   const auto configuration = mbxConfiguration(spanOfMoleculeAtoms());
-  const MBXEngine::Options options{.hostField = blockUsesHostField(*this),
-                                   .reuseSiteFields = mbxReuseFrameworkSiteFields.value_or(false),
-                                   .reuseEnergies = reuseMBXEnergies(*this),
-                                   .gpuPME = mbxUseGPUPME,
-                                   .flexibleWater = mbxFlexibleWater,
-                                   .gpuFlexibleWaterElectrostatics = mbxGPUFlexibleWaterElectrostatics,
-                                   .localWaterClusters = mbxMCAcceleration.localWaterClusters,
-                                   .gpuWaterTwoBody = mbxMCAcceleration.gpuWaterTwoBody,
-                                   .gpuWaterTwoBodyRebuilds = mbxMCAcceleration.gpuWaterTwoBodyRebuilds,
-                                   .waterTrimerCache = mbxMCAcceleration.waterTrimerCache,
-                                   .localCO2Clusters = mbxMCAcceleration.localCO2Clusters,
-                                   .genericLocalClusters = mbxMCAcceleration.genericLocalClusters,
-                                   .genericElectrostatics = mbxMCAcceleration.genericElectrostatics,
-                                   .generatedPIPs = mbxMCAcceleration.generatedPIPs,
-                                   .mixedMolecularPCG = mbxMCAcceleration.mixedMolecularPCG,
-                                   .gpuMixedDipoleField = mbxMCAcceleration.gpuMixedDipoleField,
-                                   .acceptedDimerCache = mbxMCAcceleration.acceptedDimerCache,
-                                   .gpuAcceptedDimerCache = mbxMCAcceleration.gpuAcceptedDimerCache,
-                                   .localRealDispersion = mbxMCAcceleration.localRealDispersion,
-                                   .gpuLocalRealDispersion = mbxMCAcceleration.gpuLocalRealDispersion,
-                                   .profileRealDispersion = mbxMCAcceleration.profileRealDispersion,
-                                   .verifyLocalRealDispersion = mbxMCAcceleration.verifyLocalRealDispersion,
-                                   .gpuReciprocalDispersion = mbxMCAcceleration.gpuReciprocalDispersion,
-                                   .gpuCO2Trimers = mbxMCAcceleration.gpuCO2Trimers,
-                                   .dimerModelCutoff = mbxMCAcceleration.dimerModelCutoff,
-                                   .dimerLinearSearch = mbxMCAcceleration.dimerLinearSearch,
-                                   .gpuDimerList = mbxMCAcceleration.gpuDimerList,
-                                   .gpuIncrementalDimerSum = mbxMCAcceleration.gpuIncrementalDimerSum,
-                                   .dimerSkipHostPairRecords = mbxMCAcceleration.dimerSkipHostPairRecords,
-                                   .gpuCompactDimerList = mbxMCAcceleration.gpuCompactDimerList,
-                                   .gpuInductionMolecularPCG = mbxMCAcceleration.gpuInductionMolecularPCG,
-                                   .gpuInductionStreamOverlap = mbxMCAcceleration.gpuInductionStreamOverlap,
-                                   .gpuInductionGeometryGuess = mbxMCAcceleration.gpuInductionGeometryGuess,
-                                   .gpuInductionGraph = mbxMCAcceleration.gpuInductionGraph,
-                                   .gpuInductionPollInterval = mbxMCAcceleration.gpuInductionPollInterval,
-                                   .gpuWaterTrimers = mbxMCAcceleration.gpuWaterTrimers,
-                                   .gpuCO2ESP = mbxMCAcceleration.gpuCO2ESP,
-                                   .gpuCO2PairTensorReuse = mbxMCAcceleration.gpuCO2PairTensorReuse,
-                                   .gpuCO2PermanentPairReuse = mbxMCAcceleration.gpuCO2PermanentPairReuse,
-                                   .gpuWaterDampingTable = mbxMCAcceleration.gpuWaterDampingTable,
-                                   .gpuPrelayoutInfluence = mbxMCAcceleration.gpuPrelayoutInfluence,
-                                   .gpuInductionGraphReuse = mbxMCAcceleration.gpuInductionGraphReuse,
-                                   .waterTrimerIncidentList = mbxMCAcceleration.waterTrimerIncidentList,
-                                   .gpuWaterTrimerParallelPIP = mbxMCAcceleration.gpuWaterTrimerParallelPIP,
-                                   .gpuPackedTermResults = mbxMCAcceleration.gpuPackedTermResults,
-                                   .gpuFusedDimerRows = mbxMCAcceleration.gpuFusedDimerRows,
-                                   .localMonomerEnergy = mbxMCAcceleration.localMonomerEnergy,
-                                   .gpuWaterPairTensorReuse = mbxMCAcceleration.gpuWaterPairTensorReuse,
-                                   .gpuInductionBatchedChecks = mbxMCAcceleration.gpuInductionBatchedChecks,
-                                   .gpuCO2SplineReuse = mbxMCAcceleration.gpuCO2SplineReuse};
+  const MBXEngine::Options options{
+      .hostField = blockUsesHostField(*this),
+      .reuseSiteFields = mbxReuseFrameworkSiteFields.value_or(false),
+      .reuseEnergies = reuseMBXEnergies(*this),
+      .gpuPME = mbxUseGPUPME,
+      .flexibleWater = mbxFlexibleWater,
+      .gpuFlexibleWaterElectrostatics = mbxGPUFlexibleWaterElectrostatics,
+      .localWaterClusters = mbxMCAcceleration.localWaterClusters,
+      .gpuWaterTwoBody = mbxMCAcceleration.gpuWaterTwoBody,
+      .gpuWaterTwoBodyRebuilds = mbxMCAcceleration.gpuWaterTwoBodyRebuilds,
+      .waterTrimerCache = mbxMCAcceleration.waterTrimerCache,
+      .localCO2Clusters = mbxMCAcceleration.localCO2Clusters,
+      .genericLocalClusters = mbxMCAcceleration.genericLocalClusters,
+      .genericElectrostatics = mbxMCAcceleration.genericElectrostatics,
+      .generatedPIPs = mbxMCAcceleration.generatedPIPs,
+      .mixedMolecularPCG = mbxMCAcceleration.mixedMolecularPCG,
+      .gpuMixedDipoleField = mbxMCAcceleration.gpuMixedDipoleField,
+      .acceptedDimerCache = mbxMCAcceleration.acceptedDimerCache,
+      .gpuAcceptedDimerCache = mbxMCAcceleration.gpuAcceptedDimerCache,
+      .localRealDispersion = mbxMCAcceleration.localRealDispersion,
+      .gpuLocalRealDispersion = mbxMCAcceleration.gpuLocalRealDispersion,
+      .gpuRigidWaterDispersionRebuilds = mbxMCAcceleration.gpuRigidWaterDispersionRebuilds,
+      .profileRealDispersion = mbxMCAcceleration.profileRealDispersion,
+      .verifyLocalRealDispersion = mbxMCAcceleration.verifyLocalRealDispersion,
+      .gpuReciprocalDispersion = mbxMCAcceleration.gpuReciprocalDispersion,
+      .gpuCO2Trimers = mbxMCAcceleration.gpuCO2Trimers,
+      .dimerModelCutoff = mbxMCAcceleration.dimerModelCutoff,
+      .dimerLinearSearch = mbxMCAcceleration.dimerLinearSearch,
+      .gpuDimerList = mbxMCAcceleration.gpuDimerList,
+      .gpuIncrementalDimerSum = mbxMCAcceleration.gpuIncrementalDimerSum,
+      .dimerSkipHostPairRecords = mbxMCAcceleration.dimerSkipHostPairRecords,
+      .gpuCompactDimerList = mbxMCAcceleration.gpuCompactDimerList,
+      .gpuInductionMolecularPCG = mbxMCAcceleration.gpuInductionMolecularPCG,
+      .gpuFP32DefectCorrection = mbxMCAcceleration.gpuFP32DefectCorrection,
+      .gpuHylleraasEnergy = mbxMCAcceleration.gpuHylleraasEnergy,
+      .espValidationEvery = mbxMCAcceleration.espValidationEvery,
+      .espWarningThreshold = mbxMCAcceleration.espWarningThreshold,
+      .gpuInductionStreamOverlap = mbxMCAcceleration.gpuInductionStreamOverlap,
+      .gpuInductionGeometryGuess = mbxMCAcceleration.gpuInductionGeometryGuess,
+      .gpuInductionGraph = mbxMCAcceleration.gpuInductionGraph,
+      .gpuInductionPollInterval = mbxMCAcceleration.gpuInductionPollInterval,
+      .gpuWaterTrimers = mbxMCAcceleration.gpuWaterTrimers,
+      .gpuCO2ESP = mbxMCAcceleration.gpuCO2ESP,
+      .gpuCO2PairTensorReuse = mbxMCAcceleration.gpuCO2PairTensorReuse,
+      .gpuCO2PermanentPairReuse = mbxMCAcceleration.gpuCO2PermanentPairReuse,
+      .gpuCO2PCGFusion = mbxMCAcceleration.gpuCO2PCGFusion,
+      .gpuCO2DampingTable = mbxMCAcceleration.gpuCO2DampingTable,
+      .gpuBulkCO2Electrostatics = mbxMCAcceleration.gpuBulkCO2Electrostatics,
+      .gpuWaterDampingTable = mbxMCAcceleration.gpuWaterDampingTable,
+      .gpuPrelayoutInfluence = mbxMCAcceleration.gpuPrelayoutInfluence,
+      .gpuInductionGraphReuse = mbxMCAcceleration.gpuInductionGraphReuse,
+      .waterTrimerIncidentList = mbxMCAcceleration.waterTrimerIncidentList,
+      .gpuWaterTrimerParallelPIP = mbxMCAcceleration.gpuWaterTrimerParallelPIP,
+      .gpuPackedTermResults = mbxMCAcceleration.gpuPackedTermResults,
+      .gpuFusedDimerRows = mbxMCAcceleration.gpuFusedDimerRows,
+      .localMonomerEnergy = mbxMCAcceleration.localMonomerEnergy,
+      .gpuWaterPairTensorReuse = mbxMCAcceleration.gpuWaterPairTensorReuse,
+      .gpuWaterPermanentPairReuse = mbxMCAcceleration.gpuWaterPermanentPairReuse,
+      .gpuInductionWarmStart = mbxMCAcceleration.gpuInductionWarmStart,
+      .gpuInductionDeviceConvergence = mbxMCAcceleration.gpuInductionDeviceConvergence,
+      .gpuInductionBlockCache = mbxMCAcceleration.gpuInductionBlockCache,
+      .gpuWaterElectrostaticNeighborList = mbxMCAcceleration.gpuWaterElectrostaticNeighborList,
+      .gpuOptimizedPMEInterpolation = mbxMCAcceleration.gpuOptimizedPMEInterpolation,
+      .gpuWaterPMEFirst = mbxMCAcceleration.gpuWaterPMEFirst,
+      .gpuWaterPolarizableSitesOnly = mbxMCAcceleration.gpuWaterPolarizableSitesOnly,
+      .gpuWaterConcurrentPIP = mbxMCAcceleration.gpuWaterConcurrentPIP,
+      .gpuWaterPCGFusion = mbxMCAcceleration.gpuWaterPCGFusion,
+      .gpuWaterDimerWarps = mbxMCAcceleration.gpuWaterDimerWarps,
+      .gpuResidentWaterState = mbxMCAcceleration.gpuResidentWaterState,
+      .gpuWaterEvaluationGraph = mbxMCAcceleration.gpuWaterEvaluationGraph,
+      .gpuWaterTrialRollback = mbxMCAcceleration.gpuWaterTrialRollback,
+      .gpuWaterIncrementalField = mbxMCAcceleration.gpuWaterIncrementalField,
+      .gpuWaterESP = mbxMCAcceleration.gpuWaterESP,
+      .gpuInductionConditionalGraph = mbxMCAcceleration.gpuInductionConditionalGraph,
+      .gpuWaterPermanentFieldOverlap = mbxMCAcceleration.gpuWaterPermanentFieldOverlap,
+      .gpuInductionNeighborPreconditioner = mbxMCAcceleration.gpuInductionNeighborPreconditioner,
+      .gpuWaterCuFFTDx = mbxMCAcceleration.gpuWaterCuFFTDx,
+      .gpuWaterMixedGuess = mbxMCAcceleration.gpuWaterMixedGuess,
+      .gpuWaterESPGuess = mbxMCAcceleration.gpuWaterESPGuess,
+      .gpuRealSpaceCellList = mbxMCAcceleration.gpuRealSpaceCellList,
+      .gpuOverlapNonElectrostatics = mbxMCAcceleration.gpuOverlapNonElectrostatics,
+      .overlapPolicySpecified = mbxMCAcceleration.overlapPolicySpecified,
+      .gpuInductionBatchedChecks = mbxMCAcceleration.gpuInductionBatchedChecks,
+      .gpuCO2SplineReuse = mbxMCAcceleration.gpuCO2SplineReuse};
   MBXGuestEwaldGap result;
   const auto full =
       mbx.energy(mbxSettings, host, mbxFrameworkPermanentEnergy, configuration, options, &result.hostGuestMBX);
@@ -2251,9 +2495,7 @@ double System::mbxEnergy(std::size_t component, std::optional<std::size_t> repla
   return mbxEnergyPrepared(component, replacedMolecule, trial, terms, directPolarizationOnly, nullptr, nullptr);
 }
 
-double System::mbxEnergyPrepared(std::size_t component, std::optional<std::size_t> replacedMolecule,
-                                 std::span<const Atom> trial, std::array<double, 7>* terms, bool directPolarizationOnly,
-                                 const MBXEngine::Host* preparedHost, const MBXEngine::Configuration* prepared) const
+MBXEngine::Options System::mbxScalarOptions(bool directPolarizationOnly) const
 {
   MBXEngine::Options options{.withoutInduction = mbxBlockSurrogate || !mbxMutualInduction || directPolarizationOnly,
                              .hostField = blockUsesHostField(*this),
@@ -2276,6 +2518,7 @@ double System::mbxEnergyPrepared(std::size_t component, std::optional<std::size_
                              .gpuAcceptedDimerCache = mbxMCAcceleration.gpuAcceptedDimerCache,
                              .localRealDispersion = mbxMCAcceleration.localRealDispersion,
                              .gpuLocalRealDispersion = mbxMCAcceleration.gpuLocalRealDispersion,
+                             .gpuRigidWaterDispersionRebuilds = mbxMCAcceleration.gpuRigidWaterDispersionRebuilds,
                              .profileRealDispersion = mbxMCAcceleration.profileRealDispersion,
                              .verifyLocalRealDispersion = mbxMCAcceleration.verifyLocalRealDispersion,
                              .gpuReciprocalDispersion = mbxMCAcceleration.gpuReciprocalDispersion,
@@ -2287,6 +2530,10 @@ double System::mbxEnergyPrepared(std::size_t component, std::optional<std::size_
                              .dimerSkipHostPairRecords = mbxMCAcceleration.dimerSkipHostPairRecords,
                              .gpuCompactDimerList = mbxMCAcceleration.gpuCompactDimerList,
                              .gpuInductionMolecularPCG = mbxMCAcceleration.gpuInductionMolecularPCG,
+                             .gpuFP32DefectCorrection = mbxMCAcceleration.gpuFP32DefectCorrection,
+                             .gpuHylleraasEnergy = mbxMCAcceleration.gpuHylleraasEnergy,
+                             .espValidationEvery = mbxMCAcceleration.espValidationEvery,
+                             .espWarningThreshold = mbxMCAcceleration.espWarningThreshold,
                              .gpuInductionStreamOverlap = mbxMCAcceleration.gpuInductionStreamOverlap,
                              .gpuInductionGeometryGuess = mbxMCAcceleration.gpuInductionGeometryGuess,
                              .gpuInductionGraph = mbxMCAcceleration.gpuInductionGraph,
@@ -2295,6 +2542,9 @@ double System::mbxEnergyPrepared(std::size_t component, std::optional<std::size_
                              .gpuCO2ESP = mbxMCAcceleration.gpuCO2ESP,
                              .gpuCO2PairTensorReuse = mbxMCAcceleration.gpuCO2PairTensorReuse,
                              .gpuCO2PermanentPairReuse = mbxMCAcceleration.gpuCO2PermanentPairReuse,
+                             .gpuCO2PCGFusion = mbxMCAcceleration.gpuCO2PCGFusion,
+                             .gpuCO2DampingTable = mbxMCAcceleration.gpuCO2DampingTable,
+                             .gpuBulkCO2Electrostatics = mbxMCAcceleration.gpuBulkCO2Electrostatics,
                              .gpuWaterDampingTable = mbxMCAcceleration.gpuWaterDampingTable,
                              .gpuPrelayoutInfluence = mbxMCAcceleration.gpuPrelayoutInfluence,
                              .gpuInductionGraphReuse = mbxMCAcceleration.gpuInductionGraphReuse,
@@ -2304,8 +2554,42 @@ double System::mbxEnergyPrepared(std::size_t component, std::optional<std::size_
                              .gpuFusedDimerRows = mbxMCAcceleration.gpuFusedDimerRows,
                              .localMonomerEnergy = mbxMCAcceleration.localMonomerEnergy,
                              .gpuWaterPairTensorReuse = mbxMCAcceleration.gpuWaterPairTensorReuse,
+                             .gpuWaterPermanentPairReuse = mbxMCAcceleration.gpuWaterPermanentPairReuse,
+                             .gpuInductionWarmStart = mbxMCAcceleration.gpuInductionWarmStart,
+                             .gpuInductionDeviceConvergence = mbxMCAcceleration.gpuInductionDeviceConvergence,
+                             .gpuInductionBlockCache = mbxMCAcceleration.gpuInductionBlockCache,
+                             .gpuWaterElectrostaticNeighborList = mbxMCAcceleration.gpuWaterElectrostaticNeighborList,
+                             .gpuOptimizedPMEInterpolation = mbxMCAcceleration.gpuOptimizedPMEInterpolation,
+                             .gpuWaterPMEFirst = mbxMCAcceleration.gpuWaterPMEFirst,
+                             .gpuWaterPolarizableSitesOnly = mbxMCAcceleration.gpuWaterPolarizableSitesOnly,
+                             .gpuWaterConcurrentPIP = mbxMCAcceleration.gpuWaterConcurrentPIP,
+                             .gpuWaterPCGFusion = mbxMCAcceleration.gpuWaterPCGFusion,
+                             .gpuWaterDimerWarps = mbxMCAcceleration.gpuWaterDimerWarps,
+                             .gpuResidentWaterState = mbxMCAcceleration.gpuResidentWaterState,
+                             .gpuWaterEvaluationGraph = mbxMCAcceleration.gpuWaterEvaluationGraph,
+                             .gpuWaterTrialRollback = mbxMCAcceleration.gpuWaterTrialRollback,
+                             .gpuWaterIncrementalField = mbxMCAcceleration.gpuWaterIncrementalField,
+                             .gpuWaterESP = mbxMCAcceleration.gpuWaterESP,
+                             .gpuInductionConditionalGraph = mbxMCAcceleration.gpuInductionConditionalGraph,
+                             .gpuWaterPermanentFieldOverlap = mbxMCAcceleration.gpuWaterPermanentFieldOverlap,
+                             .gpuInductionNeighborPreconditioner = mbxMCAcceleration.gpuInductionNeighborPreconditioner,
+                             .gpuWaterCuFFTDx = mbxMCAcceleration.gpuWaterCuFFTDx,
+                             .gpuWaterMixedGuess = mbxMCAcceleration.gpuWaterMixedGuess,
+                             .gpuWaterESPGuess = mbxMCAcceleration.gpuWaterESPGuess,
+                             .gpuRealSpaceCellList = mbxMCAcceleration.gpuRealSpaceCellList,
+                             .gpuOverlapNonElectrostatics = mbxMCAcceleration.gpuOverlapNonElectrostatics,
+                             .overlapPolicySpecified = mbxMCAcceleration.overlapPolicySpecified,
                              .gpuInductionBatchedChecks = mbxMCAcceleration.gpuInductionBatchedChecks,
                              .gpuCO2SplineReuse = mbxMCAcceleration.gpuCO2SplineReuse};
+  return options;
+}
+
+double System::mbxEnergyPrepared(std::size_t component, std::optional<std::size_t> replacedMolecule,
+                                 std::span<const Atom> trial, std::array<double, 7>* terms, bool directPolarizationOnly,
+                                 const MBXEngine::Host* preparedHost, const MBXEngine::Configuration* prepared,
+                                 const MBXWarmKey* warm) const
+{
+  auto options = mbxScalarOptions(directPolarizationOnly);
   std::optional<MBXEngine::Host> freshHost;
   std::optional<MBXEngine::Configuration> freshConfiguration;
   const auto& host = preparedHost ? *preparedHost : freshHost.emplace(mbxHost());
@@ -2313,6 +2597,80 @@ double System::mbxEnergyPrepared(std::size_t component, std::optional<std::size_
       prepared
           ? *prepared
           : freshConfiguration.emplace(mbxConfiguration(spanOfMoleculeAtoms(), component, replacedMolecule, trial));
+  // The pinned configuration may already contain the trial. Trial rollback reads the retained atoms to
+  // disambiguate rejection, memo hits and interleaved energy requests. The warm start uses content keys.
+  std::optional<MBXEngine::Configuration> acceptedWater;
+  if (options.gpuWaterTrialRollback && replacedMolecule && trial.size() == 3 && !options.withoutInduction)
+  {
+    acceptedWater.emplace(mbxConfiguration(spanOfMoleculeAtoms()));
+    if (acceptedWater->xyz.size() == next.xyz.size()) options.acceptedWaterXYZ = acceptedWater->xyz.data();
+  }
+  // Content keys identify the accepted parent and this configuration, so a saved PCG solution is reused only
+  // after the MC chain reached it (never after a rejection, memo hit or interleaved request).
+  if (options.gpuInductionWarmStart && !options.withoutInduction && !mbxBlockGuestEwaldActive)
+  {
+    if (warm)
+    {
+      options.warmParent = warm->parent;
+      options.warmToken = warm->token;
+      options.warmParentMolecules = warm->parentMolecules;
+      options.warmRemoved = warm->removed;
+      options.warmAdded = warm->added;
+    }
+    else if (next.xyz.size() % 9 == 0 &&
+             std::ranges::all_of(components, [](const Component& c) { return c.atoms.size() == 3; }))
+    {
+      const auto atoms = spanOfMoleculeAtoms();
+      const std::size_t parentMolecules = atoms.size() / 3;
+      std::uint64_t parent = cellWarmKey(host.cell, parentMolecules);
+      std::array<double, 9> molecule{};
+      for (std::size_t i = 0; i < parentMolecules; ++i)
+      {
+        for (std::size_t a = 0; a < 3; ++a)
+        {
+          const double3 r = atoms[3 * i + a].position;
+          molecule[3 * a] = r.x;
+          molecule[3 * a + 1] = r.y;
+          molecule[3 * a + 2] = r.z;
+        }
+        parent += moleculeWarmKey(i, molecule.data());
+      }
+      std::size_t offset = 0;
+      for (std::size_t c = 0; c < component && c < numberOfMoleculesPerComponent.size(); ++c)
+        offset += numberOfMoleculesPerComponent[c];
+      const int count = component < numberOfMoleculesPerComponent.size()
+                            ? static_cast<int>(numberOfMoleculesPerComponent[component])
+                            : 0;
+      int removed = -1, added = -1;
+      if (replacedMolecule) removed = static_cast<int>(offset + *replacedMolecule);
+      if (replacedMolecule && !trial.empty()) added = removed;
+      if (!replacedMolecule && !trial.empty()) added = static_cast<int>(offset) + count;
+      options.warmParent = parent;
+      options.warmToken = configurationWarmKey(next.xyz, host.cell);
+      options.warmParentMolecules = static_cast<int>(parentMolecules);
+      options.warmRemoved = removed;
+      options.warmAdded = added;
+    }
+
+    // An in-place water trial preserves the site's identity. Reuse its full
+    // accepted correction as an initial guess, including the reciprocal field.
+    // Keep both content keys and the exact PCG stopping criterion unchanged.
+    if (!framework && !hasExternalField && components.size() == 1 && components.front().name == "h2o" &&
+        (components.front().rigid || mbxFlexibleWater) && options.warmParentMolecules >= 0 &&
+        next.xyz.size() == 9 * static_cast<std::size_t>(options.warmParentMolecules))
+    {
+      if (options.warmAdded >= 0 && options.warmAdded == options.warmRemoved)
+      {
+        options.warmRemoved = -1;
+        options.warmAdded = -1;
+      }
+      else if (options.warmAdded < 0 && options.warmRemoved < 0)
+      {
+        // Full-state refreshes populate the cache from a cold solve.
+        options.warmParent = 0;
+      }
+    }
+  }
   if (mbxBlockGuestEwaldActive && !directPolarizationOnly)
   {
     // The rigid template determines the MB-pol charges, including when the live molecule coordinates have not changed.
@@ -2332,11 +2690,16 @@ double System::mbxEnergyPrepared(std::size_t component, std::optional<std::size_
   return MBXEngine::retainedEnergy(result, mbxFlexibleWater) / Units::EnergyToKCalPerMol;
 }
 
-std::optional<double> System::flexibleWaterIsotropicMBXVirial(double logVolumeStep, std::string_view& backend) const
+std::optional<double> System::waterIsotropicMBXVirial(double logVolumeStep, std::string_view& backend) const
 {
-  if (!usesMBX() || !mbxFlexibleWater || !mbxMutualInduction || framework || hasExternalField)
+  const bool rigidWater = !mbxFlexibleWater && components.size() == 1 && components.front().rigid;
+  if (!usesMBX() || !mbxMutualInduction || framework || hasExternalField || components.size() != 1 ||
+      components.front().name != "h2o" ||
+      (!mbxFlexibleWater && !(rigidWater && (mbxMCAcceleration.gpuWaterESP || mbxGPURigidWaterPressureVirial ||
+                                             (mbxGPUFlexibleWaterPressureVirial && mbxUseGPUPME)))))
     throw std::invalid_argument(
-        "An isotropic GPU molecular virial requires fully polarizable bulk flexible MB-pol water.");
+        "An isotropic GPU molecular virial requires fully polarizable bulk MB-pol water. Rigid water requires ESP, "
+        "MBXGPURigidWaterPressureVirial or MBXGPUFlexibleWaterPressureVirial with CUDA electrostatics.");
   if (!(logVolumeStep > 0.0) || !std::isfinite(logVolumeStep))
     throw std::invalid_argument("The logarithmic volume step must be positive and finite.");
   backend = "gpu_isotropic";
@@ -2346,24 +2709,80 @@ std::optional<double> System::flexibleWaterIsotropicMBXVirial(double logVolumeSt
     return 0.0;
   }
   const auto original = mbxHost();
+  // A sheared cell uses the native analytic virial. The scalar solver checks
+  // storage and indexing for the actual water population at each endpoint.
   for (const std::size_t j : {1uz, 2uz, 3uz, 5uz, 6uz, 7uz})
     if (!(std::abs(original.cell[j]) <= 1.e-10))
-      throw std::invalid_argument("The flexible GPU isotropic virial requires an orthorhombic cell.");
+    {
+      backend = "native_non_orthorhombic";
+      return std::nullopt;
+    }
 
   // Each strained evaluation scales molecular centers, keeping the two OH lengths and HOH angle fixed.
-  // Its independent engine owns its own exact energy, dimer and trimer caches.
-  MBXEngine probe;
+  // One persistent engine per endpoint keeps its settings, MBX slots and local cluster caches across
+  // samples. Neither probe is a trial from the accepted state: it never feeds the dipole predictor,
+  // the scalar energy memo or ESP validation statistics.
   MBXEngine::Options options{};
-  options.gpuPME = true;
-  options.flexibleWater = true;
-  options.gpuFlexibleWaterElectrostatics = true;
-  options.allowNativeWaterClusters = true;
-  options.gpuInductionMolecularPCG = mbxMCAcceleration.gpuInductionMolecularPCG;
-  options.localWaterClusters = true;
-  options.gpuWaterTwoBody = options.gpuWaterTwoBodyRebuilds = true;
-  options.waterTrimerCache = options.gpuWaterTrimers = true;
-  options.localRealDispersion = options.gpuLocalRealDispersion = true;
-  options.gpuReciprocalDispersion = true;
+  const auto detachFromTrials = [&]
+  {
+    if (options.withoutInduction || mbxBlockGuestEwaldActive)
+      throw std::runtime_error("The isotropic GPU water pressure requires the full mutual-induction energy.");
+    // Resident sites, rollback slots and the evaluation graph belong to the MC chain.
+    options.gpuResidentWaterState = false;
+    options.gpuWaterTrialRollback = false;
+    options.gpuWaterEvaluationGraph = false;
+    options.espValidationEvery = 0;
+    options.gpuInductionWarmStart = false;
+    options.acceptedWaterXYZ = nullptr;
+    options.reuseEnergies = false;
+    options.guestEwaldPermanent.reset();
+    // The single-slot, thread-local delta caches of the CUDA solver key on one geometry. Strained endpoints
+    // would overwrite the state of the MC chain and force a cold rebuild on its next trial.
+    options.gpuWaterPairTensorReuse = options.gpuWaterPermanentPairReuse = options.gpuWaterIncrementalField = false;
+    options.gpuInductionBlockCache = options.gpuWaterElectrostaticNeighborList = false;
+  };
+  if (mbxMCAcceleration.gpuWaterESP || mbxGPURigidWaterPressureVirial)
+  {
+    // Use the sampled PME or ESP operator and induction settings on both sides.
+    options = mbxScalarOptions(false);
+    detachFromTrials();
+    if (mbxMCAcceleration.gpuWaterESP) options.espMeshCell = original.cell.data();
+  }
+  else
+  {
+    // PME: the local GPU cluster, trimer and dispersion route on both strained sides. Flexible water may use
+    // GPU pressure independently of the trial energy backend; rigid water requires CUDA trial energies.
+    options.gpuPME = true;
+    options.flexibleWater = mbxFlexibleWater;
+    options.gpuFlexibleWaterElectrostatics = mbxFlexibleWater;
+    options.allowNativeWaterClusters = true;
+    options.gpuInductionMolecularPCG = mbxMCAcceleration.gpuInductionMolecularPCG;
+    options.gpuFP32DefectCorrection = mbxMCAcceleration.gpuFP32DefectCorrection;
+    options.gpuHylleraasEnergy = mbxMCAcceleration.gpuHylleraasEnergy;
+    options.localWaterClusters = true;
+    options.gpuWaterTwoBody = options.gpuWaterTwoBodyRebuilds = true;
+    options.waterTrimerCache = options.gpuWaterTrimers = true;
+    options.localRealDispersion = options.gpuLocalRealDispersion = true;
+    options.gpuRigidWaterDispersionRebuilds = mbxMCAcceleration.gpuRigidWaterDispersionRebuilds;
+    options.gpuReciprocalDispersion = true;
+    // With CUDA trial energies, add only the per-call solver schedules. Graph capture, the prearranged
+    // influence function and the pair, field and block caches key on one cell and would be rebuilt at both
+    // strained cells and again on the next MC trial.
+    if (mbxUseGPUPME && options.gpuInductionMolecularPCG)
+    {
+      const auto& t = mbxMCAcceleration;
+      options.gpuInductionGeometryGuess = t.gpuInductionGeometryGuess;
+      options.gpuWaterDampingTable = t.gpuWaterDampingTable;
+      options.gpuInductionStreamOverlap = t.gpuInductionStreamOverlap;
+      options.gpuWaterPMEFirst = t.gpuWaterPMEFirst && t.gpuInductionStreamOverlap;
+      options.gpuWaterPCGFusion = t.gpuWaterPCGFusion;
+      options.gpuWaterPolarizableSitesOnly = t.gpuWaterPolarizableSitesOnly;
+      options.gpuOptimizedPMEInterpolation = t.gpuOptimizedPMEInterpolation;
+      options.gpuInductionBatchedChecks = t.gpuInductionBatchedChecks;
+      options.gpuInductionDeviceConvergence = t.gpuInductionDeviceConvergence;
+      options.gpuInductionPollInterval = t.gpuInductionPollInterval;
+    }
+  }
 
   const auto unstrainedSettings = parseMBXSettings(mbxSettings, mbxSettingsFilePath);
   const std::array scales{std::exp(logVolumeStep / 3.0), std::exp(-logVolumeStep / 3.0)};
@@ -2383,8 +2802,10 @@ std::optional<double> System::flexibleWaterIsotropicMBXVirial(double logVolumeSt
     cfg["grid_density_elec"] = stencil.densities[side][0];
     cfg["grid_density_disp"] = stencil.densities[side][1];
     const auto [molecules, atoms] = scaledCenterOfMassPositions(scales[side]);
-    const auto terms = probe.energy(settings.dump(), endpoints[side], 0.0, mbxConfiguration(atoms), options);
-    return MBXEngine::retainedEnergy(terms, true);
+    auto& probe = mbxPressureProbes.side[side];
+    if (!probe) probe = std::make_unique<MBXEngine>();
+    const auto terms = probe->energy(settings.dump(), endpoints[side], 0.0, mbxConfiguration(atoms), options);
+    return MBXEngine::retainedEnergy(terms, mbxFlexibleWater);
   };
   const double plus = endpoint(0);
   const double minus = endpoint(1);
@@ -2393,7 +2814,9 @@ std::optional<double> System::flexibleWaterIsotropicMBXVirial(double logVolumeSt
 
 std::string System::mbxPressureEstimator() const
 {
-  if (mbxGPUFlexibleWaterPressureVirial)
+  if (mbxMCAcceleration.gpuWaterESP)
+    return "isotropic molecular virial from central dU/dlnV at fixed ESP and dispersion mesh dimensions";
+  if (mbxGPUFlexibleWaterPressureVirial || mbxGPURigidWaterPressureVirial)
     return "isotropic molecular virial: central dU/dlnV on fixed GPU PME grids, with a native analytic "
            "central-cell virial at mesh or cutoff boundaries and for explicit grids";
   if (framework.has_value() && framework->rigid)
@@ -2401,6 +2824,192 @@ std::string System::mbxPressureEstimator() const
   return mbxMutualInduction || MBXEngine::gradientsWithoutMutualInduction()
              ? "molecular virial of the sampled energy (MBX gradients and virial)"
              : "NOT AVAILABLE for MBX without mutual induction: the reported pressure has no contribution of MBX";
+}
+
+std::string System::mbxEffectiveTwoBodyRoute() const
+{
+  const auto& a = mbxMCAcceleration;
+  if (a.gpuAcceptedDimerCache)
+  {
+    std::string mode = a.gpuDimerList
+                           ? (a.gpuFusedDimerRows ? "fused_device_rows"
+                                                  : (a.gpuCompactDimerList ? "compact_device_list" : "device_list"))
+                           : "host_pair_list";
+    if (a.gpuIncrementalDimerSum) mode += "+incremental_sum";
+    return "gpu_accepted_dimer_cache(" + mode + "; takes precedence over MBXGPUWaterTwoBody)";
+  }
+  if (a.acceptedDimerCache) return "cpu_accepted_dimer_cache";
+  const bool singleWater = components.size() == 1 && components.front().name == "h2o";
+  if (a.localWaterClusters && singleWater)
+  {
+    if (a.gpuWaterTwoBody && a.gpuWaterTwoBodyRebuilds) return "local_water_clusters(gpu_updates,gpu_rebuilds)";
+    if (a.gpuWaterTwoBody) return "local_water_clusters(gpu_updates,cpu_rebuilds)";
+    if (a.gpuWaterTwoBodyRebuilds) return "local_water_clusters(cpu_updates,gpu_rebuilds)";
+    return "local_water_clusters(cpu_updates,cpu_rebuilds)";
+  }
+  const bool singleCO2 =
+      components.size() == 1 && (components.front().name == "co2" || components.front().name == "co2cm590");
+  if (a.localCO2Clusters && singleCO2) return "local_co2_clusters(cpu)";
+  if (a.generatedPIPs && a.genericLocalClusters) return "generic_cluster_ledger_with_gpu_generated_pips";
+  if (a.generatedPIPs) return "gpu_generated_pips";
+  if (a.genericLocalClusters) return "generic_native_cluster_ledger(cpu)";
+  return "native_mbx_two_body(cpu)";
+}
+
+nlohmann::json System::jsonMBXW512Diagnostics(const MBXEngine::Statistics& st, const MBXPressureDiagnostics& pd) const
+{
+  const auto& a = mbxMCAcceleration;
+  const std::size_t realFullCPU =
+      st.realDispFull >= st.realDispGPUBases ? (st.realDispFull - st.realDispGPUBases) : 0uz;
+  const std::size_t realIncCPU =
+      st.realDispUpdates >= st.realDispGPUDeltas ? (st.realDispUpdates - st.realDispGPUDeltas) : 0uz;
+  nlohmann::json packedFourFraction =
+      st.packedEvaluations
+          ? nlohmann::json(static_cast<double>(st.packedSingleAllFour) / static_cast<double>(st.packedEvaluations))
+          : nlohmann::json(nullptr);
+  return {{"effective_two_body_route", mbxEffectiveTwoBodyRoute()},
+          {"two_body",
+           {{"pair_updates", st.pairUpdates},
+            {"pair_rebuilds", st.pairRebuilds},
+            {"pair_gpu_updates", st.pairGpuUpdates},
+            {"pair_gpu_rebuilds", st.pairGpuRebuilds},
+            {"pair_fallbacks", st.pairFallbacks},
+            {"trial_rollback_retained_front", st.pairRetainedFront},
+            {"trial_rollback_restored_slots", st.pairRestoredSlots},
+            {"legacy_water_cluster_updates", st.waterClusterUpdates},
+            {"legacy_water_cluster_rebuilds", st.waterClusterRebuilds},
+            {"legacy_water_gpu_rebuilds", st.waterGPURebuilds}}},
+          {"graphs",
+           {{"regular_pcg_graph",
+             {{"enabled", a.gpuInductionGraph},
+              {"captures", st.pcgGraphCaptures},
+              {"replays", st.pcgGraphReplays},
+              {"capture_fallbacks", st.pcgGraphFallbacks}}},
+            {"conditional_pcg_graph",
+             {{"enabled", a.gpuInductionConditionalGraph},
+              {"captures", st.condGraphCaptures},
+              {"launches", st.condGraphLaunches},
+              {"active_steps", st.condGraphActiveSteps},
+              {"residual_readbacks", st.condGraphReadbacks}}},
+            {"water_evaluation_graph",
+             {{"enabled", a.gpuWaterEvaluationGraph},
+              {"builds", st.evalGraphBuilds},
+              {"launches", st.evalGraphLaunches},
+              {"replays", st.evalGraphReplays},
+              {"partial_stream_launches", st.evalGraphPartial},
+              {"errors", st.evalGraphRejected}}}}},
+          {"molecular_pcg",
+           {{"calls", st.pcgCalls},
+            {"iterations", st.pcgIterations},
+            {"residual_replacements", st.pcgResidualReplacements},
+            {"warm_hits", st.warmStartHits},
+            {"warm_cold", st.warmStartCold},
+            {"warm_bgs_predicted", st.warmStartPredicted},
+            {"device_convergence_checks", st.pcgDeviceChecks},
+            {"host_polls", st.pcgHostPolls},
+            {"poll_interval", a.gpuInductionPollInterval},
+            {"resident_partial_uploads", st.residentPartialUploads},
+            {"resident_site_copies", st.residentSiteCopies},
+            {"permanent_field_overlaps", st.permanentFieldOverlaps}}},
+          {"real_space_dispersion",
+           {{"mode", a.gpuLocalRealDispersion ? ((mbxFlexibleWater || a.gpuRigidWaterDispersionRebuilds)
+                                                     ? (a.verifyLocalRealDispersion ? 6 : 5)
+                                                     : (a.verifyLocalRealDispersion ? 4 : 3))
+                                              : (a.localRealDispersion ? (a.verifyLocalRealDispersion ? 2 : 1) : 0)},
+            {"full_total", st.realDispFull},
+            {"full_cpu", realFullCPU},
+            {"full_gpu", st.realDispGPUBases},
+            {"native_bases_gpu_attempted_fallbacks", st.realDispNativeBaseFallbacks},
+            {"incremental_total", st.realDispUpdates},
+            {"incremental_gpu", st.realDispGPUDeltas},
+            {"incremental_cpu", realIncCPU},
+            {"incremental_gpu_fallbacks", st.realDispGPUFallbacks + st.realDispGPUNative},
+            {"memo_hits", st.realDispHits},
+            {"unsupported_fallbacks", st.realDispUnsupported}}},
+          {"reciprocal_dispersion",
+           {{"enabled_gpu", a.gpuReciprocalDispersion},
+            {"incremental_total", st.recipDispIncremental},
+            {"rebases_total", st.recipDispRebases},
+            {"whole_mesh_total", st.recipDispWhole},
+            {"gpu_deltas", st.recipDispGPUDeltas},
+            {"gpu_bases", st.recipDispGPUBases},
+            {"gpu_whole", st.recipDispGPUWhole},
+            {"gpu_fallbacks", st.recipDispGPUFallbacks},
+            {"gpu_self_terms", st.recipDispGPUSelf}}},
+          {"packed_transfers",
+           {{"enabled", a.gpuPackedTermResults},
+            {"packed_calls", st.packedTermCalls},
+            {"evaluations", st.packedEvaluations},
+            {"single_transfer", st.packedSingleTransfer},
+            {"single_all_four_terms", st.packedSingleAllFour},
+            {"single_all_four_fraction", packedFourFraction},
+            {"empty_transfers", st.packedEmpty},
+            {"multiple_transfers", st.packedMultipleTransfers}}},
+          {"pressure_backend",
+           {{"configured_estimator", mbxPressureEstimator()},
+            {"last_backend", std::string(lastFlexiblePressureBackend)},
+            {"samples", pd.samples},
+            {"gpu_isotropic", pd.gpuIsotropic},
+            {"native_analytic", pd.nativeAnalytic},
+            {"stencil_fallbacks", pd.stencilFallbacks},
+            {"non_orthorhombic_fallbacks", pd.nonOrthorhombicFallbacks},
+            {"empty_box", pd.emptyBox}}}};
+}
+
+std::string System::formatMBXW512Diagnostics(std::string_view label, const MBXEngine::Statistics& st,
+                                             const MBXPressureDiagnostics& pd) const
+{
+  const auto& a = mbxMCAcceleration;
+  const std::size_t realFullCPU =
+      st.realDispFull >= st.realDispGPUBases ? (st.realDispFull - st.realDispGPUBases) : 0uz;
+  const std::size_t realIncCPU =
+      st.realDispUpdates >= st.realDispGPUDeltas ? (st.realDispUpdates - st.realDispGPUDeltas) : 0uz;
+  const std::string fourPct = st.packedEvaluations
+                                  ? std::format("{:.2f}%", 100.0 * static_cast<double>(st.packedSingleAllFour) /
+                                                               static_cast<double>(st.packedEvaluations))
+                                  : std::string{"n/a"};
+  std::ostringstream out;
+  std::println(out, "MBX GPU/execution diagnostics ({})", label);
+  std::println(out, "  Effective 2B route: {}", mbxEffectiveTwoBodyRoute());
+  std::println(out,
+               "  CUDA Graphs: regular={} (captures={}, replays={}, fallbacks={}) | conditional={} "
+               "(captures={}, launches={}, active_steps={}, readbacks={}) | eval_graph={} (builds={}, "
+               "launches={}, replays={}, partial={}, errors={})",
+               a.gpuInductionGraph, st.pcgGraphCaptures, st.pcgGraphReplays, st.pcgGraphFallbacks,
+               a.gpuInductionConditionalGraph, st.condGraphCaptures, st.condGraphLaunches, st.condGraphActiveSteps,
+               st.condGraphReadbacks, a.gpuWaterEvaluationGraph, st.evalGraphBuilds, st.evalGraphLaunches,
+               st.evalGraphReplays, st.evalGraphPartial, st.evalGraphRejected);
+  std::println(out,
+               "  Molecular PCG: calls={} | iterations={} | warm_hits={} | warm_cold={} | device_checks={} | "
+               "host_polls={} (poll_interval={}) | residual_replacements={} | resident_uploads/sites={}/{} | "
+               "permanent_overlaps={}",
+               st.pcgCalls, st.pcgIterations, st.warmStartHits, st.warmStartCold, st.pcgDeviceChecks, st.pcgHostPolls,
+               a.gpuInductionPollInterval, st.pcgResidualReplacements, st.residentPartialUploads, st.residentSiteCopies,
+               st.permanentFieldOverlaps);
+  std::println(out,
+               "  Real-space dispersion: full_cpu={} (full={} - gpu_bases={}) | full_gpu={} | "
+               "native_bases(gpu_attempted_fallbacks)={} | incremental_gpu={} | incremental_cpu={} | "
+               "inc_gpu_fallbacks={} | hits={} | unsupported={}",
+               realFullCPU, st.realDispFull, st.realDispGPUBases, st.realDispGPUBases, st.realDispNativeBaseFallbacks,
+               st.realDispGPUDeltas, realIncCPU, st.realDispGPUFallbacks + st.realDispGPUNative, st.realDispHits,
+               st.realDispUnsupported);
+  std::println(out,
+               "  Reciprocal dispersion: gpu_enabled={} | incremental={} (gpu_deltas={}) | rebases={} "
+               "(gpu_bases={}) | whole={} (gpu_whole={}) | gpu_fallbacks={} | gpu_self={}",
+               a.gpuReciprocalDispersion, st.recipDispIncremental, st.recipDispGPUDeltas, st.recipDispRebases,
+               st.recipDispGPUBases, st.recipDispWhole, st.recipDispGPUWhole, st.recipDispGPUFallbacks,
+               st.recipDispGPUSelf);
+  std::println(out,
+               "  Packed transfers: enabled={} | calls={} | evaluations={} | single={} | single_all_four={} ({}) "
+               "| empty={} | multiple={}",
+               a.gpuPackedTermResults, st.packedTermCalls, st.packedEvaluations, st.packedSingleTransfer,
+               st.packedSingleAllFour, fourPct, st.packedEmpty, st.packedMultipleTransfers);
+  std::println(out,
+               "  Pressure backend: samples={} | gpu_isotropic={} | native_analytic={} | stencil_fallbacks={} | "
+               "non_orthorhombic_fallbacks={} | last_backend={}",
+               pd.samples, pd.gpuIsotropic, pd.nativeAnalytic, pd.stencilFallbacks, pd.nonOrthorhombicFallbacks,
+               lastFlexiblePressureBackend.empty() ? "none" : lastFlexiblePressureBackend);
+  return out.str();
 }
 
 double System::mbxDirectPolarization() const
@@ -2413,6 +3022,8 @@ double System::mbxDirectPolarization() const
 RunningEnergy System::mbxGradients(std::span<const Atom> moleculeAtoms, std::span<AtomDynamics> moleculeDynamics,
                                    double3x3* strainDerivative) const
 {
+  if (mbxMCAcceleration.gpuWaterESP)
+    throw std::invalid_argument("Analytic MBX gradients do not implement water ESP. Use GPU isotropic pressure.");
   if (mbxMCAcceleration.gpuCO2ESP)
     throw std::invalid_argument("MBXGPUCO2ESP supports scalar MC energies. Its gradients and virial are unavailable.");
   if (moleculeDynamics.size() != moleculeAtoms.size())
@@ -2440,17 +3051,43 @@ RunningEnergy System::mbxGradients(std::span<const Atom> moleculeAtoms, std::spa
   return result;
 }
 
-double System::mbxMinimizationEnergyGradient()
+double System::mbxMinimizationEnergyGradient(double3x3* strainDerivative)
 {
-  const auto atoms = spanOfMoleculeAtoms();
   auto dynamics = spanOfMoleculeDynamics();
-  const MBXEngine::Configuration configuration = mbxConfiguration(atoms);
+  auto configuration = mbxConfiguration(spanOfMoleculeAtoms());
+  auto host = mbxHost();
+  double3x3 frame = double3x3::identity();
+
+  // A shear can rotate the lattice away from helPME's XAligned convention. Express the
+  // cell and all coordinates in a common frame, then rotate the derivatives back.
+  const double3x3& cell = simulationBox.cell;
+  if (!mbxMinimizationCluster && (cell.ay != 0.0 || cell.az != 0.0 || cell.bz != 0.0))
+  {
+    frame = alignMinimizationHost(host, cell);
+    auto& xyz = configuration.xyz;
+    for (std::size_t i = 0; i < xyz.size(); i += 3)
+    {
+      const double3 position = frame.transpose() * double3(xyz[i], xyz[i + 1], xyz[i + 2]);
+      xyz[i] = position.x;
+      xyz[i + 1] = position.y;
+      xyz[i + 2] = position.z;
+    }
+  }
   std::vector<double> gradient(configuration.xyz.size());
-  const double total = mbx.fullEnergyAndGradients(mbxSettings, mbxHost(), configuration, gradient,
-                                                  mbxMinimizationCluster, mbxMinimizationGPUWaterTrimerCalls.get());
+  std::array<double, 9> virial{};
+  const double total =
+      mbx.fullEnergyAndGradients(mbxSettings, host, configuration, gradient, mbxMinimizationCluster,
+                                 mbxMinimizationGPUWaterTrimerCalls.get(), strainDerivative ? &virial : nullptr,
+                                 mbxMinimizationGPUWater, mbxMinimizationWaterTerms, &mbxWaterDerivativeStats);
   for (std::size_t i = 0; i < dynamics.size(); ++i)
     dynamics[i].gradient =
-        Units::KCalPerMolToEnergy * double3(gradient[3 * i], gradient[3 * i + 1], gradient[3 * i + 2]);
+        Units::KCalPerMolToEnergy * (frame * double3(gradient[3 * i], gradient[3 * i + 1], gradient[3 * i + 2]));
+  if (strainDerivative)
+  {
+    const double3x3 atomicVirial(virial[0], virial[3], virial[6], virial[1], virial[4], virial[7], virial[2], virial[5],
+                                 virial[8]);
+    *strainDerivative = -Units::KCalPerMolToEnergy * (frame * atomicVirial * frame.transpose());
+  }
   return total * Units::KCalPerMolToEnergy;
 }
 
@@ -2468,14 +3105,19 @@ bool System::acceptMBX(RandomNumber& random, Move::Types move, std::size_t compo
                        const RunningEnergy& shortRange, double classicalEnergyDifference,
                        RunningEnergy& energyDifference, std::array<double, 7>* terms, double* acceptanceProbability)
 {
-  if (!usesMBX() || mbxSingleTest(move, component)) return true;
+  // The classical block corrects the entire path with one endpoint decision.
+  if (!usesMBX() || mbxBlockClassicalActive || mbxSingleTest(move, component)) return true;
   if (raspa27_da) raspa27_da(2);
   Raspa27Scope p27_correction("DA2_evaluation");
+  std::string numericalRow;
+  const auto before = mbx.statistics.espDeltaU.samples;
 
-  const RunningEnergy sampledDifference =
-      MC_Moves::timed(*this, components[component], move, Move::Timing::MBX,
-                      [&] { return mbxTrialDifference(component, replacedMolecule, trial, shortRange, terms); });
+  const RunningEnergy sampledDifference = MC_Moves::timed(
+      *this, components[component], move, Move::Timing::MBX,
+      [&] { return mbxTrialDifference(component, replacedMolecule, trial, shortRange, terms, &numericalRow); });
 
+  if (mbxMCAcceleration.probing)
+    mbxMCAcceleration.probeDelta = sampledDifference.potentialEnergy() * Units::EnergyToKCalPerMol;
   if (raspa27_active && raspa27_active() && std::getenv("RASPA28_DA_TRACE"))
     std::fprintf(stderr, "R28_DA %d %.17g\n", static_cast<int>(move),
                  (sampledDifference.potentialEnergy() - classicalEnergyDifference) * Units::EnergyToKCalPerMol);
@@ -2486,7 +3128,34 @@ bool System::acceptMBX(RandomNumber& random, Move::Types move, std::size_t compo
     *acceptanceProbability = std::min(1.0, *acceptanceProbability) * std::min(1.0, probability);
   std::array<std::size_t, 2>& counts = mbxAcceptance[std::to_underlying(move)];
   ++counts[0];
-  if (random.uniform() >= probability)
+  const double draw = random.uniform();
+  if (mbxMCAcceleration.probing)
+  {
+    mbxMCAcceleration.probeAcceptance = std::min(1.0, probability);
+    mbxMCAcceleration.probeDraw = draw;
+  }
+  if (!numericalRow.empty())
+  {
+    auto& sink = energyTermsLogSink;
+    // Reuse the actual stage-two draw without touching the MC chain or its random stream.
+    std::print(*sink.numerical, "{}\"{}\",{:.17g},{:.17g},{},", numericalRow, Move::moveNames[std::to_underlying(move)],
+               draw, std::min(1.0, probability), draw < probability);
+    if (mbx.statistics.espDeltaU.samples != before)
+    {
+      const double referenceGap = sampledDifference.potentialEnergy() - classicalEnergyDifference -
+                                  mbx.statistics.espDeltaU.last / Units::EnergyToKCalPerMol;
+      const double p = std::min(1.0, MC_Moves::boundedExp(-beta * referenceGap));
+      const bool changed = (draw < probability) != (draw < p);
+      std::println(*sink.numerical, "{:.17g},{},{}", p, draw < p, changed);
+      ++sink.compared;
+      if (changed) ++sink.flips;
+    }
+    else
+      std::println(*sink.numerical, ",,");
+    if (!*sink.numerical) throw std::runtime_error("Failed to write " + sink.numericalPath);
+    ++sink.rows;
+  }
+  if (draw >= probability)
   {
     if (pinnedMBXTrial.owner == this) pinnedMBXTrial.pending.reset();
     if (raspa27_da) raspa27_da(3);
@@ -2500,6 +3169,7 @@ bool System::acceptMBX(RandomNumber& random, Move::Types move, std::size_t compo
     const auto xyz = window.kept.xyz.begin() + 9 * *replacedMolecule;
     std::copy(window.candidate.begin(), window.candidate.end(), xyz);
     window.retained = window.pending;
+    window.key = window.pendingKey;
     window.pending.reset();
   }
   energyDifference = sampledDifference;
@@ -2530,6 +3200,47 @@ std::string System::writeMBXStatistics() const
   std::print(stream, "Energies, direct only:    {:>12} (remembered: {:>12})\n", statistics.surrogateCalls,
              statistics.surrogateHits);
   std::print(stream, "Energies with gradients:  {:>12}\n", statistics.gradientCalls);
+  if (mbxMCAcceleration.gpuFP32DefectCorrection || mbxMCAcceleration.gpuHylleraasEnergy)
+  {
+    std::print(stream, "Experimental molecular PCG (run totals)\n");
+    std::print(stream, "  Solves: {}  FP32 inner steps: {}  corrections: {}  FP64 fallbacks: {}\n",
+               statistics.experimentalPCGSolves, statistics.fp32InnerSteps, statistics.fp32Corrections,
+               statistics.fp32Fallbacks);
+    if (statistics.experimentalPCGSolves)
+      std::print(stream, "  Max true residual squared: {:.8e}  Max |Hylleraas correction|: {:.8e} [kcal/mol]\n",
+                 statistics.experimentalMaxResidual2, statistics.maxAbsHylleraasCorrection);
+  }
+  if (mbxMCAcceleration.espValidationEvery)
+  {
+    std::print(stream, "ESP validation (run totals, ESP - native CPU PME, kcal/mol of box)\n");
+    std::print(stream,
+               "  Every {} uncached full ESP evaluations, {} eligible, {} reference failures, {:.6f} s "
+               "reference overhead\n",
+               mbxMCAcceleration.espValidationEvery, statistics.espEligible, statistics.espReferenceFailures,
+               statistics.espReferenceSeconds);
+    std::print(stream, "  Absolute warning threshold: {:.8e} [kcal/mol]\n", mbxMCAcceleration.espWarningThreshold);
+    std::print(stream, "  {:<25} {:>9} {:>15} {:>15} {:>15} {:>10}\n", "Observable", "Samples", "Signed mean", "RMS",
+               "Max abs", "Warnings");
+    const auto row = [&](std::string_view label, const auto& error)
+    {
+      if (error.samples)
+        std::print(stream, "  {:<25} {:9} {:15.7e} {:15.7e} {:15.7e} {:10}\n", label, error.samples, error.mean(),
+                   error.rms(), error.maximum, error.aboveThreshold);
+      else
+        std::print(stream, "  {:<25} {:9}  not sampled\n", label, 0);
+    };
+    row("Retained MBX energy", statistics.espEnergy);
+    row("Permanent electrostatics", statistics.espPermanent);
+    row("Induced electrostatics", statistics.espInduced);
+    row("Molecular trial delta U", statistics.espDeltaU);
+    if (statistics.espDeltaU.aboveThreshold)
+      std::print(stream, "  WARNING: sampled molecular trial energy differences exceeded the ESP threshold.\n");
+    if (statistics.espReferenceFailures)
+      std::print(stream, "  WARNING: unsuccessful CPU PME references were excluded from the error statistics.\n");
+  }
+  if (const auto& sink = energyTermsLogSink; sink.numerical)
+    std::print(stream, "MBX numerical trial log: {} ({} rows, {} stage-two comparisons, {} different decisions)\n",
+               sink.numericalPath, sink.rows, sink.compared, sink.flips);
   std::print(stream, "MBX systems built:        {:>12} (used again: {:>12})\n", statistics.rebuilds,
              statistics.reuses);
   std::print(stream, "Framework field meshes:   {:>12} (evaluations with it: {:>12})\n", statistics.fieldBuilds,
@@ -2540,9 +3251,63 @@ std::string System::writeMBXStatistics() const
   {
     std::print(stream, "{:<25} {:14f} [s]\n", std::format("Time {}:", termNames[term]), statistics.seconds[term]);
   }
+  if (!mbxMCAcceleration.planNotes.empty())
+  {
+    std::print(stream, "\nMBX plan notes:\n");
+    for (const auto& note : mbxMCAcceleration.planNotes) std::print(stream, "  - {}\n", note);
+  }
+  if (mbxMCAcceleration.tuneReport)
+  {
+    const auto& tr = *mbxMCAcceleration.tuneReport;
+    std::print(stream, "\nMBX AutoTune summary (startup calibration elapsed: {:.6f} [s], excluded from production)\n",
+               tr.value("elapsed_s", mbxMCAcceleration.tuneElapsedSeconds));
+    std::print(stream, "  Status: {} | Selected: {} | Gain vs Auto: {:.4f}\n",
+               tr.value("status", std::string{"unknown"}), tr.value("selected", std::string{"Auto"}),
+               tr.value("gain_vs_auto", 0.0));
+    if (tr.contains("reason")) std::print(stream, "  Reason: {}\n", tr.at("reason").get<std::string>());
+    if (tr.contains("overrides")) std::print(stream, "  Selected overrides: {}\n", tr.at("overrides").dump());
+    if (tr.contains("candidates") && tr.at("candidates").is_array())
+    {
+      for (const auto& c : tr.at("candidates"))
+      {
+        const double meanMs = c.value("mean_ms_per_step", 0.0);
+        std::print(stream,
+                   "  Candidate {:<34} status={:<17} mean_ms={:>10.5f} max_err={:.3e} disp_err={:.3e} "
+                   "pcg_err={:.3e} overrides={}",
+                   c.value("name", std::string{}), c.value("status", std::string{}), meanMs,
+                   c.value("max_energy_error_kcal_mol", 0.0), c.value("max_dispersion_error_kcal_mol", 0.0),
+                   c.value("max_pcg_electrostatics_error_kcal_mol", 0.0),
+                   c.contains("overrides") ? c.at("overrides").dump() : "{}");
+        if (const auto excl = c.value("exclusion", std::string{}); !excl.empty())
+          std::print(stream, " exclusion=\"{}\"", excl);
+        if (c.contains("first_mismatch")) std::print(stream, " first_mismatch={}", c.at("first_mismatch").dump());
+        std::print(stream, "\n");
+      }
+    }
+    if (tr.contains("pressure_probe"))
+    {
+      const auto& pp = tr.at("pressure_probe");
+      std::print(stream, "  Pressure probe: status={} samples/cycle={:.6f} recommended={} applied={} reason=\"{}\"\n",
+                 pp.value("status", std::string{}), pp.value("samples_per_cycle", 0.0),
+                 pp.value("recommended_estimator", std::string{"n/a"}), pp.value("applied", false),
+                 pp.value("hold_reason", pp.value("reason", std::string{})));
+    }
+    if (tr.contains("dispersion_full_rebuild_probe"))
+    {
+      const auto& dp = tr.at("dispersion_full_rebuild_probe");
+      std::print(stream, "  Dispersion full-rebuild probe (unweighted): status={}", dp.value("status", std::string{}));
+      if (dp.contains("max_dispersion_error_kcal_mol") && dp.at("max_dispersion_error_kcal_mol").is_number())
+        std::print(stream, " disp_err={:.3e} kcal/mol", dp.at("max_dispersion_error_kcal_mol").get<double>());
+      if (dp.contains("reason")) std::print(stream, " {}", dp.value("reason", std::string{}));
+      std::print(stream, "\n");
+    }
+  }
+  std::print(stream, "\n{}", formatMBXW512Diagnostics("run-total lifetime", statistics, mbxPressureTotals));
   std::print(stream, "\n");
   return stream.str();
 }
+
+bool System::mbxBlockUsesHostField() const { return blockUsesHostField(*this); }
 
 RunningEnergy System::computeTotalEnergies(bool* overlap, std::span<double> mbxEnergyTerms)
 {
@@ -2917,10 +3682,11 @@ void System::updateMolecularPressureForMC(double logVolumeStep)
   std::optional<double> mbxVirial;
   lastFlexiblePressureBackend = "native_cpu";
   const char* trace = std::getenv("RASPA_MBX_TIME_FLEX_VIRIAL");
-  const bool timeSample = mbxFlexibleWater && trace && std::string_view(trace) == "1";
+  const bool timeSample = (mbxFlexibleWater || usesIsotropicMBXPressure()) && trace && std::string_view(trace) == "1";
   const auto start = timeSample ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-  if (mbxGPUFlexibleWaterPressureVirial)
-    mbxVirial = flexibleWaterIsotropicMBXVirial(logVolumeStep, lastFlexiblePressureBackend);
+  if (usesIsotropicMBXPressure()) mbxVirial = waterIsotropicMBXVirial(logVolumeStep, lastFlexiblePressureBackend);
+  if (mbxMCAcceleration.gpuWaterESP && !mbxVirial)
+    throw std::runtime_error("A water ESP pressure stencil is unavailable. Refusing an analytic PME substitution.");
   // A declined stencil uses the central analytic gradients, molecular COM correction and force-field virial.
   auto [energy, virial] = computeMolecularPressureImpl(true, mbxVirial.has_value());
   if (timeSample)
@@ -2929,7 +3695,7 @@ void System::updateMolecularPressureForMC(double logVolumeStep)
     std::fprintf(stderr, "FLEX_PRESSURE_TIME backend=%s seconds=%.12g\n", lastFlexiblePressureBackend.data(), seconds);
   }
   currentEnergyStatus = std::move(energy);
-  if (mbxGPUFlexibleWaterPressureVirial)
+  if (usesIsotropicMBXPressure())
   {
     currentMBXIsotropicExcessPressure = (virial.trace() / 3.0 + mbxVirial.value_or(0.0)) / simulationBox.volume;
     currentExcessPressureTensor = PressureData::unavailableTensor();
@@ -2938,6 +3704,32 @@ void System::updateMolecularPressureForMC(double logVolumeStep)
   {
     currentMBXIsotropicExcessPressure.reset();
     currentExcessPressureTensor = virial / simulationBox.volume;
+  }
+  if (usesMBX())
+  {
+    ++mbxPressureTotals.samples;
+    if (usesIsotropicMBXPressure())
+    {
+      if (mbxVirial.has_value())
+      {
+        if (lastFlexiblePressureBackend == "empty")
+          ++mbxPressureTotals.emptyBox;
+        else
+          ++mbxPressureTotals.gpuIsotropic;
+      }
+      else
+      {
+        ++mbxPressureTotals.nativeAnalytic;
+        if (lastFlexiblePressureBackend == "native_non_orthorhombic")
+          ++mbxPressureTotals.nonOrthorhombicFallbacks;
+        else
+          ++mbxPressureTotals.stencilFallbacks;
+      }
+    }
+    else
+    {
+      ++mbxPressureTotals.nativeAnalytic;
+    }
   }
 }
 
@@ -3936,10 +4728,11 @@ std::string System::writeMBXStatus() const
       mbxGPUFlexibleWaterElectrostatics ? "CUDA (flexible-water permanent and induced energies; native CPU forces)"
                                         : (mbxUseGPUPME ? "CUDA (supported reciprocal terms)" : "CPU"),
       energyTermsDestination, widomEnergyTermsDestination, computeZeroLoadingHeatOfAdsorption ? "enabled" : "disabled",
-      mbxDelayedAcceptance ? (mbxVolumeDelayedAcceptance.value_or(false)
-                                  ? "delayed for molecular and isotropic volume moves"
-                                  : "delayed for molecular moves; single MBX test for volume moves")
-                           : "single test on the MBX energy",
+      mbxBlockClassicalReference.value_or(false) ? "classical block proposals with a full MBX endpoint correction"
+      : mbxDelayedAcceptance                     ? (mbxVolumeDelayedAcceptance.value_or(false)
+                                                        ? "delayed for molecular and isotropic volume moves"
+                                                        : "delayed for molecular moves; single MBX test for volume moves")
+                                                 : "single test on the MBX energy",
       mbxMutualInduction ? "full (the induced dipoles polarize each other; solved iteratively)"
                          : "direct polarization only (MBXMutualInduction false): the dipoles follow the field of "
                            "the permanent charges, without mutual induction. NOT the full MBX potential",
@@ -3962,6 +4755,24 @@ void writeMBXEnergyHeader(std::ostream& output, bool includeOneBody)
 void System::configureEnergyTermsLog(std::string filePath, bool append)
 {
   energyTermsLogSink = EnergyTermsLogSink{};
+  if (usesMBX() && (mbxMCAcceleration.espValidationEvery || mbxMCAcceleration.pcgLogEvery))
+  {
+    const std::filesystem::path file(filePath);
+    if (!file.parent_path().empty()) std::filesystem::create_directories(file.parent_path());
+    auto& sink = energyTermsLogSink;
+    sink.numericalPath = (file.parent_path() / ("mbx_validation." + file.filename().string())).string();
+    const bool header =
+        !append || !std::filesystem::exists(sink.numericalPath) || !std::filesystem::file_size(sink.numericalPath);
+    sink.numerical = std::make_unique<std::ofstream>(sink.numericalPath, append ? std::ios::app : std::ios::out);
+    if (!*sink.numerical) throw std::runtime_error("Cannot open " + sink.numericalPath);
+    if (header)
+      std::println(*sink.numerical,
+                   "phase,cycle,step,component,esp_evaluation,checked,trial_dU_kcal_mol,reference_dU_kcal_mol,"
+                   "dU_error_kcal_mol,state_error_kcal_mol,permanent_error_kcal_mol,induced_error_kcal_mol,"
+                   "threshold_kcal_mol,above_threshold,pcg_residual_squared,hylleraas_correction_kcal_mol,"
+                   "move,stage2_draw,stage2_probability,stage2_accept,reference_stage2_probability,reference_stage2_"
+                   "accept,changed");
+  }
   if (!writeEnergyLog) return;
 
   const std::filesystem::path path = std::filesystem::path(std::move(filePath)).lexically_normal();
@@ -4083,6 +4894,11 @@ void System::configureEnergyTermsLog(std::string filePath, bool append)
 
 void System::flushEnergyTermsLog() const
 {
+  if (energyTermsLogSink.numerical)
+  {
+    std::flush(*energyTermsLogSink.numerical);
+    if (!*energyTermsLogSink.numerical) throw std::runtime_error("Failed to flush MBX validation rows");
+  }
   if (energyTermsLogSink.stream)
   {
     std::flush(*energyTermsLogSink.stream);
@@ -4216,11 +5032,27 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
     else
       s.mbx.forgetEnergies();
   }
-  // Keep the v24 layout unless the restart must retain an opt-in mixed backend.
+  // Keep the published v24 and v30 layouts. Inherited options must survive a second continuation.
   const auto& mc = s.mbxMCAcceleration;
-  const bool extended = mc.mixedMolecularPCG || mc.gpuMixedDipoleField || mc.generatedPIPs ||
-                        mc.generatedPIPGradients || (mc.genericLocalClusters && s.components.size() > 1);
-  const std::uint64_t archiveVersion = extended ? s.versionNumber : 24;
+  const bool mixedBackend = mc.mixedMolecularPCG || mc.gpuMixedDipoleField || mc.generatedPIPs ||
+                            mc.generatedPIPGradients || (mc.genericLocalClusters && s.components.size() > 1);
+  const bool solverOptions =
+      mc.gpuFP32DefectCorrection || mc.gpuHylleraasEnergy || mc.espValidationEvery || mc.espWarningThreshold != 1.0e-4;
+  const bool extended = mc.gpuWaterESP || mc.gpuBulkCO2Electrostatics || !mc.tuneSnapshot.empty() || solverOptions ||
+                        mc.waterSolverExtension() || mc.gpuRealSpaceCellList || mc.overlapPolicySpecified ||
+                        s.mbxBlockClassicalReference.value_or(false);
+  // Use the new layout only for opt-in modes. No device handles or cached trial data are serialized.
+  const bool waterTrials = s.mbxGPURigidWaterPressureVirial || mc.gpuResidentWaterState || mc.gpuWaterEvaluationGraph ||
+                           mc.gpuWaterTrialRollback || mc.gpuInductionConditionalGraph || mc.gpuInductionWarmStart ||
+                           mc.gpuInductionDeviceConvergence || mc.gpuWaterDimerWarps || mc.gpuWaterConcurrentPIP;
+  const bool rigidDispTune = mc.gpuRigidWaterDispersionRebuilds || mc.autoTunePressure;
+  // The host check schedule cannot be inferred from poll=0 and device convergence off.
+  const std::uint64_t archiveVersion = mc.gpuInductionBatchedChecks ? 34
+                                       : rigidDispTune              ? 33
+                                       : waterTrials                ? 32
+                                       : extended                   ? 31
+                                       : mixedBackend               ? 30
+                                                                    : 24;
   archive << archiveVersion;
 
   archive << s.temperature;
@@ -4302,8 +5134,9 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   archive << s.rigidEnergies;
   archive << s.runningEnergies;
 
-  archive << s.mbxGPUFlexibleWaterPressureVirial;
-  if (s.mbxGPUFlexibleWaterPressureVirial)
+  const bool scalarOnlyPressure = s.usesIsotropicMBXPressure();
+  archive << scalarOnlyPressure;
+  if (scalarOnlyPressure)
     archive << s.currentMBXIsotropicExcessPressure;
   else
     archive << s.currentExcessPressureTensor;
@@ -4444,11 +5277,28 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   archive << s.mbxMCAcceleration.gpuWaterTwoBody;
   archive << s.mbxMCAcceleration.gpuWaterTwoBodyRebuilds;
   archive << s.mbxMinimizationCluster;
-  if (extended)
+  // v30 has exactly six mixed-backend flags after the v24 payload. Only v31+ adds the ESP prefix.
+  if (archiveVersion >= 31) archive << mc.gpuWaterESP;
+  if (archiveVersion >= 30)
   {
     archive << mc.mixedMolecularPCG << mc.gpuMixedDipoleField << mc.generatedPIPs << mc.generatedPIPGradients
             << mc.genericLocalClusters << mc.genericElectrostatics;
   }
+  if (archiveVersion >= 31)
+  {
+    archive << mc.gpuFP32DefectCorrection << mc.gpuHylleraasEnergy << mc.espValidationEvery << mc.espWarningThreshold;
+    archive << mc.tuneSnapshot << mc.gpuBulkCO2Electrostatics;
+    archive << s.mbxBlockClassicalReference << mc.gpuRealSpaceCellList << mc.overlapPolicySpecified
+            << mc.gpuOverlapNonElectrostatics << mc.gpuInductionConditionalGraph << mc.gpuWaterPermanentFieldOverlap
+            << mc.gpuInductionNeighborPreconditioner << mc.gpuWaterCuFFTDx << mc.gpuWaterMixedGuess
+            << mc.gpuWaterESPGuess;
+  }
+  if (archiveVersion >= 32)
+    archive << s.mbxGPURigidWaterPressureVirial << mc.gpuResidentWaterState << mc.gpuWaterEvaluationGraph
+            << mc.gpuWaterTrialRollback << mc.gpuInductionWarmStart << mc.gpuInductionDeviceConvergence
+            << mc.gpuWaterDimerWarps << mc.gpuWaterConcurrentPIP;
+  if (archiveVersion >= 33) archive << mc.gpuRigidWaterDispersionRebuilds << mc.autoTunePressure;
+  if (archiveVersion >= 34) archive << mc.gpuInductionBatchedChecks;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -4470,7 +5320,8 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
     throw std::runtime_error(
         "Experimental v18 System archives have incompatible layouts. "
         "Continue with the originating executable or use its coordinate restart.");
-  if (versionNumber > 24 && versionNumber != s.versionNumber)
+  // The experimental v25-v29 formats have incompatible layouts.
+  if ((versionNumber > 24 && versionNumber < 30) || versionNumber > s.versionNumber)
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(
@@ -4884,16 +5735,64 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
     s.currentExcessPressureTensor = PressureData::unavailableTensor();
   }
   if (versionNumber >= 24) archive >> s.mbxMinimizationCluster;
-  if (s.mbxMinimizationCluster && (!forMinimization || !s.usesMBX()))
-    throw std::invalid_argument("An isolated MBX cluster checkpoint requires the minimization driver");
+  s.mbxMCAcceleration.gpuWaterESP = false;
+  if (versionNumber >= 31) archive >> s.mbxMCAcceleration.gpuWaterESP;
   auto& mc = s.mbxMCAcceleration;
   mc.mixedMolecularPCG = mc.gpuMixedDipoleField = mc.generatedPIPs = mc.generatedPIPGradients = false;
   mc.genericLocalClusters = mc.genericElectrostatics = false;
-  if (versionNumber == s.versionNumber)
+  if (versionNumber >= 30)
   {
     archive >> mc.mixedMolecularPCG >> mc.gpuMixedDipoleField >> mc.generatedPIPs >> mc.generatedPIPGradients >>
         mc.genericLocalClusters >> mc.genericElectrostatics;
   }
+  mc.gpuFP32DefectCorrection = mc.gpuHylleraasEnergy = false;
+  mc.espValidationEvery = 0;
+  mc.espWarningThreshold = 1.0e-4;
+  mc.tuneSnapshot.clear();
+  mc.gpuBulkCO2Electrostatics = false;
+  if (versionNumber >= 31)
+  {
+    archive >> mc.gpuFP32DefectCorrection >> mc.gpuHylleraasEnergy >> mc.espValidationEvery >> mc.espWarningThreshold;
+    if ((mc.gpuFP32DefectCorrection || mc.gpuHylleraasEnergy) &&
+        !(s.usesMBX() && s.mbxUseGPUPME && mc.gpuInductionMolecularPCG && s.mbxMutualInduction))
+      throw std::invalid_argument("Archived induction options require molecular PCG with full CUDA induction.");
+    if ((mc.espValidationEvery && !(s.usesMBX() && (mc.gpuCO2ESP || mc.gpuWaterESP))) ||
+        !std::isfinite(mc.espWarningThreshold) || !(mc.espWarningThreshold > 0.0))
+      throw std::invalid_argument("Invalid archived ESP validation settings.");
+    archive >> mc.tuneSnapshot >> mc.gpuBulkCO2Electrostatics;
+  }
+  s.mbxBlockClassicalReference.reset();
+  s.mbxBlockClassicalActive = false;
+  mc.overlapPolicySpecified = false;
+  mc.gpuInductionConditionalGraph = false;
+  mc.gpuWaterPermanentFieldOverlap = false;
+  mc.gpuInductionNeighborPreconditioner = false;
+  mc.gpuWaterCuFFTDx = false;
+  mc.gpuWaterMixedGuess = false;
+  mc.gpuWaterESPGuess = false;
+  mc.gpuRealSpaceCellList = false;
+  mc.gpuOverlapNonElectrostatics = false;
+  if (versionNumber >= 31)
+  {
+    archive >> s.mbxBlockClassicalReference >> mc.gpuRealSpaceCellList >> mc.overlapPolicySpecified >>
+        mc.gpuOverlapNonElectrostatics >> mc.gpuInductionConditionalGraph >> mc.gpuWaterPermanentFieldOverlap >>
+        mc.gpuInductionNeighborPreconditioner >> mc.gpuWaterCuFFTDx >> mc.gpuWaterMixedGuess >> mc.gpuWaterESPGuess;
+  }
+  s.mbxGPURigidWaterPressureVirial = false;
+  mc.gpuResidentWaterState = mc.gpuWaterEvaluationGraph = mc.gpuWaterTrialRollback = false;
+  mc.gpuInductionWarmStart = mc.gpuInductionDeviceConvergence = mc.gpuWaterDimerWarps = mc.gpuWaterConcurrentPIP =
+      false;
+  if (versionNumber >= 32)
+    archive >> s.mbxGPURigidWaterPressureVirial >> mc.gpuResidentWaterState >> mc.gpuWaterEvaluationGraph >>
+        mc.gpuWaterTrialRollback >> mc.gpuInductionWarmStart >> mc.gpuInductionDeviceConvergence >>
+        mc.gpuWaterDimerWarps >> mc.gpuWaterConcurrentPIP;
+  mc.gpuRigidWaterDispersionRebuilds = false;
+  mc.autoTunePressure = false;
+  if (versionNumber >= 33) archive >> mc.gpuRigidWaterDispersionRebuilds >> mc.autoTunePressure;
+  mc.gpuInductionBatchedChecks = false;
+  if (versionNumber >= 34) archive >> mc.gpuInductionBatchedChecks;
+  if (s.mbxMinimizationCluster && (!forMinimization || !s.usesMBX()))
+    throw std::invalid_argument("An isolated MBX cluster checkpoint requires the minimization driver");
   if (versionNumber >= 3)
   {
     if (forMinimization)
@@ -4907,6 +5806,7 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
   s.forceField.mbxProfileCBMC = s.mbxMCAcceleration.profileCBMC;
   // the kept MBX systems and energies belong to the state that was replaced
   s.mbx.clear();
+  s.mbxPressureProbes = {};
   // The cell lists describe the atoms they were built from, and are current by their count, cut-off and box alone: a
   // system read into one that was in use (with as many atoms in the same box) kept the list of its old positions
   s.invalidateCellList();

@@ -1,5 +1,5 @@
 add_executable(unit_tests_mbx energy.cpp engine.cpp mbx.cpp reporting.cpp component_validation.cpp
-  volume_integration.cpp guest_ewald_mbx.cpp dispersion_mesh.cpp)
+  volume_integration.cpp guest_ewald_mbx.cpp dispersion_mesh.cpp autotune_options.cpp)
 raspa_target_link_libraries(unit_tests_mbx)
 target_link_libraries(unit_tests_mbx PRIVATE raspakit GTest::gtest_main)
 target_compile_definitions(unit_tests_mbx PRIVATE
@@ -120,6 +120,8 @@ if(Python3_Interpreter_FOUND)
       COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/verify_flexible_water.py" $<TARGET_FILE:raspa3>)
     add_test(NAME MBX.FlexibleWaterTrimerMinimization
       COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/verify_minimization.py" $<TARGET_FILE:raspa3>)
+    add_test(NAME MBX.VariableCellMinimization
+      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/verify_variable_cell.py" --binary $<TARGET_FILE:raspa3>)
     add_test(NAME MBX.DefaultReuseAndPMESettings
       COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/verify_default_reuse_and_pme_settings.py" $<TARGET_FILE:raspa3>)
     if(RASPA_MBX_DEVICE_ELECTROSTATICS)
@@ -142,6 +144,11 @@ if(Python3_Interpreter_FOUND)
             "${CMAKE_CURRENT_SOURCE_DIR}/verify_gpu_framework_field.py" $<TARGET_FILE:raspa3>)
         endif()
         include(CheckLibraryExists)
+        check_library_exists("${MBX_GPU_PME_LIBRARY}" raspa_gpu_water_trimer_workspace_eval "" RASPA_TEST_MBX_PERIODIC_TRIMERS)
+        if(RASPA_TEST_MBX_PERIODIC_TRIMERS)
+          add_test(NAME MBX.VariableCellMinimizationGPU COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/verify_variable_cell.py" --binary $<TARGET_FILE:raspa3> --gpu)
+        endif()
         check_library_exists("${MBX_GPU_PME_LIBRARY}" raspa_gpu_water_trimer_energy_gradient "" RASPA_TEST_MBX_WATER_TRIMER_GRADIENT)
         if(RASPA_TEST_MBX_WATER_TRIMER_GRADIENT)
           add_test(NAME MBX.MinimizationGPUWaterTrimer COMMAND "${Python3_EXECUTABLE}" -B
@@ -189,6 +196,19 @@ if(Python3_Interpreter_FOUND)
           add_test(NAME MBX.InductionSolverOptions COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/verify_induction_solver_options.py" $<TARGET_FILE:raspa3>)
         endif()
+        check_library_exists("${MBX_GPU_PME_LIBRARY}" mbx_full_water_framework "" RASPA_TEST_MBX_WATER_FRAMEWORK)
+        if(RASPA_TEST_MBX_WATER_FRAMEWORK AND RASPA_TEST_MBX_WATER_TRIMER AND RASPA_TEST_MBX_DIMER_LIST)
+          add_executable(mbx_framework_water_sites framework_water_sites.cpp)
+          target_include_directories(mbx_framework_water_sites PRIVATE "${MBX_INCLUDE_DIR}" "${MBX_CONFIG_INCLUDE_DIR}")
+          target_link_libraries(mbx_framework_water_sites PRIVATE "${MBX_LIBRARY}" "${MBX_GPU_PME_LIBRARY}" "${FFTW3_LIBRARY}" OpenMP::OpenMP_CXX)
+          add_dependencies(unit_tests_mbx mbx_framework_water_sites)
+          add_test(NAME MBX.WaterFrameworkSites COMMAND mbx_framework_water_sites)
+          set_tests_properties(MBX.WaterFrameworkSites PROPERTIES
+            ENVIRONMENT "MBX_GPU_ELECTROSTATICS=1;RASPA_MBX_CACHE_STATS=1;OMP_NUM_THREADS=1"
+            PASS_REGULAR_EXPRESSION "fallback=0 framework_water_exact=3")
+          add_test(NAME MBX.WaterFrameworkTMMC COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/verify_tmmc_water_framework.py" $<TARGET_FILE:raspa3>)
+        endif()
         add_test(NAME MBX.FullGPUKeepsNativeOutputs COMMAND mbx_full_api)
         set_tests_properties(MBX.FullGPUKeepsNativeOutputs PROPERTIES
           ENVIRONMENT "MBX_GPU_ELECTROSTATICS=1;OMP_NUM_THREADS=1")
@@ -199,6 +219,8 @@ if(Python3_Interpreter_FOUND)
       add_test(NAME MBX.GPUPMEUnavailable COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/verify_gpu_pme.py" $<TARGET_FILE:raspa3> --cpu-build)
     endif()
+    add_test(NAME MBX.ClassicalBlock
+      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/verify_classical_block.py" $<TARGET_FILE:raspa3>)
     add_test(NAME MBX.GuestEwaldBlock
       COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/verify_guest_ewald_block.py" $<TARGET_FILE:raspa3>)
     add_test(NAME MBX.GuestEwaldBulk

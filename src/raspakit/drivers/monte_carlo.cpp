@@ -4,6 +4,9 @@ module;
 module monte_carlo;
 
 import std;
+import json;
+import mbx_engine;
+import move_statistics;
 
 import stringutils;
 import hardware_info;
@@ -34,6 +37,7 @@ import property_widom;
 import property_simulationbox;
 import property_energy;
 import mc_moves;
+import mc_moves_volume;
 import mc_moves_acceptance;
 import system_preparation;
 import ideal_gas_reference;
@@ -58,6 +62,9 @@ import mbx_scope_diagnostics;
 import ewald_structure_factor;
 
 #include "../mbx/mbx_grand_block.hpp"
+
+// The tuning pilot needs configuredGrandBlockLength from the block driver.
+#include "../mbx/autotune.inc"
 
 namespace
 {
@@ -158,6 +165,8 @@ void MonteCarlo::run()
     throw std::invalid_argument("MBXBlockWasteRecycling requires a positive MBXCBMCBlockLength");
   for (const System& system : systems)
   {
+    if (system.mbxBlockClassicalReference.value_or(false) && !configuredGrandBlockLength(system))
+      throw std::invalid_argument("MBXBlockClassicalReference requires a positive MBXCBMCBlockLength");
     if (system.mbxBlockDuringEquilibration.value_or(false) && !configuredGrandBlockLength(system))
       throw std::invalid_argument("MBXBlockDuringEquilibration requires a positive MBXCBMCBlockLength");
     const auto framePolicy = system.mbxMCAcceleration.requested.find("MBXWriteProductionFrames");
@@ -380,6 +389,14 @@ void MonteCarlo::setup()
   }
 
   createInterpolationGrids();
+  for (std::size_t i = 0; i < systems.size(); ++i)
+  {
+    System& system = systems[i];
+    if (!system.mbxMCAcceleration.autoTune) continue;
+    MBXTuning::tune(system, random.seed, systems.size() == 1, printEvery, numberOfProductionCycles);
+    if (outputToFiles && system.mbxMCAcceleration.tuneReport)
+      streams.at(i) << "MBX AutoTune " << system.mbxMCAcceleration.tuneReport->dump() << '\n';
+  }
 }
 
 void MonteCarlo::tearDown()
@@ -629,6 +646,15 @@ void MonteCarlo::performCycle()
     const bool hasSecondSystem = &selectedSecondSystem != &selectedSystem;
 
     std::size_t selectedComponent = selectedSystem.randomComponent(random);
+    if (auto& sink = selectedSystem.energyTermsLogSink; sink.numerical)
+    {
+      sink.phase = production                                           ? "production"
+                   : equilibration                                      ? "equilibration"
+                   : simulationStage == SimulationStage::Initialization ? "initialization"
+                                                                        : "preinitialization";
+      sink.cycle = currentCycle + 1;
+      sink.step = j + 1;
+    }
 
     switch (simulationStage)
     {
@@ -1247,6 +1273,7 @@ void MonteCarlo::production(std::function<void()> call_back_function, std::size_
 
     system.mc_moves_statistics.clearMoveStatistics();
     system.mbxAcceptance = {};
+    system.mbxPressureProductionBaseline = system.mbxPressureTotals;
     system.mc_moves_cputime.clearTimingStatistics();
 
     for (Component& component : system.components)
@@ -1498,6 +1525,8 @@ void MonteCarlo::output()
     std::print(stream, "========================================================================================================================\n\n");
 
     std::print(stream, "{}", system.writeMCMoveStatistics());
+    // Snapshot before the raw-energy report makes additional, non-sampling calls.
+    if (system.usesMBX()) outputJsons[system_id]["output"]["MBXMCExecution"] = system.jsonMBXMCExecution();
     std::print(stream, "{}", system.writeMBXStatistics());
 
     std::print(stream, "Production run counting of the MC moves summed over systems and components\n");
@@ -1543,8 +1572,7 @@ void MonteCarlo::output()
 
     if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
-      std::print(stream, "{}",
-                 system.averagePressure.writeAveragesStatistics(!system.mbxGPUFlexibleWaterPressureVirial));
+      std::print(stream, "{}", system.averagePressure.writeAveragesStatistics(!system.usesIsotropicMBXPressure()));
     }
 
     std::print(
@@ -1623,7 +1651,7 @@ void MonteCarlo::output()
     {
       auto& output = outputJsons[system_id]["output"];
       output["pressureEstimator"] = system.mbxPressureEstimator();
-      if (system.mbxGPUFlexibleWaterPressureVirial && !system.lastFlexiblePressureBackend.empty())
+      if (system.usesIsotropicMBXPressure() && !system.lastFlexiblePressureBackend.empty())
         output["lastPressureSampleBackend"] = system.lastFlexiblePressureBackend;
       std::array<double, 7> terms{};
       // Report the terms of a new MBX calculation, not the stored terms.
@@ -1637,7 +1665,6 @@ void MonteCarlo::output()
           {"inducedElectrostatics", terms[6]}, {"directPolarization", direct},
           {"mutualInduction", terms[6] - direct}};
       output["mbxMutualInduction"] = system.mbxMutualInduction;
-      output["MBXMCExecution"] = system.jsonMBXMCExecution();
     }
 
     outputJsons[system_id]["output"]["MCMoveStatistics"]["system"] = system.jsonMCMoveStatistics();
@@ -1659,7 +1686,7 @@ void MonteCarlo::output()
     outputJsons[system_id]["properties"]["averageEnergies"] =
         system.averageEnergies.jsonAveragesStatistics(system.hasExternalField, system.framework, system.components);
     outputJsons[system_id]["properties"]["averagePressure"] =
-        system.averagePressure.jsonAveragesStatistics(!system.mbxGPUFlexibleWaterPressureVirial);
+        system.averagePressure.jsonAveragesStatistics(!system.usesIsotropicMBXPressure());
     outputJsons[system_id]["properties"]["averageLoadings"] = system.averageLoadings.jsonAveragesStatistics(
         system.components, system.frameworkMass(),
         system.framework.transform([](const Framework& f) { return f.numberOfUnitCells; }));
@@ -1689,7 +1716,9 @@ void MonteCarlo::output()
 
 Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const MonteCarlo& mc)
 {
-  archive << mc.versionNumber;
+  // Only an unfinished proposal needs the extra clock fields. Keep ordinary archives readable by v3.
+  const std::uint64_t archiveVersion = mc.mbxBlockClock.candidate ? mc.versionNumber : 3;
+  archive << archiveVersion;
 
   archive << mc.outputToFiles;
   archive << mc.random;
@@ -1749,7 +1778,10 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const MonteC
     archive << clock.oldInduction;
     archive << clock.oldDirect;
     archive << clock.guestEwaldReference;
-    if (clock.guestEwaldReference) archive << clock.oldGap;
+    archive << clock.classicalReference;
+    if (clock.guestEwaldReference || clock.classicalReference) archive << clock.oldGap;
+    archive << clock.pendingGPUPME.value_or(mc.systems.front().mbxUseGPUPME)
+            << clock.pendingHostField.value_or(mc.systems.front().mbxBlockUsesHostField());
     std::apply([&](const auto&... fields) { ((archive << fields), ...); }, *clock.candidate);
   }
 
@@ -1857,10 +1889,17 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarlo& 
       if (versionNumber >= 3)
       {
         archive >> clock.guestEwaldReference;
-        if (clock.guestEwaldReference)
+        if (versionNumber >= 4) archive >> clock.classicalReference;
+        if (clock.guestEwaldReference && clock.classicalReference)
+          throw std::runtime_error("Ambiguous MBX block reference in restart");
+        if (clock.guestEwaldReference || clock.classicalReference) archive >> clock.oldGap;
+        clock.restoredGuestEwaldCandidate = clock.guestEwaldReference;
+        if (versionNumber >= 4)
         {
-          archive >> clock.oldGap;
-          clock.restoredGuestEwaldCandidate = true;
+          bool gpu{}, host{};
+          archive >> gpu >> host;
+          clock.pendingGPUPME = gpu;
+          clock.pendingHostField = host;
         }
       }
       clock.candidate.emplace();

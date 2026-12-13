@@ -31,6 +31,7 @@ struct MoveCount
 struct Sample
 {
   Stats engine{};
+  System::MBXPressureDiagnostics pressure{};
   std::array<MoveCount, nMoves> moves{};
   std::array<MoveCount, 4> swaps{};
   std::array<std::array<std::size_t, 2>, nMoves> corrected{};
@@ -52,6 +53,12 @@ Sample snapshot(std::span<System*> selected, std::span<System> allSystems)
   for (const auto* s : selected)
   {
     result.engine += s->mbx.statistics;
+    result.pressure.samples += s->mbxPressureTotals.samples;
+    result.pressure.gpuIsotropic += s->mbxPressureTotals.gpuIsotropic;
+    result.pressure.nativeAnalytic += s->mbxPressureTotals.nativeAnalytic;
+    result.pressure.stencilFallbacks += s->mbxPressureTotals.stencilFallbacks;
+    result.pressure.nonOrthorhombicFallbacks += s->mbxPressureTotals.nonOrthorhombicFallbacks;
+    result.pressure.emptyBox += s->mbxPressureTotals.emptyBox;
     for (std::size_t i = 0; i < nMoves; ++i)
       for (std::size_t k = 0; k < 2; ++k) result.corrected[i][k] += s->mbxAcceptance[i][k];
   }
@@ -180,6 +187,10 @@ export class MBXProductionMeter
     report["cycles"] = cycles;
     report["selected_mc_steps_all_systems"] = steps;
     report["production_wall_seconds"] = wall;
+    double startupTuneSeconds = 0.0;
+    for (const auto* s : selected) startupTuneSeconds += s->mbxMCAcceleration.tuneElapsedSeconds;
+    report["startup_autotune_wall_seconds"] = startupTuneSeconds;
+    report["startup_autotune_excluded_from_production_wall"] = true;
     double attempts{}, accepts{}, daSeconds{};
     std::size_t outerTrials{}, outerAccepted{};
     for (const auto& meter : da)
@@ -350,6 +361,15 @@ export class MBXProductionMeter
         {"monitored_scf_solves", b.perfSCFCounterAvailable ? JSON(solves) : JSON(nullptr)},
         {"monitored_scf_iterations", b.perfSCFCounterAvailable ? JSON(iterations) : JSON(nullptr)},
         {"iterations_per_monitored_solve", quotient(iterations, solves)}};
+    const auto prodEngineStats = b.since(a);
+    const auto prodPressureStats = after.pressure.since(before.pressure);
+    if (!selected.empty())
+    {
+      report["effective_two_body_route"] = selected.front()->mbxEffectiveTwoBodyRoute();
+      report["w512_diagnostics"] = selected.front()->jsonMBXW512Diagnostics(prodEngineStats, prodPressureStats);
+      report["w512_diagnostics_text"] =
+          selected.front()->formatMBXW512Diagnostics("production-only", prodEngineStats, prodPressureStats);
+    }
     report["scope_diagnostics"] =
         engineWindow.finish(resumed ? "Production-only (resumed segment)" : "Production-only", wall, cycles, steps);
     return report;
@@ -363,9 +383,11 @@ export std::string formatMBXProductionSummary(const nlohmann::json& j)
   std::ostringstream out;
   out << MBXDiagnostics::format(j.at("scope_diagnostics"), "[% of prod wall]");
   std::println(out, "Production MC cost breakdown");
-  std::println(out, "{} cycles {}-{} | {} selected MC steps | {:.6f} s wall", j.at("scope").get<std::string>(),
-               j.at("first_cycle_one_based").get<std::size_t>(), j.at("last_cycle_one_based").get<std::size_t>(),
-               j.at("selected_mc_steps_all_systems").get<std::size_t>(), j.at("production_wall_seconds").get<double>());
+  std::println(
+      out, "{} cycles {}-{} | {} selected MC steps | {:.6f} s production wall (startup AutoTune: {:.6f} s, excluded)",
+      j.at("scope").get<std::string>(), j.at("first_cycle_one_based").get<std::size_t>(),
+      j.at("last_cycle_one_based").get<std::size_t>(), j.at("selected_mc_steps_all_systems").get<std::size_t>(),
+      j.at("production_wall_seconds").get<double>(), j.value("startup_autotune_wall_seconds", 0.0));
   std::println(out, "{:<38} {:>12} {:>12} {:>12} {:>15}", "Disjoint wall-time category", "s", "ms/cycle", "% of wall",
                "exact ms/eval");
   for (const auto* label :
@@ -418,6 +440,8 @@ export std::string formatMBXProductionSummary(const nlohmann::json& j)
                "evaluation: {}",
                number(g.at("monitored_scf_solves")), number(g.at("monitored_scf_iterations")),
                number(g.at("monitored_scf_iterations_per_uncached_exact")));
+  if (j.contains("w512_diagnostics_text") && j.at("w512_diagnostics_text").is_string())
+    out << j.at("w512_diagnostics_text").get<std::string>();
   std::println(out,
                "MC acceptance by move (registered attempts include early exits; Stage 2 is conditional on Stage 1)");
   auto percent = [](const nlohmann::json& v)

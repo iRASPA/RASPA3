@@ -38,7 +38,9 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveCBMC(Ran
 {
   Move::Types move = Move::Types::SwapCBMC;
   MBXStageOneScope stageOne(
-      &system, move, [&] { return system.usesMBX() && !system.mbxSingleTest(move, selectedComponent); }, 2);
+      &system, move, [&]
+      { return system.usesMBX() && !system.mbxBlockClassicalActive && !system.mbxSingleTest(move, selectedComponent); },
+      2);
   Component& component = system.components[selectedComponent];
 
   // Set trial moleculeId to something that does not overlap with the current molecules
@@ -140,7 +142,9 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveCBMC(Ran
   // ('System::isolatedChargeCorrectionEnergy'). Without MBX the ideal-gas Rosenbluth weight divides it out; MBX
   // has no such energy and no such weight, so the classical test is taken without it, as the conventional
   // insertion does: left in, the second test accepted with a spurious exp(+beta E_isolated).
-  const double proposalIsolatedEnergy = system.usesMBX() ? system.isolatedChargeCorrectionEnergy(newMolecule) : 0.0;
+  // A classical block retains the full force-field energy in its endpoint correction.
+  const double proposalIsolatedEnergy =
+      system.usesMBX() && !system.mbxBlockClassicalActive ? system.isolatedChargeCorrectionEnergy(newMolecule) : 0.0;
   logCorrectionFactorEwald += system.beta * proposalIsolatedEnergy;
   const double classicalEnergyDifference = energyDifference.potentialEnergy() - proposalIsolatedEnergy;
   std::array<double, 7> terms{};

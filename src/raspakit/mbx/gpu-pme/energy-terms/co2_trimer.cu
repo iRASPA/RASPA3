@@ -1,15 +1,20 @@
 // Energy-only GPU evaluation on native MBX-imaged CO2 trimers.
+#include "term_result_batch.cuh"
 #include <cuda_runtime.h>
 
 #include <algorithm>
 #include <array>
-#include <cstring>
-#include <vector>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstring>
+#include <limits>
+#include <new>
+#include <vector>
 
 #include "co2_trimer_model.cuh"
+
+namespace raspa_term_returns { cudaStream_t shortRangeStream() noexcept; }
 
 namespace
 {
@@ -175,4 +180,270 @@ extern "C" int raspa_gpu_co2_trimer_sites(int n,const double* coords,int count,c
   else evaluateSites<<<(std::size_t(count)+31)/32,32>>>(count,w.xyz,w.ids,cell,w.energy);
   if(cudaGetLastError()!=cudaSuccess||cudaMemcpy(out,w.energy,count*sizeof(double),cudaMemcpyDeviceToHost)!=cudaSuccess)return 2;
   ++w.calls;w.terms+=count;return 0;
+}
+
+namespace co2_trimer_state {
+template<class T> struct Buffer {
+  T* p = nullptr;
+  std::size_t capacity = 0;
+  bool reserve(std::size_t n, bool preserve = false, cudaStream_t stream = nullptr) {
+    if (n <= capacity) return true;
+    if (stream && p && cudaStreamSynchronize(stream) != cudaSuccess) return false;
+    const std::size_t size = std::max(n, capacity + capacity / 2);
+    T* fresh = nullptr;
+    if (cudaMalloc(reinterpret_cast<void**>(&fresh), sizeof(T) * size) != cudaSuccess) return false;
+    if (preserve && capacity) {
+      const cudaError_t rc = stream
+          ? cudaMemcpyAsync(fresh, p, sizeof(T) * capacity, cudaMemcpyDeviceToDevice, stream)
+          : cudaMemcpy(fresh, p, sizeof(T) * capacity, cudaMemcpyDeviceToDevice);
+      if (rc != cudaSuccess || (stream && cudaStreamSynchronize(stream) != cudaSuccess)) {
+        cudaFree(fresh);
+        return false;
+      }
+    }
+    if (p) cudaFree(p);
+    p = fresh;
+    capacity = size;
+    return true;
+  }
+  ~Buffer() { if (p) cudaFree(p); }
+};
+
+struct Workspace {
+  int device = -1;
+  int cooperative = -1;
+  int centerCount[4]{};
+  Buffer<double> coords, ledger, centers[4], absCenters[4], scalar;
+  Buffer<int> topology;
+  double* hostCoords = nullptr;
+  std::size_t hostCoordsCap = 0;
+  int* hostTopology = nullptr;
+  std::size_t hostTopologyCap = 0;
+  cudaEvent_t h2dDone = nullptr;
+  bool h2dPending = false;
+  cudaStream_t lastStream = nullptr;
+  std::vector<double> mirror;
+  unsigned long long calls = 0, terms = 0, coordBytes = 0, indexBytes = 0, scalarBytes = 0;
+  ~Workspace() {
+    if (calls) {
+      std::fprintf(stderr,
+                   "MBX_GPU_CO2_TRIMER_STATE calls=%llu new_terms=%llu coordinate_h2d_bytes=%llu "
+                   "index_h2d_bytes=%llu energy_d2h_bytes=%llu\n",
+                   calls, terms, coordBytes, indexBytes, scalarBytes);
+    }
+    if (lastStream && cudaStreamSynchronize(lastStream) != cudaSuccess) cudaGetLastError();
+    if (h2dDone) cudaEventDestroy(h2dDone);
+    if (hostCoords) cudaFreeHost(hostCoords);
+    if (hostTopology) cudaFreeHost(hostTopology);
+  }
+  bool waitH2D() {
+    if (!h2dPending) return true;
+    if (cudaEventSynchronize(h2dDone) != cudaSuccess) return false;
+    h2dPending = false;
+    return true;
+  }
+  bool ensurePinnedCoords(std::size_t count) {
+    if (count <= hostCoordsCap) return true;
+    if (!waitH2D()) return false;
+    const std::size_t cap = std::max(count, hostCoordsCap + hostCoordsCap / 2);
+    if (hostCoords) { cudaFreeHost(hostCoords); hostCoords = nullptr; hostCoordsCap = 0; }
+    if (cudaMallocHost(reinterpret_cast<void**>(&hostCoords), cap * sizeof(double)) != cudaSuccess) return false;
+    hostCoordsCap = cap;
+    return true;
+  }
+  bool ensurePinnedTopology(std::size_t count) {
+    if (count <= hostTopologyCap) return true;
+    if (!waitH2D()) return false;
+    const std::size_t cap = std::max(count, hostTopologyCap + hostTopologyCap / 2);
+    if (hostTopology) { cudaFreeHost(hostTopology); hostTopology = nullptr; hostTopologyCap = 0; }
+    if (cudaMallocHost(reinterpret_cast<void**>(&hostTopology), cap * sizeof(int)) != cudaSuccess) return false;
+    hostTopologyCap = cap;
+    return true;
+  }
+  bool configureCooperative() {
+    if (cooperative >= 0) return true;
+    int maximum = 0;
+    if (cudaDeviceGetAttribute(&maximum, cudaDevAttrMaxSharedMemoryPerBlockOptin, device) != cudaSuccess) return false;
+    const auto bytes = co2_trimer_program::slots * sizeof(double);
+    const bool fits = maximum >= static_cast<int>(bytes + 16);
+    if (fits &&
+        cudaFuncSetAttribute(evaluateCooperative, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes) != cudaSuccess)
+      return false;
+    cooperative = fits ? 1 : 0;
+    return true;
+  }
+  bool uploadCoordinates(int n, const double* xyz, cudaStream_t stream) {
+    const std::size_t count = 9 * std::size_t(n);
+    if (mirror.size() != count) {
+      if (stream) {
+        std::memcpy(hostCoords, xyz, count * sizeof(double));
+        if (cudaMemcpyAsync(coords.p, hostCoords, count * sizeof(double), cudaMemcpyHostToDevice, stream) !=
+            cudaSuccess) {
+          mirror.clear();
+          return false;
+        }
+      } else {
+        if (cudaMemcpy(coords.p, xyz, count * sizeof(double), cudaMemcpyHostToDevice) != cudaSuccess) {
+          mirror.clear();
+          return false;
+        }
+      }
+      mirror.assign(xyz, xyz + count);
+      coordBytes += count * sizeof(double);
+      return true;
+    }
+    for (int i = 0; i < n;) {
+      if (!std::memcmp(mirror.data() + 9 * i, xyz + 9 * i, 9 * sizeof(double))) {
+        ++i;
+        continue;
+      }
+      const int first = i++;
+      while (i < n && std::memcmp(mirror.data() + 9 * i, xyz + 9 * i, 9 * sizeof(double))) ++i;
+      const std::size_t bytes = std::size_t(i - first) * 9 * sizeof(double);
+      if (stream) {
+        std::memcpy(hostCoords + 9 * first, xyz + 9 * first, bytes);
+        if (cudaMemcpyAsync(coords.p + 9 * first, hostCoords + 9 * first, bytes, cudaMemcpyHostToDevice, stream) !=
+            cudaSuccess) {
+          mirror.clear();
+          return false;
+        }
+      } else {
+        if (cudaMemcpy(coords.p + 9 * first, xyz + 9 * first, bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
+          mirror.clear();
+          return false;
+        }
+      }
+      std::memcpy(mirror.data() + 9 * first, xyz + 9 * first, bytes);
+      coordBytes += bytes;
+    }
+    return true;
+  }
+};
+
+__global__ void sumRows(int nrows, const int* centers, const int* offsets, const int* ids,
+                        const double* ledger, double* sums, double* absSums) {
+  const int row = blockIdx.x * blockDim.x + threadIdx.x;
+  if (row >= nrows) return;
+  double energy = 0.0, mag = 0.0;
+  for (int j = offsets[row]; j < offsets[row + 1]; ++j) {
+    const double e = ledger[ids[j]];
+    energy += e;
+    mag += fabs(e);
+  }
+  const int c = centers[row];
+  sums[c] = energy;
+  absSums[c] = mag;
+}
+
+__global__ void total(int n, const double* centers, const double* absCenters, double* out) {
+  double sum = 0.0, mag = 0.0;
+  for (int i = 0; i < n; ++i) {
+    sum += centers[i];
+    mag += absCenters[i];
+  }
+  out[0] = sum;
+  out[1] = mag;
+}
+}  // namespace co2_trimer_state
+
+extern "C" void* raspa_co2_trimer_create() { return new (std::nothrow) co2_trimer_state::Workspace; }
+extern "C" void raspa_co2_trimer_destroy(void* p) { delete static_cast<co2_trimer_state::Workspace*>(p); }
+
+// Packed topology: [3*nnew ordered molecule IDs, nrows centers, nrows+1 row offsets, nrefs term IDs].
+// Writes out[0] = total 3B energy and out[1] = sum of absolute 3B term energies.
+extern "C" int raspa_gpu_co2_trimer_state(void* context, int n, const double* xyz, const double* box,
+                                          const double* inverse, int target, int parent, int first, int nnew,
+                                          int nrows, int nrefs, const int* packed, double* out) {
+  using namespace co2_trimer_state;
+  if (!context || !out || n <= 0 || n > std::numeric_limits<int>::max() / 9 || !xyz || !box || !inverse || !packed ||
+      target < 0 || target > 3 || parent >= 4 || parent < -1 || target == parent || nnew < 0 || nrows < 0 ||
+      nrows > n || first < 0 || first > std::numeric_limits<int>::max() - nnew || nrefs < 0 ||
+      (parent < 0 && nrows != n))
+    return 1;
+  auto& w = *static_cast<Workspace*>(context);
+  int now = -1;
+  if (cudaGetDevice(&now) != cudaSuccess || (w.device >= 0 && w.device != now)) return 2;
+  w.device = now;
+  if (parent >= 0 &&
+      (w.centerCount[parent] != n || w.centers[parent].capacity < std::size_t(n) ||
+       w.absCenters[parent].capacity < std::size_t(n)))
+    return 1;
+  if (!w.configureCooperative()) return 2;
+  const cudaStream_t stream = raspa_term_returns::shortRangeStream();
+  if (w.lastStream != stream) {
+    if (cudaStreamSynchronize(w.lastStream) != cudaSuccess) return 2;
+    w.h2dPending = false;
+    w.lastStream = stream;
+  }
+  if (!w.waitH2D()) return 2;
+  const std::size_t coordCount = 9 * std::size_t(n);
+  const std::size_t count = 3 * std::size_t(nnew) + 2 * std::size_t(nrows) + 1 + std::size_t(nrefs);
+  // A larger coordinate buffer does not keep its contents. Forget the host mirror first: if a later
+  // allocation fails, the next call at the old population must not skip the upload into that buffer.
+  if (w.coords.capacity < coordCount) w.mirror.clear();
+  if (!w.coords.reserve(coordCount, false, stream) || !w.topology.reserve(count, false, stream) ||
+      !w.ledger.reserve(std::size_t(first) + std::size_t(nnew), first != 0, stream) ||
+      !w.centers[target].reserve(std::size_t(n), false, stream) ||
+      !w.absCenters[target].reserve(std::size_t(n), false, stream) || !w.scalar.reserve(2, false, stream))
+    return 2;
+  if (stream) {
+    if (!w.ensurePinnedCoords(coordCount) || !w.ensurePinnedTopology(count)) return 2;
+    if (!w.h2dDone && cudaEventCreateWithFlags(&w.h2dDone, cudaEventDisableTiming) != cudaSuccess) return 2;
+  }
+  const auto failAsync = [&]() {
+    if (stream && cudaStreamSynchronize(stream) != cudaSuccess) cudaGetLastError();
+    w.h2dPending = false;
+    return 2;
+  };
+  if (!w.uploadCoordinates(n, xyz, stream)) return failAsync();
+  if (stream) {
+    std::memcpy(w.hostTopology, packed, count * sizeof(int));
+    if (cudaMemcpyAsync(w.topology.p, w.hostTopology, count * sizeof(int), cudaMemcpyHostToDevice, stream) !=
+        cudaSuccess)
+      return failAsync();
+    if (cudaEventRecord(w.h2dDone, stream) != cudaSuccess) return failAsync();
+    w.h2dPending = true;
+  } else {
+    if (cudaMemcpy(w.topology.p, packed, count * sizeof(int), cudaMemcpyHostToDevice) != cudaSuccess) return 2;
+  }
+  if (parent >= 0) {
+    const std::size_t bytes = std::size_t(n) * sizeof(double);
+    const cudaError_t copySums = stream
+        ? cudaMemcpyAsync(w.centers[target].p, w.centers[parent].p, bytes, cudaMemcpyDeviceToDevice, stream)
+        : cudaMemcpy(w.centers[target].p, w.centers[parent].p, bytes, cudaMemcpyDeviceToDevice);
+    const cudaError_t copyAbs = copySums == cudaSuccess
+        ? (stream
+               ? cudaMemcpyAsync(w.absCenters[target].p, w.absCenters[parent].p, bytes, cudaMemcpyDeviceToDevice,
+                                 stream)
+               : cudaMemcpy(w.absCenters[target].p, w.absCenters[parent].p, bytes, cudaMemcpyDeviceToDevice))
+        : copySums;
+    if (copyAbs != cudaSuccess) return failAsync();
+  }
+  const int* keys = w.topology.p;
+  Triclinic cell{};
+  std::copy_n(box, 9, cell.box);
+  std::copy_n(inverse, 9, cell.inv);
+  if (nnew) {
+    if (w.cooperative)
+      evaluateCooperative<<<nnew, 128, co2_trimer_program::slots * sizeof(double), stream>>>(
+          w.coords.p, keys, cell, w.ledger.p + first);
+    else
+      evaluateSites<<<(std::size_t(nnew) + 31) / 32, 32, 0, stream>>>(
+          nnew, w.coords.p, keys, cell, w.ledger.p + first);
+  }
+  const int* centers = keys + 3 * std::size_t(nnew);
+  const int* offsets = centers + nrows;
+  if (nrows)
+    sumRows<<<(nrows + 63) / 64, 64, 0, stream>>>(
+        nrows, centers, offsets, offsets + nrows + 1, w.ledger.p, w.centers[target].p, w.absCenters[target].p);
+  total<<<1, 1, 0, stream>>>(n, w.centers[target].p, w.absCenters[target].p, w.scalar.p);
+  if (cudaGetLastError() != cudaSuccess ||
+      raspa_term_returns::read(raspa_term_returns::Trimer, out, w.scalar.p, 2) != cudaSuccess)
+    return failAsync();
+  w.centerCount[target] = n;
+  ++w.calls;
+  w.terms += std::size_t(nnew);
+  w.scalarBytes += 2 * sizeof(double);
+  w.indexBytes += count * sizeof(int);
+  return 0;
 }

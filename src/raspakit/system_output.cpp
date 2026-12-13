@@ -898,7 +898,7 @@ std::string System::writeProductionStatusReportMC(const std::string& statusLine,
     {
       case Units::System::RASPA:
       {
-        if (!mbxGPUFlexibleWaterPressureVirial)
+        if (!usesIsotropicMBXPressure())
         {
           double3x3 pressureTensor =
               1e-5 * Units::PressureConversionFactor * average_pressure.first.totalPressureTensor;
@@ -931,7 +931,7 @@ std::string System::writeProductionStatusReportMC(const std::string& statusLine,
       break;
       case Units::System::ReducedUnits:
       {
-        if (!mbxGPUFlexibleWaterPressureVirial)
+        if (!usesIsotropicMBXPressure())
         {
           double3x3 pressureTensor = average_pressure.first.totalPressureTensor;
           double3x3 pressureTensorError = average_pressure.second.totalPressureTensor;
@@ -1232,7 +1232,7 @@ std::string System::writeProductionStatusReportMD(std::size_t currentCycle, std:
 
   std::pair<PressureData, PressureData> average_pressure = averagePressure.average();
 
-  if (!mbxGPUFlexibleWaterPressureVirial)
+  if (!usesIsotropicMBXPressure())
   {
     double3x3 pressureTensor = 1e-5 * Units::PressureConversionFactor * average_pressure.first.totalPressureTensor;
     double3x3 pressureTensorError =
@@ -1323,62 +1323,158 @@ std::string System::writeSystemStatus() const
 
 nlohmann::json System::jsonMBXMCExecution() const
 {
-  nlohmann::json result = {{"MBXMCInputOverrides", mbxMCAcceleration.requested},
-                           {"MBXGPUWaterPairTensorReuse", mbxMCAcceleration.gpuWaterPairTensorReuse},
-                           {"MBXGPUWaterTwoBody", mbxMCAcceleration.gpuWaterTwoBody},
-                           {"MBXGPUWaterTwoBodyRebuilds", mbxMCAcceleration.gpuWaterTwoBodyRebuilds},
-                           {"MBXWaterTrimerCache", mbxMCAcceleration.waterTrimerCache},
-                           {"MBXLocalCO2Clusters", mbxMCAcceleration.localCO2Clusters},
-                           {"MBXAcceptedDimerCache", mbxMCAcceleration.acceptedDimerCache},
-                           {"MBXGPUAcceptedDimerCache", mbxMCAcceleration.gpuAcceptedDimerCache},
-                           {"MBXLocalRealSpaceDispersion", mbxMCAcceleration.localRealDispersion},
-                           {"MBXGPULocalRealSpaceDispersion", mbxMCAcceleration.gpuLocalRealDispersion},
-                           {"MBXProfileRealSpaceDispersion", mbxMCAcceleration.profileRealDispersion},
-                           {"MBXVerifyLocalRealSpaceDispersion", mbxMCAcceleration.verifyLocalRealDispersion},
-                           {"MBXGPUReciprocalDispersion", mbxMCAcceleration.gpuReciprocalDispersion},
-                           {"MBXGPUCO2Trimers", mbxMCAcceleration.gpuCO2Trimers},
-                           {"MBXDimerModelCutoff", mbxMCAcceleration.dimerModelCutoff},
-                           {"MBXDimerLinearSearch", mbxMCAcceleration.dimerLinearSearch},
-                           {"MBXGPUDimerList", mbxMCAcceleration.gpuDimerList},
-                           {"MBXGPUIncrementalDimerSum", mbxMCAcceleration.gpuIncrementalDimerSum},
-                           {"MBXProfileCBMC", mbxMCAcceleration.profileCBMC},
-                           {"MBXDimerSkipHostPairRecords", mbxMCAcceleration.dimerSkipHostPairRecords},
-                           {"MBXGPUCompactDimerList", mbxMCAcceleration.gpuCompactDimerList},
-                           {"MBXGPUInductionMolecularPCG", mbxMCAcceleration.gpuInductionMolecularPCG},
-                           {"MBXGPUInductionStreamOverlap", mbxMCAcceleration.gpuInductionStreamOverlap},
-                           {"MBXGPUInductionGraph", mbxMCAcceleration.gpuInductionGraph},
-                           {"MBXGPUInductionPollInterval", mbxMCAcceleration.gpuInductionPollInterval},
-                           {"MBXGPUWaterTrimers", mbxMCAcceleration.gpuWaterTrimers},
-                           {"MBXGPUCO2ESP", mbxMCAcceleration.gpuCO2ESP},
-                           {"MBXGPUCO2PairTensorReuse", mbxMCAcceleration.gpuCO2PairTensorReuse},
-                           {"MBXGPUCO2PermanentPairReuse", mbxMCAcceleration.gpuCO2PermanentPairReuse},
-                           {"MBXGPUWaterDampingTable", mbxMCAcceleration.gpuWaterDampingTable},
-                           {"MBXGPUPrelayoutInfluence", mbxMCAcceleration.gpuPrelayoutInfluence},
-                           {"MBXGPUInductionGraphReuse", mbxMCAcceleration.gpuInductionGraphReuse},
-                           {"MBXWaterTrimerIncidentList", mbxMCAcceleration.waterTrimerIncidentList},
-                           {"MBXGPUWaterTrimerParallelPIP", mbxMCAcceleration.gpuWaterTrimerParallelPIP},
-                           {"MBXGPUPackedTermResults", mbxMCAcceleration.gpuPackedTermResults},
-                           {"MBXGPUFusedDimerRows", mbxMCAcceleration.gpuFusedDimerRows},
-                           {"MBXKeepCacheOnCheckpointWrite", mbxMCAcceleration.keepCacheOnCheckpointWrite},
-                           {"MBXBufferedEnergyLog", mbxMCAcceleration.bufferedEnergyLog},
-                           {"MBXLocalMonomerEnergy", mbxMCAcceleration.localMonomerEnergy},
-                           {"MBXGPUFrameworkPairDifference", mbxMCAcceleration.gpuFrameworkPairDifference},
-                           {"MBXGPUCBMCReusePacking", mbxMCAcceleration.gpuCBMCReusePacking},
-                           {"MBXGPUCBMCTrialGeometry", mbxMCAcceleration.mbxGPUCBMCTrialGeometry},
-                           {"MBXGPUCBMCInlineRotations", forceField.mbxGPUCBMCInlineRotations},
-                           {"MBXGPUInductionGeometryGuess", mbxMCAcceleration.gpuInductionGeometryGuess},
-                           {"MBXLocalWaterClusters", mbxMCAcceleration.localWaterClusters},
-                           {"MBXGPUInductionBatchedChecks", mbxMCAcceleration.gpuInductionBatchedChecks},
-                           {"MBXGPUCO2SplineReuse", mbxMCAcceleration.gpuCO2SplineReuse},
-                           {"MBXGPUCBMCTrialEnergies", forceField.mbxGPUCBMCTrialEnergies},
-                           {"MBXGPUCBMCBufferedTransfers", forceField.mbxGPUCBMCBufferedTransfers},
-                           {"MBXGPUCBMCResidentGuests", forceField.mbxGPUCBMCResidentGuests},
-                           {"MBXParallelCO2CBMC", forceField.mbxParallelCO2CBMC.value_or(false)}};
+  nlohmann::json result = {
+      {"MBXMCInputOverrides", mbxMCAcceleration.requested},
+      {"MBXGPUWaterPairTensorReuse", mbxMCAcceleration.gpuWaterPairTensorReuse},
+      {"MBXGPUWaterPermanentPairReuse", mbxMCAcceleration.gpuWaterPermanentPairReuse},
+      {"MBXWaterOneBodyDA", mbxMCAcceleration.waterOneBodyDA},
+      {"MBXWaterCBMCSharedNeighbors", mbxMCAcceleration.waterCBMCSharedNeighbors},
+      {"MBXGPUWaterTwoBody", mbxMCAcceleration.gpuWaterTwoBody},
+      {"MBXGPUWaterTwoBodyRebuilds", mbxMCAcceleration.gpuWaterTwoBodyRebuilds},
+      {"MBXWaterTrimerCache", mbxMCAcceleration.waterTrimerCache},
+      {"MBXLocalCO2Clusters", mbxMCAcceleration.localCO2Clusters},
+      {"MBXAcceptedDimerCache", mbxMCAcceleration.acceptedDimerCache},
+      {"MBXGPUAcceptedDimerCache", mbxMCAcceleration.gpuAcceptedDimerCache},
+      {"MBXLocalRealSpaceDispersion", mbxMCAcceleration.localRealDispersion},
+      {"MBXGPULocalRealSpaceDispersion", mbxMCAcceleration.gpuLocalRealDispersion},
+      {"MBXGPURigidWaterDispersionRebuilds", mbxMCAcceleration.gpuRigidWaterDispersionRebuilds},
+      {"MBXProfileRealSpaceDispersion", mbxMCAcceleration.profileRealDispersion},
+      {"MBXVerifyLocalRealSpaceDispersion", mbxMCAcceleration.verifyLocalRealDispersion},
+      {"MBXGPUReciprocalDispersion", mbxMCAcceleration.gpuReciprocalDispersion},
+      {"MBXGPUCO2Trimers", mbxMCAcceleration.gpuCO2Trimers},
+      {"MBXDimerModelCutoff", mbxMCAcceleration.dimerModelCutoff},
+      {"MBXDimerLinearSearch", mbxMCAcceleration.dimerLinearSearch},
+      {"MBXGPUDimerList", mbxMCAcceleration.gpuDimerList},
+      {"MBXGPUIncrementalDimerSum", mbxMCAcceleration.gpuIncrementalDimerSum},
+      {"MBXProfileCBMC", mbxMCAcceleration.profileCBMC},
+      {"MBXDimerSkipHostPairRecords", mbxMCAcceleration.dimerSkipHostPairRecords},
+      {"MBXGPUCompactDimerList", mbxMCAcceleration.gpuCompactDimerList},
+      {"MBXGPUInductionMolecularPCG", mbxMCAcceleration.gpuInductionMolecularPCG},
+      {"MBXGPUFP32DefectCorrection", mbxMCAcceleration.gpuFP32DefectCorrection},
+      {"MBXGPUHylleraasEnergy", mbxMCAcceleration.gpuHylleraasEnergy},
+      {"MBXESPValidationEvery", mbxMCAcceleration.espValidationEvery},
+      {"MBXPCGLogEvery", mbxMCAcceleration.pcgLogEvery},
+      {"MBXESPWarningThreshold", mbxMCAcceleration.espWarningThreshold},
+      {"MBXGPUInductionStreamOverlap", mbxMCAcceleration.gpuInductionStreamOverlap},
+      {"MBXGPUInductionGraph", mbxMCAcceleration.gpuInductionGraph},
+      {"MBXGPUInductionPollInterval", mbxMCAcceleration.gpuInductionPollInterval},
+      {"MBXGPUWaterTrimers", mbxMCAcceleration.gpuWaterTrimers},
+      {"MBXGPUCO2ESP", mbxMCAcceleration.gpuCO2ESP},
+      {"MBXGPUCO2PairTensorReuse", mbxMCAcceleration.gpuCO2PairTensorReuse},
+      {"MBXGPUCO2PermanentPairReuse", mbxMCAcceleration.gpuCO2PermanentPairReuse},
+      {"MBXGPUCO2PCGFusion", mbxMCAcceleration.gpuCO2PCGFusion},
+      {"MBXGPUCO2DampingTable", mbxMCAcceleration.gpuCO2DampingTable},
+      {"MBXGPUBulkCO2Electrostatics", mbxMCAcceleration.gpuBulkCO2Electrostatics},
+      {"MBXGPUWaterDampingTable", mbxMCAcceleration.gpuWaterDampingTable},
+      {"MBXGPUPrelayoutInfluence", mbxMCAcceleration.gpuPrelayoutInfluence},
+      {"MBXGPUInductionGraphReuse", mbxMCAcceleration.gpuInductionGraphReuse},
+      {"MBXWaterTrimerIncidentList", mbxMCAcceleration.waterTrimerIncidentList},
+      {"MBXGPUWaterTrimerParallelPIP", mbxMCAcceleration.gpuWaterTrimerParallelPIP},
+      {"MBXGPUPackedTermResults", mbxMCAcceleration.gpuPackedTermResults},
+      {"MBXGPUFusedDimerRows", mbxMCAcceleration.gpuFusedDimerRows},
+      {"MBXKeepCacheOnCheckpointWrite", mbxMCAcceleration.keepCacheOnCheckpointWrite},
+      {"MBXBufferedEnergyLog", mbxMCAcceleration.bufferedEnergyLog},
+      {"MBXLocalMonomerEnergy", mbxMCAcceleration.localMonomerEnergy},
+      {"MBXGPUFrameworkPairDifference", mbxMCAcceleration.gpuFrameworkPairDifference},
+      {"MBXGPUCBMCReusePacking", mbxMCAcceleration.gpuCBMCReusePacking},
+      {"MBXGPUCBMCTrialGeometry", mbxMCAcceleration.mbxGPUCBMCTrialGeometry},
+      {"MBXGPUCBMCInlineRotations", forceField.mbxGPUCBMCInlineRotations},
+      {"MBXGPUInductionWarmStart", mbxMCAcceleration.gpuInductionWarmStart},
+      {"MBXGPUInductionDeviceConvergence", mbxMCAcceleration.gpuInductionDeviceConvergence},
+      {"MBXGPUInductionBlockCache", mbxMCAcceleration.gpuInductionBlockCache},
+      {"MBXGPUWaterElectrostaticNeighborList", mbxMCAcceleration.gpuWaterElectrostaticNeighborList},
+      {"MBXGPUOptimizedPMEInterpolation", mbxMCAcceleration.gpuOptimizedPMEInterpolation},
+      {"MBXGPUWaterPMEFirst", mbxMCAcceleration.gpuWaterPMEFirst},
+      {"MBXGPUWaterPolarizableSitesOnly", mbxMCAcceleration.gpuWaterPolarizableSitesOnly},
+      {"MBXGPUWaterConcurrentPIP", mbxMCAcceleration.gpuWaterConcurrentPIP},
+      {"MBXGPUWaterPCGFusion", mbxMCAcceleration.gpuWaterPCGFusion},
+      {"MBXGPUWaterDimerWarps", mbxMCAcceleration.gpuWaterDimerWarps},
+      {"MBXGPUResidentWaterState", mbxMCAcceleration.gpuResidentWaterState},
+      {"MBXGPUWaterEvaluationGraph", mbxMCAcceleration.gpuWaterEvaluationGraph},
+      {"MBXGPUWaterTrialRollback", mbxMCAcceleration.gpuWaterTrialRollback},
+      {"MBXGPUWaterIncrementalField", mbxMCAcceleration.gpuWaterIncrementalField},
+      {"MBXGPUWaterESP", mbxMCAcceleration.gpuWaterESP},
+      {"MBXGPUInductionConditionalGraph", mbxMCAcceleration.gpuInductionConditionalGraph},
+      {"MBXGPUWaterPermanentFieldOverlap", mbxMCAcceleration.gpuWaterPermanentFieldOverlap},
+      {"MBXGPUInductionNeighborPreconditioner", mbxMCAcceleration.gpuInductionNeighborPreconditioner},
+      {"MBXGPUWaterCuFFTDx", mbxMCAcceleration.gpuWaterCuFFTDx},
+      {"MBXGPUWaterMixedGuess", mbxMCAcceleration.gpuWaterMixedGuess},
+      {"MBXGPUWaterESPGuess", mbxMCAcceleration.gpuWaterESPGuess},
+      {"MBXGPURealSpaceCellList", mbxMCAcceleration.gpuRealSpaceCellList},
+      {"MBXGPUOverlapNonElectrostatics", mbxMCAcceleration.overlapPolicySpecified
+                                             ? mbxMCAcceleration.gpuOverlapNonElectrostatics
+                                             : mbxMCAcceleration.gpuPackedTermResults},
+      {"OverlapPolicyExplicit", mbxMCAcceleration.overlapPolicySpecified},
+      {"MBXGPUInductionGeometryGuess", mbxMCAcceleration.gpuInductionGeometryGuess},
+      {"MBXLocalWaterClusters", mbxMCAcceleration.localWaterClusters},
+      {"MBXGPUInductionBatchedChecks", mbxMCAcceleration.gpuInductionBatchedChecks},
+      {"MBXGPUCO2SplineReuse", mbxMCAcceleration.gpuCO2SplineReuse},
+      {"MBXAutoTunePressure", mbxMCAcceleration.autoTunePressure},
+      {"MBXAutoTuneStartupSeconds", mbxMCAcceleration.tuneElapsedSeconds},
+      {"MBXEffectiveTwoBodyRoute", mbxEffectiveTwoBodyRoute()},
+      {"MBXLifetimeDiagnostics", jsonMBXW512Diagnostics(mbx.statistics, mbxPressureTotals)},
+      {"MBXGPUCBMCTrialEnergies", forceField.mbxGPUCBMCTrialEnergies},
+      {"MBXGPUCBMCBufferedTransfers", forceField.mbxGPUCBMCBufferedTransfers},
+      {"MBXGPUCBMCResidentGuests", forceField.mbxGPUCBMCResidentGuests},
+      {"MBXParallelCO2CBMC", forceField.mbxParallelCO2CBMC.value_or(false)}};
+  for (const auto& [intKey, intVal] : mbxMCAcceleration.requestedInts)
+  {
+    result["MBXMCInputOverrides"][intKey] = intVal;
+  }
+  if (!mbxMCAcceleration.planNotes.empty()) result["MBXPlanNotes"] = mbxMCAcceleration.planNotes;
+  const auto& diagnostics = mbx.statistics;
+  if (const auto& sink = energyTermsLogSink; sink.numerical)
+  {
+    result["MBXNumericalDiagnostics"]["trial_log"] = {{"file", sink.numericalPath},
+                                                      {"rows", sink.rows},
+                                                      {"da2_replayed", sink.compared},
+                                                      {"da2_decision_differences", sink.flips}};
+  }
+  if (mbxMCAcceleration.gpuFP32DefectCorrection || mbxMCAcceleration.gpuHylleraasEnergy)
+  {
+    auto& solver = result["MBXNumericalDiagnostics"]["molecular_pcg_run"];
+    solver = {{"solves", diagnostics.experimentalPCGSolves},
+              {"fp32_inner_steps", diagnostics.fp32InnerSteps},
+              {"corrections", diagnostics.fp32Corrections},
+              {"fp64_fallbacks", diagnostics.fp32Fallbacks}};
+    if (diagnostics.experimentalPCGSolves)
+    {
+      solver["max_true_residual_squared"] = diagnostics.experimentalMaxResidual2;
+      solver["max_abs_hylleraas_correction_kcal_mol"] = diagnostics.maxAbsHylleraasCorrection;
+    }
+  }
+  if (mbxMCAcceleration.espValidationEvery)
+  {
+    const auto values = [](const auto& d)
+    {
+      nlohmann::json row = {{"samples", d.samples}, {"above_threshold", d.aboveThreshold}};
+      if (d.samples)
+      {
+        row["signed_mean"] = d.mean();
+        row["rms"] = d.rms();
+        row["max_abs"] = d.maximum;
+      }
+      return row;
+    };
+    result["MBXNumericalDiagnostics"]["esp_validation_run"] = {
+        {"difference", "ESP minus native CPU PME, kcal/mol of box"},
+        {"every", mbxMCAcceleration.espValidationEvery},
+        {"threshold_kcal_mol", mbxMCAcceleration.espWarningThreshold},
+        {"eligible", diagnostics.espEligible},
+        {"reference_failures", diagnostics.espReferenceFailures},
+        {"reference_seconds", diagnostics.espReferenceSeconds},
+        {"retained_energy", values(diagnostics.espEnergy)},
+        {"permanent_electrostatics", values(diagnostics.espPermanent)},
+        {"induced_electrostatics", values(diagnostics.espInduced)},
+        {"molecular_trial_delta_u", values(diagnostics.espDeltaU)}};
+  }
   if (!mbxMCAcceleration.accelerationPlan.empty() || mbxMCAcceleration.genericLocalClusters ||
       mbxMCAcceleration.mixedMolecularPCG || mbxMCAcceleration.generatedPIPs || mbxMCAcceleration.generatedPIPGradients)
   {
     result["MBXAccelerationPlan"] = mbxMCAcceleration.accelerationPlan;
+    if (mbxMCAcceleration.tuneReport) result["MBXAutoTune"] = *mbxMCAcceleration.tuneReport;
     result["MBXAutomaticOptions"] = mbxMCAcceleration.automaticOptions;
+    result["MBXGPUPackedTermCalls"] = mbx.statistics.packedTermCalls;
     result["MBXGPUGeneratedPIPs"] = mbxMCAcceleration.generatedPIPs;
     result["MBXGPUGeneratedPIPGradients"] = mbxMCAcceleration.generatedPIPGradients;
     result["MBXMolecularPCG"] = mbxMCAcceleration.mixedMolecularPCG;
@@ -1428,6 +1524,7 @@ nlohmann::json System::jsonSystemStatus() const
     system["MBXUseGPUPME"] = mbxUseGPUPME;
     system.update(jsonMBXMCExecution());
     if (mbxBlockGuestEwald) system["MBXBlockGuestEwald"] = *mbxBlockGuestEwald;
+    if (mbxBlockClassicalReference) system["MBXBlockClassicalReference"] = *mbxBlockClassicalReference;
     // The MBX PME settings of simulation.json. Only the values that are set are reported.
     if (mbxSettingOverrides.ewaldAlphaElectrostatics)
       system["MBXEwaldAlphaElectrostatics"] = *mbxSettingOverrides.ewaldAlphaElectrostatics;
@@ -1448,7 +1545,9 @@ nlohmann::json System::jsonSystemStatus() const
     system["MBXDelayedAcceptance"] = mbxDelayedAcceptance;
     system["MBXVolumeDelayedAcceptance"] = mbxDelayedAcceptance && mbxVolumeDelayedAcceptance.value_or(false);
     system["MBXFlexibleWater"] = mbxFlexibleWater;
-    if (mbxFlexibleWater) system["MBXGPUFlexibleWaterPressureVirial"] = mbxGPUFlexibleWaterPressureVirial;
+    if (mbxFlexibleWater || mbxGPUFlexibleWaterPressureVirial)
+      system["MBXGPUFlexibleWaterPressureVirial"] = mbxGPUFlexibleWaterPressureVirial;
+    if (mbxGPURigidWaterPressureVirial) system["MBXGPURigidWaterPressureVirial"] = true;
     if (mbxFlexibleWater) system["MBXGPUFlexibleWaterElectrostatics"] = mbxGPUFlexibleWaterElectrostatics;
     system["mbxEnergy [K]"] = runningEnergies.mbxEnergy * Units::EnergyToKelvin;
   }

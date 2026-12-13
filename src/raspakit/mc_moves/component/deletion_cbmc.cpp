@@ -38,7 +38,9 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveCBMC(Rand
 {
   Move::Types move = Move::Types::SwapCBMC;
   MBXStageOneScope stageOne(
-      &system, move, [&] { return system.usesMBX() && !system.mbxSingleTest(move, selectedComponent); }, 3);
+      &system, move, [&]
+      { return system.usesMBX() && !system.mbxBlockClassicalActive && !system.mbxSingleTest(move, selectedComponent); },
+      3);
   Component& component = system.components[selectedComponent];
 
   // Increment the count of swap deletion moves for the selected component
@@ -136,7 +138,9 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveCBMC(Rand
     RunningEnergy energyDifference =
         -retraceData->energies + energyFourierDifference + tailEnergyDifference + polarizationDifference;
     // (with MBX the classical test is taken without the isolated-charge energy of the molecule: see insertion)
-    const double proposalIsolatedEnergy = system.usesMBX() ? system.isolatedChargeCorrectionEnergy(molecule) : 0.0;
+    // A classical block retains the full force-field energy in its endpoint correction.
+    const double proposalIsolatedEnergy =
+        system.usesMBX() && !system.mbxBlockClassicalActive ? system.isolatedChargeCorrectionEnergy(molecule) : 0.0;
     logCorrectionFactorEwald -= system.beta * proposalIsolatedEnergy;
     const double classicalEnergyDifference = energyDifference.potentialEnergy() + proposalIsolatedEnergy;
     std::array<double, 7> terms{};

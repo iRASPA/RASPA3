@@ -972,10 +972,17 @@ void ForceField::setPair14SelfInteraction(std::size_t type, const VDWParameters&
   data14[type * numberOfPseudoAtoms + type] = parameters;
 }
 
+void ForceField::markDataModified() noexcept
+{
+  static std::atomic<std::uint64_t> nextVersion{1};
+  dataVersion = nextVersion.fetch_add(1, std::memory_order_relaxed);
+}
+
 void ForceField::applyMixingRule()
 {
   mixTable(data);
   if (!data14.empty()) mixTable(data14);
+  markDataModified();
 }
 
 void ForceField::mixTable(std::vector<VDWParameters>& table) const
@@ -1095,6 +1102,7 @@ void ForceField::applySwitching()
       if (!data14.empty()) data14[i].shift = 0.0;
     }
   }
+  markDataModified();
 }
 
 void ForceField::setTruncationMethod(TruncationMethod method, double switchingDistanceVDW)
@@ -1152,6 +1160,7 @@ void ForceField::preComputeDerivedParameters()
       }
     }
   }
+  markDataModified();
 }
 
 void ForceField::preComputePotentialShift()
@@ -1174,6 +1183,7 @@ void ForceField::preComputePotentialShift()
       }
     }
   }
+  markDataModified();
 }
 
 void ForceField::preComputeTailCorrection()
@@ -1207,6 +1217,7 @@ void ForceField::preComputeTailCorrection()
       }
     }
   }
+  markDataModified();
 }
 
 void ForceField::preComputeCutOffDependentParameters()
@@ -1968,6 +1979,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ForceField& 
 #endif
 
   // derived from EwaldAlpha and cutOffCoulomb, not stored
+  f.markDataModified();
   f.updateEwaldRealSpaceTable();
 
   return archive;

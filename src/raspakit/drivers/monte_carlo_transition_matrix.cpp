@@ -1005,6 +1005,9 @@ void MonteCarloTransitionMatrix::production()
     // production for a shorter run, next to the final collection matrix
     if (system.tmmc.doTMMC && !system.tmmc.joint) system.tmmc.recomputeLnPiAndBias();
     system.tmmc.writeStatistics();
+    // TMMC writes the initialization coordinates before sampling. Preserve the
+    // actual endpoint for MBX energy and accepted-state replay checks.
+    if (system.usesMBX() && numberOfProductionCycles > 0) system.writeRestartFile(system_id);
     // cycle 0 passes the 'writeEvery' gate of every writer: with the number of the last cycle the final state was
     // written only when the number of production cycles was a multiple of each 'writeEvery' (with the default of
     // 5000 a run of 1000 cycles left the file of its first cycle, of one sample)
@@ -1183,6 +1186,20 @@ void MonteCarloTransitionMatrix::output()
           component.mc_moves_cputime.jsonComponentMCMoveCPUTimeStatistics();
     }
 
+    if (system.usesMBX())
+    {
+      auto execution = system.jsonMBXMCExecution();
+      const auto& stats = system.mbx.statistics;
+      execution["TMMCRunTotals"] = {{"gpu_pme_calls", stats.gpuPMECalls},
+                                    {"gpu_framework_calls", stats.gpuFrameworkCalls},
+                                    {"gpu_framework_fallbacks", stats.gpuFrameworkFallbacks},
+                                    {"pair_gpu_updates", stats.pairGpuUpdates},
+                                    {"pair_gpu_rebuilds", stats.pairGpuRebuilds},
+                                    {"pair_fallbacks", stats.pairFallbacks},
+                                    {"water_trimer_updates", stats.waterTrimerUpdates},
+                                    {"water_trimer_rebuilds", stats.waterTrimerRebuilds}};
+      outputJsons[system_id]["output"]["MBXMCExecution"] = std::move(execution);
+    }
     outputJsons[system_id]["properties"]["averageEnergies"] =
         system.averageEnergies.jsonAveragesStatistics(system.hasExternalField, system.framework, system.components);
     outputJsons[system_id]["properties"]["averagePressure"] = system.averagePressure.jsonAveragesStatistics();

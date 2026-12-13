@@ -113,7 +113,8 @@ CBMC::GrowContext System::makeGrowContext(CBMC::CutOffMode mode) const
 CBMC::GrowContext System::makeAcceptedGuestGrowContext() const
 {
   auto context = makeGrowContext();
-  if (forceField.mbxGPUCBMCResidentGuests && !mbxBlockSurrogate) context.acceptedGuestOwner = this;
+  if (forceField.mbxGPUCBMCResidentGuests && !mbxBlockSurrogate && !mbxBlockClassicalActive)
+    context.acceptedGuestOwner = this;
   return context;
 }
 

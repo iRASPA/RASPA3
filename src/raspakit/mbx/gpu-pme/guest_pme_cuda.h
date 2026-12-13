@@ -57,6 +57,36 @@ extern "C" MBX_GPU_PME_IMPORT void mbx_full_co2(int nmol, const double* xyz, con
     const double* hostField, const int* grid, const double* influence, int order, double cutoff, double alpha,
     double damping, double gamma34, double coulomb, double tolerance, int maxiter, int exact, double* permanent,
     double* external, double* induced, int* iterations, double* residual);
+// Optional extension of ABI 2. Like CO2, this entry accepts either host arrays
+// or an active device framework. Its water arrays include the fourth (M) site.
+extern "C" MBX_GPU_PME_IMPORT void mbx_full_water_framework(int nmol, const double* xyz, const double* charge,
+    const double* pol, const double* polfac, const double* box, const double* inverse, const double* hostPhi,
+    const double* hostField, const int* grid, const double* influence, int order, double cutoff, double alpha,
+    double damping, double gamma34, double coulomb, double tolerance, int maxiter, int exact, double* permanent,
+    double* external, double* induced, int* iterations, double* residual);
+extern "C" MBX_GPU_PME_IMPORT int mbx_gpu_co2_set_device_convergence(int enabled) noexcept;
+extern "C" MBX_GPU_PME_IMPORT int mbx_gpu_co2_set_pcg_fusion(int enabled) noexcept;
+extern "C" MBX_GPU_PME_IMPORT int mbx_gpu_co2_set_damping_table(int enabled) noexcept;
+extern "C" MBX_GPU_PME_IMPORT int mbx_gpu_co2_set_bulk_electrostatics(int enabled) noexcept;
+extern "C" MBX_GPU_PME_IMPORT int mbx_gpu_co2_get_bulk_electrostatics() noexcept;
+
+// Optional accepted-state warm start of the exact molecular-PCG solve (water and CO2). The caller identifies
+// configurations by content keys: 'parent' is the key of the accepted MC state the trial was proposed from and
+// 'token' is the key of the configuration this solve evaluates. A later solve whose parent equals a saved token
+// starts from that solution, so a correction is promoted only when the MC chain actually reached it. Survivors
+// are remapped by molecule index ('removed' is a parent index, 'added' an index in this solve, -1 for none). The
+// added (or moved) molecule is predicted by one block Gauss-Seidel step on its real-space rows. The pointer is
+// borrowed for the synchronous scalar call. Returns the previous key.
+#define MBX_HAS_WARM_START_KEY 1
+struct MBXWarmStartKey {
+    unsigned long long parent, token;
+    const void* owner;
+    int molecules, parentMolecules, removed, added;
+};
+extern "C" MBX_GPU_PME_IMPORT const MBXWarmStartKey* mbx_gpu_exchange_warm_start(const MBXWarmStartKey* key) noexcept;
+// Process counters of this host thread: solves started from a saved correction, cold solves, and predicted molecules.
+extern "C" MBX_GPU_PME_IMPORT void mbx_gpu_warm_start_counters(unsigned long long* warm, unsigned long long* cold,
+                                                             unsigned long long* predicted) noexcept;
 
 // Defined by the patched MBX (electrostatics.cpp), not by the companion. Returns MBX_GPU_PME_ABI_VERSION of
 // the patched MBX.

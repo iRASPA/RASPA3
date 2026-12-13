@@ -43,8 +43,11 @@ struct MBXEngine::DeviceField
 
 bool MBXEngine::available() noexcept { return false; }
 
-bool MBXEngine::supportsClusterDefault(const std::string&, const Host&, bool, bool) { return false; }
+bool MBXEngine::supportsClusterDefault(const std::string&, const Host&, bool, bool, bool, bool) { return false; }
 bool MBXEngine::supportsReciprocalDispersion() noexcept { return false; }
+bool MBXEngine::supportsGPUDispersionBase() noexcept { return false; }
+bool MBXEngine::supportsWaterDispersionBase(const std::string&, const Host&) noexcept { return false; }
+bool MBXEngine::supportsConditionalWaterGraph() noexcept { return false; }
 
 bool MBXEngine::gradientsWithoutMutualInduction() noexcept { return false; }
 
@@ -66,7 +69,8 @@ MBXEngine::Terms MBXEngine::energyAndGradients(const std::string&, const Host&, 
 }
 
 double MBXEngine::fullEnergyAndGradients(const std::string&, const Host&, const Configuration&, std::span<double>, bool,
-                                         std::atomic_size_t*)
+                                         std::atomic_size_t*, std::array<double, 9>*, bool, unsigned,
+                                         std::array<double, 8>*)
 {
   throw std::runtime_error("UseMBX requires RASPA built with -DBUILD_MBX=ON");
 }
@@ -81,6 +85,18 @@ MBXEngine::PressureStencil MBXEngine::pressureStencil(const std::string&, const 
   throw std::runtime_error("UseMBX requires RASPA built with -DBUILD_MBX=ON");
 }
 
+bool MBXEngine::symmetricDipoleVirial() { return false; }
+
+std::array<std::array<int, 3>, 2> MBXEngine::minimizationMeshes(const std::string&, const Host&)
+{
+  throw std::runtime_error("UseMBX requires RASPA built with -DBUILD_MBX=ON");
+}
+
+double MBXEngine::waterDeformation(const std::array<double, 9>&)
+{
+  throw std::runtime_error("MBXWaterOneBodyDA requires a build with MBX");
+}
+
 double MBXEngine::largestCutOff(const std::string&)
 {
   throw std::runtime_error("UseMBX requires RASPA built with -DBUILD_MBX=ON");
@@ -90,6 +106,7 @@ void MBXEngine::clear() {}
 void MBXEngine::forgetEnergies() {}
 
 MBXEngine::Statistics& MBXEngine::Statistics::operator+=(const Statistics&) noexcept { return *this; }
+MBXEngine::Statistics MBXEngine::Statistics::since(const Statistics&) const noexcept { return {}; }
 
 MBXEngine::MBXEngine() = default;
 MBXEngine::~MBXEngine() = default;

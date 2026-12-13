@@ -49,13 +49,31 @@ struct Retained
 {
   Buffer buffer;
   std::vector<T> saved;
-  DeviceBuffer upload(DeviceContext& ctx, const T* data, std::size_t n, bool blocking = true)
+  std::size_t savedCount{};
+  unsigned long long savedVersion{};
+  DeviceBuffer upload(DeviceContext& ctx, const T* data, std::size_t n, bool blocking = true,
+                      unsigned long long version = 0)
   {
-    if (buffer.owner && saved.size() == n && (!n || !std::memcmp(saved.data(), data, n * sizeof(T))))
-      return buffer.owner.get();
+    if (buffer.owner && savedCount == n)
+    {
+      if (version != 0 && savedVersion == version) return buffer.owner.get();
+      if (version == 0 && savedVersion == 0 && saved.size() == n &&
+          (!n || !std::memcmp(saved.data(), data, n * sizeof(T))))
+        return buffer.owner.get();
+    }
     saved.clear();
+    savedCount = 0;
+    savedVersion = 0;
     DeviceBuffer b = buffer.upload(ctx, data, n, blocking);
-    if (n) saved.assign(data, data + n);
+    savedCount = n;
+    if (version != 0)
+    {
+      savedVersion = version;
+    }
+    else if (n)
+    {
+      saved.assign(data, data + n);
+    }
     return b;
   }
 };
@@ -196,6 +214,17 @@ extern "C" int raspa_device_cbmc_pairs_buffered(const Settings* s, const Site* f
                                                 Result* result, bool residentGuests, const void* acceptedOwner,
                                                 double* phaseSeconds, bool buffered) noexcept
 {
+  return raspa_device_cbmc_pairs_versioned(s, framework, nFramework, guests, nGuests, trials, candidates, perTrial, pot,
+                                           coeff, nCoeff, result, residentGuests, acceptedOwner, phaseSeconds, buffered,
+                                           0, 0, 0);
+}
+
+extern "C" int raspa_device_cbmc_pairs_versioned(
+    const Settings* s, const Site* framework, int nFramework, const Site* guests, int nGuests, const Site* trials,
+    int candidates, int perTrial, const Potential* pot, const double* coeff, int nCoeff, Result* result,
+    bool residentGuests, const void* acceptedOwner, double* phaseSeconds, bool buffered,
+    unsigned long long frameworkVersion, unsigned long long potentialsVersion, unsigned long long tableVersion) noexcept
+{
   Raspa27Scope phase27("cbmc_GPU_setup_and_upload");
   if (!s || !result || candidates < 1 || candidates > 65535 || perTrial < 1 || perTrial > 3 || nFramework < 0 ||
       nGuests < 0 || nCoeff < 0 || s->types < 1 || s->types > 256 ||
@@ -231,7 +260,7 @@ extern "C" int raspa_device_cbmc_pairs_buffered(const Settings* s, const Site* f
     // The native device APIs use 32-bit launch indices.
     const std::size_t pieces = std::size_t(tiles) * candidates;
     if (pieces > std::numeric_limits<int>::max() / 128u) return 0;
-    const std::size_t returned = residentGuests ? static_cast<std::size_t>(candidates) : pieces;
+    const std::size_t returned = static_cast<std::size_t>(candidates);
     w.host.resize(returned);
     DeviceBuffer background;
     if (buffered)
@@ -244,58 +273,42 @@ extern "C" int raspa_device_cbmc_pairs_buffered(const Settings* s, const Site* f
     // The result read below completes these copies before this batch returns.
     const auto batchSettings = buffered ? w.retainedSettings.upload(ctx, s, 1, false) : w.settings.upload(ctx, s, 1);
     const int useTable = nCoeff > 0;
-    const DeviceArg args[] = {DeviceArg::of(batchSettings),
-                              DeviceArg::of(w.framework.upload(ctx, framework, nFramework, !buffered)),
-                              DeviceArg::of(background),
-                              DeviceArg::of(w.trials.upload(ctx, trials, candidates * perTrial, !buffered)),
-                              DeviceArg::of(w.potentials.upload(ctx, pot, s->types * s->types, !buffered)),
-                              DeviceArg::of(w.table.upload(ctx, coeff, nCoeff, !buffered)),
-                              DeviceArg::of(w.partial.ensure(ctx, pieces * sizeof(Result))),
-                              DeviceArg::value(nFramework),
-                              DeviceArg::value(nGuests),
-                              DeviceArg::value(perTrial),
-                              DeviceArg::value(tiles),
-                              DeviceArg::value(useTable)};
+    const DeviceArg args[] = {
+        DeviceArg::of(batchSettings),
+        DeviceArg::of(w.framework.upload(ctx, framework, nFramework, !buffered, frameworkVersion)),
+        DeviceArg::of(background),
+        DeviceArg::of(w.trials.upload(ctx, trials, candidates * perTrial, !buffered)),
+        DeviceArg::of(w.potentials.upload(ctx, pot, s->types * s->types, !buffered, potentialsVersion)),
+        DeviceArg::of(w.table.upload(ctx, coeff, nCoeff, !buffered, tableVersion)),
+        DeviceArg::of(w.partial.ensure(ctx, pieces * sizeof(Result))),
+        DeviceArg::value(nFramework),
+        DeviceArg::value(nGuests),
+        DeviceArg::value(perTrial),
+        DeviceArg::value(tiles),
+        DeviceArg::value(useTable)};
     mark(0);
     phase27.next("cbmc_GPU_launch");
     ctx.launch(w.kernel, args, pieces, 128);
+    // Bit-identical tile reduction on device: CUmodule is cached in CUDAContext, so no extra NVRTC compile.
+    if (!w.reduceTiles)
+      w.reduceTiles =
+          ctx.compileKernel("mbx_cbmc_trial_pairs_fp64", w.program.c_str(), DeviceMath::Strict, "reduceTrialTiles");
+    const auto output = w.reduced.ensure(ctx, returned * sizeof(Result));
+    const DeviceArg reduceArgs[] = {DeviceArg::of(w.partial.owner.get()), DeviceArg::of(output),
+                                    DeviceArg::value(tiles), DeviceArg::value(candidates)};
+    const std::size_t group = std::min<std::size_t>(32, ctx.maxGroupSize(w.reduceTiles));
+    ctx.launch(w.reduceTiles, reduceArgs, (returned + group - 1) / group, group);
+    mark(1);
+    phase27.next("cbmc_GPU_readback_and_wait");
+    ctx.read(output, 0, returned * sizeof(Result), w.host.data());
+    ctx.finish();
+    std::copy(w.host.begin(), w.host.end(), result);
     if (residentGuests)
     {
-      if (!w.reduceTiles)
-        w.reduceTiles =
-            ctx.compileKernel("mbx_cbmc_trial_pairs_fp64", w.program.c_str(), DeviceMath::Strict, "reduceTrialTiles");
-      const auto output = w.reduced.ensure(ctx, returned * sizeof(Result));
-      const DeviceArg reduceArgs[] = {DeviceArg::of(w.partial.owner.get()), DeviceArg::of(output),
-                                      DeviceArg::value(tiles), DeviceArg::value(candidates)};
-      const std::size_t group = std::min<std::size_t>(32, ctx.maxGroupSize(w.reduceTiles));
-      ctx.launch(w.reduceTiles, reduceArgs, (returned + group - 1) / group, group);
-      mark(1);
-      phase27.next("cbmc_GPU_readback_and_wait");
-      ctx.read(output, 0, returned * sizeof(Result), w.host.data());
-      ctx.finish();
-      std::copy(w.host.begin(), w.host.end(), result);
       if (!acceptedOwner) ++w.temporaryUploads;
       w.candidateResults += returned;
       w.tileResults += pieces;
-      mark(2);
-      return 1;
     }
-    mark(1);
-    phase27.next("cbmc_GPU_readback_and_wait");
-    ctx.read(w.partial.owner.get(), 0, pieces * sizeof(Result), w.host.data());
-    ctx.finish();
-    for (int i = 0; i < candidates; ++i)
-      for (int j = 0; j < tiles; ++j)
-      {
-        const Result& b = w.host[std::size_t(i) * tiles + j];
-        auto& a = result[i];
-        a.frameworkVdw += b.frameworkVdw;
-        a.frameworkCharge += b.frameworkCharge;
-        a.guestVdw += b.guestVdw;
-        a.guestCharge += b.guestCharge;
-        a.hostClash |= b.hostClash;
-        a.guestClash |= b.guestClash;
-      }
     mark(2);
     return 1;
   }

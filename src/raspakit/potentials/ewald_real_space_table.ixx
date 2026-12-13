@@ -42,6 +42,8 @@ export struct EwaldRealSpaceTable
   /// (a, b, c, d) at coefficients[4 k .. 4 k + 3]; one entry per node (the interval starting at it), so an index
   /// up to value.size() - 2 is valid, as with 'interpolate'.
   std::vector<double> coefficients{};
+  /// Process-wide monotonic version assigned by build(); 0 means unbuilt or externally populated.
+  std::uint64_t version{0};
 
   void build(double alphaValue, double rMaxValue, double spacingValue = defaultSpacing,
              std::size_t maximumIntervals = defaultMaximumIntervals)
@@ -72,6 +74,8 @@ export struct EwaldRealSpaceTable
       coefficients[4 * k + 2] = m0;
       coefficients[4 * k + 3] = p0;
     }
+    static std::atomic<std::uint64_t> nextVersion{1};
+    version = nextVersion.fetch_add(1, std::memory_order_relaxed);
   }
 
   /// True when the interpolant covers every distance up to \p rMaxValue (no exact fallback beyond rrMin needed).

@@ -210,13 +210,16 @@ bool calculate(const Model& m, const double* x, size_t count, int nxyz, bool gra
   }
 #else
   // Per-device ownership prevents accidental reuse after a change of CUDA device.
+  // A failed call returns false for the native fallback. Read the runtime's error record
+  // here, so that it is not reported again by an unrelated launch check of this thread.
+  const auto fail = [] { cudaGetLastError(); return false; };
   int device;
-  if (cudaGetDevice(&device) != cudaSuccess) return false;
+  if (cudaGetDevice(&device) != cudaSuccess) return fail();
   thread_local int boundDevice = device;
   if (device != boundDevice) return false;
   thread_local Workspace w;
   if (!w.load(m) || !w.scratch.reserve(slots) || !w.xyz.upload(x, count * step) || !w.results.reserve(count * width))
-    return false;
+    return fail();
   for (size_t start = 0; start < count; start += stride)
   {
     const int n = int(std::min(count - start, size_t(stride)));
@@ -230,7 +233,7 @@ bool calculate(const Model& m, const double* x, size_t count, int nxyz, bool gra
     if (cudaGetLastError() != cudaSuccess) return false;
   }
   if (cudaMemcpy(out, w.results.ptr, count * width * sizeof(double), cudaMemcpyDeviceToHost) != cudaSuccess)
-    return false;
+    return fail();
 #endif
   return std::all_of(out, out + count * width, [](double x) { return std::isfinite(x); });
 }
