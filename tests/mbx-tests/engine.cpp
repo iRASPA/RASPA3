@@ -36,13 +36,14 @@ namespace
 {
 // The settings of the periodic carbon dioxide examples of MBX. The induced dipoles are converged far enough for
 // the numerical derivatives below.
-std::string settings(bool withoutThreeBodyPolynomials = false)
+std::string settings(bool withoutThreeBodyPolynomials = false, bool withoutTwoBodyPolynomials = false)
 {
   return std::format(
       R"({{"MBX": {{"box": [], "twobody_cutoff": 9.0, "threebody_cutoff": 5.0, "dipole_tolerance": 1e-16, )"
       R"("dipole_method": "cg", "alpha_ewald_elec": 0.6, "grid_density_elec": 2.5, "spline_order_elec": 6, )"
-      R"("alpha_ewald_disp": 0.6, "grid_density_disp": 2.5, "spline_order_disp": 6, "ignore_2b_poly": [], )"
+      R"("alpha_ewald_disp": 0.6, "grid_density_disp": 2.5, "spline_order_disp": 6, "ignore_2b_poly": [{}], )"
       R"("ignore_3b_poly": [{}]}}}})",
+      withoutTwoBodyPolynomials ? R"(["co2", "co2"])" : "",
       withoutThreeBodyPolynomials ? R"(["co2", "co2", "co2"])" : "");
 }
 
@@ -359,13 +360,34 @@ TEST(mbx_engine, remembered_energies_follow_the_configuration_and_the_cell)
 
 TEST(mbx_engine, remembered_energy_does_not_hide_an_unsupported_trimer_model)
 {
-  // These settings explicitly disable the native CO2 trimer polynomial.
-  System system = carbonDioxideBox(8, 22.0, settings(true));
+  // The specialized trimer route requires the native pair model when the trimer is active.
+  System system = carbonDioxideBox(8, 22.0, settings(false, true));
   system.mbxReuseStateEnergy = true;
-  ASSERT_NO_THROW(system.mbxEnergy());
+  const double original = system.mbxEnergy();
+  ASSERT_EQ(system.mbx.memo[0].size(), 1uz);
   system.mbxMCAcceleration.gpuCO2Trimers = true;
   EXPECT_THROW(system.mbxEnergy(), std::invalid_argument);
   EXPECT_EQ(system.mbx.statistics.exactHits, 0uz);
+  system.mbxMCAcceleration.gpuCO2Trimers = false;
+  EXPECT_EQ(system.mbxEnergy(), original);
+  EXPECT_EQ(system.mbx.statistics.exactHits, 1uz);
+}
+
+TEST(mbx_engine, explicitly_omitted_trimer_stays_zero_across_a_cache_mode_change)
+{
+  System system = carbonDioxideBox(8, 22.0, settings(true));
+  system.mbxReuseStateEnergy = true;
+  MBXEngine::Terms native{}, omitted{};
+  const double original = system.mbxEnergy(0, {}, {}, &native);
+  system.mbxMCAcceleration.gpuCO2Trimers = true;
+  const double result = system.mbxEnergy(0, {}, {}, &omitted);
+  EXPECT_NEAR(result, original, 1e-7);
+  expectTermsNear(omitted, native, 1e-10);
+  EXPECT_EQ(omitted[MBXEngine::ThreeBody], 0.0);
+  EXPECT_EQ(system.mbx.statistics.exactCalls, 2uz);
+  EXPECT_EQ(system.mbx.statistics.exactHits, 0uz);
+  EXPECT_EQ(system.mbxEnergy(), result);
+  EXPECT_EQ(system.mbx.statistics.exactHits, 1uz);
 }
 
 TEST(mbx_engine, exact_memo_requires_matching_dipole_solver)
@@ -461,13 +483,19 @@ TEST(mbx_engine, virial_in_a_framework_is_the_strain_derivative_of_the_energy)
 // molecules among themselves and in the field of a framework.
 TEST(mbx_without_mutual_induction, gradient_is_the_derivative_of_the_energy)
 {
-  ASSERT_TRUE(MBXEngine::gradientsWithoutMutualInduction());
   System system = carbonDioxideBox(6, 20.0);
   system.mbxReuseStateEnergy = false;
   const double full = system.mbxEnergy();
   system.mbxMutualInduction = false;
   // (the model differs from MBX, by more than the derivatives are compared to)
   EXPECT_GT(std::abs(system.mbxEnergy() - full), 1e-5);
+  if (!MBXEngine::gradientsWithoutMutualInduction())
+  {
+    auto atoms = system.spanOfMoleculeAtoms();
+    std::vector<AtomDynamics> dynamics(atoms.size());
+    EXPECT_THROW((void)system.mbxGradients(atoms, dynamics), std::runtime_error);
+    return;
+  }
   expectGradientsAreDerivatives(system, {0uz, 4uz, 11uz}, 1e-4);
   // no dipole equations were solved for them
   EXPECT_EQ(system.mbx.statistics.exactCalls, 1uz);
@@ -479,6 +507,13 @@ TEST(mbx_without_mutual_induction, gradient_is_the_derivative_of_the_energy_in_a
   system.mbxReuseStateEnergy = false;
   system.mbxCacheFrameworkField = false;
   system.mbxMutualInduction = false;
+  if (!MBXEngine::gradientsWithoutMutualInduction())
+  {
+    auto atoms = system.spanOfMoleculeAtoms();
+    std::vector<AtomDynamics> dynamics(atoms.size());
+    EXPECT_THROW((void)system.mbxGradients(atoms, dynamics), std::runtime_error);
+    return;
+  }
   expectGradientsAreDerivatives(system, {1uz, 3uz}, 5e-3);
 }
 
@@ -486,12 +521,36 @@ TEST(mbx_without_mutual_induction, pressure_is_the_volume_derivative_of_the_ener
 {
   System system = carbonDioxideBox(12, 22.0);
   system.mbxMutualInduction = false;
+  EXPECT_EQ(system.hasMolecularPressure(), MBXEngine::gradientsWithoutMutualInduction());
+  if (!MBXEngine::gradientsWithoutMutualInduction())
+  {
+    const auto expected = system.computeTotalEnergies().potentialEnergy();
+    auto [status, virial] = system.computeMolecularPressure();
+    EXPECT_NEAR(status.totalEnergy.energy, expected, 1e-4);
+    // Check the unavailable marker even in release builds with finite-math optimizations.
+    EXPECT_EQ(std::bit_cast<std::uint64_t>(virial.ax),
+              std::bit_cast<std::uint64_t>(std::numeric_limits<double>::quiet_NaN()));
+    system.updateMolecularPressureForMC();
+    EXPECT_EQ(system.mbxPressureTotals.nativeAnalytic, 0uz);
+    EXPECT_EQ(system.mbxPressureTotals.samples, 0uz);
+    EXPECT_NEAR(system.currentEnergyStatus.totalEnergy.energy, expected, 1e-4);
+    return;
+  }
   expectPressureIsVolumeDerivative(system);
 }
 
 TEST(mbx_without_mutual_induction, virial_in_a_framework_is_the_strain_derivative_of_the_energy)
 {
   System system = carbonDioxideInMFI(2);
+  system.mbxMutualInduction = false;
+  if (!MBXEngine::gradientsWithoutMutualInduction())
+  {
+    auto atoms = system.spanOfMoleculeAtoms();
+    std::vector<AtomDynamics> dynamics(atoms.size());
+    double3x3 virial{};
+    EXPECT_THROW((void)system.mbxGradients(atoms, dynamics, &virial), std::runtime_error);
+    return;
+  }
   expectVirialIsStrainDerivative(system, true);
 }
 
@@ -500,6 +559,11 @@ TEST(mbx_without_mutual_induction, hybrid_monte_carlo_follows_the_sampled_energy
   System system = carbonDioxideBox(10, 22.0, exampleSettings());
   system.mbxMutualInduction = false;
   system.mc_moves_probabilities.setProbability(Move::Types::HybridMC, 1.0);
+  if (!MBXEngine::gradientsWithoutMutualInduction())
+  {
+    EXPECT_THROW(system.validateMBX(), std::runtime_error);
+    return;
+  }
   EXPECT_NO_THROW(system.validateMBX());
   RandomNumber random(7);
   system.runningEnergies = system.computeTotalEnergies();

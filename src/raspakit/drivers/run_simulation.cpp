@@ -51,6 +51,7 @@ void runSimulation(InputReader& inputReader)
     bool flexibleWater;
     std::optional<bool> delayedAcceptance;
     std::optional<bool> volumeDelayedAcceptance;
+    bool polarizationEnabled;
     std::optional<bool> mutualInduction;
     System::MBXSettingOverrides settingOverrides;
     std::optional<bool> blockGuestEwald;
@@ -82,6 +83,7 @@ void runSimulation(InputReader& inputReader)
            system.mbxFlexibleWater,
            system.mbxDelayedAcceptanceInput,
            system.mbxVolumeDelayedAcceptance,
+           system.mbxPolarizationEnabled(),
            system.mbxMutualInductionInput,
            system.mbxSettingOverrides,
            system.mbxBlockGuestEwald,
@@ -108,6 +110,8 @@ void runSimulation(InputReader& inputReader)
       if (i < acceleration.size())
       {
         const auto& options = acceleration[i];
+        if (system.usesMBX() && options.polarizationEnabled != system.mbxPolarizationEnabled())
+          throw std::runtime_error("MBXPolarization differs from the binary restart. Keep the original Hamiltonian.");
         if (system.mbxFlexibleWater != options.flexibleWater)
           throw std::runtime_error(
               "MBXFlexibleWater differs from the binary restart; use a coordinate restart to change the model");

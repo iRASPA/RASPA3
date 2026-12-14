@@ -244,6 +244,11 @@ struct MBXPlan
                           (cap.water || cap.carbonDioxide()) &&
                           MBXEngine::supportsClusterDefault(system.mbxSettings, system.mbxHost(), framework,
                                                             cap.cm590, frameworkWater, cap.bulkCO2);
+    const bool polarization = flag(input, "MBXPolarization", true);
+    if (!polarization && !exactGPU)
+      throw std::invalid_argument(
+          "MBXPolarization=false requires dedicated framework CO2 CUDA PME with MBXCacheFrameworkField, "
+          "MBX_GPU_ELECTROSTATICS=1 and MBX_GPU_FRAMEWORK_FIELD=1.");
     if (wantBulkCO2 && !exactGPU)
       throw std::invalid_argument(
           "MBXGPUBulkCO2Electrostatics requires MBX_GPU_ELECTROSTATICS=1, mutual induction and compatible built-in CO2 PME settings");
@@ -265,7 +270,8 @@ struct MBXPlan
         (solver == "Native" && flag(input, "MBXMolecularPCG")))
       throw std::invalid_argument("Conflicting molecular polarization solver switches");
     if (nativePCG) set(input, "MBXMolecularPCG", true);
-    const bool wantPCG = exactGPU && (solver == "MolecularPCG" || (solver == "Auto" && cap.defaultPCG()));
+    const bool wantPCG =
+        polarization && exactGPU && (solver == "MolecularPCG" || (solver == "Auto" && cap.defaultPCG()));
     const bool pcg = flag(input, "MBXGPUInductionMolecularPCG", wantPCG);
     if ((solver != "Auto" && pcg != wantPCG) || (pcg && !(exactGPU && cap.molecularPCG)))
       throw std::invalid_argument("Requested molecular PCG is unavailable or conflicts with the explicit solver");
@@ -283,6 +289,7 @@ struct MBXPlan
             frameworkWater ? "Water in framework CUDA" : cap.water ? "Water CUDA" :
             cap.bulkCO2 ? "Bulk CO2 CUDA" : "Framework guest CUDA";
     if (exactGPU) route += esp ? " ESP" : " PME";
+    if (!polarization) route += " (permanent electrostatics only)";
     if (flag(input, "MBXMolecularPCG")) route += " + molecular PCG";
     if (!local)
     {
@@ -345,7 +352,9 @@ struct MBXPlan
     }
     if (cap.carbonDioxide())
     {
+      // The permanent charge kernel uses the same three-site Thole damping table.
       enable({"MBXGPUCO2DampingTable"});
+      if (!polarization) enable({"MBXGPUCO2SplineReuse"});
       if (pcg) enable({"MBXGPUCO2PCGFusion"});
     }
     if (cap.water && !frameworkWater && pcg)

@@ -43,6 +43,9 @@ struct TensorPair { double3 r; double radial, iso; int source; };
 struct Steps { double r2, next_r2, pap, ep, ext, ei, xr; induction_checks::State convergence; };
 
 static thread_local bool useESP = false;
+// Scoped by the RASPA CO2 target. An OFF call never reads or publishes a dipole iterate.
+static thread_local bool permanentOnlyRequested = false;
+static thread_local unsigned long long permanentOnlyCalls = 0;
 static thread_local unsigned long long espEvaluations = 0;
 static thread_local bool useNativeCgStart = false;
 thread_local bool pairTensorReuseRequested = false;
@@ -555,6 +558,20 @@ void run_native_cg_update(Work& w,int n,double self,bool graphReady) {
 
 #include "framework_field.cuh"
 
+extern "C" int mbx_gpu_co2_set_permanent_only(int enabled) noexcept {
+    const int previous = co2_full::permanentOnlyRequested ? 1 : 0;
+    co2_full::permanentOnlyRequested = enabled != 0;
+    return previous;
+}
+
+extern "C" int mbx_gpu_co2_get_permanent_only() noexcept {
+    return co2_full::permanentOnlyRequested ? 1 : 0;
+}
+
+extern "C" unsigned long long mbx_gpu_co2_permanent_only_calls() noexcept {
+    return co2_full::permanentOnlyCalls;
+}
+
 extern "C" int mbx_gpu_co2_set_permanent_pair_reuse(int enabled) noexcept {
     const int previous=co2_full::pairPermanentReuseRequested;
     co2_full::pairPermanentReuseRequested=enabled!=0;
@@ -568,6 +585,7 @@ extern "C" int mbx_gpu_co2_set_pair_tensor_reuse(int enabled) noexcept {
 }
 
 extern "C" bool mbx_full_co2_reserve_pairs(int sites) {
+    if (co2_full::permanentOnlyRequested) return sites > 0;
     return full_electrostatics::workspace<co2_full::Work>().pairs.tryReservePairs(sites);
 }
 
@@ -600,7 +618,14 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
     }
     const int n=3*nmol, dims=3*n, blocks=(dims+threads-1)/threads;
     Work& w = full_electrostatics::workspace<Work>();
-    if(!mbx_gpu::molecularPCG && !useNativeCgStart && (useESP || pcg_graph::requested()))
+    // Reuse the existing charge-only real-space path. The separate damping factors,
+    // charge mesh, exclusions and external-field contribution remain unchanged.
+    const bool permanentOnly = permanentOnlyRequested;
+    if (permanentOnly) {
+        exact = 0;
+        mbx_gpu::lastTrialPCG = {};
+    }
+    if(!permanentOnly && !mbx_gpu::molecularPCG && !useNativeCgStart && (useESP || pcg_graph::requested()))
         throw std::invalid_argument("CO2 ESP/Graph with unpreconditioned CG requires the native MBX CG start");
     int capacity=n;
     w.pcg.graphCount=nullptr;
@@ -669,6 +694,29 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
     if (reuseTensors && w.pairTensorCache.permanentActive) dispatchReal(std::true_type{}, std::true_type{});
     else if (reuseTensors) dispatchReal(std::true_type{}, std::false_type{});
     else dispatchReal(std::false_type{}, std::false_type{});
+    if (permanentOnly) {
+        // phi contains the framework potential once. MBX reports the other
+        // half of the guest-framework cross term separately in Eperm_ext.
+        Steps* s = w.steps.p;
+        dot(w,n,w.charge.p,w.phi.p,&s->ep);
+        if (device_phi) dot(w,n,w.charge.p,device_phi,&s->ext);
+        check(cudaGetLastError(),"launch permanent CO2 electrostatic kernels");
+        static_assert(offsetof(Steps,ext)==offsetof(Steps,ep)+sizeof(double));
+        double result[2]{};
+        check(cudaMemcpy(result,&s->ep,(device_phi ? 2 : 1)*sizeof(double),cudaMemcpyDeviceToHost),
+              "permanent CO2 electrostatic energies");
+        *eperm = result[0]*(0.5*coulomb);
+        *eperm_ext = result[1]*(0.5*coulomb);
+        *eind = 0.0;
+        *iterations = 0;
+        *residual = 0.0;
+        if (!std::isfinite(*eperm) || !std::isfinite(*eperm_ext))
+            throw std::runtime_error("nonfinite permanent MBX CUDA CO2 energy");
+        ++permanentOnlyCalls;
+        mbx_gpu::add_completed_call();
+        if (esp) ++espEvaluations;
+        return;
+    }
     // The native MBX CG initial iterate matters at a finite dipole tolerance.
     // Do not enable the model-specific graph or tensor paths here.
     if(exact && !mbx_gpu::molecularPCG) {

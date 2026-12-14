@@ -1969,6 +1969,12 @@ See the [GPU mutual induction inputs](../mbx-cbmc-block.md#gpu-mutual-induction)
 -   `"MBXBlockGuestEwald" : boolean`\
     With a positive block length, use incremental Ewald sums for the permanent electrostatics of rigid CO₂ or bulk rigid MB-pol water. The full MBX energy corrects the proposal at the block boundary. Default: `false`. [Eligibility and restart behavior](../mbx-cbmc-block.md).
 
+-   `"MBXPolarization" : boolean`\
+    Default `true`. Set to `false` to remove direct and mutual polarization for rigid
+    built-in `co2` in a rigid framework. This requires single-box Monte Carlo with
+    dedicated CUDA PME and a zero induction block length. Leave `MBXMutualInduction`
+    at its default. See the [input example and restrictions](../mbx-options.md#rigid-co₂-adsorption-with-polarization-disabled).
+
 -   `"MBXMutualInduction" : boolean`\
     With `false` the induced dipoles of MBX follow the field of the permanent
     charges only (direct polarization, $-\tfrac12\sum_i \alpha_i E_i^2$, as the
@@ -1980,10 +1986,11 @@ See the [GPU mutual induction inputs](../mbx-cbmc-block.md#gpu-mutual-induction)
     gradients of this energy (the forces of the permanent field on the
     dipoles, without iterations). A gradient evaluation of MBX is dominated
     by other work than the dipole equations, so the mode saves most in Monte
-    Carlo moves on energies and little in hybrid Monte Carlo. With an
-    installed MBX (`MBX_ROOT`) these
-    are not available, the pressure then has no MBX contribution and hybrid
-    Monte Carlo is refused. `MBXCBMCBlockLength` is not available in this mode.
+    Carlo moves on energies and little in hybrid Monte Carlo. CMake checks
+    installed MBX libraries (`MBX_ROOT`) for both direct polarization hooks.
+    Without these hooks, scalar Monte Carlo still samples the energy, pressure
+    is unavailable and hybrid Monte Carlo is refused.
+    `MBXCBMCBlockLength` is not available in this mode.
     A binary restart continues with the model it was written with. The output
     reports the induced energy in its two parts, `directPolarization` and
     `mutualInduction`, in either mode. Default: `true`.

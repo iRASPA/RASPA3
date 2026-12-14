@@ -4289,6 +4289,9 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       const auto volumeDelayedAcceptance = cacheOption("MBXVolumeDelayedAcceptance");
       if (volumeDelayedAcceptance.has_value() && !useMBXCalculator)
         throw std::invalid_argument("[Input reader]: 'MBXVolumeDelayedAcceptance' requires UseMBX");
+      const auto polarization = cacheOption("MBXPolarization");
+      if (polarization.has_value() && !useMBXCalculator)
+        throw std::invalid_argument("[Input reader]: 'MBXPolarization' requires UseMBX");
       const auto mutualInduction = cacheOption("MBXMutualInduction");
       if (mutualInduction.has_value() && !useMBXCalculator)
         throw std::invalid_argument("[Input reader]: 'MBXMutualInduction' requires UseMBX");
@@ -5116,6 +5119,53 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       if (gpuMinimizationWaterTrimer || gpuPeriodicWater)
         current.mbxMinimizationGPUWaterTrimerCalls = std::make_shared<std::atomic_size_t>(0);
       auto& execution = current.mbxMCAcceleration;
+      if (useMBXCalculator)
+      {
+        // Derive the Hamiltonian marker only from Systems[]. Never allow a settings file
+        // to silently change the model independently of the input and restart checks.
+        auto settings = nlohmann::json::parse(current.mbxSettings);
+        if (settings.contains("MBX") && settings.at("MBX").contains("raspa_permanent_only"))
+          throw std::invalid_argument("raspa_permanent_only is reserved. Use MBXPolarization in Systems[].");
+        if (!polarization.value_or(true))
+        {
+          if (!ordinaryMC || jsonNumberOfSystems != 1 || !current.framework || !current.framework->rigid ||
+              hasExternalField || current.components.size() != 1 || !current.components.front().rigid ||
+              current.components.front().name != "co2" || effectiveBlockLength || flexibleWater)
+            throw std::invalid_argument(
+                "MBXPolarization=false requires single-box Monte Carlo with rigid co2 in a rigid framework, "
+                "no external field and MBXCBMCBlockLength=0.");
+          if (current.mc_moves_probabilities.getProbability(Move::Types::HybridMC) > 0.0 ||
+              current.components.front().mc_moves_probabilities.getProbability(Move::Types::HybridMC) > 0.0)
+            throw std::invalid_argument("MBXPolarization=false does not support HybridMC.");
+          if (!mutualInduction.value_or(true))
+            throw std::invalid_argument(
+                "MBXPolarization=false conflicts with MBXMutualInduction=false (direct polarization).");
+          if (!plan.enabled || !plan.gpu || plan.tune || plan.esp || plan.solver == "MolecularPCG")
+            throw std::invalid_argument(
+                "MBXPolarization=false requires Auto or Strict with CUDA PME and no molecular PCG.");
+          auto& mbx = settings.at("MBX");
+          for (const auto key : {"monomers_file", "nonbonded_file", "connectivity_file"})
+            if (mbx.contains(key) && mbx.at(key) != "")
+              throw std::invalid_argument("MBXPolarization=false requires the built-in co2 model.");
+          for (const auto key : {"ignore_1b_poly", "ignore_2b_poly", "ignore_3b_poly", "ignore_4b_poly"})
+            if (mbx.contains(key) && !mbx.at(key).empty())
+              throw std::invalid_argument("MBXPolarization=false requires the full co2 polynomial model.");
+          for (const auto key :
+               {"MBXMolecularPCG", "MBXGPUMixedDipoleField", "MBXGPUInductionMolecularPCG",
+                "MBXGPUInductionBatchedChecks", "MBXGPUInductionStreamOverlap", "MBXGPUInductionWarmStart",
+                "MBXGPUInductionDeviceConvergence", "MBXGPUInductionBlockCache", "MBXGPUInductionConditionalGraph",
+                "MBXGPUInductionNeighborPreconditioner", "MBXGPUInductionGeometryGuess", "MBXGPUInductionGraph",
+                "MBXGPUInductionGraphReuse", "MBXGPUCO2PCGFusion", "MBXGPUFP32DefectCorrection",
+                "MBXGPUHylleraasEnergy"})
+            if (cacheOption(key).value_or(false))
+              throw std::invalid_argument(std::format("MBXPolarization=false conflicts with {}.", key));
+          if (value.contains("MBXGPUInductionPollInterval") || value.contains("MBXPCGLogEvery") ||
+              value.contains("MBXESPValidationEvery") || value.contains("MBXESPWarningThreshold"))
+            throw std::invalid_argument("MBXPolarization=false does not use induction or ESP controls.");
+          mbx["raspa_permanent_only"] = true;
+          current.mbxSettings = settings.dump();
+        }
+      }
       plan.resolve(value, current, mbxTMMC, useChargesFrom, restartFromBinary);
       // The plan can move automatic flexible water back to the CPU after the input system was built.
       // Reread the resolved device choice, so that later checks, defaults and the restart record
@@ -8835,6 +8885,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "MBXFlexibleWater",
     "MBXGPUFlexibleWaterElectrostatics",
     "MBXGPUFlexibleWaterPressureVirial",
+    "MBXPolarization",
     "MBXMutualInduction",
     "PrintEnergyTerms",
     "WriteEnergyLog",

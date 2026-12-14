@@ -44,8 +44,7 @@ std::string System::writeOutputHeader() const
 {
   std::ostringstream stream;
 
-  if (usesMBX())
-    std::print(stream, "MBX rigid-molecule potential enabled. Reported pressure tensors hold the gradients and virial of MBX.\n");
+  if (usesMBX()) std::print(stream, "MBX potential enabled. Pressure estimator: {}.\n", mbxPressureEstimator());
   std::print(stream, "Compiler and run-time data\n");
   std::print(stream, "========================================================================================================================\n");
 
@@ -886,7 +885,7 @@ std::string System::writeProductionStatusReportMC(const std::string& statusLine,
   std::print(stream, "\n");
   double conv = Units::EnergyToKelvin;
 
-  if (!(framework.has_value() && framework->rigid))
+  if (!(framework.has_value() && framework->rigid) && hasMolecularPressure())
   {
     if (usesMBX())
     {
@@ -1521,6 +1520,7 @@ nlohmann::json System::jsonSystemStatus() const
     system["pressureEstimator"] = mbxPressureEstimator();
     system["pressureIsImposedInput"] = true;
     system["mbxSettingsFile"] = mbxSettingsFilePath;
+    system["MBXPolarization"] = mbxPolarizationEnabled();
     system["MBXUseGPUPME"] = mbxUseGPUPME;
     system.update(jsonMBXMCExecution());
     if (mbxBlockGuestEwald) system["MBXBlockGuestEwald"] = *mbxBlockGuestEwald;

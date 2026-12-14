@@ -248,7 +248,7 @@ TEST(mbx_autotune_options, reject_incompatible_system_versions_before_reading_pa
 {
   TemporaryDirectory dir;
   const auto path = dir.path() / "unsupported.bin";
-  for (const std::uint64_t version : {18u, 25u, 26u, 27u, 28u, 29u, 35u})
+  for (const std::uint64_t version : {18u, 25u, 26u, 27u, 28u, 29u, 36u})
   {
     SCOPED_TRACE(version);
     {
@@ -368,6 +368,48 @@ TEST(mbx_autotune_options, v31_boolean_checkpoint_and_typed_v33_round_trip)
   }
   EXPECT_TRUE(restoredV34.mbxMCAcceleration.gpuInductionBatchedChecks);
   EXPECT_EQ(restoredV34.mbxMCAcceleration.gpuInductionPollInterval, 0);
+}
+
+TEST(mbx_autotune_options, polarization_defaults_and_restart_model)
+{
+  TemporaryDirectory dir;
+  writeRigidWaterFixture(dir);
+  ScopedCurrentPath cwd(dir.path());
+  auto sim = baseSimulationJson();
+  dir.write("default.json", sim.dump());
+  InputReader reader("default.json");
+  System original = reader.systems.at(0);
+  EXPECT_TRUE(original.mbxPolarizationEnabled());
+  auto& input = sim["Systems"][0];
+  input["MBXPolarization"] = true;
+  dir.write("on.json", sim.dump());
+  InputReader enabled("on.json");
+  EXPECT_TRUE(enabled.systems.at(0).mbxPolarizationEnabled());
+  input["MBXPolarization"] = false;
+  dir.write("water_off.json", sim.dump());
+  EXPECT_THROW({ InputReader invalid("water_off.json"); }, std::exception);
+  input.erase("MBXPolarization");
+  auto settings = nlohmann::json::parse(original.mbxSettings);
+  settings["MBX"]["raspa_permanent_only"] = true;
+  dir.write("reserved.json", settings.dump());
+  input["MBXSettingsFile"] = "reserved.json";
+  dir.write("injected.json", sim.dump());
+  EXPECT_THROW({ InputReader invalid("injected.json"); }, std::exception);
+
+  // Exercise only the archive header, without evaluating a GPU configuration.
+  original.mbxSettings = settings.dump();
+  EXPECT_FALSE(original.mbxPolarizationEnabled());
+  const auto path = dir.path() / "off.bin";
+  {
+    std::ofstream out(path, std::ios::binary);
+    Archive<std::ofstream> archive(out);
+    archive << original;
+  }
+  std::ifstream in(path, std::ios::binary);
+  Archive<std::ifstream> archive(in);
+  std::uint64_t header = 0;
+  archive >> header;
+  EXPECT_EQ(header, 35u);
 }
 
 TEST(mbx_autotune_options, unsupported_device_and_loose_tolerance_fallbacks)

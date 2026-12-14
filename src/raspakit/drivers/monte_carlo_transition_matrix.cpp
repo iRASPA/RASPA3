@@ -1143,7 +1143,7 @@ void MonteCarloTransitionMatrix::output()
         stream, "{}",
         system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework, system.components,
                                                        system.usesMBX()));
-    if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
+    if (system.hasMolecularPressure() && !(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
       std::print(stream, "{}", system.averagePressure.writeAveragesStatistics());
     }
@@ -1202,7 +1202,10 @@ void MonteCarloTransitionMatrix::output()
     }
     outputJsons[system_id]["properties"]["averageEnergies"] =
         system.averageEnergies.jsonAveragesStatistics(system.hasExternalField, system.framework, system.components);
-    outputJsons[system_id]["properties"]["averagePressure"] = system.averagePressure.jsonAveragesStatistics();
+    if (system.hasMolecularPressure())
+      outputJsons[system_id]["properties"]["averagePressure"] = system.averagePressure.jsonAveragesStatistics();
+    else
+      outputJsons[system_id]["properties"]["averagePressure"] = nullptr;
     outputJsons[system_id]["properties"]["averageLoadings"] = system.averageLoadings.jsonAveragesStatistics(
         system.components, system.frameworkMass(),
         system.framework.transform([](const Framework& f) { return f.numberOfUnitCells; }));
