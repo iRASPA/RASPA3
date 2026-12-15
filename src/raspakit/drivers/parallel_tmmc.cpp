@@ -30,7 +30,6 @@ import property_lambda_probability_histogram;
 import transition_matrix;
 import mc_moves;
 import mc_moves_move_types;
-import mc_moves_widom;
 import mc_moves_parallel_tempering_swap;
 import system_preparation;
 import mc_moves_cputime;
@@ -40,39 +39,9 @@ import json;
 import isotherm_bet;
 import nitrogen_bet_setup;
 
-// One Widom test insertion per this many production MC steps, per walker, and only while the
-// walker sits in the bottom fraction of the macrostate range. The macrostates at the bottom hold
-// only a small share of the steps even under a flattening bias, so they need the maximum rate to
-// gather enough insertions; above the anchor region the insertions buy nothing, because the mean
-// Rosenbluth weight of a filling pore is carried by ever rarer lucky insertions (measured on
-// ferrierite: a relative error of 0.4 at the empty end rising past 0.9 at the full end).
-static constexpr std::size_t widomSampleEvery = 1uz;
-static constexpr double widomSampleFractionOfRange = 1.0;
-
-// A counted test-insertion mean replaces the collection-matrix increment. 35 percent of the mean
-// is 0.3 natural logs, while a 1D-N collection matrix is off by some ten natural logs per
-// increment over the rise and an (N, λ) chain is worse (the molecule increment is a product of
-// ~20 Metropolis λ-hops; a starved hop emits another 5–12 nats). Direct GCMC on ferrierite:
-// reaching 35 molecules takes 0.0164 Pa, increment 15.6, against 15.5–15.6 Widom and 4.3–5.4
-// from the collection matrix.
-//
-// The relative-error cut used to be 0.35 and it *ended the block*, not just labelled a hole.
-// That is the wrong test: "slightly noisy" is not "no estimate". The (N, λ) FER canary of
-// 50 k production cycles had 384–511 insertions at N = 2, 3, 4 with relative error 0.35–0.39,
-// then 512 at N = 5 with relative error 0.23. Three misses in a row closed the block at N = 1
-// and the isotherm sat on the λ-chain again (BET 104 m²/g, n_m = 2.30 / cell). The cut below
-// is "the mean is still a mean": above it the average is one lucky insertion (relative error
-// → 1 as the pore fills) and the collection-matrix tail takes over. Inside the block every
-// counted increment is applied, including 0.36–0.80, so a flicker around 0.35 cannot open a
-// collection-matrix hole.
-static constexpr std::size_t minimumWidomInsertions = 100uz;
-static constexpr double maximumWidomRelativeError = 0.85;
-
-// The anchored block ends where the test insertions stop being a usable mean for good, which
-// takes this many consecutive macrostates to establish. A single noisy or uncounted macrostate
-// does not end the block: the relative error is not monotone in N. Ending at the first flicker
-// truncated the block at N = 1 on ferrierite (see above).
-static constexpr std::size_t widomAnchorFailureRun = 3uz;
+// An increment of ln Pi whose block error exceeds this many natural logs is reported as poorly converged: it moves
+// the pressure at which that macrostate fills by the same factor, exp(0.5) = 1.6.
+static constexpr double poorlyConvergedIncrementError = 0.5;
 
 // The analysis-property writers (RDFs, density grid, histograms, molecule properties) gate
 // themselves on their own 'writeEvery'; a cycle argument of 0 forces the write (used for the
@@ -134,37 +103,6 @@ namespace
 // budget is spent per molecule, single-threaded, before any sampling starts, so it also sets how
 // long the run takes to notice that the window is impossible.
 constexpr std::size_t maxGrowAttempts = 5000uz;
-
-// Whether the Widom test insertions measure the same ln Pi increment the insertion moves of the tracked component
-// sample. The probe grows the molecule with configurational bias and divides its Rosenbluth weight by the given
-// 'IdealGasRosenbluthWeight' (1 when none is given). A molecule without conformations (rigid, or a single bead)
-// has no such factor. A flexible one inserted by CBMC under the same scheme carries the same factor in its
-// acceptance. Inserted from the ideal-gas reservoir (Swap, SwapCFCMC) or grown by recoil growth, it does not: the
-// anchor would then be off by N ln W_IG and leave a kink where it ends, so the anchor is not used.
-bool widomAnchorIsConsistent(const System& system)
-{
-  const Component& component = system.components[system.tmmcComponent()];
-  if (component.rigid || component.atoms.size() <= 1uz)
-  {
-    // Without conformations the Widom probe still divides by the weight it is given, and the conventional
-    // insertions (Swap, SwapCFCMC) by the Boltzmann factor of the isolated-charge energy instead
-    // ('System::intraCoulombScalingEnergy'): the anchor holds when the two are one, which a given weight other
-    // than that factor (1 under a finite-cutoff charge method, say) is not.
-    const bool conventional = std::ranges::any_of(
-        std::array{Move::Types::Swap, Move::Types::SwapCFCMC},
-        [&](Move::Types move) { return component.mc_moves_probabilities.getProbability(move) > 0.0; });
-    if (!conventional) return true;
-    const std::size_t componentId = system.tmmcComponent();
-    return std::abs(component.logIdealGasRosenbluthWeight() -
-                    system.logIsolatedChargeWeightOfRigidComponent(componentId)) <= 1.0e-10;
-  }
-  if (system.forceField.settings.useRecoilGrowth) return false;
-  for (const Move::Types move : {Move::Types::Swap, Move::Types::SwapCFCMC})
-  {
-    if (component.mc_moves_probabilities.getProbability(move) > 0.0) return false;
-  }
-  return true;
-}
 
 bool growToMacrostate(System& system, RandomNumber& rng, std::size_t target)
 {
@@ -274,9 +212,7 @@ std::vector<std::size_t> tmmcWindowBoundariesWithinPacking(const std::vector<std
 }
 
 std::vector<double> tmmcReconstructLogPi(const std::vector<double3>& collectionMatrix, std::size_t numberOfMacrostates,
-                                         std::size_t nLambda, const std::vector<double>& widomLogIncrement,
-                                         const std::vector<bool>& widomHasIncrement, std::size_t widomAnchorEnd,
-                                         double logZero, double logZeroThreshold)
+                                         std::size_t nLambda, double logZero, double logZeroThreshold)
 {
   const std::size_t nChain = collectionMatrix.size();
   nLambda = std::max(1uz, nLambda);
@@ -320,18 +256,6 @@ std::vector<double> tmmcReconstructLogPi(const std::vector<double3>& collectionM
       sum += chainIncrement[index];
     }
     if (supported) increment[n] = sum;
-  }
-
-  // the Widom anchor replaces every counted increment inside its block, whether or not the
-  // collection matrix supports that link: an unsupported link there (no accepted deletion at low
-  // N in a strongly binding adsorbent, a starved λ hop) is exactly what the anchor is for, and
-  // it must not cut off the collection-matrix chain above the block
-  for (std::size_t n = 0; n < std::min(widomAnchorEnd, increment.size()); ++n)
-  {
-    if (n < widomHasIncrement.size() && n < widomLogIncrement.size() && widomHasIncrement[n])
-    {
-      increment[n] = widomLogIncrement[n];
-    }
   }
 
   // ln Pi is one estimate only over a run of supported increments: nothing ties the gauge across an increment
@@ -552,10 +476,10 @@ void ParallelTMMC::initializeWalkers(System templateSystem)
         "[ParallelTMMC]: the macrostate is the molecule count of a single adsorbate; more than one swappable "
         "component was given\n");
   }
-  // ln Pi(N) is the distribution at one volume: the Widom increments ln(beta f V <W>_N / (N+1)), the densities and
-  // the saturation pressure take the volume of the first walker as that of all. A volume move makes it a sampled
-  // variable that the macrostate does not carry. The input reader refuses the move next to a framework only, so a
-  // bulk box (the vapor-liquid case) passed (ReweightedHistogram refuses the same).
+  // ln Pi(N) is the distribution at one volume: the insertion acceptances, the densities and the saturation
+  // pressure take the volume of the first walker as that of all. A volume move makes it a sampled variable that
+  // the macrostate does not carry. The input reader refuses the move next to a framework only, so a bulk box (the
+  // vapor-liquid case) passed (ReweightedHistogram refuses the same).
   for (const auto& [move, name] : {std::pair{Move::Types::VolumeChange, "VolumeMoveProbability"},
                                    std::pair{Move::Types::AnisotropicVolumeChange, "AnisotropicVolumeMoveProbability"}})
   {
@@ -700,23 +624,7 @@ void ParallelTMMC::initializeWalkers(System templateSystem)
   Preparation::prepareIdealGasReferences(systems, temperatures);
 
   blockCollectionMatrices.resize(numberOfWalkers);
-  blockWidomWeightSums.resize(numberOfWalkers);
-  blockWidomInsertions.resize(numberOfWalkers);
   stepsPerWalker.assign(numberOfWalkers, 0uz);
-
-  // The Widom statistics live on the global macrostate grid, so the windows of one temperature
-  // simply add up (like the collection matrices). Grown rather than assigned: on a resume from a
-  // binary restart the deserialized statistics must survive this call.
-  const std::size_t numberOfMacrostates = maxMacrostate - minMacrostate + 1uz;
-  widomWeightSums.resize(numberOfWalkers);
-  widomWeightSquaredSums.resize(numberOfWalkers);
-  widomInsertions.resize(numberOfWalkers);
-  for (std::size_t walkerId = 0; walkerId < numberOfWalkers; ++walkerId)
-  {
-    widomWeightSums[walkerId].resize(numberOfMacrostates, 0.0);
-    widomWeightSquaredSums[walkerId].resize(numberOfMacrostates, 0.0);
-    widomInsertions[walkerId].resize(numberOfMacrostates, 0uz);
-  }
 }
 
 void ParallelTMMC::run()
@@ -883,22 +791,9 @@ void ParallelTMMC::setup()
         }
       }
       blockCollectionMatrices.resize(numberOfWalkers);
-      blockWidomWeightSums.resize(numberOfWalkers);
-      blockWidomInsertions.resize(numberOfWalkers);
       stepsPerWalker.assign(numberOfWalkers, 0uz);
 
-      // the macrostate range ended at the physical packing: the Widom grid (and with it the fraction of it that is
-      // sampled) and the steps per cycle follow; the grid starts at the unchanged lower bound, so nothing shifts
-      const std::size_t numberOfMacrostates = maxMacrostate - minMacrostate + 1uz;
-      widomWeightSums.resize(numberOfWalkers);
-      widomWeightSquaredSums.resize(numberOfWalkers);
-      widomInsertions.resize(numberOfWalkers);
-      for (std::size_t walkerId = 0; walkerId < numberOfWalkers; ++walkerId)
-      {
-        widomWeightSums[walkerId].resize(numberOfMacrostates);
-        widomWeightSquaredSums[walkerId].resize(numberOfMacrostates);
-        widomInsertions[walkerId].resize(numberOfMacrostates);
-      }
+      // the macrostate range ended at the physical packing: the steps per cycle follow
       numberOfStepsPerCycle = std::max(1uz, maxMacrostate);
     }
 
@@ -1085,33 +980,6 @@ void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stag
         MC_Moves::performRandomMoveProduction(rng, system, system, selectedComponent, fractionalMoleculeSystem,
                                               currentBlock);
         ++stepsPerWalker[walkerId];
-
-        // Widom test insertion at the current macrostate: the mean Rosenbluth weight gives the
-        // exact ln Pi increment out of this macrostate (see the class documentation). The move
-        // leaves the configuration untouched, so it does not disturb the walk. On an (N, λ)
-        // chain the physical increment is a full-molecule insertion at λ = 0, so only sample there.
-        if (stepsPerWalker[walkerId] % widomSampleEvery == 0uz)
-        {
-          const std::size_t trackedComponent = system.tmmcComponent();
-          const std::size_t currentN = system.numberOfIntegerMoleculesPerComponent[trackedComponent];
-          const bool atDecoupledLambda =
-              !system.tmmc.lambdaChain() || system.components[trackedComponent].lambdaGC.currentBin == 0uz;
-          const std::size_t sampledMacrostates = std::max(
-              1uz, static_cast<std::size_t>(widomSampleFractionOfRange *
-                                            static_cast<double>(widomWeightSums[walkerId].size())));
-          if (widomAnchorIsConsistent(system) && atDecoupledLambda && currentN >= minMacrostate &&
-              currentN - minMacrostate < sampledMacrostates)
-          {
-            // a probe of the driver, not a move of the component: its trials stay out of the move statistics
-            const MCMoveStatistics statistics = system.components[trackedComponent].mc_moves_statistics;
-            const double weight = MC_Moves::WidomMove(rng, system, trackedComponent);
-            system.components[trackedComponent].mc_moves_statistics = statistics;
-            const std::size_t index = currentN - minMacrostate;
-            widomWeightSums[walkerId][index] += weight;
-            widomWeightSquaredSums[walkerId][index] += weight * weight;
-            ++widomInsertions[walkerId][index];
-          }
-        }
         break;
     }
 
@@ -1228,11 +1096,6 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
       system.tmmc.clearStatisticsKeepBias();
       productionStartCollectionMatrices[walkerId] = system.tmmc.cmatrix;
       productionStartHistograms[walkerId] = system.tmmc.histogram;
-
-      // the Widom anchor is a production-stage measurement as well
-      std::fill(widomWeightSums[walkerId].begin(), widomWeightSums[walkerId].end(), 0.0);
-      std::fill(widomWeightSquaredSums[walkerId].begin(), widomWeightSquaredSums[walkerId].end(), 0.0);
-      std::fill(widomInsertions[walkerId].begin(), widomInsertions[walkerId].end(), 0uz);
 
       system.mc_moves_statistics.clearMoveStatistics();
       system.mc_moves_cputime.clearTimingStatistics();
@@ -1385,8 +1248,6 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
                 if (estimation.currentBin != currentBlock)
                 {
                   blockCollectionMatrices[walkerId].push_back(productionCollectionMatrix(walkerId));
-                  blockWidomWeightSums[walkerId].push_back(widomWeightSums[walkerId]);
-                  blockWidomInsertions[walkerId].push_back(widomInsertions[walkerId]);
                   currentBlock = estimation.currentBin;
                 }
               }
@@ -1523,8 +1384,6 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
             if (stage == SimulationStage::Production)
             {
               blockCollectionMatrices[walkerId].push_back(productionCollectionMatrix(walkerId));
-              blockWidomWeightSums[walkerId].push_back(widomWeightSums[walkerId]);
-              blockWidomInsertions[walkerId].push_back(widomInsertions[walkerId]);
             }
           });
     }
@@ -1692,9 +1551,8 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
 
   // ln Pi over the macrostate grid comes from tmmcReconstructLogPi: the detailed-balance recursion
   // ln Pi(i+1) = ln Pi(i) + ln P(i -> i+1) - ln P(i+1 -> i) along the 1D chain (for (N, λ) the
-  // flattened nearest-neighbour walk, of which WHAM samples the λ = 0 slice: Π_GC(N) ∝ Π_EE(N, k = 0)),
-  // with the Widom-anchored increments in place of the collection-matrix ones inside the anchored
-  // block. States the chain cannot reach stay at the 'log of zero' sentinel.
+  // flattened nearest-neighbour walk, of which WHAM samples the λ = 0 slice: Π_GC(N) ∝ Π_EE(N, k = 0)).
+  // No other estimator enters. States the chain cannot reach stay at the 'log of zero' sentinel.
 
   auto logSumExpRange = [&](const std::vector<double>& values, std::size_t begin, std::size_t end) -> double
   {
@@ -1874,106 +1732,14 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
       return scattered;
     };
 
-    // The Widom anchor. Pool the production test insertions of all windows per macrostate (they
-    // are accumulated on the global N grid already) and turn them into the exact increment
-    //
-    //   ln Pi(N+1) - ln Pi(N) = ln(beta f V <W>_N / (N+1)),
-    //
-    // the same ratio the insertion acceptance rule uses, evaluated at the reference fugacity that
-    // gauges ln Pi. A macrostate has an increment once it has enough insertions. The increment
-    // extends the anchored block while the relative error of the mean is below the hopeless cut
-    // (a flicker around 0.35 must not close the block; see the constant). Every counted increment
-    // inside that block replaces the collection-matrix value.
-    std::vector<double> widomLogIncrement(numberOfMacrostates, 0.0);
-    std::vector<double> widomRelativeError(numberOfMacrostates, 0.0);
-    std::vector<std::size_t> widomCount(numberOfMacrostates, 0uz);
-    std::vector<bool> widomHasIncrement(numberOfMacrostates, false);
-    std::vector<bool> widomPrecise(numberOfMacrostates, false);
-    for (std::size_t index = 0; index + 1uz < numberOfMacrostates; ++index)
-    {
-      double weightSum = 0.0;
-      double weightSquaredSum = 0.0;
-      std::size_t count = 0uz;
-      for (std::size_t windowIndex = 0; windowIndex < numberOfWindows; ++windowIndex)
-      {
-        const std::size_t walkerId = walkerIndex(temperatureIndex, windowIndex);
-        weightSum += widomWeightSums[walkerId][index];
-        weightSquaredSum += widomWeightSquaredSums[walkerId][index];
-        count += widomInsertions[walkerId][index];
-      }
-      widomCount[index] = count;
-      if (count == 0uz) continue;
-
-      const double mean = weightSum / static_cast<double>(count);
-      if (!(mean > 0.0)) continue;
-      const double variance = std::max(0.0, weightSquaredSum / static_cast<double>(count) - mean * mean);
-      const double relativeError = std::sqrt(variance / static_cast<double>(count)) / mean;
-      widomRelativeError[index] = relativeError;
-      if (count < minimumWidomInsertions) continue;
-
-      const double moleculesAfter = static_cast<double>(minMacrostate + index + 1uz);
-      widomLogIncrement[index] = std::log(beta * referenceFugacity * volume * mean / moleculesAfter);
-      widomHasIncrement[index] = true;
-      if (relativeError <= maximumWidomRelativeError) widomPrecise[index] = true;
-    }
-
-    std::size_t widomAnchorEnd = 0uz;  // one past the last anchored increment
-    std::size_t consecutiveFailures = 0uz;
-    for (std::size_t index = 0; index + 1uz < numberOfMacrostates; ++index)
-    {
-      if (widomPrecise[index])
-      {
-        consecutiveFailures = 0uz;
-        widomAnchorEnd = index + 1uz;
-      }
-      else if (++consecutiveFailures >= widomAnchorFailureRun)
-      {
-        break;
-      }
-    }
-
-    if (widomAnchorEnd > 0uz)
-    {
-      // the N = minMacrostate increment of an empty box is the Henry coefficient, reported in the
-      // same units as the Widom-based value of the reweighted-histogram driver
-      std::print(stream, "Widom anchor at {} K: increments out of N = {}--{} taken from test insertions\n",
-                 temperature, minMacrostate, minMacrostate + widomAnchorEnd - 1uz);
-      if (minMacrostate == 0uz && toMoleculesPerUnitCell > 0.0 && widomHasIncrement[0])
-      {
-        const double henryPerCell = std::exp(widomLogIncrement[0]) / referenceFugacity /
-                                    Units::PressureConversionFactor * toMoleculesPerUnitCell;
-        std::print(stream, "    Henry coefficient {:.6e} [molecules/cell/Pa] ({} test insertions)\n", henryPerCell,
-                   widomCount[0]);
-      }
-      std::print(stream, "\n");
-    }
-    else if (!widomAnchorIsConsistent(systems[walkerIndex(temperatureIndex, 0uz)]))
-    {
-      std::print(stream,
-                 "Widom anchor at {} K: not used; the flexible molecule is inserted from the ideal-gas reservoir or by "
-                 "recoil growth, whose acceptance does not carry the configurational-bias Rosenbluth weight of the "
-                 "test insertions. ln Pi is the collection-matrix estimate\n\n",
-                 temperature);
-    }
-    else
-    {
-      std::print(stream, "Widom anchor at {} K: no macrostate qualified, ln Pi is the collection-matrix estimate\n\n",
-                 temperature);
-    }
-
     // Pool the collection matrices of all windows on the global chain and reconstruct one
     // ln Π by the detailed-balance recursion. Every row entry is an accumulated sum of
     // unbiased acceptance probabilities, so summing rows across windows yields the
     // attempt-count weighted combination of their estimates of the same physical transition
     // probabilities. No gauge matching is needed and no seams appear at the window walls;
     // per-window reconstruction with overlap matching left ln Π discontinuities where the
-    // poorly-sampled edge of one window met the well-sampled interior of the next. The anchored
-    // increments replace the collection-matrix ones inside the Widom block before the recursion
-    // runs (an unsupported low-N link inside the block no longer cuts off everything above it);
-    // the accumulated correction carries into every macrostate above the block, which leaves all
-    // collection-matrix increments outside it untouched.
-    auto stitchLogPiWith = [&](auto localMatrixOfWalker, const std::vector<double>& logIncrement,
-                               const std::vector<bool>& hasIncrement) -> std::vector<double>
+    // poorly-sampled edge of one window met the well-sampled interior of the next.
+    auto stitchLogPi = [&](auto localMatrixOfWalker) -> std::vector<double>
     {
       std::vector<double3> pooled(nChain, double3(0.0, 0.0, 0.0));
       for (std::size_t windowIndex = 0; windowIndex < numberOfWindows; ++windowIndex)
@@ -1986,11 +1752,8 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
           pooled[index] += scattered[index];
         }
       }
-      return tmmcReconstructLogPi(pooled, numberOfMacrostates, nLambda, logIncrement, hasIncrement, widomAnchorEnd,
-                                  logZero, logZeroThreshold);
+      return tmmcReconstructLogPi(pooled, numberOfMacrostates, nLambda, logZero, logZeroThreshold);
     };
-    auto stitchLogPi = [&](auto localMatrixOfWalker) -> std::vector<double>
-    { return stitchLogPiWith(localMatrixOfWalker, widomLogIncrement, widomHasIncrement); };
 
     std::size_t availableBlocks = numberOfBlocks;
     for (std::size_t windowIndex = 0; windowIndex < numberOfWindows; ++windowIndex)
@@ -2009,64 +1772,11 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
     std::vector<double> logPi =
         stitchLogPi([&](std::size_t walkerId) { return productionCollectionMatrix(walkerId); });
 
-    // Every block is anchored over the same range (the anchor end of the whole production) with its own
-    // test-insertion increments, the differences of the cumulative Widom snapshots of the block: the
-    // whole-production increments made all blocks identical there and the error bars of ln Pi, of the loading
-    // and of the BET area zero. A macrostate with fewer insertions in the block than the share of the block in
-    // the minimum of the anchor takes the increment of the whole production there. It took whatever the block
-    // had: one insertion replaced the increment of the block, and with none (or with a mean of zero) the block was
-    // left with its collection-matrix increment, which at low N in a strongly binding adsorbent has no accepted
-    // deletion, the very case the anchor is for: the chain of the block was cut there and the macrostates on the
-    // shorter side dropped out of its ln Pi.
-    // (blocks without Widom snapshots keep the whole-production anchor)
-    bool haveBlockWidomSnapshots = true;
-    for (std::size_t windowIndex = 0; windowIndex < numberOfWindows; ++windowIndex)
-    {
-      const std::size_t walkerId = walkerIndex(temperatureIndex, windowIndex);
-      haveBlockWidomSnapshots = haveBlockWidomSnapshots && blockWidomWeightSums[walkerId].size() >= availableBlocks &&
-                                blockWidomInsertions[walkerId].size() >= availableBlocks;
-    }
-    auto blockWidomIncrements = [&](std::size_t block) -> std::pair<std::vector<double>, std::vector<bool>>
-    {
-      if (!haveBlockWidomSnapshots) return {widomLogIncrement, widomHasIncrement};
-      std::vector<double> logIncrement = widomLogIncrement;
-      const std::vector<bool>& hasIncrement = widomHasIncrement;
-      const std::size_t minimumInsertionsOfBlock = std::max(1uz, minimumWidomInsertions / std::max(1uz, availableBlocks));
-      for (std::size_t index = 0; index + 1uz < numberOfMacrostates && index < widomAnchorEnd; ++index)
-      {
-        if (!widomHasIncrement[index]) continue;
-        double weightSum = 0.0;
-        std::size_t count = 0uz;
-        for (std::size_t windowIndex = 0; windowIndex < numberOfWindows; ++windowIndex)
-        {
-          const std::size_t walkerId = walkerIndex(temperatureIndex, windowIndex);
-          const std::vector<double>& sums = blockWidomWeightSums[walkerId][block];
-          const std::vector<std::size_t>& counts = blockWidomInsertions[walkerId][block];
-          if (index >= sums.size() || index >= counts.size()) continue;
-          weightSum += sums[index];
-          count += counts[index];
-          if (block > 0uz)
-          {
-            const std::vector<double>& previousSums = blockWidomWeightSums[walkerId][block - 1uz];
-            const std::vector<std::size_t>& previousCounts = blockWidomInsertions[walkerId][block - 1uz];
-            if (index < previousSums.size()) weightSum -= previousSums[index];
-            if (index < previousCounts.size()) count -= previousCounts[index];
-          }
-        }
-        if (count < minimumInsertionsOfBlock) continue;
-        const double mean = weightSum / static_cast<double>(count);
-        if (!(mean > 0.0)) continue;
-        const double moleculesAfter = static_cast<double>(minMacrostate + index + 1uz);
-        logIncrement[index] = std::log(beta * referenceFugacity * volume * mean / moleculesAfter);
-      }
-      return {logIncrement, hasIncrement};
-    };
     std::vector<std::vector<double>> blockLogPi;
     blockLogPi.reserve(availableBlocks);
     for (std::size_t block = 0; block < availableBlocks; ++block)
     {
-      const auto [blockLogIncrement, blockHasIncrement] = blockWidomIncrements(block);
-      blockLogPi.push_back(stitchLogPiWith([&](std::size_t walkerId)
+      blockLogPi.push_back(stitchLogPi([&](std::size_t walkerId)
       {
         const std::vector<std::vector<double3>>& snapshots = blockCollectionMatrices[walkerId];
         std::vector<double3> increment = snapshots[block];
@@ -2078,7 +1788,84 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
           }
         }
         return increment;
-      }, blockLogIncrement, blockHasIncrement));
+      }));
+    }
+
+    // How well the collection matrix supports every increment ln Pi(N+1) - ln Pi(N): the number of blocks that
+    // have it and its block error. Nothing stands in for an increment the matrix does not have or has badly, so
+    // both are reported. (The block error is the scatter between blocks: it does not see an error they share.)
+    auto hasIncrement = [&](const std::vector<double>& values, std::size_t index) -> bool
+    {
+      return index + 1uz < values.size() && values[index] > logZeroThreshold && values[index + 1uz] > logZeroThreshold;
+    };
+    std::vector<std::size_t> incrementBlocks(numberOfMacrostates, 0uz);
+    std::vector<double> incrementError(numberOfMacrostates, 0.0);
+    for (std::size_t index = 0; index + 1uz < numberOfMacrostates; ++index)
+    {
+      std::vector<double> blockValues;
+      for (const std::vector<double>& values : blockLogPi)
+      {
+        if (hasIncrement(values, index)) blockValues.push_back(values[index + 1uz] - values[index]);
+      }
+      incrementBlocks[index] = blockValues.size();
+      if (hasIncrement(logPi, index))
+      {
+        incrementError[index] = blockErrorEstimate(blockValues, logPi[index + 1uz] - logPi[index]);
+      }
+    }
+    {
+      // consecutive molecule counts as ranges: "3--7, 12"
+      auto ranges = [&](const std::vector<std::size_t>& indices) -> std::string
+      {
+        std::string text;
+        for (std::size_t i = 0; i < indices.size();)
+        {
+          std::size_t j = i;
+          while (j + 1uz < indices.size() && indices[j + 1uz] == indices[j] + 1uz) ++j;
+          if (!text.empty()) text += ", ";
+          text += i == j ? std::format("{}", minMacrostate + indices[i])
+                         : std::format("{}--{}", minMacrostate + indices[i], minMacrostate + indices[j]);
+          i = j + 1uz;
+        }
+        return text;
+      };
+      std::vector<std::size_t> missing;
+      std::vector<std::size_t> poor;
+      std::size_t worst = 0uz;
+      for (std::size_t index = 0; index + 1uz < numberOfMacrostates; ++index)
+      {
+        if (!hasIncrement(logPi, index))
+        {
+          missing.push_back(index);
+          continue;
+        }
+        if (incrementBlocks[index] < availableBlocks || incrementError[index] > poorlyConvergedIncrementError)
+        {
+          poor.push_back(index);
+        }
+        if (incrementError[index] > incrementError[worst]) worst = index;
+      }
+      std::print(stream, "Collection-matrix support of ln Pi at {} K\n", temperature);
+      std::print(stream, "    increments ln Pi(N+1) - ln Pi(N):      {} of {} measured\n",
+                 numberOfMacrostates - 1uz - missing.size(), numberOfMacrostates - 1uz);
+      std::print(stream, "    largest block error of an increment:   {:.3f} (out of N = {})\n", incrementError[worst],
+                 minMacrostate + worst);
+      if (!missing.empty())
+      {
+        std::print(stream,
+                   "    WARNING: no estimate of the increments out of N = {}: not connected to the sampled range by\n"
+                   "             accepted transitions in both directions. These macrostates are missing from ln Pi and\n"
+                   "             from the isotherms.\n",
+                   ranges(missing));
+      }
+      if (!poor.empty())
+      {
+        std::print(stream,
+                   "    WARNING: poorly converged increments out of N = {}: block error above {}, or not measured in\n"
+                   "             every block. The isotherms and the BET area are not reliable; run longer.\n",
+                   ranges(poor), poorlyConvergedIncrementError);
+      }
+      std::print(stream, "\n");
     }
 
     // total visit histogram over the windows (a pure diagnostic); (N, λ) visits are summed over λ
@@ -2117,28 +1904,11 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
                    "# (N, λ) TMMC: ln Pi is the λ = 0 slice of the chain (WHAM samples the decoupled molecule)\n");
       }
       std::print(lnpiFile, "# reweight exactly with ln Pi(N; f) = ln Pi(N) + N ln(f / f_ref)\n");
-      if (widomAnchorEnd > 0uz)
-      {
-        std::print(lnpiFile,
-                   "# the increments out of N = {}--{} that have a test-insertion mean (column 7 = 1) are\n"
-                   "# Widom-anchored: ln(beta f V <W>_N / (N+1)) from the test insertions of column 5 rather\n"
-                   "# than from the collection matrix (the N = {} increment is the Henry coefficient); a\n"
-                   "# relative error above {:.2f} ends the block after {} consecutive misses but does not\n"
-                   "# leave a collection-matrix hole inside it; the increments above the block are the\n"
-                   "# collection-matrix estimates\n",
-                   minMacrostate, minMacrostate + widomAnchorEnd - 1uz, minMacrostate, maximumWidomRelativeError,
-                   widomAnchorFailureRun);
-      }
-      else
-      {
-        std::print(lnpiFile, "# no macrostate reached {} test insertions with a usable mean: ln Pi is the\n"
-                             "# collection-matrix estimate throughout\n", minimumWidomInsertions);
-      }
       std::print(lnpiFile, "# column 1: N [molecules]\n");
       std::print(lnpiFile, "# column 2, 3: ln Pi(N), error (normalized to unit total probability)\n");
       std::print(lnpiFile, "# column 4: visits (summed over the windows)\n");
-      std::print(lnpiFile, "# column 5, 6: test insertions at N, relative error of their mean Rosenbluth weight\n");
-      std::print(lnpiFile, "# column 7: 1 when the increment out of N is Widom-anchored, 0 when it is not\n\n");
+      std::print(lnpiFile, "# column 5: block error of the increment ln Pi(N+1) - ln Pi(N)\n");
+      std::print(lnpiFile, "# column 6: number of blocks that measured the increment\n\n");
 
       const double logNormalization = logSumExpRange(logPi, 0uz, numberOfMacrostates);
       std::vector<double> blockLogNormalization(availableBlocks);
@@ -2163,9 +1933,8 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
         }
         const double error = blockErrorEstimate(blockValues, normalized);
 
-        std::print(lnpiFile, "{:6d}   {: .10e} {: .6e}   {}   {} {: .4e}   {}\n", minMacrostate + index, normalized,
-                   error, totalHistogram[index], widomCount[index], widomRelativeError[index],
-                   (index < widomAnchorEnd && widomHasIncrement[index]) ? 1 : 0);
+        std::print(lnpiFile, "{:6d}   {: .10e} {: .6e}   {}   {: .4e} {}\n", minMacrostate + index, normalized, error,
+                   totalHistogram[index], incrementError[index], incrementBlocks[index]);
       }
     }
 
@@ -2959,10 +2728,6 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Parall
   archive << ptmmc.productionStartCollectionMatrices;
   archive << ptmmc.productionStartHistograms;
 
-  archive << ptmmc.widomWeightSums;
-  archive << ptmmc.widomWeightSquaredSums;
-  archive << ptmmc.widomInsertions;
-
   archive << ptmmc.stepsPerWalker;
   archive << ptmmc.absoluteCycleOffset;
 
@@ -2980,10 +2745,8 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Parall
   archive << ptmmc.nitrogenBETPressurePlan;
   archive << ptmmc.nitrogenBETFillingCeiling;
 
-  // the per-block Widom snapshots, and the JSON output of the run (its header and the initial conditions of the
-  // walkers), which a resumed run must not rebuild from its mid-run state
-  archive << ptmmc.blockWidomWeightSums;
-  archive << ptmmc.blockWidomInsertions;
+  // the JSON output of the run (its header and the initial conditions of the walkers), which a resumed run must not
+  // rebuild from its mid-run state
   archive << ptmmc.outputJson.dump();
   {
     std::vector<std::string> jsons;
@@ -3045,9 +2808,16 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
   archive >> ptmmc.productionStartCollectionMatrices;
   archive >> ptmmc.productionStartHistograms;
 
-  archive >> ptmmc.widomWeightSums;
-  archive >> ptmmc.widomWeightSquaredSums;
-  archive >> ptmmc.widomInsertions;
+  if (versionNumber < 2)
+  {
+    // the test-insertion statistics of the removed Widom anchor: read past and dropped
+    std::vector<std::vector<double>> weightSums;
+    std::vector<std::vector<double>> weightSquaredSums;
+    std::vector<std::vector<std::size_t>> insertions;
+    archive >> weightSums;
+    archive >> weightSquaredSums;
+    archive >> insertions;
+  }
 
   archive >> ptmmc.stepsPerWalker;
   archive >> ptmmc.absoluteCycleOffset;
@@ -3064,8 +2834,13 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
   archive >> ptmmc.autoMacroStateMaximum;
   archive >> ptmmc.nitrogenBETPressurePlan;
   archive >> ptmmc.nitrogenBETFillingCeiling;
-  archive >> ptmmc.blockWidomWeightSums;
-  archive >> ptmmc.blockWidomInsertions;
+  if (versionNumber < 2)
+  {
+    std::vector<std::vector<std::vector<double>>> blockWeightSums;
+    std::vector<std::vector<std::vector<std::size_t>>> blockInsertions;
+    archive >> blockWeightSums;
+    archive >> blockInsertions;
+  }
   std::string json;
   archive >> json;
   ptmmc.outputJson = nlohmann::json::parse(json);

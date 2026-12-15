@@ -5,10 +5,8 @@ import std;
 import double3;
 import parallel_tmmc;
 
-// ln Pi from a pooled collection matrix with the Widom anchor laid over its low-N increments. The anchor
-// replaces the collection-matrix increments inside its block, so a link the collection matrix cannot
-// support there (no accepted deletion at low N, a starved λ hop) is bridged rather than cutting off every
-// macrostate above it; outside the block the collection-matrix increments stand, shifted as one piece.
+// ln Pi from a pooled collection matrix: the detailed-balance recursion over the longest run of links that were
+// accepted in both directions. Nothing stands in for a link the matrix does not support.
 
 namespace
 {
@@ -29,16 +27,13 @@ double linkIncrement(const std::vector<double3>& matrix, std::size_t i)
   return std::log(matrix[i].z) - std::log(forwardTotal) - std::log(matrix[i + 1].x) + std::log(reverseTotal);
 }
 
-std::vector<double> noIncrements(std::size_t n) { return std::vector<double>(n, 0.0); }
-std::vector<bool> noFlags(std::size_t n) { return std::vector<bool>(n, false); }
-
 }  // namespace
 
-TEST(TMMC_LOGPI_RECONSTRUCTION, without_an_anchor_the_chain_is_the_detailed_balance_recursion)
+TEST(TMMC_LOGPI_RECONSTRUCTION, the_chain_is_the_detailed_balance_recursion)
 {
   const std::vector<double3> matrix = {row(0.0, 4.0), row(1.0, 3.0), row(2.0, 2.0), row(3.0, 1.0), row(4.0, 0.0)};
   const std::vector<double> logPi =
-      tmmcReconstructLogPi(matrix, 5, 1, noIncrements(5), noFlags(5), 0, logZero, logZeroThreshold);
+      tmmcReconstructLogPi(matrix, 5, 1, logZero, logZeroThreshold);
 
   ASSERT_EQ(logPi.size(), 5uz);
   EXPECT_DOUBLE_EQ(logPi[0], 0.0);
@@ -48,12 +43,12 @@ TEST(TMMC_LOGPI_RECONSTRUCTION, without_an_anchor_the_chain_is_the_detailed_bala
   }
 }
 
-TEST(TMMC_LOGPI_RECONSTRUCTION, without_an_anchor_an_unsupported_link_truncates_the_chain)
+TEST(TMMC_LOGPI_RECONSTRUCTION, an_unsupported_link_truncates_the_chain)
 {
   // no accepted deletion out of N = 3: the link 2 -> 3 has no reverse rate, and nothing ties the gauge across it
   const std::vector<double3> matrix = {row(0.0, 4.0), row(1.0, 3.0), row(2.0, 2.0), row(0.0, 1.0), row(4.0, 0.0)};
   const std::vector<double> logPi =
-      tmmcReconstructLogPi(matrix, 5, 1, noIncrements(5), noFlags(5), 0, logZero, logZeroThreshold);
+      tmmcReconstructLogPi(matrix, 5, 1, logZero, logZeroThreshold);
 
   EXPECT_TRUE(sampled(logPi[0]));
   EXPECT_TRUE(sampled(logPi[1]));
@@ -71,7 +66,7 @@ TEST(TMMC_LOGPI_RECONSTRUCTION, an_unsupported_link_at_the_lowest_visited_state_
   const std::vector<double3> matrix = {double3(0.0, 0.0, 0.0), row(0.0, 3.0), row(0.0, 2.5),
                                        row(2.0, 2.0),          row(3.0, 1.0), row(4.0, 0.0)};
   const std::vector<double> logPi =
-      tmmcReconstructLogPi(matrix, 6, 1, noIncrements(6), noFlags(6), 0, logZero, logZeroThreshold);
+      tmmcReconstructLogPi(matrix, 6, 1, logZero, logZeroThreshold);
 
   ASSERT_EQ(logPi.size(), 6uz);
   EXPECT_FALSE(sampled(logPi[0]));
@@ -85,117 +80,46 @@ TEST(TMMC_LOGPI_RECONSTRUCTION, an_unsupported_link_at_the_lowest_visited_state_
   // without any supported link the lowest visited macrostate is all there is
   const std::vector<double3> single = {double3(0.0, 0.0, 0.0), row(0.0, 0.0), double3(0.0, 0.0, 0.0)};
   const std::vector<double> logPiSingle =
-      tmmcReconstructLogPi(single, 3, 1, noIncrements(3), noFlags(3), 0, logZero, logZeroThreshold);
+      tmmcReconstructLogPi(single, 3, 1, logZero, logZeroThreshold);
   EXPECT_FALSE(sampled(logPiSingle[0]));
   EXPECT_DOUBLE_EQ(logPiSingle[1], 0.0);
   EXPECT_FALSE(sampled(logPiSingle[2]));
 }
 
-TEST(TMMC_LOGPI_RECONSTRUCTION, the_anchor_bridges_an_unsupported_low_N_link_and_keeps_the_chain_above_it)
+// The strongly binding adsorbent: not one deletion accepted out of N = 1 or N = 2. The two links are reported as
+// missing, not filled in from another estimator, and the chain above them stands.
+TEST(TMMC_LOGPI_RECONSTRUCTION, unsupported_low_N_links_are_left_out_and_the_chain_above_is_kept)
 {
-  // the strongly binding adsorbent: not one deletion accepted out of N = 1 or N = 2, the two links below
-  // the anchor's end are unsupported, the links above it are fine
   const std::vector<double3> matrix = {row(0.0, 4.0), row(0.0, 3.0), row(0.0, 2.5), row(2.0, 2.0),
                                        row(3.0, 1.0), row(3.5, 0.5), row(4.0, 0.0)};
-  std::vector<double> widomLogIncrement = noIncrements(7);
-  std::vector<bool> widomHasIncrement = noFlags(7);
-  widomLogIncrement[0] = 5.0;
-  widomLogIncrement[1] = 3.0;
-  widomLogIncrement[2] = 1.0;
-  widomHasIncrement[0] = widomHasIncrement[1] = widomHasIncrement[2] = true;
-  const std::size_t widomAnchorEnd = 3;
-
-  const std::vector<double> logPi = tmmcReconstructLogPi(matrix, 7, 1, widomLogIncrement, widomHasIncrement,
-                                                         widomAnchorEnd, logZero, logZeroThreshold);
+  const std::vector<double> logPi = tmmcReconstructLogPi(matrix, 7, 1, logZero, logZeroThreshold);
 
   ASSERT_EQ(logPi.size(), 7uz);
-  for (std::size_t n = 0; n < 7; ++n)
-  {
-    EXPECT_TRUE(sampled(logPi[n])) << "N = " << n << " was cut off";
-  }
-  // the anchored increments inside the block
-  EXPECT_NEAR(logPi[1] - logPi[0], 5.0, 1e-12);
-  EXPECT_NEAR(logPi[2] - logPi[1], 3.0, 1e-12);
-  EXPECT_NEAR(logPi[3] - logPi[2], 1.0, 1e-12);
-  // the collection-matrix increments above it, untouched
-  for (std::size_t i = 3; i + 1 < 7; ++i)
+  EXPECT_FALSE(sampled(logPi[0]));
+  EXPECT_FALSE(sampled(logPi[1]));
+  EXPECT_DOUBLE_EQ(logPi[2], 0.0);
+  for (std::size_t i = 2; i + 1 < 7; ++i)
   {
     EXPECT_NEAR(logPi[i + 1] - logPi[i], linkIncrement(matrix, i), 1e-12) << "link " << i;
   }
 }
 
-TEST(TMMC_LOGPI_RECONSTRUCTION, a_counted_increment_at_the_first_macrostate_gauges_an_unvisited_empty_box)
-{
-  // the walker never sat at N = 0 (row empty), but the test insertions at N = 0 were counted
-  const std::vector<double3> matrix = {double3(0.0, 0.0, 0.0), row(1.0, 3.0), row(2.0, 2.0), row(3.0, 1.0)};
-  std::vector<double> widomLogIncrement = noIncrements(4);
-  std::vector<bool> widomHasIncrement = noFlags(4);
-  widomLogIncrement[0] = 2.0;
-  widomHasIncrement[0] = true;
-
-  const std::vector<double> logPi =
-      tmmcReconstructLogPi(matrix, 4, 1, widomLogIncrement, widomHasIncrement, 1, logZero, logZeroThreshold);
-
-  EXPECT_DOUBLE_EQ(logPi[0], 0.0);
-  EXPECT_NEAR(logPi[1], 2.0, 1e-12);
-  EXPECT_NEAR(logPi[2] - logPi[1], linkIncrement(matrix, 1), 1e-12);
-  EXPECT_NEAR(logPi[3] - logPi[2], linkIncrement(matrix, 2), 1e-12);
-}
-
-TEST(TMMC_LOGPI_RECONSTRUCTION, a_hole_in_the_anchor_block_falls_back_on_the_collection_matrix)
-{
-  // the increment out of N = 1 has no counted test-insertion mean but a supported link; the one out
-  // of N = 2 is anchored again. The block spans 0..2 and the hole is filled from the collection matrix.
-  const std::vector<double3> matrix = {row(0.0, 4.0), row(1.0, 3.0), row(2.0, 2.0), row(3.0, 1.0), row(4.0, 0.0)};
-  std::vector<double> widomLogIncrement = noIncrements(5);
-  std::vector<bool> widomHasIncrement = noFlags(5);
-  widomLogIncrement[0] = 4.0;
-  widomLogIncrement[2] = 1.5;
-  widomHasIncrement[0] = widomHasIncrement[2] = true;
-
-  const std::vector<double> logPi =
-      tmmcReconstructLogPi(matrix, 5, 1, widomLogIncrement, widomHasIncrement, 3, logZero, logZeroThreshold);
-
-  EXPECT_NEAR(logPi[1] - logPi[0], 4.0, 1e-12);
-  EXPECT_NEAR(logPi[2] - logPi[1], linkIncrement(matrix, 1), 1e-12);
-  EXPECT_NEAR(logPi[3] - logPi[2], 1.5, 1e-12);
-  EXPECT_NEAR(logPi[4] - logPi[3], linkIncrement(matrix, 3), 1e-12);
-}
-
-TEST(TMMC_LOGPI_RECONSTRUCTION, an_N_lambda_chain_sums_its_lambda_links_and_the_anchor_bridges_a_starved_hop)
+TEST(TMMC_LOGPI_RECONSTRUCTION, an_N_lambda_chain_sums_its_lambda_links_and_a_starved_hop_cuts_it)
 {
   // two λ bins per macrostate, three macrostates; the hop (1, 1) -> (2, 0) was never accepted downward
   const std::vector<double3> matrix = {row(0.0, 4.0), row(1.0, 3.0), row(1.5, 2.5),
                                        row(2.0, 2.0), row(0.0, 1.5), row(3.0, 0.0)};
-  const std::size_t nLambda = 2;
-
-  // unanchored: N = 0 -> 1 is the sum of two links, N = 2 is cut off
-  {
-    const std::vector<double> logPi =
-        tmmcReconstructLogPi(matrix, 3, nLambda, noIncrements(3), noFlags(3), 0, logZero, logZeroThreshold);
-    ASSERT_EQ(logPi.size(), 3uz);
-    EXPECT_NEAR(logPi[1] - logPi[0], linkIncrement(matrix, 0) + linkIncrement(matrix, 1), 1e-12);
-    EXPECT_FALSE(sampled(logPi[2]));
-  }
-
-  // anchored out of N = 1: the starved hop is bridged
-  {
-    std::vector<double> widomLogIncrement = noIncrements(3);
-    std::vector<bool> widomHasIncrement = noFlags(3);
-    widomLogIncrement[1] = -0.7;
-    widomHasIncrement[1] = true;
-    const std::vector<double> logPi =
-        tmmcReconstructLogPi(matrix, 3, nLambda, widomLogIncrement, widomHasIncrement, 2, logZero, logZeroThreshold);
-    EXPECT_NEAR(logPi[1] - logPi[0], linkIncrement(matrix, 0) + linkIncrement(matrix, 1), 1e-12);
-    EXPECT_NEAR(logPi[2] - logPi[1], -0.7, 1e-12);
-  }
+  const std::vector<double> logPi = tmmcReconstructLogPi(matrix, 3, 2, logZero, logZeroThreshold);
+  ASSERT_EQ(logPi.size(), 3uz);
+  EXPECT_NEAR(logPi[1] - logPi[0], linkIncrement(matrix, 0) + linkIncrement(matrix, 1), 1e-12);
+  EXPECT_FALSE(sampled(logPi[2]));
 }
 
 TEST(TMMC_LOGPI_RECONSTRUCTION, nothing_sampled_leaves_every_state_at_the_sentinel)
 {
   const std::vector<double3> matrix(4, double3(0.0, 0.0, 0.0));
   const std::vector<double> logPi =
-      tmmcReconstructLogPi(matrix, 4, 1, noIncrements(4), noFlags(4), 0, logZero, logZeroThreshold);
+      tmmcReconstructLogPi(matrix, 4, 1, logZero, logZeroThreshold);
   for (double value : logPi) EXPECT_FALSE(sampled(value));
 }
 
@@ -209,7 +133,7 @@ TEST(TMMC_LOGPI_RECONSTRUCTION, equal_runs_are_decided_by_their_visits)
   matrix[0] = double3(0.0, 0.0, 1.0);
   matrix[3] = double3(0.0, 1000.0, 0.0);
   const std::vector<double> single =
-      tmmcReconstructLogPi(matrix, 5, 1, noIncrements(5), noFlags(5), 0, logZero, logZeroThreshold);
+      tmmcReconstructLogPi(matrix, 5, 1, logZero, logZeroThreshold);
   EXPECT_FALSE(sampled(single[0]));
   EXPECT_DOUBLE_EQ(single[3], 0.0);
 
@@ -217,7 +141,7 @@ TEST(TMMC_LOGPI_RECONSTRUCTION, equal_runs_are_decided_by_their_visits)
   std::vector<double3> runs = {row(0.0, 1.0, 1.0), row(1.0, 0.0, 1.0), double3(0.0, 0.0, 0.0), row(0.0, 5.0, 500.0),
                                row(5.0, 0.0, 500.0)};
   const std::vector<double> logPi =
-      tmmcReconstructLogPi(runs, 5, 1, noIncrements(5), noFlags(5), 0, logZero, logZeroThreshold);
+      tmmcReconstructLogPi(runs, 5, 1, logZero, logZeroThreshold);
   EXPECT_FALSE(sampled(logPi[0]));
   EXPECT_FALSE(sampled(logPi[1]));
   EXPECT_DOUBLE_EQ(logPi[3], 0.0);
@@ -233,7 +157,7 @@ TEST(TMMC_LOGPI_RECONSTRUCTION, a_macrostate_without_its_integer_state_is_not_re
   matrix[1] = double3(0.0, 50.0, 0.0);
   matrix[2] = double3(0.0, 3.0, 0.0);
   const std::vector<double> logPi =
-      tmmcReconstructLogPi(matrix, 3, 2, noIncrements(3), noFlags(3), 0, logZero, logZeroThreshold);
+      tmmcReconstructLogPi(matrix, 3, 2, logZero, logZeroThreshold);
   EXPECT_FALSE(sampled(logPi[0]));
   EXPECT_DOUBLE_EQ(logPi[1], 0.0);
   EXPECT_FALSE(sampled(logPi[2]));

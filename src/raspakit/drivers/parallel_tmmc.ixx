@@ -35,23 +35,8 @@ import isotherm_bet;
  *
  *     ln Pi(N+1) = ln Pi(N) + ln P(N -> N+1) - ln P(N+1 -> N)
  *
- * At the low-N end that estimator is badly conditioned in a strongly binding adsorbent: the two
- * transition probabilities differ by many orders of magnitude (some 19 natural logs per molecule
- * for nitrogen in ferrierite at 77 K), the deletion side is an average with a heavy upper tail,
- * and every increment error propagates into ln Pi of all higher macrostates, which moves the
- * filling pressure. The same increment also follows exactly from a Widom test insertion,
- *
- *     ln Pi(N+1) - ln Pi(N) = ln(beta f V <W>_N / (N+1)),
- *
- * with <W>_N the mean Rosenbluth weight of a test insertion into the N-molecule system (the
- * N = 0 case is the Henry coefficient). Test insertions are sampled per macrostate during
- * production and replace the collection-matrix increments over the contiguous low-N block.
- * The block ends where the test-insertion mean becomes hopeless (relative error of order 1,
- * one lucky insertion in a full pore), not where it is merely noisy: a 0.35 relative-error
- * cut closed the ferrierite (N, λ) block at N = 1 after three increments at 0.35–0.39. Every
- * counted increment inside the block is used. Insertions become hopeless as the pore fills,
- * exactly where the collection matrix of a 1D-N walk is well conditioned, so the two
- * estimators are complementary and the handover is automatic.
+ * Nothing else enters ln Pi: the collection matrix is its only estimator. Where the matrix has no transition
+ * in both directions, or where the increments scatter between the blocks, the analysis says so.
  *
  * ln Pi(N) is exact at the reference fugacity f_ref (from 'ExternalPressure' through the
  * Peng-Robinson equation of state) and reweights exactly to any other fugacity,
@@ -107,26 +92,19 @@ export std::vector<std::size_t> tmmcWindowBoundariesWithinPacking(const std::vec
                                                                   std::size_t packed);
 
 /**
- * \brief ln Pi over a macrostate grid from a pooled collection matrix and the Widom anchor.
+ * \brief ln Pi over a macrostate grid from a pooled collection matrix.
  *
  * \p collectionMatrix is the chain of (down, stay, up) acceptance-probability sums, one row per state
  * of the 1D chain: the macrostates themselves for 1D TMMC, the flattened (N, λ) walk of \p nLambda
  * bins per macrostate otherwise (the λ = 0 slice is the macrostate distribution). Every link gives
  * the detailed-balance increment ln Pi(i+1) - ln Pi(i) = ln P(i -> i+1) - ln P(i+1 -> i) when both
  * directions were accepted at least once; the increment out of macrostate N is the walk from (N, 0)
- * to (N+1, 0). Inside the Widom block (the increments out of the macrostates below \p widomAnchorEnd
- * that have a counted test-insertion mean, \p widomHasIncrement) the exact \p widomLogIncrement
- * replaces the collection-matrix increment whether that link is supported or not, so a link the
- * collection matrix cannot support at low N (no accepted deletion in a strongly binding adsorbent,
- * a starved λ hop) is bridged by the anchor instead of cutting off every macrostate above it. ln Pi
- * is gauged to zero at the lowest macrostate that was visited or has an increment out of it, and the
- * recursion runs upward to the first increment nothing supports; the states above that, and all
- * others never reached, carry the finite sentinel \p logZero (tested against \p logZeroThreshold).
+ * to (N+1, 0), and exists when every link on it does. ln Pi is the recursion over the longest run of
+ * increments that exist, gauged to zero at its lowest macrostate; all other states carry the finite
+ * sentinel \p logZero (tested against \p logZeroThreshold).
  */
 export std::vector<double> tmmcReconstructLogPi(const std::vector<double3>& collectionMatrix,
                                                 std::size_t numberOfMacrostates, std::size_t nLambda,
-                                                const std::vector<double>& widomLogIncrement,
-                                                const std::vector<bool>& widomHasIncrement, std::size_t widomAnchorEnd,
                                                 double logZero, double logZeroThreshold);
 
 /// One point of a TMMC-reweighted isotherm, after the analysis has run.
@@ -180,7 +158,7 @@ export struct ParallelTMMC
   ParallelTMMC(System templateSystem, std::vector<double> temperatures,
                ParallelTMMCParameters parameters = {});
 
-  std::uint64_t versionNumber{1};  ///< Version number for serialization.
+  std::uint64_t versionNumber{2};  ///< Version number for serialization.
 
   RandomNumber random;  ///< Random number generator (seeding).
 
@@ -250,22 +228,6 @@ export struct ParallelTMMC
   /// are subtracted to obtain the production-only block increments and coverage diagnostics.
   std::vector<std::vector<double3>> productionStartCollectionMatrices;
   std::vector<std::vector<std::size_t>> productionStartHistograms;
-
-  /// Widom test-insertion statistics per walker on the global macrostate grid, accumulated during
-  /// production only: the sum and the sum of squares of the Rosenbluth weight and the number of
-  /// insertions, per macrostate. They give the exact increment
-  /// ln Pi(N+1) - ln Pi(N) = ln(beta f V <W>_N / (N+1)) at the reference fugacity, which anchors
-  /// the low-N end of ln Pi where the collection-matrix estimate is worst conditioned.
-  std::vector<std::vector<double>> widomWeightSums;
-  std::vector<std::vector<double>> widomWeightSquaredSums;
-  std::vector<std::vector<std::size_t>> widomInsertions;
-
-  /// Cumulative snapshots of 'widomWeightSums' and 'widomInsertions' per walker, taken with the
-  /// collection-matrix snapshots at the block boundaries: each block anchors its own ln Pi with its own
-  /// test-insertion increments (the whole-production ones made every block identical over the anchored range,
-  /// and its error bars zero).
-  std::vector<std::vector<std::vector<double>>> blockWidomWeightSums;
-  std::vector<std::vector<std::vector<std::size_t>>> blockWidomInsertions;
 
   std::vector<std::size_t> stepsPerWalker;  ///< Production MC steps performed per walker.
 

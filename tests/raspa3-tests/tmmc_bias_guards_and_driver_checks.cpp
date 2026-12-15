@@ -255,8 +255,8 @@ TEST(PARALLEL_TMMC_CHECKS, refuses_a_run_it_can_not_sample)
   EXPECT_NE(ladder.find("IdealGasRosenbluthWeight"), std::string::npos) << ladder;
 }
 
-// ln Pi(N), the Widom increments and the coexistence densities are those of one volume: a volume move on a bulk box
-// (which the input reader lets through, refusing it next to a framework only) is refused by the driver.
+// ln Pi(N), the insertion acceptances and the coexistence densities are those of one volume: a volume move on a
+// bulk box (which the input reader lets through, refusing it next to a framework only) is refused by the driver.
 TEST(PARALLEL_TMMC_CHECKS, refuses_volume_moves)
 {
   ParallelTMMCParameters parameters;

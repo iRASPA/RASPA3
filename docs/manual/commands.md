@@ -566,7 +566,10 @@ reported separately at the end of the simulation.
     window bounds — so the collection matrices of the windows of one
     temperature simply add, and the macrostate probability distribution over
     the full range follows from detailed balance,
-    ln Π(N+1) = ln Π(N) + ln P(N→N+1) − ln P(N+1→N). The distribution is
+    ln Π(N+1) = ln Π(N) + ln P(N→N+1) − ln P(N+1→N). The collection matrix
+    is the only estimator of ln Π: increments it does not support, or that
+    scatter between the blocks, are listed as warnings in the combined output
+    file. The distribution is
     exact at the reference fugacity (from `"ExternalPressure"` through the
     Peng-Robinson equation of state at every temperature) and reweights
     exactly to any other fugacity, ln Π(N; f) = ln Π(N; f_ref) + N ln(f/f_ref).
@@ -579,8 +582,9 @@ reported separately at the end of the simulation.
     combined.
 
     Outputs: per temperature, the macrostate distribution
-    `output/lnpi_{T}.parallel_tmmc.txt` (ln Π(N) with per-block errors and
-    the visit histogram) and the reweighted isotherms on a log-spaced
+    `output/lnpi_{T}.parallel_tmmc.txt` (ln Π(N) with per-block errors, the
+    visit histogram, and the block error and block count of every
+    increment) and the reweighted isotherms on a log-spaced
     pressure grid spanning `"ReweightingPressureRange"` (default: four
     decades around the reference pressure) with
     `"ReweightingNumberOfPressures"` points (fugacity coefficients from the

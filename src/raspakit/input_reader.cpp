@@ -7778,8 +7778,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                                  tracked.lambdaGC.numberOfSamplePoints > 1uz;
         // A fractional molecule that the chain does not walk (a Widom CFCMC move, a pinned lambda) on a chain over
         // N alone: its lambda is no coordinate of the matrix, so the energy differences of the N steps were
-        // collected next to a fractional molecule at whatever coupling it had, and the Widom anchor of the
-        // parallel driver took every such configuration for one with the fractional molecule decoupled.
+        // collected next to a fractional molecule at whatever coupling it had.
         if (!lambdaChain)
         {
           for (std::size_t componentId = 0; componentId < systems[i].components.size(); ++componentId)
