@@ -161,9 +161,28 @@ there. They must agree within the errors.
 
 ## Errors
 
-The WHAM equations are solved again for each block of the production run
-separately, and the spread of the results over the blocks gives the error of
-every reweighted quantity. This captures both the statistical noise of the
+The errors of the loadings, the BET area and the coexistence are *jackknife* estimates. The production
+run is divided into \f$n\f$ blocks, and the WHAM equations are solved again
+\f$n\f$ times, each time with one block left out. With \f$\theta\f$ the result from
+all samples and \f$\theta_{(i)}\f$ the one without block \f$i\f$, the standard error is
+
+\f[
+\sigma = \sqrt{\frac{n-1}{n} \sum_{i=1}^{n} \left(\theta_{(i)} - \theta\right)^2} ,
+\f]
+
+multiplied by the Student-t factor of \f$n-1\f$ degrees of freedom. The factor
+\f$n-1\f$ corrects for the data the solutions share: for a plain average the
+result is identical to the usual block error. The advantage is that every
+solve uses most of the samples, so neighbouring state points that overlap in
+the run, but not within each block, do not spoil the error.
+
+The output notes in how many blocks the state points do not overlap within the
+block: the run is then short. The BET fits are repeated in the pressure window of
+the full fit, so the error of the area leaves out the choice of the window. No
+estimate from one run sees fluctuations slower than a block; compare independent
+runs when in doubt.
+
+Solving the equations again captures both the statistical noise of the
 histograms and its propagation through the \f$g_i\f$, which a formula based on
 the counts alone would not.
 

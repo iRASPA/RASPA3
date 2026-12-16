@@ -199,6 +199,39 @@ T blockErrorEstimate(const std::vector<T> &blockAverages, const T &average)
 }
 
 /**
+ * \brief Estimates the confidence-interval error from leave-one-out estimates (the jackknife).
+ *
+ * Every estimate is made from all blocks but one. Such estimates share most of their data and lie a factor
+ * numberOfBlocks - 1 closer together than estimates from single blocks; the factor (numberOfBlocks - 1) in the
+ * variance corrects for that. For an average over blocks of equal weight the result is identical to that of
+ * \ref blockErrorEstimate. Estimates that could not be made are left out of the mean squared deviation.
+ *
+ * \tparam T A BlockAverageable value type (e.g. double, LoadingData, EnergyStatus, ...).
+ * \param leaveOneOutEstimates The estimates from all blocks but one.
+ * \param average The estimate from all blocks.
+ * \param numberOfBlocks The number of blocks with data.
+ * \return The confidence-interval error, shaped like \p average; zero with fewer than three estimates.
+ */
+export template <BlockAverageable T>
+T jackknifeErrorEstimate(const std::vector<T> &leaveOneOutEstimates, const T &average, std::size_t numberOfBlocks)
+{
+  using std::sqrt;
+
+  T sumOfSquares = 0.0 * average;
+  for (const T &estimate : leaveOneOutEstimates)
+  {
+    T deviation = estimate - average;
+    sumOfSquares += deviation * deviation;
+  }
+
+  const std::size_t numberOfEstimates = leaveOneOutEstimates.size();
+  if (numberOfEstimates < 3) return 0.0 * average;
+  const double factor = static_cast<double>(numberOfBlocks - 1) / static_cast<double>(numberOfEstimates);
+  T standardError = sqrt(factor * sumOfSquares);
+  return studentTCriticalValue(numberOfEstimates - 1) * standardError;
+}
+
+/**
  * \brief Estimates the confidence-interval error directly from a block book-keeping container.
  *
  * Convenience overload that also performs the standard "at least half filled" block selection:

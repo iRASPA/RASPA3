@@ -89,7 +89,7 @@ Every window freezes its bias at the start of production, including windows
 that missed the target. The output lists their final steps and flags missed
 targets. An inaccurate bias can trap a walker in part of its window. Extend
 equilibration if this happens. Even when all windows reach the target,
-check overlap, coverage and block errors before interpreting the isotherm.
+check overlap, coverage and errors before interpreting the isotherm.
 Agreement in BET area can hide an error near saturation.
 
 When resuming an older production checkpoint that used an adaptive bias,
@@ -100,9 +100,15 @@ production data.
 ## Errors
 
 The error bars of \f$\ln\Pi\f$, and of everything derived from it, come from
-the blocks of the production stage: the increments of the collection matrices
-per block give one estimate of \f$\ln\Pi\f$ each, and their spread is the
-error.
+the blocks of the production stage. They are *jackknife* estimates: \f$\ln\Pi\f$
+is calculated again from the collection matrices with one block left out, for
+each block in turn, and the spread of these results, corrected for the data they
+share, is the error (the formula is given for the
+[reweighted-histogram driver](\ref driver_reweighted_histogram)). A transition
+that some of the blocks did not measure does not spoil the error this way. The
+output still lists the increments of \f$\ln\Pi\f$ that were not measured in every
+block: they are poorly sampled. The BET fits are repeated in the pressure window of
+the full fit, so the error of the area leaves out the choice of the window.
 
 ## Isotherms
 

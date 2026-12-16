@@ -517,7 +517,7 @@ reported separately at the end of the simulation.
     range; where the sampled molecule counts reach neither the vapor nor the
     loading at that dilute end, no saturation pressure is given and the column
     reads `nan`), and the saturated vapor and liquid densities in kg/m³, all with
-    per-block error bars; the distribution at coexistence is written to
+    jackknife error bars; the distribution at coexistence is written to
     `output/vle_distribution_{T}.reweighted_histogram.txt` (for inspection and
     finite-size scaling). Temperatures where no bimodal distribution is found
     in the scanned pressure range (supercritical, or the sampling does not
@@ -575,8 +575,8 @@ reported separately at the end of the simulation.
     exactly to any other fugacity, ln Π(N; f) = ln Π(N; f_ref) + N ln(f/f_ref).
     Every temperature is solved from its own walkers only, so
     temperature-dependent potentials (Feynman-Hibbs) are allowed. The error
-    bars come from re-deriving ln Π from the production-only per-block
-    increments of the collection matrices. Production starts with fresh
+    bars are jackknife estimates: ln Π is derived again from the production
+    collection matrices with one block left out. Production starts with fresh
     statistics. Before pooling, the driver compares each shared increment
     between neighbouring windows at the same temperature. The combined
     output flags missing estimates and differences above 0.5 natural log
@@ -584,8 +584,8 @@ reported separately at the end of the simulation.
     the individual estimates.
 
     Outputs: per temperature, the macrostate distribution
-    `output/lnpi_{T}.parallel_tmmc.txt` (ln Π(N) with per-block errors, the
-    visit histogram, and the block error and block count of every
+    `output/lnpi_{T}.parallel_tmmc.txt` (ln Π(N) with jackknife errors, the
+    visit histogram, and the error and block count of every
     increment) and the reweighted isotherms on a log-spaced
     pressure grid spanning `"ReweightingPressureRange"` (default: four
     decades around the reference pressure) with
@@ -624,7 +624,7 @@ reported separately at the end of the simulation.
     macrostate minimum to `0` for this; with a higher minimum it is `nan`
     unless the range reaches down to the vapor and to the loading at the
     dilute end of the pressure range), and the saturated vapor and liquid
-    densities in kg/m³, all with per-block error bars; the distribution at
+    densities in kg/m³, all with jackknife error bars; the distribution at
     coexistence is written to `output/vle_distribution_{T}.parallel_tmmc.txt`.
     Practical setup: the macrostate maximum must comfortably exceed the
     liquid peak (ρ_liq V), and the scanned pressure range must bracket the
@@ -1569,7 +1569,7 @@ reported separately at the end of the simulation.
     For `"SimulationType" : "ReweightedHistogram"`: stop the WHAM free-energy
     iteration when the maximum absolute change in any state free energy \(g_i\)
     between successive iterates falls below this value (and likewise for the
-    per-block solves used for error bars). Default: `1e-6`.
+    solves with one block left out, used for error bars). Default: `1e-6`.
 
 -   `"WHAMIterations" : integer`\
     For `"SimulationType" : "ReweightedHistogram"`: maximum number of WHAM
@@ -1600,13 +1600,14 @@ reported separately at the end of the simulation.
     at Langmuir θ = 0.1, 0.5, 0.9, fits Langmuir vs Langmuir–Freundlich vs Toth,
     and places rungs at equal Fisher overlap on a log-spaced skeleton (a point
     at least every two equal-log steps, at most two extras per interval). For WHAM,
-    each converged production-block density of states also rebuilds the isotherm and
-    refits slope/intercept inside the full-data Rouquerol window; the spread of
-    those block areas is reported as the confidence-interval error on the BET
-    area (and on \(n_m\) and \(C\)) when at least three blocks succeed. The
+    the isotherm is also rebuilt from the density of states with one production block
+    left out, for each block in turn, and slope/intercept are refitted inside the
+    full-data Rouquerol window; the jackknife error of those areas is reported as the
+    confidence-interval error on the BET
+    area (and on \(n_m\) and \(C\)) when at least three solutions succeed. The
     finite-layer fit is jackknifed the same way with frozen \(n\) and window.
     TMMC does the
-    same from the per-block collection-matrix increments (rebuilt `ln Π(N)`). TMMC still samples at
+    same from the collection matrices with one block left out (rebuilt `ln Π(N)`). TMMC still samples at
     `"ExternalPressure"` (typically P0); only the reweighting grid is placed
     automatically. `"MacroStateMaximumNumberOfMolecules"` may also be `"auto"`
     or omitted: an unbiased GCMC scout at P0 places the filling ceiling used

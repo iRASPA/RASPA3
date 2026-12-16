@@ -41,7 +41,7 @@ import isotherm_bet;
  * ln Pi(N) is exact at the reference fugacity f_ref (from 'ExternalPressure' through the
  * Peng-Robinson equation of state) and reweights exactly to any other fugacity,
  * ln Pi(N; f) = ln Pi(N; f_ref) + N ln(f / f_ref), giving continuous adsorption isotherms
- * <N>(f) per temperature. The error bars come from re-deriving ln Pi from the per-block
+ * <N>(f) per temperature. The jackknife error bars come from re-deriving ln Pi from the per-block
  * increments of the collection matrices. With ComputeBET the Rouquerol window is taken from
  * the full-data fit and slope/intercept are refit per block for a CI on the BET area.
  *

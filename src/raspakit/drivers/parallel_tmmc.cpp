@@ -40,7 +40,7 @@ import json;
 import isotherm_bet;
 import nitrogen_bet_setup;
 
-// An increment of ln Pi whose block error exceeds this many natural logs is reported as poorly converged: it moves
+// An increment of ln Pi whose error exceeds this many natural logs is reported as poorly converged: it moves
 // the pressure at which that macrostate fills by the same factor, exp(0.5) = 1.6.
 static constexpr double poorlyConvergedIncrementError = 0.5;
 
@@ -1800,7 +1800,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
     coexistence.open("output/vle_coexistence.parallel_tmmc.txt", std::ios::trunc);
     std::print(coexistence, "# Parallel TMMC: vapor-liquid coexistence of {} (equal-weight criterion)\n",
                frontComponent.name);
-    std::print(coexistence, "# box volume {:.4f} [A^3]; errors from the per-block collection-matrix increments\n",
+    std::print(coexistence, "# box volume {:.4f} [A^3]; jackknife errors over the blocks of production\n",
                volume);
     std::print(coexistence,
                "# the saturation pressure follows from beta p V = ln Xi, normalized by the empty-box\n"
@@ -1903,28 +1903,48 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
     std::vector<double> logPi =
         stitchLogPi([&](std::size_t walkerId) { return productionCollectionMatrix(walkerId); });
 
+    // the collection matrix a walker recorded within one block
+    auto blockIncrement = [&](std::size_t walkerId, std::size_t block) -> std::vector<double3>
+    {
+      const std::vector<std::vector<double3>>& snapshots = blockCollectionMatrices[walkerId];
+      std::vector<double3> increment = snapshots[block];
+      if (block > 0uz)
+      {
+        for (std::size_t index = 0; index < increment.size(); ++index)
+        {
+          increment[index] -= snapshots[block - 1uz][index];
+        }
+      }
+      return increment;
+    };
+
+    // ln Pi of every block by itself, which shows what a block measured, and of all blocks but one, for the
+    // (jackknife) error bars: an increment that a short block lacks is mostly there in the others. (The other blocks
+    // are added up, and not the left-out one subtracted from the total: a transition that was seen in the left-out
+    // block only has to be exactly zero without it, not a rounding error.)
     std::vector<std::vector<double>> blockLogPi;
+    std::vector<std::vector<double>> jackknifeLogPi;
     blockLogPi.reserve(availableBlocks);
+    jackknifeLogPi.reserve(availableBlocks);
     for (std::size_t block = 0; block < availableBlocks; ++block)
     {
-      blockLogPi.push_back(stitchLogPi([&](std::size_t walkerId)
+      blockLogPi.push_back(stitchLogPi([&](std::size_t walkerId) { return blockIncrement(walkerId, block); }));
+      jackknifeLogPi.push_back(stitchLogPi([&](std::size_t walkerId)
       {
-        const std::vector<std::vector<double3>>& snapshots = blockCollectionMatrices[walkerId];
-        std::vector<double3> increment = snapshots[block];
-        if (block > 0uz)
+        std::vector<double3> others(blockCollectionMatrices[walkerId][block].size());
+        for (std::size_t other = 0; other < availableBlocks; ++other)
         {
-          for (std::size_t index = 0; index < increment.size(); ++index)
-          {
-            increment[index] -= snapshots[block - 1uz][index];
-          }
+          if (other == block) continue;
+          const std::vector<double3> increment = blockIncrement(walkerId, other);
+          for (std::size_t index = 0; index < others.size(); ++index) others[index] += increment[index];
         }
-        return increment;
+        return others;
       }));
     }
 
     // How well the collection matrix supports every increment ln Pi(N+1) - ln Pi(N): the number of blocks that
-    // have it and its block error. Nothing stands in for an increment the matrix does not have or has badly, so
-    // both are reported. (The block error is the scatter between blocks: it does not see an error they share.)
+    // have it and its jackknife error. Nothing stands in for an increment the matrix does not have or has badly, so
+    // both are reported. (The error comes from the scatter between blocks: it does not see an error they share.)
     auto hasIncrement = [&](const std::vector<double>& values, std::size_t index) -> bool
     {
       return index + 1uz < values.size() && values[index] > logZeroThreshold && values[index + 1uz] > logZeroThreshold;
@@ -1933,15 +1953,17 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
     std::vector<double> incrementError(numberOfMacrostates, 0.0);
     for (std::size_t index = 0; index + 1uz < numberOfMacrostates; ++index)
     {
-      std::vector<double> blockValues;
-      for (const std::vector<double>& values : blockLogPi)
+      incrementBlocks[index] = static_cast<std::size_t>(std::ranges::count_if(
+          blockLogPi, [&](const std::vector<double>& values) { return hasIncrement(values, index); }));
+      std::vector<double> leaveOneOutValues;
+      for (const std::vector<double>& values : jackknifeLogPi)
       {
-        if (hasIncrement(values, index)) blockValues.push_back(values[index + 1uz] - values[index]);
+        if (hasIncrement(values, index)) leaveOneOutValues.push_back(values[index + 1uz] - values[index]);
       }
-      incrementBlocks[index] = blockValues.size();
       if (hasIncrement(logPi, index))
       {
-        incrementError[index] = blockErrorEstimate(blockValues, logPi[index + 1uz] - logPi[index]);
+        incrementError[index] =
+            jackknifeErrorEstimate(leaveOneOutValues, logPi[index + 1uz] - logPi[index], availableBlocks);
       }
     }
     {
@@ -1979,7 +2001,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
       std::print(stream, "Collection-matrix support of ln Pi at {} K\n", temperature);
       std::print(stream, "    increments ln Pi(N+1) - ln Pi(N):      {} of {} measured\n",
                  numberOfMacrostates - 1uz - missing.size(), numberOfMacrostates - 1uz);
-      std::print(stream, "    largest block error of an increment:   {:.3f} (out of N = {})\n", incrementError[worst],
+      std::print(stream, "    largest error of an increment:         {:.3f} (out of N = {})\n", incrementError[worst],
                  minMacrostate + worst);
       if (!missing.empty())
       {
@@ -1992,7 +2014,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
       if (!poor.empty())
       {
         std::print(stream,
-                   "    WARNING: poorly converged increments out of N = {}: block error above {}, or not measured in\n"
+                   "    WARNING: poorly converged increments out of N = {}: error above {}, or not measured in\n"
                    "             every block. The isotherms and the BET area are not reliable; run longer.\n",
                    ranges(poor), poorlyConvergedIncrementError);
       }
@@ -2008,7 +2030,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
         {
           std::print(stream,
                      "    WARNING: production started above the Wang-Landau target in windows {}:\n"
-                     "             ln Pi can be wrong there without large block errors. Raise\n"
+                     "             ln Pi can be wrong there without large errors. Raise\n"
                      "             'NumberOfEquilibrationCycles'.\n",
                      windows);
         }
@@ -2038,7 +2060,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
     }
 
     // ln Pi(N) at the reference fugacity, normalized to unit total probability, with the error
-    // from the per-block solutions (normalized the same way, which removes the arbitrary gauge)
+    // from the solutions with one block left out (normalized the same way, which removes the arbitrary gauge)
     {
       std::ofstream lnpiFile(std::format("tmmc/lnpi_{}.parallel_tmmc.txt", temperature), std::ios::trunc);
       std::print(lnpiFile, "# Parallel TMMC: macrostate probability distribution of {} at {} [K]\n",
@@ -2055,14 +2077,14 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
       std::print(lnpiFile, "# column 1: N [molecules]\n");
       std::print(lnpiFile, "# column 2, 3: ln Pi(N), error (normalized to unit total probability)\n");
       std::print(lnpiFile, "# column 4: visits (summed over the windows)\n");
-      std::print(lnpiFile, "# column 5: block error of the increment ln Pi(N+1) - ln Pi(N)\n");
+      std::print(lnpiFile, "# column 5: error of the increment ln Pi(N+1) - ln Pi(N)\n");
       std::print(lnpiFile, "# column 6: number of blocks that measured the increment\n\n");
 
       const double logNormalization = logSumExpRange(logPi, 0uz, numberOfMacrostates);
       std::vector<double> blockLogNormalization(availableBlocks);
       for (std::size_t block = 0; block < availableBlocks; ++block)
       {
-        blockLogNormalization[block] = logSumExpRange(blockLogPi[block], 0uz, numberOfMacrostates);
+        blockLogNormalization[block] = logSumExpRange(jackknifeLogPi[block], 0uz, numberOfMacrostates);
       }
 
       for (std::size_t index = 0; index < numberOfMacrostates; ++index)
@@ -2074,12 +2096,12 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
         blockValues.reserve(availableBlocks);
         for (std::size_t block = 0; block < availableBlocks; ++block)
         {
-          if (blockLogPi[block][index] > logZeroThreshold && blockLogNormalization[block] > logZeroThreshold)
+          if (jackknifeLogPi[block][index] > logZeroThreshold && blockLogNormalization[block] > logZeroThreshold)
           {
-            blockValues.push_back(blockLogPi[block][index] - blockLogNormalization[block]);
+            blockValues.push_back(jackknifeLogPi[block][index] - blockLogNormalization[block]);
           }
         }
-        const double error = blockErrorEstimate(blockValues, normalized);
+        const double error = jackknifeErrorEstimate(blockValues, normalized, availableBlocks);
 
         std::print(lnpiFile, "{:6d}   {: .10e} {: .6e}   {}   {: .4e} {}\n", minMacrostate + index, normalized, error,
                    totalHistogram[index], incrementError[index], incrementBlocks[index]);
@@ -2130,7 +2152,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
         branchFiles[branch].open(branchFileNames[branch], std::ios::trunc);
         std::print(branchFiles[branch], "# Parallel TMMC: {} at {} [K] ({})\n", branchDescriptions[branch], temperature,
                    frontComponent.name);
-        std::print(branchFiles[branch], "# errors from the per-block collection-matrix increments\n");
+        std::print(branchFiles[branch], "# jackknife errors over the blocks of production\n");
         std::print(branchFiles[branch],
                    "# the isotherm saturates artificially near the upper macrostate bound N = {}; points with\n"
                    "# <N> approaching the bound are truncated by the finite macrostate range\n",
@@ -2170,7 +2192,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
         }
         for (std::size_t block = 0; block < availableBlocks; ++block)
         {
-          const std::array<double, 3> blockLoadings = branchLoadings(blockLogPi[block], delta).first;
+          const std::array<double, 3> blockLoadings = branchLoadings(jackknifeLogPi[block], delta).first;
           for (std::size_t branch = 0; branch < 3uz; ++branch)
           {
             blockValues[branch].push_back(blockLoadings[branch]);
@@ -2180,7 +2202,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
         for (std::size_t branch = 0; branch < 3uz; ++branch)
         {
           const double loading = loadings[branch];
-          const double loadingError = blockErrorEstimate(blockValues[branch], loading);
+          const double loadingError = jackknifeErrorEstimate(blockValues[branch], loading, availableBlocks);
           std::print(branchFiles[branch],
                      "{: .6e}   {: .6e} {: .6e}   {: .6e} {: .6e}   {: .6e} {: .6e}   {: .6e} {: .6e}   {: .6e}   "
                      "{}\n",
@@ -2296,7 +2318,8 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
           std::size_t finiteLayerBlocksUsed = 0uz;
           std::size_t finiteLayerBlocksFailed = 0uz;
 
-          // Jackknife classical BET (fixed Rouquerol window) and finite-layer BET (frozen n + window).
+          // Jackknife errors: the classical BET fit (fixed Rouquerol window) and the finite-layer fit (frozen n and
+        // window) repeated with one block left out.
           if (((!bet.plateauReading && bet.monolayerCapacity > 0.0 && bet.windowHigh > bet.windowLow) ||
                finiteLayer.ok) &&
               availableBlocks > 0uz)
@@ -2322,7 +2345,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
               {
                 const double fugacityInternal = point.fugacity / Units::PressureConversionFactor;
                 const double delta = logBetaFugacityToDelta(fugacityInternal);
-                const double loading = branchLoadings(blockLogPi[block], delta).first[branchIndex];
+                const double loading = branchLoadings(jackknifeLogPi[block], delta).first[branchIndex];
                 blockPoints.push_back(
                     SimulatedIsothermPoint{point.pressure, toMoleculesPerUnitCell * loading});
               }
@@ -2371,16 +2394,16 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
 
             if (betBlocksUsed >= 3uz)
             {
-              areaError = blockErrorEstimate(blockAreaValues, bet.gravimetricArea);
-              monolayerError = blockErrorEstimate(blockMonolayerValues, bet.monolayerCapacity);
-              cError = blockErrorEstimate(blockCValues, bet.cConstant);
+              areaError = jackknifeErrorEstimate(blockAreaValues, bet.gravimetricArea, availableBlocks);
+              monolayerError = jackknifeErrorEstimate(blockMonolayerValues, bet.monolayerCapacity, availableBlocks);
+              cError = jackknifeErrorEstimate(blockCValues, bet.cConstant, availableBlocks);
             }
             if (finiteLayerBlocksUsed >= 3uz)
             {
-              finiteLayerAreaError = blockErrorEstimate(finiteLayerAreaValues, finiteLayer.gravimetricArea);
+              finiteLayerAreaError = jackknifeErrorEstimate(finiteLayerAreaValues, finiteLayer.gravimetricArea, availableBlocks);
               finiteLayerMonolayerError =
-                  blockErrorEstimate(finiteLayerMonolayerValues, finiteLayer.monolayerCapacity);
-              finiteLayerCError = blockErrorEstimate(finiteLayerCValues, finiteLayer.cConstant);
+                  jackknifeErrorEstimate(finiteLayerMonolayerValues, finiteLayer.monolayerCapacity, availableBlocks);
+              finiteLayerCError = jackknifeErrorEstimate(finiteLayerCValues, finiteLayer.cConstant, availableBlocks);
             }
           }
 
@@ -2390,10 +2413,10 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
             if (betBlocksUsed > 0uz || betBlocksFailed > 0uz)
             {
               std::print(stream,
-                         "    BET block errors:       {} blocks (fixed Rouquerol window); {} fixed-window "
+                         "    BET jackknife errors:   {} solutions with one block left out (fixed Rouquerol window); {} "
                          "refits failed{}\n",
                          betBlocksUsed, betBlocksFailed,
-                         areaError.has_value() ? "" : " — need ≥ 3 successful blocks for a CI");
+                         areaError.has_value() ? "" : " — need ≥ 3 successful solutions for a CI");
             }
             std::print(stream, "\n");
             writeNitrogenFiniteLayerBETSummary(stream, finiteLayer, probe, "    ", finiteLayerAreaError,
@@ -2401,10 +2424,10 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
             if (finiteLayerBlocksUsed > 0uz || finiteLayerBlocksFailed > 0uz)
             {
               std::print(stream,
-                         "    Finite-layer block errors: {} blocks (frozen n, window); {} fixed-layer "
+                         "    Finite-layer jackknife errors: {} solutions with one block left out (frozen n, window); {} "
                          "refits failed{}\n",
                          finiteLayerBlocksUsed, finiteLayerBlocksFailed,
-                         finiteLayerAreaError.has_value() ? "" : " — need ≥ 3 successful blocks for a CI");
+                         finiteLayerAreaError.has_value() ? "" : " — need ≥ 3 successful solutions for a CI");
             }
             std::print(stream, "\n");
           }
@@ -2416,12 +2439,12 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
           writeNitrogenBETTable(table, bet, probe);
           nlohmann::json entry = nitrogenBETJson(bet, probe);
           entry["file"] = betFile;
-          entry["fixedWindowBlockErrors"] = true;
+          entry["fixedWindowJackknifeErrors"] = true;
           entry["betBlocksUsed"] = betBlocksUsed;
           entry["betBlocksFailed"] = betBlocksFailed;
-          entry["blockGravimetricAreas"] = std::move(blockAreas);
-          entry["blockMonolayerCapacities"] = std::move(blockMonolayers);
-          entry["blockCConstants"] = std::move(blockCConstants);
+          entry["leaveOneOutGravimetricAreas"] = std::move(blockAreas);
+          entry["leaveOneOutMonolayerCapacities"] = std::move(blockMonolayers);
+          entry["leaveOneOutCConstants"] = std::move(blockCConstants);
           if (areaError.has_value())
           {
             entry["gravimetricAreaError"] = *areaError;
@@ -2429,12 +2452,12 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
             entry["cConstantError"] = *cError;
           }
           nlohmann::json finiteLayerEntry = nitrogenFiniteLayerBETJson(finiteLayer, probe);
-          finiteLayerEntry["fixedLayerBlockErrors"] = true;
+          finiteLayerEntry["fixedLayerJackknifeErrors"] = true;
           finiteLayerEntry["betBlocksUsed"] = finiteLayerBlocksUsed;
           finiteLayerEntry["betBlocksFailed"] = finiteLayerBlocksFailed;
-          finiteLayerEntry["blockGravimetricAreas"] = std::move(finiteLayerBlockAreas);
-          finiteLayerEntry["blockMonolayerCapacities"] = std::move(finiteLayerBlockMonolayers);
-          finiteLayerEntry["blockCConstants"] = std::move(finiteLayerBlockCConstants);
+          finiteLayerEntry["leaveOneOutGravimetricAreas"] = std::move(finiteLayerBlockAreas);
+          finiteLayerEntry["leaveOneOutMonolayerCapacities"] = std::move(finiteLayerBlockMonolayers);
+          finiteLayerEntry["leaveOneOutCConstants"] = std::move(finiteLayerBlockCConstants);
           if (finiteLayerAreaError.has_value())
           {
             finiteLayerEntry["gravimetricAreaError"] = *finiteLayerAreaError;
@@ -2605,11 +2628,11 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
       continue;
     }
 
-    // per-block coexistence solves for the error bars
+    // coexistence solves with one block left out, for the (jackknife) error bars
     std::vector<double> blockFugacities, blockPressures, blockVaporDensities, blockLiquidDensities;
     for (std::size_t block = 0; block < availableBlocks; ++block)
     {
-      const std::optional<CoexistencePoint> blockPoint = solveCoexistence(blockLogPi[block]);
+      const std::optional<CoexistencePoint> blockPoint = solveCoexistence(jackknifeLogPi[block]);
       if (!blockPoint.has_value()) continue;
       blockFugacities.push_back(blockPoint->fugacityPa);
       blockVaporDensities.push_back(blockPoint->vaporDensity);
@@ -2619,16 +2642,16 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
         blockPressures.push_back(blockPoint->saturationPressurePa.value());
       }
     }
-    const double fugacityError = blockErrorEstimate(blockFugacities, point->fugacityPa);
+    const double fugacityError = jackknifeErrorEstimate(blockFugacities, point->fugacityPa, availableBlocks);
     const bool hasSaturationPressure = point->saturationPressurePa.has_value();
     const double pressureError =
-        hasSaturationPressure ? blockErrorEstimate(blockPressures, point->saturationPressurePa.value()) : 0.0;
+        hasSaturationPressure ? jackknifeErrorEstimate(blockPressures, point->saturationPressurePa.value(), availableBlocks) : 0.0;
     const std::string saturationPressureText =
         hasSaturationPressure ? std::format("{: .6e} {: .6e}", point->saturationPressurePa.value(), pressureError)
                               : std::string(" nan nan");
     anyUnavailableSaturationPressure = anyUnavailableSaturationPressure || !hasSaturationPressure;
-    const double vaporDensityError = blockErrorEstimate(blockVaporDensities, point->vaporDensity);
-    const double liquidDensityError = blockErrorEstimate(blockLiquidDensities, point->liquidDensity);
+    const double vaporDensityError = jackknifeErrorEstimate(blockVaporDensities, point->vaporDensity, availableBlocks);
+    const double liquidDensityError = jackknifeErrorEstimate(blockLiquidDensities, point->liquidDensity, availableBlocks);
 
     anyApproximateNormalization =
         anyApproximateNormalization || (hasSaturationPressure && !point->saturationPressureFromEmptyBox);

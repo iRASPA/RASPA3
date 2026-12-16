@@ -10,6 +10,7 @@ import averages;
 import component;
 import forcefield;
 import isotherm_bet;
+import json;
 import mc_moves_move_types;
 import mc_moves_probabilities;
 import property_loading;
@@ -856,4 +857,98 @@ TEST(REWEIGHTED_HISTOGRAM_WHAM, the_weights_of_the_samples_enter_the_average_and
 
   ASSERT_FALSE(simulation.reweightedIsotherms.empty());
   EXPECT_NEAR(simulation.reweightedIsotherms.front().points.front().moleculesPerCell, 0.75, 1.0e-8);
+}
+
+// The raw spread of leave-one-out averages is four times too small with five blocks. The jackknife corrects for that:
+// for a plain average it is the block error, to the last digits.
+TEST(REWEIGHTED_HISTOGRAM_WHAM, the_jackknife_error_of_an_average_is_the_block_error)
+{
+  const std::vector<double> blocks{4.1, 3.7, 4.6, 3.9, 4.4};
+  const double sum = std::accumulate(blocks.begin(), blocks.end(), 0.0);
+  const double average = sum / 5.0;
+  std::vector<double> leaveOneOut;
+  for (double value : blocks) leaveOneOut.push_back((sum - value) / 4.0);
+
+  const double blockError = blockErrorEstimate(blocks, average);
+  EXPECT_GT(blockError, 0.0);
+  EXPECT_NEAR(jackknifeErrorEstimate(leaveOneOut, average, 5uz), blockError, 1.0e-12);
+  EXPECT_NEAR(blockErrorEstimate(leaveOneOut, average), 0.25 * blockError, 1.0e-12);
+
+  // an estimate that could not be made does not count as one without a deviation
+  EXPECT_GT(jackknifeErrorEstimate(std::vector<double>(leaveOneOut.begin(), leaveOneOut.begin() + 3), average, 5uz),
+            0.0);
+  EXPECT_EQ(jackknifeErrorEstimate(std::vector<double>{4.0, 4.1}, average, 5uz), 0.0);
+}
+
+// The driver gives the same: one state point, reweighted to itself, is a plain average over the blocks.
+TEST(REWEIGHTED_HISTOGRAM_WHAM, the_error_of_a_single_state_is_the_block_error)
+{
+  TemporaryDirectory workspace;
+  ScopedCurrentPath currentPath(workspace.path());
+
+  ReweightedHistogram simulation = makeSingleStateDriver();
+  simulation.reweightingSamples.assign(1, {});
+  const std::vector<std::size_t> filled{8, 12, 10, 14, 6};  // of 20 samples in the block, those with one molecule
+  std::vector<double> blocks;
+  for (std::size_t block = 0; block < 5uz; ++block)
+  {
+    for (std::size_t sample = 0; sample < 20uz; ++sample)
+    {
+      simulation.reweightingSamples.front().push_back(
+          ReweightedHistogram::Sample{.energy = 0.0,
+                                      .numberOfMolecules = sample < filled[block] ? 1u : 0u,
+                                      .block = static_cast<std::uint32_t>(block)});
+    }
+    blocks.push_back(static_cast<double>(filled[block]) / 20.0);
+  }
+  simulation.setup();
+  simulation.performReweightingAnalysis();
+
+  const nlohmann::json& state = simulation.outputJson["output"]["reweighting"]["states"][0];
+  EXPECT_NEAR(state["reweightedLoading"].get<double>(), 0.5, 1.0e-8);
+  EXPECT_NEAR(state["reweightedLoadingError"].get<double>(), blockErrorEstimate(blocks, 0.5), 1.0e-6);
+}
+
+// The overlap of two state points was sampled in two of the five blocks only. Three blocks do not converge by
+// themselves, which left two values and no error; with one block left out the states are always connected.
+TEST(REWEIGHTED_HISTOGRAM_WHAM, the_jackknife_needs_the_overlap_in_the_run_not_in_every_block)
+{
+  TemporaryDirectory workspace;
+  ScopedCurrentPath currentPath(workspace.path());
+
+  ReweightedHistogram simulation = makeTwoStateDriver();
+  auto fill = [&](std::size_t blocksWithOverlap)
+  {
+    simulation.reweightingSamples.assign(2, {});
+    for (std::size_t replica = 0; replica < 2uz; ++replica)
+    {
+      for (std::uint32_t block = 0; block < 5u; ++block)
+      {
+        const bool overlap = block < blocksWithOverlap;
+        for (std::size_t i = 0; i < 20uz; ++i)
+        {
+          // the first replica visits 0 and 1, the second 2 and 3, and both 1 and 2 where they overlap
+          const std::uint32_t count = static_cast<std::uint32_t>(2uz * replica + i % 2uz);
+          const std::uint32_t common = static_cast<std::uint32_t>(1uz + i % 2uz);
+          simulation.reweightingSamples[replica].push_back(ReweightedHistogram::Sample{
+              .energy = 0.0, .numberOfMolecules = overlap && i < 4uz + block ? common : count, .block = block});
+        }
+      }
+    }
+  };
+
+  fill(2uz);
+  simulation.setup();
+  simulation.performReweightingAnalysis();
+  EXPECT_TRUE(simulation.whamConverged);
+  EXPECT_EQ(simulation.whamDisconnectedBlocks, 3uz);
+  EXPECT_EQ(simulation.whamUnconvergedBlocks, 0uz);
+  EXPECT_GT(simulation.outputJson["output"]["reweighting"]["states"][0]["reweightedLoadingError"].get<double>(), 0.0);
+
+  // with the overlap in a single block the result rests on that block, and that is reported
+  fill(1uz);
+  simulation.performReweightingAnalysis();
+  EXPECT_TRUE(simulation.whamConverged);
+  EXPECT_EQ(simulation.whamDisconnectedBlocks, 4uz);
+  EXPECT_EQ(simulation.whamUnconvergedBlocks, 1uz);
 }

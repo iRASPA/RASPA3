@@ -71,7 +71,7 @@ export struct ReweightedHistogramParameters
   std::size_t reweightingNumberOfPressures{100};
   /// Max |Δg_i| for WHAM free-energy self-consistency (default matches common practice).
   double whamTolerance{1.0e-6};
-  /// Maximum WHAM free-energy iterations for the pooled and per-block solves.
+  /// Maximum WHAM free-energy iterations for the pooled and leave-one-block-out solves.
   std::size_t whamMaximumIterations{1000000};
   /// Cap on unbiased GCMC occupancy scouts (BET auto N_max and WHAM ladder probes).
   std::size_t betScoutMaximumCycles{15000};
@@ -184,7 +184,7 @@ export struct ReweightedHistogram
   std::size_t reweightingNumberOfPressures;  ///< Number of log-spaced pressures of the reweighted isotherms.
   /// Max |Δg_i| between successive WHAM free-energy iterates for convergence.
   double whamTolerance{1.0e-6};
-  /// Maximum WHAM free-energy iterations for the pooled and per-block solves.
+  /// Maximum WHAM free-energy iterations for the pooled and leave-one-block-out solves.
   std::size_t whamMaximumIterations{1000000};
   /// Cap on unbiased GCMC occupancy scouts (BET auto N_max and WHAM ladder probes).
   std::size_t betScoutMaximumCycles{15000};
@@ -232,9 +232,10 @@ export struct ReweightedHistogram
   bool whamConverged{true};
   double whamResidual{0.0};
   std::size_t whamIterations{0};
-  std::size_t whamUnconvergedBlocks{0};
+  std::size_t whamUnconvergedBlocks{0};   ///< Solves with one block left out that did not converge.
+  std::size_t whamDisconnectedBlocks{0};  ///< Blocks whose state points do not overlap within the block.
 
-  /// Per-block WHAM solves that failed the residual tolerance test (0-based production windows).
+  /// The WHAM solves with one block left out that failed (the 0-based production block that was left out).
   struct UnconvergedBlock
   {
     std::size_t index{};

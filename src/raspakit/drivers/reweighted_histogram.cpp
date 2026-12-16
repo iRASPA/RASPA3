@@ -1572,6 +1572,7 @@ void ReweightedHistogram::performReweightingAnalysis()
     whamResidual = 0.0;
     whamIterations = 0uz;
     whamUnconvergedBlocks = 0uz;
+    whamDisconnectedBlocks = 0uz;
     whamUnconvergedBlockDetails.clear();
     std::print(stream, "    no (N, U) samples were collected (no production cycles); analysis skipped\n\n\n");
     return;
@@ -1712,7 +1713,7 @@ void ReweightedHistogram::performReweightingAnalysis()
   // pressure ladder were reported as disconnected, and with them the blocks, which have 1/B of the samples each.
   auto statesAreConnected = [&](const std::vector<double>& logStateCounts,
                                 const std::vector<double>& logDensityOfStates,
-                                std::optional<std::size_t> block) -> bool
+                                const std::vector<bool>& blocks) -> bool
   {
     std::vector<std::size_t> parent(numberOfReplicas);
     std::iota(parent.begin(), parent.end(), 0uz);
@@ -1728,10 +1729,9 @@ void ReweightedHistogram::performReweightingAnalysis()
     auto sampled = [&](std::size_t binId, std::size_t stateId)
     {
       const std::vector<bool>& flags = binSampledBy[binId];
-      if (block.has_value()) return static_cast<bool>(flags[stateId * numberOfBlocks + block.value()]);
       for (std::size_t j = 0; j < numberOfBlocks; ++j)
       {
-        if (flags[stateId * numberOfBlocks + j]) return true;
+        if (blocks[j] && flags[stateId * numberOfBlocks + j]) return true;
       }
       return false;
     };
@@ -1792,7 +1792,7 @@ void ReweightedHistogram::performReweightingAnalysis()
   };
   auto solveWham = [&](const std::vector<double>& logStateCounts, const std::vector<double>& logBinCounts,
                        std::vector<double>& freeEnergies, std::vector<double>& logDensityOfStates,
-                       std::size_t maximumNumberOfIterations, std::optional<std::size_t> block) -> WhamConvergence
+                       std::size_t maximumNumberOfIterations, const std::vector<bool>& blocks) -> WhamConvergence
   {
     const double tolerance = whamTolerance;
     std::vector<double> updatedFreeEnergies(numberOfReplicas);
@@ -1886,7 +1886,7 @@ void ReweightedHistogram::performReweightingAnalysis()
     // the density of states that belongs to the returned free energies (inside the loop it is one iteration and
     // one gauge shift behind them)
     updateDensity();
-    return {iteration, residual, statesAreConnected(logStateCounts, logDensityOfStates, block)};
+    return {iteration, residual, statesAreConnected(logStateCounts, logDensityOfStates, blocks)};
   };
 
   // Reweights the density of states to an arbitrary state point (beta, ln(beta f)): the weight of
@@ -2036,7 +2036,8 @@ void ReweightedHistogram::performReweightingAnalysis()
   std::vector<double> freeEnergies(numberOfReplicas, 0.0);
   std::vector<double> logDensityOfStates;
   const WhamConvergence convergence =
-      solveWham(logStateCounts, logBinCounts, freeEnergies, logDensityOfStates, whamMaximumIterations, std::nullopt);
+      solveWham(logStateCounts, logBinCounts, freeEnergies, logDensityOfStates, whamMaximumIterations,
+                std::vector<bool>(numberOfBlocks, true));
   const std::size_t iterations = convergence.iterations;
   const double residual = convergence.residual;
   whamIterations = iterations;
@@ -2083,66 +2084,102 @@ void ReweightedHistogram::performReweightingAnalysis()
     std::print(stream, "             temperature/pressure ladders or longer production runs.\n\n");
   }
 
-  // per-block solves (warm-started from the full solution) for the error bars
-  std::vector<std::vector<double>> blockLogDensityOfStates(numberOfBlocks);
-  std::vector<bool> blockIsValid(numberOfBlocks, false);
+  // solves for the error bars, warm-started from the full solution, from the samples of the given blocks only;
+  // nothing is returned when these blocks hold no samples at all
+  auto solveBlocks = [&](const std::vector<bool>& blocks,
+                         std::vector<double>& partialLogDensityOfStates) -> std::optional<WhamConvergence>
+  {
+    auto logCount = [&](const std::vector<double>& counts)
+    {
+      double count = 0.0;
+      for (std::size_t block = 0; block < numberOfBlocks; ++block)
+      {
+        if (blocks[block]) count += counts[block];
+      }
+      return count > 0.0 ? std::log(count) : logZero;
+    };
+    std::vector<double> partialLogStateCounts(numberOfReplicas);
+    std::vector<double> partialLogBinCounts(numberOfBins);
+    std::ranges::transform(stateBlockCounts, partialLogStateCounts.begin(), logCount);
+    std::ranges::transform(binBlockCounts, partialLogBinCounts.begin(), logCount);
+    if (std::ranges::all_of(partialLogStateCounts, [&](double count) { return count <= logZeroThreshold; }))
+    {
+      return std::nullopt;
+    }
+    std::vector<double> partialFreeEnergies = freeEnergies;
+    return solveWham(partialLogStateCounts, partialLogBinCounts, partialFreeEnergies, partialLogDensityOfStates,
+                     whamMaximumIterations, blocks);
+  };
+
+  // The error bars are jackknife estimates, from the solutions with one block left out. With most of the samples in
+  // every solve, state points that overlap in the whole run but not within each block are still connected. A block
+  // without samples is not left out: without it the result is the full one, which says nothing about the spread.
+  std::vector<std::vector<double>> jackknifeLogDensityOfStates(numberOfBlocks);
+  std::vector<bool> jackknifeIsValid(numberOfBlocks, false);
+  std::size_t numberOfFilledBlocks = 0uz;
   whamUnconvergedBlocks = 0uz;
   whamUnconvergedBlockDetails.clear();
+  whamDisconnectedBlocks = 0uz;
   for (std::size_t block = 0; block < numberOfBlocks; ++block)
   {
     std::vector<double> blockLogStateCounts(numberOfReplicas);
-    std::vector<double> blockLogBinCounts(numberOfBins);
-    double blockTotal = 0.0;
-    for (std::size_t stateId = 0; stateId < numberOfReplicas; ++stateId)
-    {
-      const double count = stateBlockCounts[stateId][block];
-      blockTotal += count;
-      blockLogStateCounts[stateId] = count > 0.0 ? std::log(count) : logZero;
-    }
-    if (blockTotal == 0.0) continue;
-    for (std::size_t binId = 0; binId < numberOfBins; ++binId)
-    {
-      const double count = binBlockCounts[binId][block];
-      blockLogBinCounts[binId] = count > 0.0 ? std::log(count) : logZero;
-    }
+    std::ranges::transform(stateBlockCounts, blockLogStateCounts.begin(), [&](const std::vector<double>& counts)
+                           { return counts[block] > 0.0 ? std::log(counts[block]) : logZero; });
+    if (std::ranges::all_of(blockLogStateCounts, [&](double count) { return count <= logZeroThreshold; })) continue;
+    ++numberOfFilledBlocks;
 
-    std::vector<double> blockFreeEnergies = freeEnergies;
-    const auto [blockIterations, blockResidual, blockConnected] =
-        solveWham(blockLogStateCounts, blockLogBinCounts, blockFreeEnergies, blockLogDensityOfStates[block],
-                  whamMaximumIterations, block);
-    blockIsValid[block] = blockResidual <= whamTolerance && blockConnected;
-    if (!blockIsValid[block])
+    // whether the block is long enough to connect the state points by itself; nothing is computed from it alone
+    std::vector<bool> blocks(numberOfBlocks, false);
+    blocks[block] = true;
+    if (!statesAreConnected(blockLogStateCounts, logDensityOfStates, blocks)) ++whamDisconnectedBlocks;
+
+    blocks.flip();
+    const std::optional<WhamConvergence> others = solveBlocks(blocks, jackknifeLogDensityOfStates[block]);
+    jackknifeIsValid[block] = others.has_value() && others->residual <= whamTolerance && others->connected;
+    if (!jackknifeIsValid[block])
     {
       ++whamUnconvergedBlocks;
-      whamUnconvergedBlockDetails.push_back(UnconvergedBlock{
-          .index = block, .residual = blockResidual, .iterations = blockIterations});
+      whamUnconvergedBlockDetails.push_back(
+          UnconvergedBlock{.index = block,
+                           .residual = others.has_value() ? others->residual : 0.0,
+                           .iterations = others.has_value() ? others->iterations : 0uz});
     }
   }
+  std::print(stream, "    error bars:              jackknife, {} of {} solves with one block left out converged\n\n",
+             numberOfFilledBlocks - whamUnconvergedBlocks, numberOfFilledBlocks);
   if (whamUnconvergedBlocks > 0uz)
   {
-    std::print(stream, "    WARNING: {} of {} block WHAM solves did not converge; error bars may be underestimated.\n",
-               whamUnconvergedBlocks, numberOfBlocks);
+    std::print(stream, "    WARNING: {} of {} WHAM solves with one block left out did not converge, or their state points no\n",
+               whamUnconvergedBlocks, numberOfFilledBlocks);
+    std::print(stream, "             longer overlap; error bars may be underestimated{}.\n",
+               numberOfFilledBlocks - whamUnconvergedBlocks < 3uz ? ", and are zero where none could be made" : "");
     for (const UnconvergedBlock& item : whamUnconvergedBlockDetails)
     {
-      std::print(stream, "             production block {} residual {:.3e} ({} iterations)\n", item.index,
+      std::print(stream, "             without production block {}: residual {:.3e} ({} iterations)\n", item.index,
                  item.residual, item.iterations);
     }
     std::print(stream, "\n");
   }
+  if (whamDisconnectedBlocks > 0uz)
+  {
+    std::print(stream, "    NOTE: in {} of {} production blocks the state points do not all overlap: the run is short. The\n",
+               whamDisconnectedBlocks, numberOfFilledBlocks);
+    std::print(stream, "          results and the error bars do not use single blocks.\n\n");
+  }
 
   // mean and confidence-interval error of the reweighted molecule count at (beta, ln(beta f));
-  // the error is estimated from the spread of the per-block reweighting solutions
+  // the error is the jackknife estimate from the solutions with one block left out
   auto reweightWithError = [&](double beta, double logBetaFugacity) -> std::tuple<double, double, double>
   {
     const auto [mean, effectiveSamples] = reweight(logDensityOfStates, beta, logBetaFugacity);
-    std::vector<double> blockValues;
-    blockValues.reserve(numberOfBlocks);
+    std::vector<double> leaveOneOutValues;
+    leaveOneOutValues.reserve(numberOfBlocks);
     for (std::size_t block = 0; block < numberOfBlocks; ++block)
     {
-      if (!blockIsValid[block]) continue;
-      blockValues.push_back(reweight(blockLogDensityOfStates[block], beta, logBetaFugacity).first);
+      if (!jackknifeIsValid[block]) continue;
+      leaveOneOutValues.push_back(reweight(jackknifeLogDensityOfStates[block], beta, logBetaFugacity).first);
     }
-    const double error = blockErrorEstimate(blockValues, mean);
+    const double error = jackknifeErrorEstimate(leaveOneOutValues, mean, numberOfFilledBlocks);
     return {mean, error, effectiveSamples};
   };
 
@@ -2407,7 +2444,8 @@ void ReweightedHistogram::performReweightingAnalysis()
         std::size_t finiteLayerBlocksUsed = 0uz;
         std::size_t finiteLayerBlocksFailed = 0uz;
 
-        // Jackknife classical BET (fixed Rouquerol window) and finite-layer BET (frozen n + window).
+        // Jackknife errors: the classical BET fit (fixed Rouquerol window) and the finite-layer fit (frozen n and
+        // window) repeated with one block left out.
         if ((!bet.plateauReading && bet.monolayerCapacity > 0.0 && bet.windowHigh > bet.windowLow) ||
             finiteLayer.ok)
         {
@@ -2427,7 +2465,7 @@ void ReweightedHistogram::performReweightingAnalysis()
 
           for (std::size_t block = 0; block < numberOfBlocks; ++block)
           {
-            if (!blockIsValid[block]) continue;
+            if (!jackknifeIsValid[block]) continue;
 
             std::vector<SimulatedIsothermPoint> blockPoints;
             blockPoints.reserve(isotherm.points.size());
@@ -2436,7 +2474,7 @@ void ReweightedHistogram::performReweightingAnalysis()
               const double logBetaFugacity =
                   std::log(targetBeta * point.fugacity / Units::PressureConversionFactor);
               const double loading =
-                  reweight(blockLogDensityOfStates[block], targetBeta, logBetaFugacity).first;
+                  reweight(jackknifeLogDensityOfStates[block], targetBeta, logBetaFugacity).first;
               blockPoints.push_back(
                   SimulatedIsothermPoint{point.pressure, toMoleculesPerUnitCell * loading});
             }
@@ -2485,16 +2523,16 @@ void ReweightedHistogram::performReweightingAnalysis()
 
           if (betBlocksUsed >= 3uz)
           {
-            areaError = blockErrorEstimate(blockAreaValues, bet.gravimetricArea);
-            monolayerError = blockErrorEstimate(blockMonolayerValues, bet.monolayerCapacity);
-            cError = blockErrorEstimate(blockCValues, bet.cConstant);
+            areaError = jackknifeErrorEstimate(blockAreaValues, bet.gravimetricArea, numberOfFilledBlocks);
+            monolayerError = jackknifeErrorEstimate(blockMonolayerValues, bet.monolayerCapacity, numberOfFilledBlocks);
+            cError = jackknifeErrorEstimate(blockCValues, bet.cConstant, numberOfFilledBlocks);
           }
           if (finiteLayerBlocksUsed >= 3uz)
           {
-            finiteLayerAreaError = blockErrorEstimate(finiteLayerAreaValues, finiteLayer.gravimetricArea);
+            finiteLayerAreaError = jackknifeErrorEstimate(finiteLayerAreaValues, finiteLayer.gravimetricArea, numberOfFilledBlocks);
             finiteLayerMonolayerError =
-                blockErrorEstimate(finiteLayerMonolayerValues, finiteLayer.monolayerCapacity);
-            finiteLayerCError = blockErrorEstimate(finiteLayerCValues, finiteLayer.cConstant);
+                jackknifeErrorEstimate(finiteLayerMonolayerValues, finiteLayer.monolayerCapacity, numberOfFilledBlocks);
+            finiteLayerCError = jackknifeErrorEstimate(finiteLayerCValues, finiteLayer.cConstant, numberOfFilledBlocks);
           }
         }
 
@@ -2502,10 +2540,10 @@ void ReweightedHistogram::performReweightingAnalysis()
         if (betBlocksUsed > 0uz || betBlocksFailed > 0uz)
         {
           std::print(stream,
-                     "    BET block errors:       {} blocks (fixed Rouquerol window); {} fixed-window "
+                     "    BET jackknife errors:   {} solutions with one block left out (fixed Rouquerol window); {} "
                      "refits failed{}\n",
                      betBlocksUsed, betBlocksFailed,
-                     areaError.has_value() ? "" : " — need ≥ 3 successful blocks for a CI");
+                     areaError.has_value() ? "" : " — need ≥ 3 successful solutions for a CI");
         }
         std::print(stream, "\n");
         writeNitrogenFiniteLayerBETSummary(stream, finiteLayer, probe, "    ", finiteLayerAreaError,
@@ -2513,10 +2551,10 @@ void ReweightedHistogram::performReweightingAnalysis()
         if (finiteLayerBlocksUsed > 0uz || finiteLayerBlocksFailed > 0uz)
         {
           std::print(stream,
-                     "    Finite-layer block errors: {} blocks (frozen n, window); {} fixed-layer "
+                     "    Finite-layer jackknife errors: {} solutions with one block left out (frozen n, window); {} "
                      "refits failed{}\n",
                      finiteLayerBlocksUsed, finiteLayerBlocksFailed,
-                     finiteLayerAreaError.has_value() ? "" : " — need ≥ 3 successful blocks for a CI");
+                     finiteLayerAreaError.has_value() ? "" : " — need ≥ 3 successful solutions for a CI");
         }
         std::print(stream, "\n");
         const std::string betFile =
@@ -2528,12 +2566,12 @@ void ReweightedHistogram::performReweightingAnalysis()
         nlohmann::json entry = nitrogenBETJson(bet, probe);
         entry["temperature"] = isotherm.temperature;
         entry["file"] = betFile;
-        entry["fixedWindowBlockErrors"] = true;
+        entry["fixedWindowJackknifeErrors"] = true;
         entry["betBlocksUsed"] = betBlocksUsed;
         entry["betBlocksFailed"] = betBlocksFailed;
-        entry["blockGravimetricAreas"] = std::move(blockAreas);
-        entry["blockMonolayerCapacities"] = std::move(blockMonolayers);
-        entry["blockCConstants"] = std::move(blockCConstants);
+        entry["leaveOneOutGravimetricAreas"] = std::move(blockAreas);
+        entry["leaveOneOutMonolayerCapacities"] = std::move(blockMonolayers);
+        entry["leaveOneOutCConstants"] = std::move(blockCConstants);
         if (areaError.has_value())
         {
           entry["gravimetricAreaError"] = *areaError;
@@ -2541,12 +2579,12 @@ void ReweightedHistogram::performReweightingAnalysis()
           entry["cConstantError"] = *cError;
         }
         nlohmann::json finiteLayerEntry = nitrogenFiniteLayerBETJson(finiteLayer, probe);
-        finiteLayerEntry["fixedLayerBlockErrors"] = true;
+        finiteLayerEntry["fixedLayerJackknifeErrors"] = true;
         finiteLayerEntry["betBlocksUsed"] = finiteLayerBlocksUsed;
         finiteLayerEntry["betBlocksFailed"] = finiteLayerBlocksFailed;
-        finiteLayerEntry["blockGravimetricAreas"] = std::move(finiteLayerBlockAreas);
-        finiteLayerEntry["blockMonolayerCapacities"] = std::move(finiteLayerBlockMonolayers);
-        finiteLayerEntry["blockCConstants"] = std::move(finiteLayerBlockCConstants);
+        finiteLayerEntry["leaveOneOutGravimetricAreas"] = std::move(finiteLayerBlockAreas);
+        finiteLayerEntry["leaveOneOutMonolayerCapacities"] = std::move(finiteLayerBlockMonolayers);
+        finiteLayerEntry["leaveOneOutCConstants"] = std::move(finiteLayerBlockCConstants);
         if (finiteLayerAreaError.has_value())
         {
           finiteLayerEntry["gravimetricAreaError"] = *finiteLayerAreaError;
@@ -2821,13 +2859,13 @@ void ReweightedHistogram::performReweightingAnalysis()
         continue;
       }
 
-      // per-block coexistence solves for the error bars
+      // coexistence solves with one block left out, for the (jackknife) error bars
       std::vector<double> blockFugacities, blockPressures, blockVaporDensities, blockLiquidDensities;
       for (std::size_t block = 0; block < numberOfBlocks; ++block)
       {
-        if (!blockIsValid[block]) continue;
+        if (!jackknifeIsValid[block]) continue;
         const std::optional<CoexistencePoint> blockPoint =
-            solveCoexistence(blockLogDensityOfStates[block], targetTemperature);
+            solveCoexistence(jackknifeLogDensityOfStates[block], targetTemperature);
         if (!blockPoint.has_value()) continue;
         blockFugacities.push_back(blockPoint->fugacityPa);
         blockVaporDensities.push_back(blockPoint->vaporDensity);
@@ -2837,16 +2875,16 @@ void ReweightedHistogram::performReweightingAnalysis()
           blockPressures.push_back(blockPoint->saturationPressurePa.value());
         }
       }
-      const double fugacityError = blockErrorEstimate(blockFugacities, point->fugacityPa);
+      const double fugacityError = jackknifeErrorEstimate(blockFugacities, point->fugacityPa, numberOfFilledBlocks);
       const bool hasSaturationPressure = point->saturationPressurePa.has_value();
       const double pressureError =
-          hasSaturationPressure ? blockErrorEstimate(blockPressures, point->saturationPressurePa.value()) : 0.0;
+          hasSaturationPressure ? jackknifeErrorEstimate(blockPressures, point->saturationPressurePa.value(), numberOfFilledBlocks) : 0.0;
       const std::string saturationPressureText =
           hasSaturationPressure ? std::format("{: .6e} {: .6e}", point->saturationPressurePa.value(), pressureError)
                                 : std::string(" nan nan");
       anyUnavailableSaturationPressure = anyUnavailableSaturationPressure || !hasSaturationPressure;
-      const double vaporDensityError = blockErrorEstimate(blockVaporDensities, point->vaporDensity);
-      const double liquidDensityError = blockErrorEstimate(blockLiquidDensities, point->liquidDensity);
+      const double vaporDensityError = jackknifeErrorEstimate(blockVaporDensities, point->vaporDensity, numberOfFilledBlocks);
+      const double liquidDensityError = jackknifeErrorEstimate(blockLiquidDensities, point->liquidDensity, numberOfFilledBlocks);
 
       std::print(coexistence,
                  "{:10.4f}   {: .6e} {: .6e}   {}   {: .6e} {: .6e}   {: .6e} {: .6e}   "
@@ -2933,6 +2971,7 @@ void ReweightedHistogram::performReweightingAnalysis()
   outputJson["output"]["reweighting"]["maximumIterations"] = whamMaximumIterations;
   outputJson["output"]["reweighting"]["converged"] = whamConverged;
   outputJson["output"]["reweighting"]["unconvergedBlocks"] = whamUnconvergedBlocks;
+  outputJson["output"]["reweighting"]["disconnectedBlocks"] = whamDisconnectedBlocks;
   nlohmann::json unconvergedBlockDetails = nlohmann::json::array();
   for (const UnconvergedBlock& item : whamUnconvergedBlockDetails)
   {

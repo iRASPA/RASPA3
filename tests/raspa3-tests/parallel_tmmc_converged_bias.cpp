@@ -5,6 +5,7 @@
 import std;
 
 import archive;
+import averages;
 import double3;
 import json;
 import atom;
@@ -236,4 +237,63 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, overlap_requires_every_lambda_link_in_both_wi
   EXPECT_EQ(pair.at("disagreements"), 1);
   EXPECT_NEAR(pair.at("increments")[0].at("right").get<double>(), std::log(4.0), 1e-12);
   EXPECT_TRUE(pair.at("increments")[1].at("right").is_null());
+}
+
+// Two of the five blocks did not see a transition between one and two molecules. By themselves they have no complete
+// ln Pi, but with any one block left out the others do: the error is the jackknife one, over all five.
+TEST(PARALLEL_TMMC_CONVERGED_BIAS, the_errors_are_jackknife_estimates)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_jackknife"));
+  System system = makeSwappingSystem();
+  system.tmmc.maxMacrostate = 2;
+  ParallelTMMCParameters parameters = makeParameters();
+  parameters.numberOfWindows = 1;
+  parameters.numberOfBlocks = 5;
+  ParallelTMMC simulation(system, {300.0}, parameters);
+  simulation.setup();
+
+  // per block the rows N = 0, 1, 2: the probabilities to remove, to stay and to insert
+  const std::vector<double> up{10.0, 14.0, 0.0, 12.0, 0.0};
+  const std::vector<double> down{20.0, 24.0, 0.0, 16.0, 0.0};
+  std::vector<double3> total(3, double3(0.0, 0.0, 0.0));
+  simulation.productionStartCollectionMatrices.assign(1, total);
+  simulation.blockCollectionMatrices.assign(1, {});
+  for (std::size_t block = 0; block < 5uz; ++block)
+  {
+    total[0] += double3(0.0, 50.0, 50.0);
+    total[1] += double3(30.0, 70.0 - up[block], up[block]);
+    total[2] += double3(down[block], 100.0 - down[block], 0.0);
+    simulation.blockCollectionMatrices[0].push_back(total);
+  }
+  simulation.systems[0].tmmc.cmatrix = total;
+  simulation.performTransitionMatrixAnalysis();
+
+  const double sumUp = std::accumulate(up.begin(), up.end(), 0.0);
+  const double sumDown = std::accumulate(down.begin(), down.end(), 0.0);
+  std::vector<double> leaveOneOut;
+  for (std::size_t block = 0; block < 5uz; ++block)
+  {
+    leaveOneOut.push_back(std::log((sumUp - up[block]) / (sumDown - down[block])));
+  }
+  const double expected = jackknifeErrorEstimate(leaveOneOut, std::log(sumUp / sumDown), 5uz);
+  ASSERT_GT(expected, 0.0);
+
+  std::ifstream file("tmmc/lnpi_300.parallel_tmmc.txt");
+  std::vector<std::array<double, 6>> rows;
+  for (std::string line; std::getline(file, line);)
+  {
+    if (line.empty() || line.front() == '#') continue;
+    std::istringstream stream(line);
+    std::array<double, 6> row{};
+    for (double& value : row) stream >> value;
+    rows.push_back(row);
+  }
+  ASSERT_EQ(rows.size(), 3uz);
+  EXPECT_NEAR(rows[2][1] - rows[1][1], std::log(sumUp / sumDown), 1.0e-8);
+  EXPECT_NEAR(rows[0][4], 0.0, 1.0e-8);  // the first increment is the same in every block
+  EXPECT_NEAR(rows[1][4], expected, 1.0e-4 * expected);
+  EXPECT_EQ(rows[0][5], 5.0);
+  EXPECT_EQ(rows[1][5], 3.0);  // measured in three blocks, and still reported as poor
+  simulation.stream.flush();
+  EXPECT_TRUE(combinedOutput().contains("not measured in"));
 }
