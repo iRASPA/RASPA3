@@ -1535,7 +1535,9 @@ reported separately at the end of the simulation.
 -   `"SampleReweightingEvery" : integer`\
     For `"SimulationType" : "ReweightedHistogram"`: every this many production
     cycles each replica records a raw (N, U) sample for the reweighting
-    analysis (controls the memory use and the sample correlation).
+    analysis (controls the memory use and the sample correlation). Not used
+    with CFCMC: there every Monte Carlo step with the fractional molecules at
+    λ = 0 is sampled.
     Default: `5`.
 
 -   `"ReweightingTemperatures" : [T_0, T_1, ...]`\

@@ -113,7 +113,12 @@ tolerance and the maximum number of iterations are input keys.
 During production every replica records, every `"SampleReweightingEvery"`
 cycles, one pair \f$(N, U)\f$: the number of molecules of the adsorbate and
 the potential energy. At the end the samples of all replicas are pooled and
-binned. The replica-exchange swaps of the simulation do not disturb this:
+binned. With CFCMC the configuration is one of \f$N\f$ molecules only while
+every fractional molecule is at \f$\lambda = 0\f$. There every Monte Carlo step
+is examined, whether its move was accepted or not, and
+`"SampleReweightingEvery"` is not used. The steps of one cycle are strongly
+correlated, so each counts for one step of a cycle: the number of samples in
+the output is in units of cycles. The replica-exchange swaps of the simulation do not disturb this:
 each replica samples its own distribution at all times, which is all WHAM
 assumes.
 

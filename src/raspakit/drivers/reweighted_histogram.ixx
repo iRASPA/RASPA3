@@ -119,10 +119,20 @@ export struct ReweightedHistogram
     double energy;                    ///< Potential energy U [internal energy units].
     std::uint32_t numberOfMolecules;  ///< Molecule count N of the single adsorbate component.
     std::uint32_t block;              ///< Block index (for the per-block error estimation).
+    double weight{1.0};               ///< Number of production cycles the sample counts for.
 
     friend Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Sample& s);
     friend Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, Sample& s);
   };
+
+  /**
+   * \brief Merges the samples of the last block that have the same molecule count and lie in one energy cell.
+   *
+   * The merged sample has the summed weight and the mean energy. With a fractional molecule every inner step at
+   * lambda = 0 is a sample; the merging bounds the memory, and the size of the restart file, by the number of
+   * cells that were visited.
+   */
+  static void mergeSamplesOfLastBlock(std::vector<Sample>& samples, double energyCellWidth);
 
   ReweightedHistogram() = delete;
   ReweightedHistogram(const ReweightedHistogram&) = delete;
@@ -145,7 +155,7 @@ export struct ReweightedHistogram
                       ReweightedHistogramParameters parameters = {});
 
   /// Version number for serialization.
-  std::uint64_t versionNumber{2};
+  std::uint64_t versionNumber{3};
 
   RandomNumber random;  ///< Random number generator (seeding + swap acceptance).
 
@@ -309,6 +319,11 @@ export struct ReweightedHistogram
    * \brief One Monte Carlo cycle of a single replica.
    */
   void performReplicaCycle(std::size_t replicaId, SimulationStage stage, std::size_t currentBlock);
+
+  /**
+   * \brief Appends the (N, U) pair of the current configuration of a replica, which counts for 'weight' cycles.
+   */
+  void recordReweightingSample(std::size_t replicaId, std::size_t block, double weight);
 
   /**
    * \brief One sweep of configuration-swap attempts, alternating between the temperature and the

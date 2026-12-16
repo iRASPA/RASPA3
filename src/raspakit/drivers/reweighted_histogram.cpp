@@ -314,6 +314,32 @@ static double fractionalMoleculesIntraEnergy(const System& system)
   return energy;
 }
 
+// the samples of a run with a fractional molecule are merged every so many cycles, in energy cells of this many kT
+static constexpr std::size_t mergeSamplesEvery{100uz};
+static constexpr double mergeEnergyCellWidth{0.1};
+
+static bool hasAnyFractionalMolecule(const System& system)
+{
+  return std::ranges::any_of(system.components,
+                             [](const Component& component) { return component.hasFractionalMolecule; });
+}
+
+// Every lambda coordinate of the component has to be at bin 0: besides the GC fractional molecule a component may
+// carry pair-swap, group-swap, or Gibbs fractional molecules with their own lambda histograms (an unused histogram
+// stays at bin 0).
+static bool fractionalMoleculesAreDecoupled(const System& system)
+{
+  return std::ranges::all_of(
+      system.components,
+      [](const Component& component)
+      {
+        return !component.hasFractionalMolecule ||
+               (component.lambdaGC.currentBin == 0uz && component.lambdaPairSwap.currentBin == 0uz &&
+                component.lambdaPairSwapCB.currentBin == 0uz && component.lambdaGroupSwap.currentBin == 0uz &&
+                component.lambdaGroupSwapCB.currentBin == 0uz && component.lambdaGibbs.currentBin == 0uz);
+      });
+}
+
 ReweightedHistogram::ReweightedHistogram(InputReader& reader)
     : random(reader.randomSeed),
       numberOfProductionCycles(reader.numberOfProductionCycles),
@@ -635,7 +661,7 @@ void ReweightedHistogram::setup()
     if (anyCFCMC)
     {
       std::print(stream,
-                 "  With CFCMC a sample is recorded whenever every fractional molecule is at λ = 0;\n"
+                 "  With CFCMC every inner step with every fractional molecule at λ = 0 is sampled;\n"
                  "  SampleReweightingEvery applies only when no fractional molecule is present.\n");
     }
     std::print(stream, "Reweighted-isotherm temperatures:           ");
@@ -798,6 +824,55 @@ void ReweightedHistogram::setup()
   }
 }
 
+void ReweightedHistogram::recordReweightingSample(std::size_t replicaId, std::size_t block, double weight)
+{
+  const System& system = systems[replicaId];
+
+  // at lambda = 0 the fractional molecule still carries its intramolecular energy
+  const double energy = system.runningEnergies.potentialEnergy() -
+                        (hasAnyFractionalMolecule(system) ? fractionalMoleculesIntraEnergy(system) : 0.0);
+  reweightingSamples[replicaId].push_back(
+      Sample{.energy = energy,
+             .numberOfMolecules =
+                 static_cast<std::uint32_t>(system.numberOfIntegerMoleculesPerComponent[system.tmmcComponent()]),
+             .block = static_cast<std::uint32_t>(block),
+             .weight = weight});
+}
+
+void ReweightedHistogram::mergeSamplesOfLastBlock(std::vector<Sample>& samples, double energyCellWidth)
+{
+  if (samples.empty()) return;
+
+  // the samples are stored in the order of the production run, and with that in the order of the blocks
+  const std::uint32_t block = samples.back().block;
+  const auto first = std::ranges::find_if(samples.rbegin(), samples.rend(), [block](const Sample& sample)
+                                          { return sample.block != block; }).base();
+
+  auto cell = [energyCellWidth](const Sample& sample)
+  { return static_cast<std::int64_t>(std::floor(sample.energy / energyCellWidth)); };
+  std::sort(first, samples.end(),
+            [](const Sample& a, const Sample& b)
+            { return std::tie(a.numberOfMolecules, a.energy) < std::tie(b.numberOfMolecules, b.energy); });
+
+  auto merged = first;
+  std::int64_t mergedCell = cell(*first);
+  for (auto it = std::next(first); it != samples.end(); ++it)
+  {
+    const std::int64_t currentCell = cell(*it);
+    if (it->numberOfMolecules == merged->numberOfMolecules && currentCell == mergedCell)
+    {
+      merged->weight += it->weight;
+      merged->energy += (it->energy - merged->energy) * it->weight / merged->weight;
+    }
+    else
+    {
+      *(++merged) = *it;
+      mergedCell = currentCell;
+    }
+  }
+  samples.erase(std::next(merged), samples.end());
+}
+
 void ReweightedHistogram::performReplicaCycle(std::size_t replicaId, SimulationStage stage, std::size_t currentBlock)
 {
   System& system = systems[replicaId];
@@ -837,6 +912,19 @@ void ReweightedHistogram::performReplicaCycle(std::size_t replicaId, SimulationS
         MC_Moves::performRandomMoveProduction(rng, system, system, selectedComponent, fractionalMoleculeSystem,
                                               currentBlock);
         ++stepsPerReplica[replicaId];
+
+        // A fractional molecule only counts once it is fully decoupled. Its partial interactions are already inside
+        // runningEnergies while it is absent from numberOfIntegerMoleculesPerComponent, so at any intermediate
+        // lambda the pair would carry the energy of N molecules plus a fraction against a count of N. At lambda = 0
+        // the configuration is an ordinary N-molecule one.
+        //
+        // Lambda is decoupled on only a small share of the steps, so every step is examined, whether the move was
+        // accepted or not: a sample on arrival at lambda = 0 only would select the configurations by the outcome of
+        // the move. The steps of one cycle are strongly correlated; together they count for at most one cycle.
+        if (hasAnyFractionalMolecule(system) && fractionalMoleculesAreDecoupled(system))
+        {
+          recordReweightingSample(replicaId, currentBlock, 1.0 / static_cast<double>(numberOfStepsPerCycle));
+        }
         break;
     }
 
@@ -1145,49 +1233,18 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
                 // the force-based RDF needs the full gradients, which the moves leave out: sampled as in MonteCarlo
                 if (system.forceBasedRDFSampleDue(cycle)) system.sampleForceBasedRDFWithFullGradients(cycle, estimation.currentBin);
 
-                // the raw (N, U) reweighting sample of this replica: the molecule count of the
-                // single adsorbate component and the potential energy, tagged with the block.
-                //
-                // A CFCMC fractional molecule only counts once it is fully decoupled. Its partial
-                // interactions are already inside runningEnergies while it is absent from
-                // numberOfIntegerMoleculesPerComponent, so at any intermediate lambda the pair
-                // would carry the energy of N molecules plus a fraction against a count of N, and
-                // WHAM would bin those shifted energies as if they belonged to the N-molecule
-                // state. At lambda = 0 the configuration is an ordinary N-molecule one.
-                // Lambda is decoupled on only a small share of cycles, so when a fractional
-                // molecule exists every decoupled configuration is taken instead of every nth
-                // cycle. Applying both gates at once starved the analysis: on FER most replicas
-                // ended a 10000-cycle production run with no samples at all.
-                const bool anyFractionalMolecule =
-                    std::ranges::any_of(system.components, [](const Component& component)
-                                        { return component.hasFractionalMolecule; });
-                // Every lambda coordinate of the component has to be at bin 0: besides the GC fractional molecule
-                // a component may carry pair-swap, group-swap, or Gibbs fractional molecules with their own
-                // lambda histograms (an unused histogram stays at bin 0).
-                const bool fractionalMoleculesAreDecoupled = std::ranges::all_of(
-                    system.components,
-                    [](const Component& component)
-                    {
-                      return !component.hasFractionalMolecule ||
-                             (component.lambdaGC.currentBin == 0uz && component.lambdaPairSwap.currentBin == 0uz &&
-                              component.lambdaPairSwapCB.currentBin == 0uz &&
-                              component.lambdaGroupSwap.currentBin == 0uz &&
-                              component.lambdaGroupSwapCB.currentBin == 0uz &&
-                              component.lambdaGibbs.currentBin == 0uz);
-                    });
-                if (anyFractionalMolecule ? fractionalMoleculesAreDecoupled
-                                          : cycle % sampleReweightingEvery == 0uz)
+                // the raw (N, U) reweighting sample of this replica. With a fractional molecule the samples are
+                // taken at every inner step (see performReplicaCycle).
+                if (!hasAnyFractionalMolecule(system))
                 {
-                  // at lambda = 0 the fractional molecule still carries its intramolecular energy
-                  const double sampleEnergy =
-                      system.runningEnergies.potentialEnergy() -
-                      (anyFractionalMolecule ? fractionalMoleculesIntraEnergy(system) : 0.0);
-                  reweightingSamples[replicaId].push_back(
-                      Sample{.energy = sampleEnergy,
-                             .numberOfMolecules =
-                                 static_cast<std::uint32_t>(
-                                     system.numberOfIntegerMoleculesPerComponent[system.tmmcComponent()]),
-                             .block = static_cast<std::uint32_t>(estimation.currentBin)});
+                  if (cycle % sampleReweightingEvery == 0uz)
+                  {
+                    recordReweightingSample(replicaId, estimation.currentBin, 1.0);
+                  }
+                }
+                else if ((cycle + 1uz) % mergeSamplesEvery == 0uz)
+                {
+                  mergeSamplesOfLastBlock(reweightingSamples[replicaId], mergeEnergyCellWidth / system.beta);
                 }
 
                 // analysis-property files (RDFs, density grid, histograms, molecule properties);
@@ -1504,12 +1561,12 @@ void ReweightedHistogram::performReweightingAnalysis()
   std::print(stream, "Multiple-histogram reweighting (WHAM) analysis\n");
   std::print(stream, "========================================================================================================================\n\n");
 
-  std::size_t totalNumberOfSamples = 0uz;
+  double totalNumberOfSamples = 0.0;
   for (const std::vector<Sample>& samples : reweightingSamples)
   {
-    totalNumberOfSamples += samples.size();
+    for (const Sample& sample : samples) totalNumberOfSamples += sample.weight;
   }
-  if (totalNumberOfSamples == 0uz)
+  if (!(totalNumberOfSamples > 0.0))
   {
     whamConverged = false;  // nothing was solved: an empty analysis is not a converged one
     whamResidual = 0.0;
@@ -1605,10 +1662,10 @@ void ReweightedHistogram::performReweightingAnalysis()
         binSampledBy.emplace_back(numberOfReplicas * numberOfBlocks, false);
       }
       const std::size_t binId = it->second;
-      binEnergySum[binId] += sample.energy;
-      binBlockCounts[binId][sample.block] += 1.0;
+      binEnergySum[binId] += sample.weight * sample.energy;
+      binBlockCounts[binId][sample.block] += sample.weight;
       binSampledBy[binId][stateId * numberOfBlocks + sample.block] = true;
-      stateBlockCounts[stateId][sample.block] += 1.0;
+      stateBlockCounts[stateId][sample.block] += sample.weight;
     }
   }
   const std::size_t numberOfBins = binIds.size();
@@ -1986,7 +2043,12 @@ void ReweightedHistogram::performReweightingAnalysis()
   whamResidual = residual;
   whamConverged = residual <= whamTolerance && convergence.connected;
 
-  std::print(stream, "    pooled samples:          {}\n", totalNumberOfSamples);
+  std::print(stream, "    pooled samples:          {:.0f}\n", totalNumberOfSamples);
+  if (hasAnyFractionalMolecule(systems.front()))
+  {
+    std::print(stream, "    configurations sampled:  {:.0f} (inner steps at λ = 0; {} steps count as one sample)\n",
+               totalNumberOfSamples * static_cast<double>(numberOfStepsPerCycle), numberOfStepsPerCycle);
+  }
   std::print(stream, "    occupied (N, U) bins:    {} ({} energy bins, deltaU = {:.6e} [K])\n", numberOfBins,
              numberOfEnergyBins, Units::EnergyToKelvin * deltaEnergy);
   std::print(stream, "    WHAM iterations:         {} (residual {:.3e}, tolerance {:.3e}, max {})\n\n", iterations,
@@ -3060,6 +3122,16 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Reweig
   archive << rh.randoms;
 
   archive << rh.reweightingSamples;
+  {
+    std::vector<std::vector<double>> weights;
+    for (const std::vector<ReweightedHistogram::Sample>& samples : rh.reweightingSamples)
+    {
+      std::vector<double>& replicaWeights = weights.emplace_back();
+      replicaWeights.reserve(samples.size());
+      for (const ReweightedHistogram::Sample& sample : samples) replicaWeights.push_back(sample.weight);
+    }
+    archive << weights;
+  }
 
   archive << rh.stepsPerReplica;
   archive << rh.absoluteCycleOffset;
@@ -3151,6 +3223,18 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ReweightedHi
   archive >> rh.randoms;
 
   archive >> rh.reweightingSamples;
+  if (versionNumber >= 3)
+  {
+    std::vector<std::vector<double>> weights;
+    archive >> weights;
+    for (std::size_t i = 0; i < rh.reweightingSamples.size(); ++i)
+    {
+      for (std::size_t j = 0; j < rh.reweightingSamples[i].size(); ++j)
+      {
+        rh.reweightingSamples[i][j].weight = weights.at(i).at(j);
+      }
+    }
+  }
 
   archive >> rh.stepsPerReplica;
   archive >> rh.absoluteCycleOffset;
