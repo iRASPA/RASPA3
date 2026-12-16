@@ -20,7 +20,7 @@ READER = "input_reader.cpp"
 PLAN = "mbx/acceleration_plan.inc"
 TUNER = "mbx/autotune.inc"
 PREFIX = {
-    "p": PLAN, "i": READER, "e": "mbx/engine.cpp", "s": "system.cpp",
+    "p": PLAN, "i": READER, "e": "mbx/engine.cpp", "s": "system.cpp", "m": "mbx/system_mbx.cpp",
     "d": "drivers/monte_carlo.cpp", "b": "mbx/mbx_grand_block.hpp",
     "w": "mbx/gpu-pme/full-electrostatics/full_water.cu",
     "a": "mbx/gpu-pme/energy-terms/accepted_pair_pip.cu",
@@ -31,7 +31,7 @@ PREFIX = {
 # Source needles are intentionally specific. Missing references break the audit.
 RULES = """
 UseMBX|model|s:return usesMBX() ? computeMBXEnergies|Explicit target selection. High-level presets require UseMBX in MC or single-box TMMC.
-MBXSettingsFile|model|s:mbx.energyAndGradients(|MBX potential and numerical settings. Never switch models for speed.
+MBXSettingsFile|model|m:mbx.energyAndGradients(|MBX potential and numerical settings. Never switch models for speed.
 MBXAcceleration|selector|p:choice("MBXAcceleration"|Policy selection. No preset without a high-level key. Custom delegates to individual controls.
 MBXDevice|selector|p:const bool explicitGPU|Auto tests CUDA availability. Explicit CUDA requires the companion. CPU suppresses automatic GPU execution.
 MBXElectrostatics|selector|p:const bool requestedESP|PME by default. ESP needs explicit selection, model and solver support and CUDA.
@@ -43,20 +43,20 @@ MBXGPUGeneratedPIPs|local|e:slot.generatedPIPs, slot.genericLocalClusters|Explic
 MBXGPUGeneratedPIPGradients|gradients|mbx/gpu-pme/prepare.py:gpu_generated_pip_gradients|Explicit gradients in patched MBX. Built-in parameters only.
 MBXMolecularPCG|solver|e:options.mixedMolecularPCG|Native MBX operator with molecular blocks for requested MolecularPCG when no dedicated CUDA solver applies. Requires CG and mutual induction.
 MBXGPUMixedDipoleField|solver|e:options.gpuMixedDipoleField|Reader defaults on with native molecular PCG and GPU PME. Requires MBXMolecularPCG.
-MBXUseGPUPME|device|s:if (mbxUseGPUPME) MBXEngine|CUDA availability test. Does not imply full real-space GPU execution.
-MBXCacheFrameworkField|cache|s:return system.mbxCacheFrameworkField|Framework plus cache policy. Dedicated guest CUDA needs rigid host and cached site field.
+MBXUseGPUPME|device|m:if (mbxUseGPUPME) MBXEngine|CUDA availability test. Does not imply full real-space GPU execution.
+MBXCacheFrameworkField|cache|m:return system.mbxCacheFrameworkField|Framework plus cache policy. Dedicated guest CUDA needs rigid host and cached site field.
 MBXReuseStateEnergy|cache|e:options.reuseEnergies && facts|Cache policy. MBX memo checks model and finite coordinates before reuse.
-MBXReuseFrameworkSiteFields|cache|s:.reuseSiteFields =|Framework, cache and host field. Only identical site positions can reuse host values.
+MBXReuseFrameworkSiteFields|cache|m:.reuseSiteFields =|Framework, cache and host field. Only identical site positions can reuse host values.
 MBXCBMCBlockLength|sampling|b:system.mbxCBMCBlockLength|Manual block length. No change of the chain by tuning.
 TrackMBXInductionFraction|report|d:reader.trackMBXInductionFraction|One MBX MC system. Optional observable.
 MBXBlockWasteRecycling|sampling|d:reader.mbxBlockWasteRecycling|Single MC system with a fixed induction block. Estimator choice.
 MBXBlockGuestEwald|sampling|b:mbxBlockGuestEwald.value_or|Manual eligible guest block path. Not a GPU PME tuning parameter.
 MBXBlockDuringEquilibration|sampling|d:const bool equilibrationBlocks|Manual. Requires a configured block.
-MBXDelayedAcceptance|sampling|s:if (mbxDelayedAcceptance)|Reader default true. Trial algorithm fixed by user and move support.
+MBXDelayedAcceptance|sampling|m:if (mbxDelayedAcceptance)|Reader default true. Trial algorithm fixed by user and move support.
 MBXVolumeDelayedAcceptance|sampling|mc_moves/system/volume.cpp:system.mbxVolumeDelayedAcceptance|Requires global DA. Reader defaults to direct volume acceptance.
-MBXFlexibleWater|model|s:if (mbxFlexibleWater && (framework|Explicit bulk water geometry. Incompatible with TMMC.
+MBXFlexibleWater|model|m:if (mbxFlexibleWater && (framework|Explicit bulk water geometry. Incompatible with TMMC.
 MBXPolarization|model|i:mbx["raspa_permanent_only"] = true|Default true. False removes direct and mutual polarization for built-in rigid co2 in a rigid framework with dedicated CUDA PME and no induction block.
-MBXMutualInduction|model|s:if (!mbxMutualInduction)|Default true. False retains direct polarization and conflicts with MBXPolarization=false.
+MBXMutualInduction|model|m:if (!mbxMutualInduction)|Default true. False retains direct polarization and conflicts with MBXPolarization=false.
 MBXGPUCBMCTrialEnergies|CBMC|cbmc/energy/external_energy.cpp:mbxGPUCBMCTrialEnergies|CUDA and at least one compatible rigid CBMC component, compatible FF and box, no external field or applicable interpolation grid.
 MBXGPUCBMCResidentGuests|CBMC|g:mbxGPUCBMCResidentGuests|Manual. Requires GPU trial energies. Guest data must remain valid after updates.
 MBXGPUCBMCBufferedTransfers|CBMC|g:mbxGPUCBMCBufferedTransfers|Requires selected GPU trial energies.
@@ -91,7 +91,7 @@ MBXGPUCompactDimerList|local|e:slot.gpuCompactDimerList =|Manual. Requires GPU d
 MBXGPUInductionMolecularPCG|solver|e:savedPCG =|Dedicated CUDA support and mutual induction. Model-dependent default. Distinct from native molecular PCG.
 MBXGPUFP32DefectCorrection|numerics|w:mbx_gpu::fp32DefectCorrection|Experimental explicit molecular PCG. Changes inner arithmetic. Never infer support from device name.
 MBXGPUHylleraasEnergy|numerics|w:const bool variational=|Explicit variational energy estimator after molecular PCG convergence. Does not alter the stopping test.
-MBXPCGLogEvery|report|s:mbxMCAcceleration.pcgLogEvery|Explicit molecular trial diagnostics with Hylleraas or defect correction. Re-enter after binary restart.
+MBXPCGLogEvery|report|m:mbxMCAcceleration.pcgLogEvery|Explicit molecular trial diagnostics with Hylleraas or defect correction. Re-enter after binary restart.
 MBXESPValidationEvery|report|e:if (options.espValidationEvery|Optional CPU PME reference checks for ESP. Adds wall time.
 MBXESPWarningThreshold|report|e:statistics.espEnergy.observe|Comparison threshold in kcal/mol per box. Does not set solver tolerance.
 MBXGPUInductionStreamOverlap|solver|e:savedOverlap =|Full CUDA molecular PCG or native co2cm590 CG. Framework water excluded from automatic overlap.
@@ -133,7 +133,7 @@ MBXWaterTrimerIncidentList|local|e:slot.waterTrimerIncidentList =|GPU water trim
 MBXGPUWaterTrimerParallelPIP|local|e:slot.gpuWaterTrimerParallelPIP =|GPU water trimers. Parallel polynomial evaluation.
 MBXGPUPackedTermResults|local|e:slot.gpuPackedTermResults &&|Water and CO2 presets need fused dimer rows, GPU real and reciprocal dispersion. Water needs GPU trimers. CO2 needs local monomer energy, disabled 4B and either no 3B (co2cm590) or the device CO2 trimer ledger.
 MBXGPUFusedDimerRows|local|e:slot.gpuFusedDimerRows =|GPU accepted dimers and device list without incremental sums or compact lists.
-MBXPerformanceSummary|report|drivers/mbx_production_performance.ixx:requested.find("MBXPerformanceSummary")|Enabled by reader default with MBX. Reports normalized production timings.
+MBXPerformanceSummary|report|mbx/mbx_production_performance.ixx:requested.find("MBXPerformanceSummary")|Enabled by reader default with MBX. Reports normalized production timings.
 MBXWriteProductionFrames|report|s:requested.find("MBXWriteProductionFrames")|Explicit ordinary MC without pending block.
 MBXKeepCacheOnCheckpointWrite|io|s:if (s.mbxMCAcceleration.keepCacheOnCheckpointWrite)|Explicit checkpoint write policy. Not a promise that runtime caches survive loading.
 MBXBufferedEnergyLog|io|s:if (!mbxMCAcceleration.bufferedEnergyLog|Explicit buffering. Checkpoint writing flushes the sink.
@@ -142,25 +142,25 @@ MBXGPUWaterPairTensorReuse|solver|w:const bool reuseTensors =|Bulk water cache, 
 MBXGPUWaterPermanentPairReuse|solver|w:bool reusePermanent =|Requires water tensor reuse. Applies current site charges.
 MBXGPUCO2SplineReuse|solver|e:savedSpline =|CO2 reciprocal spline reuse. Selected for permanent-only rigid framework CO2. Environment fallback.
 MBXGPUInductionBatchedChecks|solver|e:savedBatched =|Bulk molecular PCG. Check fixed polling before scheduling a batched test.
-MBXGPUFlexibleWaterElectrostatics|solver|s:.gpuFlexibleWaterElectrostatics =|Flexible bulk water full CUDA. Cannot request as a rigid water switch.
-MBXGPUFlexibleWaterPressureVirial|solver|s:if (mbxGPUFlexibleWaterPressureVirial|Required by flexible ESP. Rigid ESP enables scalar pressure independently. Opt-in for rigid bulk PME water on the CUDA trial backend with the local GPU probe route. Persistent per-endpoint probe engines.
-MBXGPURigidWaterPressureVirial|solver|s:if (mbxGPURigidWaterPressureVirial &&|Auto for eligible fixed-N rigid bulk MB-pol PME. Set false for the tensor. Scalar molecular virial from two volume perturbations with an independent engine. PME falls back to analytic virials for unsupported stencils.
-MBXGPUResidentWaterState|local|s:.gpuResidentWaterState = mbxMCAcceleration.gpuResidentWaterState|Opt-in fixed-N bulk water GPU molecular PCG with the accepted GPU dimer cache and GPU trimers.
-MBXGPUWaterEvaluationGraph|local|s:.gpuWaterEvaluationGraph = mbxMCAcceleration.gpuWaterEvaluationGraph|Opt-in fixed-N bulk water GPU molecular PCG with packed term results.
-MBXGPUWaterTrialRollback|local|s:.gpuWaterTrialRollback = mbxMCAcceleration.gpuWaterTrialRollback|Opt-in fixed-N bulk water GPU molecular PCG with the accepted GPU dimer cache and GPU trimers.
-MBXMinimizationBoundary|minimization|s:if (!mbxMinimizationCluster &&|Explicit box or cluster geometry.
-MBXMinimizationGPUWater|minimization|s:strainDerivative ? &virial|Periodic pure water GPU trimer terms and gradients.
-MBXMinimizationGPUWaterDimer|minimization|s:mbxMinimizationWaterTerms, &|Periodic water gradient bit 1.
-MBXMinimizationGPUWaterDispersion|minimization|s:mbxMinimizationWaterTerms, &|Periodic water gradient bit 2.
-MBXMinimizationGPUWaterElectrostatics|minimization|s:mbxMinimizationWaterTerms, &|Periodic water electrostatic gradient option.
-MBXMinimizationMolecularPCG|minimization|s:mbxMinimizationWaterTerms, &|Requires periodic GPU electrostatics.
-MBXMinimizationGPUWaterTrimer|minimization|s:mbxMinimizationGPUWaterTrimerCalls.get()|Isolated three-water cluster only.
+MBXGPUFlexibleWaterElectrostatics|solver|m:.gpuFlexibleWaterElectrostatics =|Flexible bulk water full CUDA. Cannot request as a rigid water switch.
+MBXGPUFlexibleWaterPressureVirial|solver|m:if (mbxGPUFlexibleWaterPressureVirial|Required by flexible ESP. Rigid ESP enables scalar pressure independently. Opt-in for rigid bulk PME water on the CUDA trial backend with the local GPU probe route. Persistent per-endpoint probe engines.
+MBXGPURigidWaterPressureVirial|solver|m:if (mbxGPURigidWaterPressureVirial &&|Auto for eligible fixed-N rigid bulk MB-pol PME. Set false for the tensor. Scalar molecular virial from two volume perturbations with an independent engine. PME falls back to analytic virials for unsupported stencils.
+MBXGPUResidentWaterState|local|m:.gpuResidentWaterState = mbxMCAcceleration.gpuResidentWaterState|Opt-in fixed-N bulk water GPU molecular PCG with the accepted GPU dimer cache and GPU trimers.
+MBXGPUWaterEvaluationGraph|local|m:.gpuWaterEvaluationGraph = mbxMCAcceleration.gpuWaterEvaluationGraph|Opt-in fixed-N bulk water GPU molecular PCG with packed term results.
+MBXGPUWaterTrialRollback|local|m:.gpuWaterTrialRollback = mbxMCAcceleration.gpuWaterTrialRollback|Opt-in fixed-N bulk water GPU molecular PCG with the accepted GPU dimer cache and GPU trimers.
+MBXMinimizationBoundary|minimization|m:if (!mbxMinimizationCluster &&|Explicit box or cluster geometry.
+MBXMinimizationGPUWater|minimization|m:strainDerivative ? &virial|Periodic pure water GPU trimer terms and gradients.
+MBXMinimizationGPUWaterDimer|minimization|m:mbxMinimizationWaterTerms, &|Periodic water gradient bit 1.
+MBXMinimizationGPUWaterDispersion|minimization|m:mbxMinimizationWaterTerms, &|Periodic water gradient bit 2.
+MBXMinimizationGPUWaterElectrostatics|minimization|m:mbxMinimizationWaterTerms, &|Periodic water electrostatic gradient option.
+MBXMinimizationMolecularPCG|minimization|m:mbxMinimizationWaterTerms, &|Requires periodic GPU electrostatics.
+MBXMinimizationGPUWaterTrimer|minimization|m:mbxMinimizationGPUWaterTrimerCalls.get()|Isolated three-water cluster only.
 """
 
 for family in ("Electrostatics", "Dispersion"):
     for param in ("EwaldAlpha", "GridDensity", "SplineOrder"):
         option = "MBX" + param + family
-        RULES += f'{option}|numerics|s:"{option}"|Explicit MBX {family.lower()} override. Keep fixed across candidates.\n'
+        RULES += f'{option}|numerics|m:"{option}"|Explicit MBX {family.lower()} override. Keep fixed across candidates.\n'
 
 # Quoted MBX literals in production sources, excluding status labels and test controls.
 ENV = """

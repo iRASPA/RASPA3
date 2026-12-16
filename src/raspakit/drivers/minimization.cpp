@@ -111,7 +111,7 @@ struct WaterDerivativeStatsMerge
   }
 };
 
-#include "mbx_lbfgs.inc"
+#include "mbx/mbx_lbfgs.inc"
 
 bool useNegativeModeEscape(BakerStep& step, std::span<const double> gradient, const MinimizationOptions& options)
 {

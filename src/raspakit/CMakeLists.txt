@@ -160,7 +160,13 @@ target_include_directories(${PROJECT_NAME} PRIVATE ${FFTW3_INCLUDE_DIR})
 # The MBX many-body potentials: the 'mbx_engine' module is the only place that touches MBX. Its implementation
 # (mbx/engine.cpp) includes the MBX headers and calls the library the root CMakeLists.txt provides when BUILD_MBX
 # is set; mbx/unavailable.cpp refuses an MBX calculation otherwise.
-target_sources(${PROJECT_NAME} PUBLIC FILE_SET CXX_MODULES FILES ${PROJECT_SOURCE_DIR}/mbx/mbx_engine.ixx)
+target_sources(${PROJECT_NAME} PUBLIC FILE_SET CXX_MODULES FILES
+               ${PROJECT_SOURCE_DIR}/mbx/mbx_engine.ixx
+               ${PROJECT_SOURCE_DIR}/mbx/mbx_production_performance.ixx
+               ${PROJECT_SOURCE_DIR}/mbx/mbx_proposal_performance.ixx
+               ${PROJECT_SOURCE_DIR}/mbx/mbx_scope_diagnostics.ixx)
+# The MBX members of System, compiled with and without BUILD_MBX.
+target_sources(${PROJECT_NAME} PRIVATE mbx/system_mbx.cpp)
 if(BUILD_MBX)
   target_compile_definitions(${PROJECT_NAME} PUBLIC BUILD_MBX)
   # Only the independent candidate loop needs OpenMP flags: keep all module interfaces identical.
