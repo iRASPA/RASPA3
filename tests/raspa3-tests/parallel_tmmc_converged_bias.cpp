@@ -5,6 +5,8 @@
 import std;
 
 import archive;
+import double3;
+import json;
 import atom;
 import forcefield;
 import component;
@@ -14,9 +16,7 @@ import parallel_tmmc;
 import mc_moves_move_types;
 import mc_moves_probabilities;
 
-// A window of the parallel transition-matrix driver whose Wang-Landau step became small in equilibration keeps its
-// bias fixed for all of production; a window that has not converged goes on as before (Wang-Landau for a quarter of
-// production, then the transition-matrix bias) and is reported.
+// Production freezes every window. The step at the end of equilibration remains available for diagnostics.
 
 namespace
 {
@@ -130,7 +130,7 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, a_converged_bias_is_fixed_in_production)
   }
 
   simulation.output();
-  EXPECT_FALSE(combinedOutput().contains("before the bias had converged"));
+  EXPECT_FALSE(combinedOutput().contains("above the Wang-Landau target"));
 }
 
 TEST(PARALLEL_TMMC_CONVERGED_BIAS, an_unconverged_bias_is_reported)
@@ -143,9 +143,13 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, an_unconverged_bias_is_reported)
   simulation.run();
 
   EXPECT_EQ(simulation.unconvergedWalkers().size(), simulation.systems.size());
-  // the scheme of an unconverged window is the one without a fixed bias
-  for (const System& walker : simulation.systems) EXPECT_FALSE(walker.tmmc.useWangLandau);
-  EXPECT_TRUE(combinedOutput().contains("before the bias had converged"));
+  for (const System& walker : simulation.systems) EXPECT_TRUE(walker.tmmc.wangLandauBiasIsFixed());
+  for (const auto& status : simulation.outputJson["output"]["tmmc"]["wangLandau"])
+  {
+    EXPECT_TRUE(status.at("fixedInProduction").get<bool>());
+    EXPECT_FALSE(status.at("targetMet").get<bool>());
+  }
+  EXPECT_TRUE(combinedOutput().contains("above the Wang-Landau target"));
 }
 
 TEST(PARALLEL_TMMC_CONVERGED_BIAS, the_wang_landau_steps_are_restored_from_a_restart_file)
@@ -170,4 +174,66 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, the_wang_landau_steps_are_restored_from_a_res
   EXPECT_DOUBLE_EQ(restored.wangLandauTarget, 3.0e-5);
   EXPECT_EQ(restored.equilibrationWangLandauSteps, original.equilibrationWangLandauSteps);
   EXPECT_EQ(restored.unconvergedWalkers(), std::vector<std::size_t>{1uz});
+}
+
+TEST(PARALLEL_TMMC_CONVERGED_BIAS, window_overlap_uses_independent_production_rows_at_each_temperature)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_overlap"));
+  System system = makeSwappingSystem();
+  system.tmmc.maxMacrostate = 16;
+  ParallelTMMC simulation(system, {300.0, 320.0}, makeParameters());
+  simulation.setup();
+  for (System& walker : simulation.systems)
+  {
+    auto& rows = walker.tmmc.cmatrix;
+    // The snapshots differ from zero to check that pre-production counts are subtracted.
+    simulation.productionStartCollectionMatrices.emplace_back(rows.size(), double3(2.0, 4.0, 2.0));
+    std::ranges::fill(rows, double3(3.0, 12.0, 3.0));
+  }
+  auto& right = simulation.systems[1].tmmc;
+  const std::size_t first = right.minMacrostate;
+  ASSERT_GT(first, 0uz);
+  ASSERT_GE(simulation.systems[0].tmmc.maxMacrostate, first + 3uz);
+  // A missing reverse probability on the first shared link must not hide the next disagreement.
+  right.cmatrix[1] = double3(2.0, 10.0, 6.0);
+  simulation.performTransitionMatrixAnalysis();
+  simulation.stream.flush();
+  const auto& pairs = simulation.outputJson.at("output").at("tmmc").at("windowOverlap");
+  ASSERT_EQ(pairs.size(), 2uz);
+  EXPECT_EQ(pairs[0].at("temperature"), 300.0);
+  EXPECT_EQ(pairs[0].at("disagreements"), 1);
+  EXPECT_EQ(pairs[0].at("compared").get<std::size_t>() + 1uz, pairs[0].at("shared"));
+  const auto& links = pairs[0].at("increments");
+  EXPECT_TRUE(links[0].at("right").is_null());
+  EXPECT_EQ(links[1].at("N"), first + 1uz);
+  EXPECT_NEAR(links[1].at("left").get<double>(), 0.0, 1e-12);
+  EXPECT_NEAR(links[1].at("right").get<double>(), std::log(4.0), 1e-12);
+  EXPECT_EQ(pairs[1].at("temperature"), 320.0);
+  EXPECT_EQ(pairs[1].at("compared"), pairs[1].at("shared"));
+  EXPECT_EQ(pairs[1].at("disagreements"), 0);
+  EXPECT_TRUE(combinedOutput().contains("WARNING: window overlap disagreement"));
+  EXPECT_TRUE(combinedOutput().contains("WARNING: incomplete window overlap"));
+}
+
+TEST(PARALLEL_TMMC_CONVERGED_BIAS, overlap_requires_every_lambda_link_in_both_windows)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_overlap_lambda"));
+  ParallelTMMC simulation(makeSwappingSystem(), {300.0}, makeParameters());
+  simulation.setup();
+  for (System& walker : simulation.systems)
+  {
+    walker.tmmc.numberOfLambdaBins = 3;
+    walker.tmmc.initialize();
+    auto& rows = walker.tmmc.cmatrix;
+    simulation.productionStartCollectionMatrices.push_back(rows);
+    std::ranges::fill(rows, double3(1.0, 8.0, 1.0));
+  }
+  auto& rows = simulation.systems[1].tmmc.cmatrix;
+  rows[1] = double3(1.0, 5.0, 4.0);
+  rows[4] = double3(1.0, 9.0, 0.0);
+  simulation.performTransitionMatrixAnalysis();
+  const auto& pair = simulation.outputJson.at("output").at("tmmc").at("windowOverlap").at(0);
+  EXPECT_EQ(pair.at("disagreements"), 1);
+  EXPECT_NEAR(pair.at("increments")[0].at("right").get<double>(), std::log(4.0), 1e-12);
+  EXPECT_TRUE(pair.at("increments")[1].at("right").is_null());
 }

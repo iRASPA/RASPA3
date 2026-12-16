@@ -215,6 +215,8 @@ TEST(AUTOMATIC_EQUILIBRATION, the_limit_ends_an_equilibration_that_does_not_conv
   EXPECT_EQ(simulation.numberOfEquilibrationCycles, 120uz);
   EXPECT_EQ(simulation.absoluteCycleOffset, 225uz);
   EXPECT_FALSE(simulation.unconvergedWalkers().empty());
+  EXPECT_FALSE(simulation.equilibrationHasConverged());
+  for (const System& walker : simulation.systems) EXPECT_TRUE(walker.tmmc.wangLandauBiasIsFixed());
 }
 
 TEST(AUTOMATIC_EQUILIBRATION, the_input_reader_takes_auto_where_there_is_a_bias)

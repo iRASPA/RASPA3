@@ -29,11 +29,9 @@ In histogram methods the windows are joined by matching the histograms in
 their overlap, which adds an error per junction. Here that is not needed. A
 walker records the unbiased acceptance probability of every attempted
 insertion and deletion, *also of those that are rejected because they would
-leave the window*. The collection matrix of a window therefore holds correct
-transition statistics for all of its macrostates, including the two at its
-edges. Neighbouring windows share their end-point macrostate, and since the
-entries are sums over attempts, the collection matrices of all windows of
-one temperature simply add,
+leave the window*. Neighbouring windows share a range of molecule counts.
+For each temperature, the driver adds the production collection matrices
+row by row.
 
 \f[
 C(N \to M) = \sum_{w} C_w(N \to M) .
@@ -45,46 +43,59 @@ The distribution over the full range then follows from the one recursion
 \ln\Pi(N+1) = \ln\Pi(N) + \ln P(N \to N+1) - \ln P(N+1 \to N) .
 \f]
 
-There is no junction error, because there is no junction: every link of the
-chain is estimated from the pooled statistics of whichever walkers sampled
-it.
+## Checking window overlap
+
+Before pooling, the driver compares the two independent estimates of
+\f$\ln\Pi(N+1)-\ln\Pi(N)\f$ for every transition shared by neighbouring
+windows at the same temperature. Each window must have nonzero transition
+probability in both directions. For fractional molecules, this must hold for
+every link from \f$(N,0)\f$ to \f$(N+1,0)\f$.
+
+The combined text output gives the number of comparable increments and the
+largest absolute difference, including its molecule count and both estimates.
+A difference above 0.5 natural log units triggers a warning. This threshold
+serves as a practical check and has no statistical significance level.
+Missing measurements trigger a separate warning. The JSON array
+`output.tmmc.windowOverlap` lists both estimates for each shared increment,
+with `null` for missing values. The check leaves the pooled estimate unchanged.
 
 ## The walkers
 
 The macrostate range from the minimum to the maximum number of molecules is
-split into `"NumberOfWindows"` contiguous windows, and one walker is made for
+split into `"NumberOfWindows"` overlapping windows, and one walker is made for
 every (temperature, window) pair. Each walker
 
 - starts inside its window: molecules are grown up to the lower window bound,
 - runs grand-canonical Monte Carlo in its own thread, with moves that would
   leave the window rejected (after their acceptance probability has been
   recorded),
-- is flattened by its own transition-matrix bias, re-derived from its
-  collection matrix at regular intervals, with a Wang-Landau bias driving the
-  first passes,
+- learns a Wang-Landau bias during initialization and equilibration and
+  keeps it fixed throughout production,
 - does a fixed number of Monte Carlo moves per cycle, equal to the global
   maximum number of molecules, so that all walkers do the same work.
 
-The walkers never exchange anything, so the threads only meet at the
-boundaries of the stages. The collection matrix is not reset between the
-equilibration and production stages, since its entries stay valid when the
-bias changes; the final distribution uses all of it.
+The walkers sample independently. Production starts with a fresh collection
+matrix and visit histogram. Only production statistics enter the final
+distribution.
 
 ## Convergence of the bias
 
-Wang-Landau starts with a large step, which pushes a walker through the
-macrostates faster than a dense adsorbed phase relaxes. When production starts
-with such a step, \f$\ln\Pi\f$ at high loading comes out wrong, and neither a
-longer production nor the block errors show it. The step is halved each time the
-histogram of the window is flat, so the remedy is a longer equilibration:
-`"NumberOfEquilibrationCycles" : "auto"` goes on until the step of every window
-is at or below `"TMMCWangLandauTarget"` (default `1e-4`), with a limit of
-1,000,000 cycles. Argon in zeolites needed 200,000 to
-300,000 cycles for this. A window that reaches the target keeps its bias fixed
-in production. A window that does not continues to adapt
-its bias, and the output warns about it. The output lists the step of every
-window at the start of production. Compare isotherms, not only BET areas: the
-area can be right while the loading near saturation is not.
+Wang-Landau halves its step when a window's histogram is flat.
+`"NumberOfEquilibrationCycles" : "auto"` ends equilibration once every
+window reaches `"TMMCWangLandauTarget"` (default `1e-4`) or after
+1,000,000 cycles. A numeric cycle count sets a fixed equilibration length.
+
+Every window freezes its bias at the start of production, including windows
+that missed the target. The output lists their final steps and flags missed
+targets. An inaccurate bias can trap a walker in part of its window. Extend
+equilibration if this happens. Even when all windows reach the target,
+check overlap, coverage and block errors before interpreting the isotherm.
+Agreement in BET area can hide an error near saturation.
+
+When resuming an older production checkpoint that used an adaptive bias,
+the driver freezes the saved weights and warns that the retained statistics
+include adaptive sampling. Start a fresh run for entirely fixed-bias
+production data.
 
 ## Errors
 

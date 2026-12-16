@@ -23,12 +23,12 @@ import isotherm_bet;
  * 122, 064508, 2005.
  *
  * The macrostate range [MacroStateMinimumNumberOfMolecules, MacroStateMaximumNumberOfMolecules]
- * of the single adsorbate component is split into 'NumberOfWindows' contiguous windows that share
- * their endpoint macrostates. The single declared system is replicated into one walker per
+ * of the single adsorbate component is split into 'NumberOfWindows' overlapping windows.
+ * The single declared system is replicated into one walker per
  * (temperature, window) pair of the ladder 'ExternalTemperatures' x windows (a single
  * 'ExternalTemperature' gives a one-temperature run); every walker runs grand-canonical Monte
- * Carlo in its own thread, confined to its window and flattened by the transition-matrix bias
- * (updated every 'TMMCUpdateEvery' steps). The collection matrix records the unbiased acceptance
+ * Carlo in its own thread, confined to its window. Its Wang-Landau bias is fixed during
+ * production. The collection matrix records the unbiased acceptance
  * probabilities of all attempted insertions/deletions - also those rejected at the window bounds -
  * so the collection matrices of the windows of one temperature simply add up, and the macrostate
  * probability distribution ln Pi(N) over the full range follows from detailed balance:
@@ -62,7 +62,7 @@ export struct ParallelTMMCParameters
   std::size_t numberOfPreInitializationCycles{0};
   std::size_t numberOfInitializationCycles{5000};
   std::size_t numberOfEquilibrationCycles{5000};
-  /// A window whose Wang-Landau step ln f is at or below this after equilibration keeps its bias fixed.
+  /// Target for automatic equilibration and warnings. Production always uses a fixed bias.
   double wangLandauTarget{1.0e-4};
   std::size_t printEvery{5000};
   std::size_t optimizeMCMovesEvery{5000};
@@ -221,8 +221,7 @@ export struct ParallelTMMC
 
   std::size_t minMacrostate;  ///< Global minimum macrostate (molecule count).
   std::size_t maxMacrostate;  ///< Global maximum macrostate (molecule count).
-  /// Window boundaries: window w spans the macrostates [windowBoundaries[w], windowBoundaries[w+1]]
-  /// (neighboring windows share their endpoint macrostate, which stitches the collection matrices).
+  /// Partition boundaries before expanding each window to overlap its neighbors.
   std::vector<std::size_t> windowBoundaries;
 
   std::vector<System> systems;        ///< One walker per (temperature, window) pair.
@@ -233,10 +232,8 @@ export struct ParallelTMMC
   /// exclusively to its own vector.
   std::vector<std::vector<std::vector<double3>>> blockCollectionMatrices;
 
-  /// The collection matrix and visit histogram of every walker at the start of the production
-  /// stage. The collection matrix itself is never reset (its entries are unbiased acceptance
-  /// probabilities, valid across bias updates, so all statistics accumulate); these snapshots
-  /// are subtracted to obtain the production-only block increments and coverage diagnostics.
+  /// Production baselines for the collection matrix and visit histogram of every walker.
+  /// New runs start from zero. Older checkpoints can have nonzero baselines.
   std::vector<std::vector<double3>> productionStartCollectionMatrices;
   std::vector<std::vector<std::size_t>> productionStartHistograms;
 
@@ -322,8 +319,8 @@ export struct ParallelTMMC
 
   /**
    * \brief Combines the windows per temperature into the macrostate probability distribution
-   *        ln Pi(N) over the full range by reconstructing ln Pi in each window and matching
-   *        the gauge at the shared endpoint. Writes it together with the reweighted isotherms
+   *        ln Pi(N) over the full range by pooling the collection matrices after checking
+   *        the increments in overlapping windows. Writes it together with the reweighted isotherms
    *        (exact in the fugacity): the equilibrium isotherm plus the
    *        adsorption and desorption branches (conditional averages over the low-/high-density
    *        basin of Pi(N) where it is bimodal - the hysteresis loop). For bulk boxes the

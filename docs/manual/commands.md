@@ -544,7 +544,7 @@ reported separately at the end of the simulation.
     component is declared. The macrostate range
     `"MacroStateMinimumNumberOfMolecules"` to
     `"MacroStateMaximumNumberOfMolecules"` is split into `"NumberOfWindows"`
-    contiguous windows that share their endpoint macrostates, and the system
+    overlapping windows, and the system
     is replicated into one walker per (temperature, window) pair of the
     ladder `"ExternalTemperatures"` × windows (a single
     `"ExternalTemperature"` gives a one-temperature run). A cycle is a fixed
@@ -553,13 +553,11 @@ reported separately at the end of the simulation.
     window width), so every walker does the same amount of work per cycle.
     Every walker runs
     grand-canonical Monte Carlo in its own thread with its own random-number
-    stream, confined to its window and flattened by the transition-matrix
-    bias, which is re-derived from the collection matrix every
-    `"TMMCUpdateEvery"` steps (default `100000`). Each walker starts inside
-    its window: molecules are grown with CBMC up to the lower window boundary
-    (`"CreateNumberOfMolecules"` must not exceed the macrostate minimum). The
-    walkers are fully independent — there are no swaps and no barriers, so
-    the threads only join at the stage boundaries.
+    stream. It learns a Wang-Landau bias during initialization and
+    equilibration, then keeps that bias fixed throughout production.
+    Each walker starts inside its window. CBMC grows molecules up to the
+    lower window boundary (`"CreateNumberOfMolecules"` must not exceed the
+    macrostate minimum). Walkers sample independently.
 
     The collection matrix records the unbiased acceptance probabilities of
     all attempted insertions and deletions — also those rejected at the
@@ -576,10 +574,12 @@ reported separately at the end of the simulation.
     Every temperature is solved from its own walkers only, so
     temperature-dependent potentials (Feynman-Hibbs) are allowed. The error
     bars come from re-deriving ln Π from the production-only per-block
-    increments of the collection matrices. The collection matrix itself is
-    never reset (its entries are valid across bias updates), so the final
-    ln Π uses the statistics of the equilibration and production stages
-    combined.
+    increments of the collection matrices. Production starts with fresh
+    statistics. Before pooling, the driver compares each shared increment
+    between neighbouring windows at the same temperature. The combined
+    output flags missing estimates and differences above 0.5 natural log
+    units. See `output.tmmc.windowOverlap` in the combined JSON file for
+    the individual estimates.
 
     Outputs: per temperature, the macrostate distribution
     `output/lnpi_{T}.parallel_tmmc.txt` (ln Π(N) with per-block errors, the
@@ -1612,28 +1612,22 @@ reported separately at the end of the simulation.
     `"BETScoutMaximumCycles"`). Default: `false`.
 
 -   `"NumberOfWindows" : integer`\
-    For `"SimulationType" : "ParallelTMMC"`: the number of contiguous
-    macrostate windows the range `"MacroStateMinimumNumberOfMolecules"` to
-    `"MacroStateMaximumNumberOfMolecules"` is split into (the windows share
-    their endpoint macrostates). One walker (thread) is run per (temperature,
-    window) pair. Default: `1`.
+    The number of overlapping macrostate windows for `"ParallelTMMC"`.
+    Each temperature and window pair has one walker. The default is `1`.
 
 -   `"TMMCUpdateEvery" : integer`\
-    For `"SimulationType" : "ParallelTMMC"` and
-    `"MonteCarloTransitionMatrix"`: the number of Monte Carlo steps between
-    updates of the flattening transition-matrix bias (re-derived from the
-    collection matrix). Default: `100000` (`ParallelTMMC`), `1000000`
-    (`MonteCarloTransitionMatrix`).
+    In `"ParallelTMMC"` this sets the number of Monte Carlo steps between
+    updates of the per-window ln Π statistics (default `100000`). The
+    production bias stays fixed. In `"MonteCarloTransitionMatrix"` it sets
+    the interval between updates of the transition-matrix bias (default
+    `1000000`).
 
 -   `"TMMCWangLandauTarget" : floating-point-number`\
-    For `"SimulationType" : "ParallelTMMC"`: the Wang-Landau step (ln f, from
-    `1e-6` up to `1`) at or below which the bias of a window counts as
-    converged. Such a window keeps its bias fixed for the whole of production.
-    A window above it goes on adapting its bias in production, and is listed in
-    a warning: its ln Π can be wrong at high loading without large block errors.
-    Use `"NumberOfEquilibrationCycles" : "auto"`, or raise the number until the
-    warning is gone.
-    Default: `1e-4`.
+    The target Wang-Landau step (ln f) for `"ParallelTMMC"`, from `1e-6` to
+    `1`, with default `1e-4`. Automatic equilibration checks this target in
+    every window. All windows freeze their bias at the start of production.
+    The driver warns about windows that missed the target. Check their
+    coverage and overlap and extend equilibration if necessary.
 
 ### Threading and reproducibility <a name="threading-and-reproducibility"></a>
 

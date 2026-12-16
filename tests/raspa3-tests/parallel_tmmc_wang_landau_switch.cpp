@@ -13,11 +13,8 @@ import parallel_tmmc;
 import mc_moves_move_types;
 import mc_moves_probabilities;
 
-// Production of the parallel transition-matrix driver starts with the statistics emptied and Wang-Landau
-// still driving the walk; after a quarter of production the bias is rebuilt as -ln Pi from the production
-// histogram and Wang-Landau retires. A short production (fewer than four cycles) put that switch at cycle
-// zero, on the just-emptied histogram: nothing could be rebuilt, Wang-Landau was retired anyway, and its
-// un-annealed bias stayed frozen. The switch has to wait for at least one cycle of statistics.
+// A short production used to switch to a transition-matrix bias after just one cycle.
+// Neither a short equilibration nor a short production should change the bias in production.
 
 namespace
 {
@@ -61,7 +58,7 @@ System makeSwappingSystem()
 
 }  // namespace
 
-TEST(PARALLEL_TMMC_WANG_LANDAU_SWITCH, a_short_production_still_hands_the_bias_to_the_transition_matrix)
+TEST(PARALLEL_TMMC_WANG_LANDAU_SWITCH, a_short_production_never_switches_bias)
 {
   ScopedCurrentPath scratch(std::filesystem::temp_directory_path() /
                             std::format("raspa3_test_{}_parallel_tmmc_switch", test_support::uniqueSuffix()));
@@ -78,17 +75,18 @@ TEST(PARALLEL_TMMC_WANG_LANDAU_SWITCH, a_short_production_still_hands_the_bias_t
   ParallelTMMC simulation(makeSwappingSystem(), {300.0}, parameters);
   for (const System& walker : simulation.systems) ASSERT_TRUE(walker.tmmc.useWangLandau);
 
-  simulation.run();
+  simulation.setup();
+  simulation.runStage(ParallelTMMC::SimulationStage::Initialization, parameters.numberOfInitializationCycles);
+  simulation.runStage(ParallelTMMC::SimulationStage::Equilibration, parameters.numberOfEquilibrationCycles);
+  std::vector<std::vector<double>> biases;
+  for (const System& walker : simulation.systems) biases.push_back(walker.tmmc.bias);
 
+  simulation.runStage(ParallelTMMC::SimulationStage::Production, parameters.numberOfProductionCycles);
+  simulation.output();
   for (std::size_t walkerId = 0; walkerId < simulation.systems.size(); ++walkerId)
   {
     const System& walker = simulation.systems[walkerId];
-    EXPECT_FALSE(walker.tmmc.useWangLandau) << "walker " << walkerId << " never retired Wang-Landau";
-    // the bias was rebuilt from a histogram with visits in it: it is -ln Pi, not the frozen Wang-Landau bias
-    ASSERT_EQ(walker.tmmc.bias.size(), walker.tmmc.lnpi.size());
-    for (std::size_t i = 0; i < walker.tmmc.bias.size(); ++i)
-    {
-      EXPECT_DOUBLE_EQ(walker.tmmc.bias[i], -walker.tmmc.lnpi[i]) << "walker " << walkerId << ", state " << i;
-    }
+    EXPECT_TRUE(walker.tmmc.wangLandauBiasIsFixed());
+    EXPECT_EQ(walker.tmmc.bias, biases[walkerId]);
   }
 }

@@ -155,12 +155,7 @@ bool growToMacrostate(System& system, RandomNumber& rng, std::size_t target)
   return true;
 }
 
-// The collection matrix is built from acceptance probabilities of attempted moves, not from visit
-// frequencies, so it is an unbiased estimator of the transition probabilities whatever the
-// configuration it was sampled from and is kept across all stages. Dropping the initialization
-// entries strands the walker: filling a micropore from empty is the only part of the run that
-// records transitions at low N, and once they are gone the bias gives no reason to go back down,
-// while an unbiased deletion out of a filled micropore at 77 K is of order e^-40.
+// Keep the initial exploration through equilibration. Production starts with fresh statistics.
 void pinWalkerWindow(System& system, double temperature, std::size_t windowIndex, std::size_t minN, std::size_t maxN)
 {
   system.tmmc.minMacrostate = minN;
@@ -212,16 +207,15 @@ std::vector<std::size_t> tmmcWindowBoundariesWithinPacking(const std::vector<std
   return kept;
 }
 
-std::vector<double> tmmcReconstructLogPi(const std::vector<double3>& collectionMatrix, std::size_t numberOfMacrostates,
-                                         std::size_t nLambda, double logZero, double logZeroThreshold)
+static double rowTotal(const double3& row) { return row.x + row.y + row.z; }
+
+// Keep every supported increment, even in a short segment disconnected from the rest of the
+// window. Comparing these local ratios needs no common normalization between windows.
+static std::vector<double> tmmcLogIncrements(const std::vector<double3>& collectionMatrix,
+                                             std::size_t numberOfMacrostates, std::size_t nLambda,
+                                             double logZero, double logZeroThreshold)
 {
   const std::size_t nChain = collectionMatrix.size();
-  nLambda = std::max(1uz, nLambda);
-  std::vector<double> logPi(numberOfMacrostates, logZero);
-  if (numberOfMacrostates == 0uz) return logPi;
-
-  auto rowTotal = [&](std::size_t index) -> double
-  { return collectionMatrix[index].x + collectionMatrix[index].y + collectionMatrix[index].z; };
 
   // the detailed-balance increment of every chain link, ln P(i -> i+1) - ln P(i+1 -> i); a link
   // without an accepted transition in one of its directions, or out of an unvisited row, has none
@@ -229,8 +223,8 @@ std::vector<double> tmmcReconstructLogPi(const std::vector<double3>& collectionM
   for (std::size_t index = 0; index < nChain; ++index)
   {
     if (index + 1uz >= nChain) continue;
-    const double forwardTotal = rowTotal(index);
-    const double reverseTotal = rowTotal(index + 1uz);
+    const double forwardTotal = rowTotal(collectionMatrix[index]);
+    const double reverseTotal = rowTotal(collectionMatrix[index + 1uz]);
     if (collectionMatrix[index].z > 0.0 && collectionMatrix[index + 1uz].x > 0.0 && forwardTotal > 0.0 &&
         reverseTotal > 0.0)
     {
@@ -259,6 +253,20 @@ std::vector<double> tmmcReconstructLogPi(const std::vector<double3>& collectionM
     if (supported) increment[n] = sum;
   }
 
+  return increment;
+}
+
+std::vector<double> tmmcReconstructLogPi(const std::vector<double3>& collectionMatrix, std::size_t numberOfMacrostates,
+                                         std::size_t nLambda, double logZero, double logZeroThreshold)
+{
+  const std::size_t nChain = collectionMatrix.size();
+  nLambda = std::max(1uz, nLambda);
+  std::vector<double> logPi(numberOfMacrostates, logZero);
+  if (numberOfMacrostates == 0uz) return logPi;
+
+  const std::vector<double> increment =
+      tmmcLogIncrements(collectionMatrix, numberOfMacrostates, nLambda, logZero, logZeroThreshold);
+
   // ln Pi is one estimate only over a run of supported increments: nothing ties the gauge across an increment
   // that nothing supports. The recursion runs over the longest such run (of several of one length the one with
   // the most moves out of its integer states: the first one was taken, and a single visit of N = 0 on the way into
@@ -271,7 +279,7 @@ std::vector<double> tmmcReconstructLogPi(const std::vector<double3>& collectionM
   auto integerStateTotal = [&](std::size_t n) -> double
   {
     const std::size_t index = n * nLambda;
-    return index < nChain ? rowTotal(index) : 0.0;
+    return index < nChain ? rowTotal(collectionMatrix[index]) : 0.0;
   };
   std::size_t runStart = numberOfMacrostates;
   std::size_t runLength = 0uz;
@@ -547,7 +555,7 @@ void ParallelTMMC::initializeWalkers(System templateSystem)
   numberOfWalkers = numberOfTemperatures * numberOfWindows;
 
   // the macrostate windows: windowBoundaries is a partition of [min, max]; each walker is then
-  // expanded so neighboring windows overlap by several interior states (needed to gauge-match ln Π)
+  // expanded so neighboring windows can independently measure several of the same increments.
   minMacrostate = templateSystem.tmmc.minMacrostate;
   maxMacrostate = templateSystem.tmmc.maxMacrostate;
   windowBoundaries.resize(numberOfWindows + 1uz);
@@ -610,8 +618,7 @@ void ParallelTMMC::initializeWalkers(System templateSystem)
       // the conformations of the isolated molecules are Boltzmann samples at the system temperature
       Preparation::prepareConformations(system);
 
-      // the walker is confined to its (overlapped) window; the collection matrix is kept across
-      // the stages, see pinWalkerWindow
+      // Confine the walker to its overlapping window.
       const WindowRange range =
           overlappedWindow(windowIndex, numberOfWindows, minMacrostate, maxMacrostate, windowBoundaries);
       system.tmmc.minMacrostate = range.lo;
@@ -644,6 +651,9 @@ void ParallelTMMC::run()
 
 bool ParallelTMMC::equilibrationHasConverged() const
 {
+  // Freezing sets the live modification factors to zero, including those that missed the target.
+  if (!equilibrationWangLandauSteps.empty())
+    return std::ranges::all_of(equilibrationWangLandauSteps, [this](double step) { return step <= wangLandauTarget; });
   return std::ranges::all_of(systems, [this](const System& system)
                              { return system.tmmc.wangLandauFactor <= wangLandauTarget; });
 }
@@ -653,8 +663,8 @@ void ParallelTMMC::writeAutomaticEquilibration()
   // (the Wang-Landau step of every window is listed at the start of production)
   std::print(stream, "{} {} cycles\n",
              equilibrationHasConverged()
-                 ? "Automatic equilibration: the bias of every window converged after"
-                 : "WARNING: automatic equilibration reached its limit before the bias of every window converged:",
+                 ? "Automatic equilibration: every window reached the Wang-Landau target after"
+                 : "WARNING: automatic equilibration reached its limit before every window reached the Wang-Landau target:",
              numberOfEquilibrationCycles);
   std::flush(stream);
 }
@@ -863,7 +873,7 @@ void ParallelTMMC::setup()
                    tracked.name);
       }
     }
-    std::print(stream, "Bias update every:                           {} steps\n", systems.front().tmmc.updateTMEvery);
+    std::print(stream, "ln Pi statistics refreshed every:            {} steps\n", systems.front().tmmc.updateTMEvery);
     std::print(stream, "Isotherm/coexistence pressure scan:          {:.5e} - {:.5e} [Pa], {} log-spaced points\n\n",
                reweightingPressureRange.first, reweightingPressureRange.second, reweightingNumberOfPressures);
     if (nitrogenBETPressurePlan.has_value())
@@ -1023,15 +1033,7 @@ void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stag
         break;
     }
 
-    // the TMMC state sampling: the moves already recorded the unbiased acceptance probabilities
-    // into the collection matrix; here the visit histogram is updated and the flattening bias is
-    // re-derived from the collection matrix every 'TMMCUpdateEvery' steps.
-    //
-    // The bias is already built during the initialization stage. That stage is where a walker
-    // started from an empty box crosses every macrostate on its way to its equilibrium loading;
-    // biasing it there is what turns that one-way filling into a random walk over the window.
-    // Left unbiased, the walker arrives at the filling loading and stays: the equilibration stage
-    // then only ever sees the top of the range.
+    // The moves record unbiased acceptance probabilities. Count every visit, including rejections.
     const std::size_t trackedComponent = system.tmmcComponent();
     const std::size_t currentN = system.numberOfIntegerMoleculesPerComponent[trackedComponent];
     const std::size_t lambdaBin =
@@ -1041,15 +1043,8 @@ void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stag
     if (stage == SimulationStage::Initialization || stage == SimulationStage::Equilibration ||
         stage == SimulationStage::Production)
     {
-      // While Wang-Landau owns the bias (initialization, equilibration, first quarter of
-      // production) it drives the walk and adjustBias only keeps ln Pi current for the
-      // statistics files. A window that converged in equilibration keeps that bias, fixed, for
-      // all of production: visitWangLandau then changes nothing. Otherwise, after switchToTMBias (rest of production) visitWangLandau is inert
-      // and adjustBias re-derives the flattening bias from the growing collection matrix
-      // every 'tmmcUpdateEvery' steps. Either way the estimate is safe: the collection matrix
-      // is built from the unbiased acceptance probabilities, so whatever bias makes the walk
-      // ergodic, ln Pi stands.
-      system.tmmc.visitWangLandau(currentN, lambdaBin);
+      // Wang-Landau owns the bias throughout. In production adjustBias only refreshes ln Pi.
+      if (stage != SimulationStage::Production) system.tmmc.visitWangLandau(currentN, lambdaBin);
       system.tmmc.adjustBias();
     }
 
@@ -1114,6 +1109,21 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
       system.reactionLambdaClearBookkeeping();
     }
   }
+  if (stage == SimulationStage::Production && startCycle > 0uz)
+  {
+    // Older checkpoints can contain an adaptive Wang-Landau or transition-matrix bias.
+    // Preserve the saved weights and flag any statistics collected before freezing them.
+    for (std::size_t walkerId = 0; walkerId < systems.size(); ++walkerId)
+    {
+      TransitionMatrix& matrix = systems[walkerId].tmmc;
+      if (matrix.wangLandauBiasIsFixed()) continue;
+      matrix.useWangLandau = true;
+      matrix.fixWangLandauBias();
+      std::print(stream, "WARNING: walker {} resumed with its bias fixed. Earlier production samples used an adaptive bias.\n",
+                 walkerId);
+      outputJson["output"]["tmmc"]["wangLandau"][walkerId]["fixedOnResume"] = true;
+    }
+  }
   if (startCycle == 0uz && stage == SimulationStage::Production)
   {
     productionStartCollectionMatrices.resize(systems.size());
@@ -1123,25 +1133,10 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     {
       System& system = systems[walkerId];
 
-      // Drop all pre-production statistics but keep the Wang-Landau bias built so far. The
-      // recorded acceptance probabilities are formally unbiased under any applied bias, but
-      // they are conditional averages over the configurations actually visited: during the
-      // Wang-Landau exploration the molecules at low N have not yet relaxed into the deep
-      // adsorption sites, their deletion acceptances are overestimated by orders of magnitude,
-      // and because a row estimate is a heavy-tailed mean those early entries dominate it no
-      // matter how long production runs. Production therefore restarts the statistics from
-      // zero: Wang-Landau keeps driving the walk for the first quarter of production (its
-      // descents sample low N with the well-bound survivor configurations), after which the
-      // bias switches to the transition-matrix bias -ln Pi derived from those clean rows,
-      // flattening the walk so every macrostate collects comparable statistics (Errington/Shen
-      // hybrid; the switch happens inside the walker threads at wangLandauProductionCycles).
-      //
-      // That quarter is only as good as the Wang-Landau step it starts with: a large step drives the
-      // walk over N faster than the adsorbed phase relaxes, and the increments of ln Pi at high
-      // loading come out systematically too low however long production is. A window whose step
-      // became small in equilibration has a converged bias: it is fixed here and stays as it is.
+      // The collection matrix estimates conditional averages at each macrostate. Discard the
+      // exploration samples and freeze the bias even if the Wang-Landau step missed its target.
       equilibrationWangLandauSteps[walkerId] = system.tmmc.wangLandauFactor;
-      if (system.tmmc.wangLandauFactor <= wangLandauTarget) system.tmmc.fixWangLandauBias();
+      system.tmmc.fixWangLandauBias();
       system.tmmc.clearStatisticsKeepBias();
       productionStartCollectionMatrices[walkerId] = system.tmmc.cmatrix;
       productionStartHistograms[walkerId] = system.tmmc.histogram;
@@ -1184,20 +1179,20 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
                  numberOfEquilibrationCycles, wangLandauTarget);
       for (std::size_t walkerId = 0; walkerId < systems.size(); ++walkerId)
       {
-        const bool fixed = systems[walkerId].tmmc.wangLandauBiasIsFixed();
-        std::print(stream, "    walker {:4d} (temperature {:10.4f} [K], window [{}, {}]): {:.3e}, {}\n", walkerId,
-                   systems[walkerId].temperature, systems[walkerId].tmmc.minMacrostate,
-                   systems[walkerId].tmmc.maxMacrostate, equilibrationWangLandauSteps[walkerId],
-                   fixed ? "bias fixed in production" : "NOT converged, bias still adapts in production");
-        outputJson["output"]["tmmc"]["wangLandau"][walkerId] = {{"step", equilibrationWangLandauSteps[walkerId]},
+        const double step = equilibrationWangLandauSteps[walkerId];
+        std::print(stream, "    walker {:4d} (temperature {:10.4f} [K], window [{}, {}]): {:.3e}, {}bias fixed in production\n",
+                   walkerId, systems[walkerId].temperature, systems[walkerId].tmmc.minMacrostate,
+                   systems[walkerId].tmmc.maxMacrostate, step, step > wangLandauTarget ? "target missed, " : "");
+        outputJson["output"]["tmmc"]["wangLandau"][walkerId] = {{"step", step},
                                                                 {"target", wangLandauTarget},
-                                                                {"fixedInProduction", fixed}};
+                                                                {"targetMet", step <= wangLandauTarget},
+                                                                {"fixedInProduction", true}};
       }
       if (!unconvergedWalkers().empty())
       {
         std::print(stream,
-                   "    WARNING: the bias of {} of {} windows has not converged: ln Pi can be wrong there without large\n"
-                   "             block errors. Use 'NumberOfEquilibrationCycles' 'auto' or raise it (now {}).\n",
+                   "    WARNING: {} of {} windows missed the Wang-Landau target. A fixed bias can trap walkers and give\n"
+                   "             unreliable ln Pi. Extend equilibration (now {} cycles) and check window overlaps.\n",
                    unconvergedWalkers().size(), systems.size(), numberOfEquilibrationCycles);
       }
     }
@@ -1303,28 +1298,10 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
             // snapshot count restores the current block on a resume from a binary restart
             std::size_t currentBlock = blockCollectionMatrices[walkerId].size();
 
-            // (a window whose bias converged in equilibration keeps it fixed and never switches)
-            // first quarter of production: Wang-Landau keeps exploring the window while the
-            // freshly reset collection matrix fills with relaxed-configuration statistics;
-            // afterwards the bias becomes the transition-matrix bias -ln Pi derived from those
-            // rows, which flattens the walk over the whole window (on a binary-restart resume
-            // past this point the switched flag is part of the checkpointed TMMC state).
-            // At least one production cycle comes first: the switch rebuilds the bias from the
-            // production histogram, and at cycle 0 that histogram has just been emptied, so a
-            // switch there retired Wang-Landau without a bias to replace it (the un-annealed
-            // Wang-Landau bias then stayed frozen until the next 'TMMCUpdateEvery' rebuild).
-            // With a single production cycle the switch never comes and Wang-Landau keeps
-            // driving the walk; the collection matrix is unbiased under any bias.
-            const std::size_t wangLandauProductionCycles = std::max(1uz, numberOfCycles / 4uz);
-
             for (std::size_t cycle = startCycle; cycle != numberOfCycles; ++cycle)
             {
               if (stage == SimulationStage::Production)
               {
-                if (cycle == wangLandauProductionCycles && !system.tmmc.wangLandauBiasIsFixed())
-                {
-                  system.tmmc.switchToTMBias();
-                }
                 estimation.setCurrentSample(cycle);
 
                 // cumulative production-only collection-matrix snapshot at every block boundary
@@ -1525,10 +1502,7 @@ void ParallelTMMC::output()
             system.loadings = LoadingData(system.components.size(), system.numberOfIntegerMoleculesPerComponent,
                                           system.simulationBox);
 
-            // final per-walker transition-matrix statistics file, with ln Pi and the bias of the collection matrix
-            // as it stands: they were last rebuilt at a multiple of 'TMMCUpdateEvery' steps (or at the switch to
-            // the transition-matrix bias, a quarter into production), and the file held that ln Pi next to the
-            // final collection matrix and histogram
+            // Refresh ln Pi for the final partial update interval, keeping the production bias.
             system.tmmc.recomputeLnPiAndBias();
             system.tmmc.writeStatistics();
           });
@@ -1619,9 +1593,82 @@ void ParallelTMMC::output()
   json << outputJson.dump(4);
 }
 
+// Compare neighboring walkers at the same temperature before pooling their production rows.
+// The absolute tolerance is a diagnostic on the same log scale as the block-error warning.
+static void reportWindowOverlap(ParallelTMMC& driver, std::size_t temperatureIndex, double logZero,
+                                double logZeroThreshold)
+{
+  if (driver.numberOfWindows < 2uz) return;
+  const double temperature = driver.temperatures[temperatureIndex];
+  std::print(driver.stream, "Window overlap at {} K: independent increments ln Pi(N+1) - ln Pi(N), tolerance {}\n",
+             temperature, poorlyConvergedIncrementError);
+  auto increments = [&](std::size_t window)
+  {
+    const std::size_t walker = driver.walkerIndex(temperatureIndex, window);
+    const TransitionMatrix& matrix = driver.systems[walker].tmmc;
+    return tmmcLogIncrements(driver.productionCollectionMatrix(walker), matrix.numberOfMoleculeStates(),
+                             matrix.lambdaBinCount(), logZero, logZeroThreshold);
+  };
+
+  std::vector<double> left = increments(0uz);
+  for (std::size_t w = 1; w < driver.numberOfWindows; ++w)
+  {
+    std::vector<double> right = increments(w);
+    const TransitionMatrix& a = driver.systems[driver.walkerIndex(temperatureIndex, w - 1uz)].tmmc;
+    const TransitionMatrix& b = driver.systems[driver.walkerIndex(temperatureIndex, w)].tmmc;
+    const std::size_t first = std::max(a.minMacrostate, b.minMacrostate);
+    const std::size_t last = std::min(a.maxMacrostate, b.maxMacrostate);
+    const std::size_t shared = last > first ? last - first : 0uz;
+    std::size_t compared = 0uz;
+    std::size_t disagreements = 0uz;
+    double largest = 0.0;
+    std::size_t worst = first;
+    nlohmann::json links = nlohmann::json::array();
+    for (std::size_t n = first; n < last; ++n)
+    {
+      const double x = left[n - a.minMacrostate];
+      const double y = right[n - b.minMacrostate];
+      nlohmann::json link = {{"N", n}, {"left", nullptr}, {"right", nullptr}};
+      if (x > logZeroThreshold) link["left"] = x;
+      if (y > logZeroThreshold) link["right"] = y;
+      links.push_back(std::move(link));
+      if (x <= logZeroThreshold || y <= logZeroThreshold) continue;
+      ++compared;
+      const double difference = std::abs(x - y);
+      if (difference > poorlyConvergedIncrementError) ++disagreements;
+      if (difference > largest || compared == 1uz)
+      {
+        largest = difference;
+        worst = n;
+      }
+    }
+
+    std::print(driver.stream, "    windows {} and {}: {}/{} shared increments measured in both, {} above tolerance",
+               w - 1uz, w, compared, shared, disagreements);
+    if (compared > 0uz)
+    {
+      std::print(driver.stream, ", largest difference {:.4g} at N = {} ({:.4g} vs {:.4g})", largest, worst,
+                 left[worst - a.minMacrostate], right[worst - b.minMacrostate]);
+    }
+    std::print(driver.stream, "\n");
+    if (disagreements > 0uz)
+      std::print(driver.stream, "    WARNING: window overlap disagreement. Check sampling in both windows.\n");
+    if (compared == 0uz || compared < shared)
+      std::print(driver.stream, "    WARNING: incomplete window overlap. Only jointly measured increments can be compared.\n");
+
+    driver.outputJson["output"]["tmmc"]["windowOverlap"].push_back(
+        {{"temperature", temperature}, {"leftWindow", w - 1uz}, {"rightWindow", w},
+         {"tolerance", poorlyConvergedIncrementError}, {"shared", shared}, {"compared", compared},
+         {"disagreements", disagreements}, {"increments", std::move(links)}});
+    left = std::move(right);
+  }
+  std::print(driver.stream, "\n");
+}
+
 void ParallelTMMC::performTransitionMatrixAnalysis()
 {
   reweightedIsotherms.clear();
+  outputJson["output"]["tmmc"]["windowOverlap"] = nlohmann::json::array();
 
   std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
 
@@ -1820,6 +1867,8 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
       return scattered;
     };
 
+    reportWindowOverlap(*this, temperatureIndex, logZero, logZeroThreshold);
+
     // Pool the collection matrices of all windows on the global chain and reconstruct one
     // ln Π by the detailed-balance recursion. Every row entry is an accumulated sum of
     // unbiased acceptance probabilities, so summing rows across windows yields the
@@ -1850,13 +1899,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
           std::min(availableBlocks, blockCollectionMatrices[walkerIndex(temperatureIndex, windowIndex)].size());
     }
 
-    // Production-only statistics (like the per-block increments below). The cumulative matrix
-    // still contains the Wang-Landau-era samples, taken while the walker descended through
-    // low N with molecules that had not yet relaxed into the deep sites: their deletion
-    // acceptances are overestimated by orders of magnitude, and because a row estimate is a
-    // mean of acceptance probabilities with a heavy upper tail, those early entries dominate
-    // the average no matter how long production runs. Discarding pre-production statistics
-    // from the readout (the bias keeps using the cumulative matrix) removes that transient.
+    // Use production statistics only, just as for the individual blocks.
     std::vector<double> logPi =
         stitchLogPi([&](std::size_t walkerId) { return productionCollectionMatrix(walkerId); });
 
@@ -1964,7 +2007,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
         if (!windows.empty())
         {
           std::print(stream,
-                     "    WARNING: production started before the bias had converged in the windows {}:\n"
+                     "    WARNING: production started above the Wang-Landau target in windows {}:\n"
                      "             ln Pi can be wrong there without large block errors. Raise\n"
                      "             'NumberOfEquilibrationCycles'.\n",
                      windows);
@@ -2723,9 +2766,9 @@ void ParallelTMMC::writeWalkerFinalReports(std::vector<RunningEnergy>& recompute
     std::print(walkerStream, "{}", system.mc_moves_cputime.writeMCMoveCPUTimeStatistics());
     std::print(walkerStream, "\n\n");
 
-    // under the flattening transition-matrix bias the direct averages are flat-histogram
+    // under the fixed macrostate bias the direct averages are flat-histogram
     // averages, not grand-canonical ones; they are reported as diagnostics only
-    std::print(walkerStream, "NOTE: the walker samples under the flattening transition-matrix bias; the\n");
+    std::print(walkerStream, "NOTE: the walker samples under the fixed macrostate bias; the\n");
     std::print(walkerStream, "      averages below are biased flat-histogram averages (diagnostics only).\n");
     std::print(walkerStream, "      The physical results are in the combined analysis files.\n\n");
     std::print(
