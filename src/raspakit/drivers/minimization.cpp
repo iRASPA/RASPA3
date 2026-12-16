@@ -32,6 +32,7 @@ import generalized_hessian;
 import minimization_dof_layout;
 import minimization_evaluate_derivatives;
 import minimization_cell_layout;
+import minimization_rigid_body_modes;
 import elastic_constants;
 import normal_modes;
 import phonon_kpath;
@@ -1016,6 +1017,12 @@ void Minimization::runPhase()
       if (!isFiniteValue(derivatives.energy))
       {
         throw std::runtime_error(std::format("Minimization system {} produced a non-finite energy", systemIndex));
+      }
+      if (!useLBFGS && system.usesMBX() && system.mbx.minimizationCluster)
+      {
+        // An isolated cluster turns freely. Away from the minimum the turns have a small curvature, proportional to
+        // the gradient: above the threshold of the zero modes the step followed them, which lowers no energy.
+        projectOutModes(hessian.positionPosition(), rigidBodyModes(system, layout));
       }
       BakerStep step =
           useLBFGS ? lbfgs->step(gradient, options) : computeBakerStep(hessian.positionPosition(), gradient, options);

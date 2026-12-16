@@ -68,6 +68,9 @@ def main():
                 if not other["converged"] or not math.isclose(other["mbx"]["energyKcalPerMol"],
                                                               reference["final_energy"], rel_tol=0, abs_tol=1e-7):
                     raise AssertionError(f"Shifted start {seed} did not reach the isolated minimum")
+                # (80 steps and more when the steps followed the free rotations of the cluster)
+                if other["iterations"] > 40:
+                    raise AssertionError(f"Shifted start {seed} took {other['iterations']} steps")
     mbx = result["mbx"]
     calls = mbx["gpuWaterTrimerEnergyGradientCalls"]
     if args.gpu_trimer:

@@ -19,6 +19,9 @@ import minimization_options;
 import minimization_baker;
 import minimization_dof_layout;
 import minimization_generalized_coordinates;
+import minimization_rigid_body_modes;
+import connectivity_table;
+import intra_molecular_potentials;
 import minimization;
 import phonon_dynamical_matrix;
 import sample_movies;
@@ -159,6 +162,114 @@ TEST(minimization_driver, generalized_displacement_updates_rigid_quaternion_char
   const double3 oxygenOffset = system.spanOfMoleculeAtoms()[0].position - system.moleculeData[0].centerOfMassPosition;
   EXPECT_NEAR(std::sqrt(double3::dot(oxygenOffset, oxygenOffset)), 1.149, 1e-12);
   EXPECT_GT(std::abs(oxygenOffset.x), 0.05);
+}
+
+// Two rigid molecules and one with a rigid group and a free atom: the modes keep every distance between atoms to first
+// order, and the projection takes their curvature out of a Hessian and leaves that of the other directions.
+TEST(minimization_driver, rigid_body_modes_keep_all_distances_and_are_projected_out)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  Component co2 = Component::makeCO2(forceField, 0, false);
+  ConnectivityTable connectivity(4);
+  for (std::size_t i = 0; i < 3; ++i)
+  {
+    connectivity[i, i + 1] = true;
+    connectivity[i + 1, i] = true;
+  }
+  const std::uint16_t type = static_cast<std::uint16_t>(*forceField.findPseudoAtom("C_co2"));
+  const std::array<double3, 4> chain = {double3(-0.6, 0.25, 0.0), double3(0.0, -0.35, 0.0), double3(0.6, 0.25, 0.0),
+                                        double3(1.2, -0.25, 0.35)};
+  std::vector<Atom> chainAtoms;
+  for (const double3& position : chain) chainAtoms.push_back(Atom(position, 0.0, 1.0, 0, type, 1, false, false));
+  Potentials::IntraMolecularPotentials potentials;
+  potentials.bonds = {BondPotential({2, 3}, BondType::Harmonic, {1500.0, 1.1})};
+  Component semiFlexible(forceField, "semi-flexible", 48.0, 1.0e6, 0.02, chainAtoms, connectivity, potentials, 0, 0);
+  semiFlexible.buildFragmentGraph({{0, 1, 2}});
+  System system(forceField, SimulationBox(40.0, 40.0, 40.0), false, 300.0, 1e4, 1.0, {}, {co2, semiFlexible}, {},
+                {2, 1}, 5);
+  ASSERT_TRUE(system.components[1].isSemiFlexible());
+  system.moleculeData[0].centerOfMassPosition = double3(18.0, 19.0, 20.0);
+  system.moleculeData[0].orientation = simd_quatd::fromAxisAngle(0.7, double3(1.0, 0.0, 0.0));
+  system.moleculeData[1].centerOfMassPosition = double3(22.0, 21.0, 18.5);
+  system.moleculeData[1].orientation = simd_quatd::fromAxisAngle(1.9, double3(0.0, 1.0, 0.0));
+  setRigidMoleculePositions(system, 0);
+  setRigidMoleculePositions(system, 1);
+  for (std::size_t i = 0; i < chain.size(); ++i)
+  {
+    system.spanOfMoleculeAtoms()[system.moleculeData[2].atomIndex + i].position = chain[i] + double3(19.0, 23.0, 21.0);
+  }
+  system.initializeGroupData();
+
+  const MinimizationDofLayout layout = buildMinimizationDofLayout(system.moleculeData, system.components);
+  const std::size_t n = layout.numDofs();
+  ASSERT_EQ(n, 21uz);
+  const std::vector<std::vector<double>> modes = rigidBodyModes(system, layout);
+  ASSERT_EQ(modes.size(), 6uz);
+  const double delta = 1.0e-4;
+  for (std::size_t a = 0; a < modes.size(); ++a)
+  {
+    SCOPED_TRACE(a);
+    for (std::size_t b = 0; b < modes.size(); ++b)
+    {
+      EXPECT_NEAR(std::inner_product(modes[a].begin(), modes[a].end(), modes[b].begin(), 0.0), a == b ? 1.0 : 0.0,
+                  1.0e-12);
+    }
+    System moved = system;
+    std::vector<double> displacement(modes[a]);
+    for (double& value : displacement) value *= delta;
+    applyGeneralizedDisplacement(moved, layout, displacement);
+    const std::span<const Atom> before = system.spanOfMoleculeAtoms();
+    const std::span<const Atom> after = moved.spanOfMoleculeAtoms();
+    double largestShift = 0.0;
+    for (std::size_t i = 0; i < before.size(); ++i)
+    {
+      largestShift = std::max(largestShift, (after[i].position - before[i].position).length());
+      for (std::size_t j = 0; j < i; ++j)
+      {
+        EXPECT_NEAR((after[i].position - after[j].position).length(),
+                    (before[i].position - before[j].position).length(), 10.0 * delta * delta);
+      }
+    }
+    EXPECT_GT(largestShift, 0.1 * delta);
+  }
+
+  std::vector<double> hessian(n * n);
+  for (std::size_t i = 0; i < n; ++i)
+  {
+    for (std::size_t j = 0; j < n; ++j)
+    {
+      hessian[i * n + j] = std::cos(static_cast<double>(i * j)) + std::sin(static_cast<double>(i + j));
+    }
+  }
+  const auto curvature = [n](std::span<const double> matrix, std::span<const double> u)
+  {
+    double sum = 0.0;
+    for (std::size_t i = 0; i < n; ++i)
+    {
+      for (std::size_t j = 0; j < n; ++j) sum += u[i] * matrix[i * n + j] * u[j];
+    }
+    return sum;
+  };
+  std::vector<double> other(n);
+  for (std::size_t i = 0; i < n; ++i) other[i] = std::cos(1.0 + static_cast<double>(i * i));
+  for (const std::vector<double>& mode : modes)
+  {
+    const double overlap = std::inner_product(mode.begin(), mode.end(), other.begin(), 0.0);
+    for (std::size_t i = 0; i < n; ++i) other[i] -= overlap * mode[i];
+  }
+  const double before = curvature(hessian, other);
+  ASSERT_GT(std::abs(before), 1.0e-3);
+  projectOutModes(hessian, modes);
+  EXPECT_NEAR(curvature(hessian, other), before, 1.0e-11);
+  for (const std::vector<double>& mode : modes)
+  {
+    for (std::size_t i = 0; i < n; ++i)
+    {
+      EXPECT_NEAR(
+          std::inner_product(mode.begin(), mode.end(), hessian.begin() + static_cast<std::ptrdiff_t>(i * n), 0.0), 0.0,
+          1.0e-11);
+    }
+  }
 }
 
 TEST(minimization_driver, rigid_methane_pair_reaches_local_minimum)
