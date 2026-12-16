@@ -200,7 +200,7 @@ double TransitionMatrix::biasFactor(std::size_t newN, std::size_t oldN, std::siz
 };
 
 // From Vince Shen's pseudo code//
-void TransitionMatrix::adjustBias()
+void TransitionMatrix::adjustBias(BiasUpdate update)
 {
   if (!doTMMC || !useBias || !useTMBias) return;
 
@@ -208,7 +208,7 @@ void TransitionMatrix::adjustBias()
   // it is a division by zero)
   if (updateTMEvery == 0uz || (numberOfSteps % updateTMEvery != 0) || numberOfSteps == 0) return;
 
-  recomputeLnPiAndBias();
+  recomputeLnPiAndBias(update);
 };
 
 // Errington/Shen hybrid, second half: Wang-Landau explores the window, the transition-matrix bias
@@ -235,7 +235,7 @@ void TransitionMatrix::switchToTMBias()
   recomputeLnPiAndBias();
 };
 
-void TransitionMatrix::recomputeLnPiAndBias()
+void TransitionMatrix::recomputeLnPiAndBias(BiasUpdate update)
 {
   numberOfUpdates++;
 
@@ -330,7 +330,7 @@ void TransitionMatrix::recomputeLnPiAndBias()
     // paid for: outside the sampled range this ln pi is flat by construction (the loops above fill it with
     // the value at the edge), so the walker would lose the very gradient that carries it into the states
     // the collection matrix has not reached yet.
-    if (!useWangLandau) bias[i] = -lnpi[i];
+    if (update == BiasUpdate::Adapt && !useWangLandau) bias[i] = -lnpi[i];
   }
 
   writeStatistics();
@@ -469,6 +469,7 @@ void TransitionMatrix::writeStatistics()
 {
   if (joint)
   {
+    if (!joint->equilibration) joint->recomputeProductionLnPi();
     joint->writeStatistics(statisticsFileName);
     return;
   }

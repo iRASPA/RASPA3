@@ -199,9 +199,12 @@ export struct TransitionMatrixMultidimensional
    * \brief Switches from equilibration to production sampling.
    *
    * Resets the collection matrix, visit histograms and energy sums for production sampling.
-   * Carries the trained bias into production and disables the equilibration bias cap.
+   * Keeps the trained bias fixed for all production samples.
    */
   void startProduction();
+
+  /// Normalize all production visits after removing the fixed sampling bias.
+  void recomputeProductionLnPi();
 
   /**
    * \brief Writes the current statistics to a text file.

@@ -53,7 +53,7 @@ bool isTMMCCrossSystemMove(Move::Types moveType)
   return crossSystemMoves.contains(moveType);
 }
 
-void sampleTMMCState(System& system, std::size_t componentId, bool adjustBias)
+void sampleTMMCState(System& system, std::size_t componentId, TransitionMatrix::BiasUpdate update)
 {
   if (system.tmmc.joint)
   {
@@ -69,14 +69,8 @@ void sampleTMMCState(System& system, std::size_t componentId, bool adjustBias)
           : 0uz;
   system.tmmc.updateHistogram(N, lambdaBin);
   system.tmmc.numberOfSteps++;
-  // While Wang-Landau owns the bias (tmmc.useWangLandau, off unless set on the system) every visit lowers
-  // the bias of the visited state and the collection-matrix rebuild of adjustBias leaves the bias alone;
-  // production hands the bias to the transition matrix (switchToTMBias). Without the flag the visit is inert.
-  system.tmmc.visitWangLandau(N, lambdaBin);
-  if (adjustBias)
-  {
-    system.tmmc.adjustBias();
-  }
+  if (update == TransitionMatrix::BiasUpdate::Adapt) system.tmmc.visitWangLandau(N, lambdaBin);
+  system.tmmc.adjustBias(update);
 }
 
 }  // namespace
@@ -414,7 +408,7 @@ void MonteCarloTransitionMatrix::checkpointIfDue(std::size_t currentCycle)
     {
       if (!system.tmmc.joint) continue;
       const auto completedCycles = currentCycle + 1;
-      system.tmmc.joint->adjustBias(completedCycles);
+      if (simulationStage == SimulationStage::Equilibration) system.tmmc.joint->adjustBias(completedCycles);
       if (completedCycles % system.tmmc.joint->writeTMMCEvery == 0) system.tmmc.writeStatistics();
     }
   }
@@ -519,20 +513,20 @@ void MonteCarloTransitionMatrix::performCycle()
 
         // the bias follows the collection matrix from the start: initialization recorded its transitions under
         // a bias of zero, and the walk stayed in the adsorption well it started in
-        sampleTMMCState(selectedSystem, selectedSystem.tmmcComponent(), true);
+        sampleTMMCState(selectedSystem, selectedSystem.tmmcComponent(), TransitionMatrix::BiasUpdate::Adapt);
         if (isTMMCCrossSystemMove(performedMove) && hasSecondSystem)
         {
-          sampleTMMCState(selectedSecondSystem, selectedSecondSystem.tmmcComponent(), true);
+          sampleTMMCState(selectedSecondSystem, selectedSecondSystem.tmmcComponent(), TransitionMatrix::BiasUpdate::Adapt);
         }
         break;
       case SimulationStage::Equilibration:
         performedMove = MC_Moves::performRandomMoveEquilibration(random, selectedSystem, selectedSecondSystem,
                                                                  selectedComponent, fractionalMoleculeSystem);
 
-        sampleTMMCState(selectedSystem, selectedSystem.tmmcComponent(), true);
+        sampleTMMCState(selectedSystem, selectedSystem.tmmcComponent(), TransitionMatrix::BiasUpdate::Adapt);
         if (isTMMCCrossSystemMove(performedMove) && hasSecondSystem)
         {
-          sampleTMMCState(selectedSecondSystem, selectedSecondSystem.tmmcComponent(), true);
+          sampleTMMCState(selectedSecondSystem, selectedSecondSystem.tmmcComponent(), TransitionMatrix::BiasUpdate::Adapt);
         }
 
         // Wang-Landau biasing of the CFCMC lambda moves. Off when the transition matrix is of the (N, lambda)
@@ -575,10 +569,10 @@ void MonteCarloTransitionMatrix::performCycle()
             MC_Moves::performRandomMoveProduction(random, selectedSystem, selectedSecondSystem, selectedComponent,
                                                   fractionalMoleculeSystem, estimation.currentBin);
 
-        sampleTMMCState(selectedSystem, selectedSystem.tmmcComponent(), true);
+        sampleTMMCState(selectedSystem, selectedSystem.tmmcComponent(), TransitionMatrix::BiasUpdate::Keep);
         if (isTMMCCrossSystemMove(performedMove) && hasSecondSystem)
         {
-          sampleTMMCState(selectedSecondSystem, selectedSecondSystem.tmmcComponent(), true);
+          sampleTMMCState(selectedSecondSystem, selectedSecondSystem.tmmcComponent(), TransitionMatrix::BiasUpdate::Keep);
         }
 
         numberOfSteps++;
@@ -849,13 +843,41 @@ void MonteCarloTransitionMatrix::equilibrate()
 
   continueEquilibrationStage:;
   }
+
+  // Complete the last partial training interval even if the run is shorter than TMMCUpdateEvery.
+  // Wang-Landau already has its final weights from the last visit.
+  for (System& system : systems)
+  {
+    TransitionMatrix& matrix = system.tmmc;
+    if (matrix.doTMMC && !matrix.joint && matrix.useBias && matrix.useTMBias && !matrix.useWangLandau &&
+        matrix.updateTMEvery != 0uz && matrix.numberOfSteps % matrix.updateTMEvery != 0uz)
+    {
+      matrix.recomputeLnPiAndBias();
+    }
+  }
 }
 
 void MonteCarloTransitionMatrix::production()
 {
   std::chrono::steady_clock::time_point t1, t2;
 
-  if (simulationStage == SimulationStage::Production) goto continueProductionStage;
+  if (simulationStage == SimulationStage::Production)
+  {
+    // Older production checkpoints may include samples collected under changing weights.
+    for (std::size_t i = 0; i < systems.size(); ++i)
+    {
+      const auto& matrix = systems[i].tmmc;
+      if (!matrix.doTMMC || !matrix.useBias) continue;
+      auto& status = outputJsons[i]["output"]["tmmc"];
+      if (!status.contains("fixedInProduction"))
+      {
+        status["fixedInProduction"] = false;
+        status["fixedOnResume"] = true;
+        std::print(streams[i], "WARNING: freezing the saved TMMC bias. Earlier production samples may include adaptive bias updates.\n");
+      }
+    }
+    goto continueProductionStage;
+  }
   simulationStage = SimulationStage::Production;
 
   for (std::size_t system_id{0}; System& system : systems)
@@ -866,18 +888,18 @@ void MonteCarloTransitionMatrix::production()
 
     system.tmmc.numberOfSteps = 0;
     system.mbxAcceptance = {};
-    // Wang-Landau, when it owned the bias, has explored the range during initialization and equilibration;
-    // from here on the bias is -ln Pi from the collection matrix. Inert when Wang-Landau was never on.
-    if (system.tmmc.joint) system.tmmc.joint->startProduction();
-    else system.tmmc.switchToTMBias();
-    // The bias is kept, the statistics behind it are not (as in ParallelTMMC): they were taken on configurations
-    // that had not relaxed into the deep adsorption sites, whose deletion acceptances are overestimated by
-    // orders of magnitude, and a row of the collection matrix is a heavy-tailed mean that such entries dominate
-    // however long production runs. Production starts its collection matrix from zero.
-    if (numberOfInitializationCycles + numberOfEquilibrationCycles > 0uz)
+    // Keep the weights learned during equilibration. Only fresh production statistics
+    // enter the estimates, including when equilibration was skipped.
+    if (system.tmmc.joint)
     {
+      system.tmmc.joint->startProduction();
+    }
+    else
+    {
+      if (system.tmmc.useWangLandau) system.tmmc.fixWangLandauBias();
       system.tmmc.clearStatisticsKeepBias();
     }
+    outputJsons[system_id]["output"]["tmmc"]["fixedInProduction"] = true;
 
     system.mc_moves_statistics.clearMoveStatistics();
     system.mc_moves_cputime.clearTimingStatistics();
@@ -1000,10 +1022,9 @@ void MonteCarloTransitionMatrix::production()
   // Write the collection matrix and the last state of the sampled properties
   for (std::size_t system_id{0}; System& system : systems)
   {
-    // ln Pi and the bias from the collection matrix as it stands: they were last rebuilt at a multiple of
-    // 'TMMCUpdateEvery' steps (a million by default), so the file held the ln Pi of that moment, or of before
-    // production for a shorter run, next to the final collection matrix
-    if (system.tmmc.doTMMC && !system.tmmc.joint) system.tmmc.recomputeLnPiAndBias();
+    // Refresh the estimate after the final partial interval without changing the saved bias.
+    if (system.tmmc.doTMMC && !system.tmmc.joint)
+      system.tmmc.recomputeLnPiAndBias(TransitionMatrix::BiasUpdate::Keep);
     system.tmmc.writeStatistics();
     // TMMC writes the initialization coordinates before sampling. Preserve the
     // actual endpoint for MBX energy and accepted-state replay checks.
@@ -1093,7 +1114,7 @@ void MonteCarloTransitionMatrix::output()
     if (system.tmmc.doTMMC && !system.tmmc.joint)
     {
       const std::size_t trackedComponent = system.tmmcComponent();
-      system.tmmc.recomputeLnPiAndBias();
+      system.tmmc.recomputeLnPiAndBias(TransitionMatrix::BiasUpdate::Keep);
       const std::optional<std::pair<double, double>> reweighted =
           system.tmmc.reweightedMoleculeCountMeanAndVariance();
       std::print(stream, "Transition-matrix reweighting\n");

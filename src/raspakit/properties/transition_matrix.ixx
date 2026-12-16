@@ -180,21 +180,18 @@ export struct TransitionMatrix
   double biasFactor(std::size_t newN, std::size_t oldN);
   double biasFactor(std::size_t newN, std::size_t oldN, std::size_t newLambdaBin, std::size_t oldLambdaBin);
 
-  /**
-   * \brief Adjusts the bias factors based on collected statistics.
-   *
-   * Updates the bias vector and the natural logarithm of the probability distribution
-   * (lnpi) using the current state of the collection matrix and histogram. This method
-   * recalculates biases to improve sampling efficiency.
-   */
-  void adjustBias();
+  /// Keep the sampling weights unchanged when refreshing production estimates.
+  enum class BiasUpdate { Adapt, Keep };
+
+  /// Refresh ln Pi at the configured step interval, optionally refining the sampling weights.
+  void adjustBias(BiasUpdate update = BiasUpdate::Adapt);
 
   /**
    * \brief Hands the bias from Wang-Landau to the transition matrix.
    *
    * Clears `useWangLandau` and immediately rebuilds the bias as -ln Pi from the collection
    * matrix (the exact flattening bias), without waiting for the next `updateTMEvery`
-   * boundary. Call once exploration is done, e.g. at the start of production.
+   * boundary. Only used while adapting the bias.
    */
   void switchToTMBias();
 
@@ -215,9 +212,9 @@ export struct TransitionMatrix
    *
    * The shared core of adjustBias() and switchToTMBias(): runs the detailed-balance
    * recursion over the visited range, flattens ln Pi outside it, normalizes, and writes
-   * bias = -ln Pi unless Wang-Landau owns the bias. Does nothing before the first visit.
+   * bias = -ln Pi only in adaptive mode when Wang-Landau does not own the bias.
    */
-  void recomputeLnPiAndBias();
+  void recomputeLnPiAndBias(BiasUpdate update = BiasUpdate::Adapt);
 
   /**
    * \brief Clears the collection matrix and resets counters.

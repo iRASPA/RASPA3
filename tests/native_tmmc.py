@@ -121,6 +121,8 @@ def get_deck(work, source, modern, kind):
             "Systems": [system], "Components": components}
     if kind == "adaptive":
         system["MacroStateUseBias"] = True
+        deck["NumberOfEquilibrationCycles"] = 40
+        deck["NumberOfProductionCycles" if modern else "NumberOfCycles"] = 203
         deck["SampleTMMCEvery"] = 4
         deck["WriteTMMCEvery"] = 10
     write_json(work / "simulation.json", deck)
@@ -203,16 +205,29 @@ def verify(kind, work):
             assert math.isclose(sum(attempts), sum(node["weights"]), rel_tol=1e-8), node
             node["ideal_probability"] = expected
             node["sampled_probability"] = observed
+    # The final estimate uses every production visit, including any partial output interval.
+    # With a fixed bias the normalized probabilities are proportional to H(N) exp(-bias(N)).
+    weights = [row[labels.index("histogram_overall")] * math.exp(-row[labels.index("bias")]) for row in rows]
+    normalization = sum(weights)
+    for row, weight in zip(rows, weights):
+        probability = math.exp(row[labels.index("lnpi")])
+        assert math.isclose(probability, weight / normalization, rel_tol=1e-10), row
+        if kind == "adaptive":
+            key = (int(row[labels.index("N_0")]), int(row[labels.index("N_1")]))
+            assert abs(probability - grid[key]["ideal_probability"]) < .055, row
     result = {str(key): value for key, value in sorted(grid.items())}
     if kind == "adaptive":
         path, = (work / "tmmc").glob("*statistics*.txt")
         match = re.search(r"^# bias updated: (\d+) times$", path.read_text(), re.M)
-        assert match and int(match[1]) > 0
+        assert match and int(match[1]) == 10  # 40 equilibration cycles, no updates during production
         biases = [row[labels.index("bias")] for row in rows]
         assert all(map(math.isfinite, biases)) and max(biases) > min(biases)
         result["adaptive"] = {"updates": int(match[1]), "bias_range": max(biases) - min(biases)}
     path, = (work / "output").glob("output_*.s0.json")
-    move_stats = read_json(path)["output"]["MCMoveStatistics"]["system"]
+    output = read_json(path)["output"]
+    if kind == "adaptive":
+        assert output["tmmc"]["fixedInProduction"] is True
+    move_stats = output["MCMoveStatistics"]["system"]
     names = ("h2o", "co2") if kind.startswith("mbx") else ("A", "B")
     attempts_by_axis = []
     for name in names:
@@ -282,8 +297,9 @@ def reject_extra_coordinate(binary, first, env):
 def parallel_coordinates(binary, source, modern, work, env):
     get_deck(work, source, modern, "legacy")
     deck = read_json(work / "simulation.json")
+    # Train both windows before freezing their weights. A single cycle leaves the edge states undersampled.
     deck.update(SimulationType="ParallelTMMC", NumberOfWindows=2, ReweightingNumberOfPressures=5,
-                NumberOfProductionCycles=300, WriteBinaryRestartEvery=64)
+                NumberOfEquilibrationCycles=5000, NumberOfProductionCycles=300, WriteBinaryRestartEvery=64)
     system = deck["Systems"][0]
     system.pop("MacroStateUseBias", None)  # ParallelTMMC selects the Wang-Landau and collection-matrix biases.
     temperature = system.pop("ExternalTemperature")
@@ -366,7 +382,7 @@ def main():
             if kind == "coordinates":
                 reject_extra_coordinate(binary, work, env)
                 results["cases"][kind]["out_of_range_rejected"] = True
-            if kind in ("mixed", "mbx-mixed"):
+            if kind in ("mixed", "adaptive", "mbx-mixed"):
                 results["cases"][kind]["restart"] = restart_check(kind, binary, work, env)
         write_json(args.output / "results.json", results)
         print(kind, json.dumps(results["cases"][kind]), flush=True)

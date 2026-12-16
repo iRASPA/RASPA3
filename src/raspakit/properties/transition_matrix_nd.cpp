@@ -87,13 +87,32 @@ double TransitionMatrixMultidimensional::biasFactor(const std::vector<std::size_
   return std::exp(TMMCBias);
 }
 
+namespace
+{
+// Keep the sentinel finite for builds with fast-math enabled.
+constexpr double logZero = -1e300;
+
+void normalizeLnPi(std::vector<double>& lnpi)
+{
+  if (lnpi.empty()) return;
+  const double largest = *std::max_element(lnpi.begin(), lnpi.end());
+  if (largest == logZero) return;
+
+  double sum = 0.0;
+  for (double value : lnpi) sum += std::exp(value - largest);
+  const double logNormalization = largest + std::log(sum);
+  for (double& value : lnpi)
+  {
+    if (value != logZero) value -= logNormalization;
+  }
+}
+}  // namespace
+
 void TransitionMatrixMultidimensional::adjustBias(std::size_t currentCycle)
 {
-  if (!useBias || (currentCycle % sampleTMMCEvery != 0) || currentCycle == 0) return;
+  if (!equilibration || !useBias || currentCycle == 0 || currentCycle % sampleTMMCEvery != 0) return;
 
   numberOfComputes++;
-
-  double maxLnpi = -std::numeric_limits<double>::infinity();
 
   for (std::size_t state = 0; state < totalNumberOfStates; ++state)
   {
@@ -101,32 +120,12 @@ void TransitionMatrixMultidimensional::adjustBias(std::size_t currentCycle)
     if (count <= 0.0) count = 1.0;
 
     lnpi[state] = std::log(count) - bias[state];
-    maxLnpi = std::max(maxLnpi, lnpi[state]);
   }
 
-  double sumExps = 0.0;
+  normalizeLnPi(lnpi);
   for (std::size_t state = 0; state < totalNumberOfStates; ++state)
   {
-    sumExps += std::exp(lnpi[state] - maxLnpi);
-  }
-
-  const double normalFactor = -(maxLnpi + std::log(sumExps));
-  for (std::size_t state = 0; state < totalNumberOfStates; ++state)
-  {
-    lnpi[state] += normalFactor;
-  }
-
-  for (std::size_t state = 0; state < totalNumberOfStates; ++state)
-  {
-    bias[state] = (1.0 - gamma) * bias[state] - gamma * lnpi[state];
-  }
-
-  if (equilibration)
-  {
-    for (std::size_t state = 0; state < totalNumberOfStates; ++state)
-    {
-      bias[state] = std::min(maxBias, bias[state]);
-    }
+    bias[state] = std::min(maxBias, (1.0 - gamma) * bias[state] - gamma * lnpi[state]);
   }
 
   std::fill(histogram.begin(), histogram.end(), 0);
@@ -141,6 +140,20 @@ void TransitionMatrixMultidimensional::startProduction()
   std::fill(overallHistogram.begin(), overallHistogram.end(), 0);
   std::fill(sumPotentialEnergy.begin(), sumPotentialEnergy.end(), 0.0);
   equilibration = false;
+  std::fill(lnpi.begin(), lnpi.end(), logZero);
+}
+
+void TransitionMatrixMultidimensional::recomputeProductionLnPi()
+{
+  // Use cumulative production counts. The pseudocounts used to guide exploration would
+  // assign probability to states never visited during production.
+  for (std::size_t state = 0; state < totalNumberOfStates; ++state)
+  {
+    lnpi[state] = logZero;
+    if (overallHistogram[state] == 0) continue;
+    lnpi[state] = std::log(static_cast<double>(overallHistogram[state])) - (useBias ? bias[state] : 0.0);
+  }
+  normalizeLnPi(lnpi);
 }
 
 void TransitionMatrixMultidimensional::writeStatistics(const std::string &filename) const

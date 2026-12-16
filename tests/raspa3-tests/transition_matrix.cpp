@@ -4,6 +4,31 @@ import std;
 
 import double3;
 import transition_matrix;
+import transition_matrix_nd;
+
+TEST(TRANSITION_MATRIX, joint_production_preserves_bias_and_normalizes_only_visited_states)
+{
+  TransitionMatrixMultidimensional matrix({0, 0}, {1, 1}, {0, 1}, 4, 10, true);
+  matrix.histogram = {2, 4, 8, 2};
+  matrix.adjustBias(4);
+  const auto bias = matrix.bias;
+  EXPECT_NEAR(bias[0], -0.5 * std::log(2.0 / 16.0), 1e-12);
+  EXPECT_NEAR(bias[2], -0.5 * std::log(8.0 / 16.0), 1e-12);
+
+  matrix.startProduction();
+  matrix.recomputeProductionLnPi();
+  for (double value : matrix.lnpi) EXPECT_DOUBLE_EQ(std::exp(value), 0.0);
+  matrix.updateHistogram({0, 0}, 0.0);
+  matrix.updateHistogram({1, 0}, 0.0);
+  matrix.adjustBias(8);
+  matrix.recomputeProductionLnPi();
+  EXPECT_EQ(matrix.numberOfComputes, 1uz);
+  EXPECT_EQ(matrix.bias, bias);
+  EXPECT_NEAR(std::exp(matrix.lnpi[0]), 1.0 / 3.0, 1e-12);
+  EXPECT_DOUBLE_EQ(std::exp(matrix.lnpi[1]), 0.0);
+  EXPECT_NEAR(std::exp(matrix.lnpi[2]), 2.0 / 3.0, 1e-12);
+  EXPECT_DOUBLE_EQ(std::exp(matrix.lnpi[3]), 0.0);
+}
 
 TEST(TRANSITION_MATRIX, bounds_are_checked_before_indexing)
 {

@@ -267,8 +267,10 @@ reported separately at the end of the simulation.
 
 -   `"SimulationType" : "MonteCarloTransitionMatrix"`\
     Runs Monte Carlo with transition-matrix (TMMC) biasing enabled for every
-    system. See the macro-state keywords in the system options. The bias is
-    rebuilt from the collection matrix every `"TMMCUpdateEvery"` steps.
+    system. See the macro-state keywords in the system options. Production
+    keeps the bias learned before production fixed and starts with fresh
+    collection statistics. The driver continues to update ln Π throughout
+    production.
 
     The macrostate is the molecule count of the first adsorbate. With a CFCMC
     swap on several lambda bins the chain is (N, λ) and runs from
@@ -1618,9 +1620,10 @@ reported separately at the end of the simulation.
 -   `"TMMCUpdateEvery" : integer`\
     In `"ParallelTMMC"` this sets the number of Monte Carlo steps between
     updates of the per-window ln Π statistics (default `100000`). The
-    production bias stays fixed. In `"MonteCarloTransitionMatrix"` it sets
-    the interval between updates of the transition-matrix bias (default
-    `1000000`).
+    production bias stays fixed. In `"MonteCarloTransitionMatrix"` the
+    default is `1000000` steps. For a single macrostate chain this interval
+    controls bias refinement before production and ln Π updates during
+    production. The final estimate includes the last partial interval.
 
 -   `"TMMCWangLandauTarget" : floating-point-number`\
     The target Wang-Landau step (ln f) for `"ParallelTMMC"`, from `1e-6` to
@@ -1800,10 +1803,9 @@ reported separately at the end of the simulation.
 -   `"MacroStateUseWangLandau" : boolean`\
     For `"SimulationType" : "MonteCarloTransitionMatrix"`: a Wang-Landau bias
     on the macrostate drives the walk through the macrostate range during
-    initialization and equilibration (the transition-matrix bias is flat
-    over the macrostates that were not visited yet); production hands the
-    bias over to the transition matrix. `"ParallelTMMC"` always does this.
-    Default: `false`.
+    initialization and equilibration. The production walk retains the
+    final Wang-Landau weights. The default is `false` for the serial
+    driver. `"ParallelTMMC"` always trains a Wang-Landau bias.
 
 -   `"MacroStateRezeroAfterInitialization" : boolean`\
     For `"SimulationType" : "MonteCarloTransitionMatrix"`: the collection
@@ -4292,4 +4294,13 @@ System bounds track all adsorbates in component order. Component bounds alone tr
 
 `tmmc/tmmc_statistics.txt` reports component IDs, particle numbers and collection-matrix elements (`stay, axis0-, axis0+, axis1-, axis1+, ...`). Each trial contributes to the initial macrostate, including the unbiased acceptance probability of a move rejected at a window boundary. Use these elements to reconstruct macrostate probabilities. The histogram and mean energy use the retained configuration; `lnpi` is the histogram-based estimate. Production starts new statistics. Additional systems use `.s1`, `.s2`, … suffixes. Single-component runs retain the one-dimensional file format.
 
-`SampleTMMCEvery` and `WriteTMMCEvery` set the update and output intervals (each defaults to 1000 cycles). `UseTMMCBias` controls the adaptive bias; `MacroStateUseBias` overrides it per system.
+`SampleTMMCEvery` sets the bias refinement interval during equilibration.
+`WriteTMMCEvery` sets the statistics output interval. Both default to
+1000 cycles. `UseTMMCBias` controls biasing and `MacroStateUseBias`
+overrides it per system. Allow at least one full refinement interval
+during equilibration to train a bias.
+
+Production keeps the bias fixed. Each statistics write, including the final
+one, reports normalized `lnpi` from all production visits weighted by
+`exp(-bias)`. With biasing disabled, the weights are one. Unvisited states
+have zero estimated probability, represented by `-1e300` in `lnpi`.

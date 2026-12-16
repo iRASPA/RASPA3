@@ -88,20 +88,27 @@ which makes all macrostates equally probable: a flat histogram. The walk then
 diffuses freely over the whole range, across free-energy barriers of any
 height.
 
-The bias needs \f$\Pi\f$, which is what the simulation is computing. The two
-are obtained together: every `"TMMCUpdateEvery"` steps the bias is rebuilt
-from the current collection matrix. This is safe because the collection
-matrix stores unbiased probabilities, so its entries stay valid when the bias
-changes; a poor early bias only costs efficiency, never correctness. That is
-the essential difference with the Wang-Landau method, in which the bias *is*
-the estimate and the changing bias breaks detailed balance until its updates
-have become negligible.
+The serial driver learns a bias during initialization and equilibration.
+By default it rebuilds the bias from the collection matrix every
+`"TMMCUpdateEvery"` steps and at the end of equilibration. Setting
+`"MacroStateUseWangLandau"` to `true` instead trains a Wang-Landau bias
+with a penalty on each visit.
 
-At the very start the collection matrix is empty and the bias is flat over
-the states that were never visited. A Wang-Landau bias on the macrostate can
-be switched on for the initialization and equilibration stages to drive the
-walk through the range for the first time; in production the
-transition-matrix bias takes over.
+Production freezes the learned weights and clears the collection matrix
+and visit histogram. The driver continues to estimate \f$\ln\Pi\f$ at the
+configured interval and after the final cycle. These estimates do not
+change the production weights. Check that the walker crosses the range
+repeatedly. A poorly trained bias can trap the walker.
+
+For [joint particle-number windows](../commands.md#joint-particle-number-windows-for-transition-matrix-monte-carlo),
+the driver trains the histogram bias at `"SampleTMMCEvery"` intervals
+during equilibration. It keeps this bias fixed throughout production and
+reports the normalized histogram after removing the bias. The collection
+matrix is also available for analysis.
+
+When resuming a production checkpoint from an older adaptive run, the
+driver freezes the saved weights and warns that the retained samples may
+include adaptive updates. Use a fresh run for entirely fixed-bias data.
 
 ## Reweighting
 
