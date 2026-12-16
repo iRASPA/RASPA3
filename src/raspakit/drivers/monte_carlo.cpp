@@ -1822,10 +1822,7 @@ void MonteCarlo::output()
 
 Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const MonteCarlo& mc)
 {
-  // Only an unfinished proposal needs the extra clock fields. Keep ordinary archives readable by v3.
-  // (and only an automatic equilibration its flag)
-  const std::uint64_t archiveVersion = mc.automaticEquilibration ? mc.versionNumber : mc.mbxBlockClock.candidate ? 4 : 3;
-  archive << archiveVersion;
+  archive << mc.versionNumber;
 
   archive << mc.outputToFiles;
   archive << mc.random;
@@ -1834,7 +1831,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const MonteC
   archive << mc.numberOfPreInitializationCycles;
   archive << mc.numberOfInitializationCycles;
   archive << mc.numberOfEquilibrationCycles;
-  if (archiveVersion >= 5) archive << mc.automaticEquilibration;
+  archive << mc.automaticEquilibration;
   archive << mc.numberOfSteps;
 
   archive << mc.printEvery;
@@ -1874,35 +1871,12 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const MonteC
   archive << mc.totalProductionSimulationTime;
   archive << mc.totalSimulationTime;
 
+  // (version 2)
   archive << mc.writeRestartEvery;
-  const auto& clock = mc.mbxBlockClock;
-  archive << clock.completed;
-  archive << clock.length;
-  archive << clock.attempted;
-  if (clock.candidate)
-  {
-    archive << clock.insertions;
-    archive << clock.deletions;
-    archive << clock.oldInduction;
-    archive << clock.oldDirect;
-    archive << clock.guestEwaldReference;
-    archive << clock.classicalReference;
-    if (clock.guestEwaldReference || clock.classicalReference) archive << clock.oldGap;
-    archive << clock.pendingGPUPME.value_or(mc.systems.front().mbxUseGPUPME)
-            << clock.pendingHostField.value_or(mc.systems.front().mbxBlockUsesHostField());
-    std::apply([&](const auto&... fields) { ((archive << fields), ...); }, *clock.candidate);
-  }
-
-
-  archive << clock.wasteRecycling.enabled;
-  archive << clock.wasteRecycling.samples;
-  archive << clock.wasteRecycling.meanLoading;
-  archive << clock.wasteRecycling.meanPotentialEnergy;
-
+  writeMBXBlockClock(archive, mc.mbxBlockClock, mc.systems);
   const auto& fraction = mc.inductionFraction;
   archive << fraction.enabled << fraction.samples << fraction.firstCycle << fraction.lastCycle;
   archive << fraction.sumInductionKelvin << fraction.sumInteractionKelvin;
-  archive << clock.wasteRecycling.meanComponentLoadings << clock.volumeAttempts;
 
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
 
@@ -1927,7 +1901,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarlo& 
   archive >> mc.numberOfInitializationCycles;
   archive >> mc.numberOfEquilibrationCycles;
   mc.automaticEquilibration = false;
-  if (versionNumber >= 5) archive >> mc.automaticEquilibration;
+  if (versionNumber >= 2) archive >> mc.automaticEquilibration;
   archive >> mc.numberOfSteps;
 
   archive >> mc.printEvery;
@@ -1944,22 +1918,6 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarlo& 
     archive >> jsons;
     mc.outputJsons.clear();
     for (const std::string& json : jsons) mc.outputJsons.push_back(nlohmann::json::parse(json));
-    // Before System v4 the device appeared in the initialization record only. A short-lived
-    // experimental v3 writer also exposed PCG there, but never recorded its value on continuation.
-    for (std::size_t i = 0; i < mc.systems.size() && i < mc.outputJsons.size(); ++i)
-    {
-      System& system = mc.systems[i];
-      const auto& json = mc.outputJsons[i];
-      if (!system.mbxLegacyExecutionModes || !system.usesMBX() || !json.contains("initialization")) continue;
-      const auto& init = json.at("initialization");
-      if (!init.contains("initialConditions")) continue;
-      const auto& state = init.at("initialConditions");
-      if (state.contains("MBXGPUInductionMolecularPCG"))
-        throw std::runtime_error(
-            "This experimental binary restart predates storage of the molecular PCG solver. "
-            "Use its coordinate restart to start a new run.");
-      system.mbxUseGPUPME = state.value("MBXUseGPUPME", false);
-    }
   }
   archive >> mc.fractionalMoleculeSystem;
 
@@ -1980,66 +1938,15 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarlo& 
   archive >> mc.totalProductionSimulationTime;
   archive >> mc.totalSimulationTime;
 
-  auto& clock = mc.mbxBlockClock;
-  clock = {};
-  if (versionNumber >= 2)
-  {
-    archive >> mc.writeRestartEvery;
-    archive >> clock.completed;
-    archive >> clock.length;
-    archive >> clock.attempted;
-    if (clock.attempted)
-    {
-      if (clock.attempted >= clock.length)
-        throw std::runtime_error("Invalid pending MBX block in restart");
-      archive >> clock.insertions;
-      archive >> clock.deletions;
-      archive >> clock.oldInduction;
-      archive >> clock.oldDirect;
-      if (versionNumber >= 3)
-      {
-        archive >> clock.guestEwaldReference;
-        if (versionNumber >= 4) archive >> clock.classicalReference;
-        if (clock.guestEwaldReference && clock.classicalReference)
-          throw std::runtime_error("Ambiguous MBX block reference in restart");
-        if (clock.guestEwaldReference || clock.classicalReference) archive >> clock.oldGap;
-        clock.restoredGuestEwaldCandidate = clock.guestEwaldReference;
-        if (versionNumber >= 4)
-        {
-          bool gpu{}, host{};
-          archive >> gpu >> host;
-          clock.pendingGPUPME = gpu;
-          clock.pendingHostField = host;
-        }
-      }
-      clock.candidate.emplace();
-      std::apply([&](auto&... fields) { ((archive >> fields), ...); }, *clock.candidate);
-    }
-    else if (clock.length)
-      throw std::runtime_error("Invalid empty MBX block in restart");
-  }
-
-  if (versionNumber >= 2)
-  {
-    archive >> clock.wasteRecycling.enabled;
-    archive >> clock.wasteRecycling.samples;
-    archive >> clock.wasteRecycling.meanLoading;
-    archive >> clock.wasteRecycling.meanPotentialEnergy;
-  }
-
+  mc.mbxBlockClock = {};
   auto& fraction = mc.inductionFraction;
   fraction = {};
   if (versionNumber >= 2)
   {
+    archive >> mc.writeRestartEvery;
+    readMBXBlockClock(archive, mc.mbxBlockClock, mc.systems);
     archive >> fraction.enabled >> fraction.samples >> fraction.firstCycle >> fraction.lastCycle;
     archive >> fraction.sumInductionKelvin >> fraction.sumInteractionKelvin;
-  }
-  if (versionNumber >= 2)
-  {
-    archive >> clock.wasteRecycling.meanComponentLoadings >> clock.volumeAttempts;
-    if (clock.wasteRecycling.samples && (mc.systems.size() != 1 ||
-        clock.wasteRecycling.meanComponentLoadings.size() != mc.systems.front().components.size()))
-      throw std::runtime_error("Inconsistent MBX waste-recycling component counts in checkpoint");
   }
 
   std::uint64_t magicNumber;

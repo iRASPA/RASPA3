@@ -3262,7 +3262,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ReweightedHi
   archive >> rh.randoms;
 
   archive >> rh.reweightingSamples;
-  if (versionNumber >= 3)
+  if (versionNumber >= 2)
   {
     std::vector<std::vector<double>> weights;
     archive >> weights;

@@ -16,7 +16,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src/raspakit"
 BASE = "b89200a783322284cdf50aa8b0108a0ed9e3ab02"
-READER = "input_reader.cpp"
+READER = "mbx/mbx_input.cpp"
+BASE_READER = "input_reader.cpp"  # where the reference commit parses the options
 PLAN = "mbx/acceleration_plan.inc"
 TUNER = "mbx/autotune.inc"
 PREFIX = {
@@ -135,7 +136,7 @@ MBXGPUPackedTermResults|local|e:slot.gpuPackedTermResults &&|Water and CO2 prese
 MBXGPUFusedDimerRows|local|e:slot.gpuFusedDimerRows =|GPU accepted dimers and device list without incremental sums or compact lists.
 MBXPerformanceSummary|report|mbx/mbx_production_performance.ixx:requested.find("MBXPerformanceSummary")|Enabled by reader default with MBX. Reports normalized production timings.
 MBXWriteProductionFrames|report|s:requested.find("MBXWriteProductionFrames")|Explicit ordinary MC without pending block.
-MBXKeepCacheOnCheckpointWrite|io|s:if (s.mbxMCAcceleration.keepCacheOnCheckpointWrite)|Explicit checkpoint write policy. Not a promise that runtime caches survive loading.
+MBXKeepCacheOnCheckpointWrite|io|m:if (mbxMCAcceleration.keepCacheOnCheckpointWrite)|Explicit checkpoint write policy. Not a promise that runtime caches survive loading.
 MBXBufferedEnergyLog|io|s:if (!mbxMCAcceleration.bufferedEnergyLog|Explicit buffering. Checkpoint writing flushes the sink.
 MBXLocalMonomerEnergy|local|e:slot.localMonomerEnergy =|Dedicated local updates except water in a framework.
 MBXGPUWaterPairTensorReuse|solver|w:const bool reuseTensors =|Bulk water cache, supported exact GPU solve and compatible site geometry.
@@ -264,9 +265,9 @@ def find_env(tree):
     return envs
 
 
-def references(key, reader, plan):
+def references(key, reader, plan, reader_name=READER):
     quoted = f'"{key}"'
-    chunks = [(READER, reader), (PLAN, plan)]
+    chunks = [(reader_name, reader), (PLAN, plan)]
     matches = []
     for name, text in chunks:
         # Prefer the actual parse to an earlier eligibility allow-list or the registry.
@@ -277,7 +278,7 @@ def references(key, reader, plan):
         if hit:
             matches.append(locations(name, text, [hit]))
     if not matches:
-        matches = [lines(READER, reader, quoted)]
+        matches = [lines(reader_name, reader, quoted)]
     return " / ".join(matches)
 
 
@@ -299,7 +300,7 @@ def route(key, reader, plan):
             return "explicit flexible only"
         return "explicit operator"
     if key == "MBXMixtureClusterCache":
-        return ("explicit + implicit native ledger" if "plan.nativeClusters || mixtureCache" in reader
+        return ("explicit + implicit native ledger" if re.search(r"plan(?:\.|->)nativeClusters \|\| mixtureCache", reader)
                 else "explicit / native ledger")
     if key == "MBXMolecularPCG":
         return "requested solver"
@@ -350,7 +351,7 @@ def reader_sites(reader):
 def inventory():
     src = load_sources()
     reader, plan = src[READER], src[PLAN]
-    old_reader, old_plan = base_text(READER), base_text(PLAN)
+    old_reader, old_plan = base_text(BASE_READER), base_text(PLAN)
     rules = {}
     for row in RULES.strip().splitlines():
         key, kind, anchor, note = row.split("|")
@@ -379,7 +380,7 @@ def inventory():
         tuning = lines(TUNER, src.get(TUNER, ""), f'"{key}"')
         rows.append(dict(interface="Systems[]", option=key, purpose=kind,
                          reference_policy=before, current_policy=after,
-                         reference_parse=references(key, old_reader, old_plan),
+                         reference_parse=references(key, old_reader, old_plan, BASE_READER),
                          parse=references(key, reader, plan), reader_checks=checks.get(key, ""),
                          auto_mentions=lines(PLAN, plan, f'"{key}"'),
                          tuner_mentions=tuning, pilot=("candidate" if key in candidates else

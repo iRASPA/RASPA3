@@ -2952,7 +2952,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
   archive >> ptmmc.numberOfInitializationCycles;
   archive >> ptmmc.numberOfEquilibrationCycles;
   ptmmc.automaticEquilibration = false;
-  if (versionNumber >= 3) archive >> ptmmc.automaticEquilibration;
+  if (versionNumber >= 2) archive >> ptmmc.automaticEquilibration;
 
   archive >> ptmmc.printEvery;
   archive >> ptmmc.optimizeMCMovesEvery;
@@ -3027,7 +3027,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
   for (const std::string& walkerJson : jsons) ptmmc.walkerJsons.push_back(nlohmann::json::parse(walkerJson));
 
   // (an older file: the target stays that of the input)
-  if (versionNumber >= 3)
+  if (versionNumber >= 2)
   {
     archive >> ptmmc.wangLandauTarget;
     archive >> ptmmc.equilibrationWangLandauSteps;

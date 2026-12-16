@@ -3213,38 +3213,9 @@ void System::writeWidomEnergyLog(std::size_t componentId, const RunningEnergy& t
 Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System& s)
 {
   if (s.mbxMCAcceleration.bufferedEnergyLog) s.flushEnergyTermsLog();
-  if (s.usesMBX())
-  {
-    // Execution caches are never serialized. A reader always starts cold.
-    if (s.mbxMCAcceleration.keepCacheOnCheckpointWrite)
-      ++s.retainedCacheCheckpointWrites;
-    else
-      s.mbx.forgetEnergies();
-  }
-  // Keep the published v24 and v30 layouts. Inherited options must survive a second continuation.
-  const auto& mc = s.mbxMCAcceleration;
-  const bool mixedBackend = mc.mixedMolecularPCG || mc.gpuMixedDipoleField || mc.generatedPIPs ||
-                            mc.generatedPIPGradients || (mc.genericLocalClusters && s.components.size() > 1);
-  const bool solverOptions =
-      mc.gpuFP32DefectCorrection || mc.gpuHylleraasEnergy || mc.espValidationEvery || mc.espWarningThreshold != 1.0e-4;
-  const bool extended = mc.gpuWaterESP || mc.gpuBulkCO2Electrostatics || !mc.tuneSnapshot.empty() || solverOptions ||
-                        mc.waterSolverExtension() || mc.gpuRealSpaceCellList || mc.overlapPolicySpecified ||
-                        s.mbxBlockClassicalReference.value_or(false);
-  // Use the new layout only for opt-in modes. No device handles or cached trial data are serialized.
-  const bool waterTrials = s.mbxGPURigidWaterPressureVirial || mc.gpuResidentWaterState || mc.gpuWaterEvaluationGraph ||
-                           mc.gpuWaterTrialRollback || mc.gpuInductionConditionalGraph || mc.gpuInductionWarmStart ||
-                           mc.gpuInductionDeviceConvergence || mc.gpuWaterDimerWarps || mc.gpuWaterConcurrentPIP;
-  const bool rigidDispTune = mc.gpuRigidWaterDispersionRebuilds || mc.autoTunePressure;
-  // The host check schedule cannot be inferred from poll=0 and device convergence off.
-  // v35 reserves the v34 payload for polarization OFF. Older readers must reject the new Hamiltonian.
-  const std::uint64_t archiveVersion = !s.mbxPolarizationEnabled()    ? 35
-                                       : mc.gpuInductionBatchedChecks ? 34
-                                       : rigidDispTune                ? 33
-                                       : waterTrials                  ? 32
-                                       : extended                     ? 31
-                                       : mixedBackend                 ? 30
-                                                                      : 24;
-  archive << archiveVersion;
+  s.releaseMBXCachesForCheckpoint();
+
+  archive << s.versionNumber;
 
   archive << s.temperature;
   archive << s.pressure;
@@ -3325,12 +3296,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   archive << s.rigidEnergies;
   archive << s.runningEnergies;
 
-  const bool scalarOnlyPressure = s.usesIsotropicMBXPressure();
-  archive << scalarOnlyPressure;
-  if (scalarOnlyPressure)
-    archive << s.currentMBXIsotropicExcessPressure;
-  else
-    archive << s.currentExcessPressureTensor;
+  archive << s.currentExcessPressureTensor;
   archive << s.currentEnergyStatus;
 
   archive << s.numberOfHybridMCSteps;
@@ -3406,90 +3372,9 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   // on restart (MonteCarlo/MolecularDynamics::createInterpolationGrids).
 
   // (version 3)
-  archive << s.mbxSettings;
-  archive << s.mbxFrameworkPermanentEnergy;
-  archive << s.mbxSettingsFilePath;
-  archive << s.mbxCacheFrameworkField;
-  archive << s.mbxReuseStateEnergy;
-  archive << s.mbxCBMCBlockLength;
   archive << s.writeEnergyLog;
   archive << s.computeZeroLoadingHeatOfAdsorption;
-  archive << s.mbxReuseFrameworkSiteFields;
-  archive << s.mbxMutualInduction;
-  archive << s.mbxBlockDuringEquilibration;
-  archive << s.mbxDelayedAcceptance;
-  // Version 4 records the numerical energy model used for retained and pending states.
-  archive << s.mbxMCAcceleration.gpuInductionMolecularPCG;
-  archive << s.mbxUseGPUPME;
-  archive << s.mbxMCAcceleration.waterTrimerCache;
-  archive << s.mbxMCAcceleration.localCO2Clusters;
-  archive << s.mbxMCAcceleration.acceptedDimerCache;
-  archive << s.mbxMCAcceleration.gpuAcceptedDimerCache;
-  archive << s.mbxMCAcceleration.localRealDispersion;
-  archive << s.mbxMCAcceleration.gpuLocalRealDispersion;
-  archive << s.mbxMCAcceleration.profileRealDispersion;
-  archive << s.mbxMCAcceleration.verifyLocalRealDispersion;
-  archive << s.mbxMCAcceleration.gpuReciprocalDispersion;
-  archive << s.mbxMCAcceleration.gpuCO2Trimers;
-  archive << s.mbxMCAcceleration.dimerModelCutoff;
-  archive << s.mbxMCAcceleration.dimerLinearSearch;
-  archive << s.mbxMCAcceleration.gpuDimerList;
-  archive << s.mbxMCAcceleration.gpuIncrementalDimerSum;
-  archive << s.mbxMCAcceleration.profileCBMC;
-  archive << s.mbxMCAcceleration.dimerSkipHostPairRecords;
-  archive << s.mbxMCAcceleration.gpuCompactDimerList;
-  archive << s.mbxMCAcceleration.gpuInductionStreamOverlap;
-  archive << s.mbxMCAcceleration.gpuInductionGeometryGuess;
-  archive << s.mbxMCAcceleration.gpuInductionGraph;
-  archive << s.mbxMCAcceleration.gpuInductionPollInterval;
-  archive << s.mbxMCAcceleration.gpuWaterTrimers;
-  archive << s.forceField.mbxGPUCBMCBufferedTransfers;
-  archive << s.mbxMCAcceleration.gpuInductionGraphReuse;
-  archive << s.mbxMCAcceleration.waterTrimerIncidentList;
-  archive << s.mbxMCAcceleration.gpuWaterTrimerParallelPIP;
-  archive << s.mbxMCAcceleration.gpuFusedDimerRows;
-  archive << s.mbxMCAcceleration.localMonomerEnergy;
-  archive << s.mbxMCAcceleration.gpuFrameworkPairDifference;
-  archive << s.mbxMCAcceleration.gpuCBMCReusePacking;
-  archive << s.mbxMCAcceleration.mbxGPUCBMCTrialGeometry;
-  // v14 experimental binaries assigned incompatible meanings to this legacy bit.
-  archive << false;
-  archive << s.mbxMCAcceleration.gpuPackedTermResults;
-  archive << s.mbxVolumeDelayedAcceptance;
-  archive << s.mbxMCAcceleration.gpuCO2ESP;
-  archive << s.mbxMCAcceleration.gpuPrelayoutInfluence;
-  archive << s.mbxMCAcceleration.gpuWaterDampingTable;
-  archive << s.mbxMCAcceleration.gpuCO2PairTensorReuse;
-  archive << s.mbxMCAcceleration.gpuCO2PermanentPairReuse;
-  archive << s.mbxFlexibleWater;
-  archive << s.mbxGPUFlexibleWaterElectrostatics;
-  archive << s.mbxGPUFlexibleWaterPressureVirial;
-  archive << s.mbxMCAcceleration.localWaterClusters;
-  archive << s.mbxMCAcceleration.gpuWaterTwoBody;
-  archive << s.mbxMCAcceleration.gpuWaterTwoBodyRebuilds;
-  archive << s.mbxMinimizationCluster;
-  // v30 has exactly six mixed-backend flags after the v24 payload. Only v31+ adds the ESP prefix.
-  if (archiveVersion >= 31) archive << mc.gpuWaterESP;
-  if (archiveVersion >= 30)
-  {
-    archive << mc.mixedMolecularPCG << mc.gpuMixedDipoleField << mc.generatedPIPs << mc.generatedPIPGradients
-            << mc.genericLocalClusters << mc.genericElectrostatics;
-  }
-  if (archiveVersion >= 31)
-  {
-    archive << mc.gpuFP32DefectCorrection << mc.gpuHylleraasEnergy << mc.espValidationEvery << mc.espWarningThreshold;
-    archive << mc.tuneSnapshot << mc.gpuBulkCO2Electrostatics;
-    archive << s.mbxBlockClassicalReference << mc.gpuRealSpaceCellList << mc.overlapPolicySpecified
-            << mc.gpuOverlapNonElectrostatics << mc.gpuInductionConditionalGraph << mc.gpuWaterPermanentFieldOverlap
-            << mc.gpuInductionNeighborPreconditioner << mc.gpuWaterCuFFTDx << mc.gpuWaterMixedGuess
-            << mc.gpuWaterESPGuess;
-  }
-  if (archiveVersion >= 32)
-    archive << s.mbxGPURigidWaterPressureVirial << mc.gpuResidentWaterState << mc.gpuWaterEvaluationGraph
-            << mc.gpuWaterTrialRollback << mc.gpuInductionWarmStart << mc.gpuInductionDeviceConvergence
-            << mc.gpuWaterDimerWarps << mc.gpuWaterConcurrentPIP;
-  if (archiveVersion >= 33) archive << mc.gpuRigidWaterDispersionRebuilds << mc.autoTunePressure;
-  if (archiveVersion >= 34) archive << mc.gpuInductionBatchedChecks;
+  s.writeMBXArchive(archive);
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -3507,12 +3392,7 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber == 18)
-    throw std::runtime_error(
-        "Experimental v18 System archives have incompatible layouts. "
-        "Continue with the originating executable or use its coordinate restart.");
-  // The experimental v25-v29 formats have incompatible layouts.
-  if ((versionNumber > 24 && versionNumber < 30) || versionNumber > s.versionNumber)
+  if (versionNumber > s.versionNumber)
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(
@@ -3608,16 +3488,7 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
   archive >> s.rigidEnergies;
   archive >> s.runningEnergies;
 
-  bool scalarOnlyPressure = false;
-  if (versionNumber >= 23) archive >> scalarOnlyPressure;
-  s.currentMBXIsotropicExcessPressure.reset();
-  if (scalarOnlyPressure)
-  {
-    archive >> s.currentMBXIsotropicExcessPressure;
-    s.currentExcessPressureTensor = PressureData::unavailableTensor();
-  }
-  else
-    archive >> s.currentExcessPressureTensor;
+  archive >> s.currentExcessPressureTensor;
   archive >> s.currentEnergyStatus;
 
   archive >> s.numberOfHybridMCSteps;
@@ -3738,269 +3609,16 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
     s.polymerLinks.rebuild(s.forceField, s.components, s.numberOfMoleculesPerComponent, s.spanOfMoleculeAtoms());
   }
 
-  s.mbxSettingsFilePath.clear();
-  s.mbxCacheFrameworkField.reset();
-  s.mbxReuseStateEnergy.reset();
-  s.mbxCBMCBlockLength.reset();
-  s.mbxReuseFrameworkSiteFields.reset();
-  s.mbxBlockDuringEquilibration.reset();
-  s.mbxBlockSurrogate = false;
-  s.mbxBlockGuestEwald.reset();
-  s.mbxBlockGuestEwaldActive = false;
-  s.mbxUseGPUPME = false;
-  s.mbxSettingOverrides = {};
+  // (version 3: the energy log, the heat of adsorption at zero loading and MBX)
   s.writeEnergyLog = false;
-  s.mbxMCAcceleration.keepCacheOnCheckpointWrite = false;
-  s.mbxMCAcceleration.bufferedEnergyLog = false;
-  s.retainedCacheCheckpointWrites = 0;
-  s.acceptedLogSnapshotFlushes = 0;
   s.computeZeroLoadingHeatOfAdsorption = false;
-  s.mbxSettings.clear();
-  s.mbxFrameworkPermanentEnergy = 0.0;
-  s.mbxDelayedAcceptance = true;
-  s.mbxMutualInduction = true;
+  s.acceptedLogSnapshotFlushes = 0;
   if (versionNumber >= 3)
   {
-    archive >> s.mbxSettings;
-    archive >> s.mbxFrameworkPermanentEnergy;
-    archive >> s.mbxSettingsFilePath;
-    // Development checkpoints may already carry the marker in an older layout.
-    if (versionNumber == 35 && s.mbxPolarizationEnabled())
-      throw std::runtime_error("Missing permanent-only MBX setting in a version 35 System restart.");
-    archive >> s.mbxCacheFrameworkField;
-    archive >> s.mbxReuseStateEnergy;
-    archive >> s.mbxCBMCBlockLength;
     archive >> s.writeEnergyLog;
     archive >> s.computeZeroLoadingHeatOfAdsorption;
-    archive >> s.mbxReuseFrameworkSiteFields;
-    archive >> s.mbxMutualInduction;
-    archive >> s.mbxBlockDuringEquilibration;
-    archive >> s.mbxDelayedAcceptance;
-    // (after the options it tests are read)
-    s.mbx.forgetEnergies();
   }
-  s.mbxLegacyExecutionModes = versionNumber < 4;
-  s.mbxMCAcceleration.gpuInductionMolecularPCG = false;
-  if (!s.mbxLegacyExecutionModes)
-  {
-    archive >> s.mbxMCAcceleration.gpuInductionMolecularPCG;
-    archive >> s.mbxUseGPUPME;
-  }
-  // Versions before 5 did not record which short-range caches the run selected.
-  s.mbxMCAcceleration.waterTrimerCache = false;
-  s.mbxMCAcceleration.localCO2Clusters = false;
-  if (versionNumber >= 5)
-  {
-    archive >> s.mbxMCAcceleration.waterTrimerCache;
-    archive >> s.mbxMCAcceleration.localCO2Clusters;
-  }
-  s.mbxMCAcceleration.acceptedDimerCache = false;
-  s.mbxMCAcceleration.gpuAcceptedDimerCache = false;
-  s.mbxMCAcceleration.localRealDispersion = false;
-  s.mbxMCAcceleration.gpuLocalRealDispersion = false;
-  s.mbxMCAcceleration.profileRealDispersion = false;
-  s.mbxMCAcceleration.verifyLocalRealDispersion = false;
-  if (versionNumber >= 6)
-  {
-    archive >> s.mbxMCAcceleration.acceptedDimerCache;
-    archive >> s.mbxMCAcceleration.gpuAcceptedDimerCache;
-    archive >> s.mbxMCAcceleration.localRealDispersion;
-    archive >> s.mbxMCAcceleration.gpuLocalRealDispersion;
-    archive >> s.mbxMCAcceleration.profileRealDispersion;
-    archive >> s.mbxMCAcceleration.verifyLocalRealDispersion;
-  }
-  s.mbxMCAcceleration.gpuReciprocalDispersion = false;
-  s.mbxMCAcceleration.gpuCO2Trimers = false;
-  if (versionNumber >= 7)
-  {
-    archive >> s.mbxMCAcceleration.gpuReciprocalDispersion;
-    archive >> s.mbxMCAcceleration.gpuCO2Trimers;
-  }
-  s.mbxMCAcceleration.dimerModelCutoff = false;
-  s.mbxMCAcceleration.dimerLinearSearch = false;
-  s.mbxMCAcceleration.gpuDimerList = false;
-  s.mbxMCAcceleration.gpuIncrementalDimerSum = false;
-  s.mbxMCAcceleration.profileCBMC = false;
-  s.mbxMCAcceleration.dimerSkipHostPairRecords = false;
-  s.mbxMCAcceleration.gpuCompactDimerList = false;
-  if (versionNumber >= 8)
-  {
-    archive >> s.mbxMCAcceleration.dimerModelCutoff;
-    archive >> s.mbxMCAcceleration.dimerLinearSearch;
-    archive >> s.mbxMCAcceleration.gpuDimerList;
-    archive >> s.mbxMCAcceleration.gpuIncrementalDimerSum;
-    archive >> s.mbxMCAcceleration.profileCBMC;
-  }
-  if (versionNumber >= 9)
-  {
-    archive >> s.mbxMCAcceleration.dimerSkipHostPairRecords;
-    archive >> s.mbxMCAcceleration.gpuCompactDimerList;
-  }
-  s.mbxMCAcceleration.gpuInductionStreamOverlap = false;
-  s.mbxMCAcceleration.gpuInductionGeometryGuess = false;
-  if (versionNumber >= 10)
-  {
-    archive >> s.mbxMCAcceleration.gpuInductionStreamOverlap;
-    archive >> s.mbxMCAcceleration.gpuInductionGeometryGuess;
-  }
-  s.mbxMCAcceleration.gpuInductionGraph = false;
-  s.mbxMCAcceleration.gpuInductionPollInterval = 0;
-  s.mbxMCAcceleration.gpuWaterTrimers = false;
-  s.forceField.mbxGPUCBMCBufferedTransfers = false;
-  if (versionNumber >= 11)
-  {
-    archive >> s.mbxMCAcceleration.gpuInductionGraph;
-    archive >> s.mbxMCAcceleration.gpuInductionPollInterval;
-    archive >> s.mbxMCAcceleration.gpuWaterTrimers;
-    archive >> s.forceField.mbxGPUCBMCBufferedTransfers;
-  }
-  s.mbxMCAcceleration.gpuInductionGraphReuse = false;
-  s.mbxMCAcceleration.waterTrimerIncidentList = false;
-  s.mbxMCAcceleration.gpuWaterTrimerParallelPIP = false;
-  s.mbxMCAcceleration.gpuFusedDimerRows = false;
-  s.mbxMCAcceleration.localMonomerEnergy = false;
-  s.mbxMCAcceleration.gpuFrameworkPairDifference = false;
-  s.mbxMCAcceleration.gpuCBMCReusePacking = false;
-  if (versionNumber >= 12)
-  {
-    archive >> s.mbxMCAcceleration.gpuInductionGraphReuse;
-    archive >> s.mbxMCAcceleration.waterTrimerIncidentList;
-    archive >> s.mbxMCAcceleration.gpuWaterTrimerParallelPIP;
-    archive >> s.mbxMCAcceleration.gpuFusedDimerRows;
-    archive >> s.mbxMCAcceleration.localMonomerEnergy;
-    archive >> s.mbxMCAcceleration.gpuFrameworkPairDifference;
-    archive >> s.mbxMCAcceleration.gpuCBMCReusePacking;
-  }
-  s.mbxMCAcceleration.mbxGPUCBMCTrialGeometry = false;
-  if (versionNumber >= 13) archive >> s.mbxMCAcceleration.mbxGPUCBMCTrialGeometry;
-  s.mbxMCAcceleration.gpuPackedTermResults = false;
-  if (versionNumber >= 14)
-  {
-    bool reservedLegacyExperimentalFlag{};
-    archive >> reservedLegacyExperimentalFlag;
-  }
-  if (versionNumber >= 15) archive >> s.mbxMCAcceleration.gpuPackedTermResults;
-  s.mbxVolumeDelayedAcceptance.reset();
-  if (versionNumber >= 16) archive >> s.mbxVolumeDelayedAcceptance;
-  s.mbxMCAcceleration.gpuCO2ESP = false;
-  if (versionNumber >= 17) archive >> s.mbxMCAcceleration.gpuCO2ESP;
-  s.mbxMCAcceleration.gpuPrelayoutInfluence = false;
-  s.mbxMCAcceleration.gpuWaterDampingTable = false;
-  s.mbxMCAcceleration.gpuCO2PairTensorReuse = false;
-  s.mbxMCAcceleration.gpuCO2PermanentPairReuse = false;
-  if (versionNumber >= 19)
-  {
-    archive >> s.mbxMCAcceleration.gpuPrelayoutInfluence;
-    archive >> s.mbxMCAcceleration.gpuWaterDampingTable;
-    archive >> s.mbxMCAcceleration.gpuCO2PairTensorReuse;
-    archive >> s.mbxMCAcceleration.gpuCO2PermanentPairReuse;
-  }
-  s.mbxFlexibleWater = false;
-  // Two experimental v20 writers used one byte for different flags. The enclosing driver identifies its meaning.
-  s.mbxMinimizationCluster = false;
-  s.mbxMinimizationBoundarySpecified = false;
-  s.mbxMinimizationGPUWaterTrimerCalls.reset();
-  if (versionNumber == 20 && forMinimization)
-    archive >> s.mbxMinimizationCluster;
-  else if (versionNumber >= 20)
-    archive >> s.mbxFlexibleWater;
-  s.mbxGPUFlexibleWaterElectrostatics = false;
-  if (versionNumber >= 21) archive >> s.mbxGPUFlexibleWaterElectrostatics;
-  s.mbxGPUFlexibleWaterPressureVirial = false;
-  if (versionNumber >= 22) archive >> s.mbxGPUFlexibleWaterPressureVirial;
-  s.mbxMCAcceleration.hasArchivedWaterDimerOptions = versionNumber >= 23;
-  if (s.mbxMCAcceleration.hasArchivedWaterDimerOptions)
-  {
-    archive >> s.mbxMCAcceleration.localWaterClusters;
-    archive >> s.mbxMCAcceleration.gpuWaterTwoBody;
-    archive >> s.mbxMCAcceleration.gpuWaterTwoBodyRebuilds;
-  }
-  else
-  {
-    s.mbxMCAcceleration.localWaterClusters = false;
-    s.mbxMCAcceleration.gpuWaterTwoBody = false;
-    s.mbxMCAcceleration.gpuWaterTwoBodyRebuilds = false;
-  }
-  if (versionNumber == 22 && s.mbxGPUFlexibleWaterPressureVirial)
-  {
-    // The first scalar-mode format kept the scalar block sums and wrote NaNs in the tensor slots.
-    for (auto& [sample, weight] : s.averagePressure.bookKeeping)
-      if (weight > 0.0) sample.hasExcessTensor = false;
-    s.currentExcessPressureTensor = PressureData::unavailableTensor();
-  }
-  if (versionNumber >= 24) archive >> s.mbxMinimizationCluster;
-  s.mbxMCAcceleration.gpuWaterESP = false;
-  if (versionNumber >= 31) archive >> s.mbxMCAcceleration.gpuWaterESP;
-  auto& mc = s.mbxMCAcceleration;
-  mc.mixedMolecularPCG = mc.gpuMixedDipoleField = mc.generatedPIPs = mc.generatedPIPGradients = false;
-  mc.genericLocalClusters = mc.genericElectrostatics = false;
-  if (versionNumber >= 30)
-  {
-    archive >> mc.mixedMolecularPCG >> mc.gpuMixedDipoleField >> mc.generatedPIPs >> mc.generatedPIPGradients >>
-        mc.genericLocalClusters >> mc.genericElectrostatics;
-  }
-  mc.gpuFP32DefectCorrection = mc.gpuHylleraasEnergy = false;
-  mc.espValidationEvery = 0;
-  mc.espWarningThreshold = 1.0e-4;
-  mc.tuneSnapshot.clear();
-  mc.gpuBulkCO2Electrostatics = false;
-  if (versionNumber >= 31)
-  {
-    archive >> mc.gpuFP32DefectCorrection >> mc.gpuHylleraasEnergy >> mc.espValidationEvery >> mc.espWarningThreshold;
-    if ((mc.gpuFP32DefectCorrection || mc.gpuHylleraasEnergy) &&
-        !(s.usesMBX() && s.mbxUseGPUPME && mc.gpuInductionMolecularPCG && s.mbxMutualInduction))
-      throw std::invalid_argument("Archived induction options require molecular PCG with full CUDA induction.");
-    if ((mc.espValidationEvery && !(s.usesMBX() && (mc.gpuCO2ESP || mc.gpuWaterESP))) ||
-        !std::isfinite(mc.espWarningThreshold) || !(mc.espWarningThreshold > 0.0))
-      throw std::invalid_argument("Invalid archived ESP validation settings.");
-    archive >> mc.tuneSnapshot >> mc.gpuBulkCO2Electrostatics;
-  }
-  s.mbxBlockClassicalReference.reset();
-  s.mbxBlockClassicalActive = false;
-  mc.overlapPolicySpecified = false;
-  mc.gpuInductionConditionalGraph = false;
-  mc.gpuWaterPermanentFieldOverlap = false;
-  mc.gpuInductionNeighborPreconditioner = false;
-  mc.gpuWaterCuFFTDx = false;
-  mc.gpuWaterMixedGuess = false;
-  mc.gpuWaterESPGuess = false;
-  mc.gpuRealSpaceCellList = false;
-  mc.gpuOverlapNonElectrostatics = false;
-  if (versionNumber >= 31)
-  {
-    archive >> s.mbxBlockClassicalReference >> mc.gpuRealSpaceCellList >> mc.overlapPolicySpecified >>
-        mc.gpuOverlapNonElectrostatics >> mc.gpuInductionConditionalGraph >> mc.gpuWaterPermanentFieldOverlap >>
-        mc.gpuInductionNeighborPreconditioner >> mc.gpuWaterCuFFTDx >> mc.gpuWaterMixedGuess >> mc.gpuWaterESPGuess;
-  }
-  s.mbxGPURigidWaterPressureVirial = false;
-  mc.gpuResidentWaterState = mc.gpuWaterEvaluationGraph = mc.gpuWaterTrialRollback = false;
-  mc.gpuInductionWarmStart = mc.gpuInductionDeviceConvergence = mc.gpuWaterDimerWarps = mc.gpuWaterConcurrentPIP =
-      false;
-  if (versionNumber >= 32)
-    archive >> s.mbxGPURigidWaterPressureVirial >> mc.gpuResidentWaterState >> mc.gpuWaterEvaluationGraph >>
-        mc.gpuWaterTrialRollback >> mc.gpuInductionWarmStart >> mc.gpuInductionDeviceConvergence >>
-        mc.gpuWaterDimerWarps >> mc.gpuWaterConcurrentPIP;
-  mc.gpuRigidWaterDispersionRebuilds = false;
-  mc.autoTunePressure = false;
-  if (versionNumber >= 33) archive >> mc.gpuRigidWaterDispersionRebuilds >> mc.autoTunePressure;
-  mc.gpuInductionBatchedChecks = false;
-  if (versionNumber >= 34) archive >> mc.gpuInductionBatchedChecks;
-  if (s.mbxMinimizationCluster && (!forMinimization || !s.usesMBX()))
-    throw std::invalid_argument("An isolated MBX cluster checkpoint requires the minimization driver");
-  if (versionNumber >= 3)
-  {
-    if (forMinimization)
-      s.validateMBXMinimization();
-    else
-      s.validateMBX();
-  }
-  s.forceField.mbxGPUCBMCTrialGeometry = s.mbxMCAcceleration.mbxGPUCBMCTrialGeometry;
-  s.forceField.gpuFrameworkPairDifference = s.mbxMCAcceleration.gpuFrameworkPairDifference;
-  s.forceField.gpuCBMCReusePacking = s.mbxMCAcceleration.gpuCBMCReusePacking;
-  s.forceField.mbxProfileCBMC = s.mbxMCAcceleration.profileCBMC;
-  // the kept MBX systems and energies belong to the state that was replaced
-  s.mbx.clear();
-  s.mbxPressureProbes = {};
+  s.readMBXArchive(archive, versionNumber >= 3, forMinimization);
   // The cell lists describe the atoms they were built from, and are current by their count, cut-off and box alone: a
   // system read into one that was in use (with as many atoms in the same box) kept the list of its old positions
   s.invalidateCellList();

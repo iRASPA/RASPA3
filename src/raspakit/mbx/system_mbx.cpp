@@ -9,6 +9,7 @@ module system;
 
 import std;
 
+import archive;
 import finite_double;
 import randomnumbers;
 import double3;
@@ -2027,4 +2028,133 @@ nlohmann::json System::jsonMBXMCExecution() const
     for (const auto& flag : mbxMCAcceleration.automaticOptions) result["MBXMCInputOverrides"].erase(flag);
   }
   return result;
+}
+
+namespace
+{
+// The MBX state of a system in the binary restart, in the order of the file. Both directions visit this one list,
+// so that the reader cannot get out of step with the writer. Device handles, caches and the options that are read
+// from the input of every run are not part of it.
+template <typename SystemType, typename Visitor>
+void visitMBXArchive(SystemType& s, Visitor&& visit)
+{
+  visit(s.mbxSettings, s.mbxFrameworkPermanentEnergy, s.mbxSettingsFilePath, s.mbxFlexibleWater, s.mbxMutualInduction,
+        s.mbxUseGPUPME, s.mbxGPUFlexibleWaterElectrostatics, s.mbxMinimizationCluster);
+  visit(s.mbxCacheFrameworkField, s.mbxReuseStateEnergy, s.mbxReuseFrameworkSiteFields);
+  visit(s.mbxDelayedAcceptance, s.mbxVolumeDelayedAcceptance, s.mbxCBMCBlockLength, s.mbxBlockDuringEquilibration,
+        s.mbxBlockClassicalReference);
+  visit(s.currentMBXIsotropicExcessPressure, s.mbxGPUFlexibleWaterPressureVirial, s.mbxGPURigidWaterPressureVirial);
+
+  auto& mc = s.mbxMCAcceleration;
+  // the solver of the induced dipoles
+  visit(mc.genericElectrostatics, mc.mixedMolecularPCG, mc.gpuMixedDipoleField, mc.gpuInductionMolecularPCG,
+        mc.gpuFP32DefectCorrection, mc.gpuHylleraasEnergy, mc.gpuInductionStreamOverlap, mc.gpuInductionGeometryGuess,
+        mc.gpuInductionGraph, mc.gpuInductionGraphReuse, mc.gpuInductionPollInterval, mc.gpuInductionBatchedChecks,
+        mc.gpuInductionConditionalGraph, mc.gpuInductionNeighborPreconditioner, mc.gpuInductionWarmStart,
+        mc.gpuInductionDeviceConvergence, mc.gpuPrelayoutInfluence, mc.gpuRealSpaceCellList);
+  // the electrostatics of CO2 and water
+  visit(mc.gpuCO2ESP, mc.gpuBulkCO2Electrostatics, mc.gpuCO2PairTensorReuse, mc.gpuCO2PermanentPairReuse,
+        mc.gpuWaterESP, mc.gpuWaterDampingTable, mc.gpuWaterPermanentFieldOverlap, mc.gpuWaterCuFFTDx,
+        mc.gpuWaterMixedGuess, mc.gpuWaterESPGuess, mc.gpuResidentWaterState, mc.gpuWaterEvaluationGraph,
+        mc.gpuWaterTrialRollback, mc.espValidationEvery, mc.espWarningThreshold);
+  // the many-body polynomials
+  visit(mc.generatedPIPs, mc.generatedPIPGradients, mc.genericLocalClusters, mc.localMonomerEnergy,
+        mc.localWaterClusters, mc.gpuWaterTwoBody, mc.gpuWaterTwoBodyRebuilds, mc.waterTrimerCache,
+        mc.waterTrimerIncidentList, mc.gpuWaterTrimers, mc.gpuWaterTrimerParallelPIP, mc.gpuWaterDimerWarps,
+        mc.gpuWaterConcurrentPIP, mc.localCO2Clusters, mc.gpuCO2Trimers);
+  // the dimers
+  visit(mc.acceptedDimerCache, mc.gpuAcceptedDimerCache, mc.dimerModelCutoff, mc.dimerLinearSearch, mc.gpuDimerList,
+        mc.gpuIncrementalDimerSum, mc.dimerSkipHostPairRecords, mc.gpuCompactDimerList, mc.gpuFusedDimerRows,
+        mc.gpuPackedTermResults, mc.overlapPolicySpecified, mc.gpuOverlapNonElectrostatics);
+  // the dispersion
+  visit(mc.localRealDispersion, mc.gpuLocalRealDispersion, mc.gpuRigidWaterDispersionRebuilds,
+        mc.profileRealDispersion, mc.verifyLocalRealDispersion, mc.gpuReciprocalDispersion);
+  // CBMC and the tuning
+  visit(mc.profileCBMC, mc.gpuFrameworkPairDifference, mc.gpuCBMCReusePacking, mc.mbxGPUCBMCTrialGeometry,
+        s.forceField.mbxGPUCBMCBufferedTransfers, mc.autoTunePressure, mc.tuneSnapshot);
+}
+}  // namespace
+
+void System::releaseMBXCachesForCheckpoint() const
+{
+  if (!usesMBX()) return;
+  // Execution caches are never serialized. A reader always starts cold.
+  if (mbxMCAcceleration.keepCacheOnCheckpointWrite)
+    ++retainedCacheCheckpointWrites;
+  else
+    mbx.forgetEnergies();
+}
+
+void System::writeMBXArchive(Archive<std::ofstream>& archive) const
+{
+  visitMBXArchive(*this, [&archive](const auto&... fields) { ((archive << fields), ...); });
+}
+
+void System::readMBXArchive(Archive<std::ifstream>& archive, bool stored, bool forMinimization)
+{
+  // Everything that is not in the file starts from its default, also in a system that was in use.
+  mbxMCAcceleration = {};
+  mbxBlockSurrogate = false;
+  mbxBlockGuestEwald.reset();
+  mbxBlockGuestEwaldActive = false;
+  mbxBlockClassicalActive = false;
+  mbxSettingOverrides = {};
+  mbxMinimizationBoundarySpecified = false;
+  mbxMinimizationGPUWaterTrimerCalls.reset();
+  retainedCacheCheckpointWrites = 0;
+
+  if (stored)
+  {
+    visitMBXArchive(*this, [&archive](auto&... fields) { ((archive >> fields), ...); });
+  }
+  else
+  {
+    mbxSettings.clear();
+    mbxFrameworkPermanentEnergy = 0.0;
+    mbxSettingsFilePath.clear();
+    mbxFlexibleWater = false;
+    mbxMutualInduction = true;
+    mbxUseGPUPME = false;
+    mbxGPUFlexibleWaterElectrostatics = false;
+    mbxMinimizationCluster = false;
+    mbxCacheFrameworkField.reset();
+    mbxReuseStateEnergy.reset();
+    mbxReuseFrameworkSiteFields.reset();
+    mbxDelayedAcceptance = true;
+    mbxVolumeDelayedAcceptance.reset();
+    mbxCBMCBlockLength.reset();
+    mbxBlockDuringEquilibration.reset();
+    mbxBlockClassicalReference.reset();
+    currentMBXIsotropicExcessPressure.reset();
+    mbxGPUFlexibleWaterPressureVirial = false;
+    mbxGPURigidWaterPressureVirial = false;
+    forceField.mbxGPUCBMCBufferedTransfers = false;
+  }
+  // (a pressure from volume perturbations is a scalar: the tensor has no values)
+  if (usesIsotropicMBXPressure()) currentExcessPressureTensor = PressureData::unavailableTensor();
+
+  const MBXMCAcceleration& mc = mbxMCAcceleration;
+  if ((mc.gpuFP32DefectCorrection || mc.gpuHylleraasEnergy) &&
+      !(usesMBX() && mbxUseGPUPME && mc.gpuInductionMolecularPCG && mbxMutualInduction))
+    throw std::invalid_argument("Archived induction options require molecular PCG with full CUDA induction.");
+  if ((mc.espValidationEvery && !(usesMBX() && (mc.gpuCO2ESP || mc.gpuWaterESP))) ||
+      !isFiniteDouble(mc.espWarningThreshold) || !(mc.espWarningThreshold > 0.0))
+    throw std::invalid_argument("Invalid archived ESP validation settings.");
+  if (mbxMinimizationCluster && (!forMinimization || !usesMBX()))
+    throw std::invalid_argument("An isolated MBX cluster checkpoint requires the minimization driver");
+
+  if (stored)
+  {
+    if (forMinimization)
+      validateMBXMinimization();
+    else
+      validateMBX();
+  }
+  forceField.mbxGPUCBMCTrialGeometry = mc.mbxGPUCBMCTrialGeometry;
+  forceField.gpuFrameworkPairDifference = mc.gpuFrameworkPairDifference;
+  forceField.gpuCBMCReusePacking = mc.gpuCBMCReusePacking;
+  forceField.mbxProfileCBMC = mc.profileCBMC;
+  // the kept MBX systems and energies belong to the state that was replaced
+  mbx.clear();
+  mbxPressureProbes = {};
 }

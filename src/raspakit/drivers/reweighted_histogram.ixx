@@ -155,7 +155,7 @@ export struct ReweightedHistogram
                       ReweightedHistogramParameters parameters = {});
 
   /// Version number for serialization.
-  std::uint64_t versionNumber{3};
+  std::uint64_t versionNumber{2};
 
   RandomNumber random;  ///< Random number generator (seeding + swap acceptance).
 

@@ -64,7 +64,7 @@ def main(binary, root):
                 assert math.isclose(energies[key], terms[key], rel_tol=1e-11, abs_tol=1e-8), (name, key)
 
 
-def check_restarts(binary, root, v9_binary):
+def check_restarts(binary, root):
     guess = "MBXGPUInductionGeometryGuess"
     overlap = "MBXGPUInductionStreamOverlap"
     enabled = {guess: True, overlap: True}
@@ -78,20 +78,13 @@ def check_restarts(binary, root, v9_binary):
         assert coords == end, name
     restart_run(binary, root / "change-guess", None, None, 5, checkpoint, expect="coordinate restart",
                 induction_options={guess: False})
-    if v9_binary:
-        start = root / "v9"
-        end, _ = restart_run(v9_binary, start, True, True, 5)
-        coords, _ = restart_run(binary, root / "v9-resumed", None, None, 5, start / "restart_data.bin",
-                                expected_modes={guess: False, overlap: False})
-        assert coords == end
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--v9-binary", type=Path, help="optional pre-Stage-26 executable writing System v9 checkpoints")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
         binary = args.binary.resolve(strict=True)
         main(binary, Path(temp))
-        check_restarts(binary, Path(temp), args.v9_binary.resolve(strict=True) if args.v9_binary else None)
+        check_restarts(binary, Path(temp))

@@ -161,12 +161,15 @@ target_include_directories(${PROJECT_NAME} PRIVATE ${FFTW3_INCLUDE_DIR})
 # (mbx/engine.cpp) includes the MBX headers and calls the library the root CMakeLists.txt provides when BUILD_MBX
 # is set; mbx/unavailable.cpp refuses an MBX calculation otherwise.
 target_sources(${PROJECT_NAME} PUBLIC FILE_SET CXX_MODULES FILES
+               ${PROJECT_SOURCE_DIR}/mbx/mbx_block_clock.ixx
                ${PROJECT_SOURCE_DIR}/mbx/mbx_engine.ixx
+               ${PROJECT_SOURCE_DIR}/mbx/mbx_input.ixx
                ${PROJECT_SOURCE_DIR}/mbx/mbx_production_performance.ixx
                ${PROJECT_SOURCE_DIR}/mbx/mbx_proposal_performance.ixx
+               ${PROJECT_SOURCE_DIR}/mbx/mbx_restart.ixx
                ${PROJECT_SOURCE_DIR}/mbx/mbx_scope_diagnostics.ixx)
-# The MBX members of System, compiled with and without BUILD_MBX.
-target_sources(${PROJECT_NAME} PRIVATE mbx/system_mbx.cpp)
+# The MBX members of System, the MBX part of the input and of the restart: compiled with and without BUILD_MBX.
+target_sources(${PROJECT_NAME} PRIVATE mbx/system_mbx.cpp mbx/mbx_block_clock.cpp mbx/mbx_input.cpp mbx/mbx_restart.cpp)
 if(BUILD_MBX)
   target_compile_definitions(${PROJECT_NAME} PUBLIC BUILD_MBX)
   # Only the independent candidate loop needs OpenMP flags: keep all module interfaces identical.

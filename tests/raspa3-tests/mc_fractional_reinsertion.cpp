@@ -209,8 +209,14 @@ TEST(MC_FRACTIONAL_REINSERTION, reads_the_per_move_arrays_of_older_restart_files
 
     MCMoveCpuTime times;
     times[Move::Types::GibbsSwapMultiTrialCBMC][Move::Timing::Total] = std::chrono::duration<double>(2.5);
-    archive << std::uint64_t{2};
-    for (const auto& row : times.timingMap | std::views::take(oldCount)) archive << row;
+    // (RASPA 3.1.0: without the column of MBX, which is the last one)
+    archive << std::uint64_t{1};
+    for (const auto& row : times.timingMap | std::views::take(oldCount))
+    {
+      std::array<std::chrono::duration<double>, std::to_underlying(Move::Timing::MBX)> oldRow{};
+      std::ranges::copy(row | std::views::take(oldRow.size()), oldRow.begin());
+      archive << oldRow;
+    }
     for (int i = 0; i < 7; ++i) archive << std::chrono::duration<double>(1.0 + i);
     archive << marker;
   }

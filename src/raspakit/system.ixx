@@ -144,7 +144,7 @@ export struct System
          bool useGPUPME = false, MBXSettingOverrides mbxSettingOverrides = {}, bool flexibleWater = false,
          bool gpuFlexibleWaterElectrostatics = false, bool forMBXMinimization = false);
 
-  std::uint64_t versionNumber{35};
+  std::uint64_t versionNumber{3};  ///< (2: RASPA 3.1.0, 3: the energy log, the zero-loading heat and MBX)
 
   // Settings are captured when the input is read and carried in binary checkpoints.
   std::string mbxSettings{};
@@ -163,7 +163,6 @@ export struct System
     bool localWaterClusters{};
     bool gpuWaterTwoBody{};
     bool gpuWaterTwoBodyRebuilds{};
-    bool hasArchivedWaterDimerOptions{};  ///< Direct water 2B switches are present from System archive v23.
     bool waterTrimerCache{};
     bool localCO2Clusters{};
     bool genericLocalClusters{};
@@ -184,7 +183,7 @@ export struct System
     std::optional<double> probeDelta{};
     std::optional<double> probeDraw{};
     std::optional<double> probeAcceptance{};
-    std::string tuneSnapshot{};  // System v31 and later. No timings, random numbers or device allocations.
+    std::string tuneSnapshot{};  // No timings, random numbers or device allocations.
 
     using TunedValue = std::variant<bool, int>;
     using TunedMap = std::map<std::string, TunedValue>;
@@ -408,12 +407,6 @@ export struct System
     bool gpuOverlapNonElectrostatics{};
     bool overlapPolicySpecified{};
 
-    bool waterSolverExtension() const
-    {
-      return gpuInductionConditionalGraph || gpuWaterPermanentFieldOverlap || gpuInductionNeighborPreconditioner ||
-             gpuWaterCuFFTDx || gpuWaterMixedGuess || gpuWaterESPGuess;
-    }
-
     void validateExperimentalSchedules(bool flexibleBulkPCG, bool dedicatedGPU, bool rigidBulkPCG = false) const
     {
       const bool flexibleOnly =
@@ -498,7 +491,6 @@ export struct System
   // Trial and Hessian-displacement copies share the count of successful CUDA evaluations for this system.
   std::shared_ptr<std::atomic_size_t> mbxMinimizationGPUWaterTrimerCalls{};
   bool mbxMinimizationBoundarySpecified{false};  ///< Input alone; an omitted key inherits the boundary on restart.
-  bool mbxLegacyExecutionModes{false};  // Read a pre-v4 System without a stored device or dipole solver.
   // The MBX PME settings of the input. The binary archive does not store them, because mbxSettings contains
   // their values.
   MBXSettingOverrides mbxSettingOverrides;
@@ -2746,6 +2738,11 @@ export struct System
   friend Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System& s);
   friend Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s);
   static Archive<std::ifstream>& readArchive(Archive<std::ifstream>& archive, System& s, bool forMinimization);
+  /// The MBX part of the binary restart (mbx/system_mbx.cpp). Without 'stored' (a restart of RASPA 3.1.0) the MBX
+  /// state is set to its defaults.
+  void writeMBXArchive(Archive<std::ofstream>& archive) const;
+  void readMBXArchive(Archive<std::ifstream>& archive, bool stored, bool forMinimization);
+  void releaseMBXCachesForCheckpoint() const;
 
   nlohmann::json moleculeCoordinatesJSON() const;
   void writeProductionFrame(std::size_t systemId, std::size_t completedCycle) const;

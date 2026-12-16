@@ -1,7 +1,5 @@
-// Included in the input reader after module imports. Resolve once at startup,
+// Included in mbx_input.cpp after the module imports. Resolve once at startup,
 // from the *declared* species, never from the instantaneous GCMC population.
-namespace
-{
 struct MBXPlan
 {
   bool enabled{}, strict{}, gpu{}, local{}, cache{}, full{}, esp{}, nativeClusters{}, generic{}, requireDevice{};
@@ -368,7 +366,7 @@ struct MBXPlan
         if (esp) enable({"MBXGPUFlexibleWaterPressureVirial"});
         // As for rigid water: only a fresh run with a known tight dipole tolerance opts in. Strict selects
         // the dedicated device route, not a tolerance-dependent initial iterate. A continuation inherits the
-        // archived choice instead of a new automatic request (see the binary restart in runSimulation).
+        // archived choice instead of a new automatic request (see MBXRestart).
         if (cache && !binaryRestart && flag(input,"MBXReuseStateEnergy") && allowWarmStart(system))
           enable({"MBXGPUInductionWarmStart"});
         if (!polling && !flag(input,"MBXGPUInductionBatchedChecks"))
@@ -454,4 +452,3 @@ struct MBXPlan
     return std::isfinite(limit) && limit > 0.0 && limit <= maxResidualSquared;
   }
 };
-}
