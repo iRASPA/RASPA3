@@ -4,7 +4,7 @@ module mc_moves_volume;
 
 import std;
 import units;
-import mbx_proposal_performance;
+import mbx_trial;
 import finite_double;
 
 import mc_moves_acceptance;
@@ -157,7 +157,7 @@ bool MC_Moves::volumeTrialBoxFitsCutOffs(const System& system, const SimulationB
   // minimum image needs them inside the trial box as well
   // (MBX asks for a cell that is wider than twice its cut-offs, not as wide: a cell at the limit is refused here,
   // where the energy would end the run on it)
-  if (system.usesMBX() && system.mbx.largestCutOff(system.mbxSettings) >= halfSmallestWidth) return false;
+  if (system.usesMBX() && system.mbx.engine.largestCutOff(system.mbx.settings) >= halfSmallestWidth) return false;
   // The pair and group moves need their partner sphere inside the minimum image (see System::pairSphereFitsBox) and
   // are not performed in a smaller box: a trial box below that width is refused like one below a cut-off (it was
   // accepted, after which every pair or group swap of the run returned without a trial).
@@ -168,11 +168,7 @@ bool MC_Moves::volumeTrialBoxFitsCutOffs(const System& system, const SimulationB
 std::optional<RunningEnergy> MC_Moves::volumeMove(RandomNumber& random, System& system)
 {
   Move::Types move = Move::Types::VolumeChange;
-  const bool mbxDelayedAcceptance =
-      system.usesMBX() && system.mbxDelayedAcceptance && system.mbxVolumeDelayedAcceptance.value_or(false);
-  MBXStageOneScope stageOne(&system, move, [&] { return mbxDelayedAcceptance; });
-  if (system.usesMBX() && (system.framework || system.hasExternalField))
-    throw std::runtime_error("MBX volume moves require a framework-free box without an external field");
+  MBXVolumeTrial mbxTrial(system, move);
 
   // Update volume move counts
   system.mc_moves_statistics.addTrial(move);
@@ -210,9 +206,10 @@ std::optional<RunningEnergy> MC_Moves::volumeMove(RandomNumber& random, System& 
       if (std::uncaught_exceptions() > pending) restoreVolumeState(system, saved);
     }
   } const restoreOnException{system, saved};
-  const double oldEnergy = mbxDelayedAcceptance ? timed(system, move, Move::Timing::NonEwald, [&]
-                                                        { return system.computeClassicalEnergies().potentialEnergy(); })
-                                                : oldTotalEnergy.potentialEnergy();
+  const double oldEnergy = mbxTrial.delayedAcceptance
+                               ? timed(system, move, Move::Timing::NonEwald,
+                                       [&] { return system.computeClassicalEnergies().potentialEnergy(); })
+                               : oldTotalEnergy.potentialEnergy();
   // A molecular move may reuse only the accepted cell and coordinates.
   const bool hadWindow = system.endMBXTrialWindow();
   const auto finishTrial = [&](std::optional<RunningEnergy> difference)
@@ -220,11 +217,10 @@ std::optional<RunningEnergy> MC_Moves::volumeMove(RandomNumber& random, System& 
     if (hadWindow) system.beginMBXTrialWindow();
     return difference;
   };
-  std::array<double, 7> terms{};
-  const auto logTerms = system.writeEnergyLog && system.usesMBX() ? std::span<double>(terms) : std::span<double>{};
+  const std::span<double> logTerms = mbxTrial.logTerms();
   const std::optional<RunningEnergy> trialEnergy =
       timed(system, move, Move::Timing::NonEwald,
-            [&] { return applyTrialVolume(system, newBox, mbxDelayedAcceptance, logTerms); });
+            [&] { return applyTrialVolume(system, newBox, mbxTrial.delayedAcceptance, logTerms); });
 
   if (!trialEnergy.has_value())
   {
@@ -249,33 +245,8 @@ std::optional<RunningEnergy> MC_Moves::volumeMove(RandomNumber& random, System& 
   double probability = MC_Moves::boundedExp((numberOfMolecules + 1.0) * std::log(newVolume / oldVolume) -
                                             (pressureWork + energyDifference) * system.beta);
   const double firstDraw = random.uniform();
-  bool accepted = stageOne.decision(firstDraw < probability);
-  if (system.mbxMCAcceleration.probing && !mbxDelayedAcceptance)
-  {
-    system.mbxMCAcceleration.probeDelta = energyDifference * Units::EnergyToKCalPerMol;
-    system.mbxMCAcceleration.probeAcceptance = std::min(1.0, probability);
-    system.mbxMCAcceleration.probeDraw = firstDraw;
-  }
-  if (accepted && mbxDelayedAcceptance)
-  {
-    // The first ratio already includes pressure work and the log-volume proposal Jacobian.
-    newTotalEnergy =
-        timed(system, move, Move::Timing::MBX, [&] { return system.computeMBXEnergies(nullptr, logTerms); });
-    const double sampledDiff = newTotalEnergy.potentialEnergy() - oldTotalEnergy.potentialEnergy();
-    const double correction = MC_Moves::boundedExp(-system.beta * (sampledDiff - energyDifference));
-    std::array<std::size_t, 2>& counts = system.mbxAcceptance[std::to_underlying(move)];
-    ++counts[0];
-    const double secondDraw = random.uniform();
-    accepted = secondDraw < correction;
-    if (accepted) ++counts[1];
-    probability = std::min(1.0, probability) * std::min(1.0, correction);
-    if (system.mbxMCAcceleration.probing)
-    {
-      system.mbxMCAcceleration.probeDelta = sampledDiff * Units::EnergyToKCalPerMol;
-      system.mbxMCAcceleration.probeAcceptance = std::min(1.0, correction);
-      system.mbxMCAcceleration.probeDraw = secondDraw;
-    }
-  }
+  const bool accepted =
+      mbxTrial.accept(random, firstDraw, energyDifference, oldTotalEnergy, newTotalEnergy, probability);
   if (accepted)
   {
     // Move accepted: the system already holds the new box, positions, structure factors and electric field.

@@ -108,21 +108,9 @@ import minimization_cell_layout;
 System::System(ForceField forcefield, std::optional<SimulationBox> box, bool hasExternalField, double T,
                std::optional<double> P, double heliumVoidFraction, std::optional<Framework> f, std::vector<Component> c,
                std::vector<std::vector<double3>> initialpositions, std::vector<std::size_t> initialNumberOfMolecules,
-               std::size_t numberOfBlocks, const MCMoveProbabilities& systemProbabilities, bool useMBXCalculator,
-               std::optional<std::string> mbxFilePath, bool enableEnergyLog, bool zeroLoadingHeat,
-               std::optional<bool> cacheFrameworkField, std::optional<bool> reuseStateEnergy,
-               std::optional<std::size_t> cbmcBlockLength, std::optional<bool> reuseFrameworkSiteFields,
-               std::optional<bool> blockDuringEquilibration, bool useGPUPME, MBXSettingOverrides settingOverrides,
-               bool flexibleWater, bool gpuFlexibleWaterElectrostatics, bool forMBXMinimization)
-    : mbxCacheFrameworkField(cacheFrameworkField),
-      mbxReuseStateEnergy(reuseStateEnergy),
-      mbxCBMCBlockLength(cbmcBlockLength),
-      mbxReuseFrameworkSiteFields(reuseFrameworkSiteFields),
-      mbxBlockDuringEquilibration(blockDuringEquilibration),
-      mbxUseGPUPME(useGPUPME),
-      mbxGPUFlexibleWaterElectrostatics(gpuFlexibleWaterElectrostatics),
-      mbxFlexibleWater(flexibleWater),
-      mbxSettingOverrides(settingOverrides),
+               std::size_t numberOfBlocks, const MCMoveProbabilities& systemProbabilities, bool enableEnergyLog,
+               bool zeroLoadingHeat, const MBXSystemOptions& mbxOptions)
+    : mbx(mbxOptions),
       writeEnergyLog(enableEnergyLog),
       computeZeroLoadingHeatOfAdsorption(zeroLoadingHeat),
       temperature(T),
@@ -290,14 +278,15 @@ System::System(ForceField forcefield, std::optional<SimulationBox> box, bool has
     }
   }
 
-  if (useMBXCalculator)
+  if (mbxOptions.enabled)
   {
-    if (!mbxFilePath || mbxFilePath->empty()) throw std::invalid_argument("UseMBX requires MBXSettingsFile");
-    if (forMBXMinimization && mbxUseGPUPME)
+    if (!mbxOptions.settingsPath || mbxOptions.settingsPath->empty())
+      throw std::invalid_argument("UseMBX requires MBXSettingsFile");
+    if (mbxOptions.forMinimization && mbx.useGPUPME)
       throw std::invalid_argument(
           "MBXUseGPUPME is a Monte Carlo electrostatics option and is unsupported in minimization");
-    configureMBX(*mbxFilePath);
-    if (forMBXMinimization)
+    configureMBX(*mbxOptions.settingsPath);
+    if (mbxOptions.forMinimization)
       validateMBXMinimization();
     else
       validateMBX();
@@ -1046,7 +1035,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
   if (excessPressureIsCurrent && hasMolecularPressure())
   {
     averagePressure.addSample(currentBlock, currentIdealPressure, currentExcessPressureTensor, w,
-                              currentMBXIsotropicExcessPressure);
+                              mbx.currentIsotropicExcessPressure);
   }
 
   for (std::size_t componentId{0}; Component& component : components)
@@ -1330,14 +1319,14 @@ void System::checkPairAndGroupDistances() const
 void System::checkMinimumImageCutOffs() const
 {
   // The coordinate container of an isolated cluster supplies no periodic images to MBX.
-  if (components.empty() || mbxMinimizationCluster) return;
+  if (components.empty() || mbx.minimizationCluster) return;
 
   const double cutOff =
       std::max({forceField.cutOffMoleculeVDWAutomatic ? 0.0 : forceField.cutOffMoleculeVDW,
                 framework.has_value() && !forceField.cutOffFrameworkVDWAutomatic ? forceField.cutOffFrameworkVDW : 0.0,
                 forceField.useCharge && !forceField.cutOffCoulombAutomatic ? forceField.cutOffCoulomb : 0.0,
                 // (the cut-offs of MBX are those of its settings; the volume move holds its trial boxes to them)
-                usesMBX() ? mbx.largestCutOff(mbxSettings) : 0.0});
+                usesMBX() ? mbx.engine.largestCutOff(mbx.settings) : 0.0});
   const double3 widths = simulationBox.perpendicularWidths();
   if (std::min({widths.x, widths.y, widths.z}) >= 2.0 * cutOff) return;
 
@@ -1924,63 +1913,64 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressure(bool symmetr
 void System::updateMolecularPressureForMC(double logVolumeStep)
 {
   std::optional<double> mbxVirial;
-  lastFlexiblePressureBackend = "native_cpu";
+  mbx.lastFlexiblePressureBackend = "native_cpu";
   const char* trace = std::getenv("RASPA_MBX_TIME_FLEX_VIRIAL");
-  const bool timeSample = (mbxFlexibleWater || usesIsotropicMBXPressure()) && trace && std::string_view(trace) == "1";
+  const bool timeSample = (mbx.flexibleWater || usesIsotropicMBXPressure()) && trace && std::string_view(trace) == "1";
   const auto start = timeSample ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-  if (usesIsotropicMBXPressure()) mbxVirial = waterIsotropicMBXVirial(logVolumeStep, lastFlexiblePressureBackend);
-  if (mbxMCAcceleration.gpuWaterESP && !mbxVirial)
+  if (usesIsotropicMBXPressure()) mbxVirial = waterIsotropicMBXVirial(logVolumeStep, mbx.lastFlexiblePressureBackend);
+  if (mbx.acceleration.gpuWaterESP && !mbxVirial)
     throw std::runtime_error("A water ESP pressure stencil is unavailable. Refusing an analytic PME substitution.");
   // A declined stencil uses the central analytic gradients, molecular COM correction and force-field virial.
   auto [energy, virial] = computeMolecularPressureImpl(true, mbxVirial.has_value());
   if (timeSample)
   {
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    std::fprintf(stderr, "FLEX_PRESSURE_TIME backend=%s seconds=%.12g\n", lastFlexiblePressureBackend.data(), seconds);
+    std::fprintf(stderr, "FLEX_PRESSURE_TIME backend=%s seconds=%.12g\n", mbx.lastFlexiblePressureBackend.data(),
+                 seconds);
   }
   currentEnergyStatus = std::move(energy);
   if (!hasMolecularPressure())
   {
     // Keep the scalar energy for MC without counting an incomplete virial as a pressure sample.
-    currentMBXIsotropicExcessPressure.reset();
+    mbx.currentIsotropicExcessPressure.reset();
     currentExcessPressureTensor = PressureData::unavailableTensor();
-    lastFlexiblePressureBackend = "unavailable";
+    mbx.lastFlexiblePressureBackend = "unavailable";
     return;
   }
   if (usesIsotropicMBXPressure())
   {
-    currentMBXIsotropicExcessPressure = (virial.trace() / 3.0 + mbxVirial.value_or(0.0)) / simulationBox.volume;
+    mbx.currentIsotropicExcessPressure = (virial.trace() / 3.0 + mbxVirial.value_or(0.0)) / simulationBox.volume;
     currentExcessPressureTensor = PressureData::unavailableTensor();
   }
   else
   {
-    currentMBXIsotropicExcessPressure.reset();
+    mbx.currentIsotropicExcessPressure.reset();
     currentExcessPressureTensor = virial / simulationBox.volume;
   }
   if (usesMBX())
   {
-    ++mbxPressureTotals.samples;
+    ++mbx.pressureTotals.samples;
     if (usesIsotropicMBXPressure())
     {
       if (mbxVirial.has_value())
       {
-        if (lastFlexiblePressureBackend == "empty")
-          ++mbxPressureTotals.emptyBox;
+        if (mbx.lastFlexiblePressureBackend == "empty")
+          ++mbx.pressureTotals.emptyBox;
         else
-          ++mbxPressureTotals.gpuIsotropic;
+          ++mbx.pressureTotals.gpuIsotropic;
       }
       else
       {
-        ++mbxPressureTotals.nativeAnalytic;
-        if (lastFlexiblePressureBackend == "native_non_orthorhombic")
-          ++mbxPressureTotals.nonOrthorhombicFallbacks;
+        ++mbx.pressureTotals.nativeAnalytic;
+        if (mbx.lastFlexiblePressureBackend == "native_non_orthorhombic")
+          ++mbx.pressureTotals.nonOrthorhombicFallbacks;
         else
-          ++mbxPressureTotals.stencilFallbacks;
+          ++mbx.pressureTotals.stencilFallbacks;
       }
     }
     else
     {
-      ++mbxPressureTotals.nativeAnalytic;
+      ++mbx.pressureTotals.nativeAnalytic;
     }
   }
 }
@@ -2944,7 +2934,7 @@ void writeMBXEnergyHeader(std::ostream& output, bool includeOneBody)
 void System::configureEnergyTermsLog(std::string filePath, bool append)
 {
   energyTermsLogSink = EnergyTermsLogSink{};
-  if (usesMBX() && (mbxMCAcceleration.espValidationEvery || mbxMCAcceleration.pcgLogEvery))
+  if (usesMBX() && (mbx.acceleration.espValidationEvery || mbx.acceleration.pcgLogEvery))
   {
     const std::filesystem::path file(filePath);
     if (!file.parent_path().empty()) std::filesystem::create_directories(file.parent_path());
@@ -3016,7 +3006,7 @@ void System::configureEnergyTermsLog(std::string filePath, bool append)
   {
     if (usesMBX())
     {
-      writeMBXEnergyHeader(*energyTermsLogSink.stream, mbxFlexibleWater);
+      writeMBXEnergyHeader(*energyTermsLogSink.stream, mbx.flexibleWater);
     }
     else
     {
@@ -3091,7 +3081,7 @@ void System::flushEnergyTermsLog() const
   if (energyTermsLogSink.stream)
   {
     std::flush(*energyTermsLogSink.stream);
-    if (mbxMCAcceleration.bufferedEnergyLog && !*energyTermsLogSink.stream)
+    if (mbx.acceleration.bufferedEnergyLog && !*energyTermsLogSink.stream)
       throw std::runtime_error(std::format("Unable to flush accepted energies to '{}'", energyTermsLogSink.filePath));
   }
   if (energyTermsLogSink.widomStream) std::flush(*energyTermsLogSink.widomStream);
@@ -3114,7 +3104,7 @@ void System::writeAcceptedEnergyLog(std::string_view moveType, std::size_t compo
   {
     if (usesMBX())
     {
-      writeMBXEnergyHeader(output, mbxFlexibleWater);
+      writeMBXEnergyHeader(output, mbx.flexibleWater);
     }
     else
     {
@@ -3133,7 +3123,7 @@ void System::writeAcceptedEnergyLog(std::string_view moveType, std::size_t compo
   if (usesMBX())
   {
     output << totalEnergy.frameworkMoleculeVDW << ',' << totalEnergy.tail << ',' << totalEnergy.mbxEnergy << ',';
-    if (mbxFlexibleWater) output << mbxTerms[0] / Units::EnergyToKCalPerMol << ',';
+    if (mbx.flexibleWater) output << mbxTerms[0] / Units::EnergyToKCalPerMol << ',';
     output << mbxTerms[1] / Units::EnergyToKCalPerMol << ',' << mbxTerms[2] / Units::EnergyToKCalPerMol << ','
            << mbxTerms[3] / Units::EnergyToKCalPerMol << ',' << mbxTerms[4] / Units::EnergyToKCalPerMol << ','
            << mbxTerms[5] / Units::EnergyToKCalPerMol << ',' << mbxTerms[6] / Units::EnergyToKCalPerMol << ',';
@@ -3146,7 +3136,7 @@ void System::writeAcceptedEnergyLog(std::string_view moveType, std::size_t compo
   }
   output << energyDifference << ',' << acceptanceProbability << '\n';
   output.emit();
-  if (!mbxMCAcceleration.bufferedEnergyLog || !energyTermsLogSink.stream)
+  if (!mbx.acceleration.bufferedEnergyLog || !energyTermsLogSink.stream)
     target.flush();
   else if (!output)
     throw std::runtime_error(std::format("Unable to write accepted energies to '{}'", energyTermsLogSink.filePath));
@@ -3212,7 +3202,7 @@ void System::writeWidomEnergyLog(std::size_t componentId, const RunningEnergy& t
 
 Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System& s)
 {
-  if (s.mbxMCAcceleration.bufferedEnergyLog) s.flushEnergyTermsLog();
+  if (s.mbx.acceleration.bufferedEnergyLog) s.flushEnergyTermsLog();
   s.releaseMBXCachesForCheckpoint();
 
   archive << s.versionNumber;
@@ -3696,8 +3686,8 @@ nlohmann::json System::moleculeCoordinatesJSON() const
 
 void System::writeProductionFrame(std::size_t systemId, std::size_t completedCycle) const
 {
-  const auto option = mbxMCAcceleration.requested.find("MBXWriteProductionFrames");
-  if (option == mbxMCAcceleration.requested.end() || !option->second) return;
+  const auto option = mbx.acceleration.requested.find("MBXWriteProductionFrames");
+  if (option == mbx.acceleration.requested.end() || !option->second) return;
 
   auto frame = moleculeCoordinatesJSON();
   frame["SimulationBox"] = simulationBox;
@@ -3723,7 +3713,7 @@ void System::writeRestartFile(std::size_t systemId)
   const auto json = moleculeCoordinatesJSON();
   std::string fileNameString = std::format("output/restart_{}_{}.s{}.json", temperature, input_pressure, systemId);
   // Snapshot consumers record the accepted-energy CSV byte offset when this file opens.
-  if (mbxMCAcceleration.bufferedEnergyLog && energyTermsLogSink.stream)
+  if (mbx.acceleration.bufferedEnergyLog && energyTermsLogSink.stream)
   {
     flushEnergyTermsLog();
     ++acceptedLogSnapshotFlushes;

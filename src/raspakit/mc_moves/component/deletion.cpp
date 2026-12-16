@@ -3,7 +3,7 @@ module;
 module mc_moves_deletion;
 
 import std;
-import mbx_proposal_performance;
+import mbx_trial;
 
 import double3;
 import double3x3;
@@ -38,8 +38,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
 {
   std::chrono::steady_clock::time_point time_begin, time_end;
   Move::Types move = Move::Types::Swap;
-  MBXStageOneScope stageOne(
-      &system, move, [&] { return system.usesMBX() && !system.mbxSingleTest(move, selectedComponent); }, 1);
+  MBXTrial mbxTrial(system, move, selectedComponent, MBXTrial::SwapBranch::Deletion);
   Component& component = system.components[selectedComponent];
 
   // Increment swap deletion move counts for the selected component
@@ -84,11 +83,8 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
     // Compute molecule-molecule energy contribution (and, for molecule-molecule polarization, the electric field
     // on the deleted molecule as well as the change of the field on every remaining molecule)
     std::optional<RunningEnergy> interMolecule;
-    // With MBX the classical force field proposes and MBX decides on what it accepts ('System::acceptMBX'), unless
-    // the move is tested once on the MBX energy (a swap the transition matrix records): the classical energy
-    // between the molecules is then not needed.
-    const bool mbxSingleTest = system.mbxSingleTest(move, selectedComponent);
-    if (mbxSingleTest)
+    // (the classical energy between the molecules is not needed when the move is tested once on the MBX energy)
+    if (mbxTrial.singleTest)
     {
       interMolecule = RunningEnergy{};
     }
@@ -159,14 +155,8 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
     // Get the total difference in energy
     RunningEnergy energyDifference = externalFieldMolecule.value() + frameworkMolecule.value() + interMolecule.value() +
                                      energyFourierDifference + tailEnergyDifference + polarizationDifference;
-    std::array<double, 7> terms{};
-    if (mbxSingleTest)
-      energyDifference = timed(system, component, move, Move::Timing::MBX,
-          [&]
-          {
-            return system.mbxTrialDifference(selectedComponent, selectedMolecule, {}, *externalFieldMolecule + *frameworkMolecule,
-                                             system.writeEnergyLog ? &terms : nullptr);
-          });
+    if (mbxTrial.singleTest)
+      energyDifference = mbxTrial.singleDifference(selectedMolecule, {}, *externalFieldMolecule + *frameworkMolecule);
 
     // Upon acceptance the conformation of the deleted molecule leaves the system, so its intra-molecular
     // energy is removed from the running energies. It does not enter the acceptance rule: the reverse
@@ -190,7 +180,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
     // 'System::intraCoulombScalingEnergy')
     // The exponent is added to the logarithm of the prefactor and held to the range of a double: the Boltzmann
     // factor of a strongly bound ion underflowed to zero before the prefactor could bring it back.
-    const double intraCorrection = mbxSingleTest ? 0.0 : system.intraCoulombScalingEnergy(molecule);
+    const double intraCorrection = mbxTrial.singleTest ? 0.0 : system.intraCoulombScalingEnergy(molecule);
     const double acceptanceEnergy = energyDifference.potentialEnergy() - intraCorrection;
     const double logPhysical = logPreFactor - system.beta * acceptanceEnergy;
     const double Pacc = MC_Moves::biasedAcceptance(logPhysical, 0.0).physical;
@@ -209,10 +199,9 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
 
     // Apply acceptance/rejection rule
     double acceptanceProbability = Pacc;
-    if (stageOne.decision(MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc)) &&
-        stageOne.secondDecision(system.acceptMBX(
-            random, move, selectedComponent, selectedMolecule, {}, *externalFieldMolecule + *frameworkMolecule,
-            acceptanceEnergy, energyDifference, system.writeEnergyLog ? &terms : nullptr, &acceptanceProbability)))
+    if (mbxTrial.accept(MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc), random,
+                        selectedMolecule, {}, *externalFieldMolecule + *frameworkMolecule, acceptanceEnergy,
+                        energyDifference, acceptanceProbability))
     {
       // Move accepted; update acceptance statistics
       component.mc_moves_statistics.addAccepted(move, 1);
@@ -237,8 +226,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
       {
         const RunningEnergy difference = energyDifference - internalEnergyOld;
         system.writeAcceptedEnergyLog("deletion", selectedComponent, system.runningEnergies + difference,
-                                      system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
-                                      difference.potentialEnergy(), acceptanceProbability);
+                                      mbxTrial.logTerms(), difference.potentialEnergy(), acceptanceProbability);
       }
       return {-(energyDifference - internalEnergyOld), double3(Pacc, 1.0 - Pacc, 0.0)};
     };

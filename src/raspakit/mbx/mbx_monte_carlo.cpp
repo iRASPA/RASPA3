@@ -1,4 +1,33 @@
-// Included in the implementation unit of module monte_carlo after imports.
+module;
+
+module mbx_monte_carlo;
+
+import std;
+
+import json;
+import randomnumbers;
+import averages;
+import system;
+import framework;
+import component;
+import atom;
+import double3;
+import units;
+import finite_double;
+import running_energy;
+import property_lambda_probability_histogram;
+import transition_matrix;
+import move_statistics;
+import mc_moves;
+import mc_moves_move_types;
+import mc_moves_probabilities;
+import mc_moves_statistics;
+import mc_moves_acceptance;
+import mbx_engine;
+import mbx_state;
+import mbx_block_clock;
+import mbx_proposal_performance;
+
 namespace
 {
 std::size_t readStepCount(const char* option)
@@ -12,12 +41,15 @@ std::size_t readStepCount(const char* option)
     throw std::invalid_argument(std::format("{} requires a non-negative integer", option));
   return steps;
 }
+}  // namespace
 
-std::size_t configuredGrandBlockLength(const System& system)
+std::size_t configuredMBXBlockLength(const System& system)
 {
-  return system.mbxCBMCBlockLength ? *system.mbxCBMCBlockLength : readStepCount("RASPA_MBX_CBMC_BLOCK");
+  return system.mbx.cbmcBlockLength ? *system.mbx.cbmcBlockLength : readStepCount("RASPA_MBX_CBMC_BLOCK");
 }
 
+namespace
+{
 void validateGrandBlock(const std::vector<System>& systems)
 {
   if (systems.size() != 1) throw std::invalid_argument("MBX CBMC blocks require one box");
@@ -29,13 +61,13 @@ void validateGrandBlock(const std::vector<System>& systems)
     throw std::invalid_argument(
         "MBX blocks require rigid integer molecules in one bulk box or fixed framework without transition-matrix sampling");
   // (a block length of RASPA_MBX_CBMC_BLOCK is not the option that 'System::validateMBX' tests)
-  if (!s.mbxMutualInduction)
+  if (!s.mbx.mutualInduction)
     throw std::invalid_argument("MBX blocks need the mutual induction: they are unsupported with "
                                 "'MBXMutualInduction' false");
 
-  if (s.mbxBlockClassicalReference.value_or(false) && s.mbxBlockGuestEwald.value_or(false))
+  if (s.mbx.blockClassicalReference.value_or(false) && s.mbx.blockGuestEwald.value_or(false))
     throw std::invalid_argument("MBXBlockClassicalReference and MBXBlockGuestEwald are mutually exclusive");
-  if (s.mbxBlockClassicalReference.value_or(false) &&
+  if (s.mbx.blockClassicalReference.value_or(false) &&
       (s.components.size() != 1 || s.components.front().atoms.size() != 3 ||
        (s.components[0].name != "co2" && (s.components[0].name != "h2o" || s.framework))))
     throw std::invalid_argument("The classical MBX block reference supports one rigid CO2 component or bulk rigid water");
@@ -135,7 +167,7 @@ std::uint64_t blockPositionHash(const System& s)
 
 bool useGuestEwaldReference(const System& s)
 {
-  if (!s.mbxBlockGuestEwald.value_or(false)) return false;
+  if (!s.mbx.blockGuestEwald.value_or(false)) return false;
   const std::string reason = s.mbxGuestEwaldIneligibility();
   if (reason.empty()) return true;
   static std::atomic_flag reported;
@@ -149,20 +181,20 @@ class BlockSurrogateScope
   BlockSurrogateScope(System& s, bool guestEwald = false, bool classical = false)
       : system(s),
         logEnabled(s.writeEnergyLog),
-        surrogate(s.mbxBlockSurrogate),
-        classicalActive(s.mbxBlockClassicalActive),
-        guestEwaldActive(s.mbxBlockGuestEwaldActive)
+        surrogate(s.mbx.blockSurrogate),
+        classicalActive(s.mbx.blockClassicalActive),
+        guestEwaldActive(s.mbx.blockGuestEwaldActive)
   {
     system.writeEnergyLog = false;  // Inner moves use the reference potential of the block.
-    system.mbxBlockClassicalActive = classical;
-    system.mbxBlockSurrogate = !classical;
-    system.mbxBlockGuestEwaldActive = guestEwald;
+    system.mbx.blockClassicalActive = classical;
+    system.mbx.blockSurrogate = !classical;
+    system.mbx.blockGuestEwaldActive = guestEwald;
   }
   ~BlockSurrogateScope()
   {
-    system.mbxBlockGuestEwaldActive = guestEwaldActive;
-    system.mbxBlockSurrogate = surrogate;
-    system.mbxBlockClassicalActive = classicalActive;
+    system.mbx.blockGuestEwaldActive = guestEwaldActive;
+    system.mbx.blockSurrogate = surrogate;
+    system.mbx.blockClassicalActive = classicalActive;
     system.writeEnergyLog = logEnabled;
   }
   BlockSurrogateScope(const BlockSurrogateScope&) = delete;
@@ -192,7 +224,7 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
                               std::size_t& fractionalSystem, bool production, const GrandBlockMoves& moves)
 {
   // Propose with the block reference and correct to the mutually polarizable target at its endpoint.
-  if (!s.mbxMutualInduction)
+  if (!s.mbx.mutualInduction)
     throw std::runtime_error("An MBX polarization block needs the mutual induction ('MBXMutualInduction')");
   const bool trace = std::getenv("RASPA_MBX_TRACE_BLOCKS") != nullptr;
   const bool collectWasteRecycling = production && clock.wasteRecycling.enabled && clock.attempted + steps == length;
@@ -203,9 +235,9 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
   const bool continuing = clock.candidate.has_value();
   if (!continuing)
   {
-    clock.classicalReference = s.mbxBlockClassicalReference.value_or(false);
+    clock.classicalReference = s.mbx.blockClassicalReference.value_or(false);
     clock.guestEwaldReference = !clock.classicalReference && useGuestEwaldReference(s);
-    clock.pendingGPUPME = s.mbxUseGPUPME;
+    clock.pendingGPUPME = s.mbx.useGPUPME;
     clock.pendingHostField = s.mbxBlockUsesHostField();
   }
   else if (clock.guestEwaldReference)
@@ -218,9 +250,9 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
   // restart checks for those runs, then pin the effective choices on the pending block.
   if (continuing)
   {
-    if (!clock.pendingGPUPME) clock.pendingGPUPME = s.mbxUseGPUPME;
+    if (!clock.pendingGPUPME) clock.pendingGPUPME = s.mbx.useGPUPME;
     if (!clock.pendingHostField) clock.pendingHostField = s.mbxBlockUsesHostField();
-    if (*clock.pendingGPUPME != s.mbxUseGPUPME || *clock.pendingHostField != s.mbxBlockUsesHostField())
+    if (*clock.pendingGPUPME != s.mbx.useGPUPME || *clock.pendingHostField != s.mbxBlockUsesHostField())
       throw std::runtime_error("A pending MBX block requires the original PME device and framework field mode");
   }
   const bool guestEwald = clock.guestEwaldReference;
@@ -249,7 +281,7 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
   // The ordinary reference includes direct polarization. The incremental Ewald reference uses permanent charges.
   // Their endpoint corrections are the mutual induction and the full target-minus-reference gap, respectively.
   double candidateInduction{}, candidateMutual{}, logRatio{}, uniform{}, trialPotentialEnergy{};
-  System::MBXGuestEwaldGap gap{};
+  MBXGuestEwaldGap gap{};
   double candidateGap{}, gapError{}, candidateTarget{}, candidateReference{}, referenceDrift{};
   std::size_t candidateN{};
   std::uint64_t candidateHash{};
@@ -366,7 +398,7 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
       // With MBX_GPU_FRAMEWORK_FIELD the device samples that field for MBX, and a device in single precision
       // (Metal, OpenCL without doubles) has it to some 1e-5 of the energy: the two then agree to its rounding.
       // The acceptance does not use this difference: the gap has the term of MBX in both of its energies.
-      const double hostTolerance = s.mbx.statistics.gpuFrameworkCalls > 0 ? 1e-4 : 1e-8;
+      const double hostTolerance = s.mbx.engine.statistics.gpuFrameworkCalls > 0 ? 1e-4 : 1e-8;
       const double hostError = gap.hostGuestMBX - gap.hostGuestReference;
       if (!isFiniteDouble(hostError) ||
           std::abs(hostError) > hostTolerance * std::max(1.0, std::abs(gap.hostGuestMBX)))
@@ -474,3 +506,297 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
   clock.length = clock.attempted = 0;
 }
 }  // namespace
+
+void validateMBXMonteCarloRun(const std::vector<System>& systems, const MBXGrandBlockClock& clock)
+{
+  if (clock.wasteRecycling.enabled && (systems.empty() || !configuredMBXBlockLength(systems.front())))
+    throw std::invalid_argument("MBXBlockWasteRecycling requires a positive MBXCBMCBlockLength");
+  for (const System& system : systems)
+  {
+    if (system.mbx.blockClassicalReference.value_or(false) && !configuredMBXBlockLength(system))
+      throw std::invalid_argument("MBXBlockClassicalReference requires a positive MBXCBMCBlockLength");
+    if (system.mbx.blockDuringEquilibration.value_or(false) && !configuredMBXBlockLength(system))
+      throw std::invalid_argument("MBXBlockDuringEquilibration requires a positive MBXCBMCBlockLength");
+    const auto framePolicy = system.mbx.acceleration.requested.find("MBXWriteProductionFrames");
+    if (framePolicy != system.mbx.acceleration.requested.end() && framePolicy->second &&
+        (configuredMBXBlockLength(system) || clock.candidate))
+      throw std::invalid_argument("MBXWriteProductionFrames requires a resolved, unblocked Monte Carlo state");
+    system.validateMBXMonteCarloConfiguration();
+  }
+  if (!systems.empty() && (clock.candidate || configuredMBXBlockLength(systems.front())))
+    validateGrandBlock(systems);
+}
+
+MBXCycle::MBXCycle(std::vector<System>& systems, MBXGrandBlockClock& clock, RandomNumber& random,
+                   std::size_t currentCycle, bool production, bool equilibration)
+    : systems(systems),
+      clock(clock),
+      random(random),
+      currentCycle(currentCycle),
+      production(production),
+      equilibration(equilibration),
+      completedAtStart(clock.completed)
+{
+}
+
+MBXCycle::~MBXCycle()
+{
+  if (trialWindow) trialWindow->endMBXTrialWindow();
+}
+
+std::size_t MBXCycle::performBlocks(std::size_t& numberOfStepsPerCycle, std::size_t& numberOfSteps,
+                                    std::size_t& fractionalMoleculeSystem, const BlockErrorEstimation& estimation,
+                                    bool finishBeforeBoundary,
+                                    const std::function<void(std::size_t)>& sampleProduction)
+{
+  const bool equilibrationBlocks = equilibration && systems.front().mbx.blockDuringEquilibration.value_or(false);
+  if (production || equilibrationBlocks || (equilibration && clock.candidate))
+  {
+    const auto blockLength = production || equilibrationBlocks ? configuredMBXBlockLength(systems.front()) : 0uz;
+    if (production)
+    {
+      const auto fixedSteps = readStepCount("RASPA_MBX_STEPS_PER_CYCLE");
+      if (fixedSteps) numberOfStepsPerCycle = fixedSteps;
+    }
+    if (blockLength || clock.candidate)
+    {
+      validateGrandBlock(systems);
+      const GrandBlockMoves moves(systems.front());
+      while (selectedInBlocks < numberOfStepsPerCycle && (clock.candidate || blockLength))
+      {
+        // A checkpointed proposal always finishes with its original length, including
+        // when the input selects a new length or disables subsequent blocks.
+        const auto length = clock.candidate ? clock.length : blockLength;
+        if (!clock.candidate && moves.chooseVolume(random, length))
+        {
+          const auto component = moves.volumeWeights.size() == 1 ? 0uz : random.categoricalDistribution(moves.volumeWeights);
+          performBlockMove(random, systems.front(), component, Move::Types::VolumeChange, estimation.currentBin,
+                           fractionalMoleculeSystem, production);
+          clock.retainedInduction.reset();  // The next block needs the full induction at the new cell.
+          clock.retainedGap.reset();
+          ++clock.volumeAttempts;
+          ++selectedInBlocks;
+          ++numberOfSteps;
+          if (production) sampleProduction(clock.completed + clock.volumeAttempts - 1);
+          continue;
+        }
+        const auto remaining = length - clock.attempted;
+        const auto scheduled = std::min(numberOfStepsPerCycle - selectedInBlocks, remaining);
+        const auto steps = finishBeforeBoundary ? remaining : scheduled;
+        performGrandBlockSegment(systems.front(), random, clock, length, steps,
+                                 estimation.currentBin, fractionalMoleculeSystem, production, moves);
+        numberOfSteps += steps;
+        selectedInBlocks += scheduled;
+        extraSelections += steps - scheduled;
+        if (production && !clock.candidate)
+          sampleProduction(clock.completed + clock.volumeAttempts - 1);
+      }
+    }
+  }
+
+  if (selectedInBlocks < numberOfStepsPerCycle)
+  {
+    clock.retainedInduction.reset();
+    clock.retainedGap.reset();
+  }
+  return selectedInBlocks;
+}
+
+void MBXCycle::beginMoves()
+{
+  if ((production || equilibration) && systems.size() == 1 && systems.front().mbx.acceleration.localMonomerEnergy &&
+      selectedInBlocks == 0 && !clock.candidate && configuredMBXBlockLength(systems.front()) == 0 &&
+      systems.front().beginMBXTrialWindow())
+    trialWindow = &systems.front();
+  // Opt-in replay diagnostic for single-component, two-stage GCMC. The probe
+  // records the existing second draw without evaluating an extra trial or RNG.
+  const char* traceFlag = std::getenv("RASPA_MBX_TRACE_GCMC");
+  traceMoves = (production || equilibration) && traceFlag && std::string_view(traceFlag) == "1";
+  if (traceMoves && (systems.size() != 1 || systems.front().components.size() != 1 || !systems.front().usesMBX() ||
+                    !systems.front().mbx.delayedAcceptance || selectedInBlocks || systems.front().tmmc.doTMMC))
+    throw std::runtime_error("RASPA_MBX_TRACE_GCMC requires single-component, unblocked delayed-acceptance MBX MC");
+}
+
+void MBXCycle::startTrace(System& system, std::size_t component)
+{
+  moleculesBefore = system.numberOfIntegerMolecules();
+  const auto& stats = system.components[component].mc_moves_statistics;
+  insertionsBefore = std::get<MoveStatistics<double3>>(stats[Move::Types::SwapCBMC]).totalCounts.x;
+  auto& probe = system.mbx.acceleration;
+  probe.probing = true;
+  probe.probeDelta.reset();
+  probe.probeDraw.reset();
+  probe.probeAcceptance.reset();
+}
+
+void MBXCycle::writeTrace(System& system, std::size_t component, Move::Types move, std::size_t step,
+                          std::size_t numberOfStepsPerCycle)
+{
+  auto& probe = system.mbx.acceleration;
+  probe.probing = false;
+  const auto& stats = system.components[component].mc_moves_statistics;
+  std::string_view kind;
+  switch (move)
+  {
+    case Move::Types::Translation:
+      kind = "translation";
+      break;
+    case Move::Types::Rotation:
+      kind = "rotation";
+      break;
+    case Move::Types::ReinsertionCBMC:
+      kind = "reinsertion_cbmc";
+      break;
+    case Move::Types::SwapCBMC:
+      kind = std::get<MoveStatistics<double3>>(stats[move]).totalCounts.x > insertionsBefore ? "insertion_cbmc"
+                                                                                                  : "deletion_cbmc";
+      break;
+    default:
+      throw std::runtime_error("Unsupported move for RASPA_MBX_TRACE_GCMC");
+  }
+  static thread_local std::ofstream trace;
+  if (!trace.is_open())
+  {
+    trace.exceptions(std::ios::badbit | std::ios::failbit);
+    trace.open("mbx_gcmc_trace.csv");
+    trace << "phase,cycle,step,move,N_before,N_after,rng_count,stage2,accepted,dU_kcal_mol,draw,p2,U_kcal_mol\n";
+  }
+  const bool stage2 = probe.probeDraw.has_value();
+  const bool accepted = stage2 && *probe.probeDraw < probe.probeAcceptance.value();
+  std::print(trace, "{},{},{},{},{},{},{},{},{},", production ? "production" : "equilibration", currentCycle + 1,
+             step, kind, moleculesBefore, system.numberOfIntegerMolecules(), random.count, int(stage2),
+             int(accepted));
+  if (stage2)
+    std::print(trace, "{:.17g},{:.17g},{:.17g},", probe.probeDelta.value(), *probe.probeDraw,
+               probe.probeAcceptance.value());
+  else
+    trace << ",,,";
+  std::println(trace, "{:.17g}", system.runningEnergies.potentialEnergy() * Units::EnergyToKCalPerMol);
+  if (step == numberOfStepsPerCycle) trace.flush();
+}
+
+void MBXCycle::finish(std::size_t numberOfStepsPerCycle, std::size_t numberOfSteps,
+                      const std::function<void(std::size_t)>& sampleProduction) const
+{
+  if (!selectedInBlocks) return;
+  // If the restart disables block proposals, finish the saved block and use the full
+  // potential for each remaining move in the cycle.
+  if (production && selectedInBlocks < numberOfStepsPerCycle) sampleProduction(currentCycle);
+  if (std::getenv("RASPA_MBX_TRACE_BLOCKS"))
+  {
+    if (production)
+      std::println(std::cout, "MBX_BLOCK_CLOCK,{},{},{},{},{},{}", currentCycle, numberOfStepsPerCycle, numberOfSteps,
+                   clock.completed - completedAtStart, clock.completed, clock.attempted);
+    else
+      std::println(std::cout, "MBX_EQUIL_BLOCK_CLOCK,{},{},{},{},{},{},{}", currentCycle,
+                   selectedInBlocks + extraSelections, numberOfSteps, clock.completed - completedAtStart,
+                   clock.completed, clock.attempted, extraSelections);
+  }
+}
+
+bool tracksMBXInductionFraction(const System& system, const MBXInductionFraction& fraction)
+{
+  return system.usesMBX() && fraction.enabled.value_or(configuredMBXBlockLength(system) > 0);
+}
+
+std::string sampleMBXInductionFraction(const System& system, const MBXGrandBlockClock& clock,
+                                       MBXInductionFraction& fraction, std::size_t currentCycle)
+{
+  if (!tracksMBXInductionFraction(system, fraction)) return {};
+  double induction{};
+  if (clock.candidate)
+  {
+    // Until the block acceptance test, sample the configuration at the start of the block.
+    induction = clock.oldInduction;
+  }
+  else if (clock.retainedInduction)
+  {
+    induction = *clock.retainedInduction;
+  }
+  else
+  {
+    // Ordinary per-move MC can request the same estimator at its reporting cycles.
+    std::array<double, 7> terms{};
+    mbxStateEnergy(system, &terms);
+    induction = terms[6] / Units::EnergyToKCalPerMol;
+  }
+  const double inductionKelvin = induction * Units::EnergyToKelvin;
+  if (fraction.samples == 0) fraction.firstCycle = currentCycle;
+  ++fraction.samples;
+  fraction.lastCycle = currentCycle;
+  fraction.sumInductionKelvin += inductionKelvin;
+  fraction.sumInteractionKelvin += system.runningEnergies.potentialEnergy() * Units::EnergyToKelvin;
+  const auto percent = fraction.percent();
+  return std::format("MBX induction [K]: {:.17g}  interaction energy [K]: {:.17g}  cumulative share [%]: {}  samples: {}\n",
+                     inductionKelvin, system.runningEnergies.potentialEnergy() * Units::EnergyToKelvin,
+                     percent ? std::format("{:.12g}", *percent) : "undefined", fraction.samples);
+}
+
+void reportMBXBlocks(nlohmann::json& output, const System& system, const MBXGrandBlockClock& clock,
+                     const MBXInductionFraction& fraction, std::size_t numberOfSteps, std::size_t printEvery)
+{
+  if (clock.completed || clock.candidate || configuredMBXBlockLength(system))
+    output["MBXBlockClock"] = {
+        {"selectedMoves", numberOfSteps}, {"completedBlocks", clock.completed},
+        {"fullVolumeAttempts", clock.volumeAttempts},
+        {"pendingAttempts", clock.attempted}, {"activeBlockLength", clock.length}};
+
+  if (tracksMBXInductionFraction(system, fraction) || fraction.samples > 0)
+  {
+    const auto& stats = fraction;
+    auto& report = output["MBXInductionFraction"];
+    report = {{"samples", stats.samples}, {"sampleEveryCycles", printEvery},
+              {"firstProductionCycle", nullptr}, {"lastProductionCycle", nullptr},
+              {"sumInduction [K]", stats.sumInductionKelvin}, {"sumInteractionEnergy [K]", stats.sumInteractionKelvin},
+              {"percent", nullptr}};
+    if (stats.samples)
+    {
+      report["firstProductionCycle"] = stats.firstCycle;
+      report["lastProductionCycle"] = stats.lastCycle;
+    }
+    if (const auto percent = stats.percent()) report["percent"] = *percent;
+  }
+  const auto& wr = clock.wasteRecycling;
+  if (wr.enabled || wr.samples)
+  {
+    auto& report = output["MBXBlockWasteRecycling"];
+    report = {{"enabled", wr.enabled}, {"completedBlockSamples", wr.samples},
+              {"meanLoading [molecules/simulation box]", nullptr},
+              {"meanPotentialEnergy [internal energy units]", nullptr}, {"meanPotentialEnergy [K]", nullptr}};
+    report["perComponent"] = nlohmann::json::array();
+    for (std::size_t i = 0; i < system.components.size(); ++i)
+    {
+      nlohmann::json entry{{"componentId", i}, {"name", system.components[i].name},
+                           {"meanLoading [molecules/simulation box]", nullptr}};
+      if (wr.samples) entry["meanLoading [molecules/simulation box]"] = wr.meanComponentLoadings.at(i);
+      report["perComponent"].push_back(std::move(entry));
+    }
+    if (wr.samples)
+    {
+      report["meanLoading [molecules/simulation box]"] = wr.meanLoading;
+      report["meanPotentialEnergy [internal energy units]"] = wr.meanPotentialEnergy;
+      report["meanPotentialEnergy [K]"] = wr.meanPotentialEnergy * Units::EnergyToKelvin;
+    }
+  }
+}
+
+void reportMBXFinalState(nlohmann::json& output, System& system)
+{
+  if (!system.usesMBX()) return;
+  output["pressureEstimator"] = system.mbxPressureEstimator();
+  if (system.usesIsotropicMBXPressure() && !system.mbx.lastFlexiblePressureBackend.empty())
+    output["lastPressureSampleBackend"] = system.mbx.lastFlexiblePressureBackend;
+  std::array<double, 7> terms{};
+  // Report the terms of a new MBX calculation, not the stored terms.
+  withoutMBXStateReuse(system, [&] { return system.mbxEnergy(0, {}, {}, &terms); });
+  // The induced energy in its two parts: the direct polarization (the dipoles in the field of the permanent
+  // charges) and what their mutual induction adds. Without 'MBXMutualInduction' the first is all of it.
+  const double direct = withoutMBXStateReuse(system, [&] { return system.mbxDirectPolarization(); });
+  output["mbxRawEnergyTerms [kcal/mol]"] = {
+      {"oneBody (1B)", terms[0]},         {"twoBody (2B)", terms[1]}, {"threeBody (3B)", terms[2]},
+      {"fourBody (4B)", terms[3]},        {"dispersion", terms[4]},   {"permanentElectrostatics", terms[5]},
+      {"inducedElectrostatics", terms[6]}, {"directPolarization", direct},
+      {"mutualInduction", terms[6] - direct}};
+  output["MBXPolarization"] = system.mbxPolarizationEnabled();
+  output["mbxMutualInduction"] = system.mbxPolarizationEnabled() && system.mbx.mutualInduction;
+}

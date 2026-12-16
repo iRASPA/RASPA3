@@ -75,7 +75,7 @@ TEST(MBX, TwoComponentEnergyAndExchange)
   system.configureMBX(MBX_SETTINGS_FILE);
   // The reuse of state energies is on by default. This test sets it to off.
   // Each comparison below then uses two independent MBX evaluations.
-  system.mbxReuseStateEnergy = false;
+  system.mbx.reuseStateEnergy = false;
   for (std::size_t c = 0; c < 2; ++c)
   {
     auto atoms = system.spanOfMolecule(c, 0);
@@ -178,8 +178,8 @@ TEST(MBX, SingleTrialDualCutoffGrandCanonicalRatio)
   system.configureMBX(MBX_SETTINGS_FILE);
   // The reuse of state energies is on by default. This test sets it to off, and the copy below keeps the value.
   // Each full-state energy is then an independent MBX evaluation.
-  system.mbxReuseStateEnergy = false;
-  system.mbxDelayedAcceptance = false;  // the ratios below are those of the single test on the MBX energy
+  system.mbx.reuseStateEnergy = false;
+  system.mbx.delayedAcceptance = false;  // the ratios below are those of the single test on the MBX energy
   for (std::size_t i = 0; i < 2; ++i)
   {
     auto atoms = system.spanOfMolecule(0, i);
@@ -203,7 +203,7 @@ TEST(MBX, SingleTrialDualCutoffGrandCanonicalRatio)
   ASSERT_GT(std::abs(inductionDifference * system.beta), 1.e-5);
   // (and it is the smaller part of the induction)
   EXPECT_LT(std::abs(inductionDifference), std::abs(newTerms[6] - oldTerms[6]) / Units::EnergyToKCalPerMol);
-  system.mbxBlockSurrogate = one.mbxBlockSurrogate = true;
+  system.mbx.blockSurrogate = one.mbx.blockSurrogate = true;
   system.runningEnergies = system.computeTotalEnergies();
   const double surrogateOld = system.runningEnergies.potentialEnergy();
   const double surrogateNew = one.computeTotalEnergies().potentialEnergy();
@@ -235,7 +235,7 @@ TEST(MBX, SingleTrialDualCutoffGrandCanonicalRatio)
     if (!added) continue;
     ASSERT_EQ(2uz, system.numberOfIntegerMoleculesPerComponent[0]);
     const double surrogateFinal = system.computeTotalEnergies().potentialEnergy();
-    system.mbxBlockSurrogate = false;
+    system.mbx.blockSurrogate = false;
     std::array<double,7> finalTerms{};
     const double fullFinal = system.computeTotalEnergies(std::span<double>(finalTerms)).potentialEnergy();
     // (the mutual induction again: what the full potential adds to the reference)
@@ -263,7 +263,7 @@ TEST(MBX, ConventionalDeletionUsesFullMBXAndHandlesZeroFugacity)
   System start(ff, std::nullopt, false, 300.0, 1e4, 1.0, Framework::makeMFI(ff, int3(2, 2, 2)),
                {co2}, {}, {1}, 5);
   start.configureMBX(MBX_SETTINGS_FILE);
-  start.mbxDelayedAcceptance = false;  // the ratio below is that of the single test on the MBX energy
+  start.mbx.delayedAcceptance = false;  // the ratio below is that of the single test on the MBX energy
   auto atoms = start.spanOfMolecule(0, 0);
   atoms[0].position = {10.011, 6.97475, 0.0};
   atoms[1].position = {10.011, 6.97475, 1.149};
@@ -327,10 +327,10 @@ TEST(MBX, FrameworkSiteFieldsPreserveTrialEnergies)
   auto evaluateHistory = [&](bool reuseSites, bool reuseEnergy, bool surrogate)
   {
     System s = start;
-    s.mbxCacheFrameworkField = true;
-    s.mbxReuseStateEnergy = reuseEnergy;
-    s.mbxReuseFrameworkSiteFields = reuseSites;
-    s.mbxBlockSurrogate = surrogate;
+    s.mbx.cacheFrameworkField = true;
+    s.mbx.reuseStateEnergy = reuseEnergy;
+    s.mbx.reuseFrameworkSiteFields = reuseSites;
+    s.mbx.blockSurrogate = surrogate;
     Trace trace;
     auto record = [&](std::optional<std::size_t> removed = {}, std::span<const Atom> proposal = {})
     {
@@ -378,13 +378,13 @@ TEST(MBX, FrameworkSiteFieldsPreserveTrialEnergies)
     s.refreshMBXFrameworkEnergy();
     record();
 
-    const auto initialModel = s.mbxSettings;
+    const auto initialModel = s.mbx.settings;
     auto changedModel = nlohmann::json::parse(initialModel);
     changedModel["MBX"]["alpha_ewald_elec"] = 0.385;
-    s.mbxSettings = changedModel.dump();
+    s.mbx.settings = changedModel.dump();
     s.refreshMBXFrameworkEnergy();
     record();
-    s.mbxSettings = initialModel;
+    s.mbx.settings = initialModel;
     s.refreshMBXFrameworkEnergy();
     record();
     return trace;
@@ -439,9 +439,9 @@ TEST(MBX, CachedWaterAndIonMixturesMatchExplicitEnergies)
     auto history = [&](bool useHost, bool useSites, bool useEnergy)
     {
       auto s = initial;
-      s.mbxCacheFrameworkField = useHost;
-      s.mbxReuseFrameworkSiteFields = useSites;
-      s.mbxReuseStateEnergy = useEnergy;
+      s.mbx.cacheFrameworkField = useHost;
+      s.mbx.reuseFrameworkSiteFields = useSites;
+      s.mbx.reuseStateEnergy = useEnergy;
       std::vector<std::array<double, 7>> energies;
       auto record = [&](std::size_t component, std::optional<std::size_t> removed = {}, std::span<const Atom> trial = {})
       {
@@ -453,7 +453,7 @@ TEST(MBX, CachedWaterAndIonMixturesMatchExplicitEnergies)
       translateAndRotateMolecule(moved, {0.05, 0.12, -0.03}, {0.15, -0.08, 0.03});
       for (bool surrogate : {false, true, false})
       {
-        s.mbxBlockSurrogate = surrogate;
+        s.mbx.blockSurrogate = surrogate;
         record(0);
         record(0, 0, currentWater);
         record(0, 0, moved);
@@ -503,8 +503,8 @@ TEST(MBX, BulkWaterReferenceInvalidatesChangedTemplate)
       sites[i].position = waterAtoms[i].position + double3(5.0 + 3.0 * static_cast<double>(m), 5.0, 5.0);
   }
   ASSERT_EQ(system.mbxGuestEwaldIneligibility(), "");
-  system.mbxBlockSurrogate = true;
-  system.mbxBlockGuestEwaldActive = true;
+  system.mbx.blockSurrogate = true;
+  system.mbx.blockGuestEwaldActive = true;
   const double original = system.mbxEnergy();
   const auto position = system.components[0].atoms[1].position;
   system.components[0].atoms[1].position.y += 0.08;

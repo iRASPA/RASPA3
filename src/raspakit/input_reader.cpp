@@ -4786,14 +4786,11 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           }
 
           // create system
-          systems[systemId] = System(
-              forceFields[systemId].value(), std::nullopt, hasExternalField, T, P, heliumVoidFraction,
-              jsonFrameworkComponents, jsonComponents[systemId], jsonRestartFilePositions[systemId],
-              jsonCreateNumberOfMolecules[systemId], jsonNumberOfBlocks, mc_moves_probabilities, mbxInput.enabled,
-              mbxInput.settingsPath, writeEnergyLog, computeZeroLoadingHeatOfAdsorption, mbxInput.cacheFrameworkField,
-              mbxInput.reuseStateEnergy, mbxInput.cbmcBlockLength, mbxInput.reuseFrameworkSiteFields,
-              mbxInput.blockDuringEquilibration, mbxInput.inputSystemGPUPME, mbxInput.settingOverrides,
-              mbxInput.flexibleWater, mbxInput.gpuFlexibleWater, simulationType == SimulationType::Minimization);
+          systems[systemId] =
+              System(forceFields[systemId].value(), std::nullopt, hasExternalField, T, P, heliumVoidFraction,
+                     jsonFrameworkComponents, jsonComponents[systemId], jsonRestartFilePositions[systemId],
+                     jsonCreateNumberOfMolecules[systemId], jsonNumberOfBlocks, mc_moves_probabilities, writeEnergyLog,
+                     computeZeroLoadingHeatOfAdsorption, mbxInput);
         }
         // refused like every other input error (an exit ended the Python interpreter that read the input)
         else if (cif.error() == CIFReader::ParseError::invalidInput)
@@ -4860,14 +4857,10 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           simulationBox = restart_simulation_box.value();
         }
 
-        systems[systemId] =
-            System(forceFields[systemId].value(), simulationBox, hasExternalField, T, P, 1.0, {},
-                   jsonComponents[systemId], jsonRestartFilePositions[systemId], jsonCreateNumberOfMolecules[systemId],
-                   jsonNumberOfBlocks, mc_moves_probabilities, mbxInput.enabled, mbxInput.settingsPath, writeEnergyLog,
-                   computeZeroLoadingHeatOfAdsorption, mbxInput.cacheFrameworkField, mbxInput.reuseStateEnergy,
-                   mbxInput.cbmcBlockLength, mbxInput.reuseFrameworkSiteFields,
-                   mbxInput.blockDuringEquilibration, mbxInput.inputSystemGPUPME, mbxInput.settingOverrides,
-                   mbxInput.flexibleWater, mbxInput.gpuFlexibleWater, simulationType == SimulationType::Minimization);
+        systems[systemId] = System(forceFields[systemId].value(), simulationBox, hasExternalField, T, P, 1.0, {},
+                                   jsonComponents[systemId], jsonRestartFilePositions[systemId],
+                                   jsonCreateNumberOfMolecules[systemId], jsonNumberOfBlocks, mc_moves_probabilities,
+                                   writeEnergyLog, computeZeroLoadingHeatOfAdsorption, mbxInput);
       }
       else
       {
@@ -6293,7 +6286,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     system.printMoveStatistics = printMoveStatistics;
     // A minimization restart can supply the boundary. Its placeholder cell may contain an isolated cluster.
     if (!(restartFromBinary && simulationType == SimulationType::Minimization && system.usesMBX() &&
-          !system.mbxMinimizationBoundarySpecified))
+          !system.mbx.minimizationBoundarySpecified))
       system.checkMinimumImageCutOffs();
   }
 

@@ -887,7 +887,7 @@ void MonteCarloTransitionMatrix::production()
     system.runningEnergies = system.computeTotalEnergies();
 
     system.tmmc.numberOfSteps = 0;
-    system.mbxAcceptance = {};
+    system.mbx.acceptance = {};
     // Keep the weights learned during equilibration. Only fresh production statistics
     // enter the estimates, including when equilibration was skipped.
     if (system.tmmc.joint)
@@ -1064,10 +1064,10 @@ void MonteCarloTransitionMatrix::output()
 
     // The drift is a check of the running energy. MBX must calculate the final state again. Thus the stored
     // energy of this state is not used.
-    const std::optional<bool> reuseStateEnergy = system.mbxReuseStateEnergy;
-    system.mbxReuseStateEnergy = false;
+    const std::optional<bool> reuseStateEnergy = system.mbx.reuseStateEnergy;
+    system.mbx.reuseStateEnergy = false;
     RunningEnergy recomputedEnergies = system.computeTotalEnergies();
-    system.mbxReuseStateEnergy = reuseStateEnergy;
+    system.mbx.reuseStateEnergy = reuseStateEnergy;
     RunningEnergy drift = system.runningEnergies - recomputedEnergies;
     stream << system.runningEnergies.printMCDiff(recomputedEnergies);
 
@@ -1210,7 +1210,7 @@ void MonteCarloTransitionMatrix::output()
     if (system.usesMBX())
     {
       auto execution = system.jsonMBXMCExecution();
-      const auto& stats = system.mbx.statistics;
+      const auto& stats = system.mbx.engine.statistics;
       execution["TMMCRunTotals"] = {{"gpu_pme_calls", stats.gpuPMECalls},
                                     {"gpu_framework_calls", stats.gpuFrameworkCalls},
                                     {"gpu_framework_fallbacks", stats.gpuFrameworkFallbacks},

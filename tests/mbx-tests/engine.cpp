@@ -144,8 +144,8 @@ void expectKeptEngineAnswersAsNewOnes(System& system, const std::array<double3, 
       const MBXEngine::Options options{.withoutInduction = withoutInduction};
       MBXEngine fresh;
       expectTermsNear(
-          kept.energy(system.mbxSettings, host, system.mbxFrameworkPermanentEnergy, configuration, options),
-          fresh.energy(system.mbxSettings, host, system.mbxFrameworkPermanentEnergy, configuration, options), 1e-8);
+          kept.energy(system.mbx.settings, host, system.mbx.frameworkPermanentEnergy, configuration, options),
+          fresh.energy(system.mbx.settings, host, system.mbx.frameworkPermanentEnergy, configuration, options), 1e-8);
     }
   };
 
@@ -177,8 +177,8 @@ double retainedEnergy(const System& system, const MBXEngine::Host& host, MBXEngi
 {
   MBXEngine engine;
   configuration.xyz = std::move(xyz);
-  return MBXEngine::retainedEnergy(engine.energy(system.mbxSettings, host,
-                                                 engine.bareHostEnergy(system.mbxSettings, host), configuration,
+  return MBXEngine::retainedEnergy(engine.energy(system.mbx.settings, host,
+                                                 engine.bareHostEnergy(system.mbx.settings, host), configuration,
                                                  {.withoutInduction = withoutMutualInduction}));
 }
 
@@ -215,7 +215,7 @@ void expectGradientsAreDerivatives(System& system, std::initializer_list<std::si
 // agreement is to a part in a thousand.
 void expectPressureIsVolumeDerivative(System& system)
 {
-  system.mbxReuseStateEnergy = false;
+  system.mbx.reuseStateEnergy = false;
   const double volume = system.simulationBox.volume;
   const std::pair<EnergyStatus, double3x3> pressure = system.computeMolecularPressure();
   const double analytic = pressure.second.trace() / (3.0 * volume);
@@ -260,8 +260,9 @@ void expectVirialIsStrainDerivative(System& system, bool withoutMutualInduction)
   MBXEngine engine;
   std::vector<double> gradients(configuration.xyz.size());
   std::array<double, 9> virial{};
-  const MBXEngine::Terms terms = engine.energyAndGradients(system.mbxSettings, host, system.mbxFrameworkPermanentEnergy,
-                                                           configuration, gradients, virial, withoutMutualInduction);
+  const MBXEngine::Terms terms =
+      engine.energyAndGradients(system.mbx.settings, host, system.mbx.frameworkPermanentEnergy, configuration,
+                                gradients, virial, withoutMutualInduction);
   EXPECT_NEAR(MBXEngine::retainedEnergy(terms), retainedEnergy(system, host, configuration, configuration.xyz, withoutMutualInduction), 1e-7);
 
   const double delta = 5e-4;
@@ -317,93 +318,93 @@ TEST(mbx_engine, kept_systems_answer_as_new_ones_in_a_framework)
 TEST(mbx_engine, a_copied_system_evaluates_on_its_own)
 {
   System system = carbonDioxideBox(8, 22.0);
-  system.mbxReuseStateEnergy = false;
+  system.mbx.reuseStateEnergy = false;
   const double energy = system.mbxEnergy();
-  ASSERT_EQ(system.mbx.statistics.rebuilds, 1uz);
+  ASSERT_EQ(system.mbx.engine.statistics.rebuilds, 1uz);
 
   System copy(system);
   EXPECT_NEAR(copy.mbxEnergy(), energy, 1e-5);
-  EXPECT_EQ(copy.mbx.statistics.rebuilds, 2uz);
-  EXPECT_EQ(system.mbx.statistics.rebuilds, 1uz);
+  EXPECT_EQ(copy.mbx.engine.statistics.rebuilds, 2uz);
+  EXPECT_EQ(system.mbx.engine.statistics.rebuilds, 1uz);
 
   for (Atom& atom : copy.spanOfMoleculeAtoms().first(3)) atom.position += double3(0.2, 0.1, -0.3);
   EXPECT_GT(std::abs(copy.mbxEnergy() - energy), 1e-3);
   EXPECT_NEAR(system.mbxEnergy(), energy, 1e-5);
-  EXPECT_EQ(system.mbx.statistics.rebuilds, 1uz);
-  EXPECT_EQ(system.mbx.statistics.reuses, 1uz);
+  EXPECT_EQ(system.mbx.engine.statistics.rebuilds, 1uz);
+  EXPECT_EQ(system.mbx.engine.statistics.reuses, 1uz);
 }
 
 // A remembered energy belongs to the molecules, the cell and the settings it was computed for.
 TEST(mbx_engine, remembered_energies_follow_the_configuration_and_the_cell)
 {
   System system = carbonDioxideBox(8, 22.0);
-  system.mbxReuseStateEnergy = true;
+  system.mbx.reuseStateEnergy = true;
   const double energy = system.mbxEnergy();
   EXPECT_EQ(system.mbxEnergy(), energy);
-  EXPECT_EQ(system.mbx.statistics.exactCalls, 1uz);
-  EXPECT_EQ(system.mbx.statistics.exactHits, 1uz);
+  EXPECT_EQ(system.mbx.engine.statistics.exactCalls, 1uz);
+  EXPECT_EQ(system.mbx.engine.statistics.exactHits, 1uz);
 
   system.simulationBox = SimulationBox(24.0, 24.0, 24.0);
   System larger(system);
-  larger.mbx.clear();
+  larger.mbx.engine.clear();
   const double energyInLargerBox = system.mbxEnergy();
-  EXPECT_EQ(system.mbx.statistics.exactCalls, 2uz);
+  EXPECT_EQ(system.mbx.engine.statistics.exactCalls, 2uz);
   EXPECT_GT(std::abs(energyInLargerBox - energy), 1e-3);
   EXPECT_NEAR(energyInLargerBox, larger.mbxEnergy(), 1e-5);
 
   for (Atom& atom : system.spanOfMoleculeAtoms().first(3)) atom.position += double3(0.2, 0.1, -0.3);
   System moved(system);
-  moved.mbx.clear();
+  moved.mbx.engine.clear();
   EXPECT_NEAR(system.mbxEnergy(), moved.mbxEnergy(), 1e-5);
-  EXPECT_EQ(system.mbx.statistics.exactCalls, 3uz);
+  EXPECT_EQ(system.mbx.engine.statistics.exactCalls, 3uz);
 }
 
 TEST(mbx_engine, remembered_energy_does_not_hide_an_unsupported_trimer_model)
 {
   // The specialized trimer route requires the native pair model when the trimer is active.
   System system = carbonDioxideBox(8, 22.0, settings(false, true));
-  system.mbxReuseStateEnergy = true;
+  system.mbx.reuseStateEnergy = true;
   const double original = system.mbxEnergy();
-  ASSERT_EQ(system.mbx.memo[0].size(), 1uz);
-  system.mbxMCAcceleration.gpuCO2Trimers = true;
+  ASSERT_EQ(system.mbx.engine.memo[0].size(), 1uz);
+  system.mbx.acceleration.gpuCO2Trimers = true;
   EXPECT_THROW(system.mbxEnergy(), std::invalid_argument);
-  EXPECT_EQ(system.mbx.statistics.exactHits, 0uz);
-  system.mbxMCAcceleration.gpuCO2Trimers = false;
+  EXPECT_EQ(system.mbx.engine.statistics.exactHits, 0uz);
+  system.mbx.acceleration.gpuCO2Trimers = false;
   EXPECT_EQ(system.mbxEnergy(), original);
-  EXPECT_EQ(system.mbx.statistics.exactHits, 1uz);
+  EXPECT_EQ(system.mbx.engine.statistics.exactHits, 1uz);
 }
 
 TEST(mbx_engine, explicitly_omitted_trimer_stays_zero_across_a_cache_mode_change)
 {
   System system = carbonDioxideBox(8, 22.0, settings(true));
-  system.mbxReuseStateEnergy = true;
+  system.mbx.reuseStateEnergy = true;
   MBXEngine::Terms native{}, omitted{};
   const double original = system.mbxEnergy(0, {}, {}, &native);
-  system.mbxMCAcceleration.gpuCO2Trimers = true;
+  system.mbx.acceleration.gpuCO2Trimers = true;
   const double result = system.mbxEnergy(0, {}, {}, &omitted);
   EXPECT_NEAR(result, original, 1e-7);
   expectTermsNear(omitted, native, 1e-10);
   EXPECT_EQ(omitted[MBXEngine::ThreeBody], 0.0);
-  EXPECT_EQ(system.mbx.statistics.exactCalls, 2uz);
-  EXPECT_EQ(system.mbx.statistics.exactHits, 0uz);
+  EXPECT_EQ(system.mbx.engine.statistics.exactCalls, 2uz);
+  EXPECT_EQ(system.mbx.engine.statistics.exactHits, 0uz);
   EXPECT_EQ(system.mbxEnergy(), result);
-  EXPECT_EQ(system.mbx.statistics.exactHits, 1uz);
+  EXPECT_EQ(system.mbx.engine.statistics.exactHits, 1uz);
 }
 
 TEST(mbx_engine, exact_memo_requires_matching_dipole_solver)
 {
   System system = carbonDioxideBox(8, 22.0);
-  system.mbxReuseStateEnergy = true;
+  system.mbx.reuseStateEnergy = true;
   const double expected = system.mbxEnergy();
-  ASSERT_EQ(system.mbx.memo[0].size(), 1uz);
+  ASSERT_EQ(system.mbx.engine.memo[0].size(), 1uz);
   // Model a cached result from the other solver at these same coordinates.
-  system.mbx.memo[0].front().molecularPCG = true;
-  system.mbx.memo[0].front().terms[MBXEngine::InducedElectrostatics] = 1e6;
+  system.mbx.engine.memo[0].front().molecularPCG = true;
+  system.mbx.engine.memo[0].front().terms[MBXEngine::InducedElectrostatics] = 1e6;
   EXPECT_NEAR(system.mbxEnergy(), expected, 1e-7);
-  EXPECT_EQ(system.mbx.statistics.exactCalls, 2uz);
-  EXPECT_EQ(system.mbx.statistics.exactHits, 0uz);
+  EXPECT_EQ(system.mbx.engine.statistics.exactCalls, 2uz);
+  EXPECT_EQ(system.mbx.engine.statistics.exactHits, 0uz);
   EXPECT_EQ(system.mbxEnergy(), expected);
-  EXPECT_EQ(system.mbx.statistics.exactHits, 1uz);
+  EXPECT_EQ(system.mbx.engine.statistics.exactHits, 1uz);
 }
 
 // The four molecules of examples/PEFs/035_co2-co2_mb-nrg_2bnb of MBX, in its periodic box of 20 Angstrom. The
@@ -445,7 +446,7 @@ TEST(mbx_engine, net_gradient_per_molecule_of_the_MBX_example)
 TEST(mbx_engine, gradient_is_the_derivative_of_the_energy)
 {
   System system = carbonDioxideBox(6, 20.0);
-  system.mbxReuseStateEnergy = false;
+  system.mbx.reuseStateEnergy = false;
   expectGradientsAreDerivatives(system, {0uz, 4uz, 11uz}, 1e-4);
 }
 
@@ -455,8 +456,8 @@ TEST(mbx_engine, gradient_is_the_derivative_of_the_energy)
 TEST(mbx_engine, gradient_is_the_derivative_of_the_energy_in_a_framework)
 {
   System system = carbonDioxideInMFI(2);
-  system.mbxReuseStateEnergy = false;
-  system.mbxCacheFrameworkField = false;
+  system.mbx.reuseStateEnergy = false;
+  system.mbx.cacheFrameworkField = false;
   expectGradientsAreDerivatives(system, {1uz, 3uz}, 5e-3);
 }
 
@@ -484,9 +485,9 @@ TEST(mbx_engine, virial_in_a_framework_is_the_strain_derivative_of_the_energy)
 TEST(mbx_without_mutual_induction, gradient_is_the_derivative_of_the_energy)
 {
   System system = carbonDioxideBox(6, 20.0);
-  system.mbxReuseStateEnergy = false;
+  system.mbx.reuseStateEnergy = false;
   const double full = system.mbxEnergy();
-  system.mbxMutualInduction = false;
+  system.mbx.mutualInduction = false;
   // (the model differs from MBX, by more than the derivatives are compared to)
   EXPECT_GT(std::abs(system.mbxEnergy() - full), 1e-5);
   if (!MBXEngine::gradientsWithoutMutualInduction())
@@ -498,15 +499,15 @@ TEST(mbx_without_mutual_induction, gradient_is_the_derivative_of_the_energy)
   }
   expectGradientsAreDerivatives(system, {0uz, 4uz, 11uz}, 1e-4);
   // no dipole equations were solved for them
-  EXPECT_EQ(system.mbx.statistics.exactCalls, 1uz);
+  EXPECT_EQ(system.mbx.engine.statistics.exactCalls, 1uz);
 }
 
 TEST(mbx_without_mutual_induction, gradient_is_the_derivative_of_the_energy_in_a_framework)
 {
   System system = carbonDioxideInMFI(2);
-  system.mbxReuseStateEnergy = false;
-  system.mbxCacheFrameworkField = false;
-  system.mbxMutualInduction = false;
+  system.mbx.reuseStateEnergy = false;
+  system.mbx.cacheFrameworkField = false;
+  system.mbx.mutualInduction = false;
   if (!MBXEngine::gradientsWithoutMutualInduction())
   {
     auto atoms = system.spanOfMoleculeAtoms();
@@ -520,7 +521,7 @@ TEST(mbx_without_mutual_induction, gradient_is_the_derivative_of_the_energy_in_a
 TEST(mbx_without_mutual_induction, pressure_is_the_volume_derivative_of_the_energy)
 {
   System system = carbonDioxideBox(12, 22.0);
-  system.mbxMutualInduction = false;
+  system.mbx.mutualInduction = false;
   EXPECT_EQ(system.hasMolecularPressure(), MBXEngine::gradientsWithoutMutualInduction());
   if (!MBXEngine::gradientsWithoutMutualInduction())
   {
@@ -531,8 +532,8 @@ TEST(mbx_without_mutual_induction, pressure_is_the_volume_derivative_of_the_ener
     EXPECT_EQ(std::bit_cast<std::uint64_t>(virial.ax),
               std::bit_cast<std::uint64_t>(std::numeric_limits<double>::quiet_NaN()));
     system.updateMolecularPressureForMC();
-    EXPECT_EQ(system.mbxPressureTotals.nativeAnalytic, 0uz);
-    EXPECT_EQ(system.mbxPressureTotals.samples, 0uz);
+    EXPECT_EQ(system.mbx.pressureTotals.nativeAnalytic, 0uz);
+    EXPECT_EQ(system.mbx.pressureTotals.samples, 0uz);
     EXPECT_NEAR(system.currentEnergyStatus.totalEnergy.energy, expected, 1e-4);
     return;
   }
@@ -542,7 +543,7 @@ TEST(mbx_without_mutual_induction, pressure_is_the_volume_derivative_of_the_ener
 TEST(mbx_without_mutual_induction, virial_in_a_framework_is_the_strain_derivative_of_the_energy)
 {
   System system = carbonDioxideInMFI(2);
-  system.mbxMutualInduction = false;
+  system.mbx.mutualInduction = false;
   if (!MBXEngine::gradientsWithoutMutualInduction())
   {
     auto atoms = system.spanOfMoleculeAtoms();
@@ -557,7 +558,7 @@ TEST(mbx_without_mutual_induction, virial_in_a_framework_is_the_strain_derivativ
 TEST(mbx_without_mutual_induction, hybrid_monte_carlo_follows_the_sampled_energy)
 {
   System system = carbonDioxideBox(10, 22.0, exampleSettings());
-  system.mbxMutualInduction = false;
+  system.mbx.mutualInduction = false;
   system.mc_moves_probabilities.setProbability(Move::Types::HybridMC, 1.0);
   if (!MBXEngine::gradientsWithoutMutualInduction())
   {
@@ -578,8 +579,8 @@ TEST(mbx_without_mutual_induction, hybrid_monte_carlo_follows_the_sampled_energy
     }
   }
   EXPECT_GE(acceptedTrajectories, 4uz);
-  EXPECT_GT(system.mbx.statistics.gradientCalls, 0uz);
-  EXPECT_EQ(system.mbx.statistics.exactCalls, 0uz);
+  EXPECT_GT(system.mbx.engine.statistics.gradientCalls, 0uz);
+  EXPECT_EQ(system.mbx.engine.statistics.exactCalls, 0uz);
   EXPECT_NEAR(system.runningEnergies.potentialEnergy(), system.computeTotalEnergies().potentialEnergy(), 1e-4);
 }
 
@@ -599,13 +600,13 @@ TEST(mbx_delayed_acceptance, second_test_restores_the_ratio_of_the_sampled_energ
 
   for (const double classicalDifference : {sampledDifference - 150.0, sampledDifference + 150.0, -40.0, 0.0, 250.0})
   {
-    const std::array<std::size_t, 2> counts = system.mbxAcceptance[std::to_underlying(Move::Types::Translation)];
+    const std::array<std::size_t, 2> counts = system.mbx.acceptance[std::to_underlying(Move::Types::Translation)];
     const SecondTest forward = secondTest(system, random, molecule, trial, classicalDifference);
     const double expected = std::min(1.0, std::exp(-system.beta * classicalDifference)) *
                             std::min(1.0, std::exp(-system.beta * (sampledDifference - classicalDifference)));
     EXPECT_NEAR(forward.probability, expected, 1e-9 * expected);
-    EXPECT_EQ(system.mbxAcceptance[std::to_underlying(Move::Types::Translation)][0], counts[0] + 1);
-    EXPECT_EQ(system.mbxAcceptance[std::to_underlying(Move::Types::Translation)][1],
+    EXPECT_EQ(system.mbx.acceptance[std::to_underlying(Move::Types::Translation)][0], counts[0] + 1);
+    EXPECT_EQ(system.mbx.acceptance[std::to_underlying(Move::Types::Translation)][1],
               counts[1] + (forward.accepted ? 1uz : 0uz));
     // an accepted move hands on the difference of the sampled energy, a rejected one nothing
     EXPECT_NEAR(forward.energyDifference.potentialEnergy(), forward.accepted ? sampledDifference : 0.0, 1e-6);
@@ -620,11 +621,11 @@ TEST(mbx_delayed_acceptance, second_test_restores_the_ratio_of_the_sampled_energ
   }
 
   // a single test on the sampled energy leaves nothing to a second one
-  system.mbxDelayedAcceptance = false;
-  const std::array<std::size_t, 2> counts = system.mbxAcceptance[std::to_underlying(Move::Types::Translation)];
+  system.mbx.delayedAcceptance = false;
+  const std::array<std::size_t, 2> counts = system.mbx.acceptance[std::to_underlying(Move::Types::Translation)];
   const SecondTest single = secondTest(system, random, molecule, trial, 1e6);
   EXPECT_TRUE(single.accepted);
-  EXPECT_EQ(system.mbxAcceptance[std::to_underlying(Move::Types::Translation)], counts);
+  EXPECT_EQ(system.mbx.acceptance[std::to_underlying(Move::Types::Translation)], counts);
 }
 
 // Every move leaves the running energy equal to the energy of the configuration computed from scratch, which is
@@ -678,11 +679,11 @@ TEST(mbx_delayed_acceptance, running_energy_follows_the_moves)
   EXPECT_GT(accepted, 0uz);
   EXPECT_GT(deleted, 0uz);
   EXPECT_GT(volumes, 0uz);
-  EXPECT_EQ(system.mbxAcceptance[std::to_underlying(Move::Types::VolumeChange)], (std::array<std::size_t, 2>{}));
+  EXPECT_EQ(system.mbx.acceptance[std::to_underlying(Move::Types::VolumeChange)], (std::array<std::size_t, 2>{}));
 
   std::size_t tested = 0;
   std::size_t passed = 0;
-  for (const std::array<std::size_t, 2>& counts : system.mbxAcceptance)
+  for (const std::array<std::size_t, 2>& counts : system.mbx.acceptance)
   {
     tested += counts[0];
     passed += counts[1];
@@ -742,7 +743,7 @@ TEST(mbx_delayed_acceptance, running_energy_follows_the_moves_in_a_framework)
   EXPECT_GT(deleted, 0uz);
 
   std::size_t passed = 0;
-  for (const std::array<std::size_t, 2>& counts : system.mbxAcceptance) passed += counts[1];
+  for (const std::array<std::size_t, 2>& counts : system.mbx.acceptance) passed += counts[1];
   EXPECT_EQ(passed, accepted);
 
   const RunningEnergy recomputed = system.computeTotalEnergies();
@@ -756,7 +757,7 @@ TEST(mbx_delayed_acceptance, running_energy_follows_the_moves_in_a_framework)
 TEST(mbx_delayed_acceptance, switched_off_every_move_is_tested_once)
 {
   System system = carbonDioxideBox(10, 22.0, exampleSettings());
-  system.mbxDelayedAcceptance = false;
+  system.mbx.delayedAcceptance = false;
   RandomNumber random(12);
   system.runningEnergies = system.computeTotalEnergies();
 
@@ -771,7 +772,7 @@ TEST(mbx_delayed_acceptance, switched_off_every_move_is_tested_once)
     if (const auto difference = MC_Moves::insertionMove(random, system, 0).first) system.runningEnergies += *difference;
     if (const auto difference = MC_Moves::volumeMove(random, system)) system.runningEnergies += *difference;
   }
-  for (const std::array<std::size_t, 2>& counts : system.mbxAcceptance) EXPECT_EQ(counts[0], 0uz);
+  for (const std::array<std::size_t, 2>& counts : system.mbx.acceptance) EXPECT_EQ(counts[0], 0uz);
   EXPECT_NEAR(system.runningEnergies.potentialEnergy(), system.computeTotalEnergies().potentialEnergy(), 1e-4);
 }
 
@@ -780,7 +781,7 @@ TEST(mbx_delayed_acceptance, switched_off_every_move_is_tested_once)
 TEST(mbx_delayed_acceptance, switched_off_survives_a_checkpoint)
 {
   System system = carbonDioxideBox(4, 22.0, exampleSettings());
-  system.mbxDelayedAcceptance = false;
+  system.mbx.delayedAcceptance = false;
   TemporaryDirectory directory;
   const std::filesystem::path path = directory.path() / "system.bin";
   {
@@ -792,13 +793,13 @@ TEST(mbx_delayed_acceptance, switched_off_survives_a_checkpoint)
   std::ifstream stream(path, std::ios::binary);
   Archive<std::ifstream> archive(stream);
   ASSERT_NO_THROW(archive >> restored);
-  EXPECT_FALSE(restored.mbxDelayedAcceptance);
-  EXPECT_FALSE(restored.mbxVolumeDelayedAcceptance.has_value());
+  EXPECT_FALSE(restored.mbx.delayedAcceptance);
+  EXPECT_FALSE(restored.mbx.volumeDelayedAcceptance.has_value());
 
   // (version 3 holds every option, set or not)
-  system.mbxDelayedAcceptance = true;
-  system.mbxVolumeDelayedAcceptance = true;
-  system.mbxReuseFrameworkSiteFields = false;
+  system.mbx.delayedAcceptance = true;
+  system.mbx.volumeDelayedAcceptance = true;
+  system.mbx.reuseFrameworkSiteFields = false;
   {
     std::ofstream output(path, std::ios::binary);
     Archive<std::ofstream> written(output);
@@ -808,10 +809,10 @@ TEST(mbx_delayed_acceptance, switched_off_survives_a_checkpoint)
   std::ifstream input(path, std::ios::binary);
   Archive<std::ifstream> read(input);
   ASSERT_NO_THROW(read >> second);
-  EXPECT_TRUE(second.mbxDelayedAcceptance);
-  EXPECT_EQ(second.mbxVolumeDelayedAcceptance, std::optional<bool>(true));
-  EXPECT_EQ(second.mbxReuseFrameworkSiteFields, std::optional<bool>(false));
-  EXPECT_FALSE(second.mbxBlockDuringEquilibration.has_value());
+  EXPECT_TRUE(second.mbx.delayedAcceptance);
+  EXPECT_EQ(second.mbx.volumeDelayedAcceptance, std::optional<bool>(true));
+  EXPECT_EQ(second.mbx.reuseFrameworkSiteFields, std::optional<bool>(false));
+  EXPECT_FALSE(second.mbx.blockDuringEquilibration.has_value());
 }
 
 // A finite-cutoff charge method gives the classical proposal an energy of the molecule in isolation. The sampled
@@ -853,7 +854,7 @@ TEST(mbx_gradients, hybrid_monte_carlo_follows_the_sampled_energy)
     }
   }
   EXPECT_GE(acceptedTrajectories, 4uz);
-  EXPECT_GT(system.mbx.statistics.gradientCalls, 0uz);
+  EXPECT_GT(system.mbx.engine.statistics.gradientCalls, 0uz);
   EXPECT_NEAR(system.runningEnergies.potentialEnergy(), system.computeTotalEnergies().potentialEnergy(), 1e-4);
 }
 
@@ -899,8 +900,8 @@ TEST(mbx_delayed_acceptance, transition_matrix_swaps_record_the_acceptance_of_th
     if (const auto inserted = MC_Moves::insertionMoveCBMC(random, system, 0).first) system.runningEnergies += *inserted;
   }
   // the swaps were not tested a second time, and the running energy is the sampled one
-  EXPECT_EQ(system.mbxAcceptance[std::to_underlying(Move::Types::Swap)][0], 0uz);
-  EXPECT_EQ(system.mbxAcceptance[std::to_underlying(Move::Types::SwapCBMC)][0], 0uz);
+  EXPECT_EQ(system.mbx.acceptance[std::to_underlying(Move::Types::Swap)][0], 0uz);
+  EXPECT_EQ(system.mbx.acceptance[std::to_underlying(Move::Types::SwapCBMC)][0], 0uz);
   EXPECT_NEAR(system.runningEnergies.potentialEnergy(), system.computeTotalEnergies().potentialEnergy(), 1e-4);
 }
 

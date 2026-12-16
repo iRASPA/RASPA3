@@ -1,10 +1,36 @@
-// Included by monte_carlo.cpp after module imports. No tuning calls from the sampling loop.
-namespace
-{
+module;
+
+module mbx_autotune;
+
+import std;
+
+import json;
+import randomnumbers;
+import system;
+import framework;
+import component;
+import forcefield;
+import simulationbox;
+import atom;
+import double3;
+import units;
+import running_energy;
+import mc_moves;
+import mc_moves_move_types;
+import mc_moves_probabilities;
+import mc_moves_statistics;
+import mc_moves_volume;
+import graceful_shutdown;
+import mbx_engine;
+import mbx_state;
+import mbx_monte_carlo;
+
 namespace MBXTuning
 {
+namespace
+{
 using JSON = nlohmann::json;
-using Options = System::MBXMCAcceleration;
+using Options = MBXMCAcceleration;
 using Value = Options::TunedValue;
 using Changes = Options::TunedMap;
 
@@ -24,7 +50,7 @@ struct RouteContext
 bool warmStartToleranceAllowed(const System& system)
 {
   constexpr double maxResidualSquared = 1.0e-22;
-  const auto settings = JSON::parse(system.mbxSettings, nullptr, false);
+  const auto settings = JSON::parse(system.mbx.settings, nullptr, false);
   if (!settings.is_object() || !settings.contains("MBX") || !settings.at("MBX").is_object()) return false;
   const auto& mbx = settings.at("MBX");
   const auto tolerance = mbx.find("dipole_tolerance");
@@ -35,25 +61,25 @@ bool warmStartToleranceAllowed(const System& system)
 
 RouteContext routeContext(const System& system)
 {
-  const auto& opt = system.mbxMCAcceleration;
+  const auto& opt = system.mbx.acceleration;
   RouteContext ctx{};
-  ctx.useGPUPME = system.mbxUseGPUPME;
-  ctx.flexibleWater = system.mbxFlexibleWater;
+  ctx.useGPUPME = system.mbx.useGPUPME;
+  ctx.flexibleWater = system.mbx.flexibleWater;
   const bool singleWater =
       system.components.size() == 1 && system.components.front().name == "h2o";
   const bool fixedPopulation =
       singleWater && !system.components.front().swappable;
   ctx.rigidBulkWater =
-      !system.mbxFlexibleWater && !system.framework && !system.hasExternalField && singleWater &&
+      !system.mbx.flexibleWater && !system.framework && !system.hasExternalField && singleWater &&
       system.components.front().rigid;
   ctx.fixedBulkWater =
       !system.framework && !system.hasExternalField && fixedPopulation &&
-      (system.mbxFlexibleWater || system.components.front().rigid);
+      (system.mbx.flexibleWater || system.components.front().rigid);
   const bool fullSolver =
-      system.usesMBX() && system.mbxUseGPUPME && system.mbxMutualInduction && !opt.genericElectrostatics &&
+      system.usesMBX() && system.mbx.useGPUPME && system.mbx.mutualInduction && !opt.genericElectrostatics &&
       !opt.mixedMolecularPCG;
   ctx.flexibleBulkPCG =
-      fullSolver && system.mbxFlexibleWater && system.mbxGPUFlexibleWaterElectrostatics && ctx.fixedBulkWater &&
+      fullSolver && system.mbx.flexibleWater && system.mbx.gpuFlexibleWaterElectrostatics && ctx.fixedBulkWater &&
       opt.gpuInductionMolecularPCG;
   ctx.rigidBulkPCG =
       fullSolver && ctx.rigidBulkWater && fixedPopulation && opt.gpuInductionMolecularPCG;
@@ -68,11 +94,11 @@ RouteContext routeContext(const System& system)
   ctx.dedicatedGPU = fullSolver && (ctx.flexibleBulkPCG || ctx.rigidBulkWater || frameworkWater || dedicatedCO2);
   ctx.rigidDispersionBaseSupported =
       ctx.rigidBulkWater && fixedPopulation &&
-      MBXEngine::supportsWaterDispersionBase(system.mbxSettings, system.mbxHost());
+      MBXEngine::supportsWaterDispersionBase(system.mbx.settings, system.mbxHost());
   ctx.warmStartEligible =
       fullSolver && opt.gpuInductionMolecularPCG && !system.hasExternalField &&
-      system.mbxReuseStateEnergy.value_or(false) && configuredGrandBlockLength(system) == 0 &&
-      !system.mbxBlockGuestEwald.value_or(false) && !opt.gpuFP32DefectCorrection && !opt.gpuHylleraasEnergy &&
+      system.mbx.reuseStateEnergy.value_or(false) && configuredMBXBlockLength(system) == 0 &&
+      !system.mbx.blockGuestEwald.value_or(false) && !opt.gpuFP32DefectCorrection && !opt.gpuHylleraasEnergy &&
       warmStartToleranceAllowed(system) &&
       (ctx.flexibleBulkPCG || ctx.rigidBulkPCG || frameworkWater || dedicatedCO2);
   return ctx;
@@ -96,9 +122,9 @@ struct EffectivePathSignature
 EffectivePathSignature effectiveSignature(const System& system, const Options& probeOpt)
 {
   System copy(system);
-  copy.mbxMCAcceleration = probeOpt;
-  copy.forceField.gpuCBMCReusePacking = probeOpt.gpuCBMCReusePacking;
-  return {copy.mbxEffectiveLocalEnergyModes(), copy.forceField.gpuCBMCReusePacking, probeOpt.gpuCO2SplineReuse};
+  copy.mbx.acceleration = probeOpt;
+  copy.forceField.mbxCBMC.gpuReusePacking = probeOpt.gpuCBMCReusePacking;
+  return {copy.mbxEffectiveLocalEnergyModes(), copy.forceField.mbxCBMC.gpuReusePacking, probeOpt.gpuCO2SplineReuse};
 }
 
 struct Candidate
@@ -161,7 +187,7 @@ void registerCandidate(const System& system, const RouteContext& ctx, const Opti
                        std::vector<EffectivePathSignature>& seenSignatures, const std::string& stage,
                        const std::string& name, const Changes& proposal)
 {
-  const Options& autoOpt = system.mbxMCAcceleration;
+  const Options& autoOpt = system.mbx.acceleration;
   // First check whether any proposed change relative to baseOpt (or autoOpt) touches a user-locked key.
   Options probe = baseOpt;
   const auto baseSlots = probe.schedulingOptions();
@@ -217,7 +243,7 @@ void registerCandidate(const System& system, const RouteContext& ctx, const Opti
 void buildStage1Candidates(const System& system, const RouteContext& ctx, std::vector<Candidate>& runnable,
                            std::vector<Candidate>& excluded, std::vector<EffectivePathSignature>& seenSignatures)
 {
-  const Options& opt = system.mbxMCAcceleration;
+  const Options& opt = system.mbx.acceleration;
   runnable.push_back(makeRunnable("Auto", "stage1"));
   seenSignatures.push_back(effectiveSignature(system, opt));
 
@@ -389,7 +415,7 @@ void buildStage2Candidates(const System& system, const RouteContext& ctx, const 
     }
     else
     {
-      const bool isLocked = system.mbxMCAcceleration.locked("MBXGPUWaterPermanentFieldOverlap");
+      const bool isLocked = system.mbx.acceleration.locked("MBXGPUWaterPermanentFieldOverlap");
       excluded.push_back(
           makeExcluded("Water permanent-field overlap", "stage2", {{"MBXGPUWaterPermanentFieldOverlap", true}},
                        {{"MBXGPUWaterPermanentFieldOverlap", true}}, isLocked ? "locked" : "unsupported",
@@ -433,7 +459,7 @@ void buildStage2Candidates(const System& system, const RouteContext& ctx, const 
     }
   }
 
-  if (system.forceField.mbxGPUCBMCTrialEnergies && baseOpt.gpuCBMCReusePacking)
+  if (system.forceField.mbxCBMC.gpuTrialEnergies && baseOpt.gpuCBMCReusePacking)
     add("Repack CBMC trials", {{"MBXGPUCBMCReusePacking", false}});
   if (baseOpt.tuneGeneric)
     add("Native cluster cache toggle", {{"MBXMixtureClusterCache", !baseOpt.genericLocalClusters}});
@@ -488,16 +514,16 @@ Replay runProbe(const System& initial, const RouteContext& ctx, const Changes& c
         {
           auto scratch = std::make_unique<System>(initial);
           System& s = *scratch;
-          auto& a = s.mbxMCAcceleration;
+          auto& a = s.mbx.acceleration;
           std::string applyError;
           if (!a.applyTunedOverrides(changes, ctx.useGPUPME, ctx.flexibleWater, ctx.flexibleBulkPCG, ctx.dedicatedGPU,
                                      ctx.rigidBulkPCG, ctx.rigidDispersionBaseSupported, &applyError))
             throw std::invalid_argument(applyError);
-          s.forceField.gpuCBMCReusePacking = a.gpuCBMCReusePacking;
+          s.forceField.mbxCBMC.gpuReusePacking = a.gpuCBMCReusePacking;
           s.writeEnergyLog = false;
           a.probing = true;
-          s.mbx.clear();
-          s.mbx.statistics = {};
+          s.mbx.engine.clear();
+          s.mbx.engine.statistics = {};
           s.runningEnergies = s.computeTotalEnergies();
           RandomNumber rng(seed);
           std::size_t fractional{};
@@ -507,7 +533,7 @@ Replay runProbe(const System& initial, const RouteContext& ctx, const Changes& c
           using Clock = std::chrono::steady_clock;
           Clock::time_point start{};
           MBXEngine::Statistics statsAtTimedStart{};
-          const auto& counters = s.mbx.statistics;
+          const auto& counters = s.mbx.engine.statistics;
           {
             struct Pin
             {
@@ -560,8 +586,8 @@ Replay runProbe(const System& initial, const RouteContext& ctx, const Changes& c
             for (double xyz : {atom.position.x, atom.position.y, atom.position.z}) result.coordinates.push_back(xyz);
           for (const auto& row : s.simulationBox.cell.mm)
             for (int j = 0; j < 3; ++j) result.coordinates.push_back(row[j]);
-          s.mbxReuseStateEnergy = false;
-          s.mbx.clear();
+          s.mbx.reuseStateEnergy = false;
+          s.mbx.engine.clear();
           (void)s.mbxEnergy(0, {}, {}, &result.terms);
           if (!std::ranges::all_of(result.terms, [](double v) { return std::isfinite(v); }))
             throw std::runtime_error("nonfinite MBX component");
@@ -897,7 +923,7 @@ bool runComparisonBlock(const System& system, const RouteContext& ctx, std::vect
           fatalReason = "Auto trial failed: " + trial.error;
           return false;
         }
-        const auto& opt = system.mbxMCAcceleration;
+        const auto& opt = system.mbx.acceleration;
         if (trial.evaluations < 2 || ((opt.tuneWater || opt.tuneCO2) && !trial.gpuCalls))
         {
           fatalReason = std::format("Auto pilot needs at least two uncached MBX evaluations and active CUDA "
@@ -926,7 +952,7 @@ JSON measureDispersionRebuildProbe(const System& initial, const RouteContext& ct
                                    std::size_t repeats)
 {
   constexpr auto key = "MBXGPURigidWaterDispersionRebuilds";
-  if (initial.mbxMCAcceleration.locked(key))
+  if (initial.mbx.acceleration.locked(key))
     return {{"status", "locked"}, {"reason", "Explicitly locked option MBXGPURigidWaterDispersionRebuilds"},
             {"weighted_into_step_winner", false}};
 
@@ -950,7 +976,7 @@ JSON measureDispersionRebuildProbe(const System& initial, const RouteContext& ct
           {
             auto scratch = std::make_unique<System>(initial);
             System& s = *scratch;
-            auto& a = s.mbxMCAcceleration;
+            auto& a = s.mbx.acceleration;
             Changes sideChanges = baseChanges;
             sideChanges["MBXGPURigidWaterDispersionRebuilds"] = gpuRebuilds;
             std::string reason;
@@ -958,9 +984,9 @@ JSON measureDispersionRebuildProbe(const System& initial, const RouteContext& ct
                                        ctx.dedicatedGPU, ctx.rigidBulkPCG, ctx.rigidDispersionBaseSupported, &reason))
               throw std::invalid_argument(reason);
             s.writeEnergyLog = false;
-            s.mbxReuseStateEnergy = false;
-            s.mbx.clear();
-            s.mbx.statistics = {};
+            s.mbx.reuseStateEnergy = false;
+            s.mbx.engine.clear();
+            s.mbx.engine.statistics = {};
             std::array<double, 7> initialTerms{};
             // Populate identical initial caches on both sides before timing cell-change & restore rebuilds.
             (void)s.mbxEnergy(0, {}, {}, &initialTerms);
@@ -972,7 +998,7 @@ JSON measureDispersionRebuildProbe(const System& initial, const RouteContext& ct
               throw std::runtime_error("no valid isotropic cell perturbation fits cutoffs for dispersion probe");
 
             using Clock = std::chrono::steady_clock;
-            const auto statsBefore = s.mbx.statistics;
+            const auto statsBefore = s.mbx.engine.statistics;
             out.terms.resize(2 * repeats);
             for (std::size_t r = 0; r < repeats; ++r)
             {
@@ -989,7 +1015,7 @@ JSON measureDispersionRebuildProbe(const System& initial, const RouteContext& ct
               const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
               out.pairMs.push_back(ms);
             }
-            const auto deltaStats = s.mbx.statistics.since(statsBefore);
+            const auto deltaStats = s.mbx.engine.statistics.since(statsBefore);
             out.fullRebuilds = deltaStats.realDispFull;
             out.gpuBases = deltaStats.realDispGPUBases;
             out.baseFallbacks = deltaStats.realDispNativeBaseFallbacks;
@@ -1078,7 +1104,7 @@ JSON measureDispersionRebuildProbe(const System& initial, const RouteContext& ct
 // sampleIndex % printEvery == 0), distinct from NPT volume moves and never double-counted with move timings.
 JSON measurePressure(const System& initial, std::size_t printEvery, std::size_t productionCycles)
 {
-  const auto& opt = initial.mbxMCAcceleration;
+  const auto& opt = initial.mbx.acceleration;
   const std::size_t periodPrint = std::max<std::size_t>(1, printEvery);
   const std::size_t lcmPeriod = std::lcm(std::size_t{10}, periodPrint);
   const double asymptoticSamplesPerCycle =
@@ -1111,7 +1137,7 @@ JSON measurePressure(const System& initial, std::size_t printEvery, std::size_t 
         {"isotropic_virial_kcal_mol", "kcal/mol"},
         {"virial_trace_kcal_mol", "kcal/mol"}}}};
 
-  if (!initial.usesMBX() || initial.framework.has_value() || !initial.mbxMutualInduction ||
+  if (!initial.usesMBX() || initial.framework.has_value() || !initial.mbx.mutualInduction ||
       initial.numberOfIntegerMolecules() == 0)
   {
     out["status"] = "skipped";
@@ -1143,15 +1169,15 @@ JSON measurePressure(const System& initial, std::size_t printEvery, std::size_t 
   if (opt.gpuWaterESP)
   {
     // ESP has no analytic tensor; never create a native gradient candidate on ESP.
-    specs.push_back({"gpu_isotropic_esp", initial.mbxGPURigidWaterPressureVirial,
-                     initial.mbxGPUFlexibleWaterPressureVirial, true});
+    specs.push_back({"gpu_isotropic_esp", initial.mbx.gpuRigidWaterPressureVirial,
+                     initial.mbx.gpuFlexibleWaterPressureVirial, true});
     out["native_gradient_candidate"] = "excluded (water ESP has no analytic gradient pressure)";
   }
   else
   {
     // PME: measure compatible GPU isotropic and native analytic estimators from the identical snapshot.
     bool canRunGPUIsotropic = false;
-    if (initial.mbxFlexibleWater)
+    if (initial.mbx.flexibleWater)
     {
       try
       {
@@ -1167,11 +1193,11 @@ JSON measurePressure(const System& initial, std::size_t printEvery, std::size_t 
     else
     {
       canRunGPUIsotropic = initial.components.front().rigid && !initial.components.front().swappable &&
-                           initial.mbxUseGPUPME && !opt.genericElectrostatics && !opt.mixedMolecularPCG;
+                           initial.mbx.useGPUPME && !opt.genericElectrostatics && !opt.mixedMolecularPCG;
     }
     if (canRunGPUIsotropic)
     {
-      specs.push_back({"gpu_isotropic_pme", !initial.mbxFlexibleWater, initial.mbxFlexibleWater, baselineIsotropic});
+      specs.push_back({"gpu_isotropic_pme", !initial.mbx.flexibleWater, initial.mbx.flexibleWater, baselineIsotropic});
     }
     specs.push_back({"native_analytic_pme", false, false, !baselineIsotropic});
   }
@@ -1204,11 +1230,11 @@ JSON measurePressure(const System& initial, std::size_t printEvery, std::size_t 
             auto scratch = std::make_unique<System>(initial);
             System& s = *scratch;
             s.writeEnergyLog = false;
-            s.mbxGPURigidWaterPressureVirial = spec.rigidGPU;
-            s.mbxGPUFlexibleWaterPressureVirial = spec.flexGPU;
-            s.mbx.clear();
-            s.mbxPressureProbes = {};
-            s.mbxPressureTotals = {};
+            s.mbx.gpuRigidWaterPressureVirial = spec.rigidGPU;
+            s.mbx.gpuFlexibleWaterPressureVirial = spec.flexGPU;
+            s.mbx.engine.clear();
+            s.mbx.pressureProbes = {};
+            s.mbx.pressureTotals = {};
             using Clock = std::chrono::steady_clock;
             const auto tFirst = Clock::now();
             s.updateMolecularPressureForMC();
@@ -1221,9 +1247,9 @@ JSON measurePressure(const System& initial, std::size_t printEvery, std::size_t 
             }
             res.repeatMeanMs = std::accumulate(res.repeatMs.begin(), res.repeatMs.end(), 0.0) /
                                static_cast<double>(res.repeatMs.size());
-            res.backend = std::string(s.lastFlexiblePressureBackend);
+            res.backend = std::string(s.mbx.lastFlexiblePressureBackend);
             const double excessInternal =
-                s.usesIsotropicMBXPressure() ? s.currentMBXIsotropicExcessPressure.value_or(0.0)
+                s.usesIsotropicMBXPressure() ? s.mbx.currentIsotropicExcessPressure.value_or(0.0)
                                              : (s.currentExcessPressureTensor.trace() / 3.0);
             const double idealInternal =
                 static_cast<double>(s.numberOfIntegerMolecules()) / (s.beta * s.simulationBox.volume);
@@ -1295,7 +1321,7 @@ JSON measurePressure(const System& initial, std::size_t printEvery, std::size_t 
   if (bestEst)
   {
     const std::string optionKey =
-        initial.mbxFlexibleWater ? "MBXGPUFlexibleWaterPressureVirial" : "MBXGPURigidWaterPressureVirial";
+        initial.mbx.flexibleWater ? "MBXGPUFlexibleWaterPressureVirial" : "MBXGPURigidWaterPressureVirial";
     const bool recommendGPU = bestEst->id.starts_with("gpu_isotropic");
     const bool meaningfulGain =
         !activeEst || (bestEst != activeEst && bestEst->repeatMeanMs < activeEst->repeatMeanMs * (1.0 - opt.tuneMinGain));
@@ -1332,11 +1358,11 @@ JSON measurePressure(const System& initial, std::size_t printEvery, std::size_t 
   }
   return out;
 }
+}  // namespace
 
-void tune(System& system, std::size_t seed, bool singleSystem, std::size_t printEvery = 10uz,
-          std::size_t productionCycles = 0uz)
+void tune(System& system, std::size_t seed, bool singleSystem, std::size_t printEvery, std::size_t productionCycles)
 {
-  auto& opt = system.mbxMCAcceleration;
+  auto& opt = system.mbx.acceleration;
   if (!opt.autoTune || opt.tuneReport) return;
   using Clock = std::chrono::steady_clock;
   const auto start = Clock::now();
@@ -1345,7 +1371,7 @@ void tune(System& system, std::size_t seed, bool singleSystem, std::size_t print
   auto& report = *result;
   const char* flexTrace = std::getenv("RASPA_MBX_TRACE_FLEX_TRIALS");
   report = {{"status", "skipped"},
-            {"production_flex_trial_trace", system.mbxFlexibleWater && flexTrace && std::string_view(flexTrace) == "1"},
+            {"production_flex_trial_trace", system.mbx.flexibleWater && flexTrace && std::string_view(flexTrace) == "1"},
             {"selected", "Auto"},
             {"steps_per_sample", opt.tuneSteps},
             {"warmup_steps", std::min<std::size_t>(32, opt.tuneSteps / 4)},
@@ -1363,7 +1389,7 @@ void tune(System& system, std::size_t seed, bool singleSystem, std::size_t print
     std::println(std::cout, "MBX AutoTune kept Auto ({})", reason);
   };
 
-  if (!singleSystem || configuredGrandBlockLength(system))
+  if (!singleSystem || configuredMBXBlockLength(system))
     return skip("single-system unblocked Monte Carlo required");
   if (system.numberOfIntegerMolecules() == 0)
     return skip("empty initial box has no representative guest configuration");
@@ -1391,7 +1417,7 @@ void tune(System& system, std::size_t seed, bool singleSystem, std::size_t print
           return skip("unsupported move in the input");
       }
     }
-  if (system.mbxMCAcceleration.espValidationEvery) return skip("CPU ESP validation enabled");
+  if (system.mbx.acceleration.espValidationEvery) return skip("CPU ESP validation enabled");
 
   const RouteContext ctx = routeContext(system);
   const std::size_t pilot = seed ^ std::size_t{0x68bf7af1};
@@ -1584,8 +1610,8 @@ void tune(System& system, std::size_t seed, bool singleSystem, std::size_t print
     for (const auto& [key, _] : selectedChampion.delta)
       if (std::ranges::find(opt.automaticOptions, key) == opt.automaticOptions.end())
         opt.automaticOptions.push_back(key);
-    system.forceField.gpuCBMCReusePacking = opt.gpuCBMCReusePacking;
-    system.mbx.clear();
+    system.forceField.mbxCBMC.gpuReusePacking = opt.gpuCBMCReusePacking;
+    system.mbx.engine.clear();
   }
 
   const double winnerMeanMs = selectedChampion.delta.empty() ? autoMeanMs : meanTiming(selectedChampion);
@@ -1613,4 +1639,3 @@ void tune(System& system, std::size_t seed, bool singleSystem, std::size_t print
                opt.tuneElapsedSeconds);
 }
 }  // namespace MBXTuning
-}  // namespace

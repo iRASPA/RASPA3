@@ -4,7 +4,7 @@ module;
 module mc_moves_insertion_cbmc;
 
 import std;
-import mbx_proposal_performance;
+import mbx_trial;
 
 import component;
 import molecule;
@@ -37,10 +37,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveCBMC(Ran
                                                                              std::size_t selectedComponent)
 {
   Move::Types move = Move::Types::SwapCBMC;
-  MBXStageOneScope stageOne(
-      &system, move, [&]
-      { return system.usesMBX() && !system.mbxBlockClassicalActive && !system.mbxSingleTest(move, selectedComponent); },
-      2);
+  MBXTrial mbxTrial(system, move, selectedComponent, MBXTrial::SwapBranch::InsertionCBMC);
   Component& component = system.components[selectedComponent];
 
   // Set trial moleculeId to something that does not overlap with the current molecules
@@ -134,7 +131,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveCBMC(Ran
       -system.beta * (energyFourierDifference.potentialEnergy() + tailEnergyDifference.potentialEnergy() +
                       polarizationDifference.potentialEnergy());
   // The classical energy difference; with MBX what the classical force field proposes with. MBX then decides on
-  // the growth it accepts ('System::acceptMBX'), unless the move is tested once on the MBX energy (a swap the
+  // the growth it accepts ('MBXTrial'), unless the move is tested once on the MBX energy (a swap the
   // transition matrix records): the growth is then weighted with the MBX energy right away.
   RunningEnergy energyDifference =
       growData->energies + energyFourierDifference + tailEnergyDifference + polarizationDifference;
@@ -144,19 +141,13 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveCBMC(Ran
   // insertion does: left in, the second test accepted with a spurious exp(+beta E_isolated).
   // A classical block retains the full force-field energy in its endpoint correction.
   const double proposalIsolatedEnergy =
-      system.usesMBX() && !system.mbxBlockClassicalActive ? system.isolatedChargeCorrectionEnergy(newMolecule) : 0.0;
+      system.usesMBX() && !system.mbx.blockClassicalActive ? system.isolatedChargeCorrectionEnergy(newMolecule) : 0.0;
   logCorrectionFactorEwald += system.beta * proposalIsolatedEnergy;
   const double classicalEnergyDifference = energyDifference.potentialEnergy() - proposalIsolatedEnergy;
-  std::array<double, 7> terms{};
-  if (system.mbxSingleTest(move, selectedComponent))
+  if (mbxTrial.singleTest)
   {
     const RunningEnergy proposalDifference = growData->energies;
-    energyDifference = timed(system, component, move, Move::Timing::MBX,
-        [&]
-        {
-          return system.mbxTrialDifference(selectedComponent, std::nullopt, newMolecule, proposalDifference,
-                                           system.writeEnergyLog ? &terms : nullptr);
-        });
+    energyDifference = mbxTrial.singleDifference(std::nullopt, newMolecule, proposalDifference);
     logCorrectionFactorEwald =
         -system.beta * (energyDifference.potentialEnergy() - proposalDifference.potentialEnergy());
   }
@@ -190,10 +181,9 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveCBMC(Ran
 
   // Apply acceptance/rejection criterion
   double acceptanceProbability = Pacc;
-  if (stageOne.decision(raspa27_screen(MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc))) &&
-      stageOne.secondDecision(system.acceptMBX(random, move, selectedComponent, std::nullopt, newMolecule,
-                                               growData->energies, classicalEnergyDifference, energyDifference,
-                                               system.writeEnergyLog ? &terms : nullptr, &acceptanceProbability)))
+  if (mbxTrial.accept(raspa27_screen(MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc)), random,
+                      std::nullopt, newMolecule, growData->energies, classicalEnergyDifference, energyDifference,
+                      acceptanceProbability))
   {
     // Move accepted; update acceptance statistics
     component.mc_moves_statistics.addAccepted(move, 0);
@@ -215,8 +205,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveCBMC(Ran
     if (system.writeEnergyLog)
     {
       system.writeAcceptedEnergyLog("insertion_cbmc", selectedComponent, system.runningEnergies + energyDifference,
-                                    system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
-                                    energyDifference.potentialEnergy(), acceptanceProbability);
+                                    mbxTrial.logTerms(), energyDifference.potentialEnergy(), acceptanceProbability);
     }
     return {energyDifference, double3(0.0, 1.0 - Pacc, Pacc)};
   };

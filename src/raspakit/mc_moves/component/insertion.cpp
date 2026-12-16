@@ -3,7 +3,7 @@ module;
 module mc_moves_insertion;
 
 import std;
-import mbx_proposal_performance;
+import mbx_trial;
 
 import component;
 import molecule;
@@ -38,8 +38,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMove(RandomN
 {
   std::chrono::steady_clock::time_point time_begin, time_end;
   Move::Types move = Move::Types::Swap;
-  MBXStageOneScope stageOne(
-      &system, move, [&] { return system.usesMBX() && !system.mbxSingleTest(move, selectedComponent); }, 0);
+  MBXTrial mbxTrial(system, move, selectedComponent, MBXTrial::SwapBranch::Insertion);
   Component& component = system.components[selectedComponent];
 
   // Set trial moleculeId to something that does not overlap with the current molecules
@@ -100,11 +99,6 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMove(RandomN
   // compute molecule-molecule energy contribution (and, for molecule-molecule polarization, the electric field on
   // the inserted molecule as well as the change of the field on every existing molecule)
   std::optional<RunningEnergy> interMolecule;
-  // With MBX the classical force field proposes and MBX decides on what it accepts ('System::acceptMBX'), unless
-  // the move is tested once on the MBX energy (a swap the transition matrix records): of the classical energy
-  // between the molecules only the overlap is then used, which keeps a trial out of the short distances the
-  // polynomials of MBX were not fitted for.
-  const bool mbxSingleTest = system.mbxSingleTest(move, selectedComponent);
   if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
   {
     electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
@@ -172,14 +166,9 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMove(RandomN
   // get the total difference in energy
   RunningEnergy energyDifference = externalFieldMolecule.value() + frameworkMolecule.value() + interMolecule.value() +
                                    energyFourierDifference + tailEnergyDifference + polarizationDifference;
-  std::array<double, 7> terms{};
-  if (mbxSingleTest)
-    energyDifference = timed(system, component, move, Move::Timing::MBX,
-        [&]
-        {
-          return system.mbxTrialDifference(selectedComponent, std::nullopt, trialMolecule.second, *externalFieldMolecule + *frameworkMolecule,
-                                           system.writeEnergyLog ? &terms : nullptr);
-        });
+  if (mbxTrial.singleTest)
+    energyDifference =
+        mbxTrial.singleDifference(std::nullopt, trialMolecule.second, *externalFieldMolecule + *frameworkMolecule);
 
   // The intra-molecular energy of the inserted conformation enters the running energies but not the
   // acceptance rule: the conformation is drawn from the ideal-gas Boltzmann distribution
@@ -197,7 +186,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMove(RandomN
   // intramolecular pairs is not part of the generation probability (see 'System::intraCoulombScalingEnergy')
   // The exponent is added to the logarithm of the prefactor and held to the range of a double: the Boltzmann
   // factor of a strongly bound ion overflowed on its own, and a prefactor of zero times that is not a number.
-  const double intraCorrection = mbxSingleTest ? 0.0 : system.intraCoulombScalingEnergy(trialMolecule.second);
+  const double intraCorrection = mbxTrial.singleTest ? 0.0 : system.intraCoulombScalingEnergy(trialMolecule.second);
   const double acceptanceEnergy = energyDifference.potentialEnergy() + intraCorrection;
   double Pacc = MC_Moves::biasedAcceptance(preFactor, -system.beta * acceptanceEnergy, 0.0).physical;
   std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
@@ -215,11 +204,9 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMove(RandomN
 
   // apply acceptance/rejection rule
   double acceptanceProbability = Pacc;
-  if (stageOne.decision(MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc)) &&
-      stageOne.secondDecision(system.acceptMBX(random, move, selectedComponent, std::nullopt, trialMolecule.second,
-                                               *externalFieldMolecule + *frameworkMolecule, acceptanceEnergy,
-                                               energyDifference, system.writeEnergyLog ? &terms : nullptr,
-                                               &acceptanceProbability)))
+  if (mbxTrial.accept(MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc), random, std::nullopt,
+                      trialMolecule.second, *externalFieldMolecule + *frameworkMolecule, acceptanceEnergy,
+                      energyDifference, acceptanceProbability))
   {
     component.mc_moves_statistics.addAccepted(move, 0);
 
@@ -249,8 +236,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMove(RandomN
     {
       const RunningEnergy difference = energyDifference + internalEnergyNew;
       system.writeAcceptedEnergyLog("insertion", selectedComponent, system.runningEnergies + difference,
-                                    system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
-                                    difference.potentialEnergy(), acceptanceProbability);
+                                    mbxTrial.logTerms(), difference.potentialEnergy(), acceptanceProbability);
     }
     return {energyDifference + internalEnergyNew, double3(0.0, 1.0 - Pacc, Pacc)};
   };

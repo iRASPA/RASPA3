@@ -722,13 +722,13 @@ bool CBMC::rigidCO2TrialBatchEnabled(const ForceField &forceField, const Compone
     const char *value = std::getenv("RASPA_MBX_CBMC_TRIAL_BATCH");
     return value && std::string_view(value) == "1";
   }();
-  return forceField.mbxParallelCO2CBMC.value_or(legacyDefault) && rigidCO2Composition(forceField, component);
+  return forceField.mbxCBMC.parallelCO2.value_or(legacyDefault) && rigidCO2Composition(forceField, component);
 }
 
 bool CBMC::rigidCO2TrialEnergyBatchEnabled(const ForceField &forceField, const Component &component) noexcept
 {
 #ifdef RASPA_MBX_GPU_CBMC
-  if (forceField.mbxGPUCBMCTrialEnergies && rigidTrialSites(forceField, component)) return true;
+  if (forceField.mbxCBMC.gpuTrialEnergies && rigidTrialSites(forceField, component)) return true;
 #endif
   return rigidCO2TrialBatchEnabled(forceField, component);
 }
@@ -814,7 +814,7 @@ std::vector<std::optional<RunningEnergy>> CBMC::scoreRigidCO2TrialBatch(const Gr
   std::vector<std::optional<RunningEnergy>> energies(sets.size());
   if (sets.empty()) return energies;
 #ifdef RASPA_MBX_GPU_CBMC
-  if (context.forceField.mbxGPUCBMCTrialEnergies &&
+  if (context.forceField.mbxCBMC.gpuTrialEnergies &&
       rigidTrialGPUCompatible(context.forceField, component, context.simulationBox) && !context.hasExternalField &&
       std::ranges::none_of(component.atoms, [&](const Atom &atom) { return readsFrameworkGrid(context, atom); }))
   {

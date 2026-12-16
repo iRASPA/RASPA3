@@ -41,7 +41,7 @@ void regenerateRigidAtoms(System& system, std::size_t moleculeIndex)
 double3 mappedMoleculeCenter(const System& system, const double3& centerOfMass)
 {
   // The input box only locates a free cluster: wrapping individual molecules would split it.
-  return system.mbxMinimizationCluster ? centerOfMass : system.simulationBox.mapToBox(centerOfMass);
+  return system.mbx.minimizationCluster ? centerOfMass : system.simulationBox.mapToBox(centerOfMass);
 }
 
 void wrapMoleculeToPrimaryCell(System& system, std::size_t moleculeIndex)

@@ -154,7 +154,7 @@ TEST(mbx_static_energy, Test_2_CO2_in_MFI_2x2x2_matches_stored_reference_and_sel
   system.configureMBX(mbxSettingsFile().path().string());
   // The reuse of state energies is on by default. This test sets it to off.
   // The selected-molecule call below is then an independent MBX evaluation.
-  system.mbxReuseStateEnergy = false;
+  system.mbx.reuseStateEnergy = false;
   setTwoCO2MFIPositions(system.spanOfMoleculeAtoms());
   std::array<double, 7> reportedTerms{};
   const auto energy = system.computeTotalEnergies(reportedTerms);
@@ -545,7 +545,8 @@ TEST(mbx_energy_log, Test_widom_trial_has_dedicated_log_and_does_not_mutate_syst
   Framework framework = Framework::makeMFI(forceField, int3(2, 2, 2));
 
   System system(forceField, std::nullopt, false, 300.0, 1e4, 1.0, {framework}, {component}, {}, {0}, 5,
-                MCMoveProbabilities{}, true, mbxSettingsFile().path().string(), true, true);
+                MCMoveProbabilities{}, true, true,
+                {.enabled = true, .settingsPath = mbxSettingsFile().path().string()});
   std::array<double, 7> initialTerms{};
   system.runningEnergies = system.computeTotalEnergies(initialTerms);
 

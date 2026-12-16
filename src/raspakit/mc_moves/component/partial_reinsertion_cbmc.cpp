@@ -5,7 +5,7 @@ module mc_moves_partial_reinsertion;
 import std;
 
 import mc_moves_acceptance;
-import mbx_proposal_performance;
+import mbx_trial;
 
 import component;
 import atom;
@@ -116,8 +116,8 @@ std::optional<RunningEnergy> regrowWaterHydrogen(RandomNumber& random, System& s
   auto& stats = component.mc_moves_statistics;
   stats.addTrial(move);
   if (!system.numberOfMoleculesPerComponent[selectedComponent]) return std::nullopt;
-  const bool direct = system.mbxSingleTest(move, selectedComponent);
-  MBXStageOneScope stageOne(&system, move, [&] { return !direct; });
+  MBXTrial mbxTrial(system, move, selectedComponent);
+  const bool direct = mbxTrial.singleTest;
   const auto& sets = component.partialReinsertionFixedAtoms;
   const auto index = random.uniform_integer(0, sets.empty() ? 1 : sets.size() - 1);
   const auto fixed = sets.empty() ? index + 1 : std::max(sets[index][0], sets[index][1]);
@@ -146,7 +146,7 @@ std::optional<RunningEnergy> regrowWaterHydrogen(RandomNumber& random, System& s
         const auto atoms = system.spanOfMoleculeAtoms();
         thread_local Interactions::Neighbourhood neighbors;
         std::optional<RunningEnergy> oldEnergy;
-        if (system.mbxMCAcceleration.waterCBMCSharedNeighbors && count > 1 && !ff.omitInterInteractions)
+        if (system.mbx.acceleration.waterCBMCSharedNeighbors && count > 1 && !ff.omitInterInteractions)
         {
           const bool usable = cells.enabled && cells.valid && cells.numberOfAtoms == atoms.size();
           const double radius = std::max(1.25, (current[moved].position - proposal.origin).length());
@@ -201,26 +201,20 @@ std::optional<RunningEnergy> regrowWaterHydrogen(RandomNumber& random, System& s
   // The selected monomer's deformation enters both DA ratios with opposite signs.
   const double correction =
       fourier.potentialEnergy() +
-      (system.mbxMCAcceleration.waterOneBodyDA && !direct ? system.waterDeformationDifference(trial, current) : 0.0);
+      (system.mbx.acceleration.waterOneBodyDA && !direct ? system.waterDeformationDifference(trial, current) : 0.0);
   const double deltaClassical = chosen.deltaLocal + correction;
   // log(q_rev/q_fwd) includes the trial density and the probability of
   // selecting the old state in the reverse set. For K=1 only log(qx/qy) remains.
   const double densityRatio = proposal.logDensity(current[moved].position) - proposal.logDensity(chosen.position);
   const double logProposal = densityRatio + (forward.logSum - chosen.logWeight) - reverse.logSum;
   RunningEnergy difference{};
-  std::array<double, 7> terms{};
-  auto* logTerms = system.writeEnergyLog ? &terms : nullptr;
   const RunningEnergy noHost{};
-  if (direct)
-    difference = MC_Moves::timed(
-        system, component, move, Move::Timing::MBX,
-        [&] { return system.mbxTrialDifference(selectedComponent, selectedMolecule, trial, noHost, logTerms); });
+  if (direct) difference = mbxTrial.singleDifference(selectedMolecule, trial, noHost);
   const double logRatio = direct ? logProposal - system.beta * difference.potentialEnergy()
                                  : densityRatio + forward.logSum - reverse.logSum - system.beta * correction;
   double probability = MC_Moves::boundedExp(std::min(0.0, logRatio));
-  if (!stageOne.decision(random.uniform() < probability)) return std::nullopt;
-  if (!direct && !stageOne.secondDecision(system.acceptMBX(random, move, selectedComponent, selectedMolecule, trial,
-                                                           noHost, deltaClassical, difference, logTerms, &probability)))
+  if (!mbxTrial.accept(random.uniform() < probability, random, selectedMolecule, trial, noHost, deltaClassical,
+                       difference, probability))
     return std::nullopt;
 
   stats.addAccepted(move);
@@ -232,7 +226,7 @@ std::optional<RunningEnergy> regrowWaterHydrogen(RandomNumber& random, System& s
   molecule.centerOfMassPosition = component.computeCenterOfMass(current);
   if (system.writeEnergyLog)
     system.writeAcceptedEnergyLog("partial reinsertion CBMC", selectedComponent, system.runningEnergies + difference,
-                                  terms, difference.potentialEnergy(), probability);
+                                  mbxTrial.logTerms(), difference.potentialEnergy(), probability);
   return difference;
 }
 }  // namespace
@@ -244,7 +238,7 @@ std::optional<RunningEnergy> MC_Moves::partialReinsertionMove(RandomNumber &rand
   Move::Types move = Move::Types::PartialReinsertionCBMC;
   Component &component = system.components[selectedComponent];
 
-  if (system.usesMBX() && system.mbxFlexibleWater)
+  if (system.usesMBX() && system.mbx.flexibleWater)
     return regrowWaterHydrogen(random, system, selectedComponent, selectedMolecule);
 
   if (component.partialReinsertionFixedAtoms.empty())

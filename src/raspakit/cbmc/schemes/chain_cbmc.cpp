@@ -82,7 +82,7 @@ EvaluatedTrials evaluateTrials(const CBMC::GrowContext &context, const Component
                           step.nextBeads.size() + 1 == component.atoms.size() && step.rigidTilt.chiralCenters.empty() &&
                           context.crossLinkTethers.empty() && !step.nonBonded.external.hasNonBondedPairs();
   const bool deferred =
-      rigidBatch && context.forceField.gpuCBMCReusePacking && context.forceField.mbxGPUCBMCTrialEnergies;
+      rigidBatch && context.forceField.mbxCBMC.gpuReusePacking && context.forceField.mbxCBMC.gpuTrialEnergies;
   CBMC::GrowContext batchContext = context;
   if (!deferred)
   {
@@ -206,7 +206,7 @@ StepWeight stepWeight(RandomNumber &random, double beta, std::size_t numberOfTri
 
     // All trial directions of this step (the operator engine handles the seed / attach / ring-closure
     // cases, the rigid-body tilt, and the coupled-decoupled torsion selection).
-    const bool timed = context.forceField.mbxProfileCBMC;
+    const bool timed = context.forceField.mbxCBMC.profile;
     auto tick = timed ? ChainPhaseTimes::Clock::now() : ChainPhaseTimes::Clock::time_point{};
     Raspa27Scope p27_gen("cbmc_generate_grow");
     auto generatedTrials = generateGrowTrials(random, settings, beta, context.forceField, context.simulationBox,
@@ -256,7 +256,7 @@ StepWeight stepWeight(RandomNumber &random, double beta, std::size_t numberOfTri
     // The old positions of this step's beads are trial direction 0 of the retrace (read from
     // 'chainAtoms', which holds the old configuration of every bead at this point).
     bool oldGuestOverlap = false;
-    const bool timed = context.forceField.mbxProfileCBMC;
+    const bool timed = context.forceField.mbxCBMC.profile;
     auto tick = timed ? ChainPhaseTimes::Clock::now() : ChainPhaseTimes::Clock::time_point{};
     Raspa27Scope p27_gen("cbmc_generate_retrace");
     auto generatedTrials = generateRetraceTrials(random, settings, beta, context.forceField, context.simulationBox,

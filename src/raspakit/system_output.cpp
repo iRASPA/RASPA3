@@ -1329,7 +1329,7 @@ nlohmann::json System::jsonSystemStatus() const
   system["cellMinimizationType"] = cellMinimizationTypeName(cellMinimizationType);
   system["monoclinicAngleType"] = monoclinicAngleTypeName(monoclinicAngleType);
   system["useMBX"] = usesMBX();
-  if (mbxBlockDuringEquilibration) system["MBXBlockDuringEquilibration"] = *mbxBlockDuringEquilibration;
+  if (mbx.blockDuringEquilibration) system["MBXBlockDuringEquilibration"] = *mbx.blockDuringEquilibration;
   system["printEnergyTerms"] = writeEnergyLog;
   system["computeZeroLoadingHeatOfAdsorption"] = computeZeroLoadingHeatOfAdsorption;
   if (writeEnergyLog && !energyTermsLogSink.filePath.empty())
@@ -1344,36 +1344,36 @@ nlohmann::json System::jsonSystemStatus() const
   {
     system["pressureEstimator"] = mbxPressureEstimator();
     system["pressureIsImposedInput"] = true;
-    system["mbxSettingsFile"] = mbxSettingsFilePath;
+    system["mbxSettingsFile"] = mbx.settingsFilePath;
     system["MBXPolarization"] = mbxPolarizationEnabled();
-    system["MBXUseGPUPME"] = mbxUseGPUPME;
+    system["MBXUseGPUPME"] = mbx.useGPUPME;
     system.update(jsonMBXMCExecution());
-    if (mbxBlockGuestEwald) system["MBXBlockGuestEwald"] = *mbxBlockGuestEwald;
-    if (mbxBlockClassicalReference) system["MBXBlockClassicalReference"] = *mbxBlockClassicalReference;
+    if (mbx.blockGuestEwald) system["MBXBlockGuestEwald"] = *mbx.blockGuestEwald;
+    if (mbx.blockClassicalReference) system["MBXBlockClassicalReference"] = *mbx.blockClassicalReference;
     // The MBX PME settings of simulation.json. Only the values that are set are reported.
-    if (mbxSettingOverrides.ewaldAlphaElectrostatics)
-      system["MBXEwaldAlphaElectrostatics"] = *mbxSettingOverrides.ewaldAlphaElectrostatics;
-    if (mbxSettingOverrides.gridDensityElectrostatics)
-      system["MBXGridDensityElectrostatics"] = *mbxSettingOverrides.gridDensityElectrostatics;
-    if (mbxSettingOverrides.splineOrderElectrostatics)
-      system["MBXSplineOrderElectrostatics"] = *mbxSettingOverrides.splineOrderElectrostatics;
-    if (mbxSettingOverrides.ewaldAlphaDispersion)
-      system["MBXEwaldAlphaDispersion"] = *mbxSettingOverrides.ewaldAlphaDispersion;
-    if (mbxSettingOverrides.gridDensityDispersion)
-      system["MBXGridDensityDispersion"] = *mbxSettingOverrides.gridDensityDispersion;
-    if (mbxSettingOverrides.splineOrderDispersion)
-      system["MBXSplineOrderDispersion"] = *mbxSettingOverrides.splineOrderDispersion;
-    if (mbxCacheFrameworkField) system["MBXCacheFrameworkField"] = *mbxCacheFrameworkField;
-    if (mbxReuseStateEnergy) system["MBXReuseStateEnergy"] = *mbxReuseStateEnergy;
-    if (mbxReuseFrameworkSiteFields) system["MBXReuseFrameworkSiteFields"] = *mbxReuseFrameworkSiteFields;
-    if (mbxCBMCBlockLength) system["MBXCBMCBlockLength"] = *mbxCBMCBlockLength;
-    system["MBXDelayedAcceptance"] = mbxDelayedAcceptance;
-    system["MBXVolumeDelayedAcceptance"] = mbxDelayedAcceptance && mbxVolumeDelayedAcceptance.value_or(false);
-    system["MBXFlexibleWater"] = mbxFlexibleWater;
-    if (mbxFlexibleWater || mbxGPUFlexibleWaterPressureVirial)
-      system["MBXGPUFlexibleWaterPressureVirial"] = mbxGPUFlexibleWaterPressureVirial;
-    if (mbxGPURigidWaterPressureVirial) system["MBXGPURigidWaterPressureVirial"] = true;
-    if (mbxFlexibleWater) system["MBXGPUFlexibleWaterElectrostatics"] = mbxGPUFlexibleWaterElectrostatics;
+    if (mbx.settingOverrides.ewaldAlphaElectrostatics)
+      system["MBXEwaldAlphaElectrostatics"] = *mbx.settingOverrides.ewaldAlphaElectrostatics;
+    if (mbx.settingOverrides.gridDensityElectrostatics)
+      system["MBXGridDensityElectrostatics"] = *mbx.settingOverrides.gridDensityElectrostatics;
+    if (mbx.settingOverrides.splineOrderElectrostatics)
+      system["MBXSplineOrderElectrostatics"] = *mbx.settingOverrides.splineOrderElectrostatics;
+    if (mbx.settingOverrides.ewaldAlphaDispersion)
+      system["MBXEwaldAlphaDispersion"] = *mbx.settingOverrides.ewaldAlphaDispersion;
+    if (mbx.settingOverrides.gridDensityDispersion)
+      system["MBXGridDensityDispersion"] = *mbx.settingOverrides.gridDensityDispersion;
+    if (mbx.settingOverrides.splineOrderDispersion)
+      system["MBXSplineOrderDispersion"] = *mbx.settingOverrides.splineOrderDispersion;
+    if (mbx.cacheFrameworkField) system["MBXCacheFrameworkField"] = *mbx.cacheFrameworkField;
+    if (mbx.reuseStateEnergy) system["MBXReuseStateEnergy"] = *mbx.reuseStateEnergy;
+    if (mbx.reuseFrameworkSiteFields) system["MBXReuseFrameworkSiteFields"] = *mbx.reuseFrameworkSiteFields;
+    if (mbx.cbmcBlockLength) system["MBXCBMCBlockLength"] = *mbx.cbmcBlockLength;
+    system["MBXDelayedAcceptance"] = mbx.delayedAcceptance;
+    system["MBXVolumeDelayedAcceptance"] = mbx.delayedAcceptance && mbx.volumeDelayedAcceptance.value_or(false);
+    system["MBXFlexibleWater"] = mbx.flexibleWater;
+    if (mbx.flexibleWater || mbx.gpuFlexibleWaterPressureVirial)
+      system["MBXGPUFlexibleWaterPressureVirial"] = mbx.gpuFlexibleWaterPressureVirial;
+    if (mbx.gpuRigidWaterPressureVirial) system["MBXGPURigidWaterPressureVirial"] = true;
+    if (mbx.flexibleWater) system["MBXGPUFlexibleWaterElectrostatics"] = mbx.gpuFlexibleWaterElectrostatics;
     system["mbxEnergy [K]"] = runningEnergies.mbxEnergy * Units::EnergyToKelvin;
   }
 

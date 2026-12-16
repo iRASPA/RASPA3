@@ -108,7 +108,7 @@ void configure(System& system, const std::string& mbxSettings)
   const TemporaryDirectory directory;
   directory.write("mbx.json", mbxSettings);
   system.configureMBX((directory.path() / "mbx.json").string());
-  system.mbxReuseStateEnergy = false;
+  system.mbx.reuseStateEnergy = false;
 }
 
 // carbon dioxide with its atoms in the order of the MBX monomer: C, O, O
@@ -152,7 +152,7 @@ System carbonDioxideInMFI(const std::vector<double3>& positions)
                 {carbonDioxide(forceField)}, {positions}, {0}, 5);
   configure(system, settings());
   // the full electrostatics of CO2 takes the framework from its potential and field at the sites
-  system.mbxCacheFrameworkField = true;
+  system.mbx.cacheFrameworkField = true;
   return system;
 }
 
@@ -202,12 +202,12 @@ struct Evaluation
 
 Evaluation evaluate(System& system, bool onDevice)
 {
-  system.mbxUseGPUPME = onDevice;
-  system.mbx.clear();
-  const std::size_t before = system.mbx.statistics.gpuPMECalls;
+  system.mbx.useGPUPME = onDevice;
+  system.mbx.engine.clear();
+  const std::size_t before = system.mbx.engine.statistics.gpuPMECalls;
   MBXEngine::Terms terms{};
   (void)system.mbxEnergy(0, {}, {}, &terms);
-  return {terms, system.mbx.statistics.gpuPMECalls - before};
+  return {terms, system.mbx.engine.statistics.gpuPMECalls - before};
 }
 
 /// The electrostatic terms of the device against those of the CPU, in kcal/mol.
@@ -432,20 +432,20 @@ TEST(mbx_device_electrostatics, direct_polarization_and_mutual_induction)
     std::vector<AtomDynamics> withMutualInduction(system.spanOfMoleculeAtoms().size());
     (void)system.mbxGradients(system.spanOfMoleculeAtoms(), withMutualInduction);
 
-    system.mbxMutualInduction = false;
-    const std::size_t solved = system.mbx.statistics.exactCalls;
+    system.mbx.mutualInduction = false;
+    const std::size_t solved = system.mbx.engine.statistics.exactCalls;
     const Evaluation cpu = evaluate(system, false);
-    EXPECT_EQ(system.mbx.statistics.exactCalls, solved);
+    EXPECT_EQ(system.mbx.engine.statistics.exactCalls, solved);
     EXPECT_NEAR(cpu.terms[MBXEngine::InducedElectrostatics], entry.direct, 2.0e-5);
     EXPECT_NEAR(cpu.terms[MBXEngine::PermanentElectrostatics], full.terms[MBXEngine::PermanentElectrostatics], 1e-10);
     EXPECT_NEAR(cpu.terms[MBXEngine::InducedElectrostatics], system.mbxDirectPolarization(), 1.0e-12);
     // the gradients are those of this energy (water has the larger dipoles), without solving for dipoles
     {
-      const auto reuse = std::exchange(system.mbxReuseStateEnergy, false);
+      const auto reuse = std::exchange(system.mbx.reuseStateEnergy, false);
       const std::span<Atom> atoms = system.spanOfMoleculeAtoms();
       std::vector<AtomDynamics> dynamics(atoms.size());
       (void)system.mbxGradients(atoms, dynamics);
-      EXPECT_EQ(system.mbx.statistics.exactCalls, solved);
+      EXPECT_EQ(system.mbx.engine.statistics.exactCalls, solved);
       const double delta = 1e-3;
       double distinct = 0.0;
       for (const std::size_t atom : {0uz, 4uz})
@@ -464,7 +464,7 @@ TEST(mbx_device_electrostatics, direct_polarization_and_mutual_induction)
       }
       // (and not those of MBX with its converged dipoles)
       EXPECT_GT(distinct, 1.0);
-      system.mbxReuseStateEnergy = reuse;
+      system.mbx.reuseStateEnergy = reuse;
     }
 
     const FullElectrostatics onDevice(true);
@@ -481,9 +481,9 @@ TEST(mbx_device_electrostatics, moves_that_need_the_mutual_induction_are_refused
 {
   System system = waterBox(2, 20.0);
   EXPECT_NO_THROW(system.validateMBX());
-  system.mbxMutualInduction = false;
+  system.mbx.mutualInduction = false;
   EXPECT_NO_THROW(system.validateMBX());
-  system.mbxCBMCBlockLength = 5;
+  system.mbx.cbmcBlockLength = 5;
   EXPECT_THROW(system.validateMBX(), std::runtime_error);
 }
 
@@ -514,23 +514,23 @@ TEST(mbx_device_electrostatics, framework_field_on_the_device_agrees_with_the_cp
   {
     const SelectedBackend selected(backend);
     const Evaluation sampledOnHost = evaluate(system, true);
-    EXPECT_EQ(system.mbx.statistics.gpuFrameworkCalls, 0uz) << nameOf(backend);
-    const std::size_t samplesOfHost = system.mbx.statistics.siteEvaluations;
+    EXPECT_EQ(system.mbx.engine.statistics.gpuFrameworkCalls, 0uz) << nameOf(backend);
+    const std::size_t samplesOfHost = system.mbx.engine.statistics.siteEvaluations;
     const Evaluation device = [&]
     {
       const Environment frameworkOnDevice("MBX_GPU_FRAMEWORK_FIELD", "1");
       return evaluate(system, true);
     }();
-    EXPECT_EQ(system.mbx.statistics.gpuFrameworkCalls, 1uz) << nameOf(backend);
-    EXPECT_EQ(system.mbx.statistics.gpuFrameworkFallbacks, 0uz) << nameOf(backend);
-    EXPECT_EQ(system.mbx.statistics.siteEvaluations, samplesOfHost) << nameOf(backend);
+    EXPECT_EQ(system.mbx.engine.statistics.gpuFrameworkCalls, 1uz) << nameOf(backend);
+    EXPECT_EQ(system.mbx.engine.statistics.gpuFrameworkFallbacks, 0uz) << nameOf(backend);
+    EXPECT_EQ(system.mbx.engine.statistics.siteEvaluations, samplesOfHost) << nameOf(backend);
     EXPECT_EQ(device.meshCalls, 1uz) << nameOf(backend);
     expectElectrostaticsNear(device, cpu);
     std::println("    {}: permanent {:.9f} (field of the host: {:.9f}, cpu: {:.9f}) kcal/mol", nameOf(backend),
                  device.terms[MBXEngine::PermanentElectrostatics],
                  sampledOnHost.terms[MBXEngine::PermanentElectrostatics],
                  cpu.terms[MBXEngine::PermanentElectrostatics]);
-    system.mbx.statistics = {};
+    system.mbx.engine.statistics = {};
   }
 }
 
@@ -595,7 +595,7 @@ TEST(mbx_device_electrostatics, full_electrostatics_in_a_triclinic_framework_agr
   System system(forceField, std::nullopt, false, 300.0, 1e4, 1.0, Framework::makeCHA(forceField, int3(3, 3, 3)),
                 {carbonDioxide(forceField)}, {positions}, {0}, 5);
   configure(system, settings());
-  system.mbxCacheFrameworkField = true;
+  system.mbx.cacheFrameworkField = true;
   ASSERT_GT(std::abs(system.simulationBox.cell.bx), 1.0);  // (the cell is not orthorhombic)
   const Evaluation cpu = evaluate(system, false);
   ASSERT_NE(cpu.terms[MBXEngine::InducedElectrostatics], 0.0);
@@ -606,11 +606,11 @@ TEST(mbx_device_electrostatics, full_electrostatics_in_a_triclinic_framework_agr
     for (const bool frameworkOnDevice : {false, true})
     {
       const Environment field("MBX_GPU_FRAMEWORK_FIELD", frameworkOnDevice ? "1" : "0");
-      system.mbx.statistics = {};
+      system.mbx.engine.statistics = {};
       const Evaluation device = evaluate(system, true);
       EXPECT_EQ(device.meshCalls, 1uz) << nameOf(backend);
-      EXPECT_EQ(system.mbx.statistics.gpuFrameworkCalls, frameworkOnDevice ? 1uz : 0uz) << nameOf(backend);
-      EXPECT_EQ(system.mbx.statistics.gpuFrameworkFallbacks, 0uz) << nameOf(backend);
+      EXPECT_EQ(system.mbx.engine.statistics.gpuFrameworkCalls, frameworkOnDevice ? 1uz : 0uz) << nameOf(backend);
+      EXPECT_EQ(system.mbx.engine.statistics.gpuFrameworkFallbacks, 0uz) << nameOf(backend);
       expectElectrostaticsNear(device, cpu);
     }
   }

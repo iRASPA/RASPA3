@@ -13,7 +13,7 @@ using Clock = std::chrono::steady_clock;
 
 inline bool enabled(const System& s)
 {
-  const auto& options = s.mbxMCAcceleration.requested;
+  const auto& options = s.mbx.acceleration.requested;
   const auto option = options.find("MBXPerformanceSummary");
   return s.usesMBX() && (option == options.end() || option->second);
 }
@@ -105,7 +105,8 @@ class Window
   {
     for (std::size_t i = 0; i < systems.size(); ++i)
       if (enabled(systems[i]))
-        samples.push_back({&systems[i], i, systems[i].mbx.statistics, systems[i].mbx.performanceTracking});
+        samples.push_back(
+            {&systems[i], i, systems[i].mbx.engine.statistics, systems[i].mbx.engine.performanceTracking});
     for (auto& s : samples) s.system->setMBXPerformanceTracking(true);
   }
   bool active() const { return !samples.empty(); }
@@ -122,7 +123,7 @@ class Window
     JSON systems = JSON::array();
     for (const auto& s : samples)
     {
-      const auto& now = s.system->mbx.statistics;
+      const auto& now = s.system->mbx.engine.statistics;
       begin += s.before;
       end += now;
       // For separate engine counters, the denominator remains the same shared driver wall.
@@ -170,5 +171,31 @@ inline std::string format(const JSON& report, std::string_view fractionLabel)
                  number(row.at("ms_per_uncached_exact")), number(row.at("percent_of_scope_wall")));
   }
   return out.str();
+}
+
+/// The cycles and steps of one call of MonteCarlo::run per stage (transient: not in the binary restart).
+struct RunCounters
+{
+  bool active{};
+  std::array<std::size_t, 4> cycles{}, steps{};
+  void count(std::size_t stage, std::size_t numberOfSteps)
+  {
+    ++cycles[stage];
+    steps[stage] += numberOfSteps;
+  }
+};
+
+inline JSON finishRun(Window& window, const RunCounters& counters, bool resumed, double elapsed)
+{
+  JSON report = window.finish(resumed ? "Total run (resumed process segment)" : "Total run", elapsed,
+                              std::accumulate(counters.cycles.begin(), counters.cycles.end(), std::size_t{}),
+                              std::accumulate(counters.steps.begin(), counters.steps.end(), std::size_t{}));
+  constexpr std::array<const char*, 4> stages{"preinitialization", "initialization", "equilibration", "production"};
+  for (std::size_t i = 0; i < stages.size(); ++i)
+    report["stage_counts"][stages[i]] = {{"cycles", counters.cycles[i]}, {"mc_steps", counters.steps[i]}};
+  report["boundaries"] =
+      "MonteCarlo::run after counter setup through native teardown and log flush; final diagnostics serialization "
+      "excluded";
+  return report;
 }
 }  // namespace MBXDiagnostics

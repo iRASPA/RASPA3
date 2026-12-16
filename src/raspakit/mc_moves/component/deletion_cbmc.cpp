@@ -4,7 +4,7 @@ module;
 module mc_moves_deletion_cbmc;
 
 import std;
-import mbx_proposal_performance;
+import mbx_trial;
 
 import double3;
 import double3x3;
@@ -37,10 +37,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveCBMC(Rand
                                                                             std::size_t selectedMolecule)
 {
   Move::Types move = Move::Types::SwapCBMC;
-  MBXStageOneScope stageOne(
-      &system, move, [&]
-      { return system.usesMBX() && !system.mbxBlockClassicalActive && !system.mbxSingleTest(move, selectedComponent); },
-      3);
+  MBXTrial mbxTrial(system, move, selectedComponent, MBXTrial::SwapBranch::DeletionCBMC);
   Component& component = system.components[selectedComponent];
 
   // Increment the count of swap deletion moves for the selected component
@@ -140,19 +137,13 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveCBMC(Rand
     // (with MBX the classical test is taken without the isolated-charge energy of the molecule: see insertion)
     // A classical block retains the full force-field energy in its endpoint correction.
     const double proposalIsolatedEnergy =
-        system.usesMBX() && !system.mbxBlockClassicalActive ? system.isolatedChargeCorrectionEnergy(molecule) : 0.0;
+        system.usesMBX() && !system.mbx.blockClassicalActive ? system.isolatedChargeCorrectionEnergy(molecule) : 0.0;
     logCorrectionFactorEwald -= system.beta * proposalIsolatedEnergy;
     const double classicalEnergyDifference = energyDifference.potentialEnergy() + proposalIsolatedEnergy;
-    std::array<double, 7> terms{};
-    if (system.mbxSingleTest(move, selectedComponent))
+    if (mbxTrial.singleTest)
     {
       const RunningEnergy proposalDifference = -retraceData->energies;
-      energyDifference = timed(system, component, move, Move::Timing::MBX,
-          [&]
-          {
-            return system.mbxTrialDifference(selectedComponent, selectedMolecule, {}, proposalDifference,
-                                             system.writeEnergyLog ? &terms : nullptr);
-          });
+      energyDifference = mbxTrial.singleDifference(selectedMolecule, {}, proposalDifference);
       logCorrectionFactorEwald =
           -system.beta * (energyDifference.potentialEnergy() - proposalDifference.potentialEnergy());
     }
@@ -183,10 +174,9 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveCBMC(Rand
 
     // Apply acceptance/rejection rule
     double acceptanceProbability = Pacc;
-    if (stageOne.decision(raspa27_screen(MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc))) &&
-        stageOne.secondDecision(system.acceptMBX(random, move, selectedComponent, selectedMolecule, {},
-                                                 -retraceData->energies, classicalEnergyDifference, energyDifference,
-                                                 system.writeEnergyLog ? &terms : nullptr, &acceptanceProbability)))
+    if (mbxTrial.accept(raspa27_screen(MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc)),
+                        random, selectedMolecule, {}, -retraceData->energies, classicalEnergyDifference,
+                        energyDifference, acceptanceProbability))
     {
       component.mc_moves_statistics.addAccepted(move, 1);
 
@@ -206,8 +196,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveCBMC(Rand
       if (system.writeEnergyLog)
       {
         system.writeAcceptedEnergyLog("deletion_cbmc", selectedComponent, system.runningEnergies + energyDifference,
-                                      system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
-                                      energyDifference.potentialEnergy(), acceptanceProbability);
+                                      mbxTrial.logTerms(), energyDifference.potentialEnergy(), acceptanceProbability);
       }
       // The caller subtracts the returned energy from the running energies.
       return {-energyDifference, double3(Pacc, 1.0 - Pacc, 0.0)};

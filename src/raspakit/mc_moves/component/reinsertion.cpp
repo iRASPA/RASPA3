@@ -4,7 +4,7 @@ module;
 module mc_moves_reinsertion;
 
 import std;
-import mbx_proposal_performance;
+import mbx_trial;
 
 import mc_moves_acceptance;
 
@@ -38,11 +38,7 @@ std::optional<RunningEnergy> MC_Moves::reinsertionMove(RandomNumber &random, Sys
                                                        std::size_t selectedComponent, std::size_t selectedMolecule,
                                                        Move::Types move)
 {
-  MBXStageOneScope stageOne(&system, move,
-                            [&] {
-                              return system.usesMBX() && !system.mbxBlockClassicalActive &&
-                                     !system.mbxSingleTest(move, selectedComponent);
-                            });
+  MBXTrial mbxTrial(system, move, selectedComponent);
   Component &component = system.components[selectedComponent];
 
   // Increment move counts for reinsertion CBMC statistics.
@@ -163,19 +159,13 @@ std::optional<RunningEnergy> MC_Moves::reinsertionMove(RandomNumber &random, Sys
       -system.beta * (energyFourierDifference.potentialEnergy() + polarizationDifference.potentialEnergy()) +
       growData->logRosenbluthWeight - retraceData->logRosenbluthWeight;
   // The classical energy difference; with MBX what the classical force field proposes with. MBX then decides on
-  // the regrowth it accepts ('System::acceptMBX'), unless the move is tested once on the MBX energy.
+  // the regrowth it accepts ('MBXTrial'), unless the move is tested once on the MBX energy.
   const RunningEnergy growthDifference = growData->energies - retraceData->energies;
   RunningEnergy energyDifference = growthDifference + energyFourierDifference + polarizationDifference;
   const double classicalEnergyDifference = energyDifference.potentialEnergy();
-  std::array<double, 7> terms{};
-  if (system.mbxSingleTest(move, selectedComponent))
+  if (mbxTrial.singleTest)
   {
-    energyDifference = timed(system, component, move, Move::Timing::MBX,
-        [&]
-        {
-          return system.mbxTrialDifference(selectedComponent, selectedMolecule, newMolecule, growthDifference,
-                                           system.writeEnergyLog ? &terms : nullptr);
-        });
+    energyDifference = mbxTrial.singleDifference(selectedMolecule, newMolecule, growthDifference);
     logAcceptance = growData->logRosenbluthWeight - retraceData->logRosenbluthWeight -
                     system.beta * (energyDifference.potentialEnergy() - growthDifference.potentialEnergy());
   }
@@ -183,10 +173,8 @@ std::optional<RunningEnergy> MC_Moves::reinsertionMove(RandomNumber &random, Sys
   // Apply Metropolis acceptance criterion.
   // the exponent held to the range of a double: a regrowth out of a high-energy state overflowed to infinity
   double acceptanceProbability = MC_Moves::boundedExp(logAcceptance);
-  if (stageOne.decision(raspa27_screen(random.uniform() < acceptanceProbability)) &&
-      system.acceptMBX(random, move, selectedComponent, selectedMolecule, newMolecule, growthDifference,
-                       classicalEnergyDifference, energyDifference, system.writeEnergyLog ? &terms : nullptr,
-                       &acceptanceProbability))
+  if (mbxTrial.accept(raspa27_screen(random.uniform() < acceptanceProbability), random, selectedMolecule, newMolecule,
+                      growthDifference, classicalEnergyDifference, energyDifference, acceptanceProbability))
   {
     // Move is accepted; update statistics and state.
     component.mc_moves_statistics.addAccepted(move);
@@ -219,8 +207,7 @@ std::optional<RunningEnergy> MC_Moves::reinsertionMove(RandomNumber &random, Sys
     if (system.writeEnergyLog)
     {
       system.writeAcceptedEnergyLog("reinsertion", selectedComponent, system.runningEnergies + energyDifference,
-                                    system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
-                                    energyDifference.potentialEnergy(), acceptanceProbability);
+                                    mbxTrial.logTerms(), energyDifference.potentialEnergy(), acceptanceProbability);
     }
     return energyDifference;
   };

@@ -25,7 +25,7 @@ The remembered energies are in `MBXEngine::memo` (`src/raspakit/mbx/mbx_engine.i
 
 MBX gets the component name as the monomer name and the pseudo-atom type index as the site name; both are in the configuration. A trial molecule takes the place of the molecule it replaces, and an inserted molecule comes behind the last one of its component, so the configuration of an accepted trial is the configuration of the system afterwards. The engine has no global or `thread_local` state: a copy of a `System` has its own engine, with the remembered energies and its own counters.
 
-In a test, the default is on for a `System` object without a value of `mbxReuseStateEnergy`. A test that compares two MBX evaluations of the same configuration must set `mbxReuseStateEnergy` to `false`. If not, the second energy is the stored first energy.
+In a test, the default is on for a `System` object without a value of `mbx.reuseStateEnergy`. A test that compares two MBX evaluations of the same configuration must set `mbx.reuseStateEnergy` to `false`. If not, the second energy is the stored first energy.
 
 ## Adapter entrypoints
 

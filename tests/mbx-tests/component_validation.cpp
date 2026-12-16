@@ -48,7 +48,7 @@ TEST(mbx_component_validation, FlexibleGuestIsRejectedEvenWithoutSwap)
 TEST(mbx_component_validation, ClassicalConfigurationIsUnaffected)
 {
   System system = makeComponentValidationSystem(false);
-  system.mbxSettings.clear();
+  system.mbx.settings.clear();
   system.components[0].rigid = false;
   EXPECT_NO_THROW(system.validateMBX());
   EXPECT_NO_THROW(system.validateMBXMonteCarloConfiguration());
@@ -80,6 +80,6 @@ TEST(mbx_component_validation, PressureMetadataSeparatesImposedInputAndDiagnosti
   EXPECT_NE(system.writeMBXStatus().find("molecular virial of the sampled energy (MBX gradients and virial)"),
             std::string::npos);
   EXPECT_DOUBLE_EQ(system.pressure, imposedPressure);
-  system.mbxSettings.clear();
+  system.mbx.settings.clear();
   EXPECT_FALSE(system.jsonSystemStatus().contains("pressureEstimator"));
 }

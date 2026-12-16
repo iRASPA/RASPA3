@@ -232,11 +232,11 @@ std::vector<CBMC::StepTrial> seedTrials(RandomNumber &random, const CBMC::Growth
     const double3 da = component.atoms[a].position - origin, db = component.atoms[b].position - origin;
     const double3 anchor = chainAtoms[step.currentBead].position;
     if (pinnedOld) trials[0] = {std::move(*pinnedOld), 0.0};
-    if (forceField.mbxGPUCBMCTrialGeometry && forceField.mbxGPUCBMCTrialEnergies)
+    if (forceField.mbxCBMC.gpuTrialGeometry && forceField.mbxCBMC.gpuTrialEnergies)
     {
       const auto count = numberOfTrialDirections - first;
       const auto computeGeometry =
-          forceField.mbxGPUCBMCInlineRotations ? raspa_gpu_co2_trial_geometry_inline : raspa_gpu_co2_trial_geometry;
+          forceField.mbxCBMC.gpuInlineRotations ? raspa_gpu_co2_trial_geometry_inline : raspa_gpu_co2_trial_geometry;
       if (!computeGeometry || count > std::size_t(std::numeric_limits<int>::max()))
         throw std::runtime_error("GPU rigid-CO2 trial geometry is unavailable");
       thread_local std::vector<double> rotations, sites;

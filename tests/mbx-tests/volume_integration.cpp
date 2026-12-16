@@ -141,10 +141,10 @@ class WaterBox
     system->writeEnergyLog = false;
     // The reuse of state energies is on by default. This fixture sets it to off.
     // Each full-state energy of a retained state is then an independent MBX evaluation.
-    system->mbxReuseStateEnergy = false;
+    system->mbx.reuseStateEnergy = false;
     system->configureMBX((workspace.path() / "mbx.json").string());
     // These tests follow the single test on the MBX energy; engine.cpp holds those of the delayed acceptance.
-    system->mbxDelayedAcceptance = false;
+    system->mbx.delayedAcceptance = false;
     const std::array<double3, 2> centers{double3(6.5, 9.0, 9.0), double3(11.5, 9.0, 9.0)};
     for (std::size_t m = 0; m < 2; ++m)
     {
@@ -386,8 +386,8 @@ TEST(mbx_volume_integration, OptionalVolumeScreenUsesClassicalAndExactRatios)
   {
     WaterBox fixture(pressure);
     System& system = *fixture.system;
-    system.mbxDelayedAcceptance = true;
-    system.mbxVolumeDelayedAcceptance = true;
+    system.mbx.delayedAcceptance = true;
+    system.mbx.volumeDelayedAcceptance = true;
     fixture.initializeEnergy();
     const Proposal proposal = prepareProposal(system, logChange);
     const RetainedState before(system);
@@ -419,7 +419,7 @@ TEST(mbx_volume_integration, OptionalVolumeScreenUsesClassicalAndExactRatios)
     const auto delta = MC_Moves::volumeMove(random, system);
     ASSERT_EQ(delta.has_value(), accepted);
     EXPECT_EQ(random.count, oracle.count);
-    const auto& counts = system.mbxAcceptance[std::to_underlying(volumeMoveType)];
+    const auto& counts = system.mbx.acceptance[std::to_underlying(volumeMoveType)];
     EXPECT_EQ(counts[0], static_cast<std::size_t>(passed));
     EXPECT_EQ(counts[1], static_cast<std::size_t>(accepted));
     expectCounts(system, 1, 1, accepted ? 1 : 0);

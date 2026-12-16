@@ -71,11 +71,28 @@ export struct MBXGrandBlockClock
       meanPotentialEnergy = std::lerp(meanPotentialEnergy, std::lerp(oldEnergy, trialEnergy, alpha), weight);
     }
   } wasteRecycling;
+
+  /// Forgets the blocks of the equilibration.
+  void startProduction() { *this = {.wasteRecycling = {.enabled = wasteRecycling.enabled}}; }
 };
 
-/// The binary restart of the clock. 'systems' are those of the run: a pending block records the numerical modes
-/// (device and framework field) its first energies were taken with.
+/// The share of the induction in the interaction energy, sampled at the status reports of the production.
+export struct MBXInductionFraction
+{
+  std::optional<bool> enabled;  ///< By default, collect when MBX block correction supplies the endpoint energies.
+  std::size_t samples{}, firstCycle{}, lastCycle{};
+  double sumInductionKelvin{}, sumInteractionKelvin{};
+  std::optional<double> percent() const
+  {
+    if (sumInteractionKelvin == 0.0) return std::nullopt;
+    return 100.0 * (sumInductionKelvin / sumInteractionKelvin);
+  }
+  void startProduction() { *this = {.enabled = enabled}; }
+};
+
+/// The binary restart of the clock and the induction fraction. 'systems' are those of the run: a pending block records
+/// the numerical modes (device and framework field) its first energies were taken with.
 export void writeMBXBlockClock(Archive<std::ofstream>& archive, const MBXGrandBlockClock& clock,
-                               std::span<const System> systems);
+                               const MBXInductionFraction& fraction, std::span<const System> systems);
 export void readMBXBlockClock(Archive<std::ifstream>& archive, MBXGrandBlockClock& clock,
-                              std::span<const System> systems);
+                              MBXInductionFraction& fraction, std::span<const System> systems);

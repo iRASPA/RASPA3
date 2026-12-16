@@ -241,7 +241,7 @@ struct MBXPlan
     const bool solverGPU = full || (frameworkWater && gpu && environment("MBX_GPU_ELECTROSTATICS"));
     const bool exactGPU = !flag(input, "MBXMolecularPCG") && solverGPU && compatible && !variableBulkWater &&
                           (cap.water || cap.carbonDioxide()) &&
-                          MBXEngine::supportsClusterDefault(system.mbxSettings, system.mbxHost(), framework,
+                          MBXEngine::supportsClusterDefault(system.mbx.settings, system.mbxHost(), framework,
                                                             cap.cm590, frameworkWater, cap.bulkCO2);
     const bool polarization = flag(input, "MBXPolarization", true);
     if (!polarization && !exactGPU)
@@ -254,8 +254,8 @@ struct MBXPlan
     if (flexible && gpu && !exactGPU)
     {
       if (requireDevice) throw std::invalid_argument("This flexible water configuration has no full CUDA implementation");
-      input["MBXUseGPUPME"] = system.mbxUseGPUPME = false;
-      input["MBXGPUFlexibleWaterElectrostatics"] = system.mbxGPUFlexibleWaterElectrostatics = false;
+      input["MBXUseGPUPME"] = system.mbx.useGPUPME = false;
+      input["MBXGPUFlexibleWaterElectrostatics"] = system.mbx.gpuFlexibleWaterElectrostatics = false;
       gpu = false;
     }
     generic = !exactGPU;
@@ -311,7 +311,7 @@ struct MBXPlan
     {
       enable({"MBXGPUInductionStreamOverlap", "MBXGPUInductionGraph"});
       if (rigidBulkWater && !binaryRestart && !strict && !esp && !system.hasExternalField &&
-          system.mbxCBMCBlockLength.value_or(0) == 0 && !flag(input,"MBXBlockGuestEwald") &&
+          system.mbx.cbmcBlockLength.value_or(0) == 0 && !flag(input,"MBXBlockGuestEwald") &&
           !flag(input,"MBXGPUFP32DefectCorrection") && !flag(input,"MBXGPUHylleraasEnergy"))
       {
         if (cache && flag(input,"MBXReuseStateEnergy") && allowWarmStart(system)) enable({"MBXGPUInductionWarmStart"});
@@ -328,7 +328,7 @@ struct MBXPlan
         }
       }
       if (rigidBulkWater && !binaryRestart && !strict && esp && !system.hasExternalField &&
-          system.mbxCBMCBlockLength.value_or(0) == 0 && !flag(input,"MBXBlockGuestEwald") &&
+          system.mbx.cbmcBlockLength.value_or(0) == 0 && !flag(input,"MBXBlockGuestEwald") &&
           !flag(input,"MBXGPUFP32DefectCorrection") && !flag(input,"MBXGPUHylleraasEnergy"))
       {
         if (cache && flag(input,"MBXReuseStateEnergy") && allowWarmStart(system)) enable({"MBXGPUInductionWarmStart"});
@@ -414,7 +414,7 @@ struct MBXPlan
     if (rigidBulkWater && !binaryRestart && esp && flag(input,"MBXGPULocalRealSpaceDispersion") &&
         !input.contains("MBXGPURigidWaterDispersionRebuilds"))
     {
-      if (MBXEngine::supportsWaterDispersionBase(system.mbxSettings, system.mbxHost()))
+      if (MBXEngine::supportsWaterDispersionBase(system.mbx.settings, system.mbxHost()))
         set(input, "MBXGPURigidWaterDispersionRebuilds", true);
       else
         notes.emplace_back(
@@ -443,7 +443,7 @@ struct MBXPlan
   static bool allowWarmStart(const System& system)
   {
     constexpr double maxResidualSquared = 1.0e-22;
-    const auto settings = nlohmann::json::parse(system.mbxSettings, nullptr, false);
+    const auto settings = nlohmann::json::parse(system.mbx.settings, nullptr, false);
     if (!settings.is_object() || !settings.contains("MBX") || !settings.at("MBX").is_object()) return false;
     const auto& mbx = settings.at("MBX");
     const auto tolerance = mbx.find("dipole_tolerance");

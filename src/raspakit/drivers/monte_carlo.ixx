@@ -16,6 +16,7 @@ import archive;
 import json;
 import simulation_schedule;
 import mbx_block_clock;
+import mbx_scope_diagnostics;
 
 /**
  * \brief Performs Monte Carlo simulations for molecular systems.
@@ -110,26 +111,13 @@ export struct MonteCarlo
 
   std::vector<std::ofstream> streams;            ///< Output streams for writing data.
   std::vector<std::string> outputJsonFileNames;  ///< Filenames for output JSON files.
-  bool measureRunCycles{};  ///< Transient counters for this invocation; checkpoints keep their original layout.
-  std::array<std::size_t, 4> runDiagnosticCycles{}, runDiagnosticSteps{};
+  MBXDiagnostics::RunCounters mbxRunCounters{};
   nlohmann::json mbxRunTotalPerformance = nullptr;
   nlohmann::json mbxPerformanceSummary = nullptr;  ///< Completed cycles in this production process segment.
   std::vector<nlohmann::json> outputJsons;       ///< Output data in JSON format.
 
   MBXGrandBlockClock mbxBlockClock{};
-  struct InductionFraction
-  {
-    std::optional<bool> enabled;  ///< By default, collect when MBX block correction supplies the endpoint energies.
-    std::size_t samples{}, firstCycle{}, lastCycle{};
-    double sumInductionKelvin{}, sumInteractionKelvin{};
-    std::optional<double> percent() const
-    {
-      if (sumInteractionKelvin == 0.0) return std::nullopt;
-      return 100.0 * (sumInductionKelvin / sumInteractionKelvin);
-    }
-  } inductionFraction;
-  bool tracksInductionFraction(const System& system) const;
-  double sampleInductionFraction(const System& system);
+  MBXInductionFraction inductionFraction{};
   void sampleProductionProperties(std::size_t sampleIndex);
   BlockErrorEstimation estimation{};  ///< Block error estimation object.
 

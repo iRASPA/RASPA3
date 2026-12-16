@@ -119,7 +119,7 @@ CBMC::GrowContext System::makeGrowContext(CBMC::CutOffMode mode) const
 CBMC::GrowContext System::makeAcceptedGuestGrowContext() const
 {
   auto context = makeGrowContext();
-  if (forceField.mbxGPUCBMCResidentGuests && !mbxBlockSurrogate && !mbxBlockClassicalActive)
+  if (forceField.mbxCBMC.gpuResidentGuests && !mbx.blockSurrogate && !mbx.blockClassicalActive)
     context.acceptedGuestOwner = this;
   return context;
 }

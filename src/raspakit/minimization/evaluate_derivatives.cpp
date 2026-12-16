@@ -573,7 +573,7 @@ void evaluateMBXDerivatives(System& system, const MinimizationDofLayout& layout,
   if (capabilities.hessianPositionStrain || capabilities.hessianStrainStrain ||
       (withCell && capabilities.hessianPositionPosition))
     throw std::invalid_argument("Variable-cell MBX minimization requires first derivatives only");
-  if (withCell && (system.mbxMinimizationCluster || !system.mbxMinimizationLBFGS))
+  if (withCell && (system.mbx.minimizationCluster || !system.mbx.minimizationLBFGS))
     throw std::invalid_argument("Variable-cell MBX requires periodic L-BFGS minimization");
 
   const std::size_t n = layout.numDofs();
@@ -617,24 +617,24 @@ void evaluateMBXDerivatives(System& system, const MinimizationDofLayout& layout,
         const std::size_t index = *layout.cellDof(a);
         const auto& basis = cell.bases[a];
         double dU = matrixContraction(strainDerivative, basis);
-        if (system.mbxNumericalShear && cell.size() > 1 && (rotated || basis.trace() == 0.0))
+        if (system.mbx.numericalShear && cell.size() > 1 && (rotated || basis.trace() == 0.0))
         {
           constexpr double h = 1.0e-5;
           std::vector<double> direction(n, 0.0);
           const auto displacedEnergy = [&](double strain)
           {
             System trial = system;
-            trial.mbxWaterDerivativeStats = {};
+            trial.mbx.waterDerivativeStats = {};
             struct MergeStats
             {
               System& dst;
               const System& src;
               ~MergeStats()
               {
-                for (std::size_t k = 0; k < 4; ++k) dst.mbxWaterDerivativeStats[k] += src.mbxWaterDerivativeStats[k];
-                if (src.mbxWaterDerivativeStats[2] > 0.0 || src.mbxWaterDerivativeStats[3] > 0.0 ||
-                    src.mbxWaterDerivativeStats[4] != 0.0 || src.mbxWaterDerivativeStats[5] != 0.0)
-                  std::copy_n(src.mbxWaterDerivativeStats.begin() + 4, 4, dst.mbxWaterDerivativeStats.begin() + 4);
+                for (std::size_t k = 0; k < 4; ++k) dst.mbx.waterDerivativeStats[k] += src.mbx.waterDerivativeStats[k];
+                if (src.mbx.waterDerivativeStats[2] > 0.0 || src.mbx.waterDerivativeStats[3] > 0.0 ||
+                    src.mbx.waterDerivativeStats[4] != 0.0 || src.mbx.waterDerivativeStats[5] != 0.0)
+                  std::copy_n(src.mbx.waterDerivativeStats.begin() + 4, 4, dst.mbx.waterDerivativeStats.begin() + 4);
               }
             } merge{system, trial};
             direction[index] = strain;
@@ -661,19 +661,19 @@ void evaluateMBXDerivatives(System& system, const MinimizationDofLayout& layout,
   // translations/free atoms, radians for the lab-frame quaternion-tangent rotation.
   // Preserve the six free-cluster zero modes near a stationary point. A wider stencil can
   // place a rigid translation or rotation just beyond the Baker negative-mode threshold.
-  const double h = system.mbxMinimizationCluster ? 5.0e-5 : 2.0e-4;
+  const double h = system.mbx.minimizationCluster ? 5.0e-5 : 2.0e-4;
   System trial = system;
-  trial.mbxWaterDerivativeStats = {};
+  trial.mbx.waterDerivativeStats = {};
   struct MergeHessianStats
   {
     System& dst;
     const System& src;
     ~MergeHessianStats()
     {
-      for (std::size_t k = 0; k < 4; ++k) dst.mbxWaterDerivativeStats[k] += src.mbxWaterDerivativeStats[k];
-      if (src.mbxWaterDerivativeStats[2] > 0.0 || src.mbxWaterDerivativeStats[3] > 0.0 ||
-          src.mbxWaterDerivativeStats[4] != 0.0 || src.mbxWaterDerivativeStats[5] != 0.0)
-        std::copy_n(src.mbxWaterDerivativeStats.begin() + 4, 4, dst.mbxWaterDerivativeStats.begin() + 4);
+      for (std::size_t k = 0; k < 4; ++k) dst.mbx.waterDerivativeStats[k] += src.mbx.waterDerivativeStats[k];
+      if (src.mbx.waterDerivativeStats[2] > 0.0 || src.mbx.waterDerivativeStats[3] > 0.0 ||
+          src.mbx.waterDerivativeStats[4] != 0.0 || src.mbx.waterDerivativeStats[5] != 0.0)
+        std::copy_n(src.mbx.waterDerivativeStats.begin() + 4, 4, dst.mbx.waterDerivativeStats.begin() + 4);
     }
   } mergeHessianStats{system, trial};
   std::vector<double> step(n), plus(n), minus(n);

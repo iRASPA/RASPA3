@@ -8,14 +8,14 @@ import archive;
 import system;
 
 void writeMBXBlockClock(Archive<std::ofstream>& archive, const MBXGrandBlockClock& clock,
-                        std::span<const System> systems)
+                        const MBXInductionFraction& fraction, std::span<const System> systems)
 {
   archive << clock.completed << clock.length << clock.attempted;
   if (clock.candidate)
   {
     archive << clock.insertions << clock.deletions << clock.oldInduction << clock.oldDirect;
     archive << clock.guestEwaldReference << clock.classicalReference << clock.oldGap;
-    archive << clock.pendingGPUPME.value_or(systems.front().mbxUseGPUPME)
+    archive << clock.pendingGPUPME.value_or(systems.front().mbx.useGPUPME)
             << clock.pendingHostField.value_or(systems.front().mbxBlockUsesHostField());
     std::apply([&](const auto&... fields) { ((archive << fields), ...); }, *clock.candidate);
   }
@@ -23,9 +23,13 @@ void writeMBXBlockClock(Archive<std::ofstream>& archive, const MBXGrandBlockCloc
   archive << clock.volumeAttempts;
   archive << clock.wasteRecycling.enabled << clock.wasteRecycling.samples << clock.wasteRecycling.meanLoading
           << clock.wasteRecycling.meanPotentialEnergy << clock.wasteRecycling.meanComponentLoadings;
+
+  archive << fraction.enabled << fraction.samples << fraction.firstCycle << fraction.lastCycle;
+  archive << fraction.sumInductionKelvin << fraction.sumInteractionKelvin;
 }
 
-void readMBXBlockClock(Archive<std::ifstream>& archive, MBXGrandBlockClock& clock, std::span<const System> systems)
+void readMBXBlockClock(Archive<std::ifstream>& archive, MBXGrandBlockClock& clock,
+                       MBXInductionFraction& fraction, std::span<const System> systems)
 {
   clock = {};
   archive >> clock.completed >> clock.length >> clock.attempted;
@@ -53,4 +57,7 @@ void readMBXBlockClock(Archive<std::ifstream>& archive, MBXGrandBlockClock& cloc
   if (clock.wasteRecycling.samples &&
       (systems.size() != 1 || clock.wasteRecycling.meanComponentLoadings.size() != systems.front().components.size()))
     throw std::runtime_error("Inconsistent MBX waste-recycling component counts in checkpoint");
+
+  archive >> fraction.enabled >> fraction.samples >> fraction.firstCycle >> fraction.lastCycle;
+  archive >> fraction.sumInductionKelvin >> fraction.sumInteractionKelvin;
 }

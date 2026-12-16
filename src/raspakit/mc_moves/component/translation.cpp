@@ -7,7 +7,7 @@ module;
 module mc_moves_translation;
 
 import std;
-import mbx_proposal_performance;
+import mbx_trial;
 
 import mc_moves_acceptance;
 
@@ -46,11 +46,7 @@ std::optional<RunningEnergy> MC_Moves::translationMove(RandomNumber &random, Sys
   double3 displacement{};
   std::chrono::steady_clock::time_point time_begin, time_end;
   Move::Types move = Move::Types::Translation;
-  MBXStageOneScope stageOne(&system, move,
-                            [&] {
-                              return system.usesMBX() && !system.mbxBlockClassicalActive &&
-                                     !system.mbxSingleTest(move, selectedComponent);
-                            });
+  MBXTrial mbxTrial(system, move, selectedComponent);
   Component &component = system.components[selectedComponent];
 
   // Randomly select a direction (0 for x, 1 for y, 2 for z)
@@ -101,7 +97,7 @@ std::optional<RunningEnergy> MC_Moves::translationMove(RandomNumber &random, Sys
                     system.spanOfFrameworkAtoms(), electricFieldMoleculeNew, electricFieldMoleculeOld,
                     trialMolecule.second, molecule_atoms);
               }
-              if (system.forceField.gpuFrameworkPairDifference && system.framework)
+              if (system.forceField.mbxCBMC.gpuFrameworkPairDifference && system.framework)
               {
                 const auto ctx = system.makeGrowContext(std::span<const Atom>{}, CBMC::CutOffMode::Full);
                 static thread_local bool auditedSnapshot = false;
@@ -135,11 +131,6 @@ std::optional<RunningEnergy> MC_Moves::translationMove(RandomNumber &random, Sys
   time_begin = std::chrono::steady_clock::now();
   std::vector<double3> electricFieldNeighborDelta;
   std::optional<RunningEnergy> interMolecule;
-  // With MBX the classical force field proposes and MBX decides on what it accepts ('System::acceptMBX'), unless
-  // the move is tested once on the MBX energy: of the classical energy between
-  // the molecules only the overlap is then used, which keeps a trial out of the short distances the polynomials
-  // of MBX were not fitted for.
-  const bool mbxSingleTest = system.mbxSingleTest(move, selectedComponent);
   if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
   {
     electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
@@ -200,24 +191,18 @@ std::optional<RunningEnergy> MC_Moves::translationMove(RandomNumber &random, Sys
       externalFieldMolecule.value() + frameworkMolecule.value() + interMolecule.value() + ewaldFourierEnergy +
       polarizationDifference +
       system.crossLinkEnergyDifference(selectedComponent, selectedMolecule, trialMolecule.second, molecule_atoms);
-  std::array<double, 7> terms{};
-  if (mbxSingleTest)
-    energyDifference = timed(system, component, move, Move::Timing::MBX,
-        [&]
-        {
-          return system.mbxTrialDifference(selectedComponent, selectedMolecule, trialMolecule.second, *externalFieldMolecule + *frameworkMolecule,
-                                           system.writeEnergyLog ? &terms : nullptr);
-        });
+  if (mbxTrial.singleTest)
+    energyDifference =
+        mbxTrial.singleDifference(selectedMolecule, trialMolecule.second, *externalFieldMolecule + *frameworkMolecule);
 
   // Update move construction statistics
   component.mc_moves_statistics.addConstructed(move, selectedDirection);
 
   // Apply acceptance/rejection rule based on Metropolis criterion
   double acceptanceProbability = MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy());
-  if (stageOne.decision(raspa27_screen(random.uniform() < acceptanceProbability)) &&
-      system.acceptMBX(random, move, selectedComponent, selectedMolecule, trialMolecule.second,
-                       *externalFieldMolecule + *frameworkMolecule, energyDifference.potentialEnergy(),
-                       energyDifference, system.writeEnergyLog ? &terms : nullptr, &acceptanceProbability))
+  if (mbxTrial.accept(raspa27_screen(random.uniform() < acceptanceProbability), random, selectedMolecule,
+                      trialMolecule.second, *externalFieldMolecule + *frameworkMolecule,
+                      energyDifference.potentialEnergy(), energyDifference, acceptanceProbability))
   {
     // Update acceptance statistics
     component.mc_moves_statistics.addAccepted(move, selectedDirection);
@@ -251,8 +236,7 @@ std::optional<RunningEnergy> MC_Moves::translationMove(RandomNumber &random, Sys
     {
       const RunningEnergy difference = energyDifference;
       system.writeAcceptedEnergyLog("translation", selectedComponent, system.runningEnergies + difference,
-                                    system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
-                                    difference.potentialEnergy(), acceptanceProbability);
+                                    mbxTrial.logTerms(), difference.potentialEnergy(), acceptanceProbability);
     }
     return energyDifference;
   };

@@ -48,7 +48,7 @@ bool gpuTrialPairs(const CBMC::GrowContext& context, const Component& component,
   using namespace raspa_cbmc_device;
   const auto& ff = context.forceField;
   thread_local CBMCProfile profile;
-  const bool timed = ff.mbxProfileCBMC;
+  const bool timed = ff.mbxCBMC.profile;
   auto tick = timed ? CBMCProfile::Clock::now() : CBMCProfile::Clock::time_point{};
   const auto& box = context.simulationBox;
   if (context.hasExternalField || sets.empty() || sets.size()>65535 ||
@@ -99,7 +99,7 @@ bool gpuTrialPairs(const CBMC::GrowContext& context, const Component& component,
   // System::frameworkCellList() is valid iff all framework atoms are rigid; its monotonic generation
   // bumps on every build, invalidation, box change, or cutoff change.
   const bool versionedFramework =
-      ff.gpuCBMCReusePacking && !context.frameworkAtoms.empty() && context.frameworkCellList &&
+      ff.mbxCBMC.gpuReusePacking && !context.frameworkAtoms.empty() && context.frameworkCellList &&
       context.frameworkCellList->valid && context.frameworkCellList->generation != 0 &&
       context.frameworkCellList->numberOfAtoms == context.frameworkAtoms.size();
   const bool reuseFramework = [&]
@@ -110,7 +110,7 @@ bool gpuTrialPairs(const CBMC::GrowContext& context, const Component& component,
              cachedFrameworkData == context.frameworkAtoms.data() &&
              cachedFrameworkSize == context.frameworkAtoms.size() &&
              cachedFrameworkTypes == ff.numberOfPseudoAtoms;
-    return ff.gpuCBMCReusePacking && packedFrameworkVersion != 0 && frameworkTypes == ff.numberOfPseudoAtoms &&
+    return ff.mbxCBMC.gpuReusePacking && packedFrameworkVersion != 0 && frameworkTypes == ff.numberOfPseudoAtoms &&
            frameworkSnapshot.size() == frameworkBytes.size() &&
            (frameworkBytes.empty() ||
             std::memcmp(frameworkSnapshot.data(), frameworkBytes.data(), frameworkBytes.size()) == 0);
@@ -144,7 +144,7 @@ bool gpuTrialPairs(const CBMC::GrowContext& context, const Component& component,
       packedFrameworkVersion = nextPackedFrameworkVersion.fetch_add(1, std::memory_order_relaxed);
       frameworkVersion = packedFrameworkVersion;
     }
-    else if (ff.gpuCBMCReusePacking)
+    else if (ff.mbxCBMC.gpuReusePacking)
     {
       frameworkSnapshot.resize(frameworkBytes.size());
       if (!frameworkBytes.empty())
@@ -210,8 +210,8 @@ bool gpuTrialPairs(const CBMC::GrowContext& context, const Component& component,
   if (!raspa_device_cbmc_pairs_versioned(&settings,framework.data(),static_cast<int>(framework.size()),
                             guests.data(),static_cast<int>(guests.size()),candidates.data(),static_cast<int>(sets.size()),
                             static_cast<int>(sets.front().size()),potentials.data(),t.coefficients.data(),
-                            table ? static_cast<int>(t.coefficients.size()) : 0,results.data(),ff.mbxGPUCBMCResidentGuests,
-                            context.acceptedGuestOwner, timed ? phaseSeconds : nullptr, ff.mbxGPUCBMCBufferedTransfers,
+                            table ? static_cast<int>(t.coefficients.size()) : 0,results.data(),ff.mbxCBMC.gpuResidentGuests,
+                            context.acceptedGuestOwner, timed ? phaseSeconds : nullptr, ff.mbxCBMC.gpuBufferedTransfers,
                             frameworkVersion, potentialsVersion, tableVersion)) return false;
   if (timed)
   {

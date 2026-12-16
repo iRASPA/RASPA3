@@ -9,6 +9,7 @@ import archive;
 import json;
 import input_reader;
 import system;
+import mbx_state;
 import forcefield;
 import component;
 import simulationbox;
@@ -154,7 +155,7 @@ TEST(mbx_autotune_options, explicit_false_and_zero_are_locked_and_preserved)
   InputReader reader("simulation.json");
   ASSERT_EQ(reader.systems.size(), 1u);
   auto& sys = reader.systems.front();
-  auto& mc = sys.mbxMCAcceleration;
+  auto& mc = sys.mbx.acceleration;
 
   EXPECT_FALSE(mc.gpuInductionWarmStart);
   EXPECT_FALSE(mc.gpuRigidWaterDispersionRebuilds);
@@ -201,7 +202,7 @@ TEST(mbx_autotune_options, one_archive_layout_for_the_mbx_options)
   InputReader reader("simulation.json");
   ASSERT_EQ(reader.systems.size(), 1u);
   System original = reader.systems.front();
-  auto& mc = original.mbxMCAcceleration;
+  auto& mc = original.mbx.acceleration;
   mc = {};
   constexpr std::uint64_t sentinel = 0xC5DA71B94F6308E2ULL;
   const auto path = dir.path() / "checkpoint.bin";
@@ -230,7 +231,7 @@ TEST(mbx_autotune_options, one_archive_layout_for_the_mbx_options)
     std::uint64_t next = 0;
     archive >> restored >> next;
     EXPECT_EQ(next, sentinel);
-    const auto& saved = restored.mbxMCAcceleration;
+    const auto& saved = restored.mbx.acceleration;
     EXPECT_EQ(saved.mixedMolecularPCG, mixed);
     EXPECT_EQ(saved.gpuMixedDipoleField, mixed);
     EXPECT_FALSE(saved.generatedPIPs);
@@ -275,7 +276,7 @@ TEST(mbx_autotune_options, tuned_schedules_survive_a_checkpoint)
   ASSERT_EQ(reader.systems.size(), 1u);
   System original = reader.systems.front();
 
-  original.mbxMCAcceleration.tuneSnapshot =
+  original.mbx.acceleration.tuneSnapshot =
       nlohmann::json{{"selected", "Single stream"},
                      {"overrides", {{"MBXGPUInductionStreamOverlap", false}, {"MBXGPUWaterPMEFirst", false}}}}
           .dump();
@@ -293,30 +294,27 @@ TEST(mbx_autotune_options, tuned_schedules_survive_a_checkpoint)
     Archive<std::ifstream> archive(in);
     archive >> restoredTuned;
   }
-  EXPECT_EQ(restoredTuned.mbxMCAcceleration.tuneSnapshot, original.mbxMCAcceleration.tuneSnapshot);
-  EXPECT_FALSE(restoredTuned.mbxMCAcceleration.gpuRigidWaterDispersionRebuilds);
-  EXPECT_FALSE(restoredTuned.mbxMCAcceleration.autoTunePressure);
+  EXPECT_EQ(restoredTuned.mbx.acceleration.tuneSnapshot, original.mbx.acceleration.tuneSnapshot);
+  EXPECT_FALSE(restoredTuned.mbx.acceleration.gpuRigidWaterDispersionRebuilds);
+  EXPECT_FALSE(restoredTuned.mbx.acceleration.autoTunePressure);
 
   // Verify strict JSON type parsing for both legacy boolean keys and integer 0/1/2 poll intervals.
-  auto slots = restoredTuned.mbxMCAcceleration.schedulingOptions();
-  EXPECT_FALSE(
-      System::MBXMCAcceleration::parseTunedJsonValue(slots.at("MBXGPUInductionPollInterval"), nlohmann::json(false))
-          .has_value());
-  EXPECT_FALSE(
-      System::MBXMCAcceleration::parseTunedJsonValue(slots.at("MBXGPUInductionPollInterval"), nlohmann::json(3))
-          .has_value());
-  EXPECT_FALSE(System::MBXMCAcceleration::parseTunedJsonValue(slots.at("MBXGPUInductionWarmStart"), nlohmann::json(1))
+  auto slots = restoredTuned.mbx.acceleration.schedulingOptions();
+  EXPECT_FALSE(MBXMCAcceleration::parseTunedJsonValue(slots.at("MBXGPUInductionPollInterval"), nlohmann::json(false))
                    .has_value());
-  const auto poll2 =
-      System::MBXMCAcceleration::parseTunedJsonValue(slots.at("MBXGPUInductionPollInterval"), nlohmann::json(2));
+  EXPECT_FALSE(
+      MBXMCAcceleration::parseTunedJsonValue(slots.at("MBXGPUInductionPollInterval"), nlohmann::json(3)).has_value());
+  EXPECT_FALSE(
+      MBXMCAcceleration::parseTunedJsonValue(slots.at("MBXGPUInductionWarmStart"), nlohmann::json(1)).has_value());
+  const auto poll2 = MBXMCAcceleration::parseTunedJsonValue(slots.at("MBXGPUInductionPollInterval"), nlohmann::json(2));
   ASSERT_TRUE(poll2.has_value());
   EXPECT_EQ(std::get<int>(*poll2), 2);
 
   // Now enable the dispersion rebuilds and the pressure tuning, and verify binary round-trip preservation.
   System pressureSystem = original;
-  pressureSystem.mbxMCAcceleration.gpuRigidWaterDispersionRebuilds = true;
-  pressureSystem.mbxMCAcceleration.autoTunePressure = true;
-  pressureSystem.mbxMCAcceleration.tuneSnapshot = nlohmann::json{
+  pressureSystem.mbx.acceleration.gpuRigidWaterDispersionRebuilds = true;
+  pressureSystem.mbx.acceleration.autoTunePressure = true;
+  pressureSystem.mbx.acceleration.tuneSnapshot = nlohmann::json{
       {"selected", "Core(Cold,HostPoll2,DispBaseCPU)"},
       {"overrides",
        {{"MBXGPUInductionDeviceConvergence", false},
@@ -336,15 +334,15 @@ TEST(mbx_autotune_options, tuned_schedules_survive_a_checkpoint)
     Archive<std::ifstream> archive(in);
     archive >> restoredPressure;
   }
-  EXPECT_TRUE(restoredPressure.mbxMCAcceleration.gpuRigidWaterDispersionRebuilds);
-  EXPECT_TRUE(restoredPressure.mbxMCAcceleration.autoTunePressure);
-  EXPECT_EQ(restoredPressure.mbxMCAcceleration.tuneSnapshot, pressureSystem.mbxMCAcceleration.tuneSnapshot);
-  EXPECT_FALSE(restoredPressure.mbxMCAcceleration.gpuInductionBatchedChecks);
+  EXPECT_TRUE(restoredPressure.mbx.acceleration.gpuRigidWaterDispersionRebuilds);
+  EXPECT_TRUE(restoredPressure.mbx.acceleration.autoTunePressure);
+  EXPECT_EQ(restoredPressure.mbx.acceleration.tuneSnapshot, pressureSystem.mbx.acceleration.tuneSnapshot);
+  EXPECT_FALSE(restoredPressure.mbx.acceleration.gpuInductionBatchedChecks);
 
   // A batched host schedule must survive a restart, including a locked poll interval of zero.
   System batchedSystem = original;
-  batchedSystem.mbxMCAcceleration.gpuInductionBatchedChecks = true;
-  batchedSystem.mbxMCAcceleration.gpuInductionPollInterval = 0;
+  batchedSystem.mbx.acceleration.gpuInductionBatchedChecks = true;
+  batchedSystem.mbx.acceleration.gpuInductionPollInterval = 0;
   const auto batchedPath = dir.path() / "batched_checkpoint.bin";
   {
     std::ofstream out(batchedPath, std::ios::binary);
@@ -357,8 +355,8 @@ TEST(mbx_autotune_options, tuned_schedules_survive_a_checkpoint)
     Archive<std::ifstream> archive(in);
     archive >> restoredBatched;
   }
-  EXPECT_TRUE(restoredBatched.mbxMCAcceleration.gpuInductionBatchedChecks);
-  EXPECT_EQ(restoredBatched.mbxMCAcceleration.gpuInductionPollInterval, 0);
+  EXPECT_TRUE(restoredBatched.mbx.acceleration.gpuInductionBatchedChecks);
+  EXPECT_EQ(restoredBatched.mbx.acceleration.gpuInductionPollInterval, 0);
 }
 
 TEST(mbx_autotune_options, polarization_defaults_and_restart_model)
@@ -380,7 +378,7 @@ TEST(mbx_autotune_options, polarization_defaults_and_restart_model)
   dir.write("water_off.json", sim.dump());
   EXPECT_THROW({ InputReader invalid("water_off.json"); }, std::exception);
   input.erase("MBXPolarization");
-  auto settings = nlohmann::json::parse(original.mbxSettings);
+  auto settings = nlohmann::json::parse(original.mbx.settings);
   settings["MBX"]["raspa_permanent_only"] = true;
   dir.write("reserved.json", settings.dump());
   input["MBXSettingsFile"] = "reserved.json";
@@ -388,7 +386,7 @@ TEST(mbx_autotune_options, polarization_defaults_and_restart_model)
   EXPECT_THROW({ InputReader invalid("injected.json"); }, std::exception);
 
   // Exercise only the archive header, without evaluating a GPU configuration: RASPA 3.1.0 refuses the file.
-  original.mbxSettings = settings.dump();
+  original.mbx.settings = settings.dump();
   EXPECT_FALSE(original.mbxPolarizationEnabled());
   const auto path = dir.path() / "off.bin";
   {
@@ -430,10 +428,10 @@ TEST(mbx_autotune_options, unsupported_device_and_loose_tolerance_fallbacks)
     InputReader reader("simulation_flex_auto.json");
     ASSERT_EQ(reader.systems.size(), 1u);
     const auto& sys = reader.systems.front();
-    EXPECT_FALSE(sys.mbxUseGPUPME);
-    EXPECT_FALSE(sys.mbxGPUFlexibleWaterElectrostatics);
-    EXPECT_FALSE(sys.mbxMCAcceleration.gpuInductionWarmStart);
-    EXPECT_EQ(sys.mbxMCAcceleration.accelerationPlan, "Native MBX");
+    EXPECT_FALSE(sys.mbx.useGPUPME);
+    EXPECT_FALSE(sys.mbx.gpuFlexibleWaterElectrostatics);
+    EXPECT_FALSE(sys.mbx.acceleration.gpuInductionWarmStart);
+    EXPECT_EQ(sys.mbx.acceleration.accelerationPlan, "Native MBX");
   }
 
   // 2. Explicit ESP without full CUDA electrostatics is rejected rather than silently downgraded.

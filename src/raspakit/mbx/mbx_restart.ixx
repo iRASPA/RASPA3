@@ -6,6 +6,7 @@ import std;
 
 import mbx_block_clock;
 import system;
+import mbx_state;
 
 /**
  * \brief The MBX options of the input of a run that continues from a binary restart.
@@ -41,10 +42,10 @@ export class MBXRestart
     std::optional<bool> volumeDelayedAcceptance;
     bool polarizationEnabled;
     std::optional<bool> mutualInduction;
-    System::MBXSettingOverrides settingOverrides;
+    MBXSettingOverrides settingOverrides;
     std::optional<bool> blockGuestEwald;
     std::optional<bool> blockClassical;
-    System::MBXMCAcceleration mc;
+    MBXMCAcceleration mc;
     std::optional<bool> parallelCO2CBMC;
     bool gpuCBMCTrialEnergies;
     bool gpuCBMCResidentGuests;

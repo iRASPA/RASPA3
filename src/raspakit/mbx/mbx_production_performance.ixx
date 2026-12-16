@@ -3,6 +3,7 @@ export module mbx_production_performance;
 import std;
 import json;
 import system;
+import mbx_state;
 import component;
 import mbx_engine;
 import mc_moves_move_types;
@@ -31,7 +32,7 @@ struct MoveCount
 struct Sample
 {
   Stats engine{};
-  System::MBXPressureDiagnostics pressure{};
+  MBXPressureDiagnostics pressure{};
   std::array<MoveCount, nMoves> moves{};
   std::array<MoveCount, 4> swaps{};
   std::array<std::array<std::size_t, 2>, nMoves> corrected{};
@@ -52,15 +53,15 @@ Sample snapshot(std::span<System*> selected, std::span<System> allSystems)
   MCMoveStatistics counts;
   for (const auto* s : selected)
   {
-    result.engine += s->mbx.statistics;
-    result.pressure.samples += s->mbxPressureTotals.samples;
-    result.pressure.gpuIsotropic += s->mbxPressureTotals.gpuIsotropic;
-    result.pressure.nativeAnalytic += s->mbxPressureTotals.nativeAnalytic;
-    result.pressure.stencilFallbacks += s->mbxPressureTotals.stencilFallbacks;
-    result.pressure.nonOrthorhombicFallbacks += s->mbxPressureTotals.nonOrthorhombicFallbacks;
-    result.pressure.emptyBox += s->mbxPressureTotals.emptyBox;
+    result.engine += s->mbx.engine.statistics;
+    result.pressure.samples += s->mbx.pressureTotals.samples;
+    result.pressure.gpuIsotropic += s->mbx.pressureTotals.gpuIsotropic;
+    result.pressure.nativeAnalytic += s->mbx.pressureTotals.nativeAnalytic;
+    result.pressure.stencilFallbacks += s->mbx.pressureTotals.stencilFallbacks;
+    result.pressure.nonOrthorhombicFallbacks += s->mbx.pressureTotals.nonOrthorhombicFallbacks;
+    result.pressure.emptyBox += s->mbx.pressureTotals.emptyBox;
     for (std::size_t i = 0; i < nMoves; ++i)
-      for (std::size_t k = 0; k < 2; ++k) result.corrected[i][k] += s->mbxAcceptance[i][k];
+      for (std::size_t k = 0; k < 2; ++k) result.corrected[i][k] += s->mbx.acceptance[i][k];
   }
   for (const auto& s : allSystems)
   {
@@ -127,8 +128,8 @@ export class MBXProductionMeter
     {
       auto& s = systems[i];
       if (!s.usesMBX()) continue;
-      const auto opt = s.mbxMCAcceleration.requested.find("MBXPerformanceSummary");
-      if (opt != s.mbxMCAcceleration.requested.end() && !opt->second) continue;
+      const auto opt = s.mbx.acceleration.requested.find("MBXPerformanceSummary");
+      if (opt != s.mbx.acceleration.requested.end() && !opt->second) continue;
       selected.push_back(&s);
       indices.push_back(i);
       da.emplace_back().system = &s;
@@ -188,7 +189,7 @@ export class MBXProductionMeter
     report["selected_mc_steps_all_systems"] = steps;
     report["production_wall_seconds"] = wall;
     double startupTuneSeconds = 0.0;
-    for (const auto* s : selected) startupTuneSeconds += s->mbxMCAcceleration.tuneElapsedSeconds;
+    for (const auto* s : selected) startupTuneSeconds += s->mbx.acceleration.tuneElapsedSeconds;
     report["startup_autotune_wall_seconds"] = startupTuneSeconds;
     report["startup_autotune_excluded_from_production_wall"] = true;
     double attempts{}, accepts{}, daSeconds{};

@@ -101,13 +101,13 @@ struct WaterDerivativeStatsMerge
 {
   System& target;
   System& trial;
-  WaterDerivativeStatsMerge(System& dst, System& src) : target(dst), trial(src) { trial.mbxWaterDerivativeStats = {}; }
+  WaterDerivativeStatsMerge(System& dst, System& src) : target(dst), trial(src) { trial.mbx.waterDerivativeStats = {}; }
   ~WaterDerivativeStatsMerge()
   {
-    for (std::size_t k = 0; k < 4; ++k) target.mbxWaterDerivativeStats[k] += trial.mbxWaterDerivativeStats[k];
-    if (trial.mbxWaterDerivativeStats[2] > 0.0 || trial.mbxWaterDerivativeStats[3] > 0.0 ||
-        trial.mbxWaterDerivativeStats[4] != 0.0 || trial.mbxWaterDerivativeStats[5] != 0.0)
-      std::copy_n(trial.mbxWaterDerivativeStats.begin() + 4, 4, target.mbxWaterDerivativeStats.begin() + 4);
+    for (std::size_t k = 0; k < 4; ++k) target.mbx.waterDerivativeStats[k] += trial.mbx.waterDerivativeStats[k];
+    if (trial.mbx.waterDerivativeStats[2] > 0.0 || trial.mbx.waterDerivativeStats[3] > 0.0 ||
+        trial.mbx.waterDerivativeStats[4] != 0.0 || trial.mbx.waterDerivativeStats[5] != 0.0)
+      std::copy_n(trial.mbx.waterDerivativeStats.begin() + 4, 4, target.mbx.waterDerivativeStats.begin() + 4);
   }
 };
 
@@ -542,7 +542,7 @@ void Minimization::setup()
             "MBX minimization starts from the input geometry; MC preparation cycles must be zero");
       const bool variableCell =
           !makeCellMinimizationLayout(system.cellMinimizationType, system.monoclinicAngleType).empty();
-      if (variableCell && (!system.mbxMinimizationLBFGS || system.mbxMinimizationCluster))
+      if (variableCell && (!system.mbx.minimizationLBFGS || system.mbx.minimizationCluster))
         throw std::invalid_argument("Variable-cell MBX minimization requires periodic MBX and L-BFGS");
       if (options.computeElasticConstants || options.computePhononDispersion || options.computePhononDensityOfStates)
         throw std::invalid_argument("MBX minimization supports Gamma-point vibrational analysis only");
@@ -551,9 +551,9 @@ void Minimization::setup()
       if (outputToFiles && !resumedFromBinaryRestart)
         std::print(streams[systemIndex],
                    "{}\nMBX {} minimization ({}), objective {}\nMBX three-body energy and gradients: {}\n",
-                   system.writeOutputHeader(), system.mbxMinimizationLBFGS ? "L-BFGS" : "Baker",
-                   system.mbxMinimizationCluster ? "Cluster" : "Periodic", variableCell ? "U + P V" : "U",
-                   system.mbxMinimizationGPUWaterTrimerCalls ? "CUDA MB-pol water trimer" : "native CPU");
+                   system.writeOutputHeader(), system.mbx.minimizationLBFGS ? "L-BFGS" : "Baker",
+                   system.mbx.minimizationCluster ? "Cluster" : "Periodic", variableCell ? "U + P V" : "U",
+                   system.mbx.minimizationGPUWaterTrimerCalls ? "CUDA MB-pol water trimer" : "native CPU");
       continue;
     }
     // A variable-cell minimization keeps the cut-offs and Ewald parameters of the starting cell while the cell
@@ -938,7 +938,7 @@ void Minimization::runPhase()
     // applyGeneralizedDisplacement advances the stored quaternions directly.
     system.initializeGroupData();
     system.initializeFrameworkGroupData();
-    const bool useLBFGS = system.usesMBX() && system.mbxMinimizationLBFGS;
+    const bool useLBFGS = system.usesMBX() && system.mbx.minimizationLBFGS;
     std::optional<MBXLBFGS> lbfgs;
     GeneralizedHessian hessian;
     if (useLBFGS)
@@ -1197,7 +1197,7 @@ void Minimization::runPhase()
   if (!allConverged)
   {
     const bool anyLBFGS =
-        std::ranges::any_of(systems, [](const System& s) { return s.usesMBX() && s.mbxMinimizationLBFGS; });
+        std::ranges::any_of(systems, [](const System& s) { return s.usesMBX() && s.mbx.minimizationLBFGS; });
     if (anyLBFGS && outputToFiles) output();
     throw std::runtime_error(anyLBFGS ? "Minimization did not converge for all systems"
                                       : "Baker minimization did not converge for all systems");
@@ -1270,7 +1270,7 @@ void Minimization::output()
     System& system = systems[systemIndex];
     const MinimizationSystemResult& result = results[systemIndex];
     if (simulationStage == SimulationStage::Run && systemIndex > runSystemIndex) break;
-    const bool useLBFGS = system.usesMBX() && system.mbxMinimizationLBFGS;
+    const bool useLBFGS = system.usesMBX() && system.mbx.minimizationLBFGS;
     std::ofstream json(std::format("output/minimization.s{}.json", systemIndex), std::ios::out);
     std::print(
         json,
@@ -1309,7 +1309,7 @@ void Minimization::output()
         finalCellGradient.assign(gradient.begin() + layout.numberOfPositionDofs(), gradient.end());
       }
       std::print(json, ",\n  \"mbx\": {{\"boundary\": \"{}\", \"energyKcalPerMol\": {:.17g}, ",
-                 system.mbxMinimizationCluster ? "Cluster" : "Periodic", Units::EnergyToKCalPerMol * energy);
+                 system.mbx.minimizationCluster ? "Cluster" : "Periodic", Units::EnergyToKCalPerMol * energy);
       if (cell.empty())
         std::print(json, "\"objective\": \"U\", \"initialEnergyKcalPerMol\": {:.17g}, ",
                    Units::EnergyToKCalPerMol * result.initialEnergy);
@@ -1331,7 +1331,7 @@ void Minimization::output()
                    "], \"cellGradientStartIteration\": {}, \"shearDerivativeMethod\": \"{}\", "
                    "\"initialCellGradientKcalPerMol\": ",
                    result.cellGradientStartIteration,
-                   cell.size() == 1 ? "not applicable" : (system.mbxNumericalShear ? "central difference" : "virial"));
+                   cell.size() == 1 ? "not applicable" : (system.mbx.numericalShear ? "central difference" : "virial"));
         if (result.initialCellGradient.empty())
           std::print(json, "null");
         else
@@ -1340,15 +1340,15 @@ void Minimization::output()
         writeArray(json, finalCellGradient, Units::EnergyToKCalPerMol);
         std::print(json, ", \"fixedPMEGrids\": {}, ", system.mbxMinimizationMeshesJSON());
       }
-      const auto& ws = system.mbxWaterDerivativeStats;
+      const auto& ws = system.mbx.waterDerivativeStats;
       std::print(json,
                  "\"gpuWaterRequested\": {}, \"waterDerivativeTerms\": {}, "
                  "\"gpuDimerCalls\": {}, \"gpuDispersionCalls\": {}, \"gpuElectrostaticCalls\": {}, "
                  "\"nativeElectrostaticFallbacks\": {}, \"lastPermanentKcalMol\": {}, "
                  "\"lastInducedKcalMol\": {}, \"lastIterations\": {}, \"lastResidual\": {}, "
                  "\"gradientsKcalPerMolAngstrom\": [",
-                 system.mbxMinimizationGPUWater || system.mbxMinimizationWaterTerms != 0,
-                 system.mbxMinimizationWaterTerms, ws[0], ws[1], ws[2], ws[3], ws[4], ws[5], ws[6], ws[7]);
+                 system.mbx.minimizationGPUWater || system.mbx.minimizationWaterTerms != 0,
+                 system.mbx.minimizationWaterTerms, ws[0], ws[1], ws[2], ws[3], ws[4], ws[5], ws[6], ws[7]);
       const auto dynamics = system.spanOfMoleculeDynamics();
       for (std::size_t i = 0; i < dynamics.size(); ++i)
       {
@@ -1356,7 +1356,7 @@ void Minimization::output()
         std::print(json, "{}[{:.17g}, {:.17g}, {:.17g}]", i == 0 ? "" : ", ", g.x, g.y, g.z);
       }
       const auto gpuTrimerCalls =
-          system.mbxMinimizationGPUWaterTrimerCalls ? system.mbxMinimizationGPUWaterTrimerCalls->load() : 0uz;
+          system.mbx.minimizationGPUWaterTrimerCalls ? system.mbx.minimizationGPUWaterTrimerCalls->load() : 0uz;
       std::print(json, "], \"threeBodyBackend\": \"{}\", \"gpuWaterTrimerEnergyGradientCalls\": {}}}",
                  gpuTrimerCalls != 0 ? "CUDA" : "CPU", gpuTrimerCalls);
     }

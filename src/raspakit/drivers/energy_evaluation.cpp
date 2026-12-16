@@ -119,29 +119,29 @@ void EnergyEvaluation::run()
     if (system.usesMBX())
     {
       systemOutput["mbxRawEnergyTerms [kcal/mol]"] = rawMBXTerms(mbxTerms, system.mbxDirectPolarization());
-      systemOutput["mbxMutualInduction"] = system.mbxMutualInduction;
-      if (system.mbxFlexibleWater &&
-          (system.mbxGPUFlexibleWaterPressureVirial || std::getenv("RASPA_MBX_TRACE_FLEX_VIRIAL") != nullptr))
+      systemOutput["mbxMutualInduction"] = system.mbx.mutualInduction;
+      if (system.mbx.flexibleWater &&
+          (system.mbx.gpuFlexibleWaterPressureVirial || std::getenv("RASPA_MBX_TRACE_FLEX_VIRIAL") != nullptr))
       {
         system.updateMolecularPressureForMC();
         const double excess =
-            system.currentMBXIsotropicExcessPressure.value_or(system.currentExcessPressureTensor.trace() / 3.0);
+            system.mbx.currentIsotropicExcessPressure.value_or(system.currentExcessPressureTensor.trace() / 3.0);
         systemOutput["flexibleWaterExcessPressure [bar]"] = excess * Units::PressureConversionFactor * 1.e-5;
         systemOutput["pressureEstimator"] = system.mbxPressureEstimator();
-        systemOutput["pressureSampleBackend"] = system.lastFlexiblePressureBackend;
-        if (system.mbxGPUFlexibleWaterPressureVirial && std::getenv("RASPA_MBX_TRACE_FLEX_VIRIAL") != nullptr)
+        systemOutput["pressureSampleBackend"] = system.mbx.lastFlexiblePressureBackend;
+        if (system.mbx.gpuFlexibleWaterPressureVirial && std::getenv("RASPA_MBX_TRACE_FLEX_VIRIAL") != nullptr)
         {
           system.updateMolecularPressureForMC(5.e-6);
           systemOutput["flexibleWaterExcessPressure halfStep [bar]"] =
-              *system.currentMBXIsotropicExcessPressure * Units::PressureConversionFactor * 1.e-5;
-          systemOutput["pressureSampleBackend halfStep"] = system.lastFlexiblePressureBackend;
+              *system.mbx.currentIsotropicExcessPressure * Units::PressureConversionFactor * 1.e-5;
+          systemOutput["pressureSampleBackend halfStep"] = system.mbx.lastFlexiblePressureBackend;
         }
       }
-      systemOutput["MBXFlexibleWater"] = system.mbxFlexibleWater;
-      if (system.mbxFlexibleWater)
-        systemOutput["MBXGPUFlexibleWaterElectrostatics"] = system.mbxGPUFlexibleWaterElectrostatics;
+      systemOutput["MBXFlexibleWater"] = system.mbx.flexibleWater;
+      if (system.mbx.flexibleWater)
+        systemOutput["MBXGPUFlexibleWaterElectrostatics"] = system.mbx.gpuFlexibleWaterElectrostatics;
       systemOutput["mbxEnergyConvention"] =
-          system.mbxFlexibleWater
+          system.mbx.flexibleWater
               ? "The MB-pol total includes the intramolecular one-body deformation energy."
               : "The raw MBX one-body (1B) term is reported here but excluded from the RASPA-MBX total energy.";
     }
