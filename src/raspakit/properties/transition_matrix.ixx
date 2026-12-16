@@ -199,6 +199,18 @@ export struct TransitionMatrix
   void switchToTMBias();
 
   /**
+   * \brief Fixes the Wang-Landau bias as it stands.
+   *
+   * The bias keeps flattening the walk but no longer changes: the modification factor becomes zero, so that
+   * visitWangLandau() leaves the differences of the bias alone and adjustBias() only refreshes ln Pi. The walk
+   * is then a Markov chain with a fixed stationary distribution. Meant for a bias whose modification factor has
+   * become small; a bias that has not converged traps the walk when it is fixed.
+   */
+  void fixWangLandauBias() { wangLandauFactor = 0.0; }
+  /// Whether the bias is a Wang-Landau bias that was fixed.
+  [[nodiscard]] bool wangLandauBiasIsFixed() const { return useWangLandau && !(wangLandauFactor > 0.0); }
+
+  /**
    * \brief Recomputes ln Pi from the collection matrix and re-derives the bias.
    *
    * The shared core of adjustBias() and switchToTMBias(): runs the detailed-balance

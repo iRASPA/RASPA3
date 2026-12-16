@@ -1413,11 +1413,22 @@ reported separately at the end of the simulation.
     equilibrium. This applies to both Monte Carlo and Molecular Dynamics runs and
     is useful to relax the initial atomic positions before production.
 
--   `"NumberOfEquilibrationCycles" : integer`\
+-   `"NumberOfEquilibrationCycles" : integer` or `"auto"`\
     For Molecular Dynamics, the number of steps used to equilibrate the system
     velocities before production starts. For Monte Carlo, and in particular
     `CFCMC`, the equilibration phase is used to measure the biasing factors using
     Wang-Landau estimation.
+
+    With `"auto"` the equilibration ends when the bias has converged, checked
+    every `"RescaleWangLandauEvery"` cycles, and at the latest after 1,000,000
+    cycles (the output then has a warning, and the run goes on to production).
+    For `"MonteCarlo"` and `"ReweightedHistogram"` with CFCMC or CB/CFCMC moves
+    the Wang-Landau factor of a λ bias is then halved only when its λ histogram
+    is flat, and has to reach `1e-5` for every λ bias. (With a number of cycles
+    it is halved every `"RescaleWangLandauEvery"` cycles, flat or not.) For
+    `"ParallelTMMC"`, with any swap move, the Wang-Landau step of every window
+    has to reach `"TMMCWangLandauTarget"`. Other simulation types, and inputs
+    without such a bias, need a number.
 
 -   `"NumberOfPreInitializationCycles" : integer`\
     The number of cycles for the optional pre-initialization stage described in
@@ -1611,6 +1622,16 @@ reported separately at the end of the simulation.
     updates of the flattening transition-matrix bias (re-derived from the
     collection matrix). Default: `100000` (`ParallelTMMC`), `1000000`
     (`MonteCarloTransitionMatrix`).
+
+-   `"TMMCWangLandauTarget" : floating-point-number`\
+    For `"SimulationType" : "ParallelTMMC"`: the Wang-Landau step (ln f, from
+    `1e-6` up to `1`) at or below which the bias of a window counts as
+    converged. Such a window keeps its bias fixed for the whole of production.
+    A window above it goes on adapting its bias in production, and is listed in
+    a warning: its ln Π can be wrong at high loading without large block errors.
+    Use `"NumberOfEquilibrationCycles" : "auto"`, or raise the number until the
+    warning is gone.
+    Default: `1e-4`.
 
 ### Threading and reproducibility <a name="threading-and-reproducibility"></a>
 
@@ -3967,6 +3988,17 @@ molecules; do not combine it with insertion/deletion moves.
     beads are trial-placed and one is chosen from its Boltzmann weight; the rest
     of the molecule is then grown with biasing. This move is very useful, and
     often necessary, to change the internal configuration of flexible molecules.
+
+-   `"FractionalReinsertionProbability" : floating-point-number`\
+    The relative probability of a `CBMC` reinsertion of a fractional molecule
+    (chosen at random among those of the component) at its current $\lambda$;
+    the molecule counts and $\lambda$ do not change. The other single-molecule
+    moves pick any molecule of the component, so at high loading they hardly
+    ever move the fractional one: it stays where it was created at
+    $\lambda=0$, usually on top of other atoms, while $\lambda$ is changed.
+    Use it with the `CFCMC` swaps; it does nothing for a component without a
+    fractional molecule. For `"ParallelTMMC"` with a `CFCMC` swap it is needed
+    for a correct $\ln\Pi$ at high loading; give it about 30% of the moves.
 
 -   `"ReinsertionMultiTrialProbability" : floating-point-number`\
     The relative probability of a multiple-try `CBMC` reinsertion move. Instead

@@ -32,7 +32,10 @@ export struct PropertyLambdaProbabilityHistogram
     Initialize = 0,
     Sample = 1,
     AdjustBiasingFactors = 2,
-    Finalize = 3
+    Finalize = 3,
+    /// AdjustBiasingFactors for a flat histogram only (an automatic equilibration): the visits accumulate until
+    /// the histogram is flat, so that a small scaling factor means a converged bias.
+    AdjustBiasingFactorsWhenFlat = 4
   };
 
   PropertyLambdaProbabilityHistogram() {};
@@ -104,6 +107,15 @@ export struct PropertyLambdaProbabilityHistogram
     bookKeepingLambda.assign(blocks, std::vector<double>(numberOfSamplePoints));
     bookKeepingDUdlambda.assign(blocks, std::vector<std::pair<double, double>>(numberOfSamplePoints));
     density = BlockAverage<double>(blocks);
+  }
+
+  /// Whether every lambda bin has at least 80% of the mean number of Wang-Landau visits.
+  bool wangLandauHistogramIsFlat() const
+  {
+    if (histogram.empty()) return false;
+    const double mean =
+        std::accumulate(histogram.begin(), histogram.end(), 0.0) / static_cast<double>(histogram.size());
+    return mean > 0.0 && *std::min_element(histogram.begin(), histogram.end()) >= 0.8 * mean;
   }
 
   void clear()

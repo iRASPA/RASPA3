@@ -1,7 +1,7 @@
 {
   "SimulationType" : "ParallelTMMC",
   "NumberOfInitializationCycles" : 5000,
-  "NumberOfEquilibrationCycles" : 20000,
+  "NumberOfEquilibrationCycles" : "auto",
   "NumberOfProductionCycles" : 50000,
   "PrintEvery" : 5000,
   "NumberOfWindows" : 16,

@@ -141,6 +141,7 @@ struct MBXPlan
   {
     for (auto m : {Move::Types::SwapCBMC, Move::Types::ReinsertionCBMC, Move::Types::PartialReinsertionCBMC,
                    Move::Types::SwapMultiTrialCBMC, Move::Types::ReinsertionMultiTrialCBMC,
+                   Move::Types::FractionalReinsertionCBMC,
                    Move::Types::GibbsSwapCBMC, Move::Types::PairSwapCBMC, Move::Types::GroupSwapCBMC, Move::Types::Widom})
       if (c.mc_moves_probabilities.getProbability(m) > 0) return true;
     return false;

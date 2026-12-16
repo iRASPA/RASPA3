@@ -40,6 +40,7 @@ import bend_potential;
 import partition_function;
 import transition_matrix;
 import transition_matrix_nd;
+import simulation_schedule;
 import property_conventional_rdf;
 import property_rdf;
 import property_density_grid;
@@ -1034,6 +1035,7 @@ void readCrossLinks(const nlohmann::basic_json<nlohmann::raspa_map>& value, Syst
   {
     if (component.reactiveSites.empty() || component.atoms.size() < 2) continue;
     const bool regrows = component.mc_moves_probabilities.getProbability(Move::Types::ReinsertionCBMC) > 0.0 ||
+                         component.mc_moves_probabilities.getProbability(Move::Types::FractionalReinsertionCBMC) > 0.0 ||
                          component.mc_moves_probabilities.getProbability(Move::Types::PartialReinsertionCBMC) > 0.0;
     if (!regrows) continue;
 
@@ -1676,6 +1678,21 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     tmmcUpdateEvery = std::max(1uz, parsed_data["TMMCUpdateEvery"].get<std::size_t>());
     tmmcUpdateEveryGiven = true;
   }
+  if (parsed_data.contains("TMMCWangLandauTarget") && simulationType != SimulationType::ParallelTMMC)
+  {
+    throw std::runtime_error(
+        "[Input reader]: 'TMMCWangLandauTarget' is only used with 'SimulationType' 'ParallelTMMC'\n");
+  }
+  if (parsed_data.contains("TMMCWangLandauTarget"))
+  {
+    // (the schedule stops halving the step at 1e-6: a smaller target is never reached)
+    const auto& value = parsed_data["TMMCWangLandauTarget"];
+    if (!value.is_number() || !(value.get<double>() >= 1.0e-6) || !(value.get<double>() < 1.0))
+    {
+      throw std::runtime_error("[Input reader]: 'TMMCWangLandauTarget' must be a number from 1e-6 up to 1\n");
+    }
+    tmmcWangLandauTarget = value.get<double>();
+  }
 
   // NLDFT: grid / orientation / backend controls
   if (parsed_data.contains("NumberOfOrientations") && parsed_data["NumberOfOrientations"].is_number_unsigned())
@@ -1754,10 +1771,30 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     numberOfInitializationCycles = parsed_data["NumberOfInitializationCycles"].get<std::size_t>();
   }
 
-  if (parsed_data.contains("NumberOfEquilibrationCycles") &&
-      parsed_data["NumberOfEquilibrationCycles"].is_number_unsigned())
+  if (parsed_data.contains("NumberOfEquilibrationCycles"))
   {
-    numberOfEquilibrationCycles = parsed_data["NumberOfEquilibrationCycles"].get<std::size_t>();
+    const auto& value = parsed_data["NumberOfEquilibrationCycles"];
+    if (value.is_number_unsigned())
+    {
+      numberOfEquilibrationCycles = value.get<std::size_t>();
+    }
+    else if (jsonIsAuto(value))
+    {
+      if (simulationType != SimulationType::MonteCarlo && simulationType != SimulationType::ReweightedHistogram &&
+          simulationType != SimulationType::ParallelTMMC)
+      {
+        throw std::runtime_error(
+            "[Input reader]: 'NumberOfEquilibrationCycles' 'auto' is supported for 'SimulationType' 'MonteCarlo', "
+            "'ReweightedHistogram' and 'ParallelTMMC' only\n");
+      }
+      automaticEquilibration = true;
+      numberOfEquilibrationCycles = automaticEquilibrationLimit;
+    }
+    else
+    {
+      throw std::runtime_error(
+          "[Input reader]: 'NumberOfEquilibrationCycles' must be a non-negative integer or 'auto'\n");
+    }
   }
 
   if (parsed_data.contains("PrintEvery") && parsed_data["PrintEvery"].is_number_unsigned())
@@ -2660,6 +2697,15 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         for (std::size_t i = 0; i < move_probabilities.size(); ++i)
         {
           move_probabilities[i].setProbability(Move::Types::SwapMultiTrialCBMC, probability);
+        }
+      }
+
+      if (item.contains("FractionalReinsertionProbability") && item["FractionalReinsertionProbability"].is_number())
+      {
+        double probability = item["FractionalReinsertionProbability"].get<double>();
+        for (std::size_t i = 0; i < move_probabilities.size(); ++i)
+        {
+          move_probabilities[i].setProbability(Move::Types::FractionalReinsertionCBMC, probability);
         }
       }
 
@@ -8539,6 +8585,16 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     }
   }
 
+  // (ParallelTMMC always has a bias, that of the macrostates)
+  if (automaticEquilibration && simulationType != SimulationType::ParallelTMMC &&
+      std::ranges::none_of(systems, [](const System& system)
+                           { return system.largestLambdaWangLandauFactor().has_value(); }))
+  {
+    throw std::runtime_error(
+        "[Input reader]: 'NumberOfEquilibrationCycles' 'auto' ends the equilibration when the lambda bias has "
+        "converged, and no move of this input has one (CFCMC or CB/CFCMC); give a number of cycles\n");
+  }
+
   for (std::size_t i = 0; i < systems.size(); ++i)
   {
     const auto& system = systems[i];
@@ -8683,6 +8739,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::genera
     "ComputeBTE",
     "NumberOfWindows",
     "TMMCUpdateEvery",
+    "TMMCWangLandauTarget",
     "NumberOfOrientations",
     "UseGPU",
     "NLDFTUseElectrostatics",
@@ -9020,6 +9077,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::compon
     "SwapProbability",
     "SwapMultiTrialProbability",
     "ReinsertionMultiTrialProbability",
+    "FractionalReinsertionProbability",
     "GibbsSwapMultiTrialProbability",
     "NumberOfTrialMolecules",
     "PairSwapConventionalProbability",

@@ -68,7 +68,8 @@ export struct Move
     SwapMultiTrialCBMC = 57,              // Multiple-try CBMC insertion/deletion: M trial molecules, selection by weight
     ReinsertionMultiTrialCBMC = 58,       // Multiple-try CBMC reinsertion
     GibbsSwapMultiTrialCBMC = 59,         // Multiple-try CBMC Gibbs swap (cross-system move)
-    Count = 60
+    FractionalReinsertionCBMC = 60,       // CBMC reinsertion of a fractional molecule at its current lambda
+    Count = 61
   };
 
   /**
@@ -126,6 +127,10 @@ export struct Move
     Count
   };
 
+  /// The number of move types before 'FractionalReinsertionCBMC' was added: the length of the per-move arrays in
+  /// the binary-restart files written up to then.
+  static constexpr std::size_t countBeforeFractionalReinsertion = 60;
+
   static std::array<std::string, std::to_underlying(Move::Types::Count)> moveNames;
 
   ///< Display names for each Timing label (index by std::to_underlying(Timing)).
@@ -143,6 +148,7 @@ export inline std::unordered_set<Move::Types> componentMoves = {Move::Types::Tra
                                                                 Move::Types::TranslationRotationSmartMC,
                                                                 Move::Types::ReinsertionCBMC,    Move::Types::PartialReinsertionCBMC,
                                                                 Move::Types::ReinsertionMultiTrialCBMC,
+                                                                Move::Types::FractionalReinsertionCBMC,
                                                                 Move::Types::SwapMultiTrialCBMC,
                                                                 Move::Types::Pivot,
                                                                 Move::Types::PivotCBMC,

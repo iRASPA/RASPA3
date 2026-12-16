@@ -22,6 +22,12 @@ std::size_t System::randomMoleculeOfComponent(RandomNumber& random, std::size_t 
   return std::size_t(random.uniform() * static_cast<double>(numberOfMoleculesPerComponent[selectedComponent]));
 }
 
+std::size_t System::randomFractionalMoleculeOfComponent(RandomNumber& random, std::size_t selectedComponent)
+{
+  return std::size_t(random.uniform() *
+                     static_cast<double>(numberOfFractionalMoleculesPerComponent[selectedComponent]));
+}
+
 std::size_t System::randomIntegerMoleculeOfComponent(RandomNumber& random, std::size_t selectedComponent)
 {
   return numberOfFractionalMoleculesPerComponent[selectedComponent] +

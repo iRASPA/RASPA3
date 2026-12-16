@@ -27,6 +27,7 @@ import int3;
 import double3;
 import double3x3;
 import property_lambda_probability_histogram;
+import simulation_schedule;
 import mc_moves;
 import mc_moves_cputime;
 import mc_moves_statistics;
@@ -319,6 +320,7 @@ ReweightedHistogram::ReweightedHistogram(InputReader& reader)
       numberOfPreInitializationCycles(reader.numberOfPreInitializationCycles),
       numberOfInitializationCycles(reader.numberOfInitializationCycles),
       numberOfEquilibrationCycles(reader.numberOfEquilibrationCycles),
+      automaticEquilibration(reader.automaticEquilibration),
       printEvery(std::max(1uz, reader.printEvery)),
       optimizeMCMovesEvery(std::max(1uz, reader.optimizeMCMovesEvery)),
       rescaleWangLandauEvery(std::max(1uz, reader.rescaleWangLandauEvery)),
@@ -421,6 +423,7 @@ ReweightedHistogram::ReweightedHistogram(System templateSystem, std::vector<doub
       numberOfPreInitializationCycles(parameters.numberOfPreInitializationCycles),
       numberOfInitializationCycles(parameters.numberOfInitializationCycles),
       numberOfEquilibrationCycles(parameters.numberOfEquilibrationCycles),
+      automaticEquilibration(parameters.automaticEquilibration),
       printEvery(std::max(1uz, parameters.printEvery)),
       optimizeMCMovesEvery(std::max(1uz, parameters.optimizeMCMovesEvery)),
       rescaleWangLandauEvery(std::max(1uz, parameters.rescaleWangLandauEvery)),
@@ -530,6 +533,37 @@ void ReweightedHistogram::run()
   runStage(SimulationStage::Equilibration, numberOfEquilibrationCycles);
   runStage(SimulationStage::Production, numberOfProductionCycles);
   output();
+}
+
+bool ReweightedHistogram::equilibrationHasConverged() const
+{
+  return std::ranges::all_of(systems, [](const System& system)
+                             { return system.largestLambdaWangLandauFactor().value_or(0.0) <= lambdaWangLandauTarget; });
+}
+
+void ReweightedHistogram::writeAutomaticEquilibration()
+{
+  double largest = 0.0;
+  std::size_t unconverged = 0uz;
+  for (const System& system : systems)
+  {
+    const double factor = system.largestLambdaWangLandauFactor().value_or(0.0);
+    largest = std::max(largest, factor);
+    if (factor > lambdaWangLandauTarget) ++unconverged;
+  }
+  if (unconverged == 0uz)
+  {
+    std::print(stream, "Automatic equilibration converged: {} cycles, largest Wang-Landau factor {:.3e} (target {:.1e})\n",
+               numberOfEquilibrationCycles, largest, lambdaWangLandauTarget);
+  }
+  else
+  {
+    std::print(stream,
+               "WARNING: automatic equilibration reached its limit of {} cycles: the lambda bias of {} of {} replicas has\n"
+               "         not converged (largest Wang-Landau factor {:.3e}, target {:.1e})\n",
+               numberOfEquilibrationCycles, unconverged, systems.size(), largest, lambdaWangLandauTarget);
+  }
+  std::flush(stream);
 }
 
 void ReweightedHistogram::setup()
@@ -972,6 +1006,9 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
     std::flush(stream);
   }
 
+  const bool automatic = automaticEquilibration && stage == SimulationStage::Equilibration;
+  bool equilibrationEnded = false;
+
   // the stage wall time is added up to every checkpoint the barrier completion writes, so that a mid-stage or
   // shutdown restart file holds the time spent so far (it was only added once the stage loop had returned)
   std::chrono::steady_clock::time_point stageTimeMark = t1;
@@ -1001,12 +1038,19 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
 
   // one worker thread per replica; the barrier completion performs the swap sweeps and writes the
   // periodic binary restart file (all worker threads are parked, so the state is consistent)
-  auto onAllArrived = [this, &accumulateStageTime, stage, numberOfCycles]() noexcept
+  auto onAllArrived = [this, &accumulateStageTime, stage, numberOfCycles, automatic, &equilibrationEnded]() noexcept
   {
     const std::size_t completedCycles = checkpointCycle.load(std::memory_order_relaxed);
     if (parallelTemperingSwapEvery != 0uz && completedCycles % parallelTemperingSwapEvery == 0uz)
     {
       performSwapSweep(stage, numberOfCycles);
+    }
+    // an automatic equilibration ends for all threads at once, before the checkpoint below is written: the number
+    // of equilibration cycles becomes the number done
+    if (automatic && completedCycles % rescaleWangLandauEvery == 0uz && equilibrationHasConverged())
+    {
+      numberOfEquilibrationCycles = completedCycles;
+      equilibrationEnded = true;
     }
     const bool stopRequested = GracefulShutdown::requested();
     const bool binaryRestartDue =
@@ -1037,7 +1081,8 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
     for (std::size_t replicaId = 0; replicaId < numberOfReplicas; ++replicaId)
     {
       threads.emplace_back(
-          [this, replicaId, stage, numberOfCycles, stageCycleOffset, startCycle, &synchronizationPoint]()
+          [this, replicaId, stage, numberOfCycles, stageCycleOffset, startCycle, automatic, &equilibrationEnded,
+           &synchronizationPoint]()
           {
             System& system = systems[replicaId];
 
@@ -1167,15 +1212,15 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
               // Wang-Landau biasing-factor adjustment (all state is owned by this replica)
               if (stage == SimulationStage::Equilibration && (cycle + 1uz) % rescaleWangLandauEvery == 0uz)
               {
+                const PropertyLambdaProbabilityHistogram::WangLandauPhase adjust =
+                    automatic ? PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactorsWhenFlat
+                              : PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors;
                 for (Component& component : system.components)
                 {
-                  component.lambdaGC.WangLandauIteration(
-                      PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors);
+                  component.lambdaGC.WangLandauIteration(adjust);
                 }
-                system.pairSwapLambdaWangLandauIteration(
-                    PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors);
-                system.reactionLambdaWangLandauIteration(
-                    PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors);
+                system.pairSwapLambdaWangLandauIteration(adjust);
+                system.reactionLambdaWangLandauIteration(adjust);
               }
 
               if (cycle % printEvery == 0uz)
@@ -1220,13 +1265,16 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
                   writeBinaryRestartEvery != 0uz &&
                   ((cycle + 1uz) % writeBinaryRestartEvery == 0uz || cycle + 1uz == numberOfCycles);
               const bool shutdownCheckDue = (cycle + 1uz) % GracefulShutdown::checkEvery == 0uz;
-              if (swapDue || binaryRestartDue || shutdownCheckDue)
+              const bool convergenceCheckDue = automatic && (cycle + 1uz) % rescaleWangLandauEvery == 0uz;
+              if (swapDue || binaryRestartDue || shutdownCheckDue || convergenceCheckDue)
               {
                 if (replicaId == 0uz)
                 {
                   checkpointCycle.store(cycle + 1uz, std::memory_order_relaxed);
                 }
                 synchronizationPoint.arrive_and_wait();
+                // (written by the barrier completion only, while the threads are parked)
+                if (equilibrationEnded) break;
               }
             }
           });
@@ -1234,7 +1282,8 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
     // jthreads join on scope exit
   }
 
-  absoluteCycleOffset += numberOfCycles;
+  absoluteCycleOffset += equilibrationEnded ? numberOfEquilibrationCycles : numberOfCycles;
+  if (automatic) writeAutomaticEquilibration();
 
   accumulateStageTime();
 }
@@ -2981,6 +3030,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Reweig
   archive << rh.numberOfPreInitializationCycles;
   archive << rh.numberOfInitializationCycles;
   archive << rh.numberOfEquilibrationCycles;
+  archive << rh.automaticEquilibration;
 
   archive << rh.printEvery;
   archive << rh.optimizeMCMovesEvery;
@@ -3070,6 +3120,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ReweightedHi
   archive >> rh.numberOfPreInitializationCycles;
   archive >> rh.numberOfInitializationCycles;
   archive >> rh.numberOfEquilibrationCycles;
+  rh.automaticEquilibration = false;
+  if (versionNumber >= 2) archive >> rh.automaticEquilibration;
 
   archive >> rh.printEvery;
   archive >> rh.optimizeMCMovesEvery;

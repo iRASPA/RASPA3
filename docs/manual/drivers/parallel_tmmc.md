@@ -70,6 +70,22 @@ boundaries of the stages. The collection matrix is not reset between the
 equilibration and production stages, since its entries stay valid when the
 bias changes; the final distribution uses all of it.
 
+## Convergence of the bias
+
+Wang-Landau starts with a large step, which pushes a walker through the
+macrostates faster than a dense adsorbed phase relaxes. When production starts
+with such a step, \f$\ln\Pi\f$ at high loading comes out wrong, and neither a
+longer production nor the block errors show it. The step is halved each time the
+histogram of the window is flat, so the remedy is a longer equilibration:
+`"NumberOfEquilibrationCycles" : "auto"` goes on until the step of every window
+is at or below `"TMMCWangLandauTarget"` (default `1e-4`), with a limit of
+1,000,000 cycles. Argon in zeolites needed 200,000 to
+300,000 cycles for this. A window that reaches the target keeps its bias fixed
+in production. A window that does not continues to adapt
+its bias, and the output warns about it. The output lists the step of every
+window at the start of production. Compare isotherms, not only BET areas: the
+area can be right while the loading near saturation is not.
+
 ## Errors
 
 The error bars of \f$\ln\Pi\f$, and of everything derived from it, come from

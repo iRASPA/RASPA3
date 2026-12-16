@@ -93,6 +93,7 @@ MonteCarlo::MonteCarlo(InputReader& reader) noexcept
       numberOfPreInitializationCycles(reader.numberOfPreInitializationCycles),
       numberOfInitializationCycles(reader.numberOfInitializationCycles),
       numberOfEquilibrationCycles(reader.numberOfEquilibrationCycles),
+      automaticEquilibration(reader.automaticEquilibration),
       printEvery(std::max(1uz, reader.printEvery)),
       writeRestartEvery(reader.writeRestartEvery),
       writeBinaryRestartEvery(reader.writeBinaryRestartEvery),
@@ -114,6 +115,7 @@ MonteCarlo::MonteCarlo(const SimulationSchedule &schedule, const std::vector<Sys
       numberOfPreInitializationCycles(schedule.numberOfPreInitializationCycles),
       numberOfInitializationCycles(schedule.numberOfInitializationCycles),
       numberOfEquilibrationCycles(schedule.numberOfEquilibrationCycles),
+      automaticEquilibration(schedule.automaticEquilibration),
       printEvery(std::max(1uz, schedule.printEvery)),
       writeRestartEvery(schedule.writeRestartEvery),
       writeBinaryRestartEvery(schedule.writeBinaryRestartEvery),
@@ -578,7 +580,9 @@ void MonteCarlo::performCycle()
     // Keep the proposal parameters fixed until the block acceptance test. Complete the block
     // before adjusting move sizes or starting production, even if it extends past the cycle.
     const bool finishBeforeBoundary = equilibration &&
-        (currentCycle % optimizeMCMovesEvery == 0 || currentCycle + 1 == numberOfEquilibrationCycles);
+        (currentCycle % optimizeMCMovesEvery == 0 || currentCycle + 1 == numberOfEquilibrationCycles ||
+         // (an automatic equilibration can end here)
+         (automaticEquilibration && (currentCycle + 1) % rescaleWangLandauEvery == 0));
 
     if (blockLength || mbxBlockClock.candidate)
     {
@@ -1099,7 +1103,10 @@ void MonteCarlo::equilibrate(std::function<void()> call_back_function, std::size
     performCycle();
 
     // the molecule count of the second half of the equilibration sets the length of a production cycle
-    if (currentCycle >= numberOfEquilibrationCycles / 2uz)
+    // (the length of an automatic equilibration is not known yet: the count restarts at every power of two, which
+    // leaves at most the second half)
+    if (automaticEquilibration && std::has_single_bit(currentCycle)) productionCycleLength.clear();
+    if (automaticEquilibration || currentCycle >= numberOfEquilibrationCycles / 2uz)
     {
       productionCycleLength.sample(std::transform_reduce(
           systems.begin(), systems.end(), 0uz, std::plus<>{},
@@ -1153,24 +1160,23 @@ void MonteCarlo::equilibrate(std::function<void()> call_back_function, std::size
 
     if ((currentCycle + 1uz) % rescaleWangLandauEvery == 0uz)
     {
+      const PropertyLambdaProbabilityHistogram::WangLandauPhase adjust =
+          automaticEquilibration ? PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactorsWhenFlat
+                                 : PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors;
       for (std::size_t system_id{0}; System& system : systems)
       {
         for (Component& component : system.components)
         {
-          component.lambdaGC.WangLandauIteration(
-              PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors);
+          component.lambdaGC.WangLandauIteration(adjust);
           if (component.usesGibbsConventionalCFCMC())
           {
-            component.lambdaGibbs.WangLandauIteration(
-                PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors, true);
+            component.lambdaGibbs.WangLandauIteration(adjust, true);
           }
         }
 
-        system.pairSwapLambdaWangLandauIteration(
-            PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors);
+        system.pairSwapLambdaWangLandauIteration(adjust);
 
-        system.reactionLambdaWangLandauIteration(
-            PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors);
+        system.reactionLambdaWangLandauIteration(adjust);
 
         if (outputToFiles)
         {
@@ -1190,6 +1196,33 @@ void MonteCarlo::equilibrate(std::function<void()> call_back_function, std::size
         }
 
         ++system_id;
+      }
+    }
+
+    if (automaticEquilibration)
+    {
+      double largest = 0.0;
+      for (const System& system : systems)
+      {
+        largest = std::max(largest, system.largestLambdaWangLandauFactor().value_or(0.0));
+      }
+      const bool converged = largest <= lambdaWangLandauTarget;
+      // the stage ends with this cycle (before the checkpoint below is written)
+      if (converged && (currentCycle + 1uz) % rescaleWangLandauEvery == 0uz)
+      {
+        numberOfEquilibrationCycles = currentCycle + 1uz;
+      }
+      if (outputToFiles && currentCycle + 1uz == numberOfEquilibrationCycles)
+      {
+        for (std::ofstream& file : streams)
+        {
+          std::ostream stream(file.rdbuf());
+          std::print(stream, "{}: {} cycles, largest Wang-Landau factor of the lambda bias {:.3e} (target {:.1e})\n\n",
+                     converged ? "Automatic equilibration converged"
+                               : "WARNING: automatic equilibration reached its limit, the lambda bias has NOT converged",
+                     numberOfEquilibrationCycles, largest, lambdaWangLandauTarget);
+          std::flush(stream);
+        }
       }
     }
 
@@ -1790,7 +1823,8 @@ void MonteCarlo::output()
 Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const MonteCarlo& mc)
 {
   // Only an unfinished proposal needs the extra clock fields. Keep ordinary archives readable by v3.
-  const std::uint64_t archiveVersion = mc.mbxBlockClock.candidate ? mc.versionNumber : 3;
+  // (and only an automatic equilibration its flag)
+  const std::uint64_t archiveVersion = mc.automaticEquilibration ? mc.versionNumber : mc.mbxBlockClock.candidate ? 4 : 3;
   archive << archiveVersion;
 
   archive << mc.outputToFiles;
@@ -1800,6 +1834,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const MonteC
   archive << mc.numberOfPreInitializationCycles;
   archive << mc.numberOfInitializationCycles;
   archive << mc.numberOfEquilibrationCycles;
+  if (archiveVersion >= 5) archive << mc.automaticEquilibration;
   archive << mc.numberOfSteps;
 
   archive << mc.printEvery;
@@ -1891,6 +1926,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarlo& 
   archive >> mc.numberOfPreInitializationCycles;
   archive >> mc.numberOfInitializationCycles;
   archive >> mc.numberOfEquilibrationCycles;
+  mc.automaticEquilibration = false;
+  if (versionNumber >= 5) archive >> mc.automaticEquilibration;
   archive >> mc.numberOfSteps;
 
   archive >> mc.printEvery;

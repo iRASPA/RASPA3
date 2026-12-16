@@ -25,6 +25,7 @@ the [Commands](\ref commands) page for the full input documentation.
   * [Translation-rotation smart MC](#translation-rotation-smart-mc)
 * [Configurational-bias moves](#configurational-bias-moves)
   * [Reinsertion (CBMC)](#reinsertion-cbmc)
+  * [Fractional reinsertion (CBMC)](#fractional-reinsertion-cbmc)
   * [Reinsertion multi-trial (CBMC)](#reinsertion-multi-trial-cbmc)
   * [Partial reinsertion (CBMC)](#partial-reinsertion-cbmc)
   * [Identity change (CBMC)](#identity-change-cbmc)
@@ -653,6 +654,23 @@ new sampling scheme for flexible chains*, Mol. Phys. **75**, 59-70 (1992).
 D. Frenkel, G.C.A.M. Mooij, and B. Smit, *Novel scheme to study structural and
 thermal properties of continuously deformable molecules*, J. Phys.: Condens.
 Matter **4**, 3053-3076 (1992). <https://doi.org/10.1088/0953-8984/4/12/006>
+
+### Fractional reinsertion (CBMC) <a name="fractional-reinsertion-cbmc"></a>
+
+Keyword: `"FractionalReinsertionProbability"` (component move)
+
+The [reinsertion](#reinsertion-cbmc) of a fractional molecule of the CFCMC
+moves, at its current \f$\lambda\f$. One of the fractional molecules of the
+component is chosen at random; the molecule counts and \f$\lambda\f$ do not
+change, so the reverse move chooses it with the same probability and the
+acceptance rule is that of the reinsertion, with the interactions of the
+molecule scaled by \f$\lambda\f$. Without a fractional molecule (also a Gibbs
+box that does not hold it at the moment) nothing is done.
+
+Useful for: CFCMC swaps at high loading. The other single-molecule moves choose
+among all molecules of the component and reach the fractional one only once in
+\f$N+1\f$ times. A fractional molecule is created at \f$\lambda=0\f$, where it may
+overlap with other atoms, and has to find a free site while \f$\lambda\f$ grows.
 
 ### Reinsertion multi-trial (CBMC) <a name="reinsertion-multi-trial-cbmc"></a>
 

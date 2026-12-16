@@ -35,9 +35,9 @@ import mc_moves_move_types;
 import mc_moves_cputime;
 
 std::optional<RunningEnergy> MC_Moves::reinsertionMove(RandomNumber &random, System &system,
-                                                       std::size_t selectedComponent, std::size_t selectedMolecule)
+                                                       std::size_t selectedComponent, std::size_t selectedMolecule,
+                                                       Move::Types move)
 {
-  Move::Types move = Move::Types::ReinsertionCBMC;
   MBXStageOneScope stageOne(&system, move,
                             [&] {
                               return system.usesMBX() && !system.mbxBlockClassicalActive &&

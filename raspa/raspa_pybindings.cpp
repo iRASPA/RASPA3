@@ -487,6 +487,7 @@ const std::vector<std::pair<const char*, Move::Types>> moveTypeNames = {
     {"SWAP_MULTI_TRIAL_CBMC", Move::Types::SwapMultiTrialCBMC},
     {"REINSERTION_MULTI_TRIAL_CBMC", Move::Types::ReinsertionMultiTrialCBMC},
     {"GIBBS_SWAP_MULTI_TRIAL_CBMC", Move::Types::GibbsSwapMultiTrialCBMC},
+    {"FRACTIONAL_REINSERTION_CBMC", Move::Types::FractionalReinsertionCBMC},
 };
 
 // two probabilities had a shorter keyword before every move had one

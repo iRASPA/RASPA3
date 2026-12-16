@@ -1317,6 +1317,43 @@ std::uint8_t System::fractionalSlotDUdlambdaGroupId(std::size_t componentId, std
   return components[componentId].lambdaGC.dUdlambdaGroupId;
 }
 
+std::optional<double> System::largestLambdaWangLandauFactor() const
+{
+  std::optional<double> largest{};
+  const auto include = [&largest](const PropertyLambdaProbabilityHistogram& histogram)
+  { largest = std::max(largest.value_or(0.0), histogram.WangLandauScalingFactor); };
+
+  for (std::size_t componentId = 0; componentId < components.size(); ++componentId)
+  {
+    const Component& component = components[componentId];
+    const auto includeUnlessPinned = [&](const PropertyLambdaProbabilityHistogram& histogram)
+    {
+      if (component.fixedLambdaBin.has_value() && &component.fixedLambdaHistogram() == &histogram) return;
+      include(histogram);
+    };
+    if (usesGCLambda(componentId) && !tmmcOwnsGCLambda(componentId)) includeUnlessPinned(component.lambdaGC);
+    if (component.usesGibbsConventionalCFCMC()) includeUnlessPinned(component.lambdaGibbs);
+    if (componentDrivesPairSwapLambda(componentId, Move::Types::PairSwapCFCMC))
+      includeUnlessPinned(component.lambdaPairSwap);
+    if (componentDrivesPairSwapLambda(componentId, Move::Types::PairSwapCBCFCMC))
+      includeUnlessPinned(component.lambdaPairSwapCB);
+    if (componentDrivesGroupSwapLambda(componentId, Move::Types::GroupSwapCFCMC))
+      includeUnlessPinned(component.lambdaGroupSwap);
+    if (componentDrivesGroupSwapLambda(componentId, Move::Types::GroupSwapCBCFCMC))
+      includeUnlessPinned(component.lambdaGroupSwapCB);
+  }
+  if (usesReactionConventionalCFCMC())
+  {
+    for (const Reaction& reaction : reactions.list)
+    {
+      if (!reaction.isSerialRxCFC() && !reaction.isParallelRxCFC()) continue;
+      include(reaction.lambda);
+      if (reaction.isSerialRxCFC()) include(reaction.lambdaProductSide);
+    }
+  }
+  return largest;
+}
+
 // The pairSwapLambda* bookkeeping functions cover both the ion-pair and the group CFCMC lambda
 // histograms (they share the same lifecycle: Wang-Landau, occupancy, normalization, biasing files).
 void System::pairSwapLambdaWangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase phase) noexcept

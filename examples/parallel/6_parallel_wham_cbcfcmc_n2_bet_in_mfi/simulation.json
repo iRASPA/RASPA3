@@ -1,7 +1,7 @@
 {
   "SimulationType" : "ReweightedHistogram",
   "NumberOfInitializationCycles" : 10000,
-  "NumberOfEquilibrationCycles" : 20000,
+  "NumberOfEquilibrationCycles" : "auto",
   "NumberOfProductionCycles" : 50000,
   "PrintEvery" : 5000,
   "ParallelTemperingSwapEvery" : 10,
@@ -34,6 +34,7 @@
       "TranslationProbability" : 0.5,
       "RotationProbability" : 0.5,
       "ReinsertionProbability" : 0.5,
+      "FractionalReinsertionProbability" : 1.0,
       "CFCMC_CBMC_SwapProbability" : 1.0,
       "BlockingPockets" : "auto",
       "CreateNumberOfMolecules" : 0

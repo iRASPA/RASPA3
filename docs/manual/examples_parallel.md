@@ -284,7 +284,7 @@ Run from `examples/parallel/6_parallel_wham_cbcfcmc_n2_bet_in_mfi`:
 {
   "SimulationType" : "ReweightedHistogram",
   "NumberOfInitializationCycles" : 5000,
-  "NumberOfEquilibrationCycles" : 20000,
+  "NumberOfEquilibrationCycles" : "auto",
   "NumberOfProductionCycles" : 40000,
   "PrintEvery" : 5000,
   "ParallelTemperingSwapEvery" : 10,
@@ -317,6 +317,7 @@ Run from `examples/parallel/6_parallel_wham_cbcfcmc_n2_bet_in_mfi`:
       "TranslationProbability" : 0.5,
       "RotationProbability" : 0.5,
       "ReinsertionProbability" : 0.5,
+      "FractionalReinsertionProbability" : 1.0,
       "CFCMC_CBMC_SwapProbability" : 1.0,
       "BlockingPockets" : "auto",
       "CreateNumberOfMolecules" : 0
@@ -338,7 +339,7 @@ Run from `examples/parallel/7_parallel_tmmc_cbmc_n2_bet_in_mfi`:
 {
   "SimulationType" : "ParallelTMMC",
   "NumberOfInitializationCycles" : 5000,
-  "NumberOfEquilibrationCycles" : 20000,
+  "NumberOfEquilibrationCycles" : "auto",
   "NumberOfProductionCycles" : 40000,
   "PrintEvery" : 5000,
   "NumberOfWindows" : 16,
@@ -389,7 +390,7 @@ Run from `examples/parallel/8_parallel_tmmc_cbcfcmc_n2_bet_in_mfi`:
 {
   "SimulationType" : "ParallelTMMC",
   "NumberOfInitializationCycles" : 5000,
-  "NumberOfEquilibrationCycles" : 20000,
+  "NumberOfEquilibrationCycles" : "auto",
   "NumberOfProductionCycles" : 40000,
   "PrintEvery" : 5000,
   "NumberOfWindows" : 16,
@@ -421,6 +422,7 @@ Run from `examples/parallel/8_parallel_tmmc_cbcfcmc_n2_bet_in_mfi`:
       "TranslationProbability" : 1.0,
       "RotationProbability" : 1.0,
       "ReinsertionProbability" : 2.0,
+      "FractionalReinsertionProbability" : 3.0,
       "CFCMC_CBMC_SwapProbability" : 2.0,
       "BlockingPockets" : "auto",
       "CreateNumberOfMolecules" : 0

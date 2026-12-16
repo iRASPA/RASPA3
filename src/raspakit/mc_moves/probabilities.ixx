@@ -10,7 +10,7 @@ import mc_moves_move_types;
 
 export struct MCMoveProbabilities
 {
-  std::uint64_t versionNumber{1};
+  std::uint64_t versionNumber{2};  ///< (2: the move 'FractionalReinsertionCBMC')
 
   bool operator==(MCMoveProbabilities const &) const = default;
 

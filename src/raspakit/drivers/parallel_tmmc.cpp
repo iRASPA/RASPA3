@@ -27,6 +27,7 @@ import int3;
 import double3;
 import double3x3;
 import property_lambda_probability_histogram;
+import simulation_schedule;
 import transition_matrix;
 import mc_moves;
 import mc_moves_move_types;
@@ -325,6 +326,8 @@ ParallelTMMC::ParallelTMMC(InputReader& reader)
       numberOfPreInitializationCycles(reader.numberOfPreInitializationCycles),
       numberOfInitializationCycles(reader.numberOfInitializationCycles),
       numberOfEquilibrationCycles(reader.numberOfEquilibrationCycles),
+      automaticEquilibration(reader.automaticEquilibration),
+      wangLandauTarget(reader.tmmcWangLandauTarget),
       printEvery(std::max(1uz, reader.printEvery)),
       optimizeMCMovesEvery(std::max(1uz, reader.optimizeMCMovesEvery)),
       rescaleWangLandauEvery(std::max(1uz, reader.rescaleWangLandauEvery)),
@@ -406,6 +409,8 @@ ParallelTMMC::ParallelTMMC(System templateSystem, std::vector<double> temperatur
       numberOfPreInitializationCycles(parameters.numberOfPreInitializationCycles),
       numberOfInitializationCycles(parameters.numberOfInitializationCycles),
       numberOfEquilibrationCycles(parameters.numberOfEquilibrationCycles),
+      automaticEquilibration(parameters.automaticEquilibration),
+      wangLandauTarget(parameters.wangLandauTarget),
       printEvery(std::max(1uz, parameters.printEvery)),
       optimizeMCMovesEvery(std::max(1uz, parameters.optimizeMCMovesEvery)),
       rescaleWangLandauEvery(std::max(1uz, parameters.rescaleWangLandauEvery)),
@@ -637,6 +642,33 @@ void ParallelTMMC::run()
   output();
 }
 
+bool ParallelTMMC::equilibrationHasConverged() const
+{
+  return std::ranges::all_of(systems, [this](const System& system)
+                             { return system.tmmc.wangLandauFactor <= wangLandauTarget; });
+}
+
+void ParallelTMMC::writeAutomaticEquilibration()
+{
+  // (the Wang-Landau step of every window is listed at the start of production)
+  std::print(stream, "{} {} cycles\n",
+             equilibrationHasConverged()
+                 ? "Automatic equilibration: the bias of every window converged after"
+                 : "WARNING: automatic equilibration reached its limit before the bias of every window converged:",
+             numberOfEquilibrationCycles);
+  std::flush(stream);
+}
+
+std::vector<std::size_t> ParallelTMMC::unconvergedWalkers() const
+{
+  std::vector<std::size_t> walkers;
+  for (std::size_t walkerId = 0; walkerId < equilibrationWangLandauSteps.size(); ++walkerId)
+  {
+    if (equilibrationWangLandauSteps[walkerId] > wangLandauTarget) walkers.push_back(walkerId);
+  }
+  return walkers;
+}
+
 void ParallelTMMC::setup()
 {
   System::requireWithoutMBX(systems, "ParallelTMMC");
@@ -822,6 +854,14 @@ void ParallelTMMC::setup()
       std::print(stream,
                  "Lambda bins per molecule count:              {} (macrostate is (N, λ); isotherm uses λ = 0)\n",
                  systems.front().tmmc.lambdaBinCount());
+      const Component& tracked = systems.front().components[systems.front().tmmcComponent()];
+      if (!(tracked.mc_moves_probabilities.getProbability(Move::Types::FractionalReinsertionCBMC) > 0.0))
+      {
+        std::print(stream,
+                   "    WARNING: the fractional molecule of '{}' is hardly ever moved at high loading: without\n"
+                   "             'FractionalReinsertionProbability' ln Pi, the isotherm and the BET area can be badly wrong\n",
+                   tracked.name);
+      }
     }
     std::print(stream, "Bias update every:                           {} steps\n", systems.front().tmmc.updateTMEvery);
     std::print(stream, "Isotherm/coexistence pressure scan:          {:.5e} - {:.5e} [Pa], {} log-spaced points\n\n",
@@ -1003,7 +1043,8 @@ void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stag
     {
       // While Wang-Landau owns the bias (initialization, equilibration, first quarter of
       // production) it drives the walk and adjustBias only keeps ln Pi current for the
-      // statistics files. After switchToTMBias (rest of production) visitWangLandau is inert
+      // statistics files. A window that converged in equilibration keeps that bias, fixed, for
+      // all of production: visitWangLandau then changes nothing. Otherwise, after switchToTMBias (rest of production) visitWangLandau is inert
       // and adjustBias re-derives the flattening bias from the growing collection matrix
       // every 'tmmcUpdateEvery' steps. Either way the estimate is safe: the collection matrix
       // is built from the unbiased acceptance probabilities, so whatever bias makes the walk
@@ -1077,6 +1118,7 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
   {
     productionStartCollectionMatrices.resize(systems.size());
     productionStartHistograms.resize(systems.size());
+    equilibrationWangLandauSteps.assign(systems.size(), 0.0);
     for (std::size_t walkerId = 0; walkerId < systems.size(); ++walkerId)
     {
       System& system = systems[walkerId];
@@ -1093,6 +1135,13 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
       // bias switches to the transition-matrix bias -ln Pi derived from those clean rows,
       // flattening the walk so every macrostate collects comparable statistics (Errington/Shen
       // hybrid; the switch happens inside the walker threads at wangLandauProductionCycles).
+      //
+      // That quarter is only as good as the Wang-Landau step it starts with: a large step drives the
+      // walk over N faster than the adsorbed phase relaxes, and the increments of ln Pi at high
+      // loading come out systematically too low however long production is. A window whose step
+      // became small in equilibration has a converged bias: it is fixed here and stays as it is.
+      equilibrationWangLandauSteps[walkerId] = system.tmmc.wangLandauFactor;
+      if (system.tmmc.wangLandauFactor <= wangLandauTarget) system.tmmc.fixWangLandauBias();
       system.tmmc.clearStatisticsKeepBias();
       productionStartCollectionMatrices[walkerId] = system.tmmc.cmatrix;
       productionStartHistograms[walkerId] = system.tmmc.histogram;
@@ -1129,6 +1178,29 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
                                        : (stage == SimulationStage::Initialization)  ? "Initialization"
                                        : (stage == SimulationStage::Equilibration)   ? "Equilibration"
                                                                                      : "Production";
+    if (startCycle == 0uz && stage == SimulationStage::Production)
+    {
+      std::print(stream, "\nWang-Landau step of the macrostate bias after {} equilibration cycles (target {:.1e})\n",
+                 numberOfEquilibrationCycles, wangLandauTarget);
+      for (std::size_t walkerId = 0; walkerId < systems.size(); ++walkerId)
+      {
+        const bool fixed = systems[walkerId].tmmc.wangLandauBiasIsFixed();
+        std::print(stream, "    walker {:4d} (temperature {:10.4f} [K], window [{}, {}]): {:.3e}, {}\n", walkerId,
+                   systems[walkerId].temperature, systems[walkerId].tmmc.minMacrostate,
+                   systems[walkerId].tmmc.maxMacrostate, equilibrationWangLandauSteps[walkerId],
+                   fixed ? "bias fixed in production" : "NOT converged, bias still adapts in production");
+        outputJson["output"]["tmmc"]["wangLandau"][walkerId] = {{"step", equilibrationWangLandauSteps[walkerId]},
+                                                                {"target", wangLandauTarget},
+                                                                {"fixedInProduction", fixed}};
+      }
+      if (!unconvergedWalkers().empty())
+      {
+        std::print(stream,
+                   "    WARNING: the bias of {} of {} windows has not converged: ln Pi can be wrong there without large\n"
+                   "             block errors. Use 'NumberOfEquilibrationCycles' 'auto' or raise it (now {}).\n",
+                   unconvergedWalkers().size(), systems.size(), numberOfEquilibrationCycles);
+      }
+    }
     if (startCycle == 0uz)
     {
       std::print(stream, "\n{} stage: {} cycles on {} walkers/threads\n", stageName, numberOfCycles, numberOfWalkers);
@@ -1142,6 +1214,9 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
   }
 
   const std::size_t stageCycleOffset = absoluteCycleOffset;
+
+  const bool automatic = automaticEquilibration && stage == SimulationStage::Equilibration;
+  bool equilibrationEnded = false;
 
   // the stage wall time is added up to every checkpoint the barrier completion writes, so that a mid-stage or
   // shutdown restart file holds the time spent so far (it was only added once the stage loop had returned)
@@ -1174,9 +1249,16 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
   // binary-restart checkpoint (every walker runs the same cycle count, so they all agree on when
   // a checkpoint is due). The completion runs while all worker threads are parked, so the full
   // driver state is consistent. With 'writeBinaryRestartEvery' disabled the barrier is never used.
-  auto onAllArrived = [this, &accumulateStageTime, numberOfCycles]() noexcept
+  auto onAllArrived = [this, &accumulateStageTime, numberOfCycles, automatic, &equilibrationEnded]() noexcept
   {
     const std::size_t completedCycles = checkpointCycle.load(std::memory_order_relaxed);
+    // an automatic equilibration ends for all threads at once, before the checkpoint below is written: the number
+    // of equilibration cycles becomes the number done
+    if (automatic && completedCycles % rescaleWangLandauEvery == 0uz && equilibrationHasConverged())
+    {
+      numberOfEquilibrationCycles = completedCycles;
+      equilibrationEnded = true;
+    }
     const bool stopRequested = GracefulShutdown::requested();
     const bool binaryRestartDue = writeBinaryRestartEvery != 0uz && (completedCycles % writeBinaryRestartEvery == 0uz ||
                                                                      completedCycles == numberOfCycles);
@@ -1204,7 +1286,8 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     for (std::size_t walkerId = 0; walkerId < numberOfWalkers; ++walkerId)
     {
       threads.emplace_back(
-          [this, walkerId, stage, numberOfCycles, stageCycleOffset, startCycle, &synchronizationPoint]()
+          [this, walkerId, stage, numberOfCycles, stageCycleOffset, startCycle, automatic, &equilibrationEnded,
+           &synchronizationPoint]()
           {
             System& system = systems[walkerId];
 
@@ -1220,6 +1303,7 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
             // snapshot count restores the current block on a resume from a binary restart
             std::size_t currentBlock = blockCollectionMatrices[walkerId].size();
 
+            // (a window whose bias converged in equilibration keeps it fixed and never switches)
             // first quarter of production: Wang-Landau keeps exploring the window while the
             // freshly reset collection matrix fills with relaxed-configuration statistics;
             // afterwards the bias becomes the transition-matrix bias -ln Pi derived from those
@@ -1237,7 +1321,7 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
             {
               if (stage == SimulationStage::Production)
               {
-                if (cycle == wangLandauProductionCycles)
+                if (cycle == wangLandauProductionCycles && !system.tmmc.wangLandauBiasIsFixed())
                 {
                   system.tmmc.switchToTMBias();
                 }
@@ -1370,13 +1454,16 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
                   writeBinaryRestartEvery != 0uz &&
                   ((cycle + 1uz) % writeBinaryRestartEvery == 0uz || cycle + 1uz == numberOfCycles);
               const bool shutdownCheckDue = (cycle + 1uz) % GracefulShutdown::checkEvery == 0uz;
-              if (binaryRestartDue || shutdownCheckDue)
+              const bool convergenceCheckDue = automatic && (cycle + 1uz) % rescaleWangLandauEvery == 0uz;
+              if (binaryRestartDue || shutdownCheckDue || convergenceCheckDue)
               {
                 if (walkerId == 0uz)
                 {
                   checkpointCycle.store(cycle + 1uz, std::memory_order_relaxed);
                 }
                 synchronizationPoint.arrive_and_wait();
+                // (written by the barrier completion only, while the threads are parked)
+                if (equilibrationEnded) break;
               }
             }
 
@@ -1390,7 +1477,8 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     // jthreads join on scope exit
   }
 
-  absoluteCycleOffset += numberOfCycles;
+  absoluteCycleOffset += equilibrationEnded ? numberOfEquilibrationCycles : numberOfCycles;
+  if (automatic) writeAutomaticEquilibration();
 
   accumulateStageTime();
 }
@@ -1864,6 +1952,23 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
                    "    WARNING: poorly converged increments out of N = {}: block error above {}, or not measured in\n"
                    "             every block. The isotherms and the BET area are not reliable; run longer.\n",
                    ranges(poor), poorlyConvergedIncrementError);
+      }
+      {
+        std::string windows;
+        for (const std::size_t walkerId : unconvergedWalkers())
+        {
+          if (walkerId / numberOfWindows != temperatureIndex) continue;
+          windows += std::format("{}[{}, {}]", windows.empty() ? "" : ", ", systems[walkerId].tmmc.minMacrostate,
+                                 systems[walkerId].tmmc.maxMacrostate);
+        }
+        if (!windows.empty())
+        {
+          std::print(stream,
+                     "    WARNING: production started before the bias had converged in the windows {}:\n"
+                     "             ln Pi can be wrong there without large block errors. Raise\n"
+                     "             'NumberOfEquilibrationCycles'.\n",
+                     windows);
+        }
       }
       std::print(stream, "\n");
     }
@@ -2696,6 +2801,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Parall
   archive << ptmmc.numberOfPreInitializationCycles;
   archive << ptmmc.numberOfInitializationCycles;
   archive << ptmmc.numberOfEquilibrationCycles;
+  archive << ptmmc.automaticEquilibration;
 
   archive << ptmmc.printEvery;
   archive << ptmmc.optimizeMCMovesEvery;
@@ -2754,6 +2860,9 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Parall
     archive << jsons;
   }
 
+  archive << ptmmc.wangLandauTarget;
+  archive << ptmmc.equilibrationWangLandauSteps;
+
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
 
   return archive;
@@ -2776,6 +2885,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
   archive >> ptmmc.numberOfPreInitializationCycles;
   archive >> ptmmc.numberOfInitializationCycles;
   archive >> ptmmc.numberOfEquilibrationCycles;
+  ptmmc.automaticEquilibration = false;
+  if (versionNumber >= 3) archive >> ptmmc.automaticEquilibration;
 
   archive >> ptmmc.printEvery;
   archive >> ptmmc.optimizeMCMovesEvery;
@@ -2848,6 +2959,13 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
   archive >> jsons;
   ptmmc.walkerJsons.clear();
   for (const std::string& walkerJson : jsons) ptmmc.walkerJsons.push_back(nlohmann::json::parse(walkerJson));
+
+  // (an older file: the target stays that of the input)
+  if (versionNumber >= 3)
+  {
+    archive >> ptmmc.wangLandauTarget;
+    archive >> ptmmc.equilibrationWangLandauSteps;
+  }
 
   std::uint64_t magicNumber;
   archive >> magicNumber;

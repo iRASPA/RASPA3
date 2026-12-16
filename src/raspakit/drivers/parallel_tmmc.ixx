@@ -62,6 +62,8 @@ export struct ParallelTMMCParameters
   std::size_t numberOfPreInitializationCycles{0};
   std::size_t numberOfInitializationCycles{5000};
   std::size_t numberOfEquilibrationCycles{5000};
+  /// A window whose Wang-Landau step ln f is at or below this after equilibration keeps its bias fixed.
+  double wangLandauTarget{1.0e-4};
   std::size_t printEvery{5000};
   std::size_t optimizeMCMovesEvery{5000};
   std::size_t rescaleWangLandauEvery{5000};
@@ -75,6 +77,8 @@ export struct ParallelTMMCParameters
   /// Cap on unbiased GCMC occupancy scouts (BET auto N_max).
   std::size_t betScoutMaximumCycles{15000};
   std::optional<std::size_t> randomSeed{};
+  /// End the equilibration when the bias has converged; 'numberOfEquilibrationCycles' is then the limit.
+  bool automaticEquilibration{false};
 };
 
 /**
@@ -158,7 +162,7 @@ export struct ParallelTMMC
   ParallelTMMC(System templateSystem, std::vector<double> temperatures,
                ParallelTMMCParameters parameters = {});
 
-  std::uint64_t versionNumber{2};  ///< Version number for serialization.
+  std::uint64_t versionNumber{3};  ///< Version number for serialization (3: the Wang-Landau steps).
 
   RandomNumber random;  ///< Random number generator (seeding).
 
@@ -166,6 +170,13 @@ export struct ParallelTMMC
   std::size_t numberOfPreInitializationCycles;  ///< Number of pre-initialization cycles.
   std::size_t numberOfInitializationCycles;     ///< Number of initialization cycles.
   std::size_t numberOfEquilibrationCycles;      ///< Number of equilibration cycles.
+  /// The equilibration ends when the bias has converged. 'numberOfEquilibrationCycles' is the limit until then,
+  /// and becomes the number of cycles that were done.
+  bool automaticEquilibration{false};
+  /// 'TMMCWangLandauTarget': the Wang-Landau step at or below which the bias of a window counts as converged.
+  double wangLandauTarget{1.0e-4};
+  /// The Wang-Landau step of every walker at the end of equilibration (empty before production).
+  std::vector<double> equilibrationWangLandauSteps;
 
   std::size_t printEvery;               ///< Frequency of printing status reports.
   std::size_t optimizeMCMovesEvery;     ///< Frequency of optimizing MC moves.
@@ -271,11 +282,19 @@ export struct ParallelTMMC
    */
   void run();
 
+  /// Whether the bias has converged in every window: the end of an automatic equilibration.
+  bool equilibrationHasConverged() const;
+  /// Reports how an automatic equilibration ended.
+  void writeAutomaticEquilibration();
+
   /**
    * \brief Sets up the walkers (grows the initial configurations into their windows in parallel),
    *        the output files and the interpolation grids.
    */
   void setup();
+
+  /// The walkers whose Wang-Landau step was above the target when production started.
+  std::vector<std::size_t> unconvergedWalkers() const;
 
   /**
    * \brief Runs one simulation stage: every walker in its own thread (the walkers are fully

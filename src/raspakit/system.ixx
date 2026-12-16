@@ -1578,6 +1578,8 @@ export struct System
   [[nodiscard]] bool serialGibbsCFCMCFitsTMMC(std::size_t componentId) const { return !tmmcTracks(componentId); }
   std::size_t randomMoleculeOfComponent(RandomNumber& random, std::size_t selectedComponent);
   std::size_t randomIntegerMoleculeOfComponent(RandomNumber& random, std::size_t selectedComponent);
+  /// A random fractional molecule of the component (they come before the integer molecules); there must be one.
+  std::size_t randomFractionalMoleculeOfComponent(RandomNumber& random, std::size_t selectedComponent);
 
   std::size_t globalIndexOfComponentAndMolecule(std::size_t selectedComponent, std::size_t selectedMolecule);
 
@@ -1881,7 +1883,8 @@ export struct System
         Move::Types::PairSwapCFCMC, Move::Types::PairSwapCBCFCMC, Move::Types::GroupSwap, Move::Types::GroupSwapCBMC,
         Move::Types::GroupSwapCFCMC, Move::Types::GroupSwapCBCFCMC, Move::Types::DoubleBridging};
     static constexpr std::array teleportingMoves{Move::Types::RandomTranslation, Move::Types::ReinsertionCBMC,
-                                                 Move::Types::ReinsertionMultiTrialCBMC};
+                                                 Move::Types::ReinsertionMultiTrialCBMC,
+                                                 Move::Types::FractionalReinsertionCBMC};
     for (const Component& component : components)
     {
       if (std::ranges::any_of(componentMoves, [&](Move::Types move)
@@ -2308,6 +2311,9 @@ export struct System
   void assignDUdlambdaGroups();
   [[nodiscard]] std::uint8_t fractionalSlotDUdlambdaGroupId(std::size_t componentId,
                                                             std::size_t slotIndex) const noexcept;
+  /// The largest Wang-Landau scaling factor of the lambda biases that are walked in this system (a pinned lambda
+  /// has none); empty without such a bias. A lambda on the chain of a transition matrix is not among them.
+  [[nodiscard]] std::optional<double> largestLambdaWangLandauFactor() const;
   void pairSwapLambdaWangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase phase) noexcept;
   void pairSwapLambdaSampleOccupancy() noexcept;
   void pairSwapLambdaClearBookkeeping() noexcept;

@@ -6,6 +6,7 @@ add_executable(unit_tests_raspa3
   simulation_setup_fixes.cpp
   property_sampling_fixes.cpp
   mc_fractional_molecule_order.cpp
+  mc_fractional_reinsertion.cpp
   mc_gibbs_drift.cpp
   mc_identity_switch_drift.cpp
   mc_identity_move_statistics.cpp
@@ -49,6 +50,8 @@ add_executable(unit_tests_raspa3
   dctst_moves.cpp
   tmmc_component_tracking.cpp
   tmmc_restart_state.cpp
+  automatic_equilibration.cpp
+  parallel_tmmc_converged_bias.cpp
   parallel_tmmc_wang_landau_switch.cpp
   transition_matrix_bookkeeping.cpp
   system_mole_fractions.cpp

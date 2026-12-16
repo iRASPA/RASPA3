@@ -143,7 +143,7 @@ export struct MonteCarlo
              std::optional<std::size_t> randomSeed, std::size_t numberOfBlocks, bool outputToFiles);
 
   std::uint64_t versionNumber{
-      4};  ///< Version 4 records the classical reference and numerical modes of an unfinished MBX block.
+      5};  ///< Version 5: an automatic equilibration. Version 4 records the classical reference and numerical modes of an unfinished MBX block.
 
   bool outputToFiles{true};
   RandomNumber random;  ///< Random number generator.
@@ -152,6 +152,9 @@ export struct MonteCarlo
   std::size_t numberOfPreInitializationCycles;  ///< Number of pre-initialization cycles.
   std::size_t numberOfInitializationCycles;     ///< Number of initialization cycles.
   std::size_t numberOfEquilibrationCycles;      ///< Number of equilibration cycles.
+  /// The equilibration ends when the bias has converged. 'numberOfEquilibrationCycles' is the limit until then,
+  /// and becomes the number of cycles that were done.
+  bool automaticEquilibration{false};
   std::size_t numberOfSteps{0};                 ///< Total number of steps performed.
 
   std::size_t printEvery;               ///< Frequency of printing status reports.

@@ -1,7 +1,7 @@
 {
   "SimulationType" : "ParallelTMMC",
   "NumberOfInitializationCycles" : 5000,
-  "NumberOfEquilibrationCycles" : 20000,
+  "NumberOfEquilibrationCycles" : "auto",
   "NumberOfProductionCycles" : 50000,
   "PrintEvery" : 5000,
   "NumberOfWindows" : 16,
@@ -33,6 +33,7 @@
       "TranslationProbability" : 1.0,
       "RotationProbability" : 1.0,
       "ReinsertionProbability" : 2.0,
+      "FractionalReinsertionProbability" : 3.0,
       "CFCMC_CBMC_SwapProbability" : 2.0,
       "BlockingPockets" : "auto",
       "CreateNumberOfMolecules" : 0

@@ -136,6 +136,7 @@ std::string MCMoveProbabilities::repr()
   std::print(stream, "swapCBMCProbability: {}\n", normalized_probabilities[std::to_underlying(Move::Types::SwapCBMC)]);
   std::print(stream, "swapMultiTrialCBMCProbability: {}\n", normalized_probabilities[std::to_underlying(Move::Types::SwapMultiTrialCBMC)]);
   std::print(stream, "reinsertionMultiTrialCBMCProbability: {}\n", normalized_probabilities[std::to_underlying(Move::Types::ReinsertionMultiTrialCBMC)]);
+  std::print(stream, "fractionalReinsertionCBMCProbability: {}\n", normalized_probabilities[std::to_underlying(Move::Types::FractionalReinsertionCBMC)]);
   std::print(stream, "swapCFCMCProbability: {}\n", normalized_probabilities[std::to_underlying(Move::Types::SwapCFCMC)]);
   std::print(stream, "swapCBCFCMCProbability: {}\n", normalized_probabilities[std::to_underlying(Move::Types::SwapCBCFCMC)]);
   std::print(stream, "gibbsVolumeChangeProbability: {}\n", normalized_probabilities[std::to_underlying(Move::Types::GibbsVolume)]);
@@ -226,6 +227,12 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, MCMoveProbab
                                          location.line(), location.file_name()));
   }
   archive >> p.probabilities;
+  // a file of before the last move was added holds a shorter list: the moves it does not know are off
+  if (p.probabilities.size() < std::to_underlying(Move::Types::Count))
+  {
+    p.probabilities.resize(std::to_underlying(Move::Types::Count), 0.0);
+  }
+  p.versionNumber = MCMoveProbabilities{}.versionNumber;
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

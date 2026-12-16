@@ -185,6 +185,8 @@ export struct InputReader
   std::size_t tmmcNumberOfWindows{1};
   /// Parallel TMMC: number of Monte Carlo steps between updates of the transition-matrix bias.
   std::size_t tmmcUpdateEvery{100000};
+  /// Parallel TMMC: the Wang-Landau step ln f at or below which the bias of a window is fixed in production.
+  double tmmcWangLandauTarget{1.0e-4};
   bool tmmcUpdateEveryGiven{false};  ///< 'TMMCUpdateEvery' was given (MonteCarloTransitionMatrix keeps its own default)
 
   /// NLDFT: energy-grid size (0 means use ForceField NumberOfVDWGridPoints, else 128³).
@@ -202,6 +204,9 @@ export struct InputReader
   std::size_t numberOfPreInitializationCycles{0};  ///< Number of pre-initialization cycles.
   std::size_t numberOfInitializationCycles{0};     ///< Number of initialization cycles.
   std::size_t numberOfEquilibrationCycles{0};   ///< Number of equilibration cycles.
+  /// 'NumberOfEquilibrationCycles' : 'auto': the equilibration ends when the bias has converged, and
+  /// 'numberOfEquilibrationCycles' is its limit.
+  bool automaticEquilibration{false};
   std::optional<bool> trackMBXInductionFraction;
   std::optional<bool> mbxBlockWasteRecycling;  ///< Explicit setting overrides a restored Monte Carlo estimator.
   std::size_t printEvery{5000};                 ///< Interval for printing simulation progress.

@@ -4,6 +4,13 @@ export module simulation_schedule;
 
 import std;
 
+/// 'NumberOfEquilibrationCycles' : 'auto' ends the equilibration when the bias has converged, and at the latest
+/// after this number of cycles.
+export constexpr std::size_t automaticEquilibrationLimit{1000000};
+/// The Wang-Landau scaling factor at or below which a lambda bias counts as converged in an automatic
+/// equilibration (it starts at 0.01 and is halved on a flat histogram only).
+export constexpr double lambdaWangLandauTarget{1.0e-5};
+
 /**
  * \brief Run-control settings shared by the Monte Carlo and Molecular Dynamics drivers.
  *
@@ -24,6 +31,8 @@ export struct SimulationSchedule
   std::size_t optimizeMCMovesEvery{5000};     ///< Frequency of optimizing MC moves.
   // Kept last so existing positional aggregate initializers retain their meaning.
   std::size_t writeRestartEvery{5000};  ///< Frequency of writing coordinate restart JSON files (0 disables).
+  /// End the equilibration when the lambda biases have converged; 'numberOfEquilibrationCycles' is then the limit.
+  bool automaticEquilibration{false};
 };
 
 /**

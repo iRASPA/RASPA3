@@ -28,6 +28,9 @@ void PropertyLambdaProbabilityHistogram::WangLandauIteration(PropertyLambdaProba
         histogram[currentBin] += 1.0;
       }
       break;
+    case PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactorsWhenFlat:
+      if (!wangLandauHistogramIsFlat()) break;
+      [[fallthrough]];
     case PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors:
     {
       WangLandauScalingFactor *= 0.5;

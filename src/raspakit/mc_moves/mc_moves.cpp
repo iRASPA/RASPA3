@@ -137,6 +137,7 @@ bool MC_Moves::maintainsCellList(Move::Types moveType)
     case Move::Types::TetheredProtonHop:
     case Move::Types::ReinsertionCBMC:
     case Move::Types::ReinsertionMultiTrialCBMC:
+    case Move::Types::FractionalReinsertionCBMC:
     case Move::Types::PartialReinsertionCBMC:
     case Move::Types::Pivot:
     case Move::Types::PivotCBMC:
@@ -300,6 +301,24 @@ Move::Types MC_Moves::performRandomMovePreInitialization(RandomNumber& random, S
             MC_Moves::reinsertionMove(random, selectedSystem, selectedComponent, selectedMolecule);
 
         // accept if energy difference is not 0
+        if (energyDifference)
+        {
+          selectedSystem.runningEnergies += energyDifference.value();
+        }
+      }
+      break;
+    }
+    case Move::Types::FractionalReinsertionCBMC:
+    {
+      // N and lambda are unchanged, so the same molecule is chosen with the same probability in the reverse move
+      if (selectedSystem.numberOfFractionalMoleculesPerComponent[selectedComponent] > 0)
+      {
+        std::size_t selectedMolecule = selectedSystem.randomFractionalMoleculeOfComponent(random, selectedComponent);
+
+        std::optional<RunningEnergy> energyDifference =
+            MC_Moves::reinsertionMove(random, selectedSystem, selectedComponent, selectedMolecule,
+                                      Move::Types::FractionalReinsertionCBMC);
+
         if (energyDifference)
         {
           selectedSystem.runningEnergies += energyDifference.value();
@@ -688,6 +707,24 @@ Move::Types MC_Moves::performRandomMoveInitialization(RandomNumber& random, Syst
             MC_Moves::reinsertionMove(random, selectedSystem, selectedComponent, selectedMolecule);
 
         // accept if energy difference is not 0
+        if (energyDifference)
+        {
+          selectedSystem.runningEnergies += energyDifference.value();
+        }
+      }
+      break;
+    }
+    case Move::Types::FractionalReinsertionCBMC:
+    {
+      // N and lambda are unchanged, so the same molecule is chosen with the same probability in the reverse move
+      if (selectedSystem.numberOfFractionalMoleculesPerComponent[selectedComponent] > 0)
+      {
+        std::size_t selectedMolecule = selectedSystem.randomFractionalMoleculeOfComponent(random, selectedComponent);
+
+        std::optional<RunningEnergy> energyDifference =
+            MC_Moves::reinsertionMove(random, selectedSystem, selectedComponent, selectedMolecule,
+                                      Move::Types::FractionalReinsertionCBMC);
+
         if (energyDifference)
         {
           selectedSystem.runningEnergies += energyDifference.value();
@@ -1710,6 +1747,24 @@ Move::Types MC_Moves::performRandomMoveEquilibration(RandomNumber& random, Syste
       }
       break;
     }
+    case Move::Types::FractionalReinsertionCBMC:
+    {
+      // N and lambda are unchanged, so the same molecule is chosen with the same probability in the reverse move
+      if (selectedSystem.numberOfFractionalMoleculesPerComponent[selectedComponent] > 0)
+      {
+        std::size_t selectedMolecule = selectedSystem.randomFractionalMoleculeOfComponent(random, selectedComponent);
+
+        std::optional<RunningEnergy> energyDifference =
+            MC_Moves::reinsertionMove(random, selectedSystem, selectedComponent, selectedMolecule,
+                                      Move::Types::FractionalReinsertionCBMC);
+
+        if (energyDifference)
+        {
+          selectedSystem.runningEnergies += energyDifference.value();
+        }
+      }
+      break;
+    }
     case Move::Types::ReinsertionMultiTrialCBMC:
     {
       if (selectedSystem.numberOfMoleculesPerComponent[selectedComponent] > 0)
@@ -2694,6 +2749,24 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
 
         std::optional<RunningEnergy> energyDifference =
             MC_Moves::reinsertionMove(random, selectedSystem, selectedComponent, selectedMolecule);
+
+        if (energyDifference)
+        {
+          selectedSystem.runningEnergies += energyDifference.value();
+        }
+      }
+      break;
+    }
+    case Move::Types::FractionalReinsertionCBMC:
+    {
+      // N and lambda are unchanged, so the same molecule is chosen with the same probability in the reverse move
+      if (selectedSystem.numberOfFractionalMoleculesPerComponent[selectedComponent] > 0)
+      {
+        std::size_t selectedMolecule = selectedSystem.randomFractionalMoleculeOfComponent(random, selectedComponent);
+
+        std::optional<RunningEnergy> energyDifference =
+            MC_Moves::reinsertionMove(random, selectedSystem, selectedComponent, selectedMolecule,
+                                      Move::Types::FractionalReinsertionCBMC);
 
         if (energyDifference)
         {

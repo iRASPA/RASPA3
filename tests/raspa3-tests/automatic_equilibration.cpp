@@ -1,0 +1,260 @@
+#include <gtest/gtest.h>
+
+#include "../test_support.hpp"
+#include "input_reader_fixtures.hpp"
+#include "molecule_fixtures.hpp"
+
+import std;
+
+import archive;
+import atom;
+import forcefield;
+import component;
+import system;
+import simulationbox;
+import simulation_schedule;
+import property_lambda_probability_histogram;
+import monte_carlo;
+import parallel_tmmc;
+import reweighted_histogram;
+import input_reader;
+import json;
+import mc_moves_move_types;
+import mc_moves_probabilities;
+
+// 'NumberOfEquilibrationCycles' : 'auto' ends the equilibration when the bias has converged: that of the lambda
+// coordinates (Monte Carlo, reweighted histograms), or that of the macrostates (parallel transition matrix).
+
+namespace
+{
+
+using Phase = PropertyLambdaProbabilityHistogram::WangLandauPhase;
+
+class ScopedScratch
+{
+ public:
+  explicit ScopedScratch(std::string_view name) : original_(std::filesystem::current_path())
+  {
+    path_ = std::filesystem::temp_directory_path() /
+            std::format("raspa3_test_{}_{}", test_support::uniqueSuffix(), name);
+    std::filesystem::create_directories(path_);
+    std::filesystem::current_path(path_);
+  }
+  ~ScopedScratch()
+  {
+    std::error_code ignored;
+    std::filesystem::current_path(original_);
+    std::filesystem::remove_all(path_, ignored);
+  }
+
+ private:
+  std::filesystem::path original_;
+  std::filesystem::path path_;
+};
+
+System makeSystem(Move::Types swap)
+{
+  const ForceField forceField({{"CH4", false, 16.04246, 0.0, 0.0, 6, false}}, {{158.5, 3.72}},
+                              ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, false);
+  MCMoveProbabilities probabilities;
+  probabilities.setProbability(Move::Types::Translation, 1.0);
+  probabilities.setProbability(swap, 4.0);
+  const Component methane(forceField, "methane", 190.564, 4599200, 0.01142,
+                          {Atom({0, 0, 0}, 0.0, 1.0, 0, 0, 0, false, false)}, {}, {}, 2, 5, probabilities,
+                          std::nullopt, false);
+  System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e6, 1.0, {}, {methane}, {}, {0}, 2);
+  system.tmmc.minMacrostate = 0;
+  system.tmmc.maxMacrostate = 8;
+  return system;
+}
+
+void write(const std::filesystem::path& path, std::string_view text) { std::ofstream(path) << text; }
+
+std::string readerError(const nlohmann::json& input)
+{
+  write("simulation.json", input.dump());
+  try
+  {
+    InputReader reader("simulation.json");
+  }
+  catch (const std::exception& error)
+  {
+    return error.what();
+  }
+  return "";
+}
+
+}  // namespace
+
+TEST(AUTOMATIC_EQUILIBRATION, the_lambda_factor_is_halved_on_a_flat_histogram_only)
+{
+  PropertyLambdaProbabilityHistogram histogram(2, 3);
+  histogram.WangLandauIteration(Phase::Initialize);
+  const double start = histogram.WangLandauScalingFactor;
+
+  histogram.histogram = {100.0, 100.0, 10.0};
+  histogram.WangLandauIteration(Phase::AdjustBiasingFactorsWhenFlat);
+  EXPECT_DOUBLE_EQ(histogram.WangLandauScalingFactor, start);
+  EXPECT_DOUBLE_EQ(histogram.histogram[0], 100.0) << "the visits accumulate until the histogram is flat";
+
+  histogram.histogram = {100.0, 100.0, 95.0};
+  histogram.WangLandauIteration(Phase::AdjustBiasingFactorsWhenFlat);
+  EXPECT_DOUBLE_EQ(histogram.WangLandauScalingFactor, 0.5 * start);
+  EXPECT_DOUBLE_EQ(histogram.histogram[0], 0.0);
+
+  // a given number of cycles keeps the unconditional schedule
+  histogram.histogram = {100.0, 100.0, 10.0};
+  histogram.WangLandauIteration(Phase::AdjustBiasingFactors);
+  EXPECT_DOUBLE_EQ(histogram.WangLandauScalingFactor, 0.25 * start);
+}
+
+TEST(AUTOMATIC_EQUILIBRATION, only_systems_with_a_lambda_walk_have_a_factor)
+{
+  EXPECT_FALSE(makeSystem(Move::Types::SwapCBMC).largestLambdaWangLandauFactor().has_value());
+  EXPECT_TRUE(makeSystem(Move::Types::SwapCFCMC).largestLambdaWangLandauFactor().has_value());
+  EXPECT_TRUE(makeSystem(Move::Types::SwapCBCFCMC).largestLambdaWangLandauFactor().has_value());
+}
+
+TEST(AUTOMATIC_EQUILIBRATION, monte_carlo_stops_when_the_lambda_bias_has_converged)
+{
+  for (const Move::Types swap : {Move::Types::SwapCFCMC, Move::Types::SwapCBCFCMC})
+  {
+    ScopedScratch scratch("auto_mc");
+    SimulationSchedule schedule;
+    schedule.numberOfInitializationCycles = 20;
+    schedule.numberOfEquilibrationCycles = 100000;
+    schedule.automaticEquilibration = true;
+    schedule.rescaleWangLandauEvery = 50;
+    schedule.numberOfProductionCycles = 10;
+    MonteCarlo mc(schedule, {makeSystem(swap)}, 11uz, 2, false);
+    mc.setup();
+    mc.initialize();
+    mc.equilibrate();
+    EXPECT_LT(mc.numberOfEquilibrationCycles, 100000uz);
+    EXPECT_GE(mc.numberOfEquilibrationCycles, 500uz) << "ten halvings at most one per 50 cycles";
+    EXPECT_EQ(mc.numberOfEquilibrationCycles % 50uz, 0uz);
+    EXPECT_LE(mc.systems.front().largestLambdaWangLandauFactor().value(), lambdaWangLandauTarget);
+    EXPECT_GT(mc.productionCycleLength.numberOfSamples, 0uz);
+
+    // the flag and the number of cycles that were done are in the restart file
+    {
+      std::ofstream stream("mc.bin", std::ios::binary);
+      Archive<std::ofstream> archive(stream);
+      archive << mc;
+    }
+    MonteCarlo restored(SimulationSchedule{}, {makeSystem(swap)}, 11uz, 2, false);
+    {
+      std::ifstream stream("mc.bin", std::ios::binary);
+      Archive<std::ifstream> archive(stream);
+      archive >> restored;
+    }
+    EXPECT_TRUE(restored.automaticEquilibration);
+    EXPECT_EQ(restored.numberOfEquilibrationCycles, mc.numberOfEquilibrationCycles);
+  }
+}
+
+TEST(AUTOMATIC_EQUILIBRATION, reweighted_histogram_stops_when_every_replica_has_converged)
+{
+  ScopedScratch scratch("auto_wham");
+  ReweightedHistogramParameters parameters;
+  parameters.numberOfInitializationCycles = 20;
+  parameters.numberOfEquilibrationCycles = 100000;
+  parameters.automaticEquilibration = true;
+  parameters.rescaleWangLandauEvery = 50;
+  parameters.numberOfProductionCycles = 200;
+  parameters.numberOfBlocks = 2;
+  parameters.randomSeed = 5;
+  ReweightedHistogram simulation(makeSystem(Move::Types::SwapCBCFCMC), {300.0}, {5e5, 1e6}, parameters);
+  simulation.run();
+  EXPECT_LT(simulation.numberOfEquilibrationCycles, 100000uz);
+  EXPECT_TRUE(simulation.equilibrationHasConverged());
+  EXPECT_EQ(simulation.absoluteCycleOffset, 20uz + simulation.numberOfEquilibrationCycles + 200uz);
+}
+
+TEST(AUTOMATIC_EQUILIBRATION, parallel_tmmc_stops_when_every_window_has_converged)
+{
+  for (const Move::Types swap : {Move::Types::SwapCBMC, Move::Types::SwapCBCFCMC})
+  {
+    ScopedScratch scratch("auto_tmmc");
+    System system = makeSystem(swap);
+    system.tmmc.wangLandauCheckEvery = 200;
+    system.tmmc.wangLandauFlatness = 0.3;
+    if (swap == Move::Types::SwapCBCFCMC) system.tmmc.numberOfLambdaBins = 5;
+    ParallelTMMCParameters parameters;
+    parameters.numberOfInitializationCycles = 20;
+    parameters.numberOfEquilibrationCycles = 200000;
+    parameters.automaticEquilibration = true;
+    parameters.wangLandauTarget = 1.0e-2;
+    parameters.rescaleWangLandauEvery = 50;
+    parameters.numberOfProductionCycles = 200;
+    parameters.numberOfWindows = 2;
+    parameters.numberOfBlocks = 2;
+    parameters.randomSeed = 5;
+    ParallelTMMC simulation(system, {300.0}, parameters);
+    simulation.run();
+    EXPECT_LT(simulation.numberOfEquilibrationCycles, 200000uz);
+    EXPECT_TRUE(simulation.unconvergedWalkers().empty());
+    for (const System& walker : simulation.systems) EXPECT_TRUE(walker.tmmc.wangLandauBiasIsFixed());
+    EXPECT_EQ(simulation.absoluteCycleOffset, 20uz + simulation.numberOfEquilibrationCycles + 200uz);
+  }
+}
+
+TEST(AUTOMATIC_EQUILIBRATION, the_limit_ends_an_equilibration_that_does_not_converge)
+{
+  ScopedScratch scratch("auto_limit");
+  ParallelTMMCParameters parameters;
+  parameters.numberOfInitializationCycles = 5;
+  parameters.numberOfEquilibrationCycles = 120;
+  parameters.automaticEquilibration = true;
+  parameters.rescaleWangLandauEvery = 50;
+  parameters.numberOfProductionCycles = 100;
+  parameters.numberOfWindows = 2;
+  parameters.numberOfBlocks = 2;
+  ParallelTMMC simulation(makeSystem(Move::Types::SwapCBMC), {300.0}, parameters);
+  simulation.run();
+  EXPECT_EQ(simulation.numberOfEquilibrationCycles, 120uz);
+  EXPECT_EQ(simulation.absoluteCycleOffset, 225uz);
+  EXPECT_FALSE(simulation.unconvergedWalkers().empty());
+}
+
+TEST(AUTOMATIC_EQUILIBRATION, the_input_reader_takes_auto_where_there_is_a_bias)
+{
+  ScopedScratch scratch("auto_reader");
+  write("force_field.json", input_reader_fixtures::kTmmcForceFieldJson);
+  write("tobacco-667.cif", input_reader_fixtures::kTobacco667Cif);
+  write("methane.json", molecule_fixtures::kMethaneJson);
+  nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kTmmcSimulationJson);
+  input["NumberOfEquilibrationCycles"] = "auto";
+
+  input["SimulationType"] = "MonteCarloTransitionMatrix";
+  EXPECT_TRUE(readerError(input).contains("is supported for"));
+
+  // plain grand-canonical Monte Carlo has no bias to converge
+  input["SimulationType"] = "MonteCarlo";
+  for (auto& system : input["Systems"])
+  {
+    for (const char* key : {"MacroStateUseBias", "MacroStateMinimumNumberOfMolecules",
+                            "MacroStateMaximumNumberOfMolecules", "MacroStateUseWangLandau",
+                            "MacroStateRezeroAfterInitialization"})
+      system.erase(key);
+  }
+  for (auto& component : input["Components"])
+  {
+    component.erase("SwapConventionalProbability");
+    component["SwapProbability"] = 1.0;
+  }
+  EXPECT_TRUE(readerError(input).contains("no move of this input has one")) << readerError(input);
+
+  for (auto& component : input["Components"])
+  {
+    component.erase("SwapProbability");
+    component["CFCMC_CBMC_SwapProbability"] = 1.0;
+  }
+  EXPECT_EQ(readerError(input), "");
+  InputReader reader("simulation.json");
+  EXPECT_TRUE(reader.automaticEquilibration);
+  EXPECT_EQ(reader.numberOfEquilibrationCycles, automaticEquilibrationLimit);
+
+  input["NumberOfEquilibrationCycles"] = "automatic";
+  EXPECT_TRUE(readerError(input).contains("non-negative integer or 'auto'"));
+}

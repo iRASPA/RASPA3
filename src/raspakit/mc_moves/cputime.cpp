@@ -281,15 +281,19 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MCMoveCpuTim
   archive >> versionNumber;
   if (versionNumber == 1)
   {
-    // Version 1 had the same moves and no final MBX column.
+    // Version 1 had no final MBX column, and not the moves after 'countBeforeFractionalReinsertion'.
     using UpstreamRow = std::array<std::chrono::duration<double>, std::to_underlying(Move::Timing::MBX)>;
-    for (auto& row : t.timingMap)
+    for (auto& row : t.timingMap | std::views::take(Move::countBeforeFractionalReinsertion))
     {
       UpstreamRow times{};
       archive >> times;
       row = {};
       std::ranges::copy(times, row.begin());
     }
+  }
+  else if (versionNumber == 2)
+  {
+    for (auto& row : t.timingMap | std::views::take(Move::countBeforeFractionalReinsertion)) archive >> row;
   }
   else if (versionNumber == t.versionNumber)
   {

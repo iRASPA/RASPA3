@@ -283,8 +283,11 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MCMoveStatis
     throw std::runtime_error(std::format("Invalid version reading 'MCMoveProbabilitiesSystem' at line {} in file {}\n",
                                          location.line(), location.file_name()));
   }
-  archive >> p.stats;
-  for (SubMoveStatistics& sub : p.subMoves)
+  // version 1 did not have the moves after 'countBeforeFractionalReinsertion'; their counters stay as they are
+  const std::size_t numberOfMoves =
+      versionNumber < 2 ? Move::countBeforeFractionalReinsertion : std::to_underlying(Move::Types::Count);
+  for (auto& stat : p.stats | std::views::take(numberOfMoves)) archive >> stat;
+  for (SubMoveStatistics& sub : p.subMoves | std::views::take(numberOfMoves))
   {
     archive >> sub.trials;
     archive >> sub.constructed;
