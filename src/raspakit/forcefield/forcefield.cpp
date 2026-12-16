@@ -154,7 +154,9 @@ ForceField::ForceField(std::string filePath)
 
   // Optional compact form. Expand into the normal table before mixing and
   // binary overrides, so both representations have exactly the same units.
-  for (const auto& [_, site] : parsed_data.at("PseudoAtoms").items())
+  // (a copy: adding the key 'SelfInteractions' moves the entries of the ordered map)
+  const auto compactSites = parsed_data.at("PseudoAtoms");
+  for (const auto& [_, site] : compactSites.items())
   {
     if (!site.contains("selfInteraction")) continue;
     const std::string name = site.value("name", "");

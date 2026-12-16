@@ -475,7 +475,7 @@ public:
                 throw std::invalid_argument("Skew cells require the triclinic CUDA water trimer companion");
         }
         // Device slots are private to this cache. An independent copy starts its own epoch.
-        if (box_ != box || cutoff_ != cutoff || gpuMode_!=gpuWaterTrimers || (gpu_ && !gpu_.unique())) {
+        if (box_ != box || cutoff_ != cutoff || gpuMode_!=gpuWaterTrimers || (gpu_ && gpu_.use_count() != 1)) {
             states_.clear();
             gpu_.reset(); nextTerm_=arenaLimit_=0;
             gpuMode_=gpuWaterTrimers;
