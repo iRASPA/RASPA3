@@ -285,6 +285,13 @@ if(BUILD_MBX)
                                ${OpenMP_CXX_INCLUDE_DIRS})
     set(RASPA_MBX_INCLUDE_DIRS "${RASPA_MBX_SOURCE_DIR}/src;${mbx_BINARY_DIR}")
     set(RASPA_MBX_LIBRARIES mbx)
+    if(APPLE AND RASPA_MBX_DEVICE_ELECTROSTATICS)
+      # The hooks look up these functions of the CUDA companion library at run time and do without them when their
+      # address is null. The linker of macOS refuses a weak function that no library defines, unless it is named.
+      foreach(optional_function IN ITEMS mbx_full_water_framework mbx_gpu_co2_get_bulk_electrostatics)
+        target_link_libraries(mbx INTERFACE "-Wl,-U,_${optional_function}")
+      endforeach()
+    endif()
   endif()
 endif()
 

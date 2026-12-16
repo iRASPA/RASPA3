@@ -36,7 +36,8 @@ class TemporaryFile
 {
  public:
   TemporaryFile(std::string name, std::string_view contents)
-      : path(std::filesystem::temp_directory_path() / std::move(name))
+      // (tests that run at the same time each have their own file)
+      : path(std::filesystem::temp_directory_path() / std::format("{}-{}", std::random_device{}(), name))
   {
     std::ofstream stream(path);
     stream << contents;

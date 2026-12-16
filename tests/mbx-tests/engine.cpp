@@ -400,10 +400,12 @@ TEST(mbx_engine, exact_memo_requires_matching_dipole_solver)
   // Model a cached result from the other solver at these same coordinates.
   system.mbx.engine.memo[0].front().molecularPCG = true;
   system.mbx.engine.memo[0].front().terms[MBXEngine::InducedElectrostatics] = 1e6;
-  EXPECT_NEAR(system.mbxEnergy(), expected, 1e-7);
+  // (a second evaluation equals the first up to the order in which the threads add their parts)
+  const double evaluated = system.mbxEnergy();
+  EXPECT_NEAR(evaluated, expected, 1e-7);
   EXPECT_EQ(system.mbx.engine.statistics.exactCalls, 2uz);
   EXPECT_EQ(system.mbx.engine.statistics.exactHits, 0uz);
-  EXPECT_EQ(system.mbxEnergy(), expected);
+  EXPECT_EQ(system.mbxEnergy(), evaluated);
   EXPECT_EQ(system.mbx.engine.statistics.exactHits, 1uz);
 }
 

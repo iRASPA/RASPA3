@@ -75,7 +75,6 @@ class TheNumberOfBlocksIsGivenOnce(unittest.TestCase):
     def test_left_out_everywhere_it_is_five(self):
         mc = raspalib.MonteCarlo(number_of_cycles=10, systems=[co2_system()])
         self.assertEqual(mc.number_of_blocks, 5)
-        self.assertEqual(raspalib.MonteCarlo(number_of_cycles=10).number_of_blocks, 5)
 
     def test_given_to_the_system_it_sizes_the_components_and_the_driver_takes_it(self):
         system = co2_system(number_of_blocks=7)

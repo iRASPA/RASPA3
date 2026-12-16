@@ -5,6 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
+import random
 import shutil
 import subprocess
 import tempfile
@@ -51,6 +52,22 @@ def main():
             if not math.isclose(replay["mbx"]["energyKcalPerMol"], result["mbx"]["energyKcalPerMol"],
                                 rel_tol=0, abs_tol=1e-9):
                 raise AssertionError("The binary continuation changed the energy of the isolated minimum")
+            # From these starts the last steps change the energy by less than MBX resolves, while the gradient is
+            # still above the tolerance: the line search has to go by the gradient there.
+            for seed in (1, 5, 7):
+                shifted = work / f"shifted{seed}"
+                shifted.mkdir()
+                for path in work.glob("*.json"):
+                    shutil.copy2(path, shifted)
+                start = json.loads((fixture / "start.json").read_text())
+                generator = random.Random(seed)
+                start["h2o"] = [[x + generator.uniform(-0.04, 0.04) for x in site] for site in start["h2o"]]
+                (shifted / "start.json").write_text(json.dumps(start))
+                subprocess.run([str(executable)], cwd=shifted, check=True, env={**os.environ, "OMP_NUM_THREADS": "1"})
+                other = json.loads((shifted / "output/minimization.s0.json").read_text())
+                if not other["converged"] or not math.isclose(other["mbx"]["energyKcalPerMol"],
+                                                              reference["final_energy"], rel_tol=0, abs_tol=1e-7):
+                    raise AssertionError(f"Shifted start {seed} did not reach the isolated minimum")
     mbx = result["mbx"]
     calls = mbx["gpuWaterTrimerEnergyGradientCalls"]
     if args.gpu_trimer:

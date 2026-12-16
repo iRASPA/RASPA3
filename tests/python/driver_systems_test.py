@@ -243,7 +243,9 @@ class Keywords(unittest.TestCase):
         for driver in (raspalib.MonteCarlo, raspalib.MolecularDynamics):
             driver(number_of_cycles=10, systems=[co2_system()])
             driver(number_of_production_cycles=10, systems=[co2_system()])
-            driver(10)
+            driver(10, systems=[co2_system()])
+            with self.assertRaises(ValueError):
+                driver(10)
         raspalib.PropertyConservedEnergyEvolution(number_of_cycles=10, sample_every=1)
         raspalib.PropertyConservedEnergyEvolution(number_of_production_cycles=10, sample_every=1)
         raspalib.PropertyNumberOfMoleculesEvolution(number_of_cycles=10, number_of_components=1, sample_every=1)

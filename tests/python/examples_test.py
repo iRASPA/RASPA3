@@ -17,8 +17,10 @@ import pathlib
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+import unittest.mock
 
 os.environ.setdefault("RASPALIB_QUIET", "1")
 
@@ -71,8 +73,10 @@ def run_script(script: pathlib.Path) -> str:
         for name, driver in originals.items():
             setattr(raspalib, name, capped(driver))
         try:
-            with contextlib.redirect_stdout(output):
-                runpy.run_path(str(pathlib.Path(directory) / "run.py"), run_name="__main__")
+            # (a script that looks at its arguments should not see those of the test runner)
+            run = str(pathlib.Path(directory) / "run.py")
+            with contextlib.redirect_stdout(output), unittest.mock.patch.object(sys, "argv", [run]):
+                runpy.run_path(run, run_name="__main__")
         finally:
             for name, driver in originals.items():
                 setattr(raspalib, name, driver)

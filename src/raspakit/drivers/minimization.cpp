@@ -111,6 +111,14 @@ struct WaterDerivativeStatsMerge
   }
 };
 
+// The smallest change of the MBX energy that a line search can resolve. The polynomials of MB-pol and the CO2 models
+// cancel large terms, which leaves a scatter well above the rounding of the total energy.
+double mbxEnergyResolution(double energy)
+{
+  return std::max(5.0e-11 * Units::KCalPerMolToEnergy,
+                  32.0 * std::numeric_limits<double>::epsilon() * std::abs(energy));
+}
+
 #include "mbx/mbx_lbfgs.inc"
 
 bool useNegativeModeEscape(BakerStep& step, std::span<const double> gradient, const MinimizationOptions& options)
@@ -150,7 +158,11 @@ double applyMBXDescentStep(System& system, const MinimizationDofLayout& layout, 
   GeneralizedHessian unusedHessian;
   DerivativeResults candidate{.gradient = trialGradient, .hessian = unusedHessian};
   const DerivativeCapabilities capabilities{.energy = true, .gradient = true};
-  const double roundoff = 32.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, std::abs(energy));
+  const double gradientNorm = std::sqrt(std::inner_product(gradient.begin(), gradient.end(), gradient.begin(), 0.0));
+  // (a saddle point is left on the energy alone, also by a change that the rounding hardly resolves)
+  const double resolution = step.negativeModes
+                                ? 32.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, std::abs(energy))
+                                : mbxEnergyResolution(energy);
   std::string rejection;
 
   auto search = [&](bool negativeMode) -> double
@@ -174,15 +186,19 @@ double applyMBXDescentStep(System& system, const MinimizationDofLayout& layout, 
       if (!isFiniteValue(candidate.energy) ||
           !std::ranges::all_of(trialGradient, [](double g) { return isFiniteValue(g); }))
         continue;
-      const bool downhill = candidate.energy < energy - roundoff && candidate.energy <= energy + 1.0e-4 * alpha * slope;
-      // Near a minimum the final Newton step can change the energy by less than a double's resolution.
-      // Accept that step only if it brings both gradient measures inside the specified tolerances.
+      const bool downhill =
+          candidate.energy < energy - resolution && candidate.energy <= energy + 1.0e-4 * alpha * slope;
+      // Near a minimum a step can change the energy by less than MBX resolves, and the sign of the change is then
+      // accidental. The gradient is still resolved: accept the step if it shortens the gradient in proportion to
+      // its length, or brings both gradient measures inside the specified tolerances.
+      const double trialNorm =
+          std::sqrt(std::inner_product(trialGradient.begin(), trialGradient.end(), trialGradient.begin(), 0.0));
       const bool gradientConverged =
-          !step.negativeModes && std::abs(candidate.energy - energy) <= roundoff &&
           std::ranges::all_of(trialGradient, [&](double g) { return std::abs(g) < options.maxGradientTolerance; }) &&
-          std::inner_product(trialGradient.begin(), trialGradient.end(), trialGradient.begin(), 0.0) <
-              static_cast<double>(n) * options.rmsGradientTolerance * options.rmsGradientTolerance;
-      if (downhill || gradientConverged)
+          trialNorm < std::sqrt(static_cast<double>(n)) * options.rmsGradientTolerance;
+      const bool gradientReduced = !step.negativeModes && std::abs(candidate.energy - energy) <= resolution &&
+                                   (gradientConverged || trialNorm <= (1.0 - 0.1 * alpha) * gradientNorm);
+      if (downhill || gradientReduced)
       {
         applyGeneralizedDisplacement(system, layout, displacement);
         step.stepNorm =
@@ -194,11 +210,10 @@ double applyMBXDescentStep(System& system, const MinimizationDofLayout& layout, 
   };
 
   if (double alpha = search(saddleEscape); alpha > 0.0) return alpha;
-  const double norm = std::sqrt(std::inner_product(gradient.begin(), gradient.end(), gradient.begin(), 0.0));
-  if (norm > 0.0)
+  if (gradientNorm > 0.0)
   {
     std::ranges::transform(gradient, step.displacement.begin(),
-                           [&](double g) { return -options.maximumStepLength * (g / norm); });
+                           [&](double g) { return -options.maximumStepLength * (g / gradientNorm); });
     if (double alpha = search(false); alpha > 0.0) return alpha;
   }
   throw std::runtime_error(

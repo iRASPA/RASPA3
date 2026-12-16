@@ -88,8 +88,7 @@ class MBXLBFGS
   {
     // Cancellation among MB-pol polynomial terms limits resolvable energy differences near a minimum.
     // In that regime require a reduced directional derivative, never loosen the convergence tolerances.
-    const double roundoff = std::max(5.0e-11 * Units::KCalPerMolToEnergy,
-                                      32.0 * std::numeric_limits<double>::epsilon() * std::abs(energy));
+    const double roundoff = mbxEnergyResolution(energy);
     GeneralizedHessian unused;
     DerivativeResults trialResults{.gradient = acceptedGradient, .hessian = unused};
     std::vector<double> displacement(gradient.size());

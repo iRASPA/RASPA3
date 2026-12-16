@@ -73,7 +73,7 @@ The reference could request a fixed polling interval and batched checks together
 
 ### Pilot coverage
 
-[AutoTune](../src/raspakit/mbx/autotune.inc) can vary 25 of 25 fields in the [scheduling whitelist](../src/raspakit/system.ixx). Every whitelisted field has a candidate. This is a count of controls across the supported systems. Each actual run sees a smaller set of compatible configurations. An explicit JSON setting locks the corresponding field.
+[AutoTune](../src/raspakit/mbx/mbx_autotune.cpp) can vary 25 of 25 fields in the [scheduling whitelist](../src/raspakit/mbx/mbx_state.ixx). Every whitelisted field has a candidate. This is a count of controls across the supported systems. Each actual run sees a smaller set of compatible configurations. An explicit JSON setting locks the corresponding field.
 
 The short pilot compares attempted moves on a copy of the starting state. It does not measure a production cycle with pressure, sampling and file output. Use an equilibrated representative loading for timing. An initially empty adsorption box, transition-matrix collection or a binary continuation can otherwise leave the initial preset or a stored profile in effect.
 
