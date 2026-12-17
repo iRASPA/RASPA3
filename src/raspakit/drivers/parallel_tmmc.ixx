@@ -200,8 +200,8 @@ export struct ParallelTMMC
   ParallelTMMC(System templateSystem, std::vector<double> temperatures,
                ParallelTMMCParameters parameters = {});
 
-  /// Version number for serialization (2: no Widom anchor, the Wang-Landau steps; 3: the tests of the windows).
-  std::uint64_t versionNumber{3};
+  /// Version number for serialization (2: no Widom anchor, the Wang-Landau steps and the tests of the windows).
+  std::uint64_t versionNumber{2};
 
   RandomNumber random;  ///< Random number generator (seeding).
 

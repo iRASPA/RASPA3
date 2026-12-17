@@ -3137,14 +3137,11 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
   for (const std::string& walkerJson : jsons) ptmmc.walkerJsons.push_back(nlohmann::json::parse(walkerJson));
 
   // (an older file: the target stays that of the input)
+  ptmmc.windowTravelTests.clear();
   if (versionNumber >= 2)
   {
     archive >> ptmmc.wangLandauTarget;
     archive >> ptmmc.equilibrationWangLandauSteps;
-  }
-  ptmmc.windowTravelTests.clear();
-  if (versionNumber >= 3)
-  {
     archive >> ptmmc.requiredWindowCrossings;
     archive >> ptmmc.windowTestCycles;
     std::size_t numberOfTests{};
