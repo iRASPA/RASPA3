@@ -6,6 +6,8 @@ import std;
 
 import minimization_options;
 import symmetric_eigensolver;
+import minimization_dof_layout;
+import minimization_cell_layout;
 
 export struct BakerStep
 {
@@ -32,3 +34,7 @@ export struct BakerStep
  */
 export BakerStep computeBakerStep(std::span<const double> hessian, std::span<const double> gradient,
                                  const MinimizationOptions &options);
+
+/** Shorten the whole step when the norm of its cell strain exceeds 'maximumNorm'. */
+export void clipCellStep(BakerStep &step, const MinimizationDofLayout &layout, const CellMinimizationLayout &cellLayout,
+                         double maximumNorm);

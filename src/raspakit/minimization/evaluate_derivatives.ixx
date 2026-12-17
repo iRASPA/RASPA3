@@ -4,6 +4,8 @@ export module minimization_evaluate_derivatives;
 
 import std;
 
+import double3;
+import double3x3;
 import atom;
 import atom_dynamics;
 import molecule;
@@ -36,3 +38,16 @@ export struct DerivativeResults
 
 export void evaluateDerivatives(System &system, const MinimizationDofLayout &layout, DerivativeCapabilities capabilities,
                                 DerivativeResults &results);
+
+// The parts below are shared with the derivatives of MBX (mbx/mbx_derivatives.cpp).
+
+/** Project the gradients of the atoms on the position degrees of freedom of the layout. */
+export void assemblePositionGradient(const System &system, const MinimizationDofLayout &layout,
+                                     std::span<const Atom> moleculeAtomPositions,
+                                     std::span<const AtomDynamics> moleculeDynamics,
+                                     std::span<const AtomDynamics> frameworkDynamics, std::span<double> gradient);
+
+export double3 rigidBodyCenterOfMass(const System &system, const RigidBodyDofInfo &body);
+
+/** The sum of the products of the elements of two matrices. */
+export double matrixContraction(const double3x3 &lhs, const double3x3 &rhs);

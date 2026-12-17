@@ -5,6 +5,7 @@ module minimization_baker;
 import std;
 
 import finite_value;
+import double3x3;
 
 namespace
 {
@@ -209,4 +210,32 @@ BakerStep computeBakerStep(std::span<const double> hessian, std::span<const doub
     result.stepNorm = adaptiveMaximum;
   }
   return result;
+}
+
+void clipCellStep(BakerStep& step, const MinimizationDofLayout& layout, const CellMinimizationLayout& cellLayout,
+                  double maximumNorm)
+{
+  if (cellLayout.empty()) return;
+  double3x3 strain{};
+  for (std::size_t a = 0; a < cellLayout.size(); ++a)
+  {
+    strain += step.displacement[*layout.cellDof(a)] * cellLayout.bases[a];
+  }
+  double normSquared = 0.0;
+  for (std::size_t column = 0; column < 3; ++column)
+  {
+    for (std::size_t row = 0; row < 3; ++row)
+    {
+      normSquared += strain.mm[column][row] * strain.mm[column][row];
+    }
+  }
+  const double norm = std::sqrt(normSquared);
+  if (norm <= maximumNorm || norm == 0.0) return;
+  // The whole step is shortened, not the cell part alone: the position part of a rational-function step answers
+  // the cell part (it takes back the affine deformation of the stiff bonds), and applied in full against a
+  // fraction of the strain it stretched or compressed those bonds by the inverse of that fraction.
+  const double scale = maximumNorm / norm;
+  for (double& value : step.displacement) value *= scale;
+  step.stepNorm =
+      std::sqrt(std::inner_product(step.displacement.begin(), step.displacement.end(), step.displacement.begin(), 0.0));
 }
