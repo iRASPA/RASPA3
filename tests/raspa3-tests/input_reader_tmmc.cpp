@@ -2196,3 +2196,37 @@ TEST(INPUT_READER, the_polarizability_of_a_pseudo_atom_is_read_under_its_own_nam
   const nlohmann::json status = read.jsonPseudoAtomStatus();
   EXPECT_TRUE(status.dump().contains("polarizability"));
 }
+
+TEST(INPUT_READER_TMMC, parallel_adaptive_controls_and_decoupled_cbmc)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  auto input = readParallelTMMCExample();
+  input["NumberOfWindows"] = "auto";
+  input["NumberOfThreads"] = 8;
+  input["TMMCMinimumWalkersPerWindow"] = 2;
+  input["NumberOfProductionCycles"] = "auto";
+  input["TMMCMaximumProductionCycles"] = 30000;
+  input["TMMCTargetRelativeLoadingError"] = 0.02;
+  input["ParallelTemperingSwapEvery"] = 50;
+  input["NumberOfLambdaBins"] = 7;
+  input["Components"][0]["SwapProbability"] = 1.0;
+  input["Components"][0]["CFCMC_CBMC_SwapProbability"] = 2.0;
+  TemporaryInput temporary(input, "automatic", workspace.path());
+  InputReader reader(temporary.path().filename().string());
+  EXPECT_TRUE(reader.tmmcAutomaticWindows);
+  EXPECT_EQ(reader.tmmcNumberOfWindows, 4uz);
+  EXPECT_EQ(reader.tmmcMinimumWalkersPerWindow, 2uz);
+  EXPECT_EQ(reader.tmmcSwapEvery, 50uz);
+  EXPECT_TRUE(reader.tmmcAutomaticProduction);
+  EXPECT_EQ(reader.numberOfProductionCycles, 30000uz);
+  EXPECT_DOUBLE_EQ(reader.tmmcTargetRelativeLoadingError, 0.02);
+  for (const char* key : {"TMMCMinimumWalkersPerWindow", "TMMCMaximumProductionCycles", "TMMCTargetRelativeLoadingError"})
+  {
+    auto bad = input;
+    bad[key] = 0;
+    EXPECT_FALSE(refusalOf(bad, key, workspace.path()).empty());
+  }
+  input["Components"][0]["SwapConventionalProbability"] = 1.0;
+  EXPECT_FALSE(refusalOf(input, "unsupported_mix", workspace.path()).empty());
+}

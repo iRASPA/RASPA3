@@ -1054,7 +1054,8 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
     // (zero for the Ewald summation and for a flexible molecule, whose reference is its ideal-gas conformations)
     const double isolatedMoleculeEnergy = -logIsolatedChargeWeightOfRigidComponent(componentId) / beta;
 
-    double lambda = component.lambdaGC.lambdaValue();
+    const double lambda = tmmcTracks(componentId) ? tmmc.coupling(component.lambdaGC.currentBin, component.lambdaGC.delta)
+                                                 : component.lambdaGC.lambdaValue();
     double dudlambda = currentDUdlambda(lambda, component.lambdaGC.dUdlambdaGroupId);
     // (active per component: only the fractional molecules of the serial Gibbs swaps follow the flag of the box)
     component.lambdaGC.isolatedMoleculeEnergy = isolatedMoleculeEnergy;

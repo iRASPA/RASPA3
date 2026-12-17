@@ -177,7 +177,10 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveCBMC(Ran
   const std::size_t newN = oldN == std::numeric_limits<std::size_t>::max() ? oldN : oldN + 1;
   double biasTransitionMatrix = system.tmmc.joint
           ? system.tmmc.exchangeBias(system.numberOfIntegerMoleculesPerComponent, selectedComponent, newN > oldN)
-          : system.tmmcIntegerSwapBiasFactor(selectedComponent, newN, oldN);
+          : (!system.tmmc.directCBMC.empty() && system.tmmcTracks(selectedComponent) &&
+             component.lambdaGC.currentBin == 0uz)
+              ? system.tmmc.biasFactor(newN, oldN, 0uz, 0uz)
+              : system.tmmcIntegerSwapBiasFactor(selectedComponent, newN, oldN);
 
   // Apply acceptance/rejection criterion
   double acceptanceProbability = Pacc;

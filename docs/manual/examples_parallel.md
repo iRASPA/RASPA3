@@ -2,10 +2,9 @@
 \page examples_parallel Examples Parallel
 
 These examples use the multithreaded drivers. The replica-exchange drivers
-(examples 1–10) declare a single system that RASPA replicates internally onto
-a temperature, pressure, or λ ladder and exchange configurations between
-neighbouring replicas; the spatial-decomposition MD driver (example 11) runs
-one large system with the threads owning sub-domains of the box.
+run neighbouring replicas on a temperature, pressure or λ ladder. Parallel
+TMMC divides the molecule count into overlapping windows. The spatial
+decomposition MD driver assigns subdomains of one large box to threads.
 
 ## Table of Contents
 1. [Parallel tempering: methane in a box](#Example_parallel_1)
@@ -15,7 +14,7 @@ one large system with the threads owning sub-domains of the box.
 5. [WHAM-CBMC: nitrogen BET in MFI](#Example_parallel_5)
 6. [WHAM-CBCFCMC: nitrogen BET in MFI](#Example_parallel_6)
 7. [TMMC-CBMC: nitrogen BET in MFI](#Example_parallel_7)
-8. [TMMC-CBCFCMC: nitrogen BET in MFI](#Example_parallel_8)
+8. [TMMC-CBCFCMC: nitrogen BET in MFI](#Example_parallel_8) and [mixed CBMC and CF/CBMC](#Example_parallel_mixed_bet)
 9. [Replica-exchange molecular dynamics: pHDDA-20 end-to-end distance](#Example_parallel_9)
 10. [Replica-exchange molecular dynamics: end-to-end distance of liquid HDDA](#Example_parallel_10)
 11. [Spatial-decomposition molecular dynamics: 2000 HDDA monomers](#Example_parallel_11)
@@ -226,14 +225,14 @@ skeleton plus at most two extra rungs per interval.
 the filling ceiling (WHAM cycle length / TMMC N_max). `"NumberOfThreads"`
 sizes the ladder (8–32 rungs). Analysis files go to `wham/`.
 
-Run from `examples/parallel/5_parallel_wham_cbmc_n2_bet_in_mfi`:
+Run `raspa3` in `examples/parallel/5_parallel_wham_cbmc_n2_bet_in_mfi`.
 
 ```json
 {
   "SimulationType" : "ReweightedHistogram",
   "NumberOfInitializationCycles" : 5000,
-  "NumberOfEquilibrationCycles" : 5000,
-  "NumberOfProductionCycles" : 40000,
+  "NumberOfEquilibrationCycles" : 10000,
+  "NumberOfProductionCycles" : 50000,
   "PrintEvery" : 5000,
   "ParallelTemperingSwapEvery" : 10,
   "SampleReweightingEvery" : 5,
@@ -246,7 +245,7 @@ Run from `examples/parallel/5_parallel_wham_cbmc_n2_bet_in_mfi`:
     {
       "Type" : "Framework",
       "Name" : "MFI_SI",
-      "NumberOfUnitCells" : [2, 2, 2],
+      "NumberOfUnitCells" : "auto",
       "ExternalTemperatures" : [77.355],
       "ExternalPressures" : "auto",
       "ChargeMethod" : "Ewald",
@@ -275,17 +274,17 @@ Run from `examples/parallel/5_parallel_wham_cbmc_n2_bet_in_mfi`:
 
 #### WHAM-CBCFCMC: nitrogen BET in MFI <a name="Example_parallel_6"></a>
 
-The same nitrogen BET measurement as example 5, with CB/CFCMC swaps and a
-longer equilibration so the Wang–Landau λ-bias can flatten before production.
+The same nitrogen BET measurement as example 5 uses CF/CBMC swaps and
+automatic equilibration of the Wang–Landau λ bias.
 
-Run from `examples/parallel/6_parallel_wham_cbcfcmc_n2_bet_in_mfi`:
+Run `raspa3` in `examples/parallel/6_parallel_wham_cbcfcmc_n2_bet_in_mfi`.
 
 ```json
 {
   "SimulationType" : "ReweightedHistogram",
-  "NumberOfInitializationCycles" : 5000,
+  "NumberOfInitializationCycles" : 10000,
   "NumberOfEquilibrationCycles" : "auto",
-  "NumberOfProductionCycles" : 40000,
+  "NumberOfProductionCycles" : 50000,
   "PrintEvery" : 5000,
   "ParallelTemperingSwapEvery" : 10,
   "SampleReweightingEvery" : 5,
@@ -298,7 +297,7 @@ Run from `examples/parallel/6_parallel_wham_cbcfcmc_n2_bet_in_mfi`:
     {
       "Type" : "Framework",
       "Name" : "MFI_SI",
-      "NumberOfUnitCells" : [2, 2, 2],
+      "NumberOfUnitCells" : "auto",
       "ExternalTemperatures" : [77.355],
       "ExternalPressures" : "auto",
       "ChargeMethod" : "Ewald",
@@ -328,22 +327,39 @@ Run from `examples/parallel/6_parallel_wham_cbcfcmc_n2_bet_in_mfi`:
 
 #### TMMC-CBMC: nitrogen BET in MFI <a name="Example_parallel_7"></a>
 
-Windowed TMMC of the same N2/MFI system. The walk samples at P0; `"ComputeBET"`
-places only the reweighting grid from the Henry coefficient to P0. The driver
-writes equilibrium, adsorption, and desorption isotherms (and BET-plot tables)
-under `tmmc/`.
+The CBMC walkers sample nitrogen in MFI at 77.355 K and 101325 Pa. The
+driver estimates the upper molecule count at saturation and uses the Henry
+coefficient to choose the reweighting grid. It writes the equilibrium,
+adsorption and desorption isotherms and BET tables under `tmmc/`.
 
-Run from `examples/parallel/7_parallel_tmmc_cbmc_n2_bet_in_mfi`:
+All three TMMC BET inputs use 16 threads with at least two walkers per
+window. During automatic equilibration the driver can split slow windows.
+Neighbouring windows attempt exchanges every 500 production cycles.
+Automatic production targets 1% relative error in the equilibrium loading
+at each pressure, with a limit of 1,000,000 cycles.
+
+Before using the BET area, check `output.tmmc.productionConverged` in
+`output/output.parallel_tmmc.json`. If it is false, review
+`productionChecks`, `productionTravel` and `isothermSupport`. The
+[Parallel TMMC manual](\ref driver_parallel_tmmc) explains the checks.
+The 1% target applies to the loading. The BET fit has its own uncertainty.
+
+Run `raspa3` in `examples/parallel/7_parallel_tmmc_cbmc_n2_bet_in_mfi`.
 
 ```json
 {
   "SimulationType" : "ParallelTMMC",
   "NumberOfInitializationCycles" : 5000,
   "NumberOfEquilibrationCycles" : "auto",
-  "NumberOfProductionCycles" : 40000,
+  "NumberOfProductionCycles" : "auto",
+  "NumberOfBlocks" : 5,
   "PrintEvery" : 5000,
-  "NumberOfWindows" : 16,
   "NumberOfThreads" : 16,
+  "NumberOfWindows" : "auto",
+  "TMMCMinimumWalkersPerWindow" : 2,
+  "TMMCTargetRelativeLoadingError" : 0.01,
+  "TMMCMaximumProductionCycles" : 1000000,
+  "ParallelTemperingSwapEvery" : 500,
   "TMMCUpdateEvery" : 10000,
   "ReweightingPressureRange" : "auto",
   "ComputeBET" : true,
@@ -352,9 +368,9 @@ Run from `examples/parallel/7_parallel_tmmc_cbmc_n2_bet_in_mfi`:
     {
       "Type" : "Framework",
       "Name" : "MFI_SI",
-      "NumberOfUnitCells" : [2, 2, 2],
+      "NumberOfUnitCells" : "auto",
       "ExternalTemperature" : 77.355,
-      "ExternalPressure" : 1.01325e5,
+      "ExternalPressure" : 101325.0,
       "ChargeMethod" : "Ewald",
       "MacroStateMinimumNumberOfMolecules" : 0,
       "MacroStateMaximumNumberOfMolecules" : "auto"
@@ -381,20 +397,27 @@ Run from `examples/parallel/7_parallel_tmmc_cbmc_n2_bet_in_mfi`:
 
 #### TMMC-CBCFCMC: nitrogen BET in MFI <a name="Example_parallel_8"></a>
 
-The same TMMC nitrogen BET measurement as example 7, with CB/CFCMC swaps so
-the collection matrix is the flattened (N, λ) chain.
+This example uses CF/CBMC swaps with fractional reinsertion. Each
+molecule-number increment includes ten λ steps. The charged nitrogen
+model uses the uniform λ grid with Ewald electrostatics.
 
-Run from `examples/parallel/8_parallel_tmmc_cbcfcmc_n2_bet_in_mfi`:
+Run `raspa3` in `examples/parallel/8_parallel_tmmc_cbcfcmc_n2_bet_in_mfi`.
 
 ```json
 {
   "SimulationType" : "ParallelTMMC",
   "NumberOfInitializationCycles" : 5000,
   "NumberOfEquilibrationCycles" : "auto",
-  "NumberOfProductionCycles" : 40000,
+  "NumberOfProductionCycles" : "auto",
+  "NumberOfBlocks" : 5,
+  "NumberOfLambdaBins" : 10,
   "PrintEvery" : 5000,
-  "NumberOfWindows" : 16,
   "NumberOfThreads" : 16,
+  "NumberOfWindows" : "auto",
+  "TMMCMinimumWalkersPerWindow" : 2,
+  "TMMCTargetRelativeLoadingError" : 0.01,
+  "TMMCMaximumProductionCycles" : 1000000,
+  "ParallelTemperingSwapEvery" : 500,
   "TMMCUpdateEvery" : 10000,
   "ReweightingPressureRange" : "auto",
   "ComputeBET" : true,
@@ -403,9 +426,9 @@ Run from `examples/parallel/8_parallel_tmmc_cbcfcmc_n2_bet_in_mfi`:
     {
       "Type" : "Framework",
       "Name" : "MFI_SI",
-      "NumberOfUnitCells" : [2, 2, 2],
+      "NumberOfUnitCells" : "auto",
       "ExternalTemperature" : 77.355,
-      "ExternalPressure" : 1.01325e5,
+      "ExternalPressure" : 101325.0,
       "ChargeMethod" : "Ewald",
       "MacroStateMinimumNumberOfMolecules" : 0,
       "MacroStateMaximumNumberOfMolecules" : "auto"
@@ -423,13 +446,21 @@ Run from `examples/parallel/8_parallel_tmmc_cbcfcmc_n2_bet_in_mfi`:
       "RotationProbability" : 1.0,
       "ReinsertionProbability" : 2.0,
       "FractionalReinsertionProbability" : 3.0,
-      "CFCMC_CBMC_SwapProbability" : 2.0,
+      "CFCMC_CBMC_SwapProbability" : 4.0,
       "BlockingPockets" : "auto",
       "CreateNumberOfMolecules" : 0
     }
   ]
 }
 ```
+
+#### Mixed CBMC and CF/CBMC for nitrogen BET in MFI <a name="Example_parallel_mixed_bet"></a>
+
+Run `raspa3` in `examples/parallel/10_parallel_tmmc_mixed_n2_bet_in_mfi`.
+This input adds `"SwapProbability" : 2.0` to the component in example 8.
+The driver attempts direct CBMC swaps only at λ = 0 and collects the
+two paths separately. Inspect `output.tmmc.pathways` for differences
+between their estimates of each increment in ln Π.
 
 #### Replica-exchange molecular dynamics: pHDDA-20 end-to-end distance <a name="Example_parallel_9"></a>
 

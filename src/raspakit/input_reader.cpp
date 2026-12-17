@@ -1139,7 +1139,7 @@ const std::set<std::string_view> integerValuedKeys = {
       "SampleMSDEvery", "SampleMoleculeBackboneEvery", "SampleMoleculePropertiesEvery", "SampleMoleculeShapeEvery",
       "SampleMovieEvery", "SampleNumberOfMoleculesEvolutionEvery", "SampleNumberOfMoleculesHistogramEvery",
       "SamplePolymerChainsEvery", "SampleRDFEvery", "SampleReweightingEvery", "SampleTrajectoryEvery",
-      "SampleVACFEvery", "SampleVolumeEvolutionEvery", "StartingBead", "TMMCUpdateEvery", "TerminationEvents",
+      "SampleVACFEvery", "SampleVolumeEvolutionEvery", "StartingBead", "TMMCUpdateEvery", "TMMCMinimumWalkersPerWindow", "TMMCMaximumProductionCycles", "TerminationEvents",
       "ThermostatChainLength", "TrajectoriesPerConfiguration", "UpperLimitNumberOfMoleculesHistogram",
       "WHAMIterations", "WhamMaximumIterations", "WriteBinaryRestartEvery", "WriteConventionalRDFEvery",
       "WriteDensityGridEvery", "WriteEndToEndACFEvery", "WriteEnergyHistogramEvery", "WriteLammpsDataEvery",
@@ -1529,6 +1529,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     forceFields[i] = standard;
   }
 
+  const bool parallelTMMC = simulationType == SimulationType::ParallelTMMC;
   std::size_t jsonNumberOfLambdaBins{41};
   if (parsed_data.contains("NumberOfLambdaBins") && parsed_data["NumberOfLambdaBins"].is_number_unsigned())
   {
@@ -1553,6 +1554,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       parsed_data["ParallelTemperingSwapEvery"].is_number_unsigned())
   {
     parallelTemperingSwapEvery = parsed_data["ParallelTemperingSwapEvery"].get<std::size_t>();
+    if (parallelTMMC) tmmcSwapEvery = parallelTemperingSwapEvery;
   }
 
   // Reweighted histogram: sampling and analysis controls
@@ -1656,12 +1658,42 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   // Parallel TMMC: window and bias-update controls
   if (parsed_data.contains("NumberOfWindows"))
   {
-    // (a value of another type was skipped, and the run kept the default number of windows)
-    if (!parsed_data["NumberOfWindows"].is_number_unsigned())
-    {
-      throw std::runtime_error("[Input reader]: 'NumberOfWindows' must be a positive unsigned integer\n");
-    }
-    tmmcNumberOfWindows = std::max(1uz, parsed_data["NumberOfWindows"].get<std::size_t>());
+    const auto& value = parsed_data["NumberOfWindows"];
+    if (parallelTMMC && jsonIsAuto(value))
+      tmmcAutomaticWindows = true;
+    else if (value.is_number_unsigned() && value.get<std::size_t>() > 0uz)
+      tmmcNumberOfWindows = value.get<std::size_t>();
+    else
+      throw std::runtime_error(
+          "[Input reader]: 'NumberOfWindows' must be a positive integer or 'auto' for ParallelTMMC\n");
+  }
+  for (const char* key : {"TMMCMinimumWalkersPerWindow", "TMMCTargetRelativeLoadingError",
+                          "TMMCMaximumProductionCycles", "TMMCOptimizeLambda"})
+  {
+    if (parsed_data.contains(key) && !parallelTMMC)
+      throw std::runtime_error(std::format("[Input reader]: '{}' requires ParallelTMMC\n", key));
+  }
+  auto positiveCount = [&](const char* key)
+  {
+    const auto& value = parsed_data[key];
+    if (!value.is_number_unsigned() || value.get<std::size_t>() == 0uz)
+      throw std::runtime_error(std::format("[Input reader]: '{}' must be a positive integer\n", key));
+    return value.get<std::size_t>();
+  };
+  if (parsed_data.contains("TMMCMinimumWalkersPerWindow"))
+    tmmcMinimumWalkersPerWindow = positiveCount("TMMCMinimumWalkersPerWindow");
+  if (parsed_data.contains("TMMCTargetRelativeLoadingError"))
+  {
+    const auto& value = parsed_data["TMMCTargetRelativeLoadingError"];
+    if (!value.is_number() || !(value.get<double>() > 0.0 && value.get<double>() < 1.0))
+      throw std::runtime_error("[Input reader]: 'TMMCTargetRelativeLoadingError' must be between zero and one\n");
+    tmmcTargetRelativeLoadingError = value.get<double>();
+  }
+  if (parsed_data.contains("TMMCOptimizeLambda"))
+  {
+    if (!parsed_data["TMMCOptimizeLambda"].is_boolean())
+      throw std::runtime_error("[Input reader]: 'TMMCOptimizeLambda' must be a boolean\n");
+    tmmcOptimizeLambda = parsed_data["TMMCOptimizeLambda"].get<bool>();
   }
   if (parsed_data.contains("TMMCUpdateEvery"))
   {
@@ -1750,10 +1782,27 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     randomSeed = parsed_data["RandomSeed"].get<unsigned long long>();
   }
 
-  if (parsed_data.contains("NumberOfProductionCycles") && parsed_data["NumberOfProductionCycles"].is_number_unsigned())
+  if (parsed_data.contains("NumberOfProductionCycles"))
   {
-    numberOfProductionCycles = parsed_data["NumberOfProductionCycles"].get<std::size_t>();
+    const auto& value = parsed_data["NumberOfProductionCycles"];
+    if (value.is_number_unsigned())
+      numberOfProductionCycles = value.get<std::size_t>();
+    else if (parallelTMMC && jsonIsAuto(value))
+    {
+      tmmcAutomaticProduction = true;
+      numberOfProductionCycles = parsed_data.contains("TMMCMaximumProductionCycles")
+                                     ? positiveCount("TMMCMaximumProductionCycles")
+                                     : 1000000uz;
+    }
+    else
+      throw std::runtime_error(
+          "[Input reader]: 'NumberOfProductionCycles' must be a non-negative integer or 'auto' for ParallelTMMC\n");
   }
+  if (!tmmcAutomaticProduction &&
+      (parsed_data.contains("TMMCMaximumProductionCycles") || parsed_data.contains("TMMCTargetRelativeLoadingError")))
+    throw std::runtime_error(
+        "[Input reader]: TMMCMaximumProductionCycles and TMMCTargetRelativeLoadingError require automatic "
+        "production\n");
 
   if (parsed_data.contains("NumberOfPreInitializationCycles") &&
       parsed_data["NumberOfPreInitializationCycles"].is_number_unsigned())
@@ -6813,7 +6862,6 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   // it are refused there as well. It only switches tmmc.doTMMC on further down, with its own checks of
   // the components and of the molecules created (its walkers are grown into their windows, so what is
   // created need not lie in the macrostate range), which is why it is named here and not left to the flag.
-  const bool parallelTMMC = simulationType == SimulationType::ParallelTMMC;
   for (std::size_t i = 0uz; i < systems.size(); ++i)
   {
     if (systems[i].tmmc.doTMMC || parallelTMMC)
@@ -6995,6 +7043,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             std::pair{Move::Types::GibbsConventionalCBCFCMC, "GibbsConventionalCBCFCMCProbability"}};
         for (const auto& [move, keyword] : integerSwapMoves)
         {
+          // ParallelTMMC collects ordinary CBMC proposals on the decoupled slice separately.
+          if (parallelTMMC && move == Move::Types::SwapCBMC) continue;
           if (lambdaChain && tracked.mc_moves_probabilities.getProbability(move) != 0.0)
           {
             throw std::runtime_error(std::format(
@@ -7639,8 +7689,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                       systems.size()));
     }
     requireSingleCountedAdsorbate(systems.front(), "ParallelTMMC");
-    // The driver runs one scheme: Wang-Landau explores the windows, the transition-matrix bias takes over in
-    // production, and the statistics restart at production. The macrostate switches are fixed by it; a value that
+    // Wang-Landau explores the windows. Production freezes the weights
+    // and restarts the statistics. The macrostate switches are fixed by it; a value that
     // asks for something else was read and overwritten without a word.
     if (parsed_data.contains("Systems") && parsed_data["Systems"].is_array() && !parsed_data["Systems"].empty())
     {
@@ -7653,7 +7703,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         {
           throw std::runtime_error(
               std::format("[Input reader]: 'ParallelTMMC' runs with '{}' {}; remove the key (the driver explores "
-                          "its windows with Wang-Landau, switches to the transition-matrix bias in production and "
+                          "its windows with Wang-Landau, fixes the bias in production and "
                           "restarts the statistics there)\n",
                           keyword, imposed));
         }
@@ -7690,6 +7740,15 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     }
     const std::size_t numberOfMacrostates =
         autoMacroStateMaximum ? 0uz : system.tmmc.maxMacrostate - system.tmmc.minMacrostate + 1;
+    if (tmmcAutomaticWindows)
+    {
+      const std::size_t perTemperature = numberOfThreads / std::max(1uz, parallelTemperingTemperatures.size());
+      tmmcNumberOfWindows = perTemperature / tmmcMinimumWalkersPerWindow;
+      if (tmmcNumberOfWindows == 0uz)
+        throw std::runtime_error(
+            "[Input reader]: 'NumberOfThreads' must allow at least TMMCMinimumWalkersPerWindow per temperature\n");
+      if (!autoMacroStateMaximum) tmmcNumberOfWindows = std::min(tmmcNumberOfWindows, numberOfMacrostates - 1uz);
+    }
     if (!autoMacroStateMaximum && tmmcNumberOfWindows > (numberOfMacrostates - 1))
     {
       throw std::runtime_error(
@@ -7869,6 +7928,10 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::genera
     "NumberOfWindows",
     "TMMCUpdateEvery",
     "TMMCWangLandauTarget",
+    "TMMCMinimumWalkersPerWindow",
+    "TMMCTargetRelativeLoadingError",
+    "TMMCMaximumProductionCycles",
+    "TMMCOptimizeLambda",
     "NumberOfOrientations",
     "UseGPU",
     "NLDFTUseElectrostatics",

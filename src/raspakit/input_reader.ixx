@@ -183,6 +183,12 @@ export struct InputReader
   /// MacroStateMaximumNumberOfMolecules] is split into this many windows sharing their endpoints;
   /// one walker (thread) is run per (temperature, window) pair.
   std::size_t tmmcNumberOfWindows{1};
+  bool tmmcAutomaticWindows{false};
+  bool tmmcAutomaticProduction{false};
+  std::size_t tmmcMinimumWalkersPerWindow{1};
+  std::size_t tmmcSwapEvery{0};
+  double tmmcTargetRelativeLoadingError{0.01};
+  bool tmmcOptimizeLambda{true};
   /// Parallel TMMC: number of Monte Carlo steps between updates of the transition-matrix bias.
   std::size_t tmmcUpdateEvery{100000};
   /// Parallel TMMC: the Wang-Landau step ln f at or below which the bias of a window is fixed in production.

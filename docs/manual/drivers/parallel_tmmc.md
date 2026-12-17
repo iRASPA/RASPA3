@@ -5,7 +5,7 @@
 
 This driver computes the macrostate distribution \f$\Pi(N)\f$ of
 [transition-matrix Monte Carlo](\ref driver_transition_matrix) with many
-independent walkers, each confined to its own *window* of molecule numbers.
+walkers, each confined to its own *window* of molecule numbers.
 The theory of the collection matrix, the bias and the reweighting is that of
 the serial method and is not repeated here; this page explains the windows
 and what is done with the result.
@@ -59,24 +59,81 @@ Missing measurements trigger a separate warning. The JSON array
 `output.tmmc.windowOverlap` lists both estimates for each shared increment,
 with `null` for missing values. The check leaves the pooled estimate unchanged.
 
-## The walkers
+## Choosing windows and walkers
 
-The macrostate range from the minimum to the maximum number of molecules is
-split into `"NumberOfWindows"` overlapping windows, and one walker is made for
-every (temperature, window) pair. Each walker
+Here is a set of top-level options for one temperature and 16 threads.
+Supply the usual `Systems` and `Components` arrays and choose a reweighting
+pressure range that covers the isotherm of interest.
 
-- starts inside its window: molecules are grown up to the lower window bound,
-- runs grand-canonical Monte Carlo in its own thread, with moves that would
-  leave the window rejected (after their acceptance probability has been
-  recorded),
-- learns a Wang-Landau bias during initialization and equilibration and
-  keeps it fixed throughout production,
-- does a fixed number of Monte Carlo moves per cycle, equal to the global
-  maximum number of molecules, so that all walkers do the same work.
+```json
+{
+  "SimulationType": "ParallelTMMC",
+  "NumberOfThreads": 16,
+  "NumberOfWindows": "auto",
+  "TMMCMinimumWalkersPerWindow": 2,
+  "NumberOfEquilibrationCycles": "auto",
+  "NumberOfProductionCycles": "auto",
+  "NumberOfBlocks": 5,
+  "TMMCTargetRelativeLoadingError": 0.01,
+  "TMMCMaximumProductionCycles": 1000000,
+  "ParallelTemperingSwapEvery": 500
+}
+```
 
-The walkers sample independently. Production starts with a fresh collection
-matrix and visit histogram. Only production statistics enter the final
-distribution.
+A numeric `NumberOfWindows` requests that many overlapping windows per
+temperature. Each has `TMMCMinimumWalkersPerWindow` walkers (default 1)
+with separate random streams, weights and collection matrices. Each walker
+starts at its lower bound and attempts as many moves per cycle as the global
+maximum molecule count. Every walker uses a thread.
+
+With `"NumberOfWindows": "auto"`, the driver divides `NumberOfThreads` by
+the number of temperatures and the minimum walkers per window, rounding
+down. It limits this count to the number of increments in the range and
+places more boundaries at high loading. With automatic equilibration too,
+pairs of neighbouring windows start together on a wider interval. In the
+example, a sufficiently wide range starts with four intervals of four walkers
+each. After two failed crossing tests or halfway through equilibration with
+a test still pending, the driver tries to split the interval into two
+overlapping windows. It preserves current configurations and the learned bias
+on each subrange and resets the test and counts. A split waits until both
+windows can shrink. Each pair can split once, with no extra threads.
+
+`ParallelTemperingSwapEvery` enables configuration exchange in production.
+The interval is in cycles and the default is off. Alternating pairs of
+neighbouring windows at the same temperature attempt swaps using their
+fixed biases. An accepted exchange resets the starting endpoint of the
+crossing test. Exchange attempts contribute no transition counts.
+
+## CBMC and fractional moves
+
+Use `SwapProbability` for direct CBMC. For CF/CBMC, use
+`CFCMC_CBMC_SwapProbability` and set `NumberOfLambdaBins` at the top level.
+`FractionalReinsertionProbability` can help the fractional molecule change
+sites. With charge interactions and polarization both disabled,
+`TMMCOptimizeLambda` (default true) distributes bins uniformly in van der
+Waals coupling. The endpoints stay at zero and one. The coordinates appear
+in `initialization.lambdaGrid`. Set the option to false for the original
+uniform spacing in lambda.
+
+To use both paths, include both swap weights on the same component. For
+example, the following component options also enable fractional regrowth.
+
+```json
+{
+  "SwapProbability": 2.0,
+  "CFCMC_CBMC_SwapProbability": 4.0,
+  "FractionalReinsertionProbability": 3.0
+}
+```
+
+A direct attempt is possible only at the decoupled bin. Selecting it at
+another bin leaves the state unchanged. Its acceptance probabilities go
+into a separate matrix. Reconstruction uses the fractional path where all
+its links are measured and falls back to the direct estimate where a link
+is missing. The two estimates and direct counts appear in
+`output.tmmc.pathways`. A difference above 0.5 natural log units warns of
+poor agreement. A direct estimate alone cannot pass the fractional
+walker coverage check.
 
 ## Convergence of the bias
 
@@ -85,7 +142,8 @@ Wang-Landau halves its step when a window's histogram is flat.
 window reaches `"TMMCWangLandauTarget"` (default `1e-4`) and passes an
 end-to-end test, or after 1,000,000 cycles. In the test the bias of the window
 is held fixed, as in production, and the walker has to go from one end of the
-window to the other four times. The first test may take 10,000 cycles. After a
+window to the other four times. For a fractional chain, only visits at
+the decoupled bin count at either endpoint. The first test may take 10,000 cycles. After a
 failed test the Wang-Landau iteration continues for as long as the test took,
 and the next test may take twice as many cycles. The output lists the result
 for every window. A numeric cycle count sets a fixed equilibration length,
@@ -103,17 +161,56 @@ the driver freezes the saved weights and warns that the retained statistics
 include adaptive sampling. Start a fresh run for entirely fixed-bias
 production data.
 
+## Automatic production
+
+A numeric `NumberOfProductionCycles` runs for the requested length. With
+`"NumberOfProductionCycles": "auto"`, the driver checks frozen-bias data in
+batches (normally 10,000 cycles, at most 100 batches). Choose at least three
+blocks. The default cap is 1,000,000 cycles. A walker that passes its local
+checks can pause while others continue. Both sides of a disagreement
+continue. If only a global check fails, all walkers at that temperature
+resume. A walker can take part again in a later batch.
+
+The following checks must pass together.
+
+- Each walker completes four production crossings and measures every
+  increment in its window in both directions.
+- Shared increments across all walkers and the two paths in a mixed run
+  (per walker and pooled, where measured) agree to within 0.5 natural log units.
+- The pooled distribution is connected in every block and every
+  leave-one-block-out estimate. The jackknife error of each increment is at
+  most 0.5 natural log units.
+- At every requested pressure, the equilibrium loading error divided by the
+  mean is at most `TMMCTargetRelativeLoadingError` (default 0.01). The
+  probability at the upper molecule count must be at most 0.0001.
+
+Check `output.tmmc.productionConverged` before using an automatic result.
+A run that reaches the cap with failed checks writes diagnostics and sets
+this flag to false. `productionChecks` gives the last checks per temperature
+and `productionTravel` gives cycles and crossings per walker. Increase the
+upper bound if `isothermSupport.ceilingPressuresPa` lists pressures.
+Longer sampling alone cannot correct a truncated range. For a disconnected
+distribution the isotherm files give `nan` for loadings and errors and the
+driver skips BET and coexistence calculations. If only uncertainty is
+unavailable, the files retain the loadings and give `nan` for errors.
+
+The checks do not detect a metastable basin missed by every walker.
+Compare independent seeds and inspect the filling region before relying
+on a BET fit. The relative error target applies to the equilibrium loading.
+
 ## Errors
 
 The error bars of \f$\ln\Pi\f$, and of everything derived from it, come from
-the blocks of the production stage. They are *jackknife* estimates: \f$\ln\Pi\f$
+the blocks of the production stage. At each automatic check the driver
+regroups consecutive snapshots of each walker's active cycles into the
+requested number of blocks. For the *jackknife* estimate, \f$\ln\Pi\f$
 is calculated again from the collection matrices with one block left out, for
 each block in turn, and the spread of these results, corrected for the data they
 share, is the error (the formula is given for the
 [reweighted-histogram driver](\ref driver_reweighted_histogram)). A transition
 that some of the blocks did not measure does not spoil the error this way. The
 output still lists the increments of \f$\ln\Pi\f$ that were not measured in every
-block: they are poorly sampled. The BET fits are repeated in the pressure window of
+block because they are poorly sampled. The BET fits are repeated in the pressure window of
 the full fit, so the error of the area leaves out the choice of the window.
 
 ## Isotherms
@@ -176,10 +273,12 @@ one state point.
 
 ## Limits
 
-- Exactly one system with exactly one component.
-- The number of threads is the number of temperatures times the number of
-  windows.
-- Restart files are not supported by this driver.
+- Use one system with one tracked adsorbate.
+- For numeric windows, budget one thread per temperature, window and replica
+  combination.
+- Binary checkpoints preserve the windows, exchange counters, active walkers,
+  block data and travel tests. Use `WriteBinaryRestartEvery` to save them
+  and `RestartFromBinaryFile` to resume.
 
 ## References
 

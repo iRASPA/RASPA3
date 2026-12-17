@@ -20,7 +20,7 @@ import transition_matrix_nd;
  */
 export struct TransitionMatrix
 {
-  std::uint64_t versionNumber{2};  ///< Version number for serialization compatibility (2: the joint matrix).
+  std::uint64_t versionNumber{3};  ///< 2: joint matrix. 3: separate integer CBMC transitions and coupling grid.
 
   std::optional<TransitionMatrixMultidimensional> joint{};
   std::size_t collectionRow(const std::vector<std::size_t>& counts, std::size_t component) const;
@@ -30,6 +30,18 @@ export struct TransitionMatrix
   bool operator==(TransitionMatrix const&) const = default;
 
   std::vector<double3> cmatrix;        ///< Collection matrix: x=deletion, y=no change, z=insertion.
+  // ParallelTMMC can also attempt whole-molecule CBMC swaps on the decoupled slice.
+  // These rows have a different proposal kernel from cmatrix and are normalized separately.
+  std::vector<double3> directCBMC;
+  std::vector<double> lambdaGrid;  ///< Physical coupling coordinates, empty for the ordinary uniform grid.
+
+  void recordDirectCBMC(double3 acceptance, std::size_t oldN);
+
+  double coupling(std::size_t bin, double delta) const
+  {
+    return lambdaGrid.empty() ? delta * static_cast<double>(bin) : lambdaGrid[bin];
+  }
+
   std::vector<double> bias;            ///< Bias factors for each macrostate.
   std::vector<double> lnpi;            ///< Natural logarithm of the probability distribution.
   std::vector<double> forward_lnpi;    ///< Running sum of the forward transition log-probabilities (diagnostic).

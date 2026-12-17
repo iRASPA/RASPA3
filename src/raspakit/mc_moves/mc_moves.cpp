@@ -972,6 +972,10 @@ Move::Types MC_Moves::performRandomMoveInitialization(RandomNumber& random, Syst
     }
     case Move::Types::SwapCBMC:
     {
+      // Whole-molecule moves on a fractional chain are a separate kernel on (N,0).
+      // At other bins leave the state unchanged, without redrawing the move type.
+      const bool direct = !selectedSystem.tmmc.directCBMC.empty() && selectedSystem.tmmcTracks(selectedComponent);
+      if (direct && selectedSystem.tmmc.currentLambdaBin != 0uz) break;
       if (random.uniform() < 0.5)
       {
         const auto [energyDifference, Pacc] = MC_Moves::insertionMoveCBMC(random, selectedSystem, selectedComponent);
@@ -981,6 +985,7 @@ Move::Types MC_Moves::performRandomMoveInitialization(RandomNumber& random, Syst
           selectedSystem.runningEnergies += energyDifference.value();
         }
         if (joint) jointWeights = Pacc;
+        else if (direct) selectedSystem.tmmc.recordDirectCBMC(Pacc, oldN);
         else if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
       }
       else
@@ -995,6 +1000,7 @@ Move::Types MC_Moves::performRandomMoveInitialization(RandomNumber& random, Syst
           selectedSystem.runningEnergies -= energyDifference.value();
         }
         if (joint) jointWeights = Pacc;
+        else if (direct) selectedSystem.tmmc.recordDirectCBMC(Pacc, oldN);
         else if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
       }
       break;
@@ -2005,6 +2011,10 @@ Move::Types MC_Moves::performRandomMoveEquilibration(RandomNumber& random, Syste
     }
     case Move::Types::SwapCBMC:
     {
+      // Whole-molecule moves on a fractional chain are a separate kernel on (N,0).
+      // At other bins leave the state unchanged, without redrawing the move type.
+      const bool direct = !selectedSystem.tmmc.directCBMC.empty() && selectedSystem.tmmcTracks(selectedComponent);
+      if (direct && selectedSystem.tmmc.currentLambdaBin != 0uz) break;
       if (random.uniform() < 0.5)
       {
         const auto [energyDifference, Pacc] = MC_Moves::insertionMoveCBMC(random, selectedSystem, selectedComponent);
@@ -2014,6 +2024,7 @@ Move::Types MC_Moves::performRandomMoveEquilibration(RandomNumber& random, Syste
           selectedSystem.runningEnergies += energyDifference.value();
         }
         if (joint) jointWeights = Pacc;
+        else if (direct) selectedSystem.tmmc.recordDirectCBMC(Pacc, oldN);
         else if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
       }
       else
@@ -2028,6 +2039,7 @@ Move::Types MC_Moves::performRandomMoveEquilibration(RandomNumber& random, Syste
           selectedSystem.runningEnergies -= energyDifference.value();
         }
         if (joint) jointWeights = Pacc;
+        else if (direct) selectedSystem.tmmc.recordDirectCBMC(Pacc, oldN);
         else if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
       }
       break;
@@ -3023,6 +3035,10 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
     }
     case Move::Types::SwapCBMC:
     {
+      // Whole-molecule moves on a fractional chain are a separate kernel on (N,0).
+      // At other bins leave the state unchanged, without redrawing the move type.
+      const bool direct = !selectedSystem.tmmc.directCBMC.empty() && selectedSystem.tmmcTracks(selectedComponent);
+      if (direct && selectedSystem.tmmc.currentLambdaBin != 0uz) break;
       if (random.uniform() < 0.5)
       {
         const auto [energyDifference, Pacc] = MC_Moves::insertionMoveCBMC(random, selectedSystem, selectedComponent);
@@ -3032,6 +3048,7 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
           selectedSystem.runningEnergies += energyDifference.value();
         }
         if (joint) jointWeights = Pacc;
+        else if (direct) selectedSystem.tmmc.recordDirectCBMC(Pacc, oldN);
         else if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
 
         // extra time keeping for insertion / deletion split
@@ -3052,6 +3069,7 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
           selectedSystem.runningEnergies -= energyDifference.value();
         }
         if (joint) jointWeights = Pacc;
+        else if (direct) selectedSystem.tmmc.recordDirectCBMC(Pacc, oldN);
         else if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
 
         // extra time keeping for insertion / deletion split

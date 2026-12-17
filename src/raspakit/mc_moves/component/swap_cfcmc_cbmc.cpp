@@ -77,7 +77,11 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
 
   // Store old lambda values and bin index
   std::size_t oldBin = lambda.currentBin;
-  double deltaLambda = lambda.delta;
+  const auto coupling = [&](std::size_t bin)
+  {
+    return system.tmmcTracks(selectedComponent) ? system.tmmc.coupling(bin, lambda.delta)
+                                                : lambda.delta * static_cast<double>(bin);
+  };
 
   // Get maximum allowed change in lambda for this move
   double maxChange = component.mc_moves_statistics.getMaxChange(move, 2);
@@ -127,7 +131,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
     // Calculate the new bin index and lambda value
     std::size_t newBin =
         static_cast<std::size_t>(selectedNewBin - std::make_signed_t<std::size_t>(lambda.numberOfSamplePoints));
-    double newLambda = deltaLambda * static_cast<double>(newBin);
+    double newLambda = coupling(newBin);
 
     // Update move statistics for insertion move
     component.mc_moves_statistics.addTrial(move, 0);
@@ -538,7 +542,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
       // Calculate new bin and lambda value
       std::size_t newBin =
           static_cast<std::size_t>(selectedNewBin + std::make_signed_t<std::size_t>(lambda.numberOfSamplePoints));
-      double newLambda = deltaLambda * static_cast<double>(newBin);
+      double newLambda = coupling(newBin);
 
       // Update the new fractional molecule with the new lambda
       std::uint8_t groupId = system.components[selectedComponent].lambdaGC.dUdlambdaGroupId;
@@ -799,7 +803,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
 
     // Calculate new bin and lambda value
     std::size_t newBin = static_cast<std::size_t>(selectedNewBin);
-    double newLambda = deltaLambda * static_cast<double>(newBin);
+    double newLambda = coupling(newBin);
 
     component.mc_moves_statistics.addTrial(move, 2);
     if (widomForm) component.mc_moves_statistics.addTrial(Move::Types::WidomCBCFCMC);

@@ -83,6 +83,12 @@ export struct ParallelTMMCParameters
   std::size_t requiredWindowCrossings{4};
   /// Cycles the first test of a window may take; every following test may take twice as long.
   std::size_t windowTestCycles{10000};
+  bool automaticWindows{false};
+  bool automaticProduction{false};
+  std::size_t minimumWalkersPerWindow{1};
+  std::size_t swapEvery{0};
+  double targetRelativeLoadingError{0.01};
+  bool optimizeLambda{true};
 };
 
 /**
@@ -114,7 +120,7 @@ export struct WindowTravelTest
   bool operator==(const WindowTravelTest&) const = default;
 
   /// Counts a crossing when the walker arrives at the other end of its window.
-  void visit(std::size_t N, std::size_t lowest, std::size_t highest);
+  void visit(std::size_t N, std::size_t lowest, std::size_t highest, std::size_t lambdaBin = 0uz);
   /// To be called after every cycle: starts and ends the tests.
   void endCycle(bool targetReached, std::size_t requiredCrossings, std::size_t firstTestCycles);
 };
@@ -156,6 +162,7 @@ export struct TMMCIsothermPoint
   double fugacity{0.0};               ///< Fugacity [Pa].
   double moleculesPerCell{0.0};       ///< Absolute loading [molecules / simulation cell].
   double moleculesPerCellError{0.0};  ///< Block error on the loading.
+  bool valid{true};                   ///< False for disconnected estimates or unavailable errors.
   bool bimodal{false};                ///< True when Pi(N) has two basins at this pressure.
 };
 
@@ -200,8 +207,8 @@ export struct ParallelTMMC
   ParallelTMMC(System templateSystem, std::vector<double> temperatures,
                ParallelTMMCParameters parameters = {});
 
-  /// Version number for serialization (2: no Widom anchor, the Wang-Landau steps and the tests of the windows).
-  std::uint64_t versionNumber{2};
+  /// Version 3 adds adaptive window, exchange and production state.
+  std::uint64_t versionNumber{3};
 
   RandomNumber random;  ///< Random number generator (seeding).
 
@@ -220,6 +227,18 @@ export struct ParallelTMMC
   std::vector<WindowTravelTest> windowTravelTests;
   std::size_t requiredWindowCrossings{4};
   std::size_t windowTestCycles{10000};
+  bool automaticWindows{false};
+  bool automaticProduction{false};
+  std::size_t minimumWalkersPerWindow{1};
+  std::size_t swapEvery{0};
+  double targetRelativeLoadingError{0.01};
+  bool optimizeLambda{true};
+
+  std::vector<WindowTravelTest> productionTravel;
+  std::vector<std::size_t> activeWalkers;  ///< A paused walker still joins every barrier.
+  bool productionConverged{false};
+  std::size_t exchangeAttempts{0};
+  std::size_t exchangeAccepted{0};
 
   std::size_t printEvery;               ///< Frequency of printing status reports.
   std::size_t optimizeMCMovesEvery;     ///< Frequency of optimizing MC moves.
@@ -260,14 +279,14 @@ export struct ParallelTMMC
   double referencePressure;          ///< The reference pressure ('ExternalPressure') [Pa].
   std::size_t numberOfTemperatures;  ///< Number of temperatures in the ladder.
   std::size_t numberOfWindows;       ///< Number of macrostate windows per temperature.
-  std::size_t numberOfWalkers;       ///< numberOfTemperatures x numberOfWindows == number of threads.
+  std::size_t numberOfWalkers;       ///< One thread per temperature, window and independent replica.
 
   std::size_t minMacrostate;  ///< Global minimum macrostate (molecule count).
   std::size_t maxMacrostate;  ///< Global maximum macrostate (molecule count).
   /// Partition boundaries before expanding each window to overlap its neighbors.
   std::vector<std::size_t> windowBoundaries;
 
-  std::vector<System> systems;        ///< One walker per (temperature, window) pair.
+  std::vector<System> systems;        ///< One system per (temperature, window, replica).
   std::vector<RandomNumber> randoms;  ///< Independent random-number stream per walker.
 
   /// Cumulative production-only collection-matrix snapshots per walker at the production block
@@ -312,10 +331,19 @@ export struct ParallelTMMC
   /**
    * \brief The walker at grid point (temperature index, window index).
    */
-  std::size_t walkerIndex(std::size_t temperatureIndex, std::size_t windowIndex) const
+  std::size_t walkersPerTemperature() const { return numberOfWindows * minimumWalkersPerWindow; }
+  std::size_t walkerIndex(std::size_t temperatureIndex, std::size_t slot) const
   {
-    return temperatureIndex * numberOfWindows + windowIndex;
+    return temperatureIndex * walkersPerTemperature() + slot;
   }
+
+  /// Refine failing windows without changing the thread count or moving any molecule.
+  void refineWindows(std::size_t completedCycles);
+  void exchangeWindows(std::size_t completedCycles);
+  bool checkProduction(std::size_t completedCycles);
+  std::vector<double3> productionBlock(std::size_t walker, std::size_t block) const;
+  std::vector<double> pooledLogPi(std::size_t temperature, std::optional<std::size_t> block,
+                                  bool leaveOut, bool report = false, std::vector<std::size_t>* disagreements = nullptr);
 
   /**
    * \brief Runs the simulation and the transition-matrix analysis.

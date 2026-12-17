@@ -191,6 +191,21 @@ WindowRange overlappedWindow(std::size_t windowIndex, std::size_t numberOfWindow
   }
   return range;
 }
+
+WindowRange initialWindow(const ParallelTMMC& driver, std::size_t slot)
+{
+  const std::size_t w = slot / driver.minimumWalkersPerWindow;
+  if (!driver.automaticWindows)
+    return overlappedWindow(w, driver.numberOfWindows, driver.minMacrostate, driver.maxMacrostate, driver.windowBoundaries);
+  // Pairs of slots explore the same parent until its crossing tests show a need to subdivide.
+  const std::size_t width = driver.automaticEquilibration ? 2uz : 1uz;
+  const std::size_t start = (w / width) * width;
+  const std::size_t end = std::min(start + width, driver.numberOfWindows);
+  const std::size_t lo = driver.windowBoundaries[start];
+  const std::size_t hi = driver.windowBoundaries[end];
+  const std::size_t overlap = std::clamp((hi - lo) / 5uz, 1uz, 4uz);
+  return {lo - std::min(overlap, lo - driver.minMacrostate), hi + std::min(overlap, driver.maxMacrostate - hi)};
+}
 }  // namespace
 
 std::vector<std::size_t> tmmcWindowBoundariesWithinPacking(const std::vector<std::size_t>& boundaries,
@@ -256,16 +271,24 @@ static std::vector<double> tmmcLogIncrements(const std::vector<double3>& collect
   return increment;
 }
 
-std::vector<double> tmmcReconstructLogPi(const std::vector<double3>& collectionMatrix, std::size_t numberOfMacrostates,
-                                         std::size_t nLambda, double logZero, double logZeroThreshold)
+static std::vector<double> reconstructWithDirect(const std::vector<double3>& collectionMatrix,
+                                                 std::size_t numberOfMacrostates, std::size_t nLambda, double logZero,
+                                                 double logZeroThreshold, const std::vector<double3>& direct)
 {
   const std::size_t nChain = collectionMatrix.size();
   nLambda = std::max(1uz, nLambda);
   std::vector<double> logPi(numberOfMacrostates, logZero);
   if (numberOfMacrostates == 0uz) return logPi;
 
-  const std::vector<double> increment =
-      tmmcLogIncrements(collectionMatrix, numberOfMacrostates, nLambda, logZero, logZeroThreshold);
+  auto increment = tmmcLogIncrements(collectionMatrix, numberOfMacrostates, nLambda, logZero, logZeroThreshold);
+  if (!direct.empty())
+  {
+    // A direct integer transition measures the entire free energy of a missing
+    // path. A fractional endpoint transition alone never does.
+    const auto integer = tmmcLogIncrements(direct, numberOfMacrostates, 1uz, logZero, logZeroThreshold);
+    for (std::size_t i = 0; i < increment.size(); ++i)
+      if (increment[i] <= logZeroThreshold) increment[i] = integer[i];
+  }
 
   // ln Pi is one estimate only over a run of supported increments: nothing ties the gauge across an increment
   // that nothing supports. The recursion runs over the longest such run (of several of one length the one with
@@ -328,6 +351,12 @@ std::vector<double> tmmcReconstructLogPi(const std::vector<double3>& collectionM
   return logPi;
 }
 
+std::vector<double> tmmcReconstructLogPi(const std::vector<double3>& collectionMatrix, std::size_t numberOfMacrostates,
+                                         std::size_t nLambda, double logZero, double logZeroThreshold)
+{
+  return reconstructWithDirect(collectionMatrix, numberOfMacrostates, nLambda, logZero, logZeroThreshold, {});
+}
+
 ParallelTMMC::ParallelTMMC(InputReader& reader)
     : random(reader.randomSeed),
       numberOfProductionCycles(reader.numberOfProductionCycles),
@@ -336,6 +365,12 @@ ParallelTMMC::ParallelTMMC(InputReader& reader)
       numberOfEquilibrationCycles(reader.numberOfEquilibrationCycles),
       automaticEquilibration(reader.automaticEquilibration),
       wangLandauTarget(reader.tmmcWangLandauTarget),
+      automaticWindows(reader.tmmcAutomaticWindows),
+      automaticProduction(reader.tmmcAutomaticProduction),
+      minimumWalkersPerWindow(reader.tmmcMinimumWalkersPerWindow),
+      swapEvery(reader.tmmcSwapEvery),
+      targetRelativeLoadingError(reader.tmmcTargetRelativeLoadingError),
+      optimizeLambda(reader.tmmcOptimizeLambda),
       printEvery(std::max(1uz, reader.printEvery)),
       optimizeMCMovesEvery(std::max(1uz, reader.optimizeMCMovesEvery)),
       rescaleWangLandauEvery(std::max(1uz, reader.rescaleWangLandauEvery)),
@@ -355,7 +390,7 @@ ParallelTMMC::ParallelTMMC(InputReader& reader)
     temperatures.push_back(reader.systems.front().temperature);
   }
   numberOfTemperatures = temperatures.size();
-  numberOfWalkers = numberOfTemperatures * numberOfWindows;
+  numberOfWalkers = numberOfTemperatures * walkersPerTemperature();
 
   referencePressure = reader.systems.front().input_pressure;
 
@@ -404,7 +439,7 @@ ParallelTMMC::ParallelTMMC(InputReader& reader)
   {
     numberOfWindows = std::max(1uz, macrostateSpan);
   }
-  numberOfWalkers = numberOfTemperatures * numberOfWindows;
+  numberOfWalkers = numberOfTemperatures * walkersPerTemperature();
 
   initializeWalkers(std::move(templateSystem));
   numberOfStepsPerCycle = std::max(1uz, maxMacrostate);
@@ -421,6 +456,12 @@ ParallelTMMC::ParallelTMMC(System templateSystem, std::vector<double> temperatur
       wangLandauTarget(parameters.wangLandauTarget),
       requiredWindowCrossings(parameters.requiredWindowCrossings),
       windowTestCycles(std::max(1uz, parameters.windowTestCycles)),
+      automaticWindows(parameters.automaticWindows),
+      automaticProduction(parameters.automaticProduction),
+      minimumWalkersPerWindow(parameters.minimumWalkersPerWindow),
+      swapEvery(parameters.swapEvery),
+      targetRelativeLoadingError(parameters.targetRelativeLoadingError),
+      optimizeLambda(parameters.optimizeLambda),
       printEvery(std::max(1uz, parameters.printEvery)),
       optimizeMCMovesEvery(std::max(1uz, parameters.optimizeMCMovesEvery)),
       rescaleWangLandauEvery(std::max(1uz, parameters.rescaleWangLandauEvery)),
@@ -458,7 +499,7 @@ ParallelTMMC::ParallelTMMC(System templateSystem, std::vector<double> temperatur
   {
     numberOfWindows = std::max(1uz, macrostateSpan);
   }
-  numberOfWalkers = numberOfTemperatures * numberOfWindows;
+  numberOfWalkers = numberOfTemperatures * walkersPerTemperature();
 
   initializeWalkers(std::move(templateSystem));
   numberOfStepsPerCycle = std::max(1uz, maxMacrostate);
@@ -554,7 +595,36 @@ void ParallelTMMC::initializeWalkers(System templateSystem)
     }
   }
 
-  numberOfWalkers = numberOfTemperatures * numberOfWindows;
+  numberOfWalkers = numberOfTemperatures * walkersPerTemperature();
+
+  if (minimumWalkersPerWindow == 0uz ||
+      minimumWalkersPerWindow > systems.max_size() / numberOfTemperatures / numberOfWindows)
+    throw std::runtime_error("[ParallelTMMC]: invalid TMMCMinimumWalkersPerWindow");
+  if (automaticProduction &&
+      (numberOfBlocks < 3uz || reweightingNumberOfPressures == 0uz || numberOfProductionCycles < numberOfBlocks ||
+       !(targetRelativeLoadingError > 0.0 && targetRelativeLoadingError < 1.0)))
+    throw std::runtime_error(
+        "[ParallelTMMC]: automatic production requires a pressure grid, at least three blocks, a cycle per block and a "
+        "relative error between zero and one");
+  if (templateSystem.tmmc.lambdaChain())
+  {
+    const auto& component = templateSystem.components[templateSystem.tmmcComponent()];
+    if (component.mc_moves_probabilities.getProbability(Move::Types::SwapCBMC) > 0.0)
+      templateSystem.tmmc.directCBMC.resize(1uz);  // initialize() sizes it to each window.
+    if (optimizeLambda && !templateSystem.forceField.useCharge && !templateSystem.forceField.computePolarization)
+    {
+      // Invert Scaling::scalingVDW on [0,1/2] so consecutive bins have equal changes
+      // in VDW coupling. Keep the fully coupled endpoint at exactly lambda = 1.
+      auto& grid = templateSystem.tmmc.lambdaGrid;
+      grid.resize(templateSystem.tmmc.lambdaBinCount());
+      for (std::size_t k = 0; k + 1uz < grid.size(); ++k)
+      {
+        const double a = std::sqrt(static_cast<double>(k));
+        grid[k] = 0.5 * a / (a + std::sqrt(static_cast<double>(grid.size() - 1uz - k)));
+      }
+      grid.back() = 1.0;
+    }
+  }
 
   // the macrostate windows: windowBoundaries is a partition of [min, max]; each walker is then
   // expanded so neighboring windows can independently measure several of the same increments.
@@ -563,10 +633,20 @@ void ParallelTMMC::initializeWalkers(System templateSystem)
   windowBoundaries.resize(numberOfWindows + 1uz);
   for (std::size_t windowIndex = 0; windowIndex <= numberOfWindows; ++windowIndex)
   {
-    windowBoundaries[windowIndex] = minMacrostate + (windowIndex * (maxMacrostate - minMacrostate)) / numberOfWindows;
+    const std::size_t span = maxMacrostate - minMacrostate;
+    if (automaticWindows && windowIndex != 0uz && windowIndex < numberOfWindows)
+    {
+      // Leave at least one link for every remaining window.
+      const double fraction = static_cast<double>(windowIndex) / static_cast<double>(numberOfWindows);
+      const auto offset = static_cast<std::size_t>(std::sqrt(fraction) * static_cast<double>(span));
+      windowBoundaries[windowIndex] = std::clamp(minMacrostate + offset, windowBoundaries[windowIndex - 1uz] + 1uz,
+                                                  maxMacrostate - (numberOfWindows - windowIndex));
+    }
+    else
+      windowBoundaries[windowIndex] = minMacrostate + (windowIndex * span) / numberOfWindows;
   }
 
-  // the single declared system is replicated into one walker per (temperature, window) pair
+  // Each (temperature, window, replica) has its own system.
   systems.reserve(numberOfWalkers);
   for (std::size_t walkerId = 0; walkerId + 1 < numberOfWalkers; ++walkerId)
   {
@@ -579,7 +659,7 @@ void ParallelTMMC::initializeWalkers(System templateSystem)
   randoms.reserve(numberOfWalkers);
   for (std::size_t temperatureIndex = 0; temperatureIndex < numberOfTemperatures; ++temperatureIndex)
   {
-    for (std::size_t windowIndex = 0; windowIndex < numberOfWindows; ++windowIndex)
+    for (std::size_t windowIndex = 0; windowIndex < walkersPerTemperature(); ++windowIndex)
     {
       const std::size_t walkerId = walkerIndex(temperatureIndex, windowIndex);
       System& system = systems[walkerId];
@@ -621,8 +701,7 @@ void ParallelTMMC::initializeWalkers(System templateSystem)
       Preparation::prepareConformations(system);
 
       // Confine the walker to its overlapping window.
-      const WindowRange range =
-          overlappedWindow(windowIndex, numberOfWindows, minMacrostate, maxMacrostate, windowBoundaries);
+      const WindowRange range = initialWindow(*this, windowIndex);
       system.tmmc.minMacrostate = range.lo;
       system.tmmc.maxMacrostate = range.hi;
       system.tmmc.rezeroAfterInitialization = false;
@@ -651,9 +730,9 @@ void ParallelTMMC::run()
   output();
 }
 
-void WindowTravelTest::visit(std::size_t N, std::size_t lowest, std::size_t highest)
+void WindowTravelTest::visit(std::size_t N, std::size_t lowest, std::size_t highest, std::size_t lambdaBin)
 {
-  if (!biasHeld || (N != lowest && N != highest)) return;
+  if (!biasHeld || lambdaBin != 0uz || (N != lowest && N != highest)) return;
   const End end = (N == lowest) ? End::Lower : End::Upper;
   if (lastEnd != End::None && lastEnd != end) ++crossings;
   lastEnd = end;
@@ -754,6 +833,9 @@ std::vector<std::size_t> ParallelTMMC::untravelledWalkers() const
 void ParallelTMMC::setup()
 {
   System::requireWithoutMBX(systems, "ParallelTMMC");
+  if (swapEvery != 0uz)
+    if (const auto reason = MC_Moves::parallelTemperingUnsupportedReason(systems.front(), false))
+      throw std::runtime_error(std::format("[ParallelTMMC]: cannot exchange windows: {}", *reason));
   numberOfStepsPerCycle = std::max(1uz, maxMacrostate);
 
   for (System& system : systems)
@@ -805,7 +887,7 @@ void ParallelTMMC::setup()
       systems[firstWalker].createFrameworkInterpolationGrids(stream);
     }
     const System& source = temperatureDependentPotential ? systems[firstWalker] : systems.front();
-    for (std::size_t windowIndex = 0; windowIndex < numberOfWindows; ++windowIndex)
+    for (std::size_t windowIndex = 0; windowIndex < walkersPerTemperature(); ++windowIndex)
     {
       const std::size_t walkerId = walkerIndex(temperatureIndex, windowIndex);
       if (walkerId == 0uz) continue;
@@ -830,7 +912,7 @@ void ParallelTMMC::setup()
     std::print(stream, "Growing the initial configurations into their windows (CBMC)\n");
     std::flush(stream);
 
-    const std::size_t layoutWindows = numberOfWindows;
+    const std::size_t layoutWindows = walkersPerTemperature();
     std::size_t windowsToGrow = layoutWindows;
     std::optional<std::size_t> packing{};
     for (std::size_t temperatureIndex = 0; temperatureIndex < numberOfTemperatures; ++temperatureIndex)
@@ -838,11 +920,10 @@ void ParallelTMMC::setup()
       for (std::size_t windowIndex = 0; windowIndex < windowsToGrow; ++windowIndex)
       {
         const std::size_t walkerId = temperatureIndex * layoutWindows + windowIndex;
-        const WindowRange range =
-            overlappedWindow(windowIndex, layoutWindows, minMacrostate, maxMacrostate, windowBoundaries);
-        if (windowIndex > 0)
+        const WindowRange range = initialWindow(*this, windowIndex);
+        if (windowIndex >= minimumWalkersPerWindow)
         {
-          const std::size_t previousId = temperatureIndex * layoutWindows + windowIndex - 1uz;
+          const std::size_t previousId = walkerId - minimumWalkersPerWindow;
           systems[walkerId] = systems[previousId];
           pinWalkerWindow(systems[walkerId], temperatures[temperatureIndex], windowIndex, range.lo, range.hi);
         }
@@ -859,7 +940,7 @@ void ParallelTMMC::setup()
         // the temperatures share one macrostate grid, so the range ends where the first of them
         // does; no temperature after this one needs the windows this one could not reach
         packing = std::min(packing.value_or(packed), packed);
-        windowsToGrow = windowIndex;
+        windowsToGrow = (windowIndex / minimumWalkersPerWindow) * minimumWalkersPerWindow;
         break;
       }
     }
@@ -872,15 +953,15 @@ void ParallelTMMC::setup()
       std::print(stream, "Physical packing is {} molecules; dropping windows above that bound\n", maxMacrostate);
     }
 
-    if (numberOfWindows < layoutWindows)
+    if (walkersPerTemperature() < layoutWindows)
     {
       std::vector<System> compacted;
-      compacted.reserve(numberOfTemperatures * numberOfWindows);
+      compacted.reserve(numberOfTemperatures * walkersPerTemperature());
       std::vector<RandomNumber> compactedRandoms;
-      compactedRandoms.reserve(numberOfTemperatures * numberOfWindows);
+      compactedRandoms.reserve(numberOfTemperatures * walkersPerTemperature());
       for (std::size_t temperatureIndex = 0; temperatureIndex < numberOfTemperatures; ++temperatureIndex)
       {
-        for (std::size_t windowIndex = 0; windowIndex < numberOfWindows; ++windowIndex)
+        for (std::size_t windowIndex = 0; windowIndex < walkersPerTemperature(); ++windowIndex)
         {
           const std::size_t walkerId = temperatureIndex * layoutWindows + windowIndex;
           compacted.push_back(std::move(systems[walkerId]));
@@ -896,7 +977,7 @@ void ParallelTMMC::setup()
       // grown to and lies below the packing for every window that was kept.
       for (std::size_t temperatureIndex = 0; temperatureIndex < numberOfTemperatures; ++temperatureIndex)
       {
-        for (std::size_t windowIndex = 0; windowIndex < numberOfWindows; ++windowIndex)
+        for (std::size_t windowIndex = 0; windowIndex < walkersPerTemperature(); ++windowIndex)
         {
           System& system = systems[walkerIndex(temperatureIndex, windowIndex)];
           if (system.tmmc.maxMacrostate <= maxMacrostate) continue;
@@ -957,12 +1038,12 @@ void ParallelTMMC::setup()
       writeNitrogenBETFillingCeiling(stream, *nitrogenBETFillingCeiling);
     }
 
-    std::print(stream, "Walker grid: walker (t, w) = t * {} + w\n", numberOfWindows);
+    std::print(stream, "Walker grid: walker (t, slot) = t * {} + slot\n", walkersPerTemperature());
     std::print(stream, "    walker    temperature [K]    window [molecules]\n");
     std::print(stream, "    ----------------------------------------------\n");
     for (std::size_t temperatureIndex = 0; temperatureIndex < numberOfTemperatures; ++temperatureIndex)
     {
-      for (std::size_t windowIndex = 0; windowIndex < numberOfWindows; ++windowIndex)
+      for (std::size_t windowIndex = 0; windowIndex < walkersPerTemperature(); ++windowIndex)
       {
         const std::size_t walkerId = walkerIndex(temperatureIndex, windowIndex);
         std::print(stream, "    {:6d}    {:15.4f}    [{}, {}]\n", walkerId, temperatures[temperatureIndex],
@@ -986,6 +1067,11 @@ void ParallelTMMC::setup()
   outputJson["initialization"]["numberOfStepsPerCycle"] = numberOfStepsPerCycle;
   outputJson["initialization"]["numberOfLambdaBins"] = systems.front().tmmc.lambdaBinCount();
   outputJson["initialization"]["windowBoundaries"] = windowBoundaries;
+  outputJson["initialization"]["walkersPerWindow"] = minimumWalkersPerWindow;
+  outputJson["initialization"]["automaticWindows"] = automaticWindows;
+  outputJson["initialization"]["automaticProduction"] = automaticProduction;
+  outputJson["initialization"]["lambdaGrid"] = systems.front().tmmc.lambdaGrid;
+  outputJson["initialization"]["directCBMC"] = !systems.front().tmmc.directCBMC.empty();
   outputJson["initialization"]["reweightingPressureRange"] =
       std::vector<double>{reweightingPressureRange.first, reweightingPressureRange.second};
   outputJson["initialization"]["reweightingNumberOfPressures"] = reweightingNumberOfPressures;
@@ -1011,7 +1097,7 @@ void ParallelTMMC::setup()
   walkerJsons.resize(numberOfWalkers);
   for (std::size_t temperatureIndex = 0; temperatureIndex < numberOfTemperatures; ++temperatureIndex)
   {
-    for (std::size_t windowIndex = 0; windowIndex < numberOfWindows; ++windowIndex)
+    for (std::size_t windowIndex = 0; windowIndex < walkersPerTemperature(); ++windowIndex)
     {
       const std::size_t walkerId = walkerIndex(temperatureIndex, windowIndex);
       const System& system = systems[walkerId];
@@ -1021,8 +1107,8 @@ void ParallelTMMC::setup()
       walkerJsonFileNames.emplace_back(
           std::format("output/output_{}_w{}.parallel_tmmc.r{}.json", system.temperature, windowIndex, walkerId));
 
-    if (!resumedFromBinaryRestart)
-    {
+      if (!resumedFromBinaryRestart)
+      {
         std::ostream walkerStream(walkerStreams[walkerId].rdbuf());
         std::print(walkerStream, "{}", system.writeOutputHeader());
         std::print(walkerStream, "Parallel TMMC: walker {} of {} (temperature {} [K], window [{}, {}] molecules)\n",
@@ -1035,7 +1121,7 @@ void ParallelTMMC::setup()
         std::print(walkerStream, "{}", system.forceField.printForceFieldStatus());
         std::print(walkerStream, "{}", system.writeComponentStatus());
         std::print(walkerStream, "{}", system.writeNumberOfPseudoAtoms());
-    }
+      }
 
 #ifdef VERSION
       walkerJsons[walkerId]["version"] = EXPAND_AND_QUOTE(VERSION);
@@ -1117,7 +1203,9 @@ void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stag
     {
       // Wang-Landau owns the bias throughout. In production adjustBias only refreshes ln Pi.
       const bool tested = stage == SimulationStage::Equilibration && !windowTravelTests.empty();
-      if (tested) windowTravelTests[walkerId].visit(currentN, system.tmmc.minMacrostate, system.tmmc.maxMacrostate);
+      if (tested) windowTravelTests[walkerId].visit(currentN, system.tmmc.minMacrostate, system.tmmc.maxMacrostate, lambdaBin);
+      if (stage == SimulationStage::Production && !productionTravel.empty())
+        productionTravel[walkerId].visit(currentN, system.tmmc.minMacrostate, system.tmmc.maxMacrostate, lambdaBin);
       if (stage != SimulationStage::Production && !(tested && windowTravelTests[walkerId].biasHeld))
       {
         system.tmmc.visitWangLandau(currentN, lambdaBin);
@@ -1153,7 +1241,327 @@ std::vector<double3> ParallelTMMC::productionCollectionMatrix(std::size_t walker
   {
     matrix[index] -= start[index];
   }
+  const auto& direct = systems[walkerId].tmmc.directCBMC;
+  matrix.insert(matrix.end(), direct.begin(), direct.end());
   return matrix;
+}
+
+// A snapshot contains the nearest-neighbour chain followed, in a mixed run only,
+// by the direct CBMC rows. Never add trials with different proposal kernels.
+std::vector<double3> ParallelTMMC::productionBlock(std::size_t walker, std::size_t block) const
+{
+  const auto& snapshots = blockCollectionMatrices[walker];
+  const std::size_t count = automaticProduction ? numberOfBlocks : snapshots.size();
+  // Automatic runs accumulate complete batches of blocks. Group consecutive
+  // snapshots into equally long blocks even when one walker stopped earlier.
+  const std::size_t stride = snapshots.size() / count;
+  std::vector<double3> result = snapshots[(block + 1uz) * stride - 1uz];
+  if (block != 0uz)
+  {
+    const auto& previous = snapshots[block * stride - 1uz];
+    for (std::size_t i = 0; i < result.size(); ++i) result[i] -= previous[i];
+  }
+  return result;
+}
+
+std::vector<double> ParallelTMMC::pooledLogPi(std::size_t temperature, std::optional<std::size_t> block, bool leaveOut,
+                                              bool report, std::vector<std::size_t>* pathDisagreements)
+{
+  const std::size_t n = maxMacrostate - minMacrostate + 1uz;
+  const std::size_t bins = systems.front().tmmc.lambdaBinCount();
+  std::vector<double3> pooled((n - 1uz) * bins + 1uz, double3{});
+  std::vector<double3> direct(systems.front().tmmc.directCBMC.empty() ? 0uz : n, double3{});
+  for (std::size_t slot = 0; slot < walkersPerTemperature(); ++slot)
+  {
+    const std::size_t id = walkerIndex(temperature, slot);
+    const auto& tm = systems[id].tmmc;
+    const std::size_t offset = tm.minMacrostate - minMacrostate;
+    auto add = [&](const std::vector<double3>& rows)
+    {
+      for (std::size_t i = 0; i < tm.cmatrix.size(); ++i) pooled[offset * bins + i] += rows[i];
+      for (std::size_t i = 0; i < tm.directCBMC.size(); ++i) direct[offset + i] += rows[tm.cmatrix.size() + i];
+    };
+    if (!block)
+      add(productionCollectionMatrix(id));
+    else if (!leaveOut)
+      add(productionBlock(id, *block));
+    else
+    {
+      // Sum the other blocks explicitly. Subtracting a rare link from the total
+      // can leave positive roundoff and create support where there is none.
+      const std::size_t count = std::min(numberOfBlocks, blockCollectionMatrices[id].size());
+      for (std::size_t b = 0; b < count; ++b)
+        if (b != *block) add(productionBlock(id, b));
+    }
+  }
+  if ((report || pathDisagreements) && !direct.empty())
+  {
+    const auto chain = tmmcLogIncrements(pooled, n, bins, -1e300, -1e299);
+    const auto integer = tmmcLogIncrements(direct, n, 1uz, -1e300, -1e299);
+    std::vector<std::size_t> disagreements;
+    for (std::size_t i = 0; i + 1uz < n; ++i)
+      if (chain[i] > -1e299 && integer[i] > -1e299 && std::abs(chain[i] - integer[i]) > poorlyConvergedIncrementError)
+        disagreements.push_back(minMacrostate + i);
+    if (pathDisagreements) *pathDisagreements = disagreements;
+    if (report)
+    {
+      auto& output = outputJson["output"]["tmmc"]["pathways"][temperature];
+      output = {{"temperature", temperatures[temperature]}, {"disagreements", disagreements.size()}};
+      for (std::size_t i = 0; i + 1uz < n; ++i)
+      {
+        nlohmann::json link = {{"N", minMacrostate + i}, {"fractional", nullptr}, {"direct", nullptr}};
+        if (chain[i] > -1e299) link["fractional"] = chain[i];
+        if (integer[i] > -1e299) link["direct"] = integer[i];
+        output["increments"].push_back(std::move(link));
+      }
+      for (const auto& row : direct) output["directRows"].push_back({row.x, row.y, row.z});
+      if (!disagreements.empty())
+        std::print(stream, "WARNING: {} direct CBMC and fractional increments disagree at {} K. Check convergence.\n",
+                   disagreements.size(), temperatures[temperature]);
+    }
+  }
+  return reconstructWithDirect(pooled, n, bins, -1e300, -1e299, direct);
+}
+
+void ParallelTMMC::refineWindows(std::size_t completedCycles)
+{
+  const auto replicas = minimumWalkersPerWindow;
+  for (std::size_t t = 0; t < numberOfTemperatures; ++t)
+  {
+    for (std::size_t w = 0; w + 1uz < numberOfWindows; w += 2uz)
+    {
+      const auto first = walkerIndex(t, w * replicas);
+      const auto lo = systems[first].tmmc.minMacrostate;
+      const auto hi = systems[first].tmmc.maxMacrostate;
+      if (hi - lo < 4uz || systems[first + replicas].tmmc.minMacrostate != lo) continue;
+      const auto middle = lo + (hi - lo) / 2uz;
+      std::size_t lowerEnd = middle + 1uz;
+      std::size_t upperStart = middle - 1uz;
+      bool slow = false;
+      for (std::size_t i = 0; i < 2uz * replicas; ++i)
+      {
+        const auto& test = windowTravelTests[first + i];
+        slow |= !test.passed && (test.failedTests >= 2uz || completedCycles >= numberOfEquilibrationCycles / 2uz);
+        const auto& system = systems[first + i];
+        const auto component = system.tmmcComponent();
+        const auto n = system.numberOfIntegerMoleculesPerComponent[component];
+        // Preserve the actual configuration. At the upper wall only bin zero fits.
+        if (i < replicas)
+          lowerEnd = std::max(
+              lowerEnd, n + (system.tmmc.lambdaChain() && system.components[component].lambdaGC.currentBin != 0uz));
+        else
+          upperStart = std::min(upperStart, n);
+      }
+      if (!slow || lowerEnd >= hi || upperStart <= lo) continue;
+      for (std::size_t i = 0; i < 2uz * replicas; ++i)
+      {
+        const auto id = first + i;
+        auto& m = systems[id].tmmc;
+        const auto bias = m.bias;
+        m.minMacrostate = i < replicas ? lo : upperStart;
+        m.maxMacrostate = i < replicas ? lowerEnd : hi;
+        const auto offset = (m.minMacrostate - lo) * m.lambdaBinCount();
+        m.initialize();
+        std::copy_n(bias.begin() + static_cast<std::ptrdiff_t>(offset), m.bias.size(), m.bias.begin());
+        m.clearStatisticsKeepBias();
+        windowTravelTests[id] = {};
+        walkerJsons[id]["window"] = {m.minMacrostate, m.maxMacrostate};
+        std::print(walkerStreams[id], "Equilibration cycle {}: window reduced to [{}, {}]\n", completedCycles,
+                   m.minMacrostate, m.maxMacrostate);
+      }
+      std::print(stream, "Equilibration cycle {} at {} K: split [{}, {}] into [{}, {}] and [{}, {}]\n", completedCycles,
+                 temperatures[t], lo, hi, lo, lowerEnd, upperStart, hi);
+    }
+  }
+}
+
+void ParallelTMMC::exchangeWindows(std::size_t completedCycles)
+{
+  // Disjoint even and odd pairs in the same temperature and replica lane.
+  // Exchange only configurations. Neither collection matrix sees these proposals.
+  const std::size_t parity = (completedCycles / swapEvery - 1uz) % 2uz;
+  for (std::size_t t = 0; t < numberOfTemperatures; ++t)
+    for (std::size_t w = parity; w + 1uz < numberOfWindows; w += 2uz)
+      for (std::size_t r = 0; r < minimumWalkersPerWindow; ++r)
+      {
+        const auto a = walkerIndex(t, w * minimumWalkersPerWindow + r);
+        const auto b = a + minimumWalkersPerWindow;
+        if (!activeWalkers.empty() && (!activeWalkers[a] || !activeWalkers[b])) continue;
+        // Identical unsplit parents already sample the same range. Preserve
+        // their independent trajectories and the meaning of the crossing test.
+        if (systems[a].tmmc.minMacrostate == systems[b].tmmc.minMacrostate &&
+            systems[a].tmmc.maxMacrostate == systems[b].tmmc.maxMacrostate)
+          continue;
+        ++exchangeAttempts;
+        if (MC_Moves::ParallelTemperingSwap(randoms[a], systems[a], systems[b]))
+        {
+          ++exchangeAccepted;
+          // A jump supplied by a neighbour is not a traversal by this walker.
+          if (!productionTravel.empty())
+            productionTravel[a].lastEnd = productionTravel[b].lastEnd = WindowTravelTest::End::None;
+        }
+      }
+}
+
+namespace
+{
+constexpr double maxBoundaryProbability = 1.0e-4;
+
+double tmmcFugacity(const System& system, std::size_t temperatureCount, double pressurePa)
+{
+  const auto id = system.tmmcComponent();
+  const auto& component = system.components[id];
+  double coefficient = component.fugacityCoefficient.value_or(1.0);
+  if (!(component.fugacityCoefficientGiven && temperatureCount == 1uz) &&
+      EquationOfState::hasCriticalConstants(component.criticalTemperature, component.criticalPressure))
+  {
+    std::vector<EquationOfState::FluidInput> fluid;
+    for (const auto& c : system.components)
+      fluid.push_back({c.criticalTemperature, c.criticalPressure, c.acentricFactor, c.molFraction, c.swappable});
+    const auto results = EquationOfState::computeFluidProperties(system.temperature, pressurePa, fluid,
+                                                                 EquationOfState::Type::PengRobinson,
+                                                                 EquationOfState::MixingRules::VanDerWaals);
+    coefficient = results[id].fugacityCoefficient.value_or(1.0);
+  }
+  return component.molFraction * coefficient * pressurePa / Units::PressureConversionFactor;
+}
+
+bool connected(const std::vector<double>& logPi)
+{
+  return std::ranges::all_of(logPi, [](double x) { return x > -1e299; });
+}
+
+// Equilibrium mean and probability of occupying the ceiling. Only for a connected chain.
+std::pair<double, double> meanAndCeiling(const std::vector<double>& logPi, double delta, std::size_t lowest)
+{
+  double maximum = logPi.front();
+  for (std::size_t i = 1; i < logPi.size(); ++i) maximum = std::max(maximum, logPi[i] + static_cast<double>(i) * delta);
+  double sum = 0.0, moment = 0.0, weight = 0.0;
+  for (std::size_t i = 0; i < logPi.size(); ++i)
+  {
+    weight = std::exp(logPi[i] + static_cast<double>(i) * delta - maximum);
+    sum += weight;
+    moment += static_cast<double>(lowest + i) * weight;
+  }
+  return {moment / sum, weight / sum};
+}
+}  // namespace
+
+bool ParallelTMMC::checkProduction(std::size_t completedCycles)
+{
+  // Each test uses only frozen-bias production samples. Keep collecting for
+  // both sides of a discrepancy, since we do not know which side is wrong.
+  std::vector<std::size_t> extend(numberOfWalkers, 0uz);
+  for (std::size_t t = 0; t < numberOfTemperatures; ++t)
+  {
+    const auto first = walkerIndex(t, 0uz);
+    const auto end = first + walkersPerTemperature();
+    // Adjacent comparisons alone can miss a gradual spread across seeds.
+    std::vector<double> lowest(maxMacrostate - minMacrostate, 1e300);
+    std::vector<double> highest(maxMacrostate - minMacrostate, -1e300);
+    for (std::size_t id = first; id < end; ++id)
+    {
+      const auto& m = systems[id].tmmc;
+      auto g = tmmcLogIncrements(m.cmatrix, m.numberOfMoleculeStates(), m.lambdaBinCount(), -1e300, -1e299);
+      if (productionTravel[id].crossings < requiredWindowCrossings || !connected(g)) extend[id] = 1uz;
+      if (!m.directCBMC.empty())
+      {
+        const auto direct = tmmcLogIncrements(m.directCBMC, m.numberOfMoleculeStates(), 1uz, -1e300, -1e299);
+        for (std::size_t i = 0; i < g.size(); ++i)
+          if (direct[i] > -1e299 && std::abs(direct[i] - g[i]) > poorlyConvergedIncrementError) extend[id] = 1uz;
+      }
+      for (std::size_t i = 0; i < g.size(); ++i)
+      {
+        if (g[i] <= -1e299) continue;
+        const auto j = m.minMacrostate - minMacrostate + i;
+        lowest[j] = std::min(lowest[j], g[i]);
+        highest[j] = std::max(highest[j], g[i]);
+      }
+    }
+
+    auto extendAt = [&](std::size_t n)
+    {
+      for (std::size_t id = first; id < end; ++id)
+      {
+        const auto& m = systems[id].tmmc;
+        if (m.minMacrostate <= n && n < m.maxMacrostate) extend[id] = 1uz;
+      }
+    };
+    std::vector<std::size_t> pathDisagreements;
+    const auto full = pooledLogPi(t, std::nullopt, false, false, &pathDisagreements);
+    for (auto n : pathDisagreements) extendAt(n);
+    for (std::size_t i = 0; i < lowest.size(); ++i)
+      if (highest[i] - lowest[i] > poorlyConvergedIncrementError) extendAt(minMacrostate + i);
+    std::vector<std::vector<double>> jack;
+    bool supported = connected(full);
+    bool allBlocksConnected = true;
+    for (std::size_t b = 0; b < numberOfBlocks; ++b)
+    {
+      allBlocksConnected &= connected(pooledLogPi(t, b, false));
+      jack.push_back(pooledLogPi(t, b, true));
+      supported &= connected(jack.back());
+    }
+    double worstError = 0.0;
+    double ceiling = 0.0;
+    if (supported)
+    {
+      const auto& system = systems[first];
+      const auto& component = system.components[system.tmmcComponent()];
+      const double reference = system.pressure * component.molFraction * component.fugacityCoefficient.value_or(1.0);
+      for (std::size_t i = 0; i < reweightingNumberOfPressures; ++i)
+      {
+        const double fraction =
+            static_cast<double>(i) / static_cast<double>(std::max(2uz, reweightingNumberOfPressures) - 1uz);
+        const double p = std::exp(
+            std::lerp(std::log(reweightingPressureRange.first), std::log(reweightingPressureRange.second), fraction));
+        const double delta = std::log(tmmcFugacity(system, numberOfTemperatures, p) / reference);
+        const auto [mean, tail] = meanAndCeiling(full, delta, minMacrostate);
+        ceiling = std::max(ceiling, tail);
+        std::vector<double> values;
+        for (const auto& sample : jack) values.push_back(meanAndCeiling(sample, delta, minMacrostate).first);
+        const double error = jackknifeErrorEstimate(values, mean, numberOfBlocks);
+        worstError = std::max(worstError, mean > 0.0 ? error / mean : 1.0);
+      }
+    }
+    // A weak link can dominate several pressures. Extend windows covering it.
+    if (supported)
+      for (std::size_t i = 0; i + 1uz < full.size(); ++i)
+      {
+        std::vector<double> values;
+        for (const auto& sample : jack) values.push_back(sample[i + 1uz] - sample[i]);
+        if (jackknifeErrorEstimate(values, full[i + 1uz] - full[i], numberOfBlocks) <= poorlyConvergedIncrementError)
+          continue;
+        extendAt(minMacrostate + i);
+      }
+    auto flags = std::span(extend).subspan(first, end - first);
+    if ((!supported || !allBlocksConnected || worstError > targetRelativeLoadingError ||
+         ceiling > maxBoundaryProbability) &&
+        std::ranges::count(flags, 1uz) == 0)
+      std::ranges::fill(flags, 1uz);
+    auto& status = outputJson["output"]["tmmc"]["productionChecks"][t];
+    status = {{"temperature", temperatures[t]},
+              {"cycles", completedCycles},
+              {"connected", supported},
+              {"allBlocksConnected", allBlocksConnected},
+              {"pathDisagreements", pathDisagreements},
+              {"targetRelativeLoadingError", targetRelativeLoadingError},
+              {"maxRelativeLoadingError", nullptr},
+              {"maxCeilingProbability", nullptr},
+              {"walkersToExtend", std::ranges::count(flags, 1uz)},
+              {"walkerIds", nlohmann::json::array()}};
+    for (std::size_t id = first; id < end; ++id)
+      if (extend[id]) status["walkerIds"].push_back(id);
+    if (supported)
+    {
+      status["maxRelativeLoadingError"] = worstError;
+      status["maxCeilingProbability"] = ceiling;
+    }
+  }
+  activeWalkers = std::move(extend);
+  const auto remaining = std::ranges::count(activeWalkers, 1uz);
+  std::print(stream, "Automatic production at cycle {}: {} of {} walkers need more sampling\n", completedCycles,
+             remaining, numberOfWalkers);
+  return remaining == 0;
 }
 
 void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
@@ -1215,6 +1623,9 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
   }
   if (startCycle == 0uz && stage == SimulationStage::Production)
   {
+    productionTravel.assign(systems.size(), WindowTravelTest{});
+    for (auto& travel : productionTravel) travel.biasHeld = true;
+    activeWalkers.assign(systems.size(), 1uz);
     productionStartCollectionMatrices.resize(systems.size());
     productionStartHistograms.resize(systems.size());
     equilibrationWangLandauSteps.assign(systems.size(), 0.0);
@@ -1308,6 +1719,14 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
 
   const bool automatic = automaticEquilibration && stage == SimulationStage::Equilibration;
   bool equilibrationEnded = false;
+  const bool adaptive = automaticProduction && stage == SimulationStage::Production;
+  const bool exchange = swapEvery > 0uz && stage == SimulationStage::Production;
+  // Bound checkpoint memory to 100 batches. Each contains numberOfBlocks
+  // snapshots, so consecutive samples can be regrouped at every check.
+  const std::size_t batches = adaptive ? std::clamp(numberOfCycles / std::max(10000uz, numberOfBlocks), 1uz, 100uz) : 1uz;
+  const std::size_t snapshotCount = numberOfBlocks * batches;
+  bool productionEnded = false;
+  std::exception_ptr barrierError;
 
   // the stage wall time is added up to every checkpoint the barrier completion writes, so that a mid-stage or
   // shutdown restart file holds the time spent so far (it was only added once the stage loop had returned)
@@ -1336,23 +1755,42 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     stageTimeMark = now;
   };
 
-  // the walkers are fully independent within a stage; the barrier is only used for the periodic
-  // binary-restart checkpoint (every walker runs the same cycle count, so they all agree on when
-  // a checkpoint is due). The completion runs while all worker threads are parked, so the full
-  // driver state is consistent. With 'writeBinaryRestartEvery' disabled the barrier is never used.
-  auto onAllArrived = [this, &accumulateStageTime, numberOfCycles, automatic, &equilibrationEnded]() noexcept
+  // Every walker participates, including those paused for an extension.
+  auto onAllArrived = [&]() noexcept
   {
     const std::size_t completedCycles = checkpointCycle.load(std::memory_order_relaxed);
-    // an automatic equilibration ends for all threads at once, before the checkpoint below is written: the number
-    // of equilibration cycles becomes the number done
-    if (automatic && completedCycles % rescaleWangLandauEvery == 0uz && equilibrationHasConverged())
+    try
     {
-      numberOfEquilibrationCycles = completedCycles;
-      equilibrationEnded = true;
+      if (automatic && completedCycles % rescaleWangLandauEvery == 0uz)
+      {
+        if (automaticWindows && completedCycles < numberOfCycles) refineWindows(completedCycles);
+        if (equilibrationHasConverged())
+        {
+          numberOfEquilibrationCycles = completedCycles;
+          equilibrationEnded = true;
+        }
+      }
+      if (adaptive && completedCycles * batches / numberOfCycles != (completedCycles - 1uz) * batches / numberOfCycles)
+      {
+        productionConverged = checkProduction(completedCycles);
+        if (productionConverged)
+        {
+          numberOfProductionCycles = completedCycles;
+          productionEnded = true;
+        }
+      }
+      if (exchange && !productionEnded && completedCycles < numberOfCycles && completedCycles % swapEvery == 0uz)
+        exchangeWindows(completedCycles);
+    }
+    catch (...)
+    {
+      barrierError = std::current_exception();
+      return;
     }
     const bool stopRequested = GracefulShutdown::requested();
-    const bool binaryRestartDue = writeBinaryRestartEvery != 0uz && (completedCycles % writeBinaryRestartEvery == 0uz ||
-                                                                     completedCycles == numberOfCycles);
+    const bool binaryRestartDue =
+        writeBinaryRestartEvery != 0uz && (completedCycles % writeBinaryRestartEvery == 0uz ||
+                                           completedCycles == numberOfCycles || productionEnded || equilibrationEnded);
     if (binaryRestartDue || stopRequested)
     {
       accumulateStageTime();
@@ -1377,8 +1815,7 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     for (std::size_t walkerId = 0; walkerId < numberOfWalkers; ++walkerId)
     {
       threads.emplace_back(
-          [this, walkerId, stage, numberOfCycles, stageCycleOffset, startCycle, automatic, &equilibrationEnded,
-           &synchronizationPoint]()
+          [&, walkerId]()
           {
             System& system = systems[walkerId];
 
@@ -1396,139 +1833,151 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
 
             for (std::size_t cycle = startCycle; cycle != numberOfCycles; ++cycle)
             {
-              if (stage == SimulationStage::Production)
+              const bool batchEnd =
+                  adaptive && (cycle + 1uz) * batches / numberOfCycles != cycle * batches / numberOfCycles;
+              if (!adaptive || activeWalkers[walkerId] != 0uz)
               {
-                estimation.setCurrentSample(cycle);
-
-                // cumulative production-only collection-matrix snapshot at every block boundary
-                // (the per-block increments give the error bars of the analysis)
-                if (estimation.currentBin != currentBlock)
+                if (adaptive)
                 {
-                  blockCollectionMatrices[walkerId].push_back(productionCollectionMatrix(walkerId));
-                  currentBlock = estimation.currentBin;
+                  estimation.currentBin = (cycle * snapshotCount / numberOfCycles) % numberOfBlocks;
                 }
-              }
-
-              performWalkerCycle(walkerId, stage, estimation.currentBin);
-
-              // time-evolution properties (number of molecules, volume): sampled over all stages,
-              // indexed by the absolute cycle number; the writers gate on their own 'writeEvery'
-              const std::size_t absoluteCycle = stageCycleOffset + cycle;
-              system.samplePropertiesEvolution(absoluteCycle);
-              if (system.propertyNumberOfMoleculesEvolution.has_value())
-              {
-                system.propertyNumberOfMoleculesEvolution->writeOutput(walkerId, absoluteCycle);
-              }
-              if (system.propertyVolumeEvolution.has_value())
-              {
-                system.propertyVolumeEvolution->writeOutput(walkerId, absoluteCycle);
-              }
-
-              if (stage == SimulationStage::Production)
-              {
-                // the virial of this configuration before it is sampled: sampleProperties adds the current excess
-                // pressure to the pressure averages, and computed after it the first cycle sampled no virial and the
-                // others an earlier one
-                std::optional<std::pair<EnergyStatus, double3x3>> freshPressure{};
-                std::chrono::steady_clock::duration freshPressureTime{};
-                if (cycle % 10uz == 0uz || cycle % printEvery == 0uz)
+                else if (stage == SimulationStage::Production)
                 {
-                  const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-                  freshPressure = system.computeMolecularPressure();
-                  system.currentEnergyStatus = freshPressure->first;
-                  system.currentExcessPressureTensor = freshPressure->second / system.simulationBox.volume;
-                  freshPressureTime = std::chrono::steady_clock::now() - start;
+                  estimation.setCurrentSample(cycle);
+
+                  // cumulative production-only collection-matrix snapshot at every block boundary
+                  // (the per-block increments give the error bars of the analysis)
+                  if (estimation.currentBin != currentBlock)
+                  {
+                    blockCollectionMatrices[walkerId].push_back(productionCollectionMatrix(walkerId));
+                    currentBlock = estimation.currentBin;
+                  }
                 }
-                // (the pressure is sampled in the cycles its tensor was computed for)
-                system.sampleProperties(walkerId, estimation.currentBin, cycle, false, freshPressure.has_value());
-                // the force-based RDF needs the full gradients, which the moves leave out: sampled as in MonteCarlo
-                if (system.forceBasedRDFSampleDue(cycle)) system.sampleForceBasedRDFWithFullGradients(cycle, estimation.currentBin);
 
-                // analysis-property files (RDFs, density grid, histograms, molecule properties);
-                // the writers gate on their own 'writeEvery'
-                writeWalkerAnalysisOutputs(system, walkerId, cycle);
+                performWalkerCycle(walkerId, stage, estimation.currentBin);
 
-                // energy/pressure averages for the per-walker final report
-                if (cycle % 10uz == 0uz || cycle % printEvery == 0uz)
+                // time-evolution properties (number of molecules, volume): sampled over all stages,
+                // indexed by the absolute cycle number; the writers gate on their own 'writeEvery'
+                const std::size_t absoluteCycle = stageCycleOffset + cycle;
+                system.samplePropertiesEvolution(absoluteCycle);
+                if (system.propertyNumberOfMoleculesEvolution.has_value())
                 {
-                  const std::pair<EnergyStatus, double3x3> molecularPressure = *freshPressure;
-
-                  system.mc_moves_cputime.energyPressureComputation += freshPressureTime;
-                  system.averageEnergies.addSample(estimation.currentBin, molecularPressure.first, system.weight());
+                  system.propertyNumberOfMoleculesEvolution->writeOutput(walkerId, absoluteCycle);
                 }
-              }
-
-              // the step sizes are tuned while the system equilibrates only: an adaptive kernel during production
-              // makes the chain depend on its history and breaks detailed balance
-              if (stage != SimulationStage::Production && cycle % optimizeMCMovesEvery == 0uz)
-              {
-                system.optimizeMCMoves();
-              }
-
-              // Wang-Landau biasing-factor adjustment (all state is owned by this walker)
-              if (stage == SimulationStage::Equilibration && (cycle + 1uz) % rescaleWangLandauEvery == 0uz)
-              {
-                for (std::size_t componentId = 0; componentId < system.components.size(); ++componentId)
+                if (system.propertyVolumeEvolution.has_value())
                 {
-                  if (system.tmmc.lambdaChain() && componentId == system.tmmcComponent()) continue;
-                  system.components[componentId].lambdaGC.WangLandauIteration(
+                  system.propertyVolumeEvolution->writeOutput(walkerId, absoluteCycle);
+                }
+
+                if (stage == SimulationStage::Production)
+                {
+                  // the virial of this configuration before it is sampled: sampleProperties adds the current excess
+                  // pressure to the pressure averages, and computed after it the first cycle sampled no virial and the
+                  // others an earlier one
+                  std::optional<std::pair<EnergyStatus, double3x3>> freshPressure{};
+                  std::chrono::steady_clock::duration freshPressureTime{};
+                  if (cycle % 10uz == 0uz || cycle % printEvery == 0uz)
+                  {
+                    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+                    freshPressure = system.computeMolecularPressure();
+                    system.currentEnergyStatus = freshPressure->first;
+                    system.currentExcessPressureTensor = freshPressure->second / system.simulationBox.volume;
+                    freshPressureTime = std::chrono::steady_clock::now() - start;
+                  }
+                  // (the pressure is sampled in the cycles its tensor was computed for)
+                  system.sampleProperties(walkerId, estimation.currentBin, cycle, false, freshPressure.has_value());
+                  // the force-based RDF needs the full gradients, which the moves leave out: sampled as in MonteCarlo
+                  if (system.forceBasedRDFSampleDue(cycle))
+                    system.sampleForceBasedRDFWithFullGradients(cycle, estimation.currentBin);
+
+                  // analysis-property files (RDFs, density grid, histograms, molecule properties);
+                  // the writers gate on their own 'writeEvery'
+                  writeWalkerAnalysisOutputs(system, walkerId, cycle);
+
+                  // energy/pressure averages for the per-walker final report
+                  if (cycle % 10uz == 0uz || cycle % printEvery == 0uz)
+                  {
+                    const std::pair<EnergyStatus, double3x3> molecularPressure = *freshPressure;
+
+                    system.mc_moves_cputime.energyPressureComputation += freshPressureTime;
+                    system.averageEnergies.addSample(estimation.currentBin, molecularPressure.first, system.weight());
+                  }
+                }
+
+                // the step sizes are tuned while the system equilibrates only: an adaptive kernel during production
+                // makes the chain depend on its history and breaks detailed balance
+                if (stage != SimulationStage::Production && cycle % optimizeMCMovesEvery == 0uz)
+                {
+                  system.optimizeMCMoves();
+                }
+
+                // Wang-Landau biasing-factor adjustment (all state is owned by this walker)
+                if (stage == SimulationStage::Equilibration && (cycle + 1uz) % rescaleWangLandauEvery == 0uz)
+                {
+                  for (std::size_t componentId = 0; componentId < system.components.size(); ++componentId)
+                  {
+                    if (system.tmmc.lambdaChain() && componentId == system.tmmcComponent()) continue;
+                    system.components[componentId].lambdaGC.WangLandauIteration(
+                        PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors);
+                  }
+                  system.pairSwapLambdaWangLandauIteration(
+                      PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors);
+                  system.reactionLambdaWangLandauIteration(
                       PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors);
                 }
-                system.pairSwapLambdaWangLandauIteration(
-                    PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors);
-                system.reactionLambdaWangLandauIteration(
-                    PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors);
-              }
 
-              if (cycle % printEvery == 0uz)
-              {
-                // each thread writes exclusively to its own walker stream: no locking needed
-                system.loadings = LoadingData(system.components.size(), system.numberOfIntegerMoleculesPerComponent,
-                                              system.simulationBox);
-
-                std::ostream walkerStream(walkerStreams[walkerId].rdbuf());
-                switch (stage)
+                if (cycle % printEvery == 0uz)
                 {
-                  case SimulationStage::PreInitialization:
-                    std::print(walkerStream, "{}", system.writePreInitializationStatusReport(cycle, numberOfCycles));
-                    break;
-                  case SimulationStage::Initialization:
-                    std::print(walkerStream, "{}", system.writeInitializationStatusReport(cycle, numberOfCycles));
-                    break;
-                  case SimulationStage::Equilibration:
-                    std::print(walkerStream, "{}", system.writeEquilibrationStatusReportMC(cycle, numberOfCycles));
-                    break;
-                  case SimulationStage::Production:
+                  // each thread writes exclusively to its own walker stream: no locking needed
+                  system.loadings = LoadingData(system.components.size(), system.numberOfIntegerMoleculesPerComponent,
+                                                system.simulationBox);
+
+                  std::ostream walkerStream(walkerStreams[walkerId].rdbuf());
+                  switch (stage)
                   {
-                    std::string status_line = std::format("Current cycle: {} out of {}\n", cycle, numberOfCycles);
-                    std::print(
-                        walkerStream, "{}",
-                        system.writeProductionStatusReportMC(status_line, std::make_pair(cycle, numberOfCycles)));
-                    break;
+                    case SimulationStage::PreInitialization:
+                      std::print(walkerStream, "{}", system.writePreInitializationStatusReport(cycle, numberOfCycles));
+                      break;
+                    case SimulationStage::Initialization:
+                      std::print(walkerStream, "{}", system.writeInitializationStatusReport(cycle, numberOfCycles));
+                      break;
+                    case SimulationStage::Equilibration:
+                      std::print(walkerStream, "{}", system.writeEquilibrationStatusReportMC(cycle, numberOfCycles));
+                      break;
+                    case SimulationStage::Production:
+                    {
+                      std::string status_line = std::format("Current cycle: {} out of {}\n", cycle, numberOfCycles);
+                      std::print(
+                          walkerStream, "{}",
+                          system.writeProductionStatusReportMC(status_line, std::make_pair(cycle, numberOfCycles)));
+                      break;
+                    }
+                    default:
+                      break;
                   }
-                  default:
-                    break;
-                }
-                std::flush(walkerStream);
+                  std::flush(walkerStream);
 
-                // one combined progress line, from the first walker
-                if (walkerId == 0uz)
-                {
-                  std::scoped_lock lock(outputMutex);
-                  std::print(stream, "Parallel-TMMC cycle {} of {} (walker 0)\n", cycle, numberOfCycles);
-                  std::flush(stream);
+                  // one combined progress line, from the first walker
+                  if (walkerId == 0uz)
+                  {
+                    std::scoped_lock lock(outputMutex);
+                    std::print(stream, "Parallel-TMMC cycle {} of {} (walker 0)\n", cycle, numberOfCycles);
+                    std::flush(stream);
+                  }
                 }
+
+                if (adaptive &&
+                    (cycle + 1uz) * snapshotCount / numberOfCycles != cycle * snapshotCount / numberOfCycles)
+                  blockCollectionMatrices[walkerId].push_back(productionCollectionMatrix(walkerId));
               }
 
-              // the only synchronization point between the threads: the periodic binary-restart
-              // checkpoint, written by the barrier completion while all threads are parked, and a regular
-              // check for a shutdown signal (without it a run without binary restarts ignored the signal)
+              const bool exchangeDue = exchange && (cycle + 1uz) % swapEvery == 0uz;
               const bool binaryRestartDue =
                   writeBinaryRestartEvery != 0uz &&
                   ((cycle + 1uz) % writeBinaryRestartEvery == 0uz || cycle + 1uz == numberOfCycles);
               const bool shutdownCheckDue = (cycle + 1uz) % GracefulShutdown::checkEvery == 0uz;
               const bool convergenceCheckDue = automatic && (cycle + 1uz) % rescaleWangLandauEvery == 0uz;
-              if (binaryRestartDue || shutdownCheckDue || convergenceCheckDue)
+              if (binaryRestartDue || shutdownCheckDue || convergenceCheckDue || batchEnd || exchangeDue)
               {
                 if (walkerId == 0uz)
                 {
@@ -1536,12 +1985,12 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
                 }
                 synchronizationPoint.arrive_and_wait();
                 // (written by the barrier completion only, while the threads are parked)
-                if (equilibrationEnded) break;
+                if (equilibrationEnded || productionEnded || barrierError) break;
               }
             }
 
-            // final snapshot: the cumulative production-only collection matrix at the end
-            if (stage == SimulationStage::Production)
+            // Automatic batches already include the final snapshot.
+            if (stage == SimulationStage::Production && !adaptive)
             {
               blockCollectionMatrices[walkerId].push_back(productionCollectionMatrix(walkerId));
             }
@@ -1550,7 +1999,19 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     // jthreads join on scope exit
   }
 
-  absoluteCycleOffset += equilibrationEnded ? numberOfEquilibrationCycles : numberOfCycles;
+  if (barrierError) std::rethrow_exception(barrierError);
+  absoluteCycleOffset += equilibrationEnded ? numberOfEquilibrationCycles
+                         : productionEnded  ? numberOfProductionCycles
+                                            : numberOfCycles;
+  if (adaptive)
+  {
+    outputJson["output"]["tmmc"]["productionConverged"] = productionConverged;
+    if (!productionConverged)
+      std::print(stream,
+                 "WARNING: automatic production reached {} cycles without convergence. Check coverage, overlap, "
+                 "loading errors and the upper bound.\n",
+                 numberOfCycles);
+  }
   if (automatic) writeAutomaticEquilibration();
 
   accumulateStageTime();
@@ -1606,6 +2067,15 @@ void ParallelTMMC::output()
   }
 
   writeWalkerFinalReports(recomputed);
+  auto& stats = outputJson["output"]["tmmc"];
+  stats["exchangeAttempts"] = exchangeAttempts;
+  stats["exchangeAccepted"] = exchangeAccepted;
+  for (std::size_t id = 0; id < productionTravel.size(); ++id)
+  {
+    stats["productionTravel"][id] = {{"crossings", productionTravel[id].crossings},
+                                     {"cycles", stepsPerWalker[id] / numberOfStepsPerCycle},
+                                     {"window", {systems[id].tmmc.minMacrostate, systems[id].tmmc.maxMacrostate}}};
+  }
 
   std::print(stream, "Energy drift per walker\n");
   std::print(stream, "========================================================================================================================\n\n");
@@ -1694,7 +2164,7 @@ void ParallelTMMC::output()
 static void reportWindowOverlap(ParallelTMMC& driver, std::size_t temperatureIndex, double logZero,
                                 double logZeroThreshold)
 {
-  if (driver.numberOfWindows < 2uz) return;
+  if (driver.walkersPerTemperature() < 2uz) return;
   const double temperature = driver.temperatures[temperatureIndex];
   std::print(driver.stream, "Window overlap at {} K: independent increments ln Pi(N+1) - ln Pi(N), tolerance {}\n",
              temperature, poorlyConvergedIncrementError);
@@ -1707,7 +2177,7 @@ static void reportWindowOverlap(ParallelTMMC& driver, std::size_t temperatureInd
   };
 
   std::vector<double> left = increments(0uz);
-  for (std::size_t w = 1; w < driver.numberOfWindows; ++w)
+  for (std::size_t w = 1; w < driver.walkersPerTemperature(); ++w)
   {
     std::vector<double> right = increments(w);
     const TransitionMatrix& a = driver.systems[driver.walkerIndex(temperatureIndex, w - 1uz)].tmmc;
@@ -1765,6 +2235,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
 {
   reweightedIsotherms.clear();
   outputJson["output"]["tmmc"]["windowOverlap"] = nlohmann::json::array();
+  outputJson["output"]["tmmc"]["pathways"] = nlohmann::json::array();
 
   std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
 
@@ -1773,7 +2244,6 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
 
   const std::size_t numberOfMacrostates = maxMacrostate - minMacrostate + 1uz;
   const std::size_t nLambda = std::max(1uz, systems.front().tmmc.lambdaBinCount());
-  const std::size_t nChain = numberOfMacrostates * nLambda;
 
   // the code base is compiled with -ffast-math, so infinities must not occur: unsampled states
   // carry this finite 'log of zero' sentinel instead and drop out of the sums
@@ -1856,21 +2326,6 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
     }
   }
 
-  // the fluid the walkers ran with: every component at its mole fraction, so that the reweighted fugacity of the
-  // front component, y phi(P) P, reproduces the walkers' own y phi P at their pressure
-  std::vector<EquationOfState::FluidInput> fluidInputs;
-  for (const Component& component : front.components)
-  {
-    fluidInputs.push_back({component.criticalTemperature, component.criticalPressure, component.acentricFactor,
-                           component.molFraction, component.swappable});
-  }
-  // A component without critical constants has no Peng-Robinson: its walkers ran with the fugacity
-  // coefficient it was given (or the ideal gas's one), and the reweighting uses that same coefficient at
-  // every pressure, so that the two sides of it are one fluid.
-  const bool recomputesFugacityCoefficient =
-      !(frontComponent.fugacityCoefficientGiven && numberOfTemperatures == 1uz) &&
-      EquationOfState::hasCriticalConstants(frontComponent.criticalTemperature, frontComponent.criticalPressure);
-  const double keptFugacityCoefficient = frontComponent.fugacityCoefficient.value_or(1.0);
   const double logPressureMinimum = std::log(reweightingPressureRange.first);
   const double logPressureMaximum = std::log(reweightingPressureRange.second);
 
@@ -1937,105 +2392,25 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
     auto logBetaFugacityToDelta = [&](double fugacityInternal) -> double
     { return std::log(fugacityInternal) - referenceLogFugacity; };
 
-    auto fugacityOfPressure = [&](double pressurePa) -> double
-    {
-      const std::vector<EquationOfState::FluidResult> fluidResults = EquationOfState::computeFluidProperties(
-          temperature, pressurePa, fluidInputs, EquationOfState::Type::PengRobinson,
-          EquationOfState::MixingRules::VanDerWaals);
-      return frontComponent.molFraction *
-             (recomputesFugacityCoefficient ? fluidResults[front.tmmcComponent()].fugacityCoefficient.value_or(1.0)
-                                            : keptFugacityCoefficient) *
-             pressurePa / Units::PressureConversionFactor;
-    };
-
-    // Scatter one walker's collection matrix onto the global chain (zeros elsewhere).
-    auto scatterWindow = [&](const System& system, const std::vector<double3>& local) -> std::vector<double3>
-    {
-      std::vector<double3> scattered(nChain, double3(0.0, 0.0, 0.0));
-      if (system.tmmc.minMacrostate < minMacrostate) return scattered;
-      const std::size_t offset = (system.tmmc.minMacrostate - minMacrostate) * nLambda;
-      if (offset >= nChain) return scattered;
-      const std::size_t count = std::min(local.size(), nChain - offset);
-      for (std::size_t index = 0; index < count; ++index)
-      {
-        scattered[offset + index] = local[index];
-      }
-      return scattered;
-    };
+    auto fugacityOfPressure = [&](double pressurePa)
+    { return tmmcFugacity(windowFront, numberOfTemperatures, pressurePa); };
 
     reportWindowOverlap(*this, temperatureIndex, logZero, logZeroThreshold);
 
-    // Pool the collection matrices of all windows on the global chain and reconstruct one
-    // ln Π by the detailed-balance recursion. Every row entry is an accumulated sum of
-    // unbiased acceptance probabilities, so summing rows across windows yields the
-    // attempt-count weighted combination of their estimates of the same physical transition
-    // probabilities. No gauge matching is needed and no seams appear at the window walls;
-    // per-window reconstruction with overlap matching left ln Π discontinuities where the
-    // poorly-sampled edge of one window met the well-sampled interior of the next.
-    auto stitchLogPi = [&](auto localMatrixOfWalker) -> std::vector<double>
-    {
-      std::vector<double3> pooled(nChain, double3(0.0, 0.0, 0.0));
-      for (std::size_t windowIndex = 0; windowIndex < numberOfWindows; ++windowIndex)
-      {
-        const std::size_t walkerId = walkerIndex(temperatureIndex, windowIndex);
-        const System& system = systems[walkerId];
-        const std::vector<double3> scattered = scatterWindow(system, localMatrixOfWalker(walkerId));
-        for (std::size_t index = 0; index < nChain; ++index)
-        {
-          pooled[index] += scattered[index];
-        }
-      }
-      return tmmcReconstructLogPi(pooled, numberOfMacrostates, nLambda, logZero, logZeroThreshold);
-    };
-
     std::size_t availableBlocks = numberOfBlocks;
-    for (std::size_t windowIndex = 0; windowIndex < numberOfWindows; ++windowIndex)
+    for (std::size_t windowIndex = 0; windowIndex < walkersPerTemperature(); ++windowIndex)
     {
       availableBlocks =
           std::min(availableBlocks, blockCollectionMatrices[walkerIndex(temperatureIndex, windowIndex)].size());
     }
 
-    // Use production statistics only, just as for the individual blocks.
-    std::vector<double> logPi =
-        stitchLogPi([&](std::size_t walkerId) { return productionCollectionMatrix(walkerId); });
-
-    // the collection matrix a walker recorded within one block
-    auto blockIncrement = [&](std::size_t walkerId, std::size_t block) -> std::vector<double3>
-    {
-      const std::vector<std::vector<double3>>& snapshots = blockCollectionMatrices[walkerId];
-      std::vector<double3> increment = snapshots[block];
-      if (block > 0uz)
-      {
-        for (std::size_t index = 0; index < increment.size(); ++index)
-        {
-          increment[index] -= snapshots[block - 1uz][index];
-        }
-      }
-      return increment;
-    };
-
-    // ln Pi of every block by itself, which shows what a block measured, and of all blocks but one, for the
-    // (jackknife) error bars: an increment that a short block lacks is mostly there in the others. (The other blocks
-    // are added up, and not the left-out one subtracted from the total: a transition that was seen in the left-out
-    // block only has to be exactly zero without it, not a rounding error.)
+    const auto logPi = pooledLogPi(temperatureIndex, std::nullopt, false, true);
     std::vector<std::vector<double>> blockLogPi;
     std::vector<std::vector<double>> jackknifeLogPi;
-    blockLogPi.reserve(availableBlocks);
-    jackknifeLogPi.reserve(availableBlocks);
     for (std::size_t block = 0; block < availableBlocks; ++block)
     {
-      blockLogPi.push_back(stitchLogPi([&](std::size_t walkerId) { return blockIncrement(walkerId, block); }));
-      jackknifeLogPi.push_back(stitchLogPi([&](std::size_t walkerId)
-      {
-        std::vector<double3> others(blockCollectionMatrices[walkerId][block].size());
-        for (std::size_t other = 0; other < availableBlocks; ++other)
-        {
-          if (other == block) continue;
-          const std::vector<double3> increment = blockIncrement(walkerId, other);
-          for (std::size_t index = 0; index < others.size(); ++index) others[index] += increment[index];
-        }
-        return others;
-      }));
+      blockLogPi.push_back(pooledLogPi(temperatureIndex, block, false));
+      jackknifeLogPi.push_back(pooledLogPi(temperatureIndex, block, true));
     }
 
     // How well the collection matrix supports every increment ln Pi(N+1) - ln Pi(N): the number of blocks that
@@ -2118,7 +2493,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
         std::string windows;
         for (const std::size_t walkerId : unconvergedWalkers())
         {
-          if (walkerId / numberOfWindows != temperatureIndex) continue;
+          if (walkerId / walkersPerTemperature() != temperatureIndex) continue;
           windows += std::format("{}[{}, {}]", windows.empty() ? "" : ", ", systems[walkerId].tmmc.minMacrostate,
                                  systems[walkerId].tmmc.maxMacrostate);
         }
@@ -2136,7 +2511,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
 
     // total visit histogram over the windows (a pure diagnostic); (N, λ) visits are summed over λ
     std::vector<std::size_t> totalHistogram(numberOfMacrostates, 0uz);
-    for (std::size_t windowIndex = 0; windowIndex < numberOfWindows; ++windowIndex)
+    for (std::size_t windowIndex = 0; windowIndex < walkersPerTemperature(); ++windowIndex)
     {
       const System& system = systems[walkerIndex(temperatureIndex, windowIndex)];
       const std::size_t offset = system.tmmc.minMacrostate - minMacrostate;
@@ -2225,6 +2600,22 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
               true};
     };
 
+    // A disconnected chain has no relative normalization across the gap. A
+    // jackknife using that same truncated segment can have exactly zero scatter.
+    const bool fullSupport = connected(logPi);
+    const bool errorsAvailable =
+        fullSupport && availableBlocks >= 3uz && std::ranges::all_of(jackknifeLogPi, connected);
+    auto& validity = outputJson["output"]["tmmc"]["isothermSupport"][temperatureIndex];
+    validity = {{"temperature", temperature},
+                {"connected", fullSupport},
+                {"errorsAvailable", errorsAvailable},
+                {"ceilingProbabilityLimit", maxBoundaryProbability}};
+    if (!fullSupport)
+      std::print(stream, "WARNING: disconnected distribution at {} K. Isotherm loadings and errors are unavailable.\n",
+                 temperature);
+    else if (!errorsAvailable)
+      std::print(stream, "WARNING: too few connected jackknife samples at {} K. Isotherm errors are unavailable.\n",
+                 temperature);
     // reweighted isotherms <N>(f) on a log-spaced pressure grid (exact in the fugacity; the
     // fugacity coefficients from the Peng-Robinson equation of state at every point): the
     // equilibrium isotherm plus the adsorption and desorption branches (the hysteresis loop)
@@ -2249,6 +2640,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
         std::print(branchFiles[branch], "# Parallel TMMC: {} at {} [K] ({})\n", branchDescriptions[branch], temperature,
                    frontComponent.name);
         std::print(branchFiles[branch], "# jackknife errors over the blocks of production\n");
+        std::print(branchFiles[branch], "# nan indicates disconnected support or an unavailable error estimate\n");
         std::print(branchFiles[branch],
                    "# the isotherm saturates artificially near the upper macrostate bound N = {}; points with\n"
                    "# <N> approaching the bound are truncated by the finite macrostate range\n",
@@ -2280,6 +2672,8 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
         const double delta = logBetaFugacityToDelta(fugacityInternal);
 
         const auto [loadings, bimodal] = branchLoadings(logPi, delta);
+        if (fullSupport && meanAndCeiling(logPi, delta, minMacrostate).second > maxBoundaryProbability)
+          validity["ceilingPressuresPa"].push_back(targetPressure);
 
         std::array<std::vector<double>, 3> blockValues;
         for (std::size_t branch = 0; branch < 3uz; ++branch)
@@ -2297,22 +2691,32 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
 
         for (std::size_t branch = 0; branch < 3uz; ++branch)
         {
-          const double loading = loadings[branch];
-          const double loadingError = jackknifeErrorEstimate(blockValues[branch], loading, availableBlocks);
-          std::print(branchFiles[branch],
-                     "{: .6e}   {: .6e} {: .6e}   {: .6e} {: .6e}   {: .6e} {: .6e}   {: .6e} {: .6e}   {: .6e}   "
-                     "{}\n",
-                     fugacityInternal * Units::PressureConversionFactor, loading, loadingError,
-                     toMoleculesPerUnitCell * loading, toMoleculesPerUnitCell * loadingError, toMolePerKg * loading,
-                     toMolePerKg * loadingError, toMgPerG * loading, toMgPerG * loadingError, targetPressure,
-                     bimodal ? 1 : 0);
+          const double missing = std::numeric_limits<double>::quiet_NaN();
+          const double loading = fullSupport ? loadings[branch] : missing;
+          const double loadingError =
+              errorsAvailable ? jackknifeErrorEstimate(blockValues[branch], loading, availableBlocks) : missing;
+          if (!fullSupport)
+            std::print(branchFiles[branch], "{: .6e} nan nan nan nan nan nan nan nan {: .6e} 0\n",
+                       fugacityInternal * Units::PressureConversionFactor, targetPressure);
+          else if (!errorsAvailable)
+            std::print(branchFiles[branch], "{: .6e} {: .6e} nan {: .6e} nan {: .6e} nan {: .6e} nan {: .6e} {}\n",
+                       fugacityInternal * Units::PressureConversionFactor, loading, toMoleculesPerUnitCell * loading,
+                       toMolePerKg * loading, toMgPerG * loading, targetPressure, bimodal ? 1 : 0);
+          else
+            std::print(branchFiles[branch],
+                       "{: .6e}   {: .6e} {: .6e}   {: .6e} {: .6e}   {: .6e} {: .6e}   {: .6e} {: .6e}   {: .6e}   "
+                       "{}\n",
+                       fugacityInternal * Units::PressureConversionFactor, loading, loadingError,
+                       toMoleculesPerUnitCell * loading, toMoleculesPerUnitCell * loadingError, toMolePerKg * loading,
+                       toMolePerKg * loadingError, toMgPerG * loading, toMgPerG * loadingError, targetPressure,
+                       bimodal ? 1 : 0);
 
-          const TMMCIsothermPoint point{
-              .pressure = targetPressure,
-              .fugacity = fugacityInternal * Units::PressureConversionFactor,
-              .moleculesPerCell = loading,
-              .moleculesPerCellError = loadingError,
-              .bimodal = bimodal};
+          const TMMCIsothermPoint point{.pressure = targetPressure,
+                                        .fugacity = fugacityInternal * Units::PressureConversionFactor,
+                                        .moleculesPerCell = loading,
+                                        .moleculesPerCellError = loadingError,
+                                        .valid = errorsAvailable,
+                                        .bimodal = fullSupport && bimodal};
           if (branch == 0uz)
           {
             stored.equilibrium.push_back(point);
@@ -2328,6 +2732,16 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
         }
       }
       reweightedIsotherms.push_back(std::move(stored));
+    }
+    if (validity.contains("ceilingPressuresPa"))
+      std::print(stream, "WARNING: probability at N = {} exceeds {} at {} pressures. Increase the upper bound.\n",
+                 maxMacrostate, maxBoundaryProbability, validity["ceilingPressuresPa"].size());
+    if (!fullSupport)
+    {
+      outputJson["output"]["tmmc"]["temperatures"].push_back(temperature);
+      if (computeBET) std::print(stream, "BET extraction skipped for a disconnected distribution.\n");
+      if (doVLE) std::print(coexistence, "# {} K: disconnected distribution\n", temperature);
+      continue;
     }
 
     if (computeBET)
@@ -2414,11 +2828,10 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
           std::size_t finiteLayerBlocksUsed = 0uz;
           std::size_t finiteLayerBlocksFailed = 0uz;
 
-          // Jackknife errors: the classical BET fit (fixed Rouquerol window) and the finite-layer fit (frozen n and
-        // window) repeated with one block left out.
+          // Repeat the fits only for connected leave-one-out distributions.
           if (((!bet.plateauReading && bet.monolayerCapacity > 0.0 && bet.windowHigh > bet.windowLow) ||
                finiteLayer.ok) &&
-              availableBlocks > 0uz)
+              errorsAvailable)
           {
             std::vector<double> blockAreaValues;
             std::vector<double> blockMonolayerValues;
@@ -2863,7 +3276,7 @@ void ParallelTMMC::writeWalkerFinalReports(std::vector<RunningEnergy>& recompute
     std::print(walkerStream, "========================================================================================================================\n");
     std::print(walkerStream, "\n");
 
-    std::string status_line = std::format("Final state after {} cycles\n", numberOfProductionCycles);
+    std::string status_line = std::format("Final state after {} cycles\n", stepsPerWalker[walkerId] / numberOfStepsPerCycle);
     std::print(walkerStream, "{}", system.writeProductionStatusReportMC(status_line));
 
     const RunningEnergy drift = system.runningEnergies - recomputed[walkerId];
@@ -3039,6 +3452,23 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Parall
     archive << test.failedTests;
   }
 
+  archive << ptmmc.automaticWindows;
+  archive << ptmmc.automaticProduction;
+  archive << ptmmc.minimumWalkersPerWindow;
+  archive << ptmmc.swapEvery;
+  archive << ptmmc.targetRelativeLoadingError;
+  archive << ptmmc.optimizeLambda;
+  archive << ptmmc.activeWalkers;
+  archive << ptmmc.productionConverged;
+  archive << ptmmc.exchangeAttempts;
+  archive << ptmmc.exchangeAccepted;
+  archive << ptmmc.productionTravel.size();
+  for (const auto& test : ptmmc.productionTravel)
+  {
+    archive << test.lastEnd;
+    archive << test.crossings;
+  }
+
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
 
   return archive;
@@ -3159,6 +3589,40 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
     }
   }
 
+  ptmmc.productionTravel.clear();
+  ptmmc.activeWalkers.clear();
+  ptmmc.minimumWalkersPerWindow = 1uz;
+  ptmmc.automaticWindows = ptmmc.automaticProduction = false;
+  ptmmc.swapEvery = 0uz;
+  if (versionNumber >= 3)
+  {
+    archive >> ptmmc.automaticWindows;
+    archive >> ptmmc.automaticProduction;
+    archive >> ptmmc.minimumWalkersPerWindow;
+    archive >> ptmmc.swapEvery;
+    archive >> ptmmc.targetRelativeLoadingError;
+    archive >> ptmmc.optimizeLambda;
+    archive >> ptmmc.activeWalkers;
+    archive >> ptmmc.productionConverged;
+    archive >> ptmmc.exchangeAttempts;
+    archive >> ptmmc.exchangeAccepted;
+    std::size_t count{};
+    archive >> count;
+    if ((count != 0uz && count != ptmmc.numberOfWalkers) || ptmmc.minimumWalkersPerWindow == 0uz ||
+        ptmmc.numberOfTemperatures * ptmmc.walkersPerTemperature() != ptmmc.systems.size() ||
+        ptmmc.numberOfWalkers != ptmmc.systems.size() ||
+        (ptmmc.automaticProduction && ptmmc.simulationStage == ParallelTMMC::SimulationStage::Production &&
+         (ptmmc.activeWalkers.size() != count || count != ptmmc.numberOfWalkers)))
+      throw std::runtime_error("ParallelTMMC: inconsistent walker layout in restart");
+    ptmmc.productionTravel.resize(count);
+    for (auto& test : ptmmc.productionTravel)
+    {
+      test.biasHeld = true;
+      archive >> test.lastEnd;
+      archive >> test.crossings;
+    }
+  }
+
   std::uint64_t magicNumber;
   archive >> magicNumber;
   if (magicNumber != static_cast<std::uint64_t>(0x6f6b6179))
@@ -3171,7 +3635,9 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
     for (const System& system : ptmmc.systems)
     {
       const auto& counts = system.numberOfIntegerMoleculesPerComponent;
-      if (counts.size() != 1 || counts.front() < system.tmmc.minMacrostate || counts.front() > system.tmmc.maxMacrostate)
+      const auto id = system.tmmcComponent();
+      if (id >= counts.size() || id >= system.components.size() ||
+          system.tmmc.chainIndex(counts[id], system.components[id].lambdaGC.currentBin) == TransitionMatrix::outsideChain)
         throw std::runtime_error("ParallelTMMC checkpoint population is outside its archived walker window");
     }
   }

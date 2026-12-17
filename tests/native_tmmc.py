@@ -354,14 +354,62 @@ def parallel_coordinates(binary, source, modern, work, env):
             "excess_initial_population_rejected": True, "identical_restarted_matrices": len(files)}
 
 
+def parallel_ideal(binary, source, modern, work, env):
+    """Check both paths against Pi(N+1)/Pi(N) = 4/(N+1) and resume mid-production."""
+    get_deck(work, source, modern, "legacy")
+    deck = read_json(work / "simulation.json")
+    system = deck["Systems"][0]
+    pressure = system["ExternalPressure"]
+    system.pop("MacroStateUseBias", None)
+    system.update(ExternalTemperatures=[system.pop("ExternalTemperature")],
+                  MacroStateMaximumNumberOfMolecules=12)
+    component = deck["Components"][0]
+    component.pop("SwapConventionalProbability")
+    component.update(CreateNumberOfMolecules=0, IdealGasRosenbluthWeight=1.0,
+                     SwapProbability=2.0, CFCMC_CBMC_SwapProbability=4.0,
+                     FractionalReinsertionProbability=1.0)
+    deck.update(SimulationType="ParallelTMMC", NumberOfWindows="auto", NumberOfThreads=4,
+                TMMCMinimumWalkersPerWindow=2, NumberOfLambdaBins=4, NumberOfBlocks=5,
+                ReweightingPressureRange=[pressure / 4, pressure / 2], ReweightingNumberOfPressures=5,
+                NumberOfEquilibrationCycles=12000, NumberOfProductionCycles="auto",
+                TMMCMaximumProductionCycles=40000, TMMCTargetRelativeLoadingError=0.15,
+                WriteBinaryRestartEvery=7500, ParallelTemperingSwapEvery=100, PrintEvery=10000)
+    write_json(work / "simulation.json", deck)
+    native(binary, work, env)
+    output = read_json(work / "output/output.parallel_tmmc.json")
+    grid = output["initialization"]["lambdaGrid"]
+    assert len(grid) == 4 and grid[0] == 0 and 0 < grid[1] < grid[2] < 0.5 and grid[3] == 1, grid
+    stats = output["output"]["tmmc"]
+    assert stats["exchangeAccepted"] > 0 and stats["productionConverged"], stats["productionChecks"]
+    increments = stats["pathways"][0]["increments"]
+    assert len(increments) == 12
+    errors = {path: max(abs(row[path] - math.log(4 / (row["N"] + 1))) for row in increments)
+              for path in ("fractional", "direct")}
+    assert max(errors.values()) < 0.35, (increments, errors)
+    resumed = work.with_name("parallel-ideal-resumed")
+    resumed.mkdir()
+    for path in work.glob("*.json"):
+        shutil.copyfile(path, resumed / path.name)
+    shutil.copyfile(work / "restart_data.bin.prev", resumed / "source.bin")
+    deck.update(RestartFromBinaryFile=True, BinaryRestartFileName="source.bin", RandomSeed=50235)
+    write_json(resumed / "simulation.json", deck)
+    native(binary, resumed, env)
+    assert stats == read_json(resumed / "output/output.parallel_tmmc.json")["output"]["tmmc"]
+    for path in (work / "tmmc").glob("*.txt"):
+        assert path.read_bytes() == (resumed / "tmmc" / path.name).read_bytes()
+    return {"max_increment_errors": errors, "cycles": stats["productionChecks"][0]["cycles"],
+            "identical_restart": True}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--cases", nargs="+", choices=("legacy", "fixed", "cbmc-fixed", "mixed", "adaptive", "coordinates", "cation", "parallel-coordinates",
-                                                        "mbx-fixed", "mbx-mixed", "mbx-cbmc-mixed"),
-                        default=("legacy", "fixed", "cbmc-fixed", "mixed", "adaptive", "coordinates", "cation", "parallel-coordinates"))
+    cases = ("legacy", "fixed", "cbmc-fixed", "mixed", "adaptive", "coordinates", "cation",
+             "parallel-coordinates", "parallel-ideal")
+    parser.add_argument("--cases", nargs="+", choices=cases + ("mbx-fixed", "mbx-mixed", "mbx-cbmc-mixed"),
+                        default=cases)
     args = parser.parse_args()
     binary, source = args.binary.resolve(), args.source.resolve()
     modern = '"NumberOfProductionCycles"' in (source / "src/raspakit/input_reader.cpp").read_text()
@@ -373,7 +421,9 @@ def main():
     for kind in args.cases:
         work = args.output / kind
         work.mkdir()
-        if kind == "parallel-coordinates":
+        if kind == "parallel-ideal":
+            results["cases"][kind] = parallel_ideal(binary, source, modern, work, env)
+        elif kind == "parallel-coordinates":
             results["cases"][kind] = parallel_coordinates(binary, source, modern, work, env)
         else:
             get_deck(work, source, modern, kind)

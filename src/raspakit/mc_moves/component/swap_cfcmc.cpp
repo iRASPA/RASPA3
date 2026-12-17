@@ -74,7 +74,11 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC(Random
     return {std::nullopt, double3(0.0, 0.0, 0.0)};
   }
   std::size_t oldBin = lambda.currentBin;
-  double deltaLambda = lambda.delta;
+  const auto coupling = [&](std::size_t bin)
+  {
+    return system.tmmcTracks(selectedComponent) ? system.tmmc.coupling(bin, lambda.delta)
+                                                : lambda.delta * static_cast<double>(bin);
+  };
   double maxChange = component.mc_moves_statistics.getMaxChange(move, 2);
   std::make_signed_t<std::size_t> selectedNewBin = lambda.selectNewBin(random, maxChange);
   if (recordsLambdaChain(system, selectedComponent, insertionDisabled, deletionDisabled))
@@ -113,7 +117,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC(Random
 
     std::size_t newBin =
         static_cast<std::size_t>(selectedNewBin - std::make_signed_t<std::size_t>(lambda.numberOfSamplePoints));
-    double newLambda = deltaLambda * static_cast<double>(newBin);
+    double newLambda = coupling(newBin);
 
     // Update counts for insertion move
     component.mc_moves_statistics.addTrial(move, 0);
@@ -612,7 +616,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC(Random
       // (2) Unbiased: A new fractional molecule is chosen with lambda_new = 1 - epsilon, deltaU is computed.
       std::size_t newBin =
           static_cast<std::size_t>(selectedNewBin + std::make_signed_t<std::size_t>(lambda.numberOfSamplePoints));
-      double newLambda = deltaLambda * static_cast<double>(newBin);
+      double newLambda = coupling(newBin);
 
       // Update new fractional molecule with new lambda
       std::uint8_t groupId = system.components[selectedComponent].lambdaGC.dUdlambdaGroupId;
@@ -859,7 +863,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC(Random
     const double3 hopReject = chain ? double3(0.0, 1.0, 0.0) : skipTMMC;
 
     std::size_t newBin = static_cast<std::size_t>(selectedNewBin);
-    double newLambda = deltaLambda * static_cast<double>(newBin);
+    double newLambda = coupling(newBin);
 
     component.mc_moves_statistics.addTrial(move, 2);
     if (widomForm) component.mc_moves_statistics.addTrial(Move::Types::WidomCFCMC);
