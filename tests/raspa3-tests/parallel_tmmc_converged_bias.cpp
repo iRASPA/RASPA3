@@ -43,17 +43,19 @@ class ScopedCurrentPath
   std::filesystem::path original_;
 };
 
-System makeSwappingSystem()
+System makeSwappingSystem(std::size_t population = 0, bool fractional = false)
 {
   const ForceField forceField({{"CH4", false, 16.04246, 0.0, 0.0, 6, false}}, {{158.5, 3.72}},
                               ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, false);
   MCMoveProbabilities probabilities;
   probabilities.setProbability(Move::Types::Translation, 1.0);
-  probabilities.setProbability(Move::Types::Swap, 1.0);
+  probabilities.setProbability(fractional ? Move::Types::SwapCBMC : Move::Types::Swap, 1.0);
+  if (fractional) probabilities.setProbability(Move::Types::SwapCBCFCMC, 3.0);
   const Component methane(forceField, "methane", 190.564, 4599200, 0.01142,
-                          {Atom({0, 0, 0}, 0.0, 1.0, 0, 0, 0, false, false)}, {}, {}, 5, 21, probabilities,
-                          std::nullopt, false);
-  System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e6, 1.0, {}, {methane}, {}, {0}, 5);
+                          {Atom({0, 0, 0}, 0.0, 1.0, 0, 0, 0, false, false)}, {}, {}, 5, fractional ? 5 : 21,
+                          probabilities, std::nullopt, false);
+  System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e6, 1.0, {}, {methane}, {}, {population},
+                5);
   system.tmmc.minMacrostate = 0;
   system.tmmc.maxMacrostate = 8;
   // a schedule that a short test can complete
@@ -549,4 +551,149 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, automatic_production_extends_only_failing_wal
   simulation.reweightingPressureRange = {1e6, 2e6};
   EXPECT_FALSE(simulation.checkProduction(30000));
   EXPECT_EQ(simulation.activeWalkers, (std::vector<std::size_t>{1, 1}));
+}
+
+TEST(PARALLEL_TMMC_CONVERGED_BIAS, slow_children_split_again_with_fixed_replica_budget)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_recursive"));
+  auto parameters = makeParameters();
+  parameters.automaticWindows = parameters.automaticEquilibration = true;
+  parameters.numberOfWindows = 4;
+  parameters.minimumWalkersPerWindow = 2;
+  parameters.numberOfEquilibrationCycles = 5000;
+  ParallelTMMC simulation(makeSwappingSystem(), {300.0}, parameters);
+  simulation.setup();
+  simulation.windowTravelTests.resize(8);
+  // Reverse the loads to force redistribution between children at both levels.
+  for (std::size_t id = 0; id < 8; ++id)
+  {
+    auto& system = simulation.systems[id];
+    auto matrix = system.tmmc;
+    system = makeSwappingSystem(8uz - id);
+    system.tmmc = std::move(matrix);
+    ASSERT_EQ(system.numberOfIntegerMoleculesPerComponent[0], 8uz - id);
+    std::iota(system.tmmc.bias.begin(), system.tmmc.bias.end(), 0.0);
+  }
+  simulation.windowTravelTests[0].failedTests = 2;
+  simulation.refineWindows(100);
+  ASSERT_EQ(simulation.systems[0].tmmc.maxMacrostate, 5uz);
+  ASSERT_EQ(simulation.systems[4].tmmc.minMacrostate, 3uz);
+  simulation.windowTravelTests[4].failedTests = 2;
+  simulation.refineWindows(200);
+  EXPECT_EQ(simulation.systems[0].tmmc.maxMacrostate, 5uz);
+  EXPECT_EQ(simulation.systems[3].tmmc.minMacrostate, 0uz);
+  EXPECT_EQ(simulation.systems[4].tmmc.maxMacrostate, 6uz);
+  EXPECT_EQ(simulation.systems[6].tmmc.minMacrostate, 4uz);
+  // These two leaves have no spare groups. The other half can still split.
+  for (auto& test : simulation.windowTravelTests) test.failedTests = 2;
+  simulation.refineWindows(300);
+  simulation.refineWindows(400);
+  EXPECT_EQ(simulation.outputJson["output"]["tmmc"]["windowSplits"].size(), 3uz);
+  ASSERT_EQ(simulation.systems.size(), 8uz);
+  std::vector<std::size_t> counts;
+  for (std::size_t id = 0; id < 8; ++id)
+  {
+    const auto& system = simulation.systems[id];
+    const auto n = system.numberOfIntegerMoleculesPerComponent[0];
+    counts.push_back(n);
+    const auto& matrix = system.tmmc;
+    EXPECT_GE(n, matrix.minMacrostate);
+    EXPECT_LE(n, matrix.maxMacrostate);
+    EXPECT_EQ(matrix.bias.front(), static_cast<double>(matrix.minMacrostate));
+    EXPECT_EQ(matrix.bias.back(), static_cast<double>(matrix.maxMacrostate));
+    EXPECT_EQ(matrix.minMacrostate, simulation.systems[id ^ 1uz].tmmc.minMacrostate);
+    EXPECT_EQ(matrix.maxMacrostate, simulation.systems[id ^ 1uz].tmmc.maxMacrostate);
+    if (id > 0) EXPECT_LT(matrix.minMacrostate, simulation.systems[id - 1].tmmc.maxMacrostate);
+  }
+  std::ranges::sort(counts);
+  EXPECT_EQ(counts, (std::vector<std::size_t>{1, 2, 3, 4, 5, 6, 7, 8}));
+}
+
+TEST(PARALLEL_TMMC_CONVERGED_BIAS, measured_lambda_bottleneck_moves_only_its_temperature_grid)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_lambda_grid"));
+  auto parameters = makeParameters();
+  parameters.numberOfWindows = 1;
+  parameters.minimumWalkersPerWindow = 2;
+  ParallelTMMC simulation(makeSwappingSystem(0, true), {300.0, 320.0}, parameters);
+  simulation.setup();
+  simulation.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  simulation.windowTravelTests.resize(4);
+  const auto initial = simulation.systems[0].tmmc.lambdaGrid;
+  ASSERT_EQ(initial.size(), 5uz);
+  for (auto& system : simulation.systems)
+  {
+    auto& m = system.tmmc;
+    std::iota(m.bias.begin(), m.bias.end(), 0.0);
+    std::ranges::fill(m.cmatrix, double3(500, 0, 500));
+    std::ranges::fill(m.directCBMC, double3(0, 1, 0));
+    // A hard change in N is not a lambda interval.
+    for (std::size_t i = 4; i + 1 < m.cmatrix.size(); i += 5)
+    {
+      m.cmatrix[i] = double3(500, 500, 0);
+      m.cmatrix[i + 1] = double3(0, 500, 500);
+    }
+  }
+  auto& slow = simulation.systems[0].tmmc;
+  for (std::size_t i = 1; i + 1 < slow.cmatrix.size(); i += 5)
+  {
+    slow.cmatrix[i] = double3(500, 500, 0);
+    slow.cmatrix[i + 1] = double3(0, 500, 500);
+  }
+  simulation.windowTravelTests[0].passed = true;
+  simulation.refineLambdaGrid(5000);
+  const auto grid = slow.lambdaGrid;
+  EXPECT_EQ(grid.front(), 0.0);
+  EXPECT_EQ(grid.back(), 1.0);
+  for (std::size_t k = 1; k < grid.size(); ++k) EXPECT_GT(grid[k], grid[k - 1]);
+  EXPECT_GT(grid[1], initial[1]);
+  EXPECT_LT(grid[2], initial[2]);
+  EXPECT_EQ(simulation.systems[1].tmmc.lambdaGrid, grid);
+  EXPECT_EQ(simulation.systems[2].tmmc.lambdaGrid, initial);
+  EXPECT_EQ(simulation.systems[3].tmmc.lambdaGrid, initial);
+  EXPECT_GT(slow.bias[1], 1.0);
+  EXPECT_EQ(slow.bias[5], 5.0);
+  EXPECT_EQ(slow.bias.back(), 40.0);
+  EXPECT_FALSE(simulation.windowTravelTests[0].passed);
+  EXPECT_EQ(slow.cmatrix[1].x, 0.0);
+  EXPECT_EQ(slow.directCBMC[0].y, 0.0);
+  EXPECT_EQ(simulation.outputJson["output"]["tmmc"]["lambdaUpdates"].size(), 1uz);
+  simulation.refineLambdaGrid(10000);
+  EXPECT_EQ(slow.lambdaGrid, grid);
+  simulation.simulationStage = ParallelTMMC::SimulationStage::Production;
+  slow.cmatrix[1].x = 100;
+  simulation.refineLambdaGrid(20000);
+  EXPECT_EQ(slow.cmatrix[1].x, 100.0);
+  EXPECT_EQ(slow.lambdaGrid, grid);
+}
+
+TEST(PARALLEL_TMMC_CONVERGED_BIAS, fractional_windows_subdivide_during_equilibration_and_freeze_in_production)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_recursive_run"));
+  auto parameters = makeParameters();
+  parameters.automaticWindows = parameters.automaticEquilibration = true;
+  parameters.numberOfWindows = 4;
+  parameters.minimumWalkersPerWindow = 2;
+  parameters.numberOfEquilibrationCycles = 2400;
+  parameters.rescaleWangLandauEvery = 100;
+  parameters.windowTestCycles = 20;
+  parameters.wangLandauTarget = 1.0;
+  parameters.requiredWindowCrossings = 10000000;
+  ParallelTMMC simulation(makeSwappingSystem(0, true), {145.0}, parameters);
+  simulation.run();
+  const auto& stats = simulation.outputJson["output"]["tmmc"];
+  ASSERT_TRUE(stats.contains("windowSplits"));
+  ASSERT_GE(stats["windowSplits"].size(), 2uz);
+  EXPECT_EQ(stats["windowSplits"][0]["parent"], (std::vector<std::size_t>{0, 8}));
+  EXPECT_NE(stats["windowSplits"][1]["parent"], stats["windowSplits"][0]["parent"]);
+  for (const auto& system : simulation.systems)
+  {
+    const auto& matrix = system.tmmc;
+    EXPECT_TRUE(matrix.wangLandauBiasIsFixed());
+    EXPECT_EQ(matrix.lambdaGrid, simulation.systems.front().tmmc.lambdaGrid);
+    EXPECT_EQ(matrix.numberOfSteps, 8uz * parameters.numberOfProductionCycles);
+    EXPECT_EQ(std::accumulate(matrix.histogram.begin(), matrix.histogram.end(), 0uz), matrix.numberOfSteps);
+    EXPECT_EQ(matrix.cmatrix.size(), (matrix.maxMacrostate - matrix.minMacrostate) * 5uz + 1uz);
+    EXPECT_EQ(matrix.directCBMC.size(), matrix.numberOfMoleculeStates());
+  }
 }

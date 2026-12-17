@@ -89,14 +89,31 @@ maximum molecule count. Every walker uses a thread.
 With `"NumberOfWindows": "auto"`, the driver divides `NumberOfThreads` by
 the number of temperatures and the minimum walkers per window, rounding
 down. It limits this count to the number of increments in the range and
-places more boundaries at high loading. With automatic equilibration too,
-pairs of neighbouring windows start together on a wider interval. In the
-example, a sufficiently wide range starts with four intervals of four walkers
-each. After two failed crossing tests or halfway through equilibration with
-a test still pending, the driver tries to split the interval into two
-overlapping windows. It preserves current configurations and the learned bias
-on each subrange and resets the test and counts. A split waits until both
-windows can shrink. Each pair can split once, with no extra threads.
+places more boundaries at high loading. With a fixed equilibration length,
+these windows keep their original bounds.
+
+### Recursive subdivision
+
+With both windows and equilibration set to `"auto"`, several groups of
+walkers start on each wider interval. For a sufficiently wide range, the
+16-thread example above starts with two intervals of eight walkers each.
+Either interval can split into two windows of four walkers. If one of
+these still mixes slowly, it can split again into windows of two walkers.
+Other intervals keep their bounds. Splitting uses no additional threads.
+
+At a Wang–Landau check, two failed crossing tests by a walker can trigger
+a split. After half the equilibration budget, a pending test can also
+trigger a split once the window has had time to sample. The driver
+partitions the configurations by molecule count and λ bin, keeping the
+children overlapping and each configuration within its new bounds. If
+either child would need the full parent range, the driver tries again at
+a later check. A split requires at least four molecule-number increments
+and enough walkers for the minimum in each child.
+
+Each child keeps the relevant part of each walker's learned bias. Counts
+and crossing tests restart after a split. `output.tmmc.windowSplits` records
+the cycle, temperature, bounds and walker allocation for each split.
+Production keeps the final bounds fixed.
 
 `ParallelTemperingSwapEvery` enables configuration exchange in production.
 The interval is in cycles and the default is off. Alternating pairs of
@@ -109,11 +126,36 @@ crossing test. Exchange attempts contribute no transition counts.
 Use `SwapProbability` for direct CBMC. For CF/CBMC, use
 `CFCMC_CBMC_SwapProbability` and set `NumberOfLambdaBins` at the top level.
 `FractionalReinsertionProbability` can help the fractional molecule change
-sites. With charge interactions and polarization both disabled,
-`TMMCOptimizeLambda` (default true) distributes bins uniformly in van der
-Waals coupling. The endpoints stay at zero and one. The coordinates appear
-in `initialization.lambdaGrid`. Set the option to false for the original
-uniform spacing in lambda.
+sites.
+
+### Learning the λ grid
+
+`TMMCOptimizeLambda` defaults to true. When electrostatics and polarization
+are both disabled, the initial grid spaces bins uniformly in van der Waals
+coupling. Charged molecules start with uniform spacing in λ. Set
+`TMMCOptimizeLambda` to false to keep a uniform λ grid throughout the run.
+
+For three or more bins the driver can adjust the grid three times in early
+equilibration. The first check occurs after `RescaleWangLandauEvery` cycles
+or one eighth of the equilibration budget, whichever comes first. The next
+checks occur at twice and four times that cycle count. Runs shorter than
+eight equilibration cycles skip these checks.
+
+Each temperature has its own grid shared by all its walkers. The driver
+pools collection rows at the same molecule count and measures the geometric
+mean of forward and reverse transition probabilities for each λ interval.
+Hops that change the molecule count are excluded. Both rows need at least
+32 proposals. A grid update needs measurements for at least half the
+intervals and at least two intervals. Poorly traversed intervals get more
+resolution. Each interior point can move by up to 35% of the adjacent
+spacing in a single update. The endpoints stay at zero and one.
+
+After an update, the driver interpolates the log bias, updates the
+fractional molecules and restarts the counts and crossing tests. The
+production grid stays fixed. `output.tmmc.lambdaUpdates` records each
+update and its interval costs. `output.tmmc.lambdaGrids` gives the final
+coordinates by temperature. The initial `initialization.lambdaGrid`
+is empty for a uniform λ grid.
 
 To use both paths, include both swap weights on the same component. For
 example, the following component options also enable fractional regrowth.

@@ -23,6 +23,7 @@ import equation_of_states;
 import energy_status;
 import running_energy;
 import atom;
+import scaling;
 import int3;
 import double3;
 import double3x3;
@@ -192,15 +193,31 @@ WindowRange overlappedWindow(std::size_t windowIndex, std::size_t numberOfWindow
   return range;
 }
 
+// Inverse of Scaling::scalingVDW on the interval where VDW changes.
+// Keep the physical endpoints of the chain at exactly zero and one.
+double lambdaForVDW(double coupling)
+{
+  if (coupling >= 1.0) return 1.0;
+  const double a = std::sqrt(coupling);
+  return 0.5 * a / (a + std::sqrt(1.0 - coupling));
+}
+
 WindowRange initialWindow(const ParallelTMMC& driver, std::size_t slot)
 {
   const std::size_t w = slot / driver.minimumWalkersPerWindow;
   if (!driver.automaticWindows)
-    return overlappedWindow(w, driver.numberOfWindows, driver.minMacrostate, driver.maxMacrostate, driver.windowBoundaries);
-  // Pairs of slots explore the same parent until its crossing tests show a need to subdivide.
-  const std::size_t width = driver.automaticEquilibration ? 2uz : 1uz;
-  const std::size_t start = (w / width) * width;
-  const std::size_t end = std::min(start + width, driver.numberOfWindows);
+    return overlappedWindow(w, driver.numberOfWindows, driver.minMacrostate, driver.maxMacrostate,
+                            driver.windowBoundaries);
+  // Reserve several groups per initial interval for recursive bisection.
+  // Partition all slots evenly between parents, including an odd remainder.
+  const auto slots = driver.numberOfWindows;
+  const auto parents =
+      driver.automaticEquilibration
+          ? std::max(1uz, std::min(slots / 4uz, static_cast<std::size_t>(std::sqrt(static_cast<double>(slots)))))
+          : slots;
+  const auto parent = w * parents / slots;
+  const auto start = (parent * slots + parents - 1uz) / parents;
+  const auto end = ((parent + 1uz) * slots + parents - 1uz) / parents;
   const std::size_t lo = driver.windowBoundaries[start];
   const std::size_t hi = driver.windowBoundaries[end];
   const std::size_t overlap = std::clamp((hi - lo) / 5uz, 1uz, 4uz);
@@ -617,12 +634,8 @@ void ParallelTMMC::initializeWalkers(System templateSystem)
       // in VDW coupling. Keep the fully coupled endpoint at exactly lambda = 1.
       auto& grid = templateSystem.tmmc.lambdaGrid;
       grid.resize(templateSystem.tmmc.lambdaBinCount());
-      for (std::size_t k = 0; k + 1uz < grid.size(); ++k)
-      {
-        const double a = std::sqrt(static_cast<double>(k));
-        grid[k] = 0.5 * a / (a + std::sqrt(static_cast<double>(grid.size() - 1uz - k)));
-      }
-      grid.back() = 1.0;
+      for (std::size_t k = 0; k < grid.size(); ++k)
+        grid[k] = lambdaForVDW(static_cast<double>(k) / static_cast<double>(grid.size() - 1uz));
     }
   }
 
@@ -1070,7 +1083,7 @@ void ParallelTMMC::setup()
   outputJson["initialization"]["walkersPerWindow"] = minimumWalkersPerWindow;
   outputJson["initialization"]["automaticWindows"] = automaticWindows;
   outputJson["initialization"]["automaticProduction"] = automaticProduction;
-  outputJson["initialization"]["lambdaGrid"] = systems.front().tmmc.lambdaGrid;
+  if (!resumedFromBinaryRestart) outputJson["initialization"]["lambdaGrid"] = systems.front().tmmc.lambdaGrid;
   outputJson["initialization"]["directCBMC"] = !systems.front().tmmc.directCBMC.empty();
   outputJson["initialization"]["reweightingPressureRange"] =
       std::vector<double>{reweightingPressureRange.first, reweightingPressureRange.second};
@@ -1325,41 +1338,75 @@ std::vector<double> ParallelTMMC::pooledLogPi(std::size_t temperature, std::opti
 
 void ParallelTMMC::refineWindows(std::size_t completedCycles)
 {
+  if (simulationStage == SimulationStage::Production || !automaticWindows || !automaticEquilibration ||
+      windowTravelTests.size() != systems.size())
+    return;
   const auto replicas = minimumWalkersPerWindow;
   for (std::size_t t = 0; t < numberOfTemperatures; ++t)
   {
-    for (std::size_t w = 0; w + 1uz < numberOfWindows; w += 2uz)
+    const auto end = walkerIndex(t, 0uz) + walkersPerTemperature();
+    // A leaf consists of consecutive replica groups with identical bounds.
+    // These bounds are checkpointed with the walkers, including after a split.
+    for (std::size_t first = walkerIndex(t, 0uz), next; first < end; first = next)
     {
-      const auto first = walkerIndex(t, w * replicas);
       const auto lo = systems[first].tmmc.minMacrostate;
       const auto hi = systems[first].tmmc.maxMacrostate;
-      if (hi - lo < 4uz || systems[first + replicas].tmmc.minMacrostate != lo) continue;
-      const auto middle = lo + (hi - lo) / 2uz;
-      std::size_t lowerEnd = middle + 1uz;
-      std::size_t upperStart = middle - 1uz;
+      next = first + replicas;
+      while (next < end && systems[next].tmmc.minMacrostate == lo && systems[next].tmmc.maxMacrostate == hi)
+        next += replicas;
+      const auto groups = (next - first) / replicas;
+      if (groups < 2uz || hi - lo < 4uz) continue;
+
       bool slow = false;
-      for (std::size_t i = 0; i < 2uz * replicas; ++i)
+      for (std::size_t id = first; id < next; ++id)
       {
-        const auto& test = windowTravelTests[first + i];
-        slow |= !test.passed && (test.failedTests >= 2uz || completedCycles >= numberOfEquilibrationCycles / 2uz);
-        const auto& system = systems[first + i];
-        const auto component = system.tmmcComponent();
-        const auto n = system.numberOfIntegerMoleculesPerComponent[component];
-        // Preserve the actual configuration. At the upper wall only bin zero fits.
-        if (i < replicas)
-          lowerEnd = std::max(
-              lowerEnd, n + (system.tmmc.lambdaChain() && system.components[component].lambdaGC.currentBin != 0uz));
-        else
-          upperStart = std::min(upperStart, n);
+        const auto& test = windowTravelTests[id];
+        const auto sampled = systems[id].tmmc.numberOfSteps / numberOfStepsPerCycle;
+        slow |= !test.passed &&
+                (test.failedTests >= 2uz || (completedCycles >= numberOfEquilibrationCycles / 2uz &&
+                                             sampled >= std::min(windowTestCycles, numberOfEquilibrationCycles / 8uz)));
       }
-      if (!slow || lowerEnd >= hi || upperStart <= lo) continue;
-      for (std::size_t i = 0; i < 2uz * replicas; ++i)
+      if (!slow) continue;
+
+      // Partition the current configurations by (N, bin). A walker at the
+      // upper wall of its new window must be decoupled. Widen the overlap
+      // when necessary, and defer if either child would retain the full range.
+      auto state = [&](std::size_t id)
       {
-        const auto id = first + i;
+        const auto& system = systems[id];
+        const auto component = system.tmmcComponent();
+        return std::pair{system.numberOfIntegerMoleculesPerComponent[component],
+                         system.tmmc.lambdaChain() ? system.components[component].lambdaGC.currentBin : 0uz};
+      };
+      std::vector<std::size_t> order(next - first);
+      std::iota(order.begin(), order.end(), first);
+      std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) { return state(a) < state(b); });
+      const auto count = (groups / 2uz) * replicas;
+      const auto middle = lo + (hi - lo) / 2uz;
+      const auto [lowerN, lowerBin] = state(order[count - 1uz]);
+      const auto lowerEnd = std::max(middle + 1uz, lowerN + (lowerBin != 0uz));
+      const auto upperStart = std::min(middle - 1uz, state(order[count]).first);
+      if (lowerEnd >= hi || upperStart <= lo) continue;
+
+      // Move only configurations on the wrong side of the partition. This
+      // is equilibration, and the children start fresh tests and statistics.
+      std::size_t upper = count;
+      for (std::size_t i = 0; i < count; ++i)
+      {
+        if (order[i] < first + count) continue;
+        while (order[upper] >= first + count) ++upper;
+        auto& a = systems[order[i]];
+        auto& b = systems[order[upper++]];
+        a.exchangeConfiguration(b);
+        a.rebuildConfigurationDerivedState();
+        b.rebuildConfigurationDerivedState();
+      }
+      for (std::size_t id = first; id < next; ++id)
+      {
         auto& m = systems[id].tmmc;
         const auto bias = m.bias;
-        m.minMacrostate = i < replicas ? lo : upperStart;
-        m.maxMacrostate = i < replicas ? lowerEnd : hi;
+        m.minMacrostate = id < first + count ? lo : upperStart;
+        m.maxMacrostate = id < first + count ? lowerEnd : hi;
         const auto offset = (m.minMacrostate - lo) * m.lambdaBinCount();
         m.initialize();
         std::copy_n(bias.begin() + static_cast<std::ptrdiff_t>(offset), m.bias.size(), m.bias.begin());
@@ -1369,9 +1416,143 @@ void ParallelTMMC::refineWindows(std::size_t completedCycles)
         std::print(walkerStreams[id], "Equilibration cycle {}: window reduced to [{}, {}]\n", completedCycles,
                    m.minMacrostate, m.maxMacrostate);
       }
+      outputJson["output"]["tmmc"]["windowSplits"].push_back({{"temperature", temperatures[t]},
+                                                              {"cycle", completedCycles},
+                                                              {"parent", {lo, hi}},
+                                                              {"children", {{lo, lowerEnd}, {upperStart, hi}}},
+                                                              {"walkers", {count, next - first - count}}});
       std::print(stream, "Equilibration cycle {} at {} K: split [{}, {}] into [{}, {}] and [{}, {}]\n", completedCycles,
                  temperatures[t], lo, hi, lo, lowerEnd, upperStart, hi);
     }
+  }
+}
+
+namespace
+{
+// Estimate the difficulty of a lambda hop from the geometric mean of the
+// two unbiased, row-normalized transition probabilities. Measure at each
+// loading before averaging: opposite slopes at different N must not cancel.
+// The final link changes N and is not a spacing that can be adjusted.
+std::vector<double> lambdaIntervalCosts(const std::vector<double3>& rows, std::size_t bins)
+{
+  std::vector<double> costs(bins - 1uz);
+  std::vector<std::size_t> samples(bins - 1uz);
+  for (std::size_t start = 0; start + bins < rows.size(); start += bins)
+    for (std::size_t k = 0; k + 1uz < bins; ++k)
+    {
+      const auto& left = rows[start + k];
+      const auto& right = rows[start + k + 1uz];
+      const double a = rowTotal(left);
+      const double b = rowTotal(right);
+      if (std::min(a, b) < 32.0) continue;
+      // Symmetric +/- proposals give 1/2 for a completely free hop.
+      // Ignore small deviations consistent with random proposal direction.
+      const double overlap = 2.0 * std::sqrt((left.z / a) * (right.x / b));
+      const double noise = std::sqrt(1.0 / a + 1.0 / b);
+      const double penalty = std::max(0.0, -std::log(std::max(overlap, 1e-4)) - noise);
+      costs[k] += std::sqrt(0.04 + penalty);
+      ++samples[k];
+    }
+  double total = 0.0;
+  std::size_t measured = 0uz;
+  for (std::size_t k = 0; k < costs.size(); ++k)
+    if (samples[k] != 0uz)
+    {
+      costs[k] /= static_cast<double>(samples[k]);
+      total += costs[k];
+      ++measured;
+    }
+  if (measured < 2uz || measured * 2uz < costs.size()) return {};
+  for (std::size_t k = 0; k < costs.size(); ++k)
+    if (samples[k] == 0uz) costs[k] = total / static_cast<double>(measured);
+  return costs;
+}
+}  // namespace
+
+void ParallelTMMC::refineLambdaGrid(std::size_t completedCycles)
+{
+  if (!optimizeLambda || simulationStage != SimulationStage::Equilibration) return;
+  const auto bins = systems.front().tmmc.lambdaBinCount();
+  if (bins < 3uz) return;
+  for (std::size_t t = 0; t < numberOfTemperatures; ++t)
+  {
+    const auto first = walkerIndex(t, 0uz);
+    const auto end = first + walkersPerTemperature();
+    const auto& reference = systems[first];
+    const bool vdwOnly = !reference.forceField.useCharge && !reference.forceField.computePolarization;
+    const auto delta = reference.components[reference.tmmcComponent()].lambdaGC.delta;
+    std::vector<double3> rows((maxMacrostate - minMacrostate) * bins + 1uz);
+    for (std::size_t id = first; id < end; ++id)
+    {
+      const auto& matrix = systems[id].tmmc;
+      const auto start = (matrix.minMacrostate - minMacrostate) * bins;
+      for (std::size_t i = 0; i < matrix.cmatrix.size(); ++i) rows[start + i] += matrix.cmatrix[i];
+    }
+    const auto costs = lambdaIntervalCosts(rows, bins);
+    if (costs.empty()) continue;
+
+    // Equalize cumulative cost with a damped update. Limit displacement to
+    // 0.35 of a neighbouring interval so adjacent grid points cannot cross.
+    std::vector<double> cumulative(bins);
+    std::partial_sum(costs.begin(), costs.end(), cumulative.begin() + 1);
+    std::vector<double> grid(bins), shift(bins);
+    grid.back() = 1.0;
+    double largest = 0.0;
+    for (std::size_t k = 1; k + 1uz < bins; ++k)
+    {
+      const double target = cumulative.back() * static_cast<double>(k) / static_cast<double>(bins - 1uz);
+      const auto pos = std::upper_bound(cumulative.begin(), cumulative.end(), target);
+      const auto j = static_cast<std::size_t>(pos - cumulative.begin()) - 1uz;
+      const double desired = static_cast<double>(j) + (target - cumulative[j]) / costs[j];
+      shift[k] = std::clamp(0.5 * (desired - static_cast<double>(k)), -0.35, 0.35);
+      largest = std::max(largest, std::abs(shift[k]));
+      const double x = reference.tmmc.coupling(k, delta);
+      const double y = reference.tmmc.coupling(shift[k] < 0 ? k - 1uz : k + 1uz, delta);
+      const double fraction = std::abs(shift[k]);
+      grid[k] = vdwOnly ? lambdaForVDW(std::lerp(Scaling::scalingVDW(x), Scaling::scalingVDW(y), fraction))
+                        : std::lerp(x, y, fraction);
+    }
+    if (largest < 0.02) continue;
+
+    // A common grid per temperature keeps exchanges and row pooling valid.
+    // Interpolate each walker's own log bias within each N. The endpoints,
+    // including the lone top state (maxN,0), never move.
+    for (std::size_t id = first; id < end; ++id)
+    {
+      auto& system = systems[id];
+      auto& m = system.tmmc;
+      auto bias = m.bias;
+      for (std::size_t start = 0; start + bins < bias.size(); start += bins)
+        for (std::size_t k = 1; k + 1uz < bins; ++k)
+        {
+          const auto i = start + k;
+          bias[i] = std::lerp(m.bias[i], m.bias[shift[k] < 0 ? i - 1uz : i + 1uz], std::abs(shift[k]));
+        }
+      m.lambdaGrid = grid;
+      m.initialize();
+      m.bias = std::move(bias);
+      m.clearStatisticsKeepBias();
+      m.wangLandauFactor = std::max(m.wangLandauFactor, 1.0 / 64.0);
+      if (!windowTravelTests.empty()) windowTravelTests[id] = {};
+
+      const auto component = system.tmmcComponent();
+      const auto current = system.components[component].lambdaGC.currentBin;
+      m.currentLambdaBin = current;
+      const bool changed = current != 0uz && current + 1uz != bins;
+      if (changed)
+      {
+        const auto molecule = system.indexOfFractionalMoleculeForMove(Move::Types::SwapCBCFCMC, component);
+        for (Atom& atom : system.spanOfMolecule(component, molecule)) atom.setScaling(grid[current]);
+        system.invalidateCellList();
+      }
+      // Restarting recomputes the Ewald sums. Refresh those for endpoint
+      // walkers too so later grid decisions see the same numerical starting point.
+      if (changed || !vdwOnly) system.rebuildConfigurationDerivedState();
+    }
+    outputJson["output"]["tmmc"]["lambdaUpdates"].push_back(
+        {{"cycle", completedCycles}, {"temperature", temperatures[t]}, {"costs", costs}, {"grid", grid}});
+    std::print(stream, "Equilibration cycle {} at {} K: adjusted lambda grid {}\n", completedCycles, temperatures[t],
+               nlohmann::json(grid).dump());
   }
 }
 
@@ -1698,10 +1879,11 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     }
     if (startCycle == 0uz && stage == SimulationStage::Production && !untravelledWalkers().empty())
     {
-      std::print(stream,
-                 "    WARNING: {} of {} windows were not crossed from end to end {} times with a fixed bias. Their walkers\n"
-                 "             can stay in one part of the window, and ln Pi can be wrong or incomplete there.\n",
-                 untravelledWalkers().size(), systems.size(), requiredWindowCrossings);
+      std::print(
+          stream,
+          "    WARNING: {} of {} windows were not crossed from end to end {} times with a fixed bias. Their walkers\n"
+          "             can stay in one part of the window, and ln Pi can be wrong or incomplete there.\n",
+          untravelledWalkers().size(), systems.size(), requiredWindowCrossings);
     }
     if (startCycle == 0uz)
     {
@@ -1709,8 +1891,8 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     }
     else
     {
-      std::print(stream, "\n{} stage: resumed from binary restart at cycle {} of {} on {} walkers/threads\n",
-                 stageName, startCycle, numberOfCycles, numberOfWalkers);
+      std::print(stream, "\n{} stage: resumed from binary restart at cycle {} of {} on {} walkers/threads\n", stageName,
+                 startCycle, numberOfCycles, numberOfWalkers);
     }
     std::flush(stream);
   }
@@ -1718,6 +1900,15 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
   const std::size_t stageCycleOffset = absoluteCycleOffset;
 
   const bool automatic = automaticEquilibration && stage == SimulationStage::Equilibration;
+  // Three early chances to learn the grid. All workers use the same absolute
+  // cycle numbers on a restart, with at least half the stage left to re-equilibrate.
+  const auto interval = std::min(rescaleWangLandauEvery, numberOfCycles / 8uz);
+  const bool tuneGrid = stage == SimulationStage::Equilibration && optimizeLambda &&
+                        systems.front().tmmc.lambdaBinCount() >= 3uz && interval != 0uz;
+  auto gridCheckDue = [=](std::size_t cycle)
+  {
+    return tuneGrid && (cycle == interval || cycle == 2uz * interval || cycle == 4uz * interval);
+  };
   bool equilibrationEnded = false;
   const bool adaptive = automaticProduction && stage == SimulationStage::Production;
   const bool exchange = swapEvery > 0uz && stage == SimulationStage::Production;
@@ -1761,6 +1952,7 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     const std::size_t completedCycles = checkpointCycle.load(std::memory_order_relaxed);
     try
     {
+      if (gridCheckDue(completedCycles)) refineLambdaGrid(completedCycles);
       if (automatic && completedCycles % rescaleWangLandauEvery == 0uz)
       {
         if (automaticWindows && completedCycles < numberOfCycles) refineWindows(completedCycles);
@@ -1977,7 +2169,8 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
                   ((cycle + 1uz) % writeBinaryRestartEvery == 0uz || cycle + 1uz == numberOfCycles);
               const bool shutdownCheckDue = (cycle + 1uz) % GracefulShutdown::checkEvery == 0uz;
               const bool convergenceCheckDue = automatic && (cycle + 1uz) % rescaleWangLandauEvery == 0uz;
-              if (binaryRestartDue || shutdownCheckDue || convergenceCheckDue || batchEnd || exchangeDue)
+              if (binaryRestartDue || shutdownCheckDue || convergenceCheckDue || batchEnd || exchangeDue ||
+                  gridCheckDue(cycle + 1uz))
               {
                 if (walkerId == 0uz)
                 {
@@ -2068,6 +2261,17 @@ void ParallelTMMC::output()
 
   writeWalkerFinalReports(recomputed);
   auto& stats = outputJson["output"]["tmmc"];
+  if (systems.front().tmmc.lambdaChain())
+  {
+    for (std::size_t t = 0; t < numberOfTemperatures; ++t)
+    {
+      const auto& system = systems[walkerIndex(t, 0uz)];
+      const auto delta = system.components[system.tmmcComponent()].lambdaGC.delta;
+      std::vector<double> grid(system.tmmc.lambdaBinCount());
+      for (std::size_t k = 0; k < grid.size(); ++k) grid[k] = system.tmmc.coupling(k, delta);
+      stats["lambdaGrids"][t] = {{"temperature", temperatures[t]}, {"grid", grid}};
+    }
+  }
   stats["exchangeAttempts"] = exchangeAttempts;
   stats["exchangeAccepted"] = exchangeAccepted;
   for (std::size_t id = 0; id < productionTravel.size(); ++id)

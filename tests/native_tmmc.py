@@ -401,13 +401,59 @@ def parallel_ideal(binary, source, modern, work, env):
             "identical_restart": True}
 
 
+def parallel_grid(binary, source, modern, work, env):
+    """Use an interacting fluid to exercise rescaling of occupied fractional bins."""
+    get_deck(work, source, modern, "legacy")
+    ff = read_json(work / "force_field.json")
+    ff["SelfInteractions"][0]["parameters"] = [158.5, 3.73]
+    write_json(work / "force_field.json", ff)
+    deck = read_json(work / "simulation.json")
+    system = deck["Systems"][0]
+    system.pop("MacroStateUseBias", None)
+    system.pop("ExternalTemperature")
+    system.update(ExternalTemperatures=[145.0], BoxLengths=[25.0] * 3, ExternalPressure=1e6,
+                  MacroStateMaximumNumberOfMolecules=25)
+    component = deck["Components"][0]
+    component.pop("SwapConventionalProbability")
+    component.update(CreateNumberOfMolecules=0, IdealGasRosenbluthWeight=1.0,
+                     TranslationProbability=0.5, ReinsertionProbability=0.5, SwapProbability=3.0,
+                     CFCMC_CBMC_SwapProbability=4.0, FractionalReinsertionProbability=2.0)
+    deck.update(SimulationType="ParallelTMMC", NumberOfWindows="auto", NumberOfThreads=4,
+                TMMCMinimumWalkersPerWindow=2, NumberOfLambdaBins=6, NumberOfBlocks=5,
+                ReweightingPressureRange=[50000, 250000], NumberOfInitializationCycles=50,
+                NumberOfEquilibrationCycles=1200, NumberOfProductionCycles=200, RandomSeed=77,
+                PrintEvery=1000, WriteBinaryRestartEvery=0)
+    for enabled in (True, False):
+        dest = work if enabled else work.with_name("parallel-grid-uniform")
+        if not enabled:
+            dest.mkdir()
+            for path in work.glob("*.json"):
+                shutil.copyfile(path, dest / path.name)
+        write_json(dest / "simulation.json", dict(deck, TMMCOptimizeLambda=enabled))
+        native(binary, dest, env)
+        output = read_json(dest / "output/output.parallel_tmmc.json")
+        stats = output["output"]["tmmc"]
+        grid = stats["lambdaGrids"][0]["grid"]
+        assert grid[0] == 0 and grid[-1] == 1 and all(a < b for a, b in zip(grid, grid[1:])), grid
+        if enabled:
+            updates = stats["lambdaUpdates"]
+            assert all(u["cycle"] in (150, 300, 600) for u in updates)
+            assert grid == updates[-1]["grid"] and grid != output["initialization"]["lambdaGrid"]
+        else:
+            assert not stats.get("lambdaUpdates") and all(math.isclose(x, i / 5) for i, x in enumerate(grid))
+        report = (dest / "output/output.parallel_tmmc.txt").read_text()
+        drifts = re.findall(r"drift\s+([-+.0-9eE]+)\s+\[K\]", report)
+        assert len(drifts) == 4 and max(abs(float(value)) for value in drifts) < 1e-7, drifts
+    return {"cycles": [u["cycle"] for u in updates], "final_grid": updates[-1]["grid"], "uniform_control": True}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     cases = ("legacy", "fixed", "cbmc-fixed", "mixed", "adaptive", "coordinates", "cation",
-             "parallel-coordinates", "parallel-ideal")
+             "parallel-coordinates", "parallel-ideal", "parallel-grid")
     parser.add_argument("--cases", nargs="+", choices=cases + ("mbx-fixed", "mbx-mixed", "mbx-cbmc-mixed"),
                         default=cases)
     args = parser.parse_args()
@@ -421,7 +467,9 @@ def main():
     for kind in args.cases:
         work = args.output / kind
         work.mkdir()
-        if kind == "parallel-ideal":
+        if kind == "parallel-grid":
+            results["cases"][kind] = parallel_grid(binary, source, modern, work, env)
+        elif kind == "parallel-ideal":
             results["cases"][kind] = parallel_ideal(binary, source, modern, work, env)
         elif kind == "parallel-coordinates":
             results["cases"][kind] = parallel_coordinates(binary, source, modern, work, env)

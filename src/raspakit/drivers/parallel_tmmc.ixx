@@ -337,8 +337,9 @@ export struct ParallelTMMC
     return temperatureIndex * walkersPerTemperature() + slot;
   }
 
-  /// Refine failing windows without changing the thread count or moving any molecule.
+  /// Split failing windows using the configurations and threads already in their parent.
   void refineWindows(std::size_t completedCycles);
+  void refineLambdaGrid(std::size_t completedCycles);
   void exchangeWindows(std::size_t completedCycles);
   bool checkProduction(std::size_t completedCycles);
   std::vector<double3> productionBlock(std::size_t walker, std::size_t block) const;

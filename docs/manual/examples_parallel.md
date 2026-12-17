@@ -333,7 +333,8 @@ coefficient to choose the reweighting grid. It writes the equilibrium,
 adsorption and desorption isotherms and BET tables under `tmmc/`.
 
 All three TMMC BET inputs use 16 threads with at least two walkers per
-window. During automatic equilibration the driver can split slow windows.
+window. During automatic equilibration slow windows can split repeatedly
+while each child can keep at least two walkers.
 Neighbouring windows attempt exchanges every 500 production cycles.
 Automatic production targets 1% relative error in the equilibrium loading
 at each pressure, with a limit of 1,000,000 cycles.
@@ -399,7 +400,9 @@ Run `raspa3` in `examples/parallel/7_parallel_tmmc_cbmc_n2_bet_in_mfi`.
 
 This example uses CF/CBMC swaps with fractional reinsertion. Each
 molecule-number increment includes ten λ steps. The charged nitrogen
-model uses the uniform λ grid with Ewald electrostatics.
+model starts with a uniform λ grid and uses Ewald electrostatics. During
+equilibration the driver can move the intermediate bins toward difficult
+transitions. Check `output.tmmc.lambdaGrids` for the final spacing.
 
 Run `raspa3` in `examples/parallel/8_parallel_tmmc_cbcfcmc_n2_bet_in_mfi`.
 
