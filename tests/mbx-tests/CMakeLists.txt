@@ -39,6 +39,8 @@ if(BUILD_MBX_GPU_PME AND MBX_GPU_PME_LIBRARY AND UNIX AND NOT APPLE)
   check_library_exists("${MBX_GPU_PME_LIBRARY}" raspa_gpu_co2_trial_geometry_inline "" RASPA_TEST_MBX_INLINE_ROTATIONS)
   if(RASPA_TEST_MBX_INLINE_ROTATIONS)
     add_executable(mbx_inline_co2_geometry inline_co2_geometry.cpp)
+    # The test compares the bits of the device with a sum of the host: -ffast-math may not change its order.
+    target_compile_options(mbx_inline_co2_geometry PRIVATE -fno-associative-math)
     target_link_libraries(mbx_inline_co2_geometry PRIVATE "${MBX_GPU_PME_LIBRARY}")
     add_dependencies(unit_tests_mbx mbx_inline_co2_geometry)
     add_test(NAME MBX.InlineCO2Geometry COMMAND mbx_inline_co2_geometry)

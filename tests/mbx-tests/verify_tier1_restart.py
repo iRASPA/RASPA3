@@ -58,7 +58,8 @@ def check(binary, root):
             exercise(binary, directory, species, {trimer: True}, options, checkpoint)
             exercise(binary, directory, species, {trimer: False, graph: False, poll: 0},
                      {trimer: False, ledger: True, graph: False, poll: 0}, checkpoint)
-            exercise(binary, directory, species, {ledger: False}, {}, checkpoint, "require MBXUseGPUPME and MBXWaterTrimerCache")
+            exercise(binary, directory, species, {ledger: False}, {}, checkpoint,
+                     "GPU water trimers require MBXWaterTrimerCache on restart.")
 
 
     trial_options = {key: True for key in ("MBXGPUFrameworkPairDifference", "MBXGPUCBMCReusePacking",

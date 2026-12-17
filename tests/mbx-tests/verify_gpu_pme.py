@@ -12,11 +12,11 @@ from verify_block_waste_recycling import cache_counts, run
 FIXTURE = Path(__file__).resolve().parents[2] / "examples/raspa3_mbx/6_gcmc_co2_mg_mof74"
 
 
-def trajectory(binary, work, gpu=None, checkpoint=None):
+def trajectory(binary, work, gpu=None, checkpoint=None, steps=6):
     options = {"MBXCBMCBlockLength": 5, "MBXReuseFrameworkSiteFields": True}
     if gpu is not None:
         options["MBXUseGPUPME"] = gpu
-    return run(binary, FIXTURE, work, enabled=True, cycles=5, production_steps=6, checkpoint=checkpoint,
+    return run(binary, FIXTURE, work, enabled=True, cycles=5, production_steps=steps, checkpoint=checkpoint,
                system_options=options, simulation_options={"WriteBinaryRestartEvery": 3})
 
 
@@ -41,16 +41,35 @@ def check(binary, root, cpu_build):
     assert cpu_positions == gpu_positions
     assert cpu["MBXBlockClock"] == gpu["MBXBlockClock"]
 
-    # After 18 attempts, three of the five proposals in the fourth block are pending.
-    # The continuation selects its device from input, even for this partial block.
-    for name, checkpoint, requested in (("to-cuda", cpu_dir, True), ("to-cpu", gpu_dir, None)):
+    # After 18 attempts, three of the five proposals in the fourth block are pending. The block has to end on the
+    # device that it started on: the same device continues it, and the other one is refused.
+    for name, checkpoint, requested in (("pending-cuda", gpu_dir, True), ("pending-cpu", cpu_dir, None)):
+        resume(binary, root / name, requested, checkpoint, 6, cpu, cpu_positions, cpu_trace[3:])
+    for name, checkpoint, requested in (("refused-cuda", cpu_dir, True), ("refused-cpu", gpu_dir, None)):
         resumed_dir = root / name
-        result, positions, continuation, _ = trajectory(binary, resumed_dir, requested,
-                                                        checkpoint / "restart_data.bin")
-        assert (cache_counts(resumed_dir)["gpu_pme_calls"] > 0) == bool(requested)
-        compare_trace(cpu_trace[3:], continuation)
-        assert cpu_positions == positions
-        assert cpu["MBXBlockClock"] == result["MBXBlockClock"]
+        try:
+            trajectory(binary, resumed_dir, requested, checkpoint / "restart_data.bin")
+        except subprocess.CalledProcessError:
+            logs = "".join((resumed_dir / f).read_text() for f in ("native.log", "stderr.log"))
+            assert "holds a pending MBX block, and the input changes 'MBXUseGPUPME'" in logs, logs
+        else:
+            raise AssertionError(f"{name}: a pending block changed its device")
+
+    # With five attempts per cycle the restart falls between two blocks, and the continuation selects its device.
+    whole_cpu_dir, whole_gpu_dir = root / "whole-cpu", root / "whole-gpu"
+    cpu, cpu_positions, cpu_trace, _ = trajectory(binary, whole_cpu_dir, False, steps=5)
+    trajectory(binary, whole_gpu_dir, True, steps=5)
+    assert len(cpu_trace) == 5
+    for name, checkpoint, requested in (("to-cuda", whole_cpu_dir, True), ("to-cpu", whole_gpu_dir, None)):
+        resume(binary, root / name, requested, checkpoint, 5, cpu, cpu_positions, cpu_trace[3:])
+
+
+def resume(binary, work, requested, checkpoint, steps, cpu, cpu_positions, cpu_trace):
+    result, positions, continuation, _ = trajectory(binary, work, requested, checkpoint / "restart_data.bin", steps)
+    assert (cache_counts(work)["gpu_pme_calls"] > 0) == bool(requested)
+    compare_trace(cpu_trace, continuation)
+    assert cpu_positions == positions
+    assert cpu["MBXBlockClock"] == result["MBXBlockClock"]
 
 
 def compare_trace(cpu_trace, gpu_trace):
