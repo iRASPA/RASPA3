@@ -515,6 +515,44 @@ TEST(mbx_energy_log, Test_component_rows_use_component_loading_and_volume_rows_u
   EXPECT_NE(std::string::npos, appended.find("\nrotation,0,1,"));
 }
 
+TEST(mbx_energy_log, Test_validation_log_opens_without_energy_log_and_keeps_one_header)
+{
+  TemporaryDirectory temporaryDirectory;
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  Component component = Component::makeCO2(forceField, 0, true);
+  Framework framework = Framework::makeMFI(forceField, int3(1, 1, 1));
+  System system = System(forceField, std::nullopt, false, 300.0, 1e4, 1.0, {framework}, {component}, {}, {1}, 5);
+  system.configureMBX(mbxSettingsFile().path().string());
+  system.mbx.acceleration.pcgLogEvery = 1;
+  EXPECT_FALSE(system.writeEnergyLog);
+
+  const std::filesystem::path logPath = temporaryDirectory.path() / "output" / "energy_terms.s0.csv";
+  const std::filesystem::path validationPath = logPath.parent_path() / "mbx_validation.energy_terms.s0.csv";
+  const auto contents = [&]
+  {
+    std::ifstream input(validationPath);
+    return std::string{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+  };
+
+  system.configureEnergyTermsLog(logPath.string(), false);
+  EXPECT_EQ(validationPath.string(), system.energyTermsLogSink.numericalPath);
+  EXPECT_FALSE(std::filesystem::exists(logPath));
+  system.flushEnergyTermsLog();
+  const std::string header = contents();
+  EXPECT_TRUE(header.starts_with("phase,cycle,step,component,esp_evaluation,checked,"));
+  EXPECT_TRUE(header.ends_with(",reference_stage2_probability,reference_stage2_accept,changed\n"));
+
+  // A continued run appends and does not repeat the header; a new run starts the file again.
+  *system.energyTermsLogSink.numerical << "row\n";
+  system.flushEnergyTermsLog();
+  system.configureEnergyTermsLog(logPath.string(), true);
+  system.flushEnergyTermsLog();
+  EXPECT_EQ(header + "row\n", contents());
+  system.configureEnergyTermsLog(logPath.string(), false);
+  system.flushEnergyTermsLog();
+  EXPECT_EQ(header, contents());
+}
+
 TEST(mbx_energy_log, Test_disabled_energy_terms_create_no_file_or_stderr_output)
 {
   TemporaryDirectory temporaryDirectory;

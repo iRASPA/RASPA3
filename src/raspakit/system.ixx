@@ -2233,6 +2233,12 @@ export struct System
   [[nodiscard]] MBXEngine::Options mbxScalarOptions(bool directPolarizationOnly) const;
   [[nodiscard]] std::optional<double> waterIsotropicMBXVirial(double logVolumeStep, std::string_view& backend) const;
   std::pair<EnergyStatus, double3x3> computeMolecularPressureImpl(bool symmetrize, bool separateMBXVirial);
+  /// 'updateMolecularPressureForMC' with MBX: the scalar virial of the strained cells, or the analytic one.
+  void updateMBXPressureForMC(double logVolumeStep);
+  /// Leaves the energy terms that MBX replaces out of 'pressureInfo' and adds the energy of MBX. Its gradients and
+  /// virial are added as well, unless 'separateMBXVirial' is set or no pressure is reported.
+  void addMBXMolecularPressure(std::pair<EnergyStatus, double3x3>& pressureInfo,
+                               std::span<AtomDynamics> pressureDynamics, bool separateMBXVirial) const;
 
  public:
   /// True when the force-based RDF is enabled and should sample on this cycle.

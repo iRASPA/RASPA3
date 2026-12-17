@@ -82,8 +82,14 @@ distribution.
 
 Wang-Landau halves its step when a window's histogram is flat.
 `"NumberOfEquilibrationCycles" : "auto"` ends equilibration once every
-window reaches `"TMMCWangLandauTarget"` (default `1e-4`) or after
-1,000,000 cycles. A numeric cycle count sets a fixed equilibration length.
+window reaches `"TMMCWangLandauTarget"` (default `1e-4`) and passes an
+end-to-end test, or after 1,000,000 cycles. In the test the bias of the window
+is held fixed, as in production, and the walker has to go from one end of the
+window to the other four times. The first test may take 10,000 cycles. After a
+failed test the Wang-Landau iteration continues for as long as the test took,
+and the next test may take twice as many cycles. The output lists the result
+for every window. A numeric cycle count sets a fixed equilibration length,
+without the test.
 
 Every window freezes its bias at the start of production, including windows
 that missed the target. The output lists their final steps and flags missed

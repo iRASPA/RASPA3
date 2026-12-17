@@ -419,6 +419,8 @@ ParallelTMMC::ParallelTMMC(System templateSystem, std::vector<double> temperatur
       numberOfEquilibrationCycles(parameters.numberOfEquilibrationCycles),
       automaticEquilibration(parameters.automaticEquilibration),
       wangLandauTarget(parameters.wangLandauTarget),
+      requiredWindowCrossings(parameters.requiredWindowCrossings),
+      windowTestCycles(std::max(1uz, parameters.windowTestCycles)),
       printEvery(std::max(1uz, parameters.printEvery)),
       optimizeMCMovesEvery(std::max(1uz, parameters.optimizeMCMovesEvery)),
       rescaleWangLandauEvery(std::max(1uz, parameters.rescaleWangLandauEvery)),
@@ -649,8 +651,44 @@ void ParallelTMMC::run()
   output();
 }
 
+void WindowTravelTest::visit(std::size_t N, std::size_t lowest, std::size_t highest)
+{
+  if (!biasHeld || (N != lowest && N != highest)) return;
+  const End end = (N == lowest) ? End::Lower : End::Upper;
+  if (lastEnd != End::None && lastEnd != end) ++crossings;
+  lastEnd = end;
+}
+
+void WindowTravelTest::endCycle(bool targetReached, std::size_t requiredCrossings, std::size_t firstTestCycles)
+{
+  if (passed) return;
+  ++cycles;
+  if (biasHeld)
+  {
+    if (crossings >= requiredCrossings)
+    {
+      // the bias stays held: another one would not have been tested
+      passed = true;
+    }
+    else if (cycles >= testCycles)
+    {
+      ++failedTests;
+      biasHeld = false;
+      cycles = 0uz;
+    }
+    return;
+  }
+  if (!targetReached || (failedTests > 0uz && cycles < testCycles)) return;
+  biasHeld = true;
+  lastEnd = End::None;
+  crossings = 0uz;
+  cycles = 0uz;
+  testCycles = (testCycles == 0uz) ? firstTestCycles : 2uz * testCycles;
+}
+
 bool ParallelTMMC::equilibrationHasConverged() const
 {
+  if (automaticEquilibration && !untravelledWalkers().empty()) return false;
   // Freezing sets the live modification factors to zero, including those that missed the target.
   if (!equilibrationWangLandauSteps.empty())
     return std::ranges::all_of(equilibrationWangLandauSteps, [this](double step) { return step <= wangLandauTarget; });
@@ -661,11 +699,35 @@ bool ParallelTMMC::equilibrationHasConverged() const
 void ParallelTMMC::writeAutomaticEquilibration()
 {
   // (the Wang-Landau step of every window is listed at the start of production)
-  std::print(stream, "{} {} cycles\n",
-             equilibrationHasConverged()
-                 ? "Automatic equilibration: every window reached the Wang-Landau target after"
-                 : "WARNING: automatic equilibration reached its limit before every window reached the Wang-Landau target:",
-             numberOfEquilibrationCycles);
+  if (equilibrationHasConverged())
+  {
+    std::print(stream,
+               "Automatic equilibration: every window reached the Wang-Landau target and was crossed from end to end\n"
+               "    at least {} times with its bias fixed, after {} cycles\n",
+               requiredWindowCrossings, numberOfEquilibrationCycles);
+  }
+  else
+  {
+    std::print(stream,
+               "WARNING: automatic equilibration reached its limit of {} cycles before every window reached the\n"
+               "    Wang-Landau target and was crossed from end to end {} times with its bias fixed\n",
+               numberOfEquilibrationCycles, requiredWindowCrossings);
+  }
+  for (std::size_t walkerId = 0; walkerId < windowTravelTests.size(); ++walkerId)
+  {
+    const WindowTravelTest& test = windowTravelTests[walkerId];
+    const TransitionMatrix& matrix = systems[walkerId].tmmc;
+    std::print(stream, "    walker {:4d} (temperature {:10.4f} [K], window [{}, {}]): {}\n", walkerId,
+               systems[walkerId].temperature, matrix.minMacrostate, matrix.maxMacrostate,
+               test.testCycles == 0uz
+                   ? std::string("not tested, the Wang-Landau target was not reached")
+                   : std::format("{}, {} crossings in the last test, {} failed tests", test.passed ? "passed" : "NOT PASSED",
+                                 test.crossings, test.failedTests));
+    outputJson["output"]["tmmc"]["windowTravel"][walkerId] = {{"passed", test.passed},
+                                                              {"crossings", test.crossings},
+                                                              {"required", requiredWindowCrossings},
+                                                              {"failedTests", test.failedTests}};
+  }
   std::flush(stream);
 }
 
@@ -675,6 +737,16 @@ std::vector<std::size_t> ParallelTMMC::unconvergedWalkers() const
   for (std::size_t walkerId = 0; walkerId < equilibrationWangLandauSteps.size(); ++walkerId)
   {
     if (equilibrationWangLandauSteps[walkerId] > wangLandauTarget) walkers.push_back(walkerId);
+  }
+  return walkers;
+}
+
+std::vector<std::size_t> ParallelTMMC::untravelledWalkers() const
+{
+  std::vector<std::size_t> walkers;
+  for (std::size_t walkerId = 0; walkerId < windowTravelTests.size(); ++walkerId)
+  {
+    if (!windowTravelTests[walkerId].passed) walkers.push_back(walkerId);
   }
   return walkers;
 }
@@ -1044,13 +1116,24 @@ void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stag
         stage == SimulationStage::Production)
     {
       // Wang-Landau owns the bias throughout. In production adjustBias only refreshes ln Pi.
-      if (stage != SimulationStage::Production) system.tmmc.visitWangLandau(currentN, lambdaBin);
+      const bool tested = stage == SimulationStage::Equilibration && !windowTravelTests.empty();
+      if (tested) windowTravelTests[walkerId].visit(currentN, system.tmmc.minMacrostate, system.tmmc.maxMacrostate);
+      if (stage != SimulationStage::Production && !(tested && windowTravelTests[walkerId].biasHeld))
+      {
+        system.tmmc.visitWangLandau(currentN, lambdaBin);
+      }
       system.tmmc.adjustBias();
     }
 
     system.components[selectedComponent].lambdaGC.sampleOccupancy(system.gcFractionalMoleculeIsActive(selectedComponent));
     system.pairSwapLambdaSampleOccupancy();
     system.reactionLambdaSampleOccupancy();
+  }
+
+  if (stage == SimulationStage::Equilibration && !windowTravelTests.empty())
+  {
+    windowTravelTests[walkerId].endCycle(system.tmmc.wangLandauFactor <= wangLandauTarget, requiredWindowCrossings,
+                                         windowTestCycles);
   }
 }
 
@@ -1087,6 +1170,12 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
   const std::size_t startCycle = (stage == simulationStage) ? cyclesCompletedThisStage : 0uz;
 
   simulationStage = stage;
+
+  // (also on a resume from an older restart file, which has no tests)
+  if (stage == SimulationStage::Equilibration && automaticEquilibration && windowTravelTests.size() != systems.size())
+  {
+    windowTravelTests.assign(systems.size(), WindowTravelTest{});
+  }
 
   // serial per-stage preparation
   if (startCycle == 0uz && stage == SimulationStage::Equilibration)
@@ -1195,6 +1284,13 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
                    "             unreliable ln Pi. Extend equilibration (now {} cycles) and check window overlaps.\n",
                    unconvergedWalkers().size(), systems.size(), numberOfEquilibrationCycles);
       }
+    }
+    if (startCycle == 0uz && stage == SimulationStage::Production && !untravelledWalkers().empty())
+    {
+      std::print(stream,
+                 "    WARNING: {} of {} windows were not crossed from end to end {} times with a fixed bias. Their walkers\n"
+                 "             can stay in one part of the window, and ln Pi can be wrong or incomplete there.\n",
+                 untravelledWalkers().size(), systems.size(), requiredWindowCrossings);
     }
     if (startCycle == 0uz)
     {
@@ -2929,6 +3025,20 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Parall
   archive << ptmmc.wangLandauTarget;
   archive << ptmmc.equilibrationWangLandauSteps;
 
+  archive << ptmmc.requiredWindowCrossings;
+  archive << ptmmc.windowTestCycles;
+  archive << ptmmc.windowTravelTests.size();
+  for (const WindowTravelTest& test : ptmmc.windowTravelTests)
+  {
+    archive << test.biasHeld;
+    archive << test.passed;
+    archive << test.lastEnd;
+    archive << test.crossings;
+    archive << test.cycles;
+    archive << test.testCycles;
+    archive << test.failedTests;
+  }
+
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
 
   return archive;
@@ -3031,6 +3141,25 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
   {
     archive >> ptmmc.wangLandauTarget;
     archive >> ptmmc.equilibrationWangLandauSteps;
+  }
+  ptmmc.windowTravelTests.clear();
+  if (versionNumber >= 3)
+  {
+    archive >> ptmmc.requiredWindowCrossings;
+    archive >> ptmmc.windowTestCycles;
+    std::size_t numberOfTests{};
+    archive >> numberOfTests;
+    ptmmc.windowTravelTests.resize(numberOfTests);
+    for (WindowTravelTest& test : ptmmc.windowTravelTests)
+    {
+      archive >> test.biasHeld;
+      archive >> test.passed;
+      archive >> test.lastEnd;
+      archive >> test.crossings;
+      archive >> test.cycles;
+      archive >> test.testCycles;
+      archive >> test.failedTests;
+    }
   }
 
   std::uint64_t magicNumber;

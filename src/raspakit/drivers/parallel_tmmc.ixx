@@ -79,6 +79,44 @@ export struct ParallelTMMCParameters
   std::optional<std::size_t> randomSeed{};
   /// End the equilibration when the bias has converged; 'numberOfEquilibrationCycles' is then the limit.
   bool automaticEquilibration{false};
+  /// Crossings from one end of a window to the other, with its bias held fixed, that an automatic equilibration needs.
+  std::size_t requiredWindowCrossings{4};
+  /// Cycles the first test of a window may take; every following test may take twice as long.
+  std::size_t windowTestCycles{10000};
+};
+
+/**
+ * \brief The test of one window in an automatic equilibration: does its walker travel from end to end while the
+ *        bias is held fixed, as in production?
+ *
+ * Reaching the Wang-Landau target does not show that. The histogram is flat because the changing bias pushes the
+ * walker out of the states it occupies, and once the bias is fixed the walker can stay in one part of the window.
+ * A window that reached the target is therefore tested with its bias held. When it fails within 'testCycles', the
+ * Wang-Landau iteration goes on for as many cycles, and the window is tested again for twice as long.
+ */
+export struct WindowTravelTest
+{
+  enum class End : std::uint8_t
+  {
+    None = 0,
+    Lower = 1,
+    Upper = 2
+  };
+
+  bool biasHeld{false};       ///< The window is being tested, or has passed: Wang-Landau leaves its bias alone.
+  bool passed{false};         ///< The bias that is held now took the walker across often enough.
+  End lastEnd{End::None};     ///< The end of the window visited last in this test.
+  std::size_t crossings{0};   ///< Crossings in the current (or last) test.
+  std::size_t cycles{0};      ///< Cycles since the test, or the Wang-Landau iteration after a failed one, started.
+  std::size_t testCycles{0};  ///< Cycles the current test may take; zero before the first test.
+  std::size_t failedTests{0};
+
+  bool operator==(const WindowTravelTest&) const = default;
+
+  /// Counts a crossing when the walker arrives at the other end of its window.
+  void visit(std::size_t N, std::size_t lowest, std::size_t highest);
+  /// To be called after every cycle: starts and ends the tests.
+  void endCycle(bool targetReached, std::size_t requiredCrossings, std::size_t firstTestCycles);
 };
 
 /**
@@ -162,7 +200,8 @@ export struct ParallelTMMC
   ParallelTMMC(System templateSystem, std::vector<double> temperatures,
                ParallelTMMCParameters parameters = {});
 
-  std::uint64_t versionNumber{2};  ///< Version number for serialization (2: no Widom anchor, the Wang-Landau steps).
+  /// Version number for serialization (2: no Widom anchor, the Wang-Landau steps; 3: the tests of the windows).
+  std::uint64_t versionNumber{3};
 
   RandomNumber random;  ///< Random number generator (seeding).
 
@@ -177,6 +216,10 @@ export struct ParallelTMMC
   double wangLandauTarget{1.0e-4};
   /// The Wang-Landau step of every walker at the end of equilibration (empty before production).
   std::vector<double> equilibrationWangLandauSteps;
+  /// Per walker the end-to-end test of an automatic equilibration.
+  std::vector<WindowTravelTest> windowTravelTests;
+  std::size_t requiredWindowCrossings{4};
+  std::size_t windowTestCycles{10000};
 
   std::size_t printEvery;               ///< Frequency of printing status reports.
   std::size_t optimizeMCMovesEvery;     ///< Frequency of optimizing MC moves.
@@ -279,7 +322,8 @@ export struct ParallelTMMC
    */
   void run();
 
-  /// Whether the bias has converged in every window: the end of an automatic equilibration.
+  /// Whether the bias has converged in every window, and in an automatic equilibration has taken every walker from
+  /// end to end while it was held fixed: the end of an automatic equilibration.
   bool equilibrationHasConverged() const;
   /// Reports how an automatic equilibration ended.
   void writeAutomaticEquilibration();
@@ -292,6 +336,8 @@ export struct ParallelTMMC
 
   /// The walkers whose Wang-Landau step was above the target when production started.
   std::vector<std::size_t> unconvergedWalkers() const;
+  /// The walkers that did not pass the end-to-end test of an automatic equilibration.
+  std::vector<std::size_t> untravelledWalkers() const;
 
   /**
    * \brief Runs one simulation stage: every walker in its own thread (the walkers are fully

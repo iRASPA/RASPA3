@@ -1,6 +1,4 @@
 module;
-#include <cstdio>
-#include <cstdlib>
 
 module system;
 
@@ -95,6 +93,7 @@ import property_number_of_molecules_evolution;
 import property_volume_evolution;
 import property_conserved_energy_evolution;
 import minimization_cell_layout;
+import mbx_energy_log;
 #if !(defined(__has_include) && __has_include(<mdspan>))
 // import mdspan;
 #endif
@@ -1912,67 +1911,11 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressure(bool symmetr
 
 void System::updateMolecularPressureForMC(double logVolumeStep)
 {
-  std::optional<double> mbxVirial;
-  mbx.lastFlexiblePressureBackend = "native_cpu";
-  const char* trace = std::getenv("RASPA_MBX_TIME_FLEX_VIRIAL");
-  const bool timeSample = (mbx.flexibleWater || usesIsotropicMBXPressure()) && trace && std::string_view(trace) == "1";
-  const auto start = timeSample ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-  if (usesIsotropicMBXPressure()) mbxVirial = waterIsotropicMBXVirial(logVolumeStep, mbx.lastFlexiblePressureBackend);
-  if (mbx.acceleration.gpuWaterESP && !mbxVirial)
-    throw std::runtime_error("A water ESP pressure stencil is unavailable. Refusing an analytic PME substitution.");
-  // A declined stencil uses the central analytic gradients, molecular COM correction and force-field virial.
-  auto [energy, virial] = computeMolecularPressureImpl(true, mbxVirial.has_value());
-  if (timeSample)
-  {
-    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    std::fprintf(stderr, "FLEX_PRESSURE_TIME backend=%s seconds=%.12g\n", mbx.lastFlexiblePressureBackend.data(),
-                 seconds);
-  }
+  if (usesMBX()) return updateMBXPressureForMC(logVolumeStep);
+
+  auto [energy, virial] = computeMolecularPressureImpl(true, false);
   currentEnergyStatus = std::move(energy);
-  if (!hasMolecularPressure())
-  {
-    // Keep the scalar energy for MC without counting an incomplete virial as a pressure sample.
-    mbx.currentIsotropicExcessPressure.reset();
-    currentExcessPressureTensor = PressureData::unavailableTensor();
-    mbx.lastFlexiblePressureBackend = "unavailable";
-    return;
-  }
-  if (usesIsotropicMBXPressure())
-  {
-    mbx.currentIsotropicExcessPressure = (virial.trace() / 3.0 + mbxVirial.value_or(0.0)) / simulationBox.volume;
-    currentExcessPressureTensor = PressureData::unavailableTensor();
-  }
-  else
-  {
-    mbx.currentIsotropicExcessPressure.reset();
-    currentExcessPressureTensor = virial / simulationBox.volume;
-  }
-  if (usesMBX())
-  {
-    ++mbx.pressureTotals.samples;
-    if (usesIsotropicMBXPressure())
-    {
-      if (mbxVirial.has_value())
-      {
-        if (mbx.lastFlexiblePressureBackend == "empty")
-          ++mbx.pressureTotals.emptyBox;
-        else
-          ++mbx.pressureTotals.gpuIsotropic;
-      }
-      else
-      {
-        ++mbx.pressureTotals.nativeAnalytic;
-        if (mbx.lastFlexiblePressureBackend == "native_non_orthorhombic")
-          ++mbx.pressureTotals.nonOrthorhombicFallbacks;
-        else
-          ++mbx.pressureTotals.stencilFallbacks;
-      }
-    }
-    else
-    {
-      ++mbx.pressureTotals.nativeAnalytic;
-    }
-  }
+  currentExcessPressureTensor = virial / simulationBox.volume;
 }
 
 std::pair<EnergyStatus, double3x3> System::computeMolecularPressureImpl(bool symmetrize, bool separateMBXVirial)
@@ -2280,28 +2223,7 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressureImpl(bool sym
     pressureInfo.second += polarizationStrain.transpose();
   }
 
-  if (usesMBX())
-  {
-    // Only the retained energy terms enter averages and heats.
-    auto& status = pressureInfo.first;
-    for (auto& entry : status.interComponentEnergies) entry.zero();
-    for (auto& entry : status.intraComponentEnergies) entry.zero();
-    for (auto& entry : status.frameworkComponentEnergies)
-    {
-      entry.CoulombicReal = EnergyDuDlambda(0.0, 0.0);
-      entry.CoulombicFourier = EnergyDuDlambda(0.0, 0.0);
-    }
-    status.frameworkEnergy = EnergyDuDlambda(0.0, 0.0);
-    // (the gradients take part in the atomic-to-molecular correction of the rigid molecules below)
-    // With a rigid framework no pressure is reported: the gradients and virial of MBX (an evaluation of all its
-    // terms with the framework as explicit charges, on the CPU) would be made for nothing at every sample. The
-    // energy is then the one the moves sample, which the engine remembers.
-    if (separateMBXVirial || !hasMolecularPressure())
-      status.mbxEnergy = EnergyDuDlambda(mbxEnergy(), 0.0);
-    else
-      status.mbxEnergy =
-          EnergyDuDlambda(mbxGradients(moleculeAtoms, pressureDynamics, &pressureInfo.second).mbxEnergy, 0.0);
-  }
+  if (usesMBX()) addMBXMolecularPressure(pressureInfo, pressureDynamics, separateMBXVirial);
   pressureInfo.first.sumTotal();
 
   double pressureTailCorrection = 0.0;
@@ -2923,11 +2845,19 @@ void System::initializeMoleculeProperties(std::size_t numberOfBlocks, bool timeA
 
 namespace
 {
-void writeMBXEnergyHeader(std::ostream& output, bool includeOneBody)
+/// The column names of the log of the accepted moves.
+std::string_view acceptedEnergyHeader(const System& system)
 {
-  output << "type,component,N,total,hg_VDW,hg_tail,mbx_tot,";
-  if (includeOneBody) output << "E1b,";
-  output << "E2b,E3b,E4b,Edisp,Eelec_perm,Eelec_ind,E_diff,Pacc\n";
+  return system.usesMBX() ? mbxAcceptedEnergyHeader(system.mbx.flexibleWater)
+                          : "type,component,N,total,hg_VDW,gg_VDW,tail,hg_Charge,gg_Charge,E_ewald,E_diff,Pacc\n";
+}
+
+/// The column names of the log of the Widom insertions.
+std::string_view widomEnergyHeader(const System& system)
+{
+  return system.usesMBX() ? mbxWidomEnergyHeader()
+                          : "component,N,trial_N,current_total,trial_total,hg_VDW,gg_VDW,tail,hg_Charge,gg_Charge,"
+                            "E_ewald,E_insert,weight,weighted_E_insert\n";
 }
 }  // namespace
 
@@ -2935,23 +2865,7 @@ void System::configureEnergyTermsLog(std::string filePath, bool append)
 {
   energyTermsLogSink = EnergyTermsLogSink{};
   if (usesMBX() && (mbx.acceleration.espValidationEvery || mbx.acceleration.pcgLogEvery))
-  {
-    const std::filesystem::path file(filePath);
-    if (!file.parent_path().empty()) std::filesystem::create_directories(file.parent_path());
-    auto& sink = energyTermsLogSink;
-    sink.numericalPath = (file.parent_path() / ("mbx_validation." + file.filename().string())).string();
-    const bool header =
-        !append || !std::filesystem::exists(sink.numericalPath) || !std::filesystem::file_size(sink.numericalPath);
-    sink.numerical = std::make_unique<std::ofstream>(sink.numericalPath, append ? std::ios::app : std::ios::out);
-    if (!*sink.numerical) throw std::runtime_error("Cannot open " + sink.numericalPath);
-    if (header)
-      std::println(*sink.numerical,
-                   "phase,cycle,step,component,esp_evaluation,checked,trial_dU_kcal_mol,reference_dU_kcal_mol,"
-                   "dU_error_kcal_mol,state_error_kcal_mol,permanent_error_kcal_mol,induced_error_kcal_mol,"
-                   "threshold_kcal_mol,above_threshold,pcg_residual_squared,hylleraas_correction_kcal_mol,"
-                   "move,stage2_draw,stage2_probability,stage2_accept,reference_stage2_probability,reference_stage2_"
-                   "accept,changed");
-  }
+    energyTermsLogSink.numerical = openMBXValidationLog(filePath, append, energyTermsLogSink.numericalPath);
   if (!writeEnergyLog) return;
 
   const std::filesystem::path path = std::filesystem::path(std::move(filePath)).lexically_normal();
@@ -3004,15 +2918,7 @@ void System::configureEnergyTermsLog(std::string filePath, bool append)
 
   if (!energyTermsLogSink.headerWritten)
   {
-    if (usesMBX())
-    {
-      writeMBXEnergyHeader(*energyTermsLogSink.stream, mbx.flexibleWater);
-    }
-    else
-    {
-      *energyTermsLogSink.stream
-          << "type,component,N,total,hg_VDW,gg_VDW,tail,hg_Charge,gg_Charge,E_ewald,E_diff,Pacc\n";
-    }
+    *energyTermsLogSink.stream << acceptedEnergyHeader(*this);
     std::flush(*energyTermsLogSink.stream);
     energyTermsLogSink.headerWritten = true;
   }
@@ -3054,18 +2960,7 @@ void System::configureEnergyTermsLog(std::string filePath, bool append)
 
   if (!energyTermsLogSink.widomHeaderWritten)
   {
-    if (usesMBX())
-    {
-      *energyTermsLogSink.widomStream
-          << "component,N,trial_N,current_total,trial_total,hg_VDW,hg_tail,mbx_tot,E2b,E3b,E4b,Edisp,"
-             "Eelec_perm,Eelec_ind,E_insert,weight,weighted_E_insert\n";
-    }
-    else
-    {
-      *energyTermsLogSink.widomStream
-          << "component,N,trial_N,current_total,trial_total,hg_VDW,gg_VDW,tail,hg_Charge,gg_Charge,E_ewald,"
-             "E_insert,weight,weighted_E_insert\n";
-    }
+    *energyTermsLogSink.widomStream << widomEnergyHeader(*this);
     std::flush(*energyTermsLogSink.widomStream);
     energyTermsLogSink.widomHeaderWritten = true;
   }
@@ -3092,24 +2987,13 @@ void System::writeAcceptedEnergyLog(std::string_view moveType, std::size_t compo
                                     double energyDifference, double acceptanceProbability) const
 {
   if (!writeEnergyLog) return;
-  if (usesMBX() && mbxTerms.size() != 7)
-  {
-    throw std::invalid_argument(
-        std::format("Accepted MBX energy log requires 7 subterms, received {}", mbxTerms.size()));
-  }
+  if (usesMBX()) requireMBXEnergyTerms(mbxTerms, "Accepted");
 
   std::ostream& target = energyTermsLogSink.stream ? static_cast<std::ostream&>(*energyTermsLogSink.stream) : std::cerr;
   std::osyncstream output(target);
   if (!energyTermsLogSink.headerWritten)
   {
-    if (usesMBX())
-    {
-      writeMBXEnergyHeader(output, mbx.flexibleWater);
-    }
-    else
-    {
-      output << "type,component,N,total,hg_VDW,gg_VDW,tail,hg_Charge,gg_Charge,E_ewald,E_diff,Pacc\n";
-    }
+    output << acceptedEnergyHeader(*this);
     energyTermsLogSink.headerWritten = true;
   }
 
@@ -3122,11 +3006,7 @@ void System::writeAcceptedEnergyLog(std::string_view moveType, std::size_t compo
 
   if (usesMBX())
   {
-    output << totalEnergy.frameworkMoleculeVDW << ',' << totalEnergy.tail << ',' << totalEnergy.mbxEnergy << ',';
-    if (mbx.flexibleWater) output << mbxTerms[0] / Units::EnergyToKCalPerMol << ',';
-    output << mbxTerms[1] / Units::EnergyToKCalPerMol << ',' << mbxTerms[2] / Units::EnergyToKCalPerMol << ','
-           << mbxTerms[3] / Units::EnergyToKCalPerMol << ',' << mbxTerms[4] / Units::EnergyToKCalPerMol << ','
-           << mbxTerms[5] / Units::EnergyToKCalPerMol << ',' << mbxTerms[6] / Units::EnergyToKCalPerMol << ',';
+    writeMBXEnergyColumns(output, totalEnergy, mbxTerms, mbx.flexibleWater);
   }
   else
   {
@@ -3147,11 +3027,7 @@ void System::writeWidomEnergyLog(std::size_t componentId, const RunningEnergy& t
                                  double widomWeight) const
 {
   if (!writeEnergyLog) return;
-  if (usesMBX() && mbxTerms.size() != 7)
-  {
-    throw std::invalid_argument(
-        std::format("Widom MBX energy log requires 7 subterms, received {}", mbxTerms.size()));
-  }
+  if (usesMBX()) requireMBXEnergyTerms(mbxTerms, "Widom");
 
   std::ostream& target = energyTermsLogSink.widomStream
                              ? static_cast<std::ostream&>(*energyTermsLogSink.widomStream)
@@ -3159,16 +3035,7 @@ void System::writeWidomEnergyLog(std::size_t componentId, const RunningEnergy& t
   std::osyncstream output(target);
   if (!energyTermsLogSink.widomHeaderWritten)
   {
-    if (usesMBX())
-    {
-      output << "component,N,trial_N,current_total,trial_total,hg_VDW,hg_tail,mbx_tot,E2b,E3b,E4b,Edisp,"
-                "Eelec_perm,Eelec_ind,E_insert,weight,weighted_E_insert\n";
-    }
-    else
-    {
-      output << "component,N,trial_N,current_total,trial_total,hg_VDW,gg_VDW,tail,hg_Charge,gg_Charge,E_ewald,"
-                "E_insert,weight,weighted_E_insert\n";
-    }
+    output << widomEnergyHeader(*this);
     energyTermsLogSink.widomHeaderWritten = true;
   }
 
@@ -3182,11 +3049,7 @@ void System::writeWidomEnergyLog(std::size_t componentId, const RunningEnergy& t
 
   if (usesMBX())
   {
-    output << trialTotalEnergy.frameworkMoleculeVDW << ',' << trialTotalEnergy.tail << ','
-           << trialTotalEnergy.mbxEnergy << ',' << mbxTerms[1] / Units::EnergyToKCalPerMol << ','
-           << mbxTerms[2] / Units::EnergyToKCalPerMol << ',' << mbxTerms[3] / Units::EnergyToKCalPerMol << ','
-           << mbxTerms[4] / Units::EnergyToKCalPerMol << ',' << mbxTerms[5] / Units::EnergyToKCalPerMol << ','
-           << mbxTerms[6] / Units::EnergyToKCalPerMol << ',';
+    writeMBXEnergyColumns(output, trialTotalEnergy, mbxTerms, false);
   }
   else
   {

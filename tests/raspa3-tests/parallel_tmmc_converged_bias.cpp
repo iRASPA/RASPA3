@@ -297,3 +297,98 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, the_errors_are_jackknife_estimates)
   simulation.stream.flush();
   EXPECT_TRUE(combinedOutput().contains("not measured in"));
 }
+
+// The walker has to arrive at the other end: hanging around at one end, or turning back halfway, is no crossing. A
+// window that fails goes on with Wang-Landau for as long as the test took, and is tested again for twice as long.
+TEST(PARALLEL_TMMC_CONVERGED_BIAS, a_window_is_tested_with_its_bias_held)
+{
+  WindowTravelTest test;
+  test.visit(0, 0, 8);
+  test.endCycle(false, 2, 3);
+  EXPECT_FALSE(test.biasHeld);
+  test.endCycle(true, 2, 3);
+  ASSERT_TRUE(test.biasHeld);
+  EXPECT_EQ(test.testCycles, 3uz);
+
+  for (const std::size_t N : {4uz, 8uz, 7uz, 8uz, 3uz, 8uz, 1uz, 0uz, 1uz, 0uz, 5uz}) test.visit(N, 0, 8);
+  EXPECT_EQ(test.crossings, 1uz);
+  for (std::size_t i = 0; i < 3uz; ++i) test.endCycle(true, 2, 3);
+  EXPECT_FALSE(test.passed);
+  EXPECT_FALSE(test.biasHeld);
+  EXPECT_EQ(test.failedTests, 1uz);
+
+  for (std::size_t i = 0; i < 2uz; ++i) test.endCycle(true, 2, 3);
+  EXPECT_FALSE(test.biasHeld);
+  test.endCycle(true, 2, 3);
+  ASSERT_TRUE(test.biasHeld);
+  EXPECT_EQ(test.testCycles, 6uz);
+  EXPECT_EQ(test.crossings, 0uz);
+  for (const std::size_t N : {0uz, 8uz, 0uz}) test.visit(N, 0, 8);
+  test.endCycle(true, 2, 3);
+  EXPECT_TRUE(test.passed);
+  EXPECT_TRUE(test.biasHeld);
+}
+
+TEST(PARALLEL_TMMC_CONVERGED_BIAS, an_automatic_equilibration_waits_for_the_crossings)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_crossings"));
+  ParallelTMMCParameters parameters = makeParameters();
+  parameters.automaticEquilibration = true;
+  parameters.numberOfEquilibrationCycles = 200000;
+  parameters.rescaleWangLandauEvery = 50;
+  parameters.windowTestCycles = 500;
+  parameters.wangLandauTarget = 1.0e-2;
+
+  ParallelTMMC simulation(makeSwappingSystem(), {300.0}, parameters);
+  simulation.run();
+  EXPECT_LT(simulation.numberOfEquilibrationCycles, 200000uz);
+  ASSERT_EQ(simulation.windowTravelTests.size(), simulation.systems.size());
+  for (const WindowTravelTest& test : simulation.windowTravelTests)
+  {
+    EXPECT_TRUE(test.passed);
+    EXPECT_GE(test.crossings, 4uz);
+  }
+  EXPECT_TRUE(simulation.untravelledWalkers().empty());
+  EXPECT_TRUE(combinedOutput().contains("crossed from end to end"));
+}
+
+// The bias can meet the target while the crossings are missing: the equilibration then runs to its limit, and says so.
+TEST(PARALLEL_TMMC_CONVERGED_BIAS, missing_crossings_are_reported)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_no_crossings"));
+  ParallelTMMCParameters parameters = makeParameters();
+  parameters.automaticEquilibration = true;
+  parameters.numberOfEquilibrationCycles = 3000;
+  parameters.rescaleWangLandauEvery = 50;
+  parameters.windowTestCycles = 100;
+  parameters.wangLandauTarget = 1.0;
+  parameters.requiredWindowCrossings = 100000000;
+
+  ParallelTMMC simulation(makeSwappingSystem(), {300.0}, parameters);
+  simulation.run();
+  EXPECT_EQ(simulation.numberOfEquilibrationCycles, 3000uz);
+  EXPECT_TRUE(simulation.unconvergedWalkers().empty());
+  EXPECT_EQ(simulation.untravelledWalkers().size(), simulation.systems.size());
+  EXPECT_FALSE(simulation.outputJson["output"]["tmmc"]["windowTravel"][0].at("passed").get<bool>());
+  EXPECT_TRUE(combinedOutput().contains("WARNING: 2 of 2 windows were not crossed"));
+}
+
+TEST(PARALLEL_TMMC_CONVERGED_BIAS, the_window_tests_are_restored_from_a_restart_file)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_test_restart"));
+  ParallelTMMC original(makeSwappingSystem(), {300.0}, makeParameters());
+  original.windowTravelTests = {{true, false, WindowTravelTest::End::Upper, 3, 17, 40, 2}, {true, true}};
+  {
+    std::ofstream stream("state.bin", std::ios::binary);
+    Archive<std::ofstream> archive(stream);
+    archive << original;
+  }
+  ParallelTMMC restored(makeSwappingSystem(), {300.0}, makeParameters());
+  {
+    std::ifstream stream("state.bin", std::ios::binary);
+    Archive<std::ifstream> archive(stream);
+    archive >> restored;
+  }
+  EXPECT_EQ(restored.windowTravelTests, original.windowTravelTests);
+  EXPECT_EQ(restored.untravelledWalkers(), std::vector<std::size_t>{0uz});
+}

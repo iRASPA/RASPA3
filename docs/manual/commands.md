@@ -1429,7 +1429,8 @@ reported separately at the end of the simulation.
     is flat, and has to reach `1e-5` for every λ bias. (With a number of cycles
     it is halved every `"RescaleWangLandauEvery"` cycles, flat or not.) For
     `"ParallelTMMC"`, with any swap move, the Wang-Landau step of every window
-    has to reach `"TMMCWangLandauTarget"`. Other simulation types, and inputs
+    has to reach `"TMMCWangLandauTarget"`, and its walker then has to go from end
+    to end of the window four times with the bias held fixed. Other simulation types, and inputs
     without such a bias, need a number.
 
 -   `"NumberOfPreInitializationCycles" : integer`\

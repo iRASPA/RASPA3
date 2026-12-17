@@ -21,6 +21,11 @@ import simulationbox;
 import forcefield;
 import units;
 import running_energy;
+import energy_dudlambda;
+import energy_status;
+import energy_status_inter;
+import energy_status_intra;
+import property_pressure;
 import mc_moves_move_types;
 import mc_moves_acceptance;
 import interactions_framework_molecule;
@@ -1252,6 +1257,93 @@ std::optional<double> System::waterIsotropicMBXVirial(double logVolumeStep, std:
   const double plus = endpoint(0);
   const double minus = endpoint(1);
   return -(plus - minus) * Units::KCalPerMolToEnergy / (2.0 * logVolumeStep);
+}
+
+void System::updateMBXPressureForMC(double logVolumeStep)
+{
+  std::optional<double> mbxVirial;
+  mbx.lastFlexiblePressureBackend = "native_cpu";
+  const char* trace = std::getenv("RASPA_MBX_TIME_FLEX_VIRIAL");
+  const bool timeSample = (mbx.flexibleWater || usesIsotropicMBXPressure()) && trace && std::string_view(trace) == "1";
+  const auto start = timeSample ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+  if (usesIsotropicMBXPressure()) mbxVirial = waterIsotropicMBXVirial(logVolumeStep, mbx.lastFlexiblePressureBackend);
+  if (mbx.acceleration.gpuWaterESP && !mbxVirial)
+    throw std::runtime_error("A water ESP pressure stencil is unavailable. Refusing an analytic PME substitution.");
+  // A declined stencil uses the central analytic gradients, molecular COM correction and force-field virial.
+  auto [energy, virial] = computeMolecularPressureImpl(true, mbxVirial.has_value());
+  if (timeSample)
+  {
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    std::fprintf(stderr, "FLEX_PRESSURE_TIME backend=%s seconds=%.12g\n", mbx.lastFlexiblePressureBackend.data(),
+                 seconds);
+  }
+  currentEnergyStatus = std::move(energy);
+  if (!hasMolecularPressure())
+  {
+    // Keep the scalar energy for MC without counting an incomplete virial as a pressure sample.
+    mbx.currentIsotropicExcessPressure.reset();
+    currentExcessPressureTensor = PressureData::unavailableTensor();
+    mbx.lastFlexiblePressureBackend = "unavailable";
+    return;
+  }
+  if (usesIsotropicMBXPressure())
+  {
+    mbx.currentIsotropicExcessPressure = (virial.trace() / 3.0 + mbxVirial.value_or(0.0)) / simulationBox.volume;
+    currentExcessPressureTensor = PressureData::unavailableTensor();
+  }
+  else
+  {
+    mbx.currentIsotropicExcessPressure.reset();
+    currentExcessPressureTensor = virial / simulationBox.volume;
+  }
+
+  ++mbx.pressureTotals.samples;
+  if (usesIsotropicMBXPressure())
+  {
+    if (mbxVirial.has_value())
+    {
+      if (mbx.lastFlexiblePressureBackend == "empty")
+        ++mbx.pressureTotals.emptyBox;
+      else
+        ++mbx.pressureTotals.gpuIsotropic;
+    }
+    else
+    {
+      ++mbx.pressureTotals.nativeAnalytic;
+      if (mbx.lastFlexiblePressureBackend == "native_non_orthorhombic")
+        ++mbx.pressureTotals.nonOrthorhombicFallbacks;
+      else
+        ++mbx.pressureTotals.stencilFallbacks;
+    }
+  }
+  else
+  {
+    ++mbx.pressureTotals.nativeAnalytic;
+  }
+}
+
+void System::addMBXMolecularPressure(std::pair<EnergyStatus, double3x3>& pressureInfo,
+                                     std::span<AtomDynamics> pressureDynamics, bool separateMBXVirial) const
+{
+  // Only the retained energy terms enter averages and heats.
+  auto& status = pressureInfo.first;
+  for (auto& entry : status.interComponentEnergies) entry.zero();
+  for (auto& entry : status.intraComponentEnergies) entry.zero();
+  for (auto& entry : status.frameworkComponentEnergies)
+  {
+    entry.CoulombicReal = EnergyDuDlambda(0.0, 0.0);
+    entry.CoulombicFourier = EnergyDuDlambda(0.0, 0.0);
+  }
+  status.frameworkEnergy = EnergyDuDlambda(0.0, 0.0);
+  // (the gradients take part in the atomic-to-molecular correction of the rigid molecules by the caller)
+  // With a rigid framework no pressure is reported: the gradients and virial of MBX (an evaluation of all its
+  // terms with the framework as explicit charges, on the CPU) would be made for nothing at every sample. The
+  // energy is then the one the moves sample, which the engine remembers.
+  if (separateMBXVirial || !hasMolecularPressure())
+    status.mbxEnergy = EnergyDuDlambda(mbxEnergy(), 0.0);
+  else
+    status.mbxEnergy =
+        EnergyDuDlambda(mbxGradients(spanOfMoleculeAtoms(), pressureDynamics, &pressureInfo.second).mbxEnergy, 0.0);
 }
 
 std::string System::mbxPressureEstimator() const
