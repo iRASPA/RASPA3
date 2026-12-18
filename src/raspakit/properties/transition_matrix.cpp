@@ -42,6 +42,7 @@ void TransitionMatrix::initialize()
 
   const std::size_t numberOfChainStates = this->numberOfChainStates();
   if (!directCBMC.empty()) directCBMC.assign(numberOfMoleculeStates(), double3{});
+  lambdaAttempts.clear();
   cmatrix.assign(numberOfChainStates, double3(0.0, 0.0, 0.0));
   // the bias is a logarithm (biasFactor is exp(bias[new] - bias[old]) and the rebuild sets bias = -ln Pi): it
   // starts at zero, like ln Pi
@@ -94,6 +95,16 @@ static void addAcceptance(double3& row, double3 Pacc)
   Pacc.clamp(0.0, 1.0);
 
   row += Pacc;
+}
+
+// Count the proposal before any overlap, growth failure or boundary rejection.
+// A zero acceptance in the collection matrix alone cannot identify its direction.
+void TransitionMatrix::recordLambdaAttempt(std::size_t oldN, std::size_t oldBin, bool up)
+{
+  if (lambdaAttempts.empty()) return;
+  const auto i = chainIndex(oldN, oldBin);
+  if (i >= lambdaAttempts.size()) return;
+  ++(up ? lambdaAttempts[i].z : lambdaAttempts[i].x);
 }
 
 void TransitionMatrix::recordDirectCBMC(double3 acceptance, std::size_t oldN)
@@ -280,8 +291,7 @@ void TransitionMatrix::recomputeLnPiAndBias(BiasUpdate update)
   // x: -1; y: 0; z: +1//
   for (std::size_t i = minVisitedN; i < maxVisitedN; i++)
   {
-    const double forwardTotal = cmatrix[i].x + cmatrix[i].y + cmatrix[i].z;
-    const double reverseTotal = cmatrix[i + 1].x + cmatrix[i + 1].y + cmatrix[i + 1].z;
+    const auto [forwardTotal, reverseTotal] = linkDenominators(cmatrix, lambdaAttempts, i);
     if (linkSupported(i))
     {
       const double forward = std::log(cmatrix[i].z) - std::log(forwardTotal);
@@ -360,6 +370,7 @@ void TransitionMatrix::clearStatisticsKeepBias()
 
   numberOfSteps = 0;
   numberOfUpdates = 0;
+  std::fill(lambdaAttempts.begin(), lambdaAttempts.end(), double3{});
   std::fill(directCBMC.begin(), directCBMC.end(), double3{});
   std::fill(cmatrix.begin(), cmatrix.end(), double3(0.0, 0.0, 0.0));
   std::fill(histogram.begin(), histogram.end(), 0uz);
@@ -378,6 +389,7 @@ void TransitionMatrix::clearCMatrix()
   numberOfSteps = 0;
   numberOfUpdates = 0;
   double3 temp = {0.0, 0.0, 0.0};
+  std::fill(lambdaAttempts.begin(), lambdaAttempts.end(), double3{});
   std::fill(directCBMC.begin(), directCBMC.end(), double3{});
   std::fill(cmatrix.begin(), cmatrix.end(), temp);
   std::fill(histogram.begin(), histogram.end(), 0.0);
@@ -565,7 +577,13 @@ void TransitionMatrix::writeStatistics()
       std::print(textTMMCFile, "#            directions; lnpi is carried flat across an unsupported link, and its\n");
       std::print(textTMMCFile, "#            differences are estimates only inside one segment; -1: not visited)\n");
       std::print(textTMMCFile, "# the chain ends at (maximum, 0): the window bounds are integer states\n");
-      std::print(textTMMCFile, "N k CM[-1] CM[0] CM[1] bias lnpi Forward_lnpi Reverse_lnpi histogram segment\n");
+      if (!lambdaAttempts.empty())
+      {
+        std::print(textTMMCFile, "# column 12: attempts[-1]\n");
+        std::print(textTMMCFile, "# column 13: attempts[+1]\n");
+      }
+      std::print(textTMMCFile, "N k CM[-1] CM[0] CM[1] bias lnpi Forward_lnpi Reverse_lnpi histogram segment{}\n",
+                 lambdaAttempts.empty() ? "" : " attempts[-1] attempts[+1]");
       const std::size_t nLambda = lambdaBinCount();
       for (std::size_t j = minMacrostate; j < maxMacrostate + 1; j++)
       {
@@ -573,9 +591,12 @@ void TransitionMatrix::writeStatistics()
         {
           const std::size_t index = chainIndex(j, k);
           if (index >= cmatrix.size()) continue;
-          std::print(textTMMCFile, "{} {} {} {} {} {} {} {} {} {} {}\n", j, k, cmatrix[index].x, cmatrix[index].y,
+          std::print(textTMMCFile, "{} {} {} {} {} {} {} {} {} {} {}", j, k, cmatrix[index].x, cmatrix[index].y,
                      cmatrix[index].z, bias[index], lnpi[index], forward_lnpi[index], reverse_lnpi[index],
                      histogram[index], segment[index]);
+          if (!lambdaAttempts.empty())
+            std::print(textTMMCFile, " {} {}", lambdaAttempts[index].x, lambdaAttempts[index].z);
+          std::print(textTMMCFile, "\n");
         }
       }
     }
@@ -619,6 +640,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Transi
   archive << m.joint;
   archive << m.directCBMC;
   archive << m.lambdaGrid;
+  archive << m.lambdaAttempts;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -672,6 +694,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, TransitionMa
   if (versionNumber >= 2) archive >> m.joint;
   m.directCBMC.clear();
   m.lambdaGrid.clear();
+  m.lambdaAttempts.clear();
   if (versionNumber >= 3)
   {
     archive >> m.directCBMC;
@@ -679,6 +702,12 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, TransitionMa
     if ((!m.directCBMC.empty() && m.directCBMC.size() != m.numberOfMoleculeStates()) ||
         (!m.lambdaGrid.empty() && m.lambdaGrid.size() != m.lambdaBinCount()))
       throw std::runtime_error("TransitionMatrix: incompatible direct CBMC matrix or lambda grid");
+  }
+  if (versionNumber >= 4)
+  {
+    archive >> m.lambdaAttempts;
+    if (!m.lambdaAttempts.empty() && (!m.lambdaChain() || m.lambdaAttempts.size() != m.cmatrix.size()))
+      throw std::runtime_error("TransitionMatrix: incompatible lambda proposal counts");
   }
 
 #if DEBUG_ARCHIVE

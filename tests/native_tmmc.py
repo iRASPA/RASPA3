@@ -354,6 +354,21 @@ def parallel_coordinates(binary, source, modern, work, env):
             "excess_initial_population_rejected": True, "identical_restarted_matrices": len(files)}
 
 
+def check_lambda_attempts(work, stats):
+    """Every fractional swap contributes one proposal, even at a hard wall."""
+    assert stats["transitionEstimator"] == "directional"
+    files = sorted((work / "tmmc").glob("tmmc_statistics_*_w*.parallel_tmmc.txt"))
+    assert len(files) == len(stats["coverage"]) > 0
+    for path in files:
+        labels, rows = matrix(work, path.name)
+        assert labels[-2:] == ["attempts[-1]", "attempts[+1]"], labels
+        for row in rows:
+            down, up = row[-2:]
+            assert down.is_integer() and up.is_integer()
+            assert math.isclose(sum(row[2:5]), down + up, rel_tol=1e-10), row
+            assert 0 <= row[2] <= down and 0 <= row[4] <= up, row
+
+
 def parallel_ideal(binary, source, modern, work, env):
     """Check both paths against Pi(N+1)/Pi(N) = 4/(N+1) and resume mid-production."""
     get_deck(work, source, modern, "legacy")
@@ -381,11 +396,33 @@ def parallel_ideal(binary, source, modern, work, env):
     assert len(grid) == 4 and grid[0] == 0 and 0 < grid[1] < grid[2] < 0.5 and grid[3] == 1, grid
     stats = output["output"]["tmmc"]
     assert stats["exchangeAccepted"] > 0 and stats["productionConverged"], stats["productionChecks"]
+    check_lambda_attempts(work, stats)
+    assert stats["productionCheckHistory"][0][-1] == stats["productionChecks"][0]
+    assert stats["missingLinks"] == [[]]
     increments = stats["pathways"][0]["increments"]
     assert len(increments) == 12
     errors = {path: max(abs(row[path] - math.log(4 / (row["N"] + 1))) for row in increments)
               for path in ("fractional", "direct")}
-    assert max(errors.values()) < 0.35, (increments, errors)
+    # In this gas the acceptance of each directed hop is constant. Imbalanced
+    # up/down trial counts must introduce no scatter in the fractional path.
+    assert errors["fractional"] < 1e-9 and errors["direct"] < 0.35, (increments, errors)
+    assert stats["productionChecks"][0]["maxRelativeLoadingError"] < 1e-9
+
+    # Plain CFCMC selects the direction in a separate move implementation.
+    plain = work.with_name("parallel-ideal-cfcmc")
+    plain.mkdir()
+    for path in work.glob("*.json"):
+        shutil.copyfile(path, plain / path.name)
+    plain_component = component.copy()
+    plain_component["CFCMC_SwapProbability"] = plain_component.pop("CFCMC_CBMC_SwapProbability")
+    plain_component.pop("SwapProbability")
+    write_json(plain / "simulation.json", dict(deck, Components=[plain_component]))
+    native(binary, plain, env)
+    plain_stats = read_json(plain / "output/output.parallel_tmmc.json")["output"]["tmmc"]
+    check_lambda_attempts(plain, plain_stats)
+    assert plain_stats["productionConverged"] and not plain_stats["missingLinks"][0]
+    assert plain_stats["productionChecks"][0]["maxRelativeLoadingError"] < 1e-9
+
     resumed = work.with_name("parallel-ideal-resumed")
     resumed.mkdir()
     for path in work.glob("*.json"):
@@ -433,6 +470,7 @@ def parallel_grid(binary, source, modern, work, env):
         native(binary, dest, env)
         output = read_json(dest / "output/output.parallel_tmmc.json")
         stats = output["output"]["tmmc"]
+        check_lambda_attempts(dest, stats)
         grid = stats["lambdaGrids"][0]["grid"]
         assert grid[0] == 0 and grid[-1] == 1 and all(a < b for a, b in zip(grid, grid[1:])), grid
         if enabled:

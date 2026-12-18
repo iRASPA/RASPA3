@@ -243,9 +243,10 @@ static double rowTotal(const double3& row) { return row.x + row.y + row.z; }
 
 // Keep every supported increment, even in a short segment disconnected from the rest of the
 // window. Comparing these local ratios needs no common normalization between windows.
-static std::vector<double> tmmcLogIncrements(const std::vector<double3>& collectionMatrix,
+static std::vector<double> tmmcLogIncrements(std::span<const double3> collectionMatrix,
                                              std::size_t numberOfMacrostates, std::size_t nLambda,
-                                             double logZero, double logZeroThreshold)
+                                             double logZero, double logZeroThreshold,
+                                             std::span<const double3> attempts = {})
 {
   const std::size_t nChain = collectionMatrix.size();
 
@@ -255,8 +256,7 @@ static std::vector<double> tmmcLogIncrements(const std::vector<double3>& collect
   for (std::size_t index = 0; index < nChain; ++index)
   {
     if (index + 1uz >= nChain) continue;
-    const double forwardTotal = rowTotal(collectionMatrix[index]);
-    const double reverseTotal = rowTotal(collectionMatrix[index + 1uz]);
+    const auto [forwardTotal, reverseTotal] = TransitionMatrix::linkDenominators(collectionMatrix, attempts, index);
     if (collectionMatrix[index].z > 0.0 && collectionMatrix[index + 1uz].x > 0.0 && forwardTotal > 0.0 &&
         reverseTotal > 0.0)
     {
@@ -290,14 +290,15 @@ static std::vector<double> tmmcLogIncrements(const std::vector<double3>& collect
 
 static std::vector<double> reconstructWithDirect(const std::vector<double3>& collectionMatrix,
                                                  std::size_t numberOfMacrostates, std::size_t nLambda, double logZero,
-                                                 double logZeroThreshold, const std::vector<double3>& direct)
+                                                 double logZeroThreshold, const std::vector<double3>& direct,
+                                                 std::span<const double3> attempts = {})
 {
   const std::size_t nChain = collectionMatrix.size();
   nLambda = std::max(1uz, nLambda);
   std::vector<double> logPi(numberOfMacrostates, logZero);
   if (numberOfMacrostates == 0uz) return logPi;
 
-  auto increment = tmmcLogIncrements(collectionMatrix, numberOfMacrostates, nLambda, logZero, logZeroThreshold);
+  auto increment = tmmcLogIncrements(collectionMatrix, numberOfMacrostates, nLambda, logZero, logZeroThreshold, attempts);
   if (!direct.empty())
   {
     // A direct integer transition measures the entire free energy of a missing
@@ -824,10 +825,12 @@ void ParallelTMMC::writeAutomaticEquilibration()
                    ? std::string("not tested, the Wang-Landau target was not reached")
                    : std::format("{}, {} crossings in the last test, {} failed tests", test.passed ? "passed" : "NOT PASSED",
                                  test.crossings, test.failedTests));
-    outputJson["output"]["tmmc"]["windowTravel"][walkerId] = {{"passed", test.passed},
-                                                              {"crossings", test.crossings},
-                                                              {"required", requiredWindowCrossings},
-                                                              {"failedTests", test.failedTests}};
+    auto& travel = outputJson["output"]["tmmc"]["windowTravel"][walkerId];
+    travel = {{"passed", test.passed},
+              {"crossings", test.crossings},
+              {"required", requiredWindowCrossings},
+              {"failedTests", test.failedTests},
+              {"failedCrossingTests", walkerJsons[walkerId].value("failedCrossingTests", nlohmann::json::array())}};
   }
   std::flush(stream);
 }
@@ -1283,6 +1286,13 @@ void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stag
     test.endCycle(matrix.wangLandauFactor <= wangLandauTarget, requiredWindowCrossings, windowTestCycles);
     if (held != test.biasHeld)
     {
+      // Refining a window or its grid resets the live test. Retain the failures
+      // from earlier windows, including those too late for another recovery.
+      if (held)
+        walkerJsons[walkerId]["failedCrossingTests"].push_back({{"cycle", completedCycles},
+                                                               {"window", {matrix.minMacrostate, matrix.maxMacrostate}},
+                                                               {"testCycles", test.testCycles},
+                                                               {"crossings", test.crossings}});
       // Only correct a failed test if there is time to adapt and retest.
       if (held && completedCycles < numberOfEquilibrationCycles &&
           numberOfEquilibrationCycles - completedCycles > test.testCycles &&
@@ -1317,11 +1327,13 @@ std::vector<double3> ParallelTMMC::productionCollectionMatrix(std::size_t walker
   }
   const auto& direct = systems[walkerId].tmmc.directCBMC;
   matrix.insert(matrix.end(), direct.begin(), direct.end());
+  const auto& attempts = systems[walkerId].tmmc.lambdaAttempts;
+  matrix.insert(matrix.end(), attempts.begin(), attempts.end());
   return matrix;
 }
 
-// A snapshot contains the nearest-neighbour chain followed, in a mixed run only,
-// by the direct CBMC rows. Never add trials with different proposal kernels.
+// Difference all three sets of raw statistics before taking any ratios. The
+// direct CBMC kernel and the symmetric lambda proposals stay separate.
 std::vector<double3> ParallelTMMC::productionBlock(std::size_t walker, std::size_t block) const
 {
   const auto& snapshots = blockCollectionMatrices[walker];
@@ -1338,6 +1350,24 @@ std::vector<double3> ParallelTMMC::productionBlock(std::size_t walker, std::size
   return result;
 }
 
+// Identify the lower end of each missing chain link, including the hop
+// from the last bin of N to bin zero of N+1.
+static nlohmann::json missingLinks(std::span<const double3> rows, std::span<const double3> attempts,
+                                   std::size_t lowest, std::size_t bins)
+{
+  auto missing = nlohmann::json::array();
+  for (std::size_t i = 0; i + 1uz < rows.size(); ++i)
+  {
+    const auto [up, down] = TransitionMatrix::linkDenominators(rows, attempts, i);
+    const bool forward = rows[i].z > 0.0 && up > 0.0;
+    const bool reverse = rows[i + 1uz].x > 0.0 && down > 0.0;
+    if (!forward || !reverse)
+      missing.push_back({{"N", lowest + i / bins}, {"lambdaBin", i % bins},
+                         {"missingForward", !forward}, {"missingReverse", !reverse}});
+  }
+  return missing;
+}
+
 std::vector<double> ParallelTMMC::pooledLogPi(std::size_t temperature, std::optional<std::size_t> block, bool leaveOut,
                                               bool report, std::vector<std::size_t>* pathDisagreements)
 {
@@ -1345,6 +1375,7 @@ std::vector<double> ParallelTMMC::pooledLogPi(std::size_t temperature, std::opti
   const std::size_t bins = systems.front().tmmc.lambdaBinCount();
   std::vector<double3> pooled((n - 1uz) * bins + 1uz, double3{});
   std::vector<double3> direct(systems.front().tmmc.directCBMC.empty() ? 0uz : n, double3{});
+  std::vector<double3> attempts(systems.front().tmmc.lambdaAttempts.empty() ? 0uz : pooled.size(), double3{});
   for (std::size_t slot = 0; slot < walkersPerTemperature(); ++slot)
   {
     const std::size_t id = walkerIndex(temperature, slot);
@@ -1352,6 +1383,10 @@ std::vector<double> ParallelTMMC::pooledLogPi(std::size_t temperature, std::opti
     const std::size_t offset = tm.minMacrostate - minMacrostate;
     auto add = [&](const std::vector<double3>& rows)
     {
+      const auto countsStart = tm.cmatrix.size() + tm.directCBMC.size();
+      if (rows.size() != countsStart + tm.lambdaAttempts.size() || tm.lambdaAttempts.empty() != attempts.empty())
+        throw std::runtime_error("ParallelTMMC: incompatible production snapshot");
+      for (std::size_t i = 0; i < tm.lambdaAttempts.size(); ++i) attempts[offset * bins + i] += rows[countsStart + i];
       for (std::size_t i = 0; i < tm.cmatrix.size(); ++i) pooled[offset * bins + i] += rows[i];
       for (std::size_t i = 0; i < tm.directCBMC.size(); ++i) direct[offset + i] += rows[tm.cmatrix.size() + i];
     };
@@ -1368,9 +1403,11 @@ std::vector<double> ParallelTMMC::pooledLogPi(std::size_t temperature, std::opti
         if (b != *block) add(productionBlock(id, b));
     }
   }
+  if (report)
+    outputJson["output"]["tmmc"]["missingLinks"][temperature] = missingLinks(pooled, attempts, minMacrostate, bins);
   if ((report || pathDisagreements) && !direct.empty())
   {
-    const auto chain = tmmcLogIncrements(pooled, n, bins, -1e300, -1e299);
+    const auto chain = tmmcLogIncrements(pooled, n, bins, -1e300, -1e299, attempts);
     const auto integer = tmmcLogIncrements(direct, n, 1uz, -1e300, -1e299);
     std::vector<std::size_t> disagreements;
     for (std::size_t i = 0; i + 1uz < n; ++i)
@@ -1394,7 +1431,7 @@ std::vector<double> ParallelTMMC::pooledLogPi(std::size_t temperature, std::opti
                    disagreements.size(), temperatures[temperature]);
     }
   }
-  return reconstructWithDirect(pooled, n, bins, -1e300, -1e299, direct);
+  return reconstructWithDirect(pooled, n, bins, -1e300, -1e299, direct, attempts);
 }
 
 namespace
@@ -1747,7 +1784,7 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles)
     for (std::size_t id = first; id < end; ++id)
     {
       const auto& m = systems[id].tmmc;
-      auto g = tmmcLogIncrements(m.cmatrix, m.numberOfMoleculeStates(), m.lambdaBinCount(), -1e300, -1e299);
+      auto g = tmmcLogIncrements(m.cmatrix, m.numberOfMoleculeStates(), m.lambdaBinCount(), -1e300, -1e299, m.lambdaAttempts);
       if (productionTravel[id].crossings < requiredWindowCrossings || !connected(g)) extend[id] = 1uz;
       if (!m.directCBMC.empty())
       {
@@ -1789,6 +1826,8 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles)
     auto flags = std::span(extend).subspan(first, end - first);
     double worstError = 0.0;
     double worstPressure = 0.0;
+    double largestContribution = 0.0;
+    std::size_t dominantIncrement = 0uz;
     double ceiling = 0.0;
     std::vector<std::size_t> loadingIncrements;
     bool extendAll = !supported || !allBlocksConnected;
@@ -1821,12 +1860,15 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles)
           values[b] = meanAndCeiling(jack[b], delta, minMacrostate).first;
         const double error = jackknifeErrorEstimate(values, mean, numberOfBlocks);
         const double relativeError = mean > 0.0 ? error / mean : 1.0;
-        if (i == 0uz || relativeError > worstError)
+        const bool worst = i == 0uz || relativeError > worstError;
+        if (worst)
         {
           worstError = relativeError;
           worstPressure = p;
+          largestContribution = 0.0;
         }
-        if (relativeError <= targetRelativeLoadingError) continue;
+        const bool failing = relativeError > targetRelativeLoadingError;
+        if (!worst && !failing) continue;
 
         // Changing increment j shifts log Pi at every N above j. The derivative
         // of the mean is the centered first moment of that upper tail. Use it
@@ -1837,13 +1879,19 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles)
         for (std::size_t k = full.size() - 1uz; k > 0uz; --k)
         {
           sensitivity += (static_cast<double>(minMacrostate + k) - mean) * probabilities[k];
-          if (sensitivity * incrementErrors[k - 1uz] > share)
+          const double contribution = sensitivity * incrementErrors[k - 1uz];
+          if (worst && contribution > largestContribution)
+          {
+            largestContribution = contribution;
+            dominantIncrement = minMacrostate + k - 1uz;
+          }
+          if (failing && contribution > share)
           {
             needed[k - 1uz] = true;
             located = true;
           }
         }
-        if (!located) extendAll = true;
+        if (failing && !located) extendAll = true;
       }
       for (std::size_t i = 0; i < needed.size(); ++i)
       {
@@ -1863,6 +1911,7 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles)
               {"maxRelativeLoadingError", nullptr},
               {"maxRelativeLoadingErrorPressurePa", nullptr},
               {"loadingErrorIncrements", loadingIncrements},
+              {"dominantLoadingIncrement", nullptr},
               {"maxCeilingProbability", nullptr},
               {"walkersToExtend", std::ranges::count(flags, 1uz)},
               {"walkerIds", nlohmann::json::array()}};
@@ -1873,7 +1922,10 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles)
       status["maxRelativeLoadingError"] = worstError;
       status["maxRelativeLoadingErrorPressurePa"] = worstPressure;
       status["maxCeilingProbability"] = ceiling;
+      if (largestContribution > 0.0)
+        status["dominantLoadingIncrement"] = {{"N", dominantIncrement}, {"estimatedLoadingError", largestContribution}};
     }
+    outputJson["output"]["tmmc"]["productionCheckHistory"][t].push_back(status);
   }
   activeWalkers = std::move(extend);
   const auto remaining = std::ranges::count(activeWalkers, 1uz);
@@ -1956,6 +2008,7 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
       equilibrationWangLandauSteps[walkerId] = system.tmmc.wangLandauFactor;
       system.tmmc.fixWangLandauBias();
       system.tmmc.clearStatisticsKeepBias();
+      if (system.tmmc.lambdaChain()) system.tmmc.lambdaAttempts.assign(system.tmmc.cmatrix.size(), double3{});
       productionStartCollectionMatrices[walkerId] = system.tmmc.cmatrix;
       productionStartHistograms[walkerId] = system.tmmc.histogram;
 
@@ -2409,6 +2462,7 @@ void ParallelTMMC::output()
       stats["lambdaGrids"][t] = {{"temperature", temperatures[t]}, {"grid", grid}};
     }
   }
+  stats["transitionEstimator"] = systems.front().tmmc.lambdaAttempts.empty() ? "rowTotal" : "directional";
   stats["exchangeAttempts"] = exchangeAttempts;
   stats["exchangeAccepted"] = exchangeAccepted;
   for (std::size_t id = 0; id < productionTravel.size(); ++id)
@@ -2465,6 +2519,8 @@ void ParallelTMMC::output()
     outputJson["output"]["tmmc"]["coverage"][walkerId] = {
         {"temperature", system.temperature},
         {"window", std::vector<std::size_t>{system.tmmc.minMacrostate, system.tmmc.maxMacrostate}},
+        {"missingLinks", missingLinks(system.tmmc.cmatrix, system.tmmc.lambdaAttempts, system.tmmc.minMacrostate,
+                                      system.tmmc.lambdaBinCount())},
         {"visited", visited},
         {"states", histogram.size()},
         {"minVisits", minVisits},
@@ -2513,8 +2569,9 @@ static void reportWindowOverlap(ParallelTMMC& driver, std::size_t temperatureInd
   {
     const std::size_t walker = driver.walkerIndex(temperatureIndex, window);
     const TransitionMatrix& matrix = driver.systems[walker].tmmc;
-    return tmmcLogIncrements(driver.productionCollectionMatrix(walker), matrix.numberOfMoleculeStates(),
-                             matrix.lambdaBinCount(), logZero, logZeroThreshold);
+    const auto rows = driver.productionCollectionMatrix(walker);
+    return tmmcLogIncrements(std::span(rows).first(matrix.cmatrix.size()), matrix.numberOfMoleculeStates(),
+                             matrix.lambdaBinCount(), logZero, logZeroThreshold, matrix.lambdaAttempts);
   };
 
   std::vector<double> left = increments(0uz);

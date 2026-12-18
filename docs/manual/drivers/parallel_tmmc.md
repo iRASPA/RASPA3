@@ -160,6 +160,27 @@ Use `SwapProbability` for direct CBMC. For CF/CBMC, use
 `FractionalReinsertionProbability` can help the fractional molecule change
 sites.
 
+### Directional transition probabilities
+
+During production, CFCMC and CB/CFCMC choose the next or previous chain
+state with equal probability. For each state, the driver counts proposals
+in each direction, including rejected trials. A transition probability is
+half the sum of physical acceptance probabilities in that direction
+divided by the corresponding proposal count. This removes fluctuations
+from the random choice of direction. It also applies to the endpoint hops
+that change the molecule count.
+
+The driver pools the sums and counts before taking ratios, including for
+each jackknife sample. A link needs positive acceptance sums and proposal
+counts in both directions. The walker statistics files append
+`attempts[-1]` and `attempts[+1]` to the original columns.
+
+`output.tmmc.transitionEstimator` reports `directional` for new fractional
+production runs. Integer chains and production resumed from checkpoints
+without direction counts use `rowTotal`. Direct CBMC always uses its own
+row totals. The choice of estimator leaves the sampling moves and the
+fixed production bias unchanged.
+
 ### Learning the λ grid
 
 `TMMCOptimizeLambda` defaults to true. When electrostatics and polarization
@@ -295,6 +316,22 @@ Longer sampling alone cannot correct a truncated range. For a disconnected
 distribution the isotherm files give `nan` for loadings and errors and the
 driver skips BET and coexistence calculations. If only uncertainty is
 unavailable, the files retain the loadings and give `nan` for errors.
+
+The following diagnostics appear under `output.tmmc`.
+
+- `productionCheckHistory` contains the automatic checks for each
+  temperature in cycle order. At the pressure of largest relative error,
+  `dominantLoadingIncrement` gives the lower molecule count and the largest
+  product of sensitivity and increment error, in molecules. This estimate
+  ignores covariance between increments. It is null when no positive
+  contribution is available.
+- `missingLinks` lists gaps per temperature before any direct CBMC fallback.
+  Each entry in `coverage` also lists the gaps for that walker. The pair
+  `N` and `lambdaBin` identifies the lower end of the link. The flags
+  `missingForward` and `missingReverse` identify the unsupported directions.
+- Each entry in `windowTravel` includes `failedCrossingTests` with the cycle,
+  window bounds, test duration and crossings for each failed fixed-bias
+  test, including failures before window subdivision or a grid update.
 
 The checks do not detect a metastable basin missed by every walker.
 Compare independent seeds and inspect the filling region before relying

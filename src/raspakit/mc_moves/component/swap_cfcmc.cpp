@@ -83,7 +83,9 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC(Random
   std::make_signed_t<std::size_t> selectedNewBin = lambda.selectNewBin(random, maxChange);
   if (recordsLambdaChain(system, selectedComponent, insertionDisabled, deletionDisabled))
   {
-    selectedNewBin = static_cast<std::make_signed_t<std::size_t>>(oldBin) + (random.uniform() < 0.5 ? 1 : -1);
+    const bool up = random.uniform() < 0.5;
+    selectedNewBin = static_cast<std::make_signed_t<std::size_t>>(oldBin) + (up ? 1 : -1);
+    system.tmmc.recordLambdaAttempt(system.numberOfIntegerMoleculesPerComponent[selectedComponent], oldBin, up);
   }
   std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
 

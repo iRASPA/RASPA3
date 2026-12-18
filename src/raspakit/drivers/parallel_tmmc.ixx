@@ -291,7 +291,8 @@ export struct ParallelTMMC
 
   /// Cumulative production-only collection-matrix snapshots per walker at the production block
   /// boundaries (the per-block increments give the block errors); each worker thread appends
-  /// exclusively to its own vector.
+  /// exclusively to its own vector. Each snapshot holds the chain rows, optional
+  /// direct CBMC rows and optional directional trial counts, in that order.
   std::vector<std::vector<std::vector<double3>>> blockCollectionMatrices;
 
   /// Production baselines for the collection matrix and visit histogram of every walker.

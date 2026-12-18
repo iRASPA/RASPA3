@@ -20,7 +20,7 @@ import transition_matrix_nd;
  */
 export struct TransitionMatrix
 {
-  std::uint64_t versionNumber{3};  ///< 2: joint matrix. 3: separate integer CBMC transitions and coupling grid.
+  std::uint64_t versionNumber{4};  ///< Version 4 adds directional proposal counts.
 
   std::optional<TransitionMatrixMultidimensional> joint{};
   std::size_t collectionRow(const std::vector<std::size_t>& counts, std::size_t component) const;
@@ -30,6 +30,21 @@ export struct TransitionMatrix
   bool operator==(TransitionMatrix const&) const = default;
 
   std::vector<double3> cmatrix;        ///< Collection matrix: x=deletion, y=no change, z=insertion.
+  // Enabled at the start of fresh ParallelTMMC lambda-chain production. Empty for
+  // integer chains and checkpoints whose earlier trials have no direction counts.
+  std::vector<double3> lambdaAttempts;  ///< Down (x) and up (z) trials, including hard rejections.
+  void recordLambdaAttempt(std::size_t oldN, std::size_t oldBin, bool up);
+
+  // The symmetric proposal probability is 1/2, including at a window wall.
+  // Estimate each transition as half the conditional mean physical acceptance.
+  static std::pair<double, double> linkDenominators(std::span<const double3> rows,
+                                                    std::span<const double3> attempts, std::size_t i)
+  {
+    if (!attempts.empty()) return {2.0 * attempts[i].z, 2.0 * attempts[i + 1uz].x};
+    const auto total = [](const double3& row) { return row.x + row.y + row.z; };
+    return {total(rows[i]), total(rows[i + 1uz])};
+  }
+
   // ParallelTMMC can also attempt whole-molecule CBMC swaps on the decoupled slice.
   // These rows have a different proposal kernel from cmatrix and are normalized separately.
   std::vector<double3> directCBMC;
@@ -87,6 +102,8 @@ export struct TransitionMatrix
   [[nodiscard]] bool linkSupported(std::size_t index) const
   {
     if (index + 1uz >= cmatrix.size()) return false;
+    if (!lambdaAttempts.empty() && (lambdaAttempts[index].z <= 0.0 || lambdaAttempts[index + 1uz].x <= 0.0))
+      return false;
     return cmatrix[index].z > 0.0 && cmatrix[index + 1uz].x > 0.0;
   }
   /// The lowest and highest molecule count with a visited chain state; empty when nothing was visited.

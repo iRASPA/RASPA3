@@ -373,6 +373,10 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, missing_crossings_are_reported)
   EXPECT_TRUE(simulation.unconvergedWalkers().empty());
   EXPECT_EQ(simulation.untravelledWalkers().size(), simulation.systems.size());
   EXPECT_FALSE(simulation.outputJson["output"]["tmmc"]["windowTravel"][0].at("passed").get<bool>());
+  const auto& failures = simulation.outputJson["output"]["tmmc"]["windowTravel"][0].at("failedCrossingTests");
+  ASSERT_FALSE(failures.empty());
+  EXPECT_EQ(failures.size(), simulation.windowTravelTests[0].failedTests);
+  EXPECT_EQ(failures.front().at("testCycles"), parameters.windowTestCycles);
   EXPECT_TRUE(combinedOutput().contains("WARNING: 2 of 2 windows were not crossed"));
 }
 
@@ -436,6 +440,55 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, independent_replicas_split_in_place_and_keep_
   EXPECT_EQ(simulation.systems[4].tmmc.maxMacrostate, 8uz);
   EXPECT_EQ(simulation.windowTravelTests[0].failedTests, 0uz);
   EXPECT_NE(simulation.randoms[0].seed, simulation.randoms[1].seed);
+}
+
+TEST(PARALLEL_TMMC_CONVERGED_BIAS, directional_trials_are_pooled_before_normalizing_each_block)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_directions"));
+  auto parameters = makeParameters();
+  parameters.numberOfWindows = 1;
+  auto system = makeSwappingSystem();
+  system.tmmc.maxMacrostate = 1;
+  ParallelTMMC simulation(system, {300.0}, parameters);
+  auto& m = simulation.systems[0].tmmc;
+  m.numberOfLambdaBins = 2;
+  m.initialize();
+  simulation.productionStartCollectionMatrices = {m.cmatrix};
+  m.lambdaAttempts.resize(m.cmatrix.size());
+
+  // A hard rejection carries no direction in the matrix. The trial counts
+  // distinguish it from a rejection in the opposite direction.
+  auto attempt = [&](std::size_t n, std::size_t bin, bool up, double p)
+  {
+    m.recordLambdaAttempt(n, bin, up);
+    m.updateMatrix(up ? double3(0, 1 - p, p) : double3(p, 1 - p, 0), n, bin);
+  };
+  for (std::size_t block = 0; block < 2; ++block)
+  {
+    attempt(0, 0, false, 0);
+    attempt(0, 0, true, 1);
+    if (block == 0) attempt(0, 0, true, 0);
+    attempt(0, 1, false, 1);
+    attempt(0, 1, true, 0.25);
+    attempt(0, 1, true, 0.25);
+    attempt(1, 0, false, 0.5);
+    simulation.blockCollectionMatrices[0].push_back(simulation.productionCollectionMatrix(0));
+  }
+  EXPECT_NEAR(simulation.pooledLogPi(0, 0, false)[1], std::log(0.25), 1e-12);
+  EXPECT_NEAR(simulation.pooledLogPi(0, 0, true)[1], std::log(0.5), 1e-12);
+  EXPECT_NEAR(simulation.pooledLogPi(0, std::nullopt, false)[1], std::log(1.0 / 3.0), 1e-12);
+
+  m.lambdaAttempts[2].x = 0;
+  auto pi = simulation.pooledLogPi(0, std::nullopt, false, true);
+  EXPECT_FALSE(pi[0] > -1e299 && pi[1] > -1e299);
+  const auto& gaps = simulation.outputJson["output"]["tmmc"]["missingLinks"][0];
+  ASSERT_EQ(gaps.size(), 1uz);
+  EXPECT_EQ(gaps[0].at("N"), 0);
+  EXPECT_EQ(gaps[0].at("lambdaBin"), 1);
+  EXPECT_EQ(gaps[0].at("missingReverse"), true);
+  EXPECT_EQ(gaps[0].at("missingForward"), false);
+  m.clearStatisticsKeepBias();
+  EXPECT_EQ(m.lambdaAttempts, std::vector<double3>(3));
 }
 
 TEST(PARALLEL_TMMC_CONVERGED_BIAS, direct_cbmc_bridges_only_missing_fractional_paths)
@@ -589,6 +642,7 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, loading_error_resumes_low_window_despite_unre
     const auto& check = simulation.outputJson["output"]["tmmc"]["productionChecks"][0];
     EXPECT_GT(check.at("maxRelativeLoadingError").get<double>(), parameters.targetRelativeLoadingError);
     EXPECT_EQ(check.at("loadingErrorIncrements"), (std::vector<std::size_t>{0}));
+    EXPECT_EQ(check.at("dominantLoadingIncrement").at("N"), 0);
     EXPECT_NEAR(check.at("maxRelativeLoadingErrorPressurePa").get<double>(), 10.0, 1e-8);
 
     simulation.productionTravel[2].crossings = parameters.requiredWindowCrossings;
@@ -602,6 +656,10 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, loading_error_resumes_low_window_despite_unre
     EXPECT_FALSE(simulation.checkProduction(30000));
     EXPECT_TRUE(check.at("connected").get<bool>());
     EXPECT_FALSE(check.at("allBlocksConnected").get<bool>());
+    const auto& history = simulation.outputJson["output"]["tmmc"]["productionCheckHistory"][0];
+    ASSERT_EQ(history.size(), 3uz);
+    EXPECT_EQ(history[0].at("cycles"), 10000);
+    EXPECT_EQ(history[2], check);
     EXPECT_EQ(simulation.activeWalkers, (std::vector<std::size_t>{1, 1, 1, 0, 0, 0}));
   }
 }
