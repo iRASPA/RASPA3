@@ -1613,7 +1613,8 @@ bool connected(const std::vector<double>& logPi)
 }
 
 // Equilibrium mean and probability of occupying the ceiling. Only for a connected chain.
-std::pair<double, double> meanAndCeiling(const std::vector<double>& logPi, double delta, std::size_t lowest)
+std::pair<double, double> meanAndCeiling(const std::vector<double>& logPi, double delta, std::size_t lowest,
+                                         std::span<double> probabilities = {})
 {
   double maximum = logPi.front();
   for (std::size_t i = 1; i < logPi.size(); ++i) maximum = std::max(maximum, logPi[i] + static_cast<double>(i) * delta);
@@ -1621,9 +1622,11 @@ std::pair<double, double> meanAndCeiling(const std::vector<double>& logPi, doubl
   for (std::size_t i = 0; i < logPi.size(); ++i)
   {
     weight = std::exp(logPi[i] + static_cast<double>(i) * delta - maximum);
+    if (!probabilities.empty()) probabilities[i] = weight;
     sum += weight;
     moment += static_cast<double>(lowest + i) * weight;
   }
+  for (double& probability : probabilities) probability /= sum;
   return {moment / sum, weight / sum};
 }
 }  // namespace
@@ -1682,10 +1685,25 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles)
       jack.push_back(pooledLogPi(t, b, true));
       supported &= connected(jack.back());
     }
+    auto flags = std::span(extend).subspan(first, end - first);
     double worstError = 0.0;
+    double worstPressure = 0.0;
     double ceiling = 0.0;
+    std::vector<std::size_t> loadingIncrements;
+    bool extendAll = !supported || !allBlocksConnected;
     if (supported)
     {
+      std::vector<double> incrementErrors(full.size() - 1uz);
+      std::vector<double> values(numberOfBlocks);
+      for (std::size_t i = 0; i < incrementErrors.size(); ++i)
+      {
+        for (std::size_t b = 0; b < numberOfBlocks; ++b) values[b] = jack[b][i + 1uz] - jack[b][i];
+        incrementErrors[i] = jackknifeErrorEstimate(values, full[i + 1uz] - full[i], numberOfBlocks);
+        if (incrementErrors[i] > poorlyConvergedIncrementError) extendAt(minMacrostate + i);
+      }
+
+      std::vector<double> probabilities(full.size());
+      std::vector<bool> needed(incrementErrors.size(), false);
       const auto& system = systems[first];
       const auto& component = system.components[system.tmmcComponent()];
       const double reference = system.pressure * component.molFraction * component.fugacityCoefficient.value_or(1.0);
@@ -1696,29 +1714,44 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles)
         const double p = std::exp(
             std::lerp(std::log(reweightingPressureRange.first), std::log(reweightingPressureRange.second), fraction));
         const double delta = std::log(tmmcFugacity(system, numberOfTemperatures, p) / reference);
-        const auto [mean, tail] = meanAndCeiling(full, delta, minMacrostate);
+        const auto [mean, tail] = meanAndCeiling(full, delta, minMacrostate, probabilities);
         ceiling = std::max(ceiling, tail);
-        std::vector<double> values;
-        for (const auto& sample : jack) values.push_back(meanAndCeiling(sample, delta, minMacrostate).first);
+        for (std::size_t b = 0; b < numberOfBlocks; ++b)
+          values[b] = meanAndCeiling(jack[b], delta, minMacrostate).first;
         const double error = jackknifeErrorEstimate(values, mean, numberOfBlocks);
-        worstError = std::max(worstError, mean > 0.0 ? error / mean : 1.0);
+        const double relativeError = mean > 0.0 ? error / mean : 1.0;
+        if (i == 0uz || relativeError > worstError)
+        {
+          worstError = relativeError;
+          worstPressure = p;
+        }
+        if (relativeError <= targetRelativeLoadingError) continue;
+
+        // Changing increment j shifts log Pi at every N above j. The derivative
+        // of the mean is the centered first moment of that upper tail. Use it
+        // only to schedule work. The full jackknife still decides convergence.
+        const double share = mean * targetRelativeLoadingError / static_cast<double>(incrementErrors.size());
+        double sensitivity = 0.0;
+        bool located = false;
+        for (std::size_t k = full.size() - 1uz; k > 0uz; --k)
+        {
+          sensitivity += (static_cast<double>(minMacrostate + k) - mean) * probabilities[k];
+          if (sensitivity * incrementErrors[k - 1uz] > share)
+          {
+            needed[k - 1uz] = true;
+            located = true;
+          }
+        }
+        if (!located) extendAll = true;
       }
-    }
-    // A weak link can dominate several pressures. Extend windows covering it.
-    if (supported)
-      for (std::size_t i = 0; i + 1uz < full.size(); ++i)
+      for (std::size_t i = 0; i < needed.size(); ++i)
       {
-        std::vector<double> values;
-        for (const auto& sample : jack) values.push_back(sample[i + 1uz] - sample[i]);
-        if (jackknifeErrorEstimate(values, full[i + 1uz] - full[i], numberOfBlocks) <= poorlyConvergedIncrementError)
-          continue;
+        if (!needed[i]) continue;
+        loadingIncrements.push_back(minMacrostate + i);
         extendAt(minMacrostate + i);
       }
-    auto flags = std::span(extend).subspan(first, end - first);
-    if ((!supported || !allBlocksConnected || worstError > targetRelativeLoadingError ||
-         ceiling > maxBoundaryProbability) &&
-        std::ranges::count(flags, 1uz) == 0)
-      std::ranges::fill(flags, 1uz);
+    }
+    if (extendAll || ceiling > maxBoundaryProbability) std::ranges::fill(flags, 1uz);
     auto& status = outputJson["output"]["tmmc"]["productionChecks"][t];
     status = {{"temperature", temperatures[t]},
               {"cycles", completedCycles},
@@ -1727,6 +1760,8 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles)
               {"pathDisagreements", pathDisagreements},
               {"targetRelativeLoadingError", targetRelativeLoadingError},
               {"maxRelativeLoadingError", nullptr},
+              {"maxRelativeLoadingErrorPressurePa", nullptr},
+              {"loadingErrorIncrements", loadingIncrements},
               {"maxCeilingProbability", nullptr},
               {"walkersToExtend", std::ranges::count(flags, 1uz)},
               {"walkerIds", nlohmann::json::array()}};
@@ -1735,6 +1770,7 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles)
     if (supported)
     {
       status["maxRelativeLoadingError"] = worstError;
+      status["maxRelativeLoadingErrorPressurePa"] = worstPressure;
       status["maxCeilingProbability"] = ceiling;
     }
   }

@@ -210,8 +210,23 @@ A numeric `NumberOfProductionCycles` runs for the requested length. With
 batches (normally 10,000 cycles, at most 100 batches). Choose at least three
 blocks. The default cap is 1,000,000 cycles. A walker that passes its local
 checks can pause while others continue. Both sides of a disagreement
-continue. If only a global check fails, all walkers at that temperature
-resume. A walker can take part again in a later batch.
+continue. A walker can take part again in a later batch.
+
+At every pressure where the loading misses its precision target, the
+driver estimates how much each increment contributes to the uncertainty.
+Changing the increment from \f$N\f$ to \f$N+1\f$ shifts the log weights
+of all states above \f$N\f$. The sensitivity of the mean loading is
+therefore \f$\sum_{k>N}(k-\langle N\rangle)\Pi(k)\f$ at that pressure.
+The driver multiplies this sensitivity by the increment's jackknife error.
+It resumes all walkers covering the increment if the product exceeds the
+absolute loading error target divided by the number of increments.
+This keeps dilute states sampling even when a dense window also needs
+more crossings. The estimate only guides scheduling. The convergence
+test still uses the jackknife error of the full reweighted loading.
+
+All walkers at that temperature resume if any required distribution is
+disconnected, the upper boundary probability is too high, or a failing
+pressure has no identifiable contributing increment.
 
 The following checks must pass together.
 
@@ -229,7 +244,10 @@ The following checks must pass together.
 Check `output.tmmc.productionConverged` before using an automatic result.
 A run that reaches the cap with failed checks writes diagnostics and sets
 this flag to false. `productionChecks` gives the last checks per temperature
-and `productionTravel` gives cycles and crossings per walker. Increase the
+and `productionTravel` gives cycles and crossings per walker. In each check,
+`maxRelativeLoadingErrorPressurePa` gives the pressure of the largest
+relative loading error. `loadingErrorIncrements` lists the lower molecule
+counts of the increments selected across all failing pressures. Increase the
 upper bound if `isothermSupport.ceilingPressuresPa` lists pressures.
 Longer sampling alone cannot correct a truncated range. For a disconnected
 distribution the isotherm files give `nan` for loadings and errors and the

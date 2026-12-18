@@ -553,6 +553,58 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, automatic_production_extends_only_failing_wal
   EXPECT_EQ(simulation.activeWalkers, (std::vector<std::size_t>{1, 1}));
 }
 
+TEST(PARALLEL_TMMC_CONVERGED_BIAS, loading_error_resumes_low_window_despite_unrelated_crossing_failure)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_loading_error"));
+  auto parameters = makeParameters();
+  parameters.automaticProduction = parameters.automaticWindows = true;
+  parameters.numberOfWindows = 3;
+  parameters.numberOfBlocks = 5;
+  parameters.reweightingPressureRange = {10.0, 100.0};
+  for (bool fractional : {false, true})
+  {
+    SCOPED_TRACE(fractional);
+    ParallelTMMC simulation(makeSwappingSystem(0, fractional), {300.0, 310.0}, parameters);
+    simulation.setup();
+    simulation.productionTravel.resize(simulation.systems.size());
+    for (std::size_t id = 0; id < simulation.systems.size(); ++id)
+    {
+      simulation.productionTravel[id].crossings = parameters.requiredWindowCrossings;
+      auto& rows = simulation.systems[id].tmmc.cmatrix;
+      simulation.productionStartCollectionMatrices.push_back(rows);
+      for (std::size_t b = 0; b < parameters.numberOfBlocks; ++b)
+      {
+        for (auto& row : rows) row += double3(10, 10, 10);
+        // Only the 0 -> 1 increment fluctuates. Its uncertainty is below the
+        // individual increment threshold but dominates the dilute loading.
+        const double change = static_cast<double>(b) - 2.0;
+        if (id == 0) rows.front() += double3(0, -change, change);
+        simulation.blockCollectionMatrices[id].push_back(simulation.productionCollectionMatrix(id));
+      }
+    }
+    simulation.productionTravel[2].crossings = 0;
+    EXPECT_FALSE(simulation.checkProduction(10000));
+    EXPECT_EQ(simulation.activeWalkers, (std::vector<std::size_t>{1, 0, 1, 0, 0, 0}));
+    const auto& check = simulation.outputJson["output"]["tmmc"]["productionChecks"][0];
+    EXPECT_GT(check.at("maxRelativeLoadingError").get<double>(), parameters.targetRelativeLoadingError);
+    EXPECT_EQ(check.at("loadingErrorIncrements"), (std::vector<std::size_t>{0}));
+    EXPECT_NEAR(check.at("maxRelativeLoadingErrorPressurePa").get<double>(), 10.0, 1e-8);
+
+    simulation.productionTravel[2].crossings = parameters.requiredWindowCrossings;
+    EXPECT_FALSE(simulation.checkProduction(20000));
+    EXPECT_EQ(simulation.activeWalkers, (std::vector<std::size_t>{1, 0, 0, 0, 0, 0}));
+
+    // Drop the first forward link in one block only. A separate local failure
+    // must not prevent recovery of a disconnected block.
+    simulation.blockCollectionMatrices[0].front().front().z = 0.0;
+    simulation.productionTravel[2].crossings = 0;
+    EXPECT_FALSE(simulation.checkProduction(30000));
+    EXPECT_TRUE(check.at("connected").get<bool>());
+    EXPECT_FALSE(check.at("allBlocksConnected").get<bool>());
+    EXPECT_EQ(simulation.activeWalkers, (std::vector<std::size_t>{1, 1, 1, 0, 0, 0}));
+  }
+}
+
 TEST(PARALLEL_TMMC_CONVERGED_BIAS, slow_children_split_again_with_fixed_replica_budget)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_recursive"));
