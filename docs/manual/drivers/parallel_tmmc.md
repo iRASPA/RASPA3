@@ -92,6 +92,32 @@ down. It limits this count to the number of increments in the range and
 places more boundaries at high loading. With a fixed equilibration length,
 these windows keep their original bounds.
 
+### Automatic filling ceiling
+
+For a single temperature with `ComputeBET` and an automatic upper bound,
+the driver scouts occupancy at the probe saturation pressure \f$P_0\f$.
+When the pressure range is automatic or ends at or below \f$P_0\f$,
+it checks the last four consecutive 1,000-cycle blocks with samples.
+The last pair's mean must agree with the first pair's mean within 1%,
+and the range of all four means must be within 3% of the first pair's
+mean. A block without decoupled samples breaks the sequence.
+
+The scout stops early when this check and the usual three successive
+changes of at most 1% both pass. At the cycle limit the four-block check
+alone can identify a plateau despite fluctuations between adjacent blocks.
+For a stable tail, the ceiling is the larger of the following estimates,
+rounded up and capped by Gurvich packing.
+
+- The four-block mean plus five standard deviations, including variation
+  between blocks.
+- The highest observed count \f$N_{\rm peak}\f$ plus
+  \f$\sqrt{N_{\rm peak}}+3\f$ molecules.
+
+These margins are heuristics. A scout can miss a denser state. If the
+tail remains unstable, the driver uses the wider unconverged scout margin.
+Check the production probability at the ceiling before using the isotherm.
+An explicit maximum bypasses this scout.
+
 ### Recursive subdivision
 
 With both windows and equilibration set to `"auto"`, several groups of
@@ -101,18 +127,24 @@ Either interval can split into two windows of four walkers. If one of
 these still mixes slowly, it can split again into windows of two walkers.
 Other intervals keep their bounds. Splitting uses no additional threads.
 
-At a Wang–Landau check, two failed crossing tests by a walker can trigger
-a split. After half the equilibration budget, a pending test can also
-trigger a split once the window has had time to sample. The driver
-partitions the configurations by molecule count and λ bin, keeping the
-children overlapping and each configuration within its new bounds. If
-either child would need the full parent range, the driver tries again at
-a later check. A split requires at least four molecule-number increments
-and enough walkers for the minimum in each child.
+At a Wang–Landau check, a failed test with zero crossings or two failed
+tests can trigger a split. After a quarter of the equilibration budget,
+a pending test can also trigger a split once the window has had time to
+sample. A split requires at least four molecule-number increments and
+enough walkers for the minimum in each child.
+
+The driver estimates the difficulty of each increment from the least
+mobile hop in its chain, using both directions of the pooled transition
+matrix. It places the preferred cut near half the cumulative difficulty.
+When there are too few attempts to estimate any hop, it uses the midpoint.
+The driver sorts the configurations by molecule count and λ bin, moving
+the cut as needed to keep every configuration inside its new window.
+The children share two increments. If either child would need the full
+parent range, the driver retries at a later check.
 
 Each child keeps the relevant part of each walker's learned bias. Counts
 and crossing tests restart after a split. `output.tmmc.windowSplits` records
-the cycle, temperature, bounds and walker allocation for each split.
+the cycle, temperature, preferred cut, bounds and walker allocation for each split.
 Production keeps the final bounds fixed.
 
 `ParallelTemperingSwapEvery` enables configuration exchange in production.
@@ -187,7 +219,17 @@ is held fixed, as in production, and the walker has to go from one end of the
 window to the other four times. For a fractional chain, only visits at
 the decoupled bin count at either endpoint. The first test may take 10,000 cycles. After a
 failed test the Wang-Landau iteration continues for as long as the test took,
-and the next test may take twice as many cycles. The output lists the result
+and the next test may take twice as many cycles.
+
+If time remains to resume adaptation and retry, the walker first adjusts
+its bias using visits during the failed test. For a state visited \f$h\f$
+times and a mean of \f$\bar h\f$ visits per state, it adds
+\f$-\tfrac12\ln[(h+\bar h/3)/(\bar h+\bar h/3)]\f$ to the log bias,
+limiting the change to \f$\pm\ln 2\f$. This reduces the weight of
+overvisited states. The Wang–Landau step returns to at least the target
+and the flatness histogram starts fresh. Each walker's JSON records
+`biasRecoveries`. The crossing test itself and production always hold the
+bias fixed. The output lists the result
 for every window. A numeric cycle count sets a fixed equilibration length,
 without the test.
 

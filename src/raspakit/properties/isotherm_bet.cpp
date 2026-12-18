@@ -1465,9 +1465,35 @@ bool fractionalMoleculesAreDecoupled(const Component& component)
          component.lambdaPairSwapCB.currentBin == 0uz && component.lambdaGroupSwap.currentBin == 0uz &&
          component.lambdaGroupSwapCB.currentBin == 0uz && component.lambdaGibbs.currentBin == 0uz;
 }
-}  // namespace
 
-NitrogenBETScoutPoint scoutNitrogenBETOccupancy(System system, double pressurePa, std::size_t maximumCycles)
+bool stableOccupancyTail(const std::array<double, 4>& means)
+{
+  const double early = 0.5 * (means[0] + means[1]);
+  const double late = 0.5 * (means[2] + means[3]);
+  const auto [low, high] = std::ranges::minmax(means);
+  const double tolerance = scoutPlateauTolerance * early;
+  return low > 0.0 && std::abs(late - early) <= tolerance && high - low <= 3.0 * tolerance;
+}
+
+// Keep consecutive block moments. A scout with no decoupled samples in a
+// block must not bridge that gap when deciding whether the tail is stable.
+struct OccupancyTail
+{
+  std::array<double, 4> means{};
+  std::array<double, 4> secondMoments{};
+  std::size_t count{};
+
+  void add(double mean, double secondMoment)
+  {
+    std::ranges::rotate(means, means.begin() + 1);
+    std::ranges::rotate(secondMoments, secondMoments.begin() + 1);
+    means.back() = mean;
+    secondMoments.back() = secondMoment;
+    ++count;
+  }
+};
+
+NitrogenBETScoutPoint scoutOccupancy(System system, double pressurePa, std::size_t maximumCycles, OccupancyTail* tail)
 {
   if (system.components.empty())
   {
@@ -1582,6 +1608,7 @@ NitrogenBETScoutPoint scoutNitrogenBETOccupancy(System system, double pressurePa
     // a block without a decoupled sample carries no information: it is not counted towards the plateau
     if (!(blockSamples > 0.0))
     {
+      if (tail) tail->count = 0uz;
       point.cycles += scoutBlockCycles;
       point.peakOccupancy = std::max(point.peakOccupancy, blockPeak);
       std::print("    {} cycles, no lambda = 0 sample in this block\n", point.cycles);
@@ -1593,6 +1620,7 @@ NitrogenBETScoutPoint scoutNitrogenBETOccupancy(System system, double pressurePa
     blockSum *= toCycles;
     blockSumOfSquares *= toCycles;
     const double blockMean = blockSum / static_cast<double>(scoutBlockCycles);
+    if (tail) tail->add(blockMean, blockSumOfSquares / static_cast<double>(scoutBlockCycles));
     // the first block with a sample, which blocks without a decoupled one may precede: counted by the cycles,
     // such a block was compared with a 'previous mean' of zero
     const bool isFirstBlock = !hasPreviousBlock;
@@ -1626,7 +1654,10 @@ NitrogenBETScoutPoint scoutNitrogenBETOccupancy(System system, double pressurePa
     std::print("    {} cycles, mean loading {:.1f}, peak {}\n", point.cycles, blockMean, point.peakOccupancy);
     std::cout << std::flush;
 
-    if (stableBlocks >= scoutStableBlocks)
+    // Consecutive changes below 1% can still add up to a steady drift.
+    // Use the remaining scout budget to check that drift before stopping.
+    if (stableBlocks >= scoutStableBlocks &&
+        (!tail || (tail->count >= tail->means.size() && stableOccupancyTail(tail->means))))
     {
       point.converged = true;
       break;
@@ -1650,8 +1681,33 @@ NitrogenBETScoutPoint scoutNitrogenBETOccupancy(System system, double pressurePa
   }
   return point;
 }
+}  // namespace
 
-NitrogenBETFillingCeiling scoutNitrogenBETFillingCeiling(System system, std::size_t maximumCycles)
+NitrogenBETScoutPoint scoutNitrogenBETOccupancy(System system, double pressurePa, std::size_t maximumCycles)
+{
+  return scoutOccupancy(std::move(system), pressurePa, maximumCycles, nullptr);
+}
+
+bool NitrogenBETFillingCeiling::applyStableTMMCTail(const std::array<double, 4>& means,
+                                                   const std::array<double, 4>& secondMoments)
+{
+  if (!stableOccupancyTail(means)) return false;
+
+  // Include between-block fluctuations. A fixed percentage of a large
+  // filling can add many windows far beyond the observed density range.
+  converged = true;
+  meanOccupancy = std::accumulate(means.begin(), means.end(), 0.0) / 4.0;
+  const double second = std::accumulate(secondMoments.begin(), secondMoments.end(), 0.0) / 4.0;
+  standardDeviation = std::sqrt(std::max(0.0, second - meanOccupancy * meanOccupancy));
+  const double peak = static_cast<double>(peakOccupancy);
+  // Retain three spare states beyond the square-root margin. In slowly
+  // filling pores the scout can underestimate even the equilibrium mean.
+  const double upper = std::max(meanOccupancy + scoutSigmaMargin * standardDeviation, peak + std::sqrt(peak) + 3.0);
+  maxMacrostate = std::min(gurvichCap, static_cast<std::size_t>(std::ceil(upper)));
+  return true;
+}
+
+NitrogenBETFillingCeiling scoutNitrogenBETFillingCeiling(System system, std::size_t maximumCycles, bool useTMMCTail)
 {
   if (system.components.empty())
   {
@@ -1665,8 +1721,9 @@ NitrogenBETFillingCeiling scoutNitrogenBETFillingCeiling(System system, std::siz
              probe.saturationPressure);
   std::cout << std::flush;
 
+  OccupancyTail tail;
   const NitrogenBETScoutPoint point =
-      scoutNitrogenBETOccupancy(std::move(system), probe.saturationPressure, maximumCycles);
+      scoutOccupancy(std::move(system), probe.saturationPressure, maximumCycles, useTMMCTail ? &tail : nullptr);
   NitrogenBETFillingCeiling ceiling;
   ceiling.meanOccupancy = point.meanOccupancy;
   ceiling.standardDeviation = point.standardDeviation;
@@ -1676,14 +1733,19 @@ NitrogenBETFillingCeiling scoutNitrogenBETFillingCeiling(System system, std::siz
   ceiling.gurvichCap = point.gurvichCap;
   ceiling.saturationPressure = probe.saturationPressure;
 
-  const double occupancyCeiling = std::max(ceiling.meanOccupancy + scoutSigmaMargin * ceiling.standardDeviation,
-                                           scoutMinimumMargin * ceiling.meanOccupancy);
-  const std::size_t scouted = static_cast<std::size_t>(
-      std::ceil(ceiling.converged ? occupancyCeiling : scoutUnconvergedMargin * occupancyCeiling));
   ceiling.maxMacrostate = ceiling.gurvichCap;
-  if (scouted > 0uz)
+  if (useTMMCTail && tail.count >= tail.means.size() && ceiling.applyStableTMMCTail(tail.means, tail.secondMoments))
   {
-    ceiling.maxMacrostate = std::min(ceiling.gurvichCap, scouted + std::max(3uz, (scouted + 15uz) / 16uz));
+    std::print("  TMMC filling ceiling from the last four stable blocks and the observed peak.\n");
+  }
+  else
+  {
+    const double occupancyCeiling = std::max(ceiling.meanOccupancy + scoutSigmaMargin * ceiling.standardDeviation,
+                                             scoutMinimumMargin * ceiling.meanOccupancy);
+    const std::size_t scouted = static_cast<std::size_t>(
+        std::ceil(ceiling.converged ? occupancyCeiling : scoutUnconvergedMargin * occupancyCeiling));
+    if (scouted > 0uz)
+      ceiling.maxMacrostate = std::min(ceiling.gurvichCap, scouted + std::max(3uz, (scouted + 15uz) / 16uz));
   }
   ceiling.maxMacrostate = std::max(1uz, ceiling.maxMacrostate);
 
@@ -1698,7 +1760,7 @@ void writeNitrogenBETFillingCeiling(std::ostream& stream, const NitrogenBETFilli
   std::print(stream, "BET filling ceiling (unbiased GCMC scout at P0 = {:.0f} Pa)\n", ceiling.saturationPressure);
   std::print(stream, "    Plateau mean occupancy:                {:.2f} ± {:.2f} [molecules]\n", ceiling.meanOccupancy,
              ceiling.standardDeviation);
-  std::print(stream, "    Peak occupancy (not used for N_max):   {}\n", ceiling.peakOccupancy);
+  std::print(stream, "    Peak occupancy:                        {}\n", ceiling.peakOccupancy);
   std::print(stream, "    Scout cycles:                          {}{}\n", ceiling.cycles,
              ceiling.converged ? "" : " (did not plateau; 1.5× margin applied)");
   std::print(stream, "    Gurvich cap:                           {}\n", ceiling.gurvichCap);

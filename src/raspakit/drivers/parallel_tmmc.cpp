@@ -426,9 +426,18 @@ ParallelTMMC::ParallelTMMC(InputReader& reader)
 
   if (autoReweightingPressureRange || autoMacroStateMaximum)
   {
-    const NitrogenBETAutoSetupResult betSetup =
-        applyNitrogenBETAutoSetup(templateSystem, temperatures.front(), reader.numberOfThreads,
-                                  betScoutMaximumCycles, autoReweightingPressureRange, autoMacroStateMaximum);
+    // The saturation scout only covers its own temperature and pressures up to P0.
+    bool useTMMCTail = false;
+    if (autoMacroStateMaximum && numberOfTemperatures == 1uz)
+    {
+      const auto& probe = templateSystem.components[templateSystem.tmmcComponent()];
+      useTMMCTail = autoReweightingPressureRange ||
+                    (reader.reweightingPressureRange &&
+                     reader.reweightingPressureRange->second <= probe.saturationPressure.value_or(0.0));
+    }
+    const NitrogenBETAutoSetupResult betSetup = applyNitrogenBETAutoSetup(
+        templateSystem, temperatures.front(), reader.numberOfThreads, betScoutMaximumCycles,
+        autoReweightingPressureRange, autoMacroStateMaximum, useTMMCTail);
     nitrogenBETPressurePlan = std::move(betSetup.pressurePlan);
     nitrogenBETFillingCeiling = std::move(betSetup.fillingCeiling);
   }
@@ -1156,7 +1165,30 @@ void ParallelTMMC::setup()
   }
 }
 
-void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stage, std::size_t currentBlock)
+namespace
+{
+// The held-bias histogram measures the residual nonuniformity of the walk.
+// Take half a log-histogram step, with a pseudocount to bound the change
+// even for an unvisited bin. Wang-Landau then resumes before another test.
+bool correctWindowBias(TransitionMatrix& matrix, std::size_t testCycles, std::size_t stepsPerCycle)
+{
+  const auto& visits = matrix.wangLandauHistogram;
+  const double total = std::accumulate(visits.begin(), visits.end(), 0.0);
+  // A checkpoint from an older version can lack part of the test histogram.
+  if (total <= 0.0 || total != static_cast<double>(testCycles) * static_cast<double>(stepsPerCycle)) return false;
+  const double mean = total / static_cast<double>(visits.size());
+  const double prior = mean / 3.0;
+  for (std::size_t i = 0; i < visits.size(); ++i)
+  {
+    const double ratio = std::clamp((visits[i] + prior) / (mean + prior), 0.25, 4.0);
+    matrix.bias[i] -= 0.5 * std::log(ratio);
+  }
+  return true;
+}
+}  // namespace
+
+void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stage, std::size_t currentBlock,
+                                      std::size_t completedCycles)
 {
   System& system = systems[walkerId];
   RandomNumber& rng = randoms[walkerId];
@@ -1216,7 +1248,19 @@ void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stag
     {
       // Wang-Landau owns the bias throughout. In production adjustBias only refreshes ln Pi.
       const bool tested = stage == SimulationStage::Equilibration && !windowTravelTests.empty();
-      if (tested) windowTravelTests[walkerId].visit(currentN, system.tmmc.minMacrostate, system.tmmc.maxMacrostate, lambdaBin);
+      if (tested)
+      {
+        auto& test = windowTravelTests[walkerId];
+        auto& matrix = system.tmmc;
+        test.visit(currentN, matrix.minMacrostate, matrix.maxMacrostate, lambdaBin);
+        // The flatness histogram is idle while the bias is held. Reuse its
+        // checkpointed storage for just this test, including rejected moves.
+        if (test.biasHeld && !test.passed)
+        {
+          const auto index = matrix.chainIndex(currentN, lambdaBin);
+          if (index < matrix.wangLandauHistogram.size()) ++matrix.wangLandauHistogram[index];
+        }
+      }
       if (stage == SimulationStage::Production && !productionTravel.empty())
         productionTravel[walkerId].visit(currentN, system.tmmc.minMacrostate, system.tmmc.maxMacrostate, lambdaBin);
       if (stage != SimulationStage::Production && !(tested && windowTravelTests[walkerId].biasHeld))
@@ -1233,8 +1277,25 @@ void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stag
 
   if (stage == SimulationStage::Equilibration && !windowTravelTests.empty())
   {
-    windowTravelTests[walkerId].endCycle(system.tmmc.wangLandauFactor <= wangLandauTarget, requiredWindowCrossings,
-                                         windowTestCycles);
+    auto& test = windowTravelTests[walkerId];
+    auto& matrix = system.tmmc;
+    const bool held = test.biasHeld;
+    test.endCycle(matrix.wangLandauFactor <= wangLandauTarget, requiredWindowCrossings, windowTestCycles);
+    if (held != test.biasHeld)
+    {
+      // Only correct a failed test if there is time to adapt and retest.
+      if (held && completedCycles < numberOfEquilibrationCycles &&
+          numberOfEquilibrationCycles - completedCycles > test.testCycles &&
+          correctWindowBias(matrix, test.testCycles, numberOfStepsPerCycle))
+      {
+        matrix.wangLandauFactor = std::max(matrix.wangLandauFactor, wangLandauTarget);
+        walkerJsons[walkerId]["biasRecoveries"].push_back({{"cycle", completedCycles},
+                                                          {"crossings", test.crossings},
+                                                          {"window", {matrix.minMacrostate, matrix.maxMacrostate}}});
+      }
+      std::ranges::fill(matrix.wangLandauHistogram, 0.0);
+      matrix.wangLandauVisits = 0uz;
+    }
   }
 }
 
@@ -1336,6 +1397,39 @@ std::vector<double> ParallelTMMC::pooledLogPi(std::size_t temperature, std::opti
   return reconstructWithDirect(pooled, n, bins, -1e300, -1e299, direct);
 }
 
+namespace
+{
+// Estimate the work of traversing each integer increment from the least
+// mobile hop along it. Use both directions, including all fractional hops.
+// A single rare event must not put a whole child at one end of the range.
+std::size_t windowSplitOffset(std::span<const System> walkers)
+{
+  const auto& matrix = walkers.front().tmmc;
+  const auto bins = matrix.lambdaBinCount();
+  const auto width = matrix.maxMacrostate - matrix.minMacrostate;
+  std::vector<double3> rows(matrix.cmatrix.size());
+  for (const System& walker : walkers)
+    for (std::size_t i = 0; i < rows.size(); ++i) rows[i] += walker.tmmc.cmatrix[i];
+
+  std::vector<double> cost(width, 1.0);
+  for (std::size_t i = 0; i + 1uz < rows.size(); ++i)
+  {
+    const double a = rowTotal(rows[i]);
+    const double b = rowTotal(rows[i + 1uz]);
+    if (std::min(a, b) < 32.0) continue;
+    const double overlap = 2.0 * std::sqrt((rows[i].z / a) * (rows[i + 1uz].x / b));
+    cost[i / bins] = std::max(cost[i / bins], 1.0 - std::log(std::max(overlap, 0.01)));
+  }
+  std::partial_sum(cost.begin(), cost.end(), cost.begin());
+  const double half = 0.5 * cost.back();
+  const auto cut = std::lower_bound(cost.begin(), cost.end(), half);
+  auto offset = static_cast<std::size_t>(cut - cost.begin()) + 1uz;
+  if (offset > 1uz && half - cost[offset - 2uz] <= *cut - half) --offset;
+  const auto margin = std::max(2uz, width / 4uz);
+  return std::clamp(offset, margin, width - margin);
+}
+}  // namespace
+
 void ParallelTMMC::refineWindows(std::size_t completedCycles)
 {
   if (simulationStage == SimulationStage::Production || !automaticWindows || !automaticEquilibration ||
@@ -1362,15 +1456,16 @@ void ParallelTMMC::refineWindows(std::size_t completedCycles)
       {
         const auto& test = windowTravelTests[id];
         const auto sampled = systems[id].tmmc.numberOfSteps / numberOfStepsPerCycle;
-        slow |= !test.passed &&
-                (test.failedTests >= 2uz || (completedCycles >= numberOfEquilibrationCycles / 2uz &&
-                                             sampled >= std::min(windowTestCycles, numberOfEquilibrationCycles / 8uz)));
+        const bool stalled = test.failedTests > 0uz && !test.biasHeld && test.crossings == 0uz;
+        const bool overdue = completedCycles >= numberOfEquilibrationCycles / 4uz &&
+                             sampled >= std::min(windowTestCycles, numberOfEquilibrationCycles / 8uz);
+        slow |= !test.passed && (stalled || test.failedTests >= 2uz || overdue);
       }
       if (!slow) continue;
 
       // Partition the current configurations by (N, bin). A walker at the
-      // upper wall of its new window must be decoupled. Widen the overlap
-      // when necessary, and defer if either child would retain the full range.
+      // upper wall of its new window must be decoupled. Move the cut to
+      // accommodate the configurations without widening the overlap.
       auto state = [&](std::size_t id)
       {
         const auto& system = systems[id];
@@ -1382,11 +1477,16 @@ void ParallelTMMC::refineWindows(std::size_t completedCycles)
       std::iota(order.begin(), order.end(), first);
       std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) { return state(a) < state(b); });
       const auto count = (groups / 2uz) * replicas;
-      const auto middle = lo + (hi - lo) / 2uz;
       const auto [lowerN, lowerBin] = state(order[count - 1uz]);
-      const auto lowerEnd = std::max(middle + 1uz, lowerN + (lowerBin != 0uz));
-      const auto upperStart = std::min(middle - 1uz, state(order[count]).first);
-      if (lowerEnd >= hi || upperStart <= lo) continue;
+      const auto lowerWall = lowerN + (lowerBin != 0uz);
+      const auto upperWall = state(order[count]).first;
+      if (lowerWall >= hi || upperWall <= lo) continue;
+      const auto preferred = lo + windowSplitOffset(std::span(systems).subspan(first, next - first));
+      // The lower child ends two links above the start of the upper
+      // child. Both children must be strictly smaller than their parent.
+      const auto lowerEnd = std::clamp(preferred + 1uz, std::max(lo + 3uz, lowerWall),
+                                       std::min(hi - 3uz, upperWall) + 2uz);
+      const auto upperStart = lowerEnd - 2uz;
 
       // Move only configurations on the wrong side of the partition. This
       // is equilibration, and the children start fresh tests and statistics.
@@ -1419,6 +1519,7 @@ void ParallelTMMC::refineWindows(std::size_t completedCycles)
       outputJson["output"]["tmmc"]["windowSplits"].push_back({{"temperature", temperatures[t]},
                                                               {"cycle", completedCycles},
                                                               {"parent", {lo, hi}},
+                                                              {"preferredCut", preferred},
                                                               {"children", {{lo, lowerEnd}, {upperStart, hi}}},
                                                               {"walkers", {count, next - first - count}}});
       std::print(stream, "Equilibration cycle {} at {} K: split [{}, {}] into [{}, {}] and [{}, {}]\n", completedCycles,
@@ -2082,7 +2183,7 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
                   }
                 }
 
-                performWalkerCycle(walkerId, stage, estimation.currentBin);
+                performWalkerCycle(walkerId, stage, estimation.currentBin, cycle + 1uz);
 
                 // time-evolution properties (number of molecules, volume): sampled over all stages,
                 // indexed by the absolute cycle number; the writers gate on their own 'writeEvery'

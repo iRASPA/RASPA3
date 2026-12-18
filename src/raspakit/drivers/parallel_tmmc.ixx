@@ -378,7 +378,8 @@ export struct ParallelTMMC
    * \brief One Monte Carlo cycle of a single walker: random moves plus the TMMC state sampling
    *        (histogram update and periodic bias adjustment).
    */
-  void performWalkerCycle(std::size_t walkerId, SimulationStage stage, std::size_t currentBlock);
+  void performWalkerCycle(std::size_t walkerId, SimulationStage stage, std::size_t currentBlock,
+                          std::size_t completedCycles = 0uz);
 
   /**
    * \brief The cumulative collection matrix of a walker with the production-start snapshot

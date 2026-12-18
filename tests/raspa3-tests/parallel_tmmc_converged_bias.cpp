@@ -14,6 +14,7 @@ import component;
 import system;
 import simulationbox;
 import parallel_tmmc;
+import isotherm_bet;
 import mc_moves_move_types;
 import mc_moves_probabilities;
 
@@ -602,6 +603,142 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, loading_error_resumes_low_window_despite_unre
     EXPECT_TRUE(check.at("connected").get<bool>());
     EXPECT_FALSE(check.at("allBlocksConnected").get<bool>());
     EXPECT_EQ(simulation.activeWalkers, (std::vector<std::size_t>{1, 1, 1, 0, 0, 0}));
+  }
+}
+
+TEST(PARALLEL_TMMC_CONVERGED_BIAS, scout_tail_checks_drift_fluctuations_peak_and_packing)
+{
+  NitrogenBETFillingCeiling ceiling;
+  ceiling.maxMacrostate = 169;
+  ceiling.gurvichCap = 450;
+  ceiling.peakOccupancy = 95;
+  EXPECT_FALSE(ceiling.applyStableTMMCTail({78.7, 79.1, 79.7, 80.4}, {}));
+  EXPECT_FALSE(ceiling.applyStableTMMCTail({90, 94, 94, 90}, {}));
+  EXPECT_FALSE(ceiling.applyStableTMMCTail({0, 0, 0, 0}, {}));
+  EXPECT_EQ(ceiling.maxMacrostate, 169uz);
+  EXPECT_FALSE(ceiling.converged);
+
+  const std::array<double, 4> means{92.6, 91.6, 92.1, 91.5};
+  std::array<double, 4> moments;
+  std::ranges::transform(means, moments.begin(), [](double m) { return m * m + 1.0; });
+  ASSERT_TRUE(ceiling.applyStableTMMCTail(means, moments));
+  EXPECT_TRUE(ceiling.converged);
+  EXPECT_EQ(ceiling.maxMacrostate, 108uz);
+  EXPECT_GT(ceiling.standardDeviation, 1.0);
+  // LAU's fractional scout peaked at 85. Stopping at 95 would exceed
+  // the 1e-4 boundary probability in all three reference distributions.
+  ceiling.peakOccupancy = 85;
+  const std::array<double, 4> fractional{83.4, 83.7, 83.6, 83.7};
+  std::ranges::transform(fractional, moments.begin(), [](double m) { return m * m + 0.25; });
+  ASSERT_TRUE(ceiling.applyStableTMMCTail(fractional, moments));
+  EXPECT_EQ(ceiling.maxMacrostate, 98uz);
+  ceiling.peakOccupancy = 110;
+  ASSERT_TRUE(ceiling.applyStableTMMCTail({100, 100, 100, 100}, {10025, 10025, 10025, 10025}));
+  EXPECT_EQ(ceiling.maxMacrostate, 125uz);
+  ceiling.gurvichCap = 120;
+  ASSERT_TRUE(ceiling.applyStableTMMCTail({100, 100, 100, 100}, {10025, 10025, 10025, 10025}));
+  EXPECT_EQ(ceiling.maxMacrostate, 120uz);
+}
+
+TEST(PARALLEL_TMMC_CONVERGED_BIAS, slow_dense_links_receive_a_narrower_window)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_dense_split"));
+  auto parameters = makeParameters();
+  parameters.automaticWindows = parameters.automaticEquilibration = true;
+  parameters.numberOfEquilibrationCycles = 10000;
+  for (bool fractional : {false, true})
+  {
+    auto system = makeSwappingSystem(0, fractional);
+    system.tmmc.maxMacrostate = 20;
+    ParallelTMMC simulation(system, {300.0}, parameters);
+    simulation.setup();
+    simulation.windowTravelTests.resize(2);
+    simulation.windowTravelTests[0].failedTests = 1;
+    for (auto& walker : simulation.systems)
+    {
+      auto& m = walker.tmmc;
+      std::ranges::fill(m.cmatrix, double3(500, 0, 500));
+      for (std::size_t n = 15; n < 20; ++n)
+        m.cmatrix[m.chainIndex(n, m.lastLambdaBin())] = double3(500, 500, 0);
+    }
+    simulation.systems[1].numberOfIntegerMoleculesPerComponent[0] = 18;
+    simulation.refineWindows(100);
+    const auto& lower = simulation.systems[0].tmmc;
+    const auto& upper = simulation.systems[1].tmmc;
+    EXPECT_EQ(lower.maxMacrostate, 16uz);
+    EXPECT_EQ(upper.minMacrostate, 14uz);
+    EXPECT_EQ(upper.maxMacrostate, 20uz);
+    EXPECT_EQ(upper.cmatrix.size(), 6uz * upper.lambdaBinCount() + 1uz);
+  }
+}
+
+TEST(PARALLEL_TMMC_CONVERGED_BIAS, fractional_split_moves_the_cut_to_keep_coupled_walkers_below_the_wall)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_fractional_cut"));
+  auto parameters = makeParameters();
+  parameters.automaticWindows = parameters.automaticEquilibration = true;
+  parameters.numberOfEquilibrationCycles = 4000;
+  ParallelTMMC simulation(makeSwappingSystem(0, true), {300.0}, parameters);
+  simulation.setup();
+  simulation.windowTravelTests.resize(2);
+  for (auto& walker : simulation.systems)
+  {
+    walker.numberOfIntegerMoleculesPerComponent[0] = 6;
+    walker.components[0].lambdaGC.currentBin = 2;
+    walker.tmmc.numberOfSteps = 1000uz * simulation.numberOfStepsPerCycle;
+  }
+  simulation.refineWindows(999);
+  EXPECT_EQ(simulation.systems[0].tmmc.maxMacrostate, 8uz);
+  simulation.refineWindows(1000);
+  EXPECT_EQ(simulation.systems[0].tmmc.maxMacrostate, 7uz);
+  EXPECT_EQ(simulation.systems[1].tmmc.minMacrostate, 5uz);
+  EXPECT_EQ(simulation.outputJson["output"]["tmmc"]["windowSplits"][0]["preferredCut"], 4uz);
+}
+
+TEST(PARALLEL_TMMC_CONVERGED_BIAS, failed_travel_corrects_only_the_tested_bias_before_retrying)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_recovery"));
+  auto parameters = makeParameters();
+  parameters.automaticEquilibration = true;
+  parameters.requiredWindowCrossings = 1000;
+  parameters.windowTestCycles = 2;
+  for (bool fractional : {false, true})
+  {
+    ParallelTMMC simulation(makeSwappingSystem(0, fractional), {300.0}, parameters);
+    simulation.setup();
+    simulation.windowTravelTests.resize(2);
+    auto& test = simulation.windowTravelTests[0];
+    auto& m = simulation.systems[0].tmmc;
+    m.wangLandauFactor = parameters.wangLandauTarget / 4.0;
+    std::ranges::fill(m.wangLandauHistogram, 1000.0);
+    const auto stage = ParallelTMMC::SimulationStage::Equilibration;
+    simulation.performWalkerCycle(0, stage, 0, 1);
+    ASSERT_TRUE(test.biasHeld);
+    EXPECT_EQ(std::accumulate(m.wangLandauHistogram.begin(), m.wangLandauHistogram.end(), 0.0), 0.0);
+    const auto before = m.bias;
+    simulation.performWalkerCycle(0, stage, 0, 2);
+    EXPECT_EQ(before, m.bias);
+    simulation.performWalkerCycle(0, stage, 0, 3);
+    EXPECT_FALSE(test.biasHeld);
+    EXPECT_EQ(test.failedTests, 1uz);
+    EXPECT_EQ(m.wangLandauFactor, parameters.wangLandauTarget);
+    EXPECT_NE(before, m.bias);
+    for (std::size_t i = 0; i < before.size(); ++i)
+      EXPECT_LE(std::abs(m.bias[i] - before[i]), std::log(2.0) + 1e-12);
+    EXPECT_EQ(simulation.walkerJsons[0]["biasRecoveries"].size(), 1uz);
+    EXPECT_FALSE(simulation.walkerJsons[1].contains("biasRecoveries"));
+    simulation.performWalkerCycle(0, stage, 0, 4);
+    simulation.performWalkerCycle(0, stage, 0, 5);
+    EXPECT_TRUE(test.biasHeld);
+    EXPECT_EQ(test.testCycles, 4uz);
+    EXPECT_EQ(test.crossings, 0uz);
+    // At the stage limit there is no chance to test a new bias.
+    const auto lastBias = m.bias;
+    for (std::size_t cycle = 47; cycle <= 50; ++cycle)
+      simulation.performWalkerCycle(0, stage, 0, cycle);
+    EXPECT_EQ(test.failedTests, 2uz);
+    EXPECT_EQ(lastBias, m.bias);
+    EXPECT_EQ(simulation.walkerJsons[0]["biasRecoveries"].size(), 1uz);
   }
 }
 

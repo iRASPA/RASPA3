@@ -23,7 +23,7 @@ export struct NitrogenBETAutoSetupResult
 export NitrogenBETAutoSetupResult applyNitrogenBETAutoSetup(System& templateSystem, double temperature,
                                                             std::size_t numberOfThreads,
                                                             std::size_t scoutMaximumCycles, bool planPressures,
-                                                            bool scoutFillingCeiling);
+                                                            bool scoutFillingCeiling, bool useTMMCTail = false);
 
 /// Re-pin the auto WHAM pressure ladder from a pre-isotherm Type I fit (Langmuir,
 /// Langmuir–Freundlich, or Toth): Fisher overlap on a 2× equal-log skeleton.

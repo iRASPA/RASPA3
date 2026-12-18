@@ -258,11 +258,14 @@ export struct NitrogenBETFillingCeiling
   std::size_t maxMacrostate{0};   ///< Ceiling placed just above the plateau loading.
   double meanOccupancy{0.0};      ///< Plateau mean occupancy [molecules in the simulation cell].
   double standardDeviation{0.0};  ///< Plateau standard deviation.
-  std::size_t peakOccupancy{0};   ///< Highest occupancy seen (not used to place the ceiling).
+  std::size_t peakOccupancy{0};   ///< Highest occupancy seen during the scout.
   std::size_t cycles{0};          ///< Scout cycles run.
   bool converged{false};          ///< True when the loading plateaued before the cycle cap.
   std::size_t gurvichCap{0};      ///< Hard upper bound (helium-void Gurvich, else V / v_L).
   double saturationPressure{0.0}; ///< P0 used for the scout [Pa].
+
+  /// Set a TMMC ceiling from four consecutive scout blocks if their means agree.
+  bool applyStableTMMCTail(const std::array<double, 4>& means, const std::array<double, 4>& secondMoments);
 };
 
 export Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const NitrogenBETFillingCeiling& ceiling);
@@ -273,7 +276,8 @@ export Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, Nitro
 /// be free to fill past the default maxMacrostate of 100).
 /// \p maximumCycles is forwarded to the occupancy scout (default 15000).
 export NitrogenBETFillingCeiling scoutNitrogenBETFillingCeiling(System system,
-                                                                std::size_t maximumCycles = 15000);
+                                                                std::size_t maximumCycles = 15000,
+                                                                bool useTMMCTail = false);
 
 /// Write the P0 scout and chosen filling ceiling to a report stream.
 export void writeNitrogenBETFillingCeiling(std::ostream& stream, const NitrogenBETFillingCeiling& ceiling);

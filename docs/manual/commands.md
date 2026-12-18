@@ -1581,8 +1581,10 @@ reported separately at the end of the simulation.
     Cap on the unbiased GCMC occupancy scouts used when `"ComputeBET"` places
     the auto filling ceiling (`"MacroStateMaximumNumberOfMolecules": "auto"`)
     and when WHAM scouts Langmuir-coverage probes for the pressure ladder.
-    Scouts still stop early once the loading plateaus (three successive
-    1000-cycle blocks). Default: `15000`.
+    Scouts can stop early once the loading plateaus. The
+    [ParallelTMMC driver](\ref driver_parallel_tmmc) also checks for drift
+    across the last four 1000-cycle blocks when placing a ceiling for one
+    temperature up to P0. Default: `15000`.
 
 -   `"ComputeBET" : boolean`\
     For `"SimulationType" : "ReweightedHistogram"` and `"ParallelTMMC"`: after
