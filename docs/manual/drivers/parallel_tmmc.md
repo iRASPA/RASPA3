@@ -16,7 +16,7 @@ A flat-histogram walk over a range of \f$\Delta N\f$ macrostates is a random
 walk in \f$N\f$. The time to cross the range once grows as
 \f$\Delta N^2\f$, and the estimate of \f$\Pi\f$ needs many crossings. Dividing
 the range into \f$W\f$ windows of width \f$\Delta N/W\f$ reduces the crossing
-time of each walker by \f$W^2\f$, and the walkers run at the same time. Even
+time of each walker by \f$W^2\f$, and the walkers can run concurrently. Even
 on one processor the total work to cross all windows is a factor \f$W\f$
 smaller.
 
@@ -69,6 +69,8 @@ pressure range that covers the isotherm of interest.
 {
   "SimulationType": "ParallelTMMC",
   "NumberOfThreads": 16,
+  "TMMCNumberOfWalkers": 32,
+  "TMMCAdaptiveWalkers": true,
   "NumberOfWindows": "auto",
   "TMMCMinimumWalkersPerWindow": 2,
   "NumberOfEquilibrationCycles": "auto",
@@ -84,13 +86,23 @@ A numeric `NumberOfWindows` requests that many overlapping windows per
 temperature. Each has `TMMCMinimumWalkersPerWindow` walkers (default 1)
 with separate random streams, weights and collection matrices. Each walker
 starts at its lower bound and attempts as many moves per cycle as the global
-maximum molecule count. Every walker uses a thread.
+maximum molecule count. Set `NumberOfThreads` to cap the number of walkers
+that advance concurrently. Numeric windows without an explicit thread count
+retain one worker thread per walker.
 
-With `"NumberOfWindows": "auto"`, the driver divides `NumberOfThreads` by
-the number of temperatures and the minimum walkers per window, rounding
-down. It limits this count to the number of increments in the range and
-places more boundaries at high loading. With a fixed equilibration length,
-these windows keep their original bounds.
+With `"NumberOfWindows": "auto"`, `TMMCNumberOfWalkers` sets the total
+walker budget across all temperatures. It must be divisible by the number of
+temperatures times `TMMCMinimumWalkersPerWindow`. If omitted, the driver uses
+`NumberOfThreads`, rounding down to whole groups. The macrostate span limits
+the number of groups per temperature to the number of increments. With a
+fixed equilibration length, the driver places more boundaries at high loading
+and keeps those bounds.
+
+The example queues 32 primary walkers on 16 threads for a sufficiently wide
+range. The JSON `initialization.logicalWalkers` and `initialization.workerThreads`
+give the actual counts. Each walker stores its own configuration and statistics.
+Increasing the walker count can increase memory use and wall time at a fixed
+thread count. Budget for the extra work when comparing runs.
 
 ### Automatic filling ceiling
 
@@ -122,10 +134,9 @@ An explicit maximum bypasses this scout.
 
 With both windows and equilibration set to `"auto"`, several groups of
 walkers start on each wider interval. For a sufficiently wide range, the
-16-thread example above starts with two intervals of eight walkers each.
-Either interval can split into two windows of four walkers. If one of
-these still mixes slowly, it can split again into windows of two walkers.
-Other intervals keep their bounds. Splitting uses no additional threads.
+example above starts with four intervals of eight walkers each. An
+interval can split several times, down to two walkers per child.
+Splitting uses no additional threads.
 
 At a Wang–Landau check, a failed test with zero crossings or two failed
 tests can trigger a split. After a quarter of the equilibration budget,
@@ -141,6 +152,17 @@ The driver sorts the configurations by molecule count and λ bin, moving
 the cut as needed to keep every configuration inside its new window.
 The children share two increments. If either child would need the full
 parent range, the driver retries at a later check.
+
+With `TMMCAdaptiveWalkers` enabled (the default), the driver compares
+feasible whole-group allocations and minimizes the larger estimated
+difficulty per group, including the overlap. For example, a split may
+give two walkers to one child and six to the other. Walkers that pass
+their fixed-bias test pause at a synchronization point. If a window at
+the minimum fails its test, a neighbouring window can lend a passed
+group while keeping at least one passed group. The transferred walkers
+start from the receiving window's configurations and biases with their
+own random streams and fresh tests. The driver records these transfers
+in `output.tmmc.walkerTransfers`.
 
 Each child keeps the relevant part of each walker's learned bias. Counts
 and crossing tests restart after a split. `output.tmmc.windowSplits` records
@@ -287,6 +309,28 @@ This keeps dilute states sampling even when a dense window also needs
 more crossings. The estimate only guides scheduling. The convergence
 test still uses the jackknife error of the full reweighted loading.
 
+When fewer primary walkers need to run than there are worker threads,
+`TMMCAdaptiveWalkers` can use spare slots for extra trajectories at the
+same temperature. It prioritizes windows with larger estimated contributions
+to the loading error. Each helper starts with the target's configuration and
+frozen bias and a separate random stream. It must pass the fixed-bias crossing
+test. The driver discards every warm-up batch through the one in which the
+helper passes. Starting a helper requires at least two batches remaining.
+
+Only subsequent complete batches enter the pooled TMMC estimates and visit
+histogram. Each trajectory contributes consecutive samples to equal-duration
+jackknife blocks. Per-walker files, property averages, crossing requirements
+and individual coverage checks still refer to the primary walkers. Helpers
+cannot qualify a trapped primary walker. The JSON `output.tmmc` records
+`helperAssignments`, `helperWarmupSteps` and retained `helperSteps`.
+The files `tmmc/helper_statistics_w<ID>.parallel_tmmc.txt` give the
+additional chain rows and visits grouped by the target's global walker ID.
+Helpers use additional memory and CPU time within the same thread limit.
+
+Set `TMMCAdaptiveWalkers` to `false` for a control with balanced splits,
+no group transfers, no early equilibration pauses and no production helpers.
+The thread limit, automatic production checks and primary pauses still apply.
+
 All walkers at that temperature resume if any required distribution is
 disconnected, the upper boundary probability is too high, or a failing
 pressure has no identifiable contributing increment.
@@ -408,15 +452,13 @@ one state point.
   exceed the liquid peak (or the saturation loading); otherwise the isotherms
   saturate artificially.
 - **The number of windows.** More windows shorten the equilibration, but each
-  window must still be crossed many times, and each is a thread.
+  window must still be crossed many times.
 
 ## Limits
 
 - Use one system with one tracked adsorbate.
-- For numeric windows, budget one thread per temperature, window and replica
-  combination.
 - Binary checkpoints preserve the windows, exchange counters, active walkers,
-  block data and travel tests. Use `WriteBinaryRestartEvery` to save them
+  helper trajectories, block data and travel tests. Use `WriteBinaryRestartEvery` to save them
   and `RestartFromBinaryFile` to resume.
 
 ## References

@@ -408,6 +408,20 @@ def parallel_ideal(binary, source, modern, work, env):
     assert errors["fractional"] < 1e-9 and errors["direct"] < 0.35, (increments, errors)
     assert stats["productionChecks"][0]["maxRelativeLoadingError"] < 1e-9
 
+    # Changing the worker pool leaves the same four trajectories and exchanges.
+    pooled = work.with_name("parallel-ideal-pooled")
+    pooled.mkdir()
+    for path in work.glob("*.json"):
+        shutil.copyfile(path, pooled / path.name)
+    write_json(pooled / "simulation.json", dict(deck, NumberOfThreads=2, TMMCNumberOfWalkers=4))
+    native(binary, pooled, env)
+    pooled_output = read_json(pooled / "output/output.parallel_tmmc.json")
+    assert pooled_output["initialization"]["workerThreads"] == 2
+    assert pooled_output["initialization"]["logicalWalkers"] == 4
+    assert stats == pooled_output["output"]["tmmc"]
+    for path in (work / "tmmc").glob("*.txt"):
+        assert path.read_bytes() == (pooled / "tmmc" / path.name).read_bytes()
+
     # Plain CFCMC selects the direction in a separate move implementation.
     plain = work.with_name("parallel-ideal-cfcmc")
     plain.mkdir()
@@ -485,13 +499,79 @@ def parallel_grid(binary, source, modern, work, env):
     return {"cycles": [u["cycle"] for u in updates], "final_grid": updates[-1]["grid"], "uniform_control": True}
 
 
+def parallel_helpers(binary, source, modern, work, env):
+    """Retain the dilute window and checkpoint extra trajectories mid-batch."""
+    get_deck(work, source, modern, "legacy")
+    ff = read_json(work / "force_field.json")
+    ff["SelfInteractions"][0]["parameters"] = [158.5, 3.73]
+    write_json(work / "force_field.json", ff)
+    deck = read_json(work / "simulation.json")
+    system = deck["Systems"][0]
+    system.pop("MacroStateUseBias", None)
+    system.pop("ExternalTemperature")
+    system.update(ExternalTemperatures=[300.0], BoxLengths=[25.0] * 3, ExternalPressure=1e6,
+                  MacroStateMaximumNumberOfMolecules=14)
+    component = deck["Components"][0]
+    component.pop("SwapConventionalProbability")
+    component.update(CreateNumberOfMolecules=0, IdealGasRosenbluthWeight=1.0,
+                     TranslationProbability=0.5, ReinsertionProbability=0.5, SwapProbability=3.0)
+    deck.update(SimulationType="ParallelTMMC", NumberOfWindows="auto", NumberOfThreads=4,
+                TMMCMinimumWalkersPerWindow=2, NumberOfBlocks=5, TMMCAdaptiveWalkers=True,
+                ReweightingPressureRange=[5000, 20000], ReweightingNumberOfPressures=10,
+                NumberOfInitializationCycles=50, NumberOfEquilibrationCycles=12000,
+                NumberOfProductionCycles="auto", TMMCMaximumProductionCycles=50000,
+                TMMCTargetRelativeLoadingError=0.005, ParallelTemperingSwapEvery=100,
+                WriteBinaryRestartEvery=7500, PrintEvery=10000, RandomSeed=77)
+    integer = check_helper_restart(binary, deck, work, env)
+    mixed = work.with_name("parallel-helpers-mixed")
+    mixed.mkdir()
+    for path in work.glob("*.json"):
+        shutil.copyfile(path, mixed / path.name)
+    component.update(CFCMC_CBMC_SwapProbability=4.0, FractionalReinsertionProbability=2.0)
+    deck.update(NumberOfLambdaBins=6, TMMCTargetRelativeLoadingError=0.00015)
+    return {"integer": integer, "mixed": check_helper_restart(binary, deck, mixed, env)}
+
+
+def check_helper_restart(binary, deck, work, env):
+    write_json(work / "simulation.json", deck)
+    native(binary, work, env)
+    output = read_json(work / "output/output.parallel_tmmc.json")
+    stats = output["output"]["tmmc"]
+    assert stats["helperSteps"] > 0 and stats["helperWarmupSteps"] > 0
+    assert any(event["event"] == "ready" for event in stats["helperAssignments"])
+    primary_cycles = sum(w["cycles"] for w in stats["productionTravel"])
+    assert output["output"]["numberOfSteps"] == primary_cycles * 14 + stats["helperSteps"]
+    visits = 0
+    for path in (work / "tmmc").glob("helper_statistics_w*.parallel_tmmc.txt"):
+        labels, rows = matrix(work, path.name)
+        visits += sum(row[labels.index("histogram")] for row in rows)
+        if stats["transitionEstimator"] == "directional":
+            for row in rows:
+                assert math.isclose(sum(row[2:5]), sum(row[-2:]), rel_tol=1e-10), row
+    assert visits == stats["helperSteps"]
+
+    resumed = work.with_name(work.name + "-resumed")
+    resumed.mkdir()
+    for path in work.glob("*.json"):
+        shutil.copyfile(path, resumed / path.name)
+    shutil.copyfile(work / "restart_data.bin.prev", resumed / "source.bin")
+    write_json(resumed / "simulation.json", dict(deck, RestartFromBinaryFile=True,
+                                                 BinaryRestartFileName="source.bin", RandomSeed=50235))
+    native(binary, resumed, env)
+    assert stats == read_json(resumed / "output/output.parallel_tmmc.json")["output"]["tmmc"]
+    for path in (work / "tmmc").glob("*.txt"):
+        assert path.read_bytes() == (resumed / "tmmc" / path.name).read_bytes()
+    return {"helper_steps": stats["helperSteps"], "warmup_steps": stats["helperWarmupSteps"],
+            "identical_restart": True}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     cases = ("legacy", "fixed", "cbmc-fixed", "mixed", "adaptive", "coordinates", "cation",
-             "parallel-coordinates", "parallel-ideal", "parallel-grid")
+             "parallel-coordinates", "parallel-ideal", "parallel-grid", "parallel-helpers")
     parser.add_argument("--cases", nargs="+", choices=cases + ("mbx-fixed", "mbx-mixed", "mbx-cbmc-mixed"),
                         default=cases)
     args = parser.parse_args()
@@ -505,7 +585,9 @@ def main():
     for kind in args.cases:
         work = args.output / kind
         work.mkdir()
-        if kind == "parallel-grid":
+        if kind == "parallel-helpers":
+            results["cases"][kind] = parallel_helpers(binary, source, modern, work, env)
+        elif kind == "parallel-grid":
             results["cases"][kind] = parallel_grid(binary, source, modern, work, env)
         elif kind == "parallel-ideal":
             results["cases"][kind] = parallel_ideal(binary, source, modern, work, env)

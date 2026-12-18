@@ -546,15 +546,12 @@ reported separately at the end of the simulation.
     component is declared. The macrostate range
     `"MacroStateMinimumNumberOfMolecules"` to
     `"MacroStateMaximumNumberOfMolecules"` is split into `"NumberOfWindows"`
-    overlapping windows, and the system
-    is replicated into one walker per (temperature, window) pair of the
-    ladder `"ExternalTemperatures"` × windows (a single
-    `"ExternalTemperature"` gives a one-temperature run). A cycle is a fixed
-    number of Monte Carlo moves equal to the global
-    `"MacroStateMaximumNumberOfMolecules"` (not the current occupancy or the
-    window width), so every walker does the same amount of work per cycle.
-    Every walker runs
-    grand-canonical Monte Carlo in its own thread with its own random-number
+    overlapping windows. Each temperature and window pair receives at
+    least `"TMMCMinimumWalkersPerWindow"` replicas. Supply
+    `"ExternalTemperatures"` for a ladder or `"ExternalTemperature"` for
+    one temperature. Every active walker attempts as many Monte Carlo moves
+    per cycle as the global `"MacroStateMaximumNumberOfMolecules"`.
+    Each walker runs grand-canonical Monte Carlo with its own random-number
     stream. It learns a Wang-Landau bias during initialization and
     equilibration, then keeps that bias fixed throughout production.
     Each walker starts inside its window. CBMC grows molecules up to the
@@ -633,9 +630,9 @@ reported separately at the end of the simulation.
     crosses the vapor-liquid gap by construction — no starting configuration
     tricks are needed.
 
-    The driver spawns one worker thread per walker (plain C++ threads) — with N_T temperatures and N_W windows that is N_T × N_W
-    threads, so size the grid to the machine. Leave `"NumberOfThreads"` at
-    its default of `1` so the per-energy-evaluation thread pool stays serial.
+    Set `"NumberOfThreads"` to limit the number of walkers advancing at once.
+    With numeric windows, omitting it keeps one worker thread per walker.
+    With automatic windows, `"TMMCNumberOfWalkers"` can exceed the thread count.
     More windows shorten the equilibration (each walker only needs to flatten
     its own window) but every window must still be crossed many times for a
     reliable stitched distribution.
@@ -1617,9 +1614,24 @@ reported separately at the end of the simulation.
     as TMMC N_max and as the WHAM cycle length (length capped by
     `"BETScoutMaximumCycles"`). Default: `false`.
 
--   `"NumberOfWindows" : integer`\
-    The number of overlapping macrostate windows for `"ParallelTMMC"`.
-    Each temperature and window pair has one walker. The default is `1`.
+-   `"NumberOfWindows" : integer or "auto"`\
+    The number of overlapping macrostate windows per temperature for
+    `"ParallelTMMC"`. The default is `1`. With `"auto"`, the driver derives
+    a window budget from the walker count and the macrostate range.
+
+-   `"TMMCMinimumWalkersPerWindow" : integer`\
+    The minimum number of independent walkers in each window. Default is `1`.
+
+-   `"TMMCNumberOfWalkers" : integer`\
+    Total primary walker budget for automatic windows. Supply a positive
+    multiple of the temperature count times `"TMMCMinimumWalkersPerWindow"`.
+    The default uses `"NumberOfThreads"` rounded down to whole replica groups.
+
+-   `"TMMCAdaptiveWalkers" : boolean`\
+    Enables unequal splits and transfers between automatic windows during
+    automatic equilibration, pauses walkers that have passed their tests,
+    and uses spare threads for extra sampling during automatic production.
+    The default is `true`. See [Parallel TMMC](\ref driver_parallel_tmmc).
 
 -   `"TMMCUpdateEvery" : integer`\
     In `"ParallelTMMC"` this sets the number of Monte Carlo steps between

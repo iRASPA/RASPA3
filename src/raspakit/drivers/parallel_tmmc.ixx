@@ -27,7 +27,7 @@ import isotherm_bet;
  * The single declared system is replicated into one walker per
  * (temperature, window) pair of the ladder 'ExternalTemperatures' x windows (a single
  * 'ExternalTemperature' gives a one-temperature run); every walker runs grand-canonical Monte
- * Carlo in its own thread, confined to its window. Its Wang-Landau bias is fixed during
+ * Carlo in its own window on a bounded set of worker threads. Its Wang-Landau bias is fixed during
  * production. The collection matrix records the unbiased acceptance
  * probabilities of all attempted insertions/deletions - also those rejected at the window bounds -
  * so the collection matrices of the windows of one temperature simply add up, and the macrostate
@@ -89,6 +89,8 @@ export struct ParallelTMMCParameters
   std::size_t swapEvery{0};
   double targetRelativeLoadingError{0.01};
   bool optimizeLambda{true};
+  bool adaptiveWalkers{true};
+  std::size_t numberOfThreads{0};  ///< Zero selects one worker per logical walker.
 };
 
 /**
@@ -207,8 +209,8 @@ export struct ParallelTMMC
   ParallelTMMC(System templateSystem, std::vector<double> temperatures,
                ParallelTMMCParameters parameters = {});
 
-  /// Version 3 adds adaptive window, exchange and production state.
-  std::uint64_t versionNumber{3};
+  /// Version 4 adds the scheduling policy and supplemental production trajectories.
+  std::uint64_t versionNumber{4};
 
   RandomNumber random;  ///< Random number generator (seeding).
 
@@ -233,9 +235,28 @@ export struct ParallelTMMC
   std::size_t swapEvery{0};
   double targetRelativeLoadingError{0.01};
   bool optimizeLambda{true};
+  bool adaptiveWalkers{true};
+  std::size_t numberOfThreads{0};  ///< Zero selects one worker per logical walker.
 
   std::vector<WindowTravelTest> productionTravel;
-  std::vector<std::size_t> activeWalkers;  ///< A paused walker still joins every barrier.
+  std::vector<std::size_t> activeWalkers;
+  // A paused slot can run an extra trajectory. The original walker and its
+  // production history stay intact, ready to resume in their own window.
+  struct ProductionHelper
+  {
+    std::size_t slot{}, target{};
+    WindowTravelTest travel{};
+    RandomNumber rng;
+    System system;
+    std::size_t series{};  ///< One-based index, zero until the first retained snapshot.
+  };
+  std::vector<ProductionHelper> helpers;
+  // Chronological raw counts per helper trajectory. Only full batches
+  // following a separate fixed-bias crossing test contribute to the estimator.
+  std::vector<std::size_t> helperTargets;
+  std::vector<std::vector<std::vector<double3>>> helperBlocks;
+  std::vector<std::vector<std::size_t>> helperHistograms;
+  std::size_t helperSteps{}, helperWarmupSteps{};
   bool productionConverged{false};
   std::size_t exchangeAttempts{0};
   std::size_t exchangeAccepted{0};
@@ -271,15 +292,11 @@ export struct ParallelTMMC
   /// continues that stage from this cycle.
   std::size_t cyclesCompletedThisStage{0};
 
-  /// The end-of-cycle count communicated by the worker threads to the barrier completion
-  /// (written by walker 0 before arriving; read while all threads are parked). Not serialized.
-  std::atomic<std::size_t> checkpointCycle{0};
-
   std::vector<double> temperatures;  ///< The temperature ladder [K].
   double referencePressure;          ///< The reference pressure ('ExternalPressure') [Pa].
   std::size_t numberOfTemperatures;  ///< Number of temperatures in the ladder.
   std::size_t numberOfWindows;       ///< Number of macrostate windows per temperature.
-  std::size_t numberOfWalkers;       ///< One thread per temperature, window and independent replica.
+  std::size_t numberOfWalkers;       ///< Total logical walkers over temperatures, windows and replicas.
 
   std::size_t minMacrostate;  ///< Global minimum macrostate (molecule count).
   std::size_t maxMacrostate;  ///< Global maximum macrostate (molecule count).
@@ -338,11 +355,15 @@ export struct ParallelTMMC
     return temperatureIndex * walkersPerTemperature() + slot;
   }
 
-  /// Split failing windows using the configurations and threads already in their parent.
+  std::size_t workerCount() const { return numberOfThreads ? std::min(numberOfThreads, numberOfWalkers) : numberOfWalkers; }
+  void scheduleHelpers(std::size_t completedCycles, bool canStart, std::span<const double> priority);
+  void collectHelpers(std::size_t block);
+  void performHelperCycle(ProductionHelper& helper, std::size_t block);
+  /// Split failing windows using the configurations already in their parent.
   void refineWindows(std::size_t completedCycles);
   void refineLambdaGrid(std::size_t completedCycles);
   void exchangeWindows(std::size_t completedCycles);
-  bool checkProduction(std::size_t completedCycles);
+  bool checkProduction(std::size_t completedCycles, std::span<double> priority = {});
   std::vector<double3> productionBlock(std::size_t walker, std::size_t block) const;
   std::vector<double> pooledLogPi(std::size_t temperature, std::optional<std::size_t> block,
                                   bool leaveOut, bool report = false, std::vector<std::size_t>* disagreements = nullptr);
@@ -370,8 +391,7 @@ export struct ParallelTMMC
   std::vector<std::size_t> untravelledWalkers() const;
 
   /**
-   * \brief Runs one simulation stage: every walker in its own thread (the walkers are fully
-   *        independent; the threads only join at the end of the stage).
+   * \brief Runs one stage with a bounded worker pool and deterministic synchronization points.
    */
   void runStage(SimulationStage stage, std::size_t numberOfCycles);
 

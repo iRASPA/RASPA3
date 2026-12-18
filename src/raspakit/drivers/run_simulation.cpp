@@ -211,6 +211,9 @@ void runSimulation(InputReader& inputReader)
         readBinaryRestartFile(parallel_tmmc, inputReader.restartFromBinaryFileName);
         applyInputDevices(parallel_tmmc.systems);
       }
+      // Preparation can use the general pool. During sampling the walker
+      // scheduler owns the thread budget, including for framework CBMC.
+      pool.init(1uz, ThreadPool::ThreadingType::Serial);
       parallel_tmmc.run();
       break;
     }

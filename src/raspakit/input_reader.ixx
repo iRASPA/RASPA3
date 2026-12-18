@@ -181,11 +181,14 @@ export struct InputReader
 
   /// Parallel TMMC: the macrostate range [MacroStateMinimumNumberOfMolecules,
   /// MacroStateMaximumNumberOfMolecules] is split into this many windows sharing their endpoints;
-  /// one walker (thread) is run per (temperature, window) pair.
+  /// automatic windows use the logical walker budget, defaulting to the thread count.
   std::size_t tmmcNumberOfWindows{1};
   bool tmmcAutomaticWindows{false};
   bool tmmcAutomaticProduction{false};
   std::size_t tmmcMinimumWalkersPerWindow{1};
+  std::optional<std::size_t> tmmcNumberOfWalkers;
+  bool tmmcExplicitThreadCount{false};
+  bool tmmcAdaptiveWalkers{true};
   std::size_t tmmcSwapEvery{0};
   double tmmcTargetRelativeLoadingError{0.01};
   bool tmmcOptimizeLambda{true};

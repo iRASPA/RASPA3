@@ -1139,7 +1139,7 @@ const std::set<std::string_view> integerValuedKeys = {
       "SampleMSDEvery", "SampleMoleculeBackboneEvery", "SampleMoleculePropertiesEvery", "SampleMoleculeShapeEvery",
       "SampleMovieEvery", "SampleNumberOfMoleculesEvolutionEvery", "SampleNumberOfMoleculesHistogramEvery",
       "SamplePolymerChainsEvery", "SampleRDFEvery", "SampleReweightingEvery", "SampleTrajectoryEvery",
-      "SampleVACFEvery", "SampleVolumeEvolutionEvery", "StartingBead", "TMMCUpdateEvery", "TMMCMinimumWalkersPerWindow", "TMMCMaximumProductionCycles", "TerminationEvents",
+      "SampleVACFEvery", "SampleVolumeEvolutionEvery", "StartingBead", "TMMCUpdateEvery", "TMMCMinimumWalkersPerWindow", "TMMCMaximumProductionCycles", "TMMCNumberOfWalkers", "TerminationEvents",
       "ThermostatChainLength", "TrajectoriesPerConfiguration", "UpperLimitNumberOfMoleculesHistogram",
       "WHAMIterations", "WhamMaximumIterations", "WriteBinaryRestartEvery", "WriteConventionalRDFEvery",
       "WriteDensityGridEvery", "WriteEndToEndACFEvery", "WriteEnergyHistogramEvery", "WriteLammpsDataEvery",
@@ -1668,7 +1668,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           "[Input reader]: 'NumberOfWindows' must be a positive integer or 'auto' for ParallelTMMC\n");
   }
   for (const char* key : {"TMMCMinimumWalkersPerWindow", "TMMCTargetRelativeLoadingError",
-                          "TMMCMaximumProductionCycles", "TMMCOptimizeLambda"})
+                          "TMMCMaximumProductionCycles", "TMMCOptimizeLambda", "TMMCNumberOfWalkers",
+                          "TMMCAdaptiveWalkers"})
   {
     if (parsed_data.contains(key) && !parallelTMMC)
       throw std::runtime_error(std::format("[Input reader]: '{}' requires ParallelTMMC\n", key));
@@ -1680,6 +1681,23 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       throw std::runtime_error(std::format("[Input reader]: '{}' must be a positive integer\n", key));
     return value.get<std::size_t>();
   };
+  if (parsed_data.contains("TMMCNumberOfWalkers"))
+  {
+    if (!tmmcAutomaticWindows)
+      throw std::runtime_error("[Input reader]: TMMCNumberOfWalkers requires automatic windows");
+    tmmcNumberOfWalkers = positiveCount("TMMCNumberOfWalkers");
+  }
+  if (parsed_data.contains("TMMCAdaptiveWalkers"))
+  {
+    if (!parsed_data["TMMCAdaptiveWalkers"].is_boolean())
+      throw std::runtime_error("[Input reader]: TMMCAdaptiveWalkers must be a boolean");
+    tmmcAdaptiveWalkers = parsed_data["TMMCAdaptiveWalkers"].get<bool>();
+  }
+  if (parallelTMMC && parsed_data.contains("NumberOfThreads"))
+  {
+    positiveCount("NumberOfThreads");
+    tmmcExplicitThreadCount = true;
+  }
   if (parsed_data.contains("TMMCMinimumWalkersPerWindow"))
     tmmcMinimumWalkersPerWindow = positiveCount("TMMCMinimumWalkersPerWindow");
   if (parsed_data.contains("TMMCTargetRelativeLoadingError"))
@@ -7742,11 +7760,14 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         autoMacroStateMaximum ? 0uz : system.tmmc.maxMacrostate - system.tmmc.minMacrostate + 1;
     if (tmmcAutomaticWindows)
     {
-      const std::size_t perTemperature = numberOfThreads / std::max(1uz, parallelTemperingTemperatures.size());
+      const auto temperatures = std::max(1uz, parallelTemperingTemperatures.size());
+      const std::size_t perTemperature = tmmcNumberOfWalkers.value_or(numberOfThreads) / temperatures;
+      if (tmmcNumberOfWalkers && (*tmmcNumberOfWalkers % temperatures || perTemperature % tmmcMinimumWalkersPerWindow))
+        throw std::runtime_error("[Input reader]: TMMCNumberOfWalkers must give whole replica groups per temperature");
       tmmcNumberOfWindows = perTemperature / tmmcMinimumWalkersPerWindow;
       if (tmmcNumberOfWindows == 0uz)
         throw std::runtime_error(
-            "[Input reader]: 'NumberOfThreads' must allow at least TMMCMinimumWalkersPerWindow per temperature\n");
+            "[Input reader]: 'NumberOfThreads' or 'TMMCNumberOfWalkers' must allow TMMCMinimumWalkersPerWindow per temperature\n");
       if (!autoMacroStateMaximum) tmmcNumberOfWindows = std::min(tmmcNumberOfWindows, numberOfMacrostates - 1uz);
     }
     if (!autoMacroStateMaximum && tmmcNumberOfWindows > (numberOfMacrostates - 1))
@@ -7929,6 +7950,8 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::genera
     "TMMCUpdateEvery",
     "TMMCWangLandauTarget",
     "TMMCMinimumWalkersPerWindow",
+    "TMMCNumberOfWalkers",
+    "TMMCAdaptiveWalkers",
     "TMMCTargetRelativeLoadingError",
     "TMMCMaximumProductionCycles",
     "TMMCOptimizeLambda",

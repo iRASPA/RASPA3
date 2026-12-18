@@ -2217,6 +2217,27 @@ TEST(INPUT_READER_TMMC, parallel_adaptive_controls_and_decoupled_cbmc)
   EXPECT_TRUE(reader.tmmcAutomaticWindows);
   EXPECT_EQ(reader.tmmcNumberOfWindows, 4uz);
   EXPECT_EQ(reader.tmmcMinimumWalkersPerWindow, 2uz);
+  EXPECT_TRUE(reader.tmmcAdaptiveWalkers);
+  auto pooled = input;
+  pooled["NumberOfThreads"] = 2;
+  pooled["TMMCNumberOfWalkers"] = 8;
+  pooled["TMMCAdaptiveWalkers"] = false;
+  TemporaryInput poolInput(pooled, "pooled", workspace.path());
+  InputReader poolReader(poolInput.path().filename().string());
+  EXPECT_EQ(poolReader.numberOfThreads, 2uz);
+  EXPECT_EQ(poolReader.tmmcNumberOfWindows, 4uz);
+  EXPECT_FALSE(poolReader.tmmcAdaptiveWalkers);
+  for (int count : {0, 7})
+  {
+    auto bad = pooled;
+    bad["TMMCNumberOfWalkers"] = count;
+    EXPECT_FALSE(refusalOf(bad, std::format("walkers_{}", count), workspace.path()).empty());
+  }
+  auto numeric = pooled;
+  numeric["NumberOfWindows"] = 4;
+  EXPECT_FALSE(refusalOf(numeric, "numeric_windows", workspace.path()).empty());
+  pooled["TMMCAdaptiveWalkers"] = 1;
+  EXPECT_FALSE(refusalOf(pooled, "adaptive_type", workspace.path()).empty());
   EXPECT_EQ(reader.tmmcSwapEvery, 50uz);
   EXPECT_TRUE(reader.tmmcAutomaticProduction);
   EXPECT_EQ(reader.numberOfProductionCycles, 30000uz);
