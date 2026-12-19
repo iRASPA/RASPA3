@@ -95,6 +95,19 @@ export struct ParallelTMMCParameters
   std::size_t numberOfThreads{0};  ///< Zero selects one worker per logical walker.
 };
 
+/// Two independent estimates of ln[Pi(N+1)/Pi(N)] at the highest pressure.
+/// The index of the first increment is "lower". Missing links veto adaptation.
+export struct TMMCCeilingEstimate
+{
+  std::size_t proposal;
+  double boundaryProbability;
+  double tailEstimate;
+  double mean;
+};
+
+export std::optional<TMMCCeilingEstimate> tmmcEstimateCeiling(std::size_t lower, std::size_t floor,
+    std::size_t limit, std::span<const double> first, std::span<const double> second);
+
 /**
  * \brief The test of one window in an automatic equilibration: does its walker travel from end to end while the
  *        bias is held fixed, as in production?
@@ -211,8 +224,13 @@ export struct ParallelTMMC
   ParallelTMMC(System templateSystem, std::vector<double> temperatures,
                ParallelTMMCParameters parameters = {});
 
-  /// Version 5 adds the fractional identity exchange kernel and its production counts.
-  std::uint64_t versionNumber{5};
+  /// Version 6 preserves decisions pending between adaptive ceiling checks.
+  std::uint64_t versionNumber{6};
+  bool adaptiveCeiling{false};
+  bool denseScoutDone{false};
+  std::size_t ceilingFloor{0};
+  std::size_t ceilingLimit{0};
+  std::size_t previousCeilingProposal{0};
 
   RandomNumber random;  ///< Random number generator (seeding).
 
@@ -373,6 +391,9 @@ export struct ParallelTMMC
   void performHelperCycle(ProductionHelper& helper, std::size_t block);
   /// Split failing windows using the configurations already in their parent.
   void refineWindows(std::size_t completedCycles);
+  void prepareCeiling(const System& system);
+  void refineCeiling(std::size_t completedCycles);
+  void resizeCeiling(std::size_t upper, std::size_t completedCycles);
   void refineLambdaGrid(std::size_t completedCycles);
   void exchangeWindows(std::size_t completedCycles);
   bool checkProduction(std::size_t completedCycles, std::span<double> priority = {});

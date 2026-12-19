@@ -1633,6 +1633,13 @@ reported separately at the end of the simulation.
     and uses spare threads for extra sampling during automatic production.
     The default is `true`. See [Parallel TMMC](\ref driver_parallel_tmmc).
 
+-   `"TMMCAdaptiveCeiling" : boolean`\
+    Refine the automatic ceiling using integer CBMC swaps or λ transitions
+    during single-temperature BET equilibration. Defaults to `true`.
+    Requires automatic windows, pressure range and equilibration,
+    a converged saturation scout and at least two walkers.
+    See [Parallel TMMC](\ref driver_parallel_tmmc).
+
 -   `"TMMCTraceFractionalMolecule" : boolean`\
     Write the fractional probe position, loading, λ bin and move outcome
     after each primary ParallelTMMC production step. Default is `false`.

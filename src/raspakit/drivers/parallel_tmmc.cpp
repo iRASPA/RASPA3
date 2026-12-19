@@ -5,6 +5,7 @@ module parallel_tmmc;
 import std;
 
 import stringutils;
+import finite_value;
 import hardware_info;
 import archive;
 import graceful_shutdown;
@@ -477,6 +478,13 @@ ParallelTMMC::ParallelTMMC(InputReader& reader)
 
   initializeWalkers(std::move(templateSystem));
   numberOfStepsPerCycle = std::max(1uz, maxMacrostate);
+  if (reader.tmmcAdaptiveCeiling && computeBET && automaticEquilibration && automaticWindows &&
+      numberOfTemperatures == 1uz && nitrogenBETFillingCeiling && nitrogenBETPressurePlan &&
+      nitrogenBETFillingCeiling->converged && numberOfWalkers >= 2uz && minMacrostate == 0uz &&
+      (systems.front().tmmc.lambdaChain() ||
+       systems.front().components[systems.front().tmmcComponent()].mc_moves_probabilities.getProbability(
+           Move::Types::SwapCBMC) > 0.0))
+    prepareCeiling(systems.front());
 }
 
 ParallelTMMC::ParallelTMMC(System templateSystem, std::vector<double> temperatures_,
@@ -995,6 +1003,7 @@ void ParallelTMMC::setup()
 
     if (packing.has_value())
     {
+      adaptiveCeiling = false;
       maxMacrostate = packing.value();
       windowBoundaries = tmmcWindowBoundariesWithinPacking(windowBoundaries, maxMacrostate);
       numberOfWindows = windowBoundaries.size() - 1uz;
@@ -1060,6 +1069,8 @@ void ParallelTMMC::setup()
                         std::string(45, ' ')));
     std::print(stream, "Reference pressure:                          {:.5e} [Pa]\n", referencePressure);
     std::print(stream, "Macrostate range:                            [{}, {}] molecules\n", minMacrostate, maxMacrostate);
+    if (adaptiveCeiling)
+      std::print(stream, "Adaptive filling ceiling:                   active (scout floor {})\n", ceilingFloor);
     if (systems.front().tmmc.lambdaChain())
     {
       std::print(stream,
@@ -1111,10 +1122,13 @@ void ParallelTMMC::setup()
   outputJson["initialization"]["units"] = Units::jsonStatus();
   outputJson["initialization"]["temperatures"] = temperatures;
   outputJson["initialization"]["referencePressure"] = referencePressure;
-  outputJson["initialization"]["macrostateRange"] = std::vector<std::size_t>{minMacrostate, maxMacrostate};
-  outputJson["initialization"]["numberOfStepsPerCycle"] = numberOfStepsPerCycle;
+  if (!resumedFromBinaryRestart || !adaptiveCeiling)
+  {
+    outputJson["initialization"]["macrostateRange"] = std::vector<std::size_t>{minMacrostate, maxMacrostate};
+    outputJson["initialization"]["numberOfStepsPerCycle"] = numberOfStepsPerCycle;
+    outputJson["initialization"]["windowBoundaries"] = windowBoundaries;
+  }
   outputJson["initialization"]["numberOfLambdaBins"] = systems.front().tmmc.lambdaBinCount();
-  outputJson["initialization"]["windowBoundaries"] = windowBoundaries;
   outputJson["initialization"]["logicalWalkers"] = numberOfWalkers;
   outputJson["initialization"]["workerThreads"] = workerCount();
   outputJson["initialization"]["adaptiveWalkers"] = adaptiveWalkers;
@@ -1123,6 +1137,7 @@ void ParallelTMMC::setup()
   outputJson["initialization"]["walkersPerWindow"] = minimumWalkersPerWindow;
   outputJson["initialization"]["automaticWindows"] = automaticWindows;
   outputJson["initialization"]["automaticProduction"] = automaticProduction;
+  outputJson["initialization"]["adaptiveCeiling"] = adaptiveCeiling;
   if (!resumedFromBinaryRestart) outputJson["initialization"]["lambdaGrid"] = systems.front().tmmc.lambdaGrid;
   outputJson["initialization"]["directCBMC"] = !systems.front().tmmc.directCBMC.empty();
   outputJson["initialization"]["reweightingPressureRange"] =
@@ -1556,6 +1571,7 @@ void ParallelTMMC::refineWindows(std::size_t completedCycles)
           donor = target + replicas;
         else
           continue;
+        previousCeilingProposal = 0uz;
         for (std::size_t lane = 0; lane < replicas; ++lane)
         {
           const auto id = donor + lane;
@@ -1640,6 +1656,7 @@ void ParallelTMMC::refineWindows(std::size_t completedCycles)
       }
       if (!count) continue;
       const auto upperStart = lowerEnd - 2uz;
+      previousCeilingProposal = 0uz;
 
       // Move only configurations on the wrong side of the partition. This
       // is equilibration, and the children start fresh tests and statistics.
@@ -1662,6 +1679,7 @@ void ParallelTMMC::refineWindows(std::size_t completedCycles)
         m.maxMacrostate = id < first + count ? lowerEnd : hi;
         const auto offset = (m.minMacrostate - lo) * m.lambdaBinCount();
         m.initialize();
+        if (adaptiveCeiling && m.lambdaChain()) m.lambdaAttempts.assign(m.cmatrix.size(), double3{});
         std::copy_n(bias.begin() + static_cast<std::ptrdiff_t>(offset), m.bias.size(), m.bias.begin());
         m.clearStatisticsKeepBias();
         windowTravelTests[id] = {};
@@ -1784,6 +1802,11 @@ void ParallelTMMC::refineLambdaGrid(std::size_t completedCycles)
         }
       m.lambdaGrid = grid;
       m.initialize();
+      if (adaptiveCeiling)
+      {
+        previousCeilingProposal = 0uz;
+        m.lambdaAttempts.assign(m.cmatrix.size(), double3{});
+      }
       m.bias = std::move(bias);
       m.clearStatisticsKeepBias();
       m.wangLandauFactor = std::max(m.wangLandauFactor, 1.0 / 64.0);
@@ -1889,6 +1912,307 @@ std::pair<double, double> meanAndCeiling(const std::vector<double>& logPi, doubl
   return {moment / sum, weight / sum};
 }
 }  // namespace
+
+// The ceiling decision is made at the largest requested fugacity. Ratios
+// only need a connected high-N segment. Omitting lower states overestimates
+// the probability at its upper edge, which is conservative for a contraction.
+std::optional<TMMCCeilingEstimate> tmmcEstimateCeiling(std::size_t lower, std::size_t floor, std::size_t limit,
+                                                       std::span<const double> first, std::span<const double> second)
+{
+  const auto size = first.size();
+  if (size < 3uz || second.size() != size || lower > limit || size > limit - lower || floor > lower + size)
+    return std::nullopt;
+  const auto upper = lower + size;
+  std::array<std::vector<double>, 2> weights;
+  std::array<double, 2> totals{};
+  double mean = 0.0;
+  for (std::size_t lane = 0; lane < 2; ++lane)
+  {
+    auto& w = weights[lane];
+    w.push_back(0.0);
+    for (double x : (lane == 0 ? first : second))
+    {
+      if (!isFiniteValue(x) || x <= -1e299 || !isFiniteValue(w.back() + x)) return std::nullopt;
+      w.push_back(w.back() + x);
+    }
+    const double peak = std::ranges::max(w);
+    for (std::size_t i = 0; i <= size; ++i)
+    {
+      w[i] = std::exp(w[i] - peak);
+      totals[lane] += w[i];
+    }
+    for (std::size_t i = 0; i <= size; ++i) mean += 0.5 * static_cast<double>(lower + i) * w[i] / totals[lane];
+  }
+
+  const double a = weights[0].back() / totals[0];
+  const double b = weights[1].back() / totals[1];
+  TMMCCeilingEstimate result{upper, std::max(a, b), 0.0, mean};
+  if (std::min(a, b) > maxBoundaryProbability)
+  {
+    result.proposal += std::min(4uz, limit - upper);
+    return result;
+  }
+
+  // Walk inward only through a declining tail in BOTH replica pools.
+  // A second peak, even a small one, stops the search. Use the least
+  // favourable measured ratio in the suffix and the last three links.
+  // Seed with a measured link. Infinity is not a valid sentinel under -ffast-math.
+  double worst = first.back();
+  for (std::size_t i = size; i >= 3uz && lower + i >= floor; --i)
+  {
+    for (auto k = i - 3uz; k < i; ++k) worst = std::max({worst, first[k], second[k]});
+    if (worst >= 0.0) break;
+    const double edge = std::max(weights[0][i] / totals[0], weights[1][i] / totals[1]);
+    // Conditional geometric extrapolation, not a bound on an unseen phase.
+    const double tail = edge * std::exp(worst) / -std::expm1(worst);
+    if (edge > 0.5 * maxBoundaryProbability || tail > 0.5 * maxBoundaryProbability) break;
+    result.proposal = lower + i;
+    result.tailEstimate = tail;
+    for (std::size_t lane = 0; lane < 2; ++lane) totals[lane] -= weights[lane][i];
+  }
+  return result;
+}
+
+void ParallelTMMC::prepareCeiling(const System& system)
+{
+  const auto& scout = *nitrogenBETFillingCeiling;
+  const auto& plan = *nitrogenBETPressurePlan;
+  const auto cells = system.framework->numberOfUnitCells;
+  const double henry = plan.henryCoefficientPerCell * static_cast<double>(cells.x * cells.y * cells.z);
+  const double p0 = scout.saturationPressure;
+  if (!(henry > 0.0 && scout.meanOccupancy > 0.0 && maxMacrostate <= scout.gurvichCap)) return;
+
+  // Henry's law and the measured saturation loading place a probe near
+  // half filling. A second probe checks that the high-pressure branch
+  // actually levels off. Never use a fitted Langmuir tail to discard states.
+  if (!(plan.lowestPressure < 0.5 * p0)) return;
+  const double knee = std::clamp(scout.meanOccupancy / henry, plan.lowestPressure, 0.5 * p0);
+  const auto middle = scoutNitrogenBETOccupancy(system, knee, std::min(betScoutMaximumCycles, 5000uz));
+  const auto high = scoutNitrogenBETOccupancy(system, 0.8 * p0, betScoutMaximumCycles);
+  const double tolerance = std::max(1.0, 0.05 * scout.meanOccupancy);
+  // A noisy intermediate loading can veto an inversion but cannot
+  // establish a plateau. Require stability only near saturation.
+  const bool plateau = high.converged && middle.meanOccupancy <= high.meanOccupancy + tolerance &&
+                       std::abs(high.meanOccupancy - scout.meanOccupancy) <= tolerance;
+  // Early TMMC slopes can be too steep before packing relaxes. Keep the
+  // scout fluctuation margin and three states beyond any empty-start peak.
+  const auto peak = std::max({scout.peakOccupancy, high.peakOccupancy, middle.peakOccupancy});
+  ceilingFloor = std::min(maxMacrostate, std::max(peak + 3uz, static_cast<std::size_t>(
+                                              std::ceil(scout.meanOccupancy + 5.0 * scout.standardDeviation))));
+  if (!plateau) ceilingFloor = maxMacrostate;
+  ceilingFloor = std::max(ceilingFloor, numberOfWindows);
+  ceilingLimit = scout.gurvichCap;
+  adaptiveCeiling = true;
+  outputJson["initialization"]["ceilingScouts"] = {
+      {"estimator", system.tmmc.lambdaChain() ? "lambda" : "CBMC"},
+      {"pressuresPa", {knee, 0.8 * p0, p0}},
+      {"meanOccupancies", {middle.meanOccupancy, high.meanOccupancy, scout.meanOccupancy}},
+      {"converged", {middle.converged, high.converged, scout.converged}},
+      {"plateau", plateau},
+      {"floor", ceilingFloor},
+      {"initialMaximum", maxMacrostate}};
+}
+
+// Pool each direction with its own denominator. Adjacent links can have
+// different contributing windows even though they share a source row.
+static std::vector<double> ceilingLogIncrements(std::span<const System> walkers, std::size_t lane,
+                                                std::size_t upper, std::size_t bins)
+{
+  struct Link
+  {
+    double up{}, down{}, forwardTotal{}, reverseTotal{};
+  };
+  std::vector<Link> links(upper * bins);
+  for (std::size_t id = lane; id < walkers.size(); id += 2uz)
+  {
+    const auto& m = walkers[id].tmmc;
+    if (m.lambdaChain() && m.lambdaAttempts.size() != m.cmatrix.size()) continue;
+    const auto offset = m.minMacrostate * bins;
+    for (std::size_t k = 0; k + 1uz < m.cmatrix.size(); ++k)
+    {
+      const auto [forward, reverse] = TransitionMatrix::linkDenominators(m.cmatrix, m.lambdaAttempts, k);
+      auto& link = links[offset + k];
+      link.up += m.cmatrix[k].z;
+      link.down += m.cmatrix[k + 1uz].x;
+      link.forwardTotal += forward;
+      link.reverseTotal += reverse;
+    }
+  }
+
+  std::vector<double> increments(upper, 0.0);
+  for (std::size_t n = 0; n < upper; ++n)
+  {
+    for (std::size_t k = n * bins; k < (n + 1uz) * bins; ++k)
+    {
+      const auto& link = links[k];
+      // Lambda denominators count twice the directional attempts. Integer
+      // CBMC counts the entire source row, including rejected growths. Require
+      // at least two expected acceptances each way to discount isolated hits.
+      if (std::min(link.forwardTotal, link.reverseTotal) < 64.0 || !(link.up > 0.0 && link.down > 0.0) ||
+          (bins == 1uz && std::min(link.up, link.down) < 2.0))
+      {
+        increments[n] = -1e300;
+        break;
+      }
+      increments[n] += std::log(link.up) - std::log(link.forwardTotal) - std::log(link.down) +
+                       std::log(link.reverseTotal);
+    }
+  }
+  return increments;
+}
+
+void ParallelTMMC::refineCeiling(std::size_t completedCycles)
+{
+  const auto& scout = *nitrogenBETFillingCeiling;
+  const auto& system = systems.front();
+  const auto& component = system.components[system.tmmcComponent()];
+  const double reference = system.pressure * component.molFraction * component.fugacityCoefficient.value_or(1.0);
+  const double f0 = tmmcFugacity(system, 1uz, scout.saturationPressure);
+  if (!(reference > 0.0 && f0 > 0.0)) return;
+  const double delta = std::log(f0 / reference);
+  const auto bins = system.tmmc.lambdaBinCount();
+  const auto upper = maxMacrostate;
+  const auto anchor = static_cast<std::size_t>(
+      std::max(0.0, std::floor(scout.meanOccupancy - std::max(6.0, 5.0 * scout.standardDeviation))));
+  if (anchor >= upper) return;
+
+  // Separate replica lanes even after a transfer or a split. Add a link
+  // only from windows containing BOTH ends: a wall proposal has no partner.
+  std::array<std::vector<double>, 2> slopes;
+  for (std::size_t lane = 0; lane < 2; ++lane)
+  {
+    slopes[lane] = ceilingLogIncrements(systems, lane, upper, bins);
+    for (auto& x : slopes[lane]) x += delta;
+  }
+
+  auto estimate = tmmcEstimateCeiling(anchor, ceilingFloor, ceilingLimit, std::span(slopes[0]).subspan(anchor),
+                                      std::span(slopes[1]).subspan(anchor));
+  if (!estimate)
+  {
+    previousCeilingProposal = 0;
+    outputJson["output"]["tmmc"]["lastUnsupportedCeilingCheck"] = completedCycles;
+    return;
+  }
+  auto& stats = outputJson["output"]["tmmc"];
+  // log(f*/f0) = -log[Pi(N+1; f0)/Pi(N; f0)]. Save the latest
+  // inverse isotherm and, when connected, the provisional mean curve.
+  std::vector<double> ratios;
+  for (std::size_t n = anchor; n < upper; ++n) ratios.push_back(-0.5 * (slopes[0][n] + slopes[1][n]));
+  stats["inverseIsotherm"] = {{"cycle", completedCycles},
+                              {"firstN", anchor},
+                              {"logFugacityRatio", ratios},
+                              {"saturationFugacityPa", f0 * Units::PressureConversionFactor}};
+  if (connected(slopes[0]) && connected(slopes[1]))
+  {
+    std::vector<double> lnPi(upper + 1uz);
+    for (std::size_t n = 0; n < upper; ++n) lnPi[n + 1uz] = lnPi[n] + 0.5 * (slopes[0][n] + slopes[1][n]);
+    for (auto p : nitrogenBETPressurePlan->samplingPressures)
+    {
+      const auto shift = std::log(tmmcFugacity(system, 1uz, p) / f0);
+      const auto [mean, edge] = meanAndCeiling(lnPi, shift, 0uz);
+      stats["inverseIsotherm"]["isotherm"].push_back({{"pressurePa", p}, {"mean", mean}, {"edge", edge}});
+    }
+  }
+
+  const auto proposed = estimate->proposal;
+  stats["ceilingChecks"].push_back({{"cycle", completedCycles},
+                                    {"maximum", upper},
+                                    {"proposal", proposed},
+                                    {"lower", anchor},
+                                    {"conditionalMean", estimate->mean},
+                                    {"edge", estimate->boundaryProbability},
+                                    {"poolEdgeLimit", maxBoundaryProbability}});
+  if (proposed < upper) stats["ceilingChecks"].back()["estimatedTailAtProposal"] = estimate->tailEstimate;
+  std::print(stream, "Equilibration cycle {}: ceiling {}, conditional edge probability {:.4g} at P0, proposal {}\n",
+             completedCycles, upper, estimate->boundaryProbability, proposed);
+  const auto prior = std::exchange(previousCeilingProposal, proposed);
+  if (proposed == upper || prior == 0uz || prior == upper || (prior < upper) != (proposed < upper)) return;
+  auto next = proposed < upper ? std::max(prior, proposed) : std::min(prior, proposed);
+  if (next < upper && !denseScoutDone)
+  {
+    // Relax a copy of a dense walker at P0 without any window or TMMC
+    // weights. Map its fractional molecule back onto the ordinary GC grid.
+    auto count = [](const System& s) { return s.numberOfIntegerMoleculesPerComponent[s.tmmcComponent()]; };
+    const auto& source = *std::ranges::max_element(systems, {}, count);
+    if (count(source) < scout.peakOccupancy) return;
+    System dense = source;
+    if (dense.tmmc.lambdaChain())
+    {
+      const auto id = dense.tmmcComponent();
+      const auto molecule = dense.indexOfFractionalMoleculeForMove(Move::Types::SwapCBCFCMC, id);
+      dense.components[id].lambdaGC.currentBin = 0uz;
+      for (Atom& atom : dense.spanOfMolecule(id, molecule)) atom.setScaling(0.0);
+      dense.invalidateCellList();
+    }
+    dense.tmmc = TransitionMatrix{};
+    const auto probe =
+        scoutNitrogenBETOccupancy(std::move(dense), scout.saturationPressure, betScoutMaximumCycles, true);
+    denseScoutDone = true;
+    // The peak of this scout includes its deliberately overfilled initial
+    // configuration. Only the relaxed plateau sets a safety margin.
+    const bool agreement = probe.converged && std::abs(probe.meanOccupancy - scout.meanOccupancy) <=
+                                                  std::max(1.0, 0.02 * scout.meanOccupancy);
+    ceilingFloor =
+        agreement ? std::min(upper, std::max(ceilingFloor, static_cast<std::size_t>(std::ceil(
+                                                               probe.meanOccupancy + 5.0 * probe.standardDeviation))))
+                  : upper;
+    stats["denseCeilingScout"] = {{"cycle", completedCycles},     {"start", count(source)},
+                                  {"mean", probe.meanOccupancy},  {"peak", probe.peakOccupancy},
+                                  {"converged", probe.converged}, {"agreement", agreement},
+                                  {"floor", ceilingFloor}};
+  }
+
+  if (next < upper)
+  {
+    next = std::max(next, ceilingFloor);
+    // Never delete a molecule, discard a walker or collapse an overlap.
+    // Wait for a later check if a walker currently occupies the tail.
+    for (const auto& s : systems)
+    {
+      if (s.tmmc.maxMacrostate != upper)
+        next = std::max(next, s.tmmc.maxMacrostate + 1uz);
+      else
+      {
+        const auto id = s.tmmcComponent();
+        const bool coupled = s.tmmc.lambdaChain() && s.components[id].lambdaGC.currentBin != 0uz;
+        next = std::max({next, s.tmmc.minMacrostate + 1uz, s.numberOfIntegerMoleculesPerComponent[id] + coupled});
+      }
+    }
+  }
+  if (next != upper) resizeCeiling(next, completedCycles);
+}
+
+void ParallelTMMC::resizeCeiling(std::size_t upper, std::size_t completedCycles)
+{
+  const auto old = maxMacrostate;
+  for (std::size_t id = 0; id < systems.size(); ++id)
+  {
+    auto& m = systems[id].tmmc;
+    if (m.maxMacrostate != old) continue;
+    const auto bias = std::move(m.bias);
+    m.maxMacrostate = upper;
+    if (m.lambdaChain()) m.currentLambdaBin = systems[id].components[systems[id].tmmcComponent()].lambdaGC.currentBin;
+    m.initialize();
+    if (m.lambdaChain()) m.lambdaAttempts.assign(m.cmatrix.size(), double3{});
+    m.clearStatisticsKeepBias();
+    std::copy_n(bias.begin(), std::min(bias.size(), m.bias.size()), m.bias.begin());
+    if (upper > old) std::fill(m.bias.begin() + static_cast<std::ptrdiff_t>(bias.size()), m.bias.end(), bias.back());
+    m.wangLandauFactor = std::max(m.wangLandauFactor, 1.0 / 64.0);
+    windowTravelTests[id] = {};
+    walkerJsons[id]["window"] = {m.minMacrostate, upper};
+  }
+  if (upper > old) ceilingFloor = upper;  // never oscillate back to an insufficient range
+  previousCeilingProposal = 0uz;
+  maxMacrostate = upper;
+  numberOfStepsPerCycle = upper;
+  windowBoundaries.back() = upper;
+  for (std::size_t i = numberOfWindows; i > 0uz; --i)
+    windowBoundaries[i - 1uz] = std::min(windowBoundaries[i - 1uz], windowBoundaries[i] - 1uz);
+  outputJson["output"]["tmmc"]["ceilingUpdates"].push_back(
+      {{"cycle", completedCycles}, {"previous", old}, {"maximum", upper}});
+  std::print(stream, "Equilibration cycle {}: adjusted filling ceiling from {} to {} molecules\n", completedCycles, old,
+             upper);
+}
 
 // Lend idle CPU slots to windows whose uncertainty affects the isotherm.
 // Each extra trajectory starts from a configuration in the destination
@@ -2297,6 +2621,12 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     {
       // drop the collection-matrix statistics of the relaxing initial configurations
       system.tmmc.clearCMatrix();
+      if (adaptiveCeiling)
+      {
+        // Count proposal directions and acceptance sums over exactly the same interval.
+        system.tmmc.clearStatisticsKeepBias();
+        if (system.tmmc.lambdaChain()) system.tmmc.lambdaAttempts.assign(system.tmmc.cmatrix.size(), double3{});
+      }
 
       for (std::size_t componentId = 0; componentId < system.components.size(); ++componentId)
       {
@@ -2331,6 +2661,11 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     productionTravel.assign(systems.size(), WindowTravelTest{});
     for (auto& travel : productionTravel) travel.biasHeld = true;
     activeWalkers.assign(systems.size(), 1uz);
+    if (adaptiveCeiling)
+    {
+      outputJson["output"]["tmmc"]["productionCeiling"] = maxMacrostate;
+      std::print(stream, "Frozen production ceiling: {} molecules\n", maxMacrostate);
+    }
     productionStartCollectionMatrices.resize(systems.size());
     productionStartHistograms.resize(systems.size());
     equilibrationWangLandauSteps.assign(systems.size(), 0.0);
@@ -2660,6 +2995,13 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     if (gridCheckDue(completedCycles)) refineLambdaGrid(completedCycles);
     if (automatic && completedCycles % rescaleWangLandauEvery == 0uz)
     {
+      // Do not resize on the same boundary as a grid change. Check at
+      // most every 5000 cycles even if bias updates are more frequent.
+      if (adaptiveCeiling && !gridCheckDue(completedCycles) && completedCycles >= 4uz * interval &&
+          completedCycles / 5000uz != (completedCycles - rescaleWangLandauEvery) / 5000uz &&
+          completedCycles <= numberOfCycles - numberOfCycles / 4uz &&
+          numberOfCycles - completedCycles > windowTestCycles)
+        refineCeiling(completedCycles);
       if (automaticWindows && completedCycles < numberOfCycles) refineWindows(completedCycles);
       if (equilibrationHasConverged())
       {
@@ -4257,6 +4599,11 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Parall
   archive << ptmmc.fractionalIdentityExchangeFraction;
   archive << ptmmc.identityTrials;
   archive << ptmmc.identityAccepted;
+  archive << ptmmc.adaptiveCeiling;
+  archive << ptmmc.denseScoutDone;
+  archive << ptmmc.ceilingFloor;
+  archive << ptmmc.ceilingLimit;
+  archive << ptmmc.previousCeilingProposal;
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
 
   return archive;
@@ -4492,6 +4839,19 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
     if (ptmmc.identityTrials.size() != ptmmc.identityAccepted.size() ||
         (!ptmmc.identityTrials.empty() && ptmmc.identityTrials.size() != ptmmc.numberOfWalkers))
       throw std::runtime_error("ParallelTMMC: invalid identity exchange statistics in restart");
+  }
+  ptmmc.adaptiveCeiling = false;
+  if (versionNumber >= 6)
+  {
+    archive >> ptmmc.adaptiveCeiling;
+    archive >> ptmmc.denseScoutDone;
+    archive >> ptmmc.ceilingFloor;
+    archive >> ptmmc.ceilingLimit;
+    archive >> ptmmc.previousCeilingProposal;
+    if (ptmmc.adaptiveCeiling && (!ptmmc.nitrogenBETFillingCeiling || !ptmmc.nitrogenBETPressurePlan ||
+        ptmmc.numberOfTemperatures != 1uz || ptmmc.ceilingLimit < ptmmc.maxMacrostate ||
+        ptmmc.ceilingFloor > ptmmc.maxMacrostate))
+      throw std::runtime_error("ParallelTMMC: invalid adaptive ceiling in restart");
   }
   std::uint64_t magicNumber;
   archive >> magicNumber;

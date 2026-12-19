@@ -1493,7 +1493,8 @@ struct OccupancyTail
   }
 };
 
-NitrogenBETScoutPoint scoutOccupancy(System system, double pressurePa, std::size_t maximumCycles, OccupancyTail* tail)
+NitrogenBETScoutPoint scoutOccupancy(System system, double pressurePa, std::size_t maximumCycles, OccupancyTail* tail,
+                                      bool startFromCurrent = false)
 {
   if (system.components.empty())
   {
@@ -1512,15 +1513,14 @@ NitrogenBETScoutPoint scoutOccupancy(System system, double pressurePa, std::size
   pinNitrogenBETPressure(system, pressurePa);
   system.tmmc.doTMMC = false;
   system.tmmc.rejectOutOfBound = false;
-  // The scout fills the empty host, as the Henry probe inserts into it: the guests the input created
-  // ('CreateNumberOfMolecules') are removed. Started above its equilibrium the loading falls block after block,
-  // and the plateau was read off that descent.
-  removeSwappableIntegerMolecules(system);
+  // Ordinary scouts start empty. A dense-start cross-check deliberately
+  // retains the adsorbate and uses a separate random stream.
+  if (!startFromCurrent) removeSwappableIntegerMolecules(system);
 
   const std::size_t seed =
       1uz + static_cast<std::size_t>(std::llround(std::abs(std::log(std::max(pressurePa, 1.0e-30))) * 1000.0)) %
                 32768uz;
-  RandomNumber rng(seed);
+  RandomNumber rng(seed + (startFromCurrent ? 32768uz : 0uz));
   system.forceField.initializeAutomaticCutOff(system.simulationBox);
   system.forceField.initializeEwaldParameters(system.simulationBox);
   std::ostringstream discard;
@@ -1683,9 +1683,10 @@ NitrogenBETScoutPoint scoutOccupancy(System system, double pressurePa, std::size
 }
 }  // namespace
 
-NitrogenBETScoutPoint scoutNitrogenBETOccupancy(System system, double pressurePa, std::size_t maximumCycles)
+NitrogenBETScoutPoint scoutNitrogenBETOccupancy(System system, double pressurePa, std::size_t maximumCycles,
+                                                bool startFromCurrent)
 {
-  return scoutOccupancy(std::move(system), pressurePa, maximumCycles, nullptr);
+  return scoutOccupancy(std::move(system), pressurePa, maximumCycles, nullptr, startFromCurrent);
 }
 
 bool NitrogenBETFillingCeiling::applyStableTMMCTail(const std::array<double, 4>& means,

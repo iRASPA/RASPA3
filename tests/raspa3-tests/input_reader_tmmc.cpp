@@ -2239,6 +2239,8 @@ TEST(INPUT_READER_TMMC, parallel_adaptive_controls_and_decoupled_cbmc)
   auto pooled = input;
   pooled["NumberOfThreads"] = 2;
   pooled["TMMCNumberOfWalkers"] = 8;
+  EXPECT_TRUE(reader.tmmcAdaptiveCeiling);
+  pooled["TMMCAdaptiveCeiling"] = false;
   pooled["TMMCAdaptiveWalkers"] = false;
   pooled["TMMCTraceFractionalMolecule"] = true;
   pooled["TMMCFractionalIdentityExchangeFraction"] = 0.5;
@@ -2247,6 +2249,10 @@ TEST(INPUT_READER_TMMC, parallel_adaptive_controls_and_decoupled_cbmc)
   EXPECT_EQ(poolReader.numberOfThreads, 2uz);
   EXPECT_EQ(poolReader.tmmcNumberOfWindows, 4uz);
   EXPECT_FALSE(poolReader.tmmcAdaptiveWalkers);
+  EXPECT_FALSE(poolReader.tmmcAdaptiveCeiling);
+  auto badCeiling = pooled;
+  badCeiling["TMMCAdaptiveCeiling"] = 1;
+  EXPECT_FALSE(refusalOf(badCeiling, "ceiling_type", workspace.path()).empty());
   EXPECT_TRUE(poolReader.tmmcTraceFractionalMolecule);
   EXPECT_DOUBLE_EQ(poolReader.tmmcFractionalIdentityExchangeFraction, 0.5);
   for (double fraction : {-0.1, 1.1})

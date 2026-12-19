@@ -194,6 +194,7 @@ export struct InputReader
   std::size_t tmmcSwapEvery{0};
   double tmmcTargetRelativeLoadingError{0.01};
   bool tmmcOptimizeLambda{true};
+  bool tmmcAdaptiveCeiling{true};
   /// Parallel TMMC: number of Monte Carlo steps between updates of the transition-matrix bias.
   std::size_t tmmcUpdateEvery{100000};
   /// Parallel TMMC: the Wang-Landau step ln f at or below which the bias of a window is fixed in production.

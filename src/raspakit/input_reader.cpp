@@ -1668,7 +1668,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           "[Input reader]: 'NumberOfWindows' must be a positive integer or 'auto' for ParallelTMMC\n");
   }
   for (const char* key : {"TMMCMinimumWalkersPerWindow", "TMMCTargetRelativeLoadingError",
-                          "TMMCMaximumProductionCycles", "TMMCOptimizeLambda", "TMMCNumberOfWalkers",
+                          "TMMCMaximumProductionCycles", "TMMCOptimizeLambda", "TMMCAdaptiveCeiling",
+                          "TMMCNumberOfWalkers",
                           "TMMCAdaptiveWalkers", "TMMCTraceFractionalMolecule", "TMMCFractionalIdentityExchangeFraction"})
   {
     if (parsed_data.contains(key) && !parallelTMMC)
@@ -1719,6 +1720,12 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     if (!value.is_number() || !(value.get<double>() > 0.0 && value.get<double>() < 1.0))
       throw std::runtime_error("[Input reader]: 'TMMCTargetRelativeLoadingError' must be between zero and one\n");
     tmmcTargetRelativeLoadingError = value.get<double>();
+  }
+  if (parsed_data.contains("TMMCAdaptiveCeiling"))
+  {
+    if (!parsed_data["TMMCAdaptiveCeiling"].is_boolean())
+      throw std::runtime_error("[Input reader]: 'TMMCAdaptiveCeiling' must be a boolean\n");
+    tmmcAdaptiveCeiling = parsed_data["TMMCAdaptiveCeiling"].get<bool>();
   }
   if (parsed_data.contains("TMMCOptimizeLambda"))
   {
@@ -7981,6 +7988,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::genera
     "TMMCTargetRelativeLoadingError",
     "TMMCMaximumProductionCycles",
     "TMMCOptimizeLambda",
+    "TMMCAdaptiveCeiling",
     "NumberOfOrientations",
     "UseGPU",
     "NLDFTUseElectrostatics",

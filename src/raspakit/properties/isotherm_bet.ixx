@@ -169,7 +169,8 @@ export struct NitrogenBETPreIsothermFit
 /// Unbiased GCMC occupancy at a set pressure. The input system is copied.
 /// \p maximumCycles caps the scout (default 15000); early exit still applies when the loading plateaus.
 export NitrogenBETScoutPoint scoutNitrogenBETOccupancy(System system, double pressurePa,
-                                                       std::size_t maximumCycles = 15000);
+                                                       std::size_t maximumCycles = 15000,
+                                                       bool startFromCurrent = false);
 
 /// Langmuir P(θ) = (θ / (1 − θ)) / b. Returns 0 if b or θ is not usable.
 export double langmuirPressureAtCoverage(double coverage, double affinity);

@@ -162,3 +162,49 @@ TEST(TMMC_LOGPI_RECONSTRUCTION, a_macrostate_without_its_integer_state_is_not_re
   EXPECT_DOUBLE_EQ(logPi[1], 0.0);
   EXPECT_FALSE(sampled(logPi[2]));
 }
+
+TEST(TMMC_CEILING, geometric_tail_requires_two_supported_estimates)
+{
+  const std::vector<double> slope(12, -std::log(10.0));
+  const auto estimate = tmmcEstimateCeiling(250, 251, 300, slope, slope);
+  ASSERT_TRUE(estimate);
+  EXPECT_EQ(estimate->proposal, 255uz);
+  EXPECT_NEAR(estimate->boundaryProbability, 9.0e-13, 1.e-20);
+  EXPECT_NEAR(estimate->mean, 250.0 + 1.0 / 9.0, 1.e-10);
+  EXPECT_LT(estimate->tailEstimate, 1.e-5);
+  EXPECT_EQ(tmmcEstimateCeiling(250, 258, 300, slope, slope)->proposal, 258uz);
+
+  auto other = slope;
+  other.back() = 0.1; // possible second peak
+  EXPECT_EQ(tmmcEstimateCeiling(250, 251, 300, slope, other)->proposal, 262uz);
+  other[7] = logZero;
+  EXPECT_FALSE(tmmcEstimateCeiling(250, 251, 300, slope, other));
+  other[7] = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_FALSE(tmmcEstimateCeiling(250, 251, 300, slope, other));
+  EXPECT_FALSE(tmmcEstimateCeiling(250, 251, 300, slope, {}));
+}
+
+TEST(TMMC_CEILING, significant_boundary_grows_only_with_agreement_and_within_packing)
+{
+  const std::vector<double> flat(12, 0.0), falling(12, -2.0);
+  EXPECT_EQ(tmmcEstimateCeiling(0, 0, 30, flat, flat)->proposal, 16uz);
+  EXPECT_EQ(tmmcEstimateCeiling(0, 0, 14, flat, flat)->proposal, 14uz);
+  EXPECT_EQ(tmmcEstimateCeiling(0, 0, 12, flat, flat)->proposal, 12uz);
+  EXPECT_EQ(tmmcEstimateCeiling(0, 0, 30, flat, falling)->proposal, 12uz);
+}
+
+// In optimized builds an infinity used as the initial running maximum
+// could suppress every contraction on a steep but well-supported tail.
+TEST(TMMC_CEILING, steep_nonuniform_tail_reaches_the_scout_floor)
+{
+  std::vector<double> a(33), b(33);
+  for (std::size_t i = 0; i < a.size(); ++i)
+  {
+    a[i] = -3.6 - 0.1 * static_cast<double>(i);
+    b[i] = -3.2 - 0.12 * static_cast<double>(i);
+  }
+  const auto estimate = tmmcEstimateCeiling(252, 268, 953, a, b);
+  ASSERT_TRUE(estimate);
+  EXPECT_EQ(estimate->proposal, 268uz);
+  EXPECT_LT(estimate->boundaryProbability, 1.e-60);
+}

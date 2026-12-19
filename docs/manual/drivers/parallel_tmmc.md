@@ -130,6 +130,86 @@ tail remains unstable, the driver uses the wider unconverged scout margin.
 Check the production probability at the ceiling before using the isotherm.
 An explicit maximum bypasses this scout.
 
+### Adapting the ceiling during equilibration
+
+`TMMCAdaptiveCeiling` defaults to `true`. For single-temperature BET
+runs it applies when the pressure range, maximum, windows and equilibration
+length are automatic, the minimum is zero, the saturation scout has
+converged, and at least two walkers sample either integer CBMC swaps
+(`SwapProbability`) or an \f$(N,\lambda)\f$ chain.
+Set it to `false` to keep the original scout ceiling. A numeric maximum
+bypasses this adaptation.
+
+The saturation loading divided by the Henry coefficient in matching
+units places a short intermediate scout, capped at \f$0.5 P_0\f$.
+A stable scout at \f$0.8 P_0\f$ must agree with the saturation mean
+within 5% or one molecule, whichever is larger, before the ceiling can
+shrink. An intermediate loading above this high-pressure mean by more
+than the same tolerance also blocks contraction. The starting floor
+keeps three spare states beyond the highest empty-start peak and at
+least five standard deviations above the saturation mean, within the
+initial range.
+
+The driver checks at Wang–Landau rescaling boundaries during the
+first three quarters of equilibration. It pools even and odd walkers
+separately. Each link uses only windows containing both endpoints.
+
+- For integer CBMC, each pool divides the summed unbiased insertion
+  weight at \f$N\f$ and deletion weight at \f$N+1\f$ by their respective
+  collection row totals, including rejected growths. Both rows must have
+  at least 64 trials and each direction must accumulate at least two
+  expected acceptances. A single rare insertion cannot justify a cut.
+- For CFCMC, each pool sums log transition ratios over the links from
+  \f$(N,0)\f$ to \f$(N+1,0)\f$, normalized by directional attempts.
+  Every link needs positive acceptance weight and at least 32 attempts
+  in each direction. This also applies when direct CBMC swaps are enabled
+  on the decoupled slice.
+
+Reweighting each pool to saturation gives the reservoir fugacity where
+the two integer states are equally likely,
+
+\f[
+ \ln(f^*(N)/f_0) = -\ln [\Pi(N+1;f_0)/\Pi(N;f_0)] .
+\f]
+
+The calculation conditions on a high-loading segment starting five
+scout standard deviations or six molecules below the mean, whichever
+extends farther down, stopping at zero. Insufficient support for any
+link in this segment in either pool suspends the decision.
+
+Both pools must support the same direction of change at two successive
+checks. If each assigns more than \f$10^{-4}\f$ probability to the edge,
+the window grows by up to four molecules within the Gurvich cap.
+A contraction requires a declining tail in both pools. At a candidate
+ceiling \f$C\f$, the edge probability \f$p_C\f$ after truncation and the
+estimated omitted mass \f$p_C r/(1-r)\f$ must each be at most
+\f$5\times10^{-5}\f$. The ratio \f$r\f$ is the largest adjacent
+probability ratio over the last three increments and all higher
+increments in either pool. A denser phase beyond the sampled range
+can invalidate this geometric extrapolation.
+
+Before the first contraction a separate unconstrained saturation scout
+relaxes a copy of a dense walker. It must converge and agree with the
+empty-start mean within 2% or one molecule, whichever is larger. The
+driver retains occupied states, including the fractional molecule at
+nonzero coupling. Walkers whose window changes start new statistics
+and crossing tests with their existing configurations. An extension
+sets a lower limit on subsequent contractions. Production uses a
+frozen range and fresh statistics. Check its boundary probability
+and loading uncertainties independently.
+
+The combined JSON records the estimator (`CBMC` or `lambda`) and scout
+results in `initialization.ceilingScouts`. Under `output.tmmc` it records
+the latest `inverseIsotherm`, `ceilingChecks`,
+`denseCeilingScout`, `ceilingUpdates` and `productionCeiling` when
+available. The first entry in `logFugacityRatio` is the increment
+from `firstN` to the next integer loading. A provisional pressure
+curve requires a connected chain down to zero. During Wang–Landau
+adaptation the loading can still differ substantially from the saturation
+scout, even when both pools agree on the ceiling. Use production data
+to calculate BET areas. `productionCeiling` gives the final upper bound.
+Initialization describes the starting range.
+
 ### Recursive subdivision
 
 With both windows and equilibration set to `"auto"`, several groups of
