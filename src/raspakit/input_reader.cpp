@@ -1669,7 +1669,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   }
   for (const char* key : {"TMMCMinimumWalkersPerWindow", "TMMCTargetRelativeLoadingError",
                           "TMMCMaximumProductionCycles", "TMMCOptimizeLambda", "TMMCNumberOfWalkers",
-                          "TMMCAdaptiveWalkers"})
+                          "TMMCAdaptiveWalkers", "TMMCTraceFractionalMolecule", "TMMCFractionalIdentityExchangeFraction"})
   {
     if (parsed_data.contains(key) && !parallelTMMC)
       throw std::runtime_error(std::format("[Input reader]: '{}' requires ParallelTMMC\n", key));
@@ -1686,6 +1686,19 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     if (!tmmcAutomaticWindows)
       throw std::runtime_error("[Input reader]: TMMCNumberOfWalkers requires automatic windows");
     tmmcNumberOfWalkers = positiveCount("TMMCNumberOfWalkers");
+  }
+  if (parsed_data.contains("TMMCTraceFractionalMolecule"))
+  {
+    const auto& value = parsed_data["TMMCTraceFractionalMolecule"];
+    if (!value.is_boolean()) throw std::runtime_error("[Input reader]: TMMCTraceFractionalMolecule must be a boolean");
+    tmmcTraceFractionalMolecule = value.get<bool>();
+  }
+  if (parsed_data.contains("TMMCFractionalIdentityExchangeFraction"))
+  {
+    const auto& value = parsed_data["TMMCFractionalIdentityExchangeFraction"];
+    if (!value.is_number() || !(value.get<double>() >= 0.0 && value.get<double>() <= 1.0))
+      throw std::runtime_error("[Input reader]: TMMCFractionalIdentityExchangeFraction must be between zero and one");
+    tmmcFractionalIdentityExchangeFraction = value.get<double>();
   }
   if (parsed_data.contains("TMMCAdaptiveWalkers"))
   {
@@ -2763,6 +2776,17 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         }
       }
 
+      if (item.contains("FractionalIdentityExchangeProbability"))
+      {
+        const auto& value = item["FractionalIdentityExchangeProbability"];
+        if (!value.is_number() || !std::isfinite(value.get<double>()) || value.get<double>() < 0.0)
+          throw std::runtime_error("[Input reader]: FractionalIdentityExchangeProbability must be a nonnegative weight");
+        if (value.get<double>() > 0.0 && tmmcFractionalIdentityExchangeFraction > 0.0)
+          throw std::runtime_error("[Input reader]: choose either FractionalIdentityExchangeProbability or "
+                                   "TMMCFractionalIdentityExchangeFraction");
+        for (auto& probabilities : move_probabilities)
+          probabilities.setProbability(Move::Types::FractionalIdentityExchange, value.get<double>());
+      }
       if (item.contains("FractionalReinsertionProbability") && item["FractionalReinsertionProbability"].is_number())
       {
         double probability = item["FractionalReinsertionProbability"].get<double>();
@@ -7952,6 +7976,8 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::genera
     "TMMCMinimumWalkersPerWindow",
     "TMMCNumberOfWalkers",
     "TMMCAdaptiveWalkers",
+    "TMMCTraceFractionalMolecule",
+    "TMMCFractionalIdentityExchangeFraction",
     "TMMCTargetRelativeLoadingError",
     "TMMCMaximumProductionCycles",
     "TMMCOptimizeLambda",
@@ -8162,6 +8188,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::compon
     "SwapMultiTrialProbability",
     "ReinsertionMultiTrialProbability",
     "FractionalReinsertionProbability",
+    "FractionalIdentityExchangeProbability",
     "GibbsSwapMultiTrialProbability",
     "NumberOfTrialMolecules",
     "PairSwapConventionalProbability",

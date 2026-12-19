@@ -1443,6 +1443,7 @@ export struct System
     if (!timeCorrelation) return std::nullopt;
     static constexpr std::array componentMoves{
         Move::Types::IdentityChangeCBMC, Move::Types::IdentitySwitchCBMC, Move::Types::GibbsIdentityChangeCBMC,
+        Move::Types::FractionalIdentityExchange,
         Move::Types::Swap, Move::Types::SwapCBMC, Move::Types::SwapMultiTrialCBMC, Move::Types::SwapCFCMC,
         Move::Types::SwapCBCFCMC, Move::Types::GibbsSwapCBMC, Move::Types::GibbsSwapMultiTrialCBMC,
         Move::Types::GibbsSwapCFCMC, Move::Types::GibbsSwapCBCFCMC, Move::Types::GibbsConventionalCFCMC,

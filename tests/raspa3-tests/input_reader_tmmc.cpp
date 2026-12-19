@@ -9,6 +9,8 @@
 import std;
 
 import input_reader;
+import mc_moves_move_types;
+import mc_moves_probabilities;
 import transition_matrix;
 import component;
 import system;
@@ -2218,15 +2220,44 @@ TEST(INPUT_READER_TMMC, parallel_adaptive_controls_and_decoupled_cbmc)
   EXPECT_EQ(reader.tmmcNumberOfWindows, 4uz);
   EXPECT_EQ(reader.tmmcMinimumWalkersPerWindow, 2uz);
   EXPECT_TRUE(reader.tmmcAdaptiveWalkers);
+  EXPECT_FALSE(reader.tmmcTraceFractionalMolecule);
+  EXPECT_DOUBLE_EQ(reader.tmmcFractionalIdentityExchangeFraction, 0.0);
+  constexpr auto exchange = Move::Types::FractionalIdentityExchange;
+  EXPECT_EQ(reader.systems[0].components[0].mc_moves_probabilities.getProbability(exchange), 0.0);
+  auto independent = input;
+  independent["Components"][0]["FractionalIdentityExchangeProbability"] = 2.5;
+  TemporaryInput exchangeInput(independent, "independent", workspace.path());
+  InputReader exchangeReader(exchangeInput.path().filename().string());
+  EXPECT_EQ(exchangeReader.systems[0].components[0].mc_moves_probabilities.getProbability(exchange), 2.5);
+  independent["TMMCFractionalIdentityExchangeFraction"] = 0.5;
+  EXPECT_FALSE(refusalOf(independent, "conflicting_exchange", workspace.path()).empty());
+  independent.erase("TMMCFractionalIdentityExchangeFraction");
+  independent["Components"][0]["FractionalIdentityExchangeProbability"] = -0.5;
+  EXPECT_FALSE(refusalOf(independent, "negative_exchange", workspace.path()).empty());
+  independent["Components"][0]["FractionalIdentityExchangeProbability"] = true;
+  EXPECT_FALSE(refusalOf(independent, "boolean_exchange", workspace.path()).empty());
   auto pooled = input;
   pooled["NumberOfThreads"] = 2;
   pooled["TMMCNumberOfWalkers"] = 8;
   pooled["TMMCAdaptiveWalkers"] = false;
+  pooled["TMMCTraceFractionalMolecule"] = true;
+  pooled["TMMCFractionalIdentityExchangeFraction"] = 0.5;
   TemporaryInput poolInput(pooled, "pooled", workspace.path());
   InputReader poolReader(poolInput.path().filename().string());
   EXPECT_EQ(poolReader.numberOfThreads, 2uz);
   EXPECT_EQ(poolReader.tmmcNumberOfWindows, 4uz);
   EXPECT_FALSE(poolReader.tmmcAdaptiveWalkers);
+  EXPECT_TRUE(poolReader.tmmcTraceFractionalMolecule);
+  EXPECT_DOUBLE_EQ(poolReader.tmmcFractionalIdentityExchangeFraction, 0.5);
+  for (double fraction : {-0.1, 1.1})
+  {
+    auto bad = pooled;
+    bad["TMMCFractionalIdentityExchangeFraction"] = fraction;
+    EXPECT_FALSE(refusalOf(bad, std::format("fraction_{}", fraction), workspace.path()).empty());
+  }
+  auto badTrace = pooled;
+  badTrace["TMMCTraceFractionalMolecule"] = 1;
+  EXPECT_FALSE(refusalOf(badTrace, "trace_type", workspace.path()).empty());
   for (int count : {0, 7})
   {
     auto bad = pooled;

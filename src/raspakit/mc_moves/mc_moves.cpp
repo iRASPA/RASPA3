@@ -138,6 +138,7 @@ bool MC_Moves::maintainsCellList(Move::Types moveType)
     case Move::Types::ReinsertionCBMC:
     case Move::Types::ReinsertionMultiTrialCBMC:
     case Move::Types::FractionalReinsertionCBMC:
+    case Move::Types::FractionalIdentityExchange:
     case Move::Types::PartialReinsertionCBMC:
     case Move::Types::Pivot:
     case Move::Types::PivotCBMC:
@@ -306,6 +307,12 @@ Move::Types MC_Moves::performRandomMovePreInitialization(RandomNumber& random, S
           selectedSystem.runningEnergies += energyDifference.value();
         }
       }
+      break;
+    }
+    case Move::Types::FractionalIdentityExchange:
+    {
+      if (auto delta = MC_Moves::fractionalIdentityExchangeMove(random, selectedSystem, selectedComponent))
+        selectedSystem.runningEnergies += *delta;
       break;
     }
     case Move::Types::FractionalReinsertionCBMC:
@@ -712,6 +719,12 @@ Move::Types MC_Moves::performRandomMoveInitialization(RandomNumber& random, Syst
           selectedSystem.runningEnergies += energyDifference.value();
         }
       }
+      break;
+    }
+    case Move::Types::FractionalIdentityExchange:
+    {
+      if (auto delta = MC_Moves::fractionalIdentityExchangeMove(random, selectedSystem, selectedComponent))
+        selectedSystem.runningEnergies += *delta;
       break;
     }
     case Move::Types::FractionalReinsertionCBMC:
@@ -1753,6 +1766,12 @@ Move::Types MC_Moves::performRandomMoveEquilibration(RandomNumber& random, Syste
       }
       break;
     }
+    case Move::Types::FractionalIdentityExchange:
+    {
+      if (auto delta = MC_Moves::fractionalIdentityExchangeMove(random, selectedSystem, selectedComponent))
+        selectedSystem.runningEnergies += *delta;
+      break;
+    }
     case Move::Types::FractionalReinsertionCBMC:
     {
       // N and lambda are unchanged, so the same molecule is chosen with the same probability in the reverse move
@@ -2767,6 +2786,12 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
           selectedSystem.runningEnergies += energyDifference.value();
         }
       }
+      break;
+    }
+    case Move::Types::FractionalIdentityExchange:
+    {
+      if (auto delta = MC_Moves::fractionalIdentityExchangeMove(random, selectedSystem, selectedComponent))
+        selectedSystem.runningEnergies += *delta;
       break;
     }
     case Move::Types::FractionalReinsertionCBMC:

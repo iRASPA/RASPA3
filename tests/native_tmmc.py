@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 
 
@@ -496,7 +497,61 @@ def parallel_grid(binary, source, modern, work, env):
         report = (dest / "output/output.parallel_tmmc.txt").read_text()
         drifts = re.findall(r"drift\s+([-+.0-9eE]+)\s+\[K\]", report)
         assert len(drifts) == 4 and max(abs(float(value)) for value in drifts) < 1e-7, drifts
-    return {"cycles": [u["cycle"] for u in updates], "final_grid": updates[-1]["grid"], "uniform_control": True}
+    exchange = check_fractional_exchange(binary, deck, work, env)
+    return {"cycles": [u["cycle"] for u in updates], "final_grid": updates[-1]["grid"], "uniform_control": True,
+            "identity_exchange": exchange}
+
+
+def check_fractional_exchange(binary, deck, work, env):
+    """Tracing preserves the random stream and the exchange kernel survives a production restart."""
+    def run(name, options):
+        dest = work.with_name(name)
+        dest.mkdir()
+        for path in work.glob("*.json"):
+            shutil.copyfile(path, dest / path.name)
+        if options.get("RestartFromBinaryFile"):
+            shutil.copyfile(full / "restart_data.bin.prev", dest / "source.bin")
+        write_json(dest / "simulation.json", dict(options, TMMCTraceFractionalMolecule=True))
+        native(binary, dest, env)
+        report = (dest / "output/output.parallel_tmmc.txt").read_text()
+        drifts = re.findall(r"drift\s+([-+.0-9eE]+)\s+\[K\]", report)
+        assert len(drifts) == 4 and max(abs(float(value)) for value in drifts) < 1e-7, drifts
+        return dest, read_json(dest / "output/output.parallel_tmmc.json")["output"]["tmmc"]
+
+    _, control = run("parallel-trace", deck)
+    assert control == read_json(work / "output/output.parallel_tmmc.json")["output"]["tmmc"]
+    _, legacy = run("parallel-split", dict(deck, TMMCFractionalIdentityExchangeFraction=0.5))
+    assert sum(c["accepted"] for c in legacy["fractionalIdentityExchange"]) > 0
+    component = dict(deck["Components"][0])
+    component["FractionalIdentityExchangeProbability"] = component.pop("FractionalReinsertionProbability")
+    options = dict(deck, Components=[component], WriteBinaryRestartEvery=150)
+    full, stats = run("parallel-exchange", options)
+    resumed, continued = run("parallel-exchange-resumed", dict(deck, RestartFromBinaryFile=True,
+                                                              BinaryRestartFileName="source.bin"))
+    assert stats == continued
+    counts = stats["fractionalIdentityExchange"]
+    assert len(counts) == 4
+    for walker, count in enumerate(counts):
+        def trace(directory, start):
+            data = (directory / "tmmc" / f"fractional_w{walker}_from{start}.bin").read_bytes()
+            return list(struct.iter_unpack("=IIIfff", data))
+
+        rows = trace(full, 0)
+        assert len(rows) == 1 + 200 * 25 and rows[0][2] == 0
+        events = [row[2] for row in rows]
+        assert count["trials"] == events.count(4) + events.count(5)
+        assert count["accepted"] == events.count(5) > 0
+        assert 2 not in events and 3 not in events
+        for old, new in zip(rows, rows[1:]):
+            if new[2] in (2, 3, 4, 5):
+                assert old[:2] == new[:2]
+            if new[2] in (2, 4):
+                assert old[3:] == new[3:]
+        start = 150 * 25
+        tail = trace(resumed, start)
+        assert tail[0] == (*rows[start][:2], 0, *rows[start][3:])
+        assert tail[1:] == rows[start + 1:]
+    return counts
 
 
 def parallel_helpers(binary, source, modern, work, env):

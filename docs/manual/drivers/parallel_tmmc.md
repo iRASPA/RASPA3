@@ -182,6 +182,53 @@ Use `SwapProbability` for direct CBMC. For CF/CBMC, use
 `FractionalReinsertionProbability` can help the fractional molecule change
 sites.
 
+### Testing fractional probe mobility
+
+For a short diagnostic run with one fractional adsorbate, set
+`TMMCTraceFractionalMolecule` to `true`. Each primary production walker
+writes `tmmc/fractional_w<ID>_from<step>.bin`. Each native-endian record
+contains three unsigned 32-bit integers (N, zero-based λ bin, event) and
+three 32-bit floats (first atom in reduced simulation-box coordinates).
+The initial record, restarts and accepted window swaps mark a new segment
+with event 0. Each subsequent move records its resulting state. Event 1
+denotes another move, 2 and 3 denote rejected and accepted fractional
+reinsertion, and 4 and 5 denote rejected and accepted identity exchange.
+Use the preceding state to bin an attempt. Budget 24 MB per million moves
+per walker plus markers. Tracing defaults to off.
+
+For the orthorhombic MOR example with explicit replication counts, run
+`python3 tools/tmmc/mor_fractional.py run1 run2 --out diagnostics` from the
+repository root. The script uses NumPy. It writes counts by N, λ bin and
+starting region in `states.csv`, residence times across λ bins in
+`residence.csv` and projected occupancy maps in NumPy archives. Both CSV
+files count observed stays in MC steps, including stays cut short by an
+N change or a segment boundary. The region definitions depend on the
+orientation and cell lengths of this MOR structure. Check sensitivity to
+the pocket radius with `--radius` in angstroms.
+
+Set `FractionalIdentityExchangeProbability` in the component to sample
+identity exchanges, including on helper trajectories. For example, to split
+a previous fractional reinsertion weight of 3 equally between the two moves,
+use the following component settings.
+
+```json
+{
+  "CFCMC_CBMC_SwapProbability": 4.0,
+  "FractionalReinsertionProbability": 1.5,
+  "FractionalIdentityExchangeProbability": 1.5
+}
+```
+
+An exchange changes which molecule carries the coupling at fixed N and λ.
+Both sites remain occupied. Check fixed-bias window crossings independently.
+`output.tmmc.fractionalIdentityExchange` reports trials and acceptances per
+primary production walker. Tracing can be switched on at restart.
+
+The older top-level `TMMCFractionalIdentityExchangeFraction` still works
+for existing inputs and version 5 checkpoints. It uses the original extra
+random draw to split reinsertion attempts during equilibration and production.
+Use only one exchange setting at a time.
+
 ### Directional transition probabilities
 
 During production, CFCMC and CB/CFCMC choose the next or previous chain

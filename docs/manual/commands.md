@@ -1633,6 +1633,20 @@ reported separately at the end of the simulation.
     and uses spare threads for extra sampling during automatic production.
     The default is `true`. See [Parallel TMMC](\ref driver_parallel_tmmc).
 
+-   `"TMMCTraceFractionalMolecule" : boolean`\
+    Write the fractional probe position, loading, λ bin and move outcome
+    after each primary ParallelTMMC production step. Default is `false`.
+    Allow 24 bytes per step plus segment and window-exchange markers.
+
+-   `"TMMCFractionalIdentityExchangeFraction" : floating-point-number`\
+    Legacy ParallelTMMC option that replaces a fraction of reinsertion
+    attempts during equilibration and production. Requires positive
+    `FractionalReinsertionProbability`. The range is 0 to 1 and the default
+    is 0. For new input use the component weight
+    `FractionalIdentityExchangeProbability`. Only one of the two exchange
+    settings can be positive.
+    See [Parallel TMMC](\ref driver_parallel_tmmc).
+
 -   `"TMMCUpdateEvery" : integer`\
     In `"ParallelTMMC"` this sets the number of Monte Carlo steps between
     updates of the per-window ln Π statistics (default `100000`). The
@@ -4002,6 +4016,13 @@ molecules; do not combine it with insertion/deletion moves.
     beads are trial-placed and one is chosen from its Boltzmann weight; the rest
     of the molecule is then grown with biasing. This move is very useful, and
     often necessary, to change the internal configuration of flexible molecules.
+
+-   `"FractionalIdentityExchangeProbability" : floating-point-number`\
+    The relative weight of exchanging the configurations of a fractional and
+    an integer molecule of this component in the same box at fixed $N$ and
+    $\lambda$. The default is 0. Use a nonnegative weight alongside a move
+    that supplies a fractional molecule, such as `CFCMC_CBMC_SwapProbability`.
+    The weight is independent of `FractionalReinsertionProbability`.
 
 -   `"FractionalReinsertionProbability" : floating-point-number`\
     The relative probability of a `CBMC` reinsertion of a fractional molecule

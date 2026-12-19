@@ -150,6 +150,99 @@ TEST(MC_FRACTIONAL_REINSERTION, does_nothing_without_a_fractional_molecule)
   EXPECT_TRUE(samePositions(system.spanOfMoleculeAtoms(), before));
 }
 
+TEST(MC_FRACTIONAL_IDENTITY_EXCHANGE, exchanges_whole_configurations_at_fixed_coupling)
+{
+  constexpr auto move = Move::Types::FractionalIdentityExchange;
+  MCMoveProbabilities probabilities;
+  probabilities.setProbability(Move::Types::SwapCBCFCMC, 1.0);
+  System system = makeSystem(probabilities, 6);
+  auto& component = system.components[0];
+  component.mc_moves_probabilities = MCMoveProbabilities{};
+  component.mc_moves_probabilities.setProbability(move, 1.0);
+  system.precomputeTotalRigidEnergy();
+  RandomNumber random(45);
+  std::size_t owner = 0;
+  for (bool polar : {false, true})
+  {
+    system.forceField.computePolarization = polar;
+    for (const auto bin : {6uz, 14uz, 20uz})
+    {
+      SCOPED_TRACE(std::format("polarization {}, bin {}", polar, bin));
+      component.lambdaGC.setCurrentBin(bin);
+      const auto lambda = component.lambdaGC.lambdaValue();
+      for (Atom& atom : system.spanOfMolecule(0, 0)) atom.setScalingToFractional(lambda, 1);
+      system.runningEnergies = system.computeTotalEnergies();
+      const auto initial = accepted(system, move);
+      for (int step = 0; step < 30; ++step)
+      {
+        const auto all = system.spanOfMoleculeAtoms();
+        const std::vector<Atom> before(all.begin(), all.end());
+        const auto previous = accepted(system, move);
+        EXPECT_EQ(MC_Moves::performRandomMoveProduction(random, system, system, 0, owner, 0), move);
+        ASSERT_EQ(system.numberOfIntegerMoleculesPerComponent[0], 6uz);
+        ASSERT_EQ(system.numberOfFractionalMoleculesPerComponent[0], 1uz);
+        EXPECT_EQ(component.lambdaGC.currentBin, bin);
+        const auto size = component.atoms.size();
+        std::size_t changed = 0;
+        for (std::size_t i = 0; i < 7; ++i)
+        {
+          const auto now = system.spanOfMolecule(0, i);
+          const auto was = std::span(before).subspan(i * size, size);
+          if (!samePositions(now, was))
+          {
+            ++changed;
+            if (i != 0)
+            {
+              EXPECT_TRUE(samePositions(now, std::span(before).first(size)));
+              EXPECT_TRUE(samePositions(system.spanOfMolecule(0, 0), was));
+            }
+          }
+          for (std::size_t j = 0; j < size; ++j)
+          {
+            EXPECT_EQ(now[j].moleculeId, was[j].moleculeId);
+            EXPECT_EQ(now[j].scalingVDW, was[j].scalingVDW);
+            EXPECT_EQ(now[j].scalingCoulomb, was[j].scalingCoulomb);
+            EXPECT_EQ(now[j].isFractional, was[j].isFractional);
+            EXPECT_EQ(now[j].groupId, was[j].groupId);
+          }
+        }
+        EXPECT_EQ(changed, accepted(system, move) > previous ? 2uz : 0uz);
+        const auto reference = system.computeTotalEnergies();
+        ASSERT_NEAR(system.runningEnergies.intraCoul, reference.intraCoul, 1e-6);
+        ASSERT_NEAR(system.runningEnergies.ewald_fourier, reference.ewald_fourier, 1e-6);
+        ASSERT_NEAR((system.runningEnergies - reference).potentialEnergy(), 0.0, 1e-6);
+        ASSERT_NEAR(system.runningEnergies.dudlambda(lambda), reference.dudlambda(lambda), 1e-6);
+      }
+      EXPECT_GT(accepted(system, move), initial);
+    }
+  }
+  EXPECT_EQ(trials(system, move), 180.0);
+  EXPECT_EQ(trials(system, Move::Types::FractionalReinsertionCBMC), 0.0);
+  EXPECT_GT(system.mc_moves_cputime[move][Move::Timing::Total].count(), 0.0);
+}
+
+TEST(MC_FRACTIONAL_IDENTITY_EXCHANGE, requires_an_active_fractional_and_an_integer_partner)
+{
+  constexpr auto move = Move::Types::FractionalIdentityExchange;
+  MCMoveProbabilities probabilities;
+  probabilities.setProbability(move, 1.0);
+  RandomNumber random(12);
+  System ordinary = makeSystem(probabilities, 2);
+  EXPECT_FALSE(MC_Moves::fractionalIdentityExchangeMove(random, ordinary, 0));
+  EXPECT_EQ(trials(ordinary, move), 0.0);
+  probabilities.setProbability(Move::Types::SwapCFCMC, 1.0);
+  System empty = makeSystem(probabilities, 0);
+  EXPECT_FALSE(MC_Moves::fractionalIdentityExchangeMove(random, empty, 0));
+  EXPECT_EQ(accepted(empty, move), 0.0);
+  probabilities.setProbability(Move::Types::SwapCFCMC, 0.0);
+  probabilities.setProbability(Move::Types::GibbsSwapCFCMC, 1.0);
+  System inactive = makeSystem(probabilities, 2);
+  ASSERT_EQ(inactive.numberOfFractionalMoleculesPerComponent[0], 1uz);
+  inactive.setContainsTheFractionalMolecules(false);
+  EXPECT_FALSE(MC_Moves::fractionalIdentityExchangeMove(random, inactive, 0));
+  EXPECT_EQ(trials(inactive, move), 0.0);
+}
+
 // Together with the moves that change lambda, in one box and in the two boxes of a Gibbs ensemble (where a box can
 // be without the fractional molecule).
 TEST(MC_FRACTIONAL_REINSERTION, no_energy_drift_with_the_cfcmc_swaps)
@@ -162,6 +255,7 @@ TEST(MC_FRACTIONAL_REINSERTION, no_energy_drift_with_the_cfcmc_swaps)
     MCMoveProbabilities probabilities;
     probabilities.setProbability(Move::Types::Translation, 1.0);
     probabilities.setProbability(Move::Types::FractionalReinsertionCBMC, 1.0);
+    probabilities.setProbability(Move::Types::FractionalIdentityExchange, 1.0);
     probabilities.setProbability(swap, 1.0);
     std::vector<System> systems{makeSystem(probabilities, 5)};
     if (gibbs) systems.push_back(makeSystem(probabilities, 5));
@@ -170,76 +264,87 @@ TEST(MC_FRACTIONAL_REINSERTION, no_energy_drift_with_the_cfcmc_swaps)
     mc.run();
 
     double attempts = 0.0;
+    double exchanges = 0.0;
     for (System& system : mc.systems)
     {
       attempts += trials(system, Move::Types::FractionalReinsertionCBMC);
+      exchanges += trials(system, Move::Types::FractionalIdentityExchange);
       EXPECT_NEAR((system.runningEnergies - system.computeTotalEnergies()).potentialEnergy(), 0.0, 1e-6);
     }
     EXPECT_GT(attempts, 0.0);
+    EXPECT_GT(exchanges, 0.0);
   }
 }
 
-// The per-move arrays in a binary-restart file of before this move are one entry shorter. Read at the present length
-// they would take the bytes that follow; the marker behind each of them shows that they are not.
+// The markers after the shorter version 1 and 2 arrays must survive a read by the current driver.
 TEST(MC_FRACTIONAL_REINSERTION, reads_the_per_move_arrays_of_older_restart_files)
 {
-  constexpr std::size_t oldCount = Move::countBeforeFractionalReinsertion;
-  constexpr std::uint64_t marker = 0x1234567890abcdefULL;
-  ASSERT_EQ(oldCount + 1uz, std::to_underlying(Move::Types::Count));
-
-  MCMoveStatistics statistics;
-  for (int i = 0; i < 3; ++i) statistics.addTrial(Move::Types::ReinsertionCBMC);
-  for (int i = 0; i < 2; ++i) statistics.addTrial(Move::Types::GibbsSwapMultiTrialCBMC);
-  std::vector<double> oldProbabilities(oldCount, 0.0);
-  oldProbabilities[std::to_underlying(Move::Types::GibbsSwapMultiTrialCBMC)] = 0.75;
-
-  TemporaryFile file("old_moves.bin", "");
+  for (const auto version : {1uz, 2uz})
   {
-    std::ofstream stream(file.path(), std::ios::binary);
-    Archive<std::ofstream> archive(stream);
-    archive << std::uint64_t{1} << oldProbabilities << marker;
+    const auto oldCount =
+        version == 1 ? Move::countBeforeFractionalReinsertion : Move::countBeforeFractionalIdentityExchange;
+    constexpr std::uint64_t marker = 0x1234567890abcdefULL;
+    ASSERT_LT(oldCount, std::to_underlying(Move::Types::Count));
 
-    archive << std::uint64_t{1};
-    for (const auto& stat : statistics.stats | std::views::take(oldCount)) archive << stat;
-    for (const SubMoveStatistics& sub : statistics.subMoves | std::views::take(oldCount))
-    {
-      archive << sub.trials << sub.constructed << sub.accepted;
-    }
-    archive << marker;
+    MCMoveStatistics statistics;
+    for (int i = 0; i < 3; ++i) statistics.addTrial(Move::Types::ReinsertionCBMC);
+    for (int i = 0; i < 2; ++i) statistics.addTrial(Move::Types::GibbsSwapMultiTrialCBMC);
+    std::vector<double> oldProbabilities(oldCount, 0.0);
+    oldProbabilities[std::to_underlying(Move::Types::GibbsSwapMultiTrialCBMC)] = 0.75;
 
-    MCMoveCpuTime times;
-    times[Move::Types::GibbsSwapMultiTrialCBMC][Move::Timing::Total] = std::chrono::duration<double>(2.5);
-    // (RASPA 3.1.0: without the column of MBX, which is the last one)
-    archive << std::uint64_t{1};
-    for (const auto& row : times.timingMap | std::views::take(oldCount))
+    TemporaryFile file("old_moves.bin", "");
     {
-      std::array<std::chrono::duration<double>, std::to_underlying(Move::Timing::MBX)> oldRow{};
-      std::ranges::copy(row | std::views::take(oldRow.size()), oldRow.begin());
-      archive << oldRow;
+      std::ofstream stream(file.path(), std::ios::binary);
+      Archive<std::ofstream> archive(stream);
+      archive << std::uint64_t{version} << oldProbabilities << marker;
+
+      archive << std::uint64_t{version};
+      for (const auto& stat : statistics.stats | std::views::take(oldCount)) archive << stat;
+      for (const SubMoveStatistics& sub : statistics.subMoves | std::views::take(oldCount))
+      {
+        archive << sub.trials << sub.constructed << sub.accepted;
+      }
+      archive << marker;
+
+      MCMoveCpuTime times;
+      times[Move::Types::GibbsSwapMultiTrialCBMC][Move::Timing::Total] = std::chrono::duration<double>(2.5);
+      // (RASPA 3.1.0: without the column of MBX, which is the last one)
+      archive << std::uint64_t{version};
+      for (const auto& row : times.timingMap | std::views::take(oldCount))
+      {
+        std::array<std::chrono::duration<double>, std::to_underlying(Move::Timing::MBX)> oldRow{};
+        std::ranges::copy(row | std::views::take(oldRow.size()), oldRow.begin());
+        if (version == 1)
+          archive << oldRow;
+        else
+          archive << row;
+      }
+      for (int i = 0; i < 7; ++i) archive << std::chrono::duration<double>(1.0 + i);
+      archive << marker;
     }
-    for (int i = 0; i < 7; ++i) archive << std::chrono::duration<double>(1.0 + i);
-    archive << marker;
+
+    std::ifstream stream(file.path(), std::ios::binary);
+    Archive<std::ifstream> archive(stream);
+    std::uint64_t read{};
+
+    MCMoveProbabilities probabilities;
+    archive >> probabilities >> read;
+    EXPECT_EQ(read, marker);
+    EXPECT_EQ(probabilities.getProbability(Move::Types::GibbsSwapMultiTrialCBMC), 0.75);
+    EXPECT_EQ(probabilities.probabilities.size(), std::to_underlying(Move::Types::Count));
+    EXPECT_EQ(probabilities.getProbability(Move::Types::FractionalReinsertionCBMC), 0.0);
+
+    MCMoveStatistics readStatistics;
+    archive >> readStatistics >> read;
+    EXPECT_EQ(read, marker);
+    EXPECT_EQ(readStatistics, statistics);
+
+    MCMoveCpuTime readTimes;
+    archive >> readTimes >> read;
+    EXPECT_EQ(read, marker);
+    EXPECT_EQ(readTimes[Move::Types::GibbsSwapMultiTrialCBMC][Move::Timing::Total].count(), 2.5);
+    EXPECT_EQ(readTimes[Move::Types::FractionalReinsertionCBMC][Move::Timing::Total].count(), 0.0);
+    EXPECT_EQ(probabilities.getProbability(Move::Types::FractionalIdentityExchange), 0.0);
+    EXPECT_EQ(readTimes[Move::Types::FractionalIdentityExchange][Move::Timing::Total].count(), 0.0);
   }
-
-  std::ifstream stream(file.path(), std::ios::binary);
-  Archive<std::ifstream> archive(stream);
-  std::uint64_t read{};
-
-  MCMoveProbabilities probabilities;
-  archive >> probabilities >> read;
-  EXPECT_EQ(read, marker);
-  EXPECT_EQ(probabilities.getProbability(Move::Types::GibbsSwapMultiTrialCBMC), 0.75);
-  EXPECT_EQ(probabilities.probabilities.size(), std::to_underlying(Move::Types::Count));
-  EXPECT_EQ(probabilities.getProbability(Move::Types::FractionalReinsertionCBMC), 0.0);
-
-  MCMoveStatistics readStatistics;
-  archive >> readStatistics >> read;
-  EXPECT_EQ(read, marker);
-  EXPECT_EQ(readStatistics, statistics);
-
-  MCMoveCpuTime readTimes;
-  archive >> readTimes >> read;
-  EXPECT_EQ(read, marker);
-  EXPECT_EQ(readTimes[Move::Types::GibbsSwapMultiTrialCBMC][Move::Timing::Total].count(), 2.5);
-  EXPECT_EQ(readTimes[Move::Types::FractionalReinsertionCBMC][Move::Timing::Total].count(), 0.0);
 }

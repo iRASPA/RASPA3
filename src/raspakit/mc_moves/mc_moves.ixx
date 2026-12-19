@@ -18,6 +18,10 @@ import mc_moves_move_types;
 import mc_moves_translation;
 export namespace MC_Moves
 {
+/// Exchange a fractional slot with an integer molecule of its component at fixed N and lambda.
+std::optional<RunningEnergy> fractionalIdentityExchangeMove(RandomNumber& random, System& system,
+                                                          std::size_t selectedComponent);
+
 enum class ParticleExchangeResult : std::uint8_t
 {
   Rejected,

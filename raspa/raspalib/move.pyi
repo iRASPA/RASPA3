@@ -77,6 +77,8 @@ class Move:
             SWAP_MULTI_TRIAL_CBMC: Multiple-try CBMC insertion/deletion: M trial molecules, selection by weight.
             REINSERTION_MULTI_TRIAL_CBMC: Multiple-try CBMC reinsertion.
             GIBBS_SWAP_MULTI_TRIAL_CBMC: Multiple-try CBMC Gibbs swap (cross-system move).
+            FRACTIONAL_REINSERTION_CBMC: Regrow a fractional molecule at its current coupling.
+            FRACTIONAL_IDENTITY_EXCHANGE: Exchange the configurations of a fractional and an integer molecule.
         """
 
         TRANSLATION = 0
@@ -139,3 +141,5 @@ class Move:
         SWAP_MULTI_TRIAL_CBMC = 57
         REINSERTION_MULTI_TRIAL_CBMC = 58
         GIBBS_SWAP_MULTI_TRIAL_CBMC = 59
+        FRACTIONAL_REINSERTION_CBMC = 60
+        FRACTIONAL_IDENTITY_EXCHANGE = 61

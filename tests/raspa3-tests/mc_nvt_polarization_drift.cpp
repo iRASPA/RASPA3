@@ -19,6 +19,10 @@ import monte_carlo;
 import simulationbox;
 import running_energy;
 import mc_moves_statistics;
+import mc_moves;
+import mc_cell_list;
+import molecule;
+import move_statistics;
 import mc_moves_move_types;
 import mc_moves_probabilities;
 
@@ -173,4 +177,100 @@ TEST(MC_MUVT_POLARIZATION_DRIFT, swap_cbcfcmc)
   probabilities.setProbability(Move::Types::Rotation, 1.0);
   probabilities.setProbability(Move::Types::SwapCBCFCMC, 1.0);
   runAndCheckDrift(probabilities, 1e5, 4);
+}
+
+static void checkExchangeFields(System& system)
+{
+  const auto fields = system.spanOfMoleculeElectricField();
+  const std::vector<double3> saved(fields.begin(), fields.end());
+  const auto drift = system.runningEnergies - system.computeTotalEnergies();
+  ASSERT_NEAR(drift.polarization, 0.0, 1e-6);
+  ASSERT_NEAR(drift.potentialEnergy(), 0.0, 1e-6);
+  const auto reference = system.spanOfMoleculeElectricField();
+  for (std::size_t i = 0; i < saved.size(); ++i)
+    ASSERT_NEAR((saved[i] - reference[i]).length(), 0.0, 1e-8) << "atom " << i;
+}
+
+static void checkExchangeWithFramework(bool omitInterPolarization)
+{
+  MCMoveProbabilities probabilities;
+  probabilities.setProbability(Move::Types::SwapCFCMC, 1.0);
+  auto system = makePolarizableCO2System(probabilities, 1e5, 6);
+  system.forceField.omitInterPolarization = omitInterPolarization;
+  constexpr auto move = Move::Types::FractionalIdentityExchange;
+  auto& component = system.components[0];
+  const auto bin = 3 * component.lambdaGC.numberOfSamplePoints / 4;
+  component.lambdaGC.setCurrentBin(bin);
+  for (Atom& atom : system.spanOfMolecule(0, 0))
+    atom.setScalingToFractional(component.lambdaGC.lambdaValue(), component.lambdaGC.dUdlambdaGroupId);
+  system.precomputeTotalRigidEnergy();
+  system.runningEnergies = system.computeTotalEnergies();
+  ASSERT_LT(system.runningEnergies.polarization, -1e-8);
+  RandomNumber random(121);
+  std::size_t owner = 0;
+  for (int step = 0; step < 40; ++step)
+  {
+    MC_Moves::performRandomMoveProduction(random, system, system, 0, owner, 0, move);
+    // A subsequent translation uses the stored fields of the exchanged molecule and its neighbours.
+    MC_Moves::performRandomMoveProduction(random, system, system, 0, owner, 0, Move::Types::Translation);
+    checkExchangeFields(system);
+  }
+  const auto& counts = std::get<MoveStatistics<double>>(component.mc_moves_statistics[move]);
+  EXPECT_GT(counts.totalAccepted, 0.0);
+  EXPECT_LT(counts.totalAccepted, counts.totalCounts);
+}
+
+TEST(MC_MUVT_POLARIZATION_DRIFT, fractional_identity_exchange)
+{
+  checkExchangeWithFramework(false);
+  checkExchangeWithFramework(true);
+}
+
+// Every exchange changes the mutual field and the field of a third molecule
+// inside both cutoffs. The triangle crosses the periodic boundary. Exercise
+// both the direct search and the cell-list search with the same geometry.
+TEST(MC_MUVT_POLARIZATION_DRIFT, fractional_exchange_shared_neighbour)
+{
+  for (const double length : {26.0, 48.0})
+  {
+    SCOPED_TRACE(length);
+    ForceField ff = ForceField::makeZeoliteForceField(12.0, true, false, true);
+    ff.computePolarization = true;
+    ff.omitInterPolarization = false;
+    auto co2 = Component::makeCO2(ff, 0, true);
+    co2.mc_moves_probabilities.setProbability(Move::Types::SwapCFCMC, 1.0);
+    System system(ff, SimulationBox(length, length, length), false, 300.0, 1e5, 1.0, {}, {co2}, {}, {2}, 5);
+    const std::array<double3, 3> centres{double3(1, 5, 5), double3(length - 4, 5, 5), double3(2, 11, 5)};
+    for (std::size_t m = 0; m < centres.size(); ++m)
+    {
+      auto atoms = system.spanOfMolecule(0, m);
+      auto& centre = system.moleculeData[m].centerOfMassPosition;
+      for (auto& atom : atoms) atom.position += centres[m] - centre;
+      centre = centres[m];
+    }
+    system.precomputeTotalRigidEnergy();
+    auto& lambda = system.components[0].lambdaGC;
+    RandomNumber random(32);
+    for (auto bin : {5uz, 15uz, 20uz})
+    {
+      SCOPED_TRACE(bin);
+      lambda.setCurrentBin(bin);
+      for (auto& atom : system.spanOfMolecule(0, 0))
+        atom.setScalingToFractional(lambda.lambdaValue(), lambda.dUdlambdaGroupId);
+      system.runningEnergies = system.computeTotalEnergies();
+      ASSERT_EQ(system.cellList().enabled, length > 30.0);
+      ASSERT_LT(system.runningEnergies.polarization, -1e-8);
+      std::size_t accepted = 0;
+      for (int step = 0; step < 20; ++step)
+      {
+        if (auto delta = MC_Moves::fractionalIdentityExchangeMove(random, system, 0))
+        {
+          system.runningEnergies += *delta;
+          ++accepted;
+        }
+        checkExchangeFields(system);
+      }
+      EXPECT_GT(accepted, 0uz);
+    }
+  }
 }

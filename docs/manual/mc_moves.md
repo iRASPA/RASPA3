@@ -26,6 +26,7 @@ the [Commands](\ref commands) page for the full input documentation.
 * [Configurational-bias moves](#configurational-bias-moves)
   * [Reinsertion (CBMC)](#reinsertion-cbmc)
   * [Fractional reinsertion (CBMC)](#fractional-reinsertion-cbmc)
+  * [Fractional identity exchange](#fractional-identity-exchange)
   * [Reinsertion multi-trial (CBMC)](#reinsertion-multi-trial-cbmc)
   * [Partial reinsertion (CBMC)](#partial-reinsertion-cbmc)
   * [Identity change (CBMC)](#identity-change-cbmc)
@@ -671,6 +672,32 @@ Useful for: CFCMC swaps at high loading. The other single-molecule moves choose
 among all molecules of the component and reach the fractional one only once in
 \f$N+1\f$ times. A fractional molecule is created at \f$\lambda=0\f$, where it may
 overlap with other atoms, and has to find a free site while \f$\lambda\f$ grows.
+
+### Fractional identity exchange <a name="fractional-identity-exchange"></a>
+
+Set the component weight `"FractionalIdentityExchangeProbability"` to
+enable this move in a CFCMC simulation. The default weight is zero.
+It can be used on its own or together with fractional reinsertion.
+
+The move chooses a fractional molecule and an integer molecule uniformly
+within the same component and box. It exchanges their complete configurations,
+including orientations and internal conformations. The coupling stays with
+the fractional slot. The reverse proposal selects the same slots with the
+same probability. Both \f$N\f$ and \f$\lambda\f$ stay fixed, so the bias cancels
+and the acceptance probability is \f$\min(1,\exp[-\beta\Delta U])\f$.
+
+This can relocate the fractional coupling to an occupied site in a dense
+fluid. The two sites remain occupied. At full coupling only the label
+changes. At weak coupling the fractional molecule may overlap other atoms,
+so making it whole can be unlikely. Fractional reinsertion can still help
+in this regime.
+
+An exchange needs an active fractional molecule and an integer partner.
+An inactive serial Gibbs box is skipped and a linked partner is rejected.
+For polarizable force fields the move reuses the stored framework field.
+With intermolecular polarization enabled, the move combines the field
+changes from both molecules at each affected site before evaluating the
+polarization energy. Only accepted trials update the stored fields.
 
 ### Reinsertion multi-trial (CBMC) <a name="reinsertion-multi-trial-cbmc"></a>
 

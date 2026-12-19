@@ -189,6 +189,8 @@ export struct InputReader
   std::optional<std::size_t> tmmcNumberOfWalkers;
   bool tmmcExplicitThreadCount{false};
   bool tmmcAdaptiveWalkers{true};
+  bool tmmcTraceFractionalMolecule{false};
+  double tmmcFractionalIdentityExchangeFraction{0.0};
   std::size_t tmmcSwapEvery{0};
   double tmmcTargetRelativeLoadingError{0.01};
   bool tmmcOptimizeLambda{true};

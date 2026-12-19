@@ -66,7 +66,7 @@ export struct SubMoveStatistics
 
 export struct MCMoveStatistics
 {
-  std::uint64_t versionNumber{2};  ///< (2: the move 'FractionalReinsertionCBMC')
+  std::uint64_t versionNumber{3};  ///< Version 3 adds FractionalIdentityExchange.
 
   bool operator==(MCMoveStatistics const&) const = default;
 
@@ -167,6 +167,7 @@ export struct MCMoveStatistics
     stats[std::to_underlying(Move::Types::ReinsertionCBMC)] = MoveStatistics<double>{};
     stats[std::to_underlying(Move::Types::ReinsertionMultiTrialCBMC)] = MoveStatistics<double>{};
     stats[std::to_underlying(Move::Types::FractionalReinsertionCBMC)] = MoveStatistics<double>{};
+    stats[std::to_underlying(Move::Types::FractionalIdentityExchange)] = MoveStatistics<double>{};
     stats[std::to_underlying(Move::Types::PartialReinsertionCBMC)] = MoveStatistics<double>{};
     stats[std::to_underlying(Move::Types::IdentityChangeCBMC)] = MoveStatistics<double>{};
     stats[std::to_underlying(Move::Types::IdentitySwitchCBMC)] = MoveStatistics<double>{};

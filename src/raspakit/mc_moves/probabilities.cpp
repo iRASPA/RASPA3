@@ -136,6 +136,8 @@ std::string MCMoveProbabilities::repr()
   std::print(stream, "swapCBMCProbability: {}\n", normalized_probabilities[std::to_underlying(Move::Types::SwapCBMC)]);
   std::print(stream, "swapMultiTrialCBMCProbability: {}\n", normalized_probabilities[std::to_underlying(Move::Types::SwapMultiTrialCBMC)]);
   std::print(stream, "reinsertionMultiTrialCBMCProbability: {}\n", normalized_probabilities[std::to_underlying(Move::Types::ReinsertionMultiTrialCBMC)]);
+  std::print(stream, "fractionalIdentityExchangeProbability: {}\n",
+             normalized_probabilities[std::to_underlying(Move::Types::FractionalIdentityExchange)]);
   std::print(stream, "fractionalReinsertionCBMCProbability: {}\n", normalized_probabilities[std::to_underlying(Move::Types::FractionalReinsertionCBMC)]);
   std::print(stream, "swapCFCMCProbability: {}\n", normalized_probabilities[std::to_underlying(Move::Types::SwapCFCMC)]);
   std::print(stream, "swapCBCFCMCProbability: {}\n", normalized_probabilities[std::to_underlying(Move::Types::SwapCBCFCMC)]);

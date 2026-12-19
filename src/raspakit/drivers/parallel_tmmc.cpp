@@ -36,6 +36,8 @@ import mc_moves_parallel_tempering_swap;
 import system_preparation;
 import mc_moves_cputime;
 import mc_moves_statistics;
+import mc_moves_probabilities;
+import move_statistics;
 import cbmc;
 import json;
 import isotherm_bet;
@@ -390,6 +392,8 @@ ParallelTMMC::ParallelTMMC(InputReader& reader)
       targetRelativeLoadingError(reader.tmmcTargetRelativeLoadingError),
       optimizeLambda(reader.tmmcOptimizeLambda),
       adaptiveWalkers(reader.tmmcAdaptiveWalkers),
+      traceFractionalMolecule(reader.tmmcTraceFractionalMolecule),
+      fractionalIdentityExchangeFraction(reader.tmmcFractionalIdentityExchangeFraction),
       // Preserve the implicit one-thread-per-walker layout for numeric windows.
       numberOfThreads(reader.tmmcExplicitThreadCount || reader.tmmcAutomaticWindows ? reader.numberOfThreads : 0uz),
       printEvery(std::max(1uz, reader.printEvery)),
@@ -493,6 +497,8 @@ ParallelTMMC::ParallelTMMC(System templateSystem, std::vector<double> temperatur
       targetRelativeLoadingError(parameters.targetRelativeLoadingError),
       optimizeLambda(parameters.optimizeLambda),
       adaptiveWalkers(parameters.adaptiveWalkers),
+      traceFractionalMolecule(parameters.traceFractionalMolecule),
+      fractionalIdentityExchangeFraction(parameters.fractionalIdentityExchangeFraction),
       numberOfThreads(parameters.numberOfThreads),
       printEvery(std::max(1uz, parameters.printEvery)),
       optimizeMCMovesEvery(std::max(1uz, parameters.optimizeMCMovesEvery)),
@@ -863,6 +869,7 @@ std::vector<std::size_t> ParallelTMMC::untravelledWalkers() const
 void ParallelTMMC::setup()
 {
   System::requireWithoutMBX(systems, "ParallelTMMC");
+  validateFractionalOptions();
   if (swapEvery != 0uz)
     if (const auto reason = MC_Moves::parallelTemperingUnsupportedReason(systems.front(), false))
       throw std::runtime_error(std::format("[ParallelTMMC]: cannot exchange windows: {}", *reason));
@@ -1111,6 +1118,8 @@ void ParallelTMMC::setup()
   outputJson["initialization"]["logicalWalkers"] = numberOfWalkers;
   outputJson["initialization"]["workerThreads"] = workerCount();
   outputJson["initialization"]["adaptiveWalkers"] = adaptiveWalkers;
+  outputJson["initialization"]["fractionalIdentityExchangeFraction"] = fractionalIdentityExchangeFraction;
+  outputJson["initialization"]["traceFractionalMolecule"] = traceFractionalMolecule;
   outputJson["initialization"]["walkersPerWindow"] = minimumWalkersPerWindow;
   outputJson["initialization"]["automaticWindows"] = automaticWindows;
   outputJson["initialization"]["automaticProduction"] = automaticProduction;
@@ -1236,7 +1245,7 @@ void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stag
         MC_Moves::performRandomMoveInitialization(rng, system, system, selectedComponent, fractionalMoleculeSystem);
         break;
       case SimulationStage::Equilibration:
-        MC_Moves::performRandomMoveEquilibration(rng, system, system, selectedComponent, fractionalMoleculeSystem);
+        performSamplingMove(system, rng, selectedComponent, fractionalMoleculeSystem, currentBlock, false, walkerId);
 
         // Wang-Landau biasing of the CFCMC lambda moves. Off when TMMC already flattens the
         // (N, λ) chain: that Wang-Landau would double-bias λ and is replaced by tmmc.visitWangLandau. Only the
@@ -1252,8 +1261,7 @@ void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stag
         system.reactionLambdaWangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample);
         break;
       case SimulationStage::Production:
-        MC_Moves::performRandomMoveProduction(rng, system, system, selectedComponent, fractionalMoleculeSystem,
-                                              currentBlock);
+        performSamplingMove(system, rng, selectedComponent, fractionalMoleculeSystem, currentBlock, true, walkerId);
         ++stepsPerWalker[walkerId];
         break;
     }
@@ -1823,6 +1831,11 @@ void ParallelTMMC::exchangeWindows(std::size_t completedCycles)
         if (MC_Moves::ParallelTemperingSwap(randoms[a], systems[a], systems[b]))
         {
           ++exchangeAccepted;
+          if (!fractionalTraces.empty())
+          {
+            recordFractionalState(a, 0);
+            recordFractionalState(b, 0);
+          }
           // A jump supplied by a neighbour is not a traversal by this walker.
           if (!productionTravel.empty())
             productionTravel[a].lastEnd = productionTravel[b].lastEnd = WindowTravelTest::End::None;
@@ -1954,7 +1967,7 @@ void ParallelTMMC::performHelperCycle(ProductionHelper& helper, std::size_t bloc
   for (std::size_t step = 0; step < numberOfStepsPerCycle; ++step)
   {
     const auto selected = system.randomComponent(helper.rng);
-    MC_Moves::performRandomMoveProduction(helper.rng, system, system, selected, fractional, block);
+    performSamplingMove(system, helper.rng, selected, fractional, block, true, std::nullopt);
     const auto n = system.numberOfIntegerMoleculesPerComponent[component];
     const auto k = matrix.lambdaChain() ? system.components[component].lambdaGC.currentBin : 0uz;
     matrix.updateHistogram(n, k);
@@ -2409,6 +2422,8 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     std::flush(stream);
   }
 
+  if (stage == SimulationStage::Production && startCycle < numberOfCycles && traceFractionalMolecule)
+    startFractionalTraces();
   const std::size_t stageCycleOffset = absoluteCycleOffset;
 
   const bool automatic = automaticEquilibration && stage == SimulationStage::Equilibration;
@@ -2680,6 +2695,7 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     if (binaryRestartDue || stopRequested)
     {
       accumulateStageTime();
+      for (auto& trace : fractionalTraces) trace.flush();
       writeBinaryRestartFile(completedCycles);
     }
     // all worker threads are parked on this barrier, so the checkpoint just written is a
@@ -2694,6 +2710,8 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     if (equilibrationEnded || productionEnded) break;
     begin = completedCycles;
   }
+  for (auto& trace : fractionalTraces) trace.close();
+  fractionalTraces.clear();
   if (stage == SimulationStage::Production && !adaptive)
     for (std::size_t id = 0; id < numberOfWalkers; ++id)
       blockCollectionMatrices[id].push_back(productionCollectionMatrix(id));
@@ -2794,6 +2812,18 @@ void ParallelTMMC::output()
   if (helperWarmupSteps || helperSteps)
     std::print(stream, "Additional TMMC trajectories: {} retained steps, {} discarded warm-up steps\n",
                helperSteps, helperWarmupSteps);
+  for (std::size_t id = 0; id < systems.size(); ++id)
+  {
+    const auto& component = systems[id].components[systems[id].tmmcComponent()];
+    constexpr auto move = Move::Types::FractionalIdentityExchange;
+    if (fractionalIdentityExchangeFraction == 0.0 && component.mc_moves_probabilities.getProbability(move) == 0.0)
+      continue;
+    // Early version 5 checkpoints kept counts outside the shared move statistics.
+    const auto& counts = std::get<MoveStatistics<double>>(component.mc_moves_statistics[move]);
+    stats["fractionalIdentityExchange"][id] = {
+        {"trials", static_cast<std::size_t>(counts.totalCounts) + (identityTrials.empty() ? 0uz : identityTrials[id])},
+        {"accepted", static_cast<std::size_t>(counts.totalAccepted) + (identityAccepted.empty() ? 0uz : identityAccepted[id])}};
+  }
   stats["helperSteps"] = helperSteps;
   stats["helperWarmupSteps"] = helperWarmupSteps;
   stats["transitionEstimator"] = systems.front().tmmc.lambdaAttempts.empty() ? "rowTotal" : "directional";
@@ -4224,6 +4254,9 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Parall
     archive << helper.system;
   }
 
+  archive << ptmmc.fractionalIdentityExchangeFraction;
+  archive << ptmmc.identityTrials;
+  archive << ptmmc.identityAccepted;
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
 
   return archive;
@@ -4449,6 +4482,17 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
     }
   }
 
+  ptmmc.identityTrials.clear();
+  ptmmc.identityAccepted.clear();
+  if (versionNumber >= 5)
+  {
+    archive >> ptmmc.fractionalIdentityExchangeFraction;
+    archive >> ptmmc.identityTrials;
+    archive >> ptmmc.identityAccepted;
+    if (ptmmc.identityTrials.size() != ptmmc.identityAccepted.size() ||
+        (!ptmmc.identityTrials.empty() && ptmmc.identityTrials.size() != ptmmc.numberOfWalkers))
+      throw std::runtime_error("ParallelTMMC: invalid identity exchange statistics in restart");
+  }
   std::uint64_t magicNumber;
   archive >> magicNumber;
   if (magicNumber != static_cast<std::uint64_t>(0x6f6b6179))

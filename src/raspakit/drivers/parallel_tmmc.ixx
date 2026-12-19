@@ -90,6 +90,8 @@ export struct ParallelTMMCParameters
   double targetRelativeLoadingError{0.01};
   bool optimizeLambda{true};
   bool adaptiveWalkers{true};
+  bool traceFractionalMolecule{false};
+  double fractionalIdentityExchangeFraction{0.0};
   std::size_t numberOfThreads{0};  ///< Zero selects one worker per logical walker.
 };
 
@@ -209,8 +211,8 @@ export struct ParallelTMMC
   ParallelTMMC(System templateSystem, std::vector<double> temperatures,
                ParallelTMMCParameters parameters = {});
 
-  /// Version 4 adds the scheduling policy and supplemental production trajectories.
-  std::uint64_t versionNumber{4};
+  /// Version 5 adds the fractional identity exchange kernel and its production counts.
+  std::uint64_t versionNumber{5};
 
   RandomNumber random;  ///< Random number generator (seeding).
 
@@ -236,6 +238,8 @@ export struct ParallelTMMC
   double targetRelativeLoadingError{0.01};
   bool optimizeLambda{true};
   bool adaptiveWalkers{true};
+  bool traceFractionalMolecule{false};
+  double fractionalIdentityExchangeFraction{0.0};
   std::size_t numberOfThreads{0};  ///< Zero selects one worker per logical walker.
 
   std::vector<WindowTravelTest> productionTravel;
@@ -335,6 +339,14 @@ export struct ParallelTMMC
 
   // Per-walker output: each worker thread writes exclusively to its own stream, so no locking is
   // needed for the periodic status reports.
+  std::vector<std::ofstream> fractionalTraces;
+  std::vector<std::size_t> identityTrials, identityAccepted;
+  void validateFractionalOptions() const;
+  void startFractionalTraces();
+  void recordFractionalState(std::size_t walkerId, std::uint32_t event);
+  void performSamplingMove(System& system, RandomNumber& rng, std::size_t selectedComponent,
+                           std::size_t& fractionalSystem, std::size_t block, bool production,
+                           std::optional<std::size_t> primary);
   std::vector<std::ofstream> walkerStreams;      ///< One output stream per walker.
   std::vector<std::string> walkerJsonFileNames;  ///< Filename of the JSON output file per walker.
   std::vector<nlohmann::json> walkerJsons;       ///< JSON output data per walker.

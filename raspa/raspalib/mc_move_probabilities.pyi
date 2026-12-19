@@ -72,6 +72,8 @@ class MCMoveProbabilities:
         swap_multi_trial_cbmc_probability: float = 0.0,
         reinsertion_multi_trial_cbmc_probability: float = 0.0,
         gibbs_swap_multi_trial_cbmc_probability: float = 0.0,
+        fractional_reinsertion_cbmc_probability: float = 0.0,
+        fractional_identity_exchange_probability: float = 0.0,
         identity_change_probability: float = 0.0,
         gibbs_volume_change_probability: float = 0.0,
     ) -> None:
