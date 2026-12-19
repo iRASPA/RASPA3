@@ -90,6 +90,18 @@ maximum molecule count. Set `NumberOfThreads` to cap the number of walkers
 that advance concurrently. Numeric windows without an explicit thread count
 retain one worker thread per walker.
 
+ParallelTMMC derives each walker's seed from both `RandomSeed` and the
+walker index using `std::seed_seq`. Consecutive run seeds no longer shift
+the same list of walker seeds by one position. A production helper's seed
+also includes the cycle when it starts in that slot. Changing the thread
+count leaves primary seeds unchanged for a fixed walker layout.
+
+The per-walker output records the seed actually used. Fresh runs with the
+same input seed follow different trajectories from releases that added
+the walker index to the seed. Binary restarts preserve the saved random
+streams, including any overlap between older runs. Use fresh runs for
+independent replicates.
+
 With `"NumberOfWindows": "auto"`, `TMMCNumberOfWalkers` sets the total
 walker budget across all temperatures. It must be divisible by the number of
 temperatures times `TMMCMinimumWalkersPerWindow`. If omitted, the driver uses

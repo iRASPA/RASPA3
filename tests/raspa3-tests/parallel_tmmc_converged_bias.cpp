@@ -103,6 +103,56 @@ std::string combinedOutput()
 
 }  // namespace
 
+TEST(PARALLEL_TMMC_SEEDS, consecutive_runs_do_not_share_walker_streams)
+{
+  auto parameters = makeParameters();
+  parameters.numberOfWindows = 8;
+  parameters.minimumWalkersPerWindow = 2;
+  parameters.numberOfThreads = 16;
+  parameters.randomSeed = 711001;
+  ParallelTMMC first(makeSwappingSystem(), {300.0}, parameters);
+  ASSERT_EQ(first.randoms.size(), 16uz);
+
+  // The number of workers executing the same walkers must not affect their streams.
+  parameters.numberOfThreads = 2;
+  ParallelTMMC replay(makeSwappingSystem(), {300.0}, parameters);
+  EXPECT_EQ(first.randoms, replay.randoms);
+
+  std::set<std::size_t> seeds;
+  for (const auto& rng : first.randoms) EXPECT_TRUE(seeds.insert(rng.seed).second);
+  for (auto seed : {711002uz, 711001uz + (1uz << 32)})
+  {
+    parameters.randomSeed = seed;
+    ParallelTMMC other(makeSwappingSystem(), {300.0}, parameters);
+    for (const auto& rng : other.randoms) EXPECT_TRUE(seeds.insert(rng.seed).second);
+  }
+}
+
+TEST(PARALLEL_TMMC_SEEDS, helpers_have_distinct_streams_across_runs_slots_and_reassignments)
+{
+  auto parameters = makeParameters();
+  parameters.numberOfWindows = 1;
+  parameters.minimumWalkersPerWindow = 3;
+  parameters.numberOfThreads = 3;
+  std::set<std::size_t> seeds;
+  for (auto seed : {711101uz, 711102uz})
+  {
+    parameters.randomSeed = seed;
+    ParallelTMMC simulation(makeSwappingSystem(), {300.0}, parameters);
+    for (const auto& rng : simulation.randoms) EXPECT_TRUE(seeds.insert(rng.seed).second);
+    simulation.activeWalkers = {1, 0, 0};
+    const std::array<double, 3> priority{1.0, 0.0, 0.0};
+    for (auto cycle : {10000uz, 20000uz})
+    {
+      simulation.scheduleHelpers(cycle, true, priority);
+      ASSERT_EQ(simulation.helpers.size(), 2uz);
+      for (const auto& helper : simulation.helpers) EXPECT_TRUE(seeds.insert(helper.rng.seed).second);
+      simulation.scheduleHelpers(cycle + 5000uz, false, priority);
+      ASSERT_TRUE(simulation.helpers.empty());
+    }
+  }
+}
+
 TEST(PARALLEL_TMMC_CONVERGED_BIAS, a_converged_bias_is_fixed_in_production)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_converged"));

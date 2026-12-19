@@ -104,6 +104,21 @@ static void writeWalkerAnalysisOutputs(System& system, std::size_t walkerId, std
 
 namespace
 {
+// Adding the walker ID to the run seed makes adjacent runs share all but
+// one stream. Mix the full inputs separately, independent of thread order.
+// A helper gets a new stream each time a paused slot is put back to work.
+std::size_t walkerSeed(std::uint64_t runSeed, std::uint64_t slot,
+                       std::optional<std::uint64_t> helperStart = std::nullopt)
+{
+  const auto cycle = helperStart.value_or(0);
+  // seed_seq consumes 32-bit words. Keep both halves of every input.
+  std::seed_seq sequence{runSeed, runSeed >> 32, slot, slot >> 32, std::uint64_t{helperStart.has_value()},
+                         cycle, cycle >> 32};
+  std::array<std::uint32_t, 2> words;
+  sequence.generate(words.begin(), words.end());
+  return static_cast<std::size_t>((std::uint64_t{words[1]} << 32) | words[0]);
+}
+
 // A window whose lower bound is past the physical packing can never be grown into. The whole
 // budget is spent per molecule, single-threaded, before any sampling starts, so it also sets how
 // long the run takes to notice that the window is impossible.
@@ -750,7 +765,7 @@ void ParallelTMMC::initializeWalkers(System templateSystem)
       system.tmmc.statisticsFileName = std::format("tmmc/tmmc_statistics_{}_w{}.parallel_tmmc.txt", T, windowIndex);
       system.tmmc.initialize();
 
-      randoms.emplace_back(random.seed + walkerId + 1);
+      randoms.emplace_back(walkerSeed(random.seed, walkerId));
     }
   }
 
@@ -2273,7 +2288,7 @@ void ParallelTMMC::scheduleHelpers(std::size_t completedCycles, bool canStart, s
     {
       while (occupied.at(slot)) ++slot;
       occupied[slot] = 1uz;
-      const auto seed = random.seed + numberOfWalkers * completedCycles + slot + 1uz;
+      const auto seed = walkerSeed(random.seed, slot, completedCycles);
       auto& helper = helpers.emplace_back(ProductionHelper{slot, id, {}, RandomNumber(seed), systems[id]});
       helper.travel.biasHeld = true;
       helper.system.tmmc.clearStatisticsKeepBias();
