@@ -479,9 +479,13 @@ def parallel_local_fugacity(binary, source, modern, work, env):
     native(binary, paired, env)
     for path in (work / "tmmc").glob("*.txt"):
         assert path.read_bytes() == (paired / "tmmc" / path.name).read_bytes(), path
-    stats = read_json(paired / "output/output.parallel_tmmc.json")["output"]["tmmc"]
+    baseline = read_json(work / "output/output.parallel_tmmc.json")
+    comparison = read_json(paired / "output/output.parallel_tmmc.json")
+    assert baseline["initialization"]["localFugacity"] is False
+    assert comparison["initialization"]["localFugacity"] is True
+    stats = comparison["output"]["tmmc"]
     report, = stats.pop("localFugacity")
-    assert stats == read_json(work / "output/output.parallel_tmmc.json")["output"]["tmmc"]
+    assert stats == baseline["output"]["tmmc"]
     assert report["connected"] and len(report["increments"]) == 15
     assert report["increments"][0]["logFugacityRatio"] < -1
     assert report["increments"][-1]["logFugacityRatio"] > 1
@@ -494,7 +498,32 @@ def parallel_local_fugacity(binary, source, modern, work, env):
     for row in report["equilibrium"]:
         assert abs(row["local"] - 4 * row["pressurePa"] / pressure) < 0.1, row
         assert abs(row["difference"]) < 1e-9 and row["differenceError"] < 1e-9, row
-    return {"unchanged_trajectory": True, "links": len(report["increments"])}
+    # Local refinement is independent of the paired production report.
+    # Run overlapping windows and verify the handoff to global-only production.
+    refined = work.with_name(work.name + "-refined")
+    refined.mkdir()
+    for path in work.glob("*.json"):
+        shutil.copyfile(path, refined / path.name)
+    write_json(refined / "simulation.json", dict(deck, NumberOfWindows="auto", TMMCNumberOfWalkers=4,
+               TMMCBiasMethod="HybridTM", TMMCLocalFugacityRefinement=True,
+               NumberOfEquilibrationCycles="auto", RescaleWangLandauEvery=1000, PrintEvery=10000))
+    native(binary, refined, env)
+    output = read_json(refined / "output/output.parallel_tmmc.json")
+    stats = output["output"]["tmmc"]
+    assert output["initialization"]["localFugacityRefinement"] is True
+    assert "localFugacity" not in stats and stats["missingLinks"] == [[]]
+    assert len(stats["windowTravel"]) == 4 and all(w["passed"] for w in stats["windowTravel"])
+    references = {}
+    for path in (refined / "output").glob("*_w*.json"):
+        walker = read_json(path)
+        lo, hi = walker["window"]
+        ratios = walker["localRefinementRatios"]
+        assert len(ratios) == hi - lo
+        for n, ratio in enumerate(ratios, lo):
+            assert references.setdefault(n, ratio) == ratio
+    assert len(references) == 15
+    return {"unchanged_trajectory": True, "links": len(report["increments"]),
+            "refinement_links": len(references)}
 
 
 def parallel_grid(binary, source, modern, work, env):

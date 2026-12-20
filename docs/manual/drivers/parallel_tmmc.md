@@ -120,9 +120,10 @@ thread count. Budget for the extra work when comparing runs.
 
 If CBMC placement stalls, the driver tries short fixed-loading relaxation
 runs after 64, 256, 1,024 and 4,096 failures for a molecule. Each run uses
-the configured translations and CBMC reinsertions for 20 to 500 attempts,
-depending on population. The original 5,000-attempt placement limit still
-applies. `initialization.packingRelaxation` lists the affected walkers.
+configured translations, rotations for multi-site molecules and CBMC
+reinsertions for 20 to 500 attempts, depending on population. The original
+5,000-attempt placement limit still applies.
+`initialization.packingRelaxation` lists the affected walkers.
 Placement and relaxation do not contribute to equilibration statistics.
 
 ### Hybrid transition-matrix bias
@@ -168,7 +169,8 @@ entire fractional chain. Initialization counts are discarded in both methods.
 4. A final window with reliable links keeps its bias and drops its
    exploration counts. Its new bias uses only overlapping walkers in
    refinement, in a frozen test or already qualified. The exploratory
-   walkers can still use the full pool.
+   walkers can still use the full pool. Local fugacity refinement can
+   start earlier under the coverage conditions described below.
 5. The driver compares disjoint batches of refinement counts before
    freezing a bias. The minimum interval between checks is
    `RescaleWangLandauEvery`, capped at 5,000 cycles or one sixteenth of the
@@ -177,23 +179,72 @@ entire fractional chain. Initialization counts are discarded in both methods.
    64 on every link. A slow link extends the batch. The largest single
    contribution can grow between batches as long as cumulative support
    remains sufficient. A change of contributing walkers starts a new
-   comparison. The increment difference must be at most 0.1 per link
-   and at most 0.5 between any two states. A bias correction larger
-   than 0.5 across the window also postpones the test.
+   comparison. Only adjacent batches of equal duration are compared.
+   If A and B disagree, the driver compares B with C, discarding A from
+   the stability check. After two consecutive disagreements, it combines
+   B and C and compares their pooled counts with the next equally long
+   period. Bias updates still use all refinement observations. The
+   difference must be at most 0.1 per link and at most 0.5 between
+   any two states. A bias correction larger than 0.5 across the window
+   also postpones the test.
 6. All final windows must pass a frozen crossing test. After a failure
-   the driver restarts refinement. With zero crossings it first reopens
-   the link with the largest adjacent log visit difference (one added to
-   each count) for the initial test duration. It limits the exploration
-   clock to `256S`, restoring a gain of approximately 0.2 or higher.
+   the driver restarts refinement. If a walker completes fewer than half
+   the required crossings or fails at least twice, the driver first
+   reopens the link with the largest adjacent log visit difference
+   (one added to each count). Exploration continues across that link for
+   at least the initial test duration and until all links have sufficient
+   support for refinement. The driver caps the exploration clock at
+   `256S`, restoring a gain of approximately 0.2 or higher.
    `biasRecoveries.reopenedLink` gives the zero-based local chain link.
    Retry durations are capped at twice the initial test length.
 
 `windowTravel` reports the phase, exploration attempts and held samples.
-The Wang–Landau target has no role in HybridTM qualification. Version 10
-checkpoints include batch totals, contributing walkers, timing and the
-reopened link. Version 9 checkpoints retain HybridTM and begin fresh batch
-comparisons for unfinished windows. Older checkpoints use Wang–Landau and
-stable EOS selection.
+The Wang–Landau target has no role in HybridTM qualification. Version 12
+checkpoints preserve the cumulative snapshot, previous batch, timing,
+local support and frozen references. Older HybridTM checkpoints use
+global refinement and need a new pair of batches for unfinished windows.
+
+### Local fugacity during HybridTM refinement
+
+For integer CBMC or multi-trial CBMC, use the following settings when
+one direction on a link is difficult to estimate at the reference
+pressure. Local refinement defaults to `false`.
+
+```json
+{
+  "NumberOfWindows": "auto",
+  "NumberOfEquilibrationCycles": "auto",
+  "TMMCBiasMethod": "HybridTM",
+  "TMMCLocalFugacityRefinement": true
+}
+```
+
+When a few rare proposals dominate the global estimate, a final window
+can start local refinement after one qualification interval. Each row
+of its own matrix must have at least 64 trials. Each pooled link needs
+positive weights and denominators of at least 64 in both directions.
+The driver discards exploration counts at handoff. Fresh local counts
+must meet the full support and batch stability criteria before the
+fixed-bias crossing test.
+
+The first final window to enter refinement freezes one ratio per interior
+link at that temperature. It uses the negative pooled log probability
+increment for reliable links and the current bias increment for weaker
+links. It clips this log ratio to ±60 before exponentiating. Walkers
+joining later inherit the same ratio on shared links. The per-walker
+`localRefinementRatios` array starts at the lower end of that window.
+For each link the driver uses the rescaling described below under
+“Comparing local and global fugacity estimates”. It tracks the largest
+local contribution in each direction and converts measured slopes back
+to the global reference before updating the bias or comparing batches.
+Only refining, testing and passed windows contribute to this pool.
+
+Exploration, subdivision and ceiling decisions continue to use global
+counts. A failed test that restarts exploration clears local statistics.
+The reference pressure for actual moves stays fixed, but bias updates can
+change subsequent trajectories. Production always starts with fresh counts.
+`TMMCLocalFugacity` independently enables the paired production report.
+Its local ratios are estimated again at the end of equilibration.
 
 ### Sharing the bias during equilibration
 
@@ -265,10 +316,11 @@ than `1e-10` restarts the series. After the pairs split the driver can
 still grow the range if three fresh pooled estimates exceed `1e-4`.
 `ceilingSafetyChecks` records these estimates. Growth reopens the affected
 windows for equilibration and crossing tests. The same safety check applies
-if pairs are released at the deadline. Pending checks continue at pooling
-barriers through the last cycle, even when less than one crossing test
-remains. An unresolved excess or an untested expanded window blocks
-production. At the hard packing limit, production checks the fixed range.
+if pairs are released at the deadline. Growth checks continue every
+5,000 cycles, including during the last crossing test. The final cycle
+also checks the ceiling if it falls between regular checks. An unresolved
+excess or an untested expanded window blocks production. At the hard
+packing limit, production checks the fixed range.
 
 With the default method a final window can qualify in either of two ways.
 
@@ -332,9 +384,10 @@ before reconstructing the distribution at the global reference.
 No additional energy calculations or random draws are required.
 Sampling, automatic stopping and the primary isotherm files stay unchanged.
 
-In `output/output.parallel_tmmc.json`, `output.tmmc.localFugacity` holds
-one entry per temperature. The following quantities use the same production
-blocks for both estimators.
+In `output/output.parallel_tmmc.json`, `initialization.localFugacity`
+records whether the comparison is enabled. When enabled,
+`output.tmmc.localFugacity` holds one entry per temperature. The
+following quantities use the same production blocks for both estimators.
 
 - `increments` contains the two estimates of each log probability increment
   at the global reference and the frozen `logFugacityRatio`.
@@ -353,7 +406,7 @@ Errors require at least three blocks and valid paired estimates for
 every omission. A smaller uncertainty on a link need not reduce the
 uncertainty of the fitted BET area.
 
-Version 11 ParallelTMMC checkpoints save the option and version 5
+Since version 11, ParallelTMMC checkpoints save the production option. Version 5
 transition matrices save the frozen ratios and partial counts. Earlier
 checkpoints continue with the original estimator alone.
 
@@ -422,8 +475,10 @@ keeps three spare states beyond the highest empty-start peak and at
 least five standard deviations above the saturation mean, within the
 initial range.
 
-The driver checks at synchronization boundaries until the pair deadline
-or until shared bias releases a stable ceiling for growth-only checks.
+The driver checks every 5,000 cycles until the pair deadline or until
+shared bias releases a stable ceiling for growth-only checks. Integer
+CBMC can start at cycle 5,000. Runs with λ grid tuning wait until the
+first regular check after the last scheduled grid update.
 It pools even and odd walkers separately. Each link uses only windows
 containing both endpoints.
 

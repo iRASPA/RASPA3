@@ -1669,7 +1669,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   }
   for (const char* key : {"TMMCMinimumWalkersPerWindow", "TMMCTargetRelativeLoadingError",
                           "TMMCMaximumProductionCycles", "TMMCOptimizeLambda", "TMMCAdaptiveCeiling", "TMMCSharedBias",
-                          "TMMCBiasMethod", "TMMCEOSRoot", "TMMCLocalFugacity",
+                          "TMMCBiasMethod", "TMMCEOSRoot", "TMMCLocalFugacity", "TMMCLocalFugacityRefinement",
                           "TMMCNumberOfWalkers",
                           "TMMCAdaptiveWalkers", "TMMCTraceFractionalMolecule", "TMMCFractionalIdentityExchangeFraction"})
   {
@@ -1743,6 +1743,15 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     if (tmmcHybridTM && parsed_data.contains("TMMCSharedBias") && !tmmcSharedBias)
       throw std::runtime_error("[Input reader]: HybridTM requires TMMCSharedBias\n");
     if (tmmcHybridTM) tmmcSharedBias = true;
+  }
+  if (parsed_data.contains("TMMCLocalFugacityRefinement"))
+  {
+    const auto& enabled = parsed_data["TMMCLocalFugacityRefinement"];
+    if (!enabled.is_boolean())
+      throw std::runtime_error("[Input reader]: TMMCLocalFugacityRefinement must be a boolean\n");
+    tmmcLocalFugacityRefinement = enabled.get<bool>();
+    if (tmmcLocalFugacityRefinement && !tmmcHybridTM)
+      throw std::runtime_error("[Input reader]: TMMCLocalFugacityRefinement requires HybridTM\n");
   }
   if (parsed_data.contains("TMMCEOSRoot"))
   {
@@ -8025,6 +8034,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::genera
     "TMMCBiasMethod",
     "TMMCEOSRoot",
     "TMMCLocalFugacity",
+    "TMMCLocalFugacityRefinement",
     "NumberOfOrientations",
     "UseGPU",
     "NLDFTUseElectrostatics",

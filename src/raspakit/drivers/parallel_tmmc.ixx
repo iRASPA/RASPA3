@@ -94,6 +94,7 @@ export struct ParallelTMMCParameters
   bool hybridTM{false};
   bool vaporRoot{false};
   bool localFugacity{false};
+  bool localFugacityRefinement{false};
   bool traceFractionalMolecule{false};
   double fractionalIdentityExchangeFraction{0.0};
   std::size_t numberOfThreads{0};  ///< Zero selects one worker per logical walker.
@@ -142,8 +143,12 @@ export struct WindowTravelTest
   std::size_t heldSamples{0};
   // Largest individual directional contributions since the last matrix reset.
   std::vector<double> maxUp{}, maxDown{};
-  // Counts at the last complete refinement batch, in chain order.
-  std::vector<double> batchTotals{};
+  std::vector<double> localMaxUp{}, localMaxDown{};
+  // Cumulative snapshot and the previous disjoint batch, in chain
+  // order. Each link has two weights and two source denominators.
+  std::vector<double> batchTotals{}, batchCounts{};
+  std::size_t batchDuration{0};
+  bool batchDisagreed{false};
   std::vector<std::size_t> batchMembers{};
   std::size_t refinementStart{0}, batchCycle{0};
   std::optional<std::size_t> recoveryLink{};
@@ -240,8 +245,8 @@ export struct ParallelTMMC
   ParallelTMMC(System templateSystem, std::vector<double> temperatures,
                ParallelTMMCParameters parameters = {});
 
-  /// Version 11 preserves the optional per-link fugacity comparison.
-  std::uint64_t versionNumber{11};
+  /// Version 12 preserves local refinement statistics and sliding batches.
+  std::uint64_t versionNumber{12};
   std::vector<std::vector<double>> previousSharedIncrements;
   std::vector<std::vector<double>> previousSharedMass;
   std::size_t stableCeilingSince{0};
@@ -287,6 +292,7 @@ export struct ParallelTMMC
   bool hybridTM{false};
   bool vaporRoot{false};
   bool localFugacity{false};
+  bool localFugacityRefinement{false};
   bool traceFractionalMolecule{false};
   double fractionalIdentityExchangeFraction{0.0};
   std::size_t numberOfThreads{0};  ///< Zero selects one worker per logical walker.

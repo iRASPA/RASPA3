@@ -1320,3 +1320,98 @@ TEST(TMMC_HYBRID, failed_crossing_reopens_a_link_in_a_fully_supported_chain)
   EXPECT_GT(test.explorationAttempts, 256uz * matrix.bias.size());
   EXPECT_NE(matrix.bias.front(), matrix.bias.back());
 }
+
+TEST(TMMC_HYBRID, recovery_keeps_pushing_until_other_links_are_ready)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_recovery_handoff"));
+  auto p = makeParameters();
+  p.numberOfWindows = 1;
+  p.windowTestCycles = 1;
+  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
+  driver.setup();
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(1);
+  auto& test = driver.windowTravelTests.front();
+  auto& m = driver.systems.front().tmmc;
+  driver.numberOfStepsPerCycle = 32;
+  test.cycles = p.windowTestCycles;
+  test.recoveryLink = 0uz;
+  std::ranges::fill(m.cmatrix, double3(100, 100, 100));
+  m.cmatrix.back().x = 0.0;
+  driver.updateSharedBias(1);
+  ASSERT_FALSE(test.refining);
+  // Only the far edge is missing. Restrict this check to the known
+  // segment so its exploratory slope can change only via the reopened link.
+  driver.previousSharedMass = {std::vector<double>(8, 100)};
+  driver.performWalkerCycle(0, driver.simulationStage, 0, 2);
+  EXPECT_GT(test.explorationAttempts, 0uz);
+  std::ranges::fill(m.cmatrix, double3(100, 100, 100));
+  driver.updateSharedBias(2);
+  EXPECT_TRUE(test.refining);
+  EXPECT_FALSE(test.recoveryLink);
+}
+
+TEST(TMMC_HYBRID, reheats_partial_traps_but_allows_one_near_miss)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_partial"));
+  auto p = makeParameters();
+  p.numberOfWindows = 1;
+  p.windowTestCycles = 1;
+  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
+  driver.setup();
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(1);
+  driver.numberOfStepsPerCycle = 1;
+  auto& test = driver.windowTravelTests.front();
+  for (auto [crossings, previousFailures, reopen] :
+       {std::tuple{1uz, 0uz, true}, std::tuple{3uz, 0uz, false}, std::tuple{3uz, 1uz, true}})
+  {
+    test = {};
+    test.refining = true;
+    test.startTest(1);
+    test.failedTests = previousFailures;
+    test.crossings = crossings;
+    test.explorationAttempts = 1000000;
+    driver.performWalkerCycle(0, driver.simulationStage, 0, 1);
+    EXPECT_EQ(test.recoveryLink.has_value(), reopen);
+    EXPECT_EQ(test.explorationAttempts < 1000000uz, reopen);
+  }
+}
+
+TEST(TMMC_HYBRID, ceiling_checks_are_independent_of_fast_bias_updates)
+{
+  for (auto [start, limit, first, last] : {std::array{4000uz, 40000uz, 5000uz, 15000uz},
+                                          std::array{19000uz, 26309uz, 20000uz, 26309uz}})
+  {
+    ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_ceiling_cadence"));
+    auto p = makeParameters();
+    p.numberOfWindows = 1;
+    p.numberOfEquilibrationCycles = limit;
+    p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+    p.requiredWindowCrossings = 1000000;
+    p.tmmcUpdateEvery = 8 * 103;  // Pool every 103 cycles, off the 5000-cycle grid.
+    p.writeBinaryRestartEvery = 0;
+    ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
+    driver.setup();
+    driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    driver.cyclesCompletedThisStage = start;
+    driver.adaptiveCeiling = driver.ceilingFinalized = true;
+    driver.ceilingLimit = 12;
+    driver.nitrogenBETFillingCeiling.emplace();
+    driver.nitrogenBETFillingCeiling->maxMacrostate = 8;
+    driver.nitrogenBETFillingCeiling->saturationPressure = driver.referencePressure;
+    driver.windowTravelTests.resize(1);
+    driver.windowTravelTests[0].startTest(100000);
+    auto& m = driver.systems.front().tmmc;
+    std::ranges::fill(m.cmatrix, double3(1000000, 0, 1000000));
+    driver.runStage(driver.simulationStage, limit);
+    const auto& checks = driver.outputJson["output"]["tmmc"]["ceilingSafetyChecks"];
+    ASSERT_EQ(checks.size(), 3uz);
+    EXPECT_EQ(checks[0]["cycle"], first);
+    EXPECT_EQ(checks[1]["cycle"], first + 5000uz);
+    EXPECT_EQ(checks[2]["cycle"], last);
+    EXPECT_EQ(driver.maxMacrostate, 12uz);
+  }
+}

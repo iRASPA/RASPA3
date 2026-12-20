@@ -136,12 +136,16 @@ void TransitionMatrix::updateMatrix(double3 Pacc, std::size_t oldN, std::size_t 
   // multiplier. A failed trial still contributes a full stay.
   if (Pacc.z > 0.0)
   {
-    Pacc.z = std::min(1.0, Pacc.z * localFugacityRatio[index + 1uz]);
+    // The raw ratio can reach exp(700). Test for saturation before
+    // rescaling so even the most favorable proposals stay finite.
+    const double ratio = localFugacityRatio[index + 1uz];
+    Pacc.z = Pacc.z >= 1.0 / ratio ? 1.0 : Pacc.z * ratio;
     Pacc.y = 1.0 - Pacc.z;
   }
   else if (Pacc.x > 0.0)
   {
-    Pacc.x = std::min(1.0, Pacc.x / localFugacityRatio[index]);
+    const double ratio = localFugacityRatio[index];
+    Pacc.x = Pacc.x >= ratio ? 1.0 : Pacc.x / ratio;
     Pacc.y = 1.0 - Pacc.x;
   }
   addAcceptance(localCMatrix[index], Pacc);

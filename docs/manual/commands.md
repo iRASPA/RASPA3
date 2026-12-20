@@ -1641,6 +1641,12 @@ reported separately at the end of the simulation.
     sampled links and a decreasing exploration step across gaps.
     Explicitly disabling shared bias with HybridTM is an input error.
 
+-   `"TMMCLocalFugacityRefinement" : boolean`\
+    Enable local fugacities while refining final HybridTM windows.
+    The default is `false`. Requires integer CBMC or multi-trial CBMC
+    swaps. This can change the bias, crossing tests and trajectory.
+    The production comparison has a separate switch.
+
 -   `"TMMCLocalFugacity" : boolean`\
     Enable a second production estimator for integer CBMC swaps in
     `ParallelTMMC`. The default is `false`. Both estimates use the same
