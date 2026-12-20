@@ -1415,3 +1415,35 @@ TEST(TMMC_HYBRID, ceiling_checks_are_independent_of_fast_bias_updates)
     EXPECT_EQ(driver.maxMacrostate, 12uz);
   }
 }
+
+TEST(TMMC_LOCAL_FUGACITY, production_uses_corrected_local_slopes_and_frozen_bias_for_gaps)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_local_production_seeds"));
+  auto p = makeParameters();
+  p.numberOfWindows = 1;
+  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.localFugacity = p.localFugacityRefinement = true;
+  auto system = makeSwappingSystem();
+  auto& moves = system.components.front().mc_moves_probabilities;
+  moves.setProbability(Move::Types::Swap, 0.0);
+  moves.setProbability(Move::Types::SwapCBMC, 1.0);
+  ParallelTMMC driver(std::move(system), {300.0}, p);
+  driver.setup();
+  driver.windowTravelTests.resize(1);
+  auto& test = driver.windowTravelTests.front();
+  test.passed = test.refining = test.biasHeld = test.pooledBias = true;
+  auto& m = driver.systems.front().tmmc;
+  std::ranges::fill(m.cmatrix, double3(100, 100, 100));
+  m.localCMatrix.assign(m.cmatrix.size(), double3(50, 150, 100));
+  m.localFugacityRatio.assign(m.cmatrix.size() + 1uz, 0.25);
+  m.localCMatrix[2] = double3(0, 200, 100);
+  m.bias[2] = std::log(3.0);
+  driver.runStage(ParallelTMMC::SimulationStage::Production, 2uz);
+  // A measured ratio of two at a quarter of the global reference gives
+  // a production factor of one eighth. The next link lacks reverse data.
+  EXPECT_NEAR(m.localFugacityRatio[1], 0.125, 1.e-12);
+  EXPECT_NEAR(m.localFugacityRatio[2], 3.0, 1.e-12);
+  EXPECT_DOUBLE_EQ(m.localFugacityRatio.front(), 1.0);
+  EXPECT_DOUBLE_EQ(m.localFugacityRatio.back(), 1.0);
+  EXPECT_LT(m.localCMatrix.front().z, 100.0);
+}

@@ -178,12 +178,15 @@ entire fractional chain. Initialization counts are discarded in both methods.
    transition weights in both directions and both denominators at least
    64 on every link. A slow link extends the batch. The largest single
    contribution can grow between batches as long as cumulative support
-   remains sufficient. A change of contributing walkers starts a new
-   comparison. Only adjacent batches of equal duration are compared.
+   remains sufficient. At the first pooling barrier that sees a change
+   of contributors, the driver takes a new baseline. It compares adjacent
+   batches using each direction's own trial count, so a late observation
+   can complete a batch without discarding the previous one.
    If A and B disagree, the driver compares B with C, discarding A from
    the stability check. After two consecutive disagreements, it combines
-   B and C and compares their pooled counts with the next equally long
-   period. Bias updates still use all refinement observations. The
+   B and C and increases the minimum duration of the next batch by
+   the duration of C. A slow link alone leaves the minimum unchanged.
+   Bias updates still use all refinement observations. The
    difference must be at most 0.1 per link and at most 0.5 between
    any two states. A bias correction larger than 0.5 across the window
    also postpones the test.
@@ -199,10 +202,28 @@ entire fractional chain. Initialization counts are discarded in both methods.
    Retry durations are capped at twice the initial test length.
 
 `windowTravel` reports the phase, exploration attempts and held samples.
-The Wang–Landau target has no role in HybridTM qualification. Version 12
-checkpoints preserve the cumulative snapshot, previous batch, timing,
-local support and frozen references. Older HybridTM checkpoints use
-global refinement and need a new pair of batches for unfinished windows.
+After equilibration, inspect `output.tmmc.windowTravel[i].refinement` in
+`output/output.parallel_tmmc.json`, including when the cycle limit is hit.
+
+- `lastCheck.result` distinguishes a changed pool, a first batch, low
+  cumulative support, insufficient fresh samples, drift of an increment
+  or the window, a large bias correction and a stable comparison.
+  For a sampling shortfall, `lastCheck` includes the first failing link,
+  directional weights, trial totals and cumulative support.
+- `lastComparison` gives the largest absolute increment change and its
+  link, the cumulative drift across the window and the bias correction.
+  Link indices start at zero at the lower end of the window. For integer
+  CBMC, link `j` connects `Nmin + j` to `Nmin + j + 1`. For a fractional
+  chain the link index counts individual steps along the lambda grid.
+- `nextBatchEarliestCycle` gives the earliest cycle the current minimum
+  duration permits. The next comparison also needs a pooling barrier
+  and sufficient fresh observations.
+
+The Wang–Landau target has no role in HybridTM qualification. Version 13
+checkpoints preserve the local reference adjustment and the timing of
+coverage corrections. Version 12 retains local statistics and batch history. Earlier
+HybridTM checkpoints use global refinement and need a fresh pair of
+batches for unfinished windows.
 
 ### Local fugacity during HybridTM refinement
 
@@ -227,12 +248,38 @@ The driver discards exploration counts at handoff. Fresh local counts
 must meet the full support and batch stability criteria before the
 fixed-bias crossing test.
 
-The first final window to enter refinement freezes one ratio per interior
+The first final window to enter refinement sets one ratio per interior
 link at that temperature. It uses the negative pooled log probability
 increment for reliable links and the current bias increment for weaker
 links. It clips this log ratio to ±60 before exponentiating. Walkers
-joining later inherit the same ratio on shared links. The per-walker
-`localRefinementRatios` array starts at the lower end of that window.
+joining later inherit the same ratio on shared links.
+
+Once every link in a window meets the cumulative support requirements,
+the driver checks how far the provisional references are from balance.
+Before saving the first batch, it can adjust references whose estimated
+log ratio differs from the current log ratio by more than 1. This is a
+one-time adjustment per affected walker in a refinement attempt.
+All windows sharing an adjusted link adopt the same ratio and start
+fresh local counts. They retain the learned bias and global counts.
+A window that has already adjusted its references, saved a batch or
+frozen its bias prevents changes to its links.
+
+`refinement.localReferenceAdjustmentCycle` records when this happened.
+The per-walker `localRefinementRatios` array lists the resulting ratios
+starting at the lower end of that window.
+
+A shared reference adjustment can clear the only samples for a link
+in a neighbouring window. If an endpoint then receives too few visits,
+the driver can raise the bias of that side before the first new batch.
+It waits one initial crossing-test duration after the adjustment.
+One endpoint must have fewer than 64 trials and the other at least 64.
+If the trial counts, each increased by one, differ by more than a
+factor of four, the driver applies half the log ratio, capped at one
+log unit per link. These corrections are separated by at least one
+qualification interval. `refinement.lastCoverageCorrection` reports
+the most recent correction, including the link and trial counts.
+The usual support and stability requirements still apply.
+
 For each link the driver uses the rescaling described below under
 “Comparing local and global fugacity estimates”. It tracks the largest
 local contribution in each direction and converts measured slopes back
@@ -368,12 +415,16 @@ conventional swaps and joint matrices are unsupported. The option
 works with either Wang–Landau or HybridTM.
 
 At each temperature, the driver pools equilibration counts for each
-link from \f$N\f$ to \f$N+1\f$. The log fugacity ratio
-\f$s_N=\ln(f_N/f_{\rm ref})\f$ is the negative of that link's measured
-log probability increment, limited to the range from −60 to 60. A link
-keeps the global reference if either row has fewer than 64 attempts or
-either transition weight is zero. All overlapping walkers and helpers
-use the same frozen ratios, including proposals across window walls.
+link from \f$N\f$ to \f$N+1\f$. With local refinement enabled, it uses
+the local counts and converts each increment back to the global
+reference. Otherwise it uses the global counts. The log fugacity ratio
+\f$s_N=\ln(f_N/f_{\rm ref})\f$ is the negative of that increment.
+If either row has fewer than 64 attempts or either transition weight
+is zero, the driver averages the frozen bias differences across windows
+containing both endpoints. A link without such a window keeps the
+global reference. The driver clips log ratios to the range from −60
+to 60. All overlapping walkers and helpers use the same frozen ratios,
+including proposals across window walls.
 
 Each production proposal contributes to two matrices. For an insertion
 with unbiased Metropolis ratio \f$R\f$, the second matrix records

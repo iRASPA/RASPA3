@@ -739,6 +739,7 @@ TEST(TMMC_HYBRID, compares_disjoint_batches_and_waits_for_both_directions)
   auto& test = driver.windowTravelTests.front();
   auto& rows = driver.systems.front().tmmc.cmatrix;
   std::ranges::fill(rows, double3(100, 200, 100));
+  driver.walkerJsons.resize(1);
   driver.updateSharedBias(100);
   std::ranges::fill(rows, double3(10000, 20000, 10000));
   driver.updateSharedBias(5100);
@@ -747,10 +748,24 @@ TEST(TMMC_HYBRID, compares_disjoint_batches_and_waits_for_both_directions)
   driver.updateSharedBias(10100);
   EXPECT_FALSE(test.biasHeld);
   EXPECT_EQ(test.batchCycle, 5100uz);
+  const auto& report = driver.walkerJsons.front()["refinement"];
+  EXPECT_EQ(report["lastCheck"]["result"], "insufficientFreshSamples");
+  EXPECT_EQ(report["lastCheck"]["link"], 1);
   rows[2].x += 200;  // A large change in this batch, small in the cumulative estimate.
   driver.updateSharedBias(15100);
   EXPECT_FALSE(test.biasHeld);
   EXPECT_EQ(test.batchCycle, 15100uz);
+  EXPECT_EQ(report["lastCheck"]["result"], "incrementDrift");
+  EXPECT_EQ(report["lastComparison"]["link"], 1);
+  EXPECT_GT(report["lastComparison"]["maxIncrementChange"].get<double>(), 0.1);
+  EXPECT_TRUE(test.batchDisagreed);
+  EXPECT_EQ(test.batchDuration, 5000uz);
+  for (auto& row : rows) row += double3(100, 200, 100);
+  rows[2].x += 100;
+  driver.updateSharedBias(20100);
+  EXPECT_TRUE(test.biasHeld);
+  EXPECT_FALSE(test.batchDisagreed);
+  EXPECT_EQ(test.batchDuration, 0uz);
 }
 
 TEST(TMMC_HYBRID, refinement_excludes_exploratory_overlap)
@@ -1006,4 +1021,209 @@ TEST(TMMC_HYBRID, sparse_global_support_can_start_but_never_certify_local_refine
     EXPECT_FALSE(test.biasHeld);
   }
   EXPECT_TRUE(test.batchCounts.empty());
+}
+
+TEST(TMMC_HYBRID, a_late_direction_extends_only_its_own_batch)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 1;
+  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.numberOfEquilibrationCycles = 1000000;
+  ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(1);
+  auto& test = driver.windowTravelTests.front();
+  auto& rows = driver.systems.front().tmmc.cmatrix;
+  auto sample = [&](std::size_t cycle, double weight)
+  {
+    for (auto& row : rows) row += double3(weight, weight, weight);
+    driver.updateSharedBias(cycle);
+  };
+  sample(100, 100);
+  sample(5100, 100);
+  sample(10100, 21);  // Only 63 trials per row.
+  EXPECT_FALSE(test.biasHeld);
+  EXPECT_EQ(test.batchCycle, 5100uz);
+  sample(10200, 1);
+  EXPECT_TRUE(test.biasHeld);
+  EXPECT_TRUE(test.batchCounts.empty());
+  EXPECT_EQ(test.batchDuration, 0uz);
+  EXPECT_FALSE(test.batchDisagreed);
+}
+
+TEST(TMMC_HYBRID, pool_changes_reset_the_baseline_before_the_next_batch_is_due)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 2;
+  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.numberOfEquilibrationCycles = 1000000;
+  ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(2);
+  auto& a = driver.systems.front().tmmc;
+  auto& b = driver.systems.back().tmmc;
+  a.maxMacrostate = 11;
+  b.minMacrostate = 9;
+  a.initialize();
+  b.initialize();
+  auto& first = driver.windowTravelTests.front();
+  auto& second = driver.windowTravelTests.back();
+  std::ranges::fill(a.cmatrix, double3(100, 100, 100));
+  driver.updateSharedBias(100);
+  std::ranges::fill(a.cmatrix, double3(100, 100, 100));
+  driver.updateSharedBias(5100);
+  ASSERT_FALSE(first.batchCounts.empty());
+  std::ranges::fill(b.cmatrix, double3(100, 100, 100));
+  driver.updateSharedBias(5200);
+  ASSERT_TRUE(second.refining);
+  EXPECT_EQ(first.batchCycle, 5100uz);  // This pool predates the new entrant.
+  driver.updateSharedBias(5300);
+  EXPECT_EQ(first.batchCycle, 5300uz);
+  EXPECT_EQ(second.batchCycle, 5300uz);  // Its own fresh rows are still empty.
+  EXPECT_TRUE(first.batchCounts.empty());
+  EXPECT_EQ(first.batchDuration, 0uz);
+  ASSERT_FALSE(second.batchTotals.empty());
+  EXPECT_DOUBLE_EQ(second.batchTotals.front(), 100.0);
+  second.refining = false;
+  driver.updateSharedBias(5400);
+  EXPECT_EQ(first.batchCycle, 5400uz);
+  EXPECT_EQ(first.batchMembers.size(), 2uz);
+}
+
+TEST(TMMC_HYBRID, recentres_shared_local_references_once_and_restarts_with_fresh_counts)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 2;
+  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.localFugacityRefinement = true;
+  p.numberOfEquilibrationCycles = 1000000;
+  ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(2);
+  driver.walkerJsons.resize(2);
+  auto& a = driver.systems.front().tmmc;
+  auto& b = driver.systems.back().tmmc;
+  a.maxMacrostate = 7;
+  b.minMacrostate = 5;
+  for (auto& walker : driver.systems)
+  {
+    auto& m = walker.tmmc;
+    m.initialize();
+    std::ranges::fill(m.cmatrix, double3(100, 100, 100));
+  }
+  driver.updateSharedBias(100);
+  auto measure = [](ParallelTMMC& d)
+  {
+    for (std::size_t i = 0; i < d.systems.size(); ++i)
+    {
+      auto& m = d.systems[i].tmmc;
+      auto& test = d.windowTravelTests[i];
+      std::ranges::fill(m.cmatrix, double3(1, 198, 1));
+      std::ranges::fill(m.localCMatrix, double3(25, 75, 100));
+      std::ranges::fill(test.localMaxUp, 1.0);
+      std::ranges::fill(test.localMaxDown, 1.0);
+    }
+  };
+  measure(driver);
+  driver.updateSharedBias(5100);
+  for (std::size_t i = 0; i < driver.systems.size(); ++i)
+  {
+    const auto& m = driver.systems[i].tmmc;
+    const auto& test = driver.windowTravelTests[i];
+    EXPECT_TRUE(test.localReferencesAdjusted);
+    EXPECT_EQ(test.batchCycle, 5100uz);
+    EXPECT_TRUE(test.batchCounts.empty());
+    EXPECT_TRUE(test.batchTotals.empty());
+    EXPECT_FALSE(test.biasHeld);
+    EXPECT_EQ(m.cmatrix.front().z, 1.0);
+    EXPECT_EQ(m.localCMatrix.front().z, 0.0);
+    EXPECT_EQ(test.localMaxDown.front(), 0.0);
+    EXPECT_NEAR(m.bias[1] - m.bias[0], -std::log(4.0), 1.e-12);
+    EXPECT_EQ(driver.walkerJsons[i]["refinement"]["localReferenceAdjustmentCycle"], 5100);
+  }
+  EXPECT_NEAR(a.localFugacityRatio[6], 0.25, 1.e-12);
+  EXPECT_EQ(a.localFugacityRatio[6], b.localFugacityRatio[1]);
+  ParallelTMMC restored(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
+  roundTrip(driver, restored, "parallel_tmmc_recentered");
+  ASSERT_EQ(driver.windowTravelTests, restored.windowTravelTests);
+  measure(restored);
+  restored.updateSharedBias(10100);
+  EXPECT_EQ(restored.systems.front().tmmc.localFugacityRatio[6], a.localFugacityRatio[6]);
+  EXPECT_FALSE(restored.windowTravelTests.front().batchCounts.empty());
+  EXPECT_FALSE(restored.windowTravelTests.front().biasHeld);
+}
+
+TEST(TMMC_HYBRID, held_overlap_vetoes_recalibration_but_allows_other_links_to_change)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 2;
+  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.localFugacityRefinement = true;
+  ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(2);
+  auto& a = driver.systems.front().tmmc;
+  auto& b = driver.systems.back().tmmc;
+  a.maxMacrostate = 7;
+  b.minMacrostate = 5;
+  for (auto& walker : driver.systems)
+  {
+    walker.tmmc.initialize();
+    std::ranges::fill(walker.tmmc.cmatrix, double3(100, 100, 100));
+  }
+  driver.updateSharedBias(100);
+  const double sharedRatio = b.localFugacityRatio[1];
+  driver.windowTravelTests[1].startTest(10000);
+  for (auto& walker : driver.systems)
+    std::ranges::fill(walker.tmmc.localCMatrix, double3(100, 75, 25));
+  driver.updateSharedBias(5100);
+  EXPECT_NEAR(a.localFugacityRatio[1], 4.0, 1.e-12);
+  EXPECT_EQ(a.localFugacityRatio[6], sharedRatio);
+  EXPECT_EQ(b.localFugacityRatio[1], sharedRatio);
+  EXPECT_EQ(b.localCMatrix[0].z, 25.0);
+  EXPECT_TRUE(driver.windowTravelTests[1].biasHeld);
+  EXPECT_FALSE(driver.windowTravelTests[1].localReferencesAdjusted);
+}
+
+TEST(TMMC_HYBRID, uncovered_endpoints_receive_bounded_corrections_before_the_first_batch)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 1;
+  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.localFugacityRefinement = true;
+  p.numberOfEquilibrationCycles = 1000000;
+  p.windowTestCycles = 10000;
+  ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(1);
+  driver.walkerJsons.resize(1);
+  auto& m = driver.systems.front().tmmc;
+  std::ranges::fill(m.cmatrix, double3(100, 100, 100));
+  driver.updateSharedBias(100);
+  std::ranges::fill(m.localCMatrix, double3(100, 100, 100));
+  m.localCMatrix.front() = double3{};
+  m.localCMatrix.back() = double3(1, 1, 0);
+  driver.updateSharedBias(10100);
+  EXPECT_EQ(driver.windowTravelTests[0].lastCoverageCorrection, 0uz);
+  driver.windowTravelTests[0].localReferencesAdjusted = true;
+  driver.windowTravelTests[0].refinementStart = 10100;
+  driver.updateSharedBias(20000);
+  EXPECT_EQ(driver.windowTravelTests[0].lastCoverageCorrection, 0uz);
+  driver.updateSharedBias(20100);
+  EXPECT_NEAR(m.bias.front() - m.bias[1], 1.0, 1.e-12);
+  EXPECT_NEAR(m.bias.back() - m.bias[m.bias.size() - 2uz], 1.0, 1.e-12);
+  EXPECT_NEAR(m.bias[1] - m.bias[2], 0.0, 1.e-12);
+  EXPECT_FALSE(driver.windowTravelTests[0].biasHeld);
+  EXPECT_EQ(driver.walkerJsons.front()["refinement"]["lastCheck"]["result"], "insufficientSupport");
+  ParallelTMMC restored(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
+  roundTrip(driver, restored, "parallel_tmmc_coverage_clock");
+  EXPECT_EQ(restored.windowTravelTests[0].lastCoverageCorrection, 20100uz);
+  auto& resumed = restored.systems.front().tmmc;
+  restored.updateSharedBias(20200);
+  EXPECT_NEAR(resumed.bias.front() - resumed.bias[1], 1.0, 1.e-12);
+  restored.updateSharedBias(25100);
+  EXPECT_NEAR(resumed.bias.front() - resumed.bias[1], 2.0, 1.e-12);
+  std::ranges::fill(resumed.localCMatrix, double3(100, 100, 100));
+  restored.updateSharedBias(30100);
+  EXPECT_EQ(restored.windowTravelTests[0].lastCoverageCorrection, 25100uz);
+  EXPECT_NEAR(resumed.bias.front() - resumed.bias[1], 0.0, 1.e-12);
+  EXPECT_FALSE(restored.windowTravelTests[0].biasHeld);
+  EXPECT_FALSE(restored.windowTravelTests[0].batchCounts.empty());
 }

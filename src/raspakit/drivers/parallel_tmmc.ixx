@@ -139,6 +139,8 @@ export struct WindowTravelTest
   std::size_t testCycles{0};  ///< Cycles the current test may take; zero before the first test.
   std::size_t failedTests{0};
   bool refining{false};
+  bool localReferencesAdjusted{false};
+  std::size_t lastCoverageCorrection{0};
   std::size_t explorationAttempts{0};
   std::size_t heldSamples{0};
   // Largest individual directional contributions since the last matrix reset.
@@ -245,8 +247,8 @@ export struct ParallelTMMC
   ParallelTMMC(System templateSystem, std::vector<double> temperatures,
                ParallelTMMCParameters parameters = {});
 
-  /// Version 12 preserves local refinement statistics and sliding batches.
-  std::uint64_t versionNumber{12};
+  /// Version 13 records local reference adjustments and the coverage correction clock.
+  std::uint64_t versionNumber{13};
   std::vector<std::vector<double>> previousSharedIncrements;
   std::vector<std::vector<double>> previousSharedMass;
   std::size_t stableCeilingSince{0};

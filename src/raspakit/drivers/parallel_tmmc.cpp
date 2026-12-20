@@ -877,6 +877,11 @@ void WindowTravelTest::startTest(std::size_t firstTestCycles)
 {
   if (biasHeld || passed || (failedTests > 0uz && cycles < testCycles)) return;
   biasHeld = true;
+  batchTotals.clear();
+  batchMembers.clear();
+  batchCounts.clear();
+  batchDuration = 0uz;
+  batchDisagreed = false;
   pooledBias = false;
   heldSamples = 0uz;
   lastEnd = End::None;
@@ -958,6 +963,19 @@ void ParallelTMMC::writeAutomaticEquilibration()
         travel["phase"] = test.biasHeld ? "frozen" : (test.refining ? "refinement" : "exploration");
         travel["explorationAttempts"] = test.explorationAttempts;
         travel["heldSamples"] = test.heldSamples;
+        if (test.refining && walkerJsons[walkerId].contains("refinement"))
+        {
+          auto& report = travel["refinement"];
+          report = walkerJsons[walkerId]["refinement"];
+          if (!test.biasHeld && test.batchDuration)
+            report["nextBatchEarliestCycle"] = test.batchCycle + test.batchDuration;
+          if (!test.biasHeld && report.contains("lastCheck"))
+          {
+            const auto& check = report.at("lastCheck");
+            std::print(stream, "        Last refinement check at cycle {}: {}\n",
+                       check.at("cycle").get<std::size_t>(), check.at("result").get<std::string>());
+          }
+        }
       }
       travel["window"] = {matrix.minMacrostate, matrix.maxMacrostate};
     }
@@ -2481,16 +2499,48 @@ std::vector<PooledLink> poolLinks(std::span<const System> walkers, std::size_t l
   return links;
 }
 
+// An exploratory bias can be several log units away from a balanced
+// reference. Decide once from a common snapshot, before any window freezes.
+// A link already used in a comparison or a fixed test keeps its reference.
+std::vector<double> localReferenceUpdates(std::span<const System> walkers, std::span<const WindowTravelTest> tests,
+                                          std::span<const PooledLink> links, std::size_t lower)
+{
+  std::vector<double> updates(links.size(), 0.0);
+  for (std::size_t i = 0; i < walkers.size(); ++i)
+  {
+    const auto& m = walkers[i].tmmc;
+    if (m.localCMatrix.empty()) continue;
+    const auto& test = tests[i];
+    const auto offset = m.minMacrostate - lower;
+    const auto window = links.subspan(offset, m.bias.size() - 1uz);
+    auto changes = std::span(updates).subspan(offset, window.size());
+    if (test.localReferencesAdjusted || test.biasHeld || test.passed || !test.batchCounts.empty())
+    {
+      // A negative entry vetoes changes from either neighbour, independent of order.
+      std::ranges::fill(changes, -1.0);
+      continue;
+    }
+    const auto reliable = [](const PooledLink& link) { return link.supported() && link.support() >= reliableMass; };
+    if (!std::ranges::all_of(window, reliable)) continue;
+    for (std::size_t j = 0; j < window.size(); ++j)
+    {
+      if (changes[j] != 0.0) continue;
+      const double target = std::clamp(-window[j].increment(), -60.0, 60.0);
+      if (std::abs(target - std::log(window[j].fugacityRatio)) > 1.0) changes[j] = std::exp(target);
+    }
+  }
+  return updates;
+}
+
 // Compare disjoint periods of the same refinement pool. Wait for fresh
 // probabilities and denominators in both directions on every link. A slow
 // link extends the batch instead of resetting progress on faster links.
 bool refinementReady(WindowTravelTest& test, std::span<const PooledLink> links,
                      std::span<const System> walkers, std::span<const WindowTravelTest> tests,
-                     const TransitionMatrix& matrix, std::size_t cycle, std::size_t interval)
+                     const TransitionMatrix& matrix, std::size_t cycle, std::size_t interval,
+                     double biasChange, nlohmann::json* report)
 {
   if (cycle < test.batchCycle) return false;
-  const auto duration = cycle - test.batchCycle;
-  if (duration < std::max(interval, test.batchDuration)) return false;
   std::vector<std::size_t> members;
   bool aligned = true;
   for (std::size_t i = 0; i < walkers.size(); ++i)
@@ -2521,6 +2571,11 @@ bool refinementReady(WindowTravelTest& test, std::span<const PooledLink> links,
   };
   if (changed || differentStart)
   {
+    if (report)
+    {
+      (*report)["lastCheck"] = {{"cycle", cycle}, {"result", "poolChanged"}};
+      report->erase("lastComparison");
+    }
     snapshot();
     test.batchCounts.clear();
     test.batchDuration = 0uz;
@@ -2528,17 +2583,31 @@ bool refinementReady(WindowTravelTest& test, std::span<const PooledLink> links,
     return false;
   }
 
-  // Subtract the last snapshot for *both* batches. Only compare adjacent,
-  // equally long periods, and never advance past a missing direction.
-  const bool compare = !test.batchCounts.empty() && test.batchDuration == duration;
-  bool stable = compare;
-  double drift = 0.0, low = 0.0, high = 0.0;
+  // A membership change needs an immediate baseline, even before a
+  // complete batch is due or every link has enough cumulative support.
+  const auto duration = cycle - test.batchCycle;
+  const auto minimumDuration = std::max(interval, test.batchDuration);
+  if (duration < minimumDuration) return false;
+
+  // Each increment is normalized by its own directional trial totals.
+  // A slow link can extend one batch without invalidating the previous one.
+  const bool compare = !test.batchCounts.empty();
+  double drift = 0.0, low = 0.0, high = 0.0, largestChange = 0.0;
+  std::size_t worstLink = 0;
+  auto insufficient = [&](std::size_t i, const PooledLink& link, const char* reason)
+  {
+    if (report)
+      (*report)["lastCheck"] = {{"cycle", cycle}, {"result", reason}, {"batchCycles", duration},
+                                {"link", i}, {"forwardTrials", link.forwardTotal}, {"reverseTrials", link.reverseTotal},
+                                {"up", link.up}, {"down", link.down}, {"cumulativeSupport", links[i].support()}};
+    return false;
+  };
   std::vector<double> current;
   current.reserve(4uz * links.size());
   for (std::size_t i = 0; i < links.size(); ++i)
   {
     auto link = links[i];
-    if (!link.supported() || link.support() < reliableMass) return false;
+    if (!link.supported() || link.support() < reliableMass) return insufficient(i, link, "insufficientSupport");
     const auto j = 4uz * i;
     if (!totals.empty())
     {
@@ -2547,7 +2616,7 @@ bool refinementReady(WindowTravelTest& test, std::span<const PooledLink> links,
       link.forwardTotal -= totals[j + 2uz];
       link.reverseTotal -= totals[j + 3uz];
     }
-    if (!link.supported()) return false;
+    if (!link.supported()) return insufficient(i, link, "insufficientFreshSamples");
     current.insert(current.end(), {link.up, link.down, link.forwardTotal, link.reverseTotal});
     if (compare)
     {
@@ -2555,10 +2624,14 @@ bool refinementReady(WindowTravelTest& test, std::span<const PooledLink> links,
       PooledLink prior{counts[j], counts[j + 1uz], counts[j + 2uz], counts[j + 3uz]};
       prior.fugacityRatio = link.fugacityRatio;
       const auto change = link.increment() - prior.increment();
+      if (std::abs(change) > largestChange)
+      {
+        largestChange = std::abs(change);
+        worstLink = i;
+      }
       drift += change;
       low = std::min(low, drift);
       high = std::max(high, drift);
-      if (std::abs(change) > 0.1 || high - low > poorlyConvergedIncrementError) stable = false;
     }
   }
 
@@ -2566,12 +2639,34 @@ bool refinementReady(WindowTravelTest& test, std::span<const PooledLink> links,
   // After A and B disagree, try B against C. If they also disagree,
   // combine B and C as the first longer batch. Add raw sufficient
   // statistics so unequal visits retain their correct weights.
+  const bool linkDrift = largestChange > 0.1;
+  const bool windowDrift = high - low > poorlyConvergedIncrementError;
+  const bool stable = compare && !linkDrift && !windowDrift;
   const bool extend = compare && !stable && test.batchDisagreed;
   test.batchDisagreed = compare && !stable && !extend;
-  test.batchDuration = extend ? 2uz * duration : duration;
+  // Only repeated disagreement raises the minimum for future batches.
+  test.batchDuration = extend ? minimumDuration + duration : minimumDuration;
   if (extend)
     for (std::size_t i = 0; i < current.size(); ++i) current[i] += test.batchCounts[i];
   test.batchCounts = std::move(current);
+  if (report)
+  {
+    auto& check = (*report)["lastCheck"];
+    check = {{"cycle", cycle}, {"batchCycles", duration}, {"result", "firstBatch"}};
+    if (compare)
+    {
+      if (linkDrift)
+        check["result"] = "incrementDrift";
+      else if (windowDrift)
+        check["result"] = "windowDrift";
+      else if (biasChange > poorlyConvergedIncrementError)
+        check["result"] = "biasChange";
+      else
+        check["result"] = "stable";
+      (*report)["lastComparison"] = {{"cycle", cycle}, {"link", worstLink}, {"maxIncrementChange", largestChange},
+                                     {"windowDrift", high - low}, {"biasChange", biasChange}};
+    }
+  }
   return stable;
 }
 
@@ -2598,6 +2693,14 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
     // Snapshot both pools before a walker can clear its exploration counts.
     auto refined = hybridTM ? poolLinks(walkers, minMacrostate, maxMacrostate, 0uz, 1uz, tests, true)
                             : std::vector<PooledLink>{};
+    const auto newReferences = localFugacityRefinement ? localReferenceUpdates(walkers, tests, refined, minMacrostate)
+                                                       : std::vector<double>{};
+    auto needsAdjustment = [&](const TransitionMatrix& m)
+    {
+      if (m.localCMatrix.empty() || newReferences.empty()) return false;
+      const auto changes = std::span(newReferences).subspan(m.minMacrostate - minMacrostate, m.bias.size() - 1uz);
+      return std::ranges::any_of(changes, [](double ratio) { return ratio > 0.0; });
+    };
     const auto qualificationInterval =
         std::min({5000uz, rescaleWangLandauEvery, std::max(1uz, numberOfEquilibrationCycles / 16uz)});
     auto& previous = previousSharedIncrements[t];
@@ -2628,6 +2731,11 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
       if (test.biasHeld || test.passed) continue;
       const auto offset = (m.minMacrostate - minMacrostate) * m.lambdaBinCount();
       const bool refining = hybridTM && test.refining;
+      // After a shared reference reset, a neighbour may have lost the
+      // only samples covering a link. Leave the initial measurement alone.
+      const bool checkCoverage = refining && test.localReferencesAdjusted && test.batchCounts.empty() &&
+                                 completedCycles >= test.refinementStart + windowTestCycles &&
+                                 completedCycles >= test.lastCoverageCorrection + qualificationInterval;
       const auto window = std::span(refining ? refined : links).subspan(offset, m.bias.size() - 1uz);
       bool stable = !hybridTM && previous.size() == links.size();
       bool hasEstimate = false;
@@ -2644,6 +2752,23 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
         const auto& link = window[j];
         const double strength = link.supported() ? link.support() : 0.0;
         complete = complete && strength >= reliableMass;
+        if (checkCoverage && std::min(link.forwardTotal, link.reverseTotal) < 64.0 &&
+            std::max(link.forwardTotal, link.reverseTotal) >= 64.0)
+        {
+          // The row totals count swap trials from the two endpoints.
+          // Lift the less visited side without changing its internal slopes.
+          const double imbalance = std::log1p(link.forwardTotal) - std::log1p(link.reverseTotal);
+          if (std::abs(imbalance) > std::log(4.0))
+          {
+            const double shift = std::clamp(0.5 * imbalance, -1.0, 1.0);
+            correction[j + 1uz] += shift;
+            test.lastCoverageCorrection = completedCycles;
+            if (first + i < walkerJsons.size())
+              walkerJsons[first + i]["refinement"]["lastCoverageCorrection"] =
+                  {{"cycle", completedCycles}, {"link", j}, {"logBiasShift", shift},
+                   {"forwardTrials", link.forwardTotal}, {"reverseTrials", link.reverseTotal}};
+          }
+        }
         if (stable && std::abs(increments[k] - previous[k]) > poorlyConvergedIncrementError) stable = false;
         if (pooledReady)
         {
@@ -2696,6 +2821,8 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
         // configurations that initially filled it, including a failed test.
         test.refining = true;
         test.refinementStart = test.batchCycle = completedCycles;
+        test.localReferencesAdjusted = false;
+        test.lastCoverageCorrection = 0uz;
         test.batchCounts.clear();
         test.batchDuration = 0uz;
         test.batchDisagreed = false;
@@ -2730,13 +2857,18 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
                 std::vector<double>(m.localFugacityRatio.begin() + 1, m.localFugacityRatio.end() - 1);
         }
         if (first + i < walkerJsons.size())
+        {
           walkerJsons[first + i]["refinementStarts"].push_back(completedCycles);
+          walkerJsons[first + i]["refinement"] = {{"startCycle", completedCycles}};
+        }
         continue;
       }
       if (hybridTM)
       {
-        if (!refining || !complete) continue;
-        pooledReady = refinementReady(test, window, walkers, tests, m, completedCycles, qualificationInterval);
+        if (!refining || needsAdjustment(m)) continue;
+        auto* report = first + i < walkerJsons.size() ? &walkerJsons[first + i]["refinement"] : nullptr;
+        pooledReady = refinementReady(test, window, walkers, tests, m, completedCycles, qualificationInterval,
+                                      high - low, report);
         stable = high - low <= poorlyConvergedIncrementError;
       }
       const bool reachedTarget = !hybridTM && m.wangLandauFactor <= wangLandauTarget;
@@ -2746,13 +2878,41 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
         if (test.biasHeld)
         {
           test.pooledBias = !reachedTarget;
-          test.batchTotals.clear();
-          test.batchMembers.clear();
-          test.batchCounts.clear();
           if (test.pooledBias) ++pooledStarts;
           std::ranges::fill(m.wangLandauHistogram, 0.0);
           m.wangLandauVisits = 0uz;
           ++started;
+        }
+      }
+    }
+    // Finish bias updates at the old references before changing any owner,
+    // including windows that joined at this barrier. Keep global statistics.
+    if (localFugacityRefinement)
+    {
+      for (std::size_t i = 0; i < walkers.size(); ++i)
+      {
+        auto& m = walkers[i].tmmc;
+        if (!needsAdjustment(m)) continue;
+        auto& test = windowTravelTests[first + i];
+        const auto offset = m.minMacrostate - minMacrostate;
+        for (std::size_t j = 0; j + 1uz < m.bias.size(); ++j)
+          if (newReferences[offset + j] > 0.0) m.localFugacityRatio[j + 1uz] = newReferences[offset + j];
+        std::ranges::fill(m.localCMatrix, double3{});
+        std::ranges::fill(test.localMaxUp, 0.0);
+        std::ranges::fill(test.localMaxDown, 0.0);
+        test.localReferencesAdjusted = true;
+        test.refinementStart = test.batchCycle = completedCycles;
+        test.batchTotals.clear();
+        test.batchMembers.clear();
+        if (first + i < walkerJsons.size())
+        {
+          auto& json = walkerJsons[first + i];
+          auto& report = json["refinement"];
+          report["localReferenceAdjustmentCycle"] = completedCycles;
+          report.erase("lastCheck");
+          report.erase("lastComparison");
+          json["localRefinementRatios"] =
+              std::vector<double>(m.localFugacityRatio.begin() + 1, m.localFugacityRatio.end() - 1);
         }
       }
     }
@@ -3521,12 +3681,36 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
       for (std::size_t t = 0; t < numberOfTemperatures; ++t)
       {
         auto walkers = std::span(systems).subspan(walkerIndex(t, 0uz), walkersPerTemperature());
-        const auto links = poolLinks(walkers, minMacrostate, maxMacrostate);
+        const auto tests = localFugacityRefinement
+                               ? std::span<const WindowTravelTest>(windowTravelTests)
+                                     .subspan(walkerIndex(t, 0uz), walkers.size())
+                               : std::span<const WindowTravelTest>{};
+        // Read the refinement measurements before replacing their references.
+        // increment() already restores the slope at the global fugacity.
+        const auto links = poolLinks(walkers, minMacrostate, maxMacrostate, 0uz, 1uz, tests, localFugacityRefinement);
         std::vector<double> factors(links.size() + 2uz, 1.0);
         for (std::size_t k = 0; k < links.size(); ++k)
         {
-          if (!links[k].supported()) continue;
-          factors[k + 1uz] = std::exp(std::clamp(-links[k].increment(), -60.0, 60.0));
+          double slope = 0.0;
+          if (links[k].supported())
+            slope = -links[k].increment();
+          else
+          {
+            // Average frozen log-bias differences over windows containing
+            // both endpoints. A shared wall must use the same ratio on both sides.
+            const auto n = minMacrostate + k;
+            std::size_t count = 0;
+            for (const auto& walker : walkers)
+            {
+              const auto& m = walker.tmmc;
+              if (n < m.minMacrostate || n >= m.maxMacrostate) continue;
+              const auto j = n - m.minMacrostate;
+              slope += m.bias[j + 1uz] - m.bias[j];
+              ++count;
+            }
+            if (count) slope /= static_cast<double>(count);
+          }
+          factors[k + 1uz] = std::exp(std::clamp(slope, -60.0, 60.0));
         }
         for (auto& walker : walkers)
         {
@@ -5629,6 +5813,8 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Parall
     archive << test.batchCounts;
     archive << test.batchDuration;
     archive << test.batchDisagreed;
+    archive << test.localReferencesAdjusted;
+    archive << test.lastCoverageCorrection;
   }
 
   archive << ptmmc.automaticWindows;
@@ -5834,6 +6020,11 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
         archive >> test.batchCounts;
         archive >> test.batchDuration;
         archive >> test.batchDisagreed;
+      }
+      if (versionNumber >= 13)
+      {
+        archive >> test.localReferencesAdjusted;
+        archive >> test.lastCoverageCorrection;
       }
     }
   }
