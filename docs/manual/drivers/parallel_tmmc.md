@@ -160,20 +160,46 @@ within the window to 2 per update. Each walker retains its own counts.
 
 Parents with at least four walkers can split after one eighth of the
 equilibration budget. Pairs and triples can split after one quarter.
-When adapting the filling ceiling, the driver keeps both sampling groups
-in the high-density tail through the last ceiling check at three quarters
-of the budget. Splits divide walkers as evenly as possible. The driver
-retries a split if the current configurations do not fit the children.
+Each child inherits the corresponding part of its parent's bias and the
+current Wang–Landau step. Counts, flatness histograms and crossing tests
+restart on the new bounds. Splits divide walkers as evenly as possible.
+The driver retries a split if the configurations do not fit the children.
 
-A final window starts its fixed-bias test once it reaches the Wang–Landau
-target and two consecutive updates have the same nonempty set of supported
-links in that window, with each increment changing by at most 0.5.
-During and after a successful test, the walker keeps its bias fixed and
-continues to contribute its accumulated counts. If any window has yet to pass at the equilibration limit,
-the run stops before production. Check `output.tmmc.windowTravel`,
-`windowSplits` and `sharedBiasUpdates` in the output JSON. Each update
-records the numbers of supported and compared links, the maximum change
-among compared links, the number of biases updated and the tests started.
+When adapting the filling ceiling, both sampling groups stay in the
+high-density tail until the ceiling stabilizes or three quarters of the
+budget have elapsed. From one quarter of the budget onward, the driver
+can freeze the ceiling early after at least five consecutive supported
+checks spanning at least 5% of the budget. Each check must recommend
+the current ceiling and both pools must place at most \f$5\times10^{-5}\f$
+probability at its upper edge. A missing estimate, a proposed change, a
+larger edge probability, a tail split or a change to the λ grid restarts
+the series. `output.tmmc.stableCeiling` records an early decision.
+
+A final window can qualify for a fixed-bias test in either of two ways.
+
+- At the Wang–Landau target, two consecutive updates must have the same
+  nonempty set of supported links in that window. Each log probability
+  increment must change by at most 0.5.
+- Above the target, two consecutive updates must cover every link. At the
+  earlier update the smaller directional weight \f$m\f$ must already be
+  at least 16 on every link and it must increase on each link at the next
+  update. Each increment may change by at most 0.1. The change in the sum
+  of increments between any two states in the window may be at most 0.5.
+  These criteria determine when to test the bias. They do not measure
+  production uncertainty.
+
+The walker holds its bias fixed during the test and after passing it.
+Its accumulated counts remain in the pool. A failed test uses the same
+recovery and retry schedule for both routes. If any window has yet to
+pass at the equilibration limit, the run stops before production.
+
+Under `output.tmmc`, `sharedBiasUpdates` records supported and compared
+links, maximum increment change, bias updates, tests started and the
+subset started above the target (`pooledTestsStarted`). Each `windowTravel`
+entry gives the final bounds, step and last test's `qualification`
+(`pooled`, `Wang-Landau` or `none`). In production `wangLandau.targetMet`
+reports the actual comparison with the target. A walker can have
+`targetMet` false and `passedWithPooledBias` true.
 
 Production uses one walker per final window with its tested bias frozen
 and fresh statistics. `output.tmmc.productionWindows` lists the bounds in
@@ -181,8 +207,10 @@ walker order. Group transfers and production helpers are disabled in this
 mode. Configuration exchange and automatic production checks still work.
 Shared equilibration can correlate walkers. Check production overlap,
 loading uncertainties and independent seeds before interpreting the result.
-Checkpoints preserve the last shared increments. Older checkpoints resume
-with sharing disabled.
+Version 8 checkpoints preserve the last shared increments and weights,
+the test qualification and the ceiling decision. Version 7 checkpoints
+need a fresh weight measurement before pooled qualification. Earlier
+versions resume with sharing disabled.
 
 ### Automatic filling ceiling
 
@@ -231,7 +259,8 @@ least five standard deviations above the saturation mean, within the
 initial range.
 
 The driver checks at Wang–Landau rescaling boundaries during the
-first three quarters of equilibration. It pools even and odd walkers
+first three quarters of equilibration, ending earlier if shared bias
+freezes a stable ceiling. It pools even and odd walkers
 separately. Each link uses only windows containing both endpoints.
 
 - For integer CBMC, each pool divides the summed unbiased insertion
@@ -463,8 +492,10 @@ walker coverage check.
 
 Wang-Landau halves its step when a window's histogram is flat.
 `"NumberOfEquilibrationCycles" : "auto"` ends equilibration once every
-window reaches `"TMMCWangLandauTarget"` (default `1e-4`) and passes an
-end-to-end test, or after 1,000,000 cycles. In the test the bias of the window
+window qualifies and passes an end-to-end test, or after 1,000,000 cycles.
+By default, qualification requires `"TMMCWangLandauTarget"` (default `1e-4`).
+With `TMMCSharedBias` enabled, a complete, stable pooled estimate can also
+qualify the window as described above. In the test the bias of the window
 is held fixed, as in production, and the walker has to go from one end of the
 window to the other four times. For a fractional chain, only visits at
 the decoupled bin count at either endpoint. The first test may take 10,000 cycles. After a

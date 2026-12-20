@@ -115,8 +115,8 @@ export std::optional<TMMCCeilingEstimate> tmmcEstimateCeiling(std::size_t lower,
  *
  * Reaching the Wang-Landau target does not show that. The histogram is flat because the changing bias pushes the
  * walker out of the states it occupies, and once the bias is fixed the walker can stay in one part of the window.
- * A window that reached the target is therefore tested with its bias held. When it fails within 'testCycles', the
- * Wang-Landau iteration goes on for as many cycles, and the window is tested again for twice as long.
+ * Test a window with its bias held once it meets the target or qualifies from pooled estimates.
+ * After a failure, resume Wang-Landau for the duration of the test before retrying for twice as long.
  */
 export struct WindowTravelTest
 {
@@ -134,12 +134,13 @@ export struct WindowTravelTest
   std::size_t cycles{0};      ///< Cycles since the test, or the Wang-Landau iteration after a failed one, started.
   std::size_t testCycles{0};  ///< Cycles the current test may take; zero before the first test.
   std::size_t failedTests{0};
+  bool pooledBias{false};  ///< The last test used the complete pooled chain to qualify above the WL target.
 
   bool operator==(const WindowTravelTest&) const = default;
 
   /// Counts a crossing when the walker arrives at the other end of its window.
   void visit(std::size_t N, std::size_t lowest, std::size_t highest, std::size_t lambdaBin = 0uz);
-  /// To be called after every cycle: starts and ends the tests.
+  /// Start a fixed-bias test once the recovery interval has elapsed.
   void startTest(std::size_t firstTestCycles);
   void endCycle(bool targetReached, std::size_t requiredCrossings, std::size_t firstTestCycles);
 };
@@ -226,9 +227,13 @@ export struct ParallelTMMC
   ParallelTMMC(System templateSystem, std::vector<double> temperatures,
                ParallelTMMCParameters parameters = {});
 
-  /// Version 7 preserves the preceding pooled increments for shared bias equilibration.
-  std::uint64_t versionNumber{7};
+  /// Version 8 preserves pooled test qualification and early ceiling decisions.
+  std::uint64_t versionNumber{8};
   std::vector<std::vector<double>> previousSharedIncrements;
+  std::vector<std::vector<double>> previousSharedMass;
+  std::size_t stableCeilingSince{0};
+  std::size_t stableCeilingChecks{0};
+  bool ceilingFinalized{false};
   bool adaptiveCeiling{false};
   bool denseScoutDone{false};
   std::size_t ceilingFloor{0};
@@ -423,7 +428,9 @@ export struct ParallelTMMC
    */
   void setup();
 
-  /// The walkers whose Wang-Landau step was above the target when production started.
+  /// Whether this walker passed with a bias qualified by pooled transition estimates.
+  bool passedWithPooledBias(std::size_t walkerId) const;
+  /// Walkers above the Wang-Landau target without a successful pooled qualification.
   std::vector<std::size_t> unconvergedWalkers() const;
   /// The walkers that did not pass the end-to-end test of an automatic equilibration.
   std::vector<std::size_t> untravelledWalkers() const;

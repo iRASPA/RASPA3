@@ -449,6 +449,62 @@ TEST(TMMC_SHARED_BIAS, retains_both_ceiling_lanes_until_the_last_tail_check)
   EXPECT_GT(driver.systems[1].tmmc.minMacrostate, 0uz);
 }
 
+TEST(TMMC_SHARED_BIAS, stable_ceiling_releases_tail_early_and_children_inherit_the_annealed_bias)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_shared_inherited_bias"));
+  auto p = makeParameters();
+  p.automaticWindows = p.automaticEquilibration = p.sharedBias = true;
+  p.numberOfEquilibrationCycles = 40000;
+  ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
+  driver.setup();
+  driver.adaptiveCeiling = driver.ceilingFinalized = true;
+  driver.nitrogenBETFillingCeiling.emplace().meanOccupancy = 5.0;
+  driver.windowTravelTests.resize(2);
+  driver.systems[1].numberOfIntegerMoleculesPerComponent[0] = 6;
+  for (auto& s : driver.systems)
+  {
+    s.tmmc.wangLandauFactor = 0.00005;
+    std::iota(s.tmmc.bias.begin(), s.tmmc.bias.end(), 0.0);
+    std::ranges::fill(s.tmmc.wangLandauHistogram, 50.0);
+    std::ranges::fill(s.tmmc.cmatrix, double3(50, 0, 50));
+  }
+  driver.refineWindows(10000);
+  ASSERT_LT(driver.systems[0].tmmc.maxMacrostate, 8uz);
+  ASSERT_GT(driver.systems[1].tmmc.minMacrostate, 0uz);
+  for (auto& s : driver.systems)
+  {
+    const auto& m = s.tmmc;
+    EXPECT_DOUBLE_EQ(m.wangLandauFactor, 0.00005);
+    EXPECT_DOUBLE_EQ(m.bias.front(), static_cast<double>(m.minMacrostate));
+    EXPECT_DOUBLE_EQ(m.bias.back(), static_cast<double>(m.maxMacrostate));
+    EXPECT_EQ(m.wangLandauHistogram, std::vector<double>(m.bias.size(), 0.0));
+    EXPECT_EQ(m.cmatrix, std::vector<double3>(m.bias.size(), double3{}));
+  }
+}
+
+TEST(TMMC_SHARED_BIAS, pooled_pass_freezes_the_tested_bias_without_claiming_the_wang_landau_target)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_shared_pooled_production"));
+  auto p = makeParameters();
+  p.automaticWindows = p.automaticEquilibration = p.sharedBias = true;
+  p.numberOfWindows = 1;
+  p.numberOfEquilibrationCycles = 40000;
+  p.rescaleWangLandauEvery = 1000;
+  p.wangLandauTarget = 1.0e-6;
+  auto system = makeSwappingSystem();
+  system.tmmc.wangLandauFactorFloor = 0.0002;
+  ParallelTMMC driver(std::move(system), {300.0}, p);
+  driver.run();
+  ASSERT_TRUE(driver.equilibrationHasConverged());
+  EXPECT_TRUE(driver.systems.front().tmmc.wangLandauBiasIsFixed());
+  EXPECT_TRUE(driver.unconvergedWalkers().empty());
+  const auto& stats = driver.outputJson.at("output").at("tmmc");
+  EXPECT_EQ(stats.at("windowTravel")[0].at("qualification"), "pooled");
+  EXPECT_FALSE(stats.at("wangLandau")[0].at("targetMet").get<bool>());
+  EXPECT_TRUE(stats.at("wangLandau")[0].at("passedWithPooledBias").get<bool>());
+  EXPECT_EQ(combinedOutput().find("missed the Wang-Landau target"), std::string::npos);
+}
+
 TEST(TMMC_SHARED_BIAS, no_production_with_an_untested_final_bias)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_shared_untested"));

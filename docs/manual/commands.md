@@ -1420,14 +1420,16 @@ reported separately at the end of the simulation.
 
     With `"auto"` the equilibration ends when the bias has converged, checked
     every `"RescaleWangLandauEvery"` cycles, and at the latest after 1,000,000
-    cycles (the output then has a warning, and the run goes on to production).
+    cycles. At the limit the driver warns and continues to production by
+    default. With `"TMMCSharedBias"` enabled, it stops if any test is outstanding.
     For `"MonteCarlo"` and `"ReweightedHistogram"` with CFCMC or CB/CFCMC moves
     the Wang-Landau factor of a λ bias is then halved only when its λ histogram
     is flat, and has to reach `1e-5` for every λ bias. (With a number of cycles
     it is halved every `"RescaleWangLandauEvery"` cycles, flat or not.) For
-    `"ParallelTMMC"`, with any swap move, the Wang-Landau step of every window
-    has to reach `"TMMCWangLandauTarget"`, and its walker then has to go from end
-    to end of the window four times with the bias held fixed. Other simulation types, and inputs
+    `"ParallelTMMC"`, each window qualifies by reaching `"TMMCWangLandauTarget"`
+    or, with `"TMMCSharedBias"` enabled, through stable pooled estimates.
+    Its walker then has to go from end to end of the window four times
+    with the bias held fixed. Other simulation types, and inputs
     without such a bias, need a number.
 
 -   `"NumberOfPreInitializationCycles" : integer`\
@@ -1675,8 +1677,9 @@ reported separately at the end of the simulation.
     The target Wang-Landau step (ln f) for `"ParallelTMMC"`, from `1e-6` to
     `1`, with default `1e-4`. Automatic equilibration checks this target in
     every window. All windows freeze their bias at the start of production.
-    The driver warns about windows that missed the target. Check their
-    coverage and overlap and extend equilibration if necessary.
+    The driver reports the actual step separately from a successful
+    pooled qualification. Check coverage and overlap and extend
+    equilibration if necessary.
 
 ### Threading and reproducibility <a name="threading-and-reproducibility"></a>
 
