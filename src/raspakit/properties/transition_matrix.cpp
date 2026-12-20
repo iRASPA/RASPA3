@@ -224,7 +224,7 @@ double TransitionMatrix::biasFactor(std::size_t newN, std::size_t oldN, std::siz
 };
 
 // From Vince Shen's pseudo code//
-void TransitionMatrix::adjustBias(BiasUpdate update)
+void TransitionMatrix::adjustBias(BiasUpdate update, bool write)
 {
   if (!doTMMC || !useBias || !useTMBias) return;
 
@@ -232,7 +232,7 @@ void TransitionMatrix::adjustBias(BiasUpdate update)
   // it is a division by zero)
   if (updateTMEvery == 0uz || (numberOfSteps % updateTMEvery != 0) || numberOfSteps == 0) return;
 
-  recomputeLnPiAndBias(update);
+  recomputeLnPiAndBias(update, write);
 };
 
 // Errington/Shen hybrid, second half: Wang-Landau explores the window, the transition-matrix bias
@@ -259,7 +259,7 @@ void TransitionMatrix::switchToTMBias()
   recomputeLnPiAndBias();
 };
 
-void TransitionMatrix::recomputeLnPiAndBias(BiasUpdate update)
+void TransitionMatrix::recomputeLnPiAndBias(BiasUpdate update, bool write)
 {
   numberOfUpdates++;
 
@@ -356,7 +356,7 @@ void TransitionMatrix::recomputeLnPiAndBias(BiasUpdate update)
     if (update == BiasUpdate::Adapt && !useWangLandau) bias[i] = -lnpi[i];
   }
 
-  writeStatistics();
+  if (write) writeStatistics();
 };
 
 // Reset the collection matrix and the visit histogram but keep the bias (including the

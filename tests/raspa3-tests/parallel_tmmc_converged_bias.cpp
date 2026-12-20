@@ -1259,3 +1259,64 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, helpers_discard_warmup_and_pool_only_matching
   EXPECT_EQ(simulation.randoms[1], initialRandom);
   EXPECT_NEAR(simulation.pooledLogPi(0, std::nullopt, false)[1], std::log(16.0 / 15.0), 1e-12);
 }
+
+TEST(TMMC_HYBRID, coverage_and_bounded_fallback_release_parent_windows)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_early_split"));
+  auto p = makeParameters();
+  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.numberOfEquilibrationCycles = 1000000;
+  for (int mode = 0; mode < 3; ++mode)
+  {
+    ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
+    driver.setup();
+    driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    driver.windowTravelTests.resize(2);
+    driver.systems[1].numberOfIntegerMoleculesPerComponent[0] = 6;
+    if (mode == 2)
+    {
+      driver.adaptiveCeiling = true;
+      driver.nitrogenBETFillingCeiling.emplace().meanOccupancy = 5.0;
+    }
+    const auto release = mode == 0 ? 500uz : (mode == 1 ? 20000uz : 100000uz);
+    driver.refineWindows(release - 1uz);
+    EXPECT_EQ(driver.systems[0].tmmc.maxMacrostate, 8uz);
+    if (mode == 0)
+    {
+      for (auto& system : driver.systems) std::ranges::fill(system.tmmc.cmatrix, double3(100, 100, 100));
+      driver.updateSharedBias(release);
+    }
+    driver.refineWindows(release);
+    EXPECT_LT(driver.systems[0].tmmc.maxMacrostate, 8uz);
+    EXPECT_GT(driver.systems[1].tmmc.minMacrostate, 0uz);
+  }
+}
+
+TEST(TMMC_HYBRID, failed_crossing_reopens_a_link_in_a_fully_supported_chain)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_recovery"));
+  auto p = makeParameters();
+  p.numberOfWindows = 1;
+  p.windowTestCycles = 1;
+  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
+  driver.setup();
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(1);
+  driver.previousSharedMass = {std::vector<double>(8, 100)};
+  auto& test = driver.windowTravelTests.front();
+  test.refining = true;
+  test.startTest(1);
+  test.explorationAttempts = 1000000;
+  auto& matrix = driver.systems.front().tmmc;
+  driver.numberOfStepsPerCycle = 1;
+  driver.performWalkerCycle(0, driver.simulationStage, 0, 1);
+  ASSERT_EQ(test.crossings, 0uz);
+  ASSERT_TRUE(test.recoveryLink);
+  EXPECT_FALSE(test.refining);
+  EXPECT_EQ(test.explorationAttempts, 256uz * matrix.bias.size());
+  driver.numberOfStepsPerCycle = 32;
+  driver.performWalkerCycle(0, driver.simulationStage, 0, 2);
+  EXPECT_GT(test.explorationAttempts, 256uz * matrix.bias.size());
+  EXPECT_NE(matrix.bias.front(), matrix.bias.back());
+}

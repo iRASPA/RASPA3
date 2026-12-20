@@ -141,6 +141,11 @@ export struct WindowTravelTest
   std::size_t heldSamples{0};
   // Largest individual directional contributions since the last matrix reset.
   std::vector<double> maxUp{}, maxDown{};
+  // Counts at the last complete refinement batch, in chain order.
+  std::vector<double> batchTotals{};
+  std::vector<std::size_t> batchMembers{};
+  std::size_t refinementStart{0}, batchCycle{0};
+  std::optional<std::size_t> recoveryLink{};
   bool pooledBias{false};  ///< The last test used the complete pooled chain to qualify above the WL target.
 
   bool operator==(const WindowTravelTest&) const = default;
@@ -234,8 +239,8 @@ export struct ParallelTMMC
   ParallelTMMC(System templateSystem, std::vector<double> temperatures,
                ParallelTMMCParameters parameters = {});
 
-  /// Version 9 preserves HybridTM support, refinement, reservoir choice and ceiling checks.
-  std::uint64_t versionNumber{9};
+  /// Version 10 preserves independent refinement batches and crossing recovery.
+  std::uint64_t versionNumber{10};
   std::vector<std::vector<double>> previousSharedIncrements;
   std::vector<std::vector<double>> previousSharedMass;
   std::size_t stableCeilingSince{0};

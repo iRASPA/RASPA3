@@ -213,7 +213,7 @@ export struct TransitionMatrix
   enum class BiasUpdate { Adapt, Keep };
 
   /// Refresh ln Pi at the configured step interval, optionally refining the sampling weights.
-  void adjustBias(BiasUpdate update = BiasUpdate::Adapt);
+  void adjustBias(BiasUpdate update = BiasUpdate::Adapt, bool write = true);
 
   /**
    * \brief Hands the bias from Wang-Landau to the transition matrix.
@@ -243,7 +243,7 @@ export struct TransitionMatrix
    * recursion over the visited range, flattens ln Pi outside it, normalizes, and writes
    * bias = -ln Pi only in adaptive mode when Wang-Landau does not own the bias.
    */
-  void recomputeLnPiAndBias(BiasUpdate update = BiasUpdate::Adapt);
+  void recomputeLnPiAndBias(BiasUpdate update = BiasUpdate::Adapt, bool write = true);
 
   /**
    * \brief Clears the collection matrix and resets counters.

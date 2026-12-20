@@ -1679,7 +1679,9 @@ reported separately at the end of the simulation.
 -   `"TMMCUpdateEvery" : integer`\
     In `"ParallelTMMC"` this sets the number of Monte Carlo steps between
     updates of the per-window ln Π statistics (default `100000`). The
-    production bias stays fixed. HybridTM also uses this interval as an
+    production bias stays fixed. Per-walker statistics files are written
+    at `PrintEvery` cycle boundaries and at final analysis. HybridTM also
+    uses the update interval as an
     upper limit on the pooling interval, rounded up to whole cycles at
     the initial ceiling. In `"MonteCarloTransitionMatrix"` the
     default is `1000000` steps. For a single macrostate chain this interval

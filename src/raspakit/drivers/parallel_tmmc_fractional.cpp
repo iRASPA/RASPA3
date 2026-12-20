@@ -104,6 +104,10 @@ bool ParallelTMMC::performSamplingMove(System& system, RandomNumber& rng, std::s
       rng.uniform() < fractionalIdentityExchangeFraction)
     move = Move::Types::FractionalIdentityExchange;
 
+  // The direct CBMC kernel is defined only at the decoupled bin. Keep
+  // the dispatcher's no-op draw, but do not advance the exploration clock.
+  const bool skipped = tracked && move == Move::Types::SwapCBMC && !system.tmmc.directCBMC.empty() &&
+                       system.tmmcTracks(selected) && component.lambdaGC.currentBin != 0uz;
   Event event = Other;
   if (trace && tracked &&
       (move == Move::Types::FractionalReinsertionCBMC || move == Move::Types::FractionalIdentityExchange))
@@ -120,6 +124,7 @@ bool ParallelTMMC::performSamplingMove(System& system, RandomNumber& rng, std::s
   else
     dispatch(move);
   if (trace) recordFractionalState(*primary, event);
-  return tracked && (move == Move::Types::Swap || move == Move::Types::SwapCBMC || move == Move::Types::SwapCFCMC ||
-                     move == Move::Types::SwapCBCFCMC);
+  return tracked && !skipped &&
+         (move == Move::Types::Swap || move == Move::Types::SwapCBMC || move == Move::Types::SwapMultiTrialCBMC ||
+          move == Move::Types::SwapCFCMC || move == Move::Types::SwapCBCFCMC);
 }

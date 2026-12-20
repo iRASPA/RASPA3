@@ -79,8 +79,10 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
   std::size_t oldBin = lambda.currentBin;
   const auto coupling = [&](std::size_t bin)
   {
-    return system.tmmcTracks(selectedComponent) ? system.tmmc.coupling(bin, lambda.delta)
-                                                : lambda.delta * static_cast<double>(bin);
+    // A BET occupancy scout can retain physical couplings with TMMC disabled.
+    if (!system.tmmc.lambdaGrid.empty() && selectedComponent == system.tmmcComponent())
+      return system.tmmc.coupling(bin, lambda.delta);
+    return lambda.delta * static_cast<double>(bin);
   };
 
   // Get maximum allowed change in lambda for this move

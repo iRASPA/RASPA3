@@ -13,7 +13,7 @@ import json;
 NitrogenBETAutoSetupResult applyNitrogenBETAutoSetup(System& templateSystem, double temperature,
                                                      std::size_t numberOfThreads,
                                                      std::size_t scoutMaximumCycles, bool planPressures,
-                                                     bool scoutFillingCeiling, bool useTMMCTail, bool vaporRoot)
+                                                     bool scoutFillingCeiling, bool useTMMCTail, bool vaporRoot, bool optimizeLambda)
 {
   NitrogenBETAutoSetupResult result;
 
@@ -28,7 +28,8 @@ NitrogenBETAutoSetupResult applyNitrogenBETAutoSetup(System& templateSystem, dou
     // different ExternalTemperature than the front of the temperature ladder)
     System scoutSystem = templateSystem;
     pinSystemTemperature(scoutSystem, temperature);
-    result.fillingCeiling = scoutNitrogenBETFillingCeiling(std::move(scoutSystem), scoutMaximumCycles, useTMMCTail, vaporRoot);
+    result.fillingCeiling = scoutNitrogenBETFillingCeiling(std::move(scoutSystem), scoutMaximumCycles, useTMMCTail,
+                                                         vaporRoot, optimizeLambda);
     templateSystem.tmmc.maxMacrostate =
         std::max(templateSystem.tmmc.minMacrostate + 1uz, result.fillingCeiling->maxMacrostate);
   }

@@ -116,6 +116,15 @@ give the actual counts. Each walker stores its own configuration and statistics.
 Increasing the walker count can increase memory use and wall time at a fixed
 thread count. Budget for the extra work when comparing runs.
 
+### Dense initial configurations
+
+If CBMC placement stalls, the driver tries short fixed-loading relaxation
+runs after 64, 256, 1,024 and 4,096 failures for a molecule. Each run uses
+the configured translations and CBMC reinsertions for 20 to 500 attempts,
+depending on population. The original 5,000-attempt placement limit still
+applies. `initialization.packingRelaxation` lists the affected walkers.
+Placement and relaxation do not contribute to equilibration statistics.
+
 ### Hybrid transition-matrix bias
 
 To compare with the default Wang–Landau method, add the following settings
@@ -146,6 +155,8 @@ entire fractional chain. Initialization counts are discarded in both methods.
    lowers the occupied state's bias. For a window of `S` states the gain
    after `t` exploration attempts is `64S/(64S+t)`. States joined by reliable
    links share this penalty equally. This preserves their internal slopes.
+   Multi-trial CBMC counts toward the clock. In a mixed run a direct
+   CBMC draw outside the decoupled bin leaves the clock unchanged.
 3. At each pooling barrier the driver sets a reliable link's bias increment
    to the negative pooled log probability increment. Both denominators must
    reach 64. In each direction the sum of unbiased probabilities must be
@@ -154,17 +165,35 @@ entire fractional chain. Initialization counts are discarded in both methods.
    between two and 16 uses the damped update below with the weaker ratio
    as `m`. The increment itself always uses the original sums. The interval is
    bounded by `TMMCUpdateEvery`, rounded up to cycles at the initial ceiling.
-4. Once a final window has full support, refinement keeps the bias and
-   discards its exploration counts. Only the complete, fresh pooled
-   qualification below can start a frozen test. A failed test contributes
-   its transitions to the next correction and restarts refinement. Retry
-   durations are capped at twice the initial test length. All final windows
-   must pass. Production starts with the tested biases and new counts.
+4. A final window with reliable links keeps its bias and drops its
+   exploration counts. Its new bias uses only overlapping walkers in
+   refinement, in a frozen test or already qualified. The exploratory
+   walkers can still use the full pool.
+5. The driver compares disjoint batches of refinement counts before
+   freezing a bias. The minimum interval between checks is
+   `RescaleWangLandauEvery`, capped at 5,000 cycles or one sixteenth of the
+   equilibration budget for short runs. Each batch needs fresh positive
+   transition weights in both directions and both denominators at least
+   64 on every link. A slow link extends the batch. The largest single
+   contribution can grow between batches as long as cumulative support
+   remains sufficient. A change of contributing walkers starts a new
+   comparison. The increment difference must be at most 0.1 per link
+   and at most 0.5 between any two states. A bias correction larger
+   than 0.5 across the window also postpones the test.
+6. All final windows must pass a frozen crossing test. After a failure
+   the driver restarts refinement. With zero crossings it first reopens
+   the link with the largest adjacent log visit difference (one added to
+   each count) for the initial test duration. It limits the exploration
+   clock to `256S`, restoring a gain of approximately 0.2 or higher.
+   `biasRecoveries.reopenedLink` gives the zero-based local chain link.
+   Retry durations are capped at twice the initial test length.
 
 `windowTravel` reports the phase, exploration attempts and held samples.
-The Wang–Landau target has no role in HybridTM qualification. Version 9
-checkpoints save the method, phase, counters, EOS choice and ceiling history.
-Older checkpoints use the original method and stable EOS selection.
+The Wang–Landau target has no role in HybridTM qualification. Version 10
+checkpoints include batch totals, contributing walkers, timing and the
+reopened link. Version 9 checkpoints retain HybridTM and begin fresh batch
+comparisons for unfinished windows. Older checkpoints use Wang–Landau and
+stable EOS selection.
 
 ### Sharing the bias during equilibration
 
@@ -208,18 +237,24 @@ is below 2. Otherwise it moves a fraction \f$m/[2(m+16)]\f$ toward
 the target. A common scale factor limits the change in any log bias ratio
 within the window to 2 per update. Each walker retains its own counts.
 
-Parents with at least four walkers can split after one eighth of the
-equilibration budget. Pairs and triples can split after one quarter.
+HybridTM can split a parent as soon as every link is reliable. Even if
+some links remain weak, a group of four or more becomes eligible by
+10,000 cycles and a pair or triple by 20,000 cycles. The earlier of
+these deadlines and the Wang–Landau schedule applies. Wang–Landau
+parents with at least four walkers become eligible after one eighth of
+the budget, and pairs and triples after one quarter.
 Each child inherits the corresponding part of its parent's bias and the
 current Wang–Landau step. Counts, flatness histograms and crossing tests
 restart on the new bounds. Splits divide walkers as evenly as possible.
 The driver retries a split if the configurations do not fit the children.
 
-When adapting the filling ceiling, both sampling groups stay in the
-high-density tail until the ceiling stabilizes or three quarters of the
-budget have elapsed. From one quarter of the budget onward, the driver
-can freeze the ceiling early after at least five consecutive supported
-checks spanning at least 5% of the budget. Each check must recommend
+When adapting the filling ceiling the driver retains two groups in the
+high-density tail until the ceiling stabilizes or the pair deadline.
+The deadline is three quarters of the equilibration budget, capped at
+100,000 cycles for HybridTM. Early release needs at least five consecutive
+supported checks. The earliest release is at one quarter of the budget
+and the checks must span at least 5% of the budget. HybridTM caps these
+waiting periods at 25,000 and 10,000 cycles respectively. Each check must recommend
 the current ceiling and both pools must place at most \f$5\times10^{-5}\f$
 probability at its upper edge. A missing estimate, a proposed change, a
 larger edge probability, a tail split or a change to the λ grid restarts
@@ -230,8 +265,10 @@ than `1e-10` restarts the series. After the pairs split the driver can
 still grow the range if three fresh pooled estimates exceed `1e-4`.
 `ceilingSafetyChecks` records these estimates. Growth reopens the affected
 windows for equilibration and crossing tests. The same safety check applies
-if the pairs are released at the three-quarter deadline. A pending excess
-at the end of equilibration blocks production until resolved.
+if pairs are released at the deadline. Pending checks continue at pooling
+barriers through the last cycle, even when less than one crossing test
+remains. An unresolved excess or an untested expanded window blocks
+production. At the hard packing limit, production checks the fixed range.
 
 With the default method a final window can qualify in either of two ways.
 
@@ -335,10 +372,10 @@ keeps three spare states beyond the highest empty-start peak and at
 least five standard deviations above the saturation mean, within the
 initial range.
 
-The driver checks at Wang–Landau rescaling boundaries during the
-first three quarters of equilibration, ending earlier if shared bias
-releases a stable ceiling for growth-only checks. It pools even and odd walkers
-separately. Each link uses only windows containing both endpoints.
+The driver checks at synchronization boundaries until the pair deadline
+or until shared bias releases a stable ceiling for growth-only checks.
+It pools even and odd walkers separately. Each link uses only windows
+containing both endpoints.
 
 - For integer CBMC, each pool divides the summed unbiased insertion
   weight at \f$N\f$ and deletion weight at \f$N+1\f$ by their respective
@@ -528,6 +565,8 @@ A charged framework can therefore use this grid for argon. A neutral
 molecule with charged sites still needs the electrostatic part of the
 path when charges are enabled. Set
 `TMMCOptimizeLambda` to false to keep a uniform λ grid throughout the run.
+ParallelTMMC occupancy scouts use the same initial physical grid, with
+ordinary grand-canonical λ sampling and no transition-matrix weights.
 
 For three or more bins the driver can adjust the grid three times in early
 equilibration. The first check occurs after `RescaleWangLandauEvery` cycles
@@ -581,12 +620,14 @@ With `TMMCSharedBias` enabled, a complete, stable pooled estimate can also
 qualify the window as described above. In the test the bias of the window
 is held fixed, as in production, and the walker has to go from one end of the
 window to the other four times. For a fractional chain, only visits at
-the decoupled bin count at either endpoint. The first test may take 10,000 cycles. After a
-failed test the Wang-Landau iteration continues for as long as the test took,
-and the next test may take twice as many cycles.
+the decoupled bin count at either endpoint. The first test may take
+10,000 cycles. HybridTM uses the refinement and recovery procedure
+described above.
 
-If time remains to resume adaptation and retry, the walker first adjusts
-its bias using visits during the failed test. For a state visited \f$h\f$
+With Wang–Landau, a failed test restarts adaptation for as long as the
+test took, and the next test may take twice as many cycles. If time
+remains for a retry, the walker first adjusts its bias using visits
+during the failed test. For a state visited \f$h\f$
 times and a mean of \f$\bar h\f$ visits per state, it adds
 \f$-\tfrac12\ln[(h+\bar h/3)/(\bar h+\bar h/3)]\f$ to the log bias,
 limiting the change to \f$\pm\ln 2\f$. This reduces the weight of

@@ -37,6 +37,11 @@ export Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, BETPr
 export BETProbeProperties requireBETProbeProperties(const Component& component);
 export bool supportsNitrogenTPlot(const Component& component, double temperature);
 
+/// Physical coupling grid shared by fractional BET scouts and ParallelTMMC walkers.
+export bool vdwOnlyProbe(const System& system);
+export double lambdaForVDW(double coupling);
+export void initializeVDWProbeGrid(System& system);
+
 /// Convert an isotherm in (P [Pa], n [molecules / cell]) to the relative-pressure form the Rouquerol
 /// fit wants, dropping the endpoints x <= 0 and x >= 1 that the BET plot is undefined at.
 export std::vector<IsothermPoint> nitrogenBETIsotherm(std::span<const SimulatedIsothermPoint> points,
@@ -171,7 +176,8 @@ export struct NitrogenBETPreIsothermFit
 /// \p maximumCycles caps the scout (default 15000); early exit still applies when the loading plateaus.
 export NitrogenBETScoutPoint scoutNitrogenBETOccupancy(System system, double pressurePa,
                                                        std::size_t maximumCycles = 15000,
-                                                       bool startFromCurrent = false, bool vaporRoot = false);
+                                                       bool startFromCurrent = false, bool vaporRoot = false,
+                                                       bool optimizeLambda = false);
 
 /// Langmuir P(θ) = (θ / (1 − θ)) / b. Returns 0 if b or θ is not usable.
 export double langmuirPressureAtCoverage(double coverage, double affinity);
@@ -279,7 +285,8 @@ export Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, Nitro
 /// \p maximumCycles is forwarded to the occupancy scout (default 15000).
 export NitrogenBETFillingCeiling scoutNitrogenBETFillingCeiling(System system,
                                                                 std::size_t maximumCycles = 15000,
-                                                                bool useTMMCTail = false, bool vaporRoot = false);
+                                                                bool useTMMCTail = false, bool vaporRoot = false,
+                                                                bool optimizeLambda = false);
 
 /// Write the P0 scout and chosen filling ceiling to a report stream.
 export void writeNitrogenBETFillingCeiling(std::ostream& stream, const NitrogenBETFillingCeiling& ceiling);

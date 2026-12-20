@@ -17,9 +17,40 @@ import mc_moves_widom;
 import property_lambda_probability_histogram;
 import equation_of_states;
 import component;
+import forcefield;
+import atom;
+import mc_moves_move_types;
 import system;
 import system_preparation;
 import units;
+
+bool vdwOnlyProbe(const System& system)
+{
+  const auto& atoms = system.components[system.tmmcComponent()].atoms;
+  return !system.forceField.computePolarization &&
+         (!system.forceField.useCharge ||
+          (!atoms.empty() && std::ranges::all_of(atoms, [](const Atom& atom) { return atom.charge == 0.0; })));
+}
+
+// Inverse of Scaling::scalingVDW on the interval where VDW changes.
+// Keep the physical endpoints of the chain at exactly zero and one.
+double lambdaForVDW(double coupling)
+{
+  if (coupling >= 1.0) return 1.0;
+  const double a = std::sqrt(coupling);
+  return 0.5 * a / (a + std::sqrt(1.0 - coupling));
+}
+
+void initializeVDWProbeGrid(System& system)
+{
+  const auto& component = system.components[system.tmmcComponent()];
+  const auto bins = component.lambdaGC.numberOfSamplePoints;
+  if (bins < 2uz || !vdwOnlyProbe(system)) return;
+  auto& grid = system.tmmc.lambdaGrid;
+  grid.resize(bins);
+  for (std::size_t k = 0; k < bins; ++k)
+    grid[k] = lambdaForVDW(static_cast<double>(k) / static_cast<double>(bins - 1uz));
+}
 
 BETProbeProperties requireBETProbeProperties(const Component& component)
 {
@@ -1545,7 +1576,7 @@ struct OccupancyTail
 };
 
 NitrogenBETScoutPoint scoutOccupancy(System system, double pressurePa, std::size_t maximumCycles, OccupancyTail* tail,
-                                      bool startFromCurrent, bool vaporRoot)
+                                      bool startFromCurrent, bool vaporRoot, bool optimizeLambda)
 {
   if (system.components.empty())
   {
@@ -1564,6 +1595,22 @@ NitrogenBETScoutPoint scoutOccupancy(System system, double pressurePa, std::size
   pinSystemPengRobinsonPressure(system, pressurePa, vaporRoot);
   system.tmmc.doTMMC = false;
   system.tmmc.rejectOutOfBound = false;
+  // Clear a copied walker's adapted grid. The scout has its own lambda
+  // histogram and samples without any TMMC bias or window.
+  system.tmmc.lambdaGrid.clear();
+  const auto probeId = system.tmmcComponent();
+  const auto& adsorbate = system.components[probeId];
+  if (optimizeLambda && adsorbate.hasFractionalMolecule && system.usesGCLambda(probeId) &&
+      system.gcFractionalMoleculeIsActive(probeId))
+  {
+    initializeVDWProbeGrid(system);
+    if (!system.tmmc.lambdaGrid.empty())
+    {
+      const auto molecule = system.indexOfFractionalMoleculeForMove(Move::Types::SwapCBCFCMC, probeId);
+      const double coupling = system.tmmc.lambdaGrid.at(adsorbate.lambdaGC.currentBin);
+      for (auto& atom : system.spanOfMolecule(probeId, molecule)) atom.setScaling(coupling);
+    }
+  }
   // Ordinary scouts start empty. A dense-start cross-check deliberately
   // retains the adsorbate and uses a separate random stream.
   if (!startFromCurrent) removeSwappableIntegerMolecules(system);
@@ -1758,9 +1805,9 @@ NitrogenBETScoutPoint scoutOccupancy(System system, double pressurePa, std::size
 }  // namespace
 
 NitrogenBETScoutPoint scoutNitrogenBETOccupancy(System system, double pressurePa, std::size_t maximumCycles,
-                                                bool startFromCurrent, bool vaporRoot)
+                                                bool startFromCurrent, bool vaporRoot, bool optimizeLambda)
 {
-  return scoutOccupancy(std::move(system), pressurePa, maximumCycles, nullptr, startFromCurrent, vaporRoot);
+  return scoutOccupancy(std::move(system), pressurePa, maximumCycles, nullptr, startFromCurrent, vaporRoot, optimizeLambda);
 }
 
 bool NitrogenBETFillingCeiling::applyStableTMMCTail(const std::array<double, 4>& means,
@@ -1782,7 +1829,7 @@ bool NitrogenBETFillingCeiling::applyStableTMMCTail(const std::array<double, 4>&
   return true;
 }
 
-NitrogenBETFillingCeiling scoutNitrogenBETFillingCeiling(System system, std::size_t maximumCycles, bool useTMMCTail, bool vaporRoot)
+NitrogenBETFillingCeiling scoutNitrogenBETFillingCeiling(System system, std::size_t maximumCycles, bool useTMMCTail, bool vaporRoot, bool optimizeLambda)
 {
   if (system.components.empty())
   {
@@ -1798,7 +1845,8 @@ NitrogenBETFillingCeiling scoutNitrogenBETFillingCeiling(System system, std::siz
 
   OccupancyTail tail;
   const NitrogenBETScoutPoint point =
-      scoutOccupancy(std::move(system), probe.saturationPressure, maximumCycles, useTMMCTail ? &tail : nullptr, false, vaporRoot);
+      scoutOccupancy(std::move(system), probe.saturationPressure, maximumCycles, useTMMCTail ? &tail : nullptr,
+                     false, vaporRoot, optimizeLambda);
   NitrogenBETFillingCeiling ceiling;
   ceiling.meanOccupancy = point.meanOccupancy;
   ceiling.standardDeviation = point.standardDeviation;
