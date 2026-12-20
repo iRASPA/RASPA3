@@ -307,6 +307,56 @@ the test qualification and the ceiling decision. Version 7 checkpoints
 need a fresh weight measurement before pooled qualification. Earlier
 versions resume with sharing disabled.
 
+### Comparing local and global fugacity estimates
+
+Add `"TMMCLocalFugacity": true` to compare two estimators during
+production. The option defaults to `false`. Use integer CBMC or
+multi-trial CBMC swaps for the tracked component. Fractional chains,
+conventional swaps and joint matrices are unsupported. The option
+works with either Wang–Landau or HybridTM.
+
+At each temperature, the driver pools equilibration counts for each
+link from \f$N\f$ to \f$N+1\f$. The log fugacity ratio
+\f$s_N=\ln(f_N/f_{\rm ref})\f$ is the negative of that link's measured
+log probability increment, limited to the range from −60 to 60. A link
+keeps the global reference if either row has fewer than 64 attempts or
+either transition weight is zero. All overlapping walkers and helpers
+use the same frozen ratios, including proposals across window walls.
+
+Each production proposal contributes to two matrices. For an insertion
+with unbiased Metropolis ratio \f$R\f$, the second matrix records
+\f$\min(1,R\exp(s_N))\f$. For the reverse deletion it records
+\f$\min(1,R_{\rm rev}\exp(-s_N))\f$. Failed proposals contribute a stay.
+The driver subtracts \f$s_N\f$ from each local log probability increment
+before reconstructing the distribution at the global reference.
+No additional energy calculations or random draws are required.
+Sampling, automatic stopping and the primary isotherm files stay unchanged.
+
+In `output/output.parallel_tmmc.json`, `output.tmmc.localFugacity` holds
+one entry per temperature. The following quantities use the same production
+blocks for both estimators.
+
+- `increments` contains the two estimates of each log probability increment
+  at the global reference and the frozen `logFugacityRatio`.
+- `equilibrium` contains the loading in molecules per simulation cell at
+  each `pressurePa`. Check each estimate's ceiling probability against
+  `ceilingProbabilityLimit` before interpreting the high-pressure points.
+- `betArea` gives the equilibrium BET area in m²/g when the conventional
+  analysis selects a fit window. Both estimates and their jackknife
+  samples use that same window. A plateau reading has no fitted window.
+
+`global` and `local` give the two estimates. `difference` is local minus
+global. The three corresponding `Error` fields report 95% jackknife
+confidence half-widths. The driver recomputes the difference for each
+omitted block to account for correlation. Missing values are `null`.
+Errors require at least three blocks and valid paired estimates for
+every omission. A smaller uncertainty on a link need not reduce the
+uncertainty of the fitted BET area.
+
+Version 11 ParallelTMMC checkpoints save the option and version 5
+transition matrices save the frozen ratios and partial counts. Earlier
+checkpoints continue with the original estimator alone.
+
 ### Reservoir and BET conventions
 
 BET uses `P/P0` with the supplied `SaturationPressure`. Check that value

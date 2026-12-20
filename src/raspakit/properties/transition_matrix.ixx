@@ -20,7 +20,7 @@ import transition_matrix_nd;
  */
 export struct TransitionMatrix
 {
-  std::uint64_t versionNumber{4};  ///< Version 4 adds directional proposal counts.
+  std::uint64_t versionNumber{5};  ///< Version 5 adds local fugacity statistics.
 
   std::optional<TransitionMatrixMultidimensional> joint{};
   std::size_t collectionRow(const std::vector<std::size_t>& counts, std::size_t component) const;
@@ -30,6 +30,10 @@ export struct TransitionMatrix
   bool operator==(TransitionMatrix const&) const = default;
 
   std::vector<double3> cmatrix;        ///< Collection matrix: x=deletion, y=no change, z=insertion.
+  // Production-only f_local/f_reference on every link, including proposals
+  // across both window walls. Row i uses i for deletion and i+1 for insertion.
+  std::vector<double> localFugacityRatio;
+  std::vector<double3> localCMatrix;
   // Enabled at the start of fresh ParallelTMMC lambda-chain production. Empty for
   // integer chains and checkpoints whose earlier trials have no direction counts.
   std::vector<double3> lambdaAttempts;  ///< Down (x) and up (z) trials, including hard rejections.

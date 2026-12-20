@@ -1669,7 +1669,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   }
   for (const char* key : {"TMMCMinimumWalkersPerWindow", "TMMCTargetRelativeLoadingError",
                           "TMMCMaximumProductionCycles", "TMMCOptimizeLambda", "TMMCAdaptiveCeiling", "TMMCSharedBias",
-                          "TMMCBiasMethod", "TMMCEOSRoot",
+                          "TMMCBiasMethod", "TMMCEOSRoot", "TMMCLocalFugacity",
                           "TMMCNumberOfWalkers",
                           "TMMCAdaptiveWalkers", "TMMCTraceFractionalMolecule", "TMMCFractionalIdentityExchangeFraction"})
   {
@@ -1727,6 +1727,12 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     if (!parsed_data["TMMCSharedBias"].is_boolean())
       throw std::runtime_error("[Input reader]: 'TMMCSharedBias' must be a boolean\n");
     tmmcSharedBias = parsed_data["TMMCSharedBias"].get<bool>();
+  }
+  if (parsed_data.contains("TMMCLocalFugacity"))
+  {
+    if (!parsed_data["TMMCLocalFugacity"].is_boolean())
+      throw std::runtime_error("[Input reader]: TMMCLocalFugacity must be a boolean\n");
+    tmmcLocalFugacity = parsed_data["TMMCLocalFugacity"].get<bool>();
   }
   if (parsed_data.contains("TMMCBiasMethod"))
   {
@@ -8018,6 +8024,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::genera
     "TMMCSharedBias",
     "TMMCBiasMethod",
     "TMMCEOSRoot",
+    "TMMCLocalFugacity",
     "NumberOfOrientations",
     "UseGPU",
     "NLDFTUseElectrostatics",

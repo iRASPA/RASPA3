@@ -1641,6 +1641,12 @@ reported separately at the end of the simulation.
     sampled links and a decreasing exploration step across gaps.
     Explicitly disabling shared bias with HybridTM is an input error.
 
+-   `"TMMCLocalFugacity" : boolean`\
+    Enable a second production estimator for integer CBMC swaps in
+    `ParallelTMMC`. The default is `false`. Both estimates use the same
+    trajectories. Only the original estimator controls convergence.
+    See [Parallel TMMC](\ref driver_parallel_tmmc) for the comparison output.
+
 -   `"TMMCEOSRoot"` accepts `"Stable"` (default) or `"Vapor"` in ParallelTMMC.
     Vapor selects the largest physical Peng–Robinson root when several
     exist. It can describe a metastable vapor. A supplied single-temperature

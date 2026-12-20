@@ -93,6 +93,7 @@ export struct ParallelTMMCParameters
   bool sharedBias{false};
   bool hybridTM{false};
   bool vaporRoot{false};
+  bool localFugacity{false};
   bool traceFractionalMolecule{false};
   double fractionalIdentityExchangeFraction{0.0};
   std::size_t numberOfThreads{0};  ///< Zero selects one worker per logical walker.
@@ -239,8 +240,8 @@ export struct ParallelTMMC
   ParallelTMMC(System templateSystem, std::vector<double> temperatures,
                ParallelTMMCParameters parameters = {});
 
-  /// Version 10 preserves independent refinement batches and crossing recovery.
-  std::uint64_t versionNumber{10};
+  /// Version 11 preserves the optional per-link fugacity comparison.
+  std::uint64_t versionNumber{11};
   std::vector<std::vector<double>> previousSharedIncrements;
   std::vector<std::vector<double>> previousSharedMass;
   std::size_t stableCeilingSince{0};
@@ -285,6 +286,7 @@ export struct ParallelTMMC
   bool sharedBias{false};
   bool hybridTM{false};
   bool vaporRoot{false};
+  bool localFugacity{false};
   bool traceFractionalMolecule{false};
   double fractionalIdentityExchangeFraction{0.0};
   std::size_t numberOfThreads{0};  ///< Zero selects one worker per logical walker.
@@ -430,7 +432,8 @@ export struct ParallelTMMC
   bool checkProduction(std::size_t completedCycles, std::span<double> priority = {});
   std::vector<double3> productionBlock(std::size_t walker, std::size_t block) const;
   std::vector<double> pooledLogPi(std::size_t temperature, std::optional<std::size_t> block,
-                                  bool leaveOut, bool report = false, std::vector<std::size_t>* disagreements = nullptr);
+                                  bool leaveOut, bool report = false, std::vector<std::size_t>* disagreements = nullptr,
+                                  std::span<const double> localLogRatios = {});
 
   /**
    * \brief Runs the simulation and the transition-matrix analysis.

@@ -776,3 +776,66 @@ TEST(TMMC_HYBRID, refinement_excludes_exploratory_overlap)
   EXPECT_LT(b.bias[1] - b.bias[0], -0.5);
   EXPECT_FALSE(driver.windowTravelTests[1].refining);
 }
+
+TEST(TMMC_LOCAL_FUGACITY, rescales_unclipped_ratios_and_outward_wall_proposals)
+{
+  TransitionMatrix m;
+  m.doTMMC = true;
+  m.minMacrostate = 3;
+  m.maxMacrostate = 4;
+  m.initialize();
+  m.localFugacityRatio = {8.0, 0.125, 4.0};
+  m.localCMatrix.resize(2);
+  m.updateMatrix({0.0, -3.0, 4.0}, 3);
+  m.updateMatrix({0.25, 0.75, 0.0}, 4);
+  m.updateMatrix({2.0, -1.0, 0.0}, 3);
+  m.updateMatrix({0.0, 0.875, 0.125}, 4);
+  m.updateMatrix({0.0, 1.0, 0.0}, 3);
+  EXPECT_DOUBLE_EQ(m.cmatrix[0].z, 1.0);
+  EXPECT_DOUBLE_EQ(m.cmatrix[1].x, 0.25);
+  EXPECT_DOUBLE_EQ(m.localCMatrix[0].z, 0.5);
+  EXPECT_DOUBLE_EQ(m.localCMatrix[1].x, 1.0);
+  EXPECT_DOUBLE_EQ(m.localCMatrix[0].x, 0.25);
+  EXPECT_DOUBLE_EQ(m.localCMatrix[1].z, 0.5);
+  EXPECT_DOUBLE_EQ(m.localCMatrix[0].y, 2.25);
+  EXPECT_DOUBLE_EQ(m.localCMatrix[1].y, 0.5);
+  m.clearStatisticsKeepBias();
+  EXPECT_DOUBLE_EQ(m.localCMatrix[0].z, 0.0);
+  EXPECT_DOUBLE_EQ(m.localFugacityRatio[1], 0.125);
+}
+
+TEST(TMMC_LOCAL_FUGACITY, restores_reference_link_by_link_and_preserves_partial_counts)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 1;
+  p.localFugacity = true;
+  auto s = makeSystem(Move::Types::SwapCBMC);
+  s.tmmc.minMacrostate = 4;
+  s.tmmc.maxMacrostate = 6;
+  ParallelTMMC driver(s, {300.0}, p);
+  driver.simulationStage = ParallelTMMC::SimulationStage::Production;
+  auto& m = driver.systems.front().tmmc;
+  driver.productionStartCollectionMatrices = {m.cmatrix};
+  m.localFugacityRatio = {1.0, 0.25, 8.0, 1.0};
+  m.localCMatrix = {{0, 50, 50}, {50, 0, 50}, {50, 50, 0}};
+  m.cmatrix = {{0, 50, 50}, {12.5, 81.25, 6.25}, {50, 50, 0}};
+  ParallelTMMC restored(s, {300.0}, {});
+  roundTrip(driver, restored, "tmmc_local_fugacity");
+  ASSERT_TRUE(restored.localFugacity);
+  EXPECT_EQ(restored.systems.front().tmmc.localFugacityRatio, m.localFugacityRatio);
+  const std::array<double, 2> shifts{std::log(0.25), std::log(8.0)};
+  const auto local = restored.pooledLogPi(0, std::nullopt, false, false, nullptr, shifts);
+  const auto global = restored.pooledLogPi(0, std::nullopt, false);
+  ASSERT_EQ(local.size(), 3uz);
+  EXPECT_NEAR(local[1], std::log(4.0), 1.e-12);
+  EXPECT_NEAR(local[2], std::log(0.5), 1.e-12);
+  EXPECT_NEAR(local[2], global[2], 1.e-12);
+}
+
+TEST(TMMC_LOCAL_FUGACITY, rejects_fractional_and_conventional_kernels)
+{
+  ParallelTMMCParameters p;
+  p.localFugacity = true;
+  for (auto move : {Move::Types::Swap, Move::Types::SwapCBCFCMC})
+    EXPECT_THROW(ParallelTMMC(makeSystem(move), {300.0}, p), std::runtime_error);
+}

@@ -453,6 +453,50 @@ def parallel_ideal(binary, source, modern, work, env):
             "identical_restart": True}
 
 
+def parallel_local_fugacity(binary, source, modern, work, env):
+    """Compare two estimators of the same ideal gas without changing the walk."""
+    get_deck(work, source, modern, "legacy")
+    deck = read_json(work / "simulation.json")
+    system = deck["Systems"][0]
+    pressure = system["ExternalPressure"]
+    system.pop("MacroStateUseBias", None)
+    system.update(ExternalTemperatures=[system.pop("ExternalTemperature")],
+                  MacroStateMaximumNumberOfMolecules=15)
+    component = deck["Components"][0]
+    component.pop("SwapConventionalProbability")
+    component.update(CreateNumberOfMolecules=0, IdealGasRosenbluthWeight=1.0, SwapProbability=2.0)
+    deck.update(SimulationType="ParallelTMMC", NumberOfWindows=4, NumberOfThreads=4,
+                NumberOfBlocks=5, ReweightingPressureRange=[pressure / 4, pressure / 2],
+                ReweightingNumberOfPressures=5, NumberOfEquilibrationCycles=12000,
+                NumberOfProductionCycles=20000, WriteBinaryRestartEvery=0, ParallelTemperingSwapEvery=100)
+    write_json(work / "simulation.json", deck)
+    native(binary, work, env)
+    paired = work.with_name(work.name + "-paired")
+    paired.mkdir()
+    for path in work.glob("*.json"):
+        shutil.copyfile(path, paired / path.name)
+    write_json(paired / "simulation.json", dict(deck, TMMCLocalFugacity=True))
+    native(binary, paired, env)
+    for path in (work / "tmmc").glob("*.txt"):
+        assert path.read_bytes() == (paired / "tmmc" / path.name).read_bytes(), path
+    stats = read_json(paired / "output/output.parallel_tmmc.json")["output"]["tmmc"]
+    report, = stats.pop("localFugacity")
+    assert stats == read_json(work / "output/output.parallel_tmmc.json")["output"]["tmmc"]
+    assert report["connected"] and len(report["increments"]) == 15
+    assert report["increments"][0]["logFugacityRatio"] < -1
+    assert report["increments"][-1]["logFugacityRatio"] > 1
+    for row in report["increments"]:
+        assert abs(row["local"] - math.log(4 / (row["N"] + 1))) < 0.1, row
+        # The ideal-gas ratio is constant at fixed N. Clipping and undoing
+        # the reference shift must cancel exactly, even across window walls.
+        assert abs(row["difference"]) < 1e-9 and row["differenceError"] < 1e-9, row
+    assert len(report["equilibrium"]) == 5
+    for row in report["equilibrium"]:
+        assert abs(row["local"] - 4 * row["pressurePa"] / pressure) < 0.1, row
+        assert abs(row["difference"]) < 1e-9 and row["differenceError"] < 1e-9, row
+    return {"unchanged_trajectory": True, "links": len(report["increments"])}
+
+
 def parallel_grid(binary, source, modern, work, env):
     """Use an interacting fluid to exercise rescaling of occupied fractional bins."""
     get_deck(work, source, modern, "legacy")
@@ -577,7 +621,7 @@ def parallel_helpers(binary, source, modern, work, env):
                 NumberOfProductionCycles="auto", TMMCMaximumProductionCycles=50000,
                 TMMCTargetRelativeLoadingError=0.005, ParallelTemperingSwapEvery=100,
                 WriteBinaryRestartEvery=7500, PrintEvery=10000, RandomSeed=77)
-    integer = check_helper_restart(binary, deck, work, env)
+    integer = check_helper_restart(binary, dict(deck, TMMCLocalFugacity=True), work, env)
     mixed = work.with_name("parallel-helpers-mixed")
     mixed.mkdir()
     for path in work.glob("*.json"):
@@ -626,7 +670,7 @@ def main():
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     cases = ("legacy", "fixed", "cbmc-fixed", "mixed", "adaptive", "coordinates", "cation",
-             "parallel-coordinates", "parallel-ideal", "parallel-grid", "parallel-helpers")
+             "parallel-coordinates", "parallel-ideal", "parallel-grid", "parallel-helpers", "parallel-local-fugacity")
     parser.add_argument("--cases", nargs="+", choices=cases + ("mbx-fixed", "mbx-mixed", "mbx-cbmc-mixed"),
                         default=cases)
     args = parser.parse_args()
@@ -640,7 +684,9 @@ def main():
     for kind in args.cases:
         work = args.output / kind
         work.mkdir()
-        if kind == "parallel-helpers":
+        if kind == "parallel-local-fugacity":
+            results["cases"][kind] = parallel_local_fugacity(binary, source, modern, work, env)
+        elif kind == "parallel-helpers":
             results["cases"][kind] = parallel_helpers(binary, source, modern, work, env)
         elif kind == "parallel-grid":
             results["cases"][kind] = parallel_grid(binary, source, modern, work, env)

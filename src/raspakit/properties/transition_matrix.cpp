@@ -43,6 +43,8 @@ void TransitionMatrix::initialize()
   const std::size_t numberOfChainStates = this->numberOfChainStates();
   if (!directCBMC.empty()) directCBMC.assign(numberOfMoleculeStates(), double3{});
   lambdaAttempts.clear();
+  localFugacityRatio.clear();
+  localCMatrix.clear();
   cmatrix.assign(numberOfChainStates, double3(0.0, 0.0, 0.0));
   // the bias is a logarithm (biasFactor is exp(bias[new] - bias[old]) and the rebuild sets bias = -ln Pi): it
   // starts at zero, like ln Pi
@@ -127,6 +129,22 @@ void TransitionMatrix::updateMatrix(double3 Pacc, std::size_t oldN, std::size_t 
   if (index >= cmatrix.size()) return;
 
   addAcceptance(cmatrix[index], Pacc);
+  if (localCMatrix.empty()) return;
+
+  // Use the original Metropolis ratio, before clipping and before the
+  // sampling bias. The reverse proposal on a link uses the reciprocal
+  // multiplier. A failed trial still contributes a full stay.
+  if (Pacc.z > 0.0)
+  {
+    Pacc.z = std::min(1.0, Pacc.z * localFugacityRatio[index + 1uz]);
+    Pacc.y = 1.0 - Pacc.z;
+  }
+  else if (Pacc.x > 0.0)
+  {
+    Pacc.x = std::min(1.0, Pacc.x / localFugacityRatio[index]);
+    Pacc.y = 1.0 - Pacc.x;
+  }
+  addAcceptance(localCMatrix[index], Pacc);
 };
 
 void TransitionMatrix::updateHistogram(std::size_t N, std::size_t lambdaBin)
@@ -372,6 +390,7 @@ void TransitionMatrix::clearStatisticsKeepBias()
   numberOfUpdates = 0;
   std::fill(lambdaAttempts.begin(), lambdaAttempts.end(), double3{});
   std::fill(directCBMC.begin(), directCBMC.end(), double3{});
+  std::ranges::fill(localCMatrix, double3{});
   std::fill(cmatrix.begin(), cmatrix.end(), double3(0.0, 0.0, 0.0));
   std::fill(histogram.begin(), histogram.end(), 0uz);
   // ln Pi belongs to the statistics that were dropped (the bias is kept on its own): left in place it was written
@@ -391,6 +410,7 @@ void TransitionMatrix::clearCMatrix()
   double3 temp = {0.0, 0.0, 0.0};
   std::fill(lambdaAttempts.begin(), lambdaAttempts.end(), double3{});
   std::fill(directCBMC.begin(), directCBMC.end(), double3{});
+  std::ranges::fill(localCMatrix, double3{});
   std::fill(cmatrix.begin(), cmatrix.end(), temp);
   std::fill(histogram.begin(), histogram.end(), 0.0);
   std::fill(lnpi.begin(), lnpi.end(), 0.0);
@@ -641,6 +661,8 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Transi
   archive << m.directCBMC;
   archive << m.lambdaGrid;
   archive << m.lambdaAttempts;
+  archive << m.localFugacityRatio;
+  archive << m.localCMatrix;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -708,6 +730,18 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, TransitionMa
     archive >> m.lambdaAttempts;
     if (!m.lambdaAttempts.empty() && (!m.lambdaChain() || m.lambdaAttempts.size() != m.cmatrix.size()))
       throw std::runtime_error("TransitionMatrix: incompatible lambda proposal counts");
+  }
+  m.localFugacityRatio.clear();
+  m.localCMatrix.clear();
+  if (versionNumber >= 5)
+  {
+    archive >> m.localFugacityRatio;
+    archive >> m.localCMatrix;
+    if ((!m.localCMatrix.empty() || !m.localFugacityRatio.empty()) &&
+        (m.joint || m.lambdaChain() || m.localCMatrix.size() != m.cmatrix.size() ||
+         m.localFugacityRatio.size() != m.localCMatrix.size() + 1uz ||
+         !std::ranges::all_of(m.localFugacityRatio, [](double x) { return isFiniteValue(x) && x > 0.0; })))
+      throw std::runtime_error("TransitionMatrix: invalid local fugacity statistics");
   }
 
 #if DEBUG_ARCHIVE

@@ -198,6 +198,7 @@ export struct InputReader
   bool tmmcSharedBias{false};
   bool tmmcHybridTM{false};
   bool tmmcVaporRoot{false};
+  bool tmmcLocalFugacity{false};
   /// Parallel TMMC: number of Monte Carlo steps between updates of the transition-matrix bias.
   std::size_t tmmcUpdateEvery{100000};
   /// Parallel TMMC: the Wang-Landau step ln f at or below which the bias of a window is fixed in production.
