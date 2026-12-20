@@ -90,6 +90,7 @@ export struct ParallelTMMCParameters
   double targetRelativeLoadingError{0.01};
   bool optimizeLambda{true};
   bool adaptiveWalkers{true};
+  bool sharedBias{false};
   bool traceFractionalMolecule{false};
   double fractionalIdentityExchangeFraction{0.0};
   std::size_t numberOfThreads{0};  ///< Zero selects one worker per logical walker.
@@ -139,6 +140,7 @@ export struct WindowTravelTest
   /// Counts a crossing when the walker arrives at the other end of its window.
   void visit(std::size_t N, std::size_t lowest, std::size_t highest, std::size_t lambdaBin = 0uz);
   /// To be called after every cycle: starts and ends the tests.
+  void startTest(std::size_t firstTestCycles);
   void endCycle(bool targetReached, std::size_t requiredCrossings, std::size_t firstTestCycles);
 };
 
@@ -224,8 +226,9 @@ export struct ParallelTMMC
   ParallelTMMC(System templateSystem, std::vector<double> temperatures,
                ParallelTMMCParameters parameters = {});
 
-  /// Version 6 preserves decisions pending between adaptive ceiling checks.
-  std::uint64_t versionNumber{6};
+  /// Version 7 preserves the preceding pooled increments for shared bias equilibration.
+  std::uint64_t versionNumber{7};
+  std::vector<std::vector<double>> previousSharedIncrements;
   bool adaptiveCeiling{false};
   bool denseScoutDone{false};
   std::size_t ceilingFloor{0};
@@ -256,6 +259,7 @@ export struct ParallelTMMC
   double targetRelativeLoadingError{0.01};
   bool optimizeLambda{true};
   bool adaptiveWalkers{true};
+  bool sharedBias{false};
   bool traceFractionalMolecule{false};
   double fractionalIdentityExchangeFraction{0.0};
   std::size_t numberOfThreads{0};  ///< Zero selects one worker per logical walker.
@@ -391,6 +395,7 @@ export struct ParallelTMMC
   void performHelperCycle(ProductionHelper& helper, std::size_t block);
   /// Split failing windows using the configurations already in their parent.
   void refineWindows(std::size_t completedCycles);
+  void updateSharedBias(std::size_t completedCycles);
   void prepareCeiling(const System& system);
   void refineCeiling(std::size_t completedCycles);
   void resizeCeiling(std::size_t upper, std::size_t completedCycles);

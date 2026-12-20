@@ -116,6 +116,74 @@ give the actual counts. Each walker stores its own configuration and statistics.
 Increasing the walker count can increase memory use and wall time at a fixed
 thread count. Budget for the extra work when comparing runs.
 
+### Sharing the bias during equilibration
+
+Set `TMMCSharedBias` to `true` to learn from every walker covering the
+same transition at the same temperature. The default is `false`.
+For example, use these settings in a single-temperature `ParallelTMMC` input.
+
+```json
+{
+  "NumberOfWindows": "auto",
+  "NumberOfEquilibrationCycles": "auto",
+  "TMMCSharedBias": true,
+  "TMMCNumberOfWalkers": 16,
+  "NumberOfThreads": 16,
+  "RescaleWangLandauEvery": 5000,
+  "ParallelTemperingSwapEvery": 500
+}
+```
+
+Both `"auto"` settings above are required. On a sufficiently wide range,
+the 16 walkers start in four windows with four walkers each. They split
+into eight pairs and then 16 overlapping windows with one walker each.
+`TMMCMinimumWalkersPerWindow` still affects how the initial walker budget
+is calculated. For a range of \f$L=N_{\max}-N_{\min}\f$ increments,
+the driver allows up to \f$\max(1,L-2)\f$ final windows per temperature
+to leave room for the overlap.
+
+At each Wang–Landau rescaling the driver sums the two directional transition
+weights and their respective denominators before taking the log ratio.
+Each contributing window must contain both ends of the link. Integer CBMC
+uses complete source rows, including rejected growth attempts. Fractional
+sampling uses twice the number of attempts in each direction along the
+full \f$(N,\lambda)\f$ chain. Any additional direct CBMC swaps stay separate.
+For short runs the rescaling interval is at most one sixteenth of the
+equilibration budget, rounded down to at least one cycle.
+
+For a log probability increment \f$d\f$, the target bias increment is
+\f$-d\f$. The driver keeps the local Wang–Landau increment if either
+denominator is below 64 or the smaller summed transition weight \f$m\f$
+is below 2. Otherwise it moves a fraction \f$m/[2(m+16)]\f$ toward
+the target. A common scale factor limits the change in any log bias ratio
+within the window to 2 per update. Each walker retains its own counts.
+
+Parents with at least four walkers can split after one eighth of the
+equilibration budget. Pairs and triples can split after one quarter.
+When adapting the filling ceiling, the driver keeps both sampling groups
+in the high-density tail through the last ceiling check at three quarters
+of the budget. Splits divide walkers as evenly as possible. The driver
+retries a split if the current configurations do not fit the children.
+
+A final window starts its fixed-bias test once it reaches the Wang–Landau
+target and two consecutive updates have the same nonempty set of supported
+links in that window, with each increment changing by at most 0.5.
+During and after a successful test, the walker keeps its bias fixed and
+continues to contribute its accumulated counts. If any window has yet to pass at the equilibration limit,
+the run stops before production. Check `output.tmmc.windowTravel`,
+`windowSplits` and `sharedBiasUpdates` in the output JSON. Each update
+records the numbers of supported and compared links, the maximum change
+among compared links, the number of biases updated and the tests started.
+
+Production uses one walker per final window with its tested bias frozen
+and fresh statistics. `output.tmmc.productionWindows` lists the bounds in
+walker order. Group transfers and production helpers are disabled in this
+mode. Configuration exchange and automatic production checks still work.
+Shared equilibration can correlate walkers. Check production overlap,
+loading uncertainties and independent seeds before interpreting the result.
+Checkpoints preserve the last shared increments. Older checkpoints resume
+with sharing disabled.
+
 ### Automatic filling ceiling
 
 For a single temperature with `ComputeBET` and an automatic upper bound,
@@ -224,7 +292,7 @@ Initialization describes the starting range.
 
 ### Recursive subdivision
 
-With both windows and equilibration set to `"auto"`, several groups of
+With sharing disabled and both windows and equilibration set to `"auto"`, several groups of
 walkers start on each wider interval. For a sufficiently wide range, the
 example above starts with four intervals of eight walkers each. An
 interval can split several times, down to two walkers per child.
@@ -415,10 +483,12 @@ bias fixed. The output lists the result
 for every window. A numeric cycle count sets a fixed equilibration length,
 without the test.
 
-Every window freezes its bias at the start of production, including windows
-that missed the target. The output lists their final steps and flags missed
-targets. An inaccurate bias can trap a walker in part of its window. Extend
-equilibration if this happens. Even when all windows reach the target,
+By default every window freezes its bias at the start of production, including
+windows that missed the target. With `TMMCSharedBias` enabled, production
+requires every final window to pass its fixed-bias test. The output lists
+the final steps and flags missed targets. An inaccurate bias can trap a
+walker in part of its window. Extend equilibration if this happens.
+Even when all windows reach the target,
 check overlap, coverage and errors before interpreting the isotherm.
 Agreement in BET area can hide an error near saturation.
 

@@ -2240,6 +2240,18 @@ TEST(INPUT_READER_TMMC, parallel_adaptive_controls_and_decoupled_cbmc)
   pooled["NumberOfThreads"] = 2;
   pooled["TMMCNumberOfWalkers"] = 8;
   EXPECT_TRUE(reader.tmmcAdaptiveCeiling);
+  EXPECT_FALSE(reader.tmmcSharedBias);
+  auto cooperative = pooled;
+  cooperative["TMMCSharedBias"] = true;
+  cooperative["NumberOfEquilibrationCycles"] = "auto";
+  TemporaryInput sharedInput(cooperative, "shared_bias", workspace.path());
+  InputReader sharedReader(sharedInput.path().filename().string());
+  EXPECT_TRUE(sharedReader.tmmcSharedBias);
+  cooperative["TMMCSharedBias"] = 1;
+  EXPECT_FALSE(refusalOf(cooperative, "shared_type", workspace.path()).empty());
+  cooperative["TMMCSharedBias"] = true;
+  cooperative["NumberOfEquilibrationCycles"] = 5000;
+  EXPECT_FALSE(refusalOf(cooperative, "shared_fixed", workspace.path()).empty());
   pooled["TMMCAdaptiveCeiling"] = false;
   pooled["TMMCAdaptiveWalkers"] = false;
   pooled["TMMCTraceFractionalMolecule"] = true;

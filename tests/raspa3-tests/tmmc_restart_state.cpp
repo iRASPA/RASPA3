@@ -357,3 +357,111 @@ TEST(TMMC_RESTART_STATE, cbmc_dense_scout_preserves_integer_configuration)
 {
   checkDenseScoutVeto(Move::Types::SwapCBMC);
 }
+
+TEST(TMMC_SHARED_BIAS, pools_counts_before_logs_per_temperature_without_overwriting_local_statistics)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 1;
+  p.minimumWalkersPerWindow = 2;
+  p.automaticWindows = p.automaticEquilibration = p.sharedBias = true;
+  auto system = makeSystem(Move::Types::SwapCBMC);
+  system.tmmc.minMacrostate = 3;
+  ParallelTMMC driver(std::move(system), {300.0, 320.0}, p);
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(4);
+  ASSERT_EQ(driver.systems.size(), 4uz);
+  for (std::size_t id = 0; id < 4; ++id)
+  {
+    auto& m = driver.systems[id].tmmc;
+    const double total = id % 2uz ? 300.0 : 100.0;
+    const double up = id % 2uz ? 90.0 : 10.0;
+    const double down = id < 2uz ? 0.5 * total : 0.125 * total;
+    m.cmatrix[0] = double3(0, total - up, up);
+    m.cmatrix[1] = double3(down, total - down, 0);
+    m.bias[2] = 0.75;
+  }
+  driver.windowTravelTests[1].biasHeld = true;
+  const auto held = driver.systems[1].tmmc.bias;
+  const auto original = driver.systems[0].tmmc.cmatrix;
+  driver.updateSharedBias(5000);
+  const auto& m = driver.systems[0].tmmc;
+  EXPECT_EQ(m.cmatrix, original);
+  EXPECT_TRUE(m.lambdaAttempts.empty());
+  EXPECT_EQ(held, driver.systems[1].tmmc.bias);
+  EXPECT_NEAR(m.bias[1] - m.bias[0], 0.5 * 100.0 / 116.0 * std::log(2.0), 1.e-12);
+  EXPECT_NEAR(m.bias[2] - m.bias[1], 0.75, 1.e-12);  // Missing link keeps the local slope.
+  EXPECT_NEAR(driver.previousSharedIncrements[1][0], std::log(2.0), 1.e-12);
+  const auto& hot = driver.systems[2].tmmc;
+  EXPECT_LT(hot.bias[1] - hot.bias[0], 0.0);
+
+  ParallelTMMC restored(makeSystem(), {300.0}, {});
+  roundTrip(driver, restored, "parallel_tmmc_shared_bias");
+  ASSERT_TRUE(restored.sharedBias);
+  EXPECT_EQ(restored.previousSharedIncrements, driver.previousSharedIncrements);
+  restored.updateSharedBias(10000);
+  driver.updateSharedBias(10000);
+  EXPECT_EQ(restored.systems[0].tmmc.bias, m.bias);
+  EXPECT_EQ(restored.systems[1].tmmc.bias, held);
+  const auto before = m.bias;
+  driver.simulationStage = ParallelTMMC::SimulationStage::Production;
+  driver.updateSharedBias(15000);
+  EXPECT_EQ(m.bias, before);
+}
+
+TEST(TMMC_SHARED_BIAS, missing_measurements_cannot_qualify_a_window_for_testing)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 1;
+  p.automaticWindows = p.automaticEquilibration = p.sharedBias = true;
+  ParallelTMMC driver(makeSystem(), {300.0}, p);
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(1);
+  auto& m = driver.systems.front().tmmc;
+  m.wangLandauFactor = 0.0;
+  driver.updateSharedBias(5000);
+  driver.updateSharedBias(10000);
+  EXPECT_FALSE(driver.windowTravelTests.front().biasHeld);
+  m.cmatrix[0] = m.cmatrix[1] = double3(50, 0, 50);
+  driver.updateSharedBias(15000);
+  EXPECT_FALSE(driver.windowTravelTests.front().biasHeld);
+  driver.updateSharedBias(20000);
+  EXPECT_TRUE(driver.windowTravelTests.front().biasHeld);
+}
+
+TEST(TMMC_SHARED_BIAS, fractional_links_use_directional_trials_and_ignore_outward_wall_proposals)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 2;
+  p.automaticWindows = p.automaticEquilibration = p.sharedBias = true;
+  ParallelTMMC driver(makeSystem(Move::Types::SwapCBCFCMC), {300.0}, p);
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(2);
+  auto& lower = driver.systems[0].tmmc;
+  auto& upper = driver.systems[1].tmmc;
+  lower.maxMacrostate = 6;
+  upper.minMacrostate = 4;
+  for (auto& s : driver.systems)
+  {
+    auto& m = s.tmmc;
+    m.initialize();
+    ASSERT_TRUE(m.lambdaChain());
+    m.lambdaAttempts.assign(m.cmatrix.size(), double3(100, 0, 100));
+    for (auto& row : m.cmatrix) row = double3(50, 0, 50);
+    m.wangLandauFactor = 0.0;
+  }
+  const auto index = 6uz * lower.lambdaBinCount();
+  const auto k = 2uz * upper.lambdaBinCount();
+  lower.cmatrix.back().z = 1.e5;  // Outward proposal from the other window.
+  upper.lambdaAttempts[k].z = 200;
+  upper.lambdaAttempts[k + 1uz].z = 1;
+  driver.updateSharedBias(5000);
+  EXPECT_NEAR(driver.previousSharedIncrements.front()[index], -std::log(2.0), 1.e-12);
+  EXPECT_GT(upper.bias[k + 1uz] - upper.bias[k], 0.0);
+  EXPECT_DOUBLE_EQ(upper.bias[k + 2uz] - upper.bias[k + 1uz], 0.0);
+  EXPECT_FALSE(driver.windowTravelTests[1].biasHeld);
+  upper.lambdaAttempts[k].z = 50;
+  driver.updateSharedBias(10000);
+  EXPECT_FALSE(driver.windowTravelTests[1].biasHeld);
+  driver.updateSharedBias(15000);
+  EXPECT_TRUE(driver.windowTravelTests[1].biasHeld);
+}

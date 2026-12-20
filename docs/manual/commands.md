@@ -1633,6 +1633,15 @@ reported separately at the end of the simulation.
     and uses spare threads for extra sampling during automatic production.
     The default is `true`. See [Parallel TMMC](\ref driver_parallel_tmmc).
 
+-   `"TMMCSharedBias" : boolean`\
+    Pool transition counts at each temperature to guide equilibration.
+    Requires `"ParallelTMMC"` with `"NumberOfWindows"` and
+    `"NumberOfEquilibrationCycles"` set to `"auto"`. The default is `false`.
+    Each final window must pass its fixed-bias test and runs one walker
+    in production. `"TMMCMinimumWalkersPerWindow"` only affects the initial
+    budget. Group transfers and production helpers are disabled.
+    See [Parallel TMMC](\ref driver_parallel_tmmc).
+
 -   `"TMMCAdaptiveCeiling" : boolean`\
     Refine the automatic ceiling using integer CBMC swaps or λ transitions
     during single-temperature BET equilibration. Defaults to `true`.

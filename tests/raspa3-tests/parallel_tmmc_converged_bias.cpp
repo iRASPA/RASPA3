@@ -382,6 +382,87 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, a_window_is_tested_with_its_bias_held)
   EXPECT_TRUE(test.biasHeld);
 }
 
+TEST(TMMC_SHARED_BIAS, cooperative_parents_become_distinct_tested_production_windows)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_shared_production"));
+  auto p = makeParameters();
+  p.automaticWindows = p.automaticEquilibration = p.sharedBias = true;
+  p.minimumWalkersPerWindow = 2;
+  p.numberOfWindows = 2;
+  p.numberOfThreads = 2;
+  p.numberOfEquilibrationCycles = 40000;
+  p.rescaleWangLandauEvery = 100;
+  p.windowTestCycles = 500;
+  p.wangLandauTarget = 0.01;
+  p.swapEvery = 100;
+  ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
+  ASSERT_EQ(driver.systems.size(), 4uz);
+  for (const auto& system : driver.systems)
+  {
+    EXPECT_EQ(system.tmmc.minMacrostate, 0uz);
+    EXPECT_EQ(system.tmmc.maxMacrostate, 8uz);
+  }
+  driver.run();
+  EXPECT_TRUE(driver.equilibrationHasConverged());
+  EXPECT_EQ(driver.minimumWalkersPerWindow, 1uz);
+  EXPECT_EQ(driver.numberOfWindows, 4uz);
+  EXPECT_TRUE(driver.helpers.empty());
+  const auto& stats = driver.outputJson.at("output").at("tmmc");
+  EXPECT_EQ(stats.at("productionWindows").size(), 4uz);
+  EXPECT_EQ(stats.at("windowSplits").size(), 3uz);
+  EXPECT_FALSE(stats.at("sharedBiasUpdates").empty());
+  for (std::size_t id = 0; id < driver.systems.size(); ++id)
+  {
+    const auto& m = driver.systems[id].tmmc;
+    EXPECT_TRUE(m.wangLandauBiasIsFixed());
+    EXPECT_TRUE(driver.windowTravelTests[id].passed);
+    EXPECT_EQ(m.numberOfSteps, 8uz * p.numberOfProductionCycles);
+    if (id > 0uz)
+    {
+      const auto& previous = driver.systems[id - 1uz].tmmc;
+      EXPECT_LT(previous.minMacrostate, m.minMacrostate);
+      EXPECT_LT(previous.maxMacrostate, m.maxMacrostate);
+      EXPECT_EQ(m.minMacrostate + 2uz, previous.maxMacrostate);
+    }
+  }
+}
+
+TEST(TMMC_SHARED_BIAS, retains_both_ceiling_lanes_until_the_last_tail_check)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_shared_ceiling"));
+  auto p = makeParameters();
+  p.automaticWindows = p.automaticEquilibration = p.sharedBias = true;
+  p.numberOfWindows = 2;
+  p.minimumWalkersPerWindow = 1;
+  p.numberOfEquilibrationCycles = 40000;
+  ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
+  driver.setup();
+  driver.adaptiveCeiling = true;
+  driver.nitrogenBETFillingCeiling.emplace().meanOccupancy = 5.0;
+  driver.windowTravelTests.resize(2);
+  driver.systems[1].numberOfIntegerMoleculesPerComponent[0] = 6;
+  driver.refineWindows(20000);
+  EXPECT_EQ(driver.systems[0].tmmc.maxMacrostate, 8uz);
+  EXPECT_EQ(driver.systems[1].tmmc.minMacrostate, 0uz);
+  driver.refineWindows(30000);
+  EXPECT_LT(driver.systems[0].tmmc.maxMacrostate, 8uz);
+  EXPECT_GT(driver.systems[1].tmmc.minMacrostate, 0uz);
+}
+
+TEST(TMMC_SHARED_BIAS, no_production_with_an_untested_final_bias)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_shared_untested"));
+  auto p = makeParameters();
+  p.automaticWindows = p.automaticEquilibration = p.sharedBias = true;
+  p.numberOfEquilibrationCycles = 500;
+  p.rescaleWangLandauEvery = 25;
+  p.requiredWindowCrossings = 1000000;
+  ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
+  EXPECT_THROW(driver.run(), std::runtime_error);
+  EXPECT_FALSE(driver.untravelledWalkers().empty());
+  EXPECT_TRUE(driver.productionTravel.empty());
+}
+
 TEST(PARALLEL_TMMC_CONVERGED_BIAS, an_automatic_equilibration_waits_for_the_crossings)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_crossings"));

@@ -1668,7 +1668,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           "[Input reader]: 'NumberOfWindows' must be a positive integer or 'auto' for ParallelTMMC\n");
   }
   for (const char* key : {"TMMCMinimumWalkersPerWindow", "TMMCTargetRelativeLoadingError",
-                          "TMMCMaximumProductionCycles", "TMMCOptimizeLambda", "TMMCAdaptiveCeiling",
+                          "TMMCMaximumProductionCycles", "TMMCOptimizeLambda", "TMMCAdaptiveCeiling", "TMMCSharedBias",
                           "TMMCNumberOfWalkers",
                           "TMMCAdaptiveWalkers", "TMMCTraceFractionalMolecule", "TMMCFractionalIdentityExchangeFraction"})
   {
@@ -1720,6 +1720,12 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     if (!value.is_number() || !(value.get<double>() > 0.0 && value.get<double>() < 1.0))
       throw std::runtime_error("[Input reader]: 'TMMCTargetRelativeLoadingError' must be between zero and one\n");
     tmmcTargetRelativeLoadingError = value.get<double>();
+  }
+  if (parsed_data.contains("TMMCSharedBias"))
+  {
+    if (!parsed_data["TMMCSharedBias"].is_boolean())
+      throw std::runtime_error("[Input reader]: 'TMMCSharedBias' must be a boolean\n");
+    tmmcSharedBias = parsed_data["TMMCSharedBias"].get<bool>();
   }
   if (parsed_data.contains("TMMCAdaptiveCeiling"))
   {
@@ -7789,6 +7795,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     }
     const std::size_t numberOfMacrostates =
         autoMacroStateMaximum ? 0uz : system.tmmc.maxMacrostate - system.tmmc.minMacrostate + 1;
+    if (tmmcSharedBias && !(tmmcAutomaticWindows && automaticEquilibration))
+      throw std::runtime_error("[Input reader]: TMMCSharedBias requires automatic windows and equilibration\n");
     if (tmmcAutomaticWindows)
     {
       const auto temperatures = std::max(1uz, parallelTemperingTemperatures.size());
@@ -7989,6 +7997,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::genera
     "TMMCMaximumProductionCycles",
     "TMMCOptimizeLambda",
     "TMMCAdaptiveCeiling",
+    "TMMCSharedBias",
     "NumberOfOrientations",
     "UseGPU",
     "NLDFTUseElectrostatics",
