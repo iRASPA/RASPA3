@@ -309,7 +309,7 @@ void applyTPlot(BETSurfaceArea &result, double mass, double liquidVolume)
 }
 
 void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, double crossSection, double liquidVolume,
-                    WindowReading reading = WindowReading::Points)
+                    WindowReading reading = WindowReading::Points, bool nitrogenTPlot = true, double loadingAtP0 = -1.0)
 {
   if (result.isotherm.empty()) return;
 
@@ -345,12 +345,13 @@ void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, doub
   {
     result.saturationLoading = std::max(result.saturationLoading, point.moleculesPerCell);
   }
+  if (loadingAtP0 >= 0.0) result.saturationLoading = loadingAtP0;
   if (mass > 0.0 && liquidVolume > 0.0)
   {
     result.microporeVolume =
         result.saturationLoading * liquidVolume * cellVolumeToMillilitrePerGram / mass;
   }
-  applyTPlot(result, mass, liquidVolume);
+  if (nitrogenTPlot) applyTPlot(result, mass, liquidVolume);
 
   // Rouquerol's first criterion is that n(1-x) rises, so the ceiling of any admissible window is where it
   // stops rising: the maximum. Walking up until the rise breaks by a fixed per-step fraction instead makes
@@ -1065,17 +1066,18 @@ LatticeIsotherm latticeGasIsotherm(std::span<const LatticeSite> sites, double he
 
 
 BETSurfaceArea BETSurfaceArea::fromIsotherm(std::vector<IsothermPoint> isotherm, double mass, double cellVolume,
-                                            double crossSection, double liquidVolume, WindowReading reading)
+                                            double crossSection, double liquidVolume, WindowReading reading,
+                                            bool nitrogenTPlot, double loadingAtP0)
 {
   BETSurfaceArea result;
   result.isotherm = std::move(isotherm);
-  applyWindowFit(result, mass, cellVolume, crossSection, liquidVolume, reading);
+  applyWindowFit(result, mass, cellVolume, crossSection, liquidVolume, reading, nitrogenTPlot, loadingAtP0);
   return result;
 }
 
 BETSurfaceArea BETSurfaceArea::fromIsothermFixedWindow(std::vector<IsothermPoint> isotherm, double mass,
                                                        double cellVolume, double windowLow, double windowHigh,
-                                                       double crossSection, double liquidVolume)
+                                                       double crossSection, double liquidVolume, double loadingAtP0)
 {
   BETSurfaceArea result;
   result.isotherm = std::move(isotherm);
@@ -1086,6 +1088,7 @@ BETSurfaceArea BETSurfaceArea::fromIsothermFixedWindow(std::vector<IsothermPoint
   {
     result.saturationLoading = std::max(result.saturationLoading, point.moleculesPerCell);
   }
+  if (loadingAtP0 >= 0.0) result.saturationLoading = loadingAtP0;
   if (mass > 0.0 && liquidVolume > 0.0)
   {
     result.microporeVolume =

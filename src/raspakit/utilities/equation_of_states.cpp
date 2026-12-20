@@ -12,11 +12,11 @@ import simulationbox;
 
 EquationOfState::EquationOfState(EquationOfState::Type type, EquationOfState::MixingRules rules,
                                  double temperature, double pressure, const SimulationBox &simulationBox,
-                                 double heliumVoidFraction, std::vector<Component> &components)
+                                 double heliumVoidFraction, std::vector<Component> &components, bool vaporRoot)
     : equationOfState(type), multiComponentMixingRules(rules)
 {
   computeComponentFluidProperties(equationOfState, multiComponentMixingRules, temperature, pressure, simulationBox,
-                                  heliumVoidFraction, components);
+                                  heliumVoidFraction, components, vaporRoot);
 }
 
 // T in Kelvin
@@ -88,7 +88,7 @@ void EquationOfState::computeComponentFluidProperties(EquationOfState::Type type
                                                       EquationOfState::MixingRules rules,
                                                       double temperature, double pressure,
                                                       const SimulationBox &simulationBox, double heliumVoidFraction,
-                                                      std::vector<Component> &components)
+                                                      std::vector<Component> &components, bool vaporRoot)
 {
   std::vector<double> a(components.size());
   std::vector<double> b(components.size());
@@ -310,11 +310,13 @@ void EquationOfState::computeComponentFluidProperties(EquationOfState::Type type
     */
   double excess_volume = simulationBox.volume * heliumVoidFraction;
 
-  const StableRootSelection stableRoot =
+  StableRootSelection stableRoot =
       (numberOfSolutions != 1 && isFluidRoot(compressibility[2], Bmix))
           ? selectStableRoot(fugacityCoefficients, components.size(),
                              [&](std::size_t i) { return components[i].swappable ? components[i].molFraction : 0.0; })
           : StableRootSelection{0uz, FluidState::Unknown};
+  if (vaporRoot && numberOfSolutions != 1 && isFluidRoot(compressibility[0], Bmix))
+    stableRoot = {0uz, FluidState::Vapor};
   const FluidState singleRootState = singleRootFluidState(
       temperature, pressure, components.size(),
       [&](std::size_t i)
@@ -392,8 +394,8 @@ void EquationOfState::computeComponentFluidProperties(EquationOfState::Type type
 std::vector<EquationOfState::FluidResult> EquationOfState::computeFluidProperties(
                                                       double temperature, double pressure,
                                                       const std::vector<EquationOfState::FluidInput> &equationOfStateProperties,
-                                                      EquationOfState::Type type = EquationOfState::Type::PengRobinson,
-                                                      EquationOfState::MixingRules rules = EquationOfState::MixingRules::VanDerWaals)
+                                                      EquationOfState::Type type,
+                                                      EquationOfState::MixingRules rules, bool vaporRoot)
 {
   std::vector<double> a(equationOfStateProperties.size());
   std::vector<double> b(equationOfStateProperties.size());
@@ -625,12 +627,14 @@ std::vector<EquationOfState::FluidResult> EquationOfState::computeFluidPropertie
     */
   //double excess_volume = simulationBox.volume * heliumVoidFraction;
 
-  const StableRootSelection stableRoot =
+  StableRootSelection stableRoot =
       (numberOfSolutions != 1 && isFluidRoot(compressibility[2], Bmix))
           ? selectStableRoot(
                 fugacityCoefficients, equationOfStateProperties.size(), [&](std::size_t i)
                 { return equationOfStateProperties[i].swappable ? equationOfStateProperties[i].molFraction : 0.0; })
           : StableRootSelection{0uz, FluidState::Unknown};
+  if (vaporRoot && numberOfSolutions != 1 && isFluidRoot(compressibility[0], Bmix))
+    stableRoot = {0uz, FluidState::Vapor};
   const FluidState singleRootState = singleRootFluidState(
       temperature, pressure, equationOfStateProperties.size(),
       [&](std::size_t i)

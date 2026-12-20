@@ -1635,6 +1635,17 @@ reported separately at the end of the simulation.
     and uses spare threads for extra sampling during automatic production.
     The default is `true`. See [Parallel TMMC](\ref driver_parallel_tmmc).
 
+-   `"TMMCBiasMethod"` accepts `"WangLandau"` (default) or `"HybridTM"`.
+    HybridTM enables shared bias and requires automatic windows and
+    equilibration. It uses pooled transition probabilities for well
+    sampled links and a decreasing exploration step across gaps.
+    Explicitly disabling shared bias with HybridTM is an input error.
+
+-   `"TMMCEOSRoot"` accepts `"Stable"` (default) or `"Vapor"` in ParallelTMMC.
+    Vapor selects the largest physical Peng–Robinson root when several
+    exist. It can describe a metastable vapor. A supplied single-temperature
+    fugacity coefficient still takes precedence.
+
 -   `"TMMCSharedBias" : boolean`\
     Pool transition counts at each temperature to guide equilibration.
     Requires `"ParallelTMMC"` with `"NumberOfWindows"` and
@@ -1668,7 +1679,9 @@ reported separately at the end of the simulation.
 -   `"TMMCUpdateEvery" : integer`\
     In `"ParallelTMMC"` this sets the number of Monte Carlo steps between
     updates of the per-window ln Π statistics (default `100000`). The
-    production bias stays fixed. In `"MonteCarloTransitionMatrix"` the
+    production bias stays fixed. HybridTM also uses this interval as an
+    upper limit on the pooling interval, rounded up to whole cycles at
+    the initial ceiling. In `"MonteCarloTransitionMatrix"` the
     default is `1000000` steps. For a single macrostate chain this interval
     controls bias refinement before production and ln Π updates during
     production. The final estimate includes the last partial interval.

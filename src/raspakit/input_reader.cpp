@@ -1669,6 +1669,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   }
   for (const char* key : {"TMMCMinimumWalkersPerWindow", "TMMCTargetRelativeLoadingError",
                           "TMMCMaximumProductionCycles", "TMMCOptimizeLambda", "TMMCAdaptiveCeiling", "TMMCSharedBias",
+                          "TMMCBiasMethod", "TMMCEOSRoot",
                           "TMMCNumberOfWalkers",
                           "TMMCAdaptiveWalkers", "TMMCTraceFractionalMolecule", "TMMCFractionalIdentityExchangeFraction"})
   {
@@ -1726,6 +1727,23 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     if (!parsed_data["TMMCSharedBias"].is_boolean())
       throw std::runtime_error("[Input reader]: 'TMMCSharedBias' must be a boolean\n");
     tmmcSharedBias = parsed_data["TMMCSharedBias"].get<bool>();
+  }
+  if (parsed_data.contains("TMMCBiasMethod"))
+  {
+    const auto& method = parsed_data["TMMCBiasMethod"];
+    if (method != "HybridTM" && method != "WangLandau")
+      throw std::runtime_error("[Input reader]: TMMCBiasMethod must be HybridTM or WangLandau\n");
+    tmmcHybridTM = method == "HybridTM";
+    if (tmmcHybridTM && parsed_data.contains("TMMCSharedBias") && !tmmcSharedBias)
+      throw std::runtime_error("[Input reader]: HybridTM requires TMMCSharedBias\n");
+    if (tmmcHybridTM) tmmcSharedBias = true;
+  }
+  if (parsed_data.contains("TMMCEOSRoot"))
+  {
+    const auto& root = parsed_data["TMMCEOSRoot"];
+    if (root != "Stable" && root != "Vapor")
+      throw std::runtime_error("[Input reader]: TMMCEOSRoot must be Stable or Vapor\n");
+    tmmcVaporRoot = root == "Vapor";
   }
   if (parsed_data.contains("TMMCAdaptiveCeiling"))
   {
@@ -7998,6 +8016,8 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::genera
     "TMMCOptimizeLambda",
     "TMMCAdaptiveCeiling",
     "TMMCSharedBias",
+    "TMMCBiasMethod",
+    "TMMCEOSRoot",
     "NumberOfOrientations",
     "UseGPU",
     "NLDFTUseElectrostatics",

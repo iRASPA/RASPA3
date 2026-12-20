@@ -217,14 +217,15 @@ export struct BETSurfaceArea
   // [Å³/molecule] come from the adsorbate Component (e.g. N2: 16.2 and 57.7).
   static BETSurfaceArea fromIsotherm(std::vector<IsothermPoint> isotherm, double mass, double cellVolume,
                                      double crossSection, double liquidVolume,
-                                     WindowReading reading = WindowReading::Points);
+                                     WindowReading reading = WindowReading::Points,
+                                     bool nitrogenTPlot = true, double loadingAtP0 = -1.0);
 
   // Refit slope and intercept of the BET line inside a fixed Rouquerol window (no window search).
   // Used for block jackknife error bars on the area: the window comes from the full-data fit.
   // On failure (too few points, non-physical line) monolayerCapacity and the areas stay zero.
   static BETSurfaceArea fromIsothermFixedWindow(std::vector<IsothermPoint> isotherm, double mass, double cellVolume,
                                                 double windowLow, double windowHigh, double crossSection,
-                                                double liquidVolume);
+                                                double liquidVolume, double loadingAtP0 = -1.0);
 
   void run(const EnergyBackend &backend, const PairInteractions &interactions, const Crystal &framework,
            const LinearProbe &probe, double level, uint3 gridSize, std::size_t numberOfOrientations,

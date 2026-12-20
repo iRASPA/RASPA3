@@ -3,6 +3,7 @@
 import std;
 
 import archive;
+import equation_of_states;
 import atom;
 import forcefield;
 import component;
@@ -446,15 +447,21 @@ TEST(TMMC_SHARED_BIAS, ceiling_requires_two_supported_safe_lanes_across_restart)
   EXPECT_EQ(driver.previousCeilingProposal, 20uz);
   EXPECT_EQ(driver.stableCeilingChecks, 0uz);
   std::ranges::fill(rows, double3(100, 100, 10));
-  for (std::size_t i = 210000; i <= 250000; i += 5000) driver.refineCeiling(i);
+  auto sample = [](ParallelTMMC& d, std::size_t cycle)
+  {
+    for (auto& s : d.systems)
+      for (auto& row : s.tmmc.cmatrix) row += double3(1000, 1000, 100);
+    d.refineCeiling(cycle);
+  };
+  for (std::size_t i = 210000; i <= 250000; i += 5000) sample(driver, i);
   ASSERT_FALSE(driver.ceilingFinalized);
   ParallelTMMC restored(makeSystem(), {300.0}, p);
   roundTrip(driver, restored, "parallel_tmmc_ceiling_streak");
   EXPECT_EQ(restored.stableCeilingSince, 210000uz);
   EXPECT_EQ(restored.stableCeilingChecks, 9uz);
-  restored.refineCeiling(255000);
+  sample(restored, 255000);
   EXPECT_FALSE(restored.ceilingFinalized);
-  restored.refineCeiling(260000);
+  sample(restored, 260000);
   ASSERT_TRUE(restored.ceilingFinalized);
   roundTrip(restored, driver, "parallel_tmmc_ceiling_finalized");
   ASSERT_TRUE(driver.ceilingFinalized);
@@ -463,6 +470,18 @@ TEST(TMMC_SHARED_BIAS, ceiling_requires_two_supported_safe_lanes_across_restart)
   driver.refineCeiling(270000);
   EXPECT_EQ(driver.maxMacrostate, 20uz);
   EXPECT_EQ(driver.outputJson["output"]["tmmc"]["stableCeiling"]["cycle"], 260000);
+  for (auto& test : driver.windowTravelTests) test.passed = test.pooledBias = test.biasHeld = true;
+  driver.walkerJsons.resize(2);
+  for (std::size_t cycle = 275000; cycle <= 285000; cycle += 5000)
+  {
+    for (auto& s : driver.systems)
+      for (auto& row : s.tmmc.cmatrix) row += double3(100, 0, 100);
+    driver.refineCeiling(cycle);
+    if (cycle < 285000) EXPECT_FALSE(driver.equilibrationHasConverged());
+  }
+  EXPECT_EQ(driver.maxMacrostate, 24uz);
+  EXPECT_EQ(driver.unsafeCeilingChecks, 0uz);
+  EXPECT_FALSE(driver.windowTravelTests.back().passed);
 }
 
 TEST(TMMC_SHARED_BIAS, pools_counts_before_logs_per_temperature_without_overwriting_local_statistics)
@@ -571,4 +590,107 @@ TEST(TMMC_SHARED_BIAS, fractional_links_use_directional_trials_and_ignore_outwar
   EXPECT_FALSE(driver.windowTravelTests[1].biasHeld);
   driver.updateSharedBias(15000);
   EXPECT_TRUE(driver.windowTravelTests[1].biasHeld);
+}
+
+TEST(TMMC_HYBRID, pooled_slopes_then_fresh_refinement_and_frozen_restart)
+{
+  for (auto move : {Move::Types::SwapCBMC, Move::Types::SwapCBCFCMC})
+  {
+    ParallelTMMCParameters p;
+    p.numberOfWindows = 1;
+    p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.vaporRoot = true;
+    ParallelTMMC driver(makeSystem(move), {300.0}, p);
+    driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    driver.windowTravelTests.resize(1);
+    driver.walkerJsons.resize(1);
+    auto& test = driver.windowTravelTests.front();
+    auto& m = driver.systems.front().tmmc;
+    auto sample = [&](std::size_t cycle, double weight)
+    {
+      if (m.lambdaChain()) m.lambdaAttempts.assign(m.cmatrix.size(), double3(4 * weight, 0, 4 * weight));
+      std::ranges::fill(m.cmatrix, double3(weight, 10 * weight, 2 * weight));
+      driver.updateSharedBias(cycle);
+    };
+    sample(5000, 100);
+    EXPECT_TRUE(test.refining);
+    EXPECT_FALSE(test.biasHeld);
+    EXPECT_EQ(m.cmatrix.front().z, 0.0);
+    EXPECT_NEAR(m.bias[1] - m.bias[0], -std::log(2.0), 1.e-11);
+    sample(10000, 50);
+    EXPECT_FALSE(test.biasHeld);
+    sample(15000, 100);
+    ASSERT_TRUE(test.biasHeld);
+    EXPECT_TRUE(test.pooledBias);
+    EXPECT_FALSE(driver.equilibrationHasConverged());
+    const auto frozen = m.bias;
+    sample(20000, 200);
+    EXPECT_EQ(m.bias, frozen);
+    test.heldSamples = 47;
+    test.explorationAttempts = 983;
+    ParallelTMMC restored(makeSystem(), {300.0}, p);
+    roundTrip(driver, restored, "parallel_tmmc_hybrid");
+    EXPECT_TRUE(restored.hybridTM);
+    EXPECT_TRUE(restored.vaporRoot);
+    EXPECT_EQ(restored.windowTravelTests, driver.windowTravelTests);
+    EXPECT_EQ(restored.systems.front().tmmc.bias, frozen);
+  }
+}
+
+TEST(TMMC_HYBRID, neutral_probe_uses_vdw_grid_with_electrostatics_enabled)
+{
+  auto system = makeSystem(Move::Types::SwapCBCFCMC);
+  system.forceField.useCharge = true;
+  system.forceField.computePolarization = false;
+  ParallelTMMCParameters p;
+  p.optimizeLambda = true;
+  ParallelTMMC driver(std::move(system), {300.0}, p);
+  const auto& grid = driver.systems.front().tmmc.lambdaGrid;
+  ASSERT_GT(grid.size(), 2uz);
+  EXPECT_LT(grid[grid.size() - 2uz], 0.5);
+  EXPECT_DOUBLE_EQ(grid.back(), 1.0);
+}
+
+TEST(TMMC_HYBRID, argon_saturation_endpoint_and_reservoir_branch)
+{
+  using EOS = EquationOfState;
+  const std::vector<EOS::FluidInput> ar{{150.86, 4898000.0, -0.002, 1.0, true}};
+  auto state = [&](bool vapor)
+  {
+    return EOS::computeFluidProperties(87.0, 101325.0, ar, EOS::Type::PengRobinson,
+                                       EOS::MixingRules::VanDerWaals, vapor).front();
+  };
+  EXPECT_EQ(state(false).fluidState, EOS::FluidState::Liquid);
+  EXPECT_EQ(state(true).fluidState, EOS::FluidState::Vapor);
+  EXPECT_LT(state(false).fugacityCoefficient.value(), state(true).fugacityCoefficient.value());
+  const BETProbeProperties probe{14.2, 47.0, 101325.0};
+  std::vector<SimulatedIsothermPoint> points;
+  for (int i = 1; i <= 10; ++i) points.push_back({probe.saturationPressure * 0.1 * i, static_cast<double>(i)});
+  const auto fit = fitNitrogenBET(points, 1000.0, 1000.0, probe);
+  EXPECT_DOUBLE_EQ(fit.saturationLoading, 10.0);
+  EXPECT_EQ(fit.isotherm.size(), 9uz);
+  EXPECT_EQ(fit.tPlotNumberOfPoints, 0uz);
+  EXPECT_TRUE(nitrogenBETJson(fit, probe)["tPlotExternalArea"].is_null());
+}
+
+TEST(TMMC_HYBRID, small_probabilities_need_many_contributions_in_both_directions)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 1;
+  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(1);
+  auto& test = driver.windowTravelTests.front();
+  auto& m = driver.systems.front().tmmc;
+  std::ranges::fill(m.cmatrix, double3(0.001, 100.0, 20.0));
+  test.maxUp.assign(m.cmatrix.size(), 1.0);
+  test.maxDown.assign(m.cmatrix.size(), 0.001);
+  driver.updateSharedBias(1000);
+  EXPECT_FALSE(test.refining);
+  EXPECT_EQ(m.bias[1] - m.bias[0], 0.0);
+  test.maxDown.assign(m.cmatrix.size(), 0.00005);
+  driver.updateSharedBias(2000);
+  EXPECT_TRUE(test.refining);
+  EXPECT_TRUE(test.maxDown.empty());
+  EXPECT_NEAR(m.bias[1] - m.bias[0], -std::log(20000.0), 1.e-11);
 }

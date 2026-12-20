@@ -701,6 +701,12 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, direct_cbmc_bridges_only_missing_fractional_p
   EXPECT_NEAR(pi[1], 0.0, 1e-12);
   EXPECT_NEAR(pi[2], std::log(2.0), 1e-12);
   EXPECT_EQ(simulation.outputJson["output"]["tmmc"]["pathways"][0]["disagreements"], 1);
+  EXPECT_TRUE(simulation.outputJson["output"]["tmmc"]["pathways"][0]["significantDisagreements"].empty());
+  std::ranges::fill(m.cmatrix, double3(1000, 1000, 1000));
+  std::ranges::fill(m.directCBMC, double3(1000, 1000, 2000));
+  std::vector<std::size_t> significant;
+  (void) simulation.pooledLogPi(0, std::nullopt, false, false, &significant);
+  EXPECT_EQ(significant, (std::vector<std::size_t>{0, 1}));
 }
 
 TEST(PARALLEL_TMMC_CONVERGED_BIAS, automatic_production_freezes_bias_and_obeys_the_limit)
@@ -792,6 +798,10 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, automatic_production_extends_only_failing_wal
   simulation.reweightingPressureRange = {1e6, 2e6};
   EXPECT_FALSE(simulation.checkProduction(30000));
   EXPECT_EQ(simulation.activeWalkers, (std::vector<std::size_t>{1, 1}));
+  EXPECT_FALSE(simulation.productionRangeInsufficient);
+  EXPECT_FALSE(simulation.checkProduction(40000));
+  EXPECT_FALSE(simulation.checkProduction(50000));
+  EXPECT_TRUE(simulation.productionRangeInsufficient);
 }
 
 TEST(PARALLEL_TMMC_CONVERGED_BIAS, loading_error_resumes_low_window_despite_unrelated_crossing_failure)
@@ -963,16 +973,19 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, failed_travel_corrects_only_the_tested_bias_b
     const auto before = m.bias;
     simulation.performWalkerCycle(0, stage, 0, 2);
     EXPECT_EQ(before, m.bias);
+    ++simulation.numberOfStepsPerCycle;
     simulation.performWalkerCycle(0, stage, 0, 3);
     EXPECT_FALSE(test.biasHeld);
     EXPECT_EQ(test.failedTests, 1uz);
-    EXPECT_EQ(m.wangLandauFactor, parameters.wangLandauTarget);
+    EXPECT_GT(m.wangLandauFactor, parameters.wangLandauTarget);
     EXPECT_NE(before, m.bias);
     for (std::size_t i = 0; i < before.size(); ++i)
       EXPECT_LE(std::abs(m.bias[i] - before[i]), std::log(2.0) + 1e-12);
     EXPECT_EQ(simulation.walkerJsons[0]["biasRecoveries"].size(), 1uz);
     EXPECT_FALSE(simulation.walkerJsons[1].contains("biasRecoveries"));
     simulation.performWalkerCycle(0, stage, 0, 4);
+    EXPECT_FALSE(test.biasHeld);
+    m.wangLandauFactor = parameters.wangLandauTarget;
     simulation.performWalkerCycle(0, stage, 0, 5);
     EXPECT_TRUE(test.biasHeld);
     EXPECT_EQ(test.testCycles, 4uz);

@@ -108,7 +108,7 @@ export struct EquationOfState
    */
   EquationOfState(EquationOfState::Type type, EquationOfState::MixingRules multiComponentMixingRules,
                   double temperature, double pressure, const SimulationBox &simulationBox, double heliumVoidFraction,
-                  std::vector<Component> &components);
+                  std::vector<Component> &components, bool vaporRoot = false);
 
   /**
    * \brief Computes the fluid properties for each component in the mixture.
@@ -128,7 +128,7 @@ export struct EquationOfState
   void computeComponentFluidProperties(EquationOfState::Type equationOfState,
                                        EquationOfState::MixingRules multiComponentMixingRules,
                                        double temperature, double pressure, const SimulationBox &simulationBox,
-                                       double heliumVoidFraction, std::vector<Component> &components);
+                                       double heliumVoidFraction, std::vector<Component> &components, bool vaporRoot = false);
 
 
   static std::vector<EquationOfState::FluidResult> computeFluidProperties(
@@ -136,7 +136,7 @@ export struct EquationOfState
                                                       double pressure,
                                                       const std::vector<EquationOfState::FluidInput> &equationOfStateProperties,
                                                       EquationOfState::Type type,
-                                                      EquationOfState::MixingRules rules);
+                                                      EquationOfState::MixingRules rules, bool vaporRoot = false);
 
   /**
    * \brief Serializes the EquationOfState object to an output archive.

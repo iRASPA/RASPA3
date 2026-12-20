@@ -51,7 +51,7 @@ std::vector<IsothermPoint> nitrogenBETIsotherm(std::span<const SimulatedIsotherm
   for (const SimulatedIsothermPoint& point : points)
   {
     const double x = point.pressure / saturationPressure;
-    if (x > 0.0 && x < 1.0)
+    if (x > 0.0 && x < 1.0 - 1.e-12)
     {
       isotherm.push_back(IsothermPoint{x, point.moleculesPerCell});
     }
@@ -59,11 +59,34 @@ std::vector<IsothermPoint> nitrogenBETIsotherm(std::span<const SimulatedIsotherm
   return isotherm;
 }
 
+bool supportsNitrogenTPlot(const Component& component, double temperature)
+{
+  std::string name = component.name;
+  for (auto& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return std::abs(temperature - 77.0) <= 0.5 && (name == "nitrogen" || name == "n2" || name == "probe-n2");
+}
+
+// Keep the singular endpoint out of the BET transform while using it for the liquid volume.
+static double saturationLoading(std::span<const SimulatedIsothermPoint> points, double p0)
+{
+  const SimulatedIsothermPoint *below = nullptr, *above = nullptr;
+  for (const auto& p : points)
+  {
+    if (std::abs(p.pressure - p0) <= 1.e-12 * p0) return p.moleculesPerCell;
+    if (p.pressure < p0 && (!below || p.pressure > below->pressure)) below = &p;
+    if (p.pressure > p0 && (!above || p.pressure < above->pressure)) above = &p;
+  }
+  if (!below || !above) return -1.0;
+  return std::lerp(below->moleculesPerCell, above->moleculesPerCell,
+                   (p0 - below->pressure) / (above->pressure - below->pressure));
+}
+
 BETSurfaceArea fitNitrogenBET(std::span<const SimulatedIsothermPoint> points, double mass, double cellVolume,
-                              const BETProbeProperties& probe)
+                              const BETProbeProperties& probe, bool nitrogenTPlot)
 {
   return BETSurfaceArea::fromIsotherm(nitrogenBETIsotherm(points, probe.saturationPressure), mass, cellVolume,
-                                      probe.crossSection, probe.liquidVolume);
+                                      probe.crossSection, probe.liquidVolume, WindowReading::Points,
+                                      nitrogenTPlot, saturationLoading(points, probe.saturationPressure));
 }
 
 BETSurfaceArea fitNitrogenBETFixedWindow(std::span<const SimulatedIsothermPoint> points, double mass, double cellVolume,
@@ -71,7 +94,7 @@ BETSurfaceArea fitNitrogenBETFixedWindow(std::span<const SimulatedIsothermPoint>
 {
   return BETSurfaceArea::fromIsothermFixedWindow(nitrogenBETIsotherm(points, probe.saturationPressure), mass,
                                                  cellVolume, windowLow, windowHigh, probe.crossSection,
-                                                 probe.liquidVolume);
+                                                 probe.liquidVolume, saturationLoading(points, probe.saturationPressure));
 }
 
 void writeNitrogenBETSummary(std::ostream& stream, const BETSurfaceArea& bet, const BETProbeProperties& probe,
@@ -169,7 +192,39 @@ void writeNitrogenBETTable(std::ostream& stream, const BETSurfaceArea& bet, cons
 
 nlohmann::json nitrogenBETJson(const BETSurfaceArea& bet, const BETProbeProperties& probe)
 {
-  return nlohmann::json{{"gravimetricArea", bet.gravimetricArea},
+  // Report the diagonal of the OLS projection matrix at the most influential
+  // pressure. A log-spaced grid can leave a fit dependent on a single point.
+  std::vector<double> x;
+  if (!bet.plateauReading)
+    for (const auto& p : bet.isotherm)
+      if (p.relativePressure >= bet.windowLow && p.relativePressure <= bet.windowHigh &&
+          p.moleculesPerCell > 0.0 && p.relativePressure < 1.0)
+        x.push_back(p.relativePressure);
+  nlohmann::json leverage = nullptr;
+  if (x.size() >= 3uz)
+  {
+    const double count = static_cast<double>(x.size());
+    const double mean = std::accumulate(x.begin(), x.end(), 0.0) / count;
+    double sum = 0.0, largest = 0.0, pressure = 0.0;
+    for (const double value : x)
+    {
+      const double square = (value - mean) * (value - mean);
+      sum += square;
+      if (square > largest)
+      {
+        largest = square;
+        pressure = value;
+      }
+    }
+    if (sum > 0.0)
+      leverage = {{"points", x.size()}, {"maximum", 1.0 / count + largest / sum}, {"relativePressure", pressure}};
+  }
+  auto tPlot = [&](double value)
+  {
+    return bet.tPlotNumberOfPoints >= 3 ? nlohmann::json(value) : nlohmann::json(nullptr);
+  };
+  return nlohmann::json{{"fitLeverage", leverage},
+                        {"gravimetricArea", bet.gravimetricArea},
                         {"volumetricArea", bet.volumetricArea},
                         {"monolayerCapacity", bet.monolayerCapacity},
                         {"cConstant", bet.cConstant},
@@ -180,9 +235,10 @@ nlohmann::json nitrogenBETJson(const BETSurfaceArea& bet, const BETProbeProperti
                         {"monolayerPressureConsistent", bet.monolayerPressureConsistent},
                         {"saturationLoading", bet.saturationLoading},
                         {"microporeVolume", bet.microporeVolume},
-                        {"tPlotMicroporeVolume", bet.tPlotMicroporeVolume},
-                        {"tPlotExternalArea", bet.tPlotExternalArea},
-                        {"tPlotRSquared", bet.tPlotRSquared},
+                        {"tPlotMicroporeVolume", tPlot(bet.tPlotMicroporeVolume)},
+                        {"tPlotExternalArea", tPlot(bet.tPlotExternalArea)},
+                        {"tPlotRSquared", tPlot(bet.tPlotRSquared)},
+                        {"tPlotAvailable", bet.tPlotNumberOfPoints >= 3},
                         {"tPlotNumberOfPoints", bet.tPlotNumberOfPoints},
                         {"saturationPressure", probe.saturationPressure},
                         {"crossSection", probe.crossSection},
@@ -562,7 +618,7 @@ void removeSwappableIntegerMolecules(System& system)
   }
 }
 
-void pinSystemPengRobinsonPressure(System& system, double pressurePa)
+void pinSystemPengRobinsonPressure(System& system, double pressurePa, bool vaporRoot)
 {
   const double T = system.temperature;
   system.input_pressure = pressurePa;
@@ -584,7 +640,7 @@ void pinSystemPengRobinsonPressure(System& system, double pressurePa)
   }
   system.equationOfState =
       EquationOfState(EquationOfState::Type::PengRobinson, EquationOfState::MixingRules::VanDerWaals, T, pressurePa,
-                      system.simulationBox, system.heliumVoidFraction, system.components);
+                      system.simulationBox, system.heliumVoidFraction, system.components, vaporRoot);
 }
 
 namespace
@@ -1443,11 +1499,6 @@ constexpr double scoutSigmaMargin = 5.0;
 constexpr double scoutMinimumMargin = 1.15;
 constexpr double scoutGurvichMargin = 1.2;
 
-void pinNitrogenBETPressure(System& system, double pressurePa)
-{
-  pinSystemPengRobinsonPressure(system, pressurePa);
-}
-
 std::size_t gurvichCapForSystem(const System& system, double liquidVolume)
 {
   std::size_t gurvichCap = gurvichOccupancy(system.simulationBox.volume, liquidVolume);
@@ -1494,7 +1545,7 @@ struct OccupancyTail
 };
 
 NitrogenBETScoutPoint scoutOccupancy(System system, double pressurePa, std::size_t maximumCycles, OccupancyTail* tail,
-                                      bool startFromCurrent = false)
+                                      bool startFromCurrent, bool vaporRoot)
 {
   if (system.components.empty())
   {
@@ -1510,7 +1561,7 @@ NitrogenBETScoutPoint scoutOccupancy(System system, double pressurePa, std::size
   }
   const std::size_t scoutMaximumCycles = std::max(scoutBlockCycles, maximumCycles);
 
-  pinNitrogenBETPressure(system, pressurePa);
+  pinSystemPengRobinsonPressure(system, pressurePa, vaporRoot);
   system.tmmc.doTMMC = false;
   system.tmmc.rejectOutOfBound = false;
   // Ordinary scouts start empty. A dense-start cross-check deliberately
@@ -1526,6 +1577,9 @@ NitrogenBETScoutPoint scoutOccupancy(System system, double pressurePa, std::size
   std::ostringstream discard;
   system.createExternalFieldInterpolationGrid(discard, 0);
   system.createFrameworkInterpolationGrids(discard);
+  // A dense restart can have just decoupled the fractional molecule.
+  system.computeTailCorrectionCounts();
+  system.invalidateCellList();
   system.precomputeTotalRigidEnergy();
   system.runningEnergies = system.computeTotalEnergies();
 
@@ -1556,8 +1610,15 @@ NitrogenBETScoutPoint scoutOccupancy(System system, double pressurePa, std::size
   std::print("  Scouting occupancy at {:.5e} Pa...\n", pressurePa);
   std::cout << std::flush;
 
+  const auto& lambda = system.components[probeComponent].lambdaGC;
+  const bool requireTravel = hasFractionalAdsorbate && lambda.numberOfSamplePoints > 1uz;
+  unsigned insertions = 0, deletions = 0, coupled = 0;
+  bool mobile = !requireTravel;
   while (point.cycles < scoutMaximumCycles)
   {
+    insertions = (insertions << 1) & 15u;
+    deletions = (deletions << 1) & 15u;
+    coupled = (coupled << 1) & 15u;
     double blockSum = 0.0;
     double blockSumOfSquares = 0.0;
     double blockSamples = 0.0;
@@ -1568,7 +1629,15 @@ NitrogenBETScoutPoint scoutOccupancy(System system, double pressurePa, std::size
       for (std::size_t step = 0uz; step < steps; ++step)
       {
         const std::size_t selectedComponent = system.randomComponent(rng);
+        const auto before = system.numberOfIntegerMoleculesPerComponent[probeComponent];
         MC_Moves::performRandomMoveInitialization(rng, system, system, selectedComponent, fractionalMoleculeSystem);
+        if (requireTravel)
+        {
+          const auto after = system.numberOfIntegerMoleculesPerComponent[probeComponent];
+          if (after > before) insertions |= 1u;
+          if (after < before) deletions |= 1u;
+          if (lambda.currentBin + 1uz == lambda.numberOfSamplePoints) coupled |= 1u;
+        }
         system.components[selectedComponent].lambdaGC.WangLandauIteration(
             PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample,
             system.lambdaWangLandauIsActive(selectedComponent));
@@ -1598,17 +1667,21 @@ NitrogenBETScoutPoint scoutOccupancy(System system, double pressurePa, std::size
       blockPeak = std::max(blockPeak, system.numberOfIntegerMoleculesPerComponent[probeComponent]);
     }
 
-    // the Wang-Landau lambda bias converges geometrically: the modification factor is halved after every
-    // block, as in the equilibration stage of the drivers, instead of growing the bias at a fixed rate
+    // A stationary count can also mean the fractional molecule is trapped.
+    mobile = !requireTravel || (insertions && deletions && coupled);
     for (Component& component : system.components)
     {
-      component.lambdaGC.WangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors);
+      component.lambdaGC.WangLandauIteration(
+          PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactorsWhenFlat);
     }
 
     // a block without a decoupled sample carries no information: it is not counted towards the plateau
     if (!(blockSamples > 0.0))
     {
       if (tail) tail->count = 0uz;
+      stableBlocks = plateauCycles = 0uz;
+      plateauSum = plateauSumOfSquares = 0.0;
+      hasPreviousBlock = false;
       point.cycles += scoutBlockCycles;
       point.peakOccupancy = std::max(point.peakOccupancy, blockPeak);
       std::print("    {} cycles, no lambda = 0 sample in this block\n", point.cycles);
@@ -1656,7 +1729,7 @@ NitrogenBETScoutPoint scoutOccupancy(System system, double pressurePa, std::size
 
     // Consecutive changes below 1% can still add up to a steady drift.
     // Use the remaining scout budget to check that drift before stopping.
-    if (stableBlocks >= scoutStableBlocks &&
+    if (mobile && stableBlocks >= scoutStableBlocks &&
         (!tail || (tail->count >= tail->means.size() && stableOccupancyTail(tail->means))))
     {
       point.converged = true;
@@ -1664,6 +1737,7 @@ NitrogenBETScoutPoint scoutOccupancy(System system, double pressurePa, std::size
     }
   }
 
+  if (!mobile && tail) tail->count = 0uz;
   if (plateauCycles > 0uz)
   {
     const double inverseCycles = 1.0 / static_cast<double>(plateauCycles);
@@ -1684,9 +1758,9 @@ NitrogenBETScoutPoint scoutOccupancy(System system, double pressurePa, std::size
 }  // namespace
 
 NitrogenBETScoutPoint scoutNitrogenBETOccupancy(System system, double pressurePa, std::size_t maximumCycles,
-                                                bool startFromCurrent)
+                                                bool startFromCurrent, bool vaporRoot)
 {
-  return scoutOccupancy(std::move(system), pressurePa, maximumCycles, nullptr, startFromCurrent);
+  return scoutOccupancy(std::move(system), pressurePa, maximumCycles, nullptr, startFromCurrent, vaporRoot);
 }
 
 bool NitrogenBETFillingCeiling::applyStableTMMCTail(const std::array<double, 4>& means,
@@ -1708,7 +1782,7 @@ bool NitrogenBETFillingCeiling::applyStableTMMCTail(const std::array<double, 4>&
   return true;
 }
 
-NitrogenBETFillingCeiling scoutNitrogenBETFillingCeiling(System system, std::size_t maximumCycles, bool useTMMCTail)
+NitrogenBETFillingCeiling scoutNitrogenBETFillingCeiling(System system, std::size_t maximumCycles, bool useTMMCTail, bool vaporRoot)
 {
   if (system.components.empty())
   {
@@ -1724,7 +1798,7 @@ NitrogenBETFillingCeiling scoutNitrogenBETFillingCeiling(System system, std::siz
 
   OccupancyTail tail;
   const NitrogenBETScoutPoint point =
-      scoutOccupancy(std::move(system), probe.saturationPressure, maximumCycles, useTMMCTail ? &tail : nullptr);
+      scoutOccupancy(std::move(system), probe.saturationPressure, maximumCycles, useTMMCTail ? &tail : nullptr, false, vaporRoot);
   NitrogenBETFillingCeiling ceiling;
   ceiling.meanOccupancy = point.meanOccupancy;
   ceiling.standardDeviation = point.standardDeviation;

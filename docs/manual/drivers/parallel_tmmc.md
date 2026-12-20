@@ -116,6 +116,56 @@ give the actual counts. Each walker stores its own configuration and statistics.
 Increasing the walker count can increase memory use and wall time at a fixed
 thread count. Budget for the extra work when comparing runs.
 
+### Hybrid transition-matrix bias
+
+To compare with the default Wang–Landau method, add the following settings
+to a ParallelTMMC input. Keep the pressure grid and reservoir model the
+same in both runs.
+
+```json
+{
+  "NumberOfWindows": "auto",
+  "NumberOfEquilibrationCycles": "auto",
+  "TMMCBiasMethod": "HybridTM",
+  "TMMCSharedBias": true,
+  "TMMCNumberOfWalkers": 16,
+  "ParallelTemperingSwapEvery": 500
+}
+```
+
+HybridTM implies shared bias. Its stages apply to integer CBMC and to the
+entire fractional chain. Initialization counts are discarded in both methods.
+
+1. With an automatic single-temperature BET plan and filling scout, the
+   driver inverts the Henry and saturation estimate at half-integer
+   occupancies. Each initial log bias increment is the log fugacity ratio
+   to the reference, clipped to ±16 and distributed evenly over the λ links.
+   `initialization.seedLogBiasIncrements` records this starting guess.
+   Runs without those data can start from zero.
+2. During exploration, each tracked swap attempt, including a rejection,
+   lowers the occupied state's bias. For a window of `S` states the gain
+   after `t` exploration attempts is `64S/(64S+t)`. States joined by reliable
+   links share this penalty equally. This preserves their internal slopes.
+3. At each pooling barrier the driver sets a reliable link's bias increment
+   to the negative pooled log probability increment. Both denominators must
+   reach 64. In each direction the sum of unbiased probabilities must be
+   at least 16 times the largest individual probability. This limits the
+   influence of a rare event even when all probabilities are tiny. A ratio
+   between two and 16 uses the damped update below with the weaker ratio
+   as `m`. The increment itself always uses the original sums. The interval is
+   bounded by `TMMCUpdateEvery`, rounded up to cycles at the initial ceiling.
+4. Once a final window has full support, refinement keeps the bias and
+   discards its exploration counts. Only the complete, fresh pooled
+   qualification below can start a frozen test. A failed test contributes
+   its transitions to the next correction and restarts refinement. Retry
+   durations are capped at twice the initial test length. All final windows
+   must pass. Production starts with the tested biases and new counts.
+
+`windowTravel` reports the phase, exploration attempts and held samples.
+The Wang–Landau target has no role in HybridTM qualification. Version 9
+checkpoints save the method, phase, counters, EOS choice and ceiling history.
+Older checkpoints use the original method and stable EOS selection.
+
 ### Sharing the bias during equilibration
 
 Set `TMMCSharedBias` to `true` to learn from every walker covering the
@@ -142,7 +192,7 @@ is calculated. For a range of \f$L=N_{\max}-N_{\min}\f$ increments,
 the driver allows up to \f$\max(1,L-2)\f$ final windows per temperature
 to leave room for the overlap.
 
-At each Wang–Landau rescaling the driver sums the two directional transition
+At each pooling barrier the driver sums the two directional transition
 weights and their respective denominators before taking the log ratio.
 Each contributing window must contain both ends of the link. Integer CBMC
 uses complete source rows, including rejected growth attempts. Fractional
@@ -151,7 +201,7 @@ full \f$(N,\lambda)\f$ chain. Any additional direct CBMC swaps stay separate.
 For short runs the rescaling interval is at most one sixteenth of the
 equilibration budget, rounded down to at least one cycle.
 
-For a log probability increment \f$d\f$, the target bias increment is
+For the Wang–Landau method and a log probability increment \f$d\f$, the target bias increment is
 \f$-d\f$. The driver keeps the local Wang–Landau increment if either
 denominator is below 64 or the smaller summed transition weight \f$m\f$
 is below 2. Otherwise it moves a fraction \f$m/[2(m+16)]\f$ toward
@@ -175,7 +225,15 @@ probability at its upper edge. A missing estimate, a proposed change, a
 larger edge probability, a tail split or a change to the λ grid restarts
 the series. `output.tmmc.stableCeiling` records an early decision.
 
-A final window can qualify for a fixed-bias test in either of two ways.
+Checks need fresh evidence at the wall. A rise exceeding 20% to more
+than `1e-10` restarts the series. After the pairs split the driver can
+still grow the range if three fresh pooled estimates exceed `1e-4`.
+`ceilingSafetyChecks` records these estimates. Growth reopens the affected
+windows for equilibration and crossing tests. The same safety check applies
+if the pairs are released at the three-quarter deadline. A pending excess
+at the end of equilibration blocks production until resolved.
+
+With the default method a final window can qualify in either of two ways.
 
 - At the Wang–Landau target, two consecutive updates must have the same
   nonempty set of supported links in that window. Each log probability
@@ -189,8 +247,8 @@ A final window can qualify for a fixed-bias test in either of two ways.
   production uncertainty.
 
 The walker holds its bias fixed during the test and after passing it.
-Its accumulated counts remain in the pool. A failed test uses the same
-recovery and retry schedule for both routes. If any window has yet to
+Its accumulated counts remain in the pool. A failed Wang–Landau test uses the same
+recovery and retry schedule for both qualification routes. If any window has yet to
 pass at the equilibration limit, the run stops before production.
 
 Under `output.tmmc`, `sharedBiasUpdates` records supported and compared
@@ -212,6 +270,22 @@ the test qualification and the ceiling decision. Version 7 checkpoints
 need a fresh weight measurement before pooled qualification. Earlier
 versions resume with sharing disabled.
 
+### Reservoir and BET conventions
+
+BET uses `P/P0` with the supplied `SaturationPressure`. Check that value
+against the probe, temperature and bulk model. `TMMCEOSRoot` defaults to
+`Stable`. Select `Vapor` to follow the vapor branch when several physical
+Peng–Robinson roots exist. This affects the reference, occupancy scouts and
+reweighting. `output.tmmc.saturationEOS` compares the fugacities at P0.
+The BET line excludes P0. Gurvich volume uses the measured loading at P0
+or interpolation between bracketing points when available. Otherwise the
+largest sampled sub-saturation loading remains a proxy. The nitrogen
+thickness curve is used only for recognized nitrogen probes near 77 K.
+Unavailable t-plot estimates appear as null in JSON. `fitLeverage` gives
+the largest diagonal entry of the linear fit's projection matrix and its
+relative pressure. Values near one indicate a point with unusually strong
+influence. This diagnostic leaves the ordinary least squares fit unchanged.
+
 ### Automatic filling ceiling
 
 For a single temperature with `ComputeBET` and an automatic upper bound,
@@ -220,11 +294,14 @@ When the pressure range is automatic or ends at or below \f$P_0\f$,
 it checks the last four consecutive 1,000-cycle blocks with samples.
 The last pair's mean must agree with the first pair's mean within 1%,
 and the range of all four means must be within 3% of the first pair's
-mean. A block without decoupled samples breaks the sequence.
+mean. A block without decoupled samples breaks the sequence. Fractional
+scouts reduce the adaptation step only after a flat λ histogram. They
+also require a visit to the coupled endpoint and both an increase and a
+decrease in occupancy over the last four blocks, including at the cap.
 
 The scout stops early when this check and the usual three successive
 changes of at most 1% both pass. At the cycle limit the four-block check
-alone can identify a plateau despite fluctuations between adjacent blocks.
+with the mobility requirement can identify a plateau despite fluctuations between adjacent blocks.
 For a stable tail, the ceiling is the larger of the following estimates,
 rounded up and capped by Gurvich packing.
 
@@ -260,7 +337,7 @@ initial range.
 
 The driver checks at Wang–Landau rescaling boundaries during the
 first three quarters of equilibration, ending earlier if shared bias
-freezes a stable ceiling. It pools even and odd walkers
+releases a stable ceiling for growth-only checks. It pools even and odd walkers
 separately. Each link uses only windows containing both endpoints.
 
 - For integer CBMC, each pool divides the summed unbiased insertion
@@ -363,6 +440,9 @@ The interval is in cycles and the default is off. Alternating pairs of
 neighbouring windows at the same temperature attempt swaps using their
 fixed biases. An accepted exchange resets the starting endpoint of the
 crossing test. Exchange attempts contribute no transition counts.
+HybridTM also exchanges configurations during equilibration, excluding
+held tests and passed walkers. During automatic production it keeps the
+immediate exchange neighbours of struggling walkers active.
 
 ## CBMC and fractional moves
 
@@ -441,9 +521,12 @@ fixed production bias unchanged.
 
 ### Learning the λ grid
 
-`TMMCOptimizeLambda` defaults to true. When electrostatics and polarization
-are both disabled, the initial grid spaces bins uniformly in van der Waals
-coupling. Charged molecules start with uniform spacing in λ. Set
+`TMMCOptimizeLambda` defaults to true. With polarization disabled,
+the initial grid spaces bins uniformly in van der Waals coupling if
+electrostatics are off or every site on the tracked probe has zero charge.
+A charged framework can therefore use this grid for argon. A neutral
+molecule with charged sites still needs the electrostatic part of the
+path when charges are enabled. Set
 `TMMCOptimizeLambda` to false to keep a uniform λ grid throughout the run.
 
 For three or more bins the driver can adjust the grid three times in early
@@ -507,7 +590,7 @@ its bias using visits during the failed test. For a state visited \f$h\f$
 times and a mean of \f$\bar h\f$ visits per state, it adds
 \f$-\tfrac12\ln[(h+\bar h/3)/(\bar h+\bar h/3)]\f$ to the log bias,
 limiting the change to \f$\pm\ln 2\f$. This reduces the weight of
-overvisited states. The Wang–Landau step returns to at least the target
+overvisited states. The Wang–Landau step returns to at least four times the target (capped at one)
 and the flatness histogram starts fresh. Each walker's JSON records
 `biasRecoveries`. The crossing test itself and production always hold the
 bias fixed. The output lists the result
@@ -579,14 +662,27 @@ The following checks must pass together.
 
 - Each walker completes four production crossings and measures every
   increment in its window in both directions.
-- Shared increments across all walkers and the two paths in a mixed run
-  (per walker and pooled, where measured) agree to within 0.5 natural log units.
+- Shared increments across walkers agree to within 0.5 natural log units.
+  A mixed run also checks both paths per walker and in the pooled data,
+  with the counting-noise screen below.
 - The pooled distribution is connected in every block and every
   leave-one-block-out estimate. The jackknife error of each increment is at
   most 0.5 natural log units.
 - At every requested pressure, the equilibrium loading error divided by the
   mean is at most `TMMCTargetRelativeLoadingError` (default 0.01). The
   probability at the upper molecule count must be at most 0.0001.
+
+Raw pathway differences remain in `pathways`. A mixed-path difference
+can block production when both direct rows have at least 64 trials, both
+direct acceptance sums reach 16, and the difference exceeds both 0.5 and
+twice the square root of the sum of reciprocal directional acceptance
+weights along both paths. This screen approximates counting noise.
+The block jackknife still tests loading uncertainty.
+
+Three successive checks with connected blocks and an upper-edge probability
+more than three jackknife errors above the threshold stop production early.
+`productionRangeInsufficient` then signals that the run needs a larger
+ceiling and a new equilibration. Convergence remains false.
 
 Check `output.tmmc.productionConverged` before using an automatic result.
 A run that reaches the cap with failed checks writes diagnostics and sets

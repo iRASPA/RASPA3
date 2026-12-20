@@ -91,6 +91,8 @@ export struct ParallelTMMCParameters
   bool optimizeLambda{true};
   bool adaptiveWalkers{true};
   bool sharedBias{false};
+  bool hybridTM{false};
+  bool vaporRoot{false};
   bool traceFractionalMolecule{false};
   double fractionalIdentityExchangeFraction{0.0};
   std::size_t numberOfThreads{0};  ///< Zero selects one worker per logical walker.
@@ -116,7 +118,7 @@ export std::optional<TMMCCeilingEstimate> tmmcEstimateCeiling(std::size_t lower,
  * Reaching the Wang-Landau target does not show that. The histogram is flat because the changing bias pushes the
  * walker out of the states it occupies, and once the bias is fixed the walker can stay in one part of the window.
  * Test a window with its bias held once it meets the target or qualifies from pooled estimates.
- * After a failure, resume Wang-Landau for the duration of the test before retrying for twice as long.
+ * A failed test reopens adaptation. HybridTM requires fresh pooled refinement before retrying.
  */
 export struct WindowTravelTest
 {
@@ -134,6 +136,11 @@ export struct WindowTravelTest
   std::size_t cycles{0};      ///< Cycles since the test, or the Wang-Landau iteration after a failed one, started.
   std::size_t testCycles{0};  ///< Cycles the current test may take; zero before the first test.
   std::size_t failedTests{0};
+  bool refining{false};
+  std::size_t explorationAttempts{0};
+  std::size_t heldSamples{0};
+  // Largest individual directional contributions since the last matrix reset.
+  std::vector<double> maxUp{}, maxDown{};
   bool pooledBias{false};  ///< The last test used the complete pooled chain to qualify above the WL target.
 
   bool operator==(const WindowTravelTest&) const = default;
@@ -227,13 +234,19 @@ export struct ParallelTMMC
   ParallelTMMC(System templateSystem, std::vector<double> temperatures,
                ParallelTMMCParameters parameters = {});
 
-  /// Version 8 preserves pooled test qualification and early ceiling decisions.
-  std::uint64_t versionNumber{8};
+  /// Version 9 preserves HybridTM support, refinement, reservoir choice and ceiling checks.
+  std::uint64_t versionNumber{9};
   std::vector<std::vector<double>> previousSharedIncrements;
   std::vector<std::vector<double>> previousSharedMass;
   std::size_t stableCeilingSince{0};
   std::size_t stableCeilingChecks{0};
   bool ceilingFinalized{false};
+  double lastCeilingProbability{-1.0};
+  double lastCeilingMass{0.0};
+  std::size_t unsafeCeilingChecks{0};
+  bool productionRangeInsufficient{false};
+  std::size_t equilibrationExchangeAttempts{0};
+  std::size_t equilibrationExchangeAccepted{0};
   bool adaptiveCeiling{false};
   bool denseScoutDone{false};
   std::size_t ceilingFloor{0};
@@ -265,6 +278,8 @@ export struct ParallelTMMC
   bool optimizeLambda{true};
   bool adaptiveWalkers{true};
   bool sharedBias{false};
+  bool hybridTM{false};
+  bool vaporRoot{false};
   bool traceFractionalMolecule{false};
   double fractionalIdentityExchangeFraction{0.0};
   std::size_t numberOfThreads{0};  ///< Zero selects one worker per logical walker.
@@ -371,7 +386,8 @@ export struct ParallelTMMC
   void validateFractionalOptions() const;
   void startFractionalTraces();
   void recordFractionalState(std::size_t walkerId, std::uint32_t event);
-  void performSamplingMove(System& system, RandomNumber& rng, std::size_t selectedComponent,
+  /// Returns true for a tracked swap attempt during HybridTM exploration.
+  bool performSamplingMove(System& system, RandomNumber& rng, std::size_t selectedComponent,
                            std::size_t& fractionalSystem, std::size_t block, bool production,
                            std::optional<std::size_t> primary);
   std::vector<std::ofstream> walkerStreams;      ///< One output stream per walker.

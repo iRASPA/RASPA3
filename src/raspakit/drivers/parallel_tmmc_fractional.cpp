@@ -79,7 +79,7 @@ void ParallelTMMC::recordFractionalState(std::size_t id, std::uint32_t event)
   fractionalTraces[id].write(reinterpret_cast<const char*>(record.data()), sizeof(record));
 }
 
-void ParallelTMMC::performSamplingMove(System& system, RandomNumber& rng, std::size_t selected,
+bool ParallelTMMC::performSamplingMove(System& system, RandomNumber& rng, std::size_t selected,
                                        std::size_t& fractionalSystem, std::size_t block, bool production,
                                        std::optional<std::size_t> primary)
 {
@@ -91,7 +91,11 @@ void ParallelTMMC::performSamplingMove(System& system, RandomNumber& rng, std::s
     else
       MC_Moves::performRandomMoveEquilibration(rng, system, system, selected, fractionalSystem, move);
   };
-  if (!trace && fractionalIdentityExchangeFraction == 0.0) return dispatch(std::nullopt);
+  if (!trace && fractionalIdentityExchangeFraction == 0.0 && (!hybridTM || production))
+  {
+    dispatch(std::nullopt);
+    return false;
+  }
   auto& component = system.components[selected];
   auto move = component.mc_moves_probabilities.sample(rng);
   const bool tracked = selected == system.tmmcComponent();
@@ -116,4 +120,6 @@ void ParallelTMMC::performSamplingMove(System& system, RandomNumber& rng, std::s
   else
     dispatch(move);
   if (trace) recordFractionalState(*primary, event);
+  return tracked && (move == Move::Types::Swap || move == Move::Types::SwapCBMC || move == Move::Types::SwapCFCMC ||
+                     move == Move::Types::SwapCBCFCMC);
 }

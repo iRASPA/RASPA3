@@ -2422,7 +2422,8 @@ void ReweightedHistogram::performReweightingAnalysis()
         {
           points.push_back(SimulatedIsothermPoint{point.pressure, point.moleculesPerCell});
         }
-        const BETSurfaceArea bet = fitNitrogenBET(points, unitCellMass, unitCellVolume, probe);
+        const BETSurfaceArea bet = fitNitrogenBET(points, unitCellMass, unitCellVolume, probe,
+                                                     supportsNitrogenTPlot(frontComponent, isotherm.temperature));
         const FiniteLayerBETFit finiteLayer =
             fitNitrogenFiniteLayerBET(points, unitCellMass, unitCellVolume, probe);
 

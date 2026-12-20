@@ -35,6 +35,7 @@ export Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, BETPr
 
 /// Read CrossSection, LiquidVolume and SaturationPressure from a component; throws if any is missing or ≤ 0.
 export BETProbeProperties requireBETProbeProperties(const Component& component);
+export bool supportsNitrogenTPlot(const Component& component, double temperature);
 
 /// Convert an isotherm in (P [Pa], n [molecules / cell]) to the relative-pressure form the Rouquerol
 /// fit wants, dropping the endpoints x <= 0 and x >= 1 that the BET plot is undefined at.
@@ -44,7 +45,7 @@ export std::vector<IsothermPoint> nitrogenBETIsotherm(std::span<const SimulatedI
 /// Fit the BET line, Gurvich volume and t-plot to an isotherm. `mass` is the crystallographic
 /// unit-cell mass [g/mol] and `cellVolume` its volume [Å³].
 export BETSurfaceArea fitNitrogenBET(std::span<const SimulatedIsothermPoint> points, double mass, double cellVolume,
-                                     const BETProbeProperties& probe);
+                                     const BETProbeProperties& probe, bool nitrogenTPlot = false);
 
 /// Refit slope/intercept inside a fixed Rouquerol window (no window search). Returns zero area on failure.
 export BETSurfaceArea fitNitrogenBETFixedWindow(std::span<const SimulatedIsothermPoint> points, double mass,
@@ -170,7 +171,7 @@ export struct NitrogenBETPreIsothermFit
 /// \p maximumCycles caps the scout (default 15000); early exit still applies when the loading plateaus.
 export NitrogenBETScoutPoint scoutNitrogenBETOccupancy(System system, double pressurePa,
                                                        std::size_t maximumCycles = 15000,
-                                                       bool startFromCurrent = false);
+                                                       bool startFromCurrent = false, bool vaporRoot = false);
 
 /// Langmuir P(θ) = (θ / (1 − θ)) / b. Returns 0 if b or θ is not usable.
 export double langmuirPressureAtCoverage(double coverage, double affinity);
@@ -251,7 +252,7 @@ export void pinSystemTemperature(System& system, double temperature);
 export void removeSwappableIntegerMolecules(System& system);
 
 /// Pin T, P and Peng–Robinson fugacity coefficients on a system (WHAM replica re-placement).
-export void pinSystemPengRobinsonPressure(System& system, double pressurePa);
+export void pinSystemPengRobinsonPressure(System& system, double pressurePa, bool vaporRoot = false);
 
 /// Unbiased GCMC scout at the component saturation pressure P0: filling ceiling for TMMC N_max / WHAM cycles.
 export struct NitrogenBETFillingCeiling
@@ -278,7 +279,7 @@ export Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, Nitro
 /// \p maximumCycles is forwarded to the occupancy scout (default 15000).
 export NitrogenBETFillingCeiling scoutNitrogenBETFillingCeiling(System system,
                                                                 std::size_t maximumCycles = 15000,
-                                                                bool useTMMCTail = false);
+                                                                bool useTMMCTail = false, bool vaporRoot = false);
 
 /// Write the P0 scout and chosen filling ceiling to a report stream.
 export void writeNitrogenBETFillingCeiling(std::ostream& stream, const NitrogenBETFillingCeiling& ceiling);
