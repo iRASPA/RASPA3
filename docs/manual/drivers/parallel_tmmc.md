@@ -185,7 +185,11 @@ entire fractional chain. Initialization counts are discarded in both methods.
    If A and B disagree, the driver compares B with C, discarding A from
    the stability check. After two consecutive disagreements, it combines
    B and C and increases the minimum duration of the next batch by
-   the duration of C. A slow link alone leaves the minimum unchanged.
+   the duration of C. If that increase would prevent another check
+   before the equilibration limit, the driver keeps C for comparison
+   at the current minimum duration and records
+   `lastCheck.extensionSkippedAtLimit`. A slow link alone leaves the
+   minimum unchanged.
    Bias updates still use all refinement observations. The
    difference must be at most 0.1 per link and at most 0.5 between
    any two states. A bias correction larger than 0.5 across the window
@@ -219,11 +223,31 @@ After equilibration, inspect `output.tmmc.windowTravel[i].refinement` in
   duration permits. The next comparison also needs a pooling barrier
   and sufficient fresh observations.
 
-The Wang–Landau target has no role in HybridTM qualification. Version 13
-checkpoints preserve the local reference adjustment and the timing of
-coverage corrections. Version 12 retains local statistics and batch history. Earlier
-HybridTM checkpoints use global refinement and need a fresh pair of
-batches for unfinished windows.
+The Wang–Landau target has no role in HybridTM qualification.
+
+### Recovering missing coverage in HybridTM
+
+Before the first batch, a walker can raise the bias of an undersampled
+endpoint in either global or local refinement. This also applies when
+an overlapping walker leaves the refinement pool. The driver waits
+one initial crossing-test duration without new progress. It sums up to
+64 trials in each direction and up to 16 whole units of bidirectional
+support per link. Only a new maximum restarts the wait. Extra samples
+on a fully supported link cannot postpone recovery.
+
+One endpoint must have fewer than 64 trials and the other at least 64.
+If the trial counts, each increased by one, differ by more than a
+factor of four, the driver applies half the log ratio, capped at one
+log unit per link. These corrections are separated by at least one
+qualification interval. `refinement.lastCoverageCorrection` reports
+the most recent correction, including the link and trial counts.
+The usual support and stability requirements still apply.
+
+Version 14 checkpoints preserve progress towards coverage and its timing.
+Version 13 preserves local reference adjustments and the timing of
+coverage corrections. Version 12 retains local statistics and batch
+history. Earlier HybridTM checkpoints use global refinement and need
+a fresh pair of batches for unfinished windows.
 
 ### Local fugacity during HybridTM refinement
 
@@ -258,27 +282,20 @@ Once every link in a window meets the cumulative support requirements,
 the driver checks how far the provisional references are from balance.
 Before saving the first batch, it can adjust references whose estimated
 log ratio differs from the current log ratio by more than 1. This is a
-one-time adjustment per affected walker in a refinement attempt.
-All windows sharing an adjusted link adopt the same ratio and start
-fresh local counts. They retain the learned bias and global counts.
-A window that has already adjusted its references, saved a batch or
-frozen its bias prevents changes to its links.
+one-time adjustment for a window with reliable measurements on every
+link. All windows sharing an adjusted link adopt the same ratio and
+start fresh local counts. They retain the learned bias and global counts.
 
-`refinement.localReferenceAdjustmentCycle` records when this happened.
-The per-walker `localRefinementRatios` array lists the resulting ratios
-starting at the lower end of that window.
+A window joining at the same barrier or still missing reliable
+measurements can inherit a shared ratio and later adjust its own
+interior links. A window that has already made its own adjustment,
+saved a batch or frozen its bias prevents changes to its links.
 
-A shared reference adjustment can clear the only samples for a link
-in a neighbouring window. If an endpoint then receives too few visits,
-the driver can raise the bias of that side before the first new batch.
-It waits one initial crossing-test duration after the adjustment.
-One endpoint must have fewer than 64 trials and the other at least 64.
-If the trial counts, each increased by one, differ by more than a
-factor of four, the driver applies half the log ratio, capped at one
-log unit per link. These corrections are separated by at least one
-qualification interval. `refinement.lastCoverageCorrection` reports
-the most recent correction, including the link and trial counts.
-The usual support and stability requirements still apply.
+`refinement.inheritedReferenceCycle` records the most recent inherited
+adjustment while the window was still collecting evidence.
+`refinement.localReferenceAdjustmentCycle` records the window's own
+adjustment. The per-walker `localRefinementRatios` array lists the
+resulting ratios starting at the lower end of that window.
 
 For each link the driver uses the rescaling described below under
 “Comparing local and global fugacity estimates”. It tracks the largest
