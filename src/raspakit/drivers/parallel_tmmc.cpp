@@ -289,9 +289,13 @@ static double rowTotal(const double3& row) { return row.x + row.y + row.z; }
 static std::vector<double> tmmcLogIncrements(std::span<const double3> collectionMatrix,
                                              std::size_t numberOfMacrostates, std::size_t nLambda,
                                              double logZero, double logZeroThreshold,
-                                             std::span<const double3> attempts = {})
+                                             std::span<const double3> attempts = {},
+                                             std::span<const double> localLogRatios = {},
+                                             std::vector<double>* chainIncrements = nullptr)
 {
   const std::size_t nChain = collectionMatrix.size();
+  if (!localLogRatios.empty() && localLogRatios.size() + 1uz != nChain)
+    throw std::runtime_error("ParallelTMMC: expected one local reference per chain link");
 
   // the detailed-balance increment of every chain link, ln P(i -> i+1) - ln P(i+1 -> i); a link
   // without an accepted transition in one of its directions, or out of an unvisited row, has none
@@ -305,6 +309,8 @@ static std::vector<double> tmmcLogIncrements(std::span<const double3> collection
     {
       chainIncrement[index] = std::log(collectionMatrix[index].z) - std::log(forwardTotal) -
                               std::log(collectionMatrix[index + 1uz].x) + std::log(reverseTotal);
+      // Undo the local tilt before summing the path from (N,0) to (N+1,0).
+      if (!localLogRatios.empty()) chainIncrement[index] -= localLogRatios[index];
     }
   }
 
@@ -328,6 +334,7 @@ static std::vector<double> tmmcLogIncrements(std::span<const double3> collection
     if (supported) increment[n] = sum;
   }
 
+  if (chainIncrements) *chainIncrements = std::move(chainIncrement);
   return increment;
 }
 
@@ -335,19 +342,16 @@ static std::vector<double> reconstructWithDirect(const std::vector<double3>& col
                                                  std::size_t numberOfMacrostates, std::size_t nLambda, double logZero,
                                                  double logZeroThreshold, const std::vector<double3>& direct,
                                                  std::span<const double3> attempts = {},
-                                                 std::span<const double> localLogRatios = {})
+                                                 std::span<const double> localLogRatios = {},
+                                                 std::vector<double>* chainIncrements = nullptr)
 {
   const std::size_t nChain = collectionMatrix.size();
   nLambda = std::max(1uz, nLambda);
   std::vector<double> logPi(numberOfMacrostates, logZero);
   if (numberOfMacrostates == 0uz) return logPi;
 
-  auto increment = tmmcLogIncrements(collectionMatrix, numberOfMacrostates, nLambda, logZero, logZeroThreshold, attempts);
-  // Each pair satisfies detailed balance at its own fugacity. Restore
-  // the common reference before reconstructing any connected segment.
-  if (!localLogRatios.empty())
-    for (std::size_t i = 0; i < increment.size(); ++i)
-      if (increment[i] > logZeroThreshold) increment[i] -= localLogRatios[i];
+  auto increment = tmmcLogIncrements(collectionMatrix, numberOfMacrostates, nLambda, logZero, logZeroThreshold,
+                                     attempts, localLogRatios, chainIncrements);
   if (!direct.empty())
   {
     // A direct integer transition measures the entire free energy of a missing
@@ -688,12 +692,15 @@ void ParallelTMMC::initializeWalkers(System templateSystem)
     const std::size_t componentLambdaBins = component.lambdaGC.numberOfSamplePoints;
     if (localFugacityRefinement && !hybridTM)
       throw std::runtime_error("ParallelTMMC: TMMCLocalFugacityRefinement requires HybridTM");
-    if ((localFugacity || localFugacityRefinement) &&
-        (usesCFCMCSwap || templateSystem.tmmc.lambdaChain() || templateSystem.tmmc.joint ||
-         (component.mc_moves_probabilities.getProbability(Move::Types::SwapCBMC) <= 0.0 &&
-          component.mc_moves_probabilities.getProbability(Move::Types::SwapMultiTrialCBMC) <= 0.0) ||
-         component.mc_moves_probabilities.getProbability(Move::Types::Swap) > 0.0))
-      throw std::runtime_error("ParallelTMMC: local fugacity requires integer CBMC swaps only");
+    if (localFugacity || localFugacityRefinement)
+    {
+      const auto& moves = component.mc_moves_probabilities;
+      const bool integer = moves.getProbability(Move::Types::SwapCBMC) > 0.0 ||
+                           moves.getProbability(Move::Types::SwapMultiTrialCBMC) > 0.0;
+      if (templateSystem.tmmc.joint || moves.getProbability(Move::Types::Swap) > 0.0 ||
+          integer == usesCFCMCSwap || (usesCFCMCSwap ? componentLambdaBins <= 1uz : templateSystem.tmmc.lambdaChain()))
+        throw std::runtime_error("ParallelTMMC: local references require integer CBMC swaps or a pure CFCMC lambda chain");
+    }
     if (usesCFCMCSwap && componentLambdaBins > 1uz)
     {
       if (templateSystem.tmmc.numberOfLambdaBins != 1uz &&
@@ -1559,6 +1566,7 @@ void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stag
           matrix.localFugacityRatio.clear();
           test.localMaxUp.clear();
           test.localMaxDown.clear();
+          test.localAttemptStart.clear();
           test.testCycles = windowTestCycles;
           const bool stalled = test.failedTests >= 2uz || test.crossings < requiredWindowCrossings - test.crossings;
           if (stalled && matrix.bias.size() > 1uz)
@@ -1674,7 +1682,8 @@ static bool significantPathDifference(std::span<const double3> direct, std::span
 
 std::vector<double> ParallelTMMC::pooledLogPi(std::size_t temperature, std::optional<std::size_t> block, bool leaveOut,
                                               bool report, std::vector<std::size_t>* pathDisagreements,
-                                                std::span<const double> localLogRatios)
+                                              std::span<const double> localLogRatios,
+                                              std::vector<double>* chainIncrements)
 {
   const std::size_t n = maxMacrostate - minMacrostate + 1uz;
   const std::size_t bins = systems.front().tmmc.lambdaBinCount();
@@ -1692,15 +1701,13 @@ std::vector<double> ParallelTMMC::pooledLogPi(std::size_t temperature, std::opti
       const auto localStart = countsStart + tm.lambdaAttempts.size();
       if (rows.size() != localStart + tm.localCMatrix.size() || tm.lambdaAttempts.empty() != attempts.empty())
         throw std::runtime_error("ParallelTMMC: incompatible production snapshot");
-      if (!localLogRatios.empty())
-      {
-        if (bins != 1uz || localLogRatios.size() + 1uz != n || tm.localCMatrix.size() != tm.cmatrix.size())
-          throw std::runtime_error("ParallelTMMC: incompatible local fugacity snapshot");
-        for (std::size_t i = 0; i < tm.localCMatrix.size(); ++i) pooled[offset + i] += rows[localStart + i];
-        return;
-      }
+      const bool local = !localLogRatios.empty();
+      if (local && (tm.localCMatrix.size() != tm.cmatrix.size() || (bins > 1uz && attempts.empty()) || !direct.empty()))
+        throw std::runtime_error("ParallelTMMC: incompatible local reference snapshot");
+      // Both production estimators use exactly the same directional trials, including failed proposals.
       for (std::size_t i = 0; i < tm.lambdaAttempts.size(); ++i) attempts[offset * bins + i] += rows[countsStart + i];
-      for (std::size_t i = 0; i < tm.cmatrix.size(); ++i) pooled[offset * bins + i] += rows[i];
+      const auto start = local ? localStart : 0uz;
+      for (std::size_t i = 0; i < tm.cmatrix.size(); ++i) pooled[offset * bins + i] += rows[start + i];
       for (std::size_t i = 0; i < tm.directCBMC.size(); ++i) direct[offset + i] += rows[tm.cmatrix.size() + i];
     };
     // Regroup each trajectory independently, just as for primary walkers.
@@ -1765,7 +1772,7 @@ std::vector<double> ParallelTMMC::pooledLogPi(std::size_t temperature, std::opti
                    significant.size(), temperatures[temperature]);
     }
   }
-  return reconstructWithDirect(pooled, n, bins, -1e300, -1e299, direct, attempts, localLogRatios);
+  return reconstructWithDirect(pooled, n, bins, -1e300, -1e299, direct, attempts, localLogRatios, chainIncrements);
 }
 
 namespace
@@ -2470,10 +2477,19 @@ std::vector<PooledLink> poolLinks(std::span<const System> walkers, std::size_t l
     const auto& rows = local ? m.localCMatrix : m.cmatrix;
     for (std::size_t k = 0; k + 1uz < rows.size(); ++k)
     {
-      const auto [forward, reverse] = TransitionMatrix::linkDenominators(rows, m.lambdaAttempts, k);
+      auto [forward, reverse] = TransitionMatrix::linkDenominators(rows, m.lambdaAttempts, k);
       auto& link = links[offset + k];
       if (local)
       {
+        // Recalibration resets only the local weights. Subtract the trials
+        // preceding that reset without disturbing the global estimator.
+        const auto& start = tests[id].localAttemptStart;
+        if (!start.empty())
+        {
+          const auto [oldForward, oldReverse] = TransitionMatrix::linkDenominators(rows, start, k);
+          forward -= oldForward;
+          reverse -= oldReverse;
+        }
         const double ratio = m.localFugacityRatio[k + 1uz];
         if (link.fugacityRatio > 0.0 && link.fugacityRatio != ratio)
           throw std::runtime_error("ParallelTMMC: inconsistent refinement references on overlapping links");
@@ -2517,7 +2533,7 @@ LocalReferenceUpdates localReferenceUpdates(std::span<const System> walkers, std
     const auto& m = walkers[i].tmmc;
     if (m.localCMatrix.empty()) continue;
     const auto& test = tests[i];
-    const auto offset = m.minMacrostate - lower;
+    const auto offset = (m.minMacrostate - lower) * m.lambdaBinCount();
     const auto window = links.subspan(offset, m.bias.size() - 1uz);
     auto changes = std::span(updates.ratios).subspan(offset, window.size());
     if (test.localReferencesAdjusted || test.biasHeld || test.passed || !test.batchCounts.empty())
@@ -2709,7 +2725,8 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
     auto needsAdjustment = [&](const TransitionMatrix& m)
     {
       if (m.localCMatrix.empty() || newReferences.empty()) return false;
-      const auto changes = std::span(newReferences).subspan(m.minMacrostate - minMacrostate, m.bias.size() - 1uz);
+      const auto offset = (m.minMacrostate - minMacrostate) * m.lambdaBinCount();
+      const auto changes = std::span(newReferences).subspan(offset, m.bias.size() - 1uz);
       return std::ranges::any_of(changes, [](double ratio) { return ratio > 0.0; });
     };
     const auto qualificationInterval =
@@ -2869,6 +2886,7 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
           m.localFugacityRatio.assign(m.cmatrix.size() + 1uz, 1.0);
           test.localMaxUp.assign(m.cmatrix.size(), 0.0);
           test.localMaxDown.assign(m.cmatrix.size(), 0.0);
+          test.localAttemptStart.clear();
           for (std::size_t j = 0; j < window.size(); ++j)
           {
             auto& ratio = refined[offset + j].fugacityRatio;
@@ -2922,10 +2940,11 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
         auto& m = walkers[i].tmmc;
         if (!needsAdjustment(m)) continue;
         auto& test = windowTravelTests[first + i];
-        const auto offset = m.minMacrostate - minMacrostate;
+        const auto offset = (m.minMacrostate - minMacrostate) * m.lambdaBinCount();
         for (std::size_t j = 0; j + 1uz < m.bias.size(); ++j)
           if (newReferences[offset + j] > 0.0) m.localFugacityRatio[j + 1uz] = newReferences[offset + j];
         std::ranges::fill(m.localCMatrix, double3{});
+        test.localAttemptStart = m.lambdaAttempts;
         std::ranges::fill(test.localMaxUp, 0.0);
         std::ranges::fill(test.localMaxDown, 0.0);
         // An inherited overlap reference must not consume the opportunity
@@ -3730,13 +3749,13 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
           {
             // Average frozen log-bias differences over windows containing
             // both endpoints. A shared wall must use the same ratio on both sides.
-            const auto n = minMacrostate + k;
             std::size_t count = 0;
             for (const auto& walker : walkers)
             {
               const auto& m = walker.tmmc;
-              if (n < m.minMacrostate || n >= m.maxMacrostate) continue;
-              const auto j = n - m.minMacrostate;
+              const auto offset = (m.minMacrostate - minMacrostate) * m.lambdaBinCount();
+              if (k < offset || k - offset + 1uz >= m.bias.size()) continue;
+              const auto j = k - offset;
               slope += m.bias[j + 1uz] - m.bias[j];
               ++count;
             }
@@ -3747,7 +3766,8 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
         for (auto& walker : walkers)
         {
           auto& m = walker.tmmc;
-          const auto window = std::span(factors).subspan(m.minMacrostate - minMacrostate, m.cmatrix.size() + 1uz);
+          const auto offset = (m.minMacrostate - minMacrostate) * m.lambdaBinCount();
+          const auto window = std::span(factors).subspan(offset, m.cmatrix.size() + 1uz);
           m.localFugacityRatio.assign(window.begin(), window.end());
           m.localCMatrix.assign(m.cmatrix.size(), double3{});
         }
@@ -3765,6 +3785,7 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
       equilibrationWangLandauSteps[walkerId] = system.tmmc.wangLandauFactor;
       system.tmmc.fixWangLandauBias();
       system.tmmc.clearStatisticsKeepBias();
+      if (walkerId < windowTravelTests.size()) windowTravelTests[walkerId].localAttemptStart.clear();
       if (!localFugacity)
       {
         system.tmmc.localCMatrix.clear();
@@ -4477,37 +4498,10 @@ namespace
 {
 // Keep the two estimates paired through every leave-one-block-out calculation.
 // The uncertainty of their difference includes their covariance.
-struct LocalFugacityComparison
+struct PairedEstimate
 {
-  std::vector<double> shifts;
   std::vector<double> local;
   std::vector<std::vector<double>> jackknife;
-
-  void collect(ParallelTMMC& driver, std::size_t temperature, std::size_t blocks)
-  {
-    const auto count = driver.maxMacrostate - driver.minMacrostate;
-    std::vector<double> ratios(count + 2uz, 0.0);
-    for (std::size_t w = 0; w < driver.walkersPerTemperature(); ++w)
-    {
-      const auto& m = driver.systems[driver.walkerIndex(temperature, w)].tmmc;
-      const auto offset = m.minMacrostate - driver.minMacrostate;
-      for (std::size_t j = 0; j < m.localFugacityRatio.size(); ++j)
-      {
-        auto& ratio = ratios.at(offset + j);
-        if (ratio > 0.0 && ratio != m.localFugacityRatio[j])
-          throw std::runtime_error("ParallelTMMC: inconsistent fugacities on overlapping links");
-        ratio = m.localFugacityRatio[j];
-      }
-    }
-    for (std::size_t i = 1; i <= count; ++i)
-    {
-      if (!(ratios[i] > 0.0)) throw std::runtime_error("ParallelTMMC: missing local reference");
-      shifts.push_back(std::log(ratios[i]));
-    }
-    local = driver.pooledLogPi(temperature, std::nullopt, false, false, nullptr, shifts);
-    for (std::size_t b = 0; b < blocks; ++b)
-      jackknife.push_back(driver.pooledLogPi(temperature, b, true, false, nullptr, shifts));
-  }
 
   template <typename Measure>
   nlohmann::json compare(const std::vector<double>& global, const std::vector<std::vector<double>>& samples,
@@ -4537,6 +4531,41 @@ struct LocalFugacityComparison
     result["localError"] = jackknifeErrorEstimate(y, *b, blocks);
     result["differenceError"] = jackknifeErrorEstimate(difference, *b - *a, blocks);
     return result;
+  }
+};
+
+struct LocalFugacityComparison
+{
+  std::vector<double> shifts;
+  PairedEstimate distribution, chain;
+
+  void collect(ParallelTMMC& driver, std::size_t temperature, std::size_t blocks)
+  {
+    const auto bins = driver.systems.front().tmmc.lambdaBinCount();
+    const auto count = (driver.maxMacrostate - driver.minMacrostate) * bins;
+    std::vector<double> ratios(count + 2uz, 0.0);
+    for (std::size_t w = 0; w < driver.walkersPerTemperature(); ++w)
+    {
+      const auto& m = driver.systems[driver.walkerIndex(temperature, w)].tmmc;
+      const auto offset = (m.minMacrostate - driver.minMacrostate) * bins;
+      for (std::size_t j = 0; j < m.localFugacityRatio.size(); ++j)
+      {
+        auto& ratio = ratios.at(offset + j);
+        if (ratio > 0.0 && ratio != m.localFugacityRatio[j])
+          throw std::runtime_error("ParallelTMMC: inconsistent fugacities on overlapping links");
+        ratio = m.localFugacityRatio[j];
+      }
+    }
+    for (std::size_t i = 1; i <= count; ++i)
+    {
+      if (!(ratios[i] > 0.0)) throw std::runtime_error("ParallelTMMC: missing local reference");
+      shifts.push_back(std::log(ratios[i]));
+    }
+    distribution.local = driver.pooledLogPi(temperature, std::nullopt, false, false, nullptr, shifts,
+                                             bins > 1uz ? &chain.local : nullptr);
+    for (std::size_t b = 0; b < blocks; ++b)
+      distribution.jackknife.push_back(driver.pooledLogPi(temperature, b, true, false, nullptr, shifts,
+                                                           bins > 1uz ? &chain.jackknife.emplace_back() : nullptr));
   }
 };
 }  // namespace
@@ -4714,13 +4743,18 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
           std::min(availableBlocks, blockCollectionMatrices[walkerIndex(temperatureIndex, windowIndex)].size());
     }
 
-    const auto logPi = pooledLogPi(temperatureIndex, std::nullopt, false, true);
+    const bool compareChain = localFugacity && nLambda > 1uz;
+    std::vector<double> chain;
+    std::vector<std::vector<double>> jackknifeChain;
+    const auto logPi = pooledLogPi(temperatureIndex, std::nullopt, false, true, nullptr, {},
+                                   compareChain ? &chain : nullptr);
     std::vector<std::vector<double>> blockLogPi;
     std::vector<std::vector<double>> jackknifeLogPi;
     for (std::size_t block = 0; block < availableBlocks; ++block)
     {
       blockLogPi.push_back(pooledLogPi(temperatureIndex, block, false));
-      jackknifeLogPi.push_back(pooledLogPi(temperatureIndex, block, true));
+      jackknifeLogPi.push_back(pooledLogPi(temperatureIndex, block, true, false, nullptr, {},
+                                            compareChain ? &jackknifeChain.emplace_back() : nullptr));
     }
 
     // How well the collection matrix supports every increment ln Pi(N+1) - ln Pi(N): the number of blocks that
@@ -4923,18 +4957,33 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
     {
       comparison.collect(*this, temperatureIndex, availableBlocks);
       auto& report = outputJson["output"]["tmmc"]["localFugacity"][temperatureIndex];
-      report = {{"temperature", temperature}, {"connected", connected(comparison.local)},
+      report = {{"temperature", temperature}, {"connected", connected(comparison.distribution.local)},
                 {"ceilingProbabilityLimit", maxBoundaryProbability},
                 {"referenceFugacityPa", referenceFugacity * Units::PressureConversionFactor}};
-      for (std::size_t i = 0; i < comparison.shifts.size(); ++i)
+      // Each hop has its own normalization, including the last-bin crossing.
+      // Keep the existing integer report indexed by N, with the net log shift.
+      for (std::size_t k = 0; k < chain.size(); ++k)
       {
-        auto link = comparison.compare(logPi, jackknifeLogPi, [&](const auto& pi) -> std::optional<double>
+        auto hop = comparison.chain.compare(chain, jackknifeChain, [&](const auto& values) -> std::optional<double>
+        {
+          if (values[k] <= logZeroThreshold) return std::nullopt;
+          return values[k];
+        });
+        hop["N"] = minMacrostate + k / nLambda;
+        hop["lambdaBin"] = k % nLambda;
+        hop["logReferenceRatio"] = comparison.shifts[k];
+        report["lambdaIncrements"].push_back(std::move(hop));
+      }
+      for (std::size_t i = 0; i + 1uz < logPi.size(); ++i)
+      {
+        auto link = comparison.distribution.compare(logPi, jackknifeLogPi, [&](const auto& pi) -> std::optional<double>
         {
           if (!hasIncrement(pi, i)) return std::nullopt;
           return pi[i + 1uz] - pi[i];
         });
         link["N"] = minMacrostate + i;
-        link["logFugacityRatio"] = comparison.shifts[i];
+        const auto shifts = std::span(comparison.shifts).subspan(i * nLambda, nLambda);
+        link["logFugacityRatio"] = std::accumulate(shifts.begin(), shifts.end(), 0.0);
         report["increments"].push_back(std::move(link));
       }
     }
@@ -5006,15 +5055,15 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
         const auto [loadings, bimodal] = branchLoadings(logPi, delta);
         if (localFugacity)
         {
-          auto point = comparison.compare(logPi, jackknifeLogPi, [&](const auto& pi) -> std::optional<double>
+          auto point = comparison.distribution.compare(logPi, jackknifeLogPi, [&](const auto& pi) -> std::optional<double>
           {
             if (!connected(pi)) return std::nullopt;
             return meanAndCeiling(pi, delta, minMacrostate).first;
           });
           point["pressurePa"] = targetPressure;
           if (fullSupport) point["globalCeilingProbability"] = meanAndCeiling(logPi, delta, minMacrostate).second;
-          if (connected(comparison.local))
-            point["localCeilingProbability"] = meanAndCeiling(comparison.local, delta, minMacrostate).second;
+          if (connected(comparison.distribution.local))
+            point["localCeilingProbability"] = meanAndCeiling(comparison.distribution.local, delta, minMacrostate).second;
           outputJson["output"]["tmmc"]["localFugacity"][temperatureIndex]["equilibrium"].push_back(std::move(point));
         }
         if (fullSupport && meanAndCeiling(logPi, delta, minMacrostate).second > maxBoundaryProbability)
@@ -5169,7 +5218,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
               bet.windowHigh > bet.windowLow)
           {
             // Hold the conventional fit window fixed for both estimates.
-            auto area = comparison.compare(logPi, jackknifeLogPi, [&](const auto& pi) -> std::optional<double>
+            auto area = comparison.distribution.compare(logPi, jackknifeLogPi, [&](const auto& pi) -> std::optional<double>
             {
               if (!connected(pi)) return std::nullopt;
               std::vector<SimulatedIsothermPoint> points;
@@ -5849,6 +5898,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Parall
     archive << test.lastCoverageCorrection;
     archive << test.bestCoverage;
     archive << test.lastCoverageProgress;
+    archive << test.localAttemptStart;
   }
 
   archive << ptmmc.automaticWindows;
@@ -6065,6 +6115,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
         archive >> test.bestCoverage;
         archive >> test.lastCoverageProgress;
       }
+      if (versionNumber >= 15) archive >> test.localAttemptStart;
     }
   }
 
@@ -6277,9 +6328,20 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
         ptmmc.simulationStage == ParallelTMMC::SimulationStage::Equilibration &&
         id < ptmmc.windowTravelTests.size() && ptmmc.windowTravelTests[id].refining;
     if ((localProduction || localRefining) == matrix.localCMatrix.empty() ||
-        (ptmmc.localFugacityRefinement && matrix.lambdaChain()) ||
+        ((ptmmc.localFugacity || ptmmc.localFugacityRefinement) && matrix.lambdaChain() &&
+         (versionNumber < 15 || !matrix.directCBMC.empty())) ||
         (localRefining && ptmmc.windowTravelTests[id].localMaxUp.size() != matrix.cmatrix.size()))
       throw std::runtime_error("ParallelTMMC: inconsistent local fugacity restart");
+    if (id < ptmmc.windowTravelTests.size())
+    {
+      const auto& start = ptmmc.windowTravelTests[id].localAttemptStart;
+      if (!start.empty() && (!localRefining || start.size() != matrix.lambdaAttempts.size()))
+        throw std::runtime_error("ParallelTMMC: invalid local trial baseline");
+      for (std::size_t j = 0; j < start.size(); ++j)
+        if (!(start[j].x >= 0.0 && start[j].x <= matrix.lambdaAttempts[j].x &&
+              start[j].z >= 0.0 && start[j].z <= matrix.lambdaAttempts[j].z))
+          throw std::runtime_error("ParallelTMMC: inconsistent local trial counts");
+    }
   }
   std::uint64_t magicNumber;
   archive >> magicNumber;

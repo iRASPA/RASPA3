@@ -1642,13 +1642,15 @@ reported separately at the end of the simulation.
     Explicitly disabling shared bias with HybridTM is an input error.
 
 -   `"TMMCLocalFugacityRefinement" : boolean`\
-    Enable local fugacities while refining final HybridTM windows.
-    The default is `false`. Requires integer CBMC or multi-trial CBMC
-    swaps. This can change the bias, crossing tests and trajectory.
+    Enable local references while refining final HybridTM windows.
+    The default is `false`. Choose either integer CBMC (including multi-trial)
+    or a CFCMC or CB/CFCMC chain with at least two lambda bins.
+    Each chain link gets its own reference. This can change the bias,
+    crossing tests and trajectory.
     The production comparison has a separate switch.
 
 -   `"TMMCLocalFugacity" : boolean`\
-    Enable a second production estimator for integer CBMC swaps in
+    Enable a second production estimator for the same swap types in
     `ParallelTMMC`. The default is `false`. Both estimates use the same
     trajectories. Only the original estimator controls convergence.
     See [Parallel TMMC](\ref driver_parallel_tmmc) for the comparison output.

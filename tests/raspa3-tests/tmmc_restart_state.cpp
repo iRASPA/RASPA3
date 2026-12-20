@@ -17,6 +17,11 @@ import reweighted_histogram;
 import isotherm_bet;
 import mc_moves_move_types;
 import mc_moves_probabilities;
+import mc_moves_swap_cfcmc;
+import mc_moves_swap_cfcmc_cbmc;
+import randomnumbers;
+import running_energy;
+import property_lambda_probability_histogram;
 
 // The BET auto-setup state of the transition-matrix and reweighted-histogram drivers (the auto flags, the
 // scouted pressure plan and the filling ceiling) is produced by scouts that are not rerun on a binary restart,
@@ -847,12 +852,135 @@ TEST(TMMC_LOCAL_FUGACITY, restores_reference_link_by_link_and_preserves_partial_
   EXPECT_NEAR(local[2], global[2], 1.e-12);
 }
 
-TEST(TMMC_LOCAL_FUGACITY, rejects_fractional_and_conventional_kernels)
+TEST(TMMC_LOCAL_FUGACITY, accepts_fractional_chains_but_rejects_mixed_and_conventional_kernels)
 {
   ParallelTMMCParameters p;
   p.localFugacity = true;
-  for (auto move : {Move::Types::Swap, Move::Types::SwapCBCFCMC})
-    EXPECT_THROW(ParallelTMMC(makeSystem(move), {300.0}, p), std::runtime_error);
+  EXPECT_THROW(ParallelTMMC(makeSystem(), {300.0}, p), std::runtime_error);
+  for (auto move : {Move::Types::SwapCFCMC, Move::Types::SwapCBCFCMC})
+  {
+    auto system = makeSystem(move);
+    EXPECT_NO_THROW(ParallelTMMC(system, {300.0}, p));
+    system.components.front().mc_moves_probabilities.setProbability(Move::Types::SwapCBMC, 1.0);
+    EXPECT_THROW(ParallelTMMC(system, {300.0}, p), std::runtime_error);
+  }
+}
+
+TEST(TMMC_LOCAL_FUGACITY, restores_each_fractional_link_with_directional_trials_and_a_missing_hop)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 1;
+  p.localFugacity = true;
+  auto system = makeSystem(Move::Types::SwapCBCFCMC);
+  system.tmmc.minMacrostate = 4;
+  system.tmmc.maxMacrostate = 6;
+  ParallelTMMC driver(system, {300.0}, p);
+  driver.simulationStage = ParallelTMMC::SimulationStage::Production;
+  auto& m = driver.systems.front().tmmc;
+  driver.productionStartCollectionMatrices = {m.cmatrix};
+  const auto bins = m.lambdaBinCount();
+  ASSERT_GT(bins, 2uz);
+  m.lambdaAttempts.assign(m.cmatrix.size(), double3(100, 0, 200));
+  m.localCMatrix.assign(m.cmatrix.size(), double3(50, 150, 100));
+  m.localFugacityRatio.assign(m.cmatrix.size() + 1uz, 1.0);
+  m.localFugacityRatio[1] = 0.125;
+  m.localFugacityRatio[bins] = 2.0;
+  m.localFugacityRatio[bins + 2uz] = 8.0;
+  std::vector<double> shifts;
+  for (std::size_t k = 1; k < m.cmatrix.size(); ++k) shifts.push_back(std::log(m.localFugacityRatio[k]));
+  ParallelTMMC restored(system, {300.0}, {});
+  roundTrip(driver, restored, "tmmc_local_lambda");
+  std::vector<double> hops;
+  const auto pi = restored.pooledLogPi(0, std::nullopt, false, false, nullptr, shifts, &hops);
+  ASSERT_EQ(hops.size(), 2uz * bins);
+  EXPECT_NEAR(hops.front(), std::log(8.0), 1.e-12);
+  EXPECT_NEAR(hops[bins - 1uz], -std::log(2.0), 1.e-12);
+  EXPECT_NEAR(pi[1], std::log(4.0), 1.e-12);
+  EXPECT_NEAR(pi[2], std::log(0.5), 1.e-12);
+  restored.systems.front().tmmc.localCMatrix[bins + 1uz].z = 0.0;
+  const auto gap = restored.pooledLogPi(0, std::nullopt, false, false, nullptr, shifts, &hops);
+  EXPECT_LT(hops[bins + 1uz], -1.e299);
+  EXPECT_LT(gap[2], -1.e299);
+  EXPECT_NEAR(gap[1], std::log(4.0), 1.e-12);
+}
+
+TEST(TMMC_LOCAL_FUGACITY, a_favourable_interior_hop_is_rescaled_before_clipping)
+{
+  for (auto move : {Move::Types::SwapCFCMC, Move::Types::SwapCBCFCMC})
+  {
+    auto system = makeSystem(move);
+    auto& m = system.tmmc;
+    auto& lambda = system.components.front().lambdaGC;
+    m.doTMMC = true;
+    m.numberOfLambdaBins = lambda.numberOfSamplePoints;
+    m.initialize();
+    const auto n = system.numberOfIntegerMoleculesPerComponent.front();
+    // One methane in the attractive well, the others beyond the cutoff.
+    ASSERT_EQ(system.indexOfFractionalMoleculeForMove(move, 0), 0uz);
+    auto& probe = system.spanOfMolecule(0, 0).front();
+    probe.position = {1, 1, 1};
+    probe.setScalingToFractional(lambda.delta, lambda.dUdlambdaGroupId);
+    lambda.setCurrentBin(1);
+    system.spanOfMolecule(0, 1).front().position = {5.2, 1, 1};
+    for (std::size_t j = 2; j <= n; ++j)
+      system.spanOfMolecule(0, j).front().position = {16, 5.0 * static_cast<double>(j), 1};
+    system.rebuildConfigurationDerivedState();
+    m.localCMatrix.resize(m.cmatrix.size());
+    m.localFugacityRatio.assign(m.cmatrix.size() + 1uz, 1.0);
+    const auto i = m.chainIndex(n, 1);
+    m.localFugacityRatio[i + 1uz] = 0.125;
+    RandomNumber random(91);
+    bool tested = false;
+    for (std::size_t attempt = 0; attempt < 32 && !tested; ++attempt)
+    {
+      auto trial = system;
+      const auto [energy, ratio] = move == Move::Types::SwapCFCMC
+                                       ? MC_Moves::swapMove_CFCMC(random, trial, 0)
+                                       : MC_Moves::swapMove_CFCMC_CBMC(random, trial, 0);
+      if (ratio.z == 0.0) continue;
+      ASSERT_TRUE(energy.has_value());
+      const double raw = std::exp(-system.beta * energy->potentialEnergy());
+      ASSERT_GT(raw, 1.0);
+      ASSERT_LT(raw, 8.0);
+      m.updateMatrix(ratio, n, 1);
+      EXPECT_DOUBLE_EQ(m.cmatrix[i].z, 1.0);
+      EXPECT_NEAR(m.localCMatrix[i].z, 0.125 * raw, 1.e-12);
+      tested = true;
+    }
+    EXPECT_TRUE(tested);
+  }
+}
+
+TEST(TMMC_HYBRID, fractional_recalibration_preserves_global_trials_and_restarts_local_denominators)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 1;
+  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.localFugacityRefinement = true;
+  auto system = makeSystem(Move::Types::SwapCBCFCMC);
+  system.tmmc.maxMacrostate = 6;
+  ParallelTMMC driver(system, {300.0}, p);
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(1);
+  auto& m = driver.systems.front().tmmc;
+  m.lambdaAttempts.assign(m.cmatrix.size(), double3(100, 0, 100));
+  std::ranges::fill(m.cmatrix, double3(50, 100, 50));
+  driver.updateSharedBias(100);
+  ASSERT_TRUE(driver.windowTravelTests.front().refining);
+  std::ranges::fill(m.lambdaAttempts, double3(100, 0, 200));
+  std::ranges::fill(m.localCMatrix, double3(50, 225, 25));
+  m.cmatrix = m.localCMatrix;
+  driver.updateSharedBias(200);
+  ASSERT_TRUE(driver.windowTravelTests.front().localReferencesAdjusted);
+  EXPECT_NEAR(m.localFugacityRatio[2], 4.0, 1.e-12);
+  EXPECT_EQ(m.lambdaAttempts.front().z, 200.0);
+  EXPECT_EQ(m.localCMatrix.front().z, 0.0);
+  ParallelTMMC restored(system, {300.0}, p);
+  roundTrip(driver, restored, "tmmc_local_lambda_adjusted");
+  auto& matrix = restored.systems.front().tmmc;
+  for (auto& count : matrix.lambdaAttempts) count += double3(200, 0, 100);
+  std::ranges::fill(matrix.localCMatrix, double3(100, 150, 50));
+  restored.updateSharedBias(300);
+  EXPECT_NEAR(matrix.bias[2] - matrix.bias[1], std::log(4.0), 1.e-12);
 }
 
 TEST(TMMC_LOCAL_FUGACITY, extreme_ratios_saturate_in_both_directions)

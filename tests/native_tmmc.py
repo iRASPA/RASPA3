@@ -526,6 +526,75 @@ def parallel_local_fugacity(binary, source, modern, work, env):
             "refinement_links": len(references)}
 
 
+def parallel_lambda_references(binary, source, modern, work, env):
+    """Check all lambda links against the ideal gas, then compare identical interacting walks."""
+    get_deck(work, source, modern, "legacy")
+    deck = read_json(work / "simulation.json")
+    system, = deck["Systems"]
+    pressure = system["ExternalPressure"]
+    system.pop("MacroStateUseBias", None)
+    system.update(ExternalTemperatures=[system.pop("ExternalTemperature")],
+                  MacroStateMaximumNumberOfMolecules=12)
+    component, = deck["Components"]
+    component.pop("SwapConventionalProbability")
+    component.update(CreateNumberOfMolecules=0, IdealGasRosenbluthWeight=1.0, FractionalReinsertionProbability=1.0)
+    deck.update(SimulationType="ParallelTMMC", NumberOfWindows="auto", NumberOfThreads=4,
+                TMMCMinimumWalkersPerWindow=1, NumberOfLambdaBins=4, NumberOfBlocks=5,
+                ReweightingPressureRange=[pressure / 4, pressure / 2], ReweightingNumberOfPressures=5,
+                NumberOfEquilibrationCycles="auto", NumberOfProductionCycles=15000,
+                TMMCBiasMethod="HybridTM", TMMCLocalFugacityRefinement=True, TMMCLocalFugacity=True,
+                RescaleWangLandauEvery=1000, WriteBinaryRestartEvery=5000, ParallelTemperingSwapEvery=100)
+
+    def run(label, options, interacting=False):
+        dest = work.with_name(work.name + "-" + label)
+        dest.mkdir()
+        for path in work.glob("*.json"):
+            shutil.copyfile(path, dest / path.name)
+        if interacting:
+            ff = read_json(dest / "force_field.json")
+            ff["SelfInteractions"][0]["parameters"] = [158.5, 3.73]
+            write_json(dest / "force_field.json", ff)
+        write_json(dest / "simulation.json", options)
+        native(binary, dest, env)
+        stats = read_json(dest / "output/output.parallel_tmmc.json")["output"]["tmmc"]
+        check_lambda_attempts(dest, stats)
+        return dest, stats
+
+    for move in ("CFCMC_SwapProbability", "CFCMC_CBMC_SwapProbability"):
+        component[move] = 4.0
+        _, stats = run(move, deck)
+        assert len(stats["windowTravel"]) == 4 and all(w["passed"] for w in stats["windowTravel"])
+        report, = stats["localFugacity"]
+        hops = report["lambdaIncrements"]
+        assert report["connected"] and len(hops) == 48 and len(report["increments"]) == 12
+        for i, hop in enumerate(hops):
+            n, k = divmod(i, 4)
+            assert (hop["N"], hop["lambdaBin"]) == (n, k)
+            expected = math.log(4 / (n + 1)) if k == 3 else 0.0
+            assert abs(hop["local"] - expected) < 1e-9 and hop["differenceError"] < 1e-9, hop
+        for n, row in enumerate(report["increments"]):
+            assert abs(row["local"] - math.log(4 / (n + 1))) < 1e-9, row
+            shift = sum(h["logReferenceRatio"] for h in hops[4*n:4*n+4])
+            assert abs(row["logFugacityRatio"] - shift) < 1e-12
+        component.pop(move)
+
+    # Nonzero shifts on interior hops exercise raw ratios above one. The
+    # production comparison must consume no random draws and change no weights.
+    component.update(CFCMC_CBMC_SwapProbability=4.0, TranslationProbability=1.0,
+                     FractionalIdentityExchangeProbability=1.5)
+    for key in ("TMMCBiasMethod", "RescaleWangLandauEvery", "TMMCLocalFugacityRefinement"):
+        deck.pop(key)
+    deck.update(NumberOfWindows=3, NumberOfEquilibrationCycles=16000)
+    control, baseline = run("control", dict(deck, TMMCLocalFugacity=False), True)
+    paired, stats = run("paired", deck, True)
+    report, = stats.pop("localFugacity")
+    assert stats == baseline
+    assert any(abs(h["logReferenceRatio"]) > 0.01 for h in report["lambdaIncrements"] if h["lambdaBin"] < 3)
+    for path in (control / "tmmc").glob("*.txt"):
+        assert path.read_bytes() == (paired / "tmmc" / path.name).read_bytes()
+    return {"ideal_links_per_kernel": len(hops), "unchanged_trajectory": True}
+
+
 def parallel_grid(binary, source, modern, work, env):
     """Use an interacting fluid to exercise rescaling of occupied fractional bins."""
     get_deck(work, source, modern, "legacy")
@@ -657,7 +726,15 @@ def parallel_helpers(binary, source, modern, work, env):
         shutil.copyfile(path, mixed / path.name)
     component.update(CFCMC_CBMC_SwapProbability=4.0, FractionalReinsertionProbability=2.0)
     deck.update(NumberOfLambdaBins=6, TMMCTargetRelativeLoadingError=0.00015)
-    return {"integer": integer, "mixed": check_helper_restart(binary, deck, mixed, env)}
+    mixed_result = check_helper_restart(binary, deck, mixed, env)
+    fractional = work.with_name("parallel-helpers-fractional")
+    fractional.mkdir()
+    for path in work.glob("*.json"):
+        shutil.copyfile(path, fractional / path.name)
+    component.pop("SwapProbability")
+    deck["TMMCLocalFugacity"] = True
+    return {"integer": integer, "mixed": mixed_result,
+            "fractional": check_helper_restart(binary, deck, fractional, env)}
 
 
 def check_helper_restart(binary, deck, work, env):
@@ -699,7 +776,8 @@ def main():
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     cases = ("legacy", "fixed", "cbmc-fixed", "mixed", "adaptive", "coordinates", "cation",
-             "parallel-coordinates", "parallel-ideal", "parallel-grid", "parallel-helpers", "parallel-local-fugacity")
+             "parallel-coordinates", "parallel-ideal", "parallel-grid", "parallel-helpers", "parallel-local-fugacity",
+             "parallel-lambda-references")
     parser.add_argument("--cases", nargs="+", choices=cases + ("mbx-fixed", "mbx-mixed", "mbx-cbmc-mixed"),
                         default=cases)
     args = parser.parse_args()
@@ -713,7 +791,9 @@ def main():
     for kind in args.cases:
         work = args.output / kind
         work.mkdir()
-        if kind == "parallel-local-fugacity":
+        if kind == "parallel-lambda-references":
+            results["cases"][kind] = parallel_lambda_references(binary, source, modern, work, env)
+        elif kind == "parallel-local-fugacity":
             results["cases"][kind] = parallel_local_fugacity(binary, source, modern, work, env)
         elif kind == "parallel-helpers":
             results["cases"][kind] = parallel_helpers(binary, source, modern, work, env)

@@ -30,11 +30,11 @@ export struct TransitionMatrix
   bool operator==(TransitionMatrix const&) const = default;
 
   std::vector<double3> cmatrix;        ///< Collection matrix: x=deletion, y=no change, z=insertion.
-  // Production-only f_local/f_reference on every link, including proposals
-  // across both window walls. Row i uses i for deletion and i+1 for insertion.
+  // Local reference multipliers on the flattened chain in refinement or production.
+  // Row i uses i for a downward move and i+1 for an upward move, including walls.
   std::vector<double> localFugacityRatio;
   std::vector<double3> localCMatrix;
-  // Enabled at the start of fresh ParallelTMMC lambda-chain production. Empty for
+  // Used in ParallelTMMC lambda-chain equilibration and production. Empty for
   // integer chains and checkpoints whose earlier trials have no direction counts.
   std::vector<double3> lambdaAttempts;  ///< Down (x) and up (z) trials, including hard rejections.
   void recordLambdaAttempt(std::size_t oldN, std::size_t oldBin, bool up);

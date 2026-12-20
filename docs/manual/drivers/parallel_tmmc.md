@@ -243,6 +243,8 @@ qualification interval. `refinement.lastCoverageCorrection` reports
 the most recent correction, including the link and trial counts.
 The usual support and stability requirements still apply.
 
+Version 15 checkpoints also save the directional trial counts at the
+last local reference adjustment on a fractional chain.
 Version 14 checkpoints preserve progress towards coverage and its timing.
 Version 13 preserves local reference adjustments and the timing of
 coverage corrections. Version 12 retains local statistics and batch
@@ -251,9 +253,10 @@ a fresh pair of batches for unfinished windows.
 
 ### Local fugacity during HybridTM refinement
 
-For integer CBMC or multi-trial CBMC, use the following settings when
-one direction on a link is difficult to estimate at the reference
-pressure. Local refinement defaults to `false`.
+Use the following settings when one direction on a link is difficult
+to estimate at the reference pressure. Local refinement defaults to
+`false`. It supports integer CBMC (including multi-trial) and pure
+CFCMC or CB/CFCMC chains with at least two lambda bins.
 
 ```json
 {
@@ -285,6 +288,8 @@ log ratio differs from the current log ratio by more than 1. This is a
 one-time adjustment for a window with reliable measurements on every
 link. All windows sharing an adjusted link adopt the same ratio and
 start fresh local counts. They retain the learned bias and global counts.
+On a fractional chain the driver also saves the current directional
+trial counts. Only subsequent trials enter the new local averages.
 
 A window joining at the same barrier or still missing reliable
 measurements can inherit a shared ratio and later adjust its own
@@ -295,7 +300,9 @@ saved a batch or frozen its bias prevents changes to its links.
 adjustment while the window was still collecting evidence.
 `refinement.localReferenceAdjustmentCycle` records the window's own
 adjustment. The per-walker `localRefinementRatios` array lists the
-resulting ratios starting at the lower end of that window.
+resulting ratios starting at the lower end of that window. For a
+fractional window these follow the flattened chain in increasing
+order of N and then lambda bin.
 
 For each link the driver uses the rescaling described below under
 “Comparing local and global fugacity estimates”. It tracks the largest
@@ -426,29 +433,39 @@ versions resume with sharing disabled.
 ### Comparing local and global fugacity estimates
 
 Add `"TMMCLocalFugacity": true` to compare two estimators during
-production. The option defaults to `false`. Use integer CBMC or
-multi-trial CBMC swaps for the tracked component. Fractional chains,
-conventional swaps and joint matrices are unsupported. The option
-works with either Wang–Landau or HybridTM.
+production. The option defaults to `false` and works with either
+Wang–Landau or HybridTM. Both local options support integer CBMC
+(including multi-trial) or a CFCMC or CB/CFCMC chain. Mixed direct
+and fractional swaps, conventional swaps and joint matrices are
+unsupported.
 
 At each temperature, the driver pools equilibration counts for each
-link from \f$N\f$ to \f$N+1\f$. With local refinement enabled, it uses
+adjacent pair of states. With local refinement enabled, it uses
 the local counts and converts each increment back to the global
-reference. Otherwise it uses the global counts. The log fugacity ratio
-\f$s_N=\ln(f_N/f_{\rm ref})\f$ is the negative of that increment.
-If either row has fewer than 64 attempts or either transition weight
-is zero, the driver averages the frozen bias differences across windows
+reference. Otherwise it uses the global counts. The log reference shift
+\f$s_i\f$ is the negative of that increment. For an integer swap
+\f$s_i=\ln(f_N/f_{\rm ref})\f$. If either denominator is below 64,
+either transition weight is zero or directional counts are unavailable,
+the driver averages the frozen bias differences across windows
 containing both endpoints. A link without such a window keeps the
 global reference. The driver clips log ratios to the range from −60
 to 60. All overlapping walkers and helpers use the same frozen ratios,
 including proposals across window walls.
 
-Each production proposal contributes to two matrices. For an insertion
-with unbiased Metropolis ratio \f$R\f$, the second matrix records
-\f$\min(1,R\exp(s_N))\f$. For the reverse deletion it records
-\f$\min(1,R_{\rm rev}\exp(-s_N))\f$. Failed proposals contribute a stay.
-The driver subtracts \f$s_N\f$ from each local log probability increment
+Each production proposal contributes to two matrices. For an upward
+step with unbiased Metropolis ratio \f$R\f$, the second matrix records
+\f$\min(1,R\exp(s_i))\f$. For the reverse step it records
+\f$\min(1,R_{\rm rev}\exp(-s_i))\f$. Failed proposals contribute a stay.
+The driver subtracts \f$s_i\f$ from each local log probability increment
 before reconstructing the distribution at the global reference.
+
+On a fractional chain every adjacent pair has a separate shift,
+including the crossing from the last bin to bin zero of the next N.
+For interior lambda hops the shift represents a relative statistical
+weight at fixed N. The physical reservoir fugacity stays constant.
+Both estimators use the same directional proposal counts, including
+hard rejections. An integer increment is the sum of the corrected
+increments along the entire path. It requires support on every link.
 No additional energy calculations or random draws are required.
 Sampling, automatic stopping and the primary isotherm files stay unchanged.
 
@@ -457,8 +474,12 @@ records whether the comparison is enabled. When enabled,
 `output.tmmc.localFugacity` holds one entry per temperature. The
 following quantities use the same production blocks for both estimators.
 
-- `increments` contains the two estimates of each log probability increment
-  at the global reference and the frozen `logFugacityRatio`.
+- `lambdaIncrements` on fractional chains reports paired estimates and
+  errors for every hop. `N` and the zero-based `lambdaBin` identify its
+  lower endpoint. `logReferenceRatio` gives the frozen shift.
+- `increments` contains both estimates of each integer log probability
+  increment at the global reference. The reported `logFugacityRatio`
+  sums the shifts along that path.
 - `equilibrium` contains the loading in molecules per simulation cell at
   each `pressurePa`. Check each estimate's ceiling probability against
   `ceilingProbabilityLimit` before interpreting the high-pressure points.

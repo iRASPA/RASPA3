@@ -147,6 +147,8 @@ export struct WindowTravelTest
   // Largest individual directional contributions since the last matrix reset.
   std::vector<double> maxUp{}, maxDown{};
   std::vector<double> localMaxUp{}, localMaxDown{};
+  // Direction counts at the last local-only recalibration. Global counts keep accumulating.
+  std::vector<double3> localAttemptStart{};
   // Cumulative snapshot and the previous disjoint batch, in chain
   // order. Each link has two weights and two source denominators.
   std::vector<double> batchTotals{}, batchCounts{};
@@ -248,8 +250,8 @@ export struct ParallelTMMC
   ParallelTMMC(System templateSystem, std::vector<double> temperatures,
                ParallelTMMCParameters parameters = {});
 
-  /// Version 14 preserves the refinement coverage progress clock.
-  std::uint64_t versionNumber{14};
+  /// Version 15 preserves directional trial baselines for local lambda refinement.
+  std::uint64_t versionNumber{15};
   std::vector<std::vector<double>> previousSharedIncrements;
   std::vector<std::vector<double>> previousSharedMass;
   std::size_t stableCeilingSince{0};
@@ -442,7 +444,8 @@ export struct ParallelTMMC
   std::vector<double3> productionBlock(std::size_t walker, std::size_t block) const;
   std::vector<double> pooledLogPi(std::size_t temperature, std::optional<std::size_t> block,
                                   bool leaveOut, bool report = false, std::vector<std::size_t>* disagreements = nullptr,
-                                  std::span<const double> localLogRatios = {});
+                                  std::span<const double> localLogRatios = {},
+                                  std::vector<double>* chainIncrements = nullptr);
 
   /**
    * \brief Runs the simulation and the transition-matrix analysis.

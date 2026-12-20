@@ -742,7 +742,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, TransitionMa
     archive >> m.localFugacityRatio;
     archive >> m.localCMatrix;
     if ((!m.localCMatrix.empty() || !m.localFugacityRatio.empty()) &&
-        (m.joint || m.lambdaChain() || m.localCMatrix.size() != m.cmatrix.size() ||
+        (m.joint || !m.directCBMC.empty() || (m.lambdaChain() && m.lambdaAttempts.empty()) ||
+         m.localCMatrix.size() != m.cmatrix.size() || m.cmatrix.size() != m.numberOfChainStates() ||
          m.localFugacityRatio.size() != m.localCMatrix.size() + 1uz ||
          !std::ranges::all_of(m.localFugacityRatio, [](double x) { return isFiniteValue(x) && x > 0.0; })))
       throw std::runtime_error("TransitionMatrix: invalid local fugacity statistics");
