@@ -150,8 +150,15 @@ HybridTM implies shared bias. Its stages apply to integer CBMC and to the
 entire fractional chain. Initialization counts are discarded in both methods.
 
 1. With an automatic single-temperature BET plan and filling scout, the
-   driver inverts the Henry and saturation estimate at half-integer
-   occupancies. Each initial log bias increment is the log fugacity ratio
+   driver inverts a fitted isotherm at half-integer occupancies. With
+   adaptive ceiling scouts it reuses the Henry-knee and high-pressure
+   observations and adds a probe at their geometric mean, limited to
+   5,000 cycles. An unconverged probe receives 25% weight and the
+   Henry–Langmuir prediction supplies the rest. The fit skips out-of-range
+   and non-increasing loadings. These adjusted observations affect only the
+   initial bias. The ceiling uses the original scout measurements.
+   `initialization.seedProbes` and `seedModel` describe the fit.
+   Each initial log bias increment is the log fugacity ratio
    to the reference, clipped to ±16 and distributed evenly over the λ links.
    `initialization.seedLogBiasIncrements` records this starting guess.
    Runs without those data can start from zero.
@@ -169,12 +176,22 @@ entire fractional chain. Initialization counts are discarded in both methods.
    CBMC draw outside the decoupled bin leaves the clock unchanged.
 3. At each pooling barrier the driver sets a reliable link's bias increment
    to the negative pooled log probability increment. Both denominators must
-   reach 64. In each direction the sum of unbiased probabilities must be
-   at least 16 times the largest individual probability. This limits the
-   influence of a rare event even when all probabilities are tiny. A ratio
-   between two and 16 uses the damped update below with the weaker ratio
-   as `m`. The increment itself always uses the original sums. The interval is
+   reach 64. For each direction let `S` be the sum of acceptance probabilities,
+   `Q` the sum of their squares and `M` the largest contribution. The
+   directional support is the smaller of the Kish effective sample size
+   `S²/Q` and `4S/M`. A reliable link needs support of at least 16 in
+   both directions. Thus no observation may contribute more than a quarter
+   of either sum. This measures weight concentration and makes no correction
+   for time correlation. A support between two and 16 uses the damped update
+   below with the weaker support as `m`. The increment itself always uses
+   the original sums. The interval is
    bounded by `TMMCUpdateEvery`, rounded up to cycles at the initial ceiling.
+   During exploration the driver can predict up to four unsampled levels
+   at each edge of a gap. It uses the median of three reliable slopes from
+   the nearest six levels, separately for each λ phase, including the hop
+   that changes molecule count. It clips predictions to ±16 and limits
+   each update to 0.5 log units per level across all phases. Reopened
+   recovery links, refinement and fixed-bias tests skip this prediction.
 4. A final window with reliable links keeps its bias and drops its
    exploration counts. Its new bias uses only overlapping walkers in
    refinement, in a frozen test or already qualified. The exploratory
@@ -209,6 +226,18 @@ entire fractional chain. Initialization counts are discarded in both methods.
    value for a stricter per-link check. If the range of the latest log
    bias correction exceeds `TMMCEquilibrationBiasChange` (default 0.5),
    the driver postpones the crossing test without increasing batch length.
+
+   A second route to the crossing test checks the cumulative bias at the
+   original qualification interval even if the disjoint batches grow.
+   For each state, subtract the last saved bias from the current bias.
+   The maximum difference minus the minimum difference cancels any constant
+   shift. This range must stay at or below 0.25 for two consecutive intervals.
+   Smaller configured window or bias limits also apply. Every interval needs
+   fresh positive weights and at least 64 trials in each direction on every
+   link, full cumulative support and an acceptable current bias correction.
+   Setting a stricter link limit than the window limit requires disjoint
+   batch agreement. Changes in contributors, window bounds or reference
+   weights and crossing failures restart the stability check.
 6. All final windows must pass a frozen crossing test. After a failure
    the driver restarts refinement. If a walker completes fewer than half
    the required crossings or fails at least twice, the driver first
@@ -238,6 +267,9 @@ After equilibration, inspect `output.tmmc.windowTravel[i].refinement` in
   or the window, a large bias correction and a stable comparison.
   For a sampling shortfall, `lastCheck` includes the first failing link,
   directional weights, trial totals and cumulative support.
+- `cumulativeBias` records the snapshot drift, limit, fresh coverage and
+  number of consecutive stable intervals. A `lastCheck.result` of
+  `stationaryBias` means this route allowed a crossing test.
 - `lastComparison` gives the largest absolute increment change and its
   link, the cumulative drift across the window and the bias correction.
   Link indices start at zero at the lower end of the window. For integer
@@ -269,6 +301,10 @@ qualification interval. `exploration.lastCoverageCorrection` and
 in each phase, including the link and trial counts.
 The usual support and stability requirements still apply.
 
+Version 18 checkpoints preserve the saved bias, stability counter,
+directional second moments, seed probes and pinned equilibration helpers.
+On resuming earlier checkpoints, the driver starts new batch comparisons
+and bounds historical second moments using the stored maxima and sums.
 Version 17 checkpoints remember which links received a provisional
 reference correction. Version 16 and later restore the saved refinement tolerances. Earlier
 checkpoints use the new defaults. On restart, the driver caps any longer
@@ -302,7 +338,7 @@ can start local refinement after one qualification interval. Each row
 of its own matrix must have at least 64 trials. Each pooled link needs
 positive weights and denominators of at least 64 in both directions.
 The driver discards exploration counts at handoff. Fresh local counts
-must meet the full support and batch stability criteria before the
+must meet the full support and refinement stability criteria before the
 fixed-bias crossing test.
 
 The first final window to enter refinement sets one ratio per interior
@@ -413,7 +449,14 @@ the budget, and pairs and triples after one quarter.
 Each child inherits the corresponding part of its parent's bias and the
 current Wang–Landau step. Counts, flatness histograms and crossing tests
 restart on the new bounds. Splits divide walkers as evenly as possible.
-The driver retries a split if the configurations do not fit the children.
+For HybridTM parents spanning at least 16 molecule increments, the
+driver tries to keep each child's share of the span within ten percentage
+points of its share of walkers, allowing for overlap and rounding. If the
+current configurations prevent such a split, it prepares copies by growing
+or removing molecules, restoring fractional coupling, relaxing the packing
+and rebuilding energy and neighbor data. If a placement fails, it keeps
+the original configurations and uses a feasible split or retries later.
+`windowSplits[].preparedWalkers` counts the prepared configurations.
 
 When adapting the filling ceiling the driver retains two groups in the
 high-density tail until the ceiling stabilizes or the pair deadline.
@@ -463,6 +506,18 @@ entry gives the final bounds, step and last test's `qualification`
 (`pooled`, `Wang-Landau` or `none`). In production `wangLandau.targetMet`
 reports the actual comparison with the target. A walker can have
 `targetMet` false and `passedWithPooledBias` true.
+
+With HybridTM and `TMMCAdaptiveWalkers`, a qualified walker can lend its
+idle thread to a final window that is still exploring or refining. Its
+own configuration remains parked. Each helper samples a private copy
+with an independent random stream. It receives the target's current bias
+at every barrier, including checkpoints between pooled bias updates.
+Its transition weights, directional trials, maxima and second
+moments merge into the target before each update. This keeps the list of
+overlapping contributors unchanged. Assignments stay pinned until a test
+starts, the window or grid changes, or the slot is needed again. Only the
+primary walker takes the frozen crossing test. Assignment events appear
+in `output.tmmc.equilibrationHelpers`.
 
 Production uses one walker per final window with its tested bias frozen
 and fresh statistics. `output.tmmc.productionWindows` lists the bounds in
@@ -806,6 +861,12 @@ path when charges are enabled. Set
 `TMMCOptimizeLambda` to false to keep a uniform λ grid throughout the run.
 ParallelTMMC occupancy scouts use the same initial physical grid, with
 ordinary grand-canonical λ sampling and no transition-matrix weights.
+
+For neutral argon, `NumberOfLambdaBins: 6` gives five coupling intervals
+and one additional step to change the integer loading. Compare with ten
+bins at the same seed and move probabilities. Check bidirectional support,
+crossing failures and production errors together. Fewer steps can reduce
+travel time, but wider intervals can reduce acceptance.
 
 For three or more bins the driver can adjust the grid three times in early
 equilibration. The first check occurs after `RescaleWangLandauEvery` cycles

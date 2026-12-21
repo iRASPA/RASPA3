@@ -149,10 +149,20 @@ export struct WindowTravelTest
   // Largest individual directional contributions since the last matrix reset.
   std::vector<double> maxUp{}, maxDown{};
   std::vector<double> localMaxUp{}, localMaxDown{};
+  // Directional second moments of the same probabilities as the collection rows.
+  std::vector<double3> squares{}, localSquares{};
+  std::vector<double> savedBias{}, stabilityTotals{};
+  std::size_t stabilityCycle{}, stableIntervals{};
+  void resetStability()
+  {
+    savedBias.clear();
+    stabilityTotals.clear();
+    stabilityCycle = stableIntervals = 0uz;
+  }
   // Direction counts at the last local-only recalibration. Global counts keep accumulating.
   std::vector<double3> localAttemptStart{};
   // Cumulative snapshot and the previous disjoint batch, in chain
-  // order. Each link has two weights and two source denominators.
+  // order. Each link has two weights, two source denominators and two second moments.
   std::vector<double> batchTotals{}, batchCounts{};
   std::size_t batchDuration{0};
   bool batchDisagreed{false};
@@ -252,8 +262,8 @@ export struct ParallelTMMC
   ParallelTMMC(System templateSystem, std::vector<double> temperatures,
                ParallelTMMCParameters parameters = {});
 
-  /// Version 17 preserves provisional local reference corrections.
-  std::uint64_t versionNumber{17};
+  /// Version 18 preserves directional moments, bias snapshots, scout inputs and pinned helpers.
+  std::uint64_t versionNumber{18};
   std::vector<std::vector<double>> previousSharedIncrements;
   std::vector<std::vector<double>> previousSharedMass;
   std::size_t stableCeilingSince{0};
@@ -318,6 +328,14 @@ export struct ParallelTMMC
     std::size_t series{};  ///< One-based index, zero until the first retained snapshot.
   };
   std::vector<ProductionHelper> helpers;
+  // Separate trajectories, pinned until the target starts its independent test.
+  std::vector<ProductionHelper> equilibrationHelpers;
+  std::vector<SimulatedIsothermPoint> seedProbes;
+  void scheduleEquilibrationHelpers(std::size_t cycle);
+  void collectEquilibrationHelpers();
+  void performEquilibrationHelperCycle(ProductionHelper& helper);
+  bool sampleEquilibration(System& system, RandomNumber& rng, std::size_t selected, std::size_t& fractional,
+                           std::size_t block, std::optional<std::size_t> primary, WindowTravelTest* test);
   // Chronological raw counts per helper trajectory. Only full batches
   // following a separate fixed-bias crossing test contribute to the estimator.
   std::vector<std::size_t> helperTargets;

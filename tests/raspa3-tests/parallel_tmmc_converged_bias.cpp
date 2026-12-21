@@ -1293,6 +1293,111 @@ TEST(TMMC_HYBRID, coverage_and_bounded_fallback_release_parent_windows)
   }
 }
 
+TEST(TMMC_HYBRID, balanced_split_requires_room_for_both_children_and_overlap)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_tight_split"));
+  auto p = makeParameters();
+  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.numberOfEquilibrationCycles = 1000000;
+  for (const auto groups : {14uz, 15uz, 16uz})
+  {
+    p.numberOfWindows = groups;
+    auto system = makeSwappingSystem();
+    system.tmmc.maxMacrostate = 20;
+    ParallelTMMC driver(system, {300.0}, p);
+    driver.setup();
+    driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    ASSERT_EQ(driver.systems.size(), groups);
+    driver.windowTravelTests.resize(groups);
+    // Put every group in the same 16-increment parent at the dilute wall.
+    auto& parent = driver.systems.front();
+    parent.tmmc.maxMacrostate = 16;
+    parent.tmmc.initialize();
+    for (std::size_t i = 1; i < groups; ++i) driver.systems[i] = parent;
+    driver.refineWindows(20000);
+    // Fourteen groups leave exactly one feasible cut. More cannot split.
+    EXPECT_EQ(driver.systems.front().tmmc.maxMacrostate, groups == 14uz ? 9uz : 16uz);
+    EXPECT_EQ(driver.systems.back().tmmc.minMacrostate, groups == 14uz ? 7uz : 0uz);
+  }
+}
+
+TEST(TMMC_HYBRID, balanced_split_prepares_wide_children_and_pins_helpers_until_testing)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_balanced"));
+  auto p = makeParameters();
+  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.adaptiveWalkers = true;
+  p.numberOfEquilibrationCycles = 1000000;
+  for (bool fractional : {false, true})
+  {
+    auto system = makeSwappingSystem(0, fractional);
+    system.tmmc.maxMacrostate = 40;
+    ParallelTMMC driver(system, {300.0}, p);
+    driver.setup();
+    driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    driver.windowTravelTests.resize(2);
+    // Both walkers start at the dilute wall.
+    driver.refineWindows(20000);
+    auto& lower = driver.systems[0].tmmc;
+    auto& higher = driver.systems[1];
+    auto& m = higher.tmmc;
+    EXPECT_LE(lower.maxMacrostate, 25uz);
+    EXPECT_GE(m.minMacrostate, 15uz);
+    ASSERT_EQ(lower.maxMacrostate, m.minMacrostate + 2uz);
+    EXPECT_EQ(higher.numberOfIntegerMoleculesPerComponent[0], m.minMacrostate);
+    EXPECT_TRUE(std::ranges::all_of(m.cmatrix, [](const auto& row) { return row == double3{}; }));
+    EXPECT_FALSE(driver.windowTravelTests[1].refining);
+    driver.windowTravelTests[0].passed = driver.windowTravelTests[0].biasHeld = true;
+    const auto frozen = lower.bias;
+    driver.scheduleEquilibrationHelpers(20000);
+    ASSERT_EQ(driver.equilibrationHelpers.size(), 1uz);
+    auto& helper = driver.equilibrationHelpers.front();
+    EXPECT_EQ(helper.slot, 0uz);
+    EXPECT_EQ(helper.target, 1uz);
+    EXPECT_NE(helper.rng, driver.randoms[1]);
+    for (int i = 0; i < 5; ++i) driver.performEquilibrationHelperCycle(helper);
+    auto counts = helper.system.tmmc.cmatrix;
+    auto squares = helper.travel.squares;
+    ASSERT_FALSE(squares.empty());
+    EXPECT_TRUE(std::ranges::any_of(counts, [](const auto& row) { return row.x + row.y + row.z > 0.0; }));
+    const auto rng = helper.rng;
+    driver.collectEquilibrationHelpers();
+    driver.scheduleEquilibrationHelpers(20100);
+    ASSERT_EQ(driver.equilibrationHelpers.size(), 1uz);
+    EXPECT_EQ(driver.equilibrationHelpers.front().rng, rng);
+    EXPECT_EQ(m.cmatrix, counts);
+    EXPECT_EQ(driver.windowTravelTests[1].squares, squares);
+    EXPECT_EQ(lower.bias, frozen);
+    // Checkpoint between pooling updates while the owner is exploring.
+    // No scheduling call should be needed to make the helper restartable.
+    driver.performWalkerCycle(1, driver.simulationStage, 0, 20101);
+    ASSERT_NE(driver.equilibrationHelpers.front().system.tmmc.bias, m.bias);
+    driver.performEquilibrationHelperCycle(driver.equilibrationHelpers.front());
+    driver.collectEquilibrationHelpers();
+    EXPECT_EQ(driver.equilibrationHelpers.front().system.tmmc.bias, m.bias);
+    const auto checkpointRng = driver.equilibrationHelpers.front().rng;
+    {
+      std::ofstream out("pinned.bin", std::ios::binary);
+      Archive<std::ofstream> archive(out);
+      archive << driver;
+    }
+    ParallelTMMC restored(system, {300.0}, p);
+    {
+      std::ifstream in("pinned.bin", std::ios::binary);
+      Archive<std::ifstream> archive(in);
+      archive >> restored;
+    }
+    ASSERT_EQ(restored.equilibrationHelpers.size(), 1uz);
+    EXPECT_EQ(restored.equilibrationHelpers.front().rng, checkpointRng);
+    EXPECT_EQ(restored.equilibrationHelpers.front().system.tmmc.bias, restored.systems[1].tmmc.bias);
+    EXPECT_EQ(restored.systems[1].tmmc.bias, m.bias);
+    restored.windowTravelTests[1].startTest(10000);
+    restored.scheduleEquilibrationHelpers(20200);
+    EXPECT_TRUE(restored.equilibrationHelpers.empty());
+    EXPECT_EQ(restored.windowTravelTests[1].crossings, 0uz);
+    EXPECT_FALSE(restored.windowTravelTests[1].passed);
+  }
+}
+
 TEST(TMMC_HYBRID, singleton_exploration_is_bounded_between_bias_updates)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_exploration_limit"));
