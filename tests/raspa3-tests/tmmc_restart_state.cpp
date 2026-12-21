@@ -1215,6 +1215,39 @@ TEST(TMMC_HYBRID, persistent_drift_slides_at_the_batch_cap)
   EXPECT_FALSE(test.passed);
 }
 
+TEST(TMMC_HYBRID, recovery_requires_both_directions_before_seeding_local_refinement)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 1;
+  p.windowTestCycles = 10000;
+  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.localFugacityRefinement = true;
+  ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(1);
+  auto& m = driver.systems.front().tmmc;
+  auto& test = driver.windowTravelTests[0];
+  test.recoveryLink = 0uz;
+  test.cycles = p.windowTestCycles;
+  std::ranges::fill(m.cmatrix, double3(100, 100, 100));
+  m.bias[0] = 8.6;
+  m.cmatrix[0] = double3(100, 200, 0);
+  driver.updateSharedBias(10000);
+  ASSERT_FALSE(test.refining);
+  ASSERT_TRUE(test.recoveryLink);
+  EXPECT_NEAR(m.bias[1] - m.bias[0], -8.6, 1.e-12);
+
+  // Local refinement can start on sparse global support. The measured
+  // slope replaces the split, but still needs fresh local certification.
+  m.cmatrix[0] = double3(100, 199, 1);
+  driver.updateSharedBias(10100);
+  ASSERT_TRUE(test.refining);
+  EXPECT_FALSE(test.recoveryLink);
+  EXPECT_FALSE(test.biasHeld);
+  EXPECT_NEAR(m.bias[1] - m.bias[0], std::log(100.0), 1.e-12);
+  EXPECT_NEAR(m.localFugacityRatio[1], 100.0, 1.e-10);
+  EXPECT_EQ(m.cmatrix[0].z, 0.0);
+}
+
 TEST(TMMC_HYBRID, sparse_global_support_can_start_but_never_certify_local_refinement)
 {
   ParallelTMMCParameters p;

@@ -1380,6 +1380,18 @@ namespace
 {
 constexpr double reliableMass = 16.0;
 
+// Both the barrier and the exploration bound must use the same cadence.
+// TMMCUpdateEvery counts steps, rounded up to cycles at the initial ceiling.
+std::size_t hybridSyncInterval(const ParallelTMMC& driver, std::size_t cycles)
+{
+  const auto interval = std::min(driver.rescaleWangLandauEvery, std::max(1uz, cycles / 16uz));
+  const auto every = driver.systems.front().tmmc.updateTMEvery;
+  if (!every) return interval;
+  const auto steps = std::max(
+      1uz, driver.nitrogenBETFillingCeiling ? driver.nitrogenBETFillingCeiling->maxMacrostate : driver.maxMacrostate);
+  return std::min(interval, 1uz + (every - 1uz) / steps);
+}
+
 // The held-bias histogram measures the residual nonuniformity of the walk.
 // Take half a log-histogram step, with a pseudocount to bound the change
 // even for an unvisited bin. Wang-Landau then resumes before another test.
@@ -1405,6 +1417,13 @@ void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stag
 {
   System& system = systems[walkerId];
   RandomNumber& rng = randoms[walkerId];
+
+  // Budget the exploration tilt over all possible attempts between barriers.
+  // Use the live cycle length, which can change after a ceiling resize.
+  const double intervalSteps = hybridTM && stage == SimulationStage::Equilibration
+                                   ? static_cast<double>(hybridSyncInterval(*this, numberOfEquilibrationCycles)) *
+                                         static_cast<double>(numberOfStepsPerCycle)
+                                   : 1.0;
 
   // every walker is self-contained; the Gibbs-style moves that need a partner system are not
   // supported by this driver
@@ -1510,7 +1529,7 @@ void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stag
         else if (tested && attempted && !windowTravelTests[walkerId].refining)
         {
           // Penalize a connected segment as a unit. Its measured internal slopes
-          // remain intact. Dividing by the length targets equal visits per state.
+          // remain intact. Scale by segment length before applying the bounds.
           auto& m = system.tmmc;
           auto& test = windowTravelTests[walkerId];
           const auto t = walkerId / walkersPerTemperature();
@@ -1532,10 +1551,13 @@ void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stag
             if (hi - lo + 1uz < m.bias.size())
             {
               const double t0 = 64.0 * static_cast<double>(m.bias.size());
-              // Exploration counts are discarded. Keep enough gain to escape a
-              // long segment even after millions of attempts at a bottleneck.
-              const double gain = std::max(0.05, t0 / (t0 + static_cast<double>(++test.explorationAttempts)));
-              for (auto k = lo; k <= hi; ++k) m.bias[k] -= gain / static_cast<double>(hi - lo + 1uz);
+              // Keep a small late push even for a long trapped segment. A
+              // singleton visited at every step can lose at most two log
+              // units before the next pooled update, including after reheating.
+              const double gain = t0 / (t0 + static_cast<double>(++test.explorationAttempts));
+              const double penalty =
+                  std::clamp(gain / static_cast<double>(hi - lo + 1uz), 0.1 / intervalSteps, 2.0 / intervalSteps);
+              for (auto k = lo; k <= hi; ++k) m.bias[k] -= penalty;
             }
           }
         }
@@ -2821,7 +2843,17 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
       }
       bool stable = !hybridTM && previous.size() == links.size();
       bool hasEstimate = false;
-      bool complete = true;
+      // A rare reverse move can dominate the global estimate even after
+      // extensive exploration. Require coverage before starting a fresh
+      // local measurement, then enforce full support on that measurement.
+      const bool localCoverage = localFugacityRefinement && !refining && !parent &&
+                                 test.cycles >= qualificationInterval &&
+                                 std::ranges::all_of(window, &PooledLink::supported) &&
+                                 std::ranges::all_of(m.cmatrix, [](const auto& row) { return rowTotal(row) >= 64.0; });
+      const bool enterRefinement =
+          hybridTM && !parent && !refining && (!test.recoveryLink || test.cycles >= windowTestCycles) &&
+          (localCoverage || std::ranges::all_of(window, [](const PooledLink& link)
+                                                { return link.supported() && link.support() >= reliableMass; }));
       // Qualification above the WL target requires new information across
       // the entire window. A gap or a stationary, stale pool is insufficient.
       bool pooledReady = stable && lastMass.size() == links.size();
@@ -2833,8 +2865,7 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
         correction[j + 1uz] = correction[j];
         const auto& link = window[j];
         const double strength = link.supported() ? link.support() : 0.0;
-        complete = complete && strength >= reliableMass;
-        if (checkCoverage && std::min(link.forwardTotal, link.reverseTotal) < 64.0 &&
+        if (checkCoverage && !enterRefinement && std::min(link.forwardTotal, link.reverseTotal) < 64.0 &&
             std::max(link.forwardTotal, link.reverseTotal) >= 64.0)
         {
           // The row totals count swap trials from the two endpoints.
@@ -2865,13 +2896,15 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
             pooledReady = maximumChange - minimumChange <= poorlyConvergedIncrementError;
           }
         }
-        // Retain the exploratory slope across a gap in the measured chain.
-        // Preserve the recovered slope through handoff. Fresh refinement
-        // samples replace it once that window has restarted its counters.
-        if (strength < 2.0 || test.recoveryLink == j) continue;
+        // Keep the split open while exploring. Both handoff paths require
+        // bidirectional measurements. Restore the measured slope at the
+        // reopened link before clearing the only counts that can repair it.
+        const bool reopened = test.recoveryLink == j;
+        if (reopened ? !enterRefinement : strength < 2.0) continue;
         hasEstimate = true;
-        const double weight = hybridTM && strength >= reliableMass ? 1.0 : 0.5 * strength / (strength + reliableMass);
         const double current = m.bias[j + 1uz] - m.bias[j];
+        const double weight =
+            hybridTM && (strength >= reliableMass || reopened) ? 1.0 : 0.5 * strength / (strength + reliableMass);
         correction[j + 1uz] += weight * (-link.increment() - current);
       }
 
@@ -2887,15 +2920,7 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
         ++updated;
       }
 
-      // A rare reverse move can dominate the global estimate even after
-      // extensive exploration. Require coverage before starting a fresh
-      // local measurement, then enforce full support on that measurement.
-      const bool localCoverage = localFugacityRefinement && !refining && !parent &&
-                                 test.cycles >= qualificationInterval &&
-                                 std::ranges::all_of(window, &PooledLink::supported) &&
-                                 std::ranges::all_of(m.cmatrix, [](const auto& row) { return rowTotal(row) >= 64.0; });
-      if (hybridTM && !parent && (complete || localCoverage) && !refining &&
-          (!test.recoveryLink || test.cycles >= windowTestCycles))
+      if (enterRefinement)
       {
         // Keep the learned bias. Do not certify a final window using the
         // configurations that initially filled it, including a failed test.
@@ -3941,17 +3966,10 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
   // Three early chances to learn the grid. All workers use the same absolute
   // cycle numbers on a restart, with at least half the stage left to re-equilibrate.
   // Short cooperative runs still need barriers for splitting and comparing biases.
-  auto syncEvery = automatic && sharedBias
-                             ? std::min(rescaleWangLandauEvery, std::max(1uz, numberOfCycles / 16uz))
-                             : rescaleWangLandauEvery;
-  const auto wlInterval = syncEvery;
-  if (automatic && hybridTM && systems.front().tmmc.updateTMEvery)
-  {
-    // Use the initial range to retain the same cadence after a ceiling resize or restart.
-    const auto steps = std::max(1uz, nitrogenBETFillingCeiling ? nitrogenBETFillingCeiling->maxMacrostate
-                                                             : maxMacrostate);
-    syncEvery = std::min(syncEvery, 1uz + (systems.front().tmmc.updateTMEvery - 1uz) / steps);
-  }
+  const auto wlInterval = automatic && sharedBias
+                              ? std::min(rescaleWangLandauEvery, std::max(1uz, numberOfCycles / 16uz))
+                              : rescaleWangLandauEvery;
+  const auto syncEvery = automatic && hybridTM ? hybridSyncInterval(*this, numberOfCycles) : wlInterval;
   const auto interval = std::min(wlInterval, numberOfCycles / 8uz);
   const bool tuneGrid = stage == SimulationStage::Equilibration && optimizeLambda &&
                         systems.front().tmmc.lambdaBinCount() >= 3uz && interval != 0uz;

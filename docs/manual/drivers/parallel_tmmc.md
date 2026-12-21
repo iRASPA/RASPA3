@@ -156,11 +156,15 @@ entire fractional chain. Initialization counts are discarded in both methods.
    `initialization.seedLogBiasIncrements` records this starting guess.
    Runs without those data can start from zero.
 2. During exploration, each tracked swap attempt, including a rejection,
-   lowers the occupied state's bias. For a window of `S` states the gain
-   after `t` exploration attempts is `max(0.05, 64S/(64S+t))`. The floor
-   keeps the bias moving across gaps even on long chains. States joined
-   by reliable links share this penalty equally, preserving their internal
-   slopes. The penalty stops when refinement begins.
+   lowers the bias of the occupied segment. Reliable links join states
+   into a segment. All `L` states in that segment receive the same penalty,
+   preserving the measured slopes. For a window of `S` states and `t`
+   exploration attempts, the penalty per state is `64S / ((64S + t) L)`,
+   clamped to `[0.1 / M, 2 / M]`. Here `M` is the number of MC steps per
+   pooling interval, using the current cycle length. This keeps a small
+   late push while limiting exploration to two log units per state per
+   interval, even if every step visits the same isolated state. Exploration
+   stops once all states are connected or refinement begins.
    Multi-trial CBMC counts toward the clock. In a mixed run a direct
    CBMC draw outside the decoupled bin leaves the clock unchanged.
 3. At each pooling barrier the driver sets a reliable link's bias increment
@@ -212,7 +216,10 @@ entire fractional chain. Initialization counts are discarded in both methods.
    (one added to each count). Exploration continues across that link for
    at least the initial test duration and until all links have sufficient
    support for refinement. The driver caps the exploration clock at
-   `256S`, restoring a gain of approximately 0.2 or higher.
+   `256S`. The same per-interval limit applies during recovery. Before
+   clearing the exploration counts, the driver restores the reopened
+   link's bias increment from the measured forward and reverse rates.
+   Fresh refinement samples must still pass the usual stability checks.
    `biasRecoveries.reopenedLink` gives the zero-based local chain link.
    Retry durations are capped at twice the initial test length.
 

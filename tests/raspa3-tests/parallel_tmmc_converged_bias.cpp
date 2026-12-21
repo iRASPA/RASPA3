@@ -1293,6 +1293,34 @@ TEST(TMMC_HYBRID, coverage_and_bounded_fallback_release_parent_windows)
   }
 }
 
+TEST(TMMC_HYBRID, singleton_exploration_is_bounded_between_bias_updates)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_exploration_limit"));
+  auto p = makeParameters();
+  p.numberOfWindows = 1;
+  p.numberOfEquilibrationCycles = 1000000;
+  p.tmmcUpdateEvery = 10000;
+  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  auto system = makeSwappingSystem();
+  system.tmmc.maxMacrostate = 158;
+  ParallelTMMC driver(system, {300.0}, p);
+  driver.setup();
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(1);
+  driver.numberOfStepsPerCycle = 158;
+  auto& bias = driver.systems.front().tmmc.bias;
+  // Keep the walker at N=0, with no reliable links. The first pooling
+  // barrier is at ceil(10000 / 158) = 64 cycles.
+  std::ranges::fill(bias, -100.0);
+  bias.front() = 0.0;
+  for (std::size_t cycle = 1; cycle <= 64; ++cycle) driver.performWalkerCycle(0, driver.simulationStage, 0, cycle);
+  const auto attempts = driver.windowTravelTests.front().explorationAttempts;
+  ASSERT_GT(attempts, 1000uz);
+  EXPECT_NEAR(bias.front(), -2.0 * static_cast<double>(attempts) / (64 * 158), 1.e-12);
+  EXPECT_GE(bias.front(), -2.0 - 1.e-12);
+  EXPECT_EQ(bias[1], -100.0);
+}
+
 TEST(TMMC_HYBRID, late_exploration_retains_gain_and_preserves_segment_slopes)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_late_exploration"));
@@ -1318,7 +1346,11 @@ TEST(TMMC_HYBRID, late_exploration_retains_gain_and_preserves_segment_slopes)
     penalty += before[i] - bias[i];
     if (i && i != 4uz) EXPECT_NEAR(bias[i] - bias[i - 1], before[i] - before[i - 1], 1.e-12);
   }
-  EXPECT_NEAR(penalty, 0.05 * static_cast<double>(test.explorationAttempts - 100000000uz), 1.e-12);
+  // Three cycles per update (50 / 16), 32 steps per cycle. Each attempt
+  // shifts all four or five states of the visited segment by the floor.
+  const double perState = 0.1 * static_cast<double>(test.explorationAttempts - 100000000uz) / (3 * 32);
+  EXPECT_GE(penalty, 4.0 * perState - 1.e-12);
+  EXPECT_LE(penalty, 5.0 * perState + 1.e-12);
   const auto explored = bias;
   test.refining = true;
   driver.performWalkerCycle(0, driver.simulationStage, 0, 2);
@@ -1416,9 +1448,17 @@ TEST(TMMC_HYBRID, recovery_keeps_pushing_until_other_links_are_ready)
   driver.performWalkerCycle(0, driver.simulationStage, 0, 2);
   EXPECT_GT(test.explorationAttempts, 0uz);
   std::ranges::fill(m.cmatrix, double3(100, 100, 100));
+  // The split carries a spurious -8.6 slope. The measured forward and
+  // reverse probabilities are 50/300 and 100/300, respectively.
+  std::ranges::fill(m.bias, -8.6);
+  m.bias.front() = 0.0;
+  m.cmatrix[0] = double3(100, 150, 50);
   driver.updateSharedBias(2);
   EXPECT_TRUE(test.refining);
   EXPECT_FALSE(test.recoveryLink);
+  EXPECT_NEAR(m.bias[1] - m.bias[0], std::log(2.0), 1.e-12);
+  EXPECT_NEAR(m.bias.back() - m.bias[1], 0.0, 1.e-12);
+  EXPECT_EQ(m.cmatrix[0].z, 0.0);
 }
 
 TEST(TMMC_HYBRID, reheats_partial_traps_but_allows_one_near_miss)
