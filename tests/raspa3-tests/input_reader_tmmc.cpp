@@ -902,6 +902,10 @@ TEST(INPUT_READER, wham_tolerance_defaults_and_accepts_override)
   {
     ScopedCurrentPath currentPath(workspace.path());
     InputReader reader(temporaryDefault.path().filename().string());
+    EXPECT_TRUE(reader.wham.adaptiveLadder);
+    EXPECT_TRUE(reader.wham.optimizeLambda);
+    EXPECT_FALSE(reader.wham.automaticProduction);
+    EXPECT_FALSE(reader.wham.vaporRoot);
     EXPECT_DOUBLE_EQ(reader.whamTolerance, 1.0e-6);
     EXPECT_EQ(reader.whamMaximumIterations, 1000000uz);
     EXPECT_EQ(reader.betScoutMaximumCycles, 15000uz);
@@ -910,9 +914,25 @@ TEST(INPUT_READER, wham_tolerance_defaults_and_accepts_override)
   input["WHAMTolerance"] = 1.0e-5;
   input["WHAMIterations"] = 500000;
   input["BETScoutMaximumCycles"] = 30000;
+  input["NumberOfThreads"] = 2;
+  input["NumberOfEquilibrationCycles"] = "auto";
+  input["NumberOfProductionCycles"] = "auto";
+  input["WHAMMaximumProductionCycles"] = 40000;
+  input["WHAMTargetRelativeError"] = 0.02;
+  input["WHAMAdaptivePressureLadder"] = false;
+  input["WHAMOptimizeLambda"] = false;
+  input["WHAMEOSRoot"] = "Vapor";
   TemporaryInput temporaryOverride(std::move(input), "wham_tol_override", workspace.path());
   ScopedCurrentPath currentPath(workspace.path());
   InputReader reader(temporaryOverride.path().filename().string());
+  EXPECT_TRUE(reader.automaticEquilibration);
+  EXPECT_TRUE(reader.wham.automaticProduction);
+  EXPECT_EQ(reader.numberOfProductionCycles, 40000uz);
+  EXPECT_DOUBLE_EQ(reader.wham.targetRelativeError, 0.02);
+  EXPECT_EQ(reader.wham.threads, 2uz);
+  EXPECT_TRUE(reader.wham.vaporRoot);
+  EXPECT_FALSE(reader.wham.optimizeLambda);
+  EXPECT_FALSE(reader.wham.adaptiveLadder);
   EXPECT_DOUBLE_EQ(reader.whamTolerance, 1.0e-5);
   EXPECT_EQ(reader.whamMaximumIterations, 500000uz);
   EXPECT_EQ(reader.betScoutMaximumCycles, 30000uz);
@@ -2345,4 +2365,35 @@ TEST(INPUT_READER_TMMC, parallel_adaptive_controls_and_decoupled_cbmc)
   }
   input["Components"][0]["SwapConventionalProbability"] = 1.0;
   EXPECT_FALSE(refusalOf(input, "unsupported_mix", workspace.path()).empty());
+}
+
+TEST(INPUT_READER, wham_rejects_invalid_ladder_and_stopping_options)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  auto input = nlohmann::json::parse(input_reader_fixtures::kTmmcSimulationJson);
+  input["SimulationType"] = "ReweightedHistogram";
+  input["ComputeBET"] = true;
+  input["Components"][0]["CreateNumberOfMolecules"] = 0;
+  setBETProbeProperties(input["Components"][0]);
+  auto reject = [&](std::string key, nlohmann::json value)
+  {
+    auto invalid = input;
+    invalid[key] = value;
+    TemporaryInput file(std::move(invalid), key, workspace.path());
+    EXPECT_THROW(InputReader reader(file.path().filename().string()), std::runtime_error) << key;
+  };
+  input["NumberOfProductionCycles"] = 10000;
+  reject("WHAMMaximumProductionCycles", 20000);
+  reject("WHAMTargetRelativeError", 0.02);
+  input["NumberOfProductionCycles"] = "auto";
+  reject("WHAMTargetRelativeError", 0.0);
+  reject("WHAMTargetRelativeError", 1.0);
+  reject("WHAMMaximumProductionCycles", 0);
+  input["NumberOfBlocks"] = 5;
+  reject("WHAMMaximumProductionCycles", 9);
+  reject("WHAMAdaptivePressureLadder", "true");
+  reject("WHAMOptimizeLambda", 0);
+  reject("WHAMEOSRoot", "Liquid");
+  reject("NumberOfThreads", 0);
 }

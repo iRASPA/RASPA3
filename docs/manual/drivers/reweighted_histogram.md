@@ -92,10 +92,12 @@ multistate Bennett acceptance ratio (MBAR).
 
 ## Solving the equations
 
-The equations are solved by iteration: start from a guess for the \f$g_i\f$, compute
-\f$\Omega\f$ from the first equation, compute new \f$g_i\f$ from the second,
-and repeat until the largest change of any \f$g_i\f$ is below a tolerance.
-Everything is done with logarithms,
+The solver estimates the initial \f$g_i\f$ by integrating the sampled
+mean loading and energy along the replica grid. Each new temperature row
+starts from the preceding sampled temperature at the same pressure. The
+integration then follows the pressure ladder. At each iteration the solver
+computes \f$\Omega\f$ from the first equation and tests how closely the
+current \f$g_i\f$ satisfy the second. It evaluates the sums in log space,
 
 \f[
 \ln\Omega(N,U) = \ln M(N,U) - \ln\sum_i n_i\; e^{\,g_i - \beta_i U + N\ln(\beta_i f_i)} ,
@@ -104,9 +106,63 @@ Everything is done with logarithms,
 with \f$M = \sum_i H_i\f$, because the terms span hundreds of orders of
 magnitude; the sums are log-sum-exp operations. Only differences of the
 \f$g_i\f$ are determined, since \f$\Omega\f$ has an arbitrary overall
-constant. The plain iteration converges slowly when the runs overlap poorly,
-because information then travels only one grid point per iteration; the
-tolerance and the maximum number of iterations are input keys.
+constant. The driver fixes the first sampled free energy to zero. A damped
+Newton step uses the curvature of the WHAM likelihood on the remaining
+sampled states. If the curvature matrix is ill-conditioned, the step fails to
+decrease the objective, or there are more than 128 free variables, the solver
+uses the fixed-point update. Both paths test the same fixed-point residual.
+
+When every sampled and requested temperature is the same, the Boltzmann
+factor cancels at each energy. The solver combines all samples at a given
+\f$N\f$, retaining the weighted energy sum at each count for the heat of
+adsorption. The density-of-states file retains its energy bins. A different
+requested temperature activates the full \f$(N,U)\f$ calculation.
+
+## Automatic BET ladders
+
+WHAM starts an automatic pressure ladder from the Henry and saturation
+scouts. With `"WHAMAdaptivePressureLadder"` enabled, swaps in the second
+half of initialization supply a second estimate of where the ladder needs more replicas.
+Each pair contributes a distance
+\f$\sqrt{-\ln[(a+0.5)/(m+1)]}\f$ for \f$a\f$ accepted swaps in \f$m\f$
+attempts. WHAM places interior points at equal cumulative distances in log
+pressure, moves three quarters of the way there, and limits each gap to twice
+the uniform log spacing. This heuristic requires a single temperature,
+at least three pressures, at least 32 attempts per pair and a nonzero
+equilibration stage. For example, with a swap sweep every ten cycles, 1280
+initialization cycles give each pair 32 attempts in the second half.
+The log explains when too few attempts prevent adjustment. Check the
+production overlaps even after adjustment.
+
+The pressures stay fixed throughout equilibration and production.
+`wham/isotherm_ladder.reweighted_histogram.txt` describes the initial fit.
+`wham/production_ladder.reweighted_histogram.txt` gives the final pressure
+and fugacity of each replica. Replica filenames retain the initial pressures
+so that a restart appends to the same files.
+
+## Automatic run lengths
+
+Automatic equilibration compares successive loading batches across all
+replicas. Eight subblock means per batch estimate the uncertainty of the
+difference. The tolerance is the largest of three standard errors, 1% of the
+current mean and 0.25 molecule. Two comparisons must pass in succession.
+The top pressure must show occupancy in at least one of the two batches.
+A converged saturation scout also supplies a lower bound of half its mean
+loading at the top of the automatic ladder. Fractional moves still require
+convergence of their lambda bias.
+
+Automatic production schedules at least two checks. For short runs they
+fall at the midpoint (rounded up) and the last cycle. Each check writes
+one summary line. The final analysis includes the full WHAM diagnostics.
+WHAM reuses all samples at each check, grouping them into
+contiguous blocks of similar duration. Every replica must contribute to every
+block, and the pooled and leave-one-out WHAM solves must converge with
+connected overlap. The driver checks the full requested loading curve and,
+for BET, the area with the pooled fit window held fixed in each jackknife
+solve. A plateau estimate without a fitted window cannot stop the run early.
+Two consecutive checks must meet `"WHAMTargetRelativeError"`. Failure of
+automatic equilibration also prevents an early stop. These checks estimate
+sampling precision. Independent runs are still useful for detecting trapping.
 
 ## What is sampled
 
@@ -217,8 +273,8 @@ Two practical points follow from the theory:
 
 ## Requirements and limits
 
-- **Overlap.** The \f$(N,U)\f$ histograms of neighbouring grid points must
-  overlap. This is the same condition as a healthy swap acceptance, so the
+- **Overlap.** The histograms of neighbouring grid points must overlap in
+  \f$N\f$ for isothermal reweighting and in \f$(N,U)\f$ across temperatures. This is the same condition as a healthy swap acceptance, so the
   per-pair acceptance table of the replica exchange doubles as an overlap
   diagnostic.
 - **One adsorbate.** The histograms are collected over the number of

@@ -52,7 +52,7 @@ class ScopedScratch
   std::filesystem::path path_;
 };
 
-System makeSystem(Move::Types swap)
+System makeSystem(Move::Types swap, std::size_t blocks = 2)
 {
   const ForceField forceField({{"CH4", false, 16.04246, 0.0, 0.0, 6, false}}, {{158.5, 3.72}},
                               ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, false);
@@ -60,9 +60,9 @@ System makeSystem(Move::Types swap)
   probabilities.setProbability(Move::Types::Translation, 1.0);
   probabilities.setProbability(swap, 4.0);
   const Component methane(forceField, "methane", 190.564, 4599200, 0.01142,
-                          {Atom({0, 0, 0}, 0.0, 1.0, 0, 0, 0, false, false)}, {}, {}, 2, 5, probabilities,
+                          {Atom({0, 0, 0}, 0.0, 1.0, 0, 0, 0, false, false)}, {}, {}, blocks, 5, probabilities,
                           std::nullopt, false);
-  System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e6, 1.0, {}, {methane}, {}, {0}, 2);
+  System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e6, 1.0, {}, {methane}, {}, {0}, blocks);
   system.tmmc.minMacrostate = 0;
   system.tmmc.maxMacrostate = 8;
   return system;
@@ -259,4 +259,113 @@ TEST(AUTOMATIC_EQUILIBRATION, the_input_reader_takes_auto_where_there_is_a_bias)
 
   input["NumberOfEquilibrationCycles"] = "automatic";
   EXPECT_TRUE(readerError(input).contains("non-negative integer or 'auto'"));
+}
+
+TEST(AUTOMATIC_EQUILIBRATION, wham_cbmc_waits_for_loading_and_preserves_samples_with_fewer_workers)
+{
+  ScopedScratch scratch("auto_wham_cbmc");
+  auto run = [](std::size_t workers)
+  {
+    ReweightedHistogramParameters parameters;
+    parameters.numberOfInitializationCycles = 20;
+    parameters.numberOfEquilibrationCycles = 10000;
+    parameters.automaticEquilibration = true;
+    parameters.rescaleWangLandauEvery = 100;
+    parameters.numberOfProductionCycles = 200;
+    parameters.numberOfBlocks = 2;
+    parameters.randomSeed = 42;
+    parameters.wham.threads = workers;
+    ReweightedHistogram simulation(makeSystem(Move::Types::SwapCBMC), {300.0}, {5.e5, 1.e6, 1.5e6}, parameters);
+    EXPECT_EQ(simulation.workerCount(), std::min(workers, 3uz));
+    simulation.run();
+    EXPECT_GE(simulation.numberOfEquilibrationCycles, 300uz);
+    EXPECT_LT(simulation.numberOfEquilibrationCycles, 10000uz);
+    EXPECT_TRUE(simulation.equilibrationHasConverged());
+    std::vector<std::pair<std::uint32_t, double>> result;
+    for (const auto& samples : simulation.reweightingSamples)
+      for (const auto& sample : samples) result.emplace_back(sample.numberOfMolecules, sample.energy);
+    EXPECT_FALSE(result.empty());
+    return result;
+  };
+  EXPECT_EQ(run(1), run(6));
+}
+
+TEST(AUTOMATIC_EQUILIBRATION, wham_bet_neutral_probe_uses_the_vdw_grid_and_preserves_it_on_restart)
+{
+  ScopedScratch scratch("wham_grid");
+  ReweightedHistogramParameters parameters;
+  parameters.computeBET = true;
+  parameters.numberOfBlocks = 2;
+  parameters.wham.threads = 1;
+  parameters.wham.vaporRoot = true;
+  ReweightedHistogram simulation(makeSystem(Move::Types::SwapCBCFCMC), {300.0}, {5.e5, 1.e6}, parameters);
+  const auto grid = simulation.systems.front().tmmc.lambdaGrid;
+  ASSERT_EQ(grid.size(), 5uz);
+  EXPECT_LT(grid[2], 0.5);
+  EXPECT_EQ(grid.front(), 0.0);
+  EXPECT_EQ(grid.back(), 1.0);
+  {
+    std::ofstream file("wham.bin", std::ios::binary);
+    Archive<std::ofstream> archive(file);
+    archive << simulation;
+  }
+  parameters.wham.optimizeLambda = false;
+  parameters.wham.threads = 2;
+  parameters.wham.vaporRoot = false;
+  ReweightedHistogram restored(makeSystem(Move::Types::SwapCBCFCMC), {300.0}, {5.e5, 1.e6}, parameters);
+  EXPECT_TRUE(restored.systems.front().tmmc.lambdaGrid.empty());
+  {
+    std::ifstream file("wham.bin", std::ios::binary);
+    Archive<std::ifstream> archive(file);
+    archive >> restored;
+  }
+  EXPECT_EQ(restored.workerCount(), 1uz);
+  EXPECT_TRUE(restored.wham.vaporRoot);
+  EXPECT_EQ(restored.systems.front().tmmc.lambdaGrid, grid);
+}
+
+TEST(AUTOMATIC_EQUILIBRATION, wham_uses_late_swaps_and_checks_short_production_twice)
+{
+  ScopedScratch scratch("wham_short_production");
+  ReweightedHistogramParameters parameters;
+  parameters.numberOfPreInitializationCycles = 8;
+  parameters.numberOfInitializationCycles = 273;
+  parameters.parallelTemperingSwapEvery = 2;
+  parameters.numberOfEquilibrationCycles = 20;
+  parameters.numberOfProductionCycles = 1001;
+  parameters.sampleReweightingEvery = 1;
+  parameters.numberOfBlocks = 5;
+  parameters.randomSeed = 42;
+  parameters.wham.threads = 2;
+  parameters.wham.automaticProduction = true;
+  parameters.wham.targetRelativeError = 0.9;
+  ReweightedHistogram simulation(makeSystem(Move::Types::SwapCBMC, 5), {300.0}, {5.e5, 6.e5, 7.e5}, parameters);
+  simulation.autoExternalPressures = true;
+  simulation.run();
+
+  // Only 68 of the 136 initialization sweeps belong to the measurement.
+  const auto& refinement = simulation.outputJson.at("initialization").at("ladderRefinement");
+  EXPECT_EQ(refinement.at("sweeps"), 68uz);
+  EXPECT_EQ(refinement.at("attempts"), nlohmann::json::array({34, 34}));
+  const auto& output = simulation.outputJson.at("output");
+  const auto& checks = output.at("productionChecks");
+  ASSERT_EQ(checks.size(), 2uz);
+  EXPECT_EQ(checks[0].at("cycles"), 501uz);
+  EXPECT_EQ(checks[1].at("cycles"), 1001uz);
+  EXPECT_TRUE(output.at("productionConverged").get<bool>());
+
+  simulation.stream.flush();
+  std::ifstream log("output/output.reweighted_histogram.txt");
+  std::size_t summaries = 0, headers = 0, iterations = 0, jackknives = 0;
+  for (std::string line; std::getline(log, line);)
+  {
+    if (line.starts_with("WHAM production check at")) ++summaries;
+    if (line.starts_with("Multiple-histogram reweighting (WHAM) analysis")) ++headers;
+    if (line.contains("WHAM iterations:")) ++iterations;
+    if (line.contains("error bars:              jackknife")) ++jackknives;
+  }
+  EXPECT_EQ(summaries, 2uz);
+  EXPECT_EQ(headers, 1uz);
+  EXPECT_EQ(iterations, 1uz);
+  EXPECT_EQ(jackknives, 1uz);
 }

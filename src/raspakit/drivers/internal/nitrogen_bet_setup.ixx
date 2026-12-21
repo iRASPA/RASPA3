@@ -35,4 +35,5 @@ export NitrogenBETAutoSetupResult applyNitrogenBETAutoSetup(System& templateSyst
 export void placeNitrogenBETPressureLadderFromHenryAndSaturation(
     std::span<System> systems, std::span<const double> temperatures, std::vector<double>& pressures,
     const NitrogenBETPressurePlan& plan, const std::optional<NitrogenBETFillingCeiling>& fillingCeiling,
-    std::size_t scoutMaximumCycles, std::ostream& stream, nlohmann::json& outputJson);
+    std::size_t scoutMaximumCycles, std::ostream& stream, nlohmann::json& outputJson, bool vaporRoot = false,
+    bool optimizeLambda = false);

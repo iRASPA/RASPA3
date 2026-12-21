@@ -40,7 +40,8 @@ NitrogenBETAutoSetupResult applyNitrogenBETAutoSetup(System& templateSystem, dou
 void placeNitrogenBETPressureLadderFromHenryAndSaturation(
     std::span<System> systems, std::span<const double> temperatures, std::vector<double>& pressures,
     const NitrogenBETPressurePlan& plan, const std::optional<NitrogenBETFillingCeiling>& fillingCeiling,
-    std::size_t scoutMaximumCycles, std::ostream& stream, nlohmann::json& outputJson)
+    std::size_t scoutMaximumCycles, std::ostream& stream, nlohmann::json& outputJson, bool vaporRoot,
+    bool optimizeLambda)
 {
   if (systems.empty() || pressures.size() < 3uz || temperatures.empty())
   {
@@ -86,8 +87,8 @@ void placeNitrogenBETPressureLadderFromHenryAndSaturation(
         std::cout << std::flush;
         continue;
       }
-      const NitrogenBETScoutPoint scout =
-          scoutNitrogenBETOccupancy(systems.front(), probePressure, scoutMaximumCycles);
+      const NitrogenBETScoutPoint scout = scoutNitrogenBETOccupancy(systems.front(), probePressure, scoutMaximumCycles,
+                                                                    false, vaporRoot, optimizeLambda);
       SimulatedIsothermPoint point;
       point.pressure = probePressure;
       point.moleculesPerCell = (cells > 0.0) ? scout.meanOccupancy / cells : scout.meanOccupancy;
@@ -108,7 +109,7 @@ void placeNitrogenBETPressureLadderFromHenryAndSaturation(
     for (std::size_t pressureIndex = 0; pressureIndex < numberOfPressures; ++pressureIndex)
     {
       const std::size_t replicaId = temperatureIndex * numberOfPressures + pressureIndex;
-      pinSystemPengRobinsonPressure(systems[replicaId], pressures[pressureIndex]);
+      pinSystemPengRobinsonPressure(systems[replicaId], pressures[pressureIndex], vaporRoot);
     }
   }
 
@@ -160,7 +161,7 @@ void placeNitrogenBETPressureLadderFromHenryAndSaturation(
                  point.moleculesPerCell, nitrogenBETPreIsothermLoadingPerCell(fit, point.pressure));
     }
   }
-  std::print(stream, "    replica    log-spaced P [Pa]   model n         production P [Pa]   model n\n");
+  std::print(stream, "    replica    log-spaced P [Pa]   model n         initial P [Pa]      model n\n");
   std::print(stream, "    --------------------------------------------------------------------------------\n");
   for (std::size_t pressureIndex = 0; pressureIndex < numberOfPressures; ++pressureIndex)
   {
@@ -169,7 +170,7 @@ void placeNitrogenBETPressureLadderFromHenryAndSaturation(
                nitrogenBETPreIsothermLoadingPerCell(fit, logSpacedPressures[pressureIndex]),
                pressures[pressureIndex], nitrogenBETPreIsothermLoadingPerCell(fit, pressures[pressureIndex]));
   }
-  std::print(stream, "\n    Production pressure ladder:                ");
+  std::print(stream, "\n    Initial pressure ladder:                ");
   for (double P : pressures)
   {
     std::print(stream, " {}", P);
@@ -215,8 +216,8 @@ void placeNitrogenBETPressureLadderFromHenryAndSaturation(
              fit.exponent, fit.saturationLoadingPerCell);
   std::print(ladderFile, "# column 1: log-spaced Henry-to-P0 pressure [Pa]\n");
   std::print(ladderFile, "# column 2: model n at that pressure [molecules / cell]\n");
-  std::print(ladderFile, "# column 3: production pressure [Pa]\n");
-  std::print(ladderFile, "# column 4: model n at the production pressure [molecules / cell]\n\n");
+  std::print(ladderFile, "# column 3: initial pressure [Pa]\n");
+  std::print(ladderFile, "# column 4: model n at the initial pressure [molecules / cell]\n\n");
   for (std::size_t pressureIndex = 0; pressureIndex < numberOfPressures; ++pressureIndex)
   {
     std::print(ladderFile, "{: .6e}   {: .6e}   {: .6e}   {: .6e}\n", logSpacedPressures[pressureIndex],

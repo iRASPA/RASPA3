@@ -65,6 +65,17 @@ struct InputDataSystem
   int3 densityGridSize{128, 128, 128};      ///< Dimensions of the density grid (x, y, z).
 };
 
+/// WHAM controls shared by file and programmatic construction.
+export struct WHAMSettings
+{
+  std::size_t threads{0};  ///< Zero keeps one worker per replica.
+  bool adaptiveLadder{true};
+  bool optimizeLambda{true};
+  bool vaporRoot{false};
+  bool automaticProduction{false};
+  double targetRelativeError{0.01};
+};
+
 /// HybridTM qualification limits in natural log units, independent of production errors.
 export struct TMMCRefinementTolerances
 {
@@ -169,6 +180,7 @@ export struct InputReader
   std::size_t reweightingNumberOfPressures{100};
   /// True when the input file set 'ReweightingNumberOfPressures' explicitly.
   bool reweightingNumberOfPressuresSpecified{false};
+  WHAMSettings wham{};
   /// Reweighted histogram: WHAM free-energy iteration tolerance (max |Δg_i|).
   double whamTolerance{1.0e-6};
   /// Reweighted histogram: maximum WHAM free-energy iterations (pooled and per-block).

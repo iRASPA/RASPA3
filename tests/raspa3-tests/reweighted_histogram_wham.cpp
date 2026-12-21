@@ -952,3 +952,150 @@ TEST(REWEIGHTED_HISTOGRAM_WHAM, the_jackknife_needs_the_overlap_in_the_run_not_i
   EXPECT_EQ(simulation.whamDisconnectedBlocks, 4uz);
   EXPECT_EQ(simulation.whamUnconvergedBlocks, 1uz);
 }
+
+TEST(REWEIGHTED_HISTOGRAM_WHAM, isothermal_newton_matches_energy_resolved_solution)
+{
+  TemporaryDirectory workspace;
+  ScopedCurrentPath currentPath(workspace.path());
+  auto solve = [](bool reduced)
+  {
+    auto simulation = makeTwoStateDriver();
+    if (!reduced) simulation.reweightingTemperatures.push_back(305.0);
+    simulation.whamTolerance = 1.e-12;
+    setSamples(simulation, {{0, 0, 1, 2}, {0, 1, 2, 2}});
+    for (auto& samples : simulation.reweightingSamples)
+      for (auto& sample : samples)
+      {
+        sample.energy = (0.25 + 0.1 * sample.block) * sample.numberOfMolecules;
+        sample.weight = 1.0 + 0.1 * sample.block * sample.numberOfMolecules;
+      }
+    simulation.setup();
+    simulation.performReweightingAnalysis();
+    EXPECT_TRUE(simulation.whamConverged);
+    EXPECT_EQ(simulation.whamUnconvergedBlocks, 0uz);
+    const auto& result = simulation.outputJson["output"]["reweighting"];
+    EXPECT_EQ(result.at("isothermalReduction"), reduced);
+    EXPECT_GT(result.at("newtonSteps").get<std::size_t>(), 0uz);
+    std::ifstream table("wham/reweighted_isotherm_300.reweighted_histogram.txt");
+    std::vector<std::string> rows;
+    for (std::string line; std::getline(table, line);)
+      if (!line.empty() && line.front() != '#') rows.push_back(line);
+    EXPECT_EQ(rows.size(), 3uz);
+    return std::pair{result.at("states"), rows};
+  };
+  const auto [reduced, rows] = solve(true);
+  const auto [full, reference] = solve(false);
+  EXPECT_EQ(rows, reference);
+  for (std::size_t j = 0; j < 2; ++j)
+    for (const auto key : {"freeEnergy", "reweightedLoading", "reweightedLoadingError", "effectiveSamples"})
+      EXPECT_NEAR(reduced[j][key].get<double>(), full[j][key].get<double>(), 1.e-9);
+}
+
+TEST(REWEIGHTED_HISTOGRAM_WHAM, warmup_exchange_rates_refine_only_automatic_ladders)
+{
+  TemporaryDirectory workspace;
+  ScopedCurrentPath currentPath(workspace.path());
+  auto system = makeIdealParticleSystem();
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::Swap, 1.0);
+  system.components[0].swappable = true;
+  system.components[0].fugacityCoefficientGiven = true;
+  ReweightedHistogramParameters parameters;
+  parameters.numberOfEquilibrationCycles = 5000;
+  const std::vector<double> initial{1.e2, 1.e3, 1.e4, 1.e5};
+  ReweightedHistogram simulation(std::move(system), {300.0}, initial, parameters);
+  simulation.setup();
+  simulation.swapAttemptsPerPressurePair = {1000, 1000, 1000};
+  simulation.swapAcceptedPerPressurePair = {0, 700, 800};
+  simulation.refinePressureLadder();
+  EXPECT_EQ(simulation.pressures, initial);
+  simulation.autoExternalPressures = true;
+  simulation.swapAttemptsPerPressurePair[0] = 3;
+  simulation.refinePressureLadder();
+  EXPECT_EQ(simulation.pressures, initial);
+  simulation.stream.flush();
+  std::ifstream log("output/output.reweighted_histogram.txt");
+  std::string text(std::istreambuf_iterator<char>{log}, {});
+  EXPECT_NE(text.find("Pressure ladder refinement skipped"), std::string::npos);
+  simulation.swapAttemptsPerPressurePair[0] = 1000;
+  simulation.refinePressureLadder();
+  EXPECT_EQ(simulation.pressures.front(), initial.front());
+  EXPECT_EQ(simulation.pressures.back(), initial.back());
+  EXPECT_LT(simulation.pressures[1], initial[1]);
+  for (std::size_t i = 1; i < initial.size(); ++i)
+  {
+    EXPECT_GT(simulation.pressures[i], simulation.pressures[i - 1]);
+    EXPECT_LE(std::log(simulation.pressures[i] / simulation.pressures[i - 1]),
+              2.0 * std::log(initial.back() / initial.front()) / static_cast<double>(initial.size() - 1) + 1.e-12);
+    EXPECT_EQ(simulation.systems[i].input_pressure, simulation.pressures[i]);
+    EXPECT_EQ(simulation.systems[i].components[0].fugacityCoefficient, 1.0);
+    EXPECT_EQ(simulation.swapAttemptsPerPressurePair[i - 1], 0uz);
+  }
+}
+
+TEST(REWEIGHTED_HISTOGRAM_WHAM, automatic_precision_needs_two_complete_connected_estimates)
+{
+  TemporaryDirectory workspace;
+  ScopedCurrentPath currentPath(workspace.path());
+  auto simulation = makeTwoStateDriver();
+  simulation.wham.automaticProduction = true;
+  simulation.setup();
+  setSamples(simulation, {{0}, {2}});
+  EXPECT_FALSE(simulation.checkProductionPrecision(10000));
+  EXPECT_EQ(simulation.successfulChecks, 0uz);
+  setSamples(simulation, {{0, 1}, {1, 2}});
+  EXPECT_FALSE(simulation.checkProductionPrecision(20000));
+  EXPECT_EQ(simulation.successfulChecks, 1uz);
+  simulation.productionEpochs = 2;
+  for (auto& samples : simulation.reweightingSamples)
+    for (auto& sample : samples) sample.block *= 2;
+  EXPECT_TRUE(simulation.checkProductionPrecision(30000));
+  simulation.reweightingSamples[1].clear();
+  EXPECT_FALSE(simulation.checkProductionPrecision(40000));
+  EXPECT_EQ(simulation.successfulChecks, 0uz);
+}
+
+TEST(REWEIGHTED_HISTOGRAM_WHAM, stationarity_rejects_empty_and_still_filling_high_pressure_replicas)
+{
+  auto simulation = makeTwoStateDriver();
+  simulation.rescaleWangLandauEvery = 80;
+  auto batch = [&](double molecules)
+  {
+    simulation.loadingBatchSums = {std::vector<double>(8, 0.0), std::vector<double>(8, molecules * 10)};
+    simulation.checkLoadingStationarity();
+  };
+  batch(0);
+  batch(0);
+  batch(0);
+  EXPECT_EQ(simulation.stationaryChecks, 0uz);
+  batch(1);
+  batch(3);
+  batch(5);
+  EXPECT_EQ(simulation.stationaryChecks, 0uz);
+  batch(5);
+  batch(5);
+  EXPECT_EQ(simulation.stationaryChecks, 2uz);
+}
+
+TEST(REWEIGHTED_HISTOGRAM_WHAM, trapezoidal_seed_crosses_temperature_at_fixed_pressure)
+{
+  TemporaryDirectory workspace;
+  ScopedCurrentPath currentPath(workspace.path());
+  auto system = makeIdealParticleSystem();
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::Swap, 1.0);
+  system.components[0].swappable = true;
+  system.components[0].fugacityCoefficientGiven = true;
+  ReweightedHistogramParameters parameters;
+  parameters.whamMaximumIterations = 1;
+  ReweightedHistogram simulation(std::move(system), {300.0, 400.0}, {1.e4, 2.e4}, parameters);
+  simulation.setup();
+  // N = 1 everywhere. The low-pressure column has zero energy, so the seed
+  // cancels the activity on both rows. For the other energy the hot/cold
+  // weight ratio is three. The first update compares 1/2+3/4 to 1/2+1/4.
+  const double energy = std::log(3.0) / (simulation.systems[0].beta - simulation.systems[2].beta);
+  for (std::size_t i = 0; i < 4; ++i)
+    for (std::uint32_t block = 0; block < 5; ++block)
+      simulation.reweightingSamples[i].push_back(
+          {.energy = i % 2 ? energy : 0.0, .numberOfMolecules = 1, .block = block});
+  simulation.performReweightingAnalysis();
+  EXPECT_NEAR(simulation.whamResidual, std::log(5.0 / 3.0), 1.e-10);
+}

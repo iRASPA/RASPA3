@@ -22,7 +22,7 @@ import isotherm_bet;
  *
  * The simulation part is a hyper-parallel-tempering run: the single declared system is
  * replicated into one replica per point of the (temperature, pressure) grid spanned by the
- * ladders 'ExternalTemperatures' x 'ExternalPressures', every replica runs in its own thread,
+ * ladders 'ExternalTemperatures' x 'ExternalPressures'. Workers share the replicas in strides
  * and configuration swaps between neighboring grid points are attempted with the Yan & de Pablo
  * acceptance rule every 'ParallelTemperingSwapEvery' cycles.
  *
@@ -79,6 +79,7 @@ export struct ReweightedHistogramParameters
   std::optional<std::size_t> randomSeed{};
   /// End the equilibration when the bias has converged; 'numberOfEquilibrationCycles' is then the limit.
   bool automaticEquilibration{false};
+  WHAMSettings wham{};
 };
 
 /// One point of a WHAM-reweighted isotherm, after the analysis has run.
@@ -155,7 +156,7 @@ export struct ReweightedHistogram
                       ReweightedHistogramParameters parameters = {});
 
   /// Version number for serialization.
-  std::uint64_t versionNumber{2};
+  std::uint64_t versionNumber{3};
 
   RandomNumber random;  ///< Random number generator (seeding + swap acceptance).
 
@@ -163,9 +164,19 @@ export struct ReweightedHistogram
   std::size_t numberOfPreInitializationCycles;  ///< Number of pre-initialization cycles.
   std::size_t numberOfInitializationCycles;     ///< Number of initialization cycles.
   std::size_t numberOfEquilibrationCycles;      ///< Number of equilibration cycles.
-  /// The equilibration ends when the bias has converged. 'numberOfEquilibrationCycles' is the limit until then,
-  /// and becomes the number of cycles that were done.
+  /// Automatic equilibration checks loading stationarity and any lambda bias. 'numberOfEquilibrationCycles' is the
+  /// limit until then, and becomes the number of cycles that were done.
   bool automaticEquilibration{false};
+  WHAMSettings wham{};
+  std::size_t workerCount() const { return wham.threads ? std::min(wham.threads, numberOfReplicas) : numberOfReplicas; }
+  // Equilibration statistics at the current, fixed ladder.
+  std::vector<std::vector<double>> loadingBatchSums{};
+  std::vector<double> previousLoadingMeans{}, previousLoadingVariances{};
+  std::size_t stationaryChecks{0};
+  std::size_t productionEpochs{0}, successfulChecks{0};
+  void refinePressureLadder();
+  void checkLoadingStationarity();
+  bool checkProductionPrecision(std::size_t cycles);
 
   std::size_t printEvery;               ///< Frequency of printing status reports.
   std::size_t optimizeMCMovesEvery;     ///< Frequency of optimizing MC moves.
@@ -218,11 +229,11 @@ export struct ReweightedHistogram
   std::vector<double> pressures;     ///< The pressure ladder [Pa].
   std::size_t numberOfTemperatures;  ///< Number of temperatures in the ladder.
   std::size_t numberOfPressures;     ///< Number of pressures in the ladder.
-  std::size_t numberOfReplicas;      ///< numberOfTemperatures x numberOfPressures == number of threads.
+  std::size_t numberOfReplicas;      ///< numberOfTemperatures x numberOfPressures.
   std::vector<System> systems;       ///< One replica per (temperature, pressure) grid point.
   std::vector<RandomNumber> randoms; ///< Independent random-number stream per replica.
 
-  /// Raw (N, U) samples per replica; each worker thread appends exclusively to its own vector.
+  /// Raw (N, U) samples per replica. Each vector has a single writer.
   std::vector<std::vector<Sample>> reweightingSamples;
 
   /// WHAM-reweighted isotherms, one per requested temperature, filled by performReweightingAnalysis.
@@ -262,7 +273,7 @@ export struct ReweightedHistogram
 
   std::mutex outputMutex;  ///< Guards the combined output stream for in-run progress lines.
 
-  // Per-replica output: each worker thread writes exclusively to its own stream, so no locking is
+  // Each replica stream has only one worker writing to it, so no locking is
   // needed for the periodic status reports.
   std::vector<std::ofstream> replicaStreams;      ///< One output stream per replica.
   std::vector<std::string> replicaJsonFileNames;  ///< Filename of the JSON output file per replica.
@@ -311,7 +322,7 @@ export struct ReweightedHistogram
   void setup();
 
   /**
-   * \brief Runs one simulation stage: every replica in its own thread, synchronized on a barrier
+   * \brief Runs one simulation stage: replicas distributed over workers, synchronized on a barrier
    *        every 'parallelTemperingSwapEvery' cycles for the swap sweeps.
    */
   void runStage(SimulationStage stage, std::size_t numberOfCycles);
@@ -319,7 +330,8 @@ export struct ReweightedHistogram
   /**
    * \brief One Monte Carlo cycle of a single replica.
    */
-  void performReplicaCycle(std::size_t replicaId, SimulationStage stage, std::size_t currentBlock);
+  void performReplicaCycle(std::size_t replicaId, SimulationStage stage, std::size_t currentBlock,
+                           std::optional<std::size_t> sampleBlock = std::nullopt);
 
   /**
    * \brief Appends the (N, U) pair of the current configuration of a replica, which counts for 'weight' cycles.
@@ -352,7 +364,7 @@ export struct ReweightedHistogram
    *        self-consistency check against the directly-measured loadings, and the convergence
    *        report to the combined output.
    */
-  void performReweightingAnalysis();
+  void performReweightingAnalysis(std::size_t checkCycle = 0uz);
 
   /**
    * \brief Replicates the template system onto the (temperature, pressure) grid and prepares the

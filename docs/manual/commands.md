@@ -460,12 +460,15 @@ reported separately at the end of the simulation.
 -   `"SimulationType" : "ReweightedHistogram"`\
     Runs the same multithreaded replica-exchange simulation over a
     (temperature, pressure) grid as `"HyperParallelTempering"` (one system with
-    the ladders `"ExternalTemperatures"` and `"ExternalPressures"`, one thread
-    per grid point, Yan & de Pablo configuration swaps, per-replica and
+    the ladders `"ExternalTemperatures"` and `"ExternalPressures"`,
+    Yan & de Pablo configuration swaps, per-replica and
     combined output files, directly-measured isotherm files) and additionally
     combines the results of all threads with multiple-histogram reweighting
     (WHAM; Ferrenberg & Swendsen, PRL 63, 1195, 1989; Kumar et al., J. Comput.
     Chem. 13, 1011, 1992) into a continuous isotherm surface.
+
+    Each replica keeps its own random stream. `"NumberOfThreads"` caps the
+    number of replica workers. Omitting it allows one worker per replica.
 
     A cycle is a fixed number of Monte Carlo moves equal to
     `"MacroStateMaximumNumberOfMolecules"` (the same filling ceiling TMMC uses),
@@ -487,11 +490,13 @@ reported separately at the end of the simulation.
     its fugacity). The density of states is then reweighted to arbitrary
     (temperature, fugacity) points, giving smooth isotherms in between (and
     somewhat beyond) the simulated grid points from a single run. The error
-    bars are obtained by re-solving the WHAM equations per block.
+    bars use leave-one-block-out jackknife solves. At a single sampled and
+    requested temperature the solver sums over energy at fixed N and keeps
+    the conditional mean energy for the heat of adsorption.
 
     Outputs, in addition to the hyper-parallel-tempering ones (which use the
     tag `reweighted_histogram` in the filenames): one reweighted isotherm per
-    requested temperature, `output/reweighted_isotherm_{T}.reweighted_histogram.txt`,
+    requested temperature, `wham/reweighted_isotherm_{T}.reweighted_histogram.txt`,
     evaluated on a fine log-spaced pressure grid (fugacity coefficients from
     the Peng-Robinson equation of state at every point; columns as in the
     directly-measured isotherm files, plus the effective sample size that
@@ -499,7 +504,7 @@ reported separately at the end of the simulation.
     (N, U) region); the per-state free energies g_i together with a
     self-consistency table (reweighted vs. directly-measured loading at every
     simulated grid point) in
-    `output/reweighted_free_energies.reweighted_histogram.txt`; and the WHAM
+    `wham/reweighted_free_energies.reweighted_histogram.txt`; and the WHAM
     convergence report in the combined output file. The analysis controls are
     the optional top-level keys `"ReweightingTemperatures"` (default: the
     temperature ladder), `"ReweightingPressureRange"` (default: the span of
@@ -1388,7 +1393,11 @@ reported separately at the end of the simulation.
 
 ### Simulation duration <a name="simulation-duration"></a>
 
--   `"NumberOfProductionCycles" : integer`\
+-   `"NumberOfProductionCycles" : integer` or `"auto"`\
+    `"ReweightedHistogram"` accepts `"auto"` for precision-based stopping
+    with `"WHAMTargetRelativeError"` and `"WHAMMaximumProductionCycles"`.
+    `"ParallelTMMC"` has separate automatic production controls.
+
     The number of cycles in the production run. For Monte Carlo a cycle consists
     of $N$ steps, where $N$ is the number of molecules with a minimum of 20. On
     average, one Monte Carlo move is therefore attempted per molecule per cycle
@@ -1429,8 +1438,11 @@ reported separately at the end of the simulation.
     `"ParallelTMMC"`, each window qualifies by reaching `"TMMCWangLandauTarget"`
     or, with `"TMMCSharedBias"` enabled, through stable pooled estimates.
     Its walker then has to go from end to end of the window four times
-    with the bias held fixed. Other simulation types, and inputs
-    without such a bias, need a number.
+    with the bias held fixed. Automatic WHAM equilibration also requires
+    stable loading in every replica, including for integer CBMC alone.
+    Two consecutive comparisons of adjacent batches must pass. Each batch
+    lasts the larger of 64 and `"RescaleWangLandauEvery"` cycles.
+    Plain `"MonteCarlo"` still requires a lambda bias for `"auto"`.
 
 -   `"NumberOfPreInitializationCycles" : integer`\
     The number of cycles for the optional pre-initialization stage described in
@@ -1565,10 +1577,43 @@ reported separately at the end of the simulation.
     key is omitted, WHAM uses 400 points and TMMC uses 12 points per decade
     (at least 100).
 
+-   `"WHAMAdaptivePressureLadder" : boolean`\
+    Defaults to `true`. WHAM adjusts an automatic, single-temperature BET
+    ladder once if every pressure pair has at least 32 swap attempts in the
+    second half of initialization and equilibration follows. WHAM logs a
+    skipped adjustment when there are too few attempts. Endpoints and explicit
+    ladders stay fixed. See `initialization.ladderRefinement` in the combined JSON.
+
+-   `"WHAMOptimizeLambda" : boolean`\
+    Defaults to `true`. BET uses equally spaced van der Waals coupling for a
+    fractional probe with no active electrostatics or polarization, including
+    in the occupancy scouts. The number of lambda bins stays as requested.
+
+-   `"WHAMEOSRoot" : "Stable"` or `"Vapor"`\
+    Selects the Peng–Robinson root for the scouts, replicas and reweighting.
+    The default is `"Stable"`. An explicit `"FugacityCoefficient"` takes
+    precedence. For a pure probe a value of `1.0` makes fugacity equal to pressure.
+
+-   `"WHAMTargetRelativeError" : floating-point-number`\
+    Requires `"NumberOfProductionCycles": "auto"`. The default is `0.01`.
+    At every requested point the jackknife loading error must be at most the
+    target times the larger of the mean loading and one molecule per simulation
+    box. BET also requires the relative jackknife error of the fixed-window
+    area to meet the target. Two consecutive checks must pass.
+
+-   `"WHAMMaximumProductionCycles" : integer`\
+    Caps automatic WHAM production at `100000` cycles by default. Checks are
+    spaced approximately `2000` cycles per block apart. Shorter runs are
+    checked halfway through production and at the cap. The cap must allow
+    at least two cycles per block. For sparse sampling, allow enough cycles
+    for each replica to contribute to every block at both checks.
+    The combined JSON records
+    `output.productionChecks` and `output.productionConverged`.
+
 -   `"WHAMTolerance" : floating-point-number`\
     For `"SimulationType" : "ReweightedHistogram"`: stop the WHAM free-energy
-    iteration when the maximum absolute change in any state free energy \(g_i\)
-    between successive iterates falls below this value (and likewise for the
+    iteration when the largest absolute residual in the fixed-point equation
+    for \(g_i\) falls below this value (and likewise for the
     solves with one block left out, used for error bars). Default: `1e-6`.
 
 -   `"WHAMIterations" : integer`\
@@ -1598,7 +1643,7 @@ reported separately at the end of the simulation.
     `"auto"` or omitted: a Widom Henry coefficient of the empty framework
     places the bottom of the span at min(1 Pa, 10⁻³ n_Gurvich / K_H) and the
     top at P0. `"NumberOfThreads"` then sizes the WHAM pressure ladder
-    (8–32 rungs), matching `raspa3 --threads`. WHAM then scouts occupancy
+    (8–32 rungs) and caps the replica workers. WHAM then scouts occupancy
     at Langmuir θ = 0.1, 0.5, 0.9, fits Langmuir vs Langmuir–Freundlich vs Toth,
     and places rungs at equal Fisher overlap on a log-spaced skeleton (a point
     at least every two equal-log steps, at most two extras per interval). For WHAM,

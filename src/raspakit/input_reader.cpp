@@ -1693,6 +1693,34 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       throw std::runtime_error(std::format("[Input reader]: '{}' must be a positive integer\n", key));
     return value.get<std::size_t>();
   };
+  const bool histogram = simulationType == SimulationType::ReweightedHistogram;
+  for (const char* key : {"WHAMAdaptivePressureLadder", "WHAMOptimizeLambda", "WHAMEOSRoot", "WHAMTargetRelativeError",
+                          "WHAMMaximumProductionCycles"})
+    if (!histogram && parsed_data.contains(key))
+      throw std::runtime_error(std::format("[Input reader]: '{}' requires ReweightedHistogram", key));
+  if (histogram && parsed_data.contains("NumberOfThreads")) wham.threads = positiveCount("NumberOfThreads");
+  for (auto [key, flag] : {std::pair{"WHAMAdaptivePressureLadder", &wham.adaptiveLadder},
+                           std::pair{"WHAMOptimizeLambda", &wham.optimizeLambda}})
+  {
+    if (!parsed_data.contains(key)) continue;
+    if (!parsed_data[key].is_boolean())
+      throw std::runtime_error(std::format("[Input reader]: '{}' must be a boolean", key));
+    *flag = parsed_data[key].get<bool>();
+  }
+  if (parsed_data.contains("WHAMEOSRoot"))
+  {
+    const auto& root = parsed_data["WHAMEOSRoot"];
+    if (root != "Vapor" && root != "Stable")
+      throw std::runtime_error("[Input reader]: WHAMEOSRoot must be Stable or Vapor");
+    wham.vaporRoot = root == "Vapor";
+  }
+  if (parsed_data.contains("WHAMTargetRelativeError"))
+  {
+    const auto& target = parsed_data["WHAMTargetRelativeError"];
+    if (!target.is_number() || !(target.get<double>() > 0.0 && target.get<double>() < 1.0))
+      throw std::runtime_error("[Input reader]: WHAMTargetRelativeError must be between zero and one");
+    wham.targetRelativeError = target.get<double>();
+  }
   if (parsed_data.contains("TMMCNumberOfWalkers"))
   {
     if (!tmmcAutomaticWindows)
@@ -1888,6 +1916,12 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     const auto& value = parsed_data["NumberOfProductionCycles"];
     if (value.is_number_unsigned())
       numberOfProductionCycles = value.get<std::size_t>();
+    else if (histogram && jsonIsAuto(value))
+    {
+      wham.automaticProduction = true;
+      numberOfProductionCycles =
+          parsed_data.contains("WHAMMaximumProductionCycles") ? positiveCount("WHAMMaximumProductionCycles") : 100000uz;
+    }
     else if (parallelTMMC && jsonIsAuto(value))
     {
       tmmcAutomaticProduction = true;
@@ -1897,8 +1931,14 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     }
     else
       throw std::runtime_error(
-          "[Input reader]: 'NumberOfProductionCycles' must be a non-negative integer or 'auto' for ParallelTMMC\n");
+          "[Input reader]: 'NumberOfProductionCycles' must be a non-negative integer or 'auto' for ParallelTMMC or "
+          "ReweightedHistogram\n");
   }
+  if (wham.automaticProduction && numberOfProductionCycles / numberOfBlocks < 2uz)
+    throw std::runtime_error("[Input reader]: WHAMMaximumProductionCycles must allow at least two cycles per block");
+  if (!wham.automaticProduction &&
+      (parsed_data.contains("WHAMMaximumProductionCycles") || parsed_data.contains("WHAMTargetRelativeError")))
+    throw std::runtime_error("[Input reader]: WHAM production limits require automatic production");
   if (!tmmcAutomaticProduction &&
       (parsed_data.contains("TMMCMaximumProductionCycles") || parsed_data.contains("TMMCTargetRelativeLoadingError")))
     throw std::runtime_error(
@@ -7890,10 +7930,10 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     }
   }
 
-  // (ParallelTMMC always has a bias, that of the macrostates)
-  if (automaticEquilibration && simulationType != SimulationType::ParallelTMMC &&
-      std::ranges::none_of(systems, [](const System& system)
-                           { return system.largestLambdaWangLandauFactor().has_value(); }))
+  // WHAM also tests loading stationarity for integer swaps. ParallelTMMC tests macrostate bias.
+  if (automaticEquilibration && simulationType == SimulationType::MonteCarlo &&
+      std::ranges::none_of(systems,
+                           [](const System& system) { return system.largestLambdaWangLandauFactor().has_value(); }))
   {
     throw std::runtime_error(
         "[Input reader]: 'NumberOfEquilibrationCycles' 'auto' ends the equilibration when the lambda bias has "
@@ -8037,6 +8077,11 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::genera
     "ReweightingTemperatures",
     "ReweightingPressureRange",
     "ReweightingNumberOfPressures",
+    "WHAMAdaptivePressureLadder",
+    "WHAMOptimizeLambda",
+    "WHAMEOSRoot",
+    "WHAMTargetRelativeError",
+    "WHAMMaximumProductionCycles",
     "WHAMTolerance",
     "WHAMIterations",
     "BETScoutMaximumCycles",
