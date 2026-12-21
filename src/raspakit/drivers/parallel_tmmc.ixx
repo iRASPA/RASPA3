@@ -98,6 +98,7 @@ export struct ParallelTMMCParameters
   bool traceFractionalMolecule{false};
   double fractionalIdentityExchangeFraction{0.0};
   std::size_t numberOfThreads{0};  ///< Zero selects one worker per logical walker.
+  TMMCRefinementTolerances refinementTolerances{};
 };
 
 /// Two independent estimates of ln[Pi(N+1)/Pi(N)] at the highest pressure.
@@ -140,6 +141,7 @@ export struct WindowTravelTest
   std::size_t failedTests{0};
   bool refining{false};
   bool localReferencesAdjusted{false};
+  std::vector<std::uint8_t> recenteredWeakLinks{};  ///< At most one provisional correction per link per refinement.
   std::size_t lastCoverageCorrection{0};
   std::size_t bestCoverage{0}, lastCoverageProgress{0};
   std::size_t explorationAttempts{0};
@@ -250,8 +252,8 @@ export struct ParallelTMMC
   ParallelTMMC(System templateSystem, std::vector<double> temperatures,
                ParallelTMMCParameters parameters = {});
 
-  /// Version 15 preserves directional trial baselines for local lambda refinement.
-  std::uint64_t versionNumber{15};
+  /// Version 17 preserves provisional local reference corrections.
+  std::uint64_t versionNumber{17};
   std::vector<std::vector<double>> previousSharedIncrements;
   std::vector<std::vector<double>> previousSharedMass;
   std::size_t stableCeilingSince{0};
@@ -301,6 +303,7 @@ export struct ParallelTMMC
   bool traceFractionalMolecule{false};
   double fractionalIdentityExchangeFraction{0.0};
   std::size_t numberOfThreads{0};  ///< Zero selects one worker per logical walker.
+  TMMCRefinementTolerances refinementTolerances{};
 
   std::vector<WindowTravelTest> productionTravel;
   std::vector<std::size_t> activeWalkers;

@@ -1641,6 +1641,16 @@ reported separately at the end of the simulation.
     sampled links and a decreasing exploration step across gaps.
     Explicitly disabling shared bias with HybridTM is an input error.
 
+-   The following optional top-level settings control HybridTM equilibration.
+    Each accepts a positive finite number in natural log units.
+    They leave the crossing requirement and production checks unchanged.
+
+    | Setting | Default | Maximum allowed change |
+    | --- | --- | --- |
+    | `TMMCEquilibrationWindowDrift` | 1.0 | Range of cumulative log probability differences between disjoint batches |
+    | `TMMCEquilibrationLinkDrift` | Window drift limit | Absolute change on one molecule or lambda step |
+    | `TMMCEquilibrationBiasChange` | 0.5 | Range of the latest log bias correction |
+
 -   `"TMMCLocalFugacityRefinement" : boolean`\
     Enable local references while refining final HybridTM windows.
     The default is `false`. Choose either integer CBMC (including multi-trial)

@@ -65,6 +65,16 @@ struct InputDataSystem
   int3 densityGridSize{128, 128, 128};      ///< Dimensions of the density grid (x, y, z).
 };
 
+/// HybridTM qualification limits in natural log units, independent of production errors.
+export struct TMMCRefinementTolerances
+{
+  double linkDrift{1.0};
+  double windowDrift{1.0};
+  double biasChange{0.5};
+
+  void validate() const;
+};
+
 /**
  * \class InputReader
  * \brief Class responsible for reading and parsing simulation input files.
@@ -197,6 +207,7 @@ export struct InputReader
   bool tmmcAdaptiveCeiling{true};
   bool tmmcSharedBias{false};
   bool tmmcHybridTM{false};
+  TMMCRefinementTolerances tmmcRefinementTolerances{};
   bool tmmcVaporRoot{false};
   bool tmmcLocalFugacity{false};
   bool tmmcLocalFugacityRefinement{false};

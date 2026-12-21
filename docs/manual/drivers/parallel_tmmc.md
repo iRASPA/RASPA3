@@ -137,6 +137,9 @@ same in both runs.
   "NumberOfWindows": "auto",
   "NumberOfEquilibrationCycles": "auto",
   "TMMCBiasMethod": "HybridTM",
+  "TMMCEquilibrationWindowDrift": 1.0,
+  "TMMCEquilibrationLinkDrift": 1.0,
+  "TMMCEquilibrationBiasChange": 0.5,
   "TMMCSharedBias": true,
   "TMMCNumberOfWalkers": 16,
   "ParallelTemperingSwapEvery": 500
@@ -154,8 +157,10 @@ entire fractional chain. Initialization counts are discarded in both methods.
    Runs without those data can start from zero.
 2. During exploration, each tracked swap attempt, including a rejection,
    lowers the occupied state's bias. For a window of `S` states the gain
-   after `t` exploration attempts is `64S/(64S+t)`. States joined by reliable
-   links share this penalty equally. This preserves their internal slopes.
+   after `t` exploration attempts is `max(0.05, 64S/(64S+t))`. The floor
+   keeps the bias moving across gaps even on long chains. States joined
+   by reliable links share this penalty equally, preserving their internal
+   slopes. The penalty stops when refinement begins.
    Multi-trial CBMC counts toward the clock. In a mixed run a direct
    CBMC draw outside the decoupled bin leaves the clock unchanged.
 3. At each pooling barrier the driver sets a reliable link's bias increment
@@ -185,15 +190,21 @@ entire fractional chain. Initialization counts are discarded in both methods.
    If A and B disagree, the driver compares B with C, discarding A from
    the stability check. After two consecutive disagreements, it combines
    B and C and increases the minimum duration of the next batch by
-   the duration of C. If that increase would prevent another check
-   before the equilibration limit, the driver keeps C for comparison
-   at the current minimum duration and records
-   `lastCheck.extensionSkippedAtLimit`. A slow link alone leaves the
-   minimum unchanged.
-   Bias updates still use all refinement observations. The
-   difference must be at most 0.1 per link and at most 0.5 between
-   any two states. A bias correction larger than 0.5 across the window
-   also postpones the test.
+   the duration of C, up to 40,000 cycles. At the cap it keeps sliding,
+   comparing C with D after another disagreement. The driver records
+   `lastCheck.extensionSkippedAtBatchCap` when the cap prevents growth
+   or `lastCheck.extensionSkippedAtLimit` when a longer wait would leave
+   no time for another comparison. Getting enough fresh samples can still
+   take longer than 40,000 cycles.
+   Bias updates use all refinement observations. To assess drift, the
+   driver sums the changes in log probability increments along the chain
+   starting from zero. The range of these partial sums must stay within
+   `TMMCEquilibrationWindowDrift` (default 1.0). This range bounds every
+   individual step, including each lambda hop. Omit
+   `TMMCEquilibrationLinkDrift` to use the same limit, or set a smaller
+   value for a stricter per-link check. If the range of the latest log
+   bias correction exceeds `TMMCEquilibrationBiasChange` (default 0.5),
+   the driver postpones the crossing test without increasing batch length.
 6. All final windows must pass a frozen crossing test. After a failure
    the driver restarts refinement. If a walker completes fewer than half
    the required crossings or fails at least twice, the driver first
@@ -206,6 +217,12 @@ entire fractional chain. Initialization counts are discarded in both methods.
    Retry durations are capped at twice the initial test length.
 
 `windowTravel` reports the phase, exploration attempts and held samples.
+The three limits are positive finite numbers in natural log units.
+`initialization.refinementTolerances` reports their effective values.
+The crossing requirement and production error checks remain independent.
+To reproduce the earlier drift thresholds, set the link limit to 0.1 and
+the window and bias limits to 0.5. The batch cap still applies.
+
 After equilibration, inspect `output.tmmc.windowTravel[i].refinement` in
 `output/output.parallel_tmmc.json`, including when the cycle limit is hit.
 
@@ -227,9 +244,10 @@ The Wang–Landau target has no role in HybridTM qualification.
 
 ### Recovering missing coverage in HybridTM
 
-Before the first batch, a walker can raise the bias of an undersampled
-endpoint in either global or local refinement. This also applies when
-an overlapping walker leaves the refinement pool. The driver waits
+After subdivision, a walker can raise the bias of an undersampled
+endpoint during exploration and before the first batch of global or
+local refinement. This also applies when an overlapping walker leaves
+the refinement pool. The driver waits
 one initial crossing-test duration without new progress. It sums up to
 64 trials in each direction and up to 16 whole units of bidirectional
 support per link. Only a new maximum restarts the wait. Extra samples
@@ -239,10 +257,15 @@ One endpoint must have fewer than 64 trials and the other at least 64.
 If the trial counts, each increased by one, differ by more than a
 factor of four, the driver applies half the log ratio, capped at one
 log unit per link. These corrections are separated by at least one
-qualification interval. `refinement.lastCoverageCorrection` reports
-the most recent correction, including the link and trial counts.
+qualification interval. `exploration.lastCoverageCorrection` and
+`refinement.lastCoverageCorrection` report the most recent correction
+in each phase, including the link and trial counts.
 The usual support and stability requirements still apply.
 
+Version 17 checkpoints remember which links received a provisional
+reference correction. Version 16 and later restore the saved refinement tolerances. Earlier
+checkpoints use the new defaults. On restart, the driver caps any longer
+scheduled batch wait at 40,000 cycles and retains the accumulated counts.
 Version 15 checkpoints also save the directional trial counts at the
 last local reference adjustment on a fractional chain.
 Version 14 checkpoints preserve progress towards coverage and its timing.
@@ -280,6 +303,21 @@ link at that temperature. It uses the negative pooled log probability
 increment for reliable links and the current bias increment for weaker
 links. It clips this log ratio to ±60 before exponentiating. Walkers
 joining later inherit the same ratio on shared links.
+
+An inaccurate provisional reference can keep the effective support
+below 16 despite many trials. Before the first batch, the driver can
+recenter a weak link once per refinement phase when all of the following hold.
+
+- Every link in the window has positive weights and at least 64 trials
+  in both directions.
+- The weak link has at least 1,024 trials in each direction and its
+  estimated log reference differs from the current value by more than 2.
+- No overlapping window has locked the reference or already made this
+  provisional correction on the link.
+
+The affected windows reset their local counts and record
+`refinement.weakLinkAdjustmentCycle`. They still need the full support,
+batch comparison and crossing checks. The usual adjustment remains available.
 
 Once every link in a window meets the cumulative support requirements,
 the driver checks how far the provisional references are from balance.

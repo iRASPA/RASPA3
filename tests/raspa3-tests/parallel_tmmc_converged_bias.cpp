@@ -249,7 +249,8 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, window_overlap_uses_independent_production_ro
   ASSERT_GT(first, 0uz);
   ASSERT_GE(simulation.systems[0].tmmc.maxMacrostate, first + 3uz);
   // A missing reverse probability on the first shared link must not hide the next disagreement.
-  right.cmatrix[1] = double3(2.0, 10.0, 6.0);
+  // ln(2) is below the HybridTM window drift limit but above the production threshold of 0.5.
+  right.cmatrix[1] = double3(2.0, 12.0, 4.0);
   simulation.performTransitionMatrixAnalysis();
   simulation.stream.flush();
   const auto& pairs = simulation.outputJson.at("output").at("tmmc").at("windowOverlap");
@@ -261,7 +262,7 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, window_overlap_uses_independent_production_ro
   EXPECT_TRUE(links[0].at("right").is_null());
   EXPECT_EQ(links[1].at("N"), first + 1uz);
   EXPECT_NEAR(links[1].at("left").get<double>(), 0.0, 1e-12);
-  EXPECT_NEAR(links[1].at("right").get<double>(), std::log(4.0), 1e-12);
+  EXPECT_NEAR(links[1].at("right").get<double>(), std::log(2.0), 1e-12);
   EXPECT_EQ(pairs[1].at("temperature"), 320.0);
   EXPECT_EQ(pairs[1].at("compared"), pairs[1].at("shared"));
   EXPECT_EQ(pairs[1].at("disagreements"), 0);
@@ -1290,6 +1291,74 @@ TEST(TMMC_HYBRID, coverage_and_bounded_fallback_release_parent_windows)
     EXPECT_LT(driver.systems[0].tmmc.maxMacrostate, 8uz);
     EXPECT_GT(driver.systems[1].tmmc.minMacrostate, 0uz);
   }
+}
+
+TEST(TMMC_HYBRID, late_exploration_retains_gain_and_preserves_segment_slopes)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_late_exploration"));
+  auto p = makeParameters();
+  p.numberOfWindows = 1;
+  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
+  driver.setup();
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(1);
+  auto& test = driver.windowTravelTests.front();
+  test.explorationAttempts = 100000000;
+  driver.previousSharedMass = {std::vector<double>(8, 100)};
+  driver.previousSharedMass.front()[3] = 0.0;
+  driver.numberOfStepsPerCycle = 32;
+  const auto& bias = driver.systems.front().tmmc.bias;
+  const auto before = bias;
+  driver.performWalkerCycle(0, driver.simulationStage, 0, 1);
+  ASSERT_GT(test.explorationAttempts, 100000000uz);
+  double penalty = 0;
+  for (std::size_t i = 0; i < bias.size(); ++i)
+  {
+    penalty += before[i] - bias[i];
+    if (i && i != 4uz) EXPECT_NEAR(bias[i] - bias[i - 1], before[i] - before[i - 1], 1.e-12);
+  }
+  EXPECT_NEAR(penalty, 0.05 * static_cast<double>(test.explorationAttempts - 100000000uz), 1.e-12);
+  const auto explored = bias;
+  test.refining = true;
+  driver.performWalkerCycle(0, driver.simulationStage, 0, 2);
+  EXPECT_EQ(bias, explored);
+}
+
+TEST(TMMC_HYBRID, stalled_exploration_lifts_only_the_undersampled_side)
+{
+  auto p = makeParameters();
+  p.numberOfWindows = 1;
+  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.numberOfEquilibrationCycles = 1000000;
+  p.windowTestCycles = 10000;
+  ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(1);
+  driver.walkerJsons.resize(1);
+  auto& test = driver.windowTravelTests.front();
+  auto& m = driver.systems.front().tmmc;
+  std::ranges::fill(m.cmatrix, double3(100, 200, 100));
+  m.cmatrix[0] = m.cmatrix[1] = double3(10, 20, 10);
+  test.cycles = 9900;
+  driver.updateSharedBias(9900);
+  EXPECT_EQ(test.lastCoverageCorrection, 0uz);
+  test.cycles = 10000;
+  driver.updateSharedBias(10000);
+  EXPECT_EQ(test.lastCoverageCorrection, 10000uz);
+  EXPECT_EQ(driver.walkerJsons[0]["exploration"]["lastCoverageCorrection"]["link"], 1);
+  EXPECT_NEAR(m.bias[0] - m.bias[1], 0.0, 1.e-12);
+  EXPECT_NEAR(m.bias[1] - m.bias[2], 1.0, 1.e-12);
+  EXPECT_NEAR(m.bias[2] - m.bias.back(), 0.0, 1.e-12);
+  EXPECT_FALSE(test.refining);
+  EXPECT_FALSE(test.biasHeld);
+  driver.updateSharedBias(10100);
+  EXPECT_EQ(test.lastCoverageCorrection, 10000uz);
+  std::ranges::fill(m.cmatrix, double3(100, 200, 100));
+  driver.updateSharedBias(10200);
+  EXPECT_TRUE(test.refining);
+  EXPECT_EQ(test.lastCoverageCorrection, 0uz);
+  EXPECT_FALSE(test.biasHeld);
 }
 
 TEST(TMMC_HYBRID, failed_crossing_reopens_a_link_in_a_fully_supported_chain)

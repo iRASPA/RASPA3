@@ -511,6 +511,8 @@ def parallel_local_fugacity(binary, source, modern, work, env):
     output = read_json(refined / "output/output.parallel_tmmc.json")
     stats = output["output"]["tmmc"]
     assert output["initialization"]["localFugacityRefinement"] is True
+    assert output["initialization"]["refinementTolerances"] == {
+        "linkDrift": 1.0, "windowDrift": 1.0, "biasChange": 0.5}
     assert "localFugacity" not in stats and stats["missingLinks"] == [[]]
     assert len(stats["windowTravel"]) == 4 and all(w["passed"] for w in stats["windowTravel"])
     references = {}
@@ -562,7 +564,11 @@ def parallel_lambda_references(binary, source, modern, work, env):
 
     for move in ("CFCMC_SwapProbability", "CFCMC_CBMC_SwapProbability"):
         component[move] = 4.0
-        _, stats = run(move, deck)
+        options = dict(deck, TMMCEquilibrationLinkDrift=0.23, TMMCEquilibrationWindowDrift=0.8,
+                       TMMCEquilibrationBiasChange=0.37)
+        dest, stats = run(move, options)
+        init = read_json(dest / "output/output.parallel_tmmc.json")["initialization"]
+        assert init["refinementTolerances"] == {"linkDrift": 0.23, "windowDrift": 0.8, "biasChange": 0.37}
         assert len(stats["windowTravel"]) == 4 and all(w["passed"] for w in stats["windowTravel"])
         report, = stats["localFugacity"]
         hops = report["lambdaIncrements"]

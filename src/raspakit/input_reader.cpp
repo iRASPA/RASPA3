@@ -63,6 +63,15 @@ import spatial_decomposition_settings;
 import dctst_moves;
 import spatial_decomposition_device_step;
 
+void TMMCRefinementTolerances::validate() const
+{
+  for (const auto& [key, value] : {std::pair{"TMMCEquilibrationWindowDrift", windowDrift},
+                                   std::pair{"TMMCEquilibrationLinkDrift", linkDrift},
+                                   std::pair{"TMMCEquilibrationBiasChange", biasChange}})
+    if (!isFiniteValue(value) || !(value > 0.0))
+      throw std::runtime_error(std::format("ParallelTMMC: '{}' must be a positive finite number", key));
+}
+
 int3 parseInt3(const std::string& item, auto json)
 {
   if (json.is_array())
@@ -1670,6 +1679,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   for (const char* key : {"TMMCMinimumWalkersPerWindow", "TMMCTargetRelativeLoadingError",
                           "TMMCMaximumProductionCycles", "TMMCOptimizeLambda", "TMMCAdaptiveCeiling", "TMMCSharedBias",
                           "TMMCBiasMethod", "TMMCEOSRoot", "TMMCLocalFugacity", "TMMCLocalFugacityRefinement",
+                          "TMMCEquilibrationLinkDrift", "TMMCEquilibrationWindowDrift", "TMMCEquilibrationBiasChange",
                           "TMMCNumberOfWalkers",
                           "TMMCAdaptiveWalkers", "TMMCTraceFractionalMolecule", "TMMCFractionalIdentityExchangeFraction"})
   {
@@ -1744,6 +1754,20 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       throw std::runtime_error("[Input reader]: HybridTM requires TMMCSharedBias\n");
     if (tmmcHybridTM) tmmcSharedBias = true;
   }
+  auto readTolerance = [&](const char* key, double& tolerance)
+  {
+    if (!parsed_data.contains(key)) return;
+    if (!tmmcHybridTM)
+      throw std::runtime_error(std::format("[Input reader]: '{}' requires HybridTM\n", key));
+    if (!parsed_data[key].is_number())
+      throw std::runtime_error(std::format("[Input reader]: '{}' must be a positive finite number\n", key));
+    tolerance = parsed_data[key].get<double>();
+  };
+  readTolerance("TMMCEquilibrationWindowDrift", tmmcRefinementTolerances.windowDrift);
+  tmmcRefinementTolerances.linkDrift = tmmcRefinementTolerances.windowDrift;
+  readTolerance("TMMCEquilibrationLinkDrift", tmmcRefinementTolerances.linkDrift);
+  readTolerance("TMMCEquilibrationBiasChange", tmmcRefinementTolerances.biasChange);
+  tmmcRefinementTolerances.validate();
   if (parsed_data.contains("TMMCLocalFugacityRefinement"))
   {
     const auto& enabled = parsed_data["TMMCLocalFugacityRefinement"];
@@ -8032,6 +8056,9 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::genera
     "TMMCAdaptiveCeiling",
     "TMMCSharedBias",
     "TMMCBiasMethod",
+    "TMMCEquilibrationLinkDrift",
+    "TMMCEquilibrationWindowDrift",
+    "TMMCEquilibrationBiasChange",
     "TMMCEOSRoot",
     "TMMCLocalFugacity",
     "TMMCLocalFugacityRefinement",

@@ -47,6 +47,7 @@ import nitrogen_bet_setup;
 // An increment of ln Pi whose error exceeds this many natural logs is reported as poorly converged: it moves
 // the pressure at which that macrostate fills by the same factor, exp(0.5) = 1.6.
 static constexpr double poorlyConvergedIncrementError = 0.5;
+static constexpr std::size_t maximumRefinementBatchCycles = 40000uz;
 
 // The analysis-property writers (RDFs, density grid, histograms, molecule properties) gate
 // themselves on their own 'writeEvery'; a cycle argument of 0 forces the write (used for the
@@ -452,6 +453,7 @@ ParallelTMMC::ParallelTMMC(InputReader& reader)
       fractionalIdentityExchangeFraction(reader.tmmcFractionalIdentityExchangeFraction),
       // Preserve the implicit one-thread-per-walker layout for numeric windows.
       numberOfThreads(reader.tmmcExplicitThreadCount || reader.tmmcAutomaticWindows ? reader.numberOfThreads : 0uz),
+      refinementTolerances(reader.tmmcRefinementTolerances),
       printEvery(std::max(1uz, reader.printEvery)),
       optimizeMCMovesEvery(std::max(1uz, reader.optimizeMCMovesEvery)),
       rescaleWangLandauEvery(std::max(1uz, reader.rescaleWangLandauEvery)),
@@ -570,6 +572,7 @@ ParallelTMMC::ParallelTMMC(System templateSystem, std::vector<double> temperatur
       traceFractionalMolecule(parameters.traceFractionalMolecule),
       fractionalIdentityExchangeFraction(parameters.fractionalIdentityExchangeFraction),
       numberOfThreads(parameters.numberOfThreads),
+      refinementTolerances(parameters.refinementTolerances),
       printEvery(std::max(1uz, parameters.printEvery)),
       optimizeMCMovesEvery(std::max(1uz, parameters.optimizeMCMovesEvery)),
       rescaleWangLandauEvery(std::max(1uz, parameters.rescaleWangLandauEvery)),
@@ -615,6 +618,7 @@ ParallelTMMC::ParallelTMMC(System templateSystem, std::vector<double> temperatur
 
 void ParallelTMMC::initializeWalkers(System templateSystem)
 {
+  refinementTolerances.validate();
   // The macrostate is the count of one adsorbate (System::tmmcComponent); a second swappable component would
   // change the composition along the walk without the matrix seeing it.
   if (templateSystem.components.empty())
@@ -969,6 +973,8 @@ void ParallelTMMC::writeAutomaticEquilibration()
       {
         travel["phase"] = test.biasHeld ? "frozen" : (test.refining ? "refinement" : "exploration");
         travel["explorationAttempts"] = test.explorationAttempts;
+        if (walkerJsons[walkerId].contains("exploration"))
+          travel["exploration"] = walkerJsons[walkerId]["exploration"];
         travel["heldSamples"] = test.heldSamples;
         if (test.refining && walkerJsons[walkerId].contains("refinement"))
         {
@@ -1216,6 +1222,9 @@ void ParallelTMMC::setup()
                         std::string(45, ' ')));
     std::print(stream, "Reference pressure:                          {:.5e} [Pa]\n", referencePressure);
     std::print(stream, "Macrostate range:                            [{}, {}] molecules\n", minMacrostate, maxMacrostate);
+    if (hybridTM)
+      std::print(stream, "HybridTM refinement tolerances:              link drift {}, window drift {}, bias change {}\n",
+                 refinementTolerances.linkDrift, refinementTolerances.windowDrift, refinementTolerances.biasChange);
     if (adaptiveCeiling)
       std::print(stream, "Adaptive filling ceiling:                   active (scout floor {})\n", ceilingFloor);
     if (systems.front().tmmc.lambdaChain())
@@ -1287,6 +1296,10 @@ void ParallelTMMC::setup()
   outputJson["initialization"]["adaptiveCeiling"] = adaptiveCeiling;
   outputJson["initialization"]["sharedBias"] = sharedBias;
   outputJson["initialization"]["biasMethod"] = hybridTM ? "HybridTM" : "WangLandau";
+  if (hybridTM)
+    outputJson["initialization"]["refinementTolerances"] = {{"linkDrift", refinementTolerances.linkDrift},
+                                                            {"windowDrift", refinementTolerances.windowDrift},
+                                                            {"biasChange", refinementTolerances.biasChange}};
   outputJson["initialization"]["eosRoot"] = vaporRoot ? "Vapor" : "Stable";
   outputJson["initialization"]["localFugacity"] = localFugacity;
   outputJson["initialization"]["localFugacityRefinement"] = localFugacityRefinement;
@@ -1519,7 +1532,9 @@ void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stag
             if (hi - lo + 1uz < m.bias.size())
             {
               const double t0 = 64.0 * static_cast<double>(m.bias.size());
-              const double gain = t0 / (t0 + static_cast<double>(++test.explorationAttempts));
+              // Exploration counts are discarded. Keep enough gain to escape a
+              // long segment even after millions of attempts at a bottleneck.
+              const double gain = std::max(0.05, t0 / (t0 + static_cast<double>(++test.explorationAttempts)));
               for (auto k = lo; k <= hi; ++k) m.bias[k] -= gain / static_cast<double>(hi - lo + 1uz);
             }
           }
@@ -1562,6 +1577,8 @@ void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stag
           // Retain the failed test's transitions for the next pooled update.
           // Require fresh refinement observations before trying the new bias.
           test.refining = false;
+          test.recenteredWeakLinks.clear();
+          test.bestCoverage = test.lastCoverageProgress = test.lastCoverageCorrection = 0uz;
           matrix.localCMatrix.clear();
           matrix.localFugacityRatio.clear();
           test.localMaxUp.clear();
@@ -2542,14 +2559,22 @@ LocalReferenceUpdates localReferenceUpdates(std::span<const System> walkers, std
       std::ranges::fill(changes, -1.0);
       continue;
     }
-    const auto reliable = [](const PooledLink& link) { return link.supported() && link.support() >= reliableMass; };
-    if (!std::ranges::all_of(window, reliable)) continue;
-    updates.reliableWindows[i] = true;
+    // A provisional reference can suppress one direction so strongly that the
+    // effective support never reaches reliableMass. Veto a second provisional
+    // reset from either owner, but leave the reliable adjustment available.
+    for (std::size_t j = 0; j < test.recenteredWeakLinks.size(); ++j)
+      if (test.recenteredWeakLinks[j] && window[j].support() < reliableMass) changes[j] = -1.0;
+    if (!std::ranges::all_of(window, &PooledLink::supported)) continue;
+    const auto reliable = [](const PooledLink& link) { return link.support() >= reliableMass; };
+    const bool ready = std::ranges::all_of(window, reliable);
+    updates.reliableWindows[i] = ready;
     for (std::size_t j = 0; j < window.size(); ++j)
     {
       if (changes[j] != 0.0) continue;
-      const double target = std::clamp(-window[j].increment(), -60.0, 60.0);
-      if (std::abs(target - std::log(window[j].fugacityRatio)) > 1.0) changes[j] = std::exp(target);
+      const auto& link = window[j];
+      if (!ready && (reliable(link) || std::min(link.forwardTotal, link.reverseTotal) < 1024.0)) continue;
+      const double target = std::clamp(-link.increment(), -60.0, 60.0);
+      if (std::abs(target - std::log(link.fugacityRatio)) > (ready ? 1.0 : 2.0)) changes[j] = std::exp(target);
     }
   }
   return updates;
@@ -2561,7 +2586,8 @@ LocalReferenceUpdates localReferenceUpdates(std::span<const System> walkers, std
 bool refinementReady(WindowTravelTest& test, std::span<const PooledLink> links,
                      std::span<const System> walkers, std::span<const WindowTravelTest> tests,
                      const TransitionMatrix& matrix, std::size_t cycle, std::size_t interval,
-                     std::size_t cycleLimit, double biasChange, nlohmann::json* report)
+                     std::size_t cycleLimit, double biasChange, const TMMCRefinementTolerances& tolerances,
+                     nlohmann::json* report)
 {
   if (cycle < test.batchCycle) return false;
   std::vector<std::size_t> members;
@@ -2662,16 +2688,23 @@ bool refinementReady(WindowTravelTest& test, std::span<const PooledLink> links,
   // After A and B disagree, try B against C. If they also disagree,
   // combine B and C as the first longer batch. Add raw sufficient
   // statistics so unequal visits retain their correct weights.
-  const bool linkDrift = largestChange > 0.1;
-  const bool windowDrift = high - low > poorlyConvergedIncrementError;
+  // Every link is the difference of adjacent partial sums. Only a stricter
+  // link limit adds a constraint beyond the range of those sums.
+  const bool linkDrift = tolerances.linkDrift < tolerances.windowDrift && largestChange > tolerances.linkDrift;
+  const bool windowDrift = high - low > tolerances.windowDrift;
+  const bool biasStable = biasChange <= tolerances.biasChange;
   const bool stable = compare && !linkDrift && !windowDrift;
   // The final cycle has no bias update. If growth would put the next
   // check beyond the budget, keep sliding at the current minimum.
   const bool repeatedDrift = compare && !stable && test.batchDisagreed;
-  const bool extend = repeatedDrift && cycle < cycleLimit && minimumDuration + duration < cycleLimit - cycle;
+  // Cap the scheduled wait, never the time needed to obtain fresh counts.
+  const bool atCap = minimumDuration >= maximumRefinementBatchCycles;
+  const auto nextDuration = atCap ? minimumDuration
+                                  : minimumDuration + std::min(duration, maximumRefinementBatchCycles - minimumDuration);
+  const bool extend = repeatedDrift && !atCap && cycle < cycleLimit && nextDuration < cycleLimit - cycle;
   test.batchDisagreed = compare && !stable && !extend;
   // Only repeated disagreement raises the minimum for future batches.
-  test.batchDuration = extend ? minimumDuration + duration : minimumDuration;
+  test.batchDuration = extend ? nextDuration : minimumDuration;
   if (extend)
     for (std::size_t i = 0; i < current.size(); ++i) current[i] += test.batchCounts[i];
   test.batchCounts = std::move(current);
@@ -2681,12 +2714,13 @@ bool refinementReady(WindowTravelTest& test, std::span<const PooledLink> links,
     check = {{"cycle", cycle}, {"batchCycles", duration}, {"result", "firstBatch"}};
     if (compare)
     {
-      if (repeatedDrift && !extend) check["extensionSkippedAtLimit"] = true;
+      if (repeatedDrift && !extend)
+        check[atCap ? "extensionSkippedAtBatchCap" : "extensionSkippedAtLimit"] = true;
       if (linkDrift)
         check["result"] = "incrementDrift";
       else if (windowDrift)
         check["result"] = "windowDrift";
-      else if (biasChange > poorlyConvergedIncrementError)
+      else if (!biasStable)
         check["result"] = "biasChange";
       else
         check["result"] = "stable";
@@ -2694,7 +2728,8 @@ bool refinementReady(WindowTravelTest& test, std::span<const PooledLink> links,
                                      {"windowDrift", high - low}, {"biasChange", biasChange}};
     }
   }
-  return stable;
+  // A large bias correction defers the crossing test without lengthening the statistical batches.
+  return stable && biasStable;
 }
 
 bool sameBounds(const TransitionMatrix& a, const TransitionMatrix& b)
@@ -2760,8 +2795,10 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
       const auto offset = (m.minMacrostate - minMacrostate) * m.lambdaBinCount();
       const bool refining = hybridTM && test.refining;
       const auto window = std::span(refining ? refined : links).subspan(offset, m.bias.size() - 1uz);
+      const bool parent = (i && sameBounds(m, walkers[i - 1uz].tmmc)) ||
+                          (i + 1uz < walkers.size() && sameBounds(m, walkers[i + 1uz].tmmc));
       bool checkCoverage = false;
-      if (refining && test.batchCounts.empty())
+      if (hybridTM && !parent && test.batchCounts.empty())
       {
         // Count only progress towards the trial and support thresholds.
         // Support can fall when a larger observation arrives. Only a new
@@ -2778,7 +2815,8 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
           if (test.bestCoverage) test.lastCoverageProgress = completedCycles;
           test.bestCoverage = coverage;
         }
-        checkCoverage = completedCycles >= std::max(test.refinementStart, test.lastCoverageProgress) + windowTestCycles &&
+        checkCoverage = (refining || test.cycles >= windowTestCycles) &&
+                        completedCycles >= std::max(test.refinementStart, test.lastCoverageProgress) + windowTestCycles &&
                         completedCycles >= test.lastCoverageCorrection + qualificationInterval;
       }
       bool stable = !hybridTM && previous.size() == links.size();
@@ -2808,7 +2846,7 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
             correction[j + 1uz] += shift;
             test.lastCoverageCorrection = completedCycles;
             if (first + i < walkerJsons.size())
-              walkerJsons[first + i]["refinement"]["lastCoverageCorrection"] =
+              walkerJsons[first + i][refining ? "refinement" : "exploration"]["lastCoverageCorrection"] =
                   {{"cycle", completedCycles}, {"link", j}, {"logBiasShift", shift},
                    {"forwardTrials", link.forwardTotal}, {"reverseTrials", link.reverseTotal}};
           }
@@ -2849,8 +2887,6 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
         ++updated;
       }
 
-      const bool parent = (i && sameBounds(m, walkers[i - 1uz].tmmc)) ||
-                          (i + 1uz < walkers.size() && sameBounds(m, walkers[i + 1uz].tmmc));
       // A rare reverse move can dominate the global estimate even after
       // extensive exploration. Require coverage before starting a fresh
       // local measurement, then enforce full support on that measurement.
@@ -2867,6 +2903,7 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
         test.refinementStart = test.batchCycle = completedCycles;
         test.bestCoverage = test.lastCoverageProgress = 0uz;
         test.localReferencesAdjusted = false;
+        test.recenteredWeakLinks.clear();
         test.lastCoverageCorrection = 0uz;
         test.batchCounts.clear();
         test.batchDuration = 0uz;
@@ -2909,16 +2946,18 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
         }
         continue;
       }
+      const bool reachedTarget = !hybridTM && m.wangLandauFactor <= wangLandauTarget;
       if (hybridTM)
       {
         if (!refining || needsAdjustment(m)) continue;
         auto* report = first + i < walkerJsons.size() ? &walkerJsons[first + i]["refinement"] : nullptr;
-        pooledReady = refinementReady(test, window, walkers, tests, m, completedCycles, qualificationInterval,
-                                      numberOfEquilibrationCycles, high - low, report);
-        stable = high - low <= poorlyConvergedIncrementError;
+        if (!refinementReady(test, window, walkers, tests, m, completedCycles, qualificationInterval,
+                             numberOfEquilibrationCycles, high - low, refinementTolerances, report))
+          continue;
       }
-      const bool reachedTarget = !hybridTM && m.wangLandauFactor <= wangLandauTarget;
-      if (!parent && hasEstimate && stable && (reachedTarget || pooledReady))
+      else if (!stable || !(reachedTarget || pooledReady))
+        continue;
+      if (!parent && hasEstimate)
       {
         test.startTest(windowTestCycles);
         if (test.biasHeld)
@@ -2941,8 +2980,18 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
         if (!needsAdjustment(m)) continue;
         auto& test = windowTravelTests[first + i];
         const auto offset = (m.minMacrostate - minMacrostate) * m.lambdaBinCount();
+        bool provisional = false;
         for (std::size_t j = 0; j + 1uz < m.bias.size(); ++j)
-          if (newReferences[offset + j] > 0.0) m.localFugacityRatio[j + 1uz] = newReferences[offset + j];
+        {
+          if (newReferences[offset + j] <= 0.0) continue;
+          m.localFugacityRatio[j + 1uz] = newReferences[offset + j];
+          if (refined[offset + j].support() < reliableMass)
+          {
+            if (test.recenteredWeakLinks.empty()) test.recenteredWeakLinks.resize(m.bias.size() - 1uz);
+            test.recenteredWeakLinks[j] = 1;
+            provisional = true;
+          }
+        }
         std::ranges::fill(m.localCMatrix, double3{});
         test.localAttemptStart = m.lambdaAttempts;
         std::ranges::fill(test.localMaxUp, 0.0);
@@ -2958,8 +3007,9 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
         {
           auto& json = walkerJsons[first + i];
           auto& report = json["refinement"];
-          report[test.localReferencesAdjusted ? "localReferenceAdjustmentCycle" : "inheritedReferenceCycle"] =
-              completedCycles;
+          if (provisional) report["weakLinkAdjustmentCycle"] = completedCycles;
+          else if (test.localReferencesAdjusted) report["localReferenceAdjustmentCycle"] = completedCycles;
+          else report["inheritedReferenceCycle"] = completedCycles;
           report.erase("lastCheck");
           report.erase("lastComparison");
           json["localRefinementRatios"] =
@@ -5899,6 +5949,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Parall
     archive << test.bestCoverage;
     archive << test.lastCoverageProgress;
     archive << test.localAttemptStart;
+    archive << test.recenteredWeakLinks;
   }
 
   archive << ptmmc.automaticWindows;
@@ -5963,6 +6014,9 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Parall
   archive << ptmmc.equilibrationExchangeAccepted;
   archive << ptmmc.localFugacity;
   archive << ptmmc.localFugacityRefinement;
+  archive << ptmmc.refinementTolerances.linkDrift;
+  archive << ptmmc.refinementTolerances.windowDrift;
+  archive << ptmmc.refinementTolerances.biasChange;
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
 
   return archive;
@@ -6103,6 +6157,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
         archive >> test.localMaxDown;
         archive >> test.batchCounts;
         archive >> test.batchDuration;
+        // Older checkpoints could schedule a wait of hundreds of thousands of cycles.
+        test.batchDuration = std::min(test.batchDuration, maximumRefinementBatchCycles);
         archive >> test.batchDisagreed;
       }
       if (versionNumber >= 13)
@@ -6116,6 +6172,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
         archive >> test.lastCoverageProgress;
       }
       if (versionNumber >= 15) archive >> test.localAttemptStart;
+      if (versionNumber >= 17) archive >> test.recenteredWeakLinks;
     }
   }
 
@@ -6294,11 +6351,12 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
     for (std::size_t id = 0; id < ptmmc.windowTravelTests.size(); ++id)
     {
       const auto& test = ptmmc.windowTravelTests[id];
-      if (!test.batchTotals.empty() || !test.batchCounts.empty() || test.recoveryLink)
+      if (!test.batchTotals.empty() || !test.batchCounts.empty() || test.recoveryLink || !test.recenteredWeakLinks.empty())
       {
         if (id >= ptmmc.systems.size()) throw std::runtime_error("ParallelTMMC: missing refinement walker");
         const auto links = ptmmc.systems[id].tmmc.numberOfChainStates() - 1uz;
-        if ((!test.batchTotals.empty() && test.batchTotals.size() != 4uz * links) ||
+        if ((!test.recenteredWeakLinks.empty() && test.recenteredWeakLinks.size() != links) ||
+            (!test.batchTotals.empty() && test.batchTotals.size() != 4uz * links) ||
             (!test.batchCounts.empty() &&
              (test.batchCounts.size() != 4uz * links || test.batchTotals.empty() || !test.batchDuration)) ||
             (test.recoveryLink && *test.recoveryLink >= links))
@@ -6317,6 +6375,14 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
   if (versionNumber >= 11) archive >> ptmmc.localFugacity;
   ptmmc.localFugacityRefinement = false;
   if (versionNumber >= 12) archive >> ptmmc.localFugacityRefinement;
+  ptmmc.refinementTolerances = {};
+  if (versionNumber >= 16)
+  {
+    archive >> ptmmc.refinementTolerances.linkDrift;
+    archive >> ptmmc.refinementTolerances.windowDrift;
+    archive >> ptmmc.refinementTolerances.biasChange;
+    ptmmc.refinementTolerances.validate();
+  }
   if (ptmmc.localFugacityRefinement && !ptmmc.hybridTM)
     throw std::runtime_error("ParallelTMMC: local refinement requires HybridTM in restart");
   const bool localProduction =

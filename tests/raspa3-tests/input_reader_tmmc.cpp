@@ -2258,6 +2258,34 @@ TEST(INPUT_READER_TMMC, parallel_adaptive_controls_and_decoupled_cbmc)
   EXPECT_TRUE(hybridReader.tmmcHybridTM);
   EXPECT_TRUE(hybridReader.tmmcSharedBias);
   EXPECT_TRUE(hybridReader.tmmcVaporRoot);
+  EXPECT_DOUBLE_EQ(hybridReader.tmmcRefinementTolerances.linkDrift, 1.0);
+  EXPECT_DOUBLE_EQ(hybridReader.tmmcRefinementTolerances.windowDrift, 1.0);
+  EXPECT_DOUBLE_EQ(hybridReader.tmmcRefinementTolerances.biasChange, 0.5);
+  auto tuned = hybrid;
+  tuned["TMMCEquilibrationWindowDrift"] = 0.8;
+  TemporaryInput windowInput(tuned, "window_drift", workspace.path());
+  InputReader windowReader(windowInput.path().filename().string());
+  EXPECT_DOUBLE_EQ(windowReader.tmmcRefinementTolerances.linkDrift, 0.8);
+  EXPECT_DOUBLE_EQ(windowReader.tmmcRefinementTolerances.biasChange, 0.5);
+  tuned["TMMCEquilibrationLinkDrift"] = 0.23;
+  tuned["TMMCEquilibrationBiasChange"] = 0.37;
+  TemporaryInput tunedInput(tuned, "tuned_hybrid", workspace.path());
+  InputReader tunedReader(tunedInput.path().filename().string());
+  EXPECT_DOUBLE_EQ(tunedReader.tmmcRefinementTolerances.linkDrift, 0.23);
+  EXPECT_DOUBLE_EQ(tunedReader.tmmcRefinementTolerances.windowDrift, 0.8);
+  EXPECT_DOUBLE_EQ(tunedReader.tmmcRefinementTolerances.biasChange, 0.37);
+  for (const char* key : {"TMMCEquilibrationWindowDrift", "TMMCEquilibrationLinkDrift", "TMMCEquilibrationBiasChange"})
+  {
+    auto invalid = cooperative;
+    invalid[key] = 0.5;
+    EXPECT_NE(refusalOf(invalid, "wl_tolerance", workspace.path()).find(key), std::string::npos);
+    invalid = hybrid;
+    for (const auto& value : nlohmann::json::array({0, -0.5, true, "0.5"}))
+    {
+      invalid[key] = value;
+      EXPECT_NE(refusalOf(invalid, "invalid_tolerance", workspace.path()).find(key), std::string::npos);
+    }
+  }
   hybrid["TMMCSharedBias"] = false;
   EXPECT_FALSE(refusalOf(hybrid, "no_pool", workspace.path()).empty());
   hybrid["TMMCBiasMethod"] = "Unknown";
