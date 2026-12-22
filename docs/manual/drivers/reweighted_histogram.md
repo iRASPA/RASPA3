@@ -157,12 +157,51 @@ one summary line. The final analysis includes the full WHAM diagnostics.
 WHAM reuses all samples at each check, grouping them into
 contiguous blocks of similar duration. Every replica must contribute to every
 block, and the pooled and leave-one-out WHAM solves must converge with
-connected overlap. The driver checks the full requested loading curve and,
-for BET, the area with the pooled fit window held fixed in each jackknife
-solve. A plateau estimate without a fitted window cannot stop the run early.
-Two consecutive checks must meet `"WHAMTargetRelativeError"`. Failure of
-automatic equilibration also prevents an early stop. These checks estimate
-sampling precision. Independent runs are still useful for detecting trapping.
+connected overlap. Failed automatic equilibration also prevents an early stop.
+
+Use these top-level settings to stop on 1% BET precision alone.
+
+```json
+{
+  "NumberOfProductionCycles": "auto",
+  "ComputeBET": true,
+  "WHAMTargetRelativeBETAreaError": 0.01
+}
+```
+
+Add `"WHAMTargetRelativeLoadingError": 0.05` to require 5% loading
+precision as well. If neither target is supplied, the driver checks only
+loading at 1%, even when `ComputeBET` requests a final BET analysis.
+Both targets must be finite fractions strictly between zero and one.
+
+- Loading precision uses the jackknife error divided by the mean at
+  every requested temperature and pressure, including mean loadings below
+  one molecule per box. BET-only runs still report the largest loading error.
+- BET precision uses the relative jackknife error of the fitted area.
+  Each check selects a window on the pooled isotherm, then holds it fixed
+  for all leave-one-block-out fits. All fits must give positive areas.
+  A plateau reading cannot satisfy this target. The framework and probe
+  properties are required. The first sampled temperature defines the
+  saturation pressure and must be included in the reweighting grid.
+  Include a loading target when using multiple temperatures.
+
+All enabled targets must pass at two consecutive checks. With BET stopping,
+the absolute change in area divided by the previous area must also meet the
+BET target. A precise fit after a larger shift starts a new pair of checks.
+The window may move between checks. `output.productionChecks` records
+`maxRelativeLoadingError`, `betArea` and `betAreaError` (m²/g),
+`betRelativeAreaError`, `betRelativeChange`, `betWindow` and the pass counts
+when available. If any requested temperature fails the sampling checks,
+`complete` is false and the entry omits loading and BET estimates.
+If automatic equilibration failed, a complete check can still report
+estimates, but each enabled target reports convergence as false.
+Check `output.productionConverged` before using the result.
+Independent runs help detect trapping even when the reported precision is high.
+
+Restart format 2 preserves the sample weights, precision targets and
+production checks. RASPA 3.1.0 checkpoints use format 1 and resume with
+fixed run lengths and unit weight for each saved sample. Checkpoints from
+intermediate development builds are unsupported.
 
 ## What is sampled
 

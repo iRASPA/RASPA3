@@ -498,12 +498,12 @@ ReweightedHistogram::ReweightedHistogram(System templateSystem, std::vector<doub
 
 void ReweightedHistogram::initializeReplicas(System templateSystem)
 {
-  if (wham.automaticProduction && (numberOfBlocks < 3uz || numberOfProductionCycles / numberOfBlocks < 2uz ||
-                                   !(wham.targetRelativeError > 0.0 && wham.targetRelativeError < 1.0)))
-    throw std::runtime_error(
-        "WHAM automatic production needs at least three blocks, two cycles per block and a target in (0,1)");
+  wham.validateTargets(computeBET, templateSystem.framework.has_value(), temperatures, reweightingTemperatures);
+  if (wham.automaticProduction && (numberOfBlocks < 3uz || numberOfProductionCycles / numberOfBlocks < 2uz))
+    throw std::runtime_error("WHAM automatic production needs at least three blocks and two cycles per block");
   const auto id = templateSystem.tmmcComponent();
   const auto& probe = templateSystem.components[id];
+  if (wham.targetRelativeBETAreaError) requireBETProbeProperties(probe);
   if (computeBET && wham.optimizeLambda && probe.hasFractionalMolecule && templateSystem.usesGCLambda(id) &&
       templateSystem.gcFractionalMoleculeIsActive(id) && vdwOnlyProbe(templateSystem))
   {
@@ -853,7 +853,14 @@ void ReweightedHistogram::setup()
   outputJson["initialization"]["adaptivePressureLadder"] = wham.adaptiveLadder;
   outputJson["initialization"]["optimizeLambda"] = wham.optimizeLambda;
   outputJson["initialization"]["automaticProduction"] = wham.automaticProduction;
-  if (wham.automaticProduction) outputJson["initialization"]["targetRelativeError"] = wham.targetRelativeError;
+  if (wham.automaticProduction)
+  {
+    auto& init = outputJson["initialization"];
+    init["targetRelativeLoadingError"] = nullptr;
+    init["targetRelativeBETAreaError"] = nullptr;
+    if (auto target = wham.targetRelativeLoadingError) init["targetRelativeLoadingError"] = *target;
+    if (auto target = wham.targetRelativeBETAreaError) init["targetRelativeBETAreaError"] = *target;
+  }
   outputJson["initialization"]["lambdaGrid"] = front.tmmc.lambdaGrid;
   outputJson["initialization"]["eosRoot"] = wham.vaporRoot ? "Vapor" : "Stable";
   outputJson["initialization"]["temperatures"] = temperatures;
@@ -1801,11 +1808,51 @@ bool ReweightedHistogram::checkProductionPrecision(std::size_t cycles)
   const auto previous = outputJson["output"]["productionChecks"].size();
   performReweightingAnalysis(cycles);
   auto& history = outputJson["output"]["productionChecks"];
-  if (history.size() == previous)
+  if (history.size() == previous) history.push_back({{"cycles", cycles}, {"complete", false}});
+  auto& check = history.back();
+  const bool complete = check.at("complete").get<bool>();
+  const bool eligible = complete && (!automaticEquilibration || equilibrationHasConverged());
+  const auto loadingTarget = wham.targetRelativeLoadingError;
+  const auto betTarget = wham.targetRelativeBETAreaError;
+  check["targetRelativeLoadingError"] = nullptr;
+  check["targetRelativeBETAreaError"] = nullptr;
+  check["loadingConverged"] = nullptr;
+  bool precise = eligible;
+  if (loadingTarget)
   {
-    successfulChecks = 0;
-    history.push_back({{"cycles", cycles}, {"precise", false}, {"complete", false}});
+    const bool loadingPass = eligible && check.at("maxRelativeLoadingError").get<double>() <= *loadingTarget;
+    check["targetRelativeLoadingError"] = *loadingTarget;
+    check["loadingConverged"] = loadingPass;
+    precise &= loadingPass;
   }
+
+  // A plateau or an incomplete check breaks the streak. A precise but shifted
+  // area starts a new streak, even when the fitted window has moved.
+  const auto* prior = previous ? &history[previous - 1uz] : nullptr;
+  bool confirms = prior && prior->value("cycles", 0uz) < cycles;
+  if (betTarget)
+  {
+    check["targetRelativeBETAreaError"] = *betTarget;
+    check["betRelativeChange"] = nullptr;
+    const bool valid = complete && check.contains("betArea");
+    check["betValid"] = valid;
+    const bool areaPass = eligible && valid && check.at("betRelativeAreaError").get<double>() <= *betTarget;
+    precise &= areaPass;
+    confirms = confirms && valid && prior->value("betValid", false);
+    if (confirms)
+    {
+      const double last = prior->at("betArea").get<double>();
+      const double change = std::abs(check.at("betArea").get<double>() - last) / last;
+      check["betRelativeChange"] = change;
+      confirms = change <= *betTarget;
+    }
+    const bool stable = areaPass && confirms && prior->value("betConsecutivePasses", 0uz) > 0uz;
+    check["betConsecutivePasses"] = stable ? 2uz : areaPass ? 1uz : 0uz;
+    check["betConverged"] = stable;
+  }
+  successfulChecks = !precise ? 0uz : confirms ? successfulChecks + 1uz : 1uz;
+  check["precise"] = precise;
+  check["consecutive"] = successfulChecks;
   const bool converged = successfulChecks >= 2uz;
   outputJson["output"]["productionConverged"] = converged;
   std::print(stream, "WHAM production check at {} cycles: {} consecutive passes\n", cycles, successfulChecks);
@@ -2664,8 +2711,7 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
     for (const auto& counts : stateBlockCounts)
       if (std::ranges::any_of(counts, [](double count) { return count <= 0.0; })) valid = false;
     double maxError = 0.0;
-    std::optional<double> areaError;
-    bool betAvailable = false;
+    nlohmann::json check = nlohmann::json::object();
     for (const double temperature : reweightingTemperatures)
     {
       if (!valid) break;
@@ -2676,46 +2722,51 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
       {
         const auto [pressure, fugacity, logActivity] = targetState(temperature, i);
         const auto [mean, error, ess] = reweightWithError(beta, logActivity);
-        if (!isFiniteValue(mean) || !isFiniteValue(error) || error < 0.0 || ess < 1.0) valid = false;
-        maxError = std::max(maxError, error / std::max(1.0, mean));
+        if (!isFiniteValue(mean) || !isFiniteValue(error) || error < 0.0 || !isFiniteValue(ess) || ess < 1.0)
+        {
+          valid = false;
+          break;
+        }
+        maxError = std::max(maxError, mean > 0.0 ? error / mean : 1.0);
         points.push_back({pressure, mean * toMoleculesPerUnitCell});
         activities.push_back(logActivity);
       }
       if (points.empty() || !(points.back().moleculesPerCell > 0.0)) valid = false;
-      if (!valid || !computeBET || !front.framework || temperature != temperatures.front()) continue;
+      if (!valid || !wham.targetRelativeBETAreaError || !front.framework || temperature != temperatures.front())
+        continue;
       const double mass = front.frameworkMass().value_or(front.framework->unitCellMass / toMoleculesPerUnitCell) *
                           toMoleculesPerUnitCell;
       const double volume = front.simulationBox.volume * toMoleculesPerUnitCell;
       const auto probe = requireBETProbeProperties(frontComponent);
       const auto bet = fitNitrogenBET(points, mass, volume, probe);
-      if (bet.plateauReading || !(bet.gravimetricArea > 0.0 && bet.windowHigh > bet.windowLow)) continue;
+      if (bet.plateauReading || !isFiniteValue(bet.gravimetricArea) ||
+          !(bet.gravimetricArea > 0.0 && bet.windowHigh > bet.windowLow))
+        continue;
       std::vector<double> areas;
       for (const auto& density : jackknifeLogDensityOfStates)
       {
         for (std::size_t i = 0; i < points.size(); ++i)
           points[i].moleculesPerCell = reweight(density, beta, activities[i]).first * toMoleculesPerUnitCell;
         const auto fit = fitNitrogenBETFixedWindow(points, mass, volume, bet.windowLow, bet.windowHigh, probe);
-        if (!(fit.gravimetricArea > 0.0)) break;
+        if (fit.plateauReading || !isFiniteValue(fit.gravimetricArea) || !(fit.gravimetricArea > 0.0)) break;
         areas.push_back(fit.gravimetricArea);
       }
       if (areas.size() == numberOfBlocks)
       {
-        areaError = jackknifeErrorEstimate(areas, bet.gravimetricArea, numberOfBlocks) / bet.gravimetricArea;
-        betAvailable = isFiniteValue(*areaError) && *areaError >= 0;
+        const double error = jackknifeErrorEstimate(areas, bet.gravimetricArea, numberOfBlocks);
+        const double relative = error / bet.gravimetricArea;
+        if (!isFiniteValue(relative) || relative < 0.0) continue;
+        check["betArea"] = bet.gravimetricArea;
+        check["betAreaError"] = error;
+        check["betWindow"] = {bet.windowLow, bet.windowHigh};
+        check["betRelativeAreaError"] = relative;
       }
     }
-    const bool precise = valid && (!automaticEquilibration || equilibrationHasConverged()) &&
-                         maxError <= wham.targetRelativeError &&
-                         (!computeBET || (betAvailable && *areaError <= wham.targetRelativeError));
-    successfulChecks = precise ? successfulChecks + 1 : 0uz;
-    auto& history = outputJson["output"]["productionChecks"];
-    history.push_back({{"cycles", checkCycle},
-                       {"complete", valid},
-                       {"target", wham.targetRelativeError},
-                       {"precise", precise},
-                       {"consecutive", successfulChecks}});
-    if (valid) history.back()["maxRelativeLoadingError"] = maxError;
-    if (betAvailable) history.back()["relativeBETAreaError"] = *areaError;
+    if (valid) check["maxRelativeLoadingError"] = maxError;
+    else check.clear();  // A later temperature can invalidate the check after the BET fit succeeded.
+    check["cycles"] = checkCycle;
+    check["complete"] = valid;
+    outputJson["output"]["productionChecks"].push_back(std::move(check));
     return;
   }
 
@@ -3602,6 +3653,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Reweig
   archive << s.energy;
   archive << s.numberOfMolecules;
   archive << s.block;
+  archive << s.weight;
   return archive;
 }
 
@@ -3610,6 +3662,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ReweightedHi
   archive >> s.energy;
   archive >> s.numberOfMolecules;
   archive >> s.block;
+  archive >> s.weight;
   return archive;
 }
 
@@ -3653,16 +3706,6 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Reweig
   archive << rh.randoms;
 
   archive << rh.reweightingSamples;
-  {
-    std::vector<std::vector<double>> weights;
-    for (const std::vector<ReweightedHistogram::Sample>& samples : rh.reweightingSamples)
-    {
-      std::vector<double>& replicaWeights = weights.emplace_back();
-      replicaWeights.reserve(samples.size());
-      for (const ReweightedHistogram::Sample& sample : samples) replicaWeights.push_back(sample.weight);
-    }
-    archive << weights;
-  }
 
   archive << rh.stepsPerReplica;
   archive << rh.absoluteCycleOffset;
@@ -3701,7 +3744,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Reweig
   }
   archive << rh.reweightingLogNormalization;
   archive << rh.wham.threads << rh.wham.adaptiveLadder << rh.wham.optimizeLambda << rh.wham.vaporRoot;
-  archive << rh.wham.automaticProduction << rh.wham.targetRelativeError;
+  archive << rh.wham.automaticProduction << rh.wham.targetRelativeLoadingError << rh.wham.targetRelativeBETAreaError;
   archive << rh.loadingBatchSums << rh.previousLoadingMeans << rh.previousLoadingVariances;
   archive << rh.stationaryChecks << rh.productionEpochs << rh.successfulChecks;
 
@@ -3714,12 +3757,9 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ReweightedHi
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > rh.versionNumber)
-  {
-    const std::source_location& location = std::source_location::current();
-    throw std::runtime_error(std::format("Invalid version reading 'ReweightedHistogram' at line {} in file {}\n",
-                                         location.line(), location.file_name()));
-  }
+  if (versionNumber != 1 && versionNumber != rh.versionNumber)
+    throw std::runtime_error(std::format("WHAM restart format {} is incompatible with format {}. Start a fresh run.",
+                                         versionNumber, rh.versionNumber));
 
   archive >> rh.random;
 
@@ -3728,7 +3768,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ReweightedHi
   archive >> rh.numberOfInitializationCycles;
   archive >> rh.numberOfEquilibrationCycles;
   rh.automaticEquilibration = false;
-  if (versionNumber >= 2) archive >> rh.automaticEquilibration;
+  if (versionNumber != 1) archive >> rh.automaticEquilibration;
 
   archive >> rh.printEvery;
   archive >> rh.optimizeMCMovesEvery;
@@ -3757,19 +3797,19 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ReweightedHi
   archive >> rh.systems;
   archive >> rh.randoms;
 
-  archive >> rh.reweightingSamples;
-  if (versionNumber >= 2)
+  // RASPA 3.1.0 stored one observation per sample, without an explicit weight.
+  if (versionNumber == 1)
   {
-    std::vector<std::vector<double>> weights;
-    archive >> weights;
-    for (std::size_t i = 0; i < rh.reweightingSamples.size(); ++i)
-    {
-      for (std::size_t j = 0; j < rh.reweightingSamples[i].size(); ++j)
-      {
-        rh.reweightingSamples[i][j].weight = weights.at(i).at(j);
-      }
-    }
+    archive.readObjectVector(rh.reweightingSamples,
+                             [](auto& input, auto& samples)
+                             {
+                               input.readObjectVector(
+                                   samples, [](auto& data, ReweightedHistogram::Sample& sample)
+                                   { data >> sample.energy >> sample.numberOfMolecules >> sample.block; });
+                             });
   }
+  else
+    archive >> rh.reweightingSamples;
 
   archive >> rh.stepsPerReplica;
   archive >> rh.absoluteCycleOffset;
@@ -3804,23 +3844,29 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ReweightedHi
   rh.replicaJsons.clear();
   for (const std::string& replicaJson : jsons) rh.replicaJsons.push_back(nlohmann::json::parse(replicaJson));
   archive >> rh.reweightingLogNormalization;
-  if (versionNumber >= 3)
+  if (versionNumber == 1)
+  {
+    rh.wham = {};
+    rh.wham.adaptiveLadder = rh.wham.optimizeLambda = false;
+    rh.loadingBatchSums.clear();
+    rh.previousLoadingMeans.clear();
+    rh.previousLoadingVariances.clear();
+    rh.stationaryChecks = rh.productionEpochs = rh.successfulChecks = 0uz;
+  }
+  else
   {
     archive >> rh.wham.threads >> rh.wham.adaptiveLadder >> rh.wham.optimizeLambda >> rh.wham.vaporRoot;
-    archive >> rh.wham.automaticProduction >> rh.wham.targetRelativeError;
+    archive >> rh.wham.automaticProduction >> rh.wham.targetRelativeLoadingError >> rh.wham.targetRelativeBETAreaError;
     archive >> rh.loadingBatchSums >> rh.previousLoadingMeans >> rh.previousLoadingVariances;
     archive >> rh.stationaryChecks >> rh.productionEpochs >> rh.successfulChecks;
+    rh.wham.validateTargets(rh.computeBET, !rh.systems.empty() && rh.systems.front().framework.has_value(),
+                            rh.temperatures, rh.reweightingTemperatures);
     if ((!rh.loadingBatchSums.empty() &&
          (rh.loadingBatchSums.size() != rh.numberOfReplicas ||
           std::ranges::any_of(rh.loadingBatchSums, [](const auto& v) { return v.size() != loadingSubblocks; }))) ||
         rh.previousLoadingMeans.size() != rh.previousLoadingVariances.size() ||
         (!rh.previousLoadingMeans.empty() && rh.previousLoadingMeans.size() != rh.numberOfReplicas))
       throw std::runtime_error("Invalid WHAM loading batches in restart");
-  }
-  else
-  {
-    rh.wham = {};
-    rh.wham.adaptiveLadder = rh.wham.optimizeLambda = false;
   }
 
   std::uint64_t magicNumber;

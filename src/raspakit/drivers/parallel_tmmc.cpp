@@ -1460,8 +1460,8 @@ bool correctWindowBias(TransitionMatrix& matrix, std::size_t heldSamples)
 
 namespace
 {
-// Older checkpoints only have maxima. For historical samples use the upper
-// bound sum(p^2) <= max(p) sum(p) so resuming cannot invent support.
+// For counts collected before tracking second moments, use the conservative
+// bound sum(p^2) <= max(p) sum(p).
 void initializeMoments(std::span<const double3> rows, std::vector<double3>& squares, std::vector<double>& up,
                        std::vector<double>& down)
 {
@@ -4293,8 +4293,7 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
     // A frozen range cannot grow. Stop only after repeated, well resolved
     // violations at successive production checks with connected blocks.
     const bool excessive = supported && allBlocksConnected && ceiling - 3.0 * ceilingError > maxBoundaryProbability;
-    // Older checkpoints only used global counts for stopping. Do not mix
-    // their ceiling evidence with checks made using local references.
+    // Count consecutive ceiling violations only for the same estimator.
     const auto excessiveWithSameEstimator = [&](const nlohmann::json& check)
     { return check.value("excessiveEdge", false) && check.value("estimator", "global") == estimator; };
     const bool insufficient =
@@ -5161,11 +5160,9 @@ void ParallelTMMC::output()
     constexpr auto move = Move::Types::FractionalIdentityExchange;
     if (fractionalIdentityExchangeFraction == 0.0 && component.mc_moves_probabilities.getProbability(move) == 0.0)
       continue;
-    // Early version 5 checkpoints kept counts outside the shared move statistics.
     const auto& counts = std::get<MoveStatistics<double>>(component.mc_moves_statistics[move]);
-    stats["fractionalIdentityExchange"][id] = {
-        {"trials", static_cast<std::size_t>(counts.totalCounts) + (identityTrials.empty() ? 0uz : identityTrials[id])},
-        {"accepted", static_cast<std::size_t>(counts.totalAccepted) + (identityAccepted.empty() ? 0uz : identityAccepted[id])}};
+    stats["fractionalIdentityExchange"][id] = {{"trials", static_cast<std::size_t>(counts.totalCounts)},
+                                               {"accepted", static_cast<std::size_t>(counts.totalAccepted)}};
   }
   stats["helperSteps"] = helperSteps;
   stats["helperWarmupSteps"] = helperWarmupSteps;
@@ -6768,8 +6765,6 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Parall
   }
 
   archive << ptmmc.fractionalIdentityExchangeFraction;
-  archive << ptmmc.identityTrials;
-  archive << ptmmc.identityAccepted;
   archive << ptmmc.adaptiveCeiling;
   archive << ptmmc.denseScoutDone;
   archive << ptmmc.ceilingFloor;
@@ -6810,12 +6805,9 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > ptmmc.versionNumber)
-  {
-    const std::source_location& location = std::source_location::current();
-    throw std::runtime_error(std::format("Invalid version reading 'ParallelTMMC' at line {} in file {}\n",
-                                         location.line(), location.file_name()));
-  }
+  if (versionNumber != 1 && versionNumber != ptmmc.versionNumber)
+    throw std::runtime_error(std::format("ParallelTMMC restart format {} is incompatible with format {}.",
+                                         versionNumber, ptmmc.versionNumber));
 
   archive >> ptmmc.random;
 
@@ -6824,7 +6816,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
   archive >> ptmmc.numberOfInitializationCycles;
   archive >> ptmmc.numberOfEquilibrationCycles;
   ptmmc.automaticEquilibration = false;
-  if (versionNumber >= 2) archive >> ptmmc.automaticEquilibration;
+  if (versionNumber != 1) archive >> ptmmc.automaticEquilibration;
 
   archive >> ptmmc.printEvery;
   archive >> ptmmc.optimizeMCMovesEvery;
@@ -6857,7 +6849,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
   archive >> ptmmc.productionStartCollectionMatrices;
   archive >> ptmmc.productionStartHistograms;
 
-  if (versionNumber < 2)
+  if (versionNumber == 1)
   {
     // the test-insertion statistics of the removed Widom anchor: read past and dropped
     std::vector<std::vector<double>> weightSums;
@@ -6883,7 +6875,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
   archive >> ptmmc.autoMacroStateMaximum;
   archive >> ptmmc.nitrogenBETPressurePlan;
   archive >> ptmmc.nitrogenBETFillingCeiling;
-  if (versionNumber < 2)
+  if (versionNumber == 1)
   {
     std::vector<std::vector<std::vector<double>>> blockWeightSums;
     std::vector<std::vector<std::vector<std::size_t>>> blockInsertions;
@@ -6898,9 +6890,43 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
   ptmmc.walkerJsons.clear();
   for (const std::string& walkerJson : jsons) ptmmc.walkerJsons.push_back(nlohmann::json::parse(walkerJson));
 
-  // (an older file: the target stays that of the input)
   ptmmc.windowTravelTests.clear();
-  if (versionNumber >= 2)
+  ptmmc.productionTravel.clear();
+  ptmmc.helpers.clear();
+  ptmmc.equilibrationHelpers.clear();
+  if (versionNumber == 1)
+  {
+    // RASPA 3.1.0 used fixed windows and run lengths. Keep the input's
+    // Wang-Landau warning threshold, but discard any adaptive state.
+    ptmmc.equilibrationWangLandauSteps.clear();
+    ptmmc.automaticWindows = ptmmc.automaticProduction = false;
+    ptmmc.minimumWalkersPerWindow = 1uz;
+    ptmmc.swapEvery = 0uz;
+    ptmmc.targetRelativeLoadingError = 0.01;
+    ptmmc.targetRelativeBETAreaError.reset();
+    ptmmc.optimizeLambda = ptmmc.adaptiveWalkers = false;
+    ptmmc.activeWalkers.clear();
+    ptmmc.productionConverged = ptmmc.productionRangeInsufficient = false;
+    ptmmc.exchangeAttempts = ptmmc.exchangeAccepted = 0uz;
+    ptmmc.equilibrationExchangeAttempts = ptmmc.equilibrationExchangeAccepted = 0uz;
+    ptmmc.helperSteps = ptmmc.helperWarmupSteps = 0uz;
+    ptmmc.helperTargets.clear();
+    ptmmc.helperBlocks.clear();
+    ptmmc.helperHistograms.clear();
+    ptmmc.fractionalIdentityExchangeFraction = 0.0;
+    ptmmc.adaptiveCeiling = ptmmc.denseScoutDone = ptmmc.ceilingFinalized = false;
+    ptmmc.ceilingFloor = ptmmc.ceilingLimit = ptmmc.previousCeilingProposal = 0uz;
+    ptmmc.stableCeilingSince = ptmmc.stableCeilingChecks = ptmmc.unsafeCeilingChecks = 0uz;
+    ptmmc.lastCeilingProbability = -1.0;
+    ptmmc.lastCeilingMass = 0.0;
+    ptmmc.sharedBias = ptmmc.hybridTM = ptmmc.vaporRoot = false;
+    ptmmc.previousSharedIncrements.clear();
+    ptmmc.previousSharedMass.clear();
+    ptmmc.localFugacity = ptmmc.localFugacityRefinement = false;
+    ptmmc.refinementTolerances = {};
+    ptmmc.seedProbes.clear();
+  }
+  else
   {
     archive >> ptmmc.wangLandauTarget;
     archive >> ptmmc.equilibrationWangLandauSteps;
@@ -6908,6 +6934,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
     archive >> ptmmc.windowTestCycles;
     std::size_t numberOfTests{};
     archive >> numberOfTests;
+    if (numberOfTests > ptmmc.numberOfWalkers)
+      throw std::runtime_error("ParallelTMMC: invalid window test count in restart");
     ptmmc.windowTravelTests.resize(numberOfTests);
     for (WindowTravelTest& test : ptmmc.windowTravelTests)
     {
@@ -6918,121 +6946,66 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
       archive >> test.cycles;
       archive >> test.testCycles;
       archive >> test.failedTests;
-      if (versionNumber >= 8) archive >> test.pooledBias;
-      if (versionNumber >= 9)
-      {
-        archive >> test.refining;
-        archive >> test.explorationAttempts;
-        archive >> test.heldSamples;
-        archive >> test.maxUp;
-        archive >> test.maxDown;
-      }
-      if (versionNumber >= 10)
-      {
-        archive >> test.refinementStart;
-        archive >> test.batchCycle;
-        archive >> test.batchMembers;
-        archive >> test.batchTotals;
-        archive >> test.recoveryLink;
-      }
-      if (versionNumber >= 12)
-      {
-        archive >> test.localMaxUp;
-        archive >> test.localMaxDown;
-        archive >> test.batchCounts;
-        archive >> test.batchDuration;
-        // Older checkpoints could schedule a wait of hundreds of thousands of cycles.
-        test.batchDuration = std::min(test.batchDuration, maximumRefinementBatchCycles);
-        archive >> test.batchDisagreed;
-      }
-      if (versionNumber >= 13)
-      {
-        archive >> test.localReferencesAdjusted;
-        archive >> test.lastCoverageCorrection;
-      }
-      if (versionNumber >= 14)
-      {
-        archive >> test.bestCoverage;
-        archive >> test.lastCoverageProgress;
-      }
-      if (versionNumber >= 15) archive >> test.localAttemptStart;
-      if (versionNumber >= 17) archive >> test.recenteredWeakLinks;
-      if (versionNumber >= 18)
-      {
-        archive >> test.squares >> test.localSquares >> test.savedBias >> test.stabilityTotals;
-        archive >> test.stabilityCycle >> test.stableIntervals;
-      }
-      else
-      {
-        // Old snapshots lack second moments. Retain the bias and cumulative
-        // samples and take a new baseline before comparing disjoint batches.
-        test.batchTotals.clear();
-        test.batchCounts.clear();
-        test.batchMembers.clear();
-        test.batchDuration = 0;
-        test.batchDisagreed = false;
-        test.batchCycle = test.stabilityCycle = ptmmc.cyclesCompletedThisStage;
-      }
+      archive >> test.pooledBias;
+      archive >> test.refining;
+      archive >> test.explorationAttempts;
+      archive >> test.heldSamples;
+      archive >> test.maxUp;
+      archive >> test.maxDown;
+      archive >> test.refinementStart;
+      archive >> test.batchCycle;
+      archive >> test.batchMembers;
+      archive >> test.batchTotals;
+      archive >> test.recoveryLink;
+      archive >> test.localMaxUp;
+      archive >> test.localMaxDown;
+      archive >> test.batchCounts;
+      archive >> test.batchDuration;
+      archive >> test.batchDisagreed;
+      archive >> test.localReferencesAdjusted;
+      archive >> test.lastCoverageCorrection;
+      archive >> test.bestCoverage;
+      archive >> test.lastCoverageProgress;
+      archive >> test.localAttemptStart;
+      archive >> test.recenteredWeakLinks;
+      archive >> test.squares >> test.localSquares >> test.savedBias >> test.stabilityTotals;
+      archive >> test.stabilityCycle >> test.stableIntervals;
     }
-  }
 
-  ptmmc.productionTravel.clear();
-  ptmmc.activeWalkers.clear();
-  ptmmc.minimumWalkersPerWindow = 1uz;
-  ptmmc.automaticWindows = ptmmc.automaticProduction = false;
-  ptmmc.swapEvery = 0uz;
-  ptmmc.targetRelativeLoadingError = 0.01;
-  ptmmc.targetRelativeBETAreaError.reset();
-  if (versionNumber >= 3)
-  {
     archive >> ptmmc.automaticWindows;
     archive >> ptmmc.automaticProduction;
     archive >> ptmmc.minimumWalkersPerWindow;
     archive >> ptmmc.swapEvery;
-    if (versionNumber >= 19)
-    {
-      archive >> ptmmc.targetRelativeLoadingError;
-      archive >> ptmmc.targetRelativeBETAreaError;
-      if (!validProductionTargets(ptmmc.targetRelativeLoadingError, ptmmc.targetRelativeBETAreaError) ||
-          (ptmmc.targetRelativeBETAreaError &&
-           (!ptmmc.automaticProduction || !ptmmc.computeBET || ptmmc.systems.empty() ||
-            !ptmmc.systems.front().framework || !ptmmc.numberOfBlocks ||
-            ptmmc.numberOfProductionCycles / ptmmc.numberOfBlocks < 2uz ||
-            (!ptmmc.targetRelativeLoadingError && ptmmc.numberOfTemperatures > 1uz))))
-        throw std::runtime_error("ParallelTMMC: invalid production targets in restart");
-    }
-    else
-      archive >> *ptmmc.targetRelativeLoadingError;
+    archive >> ptmmc.targetRelativeLoadingError;
+    archive >> ptmmc.targetRelativeBETAreaError;
+    if (!validProductionTargets(ptmmc.targetRelativeLoadingError, ptmmc.targetRelativeBETAreaError) ||
+        (ptmmc.targetRelativeBETAreaError &&
+         (!ptmmc.automaticProduction || !ptmmc.computeBET || ptmmc.systems.empty() ||
+          !ptmmc.systems.front().framework || !ptmmc.numberOfBlocks ||
+          ptmmc.numberOfProductionCycles / ptmmc.numberOfBlocks < 2uz ||
+          (!ptmmc.targetRelativeLoadingError && ptmmc.numberOfTemperatures > 1uz))))
+      throw std::runtime_error("ParallelTMMC: invalid production targets in restart");
     archive >> ptmmc.optimizeLambda;
     archive >> ptmmc.activeWalkers;
     archive >> ptmmc.productionConverged;
     archive >> ptmmc.exchangeAttempts;
     archive >> ptmmc.exchangeAccepted;
-    std::size_t count{};
-    archive >> count;
-    if ((count != 0uz && count != ptmmc.numberOfWalkers) || ptmmc.minimumWalkersPerWindow == 0uz ||
+    std::size_t productionCount{};
+    archive >> productionCount;
+    if ((productionCount != 0uz && productionCount != ptmmc.numberOfWalkers) || ptmmc.minimumWalkersPerWindow == 0uz ||
         ptmmc.numberOfTemperatures * ptmmc.walkersPerTemperature() != ptmmc.systems.size() ||
         ptmmc.numberOfWalkers != ptmmc.systems.size() ||
         (ptmmc.automaticProduction && ptmmc.simulationStage == ParallelTMMC::SimulationStage::Production &&
-         (ptmmc.activeWalkers.size() != count || count != ptmmc.numberOfWalkers)))
+         (ptmmc.activeWalkers.size() != productionCount || productionCount != ptmmc.numberOfWalkers)))
       throw std::runtime_error("ParallelTMMC: inconsistent walker layout in restart");
-    ptmmc.productionTravel.resize(count);
+    ptmmc.productionTravel.resize(productionCount);
     for (auto& test : ptmmc.productionTravel)
     {
       test.biasHeld = true;
       archive >> test.lastEnd;
       archive >> test.crossings;
     }
-  }
 
-  ptmmc.adaptiveWalkers = false;
-  ptmmc.helperSteps = ptmmc.helperWarmupSteps = 0uz;
-  ptmmc.helperTargets.clear();
-  ptmmc.helperBlocks.clear();
-  ptmmc.helperHistograms.clear();
-  ptmmc.helpers.clear();
-  if (versionNumber >= 4)
-  {
     archive >> ptmmc.adaptiveWalkers;
     std::size_t savedThreads{};
     archive >> savedThreads;
@@ -7043,9 +7016,9 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
     archive >> ptmmc.helperTargets;
     archive >> ptmmc.helperBlocks;
     archive >> ptmmc.helperHistograms;
-    std::size_t count{};
-    archive >> count;
-    if (count > ptmmc.numberOfWalkers || ptmmc.helperBlocks.size() != ptmmc.helperTargets.size() ||
+    std::size_t helperCount{};
+    archive >> helperCount;
+    if (helperCount > ptmmc.numberOfWalkers || ptmmc.helperBlocks.size() != ptmmc.helperTargets.size() ||
         (!ptmmc.helperHistograms.empty() && ptmmc.helperHistograms.size() != ptmmc.numberOfWalkers))
       throw std::runtime_error("ParallelTMMC: inconsistent helper layout in restart");
     for (std::size_t i = 0; i < ptmmc.helperBlocks.size(); ++i)
@@ -7065,7 +7038,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
       if (!hist.empty() && hist.size() != ptmmc.systems[id].tmmc.histogram.size())
         throw std::runtime_error("ParallelTMMC: invalid supplemental histogram in restart");
     }
-    ptmmc.helpers.resize(count);
+    ptmmc.helpers.resize(helperCount);
     auto occupied = ptmmc.activeWalkers;
     for (auto& helper : ptmmc.helpers)
     {
@@ -7096,22 +7069,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
           m.lambdaAttempts.size() != parent.lambdaAttempts.size() || m.directCBMC.size() != parent.directCBMC.size())
         throw std::runtime_error("ParallelTMMC: incompatible helper window in restart");
     }
-  }
 
-  ptmmc.identityTrials.clear();
-  ptmmc.identityAccepted.clear();
-  if (versionNumber >= 5)
-  {
     archive >> ptmmc.fractionalIdentityExchangeFraction;
-    archive >> ptmmc.identityTrials;
-    archive >> ptmmc.identityAccepted;
-    if (ptmmc.identityTrials.size() != ptmmc.identityAccepted.size() ||
-        (!ptmmc.identityTrials.empty() && ptmmc.identityTrials.size() != ptmmc.numberOfWalkers))
-      throw std::runtime_error("ParallelTMMC: invalid identity exchange statistics in restart");
-  }
-  ptmmc.adaptiveCeiling = false;
-  if (versionNumber >= 6)
-  {
     archive >> ptmmc.adaptiveCeiling;
     archive >> ptmmc.denseScoutDone;
     archive >> ptmmc.ceilingFloor;
@@ -7121,11 +7080,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
         ptmmc.numberOfTemperatures != 1uz || ptmmc.ceilingLimit < ptmmc.maxMacrostate ||
         ptmmc.ceilingFloor > ptmmc.maxMacrostate))
       throw std::runtime_error("ParallelTMMC: invalid adaptive ceiling in restart");
-  }
-  ptmmc.sharedBias = false;
-  ptmmc.previousSharedIncrements.clear();
-  if (versionNumber >= 7)
-  {
+
     archive >> ptmmc.sharedBias;
     archive >> ptmmc.previousSharedIncrements;
     if (ptmmc.sharedBias && (!ptmmc.automaticWindows || !ptmmc.automaticEquilibration ||
@@ -7133,12 +7088,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
                              (!ptmmc.previousSharedIncrements.empty() &&
                               ptmmc.previousSharedIncrements.size() != ptmmc.numberOfTemperatures)))
       throw std::runtime_error("ParallelTMMC: invalid shared bias restart");
-  }
-  ptmmc.previousSharedMass.clear();
-  ptmmc.stableCeilingSince = ptmmc.stableCeilingChecks = 0uz;
-  ptmmc.ceilingFinalized = false;
-  if (versionNumber >= 8)
-  {
+
     archive >> ptmmc.previousSharedMass;
     archive >> ptmmc.stableCeilingSince;
     archive >> ptmmc.stableCeilingChecks;
@@ -7146,13 +7096,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
     if ((!ptmmc.previousSharedMass.empty() && ptmmc.previousSharedMass.size() != ptmmc.numberOfTemperatures) ||
         (ptmmc.ceilingFinalized && !(ptmmc.sharedBias && ptmmc.adaptiveCeiling)))
       throw std::runtime_error("ParallelTMMC: invalid pooled sampling history in restart");
-  }
-  ptmmc.hybridTM = ptmmc.vaporRoot = ptmmc.productionRangeInsufficient = false;
-  ptmmc.equilibrationExchangeAttempts = ptmmc.equilibrationExchangeAccepted = ptmmc.unsafeCeilingChecks = 0uz;
-  ptmmc.lastCeilingProbability = -1.0;
-  ptmmc.lastCeilingMass = 0.0;
-  if (versionNumber >= 9)
-  {
+
     archive >> ptmmc.hybridTM;
     archive >> ptmmc.vaporRoot;
     archive >> ptmmc.lastCeilingProbability;
@@ -7193,49 +7137,40 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
                                    test.maxUp.size() != ptmmc.systems[id].tmmc.cmatrix.size())))
         throw std::runtime_error("ParallelTMMC: invalid link support in restart");
     }
-  }
-  ptmmc.localFugacity = false;
-  if (versionNumber >= 11) archive >> ptmmc.localFugacity;
-  ptmmc.localFugacityRefinement = false;
-  if (versionNumber >= 12) archive >> ptmmc.localFugacityRefinement;
-  ptmmc.refinementTolerances = {};
-  if (versionNumber >= 16)
-  {
+
+    archive >> ptmmc.localFugacity;
+    archive >> ptmmc.localFugacityRefinement;
     archive >> ptmmc.refinementTolerances.linkDrift;
     archive >> ptmmc.refinementTolerances.windowDrift;
     archive >> ptmmc.refinementTolerances.biasChange;
     ptmmc.refinementTolerances.validate();
-  }
-  if (ptmmc.localFugacityRefinement && !ptmmc.hybridTM)
-    throw std::runtime_error("ParallelTMMC: local refinement requires HybridTM in restart");
-  const bool localProduction =
-      ptmmc.localFugacity && ptmmc.simulationStage == ParallelTMMC::SimulationStage::Production;
-  for (std::size_t id = 0; id < ptmmc.systems.size(); ++id)
-  {
-    const auto& matrix = ptmmc.systems[id].tmmc;
-    const bool localRefining = ptmmc.localFugacityRefinement &&
-        ptmmc.simulationStage == ParallelTMMC::SimulationStage::Equilibration &&
-        id < ptmmc.windowTravelTests.size() && ptmmc.windowTravelTests[id].refining;
-    if ((localProduction || localRefining) == matrix.localCMatrix.empty() ||
-        ((ptmmc.localFugacity || ptmmc.localFugacityRefinement) && matrix.lambdaChain() &&
-         (versionNumber < 15 || !matrix.directCBMC.empty())) ||
-        (localRefining && ptmmc.windowTravelTests[id].localMaxUp.size() != matrix.cmatrix.size()))
-      throw std::runtime_error("ParallelTMMC: inconsistent local fugacity restart");
-    if (id < ptmmc.windowTravelTests.size())
+    if (ptmmc.localFugacityRefinement && !ptmmc.hybridTM)
+      throw std::runtime_error("ParallelTMMC: local refinement requires HybridTM in restart");
+    const bool localProduction =
+        ptmmc.localFugacity && ptmmc.simulationStage == ParallelTMMC::SimulationStage::Production;
+    for (std::size_t id = 0; id < ptmmc.systems.size(); ++id)
     {
-      const auto& start = ptmmc.windowTravelTests[id].localAttemptStart;
-      if (!start.empty() && (!localRefining || start.size() != matrix.lambdaAttempts.size()))
-        throw std::runtime_error("ParallelTMMC: invalid local trial baseline");
-      for (std::size_t j = 0; j < start.size(); ++j)
-        if (!(start[j].x >= 0.0 && start[j].x <= matrix.lambdaAttempts[j].x &&
-              start[j].z >= 0.0 && start[j].z <= matrix.lambdaAttempts[j].z))
-          throw std::runtime_error("ParallelTMMC: inconsistent local trial counts");
+      const auto& matrix = ptmmc.systems[id].tmmc;
+      const bool localRefining = ptmmc.localFugacityRefinement &&
+                                 ptmmc.simulationStage == ParallelTMMC::SimulationStage::Equilibration &&
+                                 id < ptmmc.windowTravelTests.size() && ptmmc.windowTravelTests[id].refining;
+      if ((localProduction || localRefining) == matrix.localCMatrix.empty() ||
+          ((ptmmc.localFugacity || ptmmc.localFugacityRefinement) && matrix.lambdaChain() &&
+           !matrix.directCBMC.empty()) ||
+          (localRefining && ptmmc.windowTravelTests[id].localMaxUp.size() != matrix.cmatrix.size()))
+        throw std::runtime_error("ParallelTMMC: inconsistent local fugacity restart");
+      if (id < ptmmc.windowTravelTests.size())
+      {
+        const auto& start = ptmmc.windowTravelTests[id].localAttemptStart;
+        if (!start.empty() && (!localRefining || start.size() != matrix.lambdaAttempts.size()))
+          throw std::runtime_error("ParallelTMMC: invalid local trial baseline");
+        for (std::size_t j = 0; j < start.size(); ++j)
+          if (!(start[j].x >= 0.0 && start[j].x <= matrix.lambdaAttempts[j].x && start[j].z >= 0.0 &&
+                start[j].z <= matrix.lambdaAttempts[j].z))
+            throw std::runtime_error("ParallelTMMC: inconsistent local trial counts");
+      }
     }
-  }
-  ptmmc.seedProbes.clear();
-  ptmmc.equilibrationHelpers.clear();
-  if (versionNumber >= 18)
-  {
+
     std::size_t count{};
     archive >> count;
     if (count > 3uz) throw std::runtime_error("ParallelTMMC: invalid seed probe count");
@@ -7253,16 +7188,16 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
                    ptmmc.simulationStage != ParallelTMMC::SimulationStage::Equilibration ||
                    ptmmc.windowTravelTests.size() != ptmmc.systems.size())))
       throw std::runtime_error("ParallelTMMC: invalid equilibration helper count");
-    std::vector<bool> occupied(ptmmc.systems.size());
+    std::vector<bool> equilibrationSlots(ptmmc.systems.size());
     ptmmc.equilibrationHelpers.resize(count);
     for (auto& helper : ptmmc.equilibrationHelpers)
     {
       archive >> helper.slot >> helper.target >> helper.rng >> helper.system;
-      if (helper.slot >= occupied.size() || helper.target >= occupied.size() || occupied[helper.slot] ||
+      if (helper.slot >= equilibrationSlots.size() || helper.target >= equilibrationSlots.size() || equilibrationSlots[helper.slot] ||
           !parkedWalker(ptmmc, helper.slot) || ptmmc.windowTravelTests[helper.target].biasHeld ||
           helper.slot / ptmmc.walkersPerTemperature() != helper.target / ptmmc.walkersPerTemperature())
         throw std::runtime_error("ParallelTMMC: invalid equilibration helper assignment");
-      occupied[helper.slot] = true;
+      equilibrationSlots[helper.slot] = true;
       const auto& m = helper.system.tmmc;
       const auto& owner = ptmmc.systems[helper.target].tmmc;
       const auto id = helper.system.tmmcComponent();

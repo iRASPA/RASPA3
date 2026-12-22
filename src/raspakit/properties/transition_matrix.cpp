@@ -679,12 +679,9 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, TransitionMa
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > m.versionNumber)
-  {
-    const std::source_location& location = std::source_location::current();
-    throw std::runtime_error(std::format("Invalid version reading 'TransitionMatrix' at line {} in file {}\n",
-                                         location.line(), location.file_name()));
-  }
+  if (versionNumber != 1 && versionNumber != m.versionNumber)
+    throw std::runtime_error(std::format("TransitionMatrix restart format {} is incompatible with format {}.",
+                                         versionNumber, m.versionNumber));
 
   archive >> m.cmatrix;
   archive >> m.bias;
@@ -705,7 +702,6 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, TransitionMa
   archive >> m.rejectOutOfBound;
   archive >> m.rezeroAfterInitialization;
 
-  m.joint.reset();
   archive >> m.wangLandauHistogram;
   archive >> m.wangLandauFactor;
   archive >> m.wangLandauFactorFloor;
@@ -717,28 +713,26 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, TransitionMa
   archive >> m.statisticsFileName;
   archive >> m.numberOfLambdaBins;
   archive >> m.currentLambdaBin;
-  if (versionNumber >= 2) archive >> m.joint;
-  m.directCBMC.clear();
-  m.lambdaGrid.clear();
-  m.lambdaAttempts.clear();
-  if (versionNumber >= 3)
+  if (versionNumber == 1)
   {
+    m.joint.reset();
+    m.directCBMC.clear();
+    m.lambdaGrid.clear();
+    m.lambdaAttempts.clear();
+    m.localFugacityRatio.clear();
+    m.localCMatrix.clear();
+  }
+  else
+  {
+    archive >> m.joint;
     archive >> m.directCBMC;
     archive >> m.lambdaGrid;
     if ((!m.directCBMC.empty() && m.directCBMC.size() != m.numberOfMoleculeStates()) ||
         (!m.lambdaGrid.empty() && m.lambdaGrid.size() != m.lambdaBinCount()))
       throw std::runtime_error("TransitionMatrix: incompatible direct CBMC matrix or lambda grid");
-  }
-  if (versionNumber >= 4)
-  {
     archive >> m.lambdaAttempts;
     if (!m.lambdaAttempts.empty() && (!m.lambdaChain() || m.lambdaAttempts.size() != m.cmatrix.size()))
       throw std::runtime_error("TransitionMatrix: incompatible lambda proposal counts");
-  }
-  m.localFugacityRatio.clear();
-  m.localCMatrix.clear();
-  if (versionNumber >= 5)
-  {
     archive >> m.localFugacityRatio;
     archive >> m.localCMatrix;
     if ((!m.localCMatrix.empty() || !m.localFugacityRatio.empty()) &&

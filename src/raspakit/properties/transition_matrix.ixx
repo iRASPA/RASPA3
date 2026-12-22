@@ -20,7 +20,7 @@ import transition_matrix_nd;
  */
 export struct TransitionMatrix
 {
-  std::uint64_t versionNumber{5};  ///< Version 5 adds local fugacity statistics.
+  std::uint64_t versionNumber{2};  ///< Version 1 is the RASPA 3.1.0 layout.
 
   std::optional<TransitionMatrixMultidimensional> joint{};
   std::size_t collectionRow(const std::vector<std::size_t>& counts, std::size_t component) const;

@@ -338,7 +338,7 @@ TEST(AUTOMATIC_EQUILIBRATION, wham_uses_late_swaps_and_checks_short_production_t
   parameters.randomSeed = 42;
   parameters.wham.threads = 2;
   parameters.wham.automaticProduction = true;
-  parameters.wham.targetRelativeError = 0.9;
+  parameters.wham.targetRelativeLoadingError = 0.9;
   ReweightedHistogram simulation(makeSystem(Move::Types::SwapCBMC, 5), {300.0}, {5.e5, 6.e5, 7.e5}, parameters);
   simulation.autoExternalPressures = true;
   simulation.run();

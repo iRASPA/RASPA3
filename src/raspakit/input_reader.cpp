@@ -1498,6 +1498,31 @@ void configureComponentMacrostates(System& system, const SimulationInput& input,
 }
 }  // namespace
 
+void WHAMSettings::validateTargets(bool computeBET, bool hasFramework, std::span<const double> temperatures,
+                                   std::span<const double> reweightingTemperatures)
+{
+  if (!automaticProduction)
+  {
+    if (targetRelativeLoadingError || targetRelativeBETAreaError)
+      throw std::runtime_error("WHAM precision targets require automatic production");
+    return;
+  }
+  if (!targetRelativeLoadingError && !targetRelativeBETAreaError) targetRelativeLoadingError = 0.01;
+  for (const auto target : {targetRelativeLoadingError, targetRelativeBETAreaError})
+    if (target && (!isFiniteValue(*target) || !(*target > 0.0 && *target < 1.0)))
+      throw std::runtime_error("WHAM precision targets must be finite and between zero and one");
+  if (!targetRelativeBETAreaError) return;
+  if (!computeBET || !hasFramework)
+    throw std::runtime_error("WHAMTargetRelativeBETAreaError requires ComputeBET and a framework");
+  if (temperatures.empty() ||
+      (!reweightingTemperatures.empty() && !std::ranges::contains(reweightingTemperatures, temperatures.front())))
+    throw std::runtime_error("WHAM BET stopping requires reweighting at the first sampled temperature");
+  if (!targetRelativeLoadingError &&
+      (temperatures.size() > 1uz ||
+       std::ranges::any_of(reweightingTemperatures, [&](double t) { return t != temperatures.front(); })))
+    throw std::runtime_error("WHAM BET-only stopping requires one temperature");
+}
+
 void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann::raspa_map>& parsed_data)
 {
   std::size_t jsonNumberOfBlocks{5};
@@ -1694,8 +1719,9 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     return value.get<std::size_t>();
   };
   const bool histogram = simulationType == SimulationType::ReweightedHistogram;
-  for (const char* key : {"WHAMAdaptivePressureLadder", "WHAMOptimizeLambda", "WHAMEOSRoot", "WHAMTargetRelativeError",
-                          "WHAMMaximumProductionCycles"})
+  for (const char* key :
+       {"WHAMAdaptivePressureLadder", "WHAMOptimizeLambda", "WHAMEOSRoot", "WHAMTargetRelativeLoadingError",
+        "WHAMTargetRelativeBETAreaError", "WHAMMaximumProductionCycles"})
     if (!histogram && parsed_data.contains(key))
       throw std::runtime_error(std::format("[Input reader]: '{}' requires ReweightedHistogram", key));
   if (histogram && parsed_data.contains("NumberOfThreads")) wham.threads = positiveCount("NumberOfThreads");
@@ -1714,13 +1740,17 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       throw std::runtime_error("[Input reader]: WHAMEOSRoot must be Stable or Vapor");
     wham.vaporRoot = root == "Vapor";
   }
-  if (parsed_data.contains("WHAMTargetRelativeError"))
+  auto productionTarget = [&](const char* key) -> std::optional<double>
   {
-    const auto& target = parsed_data["WHAMTargetRelativeError"];
-    if (!target.is_number() || !(target.get<double>() > 0.0 && target.get<double>() < 1.0))
-      throw std::runtime_error("[Input reader]: WHAMTargetRelativeError must be between zero and one");
-    wham.targetRelativeError = target.get<double>();
-  }
+    if (!parsed_data.contains(key)) return std::nullopt;
+    const auto& value = parsed_data[key];
+    const double target = value.is_number() ? value.get<double>() : 0.0;
+    if (!isFiniteValue(target) || !(target > 0.0 && target < 1.0))
+      throw std::runtime_error(std::format("[Input reader]: '{}' must be between zero and one\n", key));
+    return target;
+  };
+  wham.targetRelativeLoadingError = productionTarget("WHAMTargetRelativeLoadingError");
+  wham.targetRelativeBETAreaError = productionTarget("WHAMTargetRelativeBETAreaError");
   if (parsed_data.contains("TMMCNumberOfWalkers"))
   {
     if (!tmmcAutomaticWindows)
@@ -1753,15 +1783,6 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   }
   if (parsed_data.contains("TMMCMinimumWalkersPerWindow"))
     tmmcMinimumWalkersPerWindow = positiveCount("TMMCMinimumWalkersPerWindow");
-  auto productionTarget = [&](const char* key) -> std::optional<double>
-  {
-    if (!parsed_data.contains(key)) return std::nullopt;
-    const auto& value = parsed_data[key];
-    const double target = value.is_number() ? value.get<double>() : 0.0;
-    if (!isFiniteValue(target) || !(target > 0.0 && target < 1.0))
-      throw std::runtime_error(std::format("[Input reader]: '{}' must be between zero and one\n", key));
-    return target;
-  };
   tmmcTargetRelativeLoadingError = productionTarget("TMMCTargetRelativeLoadingError");
   tmmcTargetRelativeBETAreaError = productionTarget("TMMCTargetRelativeBETAreaError");
   if (!tmmcTargetRelativeLoadingError && !tmmcTargetRelativeBETAreaError) tmmcTargetRelativeLoadingError = 0.01;
@@ -1941,8 +1962,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   }
   if (wham.automaticProduction && numberOfProductionCycles / numberOfBlocks < 2uz)
     throw std::runtime_error("[Input reader]: WHAMMaximumProductionCycles must allow at least two cycles per block");
-  if (!wham.automaticProduction &&
-      (parsed_data.contains("WHAMMaximumProductionCycles") || parsed_data.contains("WHAMTargetRelativeError")))
+  if (!wham.automaticProduction && parsed_data.contains("WHAMMaximumProductionCycles"))
     throw std::runtime_error("[Input reader]: WHAM production limits require automatic production");
   if (!tmmcAutomaticProduction &&
       (parsed_data.contains("TMMCMaximumProductionCycles") || parsed_data.contains("TMMCTargetRelativeLoadingError") ||
@@ -7839,6 +7859,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                       "points\n"));
     }
     requireSingleCountedAdsorbate(systems.front(), "ReweightedHistogram");
+    wham.validateTargets(computeBET, hasFramework, parallelTemperingTemperatures, reweightingTemperatures);
   }
 
   // Parallel TMMC: a single declared system is replicated by the driver into one walker per
@@ -8093,7 +8114,8 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::genera
     "WHAMAdaptivePressureLadder",
     "WHAMOptimizeLambda",
     "WHAMEOSRoot",
-    "WHAMTargetRelativeError",
+    "WHAMTargetRelativeLoadingError",
+    "WHAMTargetRelativeBETAreaError",
     "WHAMMaximumProductionCycles",
     "WHAMTolerance",
     "WHAMIterations",

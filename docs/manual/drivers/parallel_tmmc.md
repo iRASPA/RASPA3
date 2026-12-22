@@ -315,21 +315,12 @@ qualification interval. `exploration.lastCoverageCorrection` and
 in each phase, including the link and trial counts.
 The usual support and stability requirements still apply.
 
-Version 18 checkpoints preserve the saved bias, stability counter,
-directional second moments, seed probes and pinned equilibration helpers.
-On resuming earlier checkpoints, the driver starts new batch comparisons
-and bounds historical second moments using the stored maxima and sums.
-Version 17 checkpoints remember which links received a provisional
-reference correction. Version 16 and later restore the saved refinement tolerances. Earlier
-checkpoints use the new defaults. On restart, the driver caps any longer
-scheduled batch wait at 40,000 cycles and retains the accumulated counts.
-Version 15 checkpoints also save the directional trial counts at the
-last local reference adjustment on a fractional chain.
-Version 14 checkpoints preserve progress towards coverage and its timing.
-Version 13 preserves local reference adjustments and the timing of
-coverage corrections. Version 12 retains local statistics and batch
-history. Earlier HybridTM checkpoints use global refinement and need
-a fresh pair of batches for unfinished windows.
+Restart format 2 preserves the bias, stability counter, refinement
+tolerances, directional counts and second moments, seed probes, local
+reference adjustments, coverage history, batch comparisons and pinned
+helpers. RASPA 3.1.0 checkpoints use format 1 and resume with fixed
+windows and run lengths. Checkpoints from intermediate development
+builds are unsupported.
 
 ### Local fugacity during HybridTM refinement
 
@@ -543,10 +534,8 @@ the primary walkers. Configuration exchange and automatic production
 checks still work.
 Shared equilibration can correlate walkers. Check production overlap,
 loading uncertainties and independent seeds before interpreting the result.
-Version 8 checkpoints preserve the last shared increments and weights,
-the test qualification and the ceiling decision. Version 7 checkpoints
-need a fresh weight measurement before pooled qualification. Earlier
-versions resume with sharing disabled.
+Checkpoints preserve the last shared increments and weights, window
+qualification and the ceiling decision.
 
 ### Comparing local and global fugacity estimates
 
@@ -625,13 +614,9 @@ every omission. The difference error requires both estimates for every
 omission. A smaller uncertainty on a link need not reduce the
 uncertainty of the fitted BET area.
 
-Since version 11, ParallelTMMC checkpoints save the production option. Version 5
-transition matrices save the frozen ratios and partial counts. Earlier
-checkpoints continue with the original estimator alone. When resuming
-a checkpoint that collected local counts as a diagnostic, subsequent
-production checks use those saved counts. Older checks without an
-estimator label used the global reference. Their ceiling violations
-do not count toward the three consecutive local checks.
+Checkpoints save the production estimator, frozen local ratios, partial
+counts and production check history. RASPA 3.1.0 checkpoints resume
+with the global reference.
 
 ### Reservoir and BET conventions
 
@@ -859,7 +844,7 @@ Both sites remain occupied. Check fixed-bias window crossings independently.
 primary production walker. Tracing can be switched on at restart.
 
 The older top-level `TMMCFractionalIdentityExchangeFraction` still works
-for existing inputs and version 5 checkpoints. It uses the original extra
+for existing inputs. It uses the original extra
 random draw to split reinsertion attempts during equilibration and production.
 Use only one exchange setting at a time.
 
@@ -1122,7 +1107,8 @@ For BET stopping, inspect `betValid`, `betWindow` (relative pressure),
 `betRelativeChange`, `betConsecutivePasses` and `betConverged`.
 `betErrorIncrements` lists the increments selected for more sampling.
 `productionCheckHistory` retains the checks across binary restarts.
-Restarts use the saved targets. Older checkpoints retain loading-only stopping.
+Restarts use the saved targets. RASPA 3.1.0 checkpoints resume with fixed
+production lengths.
 
 Increase the
 upper bound if `isothermSupport.ceilingPressuresPa` lists pressures.

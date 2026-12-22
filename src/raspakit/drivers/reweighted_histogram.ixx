@@ -155,8 +155,7 @@ export struct ReweightedHistogram
   ReweightedHistogram(System templateSystem, std::vector<double> temperatures, std::vector<double> pressures,
                       ReweightedHistogramParameters parameters = {});
 
-  /// Version number for serialization.
-  std::uint64_t versionNumber{3};
+  std::uint64_t versionNumber{2};  ///< Version 1 is the RASPA 3.1.0 layout.
 
   RandomNumber random;  ///< Random number generator (seeding + swap acceptance).
 

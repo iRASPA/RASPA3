@@ -270,8 +270,7 @@ export struct ParallelTMMC
   ParallelTMMC(System templateSystem, std::vector<double> temperatures,
                ParallelTMMCParameters parameters = {});
 
-  /// Version 19 saves the optional loading and BET precision targets independently.
-  std::uint64_t versionNumber{19};
+  std::uint64_t versionNumber{2};  ///< Version 1 is the RASPA 3.1.0 layout.
   std::vector<std::vector<double>> previousSharedIncrements;
   std::vector<std::vector<double>> previousSharedMass;
   std::size_t stableCeilingSince{0};
@@ -430,7 +429,6 @@ export struct ParallelTMMC
   // Per-walker output: each worker thread writes exclusively to its own stream, so no locking is
   // needed for the periodic status reports.
   std::vector<std::ofstream> fractionalTraces;
-  std::vector<std::size_t> identityTrials, identityAccepted;
   void validateFractionalOptions() const;
   void startFractionalTraces();
   void recordFractionalState(std::size_t walkerId, std::uint32_t event);

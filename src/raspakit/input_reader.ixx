@@ -73,7 +73,11 @@ export struct WHAMSettings
   bool optimizeLambda{true};
   bool vaporRoot{false};
   bool automaticProduction{false};
-  double targetRelativeError{0.01};
+  std::optional<double> targetRelativeLoadingError;
+  std::optional<double> targetRelativeBETAreaError;
+
+  void validateTargets(bool computeBET, bool hasFramework, std::span<const double> temperatures,
+                       std::span<const double> reweightingTemperatures);
 };
 
 /// HybridTM qualification limits in natural log units, independent of production errors.

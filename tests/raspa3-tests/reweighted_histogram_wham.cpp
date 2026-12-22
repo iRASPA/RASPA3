@@ -1038,6 +1038,7 @@ TEST(REWEIGHTED_HISTOGRAM_WHAM, automatic_precision_needs_two_complete_connected
   ScopedCurrentPath currentPath(workspace.path());
   auto simulation = makeTwoStateDriver();
   simulation.wham.automaticProduction = true;
+  simulation.wham.targetRelativeLoadingError = 0.01;
   simulation.setup();
   setSamples(simulation, {{0}, {2}});
   EXPECT_FALSE(simulation.checkProductionPrecision(10000));
