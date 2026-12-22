@@ -1261,6 +1261,85 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, helpers_discard_warmup_and_pool_only_matching
   EXPECT_NEAR(simulation.pooledLogPi(0, std::nullopt, false)[1], std::log(16.0 / 15.0), 1e-12);
 }
 
+TEST(TMMC_HYBRID, production_helpers_pool_local_rows_without_qualifying_a_slow_primary)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_local_helpers"));
+  auto p = makeParameters();
+  p.automaticWindows = p.automaticEquilibration = p.automaticProduction = true;
+  p.hybridTM = p.localFugacity = p.adaptiveWalkers = true;
+  p.numberOfBlocks = 3;
+  p.numberOfThreads = 2;
+  p.numberOfEquilibrationCycles = 1000000;
+  p.reweightingPressureRange = {10.0, 100.0};
+  auto system = makeSwappingSystem();
+  system.tmmc.maxMacrostate = 20;
+  auto& moves = system.components.front().mc_moves_probabilities;
+  moves.setProbability(Move::Types::Swap, 0.0);
+  moves.setProbability(Move::Types::SwapCBMC, 1.0);
+  ParallelTMMC driver(std::move(system), {300.0}, p);
+  driver.setup();
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(2);
+  driver.refineWindows(20000);
+  ASSERT_GT(driver.systems[1].tmmc.minMacrostate, 0uz);
+  driver.simulationStage = ParallelTMMC::SimulationStage::Production;
+  driver.productionTravel.resize(2);
+  driver.productionTravel[1].crossings = p.requiredWindowCrossings;
+  for (auto id : {0uz, 1uz})
+  {
+    auto& m = driver.systems[id].tmmc;
+    m.fixWangLandauBias();
+    driver.productionStartCollectionMatrices.push_back(m.cmatrix);
+    m.localCMatrix.resize(m.cmatrix.size());
+    m.localFugacityRatio.assign(m.cmatrix.size() + 1uz, 1.0);
+    if (!id) m.localFugacityRatio[1] = 2.0;
+    for (auto b = 0uz; b < p.numberOfBlocks; ++b)
+    {
+      for (auto& row : m.cmatrix) row += double3(1, 2, 1);
+      m.localCMatrix = m.cmatrix;
+      if (!id) m.localCMatrix.front() = double3(1, 1, 2) * static_cast<double>(b + 1uz);
+      driver.blockCollectionMatrices[id].push_back(driver.productionCollectionMatrix(id));
+    }
+  }
+
+  // The loading is exact. Only walker zero still needs crossings.
+  std::array<double, 2> priority{0.0, 99.0};
+  ASSERT_FALSE(driver.checkProduction(10000, priority));
+  EXPECT_GT(priority[0], 0.0);
+  EXPECT_EQ(priority[1], 0.0);
+  driver.scheduleHelpers(10000, true, priority);
+  ASSERT_EQ(driver.helpers.size(), 1uz);
+  auto& helper = driver.helpers.front();
+  ASSERT_EQ(helper.target, 0uz);
+  auto& m = helper.system.tmmc;
+  EXPECT_EQ(m.localFugacityRatio, driver.systems[0].tmmc.localFugacityRatio);
+  ASSERT_EQ(m.localCMatrix.size(), m.cmatrix.size());
+  helper.travel.crossings = p.requiredWindowCrossings;
+  m.localCMatrix.front().z = 10000;
+  driver.collectHelpers(2);
+  ASSERT_TRUE(helper.travel.passed);
+  EXPECT_EQ(m.localCMatrix.front().z, 0.0);
+  for (auto b = 0uz; b < p.numberOfBlocks; ++b)
+  {
+    std::ranges::fill(m.cmatrix, double3(1, 2, 1));
+    m.localCMatrix = m.cmatrix;
+    // A clipped insertion in the middle block changes only the local estimator.
+    m.localCMatrix.front() = b == 1 ? double3(1, 2, 1) : double3(1, 1, 2);
+    m.numberOfSteps = 4uz * m.cmatrix.size();
+    driver.collectHelpers(b);
+  }
+  std::vector<double> shifts(driver.maxMacrostate - driver.minMacrostate);
+  shifts.front() = std::log(2.0);
+  EXPECT_NEAR(driver.pooledLogPi(0, 1, false, false, nullptr, shifts)[1], std::log(0.75), 1.e-12);
+  EXPECT_NEAR(driver.pooledLogPi(0, 1, true, false, nullptr, shifts)[1], 0.0, 1.e-12);
+  EXPECT_NEAR(driver.pooledLogPi(0, 1, false)[1], 0.0, 1.e-12);
+  EXPECT_FALSE(driver.checkProduction(20000, priority));
+  EXPECT_EQ(driver.productionTravel[0].crossings, 0uz);
+  driver.productionTravel[0].crossings = p.requiredWindowCrossings;
+  EXPECT_TRUE(driver.checkProduction(30000, priority));
+  EXPECT_EQ(priority[0], 0.0);
+}
+
 TEST(TMMC_HYBRID, coverage_and_bounded_fallback_release_parent_windows)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_early_split"));
@@ -1566,32 +1645,131 @@ TEST(TMMC_HYBRID, recovery_keeps_pushing_until_other_links_are_ready)
   EXPECT_EQ(m.cmatrix[0].z, 0.0);
 }
 
-TEST(TMMC_HYBRID, reheats_partial_traps_but_allows_one_near_miss)
+TEST(TMMC_HYBRID, partial_travel_extends_a_single_frozen_test_then_requalifies_without_reheating)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_partial"));
   auto p = makeParameters();
   p.numberOfWindows = 1;
-  p.windowTestCycles = 1;
+  p.windowTestCycles = 10;
+  p.numberOfEquilibrationCycles = 100000;
   p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
-  ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
+  ParallelTMMC driver(makeSwappingSystem(4), {300.0}, p);
   driver.setup();
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
   driver.windowTravelTests.resize(1);
   driver.numberOfStepsPerCycle = 1;
   auto& test = driver.windowTravelTests.front();
-  for (auto [crossings, previousFailures, reopen] :
-       {std::tuple{1uz, 0uz, true}, std::tuple{3uz, 0uz, false}, std::tuple{3uz, 1uz, true}})
+  auto& m = driver.systems.front().tmmc;
+  const auto frozen = m.bias;
+  test.refining = true;
+  test.startTest(10);
+  test.pooledBias = true;
+  test.explorationAttempts = 1000000;
+  // Advance to each deadline, adding a genuine endpoint visit between them.
+  test.visit(0, 0, 8);
+  for (auto k = 1uz; k <= 3uz; ++k)
   {
-    test = {};
-    test.refining = true;
-    test.startTest(1);
-    test.failedTests = previousFailures;
-    test.crossings = crossings;
-    test.explorationAttempts = 1000000;
-    driver.performWalkerCycle(0, driver.simulationStage, 0, 1);
-    EXPECT_EQ(test.recoveryLink.has_value(), reopen);
-    EXPECT_EQ(test.explorationAttempts < 1000000uz, reopen);
+    test.visit(k % 2 ? 8 : 0, 0, 8);
+    test.cycles = test.testCycles - 1uz;
+    driver.performWalkerCycle(0, driver.simulationStage, 0, test.testCycles);
+    EXPECT_EQ(test.testCycles, (1uz + 2uz * k) * p.windowTestCycles);
+    EXPECT_TRUE(test.biasHeld);
+    EXPECT_EQ(test.failedTests, 0uz);
+    EXPECT_EQ(test.heldSamples, k);
+    EXPECT_EQ(test.crossings, k);
+    EXPECT_FALSE(test.passed);
+    EXPECT_EQ(m.bias, frozen);
   }
+  {
+    std::ofstream out("extended.bin", std::ios::binary);
+    Archive<std::ofstream> archive(out);
+    archive << driver;
+  }
+  ParallelTMMC restored(makeSwappingSystem(4), {300.0}, p);
+  {
+    std::ifstream in("extended.bin", std::ios::binary);
+    Archive<std::ifstream> archive(in);
+    archive >> restored;
+  }
+  auto& resumed = restored.windowTravelTests.front();
+  ASSERT_EQ(test, resumed);
+  resumed.visit(0, 0, 8);
+  resumed.endCycle(false, p.requiredWindowCrossings, p.windowTestCycles);
+  EXPECT_TRUE(resumed.passed);
+
+  // No fourth crossing before the extended deadline. Start fresh batches
+  // with the same refined pool and no reopened link.
+  test.cycles = test.testCycles - 1uz;
+  driver.performWalkerCycle(0, driver.simulationStage, 0, 70);
+  EXPECT_FALSE(test.biasHeld);
+  EXPECT_FALSE(test.passed);
+  EXPECT_TRUE(test.refining);
+  EXPECT_EQ(test.failedTests, 1uz);
+  EXPECT_EQ(test.testCycles, p.windowTestCycles);
+  EXPECT_FALSE(test.recoveryLink);
+  EXPECT_EQ(test.explorationAttempts, 1000000uz);
+  EXPECT_EQ(driver.walkerJsons[0]["failedCrossingTests"][0]["testCycles"], 70);
+  std::ranges::fill(m.cmatrix, double3(100, 100, 100));
+  driver.updateSharedBias(71);
+  EXPECT_EQ(test.batchCycle, 71uz);
+  EXPECT_EQ(driver.walkerJsons[0]["refinement"]["lastCheck"]["result"], "partialCrossingTimeout");
+  EXPECT_FALSE(test.batchTotals.empty());
+  EXPECT_TRUE(test.batchCounts.empty());
+}
+
+TEST(TMMC_HYBRID, fractional_deadline_scales_with_chain_length_and_zero_travel_still_recovers)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_deadline"));
+  for (auto [width, units] : {std::pair{8uz, 2uz}, std::pair{16uz, 3uz}, std::pair{32uz, 4uz}})
+  {
+    auto p = makeParameters();
+    p.numberOfWindows = 1;
+    p.windowTestCycles = 10;
+    p.numberOfEquilibrationCycles = 100000;
+    p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+    auto system = makeSwappingSystem(0, true);
+    system.tmmc.maxMacrostate = width;
+    ParallelTMMC driver(system, {300.0}, p);
+    driver.setup();
+    driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    driver.windowTravelTests.resize(1);
+    auto& test = driver.windowTravelTests.front();
+    test.refining = true;
+    test.startTest(p.windowTestCycles);  // A checkpoint using the old deadline.
+    driver.numberOfStepsPerCycle = 1;
+    test.cycles = 9;
+    driver.performWalkerCycle(0, driver.simulationStage, 0, 10);
+    EXPECT_TRUE(test.biasHeld);
+    ASSERT_EQ(test.testCycles, units * 10uz);
+    test.cycles = test.testCycles - 1uz;
+    driver.performWalkerCycle(0, driver.simulationStage, 0, units * 10uz);
+    EXPECT_FALSE(test.biasHeld);
+    EXPECT_TRUE(test.recoveryLink);
+  }
+}
+
+TEST(TMMC_HYBRID, idle_slots_can_help_unsplit_parents_but_never_held_tests)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_parent_helpers"));
+  auto p = makeParameters();
+  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.adaptiveWalkers = true;
+  p.numberOfWindows = p.numberOfThreads = 4;
+  p.numberOfEquilibrationCycles = 1000000;
+  ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
+  driver.setup();
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(4);
+  driver.refineWindows(20000);
+  ASSERT_EQ(driver.systems[2].tmmc.minMacrostate, driver.systems[3].tmmc.minMacrostate);
+  ASSERT_EQ(driver.systems[2].tmmc.maxMacrostate, driver.systems[3].tmmc.maxMacrostate);
+  for (auto id : {0uz, 1uz}) driver.windowTravelTests[id].passed = driver.windowTravelTests[id].biasHeld = true;
+  driver.scheduleEquilibrationHelpers(20000);
+  ASSERT_EQ(driver.equilibrationHelpers.size(), 2uz);
+  EXPECT_EQ(driver.equilibrationHelpers[0].target, 2uz);
+  EXPECT_EQ(driver.equilibrationHelpers[1].target, 3uz);
+  for (auto id : {2uz, 3uz}) driver.windowTravelTests[id].startTest(10000);
+  driver.scheduleEquilibrationHelpers(20100);
+  EXPECT_TRUE(driver.equilibrationHelpers.empty());
 }
 
 TEST(TMMC_HYBRID, ceiling_checks_are_independent_of_fast_bias_updates)

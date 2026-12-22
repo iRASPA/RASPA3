@@ -854,6 +854,20 @@ void ParallelTMMC::run()
   output();
 }
 
+// Give longer fractional chains time to reach the opposite wall. Each
+// completed traversal buys more time on this exact bias, up to three
+// extensions. Neither a long chain nor a single lucky crossing can defer
+// zero-progress recovery indefinitely.
+static std::size_t hybridTravelBudget(const TransitionMatrix& m, const WindowTravelTest& test, std::size_t base)
+{
+  const auto links = std::max(1uz, m.numberOfChainStates() - 1uz);
+  const auto initial =
+      m.lambdaChain() ? std::clamp(1uz + (links - 1uz) / 32uz, 2uz, 4uz) : (test.failedTests ? 2uz : 1uz);
+  const auto units = initial + 2uz * std::min(test.crossings, 3uz);
+  constexpr auto limit = std::numeric_limits<std::size_t>::max();
+  return base > limit / units ? limit : base * units;
+}
+
 void WindowTravelTest::visit(std::size_t N, std::size_t lowest, std::size_t highest, std::size_t lambdaBin)
 {
   if (!biasHeld || lambdaBin != 0uz || (N != lowest && N != highest)) return;
@@ -978,6 +992,9 @@ void ParallelTMMC::writeAutomaticEquilibration()
         if (walkerJsons[walkerId].contains("exploration"))
           travel["exploration"] = walkerJsons[walkerId]["exploration"];
         travel["heldSamples"] = test.heldSamples;
+        if (test.biasHeld) travel["testCycles"] = test.testCycles;
+        if (walkerJsons[walkerId].contains("crossingTestExtensions"))
+          travel["crossingTestExtensions"] = walkerJsons[walkerId]["crossingTestExtensions"];
         if (test.refining && walkerJsons[walkerId].contains("refinement"))
         {
           auto& report = travel["refinement"];
@@ -1610,6 +1627,17 @@ void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stag
     auto& test = windowTravelTests[walkerId];
     auto& matrix = system.tmmc;
     const bool held = test.biasHeld;
+    if (hybridTM && held && !test.passed && test.crossings < requiredWindowCrossings &&
+        test.cycles + 1uz >= test.testCycles)
+    {
+      const auto budget = hybridTravelBudget(matrix, test, windowTestCycles);
+      if (budget > test.testCycles)
+      {
+        walkerJsons[walkerId]["crossingTestExtensions"].push_back(
+            {{"cycle", completedCycles}, {"crossings", test.crossings}, {"from", test.testCycles}, {"to", budget}});
+        test.testCycles = budget;
+      }
+    }
     test.endCycle(!sharedBias && matrix.wangLandauFactor <= wangLandauTarget, requiredWindowCrossings, windowTestCycles);
     if (held != test.biasHeld)
     {
@@ -1620,10 +1648,17 @@ void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stag
                                                                {"window", {matrix.minMacrostate, matrix.maxMacrostate}},
                                                                {"testCycles", test.testCycles},
                                                                {"crossings", test.crossings}});
-      // Only correct a failed test if there is time to adapt and retest.
-      if (held && completedCycles < numberOfEquilibrationCycles &&
-          numberOfEquilibrationCycles - completedCycles > test.testCycles &&
-          (hybridTM || correctWindowBias(matrix, test.heldSamples)))
+      // An extended test must not lengthen the cooldown before a retry.
+      // Partial travel demonstrates connectivity. Keep the refined counts
+      // and references but take fresh stability and batch baselines.
+      if (held && hybridTM) test.testCycles = windowTestCycles;
+      if (held && hybridTM && test.crossings > 0uz)
+      {
+        test.batchCycle = test.stabilityCycle = completedCycles;
+      }
+      else if (held && completedCycles < numberOfEquilibrationCycles &&
+               numberOfEquilibrationCycles - completedCycles > test.testCycles &&
+               (hybridTM || correctWindowBias(matrix, test.heldSamples)))
       {
         if (hybridTM)
         {
@@ -1638,9 +1673,7 @@ void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stag
           test.localMaxUp.clear();
           test.localMaxDown.clear();
           test.localAttemptStart.clear();
-          test.testCycles = windowTestCycles;
-          const bool stalled = test.failedTests >= 2uz || test.crossings < requiredWindowCrossings - test.crossings;
-          if (stalled && matrix.bias.size() > 1uz)
+          if (matrix.bias.size() > 1uz)
           {
             // Reopen the steepest drop in the held histogram. Reheating
             // alone cannot move the relative weights of a connected chain.
@@ -2913,7 +2946,10 @@ bool refinementReady(WindowTravelTest& test, std::span<const PooledLink> links,
   auto& totals = test.batchTotals;
   // A stability snapshot may precede the first complete disjoint batch.
   const bool changed = (!totals.empty() || !test.savedBias.empty()) && members != test.batchMembers;
-  const bool differentStart = totals.empty() && !aligned;
+  // A partial crossing timeout retains the pool, including data from
+  // before the test. Exclude these counts from the next disjoint batch.
+  const bool differentStart = totals.empty() && (!aligned || test.batchCycle != test.refinementStart);
+  const bool partialTimeout = test.failedTests && test.crossings && test.batchCycle != test.refinementStart;
   auto snapshot = [&]
   {
     test.batchCycle = cycle;
@@ -2926,7 +2962,8 @@ bool refinementReady(WindowTravelTest& test, std::span<const PooledLink> links,
   {
     if (report)
     {
-      (*report)["lastCheck"] = {{"cycle", cycle}, {"result", "poolChanged"}};
+      (*report)["lastCheck"] = {{"cycle", cycle},
+                                {"result", !changed && partialTimeout ? "partialCrossingTimeout" : "poolChanged"}};
       report->erase("lastComparison");
     }
     snapshot();
@@ -3284,6 +3321,7 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
         test.startTest(windowTestCycles);
         if (test.biasHeld)
         {
+          if (hybridTM) test.testCycles = hybridTravelBudget(m, test, windowTestCycles);
           test.pooledBias = !reachedTarget;
           if (test.pooledBias) ++pooledStarts;
           std::ranges::fill(m.wangLandauHistogram, 0.0);
@@ -3709,19 +3747,24 @@ void ParallelTMMC::scheduleEquilibrationHelpers(std::size_t cycle)
     const auto end = first + walkersPerTemperature();
     auto target = end;
     double best = 0.0;
+    bool bestIsParent = true;
     for (auto id = first; id < end; ++id)
     {
       const auto& test = windowTravelTests[id];
       const auto& m = systems[id].tmmc;
-      if (test.biasHeld || test.passed || (id > first && sameBounds(m, systems[id - 1uz].tmmc)) ||
-          (id + 1uz < end && sameBounds(m, systems[id + 1uz].tmmc)))
-        continue;
+      if (test.biasHeld || test.passed) continue;
+      // Unsplit siblings already share a range. Use spare capacity there
+      // only when no final window can accept a helper.
+      const bool parent = (id > first && sameBounds(m, systems[id - 1uz].tmmc)) ||
+                          (id + 1uz < end && sameBounds(m, systems[id + 1uz].tmmc));
+      if (parent && !bestIsParent) continue;
       // Prioritize unexplored length and windows with failed crossings.
       const double score = std::sqrt(static_cast<double>(m.bias.size())) * (test.refining ? 1.0 : 2.0) *
                            static_cast<double>(1uz + std::min(2uz, test.failedTests)) /
                            static_cast<double>(1uz + load[id]);
-      if (score > best)
+      if ((!parent && bestIsParent) || score > best)
       {
+        bestIsParent = parent;
         best = score;
         target = id;
       }
@@ -3802,6 +3845,8 @@ void ParallelTMMC::scheduleHelpers(std::size_t completedCycles, bool canStart, s
       auto& helper = helpers.emplace_back(ProductionHelper{slot, id, {}, RandomNumber(seed), systems[id]});
       helper.travel.biasHeld = true;
       helper.system.tmmc.clearStatisticsKeepBias();
+      helper.system.invalidateCellList();
+      helper.system.rebuildConfigurationDerivedState();
       log.push_back({{"cycle", completedCycles}, {"slot", slot}, {"target", id}, {"seed", seed}, {"event", "start"}});
     }
   }
@@ -3872,6 +3917,7 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
 {
   // Each test uses only frozen-bias production samples. Keep collecting for
   // both sides of a discrepancy, since we do not know which side is wrong.
+  std::ranges::fill(priority, 0.0);
   std::vector<std::size_t> extend(numberOfWalkers, 0uz);
   for (std::size_t t = 0; t < numberOfTemperatures; ++t)
   {
@@ -4014,6 +4060,13 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
           }
       }
     }
+    // When loading precision is met, share spare slots among the windows
+    // still failing their own checks. Score before adding exchange neighbours.
+    // Extra samples improve pooled estimates, never a primary's crossing count.
+    if (hybridTM && !priority.empty() && supported && worstError <= targetRelativeLoadingError)
+      for (auto id = first; id < end; ++id)
+        if (extend[id]) priority[id] = 1.0;
+
     // A frozen range cannot grow. Stop only after repeated, well resolved
     // violations at successive production checks with connected blocks.
     auto& history = outputJson["output"]["tmmc"]["productionCheckHistory"][t];
@@ -4689,7 +4742,7 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     {
       std::vector<double> priority(numberOfWalkers);
       productionConverged = checkProduction(completedCycles, priority);
-      if (adaptiveWalkers && !sharedBias && !productionConverged && !productionRangeInsufficient &&
+      if (adaptiveWalkers && (hybridTM || !sharedBias) && !productionConverged && !productionRangeInsufficient &&
           completedCycles < numberOfCycles)
         scheduleHelpers(completedCycles, completedCycles * batches / numberOfCycles + 1uz < batches, priority);
       else if (!helpers.empty())

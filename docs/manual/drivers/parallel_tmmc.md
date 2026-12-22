@@ -238,19 +238,33 @@ entire fractional chain. Initialization counts are discarded in both methods.
    Setting a stricter link limit than the window limit requires disjoint
    batch agreement. Changes in contributors, window bounds or reference
    weights and crossing failures restart the stability check.
-6. All final windows must pass a frozen crossing test. After a failure
-   the driver restarts refinement. If a walker completes fewer than half
-   the required crossings or fails at least twice, the driver first
-   reopens the link with the largest adjacent log visit difference
-   (one added to each count). Exploration continues across that link for
-   at least the initial test duration and until all links have sufficient
-   support for refinement. The driver caps the exploration clock at
+6. Every final window needs four end-to-end crossings by one walker
+   under one frozen bias. The first integer test starts with 10,000
+   cycles and retries start with 20,000. For fractional windows the
+   initial budget is 10,000 cycles per 32 chain links, rounded up and
+   bounded between 20,000 and 40,000 cycles. Each molecule adds one link
+   per lambda bin. At the deadline the walker earns 20,000 additional
+   cycles per completed crossing, counted once for each of the first
+   three crossings. A 120-link chain can therefore use up to 100,000
+   cycles. The test ends as soon as the walker passes. Extensions keep
+   the bias, last endpoint, crossings and visit histogram intact and
+   never extend the overall equilibration limit.
+
+   A partial timeout keeps the refined transition counts and local
+   references. The first new baseline reports `partialCrossingTimeout`
+   in `refinement.lastCheck.result`. The next test requires fresh stability
+   checks and starts with zero crossings. If a test ends without any
+   crossings and time remains for recovery, the driver reopens the link
+   with the largest adjacent log visit difference (one added to each count).
+   Exploration continues across that link for at least 10,000 cycles and
+   until all links have sufficient support for refinement. The driver caps the exploration clock at
    `256S`. The same per-interval limit applies during recovery. Before
    clearing the exploration counts, the driver restores the reopened
    link's bias increment from the measured forward and reverse rates.
    Fresh refinement samples must still pass the usual stability checks.
    `biasRecoveries.reopenedLink` gives the zero-based local chain link.
-   Retry durations are capped at twice the initial test length.
+   `windowTravel[].crossingTestExtensions` records each deadline change,
+   including the number of crossings and the old and new cycle budgets.
 
 `windowTravel` reports the phase, exploration attempts and held samples.
 The three limits are positive finite numbers in natural log units.
@@ -508,8 +522,9 @@ reports the actual comparison with the target. A walker can have
 `targetMet` false and `passedWithPooledBias` true.
 
 With HybridTM and `TMMCAdaptiveWalkers`, a qualified walker can lend its
-idle thread to a final window that is still exploring or refining. Its
-own configuration remains parked. Each helper samples a private copy
+idle thread to a final window that is still exploring or refining.
+If no final window at that temperature can use a new helper, unsplit
+parent windows can receive one. The donor configuration remains parked. Each helper samples a private copy
 with an independent random stream. It receives the target's current bias
 at every barrier, including checkpoints between pooled bias updates.
 Its transition weights, directional trials, maxima and second
@@ -519,10 +534,13 @@ starts, the window or grid changes, or the slot is needed again. Only the
 primary walker takes the frozen crossing test. Assignment events appear
 in `output.tmmc.equilibrationHelpers`.
 
-Production uses one walker per final window with its tested bias frozen
-and fresh statistics. `output.tmmc.productionWindows` lists the bounds in
-walker order. Group transfers and production helpers are disabled in this
-mode. Configuration exchange and automatic production checks still work.
+Production starts with one primary walker per final window, its tested
+bias frozen and fresh statistics. `output.tmmc.productionWindows` lists
+the bounds in walker order. Group transfers stay disabled. HybridTM can
+use spare threads for independent production helpers during automatic
+production with `TMMCAdaptiveWalkers`. Shared Wang–Landau runs keep only
+the primary walkers. Configuration exchange and automatic production
+checks still work.
 Shared equilibration can correlate walkers. Check production overlap,
 loading uncertainties and independent seeds before interpreting the result.
 Version 8 checkpoints preserve the last shared increments and weights,
@@ -920,9 +938,9 @@ With `TMMCSharedBias` enabled, a complete, stable pooled estimate can also
 qualify the window as described above. In the test the bias of the window
 is held fixed, as in production, and the walker has to go from one end of the
 window to the other four times. For a fractional chain, only visits at
-the decoupled bin count at either endpoint. The first test may take
-10,000 cycles. HybridTM uses the refinement and recovery procedure
-described above.
+the decoupled bin count at either endpoint. HybridTM uses the bounded
+extensions and recovery procedure described above. The first Wang–Landau
+test may take 10,000 cycles.
 
 With Wang–Landau, a failed test restarts adaptation for as long as the
 test took, and the next test may take twice as many cycles. If time
@@ -976,10 +994,13 @@ test still uses the jackknife error of the full reweighted loading.
 When fewer primary walkers need to run than there are worker threads,
 `TMMCAdaptiveWalkers` can use spare slots for extra trajectories at the
 same temperature. It prioritizes windows with larger estimated contributions
-to the loading error. Each helper starts with the target's configuration and
-frozen bias and a separate random stream. It must pass the fixed-bias crossing
-test. The driver discards every warm-up batch through the one in which the
-helper passes. Starting a helper requires at least two batches remaining.
+to the loading error. Once loading precision is met at a temperature,
+HybridTM shares spare slots equally among windows still failing other checks.
+Neighbours active only for exchange receive no helpers. Each helper starts
+with the target's configuration, frozen bias and a separate random stream.
+It must pass the fixed-bias crossing test. The driver discards every
+warm-up batch through the one in which the helper passes. Starting a helper
+requires at least two batches remaining.
 
 Only subsequent complete batches enter the pooled TMMC estimates and visit
 histogram. Each trajectory contributes consecutive samples to equal-duration
