@@ -1669,6 +1669,16 @@ reported separately at the end of the simulation.
 -   `"TMMCMinimumWalkersPerWindow" : integer`\
     The minimum number of independent walkers in each window. Default is `1`.
 
+-   `"TMMCTargetRelativeLoadingError" : number` and
+    `"TMMCTargetRelativeBETAreaError" : number`\
+    Precision targets for automatic `ParallelTMMC` production. Supply
+    fractions strictly between zero and one. Omitting both selects a 1%
+    loading target. Supplying only the BET target disables loading-based
+    stopping. Supplying both requires both. BET stopping requires
+    `ComputeBET`, a framework and two successive precise, stable fits
+    at the first temperature. Multiple temperatures require a loading
+    target. See [Parallel TMMC](\ref driver_parallel_tmmc).
+
 -   `"TMMCNumberOfWalkers" : integer`\
     Total primary walker budget for automatic windows. Supply a positive
     multiple of the temperature count times `"TMMCMinimumWalkersPerWindow"`.

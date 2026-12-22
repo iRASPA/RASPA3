@@ -214,7 +214,8 @@ export struct InputReader
   bool tmmcTraceFractionalMolecule{false};
   double tmmcFractionalIdentityExchangeFraction{0.0};
   std::size_t tmmcSwapEvery{0};
-  double tmmcTargetRelativeLoadingError{0.01};
+  std::optional<double> tmmcTargetRelativeLoadingError{0.01};
+  std::optional<double> tmmcTargetRelativeBETAreaError;
   bool tmmcOptimizeLambda{true};
   bool tmmcAdaptiveCeiling{true};
   bool tmmcSharedBias{false};

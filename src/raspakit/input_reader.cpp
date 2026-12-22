@@ -1676,12 +1676,12 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       throw std::runtime_error(
           "[Input reader]: 'NumberOfWindows' must be a positive integer or 'auto' for ParallelTMMC\n");
   }
-  for (const char* key : {"TMMCMinimumWalkersPerWindow", "TMMCTargetRelativeLoadingError",
-                          "TMMCMaximumProductionCycles", "TMMCOptimizeLambda", "TMMCAdaptiveCeiling", "TMMCSharedBias",
-                          "TMMCBiasMethod", "TMMCEOSRoot", "TMMCLocalFugacity", "TMMCLocalFugacityRefinement",
-                          "TMMCEquilibrationLinkDrift", "TMMCEquilibrationWindowDrift", "TMMCEquilibrationBiasChange",
-                          "TMMCNumberOfWalkers",
-                          "TMMCAdaptiveWalkers", "TMMCTraceFractionalMolecule", "TMMCFractionalIdentityExchangeFraction"})
+  for (const char* key :
+       {"TMMCMinimumWalkersPerWindow", "TMMCTargetRelativeLoadingError", "TMMCTargetRelativeBETAreaError",
+        "TMMCMaximumProductionCycles", "TMMCOptimizeLambda", "TMMCAdaptiveCeiling", "TMMCSharedBias", "TMMCBiasMethod",
+        "TMMCEOSRoot", "TMMCLocalFugacity", "TMMCLocalFugacityRefinement", "TMMCEquilibrationLinkDrift",
+        "TMMCEquilibrationWindowDrift", "TMMCEquilibrationBiasChange", "TMMCNumberOfWalkers", "TMMCAdaptiveWalkers",
+        "TMMCTraceFractionalMolecule", "TMMCFractionalIdentityExchangeFraction"})
   {
     if (parsed_data.contains(key) && !parallelTMMC)
       throw std::runtime_error(std::format("[Input reader]: '{}' requires ParallelTMMC\n", key));
@@ -1753,13 +1753,18 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   }
   if (parsed_data.contains("TMMCMinimumWalkersPerWindow"))
     tmmcMinimumWalkersPerWindow = positiveCount("TMMCMinimumWalkersPerWindow");
-  if (parsed_data.contains("TMMCTargetRelativeLoadingError"))
+  auto productionTarget = [&](const char* key) -> std::optional<double>
   {
-    const auto& value = parsed_data["TMMCTargetRelativeLoadingError"];
-    if (!value.is_number() || !(value.get<double>() > 0.0 && value.get<double>() < 1.0))
-      throw std::runtime_error("[Input reader]: 'TMMCTargetRelativeLoadingError' must be between zero and one\n");
-    tmmcTargetRelativeLoadingError = value.get<double>();
-  }
+    if (!parsed_data.contains(key)) return std::nullopt;
+    const auto& value = parsed_data[key];
+    const double target = value.is_number() ? value.get<double>() : 0.0;
+    if (!isFiniteValue(target) || !(target > 0.0 && target < 1.0))
+      throw std::runtime_error(std::format("[Input reader]: '{}' must be between zero and one\n", key));
+    return target;
+  };
+  tmmcTargetRelativeLoadingError = productionTarget("TMMCTargetRelativeLoadingError");
+  tmmcTargetRelativeBETAreaError = productionTarget("TMMCTargetRelativeBETAreaError");
+  if (!tmmcTargetRelativeLoadingError && !tmmcTargetRelativeBETAreaError) tmmcTargetRelativeLoadingError = 0.01;
   if (parsed_data.contains("TMMCSharedBias"))
   {
     if (!parsed_data["TMMCSharedBias"].is_boolean())
@@ -1940,10 +1945,11 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       (parsed_data.contains("WHAMMaximumProductionCycles") || parsed_data.contains("WHAMTargetRelativeError")))
     throw std::runtime_error("[Input reader]: WHAM production limits require automatic production");
   if (!tmmcAutomaticProduction &&
-      (parsed_data.contains("TMMCMaximumProductionCycles") || parsed_data.contains("TMMCTargetRelativeLoadingError")))
-    throw std::runtime_error(
-        "[Input reader]: TMMCMaximumProductionCycles and TMMCTargetRelativeLoadingError require automatic "
-        "production\n");
+      (parsed_data.contains("TMMCMaximumProductionCycles") || parsed_data.contains("TMMCTargetRelativeLoadingError") ||
+       tmmcTargetRelativeBETAreaError))
+    throw std::runtime_error("[Input reader]: TMMC production limits and error targets require automatic production");
+  if (tmmcTargetRelativeBETAreaError && numberOfProductionCycles / numberOfBlocks < 2uz)
+    throw std::runtime_error("[Input reader]: TMMC BET stopping requires at least two cycles per block");
 
   if (parsed_data.contains("NumberOfPreInitializationCycles") &&
       parsed_data["NumberOfPreInitializationCycles"].is_number_unsigned())
@@ -7739,6 +7745,13 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   // checks of the macrostate range below: they are skipped for an automatic ceiling, and settled after
   // them they held the default ceiling of the transition matrix against the windows and the minimum.
   const bool hasFramework = !systems.empty() && systems.front().framework.has_value();
+  if (tmmcTargetRelativeBETAreaError)
+  {
+    if (!computeBET || !hasFramework)
+      throw std::runtime_error("[Input reader]: TMMCTargetRelativeBETAreaError requires ComputeBET and a framework");
+    if (!tmmcTargetRelativeLoadingError && parallelTemperingTemperatures.size() > 1uz)
+      throw std::runtime_error("[Input reader]: TMMC BET-only stopping requires one temperature");
+  }
   if (computeBET && hasFramework &&
       (simulationType == SimulationType::ReweightedHistogram || simulationType == SimulationType::ParallelTMMC))
   {
@@ -8096,6 +8109,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::genera
     "TMMCTraceFractionalMolecule",
     "TMMCFractionalIdentityExchangeFraction",
     "TMMCTargetRelativeLoadingError",
+    "TMMCTargetRelativeBETAreaError",
     "TMMCMaximumProductionCycles",
     "TMMCOptimizeLambda",
     "TMMCAdaptiveCeiling",

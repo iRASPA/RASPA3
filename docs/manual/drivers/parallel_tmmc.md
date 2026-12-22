@@ -995,6 +995,55 @@ blocks. The default cap is 1,000,000 cycles. A walker that passes its local
 checks can pause while others continue. Both sides of a disagreement
 continue. A walker can take part again in a later batch.
 
+Choose the precision targets independently. Each target must be a finite
+fraction strictly between zero and one.
+
+| Inputs supplied | Precision required |
+| --- | --- |
+| Neither | At most 1% relative loading error at every pressure |
+| Only `TMMCTargetRelativeLoadingError` | The requested loading precision at every pressure |
+| Only `TMMCTargetRelativeBETAreaError` | The requested precision and stability of the equilibrium BET area |
+| Both | Both requirements must pass |
+
+For example, to screen for 1% BET precision with a 5% loading limit, include
+these keys in the simulation input.
+
+```json
+{
+  "NumberOfProductionCycles": "auto",
+  "ComputeBET": true,
+  "TMMCTargetRelativeLoadingError": 0.05,
+  "TMMCTargetRelativeBETAreaError": 0.01
+}
+```
+
+Omit the loading target for BET-only screening. Loading errors are still
+reported. The denominator is the mean loading, including below one molecule
+per box. A precise BET area alone gives no guarantee of accurate loadings
+outside the fit window.
+
+BET stopping requires a framework, a probe with BET properties and
+`ComputeBET` enabled. It applies at the first temperature, where the probe's
+saturation pressure is defined. For a temperature ladder, also supply a
+loading target. It applies at every temperature.
+
+Each BET check selects a conventional BET window from the full equilibrium
+isotherm and refits that window for every leave-one-block-out isotherm.
+All fits must give positive areas. A plateau reading cannot qualify.
+The relative jackknife confidence half-width must meet the target at two
+consecutive checks using the same estimator. The absolute area change
+divided by the previous area must also meet the target. The fitted window
+may move between checks. `TMMCMaximumProductionCycles` must allow at least
+two cycles per block. A structure without a valid linear window can reach
+the production cap without converging.
+
+To schedule extra samples, the driver differentiates the fixed-window
+area with respect to each log probability increment. It combines the signed
+contributions across the fit window before multiplying by the increment
+error. The first precise fit still requires a confirmation batch. If the
+driver cannot identify contributing increments, all walkers at that
+temperature resume.
+
 At every pressure where the loading misses its precision target, the
 driver estimates how much each increment contributes to the uncertainty.
 Changing the increment from \f$N\f$ to \f$N+1\f$ shifts the log weights
@@ -1010,7 +1059,7 @@ test still uses the jackknife error of the full reweighted loading.
 When fewer primary walkers need to run than there are worker threads,
 `TMMCAdaptiveWalkers` can use spare slots for extra trajectories at the
 same temperature. It prioritizes windows with larger estimated contributions
-to the loading error. Once loading precision is met at a temperature,
+to the requested errors relative to their targets. Once precision is met,
 HybridTM shares spare slots equally among windows still failing other checks.
 Neighbours active only for exchange receive no helpers. Each helper starts
 with the target's configuration, frozen bias and a separate random stream.
@@ -1046,8 +1095,7 @@ The following checks must pass together.
 - The pooled distribution is connected in every block and every
   leave-one-block-out estimate. The jackknife error of each increment is at
   most 0.5 natural log units.
-- At every requested pressure, the equilibrium loading error divided by the
-  mean is at most `TMMCTargetRelativeLoadingError` (default 0.01). The
+- All enabled precision targets pass. At every requested pressure, the
   probability at the upper molecule count must be at most 0.0001.
 
 Raw pathway differences remain in `pathways`. A mixed-path difference
@@ -1055,7 +1103,7 @@ can block production when both direct rows have at least 64 trials, both
 direct acceptance sums reach 16, and the difference exceeds both 0.5 and
 twice the square root of the sum of reciprocal directional acceptance
 weights along both paths. This screen approximates counting noise.
-The block jackknife still tests loading uncertainty.
+The block jackknife tests the requested precision targets.
 
 Three successive checks with connected blocks and an upper-edge probability
 more than three jackknife errors above the threshold stop production early.
@@ -1068,7 +1116,15 @@ this flag to false. `productionChecks` gives the last checks per temperature
 and `productionTravel` gives cycles and crossings per walker. In each check,
 `maxRelativeLoadingErrorPressurePa` gives the pressure of the largest
 relative loading error. `loadingErrorIncrements` lists the lower molecule
-counts of the increments selected across all failing pressures. Increase the
+counts of the increments selected across all failing pressures.
+For BET stopping, inspect `betValid`, `betWindow` (relative pressure),
+`betArea` and `betAreaError` (m²/g), `betRelativeAreaError`,
+`betRelativeChange`, `betConsecutivePasses` and `betConverged`.
+`betErrorIncrements` lists the increments selected for more sampling.
+`productionCheckHistory` retains the checks across binary restarts.
+Restarts use the saved targets. Older checkpoints retain loading-only stopping.
+
+Increase the
 upper bound if `isothermSupport.ceilingPressuresPa` lists pressures.
 Longer sampling alone cannot correct a truncated range. For a disconnected
 distribution the isotherm files give `nan` for loadings and errors and the

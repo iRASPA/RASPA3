@@ -762,6 +762,49 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, incomplete_chain_suppresses_loadings)
   EXPECT_EQ(rows, 3uz);
 }
 
+TEST(PARALLEL_TMMC_BET, analytical_gradient_matches_fixed_window_refits_at_both_loading_scales)
+{
+  const BETProbeProperties probe{16.2, 57.7, 101325.0};
+  std::vector<double> pi(21uz, std::log(80.0));
+  pi.front() = 0.0;
+  std::vector<double> shifts;
+  for (int j = 1; j <= 30; ++j) shifts.push_back(std::log(0.01 * j));
+  auto points = [&](const std::vector<double>& weights, double cells)
+  {
+    std::vector<SimulatedIsothermPoint> result;
+    for (double delta : shifts)
+    {
+      double sum = 0.0, moment = 0.0;
+      for (std::size_t n = 0; n < weights.size(); ++n)
+      {
+        const double w = std::exp(weights[n] + static_cast<double>(n) * delta);
+        sum += w;
+        moment += static_cast<double>(n) * w;
+      }
+      result.push_back({probe.saturationPressure * std::exp(delta), moment / sum / cells});
+    }
+    return result;
+  };
+  auto fit = [&](const std::vector<double>& weights, double cells)
+  { return fitNitrogenBETFixedWindow(points(weights, cells), 1000.0, 1000.0, 0.035, 0.245, probe); };
+  const auto gradient = tmmcBETLogAreaGradient(pi, 0, points(pi, 1.0), shifts, probe.saturationPressure, fit(pi, 1.0));
+  const auto replicated =
+      tmmcBETLogAreaGradient(pi, 0, points(pi, 8.0), shifts, probe.saturationPressure, fit(pi, 8.0));
+  ASSERT_EQ(gradient.size(), pi.size() - 1uz);
+  ASSERT_GT(std::abs(gradient[1]), 0.01);
+  constexpr double step = 1.0e-5;
+  for (std::size_t i = 0; i < gradient.size(); ++i)
+  {
+    auto shifted = pi;
+    for (auto k = i + 1uz; k < pi.size(); ++k) shifted[k] += step;
+    const auto plus = fit(shifted, 8.0);
+    for (auto k = i + 1uz; k < pi.size(); ++k) shifted[k] -= 2.0 * step;
+    const auto minus = fit(shifted, 8.0);
+    EXPECT_NEAR(gradient[i], replicated[i], 1.0e-12);
+    EXPECT_NEAR(gradient[i], std::log(plus.gravimetricArea / minus.gravimetricArea) / (2.0 * step), 1.0e-8);
+  }
+}
+
 TEST(PARALLEL_TMMC_CONVERGED_BIAS, automatic_production_extends_only_failing_walkers_until_all_pass)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_selective"));
@@ -838,7 +881,7 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, loading_error_resumes_low_window_despite_unre
     EXPECT_FALSE(simulation.checkProduction(10000));
     EXPECT_EQ(simulation.activeWalkers, (std::vector<std::size_t>{1, 0, 1, 0, 0, 0}));
     const auto& check = simulation.outputJson["output"]["tmmc"]["productionChecks"][0];
-    EXPECT_GT(check.at("maxRelativeLoadingError").get<double>(), parameters.targetRelativeLoadingError);
+    EXPECT_GT(check.at("maxRelativeLoadingError").get<double>(), parameters.targetRelativeLoadingError.value_or(0.01));
     EXPECT_EQ(check.at("loadingErrorIncrements"), (std::vector<std::size_t>{0}));
     EXPECT_EQ(check.at("dominantLoadingIncrement").at("N"), 0);
     EXPECT_NEAR(check.at("maxRelativeLoadingErrorPressurePa").get<double>(), 10.0, 1e-8);
@@ -1340,7 +1383,7 @@ TEST(TMMC_HYBRID, production_helpers_pool_local_rows_without_qualifying_a_slow_p
   // helper block must still prevent a false declaration of convergence.
   EXPECT_FALSE(driver.checkProduction(30000, priority));
   const auto& check = driver.outputJson["output"]["tmmc"]["productionChecks"][0];
-  EXPECT_GT(check.at("maxRelativeLoadingError").get<double>(), p.targetRelativeLoadingError);
+  EXPECT_GT(check.at("maxRelativeLoadingError").get<double>(), p.targetRelativeLoadingError.value_or(0.01));
   EXPECT_EQ(check.at("estimator"), "local");
   EXPECT_GT(priority[0], 0.0);
   driver.performTransitionMatrixAnalysis();

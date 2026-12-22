@@ -429,6 +429,13 @@ std::vector<double> tmmcReconstructLogPi(const std::vector<double3>& collectionM
   return reconstructWithDirect(collectionMatrix, numberOfMacrostates, nLambda, logZero, logZeroThreshold, {});
 }
 
+static bool validProductionTargets(std::optional<double> loading, std::optional<double> area)
+{
+  const auto valid = [](std::optional<double> target)
+  { return !target || (isFiniteValue(*target) && *target > 0.0 && *target < 1.0); };
+  return (loading || area) && valid(loading) && valid(area);
+}
+
 ParallelTMMC::ParallelTMMC(InputReader& reader)
     : random(reader.randomSeed),
       numberOfProductionCycles(reader.numberOfProductionCycles),
@@ -442,6 +449,7 @@ ParallelTMMC::ParallelTMMC(InputReader& reader)
       minimumWalkersPerWindow(reader.tmmcMinimumWalkersPerWindow),
       swapEvery(reader.tmmcSwapEvery),
       targetRelativeLoadingError(reader.tmmcTargetRelativeLoadingError),
+      targetRelativeBETAreaError(reader.tmmcTargetRelativeBETAreaError),
       optimizeLambda(reader.tmmcOptimizeLambda),
       adaptiveWalkers(reader.tmmcAdaptiveWalkers),
       sharedBias(reader.tmmcSharedBias),
@@ -546,8 +554,7 @@ ParallelTMMC::ParallelTMMC(InputReader& reader)
     prepareCeiling(systems.front());
 }
 
-ParallelTMMC::ParallelTMMC(System templateSystem, std::vector<double> temperatures_,
-                           ParallelTMMCParameters parameters)
+ParallelTMMC::ParallelTMMC(System templateSystem, std::vector<double> temperatures_, ParallelTMMCParameters parameters)
     : random(parameters.randomSeed),
       numberOfProductionCycles(parameters.numberOfProductionCycles),
       numberOfPreInitializationCycles(parameters.numberOfPreInitializationCycles),
@@ -562,6 +569,7 @@ ParallelTMMC::ParallelTMMC(System templateSystem, std::vector<double> temperatur
       minimumWalkersPerWindow(parameters.minimumWalkersPerWindow),
       swapEvery(parameters.swapEvery),
       targetRelativeLoadingError(parameters.targetRelativeLoadingError),
+      targetRelativeBETAreaError(parameters.targetRelativeBETAreaError),
       optimizeLambda(parameters.optimizeLambda),
       adaptiveWalkers(parameters.adaptiveWalkers),
       sharedBias(parameters.sharedBias),
@@ -734,9 +742,19 @@ void ParallelTMMC::initializeWalkers(System templateSystem)
     minimumWalkersPerWindow = 1uz;
     numberOfWalkers = numberOfTemperatures * numberOfWindows;
   }
+  if (!targetRelativeLoadingError && !targetRelativeBETAreaError) targetRelativeLoadingError = 0.01;
+  if (targetRelativeBETAreaError)
+  {
+    if (!automaticProduction || !computeBET || !templateSystem.framework ||
+        numberOfProductionCycles / numberOfBlocks < 2uz || (!targetRelativeLoadingError && numberOfTemperatures > 1uz))
+      throw std::runtime_error(
+          "[ParallelTMMC]: BET stopping requires automatic production, ComputeBET, a framework, "
+          "two cycles per block and a loading target for multiple temperatures");
+    requireBETProbeProperties(templateSystem.components.at(templateSystem.tmmcComponent()));
+  }
   if (automaticProduction &&
       (numberOfBlocks < 3uz || reweightingNumberOfPressures == 0uz || numberOfProductionCycles < numberOfBlocks ||
-       !(targetRelativeLoadingError > 0.0 && targetRelativeLoadingError < 1.0)))
+       !validProductionTargets(targetRelativeLoadingError, targetRelativeBETAreaError)))
     throw std::runtime_error(
         "[ParallelTMMC]: automatic production requires a pressure grid, at least three blocks, a cycle per block and a "
         "relative error between zero and one");
@@ -1313,6 +1331,14 @@ void ParallelTMMC::setup()
   outputJson["initialization"]["walkersPerWindow"] = minimumWalkersPerWindow;
   outputJson["initialization"]["automaticWindows"] = automaticWindows;
   outputJson["initialization"]["automaticProduction"] = automaticProduction;
+  if (automaticProduction)
+  {
+    auto& init = outputJson["initialization"];
+    init["targetRelativeLoadingError"] = nullptr;
+    init["targetRelativeBETAreaError"] = nullptr;
+    if (targetRelativeLoadingError) init["targetRelativeLoadingError"] = *targetRelativeLoadingError;
+    if (targetRelativeBETAreaError) init["targetRelativeBETAreaError"] = *targetRelativeBETAreaError;
+  }
   outputJson["initialization"]["adaptiveCeiling"] = adaptiveCeiling;
   outputJson["initialization"]["sharedBias"] = sharedBias;
   outputJson["initialization"]["biasMethod"] = hybridTM ? "HybridTM" : "WangLandau";
@@ -3959,6 +3985,106 @@ static std::vector<double> productionIncrements(const TransitionMatrix& m, std::
                            -1e300, -1e299, m.lambdaAttempts, shifts);
 }
 
+std::vector<double> tmmcBETLogAreaGradient(const std::vector<double>& logPi, std::size_t lowest,
+                                           std::span<const SimulatedIsothermPoint> points,
+                                           std::span<const double> logFugacityShifts, double saturationPressure,
+                                           const BETSurfaceArea& fit)
+{
+  if (logPi.size() < 2uz || points.size() != logFugacityShifts.size())
+    throw std::invalid_argument("TMMC BET sensitivity requires a connected chain and one shift per pressure");
+  // For a fixed OLS window, slope + intercept is the predicted ordinate at x = 1.
+  std::vector<std::size_t> window;
+  double meanX = 0.0, sxx = 0.0;
+  for (std::size_t i = 0; i < points.size(); ++i)
+  {
+    const double x = points[i].pressure / saturationPressure;
+    if (x <= 0.0 || x >= 1.0 - 1.e-12 || x < fit.windowLow || x > fit.windowHigh || points[i].moleculesPerCell <= 0.0)
+      continue;
+    window.push_back(i);
+    const double diff = x - meanX;
+    meanX += diff / static_cast<double>(window.size());
+    sxx += diff * (x - meanX);
+  }
+  std::vector<double> gradient(logPi.size() - 1uz), probabilities(logPi.size());
+  if (window.size() < 3uz || !(sxx > 0.0)) return gradient;
+  for (auto i : window)
+  {
+    const double x = points[i].pressure / saturationPressure;
+    const double weight = 1.0 / static_cast<double>(window.size()) + (1.0 - meanX) * (x - meanX) / sxx;
+    const double y = x / ((1.0 - x) * points[i].moleculesPerCell);
+    const double mean = meanAndCeiling(logPi, logFugacityShifts[i], lowest, probabilities).first;
+    if (!(mean > 0.0)) continue;
+    // n_m*y uses unit cells. The centered tail moment and mean both count the entire box.
+    double tail = 0.0;
+    for (auto k = logPi.size() - 1uz; k > 0uz; --k)
+    {
+      tail += (static_cast<double>(lowest + k) - mean) * probabilities[k];
+      gradient[k - 1uz] += weight * fit.monolayerCapacity * y * (tail / mean);
+    }
+  }
+  return gradient;
+}
+
+namespace
+{
+double gridPressure(std::pair<double, double> range, std::size_t count, std::size_t index)
+{
+  if (count == 1uz) return range.first;
+  const double low = std::log(range.first);
+  return std::exp(low + static_cast<double>(index) * (std::log(range.second) - low) / static_cast<double>(count - 1uz));
+}
+
+bool validBETArea(const BETSurfaceArea& fit)
+{
+  return !fit.plateauReading && fit.windowHigh > fit.windowLow && fit.monolayerCapacity > 0.0 &&
+         isFiniteValue(fit.gravimetricArea) && fit.gravimetricArea > 0.0;
+}
+
+struct BETPrecision
+{
+  std::vector<SimulatedIsothermPoint> points;
+  std::vector<std::vector<SimulatedIsothermPoint>> jack;
+  std::vector<double> shifts;
+  BETSurfaceArea fit{};
+  double error{};
+  double relativeError{};
+  std::optional<double> change;
+  std::size_t passes{};
+
+  bool evaluate(const System& system, const BETProbeProperties& probe, double cells, double target,
+                const nlohmann::json& history, const std::string& estimator, std::size_t cycles)
+  {
+    const double mass = system.frameworkMass().value_or(system.framework->unitCellMass * cells) / cells;
+    const double volume = system.simulationBox.volume / cells;
+    fit = fitNitrogenBET(points, mass, volume, probe);
+    if (!validBETArea(fit)) return false;
+    std::vector<double> areas;
+    for (const auto& omitted : jack)
+    {
+      const auto refit = fitNitrogenBETFixedWindow(omitted, mass, volume, fit.windowLow, fit.windowHigh, probe);
+      if (!validBETArea(refit)) return false;
+      areas.push_back(refit.gravimetricArea);
+    }
+    error = jackknifeErrorEstimate(areas, fit.gravimetricArea, areas.size());
+    relativeError = error / fit.gravimetricArea;
+    if (!isFiniteValue(relativeError)) return false;
+    if (relativeError <= target) passes = 1uz;
+    if (!history.empty())
+    {
+      const auto& previous = history.back();
+      if (previous.value("betValid", false) && previous.value("estimator", "") == estimator &&
+          previous.value("cycles", 0uz) < cycles)
+      {
+        const double prior = previous.at("betArea").get<double>();
+        change = std::abs(fit.gravimetricArea - prior) / prior;
+        if (passes && previous.value("betConsecutivePasses", 0uz) && *change <= target) passes = 2uz;
+      }
+    }
+    return true;
+  }
+};
+}  // namespace
+
 bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double> priority)
 {
   // Each test uses only frozen-bias production samples. Keep collecting for
@@ -4024,6 +4150,14 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
     std::size_t dominantIncrement = 0uz;
     double ceiling = 0.0, ceilingError = 0.0;
     std::vector<std::size_t> loadingIncrements;
+    auto& history = outputJson["output"]["tmmc"]["productionCheckHistory"][t];
+    const std::string estimator = localFugacity ? "local" : "global";
+    const auto betTarget = t == 0uz ? targetRelativeBETAreaError : std::nullopt;
+    BETPrecision bet;
+    bool betValid = false;
+    double dominantBETError = 0.0;
+    std::size_t dominantBETIncrement = 0uz;
+    std::vector<std::size_t> betIncrements;
     bool extendAll = !supported || !allBlocksConnected;
     if (supported)
     {
@@ -4040,14 +4174,18 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
       std::vector<double> needed(incrementErrors.size(), 0.0);
       const auto& system = systems[first];
       const auto& component = system.components[system.tmmcComponent()];
+      double cells = 1.0;
+      if (betTarget)
+      {
+        const auto counts = system.framework->numberOfUnitCells;
+        cells = static_cast<double>(counts.x * counts.y * counts.z);
+        bet.jack.resize(numberOfBlocks);
+      }
       const double reference = system.pressure * component.molFraction * component.fugacityCoefficient.value_or(1.0);
       for (std::size_t i = 0; i < reweightingNumberOfPressures; ++i)
       {
-        const double fraction =
-            static_cast<double>(i) / static_cast<double>(std::max(2uz, reweightingNumberOfPressures) - 1uz);
-        const double p = std::exp(
-            std::lerp(std::log(reweightingPressureRange.first), std::log(reweightingPressureRange.second), fraction));
-        const double delta = std::log(tmmcFugacity(system, numberOfTemperatures, p, vaporRoot) / reference);
+        const double p = gridPressure(reweightingPressureRange, reweightingNumberOfPressures, i);
+        const double delta = std::log(tmmcFugacity(system, numberOfTemperatures, p, vaporRoot)) - std::log(reference);
         const auto [mean, tail] = meanAndCeiling(full, delta, minMacrostate, probabilities);
         if (tail > ceiling)
         {
@@ -4058,6 +4196,12 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
         }
         for (std::size_t b = 0; b < numberOfBlocks; ++b)
           values[b] = meanAndCeiling(jack[b], delta, minMacrostate).first;
+        if (betTarget)
+        {
+          bet.shifts.push_back(delta);
+          bet.points.push_back({p, mean / cells});
+          for (std::size_t b = 0; b < numberOfBlocks; ++b) bet.jack[b].push_back({p, values[b] / cells});
+        }
         const double error = jackknifeErrorEstimate(values, mean, numberOfBlocks);
         const double relativeError = mean > 0.0 ? error / mean : 1.0;
         const bool worst = i == 0uz || relativeError > worstError;
@@ -4067,13 +4211,14 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
           worstPressure = p;
           largestContribution = 0.0;
         }
-        const bool failing = relativeError > targetRelativeLoadingError;
+        const bool failing = targetRelativeLoadingError && relativeError > *targetRelativeLoadingError;
         if (!worst && !failing) continue;
 
         // Changing increment j shifts log Pi at every N above j. The derivative
         // of the mean is the centered first moment of that upper tail. Use it
         // only to schedule work. The full jackknife still decides convergence.
-        const double share = mean * targetRelativeLoadingError / static_cast<double>(incrementErrors.size());
+        const double share =
+            mean * targetRelativeLoadingError.value_or(0.0) / static_cast<double>(incrementErrors.size());
         double sensitivity = 0.0;
         bool located = false;
         for (std::size_t k = full.size() - 1uz; k > 0uz; --k)
@@ -4087,17 +4232,48 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
           }
           if (failing && contribution > share)
           {
-            needed[k - 1uz] = std::max(needed[k - 1uz], contribution / std::max(mean, 1.0e-300));
+            needed[k - 1uz] =
+                std::max(needed[k - 1uz], contribution / std::max(mean, 1.0e-300) / *targetRelativeLoadingError);
             located = true;
           }
         }
         if (failing && !located) extendAll = true;
       }
       for (std::size_t i = 0; i < needed.size(); ++i)
+        if (needed[i] > 0.0) loadingIncrements.push_back(minMacrostate + i);
+
+      if (betTarget && allBlocksConnected)
+      {
+        const auto probe = requireBETProbeProperties(component);
+        betValid = bet.evaluate(system, probe, cells, *betTarget, history, estimator, completedCycles);
+        if (betValid)
+        {
+          const auto gradient =
+              tmmcBETLogAreaGradient(full, minMacrostate, bet.points, bet.shifts, probe.saturationPressure, bet.fit);
+          const double share = *betTarget / static_cast<double>(gradient.size());
+          for (std::size_t i = 0; i < gradient.size(); ++i)
+          {
+            const double contribution = std::abs(gradient[i]) * incrementErrors[i];
+            if (contribution > dominantBETError)
+            {
+              dominantBETError = contribution;
+              dominantBETIncrement = minMacrostate + i;
+            }
+            if (bet.passes < 2uz && contribution > share)
+            {
+              betIncrements.push_back(minMacrostate + i);
+              needed[i] = std::max(needed[i], contribution / *betTarget);
+            }
+          }
+        }
+        // Even a precise first fit needs a fresh confirmation batch. Loading
+        // priorities alone need not cover any part of the fitted isotherm.
+        if (bet.passes < 2uz && betIncrements.empty()) extendAll = true;
+      }
+      for (std::size_t i = 0; i < needed.size(); ++i)
       {
         if (needed[i] <= 0.0) continue;
         const auto n = minMacrostate + i;
-        loadingIncrements.push_back(n);
         extendAt(n);
         if (!priority.empty())
           for (std::size_t id = first; id < end; ++id)
@@ -4107,20 +4283,18 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
           }
       }
     }
-    // When loading precision is met, share spare slots among the windows
+    // Without a dominant precision target, share spare slots among the windows
     // still failing their own checks. Score before adding exchange neighbours.
     // Extra samples improve pooled estimates, never a primary's crossing count.
-    if (hybridTM && !priority.empty() && supported && worstError <= targetRelativeLoadingError)
+    if (hybridTM && !priority.empty() && supported && loadingIncrements.empty() && betIncrements.empty())
       for (auto id = first; id < end; ++id)
         if (extend[id]) priority[id] = 1.0;
 
     // A frozen range cannot grow. Stop only after repeated, well resolved
     // violations at successive production checks with connected blocks.
-    auto& history = outputJson["output"]["tmmc"]["productionCheckHistory"][t];
     const bool excessive = supported && allBlocksConnected && ceiling - 3.0 * ceilingError > maxBoundaryProbability;
     // Older checkpoints only used global counts for stopping. Do not mix
     // their ceiling evidence with checks made using local references.
-    const std::string estimator = localFugacity ? "local" : "global";
     const auto excessiveWithSameEstimator = [&](const nlohmann::json& check)
     { return check.value("excessiveEdge", false) && check.value("estimator", "global") == estimator; };
     const bool insufficient =
@@ -4145,7 +4319,9 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
               {"connected", supported},
               {"allBlocksConnected", allBlocksConnected},
               {"pathDisagreements", pathDisagreements},
-              {"targetRelativeLoadingError", targetRelativeLoadingError},
+              {"targetRelativeLoadingError", nullptr},
+              {"loadingConverged", nullptr},
+              {"targetRelativeBETAreaError", nullptr},
               {"maxRelativeLoadingError", nullptr},
               {"maxRelativeLoadingErrorPressurePa", nullptr},
               {"loadingErrorIncrements", loadingIncrements},
@@ -4153,6 +4329,41 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
               {"maxCeilingProbability", nullptr},
               {"walkersToExtend", std::ranges::count(flags, 1uz)},
               {"walkerIds", nlohmann::json::array()}};
+    if (targetRelativeLoadingError)
+    {
+      status["targetRelativeLoadingError"] = *targetRelativeLoadingError;
+      status["loadingConverged"] = supported && allBlocksConnected && worstError <= *targetRelativeLoadingError;
+    }
+    if (betTarget)
+    {
+      status["targetRelativeBETAreaError"] = *betTarget;
+      status["betValid"] = betValid;
+      status["betConsecutivePasses"] = bet.passes;
+      status["betConverged"] = bet.passes == 2uz;
+      status["betErrorIncrements"] = betIncrements;
+      for (auto key : {"betArea", "betAreaError", "betRelativeAreaError", "betRelativeChange", "betWindow",
+                       "dominantBETIncrement"})
+        status[key] = nullptr;
+      if (betValid)
+      {
+        status["betArea"] = bet.fit.gravimetricArea;
+        status["betAreaError"] = bet.error;
+        status["betRelativeAreaError"] = bet.relativeError;
+        if (bet.change) status["betRelativeChange"] = *bet.change;
+        status["betWindow"] = {bet.fit.windowLow, bet.fit.windowHigh};
+        if (dominantBETError > 0.0)
+          status["dominantBETIncrement"] = {{"N", dominantBETIncrement},
+                                            {"estimatedRelativeAreaError", dominantBETError}};
+        std::print(stream,
+                   "BET at cycle {}: {:.6g} +/- {:.3g} m^2/g, relative error {:.4g} (target {:.4g}), {}/2 passes\n",
+                   completedCycles, bet.fit.gravimetricArea, bet.error, bet.relativeError, *betTarget, bet.passes);
+      }
+      else
+        std::print(stream, "BET at cycle {}: {}\n", completedCycles,
+                   bet.fit.plateauReading
+                       ? "plateau reading cannot establish BET convergence"
+                       : "a connected isotherm and valid full and fixed-window block fits are required");
+    }
     for (std::size_t id = first; id < end; ++id)
       if (extend[id]) status["walkerIds"].push_back(id);
     if (supported)
@@ -4537,7 +4748,9 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
   const bool exchange = swapEvery > 0uz && (stage == SimulationStage::Production || (automatic && hybridTM));
   // Bound checkpoint memory to 100 batches. Each contains numberOfBlocks
   // snapshots, so consecutive samples can be regrouped at every check.
-  const std::size_t batches = adaptive ? std::clamp(numberOfCycles / std::max(10000uz, numberOfBlocks), 1uz, 100uz) : 1uz;
+  const std::size_t batches = adaptive ? std::clamp(numberOfCycles / std::max(10000uz, numberOfBlocks),
+                                                    targetRelativeBETAreaError ? 2uz : 1uz, 100uz)
+                                       : 1uz;
   const std::size_t snapshotCount = numberOfBlocks * batches;
   bool productionEnded = false;
 
@@ -4855,7 +5068,7 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     else if (!productionConverged)
       std::print(stream,
                  "WARNING: automatic production reached {} cycles without convergence. Check coverage, overlap, "
-                 "loading errors and the upper bound.\n",
+                 "precision targets and the upper bound.\n",
                  numberOfCycles);
   }
   if (automatic) writeAutomaticEquilibration();
@@ -5655,11 +5868,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
       for (std::size_t pressureIndex = 0; pressureIndex < reweightingNumberOfPressures; ++pressureIndex)
       {
         const double targetPressure =
-            reweightingNumberOfPressures == 1uz
-                ? reweightingPressureRange.first
-                : std::exp(logPressureMinimum + static_cast<double>(pressureIndex) *
-                                                    (logPressureMaximum - logPressureMinimum) /
-                                                    static_cast<double>(reweightingNumberOfPressures - 1uz));
+            gridPressure(reweightingPressureRange, reweightingNumberOfPressures, pressureIndex);
         const double fugacityInternal = fugacityOfPressure(targetPressure);
         const double delta = logBetaFugacityToDelta(fugacityInternal);
 
@@ -6524,6 +6733,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Parall
   archive << ptmmc.minimumWalkersPerWindow;
   archive << ptmmc.swapEvery;
   archive << ptmmc.targetRelativeLoadingError;
+  archive << ptmmc.targetRelativeBETAreaError;
   archive << ptmmc.optimizeLambda;
   archive << ptmmc.activeWalkers;
   archive << ptmmc.productionConverged;
@@ -6771,13 +6981,28 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
   ptmmc.minimumWalkersPerWindow = 1uz;
   ptmmc.automaticWindows = ptmmc.automaticProduction = false;
   ptmmc.swapEvery = 0uz;
+  ptmmc.targetRelativeLoadingError = 0.01;
+  ptmmc.targetRelativeBETAreaError.reset();
   if (versionNumber >= 3)
   {
     archive >> ptmmc.automaticWindows;
     archive >> ptmmc.automaticProduction;
     archive >> ptmmc.minimumWalkersPerWindow;
     archive >> ptmmc.swapEvery;
-    archive >> ptmmc.targetRelativeLoadingError;
+    if (versionNumber >= 19)
+    {
+      archive >> ptmmc.targetRelativeLoadingError;
+      archive >> ptmmc.targetRelativeBETAreaError;
+      if (!validProductionTargets(ptmmc.targetRelativeLoadingError, ptmmc.targetRelativeBETAreaError) ||
+          (ptmmc.targetRelativeBETAreaError &&
+           (!ptmmc.automaticProduction || !ptmmc.computeBET || ptmmc.systems.empty() ||
+            !ptmmc.systems.front().framework || !ptmmc.numberOfBlocks ||
+            ptmmc.numberOfProductionCycles / ptmmc.numberOfBlocks < 2uz ||
+            (!ptmmc.targetRelativeLoadingError && ptmmc.numberOfTemperatures > 1uz))))
+        throw std::runtime_error("ParallelTMMC: invalid production targets in restart");
+    }
+    else
+      archive >> *ptmmc.targetRelativeLoadingError;
     archive >> ptmmc.optimizeLambda;
     archive >> ptmmc.activeWalkers;
     archive >> ptmmc.productionConverged;
