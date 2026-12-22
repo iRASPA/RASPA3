@@ -1336,8 +1336,96 @@ TEST(TMMC_HYBRID, production_helpers_pool_local_rows_without_qualifying_a_slow_p
   EXPECT_FALSE(driver.checkProduction(20000, priority));
   EXPECT_EQ(driver.productionTravel[0].crossings, 0uz);
   driver.productionTravel[0].crossings = p.requiredWindowCrossings;
-  EXPECT_TRUE(driver.checkProduction(30000, priority));
-  EXPECT_EQ(priority[0], 0.0);
+  // The global rows are identical across blocks. The differing local
+  // helper block must still prevent a false declaration of convergence.
+  EXPECT_FALSE(driver.checkProduction(30000, priority));
+  const auto& check = driver.outputJson["output"]["tmmc"]["productionChecks"][0];
+  EXPECT_GT(check.at("maxRelativeLoadingError").get<double>(), p.targetRelativeLoadingError);
+  EXPECT_EQ(check.at("estimator"), "local");
+  EXPECT_GT(priority[0], 0.0);
+  driver.performTransitionMatrixAnalysis();
+  const auto& report = driver.outputJson["output"]["tmmc"]["localFugacity"][0];
+  const auto& link = report.at("increments")[0];
+  EXPECT_NEAR(link.at("local").get<double>(), std::log(11.0 / 12.0), 1.e-12);
+  EXPECT_NEAR(link.at("global").get<double>(), 0.0, 1.e-12);
+  EXPECT_NEAR(link.at("difference").get<double>(), std::log(11.0 / 12.0), 1.e-12);
+  const auto& point = report.at("equilibrium")[0];
+  const auto& primary = driver.reweightedIsotherms.front().equilibrium.front();
+  EXPECT_NEAR(primary.moleculesPerCell, point.at("local").get<double>(), 1.e-12);
+  EXPECT_NEAR(primary.moleculesPerCellError, point.at("localError").get<double>(), 1.e-12);
+  EXPECT_GT(primary.moleculesPerCellError, point.at("globalError").get<double>());
+  EXPECT_NEAR(point.at("differenceError").get<double>(), primary.moleculesPerCellError, 1.e-12);
+}
+
+TEST(TMMC_LOCAL_FUGACITY, primary_support_and_overlap_follow_corrected_local_links)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_primary_references"));
+  auto p = makeParameters();
+  p.automaticProduction = p.localFugacity = true;
+  p.numberOfBlocks = 3;
+  p.reweightingPressureRange = {10.0, 100.0};
+  for (bool fractional : {false, true})
+  {
+    SCOPED_TRACE(fractional);
+    auto system = makeSwappingSystem(0, fractional);
+    system.tmmc.maxMacrostate = 16;
+    auto& moves = system.components.front().mc_moves_probabilities;
+    moves.setProbability(Move::Types::Swap, 0.0);
+    moves.setProbability(Move::Types::SwapCBMC, fractional ? 0.0 : 1.0);
+    ParallelTMMC driver(std::move(system), {300.0}, p);
+    driver.setup();
+    driver.simulationStage = ParallelTMMC::SimulationStage::Production;
+    driver.productionTravel.resize(2);
+    const auto overlap = driver.systems[1].tmmc.minMacrostate;
+    ASSERT_GT(overlap, 0uz);
+    const auto bins = driver.systems[0].tmmc.lambdaBinCount();
+    for (auto id : {0uz, 1uz})
+    {
+      driver.productionTravel[id].crossings = p.requiredWindowCrossings;
+      auto& m = driver.systems[id].tmmc;
+      driver.productionStartCollectionMatrices.push_back(m.cmatrix);
+      m.localCMatrix.resize(m.cmatrix.size());
+      m.localFugacityRatio.assign(m.cmatrix.size() + 1uz, 1.0);
+      // The final hop of the first shared increment must be corrected
+      // identically in both windows despite different local indices.
+      m.localFugacityRatio[(overlap + 1uz - m.minMacrostate) * bins] = 0.5;
+      if (fractional) m.lambdaAttempts.resize(m.cmatrix.size());
+      for (auto block = 0uz; block < p.numberOfBlocks; ++block)
+      {
+        for (auto& row : m.cmatrix) row += double3(1, 2, 1);
+        for (auto& row : m.localCMatrix) row += double3(1, 2, 1);
+        for (auto& row : m.lambdaAttempts) row += double3(2, 0, 2);
+        // A missing global link must not veto an independently supported local estimate.
+        if (id == 0) m.cmatrix.front().z = 0.0;
+        driver.blockCollectionMatrices[id].push_back(driver.productionCollectionMatrix(id));
+      }
+    }
+    ASSERT_TRUE(driver.checkProduction(10000));
+    driver.performTransitionMatrixAnalysis();
+    const auto& output = driver.outputJson["output"]["tmmc"];
+    EXPECT_EQ(output.at("productionEstimator"), "local");
+    EXPECT_TRUE(output.at("missingLinks")[0].empty());
+    const auto& pair = output.at("windowOverlap")[0].at("increments")[0];
+    EXPECT_NEAR(pair.at("left").get<double>(), std::log(2.0), 1.e-12);
+    EXPECT_NEAR(pair.at("right").get<double>(), std::log(2.0), 1.e-12);
+    const auto& report = output.at("localFugacity")[0];
+    EXPECT_EQ(report.at("connected"), true);
+    EXPECT_EQ(report.at("globalConnected"), false);
+    EXPECT_TRUE(report.at("equilibrium")[0].at("global").is_null());
+    EXPECT_TRUE(report.at("equilibrium")[0].at("localError").is_number());
+    EXPECT_TRUE(report.at("equilibrium")[0].at("differenceError").is_null());
+
+    // Do not patch a missing local link with an available global count.
+    auto& m = driver.systems.front().tmmc;
+    m.cmatrix.front().z = 3.0;
+    m.localCMatrix.front().z = 0.0;
+    EXPECT_FALSE(driver.checkProduction(20000));
+    driver.performTransitionMatrixAnalysis();
+    EXPECT_FALSE(driver.reweightedIsotherms.front().equilibrium.front().valid);
+    EXPECT_FALSE(output.at("missingLinks")[0].empty());
+    driver.systems[1].tmmc.localFugacityRatio[bins] = 0.25;
+    EXPECT_THROW(driver.checkProduction(30000), std::runtime_error);
+  }
 }
 
 TEST(TMMC_HYBRID, coverage_and_bounded_fallback_release_parent_windows)

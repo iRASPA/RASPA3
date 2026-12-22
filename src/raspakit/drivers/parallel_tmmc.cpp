@@ -3913,6 +3913,52 @@ void ParallelTMMC::collectHelpers(std::size_t block)
   }
 }
 
+// Merge frozen references once per temperature. Include the two outward
+// proposals at each wall, since those rows also enter the pooled estimate.
+static std::vector<double> productionLogRatios(const ParallelTMMC& driver, std::size_t temperature)
+{
+  if (!driver.localFugacity) return {};
+  const auto bins = driver.systems.front().tmmc.lambdaBinCount();
+  const auto count = (driver.maxMacrostate - driver.minMacrostate) * bins;
+  std::vector<double> ratios(count + 2uz, 0.0);
+  for (std::size_t w = 0; w < driver.walkersPerTemperature(); ++w)
+  {
+    const auto& m = driver.systems[driver.walkerIndex(temperature, w)].tmmc;
+    if (m.lambdaBinCount() != bins || m.localCMatrix.size() != m.numberOfChainStates() ||
+        m.localFugacityRatio.size() != m.localCMatrix.size() + 1uz || !m.directCBMC.empty() ||
+        (bins > 1uz && m.lambdaAttempts.size() != m.localCMatrix.size()))
+      throw std::runtime_error("ParallelTMMC: invalid local production matrix");
+    const auto offset = (m.minMacrostate - driver.minMacrostate) * bins;
+    for (std::size_t j = 0; j < m.localFugacityRatio.size(); ++j)
+    {
+      const auto value = m.localFugacityRatio[j];
+      if (!isFiniteValue(value) || value <= 0.0) throw std::runtime_error("ParallelTMMC: invalid local reference");
+      auto& ratio = ratios.at(offset + j);
+      if (ratio > 0.0 && ratio != value)
+        throw std::runtime_error("ParallelTMMC: inconsistent fugacities on overlapping links");
+      ratio = value;
+    }
+  }
+  std::vector<double> shifts(count);
+  for (std::size_t k = 0; k < count; ++k)
+  {
+    if (!(ratios[k + 1uz] > 0.0)) throw std::runtime_error("ParallelTMMC: missing local reference");
+    shifts[k] = std::log(ratios[k + 1uz]);
+  }
+  return shifts;
+}
+
+// Independent primary walkers must use the same estimator as the pooled
+// convergence check. Helpers contribute only to the pooled estimate.
+static std::vector<double> productionIncrements(const TransitionMatrix& m, std::span<const double3> globalRows,
+                                                std::size_t minimum, std::span<const double> shifts)
+{
+  const auto bins = m.lambdaBinCount();
+  if (!shifts.empty()) shifts = shifts.subspan((m.minMacrostate - minimum) * bins, m.localCMatrix.size() - 1uz);
+  return tmmcLogIncrements(shifts.empty() ? globalRows : std::span(m.localCMatrix), m.numberOfMoleculeStates(), bins,
+                           -1e300, -1e299, m.lambdaAttempts, shifts);
+}
+
 bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double> priority)
 {
   // Each test uses only frozen-bias production samples. Keep collecting for
@@ -3923,13 +3969,14 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
   {
     const auto first = walkerIndex(t, 0uz);
     const auto end = first + walkersPerTemperature();
+    const auto shifts = productionLogRatios(*this, t);
     // Adjacent comparisons alone can miss a gradual spread across seeds.
     std::vector<double> lowest(maxMacrostate - minMacrostate, 1e300);
     std::vector<double> highest(maxMacrostate - minMacrostate, -1e300);
     for (std::size_t id = first; id < end; ++id)
     {
       const auto& m = systems[id].tmmc;
-      auto g = tmmcLogIncrements(m.cmatrix, m.numberOfMoleculeStates(), m.lambdaBinCount(), -1e300, -1e299, m.lambdaAttempts);
+      const auto g = productionIncrements(m, m.cmatrix, minMacrostate, shifts);
       if (productionTravel[id].crossings < requiredWindowCrossings || !connected(g)) extend[id] = 1uz;
       if (!m.directCBMC.empty())
       {
@@ -3957,7 +4004,7 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
       }
     };
     std::vector<std::size_t> pathDisagreements;
-    const auto full = pooledLogPi(t, std::nullopt, false, false, &pathDisagreements);
+    const auto full = pooledLogPi(t, std::nullopt, false, false, &pathDisagreements, shifts);
     for (auto n : pathDisagreements) extendAt(n);
     for (std::size_t i = 0; i < lowest.size(); ++i)
       if (highest[i] - lowest[i] > poorlyConvergedIncrementError) extendAt(minMacrostate + i);
@@ -3966,8 +4013,8 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
     bool allBlocksConnected = true;
     for (std::size_t b = 0; b < numberOfBlocks; ++b)
     {
-      allBlocksConnected &= connected(pooledLogPi(t, b, false));
-      jack.push_back(pooledLogPi(t, b, true));
+      allBlocksConnected &= connected(pooledLogPi(t, b, false, false, nullptr, shifts));
+      jack.push_back(pooledLogPi(t, b, true, false, nullptr, shifts));
       supported &= connected(jack.back());
     }
     auto flags = std::span(extend).subspan(first, end - first);
@@ -4071,9 +4118,14 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
     // violations at successive production checks with connected blocks.
     auto& history = outputJson["output"]["tmmc"]["productionCheckHistory"][t];
     const bool excessive = supported && allBlocksConnected && ceiling - 3.0 * ceilingError > maxBoundaryProbability;
-    const bool insufficient = excessive && history.size() >= 2uz &&
-        history.back().value("cycles", 0uz) < completedCycles && history.back().value("excessiveEdge", false) &&
-        history[history.size() - 2uz].value("excessiveEdge", false);
+    // Older checkpoints only used global counts for stopping. Do not mix
+    // their ceiling evidence with checks made using local references.
+    const std::string estimator = localFugacity ? "local" : "global";
+    const auto excessiveWithSameEstimator = [&](const nlohmann::json& check)
+    { return check.value("excessiveEdge", false) && check.value("estimator", "global") == estimator; };
+    const bool insufficient =
+        excessive && history.size() >= 2uz && history.back().value("cycles", 0uz) < completedCycles &&
+        excessiveWithSameEstimator(history.back()) && excessiveWithSameEstimator(history[history.size() - 2uz]);
     productionRangeInsufficient |= insufficient;
     if (extendAll || ceiling > maxBoundaryProbability) std::ranges::fill(flags, 1uz);
     if (swapEvery && hybridTM)
@@ -4088,6 +4140,7 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
     }
     auto& status = outputJson["output"]["tmmc"]["productionChecks"][t];
     status = {{"temperature", temperatures[t]},
+              {"estimator", estimator},
               {"cycles", completedCycles},
               {"connected", supported},
               {"allBlocksConnected", allBlocksConnected},
@@ -4962,8 +5015,9 @@ void ParallelTMMC::output()
     outputJson["output"]["tmmc"]["coverage"][walkerId] = {
         {"temperature", system.temperature},
         {"window", std::vector<std::size_t>{system.tmmc.minMacrostate, system.tmmc.maxMacrostate}},
-        {"missingLinks", missingLinks(system.tmmc.cmatrix, system.tmmc.lambdaAttempts, system.tmmc.minMacrostate,
-                                      system.tmmc.lambdaBinCount())},
+        {"missingLinks",
+         missingLinks(localFugacity ? system.tmmc.localCMatrix : system.tmmc.cmatrix, system.tmmc.lambdaAttempts,
+                      system.tmmc.minMacrostate, system.tmmc.lambdaBinCount())},
         {"visited", visited},
         {"states", histogram.size()},
         {"minVisits", minVisits},
@@ -5001,7 +5055,7 @@ void ParallelTMMC::output()
 
 // Compare neighboring walkers at the same temperature before pooling their production rows.
 // The absolute tolerance is a diagnostic on the same log scale as the block-error warning.
-static void reportWindowOverlap(ParallelTMMC& driver, std::size_t temperatureIndex, double logZero,
+static void reportWindowOverlap(ParallelTMMC& driver, std::size_t temperatureIndex, std::span<const double> shifts,
                                 double logZeroThreshold)
 {
   if (driver.walkersPerTemperature() < 2uz) return;
@@ -5013,8 +5067,7 @@ static void reportWindowOverlap(ParallelTMMC& driver, std::size_t temperatureInd
     const std::size_t walker = driver.walkerIndex(temperatureIndex, window);
     const TransitionMatrix& matrix = driver.systems[walker].tmmc;
     const auto rows = driver.productionCollectionMatrix(walker);
-    return tmmcLogIncrements(std::span(rows).first(matrix.cmatrix.size()), matrix.numberOfMoleculeStates(),
-                             matrix.lambdaBinCount(), logZero, logZeroThreshold, matrix.lambdaAttempts);
+    return productionIncrements(matrix, std::span(rows).first(matrix.cmatrix.size()), driver.minMacrostate, shifts);
   };
 
   std::vector<double> left = increments(0uz);
@@ -5078,11 +5131,11 @@ namespace
 // The uncertainty of their difference includes their covariance.
 struct PairedEstimate
 {
-  std::vector<double> local;
-  std::vector<std::vector<double>> jackknife;
+  std::vector<double> global;
+  std::vector<std::vector<double>> globalJackknife;
 
   template <typename Measure>
-  nlohmann::json compare(const std::vector<double>& global, const std::vector<std::vector<double>>& samples,
+  nlohmann::json compare(const std::vector<double>& local, const std::vector<std::vector<double>>& samples,
                          Measure measure) const
   {
     nlohmann::json result = {{"global", nullptr}, {"local", nullptr}, {"difference", nullptr},
@@ -5091,66 +5144,32 @@ struct PairedEstimate
     const auto b = measure(local);
     if (a) result["global"] = *a;
     if (b) result["local"] = *b;
-    if (!a || !b) return result;
-    result["difference"] = *b - *a;
+    if (a && b) result["difference"] = *b - *a;
     const auto blocks = samples.size();
     if (blocks < 3uz) return result;
     std::vector<double> x, y, difference;
     for (std::size_t i = 0; i < blocks; ++i)
     {
-      const auto u = measure(samples[i]);
-      const auto v = measure(jackknife[i]);
-      if (!u || !v) return result;
-      x.push_back(*u);
-      y.push_back(*v);
-      difference.push_back(*v - *u);
+      const auto u = measure(globalJackknife[i]);
+      const auto v = measure(samples[i]);
+      if (u) x.push_back(*u);
+      if (v) y.push_back(*v);
+      if (u && v) difference.push_back(*v - *u);
     }
-    result["globalError"] = jackknifeErrorEstimate(x, *a, blocks);
-    result["localError"] = jackknifeErrorEstimate(y, *b, blocks);
-    result["differenceError"] = jackknifeErrorEstimate(difference, *b - *a, blocks);
+    if (a && x.size() == blocks) result["globalError"] = jackknifeErrorEstimate(x, *a, blocks);
+    if (b && y.size() == blocks) result["localError"] = jackknifeErrorEstimate(y, *b, blocks);
+    if (a && b && difference.size() == blocks)
+      result["differenceError"] = jackknifeErrorEstimate(difference, *b - *a, blocks);
     return result;
   }
 };
 
-struct LocalFugacityComparison
-{
-  std::vector<double> shifts;
-  PairedEstimate distribution, chain;
-
-  void collect(ParallelTMMC& driver, std::size_t temperature, std::size_t blocks)
-  {
-    const auto bins = driver.systems.front().tmmc.lambdaBinCount();
-    const auto count = (driver.maxMacrostate - driver.minMacrostate) * bins;
-    std::vector<double> ratios(count + 2uz, 0.0);
-    for (std::size_t w = 0; w < driver.walkersPerTemperature(); ++w)
-    {
-      const auto& m = driver.systems[driver.walkerIndex(temperature, w)].tmmc;
-      const auto offset = (m.minMacrostate - driver.minMacrostate) * bins;
-      for (std::size_t j = 0; j < m.localFugacityRatio.size(); ++j)
-      {
-        auto& ratio = ratios.at(offset + j);
-        if (ratio > 0.0 && ratio != m.localFugacityRatio[j])
-          throw std::runtime_error("ParallelTMMC: inconsistent fugacities on overlapping links");
-        ratio = m.localFugacityRatio[j];
-      }
-    }
-    for (std::size_t i = 1; i <= count; ++i)
-    {
-      if (!(ratios[i] > 0.0)) throw std::runtime_error("ParallelTMMC: missing local reference");
-      shifts.push_back(std::log(ratios[i]));
-    }
-    distribution.local = driver.pooledLogPi(temperature, std::nullopt, false, false, nullptr, shifts,
-                                             bins > 1uz ? &chain.local : nullptr);
-    for (std::size_t b = 0; b < blocks; ++b)
-      distribution.jackknife.push_back(driver.pooledLogPi(temperature, b, true, false, nullptr, shifts,
-                                                           bins > 1uz ? &chain.jackknife.emplace_back() : nullptr));
-  }
-};
 }  // namespace
 
 void ParallelTMMC::performTransitionMatrixAnalysis()
 {
   reweightedIsotherms.clear();
+  outputJson["output"]["tmmc"]["productionEstimator"] = localFugacity ? "local" : "global";
   outputJson["output"]["tmmc"]["windowOverlap"] = nlohmann::json::array();
   outputJson["output"]["tmmc"]["pathways"] = nlohmann::json::array();
 
@@ -5312,7 +5331,8 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
     auto fugacityOfPressure = [&](double pressurePa)
     { return tmmcFugacity(windowFront, numberOfTemperatures, pressurePa, vaporRoot); };
 
-    reportWindowOverlap(*this, temperatureIndex, logZero, logZeroThreshold);
+    const auto shifts = productionLogRatios(*this, temperatureIndex);
+    reportWindowOverlap(*this, temperatureIndex, shifts, logZeroThreshold);
 
     std::size_t availableBlocks = numberOfBlocks;
     for (std::size_t windowIndex = 0; windowIndex < walkersPerTemperature(); ++windowIndex)
@@ -5324,15 +5344,15 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
     const bool compareChain = localFugacity && nLambda > 1uz;
     std::vector<double> chain;
     std::vector<std::vector<double>> jackknifeChain;
-    const auto logPi = pooledLogPi(temperatureIndex, std::nullopt, false, true, nullptr, {},
-                                   compareChain ? &chain : nullptr);
+    const auto logPi =
+        pooledLogPi(temperatureIndex, std::nullopt, false, true, nullptr, shifts, compareChain ? &chain : nullptr);
     std::vector<std::vector<double>> blockLogPi;
     std::vector<std::vector<double>> jackknifeLogPi;
     for (std::size_t block = 0; block < availableBlocks; ++block)
     {
-      blockLogPi.push_back(pooledLogPi(temperatureIndex, block, false));
-      jackknifeLogPi.push_back(pooledLogPi(temperatureIndex, block, true, false, nullptr, {},
-                                            compareChain ? &jackknifeChain.emplace_back() : nullptr));
+      blockLogPi.push_back(pooledLogPi(temperatureIndex, block, false, false, nullptr, shifts));
+      jackknifeLogPi.push_back(pooledLogPi(temperatureIndex, block, true, false, nullptr, shifts,
+                                           compareChain ? &jackknifeChain.emplace_back() : nullptr));
     }
 
     // How well the collection matrix supports every increment ln Pi(N+1) - ln Pi(N): the number of blocks that
@@ -5463,6 +5483,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
       std::print(lnpiFile, "# at the reference fugacity {:.6e} [Pa] (reference pressure {:.6e} [Pa])\n",
                  referenceFugacity * Units::PressureConversionFactor, referencePressure);
       std::print(lnpiFile, "# window collection matrices pooled on the global macrostate grid (production only)\n");
+      if (localFugacity) std::print(lnpiFile, "# local transition weights corrected to the reference fugacity\n");
       if (nLambda > 1uz)
       {
         std::print(lnpiFile,
@@ -5530,38 +5551,48 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
     const bool errorsAvailable =
         fullSupport && availableBlocks >= 3uz && std::ranges::all_of(jackknifeLogPi, connected);
     auto& validity = outputJson["output"]["tmmc"]["isothermSupport"][temperatureIndex];
-    LocalFugacityComparison comparison;
+    PairedEstimate pairedPi, hops;
     if (localFugacity)
     {
-      comparison.collect(*this, temperatureIndex, availableBlocks);
+      // Reconstruct the global control separately, without overwriting
+      // primary support diagnostics or the selected isotherm.
+      pairedPi.global =
+          pooledLogPi(temperatureIndex, std::nullopt, false, false, nullptr, {}, compareChain ? &hops.global : nullptr);
+      for (std::size_t b = 0; b < availableBlocks; ++b)
+        pairedPi.globalJackknife.push_back(pooledLogPi(temperatureIndex, b, true, false, nullptr, {},
+                                                       compareChain ? &hops.globalJackknife.emplace_back() : nullptr));
       auto& report = outputJson["output"]["tmmc"]["localFugacity"][temperatureIndex];
-      report = {{"temperature", temperature}, {"connected", connected(comparison.distribution.local)},
+      report = {{"temperature", temperature},
+                {"connected", fullSupport},
+                {"globalConnected", connected(pairedPi.global)},
                 {"ceilingProbabilityLimit", maxBoundaryProbability},
                 {"referenceFugacityPa", referenceFugacity * Units::PressureConversionFactor}};
       // Each hop has its own normalization, including the last-bin crossing.
       // Keep the existing integer report indexed by N, with the net log shift.
       for (std::size_t k = 0; k < chain.size(); ++k)
       {
-        auto hop = comparison.chain.compare(chain, jackknifeChain, [&](const auto& values) -> std::optional<double>
-        {
-          if (values[k] <= logZeroThreshold) return std::nullopt;
-          return values[k];
-        });
+        auto hop = hops.compare(chain, jackknifeChain,
+                                [&](const auto& values) -> std::optional<double>
+                                {
+                                  if (values[k] <= logZeroThreshold) return std::nullopt;
+                                  return values[k];
+                                });
         hop["N"] = minMacrostate + k / nLambda;
         hop["lambdaBin"] = k % nLambda;
-        hop["logReferenceRatio"] = comparison.shifts[k];
+        hop["logReferenceRatio"] = shifts[k];
         report["lambdaIncrements"].push_back(std::move(hop));
       }
       for (std::size_t i = 0; i + 1uz < logPi.size(); ++i)
       {
-        auto link = comparison.distribution.compare(logPi, jackknifeLogPi, [&](const auto& pi) -> std::optional<double>
-        {
-          if (!hasIncrement(pi, i)) return std::nullopt;
-          return pi[i + 1uz] - pi[i];
-        });
+        auto link = pairedPi.compare(logPi, jackknifeLogPi,
+                                     [&](const auto& pi) -> std::optional<double>
+                                     {
+                                       if (!hasIncrement(pi, i)) return std::nullopt;
+                                       return pi[i + 1uz] - pi[i];
+                                     });
         link["N"] = minMacrostate + i;
-        const auto shifts = std::span(comparison.shifts).subspan(i * nLambda, nLambda);
-        link["logFugacityRatio"] = std::accumulate(shifts.begin(), shifts.end(), 0.0);
+        const auto path = std::span(shifts).subspan(i * nLambda, nLambda);
+        link["logFugacityRatio"] = std::accumulate(path.begin(), path.end(), 0.0);
         report["increments"].push_back(std::move(link));
       }
     }
@@ -5598,6 +5629,8 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
         branchFiles[branch].open(branchFileNames[branch], std::ios::trunc);
         std::print(branchFiles[branch], "# Parallel TMMC: {} at {} [K] ({})\n", branchDescriptions[branch], temperature,
                    frontComponent.name);
+        if (localFugacity)
+          std::print(branchFiles[branch], "# local transition weights corrected to the reference fugacity\n");
         std::print(branchFiles[branch], "# jackknife errors over the blocks of production\n");
         std::print(branchFiles[branch], "# nan indicates disconnected support or an unavailable error estimate\n");
         std::print(branchFiles[branch],
@@ -5633,15 +5666,16 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
         const auto [loadings, bimodal] = branchLoadings(logPi, delta);
         if (localFugacity)
         {
-          auto point = comparison.distribution.compare(logPi, jackknifeLogPi, [&](const auto& pi) -> std::optional<double>
-          {
-            if (!connected(pi)) return std::nullopt;
-            return meanAndCeiling(pi, delta, minMacrostate).first;
-          });
+          auto point = pairedPi.compare(logPi, jackknifeLogPi,
+                                        [&](const auto& pi) -> std::optional<double>
+                                        {
+                                          if (!connected(pi)) return std::nullopt;
+                                          return meanAndCeiling(pi, delta, minMacrostate).first;
+                                        });
           point["pressurePa"] = targetPressure;
-          if (fullSupport) point["globalCeilingProbability"] = meanAndCeiling(logPi, delta, minMacrostate).second;
-          if (connected(comparison.distribution.local))
-            point["localCeilingProbability"] = meanAndCeiling(comparison.distribution.local, delta, minMacrostate).second;
+          if (connected(pairedPi.global))
+            point["globalCeilingProbability"] = meanAndCeiling(pairedPi.global, delta, minMacrostate).second;
+          if (fullSupport) point["localCeilingProbability"] = meanAndCeiling(logPi, delta, minMacrostate).second;
           outputJson["output"]["tmmc"]["localFugacity"][temperatureIndex]["equilibrium"].push_back(std::move(point));
         }
         if (fullSupport && meanAndCeiling(logPi, delta, minMacrostate).second > maxBoundaryProbability)
@@ -5795,21 +5829,24 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
           if (localFugacity && branchIndex == 0uz && !bet.plateauReading && bet.monolayerCapacity > 0.0 &&
               bet.windowHigh > bet.windowLow)
           {
-            // Hold the conventional fit window fixed for both estimates.
-            auto area = comparison.distribution.compare(logPi, jackknifeLogPi, [&](const auto& pi) -> std::optional<double>
-            {
-              if (!connected(pi)) return std::nullopt;
-              std::vector<SimulatedIsothermPoint> points;
-              for (const auto& point : *branchPoints)
-              {
-                const double delta = logBetaFugacityToDelta(point.fugacity / Units::PressureConversionFactor);
-                points.push_back({point.pressure, toMoleculesPerUnitCell * meanAndCeiling(pi, delta, minMacrostate).first});
-              }
-              const auto fit = fitNitrogenBETFixedWindow(points, unitCellMass, unitCellVolume, bet.windowLow,
-                                                        bet.windowHigh, probe);
-              if (!(fit.gravimetricArea > 0.0)) return std::nullopt;
-              return fit.gravimetricArea;
-            });
+            // Use the primary fit window for both estimates.
+            auto area = pairedPi.compare(
+                logPi, jackknifeLogPi,
+                [&](const auto& pi) -> std::optional<double>
+                {
+                  if (!connected(pi)) return std::nullopt;
+                  std::vector<SimulatedIsothermPoint> points;
+                  for (const auto& point : *branchPoints)
+                  {
+                    const double delta = logBetaFugacityToDelta(point.fugacity / Units::PressureConversionFactor);
+                    points.push_back(
+                        {point.pressure, toMoleculesPerUnitCell * meanAndCeiling(pi, delta, minMacrostate).first});
+                  }
+                  const auto fit = fitNitrogenBETFixedWindow(points, unitCellMass, unitCellVolume, bet.windowLow,
+                                                             bet.windowHigh, probe);
+                  if (!(fit.gravimetricArea > 0.0)) return std::nullopt;
+                  return fit.gravimetricArea;
+                });
             area["window"] = {bet.windowLow, bet.windowHigh};
             outputJson["output"]["tmmc"]["localFugacity"][temperatureIndex]["betArea"] = std::move(area);
           }

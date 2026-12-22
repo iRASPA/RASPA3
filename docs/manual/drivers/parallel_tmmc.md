@@ -409,7 +409,7 @@ Exploration, subdivision and ceiling decisions continue to use global
 counts. A failed test that restarts exploration clears local statistics.
 The reference pressure for actual moves stays fixed, but bias updates can
 change subsequent trajectories. Production always starts with fresh counts.
-`TMMCLocalFugacity` independently enables the paired production report.
+`TMMCLocalFugacity` independently selects the local production estimator.
 Its local ratios are estimated again at the end of equilibration.
 
 ### Sharing the bias during equilibration
@@ -550,8 +550,8 @@ versions resume with sharing disabled.
 
 ### Comparing local and global fugacity estimates
 
-Add `"TMMCLocalFugacity": true` to compare two estimators during
-production. The option defaults to `false` and works with either
+Add `"TMMCLocalFugacity": true` to use local reference weights for production.
+The option defaults to `false` and works with either
 Wang–Landau or HybridTM. Both local options support integer CBMC
 (including multi-trial) or a CFCMC or CB/CFCMC chain. Mixed direct
 and fractional swaps, conventional swaps and joint matrices are
@@ -585,12 +585,23 @@ Both estimators use the same directional proposal counts, including
 hard rejections. An integer increment is the sum of the corrected
 increments along the entire path. It requires support on every link.
 No additional energy calculations or random draws are required.
-Sampling, automatic stopping and the primary isotherm files stay unchanged.
+The actual swap acceptance and frozen sampling bias stay unchanged.
+With local production enabled, the corrected local counts determine
+window overlap, block connectivity, loading errors, ceiling checks and
+automatic stopping. Scheduling and run length can therefore change.
+The same estimates determine the primary ln Pi, isotherms, coexistence
+and BET results, including the fit window and jackknife uncertainties.
+Missing local links remain unsupported even if the global matrix contains
+a measurement. The raw per-walker statistics files retain global counts.
 
 In `output/output.parallel_tmmc.json`, `initialization.localFugacity`
-records whether the comparison is enabled. When enabled,
+records the production option. `output.tmmc.productionEstimator` and the
+`estimator` field of each production check identify the selected estimate
+as `local` or `global`. When local production is enabled,
 `output.tmmc.localFugacity` holds one entry per temperature. The
-following quantities use the same production blocks for both estimators.
+`connected` and `globalConnected` flags describe local and global
+support respectively. The following quantities use the same production
+blocks for both estimators.
 
 - `lambdaIncrements` on fractional chains reports paired estimates and
   errors for every hop. `N` and the zero-based `lambdaBin` identify its
@@ -609,13 +620,18 @@ following quantities use the same production blocks for both estimators.
 global. The three corresponding `Error` fields report 95% jackknife
 confidence half-widths. The driver recomputes the difference for each
 omitted block to account for correlation. Missing values are `null`.
-Errors require at least three blocks and valid paired estimates for
-every omission. A smaller uncertainty on a link need not reduce the
+Each error requires at least three blocks and a valid estimate for
+every omission. The difference error requires both estimates for every
+omission. A smaller uncertainty on a link need not reduce the
 uncertainty of the fitted BET area.
 
 Since version 11, ParallelTMMC checkpoints save the production option. Version 5
 transition matrices save the frozen ratios and partial counts. Earlier
-checkpoints continue with the original estimator alone.
+checkpoints continue with the original estimator alone. When resuming
+a checkpoint that collected local counts as a diagnostic, subsequent
+production checks use those saved counts. Older checks without an
+estimator label used the global reference. Their ceiling violations
+do not count toward the three consecutive local checks.
 
 ### Reservoir and BET conventions
 

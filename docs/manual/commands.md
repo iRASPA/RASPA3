@@ -1702,12 +1702,14 @@ reported separately at the end of the simulation.
     or a CFCMC or CB/CFCMC chain with at least two lambda bins.
     Each chain link gets its own reference. This can change the bias,
     crossing tests and trajectory.
-    The production comparison has a separate switch.
+    The production estimator has a separate switch.
 
 -   `"TMMCLocalFugacity" : boolean`\
-    Enable a second production estimator for the same swap types in
-    `ParallelTMMC`. The default is `false`. Both estimates use the same
-    trajectories. Only the original estimator controls convergence.
+    Use local reference weights for automatic production checks, reweighted
+    isotherms and BET fits in `ParallelTMMC`. The default is `false` and uses
+    the global reference. When enabled, the driver also reports a paired
+    global estimate from the same proposals. The supported swap types are
+    the same as for local refinement.
     See [Parallel TMMC](\ref driver_parallel_tmmc) for the comparison output.
 
 -   `"TMMCEOSRoot"` accepts `"Stable"` (default) or `"Vapor"` in ParallelTMMC.

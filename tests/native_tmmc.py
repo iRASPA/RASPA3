@@ -453,6 +453,28 @@ def parallel_ideal(binary, source, modern, work, env):
             "identical_restart": True}
 
 
+def check_production_pair(control, paired, baseline, stats):
+    """Fixed-cycle runs must sample the same trajectory and report their own estimator."""
+    assert baseline["productionEstimator"] == "global"
+    assert stats["productionEstimator"] == "local"
+    report, = stats["localFugacity"]
+    assert report["globalConnected"] and report["connected"]
+    files = list((control / "tmmc").glob("tmmc_statistics_*_w*.parallel_tmmc.txt"))
+    assert len(files) == len(stats["coverage"]) > 0
+    for path in files:
+        assert path.read_bytes() == (paired / "tmmc" / path.name).read_bytes(), path
+    for key in ("coverage", "productionTravel", "exchangeAccepted"):
+        assert stats.get(key) == baseline.get(key), key
+    for directory, estimator in ((control, "global"), (paired, "local")):
+        path, = (directory / "tmmc").glob("equilibrium_isotherm_*.parallel_tmmc.txt")
+        rows = [line.split() for line in path.read_text().splitlines() if line.strip() and not line.startswith("#")]
+        assert len(rows) == len(report["equilibrium"]) > 0
+        for row, point in zip(rows, report["equilibrium"]):
+            assert math.isclose(float(row[1]), point[estimator], rel_tol=1e-6), point
+            assert math.isclose(float(row[2]), point[estimator + "Error"], rel_tol=1e-6, abs_tol=1e-12), point
+    return report
+
+
 def parallel_local_fugacity(binary, source, modern, work, env):
     """Compare two estimators of the same ideal gas without changing the walk."""
     get_deck(work, source, modern, "legacy")
@@ -477,15 +499,12 @@ def parallel_local_fugacity(binary, source, modern, work, env):
         shutil.copyfile(path, paired / path.name)
     write_json(paired / "simulation.json", dict(deck, TMMCLocalFugacity=True))
     native(binary, paired, env)
-    for path in (work / "tmmc").glob("*.txt"):
-        assert path.read_bytes() == (paired / "tmmc" / path.name).read_bytes(), path
     baseline = read_json(work / "output/output.parallel_tmmc.json")
     comparison = read_json(paired / "output/output.parallel_tmmc.json")
     assert baseline["initialization"]["localFugacity"] is False
     assert comparison["initialization"]["localFugacity"] is True
     stats = comparison["output"]["tmmc"]
-    report, = stats.pop("localFugacity")
-    assert stats == baseline["output"]["tmmc"]
+    report = check_production_pair(work, paired, baseline["output"]["tmmc"], stats)
     assert report["connected"] and len(report["increments"]) == 15
     assert report["increments"][0]["logFugacityRatio"] < -1
     assert report["increments"][-1]["logFugacityRatio"] > 1
@@ -593,11 +612,9 @@ def parallel_lambda_references(binary, source, modern, work, env):
     deck.update(NumberOfWindows=3, NumberOfEquilibrationCycles=16000)
     control, baseline = run("control", dict(deck, TMMCLocalFugacity=False), True)
     paired, stats = run("paired", deck, True)
-    report, = stats.pop("localFugacity")
-    assert stats == baseline
+    report = check_production_pair(control, paired, baseline, stats)
+    assert any(abs(row["difference"]) > 1e-8 for row in report["equilibrium"])
     assert any(abs(h["logReferenceRatio"]) > 0.01 for h in report["lambdaIncrements"] if h["lambdaBin"] < 3)
-    for path in (control / "tmmc").glob("*.txt"):
-        assert path.read_bytes() == (paired / "tmmc" / path.name).read_bytes()
     return {"ideal_links_per_kernel": len(hops), "unchanged_trajectory": True}
 
 
@@ -748,6 +765,12 @@ def check_helper_restart(binary, deck, work, env):
     native(binary, work, env)
     output = read_json(work / "output/output.parallel_tmmc.json")
     stats = output["output"]["tmmc"]
+    if deck.get("TMMCLocalFugacity"):
+        check, = stats["productionChecks"]
+        assert check["estimator"] == stats["productionEstimator"] == "local"
+        report, = stats["localFugacity"]
+        worst = max(row["localError"] / row["local"] for row in report["equilibrium"])
+        assert math.isclose(check["maxRelativeLoadingError"], worst, rel_tol=1e-8, abs_tol=1e-12)
     assert stats["helperSteps"] > 0 and stats["helperWarmupSteps"] > 0
     assert any(event["event"] == "ready" for event in stats["helperAssignments"])
     primary_cycles = sum(w["cycles"] for w in stats["productionTravel"])
