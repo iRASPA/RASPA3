@@ -214,164 +214,59 @@ Run from `examples/parallel/4_parallel_tmmc_vle_methane`:
 
 #### WHAM-CBMC: nitrogen BET in MFI <a name="Example_parallel_5"></a>
 
-Nitrogen at 77.355 K in siliceous MFI, sampled with CBMC swaps on a WHAM
-replica grid. `"ComputeBET" : true` extracts a Rouquerol BET area from the
-reweighted isotherm and places the pressure ladder and reweighting grid
-automatically from a Widom Henry coefficient up to P0 (101325 Pa). Short GCMC
-probes at Langmuir θ = 0.1, 0.5, 0.9 select Langmuir, Langmuir–Freundlich, or
-Toth; rungs are then re-placed at equal Fisher overlap on a 2× equal-log
-skeleton plus at most two extra rungs per interval.
-`"MacroStateMaximumNumberOfMolecules" : "auto"` scouts occupancy at P0 for
-the filling ceiling (WHAM cycle length / TMMC N_max). `"NumberOfThreads"`
-sizes the ladder (8–32 rungs). Analysis files go to `wham/`.
+Examples 5–8 and the mixed TMMC example measure the BET area of siliceous
+MFI with nitrogen at 77.355 K. The probe has a saturation pressure of
+101325 Pa. Setting `FugacityCoefficient` to 1.0 makes the fugacity equal
+to the pressure at every point. RASPA chooses the supercell from the
+cutoffs and uses a Henry coefficient and short occupancy simulations to
+set the pressure range and upper molecule count.
+
+WHAM distributes CBMC replicas over an automatic pressure ladder. It uses
+swap rates from the second half of initialization to adjust the interior
+pressures before equilibration. The ladder then stays fixed. Compare
+`wham/isotherm_ladder.reweighted_histogram.txt` with
+`wham/production_ladder.reweighted_histogram.txt` to see the adjustment.
+The 400 reweighting pressures are output points on the isotherm.
+
+Both WHAM examples check loading stationarity during equilibration.
+Automatic production requires two consecutive BET area estimates with
+relative uncertainty at most 1% and a change of at most 1% between them.
+The limit is 100,000 production cycles. Check `output.productionConverged`
+and `output.productionChecks` in `output/output.reweighted_histogram.json`.
+For a separate loading requirement, also set `WHAMTargetRelativeLoadingError`.
 
 Run `raspa3` in `examples/parallel/5_parallel_wham_cbmc_n2_bet_in_mfi`.
 
 ```json
 {
   "SimulationType" : "ReweightedHistogram",
-  "NumberOfInitializationCycles" : 5000,
-  "NumberOfEquilibrationCycles" : 10000,
-  "NumberOfProductionCycles" : 50000,
-  "PrintEvery" : 5000,
-  "ParallelTemperingSwapEvery" : 10,
-  "SampleReweightingEvery" : 5,
-  "ReweightingTemperatures" : [77.355],
-  "ReweightingPressureRange" : "auto",
-  "NumberOfThreads" : 16,
-  "ComputeBET" : true,
-
-  "Systems" : [
-    {
-      "Type" : "Framework",
-      "Name" : "MFI_SI",
-      "NumberOfUnitCells" : "auto",
-      "ExternalTemperatures" : [77.355],
-      "ExternalPressures" : "auto",
-      "ChargeMethod" : "Ewald",
-      "MacroStateMinimumNumberOfMolecules" : 0,
-      "MacroStateMaximumNumberOfMolecules" : "auto"
-    }
-  ],
-
-  "Components" : [
-    {
-      "Name" : "N2",
-      "IdealGasRosenbluthWeight" : 1.0,
-      "CrossSection" : 16.2,
-      "LiquidVolume" : 57.7,
-      "SaturationPressure" : 101325.0,
-      "TranslationProbability" : 0.5,
-      "RotationProbability" : 0.5,
-      "ReinsertionProbability" : 0.5,
-      "SwapProbability" : 1.0,
-      "BlockingPockets" : "auto",
-      "CreateNumberOfMolecules" : 0
-    }
-  ]
-}
-```
-
-#### WHAM-CBCFCMC: nitrogen BET in MFI <a name="Example_parallel_6"></a>
-
-The same nitrogen BET measurement as example 5 uses CF/CBMC swaps and
-automatic equilibration of the Wang–Landau λ bias.
-
-Run `raspa3` in `examples/parallel/6_parallel_wham_cbcfcmc_n2_bet_in_mfi`.
-
-```json
-{
-  "SimulationType" : "ReweightedHistogram",
+  "NumberOfThreads" : 32,
   "NumberOfInitializationCycles" : 10000,
-  "NumberOfEquilibrationCycles" : "auto",
-  "NumberOfProductionCycles" : 50000,
-  "PrintEvery" : 5000,
-  "ParallelTemperingSwapEvery" : 10,
-  "SampleReweightingEvery" : 5,
-  "ReweightingTemperatures" : [77.355],
-  "ReweightingPressureRange" : "auto",
-  "NumberOfThreads" : 16,
-  "ComputeBET" : true,
-
-  "Systems" : [
-    {
-      "Type" : "Framework",
-      "Name" : "MFI_SI",
-      "NumberOfUnitCells" : "auto",
-      "ExternalTemperatures" : [77.355],
-      "ExternalPressures" : "auto",
-      "ChargeMethod" : "Ewald",
-      "MacroStateMinimumNumberOfMolecules" : 0,
-      "MacroStateMaximumNumberOfMolecules" : "auto"
-    }
-  ],
-
-  "Components" : [
-    {
-      "Name" : "N2",
-      "IdealGasRosenbluthWeight" : 1.0,
-      "CrossSection" : 16.2,
-      "LiquidVolume" : 57.7,
-      "SaturationPressure" : 101325.0,
-      "TranslationProbability" : 0.5,
-      "RotationProbability" : 0.5,
-      "ReinsertionProbability" : 0.5,
-      "FractionalReinsertionProbability" : 1.0,
-      "CFCMC_CBMC_SwapProbability" : 1.0,
-      "BlockingPockets" : "auto",
-      "CreateNumberOfMolecules" : 0
-    }
-  ]
-}
-```
-
-#### TMMC-CBMC: nitrogen BET in MFI <a name="Example_parallel_7"></a>
-
-The CBMC walkers sample nitrogen in MFI at 77.355 K and 101325 Pa. The
-driver estimates the upper molecule count at saturation and uses the Henry
-coefficient to choose the reweighting grid. It writes the equilibrium,
-adsorption and desorption isotherms and BET tables under `tmmc/`.
-
-All three TMMC BET inputs use 16 threads with at least two walkers per
-window. During automatic equilibration slow windows can split repeatedly
-while each child can keep at least two walkers.
-Neighbouring windows attempt exchanges every 500 production cycles.
-Automatic production targets 1% relative error in the equilibrium loading
-at each pressure, with a limit of 1,000,000 cycles.
-
-Before using the BET area, check `output.tmmc.productionConverged` in
-`output/output.parallel_tmmc.json`. If it is false, review
-`productionChecks`, `productionTravel` and `isothermSupport`. The
-[Parallel TMMC manual](\ref driver_parallel_tmmc) explains the checks.
-The 1% target applies to the loading. The BET fit has its own uncertainty.
-
-Run `raspa3` in `examples/parallel/7_parallel_tmmc_cbmc_n2_bet_in_mfi`.
-
-```json
-{
-  "SimulationType" : "ParallelTMMC",
-  "NumberOfInitializationCycles" : 5000,
   "NumberOfEquilibrationCycles" : "auto",
   "NumberOfProductionCycles" : "auto",
   "NumberOfBlocks" : 5,
-  "PrintEvery" : 5000,
-  "NumberOfThreads" : 16,
-  "NumberOfWindows" : "auto",
-  "TMMCMinimumWalkersPerWindow" : 2,
-  "TMMCTargetRelativeLoadingError" : 0.01,
-  "TMMCMaximumProductionCycles" : 1000000,
-  "ParallelTemperingSwapEvery" : 500,
-  "TMMCUpdateEvery" : 10000,
-  "ReweightingPressureRange" : "auto",
+  "PrintEvery" : 2500,
+  "WriteBinaryRestartEvery" : 5000,
+
   "ComputeBET" : true,
+  "ParallelTemperingSwapEvery" : 10,
+  "SampleReweightingEvery" : 5,
+  "ReweightingTemperatures" : [77.355],
+  "ReweightingPressureRange" : "auto",
+  "ReweightingNumberOfPressures" : 400,
+
+  "WHAMAdaptivePressureLadder" : true,
+  "WHAMIterations" : 2000000,
+  "WHAMMaximumProductionCycles" : 100000,
+  "WHAMTargetRelativeBETAreaError" : 0.01,
 
   "Systems" : [
     {
       "Type" : "Framework",
       "Name" : "MFI_SI",
       "NumberOfUnitCells" : "auto",
-      "ExternalTemperature" : 77.355,
-      "ExternalPressure" : 101325.0,
+      "ExternalTemperatures" : [77.355],
+      "ExternalPressures" : "auto",
       "ChargeMethod" : "Ewald",
       "MacroStateMinimumNumberOfMolecules" : 0,
       "MacroStateMaximumNumberOfMolecules" : "auto"
@@ -382,6 +277,7 @@ Run `raspa3` in `examples/parallel/7_parallel_tmmc_cbmc_n2_bet_in_mfi`.
     {
       "Name" : "N2",
       "IdealGasRosenbluthWeight" : 1.0,
+      "FugacityCoefficient" : 1.0,
       "CrossSection" : 16.2,
       "LiquidVolume" : 57.7,
       "SaturationPressure" : 101325.0,
@@ -396,42 +292,48 @@ Run `raspa3` in `examples/parallel/7_parallel_tmmc_cbmc_n2_bet_in_mfi`.
 }
 ```
 
-#### TMMC-CBCFCMC: nitrogen BET in MFI <a name="Example_parallel_8"></a>
+#### WHAM-CBCFCMC: nitrogen BET in MFI <a name="Example_parallel_6"></a>
 
-This example uses CF/CBMC swaps with fractional reinsertion. Each
-molecule-number increment includes ten λ steps. The charged nitrogen
-model starts with a uniform λ grid and uses Ewald electrostatics. During
-equilibration the driver can move the intermediate bins toward difficult
-transitions. Check `output.tmmc.lambdaGrids` for the final spacing.
+This example replaces the CBMC swaps in example 5 with CB/CFCMC swaps
+and fractional reinsertion. Equilibration also checks the Wang–Landau
+bias for the ten λ bins. Nitrogen has charged sites, so WHAM keeps the
+full coupling range. With a neutral, nonpolarizable probe,
+`WHAMOptimizeLambda` distributes the bins over the van der Waals coupling.
 
-Run `raspa3` in `examples/parallel/8_parallel_tmmc_cbcfcmc_n2_bet_in_mfi`.
+Run `raspa3` in `examples/parallel/6_parallel_wham_cbcfcmc_n2_bet_in_mfi`.
 
 ```json
 {
-  "SimulationType" : "ParallelTMMC",
-  "NumberOfInitializationCycles" : 5000,
+  "SimulationType" : "ReweightedHistogram",
+  "NumberOfThreads" : 32,
+  "NumberOfInitializationCycles" : 10000,
   "NumberOfEquilibrationCycles" : "auto",
   "NumberOfProductionCycles" : "auto",
   "NumberOfBlocks" : 5,
   "NumberOfLambdaBins" : 10,
-  "PrintEvery" : 5000,
-  "NumberOfThreads" : 16,
-  "NumberOfWindows" : "auto",
-  "TMMCMinimumWalkersPerWindow" : 2,
-  "TMMCTargetRelativeLoadingError" : 0.01,
-  "TMMCMaximumProductionCycles" : 1000000,
-  "ParallelTemperingSwapEvery" : 500,
-  "TMMCUpdateEvery" : 10000,
-  "ReweightingPressureRange" : "auto",
+  "PrintEvery" : 2500,
+  "WriteBinaryRestartEvery" : 5000,
+
   "ComputeBET" : true,
+  "ParallelTemperingSwapEvery" : 10,
+  "SampleReweightingEvery" : 5,
+  "ReweightingTemperatures" : [77.355],
+  "ReweightingPressureRange" : "auto",
+  "ReweightingNumberOfPressures" : 400,
+
+  "WHAMAdaptivePressureLadder" : true,
+  "WHAMOptimizeLambda" : true,
+  "WHAMIterations" : 2000000,
+  "WHAMMaximumProductionCycles" : 100000,
+  "WHAMTargetRelativeBETAreaError" : 0.01,
 
   "Systems" : [
     {
       "Type" : "Framework",
       "Name" : "MFI_SI",
       "NumberOfUnitCells" : "auto",
-      "ExternalTemperature" : 77.355,
-      "ExternalPressure" : 101325.0,
+      "ExternalTemperatures" : [77.355],
+      "ExternalPressures" : "auto",
       "ChargeMethod" : "Ewald",
       "MacroStateMinimumNumberOfMolecules" : 0,
       "MacroStateMaximumNumberOfMolecules" : "auto"
@@ -442,6 +344,7 @@ Run `raspa3` in `examples/parallel/8_parallel_tmmc_cbcfcmc_n2_bet_in_mfi`.
     {
       "Name" : "N2",
       "IdealGasRosenbluthWeight" : 1.0,
+      "FugacityCoefficient" : 1.0,
       "CrossSection" : 16.2,
       "LiquidVolume" : 57.7,
       "SaturationPressure" : 101325.0,
@@ -457,13 +360,184 @@ Run `raspa3` in `examples/parallel/8_parallel_tmmc_cbcfcmc_n2_bet_in_mfi`.
 }
 ```
 
+#### TMMC-CBMC: nitrogen BET in MFI <a name="Example_parallel_7"></a>
+
+This example uses multi-trial CBMC with two trial molecules and a
+reference fugacity of 101325 Pa. The equilibrium, adsorption and
+desorption isotherms and BET tables are written under `tmmc/`.
+
+All three TMMC BET examples use 16 walkers. During equilibration HybridTM
+pools transition statistics across overlapping windows and can split wide
+windows as the bias improves. The driver can adjust the upper molecule
+count using the estimated occupancy at saturation. Each walker must pass
+a crossing test with the bias held fixed. Examples 7 and 8 use local
+fugacity references during refinement and production.
+
+Automatic production targets 1% relative uncertainty and stability of the
+equilibrium BET area for two consecutive checks. Coverage and mixing
+checks still apply. The limit is 1,000,000 production cycles. Check
+`output.tmmc.productionConverged` and `output.tmmc.productionCheckHistory`
+in `output/output.parallel_tmmc.json`. To require precision across the
+whole isotherm, also set `TMMCTargetRelativeLoadingError`. The
+[Parallel TMMC manual](\ref driver_parallel_tmmc) explains the checks.
+
+Run `raspa3` in `examples/parallel/7_parallel_tmmc_cbmc_n2_bet_in_mfi`.
+
+```json
+{
+  "SimulationType" : "ParallelTMMC",
+  "NumberOfThreads" : 16,
+  "NumberOfInitializationCycles" : 25000,
+  "NumberOfEquilibrationCycles" : "auto",
+  "NumberOfProductionCycles" : "auto",
+  "NumberOfBlocks" : 5,
+  "PrintEvery" : 2500,
+  "WriteBinaryRestartEvery" : 5000,
+
+  "ComputeBET" : true,
+  "ParallelTemperingSwapEvery" : 500,
+  "BETScoutMaximumCycles" : 50000,
+  "ReweightingPressureRange" : "auto",
+  "ReweightingNumberOfPressures" : 400,
+
+  "NumberOfWindows" : "auto",
+  "TMMCNumberOfWalkers" : 16,
+  "TMMCMinimumWalkersPerWindow" : 2,
+  "TMMCAdaptiveWalkers" : true,
+  "TMMCAdaptiveCeiling" : true,
+  "TMMCBiasMethod" : "HybridTM",
+  "TMMCSharedBias" : true,
+  "TMMCUpdateEvery" : 10000,
+  "TMMCLocalFugacityRefinement" : true,
+  "TMMCLocalFugacity" : true,
+  "TMMCEquilibrationLinkDrift" : 1.0,
+  "TMMCEquilibrationWindowDrift" : 1.0,
+  "TMMCEquilibrationBiasChange" : 0.5,
+  "TMMCMaximumProductionCycles" : 1000000,
+  "TMMCTargetRelativeBETAreaError" : 0.01,
+
+  "Systems" : [
+    {
+      "Type" : "Framework",
+      "Name" : "MFI_SI",
+      "NumberOfUnitCells" : "auto",
+      "ExternalTemperature" : 77.355,
+      "ExternalPressure" : 101325.0,
+      "ChargeMethod" : "Ewald",
+      "MacroStateMinimumNumberOfMolecules" : 0,
+      "MacroStateMaximumNumberOfMolecules" : "auto"
+    }
+  ],
+
+  "Components" : [
+    {
+      "Name" : "N2",
+      "IdealGasRosenbluthWeight" : 1.0,
+      "FugacityCoefficient" : 1.0,
+      "CrossSection" : 16.2,
+      "LiquidVolume" : 57.7,
+      "SaturationPressure" : 101325.0,
+      "TranslationProbability" : 1.0,
+      "RotationProbability" : 1.0,
+      "ReinsertionProbability" : 3.0,
+      "SwapMultiTrialProbability" : 2.0,
+      "NumberOfTrialMolecules" : 2,
+      "BlockingPockets" : "auto",
+      "CreateNumberOfMolecules" : 0
+    }
+  ]
+}
+```
+
+#### TMMC-CBCFCMC: nitrogen BET in MFI <a name="Example_parallel_8"></a>
+
+This example uses CB/CFCMC swaps with fractional reinsertion and
+fractional identity exchange. Each molecule-number increment includes
+ten λ steps. The charged nitrogen model starts with a uniform λ grid
+and uses Ewald electrostatics. During equilibration the driver can move
+the intermediate bins toward difficult transitions. Check
+`output.tmmc.lambdaGrids` for the final spacing.
+
+Run `raspa3` in `examples/parallel/8_parallel_tmmc_cbcfcmc_n2_bet_in_mfi`.
+
+```json
+{
+  "SimulationType" : "ParallelTMMC",
+  "NumberOfThreads" : 16,
+  "NumberOfInitializationCycles" : 25000,
+  "NumberOfEquilibrationCycles" : "auto",
+  "NumberOfProductionCycles" : "auto",
+  "NumberOfBlocks" : 5,
+  "NumberOfLambdaBins" : 10,
+  "PrintEvery" : 2500,
+  "WriteBinaryRestartEvery" : 5000,
+
+  "ComputeBET" : true,
+  "ParallelTemperingSwapEvery" : 500,
+  "BETScoutMaximumCycles" : 50000,
+  "ReweightingPressureRange" : "auto",
+  "ReweightingNumberOfPressures" : 400,
+
+  "NumberOfWindows" : "auto",
+  "TMMCNumberOfWalkers" : 16,
+  "TMMCMinimumWalkersPerWindow" : 2,
+  "TMMCAdaptiveWalkers" : true,
+  "TMMCAdaptiveCeiling" : true,
+  "TMMCBiasMethod" : "HybridTM",
+  "TMMCSharedBias" : true,
+  "TMMCUpdateEvery" : 10000,
+  "TMMCOptimizeLambda" : true,
+  "TMMCLocalFugacityRefinement" : true,
+  "TMMCLocalFugacity" : true,
+  "TMMCEquilibrationLinkDrift" : 1.0,
+  "TMMCEquilibrationWindowDrift" : 1.0,
+  "TMMCEquilibrationBiasChange" : 0.5,
+  "TMMCMaximumProductionCycles" : 1000000,
+  "TMMCTargetRelativeBETAreaError" : 0.01,
+
+  "Systems" : [
+    {
+      "Type" : "Framework",
+      "Name" : "MFI_SI",
+      "NumberOfUnitCells" : "auto",
+      "ExternalTemperature" : 77.355,
+      "ExternalPressure" : 101325.0,
+      "ChargeMethod" : "Ewald",
+      "MacroStateMinimumNumberOfMolecules" : 0,
+      "MacroStateMaximumNumberOfMolecules" : "auto"
+    }
+  ],
+
+  "Components" : [
+    {
+      "Name" : "N2",
+      "IdealGasRosenbluthWeight" : 1.0,
+      "FugacityCoefficient" : 1.0,
+      "CrossSection" : 16.2,
+      "LiquidVolume" : 57.7,
+      "SaturationPressure" : 101325.0,
+      "TranslationProbability" : 1.0,
+      "RotationProbability" : 1.0,
+      "ReinsertionProbability" : 3.0,
+      "FractionalReinsertionProbability" : 1.5,
+      "FractionalIdentityExchangeProbability" : 1.5,
+      "CFCMC_CBMC_SwapProbability" : 4.0,
+      "BlockingPockets" : "auto",
+      "CreateNumberOfMolecules" : 0
+    }
+  ]
+}
+```
+
 #### Mixed CBMC and CF/CBMC for nitrogen BET in MFI <a name="Example_parallel_mixed_bet"></a>
 
 Run `raspa3` in `examples/parallel/10_parallel_tmmc_mixed_n2_bet_in_mfi`.
 This input adds `"SwapProbability" : 2.0` to the component in example 8.
-The driver attempts direct CBMC swaps only at λ = 0 and collects the
-two paths separately. Inspect `output.tmmc.pathways` for differences
-between their estimates of each increment in ln Π.
+The mixed driver uses the global fugacity reference, so omit both
+`TMMCLocalFugacity` and `TMMCLocalFugacityRefinement`. The driver attempts
+direct CBMC swaps only at λ = 0 and collects the two paths separately.
+Inspect `output.tmmc.pathways` for differences between their estimates
+of each increment in ln Π.
 
 #### Replica-exchange molecular dynamics: pHDDA-20 end-to-end distance <a name="Example_parallel_9"></a>
 

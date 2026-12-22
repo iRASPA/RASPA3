@@ -1,15 +1,24 @@
 {
   "SimulationType" : "ReweightedHistogram",
-  "NumberOfInitializationCycles" : 5000,
-  "NumberOfEquilibrationCycles" : 10000,
-  "NumberOfProductionCycles" : 50000,
-  "PrintEvery" : 5000,
+  "NumberOfThreads" : 32,
+  "NumberOfInitializationCycles" : 10000,
+  "NumberOfEquilibrationCycles" : "auto",
+  "NumberOfProductionCycles" : "auto",
+  "NumberOfBlocks" : 5,
+  "PrintEvery" : 2500,
+  "WriteBinaryRestartEvery" : 5000,
+
+  "ComputeBET" : true,
   "ParallelTemperingSwapEvery" : 10,
   "SampleReweightingEvery" : 5,
   "ReweightingTemperatures" : [77.355],
   "ReweightingPressureRange" : "auto",
-  "NumberOfThreads" : 16,
-  "ComputeBET" : true,
+  "ReweightingNumberOfPressures" : 400,
+
+  "WHAMAdaptivePressureLadder" : true,
+  "WHAMIterations" : 2000000,
+  "WHAMMaximumProductionCycles" : 100000,
+  "WHAMTargetRelativeBETAreaError" : 0.01,
 
   "Systems" : [
     {
@@ -28,13 +37,14 @@
     {
       "Name" : "N2",
       "IdealGasRosenbluthWeight" : 1.0,
+      "FugacityCoefficient" : 1.0,
       "CrossSection" : 16.2,
       "LiquidVolume" : 57.7,
       "SaturationPressure" : 101325.0,
-      "TranslationProbability" : 0.5,
-      "RotationProbability" : 0.5,
-      "ReinsertionProbability" : 0.5,
-      "SwapProbability" : 1.0,
+      "TranslationProbability" : 1.0,
+      "RotationProbability" : 1.0,
+      "ReinsertionProbability" : 2.0,
+      "SwapProbability" : 2.0,
       "BlockingPockets" : "auto",
       "CreateNumberOfMolecules" : 0
     }
