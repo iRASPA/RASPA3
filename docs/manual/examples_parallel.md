@@ -370,7 +370,7 @@ All three TMMC BET examples use 16 walkers. During equilibration HybridTM
 pools transition statistics across overlapping windows and can split wide
 windows as the bias improves. The driver can adjust the upper molecule
 count using the estimated occupancy at saturation. Each walker must pass
-a crossing test with the bias held fixed. Examples 7 and 8 use local
+a crossing test with the bias held fixed. All three examples use local
 fugacity references during refinement and production.
 
 Automatic production targets 1% relative uncertainty and stability of the
@@ -533,11 +533,12 @@ Run `raspa3` in `examples/parallel/8_parallel_tmmc_cbcfcmc_n2_bet_in_mfi`.
 
 Run `raspa3` in `examples/parallel/10_parallel_tmmc_mixed_n2_bet_in_mfi`.
 This input adds `"SwapProbability" : 2.0` to the component in example 8.
-The mixed driver uses the global fugacity reference, so omit both
-`TMMCLocalFugacity` and `TMMCLocalFugacityRefinement`. The driver attempts
-direct CBMC swaps only at λ = 0 and collects the two paths separately.
-Inspect `output.tmmc.pathways` for differences between their estimates
-of each increment in ln Π.
+The driver attempts direct CBMC swaps only at λ = 0. HybridTM refines the
+fractional path. During production, both paths use local references and
+report increments at the same global fugacity. The example enables
+`"TMMCCombinePathways" : true` to combine the two estimates with weights
+frozen at the end of equilibration. Inspect `output.tmmc.pathways` for
+the raw differences, weights and combined increments at each loading.
 
 #### Replica-exchange molecular dynamics: pHDDA-20 end-to-end distance <a name="Example_parallel_9"></a>
 

@@ -326,8 +326,9 @@ builds are unsupported.
 
 Use the following settings when one direction on a link is difficult
 to estimate at the reference pressure. Local refinement defaults to
-`false`. It supports integer CBMC (including multi-trial) and pure
-CFCMC or CB/CFCMC chains with at least two lambda bins.
+`false`. It supports integer CBMC (including multi-trial) and CFCMC or
+CB/CFCMC chains with at least two lambda bins. A mixed run with direct
+CBMC swaps refines only the fractional chain.
 
 ```json
 {
@@ -542,9 +543,9 @@ qualification and the ceiling decision.
 Add `"TMMCLocalFugacity": true` to use local reference weights for production.
 The option defaults to `false` and works with either
 Wang–Landau or HybridTM. Both local options support integer CBMC
-(including multi-trial) or a CFCMC or CB/CFCMC chain. Mixed direct
-and fractional swaps, conventional swaps and joint matrices are
-unsupported.
+(including multi-trial) or a CFCMC or CB/CFCMC chain. A fractional chain
+can include direct CBMC swaps via `SwapProbability`. Conventional swaps,
+multi-trial swaps on a fractional chain and joint matrices are unsupported.
 
 At each temperature, the driver pools equilibration counts for each
 adjacent pair of states. With local refinement enabled, it uses
@@ -565,6 +566,17 @@ step with unbiased Metropolis ratio \f$R\f$, the second matrix records
 \f$\min(1,R_{\rm rev}\exp(-s_i))\f$. Failed proposals contribute a stay.
 The driver subtracts \f$s_i\f$ from each local log probability increment
 before reconstructing the distribution at the global reference.
+
+In a mixed run the direct CBMC proposal connects (N, 0) to (N+1, 0).
+At the start of production, the driver sums the frozen log shifts along
+that entire fractional path and clips the sum to [−60, 60]. It does this
+across all windows at the same temperature, so outward proposals at a
+window wall use the same direct reference as their reverse proposals.
+`output.tmmc.pathways` reports the applied `directLogFugacityRatio` for
+each increment alongside both estimates at the global fugacity.
+The driver checks for disagreement before reconstruction. The paired
+global control applies the same pathway weights and fallback rule to
+the original collection matrices.
 
 On a fractional chain every adjacent pair has a separate shift,
 including the crossing from the last bin to bin zero of the next N.
@@ -922,12 +934,52 @@ example, the following component options also enable fractional regrowth.
 
 A direct attempt is possible only at the decoupled bin. Selecting it at
 another bin leaves the state unchanged. Its acceptance probabilities go
-into a separate matrix. Reconstruction uses the fractional path where all
-its links are measured and falls back to the direct estimate where a link
-is missing. The two estimates and direct counts appear in
-`output.tmmc.pathways`. A difference above 0.5 natural log units warns of
-poor agreement. A direct estimate alone cannot pass the fractional
-walker coverage check.
+into a separate matrix. By default reconstruction uses the fractional
+path where all its links are measured and falls back to the direct
+estimate where a link is missing.
+
+### Combining both pathways
+
+Set `"TMMCCombinePathways": true` at the top level to combine the two
+estimates of each integer increment. The driver pools equilibration
+statistics across overlapping windows at each temperature and freezes
+a separate direct weight for each N before production. It combines the
+log increments at the global reference fugacity as
+
+\f[
+  g_N = (1-w_N) g_{N,\mathrm{fractional}} + w_N g_{N,\mathrm{direct}},
+  \qquad w_N = \frac{v_{N,\mathrm{fractional}}}
+                       {v_{N,\mathrm{direct}}+v_{N,\mathrm{fractional}}}.
+\f]
+
+The variance estimates here guide weighting only. For each direction,
+let \f$p_j\f$ denote a clipped acceptance probability at the global
+reference and \f$n\f$ the trial count. The direct path counts all
+attempts from its source row, with zero contribution from the opposite
+direction. Each lambda hop uses its own directional count. The variance
+estimate for a log mean is
+\f$(n/N_{\mathrm{eff}}-1)/(n-1)\f$, where
+\f$N_{\mathrm{eff}}=(\sum_j p_j)^2/\sum_j p_j^2\f$.
+Constant directional acceptances contribute zero variance. If both
+estimates have zero variance, the fractional path takes precedence.
+The driver sums these estimates over both directions of every link in
+a path. Each direction needs at least 64 trials and a Kish effective
+sample size of 16. If only one path meets these thresholds it gets all
+the weight. If neither does, the default fractional preference applies.
+
+During production, a sole supported path supplies the increment. A gap
+in both paths remains unsupported. Automatic stopping still requires
+fractional coverage and checks the raw estimates for disagreement
+before combining them. The combined increments drive the isotherm,
+BET fit and precision checks. Each jackknife replicate omits the same
+block from both paths and uses the full estimate's weights, preserving
+their correlation. If an omitted block removes a required contribution,
+that replicate loses support.
+
+Inspect `output.tmmc.pathways` for the separate estimates, direct counts
+and disagreements. With combination enabled, each measured increment
+also reports `frozenDirectWeight`, the applied `directWeight` and
+`fractionalWeight`, and the resulting `combined` log increment.
 
 ## Convergence of the bias
 

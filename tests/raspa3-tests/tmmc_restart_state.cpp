@@ -853,7 +853,7 @@ TEST(TMMC_LOCAL_FUGACITY, restores_reference_link_by_link_and_preserves_partial_
   EXPECT_NEAR(local[2], global[2], 1.e-12);
 }
 
-TEST(TMMC_LOCAL_FUGACITY, accepts_fractional_chains_but_rejects_mixed_and_conventional_kernels)
+TEST(TMMC_LOCAL_FUGACITY, accepts_mixed_single_trial_cbmc_but_rejects_conventional_and_multi_trial_mixtures)
 {
   ParallelTMMCParameters p;
   p.localFugacity = true;
@@ -862,9 +862,137 @@ TEST(TMMC_LOCAL_FUGACITY, accepts_fractional_chains_but_rejects_mixed_and_conven
   {
     auto system = makeSystem(move);
     EXPECT_NO_THROW(ParallelTMMC(system, {300.0}, p));
-    system.components.front().mc_moves_probabilities.setProbability(Move::Types::SwapCBMC, 1.0);
+    auto& moves = system.components.front().mc_moves_probabilities;
+    moves.setProbability(Move::Types::SwapCBMC, 1.0);
+    EXPECT_NO_THROW(ParallelTMMC(system, {300.0}, p));
+    moves.setProbability(Move::Types::SwapCBMC, 0.0);
+    moves.setProbability(Move::Types::SwapMultiTrialCBMC, 1.0);
+    EXPECT_THROW(ParallelTMMC(system, {300.0}, p), std::runtime_error);
+    moves.setProbability(Move::Types::SwapMultiTrialCBMC, 0.0);
+    moves.setProbability(Move::Types::Swap, 1.0);
     EXPECT_THROW(ParallelTMMC(system, {300.0}, p), std::runtime_error);
   }
+}
+
+TEST(TMMC_MIXED, requires_two_paths_and_preserves_equilibration_moments)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 1;
+  p.combinePathways = true;
+  EXPECT_THROW(ParallelTMMC(makeSystem(Move::Types::SwapCBMC), {300.0}, p), std::runtime_error);
+  auto system = makeSystem(Move::Types::SwapCBCFCMC);
+  EXPECT_THROW(ParallelTMMC(system, {300.0}, p), std::runtime_error);
+  system.components.front().mc_moves_probabilities.setProbability(Move::Types::SwapCBMC, 1.0);
+  ParallelTMMC driver(system, {300.0}, p);
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  auto& m = driver.systems.front().tmmc;
+  m.chainSquares.resize(m.cmatrix.size());
+  m.directSquares.resize(m.directCBMC.size());
+  m.lambdaAttempts.resize(m.cmatrix.size());
+  m.recordDirectCBMC({0, -3, 4}, m.minMacrostate);
+  m.recordDirectCBMC({0, 0.75, 0.25}, m.minMacrostate);
+  m.updateMatrix({0, 0.5, 0.5}, m.minMacrostate, 0);
+  EXPECT_DOUBLE_EQ(m.directSquares.front().z, 1.0625);
+  EXPECT_DOUBLE_EQ(m.chainSquares.front().z, 0.25);
+  ParallelTMMC restored(system, {300.0}, p);
+  roundTrip(driver, restored, "tmmc_mixed_moments");
+  const auto& saved = restored.systems.front().tmmc;
+  EXPECT_EQ(m.chainSquares, saved.chainSquares);
+  EXPECT_EQ(m.directSquares, saved.directSquares);
+  EXPECT_TRUE(restored.directWeights.empty());
+  m.clearStatisticsKeepBias();
+  EXPECT_EQ(m.chainSquares.front(), double3{});
+  EXPECT_EQ(m.directSquares.front(), double3{});
+}
+
+TEST(TMMC_LOCAL_FUGACITY, mixed_direct_counts_use_raw_ratios_at_both_walls)
+{
+  TransitionMatrix m;
+  m.doTMMC = true;
+  m.minMacrostate = 3;
+  m.maxMacrostate = 4;
+  m.numberOfLambdaBins = 4;
+  m.directCBMC.resize(1);
+  m.initialize();
+  m.directLocalFugacityRatio = {8.0, 0.125, 4.0};
+  m.localDirectCBMC.resize(2);
+  m.recordDirectCBMC({0, -3, 4}, 3);
+  m.recordDirectCBMC({0.25, 0.75, 0}, 4);
+  m.recordDirectCBMC({2, -1, 0}, 3);
+  m.recordDirectCBMC({0, 0.875, 0.125}, 4);
+  m.recordDirectCBMC({0, 1, 0}, 3);
+  m.currentLambdaBin = 1;
+  m.recordDirectCBMC({0, 0, 1}, 3);
+  EXPECT_EQ(m.directCBMC[0], double3(1, 1, 1));
+  EXPECT_EQ(m.directCBMC[1], double3(0.25, 1.625, 0.125));
+  EXPECT_EQ(m.localDirectCBMC[0], double3(0.25, 2.25, 0.5));
+  EXPECT_EQ(m.localDirectCBMC[1], double3(1, 0.5, 0.5));
+  m.clearStatisticsKeepBias();
+  EXPECT_EQ(m.localDirectCBMC.front(), double3{});
+  EXPECT_EQ(m.directLocalFugacityRatio[1], 0.125);
+}
+
+TEST(TMMC_LOCAL_FUGACITY, mixed_restart_keeps_chain_primary_and_corrects_direct_fallback)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 1;
+  p.localFugacity = true;
+  auto system = makeSystem(Move::Types::SwapCBCFCMC);
+  system.components.front().mc_moves_probabilities.setProbability(Move::Types::SwapCBMC, 1.0);
+  system.tmmc.minMacrostate = 4;
+  system.tmmc.maxMacrostate = 6;
+  ParallelTMMC driver(system, {300.0}, p);
+  driver.simulationStage = ParallelTMMC::SimulationStage::Production;
+  auto& m = driver.systems.front().tmmc;
+  driver.productionStartCollectionMatrices = {m.cmatrix};
+  const auto bins = m.lambdaBinCount();
+  m.lambdaAttempts.assign(m.cmatrix.size(), double3(100, 0, 100));
+  m.localCMatrix.assign(m.cmatrix.size(), double3(50, 100, 50));
+  m.localFugacityRatio.assign(m.cmatrix.size() + 1uz, 1.0);
+  m.localFugacityRatio[1] = 0.25;
+  m.localFugacityRatio[bins + 1uz] = 8.0;
+  m.localCMatrix[bins].z = 0.0;
+  m.directLocalFugacityRatio = {1, 0.25, 8, 1};
+  m.localDirectCBMC.assign(3, double3(25, 125, 50));
+  m.directCBMC.assign(3, double3(25, 100, 75));
+  ParallelTMMC restored(system, {300.0}, p);
+  roundTrip(driver, restored, "tmmc_local_mixed");
+  std::vector<double> shifts(2 * bins);
+  shifts[0] = std::log(0.25);
+  shifts[bins] = std::log(8.0);
+  const std::array<double, 2> direct{shifts[0], shifts[bins]};
+  const auto pi = restored.pooledLogPi(0, std::nullopt, false, true, nullptr, shifts, nullptr, direct);
+  EXPECT_NEAR(pi[1], std::log(4.0), 1.e-12);
+  EXPECT_NEAR(pi[2], 0.0, 1.e-12);
+  const auto& links = restored.outputJson["output"]["tmmc"]["pathways"][0]["increments"];
+  EXPECT_NEAR(links[0]["direct"].get<double>(), std::log(8.0), 1.e-12);
+  EXPECT_NEAR(links[0]["fractional"].get<double>(), std::log(4.0), 1.e-12);
+  EXPECT_TRUE(links[1]["fractional"].is_null());
+  EXPECT_NEAR(links[1]["direct"].get<double>(), -std::log(4.0), 1.e-12);
+  const auto global = restored.pooledLogPi(0, std::nullopt, false);
+  EXPECT_NEAR(global[2], std::log(9.0), 1.e-12);
+
+  driver.combinePathways = true;
+  driver.directWeights = {{0.25, 0.6}};
+  roundTrip(driver, restored, "tmmc_combined_mixed");
+  ASSERT_TRUE(restored.combinePathways);
+  ASSERT_EQ(restored.directWeights, driver.directWeights);
+  std::vector<double> weights;
+  const auto combined = restored.pooledLogPi(0, std::nullopt, false, true, nullptr, shifts, nullptr, direct, &weights);
+  EXPECT_NEAR(combined[1], std::log(4.0) + 0.25 * std::log(2.0), 1.e-12);
+  EXPECT_NEAR(combined[2], 0.25 * std::log(2.0), 1.e-12);
+  EXPECT_EQ(weights, (std::vector<double>{0.25, 1.0}));
+  const auto& result = restored.outputJson["output"]["tmmc"]["pathways"][0]["increments"];
+  EXPECT_EQ(result[1]["frozenDirectWeight"], 0.6);
+  EXPECT_EQ(result[1]["directWeight"], 1.0);
+  EXPECT_NEAR(result[0]["combined"].get<double>(), combined[1], 1.e-12);
+  auto& saved = restored.systems.front().tmmc;
+  saved.localDirectCBMC[0].z = 0.0;
+  auto one = restored.pooledLogPi(0, std::nullopt, false, false, nullptr, shifts, nullptr, direct);
+  EXPECT_NEAR(one[1], std::log(4.0), 1.e-12);
+  saved.localDirectCBMC[1].z = 0.0;
+  auto gap = restored.pooledLogPi(0, std::nullopt, false, false, nullptr, shifts, nullptr, direct);
+  EXPECT_LT(gap[2], -1.e299);
 }
 
 TEST(TMMC_LOCAL_FUGACITY, restores_each_fractional_link_with_directional_trials_and_a_missing_hop)

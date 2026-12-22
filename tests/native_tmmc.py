@@ -603,6 +603,34 @@ def parallel_lambda_references(binary, source, modern, work, env):
             assert abs(row["logFugacityRatio"] - shift) < 1e-12
         component.pop(move)
 
+    # Both estimates refer to the same global fugacity, including across
+    # windows. A direct jump uses the sum of all intervening hop shifts.
+    component.update(CFCMC_CBMC_SwapProbability=4.0, SwapProbability=2.0)
+    _, stats = run("mixed", deck)
+    paths, = stats["pathways"]
+    report, = stats["localFugacity"]
+    assert not paths["significantDisagreements"]
+    assert len(paths["increments"]) == 12
+    for n, link in enumerate(paths["increments"]):
+        expected = math.log(4 / (n + 1))
+        assert abs(link["fractional"] - expected) < 1e-9, link
+        assert abs(link["direct"] - expected) < 0.12, link
+        shift = report["increments"][n]["logFugacityRatio"]
+        assert abs(link["directLogFugacityRatio"] - max(-60, min(60, shift))) < 1e-12
+    _, combined = run("mixed-combined", dict(deck, TMMCCombinePathways=True))
+    estimates, = combined["pathways"]
+    assert estimates["combinePathways"] and not estimates["significantDisagreements"]
+    assert estimates["directRows"] == paths["directRows"]
+    # All directional lambda acceptances are constant for an ideal gas.
+    assert all(link["directWeight"] == 0 for link in estimates["increments"])
+    for n, link in enumerate(estimates["increments"]):
+        weight = link["directWeight"]
+        assert 0 <= weight <= 1 and weight == link["frozenDirectWeight"]
+        assert link["fractionalWeight"] == 1 - weight
+        assert abs(link["combined"] - math.log(4 / (n + 1))) < 1e-9, link
+        assert abs(link["combined"] - combined["localFugacity"][0]["increments"][n]["local"]) < 1e-10
+    component.pop("SwapProbability")
+
     # Nonzero shifts on interior hops exercise raw ratios above one. The
     # production comparison must consume no random draws and change no weights.
     component.update(CFCMC_CBMC_SwapProbability=4.0, TranslationProbability=1.0,
@@ -615,7 +643,27 @@ def parallel_lambda_references(binary, source, modern, work, env):
     report = check_production_pair(control, paired, baseline, stats)
     assert any(abs(row["difference"]) > 1e-8 for row in report["equilibrium"])
     assert any(abs(h["logReferenceRatio"]) > 0.01 for h in report["lambdaIncrements"] if h["lambdaBin"] < 3)
-    return {"ideal_links_per_kernel": len(hops), "unchanged_trajectory": True}
+    component.update(SwapProbability=2.0)
+    control, baseline = run("mixed-control", dict(deck, TMMCLocalFugacity=False), True)
+    paired, stats = run("mixed-paired", deck, True)
+    check_production_pair(control, paired, baseline, stats)
+    deck["TMMCCombinePathways"] = True
+    combined_control, combined_baseline = run("combined-control", dict(deck, TMMCLocalFugacity=False), True)
+    combined_paired, combined = run("combined-paired", deck, True)
+    comparison = check_production_pair(combined_control, combined_paired, combined_baseline, combined)
+    paths_local, = combined["pathways"]
+    paths_global, = combined_baseline["pathways"]
+    assert paths_local["directRows"] == stats["pathways"][0]["directRows"]
+    assert any(0 < link["directWeight"] < 1 for link in paths_local["increments"])
+    for n, link in enumerate(paths_local["increments"]):
+        weight = link["frozenDirectWeight"]
+        assert paths_global["increments"][n]["frozenDirectWeight"] == weight
+        for key in ("direct", "fractional"):
+            assert link[key] == stats["pathways"][0]["increments"][n][key]
+        expected = weight * link["direct"] + (1 - weight) * link["fractional"]
+        assert abs(comparison["increments"][n]["local"] - expected) < 1e-10
+    return {"ideal_links_per_kernel": len(hops), "mixed_links": len(paths["increments"]),
+            "unchanged_trajectory": True}
 
 
 def parallel_grid(binary, source, modern, work, env):
@@ -750,13 +798,19 @@ def parallel_helpers(binary, source, modern, work, env):
     component.update(CFCMC_CBMC_SwapProbability=4.0, FractionalReinsertionProbability=2.0)
     deck.update(NumberOfLambdaBins=6, TMMCTargetRelativeLoadingError=0.00015)
     mixed_result = check_helper_restart(binary, deck, mixed, env)
+    local_mixed = work.with_name("parallel-helpers-mixed-local")
+    local_mixed.mkdir()
+    for path in work.glob("*.json"):
+        shutil.copyfile(path, local_mixed / path.name)
+    local_result = check_helper_restart(binary, dict(deck, TMMCLocalFugacity=True, TMMCCombinePathways=True),
+                                        local_mixed, env)
     fractional = work.with_name("parallel-helpers-fractional")
     fractional.mkdir()
     for path in work.glob("*.json"):
         shutil.copyfile(path, fractional / path.name)
     component.pop("SwapProbability")
     deck["TMMCLocalFugacity"] = True
-    return {"integer": integer, "mixed": mixed_result,
+    return {"integer": integer, "mixed": mixed_result, "mixed_local": local_result,
             "fractional": check_helper_restart(binary, deck, fractional, env)}
 
 

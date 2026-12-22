@@ -52,6 +52,11 @@ export struct TransitionMatrix
   // ParallelTMMC can also attempt whole-molecule CBMC swaps on the decoupled slice.
   // These rows have a different proposal kernel from cmatrix and are normalized separately.
   std::vector<double3> directCBMC;
+  // Mixed equilibration only. Squared clipped contributions to the two global estimators.
+  std::vector<double3> chainSquares, directSquares;
+  // Production only. The direct transition spans a complete set of lambda hops.
+  std::vector<double> directLocalFugacityRatio;
+  std::vector<double3> localDirectCBMC;
   std::vector<double> lambdaGrid;  ///< Physical coupling coordinates, empty for the ordinary uniform grid.
 
   void recordDirectCBMC(double3 acceptance, std::size_t oldN);

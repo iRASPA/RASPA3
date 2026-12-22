@@ -1704,9 +1704,10 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   for (const char* key :
        {"TMMCMinimumWalkersPerWindow", "TMMCTargetRelativeLoadingError", "TMMCTargetRelativeBETAreaError",
         "TMMCMaximumProductionCycles", "TMMCOptimizeLambda", "TMMCAdaptiveCeiling", "TMMCSharedBias", "TMMCBiasMethod",
-        "TMMCEOSRoot", "TMMCLocalFugacity", "TMMCLocalFugacityRefinement", "TMMCEquilibrationLinkDrift",
-        "TMMCEquilibrationWindowDrift", "TMMCEquilibrationBiasChange", "TMMCNumberOfWalkers", "TMMCAdaptiveWalkers",
-        "TMMCTraceFractionalMolecule", "TMMCFractionalIdentityExchangeFraction"})
+        "TMMCEOSRoot", "TMMCCombinePathways", "TMMCLocalFugacity", "TMMCLocalFugacityRefinement",
+        "TMMCEquilibrationLinkDrift", "TMMCEquilibrationWindowDrift", "TMMCEquilibrationBiasChange",
+        "TMMCNumberOfWalkers", "TMMCAdaptiveWalkers", "TMMCTraceFractionalMolecule",
+        "TMMCFractionalIdentityExchangeFraction"})
   {
     if (parsed_data.contains(key) && !parallelTMMC)
       throw std::runtime_error(std::format("[Input reader]: '{}' requires ParallelTMMC\n", key));
@@ -1791,6 +1792,12 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     if (!parsed_data["TMMCSharedBias"].is_boolean())
       throw std::runtime_error("[Input reader]: 'TMMCSharedBias' must be a boolean\n");
     tmmcSharedBias = parsed_data["TMMCSharedBias"].get<bool>();
+  }
+  if (parsed_data.contains("TMMCCombinePathways"))
+  {
+    const auto& enabled = parsed_data["TMMCCombinePathways"];
+    if (!enabled.is_boolean()) throw std::runtime_error("[Input reader]: TMMCCombinePathways must be a boolean\n");
+    tmmcCombinePathways = enabled.get<bool>();
   }
   if (parsed_data.contains("TMMCLocalFugacity"))
   {
@@ -7177,6 +7184,11 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         const bool lambdaChain = (tracked.mc_moves_probabilities.getProbability(Move::Types::SwapCFCMC) > 0.0 ||
                                   tracked.mc_moves_probabilities.getProbability(Move::Types::SwapCBCFCMC) > 0.0) &&
                                  tracked.lambdaGC.numberOfSamplePoints > 1uz;
+        if (tmmcCombinePathways &&
+            (!lambdaChain || tracked.mc_moves_probabilities.getProbability(Move::Types::SwapCBMC) <= 0.0))
+          throw std::runtime_error(
+              "[Input reader]: TMMCCombinePathways requires SwapProbability and a CFCMC swap on multiple lambda "
+              "bins\n");
         // A fractional molecule that the chain does not walk (a Widom CFCMC move, a pinned lambda) on a chain over
         // N alone: its lambda is no coordinate of the matrix, so the energy differences of the N steps were
         // collected next to a fractional molecule at whatever coupling it had.
@@ -8141,6 +8153,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::genera
     "TMMCEquilibrationWindowDrift",
     "TMMCEquilibrationBiasChange",
     "TMMCEOSRoot",
+    "TMMCCombinePathways",
     "TMMCLocalFugacity",
     "TMMCLocalFugacityRefinement",
     "NumberOfOrientations",

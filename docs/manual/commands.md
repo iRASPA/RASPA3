@@ -1712,8 +1712,10 @@ reported separately at the end of the simulation.
 
 -   `"TMMCLocalFugacityRefinement" : boolean`\
     Enable local references while refining final HybridTM windows.
-    The default is `false`. Choose either integer CBMC (including multi-trial)
+    The default is `false`. Choose integer CBMC (including multi-trial)
     or a CFCMC or CB/CFCMC chain with at least two lambda bins.
+    A fractional chain can also include direct single-trial CBMC swaps.
+    Refinement uses only the chain in this mixed mode.
     Each chain link gets its own reference. This can change the bias,
     crossing tests and trajectory.
     The production estimator has a separate switch.
@@ -1723,8 +1725,17 @@ reported separately at the end of the simulation.
     isotherms and BET fits in `ParallelTMMC`. The default is `false` and uses
     the global reference. When enabled, the driver also reports a paired
     global estimate from the same proposals. The supported swap types are
-    the same as for local refinement.
+    the same as for local refinement. In mixed runs, production also
+    rescales each direct CBMC transition using the sum of the corresponding
+    fractional log reference shifts, limited to the range from −60 to 60.
     See [Parallel TMMC](\ref driver_parallel_tmmc) for the comparison output.
+
+-   `"TMMCCombinePathways" : boolean`\
+    Enable a weighted estimate of each integer log probability increment in
+    mixed `ParallelTMMC` runs. The default is `false`. Requires
+    `SwapProbability` and a CFCMC swap with multiple lambda bins. Weights
+    are fixed at the end of equilibration. This works independently of
+    `TMMCLocalFugacity`. See [Parallel TMMC](\ref driver_parallel_tmmc).
 
 -   `"TMMCEOSRoot"` accepts `"Stable"` (default) or `"Vapor"` in ParallelTMMC.
     Vapor selects the largest physical Peng–Robinson root when several

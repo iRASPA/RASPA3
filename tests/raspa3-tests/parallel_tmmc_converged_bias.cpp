@@ -1939,6 +1939,165 @@ TEST(TMMC_HYBRID, ceiling_checks_are_independent_of_fast_bias_updates)
   }
 }
 
+TEST(TMMC_MIXED, freezes_diagonal_weights_per_temperature_and_rejects_rare_events)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_mixed_precision"));
+  auto p = makeParameters();
+  p.combinePathways = true;
+  p.numberOfWindows = 1;
+  ParallelTMMC driver(makeSwappingSystem(0, true), {300.0, 310.0}, p);
+  driver.setup();
+  for (auto& walker : driver.systems)
+  {
+    auto& m = walker.tmmc;
+    // Each directional fractional mean has variance proxy (200/100 - 1)/199.
+    m.cmatrix.assign(m.cmatrix.size(), double3(100, 200, 100));
+    m.lambdaAttempts.assign(m.cmatrix.size(), double3(200, 0, 200));
+    m.chainSquares.assign(m.cmatrix.size(), double3(100, 0, 100));
+    // Direct row totals are 200. The same variance applies on this path.
+    m.directCBMC.assign(m.directCBMC.size(), double3(100, 0, 100));
+    m.directSquares.assign(m.directCBMC.size(), double3(100, 0, 100));
+    m.directCBMC[1] = double3(100, 99, 1);
+    m.directSquares[1].z = 1;
+    m.chainSquares[2 * m.lambdaBinCount()].z = 1;
+    m.cmatrix[2 * m.lambdaBinCount()].z = 1;
+  }
+  driver.systems.back().tmmc.directSquares.front().z = 50;
+  driver.runStage(ParallelTMMC::SimulationStage::Production, 2uz);
+  ASSERT_EQ(driver.directWeights.size(), 2uz);
+  const auto& first = driver.systems.front().tmmc;
+  const double bins = static_cast<double>(first.lambdaBinCount());
+  EXPECT_NEAR(driver.directWeights[0][0], bins / (bins + 1), 1.e-12);
+  EXPECT_NEAR(driver.directWeights[1][0], bins / (bins + 0.5), 1.e-12);
+  EXPECT_EQ(driver.directWeights[0][1], 0.0);
+  EXPECT_EQ(driver.directWeights[0][2], 1.0);
+  EXPECT_TRUE(first.chainSquares.empty());
+  EXPECT_TRUE(first.directSquares.empty());
+}
+
+TEST(TMMC_MIXED, jackknife_keeps_both_paths_and_rejects_missing_contributions)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_mixed_jackknife"));
+  auto p = makeParameters();
+  p.combinePathways = true;
+  p.numberOfWindows = 1;
+  p.numberOfBlocks = 3;
+  ParallelTMMC driver(makeSwappingSystem(0, true), {300.0}, p);
+  driver.setup();
+  auto& m = driver.systems.front().tmmc;
+  driver.productionStartCollectionMatrices = {m.cmatrix};
+  driver.directWeights = {std::vector<double>(m.directCBMC.size() - 1uz, 0.25)};
+  m.lambdaAttempts.resize(m.cmatrix.size());
+  for (std::size_t b = 0; b < p.numberOfBlocks; ++b)
+  {
+    for (auto& row : m.lambdaAttempts) row += double3(100, 0, 100);
+    for (auto& row : m.cmatrix) row += double3(50, 100, 50);
+    for (auto& row : m.directCBMC) row += double3(50, 100, 50);
+    // Only the first block supports direct insertion at N=0.
+    if (b > 0) m.directCBMC.front() += double3(0, 50, -50);
+    driver.blockCollectionMatrices.front().push_back(driver.productionCollectionMatrix(0));
+  }
+  std::vector<double> weights;
+  auto full = driver.pooledLogPi(0, std::nullopt, false, false, nullptr, {}, nullptr, {}, &weights);
+  EXPECT_EQ(weights, driver.directWeights.front());
+  EXPECT_NEAR(full[1], -0.25 * std::log(3.0), 1.e-12);
+  auto supported = driver.pooledLogPi(0, 1, true, false, nullptr, {}, nullptr, {}, &weights);
+  EXPECT_NEAR(supported[1], -0.25 * std::log(2.0), 1.e-12);
+  auto missing = driver.pooledLogPi(0, 0, true, false, nullptr, {}, nullptr, {}, &weights);
+  EXPECT_LT(missing.front(), -1.e299);
+}
+
+TEST(TMMC_LOCAL_FUGACITY, mixed_production_checks_compare_corrected_uncombined_estimates)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_mixed_local_check"));
+  auto p = makeParameters();
+  p.automaticProduction = p.localFugacity = true;
+  p.numberOfWindows = 1;
+  p.numberOfBlocks = 3;
+  p.reweightingPressureRange = {10.0, 100.0};
+  ParallelTMMC driver(makeSwappingSystem(0, true), {300.0}, p);
+  driver.setup();
+  driver.simulationStage = ParallelTMMC::SimulationStage::Production;
+  driver.productionTravel.resize(1);
+  driver.productionTravel.front().crossings = p.requiredWindowCrossings;
+  auto& m = driver.systems.front().tmmc;
+  driver.productionStartCollectionMatrices = {m.cmatrix};
+  m.lambdaAttempts.resize(m.cmatrix.size());
+  m.localCMatrix.resize(m.cmatrix.size());
+  m.localFugacityRatio.assign(m.cmatrix.size() + 1uz, 1.0);
+  m.localFugacityRatio[1] = 0.25;
+  m.localDirectCBMC.resize(m.directCBMC.size());
+  m.directLocalFugacityRatio.assign(m.directCBMC.size() + 1uz, 1.0);
+  m.directLocalFugacityRatio[1] = 0.25;
+  for (std::size_t b = 0; b < p.numberOfBlocks; ++b)
+  {
+    for (auto& row : m.lambdaAttempts) row += double3(2000, 0, 2000);
+    for (auto& row : m.localCMatrix) row += double3(1000, 2000, 1000);
+    for (auto& row : m.localDirectCBMC) row += double3(1000, 2000, 1000);
+    // The global control deliberately disagrees with the local estimate.
+    for (auto& row : m.cmatrix) row += double3(1000, 2000, 1000);
+    for (auto& row : m.directCBMC) row += double3(500, 3000, 500);
+    driver.blockCollectionMatrices.front().push_back(driver.productionCollectionMatrix(0));
+  }
+  EXPECT_TRUE(driver.checkProduction(10000));
+  driver.combinePathways = true;
+  driver.directWeights = {std::vector<double>(m.directCBMC.size() - 1uz, 0.99)};
+  EXPECT_TRUE(driver.checkProduction(15000));
+  m.localDirectCBMC.front() = double3(3000, 8500, 500);
+  EXPECT_FALSE(driver.checkProduction(20000));
+  driver.performTransitionMatrixAnalysis();
+  const auto& paths = driver.outputJson["output"]["tmmc"]["pathways"][0];
+  EXPECT_NEAR(paths.at("increments")[0]["combined"].get<double>(), 0.01 * std::log(4.0) + 0.99 * std::log(2.0 / 3.0),
+              1.e-12);
+  ASSERT_EQ(paths.at("significantDisagreements").size(), 1uz);
+  EXPECT_EQ(paths.at("significantDisagreements")[0], 0);
+  EXPECT_NEAR(paths.at("increments")[0]["fractional"].get<double>(), std::log(4.0), 1.e-12);
+  EXPECT_NEAR(paths.at("increments")[0]["direct"].get<double>(), std::log(2.0 / 3.0), 1.e-12);
+}
+
+TEST(TMMC_LOCAL_FUGACITY, mixed_direct_references_span_the_full_path_across_window_walls)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_local_mixed_walls"));
+  auto p = makeParameters();
+  p.localFugacity = true;
+  auto system = makeSwappingSystem(0, true);
+  system.tmmc.maxMacrostate = 16;
+  ParallelTMMC driver(std::move(system), {300.0}, p);
+  driver.setup();
+  for (auto& walker : driver.systems)
+  {
+    auto& m = walker.tmmc;
+    ASSERT_FALSE(m.directCBMC.empty());
+    EXPECT_TRUE(m.localDirectCBMC.empty());
+    // All hops lack observations. Use a different bias slope for each N.
+    for (std::size_t j = 1; j < m.bias.size(); ++j)
+    {
+      const auto n = m.minMacrostate + (j - 1uz) / m.lambdaBinCount();
+      const double step = n == 0 ? 40.0 : n == 1 ? -40.0 : 0.01 * static_cast<double>(n);
+      m.bias[j] = m.bias[j - 1uz] + step;
+    }
+  }
+  driver.runStage(ParallelTMMC::SimulationStage::Production, 2uz);
+  for (const auto& walker : driver.systems)
+  {
+    const auto& m = walker.tmmc;
+    ASSERT_EQ(m.directLocalFugacityRatio.size(), m.directCBMC.size() + 1uz);
+    ASSERT_EQ(m.localDirectCBMC.size(), m.directCBMC.size());
+    for (std::size_t j = 0; j < m.directLocalFugacityRatio.size(); ++j)
+    {
+      const auto upper = m.minMacrostate + j;
+      const double expected = upper == 0 || upper > 16 ? 0.0
+                              : upper == 1             ? 60.0
+                              : upper == 2             ? -60.0
+                                                       : 0.01 * static_cast<double>((upper - 1uz) * m.lambdaBinCount());
+      EXPECT_NEAR(std::log(m.directLocalFugacityRatio[j]), expected, 1.e-12);
+    }
+  }
+  auto& right = driver.systems.back().tmmc;
+  right.directLocalFugacityRatio.front() *= 2.0;
+  EXPECT_THROW(driver.performTransitionMatrixAnalysis(), std::runtime_error);
+}
+
 TEST(TMMC_LOCAL_FUGACITY, production_uses_corrected_local_slopes_and_frozen_bias_for_gaps)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_local_production_seeds"));

@@ -226,6 +226,7 @@ export struct InputReader
   bool tmmcHybridTM{false};
   TMMCRefinementTolerances tmmcRefinementTolerances{};
   bool tmmcVaporRoot{false};
+  bool tmmcCombinePathways{false};
   bool tmmcLocalFugacity{false};
   bool tmmcLocalFugacityRefinement{false};
   /// Parallel TMMC: number of Monte Carlo steps between updates of the transition-matrix bias.

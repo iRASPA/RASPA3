@@ -95,6 +95,7 @@ export struct ParallelTMMCParameters
   bool sharedBias{false};
   bool hybridTM{false};
   bool vaporRoot{false};
+  bool combinePathways{false};
   bool localFugacity{false};
   bool localFugacityRefinement{false};
   bool traceFractionalMolecule{false};
@@ -316,6 +317,7 @@ export struct ParallelTMMC
   bool sharedBias{false};
   bool hybridTM{false};
   bool vaporRoot{false};
+  bool combinePathways{false};
   bool localFugacity{false};
   bool localFugacityRefinement{false};
   bool traceFractionalMolecule{false};
@@ -323,6 +325,8 @@ export struct ParallelTMMC
   std::size_t numberOfThreads{0};  ///< Zero selects one worker per logical walker.
   TMMCRefinementTolerances refinementTolerances{};
 
+  // Frozen direct CBMC weight per temperature and integer increment.
+  std::vector<std::vector<double>> directWeights;
   std::vector<WindowTravelTest> productionTravel;
   std::vector<std::size_t> activeWalkers;
   // A paused slot can run an extra trajectory. The original walker and its
@@ -470,10 +474,12 @@ export struct ParallelTMMC
   void exchangeWindows(std::size_t completedCycles);
   bool checkProduction(std::size_t completedCycles, std::span<double> priority = {});
   std::vector<double3> productionBlock(std::size_t walker, std::size_t block) const;
-  std::vector<double> pooledLogPi(std::size_t temperature, std::optional<std::size_t> block,
-                                  bool leaveOut, bool report = false, std::vector<std::size_t>* disagreements = nullptr,
+  std::vector<double> pooledLogPi(std::size_t temperature, std::optional<std::size_t> block, bool leaveOut,
+                                  bool report = false, std::vector<std::size_t>* disagreements = nullptr,
                                   std::span<const double> localLogRatios = {},
-                                  std::vector<double>* chainIncrements = nullptr);
+                                  std::vector<double>* chainIncrements = nullptr,
+                                  std::span<const double> directLogRatios = {},
+                                  std::vector<double>* fullDirectWeights = nullptr);
 
   /**
    * \brief Runs the simulation and the transition-matrix analysis.

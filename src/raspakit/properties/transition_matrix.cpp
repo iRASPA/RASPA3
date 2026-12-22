@@ -42,9 +42,16 @@ void TransitionMatrix::initialize()
 
   const std::size_t numberOfChainStates = this->numberOfChainStates();
   if (!directCBMC.empty()) directCBMC.assign(numberOfMoleculeStates(), double3{});
+  if (!directSquares.empty())
+  {
+    directSquares.assign(directCBMC.size(), double3{});
+    chainSquares.assign(numberOfChainStates, double3{});
+  }
   lambdaAttempts.clear();
   localFugacityRatio.clear();
   localCMatrix.clear();
+  directLocalFugacityRatio.clear();
+  localDirectCBMC.clear();
   cmatrix.assign(numberOfChainStates, double3(0.0, 0.0, 0.0));
   // the bias is a logarithm (biasFactor is exp(bias[new] - bias[old]) and the rebuild sets bias = -ln Pi): it
   // starts at zero, like ln Pi
@@ -70,7 +77,7 @@ void TransitionMatrix::initialize()
 //   rescale every row by the same move-mix factor, which cancels in the detailed-balance ratio.
 // 1D-N CFCMC lambda hop: double3(0.0, 0.0, 0.0) — skip (integer N is unchanged).
 // (N, λ) chain: a lambda hop is a real ±1 step and is recorded like insertion/deletion.
-static void addAcceptance(double3& row, double3 Pacc)
+static void addAcceptance(double3& row, double3 Pacc, double3* squares = nullptr)
 {
   if (Pacc.x == 0.0 && Pacc.y == 0.0 && Pacc.z == 0.0) return;
 
@@ -97,6 +104,11 @@ static void addAcceptance(double3& row, double3 Pacc)
   Pacc.clamp(0.0, 1.0);
 
   row += Pacc;
+  if (squares)
+  {
+    squares->x += Pacc.x * Pacc.x;
+    squares->z += Pacc.z * Pacc.z;
+  }
 }
 
 // Count the proposal before any overlap, growth failure or boundary rejection.
@@ -109,11 +121,35 @@ void TransitionMatrix::recordLambdaAttempt(std::size_t oldN, std::size_t oldBin,
   ++(up ? lambdaAttempts[i].z : lambdaAttempts[i].x);
 }
 
+static void addLocalAcceptance(double3& row, double3 Pacc, std::span<const double> ratios, std::size_t index)
+{
+  // Use the original Metropolis ratio, before clipping and before the
+  // sampling bias. The reverse proposal on a link uses the reciprocal
+  // multiplier. A failed trial still contributes a full stay.
+  if (Pacc.z > 0.0)
+  {
+    // The raw ratio can reach exp(700). Test for saturation before
+    // rescaling so even the most favorable proposals stay finite.
+    const double ratio = ratios[index + 1uz];
+    Pacc.z = Pacc.z >= 1.0 / ratio ? 1.0 : Pacc.z * ratio;
+    Pacc.y = 1.0 - Pacc.z;
+  }
+  else if (Pacc.x > 0.0)
+  {
+    const double ratio = ratios[index];
+    Pacc.x = Pacc.x >= ratio ? 1.0 : Pacc.x / ratio;
+    Pacc.y = 1.0 - Pacc.x;
+  }
+  addAcceptance(row, Pacc);
+}
+
 void TransitionMatrix::recordDirectCBMC(double3 acceptance, std::size_t oldN)
 {
   if (!doTMMC || joint || currentLambdaBin != 0uz || oldN < minMacrostate || oldN - minMacrostate >= directCBMC.size())
     return;
-  addAcceptance(directCBMC[oldN - minMacrostate], acceptance);
+  const auto index = oldN - minMacrostate;
+  addAcceptance(directCBMC[index], acceptance, directSquares.empty() ? nullptr : &directSquares[index]);
+  if (!localDirectCBMC.empty()) addLocalAcceptance(localDirectCBMC[index], acceptance, directLocalFugacityRatio, index);
 }
 
 void TransitionMatrix::updateMatrix(double3 Pacc, std::size_t oldN)
@@ -128,27 +164,10 @@ void TransitionMatrix::updateMatrix(double3 Pacc, std::size_t oldN, std::size_t 
   const std::size_t index = chainIndex(oldN, oldLambdaBin);
   if (index >= cmatrix.size()) return;
 
-  addAcceptance(cmatrix[index], Pacc);
+  addAcceptance(cmatrix[index], Pacc, chainSquares.empty() ? nullptr : &chainSquares[index]);
   if (localCMatrix.empty()) return;
 
-  // Use the original Metropolis ratio, before clipping and before the
-  // sampling bias. The reverse proposal on a link uses the reciprocal
-  // multiplier. A failed trial still contributes a full stay.
-  if (Pacc.z > 0.0)
-  {
-    // The raw ratio can reach exp(700). Test for saturation before
-    // rescaling so even the most favorable proposals stay finite.
-    const double ratio = localFugacityRatio[index + 1uz];
-    Pacc.z = Pacc.z >= 1.0 / ratio ? 1.0 : Pacc.z * ratio;
-    Pacc.y = 1.0 - Pacc.z;
-  }
-  else if (Pacc.x > 0.0)
-  {
-    const double ratio = localFugacityRatio[index];
-    Pacc.x = Pacc.x >= ratio ? 1.0 : Pacc.x / ratio;
-    Pacc.y = 1.0 - Pacc.x;
-  }
-  addAcceptance(localCMatrix[index], Pacc);
+  addLocalAcceptance(localCMatrix[index], Pacc, localFugacityRatio, index);
 };
 
 void TransitionMatrix::updateHistogram(std::size_t N, std::size_t lambdaBin)
@@ -394,7 +413,10 @@ void TransitionMatrix::clearStatisticsKeepBias()
   numberOfUpdates = 0;
   std::fill(lambdaAttempts.begin(), lambdaAttempts.end(), double3{});
   std::fill(directCBMC.begin(), directCBMC.end(), double3{});
+  std::ranges::fill(chainSquares, double3{});
+  std::ranges::fill(directSquares, double3{});
   std::ranges::fill(localCMatrix, double3{});
+  std::ranges::fill(localDirectCBMC, double3{});
   std::fill(cmatrix.begin(), cmatrix.end(), double3(0.0, 0.0, 0.0));
   std::fill(histogram.begin(), histogram.end(), 0uz);
   // ln Pi belongs to the statistics that were dropped (the bias is kept on its own): left in place it was written
@@ -414,7 +436,10 @@ void TransitionMatrix::clearCMatrix()
   double3 temp = {0.0, 0.0, 0.0};
   std::fill(lambdaAttempts.begin(), lambdaAttempts.end(), double3{});
   std::fill(directCBMC.begin(), directCBMC.end(), double3{});
+  std::ranges::fill(chainSquares, double3{});
+  std::ranges::fill(directSquares, double3{});
   std::ranges::fill(localCMatrix, double3{});
+  std::ranges::fill(localDirectCBMC, double3{});
   std::fill(cmatrix.begin(), cmatrix.end(), temp);
   std::fill(histogram.begin(), histogram.end(), 0.0);
   std::fill(lnpi.begin(), lnpi.end(), 0.0);
@@ -667,6 +692,8 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Transi
   archive << m.lambdaAttempts;
   archive << m.localFugacityRatio;
   archive << m.localCMatrix;
+  if (!m.directCBMC.empty()) archive << m.chainSquares << m.directSquares;
+  if (!m.directCBMC.empty() && !m.localCMatrix.empty()) archive << m.directLocalFugacityRatio << m.localDirectCBMC;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -713,6 +740,10 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, TransitionMa
   archive >> m.statisticsFileName;
   archive >> m.numberOfLambdaBins;
   archive >> m.currentLambdaBin;
+  m.chainSquares.clear();
+  m.directSquares.clear();
+  m.directLocalFugacityRatio.clear();
+  m.localDirectCBMC.clear();
   if (versionNumber == 1)
   {
     m.joint.reset();
@@ -735,12 +766,28 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, TransitionMa
       throw std::runtime_error("TransitionMatrix: incompatible lambda proposal counts");
     archive >> m.localFugacityRatio;
     archive >> m.localCMatrix;
+    const auto positive = [](double x) { return isFiniteValue(x) && x > 0.0; };
     if ((!m.localCMatrix.empty() || !m.localFugacityRatio.empty()) &&
-        (m.joint || !m.directCBMC.empty() || (m.lambdaChain() && m.lambdaAttempts.empty()) ||
-         m.localCMatrix.size() != m.cmatrix.size() || m.cmatrix.size() != m.numberOfChainStates() ||
-         m.localFugacityRatio.size() != m.localCMatrix.size() + 1uz ||
-         !std::ranges::all_of(m.localFugacityRatio, [](double x) { return isFiniteValue(x) && x > 0.0; })))
+        (m.joint || (m.lambdaChain() && m.lambdaAttempts.empty()) || m.localCMatrix.size() != m.cmatrix.size() ||
+         m.cmatrix.size() != m.numberOfChainStates() || m.localFugacityRatio.size() != m.localCMatrix.size() + 1uz ||
+         !std::ranges::all_of(m.localFugacityRatio, positive)))
       throw std::runtime_error("TransitionMatrix: invalid local fugacity statistics");
+    if (!m.directCBMC.empty())
+    {
+      archive >> m.chainSquares >> m.directSquares;
+      if ((!m.chainSquares.empty() || !m.directSquares.empty()) &&
+          (m.chainSquares.size() != m.cmatrix.size() || m.directSquares.size() != m.directCBMC.size()))
+        throw std::runtime_error("TransitionMatrix: incompatible mixed pathway moments");
+    }
+    if (!m.directCBMC.empty() && !m.localCMatrix.empty())
+    {
+      archive >> m.directLocalFugacityRatio >> m.localDirectCBMC;
+      if (!m.lambdaChain() || ((!m.localDirectCBMC.empty() || !m.directLocalFugacityRatio.empty()) &&
+                               (m.localDirectCBMC.size() != m.directCBMC.size() ||
+                                m.directLocalFugacityRatio.size() != m.directCBMC.size() + 1uz ||
+                                !std::ranges::all_of(m.directLocalFugacityRatio, positive))))
+        throw std::runtime_error("TransitionMatrix: invalid local direct CBMC statistics");
+    }
   }
 
 #if DEBUG_ARCHIVE

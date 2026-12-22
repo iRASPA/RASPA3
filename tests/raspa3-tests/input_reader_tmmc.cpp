@@ -2418,6 +2418,17 @@ TEST(INPUT_READER_TMMC, parallel_adaptive_controls_and_decoupled_cbmc)
   EXPECT_TRUE(reader.tmmcAutomaticWindows);
   EXPECT_EQ(reader.tmmcNumberOfWindows, 4uz);
   EXPECT_EQ(reader.tmmcMinimumWalkersPerWindow, 2uz);
+  EXPECT_FALSE(reader.tmmcCombinePathways);
+  auto combined = input;
+  combined["TMMCCombinePathways"] = true;
+  TemporaryInput mixedInput(combined, "combined", workspace.path());
+  InputReader mixedReader(mixedInput.path().filename().string());
+  EXPECT_TRUE(mixedReader.tmmcCombinePathways);
+  auto pure = combined;
+  pure["Components"][0].erase("SwapProbability");
+  EXPECT_NE(refusalOf(pure, "pure_fractional", workspace.path()).find("TMMCCombinePathways"), std::string::npos);
+  combined["TMMCCombinePathways"] = 1;
+  EXPECT_NE(refusalOf(combined, "bad_combination", workspace.path()).find("TMMCCombinePathways"), std::string::npos);
   EXPECT_TRUE(reader.tmmcAdaptiveWalkers);
   EXPECT_FALSE(reader.tmmcTraceFractionalMolecule);
   EXPECT_DOUBLE_EQ(reader.tmmcFractionalIdentityExchangeFraction, 0.0);
