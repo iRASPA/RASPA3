@@ -71,6 +71,7 @@ export struct WHAMSettings
   std::size_t threads{0};  ///< Zero keeps one worker per replica.
   bool adaptiveLadder{true};
   bool optimizeLambda{true};
+  bool transitionMatrixLambda{true};
   bool vaporRoot{false};
   bool automaticProduction{false};
   std::optional<double> targetRelativeLoadingError;

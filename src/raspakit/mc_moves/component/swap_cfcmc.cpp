@@ -52,7 +52,8 @@ double3 lambdaHopTMMCPacc(const System& system, std::size_t selectedComponent, b
 
 std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC(RandomNumber& random, System& system,
                                                                           std::size_t selectedComponent,
-                                                                          bool insertionDisabled, bool deletionDisabled)
+                                                                          bool insertionDisabled, bool deletionDisabled,
+                                                                          LambdaTrial* trial)
 {
   std::chrono::steady_clock::time_point time_begin, time_end;
   Move::Types move = Move::Types::SwapCFCMC;
@@ -82,7 +83,9 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC(Random
     return lambda.delta * static_cast<double>(bin);
   };
   double maxChange = component.mc_moves_statistics.getMaxChange(move, 2);
-  std::make_signed_t<std::size_t> selectedNewBin = lambda.selectNewBin(random, maxChange);
+  std::make_signed_t<std::size_t> selectedNewBin = lambda.selectNewBin(random, trial ? 0.0 : maxChange);
+  // Register before any overlap or empty-box rejection. Both directions have probability 1/2.
+  if (trial) *trial = {oldBin, selectedNewBin > static_cast<int>(oldBin) ? 1 : -1, 0.0};
   if (recordsLambdaChain(system, selectedComponent, insertionDisabled, deletionDisabled))
   {
     const bool up = random.uniform() < 0.5;
@@ -420,6 +423,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC(Random
              polarizationDifference.potentialEnergy() + system.intraCoulombScalingEnergy(trialMolecule.second)),
         biasTerm);
     const double physicalPacc = acceptance.physical;
+    if (trial) trial->probability = std::min(1.0, physicalPacc);
     const double samplingPacc = acceptance.sampling;
 
     if (!system.tmmc.joint && system.tmmcTracks(selectedComponent) && system.tmmc.rejectOutOfBound && oldN >= system.tmmc.maxMacrostate)
@@ -808,6 +812,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC(Random
                 polarizationDifference.potentialEnergy() - system.intraCoulombScalingEnergy(oldFractionalMolecule))),
           biasTerm);
       const double physicalPacc = acceptance.physical;
+      if (trial) trial->probability = std::min(1.0, physicalPacc);
       const double samplingPacc = acceptance.sampling;
 
       if (!system.tmmc.joint && system.tmmcTracks(selectedComponent) && system.tmmc.rejectOutOfBound && oldN <= system.tmmc.minMacrostate)
@@ -1020,6 +1025,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC(Random
     const MC_Moves::BiasedAcceptance hopAcceptance = MC_Moves::biasedAcceptance(energyTerm, biasTerm);
     // The local reference rescales the raw ratio. Both matrices clip independently in updateMatrix.
     const double physicalPacc = hopAcceptance.physical;
+    if (trial) trial->probability = std::min(1.0, physicalPacc);
     const double tmmcBias = chain ? system.tmmc.biasFactor(oldN, oldN, newBin, oldBin) : 1.0;
     const double3 hopPacc =
         lambdaHopTMMCPacc(system, selectedComponent, insertionDisabled, deletionDisabled, newBin, oldBin, physicalPacc);

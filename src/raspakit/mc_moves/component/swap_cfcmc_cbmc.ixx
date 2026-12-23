@@ -3,6 +3,7 @@ module;
 export module mc_moves_swap_cfcmc_cbmc;
 
 import std;
+import mc_moves_acceptance;
 
 import double3;
 import randomnumbers;
@@ -25,6 +26,7 @@ export namespace MC_Moves
  * \param selectedComponent  Index of the selected component for the move (the molecule of a deletion is drawn inside).
  * \param insertionDisabled  Flag to disable insertion moves.
  * \param deletionDisabled   Flag to disable deletion moves.
+ * \param trial              Optional WHAM observation requesting a nearest-neighbor proposal.
  *
  * \return A pair containing an optional RunningEnergy and a double3 vector. The RunningEnergy is present if the move is
  * accepted. The double3 vector contains acceptance probabilities for different move types.
@@ -32,5 +34,6 @@ export namespace MC_Moves
 std::pair<std::optional<RunningEnergy>, double3> swapMove_CFCMC_CBMC(RandomNumber& random, System& system,
                                                                      std::size_t selectedComponent,
                                                                      bool insertionDisabled = false,
-                                                                     bool deletionDisabled = false);
+                                                                     bool deletionDisabled = false,
+                                                                     LambdaTrial* trial = nullptr);
 }  // namespace MC_Moves

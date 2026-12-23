@@ -52,7 +52,8 @@ double3 lambdaHopTMMCPacc(const System& system, std::size_t selectedComponent, b
 std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(RandomNumber& random, System& system,
                                                                                std::size_t selectedComponent,
                                                                                bool insertionDisabled,
-                                                                               bool deletionDisabled)
+                                                                               bool deletionDisabled,
+                                                                               LambdaTrial* trial)
 {
   // Initialize time points for performance measurement
   std::chrono::steady_clock::time_point time_begin, time_end;
@@ -89,7 +90,9 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
   double maxChange = component.mc_moves_statistics.getMaxChange(move, 2);
 
   // Select a new bin based on the maximum change
-  std::make_signed_t<std::size_t> selectedNewBin = lambda.selectNewBin(random, maxChange);
+  std::make_signed_t<std::size_t> selectedNewBin = lambda.selectNewBin(random, trial ? 0.0 : maxChange);
+  // Register before any overlap or empty-box rejection. Both directions have probability 1/2.
+  if (trial) *trial = {oldBin, selectedNewBin > static_cast<int>(oldBin) ? 1 : -1, 0.0};
   // A 2D (N, λ) collection matrix is a nearest-neighbour chain: jumps of more than one bin
   // would skip states and break the three-neighbor C recursion.
   if (recordsLambdaChain(system, selectedComponent, insertionDisabled, deletionDisabled))
@@ -389,6 +392,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
             system.beta * energyDifference.potentialEnergy(),
         biasTerm);
     const double physicalPacc = acceptance.physical;
+    if (trial) trial->probability = std::min(1.0, physicalPacc);
     const double samplingPacc = acceptance.sampling;
 
     // Retrieve bias from transition matrix
@@ -735,6 +739,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
                system.beta * (energyDifference.potentialEnergy() + polarizationDifference.potentialEnergy())),
           biasTerm);
       const double physicalPacc = acceptance.physical;
+      if (trial) trial->probability = std::min(1.0, physicalPacc);
       const double samplingPacc = acceptance.sampling;
 
       // Retrieve bias from transition matrix
@@ -961,6 +966,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
     const MC_Moves::BiasedAcceptance hopAcceptance = MC_Moves::biasedAcceptance(energyTerm, biasTerm);
     // The local reference rescales the raw ratio. Both matrices clip independently in updateMatrix.
     const double physicalPacc = hopAcceptance.physical;
+    if (trial) trial->probability = std::min(1.0, physicalPacc);
     const double tmmcBias = chain ? system.tmmc.biasFactor(oldN, oldN, newBin, oldBin) : 1.0;
     const double3 hopPacc =
         lambdaHopTMMCPacc(system, selectedComponent, insertionDisabled, deletionDisabled, newBin, oldBin, physicalPacc);

@@ -1728,8 +1728,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   };
   const bool histogram = simulationType == SimulationType::ReweightedHistogram;
   for (const char* key :
-       {"WHAMAdaptivePressureLadder", "WHAMOptimizeLambda", "WHAMEOSRoot", "WHAMTargetRelativeLoadingError",
-        "WHAMTargetRelativeBETAreaError", "WHAMMaximumProductionCycles"})
+       {"WHAMAdaptivePressureLadder", "WHAMOptimizeLambda", "WHAMLambdaBiasMethod", "WHAMEOSRoot",
+        "WHAMTargetRelativeLoadingError", "WHAMTargetRelativeBETAreaError", "WHAMMaximumProductionCycles"})
     if (!histogram && parsed_data.contains(key))
       throw std::runtime_error(std::format("[Input reader]: '{}' requires ReweightedHistogram", key));
   if (histogram && parsed_data.contains("NumberOfThreads")) wham.threads = positiveCount("NumberOfThreads");
@@ -1740,6 +1740,13 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     if (!parsed_data[key].is_boolean())
       throw std::runtime_error(std::format("[Input reader]: '{}' must be a boolean", key));
     *flag = parsed_data[key].get<bool>();
+  }
+  if (parsed_data.contains("WHAMLambdaBiasMethod"))
+  {
+    const auto& method = parsed_data["WHAMLambdaBiasMethod"];
+    if (method != "TransitionMatrix" && method != "WangLandau")
+      throw std::runtime_error("[Input reader]: WHAMLambdaBiasMethod must be TransitionMatrix or WangLandau");
+    wham.transitionMatrixLambda = method == "TransitionMatrix";
   }
   if (parsed_data.contains("WHAMEOSRoot"))
   {
@@ -8153,6 +8160,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::genera
     "WHAMAdaptivePressureLadder",
     "WHAMOptimizeLambda",
     "WHAMEOSRoot",
+    "WHAMLambdaBiasMethod",
     "WHAMTargetRelativeLoadingError",
     "WHAMTargetRelativeBETAreaError",
     "WHAMMaximumProductionCycles",

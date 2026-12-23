@@ -525,7 +525,8 @@ Move::Types MC_Moves::performRandomMovePreInitialization(RandomNumber& random, S
 
 Move::Types MC_Moves::performRandomMoveInitialization(RandomNumber& random, System& selectedSystem,
                                                       System& selectedSecondSystem, std::size_t selectedComponent,
-                                                      [[maybe_unused]] std::size_t& fractionalMoleculeSystem)
+                                                      [[maybe_unused]] std::size_t& fractionalMoleculeSystem,
+                                                      LambdaTrial* trial)
 {
   // pick move type from probabilities object
   Move::Types moveType = selectedSystem.components[selectedComponent].mc_moves_probabilities.sample(random);
@@ -1051,7 +1052,7 @@ Move::Types MC_Moves::performRandomMoveInitialization(RandomNumber& random, Syst
     case Move::Types::SwapCFCMC:
     {
       const auto [energyDifference, Pacc] =
-          MC_Moves::swapMove_CFCMC(random, selectedSystem, selectedComponent);
+          MC_Moves::swapMove_CFCMC(random, selectedSystem, selectedComponent, false, false, trial);
       if (energyDifference)
       {
         selectedSystem.runningEnergies += energyDifference.value();
@@ -1063,7 +1064,7 @@ Move::Types MC_Moves::performRandomMoveInitialization(RandomNumber& random, Syst
     case Move::Types::SwapCBCFCMC:
     {
       const auto [energyDifference, Pacc] =
-          MC_Moves::swapMove_CFCMC_CBMC(random, selectedSystem, selectedComponent);
+          MC_Moves::swapMove_CFCMC_CBMC(random, selectedSystem, selectedComponent, false, false, trial);
       if (energyDifference)
       {
         selectedSystem.runningEnergies += energyDifference.value();
@@ -1569,7 +1570,9 @@ Move::Types MC_Moves::performRandomMoveInitialization(RandomNumber& random, Syst
 
 Move::Types MC_Moves::performRandomMoveEquilibration(RandomNumber& random, System& selectedSystem,
                                                      System& selectedSecondSystem, std::size_t selectedComponent,
-                                                     std::size_t& fractionalMoleculeSystem, std::optional<Move::Types> selectedMove)
+                                                     std::size_t& fractionalMoleculeSystem,
+                                                     std::optional<Move::Types> selectedMove,
+                                                     LambdaTrial* trial)
 {
   // pick move type from probabilities object
   const Move::Types moveType = selectedMove ? *selectedMove
@@ -2096,7 +2099,7 @@ Move::Types MC_Moves::performRandomMoveEquilibration(RandomNumber& random, Syste
     case Move::Types::SwapCFCMC:
     {
       const auto [energyDifference, Pacc] =
-          MC_Moves::swapMove_CFCMC(random, selectedSystem, selectedComponent);
+          MC_Moves::swapMove_CFCMC(random, selectedSystem, selectedComponent, false, false, trial);
       if (energyDifference)
       {
         selectedSystem.runningEnergies += energyDifference.value();
@@ -2108,7 +2111,7 @@ Move::Types MC_Moves::performRandomMoveEquilibration(RandomNumber& random, Syste
     case Move::Types::SwapCBCFCMC:
     {
       const auto [energyDifference, Pacc] =
-          MC_Moves::swapMove_CFCMC_CBMC(random, selectedSystem, selectedComponent);
+          MC_Moves::swapMove_CFCMC_CBMC(random, selectedSystem, selectedComponent, false, false, trial);
       if (energyDifference)
       {
         selectedSystem.runningEnergies += energyDifference.value();

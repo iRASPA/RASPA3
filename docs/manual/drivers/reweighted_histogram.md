@@ -124,7 +124,7 @@ WHAM starts an automatic pressure ladder from the Henry and saturation
 scouts. With `"WHAMAdaptivePressureLadder"` enabled, WHAM uses swaps and
 integer loadings to place the interior replicas. For CFCMC with automatic
 equilibration, the first opportunity to move the ladder comes after a full
-equilibration interval with Wang–Landau sampling. Intermediate replicas can
+equilibration interval. Intermediate replicas can
 still be filling during initialization even when the top pressure appears
 equilibrated. CBMC and runs with a fixed equilibration length use the
 second half of initialization for their first placement.
@@ -147,9 +147,10 @@ replica is still filling. During automatic equilibration it can retry
 on weak overlap, with at most eight placements including any initial adjustment.
 It waits at least two check intervals between placements and reserves
 three intervals after the last move. Each change restarts the loading
-comparisons. Moved CFCMC replicas retain their learned lambda bias,
-clear its histogram and resume adaptation with a step of at least
-eight times the convergence threshold.
+comparisons. Moved CFCMC replicas retain their learned lambda bias and
+discard transition counts and stability checks from the old pressure.
+With Wang–Landau they clear their histogram and resume adaptation with a
+step of at least eight times the convergence threshold.
 
 Explicit grids and all production pressures stay fixed.
 `initialization.ladderRefinements` records each adjustment.
@@ -158,10 +159,42 @@ Explicit grids and all production pressures stay fixed.
 and fugacity of each replica. Replica filenames retain the initial pressures
 so that a restart appends to the same files.
 
-WHAM restart format 3 saves the loading histograms and exchange counts
-for the current interval. The reader also accepts format 1 (RASPA 3.1.0)
-and format 2. When resuming unfinished automatic equilibration from
-format 2, WHAM starts fresh overlap checks at the saved configuration.
+WHAM restart format 4 saves the bias method, transition matrices and
+stability checks together with the ladder statistics. Formats 1 (RASPA
+3.1.0), 2 and 3 resume with Wang–Landau. Unfinished automatic equilibration
+from format 2 starts fresh overlap checks at the saved configuration.
+
+## Learning the fractional bias
+
+By default, each WHAM replica trains its own one-dimensional transition
+matrix during initialization and equilibration. For a grand-canonical
+CFCMC or CB/CFCMC swap it proposes a step of one bin in either direction
+with equal probability. Insertion connects the last bin to the first and
+deletion reverses this link. Each direction accumulates the physical
+Metropolis probability before biasing, including rejected proposals.
+An impossible proposal contributes zero and counts as a trial.
+
+For neighboring bins \f$i,j\f$, the desired bias difference is
+\f$B_j-B_i=\ln(\bar P_{ji}/\bar P_{ij})\f$. Every 16 attempts per bin,
+WHAM fits these differences around the ring by weighted least squares.
+For each direction, support equals the sum of probabilities divided by
+the largest probability observed, or zero when all attempts fail.
+The smaller of the two directional supports gives the weight of the link.
+Links below two units of support are left free to absorb the closure
+error. Across those gaps a bounded correction favors less visited bins.
+Each update changes the relative bias between any two bins by at most
+two log units. Equilibration starts with the learned bias and fresh counts.
+
+Automatic equilibration requires a connected chain of links with at least
+32 trials and 16 units of support in each direction. One edge may be
+missing. Two consecutive bias comparisons must each show a change of at
+most 0.25 log units, measured as the range of the change across bins.
+Short loading intervals accumulate until there are at least four new
+proposals from each bin and enough attempts for a matrix update.
+`output.equilibration.lambdaMatrices` reports the final checks.
+Production freezes the bias and uses the ordinary swap proposal range.
+`"WHAMLambdaBiasMethod" : "WangLandau"` selects histogram adaptation
+during equilibration instead.
 
 ## Automatic run lengths
 

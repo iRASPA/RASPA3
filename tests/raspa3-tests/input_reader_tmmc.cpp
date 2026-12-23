@@ -926,6 +926,7 @@ TEST(INPUT_READER, wham_tolerance_defaults_and_accepts_override)
   input["WHAMAdaptivePressureLadder"] = false;
   input["WHAMOptimizeLambda"] = false;
   input["WHAMEOSRoot"] = "Vapor";
+  input["WHAMLambdaBiasMethod"] = "WangLandau";
   TemporaryInput temporaryOverride(std::move(input), "wham_tol_override", workspace.path());
   ScopedCurrentPath currentPath(workspace.path());
   InputReader reader(temporaryOverride.path().filename().string());
@@ -936,6 +937,7 @@ TEST(INPUT_READER, wham_tolerance_defaults_and_accepts_override)
   EXPECT_EQ(reader.wham.threads, 2uz);
   EXPECT_TRUE(reader.wham.vaporRoot);
   EXPECT_FALSE(reader.wham.optimizeLambda);
+  EXPECT_FALSE(reader.wham.transitionMatrixLambda);
   EXPECT_FALSE(reader.wham.adaptiveLadder);
   EXPECT_DOUBLE_EQ(reader.whamTolerance, 1.0e-5);
   EXPECT_EQ(reader.whamMaximumIterations, 500000uz);
@@ -2814,5 +2816,6 @@ TEST(INPUT_READER, wham_rejects_invalid_ladder_and_stopping_options)
   reject("WHAMAdaptivePressureLadder", "true");
   reject("WHAMOptimizeLambda", 0);
   reject("WHAMEOSRoot", "Liquid");
+  reject("WHAMLambdaBiasMethod", "invalid");
   reject("NumberOfThreads", 0);
 }

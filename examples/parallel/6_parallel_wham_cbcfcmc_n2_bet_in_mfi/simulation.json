@@ -18,6 +18,7 @@
 
   "WHAMAdaptivePressureLadder" : true,
   "WHAMOptimizeLambda" : true,
+  "WHAMLambdaBiasMethod" : "TransitionMatrix",
   "WHAMIterations" : 2000000,
   "WHAMMaximumProductionCycles" : 100000,
   "WHAMTargetRelativeBETAreaError" : 0.01,

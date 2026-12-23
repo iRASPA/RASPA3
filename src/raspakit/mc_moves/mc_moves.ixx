@@ -3,6 +3,7 @@ module;
 export module mc_moves;
 
 import std;
+import mc_moves_acceptance;
 
 import archive;
 import component;
@@ -81,7 +82,8 @@ Move::Types performRandomMovePreInitialization(RandomNumber& random, System& sel
 [[nodiscard]] bool maintainsCellList(Move::Types moveType);
 
 Move::Types performRandomMoveInitialization(RandomNumber& random, System& selectedSystem, System& selectedSecondSystem,
-                                            std::size_t selectedComponent, std::size_t& fractionalMoleculeSystem);
+                                            std::size_t selectedComponent, std::size_t& fractionalMoleculeSystem,
+                                            LambdaTrial* trial = nullptr);
 
 /**
  * \brief Performs a random Monte Carlo move on the selected system.
@@ -98,7 +100,9 @@ Move::Types performRandomMoveInitialization(RandomNumber& random, System& select
  * \param fractionalMoleculeSystem Reference to the system index holding the fractional molecule (used in CFCMC moves).
  */
 Move::Types performRandomMoveEquilibration(RandomNumber& random, System& selectedSystem, System& selectedSecondSystem,
-                                           std::size_t selectedComponent, std::size_t& fractionalMoleculeSystem, std::optional<Move::Types> selectedMove = std::nullopt);
+                                           std::size_t selectedComponent, std::size_t& fractionalMoleculeSystem,
+                                           std::optional<Move::Types> selectedMove = std::nullopt,
+                                           LambdaTrial* trial = nullptr);
 
 /**
  * \brief Performs a random Monte Carlo move during production runs, with statistics tracking.

@@ -12,6 +12,35 @@ import running_energy;
 import archive;
 import json;
 import isotherm_bet;
+import mc_moves_acceptance;
+
+/// One per thermodynamic state. Link k goes from bin k to (k+1) mod M.
+/// The final link includes the change in integer loading.
+export struct WHAMLambdaMatrix
+{
+  struct Direction
+  {
+    std::size_t trials{};
+    double sum{}, maximum{};
+    double support() const { return maximum > 0.0 ? sum / maximum : 0.0; }
+  };
+  struct Link
+  {
+    Direction forward, reverse;
+    double support() const { return std::min(forward.support(), reverse.support()); }
+  };
+  std::vector<Link> links;
+  std::size_t attempts{}, stableChecks{};
+  std::vector<double> previousBias;
+  std::vector<std::size_t> previousVisits;
+  double drift{};
+
+  explicit WHAMLambdaMatrix(std::size_t bins) : links(bins) {}
+  void record(const MC_Moves::LambdaTrial& trial, std::vector<double>& bias);
+  void update(std::vector<double>& bias) const;
+  void check(const std::vector<double>& bias);
+  bool ready() const { return stableChecks >= 2uz; }
+};
 
 /**
  * \brief Multithreaded replica-grid driver with multiple-histogram reweighting.
@@ -155,7 +184,7 @@ export struct ReweightedHistogram
   ReweightedHistogram(System templateSystem, std::vector<double> temperatures, std::vector<double> pressures,
                       ReweightedHistogramParameters parameters = {});
 
-  std::uint64_t versionNumber{3};  ///< v1 is RASPA 3.1.0, v2 adds automatic stopping, v3 adds ladder statistics.
+  std::uint64_t versionNumber{4};  ///< v1 is RASPA 3.1.0, v2 adds stopping, v3 ladder statistics, v4 lambda matrices.
 
   RandomNumber random;  ///< Random number generator (seeding + swap acceptance).
 
@@ -175,6 +204,7 @@ export struct ReweightedHistogram
   std::size_t productionEpochs{0}, successfulChecks{0};
   std::vector<std::vector<std::size_t>> ladderHistograms{};
   std::vector<std::size_t> lastPairAttempts{}, lastPairAccepted{};
+  std::vector<WHAMLambdaMatrix> lambdaMatrices{};
   void refinePressureLadder(std::size_t cycle = 0uz);
   void checkLoadingStationarity();
   bool checkProductionPrecision(std::size_t cycles);

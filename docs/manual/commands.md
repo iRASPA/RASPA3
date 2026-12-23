@@ -1423,16 +1423,16 @@ reported separately at the end of the simulation.
 
 -   `"NumberOfEquilibrationCycles" : integer` or `"auto"`\
     For Molecular Dynamics, the number of steps used to equilibrate the system
-    velocities before production starts. For Monte Carlo, and in particular
-    `CFCMC`, the equilibration phase is used to measure the biasing factors using
-    Wang-Landau estimation.
+    velocities before production starts. For Monte Carlo, equilibration
+    can estimate biasing factors for fractional molecules.
 
     With `"auto"` the equilibration ends when the bias has converged, checked
     every `"RescaleWangLandauEvery"` cycles, and at the latest after 1,000,000
     cycles. At the limit the driver warns and continues to production by
     default. With `"TMMCSharedBias"` enabled, it stops if any test is outstanding.
-    For `"MonteCarlo"` and `"ReweightedHistogram"` with CFCMC or CB/CFCMC moves
-    the Wang-Landau factor of a λ bias is then halved only when its λ histogram
+    For `"MonteCarlo"` and for `"ReweightedHistogram"` with
+    `"WHAMLambdaBiasMethod" : "WangLandau"`, the Wang-Landau factor
+    of a λ bias is then halved only when its λ histogram
     is flat, and has to reach `1e-5` for every λ bias. (With a number of cycles
     it is halved every `"RescaleWangLandauEvery"` cycles, flat or not.) For
     `"ParallelTMMC"`, each window qualifies by reaching `"TMMCWangLandauTarget"`
@@ -1580,13 +1580,22 @@ reported separately at the end of the simulation.
 -   `"WHAMAdaptivePressureLadder" : boolean`\
     Defaults to `true`. WHAM uses loading overlap and swap rates to adjust
     automatic single-temperature BET ladders. With automatic equilibration,
-    CFCMC waits for the first equilibration interval with Wang–Landau sampling.
+    CFCMC waits for the first full equilibration interval.
     Other runs use the second half of initialization for the first adjustment.
     Weak overlap can trigger further adjustments during automatic equilibration.
     Each adjustment requires at least 32 swap attempts per pair.
     WHAM makes at most eight adjustments, recorded in
     `initialization.ladderRefinements`. Endpoints, explicit grids and production
     pressures stay fixed. Disabling adjustment keeps the overlap checks active.
+
+-   `"WHAMLambdaBiasMethod" : "TransitionMatrix"` or `"WangLandau"`\
+    The default `"TransitionMatrix"` learns a separate λ bias at each WHAM
+    state point from nearest-neighbor CFCMC or CB/CFCMC swaps. Training starts
+    in initialization. Automatic equilibration requires a connected set of
+    measured transitions and two consecutive stable bias comparisons.
+    `"WangLandau"` uses the visit histogram during equilibration.
+    Both methods freeze the bias before production. This setting applies to
+    the WHAM replicas only. It leaves the BET occupancy scouts unchanged.
 
 -   `"WHAMOptimizeLambda" : boolean`\
     Defaults to `true`. BET uses equally spaced van der Waals coupling for a
