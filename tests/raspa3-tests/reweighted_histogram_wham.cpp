@@ -1137,6 +1137,83 @@ TEST(REWEIGHTED_HISTOGRAM_WHAM, automatic_precision_needs_two_complete_connected
   EXPECT_EQ(simulation.successfulChecks, 0uz);
 }
 
+TEST(REWEIGHTED_HISTOGRAM_WHAM, scout_sizes_ladder_independently_of_output_grid)
+{
+  NitrogenBETPressurePlan plan;
+  plan.lowestPressure = 0.0064;
+  plan.highestPressure = 101325.0;
+  plan.sizeWHAMLadder(0, 625);
+  ASSERT_EQ(plan.samplingPressures.size(), 56uz);
+  EXPECT_EQ(plan.samplingPressures.front(), plan.lowestPressure);
+  EXPECT_EQ(plan.samplingPressures.back(), plan.highestPressure);
+  EXPECT_TRUE(std::ranges::is_sorted(plan.samplingPressures));
+  plan.sizeWHAMLadder(0, 1500);
+  EXPECT_EQ(plan.samplingPressures.size(), 64uz);
+  plan.lowestPressure = 1.e4;
+  plan.sizeWHAMLadder(0, 625);
+  EXPECT_LT(plan.samplingPressures.size(), 56uz);
+  plan.sizeWHAMLadder(51, 625);
+  EXPECT_EQ(plan.samplingPressures.size(), 51uz);
+  EXPECT_EQ(plan.whamReweightingNumberOfPressures, 400uz);
+}
+
+TEST(REWEIGHTED_HISTOGRAM_WHAM, longer_loading_batches_preserve_overlap_cadence_and_restart)
+{
+  TemporaryDirectory workspace;
+  ScopedCurrentPath currentPath(workspace.path());
+  auto simulation = makeTwoStateDriver();
+  simulation.automaticEquilibration = true;
+  simulation.rescaleWangLandauEvery = 64;
+  simulation.numberOfEquilibrationCycles = 17 * 64;
+  simulation.setup();
+  simulation.autoExternalPressures = true;
+  auto& scout = simulation.nitrogenBETFillingCeiling.emplace();
+  scout.converged = true;
+  scout.meanOccupancy = 10000.0;  // Keep the filling gate closed.
+  simulation.runStage(ReweightedHistogram::SimulationStage::Equilibration, simulation.numberOfEquilibrationCycles);
+  const auto& report = simulation.outputJson.at("output").at("equilibration");
+  EXPECT_EQ(report.at("lastLoadingBatchCycles"), 128uz);
+  EXPECT_EQ(report.at("lastOverlap").at("cycle"), 17uz * 64uz);
+  EXPECT_EQ(simulation.stationaryChecks, 0uz);
+  {
+    std::ofstream stream("extended.bin", std::ios::binary);
+    Archive<std::ofstream> archive(stream);
+    archive << simulation;
+  }
+  auto restored = makeTwoStateDriver();
+  {
+    std::ifstream stream("extended.bin", std::ios::binary);
+    Archive<std::ifstream> archive(stream);
+    archive >> restored;
+  }
+  ASSERT_EQ(restored.loadingBatchSums, simulation.loadingBatchSums);
+  restored.loadingBatchSums.assign(2, std::vector<double>(8, 80.0));
+  restored.checkLoadingStationarity();
+  EXPECT_DOUBLE_EQ(restored.previousLoadingMeans.back(), 5.0);
+}
+
+TEST(REWEIGHTED_HISTOGRAM_WHAM, stationarity_accounts_for_persistent_phase_visits)
+{
+  auto simulation = makeTwoStateDriver();
+  simulation.rescaleWangLandauEvery = 80;
+  auto batch = [&](double lo, double hi, bool correlated)
+  {
+    simulation.loadingBatchSums.assign(2, std::vector<double>(8));
+    for (std::size_t k = 0; k < 8; ++k)
+      simulation.loadingBatchSums[1][k] = 10.0 * ((correlated ? k < 4 : k % 2 == 0) ? lo : hi);
+    simulation.checkLoadingStationarity();
+  };
+  batch(60, 100, true);
+  batch(100, 140, true);
+  batch(60, 100, true);
+  EXPECT_EQ(simulation.stationaryChecks, 2uz);
+  batch(180, 220, true);
+  EXPECT_EQ(simulation.stationaryChecks, 0uz);
+  batch(60, 100, false);
+  batch(100, 140, false);
+  EXPECT_EQ(simulation.stationaryChecks, 0uz);
+}
+
 TEST(REWEIGHTED_HISTOGRAM_WHAM, stationarity_rejects_empty_and_still_filling_high_pressure_replicas)
 {
   auto simulation = makeTwoStateDriver();

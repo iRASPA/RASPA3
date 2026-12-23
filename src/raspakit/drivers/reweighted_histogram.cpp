@@ -394,7 +394,7 @@ ReweightedHistogram::ReweightedHistogram(InputReader& reader)
 
   if (autoExternalPressures || autoReweightingPressureRange || autoMacroStateMaximum)
   {
-    const NitrogenBETAutoSetupResult betSetup =
+    NitrogenBETAutoSetupResult betSetup =
         applyNitrogenBETAutoSetup(templateSystem, temperatures.front(), reader.numberOfThreads, betScoutMaximumCycles,
                                   autoExternalPressures || autoReweightingPressureRange, autoMacroStateMaximum, false,
                                   wham.vaporRoot, wham.optimizeLambda);
@@ -402,6 +402,8 @@ ReweightedHistogram::ReweightedHistogram(InputReader& reader)
     nitrogenBETFillingCeiling = std::move(betSetup.fillingCeiling);
     if (autoExternalPressures && nitrogenBETPressurePlan.has_value())
     {
+      if (reader.whamNumberOfPressures)
+        nitrogenBETPressurePlan->sizeWHAMLadder(*reader.whamNumberOfPressures, templateSystem.tmmc.maxMacrostate);
       pressures = nitrogenBETPressurePlan->samplingPressures;
     }
     if (autoReweightingPressureRange && nitrogenBETPressurePlan.has_value())
@@ -706,6 +708,18 @@ namespace
 constexpr std::size_t loadingSubblocks = 8;
 std::size_t loadingInterval(std::size_t rescale) { return std::max(64uz, rescale); }
 
+// The checkpoint already stores the equilibration report and partial sums.
+// Older checkpoints always used one overlap interval per loading batch.
+std::size_t loadingBatchCycles(const nlohmann::json& report, std::size_t interval)
+{
+  if (!report.contains("loadingBatchCycles")) return interval;
+  const auto cycles = report.at("loadingBatchCycles").get<std::size_t>();
+  const auto multiple = cycles / interval;
+  if (cycles % interval || !std::has_single_bit(multiple) || multiple > 8uz)
+    throw std::runtime_error("Invalid WHAM loading batch duration in restart");
+  return cycles;
+}
+
 struct LoadingRange
 {
   std::size_t low{std::numeric_limits<std::size_t>::max()}, high{0};
@@ -994,6 +1008,8 @@ void ReweightedHistogram::refinePressureLadder(std::size_t cycle)
   outputJson["initialization"]["pressures"] = pressures;
   previousLoadingMeans.clear();
   previousLoadingVariances.clear();
+  for (auto& sums : loadingBatchSums) std::ranges::fill(sums, 0.0);
+  equilibration["loadingBatchCycles"] = loadingInterval(rescaleWangLandauEvery);
   stationaryChecks = 0;
   equilibration["stationaryChecks"] = 0;
   lastPairAttempts.clear();
@@ -1007,24 +1023,43 @@ void ReweightedHistogram::refinePressureLadder(std::size_t cycle)
 // correlations within each batch, and avoid a relative test at zero loading.
 void ReweightedHistogram::checkLoadingStationarity()
 {
-  const auto interval = loadingInterval(rescaleWangLandauEvery);
+  auto& report = outputJson["output"]["equilibration"];
+  const auto interval = loadingBatchCycles(report, loadingInterval(rescaleWangLandauEvery));
+  report["loadingBatchCycles"] = interval;
+  report["lastLoadingBatchCycles"] = interval;
   bool stable = previousLoadingMeans.size() == numberOfReplicas;
   previousLoadingMeans.resize(numberOfReplicas);
   previousLoadingVariances.resize(numberOfReplicas);
   for (std::size_t i = 0; i < numberOfReplicas; ++i)
   {
     auto& sums = loadingBatchSums[i];
-    double mean = 0.0, sumSquares = 0.0;
+    double mean = 0.0;
     for (std::size_t k = 0; k < loadingSubblocks; ++k)
     {
       const auto count = ((k + 1) * interval + loadingSubblocks - 1) / loadingSubblocks -
                          (k * interval + loadingSubblocks - 1) / loadingSubblocks;
-      const double value = sums[k] / static_cast<double>(count);
-      mean += value;
-      sumSquares += value * value;
+      sums[k] /= static_cast<double>(count);
+      mean += sums[k];
     }
     mean /= loadingSubblocks;
-    const double variance = std::max(0.0, sumSquares / loadingSubblocks - mean * mean) / (loadingSubblocks - 1);
+    // A coexistence replica can stay in one phase across several subblocks.
+    // Approximate positive serial correlation by an AR(1) process, with
+    // finite-batch pair counts. Never shrink the independent-block error.
+    double centered = 0.0, lag = 0.0;
+    for (std::size_t k = 0; k < loadingSubblocks; ++k)
+    {
+      const double deviation = sums[k] - mean;
+      centered += deviation * deviation;
+      if (k) lag += deviation * (sums[k - 1uz] - mean);
+    }
+    const double rho = centered > 0.0 ? std::clamp(lag / centered, 0.0, 1.0) : 0.0;
+    double inflation = 1.0, power = rho;
+    for (std::size_t k = 1; k < loadingSubblocks; ++k)
+    {
+      inflation += 2.0 * (1.0 - static_cast<double>(k) / loadingSubblocks) * power;
+      power *= rho;
+    }
+    const double variance = inflation * centered / (loadingSubblocks * (loadingSubblocks - 1uz));
     const double limit = std::max({0.25, 0.01 * mean, 3.0 * std::sqrt(variance + previousLoadingVariances[i])});
     if (std::abs(mean - previousLoadingMeans[i]) > limit) stable = false;
     // A chain that has never filled even once gives a spuriously exact zero.
@@ -1037,8 +1072,9 @@ void ReweightedHistogram::checkLoadingStationarity()
     std::ranges::fill(sums, 0.0);
   }
   stationaryChecks = stable ? stationaryChecks + 1 : 0uz;
-  outputJson["output"]["equilibration"]["stationaryChecks"] = stationaryChecks;
-  outputJson["output"]["equilibration"]["lastMeanLoadings"] = previousLoadingMeans;
+  report["stationaryChecks"] = stationaryChecks;
+  report["lastMeanLoadings"] = previousLoadingMeans;
+  report["lastLoadingMeanVariances"] = previousLoadingVariances;
 }
 
 bool ReweightedHistogram::equilibrationHasConverged() const
@@ -1197,6 +1233,7 @@ void ReweightedHistogram::setup()
   outputJson["initialization"]["hardwareInfo"] = HardwareInfo::jsonInfo();
   outputJson["initialization"]["units"] = Units::jsonStatus();
   outputJson["initialization"]["workerThreads"] = workerCount();
+  outputJson["initialization"]["numberOfPressures"] = numberOfPressures;
   outputJson["initialization"]["adaptivePressureLadder"] = wham.adaptiveLadder;
   outputJson["initialization"]["optimizeLambda"] = wham.optimizeLambda;
   if (lambdaMatrixBins(systems.front()))
@@ -1673,6 +1710,7 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
   // Even a short run needs two opportunities to meet the precision target.
   const auto epochs = autoProduction ? std::max(2uz, numberOfCycles / numberOfBlocks / 2000uz) : 1uz;
   const auto interval = loadingInterval(rescaleWangLandauEvery);
+  auto batchCycles = automatic ? loadingBatchCycles(outputJson["output"]["equilibration"], interval) : interval;
   const bool measureOverlap = automatic && numberOfTemperatures == 1uz && numberOfPressures > 1uz;
   // A v2 checkpoint has no overlap batch. Start its exchange counts at the
   // resume point and require fresh overlap checks for unfinished equilibration.
@@ -1733,12 +1771,28 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
       {
         for (std::size_t i = 0; i < lambdaMatrices.size(); ++i)
           lambdaMatrices[i].check(systems[i].components[systems[i].tmmcComponent()].lambdaGC.biasFactor);
-        checkLoadingStationarity();
+        const bool loadingDue = completedCycles % batchCycles == 0uz;
+        if (loadingDue) checkLoadingStationarity();
         if (measureOverlap) refinePressureLadder(completedCycles);
+        // Long-lived phase visits can span an entire batch. Double on
+        // aligned boundaries only, leaving room for three full batches.
+        // Overlap and lambda checks keep their original, faster cadence.
+        if (previousLoadingMeans.empty())
+          batchCycles = interval;  // A ladder move discarded any partial batch.
+        else if (loadingDue && !stationaryChecks && batchCycles / interval < 8uz &&
+                 (completedCycles / batchCycles) % 8uz == 0uz && (numberOfCycles - completedCycles) / batchCycles >= 6uz)
+        {
+          batchCycles *= 2uz;
+          outputJson["output"]["equilibration"]["loadingBatchCycles"] = batchCycles;
+          std::print(stream, "Equilibration cycle {}: increased WHAM loading batch to {} cycles.\n",
+                     completedCycles, batchCycles);
+        }
         if (!lambdaMatrices.empty())
           std::print(stream, "Equilibration cycle {}: lambda matrices ready {}/{}, stationary loading checks {}.\n",
                      completedCycles, std::ranges::count_if(lambdaMatrices, &WHAMLambdaMatrix::ready),
                      lambdaMatrices.size(), stationaryChecks);
+        // The last lambda matrix can qualify between loading batches.
+        // The overlap check above invalidates the streak on a gap or ladder move.
         if (equilibrationHasConverged())
         {
           numberOfEquilibrationCycles = completedCycles;
@@ -1814,7 +1868,7 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
                 if ((measureLadder && cycle >= warmupCycles) || (measureOverlap && !hasAnyFractionalMolecule(system)))
                   recordLoading(ladderHistograms[replicaId], system);
                 if (automatic)
-                  loadingBatchSums[replicaId][(cycle % interval) * loadingSubblocks / interval] +=
+                  loadingBatchSums[replicaId][(cycle % batchCycles) * loadingSubblocks / batchCycles] +=
                       static_cast<double>(system.numberOfIntegerMoleculesPerComponent[system.tmmcComponent()]);
 
                 // time-evolution properties (number of molecules, volume): sampled over all stages,

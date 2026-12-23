@@ -2642,6 +2642,33 @@ static nlohmann::json whamStoppingInput()
   return input;
 }
 
+TEST(INPUT_READER, wham_sampling_pressure_count_requires_an_automatic_ladder)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  auto input = whamStoppingInput();
+  auto read = [&]()
+  {
+    TemporaryInput file(input, "wham_count", workspace.path());
+    return InputReader(file.path().filename().string());
+  };
+  EXPECT_FALSE(read().whamNumberOfPressures);
+  input["WHAMNumberOfPressures"] = "auto";
+  EXPECT_THROW(read(), std::runtime_error);
+  input["Systems"][0]["ExternalPressures"] = "auto";
+  input["NumberOfThreads"] = 4;
+  EXPECT_EQ(read().whamNumberOfPressures, 0uz);
+  input["WHAMNumberOfPressures"] = 51;
+  auto reader = read();
+  EXPECT_EQ(reader.whamNumberOfPressures, 51uz);
+  EXPECT_EQ(reader.wham.threads, 4uz);
+  for (const auto& value : nlohmann::json::array({-1, 0, 1, 1.5, true, "51", nullptr}))
+  {
+    input["WHAMNumberOfPressures"] = value;
+    EXPECT_THROW(read(), std::runtime_error);
+  }
+}
+
 TEST(INPUT_READER, wham_independent_production_targets)
 {
   TemporaryDirectory workspace = makeTmmcWorkspace();

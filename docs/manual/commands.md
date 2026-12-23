@@ -1578,6 +1578,14 @@ reported separately at the end of the simulation.
     key is omitted, WHAM uses 400 points and TMMC uses 12 points per decade
     (at least 100).
 
+-   `"WHAMNumberOfPressures" : "auto"` or an integer of at least two\
+    Sets the number of simulated pressures per temperature for automatic
+    WHAM BET ladders. `"auto"` uses the filling ceiling and log pressure
+    span to choose 16–64 pressures. An explicit count overrides this range.
+    Omitting the key preserves the original 8–32 pressure selection.
+    `"NumberOfThreads"` limits concurrent workers. The output grid is
+    controlled separately by `"ReweightingNumberOfPressures"`.
+
 -   `"WHAMAdaptivePressureLadder" : boolean`\
     Defaults to `true`. WHAM uses loading overlap and swap rates to adjust
     automatic single-temperature BET ladders. With automatic equilibration,
@@ -1688,8 +1696,8 @@ reported separately at the end of the simulation.
     flag, `"ExternalPressures"` (WHAM) and `"ReweightingPressureRange"` may be
     `"auto"` or omitted: a Widom Henry coefficient of the empty framework
     places the bottom of the span at min(1 Pa, 10⁻³ n_Gurvich / K_H) and the
-    top at P0. `"NumberOfThreads"` then sizes the WHAM pressure ladder
-    (8–32 rungs) and caps the replica workers. WHAM then scouts occupancy
+    top at P0. `"WHAMNumberOfPressures"` can size this ladder independently
+    of the worker limit. WHAM then scouts occupancy
     at Langmuir θ = 0.1, 0.5, 0.9, fits Langmuir vs Langmuir–Freundlich vs Toth,
     and places rungs at equal Fisher overlap on a log-spaced skeleton (a point
     at least every two equal-log steps, at most two extras per interval). For WHAM,
@@ -1974,7 +1982,7 @@ reported separately at the end of the simulation.
     for those simulation types. Written as the string `"auto"` — only with
     `"SimulationType" : "ReweightedHistogram"` and `"ComputeBET" : true` — a
     log-spaced ladder is placed from the nitrogen Henry limit to P0 after the
-    system is built; `"NumberOfThreads"` sets the rung count (8–32). Occupancy
+    system is built. See `"WHAMNumberOfPressures"` for sizing. Occupancy
     is then scouted at Langmuir θ = 0.1, 0.5, 0.9; Langmuir vs Langmuir–Freundlich
     vs Toth is selected, and the same count is re-placed at equal Fisher overlap
     on a log-spaced skeleton (gap at most twice equal-log spacing, at most two

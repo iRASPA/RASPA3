@@ -308,7 +308,7 @@ TEST(TMMC_SHARED_BIAS, rebalance_compares_samples_per_crossing_after_timeout)
   EXPECT_NEAR(event.at("predictedWorkRatio").get<double>(), 14.0 / 11.0 * std::sqrt(892500.0 / 2370000.0), 1.e-12);
 }
 
-TEST(TMMC_SHARED_BIAS, stationary_retries_shift_either_wall_and_discard_old_helper_state)
+TEST(TMMC_SHARED_BIAS, repeated_timeouts_shift_either_wall_and_discard_old_helper_state)
 {
   ParallelTMMCParameters p;
   p.automaticWindows = p.automaticEquilibration = p.adaptiveWalkers = true;
@@ -341,9 +341,13 @@ TEST(TMMC_SHARED_BIAS, stationary_retries_shift_either_wall_and_discard_old_help
     }
     driver.scheduleEquilibrationHelpers(50000);
     ASSERT_EQ(driver.equilibrationHelpers.size(), 1uz);
+    fast.failedTests = 2;
     EXPECT_FALSE(driver.rebalanceWindows(slow, 50000));
-    test.stableIntervals = 2;
-    ASSERT_TRUE(driver.rebalanceWindows(slow, 50000));
+    fast.failedTests = 1;
+    test.refining = false;
+    ASSERT_EQ(test.stableIntervals, 0uz);
+    driver.updateSharedBias(50000);
+    ASSERT_EQ(driver.outputJson["output"]["tmmc"]["windowRebalances"].size(), 1uz);
     driver.scheduleEquilibrationHelpers(50000);
     EXPECT_TRUE(driver.equilibrationHelpers.empty());
     EXPECT_FALSE(fast.passed);
@@ -483,6 +487,55 @@ TEST(TMMC_RESTART_STATE, released_ceiling_repartitions_overpacked_windows_after_
       for (std::size_t k = 1; k < m.bias.size(); ++k) EXPECT_DOUBLE_EQ(m.bias[k] - m.bias[k - 1], 1.0);
     }
   }
+}
+
+TEST(TMMC_SHARED_BIAS, hybrid_ceiling_requires_reliable_tail_and_can_reverse_an_extension)
+{
+  ParallelTMMCParameters p;
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.numberOfWindows = 1;
+  p.numberOfEquilibrationCycles = 1000000;
+  ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.adaptiveCeiling = driver.ceilingFinalized = driver.denseScoutDone = true;
+  driver.ceilingFloor = 20;
+  driver.ceilingLimit = 28;
+  auto& scout = driver.nitrogenBETFillingCeiling.emplace();
+  scout.meanOccupancy = 5.0;
+  scout.saturationPressure = driver.referencePressure;
+  driver.windowTravelTests.resize(1);
+  driver.walkerJsons.resize(1);
+  auto& test = driver.windowTravelTests.front();
+  auto sample = [&](std::size_t cycle, double up)
+  {
+    auto& rows = driver.systems.front().tmmc.cmatrix;
+    const auto weight = static_cast<double>(cycle / 1000uz);
+    std::ranges::fill(rows, double3(100, 200 - up, up) * weight);
+    if (cycle <= 15000uz) rows[18] = double3(100, 195, 5);
+    driver.refineCeiling(cycle);
+  };
+  test.refining = true;
+  for (auto cycle = 5000uz; cycle <= 15000uz; cycle += 5000uz) sample(cycle, 100);
+  EXPECT_EQ(driver.unsafeCeilingChecks, 0uz);
+  test.passed = test.biasHeld = test.pooledBias = true;
+  EXPECT_FALSE(driver.equilibrationHasConverged());
+  test.passed = test.biasHeld = test.pooledBias = false;
+  test.refining = false;
+  sample(20000, 100);
+  EXPECT_EQ(driver.unsafeCeilingChecks, 0uz);
+  test.refining = true;
+  sample(25000, 100);
+  sample(30000, 100);
+  EXPECT_EQ(driver.unsafeCeilingChecks, 2uz);
+  sample(35000, 100);
+  ASSERT_EQ(driver.maxMacrostate, 24uz);
+  EXPECT_EQ(driver.ceilingFloor, 20uz);
+  test.refining = true;
+  sample(40000, 10);
+  sample(45000, 10);
+  EXPECT_EQ(driver.maxMacrostate, 20uz);
+  driver.resizeCeiling(24, 50000);
+  EXPECT_EQ(driver.ceilingFloor, 24uz);
 }
 
 TEST(TMMC_RESTART_STATE, adaptive_ceiling_rechecks_the_lambda_chain_across_a_checkpoint)

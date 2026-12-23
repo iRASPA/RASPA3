@@ -121,7 +121,20 @@ requested temperature activates the full \f$(N,U)\f$ calculation.
 ## Automatic BET ladders
 
 WHAM starts an automatic pressure ladder from the Henry and saturation
-scouts. With `"WHAMAdaptivePressureLadder"` enabled, WHAM uses swaps and
+scouts. Set `"WHAMNumberOfPressures": "auto"` to budget approximately
+one pressure interval per two units of estimated thermodynamic length.
+At constant temperature, integrating \f$\sqrt{\mathrm{Var}(N)}\f$ over
+log fugacity gives a length bounded by
+\f$\sqrt{\Delta\langle N\rangle\,\Delta\ln f}\f$. The sizing heuristic
+uses the box filling ceiling and log pressure span as proxies. It rounds
+\f$1+\sqrt{N_{\max}\ln(P_0/P_{\min})}/2\f$ up to a multiple of eight
+and clips the count to 16–64. A ceiling of 625 over 7.2 decades gives 56
+pressures per temperature. The overlap checks still determine whether
+the ladder connects. An integer selects an exact count. Omission retains
+the original thread-based sizing. The resolved count and worker limit
+are recorded in `initialization.numberOfPressures` and `initialization.workerThreads`.
+
+With `"WHAMAdaptivePressureLadder"` enabled, WHAM uses swaps and
 integer loadings to place the interior replicas. For CFCMC with automatic
 equilibration, the first opportunity to move the ladder comes after a full
 equilibration interval. Intermediate replicas can
@@ -200,8 +213,22 @@ during equilibration instead.
 
 Automatic equilibration compares successive loading batches across all
 replicas. Eight subblock means per batch estimate the uncertainty of the
-difference. The tolerance is the largest of three standard errors, 1% of the
+difference. For slow phase changes, WHAM estimates positive lag-one
+correlation \f$\rho\f$ between subblock means and multiplies each batch
+mean variance by \f$1+2\sum_{k=1}^{7}(1-k/8)\rho^k\f$. A constant batch
+retains zero variance. The latest variances appear in
+`output.equilibration.lastLoadingMeanVariances`.
+The tolerance is the largest of three standard errors, 1% of the
 current mean and 0.25 molecule. Two comparisons must pass in succession.
+If the streak is zero at a multiple of eight batch lengths, WHAM doubles
+the batch length up to eight times the original interval, provided three
+new batches fit before the cycle limit. Each pressure adjustment discards
+partial batches and restores the original interval. Checkpoints preserve
+the current duration in `output.equilibration.loadingBatchCycles` when
+extended. Overlap and lambda checks continue at the original cadence.
+Once two loading comparisons have passed, equilibration can finish at
+any such check. A gap, continued filling or a pressure adjustment resets
+the loading streak before WHAM decides whether to stop.
 The top pressure must show occupancy in at least one of the two batches.
 Fractional moves also require convergence of their lambda bias.
 

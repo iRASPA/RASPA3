@@ -1241,6 +1241,22 @@ bool rejectLangmuirExponent(const LinearSipsFit& sips, const LinearSipsFit& lang
 }
 }  // namespace
 
+void NitrogenBETPressurePlan::sizeWHAMLadder(std::size_t requested, std::size_t maximumLoading)
+{
+  if (requested == 1uz || !(lowestPressure > 0.0 && highestPressure > lowestPressure))
+    throw std::runtime_error("[WHAM]: pressure ladder requires at least two distinct positive pressures");
+  if (requested == 0uz)
+  {
+    // At fixed T, d<N>/d ln f = Var(N). Cauchy-Schwarz bounds the Fisher
+    // length by sqrt(delta N * delta ln f). Use the pressure span as a
+    // proxy and budget about two length units per interval, in groups of 8.
+    const double span = std::log(highestPressure) - std::log(lowestPressure);
+    const double length = std::sqrt(static_cast<double>(maximumLoading) * span);
+    requested = 8uz * static_cast<std::size_t>(std::clamp(std::ceil((1.0 + 0.5 * length) / 8.0), 2.0, 8.0));
+  }
+  samplingPressures = logSpacedPressures(lowestPressure, highestPressure, requested);
+}
+
 NitrogenBETPreIsothermFit fitNitrogenBETPreIsotherm(double henryCoefficientPerCell, double saturationLoadingPerCell,
                                                     double gurvichLoadingPerCell,
                                                     std::span<const SimulatedIsothermPoint> probes)

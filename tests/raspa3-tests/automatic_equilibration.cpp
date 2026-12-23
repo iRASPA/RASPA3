@@ -299,6 +299,55 @@ TEST(AUTOMATIC_EQUILIBRATION, reweighted_histogram_stops_when_every_replica_has_
   EXPECT_EQ(simulation.absoluteCycleOffset, 20uz + simulation.numberOfEquilibrationCycles + 200uz);
 }
 
+TEST(AUTOMATIC_EQUILIBRATION, wham_checks_lambda_readiness_between_loading_batches)
+{
+  ScopedScratch scratch("wham_intermediate_exit");
+  using Stage = ReweightedHistogram::SimulationStage;
+  for (bool connected : {true, false})
+  {
+    ReweightedHistogramParameters p;
+    p.numberOfBlocks = 2;
+    p.automaticEquilibration = true;
+    p.rescaleWangLandauEvery = 64;
+    p.numberOfEquilibrationCycles = 833;
+    p.writeBinaryRestartEvery = 0;
+    p.randomSeed = 42;
+    ReweightedHistogram run(makeSystem(Move::Types::SwapCBCFCMC), {300.0}, {5.e5, 1.e6}, p);
+    run.setup();
+    // Resume one cycle before an overlap check. The next loading check is at 1024.
+    run.simulationStage = Stage::Equilibration;
+    run.cyclesCompletedThisStage = 831;
+    run.outputJson["output"]["equilibration"]["loadingBatchCycles"] = 256uz;
+    run.stationaryChecks = 2;
+    run.previousLoadingMeans = {1.0, 1.0};
+    run.previousLoadingVariances = {0.0, 0.0};
+    run.ladderHistograms.assign(2, std::vector<std::size_t>{10000, 0});
+    if (!connected) run.ladderHistograms[1] = {0, 10000};
+    ASSERT_EQ(run.lambdaMatrices.size(), 2uz);
+    for (std::size_t i = 0; i < 2; ++i)
+    {
+      auto& matrix = run.lambdaMatrices[i];
+      auto& lambda = run.systems[i].components[0].lambdaGC;
+      lambda.WangLandauScalingFactor = 0.0;
+      for (int batch = 0; batch < 3; ++batch)
+      {
+        for (int repeat = 0; repeat < 32; ++repeat)
+          for (std::size_t bin = 0; bin < matrix.links.size(); ++bin)
+          {
+            matrix.record({bin, 1, 1.0}, lambda.biasFactor);
+            matrix.record({bin, -1, 1.0}, lambda.biasFactor);
+          }
+        if (batch < 2) matrix.check(lambda.biasFactor);
+      }
+      ASSERT_FALSE(matrix.ready());
+    }
+    run.runStage(Stage::Equilibration, p.numberOfEquilibrationCycles);
+    EXPECT_TRUE(std::ranges::all_of(run.lambdaMatrices, &WHAMLambdaMatrix::ready));
+    EXPECT_EQ(run.numberOfEquilibrationCycles, connected ? 832uz : 833uz);
+    EXPECT_EQ(run.stationaryChecks, connected ? 2uz : 0uz);
+  }
+}
+
 TEST(AUTOMATIC_EQUILIBRATION, parallel_tmmc_stops_when_every_window_has_converged)
 {
   for (const Move::Types swap : {Move::Types::SwapCBMC, Move::Types::SwapCBCFCMC})
@@ -560,8 +609,12 @@ TEST(AUTOMATIC_EQUILIBRATION, wham_pressure_changes_reset_only_moved_lambda_matr
     run.lambdaMatrices[i].record({1, 1, 0.5}, lambda.biasFactor);
     run.lambdaMatrices[i].check(lambda.biasFactor);
   }
+  run.loadingBatchSums.assign(4, std::vector<double>(8, 100.0));
+  run.outputJson["output"]["equilibration"]["loadingBatchCycles"] = 20000uz;
   run.refinePressureLadder(15000);
   ASSERT_NE(run.pressures, initial);
+  EXPECT_EQ(run.outputJson["output"]["equilibration"]["loadingBatchCycles"], run.rescaleWangLandauEvery);
+  for (const auto& sums : run.loadingBatchSums) EXPECT_EQ(std::accumulate(sums.begin(), sums.end(), 0.0), 0.0);
   for (std::size_t i = 0; i < 4; ++i)
   {
     const auto& lambda = run.systems[i].components[0].lambdaGC;

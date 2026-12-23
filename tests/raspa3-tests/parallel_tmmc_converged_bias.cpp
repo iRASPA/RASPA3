@@ -2122,10 +2122,21 @@ TEST(TMMC_HYBRID, ceiling_checks_are_independent_of_fast_bias_updates)
     std::ranges::fill(m.cmatrix, double3(1000000, 0, 1000000));
     driver.runStage(driver.simulationStage, limit);
     const auto& checks = driver.outputJson["output"]["tmmc"]["ceilingSafetyChecks"];
-    ASSERT_EQ(checks.size(), 3uz);
+    // After growth the upper limit can still contract, so safety checks
+    // continue on the new wall. The first three must still trigger growth.
+    ASSERT_GE(checks.size(), 3uz);
     EXPECT_EQ(checks[0]["cycle"], first);
     EXPECT_EQ(checks[1]["cycle"], first + 5000uz);
     EXPECT_EQ(checks[2]["cycle"], last);
+    EXPECT_EQ(checks[2]["unsafeChecks"], 3uz);
+    const auto& updates = driver.outputJson["output"]["tmmc"]["ceilingUpdates"];
+    ASSERT_EQ(updates.size(), 1uz);
+    EXPECT_EQ(updates[0]["cycle"], last);
+    for (std::size_t i = 3; i < checks.size(); ++i)
+    {
+      EXPECT_EQ(checks[i]["maximum"], 12uz);
+      EXPECT_EQ(checks[i]["cycle"].get<std::size_t>() % 5000uz, 0uz);
+    }
     EXPECT_EQ(driver.maxMacrostate, 12uz);
   }
 }

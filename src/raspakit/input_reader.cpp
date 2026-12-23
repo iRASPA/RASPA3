@@ -1159,7 +1159,8 @@ const std::set<std::string_view> integerValuedKeys = {
       "SamplePolymerChainsEvery", "SampleRDFEvery", "SampleReweightingEvery", "SampleTrajectoryEvery",
       "SampleVACFEvery", "SampleVolumeEvolutionEvery", "StartingBead", "TMMCUpdateEvery", "TMMCMinimumWalkersPerWindow", "TMMCMaximumProductionCycles", "TMMCNumberOfWalkers", "TerminationEvents",
       "ThermostatChainLength", "TrajectoriesPerConfiguration", "UpperLimitNumberOfMoleculesHistogram",
-      "WHAMIterations", "WhamMaximumIterations", "WriteBinaryRestartEvery", "WriteConventionalRDFEvery",
+      "WHAMIterations", "WHAMNumberOfPressures", "WhamMaximumIterations", "WriteBinaryRestartEvery",
+      "WriteConventionalRDFEvery",
       "WriteDensityGridEvery", "WriteEndToEndACFEvery", "WriteEnergyHistogramEvery", "WriteLammpsDataEvery",
       "WriteMSDEvery", "WriteMoleculeBackboneEvery", "WriteMoleculePropertiesEvery", "WriteMoleculeShapeEvery",
       "WriteNumberOfMoleculesEvolutionEvery", "WriteNumberOfMoleculesHistogramEvery", "WritePolymerChainsEvery",
@@ -1736,7 +1737,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   };
   const bool histogram = simulationType == SimulationType::ReweightedHistogram;
   for (const char* key :
-       {"WHAMAdaptivePressureLadder", "WHAMOptimizeLambda", "WHAMLambdaBiasMethod", "WHAMEOSRoot",
+       {"WHAMNumberOfPressures", "WHAMAdaptivePressureLadder", "WHAMOptimizeLambda", "WHAMLambdaBiasMethod", "WHAMEOSRoot",
         "WHAMTargetRelativeLoadingError", "WHAMTargetRelativeBETAreaError", "WHAMMaximumProductionCycles"})
     if (!histogram && parsed_data.contains(key))
       throw std::runtime_error(std::format("[Input reader]: '{}' requires ReweightedHistogram", key));
@@ -1748,6 +1749,17 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     if (!parsed_data[key].is_boolean())
       throw std::runtime_error(std::format("[Input reader]: '{}' must be a boolean", key));
     *flag = parsed_data[key].get<bool>();
+  }
+  if (histogram && parsed_data.contains("WHAMNumberOfPressures"))
+  {
+    if (jsonIsAuto(parsed_data["WHAMNumberOfPressures"]))
+      whamNumberOfPressures = 0uz;
+    else
+    {
+      whamNumberOfPressures = positiveCount("WHAMNumberOfPressures");
+      if (*whamNumberOfPressures < 2uz)
+        throw std::runtime_error("[Input reader]: WHAMNumberOfPressures must be at least two or 'auto'");
+    }
   }
   if (parsed_data.contains("WHAMLambdaBiasMethod"))
   {
@@ -7905,6 +7917,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                         "'ExternalTemperatures' and 'ExternalPressures' (sorted lists)\n"));
       }
     }
+    if (whamNumberOfPressures && !autoExternalPressures)
+      throw std::runtime_error("[Input reader]: WHAMNumberOfPressures requires automatic ExternalPressures");
     if (!autoExternalPressures &&
         parallelTemperingTemperatures.size() * parallelTemperingPressures.size() < 2)
     {
@@ -8166,6 +8180,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::genera
     "ReweightingTemperatures",
     "ReweightingPressureRange",
     "ReweightingNumberOfPressures",
+    "WHAMNumberOfPressures",
     "WHAMAdaptivePressureLadder",
     "WHAMOptimizeLambda",
     "WHAMEOSRoot",

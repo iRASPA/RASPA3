@@ -99,6 +99,9 @@ export constexpr std::size_t nitrogenBETHenryInsertions = 200000;
 /// Henry-based nitrogen BET pressure placement: sampling ladder (WHAM) and reweighting span (WHAM and TMMC).
 export struct NitrogenBETPressurePlan
 {
+  /// Set the sampling count after scouting. Zero requests automatic sizing from the box occupancy and log span.
+  void sizeWHAMLadder(std::size_t requested, std::size_t maximumLoading);
+
   double henryCoefficientPerCell{0.0};  ///< Molecules per crystallographic unit cell per Pa.
   double packingCapacity{0.0};          ///< Gurvich packing n = V_cell / v_L [molecules / cell].
   double lowestPressure{1.0};           ///< min(1 Pa, 10^{-3} n_Gurvich / K_H).

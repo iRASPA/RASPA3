@@ -190,6 +190,7 @@ export struct InputReader
   /// True when the input file set 'ReweightingNumberOfPressures' explicitly.
   bool reweightingNumberOfPressuresSpecified{false};
   WHAMSettings wham{};
+  std::optional<std::size_t> whamNumberOfPressures;  ///< Unset uses legacy sizing, zero requests scout-based sizing.
   /// Reweighted histogram: WHAM free-energy iteration tolerance (max |Δg_i|).
   double whamTolerance{1.0e-6};
   /// Reweighted histogram: maximum WHAM free-energy iterations (pooled and per-block).
