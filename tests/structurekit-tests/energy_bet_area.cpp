@@ -837,3 +837,201 @@ TEST(energy_bet_area, the_window_of_a_classical_isotherm_holds_the_monolayer_pre
   EXPECT_NEAR(fit.monolayerCapacity, nMono, 1.0e-6 * nMono);
   EXPECT_NEAR(fit.cConstant, C, 1.0e-6 * C);
 }
+
+// Local short NJW Ar WHAM-CBMC run at 87.302 K, seed 712611. The saved
+// loadings cover indices 126..329 of 400 log-spaced pressures from 1 Pa
+// to P0. The step cuts through every sixfold interval near the maximum.
+// The dilute tail is straighter still, but fails the monolayer checks.
+TEST(energy_bet_area, njw_finds_the_short_post_step_window_despite_a_flat_peak)
+{
+  constexpr double loading[] = {
+      4.4840131, 4.5705688, 4.6575393, 4.7449072, 4.8326557, 4.9207682, 5.0092276, 5.0980166, 5.1871169,
+      5.2765094, 5.3661741, 5.4560901, 5.5462357, 5.6365888, 5.727127, 5.817828, 5.9086701, 5.9996326,
+      6.0906963, 6.1818438, 6.2730601, 6.364333, 6.4556535, 6.547016, 6.6384188, 6.7298642, 6.8213587,
+      6.9129129, 7.0045421, 7.0962654, 7.1881064, 7.2800926, 7.3722554, 7.4646295, 7.557253, 7.6501666,
+      7.7434138, 7.8370397, 7.9310913, 8.0256167, 8.1206645, 8.2162837, 8.3125232, 8.4094312, 8.5070552,
+      8.6054414, 8.7046349, 8.804679, 8.9056156, 9.0074851, 9.1103262, 9.2141767, 9.3190731, 9.4250517,
+      9.5321482, 9.6403991, 9.7498416, 9.8605146, 9.972459, 10.085719, 10.20034, 10.316374, 10.433876,
+      10.552904, 10.673521, 10.795795, 10.919798, 11.045604, 11.173291, 11.302939, 11.43463, 11.568447,
+      11.704474, 11.842794, 11.983494, 12.126659, 12.272376, 12.420736, 12.571834, 12.725767, 12.882641,
+      13.042566, 13.205661, 13.372046, 13.541845, 13.715181, 13.892168, 14.072913, 14.257502, 14.445996,
+      14.638432, 14.834811, 15.035104, 15.239254, 15.447176, 15.658777, 15.873959, 16.092637, 16.314756,
+      16.540299, 16.769302, 17.001858, 17.238119, 17.478289, 17.722614, 17.971366, 18.224824, 18.483252,
+      18.746886, 19.015917, 19.290485, 19.570683, 19.856567, 20.148181, 20.445581, 20.748872, 21.058241,
+      21.373988, 21.696548, 22.026511, 22.364616, 22.711749, 23.068914, 23.437202, 23.817744, 24.211663,
+      24.620016, 25.043741, 25.483608, 25.940184, 26.413814, 26.904646, 27.412683, 27.937907, 28.480453,
+      29.04087, 29.620435, 30.221534, 30.848035, 31.505567, 32.201544, 32.944659, 33.743619, 34.605142,
+      35.532134, 36.524691, 37.589096, 38.762931, 40.165909, 42.071759, 44.904043, 48.86499, 53.290538,
+      57.067608, 59.840338, 61.942004, 63.735198, 65.390493, 66.938033, 68.3534, 69.612486, 70.711232,
+      71.663168, 72.489924, 73.213609, 73.853143, 74.423461, 74.936047, 75.39982, 75.821898, 76.208157,
+      76.563569, 76.892415, 77.198399, 77.484729, 77.754162, 78.00905, 78.251384, 78.482826, 78.704752,
+      78.918286, 79.124342, 79.323655, 79.516817, 79.704308, 79.886527, 80.063821, 80.236504, 80.404884,
+      80.569277, 80.730021, 80.887486, 81.042082, 81.194262, 81.344518, 81.493383, 81.641426, 81.789238,
+      81.93743, 82.086616, 82.237398, 82.390356, 82.546024, 82.704873,
+  };
+  constexpr double mass = 112.0 * (28.0855 + 2.0 * 15.999);
+  constexpr double crossSection = 14.2;
+  for (const double tilt : {0.0, 0.003, -0.003})
+  {
+    SCOPED_TRACE(tilt);
+    std::vector<IsothermPoint> points;
+    for (std::size_t i = 0; i < std::size(loading); ++i)
+    {
+      const double x = std::pow(101325.0, static_cast<double>(i + 126) / 399.0 - 1.0);
+      points.push_back({x, loading[i] * (1.0 + tilt * std::tanh((x - 0.07) / 0.02))});
+    }
+    const auto fit = BETSurfaceArea::fromIsotherm(points, mass, 9059.4, crossSection, 47.5, WindowReading::Points,
+                                                 false, 91.89);
+    EXPECT_FALSE(fit.plateauReading);
+    EXPECT_GT(fit.rSquared, 0.997);
+    EXPECT_GT(fit.windowLow, 0.038);
+    EXPECT_LT(fit.windowHigh, 0.08);
+    EXPECT_GE(fit.windowHigh / fit.windowLow, 1.8);
+    EXPECT_LT(fit.windowHigh / fit.windowLow, 2.0);
+    // The negative tilt moves the maximum to 0.0701. Two more points on
+    // the flat peak suffice to recover a consistent post-step window.
+    EXPECT_TRUE(fit.monolayerPressureConsistent);
+    EXPECT_NEAR(fit.gravimetricArea, 996.0, 7.0);
+    if (tilt < 0.0) EXPECT_DOUBLE_EQ(fit.windowHigh, points[309 - 126].relativePressure);
+    if (tilt == 0.0)
+    {
+      EXPECT_DOUBLE_EQ(fit.windowLow, points[289 - 126].relativePressure);
+      EXPECT_DOUBLE_EQ(fit.windowHigh, points[310 - 126].relativePressure);
+      EXPECT_NEAR(fit.cConstant, 209.85, 0.02);
+      EXPECT_NEAR(fit.rSquared, 0.99906451, 1.e-7);
+
+      // Sample every fourth pressure with each possible grid offset.
+      // The post-step window spans only seven samples on these grids.
+      for (std::size_t offset = 0; offset < 4; ++offset)
+      {
+        SCOPED_TRACE(offset);
+        std::vector<IsothermPoint> sparse;
+        for (std::size_t i = offset; i < points.size(); i += 4) sparse.push_back(points[i]);
+        const auto coarse = BETSurfaceArea::fromIsotherm(sparse, mass, 9059.4, crossSection, 47.5,
+                                                         WindowReading::Points, false, 91.89);
+        EXPECT_TRUE(coarse.monolayerPressureConsistent);
+        EXPECT_GT(coarse.windowLow, 0.038);
+        EXPECT_NEAR(coarse.gravimetricArea, fit.gravimetricArea, 0.025 * fit.gravimetricArea);
+      }
+    }
+    const auto fixed = BETSurfaceArea::fromIsothermFixedWindow(points, mass, 9059.4, fit.windowLow, fit.windowHigh,
+                                                               crossSection, 47.5, 91.89);
+    EXPECT_NEAR(fixed.monolayerCapacity, fit.monolayerCapacity, 1.e-9);
+  }
+}
+
+// Repeated observations belong to the same pressure. They must neither
+// satisfy the minimum count nor be split at the boundaries of a refit.
+TEST(energy_bet_area, sampled_window_requires_five_distinct_pressures_and_a_sufficient_span)
+{
+  for (std::size_t count : {4uz, 5uz})
+    for (double ratio : {1.79, 1.81})
+    {
+      std::vector<IsothermPoint> points;
+      for (std::size_t i = 0; i < count; ++i)
+      {
+        const double x = 0.075 * std::pow(ratio, static_cast<double>(i) / static_cast<double>(count - 1));
+        points.push_back({x, 10.0 * 81.0 * x / ((1.0 - x) * (1.0 + 80.0 * x))});
+      }
+      points.push_back(points.back());
+      std::ranges::reverse(points);
+      const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
+      EXPECT_EQ(fit.monolayerPressureConsistent, count == 5 && ratio >= 1.8);
+      EXPECT_NEAR(fit.monolayerCapacity, 10.0, 1.e-10);
+    }
+}
+
+// Both pockets give exact BET lines. The second has fewer points, but
+// wins when it spans a wider pressure ratio. Equal ratios favor the first.
+TEST(energy_bet_area, sampled_window_breaks_ties_by_pressure_ratio_then_distinct_count)
+{
+  for (const auto &[high, wider] : {std::pair{0.125, false}, std::pair{std::nextafter(0.125, 1.0), false},
+                                   std::pair{0.125 * (1.0 + 2.e-12), true}, std::pair{0.15625, true}})
+  {
+    std::vector<IsothermPoint> points;
+    const auto addLine = [&](double low, double upper, int count, double capacity, double c)
+    {
+      for (int i = 0; i < count; ++i)
+      {
+        const double x = std::lerp(low, upper, static_cast<double>(i) / (count - 1));
+        points.push_back({x, capacity * c * x / ((1.0 - x) * (1.0 + (c - 1.0) * x))});
+      }
+    };
+    addLine(0.015625, 0.03125, 7, 10.0, 1681.0);
+    addLine(0.0625, high, 5, 40.0, 81.0);
+    const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
+    EXPECT_TRUE(fit.monolayerPressureConsistent);
+    EXPECT_DOUBLE_EQ(fit.windowLow, wider ? 0.0625 : 0.015625);
+    EXPECT_DOUBLE_EQ(fit.windowHigh, wider ? high : 0.03125);
+  }
+}
+
+// ERS geometry. A ratio of 1.78 at the penultimate point becomes 1.845
+// at the last one. A small change in the highest ordinate must not clip it.
+TEST(energy_bet_area, a_flat_peak_admits_the_next_pressure_until_a_real_drop)
+{
+  for (const double change : {-0.011, -0.001, 0.001})
+  {
+    std::vector<IsothermPoint> points;
+    for (int i = 0; i < 10; ++i)
+    {
+      const double x = 0.05404 * std::pow(0.09617 / 0.05404, i / 9.0);
+      points.push_back({x, 40.0 * 136.0 * x / ((1.0 - x) * (1.0 + 135.0 * x))});
+    }
+    const double peak = points.back().moleculesPerCell * (1.0 - points.back().relativePressure);
+    points.push_back({0.09970, peak * (1.0 + change) / (1.0 - 0.09970)});
+    const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, 14.2, 47.5);
+    EXPECT_EQ(fit.monolayerPressureConsistent, change >= -0.01);
+    if (change >= -0.01)
+    {
+      EXPECT_DOUBLE_EQ(fit.windowHigh, 0.09970);
+      EXPECT_NEAR(fit.monolayerCapacity, 40.0, 0.15);
+    }
+  }
+}
+
+TEST(energy_bet_area, a_curved_window_can_pass_the_pressure_check_but_is_only_an_estimate)
+{
+  std::vector<IsothermPoint> points;
+  for (int i = 0; i <= 4; ++i)
+  {
+    const double t = i / 4.0;
+    const double x = 0.03 * std::pow(0.10 / 0.03, t);
+    points.push_back({x, 140.0 * (1.0 - 0.24 * std::pow(1.0 - t, 8)) / (1.0 - x)});
+  }
+  const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, 14.2, 47.5);
+  EXPECT_FALSE(fit.plateauReading);
+  EXPECT_NEAR(fit.rSquared, 0.98476, 0.00001);
+  EXPECT_GT(fit.monolayerCapacity, points[3].moleculesPerCell);
+  EXPECT_LT(fit.monolayerCapacity, points[4].moleculesPerCell);
+  EXPECT_NEAR(1.0 / (1.0 + std::sqrt(fit.cConstant)), 0.08842, 0.2 * 0.08842);
+  EXPECT_FALSE(fit.monolayerPressureConsistent);
+}
+
+// Two pockets with no fully consistent window. Both contain their fitted
+// capacities. The dilute one has the straighter line but misses the observed
+// monolayer pressure by over 300%, compared with about 20% for the second pocket.
+TEST(energy_bet_area, the_fallback_penalizes_a_dilute_pockets_pressure_mismatch)
+{
+  std::vector<IsothermPoint> points;
+  const auto addPocket = [&](double low, double high, double scale, double rise, double step)
+  {
+    for (int i : {0, 3, 8, 9, 10})
+    {
+      const double t = i / 10.0;
+      const double x = low * std::pow(high / low, t);
+      const double g = scale * (1.0 - rise * (1.0 - t) + step * std::max(0.0, (i - 8) / 2.0));
+      points.push_back({x, g / (1.0 - x)});
+    }
+  };
+  addPocket(0.0001, 0.0012, 15.0, 0.05, 0.07);
+  points.push_back({0.02, 16.10});
+  addPocket(0.03, 0.10, 115.0, 0.15, 0.15);
+  points.push_back({0.25, 158.0});
+  const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, 14.2, 47.5);
+  EXPECT_FALSE(fit.plateauReading);
+  EXPECT_FALSE(fit.monolayerPressureConsistent);
+  EXPECT_DOUBLE_EQ(fit.windowLow, 0.03);
+  EXPECT_DOUBLE_EQ(fit.windowHigh, 0.10);
+  EXPECT_NEAR(fit.monolayerCapacity, 145.97, 0.01);
+}

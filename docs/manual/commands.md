@@ -1642,6 +1642,34 @@ reported separately at the end of the simulation.
     it to the combined output. The same isotherm is also fit to the
     finite-layer (n-layer / BDDT) BET equation (\(n_m\), \(C\), integer \(n\)),
     reported next to the classical line in the text and JSON (`finiteLayer`).
+
+    The classical fit searches contiguous intervals with at least five distinct
+    positive relative pressures and a high-to-low pressure ratio of at least
+    1.8. The search first considers intervals through the maximum of
+    \(n(1-x)\) in the BET region. Within each interval, \(n(1-x)\) may
+    drop by at most 1% from its running maximum to allow for sampling noise.
+    The fit requires a positive intercept, a nonnegative slope and a
+    monolayer capacity no larger than the saturation loading.
+
+    A qualifying window needs \(R^2 \ge 0.99\) and all four Rouquerol
+    criteria. The isotherm must reach the fitted monolayer within the interval, and
+    \(1/(1+\sqrt C)\) must agree with that pressure to within 20%.
+    If no window qualifies by the peak, the search extends one pressure
+    at a time until a window qualifies, stopping before the first drop
+    of more than 1% below the peak. No interval extends beyond \(x=P/P_0=0.30\).
+    The highest \(R^2\) wins. Ties favor a wider pressure ratio and then
+    more distinct pressures.
+
+    If no window qualifies, the fallback maximizes \(R^2-g^2-e^2\).
+    Here \(g\) is the distance from \(n_m\) to the interval's loading
+    range divided by \(n_m\) (zero inside the range). The pressure error
+    \(e=|1/(1+\sqrt C)-x_m|/x_m\) uses the first crossing of \(n_m\)
+    on the full isotherm, interpolated in log pressure. Only if no
+    candidate has an observable crossing does the fallback omit this
+    error term. Sparse data can yield a fit over the whole
+    rising region. Check `monolayerPressureConsistent` in the JSON before
+    interpreting an area. A value of `false` flags a fallback estimate.
+
     `"ComputeBTE"` is accepted as an alias. With this
     flag, `"ExternalPressures"` (WHAM) and `"ReweightingPressureRange"` may be
     `"auto"` or omitted: a Widom Henry coefficient of the empty framework

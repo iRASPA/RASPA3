@@ -142,8 +142,8 @@ void writeNitrogenBETSummary(std::ostream& stream, const BETSurfaceArea& bet, co
   else if (!bet.monolayerPressureConsistent && bet.monolayerCapacity > 0.0)
   {
     std::print(stream,
-               "{}    the window meets Rouquerol's criteria 1 and 2 only: no window as straight meets 3 and 4\n"
-               "{}    (the monolayer pressure inside the window and equal to 1/(sqrt(C)+1) within 20%)\n",
+               "{}    No window meets all four Rouquerol criteria with r² ≥ 0.99. Treat this area as an estimate.\n"
+               "{}    The monolayer pressure must lie inside the window and agree with 1/(sqrt(C)+1) within 20%.\n",
                indent, indent);
   }
   if (gravimetricAreaError.has_value())
@@ -202,7 +202,7 @@ void writeNitrogenBETTable(std::ostream& stream, const BETSurfaceArea& bet, cons
                bet.rSquared);
     if (!bet.monolayerPressureConsistent)
     {
-      std::print(stream, "# the window meets Rouquerol's criteria 1 and 2 only: no window as straight holds the monolayer pressure\n");
+      std::print(stream, "# Estimate only. No window meets all four Rouquerol criteria with r² ≥ 0.99.\n");
     }
   }
   std::print(stream, "# column 5 is 1 inside the fitted window (the points the BET line is read from)\n");

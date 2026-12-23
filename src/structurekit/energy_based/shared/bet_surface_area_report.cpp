@@ -256,7 +256,7 @@ void BETSurfaceArea::run(const EnergyBackend &backend, const PairInteractions &i
                                                geometry.neighbours);
   BETSurfaceArea latticeFit =
       BETSurfaceArea::fromIsotherm(std::move(lattice.isotherm), framework.mass, framework.unitCell.volume,
-                                   nitrogenCrossSection, nitrogenLiquidVolume);
+                                   nitrogenCrossSection, nitrogenLiquidVolume, WindowReading::Model);
 
   this->gravimetricArea = latticeFit.gravimetricArea;
   this->volumetricArea = latticeFit.volumetricArea;

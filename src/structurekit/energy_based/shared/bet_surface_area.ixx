@@ -140,17 +140,14 @@ export GeometricSites geometricAdsorptionSites(std::span<const SheetPatch> patch
 export GeometricSites fieldAdsorptionSites(const WellField &field,
                                            double packingDistance = nitrogenPackingDistance);
 
-// What the Rouquerol window is read off. An isotherm arrives as points, and read off the points alone the window turns
-// on where they happen to fall: its ceiling is one of them, and each candidate window is fitted to whichever of them
-// lie inside it, so the same isotherm tabulated at other pressures gives another area, by two per cent on silicalite.
-// Read off the curve through the points, the ceiling is the maximum of n(1-x) between them and every window is fitted
-// to the curve at the same places within itself, and the area is that of the isotherm. That is for an isotherm that is
-// a curve, a solved or a modelled one. A sampled one has noise on its plateau that a maximum taken between three of
-// its points would follow, which is what the ceiling of the other reading is guarded against, and it keeps that one.
+// Sampled isotherms use contiguous windows of observed pressures. The
+// NLDFT curve uses interpolation in log pressure. Model preserves the
+// pressure ranges used to calibrate the site and lattice models.
 export enum class WindowReading
 {
   Points,
-  Curve
+  Curve,
+  Model
 };
 
 export struct BETSurfaceArea
@@ -191,7 +188,7 @@ export struct BETSurfaceArea
   bool plateauReading{false};
   // Set when the window meets all four of Rouquerol's criteria: besides a rising n(1-x) and a positive C, the
   // pressure at which the isotherm holds the monolayer lies in the window and agrees with 1 / (sqrt(C) + 1) to
-  // within 20%. Unset, no window as straight did, and the area is from one that meets the first two.
+  // within 20%. Sampled windows also need R² >= 0.99. Whole-rise and plateau estimates leave this flag unset.
   bool monolayerPressureConsistent{false};
 
   std::vector<IsothermPoint> isotherm;
