@@ -103,6 +103,35 @@ std::string combinedOutput()
 
 }  // namespace
 
+TEST(TMMC_HYBRID, programmatic_default_respects_schedule_and_bias_overrides)
+{
+  auto p = makeParameters();
+  auto check = [&](bool hybrid, bool shared)
+  {
+    ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
+    EXPECT_EQ(driver.hybridTM, hybrid);
+    EXPECT_EQ(driver.sharedBias, shared);
+  };
+  check(false, false);
+  p.automaticWindows = true;
+  check(false, false);
+  p.automaticWindows = false;
+  p.automaticEquilibration = true;
+  check(false, false);
+  p.automaticWindows = true;
+  check(true, true);
+  p.sharedBias = false;
+  check(false, false);
+  p.hybridTM = true;
+  EXPECT_THROW(check(true, false), std::runtime_error);
+  p.sharedBias.reset();
+  check(true, true);
+  p.hybridTM = false;
+  check(false, false);
+  p.sharedBias = true;
+  check(false, true);
+}
+
 TEST(PARALLEL_TMMC_SEEDS, consecutive_runs_do_not_share_walker_streams)
 {
   auto parameters = makeParameters();
@@ -387,7 +416,9 @@ TEST(TMMC_SHARED_BIAS, cooperative_parents_become_distinct_tested_production_win
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_shared_production"));
   auto p = makeParameters();
-  p.automaticWindows = p.automaticEquilibration = p.sharedBias = true;
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.sharedBias = true;
+  p.hybridTM = false;
   p.minimumWalkersPerWindow = 2;
   p.numberOfWindows = 2;
   p.numberOfThreads = 2;
@@ -432,7 +463,9 @@ TEST(TMMC_SHARED_BIAS, retains_both_ceiling_lanes_until_the_last_tail_check)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_shared_ceiling"));
   auto p = makeParameters();
-  p.automaticWindows = p.automaticEquilibration = p.sharedBias = true;
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.sharedBias = true;
+  p.hybridTM = false;
   p.numberOfWindows = 2;
   p.minimumWalkersPerWindow = 1;
   p.numberOfEquilibrationCycles = 40000;
@@ -454,7 +487,9 @@ TEST(TMMC_SHARED_BIAS, stable_ceiling_releases_tail_early_and_children_inherit_t
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_shared_inherited_bias"));
   auto p = makeParameters();
-  p.automaticWindows = p.automaticEquilibration = p.sharedBias = true;
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.sharedBias = true;
+  p.hybridTM = false;
   p.numberOfEquilibrationCycles = 40000;
   ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
   driver.setup();
@@ -487,7 +522,9 @@ TEST(TMMC_SHARED_BIAS, pooled_pass_freezes_the_tested_bias_without_claiming_the_
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_shared_pooled_production"));
   auto p = makeParameters();
-  p.automaticWindows = p.automaticEquilibration = p.sharedBias = true;
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.sharedBias = true;
+  p.hybridTM = false;
   p.numberOfWindows = 1;
   p.numberOfEquilibrationCycles = 40000;
   p.rescaleWangLandauEvery = 1000;
@@ -510,7 +547,9 @@ TEST(TMMC_SHARED_BIAS, no_production_with_an_untested_final_bias)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_shared_untested"));
   auto p = makeParameters();
-  p.automaticWindows = p.automaticEquilibration = p.sharedBias = true;
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.sharedBias = true;
+  p.hybridTM = false;
   p.numberOfEquilibrationCycles = 500;
   p.rescaleWangLandauEvery = 25;
   p.requiredWindowCrossings = 1000000;
@@ -605,6 +644,7 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, independent_replicas_split_in_place_and_keep_
   auto parameters = makeParameters();
   parameters.automaticWindows = true;
   parameters.automaticEquilibration = true;
+  parameters.hybridTM = false;
   parameters.minimumWalkersPerWindow = 2;
   ParallelTMMC simulation(makeSwappingSystem(), {300.0, 320.0}, parameters);
   simulation.setup();
@@ -983,6 +1023,7 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, slow_dense_links_receive_a_narrower_window)
   ScopedCurrentPath scratch(scratchDirectory("tmmc_dense_split"));
   auto parameters = makeParameters();
   parameters.automaticWindows = parameters.automaticEquilibration = true;
+  parameters.hybridTM = false;
   parameters.numberOfEquilibrationCycles = 10000;
   for (bool fractional : {false, true})
   {
@@ -1015,6 +1056,7 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, fractional_split_moves_the_cut_to_keep_couple
   ScopedCurrentPath scratch(scratchDirectory("tmmc_fractional_cut"));
   auto parameters = makeParameters();
   parameters.automaticWindows = parameters.automaticEquilibration = true;
+  parameters.hybridTM = false;
   parameters.numberOfEquilibrationCycles = 4000;
   ParallelTMMC simulation(makeSwappingSystem(0, true), {300.0}, parameters);
   simulation.setup();
@@ -1088,6 +1130,7 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, slow_children_split_again_with_fixed_replica_
   ScopedCurrentPath scratch(scratchDirectory("tmmc_recursive"));
   auto parameters = makeParameters();
   parameters.automaticWindows = parameters.automaticEquilibration = true;
+  parameters.hybridTM = false;
   parameters.numberOfWindows = 4;
   parameters.minimumWalkersPerWindow = 2;
   parameters.numberOfEquilibrationCycles = 5000;
@@ -1202,6 +1245,7 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, fractional_windows_subdivide_during_equilibra
   ScopedCurrentPath scratch(scratchDirectory("tmmc_recursive_run"));
   auto parameters = makeParameters();
   parameters.automaticWindows = parameters.automaticEquilibration = true;
+  parameters.hybridTM = false;
   parameters.numberOfWindows = 4;
   parameters.minimumWalkersPerWindow = 2;
   parameters.numberOfEquilibrationCycles = 2400;
@@ -1233,6 +1277,7 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, uneven_split_and_donation_preserve_replica_gr
   ScopedCurrentPath scratch(scratchDirectory("tmmc_transfer"));
   auto parameters = makeParameters();
   parameters.automaticWindows = parameters.automaticEquilibration = true;
+  parameters.hybridTM = false;
   parameters.numberOfWindows = 4;
   parameters.minimumWalkersPerWindow = 2;
   parameters.numberOfEquilibrationCycles = 5000;
@@ -1514,7 +1559,7 @@ TEST(TMMC_HYBRID, coverage_and_bounded_fallback_release_parent_windows)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_early_split"));
   auto p = makeParameters();
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   p.numberOfEquilibrationCycles = 1000000;
   for (int mode = 0; mode < 3; ++mode)
   {
@@ -1546,7 +1591,7 @@ TEST(TMMC_HYBRID, uneven_split_targets_the_fraction_of_groups_on_each_side)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_cost_split"));
   auto p = makeParameters();
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.adaptiveWalkers = true;
+  p.automaticWindows = p.automaticEquilibration = p.adaptiveWalkers = true;
   p.numberOfWindows = 4;
   p.numberOfEquilibrationCycles = 1000000;
   auto system = makeSwappingSystem();
@@ -1576,7 +1621,7 @@ TEST(TMMC_HYBRID, balanced_split_requires_room_for_both_children_and_overlap)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_tight_split"));
   auto p = makeParameters();
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   p.numberOfEquilibrationCycles = 1000000;
   for (const auto groups : {14uz, 15uz, 16uz})
   {
@@ -1604,7 +1649,7 @@ TEST(TMMC_HYBRID, balanced_split_prepares_wide_children_and_pins_helpers_until_t
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_balanced"));
   auto p = makeParameters();
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.adaptiveWalkers = true;
+  p.automaticWindows = p.automaticEquilibration = p.adaptiveWalkers = true;
   p.numberOfEquilibrationCycles = 1000000;
   for (bool fractional : {false, true})
   {
@@ -1684,7 +1729,7 @@ TEST(TMMC_HYBRID, singleton_exploration_is_bounded_between_bias_updates)
   p.numberOfWindows = 1;
   p.numberOfEquilibrationCycles = 1000000;
   p.tmmcUpdateEvery = 10000;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   auto system = makeSwappingSystem();
   system.tmmc.maxMacrostate = 158;
   ParallelTMMC driver(system, {300.0}, p);
@@ -1710,7 +1755,7 @@ TEST(TMMC_HYBRID, late_exploration_retains_gain_and_preserves_segment_slopes)
   ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_late_exploration"));
   auto p = makeParameters();
   p.numberOfWindows = 1;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
   driver.setup();
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
@@ -1745,7 +1790,7 @@ TEST(TMMC_HYBRID, stalled_exploration_lifts_only_the_undersampled_side)
 {
   auto p = makeParameters();
   p.numberOfWindows = 1;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   p.numberOfEquilibrationCycles = 1000000;
   p.windowTestCycles = 10000;
   ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
@@ -1783,7 +1828,7 @@ TEST(TMMC_HYBRID, failed_crossing_reopens_a_link_in_a_fully_supported_chain)
   auto p = makeParameters();
   p.numberOfWindows = 1;
   p.windowTestCycles = 1;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
   driver.setup();
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
@@ -1812,7 +1857,7 @@ TEST(TMMC_HYBRID, recovery_keeps_pushing_until_other_links_are_ready)
   auto p = makeParameters();
   p.numberOfWindows = 1;
   p.windowTestCycles = 1;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
   driver.setup();
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
@@ -1852,7 +1897,7 @@ TEST(TMMC_HYBRID, partial_travel_extends_a_single_frozen_test_then_requalifies_w
   p.numberOfWindows = 1;
   p.windowTestCycles = 10;
   p.numberOfEquilibrationCycles = 100000;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   ParallelTMMC driver(makeSwappingSystem(4), {300.0}, p);
   driver.setup();
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
@@ -1928,7 +1973,7 @@ TEST(TMMC_HYBRID, fractional_deadline_scales_with_chain_length_and_caps_retry_cr
     p.numberOfWindows = 1;
     p.windowTestCycles = 10;
     p.numberOfEquilibrationCycles = 100000;
-    p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+    p.automaticWindows = p.automaticEquilibration = true;
     auto system = makeSwappingSystem(0, true, 10);
     system.tmmc.maxMacrostate = width;
     ParallelTMMC driver(system, {300.0}, p);
@@ -1957,7 +2002,7 @@ TEST(TMMC_HYBRID, second_fractional_retry_can_complete_four_slow_crossings)
   auto p = makeParameters();
   p.numberOfWindows = 1;
   p.numberOfEquilibrationCycles = 500000;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   auto system = makeSwappingSystem(0, true, 10);
   system.tmmc.maxMacrostate = 4;
   ParallelTMMC driver(system, {300.0}, p);
@@ -1994,7 +2039,7 @@ TEST(TMMC_HYBRID, passed_ceiling_exchanges_only_before_the_neighbour_freezes)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_ceiling_exchange"));
   auto p = makeParameters();
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   p.swapEvery = 1;
   auto methane = makeSwappingSystem(0, true, 10);
   methane.tmmc.minMacrostate = 3;  // Grow both configurations into the overlap.
@@ -2029,7 +2074,7 @@ TEST(TMMC_HYBRID, idle_slots_can_help_unsplit_parents_but_never_held_tests)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_parent_helpers"));
   auto p = makeParameters();
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.adaptiveWalkers = true;
+  p.automaticWindows = p.automaticEquilibration = p.adaptiveWalkers = true;
   p.numberOfWindows = p.numberOfThreads = 4;
   p.numberOfEquilibrationCycles = 1000000;
   ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
@@ -2058,7 +2103,7 @@ TEST(TMMC_HYBRID, ceiling_checks_are_independent_of_fast_bias_updates)
     auto p = makeParameters();
     p.numberOfWindows = 1;
     p.numberOfEquilibrationCycles = limit;
-    p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+    p.automaticWindows = p.automaticEquilibration = true;
     p.requiredWindowCrossings = 1000000;
     p.tmmcUpdateEvery = 8 * 103;  // Pool every 103 cycles, off the 5000-cycle grid.
     p.writeBinaryRestartEvery = 0;
@@ -2249,7 +2294,7 @@ TEST(TMMC_LOCAL_FUGACITY, production_uses_corrected_local_slopes_and_frozen_bias
   ScopedCurrentPath scratch(scratchDirectory("tmmc_local_production_seeds"));
   auto p = makeParameters();
   p.numberOfWindows = 1;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   p.localFugacity = p.localFugacityRefinement = true;
   auto system = makeSwappingSystem();
   auto& moves = system.components.front().mc_moves_probabilities;

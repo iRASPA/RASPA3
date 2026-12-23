@@ -152,9 +152,11 @@ Placement and relaxation do not contribute to equilibration statistics.
 
 ### Hybrid transition-matrix bias
 
-To compare with the default Wang–Landau method, add the following settings
-to a ParallelTMMC input. Keep the pressure grid and reservoir model the
-same in both runs.
+ParallelTMMC defaults to HybridTM when windows and equilibration are
+both automatic. A fixed window count, a fixed equilibration length or
+`"TMMCSharedBias": false` selects Wang–Landau when the method is omitted.
+To compare the two methods, set `"TMMCBiasMethod": "WangLandau"` and
+keep the pressure grid and reservoir model unchanged.
 
 ```json
 {
@@ -169,6 +171,14 @@ same in both runs.
   "ParallelTemperingSwapEvery": 500
 }
 ```
+
+The C++ constructor uses the same defaults. Set both
+`ParallelTMMCParameters::automaticWindows` and `automaticEquilibration`
+to `true` and leave `hybridTM` and `sharedBias` unset to select HybridTM.
+These two overrides are `std::optional<bool>`. Set `hybridTM = false`
+to select Wang–Landau and optionally `sharedBias = true` to pool its
+transition counts. The constructed driver's `hybridTM` and `sharedBias`
+fields hold the resolved booleans.
 
 HybridTM implies shared bias. Its stages apply to integer CBMC and to the
 entire fractional chain. Initialization counts are discarded in both methods.
@@ -433,7 +443,8 @@ Its local ratios are estimated again at the end of equilibration.
 ### Sharing the bias during equilibration
 
 Set `TMMCSharedBias` to `true` to learn from every walker covering the
-same transition at the same temperature. The default is `false`.
+same transition at the same temperature. HybridTM enables sharing
+automatically. Wang–Landau defaults to independent biases.
 For example, use these settings in a single-temperature `ParallelTMMC` input.
 
 ```json
@@ -1064,9 +1075,9 @@ also reports `frozenDirectWeight`, the applied `directWeight` and
 Wang-Landau halves its step when a window's histogram is flat.
 `"NumberOfEquilibrationCycles" : "auto"` ends equilibration once every
 window qualifies and passes an end-to-end test, or after 1,000,000 cycles.
-By default, qualification requires `"TMMCWangLandauTarget"` (default `1e-4`).
-With `TMMCSharedBias` enabled, a complete, stable pooled estimate can also
-qualify the window as described above. In the test the bias of the window
+HybridTM uses the pooled stability checks described above. Wang–Landau
+checks `"TMMCWangLandauTarget"` (default `1e-4`). With sharing enabled,
+a complete, stable pooled estimate can also qualify a Wang–Landau window. In the test the bias of the window
 is held fixed, as in production, and the walker has to go from one end of the
 window to the other four times. For a fractional chain, only visits at
 the decoupled bin count at either endpoint. HybridTM uses the bounded

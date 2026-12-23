@@ -179,7 +179,9 @@ TEST(TMMC_RESTART_STATE, reweighted_histogram_restores_the_bet_auto_setup_state)
 TEST(TMMC_SHARED_BIAS, only_a_confirmed_sharp_plateau_tightens_the_initial_windows)
 {
   ParallelTMMCParameters p;
-  p.automaticWindows = p.automaticEquilibration = p.sharedBias = true;
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.sharedBias = true;
+  p.hybridTM = false;
   p.numberOfWindows = 16;
   for (const double highMean : {143.5, 139.0, 120.0})
   {
@@ -212,7 +214,7 @@ TEST(TMMC_SHARED_BIAS, only_a_confirmed_sharp_plateau_tightens_the_initial_windo
 TEST(TMMC_SHARED_BIAS, auto_walkers_respect_the_tightened_floor_and_thread_budget)
 {
   ParallelTMMCParameters p;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   p.numberOfWindows = p.numberOfThreads = 4;
   auto system = makeSystem(Move::Types::SwapCBCFCMC);
   system.tmmc.maxMacrostate = 1500;
@@ -240,7 +242,7 @@ TEST(TMMC_SHARED_BIAS, auto_walkers_respect_the_tightened_floor_and_thread_budge
 TEST(TMMC_SHARED_BIAS, contraction_balances_the_last_two_unqualified_windows_once)
 {
   ParallelTMMCParameters p;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.adaptiveWalkers = true;
+  p.automaticWindows = p.automaticEquilibration = p.adaptiveWalkers = true;
   p.numberOfWindows = 2;
   auto system = makeSystem(Move::Types::SwapCBMC, 16);
   system.tmmc.maxMacrostate = 29;
@@ -275,7 +277,7 @@ TEST(TMMC_SHARED_BIAS, contraction_balances_the_last_two_unqualified_windows_onc
 TEST(TMMC_SHARED_BIAS, rebalance_compares_samples_per_crossing_after_timeout)
 {
   ParallelTMMCParameters p;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.adaptiveWalkers = true;
+  p.automaticWindows = p.automaticEquilibration = p.adaptiveWalkers = true;
   p.numberOfWindows = 2;
   p.numberOfEquilibrationCycles = 1000000;
   p.requiredWindowCrossings = 4;
@@ -309,7 +311,7 @@ TEST(TMMC_SHARED_BIAS, rebalance_compares_samples_per_crossing_after_timeout)
 TEST(TMMC_SHARED_BIAS, stationary_retries_shift_either_wall_and_discard_old_helper_state)
 {
   ParallelTMMCParameters p;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.adaptiveWalkers = true;
+  p.automaticWindows = p.automaticEquilibration = p.adaptiveWalkers = true;
   p.numberOfWindows = 2;
   p.numberOfEquilibrationCycles = 1000000;
   for (const bool upper : {false, true})
@@ -366,7 +368,9 @@ TEST(TMMC_SHARED_BIAS, stationary_retries_shift_either_wall_and_discard_old_help
 TEST(TMMC_SHARED_BIAS, pooled_contraction_requires_a_connected_declining_tail_and_time_to_requalify)
 {
   ParallelTMMCParameters p;
-  p.automaticWindows = p.automaticEquilibration = p.sharedBias = true;
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.sharedBias = true;
+  p.hybridTM = false;
   p.numberOfWindows = 2;
   p.numberOfEquilibrationCycles = 100000;
   ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
@@ -407,7 +411,9 @@ TEST(TMMC_SHARED_BIAS, pooled_contraction_requires_a_connected_declining_tail_an
 TEST(TMMC_RESTART_STATE, released_ceiling_repartitions_overpacked_windows_after_two_fresh_pooled_checks)
 {
   ParallelTMMCParameters p;
-  p.automaticWindows = p.automaticEquilibration = p.sharedBias = true;
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.sharedBias = true;
+  p.hybridTM = false;
   p.numberOfWindows = 4;
   p.numberOfEquilibrationCycles = 1000000;
   for (const auto swap : {Move::Types::SwapCBMC, Move::Types::SwapCBCFCMC})
@@ -486,6 +492,7 @@ TEST(TMMC_RESTART_STATE, adaptive_ceiling_rechecks_the_lambda_chain_across_a_che
   parameters.minimumWalkersPerWindow = 2;
   parameters.automaticWindows = true;
   parameters.automaticEquilibration = true;
+  parameters.hybridTM = false;
   parameters.randomSeed = 123;
   ParallelTMMC driver(makeSystem(), {300.0}, parameters);
   driver.nitrogenBETPressurePlan = makePlan();
@@ -552,6 +559,7 @@ TEST(TMMC_RESTART_STATE, cbmc_ceiling_normalizes_rows_inside_each_window_and_sur
   parameters.minimumWalkersPerWindow = 2;
   parameters.automaticWindows = true;
   parameters.automaticEquilibration = true;
+  parameters.hybridTM = false;
   parameters.randomSeed = 123;
   ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, parameters);
   driver.nitrogenBETPressurePlan = makePlan();
@@ -623,6 +631,7 @@ static void checkDenseScoutVeto(Move::Types swap)
   parameters.minimumWalkersPerWindow = 2;
   parameters.automaticWindows = true;
   parameters.automaticEquilibration = true;
+  parameters.hybridTM = false;
   parameters.randomSeed = 123;
   parameters.betScoutMaximumCycles = 1000;  // One block cannot establish a plateau.
   ParallelTMMC driver(std::move(system), {300.0}, parameters);
@@ -673,7 +682,9 @@ TEST(TMMC_SHARED_BIAS, complete_fresh_stable_chain_qualifies_but_still_requires_
   {
     ParallelTMMCParameters p;
     p.numberOfWindows = 1;
-    p.automaticWindows = p.automaticEquilibration = p.sharedBias = true;
+    p.automaticWindows = p.automaticEquilibration = true;
+    p.sharedBias = true;
+    p.hybridTM = false;
     ParallelTMMC driver(makeSystem(move), {300.0}, p);
     driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
     driver.windowTravelTests.resize(1);
@@ -732,7 +743,9 @@ TEST(TMMC_SHARED_BIAS, ceiling_requires_two_supported_safe_lanes_across_restart)
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 2;
-  p.automaticWindows = p.automaticEquilibration = p.sharedBias = true;
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.sharedBias = true;
+  p.hybridTM = false;
   p.numberOfEquilibrationCycles = 1000000;
   ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
   driver.nitrogenBETPressurePlan = makePlan();
@@ -797,7 +810,9 @@ TEST(TMMC_SHARED_BIAS, pools_counts_before_logs_per_temperature_without_overwrit
   ParallelTMMCParameters p;
   p.numberOfWindows = 1;
   p.minimumWalkersPerWindow = 2;
-  p.automaticWindows = p.automaticEquilibration = p.sharedBias = true;
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.sharedBias = true;
+  p.hybridTM = false;
   auto system = makeSystem(Move::Types::SwapCBMC);
   system.tmmc.minMacrostate = 3;
   ParallelTMMC driver(std::move(system), {300.0, 320.0}, p);
@@ -846,7 +861,9 @@ TEST(TMMC_SHARED_BIAS, missing_measurements_cannot_qualify_a_window_for_testing)
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 1;
-  p.automaticWindows = p.automaticEquilibration = p.sharedBias = true;
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.sharedBias = true;
+  p.hybridTM = false;
   ParallelTMMC driver(makeSystem(), {300.0}, p);
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
   driver.windowTravelTests.resize(1);
@@ -866,7 +883,9 @@ TEST(TMMC_SHARED_BIAS, fractional_links_use_directional_trials_and_ignore_outwar
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 2;
-  p.automaticWindows = p.automaticEquilibration = p.sharedBias = true;
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.sharedBias = true;
+  p.hybridTM = false;
   ParallelTMMC driver(makeSystem(Move::Types::SwapCBCFCMC), {300.0}, p);
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
   driver.windowTravelTests.resize(2);
@@ -906,7 +925,7 @@ TEST(TMMC_HYBRID, pooled_slopes_then_fresh_refinement_and_frozen_restart)
   {
     ParallelTMMCParameters p;
     p.numberOfWindows = 1;
-    p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.vaporRoot = true;
+    p.automaticWindows = p.automaticEquilibration = p.vaporRoot = true;
     ParallelTMMC driver(makeSystem(move), {300.0}, p);
     driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
     driver.windowTravelTests.resize(1);
@@ -984,7 +1003,7 @@ TEST(TMMC_HYBRID, small_probabilities_need_many_contributions_in_both_directions
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 1;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
   driver.windowTravelTests.resize(1);
@@ -1007,7 +1026,7 @@ TEST(TMMC_HYBRID, independent_refinement_batches_survive_restart_and_larger_obse
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 1;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   p.numberOfEquilibrationCycles = 1000000;
   ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
@@ -1040,7 +1059,7 @@ TEST(TMMC_HYBRID, compares_disjoint_batches_and_waits_for_both_directions)
   ParallelTMMCParameters p;
   p.refinementTolerances.linkDrift = 0.1;
   p.numberOfWindows = 1;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   p.numberOfEquilibrationCycles = 1000000;
   ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
@@ -1081,7 +1100,7 @@ TEST(TMMC_HYBRID, refinement_excludes_exploratory_overlap)
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 2;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
   driver.windowTravelTests.resize(2);
@@ -1387,7 +1406,7 @@ TEST(TMMC_HYBRID, fractional_recalibration_preserves_global_trials_and_restarts_
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 1;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.localFugacityRefinement = true;
+  p.automaticWindows = p.automaticEquilibration = p.localFugacityRefinement = true;
   auto system = makeSystem(Move::Types::SwapCBCFCMC);
   system.tmmc.maxMacrostate = 6;
   ParallelTMMC driver(system, {300.0}, p);
@@ -1436,7 +1455,7 @@ TEST(TMMC_HYBRID, disjoint_batches_use_independent_drift_and_bias_limits)
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 1;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   p.numberOfEquilibrationCycles = 1000000;
   auto compare = [&](std::size_t changedLinks, double up, const char* expected)
   {
@@ -1486,7 +1505,7 @@ TEST(TMMC_HYBRID, sliding_batches_drop_a_transient_across_restart)
   ParallelTMMCParameters p;
   p.refinementTolerances = {0.11, 0.75, 0.6};
   p.numberOfWindows = 1;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   p.numberOfEquilibrationCycles = 1000000;
   ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
@@ -1515,7 +1534,7 @@ TEST(TMMC_HYBRID, local_refinement_uses_local_support_and_restores_global_slopes
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 1;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.localFugacityRefinement = true;
+  p.automaticWindows = p.automaticEquilibration = p.localFugacityRefinement = true;
   p.numberOfEquilibrationCycles = 1000000;
   ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
@@ -1553,7 +1572,7 @@ TEST(TMMC_HYBRID, local_refinement_inherits_an_earlier_neighbours_reference)
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 2;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.localFugacityRefinement = true;
+  p.automaticWindows = p.automaticEquilibration = p.localFugacityRefinement = true;
   ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
   driver.windowTravelTests.resize(2);
@@ -1580,7 +1599,7 @@ TEST(TMMC_HYBRID, cumulative_bias_requires_two_fresh_intervals_across_restart)
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 1;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   p.numberOfEquilibrationCycles = 1000000;
   ParallelTMMC driver(makeSystem(), {300.0}, p);
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
@@ -1625,7 +1644,7 @@ TEST(TMMC_HYBRID, kish_support_uses_directional_moments_and_protects_against_dom
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 1;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   ParallelTMMC driver(makeSystem(), {300.0}, p);
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
   driver.windowTravelTests.resize(1);
@@ -1654,7 +1673,7 @@ TEST(TMMC_HYBRID, overlapping_moments_add_and_batch_snapshots_subtract)
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 2;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   p.numberOfEquilibrationCycles = 1000000;
   ParallelTMMC driver(makeSystem(), {300.0}, p);
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
@@ -1694,7 +1713,7 @@ TEST(TMMC_HYBRID, frontier_extrapolation_keeps_lambda_phases_distinct)
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 1;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   ParallelTMMC driver(makeSystem(Move::Types::SwapCBCFCMC), {300.0}, p);
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
   driver.windowTravelTests.resize(1);
@@ -1721,7 +1740,7 @@ TEST(TMMC_HYBRID, repeated_disagreement_combines_only_the_last_two_batches)
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 1;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   p.numberOfEquilibrationCycles = 1000000;
   ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
@@ -1752,7 +1771,7 @@ TEST(TMMC_HYBRID, persistent_drift_slides_at_the_batch_cap)
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 1;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   p.numberOfEquilibrationCycles = 1000000;
   ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
@@ -1794,7 +1813,7 @@ TEST(TMMC_HYBRID, recovery_requires_both_directions_before_seeding_local_refinem
   ParallelTMMCParameters p;
   p.numberOfWindows = 1;
   p.windowTestCycles = 10000;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.localFugacityRefinement = true;
+  p.automaticWindows = p.automaticEquilibration = p.localFugacityRefinement = true;
   ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
   driver.windowTravelTests.resize(1);
@@ -1826,7 +1845,7 @@ TEST(TMMC_HYBRID, sparse_global_support_can_start_but_never_certify_local_refine
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 1;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.localFugacityRefinement = true;
+  p.automaticWindows = p.automaticEquilibration = p.localFugacityRefinement = true;
   ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
   driver.windowTravelTests.resize(1);
@@ -1855,7 +1874,7 @@ TEST(TMMC_HYBRID, a_late_direction_extends_only_its_own_batch)
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 1;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   p.numberOfEquilibrationCycles = 1000000;
   ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
@@ -1883,7 +1902,7 @@ TEST(TMMC_HYBRID, pool_changes_reset_the_baseline_before_the_next_batch_is_due)
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 2;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   p.numberOfEquilibrationCycles = 1000000;
   ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
@@ -1922,7 +1941,7 @@ TEST(TMMC_HYBRID, weak_link_recovery_preserves_reliable_recalibration_across_res
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 2;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.localFugacityRefinement = true;
+  p.automaticWindows = p.automaticEquilibration = p.localFugacityRefinement = true;
   p.numberOfEquilibrationCycles = 1000000;
   ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
@@ -1989,7 +2008,7 @@ TEST(TMMC_HYBRID, provisional_lambda_references_require_complete_coverage_and_fr
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 1;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.localFugacityRefinement = true;
+  p.automaticWindows = p.automaticEquilibration = p.localFugacityRefinement = true;
   auto system = makeSystem(Move::Types::SwapCBCFCMC);
   system.tmmc.maxMacrostate = 6;
   ParallelTMMC driver(system, {300.0}, p);
@@ -2025,7 +2044,7 @@ TEST(TMMC_HYBRID, recentres_shared_local_references_once_and_restarts_with_fresh
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 2;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.localFugacityRefinement = true;
+  p.automaticWindows = p.automaticEquilibration = p.localFugacityRefinement = true;
   p.numberOfEquilibrationCycles = 1000000;
   ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
@@ -2097,7 +2116,7 @@ TEST(TMMC_HYBRID, held_overlap_vetoes_recalibration_but_allows_other_links_to_ch
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 2;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.localFugacityRefinement = true;
+  p.automaticWindows = p.automaticEquilibration = p.localFugacityRefinement = true;
   ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
   driver.windowTravelTests.resize(2);
@@ -2128,7 +2147,7 @@ TEST(TMMC_HYBRID, uncovered_endpoints_receive_bounded_corrections_before_the_fir
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 1;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.localFugacityRefinement = true;
+  p.automaticWindows = p.automaticEquilibration = p.localFugacityRefinement = true;
   p.numberOfEquilibrationCycles = 1000000;
   p.windowTestCycles = 10000;
   ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
@@ -2170,7 +2189,7 @@ TEST(TMMC_HYBRID, global_refinement_recovers_when_an_overlap_stops_contributing)
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 2;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   p.numberOfEquilibrationCycles = 1000000;
   p.windowTestCycles = 10000;
   ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
@@ -2210,7 +2229,7 @@ TEST(TMMC_HYBRID, inherited_overlap_preserves_later_interior_adjustment)
     SCOPED_TRACE(joinAtAdjustment);
     ParallelTMMCParameters p;
     p.numberOfWindows = 2;
-    p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.localFugacityRefinement = true;
+    p.automaticWindows = p.automaticEquilibration = p.localFugacityRefinement = true;
     p.numberOfEquilibrationCycles = 1000000;
     ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
     driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
@@ -2259,7 +2278,7 @@ TEST(TMMC_HYBRID, coverage_progress_survives_restart_and_ignores_support_oscilla
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 1;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   p.numberOfEquilibrationCycles = 1000000;
   p.windowTestCycles = 10000;
   ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
@@ -2307,7 +2326,7 @@ TEST(TMMC_HYBRID, late_disagreement_keeps_another_full_comparison_within_budget)
 {
   ParallelTMMCParameters p;
   p.numberOfWindows = 1;
-  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.automaticWindows = p.automaticEquilibration = true;
   p.numberOfEquilibrationCycles = 100000;
   p.windowTestCycles = 1000;
   ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);

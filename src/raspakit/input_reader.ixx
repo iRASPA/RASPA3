@@ -81,6 +81,10 @@ export struct WHAMSettings
                        std::span<const double> reweightingTemperatures);
 };
 
+/// Resolve an omitted method identically for JSON and programmatic ParallelTMMC runs.
+export bool resolveHybridTM(bool automaticWindows, bool automaticEquilibration,
+                            std::optional<bool> sharedBias, std::optional<bool> hybridTM);
+
 /// HybridTM qualification limits in natural log units, independent of production errors.
 export struct TMMCRefinementTolerances
 {

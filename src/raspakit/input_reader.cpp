@@ -64,6 +64,14 @@ import spatial_decomposition_settings;
 import dctst_moves;
 import spatial_decomposition_device_step;
 
+bool resolveHybridTM(bool automaticWindows, bool automaticEquilibration,
+                     std::optional<bool> sharedBias, std::optional<bool> hybridTM)
+{
+  if (hybridTM.value_or(false) && !sharedBias.value_or(true))
+    throw std::runtime_error("[ParallelTMMC]: HybridTM requires TMMCSharedBias\n");
+  return hybridTM.value_or(automaticWindows && automaticEquilibration && sharedBias.value_or(true));
+}
+
 void TMMCRefinementTolerances::validate() const
 {
   for (const auto& [key, value] : {std::pair{"TMMCEquilibrationWindowDrift", windowDrift},
@@ -1802,11 +1810,12 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   tmmcTargetRelativeLoadingError = productionTarget("TMMCTargetRelativeLoadingError");
   tmmcTargetRelativeBETAreaError = productionTarget("TMMCTargetRelativeBETAreaError");
   if (!tmmcTargetRelativeLoadingError && !tmmcTargetRelativeBETAreaError) tmmcTargetRelativeLoadingError = 0.01;
+  std::optional<bool> sharedBias;
   if (parsed_data.contains("TMMCSharedBias"))
   {
     if (!parsed_data["TMMCSharedBias"].is_boolean())
       throw std::runtime_error("[Input reader]: 'TMMCSharedBias' must be a boolean\n");
-    tmmcSharedBias = parsed_data["TMMCSharedBias"].get<bool>();
+    sharedBias = parsed_data["TMMCSharedBias"].get<bool>();
   }
   if (parsed_data.contains("TMMCCombinePathways"))
   {
@@ -1820,16 +1829,42 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       throw std::runtime_error("[Input reader]: TMMCLocalFugacity must be a boolean\n");
     tmmcLocalFugacity = parsed_data["TMMCLocalFugacity"].get<bool>();
   }
+  if (parsed_data.contains("NumberOfEquilibrationCycles"))
+  {
+    const auto& value = parsed_data["NumberOfEquilibrationCycles"];
+    if (value.is_number_unsigned())
+    {
+      numberOfEquilibrationCycles = value.get<std::size_t>();
+    }
+    else if (jsonIsAuto(value))
+    {
+      if (simulationType != SimulationType::MonteCarlo && simulationType != SimulationType::ReweightedHistogram &&
+          simulationType != SimulationType::ParallelTMMC)
+      {
+        throw std::runtime_error(
+            "[Input reader]: 'NumberOfEquilibrationCycles' 'auto' is supported for 'SimulationType' 'MonteCarlo', "
+            "'ReweightedHistogram' and 'ParallelTMMC' only\n");
+      }
+      automaticEquilibration = true;
+      numberOfEquilibrationCycles = automaticEquilibrationLimit;
+    }
+    else
+    {
+      throw std::runtime_error(
+          "[Input reader]: 'NumberOfEquilibrationCycles' must be a non-negative integer or 'auto'\n");
+    }
+  }
+
+  std::optional<bool> hybridTM;
   if (parsed_data.contains("TMMCBiasMethod"))
   {
     const auto& method = parsed_data["TMMCBiasMethod"];
     if (method != "HybridTM" && method != "WangLandau")
       throw std::runtime_error("[Input reader]: TMMCBiasMethod must be HybridTM or WangLandau\n");
-    tmmcHybridTM = method == "HybridTM";
-    if (tmmcHybridTM && parsed_data.contains("TMMCSharedBias") && !tmmcSharedBias)
-      throw std::runtime_error("[Input reader]: HybridTM requires TMMCSharedBias\n");
-    if (tmmcHybridTM) tmmcSharedBias = true;
+    hybridTM = method == "HybridTM";
   }
+  tmmcHybridTM = resolveHybridTM(tmmcAutomaticWindows, automaticEquilibration, sharedBias, hybridTM);
+  tmmcSharedBias = sharedBias.value_or(tmmcHybridTM);
   auto readTolerance = [&](const char* key, double& tolerance)
   {
     if (!parsed_data.contains(key)) return;
@@ -2003,32 +2038,6 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       parsed_data["NumberOfInitializationCycles"].is_number_unsigned())
   {
     numberOfInitializationCycles = parsed_data["NumberOfInitializationCycles"].get<std::size_t>();
-  }
-
-  if (parsed_data.contains("NumberOfEquilibrationCycles"))
-  {
-    const auto& value = parsed_data["NumberOfEquilibrationCycles"];
-    if (value.is_number_unsigned())
-    {
-      numberOfEquilibrationCycles = value.get<std::size_t>();
-    }
-    else if (jsonIsAuto(value))
-    {
-      if (simulationType != SimulationType::MonteCarlo && simulationType != SimulationType::ReweightedHistogram &&
-          simulationType != SimulationType::ParallelTMMC)
-      {
-        throw std::runtime_error(
-            "[Input reader]: 'NumberOfEquilibrationCycles' 'auto' is supported for 'SimulationType' 'MonteCarlo', "
-            "'ReweightedHistogram' and 'ParallelTMMC' only\n");
-      }
-      automaticEquilibration = true;
-      numberOfEquilibrationCycles = automaticEquilibrationLimit;
-    }
-    else
-    {
-      throw std::runtime_error(
-          "[Input reader]: 'NumberOfEquilibrationCycles' must be a non-negative integer or 'auto'\n");
-    }
   }
 
   if (parsed_data.contains("PrintEvery") && parsed_data["PrintEvery"].is_number_unsigned())
@@ -7920,9 +7929,9 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                       systems.size()));
     }
     requireSingleCountedAdsorbate(systems.front(), "ParallelTMMC");
-    // Wang-Landau explores the windows. Production freezes the weights
-    // and restarts the statistics. The macrostate switches are fixed by it; a value that
-    // asks for something else was read and overwritten without a word.
+    // Both methods let the driver manage the bias. The matrix's useWangLandau
+    // flag prevents a local update from overwriting pooled HybridTM weights.
+    // Only the Wang-Landau driver path calls visitWangLandau.
     if (parsed_data.contains("Systems") && parsed_data["Systems"].is_array() && !parsed_data["Systems"].empty())
     {
       for (const auto& [keyword, imposed] : {std::pair{"MacroStateUseBias", true},
@@ -7934,7 +7943,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         {
           throw std::runtime_error(
               std::format("[Input reader]: 'ParallelTMMC' runs with '{}' {}; remove the key (the driver explores "
-                          "its windows with Wang-Landau, fixes the bias in production and "
+                          "its windows with the selected bias method, fixes the bias in production and "
                           "restarts the statistics there)\n",
                           keyword, imposed));
         }

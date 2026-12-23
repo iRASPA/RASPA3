@@ -27,7 +27,7 @@ import isotherm_bet;
  * The single declared system is replicated into one walker per
  * (temperature, window) pair of the ladder 'ExternalTemperatures' x windows (a single
  * 'ExternalTemperature' gives a one-temperature run); every walker runs grand-canonical Monte
- * Carlo in its own window on a bounded set of worker threads. Its Wang-Landau bias is fixed during
+ * Carlo in its own window on a bounded set of worker threads. Its sampling bias is fixed during
  * production. The collection matrix records the unbiased acceptance
  * probabilities of all attempted insertions/deletions - also those rejected at the window bounds -
  * so the collection matrices of the windows of one temperature simply add up, and the macrostate
@@ -92,8 +92,10 @@ export struct ParallelTMMCParameters
   std::optional<double> targetRelativeBETAreaError;
   bool optimizeLambda{true};
   bool adaptiveWalkers{true};
-  bool sharedBias{false};
-  bool hybridTM{false};
+  /// Omit both for HybridTM with automatic windows and equilibration, Wang-Landau otherwise.
+  /// Explicitly disabling sharing also opts out of the automatic HybridTM default.
+  std::optional<bool> sharedBias;
+  std::optional<bool> hybridTM;
   bool vaporRoot{false};
   bool combinePathways{false};
   bool localFugacity{false};

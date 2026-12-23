@@ -524,11 +524,12 @@ def parallel_local_fugacity(binary, source, modern, work, env):
     for path in work.glob("*.json"):
         shutil.copyfile(path, refined / path.name)
     write_json(refined / "simulation.json", dict(deck, NumberOfWindows="auto", TMMCNumberOfWalkers=4,
-               TMMCBiasMethod="HybridTM", TMMCLocalFugacityRefinement=True,
-               NumberOfEquilibrationCycles="auto", RescaleWangLandauEvery=1000, PrintEvery=10000))
+               TMMCLocalFugacityRefinement=True, NumberOfEquilibrationCycles="auto",
+               RescaleWangLandauEvery=1000, PrintEvery=10000))
     native(binary, refined, env)
     output = read_json(refined / "output/output.parallel_tmmc.json")
     stats = output["output"]["tmmc"]
+    assert output["initialization"]["biasMethod"] == "HybridTM"
     assert output["initialization"]["localFugacityRefinement"] is True
     assert output["initialization"]["refinementTolerances"] == {
         "linkDrift": 1.0, "windowDrift": 1.0, "biasChange": 0.5}
