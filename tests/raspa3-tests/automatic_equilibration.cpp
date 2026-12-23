@@ -378,11 +378,40 @@ TEST(AUTOMATIC_EQUILIBRATION, wham_v2_warmup_resumes_without_ladder_statistics)
   EXPECT_EQ(report.at("accepted"), nlohmann::json::array({0, 90}));
 }
 
+TEST(AUTOMATIC_EQUILIBRATION, wham_defers_the_initial_ladder_adjustment_only_for_automatic_cfcmc)
+{
+  ScopedScratch scratch("wham_ladder_warmup");
+  const std::vector<double> initial{1.e4, 2.e4, 4.e4};
+  for (const auto move : {Move::Types::SwapCBMC, Move::Types::SwapCFCMC, Move::Types::SwapCBCFCMC})
+    for (const bool automatic : {false, true})
+    {
+      ReweightedHistogramParameters parameters;
+      parameters.automaticEquilibration = automatic;
+      parameters.numberOfEquilibrationCycles = 100000;
+      parameters.numberOfBlocks = 2;
+      ReweightedHistogram simulation(makeSystem(move), {300.0}, initial, parameters);
+      simulation.setup();
+      simulation.autoExternalPressures = true;
+      simulation.nitrogenBETFillingCeiling = NitrogenBETFillingCeiling{.meanOccupancy = 580, .converged = true};
+      // The top pressure looks filled, while an interior replica is still hundreds of molecules behind.
+      simulation.ladderHistograms.assign(3, std::vector<std::size_t>(545));
+      simulation.ladderHistograms[0][244] = 1000;
+      simulation.ladderHistograms[1][244] = 1000;
+      simulation.ladderHistograms[2][544] = 1000;
+      simulation.swapAttemptsPerPressurePair = {250, 250};
+      simulation.swapAcceptedPerPressurePair = {175, 0};
+      simulation.refinePressureLadder();
+      const bool deferred = automatic && move != Move::Types::SwapCBMC;
+      EXPECT_EQ(simulation.pressures == initial, deferred);
+      EXPECT_EQ(simulation.outputJson.at("initialization").at("ladderRefinements").empty(), deferred);
+    }
+}
+
 TEST(AUTOMATIC_EQUILIBRATION, wham_rechecks_late_filling_and_reheats_only_moved_replicas)
 {
   ScopedScratch scratch("wham_late_filling");
   ReweightedHistogramParameters parameters;
-  parameters.numberOfEquilibrationCycles = 100000;
+  parameters.numberOfEquilibrationCycles = 130000;
   parameters.automaticEquilibration = true;
   parameters.rescaleWangLandauEvery = 5000;
   parameters.numberOfBlocks = 2;
@@ -436,10 +465,11 @@ TEST(AUTOMATIC_EQUILIBRATION, wham_rechecks_late_filling_and_reheats_only_moved_
     EXPECT_EQ(lambda.histogram[1], moved ? 0 : 7);
     EXPECT_EQ(lambda.WangLandauScalingFactor, (moved ? 8.0 : 0.5) * lambdaWangLandauTarget);
   }
-  for (std::size_t cycle = 20000; cycle <= 60000; cycle += 5000) observe(cycle, 35);
+  for (std::size_t cycle = 20000; cycle <= 105000; cycle += 5000) observe(cycle, 35);
   const auto& init = simulation.outputJson.at("initialization");
-  ASSERT_EQ(init.at("ladderRefinements").size(), 4uz);
-  EXPECT_EQ(init.at("ladderRefinements")[1].at("cycle"), 25000uz);
+  ASSERT_EQ(init.at("ladderRefinements").size(), 8uz);
+  for (std::size_t i = 0; i < 8; ++i)
+    EXPECT_EQ(init.at("ladderRefinements")[i].at("cycle"), 15000uz + i * 10000uz);
   EXPECT_EQ(init.at("ladderRefinement").at("initialPressures"), initial);
   EXPECT_EQ(simulation.stationaryChecks, 0uz);  // Exhausting the cap cannot relax the gate.
 }

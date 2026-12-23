@@ -230,7 +230,8 @@ can trigger further adjustments. Production uses a fixed ladder. Compare
 The 400 reweighting pressures are output points on the isotherm.
 
 Both WHAM examples check loading stationarity and overlap between neighboring
-pressures during equilibration.
+pressures during equilibration. The CFCMC example keeps the initial ladder
+until the first equilibration check with Wang–Landau sampling.
 Automatic production requires two consecutive BET area estimates with
 relative uncertainty at most 1% and a change of at most 1% between them.
 The limit is 100,000 production cycles. Check `output.productionConverged`

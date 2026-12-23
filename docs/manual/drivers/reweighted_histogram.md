@@ -122,8 +122,14 @@ requested temperature activates the full \f$(N,U)\f$ calculation.
 
 WHAM starts an automatic pressure ladder from the Henry and saturation
 scouts. With `"WHAMAdaptivePressureLadder"` enabled, WHAM uses swaps and
-integer loadings from the second half of initialization to place the
-interior replicas. Each adjacent pair contributes a distance
+integer loadings to place the interior replicas. For CFCMC with automatic
+equilibration, the first opportunity to move the ladder comes after a full
+equilibration interval with Wang–Landau sampling. Intermediate replicas can
+still be filling during initialization even when the top pressure appears
+equilibrated. CBMC and runs with a fixed equilibration length use the
+second half of initialization for their first placement.
+
+Each adjacent pair contributes a distance
 \f$\sqrt{-\ln[(a+0.5)/(m+1)]}\f$ for \f$a\f$ accepted swaps in \f$m\f$
 attempts. For measured loading overlap below 2%, WHAM uses
 the larger of this distance and the loading separation
@@ -138,7 +144,7 @@ at least 32 attempts per pair and a nonzero equilibration stage. With
 a swap sweep every ten cycles, 1280 initialization cycles give each pair
 32 attempts in the second half. WHAM defers placement while the top
 replica is still filling. During automatic equilibration it can retry
-on weak overlap, with at most four placements including initialization.
+on weak overlap, with at most eight placements including any initial adjustment.
 It waits at least two check intervals between placements and reserves
 three intervals after the last move. Each change restarts the loading
 comparisons. Moved CFCMC replicas retain their learned lambda bias,

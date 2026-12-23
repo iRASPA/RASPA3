@@ -1578,11 +1578,13 @@ reported separately at the end of the simulation.
     (at least 100).
 
 -   `"WHAMAdaptivePressureLadder" : boolean`\
-    Defaults to `true`. WHAM uses loading overlap and swap rates from the
-    second half of initialization to adjust automatic single-temperature BET
-    ladders. It can retry during automatic equilibration if a pair has weak
-    overlap. Each adjustment requires at least 32 swap attempts per pair.
-    WHAM makes at most four adjustments, recorded in
+    Defaults to `true`. WHAM uses loading overlap and swap rates to adjust
+    automatic single-temperature BET ladders. With automatic equilibration,
+    CFCMC waits for the first equilibration interval with Wang–Landau sampling.
+    Other runs use the second half of initialization for the first adjustment.
+    Weak overlap can trigger further adjustments during automatic equilibration.
+    Each adjustment requires at least 32 swap attempts per pair.
+    WHAM makes at most eight adjustments, recorded in
     `initialization.ladderRefinements`. Endpoints, explicit grids and production
     pressures stay fixed. Disabling adjustment keeps the overlap checks active.
 

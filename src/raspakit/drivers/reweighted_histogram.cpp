@@ -659,6 +659,15 @@ void recordLoading(std::vector<std::size_t>& histogram, const System& system)
   if (histogram.size() <= n) histogram.resize(n + 1uz);
   ++histogram[n];
 }
+
+// Before Wang-Landau sampling starts, intermediate CFCMC replicas can still
+// be filling even if the top replica has reached the scout loading.
+bool deferInitialLadderAdjustment(const ReweightedHistogram& simulation)
+{
+  return simulation.automaticEquilibration &&
+         std::ranges::any_of(simulation.systems, [](const System& system)
+                             { return system.lambdaWangLandauIsActive(system.tmmcComponent()); });
+}
 }  // namespace
 
 // Called with all workers parked. Cycle zero is the post-warmup estimate.
@@ -692,6 +701,11 @@ void ReweightedHistogram::refinePressureLadder(std::size_t cycle)
     }
   }
   if (!cycle && !history.empty()) return;
+  if (!cycle && deferInitialLadderAdjustment(*this))
+  {
+    std::print(stream, "Pressure ladder refinement deferred until CFCMC equilibration with Wang-Landau sampling.\n");
+    return;
+  }
   std::optional<double> previousTop;
   if (!cycle && initialization.contains("ladderWarmup"))
   {
@@ -803,7 +817,7 @@ void ReweightedHistogram::refinePressureLadder(std::size_t cycle)
     }
     if (!adaptive || !sampled || connected) return;
     const auto interval = loadingInterval(rescaleWangLandauEvery);
-    if (history.size() >= 4 || cycle + 3 * interval > numberOfEquilibrationCycles ||
+    if (history.size() >= 8uz || cycle + 3 * interval > numberOfEquilibrationCycles ||
         (!history.empty() && cycle < history.back().at("cycle").get<std::size_t>() + 2 * interval))
       return;
   }
@@ -1489,7 +1503,7 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
   // parity and the full exchange statistics when refinement is skipped.
   const bool measureLadder = stage == SimulationStage::Initialization && wham.adaptiveLadder &&
                              autoExternalPressures && numberOfTemperatures == 1uz && numberOfPressures >= 3uz &&
-                             numberOfEquilibrationCycles != 0uz;
+                             numberOfEquilibrationCycles != 0uz && !deferInitialLadderAdjustment(*this);
   const auto warmupCycles = numberOfCycles / 2uz;
   auto saveWarmup = [&]()
   {
