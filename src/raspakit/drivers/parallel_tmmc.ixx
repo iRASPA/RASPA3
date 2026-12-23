@@ -467,8 +467,11 @@ export struct ParallelTMMC
   /// Split failing windows using the configurations already in their parent.
   void refineWindows(std::size_t completedCycles);
   void updateSharedBias(std::size_t completedCycles);
+  void setInitialWindowBoundaries();
   void prepareCeiling(const System& system);
+  void applyCeilingScouts(const NitrogenBETScoutPoint& middle, const NitrogenBETScoutPoint& high);
   void refineCeiling(std::size_t completedCycles);
+  void confirmCeilingProposal(std::size_t proposed, std::size_t completedCycles);
   void resizeCeiling(std::size_t upper, std::size_t completedCycles);
   void refineLambdaGrid(std::size_t completedCycles);
   void exchangeWindows(std::size_t completedCycles);
@@ -479,7 +482,8 @@ export struct ParallelTMMC
                                   std::span<const double> localLogRatios = {},
                                   std::vector<double>* chainIncrements = nullptr,
                                   std::span<const double> directLogRatios = {},
-                                  std::vector<double>* fullDirectWeights = nullptr);
+                                  std::vector<double>* fullDirectWeights = nullptr,
+                                  std::vector<std::size_t>* unsupportedIncrements = nullptr);
 
   /**
    * \brief Runs the simulation and the transition-matrix analysis.

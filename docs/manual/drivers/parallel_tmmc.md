@@ -479,13 +479,15 @@ the series. `output.tmmc.stableCeiling` records an early decision.
 Checks need fresh evidence at the wall. A rise exceeding 20% to more
 than `1e-10` restarts the series. After the pairs split the driver can
 still grow the range if three fresh pooled estimates exceed `1e-4`.
-`ceilingSafetyChecks` records these estimates. Growth reopens the affected
-windows for equilibration and crossing tests. The same safety check applies
+It can also trim a negligible, declining tail under the stricter
+conditions described below. `ceilingSafetyChecks` records these estimates.
+Resizing reopens the affected windows for equilibration and crossing
+tests. The same safety check applies
 if pairs are released at the deadline. Growth checks continue every
 5,000 cycles, including during the last crossing test. The final cycle
 also checks the ceiling if it falls between regular checks. An unresolved
 excess or an untested expanded window blocks production. At the hard
-packing limit, production checks the fixed range.
+packing limit, only contraction remains possible during equilibration.
 
 With the default method a final window can qualify in either of two ways.
 
@@ -693,10 +695,15 @@ shrink. An intermediate loading above this high-pressure mean by more
 than the same tolerance also blocks contraction. The starting floor
 keeps three spare states beyond the highest empty-start peak and at
 least five standard deviations above the saturation mean, within the
-initial range.
+initial range. For an adaptive run with agreement within 2% or one
+molecule, whichever is larger, the driver can reduce the initial
+square-root margin. It starts at the larger of the floor plus two
+states and the \f$0.8 P_0\f$ mean plus five standard deviations, capped
+at the original scout maximum. The JSON fields `scoutMaximum` and `initialMaximum`
+record the two values. Fixed ranges retain the original margin.
 
 The driver checks every 5,000 cycles until the pair deadline or until
-shared bias releases a stable ceiling for growth-only checks. Integer
+shared bias releases a stable ceiling for pooled checks. Integer
 CBMC can start at cycle 5,000. Runs with λ grid tuning wait until the
 first regular check after the last scheduled grid update.
 It pools even and odd walkers separately. Each link uses only windows
@@ -736,12 +743,22 @@ probability ratio over the last three increments and all higher
 increments in either pool. A denser phase beyond the sampled range
 can invalidate this geometric extrapolation.
 
-Before the first contraction a separate unconstrained saturation scout
+After the pairs split, two fresh pooled checks must each put the edge
+probability below \f$10^{-8}\f$ before a contraction. Every increment
+from the anchor to the current ceiling must have support. The same
+declining-tail calculation uses a tighter limit of \f$10^{-6}\f$ on both
+the proposed edge probability and the extrapolated omitted mass.
+The driver leaves at least one crossing-test interval for re-equilibration.
+
+Before the first contraction based on transition counts a separate unconstrained saturation scout
 relaxes a copy of a dense walker. It must converge and agree with the
-empty-start mean within 2% or one molecule, whichever is larger. The
-driver retains occupied states, including the fractional molecule at
-nonzero coupling. Walkers whose window changes start new statistics
-and crossing tests with their existing configurations. An extension
+empty-start mean within 2% or one molecule, whichever is larger.
+The driver moves windows inward from the upper end, preserving two
+shared increments and the walker count. To fit a lowered wall it removes
+excess unlinked molecules from the equilibration configuration, reserving
+one state for a coupled fractional molecule. A cross-link that prevents
+placement vetoes the resize. Only changed windows restart their statistics
+and crossing tests. An extension
 sets a lower limit on subsequent contractions. Production uses a
 frozen range and fresh statistics. Check its boundary probability
 and loading uncertainties independently.
@@ -1118,9 +1135,10 @@ Set `TMMCAdaptiveWalkers` to `false` for a control with balanced splits,
 no group transfers, no early equilibration pauses and no production helpers.
 The thread limit, automatic production checks and primary pauses still apply.
 
-All walkers at that temperature resume if any required distribution is
-disconnected, the upper boundary probability is too high, or a failing
-pressure has no identifiable contributing increment.
+All walkers at that temperature resume if the upper boundary probability
+is too high or if a failed check cannot be traced to specific increments.
+This includes a BET fit that needs a confirmation batch but has no
+dominant error contribution.
 
 The following checks must pass together.
 
@@ -1129,7 +1147,7 @@ The following checks must pass together.
 - Shared increments across walkers agree to within 0.5 natural log units.
   A mixed run also checks both paths per walker and in the pooled data,
   with the counting-noise screen below.
-- The pooled distribution is connected in every block and every
+- The pooled distribution is connected in the full sample and every
   leave-one-block-out estimate. The jackknife error of each increment is at
   most 0.5 natural log units.
 - All enabled precision targets pass. At every requested pressure, the
@@ -1142,8 +1160,16 @@ twice the square root of the sum of reciprocal directional acceptance
 weights along both paths. This screen approximates counting noise.
 The block jackknife tests the requested precision targets.
 
-Three successive checks with connected blocks and an upper-edge probability
-more than three jackknife errors above the threshold stop production early.
+An isolated block can miss a rare transition even when every jackknife
+estimate is connected. `allBlocksConnected` reports this diagnostic. Only
+gaps in the full sample or a leave-one-out estimate prevent the precision
+checks. `unsupportedIncrements` lists the lower molecule counts of those
+gaps. The driver extends their owning windows, subject to the usual
+exchange-neighbour and independent precision checks.
+
+Three successive checks with connected full and jackknife estimates
+stop production early if the upper-edge probability exceeds the
+threshold by more than three jackknife errors at each check.
 `productionRangeInsufficient` then signals that the run needs a larger
 ceiling and a new equilibration. Convergence remains false.
 

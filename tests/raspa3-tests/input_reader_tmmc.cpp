@@ -2328,9 +2328,23 @@ TEST(PARALLEL_TMMC_BET, precise_first_fit_keeps_sampling_until_confirmed_across_
   EXPECT_FALSE(resumed.targetRelativeLoadingError);
   ASSERT_EQ(resumed.targetRelativeBETAreaError, 0.01);
   batch(resumed);
+  // The first regrouped block missed the last link in both directions.
+  // Move both weights into the next block, holding row totals and every
+  // leave-one-out ratio fixed to isolate the connectivity check.
+  for (std::size_t i = 0; i < 2; ++i)
+  {
+    auto& snapshot = resumed.blockCollectionMatrices[0][i];
+    snapshot[31].y += snapshot[31].z;
+    snapshot[31].z = 0.0;
+    snapshot[32].y += snapshot[32].x;
+    snapshot[32].x = 0.0;
+  }
   EXPECT_TRUE(resumed.checkProduction(20000));
   auto& history = resumed.outputJson["output"]["tmmc"]["productionCheckHistory"][0];
   ASSERT_EQ(history.size(), 2uz);
+  EXPECT_EQ(history.back()["connected"], true);
+  EXPECT_EQ(history.back()["allBlocksConnected"], false);
+  EXPECT_TRUE(history.back()["unsupportedIncrements"].empty());
   EXPECT_EQ(history.back()["betConsecutivePasses"], 2);
   EXPECT_EQ(history.back()["betConverged"], true);
   history.back()["estimator"] = "local";

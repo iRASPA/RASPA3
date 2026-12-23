@@ -890,8 +890,8 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, loading_error_resumes_low_window_despite_unre
     EXPECT_FALSE(simulation.checkProduction(20000));
     EXPECT_EQ(simulation.activeWalkers, (std::vector<std::size_t>{1, 0, 0, 0, 0, 0}));
 
-    // Drop the first forward link in one block only. A separate local failure
-    // must not prevent recovery of a disconnected block.
+    // Drop the first forward link in one block only. The middle window
+    // should stay parked while the two local failures are addressed.
     simulation.blockCollectionMatrices[0].front().front().z = 0.0;
     simulation.productionTravel[2].crossings = 0;
     EXPECT_FALSE(simulation.checkProduction(30000));
@@ -901,8 +901,47 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, loading_error_resumes_low_window_despite_unre
     ASSERT_EQ(history.size(), 3uz);
     EXPECT_EQ(history[0].at("cycles"), 10000);
     EXPECT_EQ(history[2], check);
-    EXPECT_EQ(simulation.activeWalkers, (std::vector<std::size_t>{1, 1, 1, 0, 0, 0}));
+    EXPECT_EQ(simulation.activeWalkers, (std::vector<std::size_t>{1, 0, 1, 0, 0, 0}));
   }
+}
+
+TEST(PARALLEL_TMMC_CONVERGED_BIAS, a_jackknife_gap_targets_only_windows_containing_the_missing_increment)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_jackknife_gap"));
+  auto p = makeParameters();
+  p.automaticWindows = p.automaticProduction = true;
+  p.numberOfWindows = 3;
+  p.numberOfBlocks = 5;
+  p.reweightingPressureRange = {10.0, 100.0};
+  auto system = makeSwappingSystem();
+  system.tmmc.maxMacrostate = 30;
+  ParallelTMMC driver(std::move(system), {300.0}, p);
+  driver.setup();
+  driver.productionTravel.resize(3);
+  for (std::size_t id = 0; id < 3; ++id)
+  {
+    driver.productionTravel[id].crossings = p.requiredWindowCrossings;
+    auto& rows = driver.systems[id].tmmc.cmatrix;
+    driver.productionStartCollectionMatrices.push_back(rows);
+    for (std::size_t b = 0; b < p.numberOfBlocks; ++b)
+    {
+      for (auto& row : rows) row += double3(10, 10, 10);
+      driver.blockCollectionMatrices[id].push_back(rows);
+    }
+  }
+  // Only the last block contains the forward weight at N=2. Integration
+  // keeps the long segment above the gap and would hide its actual location.
+  for (std::size_t b = 0; b + 1 < p.numberOfBlocks; ++b) driver.blockCollectionMatrices[0][b][2].z = 0.0;
+  std::vector<double> priority(3);
+  EXPECT_FALSE(driver.checkProduction(10000, priority));
+  const auto& check = driver.outputJson["output"]["tmmc"]["productionChecks"][0];
+  EXPECT_EQ(check.at("connected"), false);
+  EXPECT_EQ(check.at("unsupportedIncrements"), std::vector<std::size_t>{2});
+  EXPECT_EQ(driver.activeWalkers, (std::vector<std::size_t>{1, 0, 0}));
+  EXPECT_EQ(priority, (std::vector<double>{1, 0, 0}));
+  driver.scheduleHelpers(10000, true, priority);
+  ASSERT_EQ(driver.helpers.size(), 2uz);
+  for (const auto& helper : driver.helpers) EXPECT_EQ(helper.target, 0uz);
 }
 
 TEST(PARALLEL_TMMC_CONVERGED_BIAS, scout_tail_checks_drift_fluctuations_peak_and_packing)
