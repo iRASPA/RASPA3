@@ -1578,11 +1578,13 @@ reported separately at the end of the simulation.
     (at least 100).
 
 -   `"WHAMAdaptivePressureLadder" : boolean`\
-    Defaults to `true`. WHAM adjusts an automatic, single-temperature BET
-    ladder once if every pressure pair has at least 32 swap attempts in the
-    second half of initialization and equilibration follows. WHAM logs a
-    skipped adjustment when there are too few attempts. Endpoints and explicit
-    ladders stay fixed. See `initialization.ladderRefinement` in the combined JSON.
+    Defaults to `true`. WHAM uses loading overlap and swap rates from the
+    second half of initialization to adjust automatic single-temperature BET
+    ladders. It can retry during automatic equilibration if a pair has weak
+    overlap. Each adjustment requires at least 32 swap attempts per pair.
+    WHAM makes at most four adjustments, recorded in
+    `initialization.ladderRefinements`. Endpoints, explicit grids and production
+    pressures stay fixed. Disabling adjustment keeps the overlap checks active.
 
 -   `"WHAMOptimizeLambda" : boolean`\
     Defaults to `true`. BET uses equally spaced van der Waals coupling for a

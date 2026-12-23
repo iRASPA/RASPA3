@@ -222,13 +222,15 @@ cutoffs and uses a Henry coefficient and short occupancy simulations to
 set the pressure range and upper molecule count.
 
 WHAM distributes CBMC replicas over an automatic pressure ladder. It uses
-swap rates from the second half of initialization to adjust the interior
-pressures before equilibration. The ladder then stays fixed. Compare
+swap rates and loading distributions from the second half of initialization
+to adjust interior pressures. During automatic equilibration, weak overlap
+can trigger further adjustments. Production uses a fixed ladder. Compare
 `wham/isotherm_ladder.reweighted_histogram.txt` with
 `wham/production_ladder.reweighted_histogram.txt` to see the adjustment.
 The 400 reweighting pressures are output points on the isotherm.
 
-Both WHAM examples check loading stationarity during equilibration.
+Both WHAM examples check loading stationarity and overlap between neighboring
+pressures during equilibration.
 Automatic production requires two consecutive BET area estimates with
 relative uncertainty at most 1% and a change of at most 1% between them.
 The limit is 100,000 production cycles. Check `output.productionConverged`

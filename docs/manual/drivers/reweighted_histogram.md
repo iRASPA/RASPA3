@@ -121,24 +121,41 @@ requested temperature activates the full \f$(N,U)\f$ calculation.
 ## Automatic BET ladders
 
 WHAM starts an automatic pressure ladder from the Henry and saturation
-scouts. With `"WHAMAdaptivePressureLadder"` enabled, swaps in the second
-half of initialization supply a second estimate of where the ladder needs more replicas.
-Each pair contributes a distance
+scouts. With `"WHAMAdaptivePressureLadder"` enabled, WHAM uses swaps and
+integer loadings from the second half of initialization to place the
+interior replicas. Each adjacent pair contributes a distance
 \f$\sqrt{-\ln[(a+0.5)/(m+1)]}\f$ for \f$a\f$ accepted swaps in \f$m\f$
-attempts. WHAM places interior points at equal cumulative distances in log
-pressure, moves three quarters of the way there, and limits each gap to twice
-the uniform log spacing. This heuristic requires a single temperature,
-at least three pressures, at least 32 attempts per pair and a nonzero
-equilibration stage. For example, with a swap sweep every ten cycles, 1280
-initialization cycles give each pair 32 attempts in the second half.
-The log explains when too few attempts prevent adjustment. Check the
-production overlaps even after adjustment.
+attempts. For weak overlap or smoothed acceptance below 2%, WHAM uses
+the larger of this distance and the loading separation
+\f$|\mu_i-\mu_{i+1}|/\sqrt{\sigma_i^2+\sigma_{i+1}^2+1}\f$.
+This distinguishes gaps of different sizes even when no swaps succeed.
+WHAM places interior points at equal cumulative distances in log
+pressure, moves three quarters of the way there, and limits each gap
+to twice the uniform log spacing. It preserves both endpoints.
 
-The pressures stay fixed throughout equilibration and production.
+Placement requires one temperature, at least three automatic pressures,
+at least 32 attempts per pair and a nonzero equilibration stage. With
+a swap sweep every ten cycles, 1280 initialization cycles give each pair
+32 attempts in the second half. WHAM defers placement while the top
+replica is still filling. During automatic equilibration it can retry
+on weak overlap, with at most four placements including initialization.
+It waits at least two check intervals between placements and reserves
+three intervals after the last move. Each change restarts the loading
+comparisons. Moved CFCMC replicas retain their learned lambda bias,
+clear its histogram and resume adaptation with a step of at least
+eight times the convergence threshold.
+
+Explicit grids and all production pressures stay fixed.
+`initialization.ladderRefinements` records each adjustment.
 `wham/isotherm_ladder.reweighted_histogram.txt` describes the initial fit.
 `wham/production_ladder.reweighted_histogram.txt` gives the final pressure
 and fugacity of each replica. Replica filenames retain the initial pressures
 so that a restart appends to the same files.
+
+WHAM restart format 3 saves the loading histograms and exchange counts
+for the current interval. The reader also accepts format 1 (RASPA 3.1.0)
+and format 2. When resuming unfinished automatic equilibration from
+format 2, WHAM starts fresh overlap checks at the saved configuration.
 
 ## Automatic run lengths
 
@@ -147,13 +164,31 @@ replicas. Eight subblock means per batch estimate the uncertainty of the
 difference. The tolerance is the largest of three standard errors, 1% of the
 current mean and 0.25 molecule. Two comparisons must pass in succession.
 The top pressure must show occupancy in at least one of the two batches.
-A converged saturation scout also supplies a lower bound of half its mean
-loading at the top of the automatic ladder. Fractional moves still require
-convergence of their lambda bias.
+Fractional moves also require convergence of their lambda bias.
+
+For a single temperature with multiple pressures, both checks must also
+show overlap across every adjacent pair. WHAM compares normalized
+integer-loading histograms over the latest interval. For CFCMC it samples
+fully decoupled configurations. A missing histogram, less than 0.5%
+common probability mass (the sum of the binwise minima), separation above
+four, or zero successful swaps in at least 150 attempts resets the streak.
+The histogram checks also apply when swaps are disabled. WHAM checks for
+continued upward drift at the top and, on automatic ladders, requires at
+least 80% of a converged saturation scout's mean occupancy.
+`output.equilibration.lastOverlap` gives the latest replica and pair statistics.
+If overlap remains inadequate after the last adjustment, equilibration
+continues until the checks pass or the cycle limit is reached. At the limit
+WHAM warns and enters production with equilibration marked unconverged.
 
 Automatic production schedules at least two checks. For short runs they
 fall at the midpoint (rounded up) and the last cycle. Each check writes
-one summary line. The final analysis includes the full WHAM diagnostics.
+a summary and any disconnected replica pairs. The JSON field
+`disconnectedPairs` in each check and the final analysis reports replica
+indices, temperatures, pressures, integer loading ranges and their separation. Entries
+with `block` describe isolated blocks, entries with `omittedBlock` describe
+jackknife solves, and unlabelled entries describe the full sample.
+A zero gap can occur when the ranges intersect but have no sampled count
+in common. A disconnected individual block alone does not prevent stopping.
 WHAM reuses all samples at each check, grouping them into
 contiguous blocks of similar duration. Every replica must contribute to every
 block, and the pooled and leave-one-out WHAM solves must converge with

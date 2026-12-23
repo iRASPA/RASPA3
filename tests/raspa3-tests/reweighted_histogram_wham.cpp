@@ -945,6 +945,12 @@ TEST(REWEIGHTED_HISTOGRAM_WHAM, the_jackknife_needs_the_overlap_in_the_run_not_i
   EXPECT_EQ(simulation.whamUnconvergedBlocks, 0uz);
   EXPECT_GT(simulation.outputJson["output"]["reweighting"]["states"][0]["reweightedLoadingError"].get<double>(), 0.0);
 
+  simulation.performReweightingAnalysis(5000);
+  const auto& check = simulation.outputJson.at("output").at("productionChecks").back();
+  EXPECT_TRUE(check.at("complete").get<bool>());
+  ASSERT_EQ(check.at("disconnectedPairs").size(), 3uz);
+  for (const auto& pair : check.at("disconnectedPairs")) EXPECT_TRUE(pair.contains("block"));
+
   // with the overlap in a single block the result rests on that block, and that is reported
   fill(1uz);
   simulation.performReweightingAnalysis();
@@ -1032,6 +1038,28 @@ TEST(REWEIGHTED_HISTOGRAM_WHAM, warmup_exchange_rates_refine_only_automatic_ladd
   }
 }
 
+TEST(REWEIGHTED_HISTOGRAM_WHAM, explicit_ladder_checks_overlap_without_moving_pressures)
+{
+  auto simulation = makeTwoStateDriver();
+  simulation.numberOfEquilibrationCycles = 100000;
+  const auto initial = simulation.pressures;
+  const auto check = [&](std::vector<std::size_t> right, std::size_t accepted, std::size_t attempts = 250)
+  {
+    simulation.stationaryChecks = 2;
+    simulation.ladderHistograms = {{100, 0, 100}, std::move(right)};
+    simulation.swapAttemptsPerPressurePair[0] += attempts;
+    simulation.swapAcceptedPerPressurePair[0] += accepted;
+    simulation.refinePressureLadder(5000);
+    EXPECT_EQ(simulation.pressures, initial);
+    return simulation.stationaryChecks;
+  };
+  EXPECT_EQ(check({0, 200}, 20), 0uz);  // Equal means and intersecting ranges, no common N.
+  EXPECT_EQ(check({100, 0, 100}, 0, 50), 2uz);
+  EXPECT_EQ(check({100, 0, 100}, 0), 0uz);
+  EXPECT_EQ(check({}, 20), 0uz);
+  EXPECT_EQ(check({100, 0, 100}, 20), 2uz);
+}
+
 TEST(REWEIGHTED_HISTOGRAM_WHAM, automatic_precision_needs_two_complete_connected_estimates)
 {
   TemporaryDirectory workspace;
@@ -1043,6 +1071,14 @@ TEST(REWEIGHTED_HISTOGRAM_WHAM, automatic_precision_needs_two_complete_connected
   setSamples(simulation, {{0}, {2}});
   EXPECT_FALSE(simulation.checkProductionPrecision(10000));
   EXPECT_EQ(simulation.successfulChecks, 0uz);
+  const auto& check = simulation.outputJson.at("output").at("productionChecks").back();
+  EXPECT_EQ(check.at("disconnectedBlocks"), 5uz);
+  const auto& pairs = check.at("disconnectedPairs");
+  ASSERT_EQ(pairs.size(), 11uz);  // Pooled, five single blocks and five leave-one-out estimates.
+  EXPECT_EQ(pairs.front().at("replicas"), nlohmann::json::array({0, 1}));
+  EXPECT_EQ(pairs.front().at("gap"), 2uz);
+  EXPECT_EQ(pairs[1].at("block"), 0uz);
+  EXPECT_EQ(pairs[2].at("omittedBlock"), 0uz);
   setSamples(simulation, {{0, 1}, {1, 2}});
   EXPECT_FALSE(simulation.checkProductionPrecision(20000));
   EXPECT_EQ(simulation.successfulChecks, 1uz);
@@ -1075,6 +1111,26 @@ TEST(REWEIGHTED_HISTOGRAM_WHAM, stationarity_rejects_empty_and_still_filling_hig
   batch(5);
   batch(5);
   EXPECT_EQ(simulation.stationaryChecks, 2uz);
+}
+
+TEST(REWEIGHTED_HISTOGRAM_WHAM, disconnected_temperature_pair_reports_both_temperatures)
+{
+  TemporaryDirectory workspace;
+  ScopedCurrentPath currentPath(workspace.path());
+  auto system = makeIdealParticleSystem();
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::Swap, 1.0);
+  system.components[0].swappable = true;
+  system.components[0].fugacityCoefficientGiven = true;
+  ReweightedHistogramParameters parameters;
+  parameters.numberOfBlocks = 5;
+  ReweightedHistogram simulation(std::move(system), {300.0, 400.0}, {1.e4}, parameters);
+  simulation.setup();
+  setSamples(simulation, {{0}, {2}});
+  simulation.performReweightingAnalysis(5000);
+  const auto& pairs = simulation.outputJson.at("output").at("productionChecks").back().at("disconnectedPairs");
+  ASSERT_FALSE(pairs.empty());
+  EXPECT_EQ(pairs.front().at("temperatures"), nlohmann::json::array({300.0, 400.0}));
+  EXPECT_EQ(pairs.front().at("pressures"), nlohmann::json::array({1.e4, 1.e4}));
 }
 
 TEST(REWEIGHTED_HISTOGRAM_WHAM, trapezoidal_seed_crosses_temperature_at_fixed_pressure)

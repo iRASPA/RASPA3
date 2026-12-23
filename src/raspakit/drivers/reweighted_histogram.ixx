@@ -155,7 +155,7 @@ export struct ReweightedHistogram
   ReweightedHistogram(System templateSystem, std::vector<double> temperatures, std::vector<double> pressures,
                       ReweightedHistogramParameters parameters = {});
 
-  std::uint64_t versionNumber{2};  ///< Version 1 is the RASPA 3.1.0 layout.
+  std::uint64_t versionNumber{3};  ///< v1 is RASPA 3.1.0, v2 adds automatic stopping, v3 adds ladder statistics.
 
   RandomNumber random;  ///< Random number generator (seeding + swap acceptance).
 
@@ -173,7 +173,9 @@ export struct ReweightedHistogram
   std::vector<double> previousLoadingMeans{}, previousLoadingVariances{};
   std::size_t stationaryChecks{0};
   std::size_t productionEpochs{0}, successfulChecks{0};
-  void refinePressureLadder();
+  std::vector<std::vector<std::size_t>> ladderHistograms{};
+  std::vector<std::size_t> lastPairAttempts{}, lastPairAccepted{};
+  void refinePressureLadder(std::size_t cycle = 0uz);
   void checkLoadingStationarity();
   bool checkProductionPrecision(std::size_t cycles);
 

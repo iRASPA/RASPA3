@@ -586,47 +586,50 @@ void ReweightedHistogram::run()
   output();
 }
 
-// Use the measured exchange probabilities to distribute rungs along a
-// smoothed overlap distance. Move once, before learning the production bias.
-void ReweightedHistogram::refinePressureLadder()
+namespace
 {
-  if (!wham.adaptiveLadder || !autoExternalPressures || numberOfTemperatures != 1uz || numberOfPressures < 3uz)
-    return;
-  if (!numberOfEquilibrationCycles)
+constexpr std::size_t loadingSubblocks = 8;
+std::size_t loadingInterval(std::size_t rescale) { return std::max(64uz, rescale); }
+
+struct LoadingRange
+{
+  std::size_t low{std::numeric_limits<std::size_t>::max()}, high{0};
+  void add(std::size_t n)
   {
-    std::print(stream, "Pressure ladder refinement skipped because there are no equilibration cycles.\n");
-    return;
+    low = std::min(low, n);
+    high = std::max(high, n);
   }
-  auto attempts = swapAttemptsPerPressurePair;
-  auto accepted = swapAcceptedPerPressurePair;
-  auto sweeps = swapSweeps;
-  const auto& initialization = outputJson["initialization"];
-  if (initialization.contains("ladderRefinement")) return;  // The original exchange counters have been cleared.
-  if (initialization.contains("ladderWarmup"))
+  std::size_t gap(const LoadingRange& other) const
   {
-    const auto& warmup = initialization.at("ladderWarmup");
-    sweeps -= warmup.at("sweeps").get<std::size_t>();
-    for (std::size_t i = 0; i < attempts.size(); ++i)
+    const auto left = std::min(high, other.high);
+    const auto right = std::max(low, other.low);
+    return right > left ? right - left : 0uz;
+  }
+};
+
+struct LadderLoading
+{
+  LoadingRange range;
+  double count{}, mean{}, variance{};
+  explicit LadderLoading(const std::vector<std::size_t>& histogram)
+  {
+    for (std::size_t n = 0; n < histogram.size(); ++n)
     {
-      attempts[i] -= warmup.at("attempts").at(i).get<std::size_t>();
-      accepted[i] -= warmup.at("accepted").at(i).get<std::size_t>();
+      if (!histogram[n]) continue;
+      range.add(n);
+      const double weight = static_cast<double>(histogram[n]);
+      count += weight;
+      const double delta = static_cast<double>(n) - mean;
+      mean += delta * weight / count;
+      variance += weight * delta * (static_cast<double>(n) - mean);
     }
+    if (count > 0) variance = std::max(0.0, variance / count);
   }
-  constexpr std::size_t minimumAttempts = 32;
-  const auto fewest = std::ranges::min(attempts);
-  if (fewest < minimumAttempts)
-  {
-    std::print(stream, "Pressure ladder refinement skipped. The least sampled pair had {} swap attempts in the "
-                       "second half of initialization ({} required).\n", fewest, minimumAttempts);
-    return;
-  }
-  std::vector<double> distance(numberOfPressures);
-  for (std::size_t i = 1; i < numberOfPressures; ++i)
-  {
-    const double acceptance = (static_cast<double>(accepted[i - 1]) + 0.5) /
-                              (static_cast<double>(attempts[i - 1]) + 1.0);
-    distance[i] = distance[i - 1] + std::sqrt(-std::log(acceptance));
-  }
+};
+
+std::vector<double> placePressureLadder(const std::vector<double>& pressures, const std::vector<double>& distance)
+{
+  const auto numberOfPressures = pressures.size();
   auto next = pressures;
   for (std::size_t i = 1; i + 1 < numberOfPressures; ++i)
   {
@@ -646,16 +649,210 @@ void ReweightedHistogram::refinePressureLadder()
   for (std::size_t i = next.size() - 2; i > 0; --i)
     next[i] = std::exp(std::max(std::log(next[i]), std::log(next[i + 1]) - maxGap));
   for (std::size_t i = 1; i < next.size(); ++i)
-    if (!(next[i] > next[i - 1])) return;
-  auto& report = outputJson["initialization"]["ladderRefinement"];
-  report = {{"initialPressures", pressures},
-            {"attempts", attempts},
-            {"accepted", accepted},
-            {"pressures", next}};
-  std::print(stream, "Pressure ladder after initialization (Pa):\n");
+    if (!(next[i] > next[i - 1])) return pressures;
+  return next;
+}
+
+void recordLoading(std::vector<std::size_t>& histogram, const System& system)
+{
+  const auto n = system.numberOfIntegerMoleculesPerComponent[system.tmmcComponent()];
+  if (histogram.size() <= n) histogram.resize(n + 1uz);
+  ++histogram[n];
+}
+}  // namespace
+
+// Called with all workers parked. Cycle zero is the post-warmup estimate.
+// Subsequent checks use disjoint intervals, even when the ladder stays fixed.
+void ReweightedHistogram::refinePressureLadder(std::size_t cycle)
+{
+  if (simulationStage == SimulationStage::Production || numberOfTemperatures != 1uz || numberOfPressures < 2uz) return;
+  const bool adaptive = wham.adaptiveLadder && autoExternalPressures && numberOfPressures >= 3uz;
+  if (!cycle && !adaptive) return;
+  if (!numberOfEquilibrationCycles)
+  {
+    std::print(stream, "Pressure ladder refinement skipped because there are no equilibration cycles.\n");
+    return;
+  }
+  auto attempts = swapAttemptsPerPressurePair;
+  auto accepted = swapAcceptedPerPressurePair;
+  auto& initialization = outputJson["initialization"];
+  auto& equilibration = outputJson["output"]["equilibration"];
+  auto& history = initialization["ladderRefinements"];
+  if (history.is_null())
+  {
+    history = nlohmann::json::array();
+    // v2 recorded its single initialization adjustment without a history.
+    if (initialization.contains("ladderRefinement"))
+    {
+      auto first = initialization.at("ladderRefinement");
+      first["cycle"] = 0uz;
+      first["newPressures"] = first.at("pressures");
+      first["pressures"] = first.at("initialPressures");
+      history.push_back(std::move(first));
+    }
+  }
+  if (!cycle && !history.empty()) return;
+  std::optional<double> previousTop;
+  if (!cycle && initialization.contains("ladderWarmup"))
+  {
+    const auto& warmup = initialization.at("ladderWarmup");
+    if (warmup.contains("topLoading")) previousTop = warmup.at("topLoading").get<double>();
+    for (std::size_t i = 0; i < attempts.size(); ++i)
+    {
+      attempts[i] -= warmup.at("attempts").at(i).get<std::size_t>();
+      accepted[i] -= warmup.at("accepted").at(i).get<std::size_t>();
+    }
+  }
+  if (cycle)
+  {
+    if (equilibration.contains("lastOverlap"))
+    {
+      const auto& previous = equilibration.at("lastOverlap");
+      if (previous.contains("topLoading")) previousTop = previous.at("topLoading").get<double>();
+    }
+    if (!lastPairAttempts.empty())
+      for (std::size_t i = 0; i < attempts.size(); ++i)
+      {
+        attempts[i] -= lastPairAttempts[i];
+        accepted[i] -= lastPairAccepted[i];
+      }
+    lastPairAttempts = swapAttemptsPerPressurePair;
+    lastPairAccepted = swapAcceptedPerPressurePair;
+  }
+
+  constexpr std::size_t minimumAttempts = 32;
+  // Even a connected pair with 2% acceptance will often have no swaps in a short batch.
+  // At 150 independent attempts this probability falls below 5%. The histogram gate
+  // applies regardless of the swap cadence and does not assume independent attempts.
+  constexpr std::size_t zeroSwapThreshold = 150;
+  std::vector<LadderLoading> loading;
+  loading.reserve(ladderHistograms.size());
+  nlohmann::json report = {{"cycle", cycle}, {"pressures", pressures}, {"attempts", attempts}, {"accepted", accepted}};
+  bool sampled = ladderHistograms.size() == numberOfPressures;
+  for (const auto& histogram : ladderHistograms)
+  {
+    const auto& value = loading.emplace_back(histogram);
+    sampled &= value.count > 0;
+    if (value.count > 0)
+      report["loadings"].push_back({{"min", value.range.low},
+                                    {"max", value.range.high},
+                                    {"mean", value.mean},
+                                    {"variance", value.variance},
+                                    {"samples", value.count}});
+    else
+    {
+      report["loadings"].push_back(nullptr);
+      if (cycle)
+        std::print(stream, "WHAM equilibration {}: replica {} has no decoupled samples.\n", cycle, loading.size() - 1);
+    }
+  }
+
+  bool filling = false;
+  if (!loading.empty() && loading.back().count > 0)
+  {
+    const auto& top = loading.back();
+    report["topLoading"] = top.mean;
+    filling =
+        (autoExternalPressures && nitrogenBETFillingCeiling && nitrogenBETFillingCeiling->converged &&
+         top.mean < 0.8 * nitrogenBETFillingCeiling->meanOccupancy) ||
+        (previousTop && top.mean - *previousTop > std::max({2.0, 0.05 * top.mean, 3.0 * std::sqrt(top.variance)}));
+  }
+  bool connected = sampled;
+  std::vector<double> distance(numberOfPressures);
+  for (std::size_t i = 0; i < attempts.size(); ++i)
+  {
+    const double acceptance = (static_cast<double>(accepted[i]) + 0.5) / (static_cast<double>(attempts[i]) + 1.0);
+    double length = std::sqrt(-std::log(acceptance));
+    if (loading.size() == numberOfPressures && loading[i].count > 0 && loading[i + 1].count > 0)
+    {
+      const auto& a = loading[i];
+      const auto& b = loading[i + 1];
+      const auto& left = ladderHistograms[i];
+      const auto& right = ladderHistograms[i + 1];
+      double overlap = 0.0;
+      for (std::size_t n = std::max(a.range.low, b.range.low); n <= std::min(a.range.high, b.range.high); ++n)
+        overlap += std::min(static_cast<double>(left[n]) / a.count, static_cast<double>(right[n]) / b.count);
+      const double separation = std::abs(a.mean - b.mean) / std::sqrt(a.variance + b.variance + 1.0);
+      const bool weak = overlap < 0.005 || separation > 4.0 || (attempts[i] >= zeroSwapThreshold && !accepted[i]);
+      connected &= !weak;
+      if (weak || acceptance < 0.02) length = std::max(length, separation);
+      report["pairs"].push_back({{"pair", i},
+                                 {"overlap", overlap},
+                                 {"separation", separation},
+                                 {"gap", a.range.gap(b.range)},
+                                 {"weak", weak}});
+      if (weak && cycle)
+        std::print(stream,
+                   "WHAM equilibration {}: pair {}-{} ({:.6g}, {:.6g} Pa), N gap {}, overlap {:.4g}, "
+                   "swaps {}/{}\n",
+                   cycle, i, i + 1, pressures[i], pressures[i + 1], a.range.gap(b.range), overlap, accepted[i],
+                   attempts[i]);
+    }
+    distance[i + 1] = distance[i] + length;
+  }
+  report["connected"] = connected;
+  report["filling"] = filling;
+  for (auto& histogram : ladderHistograms) histogram.clear();
+  if (cycle)
+  {
+    equilibration["lastOverlap"] = report;
+    if (!connected || filling)
+    {
+      stationaryChecks = 0;
+      equilibration["stationaryChecks"] = 0;
+    }
+    if (!adaptive || !sampled || connected) return;
+    const auto interval = loadingInterval(rescaleWangLandauEvery);
+    if (history.size() >= 4 || cycle + 3 * interval > numberOfEquilibrationCycles ||
+        (!history.empty() && cycle < history.back().at("cycle").get<std::size_t>() + 2 * interval))
+      return;
+  }
+  const auto fewest = std::ranges::min(attempts);
+  if (fewest < minimumAttempts)
+  {
+    if (!cycle)
+      std::print(stream,
+                 "Pressure ladder refinement skipped. The least sampled pair had {} swap attempts in the "
+                 "second half of initialization ({} required).\n",
+                 fewest, minimumAttempts);
+    return;
+  }
+  if (filling)
+  {
+    std::print(stream, "Pressure ladder refinement deferred at cycle {} while the top replica fills.\n", cycle);
+    return;
+  }
+  auto next = placePressureLadder(pressures, distance);
+  if (next == pressures) return;
+  report["newPressures"] = next;
+  if (!cycle)
+  {
+    auto sweeps = swapSweeps;
+    if (initialization.contains("ladderWarmup"))
+      sweeps -= initialization.at("ladderWarmup").at("sweeps").get<std::size_t>();
+    report["sweeps"] = sweeps;
+  }
+  history.push_back(report);
+  if (!initialization.contains("ladderRefinement"))
+  {
+    initialization["ladderRefinement"] = report;
+    initialization["ladderRefinement"]["initialPressures"] = pressures;
+  }
+  initialization["ladderRefinement"]["pressures"] = next;
+  std::print(stream, "Pressure ladder at equilibration cycle {} (Pa):\n", cycle);
   for (std::size_t i = 0; i < numberOfPressures; ++i)
   {
-    if (next[i] != pressures[i]) pinSystemPengRobinsonPressure(systems[i], next[i], wham.vaporRoot);
+    if (next[i] != pressures[i])
+    {
+      auto& system = systems[i];
+      pinSystemPengRobinsonPressure(system, next[i], wham.vaporRoot);
+      if (cycle && system.lambdaWangLandauIsActive(system.tmmcComponent()))
+      {
+        auto& lambda = system.components[system.tmmcComponent()].lambdaGC;
+        lambda.clear();
+        lambda.WangLandauScalingFactor = std::max(lambda.WangLandauScalingFactor, 8.0 * lambdaWangLandauTarget);
+      }
+    }
     std::print(stream, "    replica {}: {:.8g} -> {:.8g}\n", i, pressures[i], next[i]);
     if (i < replicaJsons.size()) replicaJsons[i]["pressure"] = next[i];
     if (i < replicaStreams.size())
@@ -663,17 +860,16 @@ void ReweightedHistogram::refinePressureLadder()
   }
   pressures = std::move(next);
   outputJson["initialization"]["pressures"] = pressures;
-  report["sweeps"] = sweeps;
+  previousLoadingMeans.clear();
+  previousLoadingVariances.clear();
+  stationaryChecks = 0;
+  equilibration["stationaryChecks"] = 0;
+  lastPairAttempts.clear();
+  lastPairAccepted.clear();
   swapSweeps = swapAttempts = swapAccepted = 0;
   std::ranges::fill(swapAttemptsPerPressurePair, 0uz);
   std::ranges::fill(swapAcceptedPerPressurePair, 0uz);
 }
-
-namespace
-{
-constexpr std::size_t loadingSubblocks = 8;
-std::size_t loadingInterval(std::size_t rescale) { return std::max(64uz, rescale); }
-}  // namespace
 
 // Compare successive disjoint loading batches. Subblock means account for
 // correlations within each batch, and avoid a relative test at zero loading.
@@ -733,7 +929,8 @@ void ReweightedHistogram::writeAutomaticEquilibration()
   outputJson["output"]["equilibration"]["converged"] = equilibrationHasConverged();
   outputJson["output"]["equilibration"]["cycles"] = numberOfEquilibrationCycles;
   if (stationaryChecks < 2uz)
-    std::print(stream, "WARNING: loading stationarity not established after {} equilibration cycles.\n",
+    std::print(stream,
+               "WARNING: loading stationarity or pressure overlap not established after {} equilibration cycles.\n",
                numberOfEquilibrationCycles);
   else if (unconverged == 0uz)
   {
@@ -1076,6 +1273,10 @@ void ReweightedHistogram::performReplicaCycle(std::size_t replicaId, SimulationS
       case SimulationStage::Equilibration:
         MC_Moves::performRandomMoveEquilibration(rng, system, system, selectedComponent, fractionalMoleculeSystem);
 
+        // Match the projected production ensemble, including rejected moves at lambda zero.
+        if (!ladderHistograms.empty() && hasAnyFractionalMolecule(system) && fractionalMoleculesAreDecoupled(system))
+          recordLoading(ladderHistograms[replicaId], system);
+
         // Wang-Landau biasing of the CFCMC lambda moves (all state is owned by this replica)
         system.components[selectedComponent].lambdaGC.WangLandauIteration(
             PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample,
@@ -1209,6 +1410,7 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
   if (startCycle == 0uz && stage == SimulationStage::Equilibration)
   {
     refinePressureLadder();
+    ladderHistograms.clear();
     for (System& system : systems)
     {
       for (Component& component : system.components)
@@ -1291,9 +1493,12 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
   const auto warmupCycles = numberOfCycles / 2uz;
   auto saveWarmup = [&]()
   {
+    const auto& top = systems.back();
+    const auto n = top.numberOfIntegerMoleculesPerComponent[top.tmmcComponent()];
     outputJson["initialization"]["ladderWarmup"] = {{"sweeps", swapSweeps},
-                                                   {"attempts", swapAttemptsPerPressurePair},
-                                                   {"accepted", swapAcceptedPerPressurePair}};
+                                                    {"topLoading", n},
+                                                    {"attempts", swapAttemptsPerPressurePair},
+                                                    {"accepted", swapAcceptedPerPressurePair}};
   };
   if (measureLadder && warmupCycles == 0uz && startCycle == 0uz) saveWarmup();
 
@@ -1302,6 +1507,16 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
   // Even a short run needs two opportunities to meet the precision target.
   const auto epochs = autoProduction ? std::max(2uz, numberOfCycles / numberOfBlocks / 2000uz) : 1uz;
   const auto interval = loadingInterval(rescaleWangLandauEvery);
+  const bool measureOverlap = automatic && numberOfTemperatures == 1uz && numberOfPressures > 1uz;
+  // A v2 checkpoint has no overlap batch. Start its exchange counts at the
+  // resume point and require fresh overlap checks for unfinished equilibration.
+  if (measureOverlap && (!startCycle || ladderHistograms.empty()))
+  {
+    lastPairAttempts = swapAttemptsPerPressurePair;
+    lastPairAccepted = swapAcceptedPerPressurePair;
+    if (startCycle < numberOfCycles) stationaryChecks = 0;
+  }
+  if (measureOverlap || measureLadder) ladderHistograms.resize(numberOfReplicas);
   if (automatic && loadingBatchSums.empty())
     loadingBatchSums.assign(numberOfReplicas, std::vector<double>(loadingSubblocks));
   bool stageEnded = false;
@@ -1351,6 +1566,7 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
       if (automatic && completedCycles % interval == 0uz)
       {
         checkLoadingStationarity();
+        if (measureOverlap) refinePressureLadder(completedCycles);
         if (equilibrationHasConverged())
         {
           numberOfEquilibrationCycles = completedCycles;
@@ -1423,6 +1639,8 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
               {
                 auto& system = systems[replicaId];
                 performReplicaCycle(replicaId, stage, estimation.currentBin, sampleBlock);
+                if ((measureLadder && cycle >= warmupCycles) || (measureOverlap && !hasAnyFractionalMolecule(system)))
+                  recordLoading(ladderHistograms[replicaId], system);
                 if (automatic)
                   loadingBatchSums[replicaId][(cycle % interval) * loadingSubblocks / interval] +=
                       static_cast<double>(system.numberOfIntegerMoleculesPerComponent[system.tmmcComponent()]);
@@ -1856,6 +2074,19 @@ bool ReweightedHistogram::checkProductionPrecision(std::size_t cycles)
   const bool converged = successfulChecks >= 2uz;
   outputJson["output"]["productionConverged"] = converged;
   std::print(stream, "WHAM production check at {} cycles: {} consecutive passes\n", cycles, successfulChecks);
+  if (check.contains("disconnectedPairs"))
+    for (const auto& pair : check.at("disconnectedPairs"))
+    {
+      // Leave-one-out details are in JSON. The text log lists the pooled and individual block gaps.
+      if (pair.contains("omittedBlock")) continue;
+      const auto label =
+          pair.contains("block") ? std::format("block {}", pair.at("block").get<std::size_t>()) : "pooled";
+      std::print(stream, "    {} disconnected pair {}-{} ({:.6g}, {:.6g} K, {:.6g}, {:.6g} Pa), N ranges {}, gap {}\n",
+                 label, pair.at("replicas")[0].get<std::size_t>(), pair.at("replicas")[1].get<std::size_t>(),
+                 pair.at("temperatures")[0].get<double>(), pair.at("temperatures")[1].get<double>(),
+                 pair.at("pressures")[0].get<double>(), pair.at("pressures")[1].get<double>(), pair.at("ranges").dump(),
+                 pair.at("gap").get<std::size_t>());
+    }
   return converged;
 }
 
@@ -2039,9 +2270,10 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
   // both draw U at that N from one conditional distribution. Asked for a shared energy bin as well (512 of them,
   // against the few samples of a count in the tail where two pressures overlap), the neighbours of an isothermal
   // pressure ladder were reported as disconnected, and with them the blocks, which have 1/B of the samples each.
+  nlohmann::json disconnectedPairs = nlohmann::json::array();
   auto statesAreConnected = [&](const std::vector<double>& logStateCounts,
-                                const std::vector<double>& logDensityOfStates,
-                                const std::vector<bool>& blocks) -> bool
+                                const std::vector<double>& logDensityOfStates, const std::vector<bool>& blocks,
+                                std::optional<std::size_t> singleBlock = {}) -> bool
   {
     std::vector<std::size_t> parent(numberOfReplicas);
     std::iota(parent.begin(), parent.end(), 0uz);
@@ -2078,6 +2310,7 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
         parent[find(stateId)] = find(first.value());
       }
     }
+    std::vector<LoadingRange> ranges(numberOfReplicas);
     std::map<std::pair<std::uint32_t, double>, std::size_t> firstOfMoleculeCount;  // by (N, beta)
     for (std::size_t binId = 0; binId < numberOfBins; ++binId)
     {
@@ -2085,6 +2318,7 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
       for (std::size_t stateId = 0; stateId < numberOfReplicas; ++stateId)
       {
         if (logStateCounts[stateId] <= logZeroThreshold || !sampled(binId, stateId)) continue;
+        ranges[stateId].add(binMoleculeCount[binId]);
         const auto [it, inserted] =
             firstOfMoleculeCount.try_emplace(std::make_pair(binMoleculeCount[binId], stateBeta[stateId]), stateId);
         if (!inserted) parent[find(stateId)] = find(it->second);
@@ -2100,6 +2334,30 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
       }
       else if (find(stateId) != root.value())
       {
+        // Only report boundaries between distinct connected components. Another
+        // sampled replica can bridge a pair whose own loading ranges are disjoint.
+        const auto omitted = std::find(blocks.begin(), blocks.end(), false);
+        auto recordGap = [&](std::size_t a, std::size_t b)
+        {
+          if (logStateCounts[a] <= logZeroThreshold || logStateCounts[b] <= logZeroThreshold || find(a) == find(b))
+            return;
+          nlohmann::json gap = {
+              {"replicas", {a, b}},
+              {"temperatures", {temperatures[a / numberOfPressures], temperatures[b / numberOfPressures]}},
+              {"pressures", {pressures[a % numberOfPressures], pressures[b % numberOfPressures]}},
+              {"ranges", {{ranges[a].low, ranges[a].high}, {ranges[b].low, ranges[b].high}}},
+              {"gap", ranges[a].gap(ranges[b])}};
+          if (singleBlock)
+            gap["block"] = *singleBlock;
+          else if (omitted != blocks.end())
+            gap["omittedBlock"] = omitted - blocks.begin();
+          disconnectedPairs.push_back(std::move(gap));
+        };
+        for (std::size_t i = 0; i < numberOfReplicas; ++i)
+        {
+          if (i % numberOfPressures) recordGap(i - 1, i);
+          if (i >= numberOfPressures) recordGap(i - numberOfPressures, i);
+        }
         return false;
       }
     }
@@ -2525,7 +2783,7 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
     }
     if (!convergence.connected)
     {
-      std::print(stream, "    WARNING: the sampled state points fall apart into groups whose (N, U) histograms share no bin;\n");
+      std::print(stream, "    WARNING: the sampled state points fall into groups with disconnected histograms.\n");
       std::print(stream, "             the free-energy offsets between the groups, and every reweighted result that spans\n");
       std::print(stream, "             them, are not measured. Densify the ladders across the gap.\n\n");
     }
@@ -2584,7 +2842,7 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
     // whether the block is long enough to connect the state points by itself; nothing is computed from it alone
     std::vector<bool> blocks(numberOfBlocks, false);
     blocks[block] = true;
-    if (!statesAreConnected(blockLogStateCounts, logDensityOfStates, blocks)) ++whamDisconnectedBlocks;
+    if (!statesAreConnected(blockLogStateCounts, logDensityOfStates, blocks, block)) ++whamDisconnectedBlocks;
 
     blocks.flip();
     const std::optional<WhamConvergence> others = solveBlocks(blocks, jackknifeLogDensityOfStates[block]);
@@ -2764,6 +3022,8 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
     }
     if (valid) check["maxRelativeLoadingError"] = maxError;
     else check.clear();  // A later temperature can invalidate the check after the BET fit succeeded.
+    check["disconnectedBlocks"] = whamDisconnectedBlocks;
+    check["disconnectedPairs"] = std::move(disconnectedPairs);
     check["cycles"] = checkCycle;
     check["complete"] = valid;
     outputJson["output"]["productionChecks"].push_back(std::move(check));
@@ -3515,6 +3775,7 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
   outputJson["output"]["reweighting"]["converged"] = whamConverged;
   outputJson["output"]["reweighting"]["unconvergedBlocks"] = whamUnconvergedBlocks;
   outputJson["output"]["reweighting"]["disconnectedBlocks"] = whamDisconnectedBlocks;
+  outputJson["output"]["reweighting"]["disconnectedPairs"] = std::move(disconnectedPairs);
   nlohmann::json unconvergedBlockDetails = nlohmann::json::array();
   for (const UnconvergedBlock& item : whamUnconvergedBlockDetails)
   {
@@ -3747,6 +4008,9 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Reweig
   archive << rh.wham.automaticProduction << rh.wham.targetRelativeLoadingError << rh.wham.targetRelativeBETAreaError;
   archive << rh.loadingBatchSums << rh.previousLoadingMeans << rh.previousLoadingVariances;
   archive << rh.stationaryChecks << rh.productionEpochs << rh.successfulChecks;
+  archive << rh.ladderHistograms.size();
+  for (const auto& histogram : rh.ladderHistograms) archive << histogram;
+  archive << rh.lastPairAttempts << rh.lastPairAccepted;
 
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
 
@@ -3757,7 +4021,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ReweightedHi
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber != 1 && versionNumber != rh.versionNumber)
+  if (versionNumber < 1 || versionNumber > rh.versionNumber)
     throw std::runtime_error(std::format("WHAM restart format {} is incompatible with format {}. Start a fresh run.",
                                          versionNumber, rh.versionNumber));
 
@@ -3844,6 +4108,9 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ReweightedHi
   rh.replicaJsons.clear();
   for (const std::string& replicaJson : jsons) rh.replicaJsons.push_back(nlohmann::json::parse(replicaJson));
   archive >> rh.reweightingLogNormalization;
+  rh.ladderHistograms.clear();
+  rh.lastPairAttempts.clear();
+  rh.lastPairAccepted.clear();
   if (versionNumber == 1)
   {
     rh.wham = {};
@@ -3859,6 +4126,18 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ReweightedHi
     archive >> rh.wham.automaticProduction >> rh.wham.targetRelativeLoadingError >> rh.wham.targetRelativeBETAreaError;
     archive >> rh.loadingBatchSums >> rh.previousLoadingMeans >> rh.previousLoadingVariances;
     archive >> rh.stationaryChecks >> rh.productionEpochs >> rh.successfulChecks;
+    if (versionNumber >= 3)
+    {
+      std::size_t count;
+      archive >> count;
+      if (count && count != rh.numberOfReplicas) throw std::runtime_error("Invalid WHAM ladder size in restart");
+      rh.ladderHistograms.resize(count);
+      for (auto& histogram : rh.ladderHistograms) archive >> histogram;
+      archive >> rh.lastPairAttempts >> rh.lastPairAccepted;
+      if (rh.lastPairAttempts.size() != rh.lastPairAccepted.size() ||
+          (!rh.lastPairAttempts.empty() && rh.lastPairAttempts.size() != rh.swapAttemptsPerPressurePair.size()))
+        throw std::runtime_error("Invalid WHAM swap baseline in restart");
+    }
     rh.wham.validateTargets(rh.computeBET, !rh.systems.empty() && rh.systems.front().framework.has_value(),
                             rh.temperatures, rh.reweightingTemperatures);
     if ((!rh.loadingBatchSums.empty() &&
