@@ -721,10 +721,8 @@ void ReweightedHistogram::refinePressureLadder(std::size_t cycle)
   }
 
   constexpr std::size_t minimumAttempts = 32;
-  // Even a connected pair with 2% acceptance will often have no swaps in a short batch.
-  // At 150 independent attempts this probability falls below 5%. The histogram gate
-  // applies regardless of the swap cadence and does not assume independent attempts.
-  constexpr std::size_t zeroSwapThreshold = 150;
+  constexpr double minimumOverlap = 0.005;
+  constexpr double separationWeightingThreshold = 0.02;
   std::vector<LadderLoading> loading;
   loading.reserve(ladderHistograms.size());
   nlohmann::json report = {{"cycle", cycle}, {"pressures", pressures}, {"attempts", attempts}, {"accepted", accepted}};
@@ -773,9 +771,11 @@ void ReweightedHistogram::refinePressureLadder(std::size_t cycle)
       for (std::size_t n = std::max(a.range.low, b.range.low); n <= std::min(a.range.high, b.range.high); ++n)
         overlap += std::min(static_cast<double>(left[n]) / a.count, static_cast<double>(right[n]) / b.count);
       const double separation = std::abs(a.mean - b.mean) / std::sqrt(a.variance + b.variance + 1.0);
-      const bool weak = overlap < 0.005 || separation > 4.0 || (attempts[i] >= zeroSwapThreshold && !accepted[i]);
+      // WHAM connects replicas through shared counts. Correlated swap rejections
+      // and widely separated means can coexist with appreciable shared mass.
+      const bool weak = overlap < minimumOverlap;
       connected &= !weak;
-      if (weak || acceptance < 0.02) length = std::max(length, separation);
+      if (overlap < separationWeightingThreshold) length = std::max(length, separation);
       report["pairs"].push_back({{"pair", i},
                                  {"overlap", overlap},
                                  {"separation", separation},

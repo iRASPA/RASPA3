@@ -125,7 +125,7 @@ scouts. With `"WHAMAdaptivePressureLadder"` enabled, WHAM uses swaps and
 integer loadings from the second half of initialization to place the
 interior replicas. Each adjacent pair contributes a distance
 \f$\sqrt{-\ln[(a+0.5)/(m+1)]}\f$ for \f$a\f$ accepted swaps in \f$m\f$
-attempts. For weak overlap or smoothed acceptance below 2%, WHAM uses
+attempts. For measured loading overlap below 2%, WHAM uses
 the larger of this distance and the loading separation
 \f$|\mu_i-\mu_{i+1}|/\sqrt{\sigma_i^2+\sigma_{i+1}^2+1}\f$.
 This distinguishes gaps of different sizes even when no swaps succeed.
@@ -169,9 +169,10 @@ Fractional moves also require convergence of their lambda bias.
 For a single temperature with multiple pressures, both checks must also
 show overlap across every adjacent pair. WHAM compares normalized
 integer-loading histograms over the latest interval. For CFCMC it samples
-fully decoupled configurations. A missing histogram, less than 0.5%
-common probability mass (the sum of the binwise minima), separation above
-four, or zero successful swaps in at least 150 attempts resets the streak.
+fully decoupled configurations. A missing histogram or less than 0.5%
+common probability mass (the sum of the binwise minima) resets the streak.
+Swap rates and loading separation guide placement. Neither zero accepted
+swaps nor large separation alone resets the streak or triggers a retry.
 The histogram checks also apply when swaps are disabled. WHAM checks for
 continued upward drift at the top and, on automatic ladders, requires at
 least 80% of a converged saturation scout's mean occupancy.

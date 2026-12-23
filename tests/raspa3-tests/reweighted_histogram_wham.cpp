@@ -1055,9 +1055,55 @@ TEST(REWEIGHTED_HISTOGRAM_WHAM, explicit_ladder_checks_overlap_without_moving_pr
   };
   EXPECT_EQ(check({0, 200}, 20), 0uz);  // Equal means and intersecting ranges, no common N.
   EXPECT_EQ(check({100, 0, 100}, 0, 50), 2uz);
-  EXPECT_EQ(check({100, 0, 100}, 0), 0uz);
+  EXPECT_EQ(check({100, 0, 100}, 0), 2uz);
+  EXPECT_EQ(check({5, 995}, 0), 2uz);
+  EXPECT_EQ(check({4, 996}, 20), 0uz);
   EXPECT_EQ(check({}, 20), 0uz);
   EXPECT_EQ(check({100, 0, 100}, 20), 2uz);
+}
+
+TEST(REWEIGHTED_HISTOGRAM_WHAM, measured_overlap_preserves_the_ladder_despite_zero_swaps_or_large_separation)
+{
+  TemporaryDirectory workspace;
+  ScopedCurrentPath currentPath(workspace.path());
+  auto system = makeIdealParticleSystem();
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::Swap, 1.0);
+  system.components[0].swappable = true;
+  system.components[0].fugacityCoefficientGiven = true;
+  ReweightedHistogramParameters parameters;
+  parameters.numberOfEquilibrationCycles = 100000;
+  const std::vector<double> initial{1.e3, 1.e4, 1.e5};
+  ReweightedHistogram simulation(std::move(system), {300.0}, initial, parameters);
+  simulation.setup();
+  simulation.autoExternalPressures = true;
+  simulation.stationaryChecks = 2;
+  // Reproduce the two MWF overlap fractions in a single three-replica ladder.
+  auto observe = [&](std::size_t cycle, std::size_t shared)
+  {
+    std::vector<std::size_t> top(12);
+    top[1] = shared;
+    top[11] = 10000 - shared;
+    simulation.ladderHistograms = {{9838, 162}, {0, 10000}, std::move(top)};
+    for (auto& attempts : simulation.swapAttemptsPerPressurePair) attempts += 250;
+    simulation.swapAcceptedPerPressurePair[1] += 12;
+    simulation.refinePressureLadder(cycle);
+  };
+  observe(30000, 400);
+  const auto& pairs = simulation.outputJson.at("output").at("equilibration").at("lastOverlap").at("pairs");
+  EXPECT_DOUBLE_EQ(pairs[0].at("overlap").get<double>(), 0.0162);
+  EXPECT_DOUBLE_EQ(pairs[1].at("overlap").get<double>(), 0.04);
+  EXPECT_GT(pairs[1].at("separation").get<double>(), 4.0);
+  EXPECT_FALSE(pairs[0].at("weak").get<bool>());
+  EXPECT_FALSE(pairs[1].at("weak").get<bool>());
+  EXPECT_EQ(simulation.stationaryChecks, 2uz);
+  EXPECT_EQ(simulation.pressures, initial);
+  const auto& history = simulation.outputJson.at("initialization").at("ladderRefinements");
+  EXPECT_TRUE(history.empty());
+
+  observe(35000, 40);  // Accepted swaps cannot rescue a pair with only 0.4% shared mass.
+  EXPECT_EQ(simulation.stationaryChecks, 0uz);
+  ASSERT_EQ(history.size(), 1uz);
+  EXPECT_GT(simulation.pressures[1], initial[1]);
 }
 
 TEST(REWEIGHTED_HISTOGRAM_WHAM, automatic_precision_needs_two_complete_connected_estimates)
