@@ -466,6 +466,8 @@ export struct ParallelTMMC
   void performHelperCycle(ProductionHelper& helper, std::size_t block);
   /// Split failing windows using the configurations already in their parent.
   void refineWindows(std::size_t completedCycles);
+  void scaleWalkerCount();
+  bool rebalanceWindows(std::size_t slow, std::size_t completedCycles);
   void updateSharedBias(std::size_t completedCycles);
   void setInitialWindowBoundaries();
   void prepareCeiling(const System& system);

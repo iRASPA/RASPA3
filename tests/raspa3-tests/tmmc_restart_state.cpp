@@ -209,6 +209,160 @@ TEST(TMMC_SHARED_BIAS, only_a_confirmed_sharp_plateau_tightens_the_initial_windo
   }
 }
 
+TEST(TMMC_SHARED_BIAS, auto_walkers_respect_the_tightened_floor_and_thread_budget)
+{
+  ParallelTMMCParameters p;
+  p.automaticWindows = p.automaticEquilibration = p.hybridTM = true;
+  p.numberOfWindows = p.numberOfThreads = 4;
+  auto system = makeSystem(Move::Types::SwapCBCFCMC);
+  system.tmmc.maxMacrostate = 1500;
+  ParallelTMMC driver(system, {300.0}, p);
+  auto& scout = driver.nitrogenBETFillingCeiling.emplace();
+  scout.peakOccupancy = 20;
+  scout.meanOccupancy = 19.0;
+  scout.gurvichCap = 1500;
+  NitrogenBETScoutPoint middle, high;
+  middle.meanOccupancy = 10.0;
+  high.meanOccupancy = 19.0;
+  high.converged = true;
+  driver.applyCeilingScouts(middle, high);
+  driver.scaleWalkerCount();
+  EXPECT_EQ(driver.maxMacrostate, 25uz);
+  EXPECT_EQ(driver.numberOfWindows, 13uz);
+  EXPECT_LE(driver.numberOfWindows + 2uz, driver.ceilingFloor);
+  EXPECT_EQ(driver.workerCount(), 4uz);
+  ParallelTMMC large(system, {300.0}, p);
+  large.scaleWalkerCount();
+  EXPECT_EQ(large.numberOfWalkers, 64uz);
+  EXPECT_EQ(large.workerCount(), 4uz);
+}
+
+TEST(TMMC_SHARED_BIAS, contraction_balances_the_last_two_unqualified_windows_once)
+{
+  ParallelTMMCParameters p;
+  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.adaptiveWalkers = true;
+  p.numberOfWindows = 2;
+  auto system = makeSystem(Move::Types::SwapCBMC, 16);
+  system.tmmc.maxMacrostate = 29;
+  ParallelTMMC driver(system, {300.0}, p);
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.adaptiveCeiling = true;
+  driver.ceilingLimit = 29;
+  driver.ceilingFloor = 18;
+  driver.windowTravelTests.resize(2);
+  driver.walkerJsons.resize(2);
+  driver.systems[0].tmmc.maxMacrostate = 16;
+  driver.systems[1].tmmc.minMacrostate = 14;
+  for (auto& s : driver.systems)
+  {
+    s.tmmc.initialize();
+    std::iota(s.tmmc.bias.begin(), s.tmmc.bias.end(), 100.0 * static_cast<double>(s.tmmc.minMacrostate));
+    s.tmmc.localCMatrix = s.tmmc.cmatrix;
+  }
+  driver.resizeCeiling(19, 50000);
+  EXPECT_EQ(driver.systems[0].tmmc.maxMacrostate, 10uz);
+  EXPECT_EQ(driver.systems[1].tmmc.minMacrostate, 8uz);
+  EXPECT_EQ(driver.systems[1].tmmc.maxMacrostate, 19uz);
+  EXPECT_EQ(driver.systems[0].numberOfIntegerMoleculesPerComponent.front(), 10uz);
+  for (const auto& s : driver.systems)
+  {
+    EXPECT_TRUE(s.tmmc.localCMatrix.empty());
+    for (std::size_t j = 1; j < s.tmmc.bias.size(); ++j)
+      EXPECT_DOUBLE_EQ(s.tmmc.bias[j] - s.tmmc.bias[j - 1], 1.0);
+  }
+}
+
+TEST(TMMC_SHARED_BIAS, rebalance_compares_samples_per_crossing_after_timeout)
+{
+  ParallelTMMCParameters p;
+  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.adaptiveWalkers = true;
+  p.numberOfWindows = 2;
+  p.numberOfEquilibrationCycles = 1000000;
+  p.requiredWindowCrossings = 4;
+  ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC, 10), {300.0}, p);
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(2);
+  driver.systems[0].tmmc.maxMacrostate = 11;
+  driver.systems[1].tmmc.minMacrostate = 9;
+  for (auto& s : driver.systems) s.tmmc.initialize();
+
+  // SAF timings on two equal-cost windows. The passing test ran longer
+  // overall but needed only 892,500 samples per crossing.
+  auto& slow = driver.windowTravelTests[0];
+  auto& fast = driver.windowTravelTests[1];
+  fast.passed = fast.biasHeld = slow.refining = true;
+  fast.crossings = p.requiredWindowCrossings;
+  fast.heldSamples = 3570000;
+  slow.heldSamples = 2370000;
+  slow.failedTests = slow.stableIntervals = 2;
+  // A partial crossing record leaves too little predicted improvement.
+  slow.crossings = 1;
+  EXPECT_FALSE(driver.rebalanceWindows(0, 50000));
+  slow.crossings = 0;
+  ASSERT_TRUE(driver.rebalanceWindows(0, 50000));
+  EXPECT_EQ(driver.systems[0].tmmc.maxMacrostate, 8uz);
+  EXPECT_EQ(driver.systems[1].tmmc.minMacrostate, 6uz);
+  const auto& event = driver.outputJson["output"]["tmmc"]["windowRebalances"].at(0);
+  EXPECT_NEAR(event.at("predictedWorkRatio").get<double>(), 14.0 / 11.0 * std::sqrt(892500.0 / 2370000.0), 1.e-12);
+}
+
+TEST(TMMC_SHARED_BIAS, stationary_retries_shift_either_wall_and_discard_old_helper_state)
+{
+  ParallelTMMCParameters p;
+  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.adaptiveWalkers = true;
+  p.numberOfWindows = 2;
+  p.numberOfEquilibrationCycles = 1000000;
+  for (const bool upper : {false, true})
+  {
+    auto system = makeSystem(Move::Types::SwapCBCFCMC, upper ? 3uz : 16uz);
+    ParallelTMMC driver(system, {300.0}, p);
+    driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    driver.windowTravelTests.resize(2);
+    driver.walkerJsons.resize(2);
+    const auto slow = upper ? 1uz : 0uz;
+    auto& test = driver.windowTravelTests[slow];
+    auto& fast = driver.windowTravelTests[1uz - slow];
+    fast.passed = fast.biasHeld = test.refining = true;
+    fast.heldSamples = 10000;
+    test.heldSamples = 160000;
+    test.failedTests = 2;
+    driver.systems[0].tmmc.maxMacrostate = upper ? 5uz : 16uz;
+    driver.systems[1].tmmc.minMacrostate = upper ? 3uz : 14uz;
+    for (auto& s : driver.systems)
+    {
+      auto& m = s.tmmc;
+      m.initialize();
+      m.lambdaAttempts.resize(m.cmatrix.size());
+      m.localCMatrix = m.cmatrix;
+      m.localFugacityRatio.assign(m.cmatrix.size() + 1uz, 1.0);
+      std::iota(m.bias.begin(), m.bias.end(), 1000.0 * static_cast<double>(m.minMacrostate));
+    }
+    driver.scheduleEquilibrationHelpers(50000);
+    ASSERT_EQ(driver.equilibrationHelpers.size(), 1uz);
+    EXPECT_FALSE(driver.rebalanceWindows(slow, 50000));
+    test.stableIntervals = 2;
+    ASSERT_TRUE(driver.rebalanceWindows(slow, 50000));
+    driver.scheduleEquilibrationHelpers(50000);
+    EXPECT_TRUE(driver.equilibrationHelpers.empty());
+    EXPECT_FALSE(fast.passed);
+    EXPECT_EQ(test.failedTests, 0uz);
+    EXPECT_EQ(driver.systems[0].tmmc.maxMacrostate, driver.systems[1].tmmc.minMacrostate + 2uz);
+    EXPECT_LT(driver.systems[slow].tmmc.maxMacrostate - driver.systems[slow].tmmc.minMacrostate, 16uz);
+    for (const auto& s : driver.systems)
+    {
+      const auto& m = s.tmmc;
+      EXPECT_TRUE(m.localCMatrix.empty());
+      EXPECT_EQ(m.lambdaAttempts.size(), m.cmatrix.size());
+      EXPECT_GE(s.numberOfIntegerMoleculesPerComponent.front(), m.minMacrostate);
+      EXPECT_LE(s.numberOfIntegerMoleculesPerComponent.front(), m.maxMacrostate);
+      for (std::size_t j = 1; j < m.bias.size(); ++j) EXPECT_DOUBLE_EQ(m.bias[j] - m.bias[j - 1], 1.0);
+    }
+    ParallelTMMC restored(system, {300.0}, p);
+    roundTrip(driver, restored, "tmmc_rebalanced");
+    EXPECT_EQ(restored.outputJson["output"]["tmmc"]["windowRebalances"].size(), 1uz);
+  }
+}
+
 TEST(TMMC_SHARED_BIAS, pooled_contraction_requires_a_connected_declining_tail_and_time_to_requalify)
 {
   ParallelTMMCParameters p;

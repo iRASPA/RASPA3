@@ -213,6 +213,7 @@ export struct InputReader
   bool tmmcAutomaticProduction{false};
   std::size_t tmmcMinimumWalkersPerWindow{1};
   std::optional<std::size_t> tmmcNumberOfWalkers;
+  bool tmmcAutomaticWalkers{false};
   bool tmmcExplicitThreadCount{false};
   bool tmmcAdaptiveWalkers{true};
   bool tmmcTraceFractionalMolecule{false};

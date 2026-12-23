@@ -2412,6 +2412,46 @@ TEST(PARALLEL_TMMC_BET, combined_targets_keep_sampling_for_dilute_loading)
   EXPECT_GT(priority[0], 0.0);
 }
 
+TEST(INPUT_READER_TMMC, automatic_walker_and_lambda_sizes_respect_overrides)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  auto input = readParallelTMMCExample();
+  input["NumberOfWindows"] = "auto";
+  input["NumberOfThreads"] = 2;
+  input["NumberOfEquilibrationCycles"] = "auto";
+  input["TMMCBiasMethod"] = "HybridTM";
+  input["TMMCNumberOfWalkers"] = "auto";
+  input["NumberOfLambdaBins"] = "auto";
+  input["Components"][0]["CFCMC_CBMC_SwapProbability"] = 2.0;
+  input["Systems"][0]["MacroStateMaximumNumberOfMolecules"] = 150;
+  auto check = [&](std::size_t bins, std::size_t walkers)
+  {
+    TemporaryInput file(input, "automatic_grid", workspace.path());
+    InputReader reader(file.path().filename().string());
+    EXPECT_EQ(reader.numberOfLambdaBins, bins);
+    EXPECT_EQ(reader.systems.front().components.front().lambdaGC.numberOfSamplePoints, bins);
+    ParallelTMMC driver(reader);
+    EXPECT_EQ(driver.workerCount(), 2uz);
+    ASSERT_EQ(driver.systems.size(), walkers);
+    EXPECT_EQ(driver.randoms.size(), walkers);
+    EXPECT_EQ(driver.windowBoundaries.size(), walkers + 1uz);
+    EXPECT_EQ(driver.systems.back().tmmc.maxMacrostate, 150uz);
+    for (const auto& system : driver.systems)
+      EXPECT_EQ(system.tmmc.lambdaBinCount(), bins);
+  };
+  check(6, 10);
+  input["TMMCOptimizeLambda"] = false;
+  check(10, 19);
+  input["NumberOfLambdaBins"] = 8;
+  input["TMMCNumberOfWalkers"] = 4;
+  check(8, 4);
+  input.erase("TMMCNumberOfWalkers");
+  check(8, 2);
+  input["NumberOfLambdaBins"] = "six";
+  EXPECT_NE(refusalOf(input, "invalid_bins", workspace.path()).find("NumberOfLambdaBins"), std::string::npos);
+}
+
 TEST(INPUT_READER_TMMC, parallel_adaptive_controls_and_decoupled_cbmc)
 {
   TemporaryDirectory workspace = makeTmmcWorkspace();

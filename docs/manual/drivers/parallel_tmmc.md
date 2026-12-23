@@ -110,7 +110,31 @@ the number of groups per temperature to the number of increments. With a
 fixed equilibration length, the driver places more boundaries at high loading
 and keeps those bounds.
 
-The example queues 32 primary walkers on 16 threads for a sufficiently wide
+To let the driver add logical walkers for wide loading ranges, set both
+`NumberOfWindows` and `TMMCNumberOfWalkers` to `"auto"`. For example,
+the following settings allow extra windows on a pool of 16 CPU threads.
+
+```json
+{
+  "NumberOfWindows": "auto",
+  "NumberOfThreads": 16,
+  "TMMCNumberOfWalkers": "auto",
+  "NumberOfLambdaBins": "auto",
+  "TMMCOptimizeLambda": true
+}
+```
+
+The driver sizes the pool after the filling scouts. It estimates the
+dense window width as half the mean width plus two overlapping increments.
+The target is 18 integer increments for CBMC or roughly 60 chain links
+for CFCMC, with at least one new molecule increment per window. It adds
+whole groups up to a total of 64 walkers across temperatures, subject to
+the ceiling floor and overlap requirements. A larger initial thread-based
+allocation is retained. The final widths depend on the measured mobility.
+`initialization.automaticWalkerSizing` reports the calculation. An explicit
+integer walker count disables this automatic expansion.
+
+The first example queues 32 primary walkers on 16 threads for a sufficiently wide
 range. The JSON `initialization.logicalWalkers` and `initialization.workerThreads`
 give the actual counts. Each walker stores its own configuration and statistics.
 Increasing the walker count can increase memory use and wall time at a fixed
@@ -426,7 +450,7 @@ For example, use these settings in a single-temperature `ParallelTMMC` input.
 
 Both `"auto"` settings above are required. On a sufficiently wide range,
 the 16 walkers start in four windows with four walkers each. They split
-into eight pairs and then 16 overlapping windows with one walker each.
+recursively into 16 overlapping windows with one walker each.
 `TMMCMinimumWalkersPerWindow` still affects how the initial walker budget
 is calculated. For a range of \f$L=N_{\max}-N_{\min}\f$ increments,
 the driver allows up to \f$\max(1,L-2)\f$ final windows per temperature
@@ -456,15 +480,34 @@ parents with at least four walkers become eligible after one eighth of
 the budget, and pairs and triples after one quarter.
 Each child inherits the corresponding part of its parent's bias and the
 current Wang–Landau step. Counts, flatness histograms and crossing tests
-restart on the new bounds. Splits divide walkers as evenly as possible.
+restart on the new bounds. With `TMMCAdaptiveWalkers` enabled, a child
+receiving a fraction of the parent walkers targets that same fraction of
+cumulative difficulty. The driver compares the larger cost per walker,
+including overlap, across feasible splits. With adaptation disabled it
+keeps the walker counts as equal as possible.
+
 For HybridTM parents spanning at least 16 molecule increments, the
-driver tries to keep each child's share of the span within ten percentage
-points of its share of walkers, allowing for overlap and rounding. If the
-current configurations prevent such a split, it prepares copies by growing
+driver also computes a split without configuration constraints. If the
+best feasible cost exceeds this estimate by more than 20%, or no split
+is feasible at the current loadings, the driver prepares copies by growing
 or removing molecules, restoring fractional coupling, relaxing the packing
 and rebuilding energy and neighbor data. If a placement fails, it keeps
 the original configurations and uses a feasible split or retries later.
 `windowSplits[].preparedWalkers` counts the prepared configurations.
+
+During HybridTM equilibration a stationary window with at least two
+failed crossing tests can move its boundary with an adjacent window
+that passed on its first attempt. The driver compares samples per crossing.
+For a passing test it divides the sample count by the required number
+of crossings. For a timeout it divides by the completed crossings plus
+one, crediting the unfinished crossing even when none completed. This
+conservative estimate limits how much work moves to the neighbour.
+The square root of the ratio calibrates the relative traversal cost.
+It requires a predicted reduction of at least 20% in the larger cost
+and allows at most two such shifts per boundary. Both windows retain
+bias differences, discard their old counts and repeat qualification.
+`output.tmmc.windowRebalances` records the affected pair, cut and cost
+ratio. This history persists across restarts.
 
 When adapting the filling ceiling the driver retains two groups in the
 high-density tail until the ceiling stabilizes or the pair deadline.
@@ -759,8 +802,11 @@ The driver moves windows inward from the upper end, preserving two
 shared increments and the walker count. To fit a lowered wall it removes
 excess unlinked molecules from the equilibration configuration, reserving
 one state for a coupled fractional molecule. A cross-link that prevents
-placement vetoes the resize. Only changed windows restart their statistics
-and crossing tests. An extension
+placement vetoes the resize. If only the last window contracts, adaptive
+HybridTM can move its lower boundary down in the same operation when
+the unqualified neighbour is outside a crossing test and the estimated
+maximum cost falls by at least 20%. Only changed windows restart their
+statistics and crossing tests. An extension
 sets a lower limit on subsequent contractions. Production uses a
 frozen range and fresh statistics. Check its boundary probability
 and loading uncertainties independently.
@@ -793,8 +839,10 @@ enough walkers for the minimum in each child.
 
 The driver estimates the difficulty of each increment from the least
 mobile hop in its chain, using both directions of the pooled transition
-matrix. It places the preferred cut near half the cumulative difficulty.
-When there are too few attempts to estimate any hop, it uses the midpoint.
+matrix. Its cost is the inverse square root of twice the geometric mean
+of the forward and reverse probabilities, bounded between 1 and 100.
+A hop with fewer than 32 samples on either side has unit cost. The
+preferred cut divides cumulative cost in proportion to the group counts.
 The driver sorts the configurations by molecule count and λ bin, moving
 the cut as needed to keep every configuration inside its new window.
 The children share two increments. If either child would need the full
@@ -914,6 +962,14 @@ path when charges are enabled. Set
 `TMMCOptimizeLambda` to false to keep a uniform λ grid throughout the run.
 ParallelTMMC occupancy scouts use the same initial physical grid, with
 ordinary grand-canonical λ sampling and no transition-matrix weights.
+
+For ParallelTMMC, `"NumberOfLambdaBins": "auto"` selects the grid before
+the BET scouts. An integer-only run uses one bin. A rigid single-site
+probe uses six bins with `TMMCOptimizeLambda` enabled when neither
+polarization nor site charges contribute. Other rigid probes with at most
+three sites use ten bins. Larger or flexible probes use 12–20 bins based
+on site count, flexibility and electrostatic interactions. The same bin
+count applies to every window. Numeric settings remain fixed.
 
 For neutral argon, `NumberOfLambdaBins: 6` gives five coupling intervals
 and one additional step to change the integer loading. Compare with ten

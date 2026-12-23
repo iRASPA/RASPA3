@@ -36,6 +36,7 @@ import polymerization_settings;
 import bond_potential;
 import bend_potential;
 import partition_function;
+import property_lambda_probability_histogram;
 import transition_matrix;
 import transition_matrix_nd;
 import simulation_schedule;
@@ -1565,8 +1566,14 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
 
   const bool parallelTMMC = simulationType == SimulationType::ParallelTMMC;
   std::size_t jsonNumberOfLambdaBins{41};
-  if (parsed_data.contains("NumberOfLambdaBins") && parsed_data["NumberOfLambdaBins"].is_number_unsigned())
+  const bool autoLambdaBins = parsed_data.contains("NumberOfLambdaBins") && jsonIsAuto(parsed_data["NumberOfLambdaBins"]);
+  if (autoLambdaBins && !parallelTMMC)
+    throw std::runtime_error("[Input reader]: automatic NumberOfLambdaBins requires ParallelTMMC");
+  if (autoLambdaBins) jsonNumberOfLambdaBins = 1uz;
+  else if (parsed_data.contains("NumberOfLambdaBins"))
   {
+    if (!parsed_data["NumberOfLambdaBins"].is_number_unsigned())
+      throw std::runtime_error("[Input reader]: NumberOfLambdaBins must be a positive integer or 'auto'");
     jsonNumberOfLambdaBins = parsed_data["NumberOfLambdaBins"].get<std::size_t>();
     if (jsonNumberOfLambdaBins == 0)
     {
@@ -1756,7 +1763,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   {
     if (!tmmcAutomaticWindows)
       throw std::runtime_error("[Input reader]: TMMCNumberOfWalkers requires automatic windows");
-    tmmcNumberOfWalkers = positiveCount("TMMCNumberOfWalkers");
+    tmmcAutomaticWalkers = jsonIsAuto(parsed_data["TMMCNumberOfWalkers"]);
+    if (!tmmcAutomaticWalkers) tmmcNumberOfWalkers = positiveCount("TMMCNumberOfWalkers");
   }
   if (parsed_data.contains("TMMCTraceFractionalMolecule"))
   {
@@ -3160,6 +3168,24 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         jsonComponents[i][componentId] =
             Component(componentType, componentId, forceFields[i].value(), jsonComponentName, jsonComponentFileName,
                       jsonNumberOfBlocks, jsonNumberOfLambdaBins, move_probabilities[i]);
+        // The probe sites are known only after reading the molecule file. Resolve
+        // the grid before loading any bias files or creating fractional molecules.
+        if (autoLambdaBins && (move_probabilities[i].getProbability(Move::Types::SwapCFCMC) > 0.0 ||
+                               move_probabilities[i].getProbability(Move::Types::SwapCBCFCMC) > 0.0))
+        {
+          auto& probe = jsonComponents[i][componentId];
+          const auto sites = probe.atoms.size();
+          const auto& ff = *forceFields[i];
+          const bool electrostatic = ff.computePolarization ||
+              (ff.useCharge && std::ranges::any_of(probe.atoms, [](const Atom& a) { return a.charge != 0.0; }));
+          const auto bins = probe.rigid && sites == 1uz && !electrostatic && tmmcOptimizeLambda ? 6uz
+                            : probe.rigid && sites <= 3uz ? 10uz
+                            : std::clamp(sites + 6uz + 2uz * (electrostatic + !probe.rigid), 12uz, 20uz);
+          numberOfLambdaBins = jsonNumberOfLambdaBins = bins;
+          for (auto* grid : {&probe.lambdaGC, &probe.lambdaGibbs, &probe.lambdaPairSwap, &probe.lambdaPairSwapCB,
+                             &probe.lambdaGroupSwap, &probe.lambdaGroupSwapCB})
+            *grid = PropertyLambdaProbabilityHistogram(jsonNumberOfBlocks, bins);
+        }
       }
 
       if (item.contains("StartingBead") && item["StartingBead"].is_number_integer())
@@ -7947,6 +7973,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       if (tmmcNumberOfWalkers && (*tmmcNumberOfWalkers % temperatures || perTemperature % tmmcMinimumWalkersPerWindow))
         throw std::runtime_error("[Input reader]: TMMCNumberOfWalkers must give whole replica groups per temperature");
       tmmcNumberOfWindows = perTemperature / tmmcMinimumWalkersPerWindow;
+      if (tmmcAutomaticWalkers) tmmcNumberOfWindows = std::max(1uz, tmmcNumberOfWindows);
       if (tmmcNumberOfWindows == 0uz)
         throw std::runtime_error(
             "[Input reader]: 'NumberOfThreads' or 'TMMCNumberOfWalkers' must allow TMMCMinimumWalkersPerWindow per temperature\n");

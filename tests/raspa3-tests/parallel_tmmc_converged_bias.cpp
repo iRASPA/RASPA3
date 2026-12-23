@@ -1542,6 +1542,36 @@ TEST(TMMC_HYBRID, coverage_and_bounded_fallback_release_parent_windows)
   }
 }
 
+TEST(TMMC_HYBRID, uneven_split_targets_the_fraction_of_groups_on_each_side)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_cost_split"));
+  auto p = makeParameters();
+  p.automaticWindows = p.automaticEquilibration = p.hybridTM = p.adaptiveWalkers = true;
+  p.numberOfWindows = 4;
+  p.numberOfEquilibrationCycles = 1000000;
+  auto system = makeSwappingSystem();
+  system.tmmc.maxMacrostate = 40;
+  ParallelTMMC driver(system, {300.0}, p);
+  driver.setup();
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(4);
+  // One group at the dilute end and three near N=12. A quarter-cost
+  // cut is feasible without preparing any new configurations.
+  for (std::size_t i = 1; i < 4; ++i)
+  {
+    auto matrix = std::move(driver.systems[i].tmmc);
+    driver.systems[i] = makeSwappingSystem(12);
+    driver.systems[i].tmmc = std::move(matrix);
+  }
+  driver.refineWindows(20000);
+  const auto& split = driver.outputJson["output"]["tmmc"]["windowSplits"][0];
+  EXPECT_EQ(split["walkers"], (std::vector<std::size_t>{1, 3}));
+  EXPECT_EQ(split["preferredCut"], 10uz);
+  EXPECT_EQ(split["preparedWalkers"], 0uz);
+  EXPECT_EQ(driver.systems.front().tmmc.maxMacrostate, 11uz);
+  EXPECT_EQ(driver.systems.back().tmmc.minMacrostate, 9uz);
+}
+
 TEST(TMMC_HYBRID, balanced_split_requires_room_for_both_children_and_overlap)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_tight_split"));
