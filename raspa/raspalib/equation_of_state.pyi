@@ -138,6 +138,7 @@ class EquationOfState:
         properties: collections.abc.Sequence[FluidInput],
         type: EquationOfStateType = EquationOfStateType.PENG_ROBINSON,
         mixing_rules: MixingRules = MixingRules.VAN_DER_WAALS,
+        vapor_root: bool = False,
     ) -> collections.abc.Sequence[FluidResult]:
         """Compute EOS properties for all provided fluid components.
 
@@ -147,6 +148,7 @@ class EquationOfState:
             properties: Sequence of component input data.
             type: EOS model to use.
             mixing_rules: Mixing rule used for the mixture calculation.
+            vapor_root: Select the vapor root when available. Defaults to the stable root.
 
         Returns:
             Sequence of :class:`FluidResult` entries, one per input component.

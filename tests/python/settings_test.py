@@ -535,6 +535,15 @@ class FluidStates(unittest.TestCase):
     def test_the_gas_state_is_bound(self):
         self.assertEqual(int(raspalib.EquationOfState.FluidState.GAS), 5)
 
+    def test_argon_uses_the_stable_root_unless_vapor_is_requested(self):
+        eos = raspalib.EquationOfState
+        argon = [eos.FluidInput(150.86, 4898000.0, -0.002)]
+        stable = eos.compute_fluid_properties(87.0, 101325.0, argon)[0]
+        vapor = eos.compute_fluid_properties(87.0, 101325.0, argon, vapor_root=True)[0]
+        self.assertEqual(stable.fluid_state, eos.FluidState.LIQUID)
+        self.assertEqual(vapor.fluid_state, eos.FluidState.VAPOR)
+        self.assertLess(stable.fugacity_coefficient, vapor.fugacity_coefficient)
+
 
 class TimeCorrelationMoves(unittest.TestCase):
     """The MSD follows the molecules by their index; a system made in code is checked by the driver."""

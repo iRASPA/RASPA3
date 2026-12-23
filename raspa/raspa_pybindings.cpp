@@ -1624,7 +1624,8 @@ EXPAND_MODULE(MODULE_NAME)
          nanobind::arg("pressure"),
          nanobind::arg("properties"),
          nanobind::arg("type") = EquationOfState::Type::PengRobinson,
-         nanobind::arg("mixing_rules") = EquationOfState::MixingRules::VanDerWaals);
+         nanobind::arg("mixing_rules") = EquationOfState::MixingRules::VanDerWaals,
+         nanobind::arg("vapor_root") = false);
 
   nanobind::class_<RandomNumber>(m, "RandomNumber")
     .def(nanobind::init<std::size_t>(), 
