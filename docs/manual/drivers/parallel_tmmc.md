@@ -241,12 +241,14 @@ entire fractional chain. Initialization counts are discarded in both methods.
 6. Every final window needs four end-to-end crossings by one walker
    under one frozen bias. The first integer test starts with 10,000
    cycles and retries start with 20,000. For fractional windows the
-   initial budget is 10,000 cycles per 32 chain links, rounded up and
+   first test gets 10,000 cycles per 32 chain links, rounded up and
    bounded between 20,000 and 40,000 cycles. Each molecule adds one link
-   per lambda bin. At the deadline the walker earns 20,000 additional
-   cycles per completed crossing, counted once for each of the first
-   three crossings. A 120-link chain can therefore use up to 100,000
-   cycles. The test ends as soon as the walker passes. Extensions keep
+   per lambda bin. Each of the first two failures adds 10,000 cycles to
+   subsequent tests. For example, a four-molecule window with ten lambda
+   bins starts with 20,000 cycles, then gets 30,000 on the first retry
+   and 40,000 on later retries. At the deadline the walker earns 20,000
+   additional cycles for each of the first three crossings on the current
+   bias. The test ends as soon as the walker passes. Extensions keep
    the bias, last endpoint, crossings and visit histogram intact and
    never extend the overall equilibration limit.
 
@@ -819,9 +821,12 @@ The interval is in cycles and the default is off. Alternating pairs of
 neighbouring windows at the same temperature attempt swaps using their
 fixed biases. An accepted exchange resets the starting endpoint of the
 crossing test. Exchange attempts contribute no transition counts.
-HybridTM also exchanges configurations during equilibration, excluding
-held tests and passed walkers. During automatic production it keeps the
-immediate exchange neighbours of struggling walkers active.
+HybridTM also exchanges configurations during equilibration. Walkers
+taking a frozen crossing test never exchange. A passed walker still
+monitoring the adaptive ceiling can exchange with its lower neighbour
+until that neighbour freezes its bias. Other passed walkers are excluded.
+During automatic production HybridTM keeps the immediate exchange
+neighbours of struggling walkers active.
 
 ## CBMC and fractional moves
 

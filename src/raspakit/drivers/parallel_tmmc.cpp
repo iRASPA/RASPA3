@@ -898,15 +898,14 @@ void ParallelTMMC::run()
   output();
 }
 
-// Give longer fractional chains time to reach the opposite wall. Each
-// completed traversal buys more time on this exact bias, up to three
-// extensions. Neither a long chain nor a single lucky crossing can defer
-// zero-progress recovery indefinitely.
+// Give slow fractional chains one extra interval per retry, capped at two.
+// Only crossings on the current frozen bias earn further extensions.
 static std::size_t hybridTravelBudget(const TransitionMatrix& m, const WindowTravelTest& test, std::size_t base)
 {
   const auto links = std::max(1uz, m.numberOfChainStates() - 1uz);
-  const auto initial =
-      m.lambdaChain() ? std::clamp(1uz + (links - 1uz) / 32uz, 2uz, 4uz) : (test.failedTests ? 2uz : 1uz);
+  const auto initial = m.lambdaChain()
+                           ? std::clamp(1uz + (links - 1uz) / 32uz, 2uz, 4uz) + std::min(test.failedTests, 2uz)
+                           : (test.failedTests ? 2uz : 1uz);
   const auto units = initial + 2uz * std::min(test.crossings, 3uz);
   constexpr auto limit = std::numeric_limits<std::size_t>::max();
   return base > limit / units ? limit : base * units;
@@ -2456,6 +2455,12 @@ void ParallelTMMC::refineLambdaGrid(std::size_t completedCycles)
   }
 }
 
+static bool monitorsCeiling(const ParallelTMMC& driver, std::size_t id)
+{
+  return driver.adaptiveCeiling && driver.ceilingFinalized &&
+         driver.systems[id].tmmc.maxMacrostate == driver.maxMacrostate;
+}
+
 void ParallelTMMC::exchangeWindows(std::size_t completedCycles)
 {
   // Disjoint even and odd pairs in the same temperature and replica lane.
@@ -2474,7 +2479,14 @@ void ParallelTMMC::exchangeWindows(std::size_t completedCycles)
             systems[a].tmmc.maxMacrostate == systems[b].tmmc.maxMacrostate)
           continue;
         const bool equilibrating = simulationStage == SimulationStage::Equilibration;
-        if (equilibrating && (windowTravelTests[a].biasHeld || windowTravelTests[b].biasHeld)) continue;
+        if (equilibrating)
+        {
+          // A passed ceiling walker keeps sampling. It can supply configurations
+          // to its lower neighbour until that neighbour starts a frozen test.
+          const auto& upper = windowTravelTests[b];
+          if (windowTravelTests[a].biasHeld || (upper.biasHeld && !(upper.passed && monitorsCeiling(*this, b))))
+            continue;
+        }
         ++(equilibrating ? equilibrationExchangeAttempts : exchangeAttempts);
         if (MC_Moves::ParallelTemperingSwap(randoms[a], systems[a], systems[b]))
         {
@@ -3860,9 +3872,7 @@ namespace
 {
 bool parkedWalker(const ParallelTMMC& driver, std::size_t id)
 {
-  return driver.adaptiveWalkers && driver.windowTravelTests[id].passed &&
-         !(driver.adaptiveCeiling && driver.ceilingFinalized &&
-           driver.systems[id].tmmc.maxMacrostate == driver.maxMacrostate);
+  return driver.adaptiveWalkers && driver.windowTravelTests[id].passed && !monitorsCeiling(driver, id);
 }
 }  // namespace
 
