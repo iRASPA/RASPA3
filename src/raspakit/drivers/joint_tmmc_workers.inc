@@ -103,7 +103,7 @@ struct JointWorker
     }
   }
   void start(const std::filesystem::path& dir, const std::string& device, bool useChannel = true,
-             bool createProcessGroup = false)
+             bool createProcessGroup = false, bool capture = false)
   {
     int fds[2]{-1, -1};
     if (useChannel && ::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds))
@@ -152,6 +152,7 @@ struct JointWorker
       }
     }
     std::string workerMarker = "RASPA_JOINT_TMMC_WORKER=1";
+    std::string captureMarker = "RASPA_JOINT_TMMC_CAPTURE=1";
     std::string signal = std::format("RASPA_JOINT_TMMC_SOCKET={}", channel);
     std::string cuda = "CUDA_VISIBLE_DEVICES=" + device;
     std::vector<char*> env;
@@ -159,12 +160,14 @@ struct JointWorker
     {
       std::string_view variable(*p);
       if (variable.starts_with("RASPA_JOINT_TMMC_WORKER=") || variable.starts_with("RASPA_JOINT_TMMC_SOCKET=") ||
+          variable.starts_with("RASPA_JOINT_TMMC_CAPTURE=") ||
           (!device.empty() && variable.starts_with("CUDA_VISIBLE_DEVICES=")) ||
           (!raspaDirEnv.empty() && variable.starts_with("RASPA_DIR=")))
         continue;
       env.push_back(*p);
     }
     env.push_back(workerMarker.data());
+    if (capture) env.push_back(captureMarker.data());
     if (useChannel) env.push_back(signal.data());
     if (!device.empty()) env.push_back(cuda.data());
     if (!raspaDirEnv.empty()) env.push_back(raspaDirEnv.data());
@@ -287,7 +290,7 @@ void ParallelTMMC::runJoint([[maybe_unused]] InputReader& reader)
     input["RandomSeed"] = streamSeed;
     writeJointInput(dir, input);
     const std::string device = devices.empty() ? "" : devices[i % devices.size()];
-    workers[i].start(dir, device, true, topCoordinator);
+    workers[i].start(dir, device, true, topCoordinator, !topCoordinator && std::getenv("RASPA_JOINT_TMMC_CAPTURE"));
     report["walkers"].push_back({{"index", i}, {"pid", workers[i].pid}, {"seed", streamSeed}, {"device", device}});
     std::cout << std::format("Joint ParallelTMMC walker {} pid {} seed {}\n", i, workers[i].pid, streamSeed)
               << std::flush;

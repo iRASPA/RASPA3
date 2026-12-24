@@ -76,6 +76,14 @@ void TransitionMatrixMultidimensional::updateMatrix(double3 Pacc, std::size_t ol
   cmatrix[index + 2 * localComponentIndex + 2] += Pacc.z;
 }
 
+void TransitionMatrixMultidimensional::recordEndpoint(std::size_t axis, std::size_t coordinate)
+{
+  const auto extent = numberOfStates[axis];
+  if (extent <= 1 || (coordinate != 0 && coordinate != extent - 1)) return;
+  if (lastEndpoint[axis] != extent && lastEndpoint[axis] != coordinate) ++traversals[axis];
+  lastEndpoint[axis] = coordinate;
+}
+
 void TransitionMatrixMultidimensional::beginCrossings(const std::vector<std::size_t> &population, std::size_t cycles,
                                                       std::size_t steps)
 {
@@ -84,6 +92,10 @@ void TransitionMatrixMultidimensional::beginCrossings(const std::vector<std::siz
     throw std::invalid_argument("Crossing diagnostics require a fixed nonempty binary production run");
   plannedSteps = cycles * steps;
   startRow = lastRow = collectionRow(population);
+  traversals = {};
+  lastEndpoint = {numberOfStates[0], numberOfStates[1]};
+  recordEndpoint(0, startRow / strides[0]);
+  recordEndpoint(1, startRow % strides[0]);
   pathSteps = dwell = maxDwell = 0;
   travel.clear();
   std::filesystem::create_directories("tmmc");
@@ -115,7 +127,8 @@ void TransitionMatrixMultidimensional::writeCrossings()
   std::filesystem::create_directories(folder);
   std::ofstream out(folder / "crossings.tmp");
   out.exceptions(std::ios::failbit | std::ios::badbit);
-  std::print(out, "# start={},end={},steps={},max_residence={}\n", startRow, lastRow, pathSteps, maxDwell);
+  std::print(out, "# start={},end={},steps={},max_residence={},traversals0={},traversals1={}\n", startRow, lastRow,
+             pathSteps, maxDwell, traversals[0], traversals[1]);
   std::print(out, "# energy_sums_internal={:.17g},{:.17g}\n", halfEnergy[0], halfEnergy[1]);
   std::print(out, "state,n0,n1,out0minus,out0plus,out1minus,out1plus,first_half,second_half\n");
   for (std::size_t k = 0; k < totalNumberOfStates; ++k)
@@ -150,6 +163,7 @@ void TransitionMatrixMultidimensional::updateHistogram(const std::vector<std::si
       travel.push_back({pathSteps + 1, lastRow, index});
       if (travel.size() >= 4096) flushTravel();
       ++departed[lastRow][(axis0 ? 0uz : 2uz) + (up ? 1uz : 0uz)];
+      recordEndpoint(axis0 ? 0uz : 1uz, axis0 ? index / strides[0] : index % strides[0]);
       dwell = 0;
     }
     lastRow = index;

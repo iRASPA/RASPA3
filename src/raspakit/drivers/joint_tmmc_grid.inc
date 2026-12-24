@@ -10,6 +10,7 @@ struct JointTile
   JointPair index{}, lo{}, hi{}, start{};
   std::array<double, 2> logRatio{};
   std::filesystem::path dir;
+  std::filesystem::path warmStart;
   std::size_t visits{};
   std::vector<std::size_t> counts;
   std::vector<double> weight;
@@ -69,6 +70,9 @@ struct JointTile
       throw std::runtime_error("Incomplete joint production matrix in " + dir.string());
   }
 };
+
+#include "joint_tmmc_adaptive.inc"
+#include "joint_tmmc_exchange.inc"
 
 // Core slots are disjoint. Assign the larger half of an odd overlap to the right tile.
 // The intersection at every interior boundary has exactly the requested number of integer states.
@@ -160,7 +164,8 @@ void stitchGrid(const std::filesystem::path& root, const std::vector<JointTile>&
 }
 
 void summarizeGrid(const std::filesystem::path& root, const std::vector<JointTile>& tiles, JointPair shape,
-                   const TransitionMatrixMultidimensional& matrix, std::size_t failures, nlohmann::json& report)
+                   const TransitionMatrixMultidimensional& matrix, std::size_t failures, nlohmann::json& report,
+                   const std::vector<JointTile>& ensembles)
 {
   auto intersection = [&](std::initializer_list<std::size_t> ids)
   {
@@ -216,12 +221,14 @@ void summarizeGrid(const std::filesystem::path& root, const std::vector<JointTil
   report["largest_component"] = largest;
   report["connected"] = largest == tiles.size();
   report["failed_windows"] = failures;
-  if (failures)
+  if (failures || report.value("failed_helpers", 0uz))
     report["status"] = "incomplete";
   else if (largest != tiles.size())
     report["status"] = "disconnected";
+  else if (report.value("ensemble_components", 1uz) != 1)
+    report["status"] = "disconnected_ensembles";
   else
-    stitchGrid(root, tiles, matrix, report);
+    stitchGrid(root, ensembles, matrix, report);
 }
 
 bool dispatchJointGrid(const InputReader& reader, const TransitionMatrixMultidimensional& matrix,
@@ -255,6 +262,8 @@ bool dispatchJointGrid(const InputReader& reader, const TransitionMatrixMultidim
       throw std::invalid_argument("JointTMMCMaxWorkers must fit at least one complete window");
     limit = item.get<std::size_t>();
   }
+  const auto budget = jointBudget(input, shape, reader);
+  const auto exchange = parseJointExchange(input, shape, reader);
   input.erase("NumberOfWindows");
   input.erase("JointTMMCOverlap");
   input.erase("JointTMMCMaxWorkers");
@@ -317,6 +326,17 @@ bool dispatchJointGrid(const InputReader& reader, const TransitionMatrixMultidim
   nlohmann::json report = {
       {"shape", shape}, {"overlap", overlap},   {"walkers_per_window", walkers},   {"max_workers", limit},
       {"seed", seed},   {"status", "sampling"}, {"equilibrium_established", false}};
+  if (budget.rounds)
+  {
+    report["adaptive"] = {{"max_rounds", budget.rounds}, {"walkers_per_round", budget.batch},
+                          {"cycles_per_walker", budget.cycles}, {"max_extra_walkers_per_window", budget.perWindow},
+                          {"min_shared_visits_per_half", budget.shared}, {"min_round_trips", budget.trips}};
+    report["helpers"] = nlohmann::json::array();
+    if (budget.priorityAxis)
+      report["adaptive"]["interface_sampling"] = {{"priority_axis", *budget.priorityAxis},
+                                                  {"swap_multiplier", budget.swapFactor},
+                                                  {"fugacity_multiplier", budget.fugacityFactor}};
+  }
   const auto started = std::chrono::steady_clock::now();
   if (reweight)
   {
@@ -348,6 +368,13 @@ bool dispatchJointGrid(const InputReader& reader, const TransitionMatrixMultidim
         t.logRatio[k] = std::log(ratio);
         sample[k] = partial[k] * ratio;
         bound += std::abs(t.logRatio[k]) * double(t.hi[k] - t.lo[k]);
+        if (budget.priorityAxis)
+        {
+          bound += std::log(budget.fugacityFactor) * double(t.hi[k] - t.lo[k]);
+          if (!(sample[k] / budget.fugacityFactor > 0.0) ||
+              !isFiniteValue(sample[k] * budget.fugacityFactor * 2.0))
+            throw std::invalid_argument("Unsafe InterfaceSampling pressure range");
+        }
       }
       if (bound > 200 || !isFiniteValue(sample[0] + sample[1]))
         throw std::invalid_argument("Reduce pressure contrast or use narrower joint windows");
@@ -365,104 +392,249 @@ bool dispatchJointGrid(const InputReader& reader, const TransitionMatrixMultidim
   report["fixed_steps_per_cycle"] = reader.jointTMMCStepsPerCycle;
   gridReport(root, report);
   const auto devices = visibleCudaDevices();
-  // A window runs all its walkers together. A partial group would deadlock at a barrier.
-  const auto slots = limit / walkers;
-  std::vector<std::size_t> freeSlots(slots);
-  std::iota(freeSlots.rbegin(), freeSlots.rend(), 0uz);
-  std::map<std::size_t, std::pair<JointWorker, std::size_t>> jobs;
-  std::size_t next = 0, failures = 0;
-  const std::size_t expectedVisits =
-      reader.jointTMMCStepsPerCycle ? walkers * reader.numberOfProductionCycles * reader.jointTMMCStepsPerCycle : 0uz;
-  auto lastSnapshot = started;
-  bool changed = false;
-  while (!jobs.empty() || next < tiles.size())
+  const auto primary = tiles.size();
+  std::size_t failures = 0;
+  auto runWave = [&](std::size_t first, std::size_t group, std::size_t cycles, nlohmann::json& entries,
+                     std::uint64_t waveSeed)
   {
-    if (GracefulShutdown::requested()) throw std::runtime_error("Joint ParallelTMMC interrupted by termination signal");
-    for (auto it = jobs.begin(); it != jobs.end();)
+    // A window runs all its walkers together. A partial group would deadlock at a barrier.
+    const auto slots = std::min(limit / group, order.size());
+    std::vector<std::size_t> freeSlots(slots);
+    std::iota(freeSlots.rbegin(), freeSlots.rend(), 0uz);
+    std::map<std::size_t, std::pair<JointWorker, std::size_t>> jobs;
+    std::size_t next = 0;
+    const std::size_t expectedVisits =
+        reader.jointTMMCStepsPerCycle ? group * cycles * reader.jointTMMCStepsPerCycle : 0uz;
+    // Helper records span all rounds. Only the primary windows live in a different array.
+    auto entry = [&](std::size_t id) -> nlohmann::json& { return entries[first ? id - primary : id]; };
+    auto lastSnapshot = started;
+    bool changed = false;
+    while (!jobs.empty() || next < order.size())
     {
-      const auto i = it->first;
-      auto& t = tiles[i];
-      if (!it->second.first.finished(t.code))
+      if (GracefulShutdown::requested())
+        throw std::runtime_error("Joint ParallelTMMC interrupted by termination signal");
+      for (auto it = jobs.begin(); it != jobs.end();)
       {
-        ++it;
-        continue;
-      }
-      freeSlots.push_back(it->second.second);
-      it = jobs.erase(it);
-      auto& record = report["windows"][i];
-      record["exit"] = t.code;
-      record["elapsed_s"] = std::chrono::duration<double>(std::chrono::steady_clock::now() - t.launched).count();
-      if (!t.code)
-      {
-        t.read(walkers > 1, expectedVisits);
-        record["visits"] = t.visits;
-        record["states"] = std::ranges::count_if(t.counts, [](auto n) { return n > 0; });
-      }
-      else
-        ++failures;
-      changed = true;
-      std::cout << std::format("Window {} exit {} visits {}\n", i, t.code, t.visits) << std::flush;
-    }
-    while (jobs.size() < slots && next < tiles.size())
-    {
-      const auto i = order[next++];
-      const auto slot = freeSlots.back();
-      freeSlots.pop_back();
-      auto& t = tiles[i];
-      if (!fs::create_directory(t.dir)) throw std::runtime_error("Existing joint tile");
-      for (std::size_t k = 0; k < 2; ++k)
-      {
-        auto& c = input["Components"][k];
-        c["MinMacrostate"] = t.lo[k];
-        c["MaxMacrostate"] = t.hi[k];
-        c["CreateNumberOfMolecules"] = t.start[k];
-      }
-      if (reweight)
-      {
-        const double p0 = partial[0] * scales[0][t.index[0]];
-        const double p1 = partial[1] * scales[1][t.index[1]];
-        input["Systems"][0]["ExternalPressure"] = p0 + p1;
-        input["Components"][0]["MolFraction"] = p0 / (p0 + p1);
-        input["Components"][1]["MolFraction"] = p1 / (p0 + p1);
-      }
-      input["RandomSeed"] = i ? walkerSeed(seed, i, 0) : seed;
-      writeJointInput(t.dir, input);
-      std::string deviceSpec;
-      if (!devices.empty())
-      {
-        if (walkers == 1)
-          deviceSpec = devices[slot % devices.size()];
-        else
+        const auto i = it->first;
+        auto& t = tiles[i];
+        if (!it->second.first.finished(t.code))
         {
-          for (std::size_t w = 0; w < walkers; ++w)
+          ++it;
+          continue;
+        }
+        freeSlots.push_back(it->second.second);
+        it = jobs.erase(it);
+        auto& record = entry(i);
+        record["exit"] = t.code;
+        record["elapsed_s"] = std::chrono::duration<double>(std::chrono::steady_clock::now() - t.launched).count();
+        if (!t.code)
+        {
+          t.read(group > 1, expectedVisits);
+          record["visits"] = t.visits;
+          record["states"] = std::ranges::count_if(t.counts, [](auto n) { return n > 0; });
+        }
+        else
+          ++failures;
+        changed = true;
+        std::cout << std::format("Window {} exit {} visits {}\n", i, t.code, t.visits) << std::flush;
+      }
+      while (jobs.size() < slots && next < order.size())
+      {
+        const auto i = order[next++];
+        const auto slot = freeSlots.back();
+        freeSlots.pop_back();
+        auto& t = tiles[i];
+        if (!fs::create_directory(t.dir)) throw std::runtime_error("Existing joint tile");
+        for (std::size_t k = 0; k < 2; ++k)
+        {
+          auto& c = input["Components"][k];
+          c["MinMacrostate"] = t.lo[k];
+          c["MaxMacrostate"] = t.hi[k];
+          c["CreateNumberOfMolecules"] = t.warmStart.empty() ? t.start[k] : 0uz;
+        }
+        if (!t.warmStart.empty())
+        {
+          entry(i)["input_frame"] = t.warmStart.lexically_relative(root).string();
+          entry(i)["initial"] = t.start;
+          fs::create_directory(t.dir / "joint-start");
+          fs::copy_file(t.warmStart, t.dir / "joint-start/coordinates.json");
+          input["Systems"][0]["RestartFileName"] = "joint-start/coordinates.json";
+        }
+        if (reweight)
+        {
+          const double p0 = partial[0] * (t.warmStart.empty() ? scales[0][t.index[0]] : std::exp(t.logRatio[0]));
+          const double p1 = partial[1] * (t.warmStart.empty() ? scales[1][t.index[1]] : std::exp(t.logRatio[1]));
+          if (!t.warmStart.empty()) entry(i)["sampling_partial_Pa"] = std::array<double, 2>{p0,p1};
+          input["Systems"][0]["ExternalPressure"] = p0 + p1;
+          input["Components"][0]["MolFraction"] = p0 / (p0 + p1);
+          input["Components"][1]["MolFraction"] = p1 / (p0 + p1);
+        }
+        input["RandomSeed"] = i ? walkerSeed(waveSeed, i, 0) : waveSeed;
+        entry(i)["seed"] = input["RandomSeed"].get<std::uint64_t>();
+        writeJointInput(t.dir, input);
+        std::string deviceSpec;
+        if (!devices.empty())
+        {
+          if (group == 1)
+            deviceSpec = devices[slot % devices.size()];
+          else
           {
-            if (w) deviceSpec.push_back(',');
-            deviceSpec += devices[(slot * walkers + w) % devices.size()];
+            for (std::size_t w = 0; w < group; ++w)
+            {
+              if (w) deviceSpec.push_back(',');
+              deviceSpec += devices[(slot * group + w) % devices.size()];
+            }
           }
         }
+        t.launched = std::chrono::steady_clock::now();
+        auto& job = jobs[i];
+        job.second = slot;
+        job.first.start(t.dir, deviceSpec, false, true, budget.priorityAxis.has_value() || exchange.rounds != 0);
+        entry(i)["pid"] = job.first.pid;
+        if (!deviceSpec.empty()) entry(i)["device"] = deviceSpec;
+        changed = true;
+        std::cout << std::format("Window {} start {} H0 [{},{}] H1 [{},{}]\n", i, job.first.pid, t.lo[0], t.hi[0],
+                                 t.lo[1], t.hi[1])
+                  << std::flush;
       }
-      t.launched = std::chrono::steady_clock::now();
-      auto& job = jobs[i];
-      job.second = slot;
-      job.first.start(t.dir, deviceSpec, false, true);
-      report["windows"][i]["pid"] = job.first.pid;
-      if (!deviceSpec.empty()) report["windows"][i]["device"] = deviceSpec;
-      changed = true;
-      std::cout << std::format("Window {} start {} H0 [{},{}] H1 [{},{}]\n", i, job.first.pid, t.lo[0], t.hi[0],
-                               t.lo[1], t.hi[1])
-                << std::flush;
+      // Batch progress snapshots. Keep per-window output private and limit live process state to the pool.
+      if (changed && (jobs.empty() || lastSnapshot == started ||
+                      std::chrono::steady_clock::now() - lastSnapshot >= std::chrono::seconds(2)))
+      {
+        gridReport(root, report);
+        lastSnapshot = std::chrono::steady_clock::now();
+        changed = false;
+      }
+      if (!jobs.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
-    // Batch progress snapshots. Keep per-window output private and limit live process state to the pool.
-    if (changed && (jobs.empty() || lastSnapshot == started ||
-                    std::chrono::steady_clock::now() - lastSnapshot >= std::chrono::seconds(2)))
+  };
+  if (exchange.rounds)
+  {
+    // The standalone driver's fixed-length measurement path gives us an exact step count
+    // and a terminal frame. Its pre-equilibration matrices never enter the grid estimator.
+    auto production = input;
+    input.erase("JointTMMCAxisBias");
+    input["UseTMMCBias"] = false;
+    input["Systems"][0]["MacroStateUseBias"] = false;
+    input["NumberOfPreInitializationCycles"] = 0;
+    input["NumberOfInitializationCycles"] = 0;
+    input["NumberOfEquilibrationCycles"] = 0;
+    input["NumberOfProductionCycles"] = exchange.cycles;
+    auto& info = report["exchange"];
+    info = {{"enabled", exchange.enabled},
+            {"cycles_per_round", exchange.cycles},
+            {"rounds", exchange.rounds},
+            {"first_axis", exchange.firstAxis},
+            {"included_in_production", false}};
+    for (std::size_t r = 0; r < exchange.rounds; ++r)
     {
+      const auto dir = root / std::format("exchange-{}", r);
+      fs::create_directory(dir);
+      auto& stage = info["stages"].emplace_back();
+      stage["windows"] = report["windows"];
+      for (std::size_t i = 0; i < primary; ++i) tiles[i].dir = dir / std::format("window-{}", i);
+      runWave(0, 1, exchange.cycles, stage["windows"], walkerSeed(seed, r + 1));
+      if (failures)
+      {
+        report["status"] = "incomplete_exchange";
+        gridReport(root, report);
+        throw std::runtime_error("A joint exchange block failed. Check the worker logs");
+      }
+      exchangeJointEndpoints(tiles, shape, exchange, seed, r, stage);
+      stage["wall_seconds"] = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
       gridReport(root, report);
-      lastSnapshot = std::chrono::steady_clock::now();
-      changed = false;
     }
-    if (!jobs.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    for (auto& t : tiles) t.dir = root / std::format("window-{}-{}", t.index[0], t.index[1]);
+    input = std::move(production);
   }
-  summarizeGrid(root, tiles, shape, matrix, failures, report);
+  runWave(0, walkers, reader.numberOfProductionCycles, report["windows"], seed);
+  const auto primaryFailures = failures;
+  std::vector<JointTile> pooled;
+  if (budget.rounds && !failures)
+  {
+    pooled = tiles;
+    for (auto& t : pooled) t.weight.clear();
+    std::vector<JointEvidence> evidence(primary);
+    std::size_t first = 0;
+    input.erase("JointTMMCWalkers");
+    input["SimulationType"] = "MonteCarloTransitionMatrix";
+    input["NumberOfProductionCycles"] = budget.cycles;
+    if (budget.priorityAxis)
+    {
+      auto& prob = input["Components"][*budget.priorityAxis]["SwapProbability"];
+      prob = prob.get<double>() * budget.swapFactor;
+    }
+    for (std::size_t round = 0;; ++round)
+    {
+      for (auto i = first; i < tiles.size(); ++i)
+      {
+        const auto& t = tiles[i];
+        const auto id = t.index[0] * shape[1] + t.index[1];
+        if (t.code) continue;
+        evidence[id].add(t, first ? 1uz : walkers);
+        if (budget.priorityAxis) evidence[id].collect(t, first ? 1uz : walkers);
+        if (first)
+        {
+          for (std::size_t k = 0; k < t.counts.size(); ++k) pooled[id].counts[k] += t.counts[k];
+          pooled[id].visits += t.visits;
+          ++evidence[id].helpers;
+        }
+        auto& w = report["windows"][id];
+        w["round_trips"] = evidence[id].trips;
+        w["extra_walkers"] = evidence[id].helpers;
+        w["total_visits"] = pooled[id].visits;
+      }
+      nlohmann::json snapshot;
+      std::vector<JointTarget> targets;
+      auto selected = planJointRound(pooled, evidence, shape, budget, snapshot, seed, targets);
+      snapshot["after_round"] = round;
+      snapshot["wall_seconds"] = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+      if (failures || selected.empty() || round == budget.rounds)
+      {
+        report["stop_reason"] = failures                         ? "worker_failed"
+                                : snapshot["unmet_windows"] == 0 ? "targets_met"
+                                : selected.empty()               ? "window_caps"
+                                                                 : "round_limit";
+        report["rounds"].push_back(snapshot);
+        break;
+      }
+      snapshot["selected_windows"] = selected;
+      report["rounds"].push_back(snapshot);
+      first = tiles.size();
+      order.clear();
+      for (const auto id : selected)
+      {
+        const auto& parent = pooled[id];
+        JointTile helper;
+        helper.index = parent.index;
+        helper.lo = parent.lo;
+        helper.hi = parent.hi;
+        helper.start = parent.start;
+        helper.logRatio = parent.logRatio;
+        helper.dir = root / std::format("helper-{}", tiles.size() - primary);
+        report["helpers"].push_back({{"window", id}, {"round", round + 1}, {"path", helper.dir.filename().string()}});
+        if (budget.priorityAxis)
+        {
+          const auto& target = targets[id];
+          helper.start = target.origin.counts;
+          helper.warmStart = target.origin.file;
+          const auto direction = target.neighbor == id ? 0 : (target.neighbor > id ? 1 : -1);
+          helper.logRatio[target.axis] += double(direction) * std::log(budget.fugacityFactor);
+          report["helpers"].back()["handoff"] = {
+              {"source", target.transfer ? target.neighbor : id}, {"target_neighbor", target.neighbor},
+              {"axis", target.axis}, {"initial", helper.start}, {"source_step", target.origin.step},
+              {"file", helper.warmStart.lexically_relative(root).string()}, {"log_fugacity_ratios", helper.logRatio}};
+        }
+        order.push_back(tiles.size());
+        tiles.push_back(std::move(helper));
+      }
+      gridReport(root, report);
+      runWave(first, 1, budget.cycles, report["helpers"], seed);
+    }
+    report["failed_helpers"] = failures - primaryFailures;
+    if (!failures) report["ensemble_components"] = jointEnsembleComponents(tiles, matrix);
+  }
+  summarizeGrid(root, pooled.empty() ? tiles : pooled, shape, matrix, primaryFailures, report, tiles);
   report["wall_seconds"] = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
   gridReport(root, report);
   if (failures) throw std::runtime_error("Some joint windows failed. Check grid.json and individual walker logs");

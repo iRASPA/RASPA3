@@ -8,7 +8,8 @@ std::size_t validateJointOptions(const SimulationInput& input, const std::string
   if (grid && !caseInSensStringCompare(simulation, "ParallelTMMC"))
     throw std::invalid_argument("JointTMMCWalkers requires ParallelTMMC");
   if (!grid && (input.contains("JointTMMCOverlap") || input.contains("JointTMMCMaxWorkers") ||
-                input.contains("JointTMMCFugacityScales")))
+                input.contains("JointTMMCFugacityScales") || input.contains("JointTMMCAdaptiveWalkers") ||
+                input.contains("JointTMMCReplicaExchange")))
     throw std::invalid_argument("Joint grid settings require JointTMMCWalkers");
   if (!grid && !caseInSensStringCompare(simulation, "MonteCarloTransitionMatrix") &&
       (input.contains("JointTMMCCenterBias") || input.contains("JointTMMCTrackCrossings") ||

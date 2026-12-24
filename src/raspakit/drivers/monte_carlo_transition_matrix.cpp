@@ -8,6 +8,7 @@ module;
 module monte_carlo_transition_matrix;
 
 import std;
+import json;
 import transition_matrix_nd;
 
 import stringutils;
@@ -104,6 +105,8 @@ void requireIntegerJointState(const System& system)
   }
 }
 
+#include "joint_tmmc_snapshots.inc"
+
 void sampleTMMCState(System& system, std::size_t componentId, TransitionMatrix::BiasUpdate update)
 {
   if (system.tmmc.joint)
@@ -111,6 +114,7 @@ void sampleTMMCState(System& system, std::size_t componentId, TransitionMatrix::
     ++system.tmmc.numberOfSteps;
     system.tmmc.joint->updateHistogram(system.numberOfIntegerMoleculesPerComponent,
                                        system.runningEnergies.potentialEnergy());
+    if (update == TransitionMatrix::BiasUpdate::Keep) captureJointFaces(system);
     return;
   }
   const std::size_t N = system.numberOfIntegerMoleculesPerComponent[componentId];
@@ -711,6 +715,7 @@ void MonteCarloTransitionMatrix::preInitialize()
 
   for (std::size_t system_id{0}; System& system : systems)
   {
+    verifyJointStart(system);
     system.precomputeTotalRigidEnergy();
     system.runningEnergies = system.computeTotalEnergies();
 
