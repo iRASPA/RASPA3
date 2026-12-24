@@ -300,6 +300,8 @@ void validateDcTSTSystem(const System& system, std::size_t taggedComponent, std:
     throw std::runtime_error(std::format("dcTST: '{}': the tagged component {} does not exist\n", driverName,
                                          taggedComponent));
   }
+  if (system.hasBondDipoles())
+    throw std::runtime_error(std::format("dcTST: '{}' does not support BondDipoles", driverName));
   if (system.framework.has_value() && system.framework->hasMobileAtoms())
   {
     throw std::runtime_error(std::format("dcTST: '{}' supports rigid frameworks only\n", driverName));

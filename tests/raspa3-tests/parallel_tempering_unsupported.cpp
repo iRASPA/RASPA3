@@ -45,6 +45,22 @@ TEST(PARALLEL_TEMPERING_UNSUPPORTED, a_plain_system_is_supported)
   EXPECT_TRUE(MC_Moves::ParallelTemperingLogAcceptance(system, makeCO2InFAU(350.0)).has_value());
 }
 
+TEST(BondDipoles, OrdinaryTemperingAcceptsDipolesAndREST2RejectsThem)
+{
+  for (bool onHost : {false, true})
+  {
+    System system = makeCO2InFAU(300.0);
+    if (onHost)
+      system.framework->setBondDipoles({{0, 1, 0.1}});
+    else
+      system.components.front().bondDipoles = {{0, 1, 0.1}};
+    system.mc_moves_probabilities.setProbability(Move::Types::ParallelTempering, 1.0);
+    EXPECT_NO_THROW(system.validateBondDipoles());
+    EXPECT_FALSE(MC_Moves::parallelTemperingUnsupportedReason(system, false).has_value());
+    EXPECT_TRUE(MC_Moves::parallelTemperingUnsupportedReason(system, true).has_value());
+  }
+}
+
 TEST(PARALLEL_TEMPERING_UNSUPPORTED, a_framework_with_mobile_atoms_is_refused)
 {
   System systemA = makeCO2InFAU(300.0);

@@ -104,6 +104,15 @@ RunningEnergy driftOfTaggedMoves(DynamicallyCorrectedTSTFreeEnergy& driver, std:
 
 }  // namespace
 
+TEST(BondDipoles, DcTSTFreeEnergyRejectsGuestDipoles)
+{
+  auto system = makePolarizableSystem(2);
+  system.components.front().bondDipoles = {{0, 1, 0.1}};
+  DcTSTFreeEnergyParameters parameters;
+  parameters.numberOfBlocks = 5;
+  EXPECT_THROW(DynamicallyCorrectedTSTFreeEnergy(system, makeSettings(), parameters), std::runtime_error);
+}
+
 TEST(DCTST_POLARIZATION_DRIFT, tagged_translation_and_reinsertion_keep_the_polarization_energy_consistent)
 {
   ScopedCurrentPath workspace(

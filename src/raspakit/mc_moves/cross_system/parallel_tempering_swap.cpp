@@ -124,6 +124,8 @@ bool matchingGCFractionalLayout(const System& systemA, const System& systemB)
 
 bool matchingLambdaGrids(const System& systemA, const System& systemB)
 {
+  // The bin travels with the fractional atoms, including their physical scaling.
+  if (systemA.tmmc.lambdaGrid != systemB.tmmc.lambdaGrid) return false;
   for (std::size_t componentId = 0; componentId < systemA.components.size(); ++componentId)
   {
     const Component& componentA = systemA.components[componentId];
@@ -276,7 +278,9 @@ bool compatibleMobileTopology(const System& systemA, const System& systemB)
   {
     const Framework& frameworkA = systemA.framework.value();
     const Framework& frameworkB = systemB.framework.value();
-    if (frameworkA.name != frameworkB.name || frameworkA.simulationBox != frameworkB.simulationBox ||
+    if (!frameworkA.hasSameMotionLayout(frameworkB) || frameworkA.name != frameworkB.name ||
+        frameworkA.simulationBox != frameworkB.simulationBox ||
+        frameworkA.bondDipoleDefinitions != frameworkB.bondDipoleDefinitions ||
         frameworkA.numberOfUnitCells != frameworkB.numberOfUnitCells ||
         frameworkA.atoms.size() != frameworkB.atoms.size() || systemA.simulationBox != systemB.simulationBox)
     {
@@ -301,6 +305,7 @@ bool compatibleMobileTopology(const System& systemA, const System& systemB)
     const Component& componentA = systemA.components[componentId];
     const Component& componentB = systemB.components[componentId];
     if (componentA.rigid != componentB.rigid || componentA.name != componentB.name ||
+        componentA.bondDipoles != componentB.bondDipoles ||
         componentA.atoms.size() != componentB.atoms.size() ||
         componentA.numberOfRigidFragments() != componentB.numberOfRigidFragments())
     {
@@ -585,15 +590,14 @@ bool hasFlexibleOpenComponent(const System& system)
   return std::ranges::any_of(system.components, isFlexibleOpenComponent);
 }
 
-std::optional<std::string> unsupportedReason(const System& system, bool soluteTempering, bool checkFlexible)
+std::optional<std::string> unsupportedReason(const System& system, bool soluteTempering, bool sharedTemplate)
 {
-  if (system.framework.has_value() && system.framework->hasMobileAtoms())
-  {
-    return std::string(
-        "a framework with mobile (flexible) atoms is not supported: the replica-exchange swap "
-        "exchanges the adsorbates only, and a replica would keep its own framework configuration "
-        "with the energies of its partner");
-  }
+  if (soluteTempering && system.hasBondDipoles())
+    return std::string("solute tempering does not scale bond dipoles");
+  // Only WHAM and ParallelTMMC clone the same framework Hamiltonian into every walker.
+  if (system.framework && system.framework->hasMobileAtoms() &&
+      (!sharedTemplate || soluteTempering || !system.hasBondDipoles()))
+    return std::string("mobile framework exchange requires replicas of a common dipolar template");
   // (refused here rather than at every exchange: a ladder of such replicas ran to the end without one accepted
   // swap and without a word about it)
   if (!system.reactions.list.empty())
@@ -623,7 +627,7 @@ std::optional<std::string> unsupportedReason(const System& system, bool soluteTe
   // flexible molecule the normalization of the bonded distributions its growth draws from is in the activity as
   // well: across temperatures it is computed ('Preparation::prepareIdealGasReferences'), for the scaled Hamiltonians of solute
   // tempering it is not.
-  if (checkFlexible && hasFlexibleOpenComponent(system))
+  if (soluteTempering && hasFlexibleOpenComponent(system))
   {
     return std::string(
         "solute tempering of an open ensemble with a flexible molecule is not supported: a replica samples the "
@@ -640,12 +644,14 @@ std::optional<std::string> unsupportedReason(const System& system, bool soluteTe
 }
 }  // namespace
 
-std::optional<std::string> MC_Moves::parallelTemperingUnsupportedReason(const System& system, bool soluteTempering)
+std::optional<std::string> MC_Moves::parallelTemperingUnsupportedReason(const System& system, bool soluteTempering,
+                                                                        bool sharedTemplate)
 {
-  return unsupportedReason(system, soluteTempering, soluteTempering);
+  return unsupportedReason(system, soluteTempering, sharedTemplate);
 }
 
-std::optional<double> MC_Moves::ParallelTemperingLogAcceptance(const System& systemA, const System& systemB)
+std::optional<double> MC_Moves::ParallelTemperingLogAcceptance(const System& systemA, const System& systemB,
+                                                               bool sharedTemplate)
 {
   // the cases the drivers refuse up front (see parallelTemperingUnsupportedReason). Between two replicas at one
   // temperature and one Hamiltonian (a pressure ladder) a flexible molecule samples beta f / q(beta) with the
@@ -653,8 +659,8 @@ std::optional<double> MC_Moves::ParallelTemperingLogAcceptance(const System& sys
   // needed, which the replicas carry once they were prepared ('Preparation::prepareIdealGasReferences'); a pair that was not
   // is refused.
   const bool soluteTempering = temperedComponent(systemA, systemB).has_value();
-  if (unsupportedReason(systemA, soluteTempering, soluteTempering).has_value() ||
-      unsupportedReason(systemB, soluteTempering, soluteTempering).has_value())
+  if (unsupportedReason(systemA, soluteTempering, sharedTemplate).has_value() ||
+      unsupportedReason(systemB, soluteTempering, sharedTemplate).has_value())
   {
     return std::nullopt;
   }
@@ -816,8 +822,9 @@ std::optional<double> MC_Moves::ParallelTemperingLogAcceptance(const System& sys
   return logR;
 }
 
-std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::ParallelTemperingSwap(RandomNumber &random,
-                                                                                       System &systemA, System &systemB)
+std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::ParallelTemperingSwap(RandomNumber& random,
+                                                                                       System& systemA, System& systemB,
+                                                                                       bool sharedTemplate)
 {
   Move::Types move = Move::Types::ParallelTempering;
 
@@ -833,7 +840,8 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::ParallelTemperi
   systemA.mc_moves_statistics.addTrial(move);
 
   const std::optional<double> logAcceptance =
-      timed(systemA, move, Move::Timing::Fugacity, [&] { return ParallelTemperingLogAcceptance(systemA, systemB); });
+      timed(systemA, move, Move::Timing::Fugacity,
+            [&] { return ParallelTemperingLogAcceptance(systemA, systemB, sharedTemplate); });
 
   if (!logAcceptance.has_value())
   {

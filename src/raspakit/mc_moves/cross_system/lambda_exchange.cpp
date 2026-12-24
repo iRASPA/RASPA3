@@ -194,6 +194,7 @@ static std::optional<LambdaRescaleTrial> rescaleToLambda(System &system, std::si
       return std::nullopt;
     }
     trial.energyDifference += nonEwaldDifference.value();
+    if (system.hasBondDipoles()) trial.energyDifference += system.bondDipoleRealDifference(molecule, oldMolecule);
 
     // the dU/dlambda-tagged charge outside this molecule, the pinned molecules (rescaled in place, in their state in
     // the chain) and every other fractional molecule alike
@@ -226,14 +227,11 @@ static std::optional<LambdaRescaleTrial> rescaleToLambda(System &system, std::si
     if (!system.forceField.omitInterPolarization)
     {
       trial.electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
+      Interactions::addReciprocalNeighborDelta(system, trial.electricFieldNeighborDelta);
       for (std::size_t i = 0; i < trial.molecules.size(); ++i)
       {
-        std::vector<double3> fieldNew(trial.molecules[i].size());
-        std::vector<double3> fieldOld(trial.oldAtoms[i].size());
-        [[maybe_unused]] std::optional<RunningEnergy> e =
-            Interactions::computeInterMolecularPolarizationElectricFieldDifference(
-                system.forceField, system.simulationBox, trial.electricFieldNeighborDelta, fieldNew, fieldOld,
-                system.spanOfMoleculeAtoms(), trial.molecules[i], trial.oldAtoms[i]);
+        Interactions::accumulateRescaledField(system, trial.molecules[i], trial.oldAtoms[i],
+                                              trial.electricFieldNeighborDelta);
       }
       trial.energyDifference += Interactions::computePolarizationEnergyNeighborDifference(
           system.forceField, system.spanOfMoleculeElectricField(), trial.electricFieldNeighborDelta,

@@ -28,26 +28,29 @@ export namespace MC_Moves
  * \param random   Random number generator used for acceptance probability.
  * \param systemA  First system involved in the swap.
  * \param systemB  Second system involved in the swap.
+ * \param sharedTemplate  True for WHAM and ParallelTMMC walkers cloned from the same system.
  * \return         An optional pair of RunningEnergy objects if the swap is accepted; std::nullopt otherwise.
  */
-std::optional<std::pair<RunningEnergy, RunningEnergy>> ParallelTemperingSwap(RandomNumber &random, System &systemA,
-                                                                             System &systemB);
+std::optional<std::pair<RunningEnergy, RunningEnergy>> ParallelTemperingSwap(RandomNumber& random, System& systemA,
+                                                                             System& systemB,
+                                                                             bool sharedTemplate = false);
 
 /// Why replica-exchange swaps can not be done for replicas of 'system' (nothing when they can). The parallel
 /// tempering drivers refuse such a system up front; the swap itself refuses it as well. The cases:
-///  - a framework with mobile atoms: the swap exchanges the adsorbates only, and a replica would keep its own
-///    framework configuration with the partner's energies;
+///  - a mobile framework unless the replicas share a single dipolar template (ParallelTMMC or WHAM);
 ///  - a temperature-dependent pair potential (Feynman-Hibbs): the replicas then have different Hamiltonians,
 ///    and the acceptance rule needs the energy of each configuration under the partner's potential;
 ///  - solute tempering with polarization: the solute Hamiltonian change has no polarization term;
 ///  - solute tempering with a flexible molecule in an open ensemble: the intramolecular configuration integral
 ///    of the scaled Hamiltonians is not known. (Across temperatures it is computed, see
 ///    'Preparation::prepareIdealGasReferences'; the swap refuses a pair of temperatures that was not prepared.)
-std::optional<std::string> parallelTemperingUnsupportedReason(const System& system, bool soluteTempering);
+std::optional<std::string> parallelTemperingUnsupportedReason(const System& system, bool soluteTempering,
+                                                              bool sharedTemplate = false);
 
 /// Log acceptance ratio for X_A ↔ X_B. Empty when the pair is incompatible
 /// (no RNG should be consumed). Exposed so tests can check the ratio.
-std::optional<double> ParallelTemperingLogAcceptance(const System &systemA, const System &systemB);
+std::optional<double> ParallelTemperingLogAcceptance(const System& systemA, const System& systemB,
+                                                     bool sharedTemplate = false);
 
 /// Solute tempering: E_target(X) - E_holder(X) for the configuration X held by 'holder' (the energy change
 /// of switching the solute Hamiltonian at fixed positions). Zero when the replicas share the same solute

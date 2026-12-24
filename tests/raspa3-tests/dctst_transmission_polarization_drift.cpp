@@ -134,6 +134,19 @@ void writeInput(const nlohmann::json& input)
 }
 }  // namespace
 
+TEST(BondDipoles, DcTSTTransmissionRejectsFrameworkDipoles)
+{
+  TemporaryDirectory workspace;
+  workspace.write("force_field.json", input_reader_fixtures::kTmmcForceFieldJson);
+  workspace.write("tobacco-667.cif", input_reader_fixtures::kTobacco667Cif);
+  workspace.write("methane.json", molecule_fixtures::kMethaneJson);
+  ScopedCurrentPath currentPath(workspace.path());
+  writeInput(transmissionInput());
+  InputReader reader("simulation.json");
+  reader.systems.front().framework->setBondDipoles({{0, 1, 0.1}});
+  EXPECT_THROW(DynamicallyCorrectedTST{reader}, std::runtime_error);
+}
+
 // The extra-framework cations, and any component without a move, stay where the system has them when the
 // constrained configuration is built: every component was deleted and regrown at random positions.
 TEST(DCTST_TRANSMISSION_POLARIZATION_DRIFT, constrained_configuration_keeps_the_cations_in_place)
