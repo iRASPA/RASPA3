@@ -16,6 +16,8 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Energy
   archive << e.CoulombicReal;
   archive << e.CoulombicFourier;
   archive << e.totalInter;
+  archive << e.induction;
+  archive << e.inductionTotal;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -40,6 +42,12 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, EnergyInter 
   archive >> e.CoulombicReal;
   archive >> e.CoulombicFourier;
   archive >> e.totalInter;
+  e.induction = e.inductionTotal = 0.0;
+  if (versionNumber >= 2)
+  {
+    archive >> e.induction;
+    archive >> e.inductionTotal;
+  }
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

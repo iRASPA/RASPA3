@@ -64,6 +64,19 @@ export struct EnergyStatus
     return sum;
   }
 
+  /// Reuse storage between samples, including after a change of topology.
+  void reset(std::size_t fields, std::size_t frameworks, std::size_t components)
+  {
+    numberOfExternalFields = fields;
+    numberOfFrameworks = frameworks;
+    numberOfComponents = components;
+    intraComponentEnergies.resize(components);
+    externalFieldComponentEnergies.resize(std::max(1uz, fields) * components);
+    frameworkComponentEnergies.resize(std::max(1uz, frameworks) * components);
+    interComponentEnergies.resize(components * components);
+    zero();
+  }
+
   void zero()
   {
     totalEnergy = EnergyDuDlambda(0.0, 0.0);

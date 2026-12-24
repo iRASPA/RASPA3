@@ -113,7 +113,11 @@ struct BlockAverage
 
   void addSample(std::size_t blockIndex, const Sample &sample, const double &weight)
   {
-    bookKeeping[blockIndex].first += weight * sample;
+    // Avoid constructing a scaled copy of a potentially large component matrix.
+    if (weight == 1.0)
+      bookKeeping[blockIndex].first += sample;
+    else
+      bookKeeping[blockIndex].first += weight * sample;
     bookKeeping[blockIndex].second += weight;
     if (blockIndex < numberOfSamples.size()) ++numberOfSamples[blockIndex];
   }

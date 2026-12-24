@@ -9,13 +9,16 @@ import energy_dudlambda;
 
 export struct EnergyInter
 {
-  std::uint64_t versionNumber{1};
+  std::uint64_t versionNumber{2};
 
   EnergyDuDlambda VanDerWaals;
   EnergyDuDlambda VanDerWaalsTailCorrection;
   EnergyDuDlambda CoulombicReal;
   EnergyDuDlambda CoulombicFourier;
   EnergyDuDlambda totalInter;
+  // Diagnostics only. The system polarization energy already contributes to the total.
+  double induction{};       // target row, permanent source column (host in the framework table)
+  double inductionTotal{};  // all sources, on the target diagonal only
 
   EnergyInter()
       : VanDerWaals(0.0, 0.0),
@@ -35,6 +38,8 @@ export struct EnergyInter
     CoulombicReal = EnergyDuDlambda(0.0, 0.0);
     CoulombicFourier = EnergyDuDlambda(0.0, 0.0);
     totalInter = EnergyDuDlambda(0.0, 0.0);
+    induction = 0.0;
+    inductionTotal = 0.0;
   }
 
   void sumTotal() { totalInter = VanDerWaals + VanDerWaalsTailCorrection + CoulombicReal + CoulombicFourier; }
@@ -51,6 +56,8 @@ export struct EnergyInter
     this->CoulombicReal += b.CoulombicReal;
     this->CoulombicFourier += b.CoulombicFourier;
     this->totalInter += b.totalInter;
+    this->induction += b.induction;
+    this->inductionTotal += b.inductionTotal;
     return *this;
   }
 
@@ -61,6 +68,8 @@ export struct EnergyInter
     this->CoulombicReal -= b.CoulombicReal;
     this->CoulombicFourier -= b.CoulombicFourier;
     this->totalInter -= b.totalInter;
+    this->induction -= b.induction;
+    this->inductionTotal -= b.inductionTotal;
     return *this;
   }
 
@@ -72,6 +81,8 @@ export struct EnergyInter
     v.CoulombicReal = -CoulombicReal;
     v.CoulombicFourier = -CoulombicFourier;
     v.totalInter = -totalInter;
+    v.induction = -induction;
+    v.inductionTotal = -inductionTotal;
     return v;
   }
 
@@ -87,6 +98,8 @@ export inline EnergyInter operator+(const EnergyInter& a, const EnergyInter& b)
   m.CoulombicReal = a.CoulombicReal + b.CoulombicReal;
   m.CoulombicFourier = a.CoulombicFourier + b.CoulombicFourier;
   m.totalInter = a.totalInter + b.totalInter;
+  m.induction = a.induction + b.induction;
+  m.inductionTotal = a.inductionTotal + b.inductionTotal;
   return m;
 }
 
@@ -98,6 +111,8 @@ export inline EnergyInter operator-(const EnergyInter& a, const EnergyInter& b)
   m.CoulombicReal = a.CoulombicReal - b.CoulombicReal;
   m.CoulombicFourier = a.CoulombicFourier - b.CoulombicFourier;
   m.totalInter = a.totalInter - b.totalInter;
+  m.induction = a.induction - b.induction;
+  m.inductionTotal = a.inductionTotal - b.inductionTotal;
   return m;
 }
 
@@ -109,6 +124,8 @@ export inline EnergyInter operator*(const EnergyInter& a, const EnergyInter& b)
   m.CoulombicReal = a.CoulombicReal * b.CoulombicReal;
   m.CoulombicFourier = a.CoulombicFourier * b.CoulombicFourier;
   m.totalInter = a.totalInter * b.totalInter;
+  m.induction = a.induction * b.induction;
+  m.inductionTotal = a.inductionTotal * b.inductionTotal;
   return m;
 }
 
@@ -120,6 +137,8 @@ export inline EnergyInter operator*(const double& a, const EnergyInter& b)
   m.CoulombicReal = a * b.CoulombicReal;
   m.CoulombicFourier = a * b.CoulombicFourier;
   m.totalInter = a * b.totalInter;
+  m.induction = a * b.induction;
+  m.inductionTotal = a * b.inductionTotal;
   return m;
 }
 
@@ -131,6 +150,8 @@ export inline EnergyInter operator/(const EnergyInter& a, const double& b)
   m.CoulombicReal = a.CoulombicReal / b;
   m.CoulombicFourier = a.CoulombicFourier / b;
   m.totalInter = a.totalInter / b;
+  m.induction = a.induction / b;
+  m.inductionTotal = a.inductionTotal / b;
   return m;
 }
 
@@ -142,5 +163,7 @@ export inline EnergyInter sqrt(const EnergyInter& a)
   m.CoulombicReal = sqrt(a.CoulombicReal);
   m.CoulombicFourier = sqrt(a.CoulombicFourier);
   m.totalInter = sqrt(a.totalInter);
+  m.induction = std::sqrt(a.induction);
+  m.inductionTotal = std::sqrt(a.inductionTotal);
   return m;
 }
