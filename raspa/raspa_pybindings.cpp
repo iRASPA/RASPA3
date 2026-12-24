@@ -21,6 +21,8 @@ import double4;
 import double3x3;
 import units;
 import finite_value;
+import bond_dipole_definition;
+import interactions_bond_dipole;
 import atom;
 import cif_reader;
 import simulationbox;
@@ -1528,6 +1530,43 @@ void bindDriver(nanobind::module_& m, const char* name)
                      });
 }
 
+namespace
+{
+using PythonBond = std::tuple<std::size_t, std::size_t, double>;
+
+std::vector<BondDipoleDefinition> bondDefinitions(const std::vector<PythonBond>& bonds, std::size_t count)
+{
+  std::vector<BondDipoleDefinition> definitions;
+  definitions.reserve(bonds.size());
+  for (const auto& [a, b, moment] : bonds)
+  {
+    if (a == b || a >= count || b >= count)
+      throw std::invalid_argument("Bond dipoles require two distinct atom indices in the molecule or unit cell");
+    const auto magnitude = BondDipoleDefinition::fromDebye(moment);
+    if (!magnitude) throw std::invalid_argument("Bond dipole magnitude and its square must be finite");
+    definitions.push_back({a, b, *magnitude});
+  }
+  return definitions;
+}
+
+auto pythonBonds(std::span<const BondDipoleDefinition> bonds)
+{
+  std::vector<PythonBond> result;
+  result.reserve(bonds.size());
+  for (const auto& d : bonds) result.emplace_back(d.A, d.B, d.magnitude * Units::DebyeConversionFactor);
+  return result;
+}
+
+auto pythonSites(std::span<const BondDipoleSite> sites)
+{
+  std::vector<std::tuple<std::size_t, std::size_t, double3, double3, double>> result;
+  result.reserve(sites.size());
+  for (const auto& d : sites)
+    result.emplace_back(d.a, d.b, d.position, Units::DebyeConversionFactor * d.moment, d.scaling);
+  return result;
+}
+}  // namespace
+
 #define EXPAND_MODULE(name) NB_MODULE(name, m)
 EXPAND_MODULE(MODULE_NAME)
 {
@@ -1992,6 +2031,8 @@ EXPAND_MODULE(MODULE_NAME)
           "The switching parameter beta of the modified shifted-force charge method [1/Angstrom].")
       .def_rw("omit_ewald_fourier", &ForceField::omitEwaldFourier,
               "Leaves out the Fourier part of the Ewald sum.")
+      .def_rw("use_ewald_guest_polarization", &ForceField::useEwaldGuestPolarization,
+              "Include reciprocal guest fields and primary-cell exclusions in bond-dipole polarization.")
       .def_rw("compute_polarization", &ForceField::computePolarization, "Whether the polarization energy is computed.")
       .def_rw("omit_inter_polarization", &ForceField::omitInterPolarization,
               "Leaves out the polarization between molecules.")
@@ -2124,6 +2165,16 @@ EXPAND_MODULE(MODULE_NAME)
       .value("CHARGE_EQUILIBRATION", CIFReader::UseChargesFrom::ChargeEquilibration);
 
   framework
+      .def_prop_ro("bond_dipoles", [](const Framework& value) { return pythonBonds(value.bondDipoleDefinitions); },
+                   "Signed (A, B, Debye) definitions with zero-based expanded unit-cell indices.")
+      .def("with_bond_dipoles",
+           [](const Framework& value, const std::vector<PythonBond>& bonds)
+           {
+             Framework copy = value;
+             copy.setBondDipoles(bondDefinitions(bonds, copy.unitCellAtoms.size()));
+             return copy;
+           },
+           nanobind::arg("bonds"), "Return a copy with the given bond dipoles for building a new system.")
       .def(
           "__init__",
           [](Framework* framework, const ForceField& force_field, std::string component_name,
@@ -2754,6 +2805,20 @@ EXPAND_MODULE(MODULE_NAME)
         .value("CATION", Component::Type::Cation);
 
     component
+        .def_prop_ro("bond_dipoles", [](const Component& value) { return pythonBonds(value.bondDipoles); },
+                     "Signed (A, B, Debye) definitions with zero-based molecule indices.")
+        .def("with_bond_dipoles",
+             [](const Component& value, const std::vector<PythonBond>& bonds)
+             {
+               Component copy = value;
+               copy.bondDipoles = bondDefinitions(bonds, copy.definedAtoms.size());
+               if (copy.rigid)
+                 for (const auto& d : copy.bondDipoles)
+                   if ((copy.definedAtoms[d.B].first.position - copy.definedAtoms[d.A].first.position).length_squared() == 0.0)
+                     throw std::invalid_argument("Coincident BondDipoles endpoints");
+               return copy;
+             },
+             nanobind::arg("bonds"), "Return a copy with the given bond dipoles for building a new system.")
         .def_static(
             "from_file",
             [](const ForceField& force_field, const std::string& file_name, std::optional<std::string> component_name,
@@ -4041,6 +4106,26 @@ EXPAND_MODULE(MODULE_NAME)
       .def("framework_mass", &System::frameworkMass)
       .def_ro("simulation_box", &System::simulationBox)
       .def_ro("input_pressure", &System::input_pressure)
+      .def_prop_ro("has_bond_dipoles", &System::hasBondDipoles)
+      .def_prop_ro("guest_bond_dipole_sites", [](System& value)
+                   {
+                     std::vector<BondDipoleSite> sites;
+                     Interactions::BondDipoles::append(sites, value.components, value.spanOfMoleculeAtoms());
+                     return pythonSites(sites);
+                   },
+                   "Snapshot of (guest A, guest B, midpoint in Angstrom, unscaled moment in Debye, scaling).")
+      .def_prop_ro("framework_bond_dipole_sites", [](System& value)
+                   {
+                     std::vector<BondDipoleSite> sites;
+                     if (value.framework)
+                     {
+                       sites = value.framework->bondDipoles;
+                       Interactions::BondDipoles::appendMobile(sites, *value.framework, value.simulationBox,
+                                                              value.spanOfFrameworkAtoms());
+                     }
+                     return pythonSites(sites);
+                   },
+                   "Snapshot of (host A, host B, midpoint in Angstrom, unscaled moment in Debye, scaling).")
       .def_prop_ro("components",
                    [](nanobind::handle self)
                    {

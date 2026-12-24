@@ -521,6 +521,15 @@ class Component:
     @property
     def ln_partition_function_species(self) -> str | None: ...
     @property
+    def bond_dipoles(self) -> list[tuple[int, int, float]]:
+        """Zero-based molecule atom indices and signed magnitude in Debye."""
+        ...
+
+    def with_bond_dipoles(self, bonds: collections.abc.Sequence[tuple[int, int, float]]) -> "Component":
+        """Return a copy with the specified definitions for a new system."""
+        ...
+
+    @property
     def name(self) -> str:
         """The name of the component."""
         ...
