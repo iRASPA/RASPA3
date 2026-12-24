@@ -309,8 +309,8 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
 {
   // one system paired with itself is not a pair of boxes: both ends of the move would act on the same storage
   if (&systemA == &systemB) return std::nullopt;
-  if ((systemA.forceField.computePolarization && !systemA.hasBondDipoles()) ||
-      (systemB.forceField.computePolarization && !systemB.hasBondDipoles()))
+  if ((systemA.forceField.computePolarization && !systemA.forceField.usesEwaldFourier()) ||
+      (systemB.forceField.computePolarization && !systemB.forceField.usesEwaldFourier()))
     return std::nullopt;
 
   const Move::Types move = useCBMC ? Move::Types::GibbsConventionalCBCFCMC : Move::Types::GibbsConventionalCFCMC;

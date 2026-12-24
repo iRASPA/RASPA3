@@ -33,7 +33,7 @@ std::optional<RunningEnergy> MC_Moves::intramolecularDoubleRebridgingMove(Random
   Component& component = system.components[selectedComponent];
 
   const Component::BridgingTopology& topology = component.bridgingTopology();
-  if (topology.sitePairs.empty() || (system.forceField.computePolarization && !system.hasBondDipoles()))
+  if (topology.sitePairs.empty() || (system.forceField.computePolarization && !system.forceField.usesEwaldFourier()))
     return std::nullopt;
 
   // A cross-linked molecule can not rebridge: the move relabels the repeat units between the two bridged sites,

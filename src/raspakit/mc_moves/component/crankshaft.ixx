@@ -36,7 +36,7 @@ export namespace MC_Moves
  * component.crankshaftMaxSegmentSize; rigid fragments must lie entirely inside
  * the rotated segment or entirely outside it. Molecules without any valid unit
  * (fully rigid molecules, diatomics, too-small chains) are skipped.
- * Polarization is supported for systems with bond dipoles.
+ * Polarization requires full Ewald electrostatics.
  *
  * @param random Random number generator instance.
  * @param system The current state of the simulation system.

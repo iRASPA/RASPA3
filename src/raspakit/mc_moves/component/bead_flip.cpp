@@ -30,7 +30,7 @@ std::optional<RunningEnergy> MC_Moves::beadFlipMove(RandomNumber &random, System
   Component &component = system.components[selectedComponent];
 
   const std::vector<Component::FlipBead> &beads = component.flipBeads();
-  if (beads.empty() || (system.forceField.computePolarization && !system.hasBondDipoles()))
+  if (beads.empty() || (system.forceField.computePolarization && !system.forceField.usesEwaldFourier()))
   {
     return std::nullopt;
   }

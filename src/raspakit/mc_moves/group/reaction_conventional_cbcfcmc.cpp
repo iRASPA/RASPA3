@@ -16,7 +16,7 @@ import mc_moves_reaction_common;
 // coupling schedule of scaling.ixx.
 std::optional<RunningEnergy> MC_Moves::reactionMove_ConventionalCBCFCMC(RandomNumber& random, System& system)
 {
-  if (system.tmmc.doTMMC || (system.forceField.computePolarization && !system.hasBondDipoles())) return std::nullopt;
+  if (system.tmmc.doTMMC || (system.forceField.computePolarization && !system.forceField.usesEwaldFourier())) return std::nullopt;
 
   return ReactionCommon::parallelReactionMove(random, system, Move::Types::ReactionConventionalCBCFCMC, true);
 }

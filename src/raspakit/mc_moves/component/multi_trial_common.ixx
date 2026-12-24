@@ -43,6 +43,6 @@ class MultiTrialCorrection
   ElectrostaticTrial electrostatics;
 };
 
-/// Charge-only polarization is not supported by multiple-try moves.
+/// Multiple-try polarization requires full Ewald electrostatics.
 void checkMultiTrialSupported(const System& system, std::string_view moveName);
 }  // namespace MC_Moves

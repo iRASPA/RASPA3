@@ -88,8 +88,8 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
                                                                                     System& systemA, System& systemB,
                                                                                     std::size_t selectedComponent)
 {
-  if ((systemA.forceField.computePolarization && !systemA.hasBondDipoles()) ||
-      (systemB.forceField.computePolarization && !systemB.hasBondDipoles()))
+  if ((systemA.forceField.computePolarization && !systemA.forceField.usesEwaldFourier()) ||
+      (systemB.forceField.computePolarization && !systemB.forceField.usesEwaldFourier()))
     return std::nullopt;
   ElectrostaticTrial insertion, deletion;
   // with one system the pair is that system twice: the insertion into A reallocates the molecule storage that the

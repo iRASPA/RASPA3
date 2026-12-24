@@ -13,7 +13,7 @@ import mc_moves_reaction_common;
 
 std::optional<RunningEnergy> MC_Moves::reactionMove_CFCMC(RandomNumber& random, System& system)
 {
-  if (system.tmmc.doTMMC || (system.forceField.computePolarization && !system.hasBondDipoles())) return std::nullopt;
+  if (system.tmmc.doTMMC || (system.forceField.computePolarization && !system.forceField.usesEwaldFourier())) return std::nullopt;
 
   const Move::Types move = Move::Types::ReactionCFCMC;
 

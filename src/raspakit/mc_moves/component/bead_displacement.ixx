@@ -27,7 +27,7 @@ export namespace MC_Moves
  * samples the bond-length distribution of flexible bonds (all other conformational moves are
  * rotations that preserve bond lengths), and it relaxes bends locally. Molecules without any
  * displaceable bead (rigid molecules, molecules with FIXED bonds) are skipped.
- * Polarization is supported for systems with bond dipoles.
+ * Polarization requires full Ewald electrostatics.
  *
  * @param random Random number generator instance.
  * @param system The current state of the simulation system.

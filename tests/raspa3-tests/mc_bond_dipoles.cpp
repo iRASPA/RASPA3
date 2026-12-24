@@ -576,16 +576,18 @@ TEST(BondDipoles, MultiTrialWeightsUseTheSameReference)
 
 TEST(BondDipoles, MultiTrialSelectedFields)
 {
+  for (bool moments : {false, true})
   for (const auto& [polarize, reciprocal] : {std::pair{false, false}, {true, false}, {true, true}})
     for (const auto count : {1uz, 4uz})
     {
+      SCOPED_TRACE(moments);
       SCOPED_TRACE(count);
       SCOPED_TRACE(polarize);
       SCOPED_TRACE(reciprocal);
       auto ff = polarizedForceField(reciprocal);
       ff.computePolarization = polarize;
       auto guest = Component::makeCO2(ff, 0, true);
-      guest.bondDipoles.push_back({0, 1, 0.17});
+      if (moments) guest.bondDipoles.push_back({0, 1, 0.17});
       guest.molFraction = 1.0;
       guest.fugacityCoefficient = 1.0;
       guest.numberOfTrialMolecules = count;
@@ -699,9 +701,11 @@ TEST(BondDipoles, IdentityMovesChangeSiteCount)
 
 TEST(BondDipoles, MobileFrameworkPolarizedMC)
 {
+  for (bool moments : {false, true})
   for (bool mixed : {false, true})
     for (auto [omit, reciprocal] : {std::pair{true, false}, {false, false}, {false, true}})
     {
+      SCOPED_TRACE(moments);
       SCOPED_TRACE(mixed);
       SCOPED_TRACE(omit);
       SCOPED_TRACE(reciprocal);
@@ -722,9 +726,9 @@ TEST(BondDipoles, MobileFrameworkPolarizedMC)
         host.groups = {{FrameworkGroupType::Fixed, {0, 1}}, {FrameworkGroupType::Flexible, {2, 3}}};
         host.atomGroupIds = {0, 0, 1, 1};
       }
-      host.setBondDipoles({{0, 1, -0.31}, {1, 2, 0.08}, {2, 3, 0.16}});
+      if (moments) host.setBondDipoles({{0, 1, -0.31}, {1, 2, 0.08}, {2, 3, 0.16}});
       auto guest = Component::makeCO2(ff, 0, true);
-      guest.bondDipoles.push_back({0, 1, 0.17});
+      if (moments) guest.bondDipoles.push_back({0, 1, 0.17});
       MCMoveProbabilities probabilities;
       probabilities.setProbability(Move::Types::HybridMC, 1.0);
       System s(ff, std::nullopt, false, 300.0, 1.e4, 1.0, {host}, {guest}, {}, {4}, 5, probabilities);
@@ -856,18 +860,20 @@ TEST(BondDipoles, RandomizedFractionalMixture)
 
 TEST(BondDipoles, PolarizedGibbsTransfers)
 {
+  for (bool moments : {false, true})
   for (const bool reciprocal : {false, true})
     for (const auto move : {Move::Types::GibbsSwapCBMC, Move::Types::GibbsSwapCFCMC, Move::Types::GibbsSwapCBCFCMC,
                             Move::Types::GibbsConventionalCFCMC, Move::Types::GibbsConventionalCBCFCMC})
     {
+      SCOPED_TRACE(moments);
       SCOPED_TRACE(Move::moveNames[std::to_underlying(move)]);
       SCOPED_TRACE(reciprocal);
       auto ff = polarizedForceField(reciprocal);
       auto guest = Component::makeCO2(ff, 0, true);
-      guest.bondDipoles.push_back({0, 1, 0.17});
+      if (moments) guest.bondDipoles.push_back({0, 1, 0.17});
       guest.mc_moves_probabilities.setProbability(move, 1.0);
       auto spectator = Component::makeCO2(ff, 1, false);
-      spectator.bondDipoles = {{0, 2, -0.12}};
+      if (moments) spectator.bondDipoles = {{0, 2, -0.12}};
       const SimulationBox box(22.0, 22.0, 22.0);
       std::vector<System> boxes{System(ff, box, false, 300.0, 1.e4, 1.0, {}, {guest, spectator}, {}, {6, 2}, 5),
                                 System(ff, box, false, 300.0, 1.e4, 1.0, {}, {guest, spectator}, {}, {8, 3}, 5)};
@@ -916,16 +922,18 @@ TEST(BondDipoles, PolarizedGibbsTransfers)
 
 TEST(BondDipoles, PolarizedReactionBatches)
 {
+  for (bool moments : {false, true})
   for (const bool reciprocal : {false, true})
     for (const auto move : {Move::Types::ReactionCBMC, Move::Types::ReactionCFCMC, Move::Types::ReactionCBCFCMC,
                             Move::Types::ReactionConventionalCFCMC, Move::Types::ReactionConventionalCBCFCMC})
     {
+      SCOPED_TRACE(moments);
       SCOPED_TRACE(Move::moveNames[std::to_underlying(move)]);
       SCOPED_TRACE(reciprocal);
       auto ff = polarizedForceField(reciprocal);
       auto a = Component::makeCO2(ff, 0, true);
       auto b = Component::makeMethane(ff, 1);
-      a.bondDipoles.push_back({0, 1, 0.17});
+      if (moments) a.bondDipoles.push_back({0, 1, 0.17});
       a.lnPartitionFunction = b.lnPartitionFunction = 1.0;
       MCMoveProbabilities probabilities;
       probabilities.setProbability(move, 1.0);

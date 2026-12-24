@@ -30,7 +30,7 @@ std::optional<RunningEnergy> MC_Moves::pivotMove(RandomNumber &random, System &s
   Component &component = system.components[selectedComponent];
 
   const std::vector<Component::PivotBond> &pivotBonds = component.pivotBonds();
-  if (pivotBonds.empty() || (system.forceField.computePolarization && !system.hasBondDipoles()))
+  if (pivotBonds.empty() || (system.forceField.computePolarization && !system.forceField.usesEwaldFourier()))
   {
     return std::nullopt;
   }

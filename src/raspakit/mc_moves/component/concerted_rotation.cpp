@@ -45,7 +45,7 @@ std::optional<RunningEnergy> MC_Moves::concertedRotationMove(RandomNumber &rando
   Component &component = system.components[selectedComponent];
 
   const std::vector<Component::ConcertedRotationWindow> &windows = component.concertedRotationWindows();
-  if (windows.empty() || (system.forceField.computePolarization && !system.hasBondDipoles()))
+  if (windows.empty() || (system.forceField.computePolarization && !system.forceField.usesEwaldFourier()))
   {
     return std::nullopt;
   }

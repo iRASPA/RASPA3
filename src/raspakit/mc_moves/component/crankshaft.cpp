@@ -30,7 +30,7 @@ std::optional<RunningEnergy> MC_Moves::crankshaftMove(RandomNumber &random, Syst
   Component &component = system.components[selectedComponent];
 
   const std::vector<Component::CrankshaftUnit> &crankshaftUnits = component.crankshaftUnits();
-  if (crankshaftUnits.empty() || (system.forceField.computePolarization && !system.hasBondDipoles()))
+  if (crankshaftUnits.empty() || (system.forceField.computePolarization && !system.forceField.usesEwaldFourier()))
   {
     return std::nullopt;
   }

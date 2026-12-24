@@ -551,10 +551,12 @@ TEST(BondDipoles, PolarizedInternalMoves)
                             std::pair{Move::Types::Pivot, &MC_Moves::pivotMove},
                             std::pair{Move::Types::PivotCBMC, &MC_Moves::pivotCBMCMove},
                             std::pair{Move::Types::ConcertedRotation, &MC_Moves::concertedRotationMove}};
+  for (bool moments : {false, true})
   for (bool reciprocal : {false, true})
     for (const auto& [move, attempt] : moves)
     {
       SCOPED_TRACE(Move::moveNames[std::to_underlying(move)]);
+      SCOPED_TRACE(moments);
       SCOPED_TRACE(reciprocal);
       ForceField ff = makeForceField(46.0, 98.0);
       ff.useCharge = true;
@@ -567,7 +569,15 @@ TEST(BondDipoles, PolarizedInternalMoves)
       auto chain =
           makeComponent(ff, "polarized-chain",
                         displacement ? harmonicHexaneJson(5000.0) : fixedBondDecaneJson("\"HARMONIC\", [0.0, 114.0]"));
-      for (std::size_t i = 1; i < chain.definedAtoms.size(); ++i) chain.bondDipoles.push_back({i - 1, i, 0.05});
+      if (moments)
+      {
+        for (std::size_t i = 1; i < chain.definedAtoms.size(); ++i) chain.bondDipoles.push_back({i - 1, i, 0.05});
+      }
+      else
+      {
+        for (std::size_t i = 0; i < chain.definedAtoms.size(); ++i)
+          chain.atoms[i].charge = chain.definedAtoms[i].first.charge = i % 2 ? -0.05 : 0.05;
+      }
       chain.mc_moves_probabilities.setProbability(move, 1.0);
       System system(ff, SimulationBox(26.0, 26.0, 26.0), false, 300.0, 1.e4, 1.0, {}, {chain}, {}, {4}, 5);
       system.runningEnergies = system.computeTotalEnergies();

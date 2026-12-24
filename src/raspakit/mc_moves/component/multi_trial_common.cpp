@@ -80,9 +80,9 @@ void MC_Moves::MultiTrialCorrection::insertField(std::size_t component)
 
 void MC_Moves::checkMultiTrialSupported(const System& system, std::string_view moveName)
 {
-  if (system.forceField.computePolarization && !system.hasBondDipoles())
+  if (system.forceField.computePolarization && !system.forceField.usesEwaldFourier())
   {
     throw std::runtime_error(
-        std::format("[{}]: multiple-try polarization requires BondDipoles\n", moveName));
+        std::format("[{}]: multiple-try polarization requires full Ewald\n", moveName));
   }
 }

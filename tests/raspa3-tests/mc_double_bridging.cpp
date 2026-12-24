@@ -797,8 +797,11 @@ TEST(MC_DOUBLE_BRIDGING, db_u0_torsions_uniform_and_tails_exchanged)
 
 TEST(MC_DOUBLE_BRIDGING, bond_dipoles_follow_exchanged_tails_and_reversed_segments)
 {
+  for (bool moments : {false, true})
   for (const auto& [polarize, reciprocal] : {std::pair{false, false}, {true, false}, {true, true}})
   {
+    if (!moments && !polarize) continue;
+    SCOPED_TRACE(moments);
     SCOPED_TRACE(polarize);
     SCOPED_TRACE(reciprocal);
     auto ff = makeChargedForceField();
@@ -808,8 +811,9 @@ TEST(MC_DOUBLE_BRIDGING, bond_dipoles_follow_exchanged_tails_and_reversed_segmen
     for (auto& type : ff.pseudoAtoms) type.polarizability = 0.4;
     Component chain = makeComponent(ff, "db-dipoles", chainJson(14, "0.0, 100.0, 0.0, 0.0", true));
     // Unequal directed moments distinguish a reversed segment from a permutation of identical charges.
-    for (std::size_t i = 0; i + 1 < chain.definedAtoms.size(); ++i)
-      chain.bondDipoles.push_back({i, i + 1, 0.03 + 0.002 * static_cast<double>(i)});
+    if (moments)
+      for (std::size_t i = 0; i + 1 < chain.definedAtoms.size(); ++i)
+        chain.bondDipoles.push_back({i, i + 1, 0.03 + 0.002 * static_cast<double>(i)});
     for (const auto move : {Move::Types::DoubleBridging, Move::Types::IntramolecularDoubleRebridging})
       chain.mc_moves_probabilities.setProbability(move, 1.0);
 
@@ -824,9 +828,12 @@ TEST(MC_DOUBLE_BRIDGING, bond_dipoles_follow_exchanged_tails_and_reversed_segmen
       for (std::size_t attempt = 0; attempt < 20000 && accepted < 3; ++attempt)
       {
         const auto m = static_cast<std::size_t>(random.uniform() * chains);
-        // Refresh the anchors if neither closure can be made from the current geometry.
-        if (attempt % 50 == 0)
+        // Refresh both the internal geometry and the relative positions of possible partners.
+        if (attempt % 20 == 0)
+        {
           if (auto delta = MC_Moves::pivotMove(random, system, 0, m)) system.runningEnergies += *delta;
+          if (auto delta = MC_Moves::translationMove(random, system, 0, m)) system.runningEnergies += *delta;
+        }
         const auto delta = move == Move::Types::DoubleBridging
                                ? MC_Moves::doubleBridgingMove(random, system, 0, m)
                                : MC_Moves::intramolecularDoubleRebridgingMove(random, system, 0, m);

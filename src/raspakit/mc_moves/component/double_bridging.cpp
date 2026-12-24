@@ -35,7 +35,7 @@ std::optional<RunningEnergy> MC_Moves::doubleBridgingMove(RandomNumber& random, 
   const std::size_t numberOfFractional = system.numberOfFractionalMoleculesPerComponent[selectedComponent];
   const std::size_t numberOfMolecules = system.numberOfMoleculesPerComponent[selectedComponent];
   if (topology.sites.empty() || numberOfMolecules < numberOfFractional + 2 || selectedMolecule < numberOfFractional ||
-      (system.forceField.computePolarization && !system.hasBondDipoles()))
+      (system.forceField.computePolarization && !system.forceField.usesEwaldFourier()))
   {
     return std::nullopt;
   }

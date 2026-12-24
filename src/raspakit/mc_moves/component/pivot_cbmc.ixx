@@ -44,7 +44,7 @@ export namespace MC_Moves
  * pivot.
  *
  * Molecules without a valid pivot bond (fully rigid molecules, pure rings, diatomics) are skipped.
- * Polarization is supported for systems with bond dipoles.
+ * Polarization requires full Ewald electrostatics.
  *
  * @param random Random number generator instance.
  * @param system The current state of the simulation system.

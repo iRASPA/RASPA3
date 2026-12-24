@@ -31,7 +31,7 @@ std::optional<RunningEnergy> MC_Moves::beadDisplacementMove(RandomNumber &random
   MBXTrial mbxTrial(system, move, selectedComponent);
 
   const std::vector<std::size_t> &beads = component.displaceableBeads();
-  if (beads.empty() || (system.forceField.computePolarization && !system.hasBondDipoles()))
+  if (beads.empty() || (system.forceField.computePolarization && !system.forceField.usesEwaldFourier()))
   {
     return std::nullopt;
   }

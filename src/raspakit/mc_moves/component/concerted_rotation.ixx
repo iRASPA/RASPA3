@@ -47,7 +47,7 @@ export namespace MC_Moves
  * window), rigid fragments lie entirely in one rigidly moved group or entirely outside, and no
  * FIXED bend at a1 or a6 involves a side group together with a2 or a5. Molecules without a valid
  * window are skipped.
- * Polarization is supported for systems with bond dipoles.
+ * Polarization requires full Ewald electrostatics.
  *
  * @param random Random number generator instance.
  * @param system The current state of the simulation system.

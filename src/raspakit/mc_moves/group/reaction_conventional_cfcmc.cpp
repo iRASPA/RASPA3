@@ -16,7 +16,7 @@ import mc_moves_reaction_common;
 // and a complete Metropolis energy difference, without Rosenbluth weights.
 std::optional<RunningEnergy> MC_Moves::reactionMove_ConventionalCFCMC(RandomNumber& random, System& system)
 {
-  if (system.tmmc.doTMMC || (system.forceField.computePolarization && !system.hasBondDipoles())) return std::nullopt;
+  if (system.tmmc.doTMMC || (system.forceField.computePolarization && !system.forceField.usesEwaldFourier())) return std::nullopt;
 
   return ReactionCommon::parallelReactionMove(random, system, Move::Types::ReactionConventionalCFCMC, false);
 }
