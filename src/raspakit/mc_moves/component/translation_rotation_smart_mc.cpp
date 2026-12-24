@@ -54,7 +54,7 @@ static void computeMoleculeGradients(
 
   Interactions::computeEwaldFourierGradientSingleMolecule(system.eik_x, system.eik_y, system.eik_z, system.eik_xy,
                                                           structureFactor, system.forceField, system.simulationBox,
-                                                          selectedAtoms, dynamics);
+                                                          system.components, selectedAtoms, dynamics);
 }
 
 // Net force on the molecule: F = sum_i -grad_i.

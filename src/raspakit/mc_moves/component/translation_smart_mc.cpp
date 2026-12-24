@@ -55,7 +55,7 @@ static double3 computeMoleculeForce(
 
   Interactions::computeEwaldFourierGradientSingleMolecule(system.eik_x, system.eik_y, system.eik_z, system.eik_xy,
                                                           structureFactor, system.forceField, system.simulationBox,
-                                                          selectedAtoms, dynamics);
+                                                          system.components, selectedAtoms, dynamics);
 
   double3 gradient{};
   for (const AtomDynamics &d : dynamics) gradient += d.gradient;

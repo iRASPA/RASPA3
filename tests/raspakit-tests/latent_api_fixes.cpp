@@ -285,11 +285,7 @@ TEST(latent_api_fixes, massless_probe_molecule_record_takes_the_geometric_centre
   EXPECT_EQ(std::to_string(com.z), std::to_string(3.0));
 }
 
-// The scaled 1-4 Coulomb pair of a flexible framework, with the framework's own exclusion correction (Ewald:
-// -C qq erf(alpha r)/r; real-space methods: C qq (V - 1/r) inside the cutoff) added on top, is the molecule's scaled
-// pair: s C qq / r inside the cutoff, beyond it the long-range erf part under Ewald and nothing under Wolf, the
-// scaled cut-off potential under a plain cut-off. The framework used the bare s C qq / r at every r and method.
-TEST(latent_api_fixes, framework_scaled_14_coulomb_is_the_molecule_pair)
+TEST(latent_api_fixes, framework_scaled_14_ewald_is_continuous_across_cutoff)
 {
   ForceField forceField = ForceField::makeZeoliteForceField(6.0, true, false, true);
   forceField.EwaldAlpha = 0.3;
@@ -297,13 +293,17 @@ TEST(latent_api_fixes, framework_scaled_14_coulomb_is_the_molecule_pair)
   const double qA = 0.4;
   const double qB = -0.6;
   const double C = Units::CoulombicConversionFactor * qA * qB;
-  for (const double r : {3.0, 8.0})
+  const double rc = forceField.cutOffCoulomb;
+  for (const double r : {3.0, rc - 1e-8, rc, rc + 1e-8, 8.0})
   {
-    const bool inside = r < forceField.cutOffCoulomb;
+    SCOPED_TRACE(r);
     forceField.chargeMethod = ForceField::ChargeMethod::Ewald;
-    EXPECT_NEAR(Potentials::frameworkScaledPairCoulomb<0>(forceField, s, r, qA, qB).energy,
-                inside ? s * C / r : C * std::erf(0.3 * r) / r, 1e-10 * std::abs(C))
-        << "Ewald at r = " << r;
+    const auto pair = Potentials::frameworkScaledPairCoulomb<2>(forceField, s, r, qA, qB);
+    EXPECT_NEAR(pair.energy, s * C / r, 1e-12 * std::abs(C));
+    EXPECT_NEAR(pair.firstDerivativeFactor, -s * C / (r * r * r), 1e-12 * std::abs(C));
+    EXPECT_NEAR(pair.secondDerivativeFactor, 3.0 * s * C / (r * r * r * r * r), 1e-12 * std::abs(C));
+    EXPECT_EQ(pair.dUdlambda, 0.0);
+    const bool inside = r < rc;
     forceField.chargeMethod = ForceField::ChargeMethod::Wolf;
     EXPECT_NEAR(Potentials::frameworkScaledPairCoulomb<0>(forceField, s, r, qA, qB).energy, inside ? s * C / r : 0.0,
                 1e-10 * std::abs(C))
@@ -312,6 +312,7 @@ TEST(latent_api_fixes, framework_scaled_14_coulomb_is_the_molecule_pair)
     // the gradient factor is the derivative of the energy, (dU/dr)/r
     for (const ForceField::ChargeMethod method : {ForceField::ChargeMethod::Ewald, ForceField::ChargeMethod::Wolf})
     {
+      if (method == ForceField::ChargeMethod::Wolf && std::abs(r - rc) < 1e-6) continue;
       forceField.chargeMethod = method;
       const double h = 1e-6;
       const double derivative = (Potentials::frameworkScaledPairCoulomb<0>(forceField, s, r + h, qA, qB).energy -

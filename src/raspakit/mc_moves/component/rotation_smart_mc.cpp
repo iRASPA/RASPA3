@@ -51,7 +51,7 @@ static void computeMoleculeGradients(
 
   Interactions::computeEwaldFourierGradientSingleMolecule(system.eik_x, system.eik_y, system.eik_z, system.eik_xy,
                                                           structureFactor, system.forceField, system.simulationBox,
-                                                          selectedAtoms, dynamics);
+                                                          system.components, selectedAtoms, dynamics);
 }
 
 // Lab-frame torque about the rotation pivot: tau = sum_i (r_i - pivot) x F_i with F = -grad.
