@@ -8,6 +8,7 @@ add_executable(unit_tests_raspa3
   mc_fractional_molecule_order.cpp
   mc_fractional_reinsertion.cpp
   mc_gibbs_drift.cpp
+  mc_bond_dipoles.cpp
   mc_identity_switch_drift.cpp
   mc_identity_move_statistics.cpp
   mc_thermodynamic_integration_drift.cpp
