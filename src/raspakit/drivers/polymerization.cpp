@@ -10,6 +10,7 @@ import double3x3;
 import atom;
 import molecule;
 import system;
+import simulationbox;
 import component;
 import running_energy;
 import input_reader;
@@ -768,14 +769,18 @@ void Polymerization::logEvent(std::size_t systemId, const ReactionEvent& event)
              radical);
 }
 
-std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t systemId)
+std::vector<Polymerization::Candidate> Polymerization::reactionCandidates(const System& system, double scanTime,
+                                                                          std::size_t cycle)
 {
-  System& system = md.systems[systemId];
-  PolymerLinkTable& table = system.polymerLinks;
-  const ReactionScheme& scheme = table.scheme;
-  const std::vector<Component>& components = system.components;
-  std::span<Atom> atoms = system.spanOfMoleculeAtoms();
-  const double scanTime = static_cast<double>(settings.scanEvery) * system.timeStep;
+  const auto& table = system.polymerLinks;
+  const auto& scheme = table.scheme;
+  const auto& components = system.components;
+  const auto atoms = system.spanOfMoleculeAtoms();
+  const auto& box = system.simulationBox;
+  const auto widths = box.volume == 0.0 ? double3{} : box.perpendicularWidths();
+  if (nonFinite(widths) || widths.x <= 0.0 || widths.y <= 0.0 || widths.z <= 0.0)
+    throw std::runtime_error(std::format("[Polymerization]: invalid box widths at step {} (cycle {})\n",
+                                         table.currentStep, cycle));
 
   // Diverged dynamics show up here as NaN coordinates: under -ffast-math a NaN passes the capture-radius test
   // and breaks the ordering of the candidate sort (which then reads past its range), so stop with a message.
@@ -788,7 +793,7 @@ std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t syst
       throw std::runtime_error(std::format(
           "[Polymerization]: the position of atom {} of molecule {} (component {}) is not finite at step {} "
           "(cycle {}); the dynamics diverged (check the time step, the relaxation of new bonds and the forces)\n",
-          ref.atomIndex, ref.moleculeIndex, ref.componentId, table.currentStep, md.currentCycle));
+          ref.atomIndex, ref.moleculeIndex, ref.componentId, table.currentStep, cycle));
     }
     return position;
   };
@@ -800,22 +805,16 @@ std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t syst
     std::uint32_t atom;  // the capture atom
     double3 position;
   };
-  struct Candidate
-  {
-    double distance;
-    std::uint16_t rule;
-    std::size_t a;
-    std::size_t b;
-    std::uint32_t atomA;
-    std::uint32_t atomB;
-  };
   std::vector<Candidate> candidates{};
   for (std::size_t r = 0; r < scheme.rules.size(); ++r)
   {
     const ReactionRule& rule = scheme.rules[r];
     if (!rule.bimolecular() || rule.probabilityPerScan(scanTime) <= 0.0) continue;
     std::array<std::vector<Reactant>, 2> reactants{};
-    for (std::size_t side = 0; side < (rule.symmetric() ? 1uz : 2uz); ++side)
+    // Only identical capture roles in a symmetric rule are unordered. For distinct roles
+    // build both lists once, so both assignments use their actual capture positions.
+    const bool unordered = rule.symmetric() && rule.captureAtoms[0].role == rule.captureAtoms[1].role;
+    for (std::size_t side = 0; side < (unordered ? 1uz : 2uz); ++side)
     {
       for (std::size_t i = 0; i < table.numberOfGroups(); ++i)
       {
@@ -827,7 +826,7 @@ std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t syst
     const double radiusSquared = rule.captureRadius * rule.captureRadius;
     auto consider = [&](const Reactant& x, const Reactant& y)
     {
-      if (x.group == y.group) return;
+      if (x.group == y.group || (unordered && x.group > y.group)) return;
       if (!rule.allowIntramolecular && table.groupRef(x.group).sameMolecule(table.groupRef(y.group))) return;
       const double3 dr = system.simulationBox.applyPeriodicBoundaryConditions(x.position - y.position);
       const double rr = double3::dot(dr, dr);
@@ -836,37 +835,69 @@ std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t syst
         candidates.push_back(Candidate{std::sqrt(rr), static_cast<std::uint16_t>(r), x.group, y.group, x.atom, y.atom});
       }
     };
-    if (rule.symmetric())
+    const auto& left = reactants[0];
+    const auto& right = unordered ? left : reactants[1];
+    if (left.empty() || right.empty()) continue;
+    // Very few chain ends or a small population: avoid building an index for a short linear scan.
+    if (std::min(left.size(), right.size()) <= 8 || left.size() <= 4096 / right.size())
     {
-      // Both reactants are drawn from the same list. With the same capture role on both sides the pair is
-      // unordered (the roles are assigned at random on acceptance); with different roles both assignments are
-      // distinct candidates with their own capture distance.
-      const std::vector<Reactant>& list = reactants[0];
-      const bool sameRole = rule.captureAtoms[0].role == rule.captureAtoms[1].role;
-      for (std::size_t i = 0; i < list.size(); ++i)
-      {
-        for (std::size_t j = i + 1; j < list.size(); ++j)
-        {
-          if (sameRole)
-          {
-            consider(list[i], list[j]);
-          }
-          else
-          {
-            const std::uint32_t atomJ = table.atomOf(list[j].group, rule.captureAtoms[1].role, components);
-            const std::uint32_t atomI = table.atomOf(list[i].group, rule.captureAtoms[1].role, components);
-            consider(list[i], Reactant{list[j].group, atomJ, positionOf(atomJ)});
-            consider(list[j], Reactant{list[i].group, atomI, positionOf(atomI)});
-          }
-        }
-      }
+      for (const auto& x : left)
+        for (const auto& y : right) consider(x, y);
+      continue;
     }
-    else
+
+    // Probe with the smaller population. Keep the rule's original role order when emitting a pair.
+    const bool indexLeft = left.size() > right.size();
+    const auto& indexed = indexLeft ? left : right;
+    const auto& probes = indexLeft ? right : left;
+
+    // Leave room for roundoff when a perpendicular width is an exact multiple of the
+    // radius. The final distance test still uses the strict physical cutoff.
+    const double cellWidth = rule.captureRadius * (1.0 + 1.e-9);
+    std::array<std::size_t, 3> shape{};
+    for (std::size_t k = 0; k < 3; ++k)
     {
-      for (const Reactant& x : reactants[0])
-      {
-        for (const Reactant& y : reactants[1]) consider(x, y);
-      }
+      // The periodic stencil already covers every cell on axes of length three or less.
+      const auto count = std::min(widths[k] / cellWidth, static_cast<double>(indexed.size()));
+      shape[k] = count >= 4.0 ? static_cast<std::size_t>(count) : 1uz;
+    }
+    // Bound storage in dilute boxes. Coarsening only widens the cells.
+    while (shape[0] > 4 * indexed.size() / shape[1] / shape[2])
+    {
+      auto& longest = *std::ranges::max_element(shape);
+      longest = longest < 8 ? 1uz : longest / 2;
+    }
+    const auto cell = [&](const double3& position)
+    {
+      const auto s = double3::fract(box.inverseCell * position);
+      std::array<std::size_t, 3> c{};
+      for (std::size_t k = 0; k < 3; ++k)
+        c[k] = std::min(shape[k] - 1, static_cast<std::size_t>(s[k] * static_cast<double>(shape[k])));
+      return c;
+    };
+    const auto index = [&](std::size_t x, std::size_t y, std::size_t z)
+    { return (x * shape[1] + y) * shape[2] + z; };
+    std::vector<std::size_t> head(shape[0] * shape[1] * shape[2], noGroup), next(indexed.size());
+    for (std::size_t j = 0; j < indexed.size(); ++j)
+    {
+      const auto c = cell(indexed[j].position);
+      next[j] = std::exchange(head[index(c[0], c[1], c[2])], j);
+    }
+    for (const auto& probe : probes)
+    {
+      const auto c = cell(probe.position);
+      std::array<std::array<std::size_t, 3>, 3> neighbours{};
+      for (std::size_t k = 0; k < 3; ++k)
+        neighbours[k] = {c[k], c[k] == 0 ? shape[k] - 1 : c[k] - 1, c[k] + 1 == shape[k] ? 0 : c[k] + 1};
+      const auto axis = [&](std::size_t k) { return std::span(neighbours[k]).first(shape[k] == 1 ? 1uz : 3uz); };
+      for (auto a : axis(0))
+        for (auto b : axis(1))
+          for (auto d : axis(2))
+            for (auto j = head[index(a, b, d)]; j != noGroup; j = next[j])
+            {
+              if (indexLeft) consider(indexed[j], probe);
+              else consider(probe, indexed[j]);
+            }
     }
   }
   // closest pairs first; ties broken by the rule and the group indices (a deterministic order for a given random
@@ -874,6 +905,19 @@ std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t syst
   std::ranges::sort(candidates, [](const Candidate& x, const Candidate& y)
                     { return std::tie(x.distance, x.rule, x.a, x.b) < std::tie(y.distance, y.rule, y.a, y.b); });
 
+  return candidates;
+}
+
+std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t systemId)
+{
+  System& system = md.systems[systemId];
+  PolymerLinkTable& table = system.polymerLinks;
+  const ReactionScheme& scheme = table.scheme;
+  const std::vector<Component>& components = system.components;
+  std::span<Atom> atoms = system.spanOfMoleculeAtoms();
+  const double scanTime = static_cast<double>(settings.scanEvery) * system.timeStep;
+
+  const auto candidates = reactionCandidates(system, scanTime, md.currentCycle);
   std::vector<ReactionEvent> events{};
   std::unordered_set<std::size_t> reacted{};
 

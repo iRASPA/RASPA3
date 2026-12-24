@@ -25,6 +25,7 @@ import energy_dudlambda;
 import interactions_framework_molecule;
 import interactions_internal;
 import interactions_intermolecular;
+import interactions_pair_kernel;
 import potential_pair_derivatives;
 import potential_pair_vdw;
 import potential_pair_coulomb;
@@ -1538,6 +1539,22 @@ void assignIntraEnergy(EnergyIntra& intra, const RunningEnergy& e)
   intra.coulomb = e.intraCoul;
 }
 
+// The lower triangle holds one half of each cross term and the full diagonal.
+std::vector<double> componentTailVolumes(const ForceField& ff, const std::vector<std::vector<double>>& counts)
+{
+  const auto size = counts.size();
+  std::vector<double> tail(size * size);
+  for (std::size_t i = 0; i < size; ++i)
+    for (std::size_t j = 0; j <= i; ++j)
+      for (std::size_t a = 0; a < ff.numberOfPseudoAtoms; ++a)
+        if (counts[i][a] != 0.0)
+          for (std::size_t b = 0; b < ff.numberOfPseudoAtoms; ++b)
+            if (counts[j][b] != 0.0)
+              tail[i * size + j] +=
+                  2.0 * std::numbers::pi * counts[i][a] * counts[j][b] * ff(a, b).tailCorrectionEnergy;
+  return tail;
+}
+
 // Keep the source identity until the total field at each polarizable atom is known.
 // Walk the same guest cell list as the permanent energy, including for off-atom bond centers.
 void sampleRealField(const System& system, std::span<const Atom> sources, std::span<const BondDipoleSite> sites,
@@ -1614,11 +1631,48 @@ void SpatialDecompositionForceEngine::sampleBulkEnergy(System& system, const Run
     return;
   }
 
-  // Mixture totals alone cannot determine the cross terms. Use the existing cutoff walk and
-  // aggregated tails. Scratch gradients keep the forces for the next half kick untouched.
+  // Split the current cell list by originating cell. Only energies are needed here, so neither
+  // atom gradients nor a strain tensor is shared between workers. Reduce in a fixed order.
+  const auto& cells = system.rebuiltCellList();
+  if (!ff.omitInterInteractions)
+  {
+    struct PairEnergy
+    {
+      double vdw{}, charge{};
+    };
+    const auto workers = team && cells.enabled ? team->size() : 1uz;
+    std::vector<std::vector<PairEnergy>> partial(workers, std::vector<PairEnergy>(n * n));
+    const auto accumulate = [&](std::size_t worker)
+    {
+      auto& pairs = partial[worker];
+      Interactions::forEachMoleculeMoleculePair<0>(
+          ff, box, cells, atoms,
+          [&](std::size_t, std::size_t, const Atom& a, const Atom& b, const auto& f, const double3&)
+          { pairs[a.componentId * n + b.componentId].vdw += f.energy; },
+          [&](std::size_t, std::size_t, const Atom& a, const Atom& b, const auto& f, const double3&)
+          { pairs[a.componentId * n + b.componentId].charge += f.energy; },
+          worker, workers);
+    };
+    if (workers == 1) accumulate(0);
+    else team->run(accumulate);
+
+    std::vector<std::vector<double>> counts(n, std::vector<double>(ff.numberOfPseudoAtoms));
+    for (const Atom& atom : atoms) counts[atom.componentId][atom.type] += atom.scalingVDW;
+    const auto tail = componentTailVolumes(ff, counts);
+    for (std::size_t i = 0; i < n; ++i)
+      for (std::size_t j = 0; j <= i; ++j)
+      {
+        auto& pair = status.componentEnergy(i, j);
+        for (const auto& pairs : partial)
+        {
+          pair.VanDerWaals.energy += 0.5 * (pairs[i * n + j].vdw + pairs[j * n + i].vdw);
+          pair.CoulombicReal.energy += 0.5 * (pairs[i * n + j].charge + pairs[j * n + i].charge);
+        }
+        pair.VanDerWaalsTailCorrection.energy = tail[i * n + j] / box.volume;
+        if (i != j) status.componentEnergy(j, i) = pair;
+      }
+  }
   std::vector<AtomDynamics> scratch(atoms.size());
-  status.interComponentEnergies = Interactions::computeInterMolecularEnergyStrainDerivative(
-      ff, system.components, box, system.rebuiltCellList(), atoms, scratch).first.interComponentEnergies;
   namespace BD = Interactions::BondDipoles;
   if (system.hasBondDipoles())
   {
@@ -1663,10 +1717,11 @@ void SpatialDecompositionForceEngine::sampleBulkEnergy(System& system, const Run
     // Nonresident GPU runs can have a device FFT but host bonded terms. Match its fixed grid even under NPT.
     if (deviceMesh && (!pppm.initialized() || pppm.meshSize() != devicePairs.particleMesh().meshSize()))
       pppm.initializeMesh(box, ff.EwaldAlpha, devicePairs.particleMesh().meshSize(), settings.interpolationOrder,
-                          settings.numberOfThreads, Units::CoulombicConversionFactor);
+                          settings.numberOfThreads, Units::CoulombicConversionFactor, false);
     pppm.updateBox(box, ff.EwaldAlpha);
-    const auto reciprocal = ff.useEwaldGuestPolarization ? pppm.componentEnergies(ranges, sites, fields)
-                                                         : pppm.componentEnergies(ranges, sites);
+    std::span<std::vector<double3>> reciprocalFields;
+    if (ff.useEwaldGuestPolarization) reciprocalFields = fields;
+    const auto reciprocal = pppm.componentEnergies(ranges, sites, reciprocalFields, team.get());
     const double ion = Interactions::ewaldIonCorrection(ff.EwaldAlpha, pppm.singleIonFourierSum());
     for (std::size_t i = 0; i < n; ++i)
       for (std::size_t j = 0; j < n; ++j)
@@ -1769,15 +1824,7 @@ void SpatialDecompositionForceEngine::prepareComponentSampling(const System& sys
   // One symmetric entry per ordered component pair, including the same-molecule
   // and self terms of the tail. Only the inverse volume changes under pressure.
   const auto size = sample.ids.size();
-  sample.tailVolume.resize(size * size);
-  for (std::size_t i = 0; i < size; ++i)
-    for (std::size_t j = 0; j <= i; ++j)
-      for (std::size_t a = 0; a < ff.numberOfPseudoAtoms; ++a)
-        if (counts[i][a] != 0.0)
-          for (std::size_t b = 0; b < ff.numberOfPseudoAtoms; ++b)
-            if (counts[j][b] != 0.0)
-              sample.tailVolume[i * size + j] +=
-                  2.0 * std::numbers::pi * counts[i][a] * counts[j][b] * ff(a, b).tailCorrectionEnergy;
+  sample.tailVolume = componentTailVolumes(ff, counts);
   // With a single field source, the scalar already gives the complete decomposition.
   if (size == 1 && (!system.framework || ff.omitInterPolarization)) sample.ranges[0].polarizable = false;
   sample.samplePairs |= size > 1 || !mobileLayout || (size == 1 && sample.ranges[0].polarizable);

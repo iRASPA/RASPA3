@@ -737,6 +737,33 @@ TEST(mc_cell_list, pair_enumeration_covers_every_pair_within_the_cut_off_once)
   }
 }
 
+TEST(mc_cell_list, worker_partitions_cover_the_serial_pairs_once_and_ignore_invalid_workers)
+{
+  RandomNumber random(43);
+  const SimulationBox box(45.0, 38.0, 50.0);
+  const auto atoms = randomAtoms(box, 128, random);
+  MCCellList list;
+  list.build(atoms, box, 8.0);
+  ASSERT_TRUE(list.enabled);
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> pairs;
+  const auto record = [&](const auto& a, const auto& b) { pairs.emplace_back(a.atomIndex, b.atomIndex); };
+  list.forEachPairOnce(record, 0, 0);
+  list.forEachPairOnce(record, 3, 3);
+  list.forEachPairOnce(record, 4, 3);
+  ASSERT_TRUE(pairs.empty());
+  list.forEachPairOnce(record);
+  ASSERT_FALSE(pairs.empty());
+  std::ranges::sort(pairs);
+  const auto serial = pairs;
+  for (auto workers : {3uz, list.totalNumberOfCells + 1})
+  {
+    pairs.clear();
+    for (std::size_t worker = 0; worker < workers; ++worker) list.forEachPairOnce(record, worker, workers);
+    std::ranges::sort(pairs);
+    EXPECT_EQ(pairs, serial);
+  }
+}
+
 TEST(mc_cell_list, energy_difference_matches_brute_force_rigid_water)
 {
   for (ForceField::ChargeMethod chargeMethod :

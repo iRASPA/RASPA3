@@ -118,7 +118,7 @@ void PPPM::initialize(const SimulationBox& box, double alphaValue, double meshSp
 }
 
 void PPPM::initializeMesh(const SimulationBox& box, double alphaValue, int3 size, std::size_t orderValue,
-                          std::size_t numberOfThreads, double coulombConversionFactor)
+                          std::size_t numberOfThreads, double coulombConversionFactor, bool measurePlans)
 {
   fft.release();
   threadBuffers.clear();
@@ -152,10 +152,12 @@ void PPPM::initializeMesh(const SimulationBox& box, double alphaValue, int3 size
     std::scoped_lock lock(fftwPlannerMutex);
     std::call_once(fftwThreadsOnce, [] { fftw_init_threads(); });
     fftw_plan_with_nthreads(static_cast<int>(threads));
+    // A one-off host sample of a device trajectory should not benchmark FFT algorithms at the first reaction.
+    const unsigned flags = measurePlans ? FFTW_MEASURE : FFTW_ESTIMATE;
     fft.forwardPlan = fftw_plan_dft_r2c_3d(mesh.x, mesh.y, mesh.z, fft.chargeMesh,
-                                           static_cast<fftw_complex*>(fft.spectrum), FFTW_MEASURE);
+                                           static_cast<fftw_complex*>(fft.spectrum), flags);
     fft.backwardPlan = fftw_plan_dft_c2r_3d(mesh.x, mesh.y, mesh.z, static_cast<fftw_complex*>(fft.spectrum),
-                                            fft.potential, FFTW_MEASURE);
+                                            fft.potential, flags);
   }
   std::fill_n(fft.chargeMesh, n, 0.0);
 
@@ -223,37 +225,50 @@ std::pair<double, double3x3> PPPM::fixedContribution(const SimulationBox& box, d
   return {energy, strain};
 }
 
-void PPPM::spreadCharges(std::span<const Atom> atoms)
+void PPPM::spreadCharges(std::span<const Atom> atoms, WorkerTeam* team)
 {
-  const auto n = atoms.size();
-  std::vector<double> x(n), y(n), z(n), q(n), scale(n);
-  std::vector<std::uint32_t> indices(n);
-  for (std::size_t i = 0; i < n; ++i)
+  // Component order is not spatial order. Bucket anchors by x slab to bound the private grids
+  // to a slab plus the spline halo, even for chains crossing the box.
+  const std::size_t workers = team && atoms.size() >= 1024 ? team->size() : 1;
+  for (std::size_t i = 0; i < workers; ++i) clearAnchors(threadBuffers[i]);
+  for (const Atom& atom : atoms)
   {
-    indices[i] = static_cast<std::uint32_t>(i);
-    x[i] = atoms[i].position.x;
-    y[i] = atoms[i].position.y;
-    z[i] = atoms[i].position.z;
-    q[i] = atoms[i].charge;
-    scale[i] = atoms[i].scalingCoulomb;
+    const double q = atom.scalingCoulomb * atom.charge;
+    if (q == 0.0) continue;
+    const auto u = meshPosition(atom.position);
+    const auto slab = static_cast<std::size_t>(u.x) * workers / static_cast<std::size_t>(mesh.x);
+    addAnchor(threadBuffers[slab], q, u);
   }
-  spread(0, indices, x.data(), y.data(), z.data(), q.data(), scale.data(), true);
+  if (workers == 1) return spreadAnchors(threadBuffers[0], true);
+  team->run([&](std::size_t worker)
+  {
+    team->phase([&] { spreadAnchors(threadBuffers[worker], false); });
+    if (!team->failed()) reduceMeshes(worker, workers);
+  });
 }
 
 std::vector<double> PPPM::componentEnergies(std::span<const std::span<const Atom>> components,
                                              std::span<const std::vector<BondDipoleSite>> sites,
-                                             std::span<std::vector<double3>> fields)
+                                             std::span<std::vector<double3>> fields, WorkerTeam* team)
 {
   // Reuse the FFT plans and two real grids. The inverse transform holds G Q_i, so its dot product
   // with Q_j gives the symmetric share of the cross energy, without storing a spectrum per species.
+  if (team && (team->size() != numberOfThreads() || team->size() == 1)) team = nullptr;
   const auto n = components.size();
   std::vector<double> matrix(n * n);
   for (std::size_t i = 0; i < n; ++i)
   {
     if (components[i].empty()) continue;
-    spreadCharges(components[i]);
+    spreadCharges(components[i], team);
     spreadSites(sites[i]);
-    matrix[i * n + i] = solve(false);
+    if (team)
+    {
+      forwardTransform();
+      team->run([&](std::size_t worker) { applyInfluence(worker, team->size(), false); });
+      matrix[i * n + i] = backwardTransform(team->size());
+    }
+    else
+      matrix[i * n + i] = solve(false);
     if (!fields.empty())
     {
       // Reuse the current source potential before the next component overwrites it.
@@ -270,7 +285,7 @@ std::vector<double> PPPM::componentEnergies(std::span<const std::span<const Atom
     for (std::size_t j = 0; j < i; ++j)
     {
       if (components[j].empty()) continue;
-      spreadCharges(components[j]);
+      spreadCharges(components[j], team);
       spreadSites(sites[j]);
       matrix[i * n + j] = matrix[j * n + i] =
           std::inner_product(fft.chargeMesh, fft.chargeMesh + realSize(), fft.potential, 0.0);
@@ -282,7 +297,8 @@ std::vector<double> PPPM::componentEnergies(std::span<const std::span<const Atom
 std::vector<PPPM::Dipole> PPPM::spreadFramework(const SimulationBox& box, double alphaValue, int3 size, std::size_t orderValue,
     double conversion, std::span<const Atom> atoms, std::span<const BondDipoleSite> sites)
 {
-  initializeMesh(box, alphaValue, size, orderValue, 1, conversion);
+  // The framework potential and fixed contribution each use a temporary mesh.
+  initializeMesh(box, alphaValue, size, orderValue, 1, conversion, false);
   spreadCharges(atoms);
   return spreadSites(sites);
 }
@@ -615,40 +631,47 @@ void PPPM::spread(std::size_t thread, std::span<const std::uint32_t> atoms, cons
                   const double* z, const double* charge, const double* scalingCoulomb, bool serial)
 {
   ThreadBuffer& buffer = threadBuffers[thread];
+  clearAnchors(buffer);
+  for (const std::uint32_t i : atoms)
+  {
+    const double q = scalingCoulomb[i] * charge[i];
+    if (q != 0.0) addAnchor(buffer, q, meshPosition({x[i], y[i], z[i]}));
+  }
+  spreadAnchors(buffer, serial || threadBuffers.size() == 1);
+}
+
+void PPPM::clearAnchors(ThreadBuffer& buffer)
+{
+  buffer.anchors.clear();
+  std::ranges::fill(buffer.histogramX, 0u);
+  std::ranges::fill(buffer.histogramY, 0u);
+  std::ranges::fill(buffer.histogramZ, 0u);
+}
+
+double3 PPPM::meshPosition(const double3& position) const
+{
+  const auto s = inverseCell * position;
+  // Validate before the conversion to an integer histogram index.
+  if (!isFiniteValue(s.x) || !isFiniteValue(s.y) || !isFiniteValue(s.z))
+    throw std::runtime_error("[Spatial decomposition]: an atom position is not a number; reduce the time step\n");
+  const auto axis = [](double x, double n) { return std::min((x - std::floor(x)) * n, std::nextafter(n, 0.0)); };
+  return {axis(s.x, mesh.x), axis(s.y, mesh.y), axis(s.z, mesh.z)};
+}
+
+void PPPM::addAnchor(ThreadBuffer& buffer, double q, const double3& u)
+{
+  buffer.anchors.insert(buffer.anchors.end(), {q, u.x, u.y, u.z});
+  ++buffer.histogramX[static_cast<std::size_t>(u.x)];
+  ++buffer.histogramY[static_cast<std::size_t>(u.y)];
+  ++buffer.histogramZ[static_cast<std::size_t>(u.z)];
+}
+
+void PPPM::spreadAnchors(ThreadBuffer& buffer, bool direct)
+{
   const std::size_t p = order;
   const std::int32_t Kx = mesh.x;
   const std::int32_t Ky = mesh.y;
   const std::int32_t Kz = mesh.z;
-  const bool direct = serial || threadBuffers.size() == 1;
-
-  // pass 1: anchors (the mesh point at or below the atom along every axis) and their counts per plane
-  buffer.anchors.clear();
-  std::fill(buffer.histogramX.begin(), buffer.histogramX.end(), 0u);
-  std::fill(buffer.histogramY.begin(), buffer.histogramY.end(), 0u);
-  std::fill(buffer.histogramZ.begin(), buffer.histogramZ.end(), 0u);
-  for (const std::uint32_t i : atoms)
-  {
-    const double q = scalingCoulomb[i] * charge[i];
-    if (q == 0.0) continue;
-    const double3 r(x[i], y[i], z[i]);
-    double3 s = inverseCell * r;
-    // (not a number: the index below would be the conversion of a NaN, a write far outside the histogram)
-    if (!isFiniteValue(s.x) || !isFiniteValue(s.y) || !isFiniteValue(s.z))
-    {
-      throw std::runtime_error("[Spatial decomposition]: an atom position is not a number; reduce the time step\n");
-    }
-    s.x -= std::floor(s.x);
-    s.y -= std::floor(s.y);
-    s.z -= std::floor(s.z);
-    const double ux = std::min(s.x * static_cast<double>(Kx), std::nextafter(static_cast<double>(Kx), 0.0));
-    const double uy = std::min(s.y * static_cast<double>(Ky), std::nextafter(static_cast<double>(Ky), 0.0));
-    const double uz = std::min(s.z * static_cast<double>(Kz), std::nextafter(static_cast<double>(Kz), 0.0));
-    buffer.anchors.insert(buffer.anchors.end(), {q, ux, uy, uz});
-    ++buffer.histogramX[static_cast<std::size_t>(ux)];
-    ++buffer.histogramY[static_cast<std::size_t>(uy)];
-    ++buffer.histogramZ[static_cast<std::size_t>(uz)];
-  }
-
   // the sub-box of the mesh touched by these atoms: the anchors' arcs plus the order - 1 planes of the spline
   // support below them; with one thread the FFT input itself is the target
   double* grid = nullptr;

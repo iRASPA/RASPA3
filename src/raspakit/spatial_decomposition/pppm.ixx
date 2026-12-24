@@ -10,6 +10,7 @@ import double3x3;
 import simulationbox;
 import atom;
 import bond_dipole_definition;
+import spatial_decomposition_worker_team;
 
 /**
  * \brief Smooth particle-mesh Ewald (SPME) evaluation of the reciprocal-space Coulomb sum.
@@ -55,13 +56,13 @@ export class PPPM
 
   /// Use an existing mesh size when sampling a device trajectory on the host.
   void initializeMesh(const SimulationBox& box, double alphaValue, int3 size, std::size_t orderValue,
-                      std::size_t numberOfThreads, double conversion);
+                      std::size_t numberOfThreads, double conversion, bool measurePlans = true);
 
   /// Permanent reciprocal energy matrix, with one half of each cross term in each triangle.
   /// Optionally accumulate each source component's electric field at all guest atoms in component order.
   std::vector<double> componentEnergies(std::span<const std::span<const Atom>> components,
                                         std::span<const std::vector<BondDipoleSite>> sites,
-                                        std::span<std::vector<double3>> fields = {});
+                                        std::span<std::vector<double3>> fields = {}, WorkerTeam* team = nullptr);
 
   /// Rigid source potential and its six symmetric strain derivatives per node (xx xy xz yy yz zz).
   /// Precomputed once for a fixed cell, including the rotation of the framework moments.
@@ -165,7 +166,7 @@ export class PPPM
   static void bsplineWeights(std::size_t order, double w, std::span<double> weights, std::span<double> derivatives);
 
  private:
-  void spreadCharges(std::span<const Atom> atoms);
+  void spreadCharges(std::span<const Atom> atoms, WorkerTeam* team = nullptr);
   std::vector<Dipole> spreadSites(std::span<const BondDipoleSite> sites);
   std::vector<std::array<double, 6>> influenceDerivative;
   int3 mesh{0, 0, 0};
@@ -227,6 +228,10 @@ export class PPPM
     std::vector<std::uint32_t> histogramX{}, histogramY{}, histogramZ{};  ///< Anchor counts per mesh plane.
   };
   std::vector<ThreadBuffer> threadBuffers{};
+  void clearAnchors(ThreadBuffer& buffer);
+  double3 meshPosition(const double3& position) const;
+  void addAnchor(ThreadBuffer& buffer, double q, const double3& u);
+  void spreadAnchors(ThreadBuffer& buffer, bool direct);
 
   std::vector<std::array<double, 2>> permanentSpectrum{};
   std::vector<double> influence{};  ///< G(m) on the half spectrum.

@@ -122,10 +122,12 @@ inline void forEachMoleculeMoleculePair(const ForceField& forceField, const Simu
 template <std::size_t Order, typename VDWSink, typename CoulombSink>
 inline void forEachMoleculeMoleculePair(const ForceField& forceField, const SimulationBox& simulationBox,
                                         const MCCellList& cellList, std::span<const Atom> moleculeAtoms,
-                                        VDWSink&& vdwSink, CoulombSink&& coulombSink)
+                                        VDWSink&& vdwSink, CoulombSink&& coulombSink,
+                                        std::size_t worker = 0, std::size_t workers = 1)
 {
   if (!cellList.enabled || !cellList.valid || cellList.numberOfAtoms != moleculeAtoms.size())
   {
+    if (workers == 0 || worker != 0) return;
     forEachMoleculeMoleculePair<Order>(forceField, simulationBox, moleculeAtoms, std::forward<VDWSink>(vdwSink),
                                        std::forward<CoulombSink>(coulombSink));
     return;
@@ -157,7 +159,7 @@ inline void forEachMoleculeMoleculePair(const ForceField& forceField, const Simu
             { vdwSink(indexA, indexB, atomA, atomB, factors, separation); },
             [&](const Potentials::PairDerivatives<Order>& factors, const double3& separation)
             { coulombSink(indexA, indexB, atomA, atomB, factors, separation); });
-      });
+      }, worker, workers);
 }
 
 /**

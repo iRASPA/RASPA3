@@ -64,6 +64,7 @@ import mc_moves_move_types;
 import polymer_links;
 import reactive_group;
 import polymer_reactions;
+import polymerization;
 
 namespace
 {
@@ -221,6 +222,33 @@ TEST(spatial_decomposition, bspline_weights_partition_of_unity)
   EXPECT_EQ(PPPM::nextFFTFriendly(31), 32u);
   EXPECT_EQ(PPPM::nextFFTFriendly(33), 36u);
   EXPECT_EQ(PPPM::nextFFTFriendly(97), 100u);
+}
+
+TEST(spatial_decomposition, temporary_framework_mesh_matches_measured_plan)
+{
+  const SimulationBox box(16.0, 16.0, 16.0);
+  const int3 size(16, 16, 16);
+  const std::array<Atom, 1> atoms{Atom({8.0, 8.0, 8.0}, 1.0, 1.0, 0, 0, 0, false, false)};
+  const auto [energy, strain] = PPPM::fixedContribution(box, 0.36, size, 3, 1.0, atoms, {});
+  const auto potential = PPPM::frameworkPotential(box, 0.36, size, 3, 1.0, atoms, {});
+
+  PPPM reference;
+  reference.initialize(box, 0.36, 1.0, 3, 1, 1.0);
+  const std::array<std::uint32_t, 1> indices{0};
+  const double coordinate = 8.0, unit = 1.0;
+  reference.spread(0, indices, &coordinate, &coordinate, &coordinate, &unit, &unit);
+  EXPECT_NEAR(energy, reference.solve(true), 1.e-12);
+  for (std::size_t i = 0; i < 3; ++i)
+    for (std::size_t j = 0; j < 3; ++j)
+      EXPECT_NEAR(strain[i][j], reference.reciprocalStrainTensor()[i][j], 1.e-12);
+
+  // At an integer anchor the order-three weights are (0, 1/2, 1/2) along each axis.
+  double phi = 0.0;
+  for (std::size_t i : {6uz, 7uz})
+    for (std::size_t j : {6uz, 7uz})
+      for (std::size_t k : {6uz, 7uz})
+        phi += static_cast<double>(potential[(i * 16 + j) * 16 + k][0]) / 8.0;
+  EXPECT_NEAR(0.5 * phi, energy, 1.e-7);
 }
 
 TEST(spatial_decomposition, bond_dipole_mesh_derivatives)
@@ -6092,6 +6120,105 @@ void checkResidentPolymerSamples(SpatialDecompositionForceEngine& engine, System
   }
 }
 }  // namespace
+
+TEST(spatial_decomposition, reaction_candidates_match_sorted_all_pairs)
+{
+  auto model = makePolymerSystem(7, 0, 0, 0, 0, 0.0);
+  auto monomer = model.components.front();
+  monomer.reactiveGroups.push_back(
+      ReactiveGroup{.type = "vinyl", .atoms = {{"head", 2}, {"tail", 3}, {"side", 4}}, .initialState = "monomer"});
+  System s(model.forceField, SimulationBox(44.0, 42.0, 43.0), false, 300.0, 1e5, 1.0, {}, {monomer}, {}, {128}, 5);
+  auto& table = s.polymerLinks;
+  table.scheme = model.polymerLinks.scheme;
+  table.activate(s.components, s.numberOfMoleculesPerComponent);
+  auto& rules = table.scheme.rules;
+  // Propagation has unlike states. Test both a symmetric tail-tail rule and a symmetric tail-head rule.
+  rules.push_back(rules[2]);
+  rules.back().captureAtoms[1].role = rules[1].captureAtoms[1].role;
+  rules.back().allowIntramolecular = true;
+  rules.back().captureRadius = 5.0;
+  rules[2].allowIntramolecular = false;
+  rules[2].captureRadius = 3.3;
+  RandomNumber random(783);
+  const auto atoms = s.spanOfMoleculeAtoms();
+  for (const auto& box : {SimulationBox(44.0, 42.0, 43.0), SimulationBox(38.0, 13.0, 42.0, 1.3, 1.5, 1.2),
+                         SimulationBox(16.5, 23.0, 25.0)})
+  {
+    s.simulationBox = box;
+    randomizeConfiguration(s, random);
+    // Two groups across the periodic boundary and one exactly at the strict radius.
+    atoms[1].position = {0.0, 0.0, 0.0};
+    atoms[6].position = box.cell * double3(0.99, 0.0, 0.0);
+    atoms[11].position = {rules[2].captureRadius, 0.0, 0.0};
+    // At width 16.5 these sites are just inside the cutoff but map to cells 1 and 3 on a five-cell grid.
+    atoms[16].position = {6.6, 0.0, 0.0};
+    atoms[21].position = {std::nextafter(9.9, 0.0), 0.0, 0.0};
+    // Exercise both orientations of the indexed propagation search, and the direct fallback.
+    for (auto radicals : {128uz, 224uz, 32uz, 3uz})
+    {
+      SCOPED_TRACE(radicals);
+      for (std::size_t i = 0; i < table.numberOfGroups(); ++i)
+        table.groupState[i] = rules[1].reactantState[i < radicals ? 0 : 1];
+      std::vector<Polymerization::Candidate> expected;
+      for (std::uint16_t r = 1; r < rules.size(); ++r)
+      {
+        const auto& rule = rules[r];
+        for (std::size_t a = 0; a < table.numberOfGroups(); ++a)
+          for (std::size_t b = 0; b < table.numberOfGroups(); ++b)
+          {
+            if (a == b || (r == 2 && b < a)) continue;
+            if (table.state(a) != rule.reactantState[0] || table.state(b) != rule.reactantState[1]) continue;
+            if (!rule.allowIntramolecular && a / 2 == b / 2) continue;
+            const auto i = table.atomOf(a, rule.captureAtoms[0].role, s.components);
+            const auto j = table.atomOf(b, rule.captureAtoms[1].role, s.components);
+            const auto dr = box.applyPeriodicBoundaryConditions(atoms[i].position - atoms[j].position);
+            const double rr = double3::dot(dr, dr);
+            if (rr < rule.captureRadius * rule.captureRadius)
+              expected.push_back({std::sqrt(rr), r, a, b, i, j});
+          }
+      }
+      std::ranges::sort(expected, {}, [](const auto& c) { return std::tuple(c.distance, c.rule, c.a, c.b); });
+      ASSERT_FALSE(expected.empty());
+      const auto actual = Polymerization::reactionCandidates(s, 1.0, 0);
+      ASSERT_EQ(actual.size(), expected.size());
+      if (radicals >= 32)
+        EXPECT_TRUE(std::ranges::any_of(actual, [](const auto& pair)
+                                       { return pair.rule == 2 && pair.atomA == 16 && pair.atomB == 21; }));
+      for (std::size_t i = 0; i < actual.size(); ++i)
+      {
+        const auto& x = actual[i];
+        const auto& y = expected[i];
+        ASSERT_EQ(std::tie(x.rule, x.a, x.b, x.atomA, x.atomB), std::tie(y.rule, y.a, y.b, y.atomA, y.atomB)) << i;
+        EXPECT_NEAR(x.distance, y.distance, 1.e-12);
+      }
+    }
+  }
+  s.simulationBox = SimulationBox{};
+  EXPECT_THROW((void)Polymerization::reactionCandidates(s, 1.0, 0), std::runtime_error);
+}
+
+TEST(spatial_decomposition, parallel_host_mixture_matches_serial_across_charge_slabs)
+{
+  auto ff = makeWaterForceField();
+  auto water = makeWater(ff);
+  auto other = water;
+  other.name = "second";
+  System s(ff, SimulationBox(47.0, 48.0, 49.0, 1.35, 1.48, 1.59), false, 300.0, 1.e5, 1.0, {},
+           {water, other}, {}, {350, 162}, 5);
+  RandomNumber random(104);
+  randomizeConfiguration(s, random);
+  EnergyStatus serial, parallel;
+  for (auto threads : {1uz, 3uz})
+  {
+    SpatialDecompositionForceEngine engine(settingsFor(threads, 1.0, 1.0));
+    auto energy = engine.computeGradients(s) + s.computeTailCorrectionEnergies();
+    auto& sample = threads == 1 ? serial : parallel;
+    engine.sampleBulkEnergy(s, energy, sample);
+    EXPECT_NEAR(sample.totalEnergy.energy, energy.potentialEnergy(), 1.e-8 * std::max(1.0, std::abs(energy.potentialEnergy())));
+  }
+  checkComponentEnergies(parallel, serial, 2, false);
+  EXPECT_NEAR(parallel.totalEnergy.energy, serial.totalEnergy.energy, 1.e-10 * std::abs(serial.totalEnergy.energy));
+}
 
 TEST(spatial_decomposition, host_polymer_samples_follow_ramps_and_preserve_forces)
 {
