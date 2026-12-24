@@ -12,11 +12,13 @@ import double3;
 import double2;
 import averages;
 import atom;
+export import bond_dipole_definition;
 import forcefield;
 import simulationbox;
 import property_widom;
 import connectivity_table;
 import intra_molecular_potentials;
+import intra_molecular_exclusions;
 import van_der_waals_potential;
 import coulomb_potential;
 import molecule;
@@ -158,7 +160,7 @@ export struct Framework
             std::size_t spaceGroupHallNumber, const std::vector<Atom>& definedAtoms,
             int3 numberOfUnitCells) noexcept(false);
 
-  std::uint64_t versionNumber{1};  ///< Version number for serialization purposes.
+  std::uint64_t versionNumber{2};  ///< Version 2 adds bond dipoles and the supercell atom map.
 
   SimulationBox simulationBox;          ///< Simulation box defining the unit cell dimensions.
   std::size_t spaceGroupHallNumber{1};  ///< Space group number according to the Hall notation.
@@ -216,6 +218,17 @@ export struct Framework
   /// Parsed type-based potential definitions retained from the framework definition. Together with the
   /// exclusion/scaling options above these are the complete input to generateIntraMolecularPotentials(),
   /// so the intramolecular topology can be re-derived on any atom set without re-reading the file.
+  // The definition indexes the symmetry-expanded unit cell. Fixed sites are built once per replica.
+  std::vector<BondDipoleDefinition> bondDipoleDefinitions;
+  std::vector<BondDipoleSite> bondDipoles;  ///< Fixed-fixed sites only, included in the cached structure factor.
+  std::vector<BondDipoleDefinition> mobileBondDipoles;  ///< Supercell endpoints in current atom order.
+  std::vector<std::size_t> dipoleAtomMap;  ///< Original supercell index to fixed-first index for mixed hosts.
+  std::vector<std::size_t> dipoleOffsets;  ///< Sites grouped by first endpoint for atom cell-list queries.
+  double dipoleReach{};                  ///< Largest distance from the first endpoint to its midpoint.
+  void setBondDipoles(std::vector<BondDipoleDefinition> definitions);
+  /// Update the reference geometry and fixed bond sites after affine cell propagation.
+  void updateBondDipoleCell(const SimulationBox& superCell);
+
   std::vector<FrameworkPotentialDefinition<2>> bondDefinitions{};
   std::vector<FrameworkPotentialDefinition<3>> bendDefinitions{};
   std::vector<FrameworkPotentialDefinition<4>> torsionDefinitions{};
@@ -310,6 +323,13 @@ export struct Framework
 
   bool hasMobileAtoms() const { return numberOfMobileAtoms() > 0; }
 
+  /// Replica exchange keeps the fixed prefix and transfers the mobile atoms and rigid groups.
+  bool hasSameMotionLayout(const Framework& other) const
+  {
+    return hasMobileAtoms() == other.hasMobileAtoms() && fixedAtomCount == other.fixedAtomCount &&
+           atomGroupIds == other.atomGroupIds;
+  }
+
   /// Whether the non-bonded pairs are a periodic-image list (regenerateVanDerWaalsImageList) for a cell narrower than
   /// twice a cutoff. That list holds the images inside the cutoff at the geometry it was made for, and is exact for
   /// the minimization, which rebuilds it after every step; the dynamics (MD, hybrid MC) does not, and a pair that
@@ -321,12 +341,15 @@ export struct Framework
 
   std::size_t numberOfRigidGroups() const { return rigidGroupCount; }
 
-  /// True when every listed atom lies in the same Fixed or Rigid group (skip internal potentials).
+  /// Skip internal potentials among lab-fixed atoms or within one rigid body.
   bool isInsideFixedOrRigidGroup(std::span<const std::size_t> ids) const;
 
   std::optional<std::size_t> rigidGroupContaining(std::size_t atom) const;
   std::optional<std::size_t> fixedGroupContaining(std::size_t atom) const;
   bool isFixedAtom(std::size_t atom) const;
+
+  /// Generated supercells archive their exclusion topology in place of explicit nonbonded interactions.
+  bool usesImplicitPairs() const { return intraMolecularPotentials.exclusions.numberOfAtoms != 0; }
   bool isFlexibleAtom(std::size_t atom) const;
 
   void regenerateGroupAtoms(const GroupState &state, std::size_t groupIndex, std::span<Atom> frameworkAtoms) const;

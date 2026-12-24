@@ -5,6 +5,7 @@ module minimization_hessian_scatter;
 import std;
 
 import double3x3;
+import minimization_cell_layout;
 import minimization_rigid_kinematics;
 
 namespace
@@ -683,22 +684,30 @@ namespace
 // (generalized DOF index, dp/dq column) contributions mapping a Cartesian site displacement of one
 // atom onto its generalized degrees of freedom. Flexible atoms carry three Cartesian columns; atoms
 // driven by a rigid body carry three center-of-mass columns plus three orientation columns (dVec).
-std::vector<std::pair<std::size_t, double3>> siteEntries(const Minimization::HessianSite& site)
+struct SiteEntries
 {
-  std::vector<std::pair<std::size_t, double3>> entries;
+  std::array<std::pair<std::size_t, double3>, 6> columns;
+  std::size_t count{};
+  auto begin() const { return columns.begin(); }
+  auto end() const { return columns.begin() + static_cast<std::ptrdiff_t>(count); }
+  void add(std::size_t dof, double3 weight) { columns[count++] = {dof, weight}; }
+};
+
+SiteEntries siteEntries(const Minimization::HessianSite& site)
+{
+  SiteEntries entries;
   if (!site.positionBase)
   {
     return entries;
   }
-  entries.reserve(site.orientationBase ? 6 : 3);
-  entries.emplace_back(*site.positionBase + 0, double3(1.0, 0.0, 0.0));
-  entries.emplace_back(*site.positionBase + 1, double3(0.0, 1.0, 0.0));
-  entries.emplace_back(*site.positionBase + 2, double3(0.0, 0.0, 1.0));
+  entries.add(*site.positionBase + 0, double3(1.0, 0.0, 0.0));
+  entries.add(*site.positionBase + 1, double3(0.0, 1.0, 0.0));
+  entries.add(*site.positionBase + 2, double3(0.0, 0.0, 1.0));
   if (site.orientationBase && site.derivatives != nullptr)
   {
-    entries.emplace_back(*site.orientationBase + 0, site.derivatives->dVecX);
-    entries.emplace_back(*site.orientationBase + 1, site.derivatives->dVecY);
-    entries.emplace_back(*site.orientationBase + 2, site.derivatives->dVecZ);
+    entries.add(*site.orientationBase + 0, site.derivatives->dVecX);
+    entries.add(*site.orientationBase + 1, site.derivatives->dVecY);
+    entries.add(*site.orientationBase + 2, site.derivatives->dVecZ);
   }
   return entries;
 }
@@ -707,9 +716,10 @@ std::vector<std::pair<std::size_t, double3>> siteEntries(const Minimization::Hes
 // DOFs of the participating sites and add the gradient-curvature term on rigid orientation blocks.
 template <std::size_t N>
 void projectCartesianTerm(GeneralizedHessian& hessian, const std::array<Minimization::HessianSite, N>& sites,
-                          const std::array<double3, N>& gradients, const GeneralizedHessian& local)
+                          const std::array<double3, N>& gradients, const GeneralizedHessian& local,
+                          const Minimization::TermStrain<N>& strain)
 {
-  std::array<std::vector<std::pair<std::size_t, double3>>, N> entries;
+  std::array<SiteEntries, N> entries;
   for (std::size_t i = 0; i < N; ++i)
   {
     entries[i] = siteEntries(sites[i]);
@@ -735,6 +745,67 @@ void projectCartesianTerm(GeneralizedHessian& hessian, const std::array<Minimiza
           }
           hessian.add(dofI, dofJ, value);
         }
+      }
+    }
+  }
+
+  // The cell blocks need only the difference from addAffineCellDerivatives.
+  // The separate isotropic block needs the full derivative, including the
+  // geometric gradient on translations (rigid offsets do not dilate).
+  if (strain.cell)
+  {
+    const auto& cell = *strain.cell;
+    const auto& arm = strain.arm;
+    const auto& affine = strain.affine;
+    for (std::size_t a = 0; a < cell.size() + (hessian.numStrain() == 1 ? 1uz : 0uz); ++a)
+    {
+      const bool isotropic = a == cell.size();
+      const bool full = isotropic || strain.full;
+      if (!full && arm == affine) continue;
+      const std::size_t cellA = hessian.numDofs() - cell.size() + a;
+      const double3x3 basis = isotropic ? double3x3::identity() : cell.bases[a];
+      std::array<double3, N> exact{}, correction{};
+      for (std::size_t j = 0; j < N; ++j)
+      {
+        const double3 direction = basis * arm[j];
+        const double3 delta = full ? direction : basis * (arm[j] - affine[j]);
+        for (std::size_t i = 0; i < N; ++i)
+          for (std::size_t r = 0; r < 3; ++r)
+            for (std::size_t c = 0; c < 3; ++c)
+            {
+              const double h = local(3 * i + r, 3 * j + c);
+              exact[i][r] += h * direction[c];
+              correction[i][r] += h * delta[c];
+            }
+      }
+      for (std::size_t i = 0; i < N; ++i)
+      {
+        for (const auto& [dof, weight] : entries[i])
+        {
+          double value = double3::dot(weight, correction[i]);
+          if (full && dof < *sites[i].positionBase + 3) value += double3::dot(weight, basis * gradients[i]);
+          if (isotropic)
+            hessian.addPositionStrain(dof, 0, value);
+          else
+          {
+            hessian.add(dof, cellA, value);
+            hessian.add(cellA, dof, value);
+          }
+        }
+        if (isotropic) hessian.addStrainStrain(0, 0, double3::dot(arm[i], exact[i] + gradients[i]));
+      }
+      if (isotropic) continue;
+      for (std::size_t b = 0; b < cell.size(); ++b)
+      {
+        const double3x3 second = cellStrainSecondDerivative(cell, a, b);
+        double value{};
+        for (std::size_t i = 0; i < N; ++i)
+        {
+          const double3 delta = arm[i] - affine[i];
+          value += double3::dot(gradients[i], second * delta) + double3::dot(cell.bases[b] * delta, exact[i]) +
+                   double3::dot(cell.bases[b] * affine[i], correction[i]);
+        }
+        hessian.add(cellA, hessian.numDofs() - cell.size() + b, value);
       }
     }
   }
@@ -800,28 +871,29 @@ Minimization::HessianSite Minimization::makeFrameworkHessianSite(const Minimizat
 
 void Minimization::scatterRadialHessianSites(GeneralizedHessian& hessian, const std::array<HessianSite, 2>& sites,
                                              const std::array<double3, 2>& gradients, double f1, double f2,
-                                             const double3& dr)
+                                             const double3& dr, const TermStrain<2>& strain)
 {
   GeneralizedHessian local(6, 0);
   scatterAtomicPositionPositionByDof(local, 0, 3, f1, f2, dr);
-  projectCartesianTerm<2>(hessian, sites, gradients, local);
+  projectCartesianTerm<2>(hessian, sites, gradients, local, strain);
 }
 
 void Minimization::scatterBendHessianSites(GeneralizedHessian& hessian, const std::array<HessianSite, 3>& sites,
-                                           const std::array<double3, 3>& gradients, const BendHessianGeometry& geometry)
+                                           const std::array<double3, 3>& gradients, const BendHessianGeometry& geometry,
+                                           const TermStrain<3>& strain)
 {
   GeneralizedHessian local(9, 0);
   scatterBendHessianByDof(local, {0, 3, 6}, geometry);
-  projectCartesianTerm<3>(hessian, sites, gradients, local);
+  projectCartesianTerm<3>(hessian, sites, gradients, local, strain);
 }
 
 void Minimization::scatterTorsionHessianSites(GeneralizedHessian& hessian, const std::array<HessianSite, 4>& sites,
                                               const std::array<double3, 4>& gradients,
-                                              const TorsionHessianGeometry& geometry)
+                                              const TorsionHessianGeometry& geometry, const TermStrain<4>& strain)
 {
   GeneralizedHessian local(12, 0);
   scatterTorsionHessianByDof(local, {0, 3, 6, 9}, geometry);
-  projectCartesianTerm<4>(hessian, sites, gradients, local);
+  projectCartesianTerm<4>(hessian, sites, gradients, local, strain);
 }
 
 void Minimization::scatterCartesianTermSites(GeneralizedHessian& hessian, std::span<const HessianSite> sites,
@@ -830,7 +902,7 @@ void Minimization::scatterCartesianTermSites(GeneralizedHessian& hessian, std::s
 {
   const std::size_t n = sites.size();
 
-  std::vector<std::vector<std::pair<std::size_t, double3>>> entries(n);
+  std::vector<SiteEntries> entries(n);
   for (std::size_t i = 0; i < n; ++i)
   {
     entries[i] = siteEntries(sites[i]);

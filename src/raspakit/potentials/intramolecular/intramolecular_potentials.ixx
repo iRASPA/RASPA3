@@ -246,8 +246,9 @@ struct IntraMolecularPotentials
    * Coulomb cutoff, under the minimum-image convention. The lambda derivative of the kernel term goes to
    * 'dudlambdaEwald'.
    */
-  RunningEnergy computeInternalIntraCoulombEnergies(const ForceField &forceField, const SimulationBox &simulationBox,
-                                                    const std::span<const Atom> atoms) const;
+  RunningEnergy computeInternalIntraCoulombEnergies(const ForceField& forceField, const SimulationBox& simulationBox,
+                                                    const std::span<const Atom> atoms,
+                                                    std::optional<double> uniformScaling = std::nullopt) const;
 
   /**
    * \brief Intramolecular van der Waals and Coulomb energy of the beads.

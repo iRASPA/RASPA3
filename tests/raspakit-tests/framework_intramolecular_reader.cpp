@@ -13,6 +13,8 @@ import double3;
 import double3x3;
 import forcefield;
 import framework;
+import framework_neighbors;
+import framework_pairs;
 import generalized_hessian;
 import int3;
 import interactions_hessian_intramolecular;
@@ -21,6 +23,7 @@ import minimization_dof_layout;
 import pseudo_atom;
 import running_energy;
 import simulationbox;
+import units;
 import van_der_waals_potential;
 import vdwparameters;
 
@@ -332,11 +335,13 @@ TEST(framework_intramolecular_reader, converted_irmof_definition_expands_all_tem
   EXPECT_EQ(potentials.bends.size(), 576);
   EXPECT_EQ(potentials.torsions.size(), 768);
   EXPECT_EQ(potentials.improperTorsions.size(), 192);
-  EXPECT_FALSE(potentials.vanDerWaals.empty());
-  EXPECT_FALSE(potentials.coulombs.empty());
-  const std::size_t expectedNonBondedCount = 88716;
-  EXPECT_EQ(potentials.vanDerWaals.size(), expectedNonBondedCount);
-  EXPECT_EQ(potentials.coulombs.size(), expectedNonBondedCount);
+  EXPECT_TRUE(framework.usesImplicitPairs());
+  EXPECT_TRUE(framework.connectivityTable.table.empty());
+  EXPECT_TRUE(potentials.vanDerWaals.empty());
+  EXPECT_TRUE(potentials.coulombs.empty());
+  EXPECT_TRUE(framework.intraMolecularImageShifts.vanDerWaals.empty());
+  EXPECT_TRUE(framework.intraMolecularImageShifts.coulombs.empty());
+  EXPECT_EQ(potentials.exclusions.numberOfNonExcludedPairs(), 88716);
   EXPECT_TRUE(
       std::ranges::all_of(potentials.bonds, [](const auto& potential) { return potential.parameters[0] > 0.0; }));
   EXPECT_TRUE(
@@ -370,6 +375,175 @@ TEST(framework_intramolecular_reader, converted_irmof_definition_expands_all_tem
   EXPECT_EQ(bendTemplates.size(), 7);
   EXPECT_EQ(torsionTemplates.size(), 8);
   EXPECT_EQ(improperTemplates.size(), 3);
+}
+
+TEST(framework_intramolecular_reader, verlet_skin_reuses_candidates_and_invalidates_on_geometry_changes)
+{
+  const SimulationBox box(20.0, 20.0, 20.0);
+  FrameworkVerletList list;
+  std::vector<Atom> atoms{fractionalAtom({0.0, 0.0, 0.0}, 0), fractionalAtom({14.4, 0.0, 0.0}, 0)};
+  const auto count = [&](const SimulationBox& cell, double cutoff)
+  {
+    std::size_t active = 0;
+    list.visitPairs(atoms, cell, cutoff, [&](std::size_t a, std::size_t b)
+    {
+      const auto dr = cell.applyPeriodicBoundaryConditions(atoms[a].position - atoms[b].position);
+      if (double3::dot(dr, dr) < cutoff * cutoff) ++active;
+    });
+    return active;
+  };
+  EXPECT_EQ(count(box, 5.0), 0uz);
+  ASSERT_EQ(list.pairs.size(), 1uz);
+  const auto* storage = list.pairs.data();
+  atoms[0].position.x -= 0.35;
+  atoms[1].position.x += 0.35;
+  EXPECT_TRUE(list.reusable(atoms, box, 5.0));
+  EXPECT_EQ(count(box, 5.0), 1uz);
+  EXPECT_EQ(list.pairs.data(), storage);
+  EXPECT_DOUBLE_EQ(list.reference[0].x, 0.0);
+  atoms[0].position.x = -0.5 * FrameworkVerletList::skin;
+  EXPECT_FALSE(list.reusable(atoms, box, 5.0));
+  EXPECT_EQ(count(box, 5.0), 1uz);
+  EXPECT_FALSE(list.reusable(atoms, box, 3.0));
+  EXPECT_EQ(count(box, 3.0), 0uz);
+  ASSERT_TRUE(list.pairs.empty());
+  const SimulationBox smaller(17.0, 20.0, 20.0);
+  EXPECT_FALSE(list.reusable(atoms, smaller, 3.0));
+  EXPECT_EQ(count(smaller, 3.0), 1uz);
+  atoms.push_back(fractionalAtom({0.0, 0.0, 0.0}, 0));
+  EXPECT_FALSE(list.reusable(atoms, smaller, 3.0));
+  EXPECT_EQ(count(smaller, 3.0), 3uz);
+}
+
+TEST(framework_intramolecular_reader, verlet_storage_limit_keeps_every_pair)
+{
+  FrameworkVerletList list;
+  const SimulationBox box(10.0, 10.0, 10.0);
+  std::vector<Atom> atoms(1026, fractionalAtom({1.0, 1.0, 1.0}, 0));
+  std::size_t count = 0;
+  list.visitPairs(atoms, box, 4.0, [&](std::size_t, std::size_t) { ++count; });
+  EXPECT_EQ(count, atoms.size() * (atoms.size() - 1) / 2);
+  EXPECT_FALSE(list.reusable(atoms, box, 4.0));
+  EXPECT_TRUE(list.pairs.empty());
+}
+
+TEST(framework_intramolecular_reader, sparse_cutoff_follows_live_atoms_in_skew_cell)
+{
+  ForceField ff = makeTestForceField(5.3);
+  const SimulationBox cell(5.0, 5.0, 5.0, 1.4, 1.5, 1.2);
+  const int3 repeats(6, 5, 5);
+  const SimulationBox box = cell.scaled(repeats);
+  std::vector<Atom> unit{fractionalAtom({0.25, 0.25, 0.25}, *ff.findPseudoAtom("C1"))};
+  Framework host(ff, "lattice", cell, 1, unit, unit, repeats);
+  TemporaryFile definition("raspa3-framework-lattice.json", R"({"Type":"Flexible"})");
+  host.readFrameworkDefinition(ff, definition.path().string());
+  ASSERT_TRUE(host.usesImplicitPairs());
+  ASSERT_TRUE(host.connectivityTable.findAllBonds().empty());
+
+  // A deliberately dense oracle for the same atom indices, independent of the bin stencil.
+  Framework reference = host;
+  reference.intraMolecularPotentials.exclusions = {};
+  for (std::size_t j = 0; j < host.atoms.size(); ++j)
+    for (std::size_t i = 0; i < j; ++i)
+    {
+      reference.intraMolecularPotentials.vanDerWaals.emplace_back(
+          std::array{i, j}, ff(host.atoms[i].type, host.atoms[j].type), 1.0);
+      reference.intraMolecularImageShifts.vanDerWaals.push_back({int3{}, int3{}});
+    }
+
+  auto live = host.atoms;
+  for (const double offset : {0.0, 0.35, -0.35, 1.2, -0.8})
+  {
+    live[0].position = host.atoms[0].position + box.cell * double3(2.0, -1.0, 3.0) + double3(offset, 0.0, 0.0);
+    std::vector<AtomDynamics> d1(live.size()), d2(live.size());
+    const auto e1 = Interactions::computeFrameworkIntraMolecularGradient(ff, reference, box, live, d1);
+    const auto e2 = Interactions::computeFrameworkIntraMolecularGradient(ff, host, box, live, d2);
+    EXPECT_NE(e1.intraVDW, 0.0);
+    EXPECT_NEAR(e1.intraVDW, e2.intraVDW, 1.0e-10);
+    for (std::size_t i = 0; i < live.size(); ++i)
+      EXPECT_NEAR((d1[i].gradient - d2[i].gradient).length(), 0.0, 1.0e-10);
+  }
+}
+
+TEST(framework_intramolecular_reader, sparse_supercell_matches_explicit_images_and_restarts)
+{
+  ForceField ff = makeFlexibleIrmofForceField();
+  const auto carbon = *ff.findPseudoAtom("C3");
+  const auto hydrogen = *ff.findPseudoAtom("H1");
+  std::vector<Atom> atoms{fractionalAtom({0.10, 0.5, 0.5}, carbon), fractionalAtom({0.23, 0.5, 0.5}, hydrogen),
+                          fractionalAtom({0.36, 0.5, 0.5}, carbon), fractionalAtom({0.49, 0.5, 0.5}, hydrogen)};
+  for (Atom& atom : atoms) atom.charge = ff.pseudoAtoms[atom.type].charge;
+  const SimulationBox cell(10.0, 10.0, 10.0);
+  const int3 repeats(8, 4, 1);
+  const auto box = cell.scaled(repeats);
+  Framework small(ff, "chain", cell, 1, atoms, atoms, {1, 1, 1});
+  Framework large(ff, "chains", cell, 1, atoms, atoms, repeats);
+  TemporaryDirectory dir;
+  dir.write("chain.json", R"({"Type":"Flexible","Intra14VanDerWaalsScalingValue":0.5,
+            "Intra14ChargeChargeScalingValue":0.75,"Bonds":[[["C3","H1"],"HARMONIC",[100,1.3]]]})");
+  for (auto* host : {&small, &large}) host->readFrameworkDefinition(ff, (dir.path() / "chain.json").string());
+  ASSERT_FALSE(small.usesImplicitPairs());
+  ASSERT_TRUE(large.usesImplicitPairs());
+  ASSERT_EQ(large.intraMolecularPotentials.exclusions.scaledPairs.size(), 32uz);
+  ASSERT_EQ(large.intraMolecularPotentials.exclusions.pairs.size(), 160uz);
+  EXPECT_EQ(Interactions::frameworkChargePairs(small).size(), 6uz);
+  EXPECT_EQ(Interactions::explicitFramework14Pairs(small).size(), 1uz);
+  small.intra14ChargeChargeScaling = 1.0;
+  EXPECT_EQ(Interactions::frameworkChargePairs(small).size(), 5uz);
+  small.intra14ChargeChargeScaling = 0.75;
+  EXPECT_EQ(Interactions::frameworkChargePairs(small).size(), 6uz);
+  Framework changed = small;
+  changed.connectivityTable[2, 3] = false;
+  changed.connectivityTable[3, 2] = false;
+  EXPECT_TRUE(Interactions::explicitFramework14Pairs(changed).empty());
+  EXPECT_EQ(Interactions::explicitFramework14Pairs(small).size(), 1uz);
+
+  auto& scaled = large.intraMolecularPotentials.exclusions.scaledPairs;
+  const auto charges = Interactions::frameworkChargePairs(large);
+  ASSERT_EQ(charges.size(), 192uz);
+  EXPECT_TRUE(std::ranges::is_sorted(charges));
+  scaled.front().scalingCoulomb = 1.0;
+  EXPECT_EQ(Interactions::frameworkChargePairs(large).size(), 191uz);
+  scaled.front().scalingCoulomb = 0.75;
+  EXPECT_EQ(Interactions::frameworkChargePairs(large).size(), 192uz);
+  {
+    std::ofstream stream(dir.path() / "host.bin", std::ios::binary);
+    Archive<std::ofstream> archive(stream);
+    archive << large;
+  }
+  Framework restored;
+  {
+    std::ifstream stream(dir.path() / "host.bin", std::ios::binary);
+    Archive<std::ifstream> archive(stream);
+    archive >> restored;
+  }
+  EXPECT_EQ(restored.connectivityTable.adjacency, large.connectivityTable.adjacency);
+  EXPECT_EQ(restored.intraMolecularPotentials.exclusions, large.intraMolecularPotentials.exclusions);
+
+  // The long cutoff includes replicas and self images. The short one lies
+  // inside the 1-4 distance, where scaled Coulomb still contributes.
+  ff.initializeEwaldParameters(box);
+  for (double cutoff : {11.0, 3.0})
+  {
+    ff.cutOffFrameworkVDW = cutoff;
+    ff.cutOffCoulomb = cutoff;
+    small.regenerateVanDerWaalsImageList(ff, cell, cutoff);
+    restored.regenerateVanDerWaalsImageList(ff, box, cutoff);
+    EXPECT_TRUE(restored.intraMolecularPotentials.vanDerWaals.empty());
+    EXPECT_TRUE(restored.intraMolecularPotentials.coulombs.empty());
+    std::vector<AtomDynamics> d1(small.atoms.size()), d2(restored.atoms.size());
+    const auto [e1, s1] = Interactions::computeFrameworkIntraMolecularEnergyStrainDerivative(
+        ff, small, cell, small.atoms, d1);
+    const auto [e2, s2] = Interactions::computeFrameworkIntraMolecularEnergyStrainDerivative(
+        ff, restored, box, restored.atoms, d2);
+    EXPECT_NEAR(e1.intraVDW, e2.intraVDW / 32.0, 1.0e-7);
+    EXPECT_NEAR(e1.intraCoul, e2.intraCoul / 32.0, 1.0e-7);
+    EXPECT_NE(e1.intraCoul, 0.0);
+    EXPECT_NEAR(s1.ax, s2.ax / 32.0, 1.0e-7);
+    EXPECT_NEAR(s1.cz, s2.cz / 32.0, 1.0e-7);
+    for (std::size_t i = 0; i < d2.size(); ++i)
+      EXPECT_NEAR((d1[i % 4].gradient - d2[i].gradient).length(), 0.0, 1.0e-7);
+  }
 }
 
 TEST(framework_intramolecular_reader, applies_independent_14_scaling_factors)
@@ -715,4 +889,70 @@ TEST(framework_intramolecular_reader, rigid_framework_builds_no_nonbonded_pairs)
       EXPECT_EQ(framework.intraMolecularPotentials.vanDerWaals.size(), 3uz);
     }
   }
+}
+
+TEST(BondDipoles, FrameworkDefinitionAndRestart)
+{
+  ForceField ff = makeTestForceField();
+  Framework host = makePeriodicPairFramework(ff);
+  TemporaryFile definition("rigid-dipoles.json", R"({"Type":"Rigid","BondDipoles":[[0,1,-1.25]]})");
+  host.readFrameworkDefinition(ff, definition.path().string());
+  ASSERT_EQ(host.bondDipoles.size(), 1uz);
+  EXPECT_NEAR(host.bondDipoles[0].position.x, 0.0, 1.e-12);
+  EXPECT_NEAR(host.bondDipoles[0].moment.x, 1.25 / Units::DebyeConversionFactor, 1.e-12);
+  TemporaryDirectory dir;
+  const auto path = dir.path() / "dipoles.bin";
+  {
+    std::ofstream stream(path, std::ios::binary);
+    Archive<std::ofstream> archive(stream);
+    archive << host;
+  }
+  Framework restored;
+  {
+    std::ifstream stream(path, std::ios::binary);
+    Archive<std::ifstream> archive(stream);
+    archive >> restored;
+  }
+  ASSERT_EQ(restored.bondDipoles.size(), 1uz);
+  EXPECT_EQ(restored.dipoleOffsets, host.dipoleOffsets);
+  EXPECT_DOUBLE_EQ(restored.bondDipoles[0].moment.x, host.bondDipoles[0].moment.x);
+  EXPECT_DOUBLE_EQ(restored.dipoleReach, host.dipoleReach);
+  TemporaryFile mobile("mobile-dipoles.json", R"({"Type":"Flexible","BondDipoles":[[0,1,1.25]]})");
+  host.readFrameworkDefinition(ff, mobile.path().string());
+  EXPECT_TRUE(host.bondDipoles.empty());
+  ASSERT_EQ(host.mobileBondDipoles.size(), 1uz);
+  EXPECT_EQ(host.mobileBondDipoles.front().A, 0uz);
+  EXPECT_EQ(host.mobileBondDipoles.front().B, 1uz);
+}
+
+TEST(BondDipoles, SkewCellUsesShortestBondAndMatchingReplica)
+{
+  const auto ff = makeTestForceField();
+  const SimulationBox cell(10.0, 10.0, 10.0, 0.5 * std::numbers::pi, 0.5 * std::numbers::pi, 0.6);
+  const std::vector<Atom> atoms{fractionalAtom({0.1, 0.1, 0.5}, *ff.findPseudoAtom("C1")),
+                                fractionalAtom({0.59, 0.53, 0.5}, *ff.findPseudoAtom("C2"))};
+  Framework host(ff, "skew", cell, 1, atoms, atoms, {2, 2, 1});
+  host.setBondDipoles({{0, 1, 0.4}});
+  ASSERT_EQ(host.bondDipoles.size(), 4uz);
+  const auto arm = cell.cell * double3(-0.51, 0.43, 0.0);
+  const auto& site = host.bondDipoles.front();
+  EXPECT_EQ(site.b, 5uz);
+  EXPECT_NEAR((site.position - host.atoms[0].position - 0.5 * arm).length(), 0.0, 1.e-12);
+  EXPECT_NEAR((site.moment - (0.4 / arm.length()) * arm).length(), 0.0, 1.e-12);
+}
+
+TEST(BondDipoles, MixedHostPreservesOriginalEndpointOrder)
+{
+  auto ff = makeTestForceField();
+  auto host = makePeriodicPairFramework(ff);
+  TemporaryFile definition("mixed-dipoles.json", R"({
+    "Type": "Flexible",
+    "Groups": [{"Type":"Flexible","Atoms":[0]}, {"Type":"Fixed","Atoms":[1]}],
+    "BondDipoles": [[0,1,-1.25]]
+  })");
+  host.readFrameworkDefinition(ff, definition.path().string());
+  ASSERT_EQ(host.mobileBondDipoles.size(), 1uz);
+  EXPECT_EQ(host.mobileBondDipoles[0].A, 1uz);
+  EXPECT_EQ(host.mobileBondDipoles[0].B, 0uz);
+  EXPECT_LT(host.mobileBondDipoles[0].magnitude, 0.0);
 }

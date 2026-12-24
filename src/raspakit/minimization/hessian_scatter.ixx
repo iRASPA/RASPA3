@@ -7,6 +7,7 @@ import std;
 import double3;
 import generalized_hessian;
 import minimization_dof_layout;
+import minimization_cell_layout;
 import minimization_bend_hessian_geometry;
 import minimization_torsion_hessian_geometry;
 import minimization_rigid_kinematics;
@@ -83,6 +84,17 @@ HessianSite makeHessianSite(const MinimizationDofLayout& layout, const RigidDeri
 HessianSite makeFrameworkHessianSite(const MinimizationDofLayout& layout, const RigidDerivativeCache& rigidCache,
                                      std::size_t frameworkAtom);
 
+// The part of each site position that follows the cell, and the part already
+// accounted for by the affine transformation of the position Hessian.
+template <std::size_t N>
+struct TermStrain
+{
+  const CellMinimizationLayout* cell{};
+  std::array<double3, N> arm{};
+  std::array<double3, N> affine{};
+  bool full{};  ///< Ewald terms enter after the global affine projection.
+};
+
 /**
  * Scatter a radial (two-atom) Hessian where either atom may be driven by a rigid body. 'dr' is
  * posA - posB, and the RASPA2 factors are f1 = (1/r) dU/dr and f2 = d2U/dr2 assembled as
@@ -90,7 +102,8 @@ HessianSite makeFrameworkHessianSite(const MinimizationDofLayout& layout, const 
  * Cartesian energy gradients per atom (gradientA = f1 dr, gradientB = -f1 dr).
  */
 void scatterRadialHessianSites(GeneralizedHessian& hessian, const std::array<HessianSite, 2>& sites,
-                               const std::array<double3, 2>& gradients, double f1, double f2, const double3& dr);
+                               const std::array<double3, 2>& gradients, double f1, double f2, const double3& dr,
+                               const TermStrain<2>& strain = {});
 
 /**
  * Scatter a bend (three-atom) Hessian where any of the atoms may be driven by a rigid body:
@@ -99,11 +112,13 @@ void scatterRadialHessianSites(GeneralizedHessian& hessian, const std::array<Hes
  * gradients per atom.
  */
 void scatterBendHessianSites(GeneralizedHessian& hessian, const std::array<HessianSite, 3>& sites,
-                             const std::array<double3, 3>& gradients, const BendHessianGeometry& geometry);
+                             const std::array<double3, 3>& gradients, const BendHessianGeometry& geometry,
+                             const TermStrain<3>& strain = {});
 
 /** Group-aware torsion (four-atom) analog of scatterBendHessianSites. */
 void scatterTorsionHessianSites(GeneralizedHessian& hessian, const std::array<HessianSite, 4>& sites,
-                                const std::array<double3, 4>& gradients, const TorsionHessianGeometry& geometry);
+                                const std::array<double3, 4>& gradients, const TorsionHessianGeometry& geometry,
+                                const TermStrain<4>& strain = {});
 
 /**
  * Group-aware scatter of a dense Cartesian per-term Hessian for a many-body intramolecular term

@@ -31,7 +31,7 @@ std::string ConnectivityTable::print(const std::string &prestring) const
   {
     for (std::size_t j = i + 1; j < numberOfBeads; ++j)
     {
-      if (table[i * numberOfBeads + j])
+      if ((*this)[i, j])
       {
         std::print(stream, "{}{} - {}\n", prestring, i, j);
       }
@@ -197,6 +197,7 @@ std::optional<std::array<std::size_t, 2>> ConnectivityTable::graphDiameterEndpoi
 std::vector<std::size_t> ConnectivityTable::findAllNeighbors(std::size_t currentBead) const
 {
   std::vector<std::size_t> neighbors{};
+  if (!adjacency.empty()) return adjacency[currentBead];
   neighbors.reserve(numberOfBeads);
 
   for (std::size_t i = 0; i < numberOfBeads; ++i)
@@ -234,7 +235,7 @@ bool ConnectivityTable::checkIsConnectedSubgraph(const std::vector<std::size_t> 
       {
         for (std::size_t k = 0; k < set.size(); ++k)
         {
-          if (table[set[i] * numberOfBeads + set[k]])
+          if ((*this)[set[i], set[k]])
           {
             data_laplacian_matrix[i, i] += 1.0;
           }
@@ -242,7 +243,7 @@ bool ConnectivityTable::checkIsConnectedSubgraph(const std::vector<std::size_t> 
       }
       else
       {
-        data_laplacian_matrix[i, j] = table[set[i] * numberOfBeads + set[j]] ? -1.0 : 0.0;
+        data_laplacian_matrix[i, j] = (*this)[set[i], set[j]] ? -1.0 : 0.0;
       }
     }
   }
@@ -346,6 +347,14 @@ std::vector<std::array<std::size_t, 2>> ConnectivityTable::findAllBonds() const
 {
   std::vector<std::array<std::size_t, 2>> result{};
 
+  if (!adjacency.empty())
+  {
+    for (std::size_t i = 0; i < numberOfBeads; ++i)
+      for (std::size_t j : adjacency[i])
+        if (j > i) result.push_back({i, j});
+    return result;
+  }
+
   // Use i + 1 < n: with unsigned size_t, `i < n - 1` underflows when n == 0.
   for (std::size_t i = 0; i + 1 < numberOfBeads; ++i)
   {
@@ -365,6 +374,7 @@ std::vector<std::array<std::size_t, 3>> ConnectivityTable::findAllBends() const
 {
   std::vector<std::array<std::size_t, 3>> result{};
 
+  std::set<std::array<std::size_t, 3>> seen;
   std::vector<std::array<std::size_t, 2>> found_bonds = findAllBonds();
 
   for (const std::array<std::size_t, 2> found_bond : found_bonds)
@@ -376,7 +386,7 @@ std::vector<std::array<std::size_t, 3>> ConnectivityTable::findAllBends() const
       {
         std::array<std::size_t, 3> bend = {std::min(left_bead, found_bond[1]), found_bond[0],
                                            std::max(left_bead, found_bond[1])};
-        if (std::find(result.begin(), result.end(), bend) == result.end())
+        if (seen.insert(bend).second)
         {
           result.push_back(bend);
         }
@@ -390,7 +400,7 @@ std::vector<std::array<std::size_t, 3>> ConnectivityTable::findAllBends() const
       {
         std::array<std::size_t, 3> bend = {std::min(found_bond[0], right_bead), found_bond[1],
                                            std::max(found_bond[0], right_bead)};
-        if (std::find(result.begin(), result.end(), bend) == result.end())
+        if (seen.insert(bend).second)
         {
           result.push_back(bend);
         }
@@ -405,6 +415,7 @@ std::vector<std::array<std::size_t, 4>> ConnectivityTable::findAllTorsions() con
 {
   std::vector<std::array<std::size_t, 4>> result{};
 
+  std::set<std::array<std::size_t, 4>> seen;
   std::vector<std::array<std::size_t, 3>> found_bends = findAllBends();
 
   for (const std::array<std::size_t, 3> found_bend : found_bends)
@@ -416,8 +427,7 @@ std::vector<std::array<std::size_t, 4>> ConnectivityTable::findAllTorsions() con
       {
         std::array<std::size_t, 4> torsion = {left_bead, found_bend[0], found_bend[1], found_bend[2]};
         std::array<std::size_t, 4> torsion_mirrored = {found_bend[2], found_bend[1], found_bend[0], left_bead};
-        if (std::find(result.begin(), result.end(), torsion) == result.end() &&
-            std::find(result.begin(), result.end(), torsion_mirrored) == result.end())
+        if (seen.insert(std::min(torsion, torsion_mirrored)).second)
         {
           result.push_back(torsion);
         }
@@ -432,8 +442,7 @@ std::vector<std::array<std::size_t, 4>> ConnectivityTable::findAllTorsions() con
         std::array<std::size_t, 4> torsion = {found_bend[0], found_bend[1], found_bend[2], right_bead};
         std::array<std::size_t, 4> torsion_mirrored = {right_bead, found_bend[2], found_bend[1], found_bend[0]};
 
-        if (std::find(result.begin(), result.end(), torsion) == result.end() &&
-            std::find(result.begin(), result.end(), torsion_mirrored) == result.end())
+        if (seen.insert(std::min(torsion, torsion_mirrored)).second)
         {
           result.push_back(torsion);
         }
@@ -503,7 +512,7 @@ const std::string ConnectivityTable::printConnectivityTable() const
   {
     for (std::size_t j = 0; j < numberOfBeads; j++)
     {
-      std::print(stream, "{} ", table[i * numberOfBeads + j] ? "1" : "0");
+      std::print(stream, "{} ", (*this)[i, j] ? "1" : "0");
     }
     std::print(stream, "\n");
   }
@@ -513,10 +522,13 @@ const std::string ConnectivityTable::printConnectivityTable() const
 
 Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const ConnectivityTable &b)
 {
-  archive << b.versionNumber;
+  archive << (b.adjacency.empty() ? std::uint64_t{1} : b.versionNumber);
 
   archive << b.numberOfBeads;
-  archive << b.table;
+  if (b.adjacency.empty())
+    archive << b.table;
+  else
+    archive << b.adjacency;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -537,7 +549,18 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, Connectivity
   }
 
   archive >> b.numberOfBeads;
-  archive >> b.table;
+  b.table.clear();
+  b.adjacency.clear();
+  if (versionNumber < 2)
+    archive >> b.table;
+  else
+  {
+    archive >> b.adjacency;
+    if (b.adjacency.size() != b.numberOfBeads) throw std::runtime_error("Invalid connectivity row count");
+    for (const auto &row : b.adjacency)
+      if (!std::ranges::is_sorted(row) || (!row.empty() && row.back() >= b.numberOfBeads))
+        throw std::runtime_error("Invalid connectivity row");
+  }
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

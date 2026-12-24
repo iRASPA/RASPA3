@@ -37,6 +37,8 @@ import torsion_potential;
 import van_der_waals_potential;
 import coulomb_potential;
 import connectivity_table;
+import framework_neighbors;
+import intra_molecular_exclusions;
 import intra_molecular_potentials;
 import units;
 import json;
@@ -441,13 +443,73 @@ void Framework::applyFrameworkDefinition(const ForceField& forceField,
         "[Framework reader]: 'Groups' require Type 'Flexible'; cannot combine Groups with a rigid framework\n");
   }
   computeGroupRigidProperties(forceField);
+  setBondDipoles(readBondDipoles(data, unitCellAtoms.size()));
 
   generateIntraMolecularPotentials(forceField);
+}
+
+void Framework::updateBondDipoleCell(const SimulationBox& superCell)
+{
+  const auto n = numberOfUnitCells;
+  const auto unitCell = superCell.cell * double3x3(1.0 / n.x, 1.0 / n.y, 1.0 / n.z);
+  const auto deformation = unitCell * simulationBox.inverseCell;
+  simulationBox = SimulationBox(unitCell);
+  for (auto& atom : unitCellAtoms) atom.position = deformation * atom.position;
+  for (auto& atom : atoms) atom.position = deformation * atom.position;
+  if (!bondDipoles.empty()) setBondDipoles(bondDipoleDefinitions);
+}
+
+void Framework::setBondDipoles(std::vector<BondDipoleDefinition> definitions)
+{
+  bondDipoles.clear();
+  mobileBondDipoles.clear();
+  dipoleOffsets.clear();
+  dipoleReach = 0.0;
+  bondDipoleDefinitions = std::move(definitions);
+  if (bondDipoleDefinitions.empty()) return;
+  const auto n = unitCellAtoms.size();
+  const auto fixed = numberOfFixedAtoms();
+  const auto remap = [&](std::size_t index) { return dipoleAtomMap.empty() ? index : dipoleAtomMap.at(index); };
+  dipoleOffsets.resize(atoms.size() + 1);
+  const int nx = numberOfUnitCells.x, ny = numberOfUnitCells.y, nz = numberOfUnitCells.z;
+  for (const auto& d : bondDipoleDefinitions)
+  {
+    if (!d.validFor(n)) throw std::runtime_error("Invalid framework BondDipoles indices or magnitude");
+    const auto raw = unitCellAtoms[d.B].position - unitCellAtoms[d.A].position;
+    const auto bond = simulationBox.shortestImage(raw);
+    const auto shift = simulationBox.inverseCell * (bond - raw);
+    const double length = bond.length();
+    if (!(length > 0.0)) throw std::runtime_error("Coincident framework BondDipoles endpoints");
+    // Match makeSuperCell's replica order. A face-crossing bond ends in the
+    // adjacent replica, even after the fixed-first permutation of a mixed host.
+    const auto wrap = [](int i, double delta, int count) { return ((i + int(std::round(delta))) % count + count) % count; };
+    for (int x = 0; x < nx; ++x)
+      for (int y = 0; y < ny; ++y)
+        for (int z = 0; z < nz; ++z)
+        {
+          const auto index = [&](int i, int j, int k, std::size_t local)
+          { return remap(static_cast<std::size_t>((i * ny + j) * nz + k) * n + local); };
+          const auto a = index(x, y, z, d.A);
+          const auto b = index(wrap(x, shift.x, nx), wrap(y, shift.y, ny), wrap(z, shift.z, nz), d.B);
+          if (a >= atoms.size() || b >= atoms.size()) throw std::runtime_error("Invalid framework dipole atom map");
+          if (a >= fixed || b >= fixed)
+          {
+            mobileBondDipoles.push_back({a, b, d.magnitude});
+            continue;
+          }
+          ++dipoleOffsets[a + 1];
+          dipoleReach = std::max(dipoleReach, 0.5 * length);
+          bondDipoles.push_back({atoms[a].position + 0.5 * bond, (d.magnitude / length) * bond, a, b});
+        }
+  }
+  std::ranges::stable_sort(bondDipoles, {}, &BondDipoleSite::a);
+  std::partial_sum(dipoleOffsets.begin(), dipoleOffsets.end(), dipoleOffsets.begin());
 }
 
 void Framework::readGroups(const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data)
 {
   groups.clear();
+  dipoleAtomMap.clear();
   atomGroupIds.clear();
   mixed = false;
   fixedAtomCount = 0;
@@ -552,6 +614,7 @@ void Framework::readGroups(const nlohmann::basic_json<nlohmann::raspa_map> &pars
   // Reorder atoms to [Fixed | Rigid-group atoms | Flexible] and remap group atom indices.
   std::vector<Atom> reordered;
   reordered.reserve(numberOfAtoms);
+  dipoleAtomMap.resize(numberOfAtoms);
 
   const auto appendByType = [&](FrameworkGroupType type)
   {
@@ -562,6 +625,7 @@ void Framework::readGroups(const nlohmann::basic_json<nlohmann::raspa_map> &pars
       remapped.reserve(group.atoms.size());
       for (std::size_t oldIndex : group.atoms)
       {
+        dipoleAtomMap[oldIndex] = reordered.size();
         remapped.push_back(reordered.size());
         reordered.push_back(atoms[oldIndex]);
       }
@@ -669,7 +733,9 @@ bool Framework::isInsideFixedOrRigidGroup(std::span<const std::size_t> ids) cons
   if (atomGroupIds.empty() || ids.empty()) return false;
 
   const std::size_t g = atomGroupIds[ids[0]];
-  if (!groups[g].isFixed() && !groups[g].isRigidBody()) return false;
+  if (groups[g].isFixed())
+    return std::ranges::all_of(ids, [&](std::size_t id) { return isFixedAtom(id); });
+  if (!groups[g].isRigidBody()) return false;
   for (std::size_t id : ids)
   {
     if (atomGroupIds[id] != g) return false;
@@ -738,27 +804,36 @@ void Framework::generateIntraMolecularPotentials(const ForceField& forceField)
   std::ranges::transform(improperTorsionDefinitions, std::back_inserter(improperTypes),
                          [](const auto& definition) { return torsionType(definition, "improper torsion"); });
 
-  ConnectivityTable connectivity(atoms.size());
+  // Keep the explicit representation for small definitions and programmatic pair lists.
+  const bool sparse = atoms.size() >= 128;
+  ConnectivityTable connectivity;
+  connectivity.numberOfBeads = atoms.size();
+  if (sparse)
+    connectivity.adjacency.resize(atoms.size());
+  else
+    connectivity.table.resize(atoms.size() * atoms.size());
+
   const SimulationBox superCellBox = simulationBox.scaled(numberOfUnitCells);
-  for (std::size_t i = 0; i < atoms.size(); ++i)
+  std::vector<double> radii;
+  radii.reserve(atoms.size());
+  for (const Atom& atom : atoms)
   {
-    const std::size_t typeA = static_cast<std::size_t>(atoms[i].type);
-    const std::size_t atomicNumberA = forceField.pseudoAtoms.at(typeA).atomicNumber;
-    const double radiusA = PredefinedElements::predefinedElements.at(atomicNumberA)._covalentRadius;
-    for (std::size_t j = i + 1; j < atoms.size(); ++j)
-    {
-      const std::size_t typeB = static_cast<std::size_t>(atoms[j].type);
-      const std::size_t atomicNumberB = forceField.pseudoAtoms.at(typeB).atomicNumber;
-      const double radiusB = PredefinedElements::predefinedElements.at(atomicNumberB)._covalentRadius;
-      const double cutoff = radiusA + radiusB + 0.56;
-      const double3 dr = superCellBox.applyPeriodicBoundaryConditions(atoms[i].position - atoms[j].position);
-      if (double3::dot(dr, dr) < cutoff * cutoff)
-      {
-        connectivity[i, j] = true;
-        connectivity[j, i] = true;
-      }
-    }
+    const auto element = forceField.pseudoAtoms.at(atom.type).atomicNumber;
+    radii.push_back(PredefinedElements::predefinedElements.at(element)._covalentRadius);
   }
+  FrameworkBins bins;
+  if (!radii.empty())
+    forEachFrameworkNeighbor(atoms, superCellBox, 2.0 * std::ranges::max(radii) + 0.56,
+      [&](std::size_t i, std::size_t j)
+      {
+        const double cutoff = radii[i] + radii[j] + 0.56;
+        const double3 dr = superCellBox.applyPeriodicBoundaryConditions(atoms[i].position - atoms[j].position);
+        if (double3::dot(dr, dr) < cutoff * cutoff)
+        {
+          connectivity[i, j] = true;
+          connectivity[j, i] = true;
+        }
+      }, bins);
 
   // Rigid groups must form a connected subgraph so they can be integrated as a single rigid body.
   for (const FrameworkGroup& group : groups)
@@ -773,8 +848,11 @@ void Framework::generateIntraMolecularPotentials(const ForceField& forceField)
     }
   }
 
+  const auto allBonds = connectivity.findAllBonds();
+  const auto allBends = connectivity.findAllBends();
+  const auto allTorsions = connectivity.findAllTorsions();
   Potentials::IntraMolecularPotentials potentials;
-  for (const std::array<std::size_t, 2>& indices : connectivity.findAllBonds())
+  for (const std::array<std::size_t, 2>& indices : allBonds)
   {
     if (isInsideFixedOrRigidGroup(indices)) continue;
     if (const std::optional<std::size_t> match = matchingDefinition(indices, bondDefinitions, atoms, "Bonds"))
@@ -782,7 +860,7 @@ void Framework::generateIntraMolecularPotentials(const ForceField& forceField)
       potentials.bonds.emplace_back(indices, bondTypes[*match], bondDefinitions[*match].parameters);
     }
   }
-  for (const std::array<std::size_t, 3>& indices : connectivity.findAllBends())
+  for (const std::array<std::size_t, 3>& indices : allBends)
   {
     if (isInsideFixedOrRigidGroup(indices)) continue;
     if (const std::optional<std::size_t> match = matchingDefinition(indices, bendDefinitions, atoms, "Bends"))
@@ -790,7 +868,7 @@ void Framework::generateIntraMolecularPotentials(const ForceField& forceField)
       potentials.bends.emplace_back(indices, bendTypes[*match], bendDefinitions[*match].parameters);
     }
   }
-  for (const std::array<std::size_t, 4>& indices : connectivity.findAllTorsions())
+  for (const std::array<std::size_t, 4>& indices : allTorsions)
   {
     if (isInsideFixedOrRigidGroup(indices)) continue;
     if (const std::optional<std::size_t> match = matchingDefinition(indices, torsionDefinitions, atoms, "Torsions"))
@@ -860,7 +938,7 @@ void Framework::generateIntraMolecularPotentials(const ForceField& forceField)
   };
 
   std::set<std::array<std::size_t, 2>> pairs12;
-  for (const std::array<std::size_t, 2>& bond : connectivity.findAllBonds())
+  for (const std::array<std::size_t, 2>& bond : allBonds)
   {
     pairs12.insert({std::min(bond[0], bond[1]), std::max(bond[0], bond[1])});
   }
@@ -871,7 +949,7 @@ void Framework::generateIntraMolecularPotentials(const ForceField& forceField)
         {std::min(bond.identifiers[0], bond.identifiers[1]), std::max(bond.identifiers[0], bond.identifiers[1])});
   }
   std::set<std::array<std::size_t, 2>> pairs13;
-  for (const std::array<std::size_t, 3>& bend : connectivity.findAllBends())
+  for (const std::array<std::size_t, 3>& bend : allBends)
   {
     const std::array<std::size_t, 2> pair{std::min(bend[0], bend[2]), std::max(bend[0], bend[2])};
     if (!pairs12.contains(pair)) pairs13.insert(pair);
@@ -884,17 +962,49 @@ void Framework::generateIntraMolecularPotentials(const ForceField& forceField)
     definedBendPairs.insert(pair);
   }
   std::set<std::array<std::size_t, 2>> pairs14;
-  for (const std::array<std::size_t, 4>& torsion : connectivity.findAllTorsions())
+  for (const std::array<std::size_t, 4>& torsion : allTorsions)
   {
     const std::array<std::size_t, 2> pair{std::min(torsion[0], torsion[3]), std::max(torsion[0], torsion[3])};
     if (!pairs12.contains(pair) && !pairs13.contains(pair)) pairs14.insert(pair);
   }
 
-  // The nonbonded pairs of a rigid framework are never evaluated (its intramolecular energy, gradient, Hessian and
-  // force constants, and the replication of the list, all return at once for a rigid framework): building them took
-  // O(N^2) time and memory on the supercell, and they were checkpointed with it. A framework made flexible afterwards
-  // (the input's 'FrameworkType') regenerates its potentials.
-  for (std::size_t i = 0; !rigid && i + 1 < atoms.size(); ++i)
+  // Rigid hosts need no intraframework pairs. Large flexible hosts retain only
+  // exceptions to the ordinary cutoff interactions. Pairs within a fixed group are skipped
+  // at evaluation time so even a large frozen region costs no pair storage.
+  if (!rigid && sparse)
+  {
+    std::vector<std::array<std::size_t, 2>> excluded;
+    const auto include = [&](const auto& pairs)
+    {
+      for (const auto& pair : pairs)
+        if (!isInsideFixedOrRigidGroup(pair)) excluded.push_back(pair);
+    };
+    if (excludeIntra12Interactions) include(pairs12);
+    if (excludeIntraBondInteractions) include(definedBondPairs);
+    if (excludeIntra13Interactions) include(pairs13);
+    if (excludeIntraBendInteractions) include(definedBendPairs);
+    for (const FrameworkGroup& group : groups)
+    {
+      if (!group.isRigidBody()) continue;
+      for (std::size_t i = 0; i < group.atoms.size(); ++i)
+        for (std::size_t j = i + 1; j < group.atoms.size(); ++j)
+          excluded.push_back({group.atoms[i], group.atoms[j]});
+    }
+    auto& topology = potentials.exclusions;
+    topology = IntraMolecularExclusions::fromPairs(atoms.size(), std::move(excluded));
+    if (intra14VanDerWaalsScaling != 1.0 || intra14ChargeChargeScaling != 1.0 || forceField.hasPair14Parameters())
+    {
+      std::vector<IntraMolecularExclusions::ScaledPair> scaled;
+      for (const auto& [i, j] : pairs14)
+      {
+        if (i == j || isInsideFixedOrRigidGroup(std::array{i, j}) || topology.isExcluded(i, j)) continue;
+        scaled.push_back({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j),
+                          intra14VanDerWaalsScaling, intra14ChargeChargeScaling, true});
+      }
+      topology.setScaledPairs(std::move(scaled));
+    }
+  }
+  for (std::size_t i = 0; !rigid && !sparse && i + 1 < atoms.size(); ++i)
   {
     for (std::size_t j = i + 1; j < atoms.size(); ++j)
     {
@@ -921,7 +1031,7 @@ void Framework::generateIntraMolecularPotentials(const ForceField& forceField)
   }
 
   std::map<std::array<std::size_t, 2>, int3> directedBondShifts;
-  for (const std::array<std::size_t, 2>& bond : connectivity.findAllBonds())
+  for (const std::array<std::size_t, 2>& bond : allBonds)
   {
     const int3 shift = periodicImageShift(superCellBox, atoms[bond[0]].position, atoms[bond[1]].position);
     directedBondShifts[{bond[0], bond[1]}] = shift;
@@ -994,7 +1104,7 @@ void Framework::regenerateVanDerWaalsImageList(const ForceField& forceField, con
   // table) are replicated; a programmatically assembled framework has neither. An empty generated list is not such a
   // case: in a small primitive cell every home-cell pair can be bonded (1-2 or 1-3) while the periodic images of the
   // same pairs, and of each atom with itself, are within the cutoff (returning on an empty list dropped them all).
-  if (connectivityTable.table.empty() && intraMolecularPotentials.vanDerWaals.empty()) return;
+  if (connectivityTable.empty() && intraMolecularPotentials.vanDerWaals.empty()) return;
 
   const double3 widths = box.perpendicularWidths();
   const double smallestWidth = std::min({widths.x, widths.y, widths.z});
@@ -1007,6 +1117,14 @@ void Framework::regenerateVanDerWaalsImageList(const ForceField& forceField, con
   // no longer needs it (a variable-cell minimization that grew past twice the cutoff kept the pruned list of the
   // compressed step for the rest of the run, the elastic constants, normal modes and phonons).
   FrameworkIntraMolecularImageShifts& shifts = intraMolecularImageShifts;
+  if (usesImplicitPairs())
+  {
+    // Implicit image shells follow the live coordinates. Keep the MD guard and
+    // the same nearest-image requirement as the explicit replication below.
+    shifts.vanDerWaalsReplicated = replicateVanDerWaals;
+    shifts.coulombsReplicated = replicateCoulomb;
+    if (!replicateVanDerWaals && !replicateCoulomb) return;
+  }
   if (!replicateVanDerWaals && shifts.vanDerWaalsReplicated)
   {
     intraMolecularPotentials.vanDerWaals = shifts.unreplicatedVanDerWaals;
@@ -1034,6 +1152,8 @@ void Framework::regenerateVanDerWaalsImageList(const ForceField& forceField, con
         name));
   }
 
+  if (usesImplicitPairs()) return;
+
   const double cutOffSquared = cutOffFrameworkVDW * cutOffFrameworkVDW;
   const double cutOffCoulombSquared = cutOffCoulomb * cutOffCoulomb;
 
@@ -1042,7 +1162,7 @@ void Framework::regenerateVanDerWaalsImageList(const ForceField& forceField, con
   std::set<std::array<std::size_t, 2>> pairs12;
   std::set<std::array<std::size_t, 2>> pairs13;
   std::set<std::array<std::size_t, 2>> pairs14;
-  if (!connectivityTable.table.empty())
+  if (!connectivityTable.empty())
   {
     for (const std::array<std::size_t, 2>& bond : connectivityTable.findAllBonds())
     {
@@ -1214,7 +1334,7 @@ std::vector<std::array<int3, 2>> Framework::nonBondedPairImages(bool coulombs, c
 
 bool Framework::bondedPathsAreShorterThanHalfTheCell(const SimulationBox& box) const
 {
-  if (connectivityTable.table.empty()) return true;
+  if (connectivityTable.empty()) return true;
   const double3 widths = box.perpendicularWidths();
   const double halfSmallestWidth = 0.5 * std::min({widths.x, widths.y, widths.z});
   const double halfSmallestWidthSquared = halfSmallestWidth * halfSmallestWidth;
@@ -1257,7 +1377,7 @@ bool Framework::bondedPathsAreShorterThanHalfTheCell(const SimulationBox& box) c
 
 bool Framework::bondedPartnersAreNearestImages(const SimulationBox& box) const
 {
-  if (connectivityTable.table.empty()) return true;
+  if (connectivityTable.empty()) return true;
   const auto bondVector = [&](std::size_t from, std::size_t to)
   { return box.applyPeriodicBoundaryConditions(atoms[to].position - atoms[from].position); };
   // the end of a path along the bonds against the nearest image of its last atom
@@ -1523,6 +1643,8 @@ std::string Framework::printStatus(const ForceField& forceField) const
   {
     std::print(stream, "    framework type: Flexible\n");
   }
+  if (!bondDipoles.empty()) std::print(stream, "    fixed bond dipoles: {}\n", bondDipoles.size());
+  if (!mobileBondDipoles.empty()) std::print(stream, "    mobile bond dipoles: {}\n", mobileBondDipoles.size());
   std::print(stream, "    number of bonds: {}\n", intraMolecularPotentials.bonds.size());
   printPotentialSummaries(stream, intraMolecularPotentials.bonds, atoms, forceField);
   std::print(stream, "\n");
@@ -1542,15 +1664,24 @@ std::string Framework::printStatus(const ForceField& forceField) const
   printPotentialSummaries(stream, intraMolecularPotentials.improperTorsions, atoms, forceField, true);
   std::print(stream, "\n");
 
-  std::print(stream, "    number of intra-framework Van der Waals potentials: {}\n",
-             intraMolecularPotentials.vanDerWaals.size());
-  printPotentialSummaries(stream, intraMolecularPotentials.vanDerWaals, atoms, forceField);
-  std::print(stream, "\n");
+  if (usesImplicitPairs())
+  {
+    const auto& topology = intraMolecularPotentials.exclusions;
+    std::print(stream, "    implicit intra-framework cutoff pairs ({} exclusions, {} special pairs)\n\n",
+               topology.pairs.size(), topology.scaledPairs.size());
+  }
+  else
+  {
+    std::print(stream, "    number of intra-framework Van der Waals potentials: {}\n",
+               intraMolecularPotentials.vanDerWaals.size());
+    printPotentialSummaries(stream, intraMolecularPotentials.vanDerWaals, atoms, forceField);
+    std::print(stream, "\n");
 
-  std::print(stream, "    number of intra-framework Coulomb potentials: {}\n",
-             intraMolecularPotentials.coulombs.size());
-  printPotentialSummaries(stream, intraMolecularPotentials.coulombs, atoms, forceField);
-  std::print(stream, "\n");
+    std::print(stream, "    number of intra-framework Coulomb potentials: {}\n",
+               intraMolecularPotentials.coulombs.size());
+    printPotentialSummaries(stream, intraMolecularPotentials.coulombs, atoms, forceField);
+    std::print(stream, "\n");
+  }
 
   return stream.str();
 }
@@ -1563,6 +1694,7 @@ nlohmann::json Framework::jsonStatus() const
   status["mass"] = mass;
 
   // TODO I feel that the masses, positions and charges belong in the hdf5.
+  if (!bondDipoleDefinitions.empty()) status["n_bond_dipoles"] = bondDipoles.size() + mobileBondDipoles.size();
   status["n_bonds"] = intraMolecularPotentials.bonds.size();
 
   std::vector<std::string> bondTypes(intraMolecularPotentials.bonds.size());
@@ -1574,8 +1706,17 @@ nlohmann::json Framework::jsonStatus() const
   status["n_bends"] = intraMolecularPotentials.bends.size();
   status["n_torsions"] = intraMolecularPotentials.torsions.size();
   status["n_improper_torsions"] = intraMolecularPotentials.improperTorsions.size();
-  status["n_intra_vdw"] = intraMolecularPotentials.vanDerWaals.size();
-  status["n_intra_coulomb"] = intraMolecularPotentials.coulombs.size();
+  if (usesImplicitPairs())
+  {
+    status["implicit_intra_pairs"] = true;
+    status["n_intra_exclusions"] = intraMolecularPotentials.exclusions.pairs.size();
+    status["n_intra_special_pairs"] = intraMolecularPotentials.exclusions.scaledPairs.size();
+  }
+  else
+  {
+    status["n_intra_vdw"] = intraMolecularPotentials.vanDerWaals.size();
+    status["n_intra_coulomb"] = intraMolecularPotentials.coulombs.size();
+  }
 
   return status;
 }
@@ -1697,6 +1838,8 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Framew
   writeDefinitions(archive, c.bendDefinitions);
   writeDefinitions(archive, c.torsionDefinitions);
   writeDefinitions(archive, c.improperTorsionDefinitions);
+  archive << c.bondDipoleDefinitions;
+  archive << c.dipoleAtomMap;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -1774,6 +1917,23 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, Framework& c
   readDefinitions(archive, c.bendDefinitions);
   readDefinitions(archive, c.torsionDefinitions);
   readDefinitions(archive, c.improperTorsionDefinitions);
+  std::vector<BondDipoleDefinition> definitions;
+  c.dipoleAtomMap.clear();
+  if (versionNumber >= 2) archive >> definitions >> c.dipoleAtomMap;
+  if (c.isMixed() && !definitions.empty() && c.dipoleAtomMap.empty())
+    throw std::runtime_error("Missing dipole atom map in mixed framework restart");
+  if (!c.dipoleAtomMap.empty())
+  {
+    // Both endpoints are dereferenced when the fixed-site cache is rebuilt.
+    if (c.dipoleAtomMap.size() != c.atoms.size()) throw std::runtime_error("Invalid dipole atom map size in restart");
+    std::vector<bool> seen(c.atoms.size());
+    for (auto index : c.dipoleAtomMap)
+    {
+      if (index >= seen.size() || seen[index]) throw std::runtime_error("Invalid dipole atom permutation in restart");
+      seen[index] = true;
+    }
+  }
+  c.setBondDipoles(std::move(definitions));
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

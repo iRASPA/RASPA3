@@ -619,7 +619,8 @@ RunningEnergy Potentials::IntraMolecularPotentials::computeInternalIntraVanDerWa
 }
 
 RunningEnergy Potentials::IntraMolecularPotentials::computeInternalIntraCoulombEnergies(
-    const ForceField &forceField, const SimulationBox &simulationBox, const std::span<const Atom> atoms) const
+    const ForceField& forceField, const SimulationBox& simulationBox, const std::span<const Atom> atoms,
+    std::optional<double> uniformScaling) const
 {
   RunningEnergy energies;
   if (!forceField.useCharge) return energies;
@@ -629,12 +630,12 @@ RunningEnergy Potentials::IntraMolecularPotentials::computeInternalIntraCoulombE
       {
         const double3 dr = simulationBox.applyPeriodicBoundaryConditions(atoms[A].position - atoms[B].position);
         const double r = std::sqrt(double3::dot(dr, dr));
-        const Potentials::PairDerivatives<0> factors =
-            Potentials::intraMolecularCoulomb<0>(forceField, scaling, atoms[A].scalingCoulomb, atoms[B].scalingCoulomb,
-                                                 r, atoms[A].charge, atoms[B].charge);
+        const double scaleA = uniformScaling.value_or(atoms[A].scalingCoulomb);
+        const double scaleB = uniformScaling.value_or(atoms[B].scalingCoulomb);
+        const Potentials::PairDerivatives<0> factors = Potentials::intraMolecularCoulomb<0>(
+            forceField, scaling, scaleA, scaleB, r, atoms[A].charge, atoms[B].charge);
         energies.intraCoul += factors.energy;
-        energies.addDudlambdaEwald(atoms[A].groupId, atoms[B].groupId, atoms[A].scalingCoulomb,
-                                   atoms[B].scalingCoulomb, factors.dUdlambda);
+        energies.addDudlambdaEwald(atoms[A].groupId, atoms[B].groupId, scaleA, scaleB, factors.dUdlambda);
       });
 
   return energies;

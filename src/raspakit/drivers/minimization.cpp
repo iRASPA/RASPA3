@@ -262,7 +262,7 @@ bool reduceSystemToPrimitiveFramework(System& system, double symmetryPrecision)
       const auto pathCounts = [](const Framework& f) -> std::array<std::size_t, 3>
       {
         std::array<std::size_t, 3> counts{};
-        if (f.connectivityTable.table.empty()) return counts;
+        if (f.connectivityTable.empty()) return counts;
         std::vector<std::size_t> degree(f.atoms.size());
         for (std::size_t atom = 0; atom < f.atoms.size(); ++atom)
         {
