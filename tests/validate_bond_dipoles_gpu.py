@@ -27,9 +27,9 @@ def commands(args):
              "--max-drift", "0.001"]
     # The same bulk system must work with and without induced moments, with
     # no permanent dipoles to activate the field kernels on its behalf.
-    yield bench + ["--charges-only", "--induction", "both", "--molecules", "64",
+    yield bench + ["--charges-only", "--direct-polarization", "both", "--molecules", "64",
                    "--steps", "800", "--restart", "--repeats", "5"], 2
-    bench += ["--induction", "on"]
+    bench += ["--direct-polarization", "on"]
     mobile = bench + ["--flexible-irmof"]
     for field, framework, guest in [("ewald", "9", "8.5"), ("real", "8.5", "7.5"), ("none", "7.5", "9")]:
         model = mobile + ["--scaled-14", "--guest-field", field, "--framework-cutoff", framework,
@@ -82,8 +82,10 @@ def main():
         rows = [json.loads(line) for line in result.stdout.splitlines()]
         if len(rows) != expected or any(r["device"] != args.device for r in rows):
             raise RuntimeError("Missing or unexpected benchmark output")
-        if "--charges-only" in cmd and [(r["guest_dipoles"], r["induction"]) for r in rows] != [(0, False), (0, True)]:
-            raise RuntimeError("Missing bulk charge control or polarized trajectory")
+        if "--charges-only" in cmd:
+            controls = [(r["guest_dipoles"], r["direct_polarization"]) for r in rows]
+            if controls != [(0, False), (0, True)]:
+                raise RuntimeError("Missing bulk charge control or polarized trajectory")
         if "--stability" in cmd and [r["ensemble"] for r in rows] != ["NVE", "NVT", "NPT", "NPTPR"]:
             raise RuntimeError("Incomplete stability sweep")
         for row in rows:

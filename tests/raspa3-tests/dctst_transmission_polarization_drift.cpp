@@ -156,7 +156,7 @@ TEST(BondDipoles, DcTSTTransmissionConservesPolarizedEnergy)
   ASSERT_TRUE(reader.systems.front().hasBondDipoles());
   ASSERT_TRUE(reader.systems.front().forceField.useEwaldGuestPolarization);
 
-  // Use charged, polarizable CO2 so both the constrained moves and the NVE trajectories exercise induction.
+  // Use charged, polarizable CO2 so both the constrained moves and the NVE trajectories exercise direct polarization.
   auto ff = ForceField::makeZeoliteForceField(12.0, true, false, true);
   ff.computePolarization = ff.useEwaldGuestPolarization = true;
   ff.omitInterPolarization = false;

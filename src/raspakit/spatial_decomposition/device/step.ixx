@@ -336,7 +336,7 @@ export class DeviceStep
   {
     std::uint32_t pairOffset{}, termOffset{}, atomEnd{};
     std::size_t retypeEnd{};
-    std::size_t pairBlocks{}, termBlocks{}, inductionBlocks{};
+    std::size_t pairBlocks{}, termBlocks{}, directPolarizationBlocks{};
     std::size_t lanes{}, atomGroups{}, dipoleGroups{};
   };
   struct SampleBatch
@@ -345,8 +345,8 @@ export class DeviceStep
     std::size_t atomGroups{}, dipoleGroups{}, lanes{}, localBytes{};
   };
   std::vector<SampleBatch> sampleBatches{};
-  std::uint32_t inductionStart{};
-  std::size_t inductionGroups{}, inductionLanes{};
+  std::uint32_t directPolarizationStart{};
+  std::size_t directPolarizationGroups{}, directPolarizationLanes{};
   std::vector<SampleRow> sampleRows{};
   DeviceBufferOwner samplePairBuffer{}, sampleSumBuffer{}, speciesBuffer{};
   std::vector<float> samplePartials{};

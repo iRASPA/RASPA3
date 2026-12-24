@@ -358,10 +358,10 @@ DEVICE_FUNCTION void dipoleOuter(PRIVATE float* acc, float3 r, float3 g)
   acc[8] += r.z*g.x; acc[9] += r.z*g.y; acc[10] += r.z*g.z;
 }
 
-DEVICE_FUNCTION float3 inductionField(float3 r, uint a, uint i, uint j, bool exclusion, uint count,
-                                      GLOBAL const float4* position, GLOBAL const uint* slots,
-                                      GLOBAL const float4* sites, GLOBAL const float4* relative,
-                                      GLOBAL const DipoleBond* bonds, CONSTANT const BondedParameters* p)
+DEVICE_FUNCTION float3 directPolarizationField(float3 r, uint a, uint i, uint j, bool exclusion, uint count,
+                                               GLOBAL const float4* position, GLOBAL const uint* slots,
+                                               GLOBAL const float4* sites, GLOBAL const float4* relative,
+                                               GLOBAL const DipoleBond* bonds, CONSTANT const BondedParameters* p)
 {
   const float4 source = j < count ? sites[2*j] : position[slots[j-count]];
   const float3 dr = siteDisplacement(r, relative[a].xyz, source.xyz, exclusion, j, count, relative, bonds, p);
@@ -374,14 +374,14 @@ DEVICE_FUNCTION float3 inductionField(float3 r, uint a, uint i, uint j, bool exc
 
 // Sample only the guest part of -m.E/2, plus the total retained by the field solve.
 // The remaining field belongs to the framework, including its fixed potential.
-KERNEL void sampleInduction(GLOBAL const float4* position, GLOBAL const uint* slots,
-                            CONSTANT const BondedParameters* p, GLOBAL const float4* sites,
-                            GLOBAL const uint* offsets, GLOBAL const uint* neighbors,
-                            GLOBAL const float4* induced, VALUE_ARG(uint, count), VALUE_ARG(uint, atoms),
-                            GLOBAL const float4* relative, GLOBAL const DipoleBond* bonds,
-                            VALUE_ARG(uint, reciprocalSources), VALUE_ARG(uint, polarize),
-                            GLOBAL const uint* species, VALUE_ARG(uint, start), VALUE_ARG(uint, columns),
-                            GLOBAL float* output, LOCAL_ARG(float, bins) KERNEL_INDEX_ARGS)
+KERNEL void sampleDirectPolarization(GLOBAL const float4* position, GLOBAL const uint* slots,
+                                     CONSTANT const BondedParameters* p, GLOBAL const float4* sites,
+                                     GLOBAL const uint* offsets, GLOBAL const uint* neighbors,
+                                     GLOBAL const float4* induced, VALUE_ARG(uint, count), VALUE_ARG(uint, atoms),
+                                     GLOBAL const float4* relative, GLOBAL const DipoleBond* bonds,
+                                     VALUE_ARG(uint, reciprocalSources), VALUE_ARG(uint, polarize),
+                                     GLOBAL const uint* species, VALUE_ARG(uint, start), VALUE_ARG(uint, columns),
+                                     GLOBAL float* output, LOCAL_ARG(float, bins) KERNEL_INDEX_ARGS)
 {
   LOCAL_ARG_BIND(float, bins);
   GLOBAL const uint* desc = species + start + 3u * GROUP_ID();
@@ -400,7 +400,8 @@ KERNEL void sampleInduction(GLOBAL const float4* position, GLOBAL const uint* sl
         const bool exclusion = (tagged & 0x80000000u) != 0u;
         if ((exclusion && reciprocalSources != 1u) || (j < count ? bonds[j].framework != 0u : j-count >= atoms)) continue;
         const uint source = species[j < count ? bonds[j].a : j-count];
-        const float3 e = inductionField(r, a, i, j, exclusion, count, position, slots, sites, relative, bonds, p);
+        const float3 e = directPolarizationField(r, a, i, j, exclusion, count, position, slots,
+                                                  sites, relative, bonds, p);
         bins[source*lanes + lid] -= 0.5f * dot(m.xyz, e);
       }
     }
@@ -416,16 +417,16 @@ KERNEL void sampleInduction(GLOBAL const float4* position, GLOBAL const uint* sl
 
 // Combine the permanent mesh field, primary exclusions and the real-space field
 // before applying alpha, including at neutral polarizable sites.
-KERNEL void dipoleInduction(GLOBAL const float4* RESTRICT position, GLOBAL const uint* RESTRICT slots,
-                            CONSTANT const BondedParameters* p, GLOBAL const float4* RESTRICT sites,
-                            GLOBAL const uint* RESTRICT offsets, GLOBAL const uint* RESTRICT neighbors,
-                            GLOBAL const float* RESTRICT alpha, GLOBAL float4* RESTRICT induced,
-                            VALUE_ARG(uint, count), VALUE_ARG(uint, atoms), GLOBAL const float4* RESTRICT relative,
-                            GLOBAL const DipoleBond* RESTRICT bonds, GLOBAL float4* RESTRICT probes,
-                            GLOBAL float4* RESTRICT probeGradients, VALUE_ARG(uint, reciprocalSources),
-                            VALUE_ARG(int, nx), VALUE_ARG(int, ny), VALUE_ARG(int, nz),
-                            GLOBAL const float4* RESTRICT host, VALUE_ARG(uint, hostCount),
-                            VALUE_ARG(uint, polarize), GLOBAL float4* RESTRICT force KERNEL_INDEX_ARGS)
+KERNEL void computeDirectPolarization(GLOBAL const float4* RESTRICT position, GLOBAL const uint* RESTRICT slots,
+                                      CONSTANT const BondedParameters* p, GLOBAL const float4* RESTRICT sites,
+                                      GLOBAL const uint* RESTRICT offsets, GLOBAL const uint* RESTRICT neighbors,
+                                      GLOBAL const float* RESTRICT alpha, GLOBAL float4* RESTRICT induced,
+                                      VALUE_ARG(uint, count), VALUE_ARG(uint, atoms), GLOBAL const float4* RESTRICT relative,
+                                      GLOBAL const DipoleBond* RESTRICT bonds, GLOBAL float4* RESTRICT probes,
+                                      GLOBAL float4* RESTRICT probeGradients, VALUE_ARG(uint, reciprocalSources),
+                                      VALUE_ARG(int, nx), VALUE_ARG(int, ny), VALUE_ARG(int, nz),
+                                      GLOBAL const float4* RESTRICT host, VALUE_ARG(uint, hostCount),
+                                      VALUE_ARG(uint, polarize), GLOBAL float4* RESTRICT force KERNEL_INDEX_ARGS)
 {
   // Split long real-space probe rows just like force rows. Inactive
   // lanes participate in the barrier, and only the leader writes a site.
@@ -442,7 +443,7 @@ KERNEL void dipoleInduction(GLOBAL const float4* RESTRICT position, GLOBAL const
       const bool exclusion = (tagged & 0x80000000u) != 0u;
       if (exclusion && reciprocalSources != 1u) continue;
       if (polarize == 2u && (j < count ? !bonds[j].framework : j-count < atoms)) continue;
-      e += inductionField(r, a, i, j, exclusion, count, position, slots, sites, relative, bonds, p);
+      e += directPolarizationField(r, a, i, j, exclusion, count, position, slots, sites, relative, bonds, p);
     }
   }
   fields[lid] = e;
@@ -735,7 +736,7 @@ KERNEL void dipoleGather(GLOBAL const uint* RESTRICT slots, GLOBAL const uint* R
 
 // A fixed host is an external potential. Its reciprocal mesh is immutable, independent of the
 // guest FFT, so the framework self energy never enters the reduction. One thread per guest site.
-// mode 1 gathers the host field before induction. Modes 0 and 2 differentiate at fixed moments.
+// mode 1 gathers the host field before direct polarization. Modes 0 and 2 differentiate at fixed moments.
 const char* const deviceKernelFrameworkSource = R"CLC(
 KERNEL void frameworkPairs(GLOBAL const float4* RESTRICT position, GLOBAL const uint* RESTRICT slots,
                            GLOBAL const float4* RESTRICT sites, CONSTANT const BondedParameters* p,

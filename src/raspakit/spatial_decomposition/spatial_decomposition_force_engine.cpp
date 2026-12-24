@@ -238,7 +238,7 @@ static void validateMeshSystem(const System& system, const SpatialDecompositionS
   // Even a fixed, charge-only host needs second spline derivatives for the force on an induced guest moment.
   if (settings.interpolationOrder < 4 &&
       (system.hasBondDipoles() || system.usesLivePolarization() || system.usesMeshFramework()))
-    throw std::runtime_error("BondDipoles or reciprocal induction requires PPPMInterpolationOrder >= 4 for continuous mesh forces");
+    throw std::runtime_error("BondDipoles and direct polarization on the mesh require PPPMInterpolationOrder >= 4");
 }
 
 void SpatialDecompositionForceEngine::validateLayout(const System& system) const
@@ -1634,7 +1634,7 @@ void SpatialDecompositionForceEngine::sampleBulkEnergy(System& system, const Run
     inter.VanDerWaalsTailCorrection.energy = base.tail;
     inter.CoulombicReal.energy = base.moleculeMoleculeCharge + (base.intraCoul - intra.intraCoul);
     inter.CoulombicFourier.energy = base.ewald_fourier + base.ewald_self + base.ewald_exclusion;
-    inter.induction = inter.inductionTotal = base.polarization;
+    inter.directPolarization = inter.directPolarizationTotal = base.polarization;
     status.sumTotal();
     return;
   }
@@ -1717,7 +1717,7 @@ void SpatialDecompositionForceEngine::sampleBulkEnergy(System& system, const Run
       fields[i].resize(atoms.size());
       sampleRealField(system, ranges[i], sites[i], fields[i]);
       if (ff.useEwaldGuestPolarization)
-        BD::inductionExclusions(ff, system.components, ranges[i], std::span(fields[i]).subspan(begin, length));
+        BD::directPolarizationExclusions(ff, system.components, ranges[i], std::span(fields[i]).subspan(begin, length));
     }
   }
   if (useMesh)
@@ -1736,7 +1736,7 @@ void SpatialDecompositionForceEngine::sampleBulkEnergy(System& system, const Run
         status.componentEnergy(i, j).CoulombicFourier.energy +=
             reciprocal[i * n + j] + ion * system.netChargePerComponent[i] * system.netChargePerComponent[j];
   }
-  // Induction is directed. Contract each source field with the moment induced by all sources.
+  // Direct polarization shares depend on the target. Contract each source field with the moment induced by all sources.
   if (!fields.empty())
     for (std::size_t a = 0; a < atoms.size(); ++a)
     {
@@ -1747,10 +1747,10 @@ void SpatialDecompositionForceEngine::sampleBulkEnergy(System& system, const Run
       for (const auto& field : fields)
         if (!field.empty()) total += field[a];
       const double3 mu = alpha * total;
-      status.componentEnergy(target, target).inductionTotal -= 0.5 * double3::dot(mu, total);
+      status.componentEnergy(target, target).directPolarizationTotal -= 0.5 * double3::dot(mu, total);
       for (std::size_t source = 0; source < n; ++source)
         if (!fields[source].empty())
-          status.componentEnergy(target, source).induction -= 0.5 * double3::dot(mu, fields[source][a]);
+          status.componentEnergy(target, source).directPolarization -= 0.5 * double3::dot(mu, fields[source][a]);
     }
   status.sumTotal();
 }
@@ -1764,7 +1764,7 @@ void SpatialDecompositionForceEngine::prepareComponentSampling(const System& sys
     componentSample.reset();
   };
   if (!deviceBonded || (!deviceMesh && system.forceField.useCharge) || polymerHostFallback) return disable();
-  const bool induction = system.forceField.computePolarization &&
+  const bool directPolarization = system.forceField.computePolarization &&
                          (system.framework || !system.forceField.omitInterPolarization);
   if (!devicePolymer && !system.framework && system.components.size() == 1 &&
       !system.components.front().intraMolecularPotentials.exclusions.numberOfNonExcludedPairs())
@@ -1816,7 +1816,7 @@ void SpatialDecompositionForceEngine::prepareComponentSampling(const System& sys
     }
     sample.ids.push_back(id);
     const bool target =
-        induction && std::ranges::any_of(guests, [&](const Atom& atom)
+        directPolarization && std::ranges::any_of(guests, [&](const Atom& atom)
                                          { return Interactions::scaledPolarizability(ff, atom, 1.0) != 0.0; });
     sample.ranges.push_back({static_cast<std::uint32_t>(first), static_cast<std::uint32_t>(n),
                              static_cast<std::uint32_t>(firstBond), static_cast<std::uint32_t>(bonds),
@@ -1841,7 +1841,7 @@ void SpatialDecompositionForceEngine::prepareComponentSampling(const System& sys
   {
     sample.energy[i].reciprocal.resize(i + 1);
     sample.energy[i].pairs.resize(i + 4);
-    if (sample.ranges[i].polarizable) sample.energy[i].induction.resize(size);
+    if (sample.ranges[i].polarizable) sample.energy[i].directPolarization.resize(size);
   }
   devicePairs.prepareGuestSampling(sample.ranges, sample.samplePairs);
   componentSample = std::move(sample);
@@ -1898,7 +1898,7 @@ void SpatialDecompositionForceEngine::sampleComponentEnergy(const System& system
       status.componentEnergy(b, a) = pair;
     }
   }
-  // Directed induction shares are assigned after the symmetric permanent
+  // Direct polarization shares by target are assigned after the symmetric permanent
   // matrix. The framework supplies the rest of each target's field. In bulk
   // close the roundoff residual on the target's own diagonal.
   for (std::size_t i = 0; i < size; ++i)
@@ -1906,17 +1906,17 @@ void SpatialDecompositionForceEngine::sampleComponentEnergy(const System& system
     const auto a = sample.ids[i];
     const auto& row = sample.energy[i];
     auto& gg = status.componentEnergy(a, a);
-    gg.inductionTotal = size == 1 ? e.polarization : row.inductionTotal;
-    double remainder = gg.inductionTotal;
-    for (std::size_t j = 0; j < row.induction.size(); ++j)
+    gg.directPolarizationTotal = size == 1 ? e.polarization : row.directPolarizationTotal;
+    double remainder = gg.directPolarizationTotal;
+    for (std::size_t j = 0; j < row.directPolarization.size(); ++j)
     {
-      status.componentEnergy(a, sample.ids[j]).induction = row.induction[j];
-      remainder -= row.induction[j];
+      status.componentEnergy(a, sample.ids[j]).directPolarization = row.directPolarization[j];
+      remainder -= row.directPolarization[j];
     }
     if (system.framework)
-      status.frameworkComponentEnergy(0, a).induction = remainder;
+      status.frameworkComponentEnergy(0, a).directPolarization = remainder;
     else
-      gg.induction += remainder;
+      gg.directPolarization += remainder;
   }
   // The matrix includes the original pairs. Reduce link changes on the changed terms only.
   // Independent pair sums differ in erfc accuracy and reduction order even at zero conversion.
@@ -3167,13 +3167,13 @@ RunningEnergy SpatialDecompositionForceEngine::dipolePairs(System& system, doubl
         probes[i].position = double3(pppm.meshSize()) * double3::fract(box.inverseCell * atoms[i].position);
         field[i] = -(back * pppm.interpolateDipole(probes[i]).moment);
       }
-      BD::inductionExclusions(ff, system.components, atoms, field);
+      BD::directPolarizationExclusions(ff, system.components, atoms, field);
     }
-    energy.polarization = BD::inductionGradient(ff, box, atoms, dynamics, {}, dipoles, {}, field, {},
-                                                virialRequested ? &virial : nullptr);
+    energy.polarization = BD::directPolarizationGradient(ff, box, atoms, dynamics, {}, dipoles, {}, field, {},
+                                                         virialRequested ? &virial : nullptr);
     if (ff.useEwaldGuestPolarization)
     {
-      BD::inductionExclusions(ff, system.components, atoms, field, {}, dynamics);
+      BD::directPolarizationExclusions(ff, system.components, atoms, field, {}, dynamics);
       // Differentiate the permanent potential at the probe, holding its Cartesian moment fixed.
       for (std::size_t i = 0; i < atoms.size(); ++i)
       {
@@ -3389,7 +3389,7 @@ void SpatialDecompositionForceEngine::scatterPhase(std::size_t thread, System& s
       else
       {
         dynamics[original].gradient += gradient + gatherTermGradient(original, s);
-        // Reuse the split reduction for the later host dipole and induction pass.
+        // Reuse the split reduction for the later host dipole and direct polarization pass.
         if (hostDipolePairs) atomCenterOfMass[original] = splitCenter[s];
         addOuterProduct(correction, atoms[original].position - splitCenter[s], gradient);
       }

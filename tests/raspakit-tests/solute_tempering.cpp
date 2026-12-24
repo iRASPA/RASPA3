@@ -473,7 +473,7 @@ TEST(solute_tempering, solute_hamiltonian_change_matches_rescaled_system_energy)
   EXPECT_NEAR(logR.value(), 0.0, 1e-8);
 }
 
-TEST(solute_tempering, dipole_and_induction_exchange_matches_full_hamiltonians)
+TEST(solute_tempering, dipole_and_direct_polarization_exchange_matches_full_hamiltonians)
 {
   for (const int mode : {0, 1, 2})
     for (const int bonds : {0, 1, 2, 3})

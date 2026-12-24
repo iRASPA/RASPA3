@@ -80,7 +80,7 @@ bool CBMC::DeviceGrowEnvironment::supportsForceField(const ForceField& forceFiel
     return false;
   }
   // The device proposes with short-range pairs. The host correction callback adds
-  // bond dipoles and induction to each complete trial before selection.
+  // bond dipoles and direct polarization to each complete trial before selection.
   return true;
 }
 

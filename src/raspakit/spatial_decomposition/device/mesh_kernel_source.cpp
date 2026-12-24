@@ -225,7 +225,7 @@ KERNEL void spreadGuestProbes(GLOBAL const float4* probes, CONSTANT const MeshPa
 #endif
 
 // Modes 0/1 set/add the permanent dipole gradients. Mode 2 saves all six independent
-// curvatures until induction has determined the moment. The unused moment slot holds xy,xz,yz.
+// curvatures until direct polarization has determined the moment. The unused moment slot holds xy,xz,yz.
 MESH_GATHER void interpolateSite(GLOBAL float4* sites, CONSTANT const MeshParameters* p,
                                      GLOBAL const float* potential, GLOBAL float4* gradients,
                                      uint site, uint mode, uint fixedStart, GLOBAL float2* weights, uint stride)
@@ -645,7 +645,7 @@ DEVICE_FUNCTION void reducePartials(LOCAL float* scratch, uint count, GLOBAL flo
     const float previous = subtractFixed && lid < 7u ? partials[group * count + lid] : 0.0f;
     partials[group * count + lid] = scratch[lid * groupSize] - previous;
   }
-  // The induction energy is already -m.E/2 on the probes. Only the six strain terms are additive.
+  // The direct polarization energy is already -m.E/2 on the probes. Only the six strain terms are additive.
   if (reaction && lid < count) partials[group * INFLUENCE_PARTIALS + 1u + lid] += scratch[lid * groupSize];
 }
 
@@ -767,12 +767,12 @@ void applyInfluence(GLOBAL float2* RESTRICT data, GLOBAL const float* RESTRICT m
     // Cache the conjugate multiplicity and influence together. They change
     // with the cell or Ewald parameters, independent of the guest sources.
     if (weightMode == 1u) guestWeights[i] = weight * g;
-    // For induction or sampling, preserve F in place and send the weighted spectrum straight
+    // For direct polarization or sampling, preserve F in place and send the weighted spectrum straight
     // to the other FFT buffer. The host swaps the handles before the inverse FFT.
     if (mode == 1u || mode == 3u) permanent[i] = g * F;
     else data[i] = g * F;
     if (mode == 3u || g0 == 0.0f) continue;
-    // Remove only the fixed self-interaction. Keep the full potential and permanent field for induction.
+    // Remove only the fixed self-interaction. Keep the full potential and permanent field for direct polarization.
     float product = mode == 2u ? 2.0f * dot(permanent[i], F) : dot(F, F);
     if (correction == 2u) product -= fixedPower[i];
     if (correction == 3u)
@@ -1046,7 +1046,7 @@ KERNEL void interpolateForces(GLOBAL const float4* RESTRICT position, GLOBAL con
   if (slot < p->numberOfSlots) interpolateCharge(position, potential, p, force, slot);
 }
 
-// Guests need field derivatives before induction. Host charges need only
+// Guests need field derivatives before direct polarization. Host charges need only
 // the ordinary gradient and can be dispatched in the same grid.
 KERNEL void interpolateProbes(GLOBAL float4* RESTRICT sites, CONSTANT const MeshParameters* p,
                               GLOBAL const float* RESTRICT potential, GLOBAL float4* RESTRICT gradients,

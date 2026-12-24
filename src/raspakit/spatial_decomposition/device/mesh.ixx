@@ -69,7 +69,7 @@ export class DeviceMesh
   void setDipoles(std::span<const PPPM::Dipole> sites);
   PPPM::Dipole dipoleGradient(std::size_t i) const;
   /// Device-built sites go directly into the spread kernel. Their gradients stay on the device.
-  void setDeviceDipoles(std::size_t count, bool induction = false, bool frameworkOnly = false,
+  void setDeviceDipoles(std::size_t count, bool ewaldGuestPolarization = false, bool frameworkOnly = false,
                         std::uint32_t guestBonds = 0);
   struct GuestRange
   {
@@ -82,8 +82,8 @@ export class DeviceMesh
   struct GuestEnergy
   {
     std::vector<double> reciprocal{};
-    std::vector<double> induction{};
-    double inductionTotal{};
+    std::vector<double> directPolarization{};
+    double directPolarizationTotal{};
     std::vector<std::array<double, 2>> pairs{};
     std::array<double, 6> intra{};
     double cross{}, exclusion{};
@@ -100,7 +100,7 @@ export class DeviceMesh
   /// Remove the reciprocal energy and strain of the affinely anchored sites during cell changes.
   void setFixedSites(std::size_t first, std::size_t count, const SimulationBox& box,
                      std::span<const BondDipoleSite> bonds, bool isotropic);
-  /// Store gradient and curvature at guest atoms for the induction and charge forces.
+  /// Store gradient and curvature at guest atoms for the direct polarization and charge forces.
   void interpolateProbes(DeviceBuffer sites, DeviceBuffer gradients, DeviceBuffer position, DeviceBuffer force,
                          DeviceBuffer slots, std::uint32_t guests, std::uint32_t atoms);
   void enqueueReaction(DeviceBuffer position, DeviceBuffer force, DeviceBuffer probes, std::uint32_t count,
@@ -169,7 +169,7 @@ export class DeviceMesh
   DeviceBufferOwner dipoleBuffer{}, dipoleGradientBuffer{}, permanentSpectrum{}, frameworkSpectrum{};
   std::uint32_t firstFrameworkBond{};
   DeviceKernel probeKernel{}, inducedSpreadKernel{};
-  bool fullInduction{}, keepSpectrum{};
+  bool useEwaldGuestPolarization{}, keepSpectrum{};
   bool cacheSpline(std::uint32_t count, std::uint32_t atoms) const
   {
     const auto capacity = std::min<std::size_t>(spectrumPoints(), std::numeric_limits<std::uint32_t>::max());

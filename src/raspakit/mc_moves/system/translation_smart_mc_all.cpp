@@ -59,8 +59,8 @@ std::optional<RunningEnergy> MC_Moves::translationSmartMCMoveAll(RandomNumber &r
     return forces;
   };
 
-  // Only full Ewald includes induction in the collective drift. Acceptance always
-  // uses the full energy, including induction and any external field.
+  // Only full Ewald includes direct polarization in the collective drift. Acceptance always
+  // uses the full energy, including direct polarization and any external field.
   // 'computeTotalEnergies' also refreshes the stored Ewald structure factors and the electric field for the
   // configuration it evaluates, so those are saved for the rejection path.
   time_begin = std::chrono::steady_clock::now();

@@ -700,7 +700,7 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
     return std::nullopt;
   }
 
-  // The two substeps share a single induction energy. Use the original structure factor
+  // The two substeps share a single direct polarization energy. Use the original structure factor
   // even when the fractional rescale has already been applied to the live slots.
   const auto stagePolarization = [&](System& system, BoundaryTrial& trial, GibbsMoveKind kind, double lambda,
                                      std::span<const Atom> original, std::span<const Atom> target, const auto& originalEik)
@@ -724,9 +724,9 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
       added.append_range(useCBMC ? trial.cbmcInsert->atoms : trial.conventionalInsert.second);
       target = added;
     }
-    const double induction = trial.polarization.evaluate(system, target, original, &originalEik);
-    trial.energy.polarization += induction;
-    trial.logAcceptanceFactor -= system.beta * induction;
+    const double polarizationChange = trial.polarization.evaluate(system, target, original, &originalEik);
+    trial.energy.polarization += polarizationChange;
+    trial.logAcceptanceFactor -= system.beta * polarizationChange;
   };
   stagePolarization(systemA, boundaryA, moveKindA, lambdaNewA,
                     savedFractionalA ? std::span<const Atom>(*savedFractionalA) : fractionalMoleculeA,

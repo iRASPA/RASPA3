@@ -1237,7 +1237,7 @@ void System::accountTopologyChange()
 
 EwaldStructureFactor& System::frameworkFieldEik()
 {
-  // With full guest induction, the trial gather adds everything outside the fixed sum,
+  // With the full guest field, the trial gather adds everything outside the fixed sum,
   // including the mobile framework. Otherwise use the host sum saved by the last full evaluation.
   auto* cache = mobileFieldCache();
   if (!cache) return fixedFrameworkStoredEik;

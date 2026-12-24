@@ -17,8 +17,8 @@ export struct EnergyInter
   EnergyDuDlambda CoulombicFourier;
   EnergyDuDlambda totalInter;
   // Diagnostics only. The system polarization energy already contributes to the total.
-  double induction{};       // target row, permanent source column (host in the framework table)
-  double inductionTotal{};  // all sources, on the target diagonal only
+  double directPolarization{};       // Energy share from a permanent source to a polarizable target.
+  double directPolarizationTotal{};  // Sum over all sources, stored on the target diagonal.
 
   EnergyInter()
       : VanDerWaals(0.0, 0.0),
@@ -38,8 +38,8 @@ export struct EnergyInter
     CoulombicReal = EnergyDuDlambda(0.0, 0.0);
     CoulombicFourier = EnergyDuDlambda(0.0, 0.0);
     totalInter = EnergyDuDlambda(0.0, 0.0);
-    induction = 0.0;
-    inductionTotal = 0.0;
+    directPolarization = 0.0;
+    directPolarizationTotal = 0.0;
   }
 
   void sumTotal() { totalInter = VanDerWaals + VanDerWaalsTailCorrection + CoulombicReal + CoulombicFourier; }
@@ -56,8 +56,8 @@ export struct EnergyInter
     this->CoulombicReal += b.CoulombicReal;
     this->CoulombicFourier += b.CoulombicFourier;
     this->totalInter += b.totalInter;
-    this->induction += b.induction;
-    this->inductionTotal += b.inductionTotal;
+    this->directPolarization += b.directPolarization;
+    this->directPolarizationTotal += b.directPolarizationTotal;
     return *this;
   }
 
@@ -68,8 +68,8 @@ export struct EnergyInter
     this->CoulombicReal -= b.CoulombicReal;
     this->CoulombicFourier -= b.CoulombicFourier;
     this->totalInter -= b.totalInter;
-    this->induction -= b.induction;
-    this->inductionTotal -= b.inductionTotal;
+    this->directPolarization -= b.directPolarization;
+    this->directPolarizationTotal -= b.directPolarizationTotal;
     return *this;
   }
 
@@ -81,8 +81,8 @@ export struct EnergyInter
     v.CoulombicReal = -CoulombicReal;
     v.CoulombicFourier = -CoulombicFourier;
     v.totalInter = -totalInter;
-    v.induction = -induction;
-    v.inductionTotal = -inductionTotal;
+    v.directPolarization = -directPolarization;
+    v.directPolarizationTotal = -directPolarizationTotal;
     return v;
   }
 
@@ -98,8 +98,8 @@ export inline EnergyInter operator+(const EnergyInter& a, const EnergyInter& b)
   m.CoulombicReal = a.CoulombicReal + b.CoulombicReal;
   m.CoulombicFourier = a.CoulombicFourier + b.CoulombicFourier;
   m.totalInter = a.totalInter + b.totalInter;
-  m.induction = a.induction + b.induction;
-  m.inductionTotal = a.inductionTotal + b.inductionTotal;
+  m.directPolarization = a.directPolarization + b.directPolarization;
+  m.directPolarizationTotal = a.directPolarizationTotal + b.directPolarizationTotal;
   return m;
 }
 
@@ -111,8 +111,8 @@ export inline EnergyInter operator-(const EnergyInter& a, const EnergyInter& b)
   m.CoulombicReal = a.CoulombicReal - b.CoulombicReal;
   m.CoulombicFourier = a.CoulombicFourier - b.CoulombicFourier;
   m.totalInter = a.totalInter - b.totalInter;
-  m.induction = a.induction - b.induction;
-  m.inductionTotal = a.inductionTotal - b.inductionTotal;
+  m.directPolarization = a.directPolarization - b.directPolarization;
+  m.directPolarizationTotal = a.directPolarizationTotal - b.directPolarizationTotal;
   return m;
 }
 
@@ -124,8 +124,8 @@ export inline EnergyInter operator*(const EnergyInter& a, const EnergyInter& b)
   m.CoulombicReal = a.CoulombicReal * b.CoulombicReal;
   m.CoulombicFourier = a.CoulombicFourier * b.CoulombicFourier;
   m.totalInter = a.totalInter * b.totalInter;
-  m.induction = a.induction * b.induction;
-  m.inductionTotal = a.inductionTotal * b.inductionTotal;
+  m.directPolarization = a.directPolarization * b.directPolarization;
+  m.directPolarizationTotal = a.directPolarizationTotal * b.directPolarizationTotal;
   return m;
 }
 
@@ -137,8 +137,8 @@ export inline EnergyInter operator*(const double& a, const EnergyInter& b)
   m.CoulombicReal = a * b.CoulombicReal;
   m.CoulombicFourier = a * b.CoulombicFourier;
   m.totalInter = a * b.totalInter;
-  m.induction = a * b.induction;
-  m.inductionTotal = a * b.inductionTotal;
+  m.directPolarization = a * b.directPolarization;
+  m.directPolarizationTotal = a * b.directPolarizationTotal;
   return m;
 }
 
@@ -150,8 +150,8 @@ export inline EnergyInter operator/(const EnergyInter& a, const double& b)
   m.CoulombicReal = a.CoulombicReal / b;
   m.CoulombicFourier = a.CoulombicFourier / b;
   m.totalInter = a.totalInter / b;
-  m.induction = a.induction / b;
-  m.inductionTotal = a.inductionTotal / b;
+  m.directPolarization = a.directPolarization / b;
+  m.directPolarizationTotal = a.directPolarizationTotal / b;
   return m;
 }
 
@@ -163,7 +163,7 @@ export inline EnergyInter sqrt(const EnergyInter& a)
   m.CoulombicReal = sqrt(a.CoulombicReal);
   m.CoulombicFourier = sqrt(a.CoulombicFourier);
   m.totalInter = sqrt(a.totalInter);
-  m.induction = std::sqrt(a.induction);
-  m.inductionTotal = std::sqrt(a.inductionTotal);
+  m.directPolarization = std::sqrt(a.directPolarization);
+  m.directPolarizationTotal = std::sqrt(a.directPolarizationTotal);
   return m;
 }

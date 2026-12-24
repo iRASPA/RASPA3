@@ -297,9 +297,9 @@ void forEachFrameworkRigidOffset(const System& system, auto setOffset)
 // Each column is a derivative of the field at one polarizable atom. Keep
 // individual images until forming the outer product, including source-source
 // couplings whose lattice vector is the difference of the two source images.
-void dipolarInduction(const System& system, std::span<const std::uint8_t> movable, std::span<const double3x3> bases,
-                      std::span<const double3> offsets, bool hessian, Interactions::PolarizationDerivatives& result,
-                      bool splitMobilePhonons)
+void directPolarizationDerivatives(const System& system, std::span<const std::uint8_t> movable,
+                                   std::span<const double3x3> bases, std::span<const double3> offsets, bool hessian,
+                                   Interactions::PolarizationDerivatives& result, bool splitMobilePhonons)
 {
   const auto& ff = system.forceField;
   const auto& box = system.simulationBox;
@@ -732,7 +732,8 @@ Interactions::PolarizationDerivatives Interactions::computePolarizationDerivativ
 
   if (system.hasBondDipoles() || system.usesLivePolarization())
   {
-    dipolarInduction(system, movable, strainBases, moleculeAtomOffset, computeHessian, result, splitMobilePhonons);
+    directPolarizationDerivatives(system, movable, strainBases, moleculeAtomOffset, computeHessian, result,
+                                  splitMobilePhonons);
     return result;
   }
 

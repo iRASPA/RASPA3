@@ -378,7 +378,7 @@ RunningEnergy computeEwaldFourierGradient(
  * Reuse the current or trial permanent spectrum for a rigid displacement. Permanent
  * intramolecular terms cancel in the net force and torque. For polarization, supply
  * the selected field and either the framework spectrum or all induced moments
- * at the same configuration. Full guest induction also needs the reaction forces.
+ * at the same configuration. The full guest field also needs the reaction forces.
  */
 void computeEwaldFourierGradientSingleMolecule(std::vector<std::complex<double>>& eik_x,
                                                std::vector<std::complex<double>>& eik_y,

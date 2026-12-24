@@ -477,7 +477,7 @@ export struct System
   std::vector<std::complex<double>> eik_z{};
   EwaldStructureFactor storedEik{};
   EwaldStructureFactor fixedFrameworkStoredEik{};
-  // Fixed + mobile sources for host-only reciprocal induction. Derived, rebuilt after a restart.
+  // Fixed + mobile sources for host-only reciprocal polarization. Derived, rebuilt after a restart.
   EwaldStructureFactor mobileFrameworkFieldEik{};
   EwaldStructureFactor& frameworkFieldEik();
   EwaldStructureFactor* mobileFieldCache()

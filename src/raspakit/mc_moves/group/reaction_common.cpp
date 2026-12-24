@@ -993,9 +993,9 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
     }
 
     Interactions::PolarizationTrial polarization;
-    const auto induction = polarization.evaluate(system, newAtoms, oldAtoms);
-    energyDifference.polarization += induction;
-    fourierDifference.polarization += induction;
+    const auto polarizationChange = polarization.evaluate(system, newAtoms, oldAtoms);
+    energyDifference.polarization += polarizationChange;
+    fourierDifference.polarization += polarizationChange;
 
     // V^(+/-nu) q^(+/-nu) equilibrium factors: the disappearing side loses, the appearing side gains
     double equilibriumTerm = 0.0;
@@ -1440,9 +1440,9 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
   }
 
   Interactions::PolarizationTrial polarization;
-  const auto induction = polarization.evaluate(system, fullNewAtoms, fullOldAtoms);
-  energyDifference.polarization += induction;
-  fourierDifference.polarization += induction;
+  const auto polarizationChange = polarization.evaluate(system, fullNewAtoms, fullOldAtoms);
+  energyDifference.polarization += polarizationChange;
+  fourierDifference.polarization += polarizationChange;
 
   const ReactionMoveKind moveKind = forward ? ReactionMoveKind::ForwardInsert : ReactionMoveKind::BackwardDelete;
   const double equilibriumTerm = computeReactionEquilibriumLogTerm(system, reaction, moveKind);

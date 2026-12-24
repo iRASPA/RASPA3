@@ -708,7 +708,7 @@ TEST(spatial_decomposition, engine_matches_exact_ewald_rigid_water)
   EXPECT_LT(maxAbsDifference(enginePressure, referencePressure), 1e-4 * maxAbs(referencePressure));
 }
 
-TEST(BondDipoles, HostInductionWithEmptyDipolarSpecies)
+TEST(BondDipoles, HostDirectPolarizationWithEmptyDipolarSpecies)
 {
   ForceField ff = makeWaterForceField();
   ff.computePolarization = true;
@@ -733,7 +733,7 @@ TEST(BondDipoles, HostInductionWithEmptyDipolarSpecies)
   EXPECT_THROW(lowOrder.initialize(system), std::runtime_error);
 }
 
-TEST(spatial_decomposition, fixed_charge_induction_requires_continuous_mesh_forces)
+TEST(spatial_decomposition, fixed_charge_direct_polarization_requires_continuous_mesh_forces)
 {
   auto ff = makeWaterForceField();
   ff.computePolarization = true;
@@ -1460,7 +1460,7 @@ void checkComponentEnergies(EnergyStatus& sampled, EnergyStatus& exact, std::siz
 }  // namespace
 
 // Keep every probe and isolate a permanent source by subtracting direct Ewald fields.
-void checkInduction(System full, EnergyStatus& sampled)
+void checkDirectPolarization(System full, EnergyStatus& sampled)
 {
   const auto energy = full.computeTotalEnergies();
   const auto field = full.spanOfMoleculeElectricField();
@@ -1474,8 +1474,8 @@ void checkInduction(System full, EnergyStatus& sampled)
   double sum = 0.0;
   for (std::size_t target = 0; target < count; ++target)
   {
-    EXPECT_NEAR(sampled.componentEnergy(target, target).inductionTotal, total[target], tolerance);
-    sum += sampled.componentEnergy(target, target).inductionTotal;
+    EXPECT_NEAR(sampled.componentEnergy(target, target).directPolarizationTotal, total[target], tolerance);
+    sum += sampled.componentEnergy(target, target).directPolarizationTotal;
   }
   EXPECT_NEAR(sum, sampled.polarizationEnergy.energy, 1.e-5 * std::abs(energy.polarization));
   for (std::size_t source = 0; source < count; ++source)
@@ -1493,17 +1493,17 @@ void checkInduction(System full, EnergyStatus& sampled)
                                     double3::dot(field[i], field[i] - remaining[i]);
     for (std::size_t target = 0; target < count; ++target)
     {
-      EXPECT_NEAR(sampled.componentEnergy(target, source).induction, pair[target], tolerance)
+      EXPECT_NEAR(sampled.componentEnergy(target, source).directPolarization, pair[target], tolerance)
           << "target " << target << " source " << source;
       total[target] -= pair[target];
     }
   }
   if (full.framework)
     for (std::size_t target = 0; target < count; ++target)
-      EXPECT_NEAR(sampled.frameworkComponentEnergy(0, target).induction, total[target], tolerance);
+      EXPECT_NEAR(sampled.frameworkComponentEnergy(0, target).directPolarization, total[target], tolerance);
 }
 
-TEST(spatial_decomposition, host_mixture_induction_matches_direct_fields)
+TEST(spatial_decomposition, host_mixture_direct_polarization_matches_direct_fields)
 {
   for (bool moments : {false, true})
   for (bool ewald : {false, true})
@@ -1542,12 +1542,12 @@ TEST(spatial_decomposition, host_mixture_induction_matches_direct_fields)
       const auto gradients = gradientsOf(s);
       engine.sampleBulkEnergy(s, energy, sampled);
       EXPECT_EQ(gradients, gradientsOf(s));
-      checkInduction(s, sampled);
+      checkDirectPolarization(s, sampled);
       for (auto target : {0uz, 2uz})
       {
         const auto& diagonal = sampled.componentEnergy(target, target);
-        EXPECT_NEAR(diagonal.induction + sampled.componentEnergy(target, 2 - target).induction,
-                    diagonal.inductionTotal, 1.e-12 * std::abs(energy.polarization));
+        EXPECT_NEAR(diagonal.directPolarization + sampled.componentEnergy(target, 2 - target).directPolarization,
+                    diagonal.directPolarizationTotal, 1.e-12 * std::abs(energy.polarization));
       }
     }
   }
@@ -1608,7 +1608,7 @@ TEST_P(SpatialDecompositionDevice, resident_mixture_energy_matches_direct_ewald)
           engine.downloadResidentState(s);
           auto exact = s.computeMolecularPressure().first;
           checkComponentEnergies(sampled, exact, 2, fixedHost);
-          if (moments) checkInduction(s, sampled);
+          if (moments) checkDirectPolarization(s, sampled);
           EXPECT_NEAR(sampled.totalEnergy.energy, e.potentialEnergy(), 3.e-4 * std::max(1.0, std::abs(e.potentialEnergy())));
         }
       }
@@ -1655,7 +1655,7 @@ TEST_P(SpatialDecompositionDevice, resident_sampling_follows_changed_guest_popul
       if (polarize)
       {
         ASSERT_LT(e.polarization, 0.0);
-        checkInduction(s, sampled);
+        checkDirectPolarization(s, sampled);
       }
     }
   }
@@ -2190,7 +2190,7 @@ TEST_P(SpatialDecompositionDevice, mobile_framework_bond_dipoles_match_direct_ew
       auto exactStatus = s.computeMolecularPressure().first;
       EXPECT_NEAR(sampled.totalEnergy.energy, complete.potentialEnergy(), 1.e-8);
       checkComponentEnergies(sampled, exactStatus, populations.size(), true);
-      if (polarize && mixture) checkInduction(s, sampled);
+      if (polarize && mixture) checkDirectPolarization(s, sampled);
       for (std::size_t i = 0; i < s.atomData.size(); ++i)
         EXPECT_LT((s.atomData[i].position - direct.atomData[i].position).length(), 1.e-6) << i;
       for (std::size_t i = host.fixedAtomCount; i < unit.size(); ++i)
@@ -6292,7 +6292,7 @@ TEST(spatial_decomposition, host_polymer_samples_follow_ramps_and_preserve_force
       const auto gradients = gradientsOf(s);
       engine.sampleBulkEnergy(s, energy, sampled);
       EXPECT_EQ(gradients, gradientsOf(s));
-      if (s.forceField.computePolarization) checkInduction(s, sampled);
+      if (s.forceField.computePolarization) checkDirectPolarization(s, sampled);
       EXPECT_NEAR(sampled.totalEnergy.energy, energy.potentialEnergy(), 1.e-8 * std::max(1.0, std::abs(energy.potentialEnergy())));
       auto exact = s.computeMolecularPressure().first;
       checkComponentEnergies(sampled, exact, s.components.size(), false);

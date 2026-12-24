@@ -94,7 +94,7 @@ def run(exe, molecules, cycles, bonds, polarize, swaps, full_field, chain_length
         component[swaps] = 1.0
     elif swaps:
         component.update(SwapProbability=0.5, SwapConventionalProbability=0.5)
-    # Older charge-only builds accept framework induction but have no guest
+    # Older charge-only builds accept direct polarization by the framework but have no guest
     # field switches. Use identical input and a nonzero field on both builds.
     host = polarize and not bonds
     box = dict(ExternalTemperature=320, ExternalPressure=5.e5, ChargeMethod="Ewald",
@@ -154,7 +154,7 @@ def run(exe, molecules, cycles, bonds, polarize, swaps, full_field, chain_length
         if not all(map(math.isfinite, (actual, expected, difference))) or abs(difference) > 1.e-6:
             raise RuntimeError(f"{key} energy drift {difference} K")
         if key == "polarization/" and not swaps and not expected < 0:
-            raise RuntimeError("The induction test has no field")
+            raise RuntimeError("The direct polarization test has no field")
         drift[key] = abs(difference)
     stages = None
     if isinstance(swaps, str):
@@ -193,15 +193,17 @@ def main():
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--fractional", action="store_true", help="time polarized CFCMC and CB/CFCMC swaps only")
     parser.add_argument("--charges-only", action="store_true",
-                        help="time charge-only CO2 in a box and with induction from a charged MFI framework")
-    parser.add_argument("--ewald-guest", action="store_true", help="also time full Ewald guest induction")
+                        help="time charge-only CO2 in a box and with direct polarization by a charged MFI framework")
+    parser.add_argument("--ewald-guest", action="store_true",
+                        help="also time direct polarization with the full Ewald guest field")
     parser.add_argument("--chain-length", type=int, default=0, help="even chain length for single-bead moves")
     parser.add_argument("--scaling", type=int, nargs="+", metavar="N",
                         help="compare permanent, real and full-field MC at these populations (no swaps)")
     parser.add_argument("--walkers", type=int, nargs="+", metavar="N",
-                        help="full Ewald induction in one ParallelTMMC window with N walkers")
+                        help="direct polarization with full Ewald in one ParallelTMMC window with N walkers")
     parser.add_argument("--threads", type=int, help="cap concurrent workers in the walker sweep")
-    parser.add_argument("--reciprocal-only", action="store_true", help="time only fixed-population Ewald induction")
+    parser.add_argument("--reciprocal-only", action="store_true",
+                        help="time only direct polarization with Ewald at fixed population")
     args = parser.parse_args()
     if args.warmup_cycles < 0 or (args.walkers and args.warmup_cycles != 8):
         parser.error("--warmup-cycles must be nonnegative and applies only to ordinary MC")
@@ -216,7 +218,7 @@ def main():
     if args.fractional and (args.chain_length or args.scaling):
         parser.error("--fractional requires a single population of rigid guests")
     if args.charges_only and (args.chain_length or args.fractional or args.ewald_guest):
-        parser.error("--charges-only requires rigid guests and framework-only induction")
+        parser.error("--charges-only requires rigid guests and direct polarization by the framework alone")
     if args.chain_length and (args.chain_length < 4 or args.chain_length % 2):
         parser.error("--chain-length must be even and at least 4")
     for population in args.scaling or [args.molecules]:
@@ -231,19 +233,19 @@ def benchmark(args, population, walkers):
     cases = [
         ("charge", False, False, False, False),
         ("permanent", True, False, False, False),
-        ("induction", True, True, False, False),
-        ("induction_swaps", True, True, True, False),
+        ("direct_polarization", True, True, False, False),
+        ("direct_polarization_swaps", True, True, True, False),
     ]
     if args.ewald_guest or args.scaling:
-        cases.extend([("ewald_induction", True, True, False, True),
-                      ("ewald_induction_swaps", True, True, True, True)])
+        cases.extend([("ewald_direct_polarization", True, True, False, True),
+                      ("ewald_direct_polarization_swaps", True, True, True, True)])
     if args.fractional:
         cases = [("cfcmc", True, True, "CFCMC_SwapProbability", args.ewald_guest),
                  ("cbcfcmc", True, True, "CFCMC_CBMC_SwapProbability", args.ewald_guest)]
     if args.charges_only:
-        cases = [("charge", False, False, False, False), ("charge_host_induction", False, True, False, False)]
+        cases = [("charge", False, False, False, False), ("charge_host_direct_polarization", False, True, False, False)]
     if walkers or args.reciprocal_only:
-        cases = [("walkers" if walkers else "ewald_induction", True, True, False, True)]
+        cases = [("walkers" if walkers else "ewald_direct_polarization", True, True, False, True)]
     for name, bonds, polarize, swaps, full_field in cases:
         if args.scaling and not args.charges_only and (swaps or not bonds):
             continue

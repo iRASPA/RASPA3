@@ -8,8 +8,8 @@ C1-C2 pairs instead. With --flexible-irmof, add --methane N
 for a resident CO2/CH4 mixture. Use --species 2 4 8 16 with --flexible-irmof
 to split a fixed CO2 population into separately sampled labels. Use --mfi for rigid MFI.
 Combine --scaling with either host to vary the guest population. For a bulk control
-without permanent dipoles, add --charges-only. Induction is off for this
-control unless explicitly requested with --induction on or both. Each invocation
+without permanent dipoles, add --charges-only. Direct polarization is off for this
+control unless explicitly requested with --direct-polarization on or both. Each invocation
 checks that the real backend executed, then times permanent and polarized CO2
 in a periodic box and in a rigid MFI host with framework dipoles. To test the
 mixed chain instead use --mixed-group Rigid or --mixed-group Flexible with
@@ -111,16 +111,16 @@ def check_drift(report, cycles, limit, label):
     return peak
 
 
-def check_induction(directory, components, host):
+def check_direct_polarization(directory, components, host):
     output, = (directory / "output").glob("output*.json")
     energy = json.loads(output.read_text())["properties"]["averageEnergies"]
     totals = energy["polarizationEnergy"]["block"]
     if not totals or not all(math.isfinite(total) and total < 0 for total in totals):
-        raise RuntimeError(f"Expected negative induction energies in {directory}, got {totals}")
-    rows = energy["inductionByTarget"]
+        raise RuntimeError(f"Expected negative direct polarization energies in {directory}, got {totals}")
+    rows = energy["directPolarizationByTarget"]
     names = {component["Name"] for component in components}
     if set(rows) != names:
-        raise RuntimeError(f"Missing induction targets in {directory}")
+        raise RuntimeError(f"Missing direct polarization targets in {directory}")
     for target, row in rows.items():
         if set(row["fromComponent"]) != names:
             raise RuntimeError(f"Missing sources for {target}")
@@ -129,10 +129,10 @@ def check_induction(directory, components, host):
             sources.append(row["framework"])
         for total, *parts in zip(row["total"]["block"], *(item["block"] for item in sources), strict=True):
             if not math.isclose(sum(parts), total, rel_tol=1.e-6, abs_tol=1.e-7):
-                raise RuntimeError(f"Induction sources for {target} sum to {sum(parts)}, expected {total}")
+                raise RuntimeError(f"Direct polarization sources for {target} sum to {sum(parts)}, expected {total}")
     for total, *parts in zip(totals, *(row["total"]["block"] for row in rows.values()), strict=True):
         if not math.isclose(sum(parts), total, rel_tol=1.e-5, abs_tol=1.e-7):
-            raise RuntimeError(f"Induction targets sum to {sum(parts)}, expected {total}")
+            raise RuntimeError(f"Direct polarization targets sum to {sum(parts)}, expected {total}")
 
 
 def verify_restart(exe, directory, cfg, original):
@@ -169,7 +169,7 @@ def verify_restart(exe, directory, cfg, original):
     return error, report
 
 
-def run(args, exe, device, host, induction, molecules, trajectory=None):
+def run(args, exe, device, host, direct_polarization, molecules, trajectory=None):
     example = IRMOF if args.irmof else EXAMPLE
     ff = json.loads((example / "force_field.json").read_text())
     if args.mixed_group or args.flexible_irmof:
@@ -195,10 +195,10 @@ def run(args, exe, device, host, induction, molecules, trajectory=None):
     if not args.charges_only:
         mol["BondDipoles"] = [[0, 1, 0.35], [1, 2, -0.15]]
     system = dict(ExternalTemperature=320., ChargeMethod="Ewald", TimeStep=0.0001, Ensemble=args.ensemble,
-                  ComputePolarization=induction)
-    if not args.charges_only or induction:
+                  ComputePolarization=direct_polarization)
+    if not args.charges_only or direct_polarization:
         system.update(OmitInterPolarization=args.guest_field == "none",
-                      UseEwaldGuestPolarization=induction and args.guest_field == "ewald")
+                      UseEwaldGuestPolarization=direct_polarization and args.guest_field == "ewald")
     if args.mixed_group:
         system.update(Type="Framework", Name="chain", NumberOfUnitCells=args.unit_cells,
                       FrameworkType="Flexible", FrameworkDefinition="host.json")
@@ -326,10 +326,10 @@ def run(args, exe, device, host, induction, molecules, trajectory=None):
         if args.restart:
             restart_error, resumed = verify_restart(exe, d, cfg, report)
         if ((args.flexible_irmof or args.charges_only) and device != "Direct"
-                and induction and molecules and exe == args.exe):
-            check_induction(d, cfg["Components"], host)
+                and direct_polarization and molecules and exe == args.exe):
+            check_direct_polarization(d, cfg["Components"], host)
             if args.restart:
-                check_induction(d / "resumed", cfg["Components"], host)
+                check_direct_polarization(d / "resumed", cfg["Components"], host)
     if host:
         per_cell = len(OXYGEN) if args.irmof else 3
         if args.mixed_group:
@@ -352,7 +352,7 @@ def run(args, exe, device, host, induction, molecules, trajectory=None):
                 count = len(cfg["Components"])
                 # Methane has neither charge nor a permanent dipole.
                 transforms = count - int(bool(args.methane))
-                if induction and args.guest_field == "ewald":
+                if direct_polarization and args.guest_field == "ewald":
                     # Every guest type in this benchmark is polarizable.
                     transforms += count
                 spectra = max(0, transforms - 1)
@@ -368,15 +368,15 @@ def run(args, exe, device, host, induction, molecules, trajectory=None):
             if exe == args.exe and int(bonded[1]) != 1920 * cells + 2 * special:
                 raise RuntimeError(f"Unexpected number of explicit GPU terms: {bonded[1]}")
     if args.charges_only and device != "Direct":
-        # Induction uses the same device kernels with zero permanent moments.
+        # Direct polarization uses the same device kernels with zero permanent moments.
         for log in (report, resumed) if args.restart else (report,):
             counts = re.findall(r"(\d+) bond dipoles on the device", log)
-            if induction and not counts:
-                raise RuntimeError("Missing device induction kernels in the bulk charge control")
-            if any(map(int, counts)) or (not induction and (counts or "resident guest FFT" in log)):
+            if direct_polarization and not counts:
+                raise RuntimeError("Missing device direct polarization kernels in the bulk charge control")
+            if any(map(int, counts)) or (not direct_polarization and (counts or "resident guest FFT" in log)):
                 raise RuntimeError("Unexpected permanent dipoles or sampling in the bulk charge control")
     cycles = range(0, args.steps, cfg["PrintEvery"])
-    label = f"{device} host={host} induction={induction} {args.ensemble}"
+    label = f"{device} host={host} direct_polarization={direct_polarization} {args.ensemble}"
     if restart_error is not None:
         label += f" (restart discrepancy {restart_error:g})"
     drift = check_drift(report, cycles, args.max_drift, label + " uninterrupted")
@@ -412,7 +412,7 @@ def run(args, exe, device, host, induction, molecules, trajectory=None):
         errors.append((abs(float(actual) - float(ref)) / max(1., abs(float(ref))),
                        float(delta) / max(1., float(rms))))
     if not 0 < dt < math.inf or any(not 0 <= x < 1.e-3 for row in errors for x in row):
-        raise RuntimeError(f"{device} host={host} induction={induction} ms={dt} relative errors={errors}")
+        raise RuntimeError(f"{label} ms={dt} relative errors={errors}")
     rebuilds = re.findall(r"neighbour-list rebuilds:\s+(\d+)", report)
     rebuild_time = re.findall(r"^\s*rebuilds:\s+(\S+) \[s\]", report, re.MULTILINE)
     if not rebuilds or not rebuild_time:
@@ -447,13 +447,14 @@ def run(args, exe, device, host, induction, molecules, trajectory=None):
         for name, value in zip(("spread", "forward_fft", "influence", "backward_fft", "interpolation"),
                                stages[-1], strict=True):
             result[f"sampled_{name}_ms"] = float(value)
-    field = re.findall(r"induction including reaction mesh \(sampled, ms\): (\S+)", report)
+    field = re.findall(r"direct polarization including reaction mesh \(sampled, ms\): (\S+)", report)
     if field:
-        result["sampled_induction_ms"] = float(field[-1])
-    profiles = re.findall(r"device stages \(sampled, ms\): pairs (\S+), mesh (\S+), induction (\S+), "
+        result["sampled_direct_polarization_ms"] = float(field[-1])
+    profiles = re.findall(r"device stages \(sampled, ms\): pairs (\S+), mesh (\S+), direct polarization (\S+), "
                           r"bonded (\S+), dipole forces (\S+)", report)
     if profiles:
-        for name, value in zip(("pairs", "mesh", "induction", "bonded", "dipole_forces"), profiles[-1], strict=True):
+        names = ("pairs", "mesh", "direct_polarization", "bonded", "dipole_forces")
+        for name, value in zip(names, profiles[-1], strict=True):
             result[f"device_{name}_ms"] = float(value)
     elif args.profile_gpu and exe == args.exe:
         raise RuntimeError("Missing GPU profile")
@@ -462,7 +463,7 @@ def run(args, exe, device, host, induction, molecules, trajectory=None):
         for entry in detail[-1].split(", "):
             name, value = entry.rsplit(" ", 1)
             result[f"dipole_{name.replace(' ', '_')}_ms"] = float(value)
-        for stage, names in (("induction", ("host_field", "probes", "field", "spread", "forward", "influence",
+        for stage, names in (("direct_polarization", ("host_field", "probes", "field", "spread", "forward", "influence",
                                              "backward", "reaction")), ("dipole_forces", ("host_forces", "pairs", "gather"))):
             if abs(sum(result[f"dipole_{key}_ms"] for key in names) - result[f"device_{stage}_ms"]) > 0.00001:
                 raise RuntimeError(f"Inconsistent GPU stage timings for {stage}")
@@ -502,9 +503,9 @@ def main():
     parser.add_argument("--framework-cutoff", type=float, default=9., help="framework VDW cutoff in Angstrom")
     parser.add_argument("--molecule-cutoff", type=float, default=9., help="guest VDW cutoff in Angstrom")
     parser.add_argument("--guest-field", choices=["ewald", "real", "none"], default="ewald",
-                        help="guest sources of induction, in addition to the full framework field")
-    parser.add_argument("--induction", choices=["off", "on", "both"],
-                        help="select guest induction (default both, off for --charges-only)")
+                        help="guest sources of direct polarization, in addition to the full framework field")
+    parser.add_argument("--direct-polarization", choices=["off", "on", "both"],
+                        help="select direct polarization (default both, off for --charges-only)")
     parser.add_argument("--molecules", type=int, help="CO2 population (default 4 for mixed groups, 32 otherwise)")
     parser.add_argument("--methane", type=int, default=0, help="add this many CH4 molecules to mobile IRMOF-1")
     parser.add_argument("--species", type=int, nargs="+", metavar="K",
@@ -548,12 +549,12 @@ def main():
     args = parser.parse_args()
     if not all(0 < x < math.inf for x in (args.framework_cutoff, args.molecule_cutoff)):
         parser.error("VDW cutoffs must be finite and positive")
-    if args.induction is None:
-        args.induction = "off" if args.charges_only else "both"
-    if args.guest_field != "ewald" and args.induction == "off":
-        parser.error("--guest-field requires induction")
+    if args.direct_polarization is None:
+        args.direct_polarization = "off" if args.charges_only else "both"
+    if args.guest_field != "ewald" and args.direct_polarization == "off":
+        parser.error("--guest-field requires direct polarization")
     if args.charges_only and args.guest_field == "none":
-        parser.error("Bulk induction requires guest sources")
+        parser.error("Bulk direct polarization requires guest sources")
     if not 0 < args.mesh_spacing < math.inf:
         parser.error("--mesh-spacing must be finite and positive")
     if args.profile_gpu:
@@ -628,7 +629,8 @@ def main():
 def benchmark(args, molecules):
     hosts = [True] if args.mixed_group or args.irmof or args.mfi else [False] if args.scaling or args.charges_only else [False, True]
     for host in hosts:
-        for induction in ((False, True) if args.induction == "both" else (args.induction == "on",)):
+        settings = (False, True) if args.direct_polarization == "both" else (args.direct_polarization == "on",)
+        for direct_polarization in settings:
             for device in args.device:
                 rows, baseline = [], []
                 builds = [(args.exe, rows)]
@@ -638,7 +640,7 @@ def benchmark(args, molecules):
                     reference, current = {}, {}
                     for exe, timings in builds:
                         trace = reference if timings is baseline else current
-                        timings.append(run(args, exe, device, host, induction, molecules,
+                        timings.append(run(args, exe, device, host, direct_polarization, molecules,
                                            trace if args.max_charge_delta is not None else None))
                     if args.max_charge_delta is not None:
                         delta = max(abs(x - y) / max(1., abs(y)) for c in current
@@ -647,10 +649,11 @@ def benchmark(args, molecules):
                             raise RuntimeError(f"Charge-only trajectory discrepancy {delta} on {device}")
                         rows[-1]["max_charge_delta"] = delta
                     builds.reverse()
-                result = dict(device=device, framework=host, induction=induction, steps=args.steps,
+                result = dict(device=device, framework=host, direct_polarization=direct_polarization, steps=args.steps,
                               molecules=molecules, repeats=args.repeats, initialization=args.initialization if molecules else 0,
                               ensemble=args.ensemble, framework_cutoff=args.framework_cutoff,
-                              molecule_cutoff=args.molecule_cutoff, guest_field=args.guest_field if induction else None)
+                              molecule_cutoff=args.molecule_cutoff,
+                              guest_field=args.guest_field if direct_polarization else None)
                 if device != "Direct":
                     result["mesh_spacing"] = args.mesh_spacing
                 if args.restart:

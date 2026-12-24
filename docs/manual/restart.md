@@ -215,14 +215,15 @@ and guest configuration of each walker together. To check a change of
 worker count with both drivers, run
 `python3 tests/check_bond_dipoles_reproducibility.py --mobile`.
 
-Energy records store the directed induction contributions separately
-from the scalar polarization energy. Older records lack this breakdown
-and initialize its accumulators to zero. Start a fresh production average
-if you need source contributions for every sample.
+For direct polarization, energy records store the contribution of each
+source to each target separately from the total polarization energy.
+When an older record lacks this breakdown, RASPA initializes the
+accumulators to zero. Start a fresh production average if you need source
+contributions for every sample.
 
 When reading an older compatible record without dipoles, RASPA defaults
-to empty definitions and disables reciprocal guest induction. A binary
-restart continues the saved model. To add dipoles to an existing set of
-whole-molecule coordinates, start a new run with the revised definitions
+to empty definitions and omits the reciprocal guest field from direct
+polarization. A binary restart continues the saved model. To add dipoles
+to existing whole-molecule coordinates, start a run with revised definitions
 and a coordinate restart. Re-equilibrate before collecting statistics.
 Keep the original checkpoint if you may need to return to an older build.

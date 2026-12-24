@@ -12,11 +12,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def cases(device):
     if device == "Direct":
-        yield ["--molecules", "8", "--induction", "both", "--restart-tail", "5000"], [
-            (host, induction, "NVE", False) for host in (False, True) for induction in (False, True)
+        yield ["--molecules", "8", "--direct-polarization", "both", "--restart-tail", "5000"], [
+            (host, direct_polarization, "NVE", False) for host in (False, True) for direct_polarization in (False, True)
         ]
     else:
-        mobile = ["--flexible-irmof", "--molecules", "12", "--species", "3", "--induction", "on",
+        mobile = ["--flexible-irmof", "--molecules", "12", "--species", "3", "--direct-polarization", "on",
                   "--check-replay", "--restart-tail", "200"]
         # The modified 1-4 factors can stretch this framework beyond the
         # Coulomb cutoff. Keep the moments on bonded linker atoms in this case.
@@ -37,7 +37,8 @@ def main():
         for options, expected in cases(device):
             result = subprocess.run(common + options, check=True, text=True, stdout=subprocess.PIPE)
             rows = [json.loads(line) for line in result.stdout.splitlines()]
-            actual = [(r["framework"], r["induction"], r["ensemble"], bool(r.get("scaled_14_pairs"))) for r in rows]
+            actual = [(r["framework"], r["direct_polarization"], r["ensemble"], bool(r.get("scaled_14_pairs")))
+                      for r in rows]
             if actual != expected:
                 raise RuntimeError(f"Incomplete {device} stability sweep, got {actual}")
             for row in rows:

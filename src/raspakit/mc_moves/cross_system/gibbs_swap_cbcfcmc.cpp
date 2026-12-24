@@ -406,13 +406,13 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
     double preFactor = static_cast<double>(systemB.numberOfIntegerMoleculesPerComponent[selectedComponent]) /
                        (1.0 + static_cast<double>(systemA.numberOfIntegerMoleculesPerComponent[selectedComponent]));
 
-    const auto [inductionA, inductionB] = interchangePolarization(
+    const auto [polarizationChangeA, polarizationChangeB] = interchangePolarization(
         systemA, systemB, polA, polB, oldFractionalMoleculeA, growDataA->atoms, oldFractionalMoleculeB,
         oldSelectedIntegerMoleculeB, fractionalMoleculeB);
-    energyDifferenceA.polarization += inductionA;
-    energyDifferenceB.polarization += inductionB;
-    unbiasedDifferenceA.polarization += inductionA;
-    unbiasedDifferenceB.polarization += inductionB;
+    energyDifferenceA.polarization += polarizationChangeA;
+    energyDifferenceB.polarization += polarizationChangeB;
+    unbiasedDifferenceA.polarization += polarizationChangeA;
+    unbiasedDifferenceB.polarization += polarizationChangeB;
 
     componentA.mc_moves_statistics.addConstructed(move, 0);
 
@@ -660,12 +660,12 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
 
     RunningEnergy energyDifferenceB = growData->energies + EwaldEnergyDifferenceB + tailEnergyDifferenceB - intraEnergyPlaceholderB;
 
-    const auto inductionA = polA.evaluate(systemA, fractionalMoleculeA, oldFractionalMoleculeA);
-    const auto inductionB = polB.evaluate(systemB, fractionalMoleculeB, oldFractionalMoleculeB);
-    energyDifferenceA.polarization += inductionA;
-    energyDifferenceB.polarization += inductionB;
-    unbiasedDifferenceA.polarization += inductionA;
-    unbiasedDifferenceB.polarization += inductionB;
+    const auto polarizationChangeA = polA.evaluate(systemA, fractionalMoleculeA, oldFractionalMoleculeA);
+    const auto polarizationChangeB = polB.evaluate(systemB, fractionalMoleculeB, oldFractionalMoleculeB);
+    energyDifferenceA.polarization += polarizationChangeA;
+    energyDifferenceB.polarization += polarizationChangeB;
+    unbiasedDifferenceA.polarization += polarizationChangeA;
+    unbiasedDifferenceB.polarization += polarizationChangeB;
 
     componentA.mc_moves_statistics.addConstructed(move, 1);
 

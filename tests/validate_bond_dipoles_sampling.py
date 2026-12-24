@@ -76,7 +76,7 @@ def read_result(directory, case, cycles):
     if len(records) != expected or len({o["seed"] for o in records}) != expected:
         raise RuntimeError(f"{case} expected {expected} independently seeded simulations")
     energies = [o["output"]["recomputedEnergies"]["polarization [K]"] for o in records]
-    # An empty walker at the end of sampling can have zero induction.
+    # An empty walker at the end of sampling can have zero direct polarization.
     if not all(math.isfinite(x) and x <= 0 for x in energies) or not any(x < 0 for x in energies):
         raise RuntimeError(f"{case} inactive or invalid polarization {energies}")
     drift = [abs(o["output"]["drift"][name + " [K]"]) for o in records

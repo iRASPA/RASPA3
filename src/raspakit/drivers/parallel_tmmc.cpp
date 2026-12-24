@@ -5970,7 +5970,7 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     ready.clear();
     for (std::size_t id = 0; id < numberOfWalkers; ++id)
       if ((!adaptive || activeWalkers[id]) && !(automatic && parkedWalker(*this, id))) ready.push_back(id);
-    // Every walker takes the same number of steps. For full guest induction
+    // Every walker takes the same number of steps. For the full guest field
     // start the largest field projections first to shorten the final wait.
     if (workerCount() > 1 && ready.size() > workerCount() && systems.front().forceField.useEwaldGuestPolarization)
       std::ranges::sort(ready, [&](std::size_t a, std::size_t b)

@@ -415,7 +415,7 @@ void Interactions::addTrialGuestField(const System& system, std::span<const Atom
   if (atoms.empty()) return;
   // The permanent trial sum already contains all fixed and mobile framework sources.
   addEwaldFieldFromSums(system.forceField, system.simulationBox, atoms, field, system.trialEik, {});
-  BondDipoles::inductionExclusions(system.forceField, system.components, atoms, field);
+  BondDipoles::directPolarizationExclusions(system.forceField, system.components, atoms, field);
 }
 
 void Interactions::addReciprocalNeighborDelta(const System& system, std::span<double3> delta)
@@ -436,7 +436,8 @@ void Interactions::accumulateRescaledField(const System& system, std::span<const
   if (ff.useEwaldGuestPolarization)
   {
     const auto offset = system.moleculeData[oldAtoms.front().moleculeId].atomIndex;
-    BondDipoles::inductionExclusions(ff, system.components, newAtoms, delta.subspan(offset, newAtoms.size()), scale);
+    BondDipoles::directPolarizationExclusions(ff, system.components, newAtoms, delta.subspan(offset, newAtoms.size()),
+                                              scale);
   }
   visitMolecularField(system, newAtoms, scale, system.spanOfMoleculeAtoms(), &system.cellList(),
                       [&](std::size_t i, double3 field)
@@ -574,8 +575,8 @@ double Interactions::computePolarizationDUdlambda(const System& system, std::siz
     if (first.groupId == groupId)
     {
       if (!reciprocal.empty())
-        BondDipoles::inductionExclusions(forceField, system.components, moleculeAtoms.subspan(start, count),
-                                         std::span(reciprocal).subspan(start, count), 1.0);
+        BondDipoles::directPolarizationExclusions(forceField, system.components, moleculeAtoms.subspan(start, count),
+                                                  std::span(reciprocal).subspan(start, count), 1.0);
       visitMolecularField(system, moleculeAtoms.subspan(start, count), 1.0, moleculeAtoms, &system.cellList(),
                           [&](std::size_t j, double3 field)
                           {

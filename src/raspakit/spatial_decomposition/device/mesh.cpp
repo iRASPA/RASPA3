@@ -181,7 +181,7 @@ void DeviceMesh::setup(int3 meshSize, double alphaValue, double conversionFactor
     uploadTable(*context, meshBuffer, zeros.data(), points * sizeof(std::int32_t));
   }
   dataBuffer.allocate(*context, spectrum * 2 * sizeof(float), DeviceMemory::Device);
-  fullInduction = keepSpectrum = false;
+  useEwaldGuestPolarization = keepSpectrum = false;
   // A new mesh invalidates both the sampling buffers and their component ranges.
   prepareGuestSampling({}, false);
   parameterBuffer.allocate(*context, sizeof(Parameters) - sizeof(parameters.axes), DeviceMemory::Device);
@@ -330,7 +330,7 @@ void DeviceMesh::enqueueRealTransform(bool forward, DeviceBuffer data, std::uint
   }
 }
 
-void DeviceMesh::setDeviceDipoles(std::size_t count, bool induction, bool frameworkOnly,
+void DeviceMesh::setDeviceDipoles(std::size_t count, bool ewaldGuestPolarization, bool frameworkOnly,
                                   std::uint32_t guestBonds)
 {
   firstFrameworkBond = frameworkOnly ? guestBonds : 0u;
@@ -338,22 +338,22 @@ void DeviceMesh::setDeviceDipoles(std::size_t count, bool induction, bool framew
     frameworkSpectrum.reserveDevice(*context, spectrumPoints() * 2 * sizeof(float));
   else
     frameworkSpectrum.reset();
-  if (!spreadDipolesKernel && (count || induction || frameworkOnly))
+  if (!spreadDipolesKernel && (count || ewaldGuestPolarization || frameworkOnly))
   {
     const auto source = meshSource(order);
     const auto program = std::format("mesh{}", order);
     spreadDipolesKernel = context->compileKernel(program, source.c_str(), DeviceMath::Relaxed, "spreadDipoles");
     interpolateDipolesKernel = context->compileKernel(program, source.c_str(), DeviceMath::Relaxed, "interpolateDipoles");
   }
-  if ((induction || frameworkOnly) && !probeKernel)
+  if ((ewaldGuestPolarization || frameworkOnly) && !probeKernel)
   {
     const auto source = meshSource(order);
     const auto program = std::format("mesh{}", order);
     probeKernel = context->compileKernel(program, source.c_str(), DeviceMath::Relaxed, "interpolateProbes");
     inducedSpreadKernel = context->compileKernel(program, source.c_str(), DeviceMath::Relaxed, "spreadInduced");
   }
-  if (induction) retainPermanentSpectrum();
-  fullInduction = induction;
+  if (ewaldGuestPolarization) retainPermanentSpectrum();
+  useEwaldGuestPolarization = ewaldGuestPolarization;
   // Framework-only dipoles still bind the guest buffers in the shared force kernel.
   if (!count && !dipoleBuffer)
   {
@@ -507,7 +507,7 @@ void DeviceMesh::enqueueForwardTransforms(DeviceBuffer output, std::uint32_t bat
 void DeviceMesh::enqueueInfluence(InfluencePass pass)
 {
   const bool permanent = pass == InfluencePass::Permanent;
-  // The permanent pass populates the sampling weights before induction,
+  // The permanent pass populates the sampling weights before direct polarization,
   // even when a barostat changed the box on this step.
   const bool field = pass == InfluencePass::FrameworkField;
   const bool reaction = pass == InfluencePass::Reaction;
@@ -542,7 +542,7 @@ void DeviceMesh::enqueueBackwardTransforms()
 
 void DeviceMesh::enqueueInterpolate(DeviceBuffer position, DeviceBuffer force, bool addDipoles)
 {
-  if ((!fullInduction || addDipoles) && parameters.numberOfSlots)
+  if ((!useEwaldGuestPolarization || addDipoles) && parameters.numberOfSlots)
   {
     const DeviceArg args[] = {DeviceArg::of(position), DeviceArg::of(potentialBuffer.get()),
                               DeviceArg::of(parameterBuffer.get()), DeviceArg::of(force)};
@@ -624,7 +624,7 @@ void DeviceMesh::prepareGuestSampling(std::span<const GuestRange> ranges, bool f
   guestBatches.clear();
   productTiles = 0;
   inducedTargets.clear();
-  if (fullInduction && !guestSources.empty())
+  if (useEwaldGuestPolarization && !guestSources.empty())
     for (std::size_t i = 0; i < ranges.size(); ++i)
       if (ranges[i].polarizable) inducedTargets.push_back(i);
   guestTransforms = permanentTransforms + inducedTargets.size();
@@ -827,7 +827,7 @@ void DeviceMesh::collectGuestSampling(std::span<GuestEnergy> energy, double tota
   // permanent sources. The total product recovers the omitted guest, if any.
   for (std::size_t i = 0; i < inducedTargets.size(); ++i)
   {
-    auto& row = energy[inducedTargets[i]].induction;
+    auto& row = energy[inducedTargets[i]].directPolarization;
     double remainder = next();
     remainder += 0.5 * next();
     for (std::size_t j = 0; j < permanentTransforms; ++j)
@@ -837,7 +837,7 @@ void DeviceMesh::collectGuestSampling(std::span<GuestEnergy> energy, double tota
       remainder -= pair;
     }
     if (permanentTransforms < guestSources.size()) row[guestSources.back()] = remainder;
-    offset += i * productStride;  // induced-induced products are absent in direct induction
+    offset += i * productStride;  // induced-induced products are absent in direct polarization
   }
   if (permanentTransforms == guestSources.size()) return;
   // No host contribution. Each remaining cross sum is the interaction

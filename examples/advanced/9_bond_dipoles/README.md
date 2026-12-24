@@ -15,7 +15,7 @@ directory's `output/` for the results.
 | --- | --- | --- |
 | [mc](mc/simulation.json) | Grand canonical NH₃ adsorption in MFI at 400 K and 1 bar | Accepted insertions and deletions, average loading and final energy drift |
 | [md](md/simulation.json) | Eight rigid water molecules in NVE for 2,000 steps of 0.1 fs | Conserved energy and relative drift at each production print |
-| [polarization](polarization/simulation.json) | Water Monte Carlo with polarizable oxygen and guest Ewald fields | Nonzero polarization energy and agreement with the final energy recomputation |
+| [polarization](polarization/simulation.json) | Water Monte Carlo with direct polarization of oxygen by the full guest Ewald field | Nonzero polarization energy and agreement with the final energy recomputation |
 | [phonons](phonons/simulation.json) | Minimize a three-site chain with one fixed site, then compute dispersion | Convergence in `minimization.s0.json` and 31 wavevectors with six branches in `phonon_dispersion.s0.txt` along Γ–X–M–Γ |
 
 ## Build a model
@@ -41,7 +41,7 @@ directory's `output/` for the results.
    moment. Atomic charges contribute separately, so check the total
    molecular dipole before retaining charges on a converted model.
 4. Set `"ChargeMethod": "Ewald"` in the system. Permanent moments work
-   without polarization. For direct induction, supply polarizabilities
+   without polarization. For direct polarization, supply polarizabilities
    in the force field and use the settings in
    [polarization/simulation.json](polarization/simulation.json).
    `UseEwaldGuestPolarization` includes the reciprocal guest field.

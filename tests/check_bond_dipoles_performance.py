@@ -24,12 +24,12 @@ def workloads(full, walker_scaling=False, worker_scaling=False):
             yield "walkers", 64, 6, walkers, 2, ["--walkers", str(walkers), "--threads", "2"]
         return
     for population, cycles in [(12, 150), (128, 20)]:
-        yield "ewald_induction", population, cycles, None, None, ["--reciprocal-only"]
+        yield "ewald_direct_polarization", population, cycles, None, None, ["--reciprocal-only"]
     yield "cfcmc", 32, 400, None, None, ["--fractional", "--ewald-guest"]
     for walkers in (2, 8):
         yield "walkers", 64, 12, walkers, 2, ["--walkers", str(walkers), "--threads", "2"]
     if full:
-        yield "ewald_induction", 384, 5, None, None, ["--reciprocal-only"]
+        yield "ewald_direct_polarization", 384, 5, None, None, ["--reciprocal-only"]
         yield "walkers", 64, 12, 8, 8, ["--walkers", "8"]
 
 

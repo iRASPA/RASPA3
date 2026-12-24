@@ -272,9 +272,9 @@ inline std::array<double, 5> radial(double alpha, double rr, bool exclusion)
 // Remove the smooth primary-cell field of the probe's molecule, retaining periodic images.
 // All endpoints are unwrapped. The series in radial also covers probes at a bond midpoint.
 // With dynamics present the field is complete and we differentiate at fixed induced moments.
-inline void inductionExclusions(const ForceField& ff, std::span<const Component> components,
-                                std::span<const Atom> atoms, std::span<double3> field,
-                                std::optional<double> sourceScale = {}, std::span<AtomDynamics> dynamics = {})
+inline void directPolarizationExclusions(const ForceField& ff, std::span<const Component> components,
+                                         std::span<const Atom> atoms, std::span<double3> field,
+                                         std::optional<double> sourceScale = {}, std::span<AtomDynamics> dynamics = {})
 {
   for (std::size_t first = 0; first < atoms.size();)
   {
@@ -549,11 +549,12 @@ inline RealScratch& realScratch()
 // With m = alpha E held fixed, the differential of -alpha E.E/2 is -m.dE.
 // Cache the radial factors only for the current field point. The reciprocal
 // field and its Jacobian were gathered alongside the permanent forces.
-inline double inductionGradient(const ForceField& ff, const SimulationBox& box, std::span<const Atom> atoms,
-                                std::span<AtomDynamics> dynamics, std::span<const Atom> host,
-                                std::span<const Site> bonds, std::span<const Site> fixed, std::span<double3> field,
-                                std::span<const double3x3> jacobian, MolecularVirial* virial = nullptr,
-                                std::span<AtomDynamics> hostDynamics = {}, std::size_t fixedCount = 0)
+inline double directPolarizationGradient(const ForceField& ff, const SimulationBox& box, std::span<const Atom> atoms,
+                                         std::span<AtomDynamics> dynamics, std::span<const Atom> host,
+                                         std::span<const Site> bonds, std::span<const Site> fixed,
+                                         std::span<double3> field, std::span<const double3x3> jacobian,
+                                         MolecularVirial* virial = nullptr, std::span<AtomDynamics> hostDynamics = {},
+                                         std::size_t fixedCount = 0)
 {
   // Rebuild at the current centers every time. Keep only the storage across calls.
   // Never query a previous grid if this system is small or the cell has changed.

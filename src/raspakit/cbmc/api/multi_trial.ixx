@@ -23,8 +23,8 @@ import cbmc;
 //   W-bar_old = (1/M) ( W~_old + sum_{j=1}^{M-1} W~'_j ).
 //
 // W~_i is the Rosenbluth weight of trial i times the Boltzmann factor of its long-range contributions
-// (Ewald Fourier, tail corrections, bond dipoles and induction). Selection must see every term the acceptance sees,
-// otherwise the chain samples the wrong distribution. The move owns the long-range evaluation (it knows
+// (Ewald Fourier, tail corrections, bond dipoles and direct polarization). Selection and acceptance must use
+// the same terms to sample the correct distribution. The move owns the long-range evaluation (it knows
 // the system and its structure factors) and hands it to the grower as 'LongRangeCorrection'; the grower
 // is agnostic of how it is obtained. With M = 1 the scheme reduces exactly to the ordinary CBMC move.
 //

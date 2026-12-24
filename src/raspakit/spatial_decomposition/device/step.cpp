@@ -385,7 +385,7 @@ void DeviceStep::prepareGuestSampling(std::span<const GuestRange> ranges, bool s
 {
   sampleRows.clear();
   sampleBatches.clear();
-  inductionGroups = sampleTermGroups = reductionGroups = 0;
+  directPolarizationGroups = sampleTermGroups = reductionGroups = 0;
   samplePartials.clear();
   if (useMesh) mesh.prepareGuestSampling(ranges, frameworkInSpectrum);
   if (!samplePairs || ranges.empty())
@@ -480,26 +480,26 @@ void DeviceStep::prepareGuestSampling(std::span<const GuestRange> ranges, bool s
   }
   // Target rows have all permanent source columns and one total. Keep these
   // separate from the triangular permanent pair table, but share its reduction.
-  const auto inductionColumns = ranges.size() + 1;
-  inductionLanes = pairGroupSize;
-  while (inductionColumns * inductionLanes > 2048) inductionLanes /= 2;
-  inductionStart = static_cast<std::uint32_t>(species.size());
-  const auto inductionOffset = floats;
+  const auto directPolarizationColumns = ranges.size() + 1;
+  directPolarizationLanes = pairGroupSize;
+  while (directPolarizationColumns * directPolarizationLanes > 2048) directPolarizationLanes /= 2;
+  directPolarizationStart = static_cast<std::uint32_t>(species.size());
+  const auto directPolarizationOffset = floats;
   for (std::size_t i = 0; i < ranges.size(); ++i)
   {
     const auto& range = ranges[i];
     if (!range.polarizable) continue;
-    for (std::size_t a = range.firstAtom; a < sampleRows[i].atomEnd; a += inductionLanes)
+    for (std::size_t a = range.firstAtom; a < sampleRows[i].atomEnd; a += directPolarizationLanes)
     {
       species.insert(species.end(),
                      {static_cast<std::uint32_t>(a), sampleRows[i].atomEnd, static_cast<std::uint32_t>(floats)});
-      floats += inductionColumns;
-      ++sampleRows[i].inductionBlocks;
-      ++inductionGroups;
+      floats += directPolarizationColumns;
+      ++sampleRows[i].directPolarizationBlocks;
+      ++directPolarizationGroups;
     }
   }
   if (floats > std::numeric_limits<std::uint32_t>::max() || species.size() > std::numeric_limits<std::uint32_t>::max())
-    throw std::runtime_error("[Device pairs]: induction descriptors exceed 32-bit offsets");
+    throw std::runtime_error("[Device pairs]: direct polarization descriptors exceed 32-bit offsets");
   // Bypass the extra launch for small transfers or rows with little to
   // combine. A bounded chunk keeps work parallel for large populations.
   constexpr auto chunk = DevicePartialRows::sampleChunk;
@@ -507,7 +507,7 @@ void DeviceStep::prepareGuestSampling(std::span<const GuestRange> ranges, bool s
   std::size_t compact = 0;
   for (std::size_t i = 0; i < sampleRows.size(); ++i)
     compact += 2 * (i + 4) * reduced(sampleRows[i].pairBlocks) + 6 * reduced(sampleRows[i].termBlocks) +
-               inductionColumns * reduced(sampleRows[i].inductionBlocks);
+               directPolarizationColumns * reduced(sampleRows[i].directPolarizationBlocks);
   if (floats - compact >= DevicePartialRows::minimumWords)
   {
     if (!reduceSampleKernel) reduceSampleKernel = reductionKernel("reduceComponents");
@@ -532,12 +532,12 @@ void DeviceStep::prepareGuestSampling(std::span<const GuestRange> ranges, bool s
       row.pairBlocks = reduced(row.pairBlocks);
       row.termBlocks = reduced(row.termBlocks);
     }
-    auto source = inductionOffset;
+    auto source = directPolarizationOffset;
     for (auto& row : sampleRows)
     {
-      reduce(source, inductionColumns, row.inductionBlocks);
-      source += inductionColumns * row.inductionBlocks;
-      row.inductionBlocks = reduced(row.inductionBlocks);
+      reduce(source, directPolarizationColumns, row.directPolarizationBlocks);
+      source += directPolarizationColumns * row.directPolarizationBlocks;
+      row.directPolarizationBlocks = reduced(row.directPolarizationBlocks);
     }
     if (species.size() > std::numeric_limits<std::uint32_t>::max())
       throw std::runtime_error("[Device pairs]: reduction descriptors exceed 32-bit offsets");
@@ -572,9 +572,10 @@ void DeviceStep::sampleGuestEnergies(std::span<GuestEnergy> energy)
       dipoles.samplePairs(positions, slots, relativeBuffer.get(), bonded, speciesBuffer.get(), batch.dipoleStart,
                           output, batch.dipoleGroups, batch.lanes, batch.localBytes);
   }
-  if (inductionGroups)
-    dipoles.sampleInduction(positions, slots, relativeBuffer.get(), bonded, speciesBuffer.get(), inductionStart, output,
-                            inductionGroups, inductionLanes, static_cast<std::uint32_t>(energy.size() + 1));
+  if (directPolarizationGroups)
+    dipoles.sampleDirectPolarization(positions, slots, relativeBuffer.get(), bonded, speciesBuffer.get(),
+                                     directPolarizationStart, output, directPolarizationGroups, directPolarizationLanes,
+                                     static_cast<std::uint32_t>(energy.size() + 1));
   if (sampleTermGroups) bonded.sampleTerms(speciesBuffer.get(), termStartIndex, output, sampleTermGroups);
   if (reductionGroups)
   {
@@ -601,8 +602,8 @@ void DeviceStep::sampleGuestEnergies(std::span<GuestEnergy> energy)
   for (auto& e : energy)
   {
     std::ranges::fill(e.reciprocal, 0.0);
-    e.cross = e.inductionTotal = 0.0;
-    std::ranges::fill(e.induction, 0.0);
+    e.cross = e.directPolarizationTotal = 0.0;
+    std::ranges::fill(e.directPolarization, 0.0);
   }
   if (useMesh) mesh.collectGuestSampling(energy, sampleReciprocal);
   std::size_t offset = 0, retype = 0;
@@ -627,10 +628,10 @@ void DeviceStep::sampleGuestEnergies(std::span<GuestEnergy> energy)
     e.exclusion = e.pairs[i + 3][1];
   }
   for (std::size_t i = 0; i < sampleRows.size(); ++i)
-    for (std::size_t g = 0; g < sampleRows[i].inductionBlocks; ++g)
+    for (std::size_t g = 0; g < sampleRows[i].directPolarizationBlocks; ++g)
     {
-      for (auto& value : energy[i].induction) value += static_cast<double>(samplePartials[offset++]);
-      energy[i].inductionTotal += static_cast<double>(samplePartials[offset++]);
+      for (auto& value : energy[i].directPolarization) value += static_cast<double>(samplePartials[offset++]);
+      energy[i].directPolarizationTotal += static_cast<double>(samplePartials[offset++]);
     }
   ++sampleCalls;
   sampleSubmit += submitted - start;
@@ -1644,7 +1645,7 @@ std::string DeviceStep::timingReport() const
 {
   std::string text = std::format("    diagnostic replay wall time: {:.6f} [s]\n", diagnosticTime.count());
   if (context->profiling)
-    text += std::format("    device stages (sampled, ms): pairs {:.6f}, mesh {:.6f}, induction {:.6f}, "
+    text += std::format("    device stages (sampled, ms): pairs {:.6f}, mesh {:.6f}, direct polarization {:.6f}, "
                         "bonded {:.6f}, dipole forces {:.6f}\n",
                         1e3 * sampledKernelTime.count(), 1e3 * sampledMeshTime.count(), 1e3 * sampledFieldTime.count(),
                         1e3 * sampledBondedTime.count(), 1e3 * sampledDipoleTime.count());
@@ -1706,7 +1707,8 @@ std::string DeviceStep::status() const
     result += std::format("    {} bond dipoles on the device, shared mesh and GPU-built neighbour lists\n",
                           dipoles.size());
   if (dipoles.usesReactionMesh() && sampledFieldTime.count() > 0.0)
-    result += std::format("    induction including reaction mesh (sampled, ms): {:.3f}\n", 1e3 * sampledFieldTime.count());
+    result += std::format("    direct polarization including reaction mesh (sampled, ms): {:.3f}\n",
+                          1e3 * sampledFieldTime.count());
   if (useBonded) result += bonded.status();
   if (usePolymer) result += polymer.status();
   return result;

@@ -17,7 +17,7 @@ import spatial_decomposition_device_mesh;
 export class DeviceDipoles
 {
  public:
-  // Consecutive lanes share one neighbour row in force, induction and sampling kernels.
+  // Consecutive lanes share one neighbour row in force, direct polarization and sampling kernels.
   static constexpr std::size_t rowLanes = 8;
   static constexpr std::size_t pairItems(std::size_t atoms, std::size_t bonds) { return rowLanes * (atoms + bonds); }
   void setTopology(DeviceContext& context, const System& system, DeviceMesh& mesh,
@@ -41,9 +41,9 @@ export class DeviceDipoles
                    DeviceBuffer species, std::uint32_t start, DeviceBuffer output, std::size_t groups,
                    std::size_t lanes, std::size_t localBytes);
   DeviceBuffer probeBuffer() const { return probes.get(); }
-  void sampleInduction(DeviceBuffer position, DeviceBuffer slots, DeviceBuffer relative, DeviceBonded& bonded,
-                       DeviceBuffer species, std::uint32_t start, DeviceBuffer output, std::size_t groups,
-                       std::size_t lanes, std::uint32_t columns);
+  void sampleDirectPolarization(DeviceBuffer position, DeviceBuffer slots, DeviceBuffer relative, DeviceBonded& bonded,
+                                DeviceBuffer species, std::uint32_t start, DeviceBuffer output, std::size_t groups,
+                                std::size_t lanes, std::uint32_t columns);
   void enqueueRead();
   DevicePartialRows partialRows() const { return {partialBuffer.get(), 0, sums.size() / partials, partials}; }
   void collect(double& charge, double& exclusion, double& polarization, double3x3& strain,
@@ -61,7 +61,8 @@ export class DeviceDipoles
   static constexpr std::size_t group = 64, partials = 16;
   static_assert(group % rowLanes == 0);
   DeviceContext* context{nullptr};
-  DeviceKernel inductionSampleKernel{}, sampleKernel{}, sitesKernel{}, pairsKernel{}, gatherKernel{}, fieldKernel{};
+  DeviceKernel directPolarizationSampleKernel{}, sampleKernel{}, sitesKernel{}, pairsKernel{}, gatherKernel{},
+      fieldKernel{};
   void setFramework(const System& system, DeviceMesh& mesh);
   void enqueueFramework(DeviceBuffer position, DeviceBuffer slots, DeviceBuffer relative, DeviceMesh& mesh, DeviceBonded& bonded,
                         bool fieldOnly);

@@ -7596,7 +7596,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     }
   }
 
-  // Direct MD evaluates induction forces in the full Ewald gradient pass.
+  // The full Ewald gradient pass includes direct polarization forces.
   if (simulationType == SimulationType::MolecularDynamics ||
       simulationType == SimulationType::ParallelTemperingMolecularDynamics)
   {

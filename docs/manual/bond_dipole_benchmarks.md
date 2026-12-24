@@ -7,9 +7,17 @@ time and keep the build configuration, hardware and inputs identical.
 The tables below record measurements from different stages of development.
 Each comparison uses the reference described next to it.
 
+Here, **polarization** means [direct polarization](potentials/polarization.md).
+The benchmark varies the permanent sources of the electric field.
+Including the reciprocal guest field still gives a single response at each
+polarizable site. The MD benchmark uses `--direct-polarization` to switch
+this response on or off and reports the setting as `direct_polarization`.
+The `--guest-field` option selects the guest contribution to the field.
+
 - [Monte Carlo](#monte-carlo)
 - [Walker memory and scheduling](#walker-memory-and-scheduling)
 - [GPU dynamics](#gpu-dynamics)
+- [Bulk direct polarization](#bulk-direct-polarization-without-permanent-dipoles)
 - [Resident framework measurements](#resident-framework-measurements)
 - [Resident mixture energies](#resident-mixture-energies)
 
@@ -19,7 +27,7 @@ To measure MC costs locally, run
 `python3 tests/benchmark_bond_dipoles.py --molecules 128` from the
 repository root after building `build/app/raspa3`. It reports median
 wall times and checks the running energies against full recomputation.
-Add `--ewald-guest` to compare real-space and full Ewald guest induction.
+Add `--ewald-guest` to compare direct polarization with real-space and full Ewald guest fields.
 The latter reuses the permanent structure factors. A change to these sums
 updates the field at every guest site. For large probe sets, RASPA batches
 reciprocal rows into double-precision BLAS matrix products. Both paths
@@ -54,7 +62,7 @@ conclusions about cost per move.
 To check the charge-only MC path against a reference build, run
 `python3 tests/benchmark_bond_dipoles.py --charges-only --scaling 32 128 --cycles 80 --repeats 5 --baseline-exe "$BASELINE"`.
 The two cases use CO₂ in a box with permanent charges alone and CO₂ in
-charged MFI with framework induction. Each case uses the same input on
+charged MFI with direct polarization by the framework. Each case uses the same input on
 both builds. The script alternates build order, checks recomputed energies
 and reports the median of paired production-time ratios. On macOS and
 Linux, `max_process_rss_bytes` includes startup, simulation and output.
@@ -128,7 +136,7 @@ reference coupling on the original coordinates.
 
 The comparison used an Apple M4 Max and matched Release builds with
 ThinLTO, before and after these changes. Each case started with 32 CO₂
-molecules and used full guest Ewald induction. Allocation counts cover
+molecules and used the full Ewald guest field. Allocation counts cover
 calls to C++ allocation operators inside the production move dispatcher
 over 100 cycles after ten warmup cycles. Production timing used separate
 uninstrumented runs of 300 cycles and seven alternating pairs per case.
@@ -148,7 +156,7 @@ with no clear change in production speed. The largest energy drift
 was 1.55 × 10⁻⁹ K.
 Fixed-seed controls reproduced both the accepted move counts and the
 final recomputed energies. To repeat the timing comparison, select the
-`ewald_induction` and `ewald_induction_swaps` rows of the first command
+`ewald_direct_polarization` and `ewald_direct_polarization_swaps` rows of the first command
 and both rows of the second.
 
 ```sh
@@ -167,10 +175,10 @@ Recomputed potential, Fourier and polarization energies must agree
 within 10⁻⁷ K. Use `--seeds` to supply other integer seeds.
 
 Add `--mobile` to use two replicas with flexible IRMOF-1, framework
-and guest dipoles, full guest Ewald induction and hybrid MC. This short
+and guest dipoles, the full Ewald guest field and hybrid MC. This short
 test switches between one and two workers, resumes a 20-cycle run at
 cycle ten and checks that host moves were accepted. It checks final
-potential, Fourier and induction drift against 10⁻⁶ K. These short runs
+potential, Fourier and polarization drift against 10⁻⁶ K. These short runs
 test state transfer and restart reproducibility. Use longer runs to
 assess adsorption convergence.
 
@@ -216,13 +224,14 @@ Clear the cache entry to disable it.
 
 For a small-system profile, use
 `python3 tests/benchmark_bond_dipoles.py --scaling 12 --cycles 300 --repeats 5 --baseline-exe "$BASELINE"`.
-Compare permanent dipoles, real-space induction and full Ewald induction
-at the same population. The `move_seconds` and `baseline_move_seconds`
+At the same population, compare permanent dipoles alone with direct
+polarization using either the real-space or the full Ewald guest field.
+The `move_seconds` and `baseline_move_seconds`
 entries report median production times for each move type. For rigid
 translations, rotations and conventional swaps, the Ewald timer includes
 any field computed alongside the permanent sum. Three-site trials with
 charged sites and bond dipoles can reuse the same phases for both.
-The Polarization timer measures the separate field and induction work.
+The Polarization timer measures the separate field and polarization work.
 Pair-loop fields stay in the corresponding pair timers. Earlier builds
 counted the separate polarization stage as overhead. Compare total
 production time when the division of work between timers changes.
@@ -268,7 +277,7 @@ cycles before dynamics (default 4).
 
 For a control without bond dipoles, run
 `python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --charges-only --scaling 32 128 --steps 400 --initialization 0 --repeats 5 --baseline-exe "$BASELINE"`.
-This checks bulk CO₂ with induction disabled. The benchmark rejects
+This checks bulk CO₂ with polarization disabled. The benchmark rejects
 a run that enables either the dipole kernels or mixture sampling.
 Add `--max-charge-delta 0.0001` to compare each sampled cell and
 energy with the baseline for short trajectories. Each difference
@@ -304,7 +313,7 @@ To exercise the fixed bond correction, use `--fixed-bond` with
 chain. Use `--six-axes` instead of `--fixed-bond` to add two fixed
 sites and six distinct fixed bond directions per cell. The benchmark
 checks which cache was used under pressure control. It reports sampled
-FFT, influence, spreading and interpolation times. With full induction
+FFT, influence, spreading and interpolation times. With the full Ewald guest field
 it also reports a separate sample of the field and reaction mesh.
 These samples include device synchronization and are independent of
 the production time per force evaluation.
@@ -334,11 +343,11 @@ For the 20,000-step regression suite, run
 `python3 tests/validate_bond_dipoles_stability.py --device Direct Metal OpenCL`.
 Choose locally available backends, including `CUDA` on NVIDIA systems.
 Direct compares 5,000-step continuations in a box and in rigid MFI,
-with and without induction. Each GPU compares 200-step continuations
+with and without polarization. Each GPU compares 200-step continuations
 in flexible IRMOF-1 in all four ensembles and repeats NVE with scaled
 1–4 interactions. A missing case or failed numerical check stops the run.
 
-To exercise the three polarization models, select `--induction on`
+To exercise the three guest field settings, select `--direct-polarization on`
 and one of `--guest-field ewald`, `--guest-field real` or
 `--guest-field none`. Set `--framework-cutoff` and `--molecule-cutoff`
 in Å. Both default to 9. To run the device test suite, all three
@@ -357,7 +366,7 @@ Use `--dry-run` to print the commands.
 
 The first two benchmark rows use the same bulk system of 64 CO₂ molecules
 with no permanent bond dipoles. The first run uses charges alone. The second
-adds direct induction from the real and reciprocal guest fields. Both runs
+adds direct polarization from the real and reciprocal guest fields. Both runs
 check the energy and gradients against direct Ewald and replay the end of
 the trajectory from a checkpoint. The polarized run also checks that the
 component contributions sum to the polarization energy before and after
@@ -365,11 +374,11 @@ restart. To run just these controls on one device, use
 
 ```sh
 python3 tests/benchmark_bond_dipoles_md.py --device CUDA --charges-only \
-  --induction both --molecules 64 --initialization 0 --steps 800 \
+  --direct-polarization both --molecules 64 --initialization 0 --steps 800 \
   --restart --max-drift 0.001 --repeats 5
 ```
 
-With `--charges-only`, induction defaults to off. Use `--induction on`
+With `--charges-only`, polarization defaults to off. Use `--direct-polarization on`
 for the polarized case alone. Add `--guest-field real` to restrict the
 inducing field to real space. Compare `median_ms` per force evaluation
 and `production_ms` per production step separately.
@@ -402,8 +411,8 @@ is enabled. Add `--methane 16` to include 16 methane molecules
 alongside the CO₂ population set by `--molecules`. The benchmark
 verifies that both species use resident sampling. It reports the time spent sampling the
 energy decomposition (`sampling_ms`) and the total production time
-(`production_ms`), both per step. Use `--induction off` or
-`--induction on` to time just one setting. When comparing builds,
+(`production_ms`), both per step. Use `--direct-polarization off` or
+`--direct-polarization on` to time just one setting. When comparing builds,
 `sampling_speedup` and `production_speedup` report the ratios of
 baseline to current timings for these two measurements.
 
@@ -425,6 +434,9 @@ uses fewer partial sums per column, with at most 64 frequencies
 accumulated by each lane. The reciprocal grid and cutoff are unchanged.
 
 The `device_*_ms` fields measure individual stages on the device.
+`device_direct_polarization_ms` covers the direct polarization stage.
+When the reaction mesh is active, `sampled_direct_polarization_ms`
+reports the same time rounded to three decimal places.
 OpenCL sums kernel event durations, Metal uses command-buffer GPU
 times and CUDA uses elapsed time between stream events. Compare
 samples within a backend. The component submission, wait and host
@@ -434,7 +446,7 @@ For polymer mixtures it also counts one float per correction to
 a retyped, scaled pair on each sample. A single populated component
 reuses the total correction already computed for the MD step.
 The `dipole_*_ms` entries break down the two device totals for
-induction and dipole forces. They cover field interpolation, the
+polarization and dipole forces. They cover field interpolation, the
 real-space field, induced spreading, both FFT directions, influence,
 reaction interpolation, pair forces and endpoint gathering. The
 separate host-field and host-force entries refer to GPU kernels
@@ -460,7 +472,7 @@ maximum time to check how much the timings vary.
 MC reports production time per cycle. Use the same cycle or step count
 for both executables.
 
-## Bulk induction without permanent dipoles
+## Bulk direct polarization without permanent dipoles
 
 The 64-molecule bulk control above used a 0.55 Å mesh spacing and order 6
 interpolation. Each entry is the median of five 800-step NVE runs, in
@@ -473,7 +485,7 @@ The Mac timings were repeated with the build and CPU tests idle.
 | OpenCL, Apple M4 Max | 0.379 | 0.619 | 0.399 | 0.639 |
 | CUDA, NVIDIA RTX 5070 | 0.118 | 0.192 | 0.122 | 0.196 |
 
-These timings measure the cost of enabling induction for this small
+These timings measure the cost of enabling polarization for this small
 system. Both columns for each metric use the same executable.
 
 Across all 21 cases per backend in the validation script, relative
@@ -489,8 +501,8 @@ the commands for the first two frameworks.
 The IRMOF-1 supercell has 64 fixed Zn–O dipoles and the MFI supercell
 has 24 fixed dipoles. Each CO₂ adds two dipoles. The table gives median
 milliseconds per resident force evaluation over three runs on an Apple
-M4 Max. Each entry gives the time without induction followed by the time
-with full Ewald guest induction. The 100-step IRMOF-1 timings varied
+M4 Max. Each entry gives the time without polarization followed by the time
+with the full Ewald guest field. The 100-step IRMOF-1 timings varied
 substantially between runs, so the table uses 500 steps for IRMOF-1
 and 100 steps for MFI. Compare loadings within each framework.
 
@@ -517,7 +529,7 @@ filtering the polarization lists reduced the time per force evaluation.
 The previous build recomputed the fixed mesh contribution each step.
 Both columns report medians of three runs.
 
-| Device | Guest induction | Separate solve (ms) | Cached (ms) | Speedup |
+| Device | Direct polarization | Separate solve (ms) | Cached (ms) | Speedup |
 |:-------|:----------------|--------------:|-------------:|--------:|
 | Metal  | Off | 1.225 | 1.041 | 1.18× |
 | Metal  | On  | 1.549 | 1.353 | 1.15× |
@@ -525,16 +537,16 @@ Both columns report medians of three runs.
 | OpenCL | On  | 2.181 | 1.856 | 1.17× |
 
 For an empty host, replace `--fixed-bond --molecules 32 --nptpr` in the
-timing command with `--fixed --molecules 0 --npt`. With induction enabled,
+timing command with `--fixed --molecules 0 --npt`. With polarization enabled,
 skipping the reaction solve when there are no probes reduced the time
 from 1.002 to 0.766 ms on Metal and from 1.532 to 1.221 ms on OpenCL.
-With induction disabled, the empty host took about 1% longer on both devices.
+With polarization disabled, the empty host took about 1% longer on both devices.
 
 The stability check runs 10,000 steps (1 ps) per ensemble. It resumes
 from step 9,800 and compares the cell and instantaneous potential,
 kinetic and conserved energies every 25 steps. Differences are divided
 by the larger of one and the magnitude of the reference value. The table
-shows the largest errors across both devices and both induction settings.
+shows the largest errors across both devices and both polarization settings.
 
 | Ensemble | Sampled relative drift | Scaled restart difference |
 |:---------|-----------------------:|--------------------------:|
@@ -561,14 +573,14 @@ builds for three runs each. Arrows show the median for the build with
 a four-axis limit and CPU-built dipole lists followed by the median
 for the expanded cache, GPU-built lists and revised mesh kernels.
 
-| Ensemble | Device | Without induction (ms/evaluation) | With induction (ms/evaluation) |
+| Ensemble | Device | Polarization off (ms/evaluation) | Polarization on (ms/evaluation) |
 |:---------|:-------|-----------------------------------:|-------------------------------:|
 | NPT | Metal | 1.043 → 0.947 | 1.138 → 1.021 |
 | NPT | OpenCL | 1.671 → 1.410 | 2.023 → 1.726 |
 | NPT-PR | Metal | 0.962 → 0.982 | 1.166 → 1.038 |
 | NPT-PR | OpenCL | 1.670 → 1.402 | 2.056 → 1.787 |
 
-All four cases with induction ran faster in this comparison. For
+All four cases with polarization ran faster in this comparison. For
 unpolarized NPT-PR on Metal, the median increased by 2% and the ranges
 of the three measurements overlapped.
 
@@ -586,7 +598,7 @@ python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --scaling 512 -
 Rebuild time includes the atom layout, transfers and list construction. It is averaged
 over all MD steps, including steps that reuse the lists.
 
-| Device | Induction | Rebuilds (µs/step) | Force evaluation (ms) |
+| Device | Direct polarization | Rebuilds (µs/step) | Force evaluation (ms) |
 |:-------|:----------|-------------------:|----------------------:|
 | Metal | Off | 5.14 → 2.07 | 0.878 → 0.882 |
 | Metal | On | 8.43 → 2.50 | 1.427 → 1.393 |
@@ -596,9 +608,9 @@ over all MD steps, including steps that reuse the lists.
 To isolate the mesh changes, set `BASELINE` to a build with the GPU
 neighbour lists and the earlier FFT and influence kernels. Repeat the
 periodic box command with `--scaling 128 --initialization 4 --steps 1500`.
-With induction on, the median time per force evaluation changed from
+With polarization on, the median time per force evaluation changed from
 0.945 to 0.938 ms on Metal and from 1.738 to 1.696 ms on OpenCL.
-Without induction the median changed by less than 1% on both devices.
+Without polarization the median changed by less than 1% on both devices.
 The timing ranges overlapped in all four cases. The sampled mesh stages
 include separate synchronization costs and should not be added together
 to estimate a production step.
@@ -630,7 +642,7 @@ charges and dipoles during the force evaluation. On sampling steps it
 transforms just the guest sources on the same grid. The squared guest
 amplitude gives the guest contribution. The product with the remaining
 framework amplitude gives the cross term. Self and exclusion corrections
-are constant for the rigid CO₂ molecules. Induction is recorded separately.
+are constant for the rigid CO₂ molecules. Direct polarization is recorded separately.
 
 With five blocks and 200 production steps, RASPA samples every four
 steps. The table shows milliseconds per production step on an Apple
@@ -638,7 +650,7 @@ M4 Max in a single NVE run per setting. Sampling is averaged over all
 steps and included in the production time. The timings exclude setup
 and the direct Ewald checks at the start of each stage.
 
-| CO₂ molecules | Induction | Metal sampling | Metal production | OpenCL sampling | OpenCL production |
+| CO₂ molecules | Direct polarization | Metal sampling | Metal production | OpenCL sampling | OpenCL production |
 |--------------:|:----------|---------------:|-----------------:|----------------:|------------------:|
 | 64 | Off | 0.071 | 0.965 | 0.099 | 1.792 |
 | 64 | On | 0.067 | 1.313 | 0.074 | 1.771 |
@@ -652,7 +664,7 @@ difference was 3.58 × 10⁻⁵. Sampled relative drift stayed below
 
 For a comparison with the previous CPU sampling method, set
 `BASELINE` to an executable that already uses the neighbour list for
-framework pairs. With 64 CO₂ molecules and induction off, that build
+framework pairs. With 64 CO₂ molecules and polarization off, that build
 spent 778.4 of 780.6 ms per step on sampling with Metal and 777.2
 of 780.1 ms with OpenCL. In three additional runs of the updated
 build, median sampling and production times were 0.066 and 0.931 ms
@@ -660,7 +672,7 @@ per step on Metal, and 0.100 and 1.832 ms on OpenCL. The difference
 depends on how frequently the calculation is sampled.
 
 ```sh
-python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --flexible-irmof --unit-cells 2 2 2 --molecules 64 --induction off --initialization 0 --steps 200 --repeats 1 --baseline-exe "$BASELINE"
+python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --flexible-irmof --unit-cells 2 2 2 --molecules 64 --direct-polarization off --initialization 0 --steps 200 --repeats 1 --baseline-exe "$BASELINE"
 ```
 
 ### Resident mixture energies
@@ -674,13 +686,13 @@ python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --flexible-irmo
 ```
 
 The status line reports two occupied components. There is one permanent
-transform. With full guest Ewald induction there are also two induced
+transform. With the full Ewald guest field there are also two induced
 transforms, one for each polarizable guest component.
 Methane has no permanent electrostatic sources in this example. For
 two charged species the product of their spectra gives their reciprocal
 interaction. Each symmetric matrix entry holds half the pair energy.
 Each framework–guest entry holds the full interaction with that species.
-The directed induction table reports each guest's response to the
+The `directPolarizationByTarget` table reports each guest's response to the
 framework and to each guest component. The benchmark checks the sum
 of each row and of all target totals in every production block,
 including after a restart with `--restart`. Empty components keep
@@ -702,7 +714,7 @@ cost is averaged over all steps. The baseline used the same resident
 force kernels and downloaded the state for direct CPU decomposition.
 Use `--baseline-exe "$BASELINE"` to alternate between the two builds.
 
-| Device | Induction | CPU sampling | Resident sampling | Baseline production | Resident production |
+| Device | Direct polarization | CPU sampling | Resident sampling | Baseline production | Resident production |
 |:-------|:----------|-------------:|------------------:|--------------------:|--------------------:|
 | Metal  | Off | 6.542 | 0.194 | 7.698 | 1.147 |
 | Metal  | On  | 7.919 | 0.174 | 9.478 | 1.104 |
@@ -723,7 +735,7 @@ the original resident sampler. The next sections describe the current
 guest FFT batches and compare earlier implementations.
 
 ```sh
-python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --flexible-irmof --molecules 32 --species 2 4 8 16 --induction off --steps 200 --initialization 0 --max-drift 0.001 --repeats 3 --baseline-exe "$BASELINE"
+python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --flexible-irmof --molecules 32 --species 2 4 8 16 --direct-polarization off --steps 200 --initialization 0 --max-drift 0.001 --repeats 3 --baseline-exe "$BASELINE"
 ```
 
 Median sampling time in milliseconds per production step on an Apple
@@ -793,7 +805,7 @@ in a mobile framework and eight grids per batch, this requires eight spreads,
 cross terms. From 16 transforms onwards, each thread sums up to 64 points
 before reduction to reduce intermediate storage.
 
-The induction pass reuses the permanent influence weights when available.
+The polarization pass reuses the permanent influence weights when available.
 On Nyquist planes it retains the explicit average over sign choices for
 the strain response in a sheared cell.
 
@@ -801,10 +813,10 @@ The integrator keeps the high and low parts of the atomic coordinates.
 The wrapped atom and bond midpoint arrays already hold the high parts.
 Only the residuals need separate storage for strict cutoff checks. This
 saves 16 bytes of coordinate storage per atom and per bond on the device. Near the Coulomb
-cutoff, induction, forces and energy sampling compare the reconstructed
+cutoff, polarization, forces and energy sampling compare the reconstructed
 squared distance with the squared cutoff. Guest bonds use unwrapped
 molecular displacements and framework bonds use the minimum image.
-Eight threads share each neighbour row in the dipole force, induction
+Eight threads share each neighbour row in the dipole force, polarization
 and sampling kernels. One thread combines the field at each probe before
 applying the polarizability.
 
@@ -825,7 +837,7 @@ backends use their existing ordered transfers.
 
 On an Apple M4 Max, nine alternating pairs of 400-step runs used
 32 CO₂ molecules in one mobile IRMOF-1 unit cell. Each pair used the
-same initial state, with induction off and energy sampling every four
+same initial state, with polarization off and energy sampling every four
 steps. The baseline was the earlier resident sampler before the
 double-float cutoff change. Times are medians in milliseconds per
 production step. Speedups are medians of the within-pair ratios.
@@ -833,7 +845,7 @@ The eight-grid build completed all 27 runs faster than its paired
 baselines.
 
 ```sh
-python3 tests/benchmark_bond_dipoles_md.py --device Metal --flexible-irmof --molecules 32 --species 2 3 16 --induction off --steps 400 --sample-every 4 --initialization 0 --max-drift 0.001 --repeats 9 --baseline-exe "$BASELINE"
+python3 tests/benchmark_bond_dipoles_md.py --device Metal --flexible-irmof --molecules 32 --species 2 3 16 --direct-polarization off --steps 400 --sample-every 4 --initialization 0 --max-drift 0.001 --repeats 9 --baseline-exe "$BASELINE"
 ```
 
 | Components | Baseline step | Eight-grid step | Step speedup | Sampling speedup |
@@ -852,7 +864,7 @@ Apple M4 Max. Times are milliseconds per production step, including
 the cost of sampling every fourth step.
 
 ```sh
-python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --flexible-irmof --molecules 64 --unit-cells 2 2 2 --species 32 64 --induction on --steps 200 --sample-every 4 --initialization 0 --max-drift 0.001 --repeats 1 --baseline-exe "$TILED"
+python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --flexible-irmof --molecules 64 --unit-cells 2 2 2 --species 32 64 --direct-polarization on --steps 200 --sample-every 4 --initialization 0 --max-drift 0.001 --repeats 1 --baseline-exe "$TILED"
 ```
 
 | Device | Components | Baseline step | Current step | Baseline sampling | Current sampling | Sampling speedup |
@@ -878,7 +890,7 @@ The table gives median times in milliseconds per production step.
 | NPT      | 0.934 | 0.671 | 1.913 | 1.393 |
 | NPTPR    | 0.976 | 0.701 | 1.980 | 1.461 |
 
-In NPTPR, the sampled induction pass including the reaction mesh fell
+In NPTPR, the sampled polarization pass including the reaction mesh fell
 from 0.661 to 0.390 ms on Metal and from 0.799 to 0.512 ms on OpenCL.
 The full step also benefits from the change in synchronisation under
 pressure control. Sampling alone took about the same time on Metal
@@ -886,7 +898,7 @@ and was about 3% slower on OpenCL by the median paired ratio.
 Use `--npt` in place of `--nptpr` for isotropic pressure control.
 
 ```sh
-python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --flexible-irmof --molecules 32 --species 2 --induction on --nptpr --steps 400 --initialization 0 --max-drift 0.001 --repeats 3 --baseline-exe "$TILED"
+python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --flexible-irmof --molecules 32 --species 2 --direct-polarization on --nptpr --steps 400 --initialization 0 --max-drift 0.001 --repeats 3 --baseline-exe "$TILED"
 ```
 
 The nine-component test uses a final batch of one grid and exercises
@@ -896,12 +908,12 @@ both devices the largest sampled relative drift was 3.44 × 10⁻⁶ and the
 largest scaled difference on restart was 2.60 × 10⁻⁷.
 
 ```sh
-python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --flexible-irmof --molecules 32 --species 9 --steps 10000 --repeats 1 --initialization 0 --max-drift 0.001 --induction on --stability --check-replay
+python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --flexible-irmof --molecules 32 --species 9 --steps 10000 --repeats 1 --initialization 0 --max-drift 0.001 --direct-polarization on --stability --check-replay
 ```
 
 #### Charge-only control
 
-For a single species of bulk CO₂ with induction disabled, the resident
+For a single species of bulk CO₂ with polarization disabled, the resident
 step uses the ordinary position and molecular displacement arrays.
 There are no site residuals, dipole neighbour lists or guest FFT
 buffers. The bonded and mesh parameter buffers use 160 and 96 bytes
@@ -935,7 +947,7 @@ the number of guests while keeping two labels in one flexible IRMOF-1 cell,
 run
 
 ```sh
-python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --flexible-irmof --scaling 8 32 64 --species 2 --steps 200 --initialization 0 --induction on --repeats 1 --max-drift 0.001
+python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --flexible-irmof --scaling 8 32 64 --species 2 --steps 200 --initialization 0 --direct-polarization on --repeats 1 --max-drift 0.001
 ```
 
 * `max_process_rss_bytes` is the peak resident set of the individual
@@ -1002,7 +1014,7 @@ Use `--restart` to check continuation and `--scaled-14` to test independent
 for n in 1 2 3
 do
   python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --flexible-irmof \
-    --unit-cells "$n" "$n" "$n" --molecules 32 --species 2 --induction on \
+    --unit-cells "$n" "$n" "$n" --molecules 32 --species 2 --direct-polarization on \
     --steps 40 --initialization 0 --repeats 3 --max-drift 0.001 --profile-setup
 done
 ```
@@ -1044,7 +1056,7 @@ partials, a single kernel combines rows from the pair, mesh, bonded
 and dipole kernels in chunks of up to 64. One read returns both parts
 of each compensated sum. The host finishes in double precision.
 
-The resident calculation uses direct induction, with each induced
+The resident calculation uses direct polarization, with each induced
 moment given by the site polarizability times its local electric field.
 Only guest atoms need probe and induced-moment buffers. Mobile framework
 charges still receive the permanent and reaction field forces.
@@ -1073,7 +1085,7 @@ skips the extra kernel.
 
 #### Resident force reduction and FFT batching
 
-These Apple M4 Max measurements use mobile IRMOF-1 with induction and
+These Apple M4 Max measurements use mobile IRMOF-1 with polarization and
 CO₂ molecules split across labels with identical parameters. The
 baseline already batches real-space component sampling. It reads the
 four force buffers separately, submits the first half-step before
@@ -1085,7 +1097,7 @@ means higher throughput. The production column includes sampling.
 ```sh
 benchmark_resident_mixture() {
   python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --flexible-irmof \
-    --initialization 0 --induction on --max-drift 0.001 --sample-every 4 \
+    --initialization 0 --direct-polarization on --max-drift 0.001 --sample-every 4 \
     --baseline-exe "$BASELINE" "$@"
 }
 benchmark_resident_mixture --molecules 32 --species 2 --steps 1600 --repeats 5
@@ -1113,7 +1125,7 @@ batch at this size. On a 48³ mesh, 64 labels now take eight batches.
 Wider batches trade scratch space for fewer launches.
 
 A separate diagnostic run on the 96³ mesh placed about half of the
-sampled induction time in the two reaction FFTs on each backend.
+sampled polarization time in the two reaction FFTs on each backend.
 Use `--profile-gpu` without `--baseline-exe` to inspect these stages.
 Profiling serializes the passes and changes the timings.
 
@@ -1141,8 +1153,8 @@ production time on this unified-memory device.
 
 These measurements use one flexible IRMOF-1 cell on an Apple M4 Max.
 CO₂ guests have identical parameters and distinct component labels.
-Both builds use induction and sample every fourth step. The baseline
-uses one pair of real-space launches per component and stores induction
+Both builds use polarization and sample every fourth step. The baseline
+uses one pair of real-space launches per component and stores polarization
 buffers for the entire system. The first two cases use five pairs of
 runs and the 64-component case uses three. Build order alternates.
 Times are median milliseconds per production step including sampling.
@@ -1151,7 +1163,7 @@ Speedups are medians of the ratios within each pair of runs.
 ```sh
 benchmark_irmof_components() {
   python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --flexible-irmof \
-    --initialization 0 --induction on --max-drift 0.001 --sample-every 4 \
+    --initialization 0 --direct-polarization on --max-drift 0.001 --sample-every 4 \
     --molecules "$1" --species "$2" --steps "$3" --repeats "$4" --baseline-exe "$BASELINE"
 }
 benchmark_irmof_components 32 2 2400 5
@@ -1203,14 +1215,14 @@ CO₂ with identical parameters and different labels. Timing excludes
 initialization and the direct Ewald checks at the start of each stage.
 
 ```sh
-python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --flexible-irmof --molecules 32 --species 1 2 3 16 --induction off --steps 200 --sample-every 4 --initialization 0 --max-drift 0.001 --repeats 3 --baseline-exe "$BASELINE"
-python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --flexible-irmof --molecules 64 --unit-cells 2 2 2 --species 32 64 --induction on --steps 200 --sample-every 4 --initialization 0 --max-drift 0.001 --repeats 1 --baseline-exe "$BASELINE"
+python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --flexible-irmof --molecules 32 --species 1 2 3 16 --direct-polarization off --steps 200 --sample-every 4 --initialization 0 --max-drift 0.001 --repeats 3 --baseline-exe "$BASELINE"
+python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --flexible-irmof --molecules 64 --unit-cells 2 2 2 --species 32 64 --direct-polarization on --steps 200 --sample-every 4 --initialization 0 --max-drift 0.001 --repeats 1 --baseline-exe "$BASELINE"
 ```
 
 All times below are milliseconds per production step, with sampling every
 four steps. The first four sizes use one unit cell and report medians of
-three runs with induction off. The last two sizes use eight unit cells
-and report a single pair of runs with induction on.
+three runs with polarization off. The last two sizes use eight unit cells
+and report a single pair of runs with polarization on.
 
 | Components | Device | Sampling before | Sampling tiled | Step before | Step tiled |
 |-----------:|:-------|----------------:|---------------:|------------:|-----------:|
@@ -1233,14 +1245,14 @@ Maximum sampled relative drift was 1.44e-06.
 
 #### Small Metal systems
 
-For one unit cell with induction off, the 200-step Metal timings varied,
+For one unit cell with polarization off, the 200-step Metal timings varied,
 particularly for 16 components. The longer check used 400 steps, the same
 four-step sampling interval and nine alternating pairs per size. Each
 ratio is the median of the paired speedups. A ratio below one means the
 tiled build took longer.
 
 ```sh
-python3 tests/benchmark_bond_dipoles_md.py --device Metal --flexible-irmof --molecules 32 --species 2 3 16 --induction off --steps 400 --sample-every 4 --initialization 0 --max-drift 0.001 --repeats 9 --baseline-exe "$BASELINE"
+python3 tests/benchmark_bond_dipoles_md.py --device Metal --flexible-irmof --molecules 32 --species 2 3 16 --direct-polarization off --steps 400 --sample-every 4 --initialization 0 --max-drift 0.001 --repeats 9 --baseline-exe "$BASELINE"
 ```
 
 | Baseline | Components | Sampling speedup | Step speedup | Faster steps |
@@ -1264,14 +1276,14 @@ in the intermediate build.
 #### Two-component OpenCL timings
 
 Each comparison below uses nine pairs of 400-step trajectories, with
-32 CO₂ molecules in one mobile IRMOF-1 unit cell and induction off.
+32 CO₂ molecules in one mobile IRMOF-1 unit cell and polarization off.
 The first two rows repeat the earlier comparison of the original and
 batched samplers. The other rows compare the batched and tiled samplers.
 Speedups are the medians of the nine within-pair time ratios.
 The last column counts pairs with a faster full production step.
 
 ```sh
-python3 tests/benchmark_bond_dipoles_md.py --device OpenCL --flexible-irmof --molecules 32 --species 2 --induction off --steps 400 --sample-every 4 --initialization 0 --max-drift 0.001 --repeats 9 --baseline-exe "$BASELINE"
+python3 tests/benchmark_bond_dipoles_md.py --device OpenCL --flexible-irmof --molecules 32 --species 2 --direct-polarization off --steps 400 --sample-every 4 --initialization 0 --max-drift 0.001 --repeats 9 --baseline-exe "$BASELINE"
 ```
 
 | Comparison | Steps per sample | Sampling speedup | Step speedup | Faster steps |
@@ -1296,14 +1308,14 @@ interval when estimating the overall effect.
 python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --flexible-irmof --molecules 16 --methane 16 --initialization 0 --steps 10000 --stability
 ```
 
-This runs NVE, NVT, NPT and NPTPR with induction off and on. Each
+This runs NVE, NVT, NPT and NPTPR with polarization off and on. Each
 case checks the conserved quantity, then resumes from a checkpoint
 200 steps before the end. The check compares the sampled cell and
 potential, kinetic and conserved energies against the uninterrupted
 trajectory and verifies that the mesh dimensions stayed the same.
 
 The table shows the largest relative errors measured with the batched
-sampler over the four combinations of device and induction setting in
+sampler over the four combinations of device and polarization setting in
 each ensemble. The restart column
 uses the largest difference across all replayed samples, scaled by the
 magnitude of the uninterrupted value with a minimum denominator of one.

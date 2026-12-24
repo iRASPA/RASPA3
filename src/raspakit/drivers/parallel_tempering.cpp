@@ -311,7 +311,7 @@ void ParallelTempering::setup()
       if (systems.front().hasBondDipoles())
         std::print(stream, "  Solute charges and permanent bond moments scale by sqrt(lambda).\n");
       if (systems.front().forceField.computePolarization)
-        std::print(stream, "  Induction uses the rescaled field at all guest sites with fixed polarizabilities.\n");
+        std::print(stream, "  Direct polarization uses rescaled guest fields and fixed polarizabilities.\n");
     }
     if (parallelTemperingSwapEvery == 0uz)
     {

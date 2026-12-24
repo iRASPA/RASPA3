@@ -868,7 +868,7 @@ Run `tests/benchmark_bond_dipoles_md.py` from the repository root after
 building `build/app/raspa3`. These examples use a 0.1 fs step, 9 Å cutoffs,
 a target mesh spacing of 0.55 Å and sixth-order B-splines. The dipoles
 and polarizabilities are illustrative. Each command runs with guest
-induction off and on. Select the devices available on your machine.
+direct polarization off and on. Select the devices available on your machine.
 
 ```sh
 python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --irmof --unit-cells 2 1 1 --scaling 16 32 64 --steps 500

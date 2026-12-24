@@ -90,9 +90,9 @@ void DeviceDipoles::setTopology(DeviceContext& device, const System& system, Dev
     sitesKernel = kernel("dipoleSites");
     pairsKernel = kernel("dipolePairs");
     sampleKernel = kernel("sampleDipolePairs");
-    inductionSampleKernel = kernel("sampleInduction");
+    directPolarizationSampleKernel = kernel("sampleDirectPolarization");
     gatherKernel = kernel("dipoleGather");
-    fieldKernel = kernel("dipoleInduction");
+    fieldKernel = kernel("computeDirectPolarization");
     clearKernel = kernel("clearDipoleBins");
     binKernel = kernel("binDipoleSites");
     scanKernel = kernel("scanDipoleCounts");
@@ -421,9 +421,10 @@ void DeviceDipoles::samplePairs(DeviceBuffer position, DeviceBuffer slots, Devic
   context->launch(sampleKernel, args, groups, lanes);
 }
 
-void DeviceDipoles::sampleInduction(DeviceBuffer position, DeviceBuffer slots, DeviceBuffer relative,
-                                    DeviceBonded& bonded, DeviceBuffer species, std::uint32_t start,
-                                    DeviceBuffer output, std::size_t groups, std::size_t lanes, std::uint32_t columns)
+void DeviceDipoles::sampleDirectPolarization(DeviceBuffer position, DeviceBuffer slots, DeviceBuffer relative,
+                                             DeviceBonded& bonded, DeviceBuffer species, std::uint32_t start,
+                                             DeviceBuffer output, std::size_t groups, std::size_t lanes,
+                                             std::uint32_t columns)
 {
   const DeviceArg args[] = {DeviceArg::of(position),
                             DeviceArg::of(slots),
@@ -443,7 +444,7 @@ void DeviceDipoles::sampleInduction(DeviceBuffer position, DeviceBuffer slots, D
                             DeviceArg::value(columns),
                             DeviceArg::of(output),
                             DeviceArg::local(columns * lanes * sizeof(float))};
-  context->launch(inductionSampleKernel, args, groups, lanes);
+  context->launch(directPolarizationSampleKernel, args, groups, lanes);
 }
 
 void DeviceDipoles::collect(double& charge, double& exclusion, double& polarization,

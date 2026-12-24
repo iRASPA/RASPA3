@@ -119,17 +119,18 @@ RunningEnergy MC_Moves::ElectrostaticTrial::finish(System& system, RunningEnergy
 {
   unchanged = false;
   if (system.hasBondDipoles()) energy += system.bondDipoleRealDifference(added, removed, background);
-  // Reciprocal induction needs the trial sums including the changed dipoles.
+  // Reciprocal polarization needs the trial sums including the changed dipoles.
   if (!system.forceField.computePolarization) return energy;
-  const auto induction = [&]
+  const auto directPolarization = [&]
   {
     return polarization.evaluate(system, added, removed, nullptr, rescaledGroup,
                                  timing && timing->move == Move::Types::Widom);
   };
   const bool measure = polarizationTime != nullptr;
   const auto start = measure ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-  energy.polarization += timing ? timed(timing->system, timing->component, timing->move, Move::Timing::Polarization, induction)
-                                : induction();
+  energy.polarization +=
+      timing ? timed(timing->system, timing->component, timing->move, Move::Timing::Polarization, directPolarization)
+             : directPolarization();
   if (measure) *polarizationTime = std::chrono::steady_clock::now() - start;
   return energy;
 }

@@ -566,8 +566,8 @@ Steps:
 Because the translational and rotational noises are independent, the proposal
 ratio factorizes and the log-bias is simply the sum of the translational and
 rotational terms. With polarization enabled, both the forward and reverse
-drifts include the induction force and torque. The change in induction
-energy enters \f$\Delta U\f$.
+drifts include the force and torque from direct polarization. The change
+in polarization energy enters \f$\Delta U\f$.
 
 Acceptance rule:
 
@@ -2136,7 +2136,7 @@ Steps:
   adsorbate COM momentum is left intact,
 - integrate Newton's equations of motion (velocity Verlet, NVE) for the chosen
   number of MD steps. The trajectory includes pair, Ewald and bonded forces
-  and, with full Ewald, the forces from direct induction when enabled.
+  and, with full Ewald, the forces from direct polarization when enabled.
   External fields enter only the endpoint energies,
 - accept or reject on the exact Hamiltonian
   \f$H = U + K\f$, with \f$U\f$ the full energy of the configuration
@@ -2191,10 +2191,10 @@ Steps:
   factors).
 
 With full Ewald electrostatics, collective translation and rotation drifts
-include forces and torques from permanent bond dipoles and induction when
-enabled. With other electrostatic methods, induction contributes to the
-acceptance energy only. Rejection restores the original electric fields
-and Ewald structure factors.
+include forces and torques from permanent bond dipoles and direct
+polarization when enabled. With other electrostatic methods, polarization
+contributes to the acceptance energy only. Rejection restores the original
+electric fields and Ewald structure factors.
 
 Acceptance rule:
 
@@ -3135,7 +3135,7 @@ volume \f$q_i\f$):
 
 The correction outside the nested CBMC weights includes the reciprocal
 Ewald and tail differences for the entire group. With polarization enabled,
-the move also evaluates the change in induction energy for the combined
+the move also evaluates the change in polarization energy for the combined
 replacement and commits the updated fields on acceptance. This requires
 full Ewald electrostatics.
 

@@ -1386,14 +1386,14 @@ TEST(BondDipoles, PartialMovesMatchCompleteMoleculeFields)
             s.eik_x, s.eik_y, s.eik_z, s.eik_xy, s.storedEik, s.trialEik, s.forceField, s.simulationBox, s.components,
             trial, old, moved);
         Interactions::PolarizationTrial polarization;
-        const double induction = polarization.evaluate(s, trial, old);
+        const double directPolarization = polarization.evaluate(s, trial, old);
         EXPECT_EQ(s.electricField, fields);
 
         auto reference = s;
         std::ranges::copy(trial, reference.spanOfMolecule(0, 0).begin());
         const auto full = reference.computeTotalEnergies();
         EXPECT_NEAR(initial.ewaldFourier() + change.ewaldFourier(), full.ewaldFourier(), 1.e-8);
-        EXPECT_NEAR(initial.polarization + induction, full.polarization, 1.e-9);
+        EXPECT_NEAR(initial.polarization + directPolarization, full.polarization, 1.e-9);
         const auto expected = reference.spanOfMoleculeElectricField();
         const auto proposed = s.spanOfMoleculeElectricFieldNew();
         for (std::size_t i = 0; i < expected.size(); ++i)
@@ -1621,24 +1621,24 @@ TEST(BondDipoles, DynamicsCellListMatchesDirectSum)
   const auto expected = BD::real<false>(s.forceField, box, {}, small, sites, small, sites);
   EXPECT_NEAR(again.moleculeMoleculeCharge, expected.moleculeMoleculeCharge, 1.e-8);
 
-  // Induction indexes both charges and dipole centers. Alternate a direct
+  // Direct polarization indexes both charges and dipole centers. Alternate a direct
   // calculation with an indexed one to catch a stale grid on either path.
   for (auto& type : s.forceField.pseudoAtoms) type.polarizability = 0.6;
   s.forceField.omitInterPolarization = false;
-  const auto induction = [&](std::span<const Atom> source)
+  const auto directPolarization = [&](std::span<const Atom> source)
   {
     std::vector<AtomDynamics> dynamics(source.size());
     std::vector<double3> field(source.size());
     sites.clear();
     BD::append(sites, s.components, source);
-    return BD::inductionGradient(s.forceField, box, source, dynamics, {}, sites, {}, field, {});
+    return BD::directPolarizationGradient(s.forceField, box, source, dynamics, {}, sites, {}, field, {});
   };
-  const auto smallEnergy = induction(small);
-  const auto largeEnergy = induction(atoms);
+  const auto smallEnergy = directPolarization(small);
+  const auto largeEnergy = directPolarization(atoms);
   ASSERT_LT(smallEnergy, 0.0);
   ASSERT_LT(largeEnergy, 0.0);
-  EXPECT_DOUBLE_EQ(induction(small), smallEnergy);
-  EXPECT_DOUBLE_EQ(induction(atoms), largeEnergy);
+  EXPECT_DOUBLE_EQ(directPolarization(small), smallEnergy);
+  EXPECT_DOUBLE_EQ(directPolarization(atoms), largeEnergy);
 }
 
 TEST(BondDipoles, FixedFrameworkStrain)
@@ -1879,7 +1879,7 @@ TEST(BondDipoles, FractionalGuestAgainstFixedDipoles)
   EXPECT_NEAR(half.dudlambda(0.75) + remove.dudlambda(0.75), 0.0, 1.e-8);
 }
 
-TEST(BondDipoles, DirectInductionFromGuests)
+TEST(BondDipoles, DirectPolarizationFromGuests)
 {
   auto s = dipolarSystem(false);
   auto& ff = s.forceField;
@@ -1940,7 +1940,7 @@ TEST(BondDipoles, DirectInductionFromGuests)
   EXPECT_NEAR((second - (4.0 * fine[1] - coarse[1]) / 3.0).length(), 0.0, 1.e-7);
 }
 
-TEST(BondDipoles, DirectInductionFromPeriodicFramework)
+TEST(BondDipoles, DirectPolarizationFromPeriodicFramework)
 {
   ForceField ff = ForceField::makeZeoliteForceField(10.0, true, false, true);
   ff.omitInterInteractions = true;

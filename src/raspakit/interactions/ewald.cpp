@@ -101,7 +101,7 @@ struct ReciprocalPrefactors
       });
     }
   };
-  mutable InducedSpectrum induction;
+  mutable InducedSpectrum inducedSpectrum;
   mutable std::vector<FieldRow> projectionRows;
 
   const auto& fieldRows() const
@@ -156,7 +156,7 @@ struct ReciprocalPrefactors
     rows.clear();
     projectionRows.clear();
     response.positions.clear();
-    induction.probes.clear();
+    inducedSpectrum.probes.clear();
 
     const double alphaSquared = alpha * alpha;
     const double3 ax = double3(inverseCell.ax, inverseCell.bx, inverseCell.cx);
@@ -1481,7 +1481,7 @@ static RunningEnergy fourierEnergyAndField(
   if (gatherAfter) gatherFieldTiles(cache, simulationBox, moleculeAtoms, {}, field, storedEik, {}, 0);
   if constexpr (withField)
     if (forceField.useEwaldGuestPolarization)
-      BD::inductionExclusions(forceField, components, moleculeAtoms, field);
+      BD::directPolarizationExclusions(forceField, components, moleculeAtoms, field);
 
   if (!omitInterInteractions)
   {
@@ -1675,13 +1675,13 @@ RunningEnergy Interactions::computeEwaldFourierGradient(
                                  liveFramework ? &*framework : nullptr, frameworkAtoms, guestCount,
                                  atomDynamics, frameworkDynamics);
   // Charged sites induce moments even when the permanent bond list is empty.
-  const bool induction = forceField.computePolarization;
-  const bool fullField = induction && forceField.useEwaldGuestPolarization;
+  const bool directPolarization = forceField.computePolarization;
+  const bool fullField = directPolarization && forceField.useEwaldGuestPolarization;
   auto& field = reciprocalWork.field;
   auto& jacobian = reciprocalWork.jacobian;
   auto& derivatives = reciprocalWork.derivatives;
-  field.assign(induction ? atomData.size() : 0, double3{});
-  jacobian.assign(induction && (fullField || !frameworkAtoms.empty()) ? atomData.size() : 0, double3x3{});
+  field.assign(directPolarization ? atomData.size() : 0, double3{});
+  jacobian.assign(directPolarization && (fullField || !frameworkAtoms.empty()) ? atomData.size() : 0, double3x3{});
   derivatives.assign(dipoles.sites.size(), SiteGradient{});
   const auto sites = std::span<const BD::Site>(dipoles.sites);
   const auto addDipoleGradients = [&](std::size_t first, std::ptrdiff_t kz, double3 k, std::complex<double> factor)
@@ -1715,7 +1715,7 @@ RunningEnergy Interactions::computeEwaldFourierGradient(
     addDipoleGradients(0, kz, rk, 2.0 * temp * std::conj(sources));
   });
 
-  if (induction)
+  if (directPolarization)
   {
     auto host = sites.subspan(guestCount);
     if (framework && !framework->bondDipoles.empty())
@@ -1729,11 +1729,11 @@ RunningEnergy Interactions::computeEwaldFourierGradient(
         host = combined;
       }
     }
-    if (fullField) BD::inductionExclusions(forceField, components, atomData, field);
-    energySum.polarization = BD::inductionGradient(
+    if (fullField) BD::directPolarizationExclusions(forceField, components, atomData, field);
+    energySum.polarization = BD::directPolarizationGradient(
         forceField, simulationBox, atomData, atomDynamics, frameworkAtoms, sites.first(guestCount), host, field,
         jacobian, nullptr, liveFramework ? frameworkDynamics : std::span<AtomDynamics>{}, fixedFrameworkAtomCount);
-    if (fullField) BD::inductionExclusions(forceField, components, atomData, field, {}, atomDynamics);
+    if (fullField) BD::directPolarizationExclusions(forceField, components, atomData, field, {}, atomDynamics);
     // Once the complete field is known, contract the induced moments into one structure factor.
     // Its interaction with each live source gives the reaction force, including the bond torque.
     if ((liveFramework || fullField) && !atomData.empty() && !cache.factors.empty())
@@ -1893,7 +1893,7 @@ void Interactions::computeEwaldFourierGradientSingleMolecule(
       const double alpha = Interactions::scaledPolarizability(forceField, atoms[i]);
       if (alpha != 0.0) selected.push_back({atoms[i].position, alpha * field[i], i, i});
     }
-  auto& spectrum = cache.induction;
+  auto& spectrum = cache.inducedSpectrum;
   const bool reaction = full && !inducedSites.empty();
   const bool rebuild = reaction && !spectrum.matches(inducedSites);
   auto& induced = reciprocalWork.trial;
@@ -1946,7 +1946,7 @@ void Interactions::computeEwaldFourierGradientSingleMolecule(
     BD::addMomentGradient(atoms, atomDynamics, bonds.sites[i], derivatives[i].moment);
   }
   if (rebuild) spectrum.probes.swap(induced.sites);
-  if (full) BD::inductionExclusions(forceField, components, atoms, field, {}, atomDynamics);
+  if (full) BD::directPolarizationExclusions(forceField, components, atoms, field, {}, atomDynamics);
 }
 
 template<bool hasDipoles = false>
@@ -2070,7 +2070,7 @@ RunningEnergy Interactions::energyDifferenceEwaldFourier(
   if (!trialField.empty())
   {
     if (!fused) addEwaldFieldFromSums(forceField, simulationBox, newatoms, trialField, trialEik, {});
-    BD::inductionExclusions(forceField, trialComponents, newatoms, trialField);
+    BD::directPolarizationExclusions(forceField, trialComponents, newatoms, trialField);
   }
   // the exclusions are not part of the energy under 'omitInterInteractions' (see computeEwaldFourierEnergy)
   if (forceField.omitInterInteractions) return energy;

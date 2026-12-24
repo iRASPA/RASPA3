@@ -169,7 +169,7 @@ std::optional<RunningEnergy> hybridMCMoveWithEngine(RandomNumber& random, System
   std::optional<Thermostat> savedThermostat = std::exchange(system.thermostat, std::nullopt);
   system.timeStep = dt;
 
-  // Recompute the exact Hamiltonian, including induction, at both endpoints even
+  // Recompute the exact Hamiltonian, including direct polarization, at both endpoints even
   // when the trajectory uses mesh forces or mixed precision.
   const std::chrono::steady_clock::time_point time_old_energy = std::chrono::steady_clock::now();
   const RunningEnergy oldEnergy = system.computeTotalEnergies();
@@ -400,7 +400,7 @@ std::optional<RunningEnergy> MC_Moves::hybridMCMove(RandomNumber& random, System
   // get Timestep from the max change
   double dt = system.mc_moves_statistics.getMaxChange(move);
 
-  // The Ewald gradient includes bond-dipole induction. The exact endpoint evaluation
+  // The Ewald gradient includes direct polarization. The exact endpoint evaluation
   // also includes terms omitted from the proposal forces, such as external fields.
   // Save the refreshed structure factors and fields for the rejection path.
   time_begin = std::chrono::steady_clock::now();

@@ -488,11 +488,11 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
     double preFactor = static_cast<double>(systemB.numberOfIntegerMoleculesPerComponent[selectedComponent]) /
                        (1.0 + static_cast<double>(systemA.numberOfIntegerMoleculesPerComponent[selectedComponent]));
 
-    const auto [inductionA, inductionB] = interchangePolarization(
+    const auto [polarizationChangeA, polarizationChangeB] = interchangePolarization(
         systemA, systemB, polA, polB, oldFractionalMoleculeA, newMolecule, oldFractionalMoleculeB,
         oldSelectedIntegerMoleculeB, fractionalMoleculeB);
-    energyDifferenceA.polarization += inductionA;
-    energyDifferenceB.polarization += inductionB;
+    energyDifferenceA.polarization += polarizationChangeA;
+    energyDifferenceB.polarization += polarizationChangeB;
 
     componentA.mc_moves_statistics.addConstructed(move, 0);
 
@@ -746,10 +746,10 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
                                       moleculeDifferenceB.value() + EwaldEnergyDifferenceB + tailEnergyDifferenceB +
                                       intraEnergyDifferenceB;
 
-    const auto inductionA = polA.evaluate(systemA, fractionalMoleculeA, oldFractionalMoleculeA);
-    const auto inductionB = polB.evaluate(systemB, fractionalMoleculeB, oldFractionalMoleculeB);
-    energyDifferenceA.polarization += inductionA;
-    energyDifferenceB.polarization += inductionB;
+    const auto polarizationChangeA = polA.evaluate(systemA, fractionalMoleculeA, oldFractionalMoleculeA);
+    const auto polarizationChangeB = polB.evaluate(systemB, fractionalMoleculeB, oldFractionalMoleculeB);
+    energyDifferenceA.polarization += polarizationChangeA;
+    energyDifferenceB.polarization += polarizationChangeB;
 
     componentA.mc_moves_statistics.addConstructed(move, 1);
 

@@ -273,7 +273,7 @@ reported separately at the end of the simulation.
     `"NVE"`, `"NVT"`, `"NPT"` and `"NPTPR"` ensembles with bonded potentials
     and Lennard-Jones plus Coulomb interactions. Charge methods include
     Ewald, damped shifted-force, Wolf, modified shifted-force and zero-dipole.
-    Permanent bond dipoles and direct induction each require full Ewald.
+    Permanent bond dipoles and direct polarization each require full Ewald.
     Charges alone can induce moments. Set `"OmitInterPolarization": false` to
     include real-space fields from other molecules in the box. Set
     `"UseEwaldGuestPolarization": true` to include their reciprocal field
@@ -364,16 +364,16 @@ reported separately at the end of the simulation.
     The status report gives the number of FFT batches and combined
     bytes for extra grids and intermediate product sums.
     A species with neither charges nor permanent dipoles still contributes
-    its van der Waals terms and can contribute to induction.
-    When decomposing full Ewald guest induction, each occupied
-    polarizable target adds a forward transform at sampling time if
-    there are permanent guest sources. A single guest species in bulk
-    uses its scalar polarization energy directly.
+    its van der Waals terms and can be polarized by other species.
+    When permanent guest sources contribute to the full Ewald field,
+    sampling direct polarization shares adds one forward transform per
+    occupied polarizable target component. A single guest species in
+    bulk uses its scalar polarization energy directly.
 
-    For direct induction, `properties.averageEnergies.inductionByTarget`
+    For direct polarization, `properties.averageEnergies.directPolarizationByTarget`
     reports each guest component's `total`, the contribution from the
     `framework` when present, and the shares `fromComponent` in kelvin.
-    Targets with zero mean induction are omitted. For a target component
+    Targets with zero mean polarization energy are omitted. For a target component
     $A$ and permanent source $B$, the share is
     $-\frac12\sum_{i\in A}\boldsymbol{\mu}_i^{\mathrm{ind}}\cdot\mathbf{E}_{B,i}$.
     The induced moment uses the full enabled field. Each row includes its
@@ -496,7 +496,7 @@ reported separately at the end of the simulation.
     own Nosé–Hoover chain at its own temperature.
 
     With full Ewald electrostatics, replicas can contain permanent bond
-    dipoles on guest molecules and on a fixed framework. Induction works
+    dipoles on guest molecules and on a fixed framework. Direct polarization works
     with or without permanent dipoles. Set `"ComputePolarization": true`
     to enable it and `"UseEwaldGuestPolarization": true` to include the
     reciprocal guest field. All replicas use the same molecular topology
@@ -1055,13 +1055,13 @@ reported separately at the end of the simulation.
     are computed by the companion driver `"DynamicallyCorrectedTST"`, which
     reads this run's JSON through `"FreeEnergyInput"`.
 
-    Both dcTST drivers support direct induction from charges and optional
+    Both dcTST drivers support direct polarization from charges and optional
     permanent bond dipoles in a box or a rigid framework. Use the same
     electrostatic settings for both stages. With `"ComputePolarization": true`,
     set `"OmitInterPolarization": false` for real-space guest fields or
     `"UseEwaldGuestPolarization": true` for real and reciprocal guest fields.
     The tagged translations and CBMC reinsertions include the change in
-    induction energy of all affected molecules in the acceptance probability.
+    polarization energy of all affected molecules in the acceptance probability.
 
     The reaction coordinate is the position of the reaction bead of a molecule
     (the component's `"StartingBead"`; for chains the second bead is usually
@@ -1165,7 +1165,7 @@ reported separately at the end of the simulation.
     coefficients are reported.
 
     Polarized transmission trajectories require full Ewald electrostatics.
-    The integrator includes induction forces in both directions of each
+    The integrator includes polarization forces in both directions of each
     trajectory pair. Set `"TrajectoryThermostat": "None"` to check energy
     conservation. External fields and mobile frameworks are unsupported.
 
@@ -2064,7 +2064,7 @@ reported separately at the end of the simulation.
     B-spline used to assign charges to the mesh and to interpolate the
     potential back (3–7; higher is more accurate per mesh point and costs
     order\f$^3\f$ mesh operations per atom). Permanent bond dipoles,
-    reciprocal guest polarization and induction from a fixed or mobile
+    reciprocal guest polarization and polarization by a fixed or mobile
     framework require order 4 or higher for continuous forces across
     mesh planes. Default: `5`.
 
@@ -2102,7 +2102,7 @@ reported separately at the end of the simulation.
     framework neighbour lists. The rows stay on the GPU. A single count
     returns with the atom list build so RASPA can grow the buffer if
     needed. Between rebuilds the dipole positions, moments and gradients
-    stay on the device. With direct induction, the device also evaluates
+    stay on the device. With direct polarization, the device also evaluates
     the field at polarizable sites, including neutral atoms, and keeps
     the induced moments resident. With `"UseEwaldGuestPolarization": true`,
     the device gathers the permanent field at charged and polarizable
@@ -2622,7 +2622,7 @@ See the [GPU mutual induction inputs](../mbx-cbmc-block.md#gpu-mutual-induction)
     `"HybridMCMoveNumberOfSteps"` to set the number of MD steps. The
     acceptance test uses the exact Hamiltonian at both endpoints. With
     full Ewald, both the direct integrator and the spatial-decomposition
-    force engine include induction forces when polarization is enabled.
+    force engine include the forces from direct polarization when enabled.
     External fields enter the acceptance test through the endpoint energies.
     The centre-of-mass
     velocity is removed only when the total momentum is conserved along the
@@ -3321,9 +3321,9 @@ The function is the average of the force sum over the average number of pairs,
 a sample without a pair of the two types adds to neither, and where the number
 of molecules or the volume fluctuates a sample counts by its pairs. Under a
 biased walk (CFCMC) every sample carries the weight of its configuration. The
-force-based estimator includes induction forces when polarization is enabled
-with full Ewald. Monte Carlo recomputes the forces at sampling time. Molecular
-dynamics reuses the current gradients. Use `"ComputeConventionalRDF"` with
+force-based estimator includes direct polarization forces with full Ewald.
+Monte Carlo recomputes the forces at sampling time. Molecular dynamics
+reuses the current gradients. Use `"ComputeConventionalRDF"` with
 external fields or polarization without full Ewald. Fixed bond lengths or
 angles outside a rigid group also require the conventional estimator because
 the force-based estimator lacks the individual constraint forces.
@@ -3697,12 +3697,16 @@ system. `"ChargeMethod"` is set per system.
     for testing only.
 
 -   `"ComputePolarization" : boolean`\
-    Whether to include polarization (induced-dipole) energy in the interactions.
-    With polarization the framework-molecule interaction is evaluated pairwise
-    (the electric field at the molecule atoms is needed), so framework
-    interpolation grids requested with `"UseInterpolationGrids"` are not
-    created. Set the `polarizability` of each responding pseudo-atom in the
-    force field. Neutral sites can also respond to the field. Permanent
+    Enable [direct polarization](potentials/polarization.md). Each guest
+    site responds to the field of the enabled permanent charges and bond
+    dipoles. Induced dipoles do not polarize one another.
+    The energy is $-\tfrac12\sum_i\alpha_i|\mathbf E_i^{\mathrm{perm}}|^2$.
+
+    Direct polarization requires the electric field at the guest sites.
+    RASPA therefore skips the framework energy interpolation grids
+    requested with `"UseInterpolationGrids"`. Set the `polarizability` of
+    each responding pseudo-atom in the force field. Neutral sites can
+    also respond to the field. Permanent
     bond dipoles are optional. Molecular dynamics with polarization
     requires full Ewald electrostatics. In a box without a framework,
     enable guest sources using one of the two options below.
@@ -3711,8 +3715,7 @@ system. `"ChargeMethod"` is set per system.
     Default `true`. With `"ComputePolarization": true`, the default uses only
     the framework field, including its reciprocal contribution for Ewald.
     Set this option to `false` to include the real-space field from other
-    guest molecules. Both settings use direct induction, with energy
-    $-\tfrac12\sum_i\alpha_i|\mathbf E_i|^2$ in consistent units.
+    guest molecules.
 
 -   `"UseEwaldGuestPolarization" : boolean`\
     Default `false`. Set to `true` with `"ComputePolarization": true` to
@@ -3991,7 +3994,7 @@ not improved by it.
     scaling factor. Multiply the vector by the factor for the coupled
     moment. The framework snapshot includes fixed and mobile sites across
     the supercell. Set `force_field.use_ewald_guest_polarization` before
-    constructing a system to request reciprocal guest induction.
+    constructing a system to include the reciprocal guest field in direct polarization.
 
     Use full Ewald electrostatics. Both guests and frameworks can carry
     dipoles. Energy evaluation, molecular dynamics and Monte Carlo include
@@ -4055,7 +4058,7 @@ not improved by it.
     With `"ComputePolarization": true`, permanent charges and bond dipoles
     contribute to the same field. In a box without a framework, set
     `"OmitInterPolarization": false` to include guest sources. Direct
-    induction supports energy evaluation, molecular dynamics, molecular
+    polarization supports energy evaluation, molecular dynamics, molecular
     pressure, minimization, static elastic constants and phonons for a box
     or a rigid, flexible or mixed framework. Spatially decomposed dynamics
     supports fully coupled guests in a periodic box and, on GPUs, with a

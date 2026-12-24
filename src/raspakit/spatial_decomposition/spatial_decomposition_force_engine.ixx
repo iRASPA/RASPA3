@@ -211,7 +211,7 @@ export class SpatialDecompositionForceEngine
   CellList cellList{};
   PPPM pppm{};
   std::vector<BondDipoleSite> dipoles{};
-  bool hostDipolePairs{false};  ///< Also covers charge induction with an empty dipolar species.
+  bool hostDipolePairs{false};  ///< Also covers direct polarization by charges with an empty dipolar species.
   std::vector<PPPM::Dipole> meshDipoles{}, dipoleGradients{};
   double3x3 meshTransform{};
   void prepareDipoles(const System& system);

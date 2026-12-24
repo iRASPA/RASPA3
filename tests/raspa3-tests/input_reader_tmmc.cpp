@@ -2026,7 +2026,7 @@ TEST(INPUT_READER_MD, parallel_tempering_replicas_take_the_state_point_of_their_
   EXPECT_GT(std::abs(hotReplica.pressure - coldReplica.pressure), 1.0e-6 * coldReplica.pressure);
 }
 
-TEST(MD_PARALLEL_TEMPERING, dipoles_and_induction_survive_exchanges_and_integration)
+TEST(MD_PARALLEL_TEMPERING, dipoles_and_direct_polarization_survive_exchanges_and_integration)
 {
   for (const int mode : {0, 1, 2})
   {
