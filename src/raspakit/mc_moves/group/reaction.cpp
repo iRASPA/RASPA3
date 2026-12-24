@@ -13,6 +13,7 @@ import running_energy;
 import reaction;
 import interactions_framework_molecule;
 import interactions_intermolecular;
+import interactions_polarization;
 import interactions_ewald;
 import cbmc_results;
 import mc_moves_move_types;
@@ -20,10 +21,7 @@ import mc_moves_reaction_common;
 
 std::optional<RunningEnergy> MC_Moves::reactionMove_CBMC(RandomNumber& random, System& system)
 {
-  // the one-dimensional N chain of TMMC cannot hold this move, and the reactions change the identity of molecules
-  // without the induced-dipole terms (the input reader refuses both mixes up front; a system built in code is held
-  // here)
-  if (system.tmmc.doTMMC || system.forceField.computePolarization) return std::nullopt;
+  if (system.tmmc.doTMMC || (system.forceField.computePolarization && !system.hasBondDipoles())) return std::nullopt;
 
   const Move::Types move = Move::Types::ReactionCBMC;
 
@@ -97,10 +95,10 @@ std::optional<RunningEnergy> MC_Moves::reactionMove_CBMC(RandomNumber& random, S
     oldAtoms.insert(oldAtoms.end(), molecule.begin(), molecule.end());
   }
 
-  RunningEnergy energyFourierDifference = Interactions::energyDifferenceEwaldFourier(
-      system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-      system.simulationBox, system.components, newAtoms, oldAtoms, system.ewaldMoveNetCharge(),
-      system.ewaldMoveChargeDerivative(oldAtoms));
+  Interactions::PolarizationTrial polarization;
+  RunningEnergy energyFourierDifference =
+      ReactionCommon::computeChargedGroupEwaldDifference(system, newAtoms, oldAtoms);
+  energyFourierDifference.polarization += polarization.evaluate(system, newAtoms, oldAtoms);
 
   // Tail corrections of the molecule-molecule and of the framework-molecule interactions: both change with the
   // pseudo-atom composition of the adsorbate phase. Pairwise with the scalings of the present molecules, so that
@@ -135,11 +133,12 @@ std::optional<RunningEnergy> MC_Moves::reactionMove_CBMC(RandomNumber& random, S
   }
 
   system.mc_moves_statistics.addAccepted(move);
+  polarization.accept(system);
 
   Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
 
   ReactionCommon::deleteSelectedMolecules(system, selectedMolecules);
-  ReactionCommon::insertGrownMolecules(system, growData->molecules, insertStoichiometry);
+  ReactionCommon::insertGrownMolecules(system, growData->molecules, insertStoichiometry, polarization);
 
   return (growData->energies - retraceData->energies) + energyFourierDifference + tailEnergyDifference;
 }

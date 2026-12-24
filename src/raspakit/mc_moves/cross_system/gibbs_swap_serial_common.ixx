@@ -5,6 +5,7 @@ export module mc_moves_gibbs_swap_serial_common;
 import std;
 
 import running_energy;
+import interactions_polarization;
 import atom;
 import system;
 
@@ -21,6 +22,15 @@ import system;
  */
 export namespace MC_Moves::GibbsSwapSerialCommon
 {
+/// Exchange trial coordinates while keeping the original electric fields until acceptance.
+void exchangeTrialMolecules(System& a, System& b, std::size_t component, std::size_t indexA, std::size_t indexB);
+
+/// Stage the interchange fields in the slots that will carry them through the accepted swaps.
+[[nodiscard]] std::pair<double, double> interchangePolarization(
+    System& a, System& b, Interactions::PolarizationTrial& polA, Interactions::PolarizationTrial& polB,
+    std::span<const Atom> oldFractionalA, std::span<const Atom> integerA, std::span<const Atom> oldFractionalB,
+    std::span<const Atom> oldIntegerB, std::span<const Atom> fractionalB);
+
 /// The fractional molecule(s) of a box before a move: ((componentId, fractional index), atoms).
 using FractionalSnapshot = std::vector<std::pair<std::pair<std::size_t, std::size_t>, std::vector<Atom>>>;
 

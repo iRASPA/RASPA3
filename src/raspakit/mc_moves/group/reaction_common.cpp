@@ -25,6 +25,7 @@ import running_energy;
 import interactions_framework_molecule;
 import interactions_intermolecular;
 import interactions_ewald;
+import interactions_polarization;
 import property_lambda_probability_histogram;
 import interactions_external_field;
 import reaction;
@@ -88,12 +89,23 @@ void acceptChargedEwaldMove(System& system) noexcept
 // value it took before it did so.
 [[nodiscard]] RunningEnergy computeChargedGroupEwaldDifference(
     System& system, std::span<const Atom> newAtoms, std::span<const Atom> oldAtoms,
-    std::optional<std::array<double, maximumNumberOfDUDlambdaGroups>> externalChargeDerivative = std::nullopt) noexcept
+    std::optional<std::array<double, maximumNumberOfDUDlambdaGroups>> externalChargeDerivative) noexcept
 {
-  return Interactions::energyDifferenceEwaldFourier(
+  RunningEnergy difference = Interactions::energyDifferenceEwaldFourier(
       system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
       system.simulationBox, system.components, newAtoms, oldAtoms, system.ewaldMoveNetCharge(),
       externalChargeDerivative.has_value() ? *externalChargeDerivative : system.ewaldMoveChargeDerivative(oldAtoms));
+  if (system.hasBondDipoles())
+  {
+    // Includes CBMC crossings where the promoted and demoted molecules are already rescaled in place.
+    std::unordered_set<std::uint32_t> replaced;
+    for (const Atom& atom : oldAtoms) replaced.insert(atom.moleculeId);
+    std::vector<Atom> background;
+    for (const Atom& atom : system.spanOfMoleculeAtoms())
+      if (!replaced.contains(atom.moleculeId)) background.push_back(atom);
+    difference += system.bondDipoleRealDifference(newAtoms, oldAtoms, background);
+  }
+  return difference;
 }
 
 // Molecule-molecule tail-correction change of replacing 'oldAtoms' by 'newAtoms' against the background of the
@@ -516,6 +528,7 @@ void setReactionFractionalScaling(System& system, Reaction& reaction, double lam
         system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
         system.simulationBox, system.components, newAtoms, oldAtoms, system.ewaldMoveNetCharge(),
         system.ewaldMoveChargeDerivative(oldAtoms));
+    if (system.hasBondDipoles()) ewaldDifference += system.bondDipoleRealDifference(newAtoms, oldAtoms, background);
     energyDifference += ewaldDifference;
   }
 
@@ -567,7 +580,8 @@ void deleteSelectedMolecules(System& system,
 }
 
 void insertGrownMolecules(System& system, std::span<const CBMC::GrowResult> growData,
-                          std::span<const std::size_t> productStoichiometry) noexcept
+                          std::span<const std::size_t> productStoichiometry,
+                          Interactions::PolarizationTrial& polarization) noexcept
 {
   std::size_t growIndex = 0;
   for (std::size_t componentId = 0; componentId < productStoichiometry.size(); ++componentId)
@@ -583,6 +597,7 @@ void insertGrownMolecules(System& system, std::span<const CBMC::GrowResult> grow
       Molecule acceptedMolecule = data.molecule;
       acceptedMolecule.componentId = componentId;
       system.insertMolecule(componentId, acceptedMolecule, acceptedAtoms);
+      polarization.insert(system, componentId, system.numberOfMoleculesPerComponent[componentId] - 1);
     }
   }
 }
@@ -678,7 +693,8 @@ void deleteReactionSideFractionalMolecules(System& system, Reaction& reaction, b
 
 void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std::span<const CBMC::GrowResult> growData,
                                          std::span<const std::size_t> stoichiometry, double lambda,
-                                         std::vector<std::vector<std::size_t>>& targetIds) noexcept
+                                         std::vector<std::vector<std::size_t>>& targetIds,
+                                         Interactions::PolarizationTrial& polarization) noexcept
 {
   for (std::size_t componentId = 0; componentId < targetIds.size(); ++componentId)
   {
@@ -694,6 +710,7 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
       const std::size_t moleculeIndex = system.serialReactionFractionalMoleculeIndex(reaction.id, componentId, n);
       system.insertSerialReactionFractionalMolecule(componentId, moleculeIndex, data.molecule, data.atoms, lambda,
                                                     reaction.lambda.dUdlambdaGroupId);
+      polarization.insert(system, componentId, moleculeIndex);
       targetIds[componentId].push_back(moleculeIndex);
     }
   }
@@ -829,6 +846,7 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
     const double biasNew = lambdaHistogram.biasFactor[newBin];
 
     // energy difference of rescaling the active fractional molecules to the new lambda
+    Interactions::PolarizationTrial polarization;
     std::optional<RunningEnergy> scalingDifference = RunningEnergy{};
     const std::vector<Atom> oldAtoms = collectActiveSerialFractionalAtoms(system, reaction);
     if (!oldAtoms.empty())
@@ -853,8 +871,8 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
       }
       // the fractional molecules are rescaled in place: their intramolecular Coulomb kernels change with the
       // Fourier term (the other sub-moves add the full internal-energy difference of the molecules they change)
-      if (scalingDifference)
-        scalingDifference = scalingDifference.value() + system.intraCoulombRescaleDifference(newAtoms, oldAtoms);
+      *scalingDifference += system.intraCoulombRescaleDifference(newAtoms, oldAtoms);
+      scalingDifference->polarization += polarization.evaluate(system, newAtoms, oldAtoms);
     }
 
     const double acceptanceProbability =
@@ -869,6 +887,7 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
     }
 
     system.mc_moves_statistics.addAccepted(move);
+    polarization.accept(system);
     setSerialReactionFractionalScaling(system, reaction, lambdaNew);
     // the effective (scaling-weighted) pseudo-atom counts used by the tail corrections follow the new lambda
     system.computeTailCorrectionCounts();
@@ -973,6 +992,11 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
       }
     }
 
+    Interactions::PolarizationTrial polarization;
+    const auto induction = polarization.evaluate(system, newAtoms, oldAtoms);
+    energyDifference.polarization += induction;
+    fourierDifference.polarization += induction;
+
     // V^(+/-nu) q^(+/-nu) equilibrium factors: the disappearing side loses, the appearing side gains
     double equilibriumTerm = 0.0;
     {
@@ -1034,6 +1058,7 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
     }
 
     system.mc_moves_statistics.addAccepted(move);
+    polarization.accept(system);
 
     deleteReactionSideFractionalMolecules(system, reaction, reaction.fractionalSideIsReactants);
     // flip delta before inserting so that syncReactionFractionalMoleculeIndices assigns the ids of the new side
@@ -1041,7 +1066,7 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
     std::vector<std::vector<std::size_t>>& targetIds =
         reactantsToProducts ? reaction.productFractionalMoleculeIds : reaction.reactantFractionalMoleculeIds;
     insertSerialSideFractionalMolecules(system, reaction, growData->molecules, newStoichiometry, reaction.currentLambda,
-                                        targetIds);
+                                        targetIds, polarization);
     system.syncReactionLambdaBin(reaction);
     acceptChargedEwaldMove(system);
 
@@ -1118,6 +1143,9 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
     energyDifference += computeChargedGroupEwaldDifference(system, newAtoms, oldAtoms);
   }
 
+  Interactions::PolarizationTrial polarization;
+  energyDifference.polarization += polarization.evaluate(system, newAtoms, oldAtoms);
+
   // factorial terms of eq. S36: the demoted side loses nu whole molecules, the promoted side gains nu
   double factorialTerm = 0.0;
   for (std::size_t componentId = 0; componentId < system.components.size(); ++componentId)
@@ -1150,6 +1178,7 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
   }
 
   system.mc_moves_statistics.addAccepted(move);
+  polarization.accept(system);
 
   // Nothing is created, destroyed or moved: every molecule keeps its atoms, dynamics, field and tags. The fractional
   // molecules of the old side become whole molecules in place, each leaving its slot for the end of its component
@@ -1410,6 +1439,11 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
     }
   }
 
+  Interactions::PolarizationTrial polarization;
+  const auto induction = polarization.evaluate(system, fullNewAtoms, fullOldAtoms);
+  energyDifference.polarization += induction;
+  fourierDifference.polarization += induction;
+
   const ReactionMoveKind moveKind = forward ? ReactionMoveKind::ForwardInsert : ReactionMoveKind::BackwardDelete;
   const double equilibriumTerm = computeReactionEquilibriumLogTerm(system, reaction, moveKind);
 
@@ -1453,6 +1487,7 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
   }
 
   system.mc_moves_statistics.addAccepted(move);
+  polarization.accept(system);
 
   // The promoted and the demoted molecules were transformed in place above and keep their atoms, dynamics, field
   // and tags; only the ghost molecules leave and only the grown ones enter. The slots of the promoted side: the
@@ -1469,6 +1504,7 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
       atom.setScalingToFractional(grownLambda, reaction.dUdlambdaGroup(!forward));
     }
     system.insertMolecule(componentId, grown.molecule, std::move(slotAtoms));
+    polarization.insert(system, componentId, system.numberOfMoleculesPerComponent[componentId] - 1);
     system.swapMolecules(componentId, slotIndex, system.numberOfMoleculesPerComponent[componentId] - 1);
   }
 
@@ -1565,6 +1601,7 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
 
   // energy difference of rescaling all reaction fractional molecules to the new lambda:
   // reactants are coupled with (1 - lambda), products with lambda
+  Interactions::PolarizationTrial polarization;
   std::optional<RunningEnergy> scalingDifference = RunningEnergy{};
   {
     std::vector<Atom> oldAtoms;
@@ -1605,6 +1642,7 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
       // the fractional molecules are rescaled in place: their intramolecular Coulomb kernels change with the
       // Fourier term
       *scalingDifference += system.intraCoulombRescaleDifference(newAtoms, oldAtoms);
+      scalingDifference->polarization += polarization.evaluate(system, newAtoms, oldAtoms);
     }
   }
 
@@ -1620,6 +1658,7 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
   }
 
   system.mc_moves_statistics.addAccepted(move);
+  polarization.accept(system);
 
   Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
   setReactionFractionalScaling(system, reaction, lambdaNew);

@@ -13,10 +13,7 @@ import mc_moves_reaction_common;
 
 std::optional<RunningEnergy> MC_Moves::reactionMove_CFCMC(RandomNumber& random, System& system)
 {
-  // the one-dimensional N chain of TMMC cannot hold this move, and the reactions change the identity of molecules
-  // without the induced-dipole terms (the input reader refuses both mixes up front; a system built in code is held
-  // here)
-  if (system.tmmc.doTMMC || system.forceField.computePolarization) return std::nullopt;
+  if (system.tmmc.doTMMC || (system.forceField.computePolarization && !system.hasBondDipoles())) return std::nullopt;
 
   const Move::Types move = Move::Types::ReactionCFCMC;
 

@@ -20,7 +20,7 @@ import component;
 import simulationbox;
 import interactions_framework_molecule;
 import interactions_intermolecular;
-import interactions_ewald;
+import mc_moves_electrostatics;
 import interactions_external_field;
 import mc_moves_move_types;
 import mc_moves_cputime;
@@ -88,9 +88,10 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
                                                                                     System& systemA, System& systemB,
                                                                                     std::size_t selectedComponent)
 {
-  // the transfers move molecules between the boxes without the induced-dipole terms (the input reader refuses the
-  // mix up front; a system built in code is held here)
-  if (systemA.forceField.computePolarization || systemB.forceField.computePolarization) return std::nullopt;
+  if ((systemA.forceField.computePolarization && !systemA.hasBondDipoles()) ||
+      (systemB.forceField.computePolarization && !systemB.hasBondDipoles()))
+    return std::nullopt;
+  ElectrostaticTrial insertion, deletion;
   // with one system the pair is that system twice: the insertion into A reallocates the molecule storage that the
   // deletion out of B then reads through stale references
   if (&systemA == &systemB) return std::nullopt;
@@ -130,16 +131,7 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
   // Update statistics for successfully constructed molecules in system A
   componentA.mc_moves_statistics.addConstructed(move);
 
-  // Compute Ewald Fourier energy difference for system A
-  RunningEnergy energyFourierDifferenceA =
-      timed(systemA, componentA, move, Move::Timing::Ewald,
-            [&]
-            {
-              return Interactions::energyDifferenceEwaldFourier(
-                  systemA.eik_x, systemA.eik_y, systemA.eik_z, systemA.eik_xy, systemA.storedEik, systemA.trialEik,
-                  systemA.forceField, systemA.simulationBox, systemA.components, newMolecule, {},
-                  systemA.ewaldMoveNetCharge(), systemA.ewaldMoveChargeDerivative({}));
-            });
+  const auto correctionA = insertion.replace(systemA, newMolecule, {}, EwaldTiming{systemA, componentA, move});
 
   // Compute tail energy difference for system A
   [[maybe_unused]] RunningEnergy tailEnergyDifferenceA =
@@ -155,7 +147,7 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
   // Ewald and tail energy differences of system A in log space (the Boltzmann factor of the Fourier/self
   // terms of charged molecules overflows or underflows on its own)
   double logCorrectionFactorEwaldA =
-      -systemA.beta * (energyFourierDifferenceA.potentialEnergy() + tailEnergyDifferenceA.potentialEnergy());
+      -systemA.beta * (correctionA.potentialEnergy() + tailEnergyDifferenceA.potentialEnergy());
 
   // Select a random molecule of the selected component from system B
   std::size_t selectedMolecule = systemB.randomIntegerMoleculeOfComponent(random, selectedComponent);
@@ -172,16 +164,7 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
       timed(systemA, componentA, move, Move::Timing::NonEwald,
             [&] { return CBMC::retraceMolecule(random, retraceContext, componentB, molecule); });
 
-  // Compute Ewald Fourier energy difference for system B
-  RunningEnergy energyFourierDifferenceB =
-      timed(systemA, componentA, move, Move::Timing::Ewald,
-            [&]
-            {
-              return Interactions::energyDifferenceEwaldFourier(
-                  systemB.eik_x, systemB.eik_y, systemB.eik_z, systemB.eik_xy, systemB.storedEik, systemB.trialEik,
-                  systemB.forceField, systemB.simulationBox, systemB.components, {}, molecule,
-                  systemB.ewaldMoveNetCharge(), systemB.ewaldMoveChargeDerivative(molecule));
-            });
+  const auto correctionB = deletion.replace(systemB, {}, molecule, EwaldTiming{systemA, componentA, move});
 
   // Compute tail energy difference for system B
   [[maybe_unused]] RunningEnergy tailEnergyDifferenceB =
@@ -199,7 +182,7 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
 
   // Ewald and tail energy differences of system B in log space
   double logCorrectionFactorEwaldB =
-      systemB.beta * (energyFourierDifferenceB.potentialEnergy() + tailEnergyDifferenceB.potentialEnergy());
+      systemB.beta * (correctionB.potentialEnergy() + tailEnergyDifferenceB.potentialEnergy());
 
   // Rosenbluth weights through their exact logarithms: the raw weights of long chains underflow to
   // zero, which would turn this cross-box ratio into 0/0 (NaN) or x/0 (inf).
@@ -234,21 +217,18 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
   {
     // Update accepted move statistics for system A
     componentA.mc_moves_statistics.addAccepted(move);
-
-    // Accept Ewald updates and insert the new molecule into system A
-    Interactions::acceptEwaldMove(systemA.forceField, systemA.storedEik, systemA.trialEik);
+    insertion.accept(systemA);
     systemA.insertMolecule(selectedComponent, growData->molecule, growData->atoms);
+    insertion.insertField(systemA, selectedComponent);
 
     // Update accepted move statistics for system B
     componentB.mc_moves_statistics.addAccepted(move);
-
-    // Accept Ewald updates and delete the selected molecule from system B
-    Interactions::acceptEwaldMove(systemB.forceField, systemB.storedEik, systemB.trialEik);
+    deletion.accept(systemB);
     systemB.deleteMolecule(selectedComponent, selectedMolecule, molecule);
 
     // Return the energy differences for both systems
-    return std::make_pair(growData->energies + energyFourierDifferenceA + tailEnergyDifferenceA,
-                          -(retraceData.energies - energyFourierDifferenceB - tailEnergyDifferenceB));
+    return std::make_pair(growData->energies + correctionA + tailEnergyDifferenceA,
+                          -(retraceData.energies - correctionB - tailEnergyDifferenceB));
   };
 
   return std::nullopt;

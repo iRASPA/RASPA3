@@ -15,11 +15,48 @@ import property_lambda_probability_histogram;
 import interactions_framework_molecule;
 import interactions_intermolecular;
 import interactions_ewald;
+import interactions_polarization;
 import interactions_external_field;
 import mc_moves_move_types;
 
 namespace MC_Moves::GibbsSwapSerialCommon
 {
+
+void exchangeTrialMolecules(System& a, System& b, std::size_t component, std::size_t indexA, std::size_t indexB)
+{
+  a.exchangeMolecule(b, component, indexA, indexB);
+  if (a.forceField.computePolarization || b.forceField.computePolarization)
+    std::ranges::swap_ranges(a.spanElectricFieldOld(component, indexA), b.spanElectricFieldOld(component, indexB));
+}
+
+std::pair<double, double> interchangePolarization(
+    System& a, System& b, Interactions::PolarizationTrial& polA, Interactions::PolarizationTrial& polB,
+    std::span<const Atom> oldFractionalA, std::span<const Atom> integerA, std::span<const Atom> oldFractionalB,
+    std::span<const Atom> oldIntegerB, std::span<const Atom> fractionalB)
+{
+  double deltaA{}, deltaB{};
+  if (a.forceField.computePolarization)
+  {
+    // The integer replaces A's fractional molecule. B's placeholder is inserted before the swap.
+    std::vector<Atom> added(integerA.begin(), integerA.end());
+    for (Atom& atom : added) atom.moleculeId = oldFractionalA.front().moleculeId;
+    for (Atom atom : oldFractionalB)
+    {
+      atom.moleculeId = static_cast<std::uint32_t>(a.numberOfMolecules());
+      added.push_back(atom);
+    }
+    deltaA = polA.evaluate(a, added, oldFractionalA);
+  }
+  if (b.forceField.computePolarization)
+  {
+    std::vector<Atom> removed(oldFractionalB.begin(), oldFractionalB.end());
+    removed.append_range(oldIntegerB);
+    std::vector<Atom> added(fractionalB.begin(), fractionalB.end());
+    for (Atom& atom : added) atom.moleculeId = oldIntegerB.front().moleculeId;
+    deltaB = polB.evaluate(b, added, removed);
+  }
+  return {deltaA, deltaB};
+}
 
 FractionalSnapshot saveFractionalMolecules(const System& system, std::size_t selectedComponent)
 {
@@ -134,6 +171,8 @@ std::optional<RunningEnergy> computeFractionalMoleculesEnergyDifference(
       system.eik_x, system.eik_y, system.eik_z, system.eik_xy, chainedOnTrialEik ? system.trialEik : system.storedEik,
       system.trialEik, system.forceField, system.simulationBox, system.components, newAtomsCombined, oldAtomsCombined,
       runningNetCharge, chargeDerivativeOutsideBatch);
+  if (system.hasBondDipoles())
+    ewaldDifference += system.bondDipoleRealDifference(newAtomsCombined, oldAtomsCombined, background);
   ewaldDifference += system.intraCoulombRescaleDifference(newAtomsCombined, oldAtomsCombined);
   // under 'omitInterInteractions' the handed-over charge is the framework's and stays fixed
   if (!system.forceField.omitInterInteractions)

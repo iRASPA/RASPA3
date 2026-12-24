@@ -18,6 +18,7 @@ import forcefield;
 import interactions_framework_molecule;
 import interactions_intermolecular;
 import interactions_ewald;
+import interactions_polarization;
 import interactions_external_field;
 import mc_moves_move_types;
 import cbmc;
@@ -196,6 +197,7 @@ std::optional<RunningEnergy> computeMoleculeEnergyDifference(
       system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
       system.simulationBox, system.components, trialAtoms, oldAtoms, runningNetCharge,
       system.ewaldMoveChargeDerivative(oldAtoms));
+  if (system.hasBondDipoles()) ewaldDifference += system.bondDipoleRealDifference(trialAtoms, oldAtoms);
   // under 'omitInterInteractions' the handed-over charge is the framework's and stays fixed
   if (!system.forceField.omitInterInteractions)
     runningNetCharge += Interactions::scaledNetChargeDifference(trialAtoms, oldAtoms);
@@ -280,6 +282,7 @@ RunningEnergy growEwaldTailDifference(
   RunningEnergy ewaldDifference = Interactions::energyDifferenceEwaldFourier(
       system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
       system.simulationBox, system.components, growAtoms, {}, runningNetCharge, system.ewaldMoveChargeDerivative({}));
+  if (system.hasBondDipoles()) ewaldDifference += system.bondDipoleRealDifference(growAtoms, {});
   RunningEnergy tailDifference = probeTailEnergyDifference(system, tailEffectiveCounts, tailGroupCounts, growAtoms, {});
   return ewaldDifference + tailDifference;
 }
@@ -293,6 +296,7 @@ RunningEnergy retraceEwaldTailDifference(
       system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
       system.simulationBox, system.components, {}, retraceAtoms, runningNetCharge,
       system.ewaldMoveChargeDerivative(retraceAtoms));
+  if (system.hasBondDipoles()) ewaldDifference += system.bondDipoleRealDifference({}, retraceAtoms);
   RunningEnergy tailDifference =
       probeTailEnergyDifference(system, tailEffectiveCounts, tailGroupCounts, {}, retraceAtoms);
   return ewaldDifference + tailDifference;
@@ -305,9 +309,10 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
 {
   // one system paired with itself is not a pair of boxes: both ends of the move would act on the same storage
   if (&systemA == &systemB) return std::nullopt;
-  // the transfers move molecules between the boxes without the induced-dipole terms (the input reader refuses the
-  // mix up front; a system built in code is held here)
-  if (systemA.forceField.computePolarization || systemB.forceField.computePolarization) return std::nullopt;
+  if ((systemA.forceField.computePolarization && !systemA.hasBondDipoles()) ||
+      (systemB.forceField.computePolarization && !systemB.hasBondDipoles()))
+    return std::nullopt;
+
   const Move::Types move = useCBMC ? Move::Types::GibbsConventionalCBCFCMC : Move::Types::GibbsConventionalCFCMC;
   Component& componentA = systemA.components[selectedComponent];
   Component& componentB = systemB.components[selectedComponent];
@@ -575,6 +580,7 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
 
   struct BoundaryTrial
   {
+    Interactions::PolarizationTrial polarization;
     RunningEnergy energy{};
     double logAcceptanceFactor{0.0};  // ln of the box's boundary acceptance factor
     std::pair<Molecule, std::vector<Atom>> conventionalInsert{};
@@ -627,7 +633,7 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
       }
 
       trial.conventionalInsert = system.equilibratedIdealGasMoleculeRandomInBox(random, selectedComponent);
-      std::vector<Atom> trialAtoms = trial.conventionalInsert.second;
+      auto& trialAtoms = trial.conventionalInsert.second;
       const std::size_t upcomingMoleculeId = system.numberOfMolecules();
       for (Atom& atom : trialAtoms)
       {
@@ -694,6 +700,41 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
     return std::nullopt;
   }
 
+  // The two substeps share a single induction energy. Use the original structure factor
+  // even when the fractional rescale has already been applied to the live slots.
+  const auto stagePolarization = [&](System& system, BoundaryTrial& trial, GibbsMoveKind kind, double lambda,
+                                     std::span<const Atom> original, std::span<const Atom> target, const auto& originalEik)
+  {
+    if (!system.forceField.computePolarization) return;
+    std::vector<Atom> removed, added;
+    if (kind == GibbsMoveKind::Delete)
+    {
+      const auto selected = system.spanOfMolecule(selectedComponent, trial.selectedInteger);
+      removed.assign_range(original);
+      removed.append_range(selected);
+      added.assign_range(selected);
+      for (Atom& atom : added)
+        atom.setScalingToFractional(lambda, system.components[selectedComponent].lambdaGibbs.dUdlambdaGroupId);
+      original = removed;
+      target = added;
+    }
+    else if (kind == GibbsMoveKind::Insert)
+    {
+      added.assign_range(target);
+      added.append_range(useCBMC ? trial.cbmcInsert->atoms : trial.conventionalInsert.second);
+      target = added;
+    }
+    const double induction = trial.polarization.evaluate(system, target, original, &originalEik);
+    trial.energy.polarization += induction;
+    trial.logAcceptanceFactor -= system.beta * induction;
+  };
+  stagePolarization(systemA, boundaryA, moveKindA, lambdaNewA,
+                    savedFractionalA ? std::span<const Atom>(*savedFractionalA) : fractionalMoleculeA,
+                    trialFractionalA, originalStoredEikA);
+  stagePolarization(systemB, boundaryB, moveKindB, lambdaNewB,
+                    savedFractionalB ? std::span<const Atom>(*savedFractionalB) : fractionalMoleculeB,
+                    trialFractionalB, originalStoredEikB);
+
   componentA.mc_moves_statistics.addConstructed(move, channel);
 
   // The first-step factor of a box (as its logarithm): the Boltzmann factor of rescaling its fractional molecule, except for a CBMC
@@ -748,6 +789,7 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
   auto acceptBox = [&](System& system, Component& component, GibbsMoveKind moveKind, double lambdaNew,
                        std::size_t indexFractional, BoundaryTrial& boundary)
   {
+    boundary.polarization.accept(system);
     if (moveKind == GibbsMoveKind::LambdaChange)
     {
       std::span<Atom> fractional = system.spanOfMolecule(selectedComponent, indexFractional);
@@ -772,6 +814,7 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
         acceptInsertStep(system, selectedComponent, indexFractional, boundary.conventionalInsert.first,
                          boundary.conventionalInsert.second, lambdaNew);
       }
+      boundary.polarization.insert(system, selectedComponent, indexFractional);
       return;
     }
     acceptDeleteStep(system, selectedComponent, indexFractional, boundary.selectedInteger, lambdaNew);
