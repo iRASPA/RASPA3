@@ -1476,8 +1476,10 @@ void checkInduction(System full, EnergyStatus& sampled)
 
 TEST(spatial_decomposition, host_mixture_induction_matches_direct_fields)
 {
+  for (bool moments : {false, true})
   for (bool ewald : {false, true})
   {
+    SCOPED_TRACE(moments);
     SCOPED_TRACE(ewald);
     auto ff = makeWaterForceField();
     ff.computePolarization = true;
@@ -1488,8 +1490,8 @@ TEST(spatial_decomposition, host_mixture_induction_matches_direct_fields)
     auto empty = water;
     empty.name = "empty";
     auto other = water;
-    other.name = "dipolar";
-    other.bondDipoles = {{0, 1, 0.13}, {0, 2, -0.07}};
+    other.name = "other";
+    if (moments) other.bondDipoles = {{0, 1, 0.13}, {0, 2, -0.07}};
     const SimulationBox box(31.0, 32.0, 33.0, 1.35, 1.48, 1.59);
     System s(ff, box, false, 300.0, 1e5, 1.0, {}, {water, empty, other}, {}, {25, 0, 39}, 5);
     RandomNumber random(783);
@@ -1500,7 +1502,13 @@ TEST(spatial_decomposition, host_mixture_induction_matches_direct_fields)
     for (int step = 0; step < 2; ++step)
     {
       randomizeConfiguration(s, random);
-      auto energy = engine.computeGradients(s) + s.computeTailCorrectionEnergies();
+      const auto exact = referenceGradients(s);
+      const auto reference = gradientsOf(s);
+      const auto pressure = s.computeMolecularPressure().second;
+      auto energy = engine.computeGradients(s, true) + s.computeTailCorrectionEnergies();
+      EXPECT_NEAR(energy.polarization, exact.polarization, 2.e-4 * std::abs(exact.polarization));
+      EXPECT_LT(rmsDifference(gradientsOf(s), reference), 2.e-4 * rmsNorm(reference));
+      EXPECT_LT(maxAbsDifference(engine.molecularPressureTensor(), pressure), 2.e-4 * maxAbs(pressure));
       ASSERT_LT(energy.polarization, 0.0);
       const auto gradients = gradientsOf(s);
       engine.sampleBulkEnergy(s, energy, sampled);
@@ -1796,6 +1804,7 @@ TEST_P(SpatialDecompositionDevice, mobile_framework_bond_dipoles_match_direct_ew
     FlexibleNPT,
     RegularPairsNPT,
     ChargedGuestNPT,
+    ChargesOnly,
     MixtureNPT,
     MixtureNPTPR,
     NoHostSources,
@@ -1815,12 +1824,13 @@ TEST_P(SpatialDecompositionDevice, mobile_framework_bond_dipoles_match_direct_ew
     Empty,
     EmptyNPTPR
   };
-  for (auto mode : {Flexible, FixedFlexible, OneRotor, TwoRotors, FlexibleNPT, RegularPairsNPT, ChargedGuestNPT,
+  for (auto mode : {Flexible, FixedFlexible, OneRotor, TwoRotors, FlexibleNPT, RegularPairsNPT, ChargedGuestNPT, ChargesOnly,
                     MixtureNPT, MixtureNPTPR, NoHostSources, RealGuestField, FrameworkField,
                     RotorNPT, FixedNPT, MixedNPTPR, FixedChargesNPTPR, FixedNPTPR, FourAxes, FiveAxes, ManyAxesNPT, CacheLimit, OverLimit,
                     RotorNPTPR, Empty, EmptyNPTPR})
     for (bool polarize : {false, true})
     {
+      if (mode == ChargesOnly && !polarize) continue;
       SCOPED_TRACE(mode);
       SCOPED_TRACE(polarize);
       const bool empty = mode == Empty || mode == EmptyNPTPR;
@@ -1857,7 +1867,7 @@ TEST_P(SpatialDecompositionDevice, mobile_framework_bond_dipoles_match_direct_ew
       for (auto& type : ff.pseudoAtoms) type.polarizability = 0.6;
       if (mode == ChargedGuestNPT || mixture) ff(0, 0).tailCorrectionEnergy = -2.0;
       auto water = makeWater(ff);
-      if (mode != ChargedGuestNPT) water.bondDipoles = {{0, 1, 0.13}, {0, 2, -0.07}};
+      if (mode != ChargedGuestNPT && mode != ChargesOnly) water.bondDipoles = {{0, 1, 0.13}, {0, 2, -0.07}};
       const SimulationBox box(25.0, 26.0, 27.0, 1.35, 1.48, 1.59);
       std::vector<Atom> unit = {Atom({0.96, 0.31, 0.5}, 0.37, 1.0, 0, 0, 0, false, true),
                                 Atom({0.04, 0.31, 0.5}, -0.12, 1.0, 0, 1, 0, false, true),
@@ -1972,7 +1982,7 @@ TEST_P(SpatialDecompositionDevice, mobile_framework_bond_dipoles_match_direct_ew
       }
       if (mode == NoHostSources)
         for (auto& dipole : dipoles) dipole.magnitude = 0.0;
-      host.setBondDipoles(dipoles);
+      if (mode != ChargesOnly) host.setBondDipoles(dipoles);
       std::vector<std::size_t> populations;
       if (!empty) populations = {27};
       if (mixture) populations = {10, mode == MixtureNPT ? 0uz : 11uz, mode == MixtureNPT ? 17uz : 6uz};
@@ -2182,8 +2192,10 @@ TEST_P(SpatialDecompositionDevice, mobile_framework_bond_dipoles_match_direct_ew
 TEST_P(SpatialDecompositionDevice, framework_bond_dipoles_match_direct_ewald)
 {
   if (!DeviceStep::available(GetParam())) GTEST_SKIP() << "no " << pairDeviceName(GetParam()) << " device";
-  for (int mode = 0; mode < 4; ++mode)
+  for (bool moments : {false, true})
+  for (int mode = moments ? 0 : 1; mode < 4; ++mode)
   {
+    SCOPED_TRACE(moments);
     SCOPED_TRACE(mode);
     auto ff = makeWaterForceField();
     ff.computePolarization = mode != 0;
@@ -2191,13 +2203,13 @@ TEST_P(SpatialDecompositionDevice, framework_bond_dipoles_match_direct_ewald)
     ff.useEwaldGuestPolarization = mode == 3;
     for (auto& type : ff.pseudoAtoms) type.polarizability = 0.6;
     auto water = makeWater(ff);
-    if (mode != 1) water.bondDipoles = {{0, 1, 0.13}, {0, 2, -0.07}};
+    if (moments && mode != 1) water.bondDipoles = {{0, 1, 0.13}, {0, 2, -0.07}};
     const SimulationBox box(25.0, 26.0, 27.0, 1.35, 1.48, 1.59);
     const std::vector<Atom> unit = {Atom({0.96, 0.31, 0.5}, 0.37, 1.0, 0, 0, 0, false, true),
                                     Atom({0.04, 0.31, 0.5}, -0.12, 1.0, 0, 1, 0, false, true),
                                     Atom({0.08, 0.38, 0.51}, -0.25, 1.0, 0, 1, 0, false, true)};
     Framework host(ff, "fixed", box, 1, unit, unit, {1, 1, 1});
-    host.setBondDipoles({{0, 1, -0.31}, {1, 2, 0.16}});
+    if (moments) host.setBondDipoles({{0, 1, -0.31}, {1, 2, 0.16}});
     System s(ff, std::nullopt, false, 300.0, 1e5, 1.0, {host}, {water}, {}, {27}, 5);
     RandomNumber random(783);
     randomizeConfiguration(s, random);
@@ -4136,18 +4148,22 @@ TEST_P(SpatialDecompositionDevice, resident_ewald_guest_polarization)
 {
   const auto device = GetParam();
   if (!DeviceStep::available(device)) GTEST_SKIP() << "no " << pairDeviceName(device) << " device";
-  const auto makeSystem = [](std::size_t seed)
+  for (bool moments : {false, true})
   {
-    auto s = makeWaterSystem(seed);
-    s.components[0].bondDipoles = {{0, 1, 0.075}, {0, 2, -0.035}};
-    s.forceField.computePolarization = true;
-    s.forceField.omitInterPolarization = false;
-    s.forceField.useEwaldGuestPolarization = true;
-    for (auto& type : s.forceField.pseudoAtoms) type.polarizability = 0.6;
-    return s;
-  };
-  expectResidentMatchesHost(makeSystem, device, false, 50, 0.001, 0.3,
-                            {.position = 1e-3, .velocity = 1e-3, .energy = 1e-4, .drift = 1e-5});
+    SCOPED_TRACE(moments);
+    const auto makeSystem = [moments](std::size_t seed)
+    {
+      auto s = makeWaterSystem(seed);
+      if (moments) s.components[0].bondDipoles = {{0, 1, 0.075}, {0, 2, -0.035}};
+      s.forceField.computePolarization = true;
+      s.forceField.omitInterPolarization = false;
+      s.forceField.useEwaldGuestPolarization = true;
+      for (auto& type : s.forceField.pseudoAtoms) type.polarizability = 0.6;
+      return s;
+    };
+    expectResidentMatchesHost(makeSystem, device, false, 50, 0.001, 0.3,
+                              {.position = 1e-3, .velocity = 1e-3, .energy = 1e-4, .drift = 1e-5});
+  }
 }
 
 TEST_P(SpatialDecompositionDevice, resident_bond_dipole_pressure_follows_the_cell)

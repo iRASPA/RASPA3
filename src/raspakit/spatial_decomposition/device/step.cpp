@@ -377,7 +377,8 @@ void DeviceStep::enableBonded(const System& system, double alpha, double convers
   bondedUseCharge = useCharge;
   bondedFourier = fourier;
   useBonded = true;
-  if (useMesh && system.hasBondDipoles()) dipoles.setTopology(*context, system, mesh, fixedFrameworkSites);
+  if (useMesh && (system.hasBondDipoles() || system.forceField.computePolarization))
+    dipoles.setTopology(*context, system, mesh, fixedFrameworkSites);
 }
 
 void DeviceStep::prepareGuestSampling(std::span<const GuestRange> ranges, bool samplePairs)
@@ -644,7 +645,7 @@ void DeviceStep::refreshBondedTopology(const System& system)
   bondedTopology.build(system, fixedFrameworkSites);
   bonded.setTopology(bondedTopology);
   if (padded > 0) bonded.setLayout(padded);
-  if (useMesh && (dipoles.enabled() || system.hasBondDipoles()))
+  if (useMesh && (dipoles.enabled() || system.hasBondDipoles() || system.forceField.computePolarization))
     dipoles.setTopology(*context, system, mesh, fixedFrameworkSites);
 }
 

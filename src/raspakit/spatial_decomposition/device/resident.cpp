@@ -106,7 +106,7 @@ simd_quatd get4(const std::vector<float>& hi, const std::vector<float>& lo, std:
 bool DeviceResident::supports(const System& system, std::string& reason)
 {
   // the integrator buffers are sized by the atoms and molecules: an empty system would upload zero-sized buffers
-  if (system.spanOfMoleculeAtoms().empty() && !system.hasMobileDipoleFramework())
+  if (system.spanOfMoleculeAtoms().empty() && !system.hasMobileMeshFramework())
   {
     reason = "no molecules to integrate";
     return false;

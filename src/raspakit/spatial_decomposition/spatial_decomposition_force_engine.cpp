@@ -166,13 +166,13 @@ bool SpatialDecompositionForceEngine::supports(const System& system, std::string
     return false;
   }
   if ((system.framework || system.numberOfFrameworkAtoms > 0) &&
-      (!system.frameworkWithBondDipoles() ||
+      (!system.usesMeshFramework() ||
        (!system.framework->hasMobileAtoms() && system.spanOfMoleculeAtoms().empty())))
   {
-    reason = "a framework (requires BondDipoles and mobile sites or guests)";
+    reason = "a framework (requires BondDipoles or Ewald polarization and mobile sites or guests)";
     return false;
   }
-  const bool affineFixedSites = system.hasMobileDipoleFramework();
+  const bool affineFixedSites = system.hasMobileMeshFramework();
   if (const auto why = system.thermobarostatUnsupportedReason(affineFixedSites); system.framework && why)
   {
     reason = *why;
@@ -183,9 +183,9 @@ bool SpatialDecompositionForceEngine::supports(const System& system, std::string
     reason = "an external field";
     return false;
   }
-  if (system.forceField.computePolarization && !system.hasBondDipoles())
+  if (system.forceField.computePolarization && !system.forceField.usesEwaldFourier())
   {
-    reason = "polarization";
+    reason = "polarization without full Ewald";
     return false;
   }
   if (!system.crossLinks.empty())
@@ -540,15 +540,15 @@ void SpatialDecompositionForceEngine::prepareMobileLayout(const System& physical
   const auto& ff = physical.forceField;
   if (!settings.resident || !physical.polymerLinks.empty())
     throw std::runtime_error(
-        "[Spatial decomposition]: mobile BondDipoles require resident dynamics without polymer links");
+        "[Spatial decomposition]: mobile frameworks require resident dynamics without polymer links");
   physical.requireSupportedFrameworkDynamicsConstraints();
   if (!fw.bondedPartnersAreNearestImages(physical.simulationBox))
     throw std::runtime_error(
-        "[Spatial decomposition]: mobile BondDipoles require "
+        "[Spatial decomposition]: mobile frameworks require "
         "minimum-image framework interactions");
   if (physical.components.size() > 256)
     throw std::runtime_error(
-        "[Spatial decomposition]: mobile BondDipoles require at most 256 guest components");
+        "[Spatial decomposition]: mobile frameworks require at most 256 guest components");
   if (ff.useEwaldGuestPolarization && ff.omitInterPolarization)
     throw std::runtime_error("[Spatial decomposition]: guest Ewald polarization requires intermolecular polarization");
   mobileLayout = std::make_unique<System>();
@@ -760,8 +760,8 @@ void SpatialDecompositionForceEngine::initialize(System& physical, const Simulat
     devicePairs.initialize(settings.pairDevice, mobileLayout ? &physical : nullptr);
   }
   prepareKernel(system);
-  if (physical.hasBondDipoles() && settings.interpolationOrder < 4)
-    throw std::runtime_error("BondDipoles requires PPPMInterpolationOrder >= 4 for continuous mesh forces");
+  if ((physical.hasBondDipoles() || physical.usesLivePolarization()) && settings.interpolationOrder < 4)
+    throw std::runtime_error("BondDipoles or reciprocal induction requires PPPMInterpolationOrder >= 4 for continuous mesh forces");
   if (deviceKernel && settings.deviceBonded)
   {
     if (pair14SwitchingDisagrees)
@@ -777,7 +777,7 @@ void SpatialDecompositionForceEngine::initialize(System& physical, const Simulat
   // Keep both on the host if the bonded topology cannot run on the device.
   if (forceField.useEwaldGuestPolarization && !deviceBonded) deviceMesh = false;
   if (physical.framework && !(deviceMesh && deviceBonded))
-    throw std::runtime_error("[Spatial decomposition]: framework BondDipoles require a device mesh and device bonded terms");
+    throw std::runtime_error("[Spatial decomposition]: frameworks require a device mesh and device bonded terms");
   frameworkCell = system.simulationBox.cell;
   // Only the FFT dimensions depend on the stage-start box. Use the actual cell for the influence function.
   const SimulationBox& meshBox = meshReference ? *meshReference : system.simulationBox;
@@ -851,7 +851,7 @@ void SpatialDecompositionForceEngine::initialize(System& physical, const Simulat
     }
   }
   if (mobileLayout && !residentEnabled)
-    throw std::runtime_error("[Spatial decomposition]: mobile BondDipoles require the resident integrator " + residentFallback);
+    throw std::runtime_error("[Spatial decomposition]: mobile frameworks require the resident integrator " + residentFallback);
   prepareComponentSampling(physical);
   rebuildRequested.assign(settings.numberOfThreads, 1);
   influenceUpdateRequested = 0;
@@ -1019,7 +1019,13 @@ RunningEnergy SpatialDecompositionForceEngine::computeGradients(System& physical
   preparePairListExclusions(system);
   preparePolymerOverlay(system);
   // With both chains on the device the step owns the entire dipole calculation.
-  if (!(deviceMesh && deviceBonded) && (system.hasBondDipoles() || !dipoles.empty())) prepareDipoles(system);
+  if (!(deviceMesh && deviceBonded))
+  {
+    if (system.hasBondDipoles() || !dipoles.empty())
+      prepareDipoles(system);
+    else if (system.forceField.useEwaldGuestPolarization)
+      meshTransform = double3x3(double3(pppm.meshSize())) * system.simulationBox.inverseCell;
+  }
   hostDipolePairs = !(deviceMesh && deviceBonded) &&
                     (!dipoles.empty() || (system.forceField.computePolarization && !system.forceField.omitInterPolarization));
   team->resetWork();
@@ -1756,7 +1762,7 @@ void SpatialDecompositionForceEngine::prepareComponentSampling(const System& sys
     componentSample.reset();
   };
   if (!deviceBonded || (!deviceMesh && system.forceField.useCharge) || polymerHostFallback) return disable();
-  const bool induction = system.forceField.computePolarization && system.hasBondDipoles() &&
+  const bool induction = system.forceField.computePolarization &&
                          (system.framework || !system.forceField.omitInterPolarization);
   if (!devicePolymer && !system.framework && system.components.size() == 1 &&
       !system.components.front().intraMolecularPotentials.exclusions.numberOfNonExcludedPairs())

@@ -702,7 +702,7 @@ void MolecularDynamicsSpatialDecomposition::setup()
       throw std::runtime_error(
           std::format("MolecularDynamicsSpatialDecomposition: system {} can not run {}\n", system_id, reason.value()));
     }
-    const bool affineFixedSites = system.hasMobileDipoleFramework();
+    const bool affineFixedSites = system.hasMobileMeshFramework();
     if (const auto why = system.thermobarostatUnsupportedReason(affineFixedSites))
     {
       throw std::runtime_error(

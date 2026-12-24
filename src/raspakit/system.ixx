@@ -743,9 +743,13 @@ export struct System
     return forceField.computePolarization && forceField.usesEwaldFourier() &&
            (forceField.useEwaldGuestPolarization || (framework && framework->hasMobileAtoms()));
   }
-  [[nodiscard]] bool hasMobileDipoleFramework() const
+  [[nodiscard]] bool usesMeshFramework() const
   {
-    return frameworkWithBondDipoles() && framework->hasMobileAtoms();
+    return framework && (frameworkWithBondDipoles() || (forceField.computePolarization && forceField.usesEwaldFourier()));
+  }
+  [[nodiscard]] bool hasMobileMeshFramework() const
+  {
+    return usesMeshFramework() && framework->hasMobileAtoms();
   }
   [[nodiscard]] bool hasBondDipoles() const
   {
