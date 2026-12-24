@@ -8,6 +8,7 @@ import archive;
 import json;
 import system;
 import component;
+import forcefield;
 
 export import energy_shared_bet_surface_area;
 
@@ -37,7 +38,8 @@ export Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, BETPr
 export BETProbeProperties requireBETProbeProperties(const Component& component);
 export bool supportsNitrogenTPlot(const Component& component, double temperature);
 
-/// Physical coupling grid shared by fractional BET scouts and ParallelTMMC walkers.
+/// Physical coupling grid shared by fractional BET scouts, WHAM and ParallelTMMC.
+export bool vdwOnlyProbe(const ForceField& forceField, const Component& probe);
 export bool vdwOnlyProbe(const System& system);
 export double lambdaForVDW(double coupling);
 export void initializeVDWProbeGrid(System& system);

@@ -24,12 +24,17 @@ import system;
 import system_preparation;
 import units;
 
+bool vdwOnlyProbe(const ForceField& forceField, const Component& probe)
+{
+  // Bond moments follow the Coulomb half of the path even on uncharged sites.
+  return !forceField.computePolarization && probe.bondDipoles.empty() &&
+         (!forceField.useCharge ||
+          (!probe.atoms.empty() && std::ranges::all_of(probe.atoms, [](const Atom& atom) { return atom.charge == 0.0; })));
+}
+
 bool vdwOnlyProbe(const System& system)
 {
-  const auto& atoms = system.components[system.tmmcComponent()].atoms;
-  return !system.forceField.computePolarization &&
-         (!system.forceField.useCharge ||
-          (!atoms.empty() && std::ranges::all_of(atoms, [](const Atom& atom) { return atom.charge == 0.0; })));
+  return vdwOnlyProbe(system.forceField, system.components[system.tmmcComponent()]);
 }
 
 // Inverse of Scaling::scalingVDW on the interval where VDW changes.

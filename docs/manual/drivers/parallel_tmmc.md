@@ -1019,11 +1019,12 @@ fixed production bias unchanged.
 
 `TMMCOptimizeLambda` defaults to true. With polarization disabled,
 the initial grid spaces bins uniformly in van der Waals coupling if
-electrostatics are off or every site on the tracked probe has zero charge.
-A charged framework can therefore use this grid for argon. A neutral
-molecule with charged sites still needs the electrostatic part of the
-path when charges are enabled. Set
-`TMMCOptimizeLambda` to false to keep a uniform λ grid throughout the run.
+electrostatics are off or the tracked probe has zero site charges and
+no permanent bond dipoles. A charged or dipolar framework can therefore
+use this grid for argon. A probe with bond dipoles needs the Coulomb
+part of the path even when every site has zero charge. Its moments
+follow the physical λ value of each bin when the driver adjusts the grid.
+Set `TMMCOptimizeLambda` to false to keep a uniform λ grid throughout the run.
 ParallelTMMC occupancy scouts use the same initial physical grid, with
 ordinary grand-canonical λ sampling and no transition-matrix weights.
 
@@ -1439,6 +1440,9 @@ one state point.
 ## Limits
 
 - Use one system with one tracked adsorbate.
+- For permanent bond dipoles, use Ewald electrostatics. Window exchange
+  supports a bulk system or a rigid framework. Walkers at the same
+  temperature share the physical λ grid and keep their own biases.
 - Binary checkpoints preserve the windows, exchange counters, active walkers,
   helper trajectories, block data and travel tests. Use `WriteBinaryRestartEvery` to save them
   and `RestartFromBinaryFile` to resume.

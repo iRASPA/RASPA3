@@ -438,6 +438,11 @@ Two practical points follow from the theory:
   diagnostic.
 - **One adsorbate.** The histograms are collected over the number of
   molecules of one component. Cations of a fixed number may be present.
+- **Permanent bond dipoles.** Use Ewald electrostatics for dipoles on
+  the adsorbate or a rigid framework. The sampled energy includes the
+  dipole interactions and, when enabled, polarization. Fractional runs
+  contribute at λ = 0. The BET scouts and replicas keep the Coulomb
+  interval for a dipolar probe even when its site charges are zero.
 - **Temperature-independent potentials.** The method reuses each sampled
   energy at all temperatures, so potentials that depend on the temperature
   (Feynman-Hibbs) are refused.

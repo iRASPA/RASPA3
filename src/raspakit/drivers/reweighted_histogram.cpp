@@ -10,6 +10,8 @@ import hardware_info;
 import archive;
 import graceful_shutdown;
 import system;
+import walker_ewald_workspace;
+import interactions_ewald;
 import framework;
 import randomnumbers;
 import input_reader;
@@ -41,6 +43,8 @@ import nitrogen_bet_setup;
 import molecule;
 import interactions_internal;
 import mc_moves_move_types;
+
+#include "internal/walker_barrier.inc"
 
 // The analysis-property writers (RDFs, density grid, histograms, molecule properties) gate
 // themselves on their own 'writeEvery'; a cycle argument of 0 forces the write (used for the
@@ -221,13 +225,8 @@ static void validateReweightingTemplate(const System& system, std::span<const do
                       "temperatures)\n"));
     }
   }
-  if (system.framework.has_value() && system.framework->hasMobileAtoms())
-  {
-    throw std::runtime_error(
-        "[ReweightedHistogram]: a framework with mobile (flexible) atoms is not supported: the configuration "
-        "swaps exchange the adsorbates only, and a replica would keep its own framework with its partner's "
-        "energies\n");
-  }
+  if (system.framework && system.framework->hasMobileAtoms() && !system.hasBondDipoles())
+    throw std::runtime_error("[ReweightedHistogram]: mobile frameworks require BondDipoles\n");
   // Volume moves make V a sampled variable: the (N, U) sample does not record it, the reduced potential lacks
   // beta P V - N ln V, and the bulk coexistence analysis would take one replica's final volume for all.
   for (const auto& [move, name] : {std::pair{Move::Types::VolumeChange, "VolumeMoveProbability"},
@@ -633,6 +632,7 @@ void ReweightedHistogram::initializeReplicas(System templateSystem)
       templateSystem.invalidateCellList();
     }
   }
+  if (numberOfReplicas > 1) templateSystem.fixedFrameworkStoredEik.freezeFramework();
   systems.reserve(numberOfReplicas);
   for (std::size_t replicaId = 0; replicaId + 1 < numberOfReplicas; ++replicaId)
   {
@@ -695,6 +695,7 @@ void ReweightedHistogram::initializeReplicas(System templateSystem)
 
 void ReweightedHistogram::run()
 {
+  Interactions::ElectrostaticScratchScope scratchScope;
   setup();
   runStage(SimulationStage::PreInitialization, numberOfPreInitializationCycles);
   runStage(SimulationStage::Initialization, numberOfInitializationCycles);
@@ -1147,7 +1148,7 @@ void ReweightedHistogram::setup()
       throw std::runtime_error(std::format("ReweightedHistogram: {}\n", reason.value()));
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
-    system.refusePolarizationWithMobileFramework("The reweighted-histogram driver");
+    if (!system.hasBondDipoles()) system.refusePolarizationWithMobileFramework("The reweighted-histogram driver");
   }
 
   std::filesystem::create_directories("output");
@@ -1529,7 +1530,7 @@ void ReweightedHistogram::performSwapSweep(SimulationStage stage, std::size_t nu
         ++swapAttempts;
         ++swapAttemptsPerTemperaturePair[temperatureIndex];
         if (MC_Moves::ParallelTemperingSwap(random, systems[replicaIndex(temperatureIndex, pressureIndex)],
-                                            systems[replicaIndex(temperatureIndex + 1, pressureIndex)])
+                                            systems[replicaIndex(temperatureIndex + 1, pressureIndex)], true)
                 .has_value())
         {
           excessPressureIsStale[replicaIndex(temperatureIndex, pressureIndex)] = 1u;
@@ -1549,7 +1550,7 @@ void ReweightedHistogram::performSwapSweep(SimulationStage stage, std::size_t nu
         ++swapAttempts;
         ++swapAttemptsPerPressurePair[pressureIndex];
         if (MC_Moves::ParallelTemperingSwap(random, systems[replicaIndex(temperatureIndex, pressureIndex)],
-                                            systems[replicaIndex(temperatureIndex, pressureIndex + 1)])
+                                            systems[replicaIndex(temperatureIndex, pressureIndex + 1)], true)
                 .has_value())
         {
           excessPressureIsStale[replicaIndex(temperatureIndex, pressureIndex)] = 1u;
@@ -1832,7 +1833,22 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
       GracefulShutdown::exitAfterCheckpoint();
     }
   };
-  std::barrier synchronizationPoint(static_cast<std::ptrdiff_t>(workerCount()), onAllArrived);
+  WalkerEwaldWorkspace::FrameworkPool frameworks;
+  WalkerBarrier synchronizationPoint(workerCount(), onAllArrived);
+  // Pressure is the fast index. Alternate the direction of complete rows
+  // so a worker with a dense replica also gets a dilute one. An incomplete
+  // row contains the lowest pressures. Keep RNGs and samples by replica id.
+  const auto stride = workerCount();
+  const bool balance = stride < numberOfReplicas && numberOfTemperatures == 1 &&
+                       systems.front().forceField.useEwaldGuestPolarization;
+  const auto scheduled = [&](std::size_t index)
+  {
+    if (!balance) return index;
+    const auto row = index / stride;
+    const auto slot = row % 2 && (row + 1) * stride <= numberOfReplicas
+        ? row * stride + stride - 1 - index % stride : index;
+    return numberOfReplicas - 1 - slot;
+  };
 
   const std::size_t stageCycleOffset = absoluteCycleOffset;
 
@@ -1844,11 +1860,15 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
       threads.emplace_back(
           [&, worker]()
           {
-            for (auto id = worker; id < numberOfReplicas; id += workerCount())
+            WalkerEwaldWorkspace scratch;
+            for (auto index = worker; index < numberOfReplicas; index += stride)
             {
+              const auto id = scheduled(index);
               auto& system = systems[id];
+              WalkerEwaldWorkspace::Scope scope(scratch, system);
               if (stage == SimulationStage::PreInitialization || stage == SimulationStage::Initialization)
                 system.precomputeTotalRigidEnergy();
+              if (numberOfReplicas > 1) frameworks.share(system.fixedFrameworkStoredEik);
               system.runningEnergies = system.computeTotalEnergies();
             }
             BlockErrorEstimation estimation(numberOfBlocks, std::max(1uz, numberOfProductionCycles));
@@ -1860,9 +1880,11 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
               const auto sampleBlock =
                   autoProduction ? cycle * epochs * numberOfBlocks / numberOfCycles : estimation.currentBin;
               if (autoProduction) estimation.currentBin = sampleBlock % numberOfBlocks;
-              for (auto replicaId = worker; replicaId < numberOfReplicas; replicaId += workerCount())
+              for (auto index = worker; index < numberOfReplicas; index += stride)
               {
+                const auto replicaId = scheduled(index);
                 auto& system = systems[replicaId];
+                WalkerEwaldWorkspace::Scope scope(scratch, system);
                 performReplicaCycle(replicaId, stage, estimation.currentBin, sampleBlock);
                 if ((measureLadder && cycle >= warmupCycles) || (measureOverlap && !hasAnyFractionalMolecule(system)))
                   recordLoading(ladderHistograms[replicaId], system);
@@ -2012,7 +2034,7 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
                 {
                   checkpointCycle.store(cycle + 1uz, std::memory_order_relaxed);
                 }
-                synchronizationPoint.arrive_and_wait();
+                synchronizationPoint.wait(worker);
                 // (written by the barrier completion only, while the threads are parked)
                 if (stageEnded) break;
               }
@@ -2071,9 +2093,11 @@ void ReweightedHistogram::output()
       threads.emplace_back(
           [this, worker, &recomputed]()
           {
+            WalkerEwaldWorkspace scratch;
             for (auto replicaId = worker; replicaId < systems.size(); replicaId += workerCount())
             {
               System& system = systems[replicaId];
+              WalkerEwaldWorkspace::Scope scope(scratch, system);
               recomputed[replicaId] = system.computeTotalEnergies();
 
               std::pair<EnergyStatus, double3x3> molecularPressure = system.computeMolecularPressure();
@@ -4151,6 +4175,7 @@ void ReweightedHistogram::writeBinaryRestartFile(std::size_t cyclesCompleted) no
 {
   cyclesCompletedThisStage = cyclesCompleted;
 
+  for (auto& system : systems) WalkerEwaldWorkspace::clearTrialBuffers(system);
   ::writeBinaryRestartFile(*this);
 }
 

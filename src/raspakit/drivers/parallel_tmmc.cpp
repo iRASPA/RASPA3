@@ -10,6 +10,8 @@ import hardware_info;
 import archive;
 import graceful_shutdown;
 import system;
+import walker_ewald_workspace;
+import interactions_ewald;
 import framework;
 import randomnumbers;
 import input_reader;
@@ -43,6 +45,8 @@ import cbmc;
 import json;
 import isotherm_bet;
 import nitrogen_bet_setup;
+
+#include "internal/walker_barrier.inc"
 
 // An increment of ln Pi whose error exceeds this many natural logs is reported as poorly converged: it moves
 // the pressure at which that macrostate fills by the same factor, exp(0.5) = 1.6.
@@ -863,6 +867,7 @@ void ParallelTMMC::initializeWalkers(System templateSystem)
   setInitialWindowBoundaries();
 
   // Each (temperature, window, replica) has its own system.
+  if (numberOfWalkers > 1) templateSystem.fixedFrameworkStoredEik.freezeFramework();
   systems.reserve(numberOfWalkers);
   for (std::size_t walkerId = 0; walkerId + 1 < numberOfWalkers; ++walkerId)
   {
@@ -938,6 +943,7 @@ void ParallelTMMC::initializeWalkers(System templateSystem)
 
 void ParallelTMMC::run()
 {
+  Interactions::ElectrostaticScratchScope scratchScope;
   setup();
   runStage(SimulationStage::PreInitialization, numberOfPreInitializationCycles);
   runStage(SimulationStage::Initialization, numberOfInitializationCycles);
@@ -1147,7 +1153,7 @@ void ParallelTMMC::setup()
   System::requireWithoutMBX(systems, "ParallelTMMC");
   validateFractionalOptions();
   if (swapEvery != 0uz)
-    if (const auto reason = MC_Moves::parallelTemperingUnsupportedReason(systems.front(), false))
+    if (const auto reason = MC_Moves::parallelTemperingUnsupportedReason(systems.front(), false, true))
       throw std::runtime_error(std::format("[ParallelTMMC]: cannot exchange windows: {}", *reason));
   numberOfStepsPerCycle = std::max(1uz, maxMacrostate);
 
@@ -1155,7 +1161,7 @@ void ParallelTMMC::setup()
   {
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
-    system.refusePolarizationWithMobileFramework("Parallel TMMC");
+    if (!system.hasBondDipoles()) system.refusePolarizationWithMobileFramework("Parallel TMMC");
     // (the input reader refuses these; systems built in code are held here, as in the Monte Carlo driver)
     if (const std::optional<std::string> reason = system.timeCorrelationUnsupportedReason(true))
     {
@@ -2599,7 +2605,7 @@ void ParallelTMMC::exchangeWindows(std::size_t completedCycles)
             continue;
         }
         ++(equilibrating ? equilibrationExchangeAttempts : exchangeAttempts);
-        if (MC_Moves::ParallelTemperingSwap(randoms[a], systems[a], systems[b]))
+        if (MC_Moves::ParallelTemperingSwap(randoms[a], systems[a], systems[b], true))
         {
           ++(equilibrating ? equilibrationExchangeAccepted : exchangeAccepted);
           if (equilibrating)
@@ -5237,27 +5243,28 @@ namespace
 class WalkerWorkers
 {
  public:
-  explicit WalkerWorkers(std::size_t count) : barrier(static_cast<std::ptrdiff_t>(count))
+  explicit WalkerWorkers(std::size_t count) : barrier(count)
   {
     workers.reserve(count - 1uz);
     try
     {
       for (std::size_t i = 1; i < count; ++i)
-        workers.emplace_back([this]
+        workers.emplace_back([this, i]
         {
+          WalkerEwaldWorkspace scratch;
           for (;;)
           {
-            barrier.arrive_and_wait();
+            barrier.wait(i);
             if (!task) return;
-            work();
-            barrier.arrive_and_wait();
+            work(i, scratch);
+            barrier.wait(i);
           }
         });
     }
     catch (...)
     {
-      for (std::size_t i = workers.size() + 1uz; i < count; ++i) barrier.arrive_and_drop();
-      barrier.arrive_and_wait();
+      for (std::size_t i = workers.size() + 1uz; i < count; ++i) barrier.drop();
+      barrier.wait(0);
       throw;
     }
   }
@@ -5265,30 +5272,39 @@ class WalkerWorkers
   ~WalkerWorkers()
   {
     task = {};
-    barrier.arrive_and_wait();
+    barrier.wait(0);
   }
 
-  void run(std::size_t count, std::function<void(std::size_t)> action)
+  void run(std::size_t count, std::function<void(std::size_t, WalkerEwaldWorkspace&)> action)
   {
+    if (workers.empty())
+    {
+      for (std::size_t i = 0; i < count; ++i) action(i, caller);
+      return;
+    }
     task = std::move(action);
     limit = count;
-    next = 0uz;
-    barrier.arrive_and_wait();
-    work();
-    barrier.arrive_and_wait();
+    next = workers.size() + 1;
+    barrier.wait(0);
+    work(0, caller);
+    barrier.wait(0);
     if (error) std::rethrow_exception(error);
   }
 
  private:
-  void work() noexcept
+  void work(std::size_t worker, WalkerEwaldWorkspace& scratch) noexcept
   {
     try
     {
+      // Stable first assignments keep a walker's phase tables on the same
+      // worker. Only oversubscribed intervals need the shared queue.
+      if (worker < limit) task(worker, scratch);
+      if (limit <= workers.size() + 1) return;
       for (;;)
       {
         const auto id = next.fetch_add(1uz, std::memory_order_relaxed);
         if (id >= limit) return;
-        task(id);
+        task(id, scratch);
       }
     }
     catch (...)
@@ -5298,8 +5314,9 @@ class WalkerWorkers
     }
   }
 
-  std::barrier<> barrier;
-  std::function<void(std::size_t)> task;
+  WalkerEwaldWorkspace caller;
+  WalkerBarrier<> barrier;
+  std::function<void(std::size_t, WalkerEwaldWorkspace&)> task;
   std::size_t limit{};
   std::atomic<std::size_t> next{};
   std::mutex errorMutex;
@@ -5653,12 +5670,15 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     stageTimeMark = now;
   };
 
+  WalkerEwaldWorkspace::FrameworkPool frameworks;
   WalkerWorkers workers(workerCount());
-  workers.run(numberOfWalkers, [&](std::size_t id)
+  workers.run(numberOfWalkers, [&](std::size_t id, WalkerEwaldWorkspace& scratch)
   {
     auto& system = systems[id];
+    WalkerEwaldWorkspace::Scope scope(scratch, system);
     if (stage == SimulationStage::PreInitialization || stage == SimulationStage::Initialization)
       system.precomputeTotalRigidEnergy();
+    if (numberOfWalkers > 1) frameworks.share(system.fixedFrameworkStoredEik);
     system.runningEnergies = system.computeTotalEnergies();
   });
 
@@ -5802,6 +5822,7 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
   };
 
   std::vector<std::size_t> ready;
+  ready.reserve(numberOfWalkers);
   for (std::size_t begin = startCycle; begin < numberOfCycles;)
   {
     // All trajectories stop at the same exchange, reallocation and checkpoint
@@ -5819,20 +5840,37 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     ready.clear();
     for (std::size_t id = 0; id < numberOfWalkers; ++id)
       if ((!adaptive || activeWalkers[id]) && !(automatic && parkedWalker(*this, id))) ready.push_back(id);
+    // Every walker takes the same number of steps. For full guest induction
+    // start the largest field projections first to shorten the final wait.
+    if (workerCount() > 1 && ready.size() > workerCount() && systems.front().forceField.useEwaldGuestPolarization)
+      std::ranges::sort(ready, [&](std::size_t a, std::size_t b)
+      {
+        const auto na = systems[a].spanOfMoleculeAtoms().size(), nb = systems[b].spanOfMoleculeAtoms().size();
+        return na == nb ? a < b : na > nb;
+      });
     const auto helperCount = helpers.size() + equilibrationHelpers.size();
-    workers.run(ready.size() + helperCount,
-                [&](std::size_t index)
-                {
-                  if (index < ready.size())
-                    advance(ready[index], begin, completedCycles);
-                  else if (index >= ready.size() + helpers.size())
-                    for (auto cycle = begin; cycle < completedCycles; ++cycle)
-                      performEquilibrationHelperCycle(equilibrationHelpers[index - ready.size() - helpers.size()]);
-                  else
-                    for (auto cycle = begin; cycle < completedCycles; ++cycle)
-                      performHelperCycle(helpers[index - ready.size()],
-                                         (cycle * snapshotCount / numberOfCycles) % numberOfBlocks);
-                });
+    workers.run(ready.size() + helperCount, [&](std::size_t index, WalkerEwaldWorkspace& scratch)
+    {
+      if (index < ready.size())
+      {
+        const auto id = ready[index];
+        WalkerEwaldWorkspace::Scope scope(scratch, systems[id]);
+        advance(id, begin, completedCycles);
+        return;
+      }
+
+      const auto slot = index - ready.size();
+      const bool production = slot < helpers.size();
+      auto& helper = production ? helpers[slot] : equilibrationHelpers[slot - helpers.size()];
+      WalkerEwaldWorkspace::Scope scope(scratch, helper.system);
+      for (auto cycle = begin; cycle < completedCycles; ++cycle)
+      {
+        if (production)
+          performHelperCycle(helper, (cycle * snapshotCount / numberOfCycles) % numberOfBlocks);
+        else
+          performEquilibrationHelperCycle(helper);
+      }
+    });
     for (auto cycle = begin; cycle < completedCycles; ++cycle)
       if (cycle % printEvery == 0uz)
       {
@@ -5977,9 +6015,10 @@ void ParallelTMMC::output()
 
   // Bound final pressure and energy recomputations by the same thread limit.
   std::vector<RunningEnergy> recomputed(systems.size());
-  WalkerWorkers(workerCount()).run(systems.size(), [&](std::size_t walkerId)
+  WalkerWorkers(workerCount()).run(systems.size(), [&](std::size_t walkerId, WalkerEwaldWorkspace& scratch)
   {
     System& system = systems[walkerId];
+    WalkerEwaldWorkspace::Scope scope(scratch, system);
     recomputed[walkerId] = system.computeTotalEnergies();
 
     std::pair<EnergyStatus, double3x3> molecularPressure = system.computeMolecularPressure();
@@ -7493,6 +7532,9 @@ void ParallelTMMC::writeBinaryRestartFile(std::size_t cyclesCompleted) noexcept
 {
   cyclesCompletedThisStage = cyclesCompleted;
 
+  for (auto& system : systems) WalkerEwaldWorkspace::clearTrialBuffers(system);
+  for (auto* group : {&helpers, &equilibrationHelpers})
+    for (auto& helper : *group) WalkerEwaldWorkspace::clearTrialBuffers(helper.system);
   ::writeBinaryRestartFile(*this);
 }
 

@@ -26,6 +26,14 @@ import reweighted_histogram;
 import double3;
 import archive;
 import parallel_tempering_molecular_dynamics;
+import atom;
+import ewald_structure_factor;
+import framework;
+import isotherm_bet;
+import mc_moves_parallel_tempering_swap;
+import randomnumbers;
+import running_energy;
+import scaling;
 
 namespace
 {
@@ -2963,4 +2971,485 @@ TEST(INPUT_READER, wham_rejects_invalid_ladder_and_stopping_options)
   reject("WHAMEOSRoot", "Liquid");
   reject("WHAMLambdaBiasMethod", "invalid");
   reject("NumberOfThreads", 0);
+}
+
+namespace
+{
+// Two neutral sites on each side of the host-guest interaction. Only the
+// permanent bond moments can produce a field on the polarizable probe.
+void writeDipoleAdsorbent(const TemporaryDirectory& workspace)
+{
+  auto ff = nlohmann::json::parse(input_reader_fixtures::kTmmcForceFieldJson);
+  ff["CutOff"] = ff["CutOffCoulomb"] = 6.0;
+  ff["EwaldPrecision"] = 1.e-4;
+  for (auto& site : ff["PseudoAtoms"])
+    if (site["name"] == "CH4") site["polarizability"] = 0.35;
+  for (auto& pair : ff["SelfInteractions"])
+    if (pair["name"] == "CH4") pair["parameters"] = {12.0, 3.45};
+  workspace.write("force_field.json", ff.dump());
+  workspace.write("host.cif", R"(data_host
+_symmetry_space_group_name_H-M 'P1'
+_symmetry_Int_Tables_number 1
+_cell_length_a 14
+_cell_length_b 14
+_cell_length_c 14
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+C1 C 0.45 0.5 0.5
+C2 C 0.55 0.5 0.5
+)");
+  workspace.write("host.json", R"({"Type":"Rigid","BondDipoles":[[0,1,-0.4]]})");
+  auto probe = nlohmann::json::parse(molecule_fixtures::kMethaneJson);
+  probe["pseudoAtoms"] = nlohmann::json::array({{"CH4", {0.0, 0.0, -0.6}}, {"CH4", {0.0, 0.0, 0.6}}});
+  probe["BondDipoles"] = {{0, 1, 0.3}};
+  workspace.write("probe.json", probe.dump());
+}
+
+nlohmann::json dipoleAdsorptionInput(bool tmmc, std::string_view move)
+{
+  auto input = tmmc ? betStoppingInput() : whamStoppingInput();
+  input.erase("TMMCTargetRelativeBETAreaError");
+  input["NumberOfInitializationCycles"] = 0;
+  input["NumberOfEquilibrationCycles"] = tmmc ? 0 : 30;
+  input["NumberOfProductionCycles"] = 1100;
+  input["RandomSeed"] = 107;
+  input["NumberOfThreads"] = 2;
+  input["ParallelTemperingSwapEvery"] = 2;
+  input["NumberOfLambdaBins"] = 5;
+  input["ReweightingPressureRange"] = {20000.0, 14000000.0};
+  input["ReweightingNumberOfPressures"] = 100;
+  auto& host = input["Systems"][0];
+  host["Name"] = "host";
+  host["FrameworkDefinition"] = "host.json";
+  host["HeliumVoidFraction"] = 1.0;
+  host["ChargeMethod"] = "Ewald";
+  host["ComputePolarization"] = true;
+  host["UseEwaldGuestPolarization"] = true;
+  host["MacroStateMaximumNumberOfMolecules"] = 5;
+  if (tmmc)
+  {
+    host["ExternalTemperature"] = 300.0;
+    host["ExternalPressure"] = 5.e6;
+  }
+  else
+  {
+    host["ExternalTemperatures"] = {300.0};
+    host["ExternalPressures"] = {2.e6, 4.e6};
+  }
+  auto& probe = input["Components"][0];
+  probe.erase("SwapProbability");
+  probe.erase("ReinsertionProbability");
+  probe["Name"] = "probe";
+  probe["RotationProbability"] = 1.0;
+  probe["SaturationPressure"] = 4.e7;
+  probe[std::string(move)] = 6.0;
+  return input;
+}
+
+void checkDipoleWalker(const System& system)
+{
+  ASSERT_TRUE(system.hasBondDipoles());
+  ASSERT_EQ(system.components.front().bondDipoles.size(), 1uz);
+  ASSERT_TRUE(system.framework);
+  ASSERT_EQ(system.framework->bondDipoleDefinitions.size(), 1uz);
+  System reference = system;
+  reference.rebuildConfigurationDerivedState();
+  EXPECT_NEAR(system.runningEnergies.potentialEnergy(), reference.runningEnergies.potentialEnergy(), 1.e-7);
+  EXPECT_NEAR(system.runningEnergies.polarization, reference.runningEnergies.polarization, 1.e-9);
+  ASSERT_FALSE(reference.storedEik.empty());
+  ASSERT_EQ(system.storedEik.size(), reference.storedEik.size());
+  for (std::size_t k = 0; k < reference.storedEik.size(); ++k)
+  {
+    ASSERT_NEAR(std::abs(system.storedEik.sum[k] - reference.storedEik.sum[k]), 0.0, 1.e-10) << k;
+    const auto& groups = reference.storedEik.groups(k);
+    for (std::size_t g = 0; g < groups.size(); ++g)
+      ASSERT_NEAR(std::abs(system.storedEik.groups(k)[g] - groups[g]), 0.0, 1.e-10) << k << " group " << g;
+  }
+  const auto actual = system.spanOfMoleculeElectricField();
+  const auto expected = reference.spanOfMoleculeElectricField();
+  ASSERT_EQ(actual.size(), expected.size());
+  for (std::size_t i = 0; i < actual.size(); ++i)
+    ASSERT_NEAR((actual[i] - expected[i]).length(), 0.0, 1.e-7) << i;
+}
+
+void checkDipoleBET(const nlohmann::json& fit, const auto& points)
+{
+  // Refit y = x / (n (1-x)) directly from the reported isotherm.
+  ASSERT_FALSE(fit.at("plateauReading").get<bool>());
+  const auto low = fit.at("windowLow").get<double>();
+  const auto high = fit.at("windowHigh").get<double>();
+  double count = 0.0, sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0;
+  for (const auto& point : points)
+  {
+    const double x = point.pressure / 4.e7;
+    if (x < low - 1.e-12 || x > high + 1.e-12) continue;
+    const double y = x / (point.moleculesPerCell * (1.0 - x));
+    ++count;
+    sx += x;
+    sy += y;
+    sxx += x * x;
+    sxy += x * y;
+  }
+  ASSERT_GE(count, 5.0);
+  const double slope = (count * sxy - sx * sy) / (count * sxx - sx * sx);
+  const double capacity = 1.0 / (slope + (sy - slope * sx) / count);
+  ASSERT_GT(capacity, 0.0);
+  EXPECT_NEAR(fit.at("monolayerCapacity").get<double>(), capacity, 1.e-9);
+  // One unit cell contains two carbon atoms of mass 12 each.
+  EXPECT_NEAR(fit.at("gravimetricArea").get<double>(), capacity * 16.2 * 6.0221419947e3 / 24.0, 1.e-6);
+  EXPECT_TRUE(std::filesystem::exists(fit.at("file").get<std::string>()));
+}
+}  // namespace
+
+TEST(BondDipoles, adsorption_and_bet_with_integer_and_fractional_swaps)
+{
+  for (auto move : {"SwapConventionalProbability", "SwapProbability", "CFCMC_SwapProbability",
+                    "CFCMC_CBMC_SwapProbability"})
+  {
+    SCOPED_TRACE(move);
+    TemporaryDirectory workspace;
+    ScopedCurrentPath currentPath(workspace.path());
+    writeDipoleAdsorbent(workspace);
+    TemporaryInput file(dipoleAdsorptionInput(true, move), "dipole_tmmc", workspace.path());
+    InputReader reader(file.path().filename().string());
+    ParallelTMMC tm(reader);
+    tm.run();
+    ASSERT_NO_FATAL_FAILURE(checkDipoleWalker(tm.systems.front()));
+    const auto& output = tm.outputJson.at("output").at("tmmc");
+    ASSERT_TRUE(output.at("isothermSupport").at(0).at("connected").get<bool>());
+
+    TemporaryInput other(dipoleAdsorptionInput(false, move), "dipole_wham", workspace.path());
+    InputReader second(other.path().filename().string());
+    ReweightedHistogram wham(second);
+    wham.run();
+    EXPECT_GT(wham.swapAccepted, 0uz);
+    EXPECT_TRUE(wham.whamConverged);
+    for (const auto& system : wham.systems) ASSERT_NO_FATAL_FAILURE(checkDipoleWalker(system));
+
+    // Compare the dilute part, below the onset of clipping by the five-molecule wall.
+    const auto& a = tm.reweightedIsotherms.at(0).equilibrium;
+    const auto& b = wham.reweightedIsotherms.at(0).points;
+    ASSERT_EQ(a.size(), 100uz);
+    ASSERT_EQ(a.size(), b.size());
+    checkDipoleBET(output.at("bet").at(0).at("equilibrium"), a);
+    checkDipoleBET(wham.outputJson.at("output").at("reweighting").at("bet").at(0), b);
+    EXPECT_GT(a.front().moleculesPerCell, 0.0);
+    EXPECT_GT(b.front().moleculesPerCell, 0.0);
+    for (std::size_t i = 1; i < a.size(); ++i)
+    {
+      EXPECT_GT(a[i].moleculesPerCell, a[i - 1].moleculesPerCell);
+      EXPECT_GT(b[i].moleculesPerCell, b[i - 1].moleculesPerCell);
+      EXPECT_NEAR(a[i].pressure, b[i].pressure, 1.e-6);
+      if (a[i].pressure <= 2.e6) ASSERT_NEAR(a[i].moleculesPerCell, b[i].moleculesPerCell, 0.4);
+    }
+  }
+}
+
+TEST(BondDipoles, neutral_dipolar_probe_keeps_the_coulomb_interval)
+{
+  TemporaryDirectory workspace;
+  ScopedCurrentPath currentPath(workspace.path());
+  writeDipoleAdsorbent(workspace);
+  for (bool tmmc : {true, false})
+  {
+    auto input = dipoleAdsorptionInput(tmmc, "CFCMC_CBMC_SwapProbability");
+    auto& host = input["Systems"][0];
+    host["ComputePolarization"] = host["UseEwaldGuestPolarization"] = false;
+    host.erase("FrameworkDefinition");
+    input[tmmc ? "TMMCOptimizeLambda" : "WHAMOptimizeLambda"] = true;
+    TemporaryInput file(input, "neutral", workspace.path());
+    InputReader reader(file.path().filename().string());
+    auto& system = reader.systems.front();
+    EXPECT_FALSE(vdwOnlyProbe(system));
+    if (tmmc)
+      EXPECT_TRUE(ParallelTMMC(reader).systems.front().tmmc.lambdaGrid.empty());
+    else
+      EXPECT_TRUE(ReweightedHistogram(reader).systems.front().tmmc.lambdaGrid.empty());
+
+    input["Systems"][0]["ChargeMethod"] = "None";
+    EXPECT_NE(refusalOf(input, "no_ewald", workspace.path()).find("Ewald"), std::string::npos);
+  }
+
+  // Five sites put the electrostatic increment above the twelve-bin minimum.
+  auto probe = nlohmann::json::parse(molecule_fixtures::kMethaneJson);
+  for (int i = 2; i <= 5; ++i) probe["pseudoAtoms"].push_back({"CH4", {0.0, 0.0, i}});
+  probe["BondDipoles"] = {{0, 1, 0.3}};
+  workspace.write("probe.json", probe.dump());
+  auto input = dipoleAdsorptionInput(true, "CFCMC_SwapProbability");
+  input["NumberOfLambdaBins"] = "auto";
+  input["Systems"][0]["ComputePolarization"] = input["Systems"][0]["UseEwaldGuestPolarization"] = false;
+  TemporaryInput file(input, "auto_bins", workspace.path());
+  InputReader withMoment(file.path().filename().string());
+  EXPECT_EQ(withMoment.numberOfLambdaBins, 13uz);
+  probe.erase("BondDipoles");
+  workspace.write("probe.json", probe.dump());
+  InputReader hostOnly(file.path().filename().string());
+  EXPECT_EQ(hostOnly.numberOfLambdaBins, 12uz);
+  EXPECT_TRUE(vdwOnlyProbe(hostOnly.systems.front()));
+}
+
+TEST(BondDipoles, dipolar_lambda_refinement_and_ceiling_contraction)
+{
+  TemporaryDirectory workspace;
+  ScopedCurrentPath currentPath(workspace.path());
+  writeDipoleAdsorbent(workspace);
+  auto input = dipoleAdsorptionInput(true, "CFCMC_SwapProbability");
+  input["NumberOfWindows"] = 2;
+  input["Systems"][0]["MacroStateMaximumNumberOfMolecules"] = 18;
+  TemporaryInput file(input, "refine", workspace.path());
+  InputReader reader(file.path().filename().string());
+  ParallelTMMC driver(reader);
+  driver.setup();
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(2);
+  driver.nitrogenBETPressurePlan.emplace().samplingPressures = {5.e6};
+  driver.nitrogenBETFillingCeiling.emplace().maxMacrostate = 18;
+  driver.adaptiveCeiling = true;
+  driver.ceilingLimit = 18;
+  driver.ceilingFloor = 5;
+  for (auto& s : driver.systems)
+  {
+    auto& matrix = s.tmmc;
+    ASSERT_EQ(matrix.lambdaBinCount(), 5uz);
+    auto& lambda = s.components.front().lambdaGC;
+    lambda.currentBin = 3;
+    for (auto& atom : s.spanOfMolecule(0, 0)) atom.setScaling(0.75);
+    s.rebuildConfigurationDerivedState();
+    // Make the last electrostatic hop expensive in both directions.
+    std::ranges::fill(matrix.cmatrix, double3(500, 0, 500));
+    for (std::size_t k = 3; k + 1 < matrix.cmatrix.size(); k += 5)
+    {
+      matrix.cmatrix[k] = double3(500, 500, 0);
+      matrix.cmatrix[k + 1] = double3(0, 500, 500);
+    }
+  }
+  driver.refineLambdaGrid(5000);
+  const auto grid = driver.systems.front().tmmc.lambdaGrid;
+  ASSERT_EQ(grid.size(), 5uz);
+  EXPECT_GT(grid[3], 0.75);
+  EXPECT_LT(grid[3], 1.0);
+  ASSERT_GE(driver.systems.back().numberOfIntegerMoleculesPerComponent.front(), 5uz);
+  driver.resizeCeiling(5, 6000);
+  EXPECT_EQ(driver.systems.back().numberOfIntegerMoleculesPerComponent.front(), 4uz);
+  for (const auto& s : driver.systems)
+  {
+    ASSERT_EQ(s.tmmc.lambdaGrid, grid);
+    EXPECT_EQ(s.tmmc.currentLambdaBin, 3uz);
+    for (const auto& atom : s.spanOfMolecule(0, 0))
+      EXPECT_NEAR(atom.scalingCoulomb, Scaling::scalingCoulomb(grid[3]), 1.e-12);
+    EXPECT_LT(s.runningEnergies.polarization, 0.0);
+    ASSERT_NO_FATAL_FAILURE(checkDipoleWalker(s));
+  }
+
+  // Restore after the shrink removed molecules, then grow the last window on the new grid.
+  driver.writeBinaryRestartFile(6000);
+  InputReader fresh(file.path().filename().string());
+  ParallelTMMC resumed(fresh);
+  readBinaryRestartFile(resumed);
+  ASSERT_EQ(resumed.cyclesCompletedThisStage, 6000uz);
+  ASSERT_EQ(resumed.maxMacrostate, 5uz);
+  ASSERT_EQ(resumed.systems.size(), driver.systems.size());
+  resumed.numberOfThreads = 1;
+  for (const auto upper : {5uz, 6uz, 12uz})
+  {
+    SCOPED_TRACE(upper);
+    resumed.resizeCeiling(upper, 7000);
+    ASSERT_EQ(resumed.systems.back().tmmc.maxMacrostate, upper);
+    for (const auto& s : resumed.systems)
+    {
+      ASSERT_EQ(s.tmmc.lambdaGrid, grid);
+      EXPECT_EQ(s.tmmc.currentLambdaBin, 3uz);
+      EXPECT_LT(s.numberOfIntegerMoleculesPerComponent.front(), s.tmmc.maxMacrostate);
+      ASSERT_NO_FATAL_FAILURE(checkDipoleWalker(s));
+    }
+  }
+}
+
+TEST(BondDipoles, checkpoint_after_assigning_a_production_helper)
+{
+  TemporaryDirectory workspace;
+  ScopedCurrentPath currentPath(workspace.path());
+  writeDipoleAdsorbent(workspace);
+  auto input = dipoleAdsorptionInput(true, "CFCMC_SwapProbability");
+  input["NumberOfWindows"] = 2;
+  input["Systems"][0]["MacroStateMaximumNumberOfMolecules"] = 10;
+  TemporaryInput file(input, "helper", workspace.path());
+  InputReader reader(file.path().filename().string());
+  ParallelTMMC driver(reader);
+  driver.setup();
+  driver.simulationStage = ParallelTMMC::SimulationStage::Production;
+  driver.automaticProduction = driver.adaptiveWalkers = true;
+  driver.productionTravel.resize(2);
+  driver.activeWalkers = {0, 1};
+  for (auto& s : driver.systems) s.tmmc.fixWangLandauBias();
+  driver.scheduleHelpers(100, true, std::array{0.0, 1.0});
+  ASSERT_EQ(driver.helpers.size(), 1uz);
+  // The new helper rebuilt the parent's configuration outside a worker scope.
+  driver.writeBinaryRestartFile(100);
+  InputReader fresh(file.path().filename().string());
+  ParallelTMMC resumed(fresh);
+  readBinaryRestartFile(resumed);
+  ASSERT_EQ(resumed.helpers.size(), 1uz);
+  const auto& helper = resumed.helpers.front();
+  EXPECT_EQ(helper.target, 1uz);
+  EXPECT_EQ(helper.slot, 0uz);
+  EXPECT_EQ(helper.rng, driver.helpers.front().rng);
+  EXPECT_TRUE(helper.system.trialEik.empty());
+  EXPECT_TRUE(helper.system.eik_x.empty());
+  ASSERT_NO_FATAL_FAILURE(checkDipoleWalker(helper.system));
+}
+
+TEST(BondDipoles, wham_exchanges_matching_dipoles_and_fractional_couplings_only)
+{
+  TemporaryDirectory workspace;
+  ScopedCurrentPath currentPath(workspace.path());
+  writeDipoleAdsorbent(workspace);
+  auto input = dipoleAdsorptionInput(false, "CFCMC_CBMC_SwapProbability");
+  input["Components"][0]["CreateNumberOfMolecules"] = 2;
+  TemporaryInput file(input, "exchange", workspace.path());
+  InputReader reader(file.path().filename().string());
+  ReweightedHistogram driver(reader);
+  auto& a = driver.systems.at(0);
+  auto& b = driver.systems.at(1);
+  a.components.front().lambdaGC.currentBin = 3;
+  for (auto& atom : a.spanOfMolecule(0, 0)) atom.setScaling(0.75);
+  a.rebuildConfigurationDerivedState();
+  b.rebuildConfigurationDerivedState();
+  ASSERT_NE(a.components.front().lambdaGC.currentBin, b.components.front().lambdaGC.currentBin);
+  auto incompatible = b;
+  incompatible.components.front().bondDipoles.front().magnitude *= -1.0;
+  EXPECT_FALSE(MC_Moves::ParallelTemperingLogAcceptance(a, incompatible));
+  incompatible = b;
+  incompatible.framework->bondDipoleDefinitions.front().magnitude *= -1.0;
+  EXPECT_FALSE(MC_Moves::ParallelTemperingLogAcceptance(a, incompatible));
+  incompatible = b;
+  incompatible.tmmc.lambdaGrid = {0.0, 0.25, 0.5, 0.8, 1.0};
+  EXPECT_FALSE(MC_Moves::ParallelTemperingLogAcceptance(a, incompatible));
+
+  // At equal loading with flat biases only the Boltzmann term remains.
+  auto warmer = b;
+  pinSystemTemperature(warmer, 320.0);
+  const auto logRatio = MC_Moves::ParallelTemperingLogAcceptance(a, warmer);
+  ASSERT_TRUE(logRatio);
+  auto cold = a;
+  const double difference = warmer.computeTotalEnergies().potentialEnergy() - cold.computeTotalEnergies().potentialEnergy();
+  EXPECT_NEAR(*logRatio, (warmer.beta - a.beta) * difference, 1.e-10);
+
+  const auto energy = a.runningEnergies.potentialEnergy();
+  const auto bin = b.components.front().lambdaGC.currentBin;
+  RandomNumber random(148);
+  ASSERT_TRUE(MC_Moves::ParallelTemperingSwap(random, a, b));
+  EXPECT_EQ(a.components.front().lambdaGC.currentBin, bin);
+  EXPECT_EQ(b.components.front().lambdaGC.currentBin, 3uz);
+  EXPECT_NEAR(b.runningEnergies.potentialEnergy(), energy, 1.e-8);
+  EXPECT_LT(b.runningEnergies.polarization, 0.0);
+  checkDipoleWalker(a);
+  checkDipoleWalker(b);
+}
+
+namespace
+{
+template <typename Driver>
+void checkAdsorptionRestart(const TemporaryDirectory& workspace, nlohmann::json input)
+{
+  input["NumberOfProductionCycles"] = 200;
+  input["WriteBinaryRestartEvery"] = 100;
+  TemporaryInput file(input, "checkpoint", workspace.path());
+  InputReader reader(file.path().filename().string());
+  Driver original(reader);
+  original.run();
+  InputReader second(file.path().filename().string());
+  Driver resumed(second);
+  // The penultimate checkpoint is halfway through production, after exchanges.
+  // Force recovery through the fallback path, including validation of the previous file.
+  std::filesystem::resize_file("restart_data.bin", 16);
+  readBinaryRestartFile(resumed);
+  ASSERT_EQ(resumed.cyclesCompletedThisStage, 100uz);
+  for (const auto& s : resumed.systems)
+  {
+    EXPECT_TRUE(s.trialEik.empty());
+    EXPECT_TRUE(s.eik_x.empty());
+    EXPECT_TRUE(s.eik_y.empty());
+    EXPECT_TRUE(s.eik_z.empty());
+    EXPECT_TRUE(s.eik_xy.empty());
+    ASSERT_NO_FATAL_FAILURE(checkDipoleWalker(s));
+  }
+  // Redistribute the walkers, including an incomplete row of WHAM replicas.
+  std::vector<std::size_t> populations;
+  for (const auto& s : resumed.systems) populations.push_back(s.numberOfIntegerMolecules());
+  ASSERT_EQ(original.workerCount(), 2uz);
+  if constexpr (std::is_same_v<Driver, ParallelTMMC>)
+    resumed.numberOfThreads = 1;
+  else
+    resumed.wham.threads = 3;
+  ASSERT_EQ(resumed.workerCount(), (std::is_same_v<Driver, ParallelTMMC> ? 1uz : 3uz));
+  resumed.run();
+  ASSERT_EQ(resumed.systems.size(), original.systems.size());
+  EXPECT_EQ(resumed.randoms, original.randoms);
+  EXPECT_EQ(resumed.random, original.random);
+  bool changedPopulation = false;
+  for (std::size_t i = 0; i < resumed.systems.size(); ++i)
+  {
+    const auto& a = original.systems[i];
+    const auto& b = resumed.systems[i];
+    SCOPED_TRACE(i);
+    changedPopulation |= populations[i] != b.numberOfIntegerMolecules();
+    const auto expected = a.spanOfMoleculeAtoms();
+    const auto actual = b.spanOfMoleculeAtoms();
+    ASSERT_EQ(expected.size(), actual.size());
+    for (std::size_t j = 0; j < actual.size(); ++j)
+      ASSERT_NEAR((expected[j].position - actual[j].position).length(), 0.0, 1.e-10) << j;
+    if constexpr (std::is_same_v<Driver, ParallelTMMC>)
+    {
+      EXPECT_EQ(a.tmmc.histogram, b.tmmc.histogram);
+      ASSERT_EQ(a.tmmc.cmatrix.size(), b.tmmc.cmatrix.size());
+      for (std::size_t j = 0; j < a.tmmc.cmatrix.size(); ++j)
+        ASSERT_NEAR((a.tmmc.cmatrix[j] - b.tmmc.cmatrix[j]).length(), 0.0, 1.e-8) << j;
+    }
+    EXPECT_EQ(a.numberOfIntegerMoleculesPerComponent, b.numberOfIntegerMoleculesPerComponent);
+    EXPECT_EQ(a.components.front().lambdaGC.currentBin, b.components.front().lambdaGC.currentBin);
+    EXPECT_NEAR(a.runningEnergies.potentialEnergy(), b.runningEnergies.potentialEnergy(), 1.e-7);
+    EXPECT_EQ(b.fixedFrameworkStoredEik.values().data(),
+              resumed.systems.front().fixedFrameworkStoredEik.values().data());
+    EXPECT_EQ(a.fixedFrameworkStoredEik.values().data(),
+              original.systems.front().fixedFrameworkStoredEik.values().data());
+    ASSERT_NO_FATAL_FAILURE(checkDipoleWalker(b));
+  }
+  EXPECT_TRUE(changedPopulation);
+  if constexpr (std::is_same_v<Driver, ParallelTMMC>)
+  {
+    EXPECT_GT(original.exchangeAccepted, 0uz);
+    EXPECT_EQ(resumed.exchangeAccepted, original.exchangeAccepted);
+  }
+  else
+  {
+    EXPECT_GT(original.swapAccepted, 0uz);
+    EXPECT_EQ(resumed.swapAccepted, original.swapAccepted);
+    const auto& a = original.reweightedIsotherms.at(0).points;
+    const auto& b = resumed.reweightedIsotherms.at(0).points;
+    ASSERT_EQ(a.size(), b.size());
+    for (std::size_t i = 0; i < a.size(); ++i) EXPECT_NEAR(a[i].moleculesPerCell, b[i].moleculesPerCell, 1.e-8);
+  }
+}
+}  // namespace
+
+TEST(BondDipoles, adsorption_exchanges_resume_from_binary_checkpoint)
+{
+  TemporaryDirectory workspace;
+  ScopedCurrentPath currentPath(workspace.path());
+  writeDipoleAdsorbent(workspace);
+  auto input = dipoleAdsorptionInput(true, "CFCMC_SwapProbability");
+  input["NumberOfWindows"] = 4;
+  input["Systems"][0]["MacroStateMaximumNumberOfMolecules"] = 10;
+  ASSERT_NO_FATAL_FAILURE(checkAdsorptionRestart<ParallelTMMC>(workspace, input));
+  auto wham = dipoleAdsorptionInput(false, "CFCMC_CBMC_SwapProbability");
+  wham["Systems"][0]["ExternalPressures"] = {1.e6, 1.5e6, 2.e6, 3.e6, 4.e6};
+  checkAdsorptionRestart<ReweightedHistogram>(workspace, wham);
 }
