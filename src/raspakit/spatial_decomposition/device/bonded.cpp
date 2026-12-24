@@ -3,6 +3,7 @@ module;
 module spatial_decomposition_device_bonded;
 
 import std;
+import interactions_ewald;
 
 import double3;
 import double3x3;
@@ -12,7 +13,6 @@ import spatial_decomposition_device_bonded_topology;
 
 namespace
 {
-constexpr std::size_t groupSize = 64;     // BONDED_GROUP and TERM_GROUP of the kernel source
 constexpr std::size_t atomPartials = 20;  // ATOM_PARTIALS
 constexpr std::size_t termPartials = 16;  // TERM_PARTIALS
 constexpr std::size_t termStrain = 6;     // TERM_STRAIN: the image-shift strain of the scaled pairs
@@ -34,21 +34,30 @@ void DeviceBonded::initialize(DeviceContext& deviceContext)
   termKernel = context->compileKernel("bonded", deviceKernelBondedSource, DeviceMath::Relaxed, "bondedTerms");
   centerKernel = context->compileKernel("bonded", deviceKernelBondedSource, DeviceMath::Relaxed, "bondedCenters");
   atomKernel = context->compileKernel("bonded", deviceKernelBondedSource, DeviceMath::Relaxed, "bondedAtoms");
-  parameterBuffer.allocate(*context, sizeof(Parameters), DeviceMemory::Device);
+  parameterBuffer.allocate(*context, parameterBytes, DeviceMemory::Device);
 }
 
 void DeviceBonded::setTopology(const BondedTopology& topology)
 {
+  parameters.atoms = static_cast<std::uint32_t>(topology.moleculeOfAtom.size());
   numberOfMolecules = topology.molecules.size();
   numberOfTerms = topology.terms.size();
-  chargeSquaredSum = topology.chargeSquaredSum;
-  exclusionChargeProductSum = topology.exclusionChargeProductSum;
+  sources = topology.total;
   parameters.numberOfInstances = static_cast<std::uint32_t>(topology.numberOfInstances);
   parametersChanged = true;
   termGroups = roundUp(std::max<std::size_t>(topology.numberOfInstances, 1), groupSize) / groupSize;
   centerGroups = roundUp(std::max<std::size_t>(numberOfMolecules, 1), groupSize) / groupSize;
 
   uploadTable(*context, termsBuffer, topology.terms);
+  if (!topology.frameworkImages.empty()) uploadTable(*context, frameworkImagesBuffer, topology.frameworkImages);
+  rotorCount = static_cast<std::uint32_t>(topology.frameworkRotors.size());
+  rotorGroups = roundUp(rotorCount, groupSize) / groupSize;
+  if (rotorCount)
+  {
+    if (!rotorKernel)
+      rotorKernel = context->compileKernel("bonded", deviceKernelBondedSource, DeviceMath::Relaxed, "rotorVirial");
+    uploadTable(*context, rotorBuffer, topology.frameworkRotors);
+  }
   uploadTable(*context, gradientOffsetBuffer, topology.gradientOffset);
   uploadTable(*context, atomGradientStartBuffer, topology.atomGradientStart);
   uploadTable(*context, atomGradientsBuffer, topology.atomGradients);
@@ -66,13 +75,11 @@ void DeviceBonded::setTopology(const BondedTopology& topology)
 void DeviceBonded::setParameters(double alpha, double factor, bool useCharge, bool fourier, double cutOffVDW,
                                  double cutOffCharge)
 {
-  alphaValue = alpha;
   conversionFactor = factor;
   parameters.cutOffVDWSquared = static_cast<float>(cutOffVDW * cutOffVDW);
   parameters.cutOffChargeSquared = static_cast<float>(cutOffCharge * cutOffCharge);
-  parameters.alpha = static_cast<float>(alpha);
-  parameters.twoAlphaOverSqrtPi = static_cast<float>(2.0 * alpha * std::numbers::inv_sqrtpi);
-  parameters.selfPrefactor = static_cast<float>(conversionFactor * alpha * std::numbers::inv_sqrtpi);
+  parameters.chargeCutoffLow = static_cast<float>(cutOffCharge * cutOffCharge - static_cast<double>(parameters.cutOffChargeSquared));
+  setAlpha(alpha);
   parameters.coulombFactor = static_cast<float>(conversionFactor);
   parameters.useCharge = useCharge ? 1u : 0u;
   parameters.fourier = fourier ? 1u : 0u;
@@ -95,11 +102,34 @@ void DeviceBonded::setAlpha(double alpha)
 {
   alphaValue = alpha;
   const float value = static_cast<float>(alpha);
-  if (value == parameters.alpha) return;
+  if (value == parameters.alpha && parameters.coulombFactor == static_cast<float>(conversionFactor)) return;
   parameters.alpha = value;
   parameters.twoAlphaOverSqrtPi = static_cast<float>(2.0 * alpha * std::numbers::inv_sqrtpi);
-  parameters.selfPrefactor = static_cast<float>(conversionFactor * alpha * std::numbers::inv_sqrtpi);
+  parameters.selfPrefactor = static_cast<float>(Interactions::ewaldChargeSelfPrefactor(alpha, conversionFactor));
   parametersChanged = true;
+}
+
+// Only dipole pairs close to the cutoff need the low parts of the cell and coordinates.
+void DeviceBonded::setCutoffCell(const double3x3& cell)
+{
+  if (parameterBytes != sizeof(Parameters))
+  {
+    parameterBytes = sizeof(Parameters);
+    parameterBuffer.allocate(*context, parameterBytes, DeviceMemory::Device);
+    parametersChanged = true;
+  }
+  const double values[] = {cell.ax, cell.ay, cell.az, cell.bx, cell.by, cell.bz, cell.cx, cell.cy, cell.cz};
+  float scale = 0.0f;
+  for (std::size_t k = 0; k < 9; ++k)
+  {
+    const float low = static_cast<float>(values[k] - static_cast<double>(parameters.cell[k]));
+    parametersChanged |= low != parameters.cellLow[k];
+    parameters.cellLow[k] = low;
+    scale = std::max(scale, std::abs(parameters.cell[k]));
+  }
+  const float band = 32.0f * std::numeric_limits<float>::epsilon() * scale * std::sqrt(parameters.cutOffChargeSquared);
+  parametersChanged |= band != parameters.cutoffBand;
+  parameters.cutoffBand = band;
 }
 
 void DeviceBonded::setBox(const float (&cell)[9], const float (&inverseCell)[9], std::uint32_t orthorhombic)
@@ -129,7 +159,7 @@ void DeviceBonded::setLayout(std::size_t slots)
   }
 
   // one buffer (one read-back) for the partials of both kernels
-  const std::size_t partials = termGroups * termPartials + atomGroups * atomPartials;
+  const std::size_t partials = termGroups * termPartials + (atomGroups + rotorGroups) * atomPartials;
   if (partials > partialCapacity)
   {
     partialCapacity = partials + partials / 4 + 1;
@@ -138,19 +168,26 @@ void DeviceBonded::setLayout(std::size_t slots)
   hostPartials.assign(partials, 0.0f);
 }
 
-void DeviceBonded::enqueue(DeviceBuffer relative, DeviceBuffer slotAtom, DeviceBuffer force)
+DeviceBuffer DeviceBonded::parametersForStep()
 {
   if (parametersChanged)
   {
     parametersChanged = false;
-    context->write(parameterBuffer.get(), 0, sizeof(Parameters), &parameters, false);
+    context->write(parameterBuffer.get(), 0, parameterBytes, &parameters, false);
   }
+  return parameterBuffer.get();
+}
+
+void DeviceBonded::enqueue(DeviceBuffer relative, DeviceBuffer slotAtom, DeviceBuffer force)
+{
+  parametersForStep();
   if (parameters.numberOfInstances > 0)
   {
     const DeviceArg arguments[] = {DeviceArg::of(relative),
                                    DeviceArg::of(instanceMoleculeBuffer.get()),
                                    DeviceArg::of(moleculeInfoBuffer.get()),
                                    DeviceArg::of(termsBuffer.get()),
+                                   DeviceArg::of(frameworkImagesBuffer ? frameworkImagesBuffer.get() : massBuffer.get()),
                                    DeviceArg::of(gradientOffsetBuffer.get()),
                                    DeviceArg::of(parameterBuffer.get()),
                                    DeviceArg::of(termGradientBuffer.get()),
@@ -180,30 +217,48 @@ void DeviceBonded::enqueue(DeviceBuffer relative, DeviceBuffer slotAtom, DeviceB
   context->launch(atomKernel, arguments, atomGroups, groupSize);
 }
 
-void DeviceBonded::enqueueRead()
+void DeviceBonded::sampleTerms(DeviceBuffer descriptors, std::uint32_t start, DeviceBuffer output, std::size_t groups)
 {
-  context->read(partialBuffer.get(), 0, hostPartials.size() * sizeof(float), hostPartials.data());
+  if (!sampleKernel)
+    sampleKernel = context->compileKernel("bonded", deviceKernelBondedSource, DeviceMath::Relaxed, "sampleBonded");
+  const DeviceArg args[] = {DeviceArg::of(instanceMoleculeBuffer.get()), DeviceArg::of(moleculeInfoBuffer.get()),
+                            DeviceArg::of(termsBuffer.get()), DeviceArg::of(gradientOffsetBuffer.get()),
+                            DeviceArg::of(termGradientBuffer.get()), DeviceArg::of(descriptors),
+                            DeviceArg::value(start), DeviceArg::of(output)};
+  context->launch(sampleKernel, args, groups, groupSize);
 }
 
-DeviceBondedResults DeviceBonded::collect() const
+void DeviceBonded::enqueueRotorVirial(DeviceBuffer relative, DeviceBuffer slots, DeviceBuffer force)
 {
-  // the term partials (per kind) followed by the atom partials
+  const auto offset = static_cast<std::uint32_t>(parameters.atomPartialOffset + atomGroups * atomPartials);
+  const DeviceArg args[] = {DeviceArg::of(relative), DeviceArg::of(slots), DeviceArg::of(force),
+                            DeviceArg::of(massBuffer.get()), DeviceArg::of(rotorBuffer.get()),
+                            DeviceArg::value(rotorCount), DeviceArg::of(partialBuffer.get()), DeviceArg::value(offset)};
+  context->launch(rotorKernel, args, rotorGroups, groupSize);
+}
+
+void DeviceBonded::enqueueRead()
+{
+  context->readResult(partialBuffer.get(), hostPartials.size() * sizeof(float), hostPartials.data());
+}
+
+DevicePartialRows DeviceBonded::termRows() const
+{
+  return {partialBuffer.get(), 0, parameters.numberOfInstances ? termGroups : 0, termPartials};
+}
+
+DevicePartialRows DeviceBonded::atomRows() const
+{
+  return {partialBuffer.get(), parameters.atomPartialOffset, atomGroups + rotorGroups, atomPartials};
+}
+
+DeviceBondedResults DeviceBonded::collect(bool includeDipoles, std::span<const float> terms,
+                                            std::span<const float> atoms) const
+{
   double termSums[termPartials] = {};
-  if (parameters.numberOfInstances > 0)
-  {
-    for (std::size_t g = 0; g < termGroups; ++g)
-    {
-      const float* partial = hostPartials.data() + g * termPartials;
-      for (std::size_t q = 0; q < termPartials; ++q) termSums[q] += static_cast<double>(partial[q]);
-    }
-  }
+  termRows().sum(termSums, hostPartials, terms);
   double sums[atomPartials] = {};
-  const float* atomBase = hostPartials.data() + parameters.atomPartialOffset;
-  for (std::size_t g = 0; g < atomGroups; ++g)
-  {
-    const float* partial = atomBase + g * atomPartials;
-    for (std::size_t q = 0; q < atomPartials; ++q) sums[q] += static_cast<double>(partial[q]);
-  }
+  atomRows().sum(sums, hostPartials, atoms);
   auto tensor = [&](std::size_t first) -> double3x3
   {
     double3x3 t{};
@@ -219,13 +274,10 @@ DeviceBondedResults DeviceBonded::collect() const
     return t;
   };
   DeviceBondedResults results{};
-  if (parameters.useCharge != 0 && parameters.fourier != 0)
-  {
-    results.self = -conversionFactor * alphaValue * std::numbers::inv_sqrtpi * chargeSquaredSum;
-    // the reduced pair sum of the kernel plus the constant it leaves out (see bondedAtoms)
-    results.exclusion =
-        sums[1] - conversionFactor * 2.0 * alphaValue * std::numbers::inv_sqrtpi * exclusionChargeProductSum;
-  }
+  const bool charge = parameters.useCharge != 0 && parameters.fourier != 0;
+  const auto [self, exclusion] = sources.corrections(alphaValue, conversionFactor, charge, includeDipoles);
+  results.self = self;
+  if (charge) results.exclusion = sums[1] + exclusion;
   results.exclusionStrain = tensor(2);
   // the image-shift part of the virial of the scaled pairs evaluated at the minimum image (see bondedTerms)
   results.exclusionStrain.ax += termSums[termStrain + 0];

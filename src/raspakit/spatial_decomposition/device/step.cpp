@@ -1159,7 +1159,7 @@ DeviceStep::Results DeviceStep::wait(const std::function<void()>& afterRetry)
   {
     mesh.collect(results.reciprocalEnergy, results.reciprocalStrain, results.singleIonSum, results.singleIonStrain);
   }
-  if (useBonded) results.bonded = bonded.collect();
+  if (useBonded) results.bonded = bonded.collect(false);
   if (usePolymer) results.polymer = polymer.collect();
   return results;
 }

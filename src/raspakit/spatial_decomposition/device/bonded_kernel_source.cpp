@@ -24,7 +24,9 @@ module spatial_decomposition_device_kernels;
 // limited. The positions are the float positions relative to the first atom of the molecule, indexed by the
 // atom's index in the system (so the atoms of a molecule are consecutive), packed by the host in double so that
 // the stiff bonded terms do not see the rounding of the absolute positions; the w component carries the charge.
-const char* const deviceKernelBondedSource = R"CLC(
+const char* const deviceKernelBondedSource =
+#include "lj_switch.inc"
+R"CLC(
 #define BONDED_GROUP 64
 #define ATOM_PARTIALS 20
 #define TERM_GROUP 64
@@ -67,8 +69,20 @@ typedef struct
   float cell[9];         // ax ay az bx by bz cx cy cz (columns of the cell matrix): the minimum image of the scaled
   float inverseCell[9];  // pairs, as the host (box.applyPeriodicBoundaryConditions)
   uint orthorhombic;
-  uint padding[3];
+  float chargeCutoffLow, cutoffBand;
+  uint atoms;
+#ifdef DIPOLE_PARAMETERS
+  float cellLow[9];
+#endif
 } BondedParameters;
+
+// Keep the topology's lattice shifts as the cell evolves.
+DEVICE_FUNCTION float3 bondedImage(float3 s, CONSTANT const BondedParameters* p)
+{
+  return FLOAT3(p->cell[0] * s.x + p->cell[3] * s.y + p->cell[6] * s.z,
+                p->cell[1] * s.x + p->cell[4] * s.y + p->cell[7] * s.z,
+                p->cell[2] * s.x + p->cell[5] * s.y + p->cell[8] * s.z);
+}
 
 // The minimum image of a separation within a molecule; the separation itself (bit for bit) when it needs no shift,
 // so that a molecule smaller than half the box sees exactly the stored geometry. (Named apart from the polymer
@@ -105,7 +119,7 @@ typedef struct
   uint termOffset;     // offset of the component's terms in the term table
   uint instanceBase;   // first term instance of the molecule
   uint gradientBase;   // first gradient slot of the molecule
-  uint padding[2];
+  uint framework, padding;
 } MoleculeInfo;
 
 // erf(x)/x - 2/sqrt(pi) without cancellation: the Taylor series for small x (x <= 0.5: the omitted terms are
@@ -349,9 +363,15 @@ DEVICE_FUNCTION float torsionTerm(uint type, PRIVATE const float* P, float3 posA
            5.0f * P[5] * cos_phi2 * cos_phi2;
       break;
     case 5:  // TraPPE
-      U = P[0] + (1.0f + cos_phi) * (P[1] + P[3] - 2.0f * (cos_phi - 1.0f) * (P[2] - 2.0f * P[3] * cos_phi));
+    {
+      // Near trans, 1 + cos(phi) loses the torsional energy to roundoff.
+      // For the two unit vectors this factor is half their squared sum.
+      const float3 sum = dr + ds;
+      const float onePlusCos = cos_phi < 0.0f ? 0.5f * dot(sum, sum) : 1.0f + cos_phi;
+      U = P[0] + onePlusCos * (P[1] + P[3] - 2.0f * (cos_phi - 1.0f) * (P[2] - 2.0f * P[3] * cos_phi));
       DF = P[1] - 4.0f * P[2] * cos_phi + 3.0f * P[3] * (4.0f * cos_phi2 - 1.0f);
       break;
+    }
     case 6:  // TraPPE_Extended
       U = P[0] - P[2] + P[4] + (P[1] - 3.0f * P[3]) * cos_phi + (2.0f * P[2] - 8.0f * P[4]) * cos_phi2 +
           4.0f * P[3] * cos_phi2 * cos_phi + 8.0f * P[4] * cos_phi2 * cos_phi2;
@@ -463,10 +483,12 @@ DEVICE_FUNCTION void reducePartials(LOCAL float* scratch, uint count, GLOBAL flo
 
 // Scaled (1-4) intramolecular pairs (Potentials::intraMolecularVDW / intraMolecularCoulomb, fully coupled atoms);
 // the other non-excluded pairs of a molecule are in the pair lists and evaluated by the pair kernel.
-// Kind 4: the regular Lennard-Jones pair potential times the pair scaling f, inside cutOffMoleculeVDW, with
-// P[0] = f 4 epsilon, P[1] = sigma^2, P[2] = f shift. Kind 5: inside cutOffCoulomb the bare Coulomb f C qA qB / r
+// Kind 4: the regular Lennard-Jones pair potential times the pair scaling f, inside the pair cutoff, with
+// P[0] = f 4 epsilon, P[1] = sigma^2, P[2] = f shift, P[3] = cutoff squared, P[4] = switch start.
+// Kind 5: inside cutOffCoulomb the bare Coulomb f C qA qB / r
 // minus the Ewald long-range part C qA qB erf(alpha r)/r that the Fourier sum counted for the pair, with P[0] = f
-// and the charges qA, qB from the relative positions.
+// and the charges qA, qB from the relative positions. P[1] marks a scaled framework pair
+// whose exclusion is evaluated separately at all distances (frameworkScaledPairCoulomb).
 DEVICE_FUNCTION float pairTerm(uint kind, PRIVATE const float* P, float4 posA, float4 posB,
                                CONSTANT const BondedParameters* p, PRIVATE float3* gA, PRIVATE float3* gB)
 {
@@ -476,7 +498,7 @@ DEVICE_FUNCTION float pairTerm(uint kind, PRIVATE const float* P, float4 posA, f
   if (kind == 4)
   {
     // (a pair of no strength has no energy, also on one point, where its divisions were 0 * inf)
-    if (rr < p->cutOffVDWSquared && P[0] != 0.0f)
+    if (rr < P[3] && P[0] != 0.0f)
     {
       const float invRR = 1.0f / rr;
       const float r = sqrt(rr);
@@ -488,34 +510,25 @@ DEVICE_FUNCTION float pairTerm(uint kind, PRIVATE const float* P, float4 posA, f
       float u = P[0] * (rri6 - rri3) - P[2];
       float f = 12.0f * P[0] * rri3 * (0.5f - rri3) * invRR;
       // beyond the switching distance the pair follows the switch of the force field, as the host and the pair kernel
-      if (p->switchMode != 0u && rr > p->switchDistanceSquared)
+      if (p->switchMode != 0u && rr > P[4] * P[4])
       {
-        if (p->switchMode == 1u)
-        {
-          const float x = (r - p->switchDistance) * p->switchInverseWidth;
-          const float x2 = x * x;
-          const float oneMinusX = 1.0f - x;
-          const float sw = 1.0f + x2 * x * (-10.0f + x * (15.0f - 6.0f * x));
-          const float dsw = -30.0f * p->switchInverseWidth * x2 * oneMinusX * oneMinusX;
-          const float uPlain = P[0] * (rri6 - rri3);
-          f = f * sw + uPlain * dsw * invR;
-          u = uPlain * sw;
-        }
-        else
-        {
-          const float sigma6 = P[1] * P[1] * P[1];
-          const float c6 = P[0] * sigma6;
-          const float c12 = c6 * sigma6;
-          const float invR3 = invR * invRR;
-          const float invR4 = invR3 * invR;
-          const float d3 = invR3 - p->switchInverseCutOff3;
-          const float d6 = invR3 * invR3 - p->switchInverseCutOff3 * p->switchInverseCutOff3;
-          u = p->switchA12 * c12 * d6 * d6 - p->switchA6 * c6 * d3 * d3;
-          f = (-12.0f * p->switchA12 * c12 * d6 * invR3 * invR4 + 6.0f * p->switchA6 * c6 * d3 * invR4) * invR;
-        }
+        const float2 switched = switchedLJ(p->switchMode, P[4], P[3], p->cutOffVDWSquared,
+                                            p->switchInverseWidth, p->switchInverseCutOff3, p->switchA12, p->switchA6,
+                                            P[0], P[1] * P[1] * P[1], rri3, f, r, invR, invRR);
+        u = switched.x;
+        f = switched.y;
       }
       U = u;
       DF = f;
+    }
+  }
+  else if (P[1] != 0.0f && p->fourier != 0 && p->useCharge != 0)
+  {
+    const float scaled = p->coulombFactor * posA.w * posB.w * P[0];
+    if (scaled != 0.0f)
+    {
+      U = scaled / sqrt(rr);
+      DF = -U / rr;
     }
   }
   else if (p->useCharge != 0 && rr < p->cutOffChargeSquared && posA.w * posB.w != 0.0f)
@@ -563,6 +576,7 @@ void bondedTerms(GLOBAL const float4* RESTRICT relative,            // per atom 
                  GLOBAL const uint* RESTRICT instanceMolecule,      // molecule of every term instance
                  GLOBAL const MoleculeInfo* RESTRICT moleculeInfo,
                  GLOBAL const Term* RESTRICT terms,                 // the terms of the components
+                 GLOBAL const float4* RESTRICT frameworkImages,
                  GLOBAL const uint* RESTRICT gradientOffset,        // per term: offset of its gradient slots
                  CONSTANT const BondedParameters* p,
                  GLOBAL float4* RESTRICT termGradient,
@@ -584,8 +598,14 @@ void bondedTerms(GLOBAL const float4* RESTRICT relative,            // per atom 
     GLOBAL float4* RESTRICT out = termGradient + info.gradientBase + gradientOffset[t];
     const float4 pA = pos[term.atoms[0]];
     const float4 pB = pos[term.atoms[1]];
-    const float3 posA = pA.xyz;
-    const float3 posB = pB.xyz;
+    const uint image = gradientOffset[t];
+    float3 posA = pA.xyz, posB = pB.xyz;
+    if (info.framework && term.kind < 4)
+    {
+      posA += bondedImage(frameworkImages[image].xyz, p);
+      posB += bondedImage(frameworkImages[image + 1].xyz, p);
+    }
+    float3 posC = posA, posD = posA;
     float3 gA = FLOAT3(0.0f, 0.0f, 0.0f), gB = gA, gC = gA, gD = gA;
     float U;
     if (term.kind == 0)
@@ -594,14 +614,17 @@ void bondedTerms(GLOBAL const float4* RESTRICT relative,            // per atom 
     }
     else if (term.kind == 1)
     {
-      const float3 posC = pos[term.atoms[2]].xyz;
+      posC = pos[term.atoms[2]].xyz;
+      if (info.framework) posC += bondedImage(frameworkImages[image + 2].xyz, p);
       U = bendTerm(term.type, term.parameters, posA, posB, posC, &gA, &gB, &gC);
       out[2] = FLOAT4(gC, 0.0f);
     }
     else if (term.kind <= 3)
     {
-      const float3 posC = pos[term.atoms[2]].xyz;
-      const float3 posD = pos[term.atoms[3]].xyz;
+      posC = pos[term.atoms[2]].xyz;
+      if (info.framework) posC += bondedImage(frameworkImages[image + 2].xyz, p);
+      posD = pos[term.atoms[3]].xyz;
+      if (info.framework) posD += bondedImage(frameworkImages[image + 3].xyz, p);
       U = torsionTerm(term.type, term.parameters, posA, posB, posC, posD, &gA, &gB, &gC, &gD);
       out[2] = FLOAT4(gC, 0.0f);
       out[3] = FLOAT4(gD, 0.0f);
@@ -614,7 +637,7 @@ void bondedTerms(GLOBAL const float4* RESTRICT relative,            // per atom 
       // cancelled by the centre-of-mass correction and goes to the strain partials.
       const float3 stored = posA - posB;
       const float3 dr = bondedMinimumImage(stored, p);
-      const float3 arm = dr - stored;
+      const float3 arm = info.framework ? dr : dr - stored;
       const bool shifted = arm.x != 0.0f || arm.y != 0.0f || arm.z != 0.0f;
       const float4 pBImage = shifted ? FLOAT4(posA - dr, pB.w) : pB;
       U = pairTerm(term.kind, term.parameters, pA, pBImage, p, &gA, &gB);
@@ -631,7 +654,19 @@ void bondedTerms(GLOBAL const float4* RESTRICT relative,            // per atom 
         acc[TERM_STRAIN + 8] = arm.z * gA.z;
       }
     }
-    out[0] = FLOAT4(gA, 0.0f);
+    // Framework atoms follow the strain independently, including bonded interactions.
+    if (info.framework && term.kind < 4)
+    {
+      const float3 b = posB - posA, c = posC - posA, d = posD - posA;
+      const float3 sx = b.x * gB + c.x * gC + d.x * gD;
+      const float3 sy = b.y * gB + c.y * gC + d.y * gD;
+      const float3 sz = b.z * gB + c.z * gC + d.z * gD;
+      acc[TERM_STRAIN] = sx.x; acc[TERM_STRAIN + 1] = sx.y; acc[TERM_STRAIN + 2] = sx.z;
+      acc[TERM_STRAIN + 3] = sy.x; acc[TERM_STRAIN + 4] = sy.y; acc[TERM_STRAIN + 5] = sy.z;
+      acc[TERM_STRAIN + 6] = sz.x; acc[TERM_STRAIN + 7] = sz.y; acc[TERM_STRAIN + 8] = sz.z;
+    }
+    // Sampling reuses the energy in the otherwise unused gradient padding.
+    out[0] = FLOAT4(gA, U);
     out[1] = FLOAT4(gB, 0.0f);
     acc[min(term.kind, (uint)(TERM_STRAIN - 1))] = U;
   }
@@ -639,6 +674,28 @@ void bondedTerms(GLOBAL const float4* RESTRICT relative,            // per atom 
 R"CLC(
   for (uint q = 0; q < TERM_PARTIALS; ++q) scratch[q * TERM_GROUP + lid] = acc[q];
   reducePartials(scratch, TERM_PARTIALS, partials, lid, TERM_GROUP, GROUP_ID());
+}
+
+// Only the first gradient slot of a term carries its energy. The first
+// six channels match bondedTerms, including both scaled pair terms.
+KERNEL_GROUP_SIZE(TERM_GROUP)
+void sampleBonded(GLOBAL const uint* RESTRICT instanceMolecule, GLOBAL const MoleculeInfo* RESTRICT moleculeInfo,
+                  GLOBAL const Term* RESTRICT terms, GLOBAL const uint* RESTRICT gradientOffset,
+                  GLOBAL const float4* RESTRICT gradients, GLOBAL const uint* RESTRICT descriptors,
+                  VALUE_ARG(uint, start), GLOBAL float* RESTRICT partials KERNEL_INDEX_ARGS)
+{
+  LOCAL_DECL(float scratch[TERM_STRAIN * TERM_GROUP]);
+  const uint lid = LOCAL_ID();
+  for (uint q = 0; q < TERM_STRAIN; ++q) scratch[q * TERM_GROUP + lid] = 0.0f;
+  GLOBAL const uint* row = descriptors + start + 3u * GROUP_ID();
+  if (lid < row[1])
+  {
+    const uint g = row[0] + lid;
+    const MoleculeInfo info = moleculeInfo[instanceMolecule[g]];
+    const uint t = info.termOffset + (g - info.instanceBase);
+    scratch[terms[t].kind * TERM_GROUP + lid] = gradients[info.gradientBase + gradientOffset[t]].w;
+  }
+  reducePartials(scratch, TERM_STRAIN, partials + row[2], lid, TERM_GROUP, 0u);
 }
 
 // One work-item per molecule: the mass-weighted center of the molecule in the relative positions (x, y, z) and
@@ -654,6 +711,11 @@ void bondedCenters(GLOBAL const float4* RESTRICT relative,          // per atom 
   const uint m = GLOBAL_ID();
   if (m >= numberOfMolecules) return;
   const MoleculeInfo info = moleculeInfo[m];
+  if (info.framework)
+  {
+    moleculeCenter[m] = FLOAT4(0.0f, 0.0f, 0.0f, 0.0f);
+    return;
+  }
   GLOBAL const float4* RESTRICT pos = relative + info.firstAtom;
   GLOBAL const float* RESTRICT mass = massOfAtom + info.firstAtom;
   float3 com = FLOAT3(0.0f, 0.0f, 0.0f);
@@ -725,7 +787,7 @@ void bondedAtoms(GLOBAL const float4* RESTRICT relative,          // per atom (s
       {
         const uint b = exclusionPartners[e];
         const float4 pb = pos[b];
-        const float3 dr = ra - pb.xyz;
+        const float3 dr = info.framework ? bondedMinimumImage(ra - pb.xyz, p) : ra - pb.xyz;
         const float rr = dot(dr, dr);
         const float r = sqrt(rr);
         const float x = p->alpha * r;
@@ -753,7 +815,7 @@ void bondedAtoms(GLOBAL const float4* RESTRICT relative,          // per atom (s
     // virial correction of the non-bonded gradient (pairs + mesh from the force buffer, plus the exclusions)
     float4 f = force[slot];
     const float3 nonbonded = f.xyz + exclusionGradient;
-    const float3 arm = ra - com;
+    const float3 arm = info.framework ? FLOAT3(0.0f) : ra - com;
     acc[11] = arm.x * nonbonded.x;
     acc[12] = arm.x * nonbonded.y;
     acc[13] = arm.x * nonbonded.z;
@@ -774,10 +836,58 @@ void bondedAtoms(GLOBAL const float4* RESTRICT relative,          // per atom (s
     f.x = nonbonded.x + bonded.x;
     f.y = nonbonded.y + bonded.y;
     f.z = nonbonded.z + bonded.z;
+    f.w = acc[1];  // reduced charge exclusion for component sampling
     force[slot] = f;
   }
 
   for (uint q = 0; q < ATOM_PARTIALS; ++q) scratch[q * BONDED_GROUP + lid] = acc[q];
   reducePartials(scratch, ATOM_PARTIALS, partials + p->atomPartialOffset, lid, BONDED_GROUP, GROUP_ID());
+}
+)CLC"
+R"CLC(
+// The force topology treats the framework atomically. Convert its rigid groups to
+// center-of-mass virials using the final gradients, including the moment torques.
+// One work-item per group, with the result appended to the bonded atom reduction.
+KERNEL_GROUP_SIZE(BONDED_GROUP)
+void rotorVirial(GLOBAL const float4* RESTRICT relative, GLOBAL const uint* RESTRICT slots,
+                 GLOBAL const float4* RESTRICT force, GLOBAL const float* RESTRICT mass,
+                 GLOBAL const uint* RESTRICT groups, VALUE_ARG(uint, count),
+                 GLOBAL float* RESTRICT partials, VALUE_ARG(uint, offset) KERNEL_INDEX_ARGS)
+{
+  LOCAL_DECL(float scratch[ATOM_PARTIALS * BONDED_GROUP]);
+  const uint i = GLOBAL_ID(), lid = LOCAL_ID();
+  float3 x = FLOAT3(0.0f), y = x, z = x;
+  if (i < count)
+  {
+    const uint first = groups[2*i], end = first + groups[2*i+1];
+    const float3 origin = relative[first].xyz;
+    float3 center = FLOAT3(0.0f);
+    float total = 0.0f;
+    for (uint a = first; a < end; ++a)
+    {
+      center += mass[a] * (relative[a].xyz - origin);
+      total += mass[a];
+    }
+    center = center / total;
+    for (uint a = first; a < end; ++a)
+    {
+      const float3 arm = (relative[a].xyz - origin) - center;
+      const float3 g = force[slots[a]].xyz;
+      x += arm.x * g;
+      y += arm.y * g;
+      z += arm.z * g;
+    }
+  }
+  for (uint q = 0; q < 11; ++q) scratch[q*BONDED_GROUP + lid] = 0.0f;
+  scratch[11*BONDED_GROUP + lid] = x.x;
+  scratch[12*BONDED_GROUP + lid] = x.y;
+  scratch[13*BONDED_GROUP + lid] = x.z;
+  scratch[14*BONDED_GROUP + lid] = y.x;
+  scratch[15*BONDED_GROUP + lid] = y.y;
+  scratch[16*BONDED_GROUP + lid] = y.z;
+  scratch[17*BONDED_GROUP + lid] = z.x;
+  scratch[18*BONDED_GROUP + lid] = z.y;
+  scratch[19*BONDED_GROUP + lid] = z.z;
+  reducePartials(scratch, ATOM_PARTIALS, partials + offset, lid, BONDED_GROUP, GROUP_ID());
 }
 )CLC";

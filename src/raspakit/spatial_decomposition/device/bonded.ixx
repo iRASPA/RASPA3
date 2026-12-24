@@ -66,10 +66,13 @@ export class DeviceBonded
   void setAlpha(double alpha);
   /// The box (the float cell and inverse cell, columns ax ay az bx by bz cx cy cz, as the pair kernel's) of the
   /// minimum image of the scaled pairs; uploaded with the next enqueue when it changed.
+  void setCutoffCell(const double3x3& cell);
   void setBox(const float (&cell)[9], const float (&inverseCell)[9], std::uint32_t orthorhombic);
 
   /// The number of slots of a list build (the atom kernel runs over the slots).
   void setLayout(std::size_t slots);
+  /// Flush changes before the first consumer of the box and Ewald parameters.
+  DeviceBuffer parametersForStep();
 
   /// Enqueues the kernels (after the pair kernel and the mesh interpolation wrote `force`); `relative` holds the
   /// relative position and charge of every atom in the system order, `slotAtom` the system atom of every slot
@@ -77,9 +80,16 @@ export class DeviceBonded
   void enqueue(DeviceBuffer relative, DeviceBuffer slotAtom, DeviceBuffer force);
   /// Enqueues the read-back of the partial sums (complete with a mark / finish of the context).
   void enqueueRead();
+  static constexpr std::size_t groupSize = 64;  // BONDED_GROUP and TERM_GROUP
+  void sampleTerms(DeviceBuffer descriptors, std::uint32_t start, DeviceBuffer output, std::size_t groups);
+  /// Correct the rigid framework virial after gathering all dipole endpoint forces.
+  void enqueueRotorVirial(DeviceBuffer relative, DeviceBuffer slots, DeviceBuffer force);
 
   /// After the read completed: the sums over all molecules.
-  DeviceBondedResults collect() const;
+  DevicePartialRows termRows() const;
+  DevicePartialRows atomRows() const;
+  DeviceBondedResults collect(bool includeDipoles, std::span<const float> terms = {},
+                              std::span<const float> atoms = {}) const;
 
   /// The per-atom molecule table and the per-molecule centers of the last enqueue (for the polymer overlay's
   /// virial correction).
@@ -113,14 +123,21 @@ export class DeviceBonded
     float cell[9]{};         ///< the box of the minimum image of the scaled pairs (ax ay az bx by bz cx cy cz)
     float inverseCell[9]{};
     std::uint32_t orthorhombic{0};
-    std::uint32_t padding[3]{};
+    float chargeCutoffLow{}, cutoffBand{};
+    std::uint32_t atoms{};
+    float cellLow[9]{};
   };
-  static_assert(sizeof(Parameters) == 160);
+  static_assert(sizeof(Parameters) == 196);
+  std::size_t parameterBytes{sizeof(Parameters) - 9 * sizeof(float)};
 
   DeviceContext* context{nullptr};
-  DeviceKernel termKernel{}, centerKernel{}, atomKernel{};
+  DeviceKernel sampleKernel{}, termKernel{}, centerKernel{}, atomKernel{}, rotorKernel{};
+  std::uint32_t rotorCount{};
+  std::size_t rotorGroups{};
+  DeviceBufferOwner rotorBuffer{};
   DeviceBufferOwner moleculeOfAtomBuffer{}, moleculeInfoBuffer{}, moleculeCenterBuffer{}, instanceMoleculeBuffer{},
       massBuffer{};
+  DeviceBufferOwner frameworkImagesBuffer{};
   DeviceBufferOwner termsBuffer{}, gradientOffsetBuffer{}, atomGradientStartBuffer{}, atomGradientsBuffer{};
   DeviceBufferOwner exclusionStartBuffer{}, exclusionPartnersBuffer{};
   DeviceBufferOwner termGradientBuffer{}, parameterBuffer{}, partialBuffer{};
@@ -128,7 +145,8 @@ export class DeviceBonded
 
   Parameters parameters{};
   bool parametersChanged{true};
-  double alphaValue{0.0}, conversionFactor{0.0}, chargeSquaredSum{0.0}, exclusionChargeProductSum{0.0};
+  BondedTopology::Sources sources{};
+  double alphaValue{0.0}, conversionFactor{0.0};
   std::size_t numberOfMolecules{0}, numberOfTerms{0}, termGroups{0}, centerGroups{0};
 
   std::vector<float> hostPartials{};
