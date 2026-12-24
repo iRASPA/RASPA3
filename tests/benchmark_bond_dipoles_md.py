@@ -8,7 +8,8 @@ C1-C2 pairs instead. With --flexible-irmof, add --methane N
 for a resident CO2/CH4 mixture. Use --species 2 4 8 16 with --flexible-irmof
 to split a fixed CO2 population into separately sampled labels. Use --mfi for rigid MFI.
 Combine --scaling with either host to vary the guest population. For a bulk control
-without bond dipoles or induction, add --charges-only. Each invocation
+without permanent dipoles, add --charges-only. Induction is off for this
+control unless explicitly requested with --induction on or both. Each invocation
 checks that the real backend executed, then times permanent and polarized CO2
 in a periodic box and in a rigid MFI host with framework dipoles. To test the
 mixed chain instead use --mixed-group Rigid or --mixed-group Flexible with
@@ -110,7 +111,7 @@ def check_drift(report, cycles, limit, label):
     return peak
 
 
-def check_induction(directory, components):
+def check_induction(directory, components, host):
     output, = (directory / "output").glob("output*.json")
     energy = json.loads(output.read_text())["properties"]["averageEnergies"]
     rows = energy["inductionByTarget"]
@@ -120,7 +121,9 @@ def check_induction(directory, components):
     for target, row in rows.items():
         if set(row["fromComponent"]) != names:
             raise RuntimeError(f"Missing sources for {target}")
-        sources = [row["framework"], *row["fromComponent"].values()]
+        sources = list(row["fromComponent"].values())
+        if host:
+            sources.append(row["framework"])
         for total, *parts in zip(row["total"]["block"], *(item["block"] for item in sources), strict=True):
             if not math.isclose(sum(parts), total, rel_tol=1.e-6, abs_tol=1.e-7):
                 raise RuntimeError(f"Induction sources for {target} sum to {sum(parts)}, expected {total}")
@@ -191,7 +194,7 @@ def run(args, exe, device, host, induction, molecules, trajectory=None):
         mol["BondDipoles"] = [[0, 1, 0.35], [1, 2, -0.15]]
     system = dict(ExternalTemperature=320., ChargeMethod="Ewald", TimeStep=0.0001, Ensemble=args.ensemble,
                   ComputePolarization=induction)
-    if not args.charges_only:
+    if not args.charges_only or induction:
         system.update(OmitInterPolarization=args.guest_field == "none",
                       UseEwaldGuestPolarization=induction and args.guest_field == "ewald")
     if args.mixed_group:
@@ -320,10 +323,11 @@ def run(args, exe, device, host, induction, molecules, trajectory=None):
                 raise RuntimeError(f"Expected {expected}")
         if args.restart:
             restart_error, resumed = verify_restart(exe, d, cfg, report)
-        if args.flexible_irmof and device != "Direct" and induction and molecules and exe == args.exe:
-            check_induction(d, cfg["Components"])
+        if ((args.flexible_irmof or args.charges_only) and device != "Direct"
+                and induction and molecules and exe == args.exe):
+            check_induction(d, cfg["Components"], host)
             if args.restart:
-                check_induction(d / "resumed", cfg["Components"])
+                check_induction(d / "resumed", cfg["Components"], host)
     if host:
         per_cell = len(OXYGEN) if args.irmof else 3
         if args.mixed_group:
@@ -361,8 +365,11 @@ def run(args, exe, device, host, induction, molecules, trajectory=None):
                 raise RuntimeError(f"Expected {special} scaled framework pairs")
             if exe == args.exe and int(bonded[1]) != 1920 * cells + 2 * special:
                 raise RuntimeError(f"Unexpected number of explicit GPU terms: {bonded[1]}")
-    if args.charges_only and ("bond dipoles on the device" in report or "resident guest FFT" in report):
-        raise RuntimeError("Single-species charge-only run activated dipole or mixture sampling")
+    if args.charges_only:
+        # Induction uses the same device kernels with zero permanent moments.
+        counts = re.findall(r"(\d+) bond dipoles on the device", report)
+        if any(map(int, counts)) or (not induction and (counts or "resident guest FFT" in report)):
+            raise RuntimeError("Unexpected permanent dipoles or sampling in the bulk charge control")
     cycles = range(0, args.steps, cfg["PrintEvery"])
     label = f"{device} host={host} induction={induction} {args.ensemble}"
     if restart_error is not None:
@@ -491,14 +498,14 @@ def main():
     parser.add_argument("--molecule-cutoff", type=float, default=9., help="guest VDW cutoff in Angstrom")
     parser.add_argument("--guest-field", choices=["ewald", "real", "none"], default="ewald",
                         help="guest sources of induction, in addition to the full framework field")
-    parser.add_argument("--induction", choices=["off", "on", "both"], default="both",
-                        help="select guest induction for a targeted comparison (default both)")
+    parser.add_argument("--induction", choices=["off", "on", "both"],
+                        help="select guest induction (default both, off for --charges-only)")
     parser.add_argument("--molecules", type=int, help="CO2 population (default 4 for mixed groups, 32 otherwise)")
     parser.add_argument("--methane", type=int, default=0, help="add this many CH4 molecules to mobile IRMOF-1")
     parser.add_argument("--species", type=int, nargs="+", metavar="K",
                         help="divide the mobile IRMOF-1 CO2 population into K labelled species")
     cases = parser.add_mutually_exclusive_group()
-    cases.add_argument("--charges-only", action="store_true", help="bulk CO2 control without dipoles or induction")
+    cases.add_argument("--charges-only", action="store_true", help="bulk CO2 without permanent bond dipoles")
     cases.add_argument("--irmof", action="store_true")
     cases.add_argument("--flexible-irmof", action="store_true", help="use fully mobile IRMOF-1 with Zn-O dipoles")
     cases.add_argument("--mfi", action="store_true")
@@ -536,8 +543,12 @@ def main():
     args = parser.parse_args()
     if not all(0 < x < math.inf for x in (args.framework_cutoff, args.molecule_cutoff)):
         parser.error("VDW cutoffs must be finite and positive")
-    if args.guest_field != "ewald" and (args.charges_only or args.induction == "off"):
+    if args.induction is None:
+        args.induction = "off" if args.charges_only else "both"
+    if args.guest_field != "ewald" and args.induction == "off":
         parser.error("--guest-field requires induction")
+    if args.charges_only and args.guest_field == "none":
+        parser.error("Bulk induction requires guest sources")
     if not 0 < args.mesh_spacing < math.inf:
         parser.error("--mesh-spacing must be finite and positive")
     if args.profile_gpu:
@@ -594,10 +605,6 @@ def main():
     if args.max_charge_delta is not None and not (
             args.charges_only and args.baseline_exe and 0 <= args.max_charge_delta < math.inf):
         parser.error("--max-charge-delta needs --charges-only, --baseline-exe and a finite nonnegative limit")
-    if args.charges_only:
-        if args.induction == "on":
-            parser.error("--charges-only excludes induction")
-        args.induction = "off"
     populations = args.scaling or [args.molecules]
     if args.species and (not args.flexible_irmof or args.methane or
                          min(args.species) < 1 or max(args.species) > min(256, min(populations))):

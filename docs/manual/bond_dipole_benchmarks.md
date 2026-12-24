@@ -355,6 +355,25 @@ for a separate build directory and `--baseline-exe PATH` for paired
 timings. The script fails if the selected device tests are skipped.
 Use `--dry-run` to print the commands.
 
+The first two benchmark rows use the same bulk system of 64 CO₂ molecules
+with no permanent bond dipoles. The first run uses charges alone. The second
+adds direct induction from the real and reciprocal guest fields. Both runs
+check the energy and gradients against direct Ewald and replay the end of
+the trajectory from a checkpoint. The polarized run also checks that the
+component contributions sum to the polarization energy before and after
+restart. To run just these controls on one device, use
+
+```sh
+python3 tests/benchmark_bond_dipoles_md.py --device CUDA --charges-only \
+  --induction both --molecules 64 --initialization 0 --steps 800 \
+  --restart --max-drift 0.001 --repeats 5
+```
+
+With `--charges-only`, induction defaults to off. Use `--induction on`
+for the polarized case alone. Add `--guest-field real` to restrict the
+inducing field to real space. Compare `median_ms` per force evaluation
+and `production_ms` per production step separately.
+
 For a charged framework, run
 `python3 tests/benchmark_bond_dipoles_md.py --device Direct Metal OpenCL --irmof`.
 This uses one IRMOF-1 unit cell and adds 32 illustrative 0.3 D Zn–O
@@ -440,6 +459,27 @@ With multiple repeats, compare the median with the minimum and
 maximum time to check how much the timings vary.
 MC reports production time per cycle. Use the same cycle or step count
 for both executables.
+
+## Bulk induction without permanent dipoles
+
+The 64-molecule bulk control above used a 0.55 Å mesh spacing and order 6
+interpolation. Each entry is the median of five 800-step NVE runs, in
+milliseconds. The polarized runs included the full guest Ewald field.
+The Mac timings were repeated with the build and CPU tests idle.
+
+| Backend and GPU | Force, charges | Force, polarized | Step, charges | Step, polarized |
+|---|---:|---:|---:|---:|
+| Metal, Apple M4 Max | 0.361 | 0.506 | 0.373 | 0.521 |
+| OpenCL, Apple M4 Max | 0.379 | 0.619 | 0.399 | 0.639 |
+| CUDA, NVIDIA RTX 5070 | 0.118 | 0.192 | 0.122 | 0.196 |
+
+These timings measure the cost of enabling induction for this small
+system. Both columns for each metric use the same executable.
+
+Across all 21 cases per backend in the validation script, relative
+errors against direct Ewald stayed below 4.57 × 10⁻⁵ for energy and
+6.61 × 10⁻⁵ for RMS gradients. Restart discrepancies stayed below
+4.22 × 10⁻⁶. The stability cases used 2,000 steps per ensemble.
 
 ## Resident framework measurements
 
