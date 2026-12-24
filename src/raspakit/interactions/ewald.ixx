@@ -203,6 +203,7 @@ std::set<std::array<std::size_t, 2>> frameworkExcludedChargePairs(const Framewor
  * \param trialField Optional field at newatoms. Adds the full reciprocal guest field including exclusions.
  * \param rescaledGroup Nonzero only when replacing the entire tagged group at fixed coordinates and charges
  *                      with a common change in Coulomb scaling. Its stored derivative supplies the phases.
+ * \param trialComponents Optional target Hamiltonian for REST2, with its own permanent bond moments.
  * \return The running energy containing the Ewald Fourier energy difference.
  */
 RunningEnergy energyDifferenceEwaldFourier(
@@ -212,7 +213,8 @@ RunningEnergy energyDifferenceEwaldFourier(
     const SimulationBox& simulationBox, std::span<const Component> components, std::span<const Atom> newatoms,
     std::span<const Atom> oldatoms, double netCharge = 0.0,
     const std::array<double, maximumNumberOfDUDlambdaGroups>& netChargeDerivativeExternal = {},
-    std::span<double3> trialField = {}, std::uint8_t rescaledGroup = 0);
+    std::span<double3> trialField = {}, std::uint8_t rescaledGroup = 0,
+    std::span<const Component> trialComponents = {});
 
 /**
  * \brief Change of the Coulomb-scaled net charge sum(scalingCoulomb * charge) when 'oldatoms' is replaced by

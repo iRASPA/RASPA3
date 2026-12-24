@@ -7,6 +7,7 @@ import int3;
 import uint3;
 import units;
 import atom;
+import bond_dipole_definition;
 import framework;
 import forcefield;
 import interpolation_energy_grid;
@@ -470,6 +471,99 @@ TEST(solute_tempering, solute_hamiltonian_change_matches_rescaled_system_energy)
   const std::optional<double> logR = MC_Moves::ParallelTemperingLogAcceptance(systemA, systemB);
   ASSERT_TRUE(logR.has_value());
   EXPECT_NEAR(logR.value(), 0.0, 1e-8);
+}
+
+TEST(solute_tempering, dipole_and_induction_exchange_matches_full_hamiltonians)
+{
+  for (const int mode : {0, 1, 2})
+    for (const int bonds : {0, 1, 2, 3})
+    {
+      SCOPED_TRACE(mode);
+      SCOPED_TRACE(bonds);
+      System a = makeSystem();
+      if (bonds & 1) a.components[0].bondDipoles = {{0, 1, 0.19}, {1, 2, -0.07}};
+      if (bonds & 2) a.components[1].bondDipoles = {{0, 2, -0.12}};
+      a.forceField.computePolarization = mode != 0;
+      a.forceField.omitInterPolarization = false;
+      a.forceField.useEwaldGuestPolarization = mode == 2;
+      for (auto& type : a.forceField.pseudoAtoms) type.polarizability = 0.8;
+      a.rebuildConfigurationDerivedState();
+      System b = a;
+      placeMolecules(b, double3(0.01, -0.005, 0.02));
+      System aAtB = b;
+      System bAtA = a;
+      b.scaleSoluteHamiltonian(0, 0.36);
+      bAtA.scaleSoluteHamiltonian(0, 0.36);
+      if (bonds & 1) EXPECT_NEAR(b.components[0].bondDipoles[0].magnitude, 0.6 * 0.19, 1.e-14);
+      if (bonds & 2) EXPECT_DOUBLE_EQ(b.components[1].bondDipoles[0].magnitude, -0.12);
+      if (mode) EXPECT_NE(a.runningEnergies.polarization, bAtA.runningEnergies.polarization);
+      const auto forward = MC_Moves::ParallelTemperingSoluteHamiltonianChange(a, b);
+      const auto reverse = MC_Moves::ParallelTemperingSoluteHamiltonianChange(b, a);
+      const auto logRatio = MC_Moves::ParallelTemperingLogAcceptance(a, b);
+      ASSERT_TRUE(forward && reverse && logRatio);
+      const double da = potentialEnergy(bAtA) - potentialEnergy(a);
+      const double db = potentialEnergy(aAtB) - potentialEnergy(b);
+      EXPECT_NEAR(*forward, da, 1.e-7);
+      EXPECT_NEAR(*reverse, db, 1.e-7);
+      EXPECT_NEAR(*logRatio, -a.beta * db - b.beta * da, 1.e-7);
+      RandomNumber random(112);
+      bool accepted = false;
+      for (int i = 0; i < 100 && !accepted; ++i)
+        accepted = MC_Moves::ParallelTemperingSwap(random, a, b).has_value();
+      ASSERT_TRUE(accepted);
+      const auto check = [mode](System& replica, System& expected)
+      {
+        EXPECT_NEAR(potentialEnergy(replica), potentialEnergy(expected), 1.e-7);
+        if (!mode) return;
+        const auto stored = replica.spanOfMoleculeElectricField();
+        const auto full = expected.spanOfMoleculeElectricField();
+        ASSERT_EQ(stored.size(), full.size());
+        for (std::size_t i = 0; i < stored.size(); ++i) EXPECT_NEAR((stored[i] - full[i]).length(), 0.0, 1.e-7);
+      };
+      check(a, aAtB);
+      check(b, bAtA);
+      if (bonds & 1)
+      {
+        b.components[0].bondDipoles[0].magnitude *= 1.01;
+        EXPECT_FALSE(MC_Moves::ParallelTemperingLogAcceptance(a, b));
+      }
+    }
+}
+
+TEST(solute_tempering, fixed_host_and_two_solutes_match_full_rescaling)
+{
+  for (const bool guestMoments : {false, true})
+  {
+    SCOPED_TRACE(guestMoments);
+    auto ff = ForceField::makeZeoliteForceField(10.0, true, false, true);
+    ff.computePolarization = true;
+    ff.omitInterPolarization = false;
+    ff.useEwaldGuestPolarization = true;
+    for (auto& type : ff.pseudoAtoms) type.polarizability = 0.8;
+    const auto t = static_cast<std::uint16_t>(*ff.findPseudoAtom("O"));
+    const std::vector<Atom> unit = {Atom({0.18, 0.46, 0.5}, 0.25, 1.0, 0, t, 0, 0, true),
+                                    Atom({0.26, 0.54, 0.5}, -0.25, 1.0, 0, t, 0, 0, true)};
+    Framework host(ff, "fixed", SimulationBox(26, 28, 30), 1, unit, unit, {1, 1, 1});
+    host.setBondDipoles({{0, 1, -0.31}});
+    auto co2 = Component::makeCO2(ff, 0, true);
+    if (guestMoments) co2.bondDipoles = {{0, 1, 0.19}, {1, 2, -0.07}};
+    System a(ff, std::nullopt, false, 300.0, 1.e4, 1.0, {host}, {co2}, {}, {2}, 5);
+    for (std::size_t i = 0; i < 2; ++i)
+    {
+      auto atoms = a.spanOfMolecule(0, i);
+      const double3 center(6.0 + 4.8 * static_cast<double>(i), 9.0, 14.0);
+      for (std::size_t j = 0; j < atoms.size(); ++j)
+        atoms[j].position = center + (static_cast<double>(j) - 1.0) * double3(0, 0, 1.149);
+    }
+    a.rebuildConfigurationDerivedState();
+    System b = a;
+    b.scaleSoluteHamiltonian(0, 0.49);
+    const auto forward = MC_Moves::ParallelTemperingSoluteHamiltonianChange(a, b);
+    const auto reverse = MC_Moves::ParallelTemperingSoluteHamiltonianChange(b, a);
+    ASSERT_TRUE(forward && reverse);
+    EXPECT_NEAR(*forward, potentialEnergy(b) - potentialEnergy(a), 1.e-7);
+    EXPECT_NEAR(*reverse, -*forward, 1.e-7);
+  }
 }
 
 // a force field with its own 1-4 pair table ('data14') is scaled in that table too; the compatibility check

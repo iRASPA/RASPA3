@@ -17,7 +17,7 @@ import interpolation_energy_grid;
 
 // Solute tempering (REST2): the Hamiltonian of one component is scaled per replica. The scaling is
 // stored in three places that have to stay consistent: the pair parameters of the solute's
-// pseudo-atom types in the force field, the component definition (atom charges, intramolecular
+// pseudo-atom types in the force field, the component definition (charges, bond moments, intramolecular
 // potentials) used when molecules are grown, and the charges of the molecules present in the
 // system. The framework and the other components are untouched.
 

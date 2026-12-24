@@ -1971,16 +1971,18 @@ double Interactions::scaledNetChargeDifference(std::span<const Atom> newatoms, s
 static BD::Fourier* prepareDipoleChange(RunningEnergy& energy, const ForceField& ff, const SimulationBox& box,
                                          std::span<const Component> components, std::span<const Atom> newAtoms,
                                          std::span<const Atom> oldAtoms, std::span<const std::uint8_t> moved = {},
-                                         std::span<const std::size_t> movedIndices = {}, bool rescaledGroup = false)
+                                         std::span<const std::size_t> movedIndices = {}, bool rescaledGroup = false,
+                                         std::span<const Component> trialComponents = {})
 {
   auto& scratch = reciprocalWork.trial;
   scratch.sites.clear();
   BD::append(scratch.sites, components, oldAtoms);
   std::size_t oldCount = scratch.sites.size();
-  BD::append(scratch.sites, components, newAtoms);
+  if (trialComponents.empty()) trialComponents = components;
+  BD::append(scratch.sites, trialComponents, newAtoms);
   const std::span<const BD::Site> sites = scratch.sites;
   BD::corrections(energy, ff, components, oldAtoms, sites.first(oldCount), -1.0, nullptr, {}, moved, movedIndices);
-  BD::corrections(energy, ff, components, newAtoms, sites.subspan(oldCount), 1.0, nullptr, {}, moved, movedIndices);
+  BD::corrections(energy, ff, trialComponents, newAtoms, sites.subspan(oldCount), 1.0, nullptr, {}, moved, movedIndices);
   if (!moved.empty())
   {
     std::erase_if(scratch.sites, [&](const BD::Site& d) { return !moved[d.a] && !moved[d.b]; });
@@ -2033,22 +2035,23 @@ RunningEnergy Interactions::energyDifferenceEwaldFourier(
     const SimulationBox& simulationBox, std::span<const Component> components, std::span<const Atom> newatoms,
     std::span<const Atom> oldatoms, double netCharge,
     const std::array<double, maximumNumberOfDUDlambdaGroups>& netChargeDerivativeExternal,
-    std::span<double3> trialField, std::uint8_t rescaledGroup)
+    std::span<double3> trialField, std::uint8_t rescaledGroup, std::span<const Component> trialComponents)
 {
   Raspa27Scope profile28("fn_Interactions_energyDifferenceEwaldFourier");
   RunningEnergy energy;
   if (!forceField.useCharge) return energy;
   // Only the changed molecules can contribute a dipole increment.
   // A single-component trial is independent of the number of species in the box.
-  const auto changesMoments = [&](std::span<const Atom> batch)
+  if (trialComponents.empty()) trialComponents = components;
+  const auto changesMoments = [](std::span<const Atom> batch, std::span<const Component> species)
   {
-    if (batch.empty() || components.empty()) return false;
-    const auto& first = components[batch.front().componentId];
-    return !first.bondDipoles.empty() || (batch.size() > first.definedAtoms.size() && BD::enabled(components));
+    if (batch.empty() || species.empty()) return false;
+    const auto& first = species[batch.front().componentId];
+    return !first.bondDipoles.empty() || (batch.size() > first.definedAtoms.size() && BD::enabled(species));
   };
-  BD::Fourier* moved = changesMoments(newatoms) || changesMoments(oldatoms)
+  BD::Fourier* moved = changesMoments(newatoms, trialComponents) || changesMoments(oldatoms, components)
                            ? prepareDipoleChange(energy, forceField, simulationBox, components, newatoms, oldatoms,
-                                                 {}, {}, rescaledGroup != 0)
+                                                 {}, {}, rescaledGroup != 0, trialComponents)
                            : nullptr;
   // The permanent tables contain every incoming site only when none of
   // its charges were filtered out. Keep the general gather for other trials.
@@ -2067,12 +2070,12 @@ RunningEnergy Interactions::energyDifferenceEwaldFourier(
   if (!trialField.empty())
   {
     if (!fused) addEwaldFieldFromSums(forceField, simulationBox, newatoms, trialField, trialEik, {});
-    BD::inductionExclusions(forceField, components, newatoms, trialField);
+    BD::inductionExclusions(forceField, trialComponents, newatoms, trialField);
   }
   // the exclusions are not part of the energy under 'omitInterInteractions' (see computeEwaldFourierEnergy)
   if (forceField.omitInterInteractions) return energy;
   // Intramolecular exclusion difference: add the new configuration, remove the old one.
-  addChargeExclusionEnergy(energy, forceField, simulationBox, components, newatoms, 1.0);
+  addChargeExclusionEnergy(energy, forceField, simulationBox, trialComponents, newatoms, 1.0);
   addChargeExclusionEnergy(energy, forceField, simulationBox, components, oldatoms, -1.0);
   return energy;
 }

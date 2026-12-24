@@ -40,7 +40,6 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> ParallelTemperingSwap(Ran
 ///  - a mobile framework unless the replicas share a single dipolar template (ParallelTMMC or WHAM);
 ///  - a temperature-dependent pair potential (Feynman-Hibbs): the replicas then have different Hamiltonians,
 ///    and the acceptance rule needs the energy of each configuration under the partner's potential;
-///  - solute tempering with polarization: the solute Hamiltonian change has no polarization term;
 ///  - solute tempering with a flexible molecule in an open ensemble: the intramolecular configuration integral
 ///    of the scaled Hamiltonians is not known. (Across temperatures it is computed, see
 ///    'Preparation::prepareIdealGasReferences'; the swap refuses a pair of temperatures that was not prepared.)

@@ -567,6 +567,7 @@ void Component::scaleSoluteHamiltonian(double lambda)
   {
     atom.charge *= sqrtLambda;
   }
+  for (auto& dipole : bondDipoles) dipole.magnitude *= sqrtLambda;
   netCharge *= sqrtLambda;
   intraMolecularPotentials.scaleEnergy(lambda);
 

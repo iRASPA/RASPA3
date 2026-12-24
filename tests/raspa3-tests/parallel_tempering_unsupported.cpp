@@ -18,8 +18,7 @@ import property_msd;
 import property_vacf;
 
 // The replica-exchange swap can not handle a framework with mobile atoms (it exchanges the adsorbates only),
-// temperature-dependent pair potentials (the replicas then have different Hamiltonians), or solute tempering
-// with polarization (no polarization term in the solute Hamiltonian change). Such systems are refused with a
+// temperature-dependent pair potentials (the replicas then have different Hamiltonians). Such systems are refused with a
 // reason, by the drivers up front and by the swap itself, instead of silently refusing every swap or swapping
 // a state the energies do not describe.
 
@@ -45,7 +44,7 @@ TEST(PARALLEL_TEMPERING_UNSUPPORTED, a_plain_system_is_supported)
   EXPECT_TRUE(MC_Moves::ParallelTemperingLogAcceptance(system, makeCO2InFAU(350.0)).has_value());
 }
 
-TEST(BondDipoles, OrdinaryTemperingAcceptsDipolesAndREST2RejectsThem)
+TEST(BondDipoles, OrdinaryTemperingAndREST2SupportGuestAndFrameworkDipoles)
 {
   for (bool onHost : {false, true})
   {
@@ -57,7 +56,7 @@ TEST(BondDipoles, OrdinaryTemperingAcceptsDipolesAndREST2RejectsThem)
     system.mc_moves_probabilities.setProbability(Move::Types::ParallelTempering, 1.0);
     EXPECT_NO_THROW(system.validateBondDipoles());
     EXPECT_FALSE(MC_Moves::parallelTemperingUnsupportedReason(system, false).has_value());
-    EXPECT_TRUE(MC_Moves::parallelTemperingUnsupportedReason(system, true).has_value());
+    EXPECT_FALSE(MC_Moves::parallelTemperingUnsupportedReason(system, true).has_value());
   }
 }
 
@@ -82,11 +81,11 @@ TEST(PARALLEL_TEMPERING_UNSUPPORTED, a_temperature_dependent_potential_is_refuse
   EXPECT_FALSE(MC_Moves::ParallelTemperingLogAcceptance(systemA, systemB).has_value());
 }
 
-TEST(PARALLEL_TEMPERING_UNSUPPORTED, solute_tempering_with_polarization_is_refused)
+TEST(PARALLEL_TEMPERING_UNSUPPORTED, solute_tempering_with_polarization_is_supported)
 {
   System system = makeCO2InFAU(300.0);
   system.forceField.computePolarization = true;
-  EXPECT_TRUE(MC_Moves::parallelTemperingUnsupportedReason(system, true).has_value());
+  EXPECT_FALSE(MC_Moves::parallelTemperingUnsupportedReason(system, true).has_value());
   // plain temperature exchange with polarization stays supported (the energies are those of one Hamiltonian)
   EXPECT_FALSE(MC_Moves::parallelTemperingUnsupportedReason(system, false).has_value());
 }
