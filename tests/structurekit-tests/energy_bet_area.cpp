@@ -986,7 +986,71 @@ TEST(energy_bet_area, a_flat_peak_admits_the_next_pressure_until_a_real_drop)
     {
       EXPECT_DOUBLE_EQ(fit.windowHigh, 0.09970);
       EXPECT_NEAR(fit.monolayerCapacity, 40.0, 0.15);
+      ASSERT_TRUE(fit.postWindow);
+      EXPECT_EQ(fit.postWindow->points, 1uz);
+      EXPECT_FALSE(fit.postWindow->slopeRatio);
     }
+  }
+}
+
+TEST(energy_bet_area, homogeneous_and_finite_layer_fits_do_not_warn_about_partial_coverage)
+{
+  for (const double c : {15.0, 100.0})
+    for (const double layers : {0.0, 2.0, 3.0})
+    {
+      SCOPED_TRACE(std::format("C={} layers={}", c, layers));
+      std::vector<IsothermPoint> points;
+      for (int i = 1; i <= 350; ++i)
+      {
+        const double x = static_cast<double>(i) / 1000.0;
+        points.push_back({x, 10.0 * finiteLayerBETOccupancy(x, c, layers)});
+      }
+      const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, 14.2, 47.5);
+      ASSERT_EQ(fit.betStatus(), "Valid");
+      ASSERT_TRUE(fit.postWindow);
+      EXPECT_FALSE(fit.postWindow->partialSurfaceWarning);
+      EXPECT_LE(fit.postWindow->betExcess, 1.0 + 1.e-10);
+      if (fit.postWindow->slopeRatio) EXPECT_GE(*fit.postWindow->slopeRatio, 1.0 - 1.e-10);
+    }
+}
+
+TEST(energy_bet_area, capillary_step_ends_the_post_window_scan)
+{
+  std::vector<IsothermPoint> points;
+  for (int i = 1; i <= 22; ++i)
+  {
+    const double x = static_cast<double>(i) / 100.0;
+    points.push_back({x, 10.0 * finiteLayerBETOccupancy(x, 80.0, 0.0)});
+  }
+  points.push_back({0.24, 50.0});
+  points.push_back({0.26, 52.0});
+  const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, 14.2, 47.5);
+  ASSERT_EQ(fit.betStatus(), "Valid");
+  ASSERT_TRUE(fit.postWindow);
+  EXPECT_EQ(fit.postWindow->points, 1uz);
+  EXPECT_DOUBLE_EQ(fit.postWindow->lastPressure, 0.22);
+  EXPECT_FALSE(fit.postWindow->slopeRatio);
+  EXPECT_FALSE(fit.postWindow->partialSurfaceWarning);
+}
+
+TEST(energy_bet_area, two_affinities_can_leave_no_post_window_span)
+{
+  // A mixture can remain nearly linear right up to the search cap.
+  // Absence of a warning does not establish a homogeneous surface.
+  for (bool logarithmic : {false, true})
+  {
+    std::vector<IsothermPoint> points;
+    for (int i = 0; i < 200; ++i)
+    {
+      const double x = logarithmic ? 0.001 * std::pow(300.0, i / 199.0) : (i + 1) * 0.0015;
+      points.push_back({x, finiteLayerBETOccupancy(x, 50.0, 0.0) + finiteLayerBETOccupancy(x, 3.0, 0.0)});
+    }
+    const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, 14.2, 47.5);
+    ASSERT_EQ(fit.betStatus(), "Valid");
+    ASSERT_TRUE(fit.postWindow);
+    EXPECT_GT(fit.windowHigh, 0.28);
+    EXPECT_FALSE(fit.postWindow->slopeRatio);
+    EXPECT_FALSE(fit.postWindow->partialSurfaceWarning);
   }
 }
 
@@ -998,6 +1062,7 @@ TEST(energy_bet_area, a_cumulative_bet_drop_cannot_reenter_through_the_sparse_fa
     points.push_back({x, x / ((1.0 - x) * y)});
   const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, 14.2, 47.5);
   EXPECT_EQ(fit.betStatus(), "CondensationLimited");
+  EXPECT_FALSE(fit.postWindow);
   EXPECT_TRUE(fit.plateauReading);
   EXPECT_FALSE(fit.monolayerPressureConsistent);
   // A fixed-window refit checks the line's physical parameters only.

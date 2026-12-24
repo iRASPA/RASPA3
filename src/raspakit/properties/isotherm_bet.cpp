@@ -167,6 +167,20 @@ bool persistentInvalidBET(nlohmann::json& check, const nlohmann::json* prior, bo
   return count >= 3uz;
 }
 
+static void writePostWindow(std::ostream& stream, const BETSurfaceArea& bet, std::string_view indent)
+{
+  if (!bet.postWindow) return;
+  const auto& post = *bet.postWindow;
+  std::print(stream, "{}    BET extrapolation through P/P0 = {:.5g} ({} pressures including window endpoint)\n"
+                     "{}    Rouquerol overhang {:.4f}, BET excess {:.4f}, slope ratio {}\n",
+             indent, post.lastPressure, post.points, indent, post.rouquerolOverhang, post.betExcess,
+             post.slopeRatio ? std::format("{:.4f}", *post.slopeRatio) : "unavailable");
+  if (post.partialSurfaceWarning)
+    std::print(stream, "{}    Warning! Uptake above the window exceeds the infinite-layer BET extrapolation by {:.1f}%. "
+                       "The fit may capture only a high-affinity part of the surface.\n",
+               indent, 100.0 * (post.betExcess - 1.0));
+}
+
 void writeNitrogenBETSummary(std::ostream& stream, const BETSurfaceArea& bet, const BETProbeProperties& probe,
                              std::string_view indent, std::optional<double> gravimetricAreaError,
                              std::optional<double> monolayerCapacityError, std::optional<double> cConstantError)
@@ -222,6 +236,7 @@ void writeNitrogenBETSummary(std::ostream& stream, const BETSurfaceArea& bet, co
   }
   std::print(stream, "{}    fit window:            {:.4g} -- {:.4g} in P/P0, r² = {:.5f}\n", indent, bet.windowLow,
              bet.windowHigh, bet.rSquared);
+  writePostWindow(stream, bet, indent);
   if (bet.microporeVolume > 0.0)
   {
     std::print(stream, "{}    micropore volume:      {:14.4f} [mL/g] (Gurvich, {:.4f} molecules / cell as liquid)\n",
@@ -254,6 +269,7 @@ void writeNitrogenBETTable(std::ostream& stream, const BETSurfaceArea& bet, cons
       std::print(stream, "# Estimate only. No window meets all four Rouquerol criteria with r² ≥ 0.99.\n");
     }
   }
+  writePostWindow(stream, bet, "#");
   std::print(stream, "# column 5 is 1 inside the fitted window (the points the BET line is read from)\n");
   std::print(stream, "# {:>12} {:>16} {:>16} {:>16} {:>8}\n", "x = P/P0", "n [molec/cell]", "n(1-x)", "x/(n(1-x))",
              "window");
@@ -303,7 +319,16 @@ nlohmann::json nitrogenBETJson(const BETSurfaceArea& bet, const BETProbeProperti
   {
     return bet.tPlotNumberOfPoints >= 3 ? nlohmann::json(value) : nlohmann::json(nullptr);
   };
+  const auto& post = bet.postWindow;
+  const nlohmann::json unavailable = nullptr;
   return nlohmann::json{{"betStatus", bet.betStatus()},
+                        {"postWindowPoints", post ? post->points : 0uz},
+                        {"postWindowEnd", post ? nlohmann::json(post->lastPressure) : unavailable},
+                        {"postWindowRouquerolOverhang", post ? nlohmann::json(post->rouquerolOverhang) : unavailable},
+                        {"postWindowBETExcess", post ? nlohmann::json(post->betExcess) : unavailable},
+                        {"postWindowSlopeRatio",
+                         post && post->slopeRatio ? nlohmann::json(*post->slopeRatio) : unavailable},
+                        {"partialSurfaceWarning", post && post->partialSurfaceWarning},
                         {"diagnosticOnly", !bet.monolayerPressureConsistent},
                         {"fitLeverage", leverage},
                         {"gravimetricArea", bet.gravimetricArea},

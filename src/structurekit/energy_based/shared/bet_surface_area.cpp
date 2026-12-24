@@ -346,10 +346,10 @@ struct MonolayerPressure
 
 // A filling step can increase n(1-x) while turning the BET plot sharply down.
 constexpr double minimumBETOrdinateFraction = 0.90;
+constexpr double sampledFallTolerance = 1.0e-2;
 
 WindowFit sampledWindow(std::span<const IsothermPoint> points, std::size_t count, double saturationLoading)
 {
-  constexpr double fallTolerance = 1.0e-2;
   constexpr double minimumRSquared = 0.99;
   constexpr double roundoff = 1.e-12;
   // A nearly level maximum can move by a sample under very small changes
@@ -357,7 +357,7 @@ WindowFit sampledWindow(std::span<const IsothermPoint> points, std::size_t count
   // the first real fall. Never cross a valley to a later filling step.
   if (count == 0) return {};
   const double peakPressure = points[count - 1].relativePressure;
-  const double threshold = (1.0 - fallTolerance) * ordinate(points[count - 1]);
+  const double threshold = (1.0 - sampledFallTolerance) * ordinate(points[count - 1]);
   while (count < points.size() && points[count].relativePressure <= 0.30 && ordinate(points[count]) >= threshold)
     ++count;
   const auto rising = points.first(count);
@@ -386,7 +386,7 @@ WindowFit sampledWindow(std::span<const IsothermPoint> points, std::size_t count
       const double high = rising[last].relativePressure;
       if (chosen.consistent && high > std::max(peakPressure, chosen.high)) break;
       const double rise = ordinate(rising[last]);
-      if (!(rise > 0.0) || !isBoundedValue(rise) || rise < highest * (1.0 - fallTolerance)) break;
+      if (!(rise > 0.0) || !isBoundedValue(rise) || rise < highest * (1.0 - sampledFallTolerance)) break;
       highest = std::max(highest, rise);
       minLoading = std::min(minLoading, rising[last].moleculesPerCell);
       maxLoading = std::max(maxLoading, rising[last].moleculesPerCell);
@@ -513,6 +513,67 @@ WindowFit modelWindow(std::span<const IsothermPoint> points, double saturationLo
   return {};
 }
 
+// Compare the measured rise above the selected window with its extrapolated
+// line. This probes model adequacy, independently of the in-window R².
+std::optional<BETSurfaceArea::PostWindow> inspectPostWindow(std::span<const IsothermPoint> points,
+                                                           double high, double cap, const LinearFit &fit)
+{
+  // The extrapolation stops sooner than the window search at a downturn.
+  constexpr double minimumPostOrdinateFraction = 0.98;
+  if (!(fit.slope > 0.0)) return std::nullopt;
+  const auto first = std::ranges::lower_bound(points, high, {}, &IsothermPoint::relativePressure);
+  if (first == points.end() || first->relativePressure != high) return std::nullopt;
+
+  BETSurfaceArea::PostWindow result{};
+  LineSums post;
+  double reference = 0.0, highestG = 0.0, highestY = 0.0;
+  // sampledWindow can extend just past a flat peak. Keep the anchor in
+  // that case, with no higher-pressure samples for a slope estimate.
+  const double end = std::max(cap, high);
+  for (auto it = first; it != points.end() && it->relativePressure <= end;)
+  {
+    // Average repeated measurements at each pressure, including the anchor.
+    const double x = it->relativePressure;
+    double g = 0.0;
+    std::size_t count = 0;
+    do
+    {
+      g += (ordinate(*it) - g) / static_cast<double>(++count);
+      ++it;
+    } while (it != points.end() && it->relativePressure == x);
+    if (!(g > 0.0) || !isBoundedValue(g) || g < highestG * (1.0 - sampledFallTolerance)) break;
+    const double y = x / g;
+    if (!(y > 0.0) || !isBoundedValue(y) || y < highestY * minimumPostOrdinateFraction) break;
+    if (!post.count) reference = g;
+
+    // n/n_BET = y_BET/y on the same loading basis. Use the actual fitted
+    // coefficients to avoid a second transformation through n_m and C.
+    const double ratio = (fit.intercept + fit.slope * x) / y;
+    if (!isBoundedValue(ratio) || !isBoundedValue(g / reference)) break;
+    highestG = std::max(highestG, g);
+    highestY = std::max(highestY, y);
+    result.lastPressure = x;
+    result.betExcess = std::max(result.betExcess, ratio);
+    post.add(x, y);
+  }
+  if (!post.count) return std::nullopt;
+  result.points = post.count;
+  result.rouquerolOverhang = highestG / reference;
+  if (post.count >= 5 && result.lastPressure >= 1.2 * high)
+  {
+    const auto line = post.line();
+    if (line.ok && isBoundedValue(line.slope / fit.slope))
+    {
+      result.slopeRatio = line.slope / fit.slope;
+      // Screening thresholds only. The mechanism behind excess uptake
+      // cannot be inferred from these three correlated measurements.
+      result.partialSurfaceWarning =
+          result.rouquerolOverhang >= 1.10 && result.betExcess >= 1.10 && *result.slopeRatio <= 0.75;
+    }
+  }
+  return result;
+}
+
 void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, double crossSection, double liquidVolume,
                     WindowReading reading, bool nitrogenTPlot = true, double loadingAtP0 = -1.0)
 {
@@ -613,6 +674,8 @@ void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, doub
     result.monolayerCapacity = 1.0 / (chosen.slope + chosen.intercept);
     result.cConstant = 1.0 + chosen.slope / chosen.intercept;
     result.monolayerPressureConsistent = consistent;
+    if (consistent && reading == WindowReading::Points)
+      result.postWindow = inspectPostWindow(points, xHigh, xCap, chosen);
   }
 
   // Still nothing: no line through this isotherm is a BET line, and the reason is always the same. The

@@ -1252,6 +1252,26 @@ and does not establish a phase transition. Other outcomes are
 `Inconsistent`, `PlateauFallback` and `Unavailable`. Fallback areas
 are diagnostic only and carry no BET precision estimate.
 
+For a valid sampled fit with positive slope, the final BET report checks
+how well the line extrapolates above its upper endpoint. Starting at that
+endpoint, the scan follows distinct pressures up to the Rouquerol peak
+or $P/P_0=0.30$, whichever comes first. Repeated loadings at one pressure
+are averaged. The scan stops before $g=n(1-x)$ falls more than 1% or
+$y=x/g$ falls more than 2% below their respective running maxima.
+
+The JSON fields `postWindowPoints` and `postWindowEnd` give the count
+including the anchor and the last relative pressure. The driver sets
+`partialSurfaceWarning` when all three conditions hold.
+
+- `postWindowRouquerolOverhang`, the maximum $g$ divided by its anchor value, is at least 1.10.
+- `postWindowBETExcess`, the maximum measured loading divided by the BET prediction at the same pressure, is at least 1.10. This ratio has a floor of one.
+- `postWindowSlopeRatio`, the least-squares slope of $y$ against $x$ divided by the fitted slope, is at most 0.75. It is null unless the scan includes at least five distinct pressures and reaches 1.2 times the anchor pressure.
+
+These thresholds screen for systematic excess uptake. Heterogeneous sites
+and cooperative filling can both affect the extrapolation. A missing slope
+leaves the warning off even on heterogeneous surfaces. The warning changes
+neither `betStatus` nor the fit, its uncertainty or production stopping.
+
 After three consecutive complete checks with the same non-valid status,
 automatic production can stop with `terminationReason` set to
 `NoValidBETWindow` and `productionConverged` set to `false`.

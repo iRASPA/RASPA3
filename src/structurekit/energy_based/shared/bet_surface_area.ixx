@@ -192,6 +192,19 @@ export struct BETSurfaceArea
   bool monolayerPressureConsistent{false};
   bool condensationLimited{false};
 
+  // Extrapolation beyond a valid sampled fit. Count the upper endpoint
+  // once. These observations never participate in window selection.
+  struct PostWindow
+  {
+    std::size_t points{};
+    double lastPressure{};
+    double rouquerolOverhang{1.0};
+    double betExcess{1.0};
+    std::optional<double> slopeRatio;
+    bool partialSurfaceWarning{};
+  };
+  std::optional<PostWindow> postWindow;
+
   // Classify the pooled window search. Fixed-window refits only estimate uncertainty.
   std::string_view betStatus() const
   {

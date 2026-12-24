@@ -1155,6 +1155,96 @@ TEST(TMMC_HYBRID, argon_saturation_endpoint_and_reservoir_branch)
   EXPECT_TRUE(nitrogenBETJson(fit, probe)["tPlotExternalArea"].is_null());
 }
 
+TEST(BET_POST_WINDOW, sustained_excess_warns_without_changing_the_fit_or_fixed_window)
+{
+  const BETProbeProperties probe{14.2, 47.0, 100000.0};
+  for (const double scale : {1.0, 8.0})
+  {
+    std::vector<SimulatedIsothermPoint> points;
+    // The true in-window line has C = 81 and n_m = 10. Above 0.14 its slope halves.
+    for (double x : {0.06, 0.08, 0.10, 0.12, 0.14, 0.16, 0.18, 0.20, 0.22, 0.24})
+    {
+      const double y = (1.0 + 80.0 * x - 40.0 * std::max(0.0, x - 0.14)) / (810.0 * scale);
+      points.push_back({x * probe.saturationPressure, x / ((1.0 - x) * y)});
+    }
+    // A later sharp jump must not enter the post-window regression.
+    points.push_back({26000.0, 40.0 * scale});
+    std::ranges::reverse(points);
+    const auto fit = fitNitrogenBET(points, 1000.0 * scale, 1000.0 * scale, probe);
+    ASSERT_EQ(fit.betStatus(), "Valid");
+    EXPECT_NEAR(fit.windowHigh, 0.14, 1.e-12);
+    EXPECT_NEAR(fit.monolayerCapacity, 10.0 * scale, 1.e-9);
+    EXPECT_NEAR(fit.cConstant, 81.0, 1.e-9);
+    const auto json = nitrogenBETJson(fit, probe);
+    EXPECT_FALSE(json.at("diagnosticOnly").get<bool>());
+    ASSERT_EQ(json.at("postWindowPoints"), 6);
+    EXPECT_NEAR(json.at("postWindowEnd").get<double>(), 0.24, 1.e-12);
+    EXPECT_NEAR(json.at("postWindowBETExcess").get<double>(), 20.2 / 16.2, 1.e-12);
+    EXPECT_NEAR(json.at("postWindowRouquerolOverhang").get<double>(), (0.24 / 0.14) * (12.2 / 16.2), 1.e-12);
+    EXPECT_NEAR(json.at("postWindowSlopeRatio").get<double>(), 0.5, 1.e-12);
+    EXPECT_TRUE(json.at("partialSurfaceWarning").get<bool>());
+    std::ostringstream text, table;
+    writeNitrogenBETSummary(text, fit, probe);
+    writeNitrogenBETTable(table, fit, probe);
+    EXPECT_NE(text.str().find("exceeds the infinite-layer BET extrapolation"), std::string::npos);
+    EXPECT_NE(table.str().find("#    Warning"), std::string::npos);
+    const auto fixed = fitNitrogenBETFixedWindow(points, 1000.0 * scale, 1000.0 * scale, fit.windowLow,
+                                                fit.windowHigh, probe);
+    EXPECT_NEAR(fixed.gravimetricArea, fit.gravimetricArea, 1.e-9);
+    EXPECT_FALSE(fixed.postWindow);
+  }
+}
+
+TEST(BET_POST_WINDOW, requires_distinct_pressures_and_a_sufficient_span)
+{
+  const BETProbeProperties probe{14.2, 47.0, 100000.0};
+  std::vector<SimulatedIsothermPoint> points;
+  auto add = [&](double x, double ratio)
+  {
+    points.push_back({x * probe.saturationPressure, ratio * 810.0 * x / ((1.0 - x) * (1.0 + 80.0 * x))});
+  };
+  auto inspect = [&]()
+  {
+    const auto fit = fitNitrogenBET(points, 1000.0, 1000.0, probe);
+    EXPECT_EQ(fit.betStatus(), "Valid");
+    return nitrogenBETJson(fit, probe);
+  };
+  for (double x : {0.06, 0.08, 0.10, 0.12, 0.14}) add(x, 1.0);
+  EXPECT_TRUE(inspect().at("postWindowSlopeRatio").is_null());
+  add(0.16, 1.025);
+  add(0.18, 1.06);
+  add(0.18, 1.06);
+  add(0.20, 1.15);
+  add(0.20, 1.15);
+  const auto sparse = inspect();
+  ASSERT_EQ(sparse.at("postWindowPoints"), 4);
+  EXPECT_TRUE(sparse.at("postWindowSlopeRatio").is_null());
+  EXPECT_GT(sparse.at("postWindowRouquerolOverhang").get<double>(), 1.10);
+  EXPECT_FALSE(sparse.at("partialSurfaceWarning").get<bool>());
+
+  points.resize(5);
+  for (double x : {0.145, 0.15, 0.155, 0.16}) add(x, 1.0 + 2.0 * (x - 0.14));
+  // A 3% fall in y stops the extrapolation even though the window search
+  // would tolerate it. No points beyond the drop can restore the span.
+  add(0.17, (1.0 + 80.0 * 0.17) * 1.04 / ((1.0 + 80.0 * 0.16) * 0.97));
+  add(0.22, 1.20);
+  const auto narrow = inspect();
+  EXPECT_EQ(narrow.at("postWindowPoints"), 5);
+  EXPECT_NEAR(narrow.at("postWindowEnd").get<double>(), 0.16, 1.e-12);
+  EXPECT_TRUE(narrow.at("postWindowSlopeRatio").is_null());
+  EXPECT_FALSE(narrow.at("partialSurfaceWarning").get<bool>());
+
+  points.resize(5);
+  add(0.16, 1.025);
+  add(0.18, 0.99);  // g falls more than 1% before the later rise.
+  add(0.20, 1.08);
+  add(0.22, 1.16);
+  const auto turn = inspect();
+  EXPECT_EQ(turn.at("postWindowPoints"), 2);
+  EXPECT_NEAR(turn.at("postWindowEnd").get<double>(), 0.16, 1.e-12);
+  EXPECT_FALSE(turn.at("partialSurfaceWarning").get<bool>());
+}
+
 TEST(TMMC_HYBRID, small_probabilities_need_many_contributions_in_both_directions)
 {
   ParallelTMMCParameters p;
