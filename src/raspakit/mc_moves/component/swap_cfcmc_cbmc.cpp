@@ -26,6 +26,7 @@ import interactions_intermolecular;
 import interactions_ewald;
 import interactions_external_field;
 import interactions_polarization;
+import mc_moves_electrostatics;
 import mc_moves_move_types;
 import mc_moves_cputime;
 import mc_moves_acceptance;
@@ -221,38 +222,13 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
       return {std::nullopt, double3(0.0, 1.0, 0.0)};
     }
 
-    // Compute Ewald energy contribution. The net charge the net-charge correction expands around is threaded
-    // across the two sub-steps: step 2 starts from the configuration after step 1.
-    double runningNetCharge = system.ewaldMoveNetCharge();
-    RunningEnergy EwaldEnergyDifference =
-        timed(system, component, move, Move::Timing::InsertionEwald,
-              [&]
-              {
-                return Interactions::energyDifferenceEwaldFourier(
-                    system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik,
-                    system.forceField, system.simulationBox, system.components, fractionalMolecule,
-                    oldFractionalMolecule, runningNetCharge, system.ewaldMoveChargeDerivative(fractionalMolecule));
-              });
+    MC_Moves::FractionalElectrostatics electrostatics({system, component, move}, Move::Timing::InsertionEwald);
+    RunningEnergy EwaldEnergyDifference = electrostatics.step(fractionalMolecule, oldFractionalMolecule);
     EwaldEnergyDifference += system.intraCoulombRescaleDifference(fractionalMolecule, oldFractionalMolecule);
-    // under 'omitInterInteractions' the handed-over charge is the framework's and stays fixed
-    if (!system.forceField.omitInterInteractions)
-      runningNetCharge += Interactions::scaledNetChargeDifference(fractionalMolecule, oldFractionalMolecule);
 
     // Compute tail-correction energy contribution (Brick-CFCMC-style aggregated accounting).
-    // Snapshot the committed effective type counts and thread them across the sequential sub-steps.
     time_begin = std::chrono::steady_clock::now();
-    std::vector<double> tailEffectiveCounts = system.effectiveNumberOfPseudoAtomsVDW;
-    std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups> tailGroupCounts =
-        system.fractionalPseudoAtomCountsPerGroup;
-    RunningEnergy tailEnergyDifference =
-        Interactions::computeInterMolecularTailEnergyDifferenceAggregated(system.forceField, system.simulationBox,
-                                                                          tailEffectiveCounts, tailGroupCounts,
-                                                                          fractionalMolecule, oldFractionalMolecule) +
-        Interactions::computeFrameworkMoleculeTailEnergyDifference(system.forceField, system.simulationBox,
-                                                                   system.spanOfFrameworkAtoms(), fractionalMolecule,
-                                                                   oldFractionalMolecule);
-    Interactions::updateEffectiveTypeCounts(tailEffectiveCounts, tailGroupCounts, fractionalMolecule,
-                                            oldFractionalMolecule);
+    RunningEnergy tailEnergyDifference = system.tailEnergyDifference(fractionalMolecule, oldFractionalMolecule);
     time_end = std::chrono::steady_clock::now();
     component.mc_moves_cputime[move][Move::Timing::InsertionTail] += (time_end - time_begin);
     system.mc_moves_cputime[move][Move::Timing::InsertionTail] += (time_end - time_begin);
@@ -289,83 +265,26 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
 
     component.mc_moves_statistics.addConstructed(move, 0);
 
-    // Compute Ewald energy contribution for the new molecule
-    RunningEnergy energyFourierDifference =
-        timed(system, component, move, Move::Timing::InsertionEwald,
-              [&]
-              {
-                return Interactions::energyDifferenceEwaldFourier(
-                    system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.trialEik, system.trialEik,
-                    system.forceField, system.simulationBox, system.components,
-                    std::span(growData->atoms.begin(), growData->atoms.end()), {}, runningNetCharge,
-                    system.ewaldMoveChargeDerivative({}));
-              });
+    RunningEnergy energyFourierDifference = electrostatics.step(growData->atoms, {});
 
     // Compute tail-correction energy contribution for the new molecule (threaded counts include the step-1 change).
     RunningEnergy tailEnergyDifferenceGrow =
-        timed(system, component, move, Move::Timing::InsertionTail,
-              [&]
-              {
-                return Interactions::computeInterMolecularTailEnergyDifferenceAggregated(
-                           system.forceField, system.simulationBox, tailEffectiveCounts, tailGroupCounts,
-                           std::span(growData->atoms.begin(), growData->atoms.end()), {}) +
-                       Interactions::computeFrameworkMoleculeTailEnergyDifference(
-                           system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(),
-                           std::span(growData->atoms.begin(), growData->atoms.end()), {});
-              });
+        timed(system, component, move, Move::Timing::InsertionTail, [&]
+              { return system.tailEnergyDifference(growData->atoms, {}, fractionalMolecule, oldFractionalMolecule); });
 
     // Polarization: (step 1) making the fractional molecule integer changes the field it produces on the other
     // molecules and rescales its own polarization coupling from scalingCoulomb(lambda_old) to 1; (step 2) growing the
     // new fractional molecule adds its own (lambda-scaled) polarization energy and again changes the field on the
     // other molecules (its inter-molecular energy is already accounted for through CBMC).
-    std::vector<double3> electricFieldNeighborDelta;
-    std::vector<double3> grownElectricField(growData->atoms.size());
-    RunningEnergy polarizationDifference;
+    Interactions::TrialField grownElectricField;
+    RunningEnergy polarizationDifference{};
     if (system.forceField.computePolarization)
     {
-      std::span<double3> fractionalStoredField =
-          system.spanElectricFieldOld(selectedComponent, indexFractionalMolecule);
-      polarizationDifference = Interactions::computePolarizationEnergyDifference(
-          system.forceField, fractionalStoredField, fractionalStoredField, fractionalMolecule, oldFractionalMolecule);
-    }
-    if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
-    {
-      electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
-
-      std::vector<double3> fractionalFieldNew(fractionalMolecule.size());
-      std::vector<double3> fractionalFieldOld(fractionalMolecule.size());
-      [[maybe_unused]] std::optional<RunningEnergy> e1 =
-          Interactions::computeInterMolecularPolarizationElectricFieldDifference(
-              system.forceField, system.simulationBox, electricFieldNeighborDelta, fractionalFieldNew,
-              fractionalFieldOld, system.spanOfMoleculeAtoms(), fractionalMolecule, oldFractionalMolecule);
-
-      Interactions::computeFrameworkMoleculeElectricFieldDifference(system.forceField, system.simulationBox,
-                                                                    system.spanOfFrameworkAtoms(), grownElectricField,
-                                                                    {}, growData->atoms, {});
-      Interactions::computeEwaldFourierElectricFieldDifference(
-          system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik, system.storedEik,
-          system.trialEik, system.forceField, system.simulationBox, grownElectricField, {}, growData->atoms, {});
-      [[maybe_unused]] std::optional<RunningEnergy> e2 =
-          Interactions::computeInterMolecularPolarizationElectricFieldDifference(
-              system.forceField, system.simulationBox, electricFieldNeighborDelta, grownElectricField,
-              std::span<double3>{}, system.spanOfMoleculeAtoms(), growData->atoms, {});
-
-      polarizationDifference += Interactions::computePolarizationEnergyDifference(
-                                    system.forceField, grownElectricField, {}, growData->atoms, {}) +
-                                Interactions::computePolarizationEnergyNeighborDifference(
-                                    system.forceField, system.spanOfMoleculeElectricField(),
-                                    electricFieldNeighborDelta, system.spanOfMoleculeAtoms());
-    }
-    else if (system.forceField.computePolarization)
-    {
-      Interactions::computeFrameworkMoleculeElectricFieldDifference(system.forceField, system.simulationBox,
-                                                                    system.spanOfFrameworkAtoms(), grownElectricField,
-                                                                    {}, growData->atoms, {});
-      Interactions::computeEwaldFourierElectricFieldDifference(
-          system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik, system.storedEik,
-          system.trialEik, system.forceField, system.simulationBox, grownElectricField, {}, growData->atoms, {});
-      polarizationDifference += Interactions::computePolarizationEnergyDifference(
-          system.forceField, grownElectricField, {}, growData->atoms, {});
+      polarizationDifference = timed(system, component, move, Move::Timing::InsertionPolarization, [&]
+      {
+        return electrostatics.insertionPolarization(
+            fractionalMolecule, oldFractionalMolecule, growData->atoms, grownElectricField);
+      });
     }
 
     // Ewald, tail and polarization energy differences in log space (the Boltzmann factor of the Fourier/self
@@ -415,24 +334,13 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
     if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, samplingPacc))
     {
       // Accept the move and update Ewald sums
-      Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
-
+      electrostatics.accept();
       component.lambdaGC.setCurrentBin(newBin);
-
-      // Commit the field changes on the surrounding molecules before the new molecule (and its field) is appended.
-      if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
-      {
-        std::span<double3> storedElectricField = system.spanOfMoleculeElectricField();
-        for (std::size_t i = 0; i < storedElectricField.size(); ++i)
-        {
-          storedElectricField[i] += electricFieldNeighborDelta[i];
-        }
-      }
 
       // Insert the new molecule into the system
       if (system.forceField.computePolarization)
       {
-        system.insertMoleculePolarization(selectedComponent, growData->molecule, growData->atoms, grownElectricField);
+        system.insertMoleculePolarization(selectedComponent, growData->molecule, growData->atoms, grownElectricField.values());
       }
       else
       {
@@ -499,34 +407,12 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
       CBMC::RetraceResult retraceData =
           timed(system, component, move, Move::Timing::DeletionNonEwald,
                 [&] { return CBMC::retraceMolecule(random, retraceContext, component, fractionalMolecule); });
-      // Compute Ewald energy difference for the retraced molecule (net charge threaded across the two sub-steps,
-      // see insertion)
-      double runningNetCharge = system.ewaldMoveNetCharge();
-      RunningEnergy energyFourierDifference =
-          timed(system, component, move, Move::Timing::DeletionEwald,
-                [&]
-                {
-                  return Interactions::energyDifferenceEwaldFourier(
-                      system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik,
-                      system.forceField, system.simulationBox, system.components, {}, fractionalMolecule,
-                      runningNetCharge, system.ewaldMoveChargeDerivative(fractionalMolecule));
-                });
-      // under 'omitInterInteractions' the handed-over charge is the framework's and stays fixed
-      if (!system.forceField.omitInterInteractions)
-        runningNetCharge += Interactions::scaledNetChargeDifference({}, fractionalMolecule);
+      MC_Moves::FractionalElectrostatics electrostatics({system, component, move}, Move::Timing::DeletionEwald);
+      RunningEnergy energyFourierDifference = electrostatics.step({}, fractionalMolecule);
 
       // Compute tail-correction energy difference for the retraced molecule (Brick-CFCMC-style aggregated accounting).
-      // Snapshot the committed effective type counts and thread them across the sequential sub-steps.
       time_begin = std::chrono::steady_clock::now();
-      std::vector<double> tailEffectiveCounts = system.effectiveNumberOfPseudoAtomsVDW;
-      std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups> tailGroupCounts =
-          system.fractionalPseudoAtomCountsPerGroup;
-      RunningEnergy tailEnergyDifferenceRetrace =
-          Interactions::computeInterMolecularTailEnergyDifferenceAggregated(
-              system.forceField, system.simulationBox, tailEffectiveCounts, tailGroupCounts, {}, fractionalMolecule) +
-          Interactions::computeFrameworkMoleculeTailEnergyDifference(
-              system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), {}, fractionalMolecule);
-      Interactions::updateEffectiveTypeCounts(tailEffectiveCounts, tailGroupCounts, {}, fractionalMolecule);
+      RunningEnergy tailEnergyDifferenceRetrace = system.tailEnergyDifference({}, fractionalMolecule);
       time_end = std::chrono::steady_clock::now();
       component.mc_moves_cputime[move][Move::Timing::DeletionTail] += (time_end - time_begin);
       system.mc_moves_cputime[move][Move::Timing::DeletionTail] += (time_end - time_begin);
@@ -543,9 +429,6 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
         atom.setScalingToInactiveFractional();
       }
       system.cellListAtomsMoved(fractionalMolecule);
-
-      // Save the state of the new fractional molecule
-      std::vector<Atom> savedFractionalMolecule(newFractionalMolecule.begin(), newFractionalMolecule.end());
 
       // Calculate new bin and lambda value
       std::size_t newBin =
@@ -579,7 +462,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
                 {
                   return Interactions::computeExternalFieldEnergyDifference(
                       system.hasExternalField, system.forceField, system.simulationBox,
-                      system.externalFieldInterpolationGrid, newFractionalMolecule, savedFractionalMolecule);
+                      system.externalFieldInterpolationGrid, newFractionalMolecule, oldNewFractionalMolecule);
                 });
       if (!externalFieldDifference.has_value())
       {
@@ -600,7 +483,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
                   return Interactions::computeFrameworkMoleculeEnergyDifference(
                       system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
                       system.frameworkCellList(), system.spanOfFrameworkAtoms(), newFractionalMolecule,
-                      savedFractionalMolecule);
+                      oldNewFractionalMolecule);
                 });
       if (!frameworkDifference.has_value())
       {
@@ -620,7 +503,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
                 {
                   return Interactions::computeInterMolecularEnergyDifference(
                       system.forceField, system.simulationBox, system.cellList(), system.spanOfMoleculeAtoms(), newFractionalMolecule,
-                      savedFractionalMolecule);
+                      oldNewFractionalMolecule);
                 });
       if (!moleculeDifference.has_value())
       {
@@ -633,29 +516,16 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
         return {std::nullopt, double3(0.0, 1.0, 0.0)};
       }
 
-      // Compute Ewald energy contribution for the new fractional molecule
-      RunningEnergy EwaldEnergyDifference = timed(
-          system, component, move, Move::Timing::DeletionEwald,
-          [&]
-          {
-            return Interactions::energyDifferenceEwaldFourier(
-                system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.trialEik, system.trialEik,
-                system.forceField, system.simulationBox, system.components, newFractionalMolecule,
-                savedFractionalMolecule, runningNetCharge, system.ewaldMoveChargeDerivative(newFractionalMolecule));
-          });
-      EwaldEnergyDifference += system.intraCoulombRescaleDifference(newFractionalMolecule, savedFractionalMolecule);
+      RunningEnergy EwaldEnergyDifference = electrostatics.step(newFractionalMolecule, oldNewFractionalMolecule);
+      EwaldEnergyDifference += system.intraCoulombRescaleDifference(newFractionalMolecule, oldNewFractionalMolecule);
 
-      // Compute tail-correction energy contribution for the new fractional molecule (threaded counts include step 1).
+      // Compute tail-correction energy contribution for the new fractional molecule (include the prior removal).
       RunningEnergy tailEnergyDifference =
           timed(system, component, move, Move::Timing::DeletionTail,
                 [&]
                 {
-                  return Interactions::computeInterMolecularTailEnergyDifferenceAggregated(
-                             system.forceField, system.simulationBox, tailEffectiveCounts, tailGroupCounts,
-                             newFractionalMolecule, savedFractionalMolecule) +
-                         Interactions::computeFrameworkMoleculeTailEnergyDifference(
-                             system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(),
-                             newFractionalMolecule, savedFractionalMolecule);
+                  return system.tailEnergyDifference(newFractionalMolecule, oldNewFractionalMolecule, {},
+                                                     oldFractionalMolecule);
                 });
 
       // Sum up all energy differences
@@ -669,53 +539,14 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
       // rescaled from 1 to scalingCoulomb(lambda_new) (its own field is unchanged), and the field on all remaining
       // molecules changes because the removed molecule disappears and because the newly chosen fractional molecule
       // is scaled down.
-      std::vector<double3> electricFieldNeighborDelta;
-      RunningEnergy polarizationDifference;
+      RunningEnergy polarizationDifference{};
       if (system.forceField.computePolarization)
       {
-        std::span<double3> fractionalStoredField =
-            system.spanElectricFieldOld(selectedComponent, indexFractionalMolecule);
-        RunningEnergy removedSelf = Interactions::computePolarizationEnergyDifference(
-            system.forceField, {}, fractionalStoredField, {}, oldFractionalMolecule);
-
-        std::span<double3> newFractionalStoredField = system.spanElectricFieldOld(selectedComponent, selectedMolecule);
-        removedSelf += Interactions::computePolarizationEnergyDifference(
-            system.forceField, newFractionalStoredField, newFractionalStoredField, newFractionalMolecule,
-            oldNewFractionalMolecule);
-
-        if (!system.forceField.omitInterPolarization)
+        polarizationDifference = timed(system, component, move, Move::Timing::DeletionPolarization, [&]
         {
-          electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
-
-          std::vector<double3> fractionalFieldNew(fractionalMolecule.size());
-          std::vector<double3> fractionalFieldOld(fractionalMolecule.size());
-          [[maybe_unused]] std::optional<RunningEnergy> e1 =
-              Interactions::computeInterMolecularPolarizationElectricFieldDifference(
-                  system.forceField, system.simulationBox, electricFieldNeighborDelta, fractionalFieldNew,
-                  fractionalFieldOld, system.spanOfMoleculeAtoms(), fractionalMolecule, oldFractionalMolecule);
-
-          std::vector<double3> newFractionalFieldNew(newFractionalMolecule.size());
-          std::vector<double3> newFractionalFieldOld(newFractionalMolecule.size());
-          [[maybe_unused]] std::optional<RunningEnergy> e2 =
-              Interactions::computeInterMolecularPolarizationElectricFieldDifference(
-                  system.forceField, system.simulationBox, electricFieldNeighborDelta, newFractionalFieldNew,
-                  newFractionalFieldOld, system.spanOfMoleculeAtoms(), newFractionalMolecule, savedFractionalMolecule);
-
-          std::span<Atom> allAtoms = system.spanOfMoleculeAtoms();
-          std::size_t fractionalOffset = static_cast<std::size_t>(fractionalMolecule.data() - allAtoms.data());
-          for (std::size_t k = 0; k < fractionalMolecule.size(); ++k)
-          {
-            electricFieldNeighborDelta[fractionalOffset + k] = double3(0.0, 0.0, 0.0);
-          }
-
-          polarizationDifference = removedSelf + Interactions::computePolarizationEnergyNeighborDifference(
-                                                     system.forceField, system.spanOfMoleculeElectricField(),
-                                                     electricFieldNeighborDelta, system.spanOfMoleculeAtoms());
-        }
-        else
-        {
-          polarizationDifference = removedSelf;
-        }
+          return electrostatics.deletionPolarization(
+              selectedComponent, indexFractionalMolecule, selectedMolecule, oldFractionalMolecule, oldNewFractionalMolecule);
+        });
       }
 
       // Compute acceptance probability
@@ -764,18 +595,8 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
       if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, samplingPacc))
       {
         // Accept the move and update Ewald sums
-        Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
+        electrostatics.accept();
         component.lambdaGC.setCurrentBin(newBin);
-
-        // Commit the field changes on the remaining molecules (the removed molecule's own entries were zeroed).
-        if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
-        {
-          std::span<double3> storedElectricField = system.spanOfMoleculeElectricField();
-          for (std::size_t i = 0; i < storedElectricField.size(); ++i)
-          {
-            storedElectricField[i] += electricFieldNeighborDelta[i];
-          }
-        }
 
         // Swap molecules (and their fields) to keep the fractional molecule at a fixed index
         system.swapMolecules(selectedComponent, selectedMolecule, indexFractionalMolecule);
@@ -821,13 +642,8 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
     std::span<Atom> molecule = system.spanOfMolecule(selectedComponent, indexFractionalMolecule);
 
     // Create trial positions with new lambda scaling
-    std::vector<Atom> trialPositions(molecule.begin(), molecule.end());
-    std::transform(molecule.begin(), molecule.end(), trialPositions.begin(),
-                   [&](Atom a)
-                   {
-                     a.setScaling(newLambda);
-                     return a;
-                   });
+    MC_Moves::LambdaTrialAtoms buffer;
+    auto trialPositions = buffer.prepare(molecule, newLambda);
 
     // Check if the trial positions are inside blocked pockets
     if (system.insideBlockedPockets(component, trialPositions))
@@ -895,66 +711,19 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
     }
 
     // Compute Ewald energy difference
-    time_begin = std::chrono::steady_clock::now();
-    RunningEnergy EwaldFourierDifference = Interactions::energyDifferenceEwaldFourier(
-        system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-        system.simulationBox, system.components, trialPositions, molecule, system.ewaldMoveNetCharge(),
-        system.ewaldMoveChargeDerivative(molecule));
-    EwaldFourierDifference += system.intraCoulombRescaleDifference(trialPositions, molecule);
-    time_end = std::chrono::steady_clock::now();
-    if (insertionDisabled || deletionDisabled)
-    {
-      component.mc_moves_cputime[Move::Types::WidomCBCFCMC][Move::Timing::Ewald] += (time_end - time_begin);
-      system.mc_moves_cputime[Move::Types::WidomCBCFCMC][Move::Timing::Ewald] += (time_end - time_begin);
-    }
-    else
-    {
-      component.mc_moves_cputime[move][Move::Timing::LambdaEwald] += (time_end - time_begin);
-      system.mc_moves_cputime[move][Move::Timing::LambdaEwald] += (time_end - time_begin);
-    }
+    MC_Moves::ElectrostaticTrial electrostatics;
+    const auto timer = insertionDisabled || deletionDisabled ? Move::Types::WidomCBCFCMC : move;
+    const auto electrostaticDifference =
+        electrostatics.timedRescale({system, component, timer}, trialPositions, molecule);
 
     // Compute tail-correction energy difference (Brick-CFCMC-style aggregated accounting)
-    [[maybe_unused]] RunningEnergy tailEnergyDifference = timed(
-        system, component, move, Move::Timing::LambdaTail,
-        [&]
-        {
-          return Interactions::computeInterMolecularTailEnergyDifferenceAggregated(
-                     system.forceField, system.simulationBox, system.effectiveNumberOfPseudoAtomsVDW,
-                     system.fractionalPseudoAtomCountsPerGroup, trialPositions, molecule) +
-                 Interactions::computeFrameworkMoleculeTailEnergyDifference(
-                     system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), trialPositions, molecule);
-        });
+    [[maybe_unused]] RunningEnergy tailEnergyDifference =
+        timed(system, component, move, Move::Timing::LambdaTail,
+              [&] { return system.tailEnergyDifference(trialPositions, molecule); });
 
     // Sum up all energy differences
     RunningEnergy energyDifference = externalFieldEnergyDifference.value() + frameworkEnergyDifference.value() +
-                                     interEnergyDifference.value() + EwaldFourierDifference + tailEnergyDifference;
-
-    // Polarization: changing lambda rescales the field the fractional molecule produces on the other molecules and
-    // rescales its own polarization coupling from scalingCoulomb(lambda_old) to scalingCoulomb(lambda_new) (the field
-    // it feels is unchanged because its position does not move).
-    std::vector<double3> electricFieldNeighborDelta;
-    if (system.forceField.computePolarization)
-    {
-      std::span<double3> fractionalStoredField =
-          system.spanElectricFieldOld(selectedComponent, indexFractionalMolecule);
-      energyDifference += Interactions::computePolarizationEnergyDifference(
-          system.forceField, fractionalStoredField, fractionalStoredField, trialPositions, molecule);
-    }
-    if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
-    {
-      electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
-
-      std::vector<double3> fractionalFieldNew(molecule.size());
-      std::vector<double3> fractionalFieldOld(molecule.size());
-      [[maybe_unused]] std::optional<RunningEnergy> e =
-          Interactions::computeInterMolecularPolarizationElectricFieldDifference(
-              system.forceField, system.simulationBox, electricFieldNeighborDelta, fractionalFieldNew,
-              fractionalFieldOld, system.spanOfMoleculeAtoms(), trialPositions, molecule);
-
-      energyDifference += Interactions::computePolarizationEnergyNeighborDifference(
-          system.forceField, system.spanOfMoleculeElectricField(), electricFieldNeighborDelta,
-          system.spanOfMoleculeAtoms());
-    }
+                                     interEnergyDifference.value() + electrostaticDifference + tailEnergyDifference;
 
     component.mc_moves_statistics.addConstructed(move, 2);
     if (widomForm) component.mc_moves_statistics.addConstructed(Move::Types::WidomCBCFCMC);
@@ -975,20 +744,10 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
     if (MC_Moves::acceptedWithBias(random.uniform(), tmmcBias, hopAcceptance.sampling))
     {
       // Accept the move and update Ewald sums
-      Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
+      electrostatics.accept(system);
       component.mc_moves_statistics.addAccepted(move, 2);
       if (widomForm) component.mc_moves_statistics.addAccepted(Move::Types::WidomCBCFCMC);
 
-      if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
-      {
-        std::span<double3> storedElectricField = system.spanOfMoleculeElectricField();
-        for (std::size_t i = 0; i < storedElectricField.size(); ++i)
-        {
-          storedElectricField[i] += electricFieldNeighborDelta[i];
-        }
-      }
-
-      // Update molecule positions with new scaling
       std::copy(trialPositions.begin(), trialPositions.end(), molecule.begin());
       system.cellListAtomsMoved(molecule);
       system.computeTailCorrectionCounts();

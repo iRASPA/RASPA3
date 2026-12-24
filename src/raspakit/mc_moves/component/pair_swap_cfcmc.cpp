@@ -25,21 +25,6 @@ import mc_moves_cputime;
 import mc_moves_acceptance;
 import scaling;
 
-// Accumulate the change of the inter-molecular electric field on every atom when 'oldAtoms' is replaced by 'newAtoms'
-// at fixed position (typically a charge-scaling / lambda change). Returns zero for the moved molecule's own
-// polarization because its position, and therefore the field acting on it, is unchanged.
-static void accumulateInterMolecularFieldDelta(System& system, std::span<const Atom> newAtoms,
-                                               std::span<const Atom> oldAtoms,
-                                               std::span<double3> electricFieldNeighborDelta)
-{
-  std::vector<double3> fieldNew(newAtoms.size());
-  std::vector<double3> fieldOld(oldAtoms.size());
-  [[maybe_unused]] std::optional<RunningEnergy> energy =
-      Interactions::computeInterMolecularPolarizationElectricFieldDifference(
-          system.forceField, system.simulationBox, electricFieldNeighborDelta, fieldNew, fieldOld,
-          system.spanOfMoleculeAtoms(), newAtoms, oldAtoms);
-}
-
 // The pair CFCMC move handles two molecules (one of each linked component) that share a single lambda.
 // Energy differences are computed sequentially, one molecule at a time: the first molecule is updated
 // in place before the difference of the second molecule is computed, so that the cross-interaction
@@ -86,6 +71,8 @@ static std::optional<RunningEnergy> computeNonEwaldEnergyDifference(System& syst
       system.forceField, system.simulationBox, moleculeAtomData, newAtoms, oldAtoms);
   if (!moleculeDifference.has_value()) return std::nullopt;
 
+  if (system.hasBondDipoles())
+    *moleculeDifference += system.bondDipoleRealDifference(newAtoms, oldAtoms, moleculeAtomData);
   return externalFieldDifference.value() + frameworkDifference.value() + moleculeDifference.value();
 }
 
@@ -402,106 +389,19 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairSwapMove_CFCMC(Ra
 
     componentA.mc_moves_statistics.addConstructed(move, 0);
 
-    std::vector<double3> electricFieldNeighborDelta;
-    std::vector<double3> trialElectricFieldA;
-    std::vector<double3> trialElectricFieldB;
+    std::span<double3> electricFieldNeighborDelta;
+    Interactions::TrialField trialElectricFieldA;
+    Interactions::TrialField trialElectricFieldB;
     RunningEnergy polarizationDifference;
     if (system.forceField.computePolarization)
     {
-      // Step 1: making each fractional molecule integer rescales its own polarization coupling from
-      // scalingCoulomb(lambda_old) to 1 (the field it feels is position-dependent only and unchanged).
-      std::span<double3> storedFieldA = system.spanElectricFieldOld(selectedComponent, indexFractionalA);
-      std::span<double3> storedFieldB = system.spanElectricFieldOld(componentB, indexFractionalB);
-      polarizationDifference =
-          Interactions::computePolarizationEnergyDifference(system.forceField, storedFieldA, storedFieldA,
-                                                            fractionalMoleculeA, oldFractionalMoleculeA) +
-          Interactions::computePolarizationEnergyDifference(system.forceField, storedFieldB, storedFieldB,
-                                                            fractionalMoleculeB, oldFractionalMoleculeB);
-
-      if (!system.forceField.omitInterPolarization)
-      {
-        electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
-
-        // Step 1: making each fractional molecule integer only changes the field it produces on the other molecules.
-        accumulateInterMolecularFieldDelta(system, fractionalMoleculeA, oldFractionalMoleculeA,
-                                           electricFieldNeighborDelta);
-        accumulateInterMolecularFieldDelta(system, fractionalMoleculeB, oldFractionalMoleculeB,
-                                           electricFieldNeighborDelta);
-
-        trialElectricFieldA.assign(trialMoleculeA.second.size(), double3(0.0, 0.0, 0.0));
-        trialElectricFieldB.assign(trialMoleculeB.second.size(), double3(0.0, 0.0, 0.0));
-
-        Interactions::computeFrameworkMoleculeElectricFieldDifference(
-            system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), trialElectricFieldA, {},
-            trialMoleculeA.second, {});
-        Interactions::computeEwaldFourierElectricFieldDifference(
-            system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik, system.storedEik,
-            system.trialEik, system.forceField, system.simulationBox, trialElectricFieldA, {}, trialMoleculeA.second,
-            {});
-
-        Interactions::computeFrameworkMoleculeElectricFieldDifference(
-            system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), trialElectricFieldB, {},
-            trialMoleculeB.second, {});
-        Interactions::computeEwaldFourierElectricFieldDifference(
-            system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik, system.storedEik,
-            system.trialEik, system.forceField, system.simulationBox, trialElectricFieldB, {}, trialMoleculeB.second,
-            {});
-
-        // Step 2: the new pair changes the field on the existing molecules, and the existing molecules (the
-        // fractional pair now integer among them) contribute the real-space part of the field the new pair
-        // feels; that field is stored with the inserted molecules, so it is accumulated into the trial fields.
-        [[maybe_unused]] std::optional<RunningEnergy> fieldOnA =
-            Interactions::computeInterMolecularPolarizationElectricFieldDifference(
-                system.forceField, system.simulationBox, electricFieldNeighborDelta, trialElectricFieldA,
-                std::span<double3>{}, system.spanOfMoleculeAtoms(), trialMoleculeA.second, {});
-        [[maybe_unused]] std::optional<RunningEnergy> fieldOnB =
-            Interactions::computeInterMolecularPolarizationElectricFieldDifference(
-                system.forceField, system.simulationBox, electricFieldNeighborDelta, trialElectricFieldB,
-                std::span<double3>{}, system.spanOfMoleculeAtoms(), trialMoleculeB.second, {});
-
-        std::vector<double3> fieldOnAfromB(trialMoleculeA.second.size());
-        std::vector<double3> fieldOnBfromA(trialMoleculeB.second.size());
-        [[maybe_unused]] std::optional<RunningEnergy> mutualEnergy =
-            Interactions::computeInterMolecularPolarizationElectricFieldDifference(
-                system.forceField, system.simulationBox, fieldOnAfromB, fieldOnBfromA, std::span<double3>{},
-                trialMoleculeA.second, trialMoleculeB.second, {});
-        for (std::size_t i = 0; i < trialElectricFieldA.size(); ++i) trialElectricFieldA[i] += fieldOnAfromB[i];
-        for (std::size_t i = 0; i < trialElectricFieldB.size(); ++i) trialElectricFieldB[i] += fieldOnBfromA[i];
-
-        polarizationDifference += Interactions::computePolarizationEnergyDifference(
-                                      system.forceField, trialElectricFieldA, {}, trialMoleculeA.second, {}) +
-                                  Interactions::computePolarizationEnergyDifference(
-                                      system.forceField, trialElectricFieldB, {}, trialMoleculeB.second, {});
-        polarizationDifference += Interactions::computePolarizationEnergyNeighborDifference(
-            system.forceField, system.spanOfMoleculeElectricField(), electricFieldNeighborDelta,
-            system.spanOfMoleculeAtoms());
-      }
-      else
-      {
-        trialElectricFieldA.assign(trialMoleculeA.second.size(), double3(0.0, 0.0, 0.0));
-        trialElectricFieldB.assign(trialMoleculeB.second.size(), double3(0.0, 0.0, 0.0));
-
-        Interactions::computeFrameworkMoleculeElectricFieldDifference(
-            system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), trialElectricFieldA, {},
-            trialMoleculeA.second, {});
-        Interactions::computeEwaldFourierElectricFieldDifference(
-            system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik, system.storedEik,
-            system.trialEik, system.forceField, system.simulationBox, trialElectricFieldA, {}, trialMoleculeA.second,
-            {});
-
-        Interactions::computeFrameworkMoleculeElectricFieldDifference(
-            system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), trialElectricFieldB, {},
-            trialMoleculeB.second, {});
-        Interactions::computeEwaldFourierElectricFieldDifference(
-            system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik, system.storedEik,
-            system.trialEik, system.forceField, system.simulationBox, trialElectricFieldB, {}, trialMoleculeB.second,
-            {});
-
-        polarizationDifference += Interactions::computePolarizationEnergyDifference(
-                                      system.forceField, trialElectricFieldA, {}, trialMoleculeA.second, {}) +
-                                  Interactions::computePolarizationEnergyDifference(
-                                      system.forceField, trialElectricFieldB, {}, trialMoleculeB.second, {});
-      }
+      const std::array insertions{
+          Interactions::FractionalInsertion{fractionalMoleculeA, oldFractionalMoleculeA,
+                                            trialMoleculeA.second, trialElectricFieldA},
+          Interactions::FractionalInsertion{fractionalMoleculeB, oldFractionalMoleculeB,
+                                            trialMoleculeB.second, trialElectricFieldB}};
+      polarizationDifference = Interactions::fractionalInsertionPolarization(system, insertions,
+                                                                              electricFieldNeighborDelta);
     }
 
     // Calculate acceptance probability. One factor beta*f*V per molecule of the pair: the box volume
@@ -541,19 +441,12 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairSwapMove_CFCMC(Ra
 
       lambda.setCurrentBin(newBin);
 
-      if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
-      {
-        std::span<double3> storedElectricField = system.spanOfMoleculeElectricField();
-        for (std::size_t i = 0; i < storedElectricField.size(); ++i)
-        {
-          storedElectricField[i] += electricFieldNeighborDelta[i];
-        }
-      }
+      Interactions::acceptFractionalField(system, electricFieldNeighborDelta);
 
       if (system.forceField.computePolarization)
       {
         system.insertMoleculePolarization(selectedComponent, trialMoleculeA.first, trialMoleculeA.second,
-                                          trialElectricFieldA);
+                                          trialElectricFieldA.values());
       }
       else
       {
@@ -564,7 +457,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairSwapMove_CFCMC(Ra
 
       if (system.forceField.computePolarization)
       {
-        system.insertMoleculePolarization(componentB, trialMoleculeB.first, trialMoleculeB.second, trialElectricFieldB);
+        system.insertMoleculePolarization(componentB, trialMoleculeB.first, trialMoleculeB.second, trialElectricFieldB.values());
       }
       else
       {
@@ -821,55 +714,16 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairSwapMove_CFCMC(Ra
 
     componentA.mc_moves_statistics.addConstructed(move, 1);
 
-    std::vector<double3> electricFieldNeighborDelta;
+    std::span<double3> electricFieldNeighborDelta;
     RunningEnergy polarizationDifference;
     if (system.forceField.computePolarization)
     {
-      // The removed pair loses its (lambda-scaled) self polarization energy; the newly chosen fractional pair's
-      // polarization coupling is rescaled from 1 to scalingCoulomb(lambda_new) (the fields they feel are unchanged).
-      std::span<double3> storedFieldFractionalA = system.spanElectricFieldOld(selectedComponent, indexFractionalA);
-      std::span<double3> storedFieldFractionalB = system.spanElectricFieldOld(componentB, indexFractionalB);
-      polarizationDifference = Interactions::computePolarizationEnergyDifference(
-                                   system.forceField, {}, storedFieldFractionalA, {}, oldFractionalMoleculeA) +
-                               Interactions::computePolarizationEnergyDifference(
-                                   system.forceField, {}, storedFieldFractionalB, {}, oldFractionalMoleculeB);
-
-      std::span<double3> storedFieldNewA = system.spanElectricFieldOld(selectedComponent, selectedMoleculeA);
-      std::span<double3> storedFieldNewB = system.spanElectricFieldOld(componentB, selectedMoleculeB);
-      polarizationDifference +=
-          Interactions::computePolarizationEnergyDifference(system.forceField, storedFieldNewA, storedFieldNewA,
-                                                            newFractionalMoleculeA, oldNewFractionalMoleculeA) +
-          Interactions::computePolarizationEnergyDifference(system.forceField, storedFieldNewB, storedFieldNewB,
-                                                            newFractionalMoleculeB, oldNewFractionalMoleculeB);
-
-      if (!system.forceField.omitInterPolarization)
-      {
-        electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
-        accumulateInterMolecularFieldDelta(system, fractionalMoleculeA, oldFractionalMoleculeA,
-                                           electricFieldNeighborDelta);
-        accumulateInterMolecularFieldDelta(system, fractionalMoleculeB, oldFractionalMoleculeB,
-                                           electricFieldNeighborDelta);
-        accumulateInterMolecularFieldDelta(system, newFractionalMoleculeA, oldNewFractionalMoleculeA,
-                                           electricFieldNeighborDelta);
-        accumulateInterMolecularFieldDelta(system, newFractionalMoleculeB, oldNewFractionalMoleculeB,
-                                           electricFieldNeighborDelta);
-
-        std::span<Atom> allAtoms = system.spanOfMoleculeAtoms();
-        std::size_t offsetFractionalA = static_cast<std::size_t>(fractionalMoleculeA.data() - allAtoms.data());
-        for (std::size_t k = 0; k < fractionalMoleculeA.size(); ++k)
-        {
-          electricFieldNeighborDelta[offsetFractionalA + k] = double3(0.0, 0.0, 0.0);
-        }
-        std::size_t offsetFractionalB = static_cast<std::size_t>(fractionalMoleculeB.data() - allAtoms.data());
-        for (std::size_t k = 0; k < fractionalMoleculeB.size(); ++k)
-        {
-          electricFieldNeighborDelta[offsetFractionalB + k] = double3(0.0, 0.0, 0.0);
-        }
-
-        polarizationDifference += Interactions::computePolarizationEnergyNeighborDifference(
-            system.forceField, system.spanOfMoleculeElectricField(), electricFieldNeighborDelta,
-            system.spanOfMoleculeAtoms());
-      }
+      const std::array removed{Interactions::FractionalRescaling{fractionalMoleculeA, oldFractionalMoleculeA},
+                               Interactions::FractionalRescaling{fractionalMoleculeB, oldFractionalMoleculeB}};
+      const std::array rescaled{Interactions::FractionalRescaling{newFractionalMoleculeA, oldNewFractionalMoleculeA},
+                                Interactions::FractionalRescaling{newFractionalMoleculeB, oldNewFractionalMoleculeB}};
+      polarizationDifference =
+          Interactions::fractionalRescalePolarization(system, rescaled, electricFieldNeighborDelta, removed);
     }
 
     // Calculate acceptance probability: exact reciprocal of the insertion prefactor.
@@ -902,14 +756,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairSwapMove_CFCMC(Ra
       Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
       lambda.setCurrentBin(newBin);
 
-      if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
-      {
-        std::span<double3> storedElectricField = system.spanOfMoleculeElectricField();
-        for (std::size_t i = 0; i < storedElectricField.size(); ++i)
-        {
-          storedElectricField[i] += electricFieldNeighborDelta[i];
-        }
-      }
+      Interactions::acceptFractionalField(system, electricFieldNeighborDelta);
 
       // component A: swap the new fractional molecule into the fractional slot and delete the old one
       system.swapMolecules(selectedComponent, selectedMoleculeA, indexFractionalA);
@@ -1044,30 +891,12 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairSwapMove_CFCMC(Ra
 
     componentA.mc_moves_statistics.addConstructed(move, 2);
 
-    std::vector<double3> electricFieldNeighborDelta;
+    std::span<double3> electricFieldNeighborDelta;
     if (system.forceField.computePolarization)
     {
-      // Changing lambda rescales the polarization coupling of both fractional molecules (the fields they feel are
-      // unchanged because their positions do not move).
-      std::span<double3> storedFieldA = system.spanElectricFieldOld(selectedComponent, indexFractionalA);
-      std::span<double3> storedFieldB = system.spanElectricFieldOld(componentB, indexFractionalB);
-      energyDifference += Interactions::computePolarizationEnergyDifference(
-                              system.forceField, storedFieldA, storedFieldA, fractionalMoleculeA,
-                              oldFractionalMoleculeA) +
-                          Interactions::computePolarizationEnergyDifference(
-                              system.forceField, storedFieldB, storedFieldB, fractionalMoleculeB,
-                              oldFractionalMoleculeB);
-    }
-    if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
-    {
-      electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
-      accumulateInterMolecularFieldDelta(system, fractionalMoleculeA, oldFractionalMoleculeA,
-                                         electricFieldNeighborDelta);
-      accumulateInterMolecularFieldDelta(system, fractionalMoleculeB, oldFractionalMoleculeB,
-                                         electricFieldNeighborDelta);
-      energyDifference += Interactions::computePolarizationEnergyNeighborDifference(
-          system.forceField, system.spanOfMoleculeElectricField(), electricFieldNeighborDelta,
-          system.spanOfMoleculeAtoms());
+      const std::array rescaled{Interactions::FractionalRescaling{fractionalMoleculeA, oldFractionalMoleculeA},
+                                Interactions::FractionalRescaling{fractionalMoleculeB, oldFractionalMoleculeB}};
+      energyDifference += Interactions::fractionalRescalePolarization(system, rescaled, electricFieldNeighborDelta);
     }
 
     const double biasTerm = lambda.biasFactor[newBin] - lambda.biasFactor[oldBin];
@@ -1079,14 +908,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairSwapMove_CFCMC(Ra
       Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
       componentA.mc_moves_statistics.addAccepted(move, 2);
 
-      if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
-      {
-        std::span<double3> storedElectricField = system.spanOfMoleculeElectricField();
-        for (std::size_t i = 0; i < storedElectricField.size(); ++i)
-        {
-          storedElectricField[i] += electricFieldNeighborDelta[i];
-        }
-      }
+      Interactions::acceptFractionalField(system, electricFieldNeighborDelta);
 
       system.cellListAtomsMoved(fractionalMoleculeA);
       system.cellListAtomsMoved(fractionalMoleculeB);
