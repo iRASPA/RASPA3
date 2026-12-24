@@ -59,7 +59,7 @@ void ThermodynamicIntegration::setup()
   {
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
-    if (!system.hasBondDipoles()) system.refusePolarizationWithMobileFramework("Thermodynamic integration");
+    InputReader::validateElectrostatics(system, InputReader::SimulationType::ThermodynamicIntegration);
 
     // every system carries its own fractional molecule, pinned at the fixed lambda
     system.setContainsTheFractionalMolecules(true);

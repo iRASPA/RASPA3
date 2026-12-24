@@ -131,6 +131,9 @@ export struct InputReader
     EnergyEvaluation = 16  ///< One-shot, non-mutating potential-energy evaluation.
   };
 
+  /// Shared by JSON validation and driver setup, including programmatic and restarted systems.
+  static void validateElectrostatics(const System& system, SimulationType driver, bool polymerization = false);
+
   /**
    * \brief Constructs an InputReader object by loading and parsing the specified input file.
    *

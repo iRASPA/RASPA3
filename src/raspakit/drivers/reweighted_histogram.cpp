@@ -225,8 +225,8 @@ static void validateReweightingTemplate(const System& system, std::span<const do
                       "temperatures)\n"));
     }
   }
-  if (system.framework && system.framework->hasMobileAtoms() && !system.hasBondDipoles())
-    throw std::runtime_error("[ReweightedHistogram]: mobile frameworks require BondDipoles\n");
+  if (system.framework && system.framework->hasMobileAtoms() && !system.hasBondDipoles() && !system.usesLivePolarization())
+    throw std::runtime_error("[ReweightedHistogram]: mobile frameworks require BondDipoles or Ewald polarization\n");
   // Volume moves make V a sampled variable: the (N, U) sample does not record it, the reduced potential lacks
   // beta P V - N ln V, and the bulk coexistence analysis would take one replica's final volume for all.
   for (const auto& [move, name] : {std::pair{Move::Types::VolumeChange, "VolumeMoveProbability"},
@@ -1148,7 +1148,7 @@ void ReweightedHistogram::setup()
       throw std::runtime_error(std::format("ReweightedHistogram: {}\n", reason.value()));
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
-    if (!system.hasBondDipoles()) system.refusePolarizationWithMobileFramework("The reweighted-histogram driver");
+    InputReader::validateElectrostatics(system, InputReader::SimulationType::ReweightedHistogram);
   }
 
   std::filesystem::create_directories("output");

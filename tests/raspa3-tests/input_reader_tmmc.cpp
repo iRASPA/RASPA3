@@ -27,6 +27,7 @@ import double3;
 import archive;
 import parallel_tempering_molecular_dynamics;
 import atom;
+import atom_dynamics;
 import ewald_structure_factor;
 import framework;
 import isotherm_bet;
@@ -1287,14 +1288,13 @@ TEST(INPUT_READER, cross_links_and_polymerization_reject_polarization)
   }
 }
 
-// The Gibbs transfers, the reactions and the bridging moves carry no polarization terms: with
-// 'ComputePolarization' they are refused by name, for a component move and for a system move alike.
-TEST(INPUT_READER, moves_without_polarization_terms_are_refused_with_polarization)
+TEST(INPUT_READER, gibbs_transfers_and_reactions_require_full_ewald_with_polarization)
 {
   TemporaryDirectory workspace = makeTmmcWorkspace();
   for (const bool systemMove : {false, true})
   {
     nlohmann::json input = readTMMCExample();
+    input["Systems"][0]["ChargeMethod"] = "None";
     input["Systems"][0]["ComputePolarization"] = true;
     if (systemMove)
     {
@@ -1546,9 +1546,33 @@ TEST(INPUT_READER, an_empty_per_system_list_is_rejected)
   EXPECT_THROW(InputReader reader(temporary.path().filename().string()), std::runtime_error);
 }
 
-// The molecular-dynamics integrator evaluates no external-field or polarization forces: an input that asks for
-// either with a molecular-dynamics simulation type is refused by name instead of running without those forces.
-TEST(INPUT_READER, molecular_dynamics_refuses_external_fields_and_polarization)
+TEST(INPUT_READER, charge_only_guest_polarization_requires_full_ewald)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  for (const auto* driver : {"MonteCarlo", "MolecularDynamics", "MolecularDynamicsSpatialDecomposition"})
+  {
+    SCOPED_TRACE(driver);
+    auto input = readNVTExample();
+    input["SimulationType"] = driver;
+    auto& box = input["Systems"][0];
+    box.erase("ComputeMSD");
+    box["ComputeRDF"] = true;
+    box["ComputePolarization"] = true;
+    box["UseEwaldGuestPolarization"] = true;
+    box["OmitInterPolarization"] = false;
+    box["ChargeMethod"] = "Ewald";
+    TemporaryInput valid(input, "charges", workspace.path());
+    InputReader reader(valid.path().filename().string());
+    ASSERT_FALSE(reader.systems.front().hasBondDipoles());
+    EXPECT_TRUE(reader.systems.front().forceField.useEwaldGuestPolarization);
+    box["ChargeMethod"] = "None";
+    TemporaryInput invalid(input, "no_ewald", workspace.path());
+    EXPECT_THROW(InputReader(invalid.path().filename().string()), std::runtime_error);
+  }
+}
+
+TEST(INPUT_READER, molecular_dynamics_refuses_external_fields)
 {
   TemporaryDirectory workspace = makeBoxMdWorkspace();
   ScopedCurrentPath currentPath(workspace.path());
@@ -1559,7 +1583,6 @@ TEST(INPUT_READER, molecular_dynamics_refuses_external_fields_and_polarization)
     std::string feature;
   };
   for (const Case& testCase : {Case{"MolecularDynamics", "ExternalField", "external field"},
-                               Case{"MolecularDynamics", "ComputePolarization", "polarization"},
                                Case{"ParallelTemperingMolecularDynamics", "ExternalField", "external field"}})
   {
     SCOPED_TRACE(testCase.simulationType + " " + testCase.key);
@@ -1997,6 +2020,99 @@ TEST(INPUT_READER_MD, parallel_tempering_replicas_take_the_state_point_of_their_
   const double muInternal = kT0 * std::log(coldReplica.pressure / kT0);
   EXPECT_NEAR(hotReplica.pressure, kT1 * std::exp(muInternal / kT1), 1.0e-9 * hotReplica.pressure);
   EXPECT_GT(std::abs(hotReplica.pressure - coldReplica.pressure), 1.0e-6 * coldReplica.pressure);
+}
+
+TEST(MD_PARALLEL_TEMPERING, dipoles_and_induction_survive_exchanges_and_integration)
+{
+  for (const int mode : {0, 1, 2})
+  {
+    SCOPED_TRACE(mode);
+    auto workspace = makeBoxMdWorkspace();
+    auto ff = nlohmann::json::parse(input_reader_fixtures::kBoxForceFieldJson);
+    ff["PseudoAtoms"][0]["polarizability"] = 0.8;
+    workspace.write("force_field.json", ff.dump());
+    auto probe = nlohmann::json::parse(molecule_fixtures::kMethaneJson);
+    probe["pseudoAtoms"] = nlohmann::json::array({{"CH4", {0.0, 0.0, -0.6}}, {"CH4", {0.0, 0.0, 0.6}}});
+    probe["BondDipoles"] = {{0, 1, 0.3}};
+    workspace.write("methane.json", probe.dump());
+    ScopedCurrentPath currentPath(workspace.path());
+    auto input = readNVTExample();
+    input["SimulationType"] = "ParallelTemperingMolecularDynamics";
+    input["NumberOfInitializationCycles"] = 0;
+    input["NumberOfEquilibrationCycles"] = 0;
+    input["NumberOfProductionCycles"] = 12;
+    input["ParallelTemperingSwapEvery"] = 2;
+    input["RandomSeed"] = 53;
+    auto& box = input["Systems"][0];
+    for (const char* key : {"ExternalTemperature", "ComputeMSD", "SampleMSDEvery", "WriteMSDEvery"}) box.erase(key);
+    box["ExternalTemperatures"] = {295.0, 305.0};
+    box["ChargeMethod"] = "Ewald";
+    box["ComputePolarization"] = mode != 0;
+    box["OmitInterPolarization"] = false;
+    box["UseEwaldGuestPolarization"] = mode == 2;
+    input["Components"][0]["CreateNumberOfMolecules"] = 12;
+    TemporaryInput file(input, "remd_dipoles", workspace.path());
+    InputReader reader(file.path().filename().string());
+    ParallelTemperingMolecularDynamics driver(reader);
+    ASSERT_EQ(driver.systems.size(), 2uz);
+    ASSERT_NO_THROW(driver.run());
+    EXPECT_GT(driver.swapAccepted, 0uz);
+    for (const auto& system : driver.systems)
+    {
+      ASSERT_TRUE(system.hasBondDipoles());
+      auto reference = system;
+      const auto full = reference.computeTotalEnergies();
+      EXPECT_NEAR(system.runningEnergies.potentialEnergy(), full.potentialEnergy(), 1.e-7);
+      EXPECT_NEAR(system.runningEnergies.polarization, full.polarization, 1.e-7);
+      if (mode) EXPECT_LT(full.polarization, 0.0);
+    }
+    // Check an accepted exchange directly, before any subsequent step or
+    // output can refresh stale forces, fields or structure factors.
+    RandomNumber random(83);
+    auto& a = driver.systems[0];
+    auto& b = driver.systems[1];
+    bool accepted = false;
+    for (int attempt = 0; attempt < 32 && !accepted; ++attempt)
+      accepted = MC_Moves::ParallelTemperingSwapMolecularDynamics(random, a, b).has_value();
+    ASSERT_TRUE(accepted);
+    for (auto& system : driver.systems)
+    {
+      auto reference = system;
+      reference.computeTotalEnergies();
+      EXPECT_EQ(system.storedEik, reference.storedEik);
+      const auto fields = system.spanOfMoleculeElectricField();
+      const auto expected = reference.spanOfMoleculeElectricField();
+      ASSERT_EQ(fields.size(), expected.size());
+      for (std::size_t i = 0; i < fields.size(); ++i)
+        EXPECT_NEAR((fields[i] - expected[i]).length(), 0.0, 1.e-8);
+      reference.precomputeTotalGradients();
+      const auto gradients = system.spanOfMoleculeDynamics();
+      for (std::size_t i = 0; i < gradients.size(); ++i)
+        EXPECT_NEAR((gradients[i].gradient - reference.spanOfMoleculeDynamics()[i].gradient).length(), 0.0, 1.e-8);
+    }
+  }
+}
+
+TEST(INPUT_READER_MD, programmatic_polarization_uses_the_same_driver_and_move_rules)
+{
+  auto workspace = makeBoxMdWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  auto input = readNVTExample();
+  input["Components"][0]["CreateNumberOfMolecules"] = 5;
+  TemporaryInput file(input, "polarization_validation", workspace.path());
+  InputReader reader(file.path().filename().string());
+  auto& system = reader.systems.front();
+  using enum InputReader::SimulationType;
+  system.forceField.computePolarization = true;
+  EXPECT_NO_THROW(InputReader::validateElectrostatics(system, MonteCarlo));
+  for (const auto driver : {MolecularDynamics, ParallelTemperingMolecularDynamics, MolecularDynamicsSpatialDecomposition})
+    EXPECT_THROW(InputReader::validateElectrostatics(system, driver), std::runtime_error);
+  system.components.front().mc_moves_probabilities.setProbability(Move::Types::Pivot, 1.0);
+  EXPECT_THROW(InputReader::validateElectrostatics(system, MonteCarlo), std::runtime_error);
+  system.components.front().mc_moves_probabilities.setProbability(Move::Types::Pivot, 0.0);
+  system.forceField.computePolarization = false;
+  system.forceField.useEwaldGuestPolarization = true;
+  EXPECT_THROW(InputReader::validateElectrostatics(system, MonteCarlo), std::runtime_error);
 }
 
 // The same for the replicas of replica-exchange molecular dynamics (the reservoir quantities its properties, such as

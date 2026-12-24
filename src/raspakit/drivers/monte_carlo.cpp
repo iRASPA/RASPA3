@@ -273,7 +273,7 @@ void MonteCarlo::setup()
     system.forceField.initializeEwaldParameters(system.simulationBox);
 
     // Bond-dipole trials use the current fixed and mobile framework sources.
-    if (!system.hasBondDipoles()) system.refusePolarizationWithMobileFramework("Monte Carlo");
+    InputReader::validateElectrostatics(system, InputReader::SimulationType::MonteCarlo);
 
     // The serial Gibbs swap shares one active fractional molecule between its boxes: on in the first box, off in
     // the others. Every other system (independent boxes with their own CFCMC moves, the conventional Gibbs swap

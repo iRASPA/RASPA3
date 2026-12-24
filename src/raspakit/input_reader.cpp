@@ -1194,6 +1194,55 @@ static void normalizeIntegerValues(nlohmann::basic_json<nlohmann::raspa_map>& no
   }
 }
 
+void InputReader::validateElectrostatics(const System& system, SimulationType driver, bool polymerization)
+{
+  using enum SimulationType;
+  const auto& ff = system.forceField;
+  // Validate live data as well as definitions. C++ callers can change the
+  // force field, move probabilities or topology after constructing a System.
+  system.validateBondDipoles();
+  const bool dynamics = driver == MolecularDynamics || driver == MolecularDynamicsSpatialDecomposition;
+  const bool mobilePolarization = dynamics || driver == EnergyEvaluation || driver == MonteCarlo ||
+      driver == MonteCarloTransitionMatrix || driver == ParallelTMMC || driver == ReweightedHistogram ||
+      driver == Minimization;
+  if (system.hasBondDipoles() && !mobilePolarization && driver != ParallelTempering &&
+      driver != ParallelTemperingMolecularDynamics && driver != ThermodynamicIntegration &&
+      driver != ParallelThermodynamicIntegration && driver != DynamicallyCorrectedTST &&
+      driver != DynamicallyCorrectedTSTFreeEnergy)
+    throw std::runtime_error("BondDipoles are unsupported by this simulation type");
+
+  if (!ff.computePolarization) return;
+  // Linked pairs would otherwise polarize each other at bond distance. Check
+  // the planned topology as well, before the first reaction creates a link.
+  const bool crossLinks = system.crossLinks.enabled() || !system.crossLinks.empty();
+  if (crossLinks || polymerization || driver == Polymerization || !system.polymerLinks.templates.empty() ||
+      !system.polymerLinks.empty())
+    throw std::runtime_error(std::format(
+        "ComputePolarization with '{}': polarization is not supported for bonds between molecules",
+        crossLinks ? "CrossLinkBonds" : "Polymerization"));
+  if (system.framework && system.framework->hasMobileAtoms() && (!mobilePolarization || !ff.usesEwaldFourier()))
+    throw std::runtime_error("Mobile framework polarization requires full Ewald and a driver supporting mobile sources");
+  if (ff.usesEwaldFourier()) return;
+  if (dynamics || driver == ParallelTemperingMolecularDynamics)
+    throw std::runtime_error("Molecular dynamics requires full Ewald for polarization forces");
+
+  // These moves use the full Ewald trial to update the induced energy and stored fields.
+  const auto check = [](const MCMoveProbabilities& moves, std::string_view owner)
+  {
+    using enum Move::Types;
+    for (const auto move : {SwapMultiTrialCBMC, ReinsertionMultiTrialCBMC, GibbsSwapMultiTrialCBMC, GibbsSwapCBMC,
+                            GibbsSwapCFCMC, GibbsSwapCBCFCMC, GibbsConventionalCFCMC, GibbsConventionalCBCFCMC,
+                            DoubleBridging, IntramolecularDoubleRebridging, Pivot, PivotCBMC, Crankshaft,
+                            ConcertedRotation, BeadDisplacement, BeadFlip, ReactionCBMC, ReactionCFCMC,
+                            ReactionCBCFCMC, ReactionConventionalCFCMC, ReactionConventionalCBCFCMC})
+      if (moves.getProbability(move) > 0.0)
+        throw std::runtime_error(std::format("{} enables the '{}' move, which does not support polarization "
+                                             "without full Ewald", owner, Move::moveNames[std::to_underlying(move)]));
+  };
+  for (const auto& component : system.components) check(component.mc_moves_probabilities, component.name);
+  check(system.mc_moves_probabilities, "System");
+}
+
 InputReader::InputReader(const std::string inputFile)
 {
   std::error_code pathError;
@@ -5361,72 +5410,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       }
 
       readCrossLinks(value, systems[systemId]);
-      // The bonds between molecules (cross-links, polymer bonds) exclude the non-bonded pair terms of the linked
-      // atoms, but not their contribution to the electric field of the induced-dipole model: a linked pair would
-      // polarize itself at bond distance.
-      if (systems[systemId].forceField.computePolarization &&
-          (systems[systemId].crossLinks.enabled() || value.contains("Polymerization")))
-      {
-        throw std::runtime_error(
-            std::format("[Input reader]: system {} combines 'ComputePolarization' with {}; the electric field of "
-                        "the induced-dipole model does not exclude the pairs a bond between molecules excludes, so "
-                        "polarization is not supported for bonds between molecules\n",
-                        systemId, systems[systemId].crossLinks.enabled() ? "'CrossLinkBonds'" : "'Polymerization'"));
-      }
+      validateElectrostatics(systems[systemId], simulationType, value.contains("Polymerization"));
       readPolymerization(value, systems[systemId], polymerizationSettings);
-
-      // Reject moves without an induced-energy and stored-field update.
-      if (systems[systemId].forceField.computePolarization)
-      {
-        const bool liveInduction =
-            systems[systemId].hasBondDipoles() &&
-            (simulationType == SimulationType::EnergyEvaluation || simulationType == SimulationType::MonteCarlo ||
-             simulationType == SimulationType::MonteCarloTransitionMatrix ||
-             simulationType == SimulationType::ParallelTMMC || simulationType == SimulationType::ReweightedHistogram ||
-             simulationType == SimulationType::MolecularDynamics ||
-             simulationType == SimulationType::MolecularDynamicsSpatialDecomposition ||
-             simulationType == SimulationType::Minimization);
-        if (!liveInduction && systems[systemId].framework && systems[systemId].framework->hasMobileAtoms())
-          throw std::runtime_error(std::format(
-              "[Input reader]: system {}: mobile framework polarization requires BondDipoles and "
-              "EnergyEvaluation, MonteCarlo, MonteCarloTransitionMatrix, ParallelTMMC, ReweightedHistogram, "
-              "MolecularDynamics, MolecularDynamicsSpatialDecomposition or Minimization",
-              systemId));
-        // Bond-dipole moves are checked against the supported set in System::validateBondDipoles.
-        if (!systems[systemId].hasBondDipoles())
-        {
-          for (const Component& component : systems[systemId].components)
-          {
-            for (const Move::Types moveType :
-                 {Move::Types::SwapMultiTrialCBMC, Move::Types::ReinsertionMultiTrialCBMC,
-                  Move::Types::GibbsSwapMultiTrialCBMC, Move::Types::GibbsSwapCBMC,
-                  Move::Types::GibbsSwapCFCMC, Move::Types::GibbsSwapCBCFCMC,
-                  Move::Types::GibbsConventionalCFCMC, Move::Types::GibbsConventionalCBCFCMC,
-                  Move::Types::DoubleBridging, Move::Types::IntramolecularDoubleRebridging,
-                  Move::Types::Pivot, Move::Types::PivotCBMC, Move::Types::Crankshaft,
-                  Move::Types::ConcertedRotation, Move::Types::BeadDisplacement, Move::Types::BeadFlip})
-            {
-              if (component.mc_moves_probabilities.getProbability(moveType) > 0.0)
-              {
-                throw std::runtime_error(std::format(
-                    "[Input reader]: component '{}' enables the '{}' move, which does not support polarization\n",
-                    component.name, Move::moveNames[std::to_underlying(moveType)]));
-              }
-            }
-          }
-          for (const Move::Types moveType :
-               {Move::Types::ReactionCBMC, Move::Types::ReactionCFCMC, Move::Types::ReactionCBCFCMC,
-                Move::Types::ReactionConventionalCFCMC, Move::Types::ReactionConventionalCBCFCMC})
-          {
-            if (systems[systemId].mc_moves_probabilities.getProbability(moveType) > 0.0)
-            {
-              throw std::runtime_error(
-                  std::format("[Input reader]: system {} enables the '{}' move, which does not support polarization\n",
-                              systemId, Move::moveNames[std::to_underlying(moveType)]));
-            }
-          }
-        }
-      }
 
       if (value.contains("ComputeEnergyHistogram") && value["ComputeEnergyHistogram"].is_boolean())
       {
@@ -7582,17 +7567,16 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     }
   }
 
-  // The force-based RDF takes the forces of the gradient routines, which evaluate no external-field and no
-  // polarization forces: with either, the Monte Carlo chain samples another potential than the estimator uses.
+  // The force-based estimator needs gradients of the full sampled potential.
   for (std::size_t systemId = 0; systemId < systems.size(); ++systemId)
   {
-    if (systems[systemId].propertyRadialDistributionFunction.has_value() &&
-        (systems[systemId].hasExternalField || systems[systemId].forceField.computePolarization))
+    const auto& box = systems[systemId];
+    if (box.propertyRadialDistributionFunction &&
+        (box.hasExternalField || (box.forceField.computePolarization && !box.forceField.usesEwaldFourier())))
     {
       throw std::runtime_error(std::format(
           "[Input reader]: 'ComputeRDF' (the force-based RDF) is not available with an external field or with "
-          "polarization (system {}): their forces are not evaluated; use 'ComputeConventionalRDF'\n",
-          systemId));
+          "polarization without full Ewald (system {}). Use 'ComputeConventionalRDF' instead.\n", systemId));
     }
     // And it needs the force along the free displacement of each site. A rigid group carries the total force of
     // its body, in which the constraint forces cancel; an atom held by a fixed bond length or angle outside a
@@ -7612,9 +7596,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     }
   }
 
-  // The molecular-dynamics integrator evaluates the pair, Ewald and intramolecular forces only: a system with an
-  // external field or with polarization would be integrated without those forces (and without their energies in the
-  // running energies), so the Monte Carlo simulation types are the ones that support them.
+  // Direct MD evaluates induction forces in the full Ewald gradient pass.
   if (simulationType == SimulationType::MolecularDynamics ||
       simulationType == SimulationType::ParallelTemperingMolecularDynamics)
   {
@@ -7631,7 +7613,6 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             driverName, feature, systemId));
       };
       if (systems[systemId].hasExternalField) reject("an external field");
-      if (systems[systemId].forceField.computePolarization && !systems[systemId].hasBondDipoles()) reject("polarization");
 
       // A CFCMC move needs its lambda walked, and these drivers make no such move during the dynamics: the
       // fractional molecule stayed at whatever lambda the initialization ended on, partly coupled for the whole
@@ -7687,20 +7668,15 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       throw std::runtime_error(
           std::format("[Input reader]: '{}' requires a 'dcTST' object in the system block\n", driverName));
     }
-    if (system.framework.has_value() && system.framework->hasMobileAtoms())
+    try
     {
-      throw std::runtime_error(std::format("[Input reader]: '{}' supports rigid frameworks only\n", driverName));
+      DcTSTMoves::validateSystem(system, taggedComponent, driverName, !freeEnergyDriver);
+    }
+    catch (const std::runtime_error& error)
+    {
+      throw std::runtime_error(std::format("[Input reader]: {}", error.what()));
     }
     const Component& tagged = system.components[taggedComponent];
-    // (the free-energy driver is Monte Carlo only: it samples semi-flexible molecules and polarization, which
-    // the trajectories of the transmission driver do not integrate; both were refused for either driver)
-    if (!freeEnergyDriver && tagged.isSemiFlexible())
-    {
-      throw std::runtime_error(
-          std::format("[Input reader]: '{}': the tagged component '{}' is semi-flexible, which "
-                      "is not supported (rigid or fully flexible molecules only)\n",
-                      driverName, tagged.name));
-    }
     if (system.numberOfMoleculesPerComponent[taggedComponent] == 0)
     {
       throw std::runtime_error(
@@ -7729,24 +7705,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     {
       throw std::runtime_error(std::format("[Input reader]: {}", error.what()));
     }
-    if (!freeEnergyDriver && system.forceField.computePolarization)
-    {
-      throw std::runtime_error(std::format("[Input reader]: '{}' does not support polarization\n", driverName));
-    }
-    // the trajectories are integrated without external-field forces (as in 'MolecularDynamics'), while the Monte
-    // Carlo stages would include the field
-    if (!freeEnergyDriver && system.hasExternalField)
-    {
-      throw std::runtime_error(
-          "[Input reader]: 'DynamicallyCorrectedTST' does not support an external field (the trajectories are "
-          "integrated without its forces)\n");
-    }
-    // the trajectories include the link forces, but the moves of the tagged molecule leave the link energy out
-    if (!system.crossLinks.empty() ||
-        system.mc_moves_probabilities.getProbability(Move::Types::CrossLinkFormationScission) > 0.0)
-    {
+    if (system.mc_moves_probabilities.getProbability(Move::Types::CrossLinkFormationScission) > 0.0)
       throw std::runtime_error(std::format("[Input reader]: '{}' does not support cross-links\n", driverName));
-    }
     if (!freeEnergyDriver && dctstSettings.trajectoryTermination == DcTSTSettings::TrajectoryTermination::Event &&
         !system.framework.has_value())
     {
@@ -7800,10 +7760,9 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                         "use 'SimulationType': 'MolecularDynamics' instead\n",
                         feature, systemId));
       };
-      if ((system.framework || system.numberOfFrameworkAtoms > 0) && !system.frameworkWithBondDipoles())
-        reject("a framework without BondDipoles");
+      if ((system.framework || system.numberOfFrameworkAtoms > 0) && !system.usesMeshFramework())
+        reject("a framework without BondDipoles or Ewald polarization");
       if (system.hasExternalField) reject("an external field");
-      if (system.forceField.computePolarization && !system.hasBondDipoles()) reject("polarization");
       if (!system.crossLinks.empty()) reject("cross-link bonds");
       if (molecularDynamicsHasParticleExchange(system.molecularDynamicsEnsemble))
       {
@@ -8067,21 +8026,6 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   for (std::size_t i = 0; i < systems.size(); ++i)
   {
     const auto& system = systems[i];
-    if (system.hasBondDipoles())
-    {
-      if (simulationType != SimulationType::MonteCarlo && simulationType != SimulationType::MonteCarloTransitionMatrix &&
-          simulationType != SimulationType::ParallelTMMC && simulationType != SimulationType::ReweightedHistogram &&
-          simulationType != SimulationType::EnergyEvaluation && simulationType != SimulationType::MolecularDynamics &&
-          simulationType != SimulationType::ThermodynamicIntegration &&
-          simulationType != SimulationType::ParallelThermodynamicIntegration &&
-          simulationType != SimulationType::Minimization &&
-          simulationType != SimulationType::MolecularDynamicsSpatialDecomposition)
-        throw std::runtime_error(
-            "BondDipoles supports Minimization, MonteCarlo, MonteCarloTransitionMatrix, ParallelTMMC, ReweightedHistogram, "
-            "MolecularDynamics, EnergyEvaluation, "
-            "ThermodynamicIntegration, ParallelThermodynamicIntegration and MolecularDynamicsSpatialDecomposition");
-      system.validateBondDipoles();
-    }
     if (system.usesMBX() && simulationType == SimulationType::Minimization)
       system.validateMBXMinimization();
     else if (system.usesMBX() && simulationType != SimulationType::EnergyEvaluation)

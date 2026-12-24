@@ -681,6 +681,7 @@ void MolecularDynamicsSpatialDecomposition::setup()
 
   for (std::size_t system_id{0}; System& system : systems)
   {
+    InputReader::validateElectrostatics(system, InputReader::SimulationType::MolecularDynamicsSpatialDecomposition);
     // FIXED terms are held with SHAKE/RATTLE: refuse what cannot be held before the first step
     system.requireSupportedDynamicsConstraints();
     std::string unsupportedFeature;

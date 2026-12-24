@@ -1852,19 +1852,6 @@ export struct System
             numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC[componentId] > 0uz);
   }
 
-  /// Guard drivers that use only the fixed framework field. MC drivers with
-  /// bond-dipole support update the mobile field separately and skip this guard.
-  void refusePolarizationWithMobileFramework(std::string_view driver) const
-  {
-    if (forceField.computePolarization && framework.has_value() && framework->hasMobileAtoms())
-    {
-      throw std::runtime_error(std::format(
-          "{} with 'ComputePolarization' is not supported with a flexible or mixed framework (its mobile atoms are "
-          "not part of the framework field)\n",
-          driver));
-    }
-  }
-
   void removeRedundantMoves();
   void rescaleMoveProbabilities();
   void determineSwappableComponents();

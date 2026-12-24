@@ -102,7 +102,7 @@ void ParallelThermodynamicIntegration::setup()
   {
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
-    if (!system.hasBondDipoles()) system.refusePolarizationWithMobileFramework("Parallel thermodynamic integration");
+    InputReader::validateElectrostatics(system, InputReader::SimulationType::ParallelThermodynamicIntegration);
 
     // every replica carries its own fractional molecule(s), pinned at its lambda
     system.setContainsTheFractionalMolecules(true);

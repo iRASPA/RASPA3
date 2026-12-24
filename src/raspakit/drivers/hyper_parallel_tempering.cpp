@@ -204,6 +204,7 @@ void HyperParallelTempering::setup()
   System::requireWithoutMBX(systems, "HyperParallelTempering");
   for (System& system : systems)
   {
+    InputReader::validateElectrostatics(system, InputReader::SimulationType::HyperParallelTempering);
     if (const std::optional<std::string> reason = system.timeCorrelationReplicaExchangeReason(systems.size() > 1))
       throw std::runtime_error(std::format("HyperParallelTempering: {}\n", reason.value()));
     system.forceField.initializeAutomaticCutOff(system.simulationBox);

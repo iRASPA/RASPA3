@@ -964,10 +964,7 @@ void MolecularDynamics::setup()
       throw std::runtime_error(
           "MolecularDynamics does not support an external field: the integrator evaluates no "
           "external-field forces");
-    if (system.forceField.computePolarization && !system.hasBondDipoles())
-      throw std::runtime_error(
-          "MolecularDynamics does not support polarization: the integrator evaluates no "
-          "polarization forces");
+    InputReader::validateElectrostatics(system, InputReader::SimulationType::MolecularDynamics);
     if (const std::optional<std::string> reason = system.molecularDynamicsEnsembleMismatchReason())
       throw std::runtime_error(std::format("MolecularDynamics can not run {}\n", reason.value()));
     if (const std::optional<std::string> reason = system.thermobarostatUnsupportedReason())

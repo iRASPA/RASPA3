@@ -1170,7 +1170,7 @@ void ParallelTMMC::setup()
   {
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
-    if (!system.hasBondDipoles()) system.refusePolarizationWithMobileFramework("Parallel TMMC");
+    InputReader::validateElectrostatics(system, InputReader::SimulationType::ParallelTMMC);
     // (the input reader refuses these; systems built in code are held here, as in the Monte Carlo driver)
     if (const std::optional<std::string> reason = system.timeCorrelationUnsupportedReason(true))
     {
