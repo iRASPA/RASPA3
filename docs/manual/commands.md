@@ -170,7 +170,8 @@ reported separately at the end of the simulation.
 
 -   `"SimulationType" : "MolecularDynamics"`\
     Runs the Molecular Dynamics engine. The ensemble must be specified
-    explicitly through the `"Ensemble"` key.
+    explicitly through the `"Ensemble"` key. Polarization requires full
+    Ewald electrostatics. Permanent bond dipoles are optional.
 
 -   `"SimulationType" : "MolecularDynamicsSpatialDecomposition"`\
     (aliases `"SpatialDecompositionMolecularDynamics"`, `"MolecularDynamicsSD"`)\
@@ -272,16 +273,15 @@ reported separately at the end of the simulation.
     `"NVE"`, `"NVT"`, `"NPT"` and `"NPTPR"` ensembles with bonded potentials
     and Lennard-Jones plus Coulomb interactions. Charge methods include
     Ewald, damped shifted-force, Wolf, modified shifted-force and zero-dipole.
-    Permanent bond dipoles require Ewald.
-    Direct induction is available for systems with permanent bond dipoles
-    and Ewald electrostatics. Set `"OmitInterPolarization": false` to
+    Permanent bond dipoles and direct induction each require full Ewald.
+    Charges alone can induce moments. Set `"OmitInterPolarization": false` to
     include real-space fields from other molecules in the box. Set
     `"UseEwaldGuestPolarization": true` to include their reciprocal field
     as well. This adds one mesh solve per step for the reaction forces
     when polarizable guests are present. On the GPU, the field neighbour
     lists use only charged sources and polarizable probes.
 
-    A rigid framework with `BondDipoles` supports fixed-cell GPU dynamics
+    A rigid framework with bond dipoles or polarization supports GPU dynamics
     in `"NVE"` and `"NVT"`. Select a GPU with `"PairDevice"` and use fully
     coupled guests, device-supported bonded terms and either plain
     Lennard-Jones (truncated or shifted) or no van der Waals interaction
@@ -290,7 +290,7 @@ reported separately at the end of the simulation.
     minimum-image pairs, so choose cutoffs within half the shortest
     perpendicular box width.
 
-    For a mobile framework with `BondDipoles`, use `"Resident": true`
+    For a mobile framework with bond dipoles or polarization, use `"Resident": true`
     with a GPU. You can mix `Fixed`, `Rigid` and `Flexible` groups in
     `"NVE"`, Nosé–Hoover `"NVT"`, isotropic `"NPT"` and flexible-cell
     `"NPTPR"`. At least one framework site must be mobile. To run without
@@ -342,7 +342,7 @@ reported separately at the end of the simulation.
     under shear, within a 128 MiB spectrum budget per system. Beyond
     those limits the GPU uses a separate mesh solve.
 
-    External fields, charge-only polarization, cross-link bonds,
+    External fields, cross-link bonds,
     CFCMC/fractional molecules, `"OmitInterInteractions"`,
     `"UseDualCutOff"`, the stress-fluctuation elastic constants and the
     particle-exchange ensembles (`"MuVT"`, `"MuPT"`, `"MuPTPR"`) are rejected
@@ -494,6 +494,14 @@ reported separately at the end of the simulation.
     internally into one replica per temperature, and every replica is
     integrated in its own thread with its own random-number stream and its
     own Nosé–Hoover chain at its own temperature.
+
+    With full Ewald electrostatics, replicas can contain permanent bond
+    dipoles on guest molecules and on a fixed framework. Induction works
+    with or without permanent dipoles. Set `"ComputePolarization": true`
+    to enable it and `"UseEwaldGuestPolarization": true` to include the
+    reciprocal guest field. All replicas use the same molecular topology
+    and bond moments. After an accepted exchange RASPA rebuilds the fields,
+    structure factors and forces before continuing the integration.
 
     As in `"MolecularDynamics"`, the pre-initialization and initialization
     stages are Monte Carlo cycles that relax the initial configuration; the
@@ -1047,6 +1055,14 @@ reported separately at the end of the simulation.
     are computed by the companion driver `"DynamicallyCorrectedTST"`, which
     reads this run's JSON through `"FreeEnergyInput"`.
 
+    Both dcTST drivers support direct induction from charges and optional
+    permanent bond dipoles in a box or a rigid framework. Use the same
+    electrostatic settings for both stages. With `"ComputePolarization": true`,
+    set `"OmitInterPolarization": false` for real-space guest fields or
+    `"UseEwaldGuestPolarization": true` for real and reciprocal guest fields.
+    The tagged translations and CBMC reinsertions include the change in
+    induction energy of all affected molecules in the acceptance probability.
+
     The reaction coordinate is the position of the reaction bead of a molecule
     (the component's `"StartingBead"`; for chains the second bead is usually
     the best choice) projected on the barrier normal; the barrier is a plane
@@ -1147,6 +1163,11 @@ reported separately at the end of the simulation.
     cages around the two cages of the hop and per component. Without
     `"FreeEnergyInput"` or `"BarrierProbability"` only the transmission
     coefficients are reported.
+
+    Polarized transmission trajectories require full Ewald electrostatics.
+    The integrator includes induction forces in both directions of each
+    trajectory pair. Set `"TrajectoryThermostat": "None"` to check energy
+    conservation. External fields and mobile frameworks are unsupported.
 
     The reaction coordinate and the barrier geometry are the same as for
     the free-energy driver (copy the `"dcTST"` geometry keys). Cages are
@@ -2042,8 +2063,9 @@ reported separately at the end of the simulation.
     For `"MolecularDynamicsSpatialDecomposition"`: the order of the cardinal
     B-spline used to assign charges to the mesh and to interpolate the
     potential back (3–7; higher is more accurate per mesh point and costs
-    order\f$^3\f$ mesh operations per atom). Bond dipoles require order 4
-    or higher to keep forces continuous across mesh planes. Default: `5`.
+    order\f$^3\f$ mesh operations per atom). Permanent bond dipoles,
+    reciprocal guest polarization and polarized mobile frameworks require
+    order 4 or higher for continuous forces across mesh planes. Default: `5`.
 
 -   `"DomainGrid" : [integer, integer, integer]`\
     For `"MolecularDynamicsSpatialDecomposition"`: the sub-domain grid
@@ -2379,8 +2401,9 @@ reported separately at the end of the simulation.
     interactions with it. Their periodic images remain in the Ewald sum.
     A mobile framework requires full intermolecular interactions. With
     `"ComputePolarization": true`, use `EnergyEvaluation`, `MonteCarlo`,
-    `MonteCarloTransitionMatrix`, `MolecularDynamics` or `Minimization`.
-    The current framework charges and dipoles polarize
+    `MonteCarloTransitionMatrix`, `ParallelTMMC`, `ReweightedHistogram`,
+    `MolecularDynamics`, `MolecularDynamicsSpatialDecomposition` or
+    `Minimization` with full Ewald. The current framework charges and dipoles polarize
     guest sites in both real and reciprocal space. The forces on mobile
     endpoints include the response to the induced guest moments.
     The Ewald requirements and restrictions for molecular bond dipoles below
@@ -2597,10 +2620,10 @@ See the [GPU mutual induction inputs](../mbx-cbmc-block.md#gpu-mutual-induction)
     flexible adsorbates are supported in a rigid or flexible framework. Use
     `"HybridMCMoveNumberOfSteps"` to set the number of MD steps. The
     acceptance test uses the exact Hamiltonian at both endpoints. With
-    bond dipoles, both the direct integrator and the spatial-decomposition
+    full Ewald, both the direct integrator and the spatial-decomposition
     force engine include induction forces when polarization is enabled.
-    External fields and charge-only polarization enter the acceptance
-    test through the endpoint energies. The centre-of-mass
+    External fields enter the acceptance test through the endpoint energies.
+    The centre-of-mass
     velocity is removed only when the total momentum is conserved along the
     trajectory (no rigid framework and no external field).
 
@@ -3297,12 +3320,13 @@ The function is the average of the force sum over the average number of pairs,
 a sample without a pair of the two types adds to neither, and where the number
 of molecules or the volume fluctuates a sample counts by its pairs. Under a
 biased walk (CFCMC) every sample carries the weight of its configuration. The
-gradient routines evaluate no external-field and no polarization forces, so
-`"ComputeRDF"` is refused with an external field or with polarization; use the
-conventional RDF there. It is also refused for a molecule with fixed bond lengths
-or angles outside a rigid group: the constraint forces are not part of the forces
-the estimator uses (a rigid group carries the total force of its body, in which
-they cancel). A restart file with a force-based RDF written by an
+force-based estimator includes induction forces when polarization is enabled
+with full Ewald. Monte Carlo recomputes the forces at sampling time. Molecular
+dynamics reuses the current gradients. Use `"ComputeConventionalRDF"` with
+external fields or polarization without full Ewald. Fixed bond lengths or
+angles outside a rigid group also require the conventional estimator because
+the force-based estimator lacks the individual constraint forces.
+A restart file with a force-based RDF written by an
 older version cannot be continued.
 
 -   `"SampleRDFEvery" : integer`\
@@ -3677,7 +3701,10 @@ system. `"ChargeMethod"` is set per system.
     (the electric field at the molecule atoms is needed), so framework
     interpolation grids requested with `"UseInterpolationGrids"` are not
     created. Set the `polarizability` of each responding pseudo-atom in the
-    force field. Neutral sites can also respond to the field.
+    force field. Neutral sites can also respond to the field. Permanent
+    bond dipoles are optional. Molecular dynamics with polarization
+    requires full Ewald electrostatics. In a box without a framework,
+    enable guest sources using one of the two options below.
 
 -   `"OmitInterPolarization" : boolean`\
     Default `true`. With `"ComputePolarization": true`, the default uses only
@@ -3693,12 +3720,22 @@ system. `"ChargeMethod"` is set per system.
     in the home cell and retains their periodic images. Induced moments
     do not act as sources. This option enables guest polarization by
     default and conflicts with an explicit `"OmitInterPolarization": true`.
-    It requires bond dipoles on a guest or framework, full Ewald
-    electrostatics and intermolecular interactions. Spatially decomposed
-    dynamics supports this option for fully coupled guests in a box
-    and for GPU dynamics with a dipolar framework. Mobile frameworks
+    It requires full Ewald electrostatics and intermolecular interactions.
+    Spatially decomposed dynamics supports this option for fully coupled
+    guests in a box and for GPU dynamics with a framework. Mobile frameworks
     can mix fixed sites, rigid groups and flexible sites in both fixed
     and variable cells with resident integration.
+
+    For a periodic box of polarizable molecules with atomic charges,
+    these system options include the full guest field.
+
+    ```json
+    {
+      "ChargeMethod": "Ewald",
+      "ComputePolarization": true,
+      "UseEwaldGuestPolarization": true
+    }
+    ```
 
 -   `"ChargeMethod" : string`\
     Sets the method used for the electrostatics:
@@ -3963,7 +4000,8 @@ not improved by it.
     ParallelTMMC and WHAM support conventional, CBMC, CFCMC and CB/CFCMC
     swaps for one adsorbate in a box or a rigid, flexible or mixed framework,
     including polarization. The guest, the framework or both may carry dipoles.
-    For mobile frameworks, use a single dipolar system template and set
+    For mobile frameworks, use a single system template with permanent
+    bond dipoles or Ewald polarization and set
     `HybridMCProbability` above zero to sample the host. Accepted replica
     exchanges move the mobile atoms and rigid groups with their guests.
     Fixed atoms stay in place. Replica exchange requires matching dipole
@@ -4018,15 +4056,14 @@ not improved by it.
     `"OmitInterPolarization": false` to include guest sources. Direct
     induction supports energy evaluation, molecular dynamics, molecular
     pressure, minimization, static elastic constants and phonons for a box
-    or a rigid, flexible or mixed framework with bond dipoles.
-    Spatially decomposed dynamics supports fully
-    coupled guests in a periodic box and, on GPUs, with a dipolar
-    framework. Isotropic NPT requires all framework sites to be mobile.
-    Mobile sites require resident integration
-    and full Ewald guest polarization, including for moving rigid groups.
+    or a rigid, flexible or mixed framework. Spatially decomposed dynamics
+    supports fully coupled guests in a periodic box and, on GPUs, with a
+    framework. Mobile framework sites require resident integration.
+    The guest field can be omitted, limited to real space or evaluated
+    with full Ewald.
 
     Polarized Monte Carlo supports boxes and rigid, flexible or mixed
-    frameworks with bond dipoles on guests or the framework. Hybrid MC
+    frameworks. Guest and framework bond dipoles are optional. Hybrid MC
     propagates mobile host atoms and rigid groups with the direct integrator.
     Guest moves reuse the current host structure factor until the framework
     changes. Polarized Monte Carlo supports
@@ -4051,10 +4088,19 @@ not improved by it.
     combines the field changes of all molecules in a trial before
     evaluating the polarization energy. Only accepted moves update
     the stored fields.
-    Ordinary temperature exchanges support bond dipoles. Solute tempering
-    (REST2) does not scale bond dipoles, so RASPA rejects this combination.
-    The dynamically corrected transition state theory drivers (dcTST and
-    dcTST free energy), SmartMC and MBX also exclude bond dipoles.
+
+    Ordinary temperature exchanges and solute tempering (REST2) support
+    permanent bond dipoles and polarization. In `ParallelTempering`,
+    use `SoluteTemperingComponent` and `SoluteTemperingTemperatures`
+    to select the solute and its effective temperatures. Each replica scales
+    solute charges and permanent bond moments by $\sqrt{T/T_\mathrm{eff}}$.
+    Polarizabilities stay fixed. The exchange energy includes the change
+    in the electric field at every polarizable guest site, including solvent sites.
+    REST2 requires a bulk system or a fixed framework.
+
+    Single-molecule and collective SmartMC moves support bond dipoles
+    and polarization. Both dcTST drivers support bond dipoles on molecules
+    and rigid frameworks. MBX remains incompatible with bond dipoles.
 
     See the [benchmark and validation guide](bond_dipole_benchmarks.md)
     for charge-only controls, memory measurements, restart checks and GPU timings.
@@ -4679,7 +4725,7 @@ molecules; do not combine it with insertion/deletion moves.
     set against the mean weight of the old molecule and $M-1$ reference grows,
     $\mathrm{acc} = \min(1, \bar W_\mathrm{new}/\bar W_\mathrm{old})$. The
     acceptance per attempt approaches one for large $M$; with $M=1$ the move is
-    the plain `CBMC` reinsertion. Polarization requires bond dipoles.
+    the plain `CBMC` reinsertion. Polarization requires full Ewald.
 
 -   `"NumberOfTrialMolecules" : integer`\
     The number of complete trial molecules $M$ (default 10) grown by the
@@ -4728,7 +4774,7 @@ molecules; do not combine it with insertion/deletion moves.
     (default 0.2) of the attempts draws the angle uniformly from
     $[-\pi, \pi]$; the remainder uses an adaptive window tuned towards a 50%
     acceptance ratio.
-    Polarization requires bond dipoles for this move.
+    Polarization requires full Ewald for this move.
 
 -   `"PivotCBMCProbability" : floating-point-number`\
     The relative probability of a configurational-bias pivot move for
@@ -4752,7 +4798,7 @@ molecules; do not combine it with insertion/deletion moves.
     draws the trial angles uniformly from $[-\pi, \pi]$; the remainder draws
     them from an adaptive window tuned towards a 50% acceptance ratio. With
     one trial angle the move is identical to the plain pivot.
-    Polarization requires bond dipoles for this move.
+    Polarization requires full Ewald for this move.
 
 -   `"CrankshaftProbability" : floating-point-number`\
     The relative probability of a crankshaft move for flexible molecules. A
@@ -4764,7 +4810,7 @@ molecules; do not combine it with insertion/deletion moves.
     segments of flexible rings. A fraction `"CrankshaftRandomizationFraction"`
     (default 0.2) of the attempts draws the angle uniformly from
     $[-\pi, \pi]$.
-    Polarization requires bond dipoles for this move.
+    Polarization requires full Ewald for this move.
 
 -   `"ConcertedRotationProbability" : floating-point-number`\
     The relative probability of a concerted-rotation (ConRot) move (Dodd,
@@ -4793,7 +4839,7 @@ molecules; do not combine it with insertion/deletion moves.
     `"ConcertedRotationRandomizationFraction"` (default 0.2) of the attempts
     draws the driver angle uniformly from $[-\pi, \pi]$; the remainder uses
     an adaptive window.
-    Polarization requires bond dipoles for this move.
+    Polarization requires full Ewald for this move.
 
 -   `"BeadDisplacementProbability" : floating-point-number`\
     The relative probability of a single-bead displacement for flexible
@@ -4807,7 +4853,7 @@ molecules; do not combine it with insertion/deletion moves.
     fragment of more than one atom and beads that take part in a `FIXED` bond
     or a `FIXED`/`RIGID` bend or torsion are never chosen; a molecule without a
     displaceable bead rejects the move.
-    Polarization requires bond dipoles for this move.
+    Polarization requires full Ewald for this move.
 
 -   `"BeadFlipProbability" : floating-point-number`\
     The relative probability of a bead flip for flexible molecules: a
@@ -4826,7 +4872,7 @@ molecules; do not combine it with insertion/deletion moves.
     (default 0.2) of the attempts randomizes the rotation completely (angle
     uniform on $[-\pi, \pi]$, or a uniformly random direction on the sphere
     for a terminal bead); the remainder uses an adaptive angle window.
-    Polarization requires bond dipoles for this move.
+    Polarization requires full Ewald for this move.
 
 -   `"DoubleBridgingProbability" : floating-point-number`\
     The relative probability of a double-bridging (DB) move (Karayiannis,
@@ -4855,7 +4901,7 @@ molecules; do not combine it with insertion/deletion moves.
     molecules of the component and a backbone of at least seven units.
     With bond dipoles, RASPA evaluates both chains together so that each
     dipole interacts with the correct partner after the tail exchange.
-    Polarization requires bond dipoles for this move.
+    Polarization requires full Ewald for this move.
 
 -   `"IntramolecularDoubleRebridgingProbability" : floating-point-number`\
     The relative probability of an intramolecular double rebridging (IDR)
@@ -4884,7 +4930,7 @@ molecules; do not combine it with insertion/deletion moves.
     and bends). Requires a backbone of at least twelve units. Bond dipoles
     retain the endpoint order given in the molecule definition, so reversing
     a segment can change its dipole field even when all charge positions
-    stay the same. Polarization requires bond dipoles for this move.
+    stay the same. Polarization requires full Ewald for this move.
 
     All moves that change the internal geometry without CBMC (bead
     displacement, bead flip, crankshaft, concerted rotation, double bridging
@@ -4931,7 +4977,7 @@ molecules; do not combine it with insertion/deletion moves.
     \bar W_\mathrm{new}/W^\mathrm{IG})$ and
     $\mathrm{acc}_\mathrm{del} = \min(1, N/(\beta f V) \cdot
     W^\mathrm{IG}/\bar W_\mathrm{old})$. With $M=1$ the move is the plain
-    `CBMC` swap. TMMC-aware. Polarization requires bond dipoles.
+    `CBMC` swap. TMMC-aware. Polarization requires full Ewald.
 
 -   `"CFCMC_SwapProbability" : floating-point-number`\
     The relative probability of an insertion or deletion move via the `CFCMC`
@@ -4954,7 +5000,7 @@ molecules; do not combine it with insertion/deletion moves.
     molecules are grown into the box without it. Each box includes its own
     Ewald Fourier, tail, bond-dipole and polarization changes in the weights.
     The acceptance is the ratio of the mean weights times
-    $N_B V_A / ((N_A+1) V_B)$. Polarization requires bond dipoles in both boxes.
+    $N_B V_A / ((N_A+1) V_B)$. Polarization requires full Ewald in both boxes.
 
 -   `"GibbsSwapCFCMCProbability" : floating-point-number`\
     The relative probability of a Gibbs swap move using the `CFCMC` scheme.

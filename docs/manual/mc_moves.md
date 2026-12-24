@@ -425,11 +425,13 @@ Steps:
 - accept or reject including the Hastings correction for the asymmetric
   proposal.
 
-The drift force contains external-field, framework, intermolecular real-space,
-and reciprocal-Ewald force contributions. Polarization force is intentionally
-excluded from \f$\mathbf F_\mathbf{o}\f$ and \f$\mathbf F_\mathbf{n}\f$; the exact
-polarization **energy** change remains in \f$\Delta U\f$, so the
-Metropolis-Hastings rule remains valid.
+The forward and reverse drifts use the framework, intermolecular and
+reciprocal Ewald forces at their respective configurations. They include
+permanent bond dipoles and polarization when enabled. The electric field
+at a neighboring guest can change even when its position stays fixed.
+With `UseEwaldGuestPolarization`, the reaction force includes the reciprocal
+contribution of these induced moments. Only an accepted trial updates the
+stored fields and structure factors.
 
 Acceptance rule:
 
@@ -492,8 +494,8 @@ Steps:
   \f$\boldsymbol{\tau}_\mathbf{n}\f$ in the trial configuration,
 - accept or reject including the Hastings correction for the asymmetric proposal.
 
-Polarization torques are omitted from the drift (as for translation smart MC);
-polarization energy still enters \f$\Delta U\f$.
+The torque includes the orientation dependence of permanent bond dipoles
+and the polarization response at each end of the move.
 
 Acceptance rule:
 
@@ -563,9 +565,9 @@ Steps:
 
 Because the translational and rotational noises are independent, the proposal
 ratio factorizes and the log-bias is simply the sum of the translational and
-rotational terms. Polarization forces and torques are omitted from the drift
-(as for the separate smart MC moves); polarization energy still enters
-\f$\Delta U\f$.
+rotational terms. With polarization enabled, both the forward and reverse
+drifts include the induction force and torque. The change in induction
+energy enters \f$\Delta U\f$.
 
 Acceptance rule:
 
@@ -753,8 +755,8 @@ Acceptance rule:
 All reciprocal-Ewald energies in both sets are differences relative to the
 current configuration (so the old molecule itself carries no Ewald factor).
 With \f$M=1\f$ the move is identical to the CBMC reinsertion. The move uses
-the multiple-first-bead scheme of Esselink et al. for the first bead, and does
-not support polarization.
+the multiple-first-bead scheme of Esselink et al. for the first bead.
+Polarization requires full Ewald electrostatics.
 
 Useful for: the same systems as the CBMC reinsertion, when a very high
 acceptance per attempt is wanted (e.g. many grows run in parallel on an
@@ -1050,7 +1052,7 @@ with
 Trials that overlap carry zero weight but still count in the \f$1/M\f$
 normalization. With \f$M=1\f$ the move is identical to the CBMC swap. The
 move is TMMC-aware (the macrostate transition matrix is updated with the
-unbiased acceptance probability) and does not support polarization.
+unbiased acceptance probability). Polarization requires full Ewald electrostatics.
 
 Useful for: GCMC of molecules whose single-trial insertion acceptance is very
 low (dense phases, bulky or branched molecules in tight pores), and as the
@@ -2133,9 +2135,9 @@ Steps:
   frame, and an external field exerts a net force, so in both cases the
   adsorbate COM momentum is left intact,
 - integrate Newton's equations of motion (velocity Verlet, NVE) for the chosen
-  number of MD steps. The forces along the trajectory are the pair, Ewald,
-  bonded and cross-link terms; external-field and polarization forces are
-  omitted, so with those terms the trajectory is a surrogate proposal,
+  number of MD steps. The trajectory includes pair, Ewald and bonded forces
+  and, with full Ewald, the forces from direct induction when enabled.
+  External fields enter only the endpoint energies,
 - accept or reject on the exact Hamiltonian
   \f$H = U + K\f$, with \f$U\f$ the full energy of the configuration
   (external field, polarization and tail corrections included).
@@ -2188,10 +2190,9 @@ Steps:
   Metropolis rule (the product over molecules of the single-molecule bias
   factors).
 
-As for the single-molecule smart move, polarization forces are not included in
-the drift vectors. Polarization baselines remain in the maintained energy
-bookkeeping; the proposal asymmetry is corrected using the deterministic
-non-polarization forces actually used to generate it.
+The collective drifts use full-system gradients including permanent dipoles
+and polarization when enabled. Rejection restores the original electric
+fields and Ewald structure factors.
 
 Acceptance rule:
 
@@ -2412,7 +2413,7 @@ Acceptance rule (transfer from box \f$B\f$ to box \f$A\f$):
 \f]
 
 With \f$M=1\f$ the move is identical to the Gibbs swap (CBMC). The move is
-TMMC-aware and does not support polarization.
+TMMC-aware. Polarization requires full Ewald electrostatics in both boxes.
 
 Useful for: Gibbs-ensemble phase equilibria of molecules whose transfer
 acceptance is very low (dense liquids, long or branched chains).
@@ -3127,12 +3128,14 @@ volume \f$q_i\f$):
    \prod_i \left(q_i V\right)^{\nu_i}\,
    \prod_i \frac{N_i!}{(N_i + \nu_i)!}\;
    \frac{\prod_\text{products} W(\mathbf{n})/W^\text{IG}}{\prod_\text{reactants} W(\mathbf{o})/W^\text{IG}}\;
-   e^{-\beta(\Delta U_\mathrm{Ewald}+\Delta U_\mathrm{tail})}\right)
+   e^{-\beta(\Delta U_\mathrm{Ewald}+\Delta U_\mathrm{tail}+\Delta U_\mathrm{pol})}\right)
 \f]
 
-The displayed correction contains the charged-group reciprocal-Ewald and group
-tail differences outside the nested CBMC weights. No polarization correction
-is evaluated on this reaction path.
+The correction outside the nested CBMC weights includes the reciprocal
+Ewald and tail differences for the entire group. With polarization enabled,
+the move also evaluates the change in induction energy for the combined
+replacement and commits the updated fields on acceptance. This requires
+full Ewald electrostatics.
 
 Useful for: chemical equilibria (e.g. ammonia synthesis, esterification,
 propene metathesis) in bulk phases and inside nanoporous catalysts, including
