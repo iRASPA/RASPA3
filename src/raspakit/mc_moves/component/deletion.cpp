@@ -24,9 +24,8 @@ import forcefield;
 import transition_matrix;
 import interactions_framework_molecule;
 import interactions_intermolecular;
-import interactions_ewald;
 import interactions_external_field;
-import interactions_polarization;
+import mc_moves_electrostatics;
 import mc_moves_move_types;
 import mc_moves_cputime;
 import mc_moves_acceptance;
@@ -36,7 +35,6 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
                                                                         std::size_t selectedComponent,
                                                                         std::size_t selectedMolecule)
 {
-  std::chrono::steady_clock::time_point time_begin, time_end;
   Move::Types move = Move::Types::Swap;
   MBXTrial mbxTrial(system, move, selectedComponent, MBXTrial::SwapBranch::Deletion);
   Component& component = system.components[selectedComponent];
@@ -54,9 +52,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
 
     std::span<Atom> molecule = system.spanOfMolecule(selectedComponent, selectedMolecule);
 
-    // Copy the current electric field if polarization is computed
-    std::vector<double3> electricFieldMoleculeOld(molecule.size());
-    std::vector<double3> electricFieldNeighborDelta;
+    PairFieldTrial fields(system, {}, molecule);
 
     // Compute external field energy contribution
     std::optional<RunningEnergy> externalFieldMolecule = Interactions::computeExternalFieldEnergyDifference(
@@ -70,7 +66,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
     {
       frameworkMolecule = Interactions::computeFrameworkMoleculeEnergyDifference(
           system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
-          system.spanOfFrameworkAtoms(), {}, electricFieldMoleculeOld, {}, molecule);
+          system.spanOfFrameworkAtoms(), {}, fields.oldField, {}, molecule);
     }
     else
     {
@@ -80,50 +76,10 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
     }
     if (!frameworkMolecule.has_value()) return {std::nullopt, double3(0.0, 1.0, 0.0)};
 
-    // Compute molecule-molecule energy contribution (and, for molecule-molecule polarization, the electric field
-    // on the deleted molecule as well as the change of the field on every remaining molecule)
-    std::optional<RunningEnergy> interMolecule;
-    // (the classical energy between the molecules is not needed when the move is tested once on the MBX energy)
-    if (mbxTrial.singleTest)
-    {
-      interMolecule = RunningEnergy{};
-    }
-    else if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
-    {
-      electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
-      interMolecule = Interactions::computeInterMolecularPolarizationElectricFieldDifference(
-          system.forceField, system.simulationBox, electricFieldNeighborDelta, std::span<double3>{},
-          electricFieldMoleculeOld, system.spanOfMoleculeAtoms(), {}, molecule);
-    }
-    else
-    {
-      interMolecule = Interactions::computeInterMolecularEnergyDifference(
-          system.forceField, system.simulationBox, system.cellList(), system.spanOfMoleculeAtoms(), {}, molecule);
-    }
-    if (!interMolecule.has_value()) return {std::nullopt, double3(0.0, 1.0, 0.0)};
-
-    // Compute Ewald Fourier energy difference
-    time_begin = std::chrono::steady_clock::now();
-    RunningEnergy energyFourierDifference;
-    if (system.forceField.computePolarization)
-    {
-      energyFourierDifference = Interactions::energyDifferenceEwaldFourier(
-          system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik, system.storedEik,
-          system.trialEik, system.forceField, system.simulationBox, system.components, {}, electricFieldMoleculeOld, {},
-          molecule, system.ewaldMoveNetCharge(), system.ewaldMoveChargeDerivative(molecule));
-    }
-    else
-    {
-      energyFourierDifference = Interactions::energyDifferenceEwaldFourier(
-          system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-          system.simulationBox, system.components, {}, molecule, system.ewaldMoveNetCharge(),
-          system.ewaldMoveChargeDerivative(molecule));
-    }
-    time_end = std::chrono::steady_clock::now();
-
-    // Update CPU time statistics for Ewald calculations
-    component.mc_moves_cputime[move][Move::Timing::Ewald] += (time_end - time_begin);
-    system.mc_moves_cputime[move][Move::Timing::Ewald] += (time_end - time_begin);
+    // A single MBX test skips the classical guest pairs.
+    const auto interMolecule = mbxTrial.singleTest ? std::optional{RunningEnergy{}} : fields.pairs();
+    if (!interMolecule) return {std::nullopt, double3(0.0, 1.0, 0.0)};
+    const auto correction = fields.correction(component, move);
 
     // Compute tail correction energy difference
     [[maybe_unused]] RunningEnergy tailEnergyDifference =
@@ -136,25 +92,8 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
                            system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), {}, molecule);
               });
 
-    RunningEnergy polarizationDifference;
-    if (system.forceField.computePolarization)
-    {
-      // Polarization energy of the deleted molecule
-      polarizationDifference = Interactions::computePolarizationEnergyDifference(
-          system.forceField, {}, electricFieldMoleculeOld, {}, molecule);
-
-      // Polarization energy change of all remaining molecules whose field changes due to the deletion
-      if (!system.forceField.omitInterPolarization)
-      {
-        polarizationDifference += Interactions::computePolarizationEnergyNeighborDifference(
-            system.forceField, system.spanOfMoleculeElectricField(), electricFieldNeighborDelta,
-            system.spanOfMoleculeAtoms());
-      }
-    }
-
-    // Get the total difference in energy
-    RunningEnergy energyDifference = externalFieldMolecule.value() + frameworkMolecule.value() + interMolecule.value() +
-                                     energyFourierDifference + tailEnergyDifference + polarizationDifference;
+    RunningEnergy energyDifference = *externalFieldMolecule + *frameworkMolecule + *interMolecule + correction +
+                                     tailEnergyDifference;
     if (mbxTrial.singleTest)
       energyDifference = mbxTrial.singleDifference(selectedMolecule, {}, *externalFieldMolecule + *frameworkMolecule);
 
@@ -207,18 +146,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
       component.mc_moves_statistics.addAccepted(move, 1);
 
       // Accept Ewald move and delete molecule from system
-      Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
-
-      // Apply the field changes on the remaining molecules before the deleted molecule (and its field) is removed.
-      if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
-      {
-        std::span<double3> storedElectricField = system.spanOfMoleculeElectricField();
-        for (std::size_t i = 0; i < storedElectricField.size(); ++i)
-        {
-          storedElectricField[i] += electricFieldNeighborDelta[i];
-        }
-      }
-
+      fields.accept();
       system.deleteMolecule(selectedComponent, selectedMolecule, molecule);
 
       // The caller subtracts the returned energy from the running energies.

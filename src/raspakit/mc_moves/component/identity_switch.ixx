@@ -23,8 +23,8 @@ export namespace MC_Moves
  * therefore conserves the number of molecules of every component.  Fugacities, ideal-gas
  * Rosenbluth weights and the number-of-molecules factors cancel identically, so the acceptance
  * rule contains only the Rosenbluth ratio of the two grows over the two retraces, corrected for
- * the terms the CBMC weights do not contain (Fourier-space Ewald, polarization, and the direct
- * interaction between the two exchanged molecules).  Tail corrections cancel exactly because the
+ * the terms the CBMC weights do not contain (Fourier-space Ewald, permanent bond dipoles
+ * and polarization). Tail corrections cancel exactly because the
  * multiset of pseudo-atom types in the box is unchanged.
  *
  * Because composition is conserved, the move imposes no thermodynamic constraint of its own: it

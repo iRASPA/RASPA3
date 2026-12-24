@@ -14,7 +14,6 @@ import cbmc_multi_trial;
 import forcefield;
 import component;
 import simulationbox;
-import interactions_ewald;
 import mc_moves_move_types;
 import mc_moves_cputime;
 import mc_moves_acceptance;
@@ -84,14 +83,12 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMoveMu
 {
   // one system paired with itself is not a pair of boxes: both ends of the move would act on the same storage
   if (&systemA == &systemB) return std::nullopt;
-  // the transfers move molecules between the boxes without the induced-dipole terms (the input reader refuses the
-  // mix up front; a system built in code is held here)
-  if (systemA.forceField.computePolarization || systemB.forceField.computePolarization) return std::nullopt;
+  if ((systemA.forceField.computePolarization && !systemA.hasBondDipoles()) ||
+      (systemB.forceField.computePolarization && !systemB.hasBondDipoles()))
+    return std::nullopt;
   const Move::Types move = Move::Types::GibbsSwapMultiTrialCBMC;
   Component& componentA = systemA.components[selectedComponent];
   Component& componentB = systemB.components[selectedComponent];
-  checkMultiTrialSupported(systemA, "Gibbs swap multi-trial (CBMC)");
-  checkMultiTrialSupported(systemB, "Gibbs swap multi-trial (CBMC)");
   DualTMMCTrial tmmcTrial(systemA, systemB, selectedComponent);
 
   // an attempt out of an empty box B is counted, as the transition matrix records it (see GibbsSwapMove_CBMC)
@@ -109,7 +106,7 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMoveMu
   // Insertion side (system A): M trials grown into the unchanged system A.
   const std::size_t newMoleculeIndex = systemA.numberOfMolecules();
   const CBMC::GrowContext growContext = systemA.makeGrowContext();
-  const CBMC::LongRangeCorrection longRangeA = longRangeCorrection(systemA, {}, true, 0.0);
+  MultiTrialCorrection insertion(systemA, MultiTrialCorrection::Mode::Insertion);
 
   std::optional<CBMC::MultiTrialGrowResult> growData =
       timed(systemA, componentA, move, Move::Timing::NonEwald,
@@ -117,15 +114,10 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMoveMu
             {
               return multiTrialGrower(systemA).growNew(random, growContext, componentA,
                                                        {.componentId = selectedComponent, .moleculeId = newMoleculeIndex},
-                                                       numberOfTrials, longRangeA);
+                                                       numberOfTrials, insertion.weights());
             });
   if (!growData) return std::nullopt;
   componentA.mc_moves_statistics.addConstructed(move);
-
-  std::span<const Atom> newMolecule = std::span(growData->selected.atoms.begin(), growData->selected.atoms.end());
-  const LongRangeDifference longRangeDifferenceA =
-      timed(systemA, componentA, move, Move::Timing::Ewald,
-            [&] { return longRangeDifference(systemA, newMolecule, {}, true); });
 
   // Deletion side (system B): the molecule retraced and M-1 references grown into B without it.
   const std::size_t selectedMolecule = systemB.randomIntegerMoleculeOfComponent(random, selectedComponent);
@@ -138,10 +130,9 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMoveMu
   const std::size_t oldGlobalMoleculeId = systemB.moleculeIndexOfComponent(selectedComponent, selectedMolecule);
 
   const CBMC::GrowContext retraceContext = systemB.makeGrowContext();
-  const double baselineB =
+  MultiTrialCorrection deletion =
       timed(systemA, componentA, move, Move::Timing::Ewald,
-            [&] { return longRangeDifference(systemB, {}, oldMolecule, true).potentialEnergy(); });
-  const CBMC::LongRangeCorrection longRangeB = longRangeCorrection(systemB, oldMolecule, true, baselineB);
+            [&] { return MultiTrialCorrection(systemB, MultiTrialCorrection::Mode::Deletion, oldMolecule); });
 
   CBMC::MultiTrialRetraceResult retraceData =
       timed(systemA, componentA, move, Move::Timing::NonEwald,
@@ -149,13 +140,9 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMoveMu
             {
               return multiTrialGrower(systemB).retraceNew(
                   random, retraceContext, componentB, oldMolecule,
-                  {.componentId = selectedComponent, .moleculeId = oldGlobalMoleculeId}, numberOfTrials, longRangeB);
+                  {.componentId = selectedComponent, .moleculeId = oldGlobalMoleculeId}, numberOfTrials, deletion.weights());
             });
   componentB.mc_moves_statistics.addConstructed(move);
-
-  const LongRangeDifference longRangeDifferenceB =
-      timed(systemA, componentA, move, Move::Timing::Ewald,
-            [&] { return longRangeDifference(systemB, {}, oldMolecule, true); });
 
   // The energy a finite-cutoff charge method gives the isolated molecule (its self term and excluded pairs) is in
   // the Fourier differences of both boxes and belongs to the ideal-gas reference: it cancels between boxes of one
@@ -182,15 +169,18 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMoveMu
   if (MC_Moves::acceptedWithBias(random.uniform(), tmmcBias, physicalAcceptance))
   {
     componentA.mc_moves_statistics.addAccepted(move);
-    Interactions::acceptEwaldMove(systemA.forceField, systemA.storedEik, systemA.trialEik);
+    const RunningEnergy longRangeDifferenceA = timed(systemA, componentA, move, Move::Timing::Ewald,
+                                                     [&] { return insertion.accept(growData->selected.atoms); });
     systemA.insertMolecule(selectedComponent, growData->selected.molecule, growData->selected.atoms);
+    insertion.insertField(selectedComponent);
 
     componentB.mc_moves_statistics.addAccepted(move);
-    Interactions::acceptEwaldMove(systemB.forceField, systemB.storedEik, systemB.trialEik);
+    const RunningEnergy longRangeDifferenceB =
+        timed(systemA, componentA, move, Move::Timing::Ewald, [&] { return deletion.accept({}); });
     systemB.deleteMolecule(selectedComponent, selectedMolecule, molecule);
 
-    return std::make_pair(growData->selected.energies + longRangeDifferenceA.total(),
-                          -(retraceData.old.energies - longRangeDifferenceB.total()));
+    return std::make_pair(growData->selected.energies + longRangeDifferenceA,
+                          -(retraceData.old.energies - longRangeDifferenceB));
   }
   return std::nullopt;
 }

@@ -24,9 +24,8 @@ import running_energy;
 import forcefield;
 import interactions_framework_molecule;
 import interactions_intermolecular;
-import interactions_ewald;
+import mc_moves_electrostatics;
 import interactions_external_field;
-import interactions_polarization;
 import mc_moves_move_types;
 import mc_moves_cputime;
 
@@ -65,16 +64,8 @@ MC_Moves::WidomTrialResult MC_Moves::WidomMove(RandomNumber& random, System& sys
   // Update statistics for successfully constructed molecules.
   component.mc_moves_statistics.addConstructed(move);
 
-  // Compute the energy difference in Ewald Fourier space due to the new molecule.
-  RunningEnergy energyFourierDifference =
-      timed(system, component, move, Move::Timing::Ewald,
-            [&]
-            {
-              return Interactions::energyDifferenceEwaldFourier(
-                  system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik,
-                  system.forceField, system.simulationBox, system.components, newMolecule, {},
-                  system.ewaldMoveNetCharge(), system.ewaldMoveChargeDerivative({}));
-            });
+  ElectrostaticTrial trial;
+  const auto electrostatics = trial.replace(system, newMolecule, {}, EwaldTiming{system, component, move});
 
   // Compute the tail corrections for the energy due to the new molecule.
   RunningEnergy tailEnergyDifference =
@@ -87,46 +78,11 @@ MC_Moves::WidomTrialResult MC_Moves::WidomMove(RandomNumber& random, System& sys
                          system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), newMolecule, {});
             });
 
-  RunningEnergy polarizationDifference;
-  if (system.forceField.computePolarization)
-  {
-    std::vector<double3> newElectricField(newMolecule.size());
-    Interactions::computeFrameworkMoleculeElectricFieldDifference(system.forceField, system.simulationBox,
-                                                                  system.spanOfFrameworkAtoms(), newElectricField, {},
-                                                                  growData->atoms, {});
-
-    Interactions::computeEwaldFourierElectricFieldDifference(
-        system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik, system.storedEik,
-        system.trialEik, system.forceField, system.simulationBox, newElectricField, {}, growData->atoms, {});
-
-    if (!system.forceField.omitInterPolarization)
-    {
-      std::vector<double3> electricFieldNeighborDelta(system.spanOfMoleculeAtoms().size(),
-                                                      double3(0.0, 0.0, 0.0));
-      [[maybe_unused]] std::optional<RunningEnergy> interPolarizationEnergy =
-          Interactions::computeInterMolecularPolarizationElectricFieldDifference(
-              system.forceField, system.simulationBox, electricFieldNeighborDelta, newElectricField,
-              std::span<double3>{}, system.spanOfMoleculeAtoms(), growData->atoms, {});
-
-      polarizationDifference = Interactions::computePolarizationEnergyDifference(system.forceField, newElectricField,
-                                                                               {}, growData->atoms, {});
-      polarizationDifference += Interactions::computePolarizationEnergyNeighborDifference(
-          system.forceField, system.spanOfMoleculeElectricField(), electricFieldNeighborDelta,
-          system.spanOfMoleculeAtoms());
-    }
-    else
-    {
-      polarizationDifference = Interactions::computePolarizationEnergyDifference(system.forceField, newElectricField,
-                                                                               {}, growData->atoms, {});
-    }
-  }
-
   // Ewald, tail and polarization energy differences in log space: the Boltzmann factor of the Fourier/self
   // terms of a charged molecule overflows or underflows on its own, although together with the real-space
   // terms in the Rosenbluth weight the sample is of order one.
   double logCorrectionFactorEwald =
-      -system.beta * (energyFourierDifference.potentialEnergy() + tailEnergyDifference.potentialEnergy() +
-                      polarizationDifference.potentialEnergy());
+      -system.beta * (electrostatics.potentialEnergy() + tailEnergyDifference.potentialEnergy());
   RunningEnergy targetDifference;
   std::array<double, 7> terms{};
   if (system.usesMBX())
@@ -150,7 +106,7 @@ MC_Moves::WidomTrialResult MC_Moves::WidomMove(RandomNumber& random, System& sys
   const double weight = MC_Moves::boundedExp(logCorrectionFactorEwald + growData->logRosenbluthWeight -
                                                logIdealGasRosenbluthWeight);
   const RunningEnergy difference = system.usesMBX() ? targetDifference :
-      growData->energies + energyFourierDifference + tailEnergyDifference + polarizationDifference;
+      growData->energies + electrostatics + tailEnergyDifference;
   if (system.writeEnergyLog)
     system.writeWidomEnergyLog(selectedComponent, system.runningEnergies + difference,
                                system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},

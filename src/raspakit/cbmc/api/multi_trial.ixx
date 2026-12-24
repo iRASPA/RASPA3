@@ -23,7 +23,7 @@ import cbmc;
 //   W-bar_old = (1/M) ( W~_old + sum_{j=1}^{M-1} W~'_j ).
 //
 // W~_i is the Rosenbluth weight of trial i times the Boltzmann factor of its long-range contributions
-// (Ewald Fourier, tail corrections): the selection probability must see every term the acceptance sees,
+// (Ewald Fourier, tail corrections, bond dipoles and induction). Selection must see every term the acceptance sees,
 // otherwise the chain samples the wrong distribution. The move owns the long-range evaluation (it knows
 // the system and its structure factors) and hands it to the grower as 'LongRangeCorrection'; the grower
 // is agnostic of how it is obtained. With M = 1 the scheme reduces exactly to the ordinary CBMC move.
@@ -33,7 +33,7 @@ import cbmc;
 // is held to.
 export namespace CBMC
 {
-/// The long-range energy of inserting 'atoms' into the move's environment (Ewald Fourier + tail), in the
+/// The energy outside the growth weights of inserting 'atoms' into the move's environment, in the
 /// internal energy unit; the grower multiplies each trial's weight by exp(-beta * value). Invoked once per
 /// constructed trial, and once for the existing molecule on the retrace side.
 using LongRangeCorrection = std::function<double(std::span<const Atom>)>;

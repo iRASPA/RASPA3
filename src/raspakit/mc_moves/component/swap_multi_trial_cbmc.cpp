@@ -16,7 +16,6 @@ import system;
 import running_energy;
 import forcefield;
 import transition_matrix;
-import interactions_ewald;
 import mc_moves_move_types;
 import mc_moves_cputime;
 import mc_moves_acceptance;
@@ -52,7 +51,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveMultiTri
   const std::size_t numberOfTrials = std::max<std::size_t>(1, component.numberOfTrialMolecules);
 
   // Insertion into the unchanged system: the long-range energy of each trial is dU(trial, {}).
-  const CBMC::LongRangeCorrection longRange = longRangeCorrection(system, {}, true, 0.0);
+  MultiTrialCorrection correction(system, MultiTrialCorrection::Mode::Insertion);
 
   std::optional<CBMC::MultiTrialGrowResult> growData =
       timed(system, component, move, Move::Timing::NonEwald,
@@ -60,17 +59,10 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveMultiTri
             {
               return grower.growNew(random, growContext, component,
                                     {.componentId = selectedComponent, .moleculeId = trialMoleculeId}, numberOfTrials,
-                                    longRange);
+                                    correction.weights());
             });
   if (!growData) return {std::nullopt, double3(0.0, 1.0, 0.0)};
   component.mc_moves_statistics.addConstructed(move, 0);
-
-  // Re-evaluate the selected trial so that 'trialEik' holds its structure factor (the callback left the last
-  // trial's) and the running energies get the separate Fourier and tail terms.
-  std::span<const Atom> newMolecule = std::span(growData->selected.atoms.begin(), growData->selected.atoms.end());
-  const LongRangeDifference selectedLongRange =
-      timed(system, component, move, Move::Timing::Ewald,
-            [&] { return longRangeDifference(system, newMolecule, {}, true); });
 
   const double fugacity = component.molFraction * component.fugacityCoefficient.value_or(1.0) * system.pressure;
   const double logIdealGasRosenbluthWeight = component.logIdealGasRosenbluthWeight();
@@ -93,9 +85,11 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveMultiTri
   if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc))
   {
     component.mc_moves_statistics.addAccepted(move, 0);
-    Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
+    const RunningEnergy selectedLongRange = timed(system, component, move, Move::Timing::Ewald,
+                                                   [&] { return correction.accept(growData->selected.atoms); });
     system.insertMolecule(selectedComponent, growData->selected.molecule, growData->selected.atoms);
-    return {growData->selected.energies + selectedLongRange.total(), double3(0.0, 1.0 - Pacc, Pacc)};
+    correction.insertField(selectedComponent);
+    return {growData->selected.energies + selectedLongRange, double3(0.0, 1.0 - Pacc, Pacc)};
   }
   return {std::nullopt, double3(0.0, 1.0 - Pacc, Pacc)};
 }
@@ -128,10 +122,9 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveMultiTria
 
   // The reference state is the system without the molecule: the long-range energy of a reference trial is
   // dU(trial, old) - dU({}, old), and that of the old molecule itself -dU({}, old) (its own contribution).
-  const double baseline =
+  MultiTrialCorrection correction =
       timed(system, component, move, Move::Timing::Ewald,
-            [&] { return longRangeDifference(system, {}, oldMolecule, true).potentialEnergy(); });
-  const CBMC::LongRangeCorrection longRange = longRangeCorrection(system, oldMolecule, true, baseline);
+            [&] { return MultiTrialCorrection(system, MultiTrialCorrection::Mode::Deletion, oldMolecule); });
 
   // The reference molecules carry the id of the molecule being deleted, so the same-id rule of the grow
   // context excludes it from their background.
@@ -141,14 +134,9 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveMultiTria
             {
               return grower.retraceNew(random, context, component, oldMolecule,
                                        {.componentId = selectedComponent, .moleculeId = oldGlobalMoleculeId},
-                                       numberOfTrials, longRange);
+                                       numberOfTrials, correction.weights());
             });
   component.mc_moves_statistics.addConstructed(move, 1);
-
-  // Restore 'trialEik' to the structure factor without the molecule, and get the separate terms for the
-  // running energies.
-  const LongRangeDifference oldLongRange =
-      timed(system, component, move, Move::Timing::Ewald, [&] { return longRangeDifference(system, {}, oldMolecule, true); });
 
   const double fugacity = component.molFraction * component.fugacityCoefficient.value_or(1.0) * system.pressure;
   const double logIdealGasRosenbluthWeight = component.logIdealGasRosenbluthWeight();
@@ -169,9 +157,10 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveMultiTria
   if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc))
   {
     component.mc_moves_statistics.addAccepted(move, 1);
-    Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
+    const RunningEnergy oldLongRange =
+        timed(system, component, move, Move::Timing::Ewald, [&] { return correction.accept({}); });
     system.deleteMolecule(selectedComponent, selectedMolecule, molecule);
-    return {retraceData.old.energies - oldLongRange.total(), double3(Pacc, 1.0 - Pacc, 0.0)};
+    return {retraceData.old.energies - oldLongRange, double3(Pacc, 1.0 - Pacc, 0.0)};
   }
   return {std::nullopt, double3(Pacc, 1.0 - Pacc, 0.0)};
 }
