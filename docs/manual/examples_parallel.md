@@ -750,8 +750,9 @@ times the atoms of the smallest. The reciprocal sum is a
 particle-mesh (SPME/PPPM) solver with the same \f$\alpha\f$ as the Ewald
 summation of the force field; with a 1 &Aring; mesh (\f$90^3\f$ points) and
 fifth-order B-splines the reciprocal energy and forces agree with the exact
-Ewald sum to about \f$10^{-4}\f$ relative, which the output reports at the
-start of each MD stage (`Spatial-decomposition force engine check`).
+Ewald sum to about \f$10^{-4}\f$ relative. Set `"ValidateForceEngine": true` to reproduce this
+comparison at the start of each MD stage (`Spatial-decomposition force
+engine check`). The direct check runs by default up to 4096 sites.
 
 Run from `examples/polymers/7_md_spatial_decomposition_end_to_end_distance_hdda_liquid_2000`:
 

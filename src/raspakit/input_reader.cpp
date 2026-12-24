@@ -2526,6 +2526,12 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                                            pairDeviceName(cbmcDevice), reason.empty() ? "" : ": " + reason));
     }
   }
+  if (parsed_data.contains("ValidateForceEngine"))
+  {
+    if (!parsed_data["ValidateForceEngine"].is_boolean())
+      throw std::runtime_error("[Input reader]: 'ValidateForceEngine' must be a boolean\n");
+    spatialDecompositionSettings.validateForceEngine = parsed_data["ValidateForceEngine"].get<bool>();
+  }
   if (parsed_data.contains("Resident"))
   {
     if (!parsed_data["Resident"].is_boolean())
@@ -8261,6 +8267,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::genera
     "PairDevice",
     "CBMCDevice",
     "Resident",
+    "ValidateForceEngine",
     "DomainGrid",
     "Components",
     "Systems"};

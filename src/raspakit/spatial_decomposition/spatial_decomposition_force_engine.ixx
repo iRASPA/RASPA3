@@ -159,8 +159,12 @@ export class SpatialDecompositionForceEngine
   /// computeGradients(system, true), and the simulation box of the system follows the barostat.
   RunningEnergy residentVelocityVerlet(System& system, bool withBarostat = true);
 
-  /// Per-component energy breakdown of the last resident step, before the next force evaluation.
+  /// Decompose the current host state of a bulk system, retaining the mesh used by the integrator.
+  void sampleBulkEnergy(System& system, const RunningEnergy& energy, EnergyStatus& status);
+
+  /// Per-component energy breakdown of the last device force evaluation, before the next force evaluation.
   bool canSampleComponentEnergy() const { return componentSample.has_value(); }
+  bool componentEnergyReady() const { return componentSample && componentSample->current; }
   void sampleComponentEnergy(const System& system, const RunningEnergy& energy, EnergyStatus& status);
   EnergyStatus sampleComponentEnergy(const System& system, const RunningEnergy& energy)
   {
@@ -382,7 +386,7 @@ export class SpatialDecompositionForceEngine
     std::vector<DeviceStep::GuestRange> ranges{};
     std::vector<double> guestCorrection{}, hostGuestTailVolume{}, tailVolume{};
     std::vector<DeviceStep::GuestEnergy> energy{};
-    bool samplePairs{};
+    bool samplePairs{}, current{};
   };
   std::optional<ComponentSample> componentSample{};
   double fixedCharge{}, fixedReciprocal{};

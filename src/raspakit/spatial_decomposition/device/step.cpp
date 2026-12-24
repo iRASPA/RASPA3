@@ -386,7 +386,7 @@ void DeviceStep::prepareGuestSampling(std::span<const GuestRange> ranges, bool s
   sampleBatches.clear();
   inductionGroups = sampleTermGroups = reductionGroups = 0;
   samplePartials.clear();
-  mesh.prepareGuestSampling(ranges, frameworkInSpectrum);
+  if (useMesh) mesh.prepareGuestSampling(ranges, frameworkInSpectrum);
   if (!samplePairs || ranges.empty())
   {
     samplePairBuffer.reset();
@@ -551,6 +551,9 @@ void DeviceStep::prepareGuestSampling(std::span<const GuestRange> ranges, bool s
 
 void DeviceStep::sampleGuestEnergies(std::span<GuestEnergy> energy)
 {
+  // A host-integrated force step leaves the inputs and forces mapped for the next step.
+  // Return them to the device while sampling the just-completed step, including after a reaction.
+  if (!residentMode) unmapHost();
   const auto positions = positionBuffer.get(), slots = slotOfAtomBuffer.get();
   const auto start = std::chrono::steady_clock::now();
   const auto output = samplePairBuffer.get();
@@ -580,16 +583,27 @@ void DeviceStep::sampleGuestEnergies(std::span<GuestEnergy> energy)
   }
   // Finish enqueuing the compute work before the downloads. In particular
   // an OpenCL read between kernels can split a batch on the in-order queue.
-  mesh.enqueueGuestSampling(positions, slots, dipoles.probeBuffer(), context->profiling && sampleCalls % 32 == 0);
+  if (useMesh) mesh.enqueueGuestSampling(positions, slots, dipoles.probeBuffer(), context->profiling && sampleCalls % 32 == 0);
   const auto retypes = usePolymer ? polymer.enqueueRetypeSampling() : std::span<const float>{};
   if (!sampleRows.empty())
     context->readResult(reductionGroups ? sampleSumBuffer.get() : output,
                         samplePartials.size() * sizeof(float), samplePartials.data());
   const auto submitted = std::chrono::steady_clock::now();
   // One wait for every component, including the reciprocal products.
-  if (!sampleRows.empty() || mesh.sampleTransforms()) context->finish();
+  if (!sampleRows.empty() || (useMesh && mesh.sampleTransforms())) context->finish();
   const auto ready = std::chrono::steady_clock::now();
-  mesh.collectGuestSampling(energy, sampleReciprocal);
+  if (!residentMode)
+  {
+    mapForces();
+    mapInputs(true);
+  }
+  for (auto& e : energy)
+  {
+    std::ranges::fill(e.reciprocal, 0.0);
+    e.cross = e.inductionTotal = 0.0;
+    std::ranges::fill(e.induction, 0.0);
+  }
+  if (useMesh) mesh.collectGuestSampling(energy, sampleReciprocal);
   std::size_t offset = 0, retype = 0;
   for (std::size_t i = 0; i < sampleRows.size(); ++i)
   {
@@ -1620,6 +1634,7 @@ DeviceStep::Results DeviceStep::wait(const std::function<DeviceEvent()>& afterRe
   {
     results.polymer = polymer.collect();
     sampleRetypeVDW = results.polymer.intraVDW;
+    sampleLinkCorrection = results.polymer.linkCorrection;
   }
   return results;
 }
@@ -1651,7 +1666,7 @@ std::string DeviceStep::timingReport() const
     text += std::format("    component sampling (ms/call): submit {:.6f}, wait {:.6f}, collect {:.6f}, "
                         "real-space readback {} bytes\n", scale * sampleSubmit.count(), scale * sampleWait.count(),
                         scale * sampleCollect.count(), sampleReadbackBytes());
-    if (context->profiling && mesh.sampleTransforms())
+    if (useMesh && context->profiling && mesh.sampleTransforms())
       text += std::format("    component reciprocal stages (sampled, ms): spread and FFTs {:.6f}, products {:.6f}\n",
                           1e3 * mesh.guestFFTTime.count(), 1e3 * mesh.guestProductTime.count());
   }

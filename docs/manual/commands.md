@@ -245,18 +245,28 @@ reported separately at the end of the simulation.
     set an explicit `"CutOffCoulomb"` (and `"CutOffVDW"`) in the force
     field.
 
-    At the start of the equilibration and of the production stage the
-    engine's energy and forces are compared against the exact code once and
-    the differences are reported in the output (`Spatial-decomposition
-    force engine check`), together with the cell grid, the sub-domain
-    layout, the number of atoms and pairs per sub-domain and the mesh size.
-    Timings per phase (neighbour-list rebuilds, pairs, mesh, bonded terms)
-    are printed at the end. The engine evaluates the unscaled same-molecule
-    pairs (1-5 and beyond) through its neighbour lists together with the
-    molecule-molecule pairs, so they are reported with the molecule-molecule
-    energies; only the scaled 1-4 pairs appear as intramolecular
-    van der Waals / Coulomb energy. The totals equal those of the exact
-    code.
+    By default, systems with up to 4096 sites compare engine energies
+    and forces with direct summation at the start of equilibration and
+    production. The output shows the differences under
+    `Spatial-decomposition force engine check`. The reference calculation
+    scales quadratically at fixed density. Set the top-level option
+    `"ValidateForceEngine": true` to run it for any system size or
+    `"ValidateForceEngine": false` to skip it. The same setting controls
+    the direct energy report during setup. Runs without file output
+    skip both diagnostics. Production sampling and integration are
+    independent of this setting. The output includes cell and domain
+    layouts, mesh size and timings for each phase.
+
+    The running pair totals include full-strength same-molecule pairs
+    (1–5 and beyond). Component averages separate them from intermolecular
+    pairs. In bulk systems the host uses the
+    current step's reciprocal energy for a single component. For mixtures
+    it uses a cutoff cell list and assigns component charges and bond
+    dipoles to the same PPPM grid as the dynamics. These averages follow the mesh
+    approximation, so use the direct check to assess mesh accuracy.
+    Polymer link corrections, including partially formed bonds, appear in
+    `crossLinkEnergy`. Resident systems with charges switched off can
+    sample pairs and bonded terms directly on the device without an FFT.
 
     In a box, rigid, semi-flexible and flexible molecules support the
     `"NVE"`, `"NVT"`, `"NPT"` and `"NPTPR"` ensembles with bonded potentials
@@ -337,9 +347,11 @@ reported separately at the end of the simulation.
     `"UseDualCutOff"`, the stress-fluctuation elastic constants and the
     particle-exchange ensembles (`"MuVT"`, `"MuPT"`, `"MuPTPR"`) are rejected
     at input time with a message that points to `"SimulationType" :
-    "MolecularDynamics"`. With resident dynamics and a device Ewald
-    mesh, rigid and flexible mixtures can sample per-component energies
-    on the GPU in bulk, in a rigid framework or in a mobile framework.
+    "MolecularDynamics"`. With the bonded terms and Ewald mesh on the
+    GPU, rigid and flexible mixtures can sample component energies there
+    even when the host integrates the trajectory. This also applies
+    after a reaction updates the topology and recomputes the forces.
+    Mobile frameworks require resident integration.
     For *k* occupied guest species with permanent charges or bond
     dipoles, a mobile framework with permanent sources needs *k*
     forward transforms. In bulk, in a rigid host or when every
@@ -370,7 +382,7 @@ reported separately at the end of the simulation.
     which enters the system energy once. The permanent pair totals retain
     their original meaning.
 
-    Each sample uses the current neighbour lists and one wait for all
+    Resident samples use the current neighbour lists and one wait for all
     component reductions. Coordinates stay on the device. Bonded terms,
     scaled 1–4 pairs and full-strength pairs within a molecule are
     reported separately from intermolecular terms. Flexible molecules
@@ -380,7 +392,11 @@ reported separately at the end of the simulation.
     its guest ID in one byte. For bulk systems with a device polymer
     overlay, sampling restores the unmodified pairs in the component
     matrix and reports the net link corrections in `crossLinkEnergy`,
-    including partially formed bonds. Changes to scaled 1–4 van der Waals
+    including partially formed bonds. The GPU sums these corrections
+    directly over the changed terms. The independently reduced component
+    sum can differ slightly from the running energy due to floating-point
+    rounding and the real-space Ewald approximation.
+    Changes to scaled 1–4 van der Waals
     pairs from retyping an atom stay in that component’s intramolecular
     energy, even while a bond is forming. Mobile frameworks still require
     a system without polymer links. The interval

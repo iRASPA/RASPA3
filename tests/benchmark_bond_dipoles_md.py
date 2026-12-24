@@ -242,6 +242,9 @@ def run(args, exe, device, host, induction, molecules, trajectory=None):
         cfg["SimulationType"] = "MolecularDynamics"
         for key in ("PairDevice", "Resident", "PPPMMeshSpacing", "PPPMInterpolationOrder"):
             del cfg[key]
+    else:
+        # The error metrics below require a direct reference even above the default size limit.
+        cfg["ValidateForceEngine"] = True
     with tempfile.TemporaryDirectory() as work:
         d = Path(work)
         if args.mixed_group:

@@ -12,7 +12,7 @@ import spatial_decomposition_device_polymer_topology;
 namespace
 {
 constexpr std::size_t groupSize = 64;     // POLYMER_GROUP of the kernel source
-constexpr std::size_t termPartials = 17;  // POLYMER_TERM_PARTIALS
+constexpr std::size_t termPartials = 18;  // POLYMER_TERM_PARTIALS
 constexpr std::size_t atomPartials = 9;   // POLYMER_ATOM_PARTIALS
 
 std::size_t groupsFor(std::size_t count) { return (std::max<std::size_t>(count, 1) + groupSize - 1) / groupSize; }
@@ -213,6 +213,7 @@ DevicePolymerResults DevicePolymerOverlay::collect() const
   results.moleculeMoleculeCharge = termSums[5];
   results.ewaldExclusion = termSums[6];
   results.intraVDW = termSums[7];
+  results.linkCorrection = results.crossLink + results.bond + results.bend + results.torsion + termSums[17];
   results.strain = tensor(termSums + 8);
   results.correction = tensor(atomSums);
   return results;

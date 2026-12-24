@@ -14,6 +14,7 @@ export struct DevicePolymerResults
 {
   double crossLink{0.0}, bond{0.0}, bend{0.0}, torsion{0.0};
   double moleculeMoleculeVDW{0.0}, moleculeMoleculeCharge{0.0}, ewaldExclusion{0.0}, intraVDW{0.0};
+  double linkCorrection{};  ///< Net energy against the original component matrix, for sampling only.
   double3x3 strain{};
   double3x3 correction{};
 };

@@ -26,7 +26,7 @@ module spatial_decomposition_device_kernels;
 // No atomics.
 const char* const deviceKernelPolymerSource = R"CLC(
 #define POLYMER_GROUP 64
-#define POLYMER_TERM_PARTIALS 17
+#define POLYMER_TERM_PARTIALS 18
 #define POLYMER_ATOM_PARTIALS 9
 
 typedef struct
@@ -358,6 +358,11 @@ R"CLC(
         if (g >= p->retypeStart) partials[p->retypeOffset + (g - p->retypeStart)] = acc[7];
         acc[5] = lam * wCoulomb + countedWeight * cCoulomb;
         acc[6] = lam * wExclusion + countedWeight * cExclusion;
+        // Sampling restores unlisted pairs in the component matrix. Only the ramped difference
+        // belongs to the link, even when the force kernel had to supply the entire pair.
+        // Retyped 1-4 parameters (flag 2) belong to the monomer instead.
+        if ((term.flags & 2u) == 0u && lam != 0.0f)
+          acc[17] = lam * ((wVDW - cVDW) + (wCoulomb - cCoulomb) + (wExclusion - cExclusion));
         const float3 gWanted = (lam * wFactor) * drWanted;
         const float3 gCounted = (countedWeight * cFactor) * drCounted;
         gA = gWanted + gCounted;

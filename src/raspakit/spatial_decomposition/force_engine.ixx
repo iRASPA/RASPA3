@@ -100,9 +100,17 @@ export class ForceEngine
     return std::visit([&](auto& engine) { return engine.residentVelocityVerlet(system, withBarostat); },
                       implementation);
   }
+  void sampleBulkEnergy(System& system, const RunningEnergy& energy, EnergyStatus& status)
+  {
+    std::visit([&](auto& engine) { engine.sampleBulkEnergy(system, energy, status); }, implementation);
+  }
   bool canSampleComponentEnergy() const
   {
     return std::visit([](const auto& engine) { return engine.canSampleComponentEnergy(); }, implementation);
+  }
+  bool componentEnergyReady() const
+  {
+    return std::visit([](const auto& engine) { return engine.componentEnergyReady(); }, implementation);
   }
   void sampleComponentEnergy(const System& system, const RunningEnergy& energy, EnergyStatus& status)
   {

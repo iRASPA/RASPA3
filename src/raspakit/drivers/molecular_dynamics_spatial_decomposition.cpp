@@ -318,49 +318,11 @@ void distributeCenterOfMassDisplacement(System& system, const MoleculeRange& ran
 // A single bulk component can use running totals directly. Frameworks, mixtures,
 // polymer links and full-strength intramolecular pairs need a separate sample
 // to partition the pair and reciprocal energies.
-bool engineProvidesEnergyStatus(const System& system)
+bool canUseRunningTotals(const System& system)
 {
   if (system.framework || !system.polymerLinks.empty() || system.components.size() != 1) return false;
   const auto& exclusions = system.components.front().intraMolecularPotentials.exclusions;
   return exclusions.numberOfNonExcludedPairs() == exclusions.scaledPairs.size();
-}
-
-void energyStatusFromRunningEnergies(const System& system, EnergyStatus& status)
-{
-  const RunningEnergy& e = system.runningEnergies;
-  status.reset(1, system.framework.has_value() ? 1 : 0, system.components.size());
-
-  EnergyIntra& intra = status.intraComponentEnergies[0];
-  intra.bond = e.bond;
-  intra.ureyBradley = e.ureyBradley;
-  intra.bend = e.bend;
-  intra.inversionBend = e.inversionBend;
-  intra.outOfPlaneBend = e.outOfPlaneBend;
-  intra.torsion = e.torsion;
-  intra.improperTorsion = e.improperTorsion;
-  intra.bondBond = e.bondBond;
-  intra.bondBend = e.bondBend;
-  intra.bondTorsion = e.bondTorsion;
-  intra.bendBend = e.bendBend;
-  intra.bendTorsion = e.bendTorsion;
-  intra.cmap = e.cmap;
-  intra.vanDerWaals = e.intraVDW;
-  intra.coulomb = e.intraCoul;
-
-  // same convention as the exact code: self and exclusion terms are part of the Fourier entry
-  EnergyInter& inter = status.componentEnergy(0, 0);
-  inter.VanDerWaals = EnergyDuDlambda(e.moleculeMoleculeVDW, 0.0);
-  inter.VanDerWaalsTailCorrection = EnergyDuDlambda(e.tail, 0.0);
-  inter.CoulombicReal = EnergyDuDlambda(e.moleculeMoleculeCharge, 0.0);
-  inter.CoulombicFourier = EnergyDuDlambda(e.ewald_fourier + e.ewald_self + e.ewald_exclusion, 0.0);
-  status.crossLinkEnergy = EnergyDuDlambda(e.crossLink, 0.0);
-  status.polarizationEnergy = EnergyDuDlambda(e.polarization, 0.0);
-  inter.induction = inter.inductionTotal = e.polarization;
-
-  status.translationalKineticEnergy = e.translationalKineticEnergy;
-  status.rotationalKineticEnergy = e.rotationalKineticEnergy;
-  status.noseHooverEnergy = e.NoseHooverEnergy;
-  status.sumTotal();
 }
 
 // Thermobarostat step (NPT / NPT-PR) with the engine forces. The barostat is driven by the virial of the
@@ -865,6 +827,12 @@ void MolecularDynamicsSpatialDecomposition::setup()
     Integrators::createCartesianPositions(system.moleculeData, system.spanOfMoleculeAtoms(), system.components,
                                           system.spanOfGroupData(), system.framework, system.spanOfFrameworkAtoms(),
                                           system.spanOfFrameworkGroupData());
+    // The setup reference is only printed. The first MD kick uses fresh engine gradients in equilibrate().
+    if (!outputToFiles || !engineSettings.checkForces(system.atomDynamics.size()))
+    {
+      ++system_id;
+      continue;
+    }
     system.precomputeTotalGradients();
     system.runningEnergies.translationalKineticEnergy = Integrators::computeTranslationalKineticEnergy(
         system.moleculeData, system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(), system.components,
@@ -901,6 +869,7 @@ void MolecularDynamicsSpatialDecomposition::preInitialize()
 
   if (simulationStage == SimulationStage::PreInitialization) goto continuePreInitializationStage;
   simulationStage = SimulationStage::PreInitialization;
+  if (numberOfPreInitializationCycles == 0) return;
 
   for (System& system : systems)
   {
@@ -978,6 +947,7 @@ void MolecularDynamicsSpatialDecomposition::initialize()
 
   if (simulationStage == SimulationStage::Initialization) goto continueInitializationStage;
   simulationStage = SimulationStage::Initialization;
+  if (numberOfInitializationCycles == 0) return;
 
   for (System& system : systems)
   {
@@ -1065,15 +1035,21 @@ void MolecularDynamicsSpatialDecomposition::startEngines(std::string_view stageN
     ForceEngine& engine = engines[system_id];
     engine.initialize(system);
 
-    // the exact code as the reference for this configuration; the engine leaves its own forces in the system
-    const ForceEngine::Validation validation = engine.validate(system);
-    system.runningEnergies = engine.computeGradients(system, true) + system.computeTailCorrectionEnergies();
-    updateReportedPressure(system_id, false);
-
+    const bool check = outputToFiles && engineSettings.checkForces(system.atomDynamics.size());
+    const auto validation = check ? engine.validate(system) : ForceEngine::Validation{};
+    // Build the lists before reporting domain sizes and prepare the first kick, including rigid-body forces.
+    recomputeGradients(system_id);
     if (outputToFiles)
     {
       std::ostream stream(streams[system_id].rdbuf());
       std::print(stream, "{}", engine.writeStatus());
+      if (!check)
+      {
+        std::println(stream, "Direct force engine check skipped for {} sites at {} (ValidateForceEngine).\n",
+                     system.atomDynamics.size(), stageName);
+        ++system_id;
+        continue;
+      }
       std::print(stream, "Spatial-decomposition force engine check at the start of the {} stage\n", stageName);
       std::print(stream, "========================================================================================================================\n");
       std::print(stream, "    potential energy      engine {:20.10f} exact {:20.10f} [K]  difference {:.3e}\n",
@@ -1155,9 +1131,9 @@ void MolecularDynamicsSpatialDecomposition::refreshHostState(std::size_t systemI
              system.propertyMoleculeBackbone.has_value() || system.propertyMSD.has_value() ||
              system.propertyVACF.has_value() || system.propertyEndToEndACF.has_value() ||
              system.propertyDensityGrid.has_value() || system.forceBasedRDFSampleDue(currentCycle);
-    // A direct CPU breakdown needs positions from the same step as the current cell.
+    // Host sampling needs positions from the same step as the current cell.
     // The resident sampler reads the device state without downloading it.
-    needed = needed || (!engineProvidesEnergyStatus(system) && !engine.canSampleComponentEnergy() && energyStatusSampleDue());
+    needed = needed || (!canUseRunningTotals(system) && !engine.componentEnergyReady() && energyStatusSampleDue());
   }
   if (needed) engine.downloadResidentState(system);
 }
@@ -1309,7 +1285,6 @@ void MolecularDynamicsSpatialDecomposition::equilibrate()
 
   for (std::size_t system_id{0}; System& system : systems)
   {
-    recomputeGradients(system_id);
     system.runningEnergies.translationalKineticEnergy = Integrators::computeTranslationalKineticEnergy(
         system.moleculeData, system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(), system.components,
         system.framework, system.spanOfFrameworkAtoms(), system.spanOfFrameworkDynamics(), &system.forceField,
@@ -1428,7 +1403,6 @@ void MolecularDynamicsSpatialDecomposition::production()
 
   for (std::size_t system_id{0}; System& system : systems)
   {
-    recomputeGradients(system_id);
     system.runningEnergies.translationalKineticEnergy = Integrators::computeTranslationalKineticEnergy(
         system.moleculeData, system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(), system.components,
         system.framework, system.spanOfFrameworkAtoms(), system.spanOfFrameworkDynamics(), &system.forceField,
@@ -1488,22 +1462,25 @@ void MolecularDynamicsSpatialDecomposition::production()
       ++system_id;
     }
 
-    // Resident component sampling batches the real and reciprocal reductions.
-    // Keep the same block sampling schedule as the exact CPU decomposition.
+    // Device component sampling batches the real and reciprocal reductions.
+    // The host decomposition follows the same schedule and uses the current downloaded state.
     for (std::size_t id = 0; id < systems.size(); ++id)
     {
       System& system = systems[id];
       ForceEngine& engine = engines[id];
-      if (engineProvidesEnergyStatus(system))
+      if (canUseRunningTotals(system))
       {
-        energyStatusFromRunningEnergies(system, system.currentEnergyStatus);
+        engine.sampleBulkEnergy(system, system.runningEnergies, system.currentEnergyStatus);
         system.averageEnergies.addSample(estimation.currentBin, system.currentEnergyStatus, system.weight());
       }
       else if (energyStatusSampleDue())
       {
         std::chrono::steady_clock::time_point time1 = std::chrono::steady_clock::now();
-        if (engine.canSampleComponentEnergy())
+        // A reaction can replace the resident step with a fresh force evaluation before this sample.
+        if (engine.componentEnergyReady())
           engine.sampleComponentEnergy(system, system.runningEnergies, system.currentEnergyStatus);
+        else if (!system.framework)
+          engine.sampleBulkEnergy(system, system.runningEnergies, system.currentEnergyStatus);
         else
           system.currentEnergyStatus = system.computeMolecularPressure().first;
         std::chrono::steady_clock::time_point time2 = std::chrono::steady_clock::now();

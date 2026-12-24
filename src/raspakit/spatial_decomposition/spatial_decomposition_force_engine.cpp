@@ -23,6 +23,8 @@ import energy_status_inter;
 import energy_status_intra;
 import energy_dudlambda;
 import interactions_framework_molecule;
+import interactions_internal;
+import interactions_intermolecular;
 import potential_pair_derivatives;
 import potential_pair_vdw;
 import potential_pair_coulomb;
@@ -1004,6 +1006,7 @@ RunningEnergy SpatialDecompositionForceEngine::computeGradients(System& physical
 
   const std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
   virialRequested = withVirial;
+  if (componentSample) componentSample->current = false;
   // the host state is the authoritative one again (the resident integrator uploads it at its next step)
   residentValid = false;
   residentHostCurrent = true;
@@ -1074,6 +1077,7 @@ RunningEnergy SpatialDecompositionForceEngine::computeGradients(System& physical
   total = finishStep(system, total, strain, correction);
   if (mobileLayout) exportMobileState(physical, false);
 
+  if (componentSample) componentSample->current = true;
   ++timing.steps;
   timing.total += std::chrono::steady_clock::now() - begin;
   if (deviceKernel)
@@ -1204,6 +1208,7 @@ RunningEnergy SpatialDecompositionForceEngine::residentVelocityVerlet(System& ph
   // The fixed-cell step ('engineVelocityVerlet', the trajectory of the hybrid move) leaves the barostat of the
   // system alone, as its host path does: taken whenever the system had one, the same call integrated NVT on the
   // host and NpT on the device.
+  if (componentSample) componentSample->current = false;
   const bool coupled = withBarostat && physical.thermobarostat.has_value();
   if (coupled && physical.framework && !mobileLayout)
     throw std::runtime_error("[Spatial decomposition]: a barostat requires mobile framework sites");
@@ -1421,6 +1426,7 @@ RunningEnergy SpatialDecompositionForceEngine::residentVelocityVerlet(System& ph
     total.thermobarostatEnergy = barostat->energy(box.volume, box.cell);
   }
 
+  if (componentSample) componentSample->current = true;
   ++timing.steps;
   ++residentSteps;
   timing.total += std::chrono::steady_clock::now() - begin;
@@ -1511,15 +1517,195 @@ DeviceResident::Coupling SpatialDecompositionForceEngine::residentBarostatFirstH
   return coupling;
 }
 
+namespace
+{
+void assignIntraEnergy(EnergyIntra& intra, const RunningEnergy& e)
+{
+  intra.bond = e.bond;
+  intra.ureyBradley = e.ureyBradley;
+  intra.bend = e.bend;
+  intra.inversionBend = e.inversionBend;
+  intra.outOfPlaneBend = e.outOfPlaneBend;
+  intra.torsion = e.torsion;
+  intra.improperTorsion = e.improperTorsion;
+  intra.bondBond = e.bondBond;
+  intra.bondBend = e.bondBend;
+  intra.bondTorsion = e.bondTorsion;
+  intra.bendBend = e.bendBend;
+  intra.bendTorsion = e.bendTorsion;
+  intra.cmap = e.cmap;
+  intra.vanDerWaals = e.intraVDW;
+  intra.coulomb = e.intraCoul;
+}
+
+// Keep the source identity until the total field at each polarizable atom is known.
+// Walk the same guest cell list as the permanent energy, including for off-atom bond centers.
+void sampleRealField(const System& system, std::span<const Atom> sources, std::span<const BondDipoleSite> sites,
+                     std::span<double3> field)
+{
+  const auto atoms = system.spanOfMoleculeAtoms();
+  const auto& box = system.simulationBox;
+  const auto& ff = system.forceField;
+  const auto& cells = system.cellList();
+  const auto visit = [&](const Atom& source, const double3& position, double scale, const double3* moment)
+  {
+    if (scale == 0.0) return;
+    const auto add = [&](std::size_t a, const double3& r)
+    {
+      const auto& target = atoms[a];
+      if (target.componentId == source.componentId && target.moleculeId == source.moleculeId) return;
+      if (r.length_squared() >= ff.cutOffCoulomb * ff.cutOffCoulomb ||
+          Interactions::scaledPolarizability(ff, target) == 0.0) return;
+      const auto f = Potentials::potentialCoulomb<2>(ff, 1.0, 1.0, r.length(), 1.0, 1.0);
+      field[a] += moment ? Interactions::BondDipoles::momentField(scale * f.firstDerivativeFactor,
+                                                                  scale * f.secondDerivativeFactor, *moment, r)
+                         : -(scale * f.firstDerivativeFactor) * r;
+    };
+    if (cells.enabled && cells.valid)
+      cells.forEachRecordWithin(box, position, ff.cutOffCoulomb,
+                                [&](const auto& entry, const auto& image) { add(entry.atomIndex, image - position); });
+    else
+      for (std::size_t a = 0; a < atoms.size(); ++a)
+        add(a, box.applyPeriodicBoundaryConditions(atoms[a].position - position));
+  };
+  for (const auto& atom : sources) visit(atom, atom.position, atom.scalingCoulomb * atom.charge, nullptr);
+  for (const auto& d : sites) visit(sources[d.a], d.position, d.scaling, &d.moment);
+}
+}  // namespace
+
+void SpatialDecompositionForceEngine::sampleBulkEnergy(System& system, const RunningEnergy& energy, EnergyStatus& status)
+{
+  const auto& ff = system.forceField;
+  const auto& box = system.simulationBox;
+  const auto atoms = system.spanOfMoleculeAtoms();
+  const auto n = system.components.size();
+  status.reset(1, 0, n);
+  status.translationalKineticEnergy = energy.translationalKineticEnergy;
+  status.rotationalKineticEnergy = energy.rotationalKineticEnergy;
+  status.noseHooverEnergy = energy.NoseHooverEnergy;
+  status.polarizationEnergy.energy = energy.polarization;
+
+  // Report all link replacements against the original component matrix, including the pairs that
+  // the engine left off its neighbour list. The ramp and retyped terms must be evaluated at this step.
+  RunningEnergy links{};
+  if (!system.polymerLinks.empty())
+    links = Interactions::computePolymerLinkEnergy(ff, box, system.components, system.numberOfMoleculesPerComponent,
+                                                  atoms, system.polymerLinks, true);
+  status.crossLinkEnergy.energy = links.potentialEnergy();
+
+  if (n == 1)
+  {
+    // The pair kernels book full-strength intramolecular pairs with the intermolecular ones.
+    // Recover their share from the molecule alone, retaining the step's reciprocal energy.
+    const auto& potentials = system.components.front().intraMolecularPotentials;
+    const auto& exclusions = potentials.exclusions;
+    const RunningEnergy base = energy - links;
+    const RunningEnergy intra = exclusions.numberOfNonExcludedPairs() == exclusions.scaledPairs.size()
+                                    ? base
+                                    : Interactions::computeIntraMolecularEnergy(ff, box, potentials, system.moleculeData, atoms);
+    assignIntraEnergy(status.intraComponentEnergies[0], intra);
+    auto& inter = status.componentEnergy(0, 0);
+    inter.VanDerWaals.energy = base.moleculeMoleculeVDW + (base.intraVDW - intra.intraVDW);
+    inter.VanDerWaalsTailCorrection.energy = base.tail;
+    inter.CoulombicReal.energy = base.moleculeMoleculeCharge + (base.intraCoul - intra.intraCoul);
+    inter.CoulombicFourier.energy = base.ewald_fourier + base.ewald_self + base.ewald_exclusion;
+    inter.induction = inter.inductionTotal = base.polarization;
+    status.sumTotal();
+    return;
+  }
+
+  // Mixture totals alone cannot determine the cross terms. Use the existing cutoff walk and
+  // aggregated tails. Scratch gradients keep the forces for the next half kick untouched.
+  std::vector<AtomDynamics> scratch(atoms.size());
+  status.interComponentEnergies = Interactions::computeInterMolecularEnergyStrainDerivative(
+      ff, system.components, box, system.rebuiltCellList(), atoms, scratch).first.interComponentEnergies;
+  namespace BD = Interactions::BondDipoles;
+  if (system.hasBondDipoles())
+  {
+    double3x3 strain{};
+    BD::Pressure pressure{status, strain, scratch};
+    BD::fullReal(ff, box, system.components, {}, atoms, &pressure, {}, nullptr, &system.cellList());
+  }
+  std::vector<std::span<const Atom>> ranges(n);
+  std::vector<std::vector<BD::Site>> sites(n);
+  std::vector<std::vector<double3>> fields;
+  if (ff.computePolarization && !ff.omitInterPolarization) fields.resize(n);
+  std::size_t first = 0;
+  for (std::size_t i = 0; i < n; ++i)
+  {
+    const auto count = system.numberOfMoleculesPerComponent[i];
+    if (!count) continue;
+    const auto molecules = std::span(system.moleculeData).subspan(first, count);
+    first += count;
+    const auto begin = molecules.front().atomIndex;
+    const auto length = molecules.back().atomIndex + molecules.back().numberOfAtoms - begin;
+    ranges[i] = atoms.subspan(begin, length);
+    assignIntraEnergy(status.intraComponentEnergies[i], Interactions::computeIntraMolecularEnergy(
+        ff, box, system.components[i].intraMolecularPotentials, molecules, atoms));
+    auto correction = Interactions::computeChargeSelfAndExclusionGradient(
+        ff, box, system.components, system.numberOfMoleculesPerComponent, ranges[i], std::span(scratch).subspan(begin, length));
+    if (!system.components[i].bondDipoles.empty())
+    {
+      BD::append(sites[i], system.components, ranges[i]);
+      BD::corrections(correction, ff, system.components, ranges[i], sites[i], 1.0);
+    }
+    status.componentEnergy(i, i).CoulombicFourier.energy = correction.ewald_self + correction.ewald_exclusion;
+    if (!fields.empty())
+    {
+      fields[i].resize(atoms.size());
+      sampleRealField(system, ranges[i], sites[i], fields[i]);
+      if (ff.useEwaldGuestPolarization)
+        BD::inductionExclusions(ff, system.components, ranges[i], std::span(fields[i]).subspan(begin, length));
+    }
+  }
+  if (useMesh)
+  {
+    // Nonresident GPU runs can have a device FFT but host bonded terms. Match its fixed grid even under NPT.
+    if (deviceMesh && (!pppm.initialized() || pppm.meshSize() != devicePairs.particleMesh().meshSize()))
+      pppm.initializeMesh(box, ff.EwaldAlpha, devicePairs.particleMesh().meshSize(), settings.interpolationOrder,
+                          settings.numberOfThreads, Units::CoulombicConversionFactor);
+    pppm.updateBox(box, ff.EwaldAlpha);
+    const auto reciprocal = ff.useEwaldGuestPolarization ? pppm.componentEnergies(ranges, sites, fields)
+                                                         : pppm.componentEnergies(ranges, sites);
+    const double ion = Interactions::ewaldIonCorrection(ff.EwaldAlpha, pppm.singleIonFourierSum());
+    for (std::size_t i = 0; i < n; ++i)
+      for (std::size_t j = 0; j < n; ++j)
+        status.componentEnergy(i, j).CoulombicFourier.energy +=
+            reciprocal[i * n + j] + ion * system.netChargePerComponent[i] * system.netChargePerComponent[j];
+  }
+  // Induction is directed. Contract each source field with the moment induced by all sources.
+  if (!fields.empty())
+    for (std::size_t a = 0; a < atoms.size(); ++a)
+    {
+      const auto target = atoms[a].componentId;
+      const double alpha = Interactions::scaledPolarizability(ff, atoms[a]);
+      if (alpha == 0.0) continue;
+      double3 total{};
+      for (const auto& field : fields)
+        if (!field.empty()) total += field[a];
+      const double3 mu = alpha * total;
+      status.componentEnergy(target, target).inductionTotal -= 0.5 * double3::dot(mu, total);
+      for (std::size_t source = 0; source < n; ++source)
+        if (!fields[source].empty())
+          status.componentEnergy(target, source).induction -= 0.5 * double3::dot(mu, fields[source][a]);
+    }
+  status.sumTotal();
+}
+
 void SpatialDecompositionForceEngine::prepareComponentSampling(const System& system)
 {
-  componentSample.reset();
-  if (!residentEnabled || !deviceMesh || polymerHostFallback) return;
+  // The device also uses the sampling rows when uploading polymer exclusions and retype terms.
+  const auto disable = [&]
+  {
+    if (componentSample) devicePairs.prepareGuestSampling({}, false);
+    componentSample.reset();
+  };
+  if (!deviceBonded || (!deviceMesh && system.forceField.useCharge) || polymerHostFallback) return disable();
   const bool induction = system.forceField.computePolarization && system.hasBondDipoles() &&
                          (system.framework || !system.forceField.omitInterPolarization);
   if (!devicePolymer && !system.framework && system.components.size() == 1 &&
       !system.components.front().intraMolecularPotentials.exclusions.numberOfNonExcludedPairs())
-    return;
+    return disable();
   const auto atoms = system.spanOfMoleculeAtoms();
   const auto& ff = system.forceField;
   ComponentSample sample;
@@ -1533,11 +1719,11 @@ void SpatialDecompositionForceEngine::prepareComponentSampling(const System& sys
     const auto& exclusions = component.intraMolecularPotentials.exclusions;
     sample.samplePairs |= !component.rigid || exclusions.numberOfNonExcludedPairs() != 0;
     const auto n = molecules * component.definedAtoms.size();
-    if (!n || n > atoms.size() - first) return;
+    if (!n || n > atoms.size() - first) return disable();
     const auto guests = atoms.subspan(first, n);
     // The device topology appends moments in molecule order. Use only whole
     // component ranges and leave noncontiguous layouts on the direct path.
-    if (std::ranges::any_of(guests, [id](const Atom& a) { return a.componentId != id; })) return;
+    if (std::ranges::any_of(guests, [id](const Atom& a) { return a.componentId != id; })) return disable();
     auto& types = counts.emplace_back(ff.numberOfPseudoAtoms, 0.0);
     for (const Atom& atom : guests) types[atom.type] += atom.scalingVDW;
 
@@ -1546,7 +1732,7 @@ void SpatialDecompositionForceEngine::prepareComponentSampling(const System& sys
     const auto& sources = devicePairs.componentSources(id);
     const auto bonds = component.bondDipoles.size() * molecules;
     double correction = 0.0;
-    if (component.rigid)
+    if (deviceMesh && component.rigid)
     {
       std::vector<AtomDynamics> scratch(n);
       auto rigid = Interactions::computeChargeSelfAndExclusionGradient(
@@ -1560,7 +1746,7 @@ void SpatialDecompositionForceEngine::prepareComponentSampling(const System& sys
       }
       correction = rigid.ewald_self + rigid.ewald_exclusion;
     }
-    else
+    else if (deviceMesh)
     {
       const auto [self, exclusion] = sources.corrections(ff.EwaldAlpha, Units::CoulombicConversionFactor, true, bonds != 0);
       correction = self + exclusion;
@@ -1578,7 +1764,7 @@ void SpatialDecompositionForceEngine::prepareComponentSampling(const System& sys
     first += n;
     firstBond += bonds;
   }
-  if (first != atoms.size()) return;
+  if (first != atoms.size()) return disable();
 
   // One symmetric entry per ordered component pair, including the same-molecule
   // and self terms of the tail. Only the inverse volume changes under pressure.
@@ -1609,15 +1795,15 @@ void SpatialDecompositionForceEngine::prepareComponentSampling(const System& sys
 void SpatialDecompositionForceEngine::sampleComponentEnergy(const System& system, const RunningEnergy& e,
                                                             EnergyStatus& status)
 {
-  if (!residentValid || !componentSample)
-    throw std::logic_error("[Spatial decomposition]: no resident component energy to sample");
+  if (!componentEnergyReady())
+    throw std::logic_error("[Spatial decomposition]: no current device component energy to sample");
   auto& sample = *componentSample;
   status.reset(1, system.framework ? 1 : 0, system.components.size());
   status.translationalKineticEnergy = e.translationalKineticEnergy;
   status.rotationalKineticEnergy = e.rotationalKineticEnergy;
   status.noseHooverEnergy = e.NoseHooverEnergy;
   status.polarizationEnergy.energy = e.polarization;
-  const double ion = Interactions::ewaldIonCorrection(system.forceField.EwaldAlpha, deviceSingleIonSum);
+  const double ion = deviceMesh ? Interactions::ewaldIonCorrection(system.forceField.EwaldAlpha, deviceSingleIonSum) : 0.0;
   const auto size = sample.ids.size();
   devicePairs.sampleGuestEnergies(sample.energy);
   for (std::size_t i = 0; i < size; ++i)
@@ -1637,7 +1823,7 @@ void SpatialDecompositionForceEngine::sampleComponentEnergy(const System& system
     gg.CoulombicReal.energy = !sample.samplePairs ? e.moleculeMoleculeCharge : 0.5 * row.pairs[i][1];
     gg.VanDerWaalsTailCorrection.energy = sample.tailVolume[i * size + i] / system.simulationBox.volume;
     gg.CoulombicFourier.energy = row.reciprocal[i] + sample.guestCorrection[i] + ion * q * q;
-    if (!system.components[a].rigid) gg.CoulombicFourier.energy += row.exclusion;
+    if (deviceMesh && !system.components[a].rigid) gg.CoulombicFourier.energy += row.exclusion;
     if (system.framework)
     {
       auto& hg = status.frameworkComponentEnergy(0, a);
@@ -1677,15 +1863,14 @@ void SpatialDecompositionForceEngine::sampleComponentEnergy(const System& system
     else
       gg.induction += remainder;
   }
-  // The component matrix includes the original non-bonded pairs, as in
-  // computeMolecularPressure. All ramped replacements and exclusions
-  // belong to crossLinkEnergy. A packed host has no polymer links.
+  // The matrix includes the original pairs. Reduce link changes on the changed terms only.
+  // Independent pair sums differ in erfc accuracy and reduction order even at zero conversion.
+  if (devicePolymer && !system.polymerLinks.empty()) status.crossLinkEnergy.energy = devicePairs.polymerLinkCorrection();
   status.sumTotal();
-  if (mobileLayout || (devicePolymer && !system.polymerLinks.empty()))
+  if (mobileLayout)
   {
-    auto& remainder = mobileLayout ? status.frameworkEnergy : status.crossLinkEnergy;
-    remainder.energy = e.potentialEnergy() - status.totalEnergy.energy;
-    status.totalEnergy += remainder;
+    status.frameworkEnergy.energy = e.potentialEnergy() - status.totalEnergy.energy;
+    status.totalEnergy += status.frameworkEnergy;
   }
 }
 
@@ -3290,13 +3475,21 @@ std::string SpatialDecompositionForceEngine::writeStatus() const
     result += "    polymer overlay on the host (the device bonded terms are off)\n";
   }
   if (componentSample)
-    result += componentSample->ids.empty()
-                  ? "    energy decomposition: resident framework totals\n"
-                  : std::format("    energy decomposition: resident guest FFT on sampling steps ({} occupied components), "
-                                "{} transforms, {} extra spectra, {} FFT batches, {} bytes for extra grids and product partials\n",
-                                componentSample->ids.size(),
-                                devicePairs.particleMesh().sampleTransforms(), devicePairs.particleMesh().sampleSpectra(),
-                                devicePairs.particleMesh().sampleBatches(), devicePairs.particleMesh().sampleScratchBytes());
+  {
+    result += residentEnabled ? "    energy decomposition: resident " : "    energy decomposition: device ";
+    if (!deviceMesh)
+      result += "real-space pairs and bonded terms\n";
+    else if (componentSample->ids.empty())
+      result += "framework totals\n";
+    else
+    {
+      const auto& mesh = devicePairs.particleMesh();
+      result += std::format("guest FFT on sampling steps ({} occupied components), "
+                            "{} transforms, {} extra spectra, {} FFT batches, {} bytes for extra grids and product partials\n",
+                            componentSample->ids.size(), mesh.sampleTransforms(), mesh.sampleSpectra(), mesh.sampleBatches(),
+                            mesh.sampleScratchBytes());
+    }
+  }
   if (residentEnabled)
   {
     result +=

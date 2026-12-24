@@ -53,6 +53,16 @@ export class PPPM
   void initialize(const SimulationBox& box, double alpha, double meshSpacing, std::size_t order,
                   std::size_t numberOfThreads, double coulombConversionFactor);
 
+  /// Use an existing mesh size when sampling a device trajectory on the host.
+  void initializeMesh(const SimulationBox& box, double alphaValue, int3 size, std::size_t orderValue,
+                      std::size_t numberOfThreads, double conversion);
+
+  /// Permanent reciprocal energy matrix, with one half of each cross term in each triangle.
+  /// Optionally accumulate each source component's electric field at all guest atoms in component order.
+  std::vector<double> componentEnergies(std::span<const std::span<const Atom>> components,
+                                        std::span<const std::vector<BondDipoleSite>> sites,
+                                        std::span<std::vector<double3>> fields = {});
+
   /// Rigid source potential and its six symmetric strain derivatives per node (xx xy xz yy yz zz).
   /// Precomputed once for a fixed cell, including the rotation of the framework moments.
   static std::vector<std::array<float, 8>> frameworkPotential(const SimulationBox& box, double alpha, int3 size,
@@ -91,7 +101,7 @@ export class PPPM
   /// of `thread`, sized to the mesh sub-box the atoms touch; with a single thread directly into the FFT input
   /// (which is cleared first). Must be followed by reduceMeshes on every thread when there is more than one.
   void spread(std::size_t thread, std::span<const std::uint32_t> atoms, const double* x, const double* y,
-              const double* z, const double* charge, const double* scalingCoulomb);
+              const double* z, const double* charge, const double* scalingCoulomb, bool serial = false);
 
   /// Position and moment in mesh coordinates, or their two energy derivatives.
   struct Dipole
@@ -155,8 +165,8 @@ export class PPPM
   static void bsplineWeights(std::size_t order, double w, std::span<double> weights, std::span<double> derivatives);
 
  private:
-  void initializeMesh(const SimulationBox& box, double alphaValue, int3 size, std::size_t orderValue,
-                      std::size_t numberOfThreads, double conversion);
+  void spreadCharges(std::span<const Atom> atoms);
+  std::vector<Dipole> spreadSites(std::span<const BondDipoleSite> sites);
   std::vector<std::array<double, 6>> influenceDerivative;
   int3 mesh{0, 0, 0};
   std::size_t order{5};

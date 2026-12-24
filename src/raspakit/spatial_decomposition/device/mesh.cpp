@@ -806,12 +806,6 @@ void DeviceMesh::collectGuestSampling(std::span<GuestEnergy> energy, double tota
     offset += productStride;
     return std::accumulate(begin, begin + productStride, 0.0);
   };
-  for (auto& e : energy)
-  {
-    std::ranges::fill(e.reciprocal, 0.0);
-    e.cross = e.inductionTotal = 0.0;
-    std::ranges::fill(e.induction, 0.0);
-  }
   for (std::size_t i = 0; i < permanentTransforms; ++i)
   {
     const auto a = guestSources[i];

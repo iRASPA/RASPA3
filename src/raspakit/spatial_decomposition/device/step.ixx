@@ -192,6 +192,7 @@ export class DeviceStep
   using GuestEnergy = DeviceMesh::GuestEnergy;
   void prepareGuestSampling(std::span<const GuestRange> ranges, bool samplePairs);
   void sampleGuestEnergies(std::span<GuestEnergy> energy);
+  double polymerLinkCorrection() const { return sampleLinkCorrection; }
   bool meshEnabled() const { return useMesh; }
   bool bondedEnabled() const { return useBonded; }
   /// Rebuilds and re-uploads the bonded topology after the atom types or charges of the system changed (the
@@ -349,7 +350,7 @@ export class DeviceStep
   std::vector<SampleRow> sampleRows{};
   DeviceBufferOwner samplePairBuffer{}, sampleSumBuffer{}, speciesBuffer{};
   std::vector<float> samplePartials{};
-  double sampleReciprocal{}, sampleRetypeVDW{};
+  double sampleReciprocal{}, sampleRetypeVDW{}, sampleLinkCorrection{};
   std::size_t sampleReadbackBytes() const
   {
     return (samplePartials.size() + (sampleRows.empty() ? 0uz : sampleRows.back().retypeEnd)) * sizeof(float);

@@ -1446,6 +1446,48 @@ void checkInduction(System full, EnergyStatus& sampled)
       EXPECT_NEAR(sampled.frameworkComponentEnergy(0, target).induction, total[target], tolerance);
 }
 
+TEST(spatial_decomposition, host_mixture_induction_matches_direct_fields)
+{
+  for (bool ewald : {false, true})
+  {
+    SCOPED_TRACE(ewald);
+    auto ff = makeWaterForceField();
+    ff.computePolarization = true;
+    ff.omitInterPolarization = false;
+    ff.useEwaldGuestPolarization = ewald;
+    for (auto& type : ff.pseudoAtoms) type.polarizability = 0.6;
+    auto water = makeWater(ff);
+    auto empty = water;
+    empty.name = "empty";
+    auto other = water;
+    other.name = "dipolar";
+    other.bondDipoles = {{0, 1, 0.13}, {0, 2, -0.07}};
+    const SimulationBox box(31.0, 32.0, 33.0, 1.35, 1.48, 1.59);
+    System s(ff, box, false, 300.0, 1e5, 1.0, {}, {water, empty, other}, {}, {25, 0, 39}, 5);
+    RandomNumber random(783);
+    auto settings = settingsFor(2, 1.0, 0.45);
+    settings.interpolationOrder = 6;
+    SpatialDecompositionForceEngine engine(settings);
+    EnergyStatus sampled;
+    for (int step = 0; step < 2; ++step)
+    {
+      randomizeConfiguration(s, random);
+      auto energy = engine.computeGradients(s) + s.computeTailCorrectionEnergies();
+      ASSERT_LT(energy.polarization, 0.0);
+      const auto gradients = gradientsOf(s);
+      engine.sampleBulkEnergy(s, energy, sampled);
+      EXPECT_EQ(gradients, gradientsOf(s));
+      checkInduction(s, sampled);
+      for (auto target : {0uz, 2uz})
+      {
+        const auto& diagonal = sampled.componentEnergy(target, target);
+        EXPECT_NEAR(diagonal.induction + sampled.componentEnergy(target, 2 - target).induction,
+                    diagonal.inductionTotal, 1.e-12 * std::abs(energy.polarization));
+      }
+    }
+  }
+}
+
 TEST_P(SpatialDecompositionDevice, resident_mixture_energy_matches_direct_ewald)
 {
   if (!DeviceStep::available(GetParam())) GTEST_SKIP() << "no " << pairDeviceName(GetParam()) << " device";
@@ -2136,6 +2178,19 @@ TEST_P(SpatialDecompositionDevice, framework_bond_dipoles_match_direct_ewald)
     settings.interpolationOrder = 6;
     settings.pairDevice = GetParam();
     settings.deviceMesh = settings.deviceBonded = settings.resident = true;
+    {
+      auto hostSettings = settings;
+      hostSettings.resident = false;
+      SpatialDecompositionForceEngine hostEngine(hostSettings);
+      for (int step = 0; step < 2; ++step)
+      {
+        const auto energy = hostEngine.computeGradients(s) + s.computeTailCorrectionEnergies();
+        ASSERT_TRUE(hostEngine.componentEnergyReady());
+        auto sample = hostEngine.sampleComponentEnergy(s, energy);
+        auto reference = s.computeMolecularPressure().first;
+        checkComponentEnergies(sample, reference, 1, true);
+      }
+    }
     SpatialDecompositionForceEngine engine(settings);
     engine.initialize(s);
     ASSERT_TRUE(engine.usesResident());
@@ -6012,32 +6067,115 @@ void checkResidentPolymerSamples(SpatialDecompositionForceEngine& engine, System
 {
   engine.computeGradients(s);
   ASSERT_TRUE(engine.canSampleComponentEnergy());
+  EXPECT_TRUE(engine.componentEnergyReady());
   for (auto step : {60uz, 1000uz})
   {
     SCOPED_TRACE(step);
     s.polymerLinks.currentStep = step;
     auto energy = engine.residentVelocityVerlet(s);
     energy += Interactions::computeInterMolecularTailEnergy(s.forceField, s.simulationBox, s.spanOfMoleculeAtoms());
+    ASSERT_TRUE(engine.componentEnergyReady());
     auto sampled = engine.sampleComponentEnergy(s, energy);
     engine.downloadResidentState(s);
     auto exact = s.computeMolecularPressure().first;
-    if (s.polymerLinks.empty())
-    {
-      // Without links the two float reductions are independent. Their
-      // roundoff must never be reported as a cross-link contribution.
-      EXPECT_EQ(sampled.crossLinkEnergy.energy, 0.0);
-      constexpr double epsilon = static_cast<double>(std::numeric_limits<float>::epsilon());
-      EXPECT_NEAR(sampled.totalEnergy.energy, energy.potentialEnergy(),
-                  epsilon * std::max(1.0, std::abs(energy.potentialEnergy())));
-    }
-    else
-    {
-      EXPECT_NEAR(sampled.totalEnergy.energy, energy.potentialEnergy(), 1.e-7);
-    }
+    if (s.polymerLinks.empty()) EXPECT_EQ(sampled.crossLinkEnergy.energy, 0.0);
+    // Sampling and integration reduce pairs independently. Even a large discrepancy in the bulk
+    // energy must leave the measured link contribution unchanged.
+    auto perturbed = energy;
+    perturbed.moleculeMoleculeCharge += 1024.0;
+    auto repeat = engine.sampleComponentEnergy(s, perturbed);
+    EXPECT_EQ(repeat.crossLinkEnergy.energy, sampled.crossLinkEnergy.energy);
+    constexpr double epsilon = static_cast<double>(std::numeric_limits<float>::epsilon());
+    EXPECT_NEAR(sampled.totalEnergy.energy, energy.potentialEnergy(),
+                epsilon * std::max(1.0, std::abs(energy.potentialEnergy())));
     checkComponentEnergies(sampled, exact, s.components.size(), false);
   }
 }
 }  // namespace
+
+TEST(spatial_decomposition, host_polymer_samples_follow_ramps_and_preserve_forces)
+{
+  for (auto first : {64uz, 30uz, 0uz, 18uz, 19uz})
+  {
+    SCOPED_TRACE(first);
+    auto s = first ? makePolymerSystem(7, 20, 6, 60, 100, 2000.0, 3.2, true, first)
+                   : makeRingOpeningSystem(7, 24, 8, 60, 100, 3.2, 40.0, 4);
+    if (first == 18 || first == 19)
+    {
+      s.components[0].bondDipoles = {{0, 1, 0.02}};
+      s.components[1].bondDipoles = {{1, 2, -0.03}};
+      s.forceField.computePolarization = first == 19;
+      s.forceField.omitInterPolarization = false;
+      for (auto& type : s.forceField.pseudoAtoms) type.polarizability = 0.6;
+    }
+    auto settings = settingsFor(2, 1.0, 0.45);
+    settings.interpolationOrder = 6;
+    SpatialDecompositionForceEngine engine(settings);
+    EnergyStatus sampled;
+    for (auto step : {60uz, 1000uz})
+    {
+      SCOPED_TRACE(step);
+      s.polymerLinks.currentStep = step;
+      auto energy = engine.computeGradients(s) + s.computeTailCorrectionEnergies();
+      const auto gradients = gradientsOf(s);
+      engine.sampleBulkEnergy(s, energy, sampled);
+      EXPECT_EQ(gradients, gradientsOf(s));
+      if (s.forceField.computePolarization) checkInduction(s, sampled);
+      EXPECT_NEAR(sampled.totalEnergy.energy, energy.potentialEnergy(), 1.e-8 * std::max(1.0, std::abs(energy.potentialEnergy())));
+      auto exact = s.computeMolecularPressure().first;
+      checkComponentEnergies(sampled, exact, s.components.size(), false);
+    }
+  }
+}
+
+TEST(spatial_decomposition, direct_force_validation_defaults_to_small_systems)
+{
+  SpatialDecompositionSettings settings;
+  EXPECT_TRUE(settings.checkForces(4096));
+  EXPECT_FALSE(settings.checkForces(43000));
+  settings.validateForceEngine = true;
+  EXPECT_TRUE(settings.checkForces(172000));
+  settings.validateForceEngine = false;
+  EXPECT_FALSE(settings.checkForces(32));
+}
+
+TEST_P(SpatialDecompositionDevice, polymer_reaction_on_a_sample_step_uses_the_updated_host_state)
+{
+  if (!DeviceStep::available(GetParam())) GTEST_SKIP() << "no " << pairDeviceName(GetParam()) << " device";
+  auto s = makePolymerSystem(7, 20, 6, 60, 100, 2000.0, 3.2, true, 30);
+  s.components.front().bondDipoles = {{0, 1, 0.02}};
+  s.timeStep = 0.00001;
+  auto settings = settingsFor(2, 1.0, 0.45);
+  settings.interpolationOrder = 6;
+  settings.pairDevice = GetParam();
+  SpatialDecompositionForceEngine engine(settings);
+  engine.computeGradients(s);
+  engine.residentVelocityVerlet(s);
+  ASSERT_TRUE(engine.componentEnergyReady());
+  engine.downloadResidentState(s);
+  s.polymerLinks.currentStep = 1000;
+  engine.topologyChanged(s);
+  EXPECT_FALSE(engine.componentEnergyReady());
+  auto energy = engine.computeGradients(s) + s.computeTailCorrectionEnergies();
+  ASSERT_TRUE(engine.componentEnergyReady());
+  auto sampled = engine.sampleComponentEnergy(s, energy);
+  auto exact = s.computeMolecularPressure().first;
+  checkComponentEnergies(sampled, exact, s.components.size(), false);
+  engine.residentVelocityVerlet(s);
+  EXPECT_TRUE(engine.componentEnergyReady());
+}
+
+TEST_P(SpatialDecompositionDevice, resident_polymer_sample_without_charge_mesh)
+{
+  if (!DeviceStep::available(GetParam())) GTEST_SKIP() << "no " << pairDeviceName(GetParam()) << " device";
+  auto s = makePolymerSystem(7, 20, 6, 60, 100, 2000.0, 3.2, false, 30);
+  s.forceField.useCharge = false;
+  s.timeStep = 0.00001;
+  auto settings = settingsFor(2);
+  settings.pairDevice = GetParam();
+  SpatialDecompositionForceEngine engine(settings);
+  checkResidentPolymerSamples(engine, s);
+}
 
 TEST_P(SpatialDecompositionDevice, resident_polymer_sample_matches_direct_link_corrections)
 {

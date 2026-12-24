@@ -223,27 +223,78 @@ std::pair<double, double3x3> PPPM::fixedContribution(const SimulationBox& box, d
   return {energy, strain};
 }
 
+void PPPM::spreadCharges(std::span<const Atom> atoms)
+{
+  const auto n = atoms.size();
+  std::vector<double> x(n), y(n), z(n), q(n), scale(n);
+  std::vector<std::uint32_t> indices(n);
+  for (std::size_t i = 0; i < n; ++i)
+  {
+    indices[i] = static_cast<std::uint32_t>(i);
+    x[i] = atoms[i].position.x;
+    y[i] = atoms[i].position.y;
+    z[i] = atoms[i].position.z;
+    q[i] = atoms[i].charge;
+    scale[i] = atoms[i].scalingCoulomb;
+  }
+  spread(0, indices, x.data(), y.data(), z.data(), q.data(), scale.data(), true);
+}
+
+std::vector<double> PPPM::componentEnergies(std::span<const std::span<const Atom>> components,
+                                             std::span<const std::vector<BondDipoleSite>> sites,
+                                             std::span<std::vector<double3>> fields)
+{
+  // Reuse the FFT plans and two real grids. The inverse transform holds G Q_i, so its dot product
+  // with Q_j gives the symmetric share of the cross energy, without storing a spectrum per species.
+  const auto n = components.size();
+  std::vector<double> matrix(n * n);
+  for (std::size_t i = 0; i < n; ++i)
+  {
+    if (components[i].empty()) continue;
+    spreadCharges(components[i]);
+    spreadSites(sites[i]);
+    matrix[i * n + i] = solve(false);
+    if (!fields.empty())
+    {
+      // Reuse the current source potential before the next component overwrites it.
+      const double3 dims(mesh);
+      const auto back = (double3x3(dims) * inverseCell).transpose();
+      std::size_t a = 0;
+      for (const auto& range : components)
+        for (const auto& atom : range)
+        {
+          const auto r = dims * double3::fract(inverseCell * atom.position);
+          fields[i][a++] -= back * interpolateDipole({r, {}}).moment;
+        }
+    }
+    for (std::size_t j = 0; j < i; ++j)
+    {
+      if (components[j].empty()) continue;
+      spreadCharges(components[j]);
+      spreadSites(sites[j]);
+      matrix[i * n + j] = matrix[j * n + i] =
+          std::inner_product(fft.chargeMesh, fft.chargeMesh + realSize(), fft.potential, 0.0);
+    }
+  }
+  return matrix;
+}
+
 std::vector<PPPM::Dipole> PPPM::spreadFramework(const SimulationBox& box, double alphaValue, int3 size, std::size_t orderValue,
     double conversion, std::span<const Atom> atoms, std::span<const BondDipoleSite> sites)
 {
   initializeMesh(box, alphaValue, size, orderValue, 1, conversion);
-  std::vector<double> x, y, z, q, scale;
-  std::vector<std::uint32_t> indices;
-  for (const Atom& a : atoms)
-  {
-    indices.push_back(static_cast<std::uint32_t>(x.size()));
-    x.push_back(a.position.x);
-    y.push_back(a.position.y);
-    z.push_back(a.position.z);
-    q.push_back(a.charge);
-    scale.push_back(a.scalingCoulomb);
-  }
-  spread(0, indices, x.data(), y.data(), z.data(), q.data(), scale.data());
+  spreadCharges(atoms);
+  return spreadSites(sites);
+}
+
+std::vector<PPPM::Dipole> PPPM::spreadSites(std::span<const BondDipoleSite> sites)
+{
   std::vector<Dipole> bonds;
-  const double3 dims(size);
+  bonds.reserve(sites.size());
+  const double3 dims(mesh);
   for (const auto& d : sites)
-    bonds.push_back({dims * double3::fract(box.inverseCell * d.position),
-                     dims * (box.inverseCell * (d.scaling * d.moment))});
+    bonds.push_back({dims * double3::fract(inverseCell * d.position),
+                     dims * (inverseCell * (d.scaling * d.moment))});
   spreadDipoles(bonds);
   return bonds;
 }
@@ -561,14 +612,14 @@ PPPM::Dipole PPPM::interpolateDipole(const Dipole& dipole) const
 }
 
 void PPPM::spread(std::size_t thread, std::span<const std::uint32_t> atoms, const double* x, const double* y,
-                  const double* z, const double* charge, const double* scalingCoulomb)
+                  const double* z, const double* charge, const double* scalingCoulomb, bool serial)
 {
   ThreadBuffer& buffer = threadBuffers[thread];
   const std::size_t p = order;
   const std::int32_t Kx = mesh.x;
   const std::int32_t Ky = mesh.y;
   const std::int32_t Kz = mesh.z;
-  const bool direct = (threadBuffers.size() == 1);
+  const bool direct = serial || threadBuffers.size() == 1;
 
   // pass 1: anchors (the mesh point at or below the atom along every axis) and their counts per plane
   buffer.anchors.clear();
