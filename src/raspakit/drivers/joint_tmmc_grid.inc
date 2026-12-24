@@ -445,9 +445,11 @@ bool dispatchJointGrid(const InputReader& reader, const TransitionMatrixMultidim
         freeSlots.pop_back();
         auto& t = tiles[i];
         if (!fs::create_directory(t.dir)) throw std::runtime_error("Existing joint tile");
+        // A restart path and the local reservoir belong only to this worker.
+        auto child = input;
         for (std::size_t k = 0; k < 2; ++k)
         {
-          auto& c = input["Components"][k];
+          auto& c = child["Components"][k];
           c["MinMacrostate"] = t.lo[k];
           c["MaxMacrostate"] = t.hi[k];
           c["CreateNumberOfMolecules"] = t.warmStart.empty() ? t.start[k] : 0uz;
@@ -458,20 +460,20 @@ bool dispatchJointGrid(const InputReader& reader, const TransitionMatrixMultidim
           entry(i)["initial"] = t.start;
           fs::create_directory(t.dir / "joint-start");
           fs::copy_file(t.warmStart, t.dir / "joint-start/coordinates.json");
-          input["Systems"][0]["RestartFileName"] = "joint-start/coordinates.json";
+          child["Systems"][0]["RestartFileName"] = "joint-start/coordinates.json";
         }
         if (reweight)
         {
           const double p0 = partial[0] * (t.warmStart.empty() ? scales[0][t.index[0]] : std::exp(t.logRatio[0]));
           const double p1 = partial[1] * (t.warmStart.empty() ? scales[1][t.index[1]] : std::exp(t.logRatio[1]));
           if (!t.warmStart.empty()) entry(i)["sampling_partial_Pa"] = std::array<double, 2>{p0,p1};
-          input["Systems"][0]["ExternalPressure"] = p0 + p1;
-          input["Components"][0]["MolFraction"] = p0 / (p0 + p1);
-          input["Components"][1]["MolFraction"] = p1 / (p0 + p1);
+          child["Systems"][0]["ExternalPressure"] = p0 + p1;
+          child["Components"][0]["MolFraction"] = p0 / (p0 + p1);
+          child["Components"][1]["MolFraction"] = p1 / (p0 + p1);
         }
-        input["RandomSeed"] = i ? walkerSeed(waveSeed, i, 0) : waveSeed;
-        entry(i)["seed"] = input["RandomSeed"].get<std::uint64_t>();
-        writeJointInput(t.dir, input);
+        child["RandomSeed"] = i ? walkerSeed(waveSeed, i, 0) : waveSeed;
+        entry(i)["seed"] = child["RandomSeed"].get<std::uint64_t>();
+        writeJointInput(t.dir, child);
         std::string deviceSpec;
         if (!devices.empty())
         {

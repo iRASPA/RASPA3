@@ -366,6 +366,24 @@ def check_exchange(binary, root, config):
     check(inspect(off, "exchange-off")[1:] == (0, 0), "control changed")
     print("Matched no-exchange preparation verified")
 
+    # After all primaries restart from the final preparation block, helpers without
+    # InterfaceSampling must create their own molecules, with no inherited restart path.
+    budget = dict(MaxRounds=1, WalkersPerRound=2, CyclesPerWalker=20, MaxExtraWalkersPerWindow=1,
+                  MinSharedVisitsPerHalf=1, MinRoundTrips=20000)
+    for enabled in (False, True):
+        cold = dict(off, JointTMMCReplicaExchange=dict(options, Enabled=enabled), JointTMMCAdaptiveWalkers=budget)
+        case = run(binary, root, f"exchange-cold-{enabled}", cold)
+        report = read(case / "grid.json")
+        check(len(report["helpers"]) == 2 and not report["failed_helpers"], report["rounds"])
+        for h in report["helpers"]:
+            path = case / h["path"]
+            child = read(path / "simulation.json")
+            check("RestartFileName" not in child["Systems"][0] and not (path / "joint-start").exists(), h)
+            counts = [c["CreateNumberOfMolecules"] for c in child["Components"]]
+            check(counts == report["windows"][h["window"]]["initial"], h)
+            check(h["visits"] == budget["CyclesPerWalker"] * cold["JointTMMCStepsPerCycle"], h)
+    print("Cold helpers verified after preparation with exchange on and off")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
