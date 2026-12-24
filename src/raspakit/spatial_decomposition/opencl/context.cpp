@@ -63,6 +63,32 @@ class OpenCLContext final : public DeviceContext
   void finish() override;
 
  private:
+  bool recording{};
+  std::vector<OpenCLDevice::EventHandle> samples;
+  void beginProfile() override { recording = true; }
+  void cancelProfile() noexcept override
+  {
+    recording = false;
+    samples.clear();
+  }
+  double endProfile() override
+  {
+    recording = false;
+    finish();
+    double seconds = 0.0;
+    for (const auto& event : samples)
+    {
+      cl_ulong start{}, end{};
+      check(clGetEventProfilingInfo(event.get(), CL_PROFILING_COMMAND_START, sizeof(start), &start, nullptr),
+            "clGetEventProfilingInfo(start)");
+      check(clGetEventProfilingInfo(event.get(), CL_PROFILING_COMMAND_END, sizeof(end), &end, nullptr),
+            "clGetEventProfilingInfo(end)");
+      if (end > start) seconds += static_cast<double>(end - start) * 1.0e-9;
+    }
+    samples.clear();
+    return seconds;
+  }
+
   struct Buffer
   {
     OpenCLDevice::MemHandle memory{};
@@ -116,7 +142,7 @@ OpenCLContext::OpenCLContext()
   cl_int error = CL_SUCCESS;
   context = OpenCL::clContext.value();
   device = OpenCL::clDeviceId.value();
-  queue.reset(clCreateCommandQueue(context, device, 0, &error));
+  queue.reset(clCreateCommandQueue(context, device, profiling ? CL_QUEUE_PROFILING_ENABLE : 0, &error));
   check(error, "clCreateCommandQueue");
   cl_ulong local = 0;
   if (clGetDeviceInfo(device, CL_DEVICE_LOCAL_MEM_SIZE, sizeof(local), &local, nullptr) == CL_SUCCESS && local > 0)
@@ -269,31 +295,29 @@ void OpenCLContext::launch(DeviceKernel handle, std::span<const DeviceArg> argum
                            std::size_t groupSize)
 {
   const Kernel& kernel = at(handle);
+  // Keep the diagnostic strings off the hot path. The FFT passes alone
+  // bind dozens of arguments for each occupied component.
   for (cl_uint k = 0; k < arguments.size(); ++k)
   {
     const DeviceArg& argument = arguments[k];
-    switch (argument.kind)
+    cl_mem memory{};
+    const void* data = argument.data;
+    std::size_t bytes = argument.bytes;
+    if (argument.kind == DeviceArg::Kind::Buffer)
     {
-      case DeviceArg::Kind::Buffer:
-      {
-        const cl_mem memory = at(argument.buffer).memory.get();
-        check(clSetKernelArg(kernel.kernel.get(), k, sizeof(cl_mem), &memory),
-              std::format("clSetKernelArg ({}, {})", kernel.name, k));
-        break;
-      }
-      case DeviceArg::Kind::Value:
-        check(clSetKernelArg(kernel.kernel.get(), k, argument.bytes, argument.data),
-              std::format("clSetKernelArg ({}, {})", kernel.name, k));
-        break;
-      case DeviceArg::Kind::Local:
-        check(clSetKernelArg(kernel.kernel.get(), k, argument.bytes, nullptr),
-              std::format("clSetKernelArg ({}, {} local)", kernel.name, k));
-        break;
+      memory = at(argument.buffer).memory.get();
+      data = &memory;
+      bytes = sizeof(memory);
     }
+    const auto error = clSetKernelArg(kernel.kernel.get(), k, bytes, data);
+    if (error != CL_SUCCESS) check(error, std::format("clSetKernelArg ({}, {})", kernel.name, k));
   }
   const std::size_t global = std::max<std::size_t>(groups, 1) * groupSize;
-  check(clEnqueueNDRangeKernel(queue.get(), kernel.kernel.get(), 1, nullptr, &global, &groupSize, 0, nullptr, nullptr),
-        std::format("clEnqueueNDRangeKernel ({})", kernel.name));
+  cl_event event{};
+  const auto error = clEnqueueNDRangeKernel(queue.get(), kernel.kernel.get(), 1, nullptr, &global, &groupSize,
+                                            0, nullptr, recording ? &event : nullptr);
+  if (event) samples.emplace_back(event);
+  if (error != CL_SUCCESS) check(error, std::format("clEnqueueNDRangeKernel ({})", kernel.name));
 }
 
 DeviceEvent OpenCLContext::mark()

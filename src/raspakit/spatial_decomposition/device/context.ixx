@@ -49,6 +49,38 @@ export struct DeviceBuffer
   explicit operator bool() const { return id != 0; }
 };
 
+/// One row of energy and strain partials per work group. A compact
+/// readback holds high and low rows for each group of at most 64 rows.
+export struct DevicePartialRows
+{
+  DeviceBuffer source{};
+  std::size_t offset{}, rows{}, columns{};
+  // Force sections have a fixed high/low stride. Component sections
+  // can omit the low word for a last chunk containing just one row.
+  static constexpr std::size_t chunk = 64, sampleChunk = 128, minimumWords = 1024;
+  using Descriptor = std::array<std::uint32_t, 4>;
+  static constexpr std::size_t sampleRows(std::size_t n)
+  {
+    return 2 * (n / sampleChunk) + std::min(n % sampleChunk, 2uz);
+  }
+  std::size_t groups() const { return (rows + chunk - 1) / chunk; }
+  std::size_t compactSize() const { return 2 * columns * groups(); }
+  // The input is a group index for force sections, a word offset for samples.
+  Descriptor descriptor(std::size_t input, std::size_t target) const
+  {
+    return {static_cast<std::uint32_t>(input), static_cast<std::uint32_t>(rows),
+            static_cast<std::uint32_t>(columns), static_cast<std::uint32_t>(target)};
+  }
+
+  template<std::size_t N>
+  void sum(double (&totals)[N], std::span<const float> raw, std::span<const float> compact = {}) const
+  {
+    const auto values = compact.empty() ? raw.subspan(offset, rows * columns) : compact;
+    for (std::size_t i = 0; i < values.size(); i += columns)
+      for (std::size_t j = 0; j < columns; ++j) totals[j] += static_cast<double>(values[i + j]);
+  }
+};
+
 export struct DeviceKernel
 {
   std::uint32_t id{0};
@@ -83,14 +115,60 @@ export struct DeviceArg
   {
     return DeviceArg{Kind::Value, DeviceBuffer{}, &v, sizeof(T)};
   }
+  template <typename T>
+  static DeviceArg value(const T&&) = delete;
   /// A LOCAL pointer argument of `bytes` of local memory.
   static DeviceArg local(std::size_t bytes) { return DeviceArg{Kind::Local, DeviceBuffer{}, nullptr, bytes}; }
 };
 
+export class DeviceBufferOwner;
 export class DeviceContext
 {
  public:
   virtual ~DeviceContext() = default;
+
+  // Profiling deliberately serializes stages. Normal dynamics never requests
+  // timestamps, repeats kernels or drains the stream for diagnostics.
+  const bool profiling = [] {
+    const char* value = std::getenv("RASPA_GPU_PROFILE");
+    return value && std::string_view(value) == "1";
+  }();
+
+  template <class Enqueue>
+  std::chrono::duration<double> profile(Enqueue&& enqueue)
+  {
+    finish();
+    beginProfile();
+    try
+    {
+      enqueue();
+    }
+    catch (...)
+    {
+      cancelProfile();
+      throw;
+    }
+    return std::chrono::duration<double>(endProfile());
+  }
+
+ private:
+  virtual void beginProfile() = 0;
+  virtual void cancelProfile() noexcept {}
+  virtual double endProfile() = 0;  // seconds on the device, with the stream drained
+
+ public:
+
+  /// High-water mark of successful buffer allocations, including shared buffers.
+  /// Excludes driver overhead, allocation padding and host staging copies.
+  std::size_t peakBufferBytes() const { return peakBytes; }
+  /// Sampled device allocation total where the backend exposes it.
+  virtual std::size_t peakAllocatedBytes() const { return 0; }
+
+ private:
+  friend class DeviceBufferOwner;
+  std::size_t liveBytes{}, peakBytes{};
+
+ public:
 
   virtual std::string deviceName() const = 0;
   /// Local (threadgroup) memory per work-group, bytes.
@@ -113,6 +191,9 @@ export class DeviceContext
   virtual void readback(DeviceBuffer buffer, std::size_t bytes) = 0;
   virtual void write(DeviceBuffer buffer, std::size_t offset, std::size_t bytes, const void* data, bool blocking) = 0;
   virtual void read(DeviceBuffer buffer, std::size_t offset, std::size_t bytes, void* data) = 0;
+  /// Read a result that the caller leaves unchanged until the next wait or finish.
+  /// Unified-memory backends can copy directly after command completion.
+  virtual void readResult(DeviceBuffer buffer, std::size_t bytes, void* data) { read(buffer, 0, bytes, data); }
   /// Device-to-device copy, in stream order (asynchronous).
   virtual void copy(DeviceBuffer source, std::size_t sourceOffset, DeviceBuffer destination,
                     std::size_t destinationOffset, std::size_t bytes) = 0;
@@ -141,7 +222,8 @@ export class DeviceBufferOwner
   DeviceBufferOwner(const DeviceBufferOwner&) = delete;
   DeviceBufferOwner& operator=(const DeviceBufferOwner&) = delete;
   DeviceBufferOwner(DeviceBufferOwner&& other) noexcept
-      : context(std::exchange(other.context, nullptr)), buffer(std::exchange(other.buffer, DeviceBuffer{}))
+      : context(std::exchange(other.context, nullptr)), buffer(std::exchange(other.buffer, DeviceBuffer{})),
+        size(std::exchange(other.size, 0))
   {
   }
   DeviceBufferOwner& operator=(DeviceBufferOwner&& other) noexcept
@@ -151,6 +233,7 @@ export class DeviceBufferOwner
       reset();
       context = std::exchange(other.context, nullptr);
       buffer = std::exchange(other.buffer, DeviceBuffer{});
+      size = std::exchange(other.size, 0);
     }
     return *this;
   }
@@ -159,11 +242,25 @@ export class DeviceBufferOwner
   {
     reset();
     context = &c;
-    buffer = c.createBuffer(std::max<std::size_t>(bytes, 1), memory);
+    bytes = std::max<std::size_t>(bytes, 1);
+    buffer = c.createBuffer(bytes, memory);
+    size = bytes;
+    c.liveBytes += size;
+    c.peakBytes = std::max(c.peakBytes, c.liveBytes);
+  }
+  /// Reuse a device-only scratch buffer between topology updates on the same stream.
+  void reserveDevice(DeviceContext& c, std::size_t bytes)
+  {
+    if (!buffer || context != &c || bytes > size) allocate(c, bytes, DeviceMemory::Device);
   }
   void reset()
   {
-    if (context != nullptr && buffer) context->releaseBuffer(buffer);
+    if (context != nullptr && buffer)
+    {
+      context->releaseBuffer(buffer);
+      context->liveBytes -= size;
+    }
+    size = 0;
     buffer = DeviceBuffer{};
   }
   DeviceBuffer get() const { return buffer; }
@@ -172,4 +269,5 @@ export class DeviceBufferOwner
  private:
   DeviceContext* context{nullptr};
   DeviceBuffer buffer{};
+  std::size_t size{};
 };

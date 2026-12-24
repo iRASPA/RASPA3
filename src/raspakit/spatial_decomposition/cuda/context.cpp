@@ -238,6 +238,7 @@ class CUDAContext final : public DeviceContext
   CUcontext context{nullptr};
   CUstream stream{nullptr};
   std::vector<Buffer> buffers{};  // index = id - 1
+  std::vector<void*> launchArguments{};
   std::vector<Kernel> kernels{};  // index = id - 1
   std::map<std::string, CUmodule, std::less<>> modules{};
   std::vector<Staging> stagingPool{};
@@ -246,6 +247,21 @@ class CUDAContext final : public DeviceContext
   std::uint64_t completedMark{0};  ///< the highest mark sequence waited for: the stream has passed everything before it
   std::deque<std::pair<std::uint64_t, CUevent>> pending{};
   std::vector<CUevent> eventPool{};
+  CUevent profileStart{}, profileEnd{};
+  void beginProfile() override
+  {
+    if (!profileStart) check(api, api.cuEventCreate(&profileStart, 0), "cuEventCreate(start)");
+    if (!profileEnd) check(api, api.cuEventCreate(&profileEnd, 0), "cuEventCreate(end)");
+    check(api, api.cuEventRecord(profileStart, stream), "cuEventRecord(start)");
+  }
+  double endProfile() override
+  {
+    check(api, api.cuEventRecord(profileEnd, stream), "cuEventRecord(end)");
+    finish();
+    float ms{};
+    check(api, api.cuEventElapsedTime(&ms, profileStart, profileEnd), "cuEventElapsedTime");
+    return static_cast<double>(ms) * 1.0e-3;
+  }
   std::string architectureOption{};
   bool emitCubin{false};
 
@@ -319,6 +335,8 @@ CUDAContext::~CUDAContext()
   for (Staging& staging : stagingPool) api.cuMemFreeHost(staging.host);
   for (auto& [sequence, event] : pending) api.cuEventDestroy(event);
   for (CUevent event : eventPool) api.cuEventDestroy(event);
+  if (profileStart) api.cuEventDestroy(profileStart);
+  if (profileEnd) api.cuEventDestroy(profileEnd);
   for (auto& [name, module] : modules) api.cuModuleUnload(module);
   if (stream != nullptr) api.cuStreamDestroy(stream);
   api.cuDevicePrimaryCtxRelease(info.device);
@@ -731,7 +749,9 @@ void CUDAContext::launch(DeviceKernel handle, std::span<const DeviceArg> argumen
   }
   // the arguments in order; a local-memory argument becomes the byte offset of its slice of the dynamic shared
   // memory (LOCAL_ARG / LOCAL_ARG_BIND of the dialect)
-  std::vector<void*> parameters;
+  // The driver copies the arguments during launch. Reuse the pointer table.
+  auto& parameters = launchArguments;
+  parameters.clear();
   parameters.reserve(arguments.size());
   unsigned int localOffsets[16];
   std::size_t localCount = 0;
@@ -775,11 +795,10 @@ void CUDAContext::launch(DeviceKernel handle, std::span<const DeviceArg> argumen
           std::format("cuFuncSetAttribute ({})", kernel.name));
     kernel.dynamicLimit = sharedBytes;
   }
-  check(api,
-        api.cuLaunchKernel(kernel.function, static_cast<unsigned int>(std::max<std::size_t>(groups, 1)), 1, 1,
-                           static_cast<unsigned int>(groupSize), 1, 1, static_cast<unsigned int>(sharedBytes), stream,
-                           parameters.data(), nullptr),
-        std::format("cuLaunchKernel ({})", kernel.name));
+  const auto result = api.cuLaunchKernel(kernel.function, static_cast<unsigned int>(std::max<std::size_t>(groups, 1)),
+                                         1, 1, static_cast<unsigned int>(groupSize), 1, 1,
+                                         static_cast<unsigned int>(sharedBytes), stream, parameters.data(), nullptr);
+  if (result != RASPA_CUDA_SUCCESS) check(api, result, std::format("cuLaunchKernel ({})", kernel.name));
 }
 
 DeviceEvent CUDAContext::mark()

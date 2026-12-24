@@ -144,6 +144,7 @@ struct Loader
     resolve(driver, "cuStreamSynchronize", api.cuStreamSynchronize, missing);
     resolve(driver, "cuEventCreate", api.cuEventCreate, missing);
     resolve(driver, "cuEventDestroy_v2", api.cuEventDestroy, missing);
+    resolve(driver, "cuEventElapsedTime", api.cuEventElapsedTime, missing);
     resolve(driver, "cuEventRecord", api.cuEventRecord, missing);
     resolve(driver, "cuEventSynchronize", api.cuEventSynchronize, missing);
     resolve(driver, "cuMemAlloc_v2", api.cuMemAlloc, missing);

@@ -33,6 +33,7 @@ export struct CUDAApi
   raspa_cuStreamSynchronize cuStreamSynchronize{nullptr};
   raspa_cuEventCreate cuEventCreate{nullptr};
   raspa_cuEventDestroy cuEventDestroy{nullptr};
+  raspa_cuEventElapsedTime cuEventElapsedTime{nullptr};
   raspa_cuEventRecord cuEventRecord{nullptr};
   raspa_cuEventSynchronize cuEventSynchronize{nullptr};
   raspa_cuMemAlloc cuMemAlloc{nullptr};

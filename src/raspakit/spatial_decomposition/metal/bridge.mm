@@ -12,6 +12,7 @@ struct RaspaMetalDevice
 {
   id<MTLDevice> device;
   id<MTLCommandQueue> queue;
+  size_t peakAllocatedBytes{};
 };
 
 struct RaspaMetalBuffer
@@ -129,6 +130,11 @@ extern "C"
     return static_cast<size_t>([device->device maxThreadgroupMemoryLength]);
   }
 
+  size_t raspaMetalPeakAllocatedBytes(const RaspaMetalDevice* device)
+  {
+    return device->peakAllocatedBytes;
+  }
+
   RaspaMetalBuffer* raspaMetalCreateBuffer(RaspaMetalDevice* device, size_t bytes)
   {
     @autoreleasepool
@@ -138,6 +144,10 @@ extern "C"
       id<MTLBuffer> buffer = [device->device newBufferWithLength:(bytes < 16 ? 16 : bytes)
                                                          options:MTLResourceStorageModeShared];
       if (buffer == nil) return NULL;
+      // Include staging buffers and resources retained by in-flight batches.
+      // Poll at allocation, never in the per-step submission path.
+      const size_t allocated = [device->device currentAllocatedSize];
+      if (allocated > device->peakAllocatedBytes) device->peakAllocatedBytes = allocated;
       RaspaMetalBuffer* handle = new RaspaMetalBuffer{};
       handle->buffer = buffer;
       return handle;
@@ -330,6 +340,13 @@ extern "C"
       [commands->commandBuffer commit];
       commands->committed = true;
     }
+  }
+
+  double raspaMetalElapsed(RaspaMetalCommands* commands)
+  {
+    if (@available(macOS 10.15, *))
+      return commands->commandBuffer.GPUEndTime - commands->commandBuffer.GPUStartTime;
+    return 0.0;
   }
 
   int raspaMetalWait(RaspaMetalCommands* commands, char* error, size_t errorCapacity)

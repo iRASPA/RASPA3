@@ -36,6 +36,7 @@ class MetalContext final : public DeviceContext
 
   std::string deviceName() const override { return name; }
   std::size_t localMemorySize() const override { return localMemory; }
+  std::size_t peakAllocatedBytes() const override { return raspaMetalPeakAllocatedBytes(device); }
 
   DeviceBuffer createBuffer(std::size_t bytes, DeviceMemory memory) override;
   void releaseBuffer(DeviceBuffer& buffer) override;
@@ -44,6 +45,7 @@ class MetalContext final : public DeviceContext
   void readback(DeviceBuffer, std::size_t) override {}  // unified memory: the contents are already shared
   void write(DeviceBuffer buffer, std::size_t offset, std::size_t bytes, const void* data, bool blocking) override;
   void read(DeviceBuffer buffer, std::size_t offset, std::size_t bytes, void* data) override;
+  void readResult(DeviceBuffer buffer, std::size_t bytes, void* data) override;
   void copy(DeviceBuffer source, std::size_t sourceOffset, DeviceBuffer destination, std::size_t destinationOffset,
             std::size_t bytes) override;
 
@@ -71,16 +73,24 @@ class MetalContext final : public DeviceContext
   };
   struct PendingRead
   {
-    Staging staging{};
+    RaspaMetalBuffer* source{nullptr};
     std::size_t bytes{0};
     void* destination{nullptr};
   };
+  double profileSeconds{};
+  void beginProfile() override { profileSeconds = 0.0; }
+  double endProfile() override
+  {
+    finish();
+    return profileSeconds;
+  }
+
   struct Batch
   {
     RaspaMetalCommands* commands{nullptr};
     std::uint64_t startMark{0};  ///< the mark counter when the batch was opened
     bool hasWork{false};
-    std::vector<Staging> stagings{};  ///< staging buffers of the writes (returned to the pool on completion)
+    std::vector<Staging> stagings{};  ///< staging buffers of reads and writes (returned to the pool on completion)
     std::vector<PendingRead> reads{};
     std::vector<RaspaMetalBuffer*> graveyard{};  ///< buffers released while this batch may still use them
   };
@@ -99,6 +109,7 @@ class MetalContext final : public DeviceContext
   std::map<std::string, RaspaMetalLibrary*, std::less<>> libraries{};
   std::vector<Staging> stagingPool{};
   std::uint64_t marks{0};
+  Batch spare{};  ///< reuse the last completed batch's read and staging tables
   std::optional<Batch> open{};
   std::deque<Batch> committed{};
 
@@ -157,17 +168,21 @@ MetalContext::~MetalContext()
 void MetalContext::destroyBatch(Batch& batch)
 {
   for (Staging& staging : batch.stagings) stagingPool.push_back(staging);
-  for (PendingRead& read : batch.reads) stagingPool.push_back(read.staging);
   for (RaspaMetalBuffer* buffer : batch.graveyard) raspaMetalDestroyBuffer(buffer);
   if (batch.commands != nullptr) raspaMetalDestroyCommands(batch.commands);
-  batch = Batch{};
+  batch.stagings.clear();
+  batch.reads.clear();
+  batch.graveyard.clear();
+  batch.commands = nullptr;
+  batch.hasWork = false;
+  spare = std::move(batch);
 }
 
 MetalContext::Batch& MetalContext::openBatch()
 {
   if (!open.has_value())
   {
-    Batch batch{};
+    Batch batch = std::move(spare);
     batch.commands = raspaMetalBeginCommands(device);
     if (batch.commands == nullptr) throw std::runtime_error("[Metal]: no command buffer could be created\n");
     batch.startMark = marks;
@@ -202,9 +217,10 @@ void MetalContext::completeFront()
     committed.pop_front();
     throw std::runtime_error(std::format("[Metal]: {}\n", message));
   }
+  if (profiling) profileSeconds += raspaMetalElapsed(batch.commands);
   for (PendingRead& read : batch.reads)
   {
-    std::memcpy(read.destination, raspaMetalBufferContents(read.staging.buffer), read.bytes);
+    std::memcpy(read.destination, raspaMetalBufferContents(read.source), read.bytes);
   }
   destroyBatch(batch);
   committed.pop_front();
@@ -308,12 +324,22 @@ void MetalContext::read(DeviceBuffer handle, std::size_t offset, std::size_t byt
   if (bytes == 0) return;
   Buffer& buffer = at(handle);
   Batch& batch = openBatch();
-  PendingRead pending{};
-  pending.staging = takeStaging(bytes);
-  pending.bytes = bytes;
-  pending.destination = data;
-  raspaMetalCopy(batch.commands, buffer.buffer, offset, pending.staging.buffer, 0, bytes);
-  batch.reads.push_back(pending);
+  const auto staging = takeStaging(bytes);
+  raspaMetalCopy(batch.commands, buffer.buffer, offset, staging.buffer, 0, bytes);
+  batch.stagings.push_back(staging);
+  batch.reads.push_back({staging.buffer, bytes, data});
+  batch.hasWork = true;
+}
+
+void MetalContext::readResult(DeviceBuffer handle, std::size_t bytes, void* data)
+{
+  if (bytes == 0) return;
+  const auto& buffer = at(handle);
+  if (bytes > buffer.bytes) throw std::runtime_error("[Metal]: result exceeds the buffer size\n");
+  // The result is immutable through the wait. Keep the compute encoder
+  // open and read the shared storage once the command buffer completes.
+  Batch& batch = openBatch();
+  batch.reads.push_back({buffer.buffer, bytes, data});
   batch.hasWork = true;
 }
 

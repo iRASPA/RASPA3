@@ -84,6 +84,7 @@ extern "C"
   typedef CUresult (*raspa_cuStreamSynchronize)(CUstream stream);
   typedef CUresult (*raspa_cuEventCreate)(CUevent* event, unsigned int flags);
   typedef CUresult (*raspa_cuEventDestroy)(CUevent event);
+  typedef CUresult (*raspa_cuEventElapsedTime)(float* ms, CUevent start, CUevent end);
   typedef CUresult (*raspa_cuEventRecord)(CUevent event, CUstream stream);
   typedef CUresult (*raspa_cuEventSynchronize)(CUevent event);
   typedef CUresult (*raspa_cuMemAlloc)(CUdeviceptr* pointer, size_t bytes);
