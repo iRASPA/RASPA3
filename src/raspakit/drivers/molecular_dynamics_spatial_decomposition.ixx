@@ -7,6 +7,7 @@ import std;
 import randomnumbers;
 import averages;
 import system;
+import simulationbox;
 import input_reader;
 import archive;
 import json;
@@ -49,7 +50,7 @@ export struct MolecularDynamicsSpatialDecomposition
 
   MolecularDynamicsSpatialDecomposition(InputReader& reader) noexcept;
 
-  std::uint64_t versionNumber{1};
+  std::uint64_t versionNumber{2};
 
   bool outputToFiles{true};
   RandomNumber random;
@@ -74,6 +75,8 @@ export struct MolecularDynamicsSpatialDecomposition
   std::size_t fractionalMoleculeSystem{0};
 
   SpatialDecompositionSettings engineSettings{};
+  // The mesh dimensions are chosen once per stage, even when a barostat later changes the cell.
+  std::vector<SimulationBox> meshReferenceBoxes;
   std::vector<ForceEngine> engines;  ///< One per system, built lazily.
 
   /// Running sum and count (per system) of the pressure tensor the barostat drives to the external pressure,

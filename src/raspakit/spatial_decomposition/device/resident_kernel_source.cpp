@@ -20,13 +20,14 @@ module spatial_decomposition_device_kernels;
 // half; the second half writes the kicked velocities to separate buffers so that the host can repeat it with the
 // corrected forces when a list overflowed, without undoing a kick.
 //
-// With an isotropic barostat (molecular coupling, `coupled` = 1) the host also passes the velocity propagator S
-// (a scalar: exp(-dt/2 (v_cell + tr v_cell / N_f))), the cell factor e = exp(dt v_cell) and the drift factor
+// With a barostat (molecular coupling, `coupled` = 1) the host also passes the velocity propagator S
+// exp(-dt/2 (v_cell + I tr v_cell / N_f)), the cell factor e = exp(dt v_cell) and the drift factor
 // d = dt phi_1(dt v_cell) of the step. The cell acts on the centre-of-mass velocity V of every molecule only:
 // rigid molecules get V -> S V and COM -> e COM + d V; every atom of a flexible molecule gets the increment
 // (S - 1) V and follows its centre of mass, R' - R + dt (v - V'), so that the internal geometry is not strained
-// (the molecular-coupling step of the host driver). The second half reduces the kinetic virial sum M |V|^2 of
-// the barostat with the kinetic energies.
+// (the molecular-coupling step of the host driver). Each flexible framework atom is its own coupled point,
+// and rigid groups use the rigid molecule path. The second half reduces the kinetic virial tensor of
+// all coupled points (just its trace for isotropic NPT) with the kinetic energies.
 const char* const deviceKernelDoubleFloatSource = R"KERNEL(
 #ifdef __OPENCL_VERSION__
 #pragma OPENCL FP_CONTRACT OFF
@@ -230,6 +231,19 @@ DEVICE_FUNCTION void df4Store(GLOBAL float4* hi, GLOBAL float4* lo, uint i, DF4 
   lo[i] = FLOAT4(q.x.y, q.y.y, q.z.y, q.r.y);
 }
 
+// Columns are three pairs of hi/lo floats. Isotropic steps only use a.x.
+typedef struct
+{
+  DF3 a, b, c;
+  float2 tensor;
+} DFMatrix;
+
+DEVICE_FUNCTION DF3 dfMap(DF3 v, DFMatrix m)
+{
+  if (m.tensor.x == 0.0f) return df3Scale(v, m.a.x);
+  return df3Add(df3Add(df3Scale(m.a, v.x), df3Scale(m.b, v.y)), df3Scale(m.c, v.z));
+}
+
 DEVICE_FUNCTION DF3 df3Cross(DF3 a, DF3 b)
 {
   DF3 r;
@@ -383,6 +397,19 @@ DEVICE_FUNCTION void reduceSum(LOCAL float2* scratch, float2 value, uint lid, ui
   if (lid == 0) out[group] = scratch[0];
 }
 
+// Six independent entries of M V outer V, in xx xy xz yy yz zz order.
+DEVICE_FUNCTION void reduceKineticTensor(LOCAL float2* scratch, DF3 v, float2 mass, uint lid, uint size,
+                                         GLOBAL float2* out, uint first)
+{
+  const DF3 p = df3Scale(v, mass);
+  reduceSum(scratch, dfMul(p.x, v.x), lid, size, out, first);
+  reduceSum(scratch, dfMul(p.x, v.y), lid, size, out, first + 1u);
+  reduceSum(scratch, dfMul(p.x, v.z), lid, size, out, first + 2u);
+  reduceSum(scratch, dfMul(p.y, v.y), lid, size, out, first + 3u);
+  reduceSum(scratch, dfMul(p.y, v.z), lid, size, out, first + 4u);
+  reduceSum(scratch, dfMul(p.z, v.z), lid, size, out, first + 5u);
+}
+
 DEVICE_FUNCTION void reduceMax(LOCAL float2* scratch, float2 value, uint lid, uint size, GLOBAL float2* out,
                                uint group)
 {
@@ -439,9 +466,9 @@ void residentCoupleA(GLOBAL const float4* RESTRICT positionHi, GLOBAL const floa
                      GLOBAL float4* RESTRICT comShiftHi, GLOBAL float4* RESTRICT comShiftLo,
                      GLOBAL float4* RESTRICT comKickedHi, GLOBAL float4* RESTRICT comKickedLo,
                      GLOBAL float4* RESTRICT comIncrementHi, GLOBAL float4* RESTRICT comIncrementLo,
-                     VALUE_ARG(uint, numberOfMolecules), VALUE_ARG(float2, scaleT), VALUE_ARG(float2, propagator),
-                     VALUE_ARG(float2, propagatorMinusOne), VALUE_ARG(float2, halfDt),
-                     VALUE_ARG(float2, cellFactor), VALUE_ARG(float2, driftFactor) KERNEL_INDEX_ARGS)
+                     VALUE_ARG(uint, numberOfMolecules), VALUE_ARG(float2, scaleT), VALUE_ARG(DFMatrix, propagator),
+                     VALUE_ARG(DFMatrix, propagatorMinusOne), VALUE_ARG(float2, halfDt),
+                     VALUE_ARG(DFMatrix, cellFactor), VALUE_ARG(DFMatrix, driftFactor) KERNEL_INDEX_ARGS)
 {
   const uint m = GLOBAL_ID();
   if (m >= numberOfMolecules) return;
@@ -462,9 +489,9 @@ void residentCoupleA(GLOBAL const float4* RESTRICT positionHi, GLOBAL const floa
   const float2 invMass = FLOAT2(mass.z, mass.w);
   const DF3 com = df3Scale(weighted, invMass);
   const DF3 scaledVelocity = df3Scale(df3Scale(momentum, invMass), scaleT);
-  const DF3 increment = df3Scale(scaledVelocity, propagatorMinusOne);
-  const DF3 kicked = df3KickScaled(scaledVelocity, propagator, dfMul(halfDt, invMass), moleculeGradient[m].xyz);
-  const DF3 propagated = df3Add(df3Scale(com, cellFactor), df3Scale(kicked, driftFactor));
+  const DF3 increment = dfMap(scaledVelocity, propagatorMinusOne);
+  const DF3 kicked = df3KickScaled(dfMap(scaledVelocity, propagator), dfOf(1.0f), dfMul(halfDt, invMass), moleculeGradient[m].xyz);
+  const DF3 propagated = df3Add(dfMap(com, cellFactor), dfMap(kicked, driftFactor));
   df3Store(comShiftHi, comShiftLo, m, df3Sub(propagated, com), 0.0f);
   df3Store(comKickedHi, comKickedLo, m, kicked, 0.0f);
   df3Store(comIncrementHi, comIncrementLo, m, increment, 0.0f);
@@ -482,7 +509,8 @@ void residentAtomsCoupledA(GLOBAL float4* RESTRICT positionHi, GLOBAL float4* RE
                            GLOBAL const float4* RESTRICT comIncrementHi,
                            GLOBAL const float4* RESTRICT comIncrementLo, VALUE_ARG(uint, numberOfAtoms),
                            VALUE_ARG(float2, scaleT), VALUE_ARG(float2, halfDt),
-                           VALUE_ARG(float2, dt) KERNEL_INDEX_ARGS)
+                           VALUE_ARG(float2, dt), VALUE_ARG(DFMatrix, propagator),
+                           VALUE_ARG(DFMatrix, cellFactor), VALUE_ARG(DFMatrix, driftFactor) KERNEL_INDEX_ARGS)
 {
   const uint i = GLOBAL_ID();
   if (i >= numberOfAtoms) return;
@@ -493,19 +521,28 @@ void residentAtomsCoupledA(GLOBAL float4* RESTRICT positionHi, GLOBAL float4* RE
   const float4 am = atomMass[i];
   const float2 factor = dfMul(halfDt, FLOAT2(am.z, am.w));
   DF3 v = df3Load(velocityHi, velocityLo, i);
-  v = df3Add(df3Scale(v, scaleT), df3Load(comIncrementHi, comIncrementLo, m));
-  v = df3KickScaled(v, dfOf(1.0f), factor, g.xyz);
   const float charge = positionHi[i].w;
   DF3 r = df3Load(positionHi, positionLo, i);
-  const DF3 relative = df3Sub(v, df3Load(comKickedHi, comKickedLo, m));
-  r = df3Add(r, df3Add(df3Load(comShiftHi, comShiftLo, m), df3Scale(relative, dt)));
+  if (info.w == 2u)
+  {
+    // Each flexible framework atom is an independent barostat degree of freedom.
+    v = df3KickScaled(dfMap(df3Scale(v, scaleT), propagator), dfOf(1.0f), factor, g.xyz);
+    r = df3Add(dfMap(r, cellFactor), dfMap(v, driftFactor));
+  }
+  else
+  {
+    v = df3Add(df3Scale(v, scaleT), df3Load(comIncrementHi, comIncrementLo, m));
+    v = df3KickScaled(v, dfOf(1.0f), factor, g.xyz);
+    const DF3 relative = df3Sub(v, df3Load(comKickedHi, comKickedLo, m));
+    r = df3Add(r, df3Add(df3Load(comShiftHi, comShiftLo, m), df3Scale(relative, dt)));
+  }
   df3Store(velocityHi, velocityLo, i, v, 0.0f);
   df3Store(positionHi, positionLo, i, r, charge);
 }
 
 // molecules: V = scaleT V - dt/2 G / M, COM += dt V (coupled: COM = e COM + d V); rigid: P = scaleR P - dt/2 T,
-// free rotor, atom positions COM + q ref; flexible: COM = mass-weighted mean of the (drifted) atoms. With the
-// coupling the host folds the propagator S into scaleT.
+// free rotor, atom positions COM + q ref; flexible: COM = mass-weighted mean of the (drifted) atoms. The velocity
+// propagator S acts after the thermostat scaling and before the kick.
 KERNEL_GROUP_SIZE(MOLECULE_GROUP)
 void residentMoleculesA(GLOBAL float4* RESTRICT positionHi, GLOBAL float4* RESTRICT positionLo,
                         GLOBAL const float4* RESTRICT atomMass, GLOBAL float4* RESTRICT comHi,
@@ -519,8 +556,9 @@ void residentMoleculesA(GLOBAL float4* RESTRICT positionHi, GLOBAL float4* RESTR
                         GLOBAL const float4* RESTRICT referenceHi, GLOBAL const float4* RESTRICT referenceLo,
                         VALUE_ARG(uint, numberOfMolecules), VALUE_ARG(float2, scaleT), VALUE_ARG(float2, scaleR),
                         VALUE_ARG(float2, halfDt), VALUE_ARG(float2, dt), VALUE_ARG(float2, dtTenth),
-                        VALUE_ARG(float2, dtFifth), VALUE_ARG(uint, coupled), VALUE_ARG(float2, cellFactor),
-                        VALUE_ARG(float2, driftFactor) KERNEL_INDEX_ARGS)
+                        VALUE_ARG(float2, dtFifth), VALUE_ARG(uint, coupled), VALUE_ARG(DFMatrix, propagator),
+                        VALUE_ARG(DFMatrix, cellFactor),
+                        VALUE_ARG(DFMatrix, driftFactor) KERNEL_INDEX_ARGS)
 {
   const uint m = GLOBAL_ID();
   if (m >= numberOfMolecules) return;
@@ -530,11 +568,13 @@ void residentMoleculesA(GLOBAL float4* RESTRICT positionHi, GLOBAL float4* RESTR
   const float4 g = moleculeGradient[m];
 
   DF3 velocity = df3Load(velocityHi, velocityLo, m);
-  velocity = df3KickScaled(velocity, scaleT, dfMul(halfDt, invMass), g.xyz);
+  velocity = df3Scale(velocity, scaleT);
+  if (coupled != 0u) velocity = dfMap(velocity, propagator);
+  velocity = df3KickScaled(velocity, dfOf(1.0f), dfMul(halfDt, invMass), g.xyz);
   DF3 com = df3Load(comHi, comLo, m);
   if (coupled != 0u)
   {
-    com = df3Add(df3Scale(com, cellFactor), df3Scale(velocity, driftFactor));
+    com = df3Add(dfMap(com, cellFactor), dfMap(velocity, driftFactor));
   }
   else
   {
@@ -616,7 +656,8 @@ void residentPack(GLOBAL const float4* RESTRICT positionHi, GLOBAL const float4*
   {
     const DF3 r = df3Load(positionHi, positionLo, i);
     const DF3 t = wrapTranslation(cellTable, wrapOfAtom[i]);
-    const float3 p = df3Value(df3Sub(r, t));
+    const DF3 wrapped = df3Sub(r, t);
+    const float3 p = FLOAT3(wrapped.x.x, wrapped.y.x, wrapped.z.x);
     const uint slot = slotOfAtom[i];
     const float charge = positionHi[i].w;
     slotPosition[slot] = FLOAT4(p.x, p.y, p.z, charge);
@@ -632,6 +673,8 @@ void residentPack(GLOBAL const float4* RESTRICT positionHi, GLOBAL const float4*
       const DF3 first = df3Load(positionHi, positionLo, atomInfo[i].z);
       const float3 d = df3Value(df3Sub(r, first));
       relative[i] = FLOAT4(d.x, d.y, d.z, charge);
+      if (writeRelative == 2u)
+        relative[numberOfAtoms + i] = FLOAT4(wrapped.x.y, wrapped.y.y, wrapped.z.y, 0.0f);
     }
   }
   reduceMax(scratch, displacement, LOCAL_ID(), ATOM_GROUP, partials, GROUP_ID());
@@ -704,7 +747,7 @@ void residentMoleculesB(GLOBAL const float4* RESTRICT velocityInHi, GLOBAL const
                         GLOBAL const float4* RESTRICT atomMass, GLOBAL float4* RESTRICT comKickedHi,
                         GLOBAL float4* RESTRICT comKickedLo, GLOBAL float2* RESTRICT partials,
                         VALUE_ARG(uint, numberOfMolecules), VALUE_ARG(float2, halfDt), VALUE_ARG(uint, coupled),
-                        VALUE_ARG(float2, propagator) KERNEL_INDEX_ARGS)
+                        VALUE_ARG(DFMatrix, propagator) KERNEL_INDEX_ARGS)
 {
   LOCAL_DECL(float2 scratchT[MOLECULE_GROUP]);
   LOCAL_DECL(float2 scratchR[MOLECULE_GROUP]);
@@ -712,11 +755,14 @@ void residentMoleculesB(GLOBAL const float4* RESTRICT velocityInHi, GLOBAL const
   const uint m = GLOBAL_ID();
   float2 kineticT = FLOAT2(0.0f, 0.0f);
   float2 kineticR = FLOAT2(0.0f, 0.0f);
-  float2 virial = FLOAT2(0.0f, 0.0f);
+  DF3 point;
+  point.x = point.y = point.z = dfOf(0.0f);
+  float2 pointMass = dfOf(0.0f);
   if (m < numberOfMolecules)
   {
     const uint4 info = moleculeInfo[m];
     const float4 mass = moleculeMass[m];
+    pointMass = FLOAT2(mass.x, mass.y);
     const float2 invMass = FLOAT2(mass.z, mass.w);
     const float2 factor = dfMul(halfDt, invMass);
     const float3 g = moleculeGradient[m].xyz;
@@ -736,13 +782,13 @@ void residentMoleculesB(GLOBAL const float4* RESTRICT velocityInHi, GLOBAL const
         }
         const DF3 kicked = df3KickScaled(df3Scale(momentum, invMass), dfOf(1.0f), factor, g);
         df3Store(comKickedHi, comKickedLo, m, kicked, 0.0f);
-        velocity = df3Scale(kicked, propagator);
+        velocity = dfMap(kicked, propagator);
       }
       else
       {
-        velocity = df3Scale(velocity, propagator);
+        velocity = dfMap(velocity, propagator);
       }
-      virial = dfMul(FLOAT2(mass.x, mass.y), df3Dot(velocity, velocity));
+      point = velocity;
     }
     else
     {
@@ -762,7 +808,7 @@ void residentMoleculesB(GLOBAL const float4* RESTRICT velocityInHi, GLOBAL const
         }
         centre = df3KickScaled(df3Scale(momentum, invMass), dfOf(1.0f), factor, g);
       }
-      virial = dfMul(FLOAT2(mass.x, mass.y), df3Dot(centre, centre));
+      point = centre;
     }
     df3Store(velocityOutHi, velocityOutLo, m, velocity, 0.0f);
     DF4 p = df4Load(momentumInHi, momentumInLo, m);
@@ -777,9 +823,13 @@ void residentMoleculesB(GLOBAL const float4* RESTRICT velocityInHi, GLOBAL const
     }
     df4Store(momentumOutHi, momentumOutLo, m, p);
   }
-  reduceSum(scratchT, kineticT, LOCAL_ID(), MOLECULE_GROUP, partials, 4u * GROUP_ID());
-  reduceSum(scratchR, kineticR, LOCAL_ID(), MOLECULE_GROUP, partials, 4u * GROUP_ID() + 1u);
-  reduceSum(scratchV, virial, LOCAL_ID(), MOLECULE_GROUP, partials, 4u * GROUP_ID() + 2u);
+  const uint base = (propagator.tensor.x != 0.0f ? 8u : 4u) * GROUP_ID();
+  reduceSum(scratchT, kineticT, LOCAL_ID(), MOLECULE_GROUP, partials, base);
+  reduceSum(scratchR, kineticR, LOCAL_ID(), MOLECULE_GROUP, partials, base + 1u);
+  if (propagator.tensor.x != 0.0f)
+    reduceKineticTensor(scratchV, point, pointMass, LOCAL_ID(), MOLECULE_GROUP, partials, base + 2u);
+  else
+    reduceSum(scratchV, dfMul(pointMass, df3Dot(point, point)), LOCAL_ID(), MOLECULE_GROUP, partials, base + 2u);
 }
 
 // flexible atoms: v_out = v_in - dt/2 g / m (coupled: plus the increment (S - 1) V' of the centre of mass); per
@@ -791,11 +841,18 @@ void residentAtomsB(GLOBAL const float4* RESTRICT velocityInHi, GLOBAL const flo
                     GLOBAL const uint* RESTRICT slotOfAtom, GLOBAL const float4* RESTRICT force,
                     GLOBAL const float4* RESTRICT comKickedHi, GLOBAL const float4* RESTRICT comKickedLo,
                     GLOBAL float2* RESTRICT partials, VALUE_ARG(uint, numberOfAtoms), VALUE_ARG(float2, halfDt),
-                    VALUE_ARG(uint, coupled), VALUE_ARG(float2, incrementScale) KERNEL_INDEX_ARGS)
+                    VALUE_ARG(uint, coupled), VALUE_ARG(DFMatrix, incrementScale),
+                    VALUE_ARG(uint, guestAtoms) KERNEL_INDEX_ARGS)
 {
   LOCAL_DECL(float2 scratch[ATOM_GROUP]);
-  const uint i = GLOBAL_ID();
+  // Pad only the reduction, leaving the shared atom buffers densely packed.
+  const uint boundary = ((guestAtoms + ATOM_GROUP - 1u) / ATOM_GROUP) * ATOM_GROUP;
+  const uint raw = GLOBAL_ID();
+  const uint i = raw < guestAtoms ? raw : (raw < boundary ? numberOfAtoms : raw - boundary + guestAtoms);
   float2 kinetic = FLOAT2(0.0f, 0.0f);
+  DF3 point;
+  point.x = point.y = point.z = dfOf(0.0f);
+  float2 pointMass = dfOf(0.0f);
   if (i < numberOfAtoms)
   {
     const uint4 info = atomInfo[i];
@@ -807,13 +864,22 @@ void residentAtomsB(GLOBAL const float4* RESTRICT velocityInHi, GLOBAL const flo
       v = df3KickScaled(v, dfOf(1.0f), dfMul(halfDt, FLOAT2(m.z, m.w)), g.xyz);
       if (coupled != 0u)
       {
-        v = df3Add(v, df3Scale(df3Load(comKickedHi, comKickedLo, info.x), incrementScale));
+        const DF3 pointVelocity = info.w == 2u ? v : df3Load(comKickedHi, comKickedLo, info.x);
+        v = df3Add(v, dfMap(pointVelocity, incrementScale));
       }
       df3Store(velocityOutHi, velocityOutLo, i, v, 0.0f);
       kinetic = dfHalf(dfMul(FLOAT2(m.x, m.y), df3Dot(v, v)));
+      if (info.w == 2u)
+      {
+        point = v;
+        pointMass = FLOAT2(m.x, m.y);
+      }
     }
   }
-  reduceSum(scratch, kinetic, LOCAL_ID(), ATOM_GROUP, partials, GROUP_ID());
+  const uint base = (incrementScale.tensor.x != 0.0f ? 7u : 1u) * GROUP_ID();
+  reduceSum(scratch, kinetic, LOCAL_ID(), ATOM_GROUP, partials, base);
+  if (incrementScale.tensor.x != 0.0f && GROUP_ID() * ATOM_GROUP >= boundary)
+    reduceKineticTensor(scratch, point, pointMass, LOCAL_ID(), ATOM_GROUP, partials, base + 1u);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

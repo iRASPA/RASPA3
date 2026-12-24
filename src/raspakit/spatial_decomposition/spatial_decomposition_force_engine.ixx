@@ -5,10 +5,13 @@ export module spatial_decomposition_force_engine;
 import std;
 
 import double3;
+import bond_dipole_definition;
 import double3x3;
 import running_energy;
+import energy_status;
 import forcefield;
 import system;
+import simulationbox;
 import spatial_decomposition_settings;
 import spatial_decomposition_cell_list;
 import spatial_decomposition_pppm;
@@ -59,8 +62,10 @@ import spatial_decomposition_worker_team;
  * barriers. With one thread the same phases run inline on the calling thread, which makes the serial cell-list +
  * PPPM run the reference for the parallel ones.
  *
- * Scope (checked by supports()): no framework, external field, polarization, cross-links or fractional molecules,
- * no MD-stage particle exchange, no 'OmitInterInteractions' or dual cutoff.
+ * Dipolar frameworks require a device mesh. Mobile sites require resident integration.
+ * NPT and NPT-PR couple flexible framework atoms individually and rigid groups through their centers of mass.
+ * The engine excludes external fields, cross-links and fractional molecules,
+ * MD-stage particle exchange, 'OmitInterInteractions' and dual cutoffs.
  */
 export class SpatialDecompositionForceEngine
 {
@@ -105,6 +110,7 @@ export class SpatialDecompositionForceEngine
     std::chrono::duration<double> deviceWait{};    ///< time thread 0 waited for the device results
     std::size_t steps{};
     std::size_t rebuilds{};
+    std::size_t residentReuse{}, rebuildReplays{}, pruneReplays{};
     std::size_t influenceUpdates{};
   };
 
@@ -117,7 +123,7 @@ export class SpatialDecompositionForceEngine
   void validateLayout(const System& system) const;
 
   /// Builds the worker team, the cell list and the mesh for the system's current box and atoms.
-  void initialize(System& system);
+  void initialize(System& system, const SimulationBox* meshReference = nullptr);
 
   /// Evaluates all forces and energies of the system (the replacement of Integrators::updateGradients). With
   /// `withVirial` the configurational molecular pressure tensor is accumulated in the same pass.
@@ -144,7 +150,7 @@ export class SpatialDecompositionForceEngine
   /// Whether the MD state is resident on the device (DeviceResident): the driver then integrates with
   /// residentVelocityVerlet and refreshes the host state with downloadResidentState when it needs it.
   bool usesResident() const { return residentEnabled; }
-  /// One velocity-Verlet step with the Nose-Hoover thermostat and, when the system has one, the isotropic
+  /// One velocity-Verlet step with the Nose-Hoover thermostat and, when the system has one, the molecular
   /// barostat of the system (the NVT / NPT steps of the driver with the engine forces), entirely on the device:
   /// positions, velocities and molecule records stay there in double-float arithmetic; the thermostat and
   /// barostat chains run on the host from the device reductions. The first call after a host-side evaluation
@@ -152,6 +158,16 @@ export class SpatialDecompositionForceEngine
   /// energies, thermostat and barostat energies); the molecular pressure tensor is available as after
   /// computeGradients(system, true), and the simulation box of the system follows the barostat.
   RunningEnergy residentVelocityVerlet(System& system, bool withBarostat = true);
+
+  /// Per-component energy breakdown of the last resident step, before the next force evaluation.
+  bool canSampleComponentEnergy() const { return componentSample.has_value(); }
+  void sampleComponentEnergy(const System& system, const RunningEnergy& energy, EnergyStatus& status);
+  EnergyStatus sampleComponentEnergy(const System& system, const RunningEnergy& energy)
+  {
+    EnergyStatus status;
+    sampleComponentEnergy(system, energy, status);
+    return status;
+  }
   /// Copies the device state (positions, velocities, molecule records, gradients) into the system; no-op when
   /// the host copy is current.
   void downloadResidentState(System& system);
@@ -190,6 +206,13 @@ export class SpatialDecompositionForceEngine
   std::unique_ptr<WorkerTeam> team{};
   CellList cellList{};
   PPPM pppm{};
+  std::vector<BondDipoleSite> dipoles{};
+  bool hostDipolePairs{false};  ///< Also covers charge induction with an empty dipolar species.
+  std::vector<PPPM::Dipole> meshDipoles{}, dipoleGradients{};
+  double3x3 meshTransform{};
+  void prepareDipoles(const System& system);
+  RunningEnergy dipolePairs(System& system, double3x3& strain);
+  void scatterDipoles(System& system, double3x3& strain);
   bool useMesh{false};
   bool initializedFlag{false};
 
@@ -210,6 +233,7 @@ export class SpatialDecompositionForceEngine
   struct PreparedParameters
   {
     double cutOffMoleculeVDW{-1.0};
+    double cutOffFrameworkVDW{-1.0};
     double cutOffCoulomb{-1.0};
     double ewaldAlpha{-1.0};
     bool useCharge{false};
@@ -252,6 +276,7 @@ export class SpatialDecompositionForceEngine
   /// The pairs the lists leave out changed (the molecules or the polymer bonds): the device table is re-uploaded
   /// before the next build.
   bool pairExclusionsOutdated{true};
+  void binAtoms(const System& system);
   void preparePairListExclusions(System& system);
   // the resident integrator (settings.resident, with the complete step on the device)
   bool residentEnabled{false};
@@ -262,9 +287,10 @@ export class SpatialDecompositionForceEngine
   DeviceResident::Scaling residentPendingScale{};  ///< thermostat factor of the last step, not yet applied
   DeviceResident::Kinetic residentKinetic{};       ///< kinetic energies and virial of the current (scaled) velocities
   std::size_t residentSteps{0};
-  /// The isotropic barostat of the resident step: the chain and the first half-kick of the cell velocity, the
+  /// The barostat of the resident step: the chain and the first half-kick of the cell velocity, the
   /// propagation of the cell (and the force-field parameters that follow it); returns the coupling of the step.
-  DeviceResident::Coupling residentBarostatFirstHalf(System& system, double pressureVirialTrace);
+  void residentCellKick(System& system, const double3x3& kinetic);
+  DeviceResident::Coupling residentBarostatFirstHalf(System& system);
   bool mixedPrecision() const { return settings.pairPrecision == PairPrecision::Mixed; }
   bool usesClusterKernel() const { return mixedPrecision() || settings.clusterKernelForDouble; }
   std::vector<std::uint8_t> rebuildRequested{};
@@ -346,7 +372,25 @@ export class SpatialDecompositionForceEngine
   /// Position-independent sums over the atoms used by finishStep every step (net charge for the Bogusz
   /// correction, scaled atom count per type for the tail virial), valid for `staticSumsAtoms` atoms.
   double staticNetCharge{0.0};
-  std::vector<double> staticScaledCountPerType{};
+  std::vector<double> staticScaledCountPerType{}, frameworkCounts{};
+  double3x3 frameworkCell{};
+  // Private device layout, guests followed by one flexible block of framework sites.
+  std::unique_ptr<System> mobileLayout{};
+  struct ComponentSample
+  {
+    std::vector<std::size_t> ids{};
+    std::vector<DeviceStep::GuestRange> ranges{};
+    std::vector<double> guestCorrection{}, hostGuestTailVolume{}, tailVolume{};
+    std::vector<DeviceStep::GuestEnergy> energy{};
+    bool samplePairs{};
+  };
+  std::optional<ComponentSample> componentSample{};
+  double fixedCharge{}, fixedReciprocal{};
+  double3x3 fixedReciprocalStrain{};
+  void prepareComponentSampling(const System& system);
+  void prepareMobileLayout(const System& physical);
+  void importMobileState(const System& physical);
+  void exportMobileState(System& physical, bool full) const;
   std::size_t staticSumsAtoms{std::numeric_limits<std::size_t>::max()};
   void refreshStaticSums(const System& system);
 

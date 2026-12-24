@@ -10,10 +10,12 @@ import hardware_info;
 import archive;
 import graceful_shutdown;
 import system;
+import interactions_ewald;
 import framework;
 import randomnumbers;
 import input_reader;
 import component;
+import polymer_links;
 import averages;
 import property_loading;
 import units;
@@ -55,7 +57,7 @@ using namespace SpatialDecompositionIntegrator;
 // velocity-Verlet step are shared with the hybrid MC move and live in spatial_decomposition_integrator; the
 // barostat couplings and the thermobarostat step below build on them.
 
-// Barostat coupling of the velocities (molecules only; the driver rejects frameworks). With molecular coupling the
+// Barostat coupling of the velocities (mobile frameworks use the resident integrator). With molecular coupling the
 // cell acts on the centre-of-mass velocity V of every molecule only: each atom (or rigid group) of a non-rigid
 // molecule receives the same increment (S - 1) V, so the velocities relative to the centre of mass are untouched;
 // the table holds V of every molecule on entry and S V on return. With atomic coupling every flexible atom is
@@ -313,25 +315,20 @@ void distributeCenterOfMassDisplacement(System& system, const MoleculeRange& ran
   }
 }
 
-// Whether the per-component energy decomposition can be taken from the engine's running energies instead of the
-// exact O(N^2) code. The engine rejects frameworks, external fields, polarization and cross-links, so the status is
-// the intra-molecular terms per component plus the inter-molecular VDW, real-space Coulomb and reciprocal terms and
-// the polymer-bond overlay;
-// with a single component those all belong to the (0, 0) pair. The reciprocal (mesh) sum cannot be attributed to
-// component pairs, so mixtures keep the exact decomposition.
-// The pair kernels evaluate the full-strength pairs inside a molecule (its 1-5 and further pairs) like the pairs of two
-// molecules: with such pairs the engine's pair energy is not the intermolecular one, and the split is the exact one.
+// A single bulk component can use running totals directly. Frameworks, mixtures,
+// polymer links and full-strength intramolecular pairs need a separate sample
+// to partition the pair and reciprocal energies.
 bool engineProvidesEnergyStatus(const System& system)
 {
-  if (system.components.size() != 1) return false;
+  if (system.framework || !system.polymerLinks.empty() || system.components.size() != 1) return false;
   const auto& exclusions = system.components.front().intraMolecularPotentials.exclusions;
   return exclusions.numberOfNonExcludedPairs() == exclusions.scaledPairs.size();
 }
 
-EnergyStatus energyStatusFromRunningEnergies(const System& system)
+void energyStatusFromRunningEnergies(const System& system, EnergyStatus& status)
 {
   const RunningEnergy& e = system.runningEnergies;
-  EnergyStatus status(1, system.framework.has_value() ? 1 : 0, system.components.size());
+  status.reset(1, system.framework.has_value() ? 1 : 0, system.components.size());
 
   EnergyIntra& intra = status.intraComponentEnergies[0];
   intra.bond = e.bond;
@@ -356,15 +353,14 @@ EnergyStatus energyStatusFromRunningEnergies(const System& system)
   inter.VanDerWaalsTailCorrection = EnergyDuDlambda(e.tail, 0.0);
   inter.CoulombicReal = EnergyDuDlambda(e.moleculeMoleculeCharge, 0.0);
   inter.CoulombicFourier = EnergyDuDlambda(e.ewald_fourier + e.ewald_self + e.ewald_exclusion, 0.0);
-  // the polymer-bond overlay: the link terms between monomers (its exclusions and overrides are already in the
-  // slots above)
   status.crossLinkEnergy = EnergyDuDlambda(e.crossLink, 0.0);
+  status.polarizationEnergy = EnergyDuDlambda(e.polarization, 0.0);
+  inter.induction = inter.inductionTotal = e.polarization;
 
   status.translationalKineticEnergy = e.translationalKineticEnergy;
   status.rotationalKineticEnergy = e.rotationalKineticEnergy;
   status.noseHooverEnergy = e.NoseHooverEnergy;
   status.sumTotal();
-  return status;
 }
 
 // Thermobarostat step (NPT / NPT-PR) with the engine forces. The barostat is driven by the virial of the
@@ -376,8 +372,7 @@ RunningEnergy engineThermobarostatVelocityVerlet(System& system, ForceEngine& en
 {
   if (engine.usesResident())
   {
-    // the whole step on the device (isotropic barostat with molecular coupling; the engine refuses the resident
-    // integrator for the other barostats), the chains on the host from the device reductions
+    // Molecular barostat coupling on the device, with the chains on the host from device reductions.
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     RunningEnergy energies = engine.residentVelocityVerlet(system);
     integratorsCPUTime.velocityVerlet += std::chrono::steady_clock::now() - start;
@@ -620,6 +615,7 @@ MolecularDynamicsSpatialDecomposition::MolecularDynamicsSpatialDecomposition(Inp
 
 void MolecularDynamicsSpatialDecomposition::run()
 {
+  Interactions::ElectrostaticScratchScope scratchScope;
   switch (simulationStage)
   {
     case SimulationStage::Uninitialized:
@@ -725,13 +721,13 @@ void MolecularDynamicsSpatialDecomposition::setup()
   {
     // FIXED terms are held with SHAKE/RATTLE: refuse what cannot be held before the first step
     system.requireSupportedDynamicsConstraints();
-    std::string reason;
-    if (!ForceEngine::supports(system, reason))
+    std::string unsupportedFeature;
+    if (!ForceEngine::supports(system, unsupportedFeature))
     {
       throw std::runtime_error(
           std::format("MolecularDynamicsSpatialDecomposition: system {} uses {}, which the spatial-decomposition "
                       "force engine does not support; use 'SimulationType': 'MolecularDynamics'\n",
-                      system_id, reason));
+                      system_id, unsupportedFeature));
     }
     if (system.propertyElasticConstantsFluctuation)
     {
@@ -744,10 +740,11 @@ void MolecularDynamicsSpatialDecomposition::setup()
       throw std::runtime_error(
           std::format("MolecularDynamicsSpatialDecomposition: system {} can not run {}\n", system_id, reason.value()));
     }
-    if (const std::optional<std::string> reason = system.thermobarostatUnsupportedReason())
+    const bool affineFixedSites = system.hasMobileDipoleFramework();
+    if (const auto why = system.thermobarostatUnsupportedReason(affineFixedSites))
     {
       throw std::runtime_error(
-          std::format("MolecularDynamicsSpatialDecomposition: system {} uses {}\n", system_id, reason.value()));
+          std::format("MolecularDynamicsSpatialDecomposition: system {} uses {}\n", system_id, *why));
     }
     if (const std::optional<std::string> reason = system.masslessFlexibleSiteReason())
     {
@@ -1055,7 +1052,13 @@ void MolecularDynamicsSpatialDecomposition::startEngines(std::string_view stageN
   // set of present atom types, and initialize() bakes those into the pair kernels and the PPPM mesh
   engines.clear();
   engines.reserve(systems.size());
-  for (std::size_t i = 0; i < systems.size(); ++i) engines.emplace_back(engineSettings);
+  meshReferenceBoxes.clear();
+  meshReferenceBoxes.reserve(systems.size());
+  for (const System& system : systems)
+  {
+    engines.emplace_back(engineSettings);
+    meshReferenceBoxes.push_back(system.simulationBox);
+  }
 
   for (std::size_t system_id{0}; System& system : systems)
   {
@@ -1103,10 +1106,13 @@ void MolecularDynamicsSpatialDecomposition::ensureEngines()
     return;
   }
   engines.clear();
+  // Version 1 archives did not record the starting cell.
+  if (meshReferenceBoxes.empty())
+    for (const System& system : systems) meshReferenceBoxes.push_back(system.simulationBox);
   for (std::size_t system_id{0}; system_id < systems.size(); ++system_id)
   {
     engines.emplace_back(engineSettings);
-    engines.back().initialize(systems[system_id]);
+    engines.back().initialize(systems[system_id], &meshReferenceBoxes[system_id]);
     recomputeGradients(system_id);
 
     if (outputToFiles && system_id < streams.size())
@@ -1149,10 +1155,9 @@ void MolecularDynamicsSpatialDecomposition::refreshHostState(std::size_t systemI
              system.propertyMoleculeBackbone.has_value() || system.propertyMSD.has_value() ||
              system.propertyVACF.has_value() || system.propertyEndToEndACF.has_value() ||
              system.propertyDensityGrid.has_value() || system.forceBasedRDFSampleDue(currentCycle);
-    // the exact energy decomposition of a mixture is taken from the host positions (production()): on the cycles
-    // it is sampled they have to be those of the device, in the box of this step (it re-evaluated the positions
-    // of the last download, under a barostat with the minimum image of a newer box)
-    needed = needed || (!engineProvidesEnergyStatus(system) && energyStatusSampleDue());
+    // A direct CPU breakdown needs positions from the same step as the current cell.
+    // The resident sampler reads the device state without downloading it.
+    needed = needed || (!engineProvidesEnergyStatus(system) && !engine.canSampleComponentEnergy() && energyStatusSampleDue());
   }
   if (needed) engine.downloadResidentState(system);
 }
@@ -1262,7 +1267,7 @@ void MolecularDynamicsSpatialDecomposition::equilibrate()
   }
   simulationStage = SimulationStage::Equilibration;
 
-  for (std::size_t system_id{0}; System& system : systems)
+  for (System& system : systems)
   {
     system.initializeGroupData();
     system.initializeFrameworkGroupData();
@@ -1298,7 +1303,6 @@ void MolecularDynamicsSpatialDecomposition::equilibrate()
       system.thermobarostat->logVolumePosition = std::log(system.simulationBox.volume);
       system.thermobarostat->initialize(random);
     }
-    ++system_id;
   }
 
   startEngines("equilibration");
@@ -1484,24 +1488,24 @@ void MolecularDynamicsSpatialDecomposition::production()
       ++system_id;
     }
 
-    // Energy decomposition for the averages. The engine's running energies are exact totals and, for a single
-    // component without full-strength pairs inside its molecules, the complete decomposition: sampled every cycle
-    // at no cost. Only a mixture needs the exact
-    // O(N^2) code for the per-pair split; that is sampled every 'PrintEvery' cycles. The pressure tensor comes
-    // from the engine's virial every cycle in both cases (see molecularDynamicsStep).
-    // (Every 'PrintEvery' cycles at the least, and often enough for ten samples in each block: with blocks shorter
-    // than 'PrintEvery' most blocks had no sample at all, and the averages and their errors were written as zeros.)
-    for (System& system : systems)
+    // Resident component sampling batches the real and reciprocal reductions.
+    // Keep the same block sampling schedule as the exact CPU decomposition.
+    for (std::size_t id = 0; id < systems.size(); ++id)
     {
+      System& system = systems[id];
+      ForceEngine& engine = engines[id];
       if (engineProvidesEnergyStatus(system))
       {
-        system.currentEnergyStatus = energyStatusFromRunningEnergies(system);
+        energyStatusFromRunningEnergies(system, system.currentEnergyStatus);
         system.averageEnergies.addSample(estimation.currentBin, system.currentEnergyStatus, system.weight());
       }
       else if (energyStatusSampleDue())
       {
         std::chrono::steady_clock::time_point time1 = std::chrono::steady_clock::now();
-        system.currentEnergyStatus = system.computeMolecularPressure().first;
+        if (engine.canSampleComponentEnergy())
+          engine.sampleComponentEnergy(system, system.runningEnergies, system.currentEnergyStatus);
+        else
+          system.currentEnergyStatus = system.computeMolecularPressure().first;
         std::chrono::steady_clock::time_point time2 = std::chrono::steady_clock::now();
         system.mc_moves_cputime.energyPressureComputation += (time2 - time1);
         system.averageEnergies.addSample(estimation.currentBin, system.currentEnergyStatus, system.weight());
@@ -1775,6 +1779,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Molecu
   archive << md.systems;
   archive << md.fractionalMoleculeSystem;
   archive << md.engineSettings;
+  archive << md.meshReferenceBoxes;
 
   archive << md.estimation;
   archive << md.totalSimulationTime;
@@ -1829,6 +1834,13 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MolecularDyn
   // approximation, not the state of the simulation: a restarted run keeps the values of its own input file.
   SpatialDecompositionSettings archivedSettings;
   archive >> archivedSettings;
+  md.meshReferenceBoxes.clear();
+  if (versionNumber >= 2)
+  {
+    archive >> md.meshReferenceBoxes;
+    if (!md.meshReferenceBoxes.empty() && md.meshReferenceBoxes.size() != md.systems.size())
+      throw std::runtime_error("MolecularDynamicsSpatialDecomposition: inconsistent mesh reference cells in restart");
+  }
 
   archive >> md.estimation;
   archive >> md.totalSimulationTime;

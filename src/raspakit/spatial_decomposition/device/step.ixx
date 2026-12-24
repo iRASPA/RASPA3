@@ -14,6 +14,7 @@ import spatial_decomposition_pair_kernel;
 import spatial_decomposition_settings;
 import spatial_decomposition_device_context;
 import spatial_decomposition_device_mesh;
+import spatial_decomposition_device_dipoles;
 import spatial_decomposition_device_bonded;
 import spatial_decomposition_device_bonded_topology;
 import spatial_decomposition_device_polymer;
@@ -61,7 +62,9 @@ export struct DevicePairParameters
   float switchInverseCutOff3{0.0f};
   float switchA12{1.0f};
   float switchA6{1.0f};
-  std::uint32_t padding[3]{};
+  float frameworkCutOffVDWSquared{0.0f};
+  float frameworkSwitchDistance{0.0f};
+  std::uint32_t unlistedPartners{};
 };
 static_assert(sizeof(DevicePairParameters) == 160);
 
@@ -74,8 +77,9 @@ export struct DeviceBuildParameters
   std::uint32_t gridX{1}, gridY{1}, gridZ{1};
   std::uint32_t blocksPerCluster{0};
   std::uint32_t orthorhombic{0};
+  std::uint32_t firstFixed{0}, fixedCount{0};
 };
-static_assert(sizeof(DeviceBuildParameters) == 96);
+static_assert(sizeof(DeviceBuildParameters) == 104);
 
 /// Creates the context of a device kind; throws when none is available. Defined by the backends
 /// (spatial_decomposition_opencl_context, spatial_decomposition_metal_context, spatial_decomposition_cuda_context)
@@ -150,8 +154,10 @@ export class DeviceStep
   DeviceStep& operator=(DeviceStep&&) noexcept = default;
 
   /// Creates the context of the given kind (queue, programs); throws when no device is available or a build fails.
-  void initialize(PairDevice device);
+  // For a mobile host the last block contains framework atoms, fixed sites first.
+  void initialize(PairDevice device, const System* mobileFramework = nullptr);
   bool initialized() const { return context != nullptr; }
+  const DeviceContext& deviceContext() const { return *context; }
   /// Blocks until the device stream is idle (errors swallowed), so that no asynchronous read or staged write still
   /// targets host memory. Called by the destructor before any member dies, and by the owners of host buffers that
   /// the context reads into (the resident integrator) before those die; a no-op without a context.
@@ -171,14 +177,21 @@ export class DeviceStep
   /// pruning skin (0 or at least the Verlet skin: no pruning, the lane lists hold the whole outer list).
   void setParameters(std::span<const LennardJonesPair> lennardJones, std::size_t types, bool useCharge,
                      double cutOffVDW, double cutOffCharge, double conversionFactor, double alpha, double verletSkin,
-                     double pruneSkinValue);
+                     double pruneSkinValue, double frameworkCutOffVDW = 0.0);
   /// Sets the global Lennard-Jones switching of the pairs (after setParameters; mode 0: none).
-  void setSwitching(const LennardJonesSwitching& switching);
+  void setSwitching(const LennardJonesSwitching& switching, double frameworkDistance = 0.0);
 
   /// Adds the particle-mesh Ewald sum to the device step (mesh of PPPM::chooseMesh, B-spline order 3..7).
   void enableMesh(int3 meshSize, std::size_t order, double alpha, double conversionFactor);
   /// Adds the per-molecule terms to the device step (supportsBonded must hold for the system).
   void enableBonded(const System& system, double alpha, double conversionFactor, bool useCharge, bool fourier);
+  DeviceMesh& particleMesh() { return mesh; }
+  const DeviceMesh& particleMesh() const { return mesh; }
+  const auto& componentSources(std::size_t id) const { return bondedTopology.componentSources(id); }
+  using GuestRange = DeviceMesh::GuestRange;
+  using GuestEnergy = DeviceMesh::GuestEnergy;
+  void prepareGuestSampling(std::span<const GuestRange> ranges, bool samplePairs);
+  void sampleGuestEnergies(std::span<GuestEnergy> energy);
   bool meshEnabled() const { return useMesh; }
   bool bondedEnabled() const { return useBonded; }
   /// Rebuilds and re-uploads the bonded topology after the atom types or charges of the system changed (the
@@ -227,7 +240,7 @@ export class DeviceStep
     DeviceBuffer relative{};          ///< float4 per atom (system order): position relative to the first atom
     DeviceBuffer buildPositions{};    ///< float4 per slot: the wrapped positions at the list build
     DeviceBuffer compactReference{};  ///< float4 per slot: the positions at the last list compaction
-    bool relativeEnabled{false};      ///< the bonded kernels are enabled (the relative positions are needed)
+    std::uint32_t relativePlanes{};   ///< relative coordinates and, for dipoles, wrapped position residuals
   };
   ResidentTargets residentTargets() const;
   /// Slot of every sorted atom of the current layout.
@@ -249,6 +262,8 @@ export class DeviceStep
   {
     double energyVDW{0.0};
     double energyCharge{0.0};
+    double polarization{0.0};
+    double frameworkVDW{}, frameworkCharge{};
     double3x3 pairStrain{};
     // mesh
     double reciprocalEnergy{0.0};
@@ -259,11 +274,13 @@ export class DeviceStep
     DeviceBondedResults bonded{};
     // polymer overlay
     DevicePolymerResults polymer{};
+    std::chrono::duration<double> waitTime{};
   };
   /// Waits for the step and returns its energies and strain derivatives; the forces are then readable. When a
   /// lane list overflowed, the chain is enqueued again and `afterRetry` is called (the resident integrator
-  /// re-enqueues the work that follows the chain).
-  Results wait(const std::function<void()>& afterRetry = {});
+  /// re-enqueues the work that follows the chain). A resident kick covers all force reads.
+  /// An empty kick in resident mode means the displacement check already waited for it.
+  Results wait(const std::function<DeviceEvent()>& afterRetry = {}, DeviceEvent kick = {});
 
   /// Gradient on a sorted atom from the last completed step.
   double3 force(std::uint32_t sorted) const
@@ -273,15 +290,15 @@ export class DeviceStep
   }
 
   bool pruning() const { return pruneSkin > 0.0; }
+  bool canReuseResidentLists() const { return residentMode && laneListsValid && !sampleRequested; }
   std::size_t numberOfSlots() const { return padded; }
   std::size_t numberOfIClusters() const { return padded / clusterI; }
   std::size_t numberOfBlocks() const { return outerBlocks; }
   /// Pairs in the lane lists of the last compaction (each pair once).
   std::size_t numberOfListedPairs() const { return listedPairs; }
   std::size_t numberOfCompactions() const { return compactions; }
-  /// Estimated execution time of the pair kernel over all steps: one synchronous run is timed after every list
-  /// build and counted for the steps up to the next build (the device APIs' profiling events are not relied on);
-  /// likewise for the compaction kernel, the mesh chain and the bonded kernel.
+  /// Estimates extrapolated from device timestamps when RASPA_GPU_PROFILE=1.
+  std::string timingReport() const;
   std::chrono::duration<double> deviceTime() const { return kernelTime; }
   std::chrono::duration<double> pruneTime() const { return prunedTime; }
   std::chrono::duration<double> meshTime() const { return meshedTime; }
@@ -295,7 +312,48 @@ export class DeviceStep
   std::unique_ptr<DeviceContext> context{};
   PairDevice deviceKind{PairDevice::CPU};
 
+  std::optional<std::size_t> fixedFrameworkSites{};
+  bool frameworkInSpectrum{};
+  std::vector<std::uint32_t> fixedGroupIds{};
+  std::size_t frameworkStart{}, pairStride{DeviceKernelLayout::pairPartials};
   // kernels and device buffers of the pair step
+  DeviceKernel samplePairKernel{}, reduceSampleKernel{}, reduceForceKernel{};
+  DeviceBufferOwner forceSumBuffer{};
+  std::vector<float> forceSums{};
+  std::array<std::size_t, 6> forceOffsets{};
+  std::size_t forceWords{};
+  DeviceKernel reductionKernel(std::string_view name);
+  void enqueueForceRead();
+  DevicePartialRows pairRows() const { return {partialBuffer.get(), 0, padded / clusterI, pairStride}; }
+  std::span<const float> forceSlice(std::size_t i) const
+  {
+    return std::span(forceSums).subspan(forceOffsets[i], forceOffsets[i+1] - forceOffsets[i]);
+  }
+  std::uint32_t termStartIndex{}, reductionStart{};
+  std::size_t sampleTermGroups{}, reductionGroups{};
+  struct SampleRow
+  {
+    std::uint32_t pairOffset{}, termOffset{}, atomEnd{};
+    std::size_t retypeEnd{};
+    std::size_t pairBlocks{}, termBlocks{}, inductionBlocks{};
+    std::size_t lanes{}, atomGroups{}, dipoleGroups{};
+  };
+  struct SampleBatch
+  {
+    std::uint32_t atomStart{}, dipoleStart{};
+    std::size_t atomGroups{}, dipoleGroups{}, lanes{}, localBytes{};
+  };
+  std::vector<SampleBatch> sampleBatches{};
+  std::uint32_t inductionStart{};
+  std::size_t inductionGroups{}, inductionLanes{};
+  std::vector<SampleRow> sampleRows{};
+  DeviceBufferOwner samplePairBuffer{}, sampleSumBuffer{}, speciesBuffer{};
+  std::vector<float> samplePartials{};
+  double sampleReciprocal{}, sampleRetypeVDW{};
+  std::size_t sampleReadbackBytes() const
+  {
+    return (samplePartials.size() + (sampleRows.empty() ? 0uz : sampleRows.back().retypeEnd)) * sizeof(float);
+  }
   DeviceKernel boundsKernel{}, buildKernel{}, compactKernel{}, pairKernel{};
   DeviceBufferOwner parameterBuffer{}, buildParameterBuffer{}, lennardJonesBuffer{};
   DeviceBufferOwner positionBuffer{}, buildPositionBuffer{}, typeBuffer{}, forceBuffer{}, relativeBuffer{};
@@ -309,6 +367,7 @@ export class DeviceStep
   std::size_t slotOfAtomCapacity{0};
   DeviceEvent buildEvent{}, stepEvent{};
   DeviceMesh mesh{};
+  DeviceDipoles dipoles{};
   DeviceBonded bonded{};
   DevicePolymerOverlay polymer{};
   bool usePolymer{false};
@@ -359,6 +418,7 @@ export class DeviceStep
   // host staging: positions, relative positions and forces live in host-visible (Shared) device buffers
   float* mappedPositions{nullptr};
   float* mappedRelative{nullptr};
+  std::uint32_t relativePlanes() const { return dipoles.enabled() ? 2u : useBonded ? 1u : 0u; }
   const float* mappedForces{nullptr};
   std::size_t mappedPositionFloats{0}, mappedRelativeFloats{0}, mappedForceFloats{0};
   std::vector<float> listPositions{}, hostPartials{}, zeroPositions{};
@@ -368,8 +428,10 @@ export class DeviceStep
   bool compactedThisStep{false};           ///< the enqueued step compacts the lists (lane counts are read back).
   bool sampleRequested{false};             ///< Time the kernels synchronously at the next step (after a build).
   std::chrono::steady_clock::time_point buildStart{};
+  std::chrono::duration<double> diagnosticTime{}, sampledDipoleTime{}, sampleSubmit{}, sampleWait{}, sampleCollect{};
+  std::size_t sampleCalls{};
   std::chrono::duration<double> kernelTime{}, prunedTime{}, builtTime{}, meshedTime{}, bondedRunTime{};
-  std::chrono::duration<double> sampledKernelTime{}, sampledPruneTime{}, sampledMeshTime{}, sampledBondedTime{};
+  std::chrono::duration<double> sampledKernelTime{}, sampledPruneTime{}, sampledMeshTime{}, sampledBondedTime{}, sampledFieldTime{};
   std::size_t steps{0}, compactions{0}, builds{0};
 
   void ensureBuffers();

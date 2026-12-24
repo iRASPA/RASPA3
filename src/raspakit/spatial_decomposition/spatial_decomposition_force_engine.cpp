@@ -14,8 +14,15 @@ import molecule;
 import component;
 import vdwparameters;
 import forcefield;
+import framework;
+import framework_pairs;
 import simulationbox;
 import running_energy;
+import energy_status;
+import energy_status_inter;
+import energy_status_intra;
+import energy_dudlambda;
+import interactions_framework_molecule;
 import potential_pair_derivatives;
 import potential_pair_vdw;
 import potential_pair_coulomb;
@@ -23,6 +30,9 @@ import potential_intra_pair;
 import intra_molecular_exclusions;
 import intra_molecular_potentials;
 import bond_potential;
+import bond_dipole_definition;
+import van_der_waals_potential;
+import coulomb_potential;
 import urey_bradley_potential;
 import bend_potential;
 import inversion_bend_potential;
@@ -35,12 +45,18 @@ import bend_bend_potential;
 import bend_torsion_potential;
 import cmap_potential;
 import interactions_ewald;
+import interactions_bond_dipole;
+import interactions_polarization_energy;
+import mc_cell_list;
+import spatial_decomposition_device_mesh;
 import polymer_links;
 import interactions_polymer_link;
 import integrators_update;
 import integrators_compute;
 import thermostat;
 import thermobarostat;
+import minimization_cell_layout;
+import elastic_constants;
 import system;
 import spatial_decomposition_settings;
 import spatial_decomposition_cell_list;
@@ -56,6 +72,22 @@ import spatial_decomposition_worker_team;
 
 namespace
 {
+// The bonded and mesh paths need the same molecular virial origin.
+// Massless probes use their geometric center, as in System::computeMolecularPressure.
+double3 virialCenter(const ForceField& ff, std::span<const Atom> atoms)
+{
+  double mass = 0.0;
+  double3 weighted{}, centroid{};
+  for (const Atom& atom : atoms)
+  {
+    const double w = ff.pseudoAtoms[atom.type].mass;
+    weighted += w * atom.position;
+    centroid += atom.position;
+    mass += w;
+  }
+  return mass > 0.0 ? weighted / mass : centroid / static_cast<double>(atoms.size());
+}
+
 /// Whether 'value' is NaN or infinite. The build uses -ffast-math, under which the compiler folds std::isfinite,
 /// 'value != value' and even an integer test of the bit pattern to a constant; the volatile copy keeps the test.
 bool nonFinite(double value)
@@ -63,6 +95,35 @@ bool nonFinite(double value)
   volatile std::uint64_t bits = std::bit_cast<std::uint64_t>(value);
   const std::uint64_t copy = bits;
   return ((copy >> 52) & 0x7FFu) == 0x7FFu;
+}
+
+// The framework generator emits both lists in increasing (i,j) order. Verify
+// the complement of the exclusions without allocating a dense pair table.
+bool regularFrameworkPairs(const Potentials::IntraMolecularPotentials& terms, const IntraMolecularExclusions& exclusions)
+{
+  const auto count = exclusions.numberOfNonExcludedPairs();
+  if (terms.vanDerWaals.size() != count || terms.coulombs.size() != count) return false;
+  std::size_t k = 0;
+  bool match = true;
+  exclusions.forEachNonExcludedPair(
+      [&](std::size_t i, std::size_t j, double, double, bool)
+      {
+        const std::array pair{i, j};
+        const auto& vdw = terms.vanDerWaals[k];
+        const auto& charge = terms.coulombs[k++];
+        if (vdw.identifiers != pair || charge.identifiers != pair || vdw.pair14 ||
+            vdw.scaling != 1.0 || charge.scaling != 1.0)
+          match = false;
+      });
+  return match;
+}
+
+double pairCutoff(const ForceField& ff, bool mobile)
+{
+  double cutoff = ff.cutOffMoleculeVDW;
+  if (mobile) cutoff = std::max(cutoff, ff.cutOffFrameworkVDW);
+  if (ff.useCharge) cutoff = std::max(cutoff, ff.cutOffCoulomb);
+  return cutoff;
 }
 
 /// The energies of the device polymer overlay into the slots the host overlay fills.
@@ -96,9 +157,22 @@ SpatialDecompositionForceEngine& SpatialDecompositionForceEngine::operator=(
 
 bool SpatialDecompositionForceEngine::supports(const System& system, std::string& reason)
 {
-  if (system.framework.has_value() || system.numberOfFrameworkAtoms > 0)
+  if (system.hasBondDipoles() && !system.forceField.usesEwaldFourier())
   {
-    reason = "a framework";
+    reason = "bond dipoles without Ewald electrostatics";
+    return false;
+  }
+  if ((system.framework || system.numberOfFrameworkAtoms > 0) &&
+      (!system.frameworkWithBondDipoles() ||
+       (!system.framework->hasMobileAtoms() && system.spanOfMoleculeAtoms().empty())))
+  {
+    reason = "a framework (requires BondDipoles and mobile sites or guests)";
+    return false;
+  }
+  const bool affineFixedSites = system.hasMobileDipoleFramework();
+  if (const auto why = system.thermobarostatUnsupportedReason(affineFixedSites); system.framework && why)
+  {
+    reason = *why;
     return false;
   }
   if (system.hasExternalField)
@@ -106,7 +180,7 @@ bool SpatialDecompositionForceEngine::supports(const System& system, std::string
     reason = "an external field";
     return false;
   }
-  if (system.forceField.computePolarization)
+  if (system.forceField.computePolarization && !system.hasBondDipoles())
   {
     reason = "polarization";
     return false;
@@ -160,8 +234,7 @@ void SpatialDecompositionForceEngine::validateLayout(const System& system) const
   }
 
   const ForceField& forceField = system.forceField;
-  double cutoff = forceField.cutOffMoleculeVDW;
-  if (forceField.useCharge) cutoff = std::max(cutoff, forceField.cutOffCoulomb);
+  const double cutoff = pairCutoff(forceField, system.framework && system.framework->hasMobileAtoms());
   CellList cells;
   cells.setup(system.simulationBox, cutoff, settings.verletSkin, settings.numberOfThreads, settings.domainGrid);
 
@@ -316,6 +389,18 @@ void SpatialDecompositionForceEngine::prepareBondedWork(const System& system)
   splitLayouts.assign(system.components.size(), SplitTermLayout{});
   atomSplit.assign(numberOfAtoms, notSplit);
 
+  // No host work queues or split gradient tables for a fully device-resident framework.
+  if (mobileLayout)
+  {
+    unitEnergies.clear();
+    unitStrain.clear();
+    unitCorrection.clear();
+    atomCenterOfMass.resize(numberOfAtoms);
+    partitionedMolecules = numberOfMolecules;
+    partitionedPerComponent = system.numberOfMoleculesPerComponent;
+    return;
+  }
+
   // the work of every molecule; the large ones are split
   std::vector<std::size_t> work(numberOfMolecules, 0);
   std::size_t wholeMolecules = 0;
@@ -431,38 +516,225 @@ void SpatialDecompositionForceEngine::refreshStaticSums(const System& system)
   const std::span<const Atom> atoms = system.spanOfMoleculeAtoms();
   staticNetCharge = 0.0;
   staticScaledCountPerType.assign(system.forceField.pseudoAtoms.size(), 0.0);
-  for (const Atom& atom : atoms)
+  frameworkCounts.assign(system.forceField.pseudoAtoms.size(), 0.0);
+  for (const Atom& atom : system.spanOfFrameworkAtoms()) frameworkCounts[atom.type] += atom.scalingVDW;
+  const auto guests = mobileLayout ? system.moleculeData.back().atomIndex : atoms.size();
+  for (std::size_t i = 0; i < atoms.size(); ++i)
   {
+    const auto& atom = atoms[i];
     staticNetCharge += atom.scalingCoulomb * atom.charge;
-    staticScaledCountPerType[atom.type] += atom.scalingVDW;
+    auto& counts = i >= guests ? frameworkCounts : staticScaledCountPerType;
+    counts[atom.type] += atom.scalingVDW;
   }
   staticSumsAtoms = atoms.size();
 }
 
-void SpatialDecompositionForceEngine::initialize(System& system)
+// Keep the public framework-first layout intact. The pair list, mesh and integrator share
+// one device index space. Only upload/download boundaries need the permutation.
+void SpatialDecompositionForceEngine::prepareMobileLayout(const System& physical)
 {
+  const auto& fw = *physical.framework;
+  const auto& ff = physical.forceField;
+  if (!settings.resident || !physical.polymerLinks.empty())
+    throw std::runtime_error(
+        "[Spatial decomposition]: mobile BondDipoles require resident dynamics without polymer links");
+  physical.requireSupportedFrameworkDynamicsConstraints();
+  if (!fw.bondedPartnersAreNearestImages(physical.simulationBox))
+    throw std::runtime_error(
+        "[Spatial decomposition]: mobile BondDipoles require "
+        "minimum-image framework interactions");
+  if (physical.components.size() > 256)
+    throw std::runtime_error(
+        "[Spatial decomposition]: mobile BondDipoles require at most 256 guest components");
+  if (ff.useEwaldGuestPolarization && ff.omitInterPolarization)
+    throw std::runtime_error("[Spatial decomposition]: guest Ewald polarization requires intermolecular polarization");
+  mobileLayout = std::make_unique<System>();
+  System& layout = *mobileLayout;
+  layout.simulationBox = physical.simulationBox;
+  layout.forceField = ff;
+  layout.hasExternalField = physical.hasExternalField;
+  layout.molecularDynamicsEnsemble = physical.molecularDynamicsEnsemble;
+  layout.components = physical.components;
+  layout.moleculeData = physical.moleculeData;
+  layout.numberOfMoleculesPerComponent = physical.numberOfMoleculesPerComponent;
+  layout.numberOfMoleculesPerComponent.push_back(1);
+  layout.atomData.resize(physical.atomData.size());
+  layout.atomDynamics.resize(physical.atomDynamics.size());
+  const auto atoms = physical.spanOfFrameworkAtoms();
+  const auto fixed = fw.numberOfFixedAtoms();
+  Molecule& block = layout.moleculeData.emplace_back();
+  block.atomIndex = physical.spanOfMoleculeAtoms().size();
+  block.numberOfAtoms = atoms.size();
+  block.componentId = layout.components.size();
+  Component& host = layout.components.emplace_back();
+  host.name = "Framework";
+  host.rigid = false;
+  for (std::size_t i = 0; i < atoms.size(); ++i)
+  {
+    Atom atom = atoms[i];
+    if (atom.scalingVDW != 1.0 || atom.scalingCoulomb != 1.0)
+      throw std::runtime_error("[Spatial decomposition]: expected fully coupled framework sites");
+    atom.moleculeId = static_cast<std::uint32_t>(physical.moleculeData.size());
+    // Keep the original host atom tag. Only the molecule record needs
+    // the synthetic component index, which can exceed an eight-bit tag.
+    atom.groupId = 0;
+    const double mass = i < fixed ? 0.0 : ff.pseudoAtoms[atom.type].mass;
+    if (i < fixed) fixedCharge += atom.charge;
+    block.mass += mass;
+    host.atoms.push_back(atom);
+    host.definedAtoms.emplace_back(atom, mass);
+    layout.atomData[block.atomIndex + i] = atom;
+  }
+  if (!(block.mass > 0.0)) throw std::runtime_error("[Spatial decomposition]: mobile framework has no mass");
+  block.invMass = 1.0 / block.mass;
+  host.bondDipoles = fw.mobileBondDipoles;
+  for (const auto& site : fw.bondDipoles)
+  {
+    const auto arm =
+        physical.simulationBox.applyPeriodicBoundaryConditions(atoms[site.b].position - atoms[site.a].position);
+    host.bondDipoles.push_back({site.a, site.b, double3::dot(site.moment, arm) / arm.length()});
+  }
+  auto& terms = host.intraMolecularPotentials;
+  // The host can have millions of explicit image pairs. Inspect those in
+  // place and copy only the bonded terms used by the packed component.
+  const auto& source = fw.intraMolecularPotentials;
+  terms.implicitParameters = source.implicitParameters;
+  terms.chiralCenters = source.chiralCenters;
+  terms.bonds = source.bonds;
+  terms.ureyBradleys = source.ureyBradleys;
+  terms.bends = source.bends;
+  terms.inversionBends = source.inversionBends;
+  terms.outOfPlaneBends = source.outOfPlaneBends;
+  terms.torsions = source.torsions;
+  terms.improperTorsions = source.improperTorsions;
+  terms.bondBonds = source.bondBonds;
+  terms.bondBends = source.bondBends;
+  terms.bondTorsions = source.bondTorsions;
+  terms.bendBends = source.bendBends;
+  terms.bendTorsions = source.bendTorsions;
+  terms.cmapMaps = source.cmapMaps;
+  terms.cmaps = source.cmaps;
+  // The Fourier correction uses the same topology as direct Ewald. A
+  // scaled host charge is both a separate real-space term and an exclusion.
+  const auto excluded = Interactions::frameworkChargePairs(fw);
+  if (fw.usesImplicitPairs() && std::ranges::equal(excluded, source.exclusions.pairs))
+    terms.exclusions = source.exclusions;
+  else
+  {
+    std::vector<std::array<std::size_t, 2>> corrections;
+    corrections.reserve(excluded.size());
+    for (auto [i, j] : excluded) corrections.push_back({i, j});
+    terms.exclusions = IntraMolecularExclusions::fromPairs(atoms.size(), std::move(corrections));
+    if (fw.usesImplicitPairs())
+    {
+      terms.exclusions.scaledPairs = source.exclusions.scaledPairs;
+      terms.exclusions.pairListOffsets = source.exclusions.pairListOffsets;
+      terms.exclusions.pairListPartners = source.exclusions.pairListPartners;
+    }
+  }
+  // Old checkpoints and custom lists can contain separate 1-4 parameters
+  // even when both scaling factors are one.
+  if (!fw.usesImplicitPairs() && (ff.hasPair14Parameters() || !regularFrameworkPairs(source, terms.exclusions)))
+  {
+    const auto special = Interactions::explicitFramework14Pairs(fw);
+    terms.exclusions.scaledPairs.reserve(source.vanDerWaals.size() + source.coulombs.size());
+    for (const auto& pair : source.vanDerWaals)
+    {
+      const auto [a, b] = pair.identifiers;
+      terms.exclusions.scaledPairs.push_back({static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b),
+                                              pair.scaling, 0.0, pair.pair14 || Interactions::isFramework14Pair(special, a, b)});
+    }
+    for (const auto& pair : source.coulombs)
+    {
+      const auto [a, b] = pair.identifiers;
+      if (pair.scaling != 1.0 && !terms.exclusions.isExcluded(a, b))
+        throw std::runtime_error("[Spatial decomposition]: scaled framework pair lacks its Ewald exclusion");
+      terms.exclusions.scaledPairs.push_back({static_cast<std::uint32_t>(pair.identifiers[0]),
+                                              static_cast<std::uint32_t>(pair.identifiers[1]), 0.0, pair.scaling, false});
+    }
+    terms.exclusions.allExcluded = true;
+  }
+  importMobileState(physical);
+}
+
+void SpatialDecompositionForceEngine::importMobileState(const System& physical)
+{
+  auto& layout = *mobileLayout;
+  const auto start = layout.moleculeData.back().atomIndex;
+  // The packed layout has one extra component for the framework.
+  const auto populations = std::span(layout.numberOfMoleculesPerComponent).first(layout.components.size() - 1);
+  if (physical.spanOfMoleculeAtoms().size() != start || physical.atomData.size() != layout.atomData.size() ||
+      physical.moleculeData.size() + 1 != layout.moleculeData.size() ||
+      !std::ranges::equal(physical.numberOfMoleculesPerComponent, populations))
+    throw std::runtime_error("[Spatial decomposition]: reinitialize after a mobile framework topology change");
+  layout.frameworkGroupData = physical.frameworkGroupData;
+  std::ranges::copy(physical.moleculeData, layout.moleculeData.begin());
+  std::ranges::copy(physical.spanOfMoleculeAtoms(), layout.atomData.begin());
+  std::ranges::copy(physical.spanOfMoleculeDynamics(), layout.atomDynamics.begin());
+  const auto atoms = physical.spanOfFrameworkAtoms();
+  const auto dynamics = physical.spanOfFrameworkDynamics();
+  for (std::size_t i = physical.framework->numberOfFixedAtoms(); i < atoms.size(); ++i)
+  {
+    layout.atomData[start + i].position = atoms[i].position;
+    layout.atomDynamics[start + i] = dynamics[i];
+  }
+}
+
+void SpatialDecompositionForceEngine::exportMobileState(System& physical, bool full) const
+{
+  const auto& layout = *mobileLayout;
+  const auto start = layout.moleculeData.back().atomIndex;
+  if (full)
+  {
+    std::copy_n(layout.moleculeData.begin(), physical.moleculeData.size(), physical.moleculeData.begin());
+    physical.frameworkGroupData = layout.frameworkGroupData;
+  }
+  for (std::size_t i = physical.framework->numberOfFixedAtoms(); i < physical.atomData.size(); ++i)
+  {
+    const auto index = i < physical.numberOfFrameworkAtoms ? start + i : i - physical.numberOfFrameworkAtoms;
+    physical.atomDynamics[i] = layout.atomDynamics[index];
+    if (full) physical.atomData[i].position = layout.atomData[index].position;
+  }
+}
+
+void SpatialDecompositionForceEngine::initialize(System& physical, const SimulationBox* meshReference)
+{
+  initializedFlag = false;
+  // The resident buffers belong to the pair step's context. Finish pending transfers and
+  // release them before reinitializing the pair step, which replaces that context.
+  devicePairs.drain();
+  residentEnabled = false;
+  residentValid = false;
+  residentHostCurrent = true;
+  residentFallback.clear();
+  resident = DeviceResident{};
+  residentPendingScale = {};
+  residentKinetic = {};
+  residentSteps = 0;
+  pairExclusionsOutdated = true;
+  mobileLayout.reset();
+  fixedCharge = fixedReciprocal = 0.0;
+  fixedReciprocalStrain = {};
   std::string reason;
-  if (!supports(system, reason))
+  if (!supports(physical, reason))
   {
     throw std::runtime_error(std::format("[Spatial decomposition]: the force engine does not support {}\n", reason));
   }
 
+  if (physical.framework && physical.framework->hasMobileAtoms()) prepareMobileLayout(physical);
+  System& system = mobileLayout ? *mobileLayout : physical;
   const ForceField& forceField = system.forceField;
-  double cutoff = forceField.cutOffMoleculeVDW;
-  if (forceField.useCharge) cutoff = std::max(cutoff, forceField.cutOffCoulomb);
+  const double cutoff = pairCutoff(forceField, mobileLayout != nullptr);
 
   cellList.setup(system.simulationBox, cutoff, settings.verletSkin, settings.numberOfThreads, settings.domainGrid);
   team = std::make_unique<WorkerTeam>(settings.numberOfThreads);
 
+  dipoles.clear();
+  meshDipoles.clear();
+  dipoleGradients.clear();
   deviceKernel = settings.pairDevice != PairDevice::CPU;
   useMesh = forceField.usesEwaldFourier();
   deviceMesh = deviceKernel && useMesh && settings.deviceMesh;
-  if (useMesh && !deviceMesh)
-  {
-    pppm.initialize(system.simulationBox, forceField.EwaldAlpha, settings.meshSpacing, settings.interpolationOrder,
-                    settings.numberOfThreads, Units::CoulombicConversionFactor);
-  }
-
   const std::size_t numberOfAtoms = system.spanOfMoleculeAtoms().size();
   fx.assign(numberOfAtoms, 0.0);
   fy.assign(numberOfAtoms, 0.0);
@@ -482,14 +754,11 @@ void SpatialDecompositionForceEngine::initialize(System& system)
           pairDeviceName(settings.pairDevice), pairDeviceName(settings.pairDevice),
           DeviceStep::unavailableReason(settings.pairDevice)));
     }
-    devicePairs.initialize(settings.pairDevice);
+    devicePairs.initialize(settings.pairDevice, mobileLayout ? &physical : nullptr);
   }
   prepareKernel(system);
-  if (deviceMesh)
-  {
-    devicePairs.enableMesh(PPPM::chooseMesh(system.simulationBox, settings.meshSpacing, settings.interpolationOrder),
-                           settings.interpolationOrder, forceField.EwaldAlpha, Units::CoulombicConversionFactor);
-  }
+  if (physical.hasBondDipoles() && settings.interpolationOrder < 4)
+    throw std::runtime_error("BondDipoles requires PPPMInterpolationOrder >= 4 for continuous mesh forces");
   if (deviceKernel && settings.deviceBonded)
   {
     if (pair14SwitchingDisagrees)
@@ -498,10 +767,47 @@ void SpatialDecompositionForceEngine::initialize(System& system)
     }
     else if (DeviceStep::supportsBonded(system, deviceBondedFallback))
     {
-      devicePairs.enableBonded(system, forceField.EwaldAlpha, Units::CoulombicConversionFactor, forceField.useCharge,
-                               useMesh);
       deviceBonded = true;
     }
+  }
+  // The induced-source solve shares the mesh potential with the molecular field kernel.
+  // Keep both on the host if the bonded topology cannot run on the device.
+  if (forceField.useEwaldGuestPolarization && !deviceBonded) deviceMesh = false;
+  if (physical.framework && !(deviceMesh && deviceBonded))
+    throw std::runtime_error("[Spatial decomposition]: framework BondDipoles require a device mesh and device bonded terms");
+  frameworkCell = system.simulationBox.cell;
+  // Only the FFT dimensions depend on the stage-start box. Use the actual cell for the influence function.
+  const SimulationBox& meshBox = meshReference ? *meshReference : system.simulationBox;
+  if (useMesh && !deviceMesh)
+  {
+    pppm.initialize(meshBox, forceField.EwaldAlpha, settings.meshSpacing, settings.interpolationOrder,
+                    settings.numberOfThreads, Units::CoulombicConversionFactor);
+    if (meshReference) pppm.updateBox(system.simulationBox, forceField.EwaldAlpha);
+  }
+
+  if (deviceMesh)
+  {
+    devicePairs.enableMesh(PPPM::chooseMesh(meshBox, settings.meshSpacing, settings.interpolationOrder),
+                           settings.interpolationOrder, forceField.EwaldAlpha, Units::CoulombicConversionFactor);
+  }
+  if (mobileLayout && !physical.thermobarostat && physical.framework->numberOfFixedAtoms())
+    std::tie(fixedReciprocal, fixedReciprocalStrain) = PPPM::fixedContribution(
+        physical.simulationBox, forceField.EwaldAlpha, devicePairs.particleMesh().meshSize(), settings.interpolationOrder,
+        Units::CoulombicConversionFactor, physical.spanOfFrameworkAtoms().first(physical.framework->numberOfFixedAtoms()),
+        physical.framework->bondDipoles);
+  if (deviceBonded)
+  {
+    devicePairs.enableBonded(system, forceField.EwaldAlpha, Units::CoulombicConversionFactor, forceField.useCharge,
+                               useMesh);
+  }
+  if (mobileLayout && physical.thermobarostat && physical.framework->numberOfFixedAtoms())
+  {
+    const auto fixed = physical.spanOfFrameworkAtoms().first(physical.framework->numberOfFixedAtoms());
+    const auto& bonds = physical.framework->bondDipoles;
+    if (!bonds.empty() || std::ranges::any_of(fixed, [](const Atom& atom) { return atom.charge != 0.0; }))
+      devicePairs.particleMesh().setFixedSites(physical.spanOfMoleculeAtoms().size(), fixed.size(),
+                                              physical.simulationBox, bonds,
+                                              molecularDynamicsUsesIsotropicBarostat(physical.molecularDynamicsEnsemble));
   }
   // the polymer-bond overlay of the Polymerization driver: on the device with the bonded terms, else on the host
   devicePolymer = false;
@@ -522,14 +828,6 @@ void SpatialDecompositionForceEngine::initialize(System& system)
     }
   }
   // the resident integrator needs the complete forces on the device
-  residentEnabled = false;
-  residentValid = false;
-  residentHostCurrent = true;
-  residentFallback.clear();
-  resident = DeviceResident{};
-  residentPendingScale = {};
-  residentKinetic = {};
-  residentSteps = 0;
   if (deviceKernel && settings.resident)
   {
     if (useMesh && !deviceMesh)
@@ -543,12 +841,15 @@ void SpatialDecompositionForceEngine::initialize(System& system)
                              : std::format("the bonded terms on the host (the device kernels do not cover {})",
                                            deviceBondedFallback);
     }
-    else if (DeviceResident::supports(system, residentFallback))
+    else if (DeviceResident::supports(physical, residentFallback))
     {
       resident.initialize(devicePairs.deviceContext());
       residentEnabled = true;
     }
   }
+  if (mobileLayout && !residentEnabled)
+    throw std::runtime_error("[Spatial decomposition]: mobile BondDipoles require the resident integrator " + residentFallback);
+  prepareComponentSampling(physical);
   rebuildRequested.assign(settings.numberOfThreads, 1);
   influenceUpdateRequested = 0;
   threadEnergies.assign(settings.numberOfThreads, RunningEnergy{});
@@ -577,6 +878,11 @@ void SpatialDecompositionForceEngine::followComposition(System& system)
   refreshStaticSums(system);
   prepareBondedWork(system);
   if (deviceBonded) devicePairs.refreshBondedTopology(system);
+  // Ranges, source weights, exclusions and tail corrections all depend
+  // on the population, even for an identity change at fixed atom count.
+  // A mobile layout is rebuilt as a whole on a topology change.
+  if (!mobileLayout) prepareComponentSampling(system);
+  polymerOverlayOutdated = true;  // Retyped pairs follow the new component ranges.
   residentValid = false;
   residentHostCurrent = true;
 }
@@ -585,8 +891,7 @@ void SpatialDecompositionForceEngine::refreshCutoffs(System& system)
 {
   // the cutoffs may have been re-derived (automatic cutoffs after a cell change): the lists follow them
   const ForceField& forceField = system.forceField;
-  double cutoff = forceField.cutOffMoleculeVDW;
-  if (forceField.useCharge) cutoff = std::max(cutoff, forceField.cutOffCoulomb);
+  const double cutoff = pairCutoff(forceField, mobileLayout != nullptr);
   if (cutoff != cellList.cutoff)
   {
     cellList.setup(system.simulationBox, cutoff, settings.verletSkin, settings.numberOfThreads, settings.domainGrid);
@@ -603,6 +908,7 @@ void SpatialDecompositionForceEngine::refreshCutoffs(System& system)
     cellList.numberOfBuilds = 0;
     // the device bonded topology bakes the shift of every 1-4 pair at the cutoff: built again at the new one
     if (deviceBonded) devicePairs.refreshBondedTopology(system);
+    if (componentSample && !mobileLayout) prepareComponentSampling(system);
     // and so does the polymer overlay, for the pairs the polymer bonds exclude or scale (rebuilt at the next step)
     polymerOverlayOutdated = true;
   }
@@ -612,6 +918,7 @@ SpatialDecompositionForceEngine::PreparedParameters SpatialDecompositionForceEng
     const ForceField& forceField)
 {
   return PreparedParameters{.cutOffMoleculeVDW = forceField.cutOffMoleculeVDW,
+                            .cutOffFrameworkVDW = forceField.cutOffFrameworkVDW,
                             .cutOffCoulomb = forceField.cutOffCoulomb,
                             .ewaldAlpha = forceField.EwaldAlpha,
                             .useCharge = forceField.useCharge};
@@ -620,6 +927,7 @@ SpatialDecompositionForceEngine::PreparedParameters SpatialDecompositionForceEng
 void SpatialDecompositionForceEngine::topologyChanged(System& system)
 {
   if (!initializedFlag) return;
+  if (mobileLayout) return initialize(system);
   // a retyping can introduce a type that was absent when the kernel flags and the switching polynomials were
   // chosen (the pair table is filled for every type; the present-type scan decides the truncation scheme)
   prepareKernel(system);
@@ -635,6 +943,7 @@ void SpatialDecompositionForceEngine::topologyChanged(System& system)
   // the device bonded topology holds the masses and charge sums of the atoms as they were: rebuild it; the device
   // overlay follows the table at the next step
   if (deviceBonded) devicePairs.refreshBondedTopology(system);
+  prepareComponentSampling(system);
   polymerOverlayOutdated = true;
   // the pairs the new bonds exclude leave the lists at the rebuild
   pairExclusionsOutdated = true;
@@ -685,9 +994,13 @@ void SpatialDecompositionForceEngine::preparePolymerOverlay(System& system)
   }
 }
 
-RunningEnergy SpatialDecompositionForceEngine::computeGradients(System& system, bool withVirial)
+RunningEnergy SpatialDecompositionForceEngine::computeGradients(System& physical, bool withVirial)
 {
-  if (!initializedFlag) initialize(system);
+  if (!initializedFlag) initialize(physical);
+  if (mobileLayout) importMobileState(physical);
+  System& system = mobileLayout ? *mobileLayout : physical;
+  if (physical.framework && physical.simulationBox.cell != frameworkCell)
+    throw std::runtime_error("[Spatial decomposition]: reinitialize the framework mesh after a cell change");
 
   const std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
   virialRequested = withVirial;
@@ -701,6 +1014,10 @@ RunningEnergy SpatialDecompositionForceEngine::computeGradients(System& system, 
   followComposition(system);
   preparePairListExclusions(system);
   preparePolymerOverlay(system);
+  // With both chains on the device the step owns the entire dipole calculation.
+  if (!(deviceMesh && deviceBonded) && (system.hasBondDipoles() || !dipoles.empty())) prepareDipoles(system);
+  hostDipolePairs = !(deviceMesh && deviceBonded) &&
+                    (!dipoles.empty() || (system.forceField.computePolarization && !system.forceField.omitInterPolarization));
   team->resetWork();
 
   for (RunningEnergy& energy : threadEnergies) energy = RunningEnergy{};
@@ -749,7 +1066,13 @@ RunningEnergy SpatialDecompositionForceEngine::computeGradients(System& system, 
         withVirial ? &strain : nullptr, withVirial ? &correction : nullptr, false);
     timing.polymer += std::chrono::steady_clock::now() - polymerBegin;
   }
+  if (hostDipolePairs)
+  {
+    if (!deviceBonded || system.forceField.useEwaldGuestPolarization) total += dipolePairs(system, strain);
+    scatterDipoles(system, strain);
+  }
   total = finishStep(system, total, strain, correction);
+  if (mobileLayout) exportMobileState(physical, false);
 
   ++timing.steps;
   timing.total += std::chrono::steady_clock::now() - begin;
@@ -770,16 +1093,15 @@ RunningEnergy SpatialDecompositionForceEngine::finishStep(const System& system, 
                                                            double3x3 correction)
 {
   if (staticSumsAtoms != system.spanOfMoleculeAtoms().size()) refreshStaticSums(system);
-  const double netCharge = staticNetCharge;
+  const double chargeFactor = staticNetCharge * (staticNetCharge + 2.0 * system.netChargeFramework) - fixedCharge * fixedCharge;
   if (useMesh)
   {
-    total.ewald_fourier += reciprocalEnergy;
+    total.ewald_fourier += reciprocalEnergy - fixedReciprocal;
 
     // Net-charge correction (Bogusz et al., J. Chem. Phys. 108, 7070 (1998)), position independent
     const double singleIonSum = deviceMesh ? deviceSingleIonSum : pppm.singleIonFourierSum();
-    const double uIon =
-        -(singleIonSum - Units::CoulombicConversionFactor * system.forceField.EwaldAlpha / std::sqrt(std::numbers::pi));
-    total.ewald_fourier += uIon * netCharge * netCharge;
+    const double uIon = Interactions::ewaldIonCorrection(system.forceField.EwaldAlpha, singleIonSum);
+    total.ewald_fourier += uIon * chargeFactor;
   }
 
   if (virialRequested)
@@ -790,11 +1112,11 @@ RunningEnergy SpatialDecompositionForceEngine::finishStep(const System& system, 
     // (center-of-mass) virial, negated and symmetrized.
     if (deviceMesh)
     {
-      strain += -(deviceReciprocalStrain - (netCharge * netCharge) * deviceSingleIonStrain);
+      strain += -(deviceReciprocalStrain - fixedReciprocalStrain - chargeFactor * deviceSingleIonStrain);
     }
     else if (useMesh)
     {
-      strain += -(pppm.reciprocalStrainTensor() - (netCharge * netCharge) * pppm.singleIonStrainTensor());
+      strain += -(pppm.reciprocalStrainTensor() - chargeFactor * pppm.singleIonStrainTensor());
     }
 
     // tail correction to the pressure virial, summed over pseudo-atom types instead of atom pairs
@@ -807,8 +1129,9 @@ RunningEnergy SpatialDecompositionForceEngine::finishStep(const System& system, 
       if (scaledCountPerType[typeA] == 0.0) continue;
       for (std::size_t typeB = 0; typeB < scaledCountPerType.size(); ++typeB)
       {
-        if (scaledCountPerType[typeB] == 0.0) continue;
-        tailCorrection += scaledCountPerType[typeA] * scaledCountPerType[typeB] * preFactor *
+        const double partners = scaledCountPerType[typeB] + 2.0 * frameworkCounts[typeB];
+        if (partners == 0.0) continue;
+        tailCorrection += scaledCountPerType[typeA] * partners * preFactor *
                           forceField(typeA, typeB).tailCorrectionPressure;
       }
     }
@@ -829,6 +1152,14 @@ RunningEnergy SpatialDecompositionForceEngine::finishStep(const System& system, 
   return total;
 }
 
+void SpatialDecompositionForceEngine::binAtoms(const System& system)
+{
+  // Packed frameworks always build their exclusions on device from the
+  // molecule records. Host-side binning only supplies the permutation.
+  const auto components = mobileLayout ? std::span<const Component>{} : std::span<const Component>(system.components);
+  cellList.bin(system.simulationBox, system.spanOfMoleculeAtoms(), components, &system.polymerLinks.unlisted);
+}
+
 // list rebuild of the resident step from the host positions (the binning and the slot layout are host work):
 // the device lists, the slot layout of the integrator and the slot positions of the new layout
 void SpatialDecompositionForceEngine::residentRebuild(System& system)
@@ -845,7 +1176,7 @@ void SpatialDecompositionForceEngine::residentRebuild(System& system)
                     cellList.listCutoff, halfWidth));
   }
   cellList.updateCellGrid(box);
-  cellList.bin(box, system.spanOfMoleculeAtoms(), system.components, &system.polymerLinks.unlisted);
+  binAtoms(system);
   ++timing.rebuilds;
   devicePairs.beginBuild(cellList, box, 1);
   resident.setLayout(devicePairs, cellList, box);
@@ -860,9 +1191,12 @@ void SpatialDecompositionForceEngine::residentRebuild(System& system)
   timing.rebuild += std::chrono::steady_clock::now() - start;
 }
 
-RunningEnergy SpatialDecompositionForceEngine::residentVelocityVerlet(System& system, bool withBarostat)
+RunningEnergy SpatialDecompositionForceEngine::residentVelocityVerlet(System& physical, bool withBarostat)
 {
-  if (!initializedFlag) initialize(system);
+  if (!initializedFlag) initialize(physical);
+  System& system = mobileLayout ? *mobileLayout : physical;
+  if (physical.framework && physical.simulationBox.cell != frameworkCell)
+    throw std::runtime_error("[Spatial decomposition]: reinitialize the framework mesh after a cell change");
   if (!residentEnabled)
   {
     throw std::runtime_error("[Spatial decomposition]: the resident integrator is not enabled for this system\n");
@@ -870,15 +1204,23 @@ RunningEnergy SpatialDecompositionForceEngine::residentVelocityVerlet(System& sy
   // The fixed-cell step ('engineVelocityVerlet', the trajectory of the hybrid move) leaves the barostat of the
   // system alone, as its host path does: taken whenever the system had one, the same call integrated NVT on the
   // host and NpT on the device.
-  const bool coupled = withBarostat && system.thermobarostat.has_value();
+  const bool coupled = withBarostat && physical.thermobarostat.has_value();
+  if (coupled && physical.framework && !mobileLayout)
+    throw std::runtime_error("[Spatial decomposition]: a barostat requires mobile framework sites");
   // The first half-kick of the cell takes the virial of the configuration the step starts from. Entered from the
   // host state that is the one of the last evaluation with the virial; after an evaluation without it, a change of
   // composition or no evaluation at all it was zero or that of another configuration: evaluated here.
-  if (coupled && !residentValid) computeGradients(system, true);
+  if (!residentValid)
+  {
+    if (coupled)
+      computeGradients(physical, true);
+    else if (mobileLayout)
+      importMobileState(physical);
+  }
   const std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
   virialRequested = true;
   DeviceContext& context = devicePairs.deviceContext();
-  const double dt = system.timeStep;
+  const double dt = physical.timeStep;
   const SimulationBox& box = system.simulationBox;
   refreshCutoffs(system);
 
@@ -896,48 +1238,29 @@ RunningEnergy SpatialDecompositionForceEngine::residentVelocityVerlet(System& sy
       // bin the host positions and lay out the device lists; the slot positions follow with the upload
       const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
       cellList.updateCellGrid(box);
-      cellList.bin(box, system.spanOfMoleculeAtoms(), system.components, &system.polymerLinks.unlisted);
+      binAtoms(system);
       ++timing.rebuilds;
       devicePairs.beginBuild(cellList, box, 1);
       devicePairs.finishBuild();
       timing.rebuild += std::chrono::steady_clock::now() - start;
       rebuild = false;
     }
-    resident.upload(system, devicePairs, cellList);
+    resident.upload(system, devicePairs, cellList, mobileLayout ? &*physical.framework : nullptr);
     resident.setReferenceMaps(box.cell * cellList.inverseCellAtBuild, box.cell * devicePairs.compactionInverseCell());
     context.wait(resident.enqueuePack());
     residentValid = true;
     residentHostCurrent = true;
     residentPendingScale = {};
     residentKinetic.translational = Integrators::computeTranslationalKineticEnergy(
-        system.moleculeData, system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(), system.components,
-        system.framework, system.spanOfFrameworkAtoms(), system.spanOfFrameworkDynamics(), &system.forceField,
-        system.spanOfGroupData(), system.spanOfFrameworkGroupData());
+        physical.moleculeData, physical.spanOfMoleculeAtoms(), physical.spanOfMoleculeDynamics(), physical.components,
+        physical.framework, physical.spanOfFrameworkAtoms(), physical.spanOfFrameworkDynamics(), &physical.forceField,
+        physical.spanOfGroupData(), physical.spanOfFrameworkGroupData());
     residentKinetic.rotational =
-        Integrators::computeRotationalKineticEnergy(system.moleculeData, system.components, system.spanOfGroupData(),
-                                                    system.framework, system.spanOfFrameworkGroupData());
-    // the kinetic virial of the barostat (molecular coupling): sum_k M_k |V_k|^2 of the centres of mass
-    residentKinetic.virialTrace = 0.0;
-    if (system.thermobarostat.has_value())
-    {
-      const std::span<const AtomDynamics> dynamics = system.spanOfMoleculeDynamics();
-      const std::span<const Atom> atoms = system.spanOfMoleculeAtoms();
-      for (const Molecule& molecule : system.moleculeData)
-      {
-        const Component& component = system.components[molecule.componentId];
-        double3 momentum{};
-        if (component.rigid)
-        {
-          momentum = molecule.mass * molecule.velocity;
-        }
-        else
-        {
-          for (std::size_t b = 0; b < molecule.numberOfAtoms; ++b)
-            momentum += component.atomMass(b, atoms[molecule.atomIndex + b]) * dynamics[molecule.atomIndex + b].velocity;
-        }
-        residentKinetic.virialTrace += double3::dot(momentum, momentum) * molecule.invMass;
-      }
-    }
+        Integrators::computeRotationalKineticEnergy(physical.moleculeData, physical.components, physical.spanOfGroupData(),
+                                                    physical.framework, physical.spanOfFrameworkGroupData());
+    residentKinetic.virial = physical.thermobarostat
+                                 ? computeMolecularKineticVirial(physical, physical.thermobarostat->coupling)
+                                 : double3x3{};
   }
 
   // first half: the barostat chain and the first half-kick of the cell velocity (from the virial of the current
@@ -947,25 +1270,32 @@ RunningEnergy SpatialDecompositionForceEngine::residentVelocityVerlet(System& sy
   DeviceResident::Scaling scaling = residentPendingScale;
   residentPendingScale = {};
   DeviceResident::Coupling coupling{};
-  Thermobarostat* barostat = coupled ? &*system.thermobarostat : nullptr;
+  coupling.tensor = physical.thermobarostat && molecularDynamicsUsesFlexibleBarostat(physical.thermobarostat->ensemble);
+  Thermobarostat* barostat = coupled ? &*physical.thermobarostat : nullptr;
   if (barostat != nullptr)
   {
     const double chainScale = barostat->chainStep(barostat->barostatKineticEnergy());
     barostat->logVolumeVelocity *= chainScale;
     barostat->cellVelocity = barostat->cellVelocity * chainScale;
   }
-  if (system.thermostat.has_value())
+  if (physical.thermostat.has_value())
   {
     const std::pair<double, double> factor =
-        system.thermostat->NoseHooverNVT(residentKinetic.translational, residentKinetic.rotational);
+        physical.thermostat->NoseHooverNVT(residentKinetic.translational, residentKinetic.rotational);
     scaling.translational *= factor.first;
     scaling.rotational *= factor.second;
     // the barostat kick follows the particle chain: it takes the kinetic virial of the scaled velocities
-    residentKinetic.virialTrace *= factor.first * factor.first;
+    residentKinetic.virial = residentKinetic.virial * (factor.first * factor.first);
   }
   if (barostat != nullptr)
   {
-    coupling = residentBarostatFirstHalf(system, pressureTensor.trace());
+    coupling = residentBarostatFirstHalf(physical);
+    if (mobileLayout)
+    {
+      // Only the cell changes in the packed view. Resident framework dynamics requires fixed cutoffs.
+      system.simulationBox = physical.simulationBox;
+      frameworkCell = box.cell;
+    }
     resident.setBox(box);
     // the first half re-derived the automatic cut-offs and the Ewald parameters for the new box: the kernels and
     // the lists follow them before the forces of this step (refreshed only at the start of the step, they were
@@ -975,30 +1305,49 @@ RunningEnergy SpatialDecompositionForceEngine::residentVelocityVerlet(System& sy
   }
   // the displacements of the pack are measured against the references transported with the cell (as on the host)
   resident.setReferenceMaps(box.cell * cellList.inverseCellAtBuild, box.cell * devicePairs.compactionInverseCell());
-  std::chrono::steady_clock::time_point waitStart = std::chrono::steady_clock::now();
-  context.wait(resident.enqueueFirstHalf(scaling, dt, coupling));
-  timing.deviceWait += std::chrono::steady_clock::now() - waitStart;
-  DeviceResident::Displacement displacement = resident.collectDisplacement();
-  // as on the host: the part of the skin that a contraction of the box since the build has not taken
+  // The new cell is known before packing. Charge its contraction to the
+  // skin first, then check non-affine motion before accepting the kick.
+  // Never speculate across a cutoff reset, topology change or exhausted skin.
   const double skinBudget = cellList.skinBudget(box);
+  const bool reuse = !rebuild && skinBudget > 0.0 && !devicePolymer && devicePairs.canReuseResidentLists();
+  const auto packed = resident.enqueueFirstHalf(scaling, dt, coupling, reuse);
+  DeviceEvent secondHalf{};
+  const auto evaluate = [&](bool compact)
+  {
+    devicePairs.enqueueResident(box, compact);
+    secondHalf = resident.enqueueSecondHalf(dt, coupling);
+  };
+  if (reuse) evaluate(false);
+  auto waitStart = std::chrono::steady_clock::now();
+  context.wait(reuse ? secondHalf : packed);
+  secondHalf = {};  // Already complete unless a replay below submits a new kick.
+  timing.deviceWait += std::chrono::steady_clock::now() - waitStart;
+  const auto displacement = resident.collectDisplacement();
   if (skinBudget <= 0.0 || displacement.sinceBuild > 0.25 * skinBudget * skinBudget) rebuild = true;
+  const bool compact = devicePairs.pruning() && devicePairs.compactionDue(box, displacement.sinceCompaction);
+  if (reuse)
+  {
+    if (rebuild) ++timing.rebuildReplays;
+    else if (compact) ++timing.pruneReplays;
+    else ++timing.residentReuse;
+  }
   if (rebuild)
   {
     resident.downloadPositions(system);
     residentRebuild(system);
-    displacement.sinceCompaction = 0.0;
   }
 
-  // forces, then the second half: molecular gradients and torques, kick, barostat coupling of the velocities,
-  // kinetic energies and the kinetic virial
-  preparePolymerOverlay(system);
-  devicePairs.enqueueResident(box, devicePairs.compactionDue(box, displacement.sinceCompaction));
-  DeviceEvent secondHalf = resident.enqueueSecondHalf(dt, coupling);
-  waitStart = std::chrono::steady_clock::now();
+  // Refresh expired lists before collecting any energies. Replaying only
+  // the forces and kick preserves the original half-step velocities and
+  // advances the positions and thermostat exactly once.
+  if (!reuse || rebuild || compact)
+  {
+    preparePolymerOverlay(system);
+    evaluate(compact);
+  }
   const DeviceStep::Results results =
-      devicePairs.wait([&] { secondHalf = resident.enqueueSecondHalf(dt, coupling); });
-  context.wait(secondHalf);
-  timing.deviceWait += std::chrono::steady_clock::now() - waitStart;
+      devicePairs.wait([&] { return resident.enqueueSecondHalf(dt, coupling); }, secondHalf);
+  timing.deviceWait += results.waitTime;
   const DeviceResident::Kinetic kinetic = resident.collectKinetic();
   resident.acceptVelocities();
   residentHostCurrent = false;
@@ -1013,22 +1362,25 @@ RunningEnergy SpatialDecompositionForceEngine::residentVelocityVerlet(System& sy
 
   // the thermostat at the end of the step: the factor is applied with the first half of the next step, the
   // reported kinetic energies (and the kinetic virial of the next step) are those of the scaled velocities
-  if (system.thermostat.has_value())
+  if (physical.thermostat.has_value())
   {
-    const std::pair<double, double> factor = system.thermostat->NoseHooverNVT(kinetic.translational, kinetic.rotational);
+    const std::pair<double, double> factor = physical.thermostat->NoseHooverNVT(kinetic.translational, kinetic.rotational);
     residentPendingScale.translational = factor.first;
     residentPendingScale.rotational = factor.second;
   }
   residentKinetic.translational =
       residentPendingScale.translational * residentPendingScale.translational * kinetic.translational;
   residentKinetic.rotational = residentPendingScale.rotational * residentPendingScale.rotational * kinetic.rotational;
-  residentKinetic.virialTrace =
-      residentPendingScale.translational * residentPendingScale.translational * kinetic.virialTrace;
+  residentKinetic.virial =
+      residentPendingScale.translational * residentPendingScale.translational * kinetic.virial;
 
   // energies and the pressure tensor of the step
   RunningEnergy total{};
   total.moleculeMoleculeVDW = results.energyVDW;
   total.moleculeMoleculeCharge = results.energyCharge;
+  total.polarization = results.polarization;
+  total.frameworkMoleculeVDW = results.frameworkVDW;
+  total.frameworkMoleculeCharge = results.frameworkCharge;
   total.ewald_self = results.bonded.self;
   total.ewald_exclusion = results.bonded.exclusion;
   total.bond = results.bonded.bond;
@@ -1056,23 +1408,17 @@ RunningEnergy SpatialDecompositionForceEngine::residentVelocityVerlet(System& sy
   total = finishStep(system, total, strain, correction);
   total.translationalKineticEnergy = residentKinetic.translational;
   total.rotationalKineticEnergy = residentKinetic.rotational;
-  if (system.thermostat.has_value()) total.NoseHooverEnergy = system.thermostat->getEnergy();
+  if (physical.thermostat.has_value()) total.NoseHooverEnergy = physical.thermostat->getEnergy();
 
   // the barostat at the end of the step: the second half-kick of the cell velocity from the virial of the new
   // configuration and the kinetic virial of the propagated (unscaled) velocities, then the chain
   if (barostat != nullptr)
   {
-    const double mtkFactor =
-        1.0 + 3.0 / static_cast<double>(std::max<std::size_t>(1, barostat->translationalDegreesOfFreedom));
-    const double scalarForce = 3.0 *
-                               (pressureTensor.trace() + mtkFactor * kinetic.virialTrace +
-                                barostat->centerOfMassConstraintForce() - 3.0 * barostat->pressure * box.volume) /
-                               barostat->logVolumeMass;
-    barostat->logVolumeVelocity += 0.5 * dt * scalarForce;
+    residentCellKick(physical, kinetic.virial);
     const double finalScale = barostat->chainStep(barostat->barostatKineticEnergy());
     barostat->logVolumeVelocity *= finalScale;
     barostat->cellVelocity = barostat->cellVelocity * finalScale;
-    total.thermobarostatEnergy = barostat->energy(box.volume);
+    total.thermobarostatEnergy = barostat->energy(box.volume, box.cell);
   }
 
   ++timing.steps;
@@ -1086,35 +1432,52 @@ RunningEnergy SpatialDecompositionForceEngine::residentVelocityVerlet(System& sy
   return total;
 }
 
-// The isotropic Martyna-Tobias-Klein barostat of the resident step (molecular coupling), the host part of the
-// first half: x = ln V, xddot = 3 G_epsilon / W with G_epsilon = virial + alpha 2K - 3 P V, the velocity
-// propagator S = exp(-dt/2 (xdot/3 + xdot/N_f)) of the centre-of-mass velocities, the cell propagation
-// cell' = exp(dt xdot/3) cell with the drift factor dt phi_1(dt xdot/3) of the centres of mass, and the
-// force-field parameters that follow the cell (the same sequence as the NPT step of the driver on the host).
-DeviceResident::Coupling SpatialDecompositionForceEngine::residentBarostatFirstHalf(System& system,
-                                                                                    double pressureVirialTrace)
+// The two half-kicks use the same molecular MTK correction. Upper-triangular cells need the
+// unsymmetrized virial before the cell constraint is applied.
+static bool upperTriangularCell(const Thermobarostat& barostat)
 {
+  return barostat.cellType == CellMinimizationType::RegularUpperTriangle ||
+         barostat.cellType == CellMinimizationType::MonoclinicUpperTriangle;
+}
+
+void SpatialDecompositionForceEngine::residentCellKick(System& system, const double3x3& kinetic)
+{
+  auto& barostat = *system.thermobarostat;
+  const double dt = system.timeStep;
+  const double dofs = static_cast<double>(std::max<std::size_t>(1, barostat.translationalDegreesOfFreedom));
+  if (molecularDynamicsUsesIsotropicBarostat(barostat.ensemble))
+  {
+    const double scalarForce =
+        3.0 * (pressureTensor.trace() + (1.0 + 3.0 / dofs) * kinetic.trace() + barostat.centerOfMassConstraintForce() -
+               3.0 * barostat.pressure * system.simulationBox.volume) /
+        barostat.logVolumeMass;
+    barostat.logVolumeVelocity += 0.5 * dt * scalarForce;
+    return;
+  }
+  const double correction = kinetic.trace() / dofs + barostat.centerOfMassConstraintForce() / 3.0;
+  const double3x3 adjusted = kinetic + double3x3(correction, correction, correction);
+  const auto& virial = upperTriangularCell(barostat) ? unsymmetrizedPressureTensor : pressureTensor;
+  barostat.cellVelocity += 0.5 * dt * cellForce(virial, adjusted, system.simulationBox.volume, barostat.pressure,
+                                                barostat.cellMass, barostat.temperature, barostat.cellType,
+                                                barostat.monoclinicAngle);
+  barostat.cellVelocity = projectCellTensor(barostat.cellVelocity, barostat.cellType, barostat.monoclinicAngle);
+}
+
+DeviceResident::Coupling SpatialDecompositionForceEngine::residentBarostatFirstHalf(System& system)
+{
+  residentCellKick(system, residentKinetic.virial);
   Thermobarostat& barostat = *system.thermobarostat;
   const double dt = system.timeStep;
-  const double mtkFactor =
-      1.0 + 3.0 / static_cast<double>(std::max<std::size_t>(1, barostat.translationalDegreesOfFreedom));
-  const double scalarForce =
-      3.0 *
-      (pressureVirialTrace + mtkFactor * residentKinetic.virialTrace + barostat.centerOfMassConstraintForce() -
-       3.0 * barostat.pressure * system.simulationBox.volume) /
-      barostat.logVolumeMass;
-  barostat.logVolumeVelocity += 0.5 * dt * scalarForce;
-  const double rate = barostat.logVolumeVelocity / 3.0;
-  const double3x3 cellRate(rate, rate, rate);
-
   DeviceResident::Coupling coupling{};
   coupling.enabled = true;
-  coupling.propagator = velocityPropagator(cellRate, 0.5 * dt, barostat.translationalDegreesOfFreedom).ax;
-  const double argument = dt * rate;
-  coupling.cellFactor = std::exp(argument);
-  coupling.driftFactor = dt * (argument != 0.0 ? std::expm1(argument) / argument : 1.0);
-
-  const double3x3 cell = coupling.cellFactor * system.simulationBox.cell;
+  coupling.tensor = molecularDynamicsUsesFlexibleBarostat(barostat.ensemble);
+  const double rate = barostat.logVolumeVelocity / 3.0;
+  const auto cellRate = coupling.tensor ? barostat.cellVelocity : double3x3(rate, rate, rate);
+  coupling.propagator = velocityPropagator(cellRate, 0.5 * dt, barostat.translationalDegreesOfFreedom);
+  coupling.cellFactor = matrixExponential(dt * cellRate);
+  coupling.driftFactor = dt * matrixPhi1(dt * cellRate);
+  double3x3 cell = coupling.cellFactor * system.simulationBox.cell;
+  if (coupling.tensor && upperTriangularCell(barostat)) cell.ay = cell.az = cell.bz = 0.0;
   // (the bit test of nonFinite: std::isfinite is true of everything under the fast-math flags)
   if (nonFinite(cell.determinant()) || cell.determinant() <= 1.0e-10)
   {
@@ -1144,8 +1507,186 @@ DeviceResident::Coupling SpatialDecompositionForceEngine::residentBarostatFirstH
   }
   system.forceField.initializeAutomaticCutOff(system.simulationBox);
   system.forceField.initializeEwaldParameters(system.simulationBox);
-  barostat.logVolumePosition += dt * barostat.logVolumeVelocity;
+  if (!coupling.tensor) barostat.logVolumePosition += dt * barostat.logVolumeVelocity;
   return coupling;
+}
+
+void SpatialDecompositionForceEngine::prepareComponentSampling(const System& system)
+{
+  componentSample.reset();
+  if (!residentEnabled || !deviceMesh || polymerHostFallback) return;
+  const bool induction = system.forceField.computePolarization && system.hasBondDipoles() &&
+                         (system.framework || !system.forceField.omitInterPolarization);
+  if (!devicePolymer && !system.framework && system.components.size() == 1 &&
+      !system.components.front().intraMolecularPotentials.exclusions.numberOfNonExcludedPairs())
+    return;
+  const auto atoms = system.spanOfMoleculeAtoms();
+  const auto& ff = system.forceField;
+  ComponentSample sample;
+  std::size_t first = 0, firstBond = 0;
+  std::vector<std::vector<double>> counts;
+  for (std::size_t id = 0; id < system.components.size(); ++id)
+  {
+    const auto& component = system.components[id];
+    const auto molecules = system.numberOfMoleculesPerComponent[id];
+    if (!molecules) continue;
+    const auto& exclusions = component.intraMolecularPotentials.exclusions;
+    sample.samplePairs |= !component.rigid || exclusions.numberOfNonExcludedPairs() != 0;
+    const auto n = molecules * component.definedAtoms.size();
+    if (!n || n > atoms.size() - first) return;
+    const auto guests = atoms.subspan(first, n);
+    // The device topology appends moments in molecule order. Use only whole
+    // component ranges and leave noncontiguous layouts on the direct path.
+    if (std::ranges::any_of(guests, [id](const Atom& a) { return a.componentId != id; })) return;
+    auto& types = counts.emplace_back(ff.numberOfPseudoAtoms, 0.0);
+    for (const Atom& atom : guests) types[atom.type] += atom.scalingVDW;
+
+    // Constant part of the device corrections. Flexible guests also use the
+    // reduced exclusion sums retained by bondedAtoms and dipolePairs.
+    const auto& sources = devicePairs.componentSources(id);
+    const auto bonds = component.bondDipoles.size() * molecules;
+    double correction = 0.0;
+    if (component.rigid)
+    {
+      std::vector<AtomDynamics> scratch(n);
+      auto rigid = Interactions::computeChargeSelfAndExclusionGradient(
+          ff, system.simulationBox, system.components, system.numberOfMoleculesPerComponent, guests, scratch);
+      if (bonds)
+      {
+        std::vector<Interactions::BondDipoles::Site> sites;
+        sites.reserve(bonds);
+        Interactions::BondDipoles::append(sites, system.components, guests);
+        Interactions::BondDipoles::corrections(rigid, ff, system.components, guests, sites, 1.0);
+      }
+      correction = rigid.ewald_self + rigid.ewald_exclusion;
+    }
+    else
+    {
+      const auto [self, exclusion] = sources.corrections(ff.EwaldAlpha, Units::CoulombicConversionFactor, true, bonds != 0);
+      correction = self + exclusion;
+    }
+    sample.ids.push_back(id);
+    const bool target =
+        induction && std::ranges::any_of(guests, [&](const Atom& atom)
+                                         { return Interactions::scaledPolarizability(ff, atom, 1.0) != 0.0; });
+    sample.ranges.push_back({static_cast<std::uint32_t>(first), static_cast<std::uint32_t>(n),
+                             static_cast<std::uint32_t>(firstBond), static_cast<std::uint32_t>(bonds),
+                             sources.charges + sources.moments, target});
+    sample.guestCorrection.push_back(correction);
+    sample.hostGuestTailVolume.push_back(system.simulationBox.volume * Interactions::computeFrameworkMoleculeTailEnergy(
+        ff, system.simulationBox, system.spanOfFrameworkAtoms(), guests).tail);
+    first += n;
+    firstBond += bonds;
+  }
+  if (first != atoms.size()) return;
+
+  // One symmetric entry per ordered component pair, including the same-molecule
+  // and self terms of the tail. Only the inverse volume changes under pressure.
+  const auto size = sample.ids.size();
+  sample.tailVolume.resize(size * size);
+  for (std::size_t i = 0; i < size; ++i)
+    for (std::size_t j = 0; j <= i; ++j)
+      for (std::size_t a = 0; a < ff.numberOfPseudoAtoms; ++a)
+        if (counts[i][a] != 0.0)
+          for (std::size_t b = 0; b < ff.numberOfPseudoAtoms; ++b)
+            if (counts[j][b] != 0.0)
+              sample.tailVolume[i * size + j] +=
+                  2.0 * std::numbers::pi * counts[i][a] * counts[j][b] * ff(a, b).tailCorrectionEnergy;
+  // With a single field source, the scalar already gives the complete decomposition.
+  if (size == 1 && (!system.framework || ff.omitInterPolarization)) sample.ranges[0].polarizable = false;
+  sample.samplePairs |= size > 1 || !mobileLayout || (size == 1 && sample.ranges[0].polarizable);
+  sample.energy.resize(size);
+  for (std::size_t i = 0; i < size; ++i)
+  {
+    sample.energy[i].reciprocal.resize(i + 1);
+    sample.energy[i].pairs.resize(i + 4);
+    if (sample.ranges[i].polarizable) sample.energy[i].induction.resize(size);
+  }
+  devicePairs.prepareGuestSampling(sample.ranges, sample.samplePairs);
+  componentSample = std::move(sample);
+}
+
+void SpatialDecompositionForceEngine::sampleComponentEnergy(const System& system, const RunningEnergy& e,
+                                                            EnergyStatus& status)
+{
+  if (!residentValid || !componentSample)
+    throw std::logic_error("[Spatial decomposition]: no resident component energy to sample");
+  auto& sample = *componentSample;
+  status.reset(1, system.framework ? 1 : 0, system.components.size());
+  status.translationalKineticEnergy = e.translationalKineticEnergy;
+  status.rotationalKineticEnergy = e.rotationalKineticEnergy;
+  status.noseHooverEnergy = e.NoseHooverEnergy;
+  status.polarizationEnergy.energy = e.polarization;
+  const double ion = Interactions::ewaldIonCorrection(system.forceField.EwaldAlpha, deviceSingleIonSum);
+  const auto size = sample.ids.size();
+  devicePairs.sampleGuestEnergies(sample.energy);
+  for (std::size_t i = 0; i < size; ++i)
+  {
+    const auto a = sample.ids[i];
+    const double q = system.netChargePerComponent[a];
+    const auto& row = sample.energy[i];
+    auto& intra = status.intraComponentEnergies[a];
+    intra.bond = row.intra[0];
+    intra.bend = row.intra[1];
+    intra.torsion = row.intra[2];
+    intra.improperTorsion = row.intra[3];
+    intra.vanDerWaals = row.intra[4];
+    intra.coulomb = row.intra[5];
+    auto& gg = status.componentEnergy(a, a);
+    gg.VanDerWaals.energy = !sample.samplePairs ? e.moleculeMoleculeVDW : 0.5 * row.pairs[i][0];
+    gg.CoulombicReal.energy = !sample.samplePairs ? e.moleculeMoleculeCharge : 0.5 * row.pairs[i][1];
+    gg.VanDerWaalsTailCorrection.energy = sample.tailVolume[i * size + i] / system.simulationBox.volume;
+    gg.CoulombicFourier.energy = row.reciprocal[i] + sample.guestCorrection[i] + ion * q * q;
+    if (!system.components[a].rigid) gg.CoulombicFourier.energy += row.exclusion;
+    if (system.framework)
+    {
+      auto& hg = status.frameworkComponentEnergy(0, a);
+      hg.VanDerWaals.energy = !sample.samplePairs ? e.frameworkMoleculeVDW : row.pairs[i + 1][0];
+      hg.CoulombicReal.energy = !sample.samplePairs ? e.frameworkMoleculeCharge : row.pairs[i + 1][1];
+      hg.VanDerWaalsTailCorrection.energy = sample.hostGuestTailVolume[i] / system.simulationBox.volume;
+      hg.CoulombicFourier.energy = row.cross + 2.0 * ion * q * system.netChargeFramework;
+    }
+    for (std::size_t j = 0; j < i; ++j)
+    {
+      const auto b = sample.ids[j];
+      auto& pair = status.componentEnergy(a, b);
+      pair.VanDerWaals.energy = 0.5 * row.pairs[j][0];
+      pair.CoulombicReal.energy = 0.5 * row.pairs[j][1];
+      pair.VanDerWaalsTailCorrection.energy = sample.tailVolume[i * size + j] / system.simulationBox.volume;
+      pair.CoulombicFourier.energy = row.reciprocal[j] + ion * q * system.netChargePerComponent[b];
+      status.componentEnergy(b, a) = pair;
+    }
+  }
+  // Directed induction shares are assigned after the symmetric permanent
+  // matrix. The framework supplies the rest of each target's field. In bulk
+  // close the roundoff residual on the target's own diagonal.
+  for (std::size_t i = 0; i < size; ++i)
+  {
+    const auto a = sample.ids[i];
+    const auto& row = sample.energy[i];
+    auto& gg = status.componentEnergy(a, a);
+    gg.inductionTotal = size == 1 ? e.polarization : row.inductionTotal;
+    double remainder = gg.inductionTotal;
+    for (std::size_t j = 0; j < row.induction.size(); ++j)
+    {
+      status.componentEnergy(a, sample.ids[j]).induction = row.induction[j];
+      remainder -= row.induction[j];
+    }
+    if (system.framework)
+      status.frameworkComponentEnergy(0, a).induction = remainder;
+    else
+      gg.induction += remainder;
+  }
+  // The component matrix includes the original non-bonded pairs, as in
+  // computeMolecularPressure. All ramped replacements and exclusions
+  // belong to crossLinkEnergy. A packed host has no polymer links.
+  status.sumTotal();
+  if (mobileLayout || (devicePolymer && !system.polymerLinks.empty()))
+  {
+    auto& remainder = mobileLayout ? status.frameworkEnergy : status.crossLinkEnergy;
+    remainder.energy = e.potentialEnergy() - status.totalEnergy.energy;
+    status.totalEnergy += remainder;
+  }
 }
 
 void SpatialDecompositionForceEngine::downloadResidentState(System& system)
@@ -1154,7 +1695,25 @@ void SpatialDecompositionForceEngine::downloadResidentState(System& system)
   // the deferred thermostat factor belongs to the state
   resident.enqueueScale(residentPendingScale);
   residentPendingScale = {};
-  resident.download(system, devicePairs, cellList);
+  resident.download(mobileLayout ? *mobileLayout : system, devicePairs, cellList);
+  system.invalidateCellList();
+  if (mobileLayout)
+  {
+    system.invalidateFrameworkCellList();
+    exportMobileState(system, true);
+    system.mobileFrameworkFieldEik.clear();
+    if (system.thermobarostat)
+    {
+      // Fixed sites follow the cell at constant fractional coordinates. Reconstruct the unit cell
+      // and its replicated bond moments only when host observables or a restart need them.
+      auto& host = *system.framework;
+      host.updateBondDipoleCell(system.simulationBox);
+      const auto first = mobileLayout->moleculeData.back().atomIndex;
+      for (std::size_t i = 0; i < host.numberOfFixedAtoms(); ++i)
+        system.atomData[i].position = mobileLayout->atomData[first + i].position;
+      if (host.numberOfFixedAtoms()) system.precomputeTotalRigidEnergy();
+    }
+  }
   residentHostCurrent = true;
 }
 
@@ -1240,7 +1799,7 @@ void SpatialDecompositionForceEngine::step(std::size_t thread, System& system)
           if (thread == 0)
           {
             cellList.updateCellGrid(box);
-            cellList.bin(box, atoms, system.components, &system.polymerLinks.unlisted);
+            binAtoms(system);
             ++timing.rebuilds;
             if (deviceKernel) devicePairs.beginBuild(cellList, box, threads);
           }
@@ -1279,7 +1838,17 @@ void SpatialDecompositionForceEngine::step(std::size_t thread, System& system)
         {
           // the device evaluates all pairs (and, when enabled, the mesh and the bonded terms) while the threads
           // continue with whatever stayed on the host
-          if (thread == 0) devicePairs.enqueue(box);
+          if (thread == 0)
+          {
+            devicePairs.enqueue(box);
+            // With the bonded terms on the device, the host gradients are free until scatter.
+            // Overlap the short-range dipoles and their exclusions with the entire GPU chain.
+            if (deviceBonded && hostDipolePairs && !system.forceField.useEwaldGuestPolarization)
+            {
+              for (auto& a : system.spanOfMoleculeDynamics()) a.gradient = {};
+              energy += dipolePairs(system, threadStrain[0]);
+            }
+          }
         }
         else
         {
@@ -1318,10 +1887,12 @@ void SpatialDecompositionForceEngine::step(std::size_t thread, System& system)
   auto collectDeviceResults = [&]
   {
     if (!deviceKernel || thread != 0) return;
-    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     const DeviceStep::Results results = devicePairs.wait();
     energy.moleculeMoleculeVDW += results.energyVDW;
     energy.moleculeMoleculeCharge += results.energyCharge;
+    energy.polarization += results.polarization;
+    energy.frameworkMoleculeVDW += results.frameworkVDW;
+    energy.frameworkMoleculeCharge += results.frameworkCharge;
     if (virialRequested) threadStrain[0] += results.pairStrain;
     if (deviceMesh)
     {
@@ -1355,19 +1926,23 @@ void SpatialDecompositionForceEngine::step(std::size_t thread, System& system)
         threadCorrection[0] += results.polymer.correction;
       }
     }
-    timing.deviceWait += std::chrono::steady_clock::now() - start;
+    timing.deviceWait += results.waitTime;
   };
   if (useMesh && !deviceMesh)
   {
     workers.phase(
         [&]
         {
-          if (thread == 0) pppm.forwardTransform();
+          if (thread == 0)
+          {
+            if (!meshDipoles.empty()) pppm.spreadDipoles(meshDipoles);
+            pppm.forwardTransform(virialRequested && system.forceField.useEwaldGuestPolarization);
+          }
           if (!deviceBonded)
           {
             bondedWork(system);
           }
-          else if (virialRequested)
+          else if (virialRequested && (!hostDipolePairs || system.forceField.useEwaldGuestPolarization))
           {
             // the centers of mass of the virial correction of the mesh gradients (the scatter phase), which the
             // host bonded work stores when it runs
@@ -1375,19 +1950,8 @@ void SpatialDecompositionForceEngine::step(std::size_t thread, System& system)
             for (std::size_t m = thread; m < system.moleculeData.size(); m += threads)
             {
               const Molecule& molecule = system.moleculeData[m];
-              double totalMass = 0.0;
-              double3 com(0.0, 0.0, 0.0);
-              double3 centroid(0.0, 0.0, 0.0);
-              for (const Atom& atom : atoms.subspan(molecule.atomIndex, molecule.numberOfAtoms))
-              {
-                const double mass = system.forceField.pseudoAtoms[static_cast<std::size_t>(atom.type)].mass;
-                com += mass * atom.position;
-                centroid += atom.position;
-                totalMass += mass;
-              }
-              // a massless (probe) molecule: its geometric center, as System::computeMolecularPressure
-              com = totalMass > 0.0 ? com / totalMass : centroid / static_cast<double>(molecule.numberOfAtoms);
-              for (std::size_t k = 0; k < molecule.numberOfAtoms; ++k) atomCenterOfMass[molecule.atomIndex + k] = com;
+              const auto com = virialCenter(system.forceField, atoms.subspan(molecule.atomIndex, molecule.numberOfAtoms));
+              std::fill_n(atomCenterOfMass.data() + molecule.atomIndex, molecule.numberOfAtoms, com);
             }
           }
         });
@@ -1412,7 +1976,14 @@ void SpatialDecompositionForceEngine::step(std::size_t thread, System& system)
   lap(timing.bonded);
 
   // phase 5: mesh gradients of the owned atoms, then add the pair + mesh gradients into the system
-  workers.phase([&] { scatterPhase(thread, system); });
+  workers.phase(
+      [&]
+      {
+        scatterPhase(thread, system);
+        for (std::size_t i = thread; i < meshDipoles.size(); i += threads)
+          dipoleGradients[i] = deviceMesh ? devicePairs.particleMesh().dipoleGradient(i)
+                                          : pppm.interpolateDipole(meshDipoles[i]);
+      });
   lap(timing.mesh);
 }
 
@@ -1444,12 +2015,25 @@ void SpatialDecompositionForceEngine::prepareKernel(const System& system)
     if (component.hasFractionalMolecule) unitScaling = false;
   }
   // The switched Lennard-Jones forms (ForceField::TruncationMethod Switched / ForceSwitched) are covered as
-  // well: the switching is global (one switching distance, the molecule cutoff), the per-pair table keeps
+  // well: the mode is global, with one switching distance per cutoff. The per-pair table keeps
   // epsilon and sigma. The force switch adds a constant to the energy below the switching distance, carried in
   // the 'shift' slot.
   bool lennardJonesOnly = true;
   std::optional<std::uint32_t> switchMode{};
-  std::optional<double> switchDistance{};
+  std::optional<double> switchDistance{}, frameworkDistance{};
+  // The default switching distance is derived from each cutoff separately.
+  // Both the ordinary table and the 1-4 table have to use those same intervals.
+  const auto acceptsSwitch = [&](std::size_t a, std::size_t b, const VDWParameters& parameters, std::uint32_t mode)
+  {
+    if (switchMode && *switchMode != mode) return false;
+    switchMode = mode;
+    if (mode == 0u) return true;
+    const auto rc = mobileLayout ? forceField.cutOffVDW(a, b) : forceField.cutOffMoleculeVDW;
+    auto& distance = rc == forceField.cutOffMoleculeVDW ? switchDistance : frameworkDistance;
+    if (parameters.parameters2.x != rc || (distance && *distance != parameters.parameters2.y)) return false;
+    distance = parameters.parameters2.y;
+    return true;
+  };
   lennardJones.assign(numberOfPseudoAtomTypes * numberOfPseudoAtomTypes, LennardJonesPair{});
   for (std::size_t a = 0; a < numberOfPseudoAtomTypes; ++a)
   {
@@ -1480,15 +2064,7 @@ void SpatialDecompositionForceEngine::prepareKernel(const System& system)
           pair.shift = pair.epsilon4 * sigma6 * (sigma6 * invRc3 * invRc3 * invRs3 * invRs3 - invRc3 * invRs3);
         }
         if (!present[a] || !present[b]) continue;
-        // one truncation scheme over the present types, switched at the molecule cutoff with one distance
-        if (switchMode.has_value() && *switchMode != mode) lennardJonesOnly = false;
-        switchMode = mode;
-        if (mode != 0u)
-        {
-          if (parameters.parameters2.x != forceField.cutOffMoleculeVDW) lennardJonesOnly = false;
-          if (switchDistance.has_value() && *switchDistance != parameters.parameters2.y) lennardJonesOnly = false;
-          switchDistance = parameters.parameters2.y;
-        }
+        if (!acceptsSwitch(a, b, parameters, mode)) lennardJonesOnly = false;
       }
       else if (parameters.type == VDWParameters::Type::None)
       {
@@ -1520,17 +2096,7 @@ void SpatialDecompositionForceEngine::prepareKernel(const System& system)
                                    : parameters.type == VDWParameters::Type::LennardJonesForceSwitched ? 2u
                                                                                                        : 3u;
         if (mode == 3u) continue;  // no interaction, or a form the bonded topology leaves to the host
-        if (switchMode.has_value() && *switchMode != mode) pair14SwitchingDisagrees = true;
-        if (!switchMode.has_value()) switchMode = mode;
-        if (mode != 0u)
-        {
-          if (parameters.parameters2.x != forceField.cutOffMoleculeVDW) pair14SwitchingDisagrees = true;
-          if (switchDistance.has_value() && *switchDistance != parameters.parameters2.y)
-          {
-            pair14SwitchingDisagrees = true;
-          }
-          if (!switchDistance.has_value()) switchDistance = parameters.parameters2.y;
-        }
+        if (!acceptsSwitch(a, b, parameters, mode)) pair14SwitchingDisagrees = true;
       }
     }
   }
@@ -1568,8 +2134,9 @@ void SpatialDecompositionForceEngine::prepareKernel(const System& system)
   {
     devicePairs.setParameters(lennardJones, numberOfPseudoAtomTypes, forceField.useCharge && fastCoulomb,
                               forceField.cutOffMoleculeVDW, forceField.cutOffCoulomb, Units::CoulombicConversionFactor,
-                              forceField.EwaldAlpha, settings.verletSkin, settings.pruneSkin);
-    devicePairs.setSwitching(lennardJonesSwitching);
+                              forceField.EwaldAlpha, settings.verletSkin, settings.pruneSkin,
+                              mobileLayout ? forceField.cutOffFrameworkVDW : forceField.cutOffMoleculeVDW);
+    devicePairs.setSwitching(lennardJonesSwitching, frameworkDistance.value_or(lennardJonesSwitching.distance));
     devicePairs.setEwaldAlpha(forceField.EwaldAlpha);
     // the exclusion table goes up once, before the next build (preparePairListExclusions), rather than on every
     // call (the automatic cutoffs change at every step of a barostat run)
@@ -2019,18 +2586,7 @@ void SpatialDecompositionForceEngine::bondedMoleculesUnit(System& system, const 
       // atomic-to-molecular virial correction of the non-bonded gradients about the mass-weighted center of
       // mass: the exclusion part here, the pair + mesh part in the scatter phase (which reads the center of
       // mass stored per atom); the bonded gradients added below cancel in the molecular virial
-      double totalMass = 0.0;
-      double3 com(0.0, 0.0, 0.0);
-      double3 centroid(0.0, 0.0, 0.0);
-      for (const Atom& atom : moleculeAtoms)
-      {
-        const double mass = forceField.pseudoAtoms[static_cast<std::size_t>(atom.type)].mass;
-        com += mass * atom.position;
-        centroid += atom.position;
-        totalMass += mass;
-      }
-      // a massless (probe) molecule: its geometric center, as System::computeMolecularPressure
-      com = totalMass > 0.0 ? com / totalMass : centroid / static_cast<double>(moleculeAtoms.size());
+      const auto com = virialCenter(forceField, moleculeAtoms);
       for (std::size_t k = 0; k < moleculeAtoms.size(); ++k)
       {
         atomCenterOfMass[molecule.atomIndex + k] = com;
@@ -2057,7 +2613,6 @@ void SpatialDecompositionForceEngine::bondedMoleculesUnit(System& system, const 
 void SpatialDecompositionForceEngine::bondedAtomsUnit(System& system, const BondedUnit& unit, std::size_t index)
 {
   const ForceField& forceField = system.forceField;
-  const SimulationBox& box = system.simulationBox;
   const Molecule& molecule = system.moleculeData[unit.molecule];
   const IntraMolecularExclusions& exclusions =
       system.components[molecule.componentId].intraMolecularPotentials.exclusions;
@@ -2319,6 +2874,123 @@ void SpatialDecompositionForceEngine::bondedTermsUnit(System& system, const Bond
   unitCorrection[index] = double3x3{};
 }
 
+void SpatialDecompositionForceEngine::prepareDipoles(const System& system)
+{
+  dipoles.clear();
+  Interactions::BondDipoles::append(dipoles, system.components, system.spanOfMoleculeAtoms());
+  const double3 size(deviceMesh ? devicePairs.particleMesh().meshSize() : pppm.meshSize());
+  meshTransform = double3x3(size) * system.simulationBox.inverseCell;
+  meshDipoles.resize(dipoles.size());
+  dipoleGradients.resize(dipoles.size());
+  for (std::size_t i = 0; i < dipoles.size(); ++i)
+  {
+    const auto& d = dipoles[i];
+    const double3 r = double3::fract(system.simulationBox.inverseCell * d.position);
+    if (nonFinite(r.x) || nonFinite(r.y) || nonFinite(r.z))
+      throw std::runtime_error("[Spatial decomposition]: non-finite bond midpoint");
+    meshDipoles[i] = {size * r, meshTransform * (d.scaling * d.moment)};
+  }
+  if (deviceMesh) devicePairs.particleMesh().setDipoles(meshDipoles);
+}
+
+RunningEnergy SpatialDecompositionForceEngine::dipolePairs(System& system, double3x3& strain)
+{
+  namespace BD = Interactions::BondDipoles;
+  const auto atoms = system.spanOfMoleculeAtoms();
+  const auto dynamics = system.spanOfMoleculeDynamics();
+  const auto& box = system.simulationBox;
+  const auto& ff = system.forceField;
+  // Only the overlapping host pair pass precedes the mesh and scatter phases.
+  if (virialRequested && deviceBonded && !ff.useEwaldGuestPolarization)
+    for (const Molecule& m : system.moleculeData)
+    {
+      const auto com = virialCenter(ff, atoms.subspan(m.atomIndex, m.numberOfAtoms));
+      std::fill_n(atomCenterOfMass.data() + m.atomIndex, m.numberOfAtoms, com);
+    }
+  BD::MolecularVirial virial{strain, atomCenterOfMass};
+  thread_local MCCellList cells;
+  const bool local = atoms.size() >= 128 && MCCellList::wouldBeEnabled(box, ff.cutOffCoulomb);
+  if (local) cells.build(atoms, box, ff.cutOffCoulomb);
+  RunningEnergy energy = BD::real<false>(ff, box, {}, atoms, dipoles, atoms, dipoles, nullptr, nullptr,
+                                         local ? &cells : nullptr, dynamics, nullptr, virialRequested ? &virial : nullptr);
+  BD::corrections(energy, ff, system.components, atoms, dipoles, 1.0, nullptr, dynamics);
+  if (ff.computePolarization && !ff.omitInterPolarization)
+  {
+    std::vector<double3> field(atoms.size());
+    const double3x3 back = meshTransform.transpose();
+    std::vector<PPPM::Dipole> probes;
+    if (ff.useEwaldGuestPolarization)
+    {
+      probes.resize(atoms.size());
+      for (std::size_t i = 0; i < atoms.size(); ++i)
+      {
+        probes[i].position = double3(pppm.meshSize()) * double3::fract(box.inverseCell * atoms[i].position);
+        field[i] = -(back * pppm.interpolateDipole(probes[i]).moment);
+      }
+      BD::inductionExclusions(ff, system.components, atoms, field);
+    }
+    energy.polarization = BD::inductionGradient(ff, box, atoms, dynamics, {}, dipoles, {}, field, {},
+                                                virialRequested ? &virial : nullptr);
+    if (ff.useEwaldGuestPolarization)
+    {
+      BD::inductionExclusions(ff, system.components, atoms, field, {}, dynamics);
+      // Differentiate the permanent potential at the probe, holding its Cartesian moment fixed.
+      for (std::size_t i = 0; i < atoms.size(); ++i)
+      {
+        const double3 mu = Interactions::scaledPolarizability(ff, atoms[i]) * field[i];
+        probes[i].moment = meshTransform * mu;
+        const auto d = pppm.interpolateDipole(probes[i]);
+        const auto g = back * d.position;
+        dynamics[i].gradient += g;
+        if (virialRequested)
+        {
+          addOuterProduct(strain, atomCenterOfMass[i] - atoms[i].position, g);
+          addOuterProduct(strain, -mu, back * d.moment);
+        }
+      }
+      // The adjoint solve supplies the reaction at every permanent charge and bond.
+      pppm.solveInduced(probes, virialRequested);
+      for (std::size_t i = 0; i < atoms.size(); ++i)
+      {
+        if (atoms[i].charge == 0.0) continue;
+        const auto g = (atoms[i].scalingCoulomb * atoms[i].charge) * (back * pppm.interpolateDipole(probes[i]).moment);
+        dynamics[i].gradient += g;
+        if (virialRequested) addOuterProduct(strain, atomCenterOfMass[i] - atoms[i].position, g);
+      }
+      for (std::size_t i = 0; i < meshDipoles.size(); ++i)
+      {
+        const auto d = pppm.interpolateDipole(meshDipoles[i]);
+        dipoleGradients[i].position += d.position;
+        dipoleGradients[i].moment += d.moment;
+      }
+    }
+  }
+  return energy;
+}
+
+void SpatialDecompositionForceEngine::scatterDipoles(System& system, double3x3& strain)
+{
+  namespace BD = Interactions::BondDipoles;
+  const auto atoms = system.spanOfMoleculeAtoms();
+  const auto dynamics = system.spanOfMoleculeDynamics();
+  const double3x3 back = meshTransform.transpose();
+  for (std::size_t i = 0; i < dipoles.size(); ++i)
+  {
+    const auto& d = dipoles[i];
+    const double3 g = back * dipoleGradients[i].position;
+    const double3 h = d.scaling * (back * dipoleGradients[i].moment);
+    BD::addCenterGradient(dynamics, d, g);
+    BD::addMomentGradient(atoms, dynamics, d, h);
+    if (virialRequested)
+    {
+      // Only the molecular center follows the strain. Undo the affine motion of the midpoint
+      // and the change of mesh coordinates of a fixed Cartesian moment.
+      addOuterProduct(strain, atomCenterOfMass[d.a] - d.position, g);
+      addOuterProduct(strain, -d.moment, h);
+    }
+  }
+}
+
 void SpatialDecompositionForceEngine::scatterPhase(std::size_t thread, System& system)
 {
   const CellList::DomainLists& domain = cellList.domains[thread];
@@ -2344,7 +3016,10 @@ void SpatialDecompositionForceEngine::scatterPhase(std::size_t thread, System& s
     for (const std::uint32_t i : domain.ownedAtoms)
     {
       const std::uint32_t original = cellList.sortedToOriginal[i];
-      dynamics[original].gradient = devicePairs.force(i);
+      if (!hostDipolePairs || system.forceField.useEwaldGuestPolarization)
+        dynamics[original].gradient = devicePairs.force(i);
+      else
+        dynamics[original].gradient += devicePairs.force(i);
       if (!hostMesh) continue;
       const double3 gradient(fx[i], fy[i], fz[i]);
       dynamics[original].gradient += gradient;
@@ -2474,6 +3149,8 @@ void SpatialDecompositionForceEngine::scatterPhase(std::size_t thread, System& s
       else
       {
         dynamics[original].gradient += gradient + gatherTermGradient(original, s);
+        // Reuse the split reduction for the later host dipole and induction pass.
+        if (hostDipolePairs) atomCenterOfMass[original] = splitCenter[s];
         addOuterProduct(correction, atoms[original].position - splitCenter[s], gradient);
       }
     }
@@ -2511,7 +3188,8 @@ SpatialDecompositionForceEngine::Validation SpatialDecompositionForceEngine::val
       &system.polymerLinks);
   std::vector<double3> referenceGradients;
   referenceGradients.reserve(system.atomDynamics.size());
-  for (const AtomDynamics& dynamics : system.spanOfMoleculeDynamics()) referenceGradients.push_back(dynamics.gradient);
+  const auto moving = std::span(system.atomDynamics).subspan(system.framework ? system.framework->numberOfFixedAtoms() : 0);
+  for (const AtomDynamics& dynamics : moving) referenceGradients.push_back(dynamics.gradient);
 
   const std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
   RunningEnergy engine = computeGradients(system);
@@ -2527,7 +3205,7 @@ SpatialDecompositionForceEngine::Validation SpatialDecompositionForceEngine::val
   double sumSquaredDifference = 0.0;
   double sumSquared = 0.0;
   double maximum = 0.0;
-  std::span<const AtomDynamics> dynamics = system.spanOfMoleculeDynamics();
+  std::span<const AtomDynamics> dynamics = moving;
   for (std::size_t i = 0; i < dynamics.size(); ++i)
   {
     const double3 difference = dynamics[i].gradient - referenceGradients[i];
@@ -2551,6 +3229,9 @@ std::string SpatialDecompositionForceEngine::writeStatus() const
       "================================================================================================================"
       "========\n");
   result += std::format("    threads: {}\n", settings.numberOfThreads);
+  if (!dipoles.empty())
+    result += std::format("    {} bond dipoles on the shared {} mesh, real space and exclusions on the host\n",
+                          dipoles.size(), deviceMesh ? "device" : "host");
   if (deviceKernel)
   {
     result += devicePairs.status();
@@ -2608,6 +3289,14 @@ std::string SpatialDecompositionForceEngine::writeStatus() const
   {
     result += "    polymer overlay on the host (the device bonded terms are off)\n";
   }
+  if (componentSample)
+    result += componentSample->ids.empty()
+                  ? "    energy decomposition: resident framework totals\n"
+                  : std::format("    energy decomposition: resident guest FFT on sampling steps ({} occupied components), "
+                                "{} transforms, {} extra spectra, {} FFT batches, {} bytes for extra grids and product partials\n",
+                                componentSample->ids.size(),
+                                devicePairs.particleMesh().sampleTransforms(), devicePairs.particleMesh().sampleSpectra(),
+                                devicePairs.particleMesh().sampleBatches(), devicePairs.particleMesh().sampleScratchBytes());
   if (residentEnabled)
   {
     result +=
@@ -2631,10 +3320,19 @@ std::string SpatialDecompositionForceEngine::writeTimings() const
       "================================================================================================================"
       "========\n");
   result += std::format("    force evaluations:        {}\n", timing.steps);
+  if (devicePairs.initialized())
+  {
+    const auto& context = devicePairs.deviceContext();
+    result += std::format("    peak device buffers:      {} bytes (including shared)\n", context.peakBufferBytes());
+    if (const auto bytes = context.peakAllocatedBytes())
+      result += std::format("    sampled device allocation peak: {} bytes\n", bytes);
+  }
   if (residentSteps > 0)
   {
-    result += std::format("    resident MD steps:        {} (integrator on the device, two synchronizations per step)\n",
+    result += std::format("    resident MD steps:        {} (integrator on the device, displacement checked before velocity acceptance)\n",
                           residentSteps);
+    result += std::format("    resident list reuse:      {} accepted, {} rebuild replays, {} prune replays\n",
+                          timing.residentReuse, timing.rebuildReplays, timing.pruneReplays);
   }
   result +=
       std::format("    neighbour-list rebuilds:  {} ({:.2f} steps per rebuild)\n", timing.rebuilds,
@@ -2653,23 +3351,27 @@ std::string SpatialDecompositionForceEngine::writeTimings() const
   {
     result += std::format("    device list builds:       {:14.4f} [s] (layout, upload and build; in 'rebuilds')\n",
                           timing.deviceBuild.count());
-    result += std::format("    device pair kernel:       {:14.4f} [s] (kernel time, sampled after the list builds)\n",
-                          timing.device.count());
-    if (devicePairs.pruning())
+    result += devicePairs.timingReport();
+    if (devicePairs.deviceContext().profiling)
     {
-      result += std::format("    device list compaction:   {:14.4f} [s] (kernel time, sampled after the list builds)\n",
-                            timing.devicePrune.count());
-    }
-    if (deviceMesh)
-    {
-      result += std::format("    device mesh (PPPM):       {:14.4f} [s] (spreading, FFTs, influence, interpolation)\n",
-                            timing.deviceMesh.count());
-    }
-    if (deviceBonded)
-    {
-      result +=
-          std::format("    device bonded + exclusions: {:12.4f} [s] (kernel time, sampled after the list builds)\n",
-                      timing.deviceBonded.count());
+      result += std::format("    device pair kernel:       {:14.4f} [s] (kernel time, sampled after the list builds)\n",
+                            timing.device.count());
+      if (devicePairs.pruning())
+      {
+        result += std::format("    device list compaction:   {:14.4f} [s] (kernel time, sampled after the list builds)\n",
+                              timing.devicePrune.count());
+      }
+      if (deviceMesh)
+      {
+        result += std::format("    device mesh (PPPM):       {:14.4f} [s] (spreading, FFTs, influence, interpolation)\n",
+                              timing.deviceMesh.count());
+      }
+      if (deviceBonded)
+      {
+        result +=
+            std::format("    device bonded + exclusions: {:12.4f} [s] (kernel time, sampled after the list builds)\n",
+                        timing.deviceBonded.count());
+      }
     }
     result += std::format("    wait for the device:      {:14.4f} [s] (idle time of thread 0 after the host work)\n",
                           timing.deviceWait.count());

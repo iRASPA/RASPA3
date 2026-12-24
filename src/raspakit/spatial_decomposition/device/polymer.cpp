@@ -37,7 +37,7 @@ void DevicePolymerOverlay::initialize(DeviceContext& deviceContext)
   lambdaCapacity = 1;
 }
 
-void DevicePolymerOverlay::setTopology(const PolymerOverlayTopology& topology)
+void DevicePolymerOverlay::setTopology(const PolymerOverlayTopology& topology, bool sampleMixture)
 {
   terms = topology.terms.size();
   atoms = topology.atoms.size();
@@ -62,9 +62,15 @@ void DevicePolymerOverlay::setTopology(const PolymerOverlayTopology& topology)
   // the two kernels reduce into their own buffers (both index the partials from their group zero)
   const std::size_t termFloats = termGroups * termPartials;
   const std::size_t atomFloats = atomGroups * atomPartials;
-  if (termFloats > termPartialCapacity)
+  // Retype corrections are the last terms. Only a mixture needs their
+  // individual values to distribute the existing intraVDW sum by species.
+  retypeEnergies.resize(sampleMixture ? topology.numberOfRetypeCorrections : 0uz);
+  parameters.retypeStart = static_cast<std::uint32_t>(terms - retypeEnergies.size());
+  parameters.retypeOffset = static_cast<std::uint32_t>(termFloats);
+  const auto storage = termFloats + retypeEnergies.size();
+  if (storage > termPartialCapacity)
   {
-    termPartialCapacity = termFloats + termFloats / 4 + 1;
+    termPartialCapacity = storage + storage / 4 + 1;
     termPartialBuffer.allocate(*context, termPartialCapacity * sizeof(float), DeviceMemory::Device);
   }
   if (atomFloats > atomPartialCapacity)
@@ -73,6 +79,14 @@ void DevicePolymerOverlay::setTopology(const PolymerOverlayTopology& topology)
     atomPartialBuffer.allocate(*context, atomPartialCapacity * sizeof(float), DeviceMemory::Device);
   }
   hostPartials.assign(termFloats + atomFloats, 0.0f);
+}
+
+std::span<const float> DevicePolymerOverlay::enqueueRetypeSampling()
+{
+  if (!retypeEnergies.empty())
+    context->read(termPartialBuffer.get(), parameters.retypeOffset * sizeof(float),
+                  retypeEnergies.size() * sizeof(float), retypeEnergies.data());
+  return retypeEnergies;
 }
 
 void DevicePolymerOverlay::setLambdas(std::span<const float> lambdas)

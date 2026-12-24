@@ -11,6 +11,7 @@ import simulationbox;
 import atom;
 import molecule;
 import system;
+import framework;
 import intra_molecular_exclusions;
 import spatial_decomposition_cell_list;
 import spatial_decomposition_pair_kernel;
@@ -18,6 +19,7 @@ import spatial_decomposition_settings;
 import spatial_decomposition_device_context;
 import spatial_decomposition_device_kernels;
 import spatial_decomposition_device_mesh;
+import spatial_decomposition_device_dipoles;
 import spatial_decomposition_device_bonded;
 import spatial_decomposition_device_bonded_topology;
 import spatial_decomposition_opencl_context;
@@ -214,12 +216,23 @@ bool DeviceStep::supportsBonded(const System& system, std::string& reason)
   return BondedTopology::supports(system, reason);
 }
 
-void DeviceStep::initialize(PairDevice device)
+void DeviceStep::initialize(PairDevice device, const System* mobileFramework)
 {
   // the mesh, bonded and polymer host buffers are replaced below: no read may still target them
   drain();
   if (context) unmapHost();
   // the buffers and kernels belong to the old context: release them first
+  samplePairBuffer.reset();
+  sampleSumBuffer.reset();
+  speciesBuffer.reset();
+  sampleRows.clear();
+  sampleBatches.clear();
+  samplePairKernel = reduceSampleKernel = reduceForceKernel = {};
+  forceSumBuffer.reset();
+  forceSums.clear();
+  forceOffsets = {};
+  forceWords = 0;
+  dipoles = DeviceDipoles{};
   mesh = DeviceMesh{};
   bonded = DeviceBonded{};
   polymer = DevicePolymerOverlay{};
@@ -249,11 +262,63 @@ void DeviceStep::initialize(PairDevice device)
   deviceKind = device;
   context = createDeviceContext(device);
 
-  const std::string_view program = "pair";
-  boundsKernel = context->compileKernel(program, deviceKernelPairSource, DeviceMath::Fast, "clusterBounds");
-  buildKernel = context->compileKernel(program, deviceKernelPairSource, DeviceMath::Fast, "buildList");
-  compactKernel = context->compileKernel(program, deviceKernelPairSource, DeviceMath::Fast, "compactList");
-  pairKernel = context->compileKernel(program, deviceKernelPairSource, DeviceMath::Fast, "clusterPairs");
+  fixedFrameworkSites.reset();
+  frameworkInSpectrum = false;
+  fixedGroupIds.clear();
+  bondedTopology.frameworkImages.clear();
+  bondedTopology.frameworkRotors.clear();
+  if (mobileFramework)
+  {
+    const auto& fw = *mobileFramework->framework;
+    fixedFrameworkSites = fw.numberOfFixedAtoms();
+    // The full permanent spectrum includes fixed sites as well. Net
+    // neutrality does not imply a zero contribution at nonzero k.
+    frameworkInSpectrum =
+        std::ranges::any_of(mobileFramework->spanOfFrameworkAtoms(), [](const Atom& a) { return a.charge != 0.0; }) ||
+        std::ranges::any_of(fw.bondDipoleDefinitions, [](const auto& d) { return d.magnitude != 0.0; });
+    if (fw.usesImplicitPairs())
+      for (std::size_t i = 0; i < *fixedFrameworkSites; ++i)
+        fixedGroupIds.push_back(static_cast<std::uint32_t>(fw.atomGroupIds[i]));
+    const auto guestAtoms = mobileFramework->spanOfMoleculeAtoms().size();
+    for (const auto& group : fw.groups)
+    {
+      if (!group.isRigidBody()) continue;
+      const auto count = group.atoms.size();
+      if (!count || !(group.mass > 0.0) || group.atomMasses.size() != count || group.bodyFixedPositions.size() != count)
+        throw std::runtime_error("[Device framework]: invalid rigid group mass or body frame");
+      for (std::size_t k = 0; k < count; ++k)
+        if (group.atoms[k] != group.atoms.front() + k)
+          throw std::runtime_error("[Device framework]: expected contiguous rigid group sites");
+      bondedTopology.frameworkRotors.push_back(
+          {static_cast<std::uint32_t>(guestAtoms + group.atoms.front()), static_cast<std::uint32_t>(count)});
+    }
+    // Image shifts use the same order as the component's gradient slots. Preserve the
+    // covalent images selected by the framework even if a different image comes closer.
+    const auto addImages = [&](const auto& terms, const auto& images)
+    {
+      if (terms.size() != images.size()) throw std::runtime_error("[Device framework]: missing bonded image shifts");
+      for (const auto& term : images)
+        for (const auto& shift : term)
+        {
+          bondedTopology.frameworkImages.push_back(
+              {static_cast<float>(shift.x), static_cast<float>(shift.y), static_cast<float>(shift.z), 0.0f});
+        }
+    };
+    const auto& terms = fw.intraMolecularPotentials;
+    const auto& images = fw.intraMolecularImageShifts;
+    addImages(terms.bonds, images.bonds);
+    addImages(terms.bends, images.bends);
+    addImages(terms.torsions, images.torsions);
+    addImages(terms.improperTorsions, images.improperTorsions);
+  }
+  pairStride = pairPartials + (mobileFramework ? 4 : 0);
+  const std::string_view program = mobileFramework ? "frameworkPair" : "pair";
+  const std::string source =
+      mobileFramework ? std::string("#define MOBILE_FRAMEWORK 1\n") + deviceKernelPairSource : deviceKernelPairSource;
+  boundsKernel = context->compileKernel(program, source.c_str(), DeviceMath::Fast, "clusterBounds");
+  buildKernel = context->compileKernel(program, source.c_str(), DeviceMath::Fast, "buildList");
+  compactKernel = context->compileKernel(program, source.c_str(), DeviceMath::Fast, "compactList");
+  pairKernel = context->compileKernel(program, source.c_str(), DeviceMath::Fast, "clusterPairs");
   parameterBuffer.allocate(*context, sizeof(DevicePairParameters), DeviceMemory::Device);
   buildParameterBuffer.allocate(*context, sizeof(DeviceBuildParameters), DeviceMemory::Device);
   lennardJonesCapacity = 0;
@@ -271,6 +336,9 @@ void DeviceStep::initialize(PairDevice device)
   laneWords = 0;
   useMesh = false;
   useBonded = false;
+  sampleRequested = false;
+  sampleCalls = 0;
+  sampleSubmit = sampleWait = sampleCollect = diagnosticTime = sampledDipoleTime = {};
   kernelTime = {};
   prunedTime = {};
   builtTime = {};
@@ -279,6 +347,7 @@ void DeviceStep::initialize(PairDevice device)
   sampledKernelTime = {};
   sampledPruneTime = {};
   sampledMeshTime = {};
+  sampledFieldTime = {};
   sampledBondedTime = {};
   steps = 0;
   compactions = 0;
@@ -298,7 +367,8 @@ void DeviceStep::enableMesh(int3 meshSize, std::size_t interpolationOrder, doubl
 
 void DeviceStep::enableBonded(const System& system, double alpha, double conversionFactor, bool useCharge, bool fourier)
 {
-  bondedTopology.build(system);
+  if (fixedFrameworkSites) frameworkStart = system.moleculeData.back().atomIndex;
+  bondedTopology.build(system, fixedFrameworkSites);
   if (!bonded.initialized()) bonded.initialize(*context);
   bonded.setTopology(bondedTopology);
   bonded.setParameters(alpha, conversionFactor, useCharge, fourier, system.forceField.cutOffMoleculeVDW,
@@ -307,14 +377,261 @@ void DeviceStep::enableBonded(const System& system, double alpha, double convers
   bondedUseCharge = useCharge;
   bondedFourier = fourier;
   useBonded = true;
+  if (useMesh && system.hasBondDipoles()) dipoles.setTopology(*context, system, mesh, fixedFrameworkSites);
+}
+
+void DeviceStep::prepareGuestSampling(std::span<const GuestRange> ranges, bool samplePairs)
+{
+  sampleRows.clear();
+  sampleBatches.clear();
+  inductionGroups = sampleTermGroups = reductionGroups = 0;
+  samplePartials.clear();
+  mesh.prepareGuestSampling(ranges, frameworkInSpectrum);
+  if (!samplePairs || ranges.empty())
+  {
+    samplePairBuffer.reset();
+    sampleSumBuffer.reset();
+    speciesBuffer.reset();
+    return;
+  }
+  if (!samplePairKernel)
+  {
+    const std::string source = std::string("#define COMPONENT_SAMPLE 1\n") + deviceKernelPairSource;
+    samplePairKernel = context->compileKernel("componentPairs", source.c_str(), DeviceMath::Fast, "clusterPairs");
+  }
+  std::vector<std::uint32_t> species(bondedTopology.moleculeOfAtom.size(), noAtom);
+  const auto termStart = [&](std::size_t atom)
+  {
+    if (atom == bondedTopology.moleculeOfAtom.size()) return static_cast<std::uint32_t>(bondedTopology.numberOfInstances);
+    return bondedTopology.molecules[bondedTopology.moleculeOfAtom[atom]].instanceBase;
+  };
+  std::size_t floats = 0;
+  termStartIndex = static_cast<std::uint32_t>(species.size());
+  for (std::size_t i = 0; i < ranges.size(); ++i)
+  {
+    auto& row = sampleRows.emplace_back();
+    const auto& r = ranges[i];
+    row.atomEnd = r.firstAtom + r.atoms;
+    std::fill_n(species.begin() + r.firstAtom, r.atoms, static_cast<std::uint32_t>(i));
+    // Bound the private bins per group to 8 KiB (plus the auxiliary
+    // columns). Four lanes always fit, even at the 8-bit species limit.
+    row.lanes = pairGroupSize;
+    while ((i + 4) * row.lanes > 1024 && row.lanes > clusterJ) row.lanes /= 2;
+    row.atomGroups = (r.atoms * clusterJ + row.lanes - 1) / row.lanes;
+    row.dipoleGroups = dipoles.enabled() ? (DeviceDipoles::pairItems(r.atoms, r.bonds) + row.lanes - 1) / row.lanes : 0uz;
+    // Each group emits i + 1 guest pairs, host, intra and Fourier columns.
+    // Pair offsets count float2 entries, bonded offsets count individual floats.
+    row.pairOffset = static_cast<std::uint32_t>(floats / 2);
+    row.pairBlocks = row.atomGroups + row.dipoleGroups;
+    floats += 2 * (i + 4) * row.pairBlocks;
+    const auto first = termStart(r.firstAtom);
+    const auto terms = termStart(r.firstAtom + r.atoms) - first;
+    row.termOffset = static_cast<std::uint32_t>(floats);
+    // A work group never spans two species. The last group in each
+    // component can be short, even in the middle of the launch.
+    for (std::size_t t = 0; t < terms; t += DeviceBonded::groupSize)
+    {
+      const auto n = std::min(DeviceBonded::groupSize, terms - t);
+      species.insert(species.end(), {static_cast<std::uint32_t>(first + t), static_cast<std::uint32_t>(n),
+                                     static_cast<std::uint32_t>(floats)});
+      ++row.termBlocks;
+      ++sampleTermGroups;
+      floats += 6;
+    }
+    if (floats > std::numeric_limits<std::uint32_t>::max() || species.size() > std::numeric_limits<std::uint32_t>::max())
+      throw std::runtime_error("[Device pairs]: component reductions exceed 32-bit offsets");
+  }
+  // Batch components with the same work-group size. Append immutable
+  // group descriptors after the atom-to-species map, uploaded just once.
+  // Each group owns the same output slice and reduction order as before.
+  for (std::size_t begin = 0; begin < sampleRows.size();)
+  {
+    auto& batch = sampleBatches.emplace_back();
+    batch.lanes = sampleRows[begin].lanes;
+    auto end = begin + 1;
+    while (end < sampleRows.size() && sampleRows[end].lanes == batch.lanes) ++end;
+    batch.localBytes = (end + 3) * batch.lanes * 2 * sizeof(float);
+    const auto append = [&](bool moments)
+    {
+      const auto start = static_cast<std::uint32_t>(species.size());
+      for (std::size_t i = begin; i < end; ++i)
+      {
+        const auto& row = sampleRows[i];
+        const auto& range = ranges[i];
+        const auto groups = moments ? row.dipoleGroups : row.atomGroups;
+        const auto first = moments ? row.atomGroups : 0uz;
+        for (std::size_t g = 0; g < groups; ++g)
+        {
+          species.insert(species.end(), {range.firstAtom, range.atoms, static_cast<std::uint32_t>(i),
+                                        static_cast<std::uint32_t>(row.pairOffset + (first + g) * (i + 4)),
+                                        static_cast<std::uint32_t>(g * batch.lanes)});
+          if (moments) species.insert(species.end(), {range.firstBond, range.bonds});
+        }
+        if (species.size() > std::numeric_limits<std::uint32_t>::max())
+          throw std::runtime_error("[Device pairs]: sample descriptors exceed 32-bit offsets");
+        (moments ? batch.dipoleGroups : batch.atomGroups) += groups;
+      }
+      return start;
+    };
+    batch.atomStart = append(false);
+    batch.dipoleStart = append(true);
+    begin = end;
+  }
+  // Target rows have all permanent source columns and one total. Keep these
+  // separate from the triangular permanent pair table, but share its reduction.
+  const auto inductionColumns = ranges.size() + 1;
+  inductionLanes = pairGroupSize;
+  while (inductionColumns * inductionLanes > 2048) inductionLanes /= 2;
+  inductionStart = static_cast<std::uint32_t>(species.size());
+  const auto inductionOffset = floats;
+  for (std::size_t i = 0; i < ranges.size(); ++i)
+  {
+    const auto& range = ranges[i];
+    if (!range.polarizable) continue;
+    for (std::size_t a = range.firstAtom; a < sampleRows[i].atomEnd; a += inductionLanes)
+    {
+      species.insert(species.end(),
+                     {static_cast<std::uint32_t>(a), sampleRows[i].atomEnd, static_cast<std::uint32_t>(floats)});
+      floats += inductionColumns;
+      ++sampleRows[i].inductionBlocks;
+      ++inductionGroups;
+    }
+  }
+  if (floats > std::numeric_limits<std::uint32_t>::max() || species.size() > std::numeric_limits<std::uint32_t>::max())
+    throw std::runtime_error("[Device pairs]: induction descriptors exceed 32-bit offsets");
+  // Bypass the extra launch for small transfers or rows with little to
+  // combine. A bounded chunk keeps work parallel for large populations.
+  constexpr auto chunk = DevicePartialRows::sampleChunk;
+  constexpr auto reduced = DevicePartialRows::sampleRows;
+  std::size_t compact = 0;
+  for (std::size_t i = 0; i < sampleRows.size(); ++i)
+    compact += 2 * (i + 4) * reduced(sampleRows[i].pairBlocks) + 6 * reduced(sampleRows[i].termBlocks) +
+               inductionColumns * reduced(sampleRows[i].inductionBlocks);
+  if (floats - compact >= DevicePartialRows::minimumWords)
+  {
+    if (!reduceSampleKernel) reduceSampleKernel = reductionKernel("reduceComponents");
+    reductionStart = static_cast<std::uint32_t>(species.size());
+    std::size_t target = 0;
+    const auto reduce = [&](std::size_t input, std::size_t columns, std::size_t blocks)
+    {
+      for (std::size_t b = 0; b < blocks; b += chunk)
+      {
+        const auto n = std::min(chunk, blocks - b);
+        const DevicePartialRows block{.rows = n, .columns = columns};
+        species.append_range(block.descriptor(input + b * columns, target));
+        ++reductionGroups;
+        target += columns * reduced(n);
+      }
+    };
+    for (std::size_t i = 0; i < sampleRows.size(); ++i)
+    {
+      auto& row = sampleRows[i];
+      reduce(2uz * row.pairOffset, 2 * (i + 4), row.pairBlocks);
+      reduce(row.termOffset, 6, row.termBlocks);
+      row.pairBlocks = reduced(row.pairBlocks);
+      row.termBlocks = reduced(row.termBlocks);
+    }
+    auto source = inductionOffset;
+    for (auto& row : sampleRows)
+    {
+      reduce(source, inductionColumns, row.inductionBlocks);
+      source += inductionColumns * row.inductionBlocks;
+      row.inductionBlocks = reduced(row.inductionBlocks);
+    }
+    if (species.size() > std::numeric_limits<std::uint32_t>::max())
+      throw std::runtime_error("[Device pairs]: reduction descriptors exceed 32-bit offsets");
+    sampleSumBuffer.reserveDevice(*context, compact * sizeof(float));
+  }
+  const auto bytes = species.size() * sizeof(std::uint32_t);
+  speciesBuffer.reserveDevice(*context, bytes);
+  context->write(speciesBuffer.get(), 0, bytes, species.data(), true);
+  samplePartials.resize(reductionGroups ? compact : floats);
+  samplePairBuffer.reserveDevice(*context, floats * sizeof(float));
+}
+
+void DeviceStep::sampleGuestEnergies(std::span<GuestEnergy> energy)
+{
+  const auto positions = positionBuffer.get(), slots = slotOfAtomBuffer.get();
+  const auto start = std::chrono::steady_clock::now();
+  const auto output = samplePairBuffer.get();
+  for (const auto& batch : sampleBatches)
+  {
+    const DeviceArg args[] = {DeviceArg::of(positions), DeviceArg::of(typeBuffer.get()), DeviceArg::of(pairListBuffer.get()),
+                              DeviceArg::of(laneCountBuffer.get()), DeviceArg::of(lennardJonesBuffer.get()),
+                              DeviceArg::of(parameterBuffer.get()), DeviceArg::of(slots), DeviceArg::of(slotAtomBuffer.get()),
+                              DeviceArg::of(speciesBuffer.get()), DeviceArg::of(bonded.moleculeOfAtom()),
+                              DeviceArg::of(forceBuffer.get()), DeviceArg::of(exclusionPartnerBuffer.get()),
+                              DeviceArg::value(batch.atomStart),
+                              DeviceArg::of(output), DeviceArg::local(batch.localBytes)};
+    context->launch(samplePairKernel, args, batch.atomGroups, batch.lanes);
+    if (batch.dipoleGroups)
+      dipoles.samplePairs(positions, slots, relativeBuffer.get(), bonded, speciesBuffer.get(), batch.dipoleStart,
+                          output, batch.dipoleGroups, batch.lanes, batch.localBytes);
+  }
+  if (inductionGroups)
+    dipoles.sampleInduction(positions, slots, relativeBuffer.get(), bonded, speciesBuffer.get(), inductionStart, output,
+                            inductionGroups, inductionLanes, static_cast<std::uint32_t>(energy.size() + 1));
+  if (sampleTermGroups) bonded.sampleTerms(speciesBuffer.get(), termStartIndex, output, sampleTermGroups);
+  if (reductionGroups)
+  {
+    const DeviceArg args[] = {DeviceArg::of(output), DeviceArg::of(speciesBuffer.get()), DeviceArg::value(reductionStart),
+                              DeviceArg::of(sampleSumBuffer.get())};
+    context->launch(reduceSampleKernel, args, reductionGroups, pairGroupSize);
+  }
+  // Finish enqueuing the compute work before the downloads. In particular
+  // an OpenCL read between kernels can split a batch on the in-order queue.
+  mesh.enqueueGuestSampling(positions, slots, dipoles.probeBuffer(), context->profiling && sampleCalls % 32 == 0);
+  const auto retypes = usePolymer ? polymer.enqueueRetypeSampling() : std::span<const float>{};
+  if (!sampleRows.empty())
+    context->readResult(reductionGroups ? sampleSumBuffer.get() : output,
+                        samplePartials.size() * sizeof(float), samplePartials.data());
+  const auto submitted = std::chrono::steady_clock::now();
+  // One wait for every component, including the reciprocal products.
+  if (!sampleRows.empty() || mesh.sampleTransforms()) context->finish();
+  const auto ready = std::chrono::steady_clock::now();
+  mesh.collectGuestSampling(energy, sampleReciprocal);
+  std::size_t offset = 0, retype = 0;
+  for (std::size_t i = 0; i < sampleRows.size(); ++i)
+  {
+    const auto& row = sampleRows[i];
+    auto& e = energy[i];
+    std::ranges::fill(e.pairs, std::array<double, 2>{});
+    for (std::size_t g = 0; g < row.pairBlocks; ++g)
+      for (auto& pair : e.pairs)
+        for (auto& value : pair) value += static_cast<double>(samplePartials[offset++]);
+    e.intra = {};
+    for (std::size_t g = 0; g < row.termBlocks; ++g)
+      for (auto& value : e.intra) value += static_cast<double>(samplePartials[offset++]);
+    e.intra[4] += 0.5 * e.pairs[i + 2][0];
+    // The bonded kernel uses the original types. The polymer overlay
+    // corrects scaled pairs for the current types, independently of ramps.
+    if (usePolymer && sampleRows.size() == 1) e.intra[4] += sampleRetypeVDW;
+    while (retype < row.retypeEnd) e.intra[4] += static_cast<double>(retypes[retype++]);
+    e.intra[5] += 0.5 * e.pairs[i + 2][1];
+    e.cross += e.pairs[i + 3][0];
+    e.exclusion = e.pairs[i + 3][1];
+  }
+  for (std::size_t i = 0; i < sampleRows.size(); ++i)
+    for (std::size_t g = 0; g < sampleRows[i].inductionBlocks; ++g)
+    {
+      for (auto& value : energy[i].induction) value += static_cast<double>(samplePartials[offset++]);
+      energy[i].inductionTotal += static_cast<double>(samplePartials[offset++]);
+    }
+  ++sampleCalls;
+  sampleSubmit += submitted - start;
+  sampleWait += ready - submitted;
+  sampleCollect += std::chrono::steady_clock::now() - ready;
 }
 
 void DeviceStep::refreshBondedTopology(const System& system)
 {
   if (!useBonded) return;
-  bondedTopology.build(system);
+  if (fixedFrameworkSites) frameworkStart = system.moleculeData.back().atomIndex;
+  bondedTopology.build(system, fixedFrameworkSites);
   bonded.setTopology(bondedTopology);
   if (padded > 0) bonded.setLayout(padded);
+  if (useMesh && (dipoles.enabled() || system.hasBondDipoles()))
+    dipoles.setTopology(*context, system, mesh, fixedFrameworkSites);
 }
 
 void DeviceStep::enablePolymerOverlay()
@@ -327,7 +644,21 @@ void DeviceStep::enablePolymerOverlay()
   usePolymer = true;
 }
 
-void DeviceStep::setPolymerTopology(const PolymerOverlayTopology& topology) { polymer.setTopology(topology); }
+void DeviceStep::setPolymerTopology(const PolymerOverlayTopology& topology)
+{
+  const bool mixture = sampleRows.size() > 1;
+  polymer.setTopology(topology, mixture);
+  if (!mixture) return;
+  // Corrections are appended in molecule order. Cache the component
+  // boundaries once per reaction, including rows with no retyped pairs.
+  const auto terms = std::span(topology.terms).last(topology.numberOfRetypeCorrections);
+  std::size_t end = 0;
+  for (auto& row : sampleRows)
+  {
+    while (end < terms.size() && terms[end].atoms[0] < row.atomEnd) ++end;
+    row.retypeEnd = end;
+  }
+}
 
 void DeviceStep::setPolymerLambdas(std::span<const float> lambdas) { polymer.setLambdas(lambdas); }
 
@@ -359,10 +690,26 @@ void DeviceStep::setExclusions(const System& system)
                     unlisted.start.size() - 1, atoms.size()));
   }
   atomExclusionStart.assign(atoms.size() + 1, 0);
-  atomExclusionPartner.clear();
+  // Before the CSR rows store one group index per fixed atom. This avoids
+  // listing every internal pair of a large frozen region on the device.
+  atomExclusionPartner = fixedGroupIds;
+  // Sampling reports the original component matrix, before the link corrections.
+  // Keep the sparse list in the same upload as the merged force exclusions.
+  parameters.unlistedPartners = 0;
+  if (!unlisted.empty() && usePolymer && !sampleRows.empty())
+  {
+    if (!fixedGroupIds.empty())
+      throw std::logic_error("[Device pairs]: polymer links cannot share a packed framework");
+    atomExclusionPartner.append_range(unlisted.start);
+    parameters.unlistedPartners = static_cast<std::uint32_t>(atomExclusionPartner.size());
+    atomExclusionPartner.append_range(unlisted.partner);
+  }
+  parametersChanged = true;
   for (const Molecule& molecule : system.moleculeData)
   {
     const IntraMolecularExclusions& exclusions = system.components[molecule.componentId].intraMolecularPotentials.exclusions;
+    if (fixedFrameworkSites && exclusions.numberOfAtoms != molecule.numberOfAtoms)
+      throw std::runtime_error("[Device pairs]: packed molecule size disagrees with its exclusion table");
     const std::uint32_t first = static_cast<std::uint32_t>(molecule.atomIndex);
     for (std::uint32_t a = 0; a < molecule.numberOfAtoms; ++a)
     {
@@ -411,7 +758,7 @@ void DeviceStep::setExclusions(const System& system)
 
 void DeviceStep::setParameters(std::span<const LennardJonesPair> lennardJones, std::size_t types, bool useCharge,
                                double cutOffVDW, double cutOffCharge, double conversionFactor, double alpha,
-                               double verletSkin, double pruneSkinValue)
+                               double verletSkin, double pruneSkinValue, double frameworkCutOffVDW)
 {
   // float4 per type pair: 4 epsilon, sigma^6, shift (one 16-byte load per pair in the kernel)
   lennardJonesTable.resize(4 * types * types);
@@ -425,6 +772,8 @@ void DeviceStep::setParameters(std::span<const LennardJonesPair> lennardJones, s
     lennardJonesTable[4 * k + 2] = static_cast<float>(pair.shift);
     lennardJonesTable[4 * k + 3] = 0.0f;
   }
+  if (frameworkCutOffVDW == 0.0) frameworkCutOffVDW = cutOffVDW;
+  parameters.frameworkCutOffVDWSquared = static_cast<float>(frameworkCutOffVDW * frameworkCutOffVDW);
   parameters.cutOffVDWSquared = static_cast<float>(cutOffVDW * cutOffVDW);
   parameters.cutOffChargeSquared = static_cast<float>(cutOffCharge * cutOffCharge);
   parameters.alpha = static_cast<float>(alpha);
@@ -434,7 +783,7 @@ void DeviceStep::setParameters(std::span<const LennardJonesPair> lennardJones, s
   parameters.useCharge = useCharge ? 1u : 0u;
   parameters.numberOfTypes = static_cast<std::uint32_t>(types);
 
-  const double cutoff = useCharge ? std::max(cutOffVDW, cutOffCharge) : cutOffVDW;
+  const double cutoff = std::max({cutOffVDW, frameworkCutOffVDW, useCharge ? cutOffCharge : 0.0});
   pruneSkin = (pruneSkinValue > 0.0 && pruneSkinValue < verletSkin) ? pruneSkinValue : 0.0;
   // the lane lists hold the pairs within cutoff + prune skin (without pruning: the whole outer list, within
   // cutoff + Verlet skin), a hair above: a pair rounded (in float) to just beyond the threshold at the compaction
@@ -466,8 +815,9 @@ void DeviceStep::setParameters(std::span<const LennardJonesPair> lennardJones, s
   }
 }
 
-void DeviceStep::setSwitching(const LennardJonesSwitching& switching)
+void DeviceStep::setSwitching(const LennardJonesSwitching& switching, double frameworkDistance)
 {
+  parameters.frameworkSwitchDistance = static_cast<float>(frameworkDistance);
   parameters.switchMode = switching.mode;
   parameters.switchDistanceSquared = static_cast<float>(switching.distanceSquared);
   parameters.switchDistance = static_cast<float>(switching.distance);
@@ -565,6 +915,7 @@ void DeviceStep::beginBuild(const CellList& cells, const SimulationBox& box, std
       sortedOfSlot[slot] = k;
       slotAtom[slot] = cells.sortedToOriginal[k];
       typeOfSlot[slot] = cells.type[k];
+      if (fixedFrameworkSites && slotAtom[slot] >= frameworkStart) typeOfSlot[slot] |= 0x80000000u;
       buildPosition[4 * slot] = static_cast<float>(cells.wrappedX[k]);
       buildPosition[4 * slot + 1] = static_cast<float>(cells.wrappedY[k]);
       buildPosition[4 * slot + 2] = static_cast<float>(cells.wrappedZ[k]);
@@ -579,9 +930,9 @@ void DeviceStep::beginBuild(const CellList& cells, const SimulationBox& box, std
   // host staging for the new layout (mapped device buffers; dummy slots stay at 0)
   partDisplacement.assign(parts, 0.0);
   laneListsValid = false;
-  outerCount.assign(iClusters, 0);
+  outerCount.assign(iClusters + (dipoles.enabled() ? 1 : 0), 0);  // extra word for the dipole neighbour count
   laneCount.assign(iClusters * pairGroupSize, 0);
-  hostPartials.assign(pairPartials * iClusters, 0.0f);
+  hostPartials.assign(pairStride * iClusters, 0.0f);
   // no atoms (none yet, or the last one left): nothing to lay out or evaluate, and the device buffers may never
   // have been allocated; finishBuild, packPositions, enqueue and wait are no-ops and the results are zero
   if (padded == 0) return;
@@ -614,6 +965,8 @@ void DeviceStep::beginBuild(const CellList& cells, const SimulationBox& box, std
   buildParameters.gridZ = static_cast<std::uint32_t>(grid.z);
   buildParameters.blocksPerCluster = static_cast<std::uint32_t>(blocksPerCluster);
   buildParameters.orthorhombic = isOrthorhombic(cell);
+  buildParameters.firstFixed = static_cast<std::uint32_t>(frameworkStart);
+  buildParameters.fixedCount = static_cast<std::uint32_t>(fixedGroupIds.size());
 
   // uploads (the host arrays stay untouched until finishBuild has waited for the device) and the build kernels
   ensureBuffers();
@@ -622,7 +975,7 @@ void DeviceStep::beginBuild(const CellList& cells, const SimulationBox& box, std
   if (residentMode)
   {
     // the dummy slots must read as 0 (the integrator's pack kernel writes the real slots only)
-    zeroPositions.assign(4 * padded, 0.0f);
+    zeroPositions.resize(4 * padded, 0.0f);
     context->write(positionBuffer.get(), 0, 4 * padded * sizeof(float), zeroPositions.data(), false);
   }
   else
@@ -651,6 +1004,9 @@ void DeviceStep::beginBuild(const CellList& cells, const SimulationBox& box, std
                  false);
   context->write(cellOfClusterBuffer.get(), 0, iClusters * sizeof(std::uint32_t), cellOfCluster.data(), false);
   writeBuildParameters(false);
+  if (dipoles.enabled())
+    dipoles.build(cells, box, buildPositionBuffer.get(), slotOfAtomBuffer.get(), buildParameterBuffer.get(),
+                  outerCountBuffer.get(), static_cast<std::uint32_t>(iClusters));
   enqueueBuild();
   if (useMesh) mesh.setSlots(padded);
   if (useBonded)
@@ -682,7 +1038,7 @@ void DeviceStep::enqueueBuild()
         DeviceArg::of(outerMaskBuffer.get()),      DeviceArg::of(outerCountBuffer.get())};
     context->launch(buildKernel, arguments, std::max<std::size_t>(iClusters, 1), pairGroupSize);
   }
-  context->read(outerCountBuffer.get(), 0, outerCount.size() * sizeof(std::uint32_t), outerCount.data());
+  context->readResult(outerCountBuffer.get(), outerCount.size() * sizeof(std::uint32_t), outerCount.data());
   buildEvent = context->mark();
 }
 
@@ -698,7 +1054,7 @@ void DeviceStep::finishBuild()
     context->wait(buildEvent);
     maximumRow = 0;
     outerBlocks = 0;
-    for (const std::uint32_t count : outerCount)
+    for (const std::uint32_t count : std::span(outerCount).first(padded / clusterI))
     {
       maximumRow = std::max<std::size_t>(maximumRow, count);
       outerBlocks += count;
@@ -711,10 +1067,11 @@ void DeviceStep::finishBuild()
     ensureBlockBuffers();
     enqueueBuild();
   }
+  if (dipoles.enabled()) dipoles.finishBuild(outerCount.back());
   parameters.blocksPerCluster = static_cast<std::uint32_t>(blocksPerCluster);
   parametersChanged = true;
   // the synchronous timing samples cost a few chain executions each: the first build and then every few builds
-  sampleRequested = (builds == 1) || (builds % sampleInterval == 0);
+  sampleRequested = context->profiling && (builds == 1 || builds % sampleInterval == 0);
   builtTime += std::chrono::steady_clock::now() - buildStart;
 }
 
@@ -740,7 +1097,7 @@ void DeviceStep::ensureBuffers()
   }
   if (useBonded)
   {
-    const std::size_t needed = 4 * numberOfAtoms;
+    const std::size_t needed = 4 * numberOfAtoms * relativePlanes();
     if (needed > relativeCapacity)
     {
       if (mappedRelative != nullptr) context->unmap(relativeBuffer.get());
@@ -759,10 +1116,10 @@ void DeviceStep::ensureBuffers()
   {
     iClusterCapacity = iClusters + iClusters / 4 + 1;
     cellOfClusterBuffer.allocate(*context, iClusterCapacity * sizeof(std::uint32_t), DeviceMemory::Device);
-    outerCountBuffer.allocate(*context, iClusterCapacity * sizeof(std::uint32_t), DeviceMemory::Device);
+    outerCountBuffer.allocate(*context, (iClusterCapacity + 1) * sizeof(std::uint32_t), DeviceMemory::Device);
     laneCountBuffer.allocate(*context, iClusterCapacity * pairGroupSize * sizeof(std::uint32_t),
                              DeviceMemory::Device);
-    partialBuffer.allocate(*context, iClusterCapacity * pairPartials * sizeof(float), DeviceMemory::Device);
+    partialBuffer.allocate(*context, iClusterCapacity * pairStride * sizeof(float), DeviceMemory::Device);
     blocksAffected = true;
   }
   if (cellEntries > cellCapacity)
@@ -813,12 +1170,13 @@ void DeviceStep::enqueuePairs()
   context->launch(pairKernel, arguments, std::max<std::size_t>(padded / clusterI, 1), pairGroupSize);
 }
 
-void DeviceStep::enqueueMesh() { mesh.enqueue(positionBuffer.get(), forceBuffer.get(), true); }
+void DeviceStep::enqueueMesh()
+{
+  mesh.enqueue(positionBuffer.get(), forceBuffer.get(), true, slotOfAtomBuffer.get());
+}
 
 void DeviceStep::enqueueBonded()
 {
-  // the box of the pair kernel (updateParameters ran for this step): the minimum image of the scaled pairs
-  bonded.setBox(parameters.cell, parameters.inverseCell, parameters.orthorhombic);
   bonded.enqueue(relativeBuffer.get(), slotAtomBuffer.get(), forceBuffer.get());
 }
 
@@ -898,6 +1256,14 @@ void DeviceStep::packPositions(std::size_t part, std::span<const std::uint32_t> 
       relative[1] = static_cast<float>(cells.y[k] - cells.y[r]);
       relative[2] = static_cast<float>(cells.z[k] - cells.z[r]);
       relative[3] = slot[3];
+      if (dipoles.enabled())
+      {
+        const auto stride = 4 * slotOfSorted.size();
+        relative[stride] = static_cast<float>((cells.x[k] - tx) - static_cast<double>(slot[0]));
+        relative[stride + 1] = static_cast<float>((cells.y[k] - ty) - static_cast<double>(slot[1]));
+        relative[stride + 2] = static_cast<float>((cells.z[k] - tz) - static_cast<double>(slot[2]));
+        relative[stride + 3] = 0.0f;
+      }
     }
   }
   partDisplacement[part] = maximum;
@@ -927,26 +1293,99 @@ void DeviceStep::updateParameters(const SimulationBox& box)
 void DeviceStep::enqueueChain()
 {
   enqueuePairs();
-  // start the device on the pair kernel now: the host-side cost of enqueueing the mesh and bonded chains (a dozen
-  // launches) then overlaps with its execution
+  // Overlap the pair kernel with recording the mesh and bonded chains.
   context->flush();
   if (compactedThisStep)
   {
     context->read(laneCountBuffer.get(), 0, laneCount.size() * sizeof(std::uint32_t), laneCount.data());
   }
   if (useMesh) enqueueMesh();
+  // Include charge reaction forces before the bonded chain applies its molecular virial correction.
+  if (dipoles.enabled())
+  {
+    if (sampleRequested) dipoles.profile = {.enabled = true};
+    dipoles.enqueueField(positionBuffer.get(), relativeBuffer.get(), slotOfAtomBuffer.get(), forceBuffer.get(),
+                         mesh, bonded);
+  }
   if (useBonded) enqueueBonded();
+  if (dipoles.enabled())
+  {
+    dipoles.enqueueForces(positionBuffer.get(), relativeBuffer.get(), slotOfAtomBuffer.get(), forceBuffer.get(),
+                          mesh, bonded);
+    auto& p = dipoles.profile;
+    if (sampleRequested)
+    {
+      p.enabled = false;
+      sampledFieldTime = p.hostField + p.probes + p.field + p.spread + p.forward + p.influence + p.backward + p.reaction;
+      sampledDipoleTime = p.hostForces + p.pairs + p.gather;
+    }
+  }
   if (usePolymer) enqueuePolymer();
+  if (!bondedTopology.frameworkRotors.empty())
+    bonded.enqueueRotorVirial(relativeBuffer.get(), slotOfAtomBuffer.get(), forceBuffer.get());
   // the forces are complete here: download them into the host copy in stream order, so that mapping them after
   // the wait for the step needs no further transfer or synchronization (the resident integrator keeps them on
   // the device)
   if (!residentMode) context->readback(forceBuffer.get(), 4 * padded * sizeof(float));
-  context->read(partialBuffer.get(), 0, hostPartials.size() * sizeof(float), hostPartials.data());
+  enqueueForceRead();
+  if (usePolymer) polymer.enqueueRead();
+  // The resident kick marks and submits the whole chain, including the result reads.
+  if (!residentMode)
+  {
+    stepEvent = context->mark();
+    context->flush();
+  }
+}
+
+DeviceKernel DeviceStep::reductionKernel(std::string_view name)
+{
+  const std::string source = std::string(deviceKernelDoubleFloatSource) + deviceKernelSampleReductionSource;
+  return context->compileKernel("componentReduction", source.c_str(), DeviceMath::Strict, name);
+}
+
+void DeviceStep::enqueueForceRead()
+{
+  // Stream all five reductions into a single transfer. Keep the direct
+  // reads for small inputs and for the nonresident path with host forces.
+  forceOffsets = {};
+  forceWords = 0;
+  if (residentMode && useMesh && useBonded && dipoles.enabled())
+  {
+    const std::array rows{pairRows(), mesh.partialRows(), bonded.termRows(), bonded.atomRows(), dipoles.partialRows()};
+    for (const auto& r : rows) forceWords += r.rows * r.columns;
+    if (forceWords >= DevicePartialRows::minimumWords && forceWords <= std::numeric_limits<std::uint32_t>::max() / 2)
+    {
+      if (!reduceForceKernel) reduceForceKernel = reductionKernel("reduceForces");
+      std::array<DevicePartialRows::Descriptor, 5> desc{};
+      std::uint32_t groups = 0;
+      for (std::size_t i = 0; i < rows.size(); ++i)
+      {
+        const auto& r = rows[i];
+        desc[i] = r.descriptor(groups, forceOffsets[i]);
+        groups += static_cast<std::uint32_t>(r.groups());
+        forceOffsets[i+1] = forceOffsets[i] + r.compactSize();
+      }
+      if (!forceSumBuffer || forceOffsets.back() > forceSums.size())
+      {
+        forceSums.resize(forceOffsets.back() + forceOffsets.back() / 4);
+        forceSumBuffer.allocate(*context, forceSums.size() * sizeof(float), DeviceMemory::Device);
+      }
+      const auto offset = static_cast<std::uint32_t>(rows[3].offset);
+      constexpr auto chunk = static_cast<std::uint32_t>(DevicePartialRows::chunk);
+      const DeviceArg args[] = {DeviceArg::of(rows[0].source), DeviceArg::of(rows[1].source),
+                                DeviceArg::of(rows[2].source), DeviceArg::of(rows[4].source),
+                                DeviceArg::of(forceSumBuffer.get()), DeviceArg::value(desc[0]), DeviceArg::value(desc[1]),
+                                DeviceArg::value(desc[2]), DeviceArg::value(desc[3]), DeviceArg::value(desc[4]),
+                                DeviceArg::value(offset), DeviceArg::value(chunk)};
+      context->launch(reduceForceKernel, args, groups, 32);
+      context->readResult(forceSumBuffer.get(), forceOffsets.back() * sizeof(float), forceSums.data());
+      return;
+    }
+  }
+  context->readResult(partialBuffer.get(), hostPartials.size() * sizeof(float), hostPartials.data());
   if (useMesh) mesh.enqueueRead();
   if (useBonded) bonded.enqueueRead();
-  if (usePolymer) polymer.enqueueRead();
-  stepEvent = context->mark();
-  context->flush();
+  if (dipoles.enabled()) dipoles.enqueueRead();
 }
 
 bool DeviceStep::pruneSkinExhausted(double pruneSkin, double innerCutoff, double shortening, double displacementSquared)
@@ -1003,7 +1442,7 @@ DeviceStep::ResidentTargets DeviceStep::residentTargets() const
   targets.relative = relativeBuffer.get();
   targets.buildPositions = buildPositionBuffer.get();
   targets.compactReference = compactReferenceBuffer.get();
-  targets.relativeEnabled = useBonded;
+  targets.relativePlanes = relativePlanes();
   return targets;
 }
 
@@ -1023,6 +1462,14 @@ void DeviceStep::enqueueStep(const SimulationBox& box, bool compact)
 {
   updateParameters(box);
   if (useMesh) mesh.updateBox(box);
+  if (useBonded) bonded.setBox(parameters.cell, parameters.inverseCell, parameters.orthorhombic);
+  // Positions do not change on a lane overflow retry. Build the dipole sites once, before
+  // the mesh timing samples and the force chain that can be replayed.
+  if (dipoles.enabled())
+  {
+    bonded.setCutoffCell(box.cell);
+    dipoles.enqueueSites(positionBuffer.get(), relativeBuffer.get(), slotOfAtomBuffer.get(), mesh, bonded);
+  }
 
   compactedThisStep = compact;
   if (compact)
@@ -1032,32 +1479,28 @@ void DeviceStep::enqueueStep(const SimulationBox& box, bool compact)
     ++compactions;
   }
 
-  // the fastest of a few back-to-back synchronous runs: the first run after an idle period also pays for the
-  // clock ramp-up of the device
+  // Use the fastest of three synchronous samples to reduce the effect of GPU clock ramp-up.
   auto timedChain = [&](auto&& enqueueWork) -> std::chrono::duration<double>
   {
     std::chrono::duration<double> best = std::chrono::duration<double>::max();
     for (std::size_t run = 0; run < 3; ++run)
     {
-      context->finish();
-      const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-      enqueueWork();
-      context->finish();
-      best = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - start));
+      best = std::min(best, context->profile(enqueueWork));
     }
     return best;
   };
 
+  const auto profileStart = sampleRequested ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
   // the mesh chain and the bonded kernel add to the forces: their timing samples run before the pair kernel,
   // which overwrites the forces of every slot
   if (sampleRequested)
   {
-    if (useMesh && !meshProfiled)
+    if (useMesh)
     {
+      if (!meshProfiled) mesh.profile(positionBuffer.get(), forceBuffer.get());
+      sampledMeshTime = timedChain([&] { enqueueMesh(); });
       meshProfiled = true;
-      mesh.profile(positionBuffer.get(), forceBuffer.get());
     }
-    if (useMesh) sampledMeshTime = timedChain([&] { enqueueMesh(); });
     if (useBonded)
     {
       // the polymer overlay (when present) is counted with the bonded terms
@@ -1083,28 +1526,37 @@ void DeviceStep::enqueueStep(const SimulationBox& box, bool compact)
     prunedTime += sampledPruneTime;
   }
 
-  // one synchronous timed run after every list build: the execution time of the kernel per step until the next
-  // build
+  // Extrapolate the last sample until the next profiled build.
   if (sampleRequested)
   {
     sampledKernelTime = timedChain([&] { enqueuePairs(); });
-    sampleRequested = false;
+    diagnosticTime += std::chrono::steady_clock::now() - profileStart;
   }
   if (useMesh) meshedTime += sampledMeshTime;
   if (useBonded) bondedRunTime += sampledBondedTime;
   enqueueChain();
+  sampleRequested = false;
 }
 
-DeviceStep::Results DeviceStep::wait(const std::function<void()>& afterRetry)
+DeviceStep::Results DeviceStep::wait(const std::function<DeviceEvent()>& afterRetry, DeviceEvent kick)
 {
+  if (residentMode && !afterRetry)
+    throw std::logic_error("[Device step]: resident results require the kick completion and retry callback");
   if (padded == 0)
   {
     ++steps;
     return Results{};
   }
+  Results results{};
   for (;;)
   {
-    context->wait(stepEvent);
+    const auto completion = residentMode ? kick : stepEvent;
+    if (completion.sequence)
+    {
+      const auto start = std::chrono::steady_clock::now();
+      context->wait(completion);
+      results.waitTime += std::chrono::steady_clock::now() - start;
+    }
     if (!compactedThisStep) break;
     // the lane counts of the compaction: the statistics, and the overflow check (a lane beyond its capacity:
     // grow the lists, compact again and evaluate the step again)
@@ -1123,7 +1575,7 @@ DeviceStep::Results DeviceStep::wait(const std::function<void()>& afterRetry)
     ensureLaneBuffers();
     enqueueCompaction();
     enqueueChain();
-    if (afterRetry) afterRetry();
+    if (afterRetry) kick = afterRetry();
   }
   compactedThisStep = false;
   kernelTime += sampledKernelTime;
@@ -1136,14 +1588,11 @@ DeviceStep::Results DeviceStep::wait(const std::function<void()>& afterRetry)
   }
 
   // every pair is counted from both clusters: half the sums
-  Results results{};
-  const std::size_t iClusters = padded / clusterI;
-  double sums[pairPartials] = {};
-  for (std::size_t I = 0; I < iClusters; ++I)
-  {
-    const float* partial = hostPartials.data() + I * pairPartials;
-    for (std::size_t q = 0; q < pairPartials; ++q) sums[q] += static_cast<double>(partial[q]);
-  }
+  double sums[pairPartials + 4] = {};
+  pairRows().sum(sums, hostPartials, forceSlice(0));
+  // Only the host row contributes to each cross pair. Like-like pairs occur in both directions.
+  results.frameworkVDW = sums[11];
+  results.frameworkCharge = sums[12];
   results.energyVDW = 0.5 * sums[0];
   results.energyCharge = 0.5 * sums[1];
   results.pairStrain.ax = 0.5 * sums[2];
@@ -1157,11 +1606,56 @@ DeviceStep::Results DeviceStep::wait(const std::function<void()>& afterRetry)
   results.pairStrain.cz = 0.5 * sums[10];
   if (useMesh)
   {
-    mesh.collect(results.reciprocalEnergy, results.reciprocalStrain, results.singleIonSum, results.singleIonStrain);
+    mesh.collect(results.reciprocalEnergy, results.reciprocalStrain, results.singleIonSum, results.singleIonStrain, forceSlice(1));
+    sampleReciprocal = results.reciprocalEnergy;  // before the rigid host potential is added
   }
-  if (useBonded) results.bonded = bonded.collect(false);
-  if (usePolymer) results.polymer = polymer.collect();
+  if (useBonded) results.bonded = bonded.collect(dipoles.enabled(), forceSlice(2), forceSlice(3));
+  results.bonded.intraVDW += 0.5 * sums[13];
+  results.bonded.intraCoulomb += 0.5 * sums[14];
+  if (dipoles.enabled())
+    dipoles.collect(results.energyCharge, results.bonded.exclusion, results.polarization,
+                    results.pairStrain, results.frameworkVDW, results.frameworkCharge, results.reciprocalEnergy,
+                    results.bonded.intraCoulomb, forceSlice(4));
+  if (usePolymer)
+  {
+    results.polymer = polymer.collect();
+    sampleRetypeVDW = results.polymer.intraVDW;
+  }
   return results;
+}
+
+std::string DeviceStep::timingReport() const
+{
+  std::string text = std::format("    diagnostic replay wall time: {:.6f} [s]\n", diagnosticTime.count());
+  if (context->profiling)
+    text += std::format("    device stages (sampled, ms): pairs {:.6f}, mesh {:.6f}, induction {:.6f}, "
+                        "bonded {:.6f}, dipole forces {:.6f}\n",
+                        1e3 * sampledKernelTime.count(), 1e3 * sampledMeshTime.count(), 1e3 * sampledFieldTime.count(),
+                        1e3 * sampledBondedTime.count(), 1e3 * sampledDipoleTime.count());
+  if (context->profiling && dipoles.enabled())
+  {
+    const auto& p = dipoles.profile;
+    text += std::format("    dipole stages (sampled, ms): host field {:.6f}, probes {:.6f}, field {:.6f}, "
+                        "spread {:.6f}, forward {:.6f}, influence {:.6f}, backward {:.6f}, reaction {:.6f}, "
+                        "host forces {:.6f}, pairs {:.6f}, gather {:.6f}\n",
+                        1e3 * p.hostField.count(), 1e3 * p.probes.count(), 1e3 * p.field.count(), 1e3 * p.spread.count(),
+                        1e3 * p.forward.count(), 1e3 * p.influence.count(), 1e3 * p.backward.count(),
+                        1e3 * p.reaction.count(), 1e3 * p.hostForces.count(), 1e3 * p.pairs.count(), 1e3 * p.gather.count());
+  }
+  if (forceOffsets.back())
+    text += std::format("    force partials: {} bytes to {} bytes in one read\n",
+                        forceWords * sizeof(float), forceOffsets.back() * sizeof(float));
+  if (sampleCalls)
+  {
+    const double scale = 1e3 / static_cast<double>(sampleCalls);
+    text += std::format("    component sampling (ms/call): submit {:.6f}, wait {:.6f}, collect {:.6f}, "
+                        "real-space readback {} bytes\n", scale * sampleSubmit.count(), scale * sampleWait.count(),
+                        scale * sampleCollect.count(), sampleReadbackBytes());
+    if (context->profiling && mesh.sampleTransforms())
+      text += std::format("    component reciprocal stages (sampled, ms): spread and FFTs {:.6f}, products {:.6f}\n",
+                          1e3 * mesh.guestFFTTime.count(), 1e3 * mesh.guestProductTime.count());
+  }
+  return text;
 }
 
 std::string DeviceStep::status() const
@@ -1188,6 +1682,15 @@ std::string DeviceStep::status() const
     result += " (no pruning: compacted once per build)\n";
   }
   if (useMesh) result += mesh.status();
+  if (!sampleRows.empty())
+    result += std::format("    component sampling: {} bonded groups in {} launch, {} device reduction groups, "
+                          "{} bytes read back for real space\n", sampleTermGroups, sampleTermGroups ? 1 : 0,
+                          reductionGroups, sampleReadbackBytes());
+  if (dipoles.enabled())
+    result += std::format("    {} bond dipoles on the device, shared mesh and GPU-built neighbour lists\n",
+                          dipoles.size());
+  if (dipoles.usesReactionMesh() && sampledFieldTime.count() > 0.0)
+    result += std::format("    induction including reaction mesh (sampled, ms): {:.3f}\n", 1e3 * sampledFieldTime.count());
   if (useBonded) result += bonded.status();
   if (usePolymer) result += polymer.status();
   return result;
@@ -1215,7 +1718,7 @@ void DeviceStep::mapInputs(bool discard)
   }
   if (useBonded && !slotOfSorted.empty())
   {
-    const std::size_t floats = 4 * slotOfSorted.size();
+    const std::size_t floats = 4 * slotOfSorted.size() * relativePlanes();
     if (mappedRelative == nullptr || mappedRelativeFloats < floats)
     {
       if (mappedRelative != nullptr) context->unmap(relativeBuffer.get());

@@ -65,7 +65,9 @@ export class DevicePolymerOverlay
   bool initialized() const { return static_cast<bool>(termKernel); }
 
   /// Uploads the terms, the participating atoms and their gradient-slot lists (blocking).
-  void setTopology(const PolymerOverlayTopology& topology);
+  void setTopology(const PolymerOverlayTopology& topology, bool sampleMixture);
+  /// Per-pair changes to scaled Lennard-Jones terms, available after the sampling wait.
+  std::span<const float> enqueueRetypeSampling();
   /// Writes the ramp factors (one per ramp of the topology; the write completes before the next launch).
   void setLambdas(std::span<const float> lambdas);
   /// The parameters shared with the pair kernel (written at the next enqueue when they changed).
@@ -110,7 +112,7 @@ export class DevicePolymerOverlay
     float switchA12{1.0f};
     float switchA6{1.0f};
     std::uint32_t fourier{0};
-    std::uint32_t padding[3]{};
+    std::uint32_t retypeStart{}, retypeOffset{}, padding{};
   };
   static_assert(sizeof(Parameters) == 160);
 
@@ -129,4 +131,5 @@ export class DevicePolymerOverlay
   std::array<std::vector<float>, 2> lambdaHost{};
   std::size_t lambdaTurn{0};
   std::vector<float> hostPartials{};  ///< The term partials followed by the atom partials.
+  std::vector<float> retypeEnergies{};
 };

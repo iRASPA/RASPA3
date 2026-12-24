@@ -6,7 +6,9 @@ import std;
 
 import double3x3;
 import running_energy;
+import energy_status;
 import system;
+import simulationbox;
 import spatial_decomposition_settings;
 import spatial_decomposition_force_engine;
 
@@ -52,9 +54,9 @@ export class ForceEngine
   }
 
   /// Builds the engine's data structures for the system's current box and atoms.
-  void initialize(System& system)
+  void initialize(System& system, const SimulationBox* meshReference = nullptr)
   {
-    std::visit([&](auto& engine) { engine.initialize(system); }, implementation);
+    std::visit([&](auto& engine) { engine.initialize(system, meshReference); }, implementation);
   }
 
   /// Evaluates all forces and energies of the system; with `withVirial` also the molecular pressure tensor.
@@ -97,6 +99,14 @@ export class ForceEngine
   {
     return std::visit([&](auto& engine) { return engine.residentVelocityVerlet(system, withBarostat); },
                       implementation);
+  }
+  bool canSampleComponentEnergy() const
+  {
+    return std::visit([](const auto& engine) { return engine.canSampleComponentEnergy(); }, implementation);
+  }
+  void sampleComponentEnergy(const System& system, const RunningEnergy& energy, EnergyStatus& status)
+  {
+    std::visit([&](auto& engine) { engine.sampleComponentEnergy(system, energy, status); }, implementation);
   }
   /// Refreshes the host state of the system from the device (no-op when the host copy is current).
   void downloadResidentState(System& system)

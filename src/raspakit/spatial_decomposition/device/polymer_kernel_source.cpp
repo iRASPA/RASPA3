@@ -71,7 +71,7 @@ typedef struct
   float switchA12;
   float switchA6;
   uint fourier;  // the Fourier sum is evaluated: its long-range part is removed from the scaled and excluded pairs
-  uint padding[3];
+  uint retypeStart, retypeOffset, padding;
 } PolymerParameters;
 
 DEVICE_FUNCTION float3 polymerMinimumImage(float3 dr, CONSTANT const PolymerParameters* p)
@@ -116,28 +116,11 @@ DEVICE_FUNCTION void polymerLennardJones(PRIVATE const float* P, float rr, float
   float f = 12.0f * P[0] * rri3 * (0.5f - rri3) * invRR;
   if (p->switchMode != 0u && rr > p->switchDistanceSquared)
   {
-    if (p->switchMode == 1u)
-    {
-      const float x = (r - p->switchDistance) * p->switchInverseWidth;
-      const float x2 = x * x;
-      const float oneMinusX = 1.0f - x;
-      const float sw = 1.0f + x2 * x * (-10.0f + x * (15.0f - 6.0f * x));
-      const float dsw = -30.0f * p->switchInverseWidth * x2 * oneMinusX * oneMinusX;
-      const float uPlain = P[0] * (rri6 - rri3);
-      f = f * sw + uPlain * dsw * invR;
-      u = uPlain * sw;
-    }
-    else
-    {
-      const float c6 = P[0] * P[1];
-      const float c12 = c6 * P[1];
-      const float invR3 = invR * invRR;
-      const float invR4 = invR3 * invR;
-      const float d3 = invR3 - p->switchInverseCutOff3;
-      const float d6 = invR3 * invR3 - p->switchInverseCutOff3 * p->switchInverseCutOff3;
-      u = p->switchA12 * c12 * d6 * d6 - p->switchA6 * c6 * d3 * d3;
-      f = (-12.0f * p->switchA12 * c12 * d6 * invR3 * invR4 + 6.0f * p->switchA6 * c6 * d3 * invR4) * invR;
-    }
+    const float2 switched = switchedLJ(p->switchMode, p->switchDistance, p->cutOffVDWSquared, p->cutOffVDWSquared,
+                                        p->switchInverseWidth, p->switchInverseCutOff3, p->switchA12, p->switchA6,
+                                        P[0], P[1], rri3, f, r, invR, invRR);
+    u = switched.x;
+    f = switched.y;
   }
   *uVDW = u;
   *factor += f;
@@ -372,6 +355,7 @@ R"CLC(
         // the pair lists supply the counted value of a listed pair, nothing of an unlisted one
         const float countedWeight = unlisted ? (1.0f - lam) : -lam;
         acc[((term.flags & 2u) != 0u) ? 7u : 4u] = lam * wVDW + countedWeight * cVDW;
+        if (g >= p->retypeStart) partials[p->retypeOffset + (g - p->retypeStart)] = acc[7];
         acc[5] = lam * wCoulomb + countedWeight * cCoulomb;
         acc[6] = lam * wExclusion + countedWeight * cExclusion;
         const float3 gWanted = (lam * wFactor) * drWanted;

@@ -17,6 +17,7 @@ import simulationbox;
 import forcefield;
 import thermobarostat;
 import system;
+import framework;
 import spatial_decomposition_cell_list;
 import spatial_decomposition_device_context;
 import spatial_decomposition_device_kernels;
@@ -37,8 +38,26 @@ static_assert(sizeof(Float2) == 8);
 
 Float2 split(double value)
 {
-  const float hi = static_cast<float>(value);
+  // Force the float rounding before subtraction. With fast math the compiler can
+  // otherwise fold value - double(float(value)) to zero, losing the low word.
+  const volatile float hi = static_cast<float>(value);
   return Float2{hi, static_cast<float>(value - static_cast<double>(hi))};
+}
+
+// Matches DFMatrix in the shared GPU source. Keep a scalar fast path for NPT.
+using DFMatrix = std::array<Float2, 10>;
+DFMatrix splitMatrix(const double3x3& m, bool tensor)
+{
+  DFMatrix result{};
+  if (!tensor)
+    result[0] = split(m.ax);
+  else
+  {
+    for (std::size_t i = 0; i < 3; ++i)
+      for (std::size_t j = 0; j < 3; ++j) result[3 * i + j] = split(m.mm[i][j]);
+    result[9].x = 1.0f;
+  }
+  return result;
 }
 
 double join(float hi, float lo) { return static_cast<double>(hi) + static_cast<double>(lo); }
@@ -87,7 +106,7 @@ simd_quatd get4(const std::vector<float>& hi, const std::vector<float>& lo, std:
 bool DeviceResident::supports(const System& system, std::string& reason)
 {
   // the integrator buffers are sized by the atoms and molecules: an empty system would upload zero-sized buffers
-  if (system.spanOfMoleculeAtoms().empty())
+  if (system.spanOfMoleculeAtoms().empty() && !system.hasMobileDipoleFramework())
   {
     reason = "no molecules to integrate";
     return false;
@@ -100,11 +119,6 @@ bool DeviceResident::supports(const System& system, std::string& reason)
   if (system.thermobarostat.has_value())
   {
     const Thermobarostat& barostat = *system.thermobarostat;
-    if (!molecularDynamicsUsesIsotropicBarostat(barostat.ensemble))
-    {
-      reason = "a flexible-cell barostat (only the isotropic NPT ensemble is integrated on the device)";
-      return false;
-    }
     if (barostat.coupling != BarostatCoupling::Molecular)
     {
       reason = "atomic barostat coupling (only molecular coupling is integrated on the device)";
@@ -159,15 +173,15 @@ void DeviceResident::initialize(DeviceContext& c)
   atoms = molecules = components = references = 0;
 }
 
-void DeviceResident::ensureBuffers(const System& system)
+void DeviceResident::ensureBuffers(const System& system, std::size_t rigidGroups, std::size_t guestCount)
 {
   const std::size_t numberOfAtoms = system.spanOfMoleculeAtoms().size();
-  const std::size_t numberOfMolecules = system.moleculeData.size();
-  const std::size_t numberOfComponents = system.components.size();
+  const std::size_t numberOfMolecules = system.moleculeData.size() + rigidGroups;
+  const std::size_t numberOfComponents = system.components.size() + rigidGroups;
   std::size_t numberOfReferences = 0;
   for (const Component& component : system.components) numberOfReferences += component.atoms.size();
   if (numberOfAtoms == atoms && numberOfMolecules == molecules && numberOfComponents == components &&
-      numberOfReferences == references)
+      numberOfReferences == references && guestAtoms == guestCount)
   {
     return;
   }
@@ -176,6 +190,11 @@ void DeviceResident::ensureBuffers(const System& system)
   components = numberOfComponents;
   references = numberOfReferences;
   atomGroups = groupsFor(atoms, atomGroup);
+  // Start the framework on a fresh workgroup for the velocity reduction only. Its flexible
+  // atoms contribute twice their kinetic energy to the virial, guests contribute via their COM.
+  guestAtoms = guestCount;
+  guestGroups = (guestAtoms + atomGroup - 1) / atomGroup;
+  kineticGroups = guestGroups + (atoms - guestAtoms + atomGroup - 1) / atomGroup;
   moleculeGroups = groupsFor(molecules, moleculeGroup);
 
   DeviceContext& c = *context;
@@ -197,6 +216,7 @@ void DeviceResident::ensureBuffers(const System& system)
   slotOfAtom.allocate(c, atoms * sizeof(std::uint32_t), DeviceMemory::Device);
   wrapOfAtom.allocate(c, atoms * 4 * sizeof(std::int32_t), DeviceMemory::Device);
   // the cell (hi, lo) and the deformations minus one since the build and since the compaction (see setReferenceMaps)
+  referenceMaps.reset();
   cellTable.allocate(c, 12 * 4 * sizeof(float), DeviceMemory::Device);
   setReferenceMaps(double3x3::identity(), double3x3::identity());
   comHi.allocate(c, moleculeBytes, DeviceMemory::Device);
@@ -218,10 +238,8 @@ void DeviceResident::ensureBuffers(const System& system)
   referenceHi.allocate(c, references * 4 * sizeof(float), DeviceMemory::Device);
   referenceLo.allocate(c, references * 4 * sizeof(float), DeviceMemory::Device);
   packPartials.allocate(c, atomGroups * 2 * sizeof(float), DeviceMemory::Device);
-  kineticPartials.allocate(c, atomGroups * 2 * sizeof(float), DeviceMemory::Device);
-  moleculePartials.allocate(c, moleculeGroups * 8 * sizeof(float), DeviceMemory::Device);
   packHost.assign(atomGroups * 2, 0.0f);
-  kineticHost.assign(atomGroups * 2 + moleculeGroups * 8, 0.0f);
+  kineticHost.clear();
   current = 0;
 }
 
@@ -238,9 +256,19 @@ void DeviceResident::readFloat4(const DeviceBufferOwner& buffer, std::size_t cou
   context->read(buffer.get(), 0, into.size() * sizeof(float), into.data());
 }
 
-void DeviceResident::upload(const System& system, DeviceStep& step, const CellList& cells)
+void DeviceResident::upload(const System& system, DeviceStep& step, const CellList& cells,
+                            const Framework* mobileFramework)
 {
-  ensureBuffers(system);
+  // Rigid framework groups share the guest rotor kernels. Their records exist only in the
+  // integrator, so a dipole or a bonded term can still span several groups in the force topology.
+  std::vector<const FrameworkGroup*> rotors;
+  if (mobileFramework)
+    for (const auto& group : mobileFramework->groups)
+      if (group.isRigidBody()) rotors.push_back(&group);
+  if (rotors.size() != system.frameworkGroupData.size())
+    throw std::runtime_error("[Device resident]: missing framework rigid-body state");
+  ensureBuffers(system, rotors.size(),
+                mobileFramework ? system.moleculeData.back().atomIndex : system.spanOfMoleculeAtoms().size());
   const std::span<const Atom> atomData = system.spanOfMoleculeAtoms();
   const std::span<const AtomDynamics> dynamics = system.spanOfMoleculeDynamics();
   const std::span<const Molecule> moleculeData = system.moleculeData;
@@ -251,11 +279,8 @@ void DeviceResident::upload(const System& system, DeviceStep& step, const CellLi
   std::vector<std::uint32_t> offsets(components, 0);
   std::vector<float> refHi(4 * references, 0.0f), refLo(4 * references, 0.0f);
   std::size_t offset = 0;
-  for (std::size_t c = 0; c < components; ++c)
+  const auto setInertia = [&](std::size_t c, double3 I, double3 invI)
   {
-    const Component& component = componentData[c];
-    const double3 I = component.inertiaVector;
-    const double3 invI = component.inverseInertiaVector;
     const Float2 ix = split(I.x), iy = split(I.y), iz = split(I.z);
     const Float2 jx = split(invI.x), jy = split(invI.y), jz = split(invI.z);
     float* table = inertia.data() + 16 * c;
@@ -272,8 +297,20 @@ void DeviceResident::upload(const System& system, DeviceStep& step, const CellLi
     table[13] = jy.y;
     table[14] = jz.y;
     offsets[c] = static_cast<std::uint32_t>(offset);
-    for (std::size_t b = 0; b < component.atoms.size(); ++b) put3(refHi, refLo, offset + b, component.atoms[b].position);
-    offset += component.atoms.size();
+  };
+  for (std::size_t c = 0; c < componentData.size(); ++c)
+  {
+    const auto& component = componentData[c];
+    setInertia(c, component.inertiaVector, component.inverseInertiaVector);
+    // The last component reserves enough reference space for all framework atoms.
+    if (mobileFramework && c + 1 == componentData.size()) break;
+    for (const auto& atom : component.atoms) put3(refHi, refLo, offset++, atom.position);
+  }
+  for (std::size_t r = 0; r < rotors.size(); ++r)
+  {
+    const auto& group = *rotors[r];
+    setInertia(componentData.size() + r, group.inertiaVector, group.inverseInertiaVector);
+    for (const auto& position : group.bodyFixedPositions) put3(refHi, refLo, offset++, position);
   }
   writeFloat4(componentInertia, inertia);
   if (!offsets.empty())
@@ -294,12 +331,27 @@ void DeviceResident::upload(const System& system, DeviceStep& step, const CellLi
   std::vector<float> atomMasses(4 * atoms, 0.0f);
   for (std::size_t m = 0; m < molecules; ++m)
   {
-    const Molecule& molecule = moleculeData[m];
-    const Component& component = componentData[molecule.componentId];
+    const bool isRotor = m >= moleculeData.size();
+    const std::size_t rank = isRotor ? m - moleculeData.size() : 0;
+    const auto* group = isRotor ? rotors[rank] : nullptr;
+    Molecule body;
+    if (group)
+    {
+      const auto& state = system.frameworkGroupData[rank];
+      body = Molecule(state.centerOfMassPosition, state.orientation, group->mass, componentData.size() + rank,
+                      group->atoms.size());
+      body.atomIndex = moleculeData.back().atomIndex + group->atoms.front();
+    }
+    const Molecule& molecule = group ? body : moleculeData[m];
+    const Component& component = group ? componentData.back() : componentData[molecule.componentId];
+    const bool rigid = group || component.rigid;
     info[4 * m] = static_cast<std::uint32_t>(molecule.atomIndex);
-    info[4 * m + 1] = static_cast<std::uint32_t>(molecule.numberOfAtoms);
+    // A framework has no shared center of mass to propagate or gradient to reduce.
+    // Atom kicks, drift and kinetic energy use the independent per-atom records below.
+    const bool framework = mobileFramework && m + 1 == moleculeData.size();
+    info[4 * m + 1] = framework ? 0u : static_cast<std::uint32_t>(molecule.numberOfAtoms);
     info[4 * m + 2] = static_cast<std::uint32_t>(molecule.componentId);
-    info[4 * m + 3] = component.rigid ? 1u : 0u;
+    info[4 * m + 3] = rigid ? 1u : 0u;
     const Float2 mass = split(molecule.mass), invMass = split(molecule.invMass);
     masses[4 * m] = mass.x;
     masses[4 * m + 1] = mass.y;
@@ -309,20 +361,20 @@ void DeviceResident::upload(const System& system, DeviceStep& step, const CellLi
     put4(hi2, lo2, m, molecule.orientation);
 
     double3 gradient{};
-    for (std::size_t b = 0; b < molecule.numberOfAtoms; ++b) gradient += dynamics[molecule.atomIndex + b].gradient;
+    for (std::size_t b = 0; b < info[4 * m + 1]; ++b) gradient += dynamics[molecule.atomIndex + b].gradient;
     gradients[4 * m] = static_cast<float>(gradient.x);
     gradients[4 * m + 1] = static_cast<float>(gradient.y);
     gradients[4 * m + 2] = static_cast<float>(gradient.z);
-    if (component.rigid)
+    if (rigid)
     {
       const simd_quatd q = molecule.orientation;
       const double3x3 M = double3x3::buildRotationMatrix(q);
       double3 torque{};
       for (std::size_t b = 0; b < molecule.numberOfAtoms; ++b)
       {
-        const double atomMassValue = component.definedAtoms[b].second;
+        const double atomMassValue = group ? group->atomMasses[b] : component.definedAtoms[b].second;
         const double3 F = M * (dynamics[molecule.atomIndex + b].gradient - gradient * atomMassValue * molecule.invMass);
-        torque += double3::cross(F, component.atoms[b].position);
+        torque += double3::cross(F, group ? group->bodyFixedPositions[b] : component.atoms[b].position);
       }
       const simd_quatd orientationGradient = -2.0 * q * simd_quatd(0.0, torque);
       torqueValues[4 * m] = static_cast<float>(orientationGradient.ix);
@@ -335,8 +387,10 @@ void DeviceResident::upload(const System& system, DeviceStep& step, const CellLi
       const std::size_t i = molecule.atomIndex + b;
       atomInfoValues[4 * i] = static_cast<std::uint32_t>(m);
       atomInfoValues[4 * i + 1] = static_cast<std::uint32_t>(b);
-      atomInfoValues[4 * i + 2] = static_cast<std::uint32_t>(molecule.atomIndex);
-      atomInfoValues[4 * i + 3] = component.rigid ? 0u : 1u;
+      // All framework sites must keep the same reference for relative bonded coordinates.
+      if (!group) atomInfoValues[4 * i + 2] = static_cast<std::uint32_t>(molecule.atomIndex);
+      atomInfoValues[4 * i + 3] = rigid ? 0u : (framework ? 2u : 1u);
+      if (group) continue;  // the framework block already supplied the per-atom masses
       // the mass of the current pseudo-atom type (a polymerization reaction may have retyped the atom)
       const double massValue = component.atomMass(b, atomData[i]);
       // a massless (virtual) site has no inverse mass (1 / 0 is an infinity, and its two-float split not a number)
@@ -361,8 +415,17 @@ void DeviceResident::upload(const System& system, DeviceStep& step, const CellLi
   // velocities and momenta into both buffer sets (current and pending)
   for (std::size_t m = 0; m < molecules; ++m)
   {
-    put3(hi, lo, m, moleculeData[m].velocity);
-    put4(hi2, lo2, m, moleculeData[m].orientationMomentum);
+    if (m < moleculeData.size())
+    {
+      put3(hi, lo, m, moleculeData[m].velocity);
+      put4(hi2, lo2, m, moleculeData[m].orientationMomentum);
+    }
+    else
+    {
+      const auto& state = system.frameworkGroupData[m - moleculeData.size()];
+      put3(hi, lo, m, state.velocity);
+      put4(hi2, lo2, m, state.orientationMomentum);
+    }
   }
   for (std::size_t k = 0; k < 2; ++k)
   {
@@ -451,7 +514,7 @@ void DeviceResident::setReferenceMaps(const double3x3& sinceBuild, const double3
 {
   // stored minus one: the transport adds (M - 1) ref to ref, exact for an unchanged box and without the single-
   // precision rounding of M ref
-  std::vector<float> rows(6 * 4, 0.0f);
+  std::array<float, 24> rows{};
   const auto put = [&](std::size_t first, const double3x3& map)
   {
     const double3x3 d = map - double3x3::identity();
@@ -464,13 +527,15 @@ void DeviceResident::setReferenceMaps(const double3x3& sinceBuild, const double3
   };
   put(0, sinceBuild);
   put(3, sinceCompaction);
-  context->write(cellTable.get(), 6 * 4 * sizeof(float), rows.size() * sizeof(float), rows.data(), true);
+  if (referenceMaps && *referenceMaps == rows) return;
+  context->write(cellTable.get(), 6 * 4 * sizeof(float), rows.size() * sizeof(float), rows.data(), false);
+  referenceMaps = rows;
 }
 
-DeviceEvent DeviceResident::enqueuePack()
+DeviceEvent DeviceResident::enqueuePack(bool deferWait)
 {
   const std::uint32_t count = static_cast<std::uint32_t>(atoms);
-  const std::uint32_t writeRelative = targets.relativeEnabled ? 1u : 0u;
+  const std::uint32_t writeRelative = targets.relativePlanes;
   const DeviceArg arguments[] = {DeviceArg::of(positionHi.get()),
                                  DeviceArg::of(positionLo.get()),
                                  DeviceArg::of(wrapOfAtom.get()),
@@ -485,31 +550,29 @@ DeviceEvent DeviceResident::enqueuePack()
                                  DeviceArg::value(count),
                                  DeviceArg::value(writeRelative)};
   context->launch(pack, arguments, atomGroups, atomGroup);
-  context->read(packPartials.get(), 0, packHost.size() * sizeof(float), packHost.data());
+  context->readResult(packPartials.get(), packHost.size() * sizeof(float), packHost.data());
+  if (deferWait) return {};
   const DeviceEvent event = context->mark();
   context->flush();
   return event;
 }
 
-DeviceEvent DeviceResident::enqueueFirstHalf(const Scaling& scaling, double timeStep, const Coupling& coupling)
+DeviceEvent DeviceResident::enqueueFirstHalf(const Scaling& scaling, double timeStep, const Coupling& coupling,
+                                               bool deferPackWait)
 {
   const std::uint32_t atomCount = static_cast<std::uint32_t>(atoms);
   const std::uint32_t moleculeCount = static_cast<std::uint32_t>(molecules);
   const std::uint32_t coupled = coupling.enabled ? 1u : 0u;
   const Float2 scaleT = split(scaling.translational);
-  // the propagator acts on the centre-of-mass velocities after the thermostat scaling: for the molecule records
-  // (rigid molecules) the two are one factor
-  const Float2 scaleTMolecules =
-      split(coupling.enabled ? scaling.translational * coupling.propagator : scaling.translational);
   const Float2 scaleR = split(scaling.rotational);
   const Float2 halfDt = split(0.5 * timeStep);
   const Float2 dt = split(timeStep);
   const Float2 dtTenth = split(0.5 * timeStep / 5.0);
   const Float2 dtFifth = split(timeStep / 5.0);
-  const Float2 propagator = split(coupling.propagator);
-  const Float2 propagatorMinusOne = split(coupling.propagator - 1.0);
-  const Float2 cellFactor = split(coupling.cellFactor);
-  const Float2 driftFactor = split(coupling.driftFactor);
+  const auto propagator = splitMatrix(coupling.propagator, coupling.tensor);
+  const auto propagatorMinusOne = splitMatrix(coupling.propagator - double3x3::identity(), coupling.tensor);
+  const auto cellFactor = splitMatrix(coupling.cellFactor, coupling.tensor);
+  const auto driftFactor = splitMatrix(coupling.driftFactor, coupling.tensor);
   if (coupling.enabled)
   {
     {
@@ -554,7 +617,10 @@ DeviceEvent DeviceResident::enqueueFirstHalf(const Scaling& scaling, double time
                                      DeviceArg::value(atomCount),
                                      DeviceArg::value(scaleT),
                                      DeviceArg::value(halfDt),
-                                     DeviceArg::value(dt)};
+                                     DeviceArg::value(dt),
+                                     DeviceArg::value(propagator),
+                                     DeviceArg::value(cellFactor),
+                                     DeviceArg::value(driftFactor)};
       context->launch(atomsCoupledA, arguments, atomGroups, atomGroup);
     }
   }
@@ -595,18 +661,19 @@ DeviceEvent DeviceResident::enqueueFirstHalf(const Scaling& scaling, double time
                                    DeviceArg::of(referenceHi.get()),
                                    DeviceArg::of(referenceLo.get()),
                                    DeviceArg::value(moleculeCount),
-                                   DeviceArg::value(scaleTMolecules),
+                                   DeviceArg::value(scaleT),
                                    DeviceArg::value(scaleR),
                                    DeviceArg::value(halfDt),
                                    DeviceArg::value(dt),
                                    DeviceArg::value(dtTenth),
                                    DeviceArg::value(dtFifth),
                                    DeviceArg::value(coupled),
+                                   DeviceArg::value(propagator),
                                    DeviceArg::value(cellFactor),
                                    DeviceArg::value(driftFactor)};
     context->launch(moleculesA, arguments, moleculeGroups, moleculeGroup);
   }
-  return enqueuePack();
+  return enqueuePack(deferPackWait);
 }
 
 DeviceResident::Displacement DeviceResident::collectDisplacement() const
@@ -622,12 +689,24 @@ DeviceResident::Displacement DeviceResident::collectDisplacement() const
 
 DeviceEvent DeviceResident::enqueueSecondHalf(double timeStep, const Coupling& coupling)
 {
+  // Scalar pressure and fixed-cell runs need only the ordinary kinetic sums.
+  // Choose the reduction layout once per topology or coupling change.
+  const auto atomWords = kineticGroups * (coupling.tensor ? 14uz : 2uz);
+  const auto moleculeWords = moleculeGroups * (coupling.tensor ? 16uz : 8uz);
+  if (kineticHost.empty() || tensorKinetic != coupling.tensor)
+  {
+    tensorKinetic = coupling.tensor;
+    kineticPartials.allocate(*context, atomWords * sizeof(float), DeviceMemory::Device);
+    moleculePartials.allocate(*context, moleculeWords * sizeof(float), DeviceMemory::Device);
+    kineticHost.resize(atomWords + moleculeWords);
+  }
+  const std::uint32_t guestCount = static_cast<std::uint32_t>(guestAtoms);
   const std::uint32_t atomCount = static_cast<std::uint32_t>(atoms);
   const std::uint32_t moleculeCount = static_cast<std::uint32_t>(molecules);
   const std::uint32_t coupled = coupling.enabled ? 1u : 0u;
   const Float2 halfDt = split(0.5 * timeStep);
-  const Float2 propagator = split(coupling.propagator);
-  const Float2 propagatorMinusOne = split(coupling.propagator - 1.0);
+  const auto propagator = splitMatrix(coupling.propagator, coupling.tensor);
+  const auto propagatorMinusOne = splitMatrix(coupling.propagator - double3x3::identity(), coupling.tensor);
   const std::size_t pending = 1 - current;
   {
     const DeviceArg arguments[] = {DeviceArg::of(targets.forces),
@@ -687,11 +766,12 @@ DeviceEvent DeviceResident::enqueueSecondHalf(double timeStep, const Coupling& c
                                    DeviceArg::value(atomCount),
                                    DeviceArg::value(halfDt),
                                    DeviceArg::value(coupled),
-                                   DeviceArg::value(propagatorMinusOne)};
-    context->launch(atomsB, arguments, atomGroups, atomGroup);
+                                   DeviceArg::value(propagatorMinusOne),
+                                   DeviceArg::value(guestCount)};
+    context->launch(atomsB, arguments, kineticGroups, atomGroup);
   }
-  context->read(kineticPartials.get(), 0, atomGroups * 2 * sizeof(float), kineticHost.data());
-  context->read(moleculePartials.get(), 0, moleculeGroups * 8 * sizeof(float), kineticHost.data() + 2 * atomGroups);
+  context->readResult(kineticPartials.get(), atomWords * sizeof(float), kineticHost.data());
+  context->readResult(moleculePartials.get(), moleculeWords * sizeof(float), kineticHost.data() + atomWords);
   const DeviceEvent event = context->mark();
   context->flush();
   return event;
@@ -700,17 +780,31 @@ DeviceEvent DeviceResident::enqueueSecondHalf(double timeStep, const Coupling& c
 DeviceResident::Kinetic DeviceResident::collectKinetic() const
 {
   Kinetic result{};
-  for (std::size_t g = 0; g < atomGroups; ++g)
+  const auto addTensor = [&](const float* p)
   {
-    result.translational += join(kineticHost[2 * g], kineticHost[2 * g + 1]);
-  }
-  const float* moleculeSums = kineticHost.data() + 2 * atomGroups;
-  for (std::size_t g = 0; g < moleculeGroups; ++g)
+    for (std::size_t i = 0; i < 3; ++i)
+      for (std::size_t j = i; j < 3; ++j, p += 2)
+        result.virial.mm[i][j] += join(p[0], p[1]);
+  };
+  const float* p = kineticHost.data();
+  for (std::size_t g = 0; g < kineticGroups; ++g, p += tensorKinetic ? 14 : 2)
   {
-    result.translational += join(moleculeSums[8 * g], moleculeSums[8 * g + 1]);
-    result.rotational += join(moleculeSums[8 * g + 2], moleculeSums[8 * g + 3]);
-    result.virialTrace += join(moleculeSums[8 * g + 4], moleculeSums[8 * g + 5]);
+    const double energy = join(p[0], p[1]);
+    result.translational += energy;
+    if (g < guestGroups) continue;
+    if (tensorKinetic) addTensor(p + 2);
+    else result.virial.ax += 2.0 * energy;
   }
+  for (std::size_t g = 0; g < moleculeGroups; ++g, p += tensorKinetic ? 16 : 8)
+  {
+    result.translational += join(p[0], p[1]);
+    result.rotational += join(p[2], p[3]);
+    if (tensorKinetic) addTensor(p + 4);
+    else result.virial.ax += join(p[4], p[5]);
+  }
+  result.virial.bx = result.virial.ay;
+  result.virial.cx = result.virial.az;
+  result.virial.cy = result.virial.bz;
   return result;
 }
 
@@ -784,10 +878,8 @@ void DeviceResident::download(System& system, const DeviceStep& step, const Cell
     dynamics[i].gradient = double3(static_cast<double>(forces[4 * slot]), static_cast<double>(forces[4 * slot + 1]),
                                    static_cast<double>(forces[4 * slot + 2]));
   }
-  for (std::size_t m = 0; m < molecules; ++m)
+  const auto unpack = [&](std::size_t m, auto& molecule, bool rigid)
   {
-    Molecule& molecule = system.moleculeData[m];
-    const bool rigid = system.components[molecule.componentId].rigid;
     molecule.centerOfMassPosition = get3(hi3, lo3, m);
     molecule.velocity = get3(hi4, lo4, m);
     molecule.gradient = double3(static_cast<double>(gradients[4 * m]), static_cast<double>(gradients[4 * m + 1]),
@@ -800,7 +892,15 @@ void DeviceResident::download(System& system, const DeviceStep& step, const Cell
           simd_quatd(static_cast<double>(torqueValues[4 * m]), static_cast<double>(torqueValues[4 * m + 1]),
                      static_cast<double>(torqueValues[4 * m + 2]), static_cast<double>(torqueValues[4 * m + 3]));
     }
-    else
+  };
+  for (std::size_t r = 0; r < system.frameworkGroupData.size(); ++r)
+    unpack(system.moleculeData.size() + r, system.frameworkGroupData[r], true);
+  for (std::size_t m = 0; m < system.moleculeData.size(); ++m)
+  {
+    Molecule& molecule = system.moleculeData[m];
+    const bool rigid = system.components[molecule.componentId].rigid;
+    unpack(m, molecule, rigid);
+    if (!rigid)
     {
       molecule.orientationGradient = simd_quatd(0.0, 0.0, 0.0, 0.0);
       for (std::size_t b = 0; b < molecule.numberOfAtoms; ++b)

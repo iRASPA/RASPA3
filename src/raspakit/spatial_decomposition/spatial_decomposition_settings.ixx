@@ -113,7 +113,7 @@ export struct SpatialDecompositionSettings
   /// stays on the device and the velocity-Verlet integrator runs there in double-float arithmetic (hi + lo
   /// floats, "emulated double"); the host keeps the thermostat and barostat chains and the list rebuilds and
   /// downloads the state only when it samples properties or writes a restart file. Covers the NVE, NVT and
-  /// isotropic NPT (molecular coupling) ensembles; falls back to the host integrator when the system is not
+  /// NPT and NPT-PR (molecular coupling) ensembles; falls back to the host integrator when the system is not
   /// covered (semi-flexible molecules, flexible-cell or atomically coupled barostats, automatic cutoffs with a
   /// barostat, bonded terms on the host). Input option 'Resident'.
   bool resident{true};

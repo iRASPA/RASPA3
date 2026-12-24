@@ -35,11 +35,32 @@ module spatial_decomposition_device_kernels;
 // The pairs the polymer bonds of a run exclude (atoms of different molecules in general) are in the same table;
 // the atoms that have such partners carry bit 30 of their start, and the build tests their pairs with every
 // molecule.
-const char* const deviceKernelPairSource = R"CLC(
+const char* const deviceKernelPairSource =
+#include "lj_switch.inc"
+R"CLC(
 #define CLUSTER_I 8
 #define CLUSTER_J 4
 #define GROUP_SIZE 32
+#ifdef MOBILE_FRAMEWORK
+#define PARTIALS 15
+// Keep guest and framework partners separate so host-host energies do not
+// enter the host-guest term. The row reduction selects the central atom.
+#define ADD_PAIR(sum, hostSum, j, value) do { if (typeOf[j] >> 31) hostSum += (value); else sum += (value); } while (0)
+#define PAIR_TYPE(i) (typeOf[i] & 0x7fffffffu)
+#else
 #define PARTIALS 11
+#define ADD_PAIR(sum, hostSum, j, value) sum += (value)
+#ifdef COMPONENT_SAMPLE
+#define PAIR_TYPE(i) (typeOf[i] & 0x7fffffffu)
+#else
+#define PAIR_TYPE(i) typeOf[i]
+#endif
+#endif
+#if defined(MOBILE_FRAMEWORK) || defined(COMPONENT_SAMPLE)
+#define PAIR_RC2(j) (((typeOf[i] | typeOf[j]) >> 31) ? p->frameworkCutOffVDWSquared : cutOffVDWSquared)
+#else
+#define PAIR_RC2(j) cutOffVDWSquared
+#endif
 #define STENCIL 27
 #define NO_ATOM 0xFFFFFFFFu
 #define ALL_EXCLUDED_BIT 0x80000000u
@@ -69,7 +90,9 @@ typedef struct
   float switchInverseCutOff3;  // rc^-3
   float switchA12;           // rc^6 / (rc^6 - r_s^6)
   float switchA6;            // rc^3 / (rc^3 - r_s^3)
-  uint padding[3];
+  float frameworkCutOffVDWSquared;
+  float frameworkSwitchDistance;
+  uint unlistedPartners;
 } Parameters;
 
 typedef struct
@@ -82,6 +105,8 @@ typedef struct
   uint gridZ;
   uint blocksPerCluster;
   uint orthorhombic;
+  uint firstFixed;
+  uint fixedCount;
 } BuildParameters;
 
 DEVICE_FUNCTION float3 minimumImage(float3 dr, CONSTANT const float* cell, CONSTANT const float* inverseCell,
@@ -313,6 +338,9 @@ void buildList(GLOBAL const float4* RESTRICT buildPosition,
             {
               // the same atom (the clusters of one cell overlap) or a left-out same-molecule pair
               const uint ai = atomI[a];
+              // Unsigned offsets outside the fixed prefix fail the range test.
+              const uint fi = ai - bp->firstFixed, fj = atomJ - bp->firstFixed;
+              if (fi < bp->fixedCount && fj < bp->fixedCount && exclusionPartner[fi] == exclusionPartner[fj]) continue;
               if (ai == atomJ || excludedFromList(ai, atomJ, true, exclusionStart, exclusionPartner)) continue;
             }
             else if (otherI[a] != 0u)
@@ -393,25 +421,51 @@ void compactList(GLOBAL const float4* RESTRICT position,
 // (8 I + a, 4 J + b) of its lane list. Every trip of the loop evaluates a listed pair (the lanes idle only beyond
 // their own count, up to the longest lane of the group). Energies and the strain derivative sum
 // g_ij (x) (x_i - x_j) are accumulated per work-item and reduced per work-group.
+#ifdef COMPONENT_SAMPLE
+KERNEL
+#else
 KERNEL_GROUP_SIZE(GROUP_SIZE)
+#endif
 void clusterPairs(GLOBAL const float4* RESTRICT position,      // x, y, z, q per slot (wrapped positions)
                   GLOBAL const uint* RESTRICT typeOf,          // pseudo-atom type per slot
                   GLOBAL const uint* RESTRICT pairList,        // lane lists [I][k][lane] of j-clusters
                   GLOBAL const uint* RESTRICT laneCount,       // entries per lane
                   GLOBAL const float4* RESTRICT lennardJones,  // per type pair: 4 epsilon, sigma^6, shift, 0
                   CONSTANT const Parameters* p,
+#ifdef COMPONENT_SAMPLE
+                  GLOBAL const uint* RESTRICT slots, GLOBAL const uint* RESTRICT atomOf,
+                  GLOBAL const uint* RESTRICT species, GLOBAL const uint* RESTRICT molecule,
+                  GLOBAL const float4* RESTRICT gradients,
+                  GLOBAL const uint* RESTRICT exclusions,
+                  VALUE_ARG(uint, start), GLOBAL float2* RESTRICT output, LOCAL_ARG(float2, bins)
+#else
                   GLOBAL float4* RESTRICT force,               // gradient per slot
                   GLOBAL float* RESTRICT partials              // per i-cluster: eVDW, eCharge, 9 strain terms
+#endif
                   KERNEL_INDEX_ARGS)
 {
   const uint I = GROUP_ID();
   const uint id = LOCAL_ID();
-  const uint a = id >> 2;
   const uint b = id & 3u;
+#ifdef COMPONENT_SAMPLE
+  // Gather only the guest rows for this species. Each sorted slot still
+  // uses its original four lanes in the current compacted pair list.
+  GLOBAL const uint* desc = species + start + 5u * I;
+  const uint first = desc[0], atoms = desc[1], component = desc[2], offset = desc[3];
+  const uint row = (desc[4] + id) >> 2;
+  const uint i = row < atoms ? slots[first + row] : 0u;
+#else
+  const uint a = id >> 2;
   const uint i = I * CLUSTER_I + a;
+#endif
   const float4 pi = position[i];
-  const uint rowOffset = typeOf[i] * p->numberOfTypes;
+  const uint rowOffset = PAIR_TYPE(i) * p->numberOfTypes;
   const uint laneCapacity = p->pairsPerLane;
+#ifdef COMPONENT_SAMPLE
+  GLOBAL const uint* RESTRICT lane = pairList + (size_t)(i / CLUSTER_I) * laneCapacity * GROUP_SIZE
+                                           + (i % CLUSTER_I) * CLUSTER_J + b;
+  const uint n = row < atoms ? min(laneCount[i * CLUSTER_J + b], laneCapacity) : 0u;
+#else
   GLOBAL const uint* RESTRICT lane = pairList + (size_t)I * laneCapacity * GROUP_SIZE + id;
 
   LOCAL_DECL(uint counts[GROUP_SIZE]);
@@ -421,6 +475,7 @@ void clusterPairs(GLOBAL const float4* RESTRICT position,      // x, y, z, q per
   uint end = 0u;
   for (uint k = 0; k < GROUP_SIZE; ++k) end = max(end, counts[k]);
 
+#endif
   const float cutOffVDWSquared = p->cutOffVDWSquared;
   const float cutOffChargeSquared = p->cutOffChargeSquared;
   const float alpha = p->alpha;
@@ -439,6 +494,13 @@ void clusterPairs(GLOBAL const float4* RESTRICT position,      // x, y, z, q per
   const float ax = p->cell[0], ay = p->cell[4], az = p->cell[8];
   const float iax = p->inverseCell[0], iay = p->inverseCell[4], iaz = p->inverseCell[8];
 
+#ifdef COMPONENT_SAMPLE
+  // Small component energies can cancel across many charge pairs. Use the
+  // same erfc as the dipole terms here, without changing the force kernel.
+#define PAIR_ERFC(r, t, g) erfc(alpha * (r))
+#else
+#define PAIR_ERFC(r, t, g) t * (asA1 + t * (asA2 + t * (asA3 + t * (asA4 + t * asA5)))) * g
+#endif
   // Abramowitz-Stegun 7.1.26: erfc(x) = t (a1 + t (a2 + t (a3 + t (a4 + t a5)))) exp(-x^2), t = 1 / (1 + p x)
   const float asP = 0.3275911f;
   const float asA1 = 0.254829592f;
@@ -451,6 +513,9 @@ void clusterPairs(GLOBAL const float4* RESTRICT position,      // x, y, z, q per
   float3 fi = FLOAT3(0.0f, 0.0f, 0.0f);
   float eVDW = 0.0f;
   float eCharge = 0.0f;
+#ifdef MOBILE_FRAMEWORK
+  float hostVDW = 0.0f, hostCharge = 0.0f;
+#endif
   float sxx = 0.0f, syx = 0.0f, szx = 0.0f, sxy = 0.0f, syy = 0.0f, szy = 0.0f, sxz = 0.0f, syz = 0.0f, szz = 0.0f;
 
   // one listed pair: the Lennard-Jones and real-space Ewald terms with the i-side gradient and the strain
@@ -459,7 +524,7 @@ void clusterPairs(GLOBAL const float4* RESTRICT position,      // x, y, z, q per
   // masked result (0 times the value) is only zero when the value is finite, and the Lennard-Jones force at the
   // clamp distance overflows single precision for sigma above ~4 A (0 x inf = NaN). Such a lane is evaluated at
   // 1 A instead.
-#define PAIR_TERM(pj, lj, inList)                                                                             \
+#define PAIR_TERM(j, pj, lj, inList)                                                                          \
   {                                                                                                           \
     float3 dr = pi.xyz - (pj).xyz;                                                                            \
     if (orthorhombic)                                                                                         \
@@ -475,40 +540,25 @@ void clusterPairs(GLOBAL const float4* RESTRICT position,      // x, y, z, q per
     const float rr = dot(dr, dr);                                                                             \
     const float rrSafe = ((inList) != 0.0f) ? fmax(rr, minimumRR) : 1.0f;                                     \
     const float invRR = 1.0f / rrSafe;                                                                        \
-    const float maskVDW = (rr < cutOffVDWSquared) ? (inList) : 0.0f;                                          \
+    const float rc2 = PAIR_RC2(j);                                                                            \
+    const float maskVDW = (rr < rc2)              ? (inList) : 0.0f;                                          \
     const float invRR3 = invRR * invRR * invRR;                                                               \
     const float rri3 = (lj).y * invRR3;                                                                       \
     const float rri6 = rri3 * rri3;                                                                           \
     float uVDW = (lj).x * (rri6 - rri3) - (lj).z;                                                             \
     float fVDW = 12.0f * (lj).x * rri3 * (0.5f - rri3) * invRR;                                               \
-    if (switchMode != 0u && rr > switchDistanceSquared)                                                       \
+    const float rs = rc2 == cutOffVDWSquared ? switchDistance : p->frameworkSwitchDistance;                   \
+    if (switchMode != 0u && rr > (rc2 == cutOffVDWSquared ? switchDistanceSquared : rs * rs))                 \
     {                                                                                                         \
       const float rSw = sqrt(rrSafe);                                                                         \
       const float invRSw = rSw * invRR;                                                                       \
-      if (switchMode == 1u)                                                                                   \
-      {                                                                                                       \
-        const float x = (rSw - switchDistance) * switchInverseWidth;                                          \
-        const float x2 = x * x;                                                                               \
-        const float oneMinusX = 1.0f - x;                                                                     \
-        const float sw = 1.0f + x2 * x * (-10.0f + x * (15.0f - 6.0f * x));                                   \
-        const float dsw = -30.0f * switchInverseWidth * x2 * oneMinusX * oneMinusX;                           \
-        const float uPlain = (lj).x * (rri6 - rri3);                                                          \
-        fVDW = fVDW * sw + uPlain * dsw * invRSw;                                                             \
-        uVDW = uPlain * sw;                                                                                   \
-      }                                                                                                       \
-      else                                                                                                    \
-      {                                                                                                       \
-        const float c6 = (lj).x * (lj).y;                                                                     \
-        const float c12 = c6 * (lj).y;                                                                        \
-        const float invR3 = invRSw * invRR;                                                                   \
-        const float invR4 = invR3 * invRSw;                                                                   \
-        const float d3 = invR3 - switchInverseCutOff3;                                                        \
-        const float d6 = invR3 * invR3 - switchInverseCutOff3 * switchInverseCutOff3;                         \
-        uVDW = switchA12 * c12 * d6 * d6 - switchA6 * c6 * d3 * d3;                                           \
-        fVDW = (-12.0f * switchA12 * c12 * d6 * invR3 * invR4 + 6.0f * switchA6 * c6 * d3 * invR4) * invRSw;  \
-      }                                                                                                       \
+      const float2 switched = switchedLJ(switchMode, rs, rc2, cutOffVDWSquared,                               \
+                                          switchInverseWidth, switchInverseCutOff3, switchA12, switchA6,      \
+                                          (lj).x, (lj).y, rri3, fVDW, rSw, invRSw, invRR);                    \
+      uVDW = switched.x;                                                                                      \
+      fVDW = switched.y;                                                                                      \
     }                                                                                                         \
-    eVDW += maskVDW * uVDW;                                                                                   \
+    ADD_PAIR(eVDW, hostVDW, j, maskVDW * uVDW);                                                                \
     float factor = maskVDW * fVDW;                                                                            \
     if (useCharge)                                                                                            \
     {                                                                                                         \
@@ -518,11 +568,11 @@ void clusterPairs(GLOBAL const float4* RESTRICT position,      // x, y, z, q per
       const float invR = r * invRR;                                                                           \
       const float tt = 1.0f / (1.0f + asP * alpha * r);                                                       \
       const float gauss = exp(-(alphaSquared * rrSafe));                                                      \
-      const float erfcValue = tt * (asA1 + tt * (asA2 + tt * (asA3 + tt * (asA4 + tt * asA5)))) * gauss;      \
+      const float erfcValue = PAIR_ERFC(r, tt, gauss);                                                        \
       const float u = erfcValue * invR;                                                                       \
       const float dudrr = -((alphaOverSqrtPi * gauss + 0.5f * erfcValue * invR) * invRR);                     \
       const float prefactor = coulombFactor * (maskCharge * qq);                                              \
-      eCharge += prefactor * u;                                                                               \
+      ADD_PAIR(eCharge, hostCharge, j, prefactor * u);                                                         \
       factor += 2.0f * (prefactor * dudrr);                                                                   \
     }                                                                                                         \
     const float3 g = factor * dr;                                                                             \
@@ -539,6 +589,51 @@ R"CLC(    sxz += g.x * dr.z;                                                    
     szz += g.z * dr.z;                                                                                        \
   }
 
+#ifdef COMPONENT_SAMPLE
+  // Sample work-groups shrink for wide component matrices. The neighbour
+  // lists still use the fixed stride GROUP_SIZE of the force kernel.
+  LOCAL_ARG_BIND(float2, bins);
+  const uint columns = component + 4u, lanes = LOCAL_SIZE();
+  for (uint c = 0; c < columns; ++c) bins[c * lanes + id] = FLOAT2(0.0f, 0.0f);
+  if (row < atoms && b == 0u) bins[(columns-1u) * lanes + id] = FLOAT2(0.0f, gradients[i].w);
+  // Restore the full-strength pairs removed from the force list by polymer
+  // links. They use the same triangular, intra and double-counting rules.
+  uint extra = 0u, end = 0u;
+  if (p->unlistedPartners && row < atoms)
+  {
+    const uint partners = p->unlistedPartners;
+    extra = partners + exclusions[first + row] + b;
+    end = partners + exclusions[first + row + 1u];
+  }
+  for (uint k = 0; k < n || extra < end; ++k)
+  {
+    uint j;
+    if (k < n) j = lane[k * GROUP_SIZE] * CLUSTER_J + b;
+    else
+    {
+      j = slots[exclusions[extra]];
+      extra += CLUSTER_J;
+    }
+    const uint atom = atomOf[j];
+    if (atom == NO_ATOM) continue;
+    const uint partner = species[atom];
+    if (partner != NO_ATOM && partner > component) continue;
+    const uint col = partner == NO_ATOM ? component + 1u :
+                     molecule[first + row] == molecule[atom] ? component + 2u : partner;
+    const float4 pj = position[j];
+    const float4 lj = lennardJones[rowOffset + PAIR_TYPE(j)];
+    eVDW = eCharge = 0.0f;
+    PAIR_TERM(j, pj, lj, 1.0f)
+    bins[col * lanes + id] += FLOAT2(eVDW, eCharge);
+  }
+  LOCAL_BARRIER();
+  for (uint c = id; c < columns; c += lanes)
+  {
+    float2 total = FLOAT2(0.0f, 0.0f);
+    for (uint k = 0; k < lanes; ++k) total += bins[c * lanes + k];
+    output[offset + c] = total;
+  }
+#else
   // two listed pairs per iteration: the j-slot loads of the second are in flight while the first is evaluated
   const uint endPairs = end & ~1u;
   for (uint k = 0; k < endPairs; k += 2)
@@ -551,10 +646,10 @@ R"CLC(    sxz += g.x * dr.z;                                                    
     const uint j1 = J1 * CLUSTER_J + b;
     const float4 pj0 = position[j0];
     const float4 pj1 = position[j1];
-    const float4 lj0 = lennardJones[rowOffset + typeOf[j0]];
-    const float4 lj1 = lennardJones[rowOffset + typeOf[j1]];
-    PAIR_TERM(pj0, lj0, active0 ? 1.0f : 0.0f)
-    PAIR_TERM(pj1, lj1, active1 ? 1.0f : 0.0f)
+    const float4 lj0 = lennardJones[rowOffset + PAIR_TYPE(j0)];
+    const float4 lj1 = lennardJones[rowOffset + PAIR_TYPE(j1)];
+    PAIR_TERM(j0, pj0, lj0, active0 ? 1.0f : 0.0f)
+    PAIR_TERM(j1, pj1, lj1, active1 ? 1.0f : 0.0f)
   }
   if (endPairs < end)
   {
@@ -562,8 +657,8 @@ R"CLC(    sxz += g.x * dr.z;                                                    
     const uint J = active ? lane[endPairs * GROUP_SIZE] : 0u;
     const uint j = J * CLUSTER_J + b;
     const float4 pj = position[j];
-    const float4 lj = lennardJones[rowOffset + typeOf[j]];
-    PAIR_TERM(pj, lj, active ? 1.0f : 0.0f)
+    const float4 lj = lennardJones[rowOffset + PAIR_TYPE(j)];
+    PAIR_TERM(j, pj, lj, active ? 1.0f : 0.0f)
   }
 #undef PAIR_TERM
 
@@ -571,8 +666,18 @@ R"CLC(    sxz += g.x * dr.z;                                                    
   LOCAL_DECL(float3 rowForce[GROUP_SIZE]);
   LOCAL_DECL(float acc[PARTIALS][GROUP_SIZE]);
   rowForce[id] = fi;
+#ifdef MOBILE_FRAMEWORK
+  const bool host = (typeOf[i] >> 31) != 0u;
+  acc[0][id] = host ? 0.0f : eVDW;
+  acc[1][id] = host ? 0.0f : eCharge;
+  acc[11][id] = host ? eVDW : 0.0f;
+  acc[12][id] = host ? eCharge : 0.0f;
+  acc[13][id] = host ? hostVDW : 0.0f;
+  acc[14][id] = host ? hostCharge : 0.0f;
+#else
   acc[0][id] = eVDW;
   acc[1][id] = eCharge;
+#endif
   acc[2][id] = sxx;
   acc[3][id] = syx;
   acc[4][id] = szx;
@@ -594,5 +699,49 @@ R"CLC(    sxz += g.x * dr.z;                                                    
     for (uint n = 0; n < GROUP_SIZE; ++n) sum += acc[id][n];
     partials[I * PARTIALS + id] = sum;
   }
+#endif
+}
+)CLC";
+
+// Each work group owns a contiguous slice of one component row. Keep both
+// parts of each sum for the final host accumulation, including cancellation
+// between atom and dipole groups. The layout also covers the six bonded terms.
+const char* const deviceKernelSampleReductionSource = R"CLC(
+DEVICE_FUNCTION void reduceColumns(GLOBAL const float* partials, GLOBAL float* output, uint input, uint columns,
+                                    uint blocks, uint target, uint lane, uint lanes, bool writeLow)
+{
+  for (uint c = lane; c < columns; c += lanes)
+  {
+    float2 sum = FLOAT2(partials[input+c], 0.0f);
+    for (uint b = 1; b < blocks; ++b)
+      sum = dfAdd(sum, FLOAT2(partials[input + b*columns + c], 0.0f));
+    output[target+c] = sum.x;
+    if (writeLow) output[target+columns+c] = sum.y;
+  }
+}
+
+KERNEL void reduceComponents(GLOBAL const float* RESTRICT partials, GLOBAL const uint* RESTRICT descriptors,
+                             VALUE_ARG(uint, start), GLOBAL float* RESTRICT output KERNEL_INDEX_ARGS)
+{
+  GLOBAL const uint* row = descriptors + start + 4u * GROUP_ID();
+  const uint input = row[0], blocks = row[1], columns = row[2], target = row[3];
+  reduceColumns(partials, output, input, columns, blocks, target, LOCAL_ID(), LOCAL_SIZE(), blocks > 1u);
+}
+
+// Each descriptor holds the first group, row count, row width and output offset.
+// The two bonded sections share a buffer, including a reserved term row when empty.
+KERNEL void reduceForces(GLOBAL const float* pairs, GLOBAL const float* mesh, GLOBAL const float* bonded,
+                         GLOBAL const float* dipoles, GLOBAL float* output, VALUE_ARG(uint4, p), VALUE_ARG(uint4, m),
+                         VALUE_ARG(uint4, t), VALUE_ARG(uint4, a), VALUE_ARG(uint4, d),
+                         VALUE_ARG(uint, atomOffset), VALUE_ARG(uint, chunk) KERNEL_INDEX_ARGS)
+{
+  const uint group = GROUP_ID();
+  const uint4 desc = group < m.x ? p : group < t.x ? m : group < a.x ? t : group < d.x ? a : d;
+  GLOBAL const float* data = group < m.x ? pairs : group < t.x ? mesh : group < d.x ? bonded : dipoles;
+  const uint start = group >= a.x && group < d.x ? atomOffset : 0u;
+  const uint block = group - desc.x;
+  const uint first = block * chunk;
+  reduceColumns(data, output, start + first*desc.z, desc.z, min(chunk, desc.y-first),
+                desc.w + block*2u*desc.z, LOCAL_ID(), LOCAL_SIZE(), true);
 }
 )CLC";
