@@ -1851,7 +1851,39 @@ TEST(TMMC_HYBRID, failed_crossing_reopens_a_link_in_a_fully_supported_chain)
   EXPECT_NE(matrix.bias.front(), matrix.bias.back());
 }
 
-TEST(TMMC_HYBRID, recovery_keeps_pushing_until_other_links_are_ready)
+TEST(TMMC_HYBRID, a_fresh_passage_restores_the_split_even_if_the_far_wall_is_unsupported)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_recovery_fresh_passage"));
+  auto p = makeParameters();
+  p.numberOfWindows = 1;
+  p.windowTestCycles = 10000;
+  p.automaticWindows = p.automaticEquilibration = true;
+  ParallelTMMC d(makeSwappingSystem(), {300.0}, p);
+  d.setup();
+  d.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  d.windowTravelTests.resize(1);
+  auto& test = d.windowTravelTests.front();
+  auto& m = d.systems.front().tmmc;
+  test.recoveryLink = 2uz;
+  std::ranges::fill(m.cmatrix, double3(100, 100, 100));
+  m.cmatrix.back().x = 0.0;
+  m.cmatrix[2] = double3(100, 150, 50);
+  std::ranges::fill(m.bias, 0.0);
+  std::fill(m.bias.begin() + 3, m.bias.end(), 6.7);
+  m.wangLandauHistogram[2] = 100;
+  d.updateSharedBias(100);
+  ASSERT_TRUE(test.recoveryLink);
+  EXPECT_NEAR(m.bias[3] - m.bias[2], 6.7, 1.e-12);
+  m.wangLandauHistogram[3] = 1;
+  d.updateSharedBias(200);
+  EXPECT_FALSE(test.recoveryLink);
+  EXPECT_FALSE(test.refining);
+  EXPECT_FALSE(test.biasHeld);
+  EXPECT_NEAR(m.bias[3] - m.bias[2], std::log(2.0), 1.e-12);
+  EXPECT_EQ(m.cmatrix[2].z, 50.0);
+}
+
+TEST(TMMC_HYBRID, recovery_without_fresh_passage_restores_the_split_at_handoff)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_recovery_handoff"));
   auto p = makeParameters();
@@ -2338,6 +2370,33 @@ TEST(TMMC_LOCAL_FUGACITY, production_uses_corrected_local_slopes_and_frozen_bias
   EXPECT_DOUBLE_EQ(m.localFugacityRatio.front(), 1.0);
   EXPECT_DOUBLE_EQ(m.localFugacityRatio.back(), 1.0);
   EXPECT_LT(m.localCMatrix.front().z, 100.0);
+}
+
+TEST(TMMC_HYBRID, neutral_six_bin_grid_keeps_a_short_final_vdw_interval)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_dense_endpoint"));
+  auto p = makeParameters();
+  p.numberOfWindows = 1;
+  ParallelTMMC d(makeSwappingSystem(0, true, 6), {300.0}, p);
+  d.setup();
+  d.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  auto& m = d.systems.front().tmmc;
+  ASSERT_EQ(m.lambdaGrid.size(), 6uz);
+  EXPECT_NEAR(m.lambdaGrid[4], lambdaForVDW(0.90), 1.e-12);
+  for (auto k : {0uz, 4uz, 4uz})
+  {
+    std::ranges::fill(m.cmatrix, double3(500, 0, 500));
+    for (auto j = k; j + 1uz < m.cmatrix.size(); j += 6uz)
+    {
+      m.cmatrix[j] = double3(500, 500, 0);
+      m.cmatrix[j + 1uz] = double3(0, 500, 500);
+    }
+    d.refineLambdaGrid(5000);
+    EXPECT_GE(m.lambdaGrid[4], lambdaForVDW(0.90) - 1.e-12);
+    EXPECT_LE(m.lambdaGrid[4], lambdaForVDW(0.95) + 1.e-12);
+    EXPECT_EQ(m.lambdaGrid.back(), 1.0);
+    for (auto i = 1uz; i < 6uz; ++i) EXPECT_GT(m.lambdaGrid[i], m.lambdaGrid[i - 1uz]);
+  }
 }
 
 TEST(TMMC_HYBRID, dense_lambda_bottleneck_outweighs_identical_dilute_bottleneck)

@@ -857,7 +857,16 @@ void ParallelTMMC::initializeWalkers(System templateSystem)
     const auto& component = templateSystem.components[templateSystem.tmmcComponent()];
     if (component.mc_moves_probabilities.getProbability(Move::Types::SwapCBMC) > 0.0)
       templateSystem.tmmc.directCBMC.resize(1uz);  // initialize() sizes it to each window.
-    if (optimizeLambda) initializeVDWProbeGrid(templateSystem);
+    if (optimizeLambda)
+    {
+      initializeVDWProbeGrid(templateSystem);
+      // Reserve a short final soft-core interval on the six-bin neutral
+      // chain. Keep the four earlier intervals evenly spaced in VDW coupling.
+      auto& grid = templateSystem.tmmc.lambdaGrid;
+      if (grid.size() == 6uz && vdwOnlyProbe(templateSystem))
+        for (std::size_t k = 1; k < 5uz; ++k)
+          grid[k] = lambdaForVDW(0.90 * static_cast<double>(k) / 4.0);
+    }
   }
 
   // the macrostate windows: windowBoundaries is a partition of [min, max]; each walker is then
@@ -1587,9 +1596,27 @@ bool ParallelTMMC::sampleEquilibration(System& system, RandomNumber& rng, std::s
     initializeMoments(m.localCMatrix, test->localSquares, test->localMaxUp, test->localMaxDown);
   const auto before = old < m.cmatrix.size() ? m.cmatrix[old] : double3{};
   const auto localBefore = old < m.localCMatrix.size() ? m.localCMatrix[old] : double3{};
+  const auto trialsBefore = primary && test->recoveryLink && old < m.lambdaAttempts.size()
+                                ? m.lambdaAttempts[old] : double3{};
   const bool attempted = performSamplingMove(system, rng, selected, fractional, block, false, primary);
   if (attempted && old < m.cmatrix.size())
   {
+    // The failed test cleared this checkpointed histogram. Only the primary
+    // can demonstrate passage or fresh attempts from both adjacent states.
+    if (primary && test->recoveryLink)
+    {
+      const auto j = *test->recoveryLink;
+      const auto now = m.chainIndex(system.numberOfIntegerMoleculesPerComponent[tracked],
+                                    system.components[tracked].lambdaGC.currentBin);
+      const auto trials = m.lambdaAttempts.empty() ? m.cmatrix[old] - before : m.lambdaAttempts[old] - trialsBefore;
+      if ((old == j && now == j + 1uz) || (old == j + 1uz && now == j))
+      {
+        ++m.wangLandauHistogram[old];
+        ++m.wangLandauHistogram[now];
+      }
+      else if ((old == j && trials.z > 0.0) || (old == j + 1uz && trials.x > 0.0))
+        ++m.wangLandauHistogram[old];
+    }
     auto add = [old](double3 delta, auto& squares, auto& up, auto& down)
     {
       up[old] = std::max(up[old], delta.z);
@@ -1706,8 +1733,7 @@ void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stag
           const auto offset = (m.minMacrostate - minMacrostate) * m.lambdaBinCount();
           auto reliable = [&](std::size_t j)
           {
-            // Keep the link open until updateSharedBias hands it to refinement,
-            // even if another link still lacks support after the minimum wait.
+            // The next pooled update closes the split after fresh passage.
             if (test.recoveryLink == j) return false;
             return t < previousSharedMass.size() && offset + j < previousSharedMass[t].size() &&
                    previousSharedMass[t][offset + j] >= reliableMass;
@@ -2511,8 +2537,18 @@ void ParallelTMMC::refineLambdaGrid(std::size_t completedCycles)
       const auto j = static_cast<std::size_t>(pos - cumulative.begin()) - 1uz;
       const double desired = static_cast<double>(j) + (target - cumulative[j]) / costs[j];
       shift[k] = std::clamp(0.5 * (desired - static_cast<double>(k)), -0.35, 0.35);
-      largest = std::max(largest, std::abs(shift[k]));
       const double x = reference.tmmc.coupling(k, delta);
+      if (vdwOnly && bins == 6uz && k + 2uz == bins)
+      {
+        // Constrain the actual interpolation fraction so the transferred
+        // bias and the new physical grid describe the same displacement.
+        const double current = Scaling::scalingVDW(x);
+        const double left = Scaling::scalingVDW(reference.tmmc.coupling(k - 1uz, delta));
+        const double lower = (0.90 - current) / (current - left);
+        const double upper = (0.95 - current) / (1.0 - current);
+        shift[k] = std::clamp(shift[k], std::clamp(lower, -0.35, 0.0), std::clamp(upper, 0.0, 0.35));
+      }
+      largest = std::max(largest, std::abs(shift[k]));
       const double y = reference.tmmc.coupling(shift[k] < 0 ? k - 1uz : k + 1uz, delta);
       const double fraction = std::abs(shift[k]);
       grid[k] = vdwOnly ? lambdaForVDW(std::lerp(Scaling::scalingVDW(x), Scaling::scalingVDW(y), fraction))
@@ -3518,7 +3554,8 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
           correct = completedCycles >= test.stabilityCycle + qualificationInterval &&
                     (accelerate || (checkCoverage && trials > 0.0));
         }
-        if (correct && !enterRefinement && few < 64.0 && many >= 64.0)
+        const bool reopened = test.recoveryLink == j;
+        if (correct && !enterRefinement && !reopened && few < 64.0 && many >= 64.0)
         {
           // The row totals count swap trials from the two endpoints.
           // Lift the less visited side without changing its internal slopes.
@@ -3555,8 +3592,19 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
         // Keep the split open while exploring. Both handoff paths require
         // bidirectional measurements. Restore the measured slope at the
         // reopened link before clearing the only counts that can repair it.
-        const bool reopened = test.recoveryLink == j;
-        if (reopened && !enterRefinement) continue;
+        if (reopened && !enterRefinement)
+        {
+          const auto& visits = m.wangLandauHistogram;
+          if (!link.supported() || visits[j] == 0.0 || visits[j + 1uz] == 0.0) continue;
+          // Do not wait for unrelated links. Restore this slope in full
+          // below, but keep the exploration counts and qualification gates.
+          test.recoveryLink.reset();
+          if (first + i < walkerJsons.size())
+          {
+            auto& recoveries = walkerJsons[first + i]["biasRecoveries"];
+            if (!recoveries.empty()) recoveries.back()["restoredCycle"] = completedCycles;
+          }
+        }
         const double current = m.bias[j + 1uz] - m.bias[j];
         double shift = 0.0;
         if (reopened || strength >= 2.0)
@@ -3777,6 +3825,58 @@ static std::vector<double> ceilingLogIncrements(std::span<const PooledLink> link
   return increments;
 }
 
+// A hard lambda hop can leave the final rows empty after a reset. Rejections
+// alone cannot establish a negligible tail. Require a previous full estimate
+// on this extension and two fresh estimates at the retained integer endpoint.
+static std::optional<std::size_t> blockedCeilingProposal(nlohmann::json& stats, std::span<const PooledLink> links,
+    std::size_t bins, std::size_t anchor, std::size_t floor, double delta, std::size_t cycle)
+{
+  const auto upper = links.size() / bins;
+  if (!stats.contains("ceilingUpdates") || stats.at("ceilingUpdates").empty() ||
+      !stats.contains("ceilingSafetyChecks") || stats.at("ceilingSafetyChecks").empty()) return std::nullopt;
+  const auto& extension = stats.at("ceilingUpdates").back();
+  const auto& prior = stats.at("ceilingSafetyChecks").back();
+  if (extension.at("maximum") != upper || extension.at("previous").get<std::size_t>() >= upper ||
+      prior.at("maximum") != upper || prior.at("cycle").get<std::size_t>() <= extension.at("cycle").get<std::size_t>() ||
+      prior.value("pooledEdge", 1.0) >= 1.e-8 || prior.value("estimatedTail", 1.0) >= 1.e-6 ||
+      !prior.value("wallReady", false) || prior.value("tailSupport", 0.0) < reliableMass ||
+      !(prior.value("estimatedTail", 0.0) > 0.0)) return std::nullopt;
+
+  const auto first = std::max({anchor + 3uz, floor, upper - std::min(upper, 2uz)});
+  for (auto n = first; n < upper; ++n)
+  {
+    const auto interval = links.subspan(n * bins, bins);
+    const auto gap = std::ranges::find_if(interval, [](const auto& link) { return !link.supported(); });
+    if (gap == interval.end()) continue;
+    // The fractional denominator is twice the directional attempt count.
+    const double trials = gap->forwardTotal / 2.0;
+    if (gap->up != 0.0 || gap->reverseTotal != 0.0 || trials < 10000.0) break;
+    const auto prefix = links.first(n * bins);
+    if (ceilingSupport(prefix, bins) < reliableMass) break;
+    auto increments = ceilingLogIncrements(prefix, bins);
+    for (auto& x : increments) x += delta;
+    const auto tail = std::span<const double>(increments).subspan(anchor);
+    const auto bound = estimateCeiling(anchor, n, n, std::array{tail}, 1.e-6);
+    // tailEstimate stays zero when the declining-tail test did not pass.
+    if (!bound || bound->boundaryProbability > 1.e-6 || !(bound->tailEstimate > 0.0 && bound->tailEstimate <= 1.e-6))
+      break;
+    const auto link = n * bins + static_cast<std::size_t>(gap - interval.begin());
+    auto& checks = stats["blockedCeilingChecks"];
+    const double retainedMass = std::min(prefix.back().up, prefix.back().down);
+    const bool confirmed = !checks.empty() && checks.back().at("maximum") == upper &&
+                           checks.back().at("link") == link &&
+                           checks.back().at("cycle").get<std::size_t>() + 5000uz == cycle &&
+                           trials > checks.back().at("trials").get<double>() &&
+                           retainedMass > checks.back().at("retainedMass").get<double>();
+    checks.push_back({{"cycle", cycle}, {"maximum", upper}, {"link", link}, {"trials", trials},
+                      {"proposal", n}, {"retainedMass", retainedMass}, {"retainedEdge", bound->boundaryProbability},
+                      {"estimatedTail", bound->tailEstimate}, {"confirmed", confirmed}});
+    if (confirmed) return n;
+    break;
+  }
+  return std::nullopt;
+}
+
 void ParallelTMMC::refineCeiling(std::size_t completedCycles)
 {
   const auto& scout = *nitrogenBETFillingCeiling;
@@ -3821,8 +3921,13 @@ void ParallelTMMC::refineCeiling(std::size_t completedCycles)
       unsafeCeilingChecks = 0uz;
       return;
     }
-    // After splitting, require fresh wall evidence, a negligible edge and
-    // a stricter bound on the retained edge and omitted tail in the single pool.
+    if (!fresh && hybridTM && denseScoutDone && bins > 1uz && mass == 0.0 && ceilingFloor < upper &&
+        completedCycles < numberOfEquilibrationCycles && numberOfEquilibrationCycles - completedCycles > windowTestCycles)
+    {
+      if (auto next = blockedCeilingProposal(stats, pooled, bins, anchor, ceilingFloor, delta, completedCycles))
+        resizeCeiling(*next, completedCycles);
+    }
+    // Normal checks require fresh evidence at the current upper edge.
     if (!fresh) return;
     auto slopes = ceilingLogIncrements(pooled, bins);
     for (auto& x : slopes) x += delta;
@@ -3956,6 +4061,43 @@ void ParallelTMMC::refineCeiling(std::size_t completedCycles)
   confirmCeilingProposal(proposed, completedCycles);
 }
 
+void ParallelTMMC::applyDenseCeilingScout(const NitrogenBETScoutPoint& probe, std::size_t start,
+                                          std::size_t completedCycles)
+{
+  const auto upper = maxMacrostate;
+  const auto& scout = *nitrogenBETFillingCeiling;
+  auto& stats = outputJson["output"]["tmmc"];
+  denseScoutDone = true;
+  // The peak of this scout includes its deliberately overfilled initial
+  // configuration. Only the relaxed plateau sets a safety margin.
+  const bool agreement = probe.converged && std::abs(probe.meanOccupancy - scout.meanOccupancy) <=
+                                                std::max(1.0, 0.02 * scout.meanOccupancy);
+  const auto& updates = stats["ceilingUpdates"];
+  // A higher, converged dense plateau can disprove the empty-start
+  // estimate without requiring the entire four-state extension. Retain
+  // at least half the extension and the larger scout fluctuation margin.
+  const bool partial = hybridTM && ceilingFinalized && !agreement && probe.converged &&
+                       probe.meanOccupancy > scout.meanOccupancy && ceilingFloor < upper && !updates.empty() &&
+                       updates.back().at("previous") == ceilingFloor && updates.back().at("maximum") == upper;
+  if (agreement || partial)
+  {
+    const auto margin = static_cast<std::size_t>(std::ceil(
+        probe.meanOccupancy + std::max(partial ? 3.0 : 0.0, 5.0 * probe.standardDeviation)));
+    if (partial) ceilingFloor += (upper - ceilingFloor + 1uz) / 2uz;
+    ceilingFloor = std::min(upper, std::max(ceilingFloor, margin));
+  }
+  else
+    ceilingFloor = upper;
+  stats["denseCeilingScout"] = {{"cycle", completedCycles},     {"start", start},
+                                {"mean", probe.meanOccupancy},  {"peak", probe.peakOccupancy},
+                                {"standardDeviation", probe.standardDeviation},
+                                {"converged", probe.converged}, {"agreement", agreement},
+                                {"partialRollback", partial && ceilingFloor < upper}, {"floor", ceilingFloor}};
+  // The pending proposals used the looser reversible-extension tolerances.
+  // Require two fresh checks when the dense scout raises the floor.
+  if (partial) previousCeilingProposal = 0uz;
+}
+
 void ParallelTMMC::confirmCeilingProposal(std::size_t proposed, std::size_t completedCycles)
 {
   const auto upper = maxMacrostate;
@@ -3965,7 +4107,6 @@ void ParallelTMMC::confirmCeilingProposal(std::size_t proposed, std::size_t comp
   if (next < upper && !denseScoutDone)
   {
     const auto& scout = *nitrogenBETFillingCeiling;
-    auto& stats = outputJson["output"]["tmmc"];
     // Relax a copy of a dense walker at P0 without any window or TMMC
     // weights. Start the scout at the decoupled endpoint.
     auto count = [](const System& s) { return s.numberOfIntegerMoleculesPerComponent[s.tmmcComponent()]; };
@@ -3983,19 +4124,8 @@ void ParallelTMMC::confirmCeilingProposal(std::size_t proposed, std::size_t comp
     dense.tmmc = TransitionMatrix{};
     const auto probe =
         scoutNitrogenBETOccupancy(std::move(dense), scout.saturationPressure, betScoutMaximumCycles, true, vaporRoot, optimizeLambda);
-    denseScoutDone = true;
-    // The peak of this scout includes its deliberately overfilled initial
-    // configuration. Only the relaxed plateau sets a safety margin.
-    const bool agreement = probe.converged && std::abs(probe.meanOccupancy - scout.meanOccupancy) <=
-                                                  std::max(1.0, 0.02 * scout.meanOccupancy);
-    ceilingFloor =
-        agreement ? std::min(upper, std::max(ceilingFloor, static_cast<std::size_t>(std::ceil(
-                                                               probe.meanOccupancy + 5.0 * probe.standardDeviation))))
-                  : upper;
-    stats["denseCeilingScout"] = {{"cycle", completedCycles},     {"start", count(source)},
-                                  {"mean", probe.meanOccupancy},  {"peak", probe.peakOccupancy},
-                                  {"converged", probe.converged}, {"agreement", agreement},
-                                  {"floor", ceilingFloor}};
+    applyDenseCeilingScout(probe, count(source), completedCycles);
+    if (!previousCeilingProposal) return;
   }
 
   if (next < upper)

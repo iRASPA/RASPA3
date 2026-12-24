@@ -475,6 +475,7 @@ export struct ParallelTMMC
   void prepareCeiling(const System& system);
   void applyCeilingScouts(const NitrogenBETScoutPoint& middle, const NitrogenBETScoutPoint& high);
   void refineCeiling(std::size_t completedCycles);
+  void applyDenseCeilingScout(const NitrogenBETScoutPoint& probe, std::size_t start, std::size_t completedCycles);
   void confirmCeilingProposal(std::size_t proposed, std::size_t completedCycles);
   void resizeCeiling(std::size_t upper, std::size_t completedCycles);
   void refineLambdaGrid(std::size_t completedCycles);

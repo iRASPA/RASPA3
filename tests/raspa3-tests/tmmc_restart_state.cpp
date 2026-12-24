@@ -554,6 +554,93 @@ TEST(TMMC_SHARED_BIAS, hybrid_ceiling_requires_reliable_tail_and_can_reverse_an_
   EXPECT_EQ(driver.unsafeCeilingChecks, 0uz);
 }
 
+TEST(TMMC_SHARED_BIAS, higher_dense_plateau_keeps_half_an_extension_and_requires_new_checks)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 1;
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.numberOfEquilibrationCycles = 1000000;
+  ParallelTMMC d(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
+  d.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  d.adaptiveCeiling = d.ceilingFinalized = true;
+  d.ceilingFloor = 16;
+  d.ceilingLimit = 25;
+  auto& scout = d.nitrogenBETFillingCeiling.emplace();
+  scout.meanOccupancy = 10.0;
+  scout.saturationPressure = d.referencePressure;
+  d.windowTravelTests.resize(1);
+  d.walkerJsons.resize(1);
+  auto& stats = d.outputJson["output"]["tmmc"];
+  stats["ceilingUpdates"].push_back({{"previous", 16}, {"maximum", 20}, {"cycle", 10000}});
+  d.previousCeilingProposal = 16;
+  NitrogenBETScoutPoint dense;
+  dense.converged = true;
+  dense.meanOccupancy = 13.94;
+  dense.standardDeviation = 0.6;
+  d.applyDenseCeilingScout(dense, 19, 20000);
+  ASSERT_TRUE(d.denseScoutDone);
+  EXPECT_EQ(stats.at("denseCeilingScout").at("partialRollback"), true);
+  EXPECT_EQ(d.ceilingFloor, 18uz);
+  EXPECT_EQ(d.previousCeilingProposal, 0uz);
+  d.windowTravelTests.front().refining = true;
+  for (auto cycle : {25000uz, 30000uz})
+  {
+    std::ranges::fill(d.systems.front().tmmc.cmatrix, double3(1000, 1000, 100) * static_cast<double>(cycle / 5000uz));
+    d.refineCeiling(cycle);
+    EXPECT_EQ(d.maxMacrostate, cycle == 25000uz ? 20uz : 18uz);
+  }
+}
+
+TEST(TMMC_SHARED_BIAS, blocked_fractional_extension_needs_fresh_supported_retained_tail)
+{
+  ParallelTMMCParameters p;
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.numberOfWindows = 1;
+  p.numberOfEquilibrationCycles = 1000000;
+  ParallelTMMC d(makeSystem(Move::Types::SwapCBCFCMC), {300.0}, p);
+  d.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  d.adaptiveCeiling = d.ceilingFinalized = d.denseScoutDone = true;
+  d.ceilingFloor = 18;
+  d.ceilingLimit = 25;
+  auto& scout = d.nitrogenBETFillingCeiling.emplace();
+  scout.meanOccupancy = 12.0;
+  scout.saturationPressure = d.referencePressure;
+  d.windowTravelTests.resize(1);
+  d.walkerJsons.resize(1);
+  auto& stats = d.outputJson["output"]["tmmc"];
+  stats["ceilingUpdates"].push_back({{"previous", 16}, {"maximum", 20}, {"cycle", 10000}});
+  auto& m = d.systems.front().tmmc;
+  const auto bins = m.lambdaBinCount();
+  const auto gap = 18uz * bins + bins - 2uz;
+  auto sample = [&](std::size_t cycle, double ratio, double scale)
+  {
+    m.lambdaAttempts.assign(m.cmatrix.size(), double3{});
+    std::ranges::fill(m.cmatrix, double3{});
+    for (auto j = 0uz; j <= gap; ++j)
+    {
+      m.lambdaAttempts[j] = double3(10000, 0, 10000) * scale;
+      m.cmatrix[j] = double3(100, 0, 100 * ratio) * scale;
+    }
+    m.cmatrix[gap].z = 0.0;
+    d.refineCeiling(cycle);
+  };
+  sample(20000, 0.9, 2.0);  // A hard rejection alone is not tail evidence.
+  EXPECT_FALSE(stats.contains("blockedCeilingChecks"));
+  stats["ceilingSafetyChecks"].push_back({{"cycle", 15000}, {"maximum", 20}, {"tailSupport", 100.0}, {"wallReady", true},
+                                          {"pooledEdge", 1.e-10}, {"estimatedTail", 1.e-11}});
+  sample(25000, 1.0, 3.0);  // A flat retained distribution vetoes the old estimate.
+  EXPECT_FALSE(stats.contains("blockedCeilingChecks"));
+  sample(30000, 0.9, 4.0);
+  ASSERT_EQ(stats.at("blockedCeilingChecks").size(), 1uz);
+  sample(35000, 0.9, 4.0);
+  ASSERT_EQ(d.maxMacrostate, 20uz);
+  sample(40000, 0.9, 5.0);
+  EXPECT_EQ(d.maxMacrostate, 18uz);
+  EXPECT_EQ(d.ceilingFloor, 18uz);
+  EXPECT_EQ(d.systems.front().tmmc.maxMacrostate, 18uz);
+  EXPECT_FALSE(d.windowTravelTests.front().passed);
+}
+
 TEST(TMMC_RESTART_STATE, adaptive_ceiling_rechecks_the_lambda_chain_across_a_checkpoint)
 {
   ParallelTMMCParameters parameters;

@@ -296,13 +296,16 @@ entire fractional chain. Initialization counts are discarded in both methods.
    checks and starts with zero crossings. If a test ends without any
    crossings and time remains for recovery, the driver reopens the link
    with the largest adjacent log visit difference (one added to each count).
-   Exploration continues across that link for at least 10,000 cycles and
-   until all links have sufficient support for refinement. The driver caps the exploration clock at
+   When the primary walker crosses that link or attempts it in both
+   directions, the next shared update with a bidirectional estimate
+   restores its measured slope even if another link still lacks support.
+   The driver caps the exploration clock at
    `256S`. The same per-interval limit applies during recovery. Before
-   clearing the exploration counts, the driver restores the reopened
-   link's bias increment from the measured forward and reverse rates.
+   clearing the exploration counts at handoff, the driver restores any
+   link still open from the measured forward and reverse rates.
    Fresh refinement samples must still pass the usual stability checks.
    `biasRecoveries.reopenedLink` gives the zero-based local chain link.
+   `biasRecoveries.restoredCycle` records early restoration during exploration.
    `windowTravel[].crossingTestExtensions` records each deadline change,
    including the number of crossings and the old and new cycle budgets.
 
@@ -340,7 +343,7 @@ The Wang–Landau target has no role in HybridTM qualification.
 For links with effective support below 16, HybridTM bounds the provisional
 slope target to ±16 log units and limits each update to one log unit.
 A reopened crossing-test link receives the bounded target in one step
-at handoff. On entering refinement the driver also clamps each weak
+when it closes. On entering refinement the driver also clamps each weak
 link's actual bias increment to ±16, even if its support is below two
 and it received no update. Reliable links retain their measured slopes.
 
@@ -857,9 +860,26 @@ equilibration limit and one initial crossing-test interval. A late unsafe
 wall still prevents production. The safety checks record `wallStable`,
 `timeForGrowth` and `reversible`.
 
-Before the first contraction based on transition counts a separate unconstrained saturation scout
-relaxes a copy of a dense walker. It must converge and agree with the
-empty-start mean within 2% or one molecule, whichever is larger.
+Before the first contraction based on transition counts, a separate
+unconstrained saturation scout relaxes a copy of a dense walker. Agreement
+requires convergence within 2% or one molecule of the empty-start mean,
+whichever is larger. A higher converged plateau outside that tolerance
+can still permit partial rollback of a single HybridTM extension after
+subdivision. The driver retains at least half the extension and at least
+three molecules or five standard deviations above the dense mean, whichever
+is larger. It requires two new checks under the stricter contraction limits.
+The JSON field `denseCeilingScout.partialRollback` records this allowance.
+
+If a fractional link becomes impassable after a statistics reset, HybridTM
+can remove up to two molecules from the latest extension, subject to the
+same floor. A previous fully supported estimate at the extended ceiling
+must have shown a negligible tail. The blocked link needs at least 10,000
+forward attempts with zero acceptance weight and no reverse attempts.
+Two checks 5,000 cycles apart must show fresh attempts and retained endpoint
+mass, a supported declining tail, and both retained edge probability and
+estimated omitted mass at most \f$10^{-6}\f$. `blockedCeilingChecks`
+records these measurements. A rejected move alone cannot justify contraction.
+
 The driver moves windows inward from the upper end, preserving two
 shared increments and the walker count. To fit a lowered wall it removes
 excess unlinked molecules from the equilibration configuration, reserving
@@ -1025,8 +1045,12 @@ use this grid for argon. A probe with bond dipoles needs the Coulomb
 part of the path even when every site has zero charge. Its moments
 follow the physical λ value of each bin when the driver adjusts the grid.
 Set `TMMCOptimizeLambda` to false to keep a uniform λ grid throughout the run.
-ParallelTMMC occupancy scouts use the same initial physical grid, with
-ordinary grand-canonical λ sampling and no transition-matrix weights.
+ParallelTMMC occupancy scouts use ordinary grand-canonical λ sampling
+with no transition-matrix weights. They retain uniform spacing in van
+der Waals coupling for optimized neutral probes. With six bins the main
+TMMC run starts those probes at couplings 0, 0.225, 0.45, 0.675, 0.90
+and 1. Grid refinement keeps the penultimate coupling between 0.90 and
+0.95 to limit the final step into the fully coupled state.
 
 For ParallelTMMC, `"NumberOfLambdaBins": "auto"` selects the grid before
 the BET scouts. An integer-only run uses one bin. A rigid single-site
