@@ -284,10 +284,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MCMoveStatis
                                          location.line(), location.file_name()));
   }
   // Older fixed-size arrays end before the newly appended moves.
-  const std::size_t numberOfMoves = versionNumber < 2 ? Move::countBeforeFractionalReinsertion
-                                  : versionNumber == 2 ? Move::countBeforeFractionalIdentityExchange
-                                                       : std::to_underlying(Move::Types::Count);
-  if (versionNumber < 3) p = MCMoveStatistics{};
+  const std::size_t numberOfMoves = versionNumber < 2 ? Move::countBeforeFractionalReinsertion : p.stats.size();
+  if (versionNumber < 2) p = MCMoveStatistics{};
   for (auto& stat : p.stats | std::views::take(numberOfMoves)) archive >> stat;
   for (SubMoveStatistics& sub : p.subMoves | std::views::take(numberOfMoves))
   {

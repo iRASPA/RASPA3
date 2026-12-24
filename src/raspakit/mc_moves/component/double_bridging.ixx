@@ -36,7 +36,7 @@ export namespace MC_Moves
  * bridges (solution-count ratio and closure-Jacobian ratio, see mc_moves_bridging_common) and the
  * ratio of the partner-selection probabilities summed over the two ways to initiate the move.
  *
- * Only whole (non-fractional) molecules take part. Polarization is not supported.
+ * Only whole (non-fractional) molecules take part. Polarization requires bond dipoles.
  *
  * \param random Random number generator instance.
  * \param system The simulation system.

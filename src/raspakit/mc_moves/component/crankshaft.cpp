@@ -18,7 +18,7 @@ import system;
 import running_energy;
 import interactions_framework_molecule;
 import interactions_intermolecular;
-import interactions_ewald;
+import mc_moves_electrostatics;
 import interactions_external_field;
 import mc_moves_move_types;
 import mc_moves_cputime;
@@ -29,11 +29,8 @@ std::optional<RunningEnergy> MC_Moves::crankshaftMove(RandomNumber &random, Syst
   Move::Types move = Move::Types::Crankshaft;
   Component &component = system.components[selectedComponent];
 
-  // Restriction: the polarization energy update is not implemented. Molecules without a valid
-  // crankshaft unit (fully rigid molecules, diatomics, too-small chains) cannot use this move.
-  // Neither condition changes during a simulation, so the attempts are not counted as trials.
   const std::vector<Component::CrankshaftUnit> &crankshaftUnits = component.crankshaftUnits();
-  if (crankshaftUnits.empty() || system.forceField.computePolarization)
+  if (crankshaftUnits.empty() || (system.forceField.computePolarization && !system.hasBondDipoles()))
   {
     return std::nullopt;
   }
@@ -135,14 +132,8 @@ std::optional<RunningEnergy> MC_Moves::crankshaftMove(RandomNumber &random, Syst
   if (system.crossLinkedMoleculeOverlaps(selectedComponent, selectedMolecule, trialAtoms)) return std::nullopt;
 
   // Compute Ewald energy contribution
-  RunningEnergy ewaldFourierEnergy =
-      timed(system, component, move, Move::Timing::Ewald,
-            [&]
-            {
-              return Interactions::energyDifferenceEwaldFourierMovedAtoms(
-                  system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik,
-                  system.forceField, system.simulationBox, system.components, trialAtoms, molecule_atoms, rotatedAtoms);
-            });
+  ElectrostaticTrial electrostatics;
+  const auto correction = electrostatics.displace(system, component, move, trialAtoms, molecule_atoms, rotatedAtoms);
 
   // Intramolecular energy contribution: bond lengths are invariant under the crankshaft rotation,
   // but the bend angles and torsions at the junctions and the intramolecular non-bonded energy
@@ -152,7 +143,7 @@ std::optional<RunningEnergy> MC_Moves::crankshaftMove(RandomNumber &random, Syst
 
   // Calculate the total energy difference
   RunningEnergy energyDifference =
-      externalFieldMolecule.value() + frameworkMolecule.value() + interMolecule.value() + ewaldFourierEnergy +
+      externalFieldMolecule.value() + frameworkMolecule.value() + interMolecule.value() + correction +
       internalDifference + system.crossLinkEnergyDifference(selectedComponent, selectedMolecule, trialAtoms, molecule_atoms);
 
   component.mc_moves_statistics.addConstructed(move, channel);
@@ -162,7 +153,7 @@ std::optional<RunningEnergy> MC_Moves::crankshaftMove(RandomNumber &random, Syst
   {
     component.mc_moves_statistics.addAccepted(move, channel);
 
-    Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
+    electrostatics.accept(system);
 
     std::copy(trialAtoms.cbegin(), trialAtoms.cend(), molecule_atoms.begin());
     system.cellListAtomsMoved(molecule_atoms);

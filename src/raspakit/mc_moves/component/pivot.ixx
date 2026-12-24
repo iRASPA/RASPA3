@@ -34,8 +34,8 @@ export namespace MC_Moves
  * molecules, for which full-chain reinsertion becomes ineffective with increasing
  * chain length. Rigid fragments and rings lying entirely on one side of the pivot
  * bond rotate rigidly, which preserves their internal geometry exactly. Molecules
- * without any valid pivot bond (fully rigid molecules, pure rings, diatomics) and
- * simulations with polarization are not supported and lead to rejection.
+ * without any valid pivot bond (fully rigid molecules, pure rings, diatomics) are skipped.
+ * Polarization is supported for systems with bond dipoles.
  *
  * @param random Random number generator instance.
  * @param system The current state of the simulation system.

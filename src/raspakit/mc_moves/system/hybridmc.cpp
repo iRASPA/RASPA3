@@ -42,7 +42,8 @@ struct HybridMCEngine
   ForceEngine engine;
   const System* owner{nullptr};
   std::size_t numberOfAtoms{0};
-  std::size_t numberOfMolecules{0};
+  // A change of species can change the dipole topology even at fixed molecule and atom counts.
+  std::vector<std::size_t> composition;
   /// The Verlet skin the engine was built with (clamped to the box of that moment, see 'settingsFor').
   double verletSkin{0.0};
 
@@ -73,7 +74,7 @@ HybridMCEngine* hybridMCEngine(System& system)
 {
   if (!system.hybridMCUseForceEngine || system.numberOfHybridMCSteps == 0) return nullptr;
   // the engine knows the force field only: the MBX gradients come with the exact path
-  if (system.usesMBX()) return nullptr;
+  if (system.usesMBX() || system.framework) return nullptr;
   std::string reason;
   if (!ForceEngine::supports(system, reason))
   {
@@ -94,7 +95,7 @@ HybridMCEngine* hybridMCEngine(System& system)
   }
   const std::size_t numberOfAtoms = system.spanOfMoleculeAtoms().size();
   if (!holder->engine.initialized() || holder->owner != &system || holder->numberOfAtoms != numberOfAtoms ||
-      holder->numberOfMolecules != system.moleculeData.size())
+      holder->composition != system.numberOfMoleculesPerComponent)
   {
     try
     {
@@ -110,7 +111,7 @@ HybridMCEngine* hybridMCEngine(System& system)
     }
     holder->owner = &system;
     holder->numberOfAtoms = numberOfAtoms;
-    holder->numberOfMolecules = system.moleculeData.size();
+    holder->composition = system.numberOfMoleculesPerComponent;
   }
   return holder.get();
 }
@@ -168,9 +169,8 @@ std::optional<RunningEnergy> hybridMCMoveWithEngine(RandomNumber& random, System
   std::optional<Thermostat> savedThermostat = std::exchange(system.thermostat, std::nullopt);
   system.timeStep = dt;
 
-  // The acceptance uses the exact Hamiltonian. This path never sees a framework, an external field or
-  // polarization (ForceEngine::supports), but U_old is still taken from a full recomputation so a drifted
-  // running energy cannot leak into the Metropolis test.
+  // Recompute the exact Hamiltonian, including induction, at both endpoints even
+  // when the trajectory uses mesh forces or mixed precision.
   const std::chrono::steady_clock::time_point time_old_energy = std::chrono::steady_clock::now();
   const RunningEnergy oldEnergy = system.computeTotalEnergies();
   // 'computeTotalEnergies' refreshes the stored Ewald structure factors and the electric field for the configuration
@@ -216,14 +216,25 @@ std::optional<RunningEnergy> hybridMCMoveWithEngine(RandomNumber& random, System
   system.mc_moves_statistics.addConstructed(move);
   system.thermostat = std::move(savedThermostat);
 
-  if (trajectoryEndsInRefusedConfiguration(system, system.moleculeData, atomData))
+  const auto restoreSavedConfiguration = [&]
   {
     std::copy(savedAtoms.begin(), savedAtoms.end(), atomData.begin());
     std::copy(savedDynamics.begin(), savedDynamics.end(), dynamicsData.begin());
     std::copy(savedGroups.begin(), savedGroups.end(), groupDataSpan.begin());
     system.moleculeData = savedMolecules;
     system.storedEik = savedStoredEik;
+    system.mobileFrameworkFieldEik.clear();
+    if (system.forceField.computePolarization)
+    {
+      std::copy(savedElectricField.begin(), savedElectricField.end(), system.spanOfMoleculeElectricField().begin());
+    }
     system.timeStep = savedTimeStep;
+    // the molecule cell list was rebuilt by 'computeTotalEnergies' for the rejected trial positions
+    system.invalidateCellList();
+  };
+  if (trajectoryEndsInRefusedConfiguration(system, system.moleculeData, atomData))
+  {
+    restoreSavedConfiguration();
     return std::nullopt;
   }
 
@@ -231,7 +242,16 @@ std::optional<RunningEnergy> hybridMCMoveWithEngine(RandomNumber& random, System
   // the exact energy of the new configuration (this also refreshes the stored Ewald structure factors)
   const std::chrono::steady_clock::time_point time_energy = std::chrono::steady_clock::now();
   bool overlap = false;
-  RunningEnergy finalEnergy = system.computeTotalEnergies(&overlap);
+  RunningEnergy finalEnergy;
+  try
+  {
+    finalEnergy = system.computeTotalEnergies(&overlap);
+  }
+  catch (...)
+  {
+    restoreSavedConfiguration();
+    throw;
+  }
   system.mc_moves_cputime[move][Move::Timing::Energy] += (std::chrono::steady_clock::now() - time_energy);
   const double deltaH = (finalEnergy.potentialEnergy() + finalKinetic) - (oldEnergy.potentialEnergy() + initialKinetic);
 
@@ -256,19 +276,7 @@ std::optional<RunningEnergy> hybridMCMoveWithEngine(RandomNumber& random, System
     return finalEnergy;
   }
 
-  // rejected: the old configuration (the engine notices the displacement at its next evaluation)
-  std::copy(savedAtoms.begin(), savedAtoms.end(), atomData.begin());
-  std::copy(savedDynamics.begin(), savedDynamics.end(), dynamicsData.begin());
-  std::copy(savedGroups.begin(), savedGroups.end(), groupDataSpan.begin());
-  system.moleculeData = savedMolecules;
-  system.storedEik = savedStoredEik;
-  if (system.forceField.computePolarization)
-  {
-    std::copy(savedElectricField.begin(), savedElectricField.end(), system.spanOfMoleculeElectricField().begin());
-  }
-  system.timeStep = savedTimeStep;
-  // the molecule cell list was rebuilt by 'computeTotalEnergies' for the rejected trial positions
-  system.invalidateCellList();
+  restoreSavedConfiguration();
   return std::nullopt;
 }
 }  // namespace
@@ -392,11 +400,9 @@ std::optional<RunningEnergy> MC_Moves::hybridMCMove(RandomNumber& random, System
   // get Timestep from the max change
   double dt = system.mc_moves_statistics.getMaxChange(move);
 
-  // The acceptance uses the exact Hamiltonian. The MD gradient routines carry the pair, Ewald, bonded, cross-link and
-  // polymer-link terms only (no external field, no polarization); a trajectory driven by those forces is still a
-  // time-reversible, volume-preserving proposal, so the Metropolis test on the exact energies samples the full
-  // Boltzmann distribution. 'computeTotalEnergies' also refreshes the stored Ewald structure factors and the
-  // electric field for the configuration it evaluates; the current ones are saved for the rejection path.
+  // The Ewald gradient includes bond-dipole induction. The exact endpoint evaluation
+  // also includes terms omitted from the proposal forces, such as external fields.
+  // Save the refreshed structure factors and fields for the rejection path.
   time_begin = std::chrono::steady_clock::now();
   const RunningEnergy oldEnergy = system.computeTotalEnergies();
   const EwaldStructureFactor savedStoredEik(system.storedEik);
@@ -500,6 +506,7 @@ std::optional<RunningEnergy> MC_Moves::hybridMCMove(RandomNumber& random, System
       std::copy(savedFrameworkDynamics.begin(), savedFrameworkDynamics.end(), frameworkDynamicsData.begin());
     }
     system.storedEik = savedStoredEik;
+    system.mobileFrameworkFieldEik.clear();
     if (system.forceField.computePolarization)
     {
       std::copy(savedElectricField.begin(), savedElectricField.end(), system.spanOfMoleculeElectricField().begin());

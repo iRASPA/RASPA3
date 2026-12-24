@@ -17,6 +17,7 @@ import running_energy;
 import interactions_framework_molecule;
 import interactions_intermolecular;
 import interactions_ewald;
+import mc_moves_electrostatics;
 import interactions_external_field;
 import mc_moves_move_types;
 import mc_moves_cputime;
@@ -29,15 +30,12 @@ std::optional<RunningEnergy> MC_Moves::doubleBridgingMove(RandomNumber& random, 
   Move::Types move = Move::Types::DoubleBridging;
   Component& component = system.components[selectedComponent];
 
-  // Restrictions: the polarization energy update is not implemented; molecules without a valid site
-  // cannot bridge; only whole molecules take part (the exchanged tails must carry the same scaling),
-  // so at least two integer molecules are needed. None of these change with the configuration, so
-  // the attempts are not counted as trials.
+  // The exchanged tails must carry the same scaling. Only whole molecules take part.
   const Component::BridgingTopology& topology = component.bridgingTopology();
   const std::size_t numberOfFractional = system.numberOfFractionalMoleculesPerComponent[selectedComponent];
   const std::size_t numberOfMolecules = system.numberOfMoleculesPerComponent[selectedComponent];
-  if (topology.sites.empty() || system.forceField.computePolarization || numberOfMolecules < numberOfFractional + 2 ||
-      selectedMolecule < numberOfFractional)
+  if (topology.sites.empty() || numberOfMolecules < numberOfFractional + 2 || selectedMolecule < numberOfFractional ||
+      (system.forceField.computePolarization && !system.hasBondDipoles()))
   {
     return std::nullopt;
   }
@@ -235,15 +233,15 @@ std::optional<RunningEnergy> MC_Moves::doubleBridgingMove(RandomNumber& random, 
   // the stored atoms.
   std::vector<Atom> allNew = trialI;
   allNew.insert(allNew.end(), trialJ.begin(), trialJ.end());
-  std::vector<Atom> storedOld(atomsI.begin(), atomsI.end());
-  storedOld.insert(storedOld.end(), atomsJ.begin(), atomsJ.end());
+  std::vector<Atom> allOld = oldI;
+  allOld.insert(allOld.end(), oldJ.begin(), oldJ.end());
   std::optional<RunningEnergy> externalFieldMolecule =
       timed(system, component, move, Move::Timing::ExternalFieldMolecule,
             [&]
             {
               return Interactions::computeExternalFieldEnergyDifference(
                   system.hasExternalField, system.forceField, system.simulationBox,
-                  system.externalFieldInterpolationGrid, allNew, storedOld);
+                  system.externalFieldInterpolationGrid, allNew, allOld);
             });
   if (!externalFieldMolecule.has_value()) return std::nullopt;
 
@@ -286,19 +284,11 @@ std::optional<RunningEnergy> MC_Moves::doubleBridgingMove(RandomNumber& random, 
             });
   if (!interMolecule.has_value()) return std::nullopt;
 
-  // Ewald: the Fourier sum only sees the trimer displacements (the exchanged tails contribute
-  // identical terms on both sides), but the intramolecular exclusion terms change with the chain
-  // membership, so both chains are passed in full (the lattice shift of the partner drops out of the sum).
-  std::vector<Atom> allOld = oldI;
-  allOld.insert(allOld.end(), oldJ.begin(), oldJ.end());
-  RunningEnergy ewaldFourierEnergy =
-      timed(system, component, move, Move::Timing::Ewald,
-            [&]
-            {
-              return Interactions::energyDifferenceEwaldFourier(system.eik_x, system.eik_y, system.eik_z, system.eik_xy,
-                                                                system.storedEik, system.trialEik, system.forceField,
-                                                                system.simulationBox, system.components, allNew, allOld);
-            });
+  // Update both chains together. Tail exchange changes intramolecular exclusions and
+  // dipoles crossing a seam even when the endpoint charges have not moved.
+  const auto movedIndices = Interactions::movedAtomIndices(allNew, allOld);
+  ElectrostaticTrial electrostatics;
+  const auto correction = electrostatics.displace(system, component, move, allNew, allOld, movedIndices);
 
   // Intramolecular: bonded terms across the seams and the intramolecular non-bonded terms of the
   // relabelled chains. Recomputing all internal terms of both chains keeps the bookkeeping exact.
@@ -309,7 +299,7 @@ std::optional<RunningEnergy> MC_Moves::doubleBridgingMove(RandomNumber& random, 
 
   // Tail corrections cancel exactly: the multiset of pseudo-atom types in the box is unchanged.
   RunningEnergy energyDifference = externalFieldMolecule.value() + frameworkMolecule.value() + interMolecule.value() +
-                                   ewaldFourierEnergy + internalDifference;
+                                   correction + internalDifference;
 
   component.mc_moves_statistics.addConstructed(move);
 
@@ -318,8 +308,6 @@ std::optional<RunningEnergy> MC_Moves::doubleBridgingMove(RandomNumber& random, 
   if (random.uniform() < MC_Moves::boundedExp(logAcceptance))
   {
     component.mc_moves_statistics.addAccepted(move);
-
-    Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
 
     std::copy(trialI.cbegin(), trialI.cend(), atomsI.begin());
     std::copy(trialJ.cbegin(), trialJ.cend(), atomsJ.begin());
@@ -344,6 +332,8 @@ std::optional<RunningEnergy> MC_Moves::doubleBridgingMove(RandomNumber& random, 
     system.moleculeData[system.moleculeIndexOfComponent(selectedComponent, partnerMolecule)].centerOfMassPosition =
         component.computeCenterOfMass(atomsJ);
 
+    // exchangeAtomTags also swaps the stored fields. The trial already uses the new slots.
+    electrostatics.accept(system);
     return energyDifference;
   }
   return std::nullopt;

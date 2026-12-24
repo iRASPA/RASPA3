@@ -16,11 +16,7 @@ import randomnumbers;
 import system;
 import running_energy;
 import forcefield;
-import interactions_framework_molecule;
-import interactions_intermolecular;
-import interactions_ewald;
-import interactions_external_field;
-import interactions_polarization;
+import mc_moves_electrostatics;
 import mc_moves_move_types;
 import mc_moves_cputime;
 
@@ -126,10 +122,6 @@ std::optional<RunningEnergy> MC_Moves::reptationMove(RandomNumber &random, Syste
 
   std::span<const Atom> newMolecule = std::span(growData->atoms.begin(), growData->atoms.end());
 
-  std::vector<Atom> old_molecule = std::vector(molecule_atoms.begin(), molecule_atoms.end());
-  std::vector<double3> old_electric_field = std::vector<double3>(old_molecule.size());
-  std::vector<double3> new_electric_field = std::vector<double3>(old_molecule.size());
-
   component.mc_moves_statistics.addConstructed(move);
   component.mc_moves_statistics.addSubConstructed(move, direction);
 
@@ -143,51 +135,8 @@ std::optional<RunningEnergy> MC_Moves::reptationMove(RandomNumber &random, Syste
                   {.firstBead = CBMC::FirstBeadScheme::AlreadyPlaced, .beadsAlreadyPlaced = placedForRetrace});
             });
 
-  // Compute the energy difference in the Fourier space due to Ewald summation. The relabeling of
-  // the surviving units does not change the structure factors (identical types and charges per
-  // slot), so the difference stems from the vacated and the grown unit only.
-  RunningEnergy energyFourierDifference =
-      timed(system, component, move, Move::Timing::Ewald,
-            [&]
-            {
-              return Interactions::energyDifferenceEwaldFourier(system.eik_x, system.eik_y, system.eik_z, system.eik_xy,
-                                                                system.storedEik, system.trialEik, system.forceField,
-                                                                system.simulationBox, system.components, newMolecule, molecule_atoms);
-            });
-
-  std::vector<double3> electricFieldNeighborDelta;
-  RunningEnergy polarizationDifference;
-  if (system.forceField.computePolarization)
-  {
-    Interactions::computeFrameworkMoleculeElectricFieldDifference(system.forceField, system.simulationBox,
-                                                                  system.spanOfFrameworkAtoms(), new_electric_field,
-                                                                  old_electric_field, growData->atoms, old_molecule);
-
-    Interactions::computeEwaldFourierElectricFieldDifference(
-        system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik, system.storedEik,
-        system.trialEik, system.forceField, system.simulationBox, new_electric_field, old_electric_field,
-        growData->atoms, old_molecule);
-
-    // Molecule-molecule polarization (inter-molecular energy already handled via CBMC; discard returned energy).
-    if (!system.forceField.omitInterPolarization)
-    {
-      electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
-      [[maybe_unused]] std::optional<RunningEnergy> interPolarizationEnergy =
-          Interactions::computeInterMolecularPolarizationElectricFieldDifference(
-              system.forceField, system.simulationBox, electricFieldNeighborDelta, new_electric_field,
-              old_electric_field, system.spanOfMoleculeAtoms(), growData->atoms, old_molecule);
-    }
-
-    polarizationDifference = Interactions::computePolarizationEnergyDifference(
-        system.forceField, new_electric_field, old_electric_field, growData->atoms, old_molecule);
-
-    if (!system.forceField.omitInterPolarization)
-    {
-      polarizationDifference += Interactions::computePolarizationEnergyNeighborDifference(
-          system.forceField, system.spanOfMoleculeElectricField(), electricFieldNeighborDelta,
-          system.spanOfMoleculeAtoms());
-    }
-  }
+  ElectrostaticTrial electrostatics;
+  const auto correction = electrostatics.displace(system, component, move, newMolecule, molecule_atoms);
 
   // The grow and retrace plans belong to opposite chain ends and may partition the bonded terms
   // differently between the base samplers and the Rosenbluth weights (a branched unit grows its
@@ -204,7 +153,7 @@ std::optional<RunningEnergy> MC_Moves::reptationMove(RandomNumber &random, Syste
 
   // Metropolis acceptance with the configurational-bias weight ratio evaluated in log space.
   double logAcceptance =
-      -system.beta * (energyFourierDifference.potentialEnergy() + polarizationDifference.potentialEnergy()) +
+      -system.beta * correction.potentialEnergy() +
       growData->logRosenbluthWeight - retraceData.logRosenbluthWeight + logBaseNormalizationCorrection;
 
   if (random.uniform() < MC_Moves::boundedExp(logAcceptance))
@@ -212,7 +161,6 @@ std::optional<RunningEnergy> MC_Moves::reptationMove(RandomNumber &random, Syste
     component.mc_moves_statistics.addAccepted(move);
     component.mc_moves_statistics.addSubAccepted(move, direction);
 
-    Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
     std::copy(newMolecule.begin(), newMolecule.end(), molecule_atoms.begin());
     // The surviving units did not move: the chain was relabelled around them, so their atoms now sit one unit
     // closer to the vacated end, and the atoms of the vacated unit were placed anew in the slots of the arriving
@@ -237,20 +185,8 @@ std::optional<RunningEnergy> MC_Moves::reptationMove(RandomNumber &random, Syste
     }
     system.cellListAtomsMoved(molecule_atoms);
 
-    if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
-    {
-      std::span<double3> storedElectricField = system.spanOfMoleculeElectricField();
-      for (std::size_t i = 0; i < storedElectricField.size(); ++i)
-      {
-        storedElectricField[i] += electricFieldNeighborDelta[i];
-      }
-    }
-
-    if (system.forceField.computePolarization)
-    {
-      std::span<double3> electricFieldMolecule = system.spanElectricFieldOld(selectedComponent, selectedMolecule);
-      std::copy(new_electric_field.begin(), new_electric_field.end(), electricFieldMolecule.begin());
-    }
+    // The trial fields already follow the new slots after the tag exchange.
+    electrostatics.accept(system);
 
     // the grown record carries the new orientation; the position of the molecule in the atom array is unchanged
     // and is not part of a grow result
@@ -259,7 +195,7 @@ std::optional<RunningEnergy> MC_Moves::reptationMove(RandomNumber &random, Syste
     molecule.atomIndex = atomIndex;
     molecule.centerOfMassPosition = component.computeCenterOfMass(molecule_atoms);
 
-    return (growData->energies - retraceData.energies) + energyFourierDifference + polarizationDifference;
+    return (growData->energies - retraceData.energies) + correction;
   }
 
   return std::nullopt;

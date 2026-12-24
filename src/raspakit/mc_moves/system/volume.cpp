@@ -113,6 +113,7 @@ void MC_Moves::restoreVolumeState(System& system, const SavedVolumeState& saved)
   std::copy(saved.atoms.begin(), saved.atoms.end(), system.spanOfMoleculeAtoms().begin());
   system.storedEik = saved.storedEik;
   system.fixedFrameworkStoredEik = saved.fixedFrameworkStoredEik;
+  system.mobileFrameworkFieldEik.clear();
   if (system.forceField.computePolarization)
   {
     std::copy(saved.electricField.begin(), saved.electricField.end(), system.spanOfMoleculeElectricField().begin());

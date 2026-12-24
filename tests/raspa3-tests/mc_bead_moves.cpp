@@ -17,6 +17,10 @@ import move_statistics;
 import mc_moves_probabilities;
 import mc_moves_bead_displacement;
 import mc_moves_bead_flip;
+import mc_moves_pivot;
+import mc_moves_pivot_cbmc;
+import mc_moves_crankshaft;
+import mc_moves_concerted_rotation;
 import urey_bradley_potential;
 
 // Tests for the single-bead moves: the bead displacement (random Cartesian displacement of one
@@ -537,4 +541,54 @@ TEST(MC_BEAD_MOVES, energy_bookkeeping_with_interactions)
   EXPECT_NEAR(system.runningEnergies.bend, recomputed.bend, 1e-6);
   EXPECT_NEAR(system.runningEnergies.torsion, recomputed.torsion, 1e-6);
   EXPECT_NEAR(system.runningEnergies.intraVDW, recomputed.intraVDW, 1e-6);
+}
+
+TEST(BondDipoles, PolarizedInternalMoves)
+{
+  const std::array moves = {std::pair{Move::Types::BeadDisplacement, &MC_Moves::beadDisplacementMove},
+                            std::pair{Move::Types::BeadFlip, &MC_Moves::beadFlipMove},
+                            std::pair{Move::Types::Crankshaft, &MC_Moves::crankshaftMove},
+                            std::pair{Move::Types::Pivot, &MC_Moves::pivotMove},
+                            std::pair{Move::Types::PivotCBMC, &MC_Moves::pivotCBMCMove},
+                            std::pair{Move::Types::ConcertedRotation, &MC_Moves::concertedRotationMove}};
+  for (bool reciprocal : {false, true})
+    for (const auto& [move, attempt] : moves)
+    {
+      SCOPED_TRACE(Move::moveNames[std::to_underlying(move)]);
+      SCOPED_TRACE(reciprocal);
+      ForceField ff = makeForceField(46.0, 98.0);
+      ff.useCharge = true;
+      ff.chargeMethod = ForceField::ChargeMethod::Ewald;
+      ff.computePolarization = true;
+      ff.omitInterPolarization = false;
+      ff.useEwaldGuestPolarization = reciprocal;
+      for (auto& type : ff.pseudoAtoms) type.polarizability = 0.8;
+      const bool displacement = move == Move::Types::BeadDisplacement;
+      auto chain =
+          makeComponent(ff, "polarized-chain",
+                        displacement ? harmonicHexaneJson(5000.0) : fixedBondDecaneJson("\"HARMONIC\", [0.0, 114.0]"));
+      for (std::size_t i = 1; i < chain.definedAtoms.size(); ++i) chain.bondDipoles.push_back({i - 1, i, 0.05});
+      chain.mc_moves_probabilities.setProbability(move, 1.0);
+      System system(ff, SimulationBox(26.0, 26.0, 26.0), false, 300.0, 1.e4, 1.0, {}, {chain}, {}, {4}, 5);
+      system.runningEnergies = system.computeTotalEnergies();
+      ASSERT_LT(system.runningEnergies.polarization, 0.0);
+      RandomNumber random(42);
+      int accepted = 0;
+      for (std::size_t step = 0; step < 40; ++step)
+      {
+        SCOPED_TRACE(step);
+        if (auto delta = attempt(random, system, 0, step % 4))
+        {
+          system.runningEnergies += *delta;
+          ++accepted;
+        }
+        System reference = system;
+        const auto full = reference.computeTotalEnergies();
+        ASSERT_NEAR(system.runningEnergies.polarization, full.polarization, 1.e-8);
+        ASSERT_NEAR(system.runningEnergies.potentialEnergy(), full.potentialEnergy(), 1.e-7);
+        for (std::size_t i = 0; i < system.electricField.size(); ++i)
+          ASSERT_NEAR((system.electricField[i] - reference.electricField[i]).length(), 0.0, 1.e-7);
+      }
+      EXPECT_GT(accepted, 0);
+    }
 }

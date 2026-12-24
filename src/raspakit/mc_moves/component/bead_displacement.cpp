@@ -17,7 +17,7 @@ import system;
 import running_energy;
 import interactions_framework_molecule;
 import interactions_intermolecular;
-import interactions_ewald;
+import mc_moves_electrostatics;
 import interactions_external_field;
 import mc_moves_move_types;
 import mc_moves_cputime;
@@ -30,11 +30,8 @@ std::optional<RunningEnergy> MC_Moves::beadDisplacementMove(RandomNumber &random
   Component &component = system.components[selectedComponent];
   MBXTrial mbxTrial(system, move, selectedComponent);
 
-  // Restriction: the polarization energy update is not implemented. Molecules without a
-  // displaceable bead (rigid molecules, molecules whose beads all carry FIXED bonds) cannot use
-  // this move. Neither condition changes during a simulation, so the attempts are not counted.
   const std::vector<std::size_t> &beads = component.displaceableBeads();
-  if (beads.empty() || system.forceField.computePolarization)
+  if (beads.empty() || (system.forceField.computePolarization && !system.hasBondDipoles()))
   {
     return std::nullopt;
   }
@@ -110,14 +107,8 @@ std::optional<RunningEnergy> MC_Moves::beadDisplacementMove(RandomNumber &random
   if (system.crossLinkedMoleculeOverlaps(selectedComponent, selectedMolecule, trialAtoms)) return std::nullopt;
 
   // Compute Ewald energy contribution
-  RunningEnergy ewaldFourierEnergy =
-      timed(system, component, move, Move::Timing::Ewald,
-            [&]
-            {
-              return Interactions::energyDifferenceEwaldFourierMovedAtoms(
-                  system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik,
-                  system.forceField, system.simulationBox, system.components, trialAtoms, molecule_atoms, movedIndices);
-            });
+  ElectrostaticTrial electrostatics;
+  const auto correction = electrostatics.displace(system, component, move, trialAtoms, molecule_atoms, movedIndices);
 
   // Intramolecular energy contribution: every bonded term containing the bead and the
   // intramolecular non-bonded energy change. Recomputing all internal terms keeps the bookkeeping
@@ -126,7 +117,7 @@ std::optional<RunningEnergy> MC_Moves::beadDisplacementMove(RandomNumber &random
                                      component.intraMolecularPotentials.computeInternalEnergies(system.forceField, system.simulationBox, molecule_atoms);
 
   RunningEnergy energyDifference =
-      externalFieldMolecule.value() + frameworkMolecule.value() + interMolecule.value() + ewaldFourierEnergy +
+      externalFieldMolecule.value() + frameworkMolecule.value() + interMolecule.value() + correction +
       internalDifference + system.crossLinkEnergyDifference(selectedComponent, selectedMolecule, trialAtoms, molecule_atoms);
 
   component.mc_moves_statistics.addConstructed(move, selectedDirection);
@@ -146,7 +137,7 @@ std::optional<RunningEnergy> MC_Moves::beadDisplacementMove(RandomNumber &random
   {
     component.mc_moves_statistics.addAccepted(move, selectedDirection);
 
-    Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
+    electrostatics.accept(system);
 
     std::copy(trialAtoms.cbegin(), trialAtoms.cend(), molecule_atoms.begin());
     system.cellListAtomsMoved(molecule_atoms);

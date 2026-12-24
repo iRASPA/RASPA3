@@ -795,6 +795,65 @@ TEST(MC_DOUBLE_BRIDGING, db_u0_torsions_uniform_and_tails_exchanged)
   EXPECT_NEAR(system.runningEnergies.potentialEnergy(), recomputed.potentialEnergy(), 1e-6);
 }
 
+TEST(MC_DOUBLE_BRIDGING, bond_dipoles_follow_exchanged_tails_and_reversed_segments)
+{
+  for (const auto& [polarize, reciprocal] : {std::pair{false, false}, {true, false}, {true, true}})
+  {
+    SCOPED_TRACE(polarize);
+    SCOPED_TRACE(reciprocal);
+    auto ff = makeChargedForceField();
+    ff.computePolarization = polarize;
+    ff.omitInterPolarization = false;
+    ff.useEwaldGuestPolarization = reciprocal;
+    for (auto& type : ff.pseudoAtoms) type.polarizability = 0.4;
+    Component chain = makeComponent(ff, "db-dipoles", chainJson(14, "0.0, 100.0, 0.0, 0.0", true));
+    // Unequal directed moments distinguish a reversed segment from a permutation of identical charges.
+    for (std::size_t i = 0; i + 1 < chain.definedAtoms.size(); ++i)
+      chain.bondDipoles.push_back({i, i + 1, 0.03 + 0.002 * static_cast<double>(i)});
+    for (const auto move : {Move::Types::DoubleBridging, Move::Types::IntramolecularDoubleRebridging})
+      chain.mc_moves_probabilities.setProbability(move, 1.0);
+
+    constexpr std::size_t chains = 12;
+    System system(ff, SimulationBox(20.0, 20.0, 20.0), false, 600.0, 1e4, 1.0, {}, {chain}, {}, {chains}, 5);
+    system.runningEnergies = system.computeTotalEnergies();
+    RandomNumber random(8080);
+    for (const auto move : {Move::Types::DoubleBridging, Move::Types::IntramolecularDoubleRebridging})
+    {
+      SCOPED_TRACE(std::to_underlying(move));
+      std::size_t accepted = 0;
+      for (std::size_t attempt = 0; attempt < 20000 && accepted < 3; ++attempt)
+      {
+        const auto m = static_cast<std::size_t>(random.uniform() * chains);
+        // Refresh the anchors if neither closure can be made from the current geometry.
+        if (attempt % 50 == 0)
+          if (auto delta = MC_Moves::pivotMove(random, system, 0, m)) system.runningEnergies += *delta;
+        const auto delta = move == Move::Types::DoubleBridging
+                               ? MC_Moves::doubleBridgingMove(random, system, 0, m)
+                               : MC_Moves::intramolecularDoubleRebridgingMove(random, system, 0, m);
+        if (!delta) continue;
+        ++accepted;
+        system.runningEnergies += *delta;
+
+        // Recompute on a copy so a stale field cannot be repaired between moves.
+        System reference = system;
+        const auto full = reference.computeTotalEnergies();
+        const auto& running = system.runningEnergies;
+        ASSERT_NEAR(running.moleculeMoleculeCharge, full.moleculeMoleculeCharge, 1.e-8);
+        ASSERT_NEAR(running.ewald_fourier, full.ewald_fourier, 1.e-8);
+        ASSERT_NEAR(running.ewald_exclusion, full.ewald_exclusion, 1.e-8);
+        ASSERT_NEAR(running.polarization, full.polarization, 1.e-8);
+        ASSERT_NEAR(running.potentialEnergy(), full.potentialEnergy(), 1.e-7);
+        const auto expected = reference.spanOfMoleculeElectricField();
+        const auto stored = system.spanOfMoleculeElectricField();
+        ASSERT_EQ(stored.size(), expected.size());
+        for (std::size_t i = 0; i < stored.size(); ++i)
+          ASSERT_NEAR((stored[i] - expected[i]).length(), 0.0, 1.e-7) << i;
+      }
+      EXPECT_EQ(accepted, 3uz);
+    }
+  }
+}
+
 // Energy bookkeeping of both moves in a system of twelve interacting chains with Lennard-Jones
 // beads carrying alternating charges (Ewald summation) and a weak torsion potential: the tail
 // exchange turns intermolecular pairs into intramolecular ones and vice versa (real-space Coulomb

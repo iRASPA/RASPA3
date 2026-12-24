@@ -18,7 +18,7 @@ import system;
 import running_energy;
 import interactions_framework_molecule;
 import interactions_intermolecular;
-import interactions_ewald;
+import mc_moves_electrostatics;
 import interactions_external_field;
 import mc_moves_move_types;
 import mc_moves_cputime;
@@ -29,11 +29,8 @@ std::optional<RunningEnergy> MC_Moves::pivotMove(RandomNumber &random, System &s
   Move::Types move = Move::Types::Pivot;
   Component &component = system.components[selectedComponent];
 
-  // Restriction: the polarization energy update is not implemented. Molecules without a valid
-  // pivot axis (fully rigid molecules, pure rings, diatomics) cannot use this move. Neither
-  // condition changes during a simulation, so the attempts are not counted as trials.
   const std::vector<Component::PivotBond> &pivotBonds = component.pivotBonds();
-  if (pivotBonds.empty() || system.forceField.computePolarization)
+  if (pivotBonds.empty() || (system.forceField.computePolarization && !system.hasBondDipoles()))
   {
     return std::nullopt;
   }
@@ -133,14 +130,8 @@ std::optional<RunningEnergy> MC_Moves::pivotMove(RandomNumber &random, System &s
   if (system.crossLinkedMoleculeOverlaps(selectedComponent, selectedMolecule, trialAtoms)) return std::nullopt;
 
   // Compute Ewald energy contribution
-  RunningEnergy ewaldFourierEnergy =
-      timed(system, component, move, Move::Timing::Ewald,
-            [&]
-            {
-              return Interactions::energyDifferenceEwaldFourierMovedAtoms(
-                  system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik,
-                  system.forceField, system.simulationBox, system.components, trialAtoms, molecule_atoms, movedIndices);
-            });
+  ElectrostaticTrial electrostatics;
+  const auto correction = electrostatics.displace(system, component, move, trialAtoms, molecule_atoms, movedIndices);
 
   // Intramolecular energy contribution: bond lengths and bend angles are invariant under the pivot
   // rotation, but the torsions through the pivot bond and the intramolecular non-bonded energy
@@ -150,7 +141,7 @@ std::optional<RunningEnergy> MC_Moves::pivotMove(RandomNumber &random, System &s
 
   // Calculate the total energy difference
   RunningEnergy energyDifference =
-      externalFieldMolecule.value() + frameworkMolecule.value() + interMolecule.value() + ewaldFourierEnergy +
+      externalFieldMolecule.value() + frameworkMolecule.value() + interMolecule.value() + correction +
       internalDifference + system.crossLinkEnergyDifference(selectedComponent, selectedMolecule, trialAtoms, molecule_atoms);
 
   component.mc_moves_statistics.addConstructed(move, channel);
@@ -162,7 +153,7 @@ std::optional<RunningEnergy> MC_Moves::pivotMove(RandomNumber &random, System &s
     component.mc_moves_statistics.addAccepted(move, channel);
     component.mc_moves_statistics.addSubAccepted(move, bondIndex);
 
-    Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
+    electrostatics.accept(system);
 
     std::copy(trialAtoms.cbegin(), trialAtoms.cend(), molecule_atoms.begin());
     system.cellListAtomsMoved(molecule_atoms);

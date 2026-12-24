@@ -35,8 +35,8 @@ export namespace MC_Moves
  * pivot move cannot sample. Segment sizes are capped by
  * component.crankshaftMaxSegmentSize; rigid fragments must lie entirely inside
  * the rotated segment or entirely outside it. Molecules without any valid unit
- * (fully rigid molecules, diatomics, too-small chains) and simulations with
- * polarization are not supported and lead to rejection.
+ * (fully rigid molecules, diatomics, too-small chains) are skipped.
+ * Polarization is supported for systems with bond dipoles.
  *
  * @param random Random number generator instance.
  * @param system The current state of the simulation system.

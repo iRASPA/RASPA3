@@ -35,8 +35,8 @@ export namespace MC_Moves
  *
  * The move is the smallest bond-length-preserving local move; it complements the pivot (which
  * cannot move terminal beads at all) and the crankshaft. Molecules without a valid flip bead
- * (rigid molecules, molecules with FIXED bends on every bead) and simulations with polarization
- * are not supported and lead to rejection.
+ * (rigid molecules, molecules with FIXED bends on every bead) are skipped.
+ * Polarization is supported for systems with bond dipoles.
  *
  * @param random Random number generator instance.
  * @param system The current state of the simulation system.

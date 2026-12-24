@@ -43,8 +43,8 @@ export namespace MC_Moves
  * The uniform angle proposals are symmetric and cancel. With k = 1 the move reduces to the plain
  * pivot.
  *
- * Molecules without a valid pivot bond (fully rigid molecules, pure rings, diatomics) and
- * simulations with polarization are not supported and lead to rejection.
+ * Molecules without a valid pivot bond (fully rigid molecules, pure rings, diatomics) are skipped.
+ * Polarization is supported for systems with bond dipoles.
  *
  * @param random Random number generator instance.
  * @param system The current state of the simulation system.

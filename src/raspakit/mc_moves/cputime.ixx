@@ -25,7 +25,7 @@ export struct MCMoveCpuTime
    */
   MCMoveCpuTime();
 
-  std::uint64_t versionNumber{3};  ///< Version 3 adds FractionalIdentityExchange.
+  std::uint64_t versionNumber{2};  ///< Version 2 adds fractional moves, MBX and polarization timings.
 
   /// Timings for a single move, indexed by Move::Timing (value-initialized to zero).
   using TimingRow = std::array<std::chrono::duration<double>, std::to_underlying(Move::Timing::Count)>;

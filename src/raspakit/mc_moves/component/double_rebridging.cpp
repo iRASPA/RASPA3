@@ -18,6 +18,7 @@ import running_energy;
 import interactions_framework_molecule;
 import interactions_intermolecular;
 import interactions_ewald;
+import mc_moves_electrostatics;
 import interactions_external_field;
 import mc_moves_move_types;
 import mc_moves_cputime;
@@ -31,11 +32,9 @@ std::optional<RunningEnergy> MC_Moves::intramolecularDoubleRebridgingMove(Random
   Move::Types move = Move::Types::IntramolecularDoubleRebridging;
   Component& component = system.components[selectedComponent];
 
-  // Restrictions: the polarization energy update is not implemented; molecules without a valid site
-  // pair cannot rebridge. Neither changes during a simulation, so the attempts are not counted as
-  // trials.
   const Component::BridgingTopology& topology = component.bridgingTopology();
-  if (topology.sitePairs.empty() || system.forceField.computePolarization) return std::nullopt;
+  if (topology.sitePairs.empty() || (system.forceField.computePolarization && !system.hasBondDipoles()))
+    return std::nullopt;
 
   // A cross-linked molecule can not rebridge: the move relabels the repeat units between the two bridged sites,
   // which would silently move a linked reactive site to another atom (the cross-link table refers to atom indices).
@@ -222,16 +221,11 @@ std::optional<RunningEnergy> MC_Moves::intramolecularDoubleRebridgingMove(Random
                                                      });
   if (!interMolecule.has_value()) return std::nullopt;
 
-  // Ewald: the full chain is passed so that the intramolecular exclusion terms of the trimers with the
-  // rest of the chain are updated (the reversed segment contributes identical terms on both sides).
-  RunningEnergy ewaldFourierEnergy =
-      timed(system, component, move, Move::Timing::Ewald,
-            [&]
-            {
-              return Interactions::energyDifferenceEwaldFourier(system.eik_x, system.eik_y, system.eik_z, system.eik_xy,
-                                                                system.storedEik, system.trialEik, system.forceField,
-                                                                system.simulationBox, system.components, trialAtoms, molecule_atoms);
-            });
+  // The full chain updates intramolecular exclusions and directed dipoles along
+  // the reversed segment, even where the set of charge positions is unchanged.
+  const auto movedIndices = Interactions::movedAtomIndices(trialAtoms, molecule_atoms);
+  ElectrostaticTrial electrostatics;
+  const auto correction = electrostatics.displace(system, component, move, trialAtoms, molecule_atoms, movedIndices);
 
   // Intramolecular: the bonded terms across the four seams and the intramolecular non-bonded terms
   // change. Recomputing all internal terms keeps the bookkeeping exact.
@@ -239,7 +233,7 @@ std::optional<RunningEnergy> MC_Moves::intramolecularDoubleRebridgingMove(Random
                                      component.intraMolecularPotentials.computeInternalEnergies(system.forceField, system.simulationBox, molecule_atoms);
 
   RunningEnergy energyDifference = externalFieldMolecule.value() + frameworkMolecule.value() + interMolecule.value() +
-                                   ewaldFourierEnergy + internalDifference;
+                                   correction + internalDifference;
 
   component.mc_moves_statistics.addConstructed(move);
 
@@ -248,8 +242,6 @@ std::optional<RunningEnergy> MC_Moves::intramolecularDoubleRebridgingMove(Random
   if (random.uniform() < MC_Moves::boundedExp(logAcceptance))
   {
     component.mc_moves_statistics.addAccepted(move);
-
-    Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
 
     std::copy(trialAtoms.cbegin(), trialAtoms.cend(), molecule_atoms.begin());
     // The atoms of the reversed segment did not move: the chain runs through them the other way, so each unit's
@@ -270,6 +262,8 @@ std::optional<RunningEnergy> MC_Moves::intramolecularDoubleRebridgingMove(Random
     system.cellListAtomsMoved(molecule_atoms);
     molecule.centerOfMassPosition = component.computeCenterOfMass(molecule_atoms);
 
+    // exchangeAtomTags also swaps the stored fields. The trial already uses the new slots.
+    electrostatics.accept(system);
     return energyDifference;
   }
   return std::nullopt;

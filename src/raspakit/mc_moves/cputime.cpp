@@ -10,6 +10,15 @@ import archive;
 import json;
 import mc_moves_move_types;
 
+static const std::string& timingLabel(std::size_t move, Move::Timing timing)
+{
+  static const std::string polarization = "Polarization";
+  if (timing == Move::Timing::Polarization && move != std::to_underlying(Move::Types::SwapCFCMC) &&
+      move != std::to_underlying(Move::Types::SwapCBCFCMC))
+    return polarization;
+  return Move::timingNames[std::to_underlying(timing)];
+}
+
 MCMoveCpuTime::MCMoveCpuTime() {}
 
 void MCMoveCpuTime::clearTimingStatistics()
@@ -41,7 +50,7 @@ const std::string MCMoveCpuTime::writeMCMoveCPUTimeStatistics() const
                  moveTimings[std::to_underlying(Move::Timing::Total)].count());
       for (const Move::Timing& timing : Move::timingKeys[std::to_underlying(moveType)])
       {
-        std::print(stream, "    {:<28s} {:14f} [s]\n", Move::timingNames[std::to_underlying(timing)],
+        std::print(stream, "    {:<28s} {:14f} [s]\n", timingLabel(std::to_underlying(moveType), timing),
                    moveTimings[std::to_underlying(timing)].count());
       }
     }
@@ -57,7 +66,7 @@ const std::string MCMoveCpuTime::writeMCMoveCPUTimeStatistics() const
                  moveTimings[std::to_underlying(Move::Timing::Total)].count());
       for (const Move::Timing& timing : Move::timingKeys[std::to_underlying(moveType)])
       {
-        std::print(stream, "    {:<27s} {:14f} [s]\n", Move::timingNames[std::to_underlying(timing)],
+        std::print(stream, "    {:<27s} {:14f} [s]\n", timingLabel(std::to_underlying(moveType), timing),
                    moveTimings[std::to_underlying(timing)].count());
       }
     }
@@ -75,7 +84,7 @@ const std::string MCMoveCpuTime::writeMCMoveCPUTimeStatistics() const
                  moveTimings[std::to_underlying(Move::Timing::Total)].count());
       for (const Move::Timing& timing : Move::timingKeys[std::to_underlying(moveType)])
       {
-        std::print(stream, "    {:<28s} {:14f} [s]\n", Move::timingNames[std::to_underlying(timing)],
+        std::print(stream, "    {:<28s} {:14f} [s]\n", timingLabel(std::to_underlying(moveType), timing),
                    moveTimings[std::to_underlying(timing)].count());
       }
     }
@@ -104,7 +113,7 @@ const std::string MCMoveCpuTime::writeMCMoveCPUTimeStatistics(std::size_t compon
       std::print(stream, "{:<31} {:14f} [s]\n", Move::moveNames[std::to_underlying(moveType)], total);
       for (const Move::Timing& timing : Move::timingKeys[std::to_underlying(moveType)])
       {
-        const std::string& timingName = Move::timingNames[std::to_underlying(timing)];
+        const std::string& timingName = timingLabel(std::to_underlying(moveType), timing);
         std::print(stream, "    {:<27s} {:14f} [s]\n", timingName, moveTimings[std::to_underlying(timing)].count());
 
         // skip subtracting keys "...-Total" for overhead (they are summed qts)
@@ -132,7 +141,7 @@ const std::string MCMoveCpuTime::writeMCMoveCPUTimeStatistics(std::chrono::durat
       std::print(stream, "{:<31} {:14f} [s]\n", Move::moveNames[i], total);
       for (const Move::Timing& timing : Move::timingKeys[i])
       {
-        const std::string& timingName = Move::timingNames[std::to_underlying(timing)];
+        const std::string& timingName = timingLabel(i, timing);
         std::print(stream, "    {:<27s} {:14f} [s]\n", timingName, timingMap[i][std::to_underlying(timing)].count());
 
         // skip subtracting keys "...-Total" for overhead (they are summed qts)
@@ -171,7 +180,7 @@ const nlohmann::json MCMoveCpuTime::jsonSystemMCMoveCPUTimeStatistics() const
       status[moveName]["Total"] = overhead;
       for (const Move::Timing& timing : Move::timingKeys[std::to_underlying(moveType)])
       {
-        const std::string& timingName = Move::timingNames[std::to_underlying(timing)];
+        const std::string& timingName = timingLabel(std::to_underlying(moveType), timing);
         status[moveName][timingName] = moveTimings[std::to_underlying(timing)].count();
         if (timingName.find("Total") == std::string::npos) overhead -= moveTimings[std::to_underlying(timing)].count();
       }
@@ -214,7 +223,7 @@ const nlohmann::json MCMoveCpuTime::jsonComponentMCMoveCPUTimeStatistics() const
       status[Move::moveNames[i]]["Total"] = total;
       for (const Move::Timing& timing : Move::timingKeys[i])
       {
-        const std::string& timingName = Move::timingNames[std::to_underlying(timing)];
+        const std::string& timingName = timingLabel(i, timing);
         status[Move::moveNames[i]][timingName] = timingMap[i][std::to_underlying(timing)].count();
 
         // skip subtracting keys "...-Total" for overhead (they are summed qts)
@@ -243,7 +252,7 @@ const nlohmann::json MCMoveCpuTime::jsonOverallMCMoveCPUTimeStatistics(
     status[moveName]["Total"] = moveTimings[std::to_underlying(Move::Timing::Total)].count();
     for (const Move::Timing& timing : Move::timingKeys[std::to_underlying(parallelTempering)])
     {
-      status[moveName][Move::timingNames[std::to_underlying(timing)]] =
+      status[moveName][timingLabel(std::to_underlying(parallelTempering), timing)] =
           moveTimings[std::to_underlying(timing)].count();
     }
   }
@@ -282,19 +291,14 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MCMoveCpuTim
   t.timingMap = {};
   if (versionNumber == 1)
   {
-    // Version 1 (RASPA 3.1.0) had no final MBX column, and not the moves after 'countBeforeFractionalReinsertion'.
+    // RASPA 3.1.0 predates the fractional moves and the MBX and polarization columns.
     using UpstreamRow = std::array<std::chrono::duration<double>, std::to_underlying(Move::Timing::MBX)>;
     for (auto& row : t.timingMap | std::views::take(Move::countBeforeFractionalReinsertion))
     {
       UpstreamRow times{};
       archive >> times;
-      row = {};
       std::ranges::copy(times, row.begin());
     }
-  }
-  else if (versionNumber == 2)
-  {
-    for (auto& row : t.timingMap | std::views::take(Move::countBeforeFractionalIdentityExchange)) archive >> row;
   }
   else if (versionNumber == t.versionNumber)
   {

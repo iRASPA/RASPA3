@@ -26,8 +26,8 @@ export namespace MC_Moves
  * The move is the elementary local relaxation of a flexible molecule: it is the only move that
  * samples the bond-length distribution of flexible bonds (all other conformational moves are
  * rotations that preserve bond lengths), and it relaxes bends locally. Molecules without any
- * displaceable bead (rigid molecules, molecules with FIXED bonds) and simulations with
- * polarization are not supported and lead to rejection.
+ * displaceable bead (rigid molecules, molecules with FIXED bonds) are skipped.
+ * Polarization is supported for systems with bond dipoles.
  *
  * @param random Random number generator instance.
  * @param system The current state of the simulation system.

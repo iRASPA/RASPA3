@@ -34,7 +34,7 @@ export namespace MC_Moves
  * reversed segment, which the two states chart from opposite ends (unity for a chain with uniform
  * fixed bond lengths and bend angles).
  *
- * Polarization is not supported.
+ * Polarization requires bond dipoles.
  *
  * \param random Random number generator instance.
  * \param system The simulation system.
