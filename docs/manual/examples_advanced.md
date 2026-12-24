@@ -11,6 +11,7 @@
 6. [Reweighted histogram: methane in MFI](#Example_advanced_6)
 7. [Reweighted histogram: methane VLE](#Example_advanced_7)
 8. [Rigid MBX CO₂ adsorption in MFI](#Example_advanced_8)
+9. [Bond dipoles](../../examples/advanced/9_bond_dipoles/README.md)
 
 
 #### Monte Carlo: CFCMC Gibbs CO₂<a name="Example_advanced_1"></a>

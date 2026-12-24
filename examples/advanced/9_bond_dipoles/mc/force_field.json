@@ -1,0 +1,68 @@
+{
+  "MixingRule": "Lorentz-Berthelot",
+  "TruncationMethod": "shifted",
+  "TailCorrections": false,
+  "PseudoAtoms": [
+    {
+      "name": "O",
+      "framework": true,
+      "print_to_output": true,
+      "element": "O",
+      "print_as": "O",
+      "mass": 15.9994,
+      "charge": -1.025,
+      "source": "P. Bai et al., J. Phys. Chem. C 2013, 117, 24375-24387"
+    },
+    {
+      "name": "Si",
+      "framework": true,
+      "print_to_output": true,
+      "element": "Si",
+      "print_as": "Si",
+      "mass": 28.0855,
+      "charge": 2.05,
+      "source": "P. Bai et al., J. Phys. Chem. C 2013, 117, 24375-24387"
+    },
+    {
+      "name": "N_NH3",
+      "framework": false,
+      "print_to_output": true,
+      "element": "N",
+      "print_as": "N",
+      "mass": 14.0,
+      "charge": 0.0
+    },
+    {
+      "name": "H_NH3",
+      "framework": false,
+      "print_to_output": true,
+      "element": "H",
+      "print_as": "H",
+      "mass": 1.00794,
+      "charge": 0.0
+    }
+  ],
+  "SelfInteractions": [
+    {
+      "name": "O",
+      "type": "lennard-jones",
+      "parameters": [53.0, 3.3],
+      "source": "P. Bai, M. Tsapatsis, J. I. Siepmann, J. Phys. Chem. C 2013, 117, 24375-24387"
+    },
+    {
+      "name": "Si",
+      "type": "lennard-jones",
+      "parameters": [22.0, 2.3],
+      "source": "P. Bai, M. Tsapatsis, J. I. Siepmann, J. Phys. Chem. C 2013, 117, 24375-24387"
+    },
+    {
+      "name": "N_NH3",
+      "type": "lennard-jones",
+      "parameters": [105.75, 3.36],
+      "source": "L. Zhang and J. I. Siepmann, Collect. Czech. Chem. Commun. 2010, 75, 577"
+    }
+  ],
+  "CutOffCoulomb": 9.0,
+  "CutOffVDW": 9.0,
+  "EwaldPrecision": 1e-07
+}

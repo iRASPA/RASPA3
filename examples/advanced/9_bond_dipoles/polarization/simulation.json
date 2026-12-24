@@ -1,0 +1,27 @@
+{
+  "SimulationType": "MonteCarlo",
+  "RandomSeed": 712,
+  "NumberOfInitializationCycles": 100,
+  "NumberOfEquilibrationCycles": 100,
+  "NumberOfProductionCycles": 500,
+  "PrintEvery": 100,
+  "Systems": [
+    {
+      "Type": "Box",
+      "BoxLengths": [25.0, 25.0, 25.0],
+      "ExternalTemperature": 400.0,
+      "ChargeMethod": "Ewald",
+      "ComputePolarization": true,
+      "OmitInterPolarization": false,
+      "UseEwaldGuestPolarization": true
+    }
+  ],
+  "Components": [
+    {
+      "Name": "water",
+      "TranslationProbability": 0.5,
+      "RotationProbability": 0.5,
+      "CreateNumberOfMolecules": 8
+    }
+  ]
+}

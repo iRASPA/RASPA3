@@ -18,6 +18,7 @@ decomposition MD driver assigns subdomains of one large box to threads.
 9. [Replica-exchange molecular dynamics: pHDDA-20 end-to-end distance](#Example_parallel_9)
 10. [Replica-exchange molecular dynamics: end-to-end distance of liquid HDDA](#Example_parallel_10)
 11. [Spatial-decomposition molecular dynamics: 2000 HDDA monomers](#Example_parallel_11)
+12. [Resident GPU dynamics with framework and CO₂ bond dipoles](#Example_parallel_12)
 
 ----------------------------------------------------------------------------------
 
@@ -857,3 +858,25 @@ atoms in a 90.2 &Aring; box, `lj/cut/coul/long 14.0`, `neighbor 2.0 bin`,
 one core and 14.8 ms per step on 12 MPI ranks (172 ms with the default `ik`
 PPPM differentiation); its pair phase takes 73 ms and 6.9 ms per step,
 against 66 ms and 6.2 ms here.
+
+----------------------------------------------------------------------------------
+
+#### Resident GPU dynamics with framework and CO₂ bond dipoles <a name="Example_parallel_12"></a>
+
+Run `tests/benchmark_bond_dipoles_md.py` from the repository root after
+building `build/app/raspa3`. These examples use a 0.1 fs step, 9 Å cutoffs,
+a target mesh spacing of 0.55 Å and sixth-order B-splines. The dipoles
+and polarizabilities are illustrative. Each command runs with guest
+induction off and on. Select the devices available on your machine.
+
+```sh
+python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --irmof --unit-cells 2 1 1 --scaling 16 32 64 --steps 500
+python3 tests/benchmark_bond_dipoles_md.py --device Metal OpenCL --mfi --unit-cells 2 2 2 --scaling 16 32 64 --steps 100
+```
+
+The IRMOF-1 supercell has 64 fixed Zn–O dipoles and the MFI supercell
+has 24 fixed dipoles. Each CO₂ adds two dipoles. Compare energy drift,
+force errors and production time per step for the same framework and loading.
+The [benchmark and validation guide](bond_dipole_benchmarks.md) includes
+the measured timings, flexible frameworks, mixture energy decomposition
+and restart checks.

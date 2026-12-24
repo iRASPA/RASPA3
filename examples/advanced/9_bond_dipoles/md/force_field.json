@@ -1,0 +1,42 @@
+{
+  "MixingRule": "Lorentz-Berthelot",
+  "TruncationMethod": "shifted",
+  "TailCorrections": false,
+  "PseudoAtoms": [
+    {
+      "name": "Ow",
+      "framework": false,
+      "print_to_output": true,
+      "element": "O",
+      "print_as": "O",
+      "mass": 15.9994,
+      "charge": 0.0
+    },
+    {
+      "name": "Hw",
+      "framework": false,
+      "print_to_output": true,
+      "element": "H",
+      "print_as": "H",
+      "mass": 1.008,
+      "charge": 0.0
+    }
+  ],
+  "SelfInteractions": [
+    {
+      "name": "Ow",
+      "type": "lennard-jones",
+      "parameters": [78.177, 3.166],
+      "source": "SPC/E, H.J.C. Berendsen, J.R. Grigera, T.P. Straatsma, J. Phys. Chem. 1987, 91, 6269-6271"
+    },
+    {
+      "name": "Hw",
+      "type": "lennard-jones",
+      "parameters": [1.0, 1.0],
+      "source": "Table S1, J. Chem. Inf. Model. 2021, 61, 3752-3757 (Supporting Information)"
+    }
+  ],
+  "CutOffCoulomb": 9.0,
+  "CutOffVDW": 9.0,
+  "EwaldPrecision": 1e-07
+}

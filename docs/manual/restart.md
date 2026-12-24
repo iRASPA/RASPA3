@@ -201,3 +201,28 @@ build (ideally the same commit) to resume them; compatibility with another
 RASPA release or fork is not guaranteed. Coordinate JSON is more portable for
 whole-molecule positions, but it does not preserve the complete simulation
 state described above.
+
+### Bond dipoles
+
+Binary restarts preserve guest and framework definitions, the atom order
+for mixed frameworks and the guest Ewald polarization setting. ParallelTMMC
+and WHAM use the saved worker count unless you set `NumberOfThreads`
+in the restart input. Each walker keeps
+its accepted structure factors, electric fields and random stream.
+Temporary phase tables and trial sums are rebuilt as needed.
+With a mobile dipolar framework, WHAM and ParallelTMMC resume the host
+and guest configuration of each walker together. To check a change of
+worker count with both drivers, run
+`python3 tests/check_bond_dipoles_reproducibility.py --mobile`.
+
+Energy records store the directed induction contributions separately
+from the scalar polarization energy. Older records lack this breakdown
+and initialize its accumulators to zero. Start a fresh production average
+if you need source contributions for every sample.
+
+When reading an older compatible record without dipoles, RASPA defaults
+to empty definitions and disables reciprocal guest induction. A binary
+restart continues the saved model. To add dipoles to an existing set of
+whole-molecule coordinates, start a new run with the revised definitions
+and a coordinate restart. Re-equilibrate before collecting statistics.
+Keep the original checkpoint if you may need to return to an older build.
