@@ -107,6 +107,12 @@ add_executable(unit_tests_raspakit
   main.cpp)
 
 raspa_target_link_libraries(unit_tests_raspakit)
+# With ThinLTO, Mach-O lld can retain a second, empty unwind record at
+# the same address as a live function. This aborts EXPECT_THROW in the
+# spatial polymer test. Strip the unused records at the final link.
+if(APPLE AND CMAKE_INTERPROCEDURAL_OPTIMIZATION AND CMAKE_CXX_COMPILER_LINKER_ID STREQUAL "LLD")
+  target_link_options(unit_tests_raspakit PRIVATE "LINKER:-dead_strip")
+endif()
 target_link_libraries(unit_tests_raspakit PUBLIC
                       raspakit
                       structurekit

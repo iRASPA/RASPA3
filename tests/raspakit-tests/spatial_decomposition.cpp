@@ -15,6 +15,7 @@ import atom_dynamics;
 import pseudo_atom;
 import vdwparameters;
 import forcefield;
+import framework;
 import component;
 import intra_molecular_exclusions;
 import molecule;
@@ -23,6 +24,12 @@ import system;
 import simulationbox;
 import running_energy;
 import energy_status;
+import energy_status_inter;
+import energy_status_intra;
+import interactions_intermolecular;
+import interactions_polarization_energy;
+import interactions_framework_molecule;
+import energy_dudlambda;
 import connectivity_table;
 import intra_molecular_potentials;
 import bond_potential;
@@ -31,6 +38,7 @@ import torsion_potential;
 import van_der_waals_potential;
 import coulomb_potential;
 import bond_bond_potential;
+import integrators;
 import integrators_update;
 import integrators_compute;
 import thermostat;
@@ -42,8 +50,12 @@ import spatial_decomposition_pair_kernel;
 import spatial_decomposition_worker_team;
 import spatial_decomposition_force_engine;
 import molecular_dynamics_spatial_decomposition;
+import molecular_dynamics;
+import elastic_constants;
 import force_engine;
 import spatial_decomposition_device_step;
+import spatial_decomposition_device_context;
+import spatial_decomposition_device_mesh;
 import spatial_decomposition_device_resident;
 import thermobarostat;
 import minimization_cell_layout;
@@ -209,6 +221,42 @@ TEST(spatial_decomposition, bspline_weights_partition_of_unity)
   EXPECT_EQ(PPPM::nextFFTFriendly(31), 32u);
   EXPECT_EQ(PPPM::nextFFTFriendly(33), 36u);
   EXPECT_EQ(PPPM::nextFFTFriendly(97), 100u);
+}
+
+TEST(spatial_decomposition, bond_dipole_mesh_derivatives)
+{
+  for (std::size_t order = 3; order <= 7; ++order)
+  {
+    SCOPED_TRACE(order);
+    PPPM mesh;
+    mesh.initialize(SimulationBox(16.0, 16.0, 16.0), 0.36, 1.0, order, 1, 1.0);
+    // In mesh coordinates, both stencils cross a face. Check all six derivatives of the same solve.
+    std::array<PPPM::Dipole, 2> sites{{{{0.1, 0.65, 1.3}, {0.25, -0.5, 0.65}},
+                                       {{15.7, 1.4, 2.75}, {-0.3, 0.45, 0.25}}}};
+    auto solve = [&]
+    {
+      mesh.spread(0, {}, nullptr, nullptr, nullptr, nullptr, nullptr);
+      mesh.spreadDipoles(sites);
+      return mesh.solve(false);
+    };
+    solve();
+    const auto g = mesh.interpolateDipole(sites[0]);
+    const auto difference = [&](double& v)
+    {
+      const double original = v, h = 1.e-5;
+      v = original + h;
+      const double plus = solve();
+      v = original - h;
+      const double minus = solve();
+      v = original;
+      return (plus - minus) / (2.0 * h);
+    };
+    for (std::size_t a = 0; a < 3; ++a)
+    {
+      EXPECT_NEAR(g.position[a], difference(sites[0].position[a]), 1.e-9);
+      EXPECT_NEAR(g.moment[a], difference(sites[0].moment[a]), 1.e-9);
+    }
+  }
 }
 
 TEST(spatial_decomposition, ewald_real_space_table_matches_erfc)
@@ -630,6 +678,58 @@ TEST(spatial_decomposition, engine_matches_exact_ewald_rigid_water)
 
   const double3x3 enginePressure = engine.molecularPressureTensor();
   EXPECT_LT(maxAbsDifference(enginePressure, referencePressure), 1e-4 * maxAbs(referencePressure));
+}
+
+TEST(BondDipoles, HostInductionWithEmptyDipolarSpecies)
+{
+  ForceField ff = makeWaterForceField();
+  ff.computePolarization = true;
+  ff.omitInterPolarization = false;
+  ff.useEwaldGuestPolarization = false;
+  for (auto& type : ff.pseudoAtoms) type.polarizability = 0.5;
+  auto water = makeWater(ff);
+  auto absent = water;
+  absent.name = "empty";
+  absent.bondDipoles = {{0, 1, 0.37}};
+  System system(ff, SimulationBox(25.0, 26.0, 27.0), false, 300.0, 1e5, 1.0, {}, {water, absent}, {}, {64, 0}, 5);
+  RandomNumber random(783);
+  randomizeConfiguration(system, random);
+  const auto reference = system.computeTotalEnergies();
+  ASSERT_LT(reference.polarization, -1.e-6);
+  auto settings = settingsFor(2, 1.0, 0.6);
+  ForceEngine engine(settings);
+  const auto energy = engine.computeGradients(system, true);
+  EXPECT_NEAR(energy.polarization, reference.polarization, 1.e-8);
+  settings.interpolationOrder = 3;
+  ForceEngine lowOrder(settings);
+  EXPECT_THROW(lowOrder.initialize(system), std::runtime_error);
+}
+
+TEST(spatial_decomposition, restart_keeps_stage_mesh_and_uses_current_cell_for_bond_dipoles)
+{
+  ForceField ff = makeWaterForceField();
+  Component water = makeWater(ff);
+  water.bondDipoles = {{0, 1, 0.37}, {0, 2, -0.21}};
+  const SimulationBox initial(25.0, 26.0, 27.0);
+  System system(ff, initial, false, 300.0, 1e5, 1.0, {}, {water}, {}, {64}, 5);
+  RandomNumber random(783);
+  randomizeConfiguration(system, random);
+  const auto settings = settingsFor(1, 1.0, 0.75);
+  ForceEngine original(settings);
+  original.initialize(system);
+  original.computeGradients(system, true);
+
+  // The new cell would select a different FFT grid if used for mesh selection on restart.
+  system.simulationBox = SimulationBox(30.0, 31.0, 32.0, 1.48, 1.55, 1.59);
+  const auto reference = original.computeGradients(system, true);
+  const auto gradients = gradientsOf(system);
+  const auto pressure = original.molecularPressureTensor();
+  ForceEngine resumed(settings);
+  resumed.initialize(system, &initial);
+  const auto energy = resumed.computeGradients(system, true);
+  EXPECT_NEAR(energy.ewald_fourier, reference.ewald_fourier, 1e-12 * std::abs(reference.ewald_fourier));
+  EXPECT_LT(rmsDifference(gradientsOf(system), gradients), 1e-12 * rmsNorm(gradients));
+  EXPECT_LT(maxAbsDifference(resumed.molecularPressureTensor(), pressure), 1e-12 * maxAbs(pressure));
 }
 
 TEST(spatial_decomposition, force_engine_is_a_movable_value)
@@ -1176,6 +1276,906 @@ class SpatialDecompositionDevice : public testing::TestWithParam<PairDevice>
 INSTANTIATE_TEST_SUITE_P(spatial_decomposition, SpatialDecompositionDevice,
                          testing::Values(PairDevice::OpenCL, PairDevice::Metal, PairDevice::CUDA),
                          [](const testing::TestParamInfo<PairDevice>& info) { return pairDeviceName(info.param); });
+
+namespace
+{
+void checkBondDipoleMesh(PairDevice device, bool deviceMesh, std::size_t threads, bool polarize = false,
+                         bool fullField = false, bool sparse = false)
+{
+  ForceField ff = makeWaterForceField();
+  SCOPED_TRACE(::testing::Message() << "device mesh " << deviceMesh << ", polarization " << polarize
+                                    << ", reciprocal " << fullField << ", sparse " << sparse);
+  ff.useEwaldGuestPolarization = fullField;
+  ff.computePolarization = polarize;
+  ff.omitInterPolarization = false;
+  for (auto& type : ff.pseudoAtoms) type.polarizability = 0.6;
+  if (sparse)
+  {
+    ff.pseudoAtoms[1].polarizability = 0.0;
+    // Keep the direct Ewald reference converged in the enlarged cell.
+    ff.numberOfWaveVectors = int3(26, 26, 26);
+    ff.reciprocalIntegerCutOffSquared = 26 * 26;
+  }
+  Component water = makeWater(ff);
+  water.bondDipoles = {{0, 1, 0.37}, {0, 2, -0.21}};
+  const SimulationBox box(25.0, 26.0, 27.0, 1.35, 1.48, 1.59);
+  System system(ff, sparse ? box.scaled(1.6) : box, false, 300.0, 1e5, 1.0, {}, {water}, {}, {64}, 5);
+  if (sparse)
+  {
+    // Interleaved charge-only and polarizable sites exercise compact charge indices.
+    // The second pass below leaves neutral probes and inactive sites.
+    auto atoms = system.spanOfMoleculeAtoms();
+    for (std::size_t i = 0; i < atoms.size(); i += 6)
+    {
+      atoms[i].charge = 0.0;
+      atoms[i + 2].charge = -atoms[i + 1].charge;
+    }
+  }
+  RandomNumber random(783);
+  randomizeConfiguration(system, random);
+  auto settings = settingsFor(threads, 1.0, 0.45);
+  settings.interpolationOrder = 6;
+  settings.pairDevice = device;
+  settings.deviceMesh = deviceMesh;
+  settings.deviceBonded = true;
+  settings.resident = true;
+  SpatialDecompositionForceEngine engine(settings);
+  engine.initialize(system);
+  EXPECT_EQ(engine.usesDeviceMesh(), deviceMesh);
+  EXPECT_EQ(engine.usesResident(), deviceMesh);
+  const bool cpu = device == PairDevice::CPU;
+  for (int step = 0; step < 2; ++step)
+  {
+    SCOPED_TRACE(step);
+    const auto exact = referenceGradients(system);
+    const auto gradients = gradientsOf(system);
+    const auto pressure = system.computeMolecularPressure().second;
+    const auto energy = engine.computeGradients(system, true);
+    if (polarize)
+    {
+      EXPECT_LT(exact.polarization, 0.0);
+      EXPECT_NEAR(energy.polarization, exact.polarization, (fullField ? 2e-4 : (cpu ? 1e-10 : 1e-4)) * std::abs(exact.polarization));
+    }
+    EXPECT_NEAR(energy.moleculeMoleculeCharge, exact.moleculeMoleculeCharge,
+                (cpu ? 1e-8 : 1e-4) * std::abs(exact.moleculeMoleculeCharge));
+    EXPECT_NEAR(energy.ewald_self, exact.ewald_self, (cpu ? 1e-10 : 1e-5) * std::abs(exact.ewald_self));
+    EXPECT_NEAR(energy.ewald_exclusion, exact.ewald_exclusion,
+                (cpu ? 1e-10 : 1e-5) * std::abs(exact.ewald_exclusion));
+    EXPECT_NEAR(energy.ewald_fourier, exact.ewald_fourier, 2e-5 * std::abs(exact.ewald_fourier));
+    EXPECT_LT(rmsDifference(gradientsOf(system), gradients), 2e-4 * rmsNorm(gradients));
+    EXPECT_LT(maxAbsDifference(engine.molecularPressureTensor(), pressure), 2e-4 * maxAbs(pressure));
+    const auto repeat = engine.computeGradients(system, false);
+    EXPECT_NEAR(repeat.ewald_fourier, energy.ewald_fourier, 1e-8 * std::abs(energy.ewald_fourier));
+    EXPECT_LT(rmsDifference(gradientsOf(system), gradients), 2e-4 * rmsNorm(gradients));
+    // Rebuild after a box change, with no atomic charges left to populate the mesh.
+    system.simulationBox = system.simulationBox.scaled(1.02);
+    randomizeConfiguration(system, random);
+    for (Atom& atom : system.spanOfMoleculeAtoms()) atom.charge = 0.0;
+    engine.topologyChanged(system);
+  }
+}
+}  // namespace
+
+TEST(spatial_decomposition, bond_dipole_mesh_matches_direct_ewald)
+{
+  for (std::size_t threads : {1uz, 3uz}) checkBondDipoleMesh(PairDevice::CPU, false, threads);
+  checkBondDipoleMesh(PairDevice::CPU, false, 2, true);
+  checkBondDipoleMesh(PairDevice::CPU, false, 2, true, true);
+}
+
+namespace
+{
+void checkComponentEnergies(EnergyStatus& sampled, EnergyStatus& exact, std::size_t size, bool host)
+{
+  const auto compare = [](double actual, double expected)
+  { EXPECT_NEAR(actual, expected, 3.e-4 * std::max(1.0, std::abs(expected))); };
+  const auto comparePair = [&](const EnergyInter& actual, const EnergyInter& expected)
+  {
+    SCOPED_TRACE(::testing::Message() << "VDW " << actual.VanDerWaals.energy << " real " << actual.CoulombicReal.energy
+                                      << " Fourier " << actual.CoulombicFourier.energy);
+    compare(actual.VanDerWaals.energy, expected.VanDerWaals.energy);
+    EXPECT_NEAR(actual.VanDerWaalsTailCorrection.energy, expected.VanDerWaalsTailCorrection.energy, 1.e-10);
+    compare(actual.CoulombicReal.energy, expected.CoulombicReal.energy);
+    compare(actual.CoulombicFourier.energy, expected.CoulombicFourier.energy);
+  };
+  compare(sampled.frameworkEnergy.energy, exact.frameworkEnergy.energy);
+  compare(sampled.crossLinkEnergy.energy, exact.crossLinkEnergy.energy);
+  compare(sampled.polarizationEnergy.energy, exact.polarizationEnergy.energy);
+  for (std::size_t i = 0; i < size; ++i)
+  {
+    SCOPED_TRACE(i);
+    const auto& intra = sampled.intraComponentEnergies[i];
+    const auto& reference = exact.intraComponentEnergies[i];
+    compare(intra.bond, reference.bond);
+    compare(intra.bend, reference.bend);
+    compare(intra.torsion, reference.torsion);
+    compare(intra.improperTorsion, reference.improperTorsion);
+    compare(intra.vanDerWaals, reference.vanDerWaals);
+    compare(intra.coulomb, reference.coulomb);
+    if (host) comparePair(sampled.frameworkComponentEnergy(0, i), exact.frameworkComponentEnergy(0, i));
+    for (std::size_t j = 0; j < size; ++j)
+    {
+      SCOPED_TRACE(j);
+      comparePair(sampled.componentEnergy(i, j), exact.componentEnergy(i, j));
+    }
+  }
+}
+}  // namespace
+
+// Keep every probe and isolate a permanent source by subtracting direct Ewald fields.
+void checkInduction(System full, EnergyStatus& sampled)
+{
+  const auto energy = full.computeTotalEnergies();
+  const auto field = full.spanOfMoleculeElectricField();
+  const auto atoms = full.spanOfMoleculeAtoms();
+  const auto count = full.components.size();
+  const double tolerance = 5.e-4 * std::abs(energy.polarization);
+  std::vector<double> total(count);
+  for (std::size_t i = 0; i < atoms.size(); ++i)
+    total[atoms[i].componentId] -=
+        0.5 * Interactions::scaledPolarizability(full.forceField, atoms[i]) * field[i].length_squared();
+  double sum = 0.0;
+  for (std::size_t target = 0; target < count; ++target)
+  {
+    EXPECT_NEAR(sampled.componentEnergy(target, target).inductionTotal, total[target], tolerance);
+    sum += sampled.componentEnergy(target, target).inductionTotal;
+  }
+  EXPECT_NEAR(sum, sampled.polarizationEnergy.energy, 1.e-5 * std::abs(energy.polarization));
+  for (std::size_t source = 0; source < count; ++source)
+  {
+    System partial = full;
+    for (auto& atom : partial.spanOfMoleculeAtoms())
+      if (atom.componentId == source) atom.charge = 0.0;
+    for (auto& moment : partial.components[source].bondDipoles) moment.magnitude = 0.0;
+    partial.computeNetCharge();
+    (void)partial.computeTotalEnergies();
+    const auto remaining = partial.spanOfMoleculeElectricField();
+    std::vector<double> pair(count);
+    for (std::size_t i = 0; i < atoms.size(); ++i)
+      pair[atoms[i].componentId] -= 0.5 * Interactions::scaledPolarizability(full.forceField, atoms[i]) *
+                                    double3::dot(field[i], field[i] - remaining[i]);
+    for (std::size_t target = 0; target < count; ++target)
+    {
+      EXPECT_NEAR(sampled.componentEnergy(target, source).induction, pair[target], tolerance)
+          << "target " << target << " source " << source;
+      total[target] -= pair[target];
+    }
+  }
+  if (full.framework)
+    for (std::size_t target = 0; target < count; ++target)
+      EXPECT_NEAR(sampled.frameworkComponentEnergy(0, target).induction, total[target], tolerance);
+}
+
+TEST_P(SpatialDecompositionDevice, resident_mixture_energy_matches_direct_ewald)
+{
+  if (!DeviceStep::available(GetParam())) GTEST_SKIP() << "no " << pairDeviceName(GetParam()) << " device";
+  for (bool fixedHost : {false, true})
+    for (bool moments : {false, true})
+      for (bool emptyFirst : {false, true})
+      {
+        SCOPED_TRACE(fixedHost);
+        SCOPED_TRACE(moments);
+        SCOPED_TRACE(emptyFirst);
+        auto ff = makeWaterForceField();
+        ff.computePolarization = ff.useEwaldGuestPolarization = moments;
+        ff.omitInterPolarization = false;
+        for (auto& type : ff.pseudoAtoms) type.polarizability = 0.6;
+        ff(0, 0).tailCorrectionEnergy = -2.0;
+        auto water = makeWater(ff);
+        auto other = water;
+        other.name = "second";
+        if (moments) other.bondDipoles = {{0, 1, 0.13}, {0, 2, -0.07}};
+        const SimulationBox box(25.0, 26.0, 27.0, 1.35, 1.48, 1.59);
+        std::optional<Framework> host;
+        if (fixedHost)
+        {
+          const std::vector<Atom> unit = {Atom({0.96, 0.31, 0.5}, 0.37, 1.0, 0, 0, 0, false, true),
+                                          Atom({0.04, 0.31, 0.5}, -0.12, 1.0, 0, 1, 0, false, true)};
+          host.emplace(ff, "fixed", box, 1uz, unit, unit, int3(1, 1, 1));
+          host->setBondDipoles({{0, 1, -0.31}});
+        }
+        System s(ff, fixedHost ? std::nullopt : std::optional{box}, false, 300.0, 1e5, 1.0, host, {water, other}, {},
+                 {emptyFirst ? 0uz : 10uz, emptyFirst ? 27uz : 17uz}, 5);
+        RandomNumber random(783);
+        randomizeConfiguration(s, random);
+        for (auto& atom : s.spanOfMoleculeAtoms())
+          if (atom.type == 0) atom.charge += atom.componentId == 0 ? -0.01 : 0.03;
+        s.computeNetCharge();
+        if (fixedHost) s.precomputeTotalRigidEnergy();
+        auto settings = settingsFor(2, 1.0, 0.45);
+        settings.interpolationOrder = 6;
+        settings.pairDevice = GetParam();
+        settings.deviceMesh = settings.deviceBonded = settings.resident = true;
+        SpatialDecompositionForceEngine engine(settings);
+        s.timeStep = 1.e-5;
+        engine.initialize(s);
+        ASSERT_TRUE(engine.canSampleComponentEnergy());
+        engine.computeGradients(s);
+        for (int step = 0; step < 2; ++step)
+        {
+          auto e = engine.residentVelocityVerlet(s);
+          e += Interactions::computeFrameworkMoleculeTailEnergy(
+              s.forceField, s.simulationBox, s.spanOfFrameworkAtoms(), s.spanOfMoleculeAtoms());
+          e += Interactions::computeInterMolecularTailEnergy(s.forceField, s.simulationBox, s.spanOfMoleculeAtoms());
+          auto sampled = engine.sampleComponentEnergy(s, e);
+          engine.downloadResidentState(s);
+          auto exact = s.computeMolecularPressure().first;
+          checkComponentEnergies(sampled, exact, 2, fixedHost);
+          if (moments) checkInduction(s, sampled);
+          EXPECT_NEAR(sampled.totalEnergy.energy, e.potentialEnergy(), 3.e-4 * std::max(1.0, std::abs(e.potentialEnergy())));
+        }
+      }
+}
+
+TEST_P(SpatialDecompositionDevice, resident_sampling_follows_changed_guest_populations)
+{
+  if (!DeviceStep::available(GetParam())) GTEST_SKIP() << "no " << pairDeviceName(GetParam()) << " device";
+  auto ff = makeWaterForceField();
+  ff(0, 0).tailCorrectionEnergy = -2.0;
+  auto water = makeWater(ff);
+  auto other = water;
+  other.name = "second";
+  other.bondDipoles = {{0, 1, 0.13}, {0, 2, -0.07}};
+  auto settings = settingsFor(2, 1.0, 0.45);
+  settings.interpolationOrder = 6;
+  settings.pairDevice = GetParam();
+  settings.deviceMesh = settings.deviceBonded = settings.resident = true;
+  for (bool polarize : {false, true})
+  {
+    SCOPED_TRACE(polarize);
+    ff.computePolarization = polarize;
+    ff.omitInterPolarization = ff.useEwaldGuestPolarization = false;
+    for (auto& type : ff.pseudoAtoms) type.polarizability = 0.6;
+    SpatialDecompositionForceEngine engine(settings);
+
+    // Reuse a single engine across changes in the occupied components,
+    // the number of dipoles and the total atom count.
+    for (const auto& populations : std::vector<std::vector<std::size_t>>{{27, 0}, {10, 17}, {0, 27}, {12, 15}, {12, 0}})
+    {
+      SCOPED_TRACE(::testing::Message() << populations[0] << ", " << populations[1]);
+      System s(ff, SimulationBox(25.0, 26.0, 27.0), false, 300.0, 1e5, 1.0, {}, {water, other}, {}, populations, 5);
+      RandomNumber random(783);
+      randomizeConfiguration(s, random);
+      s.timeStep = 1.e-5;
+      engine.computeGradients(s);
+      ASSERT_TRUE(engine.canSampleComponentEnergy());
+      auto e = engine.residentVelocityVerlet(s);
+      e += Interactions::computeInterMolecularTailEnergy(s.forceField, s.simulationBox, s.spanOfMoleculeAtoms());
+      auto sampled = engine.sampleComponentEnergy(s, e);
+      engine.downloadResidentState(s);
+      auto exact = s.computeMolecularPressure().first;
+      checkComponentEnergies(sampled, exact, 2, false);
+      if (polarize)
+      {
+        ASSERT_LT(e.polarization, 0.0);
+        checkInduction(s, sampled);
+      }
+    }
+  }
+}
+
+TEST(spatial_decomposition, partial_reduction_descriptors_and_boundaries)
+{
+  for (const auto count : {0uz, 1uz, 2uz, 63uz, 64uz, 65uz, 127uz, 128uz, 129uz, 130uz, 256uz})
+  {
+    SCOPED_TRACE(count);
+    const DevicePartialRows rows{.offset = 3, .rows = count, .columns = 2};
+    const DevicePartialRows::Descriptor expected{7u, static_cast<std::uint32_t>(count), 2u, 32u};
+    EXPECT_EQ(rows.descriptor(7, 32), expected);
+    EXPECT_EQ(rows.compactSize(), 4 * ((count + 63) / 64));
+    EXPECT_EQ(DevicePartialRows::sampleRows(count), 2 * (count / 128) + std::min(count % 128, 2uz));
+    std::vector<float> raw(3 + 2 * count, 1.0f), compact(rows.compactSize());
+    for (std::size_t i = 0; i < count; ++i)
+    {
+      compact[4 * (i / 64)] += 1.0f;
+      compact[4 * (i / 64) + 3] += 1.0f;
+    }
+    double direct[2]{}, reduced[2]{};
+    rows.sum(direct, raw);
+    rows.sum(reduced, raw, compact);
+    for (std::size_t j = 0; j < 2; ++j)
+    {
+      EXPECT_DOUBLE_EQ(direct[j], static_cast<double>(count));
+      EXPECT_DOUBLE_EQ(reduced[j], direct[j]);
+    }
+  }
+}
+
+TEST_P(SpatialDecompositionDevice, resident_many_component_mixture_matches_direct_ewald)
+{
+  if (!DeviceStep::available(GetParam())) GTEST_SKIP() << "no " << pairDeviceName(GetParam()) << " device";
+  auto ff = makeWaterForceField();
+  auto water = makeWater(ff);
+  water.bondDipoles = {{0, 1, 0.015}};
+  // Bulk omits one transform. Cover both sides of the eight-grid batch
+  // boundary, a final single grid and the narrower groups for wide rows.
+  for (std::size_t count : {4uz, 5uz, 6uz, 8uz, 9uz, 10uz, 18uz, 36uz, 64uz})
+  {
+    SCOPED_TRACE(count);
+    // Exercise the smaller work-groups for wide rows with a neutral species in the
+    // middle. The strongest component is first, so the FFT order differs.
+    std::vector<Component> components(count, water);
+    if (count == 10)
+      for (auto& component : components) component.bondDipoles.clear();
+    for (std::size_t i = 0; i < components.size(); ++i) components[i].name = std::to_string(i);
+    if (count > 12) components[12].bondDipoles.clear();
+    System s(ff, SimulationBox(30.0, 31.0, 32.0), false, 300.0, 1e5, 1.0, {}, components, {},
+             std::vector<std::size_t>(components.size(), 1), 5);
+    RandomNumber random(783);
+    randomizeConfiguration(s, random);
+    for (auto& atom : s.spanOfMoleculeAtoms())
+      atom.charge *= atom.componentId == 0 ? 0.25 : atom.componentId == 12 ? 0.0 : 0.05;
+    s.computeNetCharge();
+    auto settings = settingsFor(2, 1.0, 0.45);
+    settings.interpolationOrder = 6;
+    settings.pairDevice = GetParam();
+    settings.deviceMesh = settings.deviceBonded = settings.resident = true;
+    SpatialDecompositionForceEngine engine(settings);
+    engine.initialize(s);
+    ASSERT_TRUE(engine.canSampleComponentEnergy());
+    s.timeStep = 1.e-5;
+    engine.computeGradients(s);
+    const auto e = engine.residentVelocityVerlet(s);
+    auto sampled = engine.sampleComponentEnergy(s, e);
+    engine.sampleComponentEnergy(s, e, sampled);  // all spectrum slots must survive repeated sampling
+    const auto transforms = count - 1 - (count > 12);
+    const auto status = engine.writeStatus();
+    EXPECT_NE(status.find(std::format("{} transforms, {} extra spectra, {} FFT batches", transforms, transforms - 1,
+                                      (transforms + 7) / 8)), std::string::npos);
+    EXPECT_EQ(status.contains("bond dipoles on the device"), count != 10);
+    engine.downloadResidentState(s);
+    auto exact = s.computeMolecularPressure().first;
+    checkComponentEnergies(sampled, exact, components.size(), false);
+  }
+}
+
+TEST_P(SpatialDecompositionDevice, fused_probe_interpolation_and_reaction_match_separate_passes)
+{
+  if (!DeviceStep::available(GetParam())) GTEST_SKIP() << "no " << pairDeviceName(GetParam()) << " device";
+  DeviceStep step;
+  step.initialize(GetParam());
+  auto& context = step.deviceContext();
+  constexpr std::uint32_t guests = 162, atoms = 300;
+  std::array<float, 4 * atoms> positions{}, zero{};
+  std::array<float, 8 * guests> probes{};
+  std::array<std::uint32_t, atoms> slots{};
+  RandomNumber random(157);
+  for (std::size_t i = 0; i < atoms; ++i)
+  {
+    slots[i] = atoms - 1 - static_cast<std::uint32_t>(i);
+    for (std::size_t k = 0; k < 3; ++k)
+      positions[4 * i + k] = static_cast<float>(24.0 * random.uniform());
+    positions[4 * i + 3] = i % 2 ? 0.5f : -0.5f;
+  }
+  DeviceBufferOwner position, force, slot, sites, gradients;
+  const auto upload = [&](DeviceBufferOwner& buffer, const auto& values)
+  {
+    if (!buffer) buffer.allocate(context, sizeof(values), DeviceMemory::Device);
+    context.write(buffer.get(), 0, sizeof(values), values.data(), true);
+  };
+  upload(position, positions);
+  upload(slot, slots);
+  gradients.allocate(context, sizeof(probes), DeviceMemory::Device);
+  // The small mesh also exercises the fallback when the weights do not fit.
+  for (const int width : {12, 36})
+    for (std::size_t order = 3; order <= 7; ++order)
+    {
+      SCOPED_TRACE(::testing::Message() << width << " order " << order);
+      DeviceMesh mesh;
+      mesh.initialize(context, order);
+      mesh.setup({width, width, width}, 0.32, 1.0);
+      mesh.setSlots(atoms);
+      mesh.setDeviceDipoles(0, true);
+      mesh.updateBox(SimulationBox(24.0, 24.0, 24.0));
+      for (std::size_t i = 0; i < guests; ++i)
+      {
+        for (std::size_t k = 0; k < 3; ++k)
+        {
+          probes[8 * i + k] = positions[4 * slots[i] + k] * (static_cast<float>(width) / 24.0f);
+          probes[8 * i + 4 + k] = static_cast<float>(random.uniform() - 0.5);
+        }
+        probes[8 * i + 3] = 1.0f;
+      }
+      const auto evaluate = [&](std::uint32_t count)
+      {
+        upload(force, zero);
+        upload(sites, probes);
+        mesh.enqueue(position.get(), force.get(), false);
+        mesh.interpolateProbes(sites.get(), gradients.get(), position.get(), force.get(), slot.get(), guests, count);
+        std::array<float, 8 * guests> field{}, curvature{};
+        context.read(gradients.get(), 0, sizeof(field), field.data());
+        context.read(sites.get(), 0, sizeof(curvature), curvature.data());
+        context.finish();
+        // Supply identical moments and isolate the reaction gradients.
+        upload(force, zero);
+        upload(sites, probes);
+        mesh.enqueueReaction(position.get(), force.get(), sites.get(), guests, count);
+        std::array<float, 4 * atoms> reaction{};
+        context.read(force.get(), 0, sizeof(reaction), reaction.data());
+        context.finish();
+        return std::tuple{field, curvature, reaction};
+      };
+      auto [field, curvature, reaction] = evaluate(guests);
+      auto [fused, cross, cached] = evaluate(atoms);
+      const auto compare = [](const auto& a, const auto& b)
+      {
+        double error = 0.0, scale = 0.0;
+        for (std::size_t i = 0; i < a.size(); ++i)
+        {
+          error = std::max(error, std::abs(static_cast<double>(a[i] - b[i])));
+          scale = std::max(scale, std::abs(static_cast<double>(a[i])));
+        }
+        EXPECT_GT(scale, 0.0);
+        EXPECT_LT(error, 2.e-5 * scale);
+      };
+      compare(field, fused);
+      compare(curvature, cross);
+      compare(reaction, cached);
+    }
+}
+
+TEST_P(SpatialDecompositionDevice, mobile_framework_bond_dipoles_match_direct_ewald)
+{
+  if (!DeviceStep::available(GetParam())) GTEST_SKIP() << "no " << pairDeviceName(GetParam()) << " device";
+  enum Layout
+  {
+    Flexible,
+    FixedFlexible,
+    OneRotor,
+    TwoRotors,
+    FlexibleNPT,
+    RegularPairsNPT,
+    ChargedGuestNPT,
+    MixtureNPT,
+    MixtureNPTPR,
+    NoHostSources,
+    RealGuestField,
+    FrameworkField,
+    RotorNPT,
+    FixedNPT,
+    MixedNPTPR,
+    FixedChargesNPTPR,
+    FixedNPTPR,
+    FourAxes,
+    FiveAxes,
+    ManyAxesNPT,
+    CacheLimit,
+    OverLimit,
+    RotorNPTPR,
+    Empty,
+    EmptyNPTPR
+  };
+  for (auto mode : {Flexible, FixedFlexible, OneRotor, TwoRotors, FlexibleNPT, RegularPairsNPT, ChargedGuestNPT,
+                    MixtureNPT, MixtureNPTPR, NoHostSources, RealGuestField, FrameworkField,
+                    RotorNPT, FixedNPT, MixedNPTPR, FixedChargesNPTPR, FixedNPTPR, FourAxes, FiveAxes, ManyAxesNPT, CacheLimit, OverLimit,
+                    RotorNPTPR, Empty, EmptyNPTPR})
+    for (bool polarize : {false, true})
+    {
+      SCOPED_TRACE(mode);
+      SCOPED_TRACE(polarize);
+      const bool empty = mode == Empty || mode == EmptyNPTPR;
+      const bool split = mode == RealGuestField || mode == FrameworkField;
+      const bool mixture = mode == MixtureNPT || mode == MixtureNPTPR || mode == NoHostSources || split;
+      const bool many = mode == ManyAxesNPT || mode == CacheLimit || mode == OverLimit;
+      const bool multiAxis = mode == FourAxes || mode == FiveAxes || many;
+      const bool tensor = (multiAxis && mode != ManyAxesNPT) || mode == MixedNPTPR || mode == FixedChargesNPTPR ||
+                          mode == FixedNPTPR || mode == RotorNPTPR || mode == EmptyNPTPR || mode == MixtureNPTPR || split;
+      const bool npt = tensor || mode == ManyAxesNPT || mode == FlexibleNPT || mode == RegularPairsNPT ||
+                       mode == ChargedGuestNPT || mixture || mode == RotorNPT || mode == FixedNPT;
+      const bool hasRotor = mode == OneRotor || mode == RotorNPT || mode == MixedNPTPR || mode == RotorNPTPR || empty;
+      auto ff = makeWaterForceField();
+      if (split)
+      {
+        const bool shorter = mode == FrameworkField;
+        ff = ForceField({ff.pseudoAtoms[0], ff.pseudoAtoms[1],
+                         PseudoAtom("hostO", true, 15.9996, 0.0, 0.0, 8, true),
+                         PseudoAtom("hostH", true, 1.0008, 0.0, 0.0, 1, true)},
+                        {VDWParameters(78.19743111, 3.16555789), VDWParameters(0.0, 1.0),
+                         VDWParameters(48.0, 2.8), VDWParameters(0.0, 1.0)},
+                        ForceField::MixingRule::Lorentz_Berthelot, shorter ? 5.0 : 10.0, 7.5, 9.0, false, false, true);
+        ff.automaticEwald = false;
+        ff.EwaldAlpha = 0.32;
+        ff.numberOfWaveVectors = int3(14, 14, 14);
+        ff.reciprocalCutOffSquared = std::numeric_limits<double>::max();
+        ff.reciprocalIntegerCutOffSquared = 196;
+        ff.setTruncationMethod(shorter ? ForceField::TruncationMethod::Switched
+                                       : ForceField::TruncationMethod::ForceSwitched, polarize ? 4.0 : 0.0);
+      }
+      ff.computePolarization = polarize;
+      ff.useEwaldGuestPolarization = polarize && !split;
+      ff.omitInterPolarization = mode == FrameworkField;
+      for (auto& type : ff.pseudoAtoms) type.polarizability = 0.6;
+      if (mode == ChargedGuestNPT || mixture) ff(0, 0).tailCorrectionEnergy = -2.0;
+      auto water = makeWater(ff);
+      if (mode != ChargedGuestNPT) water.bondDipoles = {{0, 1, 0.13}, {0, 2, -0.07}};
+      const SimulationBox box(25.0, 26.0, 27.0, 1.35, 1.48, 1.59);
+      std::vector<Atom> unit = {Atom({0.96, 0.31, 0.5}, 0.37, 1.0, 0, 0, 0, false, true),
+                                Atom({0.04, 0.31, 0.5}, -0.12, 1.0, 0, 1, 0, false, true),
+                                Atom({0.08, 0.38, 0.51}, -0.25, 1.0, 0, 1, 0, false, true),
+                                Atom({0.16, 0.39, 0.52}, 0.15, 1.0, 0, 1, 0, false, true)};
+      if (many)
+      {
+        // Nine fixed sites give 36 distinct directions. Test both sides of the
+        // flexible-cell cache limit and the direction-independent isotropic path.
+        for (auto v : {double3(0.13, 0.21, 0.38), double3(0.21, 0.19, 0.51), double3(0.25, 0.29, 0.63),
+                       double3(0.05, 0.37, 0.69), double3(0.16, 0.48, 0.39)})
+          unit.emplace_back(v, 0.0, 1.0, 0, 1, 0, false, true);
+      }
+      const auto firstMobile = unit.size();
+      if (mode == TwoRotors || multiAxis)
+      {
+        unit.emplace_back(double3(0.19, 0.46, 0.51), -0.07, 1.0, 0, 1, 0, false, true);
+        unit.emplace_back(double3(0.23, 0.40, 0.56), 0.07, 1.0, 0, 1, 0, false, true);
+      }
+      if (mode == NoHostSources)
+        for (auto& site : unit) site.charge = 0.0;
+      if (split)
+      {
+        for (auto& site : unit) site.type += 2;
+        unit[3].type = 2;
+      }
+      if (mode == RegularPairsNPT) unit[3].type = 0;  // Nonzero host-host Lennard-Jones term.
+      Framework host(ff, "live", box, 1, unit, unit, {1, 1, 1});
+      host.rigid = false;
+      if (multiAxis)
+      {
+        host.groups = {{FrameworkGroupType::Fixed, {}}, {FrameworkGroupType::Flexible, {firstMobile, firstMobile + 1}}};
+        for (std::size_t i = 0; i < firstMobile; ++i) host.groups[0].atoms.push_back(i);
+        host.atomGroupIds.assign(unit.size(), 0);
+        host.atomGroupIds[firstMobile] = host.atomGroupIds[firstMobile + 1] = 1;
+        host.finalizeGroupCache();
+      }
+      else if (mode == TwoRotors)
+      {
+        host.groups = {{FrameworkGroupType::Fixed, {0}},
+                       {FrameworkGroupType::Rigid, {1, 2}},
+                       {FrameworkGroupType::Rigid, {3, 4, 5}}};
+        host.atomGroupIds = {0, 1, 1, 2, 2, 2};
+        host.computeGroupRigidProperties(ff);
+      }
+      else if (hasRotor)
+      {
+        host.groups = {{mode == RotorNPT || mode == RotorNPTPR ? FrameworkGroupType::Flexible : FrameworkGroupType::Fixed,
+                        {0}},
+                       {FrameworkGroupType::Rigid, {1, 2}},
+                       {FrameworkGroupType::Flexible, {3}}};
+        host.atomGroupIds = {0, 1, 1, 2};
+        host.computeGroupRigidProperties(ff);
+      }
+      else if (mode == FixedFlexible || mode == FixedNPT || mode == FixedNPTPR || mode == FixedChargesNPTPR || split)
+      {
+        host.groups = {{FrameworkGroupType::Fixed, {0, 1}}, {FrameworkGroupType::Flexible, {2, 3}}};
+        host.atomGroupIds = {0, 0, 1, 1};
+        host.finalizeGroupCache();
+      }
+      host.intraMolecularPotentials.bonds = {BondPotential({0, 2}, BondType::Harmonic, {2500.0, 3.4})};
+      host.intraMolecularPotentials.bends = {BendPotential({1, 2, 3}, BendType::Harmonic, {1000.0, 125.0})};
+      // Exercise both sides of the scaled framework 1-4 cutoff.
+      host.connectivityTable = ConnectivityTable(unit.size());
+      for (std::size_t i = 1; i < 4; ++i)
+      {
+        host.connectivityTable[i - 1, i] = true;
+        host.connectivityTable[i, i - 1] = true;
+      }
+      host.intra14ChargeChargeScaling = (mode == Flexible || mode == RegularPairsNPT) ? 1.0 : 0.5;
+      if (mode == RegularPairsNPT)
+      {
+        // With 1-2 and 1-3 exclusions only (0,3) remains. Both unscaled
+        // terms belong on the GPU neighbour list, including under strain.
+        host.intra14VanDerWaalsScaling = 1.0;
+        host.intraMolecularPotentials.vanDerWaals.emplace_back(std::array{0uz, 3uz}, ff(0, 0), 1.0);
+        host.intraMolecularImageShifts.vanDerWaals.resize(1);
+      }
+      if (split)
+      {
+        host.intra14VanDerWaalsScaling = 0.5;
+        host.intraMolecularPotentials.vanDerWaals.emplace_back(std::array{0uz, 3uz}, ff(2, 2), 0.5);
+        host.intraMolecularImageShifts.vanDerWaals.resize(1);
+      }
+      host.intraMolecularPotentials.coulombs = {
+          CoulombPotential({0, 3}, CoulombType::Coulomb, unit[0].charge, unit[3].charge, host.intra14ChargeChargeScaling)};
+      host.intraMolecularImageShifts.bonds.push_back({int3{}, int3(1, 0, 0)});
+      host.intraMolecularImageShifts.bends.resize(1);
+      host.intraMolecularImageShifts.coulombs.resize(1);
+      if (mode == FixedFlexible && !polarize) ff.cutOffCoulomb = 4.5;
+      std::vector<Component::BondDipole> dipoles = {{0, 1, -0.31}, {1, 2, 0.16}, {2, 3, -0.09}};
+      // Two fixed charges with a face-crossing separation, but no fixed dipole. Their Fourier
+      // power is reusable across sheared cells, including after a resident restart.
+      if (mode == FixedChargesNPTPR) dipoles.erase(dipoles.begin());
+      if (mode == TwoRotors) dipoles.push_back({3, 5, 0.12});
+      if (multiAxis)
+      {
+        host.intraMolecularPotentials = {};
+        host.intraMolecularImageShifts = {};
+        host.connectivityTable = ConnectivityTable(unit.size());
+        dipoles.push_back({0, 2, -0.07});
+        if (mode != FourAxes) dipoles.push_back({0, 3, 0.05});
+        if (many)
+        {
+          dipoles.push_back({1, 3, -0.035});
+          for (std::size_t j = 4; j < firstMobile; ++j)
+            for (std::size_t i = 0; i < j; ++i)
+              if (dipoles.size() < (mode == CacheLimit ? 32uz : 33uz)) dipoles.push_back({i, j, 0.015});
+        }
+        dipoles.push_back({3, firstMobile, 0.11});
+        dipoles.push_back({firstMobile, firstMobile + 1, -0.13});
+      }
+      if (mode == NoHostSources)
+        for (auto& dipole : dipoles) dipole.magnitude = 0.0;
+      host.setBondDipoles(dipoles);
+      std::vector<std::size_t> populations;
+      if (!empty) populations = {27};
+      if (mixture) populations = {10, mode == MixtureNPT ? 0uz : 11uz, mode == MixtureNPT ? 17uz : 6uz};
+      std::vector<Component> components(populations.size(), water);
+      if (mixture)
+      {
+        // Cover a gap in the component ids, a charge-only species and different moment counts.
+        components[1].name = "charges";
+        components[1].bondDipoles.clear();
+        components[2].name = "one moment";
+        components[2].bondDipoles = {{1, 2, -0.23}};
+        if (mode == NoHostSources && !polarize)
+        {
+          // Keep the last guest in slot 255. The packed host needs a distinct molecule index.
+          populations.resize(256, 0);
+          components.resize(256, water);
+          std::swap(populations[2], populations.back());
+          std::swap(components[2], components.back());
+          for (std::size_t i = 2; i < 255; ++i) components[i].name = std::to_string(i);
+        }
+      }
+      System s(ff, std::nullopt, false, 300.0, 1e5, 1.0, {host}, components, {}, populations, 5);
+      RandomNumber random(783);
+      if (!empty) randomizeConfiguration(s, random);
+      if (mode == ChargedGuestNPT || mixture)
+      {
+        for (auto& atom : s.spanOfMoleculeAtoms())
+          if (atom.type == 0) atom.charge += mixture && atom.componentId == 0 ? -0.01 : 0.03;
+        s.computeNetCharge();
+      }
+      s.initializeFrameworkGroupData();
+      s.precomputeTotalRigidEnergy();
+      auto settings = settingsFor(2, 1.0, 0.45);
+      // A framework atom travels 0.0001 A per step. Force a replay even
+      // after reinitialization and compare the barostat to direct Ewald.
+      if (mixture) settings.pruneSkin = 0.0001;
+      settings.interpolationOrder = 6;
+      settings.pairDevice = GetParam();
+      settings.deviceMesh = settings.deviceBonded = settings.resident = true;
+      SpatialDecompositionForceEngine engine(settings);
+      s.timeStep = 1.e-5;
+      if (npt)
+      {
+        s.molecularDynamicsEnsemble = tensor ? MolecularDynamicsEnsemble::NPTPR : MolecularDynamicsEnsemble::NPT;
+        const auto cell = mode == FixedNPTPR ? CellMinimizationType::RegularUpperTriangle
+                                             : tensor ? CellMinimizationType::Regular : CellMinimizationType::Isotropic;
+        s.thermobarostat = Thermobarostat(s.molecularDynamicsEnsemble, cell, MonoclinicAngleType::Beta,
+                                         300.0, s.pressure, s.timeStep,
+                                         barostatTranslationalDegreesOfFreedom(s, BarostatCoupling::Molecular), 3, 1, 1.0);
+        s.thermobarostat->initialize(random);
+        s.thermobarostat->logVolumePosition = std::log(s.simulationBox.volume);
+        if (tensor)
+        {
+          auto& rate = s.thermobarostat->cellVelocity;
+          rate = double3x3(0.8, -0.5, 0.3);
+          rate.bx = 0.4;
+          rate.cy = -0.25;
+          if (mode != FixedNPTPR)
+          {
+            rate.ay = rate.bx;
+            rate.bz = rate.cy;
+          }
+        }
+        else
+          s.thermobarostat->logVolumeVelocity = mode == RotorNPT ? -4.5 : 4.5;
+      }
+      if (polarize || npt)
+      {
+        s.setThermostat(Thermostat(3, 1, 0.15));
+        s.thermostat->initialize(random);
+      }
+      engine.initialize(s);
+      ASSERT_TRUE(engine.usesResident());
+      ASSERT_TRUE(engine.canSampleComponentEnergy());
+      if (mixture)
+      {
+        const int permanent = mode == MixtureNPTPR || split ? 3 : 2;
+        const int transforms = permanent + (ff.useEwaldGuestPolarization ? (mode == MixtureNPT ? 2 : 3) : 0);
+        EXPECT_TRUE(engine.writeStatus().contains(std::format("{} transforms,", transforms)));
+        // A guest identity change can preserve both atom and molecule counts.
+        // The framework is packed after the guests and needs a new topology.
+        auto changed = s;
+        --changed.numberOfMoleculesPerComponent[0];
+        ++changed.numberOfMoleculesPerComponent[1];
+        EXPECT_THROW(engine.computeGradients(changed), std::runtime_error);
+      }
+      if (mode == RegularPairsNPT)
+        EXPECT_NE(engine.writeStatus().find("28 molecules, 2 bonded and non-excluded"), std::string::npos);
+      if (multiAxis)
+      {
+        const auto label = mode == FourAxes ? "4 axes" : mode == FiveAxes ? "5 axes" :
+                           mode == CacheLimit ? "32 axes" : "isotropic tensor";
+        const std::string expected = mode == OverLimit ? "fixed bond correction: live mesh solve"
+                                                       : std::format("cached fixed bond spectra: {}", label);
+        EXPECT_NE(engine.writeStatus().find(expected), std::string::npos);
+      }
+      ASSERT_EQ(s.frameworkGroupData.size(), host.numberOfRigidGroups());
+      for (std::size_t r = 0; r < host.numberOfRigidGroups(); ++r)
+        Integrators::initializeFrameworkGroupVelocity(random, s.frameworkGroupData[r], host.groups[1 + r], 300.0);
+      if (mode != TwoRotors)
+        s.spanOfFrameworkDynamics()[multiAxis ? firstMobile : hasRotor ? 3 : 2].velocity.y = 0.3;
+      // Give the flexible sites a measurable contribution to the barostat kinetic virial.
+      if (npt) s.spanOfFrameworkDynamics()[multiAxis ? firstMobile + 1 : host.fixedAtomCount ? 3 : 0].velocity.x = 10.0;
+      const auto original = s.atomData;
+      const auto check = [&](const RunningEnergy& energy)
+      {
+        const auto gradients = s.atomDynamics;
+        const auto exact = referenceGradients(s);
+        const auto pressure = s.computeMolecularPressure().second;
+        const auto near = [](double actual, double expected)
+        { EXPECT_NEAR(actual, expected, 3.e-4 * std::max(1.0, std::abs(expected))); };
+        near(energy.ewald_fourier, exact.ewald_fourier);
+        near(energy.ewald_exclusion, exact.ewald_exclusion);
+        near(energy.polarization, exact.polarization);
+        near(energy.frameworkMoleculeVDW, exact.frameworkMoleculeVDW);
+        near(energy.frameworkMoleculeCharge, exact.frameworkMoleculeCharge);
+        near(energy.intraCoul, exact.intraCoul);
+        near(energy.intraVDW, exact.intraVDW);
+        near(energy.bond, exact.bond);
+        near(energy.bend, exact.bend);
+        near(energy.potentialEnergy(), exact.potentialEnergy());
+        for (std::size_t i = host.fixedAtomCount; i < unit.size(); ++i)
+          EXPECT_LT((gradients[i].gradient - s.atomDynamics[i].gradient).length(),
+                    5.e-4 * std::max(1.0, s.atomDynamics[i].gradient.length()))
+              << i;
+        EXPECT_LT(maxAbsDifference(engine.molecularPressureTensor(), pressure), 5.e-4 * maxAbs(pressure));
+      };
+      check(engine.computeGradients(s, true));
+      System direct = s;
+      referenceGradients(direct);
+      Integrators::updateCenterOfMassAndQuaternionGradients(
+          direct.moleculeData, direct.spanOfMoleculeAtoms(), direct.spanOfMoleculeDynamics(), direct.components,
+          direct.spanOfGroupData(), direct.framework, direct.spanOfFrameworkDynamics(),
+          direct.spanOfFrameworkGroupData());
+      RunningEnergy last;
+      for (int step = 0; step < 5; ++step)
+      {
+        if (step == 2 && (multiAxis || mixture || mode == TwoRotors || mode == RotorNPT || mode == FixedNPTPR ||
+                          mode == FixedChargesNPTPR || mode == EmptyNPTPR))
+        {
+          engine.downloadResidentState(s);
+          engine.initialize(s);
+          engine.computeGradients(s);
+        }
+        last = engine.residentVelocityVerlet(s);
+        // Sampling between steps must not change the mesh, forces or trajectory.
+        if (step == 1) EXPECT_NEAR(engine.sampleComponentEnergy(s, last).totalEnergy.energy, last.potentialEnergy(), 1.e-8);
+        const auto reference = molecularDynamicsStep(direct);
+        if (npt)
+        {
+          EXPECT_NE(s.simulationBox.volume, box.volume);
+          EXPECT_NEAR(s.simulationBox.volume, direct.simulationBox.volume, 1.e-6);
+          if (tensor)
+          {
+            EXPECT_LT(maxAbsDifference(s.simulationBox.cell, direct.simulationBox.cell), 1.e-8);
+            EXPECT_LT(maxAbsDifference(s.thermobarostat->cellVelocity, direct.thermobarostat->cellVelocity), 1.e-6);
+          }
+          else
+            EXPECT_NEAR(s.thermobarostat->logVolumeVelocity, direct.thermobarostat->logVolumeVelocity, 1.e-6);
+        }
+        EXPECT_NEAR(last.translationalKineticEnergy, reference.translationalKineticEnergy,
+                    2.e-5 * std::max(1.0, reference.translationalKineticEnergy));
+        EXPECT_NEAR(last.rotationalKineticEnergy, reference.rotationalKineticEnergy,
+                    2.e-5 * std::max(1.0, reference.rotationalKineticEnergy));
+      }
+      if (mixture) EXPECT_GT(engine.timings().pruneReplays, 0uz);
+      if (mode == FlexibleNPT || mode == RotorNPTPR) EXPECT_GT(engine.timings().residentReuse, 0uz);
+      // The driver adds the two tail corrections to the integrator result.
+      auto complete = last;
+      complete += Interactions::computeFrameworkMoleculeTailEnergy(
+          s.forceField, s.simulationBox, s.spanOfFrameworkAtoms(), s.spanOfMoleculeAtoms());
+      complete += Interactions::computeInterMolecularTailEnergy(s.forceField, s.simulationBox, s.spanOfMoleculeAtoms());
+      auto sampled = engine.sampleComponentEnergy(s, complete);
+      engine.downloadResidentState(s);
+      check(last);
+      auto exactStatus = s.computeMolecularPressure().first;
+      EXPECT_NEAR(sampled.totalEnergy.energy, complete.potentialEnergy(), 1.e-8);
+      checkComponentEnergies(sampled, exactStatus, populations.size(), true);
+      if (polarize && mixture) checkInduction(s, sampled);
+      for (std::size_t i = 0; i < s.atomData.size(); ++i)
+        EXPECT_LT((s.atomData[i].position - direct.atomData[i].position).length(), 1.e-6) << i;
+      for (std::size_t i = host.fixedAtomCount; i < unit.size(); ++i)
+        EXPECT_LT((s.atomDynamics[i].velocity - direct.atomDynamics[i].velocity).length(), 2.e-5) << i;
+      for (std::size_t r = 0; r < host.numberOfRigidGroups(); ++r)
+      {
+        const auto& rotor = s.frameworkGroupData[r];
+        const auto& expected = direct.frameworkGroupData[r];
+        EXPECT_LT((rotor.velocity - expected.velocity).length(), 2.e-5);
+        EXPECT_LT((rotor.centerOfMassPosition - expected.centerOfMassPosition).length(), 1.e-6);
+        const auto& ids = host.groups[1 + r].atoms;
+        const auto arm = s.atomData[ids.back()].position - s.atomData[ids.front()].position;
+        const auto initial = original[ids.back()].position - original[ids.front()].position;
+        EXPECT_NEAR(arm.length(), initial.length(), 1.e-10);
+        EXPECT_GT((arm - initial).length(), 1.e-6);
+      }
+      for (std::size_t i = 0; i < host.fixedAtomCount; ++i)
+      {
+        const auto expected = s.simulationBox.cell * (box.inverseCell * original[i].position);
+        EXPECT_LT((s.atomData[i].position - expected).length(), 1.e-10);
+        EXPECT_EQ(s.atomDynamics[i].velocity.length(), 0.0);
+      }
+      const auto moving = multiAxis ? firstMobile : 2uz;
+      EXPECT_GT((s.atomData[moving].position - original[moving].position).length(), 1.e-6);
+    }
+}
+
+TEST_P(SpatialDecompositionDevice, framework_bond_dipoles_match_direct_ewald)
+{
+  if (!DeviceStep::available(GetParam())) GTEST_SKIP() << "no " << pairDeviceName(GetParam()) << " device";
+  for (int mode = 0; mode < 4; ++mode)
+  {
+    SCOPED_TRACE(mode);
+    auto ff = makeWaterForceField();
+    ff.computePolarization = mode != 0;
+    ff.omitInterPolarization = mode == 1;
+    ff.useEwaldGuestPolarization = mode == 3;
+    for (auto& type : ff.pseudoAtoms) type.polarizability = 0.6;
+    auto water = makeWater(ff);
+    if (mode != 1) water.bondDipoles = {{0, 1, 0.13}, {0, 2, -0.07}};
+    const SimulationBox box(25.0, 26.0, 27.0, 1.35, 1.48, 1.59);
+    const std::vector<Atom> unit = {Atom({0.96, 0.31, 0.5}, 0.37, 1.0, 0, 0, 0, false, true),
+                                    Atom({0.04, 0.31, 0.5}, -0.12, 1.0, 0, 1, 0, false, true),
+                                    Atom({0.08, 0.38, 0.51}, -0.25, 1.0, 0, 1, 0, false, true)};
+    Framework host(ff, "fixed", box, 1, unit, unit, {1, 1, 1});
+    host.setBondDipoles({{0, 1, -0.31}, {1, 2, 0.16}});
+    System s(ff, std::nullopt, false, 300.0, 1e5, 1.0, {host}, {water}, {}, {27}, 5);
+    RandomNumber random(783);
+    randomizeConfiguration(s, random);
+    s.precomputeTotalRigidEnergy();
+    auto settings = settingsFor(2, 1.0, 0.45);
+    settings.interpolationOrder = 6;
+    settings.pairDevice = GetParam();
+    settings.deviceMesh = settings.deviceBonded = settings.resident = true;
+    SpatialDecompositionForceEngine engine(settings);
+    engine.initialize(s);
+    ASSERT_TRUE(engine.usesResident());
+    s.timeStep = 1.e-5;
+    for (int step = 0; step < 2; ++step)
+    {
+      SCOPED_TRACE(step);
+      const auto exact = referenceGradients(s);
+      const auto gradients = gradientsOf(s);
+      const auto pressure = s.computeMolecularPressure().second;
+      const auto energy = engine.computeGradients(s, true);
+      const auto near = [](double actual, double expected)
+      { EXPECT_NEAR(actual, expected, 2.e-4 * std::max(1.0, std::abs(expected))); };
+      near(energy.frameworkMoleculeVDW, exact.frameworkMoleculeVDW);
+      near(energy.frameworkMoleculeCharge, exact.frameworkMoleculeCharge);
+      near(energy.ewald_fourier, exact.ewald_fourier);
+      near(energy.polarization, exact.polarization);
+      if (mode) EXPECT_LT(exact.polarization, -1.e-5);
+      EXPECT_LT(rmsDifference(gradientsOf(s), gradients), 3.e-4 * rmsNorm(gradients));
+      EXPECT_LT(maxAbsDifference(engine.molecularPressureTensor(), pressure), 3.e-4 * maxAbs(pressure));
+      auto last = energy;
+      for (int i = 0; i < 5; ++i) last = engine.residentVelocityVerlet(s);
+      engine.downloadResidentState(s);
+      const auto final = referenceGradients(s);
+      near(last.frameworkMoleculeCharge, final.frameworkMoleculeCharge);
+      near(last.frameworkMoleculeVDW, final.frameworkMoleculeVDW);
+      near(last.polarization, final.polarization);
+      randomizeConfiguration(s, random);
+    }
+  }
+}
+
+TEST_P(SpatialDecompositionDevice, bond_dipole_mesh_matches_direct_ewald)
+{
+  if (!DeviceStep::available(GetParam())) GTEST_SKIP() << "no " << pairDeviceName(GetParam()) << " device";
+  for (bool mesh : {false, true}) checkBondDipoleMesh(GetParam(), mesh, 2);
+  checkBondDipoleMesh(GetParam(), true, 2, true);
+  for (bool mesh : {false, true}) checkBondDipoleMesh(GetParam(), mesh, 2, true, true);
+  checkBondDipoleMesh(GetParam(), true, 2, true, true, true);
+}
 
 TEST_P(SpatialDecompositionDevice, engine_device_pair_kernel_agrees_with_double_rigid_water)
 {
@@ -2145,13 +3145,14 @@ TEST_P(SpatialDecompositionDevice, engine_device_molecular_terms_every_bond_bend
 // Torsions written in phi (Harmonic, ModifiedTraPPE, CVFF) within 0.01 degrees of cis and of trans, where in single
 // precision cos(phi) rounds to +-1: the device divided dU/dphi by a sin(phi) clamped to 1e-8 while the geometric
 // factor still carried the true sin(phi), and the forces came out up to 34,500 times too large. phi from atan2 and
-// the gradient from dphi/dx agree with the host.
+// the gradient from dphi/dx agree with the host. TraPPE also tests the small 1 + cos(phi) energy near trans.
 TEST_P(SpatialDecompositionDevice, engine_device_torsions_in_phi_near_cis_and_trans)
 {
   const PairDevice pairDevice = GetParam();
   if (!DeviceStep::available(pairDevice)) GTEST_SKIP() << "no " << pairDeviceName(pairDevice) << " device";
 
   const std::vector<std::pair<TorsionType, std::vector<double>>> torsions{
+      {TorsionType::TraPPE, {0.0, 355.03, -68.19, 791.32}},
       {TorsionType::Harmonic, {5000.0, 30.0}},
       {TorsionType::ModifiedTraPPE, {0.0, 355.03, -68.19, 791.32, 20.0}},
       {TorsionType::CVFF, {500.0, 3.0, 30.0}}};
@@ -2484,6 +3485,18 @@ TEST_P(SpatialDecompositionDevice, engine_device_molecular_terms_large_molecules
   EXPECT_LT(rmsDifference(gradient, referenceGradient), 1e-4 * rmsNorm(referenceGradient));
 }
 
+TEST(spatial_decomposition, bond_dipoles_use_split_molecular_virial_centers)
+{
+  RandomNumber random(29);
+  System system = makeLatticeChainSystem(random, 7, 2);
+  system.components[0].bondDipoles = {{0, 1, 0.32}, {341, 342, -0.19}};
+  const auto reference = system.computeMolecularPressure().second;
+  SpatialDecompositionForceEngine engine(settingsFor(3, 1.5, 0.5));
+  engine.initialize(system);
+  engine.computeGradients(system, true);
+  EXPECT_LT(maxAbsDifference(engine.molecularPressureTensor(), reference), 1e-4 * maxAbs(reference));
+}
+
 TEST(spatial_decomposition, engine_splits_large_molecules_over_threads)
 {
   // two 343-atom chains (1700 atoms + terms each): the host bonded work slices them into atom ranges and term
@@ -2766,6 +3779,9 @@ void expectResidentMatchesHost(const std::function<System(std::size_t)>& makeSys
   SpatialDecompositionSettings deviceSettings = settingsFor(4, skin, 0.5);
   deviceSettings.pairDevice = pairDevice;
   deviceSettings.resident = true;
+  // Expire the inner list between full rebuilds. Compare the replayed
+  // force and kick with a host trajectory using the full outer list.
+  if (deviceSystem.hasBondDipoles()) deviceSettings.pruneSkin = 0.1;
   SpatialDecompositionForceEngine device(deviceSettings);
   device.initialize(deviceSystem);
   ASSERT_TRUE(device.usesResident()) << device.writeStatus();
@@ -2893,6 +3909,221 @@ System makeWaterSystem(std::size_t seed)
   return system;
 }
 }  // namespace
+
+TEST_P(SpatialDecompositionDevice, resident_bond_dipoles_follow_rigid_molecules)
+{
+  const auto device = GetParam();
+  if (!DeviceStep::available(device)) GTEST_SKIP() << "no " << pairDeviceName(device) << " device";
+  const auto makeSystem = [](std::size_t seed)
+  {
+    auto s = makeWaterSystem(seed);
+    s.components[0].bondDipoles = {{0, 1, 0.075}, {0, 2, -0.035}};
+    return s;
+  };
+  expectResidentMatchesHost(makeSystem, device, false, 50, 0.001, 0.3,
+                            {.position = 1e-3, .velocity = 1e-3, .energy = 1e-4, .drift = 1e-5});
+}
+
+TEST_P(SpatialDecompositionDevice, resident_flexible_mixture_energy_matches_direct_ewald)
+{
+  if (!DeviceStep::available(GetParam())) GTEST_SKIP() << "no " << pairDeviceName(GetParam()) << " device";
+  RandomNumber random(17);
+  auto source = makeChainSystem(false, random, 6);
+  auto chain = source.components[0];
+  auto shorter = makeChainSystem(false, random, 4).components[0];
+  shorter.name = "short";
+  chain.bondDipoles = {{0, 1, 0.16}, {1, 2, -0.07}, {2, 3, 0.15}};
+  ASSERT_FALSE(chain.rigid);
+  ASSERT_EQ(chain.intraMolecularPotentials.exclusions.scaledPairs.size(), 3uz);
+  ASSERT_FALSE(chain.intraMolecularPotentials.exclusions.isExcludedFromPairList(0, 5));
+  for (bool mixture : {false, true})
+    for (bool polarize : {false, true})
+    {
+      SCOPED_TRACE(mixture);
+      SCOPED_TRACE(polarize);
+      auto ff = source.forceField;
+      for (auto& type : ff.pseudoAtoms) type.polarizability = 0.3;
+      ff.computePolarization = ff.useEwaldGuestPolarization = polarize;
+      ff.omitInterPolarization = false;
+      std::vector<Component> components{chain};
+      std::vector<std::size_t> populations{27};
+      if (mixture)
+      {
+        components.push_back(shorter);
+        populations = {17, 10};
+      }
+      System initial(ff, source.simulationBox, false, 300.0, 1e5, 1.0, {}, components, {}, populations, 5);
+      randomizeConfiguration(initial, random);
+      // In the polarized mixture one charge and a bond centre are within
+      // 1e-6 A of 9 A. The middle case needs the low parts of the coordinates.
+      for (double cutoff : {8.999, 9.0, 9.001})
+      {
+        if (cutoff >= 9.0 && !(mixture && polarize)) continue;
+        SCOPED_TRACE(cutoff);
+        auto s = initial;
+        s.forceField.cutOffCoulomb = cutoff;
+        s.timeStep = 0.0002;
+        auto settings = settingsFor(2, 1.0, 0.45);
+        settings.interpolationOrder = 6;
+        settings.pairDevice = GetParam();
+        settings.deviceMesh = settings.deviceBonded = settings.resident = true;
+        SpatialDecompositionForceEngine engine(settings);
+        engine.initialize(s);
+        ASSERT_TRUE(engine.canSampleComponentEnergy());
+        engine.computeGradients(s);
+        for (int step = 0; step < 5; ++step)
+        {
+          auto e = engine.residentVelocityVerlet(s);
+          if (step != 0 && step != 4) continue;
+          SCOPED_TRACE(step);
+          e += Interactions::computeInterMolecularTailEnergy(s.forceField, s.simulationBox, s.spanOfMoleculeAtoms());
+          auto sample = engine.sampleComponentEnergy(s, e);
+          auto repeat = sample;
+          const auto* matrix = repeat.interComponentEnergies.data();
+          repeat.componentEnergy(0, 0).CoulombicReal.energy += 123.0;
+          repeat.frameworkEnergy.energy = 123.0;
+          engine.sampleComponentEnergy(s, e, repeat);
+          EXPECT_EQ(matrix, repeat.interComponentEnergies.data());
+          EXPECT_NEAR(sample.totalEnergy.energy, repeat.totalEnergy.energy, 1.e-8);
+          engine.downloadResidentState(s);
+          auto exact = s.computeMolecularPressure().first;
+          checkComponentEnergies(sample, exact, components.size(), false);
+          EXPECT_NEAR(sample.totalEnergy.energy, e.potentialEnergy(), 3.e-4 * std::max(1.0, std::abs(e.potentialEnergy())));
+        }
+      }
+    }
+}
+
+TEST_P(SpatialDecompositionDevice, resident_batched_sample_reduces_uneven_flexible_components)
+{
+  if (!DeviceStep::available(GetParam())) GTEST_SKIP() << "no " << pairDeviceName(GetParam()) << " device";
+  RandomNumber random(157);
+  auto source = makeChainSystem(false, random, 6);
+  auto chain = source.components.front();
+  chain.bondDipoles = {{0, 1, 0.16}, {1, 2, -0.07}, {2, 3, 0.15}};
+  auto shortChain = makeChainSystem(false, random, 4).components.front();
+  shortChain.name = "short";
+  auto empty = chain;
+  empty.name = "empty";
+  // The first row has 33 atom groups and 97 dipole groups, spanning
+  // two reduction chunks. Both occupied species end in short bonded groups.
+  System s(source.forceField, source.simulationBox, false, 300.0, 1e5, 1.0, {},
+           {chain, empty, shortChain}, {}, {43, 0, 3}, 5);
+  randomizeConfiguration(s, random);
+  s.timeStep = 0.0001;
+  auto settings = settingsFor(2, 1.0, 0.45);
+  settings.interpolationOrder = 6;
+  settings.pairDevice = GetParam();
+  settings.deviceMesh = settings.deviceBonded = settings.resident = true;
+  SpatialDecompositionForceEngine engine(settings);
+  engine.computeGradients(s);
+  ASSERT_TRUE(engine.canSampleComponentEnergy());
+  const auto status = engine.writeStatus();
+  EXPECT_TRUE(status.contains("bonded groups in 1 launch"));
+  EXPECT_TRUE(status.contains("5 device reduction groups"));
+  for (int step = 0; step < 2; ++step)
+  {
+    auto energy = engine.residentVelocityVerlet(s);
+    EXPECT_TRUE(engine.writeTimings().contains("bytes in one read"));
+    energy += Interactions::computeInterMolecularTailEnergy(s.forceField, s.simulationBox, s.spanOfMoleculeAtoms());
+    auto sampled = engine.sampleComponentEnergy(s, energy);
+    engine.sampleComponentEnergy(s, energy, sampled);
+    engine.downloadResidentState(s);
+    auto exact = s.computeMolecularPressure().first;
+    checkComponentEnergies(sampled, exact, 3, false);
+  }
+}
+
+TEST_P(SpatialDecompositionDevice, resident_bond_dipoles_follow_flexible_chains)
+{
+  const auto device = GetParam();
+  if (!DeviceStep::available(device)) GTEST_SKIP() << "no " << pairDeviceName(device) << " device";
+  const auto makeSystem = [](std::size_t seed)
+  {
+    RandomNumber random(seed);
+    auto s = makeChainSystem(false, random);
+    s.components[0].bondDipoles = {{0, 1, 0.16}, {1, 2, -0.07}, {2, 3, 0.15}};
+    return s;
+  };
+  expectResidentMatchesHost(makeSystem, device, true, 50, 0.001, 0.3,
+                            {.position = 1e-4, .velocity = 1e-4, .energy = 1e-4, .drift = 1e-5});
+}
+
+TEST_P(SpatialDecompositionDevice, resident_ewald_guest_polarization)
+{
+  const auto device = GetParam();
+  if (!DeviceStep::available(device)) GTEST_SKIP() << "no " << pairDeviceName(device) << " device";
+  const auto makeSystem = [](std::size_t seed)
+  {
+    auto s = makeWaterSystem(seed);
+    s.components[0].bondDipoles = {{0, 1, 0.075}, {0, 2, -0.035}};
+    s.forceField.computePolarization = true;
+    s.forceField.omitInterPolarization = false;
+    s.forceField.useEwaldGuestPolarization = true;
+    for (auto& type : s.forceField.pseudoAtoms) type.polarizability = 0.6;
+    return s;
+  };
+  expectResidentMatchesHost(makeSystem, device, false, 50, 0.001, 0.3,
+                            {.position = 1e-3, .velocity = 1e-3, .energy = 1e-4, .drift = 1e-5});
+}
+
+TEST_P(SpatialDecompositionDevice, resident_bond_dipole_pressure_follows_the_cell)
+{
+  const auto device = GetParam();
+  if (!DeviceStep::available(device)) GTEST_SKIP() << "no " << pairDeviceName(device) << " device";
+  for (bool tensor : {false, true})
+  {
+    SCOPED_TRACE(tensor);
+    auto system = makeWaterSystem(17);
+    system.components[0].bondDipoles = {{0, 1, 0.12}, {0, 2, -0.08}};
+    system.timeStep = 0.001;
+    giveVelocities(system, 97, true);
+    system.thermobarostat =
+        Thermobarostat(tensor ? MolecularDynamicsEnsemble::NPTPR : MolecularDynamicsEnsemble::NPT,
+                       tensor ? CellMinimizationType::Regular : CellMinimizationType::Isotropic, MonoclinicAngleType::Beta, 300.0,
+                       system.pressure, system.timeStep, system.translationalDegreesOfFreedom, 3, 1, 1.0);
+    RandomNumber random(51);
+    system.thermobarostat->initialize(random);
+    if (tensor) system.thermobarostat->cellVelocity.ay = system.thermobarostat->cellVelocity.bx = 0.1;
+    const auto initialCell = system.simulationBox.cell;
+    const double initialVolume = system.simulationBox.volume;
+    auto settings = settingsFor(2, 0.25);
+    // Start the host mesh at the same cell so both solvers keep the same FFT dimensions.
+    SpatialDecompositionForceEngine reference(settings);
+    reference.initialize(system);
+    settings.pairDevice = device;
+    SpatialDecompositionForceEngine engine(settings);
+    engine.initialize(system);
+    ASSERT_TRUE(engine.usesResident()) << engine.writeStatus();
+    startState(system, engine);
+    RunningEnergy energy;
+    for (std::size_t step = 0; step < 25; ++step) energy = engine.residentVelocityVerlet(system);
+    EXPECT_NE(system.simulationBox.volume, initialVolume);
+    if (tensor) EXPECT_NE(system.simulationBox.cell.bx, initialCell.bx);
+    engine.downloadResidentState(system);
+    const auto gradients = gradientsOf(system);
+    const auto fresh = reference.computeGradients(system, true);
+    EXPECT_NEAR(energy.potentialEnergy(), fresh.potentialEnergy(), 1.e-4 * std::abs(fresh.potentialEnergy()));
+    EXPECT_LT(rmsDifference(gradients, gradientsOf(system)), 1.e-4 * rmsNorm(gradients));
+    const auto pressure = reference.molecularPressureTensor();
+    EXPECT_LT(maxAbsDifference(pressure, engine.molecularPressureTensor()), 1.e-4 * maxAbs(pressure));
+  }
+}
+
+TEST_P(SpatialDecompositionDevice, engine_rejects_collapsed_bond_dipole)
+{
+  const auto device = GetParam();
+  if (!DeviceStep::available(device)) GTEST_SKIP() << "no " << pairDeviceName(device) << " device";
+  auto system = makeWaterSystem(18);
+  system.components[0].bondDipoles = {{0, 1, 0.12}};
+  auto atoms = system.spanOfMoleculeAtoms();
+  atoms[1].position = atoms[0].position;
+  auto settings = settingsFor(2);
+  settings.pairDevice = device;
+  SpatialDecompositionForceEngine engine(settings);
+  engine.initialize(system);
+  EXPECT_THROW(engine.computeGradients(system), std::runtime_error);
+}
 
 TEST_P(SpatialDecompositionDevice, resident_integrator_matches_host_rigid_water_nve)
 {
@@ -3389,7 +4620,7 @@ std::vector<ReactionRule> vinylChainGrowth()
 /// scaled pair (side, 3) has an uncharged atom in the monomer and two charged ones after the reaction.
 System makePolymerSystem(std::size_t seed, std::size_t dimers, std::size_t terminations, std::uint64_t currentStep,
                          std::size_t relaxationSteps, double chiralForceConstant, double bondDistance = 1.6,
-                         bool chargedSide = false)
+                         bool chargedSide = false, std::size_t firstPopulation = 64)
 {
   std::vector<PseudoAtom> pseudoAtoms{{"CH3", false, 15.03452, 0.25, 0.0, 6, false},
                                       {"CH2", false, 14.02658, -0.25, 0.0, 6, false},
@@ -3450,8 +4681,15 @@ System makePolymerSystem(std::size_t seed, std::size_t dimers, std::size_t termi
   monomer.reactiveGroups.push_back(
       ReactiveGroup{.type = "vinyl", .atoms = {{"head", 0}, {"tail", 1}, {"side", 4}}, .initialState = "monomer"});
 
-  System system =
-      System(forceField, SimulationBox(40.0, 39.0, 41.0), false, 300.0, 1e5, 1.0, {}, {monomer}, {}, {64}, 5);
+  std::vector<Component> components{monomer};
+  std::vector<std::size_t> populations{64};
+  if (firstPopulation < 64)
+  {
+    components.push_back(monomer);
+    components.back().name = "vinyl2";
+    populations = {firstPopulation, 64 - firstPopulation};
+  }
+  System system(forceField, SimulationBox(40.0, 39.0, 41.0), false, 300.0, 1e5, 1.0, {}, components, {}, populations, 5);
   RandomNumber random(seed);
   randomizeConfiguration(system, random);
 
@@ -4765,6 +6003,96 @@ TEST_P(SpatialDecompositionDevice, engine_device_polymer_overlay_matches_host_wi
     ASSERT_EQ(system.polymerLinks.numberOfBonds(), 12uz);
     EXPECT_TRUE(system.polymerLinks.rampsActive());
     expectPolymerOverlayMatchesHost(pairDevice, system, "second additions, active ramps");
+  }
+}
+
+namespace
+{
+void checkResidentPolymerSamples(SpatialDecompositionForceEngine& engine, System& s)
+{
+  engine.computeGradients(s);
+  ASSERT_TRUE(engine.canSampleComponentEnergy());
+  for (auto step : {60uz, 1000uz})
+  {
+    SCOPED_TRACE(step);
+    s.polymerLinks.currentStep = step;
+    auto energy = engine.residentVelocityVerlet(s);
+    energy += Interactions::computeInterMolecularTailEnergy(s.forceField, s.simulationBox, s.spanOfMoleculeAtoms());
+    auto sampled = engine.sampleComponentEnergy(s, energy);
+    engine.downloadResidentState(s);
+    auto exact = s.computeMolecularPressure().first;
+    if (s.polymerLinks.empty())
+    {
+      // Without links the two float reductions are independent. Their
+      // roundoff must never be reported as a cross-link contribution.
+      EXPECT_EQ(sampled.crossLinkEnergy.energy, 0.0);
+      constexpr double epsilon = static_cast<double>(std::numeric_limits<float>::epsilon());
+      EXPECT_NEAR(sampled.totalEnergy.energy, energy.potentialEnergy(),
+                  epsilon * std::max(1.0, std::abs(energy.potentialEnergy())));
+    }
+    else
+    {
+      EXPECT_NEAR(sampled.totalEnergy.energy, energy.potentialEnergy(), 1.e-7);
+    }
+    checkComponentEnergies(sampled, exact, s.components.size(), false);
+  }
+}
+}  // namespace
+
+TEST_P(SpatialDecompositionDevice, resident_polymer_sample_matches_direct_link_corrections)
+{
+  if (!DeviceStep::available(GetParam())) GTEST_SKIP() << "no " << pairDeviceName(GetParam()) << " device";
+  for (bool opening : {false, true})
+  {
+    SCOPED_TRACE(opening);
+    auto s = opening ? makeRingOpeningSystem(7, 24, 8, 60, 100, 3.2, 40.0, 4)
+                     : makePolymerSystem(7, 20, 6, 60, 100, 2000.0, 3.2, true);
+    s.components.front().bondDipoles = {{0, 1, 0.02}};
+    s.timeStep = 0.00001;
+    auto settings = settingsFor(2, 1.0, 0.45);
+    settings.interpolationOrder = 6;
+    settings.pairDevice = GetParam();
+    settings.deviceMesh = settings.deviceBonded = settings.resident = true;
+    SpatialDecompositionForceEngine engine(settings);
+    checkResidentPolymerSamples(engine, s);
+    ASSERT_FALSE(s.polymerLinks.unlisted.empty());
+  }
+}
+
+TEST_P(SpatialDecompositionDevice, resident_polymer_retypes_follow_component_boundaries)
+{
+  if (!DeviceStep::available(GetParam())) GTEST_SKIP() << "no " << pairDeviceName(GetParam()) << " device";
+  auto settings = settingsFor(2, 1.0, 0.45);
+  settings.interpolationOrder = 6;
+  settings.pairDevice = GetParam();
+  settings.deviceMesh = settings.deviceBonded = settings.resident = true;
+  SpatialDecompositionForceEngine engine(settings);
+
+  // Change the reactions at fixed composition, then move the boundary
+  // between species without changing either the atom count or the links.
+  std::size_t baseBytes = 0;
+  for (auto [first, dimers] : {std::pair{30uz, 0uz}, std::pair{30uz, 20uz}, std::pair{18uz, 20uz}})
+  {
+    SCOPED_TRACE(::testing::Message() << "first " << first << " dimers " << dimers);
+    auto s = makePolymerSystem(7, dimers, dimers ? 6uz : 0uz, 60, 100, 2000.0, 3.2, true, first);
+    s.components.front().bondDipoles = {{0, 1, 0.02}};
+    s.timeStep = 1.e-5;
+    if (engine.initialized() && first == 30) engine.topologyChanged(s);
+    checkResidentPolymerSamples(engine, s);
+    if (first == 30)
+    {
+      PolymerOverlayTopology topology;
+      topology.build(s, s.polymerLinks);
+      if (dimers) ASSERT_GT(topology.numberOfRetypeCorrections, 0uz);
+      const auto timings = engine.writeTimings();
+      constexpr std::string_view marker = "real-space readback ";
+      const auto start = timings.find(marker);
+      ASSERT_NE(start, std::string::npos);
+      const auto bytes = std::stoull(timings.substr(start + marker.size()));
+      if (!dimers) baseBytes = bytes;
+      EXPECT_EQ(bytes, baseBytes + topology.numberOfRetypeCorrections * sizeof(float));
+      EXPECT_TRUE(engine.writeStatus().contains(std::format("{} bytes read back for real space", bytes)));
+    }
   }
 }
 

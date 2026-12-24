@@ -766,6 +766,47 @@ TEST(BondDipoles, MobileFrameworkPolarizedMC)
     }
 }
 
+TEST(BondDipoles, PolarizedHybridMC)
+{
+  for (bool engine : {false, true})
+    for (bool reciprocal : {false, true})
+    {
+      SCOPED_TRACE(engine);
+      SCOPED_TRACE(reciprocal);
+      auto ff = polarizedForceField(reciprocal);
+      auto guest = Component::makeCO2(ff, 0, true);
+      guest.bondDipoles.push_back({0, 1, 0.17});
+      MCMoveProbabilities probabilities;
+      probabilities.setProbability(Move::Types::HybridMC, 1.0);
+      System system(ff, SimulationBox(26.0, 26.0, 26.0), false, 300.0, 1.e4, 1.0, {}, {guest}, {}, {24}, 5,
+                    probabilities);
+      system.hybridMCUseForceEngine = engine;
+      system.numberOfHybridMCSteps = 3;
+      system.mc_moves_statistics.setMaxChange(Move::Types::HybridMC, 1.e-4);
+      system.runningEnergies = system.computeTotalEnergies();
+      const auto initial = system.spanOfMoleculeAtoms().front().position;
+      RandomNumber random(13);
+      const auto accepted = MC_Moves::hybridMCMove(random, system);
+      ASSERT_TRUE(accepted);
+      EXPECT_EQ(system.hybridMCForceEngine != nullptr, engine);
+      EXPECT_LT(accepted->polarization, 0.0);
+      EXPECT_GT((system.spanOfMoleculeAtoms().front().position - initial).length(), 0.0);
+      system.runningEnergies = *accepted;
+      ASSERT_NO_FATAL_FAILURE(checkFields(system));
+
+      // Force the exact endpoint overlap test to reject after the trial fields have been evaluated.
+      const auto atoms = system.atomData;
+      const auto sums = system.storedEik.sum;
+      const auto fields = system.electricField;
+      system.forceField.energyOverlapCriteria = -1.e20;
+      ASSERT_FALSE(MC_Moves::hybridMCMove(random, system));
+      EXPECT_EQ(system.storedEik.sum, sums);
+      EXPECT_EQ(system.electricField, fields);
+      for (std::size_t i = 0; i < atoms.size(); ++i) EXPECT_EQ(system.atomData[i].position, atoms[i].position);
+      ASSERT_NO_FATAL_FAILURE(checkFields(system));
+    }
+}
+
 // Interleave local changes with moves that change molecule order or fractional ownership.
 void perturbInteger(RandomNumber& random, System& box, std::size_t id)
 {
