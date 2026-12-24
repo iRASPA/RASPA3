@@ -73,12 +73,6 @@ std::vector<double> pseudoInverse(const std::vector<double>& matrix, std::size_t
 
 void throwIfElasticConstantsUnsupported(const System& system)
 {
-  if (system.framework && system.framework->isMixed())
-  {
-    throw std::runtime_error(
-        "Elastic constants do not support mixed fixed/rigid/flexible frameworks: the cell derivatives are not "
-        "implemented for them");
-  }
   // The analytic derivatives and the Born tensors hold neither the bonded terms of the bonds between molecules nor
   // the removal of the non-bonded pairs those bonds exclude: two linked atoms at the bond length kept their full
   // r^-12 repulsion in the Born term, off by orders of magnitude.

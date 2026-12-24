@@ -10,6 +10,7 @@ import connectivity_table;
 import double3;
 import double3x3;
 import forcefield;
+import elastic_constants;
 import framework;
 import generalized_hessian;
 import interactions_polarization_derivatives;
@@ -664,4 +665,262 @@ TEST(minimization_variable_cell, driver_applies_a_clipped_cell_step)
   EXPECT_THROW(minimization.runPhase(), std::runtime_error);
   EXPECT_GT(minimization.systems[0].simulationBox.volume, 0.0);
   EXPECT_NE(minimization.systems[0].simulationBox.volume, initialVolume);
+}
+
+namespace
+{
+// Use the production energy path, including the independent real and Fourier
+// sums, as the oracle. Apply both increments in one exponential-map step.
+void checkDipoleHessian(System system)
+{
+  system.cellMinimizationType = CellMinimizationType::Regular;
+  system.pressure = 0.0;
+  auto& ff = system.forceField;
+  ff.automaticEwald = false;
+  ff.EwaldAlpha = 0.3;
+  ff.useEwaldRealSpaceTable = false;
+  ff.numberOfWaveVectors = int3(3, 3, 3);
+  ff.reciprocalCutOffSquared = 100.0;
+  ff.reciprocalIntegerCutOffSquared = 27;
+  if (ff.computePolarization && system.hasBondDipoles())
+  {
+    // Check the contracted pressure calculation against the derivative columns
+    // of the full Hessian for all six strain components, including shear.
+    const auto cell = makeCellMinimizationLayout(system.cellMinimizationType, system.monoclinicAngleType);
+    const std::vector<std::uint8_t> movable(system.spanOfFrameworkAtoms().size() + system.spanOfMoleculeAtoms().size(), 1);
+    for (bool molecular : {false, true})
+    {
+      const auto full = Interactions::computePolarizationDerivatives(system, movable, cell.bases, true, molecular);
+      const auto pressure = Interactions::computePolarizationDerivatives(system, movable, cell.bases, false, molecular);
+      EXPECT_NEAR(pressure.energy, full.energy, 1.e-10);
+      EXPECT_TRUE(pressure.strainStrain.empty());
+      for (std::size_t i = 0; i < cell.size(); ++i)
+        EXPECT_NEAR(pressure.cellGradient[i], full.cellGradient[i], 1.e-10 * std::max(1.0, std::abs(full.cellGradient[i])))
+            << "molecular=" << molecular << ", strain=" << i;
+    }
+    const auto energy = Interactions::computePolarizationDerivatives(system, movable, {}, false);
+    EXPECT_NEAR(energy.energy, Interactions::computePolarizationDerivatives(system, movable).energy, 1.e-10);
+  }
+  const auto nf = system.framework && !system.framework->rigid ? system.spanOfFrameworkAtoms().size() : 0;
+  const auto layout = buildMinimizationDofLayout(system.moleculeData, system.components, nf, 6,
+                                                 nf ? &*system.framework : nullptr);
+  const auto n = layout.numDofs();
+  const auto reference = evaluate(system, layout);
+  const auto energy = [&](std::size_t i, double di, std::size_t j, double dj)
+  {
+    auto copy = system;
+    std::vector<double> step(n);
+    step[i] += di;
+    step[j] += dj;
+    applyGeneralizedDisplacement(copy, layout, step);
+    return copy.computeTotalEnergies().potentialEnergy();
+  };
+  constexpr double h = 2.e-4;
+  const double initial = energy(0, 0, 0, 0);
+  EXPECT_NEAR(reference.energy, initial, 1.e-7);
+  for (std::size_t i = 0; i < n; ++i)
+  {
+    const double plus = energy(i, h, i, 0), minus = energy(i, -h, i, 0);
+    const double gradient = (plus - minus) / (2 * h);
+    EXPECT_NEAR(reference.gradient[i], gradient, 2.e-5 * std::max(1.0, std::abs(gradient))) << i;
+    for (std::size_t j = 0; j <= i; ++j)
+    {
+      const double second =
+          i == j
+              ? (plus - 2 * initial + minus) / (h * h)
+              : (energy(i, h, j, h) + energy(i, -h, j, -h) - energy(i, h, j, -h) - energy(i, -h, j, h)) / (4 * h * h);
+      EXPECT_NEAR(reference.hessian[i * n + j], second, 2.e-3 + 2.e-5 * std::abs(second)) << i << " " << j;
+      EXPECT_NEAR(reference.hessian[j * n + i], reference.hessian[i * n + j], 1.e-8) << i << " " << j;
+    }
+  }
+}
+}  // namespace
+
+TEST(BondDipoles, FlexibleHessian)
+{
+  auto system = makeRigidChargedPair();
+  system.components[0].rigid = false;
+  // The first midpoint coincides with the central charge.
+  system.components[0].bondDipoles = {{0, 2, 0.31}, {1, 2, -0.14}};
+  system.spanOfMoleculeAtoms()[3].position.y += 0.3;
+  checkDipoleHessian(std::move(system));
+}
+
+TEST(BondDipoles, RigidHessian)
+{
+  auto system = makeRigidChargedPair();
+  system.components[0].bondDipoles = {{0, 1, -0.26}, {1, 2, 0.17}};
+  checkDipoleHessian(std::move(system));
+}
+
+TEST(BondDipoles, MobileFrameworkHessian)
+{
+  auto pair = makeRigidChargedPair();
+  auto& ff = pair.forceField;
+  const std::vector<Atom> unit = {Atom({0.96, 0.46, 0.5}, 0.8, 1.0, 0, 0, 0, 0, true),
+                                  Atom({0.04, 0.54, 0.5}, -0.8, 1.0, 0, 1, 0, 0, true)};
+  Framework host(ff, "strain", SimulationBox(26, 28, 30), 1, unit, unit, {1, 1, 1});
+  host.rigid = false;
+  host.setBondDipoles({{0, 1, 0.31}});
+  auto c = pair.components[0];
+  c.bondDipoles = {{0, 1, -0.22}};
+  System system(ff, std::nullopt, false, 300.0, 1.e4, 1.0, {host}, {c}, {}, {1}, 5);
+  system.moleculeData[0].centerOfMassPosition = {5.7, 16, 16};
+  system.moleculeData[0].orientation = pair.moleculeData[0].orientation;
+  regenerateRigidMolecule(system, 0);
+  checkDipoleHessian(system);
+  system.forceField.computePolarization = true;
+  system.forceField.omitInterPolarization = false;
+  for (auto& type : system.forceField.pseudoAtoms) type.polarizability = 1.2;
+  checkDipoleHessian(std::move(system));
+}
+
+TEST(BondDipoles, MixedFrameworkCellHessian)
+{
+  auto pair = makeRigidChargedPair();
+  auto& ff = pair.forceField;
+  const std::vector<Atom> unit = {Atom({0.96, 0.46, 0.5}, 0.4, 1.0, 0, 0, 0, 0, true),
+                                  Atom({0.04, 0.52, 0.5}, -0.3, 1.0, 0, 1, 0, 0, true),
+                                  Atom({0.08, 0.55, 0.55}, 0.2, 1.0, 0, 0, 0, 0, true),
+                                  Atom({0.14, 0.51, 0.58}, -0.3, 1.0, 0, 1, 0, 0, true)};
+  Framework host(ff, "strain", SimulationBox(26, 28, 30), 1, unit, unit, {1, 1, 1});
+  host.rigid = false;
+  host.groups = {{FrameworkGroupType::Fixed, {0}}, {FrameworkGroupType::Rigid, {1, 2}},
+                 {FrameworkGroupType::Flexible, {3}}};
+  host.atomGroupIds = {0, 1, 1, 2};
+  host.computeGroupRigidProperties(ff);
+  host.setBondDipoles({{0, 1, 0.31}, {1, 2, -0.08}, {2, 3, 0.14}});
+  auto c = pair.components[0];
+  c.bondDipoles = {{0, 1, -0.22}};
+  System system(ff, std::nullopt, false, 300.0, 1.e4, 1.0, {host}, {c}, {}, {1}, 5);
+  system.initializeFrameworkGroupData();
+  system.moleculeData[0].centerOfMassPosition = {6.7, 18, 14};
+  system.moleculeData[0].orientation = pair.moleculeData[0].orientation;
+  regenerateRigidMolecule(system, 0);
+  checkDipoleHessian(system);
+  system.forceField.computePolarization = true;
+  system.forceField.omitInterPolarization = false;
+  system.forceField.useEwaldGuestPolarization = true;
+  for (auto& type : system.forceField.pseudoAtoms) type.polarizability = 1.2;
+  checkDipoleHessian(system);
+  // Check both strain conventions against direct energies at the same reciprocal cutoff.
+  system.cellMinimizationType = CellMinimizationType::Regular;
+  system.forceField.automaticEwald = false;
+  system.forceField.useEwaldRealSpaceTable = false;
+  system.forceField.reciprocalCutOffSquared = 100.0;
+  const auto layout = buildMinimizationDofLayout(system.moleculeData, system.components, unit.size(), 6,
+                                                 &*system.framework);
+  const auto energy = [&](double logStrain)
+  {
+    auto copy = system;
+    std::vector<double> delta(layout.numDofs());
+    delta[*layout.cellDof(0)] = logStrain;
+    applyGeneralizedDisplacement(copy, layout, delta);
+    return copy.computeTotalEnergies().potentialEnergy();
+  };
+  const auto curvature = [&](double factor)
+  {
+    constexpr double h = 2.e-4;
+    return (energy(std::log1p(factor * h) / factor) - 2 * energy(0) + energy(std::log1p(-factor * h) / factor)) /
+           (h * h * system.simulationBox.volume);
+  };
+  EXPECT_NEAR(computeAffineBornTensor(system)[0], curvature(1), 1.e-6);
+  EXPECT_NEAR(computeGreenLagrangeBornTensor(system)[0], curvature(2), 1.e-6);
+
+  // The same rigid offsets enter the charge-only real-space polarization field.
+  system.components[0].bondDipoles.clear();
+  system.framework->setBondDipoles({});
+  system.forceField.chargeMethod = ForceField::ChargeMethod::Coulomb;
+  system.forceField.useEwaldGuestPolarization = false;
+  EXPECT_NEAR(computeAffineBornTensor(system)[0], curvature(1), 1.e-6);
+}
+
+TEST(BondDipoles, FrameworkHessian)
+{
+  auto pair = makeRigidChargedPair();
+  auto& ff = pair.forceField;
+  const std::vector<Atom> unit = {Atom({0.96, 0.46, 0.5}, 0.8, 1.0, 0, 0, 0, 0, true),
+                                  Atom({0.04, 0.54, 0.5}, -0.8, 1.0, 0, 1, 0, 0, true)};
+  Framework host(ff, "strain", SimulationBox(26, 28, 30), 1, unit, unit, {1, 1, 1});
+  host.setBondDipoles({{0, 1, 0.31}});
+  auto c = pair.components[0];
+  c.bondDipoles = {{0, 1, -0.22}};
+  System system(ff, std::nullopt, false, 300.0, 1.e4, 1.0, {host}, {c}, {}, {1}, 5);
+  system.moleculeData[0].centerOfMassPosition = {5.7, 16, 16};
+  system.moleculeData[0].orientation = pair.moleculeData[0].orientation;
+  regenerateRigidMolecule(system, 0);
+  checkDipoleHessian(system);
+  system.forceField.omitInterInteractions = true;
+  checkDipoleHessian(std::move(system));
+}
+
+TEST(BondDipoles, PolarizationFlexibleHessian)
+{
+  auto system = makeRigidChargedPair();
+  system.components[0].rigid = false;
+  // The first midpoint coincides with the central charge.
+  system.components[0].bondDipoles = {{0, 2, 0.31}, {1, 2, -0.14}};
+  system.spanOfMoleculeAtoms()[3].position.y += 0.3;
+  system.forceField.computePolarization = true;
+  system.forceField.omitInterPolarization = false;
+  for (auto& type : system.forceField.pseudoAtoms) type.polarizability = 1.2;
+  checkDipoleHessian(system);
+  system.forceField.useEwaldGuestPolarization = true;
+  checkDipoleHessian(std::move(system));
+}
+
+TEST(BondDipoles, PolarizationRigidHessian)
+{
+  auto system = makeRigidChargedPair();
+  system.components[0].bondDipoles = {{0, 1, -0.26}, {1, 2, 0.17}};
+  system.forceField.computePolarization = true;
+  system.forceField.omitInterPolarization = false;
+  for (auto& type : system.forceField.pseudoAtoms) type.polarizability = 1.2;
+  checkDipoleHessian(system);
+  system.forceField.useEwaldGuestPolarization = true;
+  checkDipoleHessian(std::move(system));
+}
+
+TEST(BondDipoles, PolarizationFrameworkHessian)
+{
+  auto pair = makeRigidChargedPair();
+  auto& ff = pair.forceField;
+  const std::vector<Atom> unit = {Atom({0.96, 0.46, 0.5}, 0.8, 1.0, 0, 0, 0, 0, true),
+                                  Atom({0.04, 0.54, 0.5}, -0.8, 1.0, 0, 1, 0, 0, true)};
+  Framework host(ff, "strain", SimulationBox(26, 28, 30), 1, unit, unit, {1, 1, 1});
+  host.setBondDipoles({{0, 1, 0.31}});
+  auto c = pair.components[0];
+  c.bondDipoles = {{0, 1, -0.22}};
+  System system(ff, std::nullopt, false, 300.0, 1.e4, 1.0, {host}, {c}, {}, {1}, 5);
+  system.moleculeData[0].centerOfMassPosition = {5.7, 16, 16};
+  system.moleculeData[0].orientation = pair.moleculeData[0].orientation;
+  regenerateRigidMolecule(system, 0);
+
+  system.forceField.computePolarization = true;
+  system.forceField.omitInterPolarization = false;
+  for (auto& type : system.forceField.pseudoAtoms) type.polarizability = 1.2;
+  checkDipoleHessian(system);
+  system.forceField.useEwaldGuestPolarization = true;
+  checkDipoleHessian(std::move(system));
+}
+
+TEST(BondDipoles, IsotropicHessian)
+{
+  auto system = makeRigidChargedPair();
+  system.components[0].bondDipoles = {{0, 1, -0.26}, {1, 2, 0.17}};
+  system.cellMinimizationType = CellMinimizationType::Isotropic;
+  const auto layout = buildMinimizationDofLayout(system.moleculeData, system.components, 0, 1);
+  const auto n = layout.numDofs(), cell = *layout.cellDof(0);
+  GeneralizedHessian hessian(n, 1);
+  std::vector<double> gradient(n);
+  DerivativeCapabilities capabilities{.energy = true,
+                                      .gradient = true,
+                                      .hessianPositionPosition = true,
+                                      .hessianPositionStrain = true,
+                                      .hessianStrainStrain = true};
+  DerivativeResults results{.gradient = gradient, .hessian = hessian};
+  evaluateDerivatives(system, layout, capabilities, results);
+  for (std::size_t p = 0; p < cell; ++p)
+    EXPECT_NEAR(hessian.positionStrain()[p], hessian.positionPosition()[p * n + cell], 1.e-7);
+  EXPECT_NEAR(hessian.strainStrain()[0], hessian.positionPosition()[cell * n + cell], 1.e-7);
 }

@@ -197,6 +197,16 @@ void applyCellDisplacement(System& system, const MinimizationDofLayout& layout, 
   }
 
   system.simulationBox = SimulationBox(deformation * system.simulationBox.cell);
+  system.fixedFrameworkStoredEik.clear();
+  system.mobileFrameworkFieldEik.clear();
+  if (system.framework && !system.framework->bondDipoles.empty())
+  {
+    auto& host = *system.framework;
+    host.simulationBox = SimulationBox(deformation * host.simulationBox.cell);
+    for (auto& atom : host.unitCellAtoms) atom.position = deformation * atom.position;
+    for (auto& atom : host.atoms) atom.position = deformation * atom.position;
+    host.setBondDipoles(host.bondDipoleDefinitions);
+  }
   // which periodic images of the framework pairs lie inside the cutoffs follows the cell: an image a contraction
   // brought inside them was missing from the list built for the starting cell
   if (system.framework.has_value() && !system.framework->rigid)

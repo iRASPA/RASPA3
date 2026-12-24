@@ -43,6 +43,9 @@ export namespace Interactions
  * The self term is constant for fixed alpha; the Bogusz term is position-independent but its
  * strain gradient and isotropic exp(epsilon) strain curvature are included.
  *
+ * Bond dipoles use the same structure-factor derivatives. The full minimization
+ * assembly also requests their real-space terms to reuse the endpoint kinematics.
+ *
  * Per-atom Cartesian gradients are accumulated into \p moleculeDynamics / \p frameworkDynamics;
  * the strain first derivative is accumulated into hessian.strainGradient().
  */
@@ -54,6 +57,7 @@ RunningEnergy computeEwaldFourierHessian(const ForceField& forceField, const Sim
                                          const MinimizationDofLayout& layout, GeneralizedHessian& hessian,
                                          std::span<AtomDynamics> moleculeDynamics,
                                          std::span<AtomDynamics> frameworkDynamics = {},
-                                         const CellMinimizationLayout& cellLayout = {});
+                                         const CellMinimizationLayout& cellLayout = {},
+                                         bool includeRealDipoles = false);
 
 }  // namespace Interactions

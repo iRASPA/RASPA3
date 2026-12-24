@@ -354,15 +354,6 @@ void addPolarizationDerivatives(System& system, const MinimizationDofLayout& lay
   const ForceField& forceField = system.forceField;
   if (!forceField.computePolarization) return;
 
-  // Fixed atoms of a mixed framework simply drop out below (no DOFs), but rigid framework groups
-  // would need their polarization blocks projected onto center-of-mass/orientation DOFs.
-  if (system.framework && system.framework->isMixed() &&
-      std::ranges::any_of(system.framework->groups, [](const FrameworkGroup& g) { return g.isRigidBody(); }))
-  {
-    throw std::runtime_error(
-        "polarization derivatives are not implemented for frameworks with rigid groups");
-  }
-
   const std::span<const Atom> frameworkAtoms = system.spanOfFrameworkAtoms();
   const std::span<const Atom> moleculeAtoms = system.spanOfMoleculeAtoms();
   const std::size_t numberOfFrameworkAtoms = frameworkAtoms.size();
@@ -371,7 +362,8 @@ void addPolarizationDerivatives(System& system, const MinimizationDofLayout& lay
   const bool flexibleFramework = system.framework.has_value() && !system.framework->rigid;
 
   const Minimization::RigidDerivativeCache rigidCache =
-      Minimization::RigidDerivativeCache::build(system.moleculeData, system.components, moleculeAtoms);
+      Minimization::RigidDerivativeCache::build(system.moleculeData, system.components, moleculeAtoms,
+                                                system.framework ? &*system.framework : nullptr, frameworkAtoms);
 
   // Map each global atom (framework atoms first, then molecule atoms) to its generalized DOFs.
   std::vector<std::uint8_t> movable(numberOfAtoms, 0);
@@ -380,7 +372,17 @@ void addPolarizationDerivatives(System& system, const MinimizationDofLayout& lay
   {
     for (std::size_t atom = 0; atom < numberOfFrameworkAtoms; ++atom)
     {
-      if (const auto dof = layout.frameworkAtomDof(atom, MinimizationDofAxis::X))
+      if (const auto base = layout.frameworkAtomRigidComDof(atom))
+      {
+        const auto& d = rigidCache.frameworkAtom(atom);
+        movable[atom] = 1;
+        sites[atom] = PolarizationSiteDof{.hasDof = true,
+                                          .rigid = true,
+                                          .base = *base,
+                                          .orientationBase = *base + 3,
+                                          .dVec = {d.dVecX, d.dVecY, d.dVecZ}};
+      }
+      else if (const auto dof = layout.frameworkAtomDof(atom, MinimizationDofAxis::X))
       {
         movable[atom] = 1;
         sites[atom] = PolarizationSiteDof{.hasDof = true, .rigid = false, .base = *dof};
@@ -478,31 +480,25 @@ void addPolarizationDerivatives(System& system, const MinimizationDofLayout& lay
     }
   }
 
-  // Gradient-curvature term: rigid orientation blocks (whole rigid molecules and rigid groups of semi-flexible
-  // molecules) pick up Sum_i grad_i . ddVec_i (k-independent, on-site).
-  for (std::size_t moleculeIndex = 0; moleculeIndex < system.moleculeData.size(); ++moleculeIndex)
+  // Rigid rotations also have curvature, for both guest bodies and framework groups.
+  const auto curvature = [&](std::size_t global, const Minimization::RigidAtomDerivatives& d)
   {
-    const Molecule& molecule = system.moleculeData[moleculeIndex];
-    for (std::size_t localAtom = 0; localAtom < molecule.numberOfAtoms; ++localAtom)
+    const auto base = sites[global].orientationBase;
+    const std::array<std::array<double3, 3>, 3> dd = {
+        {{d.ddVecAX, d.ddVecAY, d.ddVecAZ}, {d.ddVecAY, d.ddVecBY, d.ddVecBZ}, {d.ddVecAZ, d.ddVecBZ, d.ddVecCZ}}};
+    for (std::size_t i = 0; i < 3; ++i)
+      for (std::size_t j = 0; j < 3; ++j)
+        results.hessian.add(base + i, base + j, double3::dot(derivatives.gradient[global], dd[i][j]));
+  };
+  for (std::size_t i = 0; i < numberOfFrameworkAtoms; ++i)
+    if (sites[i].rigid) curvature(i, rigidCache.frameworkAtom(i));
+  for (std::size_t i = 0; i < system.moleculeData.size(); ++i)
+  {
+    const Molecule& molecule = system.moleculeData[i];
+    for (std::size_t j = 0; j < molecule.numberOfAtoms; ++j)
     {
-      const std::optional<std::size_t> orientation = layout.atomRigidOrientationDof(moleculeIndex, localAtom);
-      if (!orientation.has_value()) continue;
-      const std::size_t orientationBase = *orientation;
-      const std::size_t global = numberOfFrameworkAtoms + molecule.atomIndex + localAtom;
-      const double3 gradient = derivatives.gradient[global];
-      const Minimization::RigidAtomDerivatives& rigidDerivatives = rigidCache.atom(moleculeIndex, localAtom);
-      const std::array<std::array<double3, 3>, 3> ddVec = {
-          {{rigidDerivatives.ddVecAX, rigidDerivatives.ddVecAY, rigidDerivatives.ddVecAZ},
-           {rigidDerivatives.ddVecAY, rigidDerivatives.ddVecBY, rigidDerivatives.ddVecBZ},
-           {rigidDerivatives.ddVecAZ, rigidDerivatives.ddVecBZ, rigidDerivatives.ddVecCZ}}};
-      for (std::size_t alpha = 0; alpha < 3; ++alpha)
-      {
-        for (std::size_t beta = 0; beta < 3; ++beta)
-        {
-          results.hessian.add(orientationBase + alpha, orientationBase + beta,
-                              double3::dot(gradient, ddVec[alpha][beta]));
-        }
-      }
+      const auto global = numberOfFrameworkAtoms + molecule.atomIndex + j;
+      if (sites[global].rigid) curvature(global, rigidCache.atom(i, j));
     }
   }
 
@@ -589,16 +585,6 @@ void evaluateDerivatives(System& system, const MinimizationDofLayout& layout, De
     return;
   }
   results.energy = 0.0;
-
-  // Cell-coupled second derivatives (affine scaling of rigid-group centers, periodic-image strain
-  // corrections) are not implemented for mixed Fixed/Rigid/Flexible frameworks.
-  if ((layout.numberOfCellDofs() != 0 || capabilities.hessianPositionStrain || capabilities.hessianStrainStrain) &&
-      system.framework && system.framework->isMixed())
-  {
-    throw std::runtime_error(
-        "evaluateDerivatives: variable-cell / strain derivatives are not supported for mixed "
-        "fixed/rigid/flexible frameworks; use a fixed cell");
-  }
 
   const std::size_t nStrain = (capabilities.hessianPositionStrain || capabilities.hessianStrainStrain) ? 1 : 0;
   if (results.hessian.numDofs() != layout.numDofs() || results.hessian.numStrain() != nStrain)
@@ -776,7 +762,8 @@ void evaluateDerivatives(System& system, const MinimizationDofLayout& layout, De
       RunningEnergy ewaldEnergy = Interactions::computeEwaldFourierHessian(
           system.forceField, system.simulationBox, system.framework, system.fixedFrameworkStoredEik,
           system.netChargeFramework, system.moleculeData, system.components, frameworkAtomPositions,
-          moleculeAtomPositions, layout, results.hessian, moleculeDynamics, frameworkDynamics, cellLayout);
+          moleculeAtomPositions, layout, results.hessian, moleculeDynamics, frameworkDynamics, cellLayout, true);
+      results.energy += ewaldEnergy.moleculeMoleculeCharge + ewaldEnergy.frameworkMoleculeCharge + ewaldEnergy.intraCoul;
       results.energy += ewaldEnergy.ewald_fourier + ewaldEnergy.ewald_self + ewaldEnergy.ewald_exclusion;
       if (layout.numberOfCellDofs() != 0)
       {

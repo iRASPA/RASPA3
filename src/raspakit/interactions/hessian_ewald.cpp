@@ -3,6 +3,8 @@ module;
 module interactions_hessian_ewald;
 
 import std;
+import framework_pairs;
+import interactions_reciprocal_gram;
 
 import ewald_structure_factor;
 
@@ -23,19 +25,12 @@ import minimization_cell_layout;
 import potential_coulomb_real_space;
 import interactions_ewald;
 import interactions_ewald_kvector;
+import interactions_bond_dipole;
+import interactions_hessian_bond_dipole;
 
 namespace
 {
-struct EwaldSite
-{
-  std::size_t moleculeIndex{};
-  std::size_t localAtom{};
-  bool rigid{};
-  double3 internalOffset{};                      // pos - com for rigid molecules, zero otherwise
-  std::optional<std::size_t> positionBase{};     // flexible atom xyz or rigid center-of-mass base DOF
-  std::optional<std::size_t> orientationBase{};  // rigid orientation base DOF
-  const Minimization::RigidAtomDerivatives* derivatives{};
-};
+using Interactions::DipoleHessian::EwaldSite;
 
 /** DOF index and phase projection P = d(k.r)/dtheta for one site, at most 3 position + 3 orientation. */
 struct SiteProjection
@@ -373,7 +368,7 @@ void addShiftedExclusionHessian(RunningEnergy& energySum, const ForceField& forc
   // Ewald framework exclusion block but uses the shifted completion q_i q_j (V(r) - 1/r).
   if (liveFramework)
   {
-    for (const std::array<std::size_t, 2>& pair : Interactions::frameworkExcludedChargePairs(*framework))
+    for (const auto& pair : Interactions::frameworkChargePairs(*framework))
     {
       const std::size_t i = pair[0];
       const std::size_t j = pair[1];
@@ -412,11 +407,8 @@ void addShiftedExclusionHessian(RunningEnergy& energySum, const ForceField& forc
         Minimization::scatterRadialHessianSites(hessian,
                                                 {Minimization::makeFrameworkHessianSite(layout, rigidCache, i),
                                                  Minimization::makeFrameworkHessianSite(layout, rigidCache, j)},
-                                                {gradientI, -gradientI}, f1, f2, dr);
-        if (numberOfCellDofs != 0)
-        {
-          addExclusionPairCellDerivatives(hessian, layout, cellLayout, siteI, siteJ, f1, f2, dr, arm);
-        }
+                                                {gradientI, -gradientI}, f1, f2, dr,
+                                                {.cell = &cellLayout, .arm = {arm, double3{}}, .full = true});
         continue;
       }
       hessian.strainGradient() += radialPairStrain(dr, gradientI);
@@ -453,7 +445,7 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
     std::span<const Molecule> moleculeData, std::span<const Component> components, std::span<const Atom> frameworkAtoms,
     std::span<const Atom> moleculeAtoms, const MinimizationDofLayout& layout, GeneralizedHessian& hessian,
     std::span<AtomDynamics> moleculeDynamics, std::span<AtomDynamics> frameworkDynamics,
-    const CellMinimizationLayout& cellLayout)
+    const CellMinimizationLayout& cellLayout, bool includeRealDipoles)
 {
   RunningEnergy energySum{};
 
@@ -653,13 +645,53 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
   Ewald::buildEikTables(eik_x, eik_y, eik_z, eik_xy, atoms, kx_max_unsigned, ky_max_unsigned, kz_max_unsigned, inv_box);
 
   const std::size_t numDofs = layout.numDofs();
+  BondDipoles::Fourier guest, host;
+  if (BondDipoles::enabled(components)) BondDipoles::append(guest.sites, components, moleculeAtoms);
+  if (framework) host.sites = framework->bondDipoles;
+  const auto mobile = liveFramework ? BondDipoles::mobileSites(*framework, simulationBox, frameworkAtoms)
+                                     : std::vector<BondDipoles::Site>{};
+  const bool haveDipoles = !guest.sites.empty() || !host.sites.empty() || !mobile.empty();
+
+  // The separate isotropic strain block can share the general cell derivative
+  // calculation for dipoles. Retain the specialized charge-only shortcut.
+  CellMinimizationLayout axes = cellLayout;
+  if (computeStrain && haveDipoles) axes.bases.emplace_back(1.0, 1.0, 1.0);
+  const bool chargeOnlyStrain = computeStrain && !haveDipoles;
+  const std::size_t axisCount = axes.size();
+  const DipoleHessian::Assembly dipoles{layout, axes, hessian, moleculeDynamics, frameworkDynamics};
+  const auto guestMetadata = std::span<const EwaldSite>(sites).subspan(frameworkOffset);
+  const auto n = layout.numberOfPositionDofs();
+  auto guestSites = DipoleHessian::buildSites(guest.sites, false, moleculeAtoms, guestMetadata, axes, n);
+  auto hostSites = DipoleHessian::buildSites(host.sites, true, {}, {}, axes, n);
+  if (haveDipoles)
+  {
+    std::vector<EwaldSite> hostMetadata;
+    if (liveFramework)
+    {
+      hostMetadata.resize(fixedFrameworkAtomCount);
+      hostMetadata.insert(hostMetadata.end(), sites.begin(), sites.begin() + static_cast<std::ptrdiff_t>(frameworkOffset));
+    }
+    auto live = DipoleHessian::buildSites(mobile, false, frameworkAtoms, hostMetadata, axes, n, false, true);
+    DipoleHessian::forEachPair(axes, n, energySum, forceField, simulationBox,
+                                guestSites, hostSites, moleculeAtoms, frameworkAtoms, guestMetadata, includeRealDipoles,
+                                [&](const auto& i, const auto& j, const auto& u, double3 r)
+                                { dipoles.scatter(i, j, u, r); }, live, hostMetadata);
+    guest.sites.insert(guest.sites.end(), mobile.begin(), mobile.end());
+    guestSites.insert(guestSites.end(), std::make_move_iterator(live.begin()), std::make_move_iterator(live.end()));
+    if (!guest.sites.empty()) guest.prepare(forceField, inv_box);
+    if (!host.sites.empty()) host.prepare(forceField, inv_box);
+    for (auto& site : guestSites) site.reciprocalFrame(axes, layout.numberOfPositionDofs());
+    for (auto& site : hostSites) site.reciprocalFrame(axes, layout.numberOfPositionDofs());
+  }
+
+  ReciprocalGram gram(omitInterInteractions ? 0 : numDofs, false);
   std::vector<std::complex<double>> dofPhase(numDofs);  // V_a = sum_i P_i^a e_i
-  std::vector<double> positionStrainScratch(computeStrain ? numDofs : 0);
-  std::vector<std::complex<double>> cellStructureFirst(numberOfCellDofs);
-  std::vector<std::complex<double>> cellDynamicFirst(numberOfCellDofs);
-  std::vector<std::complex<double>> cellStructureSecond(numberOfCellDofs * numberOfCellDofs);
-  std::vector<std::complex<double>> cellDynamicSecond(numberOfCellDofs * numberOfCellDofs);
-  std::vector<std::complex<double>> dofPhaseCell(numberOfCellDofs * numDofs);
+  std::vector<double> positionStrainScratch(chargeOnlyStrain ? numDofs : 0);
+  std::vector<std::complex<double>> cellStructureFirst(axisCount);
+  std::vector<std::complex<double>> cellDynamicFirst(axisCount);
+  std::vector<std::complex<double>> cellStructureSecond(axisCount * axisCount);
+  std::vector<std::complex<double>> cellDynamicSecond(axisCount * axisCount);
+  std::vector<std::complex<double>> dofPhaseCell(axisCount * numDofs);
   std::vector<double> singleIonCellCell(numberOfCellDofs * numberOfCellDofs);
 
   std::size_t nvec = 0;
@@ -681,6 +713,9 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
       // Precompute and store eik_x * eik_y outside the kz-loop
       Ewald::fillEikXYRow(eik_xy, eik_x, eik_y, numberOfAtoms, kx, ky);
 
+      if (!guestSites.empty()) guest.beginRow(kx, ky);
+      if (!hostSites.empty()) host.beginRow(kx, ky);
+
       for (std::make_signed_t<std::size_t> kz = -kz_max; kz <= kz_max; ++kz)
       {
         const double3 kvec_z = 2.0 * std::numbers::pi * static_cast<double>(kz) * az;
@@ -700,9 +735,12 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
             cksum += eikr[i];
           }
 
-          const std::complex<double> rigidSF = (useStoredEik && nvec < fixedFrameworkStoredEik.size())
-                                                   ? fixedFrameworkStoredEik.sum[nvec]
-                                                   : std::complex<double>(0.0, 0.0);
+          if (!guestSites.empty()) cksum += guest.sum(kz);
+          // A Cartesian phonon copy flattens the fixed atoms into the live charge
+          // list, but retains their fixed dipoles without a precomputed spectrum.
+          const auto rigidSF = useStoredEik && nvec < fixedFrameworkStoredEik.size()
+                                   ? fixedFrameworkStoredEik.values()[nvec]
+                                   : (hostSites.empty() ? std::complex<double>{} : host.sum(kz));
 
           std::complex<double> total = rigidSF + cksum;
           const std::complex<double> fullTotal = total;
@@ -747,7 +785,7 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
           std::ranges::fill(cellStructureSecond, std::complex<double>(0.0, 0.0));
           std::ranges::fill(cellDynamicSecond, std::complex<double>(0.0, 0.0));
           std::ranges::fill(dofPhaseCell, std::complex<double>(0.0, 0.0));
-          if (computeStrain)
+          if (chargeOnlyStrain)
           {
             std::ranges::fill(positionStrainScratch, 0.0);
           }
@@ -772,12 +810,12 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
               dofPhase[proj.dof[a]] += proj.projection[a] * e;
             }
 
-            if (numberOfCellDofs != 0)
+            if (axisCount != 0)
             {
-              std::array<double, 6> phaseFirst{};
-              for (std::size_t a = 0; a < numberOfCellDofs; ++a)
+              std::array<double, 7> phaseFirst{};
+              for (std::size_t a = 0; a < axisCount; ++a)
               {
-                const double3 transformedWaveVector = cellLayout.bases[a] * rk;
+                const double3 transformedWaveVector = axes.bases[a] * rk;
                 phaseFirst[a] = site.rigid ? -double3::dot(transformedWaveVector, site.internalOffset) : 0.0;
                 if (site.rigid)
                 {
@@ -796,16 +834,16 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
               }
               if (site.rigid)
               {
-                for (std::size_t a = 0; a < numberOfCellDofs; ++a)
+                for (std::size_t a = 0; a < axisCount; ++a)
                 {
-                  for (std::size_t b = 0; b < numberOfCellDofs; ++b)
+                  for (std::size_t b = 0; b < axisCount; ++b)
                   {
                     const double phaseSecond =
-                        double3::dot(cellStrainSecondDerivative(cellLayout, a, b) * rk, site.internalOffset);
+                        double3::dot(cellStrainSecondDerivative(axes, a, b) * rk, site.internalOffset);
                     const std::complex<double> second =
                         (std::complex<double>(0.0, phaseSecond) - phaseFirst[a] * phaseFirst[b]) * e;
-                    cellStructureSecond[a * numberOfCellDofs + b] += second;
-                    cellDynamicSecond[a * numberOfCellDofs + b] += second;
+                    cellStructureSecond[a * axisCount + b] += second;
+                    cellDynamicSecond[a * axisCount + b] += second;
                   }
                 }
               }
@@ -850,7 +888,7 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
               hessian.strainGradient() -= correction;
             }
 
-            if (computeStrain)
+            if (chargeOnlyStrain)
             {
               const double kd = site.rigid ? double3::dot(rk, site.internalOffset) : 0.0;
               if (kd != 0.0)
@@ -870,9 +908,19 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
             }
           }
 
+          if (!guestSites.empty())
+            dipoles.wave(guestSites, guest, kz, rk, temp, total, dofPhase, dofPhaseCell, cellStructureFirst,
+                         cellStructureSecond, cellDynamicFirst, cellDynamicSecond);
+          // The cached framework sum already contains its dipoles. Only its coupling
+          // to the mobile sum contributes after subtraction of the framework energy.
+          if (!hostSites.empty())
+            dipoles.wave(hostSites, host, kz, rk, temp, cksum, dofPhase, dofPhaseCell, cellStructureFirst,
+                         cellStructureSecond, cellDynamicFirst, cellDynamicSecond);
+
           // Pair term: 2 factor Re[dS/dtheta_a conj(dS/dtheta_b)] = 2 factor Re[V_a conj(V_b)].
           // It cancels against the subtracted |C|^2 channel when intermolecular interactions are omitted.
-          if (!omitInterInteractions)
+          if (gram) gram.append(dofPhase, 2.0 * temp);
+          else if (!omitInterInteractions)
           {
             for (std::size_t a = 0; a < numDofs; ++a)
             {
@@ -889,44 +937,52 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
             }
           }
 
-          if (numberOfCellDofs != 0)
+          if (axisCount != 0)
           {
             const double c = 0.25 / alpha_squared;
-            std::array<double, 6> radiusFirst{};
-            std::array<double, 6> logTempFirst{};
-            std::array<double, 6> amplitudeFirst{};
-            for (std::size_t a = 0; a < numberOfCellDofs; ++a)
+            std::array<double, 7> radiusFirst{};
+            std::array<double, 7> logTempFirst{};
+            std::array<double, 7> amplitudeFirst{};
+            for (std::size_t a = 0; a < axisCount; ++a)
             {
-              radiusFirst[a] = -2.0 * double3::dot(rk, cellLayout.bases[a] * rk);
-              logTempFirst[a] = -cellLayout.bases[a].trace() + (-c - 1.0 / rksq) * radiusFirst[a];
+              radiusFirst[a] = -2.0 * double3::dot(rk, axes.bases[a] * rk);
+              logTempFirst[a] = -axes.bases[a].trace() + (-c - 1.0 / rksq) * radiusFirst[a];
               amplitudeFirst[a] = 2.0 * realInner(cellStructureFirst[a], fullTotal) -
+                                  2.0 * realInner(cellStructureFirst[a] - cellDynamicFirst[a], rigidSF) -
                                   (omitInterInteractions ? 2.0 * realInner(cellDynamicFirst[a], cksum) : 0.0);
             }
 
             const double amplitude =
                 std::norm(fullTotal) - std::norm(rigidSF) - (omitInterInteractions ? std::norm(cksum) : 0.0);
-            for (std::size_t a = 0; a < numberOfCellDofs; ++a)
+            for (std::size_t a = 0; a < axisCount; ++a)
             {
-              for (std::size_t b = 0; b < numberOfCellDofs; ++b)
+              for (std::size_t b = 0; b < axisCount; ++b)
               {
-                const double3x3 secondBasis = cellStrainSecondDerivative(cellLayout, a, b);
+                const double3x3 secondBasis = cellStrainSecondDerivative(axes, a, b);
                 const double radiusSecond = 4.0 * double3::dot(rk, secondBasis * rk);
                 const double logTempSecond =
                     (-c - 1.0 / rksq) * radiusSecond + radiusFirst[a] * radiusFirst[b] / (rksq * rksq);
                 const double tempFirstA = temp * logTempFirst[a];
                 const double tempFirstB = temp * logTempFirst[b];
                 const double tempSecond = temp * (logTempFirst[a] * logTempFirst[b] + logTempSecond);
-                const std::size_t ab = a * numberOfCellDofs + b;
+                const std::size_t ab = a * axisCount + b;
                 const double amplitudeSecond =
                     2.0 * realInner(cellStructureSecond[ab], fullTotal) +
                     2.0 * realInner(cellStructureFirst[a], cellStructureFirst[b]) -
+                    2.0 * realInner(cellStructureSecond[ab] - cellDynamicSecond[ab], rigidSF) -
+                    2.0 * realInner(cellStructureFirst[a] - cellDynamicFirst[a],
+                                    cellStructureFirst[b] - cellDynamicFirst[b]) -
                     (omitInterInteractions ? 2.0 * realInner(cellDynamicSecond[ab], cksum) +
                                                  2.0 * realInner(cellDynamicFirst[a], cellDynamicFirst[b])
                                            : 0.0);
                 const double cellCell = tempSecond * amplitude + tempFirstA * amplitudeFirst[b] +
                                         tempFirstB * amplitudeFirst[a] + temp * amplitudeSecond;
-                hessian.add(*layout.cellDof(a), *layout.cellDof(b), cellCell);
-                singleIonCellCell[ab] -= tempSecond;
+                if (a < numberOfCellDofs && b < numberOfCellDofs)
+                {
+                  hessian.add(*layout.cellDof(a), *layout.cellDof(b), cellCell);
+                  singleIonCellCell[a * numberOfCellDofs + b] -= tempSecond;
+                }
+                else if (a == b) hessian.addStrainStrain(0, 0, cellCell);
               }
             }
 
@@ -935,7 +991,7 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
               const std::complex<double> phasePosition = std::complex<double>(0.0, 1.0) * dofPhase[p];
               const double amplitudePosition = 2.0 * realInner(phasePosition, fullTotal) -
                                                (omitInterInteractions ? 2.0 * realInner(phasePosition, cksum) : 0.0);
-              for (std::size_t a = 0; a < numberOfCellDofs; ++a)
+              for (std::size_t a = 0; a < axisCount; ++a)
               {
                 const std::complex<double> phasePositionCell = dofPhaseCell[a * numDofs + p];
                 const double amplitudePositionCell =
@@ -944,14 +1000,18 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
                     (omitInterInteractions ? 2.0 * realInner(phasePositionCell, cksum) +
                                                  2.0 * realInner(phasePosition, cellDynamicFirst[a])
                                            : 0.0);
-                const double mixed = temp * (logTempFirst[a] * amplitudePosition + amplitudePositionCell);
-                hessian.add(p, *layout.cellDof(a), mixed);
-                hessian.add(*layout.cellDof(a), p, mixed);
+                const double mixedDerivative = temp * (logTempFirst[a] * amplitudePosition + amplitudePositionCell);
+                if (a < numberOfCellDofs)
+                {
+                  hessian.add(p, *layout.cellDof(a), mixedDerivative);
+                  hessian.add(*layout.cellDof(a), p, mixedDerivative);
+                }
+                else hessian.addPositionStrain(p, 0, mixedDerivative);
               }
             }
           }
 
-          if (computeStrain)
+          if (chargeOnlyStrain)
           {
             // Strain-strain: prefactor curvature + rigid-site corrections.
             double strainStrain = energyThisWaveVector * (traceTheta * traceTheta - rksq / alpha_squared);
@@ -983,6 +1043,13 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
       }
     }
   }
+
+  if (gram)
+    gram.finish([&](std::size_t i, std::size_t j, std::complex<double> value)
+                {
+                  hessian.add(i, j, value.real());
+                  if (i != j) hessian.add(j, i, value.real());
+                });
 
   if (!omitInterInteractions)
   {
@@ -1108,7 +1175,7 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
 
     if (flexibleFramework || mixed)
     {
-      for (const std::array<std::size_t, 2>& pair : Interactions::frameworkExcludedChargePairs(*framework))
+      for (const auto& pair : Interactions::frameworkChargePairs(*framework))
       {
         const std::size_t i = pair[0];
         const std::size_t j = pair[1];
@@ -1143,11 +1210,8 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
           Minimization::scatterRadialHessianSites(hessian,
                                                   {Minimization::makeFrameworkHessianSite(layout, rigidCache, i),
                                                    Minimization::makeFrameworkHessianSite(layout, rigidCache, j)},
-                                                  {gradientI, -gradientI}, f1, f2, dr);
-          if (numberOfCellDofs != 0)
-          {
-            addExclusionPairCellDerivatives(hessian, layout, cellLayout, siteI, siteJ, f1, f2, dr, arm);
-          }
+                                                  {gradientI, -gradientI}, f1, f2, dr,
+                                                  {.cell = &cellLayout, .arm = {arm, double3{}}, .full = true});
           continue;
         }
         hessian.strainGradient() += radialPairStrain(dr, gradientI);
