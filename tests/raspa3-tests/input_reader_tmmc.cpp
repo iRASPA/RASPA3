@@ -2443,9 +2443,9 @@ TEST(INPUT_READER_TMMC, automatic_walker_and_lambda_sizes_respect_overrides)
     for (const auto& system : driver.systems)
       EXPECT_EQ(system.tmmc.lambdaBinCount(), bins);
   };
-  check(6, 10);
+  check(6, 13);
   input["TMMCOptimizeLambda"] = false;
-  check(10, 19);
+  check(10, 25);
   input["NumberOfLambdaBins"] = 8;
   input["TMMCNumberOfWalkers"] = 4;
   check(8, 4);

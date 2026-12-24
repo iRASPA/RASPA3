@@ -2122,12 +2122,20 @@ TEST(TMMC_HYBRID, ceiling_checks_are_independent_of_fast_bias_updates)
     std::ranges::fill(m.cmatrix, double3(1000000, 0, 1000000));
     driver.runStage(driver.simulationStage, limit);
     const auto& checks = driver.outputJson["output"]["tmmc"]["ceilingSafetyChecks"];
-    // After growth the upper limit can still contract, so safety checks
-    // continue on the new wall. The first three must still trigger growth.
+    // The final off-cadence check still reports an unsafe wall but
+    // cannot invalidate the window when there is no time to qualify.
     ASSERT_GE(checks.size(), 3uz);
     EXPECT_EQ(checks[0]["cycle"], first);
     EXPECT_EQ(checks[1]["cycle"], first + 5000uz);
     EXPECT_EQ(checks[2]["cycle"], last);
+    if (last == limit)
+    {
+      EXPECT_EQ(checks[2]["timeForGrowth"], false);
+      EXPECT_EQ(driver.maxMacrostate, 8uz);
+      EXPECT_GT(driver.lastCeilingProbability, 1.e-4);
+      EXPECT_FALSE(driver.equilibrationHasConverged());
+      continue;
+    }
     EXPECT_EQ(checks[2]["unsafeChecks"], 3uz);
     const auto& updates = driver.outputJson["output"]["tmmc"]["ceilingUpdates"];
     ASSERT_EQ(updates.size(), 1uz);
@@ -2330,4 +2338,27 @@ TEST(TMMC_LOCAL_FUGACITY, production_uses_corrected_local_slopes_and_frozen_bias
   EXPECT_DOUBLE_EQ(m.localFugacityRatio.front(), 1.0);
   EXPECT_DOUBLE_EQ(m.localFugacityRatio.back(), 1.0);
   EXPECT_LT(m.localCMatrix.front().z, 100.0);
+}
+
+TEST(TMMC_HYBRID, dense_lambda_bottleneck_outweighs_identical_dilute_bottleneck)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_dense_grid"));
+  auto p = makeParameters();
+  p.numberOfWindows = 1;
+  ParallelTMMC d(makeSwappingSystem(0, true), {300.0}, p);
+  d.setup();
+  d.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  auto& m = d.systems.front().tmmc;
+  ASSERT_EQ(m.lambdaBinCount(), 5uz);
+  std::ranges::fill(m.cmatrix, double3(500, 0, 500));
+  m.cmatrix[0] = double3(500, 499, 1);
+  m.cmatrix[1] = double3(1, 499, 500);
+  const auto last = m.cmatrix.size() - 3uz;
+  m.cmatrix[last] = double3(500, 499, 1);
+  m.cmatrix[last + 1uz] = double3(1, 499, 500);
+  const auto before = m.lambdaGrid;
+  d.refineLambdaGrid(5000);
+  const auto& costs = d.outputJson["output"]["tmmc"]["lambdaUpdates"].at(0).at("costs");
+  EXPECT_GT(costs.at(3).get<double>(), costs.at(0).get<double>());
+  EXPECT_GT(m.lambdaGrid[3], before[3]);
 }

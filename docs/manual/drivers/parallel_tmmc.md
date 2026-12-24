@@ -126,8 +126,9 @@ the following settings allow extra windows on a pool of 16 CPU threads.
 
 The driver sizes the pool after the filling scouts. It estimates the
 dense window width as half the mean width plus two overlapping increments.
-The target is 18 integer increments for CBMC or roughly 60 chain links
-for CFCMC, with at least one new molecule increment per window. It adds
+The target is 18 integer increments for CBMC. For CFCMC it is about
+50 chain links with adaptive HybridTM and 60 otherwise, with at least
+one new molecule increment per window. It adds
 whole groups up to a total of 64 walkers across temperatures, subject to
 the ceiling floor and overlap requirements. A larger initial thread-based
 allocation is retained. The final widths depend on the measured mobility.
@@ -333,6 +334,12 @@ The Wang–Landau target has no role in HybridTM qualification.
 
 ### Recovering missing coverage in HybridTM
 
+For links with effective support below 16, HybridTM bounds the provisional
+slope target to ±16 log units and limits each update to one log unit.
+A reopened crossing-test link receives the bounded target in one step
+at handoff. Fully supported transition estimates retain their measured
+slopes.
+
 After subdivision, a walker can raise the bias of an undersampled
 endpoint during exploration and before the first batch of global or
 local refinement. This also applies when an overlapping walker leaves
@@ -349,7 +356,13 @@ log unit per link. These corrections are separated by at least one
 qualification interval. `exploration.lastCoverageCorrection` and
 `refinement.lastCoverageCorrection` report the most recent correction
 in each phase, including the link and trial counts.
-The usual support and stability requirements still apply.
+
+During refinement a link with zero trials on one side and at least
+1,000 new directional trial units on the other can bypass the window-wide
+wait at a stability check. Against an adverse bias slope this correction
+can reach four log units. Each check uses the directional counts since
+the preceding snapshot. The usual support and stability requirements
+still apply.
 
 Restart format 2 preserves the bias, stability counter, refinement
 tolerances, directional counts and second moments, seed probes, local
@@ -386,7 +399,8 @@ fixed-bias crossing test.
 The first final window to enter refinement sets one ratio per interior
 link at that temperature. It uses the negative pooled log probability
 increment for reliable links and the current bias increment for weaker
-links. It clips this log ratio to ±60 before exponentiating. Walkers
+links. The weaker links use a provisional limit of ±16 log units.
+The limit on reliable log ratios is ±60 before exponentiation. Walkers
 joining later inherit the same ratio on shared links.
 
 An inaccurate provisional reference can keep the effective support
@@ -403,6 +417,15 @@ recenter a weak link once per refinement phase when all of the following hold.
 The affected windows reset their local counts and record
 `refinement.weakLinkAdjustmentCycle`. They still need the full support,
 batch comparison and crossing checks. The usual adjustment remains available.
+
+A log-reference discrepancy exceeding eight can trigger an emergency
+repair before all links are covered. The affected link needs both
+directions sampled and either reliable support or at least 1,024 trial
+units per direction. A saved comparison batch or a frozen test in any
+owner vetoes the change. Fractional chains reset the affected directions
+and their trial baselines. Integer CBMC resets the local matrix because
+the two directions share row totals. Global counts are preserved.
+The diagnostic is `refinement.emergencyReferenceCycle`.
 
 Once every link in a window meets the cumulative support requirements,
 the driver checks how far the provisional references are from balance.
@@ -507,8 +530,10 @@ the original configurations and uses a feasible split or retries later.
 `windowSplits[].preparedWalkers` counts the prepared configurations.
 
 During adaptive HybridTM equilibration a window with at least two failed
-crossing tests can move its boundary with an adjacent window that passed
-with fewer failures. The driver checks at the first bias update after a
+crossing tests can redistribute its work across two or three contiguous
+windows. Each donor must have passed with fewer failures. A first timeout
+with zero crossings is eligible if the donors passed without a failure
+and the predicted maximum crossing time falls by at least 30%. The driver checks at the first bias update after a
 timeout and again at crossing-test intervals, including during recovery.
 The driver compares samples per crossing.
 For a passing test it divides the sample count by the required number
@@ -516,11 +541,16 @@ of crossings. For a timeout it divides by the completed crossings plus
 one, crediting the unfinished crossing even when none completed. This
 conservative estimate limits how much work moves to the neighbour.
 The square root of the ratio calibrates the relative traversal cost.
-It requires a predicted reduction of at least 20% in the longer crossing time
-and allows at most two such shifts per boundary. Both windows retain
-bias differences, discard their old counts and repeat qualification.
-`output.tmmc.windowRebalances` records the affected pair, cut and cost
-ratio, along with the predicted time ratio. This history persists across restarts.
+After repeated failures the required reduction is 20%. A ceiling extension
+can also redistribute the new states across up to three final windows,
+using squared width to estimate travel time for unsampled states. It
+requires at least 20% improvement over assigning them all to the last
+window. Each boundary can shift at most twice under these rules. The
+driver prepares configurations on copies before changing any window.
+Affected walkers retain measured bias differences, discard their old
+counts and repeat qualification. `output.tmmc.windowRebalances` records
+one entry per moved boundary, including the reason, window count, cut
+and predicted time ratio. This history persists across restarts.
 
 When adapting the filling ceiling the driver retains two groups in the
 high-density tail until the ceiling stabilizes or the pair deadline.
@@ -812,6 +842,16 @@ from the anchor to the current ceiling must have support. The same
 declining-tail calculation uses a tighter limit of \f$10^{-6}\f$ on both
 the proposed edge probability and the extrapolated omitted mass.
 The driver leaves at least one crossing-test interval for re-equilibration.
+For a reversible HybridTM extension the current edge must be below
+\f$10^{-6}\f$, and both the retained edge and extrapolated omitted mass
+must be at most \f$10^{-5}\f$. The previous wall remains the lower limit.
+
+After subdivision, HybridTM requires a stable cumulative bias interval
+or a qualified fixed bias at the wall before counting excess probability
+toward growth. The remaining budget must cover at least 10% of the
+equilibration limit and one initial crossing-test interval. A late unsafe
+wall still prevents production. The safety checks record `wallStable`,
+`timeForGrowth` and `reversible`.
 
 Before the first contraction based on transition counts a separate unconstrained saturation scout
 relaxes a copy of a dense walker. It must converge and agree with the
@@ -825,7 +865,7 @@ HybridTM can move its lower boundary down in the same operation when
 the unqualified neighbour is outside a crossing test and the estimated
 maximum cost falls by at least 20%. Only changed windows restart their
 statistics and crossing tests. HybridTM can reverse the most recent
-extension down to the previous wall under the same contraction safeguards.
+extension down to the previous wall under the limits above.
 Repeating the same extension locks in the higher floor to avoid oscillation.
 Other methods keep the higher floor on the first extension. Production uses a
 frozen range and fresh statistics. Check its boundary probability
@@ -1006,6 +1046,8 @@ eight equilibration cycles skip these checks.
 Each temperature has its own grid shared by all its walkers. The driver
 pools collection rows at the same molecule count and measures the geometric
 mean of forward and reverse transition probabilities for each λ interval.
+Measurements in the upper quarter of the loading range get three times
+the weight of other levels to resolve difficult dense coupling steps.
 Hops that change the molecule count are excluded. Both rows need at least
 32 proposals. A grid update needs measurements for at least half the
 intervals and at least two intervals. Poorly traversed intervals get more
