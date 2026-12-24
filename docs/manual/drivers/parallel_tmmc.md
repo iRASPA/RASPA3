@@ -205,8 +205,11 @@ entire fractional chain. Initialization counts are discarded in both methods.
    clamped to `[0.1 / M, 2 / M]`. Here `M` is the number of MC steps per
    pooling interval, using the current cycle length. This keeps a small
    late push while limiting exploration to two log units per state per
-   interval, even if every step visits the same isolated state. Exploration
-   stops once all states are connected or refinement begins.
+   interval, even if every step visits the same isolated state. At either
+   open edge, the segment penalty is reduced or skipped if it would lower
+   the segment more than 16 log units below the adjacent state. This limit
+   applies across pooling intervals. Exploration stops once all states are
+   connected or refinement begins.
    Multi-trial CBMC counts toward the clock. In a mixed run a direct
    CBMC draw outside the decoupled bin leaves the clock unchanged.
 3. At each pooling barrier the driver sets a reliable link's bias increment
@@ -337,8 +340,9 @@ The Wang–Landau target has no role in HybridTM qualification.
 For links with effective support below 16, HybridTM bounds the provisional
 slope target to ±16 log units and limits each update to one log unit.
 A reopened crossing-test link receives the bounded target in one step
-at handoff. Fully supported transition estimates retain their measured
-slopes.
+at handoff. On entering refinement the driver also clamps each weak
+link's actual bias increment to ±16, even if its support is below two
+and it received no update. Reliable links retain their measured slopes.
 
 After subdivision, a walker can raise the bias of an undersampled
 endpoint during exploration and before the first batch of global or
@@ -357,12 +361,12 @@ qualification interval. `exploration.lastCoverageCorrection` and
 `refinement.lastCoverageCorrection` report the most recent correction
 in each phase, including the link and trial counts.
 
-During refinement a link with zero trials on one side and at least
-1,000 new directional trial units on the other can bypass the window-wide
-wait at a stability check. Against an adverse bias slope this correction
-can reach four log units. Each check uses the directional counts since
-the preceding snapshot. The usual support and stability requirements
-still apply.
+During refinement a link with fewer than 64 cumulative trial units on
+one side can bypass the window-wide wait at a stability check. Since the
+preceding snapshot, that side must have received zero new trials and the
+other side at least 1,000 new directional trial units. Against an adverse
+bias slope this correction can reach four log units. The usual support
+and stability requirements still apply.
 
 Restart format 2 preserves the bias, stability counter, refinement
 tolerances, directional counts and second moments, seed probes, local

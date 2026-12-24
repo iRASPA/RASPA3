@@ -2362,3 +2362,29 @@ TEST(TMMC_HYBRID, dense_lambda_bottleneck_outweighs_identical_dilute_bottleneck)
   EXPECT_GT(costs.at(3).get<double>(), costs.at(0).get<double>());
   EXPECT_GT(m.lambdaGrid[3], before[3]);
 }
+
+TEST(TMMC_HYBRID, exploration_cannot_deepen_an_open_edge_across_intervals)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_segment_edge_limit"));
+  auto p = makeParameters();
+  p.numberOfWindows = 1;
+  p.automaticWindows = p.automaticEquilibration = true;
+  ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
+  driver.setup();
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(1);
+  driver.previousSharedMass = {std::vector<double>(8, 100.0)};
+  driver.previousSharedMass.front()[3] = 0.0;
+  auto& bias = driver.systems.front().tmmc.bias;
+  // Keep the walker at N=0. The open edge from 3 to 4 has only
+  // 0.01 log units left before the cumulative exploration limit.
+  std::ranges::fill(bias, -84.01);
+  std::fill_n(bias.begin(), 4, -100.0);
+  bias.front() = 0.0;
+  for (auto cycle = 1uz; cycle <= 12uz; ++cycle)
+    driver.performWalkerCycle(0, driver.simulationStage, 0, cycle);
+  EXPECT_GT(driver.windowTravelTests.front().explorationAttempts, 10uz);
+  EXPECT_NEAR(bias[4] - bias[3], 16.0, 1.e-10);
+  EXPECT_NEAR(bias[0] - bias[1], 100.0, 1.e-10);
+  EXPECT_NEAR(bias[0], -0.01, 1.e-10);
+}

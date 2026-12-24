@@ -1514,6 +1514,7 @@ void ParallelTMMC::setup()
 namespace
 {
 constexpr double reliableMass = 16.0;
+constexpr double provisionalSlopeLimit = 16.0;
 
 // Both the barrier and the exploration bound must use the same cadence.
 // TMMCUpdateEvery counts steps, rounded up to cycles at the initial ceiling.
@@ -1718,9 +1719,17 @@ void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stag
               // singleton visited at every step can lose at most two log
               // units before the next pooled update, including after reheating.
               const double gain = t0 / (t0 + static_cast<double>(++test.explorationAttempts));
-              const double penalty =
+              double penalty =
                   std::clamp(gain / static_cast<double>(hi - lo + 1uz), 0.1 / intervalSteps, 2.0 / intervalSteps);
-              for (auto k = lo; k <= hi; ++k) m.bias[k] -= penalty;
+              // The interval budget alone allows a cliff to accumulate across
+              // barriers. Lower the whole segment only as far as both open
+              // edges allow. Never reverse the push on an inherited steep edge.
+              if (lo > 0uz)
+                penalty = std::min(penalty, provisionalSlopeLimit + (m.bias[lo] - m.bias[lo - 1uz]));
+              if (hi + 1uz < m.bias.size())
+                penalty = std::min(penalty, provisionalSlopeLimit + (m.bias[hi] - m.bias[hi + 1uz]));
+              if (penalty > 0.0)
+                for (auto k = lo; k <= hi; ++k) m.bias[k] -= penalty;
             }
           }
         }
@@ -3091,7 +3100,7 @@ LocalReferenceUpdates localReferenceUpdates(std::span<const System> walkers, std
     {
       const auto& link = window[j];
       if (!link.supported() || changes[j] < 0.0) continue;
-      const double limit = reliable(link) ? 60.0 : 16.0;
+      const double limit = reliable(link) ? 60.0 : provisionalSlopeLimit;
       const double target = std::clamp(-link.increment(), -limit, limit);
       const double error = std::abs(target - std::log(link.fugacityRatio));
       // A badly displaced reference can starve all the links beyond it.
@@ -3490,14 +3499,16 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
         // direction. A blocked frontier must not wait for unrelated links
         // to stop improving, nor receive repeated pushes on stale evidence.
         const auto [few, many] = std::minmax(link.forwardTotal, link.reverseTotal);
-        const bool blocked = refining && test.batchCounts.empty() && few == 0.0 && many >= 1000.0;
+        const bool blocked = refining && test.batchCounts.empty() && few < 64.0 && many >= 1000.0;
         bool correct = checkCoverage;
         bool accelerate = false;
         if (blocked)
         {
           const auto fresh = sinceSnapshot(link, test.stabilityTotals, linkFields * j);
           const auto trials = std::max(fresh.forwardTotal, fresh.reverseTotal);
-          accelerate = trials >= 1000.0;
+          // A handful of visits before the snapshot does not constitute
+          // progress on the starved side in this interval.
+          accelerate = std::min(fresh.forwardTotal, fresh.reverseTotal) == 0.0 && trials >= 1000.0;
           correct = completedCycles >= test.stabilityCycle + qualificationInterval &&
                     (accelerate || (checkCoverage && trials > 0.0));
         }
@@ -3539,21 +3550,29 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
         // bidirectional measurements. Restore the measured slope at the
         // reopened link before clearing the only counts that can repair it.
         const bool reopened = test.recoveryLink == j;
-        if (reopened ? !enterRefinement : strength < 2.0) continue;
-        hasEstimate = true;
+        if (reopened && !enterRefinement) continue;
         const double current = m.bias[j + 1uz] - m.bias[j];
-        const double weight =
-            hybridTM && (strength >= reliableMass || reopened) ? 1.0 : 0.5 * strength / (strength + reliableMass);
-        double target = -link.increment();
-        if (hybridTM && strength < reliableMass)
+        double shift = 0.0;
+        if (reopened || strength >= 2.0)
         {
-          // A few effective samples can imply an arbitrarily large log
-          // ratio. Bound both repeated pulls and a single update. A reopened
-          // split still needs its provisional slope restored in one step.
-          target = std::clamp(target, -16.0, 16.0);
-          if (!reopened) target = std::clamp(target, current - 1.0 / weight, current + 1.0 / weight);
+          hasEstimate = true;
+          if (hybridTM && strength < reliableMass)
+          {
+            const double target = std::clamp(-link.increment(), -provisionalSlopeLimit, provisionalSlopeLimit);
+            const double weight = 0.5 * strength / (strength + reliableMass);
+            shift = reopened ? target - current : std::clamp(weight * (target - current), -1.0, 1.0);
+          }
+          else
+          {
+            const double weight = hybridTM ? 1.0 : 0.5 * strength / (strength + reliableMass);
+            shift = weight * (-link.increment() - current);
+          }
         }
-        correction[j + 1uz] += weight * (target - current);
+        // Local refinement can start even below the two-sample update
+        // threshold. Bound the actual inherited slope, not just its reference.
+        if (enterRefinement && strength < reliableMass)
+          shift = std::clamp(current + shift, -provisionalSlopeLimit, provisionalSlopeLimit) - current;
+        correction[j + 1uz] += shift;
       }
 
       // HybridTM limits individual weak links above. Only Wang-Landau
@@ -3606,7 +3625,8 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
             {
               const double slope = window[j].support() >= reliableMass
                                        ? -window[j].increment()
-                                       : std::clamp(m.bias[j + 1uz] - m.bias[j], -16.0, 16.0);
+                                       : std::clamp(m.bias[j + 1uz] - m.bias[j], -provisionalSlopeLimit,
+                                                    provisionalSlopeLimit);
               ratio = std::exp(std::clamp(slope, -60.0, 60.0));
             }
             m.localFugacityRatio[j + 1uz] = ratio;

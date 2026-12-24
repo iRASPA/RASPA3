@@ -2569,3 +2569,84 @@ TEST(TMMC_SHARED_BIAS, dense_tail_redistributes_growth_or_first_zero_timeout_acr
     }
   }
 }
+
+TEST(TMMC_HYBRID, handoff_bounds_inherited_weak_lambda_slopes_but_keeps_reliable_slopes)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 1;
+  p.numberOfEquilibrationCycles = 1000000;
+  p.automaticWindows = p.automaticEquilibration = p.localFugacityRefinement = true;
+  ParallelTMMC driver(makeSystem(Move::Types::SwapCBCFCMC), {300.0}, p);
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(1);
+  auto& test = driver.windowTravelTests.front();
+  auto& m = driver.systems.front().tmmc;
+  m.lambdaAttempts.assign(m.cmatrix.size(), double3(100, 0, 100));
+  std::ranges::fill(m.cmatrix, double3(100, 100, 100));
+  constexpr auto j = 18uz;
+  // The first link is below the ordinary update threshold. Its neighbour
+  // would receive a damped update too small to remove the opposite cliff.
+  m.bias[j + 1uz] = -267.981;
+  m.cmatrix[j].z = 1.0;
+  m.cmatrix[j + 1uz].z = 3.0;
+  test.maxUp.assign(m.cmatrix.size(), 1.0);
+  test.maxDown.assign(m.cmatrix.size(), 1.0);
+  test.maxUp[j + 2uz] = std::exp(-20.0);
+  m.cmatrix[j + 2uz].z = 100.0 * test.maxUp[j + 2uz];
+  test.cycles = 5000;
+  driver.updateSharedBias(5000);
+  ASSERT_TRUE(test.refining);
+  for (auto k = 0uz; k < m.bias.size() - 1uz; ++k)
+  {
+    const double slope = k == j ? -16.0 : k == j + 1uz ? 16.0 : k == j + 2uz ? 20.0 : 0.0;
+    EXPECT_NEAR(m.bias[k + 1uz] - m.bias[k], slope, 1.e-10);
+    EXPECT_NEAR(std::log(m.localFugacityRatio[k + 1uz]), slope, 1.e-10);
+  }
+}
+
+TEST(TMMC_HYBRID, stale_visits_do_not_mask_a_fresh_one_sided_stall)
+{
+  for (bool reverse : {false, true})
+  {
+    SCOPED_TRACE(reverse);
+    ParallelTMMCParameters p;
+    p.numberOfWindows = 1;
+    p.numberOfEquilibrationCycles = 1000000;
+    p.windowTestCycles = 20000;
+    p.automaticWindows = p.automaticEquilibration = true;
+    ParallelTMMC driver(makeSystem(Move::Types::SwapCBCFCMC), {300.0}, p);
+    driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    driver.windowTravelTests.resize(1);
+    auto& m = driver.systems.front().tmmc;
+    m.lambdaAttempts.assign(m.cmatrix.size(), double3(100, 0, 100));
+    std::ranges::fill(m.cmatrix, double3(100, 100, 100));
+    driver.updateSharedBias(100);
+    ASSERT_TRUE(driver.windowTravelTests.front().refining);
+    constexpr auto j = 18uz;
+    auto& busy = reverse ? m.lambdaAttempts[j + 1uz].x : m.lambdaAttempts[j].z;
+    auto& scarce = reverse ? m.lambdaAttempts[j].z : m.lambdaAttempts[j + 1uz].x;
+    const double sign = reverse ? -1.0 : 1.0;
+    std::fill(m.bias.begin() + j + 1uz, m.bias.end(), -267.981 * sign);
+    busy = 3000000;
+    scarce = 15;
+    auto check = [&](std::size_t cycle, double expected)
+    {
+      driver.updateSharedBias(cycle);
+      EXPECT_NEAR(m.bias[j + 1uz] - m.bias[j], expected * sign, 1.e-9);
+    };
+    check(5100, -267.981);   // Fresh visits on both sides.
+    busy += 1000;
+    check(5200, -267.981);   // Too soon.
+    check(10100, -263.981);  // Only the busy side has fresh trials.
+    check(15100, -263.981);  // No new trials.
+    busy += 1000;
+    scarce += 1;
+    check(20100, -263.981);  // Progress on the scarce side.
+    busy += 1000;
+    check(25100, -259.981);
+    scarce = 32;             // Fractional denominators count twice each direction.
+    check(30100, -259.981);
+    busy += 1000;
+    check(35100, -259.981);
+  }
+}
