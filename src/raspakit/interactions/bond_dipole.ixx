@@ -110,7 +110,8 @@ inline double3 orientationGradient(double3 arm, double3 moment, double3 derivati
 inline void addMomentGradient(std::span<const Atom> atoms, std::span<AtomDynamics> dynamics, const Site& d,
                               const double3& derivative)
 {
-  if (d.scaling == 0.0) return;
+  // A point induced moment is contracted at fixed orientation.
+  if (d.a == d.b || d.scaling == 0.0) return;
   const double3 bond = atoms[d.b].position - atoms[d.a].position;
   const double3 g = orientationGradient(bond, d.moment, derivative);
   dynamics[d.a].gradient -= g;
@@ -531,6 +532,7 @@ struct RealScratch
   };
   std::vector<Pair> pairs;
   std::vector<Site> mobile, sites, trialSites, others;
+  std::vector<AtomDynamics> selectedDynamics;
   std::vector<std::size_t> first, next, slots;
   std::vector<Atom> centers, probes, movedCharges;
   std::vector<std::uint8_t> replaced;
@@ -778,6 +780,9 @@ RunningEnergy real(const ForceField& ff, const SimulationBox& box, std::span<con
   };
   const auto record = [&](const Atom& a, const Atom& b, bool framework, double bare, double3 dr, double3 g)
   {
+    // A SmartMC drift requests only derivatives. The energy belongs to the field trial.
+    if constexpr (moving)
+      if (!dynamics.empty() && !pressure) return;
     // Scale permanent moments like charges. The derivative here is w.r.t. the Coulomb
     // scaling, with the schedule derivative applied once by RunningEnergy::dudlambda.
     const double u = a.scalingCoulomb * b.scalingCoulomb * bare;
@@ -855,7 +860,7 @@ RunningEnergy real(const ForceField& ff, const SimulationBox& box, std::span<con
     }
   const auto charges =
       [&](const Site& d, const Atom& owner, std::span<const Atom> partners, bool framework, const MCCellList* cells,
-          std::span<double3> targets)
+          std::span<double3> targets, bool reverse = false)
   {
     const auto charge = [&](std::size_t index, const double3* image)
     {
@@ -877,12 +882,15 @@ RunningEnergy real(const ForceField& ff, const SimulationBox& box, std::span<con
       if (!centers.empty())
       {
         g = chargeGradient(f.firstDerivativeFactor, f.secondDerivativeFactor, q, d.moment, dr);
-        addCenterGradient(centers, d, -g);
-        if (!framework)
-          centers[index].gradient += g;
-        else if (!hostDynamics.empty() && index >= fixedCount)
-          hostDynamics[index].gradient += g;
-        if (!dynamics.empty()) addMomentGradient(atoms, dynamics, d, -q * f.firstDerivativeFactor * dr);
+        // A displacement differentiates just the selected molecule. In the
+        // reverse pass only the charge belongs to that molecule.
+        if (!reverse)
+        {
+          addCenterGradient(centers, d, -g);
+          if (!dynamics.empty()) addMomentGradient(atoms, dynamics, d, -q * f.firstDerivativeFactor * dr);
+        }
+        if (!framework && (!moving || reverse)) centers[index].gradient += g;
+        if (framework && !hostDynamics.empty() && index >= fixedCount) hostDynamics[index].gradient += g;
       }
       if (virial)
         accumulateStrainDerivative(virial->strain,
@@ -917,6 +925,13 @@ RunningEnergy real(const ForceField& ff, const SimulationBox& box, std::span<con
       reach += 0.5 * std::sqrt(longestSquared);
     }
   }
+  // SmartMC places the induced probes after all permanent sources. An induced
+  // probe couples only to permanent sources, so avoid scanning the induced tail.
+  auto permanent = others;
+  if constexpr (moving)
+    if (!centers.empty())
+      permanent = others.first(static_cast<std::size_t>(std::ranges::find_if(others, [](const Site& d)
+          { return d.a == d.b; }) - others.begin()));
   for (std::size_t i = 0; i < sites.size(); ++i)
   {
     const Site& d = sites[i];
@@ -949,11 +964,10 @@ RunningEnergy real(const ForceField& ff, const SimulationBox& box, std::span<con
       {
         const double scale = d.scaling * e.scaling;
         g = pairGradient(scale * f.firstDerivativeFactor, scale * f.secondDerivativeFactor,
-                         scale * f.thirdDerivativeFactor, d, e, dr, atoms, dynamics, framework);
+                         scale * f.thirdDerivativeFactor, d, e, dr, atoms, dynamics, framework || moving);
         addCenterGradient(centers, d, g);
-        if (!framework)
-          addCenterGradient(centers, e, -g);
-        else
+        if (!framework && !moving) addCenterGradient(centers, e, -g);
+        if (framework)
         {
           const auto h = chargeGradient(f.firstDerivativeFactor, f.secondDerivativeFactor, scale, mu, dr);
           if (!hostDynamics.empty()) hostGradient(host, hostDynamics, e, -g, h, fixedCount);
@@ -966,7 +980,7 @@ RunningEnergy real(const ForceField& ff, const SimulationBox& box, std::span<con
       record(owner, framework ? host[e.a] : environment[e.a], framework, u, dr, g);
     };
     if (fixed) hostSites(d.position, [&](const Site& e) { pair(e, true); });
-    if (ff.omitInterInteractions) continue;
+    if (ff.omitInterInteractions || (moving && ff.omitInterPolarization && d.a == d.b)) continue;
     charges(d, owner, environment, false, guestList, moving ? neighborDelta : field);
     if (!first.empty())
       guestList->forEachRecordWithin(box, d.position, reach,
@@ -975,14 +989,18 @@ RunningEnergy real(const ForceField& ff, const SimulationBox& box, std::span<con
                                        for (std::size_t j = first[entry.atomIndex]; j < sites.size(); j = next[j])
                                          if (j < i) pair(sites[j], false);
                                      });
+    else if constexpr (moving)
+    {
+      for (const auto& e : d.a == d.b ? permanent : others) pair(e, false);
+    }
     else
-      for (const auto& e : moving ? others : others.first(i)) pair(e, false);
+      for (const auto& e : others.first(i)) pair(e, false);
   }
   if constexpr (moving)
   {
     if (!ff.omitInterInteractions && (!field.empty() || std::ranges::any_of(probes, [](const Atom& atom)
         { return atom.charge != 0.0; })))
-      for (const Site& d : others) charges(d, environment[d.a], probes, false, nullptr, field);
+      for (const Site& d : others) charges(d, environment[d.a], probes, false, nullptr, field, true);
   }
   return energy;
 }

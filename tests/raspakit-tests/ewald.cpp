@@ -2015,11 +2015,6 @@ TEST(BondDipoles, DirectEwaldCallsRejectUnsupportedSources)
   s.computeTotalEnergies();
   const auto atoms = s.spanOfMoleculeAtoms();
   auto dynamics = s.spanOfMoleculeDynamics();
-  EXPECT_THROW(Interactions::computeEwaldFourierGradientSingleMolecule(
-                   s.eik_x, s.eik_y, s.eik_z, s.eik_xy, s.storedEik, s.forceField, s.simulationBox, s.components,
-                   atoms.first(3), dynamics.first(3)),
-               std::invalid_argument);
-
   s.forceField.computePolarization = true;
   s.forceField.omitInterPolarization = false;
   s.forceField.useEwaldGuestPolarization = true;

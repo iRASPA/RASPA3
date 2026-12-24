@@ -59,8 +59,8 @@ std::optional<RunningEnergy> MC_Moves::translationSmartMCMoveAll(RandomNumber &r
     return forces;
   };
 
-  // The gradient routines cover the pair, Ewald and intra-molecular terms only; the acceptance uses the
-  // exact total energies (external field and polarization included) of the old and the new configuration.
+  // The drift includes permanent and induced electrostatic forces. Evaluate the full
+  // energy for acceptance so the external field also contributes to the difference.
   // 'computeTotalEnergies' also refreshes the stored Ewald structure factors and the electric field for the
   // configuration it evaluates, so those are saved for the rejection path.
   time_begin = std::chrono::steady_clock::now();

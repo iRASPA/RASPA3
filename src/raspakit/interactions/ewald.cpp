@@ -84,6 +84,24 @@ struct ReciprocalPrefactors
     std::vector<double3> positions, field;
   };
   mutable GroupResponse response;
+
+  // After acceptance the reverse drift's induced spectrum is also the next
+  // forward drift's spectrum. Verify all sources before reusing it, including
+  // after rejection, a different move, a restart or a worker changing systems.
+  struct InducedSpectrum
+  {
+    std::vector<BD::Site> probes;
+    std::vector<std::complex<double>> sums;
+
+    bool matches(std::span<const BD::Site> sites) const
+    {
+      return std::ranges::equal(probes, sites, [](const auto& a, const auto& b)
+      {
+        return a.position == b.position && a.moment == b.moment && a.scaling == b.scaling;
+      });
+    }
+  };
+  mutable InducedSpectrum induction;
   mutable std::vector<FieldRow> projectionRows;
 
   const auto& fieldRows() const
@@ -138,6 +156,7 @@ struct ReciprocalPrefactors
     rows.clear();
     projectionRows.clear();
     response.positions.clear();
+    induction.probes.clear();
 
     const double alphaSquared = alpha * alpha;
     const double3 ax = double3(inverseCell.ax, inverseCell.bx, inverseCell.cx);
@@ -1843,80 +1862,91 @@ void Interactions::computeEwaldFourierGradientSingleMolecule(
     std::vector<std::complex<double>>& eik_x, std::vector<std::complex<double>>& eik_y,
     std::vector<std::complex<double>>& eik_z, std::vector<std::complex<double>>& eik_xy,
     const EwaldStructureFactor& storedEik, const ForceField& forceField, const SimulationBox& simulationBox,
-    std::span<const Component> components, std::span<const Atom> atoms, std::span<AtomDynamics> atomDynamics)
+    std::span<const Component> components, std::span<const Atom> atoms, std::span<AtomDynamics> atomDynamics,
+    std::span<double3> field, std::span<const BondDipoleSite> inducedSites, const EwaldStructureFactor* framework)
 {
-  if (atoms.empty()) return;
-  const auto component = atoms.front().componentId;
-  if (component >= components.size() || !components[component].bondDipoles.empty())
-    throw std::invalid_argument("Single-molecule Ewald gradients require a component without bond dipoles");
-  if (!forceField.useCharge) return;
-  if (!forceField.usesEwaldFourier()) return;
+  if (atoms.empty() || !forceField.useCharge || !forceField.usesEwaldFourier()) return;
+  if (atoms.front().componentId >= components.size() || (!field.empty() && field.size() != atoms.size()))
+    throw std::invalid_argument("Invalid single-molecule Ewald gradient input");
+  const auto& cache = reciprocalPrefactors(forceField, simulationBox);
+  const auto waves = cache.numberOfWaveVectors;
+  Ewald::buildEikTables(eik_x, eik_y, eik_z, eik_xy, atoms, static_cast<std::size_t>(waves.x),
+                        static_cast<std::size_t>(waves.y), static_cast<std::size_t>(waves.z), simulationBox.inverseCell);
 
-  std::size_t recip_integer_cutoff_squared = forceField.reciprocalIntegerCutOffSquared;
-  double recip_cutoff_squared = forceField.reciprocalCutOffSquared;
-  double3x3 inv_box = simulationBox.inverseCell;
-  double3 ax = double3(inv_box.ax, inv_box.bx, inv_box.cx);
-  double3 ay = double3(inv_box.ay, inv_box.by, inv_box.cy);
-  double3 az = double3(inv_box.az, inv_box.bz, inv_box.cz);
+  auto& bonds = reciprocalWork.table;
+  bonds.sites.clear();
+  BD::append(bonds.sites, components, atoms);
+  if (!bonds.sites.empty()) bonds.prepare(forceField, simulationBox.inverseCell);
+  auto& derivatives = reciprocalWork.derivatives;
+  derivatives.assign(bonds.sites.size(), SiteGradient{});
 
-  std::size_t numberOfAtoms = atoms.size();
-
-  std::size_t kx_max_unsigned = static_cast<std::size_t>(forceField.numberOfWaveVectors.x);
-  std::size_t ky_max_unsigned = static_cast<std::size_t>(forceField.numberOfWaveVectors.y);
-  std::size_t kz_max_unsigned = static_cast<std::size_t>(forceField.numberOfWaveVectors.z);
-
-  std::make_signed_t<std::size_t> kx_max = static_cast<std::make_signed_t<std::size_t>>(kx_max_unsigned);
-  std::make_signed_t<std::size_t> ky_max = static_cast<std::make_signed_t<std::size_t>>(ky_max_unsigned);
-  std::make_signed_t<std::size_t> kz_max = static_cast<std::make_signed_t<std::size_t>>(kz_max_unsigned);
-
-  Ewald::buildEikTables(eik_x, eik_y, eik_z, eik_xy, atoms, kx_max_unsigned, ky_max_unsigned, kz_max_unsigned, inv_box);
-
-  // Iterate over the exact same set/ordering of wave vectors used to build 'storedEik' so that the
-  // nvec index selects the matching total structure factor S(k).
-  // the per-wave-vector prefactors factor * exp(-k^2 / 4 alpha^2) / k^2 are cached per box
-  const std::vector<double>& prefactors = reciprocalPrefactors(forceField, simulationBox).factors;
-  std::size_t nvec = 0;
-  for (std::make_signed_t<std::size_t> kx = 0; kx <= kx_max; ++kx)
-  {
-    double3 kvec_x = 2.0 * std::numbers::pi * static_cast<double>(kx) * ax;
-
-
-    for (std::make_signed_t<std::size_t> ky = -ky_max; ky <= ky_max; ++ky)
+  // d(-alpha |E|^2/2) = -mu_ind . dE. The selected probes see permanent
+  // sources only. The selected permanent sources also feel all induced moments
+  // when the guest reciprocal field participates in polarization.
+  const bool full = !field.empty() && forceField.useEwaldGuestPolarization;
+  // The selected probes can use the atom phases already tabulated above.
+  auto& selected = reciprocalWork.combined;
+  selected.clear();
+  if (full || framework)
+    for (std::size_t i = 0; i < field.size(); ++i)
     {
-      double3 kvec_y = 2.0 * std::numbers::pi * static_cast<double>(ky) * ay;
-
-      // Precompute and store eik_x * eik_y outside the kz-loop
-      Ewald::fillEikXYRow(eik_xy, eik_x, eik_y, numberOfAtoms, kx, ky);
-
-      for (std::make_signed_t<std::size_t> kz = -kz_max; kz <= kz_max; ++kz)
+      const double alpha = Interactions::scaledPolarizability(forceField, atoms[i]);
+      if (alpha != 0.0) selected.push_back({atoms[i].position, alpha * field[i], i, i});
+    }
+  auto& spectrum = cache.induction;
+  const bool reaction = full && !inducedSites.empty();
+  const bool rebuild = reaction && !spectrum.matches(inducedSites);
+  auto& induced = reciprocalWork.trial;
+  if (rebuild)
+  {
+    spectrum.probes.clear();
+    spectrum.sums.resize(cache.factors.size());
+    induced.sites.assign(inducedSites.begin(), inducedSites.end());
+    induced.prepare(forceField, simulationBox.inverseCell);
+  }
+  cache.forEachWave([&](std::ptrdiff_t x, std::ptrdiff_t y)
+  {
+    Ewald::fillEikXYRow(eik_xy, eik_x, eik_y, atoms.size(), x, y);
+    if (!bonds.sites.empty()) bonds.beginRow(x, y);
+    if (rebuild) induced.beginRow(x, y);
+  },
+  [&](std::size_t n, std::ptrdiff_t z, double3 k, double temp)
+  {
+    const auto permanent = storedEik.sum[n];
+    auto sources = permanent;
+    if (rebuild) spectrum.sums[n] = induced.sum(z);
+    if (reaction) sources += spectrum.sums[n];
+    if (!selected.empty())
+    {
+      const auto probeFactor = 2.0 * temp * std::conj(full ? permanent : framework->sum[n]);
+      for (const auto& d : selected)
       {
-        double3 kvec_z = 2.0 * std::numbers::pi * static_cast<double>(kz) * az;
-        double3 rk = kvec_x + kvec_y + kvec_z;
-        double rksq = rk.length_squared();
-
-        // Ommit kvec==0
-        std::size_t ksq = static_cast<std::size_t>(kx * kx + ky * ky + kz * kz);
-        if ((ksq != 0uz) && (ksq <= recip_integer_cutoff_squared) && (rksq < recip_cutoff_squared))
-        {
-          std::complex<double> total = storedEik.sum[nvec];
-          const double temp = prefactors[nvec];
-
-          for (std::size_t i = 0; i != numberOfAtoms; ++i)
-          {
-            std::complex<double> eikz_temp = eik_z[i + numberOfAtoms * static_cast<std::size_t>(std::abs(kz))];
-            eikz_temp.imag(kz >= 0 ? eikz_temp.imag() : -eikz_temp.imag());
-            std::complex<double> cki = eik_xy[i] * eikz_temp;
-            double charge = atoms[i].charge;
-            double scaling = atoms[i].scalingCoulomb;
-            atomDynamics[i].gradient -=
-                scaling * charge * 2.0 * temp * (cki.imag() * total.real() - cki.real() * total.imag()) * rk;
-          }
-
-          ++nvec;
-        }
+        const auto phase = Ewald::eikPhase(eik_z, eik_xy, atoms.size(), d.a, z);
+        const double projection = double3::dot(k, d.moment);
+        atomDynamics[d.a].gradient -= (probeFactor * phase).real() * projection * k;
       }
     }
+    const auto factor = 2.0 * temp * std::conj(sources);
+    for (std::size_t i = 0; i < atoms.size(); ++i)
+    {
+      const auto product = factor * Ewald::eikPhase(eik_z, eik_xy, atoms.size(), i, z);
+      atomDynamics[i].gradient -= atoms[i].scalingCoulomb * atoms[i].charge * product.imag() * k;
+    }
+    for (std::size_t i = 0; i < bonds.sites.size(); ++i)
+    {
+      const auto& d = bonds.sites[i];
+      const auto product = d.scaling * factor * Ewald::eikPhase(bonds.z, bonds.xy, bonds.sites.size(), i, z);
+      derivatives[i].center -= product.real() * double3::dot(k, d.moment) * k;
+      derivatives[i].moment -= product.imag() * k;
+    }
+  });
+  for (std::size_t i = 0; i < bonds.sites.size(); ++i)
+  {
+    BD::addCenterGradient(atomDynamics, bonds.sites[i], derivatives[i].center);
+    BD::addMomentGradient(atoms, atomDynamics, bonds.sites[i], derivatives[i].moment);
   }
+  if (rebuild) spectrum.probes.swap(induced.sites);
+  if (full) BD::inductionExclusions(forceField, components, atoms, field, {}, atomDynamics);
 }
 
 template<bool hasDipoles = false>

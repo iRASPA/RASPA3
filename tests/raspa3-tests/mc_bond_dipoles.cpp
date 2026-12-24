@@ -5,6 +5,7 @@ import std;
 import double3;
 import atom;
 import atom_dynamics;
+import molecule;
 import component;
 import forcefield;
 import framework;
@@ -21,6 +22,11 @@ import mc_moves_move_types;
 import mc_moves_electrostatics;
 import mc_moves_acceptance;
 import mc_moves_translation;
+import mc_moves_translation_smart_mc;
+import mc_moves_rotation_smart_mc;
+import mc_moves_translation_rotation_smart_mc;
+import mc_moves_translation_smart_mc_all;
+import mc_moves_rotation_smart_mc_all;
 import mc_moves_random_translation;
 import mc_moves_rotation;
 import mc_moves_random_rotation;
@@ -396,6 +402,115 @@ TEST(BondDipoles, RandomizedMixedMovesKeepTheAcceptedSpectrumAndFields)
     }
     EXPECT_GT(accepted, 0uz);
     EXPECT_GT(rejected, 0uz);
+  }
+}
+
+TEST(BondDipoles, SmartMCForwardAndReverseDriftsMatchFullForces)
+{
+  for (const int mode : {0, 1, 2, 3})
+    for (const bool moments : {false, true})
+    {
+      SCOPED_TRACE(mode);
+      SCOPED_TRACE(moments);
+      auto ff = polarizedForceField(mode == 2);
+      ff.computePolarization = mode != 0;
+      ff.omitInterPolarization = mode == 3;
+      const auto t = static_cast<std::uint16_t>(*ff.findPseudoAtom("O"));
+      const std::vector<Atom> unit = {Atom({0.18, 0.46, 0.5}, 0.25, 1.0, 0, t, 0, 0, true),
+                                      Atom({0.26, 0.54, 0.5}, -0.25, 1.0, 0, t, 0, 0, true)};
+      Framework host(ff, "fixed", SimulationBox(26, 28, 30), 1, unit, unit, {1, 1, 1});
+      auto guest = Component::makeCO2(ff, 0, true);
+      if (moments)
+      {
+        host.setBondDipoles({{0, 1, -0.31}});
+        guest.bondDipoles = {{0, 1, 0.19}, {1, 2, -0.07}};
+      }
+      System box(ff, std::nullopt, false, 300.0, 1.e4, 1.0, {host}, {guest}, {}, {3}, 5);
+      for (std::size_t i = 0; i < 3; ++i)
+      {
+        auto atoms = box.spanOfMolecule(0, i);
+        const double3 center(6.0 + 4.8 * static_cast<double>(i), 9.0, 14.0);
+        for (std::size_t j = 0; j < atoms.size(); ++j)
+          atoms[j].position = center + (static_cast<double>(j) - 1.0) * double3(0, 0, 1.149);
+      }
+      box.rebuildConfigurationDerivedState();
+      auto old = box.spanOfMolecule(0, 1);
+      const auto compare = [&](System reference, const MC_Moves::PairFieldTrial* trial)
+      {
+        auto selected = reference.spanOfMolecule(0, 1);
+        auto rotating = reference.moleculeData[1];
+        rotating.centerOfMassPosition = selected[1].position;
+        const auto local = MC_Moves::smartMoleculeDrift(box, selected, false, &rotating, trial);
+        reference.precomputeTotalGradients();
+        const auto full = reference.spanOfMoleculeDynamics().subspan(3, 3);
+        auto [net, torque] = local;
+        for (std::size_t i = 0; i < 3; ++i)
+        {
+          net += full[i].gradient;
+          torque += double3::cross(selected[i].position - selected[1].position, full[i].gradient);
+        }
+        EXPECT_NEAR(net.length(), 0.0, 1.e-7);
+        EXPECT_NEAR(torque.length(), 0.0, 1.e-7);
+      };
+      compare(box, nullptr);
+      auto proposed = box;
+      auto moved = proposed.spanOfMolecule(0, 1);
+      for (auto& atom : moved) atom.position += double3(0.3, -0.2, 0.1);
+      proposed.rebuildConfigurationDerivedState();
+      MC_Moves::PairFieldTrial fields(box, moved, old);
+      const auto change = fields.fullDisplacement(Move::Types::TranslationSmartMC, 0, 1);
+      ASSERT_TRUE(change);
+      EXPECT_NEAR(change->potentialEnergy(), proposed.runningEnergies.potentialEnergy() -
+                                                box.runningEnergies.potentialEnergy(), 1.e-7);
+      compare(proposed, &fields);
+      // Discard the proposal and verify that neither drift committed the trial.
+      checkFields(box, true);
+      if (ff.useEwaldGuestPolarization)
+      {
+        compare(box, nullptr);
+        compare(box, nullptr);  // Same spectrum on a second lookup.
+        // Identical coordinates with different induced moments must miss the cache.
+        for (auto& type : box.forceField.pseudoAtoms) type.polarizability *= 0.5;
+        box.runningEnergies = box.computeTotalEnergies();
+        compare(box, nullptr);
+      }
+    }
+}
+
+TEST(BondDipoles, SmartMCMovesKeepAcceptedFieldsAndSpectrum)
+{
+  for (bool reciprocal : {false, true})
+  {
+    auto ff = polarizedForceField(reciprocal);
+    auto guest = Component::makeCO2(ff, 0, true);
+    guest.bondDipoles = {{0, 1, 0.19}, {1, 2, -0.07}};
+    using enum Move::Types;
+    for (auto move : {TranslationSmartMC, RotationSmartMC, TranslationRotationSmartMC})
+      guest.mc_moves_probabilities.setProbability(move, 1.0);
+    MCMoveProbabilities probabilities;
+    for (auto move : {TranslationSmartMCAll, RotationSmartMCAll}) probabilities.setProbability(move, 1.0);
+    System box(ff, SimulationBox(26, 28, 30), false, 300.0, 1.e4, 1.0, {}, {guest}, {}, {8}, 5, probabilities);
+    ASSERT_NO_THROW(box.validateBondDipoles());
+    box.runningEnergies = box.computeTotalEnergies();
+    RandomNumber random(54);
+    auto& stats = box.components[0].mc_moves_statistics;
+    stats.setMaxChange(TranslationSmartMC, 0.005);
+    stats.setMaxChange(RotationSmartMC, 0.005);
+    stats.setMaxChange(TranslationRotationSmartMC, double3(0.005, 0.005, 0.005));
+    for (auto move : {TranslationSmartMCAll, RotationSmartMCAll}) box.mc_moves_statistics.setMaxChange(move, 0.005);
+    for (auto move : {MC_Moves::translationSmartMCMove, MC_Moves::rotationSmartMCMove,
+                      MC_Moves::translationRotationSmartMCMove})
+    {
+      const auto delta = move(random, box, 0, 3);
+      ASSERT_TRUE(delta);
+      box.runningEnergies += *delta;
+      ASSERT_NO_FATAL_FAILURE(checkFields(box, true));
+    }
+    for (auto move : {MC_Moves::translationSmartMCMoveAll, MC_Moves::rotationSmartMCMoveAll})
+    {
+      ASSERT_TRUE(move(random, box));
+      ASSERT_NO_FATAL_FAILURE(checkFields(box, true));
+    }
   }
 }
 

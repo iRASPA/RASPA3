@@ -4,6 +4,7 @@ export module mc_moves_electrostatics;
 
 import std;
 import atom;
+import molecule;
 import component;
 import double3;
 import running_energy;
@@ -109,6 +110,9 @@ class PairFieldTrial
   [[nodiscard]] RunningEnergy correction(Component& component, Move::Types move);
   [[nodiscard]] std::optional<RunningEnergy> displacement(Move::Types move, std::size_t component,
                                                           std::size_t molecule);
+  /// Include the external and framework terms for a complete single-molecule displacement.
+  [[nodiscard]] std::optional<RunningEnergy> fullDisplacement(Move::Types move, std::size_t component,
+                                                              std::size_t molecule);
   /// Update the old layout first. A swap then inserts newField or deletes the old slot.
   void accept() const;
 
@@ -118,4 +122,12 @@ class PairFieldTrial
   Interactions::TrialField fields;
   std::span<double3> neighborDelta;
 };
+/// Reduce the selected gradients before reusing the worker scratch. Pass the
+/// proposed molecule and its evaluated fields for the reverse drift.
+struct SmartDrift
+{
+  double3 force{}, torque{};
+};
+SmartDrift smartMoleculeDrift(System& system, std::span<const Atom> selected, bool linked,
+                             const Molecule* rotating = nullptr, const PairFieldTrial* trial = nullptr);
 }  // namespace MC_Moves

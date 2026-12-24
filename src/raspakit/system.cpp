@@ -1629,6 +1629,11 @@ void System::validateBondDipoles() const
       const auto move = static_cast<Move::Types>(i);
       switch (move)
       {
+        case Move::Types::TranslationSmartMC:
+        case Move::Types::RotationSmartMC:
+        case Move::Types::TranslationRotationSmartMC:
+        case Move::Types::TranslationSmartMCAll:
+        case Move::Types::RotationSmartMCAll:
         case Move::Types::Translation:
         case Move::Types::RandomTranslation:
         case Move::Types::Rotation:

@@ -4,6 +4,13 @@ module mc_moves_electrostatics;
 
 import std;
 import atom;
+import atom_dynamics;
+import molecule;
+import ewald_structure_factor;
+import interactions_bond_dipole;
+import interactions_framework_molecule;
+import interactions_external_field;
+import interactions_polarization_energy;
 import component;
 import double3;
 import running_energy;
@@ -300,4 +307,118 @@ void MC_Moves::PairFieldTrial::accept() const
     const auto offset = static_cast<std::size_t>(old.data() - system.spanOfMoleculeAtoms().data());
     std::ranges::copy(newField, system.spanOfMoleculeElectricField().subspan(offset, old.size()).begin());
   }
+}
+
+std::optional<RunningEnergy> MC_Moves::PairFieldTrial::fullDisplacement(Move::Types move, std::size_t componentId,
+                                                                      std::size_t molecule)
+{
+  auto& component = system.components[componentId];
+  std::optional<RunningEnergy> externalFieldMolecule =
+      timed(system, component, move, Move::Timing::ExternalFieldMolecule,
+            [&]
+            {
+              return Interactions::computeExternalFieldEnergyDifference(
+                  system.hasExternalField, system.forceField, system.simulationBox,
+                  system.externalFieldInterpolationGrid, trial, old);
+            });
+  if (!externalFieldMolecule.has_value()) return std::nullopt;
+
+  std::optional<RunningEnergy> frameworkMolecule =
+      timed(system, component, move, Move::Timing::FrameworkMolecule,
+            [&]() -> std::optional<RunningEnergy>
+            {
+              if (system.forceField.computePolarization)
+              {
+                return Interactions::computeFrameworkMoleculeEnergyDifference(
+                    system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
+                    system.spanOfFrameworkAtoms(), newField, oldField,
+                    trial, old);
+              }
+              return Interactions::computeFrameworkMoleculeEnergyDifference(
+                  system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
+                  system.frameworkCellList(), system.spanOfFrameworkAtoms(), trial, old);
+            });
+  if (!frameworkMolecule.has_value()) return std::nullopt;
+
+  const auto guest = displacement(move, componentId, molecule);
+  if (!guest) return std::nullopt;
+  return *externalFieldMolecule + *frameworkMolecule + *guest;
+}
+
+MC_Moves::SmartDrift MC_Moves::smartMoleculeDrift(System& system, std::span<const Atom> selected, bool linked,
+                                                  const Molecule* rotating, const PairFieldTrial* trial)
+{
+  namespace BD = Interactions::BondDipoles;
+  const auto& ff = system.forceField;
+  const auto& box = system.simulationBox;
+  const auto atoms = system.spanOfMoleculeAtoms();
+  if (selected.empty()) return {};
+  auto& scratch = BD::realScratch();
+  auto& dynamics = scratch.selectedDynamics;
+  dynamics.assign(selected.size(), AtomDynamics{});
+  Interactions::computeFrameworkMoleculeGradient(ff, box, system.spanOfFrameworkAtoms(), selected, dynamics,
+                                                 system.interpolationGrids, system.framework);
+  // Excluded bonded neighbours would dominate the drift of a linked molecule.
+  // Leave their pair sum out of both proposals. The energy includes the link correction.
+  if (!linked) Interactions::computeInterMolecularGradientMolecule(ff, box, atoms, selected, dynamics);
+
+  std::span<double3> field;
+  std::span<const BD::Site> inducedSites;
+  const EwaldStructureFactor* framework = nullptr;
+  const bool dipoles = ff.useCharge && system.hasBondDipoles();
+  if (dipoles || (ff.useCharge && ff.computePolarization))
+  {
+    auto& sites = scratch.trialSites;
+    auto& others = scratch.others;
+    sites.clear();
+    others.clear();
+    if (dipoles)
+    {
+      BD::append(sites, system.components, selected);
+      if (!ff.omitInterInteractions) BD::append(others, system.components, atoms);
+    }
+    if (ff.computePolarization)
+    {
+      const auto offset = system.moleculeData[selected.front().moleculeId].atomIndex;
+      field = trial ? trial->newField : system.spanOfMoleculeElectricField().subspan(offset, selected.size());
+      if (!ff.useEwaldGuestPolarization && system.numberOfFrameworkAtoms && ff.usesEwaldFourier())
+        framework = &system.frameworkFieldEik();
+      // A point moment (a == b) differentiates its center only. The neighbor
+      // scratch field already includes the accepted field plus the trial delta.
+      const auto appendProbe = [&](auto& list, const Atom& atom, double3 value, std::size_t i)
+      {
+        const double alpha = Interactions::scaledPolarizability(ff, atom);
+        if (alpha != 0.0) list.push_back({atom.position, alpha * value, i, i});
+      };
+      for (std::size_t i = 0; i < selected.size(); ++i) appendProbe(sites, selected[i], field[i], i);
+      if (!ff.omitInterInteractions && !ff.omitInterPolarization)
+      {
+        const auto neighbors = trial ? system.spanOfMoleculeElectricFieldNew() : system.spanOfMoleculeElectricField();
+        const auto first = others.size();
+        // Preserve global source order across moves, even when the next
+        // proposal selects another molecule. The real pass skips self pairs.
+        for (std::size_t i = 0; i < offset; ++i) appendProbe(others, atoms[i], neighbors[i], i);
+        if (ff.useEwaldGuestPolarization)
+          for (std::size_t i = 0; i < selected.size(); ++i) appendProbe(others, selected[i], field[i], offset + i);
+        for (std::size_t i = offset + selected.size(); i < atoms.size(); ++i)
+          appendProbe(others, atoms[i], neighbors[i], i);
+        if (ff.useEwaldGuestPolarization) inducedSites = std::span(others).subspan(first);
+      }
+    }
+    BD::real<true>(ff, box, system.spanOfFrameworkAtoms(), selected, sites, atoms, others,
+                   nullptr, &system.frameworkCellList(), &system.cellList(), dynamics, system.frameworkWithBondDipoles());
+  }
+  Interactions::computeEwaldFourierGradientSingleMolecule(
+      system.eik_x, system.eik_y, system.eik_z, system.eik_xy, trial ? system.trialEik : system.storedEik,
+      ff, box, system.components, selected, dynamics, field, inducedSites, framework);
+  SmartDrift drift;
+  for (const auto& atom : dynamics) drift.force -= atom.gradient;
+  if (rotating)
+  {
+    const auto& component = system.components[selected.front().componentId];
+    const auto pivot = component.rigid ? rotating->centerOfMassPosition : selected[component.startingBead].position;
+    for (std::size_t i = 0; i < selected.size(); ++i)
+      drift.torque -= double3::cross(selected[i].position - pivot, dynamics[i].gradient);
+  }
+  return drift;
 }
