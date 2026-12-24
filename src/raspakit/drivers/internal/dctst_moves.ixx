@@ -4,6 +4,9 @@ export module dctst_moves;
 
 import std;
 
+import atom;
+import molecule;
+import cbmc_results;
 import system;
 import randomnumbers;
 import running_energy;
@@ -20,6 +23,19 @@ import mc_moves_move_types;
  */
 export namespace DcTSTMoves
 {
+/// Shared checks for input files and programmatically constructed drivers.
+void validateSystem(const System& system, std::size_t taggedComponent, std::string_view driverName,
+                    bool integratesTrajectories);
+
+/// The caller checks the geometric constraints. Both moves commit only on acceptance.
+/// biasDifference is the change in the dimensionless window bias (zero on the barrier plane).
+std::optional<RunningEnergy> translateTagged(RandomNumber& random, System& system, std::size_t component,
+                                             std::size_t local, std::pair<Molecule, std::vector<Atom>>& trial,
+                                             double biasDifference);
+std::optional<RunningEnergy> reinsertTagged(RandomNumber& random, System& system, std::size_t component,
+                                            std::size_t local, const CBMC::GrowResult& grown,
+                                            const CBMC::RetraceResult& retraced, double biasDifference);
+
 /// Whether the drivers perform 'move' on a molecule other than the tagged one.
 [[nodiscard]] bool supported(Move::Types move);
 

@@ -16,6 +16,7 @@ import system;
 import running_energy;
 import input_reader;
 import dctst;
+import dctst_settings;
 import dctst_barrier;
 
 // The in-plane moves of the tagged molecule of the dcTST transmission driver with a polarizable force field. Every
@@ -134,17 +135,72 @@ void writeInput(const nlohmann::json& input)
 }
 }  // namespace
 
-TEST(BondDipoles, DcTSTTransmissionRejectsFrameworkDipoles)
+TEST(BondDipoles, DcTSTTransmissionConservesPolarizedEnergy)
 {
   TemporaryDirectory workspace;
   workspace.write("force_field.json", input_reader_fixtures::kTmmcForceFieldJson);
   workspace.write("tobacco-667.cif", input_reader_fixtures::kTobacco667Cif);
   workspace.write("methane.json", molecule_fixtures::kMethaneJson);
+  workspace.write("host.json", R"({"Type":"Rigid","BondDipoles":[[0,1,0.1]]})");
   ScopedCurrentPath currentPath(workspace.path());
-  writeInput(transmissionInput());
+  auto input = transmissionInput();
+  auto& box = input["Systems"][0];
+  box["ChargeMethod"] = "Ewald";
+  box["FrameworkDefinition"] = "host.json";
+  box["ComputePolarization"] = true;
+  box["UseEwaldGuestPolarization"] = true;
+  box["dcTST"]["TrajectoryTime"] = 0.01;
+  box["dcTST"]["TrajectoryThermostat"] = "None";
+  writeInput(input);
   InputReader reader("simulation.json");
-  reader.systems.front().framework->setBondDipoles({{0, 1, 0.1}});
-  EXPECT_THROW(DynamicallyCorrectedTST{reader}, std::runtime_error);
+  ASSERT_TRUE(reader.systems.front().hasBondDipoles());
+  ASSERT_TRUE(reader.systems.front().forceField.useEwaldGuestPolarization);
+
+  // Use charged, polarizable CO2 so both the constrained moves and the NVE trajectories exercise induction.
+  auto ff = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  ff.computePolarization = ff.useEwaldGuestPolarization = true;
+  ff.omitInterPolarization = false;
+  auto framework = Framework::makeITQ29(ff, int3(2, 2, 2));
+  framework.setBondDipoles({{0, 1, 0.1}});
+  auto co2 = Component::makeCO2(ff, 0, true);
+  co2.bondDipoles = {{0, 1, -0.07}};
+  reader.systems.front() = System(ff, std::nullopt, false, 300.0, 1e4, 1.0, {framework}, {co2}, {}, {4}, 5);
+  reader.systems.front().timeStep = 0.00025;
+  reader.dctstSettings.latticeDistance = 11.8671;
+  DynamicallyCorrectedTST driver(reader);
+  driver.setup();
+  driver.createConstrainedConfiguration(0);
+  auto& system = driver.systems.front();
+  system.precomputeTotalRigidEnergy();
+  system.runningEnergies = system.computeTotalEnergies();
+  ASSERT_LT(system.runningEnergies.polarization, -1.e-8);
+  driver.constrainedMoves.front().maximumTranslation = 0.5;
+  for (std::size_t step = 0; step < 300; ++step)
+  {
+    auto change = step % 2 ? driver.reinsertionInPlaneMove(0) : driver.translationInPlaneMove(0);
+    if (change) system.runningEnergies += *change;
+  }
+  const auto& moves = driver.constrainedMoves.front();
+  EXPECT_GT(moves.translationAccepted, 0uz);
+  EXPECT_GT(moves.reinsertionAccepted, 0uz);
+  EXPECT_LT(moves.translationAccepted + moves.reinsertionAccepted, 300uz);
+
+  driver.launchTrajectories(0, 0, 0);
+  const auto& accumulator = driver.transmission.front();
+  ASSERT_GT(accumulator.numberOfTrajectories, 0uz);
+  EXPECT_LT(accumulator.maximumRelativeEnergyDrift, 1.e-3);
+  // Trajectory scratch must leave the accepted spectrum and fields usable for the next MC trial.
+  for (std::size_t step = 0; step < 20; ++step)
+    if (auto change = driver.translationInPlaneMove(0)) system.runningEnergies += *change;
+  System reference = system;
+  const auto drift = system.runningEnergies - reference.computeTotalEnergies();
+  EXPECT_NEAR(drift.polarization, 0.0, 1.e-6);
+  EXPECT_NEAR(drift.ewald_fourier, 0.0, 1.e-6);
+  EXPECT_NEAR(drift.potentialEnergy(), 0.0, 1.e-6);
+  const auto field = system.spanOfMoleculeElectricField();
+  const auto expected = reference.spanOfMoleculeElectricField();
+  for (std::size_t i = 0; i < field.size(); ++i)
+    EXPECT_NEAR((field[i] - expected[i]).length(), 0.0, 1.e-7) << i;
 }
 
 // The extra-framework cations, and any component without a move, stay where the system has them when the

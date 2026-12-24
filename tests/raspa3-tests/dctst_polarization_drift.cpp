@@ -99,18 +99,42 @@ RunningEnergy driftOfTaggedMoves(DynamicallyCorrectedTSTFreeEnergy& driver, std:
                                                               : driver.biasedTranslationMove(0, windowIndex);
     if (energyDifference.has_value()) system.runningEnergies += energyDifference.value();
   }
-  return system.runningEnergies - system.computeTotalEnergies();
+  System reference = system;
+  const auto full = reference.computeTotalEnergies();
+  const auto field = system.spanOfMoleculeElectricField();
+  const auto expected = reference.spanOfMoleculeElectricField();
+  for (std::size_t i = 0; i < field.size(); ++i)
+    EXPECT_NEAR((field[i] - expected[i]).length(), 0.0, 1.e-7) << i;
+  return system.runningEnergies - full;
 }
 
 }  // namespace
 
-TEST(BondDipoles, DcTSTFreeEnergyRejectsGuestDipoles)
+TEST(BondDipoles, DcTSTFreeEnergySamplesPolarizedGuestAndFrameworkDipoles)
 {
-  auto system = makePolarizableSystem(2);
+  ScopedCurrentPath workspace(std::filesystem::temp_directory_path() /
+      std::format("raspa3_dctst_ewald_{}", std::chrono::steady_clock::now().time_since_epoch().count()));
+  auto system = makePolarizableSystem(4);
+  system.forceField.useEwaldGuestPolarization = true;
   system.components.front().bondDipoles = {{0, 1, 0.1}};
+  system.framework->setBondDipoles({{0, 1, -0.07}});
   DcTSTFreeEnergyParameters parameters;
   parameters.numberOfBlocks = 5;
-  EXPECT_THROW(DynamicallyCorrectedTSTFreeEnergy(system, makeSettings(), parameters), std::runtime_error);
+  parameters.randomSeed = 17;
+  DynamicallyCorrectedTSTFreeEnergy driver(system, makeSettings(), parameters);
+  driver.setup();
+  driver.buildWindows();
+  for (std::size_t window = 0; window < driver.windows.size(); ++window)
+  {
+    const auto drift = driftOfTaggedMoves(driver, window, 0.5, 250);
+    EXPECT_NEAR(drift.polarization, 0.0, 1.e-6);
+    EXPECT_NEAR(drift.ewald_fourier, 0.0, 1.e-6);
+    EXPECT_NEAR(drift.potentialEnergy(), 0.0, 1.e-6);
+  }
+  const auto& stats = driver.windowData.front();
+  EXPECT_GT(stats.translationAccepted, 0uz);
+  EXPECT_GT(stats.reinsertionAccepted, 0uz);
+  EXPECT_LT(stats.translationAccepted + stats.reinsertionAccepted, 250uz);
 }
 
 TEST(DCTST_POLARIZATION_DRIFT, tagged_translation_and_reinsertion_keep_the_polarization_energy_consistent)

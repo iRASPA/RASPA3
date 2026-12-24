@@ -4,6 +4,13 @@ module dctst_moves;
 
 import std;
 
+import atom;
+import molecule;
+import cbmc_results;
+import forcefield;
+import framework;
+import mc_moves_acceptance;
+import mc_moves_electrostatics;
 import system;
 import component;
 import randomnumbers;
@@ -138,4 +145,106 @@ void DcTSTMoves::validate(const System& system, std::size_t taggedComponent, std
           driverName, tagged.name));
     }
   }
+}
+
+void DcTSTMoves::validateSystem(const System& system, std::size_t taggedComponent, std::string_view driverName,
+                                bool integratesTrajectories)
+{
+  if (taggedComponent >= system.components.size())
+  {
+    throw std::runtime_error(std::format("dcTST: '{}': the tagged component {} does not exist\n", driverName,
+                                         taggedComponent));
+  }
+  system.validateBondDipoles();
+  if (system.framework.has_value() && system.framework->hasMobileAtoms())
+  {
+    throw std::runtime_error(std::format("dcTST: '{}' supports rigid frameworks only\n", driverName));
+  }
+  // Tagged moves and the occupancy constraint displace a single molecule.
+  if (!system.crossLinks.empty() || !system.polymerLinks.empty())
+  {
+    throw std::runtime_error(std::format(
+        "dcTST: '{}' does not support bonds between molecules (cross-links or polymer bonds)\n", driverName));
+  }
+  // The transmission coefficient assumes the free bead mass. A constraint changes its effective mass.
+  if (!system.components[taggedComponent].distanceConstraints.empty())
+  {
+    throw std::runtime_error(
+        std::format("dcTST: '{}': the tagged component '{}' has FIXED bonds (distance "
+                    "constraints), which are not supported; use stiff bond potentials\n",
+                    driverName, system.components[taggedComponent].name));
+  }
+  // Both stages need a reaction bead with a well-defined thermal speed.
+  {
+    const Component& tagged = system.components[taggedComponent];
+    if (!tagged.rigid && tagged.startingBead < tagged.atoms.size() &&
+        !tagged.rigidFragmentContaining(tagged.startingBead).has_value() &&
+        !(tagged.atomMass(tagged.startingBead, tagged.atoms[tagged.startingBead]) > 0.0))
+    {
+      throw std::runtime_error(std::format("dcTST: '{}': the reaction bead {} of the tagged component '{}' has no "
+                                           "mass and is not part of a rigid group\n",
+                                           driverName, tagged.startingBead, tagged.name));
+    }
+  }
+  if (!integratesTrajectories) return;
+  // Only the transmission stage integrates the remaining sites.
+  if (const std::optional<std::string> reason = system.masslessFlexibleSiteReason())
+  {
+    throw std::runtime_error(std::format("dcTST: '{}' can not integrate {}\n", driverName, reason.value()));
+  }
+  if (system.forceField.computePolarization && !system.forceField.usesEwaldFourier())
+    throw std::runtime_error(std::format("dcTST: '{}' requires full Ewald for polarization forces", driverName));
+  if (system.components[taggedComponent].isSemiFlexible())
+  {
+    throw std::runtime_error(std::format("dcTST: '{}': the tagged component '{}' is semi-flexible, which is not "
+                                         "supported (rigid or fully flexible molecules only)\n",
+                                         driverName, system.components[taggedComponent].name));
+  }
+  if (system.hasExternalField)
+  {
+    throw std::runtime_error(std::format("dcTST: '{}' does not support an external field (the trajectories are "
+                                         "integrated without its forces)\n",
+                                         driverName));
+  }
+}
+
+std::optional<RunningEnergy> DcTSTMoves::translateTagged(RandomNumber& random, System& system, std::size_t component,
+                                                         std::size_t local, std::pair<Molecule, std::vector<Atom>>& trial,
+                                                         double biasDifference)
+{
+  auto atoms = system.spanOfMolecule(component, local);
+  MC_Moves::PairFieldTrial fields(system, trial.second, atoms);
+  const auto change = fields.fullDisplacement(Move::Types::Translation, component, local);
+  if (!change || !(random.uniform() < MC_Moves::boundedExp(-system.beta * change->potentialEnergy() - biasDifference)))
+    return std::nullopt;
+
+  fields.accept();
+  std::ranges::copy(trial.second, atoms.begin());
+  system.cellListAtomsMoved(atoms);
+  system.moleculeData[system.moleculeIndexOfComponent(component, local)] = trial.first;
+  return change;
+}
+
+std::optional<RunningEnergy> DcTSTMoves::reinsertTagged(RandomNumber& random, System& system, std::size_t component,
+                                                        std::size_t local, const CBMC::GrowResult& grown,
+                                                        const CBMC::RetraceResult& retraced, double biasDifference)
+{
+  auto atoms = system.spanOfMolecule(component, local);
+  // Growth already accounts for the ordinary pair energies in the Rosenbluth weights.
+  MC_Moves::ElectrostaticTrial electrostatics;
+  const auto correction = electrostatics.displace(system, system.components[component], Move::Types::ReinsertionCBMC,
+                                                   grown.atoms, atoms);
+  const double logAcceptance = -system.beta * correction.potentialEnergy() +
+                               grown.logRosenbluthWeight - retraced.logRosenbluthWeight - biasDifference;
+  if (!(random.uniform() < MC_Moves::boundedExp(logAcceptance))) return std::nullopt;
+
+  electrostatics.accept(system);
+  for (std::size_t i = 0; i < atoms.size(); ++i) atoms[i].position = grown.atoms[i].position;
+  system.cellListAtomsMoved(atoms);
+  auto& molecule = system.moleculeData[system.moleculeIndexOfComponent(component, local)];
+  Molecule record = grown.molecule;
+  record.atomIndex = molecule.atomIndex;
+  record.numberOfAtoms = molecule.numberOfAtoms;
+  molecule = record;
+  return (grown.energies - retraced.energies) + correction;
 }

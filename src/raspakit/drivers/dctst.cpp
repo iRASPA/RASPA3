@@ -43,11 +43,7 @@ import mc_moves_partial_reinsertion;
 import integrators;
 import integrators_compute;
 import integrators_update;
-import interactions_framework_molecule;
-import interactions_intermolecular;
 import interactions_ewald;
-import interactions_external_field;
-import interactions_polarization;
 import thermostat;
 import json;
 import graceful_shutdown;
@@ -409,67 +405,6 @@ void rethrowWorkerException(const std::vector<std::exception_ptr>& errors)
   }
 }
 
-// The physics the drivers support, checked here so that programmatic construction is held to the same rules as the
-// input reader. Both drivers: a rigid framework (the barrier and the cages are fixed in the laboratory frame). The
-// transmission driver integrates trajectories with the molecular-dynamics integrator, which evaluates neither
-// polarization nor external-field forces (the Monte Carlo stages would include them) and does not give the
-// reaction-bead velocity of a semi-flexible tagged molecule.
-void validateDcTSTSystem(const System& system, std::size_t taggedComponent, std::string_view driverName,
-                         bool integratesTrajectories)
-{
-  if (taggedComponent >= system.components.size())
-  {
-    throw std::runtime_error(std::format("dcTST: '{}': the tagged component {} does not exist\n", driverName,
-                                         taggedComponent));
-  }
-  if (system.hasBondDipoles())
-    throw std::runtime_error(std::format("dcTST: '{}' does not support BondDipoles", driverName));
-  if (system.framework.has_value() && system.framework->hasMobileAtoms())
-  {
-    throw std::runtime_error(std::format("dcTST: '{}' supports rigid frameworks only\n", driverName));
-  }
-  // the bonds between molecules tie the tagged molecule to others (its moves and the occupancy constraint move one
-  // molecule) and change the topology the free-energy profile is taken in
-  if (!system.crossLinks.empty() || !system.polymerLinks.empty())
-  {
-    throw std::runtime_error(std::format(
-        "dcTST: '{}' does not support bonds between molecules (cross-links or polymer bonds)\n", driverName));
-  }
-  // as DynamicallyCorrectedTSTFreeEnergy: the transmission coefficient is projected on the speed of the free
-  // reaction bead, which a FIXED bond (held by RATTLE) ties to its constrained partners
-  if (!system.components[taggedComponent].distanceConstraints.empty())
-  {
-    throw std::runtime_error(
-        std::format("dcTST: '{}': the tagged component '{}' has FIXED bonds (distance "
-                    "constraints), which are not supported; use stiff bond potentials\n",
-                    driverName, system.components[taggedComponent].name));
-  }
-  if (!integratesTrajectories) return;
-  // as the molecular-dynamics drivers: a massless site outside a rigid group can not be integrated (the bath and
-  // the velocity initialization divide by its mass)
-  if (const std::optional<std::string> reason = system.masslessFlexibleSiteReason())
-  {
-    throw std::runtime_error(std::format("dcTST: '{}' can not integrate {}\n", driverName, reason.value()));
-  }
-  if (system.forceField.computePolarization)
-  {
-    throw std::runtime_error(std::format("dcTST: '{}' does not support polarization (the trajectories are "
-                                         "integrated without polarization forces)\n",
-                                         driverName));
-  }
-  if (system.components[taggedComponent].isSemiFlexible())
-  {
-    throw std::runtime_error(std::format("dcTST: '{}': the tagged component '{}' is semi-flexible, which is not "
-                                         "supported (rigid or fully flexible molecules only)\n",
-                                         driverName, system.components[taggedComponent].name));
-  }
-  if (system.hasExternalField)
-  {
-    throw std::runtime_error(std::format("dcTST: '{}' does not support an external field (the trajectories are "
-                                         "integrated without its forces)\n",
-                                         driverName));
-  }
-}
 }  // namespace
 
 DynamicallyCorrectedTST::DynamicallyCorrectedTST(InputReader& reader)
@@ -486,7 +421,7 @@ DynamicallyCorrectedTST::DynamicallyCorrectedTST(InputReader& reader)
 
   barrier = DcTSTBarrier(templateSystem.simulationBox, settings.barrierPosition, settings.barrierNormal,
                          settings.latticeDistance);
-  validateDcTSTSystem(templateSystem, settings.taggedComponent, "DynamicallyCorrectedTST", true);
+  DcTSTMoves::validateSystem(templateSystem, settings.taggedComponent, "DynamicallyCorrectedTST", true);
   // the moves the drivers perform, and a tagged molecule that can change its orientation and conformation
   DcTSTMoves::validate(templateSystem, settings.taggedComponent, "DynamicallyCorrectedTST",
                        settings.reinsertionInPlaneProbability, settings.cageOccupancies.has_value());
@@ -1347,23 +1282,6 @@ void fitOccupancyRates(DynamicallyCorrectedTST::OccupancyRates& rates)
   rates.fitRms = std::sqrt(residual / std::max(weightSum, 1e-300));
 }
 
-// An accepted move of the tagged molecule commits its new electric field and, with molecule-molecule polarization,
-// the change of the field on every other atom into the stored field (the same commit as the standard moves).
-void commitElectricField(System& system, std::size_t selectedComponent, std::size_t selectedMolecule,
-                         std::span<const double3> electricFieldMoleculeNew,
-                         std::span<const double3> electricFieldNeighborDelta)
-{
-  if (!system.forceField.omitInterPolarization)
-  {
-    std::span<double3> storedElectricField = system.spanOfMoleculeElectricField();
-    for (std::size_t i = 0; i < storedElectricField.size(); ++i)
-    {
-      storedElectricField[i] += electricFieldNeighborDelta[i];
-    }
-  }
-  std::span<double3> electricFieldMolecule = system.spanElectricFieldOld(selectedComponent, selectedMolecule);
-  std::copy(electricFieldMoleculeNew.begin(), electricFieldMoleculeNew.end(), electricFieldMolecule.begin());
-}
 }  // namespace
 
 
@@ -1767,93 +1685,18 @@ std::optional<RunningEnergy> DynamicallyCorrectedTST::translationInPlaneMove(std
     }
   }
 
-  // Polarization follows the bookkeeping of MC_Moves::translationMove (and DynamicallyCorrectedTSTFreeEnergy): the
-  // field on the moved molecule (new and old) from the framework, the reciprocal space and, with molecule-molecule
-  // polarization, the other molecules, plus the change of the field on every other atom; an accepted move commits
-  // both into the stored field so that the running polarization energy stays consistent with a full recomputation.
-  const bool polarization = system.forceField.computePolarization;
-  const bool interPolarization = polarization && !system.forceField.omitInterPolarization;
-  std::vector<double3> electricFieldMoleculeNew(moleculeAtoms.size());
-  std::vector<double3> electricFieldMoleculeOld(moleculeAtoms.size());
-  std::vector<double3> electricFieldNeighborDelta;
-
-  std::optional<RunningEnergy> externalFieldMolecule = Interactions::computeExternalFieldEnergyDifference(
-      system.hasExternalField, system.forceField, system.simulationBox, system.externalFieldInterpolationGrid,
-      trialMolecule.second, moleculeAtoms);
-  if (!externalFieldMolecule.has_value()) return std::nullopt;
-
-  std::optional<RunningEnergy> frameworkMolecule =
-      polarization
-          ? Interactions::computeFrameworkMoleculeEnergyDifference(
-                system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
-                system.spanOfFrameworkAtoms(), electricFieldMoleculeNew, electricFieldMoleculeOld, trialMolecule.second,
-                moleculeAtoms)
-          : Interactions::computeFrameworkMoleculeEnergyDifference(
-                system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
-                system.frameworkCellList(), system.spanOfFrameworkAtoms(), trialMolecule.second, moleculeAtoms);
-  if (!frameworkMolecule.has_value()) return std::nullopt;
-
-  std::optional<RunningEnergy> interMolecule;
-  if (interPolarization)
-  {
-    electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
-    interMolecule = Interactions::computeInterMolecularPolarizationElectricFieldDifference(
-        system.forceField, system.simulationBox, electricFieldNeighborDelta, electricFieldMoleculeNew,
-        electricFieldMoleculeOld, system.spanOfMoleculeAtoms(), trialMolecule.second, moleculeAtoms);
-  }
-  else
-  {
-    interMolecule = Interactions::computeInterMolecularEnergyDifference(system.forceField, system.simulationBox,
-                                                                        system.cellList(), system.spanOfMoleculeAtoms(),
-                                                                        trialMolecule.second, moleculeAtoms);
-  }
-  if (!interMolecule.has_value()) return std::nullopt;
-
-  const RunningEnergy ewaldFourierEnergy =
-      polarization
-          ? Interactions::energyDifferenceEwaldFourier(
-                system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik,
-                system.storedEik, system.trialEik, system.forceField, system.simulationBox, system.components,
-                electricFieldMoleculeNew, electricFieldMoleculeOld, trialMolecule.second, moleculeAtoms)
-          : Interactions::energyDifferenceEwaldFourier(
-                system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik,
-                system.forceField, system.simulationBox, system.components, trialMolecule.second, moleculeAtoms);
-
-  RunningEnergy polarizationDifference;
-  if (polarization)
-  {
-    polarizationDifference = Interactions::computePolarizationEnergyDifference(
-        system.forceField, electricFieldMoleculeNew, electricFieldMoleculeOld, trialMolecule.second, moleculeAtoms);
-    if (interPolarization)
-    {
-      polarizationDifference += Interactions::computePolarizationEnergyNeighborDifference(
-          system.forceField, system.spanOfMoleculeElectricField(), electricFieldNeighborDelta,
-          system.spanOfMoleculeAtoms());
-    }
-  }
-
-  const RunningEnergy energyDifference = externalFieldMolecule.value() + frameworkMolecule.value() +
-                                         interMolecule.value() + ewaldFourierEnergy + polarizationDifference;
-
-  if (rng.uniform() < MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy()))
+  const auto change = DcTSTMoves::translateTagged(rng, system, selectedComponent, 0uz,
+                                                trialMolecule, 0.0);
+  if (change)
   {
     ++statistics.translationAccepted;
-    Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
-    std::copy(trialMolecule.second.cbegin(), trialMolecule.second.cend(), moleculeAtoms.begin());
-    system.cellListAtomsMoved(moleculeAtoms);
-    molecule = trialMolecule.first;
-    if (polarization)
-    {
-      commitElectricField(system, selectedComponent, 0uz, electricFieldMoleculeNew, electricFieldNeighborDelta);
-    }
     if (state.active)
     {
       state.cageA = trialCages.first;
       state.cageB = trialCages.second;
     }
-    return energyDifference;
   }
-  return std::nullopt;
+  return change;
 }
 
 std::optional<RunningEnergy> DynamicallyCorrectedTST::reinsertionInPlaneMove(std::size_t replicaId)
@@ -1865,7 +1708,6 @@ std::optional<RunningEnergy> DynamicallyCorrectedTST::reinsertionInPlaneMove(std
   const std::size_t selectedComponent = settings.taggedComponent;
   const Component& component = system.components[selectedComponent];
   std::span<Atom> moleculeAtoms = system.spanOfMolecule(selectedComponent, 0uz);
-  Molecule& molecule = system.moleculeData[taggedMoleculeIndex(system)];
 
   ++statistics.reinsertionTrials;
 
@@ -1903,79 +1745,18 @@ std::optional<RunningEnergy> DynamicallyCorrectedTST::reinsertionInPlaneMove(std
   const CBMC::RetraceResult retraceData =
       CBMC::retraceMolecule(rng, context, component, moleculeAtoms, {.firstBead = CBMC::FirstBeadScheme::Pinned});
 
-  const RunningEnergy energyFourierDifference = Interactions::energyDifferenceEwaldFourier(
-      system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-      system.simulationBox, system.components, growData->atoms, moleculeAtoms);
-
-  // Polarization follows the bookkeeping of MC_Moves::reinsertionMove (and DynamicallyCorrectedTSTFreeEnergy): the
-  // field on the reinserted molecule (new and old) from the framework, the reciprocal space and, with
-  // molecule-molecule polarization, the other molecules (whose inter-molecular energy is in the Rosenbluth weights
-  // already, so that energy is discarded), plus the change of the field on every other atom; an accepted move
-  // commits both into the stored field.
-  const bool polarization = system.forceField.computePolarization;
-  const bool interPolarization = polarization && !system.forceField.omitInterPolarization;
-  std::vector<double3> electricFieldMoleculeNew(moleculeAtoms.size());
-  std::vector<double3> electricFieldMoleculeOld(moleculeAtoms.size());
-  std::vector<double3> electricFieldNeighborDelta;
-  RunningEnergy polarizationDifference;
-  if (polarization)
-  {
-    Interactions::computeFrameworkMoleculeElectricFieldDifference(
-        system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), electricFieldMoleculeNew,
-        electricFieldMoleculeOld, growData->atoms, moleculeAtoms);
-    Interactions::computeEwaldFourierElectricFieldDifference(
-        system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik, system.storedEik,
-        system.trialEik, system.forceField, system.simulationBox, electricFieldMoleculeNew, electricFieldMoleculeOld,
-        growData->atoms, moleculeAtoms);
-    if (interPolarization)
-    {
-      electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
-      [[maybe_unused]] const std::optional<RunningEnergy> interPolarizationEnergy =
-          Interactions::computeInterMolecularPolarizationElectricFieldDifference(
-              system.forceField, system.simulationBox, electricFieldNeighborDelta, electricFieldMoleculeNew,
-              electricFieldMoleculeOld, system.spanOfMoleculeAtoms(), growData->atoms, moleculeAtoms);
-    }
-    polarizationDifference = Interactions::computePolarizationEnergyDifference(
-        system.forceField, electricFieldMoleculeNew, electricFieldMoleculeOld, growData->atoms, moleculeAtoms);
-    if (interPolarization)
-    {
-      polarizationDifference += Interactions::computePolarizationEnergyNeighborDifference(
-          system.forceField, system.spanOfMoleculeElectricField(), electricFieldNeighborDelta,
-          system.spanOfMoleculeAtoms());
-    }
-  }
-
-  const double logAcceptance =
-      -system.beta * (energyFourierDifference.potentialEnergy() + polarizationDifference.potentialEnergy()) +
-      growData->logRosenbluthWeight - retraceData.logRosenbluthWeight;
-
-  if (rng.uniform() < MC_Moves::boundedExp(logAcceptance))
+  const auto change = DcTSTMoves::reinsertTagged(rng, system, selectedComponent, 0uz,
+                                                *growData, retraceData, 0.0);
+  if (change)
   {
     ++statistics.reinsertionAccepted;
-    Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
-    for (std::size_t i = 0; i < moleculeAtoms.size(); ++i)
-    {
-      moleculeAtoms[i].position = growData->atoms[i].position;
-    }
-    system.cellListAtomsMoved(moleculeAtoms);
-
-    Molecule record = growData->molecule;
-    record.atomIndex = molecule.atomIndex;
-    record.numberOfAtoms = molecule.numberOfAtoms;
-    molecule = record;
-    if (polarization)
-    {
-      commitElectricField(system, selectedComponent, 0uz, electricFieldMoleculeNew, electricFieldNeighborDelta);
-    }
     if (state.active)
     {
       state.cageA = trialCages.first;
       state.cageB = trialCages.second;
     }
-
-    return (growData->energies - retraceData.energies) + energyFourierDifference + polarizationDifference;
   }
-  return std::nullopt;
+  return change;
 }
 
 void DynamicallyCorrectedTST::createConstrainedConfiguration(std::size_t replicaId)
