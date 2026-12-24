@@ -737,6 +737,12 @@ export struct System
   {
     return framework && !framework->bondDipoleDefinitions.empty() ? &*framework : nullptr;
   }
+  /// Guest or mobile framework sources require the response of the live reciprocal field.
+  [[nodiscard]] bool usesLivePolarization() const
+  {
+    return forceField.computePolarization && forceField.usesEwaldFourier() &&
+           (forceField.useEwaldGuestPolarization || (framework && framework->hasMobileAtoms()));
+  }
   [[nodiscard]] bool hasMobileDipoleFramework() const
   {
     return frameworkWithBondDipoles() && framework->hasMobileAtoms();

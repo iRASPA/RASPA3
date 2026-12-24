@@ -1150,11 +1150,11 @@ TEST(phonon_dispersion, a_pair_inside_a_molecule_through_the_boundary_takes_its_
 
 namespace
 {
-System dipoleCrystal(std::size_t copies)
+System dipoleCrystal(std::size_t copies, bool moments = true)
 {
   const auto pair = makeChargedMoleculePairSystem();
   auto component = pair.components[0];
-  component.bondDipoles = {{0, 1, -0.21}, {2, 1, -0.32}};
+  if (moments) component.bondDipoles = {{0, 1, -0.21}, {2, 1, -0.32}};
   System system(pair.forceField, SimulationBox(25.0 * static_cast<double>(copies), 25, 25), false, 300.0, 1.e4, 1.0, {},
                 {component}, {}, {2 * copies}, 5);
   auto atoms = system.spanOfMoleculeAtoms();
@@ -1281,7 +1281,7 @@ TEST(BondDipoles, PhononMacroscopicField)
   EXPECT_NEAR(limit[yy].real(), expected, 1.e-10 * expected);
 }
 
-static System dipoleFrameworkCrystal(int copies, bool guests)
+static System dipoleFrameworkCrystal(int copies, bool guests, bool moments)
 {
   auto pair = makeChargedMoleculePairSystem();
   auto& ff = pair.forceField;
@@ -1295,7 +1295,7 @@ static System dipoleFrameworkCrystal(int copies, bool guests)
   }
   Framework host(ff, "crystal", SimulationBox(25, 25, 25), 1, unit, unit, {copies, 1, 1});
   host.rigid = false;
-  host.setBondDipoles({{0, 1, 0.24}, {1, 2, -0.13}});
+  if (moments) host.setBondDipoles({{0, 1, 0.24}, {1, 2, -0.13}});
   System system(ff, std::nullopt, false, 300.0, 1.e4, 1.0, {host}, pair.components, {}, {guests ? static_cast<std::size_t>(copies) : 0uz}, 5);
   if (guests)
     for (std::size_t i = 0; i < system.spanOfMoleculeAtoms().size(); ++i)
@@ -1311,10 +1311,10 @@ static System dipoleFrameworkCrystal(int copies, bool guests)
   return system;
 }
 
-static void checkDipoleSupercell(bool polarize, bool framework = false, bool fullField = false)
+static void checkDipoleSupercell(bool polarize, bool framework = false, bool fullField = false, bool moments = true)
 {
-  auto primitive = framework ? dipoleFrameworkCrystal(1, polarize) : dipoleCrystal(1);
-  auto supercell = framework ? dipoleFrameworkCrystal(3, polarize) : dipoleCrystal(3);
+  auto primitive = framework ? dipoleFrameworkCrystal(1, polarize, moments) : dipoleCrystal(1, moments);
+  auto supercell = framework ? dipoleFrameworkCrystal(3, polarize, moments) : dipoleCrystal(3, moments);
   if (polarize)
     for (auto* s : {&primitive, &supercell})
     {
@@ -1368,6 +1368,13 @@ static void checkDipoleSupercell(bool polarize, bool framework = false, bool ful
             << row << " " << col << " imaginary=" << imaginary;
       }
     }
+}
+
+TEST(polarization_phonon, charge_only_supercell_finite_differences)
+{
+  checkDipoleSupercell(true, false, true, false);
+  checkDipoleSupercell(true, true, false, false);
+  checkDipoleSupercell(true, true, true, false);
 }
 
 TEST(BondDipoles, EwaldGuestPhononSupercellFiniteDifferences)

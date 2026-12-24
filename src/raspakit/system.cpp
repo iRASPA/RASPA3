@@ -396,22 +396,6 @@ void System::assignFrameworkPseudoAtoms()
   }
   forceField.preComputeCutOffDependentParameters();
 
-  // The classical bond-dipole kernels include live reciprocal sources and their reaction forces.
-  if (!hasBondDipoles() && forceField.computePolarization && forceField.usesEwaldFourier() && framework.has_value() &&
-      framework->hasMobileAtoms())
-  {
-    const std::span<const Atom> mobile =
-        std::span<const Atom>(framework->atoms)
-            .subspan(std::min(framework->atoms.size(), framework->numberOfFixedAtoms()));
-    if (std::ranges::any_of(mobile, [](const Atom& atom) { return atom.scalingCoulomb * atom.charge != 0.0; }))
-    {
-      throw std::runtime_error(
-          "[System]: polarization with the Ewald summation is not supported for a framework with charged mobile "
-          "(flexible or rigid-group) atoms; use a rigid framework, uncharged mobile atoms, or a real-space charge "
-          "method\n");
-    }
-  }
-
   if (forceField.cutOffFrameworkVDW == forceField.cutOffMoleculeVDW) return;
   for (const Component& component : components)
   {
@@ -1539,8 +1523,7 @@ RunningEnergy System::computeTailCorrectionEnergies() const noexcept
 
 void System::precomputeTotalGradients()
 {
-  // The gradient routines return the pair, Ewald, and intra-molecular energies only; add the (position-independent)
-  // tail corrections so that 'runningEnergies' is consistent with computeTotalEnergies().
+  // Include position-independent tail corrections alongside the energies from the gradient pass.
   runningEnergies = Integrators::updateGradients(moleculeData, spanOfMoleculeAtoms(), spanOfMoleculeDynamics(),
                                                  spanOfFrameworkAtoms(), forceField, simulationBox, components, eik_x,
                                                  eik_y, eik_z, eik_xy, trialEik, fixedFrameworkStoredEik,
@@ -1626,17 +1609,19 @@ RunningEnergy System::computeTotalEnergies(bool* overlap, std::span<double> mbxE
 void System::validateBondDipoles() const
 {
   if (forceField.useEwaldGuestPolarization &&
-      (!hasBondDipoles() || !forceField.computePolarization || forceField.omitInterPolarization ||
+      (!forceField.computePolarization || forceField.omitInterPolarization ||
        forceField.omitInterInteractions || !forceField.useCharge || !forceField.usesEwaldFourier()))
-    throw std::runtime_error("UseEwaldGuestPolarization requires BondDipoles, ComputePolarization, full Ewald and "
+    throw std::runtime_error("UseEwaldGuestPolarization requires ComputePolarization, full Ewald and "
                              "intermolecular interactions and polarization");
-  if (!hasBondDipoles()) return;
+  const bool permanentDipoles = hasBondDipoles();
+  if (!permanentDipoles && !usesLivePolarization()) return;
+  const auto* feature = permanentDipoles ? "BondDipoles" : "Reciprocal polarization";
   if (!forceField.usesEwaldFourier() || usesMBX())
-    throw std::runtime_error("BondDipoles requires classical Ewald electrostatics");
+    throw std::runtime_error(std::format("{} requires classical Ewald electrostatics", feature));
   if (framework && framework->hasMobileAtoms() && forceField.omitInterInteractions)
-    throw std::runtime_error("Mobile frameworks with BondDipoles require full electrostatics");
+    throw std::runtime_error(std::format("Mobile frameworks with {} require full electrostatics", feature));
 
-  const auto validateMoves = [](const MCMoveProbabilities& moves)
+  const auto validateMoves = [feature](const MCMoveProbabilities& moves)
   {
     for (std::size_t i = 0; i < moves.probabilities.size(); ++i)
     {
@@ -1695,7 +1680,7 @@ void System::validateBondDipoles() const
         case Move::Types::HybridMC:
           break;
         default:
-          throw std::runtime_error(std::format("BondDipoles does not support the {} move", Move::moveNames[i]));
+          throw std::runtime_error(std::format("{} does not support the {} move", feature, Move::moveNames[i]));
       }
     }
   };
@@ -2177,7 +2162,7 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressureImpl(bool sym
   // forces are intentionally kept out of 'pressureDynamics': the polarization strain below already uses
   // COM arms, so it must not participate in the atomic-to-molecular virial correction.
   const bool polarize = forceField.computePolarization && forceField.useCharge && !moleculeAtoms.empty();
-  const bool gatherPolarization = polarize && !hasBondDipoles();
+  const bool gatherPolarization = polarize && !hasBondDipoles() && !usesLivePolarization();
   std::vector<double3> polarizationField;
   std::vector<std::array<double3, 9>> polarizationFieldStrain;
   std::vector<double3> polarizationComOffset;
@@ -2919,9 +2904,19 @@ bool System::forceBasedRDFSampleDue(std::size_t currentCycle) const
          (currentCycle % propertyRadialDistributionFunction->sampleEvery == 0uz);
 }
 
+static void validateRDFForces(const System& system)
+{
+  if (system.hasExternalField || (system.forceField.computePolarization && !system.forceField.usesEwaldFourier()))
+    throw std::runtime_error(
+        "The force-based RDF ('ComputeRDF') is not available with an external field or with polarization without "
+        "full Ewald. Use the conventional RDF ('ComputeConventionalRDF').\n");
+}
+
 void System::sampleForceBasedRDFFromCurrentGradients(std::size_t currentCycle, std::size_t currentBlock)
 {
   if (!propertyRadialDistributionFunction.has_value()) return;
+
+  validateRDFForces(*this);
 
   // the force-based estimator needs the force along the free displacement of each site: a site of a rigid molecule,
   // fragment or framework group moves with its body and carries the total force of the body (the constraint forces
@@ -2986,19 +2981,9 @@ void System::sampleForceBasedRDFWithFullGradients(std::size_t currentCycle, std:
 {
   if (!forceBasedRDFSampleDue(currentCycle)) return;
 
-  // The estimator needs the forces of the potential the Markov chain samples. The gradient routines evaluate no
-  // external-field and no polarization forces, so the RDF would be that of another potential.
-  if (hasExternalField || forceField.computePolarization)
-  {
-    throw std::runtime_error(
-        "The force-based RDF ('ComputeRDF') is not available with an external field or with polarization: their "
-        "forces are not evaluated. Use the conventional RDF ('ComputeConventionalRDF').\n");
-  }
+  validateRDFForces(*this);
 
-  // Only the gradients are needed here. precomputeTotalGradients() also overwrites 'runningEnergies' with the
-  // gradient-based energies, which do not contain the external-field and polarization terms. In Monte Carlo the
-  // running energies are maintained incrementally by the moves, so preserve them: otherwise every RDF sample
-  // silently drops these terms and the final energy drift check reports a spurious drift.
+  // The MC driver owns the incremental energies. Sampling only needs the gradients.
   const RunningEnergy savedRunningEnergies = runningEnergies;
   precomputeTotalGradients();
   runningEnergies = savedRunningEnergies;

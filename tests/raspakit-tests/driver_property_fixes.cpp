@@ -16,6 +16,7 @@ import intra_molecular_potentials;
 import bond_potential;
 import simulationbox;
 import system;
+import running_energy;
 import thermobarostat;
 import minimization_cell_layout;
 import dctst_barrier;
@@ -203,6 +204,66 @@ TEST(driver_property_fixes, force_based_rdf_of_a_monte_carlo_system_with_an_exte
                 positions, {0}, 5);
   system.setPropertyRDF(PropertyRadialDistributionFunction(1, 1, 40, 10.0, 1, 1));
   EXPECT_THROW(system.sampleForceBasedRDFWithFullGradients(0, 0), std::runtime_error);
+}
+
+// Two collinear rigid dimers. Differentiate the full energy with respect to the translation of one
+// body and use that force in the RDF estimator, independently of the Ewald gradient implementation.
+TEST(driver_property_fixes, polarized_force_based_rdf_matches_energy_differences)
+{
+  for (bool moments : {false, true})
+  {
+    SCOPED_TRACE(moments);
+    ForceField ff({{"CH2", false, 14.03, 0.0, 0.8, 6, false}}, {{0.0, 3.95}},
+                  ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, true);
+    ff.computePolarization = ff.useEwaldGuestPolarization = true;
+    ff.omitInterPolarization = ff.useEwaldRealSpaceTable = false;
+    auto dimer = makeDimer(ff, false);
+    if (moments) dimer.bondDipoles = {{0, 1, 0.12}};
+    const std::vector<std::vector<double3>> positions = {
+        {double3(5.0, 5.0, 5.0), double3(6.5, 5.0, 5.0), double3(10.0, 5.0, 5.0), double3(11.5, 5.0, 5.0)}};
+    System system(ff, SimulationBox(26.0, 26.0, 26.0), false, 300.0, 1e4, 1.0, {}, {dimer}, positions, {0}, 5);
+    auto atoms = system.spanOfMoleculeAtoms();
+    ASSERT_EQ(atoms.size(), 4uz);
+    for (std::size_t i = 0; i < atoms.size(); ++i) atoms[i].charge = i % 2 ? -0.3 : 0.3;
+    const auto energy = [&](double dx)
+    {
+      atoms[0].position.x = 5.0 + dx;
+      atoms[1].position.x = 6.5 + dx;
+      return system.computeTotalEnergies().potentialEnergy();
+    };
+    constexpr double h = 1.e-5;
+    const double plus = energy(h);
+    const double minus = energy(-h);
+    const double gradient = (plus - minus) / (2.0 * h);
+    atoms[0].position.x = 5.0;
+    atoms[1].position.x = 6.5;
+    system.runningEnergies = system.computeTotalEnergies();
+    ASSERT_LT(system.runningEnergies.polarization, -1.e-8);
+    const auto stored = system.electricField;
+    const auto original = system.runningEnergies.potentialEnergy();
+    system.setPropertyRDF(PropertyRadialDistributionFunction(1, 1, 40, 10.0, 1, 1));
+    system.sampleForceBasedRDFWithFullGradients(0, 0);
+    EXPECT_EQ(system.electricField, stored);
+    EXPECT_EQ(system.runningEnergies.potentialEnergy(), original);
+    const auto mc = system.propertyRadialDistributionFunction->result(0, 0).first;
+    system.setPropertyRDF(PropertyRadialDistributionFunction(1, 1, 40, 10.0, 1, 1));
+    system.sampleForceBasedRDFFromCurrentGradients(0, 0);
+    const auto md = system.propertyRadialDistributionFunction->result(0, 0).first;
+    for (std::size_t bin = 0; bin < mc.size(); ++bin)
+    {
+      const double r = (static_cast<double>(bin) + 0.5) * 0.25;
+      double sum = 0.0;
+      for (double distance : {3.5, 5.0, 5.0, 6.5})
+        if (r > distance) sum += 2.0 * gradient / (distance * distance);
+      const double expected = system.beta * system.simulationBox.volume * sum / (32.0 * std::numbers::pi);
+      EXPECT_NEAR(mc[bin], expected, 1.e-6 * std::max(1.0, std::abs(expected))) << bin;
+      EXPECT_EQ(md[bin], mc[bin]);
+    }
+    system.forceField.useEwaldGuestPolarization = false;
+    system.forceField.omitEwaldFourier = true;
+    EXPECT_THROW(system.sampleForceBasedRDFWithFullGradients(0, 0), std::runtime_error);
+    EXPECT_THROW(system.sampleForceBasedRDFFromCurrentGradients(0, 0), std::runtime_error);
+  }
 }
 
 // The sites of a rigid molecule move with the molecule: equal and opposite (constraint-like) site forces of a rigid

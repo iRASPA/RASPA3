@@ -256,8 +256,7 @@ struct ReciprocalPhonons
       auto live = DH::buildSites(bonds, false, host, metadata, {}, n, false, true);
       dipoles.insert(dipoles.end(), std::make_move_iterator(live.begin()), std::make_move_iterator(live.end()));
     }
-    if (ff.computePolarization && system.hasBondDipoles() &&
-        (ff.useEwaldGuestPolarization || (system.framework && system.framework->hasMobileAtoms())))
+    if (system.usesLivePolarization())
     {
       if (real)
         probes = real->polarizationProbes;

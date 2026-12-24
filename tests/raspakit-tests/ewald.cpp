@@ -545,7 +545,7 @@ TEST(Ewald, automatic_wave_vectors_reach_the_precision_in_skewed_cells)
 
 namespace
 {
-System dipolarSystem(bool charges)
+System dipolarSystem(bool charges, bool moments = true)
 {
   ForceField ff = ForceField::makeZeoliteForceField(10.0, true, false, true);
   ff.automaticEwald = false;
@@ -553,7 +553,7 @@ System dipolarSystem(bool charges)
   ff.numberOfWaveVectors = int3(9, 9, 9);
   ff.useEwaldRealSpaceTable = false;
   Component c = Component::makeCO2(ff, 0, charges);
-  c.bondDipoles.push_back({0, 2, 0.4});
+  if (moments) c.bondDipoles.push_back({0, 2, 0.4});
   const SimulationBox box(26.0, 28.0, 30.0, 1.3, 1.45, 1.7);
   System s(ff, box, false, 300.0, 1e4, 1.0, {}, {c}, {}, {2}, 5);
   auto a = s.spanOfMoleculeAtoms();
@@ -1053,34 +1053,37 @@ TEST(BondDipoles, StationaryMomentStillCorrectsMovingIntramolecularCharge)
 
 TEST(BondDipoles, PolarizationShearUsesTheOrderedDeformation)
 {
-  System s = dipolarSystem(true);
-  s.forceField.omitInterPolarization = false;
-  s.forceField.useEwaldGuestPolarization = true;
-  s.forceField.computePolarization = true;
-  for (auto& type : s.forceField.pseudoAtoms) type.polarizability = 1.2;
-  const auto pressure = s.computeMolecularPressure(false).second;
-  const auto cell = s.simulationBox.cell;
-  const auto a = s.spanOfMoleculeAtoms();
-  const std::vector<Atom> reference(a.begin(), a.end());
-  for (std::size_t column = 0; column < 3; ++column)
-    for (std::size_t row = 0; row < 3; ++row)
-    {
-      const auto energy = [&](double strain)
+  for (bool moments : {false, true})
+  {
+    System s = dipolarSystem(true, moments);
+    s.forceField.omitInterPolarization = false;
+    s.forceField.useEwaldGuestPolarization = true;
+    s.forceField.computePolarization = true;
+    for (auto& type : s.forceField.pseudoAtoms) type.polarizability = 1.2;
+    const auto pressure = s.computeMolecularPressure(false).second;
+    const auto cell = s.simulationBox.cell;
+    const auto a = s.spanOfMoleculeAtoms();
+    const std::vector<Atom> reference(a.begin(), a.end());
+    for (std::size_t column = 0; column < 3; ++column)
+      for (std::size_t row = 0; row < 3; ++row)
       {
-        auto deformation = double3x3::identity();
-        deformation.mm[column][row] += strain;
-        s.simulationBox = SimulationBox(deformation * cell);
-        for (std::size_t i = 0; i < a.size(); ++i)
+        const auto energy = [&](double strain)
         {
-          a[i].position = reference[i].position;
-          a[i].position[row] += strain * reference[3 * (i / 3) + 1].position[column];
-        }
-        s.precomputeTotalRigidEnergy();
-        return s.computeTotalEnergies().potentialEnergy();
-      };
-      constexpr double h = 1.e-5;
-      EXPECT_NEAR(pressure.mm[column][row], -(energy(h) - energy(-h)) / (2 * h), 2.e-4) << column << " " << row;
-    }
+          auto deformation = double3x3::identity();
+          deformation.mm[column][row] += strain;
+          s.simulationBox = SimulationBox(deformation * cell);
+          for (std::size_t i = 0; i < a.size(); ++i)
+          {
+            a[i].position = reference[i].position;
+            a[i].position[row] += strain * reference[3 * (i / 3) + 1].position[column];
+          }
+          s.precomputeTotalRigidEnergy();
+          return s.computeTotalEnergies().potentialEnergy();
+        };
+        constexpr double h = 1.e-5;
+        EXPECT_NEAR(pressure.mm[column][row], -(energy(h) - energy(-h)) / (2 * h), 2.e-4) << column << " " << row;
+      }
+  }
 }
 
 TEST(BondDipoles, MolecularVirial)
@@ -1276,11 +1279,17 @@ TEST(BondDipoles, EwaldGuestFieldMatchesUnitChargeForce)
 
 TEST(BondDipoles, PolarizationEndpointGradients)
 {
-  for (auto [charged, fullField] : {std::pair{false, false}, {true, false}, {false, true}, {true, true}})
+  for (bool moments : {false, true})
+  for (bool charged : {false, true})
+  for (bool fullField : {false, true})
   {
-    System s = dipolarSystem(charged);
-    s.components[0].bondDipoles.push_back({0, 1, -0.17});
-    s.components[0].bondDipoles.push_back({1, 2, 0.08});
+    if (!charged && !moments) continue;
+    auto s = dipolarSystem(charged, moments);
+    if (moments)
+    {
+      s.components[0].bondDipoles.push_back({0, 1, -0.17});
+      s.components[0].bondDipoles.push_back({1, 2, 0.08});
+    }
     s.forceField.computePolarization = true;
     s.forceField.useEwaldGuestPolarization = fullField;
     s.forceField.omitInterPolarization = false;
@@ -1731,9 +1740,12 @@ TEST(BondDipoles, PolarizedFractionalDerivatives)
 
 TEST(BondDipoles, PolarizedPairInsertionMatchesFullFields)
 {
-  for (auto [charged, fullField] : {std::pair{false, false}, {true, false}, {false, true}, {true, true}})
+  for (bool moments : {false, true})
+  for (bool charged : {false, true})
+  for (bool fullField : {false, true})
   {
-    auto s = dipolarSystem(charged);
+    if (!charged && !moments) continue;
+    auto s = dipolarSystem(charged, moments);
     s.forceField.computePolarization = true;
     s.forceField.useEwaldGuestPolarization = fullField;
     s.forceField.omitInterPolarization = false;
@@ -2024,7 +2036,8 @@ TEST(BondDipoles, DirectEwaldCallsRejectUnsupportedSources)
 
 TEST(BondDipoles, MobileFrameworkEndpointForces)
 {
-  for (auto [mixed, hostDipoles] : {std::pair{false, true}, {true, true}, {true, false}})
+  for (bool mixed : {false, true})
+  for (auto [hostDipoles, guestDipoles] : {std::pair{true, true}, {false, true}, {false, false}})
   for (auto [polarize, fullField] : {std::pair{false, false}, {true, false}, {true, true}})
   {
     SCOPED_TRACE(testing::Message() << "mixed=" << mixed << " hostDipoles=" << hostDipoles
@@ -2049,7 +2062,7 @@ TEST(BondDipoles, MobileFrameworkEndpointForces)
     ASSERT_EQ(host.numberOfFixedAtoms(), mixed ? 2uz : 0uz);
     if (hostDipoles) host.setBondDipoles({{0, 1, -0.31}, {1, 2, 0.08}, {2, 3, 0.16}});
     auto c = Component::makeCO2(ff, 0, true);
-    c.bondDipoles.push_back({0, 2, 0.17});
+    if (guestDipoles) c.bondDipoles.push_back({0, 2, 0.17});
     System s(ff, std::nullopt, false, 300.0, 1.e4, 1.0, {host}, {c}, {}, {1}, 5);
     auto a = s.spanOfMoleculeAtoms();
     a[1].position = {2.7, 19.8, 17.4};

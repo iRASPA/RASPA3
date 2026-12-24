@@ -721,7 +721,7 @@ Interactions::PolarizationDerivatives Interactions::computePolarizationDerivativ
     }
   }
 
-  if (system.hasBondDipoles())
+  if (system.hasBondDipoles() || system.usesLivePolarization())
   {
     dipolarInduction(system, movable, strainBases, moleculeAtomOffset, computeHessian, result, splitMobilePhonons);
     return result;

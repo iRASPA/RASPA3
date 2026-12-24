@@ -645,8 +645,7 @@ ForceConstants computeRealSpaceForceConstants(const System& system)
     }
     for (std::size_t atom = 0; atom < moleculeAtoms.size(); ++atom) movable[frameworkAtoms.size() + atom] = 1;
 
-    const bool split = system.hasBondDipoles() &&
-                       (system.forceField.useEwaldGuestPolarization || (system.framework && system.framework->hasMobileAtoms()));
+    const bool split = system.usesLivePolarization();
     auto derivatives = Interactions::computePolarizationDerivatives(system, movable, {}, true, false, split);
     forceConstants.polarizationProbes = std::move(derivatives.probes);
 

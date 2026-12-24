@@ -1655,8 +1655,8 @@ RunningEnergy Interactions::computeEwaldFourierGradient(
   auto& dipoles = prepareDipoles(energySum, forceField, simulationBox, components, atomData,
                                  liveFramework ? &*framework : nullptr, frameworkAtoms, guestCount,
                                  atomDynamics, frameworkDynamics);
-  const bool induction = forceField.computePolarization &&
-                         (BD::enabled(components) || (framework && !framework->bondDipoleDefinitions.empty()));
+  // Charged sites induce moments even when the permanent bond list is empty.
+  const bool induction = forceField.computePolarization;
   const bool fullField = induction && forceField.useEwaldGuestPolarization;
   auto& field = reciprocalWork.field;
   auto& jacobian = reciprocalWork.jacobian;
