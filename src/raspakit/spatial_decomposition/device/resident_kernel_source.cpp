@@ -27,13 +27,10 @@ module spatial_decomposition_device_kernels;
 // (S - 1) V and follows its centre of mass, R' - R + dt (v - V'), so that the internal geometry is not strained
 // (the molecular-coupling step of the host driver). The second half reduces the kinetic virial sum M |V|^2 of
 // the barostat with the kinetic energies.
-const char* const deviceKernelResidentSource = R"KERNEL(
+const char* const deviceKernelDoubleFloatSource = R"KERNEL(
 #ifdef __OPENCL_VERSION__
 #pragma OPENCL FP_CONTRACT OFF
 #endif
-
-#define ATOM_GROUP 256
-#define MOLECULE_GROUP 64
 
 // ---------------------------------------------------------------------------------------------------------------
 // double-float arithmetic: x = hi + lo with |lo| <= ulp(hi) / 2
@@ -90,6 +87,71 @@ DEVICE_FUNCTION float2 dfOf(float a) { return FLOAT2(a, 0.0f); }
 
 DEVICE_FUNCTION float dfValue(float2 a) { return a.x + a.y; }
 
+typedef struct
+{
+  float2 x, y, z;
+} DF3;
+
+DEVICE_FUNCTION DF3 df3FromParts(float3 h, float3 l)
+{
+  DF3 v;
+  v.x = FLOAT2(h.x, l.x);
+  v.y = FLOAT2(h.y, l.y);
+  v.z = FLOAT2(h.z, l.z);
+  return v;
+}
+
+DEVICE_FUNCTION DF3 df3Load(GLOBAL const float4* hi, GLOBAL const float4* lo, uint i)
+{
+  return df3FromParts(hi[i].xyz, lo[i].xyz);
+}
+
+DEVICE_FUNCTION void df3Store(GLOBAL float4* hi, GLOBAL float4* lo, uint i, DF3 v, float w)
+{
+  hi[i] = FLOAT4(v.x.x, v.y.x, v.z.x, w);
+  lo[i] = FLOAT4(v.x.y, v.y.y, v.z.y, 0.0f);
+}
+
+DEVICE_FUNCTION float3 df3Value(DF3 v) { return FLOAT3(dfValue(v.x), dfValue(v.y), dfValue(v.z)); }
+
+DEVICE_FUNCTION DF3 df3Scale(DF3 v, float2 s)
+{
+  DF3 r;
+  r.x = dfMul(v.x, s);
+  r.y = dfMul(v.y, s);
+  r.z = dfMul(v.z, s);
+  return r;
+}
+
+DEVICE_FUNCTION DF3 df3Add(DF3 a, DF3 b)
+{
+  DF3 r;
+  r.x = dfAdd(a.x, b.x);
+  r.y = dfAdd(a.y, b.y);
+  r.z = dfAdd(a.z, b.z);
+  return r;
+}
+
+DEVICE_FUNCTION DF3 df3Sub(DF3 a, DF3 b)
+{
+  DF3 r;
+  r.x = dfSub(a.x, b.x);
+  r.y = dfSub(a.y, b.y);
+  r.z = dfSub(a.z, b.z);
+  return r;
+}
+
+DEVICE_FUNCTION float2 df3Dot(DF3 a, DF3 b)
+{
+  return dfAdd(dfAdd(dfMul(a.x, b.x), dfMul(a.y, b.y)), dfMul(a.z, b.z));
+}
+
+)KERNEL";
+
+const char* const deviceKernelResidentSource = R"KERNEL(
+#define ATOM_GROUP 256
+#define MOLECULE_GROUP 64
+
 // sin and cos of a double-float: reduction by multiples of pi / 2, Taylor series on |r| <= pi / 4 (the terms
 // beyond r^19 / 19! are below 1e-19)
 DEVICE_FUNCTION void dfSinCos(float2 x, PRIVATE float2* s, PRIVATE float2* c)
@@ -144,33 +206,11 @@ DEVICE_FUNCTION void dfSinCos(float2 x, PRIVATE float2* s, PRIVATE float2* c)
   }
 }
 
-typedef struct
-{
-  float2 x, y, z;
-} DF3;
-
 // quaternion (r; ix, iy, iz); stored as float4 (ix, iy, iz, r)
 typedef struct
 {
   float2 r, x, y, z;
 } DF4;
-
-DEVICE_FUNCTION DF3 df3Load(GLOBAL const float4* hi, GLOBAL const float4* lo, uint i)
-{
-  const float4 h = hi[i];
-  const float4 l = lo[i];
-  DF3 v;
-  v.x = FLOAT2(h.x, l.x);
-  v.y = FLOAT2(h.y, l.y);
-  v.z = FLOAT2(h.z, l.z);
-  return v;
-}
-
-DEVICE_FUNCTION void df3Store(GLOBAL float4* hi, GLOBAL float4* lo, uint i, DF3 v, float w)
-{
-  hi[i] = FLOAT4(v.x.x, v.y.x, v.z.x, w);
-  lo[i] = FLOAT4(v.x.y, v.y.y, v.z.y, 0.0f);
-}
 
 DEVICE_FUNCTION DF4 df4Load(GLOBAL const float4* hi, GLOBAL const float4* lo, uint i)
 {
@@ -188,40 +228,6 @@ DEVICE_FUNCTION void df4Store(GLOBAL float4* hi, GLOBAL float4* lo, uint i, DF4 
 {
   hi[i] = FLOAT4(q.x.x, q.y.x, q.z.x, q.r.x);
   lo[i] = FLOAT4(q.x.y, q.y.y, q.z.y, q.r.y);
-}
-
-DEVICE_FUNCTION float3 df3Value(DF3 v) { return FLOAT3(dfValue(v.x), dfValue(v.y), dfValue(v.z)); }
-
-DEVICE_FUNCTION DF3 df3Scale(DF3 v, float2 s)
-{
-  DF3 r;
-  r.x = dfMul(v.x, s);
-  r.y = dfMul(v.y, s);
-  r.z = dfMul(v.z, s);
-  return r;
-}
-
-DEVICE_FUNCTION DF3 df3Add(DF3 a, DF3 b)
-{
-  DF3 r;
-  r.x = dfAdd(a.x, b.x);
-  r.y = dfAdd(a.y, b.y);
-  r.z = dfAdd(a.z, b.z);
-  return r;
-}
-
-DEVICE_FUNCTION DF3 df3Sub(DF3 a, DF3 b)
-{
-  DF3 r;
-  r.x = dfSub(a.x, b.x);
-  r.y = dfSub(a.y, b.y);
-  r.z = dfSub(a.z, b.z);
-  return r;
-}
-
-DEVICE_FUNCTION float2 df3Dot(DF3 a, DF3 b)
-{
-  return dfAdd(dfAdd(dfMul(a.x, b.x), dfMul(a.y, b.y)), dfMul(a.z, b.z));
 }
 
 DEVICE_FUNCTION DF3 df3Cross(DF3 a, DF3 b)

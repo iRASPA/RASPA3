@@ -145,16 +145,17 @@ void DeviceResident::initialize(DeviceContext& c)
 {
   context = &c;
   const std::string_view program = "resident";
-  atomsA = c.compileKernel(program, deviceKernelResidentSource, DeviceMath::Strict, "residentAtomsA");
-  coupleA = c.compileKernel(program, deviceKernelResidentSource, DeviceMath::Strict, "residentCoupleA");
-  atomsCoupledA = c.compileKernel(program, deviceKernelResidentSource, DeviceMath::Strict, "residentAtomsCoupledA");
-  moleculesA = c.compileKernel(program, deviceKernelResidentSource, DeviceMath::Strict, "residentMoleculesA");
-  pack = c.compileKernel(program, deviceKernelResidentSource, DeviceMath::Strict, "residentPack");
-  torques = c.compileKernel(program, deviceKernelResidentSource, DeviceMath::Strict, "residentTorques");
-  atomsB = c.compileKernel(program, deviceKernelResidentSource, DeviceMath::Strict, "residentAtomsB");
-  moleculesB = c.compileKernel(program, deviceKernelResidentSource, DeviceMath::Strict, "residentMoleculesB");
-  scaleAtoms = c.compileKernel(program, deviceKernelResidentSource, DeviceMath::Strict, "residentScaleAtoms");
-  scaleMolecules = c.compileKernel(program, deviceKernelResidentSource, DeviceMath::Strict, "residentScaleMolecules");
+  const std::string source = std::string(deviceKernelDoubleFloatSource) + deviceKernelResidentSource;
+  atomsA = c.compileKernel(program, source.c_str(), DeviceMath::Strict, "residentAtomsA");
+  coupleA = c.compileKernel(program, source.c_str(), DeviceMath::Strict, "residentCoupleA");
+  atomsCoupledA = c.compileKernel(program, source.c_str(), DeviceMath::Strict, "residentAtomsCoupledA");
+  moleculesA = c.compileKernel(program, source.c_str(), DeviceMath::Strict, "residentMoleculesA");
+  pack = c.compileKernel(program, source.c_str(), DeviceMath::Strict, "residentPack");
+  torques = c.compileKernel(program, source.c_str(), DeviceMath::Strict, "residentTorques");
+  atomsB = c.compileKernel(program, source.c_str(), DeviceMath::Strict, "residentAtomsB");
+  moleculesB = c.compileKernel(program, source.c_str(), DeviceMath::Strict, "residentMoleculesB");
+  scaleAtoms = c.compileKernel(program, source.c_str(), DeviceMath::Strict, "residentScaleAtoms");
+  scaleMolecules = c.compileKernel(program, source.c_str(), DeviceMath::Strict, "residentScaleMolecules");
   atoms = molecules = components = references = 0;
 }
 
