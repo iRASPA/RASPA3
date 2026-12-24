@@ -14,19 +14,18 @@ import system;
  *
  *   U_pol = -1/2 sum_A alpha_A |E_A|^2,
  *
- * where E_A is the electric field on molecule atom A produced by all permanent charges. The field is
+ * where E_A is the electric field on molecule atom A produced by permanent charges and bond dipoles. The field is
  * built exactly as System::computeTotalElectricField:
  *   - real-space molecule-molecule Coulomb (different molecules only, cut off at cutOffCoulomb),
  *   - real-space framework-molecule Coulomb,
- *   - the Ewald reciprocal field of the fixed (rigid) framework structure factor (an on-site term that
- *     depends only on the field-point position).
- * The intramolecular Ewald exclusion does NOT contribute to the field in this model.
+ *   - the Ewald reciprocal field of the framework, including live charges and bond dipoles,
+ *   - optionally the reciprocal guest field with primary-cell intramolecular exclusions.
  *
  * The derivatives w.r.t. Cartesian atomic displacements are
  *   dU/dr_m         = - sum_A alpha_A E_A . (dE_A/dr_m),
  *   d^2U/dr_m dr_n  = - sum_A alpha_A [ (dE_A/dr_m)^T (dE_A/dr_n) + E_A . (d^2 E_A/dr_m dr_n) ].
  * The first (field-gradient outer product) term is many-body: it couples any two atoms that both feed
- * the field on a common atom A. The reciprocal contribution enters only the on-site (A,A) block.
+ * the field on a common atom A. Moving sources contribute off-site reciprocal blocks.
  */
 export namespace Interactions
 {
@@ -54,8 +53,19 @@ export namespace Interactions
  * it onto the generalized DOFs and adds the kinematic term B_a . grad on the translational DOFs (which
  * vanishes for rigid-orientation DOFs). Both flexible and rigid molecules and frameworks are supported.
  */
+struct PolarizationProbe
+{
+  std::size_t atom{};
+  double alpha{};
+  double3 moment{};
+  std::map<std::pair<std::size_t, int3>, double3> columns;
+};
+
 struct PolarizationDerivatives
 {
+  // At finite wavevector the reciprocal source response must be added to the image-resolved
+  // field columns before taking their outer product.
+  std::vector<PolarizationProbe> probes;
   double energy{};
   std::size_t numberOfFrameworkAtoms{};
   std::size_t numberOfMoleculeAtoms{};
@@ -92,7 +102,8 @@ struct PolarizationDerivatives
 PolarizationDerivatives computePolarizationDerivatives(const System& system, std::span<const std::uint8_t> movable,
                                                        std::span<const double3x3> strainBases = {},
                                                        bool computeHessian = true,
-                                                       bool molecularCenterOfMassStrain = false);
+                                                       bool molecularCenterOfMassStrain = false,
+                                                       bool splitMobilePhonons = false);
 
 /**
  * Completes the molecular-pressure polarization contribution from the field/strain accumulators that the

@@ -477,6 +477,14 @@ export struct System
   std::vector<std::complex<double>> eik_z{};
   EwaldStructureFactor storedEik{};
   EwaldStructureFactor fixedFrameworkStoredEik{};
+  // Fixed + mobile sources for host-only reciprocal induction. Derived, rebuilt after a restart.
+  EwaldStructureFactor mobileFrameworkFieldEik{};
+  EwaldStructureFactor& frameworkFieldEik();
+  EwaldStructureFactor* mobileFieldCache()
+  {
+    return framework && framework->hasMobileAtoms() && !forceField.useEwaldGuestPolarization
+               ? &mobileFrameworkFieldEik : nullptr;
+  }
   EwaldStructureFactor trialEik{};
   double CoulombicFourierEnergySingleIon{0.0};
   /// Net charge of the system as the Ewald net-charge correction sees it: the framework charge plus the
@@ -706,10 +714,15 @@ export struct System
   void requireSupportedFrameworkDynamicsConstraints() const;
   /// Sets the translational centre-of-mass constraint of the system and its thermostat accordingly.
   void updateCenterOfMassConstraint() noexcept;
-  void precomputeTotalGradients() noexcept;
+  void precomputeTotalGradients();
   /// Framework-molecule and molecule-molecule VDW tail corrections (energy and dU/dlambda) of the current
   /// configuration, evaluated from aggregated per-type counts (O(N)). The gradient routines do not include them.
   RunningEnergy computeTailCorrectionEnergies() const noexcept;
+
+  /// Tail increment for a fractional move, optionally following a first change in the same trial.
+  [[nodiscard]] RunningEnergy tailEnergyDifference(std::span<const Atom> added, std::span<const Atom> removed,
+                                                   std::span<const Atom> priorAdded = {},
+                                                   std::span<const Atom> priorRemoved = {}) const noexcept;
   /// The total energy of the configuration. With 'overlap' the pairs are tested as the moves of a single molecule
   /// test them (a molecule-molecule or framework-molecule van der Waals pair above the overlap criterion, an atom
   /// outside the confining geometry of an external field) and '*overlap' is set when one is found; the energy
@@ -718,7 +731,28 @@ export struct System
   RunningEnergy computeTotalEnergies(std::span<double> mbxEnergyTerms) { return computeTotalEnergies(nullptr, mbxEnergyTerms); }
   RunningEnergy computePolarizationEnergy() noexcept;
   RunningEnergy computeTotalGradients() noexcept;
-  void computeTotalElectrostaticPotential() noexcept;
+  void computeTotalElectrostaticPotential();
+
+  [[nodiscard]] const Framework* frameworkWithBondDipoles() const
+  {
+    return framework && !framework->bondDipoleDefinitions.empty() ? &*framework : nullptr;
+  }
+  [[nodiscard]] bool hasMobileDipoleFramework() const
+  {
+    return frameworkWithBondDipoles() && framework->hasMobileAtoms();
+  }
+  [[nodiscard]] bool hasBondDipoles() const
+  {
+    return frameworkWithBondDipoles() ||
+           std::ranges::any_of(components, [](const Component& c) { return !c.bondDipoles.empty(); });
+  }
+  void validateBondDipoles() const;
+  // A staged move may use a background containing earlier trial molecules or excluding removed ones.
+  // Single-molecule moves can gather the signed fields and neighbour delta in the energy traversal.
+  RunningEnergy bondDipoleRealDifference(std::span<const Atom> newAtoms, std::span<const Atom> oldAtoms,
+                                         std::optional<std::span<const Atom>> background = std::nullopt,
+                                         std::span<double3> newField = {}, std::span<double3> oldField = {},
+                                         std::span<double3> neighborDelta = {}) const;
 
   /**
    * \brief Change of the cross-link energy when molecule 'selectedMolecule' of 'selectedComponent'
@@ -756,7 +790,7 @@ export struct System
   std::optional<std::vector<std::size_t>> crossLinkRegrowthPlacedSet(std::size_t selectedComponent,
                                                                      std::size_t selectedMolecule,
                                                                      std::span<const std::size_t> fixedAtoms = {}) const;
-  void computeTotalElectricField() noexcept;
+  void computeTotalElectricField();
 
   std::size_t randomFramework(RandomNumber& random)
   {
@@ -828,9 +862,8 @@ export struct System
   {
     if (!forceField.useCharge) return 0.0;
     const double referenceScaling = forceField.usesEwaldFourier() ? 0.0 : 1.0;
-    std::vector<Atom> reference(atoms.begin(), atoms.end());
-    for (Atom& atom : reference) atom.scalingCoulomb = referenceScaling;
-    return intraCoulombRescaleDifference(atoms, reference).potentialEnergy() - isolatedChargeCorrectionEnergy(atoms);
+    return intraCoulombRescaleDifference(atoms, atoms, referenceScaling).potentialEnergy() -
+           isolatedChargeCorrectionEnergy(atoms);
   }
 
   /// The energy a finite-cutoff charge method gives the molecules in 'atoms' in isolation, at full coupling: the
@@ -856,17 +889,14 @@ export struct System
   [[nodiscard]] double ewaldIntraCoulombCompensationEnergy(std::size_t componentId, std::span<const Atom> atoms) const
   {
     if (!forceField.useCharge || !forceField.usesEwaldFourier()) return 0.0;
-    std::vector<Atom> fullCoupling(atoms.begin(), atoms.end());
-    std::vector<Atom> bare(atoms.begin(), atoms.end());
-    for (Atom& atom : fullCoupling) atom.scalingCoulomb = 1.0;
-    for (Atom& atom : bare) atom.scalingCoulomb = 0.0;
     const auto& potentials = components[componentId].intraMolecularPotentials;
-    return potentials.computeInternalIntraCoulombEnergies(forceField, simulationBox, fullCoupling).potentialEnergy() -
-           potentials.computeInternalIntraCoulombEnergies(forceField, simulationBox, bare).potentialEnergy();
+    return potentials.computeInternalIntraCoulombEnergies(forceField, simulationBox, atoms, 1.0).potentialEnergy() -
+           potentials.computeInternalIntraCoulombEnergies(forceField, simulationBox, atoms, 0.0).potentialEnergy();
   }
 
   [[nodiscard]] RunningEnergy intraCoulombRescaleDifference(std::span<const Atom> newAtoms,
-                                                            std::span<const Atom> oldAtoms) const
+                                                            std::span<const Atom> oldAtoms,
+                                                            std::optional<double> referenceScaling = std::nullopt) const
   {
     RunningEnergy difference{};
     if (!forceField.useCharge || newAtoms.size() != oldAtoms.size()) return difference;
@@ -877,7 +907,7 @@ export struct System
       while (end < newAtoms.size() && newAtoms[end].moleculeId == newAtoms[begin].moleculeId) ++end;
       const std::size_t componentId = static_cast<std::size_t>(newAtoms[begin].componentId);
       bool inPlace = true;
-      for (std::size_t a = begin; a < end && inPlace; ++a)
+      for (std::size_t a = begin; newAtoms.data() != oldAtoms.data() && a < end && inPlace; ++a)
       {
         const double3 d = newAtoms[a].position - oldAtoms[a].position;
         inPlace = d.x == 0.0 && d.y == 0.0 && d.z == 0.0;
@@ -888,8 +918,8 @@ export struct System
         difference = difference +
                      potentials.computeInternalIntraCoulombEnergies(forceField, simulationBox,
                                                                     newAtoms.subspan(begin, end - begin)) -
-                     potentials.computeInternalIntraCoulombEnergies(forceField, simulationBox,
-                                                                    oldAtoms.subspan(begin, end - begin));
+                     potentials.computeInternalIntraCoulombEnergies(
+                         forceField, simulationBox, oldAtoms.subspan(begin, end - begin), referenceScaling);
       }
       begin = end;
     }
@@ -1202,6 +1232,21 @@ export struct System
    * brute-force loops) when the box holds fewer than four cells of the cut-off in every direction.
    */
   mutable MCCellList moleculeCellList;
+  // Component topology only. Geometry and scaling come from the live atoms, including fractional trials.
+  struct DipoleIndex
+  {
+    std::vector<std::size_t> offsets;
+    std::vector<Component::BondDipole> bonds;
+    std::span<const Component::BondDipole> startingAt(std::size_t atom) const
+    {
+      if (bonds.empty()) return {};
+      return std::span(bonds).subspan(offsets[atom], offsets[atom + 1] - offsets[atom]);
+    }
+  };
+  mutable std::vector<DipoleIndex> dipoleIndices;
+  // Upper bound since the last cell-list build, including any subsequently stretched bonds.
+  mutable double maxDipoleBondLengthSquared{};
+  void extendDipoleBondBound(std::span<const Atom> changedAtoms) const;
   [[nodiscard]] const MCCellList &cellList() const;
   /// The cell list rebuilt from the current positions (for full recomputations that must not trust the
   /// incremental maintenance); O(N).
@@ -1524,7 +1569,7 @@ export struct System
   /// the volume through the cut-off, a derivative that the virial leaves out (the barostat then samples another
   /// density, and the conserved energy drifts): only the automatic Coulomb cut-off of an Ewald summation with
   /// automatic parameters, whose energy does not depend on the cut-off within its precision, follows the cell.
-  std::optional<std::string> thermobarostatUnsupportedReason() const
+  std::optional<std::string> thermobarostatUnsupportedReason(bool affineFixedSites = false) const
   {
     if (!thermobarostat.has_value()) return std::nullopt;
     if (forceField.cutOffFrameworkVDWAutomatic || forceField.cutOffMoleculeVDWAutomatic)
@@ -1537,10 +1582,9 @@ export struct System
     if (!framework.has_value()) return std::nullopt;
     if (framework->rigid && !framework->isMixed())
       return "a barostat with a rigid framework (its atoms do not follow the cell); make the framework flexible";
-    // Fixed atoms of a mixed framework are lab-frozen: the cell would carry them along (an affine scaling of atoms
-    // whose mutual interactions are left out of the energy and the virial, and whose Fourier term is taken off
-    // without its real-space counterpart), as the variable-cell minimization refuses them
-    if (framework->numberOfFixedAtoms() > 0)
+    // Normally Fixed sites are lab-frozen. The resident mobile framework integrator can instead
+    // keep their fractional coordinates fixed and remove their mutual Fourier term in the new cell.
+    if (framework->numberOfFixedAtoms() > 0 && !affineFixedSites)
       return "a barostat with a framework that has Fixed atoms (they do not follow the cell, and their mutual "
              "interactions are not in the virial); make them flexible or a rigid group";
     if (!forceField.settings.gridPseudoAtomIndices.empty())
@@ -1798,10 +1842,8 @@ export struct System
             numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC[componentId] > 0uz);
   }
 
-  /// Refuses polarization with a framework that has mobile (flexible or rigid-group) atoms. The input reader refuses
-  /// this combination; a system put together in code reaches a driver without that check. The polarization field of
-  /// the framework is taken from the structure factor of its lab-fixed atoms: the charges of mobile framework atoms
-  /// are missing from the Monte Carlo field differences, and the energies drift.
+  /// Guard drivers that use only the fixed framework field. MC drivers with
+  /// bond-dipole support update the mobile field separately and skip this guard.
   void refusePolarizationWithMobileFramework(std::string_view driver) const
   {
     if (forceField.computePolarization && framework.has_value() && framework->hasMobileAtoms())
@@ -2054,7 +2096,8 @@ export struct System
    * Everything that belongs to the positions changes systems: the adsorbate atoms with their dynamics, electric
    * fields and potentials, the molecule and rigid-group records, the molecule counts, the adsorbate charges and
    * degrees of freedom, the cross-link topology, the fractional-molecule state with its lambda bins, and the box
-   * when there is no framework. The thermodynamic state, the force field, the learned biases, the move controls
+   * when there is no framework. Shared dipolar templates also exchange mobile framework atoms and groups.
+   * The thermodynamic state, the force field, the learned biases, the move controls
    * and the statistics stay. The cell lists are invalidated; both systems need 'rebuildConfigurationDerivedState'
    * afterwards.
    */

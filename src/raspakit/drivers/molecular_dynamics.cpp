@@ -339,6 +339,8 @@ void propagateCell(System& system, const double3x3& cellVelocity, BarostatCoupli
         widths.x, widths.y, widths.z, requiredWidth));
   system.forceField.initializeAutomaticCutOff(system.simulationBox);
   system.forceField.initializeEwaldParameters(system.simulationBox);
+  if (system.framework && !system.framework->bondDipoles.empty())
+    system.framework->updateBondDipoleCell(system.simulationBox);
   // The reciprocal mesh and the stored rigid-framework structure factor belong to the old cell.
   system.precomputeTotalRigidEnergy();
 }
@@ -817,6 +819,7 @@ System& MolecularDynamics::randomSystem()
 
 void MolecularDynamics::run()
 {
+  Interactions::ElectrostaticScratchScope scratchScope;
   // Semi-flexible molecules (components with rigid/flexible 'Groups') are integrated with a per-group
   // rigid-body scheme. The fixed-cell (NVE / NVT) and constant-pressure (NPT / NPT-PR) ensembles couple
   // the barostat to the rigid-group centers of mass and the flexible atoms. In the grand-canonical MD
@@ -961,7 +964,7 @@ void MolecularDynamics::setup()
       throw std::runtime_error(
           "MolecularDynamics does not support an external field: the integrator evaluates no "
           "external-field forces");
-    if (system.forceField.computePolarization)
+    if (system.forceField.computePolarization && !system.hasBondDipoles())
       throw std::runtime_error(
           "MolecularDynamics does not support polarization: the integrator evaluates no "
           "polarization forces");

@@ -21,6 +21,7 @@ import simulationbox;
 import running_energy;
 import forcefield;
 import interactions_ewald;
+import interactions_bond_dipole;
 import interactions_intermolecular;
 import interactions_framework_molecule;
 import interactions_internal;
@@ -1410,6 +1411,13 @@ RunningEnergy Integrators::updateGradients(
       framework, frameworkDynamics);
   RunningEnergy intermolecularEnergy = Interactions::computeInterMolecularGradient(
       forceField, simulationBox, moleculeAtomPositions, moleculeDynamics);
+  if ((framework && !framework->bondDipoleDefinitions.empty()) || Interactions::BondDipoles::enabled(components))
+  {
+    intermolecularEnergy += Interactions::BondDipoles::fullReal(
+        forceField, simulationBox, components, frameworkAtomPositions, moleculeAtomPositions, nullptr, moleculeDynamics,
+        nullptr, nullptr, framework ? &*framework : nullptr, {},
+        flexibleFramework ? frameworkDynamics : std::span<AtomDynamics>{});
+  }
   double netChargeFramework = 0.0;
   for (const Atom& atom : frameworkAtomPositions)
   {

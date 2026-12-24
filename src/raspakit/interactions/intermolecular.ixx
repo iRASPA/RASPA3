@@ -106,14 +106,15 @@ RunningEnergy computeInterMolecularTailEnergyReference(const ForceField& forceFi
 /**
  * \brief Aggregated inter-molecular tail-correction difference for replacing \p oldatoms with \p newatoms.
  *
- * Given the effective type counts of the system in its current ("old") configuration, returns
+ * Apply an optional preceding sub-step (+priorNew, -priorOld) to the committed counts in scratch storage.
+ * Given the effective type counts after that sub-step, returns
  * Aggregated(counts - oldatoms + newatoms) - Aggregated(counts). Correct-by-construction parity (energy and
  * dU/dlambda) with computeInterMolecularTailEnergyDifference.
  */
 [[nodiscard]] RunningEnergy computeInterMolecularTailEnergyDifferenceAggregated(
     const ForceField& forceField, const SimulationBox& simulationBox, std::span<const double> effectiveTypeCounts,
     const std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups>& groupCounts, std::span<const Atom> newatoms,
-    std::span<const Atom> oldatoms) noexcept;
+    std::span<const Atom> oldatoms, std::span<const Atom> priorNew = {}, std::span<const Atom> priorOld = {}) noexcept;
 
 /**
  * \brief Advances local effective type counts by (+newatoms, -oldatoms).
@@ -355,5 +356,5 @@ std::optional<RunningEnergy> computeInterMolecularElectricFieldDifference(
     const ForceField& forceField, const SimulationBox& box, std::span<double3> electricFieldNeighborDelta,
     std::span<double3> electricFieldMoleculeNew, std::span<double3> electricFieldMoleculeOld,
     std::span<const Atom> moleculeAtoms, std::span<const Atom> newatoms, std::span<const Atom> oldatoms,
-    bool checkOverlap = true) noexcept;
+    bool checkOverlap = true, const MCCellList* cells = nullptr) noexcept;
 };  // namespace Interactions

@@ -137,6 +137,21 @@ double System::cellListCutOff() const
   return std::max(forceField.cutOffMoleculeVDW, forceField.useCharge ? forceField.cutOffCoulomb : 0.0);
 }
 
+void System::extendDipoleBondBound(std::span<const Atom> changedAtoms) const
+{
+  if (changedAtoms.empty()) return;
+  const auto atoms = spanOfMoleculeAtoms();
+  for (std::size_t i = changedAtoms.front().moleculeId; i <= changedAtoms.back().moleculeId; ++i)
+  {
+    const Molecule& m = moleculeData[i];
+    for (const auto& d : components[m.componentId].bondDipoles)
+    {
+      const double3 bond = atoms[m.atomIndex + d.B].position - atoms[m.atomIndex + d.A].position;
+      maxDipoleBondLengthSquared = std::max(maxDipoleBondLengthSquared, bond.length_squared());
+    }
+  }
+}
+
 const MCCellList &System::cellList() const
 {
   const std::span<const Atom> atoms = spanOfMoleculeAtoms();
@@ -144,6 +159,29 @@ const MCCellList &System::cellList() const
   if (!moleculeCellList.isCurrent(atoms, simulationBox, cutOff))
   {
     moleculeCellList.build(atoms, simulationBox, cutOff);
+    maxDipoleBondLengthSquared = 0.0;
+    if (moleculeCellList.enabled && std::ranges::any_of(components, [](const Component& c) { return !c.bondDipoles.empty(); }))
+    {
+      dipoleIndices.resize(components.size());
+      for (std::size_t c = 0; c < components.size(); ++c)
+      {
+        auto& index = dipoleIndices[c];
+        const auto& bonds = components[c].bondDipoles;
+        if (bonds.empty())
+        {
+          index = {};
+          continue;
+        }
+        index.offsets.assign(components[c].definedAtoms.size() + 1, 0);
+        for (const auto& bond : bonds) ++index.offsets[bond.A];
+        std::partial_sum(index.offsets.begin(), index.offsets.end(), index.offsets.begin());
+        index.bonds.resize(bonds.size());
+        for (const auto& bond : std::views::reverse(bonds)) index.bonds[--index.offsets[bond.A]] = bond;
+      }
+      extendDipoleBondBound(atoms);
+    }
+    else
+      dipoleIndices.clear();
   }
   return moleculeCellList;
 }
@@ -166,6 +204,7 @@ void System::cellListAtomsMoved(std::span<const Atom> movedAtoms) const
   }
   const std::size_t first = static_cast<std::size_t>(movedAtoms.data() - atoms.data());
   moleculeCellList.updateAtoms(atoms, first, movedAtoms.size());
+  if (!dipoleIndices.empty()) extendDipoleBondBound(movedAtoms);
 }
 
 bool System::verifyCellList() const

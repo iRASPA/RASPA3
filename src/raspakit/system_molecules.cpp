@@ -600,6 +600,28 @@ void System::exchangeConfiguration(System& other)
 {
   checkPolymerLayoutIsFixed("the configurations of two systems were exchanged");
   other.checkPolymerLayoutIsFixed("the configurations of two systems were exchanged");
+  // Window splits and exchange sweeps must move the same joint guest/host state.
+  // Keep the fixed prefix and the template (including its topology) in place.
+  if ((framework && framework->hasMobileAtoms()) || (other.framework && other.framework->hasMobileAtoms()))
+  {
+    if (!framework || !other.framework || numberOfFrameworkAtoms != other.numberOfFrameworkAtoms ||
+        !framework->hasSameMotionLayout(*other.framework))
+      throw std::invalid_argument("Replica exchange requires matching mobile framework layouts");
+    const auto fixed = framework->fixedAtomCount;
+    auto exchangeHost = [&](auto& a, auto& b)
+    {
+      auto moving = std::span(a).first(numberOfFrameworkAtoms).subspan(fixed);
+      std::ranges::swap_ranges(moving, std::span(b).first(numberOfFrameworkAtoms).subspan(fixed));
+    };
+    exchangeHost(atomData, other.atomData);
+    exchangeHost(atomDynamics, other.atomDynamics);
+    std::swap(frameworkGroupData, other.frameworkGroupData);
+    for (auto* replica : {this, &other})
+    {
+      replica->invalidateFrameworkCellList();
+      replica->mobileFrameworkFieldEik.clear();
+    }
+  }
   swapMobileTail(atomData, numberOfFrameworkAtoms, other.atomData, other.numberOfFrameworkAtoms);
   swapMobileTail(atomDynamics, numberOfFrameworkAtoms, other.atomDynamics, other.numberOfFrameworkAtoms);
   // the tags travel with their atoms; replicas share the framework and so its tags, and then each inverse table

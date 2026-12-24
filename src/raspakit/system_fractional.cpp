@@ -883,9 +883,8 @@ double System::currentDUdlambda(double lambda, std::size_t groupId) const noexce
   double value = runningEnergies.dudlambda(lambda, groupId);
   if (forceField.computePolarization && groupId != 0)
   {
-    value += Scaling::scalingCoulombDerivative(lambda) *
-             Interactions::computePolarizationDUdlambda(forceField, simulationBox, spanOfMoleculeAtoms(),
-                                                        spanOfMoleculeElectricField(), groupId);
+    const double derivative = Scaling::scalingCoulombDerivative(lambda);
+    if (derivative != 0.0) value += derivative * Interactions::computePolarizationDUdlambda(*this, groupId);
   }
   return value;
 }

@@ -229,7 +229,7 @@ void ParallelTemperingMolecularDynamics::setup()
       throw std::runtime_error(
           "ParallelTemperingMolecularDynamics does not support an external field: the "
           "integrator evaluates no external-field forces");
-    if (system.forceField.computePolarization)
+    if (system.forceField.computePolarization && !system.hasBondDipoles())
       throw std::runtime_error(
           "ParallelTemperingMolecularDynamics does not support polarization: the integrator "
           "evaluates no polarization forces");

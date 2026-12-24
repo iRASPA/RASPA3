@@ -3,6 +3,7 @@ module;
 module system;
 
 import std;
+import ewald_structure_factor;
 
 import atom;
 import component;
@@ -172,6 +173,11 @@ void System::rebuildConfigurationDerivedState()
   eik_z.clear();
   eik_xy.clear();
   storedEik.clear();
+  // An exchange can change the cell or host. Recompute as usual, then
+  // retain the immutable allocation only if the resulting spectrum agrees.
+  EwaldStructureFactor previousFramework;
+  if (fixedFrameworkStoredEik.sharedFramework())
+    previousFramework = std::move(fixedFrameworkStoredEik);
   fixedFrameworkStoredEik.clear();
   trialEik.clear();
   // the per-type counts and the net charge of the arrived configuration first, the energies from them after
@@ -180,6 +186,8 @@ void System::rebuildConfigurationDerivedState()
   computeTailCorrectionCounts();
   netCharge = netChargeFramework + netChargeAdsorbates;
   precomputeTotalRigidEnergy();
+  if (!previousFramework.empty() && previousFramework == fixedFrameworkStoredEik)
+    fixedFrameworkStoredEik = std::move(previousFramework);
   runningEnergies = computeTotalEnergies();
   trialEik = storedEik;
   CoulombicFourierEnergySingleIon = Interactions::computeEwaldFourierEnergySingleIon(

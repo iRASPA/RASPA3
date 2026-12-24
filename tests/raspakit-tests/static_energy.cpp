@@ -188,6 +188,23 @@ TEST(static_energy, tail_correction_aggregated_difference_matches_per_atom_refer
   {
     EXPECT_NEAR(aggregated.dudlambdaVDW[g], reference.dudlambdaVDW[g], 1e-10);
   }
+
+  // The second half of a crossing sees the first change, even after
+  // another trial has reused the scratch space. Committed counts stay intact.
+  const auto original = system.tailEnergyDifference(newFractional, oldFractional);
+  auto counts = system.effectiveNumberOfPseudoAtomsVDW;
+  auto groups = system.fractionalPseudoAtomCountsPerGroup;
+  Interactions::updateEffectiveTypeCounts(counts, groups, newFractional, oldFractional);
+  auto second = atomData.subspan(3, 3);
+  const auto expected = Interactions::computeInterMolecularTailEnergyDifferenceAggregated(
+                            system.forceField, system.simulationBox, counts, groups, {}, second) +
+                        Interactions::computeFrameworkMoleculeTailEnergyDifference(
+                            system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), {}, second);
+  const auto actual = system.tailEnergyDifference({}, second, newFractional, oldFractional);
+  EXPECT_NEAR(actual.tail, expected.tail, 1e-10);
+  for (std::size_t g = 0; g < maximumNumberOfDUDlambdaGroups; ++g)
+    EXPECT_NEAR(actual.dudlambdaVDW[g], expected.dudlambdaVDW[g], 1e-10);
+  EXPECT_DOUBLE_EQ(system.tailEnergyDifference(newFractional, oldFractional).tail, original.tail);
 }
 
 // The virial needs the pair displacements, which the framework grids do not hold, so the pressure of a system with
