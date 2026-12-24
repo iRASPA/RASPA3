@@ -1215,8 +1215,29 @@ The relative jackknife confidence half-width must meet the target at two
 consecutive checks using the same estimator. The absolute area change
 divided by the previous area must also meet the target. The fitted window
 may move between checks. `TMMCMaximumProductionCycles` must allow at least
-two cycles per block. A structure without a valid linear window can reach
-the production cap without converging.
+two cycles per block.
+
+The pooled fit reports `betStatus`. Only `Valid` qualifies for BET precision.
+A candidate window ends before the BET ordinate $x/[n(1-x)]$ drops more
+than 10% below its highest value since the start of that window. A valid
+fit on either side of a filling step takes precedence. If none qualifies,
+a drop in the rising region through the maximum of $n(1-x)$ gives
+`CondensationLimited`. This flag identifies a feature of the isotherm
+and does not establish a phase transition. Other outcomes are
+`Inconsistent`, `PlateauFallback` and `Unavailable`. Fallback areas
+are diagnostic only and carry no BET precision estimate.
+
+After three consecutive complete checks with the same non-valid status,
+automatic production can stop with `terminationReason` set to
+`NoValidBETWindow` and `productionConverged` set to `false`.
+Each check requires connected blocks and a 90th percentile relative
+loading error of at most 2% across the pressure grid at the BET temperature.
+The check uses the nearest rank and reports `p90RelativeLoadingError`.
+Automatic equilibration must have succeeded if enabled. An explicit loading
+target still applies at every requested pressure and temperature.
+TMMC also requires the same estimator throughout the three checks, agreement
+between sampling pathways and an adequate upper boundary. Crossing, overlap
+and increment precision checks must still pass before this stop.
 
 To schedule extra samples, the driver differentiates the fixed-window
 area with respect to each log probability increment. It combines the signed

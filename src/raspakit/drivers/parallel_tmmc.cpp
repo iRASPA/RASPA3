@@ -4881,7 +4881,7 @@ struct BETPrecision
     const double mass = system.frameworkMass().value_or(system.framework->unitCellMass * cells) / cells;
     const double volume = system.simulationBox.volume / cells;
     fit = fitNitrogenBET(points, mass, volume, probe);
-    if (!validBETArea(fit)) return false;
+    if (!fit.monolayerPressureConsistent || !validBETArea(fit)) return false;
     std::vector<double> areas;
     for (const auto& omitted : jack)
     {
@@ -4896,7 +4896,8 @@ struct BETPrecision
     if (!history.empty())
     {
       const auto& previous = history.back();
-      if (previous.value("betValid", false) && previous.value("estimator", "") == estimator &&
+      if (previous.value("betValid", false) && previous.value("betStatus", "") == "Valid" &&
+          previous.value("estimator", "") == estimator &&
           previous.value("cycles", 0uz) < cycles)
       {
         const double prior = previous.at("betArea").get<double>();
@@ -4913,6 +4914,10 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
 {
   // Each test uses only frozen-bias production samples. Keep collecting for
   // both sides of a discrepancy, since we do not know which side is wrong.
+  auto& output = outputJson["output"]["tmmc"];
+  if (output.contains("terminationReason")) output.erase("terminationReason");
+  bool persistentInvalid = false;
+  bool readyExceptBET = true;
   std::ranges::fill(priority, 0.0);
   std::vector<std::size_t> extend(numberOfWalkers, 0uz);
   for (std::size_t t = 0; t < numberOfTemperatures; ++t)
@@ -4984,6 +4989,7 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
     const std::string estimator = localFugacity ? "local" : "global";
     const auto betTarget = t == 0uz ? targetRelativeBETAreaError : std::nullopt;
     BETPrecision bet;
+    std::vector<double> loadingErrors;
     bool betValid = false;
     double dominantBETError = 0.0;
     std::size_t dominantBETIncrement = 0uz;
@@ -5034,6 +5040,7 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
         }
         const double error = jackknifeErrorEstimate(values, mean, numberOfBlocks);
         const double relativeError = mean > 0.0 ? error / mean : 1.0;
+        if (betTarget) loadingErrors.push_back(relativeError);
         const bool worst = i == 0uz || relativeError > worstError;
         if (worst)
         {
@@ -5096,9 +5103,6 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
             }
           }
         }
-        // Even a precise first fit needs a fresh confirmation batch. Loading
-        // priorities alone need not cover any part of the fitted isotherm.
-        if (bet.passes < 2uz && betIncrements.empty()) extendAll = true;
       }
       for (std::size_t i = 0; i < needed.size(); ++i)
         if (needed[i] > 0.0) extendAt(minMacrostate + i, needed[i]);
@@ -5120,6 +5124,12 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
         excessive && history.size() >= 2uz && history.back().value("cycles", 0uz) < completedCycles &&
         excessiveWithSameEstimator(history.back()) && excessiveWithSameEstimator(history[history.size() - 2uz]);
     productionRangeInsufficient |= insufficient;
+    // Keep every physical safeguard and requested loading target independent
+    // of the extra confirmation samples requested by BET alone.
+    readyExceptBET &= supported && !extendAll && ceiling <= maxBoundaryProbability &&
+                      (!targetRelativeLoadingError || worstError <= *targetRelativeLoadingError) &&
+                      std::ranges::all_of(flags, [](auto flag) { return !flag; });
+    if (betTarget && bet.passes < 2uz && betIncrements.empty()) extendAll = true;
     if (extendAll || ceiling > maxBoundaryProbability) std::ranges::fill(flags, 1uz);
     if (swapEvery && hybridTM)
     {
@@ -5156,6 +5166,10 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
     }
     if (betTarget)
     {
+      if (supported) recordBETWindow(status, bet.fit, loadingErrors);
+      const bool eligible = supported && allBlocksConnected && pathDisagreements.empty() &&
+                            ceiling <= maxBoundaryProbability && (!automaticEquilibration || equilibrationHasConverged());
+      persistentInvalid = persistentInvalidBET(status, history.empty() ? nullptr : &history.back(), eligible);
       status["targetRelativeBETAreaError"] = *betTarget;
       status["betValid"] = betValid;
       status["betConsecutivePasses"] = bet.passes;
@@ -5179,10 +5193,9 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
                    completedCycles, bet.fit.gravimetricArea, bet.error, bet.relativeError, *betTarget, bet.passes);
       }
       else
-        std::print(stream, "BET at cycle {}: {}\n", completedCycles,
-                   bet.fit.plateauReading
-                       ? "plateau reading cannot establish BET convergence"
-                       : "a connected isotherm and valid full and fixed-window block fits are required");
+        std::print(stream, "BET at cycle {}: {} ({} consecutive stable checks without a valid window). "
+                           "Precision requires connected samples and valid full and fixed-window fits.\n",
+                   completedCycles, status.value("betStatus", "Incomplete"), status.at("invalidBETChecks").get<std::size_t>());
     }
     for (std::size_t id = first; id < end; ++id)
       if (extend[id]) status["walkerIds"].push_back(id);
@@ -5198,6 +5211,17 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
     status["excessiveEdge"] = excessive;
     status["insufficientRange"] = insufficient;
     history.push_back(status);
+  }
+  if (persistentInvalid && readyExceptBET && !productionRangeInsufficient)
+  {
+    output["terminationReason"] = "NoValidBETWindow";
+    auto& check = output["productionChecks"][0];
+    check["terminationReason"] = "NoValidBETWindow";
+    check["walkersToExtend"] = 0uz;
+    check["walkerIds"].clear();
+    output["productionCheckHistory"][0].back() = check;
+    activeWalkers.assign(numberOfWalkers, 0uz);
+    return false;
   }
   activeWalkers = std::move(extend);
   const auto remaining = std::ranges::count(activeWalkers, 1uz);
@@ -5857,7 +5881,8 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     {
       std::vector<double> priority(numberOfWalkers);
       productionConverged = checkProduction(completedCycles, priority);
-      if (adaptiveWalkers && (hybridTM || !sharedBias) && !productionConverged && !productionRangeInsufficient &&
+      const bool noWindow = outputJson["output"]["tmmc"].contains("terminationReason");
+      if (adaptiveWalkers && (hybridTM || !sharedBias) && !productionConverged && !productionRangeInsufficient && !noWindow &&
           completedCycles < numberOfCycles)
         scheduleHelpers(completedCycles, completedCycles * batches / numberOfCycles + 1uz < batches, priority);
       else if (!helpers.empty())
@@ -5867,7 +5892,7 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
               {{"cycle", completedCycles}, {"slot", helper.slot}, {"target", helper.target}, {"event", "stop"}});
         helpers.clear();
       }
-      if (productionConverged || productionRangeInsufficient)
+      if (productionConverged || productionRangeInsufficient || noWindow)
       {
         numberOfProductionCycles = completedCycles;
         productionEnded = true;
@@ -5914,6 +5939,9 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     if (productionRangeInsufficient)
       std::print(stream, "WARNING: production stopped at cycle {}. Frozen ceiling is too low. "
                          "Repeat equilibration with a larger maximum.\n", numberOfProductionCycles);
+    else if (outputJson["output"]["tmmc"].contains("terminationReason"))
+      std::print(stream, "WARNING: TMMC stopped after {} cycles (NoValidBETWindow). BET precision was not established.\n",
+                 numberOfProductionCycles);
     else if (!productionConverged)
       std::print(stream,
                  "WARNING: automatic production reached {} cycles without convergence. Check coverage, overlap, "
@@ -6888,8 +6916,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
           const BETSurfaceArea bet =
               fitNitrogenBET(pointsFromBranch(*branchPoints), unitCellMass, unitCellVolume, probe,
                              supportsNitrogenTPlot(frontComponent, temperature));
-          if (localFugacity && branchIndex == 0uz && !bet.plateauReading && bet.monolayerCapacity > 0.0 &&
-              bet.windowHigh > bet.windowLow)
+          if (localFugacity && branchIndex == 0uz && bet.monolayerPressureConsistent)
           {
             // Use the primary fit window for both estimates.
             auto area = pairedPi.compare(
@@ -6934,9 +6961,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
           std::size_t finiteLayerBlocksFailed = 0uz;
 
           // Repeat the fits only for connected leave-one-out distributions.
-          if (((!bet.plateauReading && bet.monolayerCapacity > 0.0 && bet.windowHigh > bet.windowLow) ||
-               finiteLayer.ok) &&
-              errorsAvailable)
+          if ((bet.monolayerPressureConsistent || finiteLayer.ok) && errorsAvailable)
           {
             std::vector<double> blockAreaValues;
             std::vector<double> blockMonolayerValues;
@@ -6964,7 +6989,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
                     SimulatedIsothermPoint{point.pressure, toMoleculesPerUnitCell * loading});
               }
 
-              if (!bet.plateauReading && bet.monolayerCapacity > 0.0 && bet.windowHigh > bet.windowLow)
+              if (bet.monolayerPressureConsistent)
               {
                 const BETSurfaceArea blockBet = fitNitrogenBETFixedWindow(
                     blockPoints, unitCellMass, unitCellVolume, bet.windowLow, bet.windowHigh, probe);
@@ -7053,7 +7078,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
           writeNitrogenBETTable(table, bet, probe);
           nlohmann::json entry = nitrogenBETJson(bet, probe);
           entry["file"] = betFile;
-          entry["fixedWindowJackknifeErrors"] = true;
+          entry["fixedWindowJackknifeErrors"] = bet.monolayerPressureConsistent;
           entry["betBlocksUsed"] = betBlocksUsed;
           entry["betBlocksFailed"] = betBlocksFailed;
           entry["leaveOneOutGravimetricAreas"] = std::move(blockAreas);

@@ -57,6 +57,12 @@ export BETSurfaceArea fitNitrogenBETFixedWindow(std::span<const SimulatedIsother
                                                 double cellVolume, double windowLow, double windowHigh,
                                                 const BETProbeProperties& probe);
 
+/// Record the pooled fit and the nearest-rank 90th percentile of relative loading errors.
+export void recordBETWindow(nlohmann::json& check, const BETSurfaceArea& bet, std::span<double> loadingErrors);
+
+/// Count only consecutive stable, connected checks with the same non-valid fit status and estimator.
+export bool persistentInvalidBET(nlohmann::json& check, const nlohmann::json* prior, bool eligible);
+
 /// Write the Rouquerol/BET numbers (area, n_m, C, window, Gurvich, t-plot) to a report stream.
 /// Optional block confidence-interval errors print next to the area / n_m / C when provided.
 export void writeNitrogenBETSummary(std::ostream& stream, const BETSurfaceArea& bet, const BETProbeProperties& probe,

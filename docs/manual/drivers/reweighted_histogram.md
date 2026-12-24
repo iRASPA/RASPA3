@@ -297,6 +297,25 @@ when available. If any requested temperature fails the sampling checks,
 `complete` is false and the entry omits loading and BET estimates.
 If automatic equilibration failed, a complete check can still report
 estimates, but each enabled target reports convergence as false.
+The pooled fit reports `betStatus`. Only `Valid` qualifies for BET precision.
+A candidate window ends before the BET ordinate $x/[n(1-x)]$ drops more
+than 10% below its highest value since the start of that window. A valid
+fit on either side of a filling step takes precedence. If none qualifies,
+a drop in the rising region through the maximum of $n(1-x)$ gives
+`CondensationLimited`. This flag identifies a feature of the isotherm
+and does not establish a phase transition. Other outcomes are
+`Inconsistent`, `PlateauFallback` and `Unavailable`. Fallback areas
+are diagnostic only and carry no BET precision estimate.
+
+After three consecutive complete checks with the same non-valid status,
+automatic production can stop with `terminationReason` set to
+`NoValidBETWindow` and `productionConverged` set to `false`.
+Each check requires connected blocks and a 90th percentile relative
+loading error of at most 2% across the pressure grid at the BET temperature.
+The check uses the nearest rank and reports `p90RelativeLoadingError`.
+Automatic equilibration must have succeeded if enabled. An explicit loading
+target still applies at every requested pressure and temperature.
+WHAM requires two consecutive loading passes when a loading target is enabled.
 Check `output.productionConverged` before using the result.
 Independent runs help detect trapping even when the reported precision is high.
 

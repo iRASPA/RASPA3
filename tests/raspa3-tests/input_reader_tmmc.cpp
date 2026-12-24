@@ -9,6 +9,7 @@
 import std;
 
 import input_reader;
+import isotherm_bet;
 import mc_moves_move_types;
 import mc_moves_probabilities;
 import transition_matrix;
@@ -2282,6 +2283,41 @@ static nlohmann::json betStoppingInput()
   return input;
 }
 
+TEST(PARALLEL_TMMC_BET, invalid_window_stops_only_after_three_connected_checks_and_crossings)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  auto input = betStoppingInput();
+  TemporaryInput file(input, "inconsistent", workspace.path());
+  InputReader reader(file.path().filename().string());
+  ParallelTMMC driver(reader);
+  driver.setup();
+  driver.productionTravel.resize(1);
+  auto& rows = driver.systems[0].tmmc.cmatrix;
+  driver.productionStartCollectionMatrices.push_back(rows);
+  // A positive exact line on four points cannot qualify for a five-point fit.
+  driver.reweightingNumberOfPressures = 4;
+  for (std::size_t k = 1; k <= 4; ++k)
+  {
+    for (std::size_t b = 0; b < driver.numberOfBlocks; ++b)
+    {
+      for (std::size_t n = 0; n < rows.size(); ++n) rows[n] += n ? double3(1, 198, 1) : double3(0, 100, 100);
+      driver.blockCollectionMatrices[0].push_back(rows);
+    }
+    if (k == 4) driver.productionTravel[0].crossings = driver.requiredWindowCrossings;
+    EXPECT_FALSE(driver.checkProduction(10000 * k));
+    const auto& output = driver.outputJson.at("output").at("tmmc");
+    const auto& check = output.at("productionChecks")[0];
+    ASSERT_EQ(check.at("betStatus"), "Inconsistent") << check.dump();
+    EXPECT_EQ(check.at("invalidBETChecks"), k);
+    EXPECT_EQ(check.at("betValid"), false);
+    EXPECT_TRUE(check.at("betAreaError").is_null());
+    EXPECT_GT(check.at("diagnosticBETArea").get<double>(), 0.0);
+    EXPECT_EQ(output.contains("terminationReason"), k == 4);
+    if (k == 4) EXPECT_EQ(output.at("terminationReason"), "NoValidBETWindow");
+  }
+}
+
 TEST(PARALLEL_TMMC_BET, precise_first_fit_keeps_sampling_until_confirmed_across_restart)
 {
   TemporaryDirectory workspace = makeTmmcWorkspace();
@@ -2717,6 +2753,73 @@ static void whamBETSamples(ReweightedHistogram& simulation, bool doubled = false
         power *= simulation.pressures[i] / 101325.0;
       }
     }
+}
+
+TEST(REWEIGHTED_HISTOGRAM_WHAM, a_persistent_fallback_is_not_precision_convergence)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  auto input = whamStoppingInput();
+  input["WHAMTargetRelativeBETAreaError"] = 0.01;
+  TemporaryInput file(input, "wham_fallback", workspace.path());
+  InputReader reader(file.path().filename().string());
+  ReweightedHistogram driver(reader);
+  driver.setup();
+  driver.reweightingNumberOfPressures = 4;
+  whamBETSamples(driver, true);
+  auto& output = driver.outputJson["output"];
+  for (std::size_t k = 1; k <= 3; ++k)
+  {
+    EXPECT_FALSE(driver.checkProductionPrecision(k * 10000));
+    const auto& check = output.at("productionChecks").back();
+    ASSERT_EQ(check.at("betStatus"), "Inconsistent") << check.dump();
+    EXPECT_EQ(check.at("invalidBETChecks"), k);
+    EXPECT_EQ(check.at("betValid"), false);
+    EXPECT_EQ(check.at("betConverged"), false);
+    EXPECT_FALSE(check.contains("betAreaError"));
+    EXPECT_EQ(output.at("productionConverged"), false);
+    EXPECT_EQ(output.contains("terminationReason"), k == 3);
+  }
+  EXPECT_EQ(output.at("terminationReason"), "NoValidBETWindow");
+  driver.wham.targetRelativeLoadingError = 0.001;
+  whamBETSamples(driver);
+  EXPECT_FALSE(driver.checkProductionPrecision(40000));
+  EXPECT_FALSE(output.contains("terminationReason"));
+  EXPECT_EQ(output.at("productionChecks").back().at("loadingConverged"), false);
+}
+
+TEST(REWEIGHTED_HISTOGRAM_WHAM, invalid_bet_streak_uses_p90_and_requires_stable_evidence)
+{
+  BETSurfaceArea fit;
+  fit.condensationLimited = true;
+  std::array<double, 10> errors{};
+  errors.fill(0.02);
+  errors.front() = 0.1;
+  nlohmann::json prior = {{"cycles", 10}, {"estimator", "local"}, {"betStatus", "CondensationLimited"},
+                          {"invalidBETChecks", 2}};
+  nlohmann::json check = {{"cycles", 20}, {"estimator", "local"}};
+  recordBETWindow(check, fit, errors);
+  EXPECT_EQ(check.at("p90RelativeLoadingError"), 0.02);
+  EXPECT_TRUE(persistentInvalidBET(check, &prior, true));
+  EXPECT_FALSE(persistentInvalidBET(check, &prior, false));
+  EXPECT_EQ(check.at("invalidBETChecks"), 0);
+  prior["estimator"] = "global";
+  EXPECT_FALSE(persistentInvalidBET(check, &prior, true));
+  EXPECT_EQ(check.at("invalidBETChecks"), 1);
+  prior["estimator"] = "local";
+  prior["cycles"] = 20;
+  EXPECT_FALSE(persistentInvalidBET(check, &prior, true));
+  prior["cycles"] = 10;
+  prior["betStatus"] = "PlateauFallback";
+  EXPECT_FALSE(persistentInvalidBET(check, &prior, true));
+  prior["betStatus"] = "CondensationLimited";
+  errors.fill(0.021);
+  recordBETWindow(check, fit, errors);
+  EXPECT_FALSE(persistentInvalidBET(check, &prior, true));
+  EXPECT_EQ(check.at("invalidBETChecks"), 0);
+  check["p90RelativeLoadingError"] = 0.001;
+  check["betStatus"] = prior["betStatus"] = "Valid";
+  EXPECT_FALSE(persistentInvalidBET(check, &prior, true));
 }
 
 TEST(REWEIGHTED_HISTOGRAM_WHAM, bet_only_confirms_across_restart_and_requires_stable_area)

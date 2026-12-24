@@ -190,6 +190,16 @@ export struct BETSurfaceArea
   // pressure at which the isotherm holds the monolayer lies in the window and agrees with 1 / (sqrt(C) + 1) to
   // within 20%. Sampled windows also need R² >= 0.99. Whole-rise and plateau estimates leave this flag unset.
   bool monolayerPressureConsistent{false};
+  bool condensationLimited{false};
+
+  // Classify the pooled window search. Fixed-window refits only estimate uncertainty.
+  std::string_view betStatus() const
+  {
+    if (monolayerPressureConsistent) return "Valid";
+    if (condensationLimited) return "CondensationLimited";
+    if (plateauReading) return "PlateauFallback";
+    return monolayerCapacity > 0.0 ? "Inconsistent" : "Unavailable";
+  }
 
   std::vector<IsothermPoint> isotherm;
 

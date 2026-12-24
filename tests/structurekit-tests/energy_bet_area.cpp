@@ -990,6 +990,32 @@ TEST(energy_bet_area, a_flat_peak_admits_the_next_pressure_until_a_real_drop)
   }
 }
 
+TEST(energy_bet_area, a_cumulative_bet_drop_cannot_reenter_through_the_sparse_fallback)
+{
+  // Both individual drops are below 10%, but together they exceed it.
+  std::vector<IsothermPoint> points;
+  for (const auto [x, y] : {std::pair{0.02, 0.0015}, {0.05, 0.0032}, {0.10, 0.006}, {0.15, 0.0056}, {0.20, 0.0052}})
+    points.push_back({x, x / ((1.0 - x) * y)});
+  const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, 14.2, 47.5);
+  EXPECT_EQ(fit.betStatus(), "CondensationLimited");
+  EXPECT_TRUE(fit.plateauReading);
+  EXPECT_FALSE(fit.monolayerPressureConsistent);
+  // A fixed-window refit checks the line's physical parameters only.
+  const auto refit = BETSurfaceArea::fromIsothermFixedWindow(points, 100.0, 1000.0, 0.02, 0.20, 14.2, 47.5);
+  EXPECT_GT(refit.gravimetricArea, 0.0);
+}
+
+TEST(energy_bet_area, a_valid_window_after_a_filling_step_takes_priority)
+{
+  std::vector<IsothermPoint> points{{0.001, 0.01}, {0.002, 0.02}};
+  for (double x : {0.06, 0.08, 0.10, 0.12, 0.14})
+    points.push_back({x, 810.0 * x / ((1.0 - x) * (1.0 + 80.0 * x))});
+  const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, 14.2, 47.5);
+  EXPECT_EQ(fit.betStatus(), "Valid");
+  EXPECT_DOUBLE_EQ(fit.windowLow, 0.06);
+  EXPECT_NEAR(fit.monolayerCapacity, 10.0, 1.e-10);
+}
+
 TEST(energy_bet_area, a_curved_window_can_pass_the_pressure_check_but_is_only_an_estimate)
 {
   std::vector<IsothermPoint> points;
@@ -1001,6 +1027,7 @@ TEST(energy_bet_area, a_curved_window_can_pass_the_pressure_check_but_is_only_an
   }
   const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, 14.2, 47.5);
   EXPECT_FALSE(fit.plateauReading);
+  EXPECT_EQ(fit.betStatus(), "Inconsistent");
   EXPECT_NEAR(fit.rSquared, 0.98476, 0.00001);
   EXPECT_GT(fit.monolayerCapacity, points[3].moleculesPerCell);
   EXPECT_LT(fit.monolayerCapacity, points[4].moleculesPerCell);

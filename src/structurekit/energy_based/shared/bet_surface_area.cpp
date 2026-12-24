@@ -344,6 +344,9 @@ struct MonolayerPressure
   }
 };
 
+// A filling step can increase n(1-x) while turning the BET plot sharply down.
+constexpr double minimumBETOrdinateFraction = 0.90;
+
 WindowFit sampledWindow(std::span<const IsothermPoint> points, std::size_t count, double saturationLoading)
 {
   constexpr double fallTolerance = 1.0e-2;
@@ -374,6 +377,7 @@ WindowFit sampledWindow(std::span<const IsothermPoint> points, std::size_t count
     if (!(low > 0.0) || (first && low == rising[first - 1].relativePressure)) continue;
     LineSums sums;
     double highest = 0.0;
+    double highestY = 0.0;
     double minLoading = rising[first].moleculesPerCell;
     double maxLoading = minLoading;
     std::size_t distinct = 0;
@@ -387,7 +391,8 @@ WindowFit sampledWindow(std::span<const IsothermPoint> points, std::size_t count
       minLoading = std::min(minLoading, rising[last].moleculesPerCell);
       maxLoading = std::max(maxLoading, rising[last].moleculesPerCell);
       const double y = high / rise;
-      if (!isBoundedValue(y)) break;
+      if (!isBoundedValue(y) || y < minimumBETOrdinateFraction * highestY) break;
+      highestY = std::max(highestY, y);
       sums.add(high, y);
       // A fixed-window refit must select exactly the same samples, including ties.
       if (last + 1 < rising.size() && high == rising[last + 1].relativePressure) continue;
@@ -576,7 +581,26 @@ void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, doub
   auto [chosen, xLow, xHigh, consistent] = onCurve || reading == WindowReading::Model
                                              ? modelWindow(points, result.saturationLoading, xCap, onCurve)
                                              : sampledWindow(points, count, result.saturationLoading);
-  if (!chosen.ok)
+  if (!consistent && !onCurve && reading != WindowReading::Model)
+  {
+    // Inspect only the original rise, excluding the tolerated plateau extension.
+    // The sparse fallback below would otherwise fit straight across the step.
+    double highestY = 0.0;
+    for (const auto &point : rising)
+    {
+      const double rise = ordinate(point);
+      if (!(rise > 0.0)) continue;
+      const double y = point.relativePressure / rise;
+      if (!isBoundedValue(y)) continue;
+      if (y < minimumBETOrdinateFraction * highestY)
+      {
+        result.condensationLimited = true;
+        break;
+      }
+      highestY = std::max(highestY, y);
+    }
+  }
+  if (!chosen.ok && !result.condensationLimited)
   {
     // Sparse measurements may resolve a line but no full search interval.
     xLow = result.isotherm.front().relativePressure;

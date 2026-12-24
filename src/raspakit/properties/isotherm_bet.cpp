@@ -128,12 +128,54 @@ BETSurfaceArea fitNitrogenBETFixedWindow(std::span<const SimulatedIsothermPoint>
                                                  probe.liquidVolume, saturationLoading(points, probe.saturationPressure));
 }
 
+void recordBETWindow(nlohmann::json& check, const BETSurfaceArea& bet, std::span<double> loadingErrors)
+{
+  check["betStatus"] = bet.betStatus();
+  if (!bet.monolayerPressureConsistent && bet.gravimetricArea > 0.0 && isFiniteValue(bet.gravimetricArea))
+  {
+    check["diagnosticBETArea"] = bet.gravimetricArea;
+    if (!bet.plateauReading) check["diagnosticBETWindow"] = {bet.windowLow, bet.windowHigh};
+  }
+  if (loadingErrors.empty() || !std::ranges::all_of(loadingErrors, [](double e) { return isFiniteValue(e) && e >= 0.0; }))
+    return;
+  const auto rank = loadingErrors.size() - loadingErrors.size() / 10uz;
+  auto p90 = loadingErrors.begin() + static_cast<std::ptrdiff_t>(rank - 1uz);
+  std::ranges::nth_element(loadingErrors, p90);
+  check["p90RelativeLoadingError"] = *p90;
+}
+
+bool persistentInvalidBET(nlohmann::json& check, const nlohmann::json* prior, bool eligible)
+{
+  // Missing analysis or a failed jackknife on a valid window is not evidence
+  // that the isotherm lacks a BET window.
+  std::size_t count = 0uz;
+  if (eligible && check.contains("betStatus") && check.at("betStatus") != "Valid" &&
+      check.value("p90RelativeLoadingError", 1.0) <= 0.02)
+  {
+    count = 1uz;
+    if (prior && prior->value("cycles", 0uz) < check.at("cycles").get<std::size_t>() &&
+        prior->value("betStatus", "") == check.at("betStatus") &&
+        prior->value("estimator", "") == check.value("estimator", ""))
+      count += prior->value("invalidBETChecks", 0uz);
+  }
+  check["invalidBETChecks"] = count;
+  return count >= 3uz;
+}
+
 void writeNitrogenBETSummary(std::ostream& stream, const BETSurfaceArea& bet, const BETProbeProperties& probe,
                              std::string_view indent, std::optional<double> gravimetricAreaError,
                              std::optional<double> monolayerCapacityError, std::optional<double> cConstantError)
 {
   std::print(stream, "{}BET (Rouquerol consistency, P0 = {:.0f} Pa, σ = {:.1f} Å²)\n", indent,
              probe.saturationPressure, probe.crossSection);
+  std::print(stream, "{}    BET status  {}{}\n", indent, bet.betStatus(),
+             bet.monolayerPressureConsistent ? "" : " (diagnostic only)");
+  if (!bet.monolayerPressureConsistent)
+  {
+    gravimetricAreaError.reset();
+    monolayerCapacityError.reset();
+    cConstantError.reset();
+  }
   if (bet.plateauReading)
   {
     std::print(stream, "{}    no linear BET window: Type I reading (monolayer = plateau, C from Henry slope)\n",
@@ -192,6 +234,8 @@ void writeNitrogenBETTable(std::ostream& stream, const BETSurfaceArea& bet, cons
 {
   std::print(stream, "# BET plot of the simulated isotherm (P0 = {:.0f} Pa, σ = {:.1f} Å²)\n",
              probe.saturationPressure, probe.crossSection);
+  std::print(stream, "# BET status  {}{}\n", bet.betStatus(),
+             bet.monolayerPressureConsistent ? "" : " (diagnostic only)");
   if (bet.plateauReading)
   {
     std::print(stream, "# Type I reading: no linear BET window, monolayer = plateau, C from Henry slope\n");
@@ -254,7 +298,9 @@ nlohmann::json nitrogenBETJson(const BETSurfaceArea& bet, const BETProbeProperti
   {
     return bet.tPlotNumberOfPoints >= 3 ? nlohmann::json(value) : nlohmann::json(nullptr);
   };
-  return nlohmann::json{{"fitLeverage", leverage},
+  return nlohmann::json{{"betStatus", bet.betStatus()},
+                        {"diagnosticOnly", !bet.monolayerPressureConsistent},
+                        {"fitLeverage", leverage},
                         {"gravimetricArea", bet.gravimetricArea},
                         {"volumetricArea", bet.volumetricArea},
                         {"monolayerCapacity", bet.monolayerCapacity},

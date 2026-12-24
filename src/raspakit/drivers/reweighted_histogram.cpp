@@ -1802,7 +1802,7 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
       if (autoProduction && completedCycles * epochs / numberOfCycles > productionEpochs)
       {
         ++productionEpochs;
-        if (checkProductionPrecision(completedCycles))
+        if (checkProductionPrecision(completedCycles) || outputJson["output"].contains("terminationReason"))
         {
           numberOfProductionCycles = completedCycles;
           stageEnded = true;
@@ -2028,7 +2028,10 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
                          : autoProduction ? numberOfProductionCycles
                                           : numberOfCycles;
   if (automatic) writeAutomaticEquilibration();
-  if (autoProduction && successfulChecks < 2uz)
+  if (autoProduction && outputJson["output"].contains("terminationReason"))
+    std::print(stream, "WARNING: WHAM stopped after {} cycles (NoValidBETWindow). BET precision was not established.\n",
+               numberOfProductionCycles);
+  else if (autoProduction && successfulChecks < 2uz)
     std::print(stream,
                "WARNING: WHAM reached the production limit of {} cycles without two consecutive precision passes.\n",
                numberOfProductionCycles);
@@ -2275,15 +2278,26 @@ bool ReweightedHistogram::checkProductionPrecision(std::size_t cycles)
   // area starts a new streak, even when the fitted window has moved.
   const auto* prior = previous ? &history[previous - 1uz] : nullptr;
   bool confirms = prior && prior->value("cycles", 0uz) < cycles;
+  auto& output = outputJson["output"];
+  output.erase("terminationReason");
   if (betTarget)
   {
     check["targetRelativeBETAreaError"] = *betTarget;
     check["betRelativeChange"] = nullptr;
-    const bool valid = complete && check.contains("betArea");
+    const bool valid = complete && check.value("betStatus", "") == "Valid" && check.contains("betArea");
+    const bool persistent = persistentInvalidBET(check, prior, eligible && check.value("disconnectedBlocks", 1uz) == 0uz);
+    const bool loadingReady = !loadingTarget || (check.at("loadingConverged") == true && confirms &&
+                                                 prior->contains("loadingConverged") &&
+                                                 prior->at("loadingConverged") == true);
+    if (persistent && loadingReady)
+    {
+      check["terminationReason"] = "NoValidBETWindow";
+      output["terminationReason"] = "NoValidBETWindow";
+    }
     check["betValid"] = valid;
     const bool areaPass = eligible && valid && check.at("betRelativeAreaError").get<double>() <= *betTarget;
     precise &= areaPass;
-    confirms = confirms && valid && prior->value("betValid", false);
+    confirms = confirms && valid && prior->value("betValid", false) && prior->value("betStatus", "") == "Valid";
     if (confirms)
     {
       const double last = prior->at("betArea").get<double>();
@@ -2301,6 +2315,9 @@ bool ReweightedHistogram::checkProductionPrecision(std::size_t cycles)
   const bool converged = successfulChecks >= 2uz;
   outputJson["output"]["productionConverged"] = converged;
   std::print(stream, "WHAM production check at {} cycles: {} consecutive passes\n", cycles, successfulChecks);
+  if (check.contains("betStatus"))
+    std::print(stream, "    BET status  {} ({} consecutive stable checks without a valid window)\n",
+               check.at("betStatus").get<std::string>(), check.at("invalidBETChecks").get<std::size_t>());
   if (check.contains("disconnectedPairs"))
     for (const auto& pair : check.at("disconnectedPairs"))
     {
@@ -3203,6 +3220,7 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
       const double beta = 1.0 / (Units::KB * temperature);
       std::vector<SimulatedIsothermPoint> points;
       std::vector<double> activities;
+      std::vector<double> loadingErrors;
       for (std::size_t i = 0; i < numberOfTargetPressures; ++i)
       {
         const auto [pressure, fugacity, logActivity] = targetState(temperature, i);
@@ -3212,7 +3230,8 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
           valid = false;
           break;
         }
-        maxError = std::max(maxError, mean > 0.0 ? error / mean : 1.0);
+        loadingErrors.push_back(mean > 0.0 ? error / mean : 1.0);
+        maxError = std::max(maxError, loadingErrors.back());
         points.push_back({pressure, mean * toMoleculesPerUnitCell});
         activities.push_back(logActivity);
       }
@@ -3224,7 +3243,8 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
       const double volume = front.simulationBox.volume * toMoleculesPerUnitCell;
       const auto probe = requireBETProbeProperties(frontComponent);
       const auto bet = fitNitrogenBET(points, mass, volume, probe);
-      if (bet.plateauReading || !isFiniteValue(bet.gravimetricArea) ||
+      recordBETWindow(check, bet, loadingErrors);
+      if (!bet.monolayerPressureConsistent || !isFiniteValue(bet.gravimetricArea) ||
           !(bet.gravimetricArea > 0.0 && bet.windowHigh > bet.windowLow))
         continue;
       std::vector<double> areas;
@@ -3476,8 +3496,7 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
 
         // Jackknife errors: the classical BET fit (fixed Rouquerol window) and the finite-layer fit (frozen n and
         // window) repeated with one block left out.
-        if ((!bet.plateauReading && bet.monolayerCapacity > 0.0 && bet.windowHigh > bet.windowLow) ||
-            finiteLayer.ok)
+        if (bet.monolayerPressureConsistent || finiteLayer.ok)
         {
           const double targetBeta = 1.0 / (Units::KB * isotherm.temperature);
           std::vector<double> blockAreaValues;
@@ -3509,7 +3528,7 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
                   SimulatedIsothermPoint{point.pressure, toMoleculesPerUnitCell * loading});
             }
 
-            if (!bet.plateauReading && bet.monolayerCapacity > 0.0 && bet.windowHigh > bet.windowLow)
+            if (bet.monolayerPressureConsistent)
             {
               const BETSurfaceArea blockBet = fitNitrogenBETFixedWindow(
                   blockPoints, unitCellMass, unitCellVolume, bet.windowLow, bet.windowHigh, probe);
@@ -3596,7 +3615,7 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
         nlohmann::json entry = nitrogenBETJson(bet, probe);
         entry["temperature"] = isotherm.temperature;
         entry["file"] = betFile;
-        entry["fixedWindowJackknifeErrors"] = true;
+        entry["fixedWindowJackknifeErrors"] = bet.monolayerPressureConsistent;
         entry["betBlocksUsed"] = betBlocksUsed;
         entry["betBlocksFailed"] = betBlocksFailed;
         entry["leaveOneOutGravimetricAreas"] = std::move(blockAreas);
