@@ -172,10 +172,9 @@ Explicit grids and all production pressures stay fixed.
 and fugacity of each replica. Replica filenames retain the initial pressures
 so that a restart appends to the same files.
 
-WHAM restart format 4 saves the bias method, transition matrices and
-stability checks together with the ladder statistics. Formats 1 (RASPA
-3.1.0), 2 and 3 resume with Wang–Landau. Unfinished automatic equilibration
-from format 2 starts fresh overlap checks at the saved configuration.
+WHAM restart format 2 saves the bias method, transition matrices and
+stability checks together with the ladder statistics. RASPA 3.1.0
+checkpoints use format 1 and resume with Wang–Landau.
 
 ## Learning the fractional bias
 

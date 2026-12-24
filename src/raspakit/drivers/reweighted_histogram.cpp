@@ -819,7 +819,7 @@ void ReweightedHistogram::refinePressureLadder(std::size_t cycle)
   if (history.is_null())
   {
     history = nlohmann::json::array();
-    // v2 recorded its single initialization adjustment without a history.
+    // Seed the history with the initial ladder adjustment.
     if (initialization.contains("ladderRefinement"))
     {
       auto first = initialization.at("ladderRefinement");
@@ -1712,8 +1712,7 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
   const auto interval = loadingInterval(rescaleWangLandauEvery);
   auto batchCycles = automatic ? loadingBatchCycles(outputJson["output"]["equilibration"], interval) : interval;
   const bool measureOverlap = automatic && numberOfTemperatures == 1uz && numberOfPressures > 1uz;
-  // A v2 checkpoint has no overlap batch. Start its exchange counts at the
-  // resume point and require fresh overlap checks for unfinished equilibration.
+  // Without a saved overlap batch, start fresh exchange counts at the resume point.
   if (measureOverlap && (!startCycle || ladderHistograms.empty()))
   {
     lastPairAttempts = swapAttemptsPerPressurePair;
@@ -4365,9 +4364,11 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ReweightedHi
   rh.ladderHistograms.clear();
   rh.lastPairAttempts.clear();
   rh.lastPairAccepted.clear();
+  rh.lambdaMatrices.clear();
   if (versionNumber == 1)
   {
     rh.wham = {};
+    rh.wham.transitionMatrixLambda = false;  // RASPA 3.1.0 used Wang-Landau.
     rh.wham.adaptiveLadder = rh.wham.optimizeLambda = false;
     rh.loadingBatchSums.clear();
     rh.previousLoadingMeans.clear();
@@ -4380,7 +4381,6 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ReweightedHi
     archive >> rh.wham.automaticProduction >> rh.wham.targetRelativeLoadingError >> rh.wham.targetRelativeBETAreaError;
     archive >> rh.loadingBatchSums >> rh.previousLoadingMeans >> rh.previousLoadingVariances;
     archive >> rh.stationaryChecks >> rh.productionEpochs >> rh.successfulChecks;
-    if (versionNumber >= 3)
     {
       std::size_t count;
       archive >> count;
@@ -4400,13 +4400,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ReweightedHi
         rh.previousLoadingMeans.size() != rh.previousLoadingVariances.size() ||
         (!rh.previousLoadingMeans.empty() && rh.previousLoadingMeans.size() != rh.numberOfReplicas))
       throw std::runtime_error("Invalid WHAM loading batches in restart");
-  }
 
-  // Checkpoints through v3 used Wang-Landau, including partial equilibration.
-  rh.wham.transitionMatrixLambda = false;
-  rh.lambdaMatrices.clear();
-  if (versionNumber >= 4)
-  {
     std::size_t count;
     archive >> rh.wham.transitionMatrixLambda >> count;
     const auto expected = rh.wham.transitionMatrixLambda && !rh.systems.empty() && lambdaMatrixBins(rh.systems.front())

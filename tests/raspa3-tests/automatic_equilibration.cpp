@@ -521,19 +521,14 @@ TEST(AUTOMATIC_EQUILIBRATION, wham_v2_warmup_resumes_without_ladder_statistics)
   original.swapAcceptedPerPressurePair = {10, 100};
   original.outputJson["initialization"]["ladderWarmup"] =
       {{"sweeps", 200}, {"attempts", {100, 100}}, {"accepted", {10, 10}}};
-  ASSERT_EQ(original.versionNumber, 4uz);
-  constexpr auto suffix = 4 * sizeof(std::size_t) + sizeof(std::uint8_t);
+  original.wham.transitionMatrixLambda = false;
+  ASSERT_EQ(original.versionNumber, 2uz);
+  ASSERT_TRUE(original.ladderHistograms.empty());
   {
-    // Strip three empty v3 vectors and the v4 method flag and empty matrix vector.
     std::ofstream file("v2.bin", std::ios::binary);
     Archive<std::ofstream> archive(file);
     archive << original;
-    file.seekp(0);
-    archive << std::uint64_t{2};
-    file.seekp(-static_cast<std::streamoff>(suffix + sizeof(std::uint64_t)), std::ios::end);
-    archive << std::uint64_t{0x6f6b6179};
   }
-  std::filesystem::resize_file("v2.bin", std::filesystem::file_size("v2.bin") - suffix);
   ReweightedHistogram restored(makeSystem(Move::Types::SwapCBMC), {300.0}, pressures, parameters);
   restored.ladderHistograms = {{1}, {2}, {3}};
   restored.lastPairAttempts = {5, 6};
@@ -544,7 +539,7 @@ TEST(AUTOMATIC_EQUILIBRATION, wham_v2_warmup_resumes_without_ladder_statistics)
     archive >> restored;
     EXPECT_EQ(file.peek(), std::char_traits<char>::eof());
   }
-  EXPECT_EQ(restored.versionNumber, 4uz);
+  EXPECT_EQ(restored.versionNumber, 2uz);
   EXPECT_FALSE(restored.wham.transitionMatrixLambda);
   EXPECT_TRUE(restored.ladderHistograms.empty());
   EXPECT_TRUE(restored.lastPairAttempts.empty());
