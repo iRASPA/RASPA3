@@ -9,6 +9,10 @@
 import std;
 
 import input_reader;
+import energy_evaluation;
+import minimization;
+import dctst_moves;
+import cross_links;
 import isotherm_bet;
 import mc_moves_move_types;
 import mc_moves_probabilities;
@@ -2105,14 +2109,27 @@ TEST(INPUT_READER_MD, programmatic_polarization_uses_the_same_driver_and_move_ru
   using enum InputReader::SimulationType;
   system.forceField.computePolarization = true;
   EXPECT_NO_THROW(InputReader::validateElectrostatics(system, MonteCarlo));
-  for (const auto driver : {MolecularDynamics, ParallelTemperingMolecularDynamics, MolecularDynamicsSpatialDecomposition})
+  for (const auto driver : {MolecularDynamics, ParallelTemperingMolecularDynamics, MolecularDynamicsSpatialDecomposition,
+                            DynamicallyCorrectedTST, Polymerization})
     EXPECT_THROW(InputReader::validateElectrostatics(system, driver), std::runtime_error);
+  EXPECT_NO_THROW(DcTSTMoves::validateSystem(system, 0, "DynamicallyCorrectedTSTFreeEnergy", false));
   system.components.front().mc_moves_probabilities.setProbability(Move::Types::Pivot, 1.0);
   EXPECT_THROW(InputReader::validateElectrostatics(system, MonteCarlo), std::runtime_error);
+  EXPECT_THROW(DcTSTMoves::validateSystem(system, 0, "DynamicallyCorrectedTSTFreeEnergy", false), std::runtime_error);
   system.components.front().mc_moves_probabilities.setProbability(Move::Types::Pivot, 0.0);
+  system.crossLinks.bondTypes.emplace_back();
+  ASSERT_TRUE(system.crossLinks.empty());
+  EXPECT_THROW(DcTSTMoves::validateSystem(system, 0, "DynamicallyCorrectedTSTFreeEnergy", false), std::runtime_error);
+  system.crossLinks.bondTypes.clear();
   system.forceField.computePolarization = false;
   system.forceField.useEwaldGuestPolarization = true;
   EXPECT_THROW(InputReader::validateElectrostatics(system, MonteCarlo), std::runtime_error);
+  ::Minimization minimizer;
+  minimizer.systems.push_back(system);
+  minimizer.simulationStage = ::Minimization::SimulationStage::Run;
+  EXPECT_THROW(minimizer.setup(), std::runtime_error);
+  ::EnergyEvaluation evaluation(reader);
+  EXPECT_THROW(evaluation.run(), std::runtime_error);
 }
 
 // The same for the replicas of replica-exchange molecular dynamics (the reservoir quantities its properties, such as

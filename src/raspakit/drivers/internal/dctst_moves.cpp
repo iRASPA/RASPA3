@@ -11,6 +11,7 @@ import forcefield;
 import framework;
 import mc_moves_acceptance;
 import mc_moves_electrostatics;
+import input_reader;
 import system;
 import component;
 import randomnumbers;
@@ -155,7 +156,9 @@ void DcTSTMoves::validateSystem(const System& system, std::size_t taggedComponen
     throw std::runtime_error(std::format("dcTST: '{}': the tagged component {} does not exist\n", driverName,
                                          taggedComponent));
   }
-  system.validateBondDipoles();
+  using enum InputReader::SimulationType;
+  InputReader::validateElectrostatics(system, integratesTrajectories ? DynamicallyCorrectedTST
+                                                                     : DynamicallyCorrectedTSTFreeEnergy);
   if (system.framework.has_value() && system.framework->hasMobileAtoms())
   {
     throw std::runtime_error(std::format("dcTST: '{}' supports rigid frameworks only\n", driverName));
@@ -192,8 +195,6 @@ void DcTSTMoves::validateSystem(const System& system, std::size_t taggedComponen
   {
     throw std::runtime_error(std::format("dcTST: '{}' can not integrate {}\n", driverName, reason.value()));
   }
-  if (system.forceField.computePolarization && !system.forceField.usesEwaldFourier())
-    throw std::runtime_error(std::format("dcTST: '{}' requires full Ewald for polarization forces", driverName));
   if (system.components[taggedComponent].isSemiFlexible())
   {
     throw std::runtime_error(std::format("dcTST: '{}': the tagged component '{}' is semi-flexible, which is not "

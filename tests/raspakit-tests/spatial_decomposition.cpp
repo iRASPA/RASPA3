@@ -733,6 +733,35 @@ TEST(BondDipoles, HostInductionWithEmptyDipolarSpecies)
   EXPECT_THROW(lowOrder.initialize(system), std::runtime_error);
 }
 
+TEST(spatial_decomposition, fixed_charge_induction_requires_continuous_mesh_forces)
+{
+  auto ff = makeWaterForceField();
+  ff.computePolarization = true;
+  ff.omitInterPolarization = true;
+  ff.useEwaldGuestPolarization = false;
+  ff.pseudoAtoms[0].polarizability = 0.6;
+  const SimulationBox box(25.0, 26.0, 27.0);
+  const std::vector<Atom> unit = {Atom({0.96, 0.31, 0.5}, 0.37, 1.0, 0, 0, 0, false, true),
+                                  Atom({0.04, 0.31, 0.5}, -0.37, 1.0, 0, 1, 0, false, true)};
+  Framework host(ff, "fixed", box, 1, unit, unit, {1, 1, 1});
+  System s(ff, std::nullopt, false, 300.0, 1e5, 1.0, {host}, {makeWater(ff)}, {}, {2}, 5);
+  ASSERT_FALSE(s.hasBondDipoles());
+  ASSERT_FALSE(s.usesLivePolarization());
+  auto settings = settingsFor(1, 1.0, 0.6);
+  settings.interpolationOrder = 3;
+  ForceEngine lowOrder(settings);
+  EXPECT_THROW(lowOrder.validateLayout(s), std::runtime_error);
+  EXPECT_THROW(lowOrder.initialize(s), std::runtime_error);
+  settings.interpolationOrder = 4;
+  ForceEngine continuous(settings);
+  EXPECT_NO_THROW(continuous.validateLayout(s));
+
+  // The restriction does not apply to ordinary bulk charge interpolation.
+  ff.computePolarization = false;
+  System bulk(ff, box, false, 300.0, 1e5, 1.0, {}, {makeWater(ff)}, {}, {2}, 5);
+  EXPECT_NO_THROW(lowOrder.validateLayout(bulk));
+}
+
 TEST(spatial_decomposition, restart_keeps_stage_mesh_and_uses_current_cell_for_bond_dipoles)
 {
   ForceField ff = makeWaterForceField();

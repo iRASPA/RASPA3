@@ -89,8 +89,8 @@ std::optional<RunningEnergy> MC_Moves::rotationSmartMCMoveAll(RandomNumber &rand
     return result;
   };
 
-  // The drift includes permanent and induced electrostatic forces. Evaluate the full
-  // energy for acceptance so the external field also contributes to the difference.
+  // Only full Ewald includes induction in the collective drift. Acceptance always
+  // uses the full energy, including induction and any external field.
   // 'computeTotalEnergies' also refreshes the stored Ewald structure factors and the electric field for the
   // configuration it evaluates, so those are saved for the rejection path.
   time_begin = std::chrono::steady_clock::now();

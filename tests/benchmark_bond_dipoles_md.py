@@ -114,6 +114,9 @@ def check_drift(report, cycles, limit, label):
 def check_induction(directory, components, host):
     output, = (directory / "output").glob("output*.json")
     energy = json.loads(output.read_text())["properties"]["averageEnergies"]
+    totals = energy["polarizationEnergy"]["block"]
+    if not totals or not all(math.isfinite(total) and total < 0 for total in totals):
+        raise RuntimeError(f"Expected negative induction energies in {directory}, got {totals}")
     rows = energy["inductionByTarget"]
     names = {component["Name"] for component in components}
     if set(rows) != names:
@@ -127,8 +130,7 @@ def check_induction(directory, components, host):
         for total, *parts in zip(row["total"]["block"], *(item["block"] for item in sources), strict=True):
             if not math.isclose(sum(parts), total, rel_tol=1.e-6, abs_tol=1.e-7):
                 raise RuntimeError(f"Induction sources for {target} sum to {sum(parts)}, expected {total}")
-    for total, *parts in zip(energy["polarizationEnergy"]["block"],
-                             *(row["total"]["block"] for row in rows.values()), strict=True):
+    for total, *parts in zip(totals, *(row["total"]["block"] for row in rows.values()), strict=True):
         if not math.isclose(sum(parts), total, rel_tol=1.e-5, abs_tol=1.e-7):
             raise RuntimeError(f"Induction targets sum to {sum(parts)}, expected {total}")
 
@@ -365,11 +367,14 @@ def run(args, exe, device, host, induction, molecules, trajectory=None):
                 raise RuntimeError(f"Expected {special} scaled framework pairs")
             if exe == args.exe and int(bonded[1]) != 1920 * cells + 2 * special:
                 raise RuntimeError(f"Unexpected number of explicit GPU terms: {bonded[1]}")
-    if args.charges_only:
+    if args.charges_only and device != "Direct":
         # Induction uses the same device kernels with zero permanent moments.
-        counts = re.findall(r"(\d+) bond dipoles on the device", report)
-        if any(map(int, counts)) or (not induction and (counts or "resident guest FFT" in report)):
-            raise RuntimeError("Unexpected permanent dipoles or sampling in the bulk charge control")
+        for log in (report, resumed) if args.restart else (report,):
+            counts = re.findall(r"(\d+) bond dipoles on the device", log)
+            if induction and not counts:
+                raise RuntimeError("Missing device induction kernels in the bulk charge control")
+            if any(map(int, counts)) or (not induction and (counts or "resident guest FFT" in log)):
+                raise RuntimeError("Unexpected permanent dipoles or sampling in the bulk charge control")
     cycles = range(0, args.steps, cfg["PrintEvery"])
     label = f"{device} host={host} induction={induction} {args.ensemble}"
     if restart_error is not None:

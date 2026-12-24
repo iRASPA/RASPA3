@@ -587,6 +587,7 @@ void DynamicallyCorrectedTST::setup()
   System::requireWithoutMBX(systems, "DynamicallyCorrectedTST");
   for (System& system : systems)
   {
+    DcTSTMoves::validateSystem(system, settings.taggedComponent, "DynamicallyCorrectedTST", true);
     // FIXED terms are held with SHAKE/RATTLE: refuse what cannot be held before the first step
     system.requireSupportedDynamicsConstraints();
     system.forceField.initializeAutomaticCutOff(system.simulationBox);

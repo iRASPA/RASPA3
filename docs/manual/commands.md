@@ -2064,8 +2064,9 @@ reported separately at the end of the simulation.
     B-spline used to assign charges to the mesh and to interpolate the
     potential back (3–7; higher is more accurate per mesh point and costs
     order\f$^3\f$ mesh operations per atom). Permanent bond dipoles,
-    reciprocal guest polarization and polarized mobile frameworks require
-    order 4 or higher for continuous forces across mesh planes. Default: `5`.
+    reciprocal guest polarization and induction from a fixed or mobile
+    framework require order 4 or higher for continuous forces across
+    mesh planes. Default: `5`.
 
 -   `"DomainGrid" : [integer, integer, integer]`\
     For `"MolecularDynamicsSpatialDecomposition"`: the sub-domain grid

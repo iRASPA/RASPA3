@@ -259,6 +259,10 @@ void Polymerization::writeSettings()
 
 void Polymerization::run()
 {
+  // Restarts can resume past md.setup(). Check the reaction driver before rebuilding any links.
+  for (const System& system : md.systems)
+    InputReader::validateElectrostatics(system, InputReader::SimulationType::Polymerization);
+
   md.beforeSystemStep = [this](std::size_t systemId) { beforeStep(systemId); };
   md.afterSystemStep = [this](std::size_t systemId) { afterStep(systemId); };
   md.extraStatus = [this](std::size_t systemId) { return status(systemId); };

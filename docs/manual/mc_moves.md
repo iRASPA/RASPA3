@@ -2190,9 +2190,11 @@ Steps:
   Metropolis rule (the product over molecules of the single-molecule bias
   factors).
 
-The collective drifts use full-system gradients including permanent dipoles
-and polarization when enabled. Rejection restores the original electric
-fields and Ewald structure factors.
+With full Ewald electrostatics, collective translation and rotation drifts
+include forces and torques from permanent bond dipoles and induction when
+enabled. With other electrostatic methods, induction contributes to the
+acceptance energy only. Rejection restores the original electric fields
+and Ewald structure factors.
 
 Acceptance rule:
 

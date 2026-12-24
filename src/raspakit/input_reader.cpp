@@ -1223,7 +1223,7 @@ void InputReader::validateElectrostatics(const System& system, SimulationType dr
   if (system.framework && system.framework->hasMobileAtoms() && (!mobilePolarization || !ff.usesEwaldFourier()))
     throw std::runtime_error("Mobile framework polarization requires full Ewald and a driver supporting mobile sources");
   if (ff.usesEwaldFourier()) return;
-  if (dynamics || driver == ParallelTemperingMolecularDynamics)
+  if (dynamics || driver == ParallelTemperingMolecularDynamics || driver == DynamicallyCorrectedTST)
     throw std::runtime_error("Molecular dynamics requires full Ewald for polarization forces");
 
   // These moves use the full Ewald trial to update the induced energy and stored fields.

@@ -1053,13 +1053,19 @@ TEST(BondDipoles, StationaryMomentStillCorrectsMovingIntramolecularCharge)
 
 TEST(BondDipoles, PolarizationShearUsesTheOrderedDeformation)
 {
-  for (bool moments : {false, true})
+  for (auto [moments, massless] : {std::pair{false, false}, {true, false}, {false, true}})
   {
+    SCOPED_TRACE(moments);
+    SCOPED_TRACE(massless);
     System s = dipolarSystem(true, moments);
     s.forceField.omitInterPolarization = false;
     s.forceField.useEwaldGuestPolarization = true;
     s.forceField.computePolarization = true;
-    for (auto& type : s.forceField.pseudoAtoms) type.polarizability = 1.2;
+    for (auto& type : s.forceField.pseudoAtoms)
+    {
+      type.polarizability = 1.2;
+      if (massless) type.mass = 0.0;
+    }
     const auto pressure = s.computeMolecularPressure(false).second;
     const auto cell = s.simulationBox.cell;
     const auto a = s.spanOfMoleculeAtoms();

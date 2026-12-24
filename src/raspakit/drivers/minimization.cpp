@@ -352,6 +352,9 @@ Minimization::Minimization(const MinimizationOptions& options, std::vector<Syste
 
 void Minimization::setup()
 {
+  for (const System& system : systems)
+    InputReader::validateElectrostatics(system, InputReader::SimulationType::Minimization);
+
   // on a binary restart the deserialized results (of the already-minimized systems) are kept
   if (results.size() != systems.size())
   {

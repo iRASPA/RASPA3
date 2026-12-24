@@ -667,9 +667,18 @@ Interactions::PolarizationDerivatives Interactions::computePolarizationDerivativ
           com += mass * moleculeAtoms[index].position;
           totalMass += mass;
         }
-        // a molecule of massless sites only has no center of mass: its atoms keep a zero offset
-        if (!(totalMass > 0.0)) continue;
-        com = com / totalMass;
+        if (totalMass > 0.0)
+        {
+          com = com / totalMass;
+        }
+        else if (molecule.numberOfAtoms > 0)
+        {
+          // Volume moves translate a massless molecule by its geometric center.
+          com = double3{};
+          for (const Atom& atom : moleculeAtoms.subspan(molecule.atomIndex, molecule.numberOfAtoms))
+            com += atom.position;
+          com = com / static_cast<double>(molecule.numberOfAtoms);
+        }
         for (std::size_t localAtom = 0; localAtom < molecule.numberOfAtoms; ++localAtom)
         {
           const std::size_t index = molecule.atomIndex + localAtom;

@@ -486,6 +486,7 @@ void DynamicallyCorrectedTSTFreeEnergy::setup()
   System::requireWithoutMBX(systems, "DynamicallyCorrectedTSTFreeEnergy");
   for (System& system : systems)
   {
+    DcTSTMoves::validateSystem(system, settings.taggedComponent, "DynamicallyCorrectedTSTFreeEnergy", false);
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
   }

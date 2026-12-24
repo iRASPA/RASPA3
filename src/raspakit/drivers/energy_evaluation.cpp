@@ -64,6 +64,7 @@ void EnergyEvaluation::run()
   for (std::size_t systemId = 0; systemId != systems.size(); ++systemId)
   {
     const System& system = systems[systemId];
+    InputReader::validateElectrostatics(system, InputReader::SimulationType::EnergyEvaluation);
     const bool hasFractionalConfiguration =
         std::ranges::any_of(system.components, [](const Component& component)
                             { return component.hasFractionalMolecule || component.fixedLambdaBin.has_value(); }) ||

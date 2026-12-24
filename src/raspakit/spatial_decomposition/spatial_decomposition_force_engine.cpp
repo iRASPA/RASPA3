@@ -228,14 +228,22 @@ bool SpatialDecompositionForceEngine::supports(const System& system, std::string
   return true;
 }
 
-void SpatialDecompositionForceEngine::validateLayout(const System& system) const
+static void validateMeshSystem(const System& system, const SpatialDecompositionSettings& settings)
 {
   std::string reason;
-  if (!supports(system, reason))
+  if (!SpatialDecompositionForceEngine::supports(system, reason))
   {
     throw std::runtime_error(std::format("[Spatial decomposition]: the force engine does not support {}\n", reason));
   }
+  // Even a fixed, charge-only host needs second spline derivatives for the force on an induced guest moment.
+  if (settings.interpolationOrder < 4 &&
+      (system.hasBondDipoles() || system.usesLivePolarization() || system.usesMeshFramework()))
+    throw std::runtime_error("BondDipoles or reciprocal induction requires PPPMInterpolationOrder >= 4 for continuous mesh forces");
+}
 
+void SpatialDecompositionForceEngine::validateLayout(const System& system) const
+{
+  validateMeshSystem(system, settings);
   const ForceField& forceField = system.forceField;
   const double cutoff = pairCutoff(forceField, system.framework && system.framework->hasMobileAtoms());
   CellList cells;
@@ -718,11 +726,7 @@ void SpatialDecompositionForceEngine::initialize(System& physical, const Simulat
   mobileLayout.reset();
   fixedCharge = fixedReciprocal = 0.0;
   fixedReciprocalStrain = {};
-  std::string reason;
-  if (!supports(physical, reason))
-  {
-    throw std::runtime_error(std::format("[Spatial decomposition]: the force engine does not support {}\n", reason));
-  }
+  validateMeshSystem(physical, settings);
 
   if (physical.framework && physical.framework->hasMobileAtoms()) prepareMobileLayout(physical);
   System& system = mobileLayout ? *mobileLayout : physical;
@@ -760,8 +764,6 @@ void SpatialDecompositionForceEngine::initialize(System& physical, const Simulat
     devicePairs.initialize(settings.pairDevice, mobileLayout ? &physical : nullptr);
   }
   prepareKernel(system);
-  if ((physical.hasBondDipoles() || physical.usesLivePolarization()) && settings.interpolationOrder < 4)
-    throw std::runtime_error("BondDipoles or reciprocal induction requires PPPMInterpolationOrder >= 4 for continuous mesh forces");
   if (deviceKernel && settings.deviceBonded)
   {
     if (pair14SwitchingDisagrees)
