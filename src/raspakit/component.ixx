@@ -13,6 +13,7 @@ import double4;
 import simd_quatd;
 import averages;
 import atom;
+export import bond_dipole_definition;
 import molecule;
 import forcefield;
 import property_lambda_probability_histogram;
@@ -157,7 +158,7 @@ export struct Component
             std::vector<std::vector<std::size_t>> rigidBodies = {}, double intra14VanDerWaalsScaling = 0.0,
             double intra14ChargeChargeScaling = 0.0) noexcept(false);
 
-  std::uint64_t versionNumber{1};  ///< Version number for serialization.
+  std::uint64_t versionNumber{2};  ///< Version number for serialization.
 
   Type type{0};  ///< Type of the component (Adsorbate or Cation).
 
@@ -328,6 +329,10 @@ export struct Component
   // [-pi, pi] about the neighbour axis, or a uniform bond direction for a terminal bead) instead of
   // perturbing it within the adaptive window; same rationale as 'pivotRandomizationFraction'.
   double beadFlipRandomizationFraction{0.2};  ///< Fraction of bead-flip attempts with a full randomization.
+
+  using BondDipole = BondDipoleDefinition;
+  std::vector<BondDipole> bondDipoles{};
+
   std::vector<std::pair<Atom, double>> definedAtoms{};  ///< List of defined atoms and their masses.
 
   /// The masses of the force field's pseudo-atoms by type (ForceField::pseudoAtoms[].mass), so that the mass of

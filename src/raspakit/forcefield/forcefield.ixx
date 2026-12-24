@@ -89,7 +89,7 @@ export struct ForceField
     RectangleZ = 16
   };
 
-  std::uint64_t versionNumber{1};  ///< Version number of the force field format.
+  std::uint64_t versionNumber{2};  ///< Version number of the force field format.
 
   std::vector<VDWParameters>
       data{};  ///< Interaction parameters between pseudo-atoms; size is numberOfPseudoAtoms squared.
@@ -178,6 +178,7 @@ export struct ForceField
   bool omitInterInteractions{false};  ///< If true, omits interactions between molecules.
 
   bool computePolarization{false};   ///< Indicates if polarization effects are computed.
+  bool useEwaldGuestPolarization{false};  ///< Include the reciprocal guest field and primary-cell exclusions.
   bool omitInterPolarization{true};  ///< If true, omits polarization between molecules.
 
   // The external field: an analytic test surface or a potential read from a cube file. Which one and where it

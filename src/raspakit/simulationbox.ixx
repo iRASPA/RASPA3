@@ -181,9 +181,16 @@ export struct SimulationBox
   /// the shortest image there: a covalent bond or a blocked pocket across such a cell went unseen.
   double shortestImageDistanceSquared(const double3& dr, double rangeSquared) const
   {
+    return shortestImage(dr, rangeSquared).length_squared();
+  }
+
+  /// With a zero threshold also return the actual shortest displacement for bond construction.
+  double3 shortestImage(const double3& dr, double rangeSquared = 0.0) const
+  {
     const double3 wrapped = applyPeriodicBoundaryConditions(dr);
+    double3 best = wrapped;
     double shortest = double3::dot(wrapped, wrapped);
-    if (type == SimulationBox::Type::Rectangular || shortest <= rangeSquared) return shortest;
+    if (type == SimulationBox::Type::Rectangular || shortest <= rangeSquared) return best;
     const double3 widths = perpendicularWidths();
     const double length = std::sqrt(shortest);
     const auto shells = [length](double width)
@@ -202,11 +209,16 @@ export struct SimulationBox
           if (i == 0 && j == 0 && k == 0) continue;
           const double3 image =
               wrapped + cell * double3(static_cast<double>(i), static_cast<double>(j), static_cast<double>(k));
-          shortest = std::min(shortest, double3::dot(image, image));
+          const double squared = image.length_squared();
+          if (squared < shortest)
+          {
+            shortest = squared;
+            best = image;
+          }
         }
       }
     }
-    return shortest;
+    return best;
   }
 
   ALWAYS_INLINE inline double3 mapToBox(const double3& dr) const

@@ -1898,6 +1898,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const ForceF
 
   archive << f.computePolarization;
   archive << f.omitInterPolarization;
+  archive << f.useEwaldGuestPolarization;
 
   archive << f.potentialEnergySurfaceType;
   archive << f.potentialEnergySurfaceOrigin;
@@ -1962,6 +1963,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ForceField& 
 
   archive >> f.computePolarization;
   archive >> f.omitInterPolarization;
+  f.useEwaldGuestPolarization = false;
+  if (versionNumber >= 2) archive >> f.useEwaldGuestPolarization;
 
   archive >> f.potentialEnergySurfaceType;
   archive >> f.potentialEnergySurfaceOrigin;
@@ -2003,6 +2006,7 @@ bool ForceField::operator==(const ForceField& other) const
       reciprocalCutOffSquared != other.reciprocalCutOffSquared ||
       // what else changes the energy: the polarization terms, the omitted interactions and the external field
       computePolarization != other.computePolarization || omitInterPolarization != other.omitInterPolarization ||
+      useEwaldGuestPolarization != other.useEwaldGuestPolarization ||
       omitInterInteractions != other.omitInterInteractions ||
       potentialEnergySurfaceType != other.potentialEnergySurfaceType ||
       potentialEnergySurfaceOrigin != other.potentialEnergySurfaceOrigin ||

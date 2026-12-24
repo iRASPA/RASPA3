@@ -415,6 +415,13 @@ void Component::readComponent(std::size_t componentId, const ForceField &forceFi
   // molecule is flexible or semi-flexible and its internal potentials are sampled during growth.
   rigid = partition.size() == 1;
 
+  bondDipoles = readBondDipoles(parsed_data, definedAtoms.size());
+  // Flexible templates can contain placeholder coordinates until growth builds the molecule.
+  if (rigid)
+    for (const auto& d : bondDipoles)
+      if ((definedAtoms[d.B].first.position - definedAtoms[d.A].first.position).length_squared() == 0.0)
+        throw std::runtime_error("Coincident BondDipoles endpoints");
+
   computeRigidProperties();
 
   reactiveSites = readReactiveSites(parsed_data);
@@ -2415,6 +2422,10 @@ std::string Component::printStatus(std::size_t componentId, const ForceField &fo
   std::print(stream, "    Critical pressure:     {} [{}]\n", criticalPressure, Units::unitOfPressureString);
   std::print(stream, "    Acentric factor:       {} [-]\n\n", acentricFactor);
 
+  for (const auto& d : bondDipoles)
+    std::print(stream, "    Bond dipole {} -> {}: {} [{}]\n", d.A, d.B, d.magnitude * Units::DebyeConversionFactor,
+               Units::unitOfDebyeString);
+
   if(swappable)
   {
     std::print(stream, "    Mol-fraction:                 {} [-]\n", molFraction);
@@ -2866,6 +2877,8 @@ nlohmann::json Component::jsonStatus() const
   status["swappable"] = swappable;
   status["mass"] = totalMass;
   status["n_atoms"] = atoms.size();
+  for (const auto& d : bondDipoles)
+    status["bondDipoles"].push_back({d.A, d.B, d.magnitude * Units::DebyeConversionFactor});
   status["cbmcStartingBead"] = startingBead;
   status["diagonalizedInertiaVector"] = inertiaVector;
   status["translationalDOF"] = translationalDegreesOfFreedom;
@@ -4644,6 +4657,7 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Compon
 
   archive << c.connectivityTable;
   archive << c.intraMolecularPotentials;
+  archive << c.bondDipoles;
   archive << c.intra14VanDerWaalsScaling;
   archive << c.intra14ChargeChargeScaling;
   archive << c.fragmentGraph;
@@ -4787,6 +4801,13 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, Component &c
 
   archive >> c.connectivityTable;
   archive >> c.intraMolecularPotentials;
+  c.bondDipoles.clear();
+  if (versionNumber >= 2)
+  {
+    archive >> c.bondDipoles;
+    for (const auto& bond : c.bondDipoles)
+      if (!bond.validFor(c.definedAtoms.size())) throw std::runtime_error("Invalid component BondDipoles in restart");
+  }
   archive >> c.intra14VanDerWaalsScaling;
   archive >> c.intra14ChargeChargeScaling;
   archive >> c.fragmentGraph;

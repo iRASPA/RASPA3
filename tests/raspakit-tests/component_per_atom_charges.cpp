@@ -6,6 +6,7 @@ import atom;
 import component;
 import forcefield;
 import json;
+import units;
 
 namespace
 {
@@ -108,4 +109,29 @@ TEST(component_per_atom_charges, rejects_non_numeric_charge_and_wrong_arity)
     "PseudoAtoms": [["C", [0.0, 0.0, 0.0], 0.1, 0.2]]
   })")),
                std::runtime_error);
+}
+
+TEST(BondDipoles, MoleculeDefinition)
+{
+  const ForceField ff = makeForceField();
+  auto definition = nlohmann::json::parse(R"({
+    "PseudoAtoms": [["C", [0,0,0]], ["C", [1,0,0]]],
+    "BondDipoles": [[1,0,1.85]]
+  })");
+  const auto c = readComponent(ff, definition);
+  ASSERT_EQ(c.bondDipoles.size(), 1uz);
+  EXPECT_EQ(c.bondDipoles[0].A, 1uz);
+  EXPECT_EQ(c.bondDipoles[0].B, 0uz);
+  EXPECT_DOUBLE_EQ(c.bondDipoles[0].magnitude, 1.85 / Units::DebyeConversionFactor);
+  auto extreme = definition;
+  extreme["BondDipoles"][0][2] = 1.e200;
+  EXPECT_THROW(readComponent(ff, extreme), std::runtime_error);
+  auto coincident = definition;
+  coincident["PseudoAtoms"][1][1] = {0, 0, 0};
+  EXPECT_THROW(readComponent(ff, coincident), std::runtime_error);
+  for (const int index : {-1, 1, 2})
+  {
+    definition["BondDipoles"][0][1] = index;
+    EXPECT_THROW(readComponent(ff, definition), std::runtime_error);
+  }
 }
