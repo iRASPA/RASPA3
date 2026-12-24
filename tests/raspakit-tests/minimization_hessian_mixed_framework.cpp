@@ -19,6 +19,7 @@ import system;
 import simulationbox;
 import generalized_hessian;
 import minimization_dof_layout;
+import minimization_cell_layout;
 import minimization_evaluate_derivatives;
 import normal_modes;
 import phonon_dynamical_matrix;
@@ -71,7 +72,7 @@ simd_quatd quatFromRotationVector(const double3& omega)
 // flexible single-site adsorbate close to the flexible end. The charged variant places a net -0.4 on
 // the framework balanced by a +0.4 adsorbate, so the mixed Ewald path (fixed-prefix stored structure
 // factor + live rigid/flexible sites + net-charge correction) is exercised.
-System makeMixedFrameworkSystem(bool charged)
+System makeMixedFrameworkSystem(bool charged, bool periodic = false)
 {
   ForceField forceField(
       {{"C", true, 12.0, 0.0, 0.0, 6, true}, {"M", false, 16.0, 0.0, 0.0, 8, false}}, {{80.0, 3.0}, {60.0, 2.5}},
@@ -91,6 +92,13 @@ System makeMixedFrameworkSystem(bool charged)
                           frameworkAtom({8.2 / 14.0, 7.3 / 14.0, 7.0 / 14.0}, charges[3], typeC),
                           frameworkAtom({9.6 / 14.0, 7.0 / 14.0, 7.0 / 14.0}, charges[4], typeC),
                           frameworkAtom({11.0 / 14.0, 7.2 / 14.0, 7.0 / 14.0}, charges[5], typeC)};
+  // Move the rigid-flexible junction across a periodic face.
+  if (periodic)
+    for (auto& atom : atoms)
+    {
+      atom.position.x -= 8.9 / 14.0;
+      if (atom.position.x < 0.0) atom.position.x += 1.0;
+    }
   Framework framework(forceField, "mixed-chain", box, 1, atoms, atoms, int3(1, 1, 1));
 
   TemporaryFile definition("raspa3-mixed-framework-hessian.json",
@@ -119,7 +127,7 @@ System makeMixedFrameworkSystem(bool charged)
   molecule.rigid = false;
 
   System system(forceField, box, false, 300.0, 1.0e4, 1.0, {framework}, {molecule}, {}, {1}, 5);
-  system.spanOfMoleculeAtoms()[0].position = double3(11.6, 9.8, 7.6);
+  system.spanOfMoleculeAtoms()[0].position = double3(periodic ? 2.7 : 11.6, 9.8, 7.6);
   return system;
 }
 
@@ -354,6 +362,75 @@ TEST(minimization_hessian_mixed_framework, ewald_generalized_hessian_matches_fin
   expectHessianMatchesFiniteDifference(system, 1.0e-4, 1.0e-5, 1.2e-3);
 }
 
+TEST(BondDipoles, PolarizedMixedFrameworkHessian)
+{
+  System system = makeMixedFrameworkSystem(true);
+  system.framework->setBondDipoles({{0, 1, -0.08}, {1, 2, 0.06}, {3, 4, 0.09}});
+  system.forceField.computePolarization = true;
+  system.forceField.useEwaldRealSpaceTable = false;
+  for (auto& type : system.forceField.pseudoAtoms) type.polarizability = 0.8;
+  system.precomputeTotalRigidEnergy();
+  EXPECT_LT(system.computeTotalEnergies().polarization, -1.e-6);
+  expectHessianMatchesFiniteDifference(system, 1.0e-4, 1.0e-5, 1.2e-3);
+}
+
+TEST(BondDipoles, MixedFrameworkPeriodicStrain)
+{
+  System system = makeMixedFrameworkSystem(true, true);
+  system.framework->setBondDipoles({{0, 1, -0.08}, {1, 2, 0.06}, {3, 4, 0.09}});
+  system.cellMinimizationType = CellMinimizationType::Regular;
+  system.pressure = 0.0;
+  auto& ff = system.forceField;
+  ff.useEwaldRealSpaceTable = false;
+  ff.automaticEwald = false;
+  ff.EwaldAlpha = 0.35;
+  ff.numberOfWaveVectors = int3(4, 4, 4);
+  ff.reciprocalCutOffSquared = 100.0;
+  ff.reciprocalIntegerCutOffSquared = 16;
+  const auto layout = buildMinimizationDofLayout(system.moleculeData, system.components,
+                                                 system.spanOfFrameworkAtoms().size(), 6, &*system.framework);
+  const auto first = *layout.cellDof(0);
+  GeneralizedHessian hessian(layout.numDofs(), 1);
+  std::vector<double> gradient(layout.numDofs());
+  DerivativeCapabilities capabilities{.energy = true, .gradient = true, .hessianPositionPosition = true,
+                                      .hessianPositionStrain = true, .hessianStrainStrain = true};
+  DerivativeResults results{.gradient = gradient, .hessian = hessian};
+  evaluateDerivatives(system, layout, capabilities, results);
+  const auto energy = [&](std::size_t cell, double strain, std::size_t row, double step)
+  {
+    auto copy = system;
+    std::vector<double> delta(layout.numDofs());
+    delta[cell] = strain;
+    delta[row] += step;
+    applyGeneralizedDisplacement(copy, layout, delta);
+    return copy.computeTotalEnergies().potentialEnergy();
+  };
+  constexpr double h = 1.e-4;
+  EXPECT_NEAR(results.energy, energy(first, 0, 0, 0), 1.e-7);
+  for (std::size_t cell = first; cell < layout.numDofs(); ++cell)
+  {
+    for (std::size_t i = 0; i <= cell; ++i)
+    {
+      const auto difference = [&](double d)
+      {
+        return (energy(cell, d, i, d) + energy(cell, -d, i, -d) - energy(cell, d, i, -d) -
+                energy(cell, -d, i, d)) / (4 * d * d);
+      };
+      const double numerical = (4 * difference(h) - difference(2 * h)) / 3;
+      EXPECT_NEAR(hessian(i, cell), numerical, 2.e-3 + 2.e-5 * std::abs(numerical)) << i << " " << cell;
+    }
+  }
+  // An isotropic dilation is the sum of the three diagonal log strains.
+  const std::array diagonal{first, first + 3, first + 5};
+  double second{};
+  for (auto i : diagonal)
+    for (auto j : diagonal) second += hessian(i, j);
+  EXPECT_NEAR(hessian.strainStrain()[0], second, 1.e-7);
+  for (std::size_t i = 0; i < first; ++i)
+    EXPECT_NEAR(hessian.positionStrain()[i], hessian(i, first) + hessian(i, first + 3) + hessian(i, first + 5),
+                1.e-7) << i;
+}
+
 TEST(minimization_hessian_mixed_framework, phonon_gamma_matches_normal_modes)
 {
   System system = makeMixedFrameworkSystem(false);
@@ -410,6 +487,38 @@ TEST(minimization_hessian_mixed_framework, phonon_gamma_matches_normal_modes_cha
   {
     EXPECT_NEAR(dispersion[0].eigenvalues[mode], modes.eigenvalues[mode], 1e-6 * scale + 1e-10) << "mode=" << mode;
   }
+}
+
+TEST(BondDipoles, MixedFixedDipoleGammaMatchesRigidCurvature)
+{
+  const auto original = makeMixedFrameworkSystem(true);
+  auto ff = original.forceField;
+  const auto type = *ff.findPseudoAtom("C");
+  const SimulationBox box(14.0, 14.0, 14.0);
+  const std::vector<Atom> atoms{frameworkAtom({0.18, 0.30, 0.32}, 0.2, type),
+                                frameworkAtom({0.39, 0.30, 0.33}, -0.2, type),
+                                frameworkAtom({0.45, 0.56, 0.34}, -0.2, type),
+                                frameworkAtom({0.54, 0.58, 0.37}, 0.1, type),
+                                frameworkAtom({0.61, 0.53, 0.42}, 0.1, type)};
+  Framework host(ff, "fixed-dipole", box, 1, atoms, atoms, int3(1, 1, 1));
+  TemporaryFile definition("mixed-fixed-dipole.json", R"({
+    "Type":"Flexible", "Groups":[{"Type":"Fixed","Atoms":[0]}, {"Type":"Fixed","Atoms":[1]},
+                                {"Type":"Rigid","Atoms":[2,3,4]}],
+    "BondDipoles":[[0,1,1.3]]
+  })");
+  host.readFrameworkDefinition(ff, definition.path.string());
+  ASSERT_EQ(host.bondDipoles.size(), 1uz);
+  ASSERT_TRUE(host.isInsideFixedOrRigidGroup(std::array<std::size_t, 2>{0, 1}));
+  System system(ff, box, false, 300.0, 1.0e4, 1.0, {host}, {}, {}, {}, 5);
+  system.precomputeTotalRigidEnergy();
+  const auto modes = computeNormalModes(system);
+  const auto path = computePhononDispersion(system, std::array<double3, 1>{{{}}});
+  ASSERT_EQ(path.size(), 1uz);
+  ASSERT_EQ(path[0].eigenvalues.size(), modes.eigenvalues.size());
+  ASSERT_GT(modes.numberOfModes, 0uz);
+  for (std::size_t mode = 0; mode < modes.numberOfModes; ++mode)
+    EXPECT_NEAR(path[0].eigenvalues[mode], modes.eigenvalues[mode],
+                1.e-6 * std::max(1.0, std::abs(modes.eigenvalues[mode]))) << mode;
 }
 
 TEST(minimization_hessian_mixed_framework, writes_normal_mode_movies)
@@ -520,6 +629,27 @@ TEST(minimization_hessian_mixed_framework, framework_intramolecular_strain_gradi
 // The molecular pressure of a framework with a Rigid group is the derivative of the total energy under the molecular
 // strain. The group scales through its center of mass, so every force on its atoms enters the center-of-mass virial,
 // including the real-space forces of the adsorbate.
+TEST(BondDipoles, PolarizedMixedFrameworkPressure)
+{
+  System system = makeMixedFrameworkSystem(true);
+  system.framework->setBondDipoles({{0, 1, -0.08}, {1, 2, 0.06}, {3, 4, 0.09}});
+  system.forceField.computePolarization = true;
+  system.forceField.useEwaldRealSpaceTable = false;
+  for (auto& type : system.forceField.pseudoAtoms) type.polarizability = 0.8;
+  system.precomputeTotalRigidEnergy();
+  const auto base = captureBaseState(system);
+  const auto pressure = system.computeMolecularPressure();
+  EXPECT_NEAR(pressure.first.totalEnergy.energy, system.computeTotalEnergies().potentialEnergy(), 1.e-7);
+  const auto energy = [&](double scale)
+  {
+    auto copy = scaledMixedSystem(system, base, scale);
+    return copy.computeTotalEnergies().potentialEnergy();
+  };
+  constexpr double h = 1.e-5;
+  const auto derivative = (energy(1.0 + h) - energy(1.0 - h)) / (2 * h);
+  EXPECT_NEAR(-pressure.second.trace(), derivative, 1.e-5 * std::max(1.0, std::abs(derivative)));
+}
+
 TEST(minimization_hessian_mixed_framework, molecular_pressure_matches_finite_difference_with_rigid_group)
 {
   for (const bool charged : {false, true})

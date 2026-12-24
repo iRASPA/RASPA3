@@ -14,7 +14,12 @@ import molecule;
 import component;
 import forcefield;
 import framework;
+import framework_pairs;
 import interactions_ewald;
+import interactions_bond_dipole;
+import interactions_hessian_bond_dipole;
+import running_energy;
+import minimization_cell_layout;
 import simulationbox;
 import connectivity_table;
 import intra_molecular_potentials;
@@ -112,30 +117,7 @@ void addFrameworkIntramolecular(const System& system, ForceConstants& forceConst
 
   const auto& potentials = framework.intraMolecularPotentials;
   const auto& images = framework.intraMolecularImageShifts;
-  // a pair at its minimum image follows the atoms (a replicated list is evaluated as listed)
-  const std::vector<std::array<int3, 2>> vanDerWaalsImages = framework.nonBondedPairImages(false, box, atoms);
-  const std::vector<std::array<int3, 2>> coulombImages = framework.nonBondedPairImages(true, box, atoms);
 
-  // 1-2/1-3 exclusions and 1-4 scaled pairs, reconstructed from the connectivity table exactly as in
-  // the analytic framework-intra Hessian.
-  std::set<std::array<std::size_t, 2>> pairs12And13;
-  std::set<std::array<std::size_t, 2>> pairs14;
-  if (!framework.connectivityTable.table.empty())
-  {
-    for (const std::array<std::size_t, 2>& bond : framework.connectivityTable.findAllBonds())
-    {
-      pairs12And13.insert({std::min(bond[0], bond[1]), std::max(bond[0], bond[1])});
-    }
-    for (const std::array<std::size_t, 3>& bend : framework.connectivityTable.findAllBends())
-    {
-      pairs12And13.insert({std::min(bend[0], bend[2]), std::max(bend[0], bend[2])});
-    }
-    for (const std::array<std::size_t, 4>& torsion : framework.connectivityTable.findAllTorsions())
-    {
-      const std::array<std::size_t, 2> pair{std::min(torsion[0], torsion[3]), std::max(torsion[0], torsion[3])};
-      if (!pairs12And13.contains(pair)) pairs14.insert(pair);
-    }
-  }
 
   const auto distributeRadial = [&](std::size_t A, std::size_t B, const std::array<int3, 2>& shifts, double f1,
                                     double f2, const double3& dr)
@@ -191,68 +173,13 @@ void addFrameworkIntramolecular(const System& system, ForceConstants& forceConst
   distributeTorsions(potentials.torsions, images.torsions);
   distributeTorsions(potentials.improperTorsions, images.improperTorsions);
 
-  for (std::size_t index = 0; index < potentials.vanDerWaals.size(); ++index)
-  {
-    const VanDerWaalsPotential& potential = potentials.vanDerWaals[index];
-    const std::size_t A = potential.identifiers[0];
-    const std::size_t B = potential.identifiers[1];
-    const double3 dr =
-        shiftedPosition(A, vanDerWaalsImages[index][0]) - shiftedPosition(B, vanDerWaalsImages[index][1]);
-    const double rr = double3::dot(dr, dr);
-    // the 1-4 pair (at its bonded, minimum image; whatever its scaling) takes the 1-4 parameters of the force field,
-    // and like every pair (and the 1-4 pairs of a molecule) it ends at the cutoff
-    bool is14 = pairs14.contains({std::min(A, B), std::max(A, B)});
-    if (is14)
-    {
-      const double3 minimumImage = box.applyPeriodicBoundaryConditions(dr);
-      is14 = rr <= double3::dot(minimumImage, minimumImage) * (1.0 + 1.0e-10);
-    }
-    if (rr < forceField.cutOffFrameworkVDW * forceField.cutOffFrameworkVDW)
-    {
-      const Potentials::PairDerivatives<2> factors = Potentials::potentialVDW<2>(
-          forceField.pair(static_cast<std::size_t>(atoms[A].type), static_cast<std::size_t>(atoms[B].type), is14), 1.0,
-          1.0, rr);
-      distributeRadial(A, B, vanDerWaalsImages[index], potential.scaling * factors.firstDerivativeFactor,
-                       potential.scaling * factors.secondDerivativeFactor, dr);
-    }
-  }
-
-  if (forceField.useCharge)
-  {
-    for (std::size_t index = 0; index < potentials.coulombs.size(); ++index)
-    {
-      const CoulombPotential& potential = potentials.coulombs[index];
-      const std::size_t A = potential.identifiers[0];
-      const std::size_t B = potential.identifiers[1];
-      const double3 dr = shiftedPosition(A, coulombImages[index][0]) - shiftedPosition(B, coulombImages[index][1]);
-      const double rr = double3::dot(dr, dr);
-      // The scaled 1-4 pair as the energy, the gradient and the Gamma-point Hessian have it
-      // (computeFrameworkIntraMolecularHessian): at its bonded image only when that is the minimum image, and
-      // through 'frameworkScaledPairCoulomb' (the charge method inside the cutoff, the compensation of the unscaled
-      // reciprocal-space weight beyond it). The bare, untruncated s q_A q_B / r that stood here made the force
-      // constants folded to Gamma disagree with the Hessian the structure was minimized with.
-      bool scaled14 = potential.scaling != 1.0 && pairs14.contains({std::min(A, B), std::max(A, B)});
-      if (scaled14)
+  Interactions::forEachFrameworkPair<2>(
+      forceField, framework, box, atoms,
+      [&](const auto& pair, const auto& factor, double scale, bool)
       {
-        const double3 minimumImage = box.applyPeriodicBoundaryConditions(dr);
-        scaled14 = rr <= double3::dot(minimumImage, minimumImage) * (1.0 + 1.0e-10);
-      }
-      if (scaled14)
-      {
-        const Potentials::PairDerivatives<2> factors = Potentials::frameworkScaledPairCoulomb<2>(
-            forceField, potential.scaling, std::sqrt(rr), potential.chargeA, potential.chargeB);
-        distributeRadial(A, B, coulombImages[index], factors.firstDerivativeFactor, factors.secondDerivativeFactor, dr);
-      }
-      else if (rr < forceField.cutOffCoulomb * forceField.cutOffCoulomb)
-      {
-        const double r = std::sqrt(rr);
-        const Potentials::PairDerivatives<2> factors =
-            Potentials::potentialCoulomb<2>(forceField, 1.0, 1.0, r, potential.chargeA, potential.chargeB);
-        distributeRadial(A, B, coulombImages[index], potential.scaling * factors.firstDerivativeFactor,
-                         potential.scaling * factors.secondDerivativeFactor, dr);
-      }
-    }
-  }
+        distributeRadial(pair.a, pair.b, pair.images, scale * factor.firstDerivativeFactor,
+                         scale * factor.secondDerivativeFactor, pair.dr);
+      });
 }
 
 // Molecule intramolecular terms (bonds, bends, urey-bradley, torsions, cross terms and the non-excluded
@@ -468,9 +395,8 @@ void addFrameworkEwaldExclusion(const System& system, ForceConstants& forceConst
   const SimulationBox& box = system.simulationBox;
   const std::span<const Atom> frameworkAtoms = system.spanOfFrameworkAtoms();
   const double alpha = forceField.EwaldAlpha;
-  const double alphaSquared = alpha * alpha;
 
-  for (const std::array<std::size_t, 2>& pair : Interactions::frameworkExcludedChargePairs(*system.framework))
+  for (const auto& pair : Interactions::frameworkChargePairs(*system.framework))
   {
     const std::size_t i = pair[0];
     const std::size_t j = pair[1];
@@ -517,9 +443,14 @@ ForceConstants::ForceConstants(std::size_t numberOfAtoms)
 {
 }
 
+std::span<double> ForceConstants::image(int3 latticeVector)
+{
+  return _blocks.try_emplace(latticeVector, _dimension * _dimension, 0.0).first->second;
+}
+
 void ForceConstants::addBlock(std::size_t i, std::size_t j, int3 latticeVector, const std::array<double, 9>& block)
 {
-  std::vector<double>& matrix = _blocks.try_emplace(latticeVector, _dimension * _dimension, 0.0).first->second;
+  auto matrix = image(latticeVector);
   for (std::size_t row = 0; row < 3; ++row)
   {
     for (std::size_t column = 0; column < 3; ++column)
@@ -535,7 +466,7 @@ void ForceConstants::addToImage(int3 latticeVector, std::span<const double> matr
   {
     throw std::runtime_error("ForceConstants::addToImage: matrix extent does not match the force-constant dimension");
   }
-  std::vector<double>& block = _blocks.try_emplace(latticeVector, _dimension * _dimension, 0.0).first->second;
+  auto block = image(latticeVector);
   for (std::size_t index = 0; index < block.size(); ++index) block[index] += matrix[index];
 }
 
@@ -660,11 +591,51 @@ ForceConstants computeRealSpaceForceConstants(const System& system)
   // is nothing to remove, as in Interactions::computeEwaldFourierHessian.
   if (!omitInter) addMoleculeEwaldExclusion(system, forceConstants, numberOfFrameworkSites);
 
+  if (system.hasBondDipoles() && system.forceField.usesEwaldFourier())
+  {
+    namespace BD = Interactions::BondDipoles;
+    namespace DH = Interactions::DipoleHessian;
+    auto metadata = DH::cartesianMetadata(system.moleculeData, moleculeAtoms.size());
+    std::vector<DH::EwaldSite> hostMetadata(numberOfFrameworkSites);
+    for (auto& site : metadata) *site.positionBase += 3 * numberOfFrameworkSites;
+    for (std::size_t i = 0; i < numberOfFrameworkSites; ++i) hostMetadata[i].positionBase = 3 * i;
+    const std::size_t n = forceConstants.dimension();
+    std::vector<BD::Site> bonds;
+    BD::append(bonds, system.components, moleculeAtoms);
+    const auto guests = DH::buildSites(bonds, false, moleculeAtoms, metadata, {}, n);
+    const auto hosts =
+        system.framework ? DH::buildSites(system.framework->bondDipoles, true, {}, {}, {}, n) : std::vector<DH::Site>{};
+    const auto mobile = flexibleFramework ? BD::mobileSites(*system.framework, system.simulationBox, frameworkAtoms)
+                                          : std::vector<BD::Site>{};
+    const auto live = DH::buildSites(mobile, false, frameworkAtoms, hostMetadata, {}, n, false, true);
+    RunningEnergy energy{};
+    DH::forEachPair({}, n, energy, system.forceField, system.simulationBox, guests, hosts, moleculeAtoms,
+                    frameworkAtoms, metadata, true,
+                    [&](const auto& i, const auto& j, const auto& u, double3 dr)
+                    {
+                      const auto& box = system.simulationBox;
+                      const auto image = latticeVectorFromImage(box, i.r - j.r, dr);
+                      const auto left = latticeVectorFromImage(box, i.imageShift, {});
+                      const auto right = latticeVectorFromImage(box, j.imageShift, {});
+                      const auto cell = [&](std::size_t dof, bool second)
+                      {
+                        if (second) return dof / 3 == j.b ? image + right : image;
+                        return dof / 3 == i.b ? left : int3{};
+                      };
+                      DH::projectPair({}, n, i, j, u, dr,
+                          [&](std::size_t row, std::size_t col, bool rowRight, bool colRight, double value)
+                          {
+                            const auto relative = cell(col, colRight) - cell(row, rowRight);
+                            forceConstants.image(relative)[row * n + col] += value;
+                          });
+                    }, live, hostMetadata);
+  }
+
   // Polarization (non-self-consistent induced-dipole) Hessian, resolved by periodic image so the Bloch
   // phase is applied per lattice vector. The real-space field-gradient blocks connecting a home-cell
   // field point to a source in image R are recorded against R (many-body Term A three-center blocks land
-  // at R_C - R_B); the reciprocal-space (fixed framework) contribution is an on-site R = 0 term that is
-  // k-independent. Summing over R reproduces the folded Gamma-point Hessian.
+  // at R_C - R_B). For mobile sources, ReciprocalPhonons combines the shifted reciprocal field
+  // with the real-space columns before forming the outer product.
   if (system.forceField.computePolarization)
   {
     std::vector<std::uint8_t> movable(frameworkAtoms.size() + moleculeAtoms.size(), 0);
@@ -674,8 +645,10 @@ ForceConstants computeRealSpaceForceConstants(const System& system)
     }
     for (std::size_t atom = 0; atom < moleculeAtoms.size(); ++atom) movable[frameworkAtoms.size() + atom] = 1;
 
-    const Interactions::PolarizationDerivatives derivatives =
-        Interactions::computePolarizationDerivatives(system, movable);
+    const bool split = system.hasBondDipoles() &&
+                       (system.forceField.useEwaldGuestPolarization || (system.framework && system.framework->hasMobileAtoms()));
+    auto derivatives = Interactions::computePolarizationDerivatives(system, movable, {}, true, false, split);
+    forceConstants.polarizationProbes = std::move(derivatives.probes);
 
     const auto siteOfGlobal = [&](std::size_t global) -> std::size_t
     {

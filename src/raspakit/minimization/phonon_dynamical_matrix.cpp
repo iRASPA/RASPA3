@@ -3,6 +3,7 @@ module;
 module phonon_dynamical_matrix;
 
 import std;
+import interactions_reciprocal_gram;
 
 import finite_value;
 
@@ -30,6 +31,9 @@ import minimization_dof_layout;
 import minimization_rigid_kinematics;
 import minimization_mass_metric;
 import minimization_evaluate_derivatives;
+import interactions_bond_dipole;
+import interactions_hessian_bond_dipole;
+import interactions_polarization_derivatives;
 
 namespace
 {
@@ -174,199 +178,271 @@ std::vector<ChargedSite> gatherStaticFrameworkCharges(const System& system)
   return staticCharges;
 }
 
-/**
- * Unweighted Cartesian reciprocal-space Ewald dynamical matrix D_recip(k), dimension 3 * (number of
- * charged sites), in force-constant site order (flexible framework atoms first, then molecule atoms). No
- * mass weighting is applied: the flexible path multiplies by M^{-1/2} afterwards, while the rigid
- * (generalized) path adds this matrix to the Cartesian force constants and projects it onto the
- * center-of-mass/orientation coordinates before mass weighting with the generalized metric. Returns an
- * empty vector when electrostatics or the Fourier sum are disabled.
- */
-std::vector<std::complex<double>> ewaldReciprocalCartesianMatrix(const System& system, double3 kFractional)
+namespace DH = Interactions::DipoleHessian;
+namespace BD = Interactions::BondDipoles;
+
+// The equilibrium sum Re[S*(G) d²S(G)] is independent of k. Build it once
+// and share it read-only across the path. A dipole couples *both* endpoints
+// even in this term, so a per-atom diagonal is insufficient.
+struct ReciprocalPhonons
 {
-  const ForceField& forceField = system.forceField;
-  if (!forceField.useCharge || !forceField.usesEwaldFourier()) return {};
+  using Complex = std::complex<double>;
+  const System& system;
+  std::vector<ChargedSite> sites;
+  std::vector<DH::Site> dipoles;
+  std::vector<Interactions::PolarizationProbe> ownedProbes;
+  std::span<const Interactions::PolarizationProbe> probes;
+  // Store only the local 3x3 and 6x6 blocks, linear in the number of sites.
+  std::vector<std::array<double, 9>> chargeCurvature;
+  std::vector<std::array<double, 36>> dipoleCurvature;
 
-  const std::vector<ChargedSite> sites = gatherReciprocalSites(system);
-  const std::size_t numberOfAtoms = sites.size();
-  const std::size_t dimension = 3 * numberOfAtoms;
-  std::vector<std::complex<double>> matrix(dimension * dimension, std::complex<double>{});
-  const std::vector<ChargedSite> staticCharges = gatherStaticFrameworkCharges(system);
-
-  // 'omitInterInteractions': the reciprocal energy keeps only the cross term of the molecules with the static
-  // framework charges, 2 Re[S_framework^* S_molecules], as Interactions::computeEwaldFourierHessian does: no pair
-  // term among the sites and a self term from the static charges alone. A mobile framework is refused there too.
-  const bool omitInter = forceField.omitInterInteractions;
-  if (omitInter && system.framework.has_value() && !system.framework->rigid)
+  // Apply both cutoffs to the shifted indices, preserving D(k+b) = D(k).
+  // The G = 0 term at nonzero k gives the long-wavelength macroscopic field.
+  template <typename Visit>
+  void waves(double3 k, Visit visit) const
   {
-    throw std::runtime_error(
-        "ewaldReciprocalCartesianMatrix: 'omitInterInteractions' is not supported with a flexible framework\n");
+    const auto& ff = system.forceField;
+    const auto& box = system.simulationBox;
+    const auto& inv = box.inverseCell;
+    const double3 a(inv.ax, inv.bx, inv.cx), b(inv.ay, inv.by, inv.cy), c(inv.az, inv.bz, inv.cz);
+    constexpr double twoPi = 2.0 * std::numbers::pi;
+    const double prefactor = 2.0 * Units::CoulombicConversionFactor * twoPi / box.volume;
+    const double alphaSquared = ff.EwaldAlpha * ff.EwaldAlpha;
+    const double limit = static_cast<double>(ff.reciprocalIntegerCutOffSquared) * (1.0 + 1.e-12);
+    const auto maximum = ff.numberOfWaveVectors;
+    const auto first = [](int m, double shift) { return static_cast<int>(std::ceil(-m - shift)); };
+    const auto last = [](int m, double shift) { return static_cast<int>(std::floor(m - shift)); };
+    for (int x = first(maximum.x, k.x); x <= last(maximum.x, k.x); ++x)
+      for (int y = first(maximum.y, k.y); y <= last(maximum.y, k.y); ++y)
+        for (int z = first(maximum.z, k.z); z <= last(maximum.z, k.z); ++z)
+        {
+          const double3 index(x + k.x, y + k.y, z + k.z);
+          const double norm = index.length_squared();
+          if (norm < 1.e-24 || norm > limit) continue;
+          const double3 q = twoPi * (index.x * a + index.y * b + index.z * c);
+          const double qq = q.length_squared();
+          if (!(qq > 0.0) || qq >= ff.reciprocalCutOffSquared) continue;
+          visit(q, prefactor * std::exp(-0.25 * qq / alphaSquared) / qq);
+        }
   }
 
-  const SimulationBox& simulationBox = system.simulationBox;
-  const double alpha = forceField.EwaldAlpha;
-  const double alphaSquared = alpha * alpha;
-  const double reciprocalCutOffSquared = forceField.reciprocalCutOffSquared;
-  const std::size_t reciprocalIntegerCutOffSquared = forceField.reciprocalIntegerCutOffSquared;
-
-  // Reciprocal-lattice basis (rows of the inverse cell), matching computeEwaldFourierHessian.
-  const double3x3 inverseCell = simulationBox.inverseCell;
-  const double3 aStar(inverseCell.ax, inverseCell.bx, inverseCell.cx);
-  const double3 bStar(inverseCell.ay, inverseCell.by, inverseCell.cy);
-  const double3 cStar(inverseCell.az, inverseCell.bz, inverseCell.cz);
-
-  constexpr double twoPi = 2.0 * std::numbers::pi;
-  // Full-space (both +/- G) Hessian coefficient per wave vector: 2 * (2 pi C / V) exp(-|q|^2/4a^2)/|q|^2.
-  // The leading 2 is the factor arising from the two complex-conjugate terms of d^2|S|^2.
-  const double coefficientPrefactor = 2.0 * Units::CoulombicConversionFactor * (twoPi / simulationBox.volume);
-
-  const double3 kCartesian = twoPi * (kFractional.x * aStar + kFractional.y * bStar + kFractional.z * cStar);
-
-  const int kxMax = static_cast<int>(forceField.numberOfWaveVectors.x);
-  const int kyMax = static_cast<int>(forceField.numberOfWaveVectors.y);
-  const int kzMax = static_cast<int>(forceField.numberOfWaveVectors.z);
-
-  std::vector<std::complex<double>> phase(numberOfAtoms);                    // e_a = q_a exp(i q . r_a)
-  std::vector<double3> selfDiagonal(numberOfAtoms, double3(0.0, 0.0, 0.0));  // diag(G_a G_a) contributions
-  std::vector<double> selfDiagonalXY(numberOfAtoms, 0.0);                    // off-diagonal xy/xz/yz
-  std::vector<double> selfDiagonalXZ(numberOfAtoms, 0.0);
-  std::vector<double> selfDiagonalYZ(numberOfAtoms, 0.0);
-
-  // Loop the full reciprocal lattice; +G and -G partners keep D(0) real and give the acoustic sum rule.
-  for (int kx = -kxMax; kx <= kxMax; ++kx)
+  explicit ReciprocalPhonons(const System& input, const ForceConstants* real = nullptr) : system(input)
   {
-    for (int ky = -kyMax; ky <= kyMax; ++ky)
+    const auto& ff = system.forceField;
+    if (!ff.useCharge || !ff.usesEwaldFourier()) return;
+    if (system.framework && !system.framework->rigid && ff.omitInterInteractions)
+      throw std::runtime_error("Phonons with omitInterInteractions require a rigid framework or box");
+
+    sites = gatherReciprocalSites(system);
+    if (sites.empty()) return;
+    const auto fixed = gatherStaticFrameworkCharges(system);
+    const std::size_t n = 3 * sites.size();
+    chargeCurvature.resize(sites.size());
+    if (BD::enabled(system.components))
     {
-      for (int kz = -kzMax; kz <= kzMax; ++kz)
+      std::vector<BD::Site> bonds;
+      const auto atoms = system.spanOfMoleculeAtoms();
+      BD::append(bonds, system.components, atoms);
+      auto metadata = DH::cartesianMetadata(system.moleculeData, atoms.size());
+      for (auto& site : metadata) *site.positionBase += 3 * (sites.size() - atoms.size());
+      dipoles = DH::buildSites(bonds, false, atoms, metadata, {}, n);
+    }
+    if (system.framework && !system.framework->mobileBondDipoles.empty())
+    {
+      const auto host = system.spanOfFrameworkAtoms();
+      const auto bonds = BD::mobileSites(*system.framework, system.simulationBox, host);
+      std::vector<DH::EwaldSite> metadata(host.size());
+      for (std::size_t i = 0; i < host.size(); ++i) metadata[i].positionBase = 3 * i;
+      auto live = DH::buildSites(bonds, false, host, metadata, {}, n, false, true);
+      dipoles.insert(dipoles.end(), std::make_move_iterator(live.begin()), std::make_move_iterator(live.end()));
+    }
+    if (ff.computePolarization && system.hasBondDipoles() &&
+        (ff.useEwaldGuestPolarization || (system.framework && system.framework->hasMobileAtoms())))
+    {
+      if (real)
+        probes = real->polarizationProbes;
+      else
       {
-        const std::size_t integerSquared = static_cast<std::size_t>(kx * kx + ky * ky + kz * kz);
-        if (integerSquared > reciprocalIntegerCutOffSquared)
-        {
-          continue;
-        }
-
-        const double3 gVector = twoPi * (static_cast<double>(kx) * aStar + static_cast<double>(ky) * bStar +
-                                         static_cast<double>(kz) * cStar);
-
-        // --- Self term (uses G at k = 0); its G-set matches the Fourier sum, keeping the sum rule exact.
-        // (G = 0 has no self term. It does have a pair term off Gamma, where q = k is no longer nought: the
-        // macroscopic-field term, which is what splits the longitudinal from the transverse optical branches.
-        // Skipped with the self term, as it was, D(k) of a charged system was without it at every k.)
-        const double gSquared = double3::dot(gVector, gVector);
-        if (integerSquared != 0uz && gSquared < reciprocalCutOffSquared)
-        {
-          const double weight = coefficientPrefactor * std::exp(-0.25 * gSquared / alphaSquared) / gSquared;
-          std::complex<double> structureFactor(0.0, 0.0);
-          for (std::size_t site = 0; site < numberOfAtoms && !omitInter; ++site)
-          {
-            const double argument = double3::dot(gVector, sites[site].position);
-            structureFactor += sites[site].charge * std::polar(1.0, argument);
-          }
-          // Rigid-framework charges are fixed but still shift every molecule self term.
-          for (const ChargedSite& fixedCharge : staticCharges)
-          {
-            const double argument = double3::dot(gVector, fixedCharge.position);
-            structureFactor += fixedCharge.charge * std::polar(1.0, argument);
-          }
-          for (std::size_t site = 0; site < numberOfAtoms; ++site)
-          {
-            const double argument = double3::dot(gVector, sites[site].position);
-            const std::complex<double> conjugatePhase = std::polar(1.0, -argument);
-            // sum_l q_l cos(G.(r_site - r_l)) = Re[exp(-iG.r_site) S(G)].
-            const double neighbourSum = (conjugatePhase * structureFactor).real();
-            const double scalar = weight * sites[site].charge * neighbourSum;
-            selfDiagonal[site].x -= scalar * gVector.x * gVector.x;
-            selfDiagonal[site].y -= scalar * gVector.y * gVector.y;
-            selfDiagonal[site].z -= scalar * gVector.z * gVector.z;
-            selfDiagonalXY[site] -= scalar * gVector.x * gVector.y;
-            selfDiagonalXZ[site] -= scalar * gVector.x * gVector.z;
-            selfDiagonalYZ[site] -= scalar * gVector.y * gVector.z;
-          }
-        }
-
+        std::vector<std::uint8_t> movable(system.spanOfFrameworkAtoms().size() + system.spanOfMoleculeAtoms().size());
+        std::fill_n(movable.rbegin(), sites.size(), 1);
+        ownedProbes = Interactions::computePolarizationDerivatives(system, movable, {}, true, false, true).probes;
+        probes = ownedProbes;
       }
     }
-  }
-
-
-  // The pair term, over q = k + G. Its set of wave vectors is that of the Fourier sum taken in q, not in G: the
-  // bounds of the sum centred on Gamma (|n_i| <= n_max,i, n^2 <= the integer cut-off, |G| below the cut-off) are
-  // applied to the indices n + k of q. Applied to G, they left out the shells of q the sum admits on the far side
-  // of k and kept those beyond it on the near side, so that D(k + b) was not D(k) and the two directions +q and -q
-  // differed at a zone boundary (most on a mesh or a path that is not folded into the first zone). At k = 0 the
-  // set is that of the self term, as the acoustic sum rule needs.
-  const double integerCutOff = static_cast<double>(reciprocalIntegerCutOffSquared);
-  const auto firstIndex = [](int maximum, double shift) { return static_cast<int>(std::ceil(-maximum - shift)); };
-  const auto lastIndex = [](int maximum, double shift) { return static_cast<int>(std::floor(maximum - shift)); };
-  for (int kx = firstIndex(kxMax, kFractional.x); !omitInter && kx <= lastIndex(kxMax, kFractional.x); ++kx)
-  {
-    for (int ky = firstIndex(kyMax, kFractional.y); ky <= lastIndex(kyMax, kFractional.y); ++ky)
-    {
-      for (int kz = firstIndex(kzMax, kFractional.z); kz <= lastIndex(kzMax, kFractional.z); ++kz)
-      {
-        const double nx = static_cast<double>(kx) + kFractional.x;
-        const double ny = static_cast<double>(ky) + kFractional.y;
-        const double nz = static_cast<double>(kz) + kFractional.z;
-        // (a relative margin: an index sum that is the integer cut-off itself at Gamma stays in)
-        if (nx * nx + ny * ny + nz * nz > integerCutOff * (1.0 + 1.0e-12))
-        {
-          continue;
-        }
-
-        const double3 gVector = twoPi * (static_cast<double>(kx) * aStar + static_cast<double>(ky) * bStar +
-                                         static_cast<double>(kz) * cStar);
-        const double3 qVector = kCartesian + gVector;
-        const double qSquared = double3::dot(qVector, qVector);
-        // q = 0 (Gamma, or k on a reciprocal lattice vector) has no term. Asked of the indices, within rounding:
-        // the term of a small k is of order one, whatever its length (it is the macroscopic field that splits
-        // the longitudinal from the transverse optical modes), and an absolute bound of 1e-12 on |q|^2 dropped
-        // it for every k below 1e-6 per Angstrom.
-        if (nx * nx + ny * ny + nz * nz < 1.0e-24 || !(qSquared > 0.0) || qSquared >= reciprocalCutOffSquared)
-        {
-          continue;
-        }
-        const double weight = coefficientPrefactor * std::exp(-0.25 * qSquared / alphaSquared) / qSquared;
-        for (std::size_t site = 0; site < numberOfAtoms; ++site)
-        {
-          const double argument = double3::dot(qVector, sites[site].position);
-          phase[site] = sites[site].charge * std::polar(1.0, argument);
-        }
-        const std::array<double, 3> q = {qVector.x, qVector.y, qVector.z};
-        for (std::size_t rowSite = 0; rowSite < numberOfAtoms; ++rowSite)
-        {
-          for (std::size_t columnSite = 0; columnSite < numberOfAtoms; ++columnSite)
+    dipoleCurvature.resize(dipoles.size());
+    std::vector<Complex> chargePhase(sites.size());
+    std::vector<DH::FourierDerivative> derivatives(dipoles.size());
+    waves({},
+          [&](double3 g, double weight)
           {
-            const std::complex<double> pairPhase = phase[rowSite] * std::conj(phase[columnSite]);
-            for (std::size_t alpha2 = 0; alpha2 < 3; ++alpha2)
+            Complex total{};
+            for (const auto& charge : fixed) total += std::polar(1.0, double3::dot(g, charge.position)) * charge.charge;
+            if (system.framework)
+              for (const auto& d : system.framework->bondDipoles)
+                total +=
+                    Complex(0, d.scaling * double3::dot(g, d.moment)) * std::polar(1.0, double3::dot(g, d.position));
+
+            // When guest interactions are omitted only the fixed field acts on each guest.
+            for (std::size_t i = 0; i < sites.size(); ++i)
             {
-              for (std::size_t beta = 0; beta < 3; ++beta)
-              {
-                const std::size_t row = 3 * rowSite + alpha2;
-                const std::size_t column = 3 * columnSite + beta;
-                matrix[row * dimension + column] += weight * q[alpha2] * q[beta] * pairPhase;
-              }
+              chargePhase[i] = sites[i].charge * std::polar(1.0, double3::dot(g, sites[i].position));
+              if (!ff.omitInterInteractions) total += chargePhase[i];
             }
-          }
-        }
-      }
-    }
+            for (std::size_t i = 0; i < dipoles.size(); ++i)
+            {
+              const auto& s = dipoles[i];
+              derivatives[i] = {g, std::polar(1.0, double3::dot(g, s.r)), double3::dot(g, s.mu)};
+              if (!ff.omitInterInteractions) total += Complex(0, derivatives[i].t) * derivatives[i].phase;
+            }
+            const Complex field = weight * std::conj(total);
+            for (std::size_t i = 0; i < sites.size(); ++i)
+            {
+              const double scalar = (field * chargePhase[i]).real();
+              for (std::size_t x = 0; x < 3; ++x)
+                for (std::size_t y = 0; y <= x; ++y) chargeCurvature[i][3 * x + y] -= scalar * g[x] * g[y];
+            }
+            for (std::size_t i = 0; i < dipoles.size(); ++i)
+            {
+              const auto& s = dipoles[i];
+              for (std::size_t x = 0; x < 6; ++x)
+                for (std::size_t y = 0; y <= x; ++y)
+                {
+                  const auto dd = derivatives[i].second(s.first[x], s.first[y], s.second[6 * x + y]);
+                  dipoleCurvature[i][6 * x + y] += (field * dd).real();
+                }
+            }
+          });
   }
 
-  // Add the (real, k-independent) self blocks on the diagonal sites.
-  for (std::size_t site = 0; site < numberOfAtoms; ++site)
+  // The pair contribution is a Hermitian outer product of the combined
+  // charge and dipole derivatives at q = G + k. Only one triangle is needed.
+  std::vector<Complex> cartesian(double3 k) const
   {
-    const std::size_t base = 3 * site;
-    matrix[(base + 0) * dimension + (base + 0)] += selfDiagonal[site].x;
-    matrix[(base + 1) * dimension + (base + 1)] += selfDiagonal[site].y;
-    matrix[(base + 2) * dimension + (base + 2)] += selfDiagonal[site].z;
-    matrix[(base + 0) * dimension + (base + 1)] += selfDiagonalXY[site];
-    matrix[(base + 1) * dimension + (base + 0)] += selfDiagonalXY[site];
-    matrix[(base + 0) * dimension + (base + 2)] += selfDiagonalXZ[site];
-    matrix[(base + 2) * dimension + (base + 0)] += selfDiagonalXZ[site];
-    matrix[(base + 1) * dimension + (base + 2)] += selfDiagonalYZ[site];
-    matrix[(base + 2) * dimension + (base + 1)] += selfDiagonalYZ[site];
+    const std::size_t n = 3 * sites.size();
+    std::vector<Complex> matrix(n * n);
+    if (n == 0) return matrix;
+    for (std::size_t i = 0; i < sites.size(); ++i)
+      for (std::size_t x = 0; x < 3; ++x)
+        for (std::size_t y = 0; y <= x; ++y) matrix[(3 * i + x) * n + 3 * i + y] = chargeCurvature[i][3 * x + y];
+    // A framework bond may end in a translated cell. Move the derivative
+    // of endpoint B back to the home cell in both reciprocal contributions.
+    std::vector<Complex> endpointPhase(dipoles.size(), 1.0);
+    for (std::size_t i = 0; i < dipoles.size(); ++i)
+    {
+      const auto translation = system.simulationBox.inverseCell * dipoles[i].imageShift;
+      endpointPhase[i] = std::polar(1.0, -2.0 * std::numbers::pi * double3::dot(k, translation));
+      for (std::size_t x = 0; x < 6; ++x)
+        for (std::size_t y = 0; y <= x; ++y)
+        {
+          // A bond may be specified in either atom order.
+          const auto a = dipoles[i].first[x].index, b = dipoles[i].first[y].index;
+          const auto phase = x >= 3 && y < 3 ? endpointPhase[i] : Complex(1.0);
+          matrix[std::max(a, b) * n + std::min(a, b)] +=
+              (a >= b ? phase : std::conj(phase)) * dipoleCurvature[i][6 * x + y];
+        }
+    }
+    // Each probe needs three complex field derivatives per coordinate. Start with the short-range
+    // columns and the field-point derivative at G, then add moving sources at G+k in the same
+    // traversal as the permanent charges and dipoles.
+    // The derivative indices include rigid framework atoms, which have no dynamical coordinates.
+    const auto fixed = system.framework && system.framework->rigid ? system.spanOfFrameworkAtoms().size() : 0uz;
+    using Column = std::array<Complex, 3>;
+    std::vector<Column> columns(probes.size() * n);
+    for (std::size_t p = 0; p < probes.size(); ++p)
+      for (const auto& [key, derivative] : probes[p].columns)
+      {
+        const auto& [index, cell] = key;
+        const auto phase = std::polar(1.0, 2.0 * std::numbers::pi * (k.x * cell.x + k.y * cell.y + k.z * cell.z));
+        for (std::size_t axis = 0; axis < 3; ++axis) columns[p * n + index - 3 * fixed][axis] += phase * derivative[axis];
+      }
+    const auto sourceDofs = system.forceField.useEwaldGuestPolarization && !system.forceField.omitInterPolarization
+                                ? n : 3 * system.spanOfFrameworkAtoms().size();
+    ReciprocalGram gram(system.forceField.omitInterInteractions ? 0 : n, true);
+    std::vector<Complex> v(n);
+    if (!system.forceField.omitInterInteractions)
+      waves(k,
+            [&](double3 q, double weight)
+            {
+              for (std::size_t i = 0; i < sites.size(); ++i)
+              {
+                const Complex e = sites[i].charge * std::polar(1.0, double3::dot(q, sites[i].position));
+                for (std::size_t axis = 0; axis < 3; ++axis) v[3 * i + axis] = q[axis] * e;
+              }
+              for (std::size_t i = 0; i < dipoles.size(); ++i)
+              {
+                const auto& s = dipoles[i];
+                const DH::FourierDerivative d{q, std::polar(1.0, double3::dot(q, s.r)), double3::dot(q, s.mu)};
+                for (std::size_t x = 0; x < 6; ++x)
+                  v[s.first[x].index] += (x < 3 ? Complex(1.0) : endpointPhase[i]) * d.first(s.first[x]);
+              }
+              for (std::size_t p = 0; p < probes.size(); ++p)
+              {
+                const auto& probe = probes[p];
+                const auto phase = std::polar(weight, double3::dot(q, sites[probe.atom - fixed].position));
+                const Complex moment(0, double3::dot(q, probe.moment));
+                for (std::size_t j = 0; j < sourceDofs; ++j)
+                {
+                  const auto response = phase * std::conj(v[j]);
+                  for (std::size_t axis = 0; axis < 3; ++axis)
+                  {
+                    columns[p * n + j][axis] -= q[axis] * response;
+                    // A guest coordinate can be both source and probe. Include both orders on the diagonal.
+                    const auto row = 3 * (probe.atom - fixed) + axis;
+                    const auto cross = q[axis] * moment * response;
+                    if (row >= j) matrix[row * n + j] += cross;
+                    if (row <= j) matrix[j * n + row] += std::conj(cross);
+                  }
+                }
+              }
+              if (gram)
+              {
+                gram.append(v, weight);
+                return;
+              }
+              for (std::size_t i = 0; i < n; ++i)
+              {
+                const Complex w = weight * v[i];
+                matrix[i * n + i] += weight * std::norm(v[i]);
+                for (std::size_t j = 0; j < i; ++j) matrix[i * n + j] += w * std::conj(v[j]);
+              }
+            });
+    if (gram) gram.finish([&](std::size_t i, std::size_t j, Complex value) { matrix[i * n + j] += value; });
+    for (std::size_t p = 0; p < probes.size(); ++p)
+      for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j <= i; ++j)
+          for (std::size_t axis = 0; axis < 3; ++axis)
+            matrix[i * n + j] -= probes[p].alpha * std::conj(columns[p * n + i][axis]) * columns[p * n + j][axis];
+    for (std::size_t i = 0; i < n; ++i)
+      for (std::size_t j = 0; j < i; ++j) matrix[j * n + i] = std::conj(matrix[i * n + j]);
+    return matrix;
   }
-  return matrix;
+
+  std::vector<Complex> weighted(std::span<const double> inverseSqrtMass, double3 k) const
+  {
+    const std::size_t n = 3 * inverseSqrtMass.size();
+    auto matrix = cartesian(k);
+    if (matrix.empty()) return std::vector<Complex>(n * n);
+    if (matrix.size() != n * n)
+      throw std::invalid_argument(
+          "computeEwaldReciprocalDynamicalMatrix: mass vector length does not match the number of charged sites");
+    for (std::size_t row = 0; row < n; ++row)
+      for (std::size_t col = 0; col < n; ++col)
+        matrix[row * n + col] *= inverseSqrtMass[row / 3] * inverseSqrtMass[col / 3];
+    return matrix;
+  }
+};
+
+PhononModes modesAt(const ReciprocalPhonons& ewald, const ForceConstants& forceConstants,
+                    std::span<const double> inverseSqrtMass, double3 kFractional)
+{
+  auto matrix = computeDynamicalMatrix(forceConstants, inverseSqrtMass, kFractional);
+  if (!ewald.sites.empty())
+  {
+    const auto reciprocal = ewald.weighted(inverseSqrtMass, kFractional);
+    for (std::size_t i = 0; i < matrix.size(); ++i) matrix[i] += reciprocal[i];
+  }
+  const auto eigensystem = diagonalizeHermitian(matrix, forceConstants.dimension(), /*computeEigenvectors=*/false);
+  return PhononModes{.kFractional = kFractional, .eigenvalues = eigensystem.eigenvalues};
 }
 
 /**
@@ -625,7 +701,7 @@ std::vector<PhononModes> computeGeneralizedDispersion(const System& system, std:
   // for it as well. Its unweighted Cartesian matrix is added to the short-ranged force constants before
   // projection; the intramolecular exclusion is already folded into the force constants and the total
   // Cartesian gradient (which drives Xi) already includes the reciprocal force.
-  const bool useEwald = system.forceField.useCharge && system.forceField.usesEwaldFourier();
+  const ReciprocalPhonons ewald(cartesianSystem, &forceConstants);
 
   return evaluateModesAlongPath(
       kPath.size(),
@@ -643,10 +719,10 @@ std::vector<PhononModes> computeGeneralizedDispersion(const System& system, std:
           for (std::size_t index = 0; index < cartesian.size(); ++index) cartesian[index] += block[index] * phase;
         }
 
-        if (useEwald)
+        if (!ewald.sites.empty())
         {
           const std::vector<std::complex<double>> reciprocal =
-              ewaldReciprocalCartesianMatrix(cartesianSystem, kFractional);
+              ewald.cartesian(kFractional);
           if (reciprocal.size() != cartesian.size())
           {
             throw std::runtime_error(
@@ -819,31 +895,7 @@ std::vector<std::complex<double>> computeEwaldReciprocalDynamicalMatrix(const Sy
                                                                         std::span<const double> inverseSqrtMass,
                                                                         double3 kFractional)
 {
-  const std::size_t numberOfAtoms = inverseSqrtMass.size();
-  const std::size_t dimension = 3 * numberOfAtoms;
-
-  std::vector<std::complex<double>> matrix = ewaldReciprocalCartesianMatrix(system, kFractional);
-  if (matrix.empty())
-  {
-    // Electrostatics or the Fourier sum are disabled: the reciprocal contribution vanishes.
-    return std::vector<std::complex<double>>(dimension * dimension, std::complex<double>{});
-  }
-  if (matrix.size() != dimension * dimension)
-  {
-    throw std::invalid_argument(
-        "computeEwaldReciprocalDynamicalMatrix: mass vector length does not match the number of charged sites");
-  }
-
-  // Symmetric mass weighting D <- M^{-1/2} D M^{-1/2}.
-  for (std::size_t row = 0; row < dimension; ++row)
-  {
-    const double rowWeight = inverseSqrtMass[row / 3];
-    for (std::size_t column = 0; column < dimension; ++column)
-    {
-      matrix[row * dimension + column] *= rowWeight * inverseSqrtMass[column / 3];
-    }
-  }
-  return matrix;
+  return ReciprocalPhonons(system).weighted(inverseSqrtMass, kFractional);
 }
 
 PhononModes computePhononModes(const ForceConstants& forceConstants, std::span<const double> inverseSqrtMass,
@@ -859,17 +911,7 @@ PhononModes computePhononModes(const ForceConstants& forceConstants, std::span<c
 PhononModes computePhononModes(const System& system, const ForceConstants& forceConstants,
                                std::span<const double> inverseSqrtMass, double3 kFractional)
 {
-  std::vector<std::complex<double>> dynamicalMatrix =
-      computeDynamicalMatrix(forceConstants, inverseSqrtMass, kFractional);
-  const std::vector<std::complex<double>> reciprocal =
-      computeEwaldReciprocalDynamicalMatrix(system, inverseSqrtMass, kFractional);
-  for (std::size_t index = 0; index < dynamicalMatrix.size(); ++index)
-  {
-    dynamicalMatrix[index] += reciprocal[index];
-  }
-  const HermitianEigenSystem eigensystem =
-      diagonalizeHermitian(dynamicalMatrix, forceConstants.dimension(), /*computeEigenvectors=*/false);
-  return PhononModes{.kFractional = kFractional, .eigenvalues = eigensystem.eigenvalues};
+  return modesAt(ReciprocalPhonons(system, &forceConstants), forceConstants, inverseSqrtMass, kFractional);
 }
 
 std::vector<PhononModes> computePhononDispersion(const System& system, std::span<const double3> kPath,
@@ -883,8 +925,9 @@ std::vector<PhononModes> computePhononDispersion(const System& system, std::span
   const ForceConstants forceConstants = computeRealSpaceForceConstants(system);
   const std::vector<double> inverseSqrtMass = phononInverseSqrtMasses(system);
 
+  const ReciprocalPhonons ewald(system, &forceConstants);
   return evaluateModesAlongPath(kPath.size(), [&](std::size_t index)
-                                { return computePhononModes(system, forceConstants, inverseSqrtMass, kPath[index]); });
+                                { return modesAt(ewald, forceConstants, inverseSqrtMass, kPath[index]); });
 }
 
 std::vector<double> phononFrequenciesWavenumber(std::span<const double> eigenvalues)

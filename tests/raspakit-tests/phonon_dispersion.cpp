@@ -6,6 +6,8 @@ import double3;
 import double3x3;
 import int3;
 import atom;
+import atom_dynamics;
+import units;
 import molecule;
 import simd_quatd;
 import forcefield;
@@ -1145,3 +1147,239 @@ TEST(phonon_dispersion, a_pair_inside_a_molecule_through_the_boundary_takes_its_
   }
   EXPECT_GT(difference, 1e-4 * scale);
 }
+
+namespace
+{
+System dipoleCrystal(std::size_t copies)
+{
+  const auto pair = makeChargedMoleculePairSystem();
+  auto component = pair.components[0];
+  component.bondDipoles = {{0, 1, -0.21}, {2, 1, -0.32}};
+  System system(pair.forceField, SimulationBox(25.0 * static_cast<double>(copies), 25, 25), false, 300.0, 1.e4, 1.0, {},
+                {component}, {}, {2 * copies}, 5);
+  auto atoms = system.spanOfMoleculeAtoms();
+  // Nearest contact is through the x face. The two directions have distinct
+  // complex phases at k = 1/3, testing the sign of the periodic image.
+  for (std::size_t c = 0; c < copies; ++c)
+    for (std::size_t i = 0; i < 6; ++i)
+      atoms[6 * c + i].position =
+          pair.spanOfMoleculeAtoms()[i].position + double3(25.0 * static_cast<double>(c) + (i < 3 ? -8.0 : 7.5), 0, 0);
+
+  // Match exactly the reciprocal shells of the cell and its repetitions.
+  auto& ff = system.forceField;
+  ff.automaticEwald = false;
+  ff.useEwaldRealSpaceTable = false;
+  ff.EwaldAlpha = 0.27;
+  ff.numberOfWaveVectors = int3(5 * static_cast<int>(copies), 5, 5);
+  ff.reciprocalCutOffSquared = 100.0;
+  ff.reciprocalIntegerCutOffSquared = 1000;
+  system.precomputeTotalRigidEnergy();
+  return system;
+}
+
+auto dipoleMatrix(const System& system, double3 k)
+{
+  const auto weights = phononInverseSqrtMasses(system);
+  auto matrix = computeDynamicalMatrix(computeRealSpaceForceConstants(system), weights, k);
+  const auto reciprocal = computeEwaldReciprocalDynamicalMatrix(system, weights, k);
+  for (std::size_t i = 0; i < matrix.size(); ++i) matrix[i] += reciprocal[i];
+  return matrix;
+}
+
+void checkDipoleDispersion(const System& system)
+{
+  const auto modes = computeNormalModes(system);
+  const double3 k(0.27, -0.16, 0.07);
+  const auto path = computePhononDispersion(system, std::array<double3, 4>{{{}, k, -k, k + double3(1, 0, 0)}});
+  ASSERT_EQ(path.size(), 4uz);
+  ASSERT_EQ(path[0].eigenvalues.size(), modes.eigenvalues.size());
+  double scale = 1.0;
+  for (const auto value : modes.eigenvalues) scale = std::max(scale, std::abs(value));
+  for (std::size_t i = 0; i < modes.numberOfModes; ++i)
+  {
+    EXPECT_NEAR(path[0].eigenvalues[i], modes.eigenvalues[i], 1.e-8 * scale) << i;
+    EXPECT_NEAR(path[1].eigenvalues[i], path[2].eigenvalues[i], 1.e-9 * scale) << i;
+    EXPECT_NEAR(path[1].eigenvalues[i], path[3].eigenvalues[i], 1.e-9 * scale) << i;
+  }
+}
+}  // namespace
+
+TEST(BondDipoles, PhononDispersion)
+{
+  auto flexible = dipoleCrystal(1);
+  checkDipoleDispersion(flexible);
+  auto rigid = makeChargedRigidMoleculeChainSystem();
+  rigid.components[0].bondDipoles = {{0, 1, -0.23}};
+  checkDipoleDispersion(rigid);
+  auto semi = makeChargedSemiFlexibleMoleculeChainSystem();
+  semi.components[0].bondDipoles = {{0, 1, -0.23}, {2, 3, 0.19}};
+  checkDipoleDispersion(semi);
+}
+
+TEST(BondDipoles, FixedFrameworkPhonons)
+{
+  auto system = makeRigidChargedFrameworkSystem();
+  system.framework->setBondDipoles({{0, 1, 0.31}});
+  system.precomputeTotalRigidEnergy();
+  checkDipoleDispersion(system);
+  system.forceField.omitInterInteractions = true;
+  checkDipoleDispersion(system);
+  const auto origin = dipoleMatrix(system, {});
+  const auto boundary = dipoleMatrix(system, {0.5, 0, 0});
+  for (std::size_t i = 0; i < origin.size(); ++i) EXPECT_NEAR(std::abs(origin[i] - boundary[i]), 0.0, 1.e-10);
+
+  system.forceField.omitInterInteractions = false;
+  system.forceField.computePolarization = true;
+  system.forceField.omitInterPolarization = false;
+  system.forceField.useEwaldGuestPolarization = true;
+  for (auto& type : system.forceField.pseudoAtoms) type.polarizability = 0.8;
+  checkDipoleDispersion(system);
+}
+
+TEST(BondDipoles, PhononAcousticSumAndSymmetry)
+{
+  auto system = dipoleCrystal(1);
+  for (auto& atom : system.spanOfMoleculeAtoms()) atom.charge = 0;
+  const auto weights = phononInverseSqrtMasses(system);
+  const auto gamma = dipoleMatrix(system, {});
+  const double3 k(0.21, 0.13, -0.32);
+  const auto plus = dipoleMatrix(system, k), minus = dipoleMatrix(system, -k);
+  const auto n = 3 * weights.size();
+  for (std::size_t row = 0; row < n; ++row)
+  {
+    std::array<std::complex<double>, 3> sum{};
+    for (std::size_t col = 0; col < n; ++col)
+    {
+      const auto i = row * n + col;
+      sum[col % 3] += gamma[i] / weights[col / 3];
+      EXPECT_NEAR(std::abs(plus[i] - std::conj(plus[col * n + row])), 0.0, 1.e-9);
+      EXPECT_NEAR(std::abs(plus[i] - std::conj(minus[i])), 0.0, 1.e-9);
+    }
+    for (const auto value : sum) EXPECT_NEAR(std::abs(value), 0.0, 1.e-8);
+  }
+}
+
+TEST(BondDipoles, PhononMacroscopicField)
+{
+  auto system = dipoleCrystal(1);
+  auto atoms = system.spanOfMoleculeAtoms();
+  for (auto& atom : atoms) atom.charge = 0;
+  // Isolate G = 0: a wave along x probes the change of mu_x when endpoint
+  // zero moves along y. The term has a finite limit but vanishes at Gamma.
+  system.forceField.reciprocalCutOffSquared = 0.01;
+  const auto weights = phononInverseSqrtMasses(system);
+  const auto gamma = computeEwaldReciprocalDynamicalMatrix(system, weights, {});
+  const auto limit = computeEwaldReciprocalDynamicalMatrix(system, weights, {1.e-9, 0, 0});
+  const auto bond = atoms[1].position - atoms[0].position;
+  const double derivative =
+      system.components[0].bondDipoles[0].magnitude * bond.x * bond.y / (bond.length_squared() * bond.length());
+  const double expected = 4 * std::numbers::pi * Units::CoulombicConversionFactor / system.simulationBox.volume *
+                          derivative * derivative * weights[0] * weights[0];
+  const std::size_t yy = 3 * weights.size() + 1;
+  EXPECT_GT(expected, 0.0);
+  EXPECT_EQ(std::abs(gamma[yy]), 0.0);
+  EXPECT_NEAR(limit[yy].real(), expected, 1.e-10 * expected);
+}
+
+static System dipoleFrameworkCrystal(int copies, bool guests)
+{
+  auto pair = makeChargedMoleculePairSystem();
+  auto& ff = pair.forceField;
+  std::vector<Atom> unit = {Atom({0.96, 0.46, 0.5}, 0.0, 1.0, 0, 0, 0, 0, true),
+                                  Atom({0.04, 0.54, 0.5}, 0.0, 1.0, 0, 1, 0, 0, true),
+                                  Atom({0.19, 0.47, 0.5}, 0.0, 1.0, 0, 1, 0, 0, true)};
+  if (guests)
+  {
+    unit[0].charge = 0.3;
+    unit[1].charge = -0.3;
+  }
+  Framework host(ff, "crystal", SimulationBox(25, 25, 25), 1, unit, unit, {copies, 1, 1});
+  host.rigid = false;
+  host.setBondDipoles({{0, 1, 0.24}, {1, 2, -0.13}});
+  System system(ff, std::nullopt, false, 300.0, 1.e4, 1.0, {host}, pair.components, {}, {guests ? static_cast<std::size_t>(copies) : 0uz}, 5);
+  if (guests)
+    for (std::size_t i = 0; i < system.spanOfMoleculeAtoms().size(); ++i)
+      system.spanOfMoleculeAtoms()[i].position =
+          pair.spanOfMoleculeAtoms()[i % 3].position + double3(25.0 * static_cast<double>(i / 3) - 7.0, 7.5, 2.8);
+  system.forceField.automaticEwald = false;
+  system.forceField.useEwaldRealSpaceTable = false;
+  system.forceField.EwaldAlpha = 0.27;
+  system.forceField.numberOfWaveVectors = int3(5 * copies, 5, 5);
+  system.forceField.reciprocalCutOffSquared = 100.0;
+  system.forceField.reciprocalIntegerCutOffSquared = 1000;
+  system.precomputeTotalRigidEnergy();
+  return system;
+}
+
+static void checkDipoleSupercell(bool polarize, bool framework = false, bool fullField = false)
+{
+  auto primitive = framework ? dipoleFrameworkCrystal(1, polarize) : dipoleCrystal(1);
+  auto supercell = framework ? dipoleFrameworkCrystal(3, polarize) : dipoleCrystal(3);
+  if (polarize)
+    for (auto* s : {&primitive, &supercell})
+    {
+      s->forceField.computePolarization = true;
+      s->forceField.omitInterPolarization = false;
+      s->forceField.useEwaldGuestPolarization = fullField;
+      for (auto& type : s->forceField.pseudoAtoms) type.polarizability = 0.8;
+    }
+  if (polarize && framework)
+  {
+    EXPECT_LT(primitive.computeTotalEnergies().polarization, -1.e-6);
+    checkDipoleDispersion(primitive);
+  }
+  const auto matrix = dipoleMatrix(primitive, {1.0 / 3.0, 0, 0});
+  const auto weights = phononInverseSqrtMasses(primitive);
+  const auto n = 3 * weights.size();
+  constexpr double h = 2.e-5;
+  // Independently displace successive cells by the real and imaginary parts
+  // of the Bloch wave. Read the central difference of the MD gradients in
+  // the home cell, including the forces from rotating normalized moments.
+  for (std::size_t col = 0; col < n; ++col)
+    for (bool imaginary : {false, true})
+    {
+      auto gradient = [&](double step)
+      {
+        auto displaced = supercell;
+        for (std::size_t cell = 0; cell < 3; ++cell)
+        {
+          const double angle = 2 * std::numbers::pi * static_cast<double>(cell) / 3.0;
+          const auto nf = primitive.spanOfFrameworkAtoms().size();
+          const bool host = col / 3 < nf;
+          auto atoms = host ? displaced.spanOfFrameworkAtoms() : displaced.spanOfMoleculeAtoms();
+          const auto local = host ? col / 3 : col / 3 - nf;
+          atoms[cell * (atoms.size() / 3) + local].position[col % 3] +=
+              step * (imaginary ? std::sin(angle) : std::cos(angle));
+        }
+        displaced.precomputeTotalGradients();
+        std::vector<double> result(n);
+        const auto nf = primitive.spanOfFrameworkAtoms().size();
+        for (std::size_t row = 0; row < n; ++row)
+          result[row] = row / 3 < nf ? displaced.spanOfFrameworkDynamics()[row / 3].gradient[row % 3]
+                                     : displaced.spanOfMoleculeDynamics()[row / 3 - nf].gradient[row % 3];
+        return result;
+      };
+      const auto plus = gradient(h), minus = gradient(-h);
+      for (std::size_t row = 0; row < n; ++row)
+      {
+        const double expected = (plus[row] - minus[row]) * weights[row / 3] * weights[col / 3] / (2 * h);
+        const auto value = matrix[row * n + col];
+        EXPECT_NEAR(imaginary ? value.imag() : value.real(), expected, 2.e-6 * std::max(1.0, std::abs(expected)))
+            << row << " " << col << " imaginary=" << imaginary;
+      }
+    }
+}
+
+TEST(BondDipoles, EwaldGuestPhononSupercellFiniteDifferences)
+{
+  checkDipoleSupercell(true, false, true);
+  checkDipoleSupercell(true, true, true);
+}
+
+TEST(BondDipoles, PhononSupercellFiniteDifferences) { checkDipoleSupercell(false); }
+
+TEST(BondDipoles, PolarizationPhononSupercellFiniteDifferences) { checkDipoleSupercell(true); }
+
+TEST(BondDipoles, MobileFrameworkPhononSupercellFiniteDifferences) { checkDipoleSupercell(false, true); }
+
+TEST(BondDipoles, PolarizedMobileFrameworkPhononSupercellFiniteDifferences) { checkDipoleSupercell(true, true); }
