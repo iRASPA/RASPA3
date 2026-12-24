@@ -1,5 +1,5 @@
 name: Native unit tests
-description: Build RASPA3 and run the structurekit and raspakit GoogleTest suites.
+description: Run structurekit, raspakit and bond-dipole driver and Python tests.
 runs:
   using: composite
   steps:
@@ -17,7 +17,7 @@ runs:
         export LD_LIBRARY_PATH="$CONDA_PREFIX/lib:${LD_LIBRARY_PATH:-}"
         echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
         cmake --preset raspa-classical -B build \
-          -DBUILD_PYTHON=ON -DBUILD_TESTING=ON \
+          -DBUILD_APP=ON -DBUILD_PYTHON=ON -DBUILD_TESTING=ON \
           -DBUILD_TESTING_MATHKIT=ON -DBUILD_TESTING_FOUNDATIONKIT=ON \
           -DBUILD_TESTING_SYMMETRYKIT=ON -DBUILD_TESTING_STRUCTUREKIT=ON \
           -DBUILD_TESTING_RASPAKIT=ON -DBUILD_TESTING_RASPA3=ON
@@ -35,6 +35,29 @@ runs:
       run: |
         OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 build/tests/raspakit-tests/unit_tests_raspakit \
           --gtest_output="xml:$RUNNER_TEMP/testResults.xml"
+        grep -q '<testsuite name="BondDipoles"' "$RUNNER_TEMP/testResults.xml"
+
+    - name: Check bond-dipole sampling, restarts and Python bindings
+      if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      shell: bash -el {0}
+      run: |
+        export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+        root="$PWD"
+        work=$(mktemp -d "$RUNNER_TEMP/dipoles.XXXXXX")
+        cp -R raspa/raspalib "$work/"
+        cp build/raspa/_raspalib*.so "$work/raspalib/"
+        cd "$work"
+        "$root/build/tests/raspa3-tests/unit_tests_raspa3" \
+          --gtest_filter='BondDipoles.*:*bond_dipoles*:BINARY_RESTART_ROUND_TRIP.*:REWEIGHTED_HISTOGRAM_WHAM.*restart*:AUTOMATIC_EQUILIBRATION.wham*restart*' \
+          --gtest_output="xml:$RUNNER_TEMP/bondDipoleResults.xml"
+        grep -q '<testsuite name="BondDipoles"' "$RUNNER_TEMP/bondDipoleResults.xml"
+        RASPALIB_QUIET=1 python -B -m unittest discover -v -s "$root/tests/python" -p 'bond_dipoles_test.py'
+
+    - name: Check polarized TMMC and WHAM across workers and restarts
+      if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      shell: bash -el {0}
+      run: |
+        OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -B tests/check_bond_dipoles_reproducibility.py
 
     - name: Upload GoogleTest reports
       if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -44,4 +67,5 @@ runs:
         path: |
           ${{ runner.temp }}/structureTestResults.xml
           ${{ runner.temp }}/testResults.xml
+          ${{ runner.temp }}/bondDipoleResults.xml
         if-no-files-found: error
