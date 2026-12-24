@@ -6,8 +6,8 @@ export module spatial_decomposition_device_kernels;
  * \file kernel_sources.ixx
  * \brief The device kernels of the spatial-decomposition MD step, as source text shared by the backends.
  *
- * The five sources (pair_kernel_source.cpp, mesh_kernel_source.cpp, bonded_kernel_source.cpp,
- * resident_kernel_source.cpp, polymer_kernel_source.cpp) hold the physics once. They are written in a small *kernel dialect*: plain C with
+ * The sources (pair_kernel_source.cpp, mesh_kernel_source.cpp, bonded_kernel_source.cpp,
+ * resident_kernel_source.cpp, polymer_kernel_source.cpp, dipole_kernel_source.cpp) hold the physics once. They are written in a small *kernel dialect*: plain C with
  * the address spaces, work-item queries, barriers, vector constructors and bit casts behind macros, which the
  * backend that compiles them defines in a header it prepends to the source (OpenCL C 1.2:
  * opencl/dialect_source.cpp, Metal: metal/dialect_source.cpp, CUDA/NVRTC: cuda/dialect_source.cpp). A backend
@@ -52,10 +52,18 @@ export module spatial_decomposition_device_kernels;
 
 /// The list build, the pruning and the pair kernel (pair_kernel_source.cpp).
 export extern const char* const deviceKernelPairSource;
+/// Reduces real-space component blocks with strict double-float arithmetic.
+export extern const char* const deviceKernelSampleReductionSource;
 /// The particle-mesh Ewald sum (mesh_kernel_source.cpp); the B-spline order is the compile-time MESH_ORDER.
+export extern const char* const deviceKernelSplineSource;
 export extern const char* const deviceKernelMeshSource;
+export extern const char* const deviceKernelFrameworkSource;
 /// The per-molecule terms (bonded_kernel_source.cpp).
 export extern const char* const deviceKernelBondedSource;
+/// Bond dipoles, compiled with the bonded source for its Ewald parameters and reductions.
+export extern const char* const deviceKernelDipoleSource;
+/// Shared split-coordinate arithmetic for the integrator and dipole cutoff tests. Requires strict math.
+export extern const char* const deviceKernelDoubleFloatSource;
 /// The resident velocity-Verlet integrator in double-float arithmetic (resident_kernel_source.cpp); compile with
 /// DeviceMath::Strict.
 export extern const char* const deviceKernelResidentSource;
