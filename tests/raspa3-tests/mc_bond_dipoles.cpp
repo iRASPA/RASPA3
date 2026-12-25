@@ -579,14 +579,19 @@ TEST(BondDipoles, DetailedBalanceForPolarizedTranslations)
 
 TEST(BondDipoles, RigidAndCBMCMovesShareCommittedFields)
 {
-  for (auto [dipoles, reciprocal, mutual] : {std::tuple{false, false, false}, {true, false, false},
-                                             {true, true, false}, {false, true, true}, {true, true, true}})
+  for (auto [dipoles, reciprocal, mutual] : {std::tuple{false, false, 0}, {true, false, 0},
+                                             {true, true, 0}, {false, true, 1}, {true, true, 1}, {true, true, 2}})
   {
     SCOPED_TRACE(dipoles);
     SCOPED_TRACE(reciprocal);
     SCOPED_TRACE(mutual);
     auto ff = polarizedForceField(reciprocal);
     if (mutual) enableMutual(ff);
+    if (mutual == 2)
+    {
+      ff.settings.polarization.damping = ForceFieldSettings::Polarization::Damping::TholeFull;
+      ff.settings.polarization.thole = 0.012;
+    }
     auto guest = Component::makeCO2(ff, 0, true);
     auto other = Component::makeCO2(ff, 1, true);
     if (dipoles) guest.bondDipoles.push_back({0, 1, 0.17});

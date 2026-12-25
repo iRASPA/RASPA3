@@ -358,16 +358,52 @@ DEVICE_FUNCTION void dipoleOuter(PRIVATE float* acc, float3 r, float3 g)
   acc[8] += r.z*g.x; acc[9] += r.z*g.y; acc[10] += r.z*g.z;
 }
 
+// The smooth primary exclusions and reciprocal tensor are independent of damping.
+DEVICE_FUNCTION float3 mutualFactors(float rr, bool exclusion, float thole, float ai, float aj,
+                                      CONSTANT const BondedParameters* p)
+{
+  if (exclusion || thole == 0.0f) return dipoleFactors(rr, exclusion, p);
+  const float c = p->coulombFactor, exponent = thole / (c * sqrt(ai*aj));
+  const float r3 = rr * sqrt(rr), t = exponent * r3;
+  if (t > 30.0f) return dipoleFactors(rr, false, p);
+  float3 f = dipoleFactors(rr, true, p);
+  if (rr == 0.0f) return f - FLOAT3(c*exponent,0.0f,0.0f);
+  const float decay = exp(-t);
+  const float l3 = t < 0.05f ? t*(1.0f+t*(-0.5f+t*(1.0f/6.0f+t*(-1.0f/24.0f+t/120.0f)))) : 1.0f-decay;
+  const float l5 = t < 0.05f ? t*t*(0.5f+t*(-1.0f/3.0f+t*(0.125f-t/30.0f))) : l3-t*decay;
+  const float l7 = l5 - 0.6f*t*t*decay;
+  const float inv = 1.0f/rr;
+  return f + (c/r3)*FLOAT3(-l3,3.0f*l5*inv,-15.0f*l7*inv*inv);
+}
+
+// Source widths use the same units as the PCG polarizabilities. A bond
+// carries the mean of its endpoints, a point with zero width uses its partner.
+DEVICE_FUNCTION float3 permanentFactors(float rr, float thole, float ai, float aj,
+                                        CONSTANT const BondedParameters* p)
+{
+  const float single = fmax(ai,aj);
+  if (single == 0.0f) return dipoleFactors(rr, false, p);
+  return mutualFactors(rr, false, thole, ai > 0.0f ? ai : single, aj > 0.0f ? aj : single, p);
+}
+
+DEVICE_FUNCTION float sourceAlpha(uint j, uint count, GLOBAL const DipoleBond* bonds, GLOBAL const float* alpha)
+{
+  return j < count ? 0.5f*(alpha[bonds[j].a] + alpha[bonds[j].b]) : alpha[j-count];
+}
+
 DEVICE_FUNCTION float3 directPolarizationField(float3 r, uint a, uint i, uint j, bool exclusion, uint count,
                                                GLOBAL const float4* position, GLOBAL const uint* slots,
                                                GLOBAL const float4* sites, GLOBAL const float4* relative,
-                                               GLOBAL const DipoleBond* bonds, CONSTANT const BondedParameters* p)
+                                               GLOBAL const DipoleBond* bonds, CONSTANT const BondedParameters* p,
+                                               GLOBAL const float* alpha, float permanentThole)
 {
   const float4 source = j < count ? sites[2*j] : position[slots[j-count]];
   const float3 dr = siteDisplacement(r, relative[a].xyz, source.xyz, exclusion, j, count, relative, bonds, p);
   const float rr = dot(dr,dr);
   if (!exclusion && !insideDipoleCutoff(rr, r, source.xyz, i, j, count, relative, sites, p)) return FLOAT3(0.0f);
-  const float3 f = dipoleFactors(rr, exclusion, p);
+  const float3 f = permanentThole > 0.0f && !exclusion
+      ? permanentFactors(rr, permanentThole, alpha[a], sourceAlpha(j,count,bonds,alpha), p)
+      : dipoleFactors(rr, exclusion, p);
   if (j < count) return momentField(f.x, f.y, sites[2*j+1].xyz, dr);
   return -source.w * f.x * dr;
 }
@@ -401,7 +437,7 @@ KERNEL void sampleDirectPolarization(GLOBAL const float4* position, GLOBAL const
         if ((exclusion && reciprocalSources != 1u) || (j < count ? bonds[j].framework != 0u : j-count >= atoms)) continue;
         const uint source = species[j < count ? bonds[j].a : j-count];
         const float3 e = directPolarizationField(r, a, i, j, exclusion, count, position, slots,
-                                                  sites, relative, bonds, p);
+                                                  sites, relative, bonds, p, 0, 0.0f);
         bins[source*lanes + lid] -= 0.5f * dot(m.xyz, e);
       }
     }
@@ -426,7 +462,8 @@ KERNEL void computeDirectPolarization(GLOBAL const float4* RESTRICT position, GL
                                       GLOBAL float4* RESTRICT probeGradients, VALUE_ARG(uint, reciprocalSources),
                                       VALUE_ARG(int, nx), VALUE_ARG(int, ny), VALUE_ARG(int, nz),
                                       GLOBAL const float4* RESTRICT host, VALUE_ARG(uint, hostCount),
-                                      VALUE_ARG(uint, polarize), GLOBAL float4* RESTRICT force KERNEL_INDEX_ARGS)
+                                      VALUE_ARG(uint, polarize), GLOBAL float4* RESTRICT force,
+                                      VALUE_ARG(float, permanentThole) KERNEL_INDEX_ARGS)
 {
   // Split long real-space probe rows just like force rows. Inactive
   // lanes participate in the barrier, and only the leader writes a site.
@@ -454,7 +491,8 @@ KERNEL void computeDirectPolarization(GLOBAL const float4* RESTRICT position, GL
           if (dot(image,image) < p->cutOffChargeSquared) imageContact = 1.0f;
         }
       }
-      e += directPolarizationField(r, a, i, j, exclusion, count, position, slots, sites, relative, bonds, p);
+      e += directPolarizationField(r, a, i, j, exclusion, count, position, slots, sites, relative, bonds, p,
+                                   alpha, permanentThole);
     }
   }
   fields[lid] = FLOAT4(e.x,e.y,e.z,imageContact);
@@ -504,25 +542,6 @@ KERNEL void computeDirectPolarization(GLOBAL const float4* RESTRICT position, GL
   }
 }
 
-// Screen only the induced-induced free-space interaction. Primary exclusions
-// are -erf/r, independent of damping. Use the same derivatives in A and dU/dr.
-DEVICE_FUNCTION float3 mutualFactors(float rr, bool exclusion, float thole, float ai, float aj,
-                                      CONSTANT const BondedParameters* p)
-{
-  if (exclusion || thole == 0.0f) return dipoleFactors(rr, exclusion, p);
-  const float c = p->coulombFactor, exponent = thole / (c * sqrt(ai*aj));
-  const float r3 = rr * sqrt(rr), t = exponent * r3;
-  if (t > 30.0f) return dipoleFactors(rr, false, p);
-  float3 f = dipoleFactors(rr, true, p);
-  if (rr == 0.0f) return f - FLOAT3(c*exponent,0.0f,0.0f);
-  const float decay = exp(-t);
-  const float l3 = t < 0.05f ? t*(1.0f+t*(-0.5f+t*(1.0f/6.0f+t*(-1.0f/24.0f+t/120.0f)))) : 1.0f-decay;
-  const float l5 = t < 0.05f ? t*t*(0.5f+t*(-1.0f/3.0f+t*(0.125f-t/30.0f))) : l3-t*decay;
-  const float l7 = l5 - 0.6f*t*t*decay;
-  const float inv = 1.0f/rr;
-  return f + (c/r3)*FLOAT3(-l3,3.0f*l5*inv,-15.0f*l7*inv*inv);
-}
-
 // Shared by the force and component kernels. The charge sign follows
 // the direction of dr from the partner to the central site.
 DEVICE_FUNCTION float permanentPairEnergy(bool dipole, bool other, float4 ri, float4 rj, float3 mu,
@@ -548,7 +567,8 @@ void dipolePairs(GLOBAL const float4* RESTRICT position, GLOBAL const float4* RE
                  VALUE_ARG(uint, polarize), GLOBAL const float4* RESTRICT probeGradients,
                  VALUE_ARG(uint, reciprocalSources), GLOBAL const float4* RESTRICT host,
                  VALUE_ARG(uint, hostCount), VALUE_ARG(uint, guestAtoms),
-                 GLOBAL const float* RESTRICT alpha, VALUE_ARG(float, thole) KERNEL_INDEX_ARGS)
+                 GLOBAL const float* RESTRICT alpha, VALUE_ARG(float, thole),
+                 VALUE_ARG(float, permanentThole) KERNEL_INDEX_ARGS)
 {
   LOCAL_DECL(float scratch[DIPOLE_PARTIALS * DIPOLE_GROUP]);
   LOCAL_DECL(float4 ends[2*DIPOLE_GROUP]);
@@ -604,7 +624,9 @@ void dipolePairs(GLOBAL const float4* RESTRICT position, GLOBAL const float4* RE
       {
         if (!react) continue;
         const float3 right = j-count < guestAtoms ? induced[j-count].xyz : FLOAT3(0.0f);
-        float3 grad = momentField(f.x, f.y, rj.w * response.xyz - ri.w * right, dr);
+        const float3 hField = permanentThole > 0.0f && !exclusion
+            ? permanentFactors(rr, permanentThole, alpha[a], alpha[j-count], p) : f;
+        float3 grad = momentField(hField.x, hField.y, rj.w * response.xyz - ri.w * right, dr);
         if (thole >= 0.0f && guest && otherGuest && alpha[a] > 0.0f && alpha[j-count] > 0.0f)
         {
           const float3 tensor = mutualFactors(rr, exclusion, thole, alpha[a], alpha[j-count], p);
@@ -637,8 +659,11 @@ void dipolePairs(GLOBAL const float4* RESTRICT position, GLOBAL const float4* RE
         if (react && (dipole ? j-count < guestAtoms : guest))
         {
           const float3 m = dipole ? induced[j-count].xyz : response.xyz;
-          grad += dipolePairGradient(f.y, f.z, m, moment, dr);
-          if (dipole) h -= momentField(f.x, f.y, m, dr);
+          const float3 hField = permanentThole > 0.0f && !exclusion
+              ? permanentFactors(rr, permanentThole, sourceAlpha(i,count,bonds,alpha),
+                                  sourceAlpha(j,count,bonds,alpha), p) : f;
+          grad += dipolePairGradient(hField.y, hField.z, m, moment, dr);
+          if (dipole) h -= momentField(hField.x, hField.y, m, dr);
         }
       }
       g += grad;
@@ -792,7 +817,8 @@ KERNEL void frameworkPairs(GLOBAL const float4* RESTRICT position, GLOBAL const 
                            VALUE_ARG(uint, count), VALUE_ARG(uint, atoms), VALUE_ARG(uint, hostAtoms),
                            VALUE_ARG(uint, typeCount), VALUE_ARG(uint, mode), VALUE_ARG(float, cutoffVDW2),
                            VALUE_ARG(int, nx), VALUE_ARG(int, ny), VALUE_ARG(int, nz),
-                           GLOBAL const float4* RESTRICT relative, VALUE_ARG(uint, hostCount) KERNEL_INDEX_ARGS)
+                           GLOBAL const float4* RESTRICT relative, VALUE_ARG(uint, hostCount),
+                           GLOBAL const float* RESTRICT alpha, VALUE_ARG(float, permanentThole) KERNEL_INDEX_ARGS)
 {
   const uint i = GLOBAL_ID();
   const bool bond = i < count, probe = mode == 1u;
@@ -867,19 +893,21 @@ KERNEL void frameworkPairs(GLOBAL const float4* RESTRICT position, GLOBAL const 
       const float3 nu = info.xyz;
       const float c = dot(nu,dr);
       const float3 potentialGradient = source.w*f.x*dr - momentField(f.x, f.y, nu, dr);
-      h += potentialGradient;
+      const float3 response = permanentThole > 0.0f && !bond
+          ? permanentFactors(rr, permanentThole, alpha[a], sources[2*hostCount+j].w, p) : f;
+      h += probe ? source.w*response.x*dr - momentField(response.x, response.y, nu, dr) : potentialGradient;
       if (probe) continue;
       if (bond)
         energy += dot(moment, potentialGradient);
       else
         energy += r.w*(source.w*potential - f.x*c);
-      grad += r.w*potentialGradient - chargeGradient(f.x, f.y, source.w, moment, dr)
-              + dipolePairGradient(f.y, f.z, moment, nu, dr);
+      grad += r.w*potentialGradient - chargeGradient(response.x, response.y, source.w, moment, dr)
+              + dipolePairGradient(response.y, response.z, moment, nu, dr);
       // The fixed bond rotates under strain while its length-independent magnitude stays fixed.
       const float nn = dot(nu,nu);
       if (nn > 0.0f)
       {
-        const float3 dh = -r.w*f.x*dr - momentField(f.x, f.y, moment, dr);
+        const float3 dh = -r.w*f.x*dr - momentField(response.x, response.y, moment, dr);
         dipoleOuter(strain, nu, dipoleTransverse(nu, dh, nn));
       }
     }

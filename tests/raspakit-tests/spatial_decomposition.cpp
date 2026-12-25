@@ -2222,14 +2222,19 @@ TEST_P(SpatialDecompositionDevice, framework_bond_dipoles_match_direct_ewald)
 {
   if (!DeviceStep::available(GetParam())) GTEST_SKIP() << "no " << pairDeviceName(GetParam()) << " device";
   for (bool moments : {false, true})
-  for (int mode = moments ? 0 : 1; mode < 4; ++mode)
+  for (int mode = moments ? 0 : 1; mode < 5; ++mode)
   {
     SCOPED_TRACE(moments);
     SCOPED_TRACE(mode);
     auto ff = makeWaterForceField();
     ff.computePolarization = mode != 0;
     ff.omitInterPolarization = mode == 1;
-    ff.useEwaldGuestPolarization = mode == 3;
+    ff.useEwaldGuestPolarization = mode >= 3;
+    if (mode == 4)
+    {
+      using P = ForceFieldSettings::Polarization;
+      ff.settings.polarization = {P::Model::Mutual, P::Damping::TholeFull, 0.025, 1.e-6, 100};
+    }
     for (auto& type : ff.pseudoAtoms) type.polarizability = 0.6;
     auto water = makeWater(ff);
     if (moments && mode != 1) water.bondDipoles = {{0, 1, 0.13}, {0, 2, -0.07}};
@@ -2247,6 +2252,7 @@ TEST_P(SpatialDecompositionDevice, framework_bond_dipoles_match_direct_ewald)
     settings.interpolationOrder = 6;
     settings.pairDevice = GetParam();
     settings.deviceMesh = settings.deviceBonded = settings.resident = true;
+    if (!ff.mutualPolarization())
     {
       auto hostSettings = settings;
       hostSettings.resident = false;
@@ -4200,16 +4206,17 @@ TEST_P(SpatialDecompositionDevice, resident_mutual_polarization)
   const auto device = GetParam();
   if (!DeviceStep::available(device)) GTEST_SKIP() << "no " << pairDeviceName(device) << " device";
   using P = ForceFieldSettings::Polarization;
-  for (bool moments : {false, true})
+  for (auto [moments, full] : {std::pair{false, false}, {true, false}, {true, true}, {false, true}})
   {
     SCOPED_TRACE(moments);
+    SCOPED_TRACE(full);
     auto system = makeWaterSystem(17);
     auto& ff = system.forceField;
     if (moments) system.components[0].bondDipoles = {{0, 1, 0.075}, {0, 2, -0.035}};
     ff.computePolarization = ff.useEwaldGuestPolarization = true;
     ff.omitInterPolarization = false;
     ff.settings.polarization.model = P::Model::Mutual;
-    ff.settings.polarization.damping = moments ? P::Damping::Thole : P::Damping::None;
+    ff.settings.polarization.damping = full ? P::Damping::TholeFull : moments ? P::Damping::Thole : P::Damping::None;
     // Deliberately screen over several angstroms to distinguish the damped
     // operator from an unscreened tensor at typical intermolecular distances.
     ff.settings.polarization.thole = 0.025;

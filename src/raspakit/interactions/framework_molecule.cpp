@@ -21,6 +21,7 @@ import interactions_pair_kernel;
 import simulationbox;
 import framework;
 import forcefield;
+import interactions_polarization_damping;
 import atom;
 import energy_dudlambda;
 import energy_status_inter;
@@ -565,8 +566,7 @@ std::optional<RunningEnergy> Interactions::computeFrameworkMoleculeEnergyDiffere
           energySum.addDudlambdaCharge(groupIdA, groupIdB, scalingCoulombA, scalingCoulombB, energyFactor.dUdlambda);
         }
 
-        Potentials::PairDerivatives<1> gradientFactor =
-            Potentials::potentialCoulomb<1>(forceField, 1.0, 1.0, r, 1.0, 1.0);
+        const auto gradientFactor = Polarization::fieldFactors<1>(forceField, rr, *it2, *it1, *it1);
         electricFieldMoleculeNew[indexB] += scalingCoulombA * chargeA * gradientFactor.firstDerivativeFactor * dr;
       }
     }
@@ -606,8 +606,7 @@ std::optional<RunningEnergy> Interactions::computeFrameworkMoleculeEnergyDiffere
           energySum.addDudlambdaCharge(groupIdA, groupIdB, scalingCoulombA, scalingCoulombB, -energyFactor.dUdlambda);
         }
 
-        Potentials::PairDerivatives<1> gradientFactor =
-            Potentials::potentialCoulomb<1>(forceField, 1.0, 1.0, r, 1.0, 1.0);
+        const auto gradientFactor = Polarization::fieldFactors<1>(forceField, rr, *it2, *it1, *it1);
         electricFieldMoleculeOld[indexB] -= scalingCoulombA * chargeA * gradientFactor.firstDerivativeFactor * dr;
       }
     }
@@ -645,10 +644,7 @@ void Interactions::computeFrameworkMoleculeElectricFieldDifference(
       rr = double3::dot(dr, dr);
       if (useCharge && rr < cutOffChargeSquared)
       {
-        double r = std::sqrt(rr);
-
-        Potentials::PairDerivatives<1> gradientFactor =
-            Potentials::potentialCoulomb<1>(forceField, 1.0, 1.0, r, 1.0, 1.0);
+        const auto gradientFactor = Polarization::fieldFactors<1>(forceField, rr, *it2, *it1, *it1);
         electricFieldMoleculeNew[indexB] += scalingCoulombA * chargeA * gradientFactor.firstDerivativeFactor * dr;
       }
     }
@@ -664,10 +660,7 @@ void Interactions::computeFrameworkMoleculeElectricFieldDifference(
 
       if (useCharge && rr < cutOffChargeSquared)
       {
-        double r = std::sqrt(rr);
-
-        Potentials::PairDerivatives<1> gradientFactor =
-            Potentials::potentialCoulomb<1>(forceField, 1.0, 1.0, r, 1.0, 1.0);
+        const auto gradientFactor = Polarization::fieldFactors<1>(forceField, rr, *it2, *it1, *it1);
         electricFieldMoleculeOld[indexB] -= scalingCoulombA * chargeA * gradientFactor.firstDerivativeFactor * dr;
       }
     }
@@ -1002,8 +995,7 @@ RunningEnergy Interactions::computeFrameworkMoleculeElectricField(const ForceFie
           energySum.addDudlambdaCharge(groupIdA, groupIdB, scalingCoulombA, scalingCoulombB, energyFactor.dUdlambda);
         }
 
-        Potentials::PairDerivatives<1> gradientFactor =
-            Potentials::potentialCoulomb<1>(forceField, 1.0, 1.0, r, 1.0, 1.0);
+        const auto gradientFactor = Polarization::fieldFactors<1>(forceField, rr, *it2, *it1, *it1);
         std::size_t index = static_cast<std::size_t>(std::distance(moleculeAtoms.begin(), it2));
         electricFieldMolecules[index] += scalingCoulombA * chargeA * gradientFactor.firstDerivativeFactor * dr;
       }

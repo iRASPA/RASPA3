@@ -3661,12 +3661,30 @@ system. `"ChargeMethod"` is set per system.
     The relative precision of the Ewald summation, from which the Ewald
     parameter α and the wave vectors of the reciprocal sum are derived: a number,
     or `"High"` (`1e-8`), `"Medium"` (`1e-6`) or `"Low"` (`1e-4`). Default:
-    `1e-6`. With the precision $\epsilon$ and the Coulomb cutoff $r_c$,
+    `1e-6`. For precision $\epsilon$ and Coulomb cutoff $r_c$, the charge
+    estimates are
 
     $$t = \sqrt{|\ln(\epsilon\, r_c)|},\qquad
       \alpha = \frac{\sqrt{|\ln(\epsilon\, r_c\, t)|}}{r_c},\qquad
       t_1 = \sqrt{-\ln\left(\epsilon\, r_c\, (2 t \alpha)^2\right)},\qquad
       k_\mathrm{max} = 2 \alpha\, t_1 .$$
+
+    For permanent bond dipoles or polarization with `UseEwaldGuestPolarization`,
+    automatic Ewald selection increases $x=\alpha r_c$ and $y=t_1$ from
+    the charge estimates as needed to satisfy both dipole force criteria
+
+    $$\mathrm{erfc}(x)+\frac{2x e^{-x^2}}{\sqrt{\pi}}
+      \left[1+\frac{2}{3}x^2(1+x^2)\right]\le\epsilon,\qquad
+      (1+y^2)e^{-y^2}\le\epsilon.$$
+
+    The first criterion controls the third radial derivative at the cutoff
+    relative to $6/r_c^4$. The second controls the fraction of the continuum
+    reciprocal force envelope $k^3 e^{-k^2/(4\alpha^2)}$ beyond the updated
+    $k_\mathrm{max}=2\alpha y$. These estimates guide truncation. Actual
+    force errors depend on the configuration. Explicit `EwaldParameters`
+    take precedence. Charge-only direct polarization with a real-space-only
+    guest field retains its original splitting parameter because the field
+    itself depends on that choice.
 
     The reciprocal sum runs over every wave vector inside the sphere
     $|\mathbf{k}| < k_\mathrm{max}$, for any shape of the cell. A wave vector
@@ -3723,9 +3741,10 @@ system. `"ChargeMethod"` is set per system.
     See [mutual polarization](potentials/polarization.md#mutual-polarization).
 
 -   `"PolarizationDamping" : string`\
-    Mutual only. The default `"Thole"` requires a positive dimensionless
-    `TholeDamping` parameter in `force_field.json`. Use `"None"` to disable
-    damping of induced pairs. Permanent fields remain undamped. See
+    Mutual only. The default `"Thole"` screens induced–induced interactions.
+    `"TholeFull"` also screens the permanent charge and bond-dipole fields
+    driving the induced moments. Both require a positive dimensionless
+    `TholeDamping` in `force_field.json`. `"None"` disables both corrections. See
     [parameter compatibility](potentials/polarization.md#mutual-polarization)
     before choosing a damping parameter.
 

@@ -80,13 +80,22 @@ void DeviceDipoles::setTopology(DeviceContext& device, const System& system, Dev
   previousIterations = 0;
   residual = 0.0f;
   thole = -1.0f;
+  permanentThole = 0.0f;
   if (mutual)
   {
     const auto& options = ff.settings.polarization;
-    thole = options.damping == ForceFieldSettings::Polarization::Damping::Thole ? static_cast<float>(options.thole) : 0.0f;
+    const bool damp = options.damping != ForceFieldSettings::Polarization::Damping::None;
+    thole = damp ? static_cast<float>(options.thole) : 0.0f;
+    if (ff.dampPermanentField())
+    {
+      permanentThole = thole;
+      // Packed mobile hosts supply widths but never become PCG unknowns.
+      for (std::size_t i = guestAtoms; i < atoms.size(); ++i)
+        alphaByAtom.push_back(static_cast<float>(Interactions::scaledPolarizability(ff, atoms[i], 1.0)));
+    }
     tolerance = static_cast<float>(options.tolerance);
     iterationLimit = options.maximumIterations;
-    if (!(tolerance > 0) || (options.damping == ForceFieldSettings::Polarization::Damping::Thole && !(thole > 0)))
+    if (!(tolerance > 0) || (damp && !(thole > 0)))
       throw std::runtime_error("Mutual polarization parameters outside device precision");
     pcgSites.allocate(device, guestAtoms * 8uz * sizeof(float), DeviceMemory::Device);
     pcgMesh.allocate(device, guestAtoms * 8uz * sizeof(float), DeviceMemory::Device);
@@ -382,7 +391,7 @@ void DeviceDipoles::enqueueField(DeviceBuffer position, DeviceBuffer relative, D
       DeviceArg::of(probes.get()),      DeviceArg::of(probeGradients.get()), DeviceArg::value(reciprocalSources),
       DeviceArg::value(n.x),            DeviceArg::value(n.y),         DeviceArg::value(n.z),
       DeviceArg::of(hostResults.get()), DeviceArg::value(hostAtoms), DeviceArg::value(fieldMode),
-      DeviceArg::of(force)};
+      DeviceArg::of(force), DeviceArg::value(permanentThole)};
   profile.run(*context, profile.field, [&] {
     context->launch(fieldKernel, args, (pairItems(guestAtoms, 0) + group - 1) / group, group);
     if (mutual) solveMutual(position, relative, slots, mesh, bonded);
@@ -492,7 +501,8 @@ void DeviceDipoles::enqueueForces(DeviceBuffer position, DeviceBuffer relative, 
                             DeviceArg::of(probeGradients.get()),
                             DeviceArg::value(reciprocalSources),
                             DeviceArg::of(hostResults.get()), DeviceArg::value(hostAtoms), DeviceArg::value(guestAtoms),
-                            DeviceArg::of(alphaBuffer.get()), DeviceArg::value(thole)};
+                            DeviceArg::of(alphaBuffer.get()), DeviceArg::value(thole),
+                            DeviceArg::value(permanentThole)};
   profile.run(*context, profile.pairs, [&] { context->launch(pairsKernel, args, sums.size() / partials, group); });
   const DeviceArg gather[] = {DeviceArg::of(slots),
                               DeviceArg::of(endpointOffsets.get()),
@@ -612,7 +622,11 @@ void DeviceDipoles::setFramework(const System& system, DeviceMesh& mesh)
     const auto& hi = sources[2 * i];
     const auto position = i < atoms.size() ? atoms[i].position : dipoles[i - atoms.size()].position;
     const double3 rounded(static_cast<double>(hi[0]), static_cast<double>(hi[1]), static_cast<double>(hi[2]));
-    sources.push_back(row(position - rounded, 0.0));
+    // The unused low-coordinate lane holds the permanent source width.
+    const auto alpha = [&](std::size_t j) { return Interactions::scaledPolarizability(ff, atoms[j], 1.0); };
+    const auto index = i < atoms.size() ? i : i - atoms.size();
+    const double width = i < atoms.size() ? alpha(i) : 0.5 * (alpha(dipoles[index].a) + alpha(dipoles[index].b));
+    sources.push_back(row(position - rounded, width));
   }
   upload(*context, hostSites, sources);
   types = static_cast<std::uint32_t>(ff.pseudoAtoms.size());
@@ -654,6 +668,7 @@ void DeviceDipoles::enqueueFramework(DeviceBuffer position, DeviceBuffer slots, 
       DeviceArg::of(induced.get()), DeviceArg::of(hostResults.get()), DeviceArg::value(bondCount),
       DeviceArg::value(atomCount), DeviceArg::value(hostAtoms), DeviceArg::value(types), DeviceArg::value(mode),
       DeviceArg::value(hostVDWCutoffSquared), DeviceArg::value(n.x), DeviceArg::value(n.y), DeviceArg::value(n.z),
-      DeviceArg::of(relative), DeviceArg::value(hostCount)};
+      DeviceArg::of(relative), DeviceArg::value(hostCount), DeviceArg::of(alphaBuffer.get()),
+      DeviceArg::value(permanentThole)};
   context->launch(frameworkKernel, args, (atomCount + bondCount + group - 1) / group, group);
 }

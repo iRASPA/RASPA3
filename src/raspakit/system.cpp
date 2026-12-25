@@ -246,6 +246,7 @@ System::System(ForceField forcefield, std::optional<SimulationBox> box, bool has
   // 'CutOffCoulomb': "auto" is half the shortest box edge. Apply it before the reciprocal mesh is
   // built: a fixed short cutoff in a large cell makes the Fourier sum the expensive part of every
   // energy evaluation, including the initial chain growth.
+  forceField.hasPermanentDipoles = hasBondDipoles();
   forceField.initializeAutomaticCutOff(simulationBox);
   forceField.initializeEwaldParameters(simulationBox);
   assignFrameworkPseudoAtoms();
@@ -486,6 +487,7 @@ void System::rebuildForFramework(const Framework& newFramework, const Simulation
   // computes them before the framework atoms are appended; the preserved guest counts stay valid, so framework
   // atoms are not (re)counted here.
 
+  forceField.hasPermanentDipoles = hasBondDipoles();
   forceField.initializeAutomaticCutOff(simulationBox);
   forceField.initializeEwaldParameters(simulationBox);
   assignFrameworkPseudoAtoms();
@@ -3552,6 +3554,7 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
   archive >> s.idealGasEnergiesPerComponent;
 
   archive >> s.forceField;
+  s.forceField.hasPermanentDipoles = s.hasBondDipoles();
   archive >> s.hasExternalField;
 
   archive >> s.numberOfPseudoAtoms;

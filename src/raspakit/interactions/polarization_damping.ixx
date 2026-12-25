@@ -4,11 +4,15 @@ export module interactions_polarization_damping;
 
 import std;
 import units;
+import atom;
+import forcefield;
+import potential_pair_coulomb;
+import potential_pair_derivatives;
 import interactions_dipole_tensor;
 
 export namespace Interactions::Polarization
 {
-// Exponential Thole screening of the *induced-induced* interaction.
+// Exponential Thole screening for fields and induced responses.
 // The long-range Ewald tensor is unchanged. For close pairs add the damped
 // free-space tensor to -erf/r to avoid subtracting two singular tensors.
 // f[n] = (1/r d/dr)^n V, including the derivative of the screening function.
@@ -33,5 +37,44 @@ inline std::array<double, 5> dampedRadial(double ewaldAlpha, double rr, double e
   f[2] += 3.0 * scale * lambda5 / rr;
   f[3] -= 15.0 * scale * lambda7 / (rr * rr);
   return f;
+}
+
+// The point source uses its polarizability volume. A permanent bond carries
+// the mean of the endpoint volumes. For a point with no volume of its own,
+// use the responding site's volume (single-cloud limit). No Coulomb coupling
+// enters the width. The caller applies the permanent source strength once.
+inline std::array<double, 5> permanentRadial(const ForceField& ff, double rr, const Atom& probe,
+                                             const Atom& first, const Atom& last)
+{
+  const auto& types = ff.pseudoAtoms;
+  const double a = types[probe.type].polarizability;
+  const double b = 0.5 * (types[first.type].polarizability + types[last.type].polarizability);
+  const double volume = a > 0.0 && b > 0.0 ? std::sqrt(a * b) : std::max(a, b);
+  if (!(volume > 0.0)) return DipoleTensor::radial(ff.EwaldAlpha, rr, false);
+  return dampedRadial(ff.EwaldAlpha, rr, ff.settings.polarization.thole / volume);
+}
+
+// Replace only the field derivatives. Permanent-permanent energies, forces
+// and the primary-molecule Ewald exclusions retain their original factors.
+template <typename Factors>
+inline Factors fieldFactors(const ForceField& ff, double rr, const Atom& probe, const Atom& first, const Atom& last,
+                            Factors raw)
+{
+  if (!ff.dampPermanentField()) return raw;
+  const auto f = permanentRadial(ff, rr, probe, first, last);
+  raw.firstDerivativeFactor = f[1];
+  if constexpr (requires { raw.secondDerivativeFactor; }) raw.secondDerivativeFactor = f[2];
+  if constexpr (requires { raw.thirdDerivativeFactor; }) raw.thirdDerivativeFactor = f[3];
+  return raw;
+}
+
+// Standalone field requests need only one set of factors. Pair kernels
+// that also evaluate permanent energies use the overload above.
+template <std::size_t Order>
+inline auto fieldFactors(const ForceField& ff, double rr, const Atom& probe, const Atom& first, const Atom& last)
+{
+  if (ff.dampPermanentField())
+    return fieldFactors(ff, rr, probe, first, last, Potentials::PairDerivatives<Order>{});
+  return Potentials::potentialCoulomb<Order>(ff, 1.0, 1.0, std::sqrt(rr), 1.0, 1.0);
 }
 }  // namespace Interactions::Polarization

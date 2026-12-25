@@ -422,7 +422,8 @@ TEST(BondDipoles, MixedFrameworkElasticConstants)
   system.pressure = 0.0;
   const auto result = computeElasticConstants(system);
   const auto affine = computeAffineBornTensor(system);
-  constexpr double h = 1.e-4;
+  // Limit cancellation in second differences of the longer dipolar Fourier sum.
+  constexpr double h = 2.e-4;
   system.cellMinimizationType = CellMinimizationType::Regular;
   const auto layout = buildMinimizationDofLayout(system.moleculeData, system.components, 3, 6, &*system.framework);
   const auto energy = [&](double strain, double dx)

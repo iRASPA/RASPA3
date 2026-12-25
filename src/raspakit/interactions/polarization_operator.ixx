@@ -120,7 +120,7 @@ struct Operator
       const auto r = box.applyPeriodicBoundaryConditions(atoms[i].position - atoms[j].position);
       const double rr = r.length_squared();
       if (rr >= ff.cutOffCoulomb * ff.cutOffCoulomb) return;
-      const bool damp = p.damping == ForceFieldSettings::Polarization::Damping::Thole;
+      const bool damp = p.damping != ForceFieldSettings::Polarization::Damping::None;
       if (!damp && rr == 0.0) throw std::runtime_error("Coincident undamped polarizable sites");
       const auto f = damp ? dampedRadial(a, rr, p.thole / (c * std::sqrt(alpha[i] * alpha[j])))
                           : DipoleTensor::radial(a, rr, false);

@@ -16,6 +16,7 @@ import simulationbox;
 import double3;
 import double3x3;
 import forcefield;
+import interactions_polarization_damping;
 import atom;
 import energy_dudlambda;
 import energy_status_inter;
@@ -1109,8 +1110,7 @@ RunningEnergy Interactions::computeInterMolecularElectricField(const ForceField&
 
           if (accumulateField)
           {
-            Potentials::PairDerivatives<1> gradient =
-                Potentials::potentialCoulomb<1>(forceField, 1.0, 1.0, r, 1.0, 1.0);
+            const auto gradient = Polarization::fieldFactors<1>(forceField, rr, *it2, *it1, *it1);
 
             double gradientFactorA = scalingCoulombB * chargeB * gradient.firstDerivativeFactor;
             std::size_t indexA = static_cast<std::size_t>(std::distance(moleculeAtoms.begin(), it1));
@@ -1207,7 +1207,7 @@ std::optional<RunningEnergy> Interactions::computeInterMolecularElectricFieldDif
           }
 
           if (!accumulateField) continue;
-          Potentials::PairDerivatives<1> gradient = Potentials::potentialCoulomb<1>(forceField, 1.0, 1.0, r, 1.0, 1.0);
+          const auto gradient = Polarization::fieldFactors<1>(forceField, rr, *it2, *it1, *it1);
 
           double gradientFactorA = scalingCoulombB * chargeB * gradient.firstDerivativeFactor;
           if (indexA < fieldChangeMolecules.size()) fieldChangeMolecules[indexA] -= gradientFactorA * dr;
@@ -1259,7 +1259,7 @@ std::optional<RunningEnergy> Interactions::computeInterMolecularElectricFieldDif
           }
 
           if (!accumulateField) continue;
-          Potentials::PairDerivatives<1> gradient = Potentials::potentialCoulomb<1>(forceField, 1.0, 1.0, r, 1.0, 1.0);
+          const auto gradient = Polarization::fieldFactors<1>(forceField, rr, *it2, *it1, *it1);
 
           double gradientFactorA = scalingCoulombB * chargeB * gradient.firstDerivativeFactor;
           if (indexA < fieldChangeMolecules.size()) fieldChangeMolecules[indexA] += gradientFactorA * dr;
@@ -1328,9 +1328,10 @@ std::optional<RunningEnergy> Interactions::computeInterMolecularPolarizationElec
                                        sign * pairEnergy.dUdlambda);
         }
         if (forceField.omitInterPolarization) return;
-        electricFieldNeighborDelta[i] -= (sign * b.scalingCoulomb * b.charge * f.firstDerivativeFactor) * dr;
+        const auto h = Polarization::fieldFactors(forceField, rr, b, a, a, f);
+        electricFieldNeighborDelta[i] -= (sign * b.scalingCoulomb * b.charge * h.firstDerivativeFactor) * dr;
         // The old field is negated, just as in the framework and Fourier kernels.
-        field[j] += (sign * a.scalingCoulomb * a.charge * f.firstDerivativeFactor) * dr;
+        field[j] += (sign * a.scalingCoulomb * a.charge * h.firstDerivativeFactor) * dr;
       };
       if (cells && cells->enabled && cells->valid)
         cells->forEachRecordWithin(simulationBox, b.position, radius,

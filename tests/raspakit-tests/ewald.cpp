@@ -578,6 +578,36 @@ RunningEnergy dipoleChange(System& s, std::span<const Atom> trial, std::span<con
 }
 }  // namespace
 
+TEST(BondDipoles, PermanentTholeUsesBothEndpointVolumes)
+{
+  using P = ForceFieldSettings::Polarization;
+  auto s = dipolarSystem(false);
+  auto& ff = s.forceField;
+  ff.computePolarization = ff.useEwaldGuestPolarization = true;
+  ff.omitInterPolarization = false;
+  ff.settings.polarization = {P::Model::Mutual, P::Damping::Thole, 0.012, 1.e-10, 100};
+  s.components[0].bondDipoles = {{0, 1, 0.4}};
+  auto atoms = s.spanOfMoleculeAtoms();
+  for (auto& atom : atoms) atom.charge = 0.0;
+  ASSERT_NE(atoms[0].type, atoms[1].type);
+  ff.pseudoAtoms[atoms[0].type].polarizability = 0.4;
+  ff.pseudoAtoms[atoms[1].type].polarizability = 1.3;
+  s.computeTotalElectricField();
+  const auto bare = s.spanOfMoleculeElectricField()[0];
+  ff.settings.polarization.damping = P::Damping::TholeFull;
+  s.computeTotalElectricField();
+  // Only the second molecule contributes a short-range correction.
+  const double3 mu(0.4, 0.0, 0.0);
+  const auto r = atoms[0].position - 0.5 * (atoms[3].position + atoms[4].position);
+  const double rr = double3::dot(r, r);
+  const double cube = rr * std::sqrt(rr);
+  const double t = 0.012 * cube / std::sqrt(0.4 * 0.85);
+  const auto correction = (Units::CoulombicConversionFactor * std::exp(-t) / cube) *
+                          (mu - (3.0 * (1.0 + t) * double3::dot(mu, r) / rr) * r);
+  EXPECT_GT(correction.length(), 1.e-3);
+  EXPECT_NEAR((s.spanOfMoleculeElectricField()[0] - bare - correction).length(), 0.0, 1.e-8);
+}
+
 TEST(BondDipoles, TrialScreeningMatchesAnalyticFactors)
 {
   namespace BD = Interactions::BondDipoles;
@@ -1054,7 +1084,7 @@ TEST(BondDipoles, StationaryMomentStillCorrectsMovingIntramolecularCharge)
 
 TEST(BondDipoles, PolarizationShearUsesTheOrderedDeformation)
 {
-  for (bool mutual : {false, true})
+  for (int mutual : {0, 1, 2})
   for (auto [moments, massless] : {std::pair{false, false}, {true, false}, {false, true}})
   {
     SCOPED_TRACE(moments);
@@ -1066,7 +1096,8 @@ TEST(BondDipoles, PolarizationShearUsesTheOrderedDeformation)
     if (mutual)
     {
       s.forceField.settings.polarization.model = ForceFieldSettings::Polarization::Model::Mutual;
-      s.forceField.settings.polarization.thole = 0.1;
+      if (mutual == 2) s.forceField.settings.polarization.damping = ForceFieldSettings::Polarization::Damping::TholeFull;
+      s.forceField.settings.polarization.thole = mutual == 2 ? 0.012 : 0.1;
       s.forceField.settings.polarization.tolerance = 1.e-12;
     }
     for (auto& type : s.forceField.pseudoAtoms)
@@ -1293,7 +1324,7 @@ TEST(BondDipoles, EwaldGuestFieldMatchesUnitChargeForce)
 
 TEST(BondDipoles, PolarizationEndpointGradients)
 {
-  for (bool mutual : {false, true})
+  for (int mutual : {0, 1, 2})
   for (bool moments : {false, true})
   for (bool charged : {false, true})
   for (bool fullField : {false, true})
@@ -1309,7 +1340,8 @@ TEST(BondDipoles, PolarizationEndpointGradients)
     if (mutual)
     {
       s.forceField.settings.polarization.model = ForceFieldSettings::Polarization::Model::Mutual;
-      s.forceField.settings.polarization.thole = 0.1;
+      if (mutual == 2) s.forceField.settings.polarization.damping = ForceFieldSettings::Polarization::Damping::TholeFull;
+      s.forceField.settings.polarization.thole = mutual == 2 ? 0.012 : 0.1;
       s.forceField.settings.polarization.tolerance = 1.e-12;
     }
     s.forceField.useEwaldGuestPolarization = fullField;
@@ -2054,8 +2086,8 @@ TEST(BondDipoles, MobileFrameworkEndpointForces)
 {
   for (bool mixed : {false, true})
   for (auto [hostDipoles, guestDipoles] : {std::pair{true, true}, {false, true}, {false, false}})
-  for (auto [polarize, fullField, mutual] : {std::tuple{false, false, false}, {true, false, false},
-                                              {true, true, false}, {true, true, true}})
+  for (auto [polarize, fullField, mutual] : {std::tuple{false, false, 0}, {true, false, 0},
+                                              {true, true, 0}, {true, true, 1}, {true, true, 2}})
   {
     SCOPED_TRACE(testing::Message() << "mixed=" << mixed << " hostDipoles=" << hostDipoles
                                     << " polarize=" << polarize << " fullField=" << fullField);
@@ -2065,7 +2097,8 @@ TEST(BondDipoles, MobileFrameworkEndpointForces)
     if (mutual)
     {
       ff.settings.polarization.model = ForceFieldSettings::Polarization::Model::Mutual;
-      ff.settings.polarization.thole = 0.39;
+      if (mutual == 2) ff.settings.polarization.damping = ForceFieldSettings::Polarization::Damping::TholeFull;
+      ff.settings.polarization.thole = mutual == 2 ? 0.015 : 0.39;
       ff.settings.polarization.tolerance = 1.e-12;
     }
     ff.useEwaldGuestPolarization = fullField;

@@ -133,31 +133,41 @@ Let \f$T\f$ map induced moments to their electric field and let
 with the direct response as preconditioner to solve
 \f$A\mu=E_\mathrm{perm}\f$. The initial moments are zero. The Ewald sum
 includes the dipole self correction and the intramolecular exclusions.
-For exponential Thole damping of the induced–induced interaction,
-\f$t=a r^3/\sqrt{\alpha_i\alpha_j}\f$ with polarizability volumes in
-the same length units as \f$r^3\f$. The factors on the isotropic and
-longitudinal terms of the free-space dipole tensor are
-\f$1-e^{-t}\f$ and \f$1-(1+t)e^{-t}\f$. The short-range correction
-applies only to induced pairs within the real-space cutoff. Choose a
-cutoff at which the correction is negligible. The permanent field stays
-unchanged. Set `"PolarizationDamping": "None"` only for an undamped model
-that remains stable at the relevant separations.
+Choose the damping model with `PolarizationDamping` in the system input.
 
-**Parameter compatibility.** The permanent charge and permanent bond-dipole
-fields that drive the induced moments are undamped. Do not transfer
-Tinker or AMOEBA damping parameters directly. The value 0.39 used in the
-tests is a numerical example. Fit and validate the model with this choice
-of permanent field. In particular, a point charge without a repulsive
-core can still cause polarization collapse at short distance. Damping the
-induced–induced tensor alone does not remove the attractive \f$r^{-4}\f$
-charge–induced-dipole energy.
+- `"Thole"` (default) screens induced–induced interactions only.
+- `"TholeFull"` also screens the permanent field from guest and framework
+  charges and permanent bond dipoles. Permanent–permanent interactions
+  retain the force field's original electrostatics.
+- `"None"` disables screening. Use it only for a model that remains stable
+  at the relevant separations.
 
-Automatic `EwaldPrecision` targets charge interactions. Dipole fields
-and forces involve higher derivatives of the Ewald kernel. Check their
-convergence separately by tightening `EwaldPrecision` and varying the
-real-space cutoff until energies, forces and pressure are stable. Monitor
-energy drift in NVE runs. A smaller `PolarizationTolerance` alone cannot
-correct Ewald truncation errors.
+For both Thole options, \f$t=a r^3/\sqrt{v_i v_j}\f$, where \f$a\f$ is
+`TholeDamping` and \f$v_i,v_j\f$ are the site polarizability volumes in
+the same units as \f$r^3\f$. A permanent bond dipole uses the arithmetic
+mean of its endpoint volumes. When one volume is zero, use the other
+volume in the denominator. Two zero volumes give no screening. Fractional
+coupling scales the source strength and leaves these volumes unchanged.
+
+The free-space charge field carries the factor \f$1-e^{-t}\f$. The
+isotropic and longitudinal terms of the free-space dipole tensor carry
+\f$1-e^{-t}\f$ and \f$1-(1+t)e^{-t}\f$, respectively. The short-range
+correction applies inside the Coulomb cutoff. Choose a cutoff at which
+it is negligible. The reciprocal sum and primary exclusions are unchanged.
+
+**Parameter compatibility.** Validate the source volumes and exclusions
+before transferring Tinker or AMOEBA parameters. The value 0.39 used in
+the tests is a numerical example. With induced-only damping, a permanent
+point charge without a repulsive core can still cause polarization collapse
+through the attractive \f$r^{-4}\f$ charge–induced-dipole energy.
+
+Automatic `EwaldPrecision` accounts for the higher derivatives in dipole
+forces (see [Ewald settings](../commands.md)). Check convergence by
+tightening `EwaldPrecision` and varying the real-space cutoff until energies,
+forces and pressure are stable. PPPM uses the selected splitting parameter
+and has independent `PPPMMeshSpacing` and `PPPMInterpolationOrder` settings.
+Check mesh convergence separately and monitor energy drift in NVE runs.
+A smaller `PolarizationTolerance` alone cannot correct Ewald truncation errors.
 
 At convergence the reported `polarizationEnergy` is
 \f$-\frac12\mu^T E_\mathrm{perm}\f$. Forces and molecular pressure

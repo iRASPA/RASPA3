@@ -11,6 +11,7 @@ import atom;
 import molecule;
 import component;
 import forcefield;
+import interactions_polarization_damping;
 import interactions_polarization_energy;
 import interactions_mutual_polarization;
 import framework;
@@ -420,7 +421,11 @@ void permanentFieldDerivatives(const System& system, std::span<const std::uint8_
       if (same && (!ff.useEwaldGuestPolarization || (!s.dipole && s.a == a))) continue;
       const double3 r = same ? point.r - s.r : box.applyPeriodicBoundaryConditions(point.r - s.r);
       if (!same && r.length_squared() >= ff.cutOffCoulomb * ff.cutOffCoulomb) continue;
-      const auto f = DH::radial(ff.EwaldAlpha, r.length_squared(), same);
+      const auto group = s.framework ? framework : atoms;
+      const auto f = !same && ff.dampPermanentField()
+          ? Interactions::Polarization::permanentRadial(ff, r.length_squared(), atoms[a], group[s.a],
+                                                       group[s.dipole ? s.b : s.a])
+          : DH::radial(ff.EwaldAlpha, r.length_squared(), same);
       if (collectField) field -= s.dipole ? BD::chargeGradient(f[1], f[2], 1.0, s.mu, r) : s.charge * f[1] * r;
       if (collectPairs && (!strainOnly || nb)) pairs.push_back({&s, r, f});
     }

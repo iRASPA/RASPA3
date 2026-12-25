@@ -37,7 +37,7 @@ export struct ForceFieldSettings
   struct Polarization
   {
     enum class Model : std::uint8_t { Direct, Mutual };
-    enum class Damping : std::uint8_t { None, Thole };
+    enum class Damping : std::uint8_t { None, Thole, TholeFull };
 
     Model model{Model::Direct};
     Damping damping{Damping::Thole};

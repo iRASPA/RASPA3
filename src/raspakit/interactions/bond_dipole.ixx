@@ -11,6 +11,7 @@ import component;
 import double3;
 import double3x3;
 import forcefield;
+import interactions_polarization_damping;
 import framework;
 import simulationbox;
 import units;
@@ -635,8 +636,10 @@ RunningEnergy real(const ForceField& ff, const SimulationBox& box, std::span<con
             if (dr.length_squared() >= cutoff2) return;
             const auto f = chargeFactors(dr.length(), !field.empty());
             if (!field.empty())
-              field[i] +=
-                  (sign * d.scaling) * momentField(f.firstDerivativeFactor, f.secondDerivativeFactor, d.moment, dr);
+            {
+              const auto h = Polarization::fieldFactors(ff, dr.length_squared(), atom, host[d.a], host[d.b], f);
+              field[i] += (sign * d.scaling) * momentField(h.firstDerivativeFactor, h.secondDerivativeFactor, d.moment, dr);
+            }
             if (atom.charge == 0.0) return;
             const double q = atom.scalingCoulomb * atom.charge;
             double3 g{};
@@ -665,8 +668,11 @@ RunningEnergy real(const ForceField& ff, const SimulationBox& box, std::span<con
       // E = -dU/d r for a unit probe. Scale the source only. The target's
       // coupling enters its polarizability when the field is contracted.
       if (polarize)
-        targets[index] +=
-            (sign * d.scaling) * momentField(f.firstDerivativeFactor, f.secondDerivativeFactor, d.moment, dr);
+      {
+        const auto source = reverse ? environment : atoms;
+        const auto h = Polarization::fieldFactors(ff, dr.length_squared(), atom, source[d.a], source[d.b], f);
+        targets[index] += (sign * d.scaling) * momentField(h.firstDerivativeFactor, h.secondDerivativeFactor, d.moment, dr);
+      }
       if (atom.charge == 0.0) return;
       const double q = d.scaling * atom.scalingCoulomb * atom.charge;
       const double u = chargeDipole(f.firstDerivativeFactor, atom.charge, d.moment, dr);

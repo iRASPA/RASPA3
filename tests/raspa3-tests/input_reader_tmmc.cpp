@@ -2116,10 +2116,12 @@ TEST(INPUT_READER_MD, mutual_polarization_options_and_restart)
   ff["TholeDamping"] = 0.39;
   workspace.write("force_field.json", ff.dump());
 
+  box["PolarizationDamping"] = "TholeFull";
   TemporaryInput file(input, "mutual", workspace.path());
   InputReader reader(file.path().filename().string());
   const auto& original = reader.systems.front().forceField;
   ASSERT_TRUE(original.mutualPolarization());
+  EXPECT_TRUE(original.dampPermanentField());
   EXPECT_TRUE(original.useEwaldGuestPolarization);
   EXPECT_FALSE(original.omitInterPolarization);
   EXPECT_EQ(original.settings.polarization.tolerance, 1.e-10);

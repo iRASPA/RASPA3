@@ -20,6 +20,7 @@ import running_energy;
 import framework;
 import component;
 import forcefield;
+import interactions_polarization_damping;
 import interactions_polarization_energy;
 import system;
 import mc_cell_list;
@@ -110,7 +111,7 @@ void visitMolecularField(const System& system, std::span<const Atom> source, dou
       if (cells && atom.moleculeId == source.front().moleculeId && atom.componentId == source.front().componentId)
         return;
       const double3 r = box.applyPeriodicBoundaryConditions(atom.position - position);
-      if (r.length_squared() < cutoff * cutoff) add(i, field(r));
+      if (r.length_squared() < cutoff * cutoff) add(i, field(atom, r));
     };
     if (cells && cells->enabled && cells->valid)
       cells->forEachRecordWithin(box, position, cutoff,
@@ -124,9 +125,9 @@ void visitMolecularField(const System& system, std::span<const Atom> source, dou
   {
     const Atom& atom = source[i];
     if (atom.charge == 0.0 || stationary(i)) continue;
-    visit(atom.position, [&](double3 r)
+    visit(atom.position, [&](const Atom& probe, double3 r)
     {
-      const auto f = Potentials::potentialCoulomb<1>(ff, 1.0, 1.0, r.length(), 1.0, 1.0);
+      const auto f = Interactions::Polarization::fieldFactors<1>(ff, r.length_squared(), probe, atom, atom);
       return (-scale * atom.charge * f.firstDerivativeFactor) * r;
     });
   }
@@ -134,9 +135,9 @@ void visitMolecularField(const System& system, std::span<const Atom> source, dou
   {
     if (stationary(bond.A) && stationary(bond.B)) continue;
     const auto d = BD::site(source, 0, bond);
-    visit(d.position, [&](double3 r)
+    visit(d.position, [&](const Atom& probe, double3 r)
     {
-      const auto f = Potentials::potentialCoulomb<2>(ff, 1.0, 1.0, r.length(), 1.0, 1.0);
+      const auto f = Interactions::Polarization::fieldFactors<2>(ff, r.length_squared(), probe, source[d.a], source[d.b]);
       return scale * BD::momentField(f.firstDerivativeFactor, f.secondDerivativeFactor, d.moment, r);
     });
   }
@@ -314,7 +315,7 @@ double Interactions::PolarizationTrial::evaluate(System& system, std::span<const
             const double3 r = box.applyPeriodicBoundaryConditions(position - source.position);
             if (r.length_squared() < cutoff * cutoff)
             {
-              const auto f = Potentials::potentialCoulomb<1>(ff, 1.0, 1.0, r.length(), 1.0, 1.0);
+              const auto f = Polarization::fieldFactors<1>(ff, r.length_squared(), targets[i], source, source);
               value -= (source.scalingCoulomb * source.charge * f.firstDerivativeFactor) * r;
             }
           }
@@ -325,7 +326,7 @@ double Interactions::PolarizationTrial::evaluate(System& system, std::span<const
             const auto d = BondDipoles::site(atoms, start, bond);
             const double3 r = box.applyPeriodicBoundaryConditions(position - d.position);
             if (r.length_squared() >= cutoff * cutoff) continue;
-            const auto f = Potentials::potentialCoulomb<2>(ff, 1.0, 1.0, r.length(), 1.0, 1.0);
+            const auto f = Polarization::fieldFactors<2>(ff, r.length_squared(), targets[i], atoms[d.a], atoms[d.b]);
             value +=
                 d.scaling * BondDipoles::momentField(f.firstDerivativeFactor, f.secondDerivativeFactor, d.moment, r);
           }

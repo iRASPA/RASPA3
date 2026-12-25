@@ -1434,8 +1434,8 @@ std::string ForceField::printForceFieldStatus() const
     {
       const auto& p = settings.polarization;
       std::print(stream, "PCG tolerance: {:.6e}, maximum iterations: {}\n", p.tolerance, p.maximumIterations);
-      if (p.damping == ForceFieldSettings::Polarization::Damping::Thole)
-        std::print(stream, "Thole damping: {}\n", p.thole);
+      if (p.damping != ForceFieldSettings::Polarization::Damping::None)
+        std::print(stream, "Thole damping: {} ({})\n", p.thole, dampPermanentField() ? "permanent and induced" : "induced only");
       else
         std::print(stream, "Polarization damping: none\n");
     }
@@ -1623,16 +1623,17 @@ nlohmann::json ForceField::jsonForceFieldStatus() const
   if (mutualPolarization())
   {
     const auto& p = settings.polarization;
-    const bool thole = p.damping == ForceFieldSettings::Polarization::Damping::Thole;
+    const bool thole = p.damping != ForceFieldSettings::Polarization::Damping::None;
     status["polarizationSolver"] = "PCG";
     status["polarizationTolerance"] = p.tolerance;
     status["polarizationMaximumIterations"] = p.maximumIterations;
-    status["polarizationDamping"] = thole ? "Thole" : "None";
+    status["polarizationDamping"] = dampPermanentField() ? "TholeFull" : thole ? "Thole" : "None";
     if (thole) status["tholeDamping"] = p.thole;
   }
   if (automaticEwald)
   {
     status["Ewald"]["precision"] = EwaldPrecision;
+    if (dipoleEwald()) status["Ewald"]["dipolePrecision"] = true;
   }
   status["Ewald"]["alpha"] = EwaldAlpha;
   status["Ewald"]["kVectors"] = {numberOfWaveVectors.x, numberOfWaveVectors.y, numberOfWaveVectors.z};
@@ -1734,9 +1735,35 @@ void ForceField::initializeEwaldParameters(const SimulationBox& simulationBox)
     }
     else
     {
+      double tol1 = std::sqrt(-std::log(tol1Argument));
+      if (dipoleEwald())
+      {
+        // Dipole forces use third derivatives of erfc(alpha*r)/r. Bound
+        // the radial third derivative at rc relative to 6/rc^4. In k-space
+        // integrate the k^3 exp(-k^2/(4 alpha^2)) force envelope outside
+        // the reciprocal sphere. Never relax the charge estimates.
+        const auto reach = [eps](double lower, auto tail)
+        {
+          if (tail(lower) <= eps) return lower;
+          double upper = std::max(2.0, lower);
+          while (tail(upper) > eps) upper *= 2.0;
+          for (int i = 0; i < 48; ++i)
+          {
+            const double mid = 0.5 * (lower + upper);
+            if (tail(mid) > eps) lower = mid;
+            else upper = mid;
+          }
+          return upper;
+        };
+        alphaTimesCutOff = reach(alphaTimesCutOff, [](double x)
+        {
+          const double t = x * x;
+          return std::erfc(x) + 2.0 * std::numbers::inv_sqrtpi * x * std::exp(-t) *
+                                    (1.0 + (2.0 / 3.0) * t * (1.0 + t));
+        });
+        tol1 = reach(tol1, [](double y) { return (1.0 + y * y) * std::exp(-y * y); });
+      }
       EwaldAlpha = alphaTimesCutOff / cutOffCoulomb;
-
-      const double tol1 = std::sqrt(-std::log(tol1Argument));
 
       setAutomaticEwaldWaveVectors(simulationBox, tol1);
     }
@@ -1794,55 +1821,9 @@ void ForceField::initializeAutomaticCutOff(const SimulationBox& simulationBox)
 
   // explicitly given 'EwaldParameters' are kept, also with an automatic Coulomb cutoff
   if (cutOffCoulombAutomatic && automaticEwald)
-  {
-    // compute the alpha-parameter and max k-vectors from the relative precision
-    double eps = std::min(std::fabs(EwaldPrecision), 0.5);
-
-    // The estimate holds for a precision well below 1 / r_c. At eps r_c = 1 the first logarithm is zero, alpha
-    // infinite and the wave-vector count the conversion of a NaN to an integer; a little below it the argument of
-    // the last logarithm passes one and its root is that of a negative number.
-    // Each argument is checked before its logarithm is taken: a zero precision or cut-off made the first one
-    // -inf and the product with it 0 * inf = NaN, which fast-math comparisons do not reliably catch.
-    const double tolArgument = eps * cutOffCoulomb;
-    double tol{0.0};
-    double alphaTimesCutOff{0.0};
-    double tol1Argument{0.0};
-    bool validArguments = (cutOffCoulomb > 0.0) && (tolArgument > 0.0) && (tolArgument < 1.0);
-    if (validArguments)
-    {
-      tol = std::sqrt(std::abs(std::log(tolArgument)));
-      const double alphaArgument = tolArgument * tol;
-      validArguments = (alphaArgument > 0.0) && (alphaArgument < 1.0);
-      if (validArguments)
-      {
-        alphaTimesCutOff = std::sqrt(std::abs(std::log(alphaArgument)));
-        tol1Argument = tolArgument * (2.0 * tol * alphaTimesCutOff / cutOffCoulomb) *
-                       (2.0 * tol * alphaTimesCutOff / cutOffCoulomb);
-        validArguments = (tol1Argument > 0.0) && (tol1Argument < 1.0);
-      }
-    }
-    if (!validArguments)
-    {
-      // (a force field that does not use the Ewald summation keeps the parameters it has)
-      if (useCharge && chargeMethod == ChargeMethod::Ewald)
-      {
-        throw std::runtime_error(std::format(
-            "[ForceField]: an 'EwaldPrecision' of {} is too loose for a Coulomb cut-off of {} Angstrom to derive "
-            "the Ewald parameters from; use a smaller precision (the default is 1e-6) or give 'EwaldParameters'\n",
-            EwaldPrecision, cutOffCoulomb));
-      }
-    }
-    else
-    {
-      EwaldAlpha = alphaTimesCutOff / cutOffCoulomb;
-
-      const double tol1 = std::sqrt(-std::log(tol1Argument));
-
-      setAutomaticEwaldWaveVectors(simulationBox, tol1);
-    }
-  }
-
-  updateEwaldRealSpaceTable();
+    initializeEwaldParameters(simulationBox);
+  else
+    updateEwaldRealSpaceTable();
 }
 
 ForceField::ChargeMethod ForceField::chargeMethodFromString(const std::string& value)
@@ -2030,7 +2011,7 @@ void ForceField::validatePolarization() const
       omitInterPolarization || omitInterInteractions)
     throw std::runtime_error("Mutual polarization requires ComputePolarization, full Ewald and the full guest field");
   if (p.damping != P::Damping::None &&
-      (p.damping != P::Damping::Thole || !isFiniteValue(p.thole) || !(p.thole > 0.0)))
+      ((p.damping != P::Damping::Thole && !dampPermanentField()) || !isFiniteValue(p.thole) || !(p.thole > 0.0)))
     throw std::runtime_error("Mutual polarization with Thole damping requires positive TholeDamping in the force field");
   if (!isFiniteValue(p.tolerance) || !(p.tolerance > 0.0 && p.tolerance < 1.0) || !p.maximumIterations)
     throw std::runtime_error("PolarizationTolerance must be in (0,1) and PolarizationMaximumIterations must be positive");

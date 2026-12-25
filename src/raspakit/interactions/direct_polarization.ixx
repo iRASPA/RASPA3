@@ -9,6 +9,7 @@ import component;
 import double3;
 import double3x3;
 import forcefield;
+import interactions_polarization_damping;
 import simulationbox;
 import interactions_bond_dipole;
 import interactions_polarization_energy;
@@ -173,7 +174,7 @@ inline double permanentGradient(const ForceField& ff, const SimulationBox& box, 
                   : box.applyPeriodicBoundaryConditions(atom.position - (d ? d->position : source.position));
         if (r.length_squared() >= ff.cutOffCoulomb * ff.cutOffCoulomb) return;
         constexpr int order = mode == Response::GatherField ? 2 : 3;
-        const auto f = Potentials::potentialCoulomb<order>(ff, 1.0, 1.0, r.length(), 1.0, 1.0);
+        const auto f = fieldFactors<order>(ff, r.length_squared(), atom, source, d ? sources.atoms[d->b] : source);
         const double f1 = scale * f.firstDerivativeFactor, f2 = scale * f.secondDerivativeFactor;
         if constexpr (mode != Response::GatherField)
           pairs.emplace_back(r, f1, f2, scale * f.thirdDerivativeFactor, i, d, rigid);

@@ -197,6 +197,21 @@ export struct ForceField
     return settings.polarization.model == ForceFieldSettings::Polarization::Model::Mutual;
   }
 
+  [[nodiscard]] bool dampPermanentField() const
+  {
+    return mutualPolarization() && settings.polarization.damping == ForceFieldSettings::Polarization::Damping::TholeFull;
+  }
+
+  /// Derived from the system topology, including components with zero population.
+  bool hasPermanentDipoles{};
+
+  // With a real-space-only guest field, changing alpha changes the direct
+  // polarization model. Keep the charge split for that legacy field.
+  [[nodiscard]] bool dipoleEwald() const
+  {
+    return usesEwaldFourier() && (hasPermanentDipoles || (computePolarization && useEwaldGuestPolarization));
+  }
+
   void validatePolarization() const;
 
   /**

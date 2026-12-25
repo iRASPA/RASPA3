@@ -95,6 +95,79 @@ TEST(MutualPolarization, DenseReference)
   EXPECT_EQ(Pol::solve(ff, s.simulationBox, atoms, field).energy, 0.0);
 }
 
+TEST(MutualPolarization, PermanentChargeFieldAndPointSourceLimit)
+{
+  auto s = ions();
+  auto& ff = s.forceField;
+  // Use analytic factors for the undamped reference as well.
+  ff.useEwaldRealSpaceTable = false;
+  ff.updateEwaldRealSpaceTable();
+  const auto atoms = s.spanOfMoleculeAtoms();
+  const double3 r = atoms[0].position - atoms[1].position;
+  const double distance = r.length();
+  for (const double source : {3.0, 0.0})
+  {
+    ff.pseudoAtoms[1].polarizability = source;
+    ff.settings.polarization.damping = P::Damping::Thole;
+    s.computeTotalElectricField();
+    const auto bare = s.spanOfMoleculeElectricField()[0];
+    const auto energy = s.computeTotalEnergies();
+    ff.settings.polarization.damping = P::Damping::TholeFull;
+    const auto damped = s.computeTotalEnergies();
+    const double volume = source > 0.0 ? std::sqrt(1.5 * source) : 1.5;
+    const double cube = distance * distance * distance;
+    const auto correction = (Units::CoulombicConversionFactor * std::exp(-0.39 * cube / volume) / cube) * r;
+    EXPECT_NEAR((s.spanOfMoleculeElectricField()[0] - bare - correction).length(), 0.0, 1.e-8);
+    EXPECT_GT(damped.polarization, energy.polarization);
+    EXPECT_NEAR(damped.potentialEnergy() - damped.polarization, energy.potentialEnergy() - energy.polarization, 1.e-9);
+  }
+}
+
+TEST(MutualPolarization, AutomaticEwaldControlsBothDipoleTails)
+{
+  auto ff = mutualField();
+  ff.automaticEwald = true;
+  ff.computePolarization = false;
+  ff.settings.polarization.model = P::Model::Direct;
+  const SimulationBox box(29.0, 31.0, 34.0, 1.22, 1.37, 1.44);
+  ff.initializeEwaldParameters(box);
+  const auto chargeAlpha = ff.EwaldAlpha;
+  const auto chargeKK = ff.reciprocalCutOffSquared;
+  ff.computePolarization = true;
+  ff.useEwaldGuestPolarization = false;
+  ff.initializeEwaldParameters(box);
+  EXPECT_EQ(ff.EwaldAlpha, chargeAlpha);
+  EXPECT_EQ(ff.reciprocalCutOffSquared, chargeKK);
+  ff.useEwaldGuestPolarization = true;
+  for (bool bonds : {false, true})
+  {
+    ff.computePolarization = !bonds;
+    ff.hasPermanentDipoles = bonds;
+    ff.initializeEwaldParameters(box);
+    EXPECT_GT(ff.EwaldAlpha, chargeAlpha);
+    EXPECT_GT(ff.reciprocalCutOffSquared, chargeKK);
+    const double x = ff.EwaldAlpha * ff.cutOffCoulomb;
+    const double t = ff.reciprocalCutOffSquared / (4.0 * ff.EwaldAlpha * ff.EwaldAlpha);
+    const double real = std::erfc(x) + std::exp(-x * x) * x * std::numbers::inv_sqrtpi *
+                       (2.0 + 4.0 / 3.0 * x * x * (1.0 + x * x));
+    EXPECT_LE(real, ff.EwaldPrecision * (1.0 + 1.e-12));
+    EXPECT_LE((1.0 + t) * std::exp(-t), ff.EwaldPrecision * (1.0 + 1.e-12));
+  }
+  ff.cutOffCoulombAutomatic = true;
+  ff.initializeAutomaticCutOff(box);
+  const auto alpha = ff.EwaldAlpha;
+  const auto kk = ff.reciprocalCutOffSquared;
+  ff.initializeEwaldParameters(box);
+  EXPECT_EQ(ff.EwaldAlpha, alpha);
+  EXPECT_EQ(ff.reciprocalCutOffSquared, kk);
+  ff.automaticEwald = false;
+  ff.EwaldAlpha = 0.28;
+  ff.initializeAutomaticCutOff(box);
+  ff.initializeEwaldParameters(box);
+  EXPECT_EQ(ff.EwaldAlpha, 0.28);
+  EXPECT_EQ(ff.reciprocalCutOffSquared, kk);
+}
+
 TEST(MutualPolarization, EwaldSplitting)
 {
   auto s = ions();
@@ -111,6 +184,26 @@ TEST(MutualPolarization, EwaldSplitting)
   s.precomputeTotalGradients();
   EXPECT_NEAR(energy, s.runningEnergies.polarization, 1.e-7);
   EXPECT_NEAR((gradient - s.spanOfMoleculeDynamics()[0].gradient).length(), 0.0, 1.e-6);
+}
+
+TEST(MutualPolarization, AutomaticFullTholeMatchesTightEwald)
+{
+  auto s = ions();
+  auto& ff = s.forceField;
+  ff.settings.polarization.damping = P::Damping::TholeFull;
+  ff.settings.polarization.thole = 0.06;
+  ff.automaticEwald = true;
+  ff.EwaldPrecision = 1.e-6;
+  ff.initializeEwaldParameters(s.simulationBox);
+  s.precomputeTotalGradients();
+  const auto energy = s.runningEnergies.polarization;
+  const auto gradient = s.spanOfMoleculeDynamics()[0].gradient;
+  ff.EwaldPrecision = 1.e-10;
+  ff.initializeEwaldParameters(s.simulationBox);
+  s.precomputeTotalGradients();
+  ASSERT_LT(energy, 0.0);
+  EXPECT_NEAR(energy, s.runningEnergies.polarization, 1.e-6 * std::abs(energy));
+  EXPECT_LT((gradient - s.spanOfMoleculeDynamics()[0].gradient).length(), 1.e-6 * gradient.length());
 }
 
 TEST(MutualPolarization, NVE)

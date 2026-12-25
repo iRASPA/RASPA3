@@ -2722,9 +2722,10 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           if (value.value("PolarizationSolver", std::string("PCG")) != "PCG")
             throw std::runtime_error("PolarizationSolver must be PCG");
           const auto damping = value.value("PolarizationDamping", std::string("Thole"));
-          if (damping != "Thole" && damping != "None")
-            throw std::runtime_error("PolarizationDamping must be Thole or None");
-          p.damping = damping == "Thole" ? P::Damping::Thole : P::Damping::None;
+          if (damping == "TholeFull") p.damping = P::Damping::TholeFull;
+          else if (damping == "Thole") p.damping = P::Damping::Thole;
+          else if (damping == "None") p.damping = P::Damping::None;
+          else throw std::runtime_error("PolarizationDamping must be TholeFull, Thole or None");
           if (value.contains("PolarizationMaximumIterations") && !value["PolarizationMaximumIterations"].is_number_unsigned())
             throw std::runtime_error("PolarizationMaximumIterations must be a positive integer");
           p.maximumIterations = value.value("PolarizationMaximumIterations", p.maximumIterations);

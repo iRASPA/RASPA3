@@ -91,7 +91,7 @@ export class DeviceDipoles
   // The permanent field stays in induced until PCG has converged. The extra mesh
   // sites keep the permanent probe Hessians intact for the variational forces.
   bool mutual{};
-  float thole{-1.0f}, tolerance{}, residual{};
+  float thole{-1.0f}, permanentThole{}, tolerance{}, residual{};
   std::size_t iterationLimit{}, previousIterations{};
   DeviceBufferOwner pcgSites{}, pcgMesh{}, pcgWork{}, pcgState{}, pcgPartials{};
   std::uint32_t reductionGroups{};
