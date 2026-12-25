@@ -430,7 +430,7 @@ double Interactions::mutualTrialDifference(System& system, std::span<const Atom>
     compact.append_range(staged.subspan(end));
     field = compact;
   }
-  const auto solution = Polarization::solve(system.forceField, system.simulationBox, trial, field);
+  const auto solution = Polarization::solve(system.forceField, system.simulationBox, trial, field, system.components);
   return solution.energy - system.runningEnergies.polarization;
 }
 

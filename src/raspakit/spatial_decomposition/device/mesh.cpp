@@ -70,7 +70,7 @@ void DeviceMesh::initialize(DeviceContext& deviceContext, std::size_t orderValue
   guestSpreadKernel = productKernel = finishProductsKernel = {};
   fixedPowerKernel = kernel("fixedChargePower");
   interpolateKernel = kernel("interpolateForces");
-  spreadDipolesKernel = interpolateDipolesKernel = probeKernel = inducedSpreadKernel = {};
+  spreadDipolesKernel = interpolateDipolesKernel = probeKernel = inducedSpreadKernel = mutualSpreadKernel = {};
 
   if (context->localMemorySize() > 0) localMemory = context->localMemorySize();
   // the smallest of the limits of the three kernels that are launched with this group size (the real transforms
@@ -338,6 +338,9 @@ void DeviceMesh::setDeviceDipoles(std::size_t count, bool ewaldGuestPolarization
   cacheMutualWeights = mutual;
   if (mutual)
   {
+    if (!mutualSpreadKernel)
+      mutualSpreadKernel = context->compileKernel(std::format("mesh{}", order), meshSource(order).c_str(),
+                                                  DeviceMath::Relaxed, "spreadMutual");
     guestWeights.reserveDevice(*context, spectrumPoints() * sizeof(float));
     weightsReady = false;
   }
@@ -876,7 +879,9 @@ void DeviceMesh::enqueueSolve(InfluencePass pass, DeviceDipoleProfile& profile)
 // Iterations update neither the retained permanent spectrum nor its partial sums.
 void DeviceMesh::enqueueMutualField(DeviceBuffer sites, DeviceBuffer gradients, std::uint32_t count)
 {
-  spreadMoments(sites, count);
+  const DeviceArg args[] = {DeviceArg::of(sites), DeviceArg::of(parameterBuffer.get()),
+                            DeviceArg::of(meshBuffer.get()), DeviceArg::value(count)};
+  context->launch(mutualSpreadKernel, args, divideRoundUp(count, pointGroup), pointGroup);
   DeviceDipoleProfile unused{};
   enqueueSolve(InfluencePass::MutualField, unused);
   interpolateDipoles(sites, gradients, count, 4u);

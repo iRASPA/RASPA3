@@ -1759,7 +1759,7 @@ RunningEnergy Interactions::computeEwaldFourierGradient(
     {
       Polarization::permanentGradient<Polarization::Response::GatherField>(
           forceField, simulationBox, atomData, {}, frameworkAtoms, sites.first(guestCount), host, field, {});
-      const auto solution = Polarization::solve(forceField, simulationBox, atomData, field, atomDynamics);
+      const auto solution = Polarization::solve(forceField, simulationBox, atomData, field, components, atomDynamics);
       moments = solution.moments;
       energySum.polarization = solution.energy;
       // The mutual operator supplied the induced-induced gradient. Contract

@@ -170,7 +170,7 @@ export class DeviceMesh
   std::vector<DipoleData> dipoles{}, dipoleGradients{};
   DeviceBufferOwner dipoleBuffer{}, dipoleGradientBuffer{}, permanentSpectrum{}, frameworkSpectrum{};
   std::uint32_t firstFrameworkBond{};
-  DeviceKernel probeKernel{}, inducedSpreadKernel{};
+  DeviceKernel probeKernel{}, inducedSpreadKernel{}, mutualSpreadKernel{};
   bool useEwaldGuestPolarization{}, keepSpectrum{};
   bool cacheSpline(std::uint32_t count, std::uint32_t atoms) const
   {

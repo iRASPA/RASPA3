@@ -111,12 +111,29 @@ interactions within a molecule for both the permanent field and the
 induced response, while retaining periodic images. A neutral guest site
 can respond. Sites with zero polarizability do not enter the solve.
 
+The periodic Ewald sum uses conducting (tin-foil) boundary conditions.
+It omits the \f$k=0\f$ surface dipole term. Take this convention into
+account for dielectric observables. A slab or a vacuum boundary requires
+a separate treatment.
+
+The primary exclusion covers **every pair on the same guest molecule**,
+including distant monomers brought together by folding. It does not depend
+on the number of intervening bonds. Keep each unwrapped guest far enough
+from its own periodic images that none of its polarizable sites sees a
+charge, bond centre or polarizable site of an image within the Coulomb
+cutoff. The real-space kernels skip same-molecule pairs. In this geometry
+they would omit the short-range image contribution, making the result
+depend on the Ewald splitting parameter. Mutual polarization stops when
+it detects such a contact. Increase the cell size for extended chains.
+In an orthorhombic box a sufficient condition along each axis is that the
+molecular span plus the cutoff is smaller than the box length.
+
 Let \f$T\f$ map induced moments to their electric field and let
 \f$A=\alpha^{-1}-T\f$. The solver uses preconditioned conjugate gradients
 with the direct response as preconditioner to solve
 \f$A\mu=E_\mathrm{perm}\f$. The initial moments are zero. The Ewald sum
 includes the dipole self correction and the intramolecular exclusions.
-For the [exponential Thole model](https://tinkerdoc.readthedocs.io/en/latest/text/forcefield/polarize.html),
+For exponential Thole damping of the induced–induced interaction,
 \f$t=a r^3/\sqrt{\alpha_i\alpha_j}\f$ with polarizability volumes in
 the same length units as \f$r^3\f$. The factors on the isotropic and
 longitudinal terms of the free-space dipole tensor are
@@ -125,6 +142,22 @@ applies only to induced pairs within the real-space cutoff. Choose a
 cutoff at which the correction is negligible. The permanent field stays
 unchanged. Set `"PolarizationDamping": "None"` only for an undamped model
 that remains stable at the relevant separations.
+
+**Parameter compatibility.** The permanent charge and permanent bond-dipole
+fields that drive the induced moments are undamped. Do not transfer
+Tinker or AMOEBA damping parameters directly. The value 0.39 used in the
+tests is a numerical example. Fit and validate the model with this choice
+of permanent field. In particular, a point charge without a repulsive
+core can still cause polarization collapse at short distance. Damping the
+induced–induced tensor alone does not remove the attractive \f$r^{-4}\f$
+charge–induced-dipole energy.
+
+Automatic `EwaldPrecision` targets charge interactions. Dipole fields
+and forces involve higher derivatives of the Ewald kernel. Check their
+convergence separately by tightening `EwaldPrecision` and varying the
+real-space cutoff until energies, forces and pressure are stable. Monitor
+energy drift in NVE runs. A smaller `PolarizationTolerance` alone cannot
+correct Ewald truncation errors.
 
 At convergence the reported `polarizationEnergy` is
 \f$-\frac12\mu^T E_\mathrm{perm}\f$. Forces and molecular pressure
@@ -212,6 +245,11 @@ solution at the first converged iteration. The last mesh pass evaluates
 reaction forces and the induced contribution to the virial.
 
 GPU PCG uses single precision and reports the recursive residual.
+Start with `"PolarizationTolerance": 1e-6` in the system settings.
+The general default of `1e-8` is retained. The device status warns for
+values below `1e-6`. A tighter target may stall the solve or give a
+small recursive residual even when the residual recomputed from the
+moments is larger. The reported value does not bound the force error.
 `PolarizationTolerance` controls the iterative solve. Mesh spacing,
 interpolation order and floating-point precision also affect the force
 error. Check energy, gradients and pressure against CPU Ewald on a

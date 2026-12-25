@@ -2706,6 +2706,9 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         auto& ff = *forceFields[systemId];
         using P = ForceFieldSettings::Polarization;
         auto& p = ff.settings.polarization;
+        for (const auto* option : {"PolarizationModel", "PolarizationSolver", "PolarizationDamping"})
+          if (value.contains(option) && !value.at(option).is_string())
+            throw std::runtime_error(std::format("{} must be a string", option));
         const auto model = value.value("PolarizationModel", std::string("Direct"));
         if (model != "Direct" && model != "Mutual")
           throw std::runtime_error("PolarizationModel must be Direct or Mutual");

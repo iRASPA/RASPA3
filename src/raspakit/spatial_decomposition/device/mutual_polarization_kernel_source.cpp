@@ -9,33 +9,45 @@ const char* const deviceKernelMutualPolarizationSource = R"CLC(
 // Reduce scalar products in a fixed order, using a second pass for larger
 // systems. Only this convergence record crosses the device boundary per batch.
 typedef struct {
-  float initial, norm, coefficient, scale, status, iterations, residual, reserved;
+  float initial, norm, coefficient, scale, status, iterations, residual, meshGain;
 } PcgState;
+
+// Nonnegative floats have the same ordering as their unsigned bit patterns.
+// Reserve the high bit for image contacts across both reduction passes, so
+// even an infinite direction magnitude remains a numerical error.
+typedef struct {
+  float sum;
+  uint maximum;
+} PcgPartial;
 
 KERNEL_GROUP_SIZE(DIPOLE_GROUP)
 void pcgReduce(GLOBAL float4* RESTRICT w, GLOBAL PcgState* RESTRICT s,
                GLOBAL const float* RESTRICT alpha, GLOBAL const float4* RESTRICT field,
                VALUE_ARG(uint, n), VALUE_ARG(float, tolerance), VALUE_ARG(uint, mode),
-               GLOBAL float2* RESTRICT partials, VALUE_ARG(uint, groups) KERNEL_INDEX_ARGS)
+               GLOBAL PcgPartial* RESTRICT partials, VALUE_ARG(uint, groups), CONSTANT const BondedParameters* p,
+               VALUE_ARG(int, nx), VALUE_ARG(int, ny), VALUE_ARG(int, nz) KERNEL_INDEX_ARGS)
 {
   LOCAL_DECL(float sums[DIPOLE_GROUP]);
-  LOCAL_DECL(float maxima[DIPOLE_GROUP]);
+  LOCAL_DECL(uint maxima[DIPOLE_GROUP]);
+  const uint imageContact = 0x80000000u;
   const uint lane = LOCAL_ID();
   if (mode && s->status != 0.0f) return;
-  float sum = 0.0f, maximum = 0.0f;
+  float sum = 0.0f;
+  uint maximum = 0u;
   const bool merge = groups > 1u && GLOBAL_SIZE() == DIPOLE_GROUP;
   const uint end = merge ? groups : n;
   for (uint a = GLOBAL_ID(); a < end; a += GLOBAL_SIZE())
   {
     if (merge)
     {
-      sum += partials[a].x;
-      maximum = fmax(maximum,partials[a].y);
+      sum += partials[a].sum;
+      maximum = max(maximum,partials[a].maximum);
       continue;
     }
     if (mode == 1u)
     {
       sum += dot(w[2*n+a].xyz,w[3*n+a].xyz);
+      maximum = max(maximum,AS_UINT(w[3*n+a].w));
       continue;
     }
     float3 r;
@@ -43,6 +55,7 @@ void pcgReduce(GLOBAL float4* RESTRICT w, GLOBAL PcgState* RESTRICT s,
     {
       w[a] = w[2*n+a] = FLOAT4(0.0f,0.0f,0.0f,0.0f);
       r = field[a].xyz;
+      if (field[a].w > 0.0f) maximum = imageContact;
     }
     else
     {
@@ -52,7 +65,10 @@ void pcgReduce(GLOBAL float4* RESTRICT w, GLOBAL PcgState* RESTRICT s,
     w[n+a] = FLOAT4(r.x,r.y,r.z,0.0f);
     const float norm = alpha[a]*dot(r,r);
     sum += norm;
-    maximum = fmax(maximum,alpha[a]*norm);
+    // Bound ||alpha*r||_inf directly. Squaring alpha*r can underflow
+    // even when the preconditioned norm is still representable.
+    const float bound = alpha[a]*fmax(fabs(r.x),fmax(fabs(r.y),fabs(r.z)));
+    maximum = max(maximum,AS_UINT(bound) & 0x7fffffffu);
   }
   sums[lane] = sum;
   maxima[lane] = maximum;
@@ -62,18 +78,29 @@ void pcgReduce(GLOBAL float4* RESTRICT w, GLOBAL PcgState* RESTRICT s,
     if (lane < stride)
     {
       sums[lane] += sums[lane+stride];
-      maxima[lane] = fmax(maxima[lane],maxima[lane+stride]);
+      maxima[lane] = max(maxima[lane],maxima[lane+stride]);
     }
     LOCAL_BARRIER();
   }
   if (lane) return;
   if (GLOBAL_SIZE() > DIPOLE_GROUP)
   {
-    partials[GROUP_ID()] = FLOAT2(sums[0],maxima[0]);
+    partials[GROUP_ID()].sum = sums[0];
+    partials[GROUP_ID()].maximum = maxima[0];
     return;
   }
   sum = sums[0];
-  if ((AS_UINT(sum)&0x7f800000u) == 0x7f800000u || (mode == 1u && sum <= 0.0f))
+  if (!mode && maxima[0] == imageContact)
+  {
+    s->status = -3.0f;
+    return;
+  }
+  if (mode == 1u && maxima[0] != 0u)
+  {
+    s->status = -2.0f;
+    return;
+  }
+  if ((AS_UINT(sum)&0x7f800000u) == 0x7f800000u || maxima[0] >= 0x7f800000u || (mode == 1u && sum <= 0.0f))
   {
     s->status = -1.0f;
     return;
@@ -81,10 +108,19 @@ void pcgReduce(GLOBAL float4* RESTRICT w, GLOBAL PcgState* RESTRICT s,
   if (mode == 1u)
   {
     s->coefficient = s->norm/sum;
+    if ((AS_UINT(s->coefficient)&0x7f800000u) == 0x7f800000u) s->status = -1.0f;
     return;
   }
   if (!mode)
   {
+    // Infinity norm of diag(mesh dimensions) * inverseCell. This also
+    // covers tilted cells and changes in mesh spacing under a barostat.
+    CONSTANT const float* inv = p->inverseCell;
+    const float x = (float)nx*(fabs(inv[0])+fabs(inv[3])+fabs(inv[6]));
+    const float y = (float)ny*(fabs(inv[1])+fabs(inv[4])+fabs(inv[7]));
+    const float z = (float)nz*(fabs(inv[2])+fabs(inv[5])+fabs(inv[8]));
+    s->meshGain = fmax(x,fmax(y,z));
+    s->scale = 0.0f;
     s->initial = sum;
     s->iterations = 0.0f;
     s->coefficient = 0.0f;
@@ -95,9 +131,15 @@ void pcgReduce(GLOBAL float4* RESTRICT w, GLOBAL PcgState* RESTRICT s,
     s->coefficient = sum/s->norm;
   }
   s->norm = sum;
-  s->scale = sqrt(maxima[0]);
   s->residual = sum == 0.0f ? 0.0f : sqrt(sum/s->initial);
   s->status = s->residual <= tolerance ? 1.0f : 0.0f;
+  if (sum == 0.0f && maxima[0] != 0u) s->status = -1.0f;
+  if (s->status != 0.0f) return;
+  // d = alpha*r + beta*d_old. Bound the full direction in mesh units
+  // so each normalized component is at most one before spline spreading.
+  s->scale = s->meshGain*AS_FLOAT(maxima[0]) + s->coefficient*s->scale;
+  const uint exponent = AS_UINT(s->scale)&0x7f800000u;
+  if (exponent == 0u || exponent == 0x7f800000u || !(s->scale > 0.0f)) s->status = -1.0f;
 }
 
 KERNEL void pcgPrepare(GLOBAL float4* RESTRICT w, GLOBAL const PcgState* RESTRICT s,
@@ -156,7 +198,7 @@ KERNEL void pcgApply(GLOBAL float4* RESTRICT w, GLOBAL const PcgState* RESTRICT 
       result -= momentField(f.x,f.y,w[2*n+b].xyz,dr);
     }
   }
-  w[3*n+a] = FLOAT4(result.x,result.y,result.z,0.0f);
+  w[3*n+a] = FLOAT4(result.x,result.y,result.z,mesh[2*a+1].w);
 }
 
 KERNEL void pcgFinish(GLOBAL const float4* RESTRICT w, GLOBAL float4* RESTRICT induced,

@@ -6,6 +6,7 @@ import std;
 import double3;
 import double3x3;
 import atom;
+import component;
 import atom_dynamics;
 import forcefield;
 import simulationbox;
@@ -24,7 +25,8 @@ struct Solution
 // The caller supplies the complete permanent field. Only the induced-induced
 // part of the variational functional contributes derivatives here.
 Solution solve(const ForceField& ff, const SimulationBox& box, std::span<const Atom> atoms,
-               std::span<const double3> field, std::span<AtomDynamics> dynamics = {},
+               std::span<const double3> field, std::span<const Component> components = {},
+               std::span<AtomDynamics> dynamics = {},
                std::span<const double3x3> bases = {}, std::span<const double3> offsets = {},
                std::span<double> strain = {});
 

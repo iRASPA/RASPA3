@@ -118,10 +118,11 @@ DEVICE_FUNCTION void spreadCharge(float4 r, CONSTANT const MeshParameters* p, GL
   }
 }
 
-DEVICE_FUNCTION void spreadMoment(float4 r, float4 mu, CONSTANT const MeshParameters* p, GLOBAL int* mesh,
-                                  GLOBAL const float2* weights, uint site, uint count)
+DEVICE_FUNCTION bool spreadMoment(float4 r, float4 mu, CONSTANT const MeshParameters* p, GLOBAL int* mesh,
+                                  GLOBAL const float2* weights, uint site, uint count, bool checked)
 {
-  if (mu.x == 0.0f && mu.y == 0.0f && mu.z == 0.0f) return;
+  if (mu.x == 0.0f && mu.y == 0.0f && mu.z == 0.0f) return false;
+  bool overflow = false;
   DipoleAxis x, y, z;
   if (count)
   {
@@ -156,9 +157,29 @@ DEVICE_FUNCTION void spreadMoment(float4 r, float4 mu, CONSTANT const MeshParame
       for (uint k = 0; k < MESH_ORDER; ++k)
       {
         const uint iz = dipoleIndex(z.anchor, k, p->meshZ);
-        ATOMIC_ADD_INT(row + iz, (int)rint(p->scale * (xy * z.w[k] + zw * z.d[k])));
+        const int delta = (int)rint(p->scale * (xy * z.w[k] + zw * z.d[k]));
+        const int previous = ATOMIC_ADD_INT(row + iz, delta);
+        if (checked)
+        {
+          // A dense stencil can overflow even with individually bounded moments.
+          // Test for a sign change on same-sign addition in unsigned arithmetic.
+          const uint a = (uint)previous, b = (uint)delta;
+          overflow |= ((~(a ^ b) & (a ^ (a + b))) >> 31) != 0u;
+        }
       }
     }
+  return overflow;
+}
+
+// Carry each site's overflow bit in the spare moment lane through interpolation
+// to the curvature reduction. No extra atomics or host readback are needed.
+KERNEL void spreadMutual(GLOBAL float4* RESTRICT sites, CONSTANT const MeshParameters* p,
+                         GLOBAL int* RESTRICT mesh, VALUE_ARG(uint, count) KERNEL_INDEX_ARGS)
+{
+  const uint site = GLOBAL_ID();
+  if (site >= count) return;
+  const bool overflow = spreadMoment(sites[2*site], sites[2*site+1], p, mesh, 0, 0u, 0u, true);
+  sites[2*site+1].w = overflow ? 1.0f : 0.0f;
 }
 
 KERNEL void spreadCharges(GLOBAL const float4* RESTRICT position,  // x, y, z, charge per slot
@@ -188,7 +209,7 @@ KERNEL void spreadDipoles(GLOBAL const float4* RESTRICT sites, CONSTANT const Me
     }
     else if (axisIndices[site - first] != axis) return;
   }
-  spreadMoment(r, mu, p, mesh, 0, 0u, 0u);
+  spreadMoment(r, mu, p, mesh, 0, 0u, 0u, false);
 }
 
 // Each group processes one consecutive slice of a guest. Packing only occupied
@@ -200,7 +221,7 @@ KERNEL void spreadGuests(GLOBAL const float4* position, GLOBAL const uint* slots
   const uint4 slice = slices[first + GROUP_ID()];
   if (LOCAL_ID() >= slice.y) return;
   const uint i = slice.x + LOCAL_ID();
-  if (slice.w) spreadMoment(sites[2*i], sites[2*i+1], p, mesh + slice.z, 0, 0u, 0u);
+  if (slice.w) spreadMoment(sites[2*i], sites[2*i+1], p, mesh + slice.z, 0, 0u, 0u, false);
   else spreadCharge(position[slots[i]], p, mesh + slice.z);
 }
 
@@ -212,7 +233,7 @@ KERNEL void spreadGuestProbes(GLOBAL const float4* probes, CONSTANT const MeshPa
   const uint4 slice = slices[first + GROUP_ID()];
   if (LOCAL_ID() >= slice.y) return;
   const uint i = slice.x + LOCAL_ID();
-  if (probes[2*i].w > 0.0f) spreadMoment(probes[2*i], probes[2*i+1], p, mesh + slice.z, 0, 0u, 0u);
+  if (probes[2*i].w > 0.0f) spreadMoment(probes[2*i], probes[2*i+1], p, mesh + slice.z, 0, 0u, 0u, false);
 }
 
 // Inlining both spline recurrences into one Metal kernel changes the
@@ -289,6 +310,7 @@ MESH_GATHER void interpolateSite(GLOBAL float4* sites, CONSTANT const MeshParame
       }
     }
   if (mode == 2u) sites[2*site+1] = crossTerms;
+  if (mode == 4u) m.w = mu.w;
   // Mode 3 saves the fixed-only response. Subtract it before adding any induced response.
   if (mode == 0u && site >= fixedStart)
   {
@@ -320,7 +342,7 @@ KERNEL void spreadInduced(GLOBAL const float4* RESTRICT sites, CONSTANT const Me
   if (site >= count) return;
   const float4 r = sites[2*site], mu = sites[2*site+1];
   if (r.w <= 0.0f) return;
-  spreadMoment(r, mu, p, mesh, weights, site, count);
+  spreadMoment(r, mu, p, mesh, weights, site, count, false);
 }
 
 DEVICE_FUNCTION float2 cmul(float2 a, float2 b) { return FLOAT2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }

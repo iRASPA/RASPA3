@@ -4213,6 +4213,7 @@ TEST_P(SpatialDecompositionDevice, resident_mutual_polarization)
     // Deliberately screen over several angstroms to distinguish the damped
     // operator from an unscreened tensor at typical intermolecular distances.
     ff.settings.polarization.thole = 0.025;
+    if (moments) ff.settings.polarization.tolerance = 1.e-6;
     for (auto& type : ff.pseudoAtoms) type.polarizability = 0.6;
     if (moments)
       for (auto& atom : system.spanOfMoleculeAtoms()) atom.charge = 0.0;
@@ -4236,6 +4237,7 @@ TEST_P(SpatialDecompositionDevice, resident_mutual_polarization)
     EXPECT_LT(maxAbsDifference(pressure, reference.second), 0.002 * maxAbs(reference.second));
     EXPECT_LT(rmsDifference(gradients, gradientsOf(system)), 0.002 * rmsNorm(gradients));
     EXPECT_NE(engine.writeStatus().find("resident mutual polarization PCG"), std::string::npos);
+    EXPECT_EQ(engine.writeStatus().find("single-precision recursive residual") != std::string::npos, !moments);
     const auto [iterations, residual] = engine.lastMutualSolve();
     EXPECT_GT(iterations, 1uz);
     EXPECT_LE(residual, ff.settings.polarization.tolerance);
@@ -4248,6 +4250,80 @@ TEST_P(SpatialDecompositionDevice, resident_mutual_polarization)
     SpatialDecompositionForceEngine limited(settings);
     limited.initialize(system);
     EXPECT_THROW(startState(system, limited), std::runtime_error);
+  }
+}
+
+TEST_P(SpatialDecompositionDevice, mutual_pcg_distinguishes_overflow_from_periodic_contact)
+{
+  if (!DeviceStep::available(GetParam())) GTEST_SKIP() << "no " << pairDeviceName(GetParam()) << " device";
+  auto settings = settingsFor(2);
+  settings.pairDevice = GetParam();
+  for (const bool contact : {false, true})
+  {
+    SCOPED_TRACE(contact);
+    auto system = makeWaterSystem(17);
+    auto& ff = system.forceField;
+    ff.computePolarization = ff.useEwaldGuestPolarization = true;
+    ff.omitInterPolarization = false;
+    ff.settings.polarization.model = ForceFieldSettings::Polarization::Model::Mutual;
+    ff.settings.polarization.thole = 0.39;
+    // The large alpha fits in float after unit conversion, but alpha*E overflows.
+    for (auto& type : ff.pseudoAtoms) type.polarizability = contact ? 0.6 : 1.e43;
+    if (contact) system.spanOfMoleculeAtoms().back().position.x += system.simulationBox.lengthA;
+    SpatialDecompositionForceEngine engine(settings);
+    engine.initialize(system);
+    try
+    {
+      engine.computeGradients(system, true);
+      FAIL() << "Expected the initial PCG reduction to reject the configuration";
+    }
+    catch (const std::runtime_error& error)
+    {
+      EXPECT_NE(std::string_view(error.what()).find(contact ? "own periodic image" : "invalid curvature"),
+                std::string_view::npos) << error.what();
+    }
+  }
+}
+
+TEST_P(SpatialDecompositionDevice, mutual_mesh_detects_overlapping_stencil_overflow)
+{
+  if (!DeviceStep::available(GetParam())) GTEST_SKIP() << "no " << pairDeviceName(GetParam()) << " device";
+  DeviceStep step;
+  step.initialize(GetParam());
+  auto& context = step.deviceContext();
+  DeviceMesh mesh;
+  mesh.initialize(context, 4);
+  mesh.setup({24, 24, 24}, 0.32, 1.0);
+  mesh.setSlots(1);
+  mesh.setDeviceDipoles(0, true, false, 0, true);
+  mesh.updateBox(SimulationBox(24, 24, 24));
+
+  constexpr std::uint32_t count = 2048;
+  std::array<float, 8 * count> data{};
+  DeviceBufferOwner position, force, sites, gradients;
+  for (auto* buffer : {&position, &force, &sites, &gradients})
+    buffer->allocate(context, sizeof(data), DeviceMemory::Device);
+  context.write(position.get(), 0, sizeof(data), data.data(), true);
+  context.write(force.get(), 0, sizeof(data), data.data(), true);
+  mesh.enqueue(position.get(), force.get(), false);
+  // All sources have the same support. Each direction is individually
+  // bounded, but their sum exceeds the fixed-point range at several points.
+  for (const float moment : {1.0f, -1.0f, 0.01f})
+  {
+    for (std::size_t i = 0; i < count; ++i)
+    {
+      data[8*i] = data[8*i+1] = data[8*i+2] = 4.0f;
+      data[8*i+3] = 1.0f;
+      data[8*i+4] = moment;
+      data[8*i+5] = data[8*i+6] = data[8*i+7] = 0.0f;
+    }
+    context.write(sites.get(), 0, sizeof(data), data.data(), true);
+    mesh.enqueueMutualField(sites.get(), gradients.get(), count);
+    context.read(gradients.get(), 0, sizeof(data), data.data());
+    context.finish();
+    bool flagged = false;
+    for (std::size_t i = 0; i < count; ++i) flagged |= data[8*i+7] != 0.0f;
+    EXPECT_EQ(flagged, std::abs(moment) == 1.0f);
   }
 }
 
@@ -4273,6 +4349,18 @@ TEST_P(SpatialDecompositionDevice, zero_field_mutual_polarization)
   EXPECT_EQ(engine.computeGradients(system, true).polarization, 0.0);
   EXPECT_EQ(engine.lastMutualSolve().first, 0uz);
   EXPECT_EQ(engine.lastMutualSolve().second, 0.0);
+
+  // The permanent field is weak enough that (alpha*r)^2 underflows
+  // during the solve while the preconditioned norm remains nonzero.
+  auto weak = makeWaterSystem(17);
+  weak.forceField = ff;
+  weak.forceField.settings.polarization.tolerance = 1.e-3;
+  for (auto& atom : weak.spanOfMoleculeAtoms()) atom.charge *= 1.e-16;
+  SpatialDecompositionForceEngine small(settings);
+  small.initialize(weak);
+  EXPECT_LT(small.computeGradients(weak, true).polarization, 0.0);
+  EXPECT_GT(small.lastMutualSolve().first, 0uz);
+  EXPECT_LE(small.lastMutualSolve().second, weak.forceField.settings.polarization.tolerance);
 }
 
 TEST_P(SpatialDecompositionDevice, resident_bond_dipole_pressure_follows_the_cell)

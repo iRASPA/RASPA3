@@ -93,7 +93,7 @@ void DeviceDipoles::setTopology(DeviceContext& device, const System& system, Dev
     pcgWork.allocate(device, guestAtoms * 16uz * sizeof(float), DeviceMemory::Device);
     pcgState.allocate(device, 8 * sizeof(float), DeviceMemory::Device);
     reductionGroups = static_cast<std::uint32_t>(std::min(256uz, (guestAtoms + 8 * group - 1) / (8 * group)));
-    pcgPartials.allocate(device, reductionGroups * 2uz * sizeof(float), DeviceMemory::Device);
+    pcgPartials.allocate(device, reductionGroups * (sizeof(float) + sizeof(std::uint32_t)), DeviceMemory::Device);
   }
   // Reciprocal sources are independent of the real-space guest selection.
   // A rigid host supplies its own cached field. A packed host needs a separate solve.
@@ -401,7 +401,9 @@ void DeviceDipoles::solveMutual(DeviceBuffer position, DeviceBuffer relative, De
   {
     const DeviceArg args[] = {DeviceArg::of(pcgWork.get()), DeviceArg::of(pcgState.get()), DeviceArg::of(alphaBuffer.get()),
                               DeviceArg::of(induced.get()), DeviceArg::value(guestAtoms), DeviceArg::value(tolerance),
-                              DeviceArg::value(mode), DeviceArg::of(pcgPartials.get()), DeviceArg::value(reductionGroups)};
+                              DeviceArg::value(mode), DeviceArg::of(pcgPartials.get()), DeviceArg::value(reductionGroups),
+                              DeviceArg::of(bonded.parametersForStep()), DeviceArg::value(n.x),
+                              DeviceArg::value(n.y), DeviceArg::value(n.z)};
     if (reductionGroups > 1) context->launch(reduceKernel, args, reductionGroups, group);
     context->launch(reduceKernel, args, 1, group);
   };
@@ -420,10 +422,23 @@ void DeviceDipoles::solveMutual(DeviceBuffer position, DeviceBuffer relative, De
   // Mirror PcgState in the shared kernel source.
   struct State
   {
-    float initial, norm, coefficient, scale, status, iterations, relativeResidual, reserved;
+    float initial, norm, coefficient, scale, status, iterations, relativeResidual, meshGain;
   } state{};
   static_assert(sizeof(State) == 8 * sizeof(float));
-  for (std::size_t submitted = 0; submitted < iterationLimit;)
+  const auto readState = [&]
+  {
+    context->read(pcgState.get(), 0, sizeof(state), &state);
+    context->finish();
+    if (state.status == -3.0f)
+      throw std::runtime_error("Mutual polarization requires a larger cell: a guest interacts with its own periodic image");
+    if (state.status == -2.0f)
+      throw std::runtime_error("Resident mutual polarization PCG fixed-point mesh overflow");
+    if (state.status < 0)
+      throw std::runtime_error("Resident mutual polarization PCG encountered invalid curvature, residual or direction scale");
+  };
+  // Avoid a batch of FFTs on the first step and throughout zero-field trajectories.
+  if (!previousIterations) readState();
+  for (std::size_t submitted = 0; state.status == 0.0f && submitted < iterationLimit;)
   {
     const auto batch = std::min(iterationLimit - submitted, submitted ? 2uz : previousIterations ? previousIterations : 6uz);
     for (std::size_t k = 0; k < batch; ++k)
@@ -435,11 +450,7 @@ void DeviceDipoles::solveMutual(DeviceBuffer position, DeviceBuffer relative, De
       reduce(2);
     }
     submitted += batch;
-    context->read(pcgState.get(), 0, sizeof(state), &state);
-    context->finish();
-    if (state.status < 0)
-      throw std::runtime_error("Resident mutual polarization PCG encountered non-positive curvature or a nonfinite residual");
-    if (state.status > 0) break;
+    readState();
   }
   if (state.status != 1.0f)
     throw std::runtime_error(std::format("Resident mutual polarization PCG failed to converge in {} iterations (relative residual {})",

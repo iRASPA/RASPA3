@@ -198,7 +198,7 @@ def run(args, exe, device, host, direct_polarization, molecules, trajectory=None
                   ComputePolarization=direct_polarization or args.mutual_polarization)
     if args.mutual_polarization:
         ff["TholeDamping"] = 0.39
-        system.update(PolarizationModel="Mutual", PolarizationTolerance=1.e-10 if device == "Direct" else 1.e-7)
+        system.update(PolarizationModel="Mutual", PolarizationTolerance=1.e-10 if device == "Direct" else 1.e-6)
     elif not args.charges_only or direct_polarization:
         system.update(OmitInterPolarization=args.guest_field == "none",
                       UseEwaldGuestPolarization=direct_polarization and args.guest_field == "ewald")

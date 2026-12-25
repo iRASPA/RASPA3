@@ -1707,7 +1707,13 @@ std::string DeviceStep::status() const
   if (dipoles.enabled())
     result += std::format("    {} bond dipoles on the device, shared mesh and GPU-built neighbour lists\n",
                           dipoles.size());
-  if (dipoles.usesMutualPolarization()) result += "    resident mutual polarization PCG with reaction mesh\n";
+  if (dipoles.usesMutualPolarization())
+  {
+    result += "    resident mutual polarization PCG with reaction mesh\n";
+    if (dipoles.tightMutualTolerance())
+      result += "    Warning: GPU PCG reports a single-precision recursive residual. A PolarizationTolerance below "
+                "1e-6 may overstate accuracy or prevent convergence.\n";
+  }
   else if (dipoles.usesReactionMesh() && sampledFieldTime.count() > 0.0)
     result += std::format("    direct polarization including reaction mesh (sampled, ms): {:.3f}\n",
                           1e3 * sampledFieldTime.count());

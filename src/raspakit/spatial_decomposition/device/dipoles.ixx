@@ -37,6 +37,7 @@ export class DeviceDipoles
   void enqueueForces(DeviceBuffer position, DeviceBuffer relative, DeviceBuffer slots, DeviceBuffer force,
                      DeviceMesh& mesh, DeviceBonded& bonded);
   bool usesMutualPolarization() const { return mutual; }
+  bool tightMutualTolerance() const { return mutual && tolerance < 1.e-6f; }
   std::pair<std::size_t, double> lastMutualSolve() const { return {previousIterations, residual}; }
   DeviceDipoleProfile profile{};
   void samplePairs(DeviceBuffer position, DeviceBuffer slots, DeviceBuffer relative, DeviceBonded& bonded,

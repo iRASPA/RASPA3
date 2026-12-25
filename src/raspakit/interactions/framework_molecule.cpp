@@ -980,7 +980,11 @@ RunningEnergy Interactions::computeFrameworkMoleculeElectricField(const ForceFie
         Potentials::PairDerivatives<0> energyFactor =
             Potentials::potentialVDW<0>(forceField, scalingVDWA, scalingVDWB, rr, typeA, typeB);
 
-        if (overlap != nullptr && energyFactor.energy > overlapCriteria) *overlap = true;
+        if (overlap && energyFactor.energy > overlapCriteria)
+        {
+          *overlap = true;
+          return {};
+        }
         energySum.frameworkMoleculeVDW += energyFactor.energy;
         energySum.addDudlambdaVDW(groupIdA, groupIdB, scalingVDWA, scalingVDWB, energyFactor.dUdlambda);
       }

@@ -448,7 +448,8 @@ void permanentFieldDerivatives(const System& system, std::span<const std::uint8_
       point.build(cell, n, metadata, {}, true, false);
       field[a] = gatherPermanent(a, point, false, true);
     }
-    const auto solution = Interactions::Polarization::solve(ff, box, atoms, field, {}, bases, offsets, result.cellGradient);
+    const auto solution = Interactions::Polarization::solve(ff, box, atoms, field, system.components, {}, bases, offsets,
+                                                             result.cellGradient);
     result.energy = solution.energy;
     moments = solution.moments;
   }

@@ -4,6 +4,7 @@ module interactions_mutual_polarization;
 
 import std;
 import atom;
+import component;
 import atom_dynamics;
 import double3;
 import double3x3;
@@ -32,7 +33,8 @@ void releaseWorkspace() noexcept
 }
 
 Solution solve(const ForceField& ff, const SimulationBox& box, std::span<const Atom> atoms,
-               std::span<const double3> field, std::span<AtomDynamics> dynamics, std::span<const double3x3> bases,
+               std::span<const double3> field, std::span<const Component> components,
+               std::span<AtomDynamics> dynamics, std::span<const double3x3> bases,
                std::span<const double3> offsets, std::span<double> strain)
 {
   ff.validatePolarization();
@@ -40,7 +42,7 @@ Solution solve(const ForceField& ff, const SimulationBox& box, std::span<const A
       (!dynamics.empty() && dynamics.size() != atoms.size()) || (!bases.empty() && offsets.size() != atoms.size()) ||
       bases.size() != strain.size())
     throw std::invalid_argument("Invalid mutual polarization model or array dimensions");
-  interaction.prepare(ff, box, atoms);
+  interaction.prepare(ff, box, atoms, components);
   const auto& p = ff.settings.polarization;
   solver.solve(interaction, field, p.tolerance, p.maximumIterations);
   double energy{};

@@ -1349,7 +1349,7 @@ void System::checkMinimumImageCutOffs() const
       widths.x, widths.y, widths.z, cutOff, remedy));
 }
 
-void System::refreshStoredEwaldStructureFactors() noexcept
+void System::refreshStoredEwaldStructureFactors()
 {
   if (forceField.computePolarization)
   {
@@ -1868,6 +1868,10 @@ RunningEnergy System::computeClassicalEnergies(bool* overlap)
     RunningEnergy frameworkMoleculeEnergy = Interactions::computeFrameworkMoleculeElectricField(
         forceField, simulationBox, moleculeElectricField, frameworkAtomPositions, moleculeAtomPositions, overlap);
 
+    // Overlap detection stops the pair kernels with an incomplete field.
+    // Reject the trial before attempting the reciprocal field or a mutual solve.
+    if (overlap && *overlap) return {};
+
     // When molecule-molecule polarization is requested, the inter-molecular electric field has to be added
     // to the stored field so that the polarization energy is consistent with the incremental Monte-Carlo moves
     // (which maintain the same field). Otherwise only the framework field contributes and the plain
@@ -1893,6 +1897,7 @@ RunningEnergy System::computeClassicalEnergies(bool* overlap)
       }
     }
 
+    if (overlap && *overlap) return {};
     intermolecularEnergy += dipoleEnergy(moleculeElectricField);
     RunningEnergy tailEnergy = computeTailCorrectionEnergies();
 
@@ -2022,7 +2027,7 @@ RunningEnergy System::computePolarizationEnergy()
   if (forceField.mutualPolarization())
   {
     energy.polarization = Interactions::Polarization::solve(forceField, simulationBox, moleculeAtomPositions,
-                                                          moleculeElectricField).energy;
+                                                          moleculeElectricField, components).energy;
     return energy;
   }
   for (std::size_t i = 0; i < moleculeAtomPositions.size(); ++i)

@@ -4,6 +4,7 @@ export module interactions_polarization_operator;
 
 import std;
 import atom;
+import component;
 import atom_dynamics;
 import double3;
 import double3x3;
@@ -40,7 +41,8 @@ struct Operator
   std::vector<PolarizationWave> waves;
   std::vector<Complex> x, y, z, xy, phase;
 
-  void prepare(const ForceField& ff, const SimulationBox& box, std::span<const Atom> atoms)
+  void prepare(const ForceField& ff, const SimulationBox& box, std::span<const Atom> atoms,
+               std::span<const Component> components = {})
   {
     active.clear();
     pairs.clear();
@@ -62,6 +64,43 @@ struct Operator
     inverseFourAlphaSquared = 0.25 / (a * a);
     const auto same = [&](std::size_t i, std::size_t j)
     { return atoms[i].componentId == atoms[j].componentId && atoms[i].moleculeId == atoms[j].moleculeId; };
+    // The real-space kernels skip same-molecule sources. A non-primary
+    // image inside the cutoff would therefore be missing its short-range
+    // complement. Check actual contacts, including permanent bond centres.
+    const double rc2 = ff.cutOffCoulomb * ff.cutOffCoulomb;
+    const auto widths = box.perpendicularWidths();
+    const double safeRadius = 0.5 * (std::min({widths.x, widths.y, widths.z}) - ff.cutOffCoulomb);
+    const auto checkImage = [&](double3 dr)
+    {
+      if (dr.length_squared() >= rc2 && box.applyPeriodicBoundaryConditions(dr).length_squared() < rc2)
+        throw std::runtime_error("Mutual polarization requires a larger cell: a guest interacts with its own periodic image");
+    };
+    for (std::size_t first = 0, end; first < atoms.size(); first = end)
+    {
+      end = first + 1;
+      while (end < atoms.size() && same(first, end)) ++end;
+      if (end == first + 1) continue;
+      // Most molecules fit in a sphere whose diameter plus rc is below
+      // every perpendicular cell width. Their midpoints fit there too.
+      const auto molecule = atoms.subspan(first, end - first);
+      if (safeRadius > 0.0 && std::ranges::all_of(molecule, [&](const Atom& atom)
+          { return (atom.position - molecule.front().position).length_squared() < safeRadius * safeRadius; }))
+        continue;
+      for (std::size_t i = first; i < end; ++i)
+      {
+        if (alpha[i] == 0.0) continue;
+        for (std::size_t j = first; j < end; ++j)
+          if (atoms[j].charge != 0.0 || alpha[j] != 0.0)
+            checkImage(atoms[i].position - atoms[j].position);
+        if (!components.empty())
+          for (const auto& bond : components[atoms[first].componentId].bondDipoles)
+          {
+            const auto start = atoms[first + bond.A].position;
+            const auto finish = atoms[first + bond.B].position;
+            checkImage(atoms[i].position - (start + 0.5 * (finish - start)));
+          }
+      }
+    }
     // Exclude the complete primary molecule, even beyond the real cutoff.
     // Molecules are contiguous and unwrapped, just as for permanent fields.
     for (std::size_t u = 0; u < active.size(); ++u)

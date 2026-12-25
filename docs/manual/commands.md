@@ -3725,7 +3725,9 @@ system. `"ChargeMethod"` is set per system.
 -   `"PolarizationDamping" : string`\
     Mutual only. The default `"Thole"` requires a positive dimensionless
     `TholeDamping` parameter in `force_field.json`. Use `"None"` to disable
-    damping of induced pairs.
+    damping of induced pairs. Permanent fields remain undamped. See
+    [parameter compatibility](potentials/polarization.md#mutual-polarization)
+    before choosing a damping parameter.
 
 -   `"PolarizationSolver" : string`\
     Mutual only. `"PCG"` selects preconditioned conjugate gradients and
@@ -3733,7 +3735,9 @@ system. `"ChargeMethod"` is set per system.
 
 -   `"PolarizationTolerance" : real`\
     Mutual only. Relative preconditioned residual tolerance in (0, 1),
-    default `1e-8`.
+    default `1e-8`. Start with `1e-6` for single-precision resident GPU
+    solves. The reported recursive residual can underestimate the true
+    residual at tighter tolerances.
 
 -   `"PolarizationMaximumIterations" : integer`\
     Mutual only. Positive limit on PCG iterations per solve, default

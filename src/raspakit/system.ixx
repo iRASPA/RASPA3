@@ -673,7 +673,7 @@ export struct System
   /// Rebuilds the stored Ewald structure factors (and, with polarization, the stored electric field) from the
   /// current positions and box. Needed before an incremental Monte Carlo move that follows a phase that moved
   /// the atoms without maintaining them: the integrators fill 'trialEik' only.
-  void refreshStoredEwaldStructureFactors() noexcept;
+  void refreshStoredEwaldStructureFactors();
   /// Whether a sphere of the given radius (the maximum pair or group distance) fits the box under the minimum
   /// image: 2 R <= the smallest perpendicular width. The pair and group moves place a partner in the sphere and
   /// count partners by minimum image; in a smaller box the two no longer describe the same set, in either
@@ -738,7 +738,6 @@ export struct System
   RunningEnergy computeTotalEnergies(bool* overlap = nullptr, std::span<double> mbxEnergyTerms = {});
   RunningEnergy computeTotalEnergies(std::span<double> mbxEnergyTerms) { return computeTotalEnergies(nullptr, mbxEnergyTerms); }
   RunningEnergy computePolarizationEnergy();
-  RunningEnergy computeTotalGradients() noexcept;
   void computeTotalElectrostaticPotential();
 
   [[nodiscard]] const Framework* frameworkWithBondDipoles() const

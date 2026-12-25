@@ -2139,6 +2139,12 @@ TEST(INPUT_READER_MD, mutual_polarization_options_and_restart)
     EXPECT_NO_THROW(restored.validatePolarization());
   }
 
+  for (const auto* key : {"PolarizationModel", "PolarizationSolver", "PolarizationDamping"})
+  {
+    auto invalid = input;
+    invalid["Systems"][0][key] = 17;
+    EXPECT_EQ(refusalOf(invalid, "invalid_type", workspace.path()), std::string(key) + " must be a string");
+  }
   const nlohmann::json invalidOptions{{"PolarizationSolver", "unknown"},     {"PolarizationModel", "Direct"},
                                       {"PolarizationDamping", "unknown"},    {"PolarizationTolerance", 0.0},
                                       {"PolarizationMaximumIterations", -1}, {"UseEwaldGuestPolarization", false},

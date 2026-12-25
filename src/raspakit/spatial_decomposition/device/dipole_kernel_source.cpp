@@ -430,7 +430,8 @@ KERNEL void computeDirectPolarization(GLOBAL const float4* RESTRICT position, GL
 {
   // Split long real-space probe rows just like force rows. Inactive
   // lanes participate in the barrier, and only the leader writes a site.
-  LOCAL_DECL(float3 fields[DIPOLE_GROUP]);
+  LOCAL_DECL(float4 fields[DIPOLE_GROUP]);
+  float imageContact = 0.0f;
   const uint item = GLOBAL_ID(), lid = LOCAL_ID();
   const uint a = item / DIPOLE_LANES, lane = item % DIPOLE_LANES, i = count + a;
   float3 e = FLOAT3(0.0f);
@@ -443,10 +444,20 @@ KERNEL void computeDirectPolarization(GLOBAL const float4* RESTRICT position, GL
       const bool exclusion = (tagged & 0x80000000u) != 0u;
       if (exclusion && reciprocalSources != 1u) continue;
       if (polarize == 2u && (j < count ? !bonds[j].framework : j-count < atoms)) continue;
+      if (polarize == 3u && exclusion)
+      {
+        // Match the CPU operator's check for a missing same-molecule real image.
+        const float3 dr = relative[a].xyz - (j < count ? dipoleRelative(relative, bonds[j]) : relative[j-count].xyz);
+        if (dot(dr,dr) >= p->cutOffChargeSquared)
+        {
+          const float3 image = bondedMinimumImage(dr, p);
+          if (dot(image,image) < p->cutOffChargeSquared) imageContact = 1.0f;
+        }
+      }
       e += directPolarizationField(r, a, i, j, exclusion, count, position, slots, sites, relative, bonds, p);
     }
   }
-  fields[lid] = e;
+  fields[lid] = FLOAT4(e.x,e.y,e.z,imageContact);
   LOCAL_BARRIER();
   if (a >= atoms || lane) return;
   const float3 dims = FLOAT3((float)nx, (float)ny, (float)nz);
@@ -469,10 +480,14 @@ KERNEL void computeDirectPolarization(GLOBAL const float4* RESTRICT position, GL
   }
   if (hostCount) e -= host[5*i+1].xyz;
 #pragma unroll
-  for (uint t = 1; t < DIPOLE_LANES; ++t) e += fields[lid+t];
+  for (uint t = 1; t < DIPOLE_LANES; ++t)
+  {
+    e += fields[lid+t].xyz;
+    imageContact += fields[lid+t].w;
+  }
   if (polarize == 3u)
   {
-    induced[a] = FLOAT4(e.x,e.y,e.z,0.0f);
+    induced[a] = FLOAT4(e.x,e.y,e.z,imageContact);
     return;
   }
   const float3 m = alpha[a] * e;

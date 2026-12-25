@@ -19,6 +19,7 @@ import interactions_mutual_polarization;
 import interactions_polarization_operator;
 import input_reader;
 import mc_moves_move_types;
+import mc_moves_volume;
 import mc_moves_probabilities;
 import mc_cell_list;
 import double3x3;
@@ -42,13 +43,13 @@ ForceField mutualField()
   return ff;
 }
 
-System ions()
+System ions(double size = 26.0)
 {
   auto ff = mutualField();
   const auto na = Component::makeIon(ff, 0, "Na+", 0, 1.0);
   const auto cl = Component::makeIon(ff, 1, "Cl-", 1, -1.0);
   const std::vector<std::vector<double3>> positions{{{5, 5, 5}}, {{8.5, 6, 5.2}}};
-  return System(ff, SimulationBox(26, 26, 26), false, 300.0, 1e5, 1.0, {}, {na, cl}, positions, {0, 0}, 5);
+  return System(ff, SimulationBox(size, size, size), false, 300.0, 1e5, 1.0, {}, {na, cl}, positions, {0, 0}, 5);
 }
 }  // namespace
 
@@ -155,6 +156,39 @@ TEST(MutualPolarization, DriverValidation)
   ff.settings.polarization.damping = P::Damping::None;
   ff.useEwaldGuestPolarization = false;
   EXPECT_THROW(ff.validatePolarization(), std::runtime_error);
+}
+
+TEST(MutualPolarization, OverlapPrecedesSolveAndRefreshPropagatesFailure)
+{
+  auto s = ions(60.0);
+  s.runningEnergies = s.computeTotalEnergies();
+  s.forceField.settings.polarization.maximumIterations = 1;
+  EXPECT_THROW(s.refreshStoredEwaldStructureFactors(), std::runtime_error);
+  // The compressed configuration should be rejected before the same
+  // one-iteration budget can trigger an exception in the trial solve.
+  s.forceField.energyOverlapCriteria = 1.e4;
+  const auto saved = MC_Moves::saveVolumeState(s);
+  EXPECT_FALSE(MC_Moves::applyTrialVolume(s, SimulationBox(24, 24, 24)).has_value());
+  MC_Moves::restoreVolumeState(s, saved);
+  s.forceField.settings.polarization.maximumIterations = 100;
+  EXPECT_NEAR(s.computeTotalEnergies().polarization, s.runningEnergies.polarization, 1.e-10);
+}
+
+TEST(MutualPolarization, PrimaryExclusionMustNotHideAPeriodicImage)
+{
+  auto s = ions();
+  auto atoms = s.spanOfMoleculeAtoms();
+  atoms[1].componentId = atoms[0].componentId;
+  atoms[1].moleculeId = atoms[0].moleculeId;
+  Pol::Operator op;
+  atoms[1].position = atoms[0].position + double3(13.5, 0, 0);
+  EXPECT_NO_THROW(op.prepare(s.forceField, s.simulationBox, atoms));
+  atoms[1].position.x += 1.0;
+  EXPECT_THROW(op.prepare(s.forceField, s.simulationBox, atoms), std::runtime_error);
+  s.forceField.pseudoAtoms[atoms[1].type].polarizability = 0.0;
+  EXPECT_THROW(op.prepare(s.forceField, s.simulationBox, atoms), std::runtime_error);
+  atoms[1].moleculeId = 1;
+  EXPECT_NO_THROW(op.prepare(s.forceField, s.simulationBox, atoms));
 }
 
 TEST(MutualPolarization, SparseSitesAndPeriodicCellList)
