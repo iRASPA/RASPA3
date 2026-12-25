@@ -641,8 +641,14 @@ reports the actual comparison with the target. A walker can have
 With HybridTM and `TMMCAdaptiveWalkers`, a qualified walker can lend its
 idle thread to a final window that is still exploring or refining.
 If no final window at that temperature can use a new helper, unsplit
-parent windows can receive one. The donor configuration remains parked. Each helper samples a private copy
-with an independent random stream. It receives the target's current bias
+parent windows can receive one. Each helper samples a private copy
+with an independent random stream. After a failed crossing test, every
+other new helper starts from an adjacent window when its current
+\f$(N,\lambda)\f$ fits the target chain. At the upper wall only the
+decoupled state fits. The driver alternates sides when both neighbours
+qualify and otherwise uses the available neighbour or the target itself.
+The `source` field of each helper start event identifies the copied walker.
+Each helper receives the target's current bias
 at every barrier, including checkpoints between pooled bias updates.
 Its transition weights, directional trials, maxima and second
 moments merge into the target before each update. This keeps the list of
@@ -866,6 +872,15 @@ probability ratio over the last three increments and all higher
 increments in either pool. A denser phase beyond the sampled range
 can invalidate this geometric extrapolation.
 
+The ceiling checks report the current `floor` and `contractionStop`.
+The latter identifies what stopped the inward search at the proposed
+ceiling. A small probability at the current wall can coexist with a
+second peak (`nonDecliningTail`) or excessive probability at the next
+lower wall (`edgeProbability`) or beyond it (`omittedMass`). The
+search also respects the scout floor and requires three measured links.
+After the split, `tailProposal` records the estimate before the support
+and remaining-time checks.
+
 After the pairs split, two fresh pooled checks must each put the edge
 probability below \f$10^{-8}\f$ before a contraction. Every increment
 from the anchor to the current ceiling must have support. The same
@@ -987,9 +1002,13 @@ setting of 500 schedules alternating pairs every 50 cycles during
 equilibration and every 500 during production. Each eligible pair gets
 a turn every other sweep. The output reports `equilibrationExchangeEvery`
 and `productionExchangeEvery`. Zero disables both. Walkers
-taking a frozen crossing test never exchange. A passed walker still
-monitoring the adaptive ceiling can exchange with its lower neighbour
-until that neighbour freezes its bias. Other passed walkers are excluded.
+taking a frozen crossing test never exchange. Passed walkers keep their
+tested biases and remain active beside an overlapping window during
+refinement or recovery from a failed test. They can exchange on either
+side until the neighbour freezes its bias. A passed walker monitoring
+the adaptive ceiling can also exchange with its lower neighbour during
+initial exploration. Further visits leave the completed crossing count
+unchanged.
 During automatic production HybridTM keeps the immediate exchange
 neighbours of struggling walkers active.
 

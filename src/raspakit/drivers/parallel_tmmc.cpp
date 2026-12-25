@@ -990,7 +990,7 @@ static std::size_t hybridTravelBudget(const TransitionMatrix& m, const WindowTra
 
 void WindowTravelTest::visit(std::size_t N, std::size_t lowest, std::size_t highest, std::size_t lambdaBin)
 {
-  if (!biasHeld || lambdaBin != 0uz || (N != lowest && N != highest)) return;
+  if (passed || !biasHeld || lambdaBin != 0uz || (N != lowest && N != highest)) return;
   const End end = (N == lowest) ? End::Lower : End::Upper;
   if (lastEnd != End::None && lastEnd != end) ++crossings;
   lastEnd = end;
@@ -2634,6 +2634,25 @@ static bool monitorsCeiling(const ParallelTMMC& driver, std::size_t id)
          driver.systems[id].tmmc.maxMacrostate == driver.maxMacrostate;
 }
 
+namespace
+{
+bool sameBounds(const TransitionMatrix& a, const TransitionMatrix& b)
+{
+  return a.minMacrostate == b.minMacrostate && a.maxMacrostate == b.maxMacrostate;
+}
+
+// A zero-crossing timeout can send the target back to exploration. Keep mixing
+// throughout that recovery, then leave the entire frozen test independent.
+bool canDonate(const ParallelTMMC& driver, std::size_t donor, std::size_t target)
+{
+  const auto& test = driver.windowTravelTests[target];
+  if (test.passed || test.biasHeld || !(test.refining || test.failedTests)) return false;
+  const auto& a = driver.systems[donor].tmmc;
+  const auto& b = driver.systems[target].tmmc;
+  return !sameBounds(a, b) && a.minMacrostate <= b.maxMacrostate && b.minMacrostate <= a.maxMacrostate;
+}
+}  // namespace
+
 std::size_t ParallelTMMC::windowExchangeInterval(SimulationStage stage) const
 {
   if (stage == SimulationStage::Production) return swapEvery;
@@ -2656,27 +2675,26 @@ void ParallelTMMC::exchangeWindows(std::size_t completedCycles)
       {
         const auto a = walkerIndex(t, w * minimumWalkersPerWindow + r);
         const auto b = a + minimumWalkersPerWindow;
-        if (!activeWalkers.empty() && (!activeWalkers[a] || !activeWalkers[b])) continue;
+        const bool equilibrating = simulationStage == SimulationStage::Equilibration;
+        if (!equilibrating && !activeWalkers.empty() && (!activeWalkers[a] || !activeWalkers[b])) continue;
         // Identical unsplit parents already sample the same range. Preserve
         // their independent trajectories and the meaning of the crossing test.
-        if (systems[a].tmmc.minMacrostate == systems[b].tmmc.minMacrostate &&
-            systems[a].tmmc.maxMacrostate == systems[b].tmmc.maxMacrostate)
-          continue;
-        const bool equilibrating = simulationStage == SimulationStage::Equilibration;
+        if (sameBounds(systems[a].tmmc, systems[b].tmmc)) continue;
         if (equilibrating)
         {
-          // A passed ceiling walker keeps sampling. It can supply configurations
-          // to its lower neighbour until that neighbour starts a frozen test.
+          const auto& lower = windowTravelTests[a];
           const auto& upper = windowTravelTests[b];
-          if (windowTravelTests[a].biasHeld || (upper.biasHeld && !(upper.passed && monitorsCeiling(*this, b))))
-            continue;
+          if ((lower.biasHeld && !lower.passed) || (upper.biasHeld && !upper.passed)) continue;
+          if (lower.passed && !canDonate(*this, a, b)) continue;
+          if (upper.passed && !monitorsCeiling(*this, b) && !canDonate(*this, b, a)) continue;
         }
         ++(equilibrating ? equilibrationExchangeAttempts : exchangeAttempts);
         if (MC_Moves::ParallelTemperingSwap(randoms[a], systems[a], systems[b], true))
         {
           ++(equilibrating ? equilibrationExchangeAccepted : exchangeAccepted);
           if (equilibrating)
-            windowTravelTests[a].lastEnd = windowTravelTests[b].lastEnd = WindowTravelTest::End::None;
+            for (auto id : {a, b})
+              if (!windowTravelTests[id].passed) windowTravelTests[id].lastEnd = WindowTravelTest::End::None;
           if (!fractionalTraces.empty())
           {
             recordFractionalState(a, 0);
@@ -2828,6 +2846,7 @@ static std::optional<TMMCCeilingEstimate> estimateCeiling(std::size_t lower, std
   TMMCCeilingEstimate result{upper, std::max(a, b), 0.0, mean};
   if (std::min(a, b) > maxBoundaryProbability)
   {
+    result.contractionStop = "growth";
     result.proposal += std::min(4uz, limit - upper);
     return result;
   }
@@ -2840,15 +2859,24 @@ static std::optional<TMMCCeilingEstimate> estimateCeiling(std::size_t lower, std
   for (std::size_t i = size; i >= 3uz && lower + i >= floor; --i)
   {
     for (auto k = i - 3uz; k < i; ++k) worst = std::max({worst, slopes.front()[k], slopes.back()[k]});
-    if (worst >= 0.0) break;
+    if (worst >= 0.0)
+    {
+      result.contractionStop = "nonDecliningTail";
+      break;
+    }
     const double edge = std::max(weights[0][i] / totals[0], weights.back()[i] / totals.back());
     // Conditional geometric extrapolation, not a bound on an unseen phase.
     const double tail = edge * std::exp(worst) / -std::expm1(worst);
-    if (edge > contractionLimit || tail > contractionLimit) break;
+    if (edge > contractionLimit || tail > contractionLimit)
+    {
+      result.contractionStop = edge > contractionLimit ? "edgeProbability" : "omittedMass";
+      break;
+    }
     result.proposal = lower + i;
     result.tailEstimate = tail;
     for (std::size_t lane = 0; lane < lanes; ++lane) totals[lane] -= weights[lane][i];
   }
+  if (result.proposal == floor) result.contractionStop = "floor";
   return result;
 }
 
@@ -2942,6 +2970,8 @@ void ParallelTMMC::applyCeilingScouts(const NitrogenBETScoutPoint& middle, const
       {"meanOccupancies", {middle.meanOccupancy, high.meanOccupancy, scout.meanOccupancy}},
       {"converged", {middle.converged, high.converged, scout.converged}},
       {"plateau", plateau},
+      {"highestScoutPeak", peak},
+      {"saturationStandardDeviation", scout.standardDeviation},
       {"floor", ceilingFloor},
       {"initialMaximum", maxMacrostate}};
 }
@@ -3450,10 +3480,6 @@ bool refinementReady(WindowTravelTest& test, std::span<const PooledLink> links,
   return stable && biasStable;
 }
 
-bool sameBounds(const TransitionMatrix& a, const TransitionMatrix& b)
-{
-  return a.minMacrostate == b.minMacrostate && a.maxMacrostate == b.maxMacrostate;
-}
 }  // namespace
 
 void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
@@ -4090,6 +4116,8 @@ void ParallelTMMC::refineCeiling(std::size_t completedCycles)
         numberOfEquilibrationCycles - completedCycles > windowTestCycles)
       proposed = estimate->proposal;
     stats["ceilingSafetyChecks"].push_back({{"cycle", completedCycles}, {"maximum", upper}, {"pooledEdge", edge},
+                                             {"floor", ceilingFloor}, {"tailProposal", estimate->proposal},
+                                             {"contractionStop", estimate->contractionStop},
                                              {"tailSupport", support}, {"minimumTailMass", weakestMass},
                                              {"wallReady", wallReady}, {"edgeJump", jumped},
                                              {"wallStable", wallStable}, {"timeForGrowth", timeForGrowth},
@@ -4163,6 +4191,7 @@ void ParallelTMMC::refineCeiling(std::size_t completedCycles)
   const auto proposed = deferGrowth ? upper : estimate->proposal;
   stats["ceilingChecks"].push_back({{"cycle", completedCycles},
                                     {"tailSupport", support}, {"growthDeferred", deferGrowth},
+                                    {"floor", ceilingFloor}, {"contractionStop", estimate->contractionStop},
                                     {"maximum", upper},
                                     {"proposal", proposed},
                                     {"lower", anchor},
@@ -4170,8 +4199,9 @@ void ParallelTMMC::refineCeiling(std::size_t completedCycles)
                                     {"edge", estimate->boundaryProbability},
                                     {"poolEdgeLimit", maxBoundaryProbability}});
   if (proposed < upper) stats["ceilingChecks"].back()["estimatedTailAtProposal"] = estimate->tailEstimate;
-  std::print(stream, "Equilibration cycle {}: ceiling {}, conditional edge probability {:.4g} at P0, proposal {}\n",
-             completedCycles, upper, estimate->boundaryProbability, proposed);
+  std::print(stream, "Equilibration cycle {}: ceiling {}, conditional edge probability {:.4g} at P0, proposal {} "
+                     "(floor {}, tail check {})\n",
+             completedCycles, upper, estimate->boundaryProbability, proposed, ceilingFloor, estimate->contractionStop);
   // An unchanged proposal alone is inconclusive: one lane may still
   // favour growth. Require a small edge probability in BOTH lanes over
   // a sustained series of supported checks before releasing the pairs.
@@ -4654,9 +4684,42 @@ void ParallelTMMC::resizeCeiling(std::size_t upper, std::size_t completedCycles)
 
 namespace
 {
-bool parkedWalker(const ParallelTMMC& driver, std::size_t id)
+bool qualifiedForParking(const ParallelTMMC& driver, std::size_t id)
 {
   return driver.adaptiveWalkers && driver.windowTravelTests[id].passed && !monitorsCeiling(driver, id);
+}
+
+bool parkedWalker(const ParallelTMMC& driver, std::size_t id)
+{
+  if (!qualifiedForParking(driver, id)) return false;
+  if (!driver.windowExchangeInterval(ParallelTMMC::SimulationStage::Equilibration)) return true;
+  const auto stride = driver.minimumWalkersPerWindow;
+  const auto slot = id % driver.walkersPerTemperature();
+  return !(slot >= stride && canDonate(driver, id, id - stride)) &&
+         !(slot + stride < driver.walkersPerTemperature() && canDonate(driver, id, id + stride));
+}
+
+// Seed alternate helpers from the overlap after a failed test. Prefer the
+// upper neighbour first, then alternate sides when both states fit.
+std::size_t helperSource(const ParallelTMMC& driver, std::size_t target, std::size_t load)
+{
+  if (!driver.windowTravelTests[target].failedTests || load % 2uz) return target;
+  const auto& m = driver.systems[target].tmmc;
+  const auto stride = driver.minimumWalkersPerWindow;
+  const auto slot = target % driver.walkersPerTemperature();
+  for (bool upper : {load % 4uz == 0uz, load % 4uz != 0uz})
+  {
+    if (upper ? slot + stride >= driver.walkersPerTemperature() : slot < stride) continue;
+    const auto id = upper ? target + stride : target - stride;
+    const auto& source = driver.systems[id];
+    if (sameBounds(m, source.tmmc) || m.lambdaGrid != source.tmmc.lambdaGrid ||
+        m.lambdaBinCount() != source.tmmc.lambdaBinCount()) continue;
+    const auto c = source.tmmcComponent();
+    if (m.chainIndex(source.numberOfIntegerMoleculesPerComponent[c], source.components[c].lambdaGC.currentBin) !=
+        TransitionMatrix::outsideChain)
+      return id;
+  }
+  return target;
 }
 }  // namespace
 
@@ -4787,14 +4850,23 @@ void ParallelTMMC::scheduleEquilibrationHelpers(std::size_t cycle)
     }
     if (target == end) continue;
     const auto seed = walkerSeed(random.seed, slot + systems.size(), cycle);
+    const auto source = helperSource(*this, target, load[target]);
     auto& helper =
         equilibrationHelpers.emplace_back(ProductionHelper{slot, target, {}, RandomNumber(seed), systems[target]});
+    if (source != target)
+    {
+      // Keep the target's bias, local references and move controls. Neither
+      // primary trajectory changes, even when the source is taking a test.
+      System copy = systems[source];
+      helper.system.exchangeConfiguration(copy);
+    }
     helper.system.tmmc.clearStatisticsKeepBias();
     helper.system.invalidateCellList();
     helper.system.rebuildConfigurationDerivedState();
     ++load[target];
     --capacity;
-    log.push_back({{"event", "start"}, {"cycle", cycle}, {"slot", slot}, {"target", target}, {"seed", seed}});
+    log.push_back({{"event", "start"}, {"cycle", cycle}, {"slot", slot}, {"target", target},
+                   {"source", source}, {"seed", seed}});
   }
 }
 
@@ -8441,7 +8513,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
     {
       archive >> helper.slot >> helper.target >> helper.rng >> helper.system;
       if (helper.slot >= equilibrationSlots.size() || helper.target >= equilibrationSlots.size() || equilibrationSlots[helper.slot] ||
-          !parkedWalker(ptmmc, helper.slot) || ptmmc.windowTravelTests[helper.target].biasHeld ||
+          !qualifiedForParking(ptmmc, helper.slot) || ptmmc.windowTravelTests[helper.target].biasHeld ||
           helper.slot / ptmmc.walkersPerTemperature() != helper.target / ptmmc.walkersPerTemperature())
         throw std::runtime_error("ParallelTMMC: invalid equilibration helper assignment");
       equilibrationSlots[helper.slot] = true;
@@ -8457,6 +8529,9 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
                        helper.system.components.at(id).lambdaGC.currentBin) == TransitionMatrix::outsideChain)
         throw std::runtime_error("ParallelTMMC: invalid equilibration helper state");
     }
+    // Older checkpoints can lend a slot now needed by an exchange donor.
+    // Helper increments were already merged at the checkpoint barrier.
+    std::erase_if(ptmmc.equilibrationHelpers, [&](const auto& helper) { return !parkedWalker(ptmmc, helper.slot); });
   }
   std::uint64_t magicNumber;
   archive >> magicNumber;

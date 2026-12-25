@@ -2133,6 +2133,126 @@ TEST(TMMC_HYBRID, passed_ceiling_exchanges_only_before_the_neighbour_freezes)
   EXPECT_EQ(driver.equilibrationExchangeAttempts, 1uz);
 }
 
+TEST(TMMC_HYBRID, passed_neighbours_mix_on_both_sides_until_the_target_freezes)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_donors"));
+  auto p = makeParameters();
+  p.automaticWindows = p.automaticEquilibration = p.adaptiveWalkers = true;
+  p.numberOfWindows = p.numberOfThreads = 3;
+  p.swapEvery = 1;
+  auto methane = makeSwappingSystem(0, true, 8);
+  methane.tmmc.minMacrostate = 3;
+  ParallelTMMC driver(methane, {300.0}, p);
+  driver.setup();
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(3);
+  for (auto id : {0uz, 1uz, 2uz})
+  {
+    auto& m = driver.systems[id].tmmc;
+    m.minMacrostate = id + 1;
+    m.maxMacrostate = id + 5;
+    m.initialize();
+    auto& test = driver.windowTravelTests[id];
+    test.refining = true;
+    if (id == 1) continue;
+    test.startTest(10);
+    test.crossings = p.requiredWindowCrossings;
+    test.endCycle(false, p.requiredWindowCrossings, 10);
+    ASSERT_TRUE(test.passed);
+  }
+  driver.scheduleEquilibrationHelpers(1);
+  EXPECT_TRUE(driver.equilibrationHelpers.empty());
+  driver.exchangeWindows(1);
+  driver.exchangeWindows(2);
+  EXPECT_EQ(driver.equilibrationExchangeAccepted, 2uz);
+  auto& target = driver.windowTravelTests[1];
+  target.startTest(1);
+  driver.exchangeWindows(3);
+  driver.exchangeWindows(4);
+  EXPECT_EQ(driver.equilibrationExchangeAttempts, 2uz);
+  EXPECT_EQ(target.crossings, 0uz);
+  target.endCycle(false, p.requiredWindowCrossings, 1);
+  target.refining = false;
+  ASSERT_EQ(target.failedTests, 1uz);
+  driver.exchangeWindows(5);
+  driver.exchangeWindows(6);
+  EXPECT_EQ(driver.equilibrationExchangeAccepted, 4uz);
+  for (auto id : {0uz, 2uz})
+  {
+    auto& donor = driver.windowTravelTests[id];
+    donor.visit(0, 0, 1);
+    donor.visit(1, 0, 1);
+    EXPECT_EQ(donor.crossings, p.requiredWindowCrossings);
+    EXPECT_TRUE(donor.passed && donor.biasHeld);
+  }
+  driver.swapEvery = 0;
+  driver.scheduleEquilibrationHelpers(7);
+  EXPECT_EQ(driver.equilibrationHelpers.size(), 2uz);
+}
+
+TEST(TMMC_HYBRID, failed_window_helpers_borrow_only_in_range_configurations_and_keep_the_target_bias)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_helper_sources"));
+  auto p = makeParameters();
+  p.automaticWindows = p.automaticEquilibration = p.adaptiveWalkers = true;
+  p.numberOfWindows = p.numberOfThreads = 7;
+  p.swapEvery = 50;
+  auto methane = makeSwappingSystem(0, true, 8);
+  methane.tmmc.minMacrostate = 3;
+  methane.tmmc.maxMacrostate = 16;
+  ParallelTMMC driver(methane, {300.0}, p);
+  driver.setup();
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(7);
+  for (auto& test : driver.windowTravelTests) test.passed = test.biasHeld = true;
+  auto& retry = driver.windowTravelTests[3];
+  retry.passed = retry.biasHeld = false;
+  retry.failedTests = 1;
+  for (auto id : {2uz, 3uz, 4uz})
+  {
+    auto& s = driver.systems[id];
+    auto& m = s.tmmc;
+    m.minMacrostate = id - 1;
+    m.maxMacrostate = id + 3;
+    m.initialize();
+    m.bias.front() = static_cast<double>(id);
+    const auto bin = id == 3 ? 0uz : id;
+    s.components[0].lambdaGC.currentBin = m.currentLambdaBin = bin;
+    const auto slot = s.indexOfFractionalMoleculeForMove(Move::Types::SwapCBCFCMC, 0);
+    for (auto& atom : s.spanOfMolecule(0, slot)) atom.setScaling(s.components[0].lambdaGC.lambdaValue());
+    s.rebuildConfigurationDerivedState();
+  }
+  auto& owner = driver.systems[3].tmmc;
+  owner.cmatrix.front().z = 17.0;
+  driver.scheduleEquilibrationHelpers(100);
+  ASSERT_EQ(driver.equilibrationHelpers.size(), 4uz);
+  const std::array expected{4uz, 0uz, 2uz, 0uz};
+  for (std::size_t i = 0; i < expected.size(); ++i)
+  {
+    const auto& helper = driver.equilibrationHelpers[i];
+    EXPECT_EQ(helper.target, 3uz);
+    EXPECT_NE(helper.slot, 2uz);
+    EXPECT_NE(helper.slot, 4uz);
+    EXPECT_EQ(helper.system.components[0].lambdaGC.currentBin, expected[i]);
+    EXPECT_EQ(helper.system.tmmc.currentLambdaBin, expected[i]);
+    EXPECT_EQ(helper.system.tmmc.bias, owner.bias);
+    EXPECT_EQ(helper.system.tmmc.cmatrix.front().z, 0.0);
+  }
+  EXPECT_EQ(owner.cmatrix.front().z, 17.0);
+  EXPECT_EQ(driver.systems[4].components[0].lambdaGC.currentBin, 4uz);
+  retry.biasHeld = true;
+  driver.scheduleEquilibrationHelpers(200);
+  EXPECT_TRUE(driver.equilibrationHelpers.empty());
+  // Both donors are now at the upper wall with nonzero lambda.
+  retry.biasHeld = false;
+  owner.maxMacrostate = 3;
+  owner.initialize();
+  driver.scheduleEquilibrationHelpers(300);
+  ASSERT_EQ(driver.equilibrationHelpers.size(), 4uz);
+  for (const auto& helper : driver.equilibrationHelpers)
+    EXPECT_EQ(helper.system.components[0].lambdaGC.currentBin, 0uz);
+}
+
 TEST(TMMC_HYBRID, idle_slots_can_help_unsplit_parents_but_never_held_tests)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_parent_helpers"));

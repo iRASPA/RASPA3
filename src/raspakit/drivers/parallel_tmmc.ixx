@@ -114,6 +114,7 @@ export struct TMMCCeilingEstimate
   double boundaryProbability;
   double tailEstimate;
   double mean;
+  std::string_view contractionStop{"minimumLinks"};
 };
 
 /// Derivatives of log(BET area) with respect to the log Pi increments, for a fixed fit window.

@@ -206,5 +206,27 @@ TEST(TMMC_CEILING, steep_nonuniform_tail_reaches_the_scout_floor)
   const auto estimate = tmmcEstimateCeiling(252, 268, 953, a, b);
   ASSERT_TRUE(estimate);
   EXPECT_EQ(estimate->proposal, 268uz);
+  EXPECT_EQ(estimate->contractionStop, "floor");
   EXPECT_LT(estimate->boundaryProbability, 1.e-60);
+}
+
+TEST(TMMC_CEILING, tiny_wall_probability_alone_does_not_certify_the_next_lower_cut)
+{
+  std::vector<double> slopes(14, -2.0);
+  auto check = [&](std::size_t floor, std::string_view reason)
+  {
+    const auto estimate = tmmcEstimateCeiling(258, floor, 300, slopes, slopes);
+    ASSERT_TRUE(estimate);
+    EXPECT_LT(estimate->boundaryProbability, 1.e-8);
+    EXPECT_EQ(estimate->proposal, 272uz);
+    EXPECT_EQ(estimate->contractionStop, reason);
+  };
+  check(272, "floor");
+  slopes.back() = 0.1;
+  check(261, "nonDecliningTail");
+  slopes.back() = -1.e-8;
+  check(261, "omittedMass");
+  std::ranges::fill(slopes, -0.5);
+  slopes.back() = -24.0;
+  check(261, "edgeProbability");
 }
