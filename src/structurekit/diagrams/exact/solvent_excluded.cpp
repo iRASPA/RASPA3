@@ -305,6 +305,7 @@ struct SasVertex
 {
   double3 position;
   std::size_t owner{0};  // the atom of the home cell whose sweep found it, and whose lift it is in
+  std::vector<double3> contacts;     // Cartesian offsets to the same centres
   std::vector<double3> tangents;     // unit, from the vertex toward each touching atom's centre
   std::vector<double3> hullNormals;  // the region on the probe's sphere is where all of these are met
   double3 velocity{0.0, 0.0, 0.0};   // how the vertex moves as the probe grows
@@ -318,7 +319,7 @@ bool solveThreeByThree(const std::array<double3, 3>& rows, const double3& right,
 {
   double determinant = double3::dot(rows[0], double3::cross(rows[1], rows[2]));
   double scale = rows[0].length() * rows[1].length() * rows[2].length();
-  if (scale <= 0.0 || std::abs(determinant) < 1.0e-10 * scale) return false;
+  if (scale <= 0.0 || std::abs(determinant) < vertexTolerance * scale) return false;
 
   std::array<double3, 3> columns = {double3(rows[0].x, rows[1].x, rows[2].x), double3(rows[0].y, rows[1].y, rows[2].y),
                                     double3(rows[0].z, rows[1].z, rows[2].z)};
@@ -492,6 +493,7 @@ bool gatherTangents(const PoreAccessibility& accessibility, const BoundaryCompon
     if (distance < image.radius + touchTolerance && distance > 1.0e-12 &&
         !components.atoms[image.index].buried)  // a sphere with no surface touches nothing
     {
+      vertex.contacts.push_back(image.delta);
       vertex.tangents.push_back(image.delta * (1.0 / distance));
       gatherComponentVotes(components, image.index, image.delta * (-1.0 / distance), votes);
     }
@@ -610,7 +612,7 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
 // directions bound no patch; true without a plane where the patch is the whole sphere ('hullOfManyContacts').
 bool gatherHullNormals(SasVertex& vertex)
 {
-  constexpr double coplanarTolerance = 1.0e-9;
+  constexpr double coplanarTolerance = vertexTolerance;
 
   const std::size_t touching = vertex.tangents.size();
 
@@ -657,6 +659,11 @@ bool solveVertexVelocity(SasVertex& vertex)
         std::array<double3, 3> rows = {vertex.tangents[a], vertex.tangents[b], vertex.tangents[c]};
         double scale = std::abs(double3::dot(rows[0], double3::cross(rows[1], rows[2])));
         if (scale <= bestScale) continue;
+        // The two centres touching this triple are reflected in its plane.
+        // Compare their separation in Angstrom to the corner merge tolerance.
+        const auto& d = vertex.contacts;
+        const double3 normal = double3::cross(d[b] - d[a], d[c] - d[a]);
+        if (2.0 * std::abs(double3::dot(d[a], normal)) <= vertexTolerance * normal.length()) continue;
         // Dividing (x - c_m).x' = R_m through by R_m turns each row into the unit direction from the vertex
         // toward that centre, which points the other way, so the right-hand side is minus one.
         double3 velocity;

@@ -837,7 +837,7 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
   {
     for (std::size_t j = i; j < forceField.numberOfPseudoAtoms; ++j)
     {
-      PairEntry entry{i + 1, j + 1, pairTerm(forceField, i, j), ""};
+      PairEntry entry{i + 1, j + 1, pairTerm(forceField, i, j), "", forceField.cutOffVDW(i, j)};
       if (entry.term.style == "table")
       {
         entry.tableKeyword = std::format("P{}_{}", i + 1, j + 1);
@@ -845,7 +845,7 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
             entry.tableKeyword,
             // (to the cut-off of the pair: a framework-molecule pair with its own cut-off was tabulated to that of
             // the molecules)
-            pairTableBody(forceField, i, j, forceField.cutOffVDW(i, j), entry.tableKeyword, topology.options.grid));
+            pairTableBody(forceField, i, j, entry.cutOff, entry.tableKeyword, topology.options.grid));
       }
       topology.pairs.push_back(std::move(entry));
     }

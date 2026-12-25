@@ -133,6 +133,10 @@ export struct NLDFTOptions
 
   // Direct callers must opt in to the experimental 77 K nitrogen pressure.
   bool nitrogenProbe{false};
+  bool usesNitrogenReference() const
+  {
+    return nitrogenProbe && std::abs(temperature - nitrogenBETTemperature) <= 0.5;
+  }
 
   static NLDFTOptions forProbe(const LinearProbe &probe);
 };
@@ -162,7 +166,8 @@ export double nldftGasDensity(const NLDFTOptions &options, const NLDFTBulk &bulk
 export inline constexpr double nldftPressureWindowFillFraction = 1.0e-3;
 export inline constexpr double nldftPressureWindowFloorPa = 1.0;
 export void nldftApplyHenryPressureWindow(NLDFTOptions &options, double henryMoleculesPerCellAtExperimentalP0,
-                                          double cellVolumeAngstrom3, double isothermSaturationPressurePa);
+                                          double cellVolumeAngstrom3, double isothermSaturationPressurePa,
+                                          double liquidDensity = 0.0);
 
 // Pure and unit-testable: energies in Kelvin on the periodic grid (x varying fastest), any cell shape.
 // One point of a sweep, with what says how stable it is. The grand potential is of the profile at this pressure, in

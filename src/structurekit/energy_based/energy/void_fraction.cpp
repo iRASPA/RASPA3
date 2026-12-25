@@ -24,20 +24,12 @@ import energy_shared_probe_energy_grid;
 void EnergyVoidFraction::run(const PairInteractions &interactions, const Crystal &framework, std::string probePseudoAtom, 
                              std::optional<std::size_t> numberOfIterations, std::optional<std::size_t> numberOfInnersteps,
                              double temperature, std::span<const BlockingSphere> blockingSpheres,
-                             double blockedEnergyPerAngstrom, double ceiling)
+                             double, double)
 {
   if (temperature <= 0.0)
   {
     throw std::runtime_error("EnergyVoidFraction: a Boltzmann average needs a temperature above zero\n");
   }
-  // Nought for either is the usual figure, as on the well-surface and BET routes: a ramp of nought and a
-  // ceiling of nought make a pocket worth nothing at all, which is open void, and nobody who hands over
-  // spheres is asking for that.
-  if (blockedEnergyPerAngstrom == 0.0)
-  {
-    blockedEnergyPerAngstrom = blockedEnergyPerAngstromInKelvin * Units::KelvinToEnergy;
-  }
-  if (ceiling == 0.0) ceiling = probeEnergyCeilingInKelvin * Units::KelvinToEnergy;
   const double beta = 1.0 / (Units::KB * temperature);
   RandomNumber random{std::nullopt};
   std::chrono::steady_clock::time_point time_begin, time_end;
@@ -79,11 +71,14 @@ void EnergyVoidFraction::run(const PairInteractions &interactions, const Crystal
     {
       double3 random_position = {random.uniform(), random.uniform(), random.uniform()};
 
-      // A point in a pocket the probe cannot reach has the pocket's energy, as it has on the grids, where the
-      // atoms round it do not make it higher still (below): the foot of the ramp inside a wall is not void.
       const double pocket = blockingSpheres.empty()
                                 ? 1.0
                                 : blockingSphereDistance(random_position, framework.unitCell, blockingSpheres);
+      if (pocket < 0.0)
+      {
+        ++count;
+        continue;
+      }
 
       double energy = 0.0;
       for (std::size_t atomIndex = 0; atomIndex < framework.size(); ++atomIndex)
@@ -128,7 +123,6 @@ void EnergyVoidFraction::run(const PairInteractions &interactions, const Crystal
         }
       }
 
-      if (pocket < 0.0) energy = std::max(energy, std::min(-pocket * blockedEnergyPerAngstrom, ceiling));
 
       // held below the overflow of exp: a well deeper than 700 kT is no real framework
       const double exponent = std::min(-beta * energy, 700.0);

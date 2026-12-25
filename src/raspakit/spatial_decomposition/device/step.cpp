@@ -264,7 +264,6 @@ void DeviceStep::initialize(PairDevice device, const System* mobileFramework)
 
   fixedFrameworkSites.reset();
   frameworkInSpectrum = false;
-  fixedGroupIds.clear();
   bondedTopology.frameworkImages.clear();
   bondedTopology.frameworkRotors.clear();
   if (mobileFramework)
@@ -276,9 +275,6 @@ void DeviceStep::initialize(PairDevice device, const System* mobileFramework)
     frameworkInSpectrum =
         std::ranges::any_of(mobileFramework->spanOfFrameworkAtoms(), [](const Atom& a) { return a.charge != 0.0; }) ||
         std::ranges::any_of(fw.bondDipoleDefinitions, [](const auto& d) { return d.magnitude != 0.0; });
-    if (fw.usesImplicitPairs())
-      for (std::size_t i = 0; i < *fixedFrameworkSites; ++i)
-        fixedGroupIds.push_back(static_cast<std::uint32_t>(fw.atomGroupIds[i]));
     const auto guestAtoms = mobileFramework->spanOfMoleculeAtoms().size();
     for (const auto& group : fw.groups)
     {
@@ -706,15 +702,13 @@ void DeviceStep::setExclusions(const System& system)
                     unlisted.start.size() - 1, atoms.size()));
   }
   atomExclusionStart.assign(atoms.size() + 1, 0);
-  // Before the CSR rows store one group index per fixed atom. This avoids
-  // listing every internal pair of a large frozen region on the device.
-  atomExclusionPartner = fixedGroupIds;
+  atomExclusionPartner.clear();
   // Sampling reports the original component matrix, before the link corrections.
   // Keep the sparse list in the same upload as the merged force exclusions.
   parameters.unlistedPartners = 0;
   if (!unlisted.empty() && usePolymer && !sampleRows.empty())
   {
-    if (!fixedGroupIds.empty())
+    if (fixedFrameworkSites)
       throw std::logic_error("[Device pairs]: polymer links cannot share a packed framework");
     atomExclusionPartner.append_range(unlisted.start);
     parameters.unlistedPartners = static_cast<std::uint32_t>(atomExclusionPartner.size());
@@ -982,7 +976,7 @@ void DeviceStep::beginBuild(const CellList& cells, const SimulationBox& box, std
   buildParameters.blocksPerCluster = static_cast<std::uint32_t>(blocksPerCluster);
   buildParameters.orthorhombic = isOrthorhombic(cell);
   buildParameters.firstFixed = static_cast<std::uint32_t>(frameworkStart);
-  buildParameters.fixedCount = static_cast<std::uint32_t>(fixedGroupIds.size());
+  buildParameters.fixedCount = static_cast<std::uint32_t>(fixedFrameworkSites.value_or(0uz));
 
   // uploads (the host arrays stay untouched until finishBuild has waited for the device) and the build kernels
   ensureBuffers();

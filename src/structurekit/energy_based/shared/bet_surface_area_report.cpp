@@ -176,6 +176,7 @@ void BETSurfaceArea::run(const EnergyBackend &backend, const PairInteractions &i
   // occupancy is kept finite.
   double logShift = 0.0;
   double logBoltzmann = -std::numeric_limits<double>::max();
+  applyBlockingSpheresToEnergy(field.energy, field.gridSize, field.unitCell, blockingSpheres, 0.0, ceiling);
   if (!this->field.energy.empty())
   {
     logShift = -std::numeric_limits<double>::max();
@@ -189,10 +190,10 @@ void BETSurfaceArea::run(const EnergyBackend &backend, const PairInteractions &i
   // n = (P0 V / kT) <exp(-U/kT)>, the Henry occupancy of the cell at saturation pressure, in molecules.
   const double volumeSI = framework.unitCell.volume * Units::Angstrom * Units::Angstrom * Units::Angstrom;
   const double kT = Units::BoltzmannConstant * temperature;
-  const double henryMoleculesPerCell =
-      (kT > 0.0 && !this->field.energy.empty())
-          ? std::exp(std::min(std::log(nitrogenSaturationPressure * volumeSI / kT) + logBoltzmann, 690.0))
-          : 0.0;
+  std::optional<double> logHenry;
+  if (kT > 0.0 && volumeSI > 0.0 && !this->field.energy.empty())
+    logHenry = std::log(nitrogenSaturationPressure * volumeSI / kT) + logBoltzmann;
+  const double henryMoleculesPerCell = logHenry ? std::exp(std::min(*logHenry, 690.0)) : 0.0;
 
   const double heatOfLiquefaction = nitrogenHeatOfLiquefactionKJMol / Units::EnergyToKJPerMol;
 
@@ -251,7 +252,7 @@ void BETSurfaceArea::run(const EnergyBackend &backend, const PairInteractions &i
   this->filamentFileGravimetricArea = gravimetricOf(mesh.filamentFileCapacity);
   this->filamentMidplaneGravimetricArea = gravimetricOf(mesh.filamentMidplaneCapacity);
 
-  LatticeIsotherm lattice = latticeGasIsotherm(geometry.sites, henryMoleculesPerCell,
+  LatticeIsotherm lattice = latticeGasIsothermLogHenry(geometry.sites, logHenry,
                                                temperature * Units::KelvinToEnergy, heatOfLiquefaction,
                                                geometry.neighbours);
   BETSurfaceArea latticeFit =

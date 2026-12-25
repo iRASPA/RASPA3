@@ -145,9 +145,9 @@ int test_interior(char s, char caseId, char config, char subconfig, __private co
     a = (cube[4] - cube[0]) * (cube[6] - cube[2]) - (cube[7] - cube[3]) * (cube[5] - cube[1]);
     b = cube[2] * (cube[4] - cube[0]) + cube[0] * (cube[6] - cube[2]) - cube[1] * (cube[7] - cube[3]) -
         cube[3] * (cube[5] - cube[1]);
+    if (a == 0.0f) return 1;
     t = -b / (2.0f * a);
-    // a == 0: no interior extremum (t is infinite, or not a number when b is nought too), as on the host
-    if (a == 0.0f || t < 0.0f || t > 1.0f) return s > 0;
+    if (t < 0.0f || t > 1.0f) return 1;
     At = cube[0] + (cube[4] - cube[0]) * t;
     Bt = cube[3] + (cube[7] - cube[3]) * t;
     Ct = cube[2] + (cube[6] - cube[2]) * t;
@@ -342,7 +342,16 @@ int tessellate(__private const float *cube, __private char *edges)
   {
     if (test_face(test10[config * 3], cube))
     {
-      if (test_face(test10[config * 3 + 1], cube)) return fill_edges(edges, tiling10_1_1_, config * 12, 4);
+      if (test_face(test10[config * 3 + 1], cube))
+      {
+        char other = lewinerCases[(255 - lut) * 2 + 1];
+        float opposite[8];
+        for (int i = 0; i < 8; ++i) opposite[i] = -cube[i];
+        if (test_interior(test10[other * 3 + 2], caseId, other, subconfig, opposite))
+          return fill_edges(edges, tiling10_1_1_, config * 12, 4);
+        for (int i = 0; i < 24; ++i) edges[i] = tiling10_1_2[other * 24 + 23 - i];
+        return 8;
+      }
       return fill_edges(edges, tiling10_2, config * 24, 8);
     }
     if (test_face(test10[config * 3 + 1], cube)) return fill_edges(edges, tiling10_2_, config * 24, 8);
@@ -355,7 +364,16 @@ int tessellate(__private const float *cube, __private char *edges)
   {
     if (test_face(test12[config * 4], cube))
     {
-      if (test_face(test12[config * 4 + 1], cube)) return fill_edges(edges, tiling12_1_1_, config * 12, 4);
+      if (test_face(test12[config * 4 + 1], cube))
+      {
+        char other = lewinerCases[(255 - lut) * 2 + 1];
+        float opposite[8];
+        for (int i = 0; i < 8; ++i) opposite[i] = -cube[i];
+        if (test_interior(test12[other * 4 + 2], caseId, other, subconfig, opposite))
+          return fill_edges(edges, tiling12_1_1_, config * 12, 4);
+        for (int i = 0; i < 24; ++i) edges[i] = tiling12_1_2[other * 24 + 23 - i];
+        return 8;
+      }
       return fill_edges(edges, tiling12_2, config * 24, 8);
     }
     if (test_face(test12[config * 4 + 1], cube)) return fill_edges(edges, tiling12_2_, config * 24, 8);

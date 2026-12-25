@@ -255,6 +255,15 @@ TEST(energy_bet_area, a_deep_planar_filament_does_not_steal_the_sheet)
 }
 
 
+TEST(energy_bet_area, deep_well_does_not_shift_the_activity_of_other_sites)
+{
+  const std::array<LatticeSite, 2> sites{{{1.0, -1008.0}, {5.0, -2.0}}};
+  const auto model = latticeGasIsothermLogHenry(sites, 1000.0, 1.0, 8.0);
+  EXPECT_NEAR(model.henryPrefactor, 1.0, 1.e-12);
+  ASSERT_FALSE(model.isotherm.empty());
+  EXPECT_GT(model.isotherm.back().moleculesPerCell, 5.75);
+}
+
 // The lattice-gas isotherm on geometric sites: Henry-anchored at x -> 0, and a well of depth U condenses
 // at x = exp(U/kT)/f, filling to its capacity.
 TEST(energy_bet_area, lattice_isotherm_is_henry_anchored_and_condenses_at_the_well_depth)

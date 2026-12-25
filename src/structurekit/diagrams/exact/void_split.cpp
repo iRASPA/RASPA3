@@ -163,7 +163,7 @@ SurfaceDistances surfaceDistances(const PoreAccessibility& accessibility, const 
     // The pocket's own surface, in the frame it was measured in.
     for (std::size_t patch = 0; patch < components.componentOfPatch[atomIndex].size(); ++patch)
     {
-      if (components.componentOfPatch[atomIndex][patch] != component) continue;
+      if (component < 0 || components.componentOfPatch[atomIndex][patch] != component) continue;
       const int3 offset = components.offsetOfPatch[atomIndex][patch];
       const double3 inFrame =
           accessibility.atomPositions[atomIndex] +
@@ -210,6 +210,23 @@ SurfaceDistances surfaceDistances(const PoreAccessibility& accessibility, const 
     }
   }
   return result;
+}
+
+std::vector<double> channelSurfaceDistances(const PoreAccessibility& accessibility,
+                                             std::span<const double3> centres)
+{
+  if (centres.empty()) return {};
+  const auto components = boundaryComponents(accessibility);
+  const auto verdicts = boundaryComponentVerdicts(accessibility, components);
+  std::vector<std::uint8_t> facesChannel(components.numberOfComponents, 1);
+  for (std::size_t i = 0; i < verdicts.size(); ++i)
+    if (!components.componentPercolates[i] && verdicts[i].decided && !verdicts[i].accessible) facesChannel[i] = 0;
+
+  std::vector<double> distances;
+  distances.reserve(centres.size());
+  for (const auto& centre : centres)
+    distances.push_back(surfaceDistances(accessibility, components, facesChannel, -1, centre).channel);
+  return distances;
 }
 
 ExactVoidSplit exactVoidSplit(const PoreAccessibility& accessibility, const MeasuredPatches& patches,
@@ -365,7 +382,7 @@ ExactVoidSplit exactVoidSplitByComponents(const PoreAccessibility& accessibility
     split.closureDefect = std::max(split.closureDefect, defect);
 
     double enclosed = -(moments.radiusWeightedArea + moments.originWeighted) / 3.0;
-    if ((enclosed > 0.0) != (answer.decided && !answer.accessible))
+    if (enclosed > 0.0 && !(answer.decided && !answer.accessible))
     {
       ++split.signDisagreements;
       split.signDisagreementVolume += std::abs(enclosed);

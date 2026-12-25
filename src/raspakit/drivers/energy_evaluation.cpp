@@ -102,6 +102,8 @@ void EnergyEvaluation::run()
     system.validateMBX();
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
+    system.createExternalFieldInterpolationGrid(std::cout, systemId);
+    system.createFrameworkInterpolationGrids(std::cout);
     system.precomputeTotalRigidEnergy();
 
     std::array<double, 7> mbxTerms{};

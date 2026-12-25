@@ -3737,6 +3737,14 @@ TEST(PARALLEL_TI, stitched_ion_paths_use_all_isolated_energies_and_retain_block_
       for (std::size_t block = 0; block < 5; ++block)
         histogram.sampleHistogram(block, 0.0, isolated + static_cast<double>(block) - 2.0, true, 1.0, 1.0);
     }
+    // At cycle 61 the fourth block has started but does not yet carry a replicate.
+    driver.dudlambdaFileName = "partial_ti_snapshot.txt";
+    driver.writeDUdlambdaSnapshot(61, 100);
+    std::ifstream snapshot(driver.dudlambdaFileName);
+    ASSERT_TRUE(snapshot);
+    std::string contents{std::istreambuf_iterator<char>(snapshot), std::istreambuf_iterator<char>()};
+    EXPECT_NE(contents.find("blocks filled: 3 of 5"), std::string::npos);
+
     const auto result = driver.jsonStitchedThermodynamicIntegration().at("cation");
     for (const auto& error : result.at("confidenceDUdlambda[K]")) EXPECT_GT(error.get<double>(), 0.0);
     for (const auto rule : {"Spline", "Simpson", "Trapezoid"})

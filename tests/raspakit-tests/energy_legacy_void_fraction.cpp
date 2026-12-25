@@ -262,6 +262,8 @@ TEST(energy_legacy_void_fraction, the_average_is_the_same_whatever_the_two_work_
   const uint3 gridSize(12, 12, 12);
 
   EnergyOpenCLVoidFraction asReported;
+  EXPECT_TRUE(std::has_single_bit(asReported.energyGridWorkGroupSize));
+  EXPECT_TRUE(std::has_single_bit(asReported.energyVoidFractionWorkGroupSize));
   asReported.run(interactions, framework, "He", gridSize, temperature);
   ASSERT_GT(asReported.voidFraction, 0.0);
 
@@ -285,6 +287,19 @@ TEST(energy_legacy_void_fraction, the_average_is_the_same_whatever_the_two_work_
   std::filesystem::remove("energy_legacy_vf_workgroup_test.energy.vf.gpu.txt");
 }
 
+
+TEST(energy_legacy_void_fraction, repulsive_grid_retains_weights_below_float_range)
+{
+  if (noDevice()) GTEST_SKIP() << "no OpenCL device";
+  Crystal framework = atomInTheMiddle("legacy-void-fraction-repulsive");
+  framework.atoms.front().position = double3(0.0, 0.0, 0.0);
+  framework.fractionalPositions.front() = double3(0.0, 0.0, 0.0);
+  EnergyOpenCLVoidFraction vf;
+  vf.run(probeAndTwoAtoms(), framework, "He", uint3{1, 1, 1}, ceilingTemperature / 150.0);
+  std::filesystem::remove(framework.name + ".energy.vf.gpu.txt");
+  ASSERT_GT(vf.voidFraction, 0.0);
+  EXPECT_NEAR(std::log(vf.voidFraction), -150.0, 1.0e-4);
+}
 
 // The field the device builds for these two routes is held at the ceiling every other builder holds its
 // field at, and not at a figure of its own a thousand times lower. Eight grid points, one of them on the
@@ -391,9 +406,7 @@ TEST(energy_legacy_void_fraction, a_cell_with_no_atoms_is_all_void)
   ASSERT_TRUE(written.has_value()) << "no report was written";
   EXPECT_DOUBLE_EQ(std::stod(written.value()), 1.0);
 
-  // A pocket handed over with it is still left out, at the usual thousand kelvin for every Ångström a point
-  // is inside it: all of the sphere but a skin a few tenths of an Ångström thick, where a probe this warm
-  // still has some weight.
+  // Every point strictly inside a blocked pocket has zero Boltzmann weight.
   const double radius = 3.0;
   const std::size_t points = 40;
   const std::vector<BlockingSphere> spheres{BlockingSphere{double3(0.5, 0.5, 0.5), radius}};
@@ -408,7 +421,7 @@ TEST(energy_legacy_void_fraction, a_cell_with_no_atoms_is_all_void)
                                  static_cast<double>(j) / static_cast<double>(points) - 0.5,
                                  static_cast<double>(k) / static_cast<double>(points) - 0.5);
         const double depth = radius - edge * fromCentre.length();
-        sum += depth > 0.0 ? std::exp(-depth * blockedEnergyPerAngstromInKelvin / temperature) : 1.0;
+        sum += depth > 0.0 ? 0.0 : 1.0;
       }
     }
   }

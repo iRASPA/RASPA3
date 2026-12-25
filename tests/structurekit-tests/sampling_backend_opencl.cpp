@@ -10,6 +10,7 @@ import opencl;
 import sampled_structure;
 import sampling_backend;
 import mc_opencl_backend;
+import mc_backend;
 
 // The device against the structure itself. `SampledStructure` walks the periodic bins out from a point for as far as
 // anything could still matter, so it finds the right image of every atom in any cell and is what the kernels have to
@@ -118,4 +119,26 @@ TEST(sampling_backend_opencl, straight_ways_and_clearances_agree_with_the_struct
     }
     EXPECT_EQ(clearancesApart, 0uz) << name << ": worst by " << worstClearance;
   }
+}
+
+TEST(sampling_backend_opencl, atom_free_walks_and_ways_keep_the_double_clearance)
+{
+  const SampledStructure structure = structureOf(UnitCell(10.0, 10.0, 10.0), {}, 0.0);
+  const std::array<double3, 1> origin{double3(2.0, 1.0, 3.0)}, displacement{double3(1.0, 0.0, 0.0)};
+  const std::array<std::uint32_t, 1> seed{42};
+  const double radius = structure.clearance(origin.front());
+  const std::array<SampledPeak, 1> starts{{{radius, origin.front()}}};
+  auto check = [&](const SamplingBackend& backend)
+  {
+    std::array<SampledPeak, 1> peaks;
+    std::array<SampledWay, 1> ways;
+    backend.walksUphill(structure, starts, seed, 10, peaks);
+    backend.widestWays(structure, origin, displacement, seed, 2, ways);
+    EXPECT_DOUBLE_EQ(peaks.front().radius, radius);
+    EXPECT_DOUBLE_EQ(ways.front().radius, radius);
+    EXPECT_DOUBLE_EQ((peaks.front().position - origin.front()).length(), 0.0);
+  };
+  check(samplingBackendCPU());
+  OpenCL::initialize();
+  if (samplingOpenCLAvailable()) check(samplingBackendOpenCL());
 }

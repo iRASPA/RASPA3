@@ -19,6 +19,7 @@ import double3x3;
 import unit_cell;
 import sampled_structure;
 import sampling_backend;
+import mc_backend;
 import opencl;
 
 namespace
@@ -727,6 +728,7 @@ SamplingBackend samplingBackendOpenCL()
   backend.clearances = [](const SampledStructure &structure, std::span<const double3> positions,
                           std::span<double> into)
   {
+    if (structure.size() == 0) return samplingBackendCPU().clearances(structure, positions, into);
     if (positions.empty()) return;
 
     std::shared_ptr<SamplingDevice> gpu = device();
@@ -769,6 +771,7 @@ SamplingBackend samplingBackendOpenCL()
   backend.straightWays = [](const SampledStructure &structure, std::span<const double3> origins,
                             std::span<const double3> displacements, std::span<SampledWay> into)
   {
+    if (structure.size() == 0) return samplingBackendCPU().straightWays(structure, origins, displacements, into);
     if (origins.empty()) return;
 
     std::shared_ptr<SamplingDevice> gpu = device();
@@ -824,6 +827,7 @@ SamplingBackend samplingBackendOpenCL()
   backend.walksUphill = [](const SampledStructure &structure, std::span<const SampledPeak> starts,
                            std::span<const std::uint32_t> seeds, std::size_t steps, std::span<SampledPeak> into)
   {
+    if (structure.size() == 0) return samplingBackendCPU().walksUphill(structure, starts, seeds, steps, into);
     if (starts.empty()) return;
 
     std::shared_ptr<SamplingDevice> gpu = device();
@@ -890,6 +894,7 @@ SamplingBackend samplingBackendOpenCL()
                           std::span<const double3> displacements, std::span<const std::uint32_t> seeds,
                           std::size_t depth, std::span<SampledWay> into)
   {
+    if (structure.size() == 0) return samplingBackendCPU().widestWays(structure, origins, displacements, seeds, depth, into);
     if (origins.empty()) return;
 
     std::shared_ptr<SamplingDevice> gpu = device();

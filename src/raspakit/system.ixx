@@ -116,7 +116,7 @@ export struct System
          const MCMoveProbabilities& systemProbabilities = MCMoveProbabilities(), bool writeEnergyLog = false,
          bool computeZeroLoadingHeatOfAdsorption = false, const MBXSystemOptions& mbxOptions = {});
 
-  std::uint64_t versionNumber{3};  ///< (2: RASPA 3.1.0, 3: the energy log, the zero-loading heat and MBX)
+  std::uint64_t versionNumber{4};  ///< v4 adds the remaining MBX solver and scheduling flags.
 
   /// The MBX settings, options and caches of the system (mbx/mbx_state.ixx). Without MBX they are unused.
   MBXState mbx{};
@@ -1724,8 +1724,7 @@ export struct System
       // the GC lambda is the active box's: the inactive box of a serial Gibbs swap holds a switched-off
       // placeholder
       // (and only of a component that has a GC lambda coordinate at all, see usesGCLambda)
-      // (nor on an (N, lambda) chain, see tmmcOwnsGCLambda)
-      if (gcFractionalMoleculeIsActive(componentId) && usesGCLambda(componentId) && !tmmcOwnsGCLambda(componentId))
+      if (gcFractionalMoleculeIsActive(componentId) && usesGCLambda(componentId))
       {
         w *= factor(component.lambdaGC);
       }
@@ -2434,7 +2433,7 @@ export struct System
   /// The MBX part of the binary restart (mbx/system_mbx.cpp). Without 'stored' (a restart of RASPA 3.1.0) the MBX
   /// state is set to its defaults.
   void writeMBXArchive(Archive<std::ofstream>& archive) const;
-  void readMBXArchive(Archive<std::ifstream>& archive, bool stored, bool forMinimization);
+  void readMBXArchive(Archive<std::ifstream>& archive, std::uint64_t version, bool forMinimization);
   void releaseMBXCachesForCheckpoint() const;
 
   nlohmann::json moleculeCoordinatesJSON() const;

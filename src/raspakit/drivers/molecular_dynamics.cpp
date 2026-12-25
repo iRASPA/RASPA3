@@ -427,10 +427,10 @@ void refreshParticleNumberDependentState(RandomNumber& random, System& system, s
     // When the old system already had zero momentum, draw the relative motion with
     // reduced mass m M_old / M_new before projection. A single unconstrained molecule
     // already contributes its thermal COM motion to the relative velocity.
-    if (previouslyConstrained && system.conservesCenterOfMassMomentum() &&
-        !(system.framework && system.framework->hasMobileAtoms()))
+    if (previouslyConstrained && system.conservesCenterOfMassMomentum())
     {
       double newMass = 0.0;
+      for (const Atom& atom : system.spanOfFrameworkAtoms()) newMass += system.forceField.pseudoAtoms[atom.type].mass;
       for (const Molecule& record : system.moleculeData) newMass += record.mass;
       const double oldMass = newMass - molecule.mass;
       if (oldMass > 0.0 && molecule.mass > 0.0)
@@ -901,6 +901,8 @@ void MolecularDynamics::createOutputFiles()
 
 void MolecularDynamics::checkpointIfDue(std::size_t cycle)
 {
+  if (outputToFiles && writeRestartEvery && (cycle + 1uz) % writeRestartEvery == 0uz)
+    for (std::size_t id = 0; id < systems.size(); ++id) systems[id].writeRestartFile(id);
   // After every 'writeBinaryRestartEvery' cycles of the stage: the cycle counted here is the one that has just been
   // done, from zero, and the test on it wrote after the first cycle and then one cycle after each interval, and
   // never at the end of a stage of exactly that many cycles.
@@ -1181,7 +1183,7 @@ void MolecularDynamics::preInitialize(std::function<void()> call_back_function, 
       }
     }
 
-    if (currentCycle % optimizeMCMovesEvery == 0uz)
+    if ((currentCycle + 1uz) % optimizeMCMovesEvery == 0uz)
     {
       for (System& system : systems)
       {
@@ -1281,7 +1283,7 @@ void MolecularDynamics::initialize(std::function<void()> call_back_function, std
       }
     }
 
-    if (currentCycle % optimizeMCMovesEvery == 0uz)
+    if ((currentCycle + 1uz) % optimizeMCMovesEvery == 0uz)
     {
       for (System& system : systems)
       {
@@ -1428,7 +1430,7 @@ void MolecularDynamics::equilibrate(std::function<void()> call_back_function, st
       }
     }
 
-    if (currentCycle % optimizeMCMovesEvery == 0uz)
+    if ((currentCycle + 1uz) % optimizeMCMovesEvery == 0uz)
     {
       for (System& system : systems)
       {

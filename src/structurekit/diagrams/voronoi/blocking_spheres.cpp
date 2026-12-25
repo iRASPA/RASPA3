@@ -4,7 +4,9 @@ module voronoi_blocking_spheres;
 
 import std;
 
+import int3;
 import double3;
+import double3x3;
 import unit_cell;
 import randomnumbers;
 import crystal;
@@ -57,26 +59,72 @@ std::vector<BlockingSphere> untouchedRoomSpheres(const PoreAccessibility& probeA
   // (the passage it rises along is as wide at its narrowest as the node it leaves).
   const auto rooms = network.roomMaxima();
 
-  // Directions spread evenly over the sphere, and the shells they are tried on. How far the nearest position
-  // of the probe is from a room is looked for outwards from the room, a shell at a time, so what is found is
-  // that distance to within the spacing of the shells, and the spacing is then held off the radius.
-  constexpr std::size_t numberOfDirections = 128;
-  constexpr double shellSpacing = 0.05;
-  constexpr double furthest = 12.0;
-  std::vector<double3> directions(numberOfDirections);
-  const double goldenAngle = std::numbers::pi * (3.0 - std::sqrt(5.0));
-  for (std::size_t k = 0; k < numberOfDirections; ++k)
-  {
-    const double z = 1.0 - 2.0 * (static_cast<double>(k) + 0.5) / static_cast<double>(numberOfDirections);
-    const double rho = std::sqrt(std::max(0.0, 1.0 - z * z));
-    const double angle = goldenAngle * static_cast<double>(k);
-    directions[k] = double3(rho * std::cos(angle), rho * std::sin(angle), z);
-  }
+  std::vector<double3> centres;
+  centres.reserve(rooms.size());
+  for (auto index : rooms) centres.push_back(network.nodes[index].maximalPosition);
+  const auto distances = channelSurfaceDistances(probeAccessibility, centres);
 
   auto reachable = [&](const double3& point)
   {
     const PointClassification classification = probeAccessibility.classify(point);
     return !classification.inside && !classification.resample && classification.accessible;
+  };
+
+  // Bound the sphere independently of the surface classification. Protect the free balls at channel
+  // vertices and the tube swept along each channel edge, including periodic copies.
+  // The graph uses inflated atoms. Add the probe radius back to protect the entire probe.
+  auto channelLimit = [&](const double3& centre, double limit)
+  {
+    const auto& graph = probeAccessibility.network;
+    const auto& cell = graph.unitCell;
+    const double3 widths = cell.perpendicularWidths();
+    for (std::size_t i = 0; i < graph.nodes.size(); ++i)
+    {
+      if (!probeAccessibility.nodeAccessible[i]) continue;
+      const auto& vertex = graph.nodes[i];
+      limit = std::min(limit, cell.shortestImage(centre - vertex.position, nullptr).length() - vertex.radius - probeRadius);
+      if (vertex.maximalRadius > 0.0)
+        limit = std::min(limit, cell.shortestImage(centre - vertex.maximalPosition, nullptr).length() -
+                                    vertex.maximalRadius - probeRadius);
+    }
+    auto protectSegment = [&](const double3& a, const double3& b, double radius)
+    {
+      const double3 ab = b - a;
+      const double rr = double3::dot(ab, ab);
+      if (!(rr > 0.0)) return;
+      // A closer segment must have its midpoint within this distance of the room.
+      const double reach = limit + radius + 0.5 * std::sqrt(rr);
+      const double3 mid = cell.inverseCell * (a + 0.5 * ab - centre);
+      const double3 wrapped = mid - double3::rint(mid);
+      const int nx = static_cast<int>(reach / widths.x + 0.5);
+      const int ny = static_cast<int>(reach / widths.y + 0.5);
+      const int nz = static_cast<int>(reach / widths.z + 0.5);
+      for (int i = -nx; i <= nx; ++i)
+        for (int j = -ny; j <= ny; ++j)
+          for (int k = -nz; k <= nz; ++k)
+          {
+            const double3 offset = cell.cell * (wrapped + double3(i, j, k));
+            const double t = std::clamp(double3::dot(offset, ab) / rr, -0.5, 0.5);
+            limit = std::min(limit, (offset - t * ab).length() - radius);
+          }
+    };
+    for (const auto& edge : graph.edges)
+    {
+      if (limit <= 0.0) break;
+      if (edge.from > edge.to || !probeAccessibility.nodeAccessible[edge.from] ||
+          !probeAccessibility.nodeAccessible[edge.to] || edge.radius <= 0.0) continue;
+      const double3 a = graph.nodes[edge.from].position;
+      const double3 b = graph.nodes[edge.to].position + cell.cell * double3(edge.delta.x, edge.delta.y, edge.delta.z);
+      // Apollonius arcs can bend away from the straight chord at their narrowest point.
+      if (edge.hasBottleneckGeometry)
+      {
+        protectSegment(a, edge.bottleneckPosition, edge.radius + probeRadius);
+        protectSegment(edge.bottleneckPosition, b, edge.radius + probeRadius);
+      }
+      else
+        protectSegment(a, b, edge.radius + probeRadius);
+    }
+    return limit;
   };
 
   std::vector<double> blockingRadius(rooms.size(), 0.0);
@@ -85,24 +133,14 @@ std::vector<BlockingSphere> untouchedRoomSpheres(const PoreAccessibility& probeA
                {
                  const VoronoiNode& node = network.nodes[rooms[index]];
                  const double3 centre = node.maximalPosition;
-                 const double touching = node.maximalRadius + probeRadius;
-
                  if (reachable(centre)) return;
-                 for (double shell = shellSpacing; shell <= furthest; shell += shellSpacing)
-                 {
-                   for (const double3& direction : directions)
-                   {
-                     if (!reachable(centre + direction * shell)) continue;
-                     // within reach of the room's own sphere: the probe touches it, and it is corrugation
-                     if (shell < touching) return;
-                     blockingRadius[index] = shell - shellSpacing - probeRadius;
-                     return;
-                   }
-                 }
-                 // No position of the probe within the furthest shell: the room is not reached at all, and was
-                 // left open, its whole void counted as accessible. Filled by its own free ball instead, which
-                 // holds no atom and reaches no position of the probe (none is nearer than the furthest shell).
-                 blockingRadius[index] = std::min(node.maximalRadius, furthest - shellSpacing - probeRadius);
+                 // If the probe reaches even part of the free ball, the room is wall corrugation.
+                 // With no surface to measure, only fill the free ball itself.
+                 const double clear = distances[index] < 0.5 * std::numeric_limits<double>::max()
+                                          ? distances[index] - probeRadius : node.maximalRadius;
+                 if (clear < node.maximalRadius) return;
+                 const double cap = channelLimit(centre, clear);
+                 if (cap >= node.maximalRadius) blockingRadius[index] = cap;
                });
 
   std::vector<BlockingSphere> spheres;

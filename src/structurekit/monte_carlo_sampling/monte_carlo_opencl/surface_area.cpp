@@ -203,21 +203,11 @@ void MC_OpenCL_SurfaceArea::run(const SampledStructure &structure, const Sampled
     }
     cl_float4 inverseWidths = {{cl_float(1.0 / widths.x), cl_float(1.0 / widths.y), cl_float(1.0 / widths.z), cl_float(0.0)}};
 
-    std::size_t number_of_random_unit_vectors{number_of_inner_steps};
-    std::vector<cl_float4> random_unit_vectors(number_of_random_unit_vectors);
-    cl_mem random_unit_vectors_mem = made.keep(clCreateBuffer(
-        OpenCL::clContext.value(), CL_MEM_READ_ONLY, sizeof(float4) * random_unit_vectors.size(), nullptr, &err));
-    if (err != CL_SUCCESS)
-    {
-      throw std::runtime_error(std::format("OpenCL clCreateBuffer failed {} : {}\n", __FILE__, __LINE__));
-    }
-
     cl_int end_index = cl_int(numberOfAtoms);
     cl_int number_of_slices = cl_int(number_of_inner_steps);
 
     err = clSetKernelArg(surfaceAreaKernel, 0, sizeof(cl_mem), &inputPos);
     err |= clSetKernelArg(surfaceAreaKernel, 1, sizeof(cl_mem), &inputSigma);
-    err |= clSetKernelArg(surfaceAreaKernel, 2, sizeof(cl_mem), &random_unit_vectors_mem);
     err |= clSetKernelArg(surfaceAreaKernel, 3, sizeof(cl_mem), &outputArray);
     err |= clSetKernelArg(surfaceAreaKernel, 4, sizeof(cl_int), &end_index);
     err |= clSetKernelArg(surfaceAreaKernel, 5, sizeof(cl_int), &number_of_slices);
@@ -236,15 +226,8 @@ void MC_OpenCL_SurfaceArea::run(const SampledStructure &structure, const Sampled
 
     for(std::size_t i = 0; i < number_of_iterations; ++i)
     {
-      for (size_t j = 0; j < number_of_random_unit_vectors; j++)
-      {
-        double3 vec = random.randomVectorOnUnitSphere();
-        random_unit_vectors[j] = {{cl_float(vec.x), cl_float(vec.y), cl_float(vec.z), 0.0f}};
-      }
-
-      // upload random Cartesian positions
-      err = clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), random_unit_vectors_mem, CL_TRUE, 0, sizeof(float4) * random_unit_vectors.size(),
-                                   random_unit_vectors.data(), 0, nullptr, nullptr);
+      const cl_uint seed = static_cast<cl_uint>(random.uniform() * 4294967296.0);
+      err = clSetKernelArg(surfaceAreaKernel, 2, sizeof(seed), &seed);
       if (err != CL_SUCCESS)
       {
         throw std::runtime_error(std::format("OpenCL clCommandQueue failed {} : {}\n", __FILE__, __LINE__));
@@ -366,9 +349,19 @@ inline bool isBuried(float4 sample, int iatom, int numberOfAtoms, __global float
   return false;
 }
 
+// Permute counters to obtain independent azimuth and height for each atom and slice.
+uint mixCounter(uint x)
+{
+  x ^= x >> 16;
+  x *= 0x7feb352du;
+  x ^= x >> 15;
+  x *= 0x846ca68bu;
+  return x ^ (x >> 16);
+}
+
 __kernel void ComputeSurfaceArea(__global float4 *position,
                                  __global float *sigma,
-                                 __global float4 *randomCartesianPositions,
+                                 const uint seed,
                                  __global float *output,
                                  const int numberOfAtoms,
                                  const int numberOfSlices,
@@ -393,7 +386,11 @@ __kernel void ComputeSurfaceArea(__global float4 *position,
 
     for(int slice = 0; slice < numberOfSlices; ++slice)
     {
-      float4 unit_vector = randomCartesianPositions[slice];
+      uint key = mixCounter(seed ^ (uint)iatom) + (uint)slice * 2u;
+      float z = convert_float(mixCounter(key) >> 8) * 0x1.0p-23f - 1.0f;
+      float phi = convert_float(mixCounter(key + 1u) >> 8) * 0x1.0p-24f * 6.28318530718f;
+      float rho = sqrt(fmax(0.0f, 1.0f - z*z));
+      float4 unit_vector = (float4)(rho * cos(phi), rho * sin(phi), z, 0.0f);
       float4 sample = sphere_center + radius_i * unit_vector;
 
       bool overlap = isBuried(sample, iatom, numberOfAtoms, position, sigma,

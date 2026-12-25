@@ -652,17 +652,26 @@ ReadResult readPrmtop(const std::filesystem::path& prmtopFile,
     }
   }
 
-  // Lennard-Jones parameters per AMBER type pair
+  // AMBER stores A/r^12 - B/r^6. Preserve both coefficients when epsilon and sigma
+  // cannot express a pair. The regular and CHAMBER 1-4 entries share one JSON type.
+  struct LJPair
+  {
+    double a{}, b{};
+    bool needsCoefficients() const { return (a != 0.0 || b != 0.0) && !(a > 0.0 && b > 0.0); }
+    std::array<double, 2> parameters(double factor, bool direct) const
+    {
+      if (direct) return {a * factor, b * factor};
+      if (a == 0.0 && b == 0.0) return {0.0, 1.0};
+      return {b * b / (4.0 * a) * factor, std::pow(a / b, 1.0 / 6.0)};
+    }
+  };
   auto lennardJonesOf = [&](const std::vector<double>& ACoef, const std::vector<double>& BCoef, std::int64_t typeA,
-                            std::int64_t typeB) -> std::array<double, 2>
+                            std::int64_t typeB) -> LJPair
   {
     std::size_t slot = static_cast<std::size_t>(typeA - 1) * numberOfTypes + static_cast<std::size_t>(typeB - 1);
     std::int64_t index = prmtop.nonbondedParmIndex[slot];
-    if (index <= 0) return {0.0, 1.0};
-    double A = ACoef[static_cast<std::size_t>(index - 1)];
-    double B = BCoef[static_cast<std::size_t>(index - 1)];
-    if (A <= 0.0 || B <= 0.0) return {0.0, 1.0};
-    return {B * B / (4.0 * A), std::pow(A / B, 1.0 / 6.0)};  // epsilon [kcal/mol], sigma [Å]
+    if (index <= 0) return {};
+    return {ACoef[static_cast<std::size_t>(index - 1)], BCoef[static_cast<std::size_t>(index - 1)]};
   };
   auto lennardJones = [&](std::int64_t typeA, std::int64_t typeB)
   { return lennardJonesOf(prmtop.lennardJonesACoef, prmtop.lennardJonesBCoef, typeA, typeB); };
@@ -1103,17 +1112,20 @@ ReadResult readPrmtop(const std::filesystem::path& prmtopFile,
   forceField["SelfInteractions"] = nlohmann::json::array();
   std::vector<std::array<double, 2>> selfParameters(pseudoAtoms.size());
   std::vector<std::array<double, 2>> selfParameters14(pseudoAtoms.size());
+  std::vector<bool> directSelf(pseudoAtoms.size());
   for (std::size_t i = 0; i < pseudoAtoms.size(); ++i)
   {
-    selfParameters[i] = lennardJones(pseudoAtoms[i].key.typeIndex, pseudoAtoms[i].key.typeIndex);
+    const auto type = pseudoAtoms[i].key.typeIndex;
+    const auto pair = lennardJones(type, type);
+    const auto pair14 = has14Table ? lennardJones14(type, type) : LJPair{};
+    const bool direct = pair.needsCoefficients() || pair14.needsCoefficients();
+    directSelf[i] = direct;
+    selfParameters[i] = pair.parameters(1.0, direct);
+    selfParameters14[i] = pair14.parameters(1.0, direct);
     nlohmann::json self = {{"name", pseudoAtoms[i].name},
-                           {"type", "lennard-jones"},
-                           {"parameters", {selfParameters[i][0] * energyFactor, selfParameters[i][1]}}};
-    if (has14Table)
-    {
-      selfParameters14[i] = lennardJones14(pseudoAtoms[i].key.typeIndex, pseudoAtoms[i].key.typeIndex);
-      self["parameters14"] = {selfParameters14[i][0] * energyFactor, selfParameters14[i][1]};
-    }
+                           {"type", direct ? "12-6" : "lennard-jones"},
+                           {"parameters", pair.parameters(energyFactor, direct)}};
+    if (has14Table) self["parameters14"] = pair14.parameters(energyFactor, direct);
     forceField["SelfInteractions"].push_back(self);
   }
   auto mixes = [](const std::array<double, 2>& pair, const std::array<double, 2>& selfA,
@@ -1130,19 +1142,20 @@ ReadResult readPrmtop(const std::filesystem::path& prmtopFile,
   {
     for (std::size_t j = i + 1; j < pseudoAtoms.size(); ++j)
     {
-      std::array<double, 2> pair = lennardJones(pseudoAtoms[i].key.typeIndex, pseudoAtoms[j].key.typeIndex);
-      const bool pairMixes = mixes(pair, selfParameters[i], selfParameters[j]);
-      std::array<double, 2> pair14{};
-      bool pair14Mixes = true;
-      if (has14Table)
-      {
-        pair14 = lennardJones14(pseudoAtoms[i].key.typeIndex, pseudoAtoms[j].key.typeIndex);
-        pair14Mixes = mixes(pair14, selfParameters14[i], selfParameters14[j]);
-      }
+      const auto a = pseudoAtoms[i].key.typeIndex, b = pseudoAtoms[j].key.typeIndex;
+      const auto pair = lennardJones(a, b);
+      const auto pair14 = has14Table ? lennardJones14(a, b) : LJPair{};
+      const bool direct = pair.needsCoefficients() || pair14.needsCoefficients();
+      // A coefficient-form self pair has no epsilon/sigma mixing rule.
+      const bool canMix = !direct && !directSelf[i] && !directSelf[j];
+      const bool pairMixes = canMix && mixes(pair.parameters(1.0, false), selfParameters[i], selfParameters[j]);
+      const bool pair14Mixes = !has14Table ||
+          (canMix && mixes(pair14.parameters(1.0, false), selfParameters14[i], selfParameters14[j]));
       if (pairMixes && pair14Mixes) continue;
-      nlohmann::json entry = {{"names", {pseudoAtoms[i].name, pseudoAtoms[j].name}}, {"type", "lennard-jones"}};
-      if (!pairMixes) entry["parameters"] = {pair[0] * energyFactor, pair[1]};
-      if (!pair14Mixes) entry["parameters14"] = {pair14[0] * energyFactor, pair14[1]};
+      nlohmann::json entry = {{"names", {pseudoAtoms[i].name, pseudoAtoms[j].name}},
+                              {"type", direct ? "12-6" : "lennard-jones"}};
+      if (!pairMixes) entry["parameters"] = pair.parameters(energyFactor, direct);
+      if (!pair14Mixes) entry["parameters14"] = pair14.parameters(energyFactor, direct);
       binary.push_back(entry);
     }
   }

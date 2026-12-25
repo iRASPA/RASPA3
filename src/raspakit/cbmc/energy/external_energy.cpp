@@ -143,8 +143,8 @@ bool CBMC::insideBlockedPockets(const std::optional<Framework> &framework, const
         case ForceField::PotentialEnergySurfaceType::None:
           break;
         case ForceField::PotentialEnergySurfaceType::GridFile:
-          // only available through the interpolation grid ('GridFile' requires 'UseExternalFieldGrid')
-          break;
+          // A nonperiodic file has no continuation outside its interpolation domain.
+          return std::nullopt;
         case ForceField::PotentialEnergySurfaceType::CylinderX:
           if (!insideCylinder(wrappedA, simulationBox.cell * double3{0.0, 0.5, 0.5},
                               simulationBox.cell * double3{1.0, 0.5, 0.5}))

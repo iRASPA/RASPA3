@@ -13,6 +13,8 @@ import pseudo_atom;
 import framework;
 import component;
 import system;
+import mbx_state;
+import mbx_restart;
 import simulationbox;
 import write_lammps_data;
 import sample_movies;
@@ -52,6 +54,61 @@ void roundTrip(const T& original, T& restored, std::string_view name)
 }
 
 }  // namespace
+
+TEST(BINARY_RESTART_ROUND_TRIP, mbx_schedules_are_versioned_independently_of_device_availability)
+{
+  const auto ff = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  System original(ff, SimulationBox(26.0, 28.0, 30.0), false, 300.0, 1.e4, 1.0, {},
+                  {Component::makeMethane(ff, 0)}, {}, {1}, 5);
+  // Exercise the binary layout without initializing an MBX engine.
+  constexpr bool MBXMCAcceleration::* flags[] = {
+      &MBXMCAcceleration::gpuCO2PCGFusion,
+      &MBXMCAcceleration::gpuCO2DampingTable,
+      &MBXMCAcceleration::gpuCO2SplineReuse,
+      &MBXMCAcceleration::gpuWaterPairTensorReuse,
+      &MBXMCAcceleration::gpuWaterPermanentPairReuse,
+      &MBXMCAcceleration::waterOneBodyDA,
+      &MBXMCAcceleration::waterCBMCSharedNeighbors,
+      &MBXMCAcceleration::gpuInductionBlockCache,
+      &MBXMCAcceleration::gpuWaterElectrostaticNeighborList,
+      &MBXMCAcceleration::gpuOptimizedPMEInterpolation,
+      &MBXMCAcceleration::gpuWaterPMEFirst,
+      &MBXMCAcceleration::gpuWaterPolarizableSitesOnly,
+      &MBXMCAcceleration::gpuWaterPCGFusion,
+      &MBXMCAcceleration::gpuWaterIncrementalField,
+  };
+  for (auto flag : flags) original.mbx.acceleration.*flag = true;
+  System restored;
+  roundTrip(original, restored, "mbx_schedules");
+  for (auto flag : flags) EXPECT_TRUE(restored.mbx.acceleration.*flag);
+
+  original.versionNumber = 3;
+  roundTrip(original, restored, "mbx_before_schedules");
+  for (auto flag : flags) EXPECT_FALSE(restored.mbx.acceleration.*flag);
+}
+
+TEST(BINARY_RESTART_ROUND_TRIP, co2_spline_reuse_follows_the_restart_device)
+{
+  System input{};
+  System checkpoint{};
+  input.mbx.settings = checkpoint.mbx.settings = "{}";
+  checkpoint.mbx.useGPUPME = true;
+  checkpoint.mbx.acceleration.gpuCO2SplineReuse = true;
+  const auto resume = [&] { MBXRestart(std::span(&input, 1), true).apply(std::span(&checkpoint, 1)); };
+
+  resume();
+  EXPECT_TRUE(checkpoint.mbx.useGPUPME);
+  EXPECT_TRUE(checkpoint.mbx.acceleration.gpuCO2SplineReuse);
+
+  input.mbx.acceleration.requested["MBXUseGPUPME"] = false;
+  resume();
+  EXPECT_FALSE(checkpoint.mbx.useGPUPME);
+  EXPECT_FALSE(checkpoint.mbx.acceleration.gpuCO2SplineReuse);
+
+  input.mbx.acceleration.requested["MBXGPUCO2SplineReuse"] = true;
+  input.mbx.acceleration.gpuCO2SplineReuse = true;
+  EXPECT_THROW(resume(), std::runtime_error);
+}
 
 TEST(BondDipoles, RestartRejectsInvalidDefinitionsAndEndpointMaps)
 {

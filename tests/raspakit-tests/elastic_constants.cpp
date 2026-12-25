@@ -330,6 +330,31 @@ TEST(elastic_constants_fluctuation, synthetic_samples_recover_covariance_and_kin
   EXPECT_DOUBLE_EQ(result.stiffness[1], result.stiffness[6]);
 }
 
+TEST(elastic_constants_fluctuation, constant_blocks_retain_between_block_stress_variance)
+{
+  PropertyElasticConstantsFluctuation property(4);
+  for (std::size_t block = 0; block < 3; ++block)
+  {
+    std::array<double, 6> stress{};
+    stress[0] = static_cast<double>(block);
+    for (int repeat = 0; repeat < 2; ++repeat)
+      property.addSample(block, ElasticFluctuationTerms(stress, {}, {}, 1.0, 1.0, 0.0), 1.0);
+  }
+  const auto [mean, error] = property.average();
+  EXPECT_NEAR(mean.fluctuation[0], -4.0 / 5.0, 1.e-14);
+  EXPECT_GT(error.fluctuation[0], 0.0);
+  std::array<double, 6> outlier{};
+  outlier[0] = 100.0;
+  property.addSample(3, ElasticFluctuationTerms(outlier, {}, {}, 1.0, 1.0, 0.0), 1.0);
+  const auto [partialMean, partialError] = property.average();
+  EXPECT_DOUBLE_EQ(partialMean.fluctuation[0], mean.fluctuation[0]);
+  EXPECT_DOUBLE_EQ(partialError.fluctuation[0], error.fluctuation[0]);
+  const auto [value, confidence] = property.statistics([](const auto& data) { return data.fluctuation[0]; });
+  EXPECT_DOUBLE_EQ(value, mean.fluctuation[0]);
+  EXPECT_DOUBLE_EQ(confidence, error.fluctuation[0]);
+  EXPECT_NE(property.writeAveragesStatistics().find("Samples: 6; blocks: 3"), std::string::npos);
+}
+
 TEST(elastic_constants_fluctuation, harmonic_canonical_quadrature_recovers_known_stiffness)
 {
   constexpr double bornStiffness = 10.0;

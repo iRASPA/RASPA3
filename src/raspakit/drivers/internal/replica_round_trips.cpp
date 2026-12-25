@@ -39,14 +39,16 @@ void ReplicaRoundTrips::endOfSweep()
   // labeled Down (it has visited the hottest replica since it last left the coldest) closes a round trip
   {
     const std::size_t walker = walkerAtReplica.front();
-    if (direction[walker] == static_cast<std::size_t>(Direction::Down))
+    if (!leftBottomSweep[walker])
+      leftBottomSweep[walker] = sweeps;
+    else if (direction[walker] == static_cast<std::size_t>(Direction::Down))
     {
       ++roundTrips;
       ++roundTripsPerWalker[walker];
       roundTripSweepsTotal += sweeps - leftBottomSweep[walker];
+      leftBottomSweep[walker] = sweeps;
     }
     direction[walker] = static_cast<std::size_t>(Direction::Up);
-    leftBottomSweep[walker] = sweeps;
   }
   {
     const std::size_t walker = walkerAtReplica.back();

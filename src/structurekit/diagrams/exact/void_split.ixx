@@ -205,3 +205,8 @@ export ExactVoidSplit exactVoidSplitByComponents(const PoreAccessibility& access
 // The same, decomposing the boundary and sweeping it itself.
 export ExactVoidSplit exactVoidSplitByComponents(const PoreAccessibility& accessibility, double cellVolume,
                                                  std::size_t subdivisions = 1);
+
+// Minimum distances from specified points to channel-facing patches, including periodic images.
+// Undecided surfaces are included so an uncertain classification can only reduce a blocking radius.
+export std::vector<double> channelSurfaceDistances(const PoreAccessibility& accessibility,
+                                                    std::span<const double3> centres);

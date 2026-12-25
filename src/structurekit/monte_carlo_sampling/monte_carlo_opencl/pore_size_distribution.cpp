@@ -285,7 +285,8 @@ void MC_OpenCL_PoreSizeDistribution::run(const SampledStructure &structure,
     if (!(delta_r > 0.0)) continue;
 
     // A size past the end of the range is drawn in no bin, and is at or above every one of them.
-    const double bin = static_cast<double>(largest_radius[0]) / delta_r;
+    const double range = delta_r * static_cast<double>(numberOfBins);
+    const double bin = static_cast<double>(largest_radius[0]) < range ? static_cast<double>(largest_radius[0]) / delta_r : static_cast<double>(numberOfBins);
     const std::size_t index = bin < static_cast<double>(numberOfBins) ? static_cast<std::size_t>(bin) : numberOfBins;
     if(index < numberOfBins) histogram[index]++;
     for(std::size_t k = 0; k <= index && k < numberOfBins; ++k)
@@ -330,26 +331,6 @@ void MC_OpenCL_PoreSizeDistribution::run(const SampledStructure &structure,
 const char* MC_OpenCL_PoreSizeDistribution::poreSizeDistributionKernelSource = R"foo(
 
 // Function to perform the atomic max
-// https://stackoverflow.com/questions/18950732/atomic-max-for-floats-in-opencl
-//
-inline void AtomicMax(volatile __global float *source, const float operand)
-{
-  union 
-  {
-    unsigned int intVal;
-    float floatVal;
-  } newVal;
-  union
-  {
-    unsigned int intVal;
-    float floatVal;
-  } prevVal;
-  do 
-  {
-     prevVal.floatVal = *source;
-     newVal.floatVal = max(prevVal.floatVal,operand);
-  } while (atomic_cmpxchg((volatile __global unsigned int *)source, prevVal.intVal, newVal.intVal) != prevVal.intVal);
-}
 
 // The shortest image of a displacement, in Angstrom. The cell handed in is an obtuse superbase of the lattice:
 // the image nearest in fractions of it to begin with, and then whichever of its three vectors, their sums in
@@ -455,6 +436,6 @@ __kernel void ComputePoreSizeDistribution(__global float4 *frameworkPositions,
   // Compared as distances and not as squares: room without limit squared is past what a float holds.
   if(sqrt(rr) > radius) return;
 
-  AtomicMax(largest_radius, radius);
+  atomic_max((volatile __global int *)largest_radius, as_int(fmax(radius, 0.0f)));
 }
 )foo";

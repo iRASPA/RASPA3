@@ -335,8 +335,8 @@ void NLDFT::output()
   std::print(out, "  mode: {}\n", result.molecular ? "ρ(r, ω)" : "spherical ρ(r)");
   std::print(out, "  model P0: {} Pa{}\n", result.bulk.saturationPressure,
              result.bulk.experimentalSaturation ? " (experimental N2 table; no bulk loop)" : "");
-  std::print(out, "  Henry occupancy at experimental P0: {} / cell\n", result.henryMoleculesPerCell);
-  std::print(out, "  BET gravimetric area: {} m^2/g (C = {}, n_m = {} / cell, window {}--{})\n",
+  std::print(out, "  Henry occupancy at 101325 Pa: {} / cell\n", result.henryMoleculesPerCell);
+  if (result.fit.monolayerCapacity > 0.0) std::print(out, "  BET gravimetric area: {} m^2/g (C = {}, n_m = {} / cell, window {}--{})\n",
              result.fit.gravimetricArea, result.fit.cConstant, result.fit.monolayerCapacity, result.fit.windowLow,
              result.fit.windowHigh);
   if (!result.isotherm.empty())

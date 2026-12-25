@@ -97,6 +97,15 @@ void NLDFTIsotherm::run(const EnergyBackend &backend, const PairInteractions &in
     expandSingleOrientation();
   }
 
+  // A blocked centre excludes every orientation of the probe.
+  applyBlockingSpheresToEnergy(field.energy, field.gridSize, field.unitCell, blockingSpheres, 0.0, ceiling);
+  if (!field.orientationEnergy.empty() && !blockingSpheres.empty() &&
+      field.orientationEnergy.size() == field.energy.size() * field.numberOfOrientations)
+    for (std::size_t v = 0; v < field.energy.size(); ++v)
+      if (field.energy[v] >= static_cast<float>(ceiling))
+        std::fill_n(field.orientationEnergy.data() + v * field.numberOfOrientations,
+                    field.numberOfOrientations, static_cast<float>(ceiling));
+
   std::vector<float> energyKelvin(this->field.energy.size());
   for (std::size_t i = 0; i < energyKelvin.size(); ++i)
   {
@@ -134,7 +143,7 @@ void NLDFTIsotherm::run(const EnergyBackend &backend, const PairInteractions &in
         // modelled by the sites like the first only, silently: the carbon of CO2 was left out.
         throw std::invalid_argument(std::format(
             "NLDFT: the dispersing sites of probe '{}' differ (sigma {} and {} A, epsilon {} and {} K); the molecular "
-            "functional takes one site type, use one orientation for the spherical model\n",
+            "functional takes one site type\n",
             probe.name, options.attractiveSigma, self.sizeParameter, options.attractiveEpsilon,
             self.strengthParameter * Units::EnergyToKelvin));
       }
@@ -148,6 +157,17 @@ void NLDFTIsotherm::run(const EnergyBackend &backend, const PairInteractions &in
       options.sigma = options.attractiveSigma;
       options.cutoff = nldftCutoffFactor * options.attractiveSigma;
     }
+  }
+  else
+  {
+    if (probe.sites.size() != 1)
+      throw std::invalid_argument("Spherical NLDFT needs a single effective Lennard-Jones site");
+    const auto& self = interactions[probe.sites.front().type];
+    if (!(self.sizeParameter > 0.0 && self.strengthParameter > 0.0))
+      throw std::invalid_argument("Spherical NLDFT needs positive Lennard-Jones sigma and epsilon");
+    options.sigma = options.hardSphereDiameter = self.sizeParameter;
+    options.epsilon = self.strengthParameter * Units::EnergyToKelvin;
+    options.cutoff = nldftCutoffFactor * options.sigma;
   }
   const float ceilingKelvin = static_cast<float>(probeEnergyCeilingInKelvin);
   NLDFTExternalFieldStats fieldStats{};
@@ -272,7 +292,7 @@ void NLDFTIsotherm::run(const EnergyBackend &backend, const PairInteractions &in
   {
     const NLDFTBulk bulkPreview = nldftBulkCoexistence(options);
     nldftApplyHenryPressureWindow(options, this->henryMoleculesPerCell, framework.unitCell.volume,
-                                  bulkPreview.saturationPressure);
+                                  bulkPreview.saturationPressure, bulkPreview.liquidDensity);
   }
 
   NLDFTGridIsotherm grid =
@@ -289,8 +309,12 @@ void NLDFTIsotherm::run(const EnergyBackend &backend, const PairInteractions &in
 
   // The isotherm is a curve, of which the pressures solved at are a sample, so the window is read off the curve: the
   // area is then that of the isotherm and not of where the pressures fell.
-  this->fit = BETSurfaceArea::fromIsotherm(this->isotherm, framework.mass, framework.unitCell.volume,
-                                           nitrogenCrossSection, nitrogenLiquidVolume, WindowReading::Curve);
+  this->fit = {};
+  if (options.usesNitrogenReference())
+  {
+    this->fit = BETSurfaceArea::fromIsotherm(this->isotherm, framework.mass, framework.unitCell.volume,
+                                            nitrogenCrossSection, nitrogenLiquidVolume, WindowReading::Curve);
+  }
 
   std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - time_begin;
   this->seconds = elapsed.count();
@@ -303,7 +327,7 @@ void NLDFTIsotherm::run(const EnergyBackend &backend, const PairInteractions &in
 
   std::ofstream myfile;
   myfile.open(framework.name + "." + probe.name + ".energy.nldft.txt");
-  std::print(myfile, "# Predicted nitrogen isotherm by classical density functional theory on the energy grid\n");
+  std::print(myfile, "# Predicted isotherm by classical density functional theory on the energy grid\n");
   std::print(myfile, "# Crystal: {}\n", framework.name);
   std::print(myfile, "# Space-group HM-symbol: {}\n",
              SKSpaceGroupDataBase::setting(framework.spaceGroupHallNumber).HMString());
@@ -415,7 +439,7 @@ void NLDFTIsotherm::run(const EnergyBackend &backend, const PairInteractions &in
   else
   {
     std::print(myfile, "# Fluid: sigma {:.3f} [Å], epsilon/k {:.2f} [K], hard-sphere d {:.3f} [Å], cutoff {:.3f} [Å]\n",
-               nldftSigma, nldftEpsilonKelvin, nldftHardSphereDiameter, nldftCutoffFactor * nldftSigma);
+               options.sigma, options.epsilon, options.hardSphereDiameter, options.cutoff);
   }
   std::print(myfile, "# Model bulk at {} [K]: P0 {:.6g} [Pa] ({:.4g} atm), gas {:.6g} [1/Å³], liquid {:.6g} [1/Å³]\n",
              temperature, this->bulk.saturationPressure, this->bulk.saturationPressure / 101325.0,
@@ -428,12 +452,12 @@ void NLDFTIsotherm::run(const EnergyBackend &backend, const PairInteractions &in
   {
     std::print(myfile, "# x = P / P0 is measured against the model fluid's own P0, as kernel builders do\n");
   }
-  std::print(myfile, "# Exact grid Henry occupancy at experimental P0: {:.6g} [molecules / cell]\n",
+  std::print(myfile, "# Exact grid Henry occupancy at 101325 Pa: {:.6g} [molecules / cell]\n",
              this->henryMoleculesPerCell);
   {
     const double henryCoefficient =
         (this->henryMoleculesPerCell > 0.0) ? this->henryMoleculesPerCell / nitrogenSaturationPressure : 0.0;
-    const double packingCapacity = framework.unitCell.volume / nitrogenLiquidVolume;
+    const double packingCapacity = framework.unitCell.volume * (options.usesNitrogenReference() ? 1.0 / nitrogenLiquidVolume : bulk.liquidDensity);
     std::print(myfile,
                "# Pressure window: x = {:.6g} -- {:.6g} (P = {:.6g} -- {:.6g} Pa), Henry-based like WHAM/TMMC\n",
                options.xLow, options.xHigh, options.xLow * this->bulk.saturationPressure,
@@ -538,17 +562,20 @@ void NLDFTIsotherm::run(const EnergyBackend &backend, const PairInteractions &in
   }
   std::print(myfile, "\n");
 
-  std::print(myfile, "# The Rouquerol/BET read of this isotherm, by the criteria a measured or GCMC isotherm is\n");
-  std::print(myfile, "# read by. The window is read off the curve through the pressures below, not off the\n");
-  std::print(myfile, "# pressures: its ceiling is the maximum of n(1-x) between them, and the line is fitted to\n");
-  std::print(myfile, "# the curve.\n");
-  std::print(myfile, "{:34} {:14.4f} [m²/g] {:12.4f} [m²/cm³]\n",
-             "BET area:", this->fit.gravimetricArea, this->fit.volumetricArea);
-  std::print(myfile, "{:34} {:14.4f} [molecules / cell]\n", "Monolayer capacity n_m:", this->fit.monolayerCapacity);
-  std::print(myfile, "{:34} {:14.4f} [-]\n", "BET C constant:", this->fit.cConstant);
-  std::print(myfile, "# Fit window: {:.4g} -- {:.4g} in P/P0, r² = {:.5f}\n", this->fit.windowLow,
-             this->fit.windowHigh, this->fit.rSquared);
-  writeIsothermDerivedProperties(myfile, this->fit);
+  if (options.usesNitrogenReference())
+  {
+    std::print(myfile, "# The Rouquerol/BET read of this isotherm, by the criteria a measured or GCMC isotherm is\n");
+    std::print(myfile, "# read by. The window is read off the curve through the pressures below, not off the\n");
+    std::print(myfile, "# pressures: its ceiling is the maximum of n(1-x) between them, and the line is fitted to\n");
+    std::print(myfile, "# the curve.\n");
+    std::print(myfile, "{:34} {:14.4f} [m²/g] {:12.4f} [m²/cm³]\n",
+               "BET area:", this->fit.gravimetricArea, this->fit.volumetricArea);
+    std::print(myfile, "{:34} {:14.4f} [molecules / cell]\n", "Monolayer capacity n_m:", this->fit.monolayerCapacity);
+    std::print(myfile, "{:34} {:14.4f} [-]\n", "BET C constant:", this->fit.cConstant);
+    std::print(myfile, "# Fit window: {:.4g} -- {:.4g} in P/P0, r² = {:.5f}\n", this->fit.windowLow,
+               this->fit.windowHigh, this->fit.rSquared);
+    writeIsothermDerivedProperties(myfile, this->fit);
+  }
   std::print(myfile, "\n");
 
   std::print(myfile, "# {:>12} {:>16} {:>16} {:>16} {:>16} {:>16} {:>18} {:>18}\n", "x = P/P0", "n [molec/cell]",

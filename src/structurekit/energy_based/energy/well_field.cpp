@@ -629,6 +629,7 @@ struct Neighbourhood
       {
         if (!this->sites[s].dispersion || !(here[s].epsilon4 > 0.0)) continue;
         double3 d = image.dr + this->sites[s].offset * axis;
+        if (!(double3::dot(d, d) < this->cutOffSquared)) continue;
         double r = d.length();
         if (!(r > 1.0e-6)) continue;
         double weighted = r - here[s].contact;

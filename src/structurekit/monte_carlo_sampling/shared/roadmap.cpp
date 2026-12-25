@@ -487,6 +487,7 @@ SampledRoadmap SampledRoadmap::build(const SampledStructure &structure, const Sa
 
   // Walk each peak uphill, so that what is reported is the true deepest point of the pocket rather than the
   // best point that happened to be drawn.
+  std::vector<SampledPeak> ends(peaks.size());
   {
     std::vector<SampledPeak> starts(peaks.size());
     std::vector<std::uint32_t> seeds(peaks.size());
@@ -496,19 +497,12 @@ SampledRoadmap SampledRoadmap::build(const SampledStructure &structure, const Sa
       seeds[i] = static_cast<std::uint32_t>(peaks[i]);
     }
 
-    std::vector<SampledPeak> ends(peaks.size());
     for (std::size_t begin = 0; begin < peaks.size(); begin += samplingBatchSize)
     {
       std::size_t count = std::min(samplingBatchSize, peaks.size() - begin);
       backend.walksUphill(structure, std::span(starts).subspan(begin, count),
                           std::span(seeds).subspan(begin, count), number_of_inner_steps,
                           std::span(ends).subspan(begin, count));
-    }
-
-    for (std::size_t i = 0; i < peaks.size(); ++i)
-    {
-      network.nodes[peaks[i]].maximalRadius = ends[i].radius;
-      network.nodes[peaks[i]].maximalPosition = ends[i].position;
     }
   }
 
@@ -518,24 +512,25 @@ SampledRoadmap SampledRoadmap::build(const SampledStructure &structure, const Sa
   // there are.
   std::vector<std::size_t> pocketOf;
   {
-    std::vector<std::size_t> ordered = peaks;
+    std::vector<std::size_t> ordered(ends.size());
+    std::iota(ordered.begin(), ordered.end(), 0uz);
     std::sort(ordered.begin(), ordered.end(), [&](std::size_t a, std::size_t b)
-              { return network.nodes[a].maximalRadius > network.nodes[b].maximalRadius; });
+              { return ends[a].radius > ends[b].radius; });
 
     for (std::size_t node : ordered)
     {
       if (pocketOf.size() >= maximumNumberOfPockets) break;
 
-      const VoronoiNode &candidate = network.nodes[node];
+      const SampledPeak &candidate = ends[node];
 
       bool insideARoomierOne = false;
       for (std::size_t kept : pocketOf)
       {
-        const VoronoiNode &pocket = network.nodes[kept];
+        const SampledPeak &pocket = ends[kept];
         double3 dr =
-            unitCell.applyPeriodicBoundaryConditions(candidate.maximalPosition - pocket.maximalPosition);
+            unitCell.applyPeriodicBoundaryConditions(candidate.position - pocket.position);
         // (lengths and not their squares: with no atoms the room is the largest double, and its square none)
-        if (dr.length() < pocket.maximalRadius)
+        if (dr.length() < pocket.radius)
         {
           insideARoomierOne = true;
           break;
@@ -560,22 +555,18 @@ SampledRoadmap SampledRoadmap::build(const SampledStructure &structure, const Sa
   std::size_t firstPocketNode = network.nodes.size();
   for (std::size_t node : pocketOf)
   {
-    double3 s = unitCell.inverseCell * network.nodes[node].maximalPosition;
+    double3 s = unitCell.inverseCell * ends[node].position;
     double3 wrapped = double3::fract(s);
 
     VoronoiNode centre;
     centre.fractional = wrapped;
     centre.position = cell * wrapped;
-    centre.radius = network.nodes[node].maximalRadius;
+    centre.radius = ends[node].radius;
     centre.maximalRadius = centre.radius;
     centre.maximalPosition = centre.position;
     network.nodes.push_back(centre);
   }
 
-  // Long enough for a pocket to reach its own next repeat, which is the whole of what a straight channel
-  // through the crystal is, and no longer: past one repeat there is always a nearer image of the same end.
-  const double pocketLinkDistance =
-      std::max({unitCell.lengthA, unitCell.lengthB, unitCell.lengthC});
 
   // Every pocket against every other, straight first. The ones the straight line comes nearest to managing
   // are the ones that stand for a real passage, open or merely bent, so those are the ones tried again with
@@ -635,12 +626,6 @@ SampledRoadmap SampledRoadmap::build(const SampledStructure &structure, const Sa
               const double3 steps(static_cast<double>(nx), static_cast<double>(ny), static_cast<double>(nz));
               const double3 displacement = nearest.second + compact * steps;
 
-              // (not asked of a pocket and its own repeats, which are the thirteen steps of the compact cell and
-              // no more: the distance is the longest edge of the cell, and in a cell of edges alike every repeat
-              // along a face or a body diagonal was past it, so that a straight channel along [110] or [111] with
-              // one pocket to the cell had no way of its own and was left to the scattered points)
-              if (a != b && double3::dot(displacement, displacement) > pocketLinkDistance * pocketLinkDistance)
-                continue;
 
               const double3 cells = inGivenCells * steps;
               const int3 delta(nearest.first.x + static_cast<std::int32_t>(std::lround(cells.x)),
@@ -803,7 +788,6 @@ SampledRoadmap SampledRoadmap::build(const SampledStructure &structure, const Sa
             {
               const double3 steps(static_cast<double>(nx), static_cast<double>(ny), static_cast<double>(nz));
               const double3 displacement = nearestDisplacement + compact * steps;
-              if (double3::dot(displacement, displacement) > pocketLinkDistance * pocketLinkDistance) continue;
 
               const double3 cells = inGivenCells * steps;
               const int3 delta(nearestDelta.x + static_cast<std::int32_t>(std::lround(cells.x)),
@@ -863,7 +847,7 @@ SampledRoadmap SampledRoadmap::build(const SampledStructure &structure, const Sa
     if (piece.isChannel)
     {
       self.poreIsResolved[pore] = 1;
-      ++self.numberOfChannels;
+      self.numberOfChannels += piece.multiplicity;
       continue;
     }
 

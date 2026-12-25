@@ -553,7 +553,7 @@ void ParallelThermodynamicIntegration::runStage(SimulationStage stage, std::size
 
               // the step sizes are tuned while the system equilibrates only: an adaptive kernel during production
               // makes the chain depend on its history and breaks detailed balance
-              if (stage != SimulationStage::Production && cycle % optimizeMCMovesEvery == 0uz)
+              if (stage != SimulationStage::Production && (cycle + 1uz) % optimizeMCMovesEvery == 0uz)
               {
                 system.optimizeMCMoves();
               }
@@ -627,34 +627,42 @@ static double isolatedPathEnergy(const System& system, std::size_t driver)
 void ParallelThermodynamicIntegration::writeDUdlambdaSnapshot(std::size_t cycle, std::size_t numberOfCycles) const
 {
   const PropertyLambdaProbabilityHistogram stitched = stitchedHistogram();
+  if (!stitched.sampledAtEveryLambda()) return;
   // The energy a finite-cutoff charge method gives the molecule in isolation is in the integral of dU/dlambda (the
   // path couples it with the charges) and is not excess: the ideal-gas molecule has it. Taken off every integral
   // below, as the swap moves, the Widom insertions and the enthalpy take it off (zero for the Ewald summation).
   const double isolatedMoleculeEnergy = isolatedPathEnergy(systems.front(), tiComponentId);
   const std::vector<double> average = stitched.averagedDUdlambda();
 
-  // Mid-run only the blocks reached so far contain samples; the confidence intervals are computed
-  // over the filled blocks only (empty blocks would enter the block analysis as spurious zeros).
+  // The mean uses all observations. Only complete blocks are replicates for the confidence interval.
+  const BlockErrorEstimation blocks(numberOfBlocks, numberOfCycles);
   // With fewer than three filled blocks the error estimate is not yet defined and reported as zero.
   std::vector<std::vector<double>> filledBlockAverages;
   std::vector<double> filledBlockIntegrals;
   for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
   {
-    double blockSampleCount = 0.0;
-    for (std::size_t bin = 0; bin < numberOfLambdaBins; ++bin)
-    {
-      blockSampleCount += stitched.bookKeepingDUdlambda[blockIndex][bin].second;
-    }
-    if (blockSampleCount > 0.0)
+    if (cycle < numberOfCycles && cycle < blocks.nextBin[blockIndex]) break;
+    if (stitched.blockSampledAtEveryLambda(blockIndex))
     {
       filledBlockAverages.push_back(stitched.averagedDUdlambda(blockIndex));
       filledBlockIntegrals.push_back((cubicSplineIntegral(filledBlockAverages.back(), stitched.delta) - isolatedMoleculeEnergy));
     }
   }
 
-  const std::vector<double> errors = blockErrorEstimate(filledBlockAverages, average);
+  // Centre the deviations on the same completed blocks. A partial block can
+  // otherwise widen the interval even when all complete blocks agree.
+  std::vector<double> centre(average.size(), 0.0);
+  double integralCentre = 0.0;
+  if (!filledBlockAverages.empty())
+  {
+    const double n = static_cast<double>(filledBlockAverages.size());
+    for (const auto& block : filledBlockAverages)
+      for (std::size_t bin = 0; bin < centre.size(); ++bin) centre[bin] += block[bin] / n;
+    integralCentre = std::accumulate(filledBlockIntegrals.begin(), filledBlockIntegrals.end(), 0.0) / n;
+  }
+  const std::vector<double> errors = blockErrorEstimate(filledBlockAverages, centre);
   const double splineIntegral = (cubicSplineIntegral(average, stitched.delta) - isolatedMoleculeEnergy);
-  const double splineError = blockErrorEstimate<double>(filledBlockIntegrals, splineIntegral);
+  const double splineError = blockErrorEstimate<double>(filledBlockIntegrals, integralCentre);
   const double simpsonIntegral = stitched.simpsonIntegral(average) - isolatedMoleculeEnergy;
   const double trapezoidalIntegral = (trapezoidIntegral(average, stitched.delta) - isolatedMoleculeEnergy);
 
@@ -1064,6 +1072,7 @@ std::string ParallelThermodynamicIntegration::writeStitchedThermodynamicIntegrat
   }
   std::print(outStream, "\n");
 
+  if (!stitched.sampledAtEveryLambda()) return outStream.str() + "Incomplete lambda coverage. Integral unavailable.\n";
   // block-wise integrals give the confidence interval of each quadrature rule. The data live on
   // fixed equidistant lambda-bins, so the applicable rules are the natural-spline integral and the
   // Newton-Cotes rules (Gaussian quadrature would require samples at the non-equidistant Gauss
@@ -1074,6 +1083,7 @@ std::string ParallelThermodynamicIntegration::writeStitchedThermodynamicIntegrat
   std::vector<double> blockTrapezoidIntegrals(numberOfBlocks);
   for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
   {
+    if (!stitched.blockSampledAtEveryLambda(blockIndex)) continue;
     const std::vector<double> blockAverage = stitched.averagedDUdlambda(blockIndex);
     blockSplineIntegrals[blockIndex] = (cubicSplineIntegral(blockAverage, stitched.delta) - isolatedMoleculeEnergy);
     blockSimpsonIntegrals[blockIndex] = stitched.simpsonIntegral(blockAverage) - isolatedMoleculeEnergy;
@@ -1088,12 +1098,7 @@ std::string ParallelThermodynamicIntegration::writeStitchedThermodynamicIntegrat
     std::vector<double> kept;
     for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
     {
-      double blockSampleCount = 0.0;
-      for (std::size_t bin = 0; bin < numberOfLambdaBins; ++bin)
-      {
-        blockSampleCount += stitched.bookKeepingDUdlambda[blockIndex][bin].second;
-      }
-      if (blockSampleCount > 0.0) kept.push_back(values[blockIndex]);
+      if (stitched.blockSampledAtEveryLambda(blockIndex)) kept.push_back(values[blockIndex]);
     }
     return kept;
   };
@@ -1151,9 +1156,11 @@ nlohmann::json ParallelThermodynamicIntegration::jsonStitchedThermodynamicIntegr
   std::vector<double> blockSplineIntegrals(numberOfBlocks);
   std::vector<double> blockSimpsonIntegrals(numberOfBlocks);
   std::vector<double> blockTrapezoidIntegrals(numberOfBlocks);
-  std::vector<double> blockSplineIntegralsInKelvin(numberOfBlocks);
+  nlohmann::json blockSplineIntegralsInKelvin = nlohmann::json::array();
+  for (std::size_t i = 0; i < numberOfBlocks; ++i) blockSplineIntegralsInKelvin.push_back(nullptr);
   for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
   {
+    if (!stitched.blockSampledAtEveryLambda(blockIndex)) continue;
     const std::vector<double> blockAverage = stitched.averagedDUdlambda(blockIndex);
     blockSplineIntegrals[blockIndex] = (cubicSplineIntegral(blockAverage, stitched.delta) - isolatedMoleculeEnergy);
     blockSimpsonIntegrals[blockIndex] = stitched.simpsonIntegral(blockAverage) - isolatedMoleculeEnergy;
@@ -1167,27 +1174,23 @@ nlohmann::json ParallelThermodynamicIntegration::jsonStitchedThermodynamicIntegr
     std::vector<double> kept;
     for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
     {
-      double blockSampleCount = 0.0;
-      for (std::size_t bin = 0; bin < numberOfLambdaBins; ++bin)
-      {
-        blockSampleCount += stitched.bookKeepingDUdlambda[blockIndex][bin].second;
-      }
-      if (blockSampleCount > 0.0) kept.push_back(values[blockIndex]);
+      if (stitched.blockSampledAtEveryLambda(blockIndex)) kept.push_back(values[blockIndex]);
     }
     return kept;
   };
+  status[component.name]["numberOfLambdaBins"] = numberOfLambdaBins;
+  status[component.name]["lambda"] = lambdas;
+  status[component.name]["averageDUdlambda[K]"] = averagesInKelvin;
+  status[component.name]["confidenceDUdlambda[K]"] = errorsInKelvin;
+  status[component.name]["blockIntegralsSpline[K]"] = blockSplineIntegralsInKelvin;
+  if (!stitched.sampledAtEveryLambda()) return status;
+
   const double splineIntegral = (cubicSplineIntegral(dudlambda.first, stitched.delta) - isolatedMoleculeEnergy);
   const double splineError = blockErrorEstimate<double>(filled(blockSplineIntegrals), splineIntegral);
   const double simpsonIntegral = stitched.simpsonIntegral(dudlambda.first) - isolatedMoleculeEnergy;
   const double simpsonError = blockErrorEstimate<double>(filled(blockSimpsonIntegrals), simpsonIntegral);
   const double trapezoidalIntegral = (trapezoidIntegral(dudlambda.first, stitched.delta) - isolatedMoleculeEnergy);
   const double trapezoidError = blockErrorEstimate<double>(filled(blockTrapezoidIntegrals), trapezoidalIntegral);
-
-  status[component.name]["numberOfLambdaBins"] = numberOfLambdaBins;
-  status[component.name]["lambda"] = lambdas;
-  status[component.name]["averageDUdlambda[K]"] = averagesInKelvin;
-  status[component.name]["confidenceDUdlambda[K]"] = errorsInKelvin;
-  status[component.name]["blockIntegralsSpline[K]"] = blockSplineIntegralsInKelvin;
   status[component.name]["excessChemicalPotentialSpline[K]"] = Units::EnergyToKelvin * splineIntegral;
   status[component.name]["confidenceExcessChemicalPotentialSpline[K]"] = Units::EnergyToKelvin * splineError;
   status[component.name]["excessChemicalPotentialSpline[kJ/mol]"] = Units::EnergyToKJPerMol * splineIntegral;

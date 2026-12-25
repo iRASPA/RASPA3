@@ -927,7 +927,7 @@ PoreSizeDistributionCurve exactPoreSizePeaks(const std::function<PoreAccessibili
       const Sample& from = (left.diameter < probeSample.diameter) ? probeSample : left;
       // (held to what the whole void lost there beyond its derivative's account, a spike of its own or not)
       const double reachableGap =
-          std::min(unaccounted(from, right, &Sample::reachable), std::max(0.0, wholeGap) * allowance);
+          std::min(unaccounted(from, right, &Sample::reachable), std::max(0.0, unaccounted(from, right, &Sample::whole)) * allowance);
       if (reachableGap <= spikeFloor) continue;
       addInterval(reachableSpike, from, right, reachableGap);
     }

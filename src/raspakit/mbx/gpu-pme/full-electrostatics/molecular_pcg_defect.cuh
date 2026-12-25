@@ -178,6 +178,7 @@ bool refine(Work& w,int n,double tolerance,double self,int maxiter,Matvec matvec
         pcg_graph::Key key{capacity,split,self,tolerance,w.reciprocal.graphGeneration,
             {w.pol.p,w.physical.p,w.rec_field.p,w.pairs.p,w.neighbor_count.p,ws.inner.p,
              ws.scalars.p,ws.inverse.p,ws.partial.p,ws.graphCount}};
+        key.firstPME=firstPME;
         graphReady=graph.prepare(key,w.reciprocal,step);
     }
     checkCuda(cudaMemcpy(ws.initial.p,w.mu.p,dims*sizeof(double),cudaMemcpyDeviceToDevice),
@@ -199,7 +200,7 @@ bool refine(Work& w,int n,double tolerance,double self,int maxiter,Matvec matvec
             const bool pair=polling ? polling==2 : (batch && j);
             // Test convergence on the device at each step. The first batch ends at
             // the FP64 residual check even if the usual device batch is longer.
-            const int group=deviceChecks ? (lastDefect.innerSteps==0 ? count-j : std::min(2,count-j))
+            const int group=deviceChecks && !polling ? (lastDefect.innerSteps==0 ? count-j : std::min(2,count-j))
                                          : std::min(pair ? 2 : 1,count-j);
             for(int k=0;k<group;++k) {
                 if(graphReady) { graph.launch(split); streams.countGraphReplay(split); }

@@ -5,6 +5,7 @@ export module bond_potential;
 import std;
 
 import stringutils;
+import finite_value;
 import archive;
 import randomnumbers;
 import rejection_envelope;
@@ -47,8 +48,9 @@ double sampleBondLengthRejection(const Potentials::PotentialTag& tag, RandomNumb
     bond_length = lo + (hi - lo) * random.uniform();
     if (!(bond_length > 0.0)) continue;
     const double logRatio = 2.0 * std::log(bond_length) - beta * energy(bond_length) - envelope;
+    if (!isFiniteValue(logRatio)) continue;
     const double uniform = random.uniform();
-    if (!(uniform > 0.0) || std::log(uniform) <= logRatio) break;
+    if (uniform > 0.0 && std::log(uniform) <= logRatio) break;
   }
   return bond_length;
 }

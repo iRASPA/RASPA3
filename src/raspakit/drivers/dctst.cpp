@@ -525,10 +525,10 @@ DynamicallyCorrectedTST::DynamicallyCorrectedTST(InputReader& reader)
 
   // the trajectories are integrated with the system time step; the transmission functions are stored
   // every 'sampleTrajectoryEvery' steps
-  settings.sampleTrajectoryEvery = std::max(1uz, settings.sampleTrajectoryEvery);
   numberOfTrajectorySteps =
       std::max(1uz, static_cast<std::size_t>(std::llround(settings.trajectoryTime / templateSystem.timeStep)));
-  numberOfTimes = numberOfTrajectorySteps / settings.sampleTrajectoryEvery + 1uz;
+  settings.sampleTrajectoryEvery = std::clamp(settings.sampleTrajectoryEvery, 1uz, numberOfTrajectorySteps);
+  numberOfTimes = 2uz + (numberOfTrajectorySteps - 1uz) / settings.sampleTrajectoryEvery;
 
   // the trajectories are NVE: no thermostat is used by this driver
   templateSystem.thermostat = std::nullopt;
@@ -825,7 +825,7 @@ void DynamicallyCorrectedTST::loadFreeEnergyInput()
     {
       const double3 n(header["barrierNormal"][0].get<double>(), header["barrierNormal"][1].get<double>(),
                       header["barrierNormal"][2].get<double>());
-      if (std::abs(std::abs(double3::dot(n, barrier.normal)) - 1.0) > 1e-6)
+      if (std::abs(double3::dot(n, barrier.normal) - 1.0) > 1e-6)
       {
         throw std::runtime_error("dcTST: 'FreeEnergyInput' was computed for a different barrier normal\n");
       }
@@ -1408,7 +1408,7 @@ void DynamicallyCorrectedTST::runStage(SimulationStage stage, std::size_t number
 
               // the step sizes are tuned before the sampled cycles only: an adaptive kernel while the
               // barrier ensemble is sampled breaks detailed balance
-              if (!(stage == SimulationStage::Transmission && production) && cycle % optimizeMCMovesEvery == 0uz)
+              if (!(stage == SimulationStage::Transmission && production) && (cycle + 1uz) % optimizeMCMovesEvery == 0uz)
               {
                 system.optimizeMCMoves();
                 constrainedMoves[replicaId].optimize();
@@ -2463,7 +2463,7 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
     deltaSelf[0] = 0.5 * direction;
     deltaSelfTwoState[0] = 0.5 * direction;
     deltaSelfCommitted[0] = 0.5 * direction;
-    deltaSelfSmooth[0] = 0.5 * direction;
+    if (smoothMode) deltaSelfSmooth[0] = smoothCageCoordinate(0.0);
     outcome = TrajectoryOutcome{};
     outcome.handover.assign(numberOfHandovers, Handover{});
     bool& committed = outcome.committed;
@@ -2498,7 +2498,7 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
     auto smoothOtherCoordinate = [&](std::size_t j, int index)
     {
       const double x = double3::dot(cageLattice.cell * cageOffset[j], barrier.normal);
-      return smoothCageCoordinate((static_cast<double>(index) + 0.5) * barrier.lambda + x);
+      return smoothCoordinate((static_cast<double>(index) + 0.5) * barrier.lambda + x);
     };
     std::vector<char> inColumnBefore(numberOfMolecules, 0);
     std::vector<int> columnIndexBefore(numberOfMolecules, 0);
@@ -2626,7 +2626,7 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
       deltaSelfTwoState[t] = (qTagged > 0.0) ? 0.5 : -0.5;
       deltaSelfCommitted[t] = committed ? committedValue : deltaSelfTwoState[t];
       // the committor-smoothed variant: the step of the net cage count replaced by p_B across each window
-      if (smoothMode) deltaSelfSmooth[t] = smoothCoordinate(qTagged);
+      if (smoothMode) deltaSelfSmooth[t] = smoothCageCoordinate(qTagged);
       for (std::size_t j = 0; j < numberOfMolecules; ++j)
       {
         if (j == taggedIndex) continue;
@@ -3206,7 +3206,7 @@ std::vector<std::size_t> DynamicallyCorrectedTST::computePlateauIndices() const
   std::vector<std::size_t> indices;
   for (std::size_t t = 0; t < numberOfTimes; ++t)
   {
-    const double time = static_cast<double>(t * settings.sampleTrajectoryEvery) * timeStep;
+    const double time = static_cast<double>(std::min(t * settings.sampleTrajectoryEvery, numberOfTrajectorySteps)) * timeStep;
     if (time >= plateauBegin - 1e-12 && time <= plateauEnd + 1e-12) indices.push_back(t);
   }
   if (indices.empty()) indices.push_back(numberOfTimes - 1uz);
@@ -3218,8 +3218,8 @@ void DynamicallyCorrectedTST::writePairRecordHeader(std::size_t replicaId)
   const System& system = systems[replicaId];
   const Component& tagged = system.components[settings.taggedComponent];
   const double commitDistance = (settings.commitDistance > 0.0) ? settings.commitDistance : 0.5 * barrier.lambda;
-  const double plateauBegin = static_cast<double>(plateauIndices.front() * settings.sampleTrajectoryEvery) * system.timeStep;
-  const double plateauEnd = static_cast<double>(plateauIndices.back() * settings.sampleTrajectoryEvery) * system.timeStep;
+  const double plateauBegin = static_cast<double>(std::min(plateauIndices.front() * settings.sampleTrajectoryEvery, numberOfTrajectorySteps)) * system.timeStep;
+  const double plateauEnd = static_cast<double>(std::min(plateauIndices.back() * settings.sampleTrajectoryEvery, numberOfTrajectorySteps)) * system.timeStep;
 
   std::ostream file(pairStreams[replicaId].rdbuf());
   std::print(file, "# dcTST per-pair records of component '{}', replica {} of {} (seed {})\n", tagged.name, replicaId,
@@ -3454,7 +3454,7 @@ DynamicallyCorrectedTST::TransmissionResult DynamicallyCorrectedTST::analyzeTran
   result.time.resize(numberOfTimes);
   for (std::size_t t = 0; t < numberOfTimes; ++t)
   {
-    result.time[t] = static_cast<double>(t * settings.sampleTrajectoryEvery) * system.timeStep;
+    result.time[t] = static_cast<double>(std::min(t * settings.sampleTrajectoryEvery, numberOfTrajectorySteps)) * system.timeStep;
   }
 
   // plateau window
@@ -4551,19 +4551,14 @@ void DynamicallyCorrectedTST::output()
     auto report = [&](std::string_view label, double importedProbability, double importedProbabilityError)
     {
       const double kTST = 0.5 * kappa.meanSpeed * importedProbability;
-      const double kTSTError =
-          kTST * std::sqrt(std::pow(kappa.meanSpeedError / std::max(kappa.meanSpeed, 1e-300), 2) +
-                           std::pow(importedProbabilityError / std::max(importedProbability, 1e-300), 2));
+      const double kTSTError = 0.5 * std::hypot(kappa.meanSpeedError * importedProbability,
+                                                kappa.meanSpeed * importedProbabilityError);
       const double lambdaSquared = barrier.lambda * barrier.lambda;
       const double conversion = Units::DiffusionConversionFactor;
       std::print(stream, "Rates and diffusion coefficients ({}):\n", label);
       std::print(stream, "    k^TST:                               {:.6e} +/- {:.2e} [1/ps]\n", kTST, kTSTError);
       const double kS = kappa.selfPlateau * kTST;
-      // relative errors from the magnitudes (a noisy kappa_S can be negative: max(kappa, 1e-300) then blew the
-      // error up by 1e300, and a negative prefactor printed a negative error)
-      const double kSError =
-          std::abs(kS) * std::sqrt(std::pow(kTSTError / std::max(kTST, 1e-300), 2) +
-                                   std::pow(kappa.selfPlateauError / std::max(std::abs(kappa.selfPlateau), 1e-300), 2));
+      const double kSError = std::hypot(kTSTError * kappa.selfPlateau, kTST * kappa.selfPlateauError);
       std::print(stream, "    k_(A->B) = kappa_S k^TST:            {:.6e} +/- {:.2e} [1/ps]\n", kS, kSError);
       std::print(stream, "    D_S = kappa_S k^TST lambda^2:        {:.6e} +/- {:.2e} [m^2/s]\n",
                  kS * lambdaSquared * conversion, kSError * lambdaSquared * conversion);
@@ -4571,10 +4566,7 @@ void DynamicallyCorrectedTST::output()
       if (kappa.smoothAvailable)
       {
         kSSmooth = kappa.selfSmoothPlateau * kTST;
-        kSSmoothError =
-            std::abs(kSSmooth) *
-            std::sqrt(std::pow(kTSTError / std::max(kTST, 1e-300), 2) +
-                      std::pow(kappa.selfSmoothPlateauError / std::max(std::abs(kappa.selfSmoothPlateau), 1e-300), 2));
+        kSSmoothError = std::hypot(kTSTError * kappa.selfSmoothPlateau, kTST * kappa.selfSmoothPlateauError);
         std::print(stream, "    k_(A->B) = kappa_S^smooth k^TST:     {:.6e} +/- {:.2e} [1/ps]\n", kSSmooth, kSSmoothError);
         std::print(stream, "    D_S = kappa_S^smooth k^TST lambda^2: {:.6e} +/- {:.2e} [m^2/s]\n",
                    kSSmooth * lambdaSquared * conversion, kSSmoothError * lambdaSquared * conversion);
@@ -4583,11 +4575,7 @@ void DynamicallyCorrectedTST::output()
       for (std::size_t s = 0; s < numberOfShells; ++s)
       {
         const double kC = kappa.collectivePlateau[s] * kTST;
-        const double kCError =
-            std::abs(kC) *
-            std::sqrt(
-                std::pow(kTSTError / std::max(kTST, 1e-300), 2) +
-                std::pow(kappa.collectivePlateauError[s] / std::max(std::abs(kappa.collectivePlateau[s]), 1e-300), 2));
+        const double kCError = std::hypot(kTSTError * kappa.collectivePlateau[s], kTST * kappa.collectivePlateauError[s]);
         kCErrors[s] = kCError;
         if (s + 1 == numberOfShells)
           std::print(stream, "    D_C = kappa_C k^TST lambda^2 (all):  {:.6e} +/- {:.2e} [m^2/s]\n"
@@ -4607,14 +4595,9 @@ void DynamicallyCorrectedTST::output()
       {
         EventRates rates;
         rates.kSelf = order.selfEvent * kTST;
-        rates.kSelfError = std::abs(rates.kSelf) *
-                           std::sqrt(std::pow(kTSTError / std::max(kTST, 1e-300), 2) +
-                                     std::pow(order.selfEventError / std::max(std::abs(order.selfEvent), 1e-300), 2));
+        rates.kSelfError = std::hypot(kTSTError * order.selfEvent, kTST * order.selfEventError);
         rates.kCollective = order.collectiveEvent * kTST;
-        rates.kCollectiveError =
-            std::abs(rates.kCollective) *
-            std::sqrt(std::pow(kTSTError / std::max(kTST, 1e-300), 2) +
-                      std::pow(order.collectiveEventError / std::max(std::abs(order.collectiveEvent), 1e-300), 2));
+        rates.kCollectiveError = std::hypot(kTSTError * order.collectiveEvent, kTST * order.collectiveEventError);
         return rates;
       };
       EventRates lastRates;

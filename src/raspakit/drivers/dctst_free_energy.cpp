@@ -720,7 +720,7 @@ void DynamicallyCorrectedTSTFreeEnergy::runInitialization()
             {
               if (GracefulShutdown::requested()) break;
               performUnconstrainedCycle(replicaId, SimulationStage::Initialization);
-              if (cycle % optimizeMCMovesEvery == 0uz) system.optimizeMCMoves();
+              if ((cycle + 1uz) % optimizeMCMovesEvery == 0uz) system.optimizeMCMoves();
               if (cycle % printEvery == 0uz)
               {
                 std::print(replicaStream, "Cycle {} of {} (initialization)\n{}\n", cycle, numberOfInitializationCycles,
@@ -1049,7 +1049,7 @@ void DynamicallyCorrectedTSTFreeEnergy::runWindows()
                   sampleWindow(replicaId, windowIndex, estimation.currentBin);
                 }
                 // the step sizes are tuned during the equilibration of the window only
-                if (!inProduction && cycle % optimizeMCMovesEvery == 0uz)
+                if (!inProduction && (cycle + 1uz) % optimizeMCMovesEvery == 0uz)
                 {
                   system.optimizeMCMoves();
                   accumulator.optimize();
@@ -1615,8 +1615,8 @@ void DynamicallyCorrectedTSTFreeEnergy::samplePilot(std::size_t replicaId, std::
       accumulator.beadSpeedSum += std::sqrt(2.0 * kT * inverseMass / std::numbers::pi);
       accumulator.beadSpeedCount += 1.0;
       // the orientations of the transition state: the samples on a dividing plane
-      bool onDividingPlane = std::abs(barrier.reducedCoordinate(barrier.projection(system.simulationBox, position))) <
-                             DcTSTWindowAccumulator::barrierOccupancyHalfWidth;
+      const double offset = barrier.reducedCoordinate(barrier.projection(system.simulationBox, position));
+      bool onDividingPlane = std::abs(offset) < grid.width;
       if (onDividingPlane && occupancyMode)
       {
         // of the conditioned ensemble only: the hop along +normal through this plane with the requested (n_A, n_B),
@@ -1630,8 +1630,8 @@ void DynamicallyCorrectedTSTFreeEnergy::samplePilot(std::size_t replicaId, std::
       }
       if (onDividingPlane)
       {
-        accumulator.barrierSpeedSum += std::sqrt(2.0 * kT * inverseMass / std::numbers::pi);
-        accumulator.barrierSpeedCount += 1.0;
+        accumulator.barrierSpeedSum[offset >= 0.0] += std::sqrt(2.0 * kT * inverseMass / std::numbers::pi);
+        accumulator.barrierSpeedCount[offset >= 0.0] += 1.0;
       }
     }
     const double x = barrier.reducedCoordinate(barrier.projection(system.simulationBox, position));
@@ -1700,14 +1700,14 @@ void DynamicallyCorrectedTSTFreeEnergy::sampleWindow(std::size_t replicaId, std:
   accumulator.sumBias[block] += windowBias(windowIndex, x);
 
   // the thermal speed of the reaction bead for the orientation it has on the dividing plane (see beadThermalSpeed)
-  if (std::abs(x - grid.barrier) < DcTSTWindowAccumulator::barrierOccupancyHalfWidth)
+  if (std::abs(x - grid.barrier) < grid.width)
   {
     const Molecule& molecule =
         system.moleculeData[system.moleculeIndexOfComponent(settings.taggedComponent, state.taggedLocalIndex)];
     const double inverseMass =
         beadInverseEffectiveMass(component, molecule, atoms, component.startingBead, barrier.normal);
-    accumulator.barrierSpeedSum += std::sqrt(2.0 * Units::KB * system.temperature * inverseMass / std::numbers::pi);
-    accumulator.barrierSpeedCount += 1.0;
+    accumulator.barrierSpeedSum[x >= grid.barrier] += std::sqrt(2.0 * Units::KB * system.temperature * inverseMass / std::numbers::pi);
+    accumulator.barrierSpeedCount[x >= grid.barrier] += 1.0;
   }
 
   // occupancies of the two cages sharing the window while the tagged molecule is on the dividing plane
@@ -1759,22 +1759,24 @@ double DynamicallyCorrectedTSTFreeEnergy::beadThermalSpeed() const
   // k^TST = <|qdot|>_{q*} P(q*) / 2 takes the mean speed over the configurations on the dividing surface. For a
   // rigid molecule with its reaction bead off the center of mass the effective mass of the bead depends on the
   // orientation, and a molecule in a window is not oriented as in the cage (CO2 end-on in an eight-ring): the
-  // average over the pilot's cage orientations was up to a few tens of percent too high. The samples within the
-  // barrier slab are used (windows and pilot); the cage average only when there are fewer than a hundred.
+  // two adjacent conditional means interpolate to the plane independently of window populations.
   {
-    double sum{0.0};
-    double count{0.0};
-    for (const DcTSTWindowAccumulator& accumulator : windowData)
+    std::array<double, 2> sum{}, count{};
+    auto collect = [&](const auto& accumulator)
     {
-      sum += accumulator.barrierSpeedSum;
-      count += accumulator.barrierSpeedCount;
-    }
-    for (const DcTSTPilotAccumulator& accumulator : pilot)
+      for (std::size_t side = 0; side < 2; ++side)
+      {
+        sum[side] += accumulator.barrierSpeedSum[side];
+        count[side] += accumulator.barrierSpeedCount[side];
+      }
+    };
+    for (const auto& accumulator : windowData) collect(accumulator);
+    for (const auto& accumulator : pilot) collect(accumulator);
+    if (count[0] + count[1] >= 100.0)
     {
-      sum += accumulator.barrierSpeedSum;
-      count += accumulator.barrierSpeedCount;
+      if (count[0] > 0.0 && count[1] > 0.0) return 0.5 * (sum[0] / count[0] + sum[1] / count[1]);
+      return (sum[0] + sum[1]) / (count[0] + count[1]);
     }
-    if (count >= 100.0) return sum / count;
   }
   double sum{0.0};
   double count{0.0};
@@ -2060,9 +2062,14 @@ DynamicallyCorrectedTSTFreeEnergy::ProfileResult DynamicallyCorrectedTSTFreeEner
       std::ranges::nth_element(errors, errors.begin() + static_cast<std::ptrdiff_t>(errors.size() / 2uz));
       floor = 0.1 * errors[errors.size() / 2uz];
     }
+    const double fallbackError = errors.empty() ? 1.0 : std::ranges::max(errors);
     for (std::size_t b = 0; b < numberOfBins; ++b)
     {
-      if (!hasError[b]) continue;
+      if (!hasError[b])
+      {
+        fitWeights[b] = 1.0 / (fallbackError * fallbackError);
+        continue;
+      }
       const double error = std::max(fineError[b], floor);
       fitWeights[b] = 1.0 / (error * error);
     }

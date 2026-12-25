@@ -212,10 +212,10 @@ bool MarchingCubes::test_interior(schar s, double *cube)
       a = (cube[4] - cube[0]) * (cube[6] - cube[2]) - (cube[7] - cube[3]) * (cube[5] - cube[1]);
       b = cube[2] * (cube[4] - cube[0]) + cube[0] * (cube[6] - cube[2]) - cube[1] * (cube[7] - cube[3]) -
           cube[3] * (cube[5] - cube[1]);
+      // Without an interior extremum the two caps stay disconnected for either polarity.
+      if (a == 0.0) return true;
       t = -b / (2 * a);
-      // a == 0: the quadratic has no interior extremum (t is infinite, or NaN when b == 0 too, which would make
-      // At..Dt NaN and skip every comparison below); the components are then not connected through the interior
-      if (a == 0.0 || t < 0 || t > 1) return s > 0;
+      if (t < 0 || t > 1) return true;
 
       At = cube[0] + (cube[4] - cube[0]) * t;
       Bt = cube[3] + (cube[7] - cube[3]) * t;
@@ -502,7 +502,22 @@ void MarchingCubes::process_cube(double *cube)
       if (test_face(test10[_config][0], cube))
       {
         if (test_face(test10[_config][1], cube))
-          add_triangle(tiling10_1_1_[_config], 4);  // 10.1.1
+        {
+          // Test the complementary field using its reference edge, then reverse the winding.
+          const auto original = _config;
+          _config = static_cast<uchar>(cases[255 - _lut_entry][1]);
+          double opposite[8];
+          for (int i = 0; i < 8; ++i) opposite[i] = -cube[i];
+          if (test_interior(test10[_config][2], opposite))
+            add_triangle(tiling10_1_1_[original], 4);
+          else
+          {
+            schar tunnel[24];
+            std::reverse_copy(tiling10_1_2[_config], tiling10_1_2[_config] + 24, tunnel);
+            add_triangle(tunnel, 8);
+          }
+          _config = original;
+        }
         else
         {
           v12 = add_c_vertex();
@@ -534,7 +549,22 @@ void MarchingCubes::process_cube(double *cube)
       if (test_face(test12[_config][0], cube))
       {
         if (test_face(test12[_config][1], cube))
-          add_triangle(tiling12_1_1_[_config], 4);  // 12.1.1
+        {
+          // Test the complementary field using its reference edge, then reverse the winding.
+          const auto original = _config;
+          _config = static_cast<uchar>(cases[255 - _lut_entry][1]);
+          double opposite[8];
+          for (int i = 0; i < 8; ++i) opposite[i] = -cube[i];
+          if (test_interior(test12[_config][2], opposite))
+            add_triangle(tiling12_1_1_[original], 4);
+          else
+          {
+            schar tunnel[24];
+            std::reverse_copy(tiling12_1_2[_config], tiling12_1_2[_config] + 24, tunnel);
+            add_triangle(tunnel, 8);
+          }
+          _config = original;
+        }
         else
         {
           v12 = add_c_vertex();

@@ -82,6 +82,10 @@ void ExplicitTopology::update(const Framework& framework)
     const bool scaled14 = !is12 && !is13 && framework.intra14ChargeChargeScaling != 1.0;
     if (leftOut || scaled14) excludedPairs.insert(pair);
   };
+  if (framework.excludeIntraBondInteractions)
+    for (const auto& pair : definedBondPairs) excludeIfLeftOutOrScaled(pair);
+  if (framework.excludeIntraBendInteractions)
+    for (const auto& pair : definedBendPairs) excludeIfLeftOutOrScaled(pair);
   special.clear();
   if (!framework.connectivityTable.empty())
   {

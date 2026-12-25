@@ -239,15 +239,16 @@ double spherePairOverlap(double d, double separation)
 }
 
 // Union volume of the dispersing-site spheres along the molecular axis. Pairwise inclusion-exclusion
-// is exact for a dumbbell; for three or more sites it ignores triple overlap (N2 has two).
+// is exact for equal collinear spheres. The nearest preceding sphere covers all earlier overlaps.
 double fusedSiteVolume(double d, const std::vector<double> &offsets)
 {
   const double V = hardSphereVolume(d);
   if (offsets.size() <= 1) return V;
   double unionV = static_cast<double>(offsets.size()) * V;
-  for (std::size_t i = 0; i < offsets.size(); ++i)
-    for (std::size_t j = i + 1; j < offsets.size(); ++j)
-      unionV -= spherePairOverlap(d, std::fabs(offsets[j] - offsets[i]));
+  auto sorted = offsets;
+  std::ranges::sort(sorted);
+  for (std::size_t i = 1; i < sorted.size(); ++i)
+    unionV -= spherePairOverlap(d, sorted[i] - sorted[i - 1]);
   return std::max(unionV, V);
 }
 
@@ -398,7 +399,7 @@ NLDFTBulk nldftBulkCoexistence(const NLDFTOptions &options)
   NLDFTBulk bulk;
   BulkModel model = bulkModelOf(options);
   bulk.meanFieldIntegral = model.a;
-  const bool nitrogenReference = options.nitrogenProbe && std::abs(options.temperature - nitrogenBETTemperature) <= 0.5;
+  const bool nitrogenReference = options.usesNitrogenReference();
 
   double lowSpinodal = 0.0;
   double highSpinodal = 0.0;
@@ -466,15 +467,16 @@ double nldftGasDensity(const NLDFTOptions &options, const NLDFTBulk &bulk, doubl
 
 
 void nldftApplyHenryPressureWindow(NLDFTOptions &options, double henryMoleculesPerCellAtExperimentalP0,
-                                   double cellVolumeAngstrom3, double isothermSaturationPressurePa)
+                                   double cellVolumeAngstrom3, double isothermSaturationPressurePa, double liquidDensity)
 {
   // K_H [molecules / cell / Pa] from the reported occupancy at experimental P0.
   const double henryCoefficient =
       (henryMoleculesPerCellAtExperimentalP0 > 0.0 && nitrogenSaturationPressure > 0.0)
           ? henryMoleculesPerCellAtExperimentalP0 / nitrogenSaturationPressure
           : 0.0;
-  const double packingCapacity =
-      (cellVolumeAngstrom3 > 0.0) ? cellVolumeAngstrom3 / nitrogenLiquidVolume : 0.0;
+  // With no liquid reference the absolute pressure floor still defines a valid window.
+  const double packingCapacity = cellVolumeAngstrom3 *
+      (options.usesNitrogenReference() ? 1.0 / nitrogenLiquidVolume : liquidDensity);
 
   double lowestPressure = nldftPressureWindowFloorPa;
   if (henryCoefficient > 0.0 && packingCapacity > 0.0)

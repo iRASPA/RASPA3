@@ -50,9 +50,7 @@ export struct EnergyAtomShare
   double area{0.0};
   double gravimetricArea{0.0};
 
-  // What the probe feels over this atom's cell, summed where it is held at all. It is the atom's share of
-  // the binding the framework offers, which is the one column here that has no geometric counterpart: a
-  // nearest-surface cell divides space, and space does not add up to an energy.
+  // Contribution to the unit-cell average of min(U, 0), normalized by the full voxel count.
   double bindingEnergy{0.0};
 
   // The deepest single point in this atom's cell, which is the site the atom offers.

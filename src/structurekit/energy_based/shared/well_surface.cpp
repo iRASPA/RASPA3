@@ -772,7 +772,19 @@ void assignFilamentPacking(WellSurface &result, const WellField &field, const Un
   double nFilesA = 0.0, nFilesB = 0.0, nFilesC = 0.0;
   // files that run along no axis (a [110] or (2,3,0) file): their packed lengths, each along its own period
   double lengthDiagonal = 0.0;
-  double pockets = 0.0;
+  double pocketLength = 0.0;
+  // A connected pocket can also contain broad sheets and voxels above the isovalue.
+  // Only filament sites contribute to its file length.
+  std::vector<std::vector<std::size_t>> pocketSites(componentWraps.size());
+  std::vector<bool> hasWell(componentWraps.size(), false);
+  for (std::size_t s = 0; s < nFilament; ++s)
+  {
+    if (componentOf[s] < 0) continue;
+    const auto c = static_cast<std::size_t>(componentOf[s]);
+    hasWell[c] = true;
+    const auto& w = componentWraps[c];
+    if (!w.a && !w.b && !w.c && !nearPlanar[s] && !sheetAdjacent[s]) pocketSites[c].push_back(filamentIndex[s]);
+  }
   const double a = unitCell.lengthA, b = unitCell.lengthB, cLen = unitCell.lengthC;
   for (std::size_t c = 0; c < componentWraps.size(); ++c)
   {
@@ -789,16 +801,25 @@ void assignFilamentPacking(WellSurface &result, const WellField &field, const Un
          ((!w.a && a <= b && a <= cLen) || (!w.b && b <= a && b <= cLen) || (!w.c && cLen <= a && cLen <= b)));
     slitComponent[c] = slit ? 1 : 0;
     if (slit) continue;
-    bool hasWell = false;
-    for (std::size_t s = 0; s < nFilament && !hasWell; ++s)
-    {
-      if (componentOf[s] == static_cast<int>(c)) hasWell = true;
-    }
-    if (!hasWell) continue;
+    if (!hasWell[c]) continue;
     if (nWrap == 0)
     {
-      // A component that wraps nothing is a pocket and no file, and is counted further down.
-      pockets += 1.0;
+      const auto& sites = pocketSites[c];
+      if (sites.empty()) continue;
+      // Measure the extent in the connected, unwrapped pocket, independent of the cell axes.
+      auto point = [&](std::size_t i)
+      {
+        int x, y, z;
+        decode(i, x, y, z);
+        return unitCell.cell * double3(imageX[i] + double(x) / nx, imageY[i] + double(y) / ny,
+                                        imageZ[i] + double(z) / nz);
+      };
+      double3 centroid{};
+      for (auto i : sites) centroid += point(i);
+      centroid = centroid / static_cast<double>(sites.size());
+      double radius = 0.0;
+      for (auto i : sites) radius = std::max(radius, (point(i) - centroid).length());
+      pocketLength += std::max(1.0, std::round(2.0 * radius / fileSpacing)) * fileSpacing;
       continue;
     }
     auto addFiles = [&](double n) -> double
@@ -872,23 +893,11 @@ void assignFilamentPacking(WellSurface &result, const WellField &field, const Un
     if (!(period > 0.0)) return 0.0;
     return std::max(1.0, std::round(unitCell.volume / period / (fileSpacing * fileSpacing)));
   };
-  const double wrappingAlongA = nFilesA;
   nFilesA = std::min(nFilesA, roomAcross(a));
   nFilesB = std::min(nFilesB, roomAcross(b));
   nFilesC = std::min(nFilesC, roomAcross(cLen));
 
-  // The pockets. One that wraps nothing has all along been counted as a file all the same, along a and with
-  // the whole of that edge for its length, and the files along a were held to what fits along the shorter
-  // of the other two edges. On real frameworks it is that allowance and not the count that sets the figure:
-  // silicalite's two dozen specks come to three files. Nothing of that is changed here, where it is the
-  // count of the files that do wrap that was wrong: the pockets are given what the old allowance leaves
-  // over once those are counted, which is what they had.
-  if (pockets > 0.0)
-  {
-    const double allowance = std::max(1.0, std::round(std::min(b, cLen) / fileSpacing));
-    nFilesA += std::min(pockets, std::max(0.0, allowance - wrappingAlongA));
-  }
-  const double length1D =
+  const double length1D = pocketLength +
       packedLength(nFilesA, a) + packedLength(nFilesB, b) + packedLength(nFilesC, cLen) + lengthDiagonal;
 
   for (std::size_t s = 0; s < nFilament; ++s)

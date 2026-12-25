@@ -110,7 +110,7 @@ void MC_OpenCL_VoidFraction::run([[maybe_unused]] const ForceField &forceField,
                                  [[maybe_unused]] const Framework &framework,
                                  [[maybe_unused]] std::size_t number_of_iterations)
 {
-  RandomNumber random{std::nullopt};
+  throw std::logic_error("MC_OpenCL_VoidFraction is unavailable. Use MC_PoreVolume instead.");
 }
 
 const char* MC_OpenCL_VoidFraction::voidFractionKernelSource = R"foo(

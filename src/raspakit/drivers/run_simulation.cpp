@@ -40,7 +40,8 @@ void runSimulation(InputReader& inputReader)
   // with the default. The choice of the input the run was started with is put back after reading.
   const std::span<const System> inputSystems =
       inputReader.restartFromBinary ? std::span<const System>(inputReader.systems) : std::span<const System>{};
-  const MBXRestart mbxRestart(inputSystems, inputReader.simulationType == InputReader::SimulationType::MonteCarlo);
+  const MBXRestart mbxRestart(inputSystems, inputReader.simulationType == InputReader::SimulationType::MonteCarlo,
+                              inputReader.simulationType == InputReader::SimulationType::MonteCarloTransitionMatrix);
   auto applyInputDevice = [&](std::vector<System>& systems)
   {
     for (System& system : systems) system.cbmcDevice = inputReader.cbmcDevice;

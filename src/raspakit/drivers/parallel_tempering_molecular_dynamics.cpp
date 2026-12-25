@@ -528,6 +528,13 @@ void ParallelTemperingMolecularDynamics::runStage(SimulationStage stage, std::si
 
   if (startCycle == 0uz)
   {
+    if (stage == SimulationStage::Production)
+    {
+      swapSweeps = swapAttempts = swapAccepted = 0uz;
+      std::ranges::fill(swapAttemptsPerPair, 0uz);
+      std::ranges::fill(swapAcceptedPerPair, 0uz);
+      roundTrips.initialize(numberOfReplicas);
+    }
     // serial per-stage preparation
     if (stage == SimulationStage::Equilibration)
     {
@@ -753,7 +760,7 @@ void ParallelTemperingMolecularDynamics::runStage(SimulationStage stage, std::si
                 writeReplicaAnalysisOutputs(system, replicaId, cycle);
               }
 
-              if (!molecularDynamicsStage && cycle % optimizeMCMovesEvery == 0uz)
+              if (!molecularDynamicsStage && (cycle + 1uz) % optimizeMCMovesEvery == 0uz)
               {
                 system.optimizeMCMoves();
               }

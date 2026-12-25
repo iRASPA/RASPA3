@@ -846,7 +846,7 @@ MonotonePCHIP makeMonotonePCHIP(std::vector<double> x, std::vector<double> y)
   }
 
   d[0] = ((2.0 * h[0] + h[1]) * delta[0] - h[0] * delta[1]) / (h[0] + h[1]);
-  if (d[0] * delta[0] < 0.0)
+  if (d[0] * delta[0] <= 0.0)
   {
     d[0] = 0.0;
   }
@@ -856,7 +856,7 @@ MonotonePCHIP makeMonotonePCHIP(std::vector<double> x, std::vector<double> y)
   }
 
   d[n - 1] = ((2.0 * h[n - 2] + h[n - 3]) * delta[n - 2] - h[n - 2] * delta[n - 3]) / (h[n - 2] + h[n - 3]);
-  if (d[n - 1] * delta[n - 2] < 0.0)
+  if (d[n - 1] * delta[n - 2] <= 0.0)
   {
     d[n - 1] = 0.0;
   }

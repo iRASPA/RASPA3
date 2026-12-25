@@ -170,7 +170,7 @@ struct FrameworkTailWeights
       {
         std::vector<double>& group = groupCounts[static_cast<std::size_t>(atom.groupId - 1)];
         if (group.empty()) group.assign(numberOfPseudoAtoms, 0.0);
-        group[static_cast<std::size_t>(atom.type)] += atom.scalingVDW;
+        group[static_cast<std::size_t>(atom.type)] += 1.0;
       }
     }
 

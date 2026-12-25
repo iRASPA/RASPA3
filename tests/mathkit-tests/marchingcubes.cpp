@@ -4,6 +4,20 @@ import std;
 
 import marching_cubes;
 
+TEST(marchingcubes, opposite_caps_stay_disconnected_for_both_polarities)
+{
+  constexpr std::array<double, 8> values{10, 1, 1, -1, 1, -0.5, 1, 2};
+  MarchingCubes cubes(2, 2, 2);
+  cubes.init_all();
+  for (double sign : {1.0, -1.0})
+  {
+    for (int p = 0; p < 8; ++p)
+      cubes.set_data(sign * values[p], (p ^ (p >> 1)) & 1, (p >> 1) & 1, p >> 2);
+    cubes.run(0.0);
+    EXPECT_EQ(cubes.ntrigs(), 2uz);
+  }
+}
+
 TEST(marchingcubes, Test_a_second_run_does_not_append_to_the_first)
 {
   // the distance from the centre of a 12^3 grid, so isosurfaces are spheres

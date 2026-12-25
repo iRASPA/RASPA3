@@ -152,11 +152,15 @@ class MultiTrialGrower
   const double logTotal = logSumExp(logWeights);
   const double target = random.uniform();
   double cumulative = 0.0;
+  std::size_t lastLive = 0;
   for (std::size_t i = 0; i != logWeights.size(); ++i)
   {
-    cumulative += std::exp(logWeights[i] - logTotal);
+    const double weight = std::exp(logWeights[i] - logTotal);
+    if (!(weight > 0.0)) continue;
+    lastLive = i;
+    cumulative += weight;
     if (target < cumulative) return i;
   }
-  return logWeights.size() - 1;  // round-off: the cumulative sum fell short of one
+  return lastLive;  // round-off: the cumulative sum fell short of one
 }
 }  // namespace CBMC

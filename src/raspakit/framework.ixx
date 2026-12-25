@@ -288,7 +288,7 @@ export struct Framework
   /// ring closes through the boundary): the exact condition for the exclusions and the 1-4 scaling, which are applied
   /// at the minimum image of a pair. Weaker than 'bondedPathsAreShorterThanHalfTheCell', which bounds every path by
   /// the narrowest width of the cell whatever its direction.
-  bool bondedPartnersAreNearestImages(const SimulationBox& box) const;
+  bool bondedPartnersAreNearestImages(const SimulationBox& box, std::span<const Atom> currentAtoms = {}) const;
 
   /**
    * Reads type-based intramolecular definitions and expands them over the framework supercell.

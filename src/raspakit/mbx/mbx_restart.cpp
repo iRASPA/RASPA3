@@ -24,6 +24,20 @@ struct InheritedOption
 
 // (these are taken over before the options of the dimer search are checked together)
 constexpr InheritedOption dimerAndSolverOptions[] = {
+    {"MBXGPUCO2PCGFusion", &MBXMCAcceleration::gpuCO2PCGFusion},
+    {"MBXGPUCO2DampingTable", &MBXMCAcceleration::gpuCO2DampingTable},
+    {"MBXGPUCO2SplineReuse", &MBXMCAcceleration::gpuCO2SplineReuse},
+    {"MBXGPUWaterPairTensorReuse", &MBXMCAcceleration::gpuWaterPairTensorReuse},
+    {"MBXGPUWaterPermanentPairReuse", &MBXMCAcceleration::gpuWaterPermanentPairReuse},
+    {"MBXWaterOneBodyDA", &MBXMCAcceleration::waterOneBodyDA},
+    {"MBXWaterCBMCSharedNeighbors", &MBXMCAcceleration::waterCBMCSharedNeighbors},
+    {"MBXGPUInductionBlockCache", &MBXMCAcceleration::gpuInductionBlockCache},
+    {"MBXGPUWaterElectrostaticNeighborList", &MBXMCAcceleration::gpuWaterElectrostaticNeighborList},
+    {"MBXGPUOptimizedPMEInterpolation", &MBXMCAcceleration::gpuOptimizedPMEInterpolation},
+    {"MBXGPUWaterPMEFirst", &MBXMCAcceleration::gpuWaterPMEFirst},
+    {"MBXGPUWaterPolarizableSitesOnly", &MBXMCAcceleration::gpuWaterPolarizableSitesOnly},
+    {"MBXGPUWaterPCGFusion", &MBXMCAcceleration::gpuWaterPCGFusion},
+    {"MBXGPUWaterIncrementalField", &MBXMCAcceleration::gpuWaterIncrementalField},
     {"MBXGPUResidentWaterState", &MBXMCAcceleration::gpuResidentWaterState},
     {"MBXGPUWaterEvaluationGraph", &MBXMCAcceleration::gpuWaterEvaluationGraph},
     {"MBXGPUWaterTrialRollback", &MBXMCAcceleration::gpuWaterTrialRollback},
@@ -123,7 +137,8 @@ void restoreAutoTune(System& system, const MBXMCAcceleration& stored, bool monte
 }
 }  // namespace
 
-MBXRestart::MBXRestart(std::span<const System> inputSystems, bool monteCarlo) : monteCarlo(monteCarlo)
+MBXRestart::MBXRestart(std::span<const System> inputSystems, bool monteCarlo, bool singleBoxTMMC)
+    : monteCarlo(monteCarlo), allowDedicatedCO2MC(monteCarlo || (singleBoxTMMC && inputSystems.size() == 1))
 {
   for (const System& system : inputSystems)
   {
@@ -294,9 +309,10 @@ void MBXRestart::merge(System& system, const InputOptions& options, std::size_t 
   else if (!(system.mbx.gpuFlexibleWaterElectrostatics || system.mbx.gpuRigidWaterPressureVirial || storedPCG ||
              stored.mixedMolecularPCG || stored.generatedPIPs || stored.generatedPIPGradients || storedWaterCache ||
              storedCO2Cache || storedBufferedCBMC || stored.gpuAcceptedDimerCache || rigidGPUPressure ||
-             stored.gpuWaterTwoBody || stored.gpuWaterTwoBodyRebuilds || options.mc.gpuWaterPairTensorReuse ||
+             stored.gpuWaterTwoBody || stored.gpuWaterTwoBodyRebuilds || stored.gpuWaterPairTensorReuse ||
              stored.gpuInductionStreamOverlap || stored.gpuCO2ESP || stored.gpuBulkCO2Electrostatics ||
-             stored.gpuCO2PairTensorReuse || stored.gpuWaterDampingTable || stored.gpuPrelayoutInfluence ||
+             stored.gpuCO2PairTensorReuse || stored.gpuCO2DampingTable || stored.gpuCO2SplineReuse ||
+             stored.gpuWaterDampingTable || stored.gpuPrelayoutInfluence ||
              stored.gpuLocalRealDispersion || stored.gpuRigidWaterDispersionRebuilds ||
              stored.gpuReciprocalDispersion || stored.gpuCO2Trimers || stored.gpuFrameworkPairDifference ||
              stored.gpuCBMCReusePacking || stored.mbxGPUCBMCTrialGeometry || stored.gpuPackedTermResults ||
@@ -374,12 +390,14 @@ void MBXRestart::merge(System& system, const InputOptions& options, std::size_t 
     system.mbx.acceleration.gpuInductionPollInterval = stored.gpuInductionPollInterval;
   if (!system.mbx.useGPUPME)
   {
-    // An explicit CPU continuation disables inherited GPU trial work. A newly
+    // An explicit CPU continuation disables inherited GPU work. A newly
     // requested option on a CPU checkpoint must satisfy the fresh-input rule.
-    for (const auto key : {"MBXGPUFrameworkPairDifference", "MBXGPUCBMCReusePacking", "MBXGPUCBMCTrialGeometry"})
+    for (const auto key : {"MBXGPUFrameworkPairDifference", "MBXGPUCBMCReusePacking", "MBXGPUCBMCTrialGeometry",
+                           "MBXGPUCO2SplineReuse"})
       if (const auto selected = options.mc.requested.find(key);
           selected != options.mc.requested.end() && selected->second)
         throw std::runtime_error(std::string(key) + " requires MBXUseGPUPME");
+    system.mbx.acceleration.gpuCO2SplineReuse = false;
     system.mbx.acceleration.gpuFrameworkPairDifference = false;
     system.mbx.acceleration.gpuCBMCReusePacking = false;
     system.mbx.acceleration.mbxGPUCBMCTrialGeometry = false;
@@ -495,12 +513,12 @@ void MBXRestart::merge(System& system, const InputOptions& options, std::size_t 
         "Dedicated CO2 CUDA or local-cluster options on a bulk CO2 restart require an "
         "MBXGPUBulkCO2Electrostatics checkpoint");
   const bool dedicatedCO2Restart = frameworkCO2Restart || (bulkCO2Restart && accel.gpuBulkCO2Electrostatics);
-  if (accel.gpuCO2DampingTable && (!(monteCarlo && dedicatedCO2Restart) || !system.mbx.useGPUPME))
+  if (accel.gpuCO2DampingTable && (!(allowDedicatedCO2MC && dedicatedCO2Restart) || !system.mbx.useGPUPME))
     throw std::invalid_argument("MBXGPUCO2DampingTable requires a dedicated CUDA CO2 GPU restart");
-  if (accel.gpuCO2PCGFusion && (!(monteCarlo && dedicatedCO2Restart) || !system.mbx.mutualInduction ||
+  if (accel.gpuCO2PCGFusion && (!(allowDedicatedCO2MC && dedicatedCO2Restart) || !system.mbx.mutualInduction ||
                                 !system.mbx.useGPUPME || !accel.gpuInductionMolecularPCG))
     throw std::invalid_argument("MBXGPUCO2PCGFusion requires a dedicated CUDA CO2 molecular-PCG GPU restart");
-  const bool pcgConvergenceRestart = bulkWaterRestart || (monteCarlo && dedicatedCO2Restart);
+  const bool pcgConvergenceRestart = bulkWaterRestart || (allowDedicatedCO2MC && dedicatedCO2Restart);
   // Input validation cannot see conflicting schedule options inherited from the checkpoint.
   if (accel.gpuInductionBatchedChecks &&
       (accel.gpuInductionDeviceConvergence || accel.gpuInductionConditionalGraph || accel.gpuInductionPollInterval))
@@ -523,6 +541,8 @@ void MBXRestart::merge(System& system, const InputOptions& options, std::size_t 
     throw std::invalid_argument(
         "MBXGPUInductionWarmStart requires a water, water-in-framework or dedicated CUDA CO2 molecular-PCG GPU "
         "restart");
+  if (accel.gpuWaterPermanentPairReuse && !(accel.gpuWaterPairTensorReuse && bulkWaterRestart))
+    throw std::invalid_argument("Water permanent pair reuse requires bulk water and GPU pair tensor reuse");
   if (accel.gpuWaterIncrementalField && !accel.gpuWaterPermanentPairReuse)
     throw std::invalid_argument("MBXGPUWaterIncrementalField requires MBXGPUWaterPermanentPairReuse");
   if (accel.gpuWaterPMEFirst && !accel.gpuInductionStreamOverlap)

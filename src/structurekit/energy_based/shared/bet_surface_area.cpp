@@ -25,6 +25,25 @@ BETSurfaceArea::~BETSurfaceArea() {}
 
 namespace
 {
+// Accumulate positive terms in log space, including the capacity of each site.
+struct LogSum
+{
+  std::optional<double> value;
+
+  void add(double capacity, double exponent)
+  {
+    if (!(capacity > 0.0)) return;
+    const double term = std::log(capacity) + exponent;
+    if (!value) value = term;
+    else value = std::max(*value, term) + std::log1p(std::exp(-std::abs(*value - term)));
+  }
+
+  double anchor(double target) const
+  {
+    return value && target > 0.0 ? std::log(target) - *value : 0.0;
+  }
+};
+
 // How many sites the filament is split into, in order of depth and with equal capacity each. Enough that
 // the depth profile of a channel is resolved into a rise the BET line can be read off, few enough that
 // every bin still carries a real share of the capacity rather than a single deep voxel.
@@ -1042,6 +1061,15 @@ LatticeIsotherm latticeGasIsotherm(std::span<const LatticeSite> sites, double he
                                    double thermalEnergy, double heatOfLiquefaction,
                                    std::span<const std::vector<std::uint32_t>> neighbours)
 {
+  std::optional<double> logHenry;
+  if (henryMoleculesPerCell > 0.0) logHenry = std::log(henryMoleculesPerCell);
+  return latticeGasIsothermLogHenry(sites, logHenry, thermalEnergy, heatOfLiquefaction, neighbours);
+}
+
+LatticeIsotherm latticeGasIsothermLogHenry(std::span<const LatticeSite> sites, std::optional<double> logHenry,
+                                          double thermalEnergy, double heatOfLiquefaction,
+                                          std::span<const std::vector<std::uint32_t>> neighbours)
+{
   LatticeIsotherm model;
   if (sites.empty() || !(thermalEnergy > 0.0)) return model;
 
@@ -1051,21 +1079,21 @@ LatticeIsotherm latticeGasIsotherm(std::span<const LatticeSite> sites, double he
   // The bare lattice Henry slope, sum over sites of capacity exp((W/2 - U)/kT); the anchor scales the
   // activity so the model's x -> 0 slope is the exact grid limit. The shift absorbs the vibrational
   // prefactor the lattice entropy misses.
-  double henryRaw = 0.0;
+  LogSum henryRaw;
   double saturation = 0.0;
   for (const LatticeSite &site : sites)
   {
     if (!(site.capacity > 0.0)) continue;
     saturation += site.capacity;
-    henryRaw += site.capacity * std::exp(std::min((0.5 * W - site.energy) / kT, 700.0));
+    henryRaw.add(site.capacity, (0.5 * W - site.energy) / kT);
   }
-  const double f = (henryRaw > 0.0 && henryMoleculesPerCell > 0.0) ? henryMoleculesPerCell / henryRaw : 1.0;
-  model.henryPrefactor = f;
+  const double logF = logHenry && henryRaw.value ? *logHenry - *henryRaw.value : 0.0;
+  model.henryPrefactor = std::exp(std::min(700.0, logF));
   model.saturationCapacity = saturation;
 
   // mu(x) = W/2 + kT ln(f x): coexistence of bulk liquid (U = 0, theta -> 1) with its vapour at x = 1,
   // shifted by the Henry anchor.
-  auto chemicalPotential = [&](double x) { return 0.5 * W + kT * std::log(f * x); };
+  auto chemicalPotential = [&](double x) { return 0.5 * W + kT * (logF + std::log(x)); };
 
   const bool coupled = (neighbours.size() == sites.size());
 
@@ -1143,7 +1171,8 @@ LatticeIsotherm latticeGasIsotherm(std::span<const LatticeSite> sites, double he
     return omega;
   };
 
-  const std::vector<double> grid = relativePressureGrid(saturation, henryMoleculesPerCell);
+  // The pressure grid stops at 1e-30 even for the strongest binders.
+  const std::vector<double> grid = relativePressureGrid(saturation, logHenry ? std::exp(std::min(*logHenry, 700.0)) : 0.0);
   model.isotherm.reserve(grid.size());
 
   if (!coupled)
@@ -1565,7 +1594,7 @@ BETSurfaceArea BETSurfaceArea::fromSamples(std::span<const SheetPatch> patches,
   struct Site
   {
     double capacity{0.0};
-    double rawC{0.0};
+    double logRawC{0.0};
     bool multilayer{true};
   };
 
@@ -1575,7 +1604,7 @@ BETSurfaceArea BETSurfaceArea::fromSamples(std::span<const SheetPatch> patches,
   const double beta = (thermalEnergy > 0.0) ? 1.0 / thermalEnergy : 0.0;
   double sheetArea = 0.0;
   double sheetCapacity = 0.0;
-  double sheetHenryRaw = 0.0;
+  LogSum sheetHenryRaw;
 
   for (const SheetPatch &patch : patches)
   {
@@ -1584,12 +1613,11 @@ BETSurfaceArea BETSurfaceArea::fromSamples(std::span<const SheetPatch> patches,
     site.capacity = patch.area / nitrogenCrossSection;
     site.multilayer = true;
     double energy = (patch.energy[0] + patch.energy[1] + patch.energy[2]) / 3.0;
-    double exponent = std::min((-energy - heatOfLiquefaction) * beta, 700.0);
-    site.rawC = (beta > 0.0) ? std::exp(exponent) : 1.0;
+    site.logRawC = (-energy - heatOfLiquefaction) * beta;
     sites.push_back(site);
     sheetArea += patch.area;
     sheetCapacity += site.capacity;
-    sheetHenryRaw += site.capacity * site.rawC;
+    sheetHenryRaw.add(site.capacity, site.logRawC);
   }
 
   bool geometricPacking = false;
@@ -1598,7 +1626,7 @@ BETSurfaceArea BETSurfaceArea::fromSamples(std::span<const SheetPatch> patches,
     if (voxel.area > 0.0 || voxel.length > 0.0) geometricPacking = true;
   }
 
-  double filamentHenryRaw = 0.0;
+  LogSum filamentHenryRaw;
   bool filamentIsPlanar = false;
   for (const FilamentVoxel &voxel : filament)
   {
@@ -1625,10 +1653,8 @@ BETSurfaceArea BETSurfaceArea::fromSamples(std::span<const SheetPatch> patches,
       result.filamentBlobCapacity += cap;
     }
     if (!(cap > 0.0)) continue;
-    double exponent = std::min((-voxel.energy - heatOfLiquefaction) * beta, 700.0);
-    double rawC = (beta > 0.0) ? std::exp(exponent) : 1.0;
     result.filamentCapacity += cap;
-    filamentHenryRaw += cap * rawC;
+    filamentHenryRaw.add(cap, (-voxel.energy - heatOfLiquefaction) * beta);
   }
 
   // The sheet and the filament read one pore two ways, so the filament keeps only the share of it the
@@ -1641,7 +1667,6 @@ BETSurfaceArea BETSurfaceArea::fromSamples(std::span<const SheetPatch> patches,
   result.filamentFileCapacity *= unsheeted;
   result.filamentMidplaneCapacity *= unsheeted;
   result.filamentBlobCapacity *= unsheeted;
-  filamentHenryRaw *= unsheeted;
 
   if (result.filamentCapacity > 0.0)
   {
@@ -1653,22 +1678,22 @@ BETSurfaceArea BETSurfaceArea::fromSamples(std::span<const SheetPatch> patches,
     Site site;
     site.capacity = result.filamentCapacity;
     site.multilayer = filamentIsPlanar && sheetArea > 0.0;
-    site.rawC = (sheetCapacity > 0.0) ? sheetHenryRaw / sheetCapacity
-                                      : filamentHenryRaw / result.filamentCapacity;
+    site.logRawC = sheetCapacity > 0.0 ? *sheetHenryRaw.value - std::log(sheetCapacity)
+                                       : *filamentHenryRaw.value + std::log(unsheeted) - std::log(site.capacity);
     sites.push_back(site);
   }
 
-  double henryRaw = 0.0;
-  for (const Site &site : sites) henryRaw += site.capacity * site.rawC;
-  double f = (henryRaw > 0.0 && henryMoleculesPerCell > 0.0) ? henryMoleculesPerCell / henryRaw : 1.0;
-  result.henryAnchor = f;
+  LogSum henryRaw;
+  for (const Site &site : sites) henryRaw.add(site.capacity, site.logRawC);
+  const double logF = henryRaw.anchor(henryMoleculesPerCell);
+  result.henryAnchor = std::exp(std::min(logF, 700.0));
 
   auto nOfX = [&](double x)
   {
     double n = 0.0;
     for (const Site &site : sites)
     {
-      double C = f * site.rawC;
+      const double C = std::exp(std::min(700.0, logF + site.logRawC));
       n += site.capacity * (site.multilayer ? betOccupancy(x, C, multilayerRoom) : langmuirOccupancy(x, C));
     }
     return n;

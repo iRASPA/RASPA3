@@ -1241,6 +1241,9 @@ JSON measurePressure(const System& initial, std::size_t printEvery, std::size_t 
             res.firstMs = std::chrono::duration<double, std::milli>(Clock::now() - tFirst).count();
             for (std::size_t r = 0; r < repeats; ++r)
             {
+              // Keep plans and allocations warm, but require a fresh energy at each endpoint.
+              for (auto& probe : s.mbx.pressureProbes.side)
+                if (probe) probe->forgetEnergies();
               const auto t0 = Clock::now();
               s.updateMolecularPressureForMC();
               res.repeatMs.push_back(std::chrono::duration<double, std::milli>(Clock::now() - t0).count());

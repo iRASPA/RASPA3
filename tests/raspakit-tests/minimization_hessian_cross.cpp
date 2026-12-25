@@ -336,6 +336,32 @@ TEST(minimization_hessian_cross, bond_bend_screened_harmonic)
       });
 }
 
+TEST(minimization_hessian_cross, capped_screened_vessal_has_the_full_transverse_force)
+{
+  const BondBendPotential term({0, 1, 2}, BondBendType::ScreenedVessal, {60000.0, 90.0, 1.2, 1.2});
+  const double3 a(-1.0, 0.0, 0.0), b(0.0, 0.0, 0.0), c(1.0, 2.e-9, 0.0);
+  const auto [energy, gradient, strain] = term.potentialEnergyGradientStrain(a, b, c);
+  EXPECT_NEAR(energy, term.calculateEnergy(a, b, c), 1.e-12 * energy);
+  const double offset = std::numbers::pi / 2.0;
+  EXPECT_NEAR(gradient[0].y / energy, -4.0 * c.y / (offset * offset), 1.e-14);
+
+  Potentials::IntraMolecularPotentials potentials{};
+  potentials.bondBends = {term};
+  System system = makeChainSystem(makeTestForceField(), potentials, {a, b, c, bentChain[3]});
+  const auto layout = buildMinimizationDofLayout(system.moleculeData, system.components);
+  const auto ay = layout.flexibleAtomDof(0, 0, MinimizationDofAxis::Y).value();
+  const auto cy = layout.flexibleAtomDof(0, 2, MinimizationDofAxis::Y).value();
+  // Differentiating the transverse force on A with respect to C isolates the angular curvature.
+  for (double displacement : {c.y, 1.e-15, 0.0})
+  {
+    system.spanOfMoleculeAtoms()[2].position.y = displacement;
+    GeneralizedHessian hessian(layout.numDofs(), 1);
+    Interactions::computeIntraMolecularBondBendHessian(system.moleculeData, system.spanOfMoleculeAtoms(),
+        system.components, layout, hessian, system.spanOfMoleculeDynamics());
+    EXPECT_NEAR(hessian(ay, cy) / energy, -4.0 / (offset * offset), 1.e-6) << displacement;
+  }
+}
+
 TEST(minimization_hessian_cross, bond_bend_screened_vessal)
 {
   Potentials::IntraMolecularPotentials potentials{};

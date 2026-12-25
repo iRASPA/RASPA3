@@ -518,7 +518,7 @@ void MonteCarlo::performCycle()
   // acceptance test: a block is completed before the move sizes are adjusted or the production starts.
   MBXCycle mbxCycle(systems, mbxBlockClock, random, currentCycle, production, equilibration);
   const bool finishBeforeBoundary =
-      equilibration && (currentCycle % optimizeMCMovesEvery == 0 || currentCycle + 1 == numberOfEquilibrationCycles ||
+      equilibration && ((currentCycle + 1uz) % optimizeMCMovesEvery == 0 || currentCycle + 1 == numberOfEquilibrationCycles ||
                         // (an automatic equilibration can end here)
                         (automaticEquilibration && (currentCycle + 1) % rescaleWangLandauEvery == 0));
   const auto sampleProduction = [this](std::size_t sampleIndex) { sampleProductionProperties(sampleIndex); };
@@ -706,7 +706,7 @@ void MonteCarlo::preInitialize(std::function<void()> call_back_function, std::si
       }
     }
 
-    if (currentCycle % optimizeMCMovesEvery == 0uz)
+    if ((currentCycle + 1uz) % optimizeMCMovesEvery == 0uz)
     {
       for (System& system : systems)
       {
@@ -819,7 +819,7 @@ void MonteCarlo::initialize(std::function<void()> call_back_function, std::size_
       }
     }
 
-    if (currentCycle % optimizeMCMovesEvery == 0uz)
+    if ((currentCycle + 1uz) % optimizeMCMovesEvery == 0uz)
     {
       for (System& system : systems)
       {
@@ -945,7 +945,7 @@ void MonteCarlo::equilibrate(std::function<void()> call_back_function, std::size
       }
     }
 
-    if (currentCycle % optimizeMCMovesEvery == 0uz)
+    if ((currentCycle + 1uz) % optimizeMCMovesEvery == 0uz)
     {
       for (System& system : systems)
       {

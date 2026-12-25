@@ -2651,6 +2651,7 @@ void MBXEngine::forgetEnergies()
   acceptedPairs.reset();
   for (Slot& slot : slots)
   {
+    slot.monomerLedger = {};
     slot.waterClusters = {};
     slot.waterTrimers = {};
   }

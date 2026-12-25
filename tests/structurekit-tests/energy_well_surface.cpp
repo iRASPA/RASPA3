@@ -198,6 +198,21 @@ TEST(energy_shared_blocking_mask, apply_to_a_flat_field)
 
   const std::size_t centre = voxelOf(gridSize, double3(0.5, 0.5, 0.5));
   EXPECT_NEAR(static_cast<double>(energy[centre]), 2000.0, 1.0);
+  sphere.radius = 1.251;
+  std::ranges::fill(energy, -10.0f);
+  applyBlockingSpheresToEnergy(energy, gridSize, unitCell, std::span(&sphere, 1), 1000.0, 1.0e7, 100.0);
+  EXPECT_NEAR(static_cast<double>(energy[centre + 1]), 101.0, 1.e-5);
+
+  std::ranges::fill(energy, -10.0f);
+  applyBlockingSpheresToEnergy(energy, gridSize, unitCell, std::span(&sphere, 1), 1000.0, 1.0e7, -100.0);
+  EXPECT_NEAR(energy[centre + 1], 1.0f, 1.e-5f);
+
+  for (double iso : {100.0, 120.0})
+  {
+    std::ranges::fill(energy, -10.0f);
+    applyBlockingSpheresToEnergy(energy, gridSize, unitCell, std::span(&sphere, 1), 1000.0, 100.0, iso);
+    EXPECT_FLOAT_EQ(energy[centre + 1], 100.0f);
+  }
   EXPECT_NEAR(static_cast<double>(energy[0]), -10.0, 1.0e-6);
 }
 
@@ -576,6 +591,30 @@ TEST(energy_well_surface, a_short_periodic_tube_packs_one_site_per_cell)
   EXPECT_NEAR(packingLength(surface), surface.filamentRidgeLength, 1.0e-9);
 }
 
+
+TEST(energy_well_surface, a_closed_pocket_only_packs_its_below_isovalue_filament)
+{
+  const uint3 gridSize{32, 32, 32};
+  PairInteractions interactions = oneType(sigma, epsilon);
+  Crystal framework = emptyBox(UnitCell(16.0, 16.0, 16.0));
+  addAtom(framework, 0.5, 0.5, 0.5);
+  WellField field = blankField(gridSize, framework.unitCell);
+  field.probe = probeOf(interactions, "X");
+
+  // A long non-wrapping medial channel with only one attractive voxel at its centre.
+  for (std::size_t k = 2; k < 30; ++k)
+    for (std::size_t j = 14; j <= 18; ++j)
+      for (std::size_t i = 14; i <= 18; ++i)
+      {
+        const auto v = field.voxelIndex(i, j, k);
+        field.distance[v] = -0.5f;
+        field.reliability[v] = 0.0f;
+      }
+  markFilament(field, field.voxelIndex(16, 16, 16));
+  const auto surface = wellSurfaceOfField(framework, interactions, field, 0.0, 0.001, 0.0, {});
+  EXPECT_EQ(surface.filamentVoxels.size(), 1uz);
+  EXPECT_NEAR(surface.filamentRidgeLength, nitrogenLinearSpacing, 1.e-9);
+}
 
 // Energy pinches a wrapping channel into disconnected pockets. The medial tube still wraps, so packing
 // is one file, not the leftover midplane of the pockets.

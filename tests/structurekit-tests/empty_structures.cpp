@@ -122,6 +122,7 @@ TEST(empty_structures, a_split_room_is_one_maximum_unless_the_plateau_has_an_uph
   network.nodes.resize(3);
   network.nodes[0].maximalRadius = network.nodes[1].maximalRadius = 2.5;
   network.nodes[2].maximalRadius = 3.0;
+  for (auto& node : network.nodes) node.radius = node.maximalRadius;
   network.edges.resize(2);
   network.edges[0].from = 0;
   network.edges[0].to = 1;

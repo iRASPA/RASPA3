@@ -86,6 +86,12 @@ struct DerivativeBuffers {
     Buffer<double> phi, grad, virial, chargeOnly;
 };
 struct DerivativeScope {
+    const WaterSolveRequest* request = activeRequest;
+    unsigned modes = accelerationModes;
+    const MBXWarmStartKey* warm = warm_start::active;
+    bool defect = mbx_gpu::fp32DefectCorrection;
+    bool hylleraas = mbx_gpu::hylleraasEnergy;
+    decltype(saveChargePotential) savedPotential = saveChargePotential;
     bool pcg = mbx_gpu::molecularPCG;
     bool guess = mbx_gpu::inductionGeometryGuess;
     bool native = nativeCGInitialGuess;
@@ -97,6 +103,11 @@ struct DerivativeScope {
     bool fastGather = derivativeFastGather;
 #endif
     DerivativeScope() {
+        activeRequest = nullptr;
+        accelerationModes = 0;
+        warm_start::active = nullptr;
+        mbx_gpu::fp32DefectCorrection = false;
+        mbx_gpu::hylleraasEnergy = false;
 #ifdef MBX_HAS_WATER_DERIVATIVE_FAST_GATHER
         mbx_set_water_derivative_fast_gather(1);
 #endif
@@ -112,7 +123,12 @@ struct DerivativeScope {
 #ifdef MBX_HAS_WATER_DERIVATIVE_FAST_GATHER
         mbx_set_water_derivative_fast_gather(fastGather ? 1 : 0);
 #endif
-        saveChargePotential = nullptr;
+        saveChargePotential = savedPotential;
+        activeRequest = request;
+        accelerationModes = modes;
+        warm_start::active = warm;
+        mbx_gpu::fp32DefectCorrection = defect;
+        mbx_gpu::hylleraasEnergy = hylleraas;
     }
 };
 }  // namespace water_full

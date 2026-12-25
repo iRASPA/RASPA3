@@ -105,6 +105,11 @@ export LatticeIsotherm latticeGasIsotherm(std::span<const LatticeSite> sites, do
                                           double thermalEnergy, double heatOfLiquefaction,
                                           std::span<const std::vector<std::uint32_t>> neighbours = {});
 
+// Preserve grid Henry anchors beyond the range of a double. An absent anchor leaves the activity unchanged.
+export LatticeIsotherm latticeGasIsothermLogHenry(std::span<const LatticeSite> sites, std::optional<double> logHenry,
+                                                  double thermalEnergy, double heatOfLiquefaction,
+                                                  std::span<const std::vector<std::uint32_t>> neighbours = {});
+
 // Contact-sheet and filament packing turned into lattice sites. A 1-D file packs L / v_L^{1/3}, a 2-D
 // midplane area / 16.2, a blob (no mesh) dV / v_L. When a sheet is present the filament's energy is the
 // sheet's, so a deep core cannot steal the Henry match.

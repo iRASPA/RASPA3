@@ -35,8 +35,9 @@ struct Key {
     // Neighbor PCG captures three extra device addresses. Default entries
     // are null when using the molecular block preconditioner alone.
     std::array<const void*,19> buffers;
+    bool firstPME{};
     bool operator==(const Key& other) const {
-        return n==other.n && split==other.split && self==other.self && tolerance==other.tolerance &&
+        return firstPME==other.firstPME && n==other.n && split==other.split && self==other.self && tolerance==other.tolerance &&
                reciprocalGeneration==other.reciprocalGeneration && buffers==other.buffers;
     }
 };
@@ -78,7 +79,7 @@ public:
     bool prepare(const Key& key, Operator& reciprocal, Queue queue) {
         if(haveKey_ && key==key_) return exec_!=nullptr;
         if(exec_){full_electrostatics::checkCuda(cudaGraphExecDestroy(exec_),"release PCG graph");exec_=nullptr;}
-        haveKey_=true;key_=key;
+        haveKey_=false;
         if(!stream_){
             const auto status=cudaStreamCreateWithFlags(&stream_,cudaStreamNonBlocking);
             if(status!=cudaSuccess){fallback(status);return false;}
@@ -95,11 +96,17 @@ public:
             reciprocal.setPlanStream(stream_);
             status=cudaStreamBeginCapture(stream_,cudaStreamCaptureModeThreadLocal);
             if(status==cudaSuccess) {
+                key_=key;
+                haveKey_=true;
                 try {queue(stream_);}
                 catch (...) {
                     const auto ended=cudaStreamEndCapture(stream_,&graph);
                     if(graph){cudaGraphDestroy(graph);graph=nullptr;}
-                    if(ended==cudaSuccess || ended==cudaErrorStreamCaptureInvalidated) status=cudaErrorStreamCaptureUnsupported;
+                    if(ended==cudaSuccess || ended==cudaErrorStreamCaptureInvalidated ||
+                       ended==cudaErrorStreamCaptureUnjoined) {
+                        cudaGetLastError();
+                        status=cudaErrorStreamCaptureUnsupported;
+                    }
                     else {full_electrostatics::checkCuda(ended,"unwind PCG capture");}
                 }
                 if(status==cudaSuccess)status=cudaStreamEndCapture(stream_,&graph);

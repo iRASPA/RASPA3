@@ -105,9 +105,11 @@ void ApolloniusAccessibleVolume::run(const PairInteractions& interactions, const
       // the sample the accessible one could come out the larger of the two. So the sample's proportion is
       // applied to the measured void.
       const double sampledVoid = accessibleVolumeFraction + inaccessibleVolumeFraction;
-      const double accessibleShare = (sampledVoid > 0.0) ? accessibleVolumeFraction / sampledVoid : 0.0;
+      // With no sampled void, use the graph to decide whether any channel exists.
+      const bool hasChannel = std::ranges::contains(classifier.accessibility.nodeAccessible, 1);
+      const double accessibleShare = sampledVoid > 0.0 ? accessibleVolumeFraction / sampledVoid : (hasChannel ? 1.0 : 0.0);
       accessibleVolume = accessibleShare * voidVolume;
-      inaccessibleVolume = (sampledVoid > 0.0) ? voidVolume - accessibleVolume : 0.0;
+      inaccessibleVolume = voidVolume - accessibleVolume;
       accessibleVolumeFraction = accessibleVolume / volume;
       inaccessibleVolumeFraction = inaccessibleVolume / volume;
     }

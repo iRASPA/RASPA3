@@ -350,21 +350,22 @@ std::tuple<double, std::array<double3, 3>, double3x3> BondBendPotential::potenti
         // p_1 = 180 degrees: U = p_0 t^2 / 8 exp(..), dU/dtheta = p_0 t / 4 exp(..), smooth through the straight
         // angle t = 0, where the general form below is 0/0 = NaN
         pterm = (parameters[0] / 8.0) * (theta - std::numbers::pi) * (theta - std::numbers::pi) * exp_term;
-        gamma = ((parameters[0] / 4.0) * (theta - std::numbers::pi) * exp_term) / sin_theta;
+        gamma = (parameters[0] / 4.0) * exp_term *
+                (sin_true > 0.0 ? (theta - std::numbers::pi) / sin_true : -1.0);
         gamsa = pterm / parameters[2];
         gamsc = pterm / parameters[3];
         break;
       }
-      if ((theta - std::numbers::pi) == 0.0)
+      if (std::abs(theta - std::numbers::pi) < 1.0e-8)
       {
-        // p_1 != 180 degrees at the straight angle itself: the wall of the form is infinite there and has no
-        // direction; the energy of 'calculateEnergy' there (very large, held off the division by zero) but no
-        // force, instead of infinity times a zero (NaN)
-        temp = (parameters[1] - std::numbers::pi) * (parameters[1] - std::numbers::pi);
-        pterm = (parameters[0] / (8.0 * 1.0e-16)) * temp * temp * exp_term;
-        gamma = 0.0;
-        gamsa = 0.0;
-        gamsc = 0.0;
+        // Differentiate the same capped denominator used by calculateEnergy.
+        const double t = theta - std::numbers::pi;
+        temp = std::pow(parameters[1] - std::numbers::pi, 2) - t * t;
+        pterm = parameters[0] * temp * temp * exp_term / (8.0e-16);
+        const double ratio = sin_true > 0.0 ? t / sin_true : -1.0;
+        gamma = -parameters[0] * temp * ratio * exp_term / 2.0e-16;
+        gamsa = pterm / parameters[2];
+        gamsc = pterm / parameters[3];
         break;
       }
       temp = (parameters[1] - std::numbers::pi) * (parameters[1] - std::numbers::pi) -

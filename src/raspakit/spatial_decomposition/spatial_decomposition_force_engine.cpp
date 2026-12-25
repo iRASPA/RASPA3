@@ -557,7 +557,7 @@ void SpatialDecompositionForceEngine::prepareMobileLayout(const System& physical
     throw std::runtime_error(
         "[Spatial decomposition]: mobile frameworks require resident dynamics without polymer links");
   physical.requireSupportedFrameworkDynamicsConstraints();
-  if (!fw.bondedPartnersAreNearestImages(physical.simulationBox))
+  if (!fw.bondedPartnersAreNearestImages(physical.simulationBox, physical.spanOfFrameworkAtoms()))
     throw std::runtime_error(
         "[Spatial decomposition]: mobile frameworks require "
         "minimum-image framework interactions");

@@ -245,17 +245,8 @@ TEST(energy_single_site_routes, pockets_handed_over_without_an_energy_are_blocke
     blocked.run(probeAndAtom(), framework, "X", 80, 500, 300.0, spheres);
     std::filesystem::remove(framework.name + ".energy.vf.cpu.txt");
 
-    // The usual ramp is a thousand kelvin to the Ångström, so at this temperature a point keeps a weight of
-    // exp(-depth / skin) with a skin of three tenths of an Ångström, and what the sphere takes out of the
-    // average is its volume less the integral of that over it.
-    const double skin = 300.0 / blockedEnergyPerAngstromInKelvin;
-    const double radius = corner.radius;
-    const double kept = 4.0 * std::numbers::pi *
-                        (skin * radius * radius - 2.0 * skin * skin * radius +
-                         2.0 * skin * skin * skin * (1.0 - std::exp(-radius / skin))) /
-                        (edge * edge * edge);
-    ASSERT_GT(share - kept, 0.15);
-    EXPECT_NEAR(open.boltzmannAverage - blocked.boltzmannAverage, share - kept, 0.02);
+    // Every insertion inside the sphere contributes zero, including those near its surface.
+    EXPECT_NEAR(open.boltzmannAverage - blocked.boltzmannAverage, share, 0.02);
   }
 
   OpenCL::initialize();
@@ -274,7 +265,7 @@ TEST(energy_single_site_routes, pockets_handed_over_without_an_energy_are_blocke
     asUsual.run(probeAndAtom(), framework, "X", gridSize, 300.0, spheres, usualRamp, usualCeiling);
     std::filesystem::remove(framework.name + ".energy.vf.gpu.txt");
 
-    // most of the pocket's share of the cell, the rest being the skin of it that still has some weight
+    // Both default and explicitly configured masks exclude the full pocket.
     EXPECT_DOUBLE_EQ(byDefault.voidFraction, asUsual.voidFraction);
     EXPECT_LT(byDefault.voidFraction, open.voidFraction - 0.5 * sphereShareOfCell());
   }

@@ -42,9 +42,10 @@ export inline constexpr double blockedEnergyPerAngstromInKelvin = 1000.0;
 export double blockingSphereDistance(double3 fractional, const UnitCell &unitCell,
                                      std::span<const BlockingSphere> spheres);
 
+// A zero slope applies hard exclusion at the ceiling. Positive slopes smooth an isosurface.
 export void applyBlockingSpheresToEnergy(std::span<float> energy, uint3 gridSize, const UnitCell &unitCell,
                                          std::span<const BlockingSphere> spheres, double energyPerAngstrom,
-                                         double ceiling);
+                                         double ceiling, double isoValue = 0.0);
 
 // The spheres the exact surface-area route writes for this probe, measured where it can and sampled where
 // it cannot. Empty when the probe is not in the force field or the structure has no inaccessible cages.
@@ -54,4 +55,4 @@ export std::vector<BlockingSphere> analysisBlockingSpheres(const PairInteraction
 // The same backend, with the spheres written onto every energy field it returns. An empty list of spheres
 // is a no-op, so a caller that has already decided not to block can still hand the result of this down.
 export EnergyBackend withBlockedPockets(EnergyBackend backend, std::span<const BlockingSphere> spheres,
-                                        double energyPerAngstrom, double ceiling);
+                                        double energyPerAngstrom, double ceiling, double isoValue = 0.0);

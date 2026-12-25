@@ -6136,7 +6136,7 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
 
       // the step sizes are tuned while the system equilibrates only: an adaptive kernel during production
       // makes the chain depend on its history and breaks detailed balance
-      if (stage != SimulationStage::Production && cycle % optimizeMCMovesEvery == 0uz)
+      if (stage != SimulationStage::Production && (cycle + 1uz) % optimizeMCMovesEvery == 0uz)
       {
         system.optimizeMCMoves();
       }

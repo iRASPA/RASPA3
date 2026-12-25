@@ -80,8 +80,8 @@ export std::vector<BlockingSphere> hybridBlockedBalls(const PoreAccessibility& p
 // nearest reachable position: every point inside is further than the probe's radius from anywhere the probe
 // can be, so nothing the probe touches is blocked whatever the sphere swallows.
 //
-// The nearest reachable position is looked for on shells about the peak, so the radius is that of the
-// structure to within the spacing of the shells, which is held off it.
+// The distance to the nearest channel-facing patch bounds the radius. The channel graph's free
+// balls and passages give an independent limit for narrow channels.
 export std::vector<BlockingSphere> untouchedRoomSpheres(const PoreAccessibility& probeAccessibility,
                                                         const PoreAccessibility& bare, double probeRadius);
 

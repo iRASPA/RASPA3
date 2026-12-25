@@ -568,7 +568,7 @@ RunningEnergy Interactions::fractionalInsertionPolarization(System& system,
     {
       computeFrameworkMoleculeElectricFieldDifference(ff, system.simulationBox, system.spanOfFrameworkAtoms(),
                                                        field, {}, trial, {});
-      if (!ff.useEwaldGuestPolarization)
+      if (!ff.useEwaldGuestPolarization && ff.useCharge && ff.usesEwaldFourier())
         addEwaldFieldFromSums(ff, system.simulationBox, trial, field, system.frameworkFieldEik(), {});
     }
     if (inter)

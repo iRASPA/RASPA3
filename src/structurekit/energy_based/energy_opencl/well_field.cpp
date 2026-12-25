@@ -1188,8 +1188,11 @@ __kernel void WellField(__global float *energyOut,
             {
               float4 t = ds + (float4)((float)(a), (float)(b), (float)(c), 0.0f);
               float4 dr = cartesianOf(t, cellRow0, cellRow1, cellRow2);
-              float r = sqrt(fmax(dot(dr, dr), 1.0e-16f));
-              if(!(r > 1.0e-6f)) continue;
+              float far = fmax(fmax(fabs(t.x) * widths.x, fabs(t.y) * widths.y), fabs(t.z) * widths.z);
+              if(far > longestCutOff + extraReach) continue;
+              float rr = dot(dr, dr);
+              if(!(rr < cutOffSquared && rr > 1.0e-12f)) continue;
+              float r = sqrt(rr);
               float weighted = r - contactForSite[iatom];
               if(weighted - bestClearance > 6.0f * softminTau) continue;
               float w = exp(-(weighted - bestClearance) / softminTau);
@@ -1483,8 +1486,11 @@ __kernel void RefineWellVertices(__global float4 *corners,
           {
             float4 t = ds + (float4)((float)(a), (float)(b), (float)(c), 0.0f);
             float4 dr = cartesianOf(t, cellRow0, cellRow1, cellRow2);
-            float r = sqrt(fmax(dot(dr, dr), 1.0e-16f));
-            if(!(r > 1.0e-6f)) continue;
+            float far = fmax(fmax(fabs(t.x) * widths.x, fabs(t.y) * widths.y), fabs(t.z) * widths.z);
+            if(far > longestCutOff + extraReach) continue;
+            float rr = dot(dr, dr);
+            if(!(rr < cutOffSquared && rr > 1.0e-12f)) continue;
+            float r = sqrt(rr);
             float weighted = r - contactForSite[iatom];
             if(weighted - nearest > 6.0f * softminTau) continue;
             float w = exp(-(weighted - nearest) / softminTau);

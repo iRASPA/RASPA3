@@ -316,7 +316,6 @@ export class DeviceStep
 
   std::optional<std::size_t> fixedFrameworkSites{};
   bool frameworkInSpectrum{};
-  std::vector<std::uint32_t> fixedGroupIds{};
   std::size_t frameworkStart{}, pairStride{DeviceKernelLayout::pairPartials};
   // kernels and device buffers of the pair step
   DeviceKernel samplePairKernel{}, reduceSampleKernel{}, reduceForceKernel{};

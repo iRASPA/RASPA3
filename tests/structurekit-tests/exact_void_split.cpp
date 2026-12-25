@@ -676,6 +676,24 @@ TEST(exact_void_split, by_components_a_winding_surface_still_closes)
 }
 
 
+TEST(exact_void_split, a_percolating_surface_limits_blocking_even_if_the_graph_misses_the_channel)
+{
+  const UnitCell box(12.0, 12.0, 12.0);
+  auto geometry = cageGeometry(box, {double3(2.0, 6.0, 6.0), double3(6.0, 6.0, 6.0), double3(10.0, 6.0, 6.0)}, 2.4);
+  // Model a graph with a missed neck. The chain of overlapping spheres still wraps along x.
+  std::ranges::fill(geometry.nodeAccessible, 0);
+  const auto components = boundaryComponents(geometry);
+  ASSERT_EQ(components.numberOfComponents, 1uz);
+  ASSERT_TRUE(components.componentPercolates[0]);
+  const auto verdicts = boundaryComponentVerdicts(geometry, components);
+  ASSERT_TRUE(verdicts[0].decided);
+  ASSERT_FALSE(verdicts[0].accessible);
+  const std::array centres{double3(6.0, 10.0, 6.0)};
+  const auto distances = channelSurfaceDistances(geometry, centres);
+  ASSERT_EQ(distances.size(), 1uz);
+  EXPECT_NEAR(distances[0], 4.0 - 2.4, 1.e-10);
+}
+
 // Nothing sealed off: one surface, percolating, and no inaccessible volume at all.
 TEST(exact_void_split, by_components_an_open_structure_has_no_pockets)
 {

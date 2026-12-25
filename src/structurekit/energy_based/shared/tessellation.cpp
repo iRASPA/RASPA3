@@ -90,7 +90,7 @@ static void divideAmongAtoms(EnergyTessellation &tessellation, const Crystal &fr
     // (at the iso-value is void, as for the percolation and the surface: the middle of a pore wider than twice
     // the cutoff has an energy of exactly nought, which is the default iso-value, and was counted as solid)
     if (here <= isoValue) share.voidVolume += voxelVolume;
-    if (here < 0.0) share.bindingEnergy += here;
+    if (here < 0.0) share.bindingEnergy += here / static_cast<double>(numberOfVoxels);
     // (the deepest of the share's own points, also where none of them binds: it used to start from nought)
     share.deepestEnergy = (share.numberOfVoxels == 1) ? here : std::min(share.deepestEnergy, here);
   }

@@ -438,6 +438,7 @@ TEST(energy_nldft, trappe_site_attraction_mean_field_scales_as_site_count_square
 TEST(energy_nldft, henry_pressure_window_matches_wham_policy)
 {
   NLDFTOptions options;
+  options.nitrogenProbe = true;
   const double cellVolume = 1954.0;
   const double packing = cellVolume / nitrogenLiquidVolume;
   const double henryCoefficient = 236.0;  // /cell/Pa, TraPPE Widom scale
@@ -1215,4 +1216,15 @@ TEST(energy_nldft, dilute_reservoir_obeys_the_ideal_gas_limit_and_stops_at_satur
   nldftApplyHenryPressureWindow(options, 0.0, 1000.0, 0.1);
   EXPECT_DOUBLE_EQ(options.xHigh, 1.0);
   EXPECT_DOUBLE_EQ(options.xLow, 0.2);
+}
+
+TEST(energy_nldft, pressure_window_uses_liquid_reference_only_at_its_temperature)
+{
+  NLDFTOptions options;
+  options.nitrogenProbe = true;
+  options.temperature = 500.0;
+  EXPECT_FALSE(options.usesNitrogenReference());
+  EXPECT_NO_THROW(nldftApplyHenryPressureWindow(options, nitrogenSaturationPressure, 1000.0, 1.e5));
+  nldftApplyHenryPressureWindow(options, nitrogenSaturationPressure, 1000.0, 1.e5, 0.01);
+  EXPECT_NEAR(options.xLow, 1.e-7, 1.e-15);
 }

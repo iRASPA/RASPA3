@@ -82,6 +82,7 @@ struct PairEntry
   std::size_t i{}, j{};  ///< 1-based atom types, i <= j
   PairTerm term{};
   std::string tableKeyword{};
+  double cutOff{};
 };
 
 struct MoleculeGroup

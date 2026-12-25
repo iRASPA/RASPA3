@@ -15,13 +15,6 @@ import grid_connected_components;
 
 namespace
 {
-// The walk uphill is the structure's own, shared with the pore-spike check, so that the two agree on where
-// a maximal sphere sits and how large it is.
-std::pair<double3, double> walkUphill(const BruteForceStructure &structure, double3 from, double startingStep)
-{
-  return structure.walkUphill(from, startingStep);
-}
-
 // Union-find over voxels carrying the lattice translation to the root, so that a second route back to a
 // voxel already reached shows up as the vector the piece repeats under.
 struct PeriodicUnionFind
@@ -123,7 +116,7 @@ BruteForceDiameters BruteForceDiameters::compute(const BruteForceStructure &stru
   // first.
   constexpr std::size_t mostStarts = 64;
   const double firstStep = std::max({voxels.spacing.x, voxels.spacing.y, voxels.spacing.z});
-  auto bestOfTheWalksFrom = [&](std::vector<std::size_t> &ranked) -> std::pair<double3, double>
+  auto bestOfTheWalksFrom = [&](std::vector<std::size_t> &ranked, double minimumClearance = -1.0) -> std::pair<double3, double>
   {
     const std::size_t starts = std::min<std::size_t>(mostStarts, ranked.size());
     std::partial_sort(ranked.begin(), ranked.begin() + static_cast<std::ptrdiff_t>(starts), ranked.end(),
@@ -141,7 +134,7 @@ BruteForceDiameters BruteForceDiameters::compute(const BruteForceStructure &stru
                  [&](std::size_t worker, std::size_t index)
                  {
                    auto [position, clearance] =
-                       walkUphill(structure, voxels.centre(structure, ranked[index]), firstStep);
+                       structure.walkUphill(voxels.centre(structure, ranked[index]), firstStep, minimumClearance);
 
                    if (clearance > bestClearanceOfWorker[worker])
                    {
@@ -345,7 +338,7 @@ BruteForceDiameters BruteForceDiameters::compute(const BruteForceStructure &stru
     }
     if (onThePath.empty()) onThePath.push_back(hops[way.closedAt].from);
 
-    auto [position, clearance] = bestOfTheWalksFrom(onThePath);
+    auto [position, clearance] = bestOfTheWalksFrom(onThePath, width);
 
     self.includedAlongFreePathDiameter = 2.0 * clearance;
     self.includedAlongFreePathCentre = position;

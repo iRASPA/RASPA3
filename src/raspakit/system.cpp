@@ -3739,7 +3739,7 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
     archive >> s.writeEnergyLog;
     archive >> s.computeZeroLoadingHeatOfAdsorption;
   }
-  s.readMBXArchive(archive, versionNumber >= 3, forMinimization);
+  s.readMBXArchive(archive, versionNumber, forMinimization);
   // The cell lists describe the atoms they were built from, and are current by their count, cut-off and box alone: a
   // system read into one that was in use (with as many atoms in the same box) kept the list of its old positions
   s.invalidateCellList();

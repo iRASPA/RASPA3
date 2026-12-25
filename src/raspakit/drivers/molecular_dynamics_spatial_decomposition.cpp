@@ -566,6 +566,7 @@ MolecularDynamicsSpatialDecomposition::MolecularDynamicsSpatialDecomposition(Inp
       numberOfInitializationCycles(reader.numberOfInitializationCycles),
       numberOfEquilibrationCycles(reader.numberOfEquilibrationCycles),
       printEvery(std::max(1uz, reader.printEvery)),
+      writeRestartEvery(reader.writeRestartEvery),
       writeBinaryRestartEvery(reader.writeBinaryRestartEvery),
       rescaleWangLandauEvery(std::max(1uz, reader.rescaleWangLandauEvery)),
       optimizeMCMovesEvery(std::max(1uz, reader.optimizeMCMovesEvery)),
@@ -653,7 +654,8 @@ void MolecularDynamicsSpatialDecomposition::checkpointIfDue(std::size_t cycle)
   const bool periodic =
       writeBinaryRestartEvery != 0uz && (cycle + 1uz) % writeBinaryRestartEvery == 0uz && outputToFiles;
   const bool stop = GracefulShutdown::requested();
-  if (!periodic && !stop) return;
+  const bool coordinates = outputToFiles && writeRestartEvery && (cycle + 1uz) % writeRestartEvery == 0uz;
+  if (!periodic && !stop && !coordinates) return;
 
   // a graceful stop (or a writeBinaryRestartEvery that is not a multiple of printEvery) can fall between
   // host downloads; the archive must see the current device positions
@@ -664,7 +666,9 @@ void MolecularDynamicsSpatialDecomposition::checkpointIfDue(std::size_t cycle)
       refreshHostState(system_id, production, true);
   }
 
-  writeCheckpoint();
+  if (coordinates)
+    for (std::size_t id = 0; id < systems.size(); ++id) systems[id].writeRestartFile(id);
+  if (periodic || stop) writeCheckpoint();
   if (stop)
   {
     for (std::ofstream& outputStream : streams) std::flush(outputStream);
@@ -941,7 +945,7 @@ void MolecularDynamicsSpatialDecomposition::preInitialize()
       }
     }
 
-    if (currentCycle % optimizeMCMovesEvery == 0uz)
+    if ((currentCycle + 1uz) % optimizeMCMovesEvery == 0uz)
     {
       for (System& system : systems)
       {
@@ -1019,7 +1023,7 @@ void MolecularDynamicsSpatialDecomposition::initialize()
       }
     }
 
-    if (currentCycle % optimizeMCMovesEvery == 0uz)
+    if ((currentCycle + 1uz) % optimizeMCMovesEvery == 0uz)
     {
       for (System& system : systems)
       {
@@ -1106,7 +1110,9 @@ void MolecularDynamicsSpatialDecomposition::ensureEngines()
   {
     engines.emplace_back(engineSettings);
     engines.back().initialize(systems[system_id], &meshReferenceBoxes[system_id]);
+    const auto savedEnergy = systems[system_id].runningEnergies;
     recomputeGradients(system_id);
+    systems[system_id].runningEnergies = savedEnergy;
 
     if (outputToFiles && system_id < streams.size())
     {
@@ -1374,7 +1380,7 @@ void MolecularDynamicsSpatialDecomposition::equilibrate()
       }
     }
 
-    if (currentCycle % optimizeMCMovesEvery == 0uz)
+    if ((currentCycle + 1uz) % optimizeMCMovesEvery == 0uz)
     {
       for (System& system : systems)
       {
@@ -1411,6 +1417,8 @@ void MolecularDynamicsSpatialDecomposition::production()
         "up the velocities and the thermostat and barostat masses\n");
   }
   simulationStage = SimulationStage::Production;
+  barostatPressureWindowSum.clear();
+  barostatPressureWindowCount.clear();
 
   for (System& system : systems)
   {

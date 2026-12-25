@@ -424,6 +424,8 @@ TEST(latent_api_fixes, cbmc_seed_step_leaves_its_constant_internal_terms_out_of_
   step.kind = CBMC::GrowStep::Kind::PlaceSeedFragment;
   step.nextBeads = {0, 1};
   step.intra.ureyBradleys.push_back(UreyBradleyPotential({0, 1}, UreyBradleyType::Harmonic, {1000.0, 1.5}));
+  EXPECT_LT(CBMC::unsampledInternalLogFactor(1.0, step, atoms), 0.0);
+  step.rigidBody = true;
   EXPECT_EQ(CBMC::unsampledInternalLogFactor(1.0, step, atoms), 0.0);
   step.kind = CBMC::GrowStep::Kind::AttachFragment;
   step.rigidBody = true;

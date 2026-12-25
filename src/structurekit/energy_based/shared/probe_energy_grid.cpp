@@ -64,7 +64,7 @@ void ProbeEnergyGrid::writeTessellation(const Crystal &framework) const
     // Only where the probe is actually held, since a point buried in a wall sits at the ceiling and would
     // otherwise swamp every real number in the column.
     const double here = static_cast<double>(this->energy[v]);
-    if (here < 0.0) energyPerAtom[static_cast<std::size_t>(atom)] += here;
+    if (here < 0.0) energyPerAtom[static_cast<std::size_t>(atom)] += here / static_cast<double>(this->numberOfVoxels());
   }
 
   std::ofstream myfile;
@@ -96,7 +96,7 @@ void ProbeEnergyGrid::writeTessellation(const Crystal &framework) const
   std::print(myfile, "# column 2: grid points it pulls hardest on\n");
   std::print(myfile, "# column 3: the volume that comes to [Å³]\n");
   std::print(myfile, "# column 4: as a fraction of the cell\n");
-  std::print(myfile, "# column 5: the binding energy it accounts for, summed over its own points [K]\n");
+  std::print(myfile, "# column 5: the binding energy it accounts for, averaged over the cell [K]\n");
   std::print(myfile, "#   atom    points   volume [Å³]     fraction     binding [K]\n");
   for (std::size_t atom = 0; atom < voxelsPerAtom.size(); ++atom)
   {

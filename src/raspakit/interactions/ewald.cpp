@@ -129,6 +129,7 @@ struct ReciprocalPrefactors
   double3x3 inverseCell{};
   double volume{0.0};
   double alpha{0.0};
+  double coulombFactor{0.0};
   int3 numberOfWaveVectors{};
   double reciprocalCutOffSquared{0.0};
   std::size_t reciprocalIntegerCutOffSquared{0};
@@ -138,7 +139,7 @@ struct ReciprocalPrefactors
 
   [[nodiscard]] bool matches(const ForceField& forceField, const SimulationBox& simulationBox) const
   {
-    return used && simulationBox.inverseCell == inverseCell && simulationBox.volume == volume &&
+    return used && coulombFactor == Units::CoulombicConversionFactor && simulationBox.inverseCell == inverseCell && simulationBox.volume == volume &&
            forceField.EwaldAlpha == alpha && forceField.numberOfWaveVectors == numberOfWaveVectors &&
            forceField.reciprocalCutOffSquared == reciprocalCutOffSquared &&
            forceField.reciprocalIntegerCutOffSquared == reciprocalIntegerCutOffSquared;
@@ -150,6 +151,7 @@ struct ReciprocalPrefactors
     inverseCell = simulationBox.inverseCell;
     volume = simulationBox.volume;
     alpha = forceField.EwaldAlpha;
+    coulombFactor = Units::CoulombicConversionFactor;
     numberOfWaveVectors = forceField.numberOfWaveVectors;
     reciprocalCutOffSquared = forceField.reciprocalCutOffSquared;
     reciprocalIntegerCutOffSquared = forceField.reciprocalIntegerCutOffSquared;

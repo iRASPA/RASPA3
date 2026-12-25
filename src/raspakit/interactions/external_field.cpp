@@ -97,6 +97,7 @@ ExternalFieldValue externalFieldValue(const ForceField& forceField, const Simula
     case ForceField::PotentialEnergySurfaceType::GridFile:
       // A field read from file is only available through the interpolation grid (checked by the force-field
       // reader: 'GridFile' requires 'UseExternalFieldGrid').
+      if (externalFieldInterpolationGrid) value.inside = false;
       break;
     case ForceField::PotentialEnergySurfaceType::CylinderX:
       value.inside = insideCylinder(wrappedA, simulationBox.cell * double3{0.0, 0.5, 0.5},

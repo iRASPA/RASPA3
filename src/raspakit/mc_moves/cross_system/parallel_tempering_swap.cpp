@@ -708,22 +708,19 @@ std::optional<double> MC_Moves::ParallelTemperingLogAcceptance(const System& sys
   {
     return std::nullopt;
   }
+  if (!compatibleMobileTopology(systemA, systemB)) return std::nullopt;
   if (systemA.beta != systemB.beta)
   {
     for (std::size_t componentId = 0; componentId < systemA.components.size(); ++componentId)
     {
       const Component& componentA = systemA.components[componentId];
-      if (!isFlexibleOpenComponent(componentA)) continue;
+      if (!isFlexibleOpenComponent(componentA) && !isFlexibleOpenComponent(systemB.components[componentId])) continue;
       if (componentId >= systemB.components.size() || !componentA.logInsertionNormalization.has_value() ||
           !systemB.components[componentId].logInsertionNormalization.has_value())
       {
         return std::nullopt;
       }
     }
-  }
-  if (!compatibleMobileTopology(systemA, systemB))
-  {
-    return std::nullopt;
   }
 
   // Symmetric exchange of configurations X_A ↔ X_B between ensembles (β_A, f_A) and (β_B, f_B).

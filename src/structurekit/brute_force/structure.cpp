@@ -53,7 +53,7 @@ void BruteForceStructure::prepare()
   // oblique cell, and from there the contact reaches on by the two radii. That is not limited the way the search for
   // the nearest atom is. A cell thin along one axis has an image in contact every step along it for as far as the
   // radii reach, and it can have plenty of void around all of them.
-  const double contact = 2.0 * this->maximumRadius;
+  const double contact = 2.0 * this->maximumRadius + this->spread;
 
   double3 widths = this->unitCell.perpendicularWidths();
   auto along = [&](double width)
@@ -103,10 +103,13 @@ void BruteForceStructure::prepare()
 // are tried as well, each with the sign that moves away from the atoms; along those the clearance rises until
 // the next atom joins in, and at a vertex, where four do, nothing rises and the walk is done. Deterministic,
 // so that two runs of the check agree with each other as well as with what they are checking.
-std::pair<double3, double> BruteForceStructure::walkUphill(const double3 &from, double startingStep) const
+std::pair<double3, double> BruteForceStructure::walkUphill(const double3 &from, double startingStep, double minimumSegmentClearance) const
 {
   double3 best = from;
   double bestClearance = this->clearance(best);
+  // A path width rounded to float can be just above the clearance at its starting point.
+  const double floor = std::min(minimumSegmentClearance, bestClearance) -
+                       1.0e-12 * std::max(1.0, std::abs(bestClearance));
   double step = startingStep;
 
   std::vector<double3> directions;
@@ -188,7 +191,8 @@ std::pair<double3, double> BruteForceStructure::walkUphill(const double3 &from, 
     {
       double3 trial = best + step * direction;
       double clearance = this->clearance(trial);
-      if (clearance > bestClearance)
+      if (clearance > bestClearance &&
+          (minimumSegmentClearance < 0.0 || segmentClearance(best, trial - best) >= floor))
       {
         bestClearance = clearance;
         best = trial;

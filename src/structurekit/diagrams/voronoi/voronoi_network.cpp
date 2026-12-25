@@ -163,7 +163,7 @@ std::vector<std::size_t> VoronoiNetwork::roomMaxima() const
   auto tolerance = [](double r) { return 1.0e-9 * std::max(1.0, r); };
   for (const auto& edge : edges)
   {
-    const double a = nodes[edge.from].maximalRadius, b = nodes[edge.to].maximalRadius;
+    const double a = nodes[edge.from].radius, b = nodes[edge.to].radius;
     const double peak = std::max(a, b);
     if (std::abs(a - b) > tolerance(peak) || edge.radius < peak - tolerance(peak)) continue;
     const auto i = root(edge.from), j = root(edge.to);
@@ -176,14 +176,21 @@ std::vector<std::size_t> VoronoiNetwork::roomMaxima() const
     for (const auto end : {edge.from, edge.to})
     {
       const auto other = end == edge.from ? edge.to : edge.from;
-      const double r = nodes[end].maximalRadius;
-      if (edge.radius >= r - tolerance(r) && nodes[other].maximalRadius > r + tolerance(r) &&
+      const double r = nodes[end].radius;
+      if (edge.radius >= r - tolerance(r) && nodes[other].radius > r + tolerance(r) &&
           root(end) != root(other)) rises[root(end)] = true;
     }
   }
   std::vector<std::size_t> rooms;
   for (std::size_t i = 0; i < nodes.size(); ++i)
-    if (parent[i] == i && !rises[i] && nodes[i].maximalRadius > 0.0) rooms.push_back(i);
+  {
+    if (parent[i] != i || rises[i] || nodes[i].maximalRadius <= 0.0) continue;
+    if (unitCell.volume > 0.0 && std::ranges::any_of(rooms, [&](std::size_t j)
+        {
+          return unitCell.shortestImage(nodes[i].maximalPosition - nodes[j].maximalPosition, nullptr).length() < 1.e-6;
+        })) continue;
+    rooms.push_back(i);
+  }
   return rooms;
 }
 

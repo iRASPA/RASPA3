@@ -356,11 +356,14 @@ TEST(DCTST_FREE_ENERGY, repeated_window_centers_keep_a_finite_bias)
   // the thermal speed is that of the samples on the dividing surface once there are enough of them
   const double cageSpeed = driver.beadThermalSpeed();
   EXPECT_GT(cageSpeed, 0.0);
-  driver.windowData[0].barrierSpeedSum = 250.0;
-  driver.windowData[0].barrierSpeedCount = 50.0;
+  driver.windowData[0].barrierSpeedSum[0] = 250.0;
+  driver.windowData[0].barrierSpeedCount[0] = 50.0;
   EXPECT_DOUBLE_EQ(driver.beadThermalSpeed(), cageSpeed);
-  driver.windowData[0].barrierSpeedCount = 125.0;
+  driver.windowData[0].barrierSpeedCount[0] = 125.0;
   EXPECT_DOUBLE_EQ(driver.beadThermalSpeed(), 2.0);
+  driver.windowData[0].barrierSpeedSum[1] = 100.0;
+  driver.windowData[0].barrierSpeedCount[1] = 25.0;
+  EXPECT_DOUBLE_EQ(driver.beadThermalSpeed(), 3.0);
 }
 
 // The cage occupancies are those of the tagged species: a cation in the cage was counted, and taken off its site

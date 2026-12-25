@@ -56,7 +56,8 @@ void MC_PoreSizeDistribution::run(const SampledStructure &structure, std::option
     if (!(delta_r > 0.0)) continue;
 
     // A size past the end of the range is drawn in no bin, and is at or above every one of them.
-    const double bin = largest_radius / delta_r;
+    const double range = delta_r * static_cast<double>(numberOfBins);
+    const double bin = largest_radius < range ? largest_radius / delta_r : static_cast<double>(numberOfBins);
     const std::size_t index = bin < static_cast<double>(numberOfBins) ? static_cast<std::size_t>(bin) : numberOfBins;
     if (index < numberOfBins) histogram[index]++;
     for (std::size_t k = 0; k <= index && k < numberOfBins; ++k)

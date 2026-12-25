@@ -5,6 +5,7 @@ module bend_potential;
 import std;
 
 import archive;
+import finite_value;
 import randomnumbers;
 import rejection_envelope;
 import double3;
@@ -268,8 +269,7 @@ static double sampleBendAngleRejection(const Potentials::PotentialTag &tag, Rand
     // an angle of zero density (an infinite energy) is never accepted, also not by a uniform draw of exactly zero,
     // whose logarithm would compare equal to the logarithm of that density
     const double logDensity = std::log(sinTheta) - beta * energy(theta);
-    if (!(logDensity > -std::numeric_limits<double>::max())) continue;
-    if (!(uniform > 0.0) || std::log(uniform) <= logDensity - logEnvelope) break;
+    if (isFiniteValue(logDensity) && uniform > 0.0 && std::log(uniform) <= logDensity - logEnvelope) break;
   }
   return theta;
 }

@@ -19,7 +19,7 @@ export class MBXRestart
 {
  public:
   /// 'inputSystems' are the systems of the input, before a driver takes them.
-  MBXRestart(std::span<const System> inputSystems, bool monteCarlo);
+  MBXRestart(std::span<const System> inputSystems, bool monteCarlo, bool singleBoxTMMC = false);
 
   /// Merge the options of the input into the systems of the restart.
   void apply(std::span<System> systems) const;
@@ -61,6 +61,7 @@ export class MBXRestart
 
   std::vector<InputOptions> inputs{};
   bool monteCarlo{};
+  bool allowDedicatedCO2MC{};
 };
 
 /// One record of what the MBX engines of the systems did (RASPA_MBX_CACHE_STATS=1), for the scripts that count the

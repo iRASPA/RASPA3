@@ -3754,7 +3754,7 @@ EXPAND_MODULE(MODULE_NAME)
           [](const PropertyMoleculeBackbone& p, std::size_t component)
           {
             checkSampledComponent(p, component, "persistence_length_from_fit");
-            return p.statistics(component, &PropertyMoleculeBackbone::persistenceLengthFromFit);
+            return p.statistics(component, &PropertyMoleculeBackbone::persistenceLengthFromFitEstimate);
           },
           nanobind::arg("component"),
           "The persistence length from the decay of the bond correlation, and its error [Angstrom].")
@@ -3763,7 +3763,7 @@ EXPAND_MODULE(MODULE_NAME)
           [](const PropertyMoleculeBackbone& p, std::size_t component)
           {
             checkSampledComponent(p, component, "flory_exponent");
-            return p.statistics(component, &PropertyMoleculeBackbone::floryExponent);
+            return p.statistics(component, &PropertyMoleculeBackbone::floryExponentEstimate);
           },
           nanobind::arg("component"), "The Flory exponent from the internal distances, and its error.")
       .def(

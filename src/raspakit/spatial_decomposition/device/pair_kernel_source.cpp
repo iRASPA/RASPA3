@@ -340,7 +340,7 @@ void buildList(GLOBAL const float4* RESTRICT buildPosition,
               const uint ai = atomI[a];
               // Unsigned offsets outside the fixed prefix fail the range test.
               const uint fi = ai - bp->firstFixed, fj = atomJ - bp->firstFixed;
-              if (fi < bp->fixedCount && fj < bp->fixedCount && exclusionPartner[fi] == exclusionPartner[fj]) continue;
+              if (fi < bp->fixedCount && fj < bp->fixedCount) continue;
               if (ai == atomJ || excludedFromList(ai, atomJ, true, exclusionStart, exclusionPartner)) continue;
             }
             else if (otherI[a] != 0u)

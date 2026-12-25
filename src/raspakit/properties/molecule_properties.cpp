@@ -224,6 +224,7 @@ void PropertyMoleculeProperties::sample(const std::vector<Component> &components
       {
         double3 dr_ab = molecule[bends[i].identifiers[0]].position - molecule[bends[i].identifiers[1]].position;
         double3 dr_cb = molecule[bends[i].identifiers[2]].position - molecule[bends[i].identifiers[1]].position;
+        if (!(dr_ab.length_squared() > 0.0 && dr_cb.length_squared() > 0.0)) continue;
         double cos_theta = double3::dot(dr_ab, dr_cb) / (dr_ab.length() * dr_cb.length());
         cos_theta = std::clamp(cos_theta, -1.0, 1.0);
         double theta = std::acos(cos_theta) * (180.0 / std::numbers::pi);
@@ -245,12 +246,15 @@ void PropertyMoleculeProperties::sample(const std::vector<Component> &components
         double3 posD = molecule[torsions[i].identifiers[3]].position;
 
         double3 Dab = posA - posB;
+        if (!((posC - posB).length_squared() > 0.0)) continue;
         double3 Dcb = (posC - posB).normalized();
         double3 Ddc = posD - posC;
 
         double dot_ab = double3::dot(Dab, Dcb);
         double dot_dc = double3::dot(Ddc, Dcb);
 
+        if (double3::cross(Dab, Dcb).length_squared() <= 1.e-24 * Dab.length_squared() ||
+            double3::cross(Ddc, Dcb).length_squared() <= 1.e-24 * Ddc.length_squared()) continue;
         double3 dr = (Dab - dot_ab * Dcb).normalized();
         double3 ds = (Ddc - dot_dc * Dcb).normalized();
 

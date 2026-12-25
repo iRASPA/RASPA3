@@ -618,7 +618,7 @@ template <Images Mode>
 
   // pairs are never this close between molecules; the clamp keeps the masked lanes (same molecule, padding)
   // finite
-  constexpr double minimumRR = 1.0e-4;
+  constexpr double minimumRR = 1.0e-20;
 
   double energyVDW = 0.0;
   double energyCharge = 0.0;
@@ -974,7 +974,7 @@ std::optional<RunningEnergy> evaluateKeptRecords(const ForceField& forceField, c
     const double tableRRMin = table.rrMin;
     const double tableMaximumPosition = static_cast<double>(table.value.size() >= 2 ? table.value.size() - 2 : 0);
     const double coulombFactor = Units::CoulombicConversionFactor;
-    constexpr double minimumRR = 1.0e-4;
+    constexpr double minimumRR = 1.0e-20;
     const bool chargedB = useCharge && chargeB != 0.0;
 
     Vec eVDW = Vec::zero();

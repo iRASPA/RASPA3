@@ -142,7 +142,7 @@ bool readExclusionOption(const nlohmann::basic_json<nlohmann::raspa_map>& data, 
 int3 periodicImageShift(const SimulationBox& box, const double3& positionA, const double3& positionB)
 {
   const double3 rawDisplacement = positionA - positionB;
-  const double3 wrappedDisplacement = box.applyPeriodicBoundaryConditions(rawDisplacement);
+  const double3 wrappedDisplacement = box.shortestImage(rawDisplacement, box.minimumImageRangeSquared());
   const double3 fractionalShift = box.inverseCell * (rawDisplacement - wrappedDisplacement);
   return int3(static_cast<int>(std::llround(fractionalShift.x)), static_cast<int>(std::llround(fractionalShift.y)),
               static_cast<int>(std::llround(fractionalShift.z)));
@@ -689,7 +689,7 @@ void Framework::computeGroupRigidProperties(const ForceField& forceField)
     const double3 first = atoms[group.atoms.front()].position;
     for (const std::size_t atom : group.atoms)
     {
-      atoms[atom].position = first + superCellBox.applyPeriodicBoundaryConditions(atoms[atom].position - first);
+      atoms[atom].position = first + superCellBox.shortestImage(atoms[atom].position - first);
     }
   }
 
@@ -822,13 +822,14 @@ void Framework::generateIntraMolecularPotentials(const ForceField& forceField)
     radii.push_back(PredefinedElements::predefinedElements.at(element)._covalentRadius);
   }
   FrameworkBins bins;
+  const double rangeSquared = superCellBox.minimumImageRangeSquared();
   if (!radii.empty())
     forEachFrameworkNeighbor(atoms, superCellBox, 2.0 * std::ranges::max(radii) + 0.56,
       [&](std::size_t i, std::size_t j)
       {
         const double cutoff = radii[i] + radii[j] + 0.56;
-        const double3 dr = superCellBox.applyPeriodicBoundaryConditions(atoms[i].position - atoms[j].position);
-        if (double3::dot(dr, dr) < cutoff * cutoff)
+        const double3 dr = atoms[i].position - atoms[j].position;
+        if (superCellBox.shortestImageDistanceSquared(dr, rangeSquared) < cutoff * cutoff)
         {
           connectivity[i, j] = true;
           connectivity[j, i] = true;
@@ -1144,7 +1145,7 @@ void Framework::regenerateVanDerWaalsImageList(const ForceField& forceField, con
   // whose half width is shorter than a bonded path that is another image: the bonded partner then got the full
   // pair interaction, and an image that is not bonded was left out (alpha-quartz in one unit cell: half a width of
   // 2.1 A against a 1-3 Si-Si distance of 3.1 A).
-  if (!bondedPartnersAreNearestImages(box))
+  if (!bondedPartnersAreNearestImages(box, currentAtoms))
   {
     throw std::runtime_error(std::format(
         "[Framework]: the cell of flexible framework '{}' is so narrow that the 1-3 or 1-4 partner of an atom along "
@@ -1339,7 +1340,7 @@ bool Framework::bondedPathsAreShorterThanHalfTheCell(const SimulationBox& box) c
   const double halfSmallestWidth = 0.5 * std::min({widths.x, widths.y, widths.z});
   const double halfSmallestWidthSquared = halfSmallestWidth * halfSmallestWidth;
   const auto bondVector = [&](std::size_t from, std::size_t to)
-  { return box.applyPeriodicBoundaryConditions(atoms[to].position - atoms[from].position); };
+  { return box.shortestImage(atoms[to].position - atoms[from].position, halfSmallestWidthSquared); };
   const auto isShort = [&](const double3& path) { return double3::dot(path, path) < halfSmallestWidthSquared; };
 
   std::vector<std::vector<std::size_t>> neighbors(atoms.size());
@@ -1375,11 +1376,14 @@ bool Framework::bondedPathsAreShorterThanHalfTheCell(const SimulationBox& box) c
   return true;
 }
 
-bool Framework::bondedPartnersAreNearestImages(const SimulationBox& box) const
+bool Framework::bondedPartnersAreNearestImages(const SimulationBox& box, std::span<const Atom> currentAtoms) const
 {
   if (connectivityTable.empty()) return true;
+  if (currentAtoms.empty()) currentAtoms = atoms;
+  if (currentAtoms.size() != atoms.size()) throw std::invalid_argument("Framework atom count mismatch");
+  const double rangeSquared = box.minimumImageRangeSquared();
   const auto bondVector = [&](std::size_t from, std::size_t to)
-  { return box.applyPeriodicBoundaryConditions(atoms[to].position - atoms[from].position); };
+  { return box.shortestImage(currentAtoms[to].position - currentAtoms[from].position, rangeSquared); };
   // the end of a path along the bonds against the nearest image of its last atom
   const auto isNearest = [&](std::size_t from, std::size_t to, const double3& path)
   {
