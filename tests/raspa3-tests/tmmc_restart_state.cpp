@@ -301,6 +301,8 @@ TEST(TMMC_SHARED_BIAS, rebalance_compares_samples_per_crossing_after_timeout)
   slow.crossings = 1;
   EXPECT_FALSE(driver.rebalanceWindows(0, 50000));
   slow.crossings = 0;
+  EXPECT_FALSE(driver.rebalanceWindows(0, 875000));  // Predicted time ratio exceeds 0.60.
+  EXPECT_FALSE(driver.rebalanceWindows(0, 950000));  // Fewer than three retry budgets left.
   ASSERT_TRUE(driver.rebalanceWindows(0, 50000));
   EXPECT_EQ(driver.systems[0].tmmc.maxMacrostate, 8uz);
   EXPECT_EQ(driver.systems[1].tmmc.minMacrostate, 6uz);
@@ -489,6 +491,42 @@ TEST(TMMC_RESTART_STATE, released_ceiling_repartitions_overpacked_windows_after_
   }
 }
 
+TEST(TMMC_SHARED_BIAS, dense_scout_can_defer_growth_but_cannot_certify_an_unsafe_wall)
+{
+  ParallelTMMCParameters p;
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.numberOfWindows = 1;
+  p.numberOfEquilibrationCycles = 1000000;
+  ParallelTMMC d(makeSystem(Move::Types::SwapCBMC, 5), {300.0}, p);
+  d.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  d.adaptiveCeiling = d.ceilingFinalized = true;
+  d.ceilingFloor = 20;
+  d.ceilingLimit = 28;
+  auto& scout = d.nitrogenBETFillingCeiling.emplace();
+  scout.saturationPressure = d.referencePressure;
+  auto& system = d.systems.front();
+  auto& component = system.components.front();
+  component.crossSection = 16.2;
+  component.liquidVolume = 57.7;
+  component.saturationPressure = d.referencePressure;
+  d.windowTravelTests.resize(1);
+  auto& test = d.windowTravelTests.front();
+  test.passed = test.biasHeld = test.pooledBias = true;
+  // Artificially flat counts predict a high edge. An independent gas
+  // scout in the empty box at 10 kPa relaxes far below N=20.
+  for (auto cycle : {5000uz, 10000uz, 15000uz})
+  {
+    std::ranges::fill(system.tmmc.cmatrix, double3(100, 100, 100) * static_cast<double>(cycle / 5000uz));
+    d.refineCeiling(cycle);
+  }
+  EXPECT_TRUE(d.denseScoutDone);
+  EXPECT_EQ(d.maxMacrostate, 20uz);
+  EXPECT_GT(d.lastCeilingProbability, 1.e-4);
+  EXPECT_EQ(d.unsafeCeilingChecks, 0uz);
+  EXPECT_FALSE(d.equilibrationHasConverged());
+  EXPECT_EQ(d.outputJson["output"]["tmmc"]["ceilingSafetyChecks"].back().at("growthDeferredByScout"), true);
+}
+
 TEST(TMMC_SHARED_BIAS, hybrid_ceiling_requires_reliable_tail_and_can_reverse_an_extension)
 {
   ParallelTMMCParameters p;
@@ -527,6 +565,23 @@ TEST(TMMC_SHARED_BIAS, hybrid_ceiling_requires_reliable_tail_and_can_reverse_an_
   sample(22000, 100);
   EXPECT_EQ(driver.unsafeCeilingChecks, 0uz);
   test.stableIntervals = 1;
+  // An interior tail hop has high Kish support but little total mass.
+  test.maxUp.assign(21, 0.01);
+  test.maxDown.assign(21, 1.0);
+  auto& rows = driver.systems.front().tmmc.cmatrix;
+  for (auto cycle : {23000uz, 24000uz})
+  {
+    std::ranges::fill(rows, double3(100, 100, 100) * static_cast<double>(cycle / 1000uz));
+    rows[18].z = 8.0;
+    rows[18].y += rows[18].x - 8.0;
+    driver.refineCeiling(cycle);
+    const auto& check = driver.outputJson["output"]["tmmc"]["ceilingSafetyChecks"].back();
+    EXPECT_GE(check.at("tailSupport").get<double>(), 16.0);
+    EXPECT_EQ(check.at("minimumTailMass"), 8.0);
+    EXPECT_EQ(driver.unsafeCeilingChecks, 0uz);
+  }
+  test.maxUp.clear();
+  test.maxDown.clear();
   sample(25000, 100);
   sample(30000, 100);
   EXPECT_EQ(driver.unsafeCeilingChecks, 2uz);
@@ -544,6 +599,12 @@ TEST(TMMC_SHARED_BIAS, hybrid_ceiling_requires_reliable_tail_and_can_reverse_an_
   driver.resizeCeiling(24, 50000);
   EXPECT_EQ(driver.ceilingFloor, 24uz);
 
+  test.refining = true;
+  test.stableIntervals = 1;
+  for (auto cycle : {880000uz, 885000uz, 890000uz}) sample(cycle, 100);
+  EXPECT_EQ(driver.maxMacrostate, 24uz);
+  EXPECT_FALSE(driver.equilibrationHasConverged());
+  EXPECT_EQ(driver.unsafeCeilingChecks, 0uz);
   // A direct call past the budget must not wrap the remaining cycle count.
   test.refining = true;
   test.stableIntervals = 1;
@@ -2681,6 +2742,107 @@ TEST(TMMC_HYBRID, blocked_lambda_link_recovers_independently_of_other_links_acro
   EXPECT_FALSE(test.biasHeld);
   roundTrip(resumed, driver, "tmmc_repaired_lambda");
   EXPECT_EQ(driver.windowTravelTests.front(), test);
+}
+
+TEST(TMMC_HYBRID, zero_crossing_extension_requires_consistent_supported_local_slopes)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 1;
+  p.numberOfEquilibrationCycles = 1000000;
+  p.automaticWindows = p.automaticEquilibration = p.localFugacityRefinement = true;
+  ParallelTMMC d(makeSystem(Move::Types::SwapCBCFCMC), {300.0}, p);
+  d.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  d.windowTravelTests.resize(1);
+  d.walkerJsons.resize(1);
+  auto& test = d.windowTravelTests.front();
+  auto& m = d.systems.front().tmmc;
+  m.minMacrostate = 16;
+  m.initialize();
+  m.lambdaAttempts.assign(m.cmatrix.size(), double3(500, 0, 500));
+  m.localCMatrix.assign(m.cmatrix.size(), double3(100, 200, 200));
+  m.localFugacityRatio.assign(m.cmatrix.size() + 1uz, 2.0);
+  test.refining = test.pooledBias = test.biasHeld = true;
+  test.heldSamples = 10000;
+  test.testCycles = 20000;
+  test.cycles = test.testCycles - 1uz;
+  // A small residual on every link accumulates into a real barrier.
+  for (auto j = 0uz; j < m.bias.size(); ++j) m.bias[j] = 0.05 * static_cast<double>(j);
+  d.updateSharedBias(100000);
+  EXPECT_EQ(test.testCycles, 20000uz);
+  std::ranges::fill(m.bias, -3.0);
+  m.localCMatrix[3].z = 0;
+  d.updateSharedBias(100001);
+  EXPECT_EQ(test.testCycles, 20000uz);
+  m.localCMatrix[3].z = 200;
+  d.updateSharedBias(100002);
+  EXPECT_EQ(test.testCycles, 80000uz);
+  EXPECT_TRUE(test.biasHeld);
+  EXPECT_EQ(test.heldSamples, 10000uz);
+  EXPECT_EQ(m.bias.back(), -3.0);
+  EXPECT_EQ(m.localCMatrix[3].z, 200);
+  EXPECT_EQ(m.localFugacityRatio[4], 2.0);
+  test.cycles = 79999;
+  d.updateSharedBias(160002);
+  EXPECT_EQ(test.testCycles, 80000uz);
+}
+
+TEST(TMMC_SHARED_BIAS, dense_growth_and_timeouts_can_reach_a_distant_donor)
+{
+  for (bool growth : {true, false})
+  {
+    SCOPED_TRACE(growth);
+    ParallelTMMCParameters p;
+    p.numberOfWindows = 4;
+    p.automaticWindows = p.automaticEquilibration = p.adaptiveWalkers = true;
+    p.numberOfEquilibrationCycles = 1000000;
+    auto system = makeSystem(Move::Types::SwapCBMC);
+    system.tmmc.maxMacrostate = growth ? 28uz : 32uz;
+    ParallelTMMC d(system, {300.0}, p);
+    d.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    d.adaptiveCeiling = d.ceilingFinalized = true;
+    d.ceilingFloor = 28;
+    d.ceilingLimit = 32;
+    d.windowTravelTests.resize(4);
+    const std::array low{0uz, 2uz, 11uz, 20uz};
+    const std::array high{4uz, 13uz, 22uz, d.maxMacrostate};
+    for (auto id = 0uz; id < 4uz; ++id)
+    {
+      auto& walker = d.systems[id];
+      auto configuration = makeSystem(Move::Types::SwapCBMC, high[id] - 1uz);
+      configuration.tmmc = std::move(walker.tmmc);
+      walker = std::move(configuration);
+      auto& m = walker.tmmc;
+      m.minMacrostate = low[id];
+      m.maxMacrostate = high[id];
+      m.initialize();
+    }
+    auto& history = d.outputJson["output"]["tmmc"]["windowRebalances"];
+    if (growth)
+    {
+      for (auto i = 0uz; i < 2uz; ++i)
+        history.push_back({{"rightWalker", 3}, {"reason", "crossingTimeout"}});
+      d.resizeCeiling(32, 50000);
+      EXPECT_EQ(history.size(), 5uz);
+    }
+    else
+    {
+      auto& donor = d.windowTravelTests.front();
+      donor.passed = donor.biasHeld = true;
+      donor.heldSamples = 64;
+      auto& slow = d.windowTravelTests.back();
+      slow.heldSamples = 144;
+      slow.failedTests = 2;
+      ASSERT_TRUE(d.rebalanceWindows(3, 50000));
+      EXPECT_EQ(history.size(), 3uz);
+    }
+    ASSERT_EQ(d.maxMacrostate, 32uz);
+    for (auto id = 0uz; id < 4uz; ++id)
+    {
+      const auto& m = d.systems[id].tmmc;
+      EXPECT_LE(m.maxMacrostate - m.minMacrostate, 10uz);
+      if (id) EXPECT_EQ(m.minMacrostate + 2uz, d.systems[id - 1uz].tmmc.maxMacrostate);
+    }
+  }
 }
 
 TEST(TMMC_SHARED_BIAS, dense_tail_redistributes_growth_or_first_zero_timeout_across_three_windows)

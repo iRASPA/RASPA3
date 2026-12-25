@@ -282,11 +282,18 @@ entire fractional chain. Initialization counts are discarded in both methods.
    first test gets 10,000 cycles per 32 chain links, rounded up and
    bounded between 20,000 and 40,000 cycles. Each molecule adds one link
    per lambda bin. Each of the first two failures adds 10,000 cycles to
-   subsequent tests. For example, a four-molecule window with ten lambda
-   bins starts with 20,000 cycles, then gets 30,000 on the first retry
-   and 40,000 on later retries. At the deadline the walker earns 20,000
-   additional cycles for each of the first three crossings on the current
-   bias. The test ends as soon as the walker passes. Extensions keep
+   subsequent tests, or 20,000 for fractional windows entirely in the
+   upper fifth of the loading range. Retry budgets start at most at
+   60,000 cycles.
+
+   Just before a dense fractional test times out without a crossing, the
+   driver compares the frozen slopes with pooled refinement estimates at
+   a synchronization barrier. Every link needs reliable bidirectional
+   support. If both the largest link residual and the cumulative residual
+   range meet the configured drift tolerances, the same test can continue
+   to 80,000 cycles. Each of the first three crossings earns another
+   20,000 cycles, subject to a 120,000-cycle total limit. The test ends
+   as soon as the walker passes. Extensions keep
    the bias, last endpoint, crossings and visit histogram intact and
    never extend the overall equilibration limit.
 
@@ -537,8 +544,10 @@ the original configurations and uses a feasible split or retries later.
 `windowSplits[].preparedWalkers` counts the prepared configurations.
 
 During adaptive HybridTM equilibration a window with at least two failed
-crossing tests can redistribute its work across two or three contiguous
-windows. Each donor must have passed with fewer failures. A first timeout
+crossing tests can redistribute its work across up to six contiguous
+windows. Each outer donor must have passed with fewer failures. An
+unqualified interior window outside a test can shift to reach a more
+distant donor if neither its width nor its estimated cost increases. A first timeout
 with zero crossings is eligible if the donors passed without a failure
 and the predicted maximum crossing time falls by at least 30%. The driver checks at the first bias update after a
 timeout and again at crossing-test intervals, including during recovery.
@@ -548,12 +557,19 @@ of crossings. For a timeout it divides by the completed crossings plus
 one, crediting the unfinished crossing even when none completed. This
 conservative estimate limits how much work moves to the neighbour.
 The square root of the ratio calibrates the relative traversal cost.
-After repeated failures the required reduction is 20%. A ceiling extension
-can also redistribute the new states across up to three final windows,
-using squared width to estimate travel time for unsampled states. It
-requires at least 20% improvement over assigning them all to the last
-window. Each boundary can shift at most twice under these rules. The
-driver prepares configurations on copies before changing any window.
+After repeated failures the required reduction is 20%. A timeout can
+move each boundary at most twice and must leave three travel budgets
+for requalification. After 70% of equilibration each cut must move at
+least two molecules and the predicted time must fall by at least 40%.
+
+Ceiling growth can redistribute new states across up to six final windows
+regardless of previous cut moves. The driver prices new increments at
+the mean cost of the last three and checks both predicted traversal
+cost and width against assigning the extension to the last window.
+If redistribution fails, a distinct fractional wall with a neighbour
+can grow to 60 chain links or the balanced two-window width, whichever
+is larger. The driver prepares configurations on copies before changing
+any window.
 Affected walkers retain measured bias differences, discard their old
 counts and repeat qualification. `output.tmmc.windowRebalances` records
 one entry per moved boundary, including the reason, window count, cut
@@ -855,9 +871,14 @@ must be at most \f$10^{-5}\f$. The previous wall remains the lower limit.
 
 After subdivision, HybridTM requires a stable cumulative bias interval
 or a qualified fixed bias at the wall before counting excess probability
-toward growth. The remaining budget must cover at least 10% of the
-equilibration limit and one initial crossing-test interval. A late unsafe
-wall still prevents production. The safety checks record `wallStable`,
+toward growth. For integer CBMC each of the last three links also needs
+at least 16 units of accumulated acceptance probability in each direction
+(`minimumTailMass`). If no dense scout has run, the driver runs one before
+growing. A converged mean plus five standard deviations below the wall
+defers that proposal and requires three fresh confirmations. Routine
+growth and contraction stop after 70% of equilibration. The separate
+blocked-link rollback below remains available. A late unsafe wall still
+prevents production. The safety checks record `wallStable`,
 `timeForGrowth` and `reversible`.
 
 Before the first contraction based on transition counts, a separate
@@ -1049,8 +1070,9 @@ ParallelTMMC occupancy scouts use ordinary grand-canonical λ sampling
 with no transition-matrix weights. They retain uniform spacing in van
 der Waals coupling for optimized neutral probes. With six bins the main
 TMMC run starts those probes at couplings 0, 0.225, 0.45, 0.675, 0.90
-and 1. Grid refinement keeps the penultimate coupling between 0.90 and
-0.95 to limit the final step into the fully coupled state.
+and 1. When the preceding interval costs more than the final one, grid
+refinement allows the penultimate coupling to fall to 0.75. Otherwise
+it targets 0.90–0.95, subject to the per-update displacement limit.
 
 For ParallelTMMC, `"NumberOfLambdaBins": "auto"` selects the grid before
 the BET scouts. An integer-only run uses one bin. A rigid single-site
@@ -1075,7 +1097,7 @@ eight equilibration cycles skip these checks.
 Each temperature has its own grid shared by all its walkers. The driver
 pools collection rows at the same molecule count and measures the geometric
 mean of forward and reverse transition probabilities for each λ interval.
-Measurements in the upper quarter of the loading range get three times
+Measurements in the upper tenth of the loading range get nine times
 the weight of other levels to resolve difficult dense coupling steps.
 Hops that change the molecule count are excluded. Both rows need at least
 32 proposals. A grid update needs measurements for at least half the

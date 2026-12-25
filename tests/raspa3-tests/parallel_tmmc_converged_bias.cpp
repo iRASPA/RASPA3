@@ -2145,6 +2145,7 @@ TEST(TMMC_HYBRID, ceiling_checks_are_independent_of_fast_bias_updates)
     driver.cyclesCompletedThisStage = start;
     driver.adaptiveCeiling = driver.ceilingFinalized = true;
     driver.ceilingLimit = 12;
+    driver.denseScoutDone = true;  // Isolate cadence from the separate dense-start scout.
     driver.nitrogenBETFillingCeiling.emplace();
     driver.nitrogenBETFillingCeiling->maxMacrostate = 8;
     driver.nitrogenBETFillingCeiling->saturationPressure = driver.referencePressure;
@@ -2383,7 +2384,7 @@ TEST(TMMC_HYBRID, neutral_six_bin_grid_keeps_a_short_final_vdw_interval)
   auto& m = d.systems.front().tmmc;
   ASSERT_EQ(m.lambdaGrid.size(), 6uz);
   EXPECT_NEAR(m.lambdaGrid[4], lambdaForVDW(0.90), 1.e-12);
-  for (auto k : {0uz, 4uz, 4uz})
+  for (auto k : {3uz, 4uz, 4uz})
   {
     std::ranges::fill(m.cmatrix, double3(500, 0, 500));
     for (auto j = k; j + 1uz < m.cmatrix.size(); j += 6uz)
@@ -2392,7 +2393,11 @@ TEST(TMMC_HYBRID, neutral_six_bin_grid_keeps_a_short_final_vdw_interval)
       m.cmatrix[j + 1uz] = double3(0, 500, 500);
     }
     d.refineLambdaGrid(5000);
-    EXPECT_GE(m.lambdaGrid[4], lambdaForVDW(0.90) - 1.e-12);
+    EXPECT_GE(m.lambdaGrid[4], lambdaForVDW(0.75) - 1.e-12);
+    if (k == 3uz)
+      EXPECT_LT(m.lambdaGrid[4], lambdaForVDW(0.90));
+    else
+      EXPECT_GT(m.lambdaGrid[4], lambdaForVDW(0.80));
     EXPECT_LE(m.lambdaGrid[4], lambdaForVDW(0.95) + 1.e-12);
     EXPECT_EQ(m.lambdaGrid.back(), 1.0);
     for (auto i = 1uz; i < 6uz; ++i) EXPECT_GT(m.lambdaGrid[i], m.lambdaGrid[i - 1uz]);
