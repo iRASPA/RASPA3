@@ -2067,6 +2067,37 @@ TEST(TMMC_HYBRID, second_fractional_retry_can_complete_four_slow_crossings)
   EXPECT_EQ(test.failedTests, 2uz);
 }
 
+TEST(TMMC_HYBRID, enabled_equilibration_exchanges_use_the_faster_clock_for_pair_parity)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_exchange_clock"));
+  auto p = makeParameters();
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.swapEvery = 500;
+  auto methane = makeSwappingSystem(0, true, 8);
+  methane.tmmc.minMacrostate = 3;
+  ParallelTMMC driver(methane, {300.0}, p);
+  driver.setup();
+  using Stage = ParallelTMMC::SimulationStage;
+  driver.simulationStage = Stage::Equilibration;
+  driver.windowTravelTests.resize(2);
+  auto& lower = driver.systems[0].tmmc;
+  lower.minMacrostate = 0;
+  lower.maxMacrostate = 5;
+  lower.initialize();
+  EXPECT_EQ(driver.windowExchangeInterval(Stage::Equilibration), 50uz);
+  EXPECT_EQ(driver.windowExchangeInterval(Stage::Production), 500uz);
+  for (auto cycle : {49uz, 50uz, 100uz, 150uz}) driver.exchangeWindows(cycle);
+  EXPECT_EQ(driver.equilibrationExchangeAttempts, 2uz);
+  driver.windowTravelTests[0].startTest(p.windowTestCycles);
+  driver.exchangeWindows(250);
+  EXPECT_EQ(driver.equilibrationExchangeAttempts, 2uz);
+  driver.swapEvery = 10;
+  EXPECT_EQ(driver.windowExchangeInterval(Stage::Equilibration), 10uz);
+  driver.swapEvery = 0;
+  EXPECT_EQ(driver.windowExchangeInterval(Stage::Equilibration), 0uz);
+  EXPECT_EQ(driver.windowExchangeInterval(Stage::Production), 0uz);
+}
+
 TEST(TMMC_HYBRID, passed_ceiling_exchanges_only_before_the_neighbour_freezes)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_ceiling_exchange"));

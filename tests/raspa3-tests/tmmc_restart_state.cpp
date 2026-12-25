@@ -1947,6 +1947,51 @@ TEST(TMMC_HYBRID, cumulative_bias_requires_two_fresh_intervals_across_restart)
   EXPECT_EQ(restored.walkerJsons[0]["refinement"]["lastCheck"]["result"], "stationaryBias");
 }
 
+TEST(TMMC_HYBRID, stationary_cumulative_bias_cannot_hide_a_noisy_fractional_hop)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 1;
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.numberOfEquilibrationCycles = 1000000;
+  ParallelTMMC driver(makeSystem(Move::Types::SwapCBCFCMC), {300.0}, p);
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(1);
+  driver.walkerJsons.resize(1);
+  auto& test = driver.windowTravelTests.front();
+  test.refining = true;
+  auto& m = driver.systems.front().tmmc;
+  m.minMacrostate = 16;
+  m.initialize();
+  m.lambdaAttempts.resize(m.cmatrix.size());
+  auto sample = [&](std::size_t cycle, double weight, double hop)
+  {
+    const double up = cycle == 5000uz ? weight : 1.5 * weight;
+    for (auto& row : m.cmatrix) row += double3(weight, 3 * weight - up, up);
+    for (auto& row : m.lambdaAttempts) row += double3(2 * weight, 0, 2 * weight);
+    m.cmatrix[3].z += hop - up;
+    m.cmatrix[3].y -= hop - up;
+    driver.updateSharedBias(cycle);
+  };
+  sample(5000, 100000, 100000);
+  sample(10000, 100, 150);  // Small changes across many links fail the window comparison.
+  ASSERT_EQ(test.stableIntervals, 1uz);
+  ASSERT_TRUE(test.batchDisagreed);
+  sample(15000, 100, 1);  // The cumulative bias barely moves, but this link changes by log(150).
+  const auto& report = driver.walkerJsons[0]["refinement"];
+  EXPECT_LT(report["cumulativeBias"]["drift"].get<double>(), 0.25);
+  EXPECT_NEAR(report["cumulativeBias"]["maxBatchLinkChange"].get<double>(), std::log(150.0), 1.e-10);
+  ASSERT_FALSE(test.biasHeld);
+  EXPECT_EQ(test.stableIntervals, 0uz);
+  EXPECT_EQ(test.batchDuration, 10000uz);
+  sample(20000, 100, 1);  // Only half of the longer batch is in.
+  EXPECT_FALSE(test.biasHeld);
+  EXPECT_EQ(test.stableIntervals, 0uz);
+  sample(25000, 100, 1);
+  EXPECT_FALSE(test.biasHeld);
+  sample(35000, 200, 2);
+  EXPECT_TRUE(test.biasHeld);
+}
+
 TEST(TMMC_HYBRID, kish_support_uses_directional_moments_and_protects_against_dominant_events)
 {
   ParallelTMMCParameters p;
@@ -2784,6 +2829,17 @@ TEST(TMMC_HYBRID, zero_crossing_extension_requires_consistent_supported_local_sl
   test.cycles = 79999;
   d.updateSharedBias(160002);
   EXPECT_EQ(test.testCycles, 80000uz);
+  test.endCycle(false, d.requiredWindowCrossings, d.windowTestCycles);
+  ASSERT_EQ(test.failedTests, 1uz);
+  // Even with perfectly consistent slopes, the next test needs a crossing to earn more time.
+  test.cycles = test.testCycles;
+  test.startTest(d.windowTestCycles);
+  ASSERT_TRUE(test.biasHeld);
+  test.testCycles = 40000;
+  test.cycles = 39999;
+  d.updateSharedBias(210002);
+  EXPECT_EQ(test.testCycles, 40000uz);
+  EXPECT_EQ(d.walkerJsons[0]["crossingTestExtensions"].size(), 1uz);
 }
 
 TEST(TMMC_SHARED_BIAS, dense_growth_and_timeouts_can_reach_a_distant_donor)

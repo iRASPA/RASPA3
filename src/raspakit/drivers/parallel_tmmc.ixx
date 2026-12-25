@@ -479,6 +479,7 @@ export struct ParallelTMMC
   void confirmCeilingProposal(std::size_t proposed, std::size_t completedCycles);
   void resizeCeiling(std::size_t upper, std::size_t completedCycles);
   void refineLambdaGrid(std::size_t completedCycles);
+  [[nodiscard]] std::size_t windowExchangeInterval(SimulationStage stage) const;
   void exchangeWindows(std::size_t completedCycles);
   bool checkProduction(std::size_t completedCycles, std::span<double> priority = {});
   std::vector<double3> productionBlock(std::size_t walker, std::size_t block) const;

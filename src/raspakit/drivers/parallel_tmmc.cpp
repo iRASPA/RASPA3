@@ -2634,11 +2634,22 @@ static bool monitorsCeiling(const ParallelTMMC& driver, std::size_t id)
          driver.systems[id].tmmc.maxMacrostate == driver.maxMacrostate;
 }
 
+std::size_t ParallelTMMC::windowExchangeInterval(SimulationStage stage) const
+{
+  if (stage == SimulationStage::Production) return swapEvery;
+  // Mix configurations while both neighbours are free to exchange between frozen tests.
+  if (stage == SimulationStage::Equilibration && automaticEquilibration && hybridTM)
+    return std::min(swapEvery, 50uz);
+  return 0uz;
+}
+
 void ParallelTMMC::exchangeWindows(std::size_t completedCycles)
 {
   // Disjoint even and odd pairs in the same temperature and replica lane.
   // Exchange only configurations. Neither collection matrix sees these proposals.
-  const std::size_t parity = (completedCycles / swapEvery - 1uz) % 2uz;
+  const auto interval = windowExchangeInterval(simulationStage);
+  if (!interval || !completedCycles || completedCycles % interval) return;
+  const std::size_t parity = (completedCycles / interval - 1uz) % 2uz;
   for (std::size_t t = 0; t < numberOfTemperatures; ++t)
     for (std::size_t w = parity; w + 1uz < numberOfWindows; w += 2uz)
       for (std::size_t r = 0; r < minimumWalkersPerWindow; ++r)
@@ -3204,6 +3215,13 @@ PooledLink sinceSnapshot(PooledLink link, std::span<const double> totals, std::s
   return link;
 }
 
+double batchIncrementChange(const PooledLink& link, std::span<const double> counts, std::size_t j)
+{
+  PooledLink prior{counts[j], counts[j + 1uz], counts[j + 2uz], counts[j + 3uz]};
+  prior.fugacityRatio = link.fugacityRatio;
+  return link.increment() - prior.increment();
+}
+
 // Measure the full bias on a fixed clock independent of TM feedback and
 // disjoint-batch growth. Offsets cancel in the range of the differences.
 bool stationaryBias(WindowTravelTest& test, std::span<const PooledLink> links, const TransitionMatrix& m,
@@ -3212,7 +3230,7 @@ bool stationaryBias(WindowTravelTest& test, std::span<const PooledLink> links, c
 {
   if (cycle < test.stabilityCycle + interval) return false;
   const bool compare = !test.savedBias.empty();
-  double low = 0.0, high = 0.0;
+  double low = 0.0, high = 0.0, largestChange = 0.0;
   bool covered = compare;
   if (compare)
   {
@@ -3232,6 +3250,20 @@ bool stationaryBias(WindowTravelTest& test, std::span<const PooledLink> links, c
         covered = false;
         break;
       }
+      // A long cumulative history can mask a large change on one fresh lambda hop.
+      // Compare the current disjoint batch, even if its minimum duration has grown
+      // or the comparison would otherwise be skipped at this very barrier.
+      if (!test.batchCounts.empty())
+      {
+        const auto offset = linkFields * j;
+        const auto fresh = sinceSnapshot(link, test.batchTotals, offset);
+        if (!fresh.supported())
+        {
+          covered = false;
+          break;
+        }
+        largestChange = std::max(largestChange, std::abs(batchIncrementChange(fresh, test.batchCounts, offset)));
+      }
     }
   }
   test.stabilityCycle = cycle;
@@ -3240,14 +3272,15 @@ bool stationaryBias(WindowTravelTest& test, std::span<const PooledLink> links, c
   for (const auto& link : links) appendLink(test.stabilityTotals, link);
   const auto limit = std::min({0.25, limits.windowDrift, limits.biasChange});
   // A deliberately stricter per-link criterion still requires batch agreement.
-  const bool stable =
-      covered && high - low <= limit && correction <= limits.biasChange && limits.linkDrift >= limits.windowDrift;
+  const bool stable = covered && high - low <= limit && correction <= limits.biasChange &&
+                      limits.linkDrift >= limits.windowDrift && largestChange <= 2.0 * limits.linkDrift;
   test.stableIntervals = stable ? std::min(2uz, test.stableIntervals + 1uz) : 0uz;
   if (report && compare)
     (*report)["cumulativeBias"] = {{"cycle", cycle},
                                    {"drift", high - low},
                                    {"limit", limit},
                                    {"freshCoverage", covered},
+                                   {"maxBatchLinkChange", largestChange},
                                    {"stableIntervals", test.stableIntervals}};
   return test.stableIntervals >= 2uz;
 }
@@ -3357,10 +3390,7 @@ bool refinementReady(WindowTravelTest& test, std::span<const PooledLink> links,
     appendLink(current, link);
     if (compare)
     {
-      const auto& counts = test.batchCounts;
-      PooledLink prior{counts[j], counts[j + 1uz], counts[j + 2uz], counts[j + 3uz]};
-      prior.fugacityRatio = link.fugacityRatio;
-      const auto change = link.increment() - prior.increment();
+      const auto change = batchIncrementChange(link, test.batchCounts, j);
       if (std::abs(change) > largestChange)
       {
         largestChange = std::abs(change);
@@ -3511,7 +3541,8 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
       {
         // Only a barrier can inspect neighbouring walkers safely. Check the
         // pooled, reference-corrected slopes just before the first timeout.
-        if (refining && denseFractionalWindow(m, maxMacrostate) && !test.crossings &&
+        // Retries must earn any further extensions by actually crossing the window.
+        if (refining && denseFractionalWindow(m, maxMacrostate) && !test.failedTests && !test.crossings &&
             test.cycles && test.cycles < test.testCycles &&
             test.testCycles - test.cycles <= hybridSyncInterval(*this, numberOfEquilibrationCycles) &&
             windowTestCycles <= std::numeric_limits<std::size_t>::max() / 8uz &&
@@ -5904,7 +5935,7 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
   };
   bool equilibrationEnded = false;
   const bool adaptive = automaticProduction && stage == SimulationStage::Production;
-  const bool exchange = swapEvery > 0uz && (stage == SimulationStage::Production || (automatic && hybridTM));
+  const auto exchangeEvery = windowExchangeInterval(stage);
   // Bound checkpoint memory to 100 batches. Each contains numberOfBlocks
   // snapshots, so consecutive samples can be regrouped at every check.
   const std::size_t batches = adaptive ? std::clamp(numberOfCycles / std::max(10000uz, numberOfBlocks),
@@ -6102,7 +6133,7 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
       return n == numberOfCycles || n % GracefulShutdown::checkEvery == 0uz ||
              (writeBinaryRestartEvery && n % writeBinaryRestartEvery == 0uz) ||
              (automatic && n % syncEvery == 0uz) || gridCheckDue(n) || ceilingCheckDue(n) ||
-             (exchange && n % swapEvery == 0uz) ||
+             (exchangeEvery && n % exchangeEvery == 0uz) ||
              (adaptive && n * snapshotCount / numberOfCycles != (n - 1uz) * snapshotCount / numberOfCycles);
     };
     auto completedCycles = begin + 1uz;
@@ -6206,8 +6237,7 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
         productionEnded = true;
       }
     }
-    if (exchange && !productionEnded && !equilibrationEnded && completedCycles < numberOfCycles &&
-        completedCycles % swapEvery == 0uz)
+    if (exchangeEvery && !productionEnded && !equilibrationEnded && completedCycles < numberOfCycles)
       exchangeWindows(completedCycles);
     const bool stopRequested = GracefulShutdown::requested();
     const bool binaryRestartDue =
@@ -6356,6 +6386,8 @@ void ParallelTMMC::output()
   stats["helperWarmupSteps"] = helperWarmupSteps;
   stats["transitionEstimator"] = systems.front().tmmc.lambdaAttempts.empty() ? "rowTotal" : "directional";
   stats["exchangeAttempts"] = exchangeAttempts;
+  stats["equilibrationExchangeEvery"] = windowExchangeInterval(SimulationStage::Equilibration);
+  stats["productionExchangeEvery"] = windowExchangeInterval(SimulationStage::Production);
   stats["equilibrationExchangeAttempts"] = equilibrationExchangeAttempts;
   stats["equilibrationExchangeAccepted"] = equilibrationExchangeAccepted;
   stats["exchangeAccepted"] = exchangeAccepted;

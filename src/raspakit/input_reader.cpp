@@ -3369,7 +3369,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           const auto sites = probe.atoms.size();
           const auto& ff = *forceFields[i];
           const bool electrostatic = !vdwOnlyProbe(ff, probe);
-          const auto bins = probe.rigid && sites == 1uz && !electrostatic && tmmcOptimizeLambda ? 6uz
+          // Leave enough VDW intervals for the dense windows that form after early grid tuning.
+          const auto bins = probe.rigid && sites == 1uz && !electrostatic && tmmcOptimizeLambda ? 8uz
                             : probe.rigid && sites <= 3uz ? 10uz
                             : std::clamp(sites + 6uz + 2uz * (electrostatic + !probe.rigid), 12uz, 20uz);
           numberOfLambdaBins = jsonNumberOfLambdaBins = bins;

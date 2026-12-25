@@ -273,6 +273,11 @@ entire fractional chain. Initialization counts are discarded in both methods.
    Smaller configured window or bias limits also apply. Every interval needs
    fresh positive weights and at least 64 trials in each direction on every
    link, full cumulative support and an acceptable current bias correction.
+   Once a disjoint batch is available, the driver also compares it with
+   the current batch, even while the latter is growing. A change larger
+   than twice `TMMCEquilibrationLinkDrift` on any one link breaks the
+   sequence of stable intervals. This catches a noisy lambda hop even
+   when earlier samples dominate the cumulative bias.
    Setting a stricter link limit than the window limit requires disjoint
    batch agreement. Changes in contributors, window bounds or reference
    weights and crossing failures restart the stability check.
@@ -286,12 +291,13 @@ entire fractional chain. Initialization counts are discarded in both methods.
    upper fifth of the loading range. Retry budgets start at most at
    60,000 cycles.
 
-   Just before a dense fractional test times out without a crossing, the
-   driver compares the frozen slopes with pooled refinement estimates at
+   Just before the first dense fractional test times out without a crossing,
+   the driver compares the frozen slopes with pooled refinement estimates at
    a synchronization barrier. Every link needs reliable bidirectional
    support. If both the largest link residual and the cumulative residual
    range meet the configured drift tolerances, the same test can continue
-   to 80,000 cycles. Each of the first three crossings earns another
+   to 80,000 cycles. Retries need a crossing to earn an extension.
+   Each of the first three crossings earns another
    20,000 cycles, subject to a 120,000-cycle total limit. The test ends
    as soon as the walker passes. Extensions keep
    the bias, last endpoint, crossings and visit histogram intact and
@@ -331,7 +337,8 @@ After equilibration, inspect `output.tmmc.windowTravel[i].refinement` in
   or the window, a large bias correction and a stable comparison.
   For a sampling shortfall, `lastCheck` includes the first failing link,
   directional weights, trial totals and cumulative support.
-- `cumulativeBias` records the snapshot drift, limit, fresh coverage and
+- `cumulativeBias` records the snapshot drift, limit, fresh coverage,
+  largest change between batches on any link (`maxBatchLinkChange`) and
   number of consecutive stable intervals. A `lastCheck.result` of
   `stationaryBias` means this route allowed a crossing test.
 - `lastComparison` gives the largest absolute increment change and its
@@ -974,7 +981,12 @@ The interval is in cycles and the default is off. Alternating pairs of
 neighbouring windows at the same temperature attempt swaps using their
 fixed biases. An accepted exchange resets the starting endpoint of the
 crossing test. Exchange attempts contribute no transition counts.
-HybridTM also exchanges configurations during equilibration. Walkers
+With exchange enabled, HybridTM uses the smaller of the configured
+interval and 50 cycles during automatic equilibration. For example, a
+setting of 500 schedules alternating pairs every 50 cycles during
+equilibration and every 500 during production. Each eligible pair gets
+a turn every other sweep. The output reports `equilibrationExchangeEvery`
+and `productionExchangeEvery`. Zero disables both. Walkers
 taking a frozen crossing test never exchange. A passed walker still
 monitoring the adaptive ceiling can exchange with its lower neighbour
 until that neighbour freezes its bias. Other passed walkers are excluded.
@@ -1076,9 +1088,11 @@ it targets 0.90–0.95, subject to the per-update displacement limit.
 
 For ParallelTMMC, `"NumberOfLambdaBins": "auto"` selects the grid before
 the BET scouts. An integer-only run uses one bin. A rigid single-site
-probe uses six bins with `TMMCOptimizeLambda` enabled when neither
-polarization nor site charges contribute. Other rigid probes with at most
-three sites use ten bins. Larger or flexible probes use 12–20 bins based
+probe uses eight bins when `TMMCOptimizeLambda` is enabled and only
+van der Waals interactions contribute to the coupling. The seven
+intervals give dense windows finer resolution after early grid tuning
+ends. Other rigid probes with at most three sites use ten bins.
+Larger or flexible probes use 12–20 bins based
 on site count, flexibility and electrostatic interactions. The same bin
 count applies to every window. Numeric settings remain fixed.
 
