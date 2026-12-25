@@ -165,10 +165,6 @@ std::optional<RunningEnergy> hybridMCMoveWithEngine(RandomNumber& random, System
   const std::vector<Molecule> savedMolecules(system.moleculeData);
   const std::vector<GroupState> savedGroups(groupDataSpan.begin(), groupDataSpan.end());
   const double savedTimeStep = system.timeStep;
-  // an NVE proposal: no thermostat along the trajectory
-  std::optional<Thermostat> savedThermostat = std::exchange(system.thermostat, std::nullopt);
-  system.timeStep = dt;
-
   // Recompute the exact Hamiltonian, including direct polarization, at both endpoints even
   // when the trajectory uses mesh forces or mixed precision.
   const std::chrono::steady_clock::time_point time_old_energy = std::chrono::steady_clock::now();
@@ -183,6 +179,33 @@ std::optional<RunningEnergy> hybridMCMoveWithEngine(RandomNumber& random, System
     savedElectricField.assign(electricField.begin(), electricField.end());
   }
   system.mc_moves_cputime[move][Move::Timing::Energy] += (std::chrono::steady_clock::now() - time_old_energy);
+
+  const auto restoreSavedConfiguration = [&]
+  {
+    std::copy(savedAtoms.begin(), savedAtoms.end(), atomData.begin());
+    std::copy(savedDynamics.begin(), savedDynamics.end(), dynamicsData.begin());
+    std::copy(savedGroups.begin(), savedGroups.end(), groupDataSpan.begin());
+    system.moleculeData = savedMolecules;
+    system.storedEik = savedStoredEik;
+    system.mobileFrameworkFieldEik.clear();
+    if (system.forceField.computePolarization)
+    {
+      std::copy(savedElectricField.begin(), savedElectricField.end(), system.spanOfMoleculeElectricField().begin());
+    }
+    system.timeStep = savedTimeStep;
+    // the molecule cell list was rebuilt by 'computeTotalEnergies' for the rejected trial positions
+    system.invalidateCellList();
+  };
+  // an NVE proposal: no thermostat along the trajectory
+  std::optional<Thermostat> savedThermostat = std::exchange(system.thermostat, std::nullopt);
+  system.timeStep = dt;
+
+  bool thermostatRestored = false;
+  const MC_Moves::RestoreOnException rollback{[&]
+  {
+    if (!thermostatRestored) system.thermostat = std::move(savedThermostat);
+    restoreSavedConfiguration();
+  }};
 
   // Boltzmann velocities (the reference energy carries their kinetic energy); a bulk fluid has a free lab frame
   Integrators::initializeVelocities(random, system.moleculeData, atomData, dynamicsData, system.components,
@@ -215,23 +238,8 @@ std::optional<RunningEnergy> hybridMCMoveWithEngine(RandomNumber& random, System
   system.mc_moves_cputime[move][Move::Timing::Integration] += (time_end - time_begin);
   system.mc_moves_statistics.addConstructed(move);
   system.thermostat = std::move(savedThermostat);
+  thermostatRestored = true;
 
-  const auto restoreSavedConfiguration = [&]
-  {
-    std::copy(savedAtoms.begin(), savedAtoms.end(), atomData.begin());
-    std::copy(savedDynamics.begin(), savedDynamics.end(), dynamicsData.begin());
-    std::copy(savedGroups.begin(), savedGroups.end(), groupDataSpan.begin());
-    system.moleculeData = savedMolecules;
-    system.storedEik = savedStoredEik;
-    system.mobileFrameworkFieldEik.clear();
-    if (system.forceField.computePolarization)
-    {
-      std::copy(savedElectricField.begin(), savedElectricField.end(), system.spanOfMoleculeElectricField().begin());
-    }
-    system.timeStep = savedTimeStep;
-    // the molecule cell list was rebuilt by 'computeTotalEnergies' for the rejected trial positions
-    system.invalidateCellList();
-  };
   if (trajectoryEndsInRefusedConfiguration(system, system.moleculeData, atomData))
   {
     restoreSavedConfiguration();
@@ -242,16 +250,7 @@ std::optional<RunningEnergy> hybridMCMoveWithEngine(RandomNumber& random, System
   // the exact energy of the new configuration (this also refreshes the stored Ewald structure factors)
   const std::chrono::steady_clock::time_point time_energy = std::chrono::steady_clock::now();
   bool overlap = false;
-  RunningEnergy finalEnergy;
-  try
-  {
-    finalEnergy = system.computeTotalEnergies(&overlap);
-  }
-  catch (...)
-  {
-    restoreSavedConfiguration();
-    throw;
-  }
+  RunningEnergy finalEnergy = system.computeTotalEnergies(&overlap);
   system.mc_moves_cputime[move][Move::Timing::Energy] += (std::chrono::steady_clock::now() - time_energy);
   const double deltaH = (finalEnergy.potentialEnergy() + finalKinetic) - (oldEnergy.potentialEnergy() + initialKinetic);
 

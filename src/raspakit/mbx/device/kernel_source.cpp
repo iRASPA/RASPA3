@@ -750,6 +750,7 @@ KERNEL void mbxApplyField(GLOBAL const REAL* RESTRICT tensors, GLOBAL const REAL
     const REAL ux = dipoles[3 * j];
     const REAL uy = dipoles[3 * j + 1];
     const REAL uz = dipoles[3 * j + 2];
+    if (ux == RL(0.0) && uy == RL(0.0) && uz == RL(0.0)) continue;
     const REAL rd = radial * (rx * ux + ry * uy + rz * uz);
     x += rd * rx - iso * ux;
     y += rd * ry - iso * uy;

@@ -28,11 +28,11 @@ GridPoreDiameters GridPoreDiameters::compute(const ClearanceGrid &grid)
   // A sphere is twice its radius across, and the sweep dealt in radii.
   diameters.includedSphereDiameter = 2.0 * std::max(0.0, grid.maximumClearance());
   diameters.numberOfVoidVoxels = swept.numberOfVoxels;
-  diameters.percolates = swept.percolates;
-  diameters.dimensionalityAtThreshold = swept.dimensionalityAtThreshold;
+  diameters.percolates = swept.percolates && swept.percolationOpenness > 0.0;
+  diameters.dimensionalityAtThreshold = diameters.percolates ? swept.dimensionalityAtThreshold : 0;
   diameters.seconds = swept.seconds;
 
-  if (swept.percolates)
+  if (diameters.percolates)
   {
     diameters.freeSphereDiameter = 2.0 * swept.percolationOpenness;
     diameters.includedAlongFreePathDiameter = 2.0 * swept.highestOpennessOnPath;
@@ -44,7 +44,7 @@ GridPoreDiameters GridPoreDiameters::compute(const ClearanceGrid &grid)
   {
     double openness = swept.opennessByDimension[dimension];
     diameters.freeSphereDiameterByDimension[dimension] =
-        (openness == std::numeric_limits<double>::lowest()) ? 0.0 : 2.0 * openness;
+        2.0 * std::max(0.0, openness);
   }
 
   return diameters;

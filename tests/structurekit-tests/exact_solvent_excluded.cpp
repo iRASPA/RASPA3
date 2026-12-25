@@ -998,6 +998,8 @@ TEST(exact_solvent_excluded, a_probe_held_on_every_side_has_its_whole_sphere_for
 
   SolventExcludedGeometry geometry =
       solventExcludedGeometry(inflatedGeometry(box, positions, {bare, bare, bare, bare}, probe), probe);
+  ASSERT_EQ(geometry.heldProbes.size(), 1uz);
+  EXPECT_EQ(geometry.heldProbes.front().distribution, 0.0);
   EXPECT_EQ(geometry.diagnostics.numberOfVertices, 5uz);
   EXPECT_EQ(geometry.diagnostics.clippedVertices, 0uz);
   const double expected = 8.0 * std::numbers::pi * probe * probe;

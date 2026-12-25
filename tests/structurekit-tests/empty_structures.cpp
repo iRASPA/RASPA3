@@ -104,3 +104,32 @@ TEST(empty_structures, the_apollonius_route_on_no_atoms_builds_a_classifier_that
   EXPECT_TRUE(built.accessibility.atomPositions.empty());
   expectTheAnswersOfNoAtoms(built.accessibility);
 }
+
+TEST(empty_structures, an_atom_free_network_with_a_node_has_unbounded_clearance)
+{
+  VoronoiNetwork network;
+  network.unitCell = UnitCell(10.0, 11.0, 12.0);
+  network.nodes.resize(1);
+  network.nodes.front().radius = 2.0;
+  const auto a = PoreAccessibility::createFromNetwork(network, PoreAccessibility::Metric::Clearance);
+  EXPECT_EQ(a.containingNode(double3(1, 2, 3)), 0uz);
+  EXPECT_FALSE(a.containingNode(double3(1, 2, 3), true).has_value());
+}
+
+TEST(empty_structures, a_split_room_is_one_maximum_unless_the_plateau_has_an_uphill_exit)
+{
+  VoronoiNetwork network;
+  network.nodes.resize(3);
+  network.nodes[0].maximalRadius = network.nodes[1].maximalRadius = 2.5;
+  network.nodes[2].maximalRadius = 3.0;
+  network.edges.resize(2);
+  network.edges[0].from = 0;
+  network.edges[0].to = 1;
+  network.edges[0].radius = 2.5 - 1.e-10;
+  network.edges[1].from = 1;
+  network.edges[1].to = 2;
+  network.edges[1].radius = 2.0;
+  EXPECT_EQ(network.roomMaxima().size(), 2uz);
+  network.edges[1].radius = 2.5;
+  EXPECT_EQ(network.roomMaxima(), std::vector<std::size_t>{2});
+}

@@ -290,6 +290,7 @@ void addMoleculeIntramolecular(const System& system, ForceConstants& forceConsta
           if (pair.firstDerivativeFactor == 0.0 && pair.secondDerivativeFactor == 0.0) return;
           moveToImage(moleculeIndex, A, B, pair.firstDerivativeFactor, pair.secondDerivativeFactor, raw, dr);
         });
+    if (!forceField.useCharge) continue;
     component.intraMolecularPotentials.forEachCoulombPair(
         [&](std::size_t A, std::size_t B, double scaling)
         {

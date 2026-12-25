@@ -1338,13 +1338,13 @@ nlohmann::json Polymerization::eventRecord(std::size_t systemId, std::span<const
       nlohmann::json torsionsLammpsIds = nlohmann::json::array();
       for (const PolymerLinkTable::LinkBendTerm& term : table.linkBends)
       {
-        if (term.bondId != bondIndex) continue;
+        if (term.endStep || term.bondId != bondIndex) continue;
         bends.push_back(term.atoms);
         bendsLammpsIds.push_back({lammpsId(term.atoms[0]), lammpsId(term.atoms[1]), lammpsId(term.atoms[2])});
       }
       for (const PolymerLinkTable::LinkTorsionTerm& term : table.linkTorsions)
       {
-        if (term.bondId != bondIndex) continue;
+        if (term.endStep || term.bondId != bondIndex) continue;
         torsions.push_back(term.atoms);
         torsionsLammpsIds.push_back(
             {lammpsId(term.atoms[0]), lammpsId(term.atoms[1]), lammpsId(term.atoms[2]), lammpsId(term.atoms[3])});

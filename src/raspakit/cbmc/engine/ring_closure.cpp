@@ -491,26 +491,21 @@ class RingSampler
     acceptOrReject(rotationStats_, restore);
   }
 
-  // Rigid sub-fragment: a symmetric whole-unit move that keeps its internal geometry exact. A Fixed bond from the
-  // unit to an atom outside it is a holonomic constraint without energy, kept as in 'singleAtomMove': with no such
-  // bond the unit is translated or rotated about its centre; bonded to one outside atom it is rotated about a
-  // random axis through that atom, to two about the line through both, and to three or more it moves only through
-  // the whole-cluster rotation or a concerted move. (The free moves stretched the Fixed bonds that join the rigid
-  // rings of a macrocycle at no energy cost.)
+  // Rotating about either set of attachment points preserves every crossing Fixed bond.
+  // The inside pivots also sample junction bends and spins that outside rotations leave invariant.
   void rigidUnitMove(const std::vector<std::size_t> &unit)
   {
-    std::vector<std::size_t> outside{};
+    std::vector<std::size_t> outside, inside;
     for (std::size_t atom : unit)
     {
       for (std::size_t neighbour : ring_.fixedNeighbors[atom])
       {
-        if (std::ranges::find(unit, neighbour) == unit.end() && std::ranges::find(outside, neighbour) == outside.end())
-        {
-          outside.push_back(neighbour);
-        }
+        if (std::ranges::contains(unit, neighbour)) continue;
+        if (!std::ranges::contains(outside, neighbour)) outside.push_back(neighbour);
+        if (!std::ranges::contains(inside, atom)) inside.push_back(atom);
       }
     }
-    if (outside.size() > 2) return;
+    if (outside.size() > 2 && inside.size() > 2) return;
 
     for (std::size_t k = 0; k != unit.size(); ++k) saved_[k] = chain_[unit[k]].position;
     auto restore = [&]
@@ -536,9 +531,10 @@ class RingSampler
     }
     else
     {
-      center = chain_[outside[0]].position;
-      axis = outside.size() == 1 ? random_.randomVectorOnUnitSphere()
-                                 : (chain_[outside[1]].position - center).normalized();
+      const auto& pivots = outside.size() > 2 || (inside.size() <= 2 && random_.uniform() < 0.5) ? inside : outside;
+      center = chain_[pivots[0]].position;
+      axis = pivots.size() == 1 ? random_.randomVectorOnUnitSphere()
+                                : (chain_[pivots[1]].position - center).normalized();
     }
     const double angle = randomAngle(rotationStats_.maxChange);
     for (std::size_t atom : unit)

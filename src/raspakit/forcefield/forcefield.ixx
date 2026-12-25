@@ -299,7 +299,7 @@ export struct ForceField
   /// Converts the Lennard-Jones pairs of both tables to the switched form of 'truncationMethod' (Switched,
   /// ForceSwitched) and clears their potential shift; the other truncation methods convert the switched forms back
   /// to plain Lennard-Jones. Called after mixing; the pre-computations must follow.
-  void applySwitching();
+  void applySwitching(bool preserveExplicit = false);
 
   /// Sets the truncation method and the switching distance (0: default) and redoes the pre-computations.
   void setTruncationMethod(TruncationMethod method, double switchingDistanceVDW = 0.0);

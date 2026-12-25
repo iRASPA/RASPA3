@@ -6718,3 +6718,86 @@ TEST(spatial_decomposition, resident_support_refuses_an_automatic_coulomb_cutoff
   EXPECT_FALSE(DeviceResident::supports(empty, reason));
   EXPECT_EQ(reason, "no molecules to integrate");
 }
+
+TEST(spatial_decomposition, simultaneous_breaks_release_pairs_across_both_bonds)
+{
+  RandomNumber random(419);
+  auto system = makeChainSystem(false, random);
+  auto& table = system.polymerLinks;
+  table.brokenBonds = {{{0, 0, 0}, {0, 0, 1}, 0, 10}, {{0, 0, 1}, {0, 0, 2}, 0, 10}};
+  table.rebuild(system.forceField, system.components, system.numberOfMoleculesPerComponent, system.spanOfMoleculeAtoms());
+  for (const std::uint32_t end : {2u, 3u})
+  {
+    EXPECT_EQ(std::ranges::count_if(table.pairCorrections, [&](const auto& pair)
+    {
+      return pair.atoms[0] == 0 && pair.atoms[1] == end && pair.wanted == PolymerLinkTable::PairState::Full &&
+             pair.step == 10;
+    }), 1);
+  }
+}
+
+TEST(spatial_decomposition, existing_links_ramp_on_retyping_and_adjacent_breaks)
+{
+  auto system = makeRingOpeningSystem(5, 2, 1, 150, 100);
+  auto& table = system.polymerLinks;
+  auto atoms = system.spanOfMoleculeAtoms();
+  const auto original = table.linkBonds.at(0).potential;
+  table.retypings.push_back({{0, 1, 4}, atoms[9].type, 0, 120});
+  atoms[9].type = 0;
+  table.brokenBonds.push_back({{0, 1, 3}, {0, 1, 4}, 0, 140});
+  table.rebuild(system.forceField, system.components, system.numberOfMoleculesPerComponent, atoms);
+  ASSERT_EQ(table.linkBonds.size(), 2uz);
+  EXPECT_EQ(table.linkBonds[0].potential.parameters, original.parameters);
+  EXPECT_EQ(table.linkBonds[0].endStep, 120uz);
+  EXPECT_EQ(table.linkBonds[1].startStep, 120uz);
+  EXPECT_FALSE(table.linkBonds[1].endStep);
+  EXPECT_TRUE(std::ranges::any_of(table.linkBends, [](const auto& bend)
+  {
+    return bend.startStep == 120 && bend.endStep == 140 && std::ranges::contains(bend.atoms, 8u);
+  }));
+}
+
+TEST(spatial_decomposition, empty_device_grid_accepts_zero_and_sparse_cutoffs)
+{
+  CellList cells;
+  DeviceStep step;
+  const SimulationBox box(50000.0, 50000.0, 50000.0);
+  for (const double cutoff : {0.0, 1.0})
+  {
+    cells.listCutoff = cutoff;
+    step.beginBuild(cells, box, 1);
+    EXPECT_EQ(step.numberOfSlots(), 0uz);
+  }
+}
+
+TEST(spatial_decomposition, barostat_window_uses_the_selected_pressure_units)
+{
+  MolecularDynamicsSpatialDecomposition md;
+  auto& system = md.systems.emplace_back();
+  system.thermobarostat.emplace();
+  system.thermobarostat->pressure = 1.25;
+
+  struct RestoreUnits
+  {
+    Units::System saved{Units::unitSystem};
+    ~RestoreUnits() { Units::setUnits(saved); }
+  } restore;
+  for (const auto mode : {Units::System::ReducedUnits, Units::System::RASPA})
+  {
+    Units::setUnits(mode);
+    const bool reduced = mode == Units::System::ReducedUnits;
+    const double factor = reduced ? 1.0 : 1.e-5 * Units::PressureConversionFactor;
+    const std::string unit = reduced ? Units::unitOfPressureString : "bar";
+    double3x3 sum{};
+    sum.ax = 4.0;
+    sum.by = 6.0;
+    sum.cz = 8.0;
+    md.barostatPressureWindowSum = {sum};
+    md.barostatPressureWindowCount = {2};
+    const auto report = md.writeBarostatPressureWindow(0);
+    EXPECT_NE(report.find(std::format("{: .4e} [{}]", 4.0 * factor, unit)), std::string::npos) << report;
+    EXPECT_NE(report.find(std::format("Barostat pressure:   {: .6e} [{}]", 3.0 * factor, unit)), std::string::npos) << report;
+    EXPECT_NE(report.find(std::format("external pressure {: .6e} [{}]", 1.25 * factor, unit)), std::string::npos);
+    EXPECT_TRUE(md.writeBarostatPressureWindow(0).empty());
+  }
+}

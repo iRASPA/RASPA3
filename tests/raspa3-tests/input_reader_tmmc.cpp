@@ -20,6 +20,7 @@ import transition_matrix;
 import component;
 import system;
 import forcefield;
+import vdwparameters;
 import int3;
 import json;
 import thermobarostat;
@@ -3710,19 +3711,26 @@ TEST(PARALLEL_TI, stitched_ion_paths_use_all_isolated_energies_and_retain_block_
     {
       cation.fixedLambdaCoordinate = Component::FixedLambdaCoordinate::PairSwap;
       cation.pairComponentId = 1;
-      anion.pairComponentId = 0;
       cation.maximumPairDistance = anion.maximumPairDistance = 8.0;
     }
     cation.fixedLambdaHistogram() = PropertyLambdaProbabilityHistogram(5, 3);
+    cation.fixedLambdaHistogram().computeDUdlambda = true;
     reader.systems = {System(ff, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1.e5, 1.0, {}, {cation, anion}, {},
                              {0, 0}, 5)};
     ParallelThermodynamicIntegration driver(reader);
     const auto& system = driver.systems.front();
     EXPECT_EQ(system.numberOfPinnedFractionalMolecules(), group ? 3uz : 2uz);
+    const auto id = system.components[0].fixedLambdaHistogram().dUdlambdaGroupId;
+    ASSERT_NE(id, 0);
+    for (const auto& atom : system.spanOfMoleculeAtoms()) EXPECT_EQ(atom.groupId, id);
+    EXPECT_NEAR(system.sampledIdealPressure() * system.beta * system.simulationBox.volume, group ? 3.0 : 2.0, 1.e-12);
     const double partner = -system.logIsolatedChargeWeightOfRigidComponent(1) / system.beta;
     ASSERT_NE(partner, 0.0);
     const double isolated = -system.logIsolatedChargeWeightOfRigidComponent(0) / system.beta +
                             (group ? 2.0 : 1.0) * partner;
+    auto sampled = system;
+    sampled.sampleProperties(0, 0, 1);
+    EXPECT_NEAR(sampled.components[0].fixedLambdaHistogram().isolatedMoleculeEnergy, isolated, 1.e-8);
     for (auto& replica : driver.systems)
     {
       auto& histogram = replica.components[0].fixedLambdaHistogram();
@@ -3734,4 +3742,26 @@ TEST(PARALLEL_TI, stitched_ion_paths_use_all_isolated_energies_and_retain_block_
     for (const auto rule : {"Spline", "Simpson", "Trapezoid"})
       EXPECT_NEAR(result.at(std::format("excessChemicalPotential{}[K]", rule)).get<double>(), 0.0, 1.e-7);
   }
+}
+
+TEST(INPUT_READER, explicit_switched_and_disabled_pairs_survive_global_truncation)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  auto json = nlohmann::json::parse(input_reader_fixtures::kBoxForceFieldJson);
+  json["PseudoAtoms"].push_back(json["PseudoAtoms"][0]);
+  json["PseudoAtoms"][1]["name"] = "other";
+  json["SelfInteractions"].push_back(json["SelfInteractions"][0]);
+  json["SelfInteractions"][1]["name"] = "other";
+  json["SelfInteractions"][0]["type"] = "lennard-jones-force-switched";
+  json["BinaryInteractions"] = {{{"names", {"CH4", "other"}}, {"type", "none"}}};
+  workspace.write("force_field.json", json.dump());
+  const auto path = (workspace.path() / "force_field.json").string();
+  const ForceField ff(path);
+  EXPECT_EQ(ff(0, 0).type, VDWParameters::Type::LennardJonesForceSwitched);
+  EXPECT_EQ(ff(0, 0).shift, 0.0);
+  EXPECT_EQ(ff(0, 1).type, VDWParameters::Type::None);
+  EXPECT_EQ(ff(1, 0).type, VDWParameters::Type::None);
+  json["BinaryInteractions"][0]["type"] = "lennard-jones";
+  workspace.write("force_field.json", json.dump());
+  EXPECT_THROW((void)ForceField(path), std::runtime_error);
 }

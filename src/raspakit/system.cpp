@@ -5,6 +5,7 @@ module system;
 import std;
 
 import finite_value;
+import isotherm_bet;
 import finite_double;
 
 import archive;
@@ -1002,9 +1003,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
   // (A fractional molecule at a pinned lambda is a particle of the state point as well: it moves, its centre of
   // mass is scaled with the box and the barostat counts its kinetic energy. Left out here, the sampled pressure
   // was k_B T / V per such molecule below the pressure the barostat holds.)
-  const double currentIdealPressure =
-      static_cast<double>(numberOfIdealGasPressurePoints() + numberOfPinnedFractionalMolecules()) /
-      (beta * simulationBox.volume);
+  const double currentIdealPressure = sampledIdealPressure();
 
   // The excess pressure tensor is that of the configuration it was computed for. The drivers compute it every few
   // cycles; sampled every cycle, a tensor up to nine cycles old was paired with the ideal-gas pressure and the
@@ -1034,7 +1033,14 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
     const double isolatedMoleculeEnergy = -logIsolatedChargeWeightOfRigidComponent(componentId) / beta;
 
     // BET can use an optimized coupling grid without enabling TMMC.
-    const double lambda = !tmmc.lambdaGrid.empty() && componentId == tmmcComponent()
+    const bool customGrid = !tmmc.lambdaGrid.empty() && componentId == tmmcComponent();
+    if (customGrid && component.lambdaGC.physicalLambda != tmmc.lambdaGrid)
+    {
+      component.lambdaGC.physicalLambda = tmmc.lambdaGrid;
+      component.lambdaGC.vdwOnlyGrid = vdwOnlyProbe(forceField, component);
+    }
+    if (!customGrid) component.lambdaGC.physicalLambda.clear();
+    const double lambda = customGrid
                               ? tmmc.coupling(component.lambdaGC.currentBin, component.lambdaGC.delta)
                               : component.lambdaGC.lambdaValue();
     double dudlambda = currentDUdlambda(lambda, component.lambdaGC.dUdlambdaGroupId);
@@ -1059,9 +1065,21 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
     // partners' k_B T ln rho were missing), and so no total chemical potential or fugacity of one species. Sampled
     // without a density, the histogram reports the excess term of the group only.
     constexpr double noSingleSpeciesDensity = 0.0;
+    auto groupReference = [&](Move::Types move)
+    {
+      double logWeight = 0.0;
+      for (std::size_t member = 0; member < components.size(); ++member)
+      {
+        const auto count = groupSwapFractionalSubSlotRange(member, componentId, move).second;
+        if (count) logWeight += static_cast<double>(count) * logIsolatedChargeWeightOfRigidComponent(member);
+      }
+      return -logWeight / beta;
+    };
     if (componentDrivesPairSwapLambda(componentId, Move::Types::PairSwapCFCMC))
     {
       const double pairLambda = component.lambdaPairSwap.lambdaValue();
+      component.lambdaPairSwap.isolatedMoleculeEnergy = isolatedMoleculeEnergy -
+          logIsolatedChargeWeightOfRigidComponent(component.pairComponentId.value()) / beta;
       component.lambdaPairSwap.sampleHistogram(
           currentBlock, noSingleSpeciesDensity, currentDUdlambda(pairLambda, component.lambdaPairSwap.dUdlambdaGroupId),
           true, decoupledWeight(&component.lambdaPairSwap), decoupled);
@@ -1070,6 +1088,8 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
     if (componentDrivesPairSwapLambda(componentId, Move::Types::PairSwapCBCFCMC))
     {
       const double pairLambda = component.lambdaPairSwapCB.lambdaValue();
+      component.lambdaPairSwapCB.isolatedMoleculeEnergy = isolatedMoleculeEnergy -
+          logIsolatedChargeWeightOfRigidComponent(component.pairComponentId.value()) / beta;
       component.lambdaPairSwapCB.sampleHistogram(
           currentBlock, noSingleSpeciesDensity, currentDUdlambda(pairLambda, component.lambdaPairSwapCB.dUdlambdaGroupId),
           true, decoupledWeight(&component.lambdaPairSwapCB), decoupled);
@@ -1078,6 +1098,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
     if (componentDrivesGroupSwapLambda(componentId, Move::Types::GroupSwapCFCMC))
     {
       const double groupLambda = component.lambdaGroupSwap.lambdaValue();
+      component.lambdaGroupSwap.isolatedMoleculeEnergy = groupReference(Move::Types::GroupSwapCFCMC);
       component.lambdaGroupSwap.sampleHistogram(
           currentBlock, noSingleSpeciesDensity, currentDUdlambda(groupLambda, component.lambdaGroupSwap.dUdlambdaGroupId),
           true, decoupledWeight(&component.lambdaGroupSwap), decoupled);
@@ -1086,6 +1107,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
     if (componentDrivesGroupSwapLambda(componentId, Move::Types::GroupSwapCBCFCMC))
     {
       const double groupLambda = component.lambdaGroupSwapCB.lambdaValue();
+      component.lambdaGroupSwapCB.isolatedMoleculeEnergy = groupReference(Move::Types::GroupSwapCBCFCMC);
       component.lambdaGroupSwapCB.sampleHistogram(
           currentBlock, noSingleSpeciesDensity, currentDUdlambda(groupLambda, component.lambdaGroupSwapCB.dUdlambdaGroupId),
           true, decoupledWeight(&component.lambdaGroupSwapCB), decoupled);
@@ -3605,6 +3627,12 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
 
   archive >> s.reactions;
   archive >> s.tmmc;
+  if (!s.tmmc.lambdaGrid.empty())
+  {
+    auto& probe = s.components.at(s.tmmcComponent());
+    probe.lambdaGC.physicalLambda = s.tmmc.lambdaGrid;
+    probe.lambdaGC.vdwOnlyGrid = vdwOnlyProbe(s.forceField, probe);
+  }
   archive >> s.crossLinks;
   archive >> s.polymerLinks;
 

@@ -349,6 +349,7 @@ bool compatibleMobileTopology(const System& systemA, const System& systemB)
 std::optional<double> tmmcLogBiasChange(const System& replica, const System& from, const System& to)
 {
   if (!replica.tmmc.doTMMC) return 0.0;
+  if (replica.tmmc.joint) return std::nullopt;
   if (replica.components.empty()) return 0.0;
 
   // the chain is of the tracked component (the adsorbate), not of whatever component comes first
@@ -642,6 +643,7 @@ bool hasFlexibleOpenComponent(const System& system)
 
 std::optional<std::string> unsupportedReason(const System& system, bool soluteTempering, bool sharedTemplate)
 {
+  if (system.tmmc.joint) return std::string("joint TMMC windows do not support replica exchange");
   // Only WHAM and ParallelTMMC clone the same framework Hamiltonian into every walker.
   if (system.framework && system.framework->hasMobileAtoms() &&
       (!sharedTemplate || soluteTempering || (!system.hasBondDipoles() && !system.usesLivePolarization())))

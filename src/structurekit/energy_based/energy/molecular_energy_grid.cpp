@@ -609,7 +609,7 @@ std::vector<std::int32_t> MolecularEnergyGridCPU::strongestAtoms(const PairInter
                      const std::size_t voxel = (iz * gridSize.y + iy) * gridSize.x + ix;
                      // (a point the framework pushes away on balance is in a wall, and is the nearest atom's:
                      // the atoms beyond sigma still pull there, and the hardest of them was given another's core)
-                     labels[voxel] = (pullingAtom >= 0 && netPull <= 0.0) ? pullingAtom : nearestAtom;
+                     labels[voxel] = (least < ceiling && pullingAtom >= 0 && netPull <= 0.0) ? pullingAtom : nearestAtom;
                    }
                  }
                });

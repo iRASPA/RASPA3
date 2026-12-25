@@ -188,6 +188,7 @@ __device__ double pairEnergy(unsigned a, unsigned b, bool intra, const double* x
   Entry& slot = cache[hash & (pairSlots - 1)];
   // Never spin in a warp. Colliding threads can compute an uncached exact value.
   if (atomicCAS(&slot.lock, 0, 1) != 0) return moleculeEnergy(xyz + 9 * a, xyz + 9 * b, intra, m);
+  __threadfence();  // Acquire the key and energy published before the previous unlock.
   double energy;
   if (slot.key == key)
     energy = slot.energy;
@@ -306,6 +307,10 @@ static int evaluateReal(bool full, int n0, const unsigned* id0, const double* x0
   if (n0 < 0 || n1 < 0 || n0 >= int(geometryLimit) || n1 >= int(geometryLimit) || removed >= n0 || added >= n1 ||
       removed < -1 || added < -1 || epoch == 0)
     return 0;
+  // The device Koide evaluator implements C6 and C8 only.
+  if (params[51] || params[52])
+    for (int i = 27; i < 36; ++i)
+      if (params[i] != 0.0) return 0;
   for (int i = 0; i < n0; ++i)
     if (id0[i] >= geometryLimit) return 0;
   for (int i = 0; i < n1; ++i)

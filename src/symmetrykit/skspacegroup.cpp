@@ -893,6 +893,20 @@ std::optional<SKSpaceGroup::FoundSpaceGroupInfo> SKSpaceGroup::findSpaceGroupAtP
                       spaceGroup.spaceGroupSetting().asymmetricUnit(), symmetrizedAtomsInConventionalCell,
                       conventionalBravaisLattice, allowPartialOccupancies, symmetryPrecision);
 
+              // The transformed primitive motif occupies one centering coset.
+              // Return every coset in the conventional cell, preserving occupancies.
+              const auto motifSize = symmetrizedAtomsInConventionalCell.size();
+              for (const int3& offset : spaceGroup.spaceGroupSetting().latticeTranslations())
+              {
+                if (offset.x == 0 && offset.y == 0 && offset.z == 0) continue;
+                for (std::size_t i = 0; i < motifSize; ++i)
+                {
+                  const auto [position, type, occupancy] = symmetrizedAtomsInConventionalCell[i];
+                  symmetrizedAtomsInConventionalCell.emplace_back(
+                      double3::fract(position + double3(offset) / 24.0), type, occupancy);
+                }
+              }
+
               SKSymmetryCell temp = SKSymmetryCell::createFromUnitCell(conventionalBravaisLattice);
               SKSymmetryCell cell = temp.idealized(spaceGroup.spaceGroupSetting().pointGroupNumber(),
                                                    spaceGroup.spaceGroupSetting().qualifier());

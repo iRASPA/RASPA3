@@ -113,8 +113,10 @@ std::optional<RunningEnergy> MC_Moves::translationSmartMCMoveAll(RandomNumber &r
     std::copy(savedFrameworkDynamics.cbegin(), savedFrameworkDynamics.cend(), system.spanOfFrameworkDynamics().begin());
     system.groupData = savedGroupData;
     // the molecule cell list may have been rebuilt by 'computeTotalEnergies' for the rejected trial positions
+    system.mobileFrameworkFieldEik.clear();
     system.invalidateCellList();
   };
+  const RestoreOnException rollback{restore};
 
   std::size_t index = 0;
   for (std::size_t i = 0; i != numberOfMolecules; ++i)

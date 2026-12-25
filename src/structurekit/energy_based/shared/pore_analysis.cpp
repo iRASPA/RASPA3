@@ -20,6 +20,29 @@ import energy_shared_molecular_energy_grid;
 import energy_shared_electrostatic_potential_grid;
 
 
+EnergyPoreDiameters EnergyPoreDiameters::compute(uint3 gridSize, std::span<const float> distance)
+{
+  EnergyPoreDiameters result;
+  if (distance.empty()) return result;
+
+  // Boundary voxels count towards the volume, but a traversable path needs positive width.
+  const GridPercolation swept = sweepPercolation(gridSize, distance, 0.0f);
+  result.includedSphereDiameter = 2.0 * std::max(0.0, swept.highestOpenness);
+  result.numberOfVoidVoxels = swept.numberOfVoxels;
+  result.seconds = swept.seconds;
+  result.percolates = swept.percolates && swept.percolationOpenness > 0.0;
+  if (result.percolates)
+  {
+    result.dimensionalityAtThreshold = swept.dimensionalityAtThreshold;
+    result.freeSphereDiameter = 2.0 * swept.percolationOpenness;
+    result.includedAlongFreePathDiameter = 2.0 * swept.highestOpennessOnPath;
+  }
+  for (std::size_t dimension = 0; dimension < 3; ++dimension)
+    result.freeSphereDiameterByDimension[dimension] = 2.0 * std::max(0.0, swept.opennessByDimension[dimension]);
+  return result;
+}
+
+
 EnergyPoreAnalysis::EnergyPoreAnalysis() {}
 
 
@@ -59,28 +82,7 @@ void EnergyPoreAnalysis::run(const EnergyBackend &backend, const PairInteraction
   // How much room there is at each point of that region, which is what a diameter is read off. Outside the
   // region it is negative, so a floor of zero is exactly the region taking part and nothing else.
   std::vector<float> distance = distanceToIsosurface(gridSize, framework.unitCell, openness, level);
-  GridPercolation swept = sweepPercolation(gridSize, distance, 0.0f);
-
-  double widest = 0.0;
-  for (std::size_t v = 0; v < numberOfVoxels; ++v) widest = std::max(widest, static_cast<double>(distance[v]));
-
-  this->diameters.includedSphereDiameter = 2.0 * std::max(0.0, widest);
-  this->diameters.numberOfVoidVoxels = swept.numberOfVoxels;
-  this->diameters.percolates = swept.percolates;
-  this->diameters.dimensionalityAtThreshold = swept.dimensionalityAtThreshold;
-  this->diameters.seconds = swept.seconds;
-
-  if (swept.percolates)
-  {
-    this->diameters.freeSphereDiameter = 2.0 * swept.percolationOpenness;
-    this->diameters.includedAlongFreePathDiameter = 2.0 * swept.highestOpennessOnPath;
-  }
-  for (std::size_t dimension = 0; dimension < 3; ++dimension)
-  {
-    const double reach = swept.opennessByDimension[dimension];
-    this->diameters.freeSphereDiameterByDimension[dimension] =
-        (reach == std::numeric_limits<double>::lowest()) ? 0.0 : 2.0 * reach;
-  }
+  this->diameters = EnergyPoreDiameters::compute(gridSize, distance);
 
   std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - time_begin;
   this->seconds = elapsed.count();

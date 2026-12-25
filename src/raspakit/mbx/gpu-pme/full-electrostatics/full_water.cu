@@ -662,7 +662,9 @@ extern "C" int mbx_gpu_water_set_native_cg(int enabled) noexcept {
 
 extern "C" bool mbx_full_water_reserve_pairs(int sites) {
     if (sites % 4 || !water_full::validPopulation(sites / 4)) return false;
-    return full_electrostatics::workspace<water_full::Work>().pairs.tryReservePairs(sites);
+    auto& w = full_electrostatics::workspace<water_full::Work>();
+    if (size_t(sites) * sites > w.pairs.capacity) w.fields.ready = false;
+    return w.pairs.tryReservePairs(sites);
 }
 
 static void solveWater(bool withFramework,int nmol,const double* xyz,const double* q,const double* pol,
@@ -702,6 +704,9 @@ static void solveWater(bool withFramework,int nmol,const double* xyz,const doubl
     const int n=4*nmol, dims=3*n, blocks=(dims+threads-1)/threads;
     const double lengths[]={box[0],box[4],box[8]};
     Work& w = full_electrostatics::workspace<Work>();
+    // A clean row skips writing both arrays, even after a failed larger solve.
+    if (exact && (size_t(n)*n > w.pairs.capacity || size_t(n) > w.neighbor_count.capacity))
+        w.fields.ready = false;
     w.reserve(n,exact!=0);
     const auto* req=exact && !withFramework ? activeRequest : nullptr;
     if(req && (!mbx_gpu::molecularPCG || req->count!=size_t(nmol)*9 || !req->next))

@@ -124,16 +124,13 @@ CBMC::FlexibleBase CBMC::sampleExactFlexibleBase(RandomNumber &random, double be
       chainAtoms[nextBeads[i]].position = anchor_position + bond_length * direction;
     }
 
-    double clamp_weight = 1.0;
+    double logClampWeight = 0.0;
     if (has_coupling)
     {
       const double coupling_energy = baseCouplingEnergy(step, chainAtoms);
-      // (the exponent bounded: an energy far below the reference overflowed the factor, and the logarithm of the
-      // infinite clamp weight made the Rosenbluth weight infinity minus infinity further on)
-      const double boltzmann_excess =
-          std::exp(std::min(700.0, -beta * (coupling_energy - coupling_constants.referenceEnergy)));
-      if (random.uniform() > boltzmann_excess) continue;
-      clamp_weight = std::max(1.0, boltzmann_excess);
+      const double excess = -beta * (coupling_energy - coupling_constants.referenceEnergy);
+      if (excess < 0.0 && random.uniform() > std::exp(excess)) continue;
+      logClampWeight = std::max(0.0, excess);
     }
 
     bool parity_ok = true;
@@ -146,21 +143,21 @@ CBMC::FlexibleBase CBMC::sampleExactFlexibleBase(RandomNumber &random, double be
 
     std::vector<Atom> next_bead_atoms(numberOfNextBeads);
     for (std::size_t i = 0; i != numberOfNextBeads; ++i) next_bead_atoms[i] = chainAtoms[nextBeads[i]];
-    return {std::move(next_bead_atoms), clamp_weight};
+    return {std::move(next_bead_atoms), logClampWeight};
   }
   throw std::runtime_error(
       "CBMC: the exact base-conformation sampler exceeded its rejection budget (pathologically stiff "
       "base couplings or a nearly unsatisfiable chiral constraint)\n");
 }
 
-double CBMC::flexibleBaseClampWeight(double beta, const Component &component, const GrowStep &step,
+double CBMC::flexibleBaseLogClampWeight(double beta, const Component &component, const GrowStep &step,
                                      std::span<const Atom> atoms)
 {
-  if (!step.flexibleAttach || !step.base.hasCoupling) return 1.0;
+  if (!step.flexibleAttach || !step.base.hasCoupling) return 0.0;
 
   const BaseCouplingConstants constants = baseCouplingConstantsOf(beta, component, step);
   const double couplingEnergy = baseCouplingEnergy(step, atoms);
-  return std::max(1.0, std::exp(std::min(700.0, -beta * (couplingEnergy - constants.referenceEnergy))));
+  return std::max(0.0, -beta * (couplingEnergy - constants.referenceEnergy));
 }
 
 // ---------------------------------------------------------------------------------------------------

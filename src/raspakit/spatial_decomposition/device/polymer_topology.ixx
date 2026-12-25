@@ -66,6 +66,6 @@ export struct PolymerOverlayTopology
   std::vector<std::uint32_t> refStart{};    ///< CSR offsets of the gradient slots per participating atom
   std::vector<std::uint32_t> refLinkEnd{};  ///< per participating atom: end of its inter-molecular slots
   std::vector<std::uint32_t> refs{};        ///< gradient slots (4 * term + role)
-  std::vector<std::uint64_t> rampSteps{};   ///< per ramp: the step the ramp started at
+  std::vector<std::pair<std::uint64_t, std::optional<std::uint64_t>>> rampSteps{};  ///< Start and optional end.
   std::size_t numberOfRetypeCorrections{0};
 };

@@ -105,9 +105,10 @@ void PolymerOverlayTopology::build(const System& system, const PolymerLinkTable&
   const ForceField& forceField = system.forceField;
   const std::span<const Atom> systemAtoms = system.spanOfMoleculeAtoms();
 
-  std::map<std::uint64_t, std::uint32_t> rampOfStep{};
-  auto rampIndex = [&](std::uint64_t step)
+  std::map<decltype(rampSteps)::value_type, std::uint32_t> rampOfStep{};
+  auto rampIndex = [&](std::uint64_t start, std::optional<std::uint64_t> end = {})
   {
+    const auto step = std::pair{start, end};
     auto [it, inserted] = rampOfStep.try_emplace(step, static_cast<std::uint32_t>(rampSteps.size()));
     if (inserted) rampSteps.push_back(step);
     return it->second;
@@ -120,7 +121,7 @@ void PolymerOverlayTopology::build(const System& system, const PolymerLinkTable&
     Term term{};
     term.kind = 0;
     term.type = static_cast<std::uint32_t>(std::to_underlying(link.potential.type));
-    term.ramp = rampIndex(stepOfBond(link.bondId));
+    term.ramp = rampIndex(link.startStep, link.endStep);
     term.atoms[0] = link.atoms[0];
     term.atoms[1] = link.atoms[1];
     term.flags = interMolecular;
@@ -132,7 +133,7 @@ void PolymerOverlayTopology::build(const System& system, const PolymerLinkTable&
     Term term{};
     term.kind = 1;
     term.type = static_cast<std::uint32_t>(std::to_underlying(link.potential.type));
-    term.ramp = rampIndex(stepOfBond(link.bondId));
+    term.ramp = rampIndex(link.startStep, link.endStep);
     for (std::size_t i = 0; i < 3; ++i) term.atoms[i] = link.atoms[i];
     term.flags = interMolecular;
     copyParameters(link.potential.parameters, term.parameters);
@@ -143,7 +144,7 @@ void PolymerOverlayTopology::build(const System& system, const PolymerLinkTable&
     Term term{};
     term.kind = 2;
     term.type = static_cast<std::uint32_t>(std::to_underlying(link.potential.type));
-    term.ramp = rampIndex(stepOfBond(link.bondId));
+    term.ramp = rampIndex(link.startStep, link.endStep);
     for (std::size_t i = 0; i < 4; ++i) term.atoms[i] = link.atoms[i];
     term.flags = interMolecular;
     copyParameters(link.potential.parameters, term.parameters);
@@ -316,6 +317,7 @@ void PolymerOverlayTopology::lambdas(const PolymerLinkTable& table, std::vector<
   out.resize(rampSteps.size());
   for (std::size_t k = 0; k < rampSteps.size(); ++k)
   {
-    out[k] = rampSteps[k] == alwaysOn ? 1.0f : static_cast<float>(table.rampFactor(rampSteps[k]));
+    const auto [start, end] = rampSteps[k];
+    out[k] = start == alwaysOn ? 1.0f : static_cast<float>(table.rampFactor(start) - (end ? table.rampFactor(*end) : 0.0));
   }
 }

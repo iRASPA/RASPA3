@@ -92,3 +92,9 @@ TEST(special_functions, hypergeometric2F1_at_one_with_large_parameters)
   EXPECT_EQ(hypergeometric2F1(180.5, 180.0, 360.5, 1.0), std::numeric_limits<double>::infinity());
   EXPECT_EQ(hypergeometric2F1(-0.5, 180.0, 170.0, 1.0), -std::numeric_limits<double>::infinity());
 }
+
+TEST(special_functions, a_zero_digamma_bracket_does_not_end_the_logarithmic_series)
+{
+  EXPECT_NEAR(hypergeometric2F1(5, 5, 10, 0.718900792132491), 15.216994861535273, 1.e-10);
+  EXPECT_NEAR(hypergeometric2F1(5, 5, 10, 0.6642101769132625), 10.956004449880465, 1.e-10);
+}

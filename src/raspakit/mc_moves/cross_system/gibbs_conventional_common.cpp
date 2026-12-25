@@ -361,7 +361,6 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
   // the step in grid points (at most one period of the grid, so a box crosses at most one boundary)
   const int deltaBins =
       std::clamp(lambdaA.selectNewBin(random, maxChange) - static_cast<int>(oldBinA), -numberOfBins, numberOfBins);
-  const double vNew = static_cast<double>(deltaBins) * lambdaA.delta;
 
   int newBinSignedA = static_cast<int>(oldBinA) + deltaBins;
   int newBinSignedB = static_cast<int>(oldBinB) - deltaBins;
@@ -404,7 +403,7 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
   // on channel 2, so only the lambda changes may be counted there.
   const std::size_t channel = (moveKindA == GibbsMoveKind::LambdaChange && moveKindB == GibbsMoveKind::LambdaChange)
                                   ? 2uz
-                              : (vNew > 0.0) ? 0uz
+                              : (deltaBins > 0) ? 0uz
                                              : 1uz;
   componentA.mc_moves_statistics.addTrial(move, channel);
 

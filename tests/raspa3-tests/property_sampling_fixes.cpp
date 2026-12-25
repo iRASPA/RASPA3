@@ -338,3 +338,13 @@ TEST(PROPERTY_SAMPLING, the_weight_of_a_configuration_is_that_of_the_integer_mol
   component.mc_moves_probabilities.setProbability(Move::Types::WidomCFCMC, 1.0);
   EXPECT_TRUE(system.numberOfMoleculesIsFixed(0uz));
 }
+
+TEST(PROPERTY_SAMPLING, thermodynamic_integration_uses_physical_nodes_and_the_vdw_endpoint)
+{
+  PropertyLambdaProbabilityHistogram h(1, 5);
+  h.physicalLambda = {0, 0.1, 0.2, 0.35, 1};
+  EXPECT_NEAR(h.simpsonIntegral({0, 0.01, 0.04, 0.1225, 1}), 1.0 / 3.0, 1.e-13);
+  h.vdwOnlyGrid = true;
+  // dU/dlambda = lambda (0.5 - lambda) below 0.5 and zero above.
+  EXPECT_NEAR(h.simpsonIntegral({0, 0.04, 0.06, 0.0525, 0}), 1.0 / 48.0, 1.e-13);
+}

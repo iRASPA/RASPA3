@@ -120,7 +120,7 @@ __global__ void assign(const double* xyz, int sites, Box b, Spline* splines, dou
     s = (s - floor(s)) * b.dim[d];
     const int start = static_cast<int>(s);
     Spline a = spline(s - start);
-    a.first = start % b.dim[d];
+    a.first = (start % b.dim[d] + b.dim[d]) % b.dim[d];
     axes[d] = a;
     splines[3 * site + d] = a;
   }
@@ -358,6 +358,8 @@ inline int evaluate(int waters, const double* xyz, const double* box, const int*
   }
   const int freqs = int(count / mesh[0] * (mesh[0] / 2 + 1));
   const int sites = 3 * waters;
+  for (size_t i = 0; i < 3 * size_t(sites); ++i)
+    if (!std::isfinite(xyz[i])) return 1;
   const auto fail = [](int code)
   {
     cudaGetLastError();

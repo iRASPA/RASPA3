@@ -306,7 +306,7 @@ struct MBXPlan
     const bool rigidBulkWater = cap.water && !framework && !flexible && !variableBulkWater && pcg;
     // Continuations inherit the pressure estimator and PCG schedule from the archive.
     // In particular, never inject the earlier two-iteration poll into a saved device loop.
-    const bool restoreWaterSchedule = binaryRestart && rigidBulkWater;
+    const bool restorePCGSchedule = binaryRestart && pcg;
     if (!frameworkWater && (pcg || cap.cm590))
     {
       enable({"MBXGPUInductionStreamOverlap", "MBXGPUInductionGraph"});
@@ -344,7 +344,7 @@ struct MBXPlan
           set(input,"MBXGPUInductionPollInterval",0);
         }
       }
-      if (pcg && !flexible && !flag(input,"MBXGPUInductionBatchedChecks") && !restoreWaterSchedule &&
+      if (pcg && !flexible && !flag(input,"MBXGPUInductionBatchedChecks") && !restorePCGSchedule &&
           !flag(input,"MBXGPUInductionDeviceConvergence") && !flag(input,"MBXGPUInductionConditionalGraph"))
         set(input,"MBXGPUInductionPollInterval",2);
       if ((framework || cap.bulkCO2) && flag(input,"MBXGPUInductionGraph")) enable({"MBXGPUInductionGraphReuse"});
@@ -369,10 +369,10 @@ struct MBXPlan
         // archived choice instead of a new automatic request (see MBXRestart).
         if (cache && !binaryRestart && flag(input,"MBXReuseStateEnergy") && allowWarmStart(system))
           enable({"MBXGPUInductionWarmStart"});
-        if (!polling && !flag(input,"MBXGPUInductionBatchedChecks"))
+        if (!restorePCGSchedule && !polling && !flag(input,"MBXGPUInductionBatchedChecks"))
           enable({"MBXGPUInductionDeviceConvergence"});
       }
-      if (!restoreWaterSchedule && !polling && !flag(input,"MBXGPUInductionDeviceConvergence") &&
+      if (!restorePCGSchedule && !polling && !flag(input,"MBXGPUInductionDeviceConvergence") &&
           !flag(input,"MBXGPUInductionConditionalGraph"))
         enable({"MBXGPUInductionBatchedChecks"});
       // Fixed-population rigid water uses the same GPU field and PCG kernels.

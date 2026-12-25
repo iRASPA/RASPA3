@@ -77,8 +77,10 @@ void DeviceBonded::setParameters(double alpha, double factor, bool useCharge, bo
 {
   conversionFactor = factor;
   parameters.cutOffVDWSquared = static_cast<float>(cutOffVDW * cutOffVDW);
-  parameters.cutOffChargeSquared = static_cast<float>(cutOffCharge * cutOffCharge);
-  parameters.chargeCutoffLow = static_cast<float>(cutOffCharge * cutOffCharge - static_cast<double>(parameters.cutOffChargeSquared));
+  const double squared = cutOffCharge * cutOffCharge;
+  const volatile float high = static_cast<float>(squared);
+  parameters.cutOffChargeSquared = high;
+  parameters.chargeCutoffLow = static_cast<float>(squared - static_cast<double>(high));
   setAlpha(alpha);
   parameters.coulombFactor = static_cast<float>(conversionFactor);
   parameters.useCharge = useCharge ? 1u : 0u;
@@ -122,7 +124,8 @@ void DeviceBonded::setCutoffCell(const double3x3& cell)
   float scale = 0.0f;
   for (std::size_t k = 0; k < 9; ++k)
   {
-    const float low = static_cast<float>(values[k] - static_cast<double>(parameters.cell[k]));
+    const volatile float high = parameters.cell[k];
+    const float low = static_cast<float>(values[k] - static_cast<double>(high));
     parametersChanged |= low != parameters.cellLow[k];
     parameters.cellLow[k] = low;
     scale = std::max(scale, std::abs(parameters.cell[k]));

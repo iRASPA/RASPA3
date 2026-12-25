@@ -182,15 +182,12 @@ std::vector<BlockingSphere> blockingSpheresFromComponent(const Component& compon
 // evaluated as the 12-6 pair it is not, the second as no interaction at all, without a word. The pairs this driver
 // evaluates, a framework atom with a site of the adsorbate and two sites of the adsorbate, are asked to be of the
 // form it evaluates.
-void requireLennardJonesPairs(const ForceField& forceField, const Framework& framework, const Component& component)
+void requireLennardJonesPairs(const ForceField& forceField, const Framework& framework, const LinearProbe& probe)
 {
   std::set<std::size_t> frameworkTypes;
   for (const Atom& atom : framework.unitCellAtoms) frameworkTypes.insert(static_cast<std::size_t>(atom.type));
   std::set<std::size_t> probeTypes;
-  for (const auto& definedAtom : component.definedAtoms)
-  {
-    probeTypes.insert(static_cast<std::size_t>(definedAtom.first.type));
-  }
+  for (const auto& site : probe.sites) probeTypes.insert(site.type);
   const auto require = [&](std::size_t a, std::size_t b)
   {
     if (a >= forceField.numberOfPseudoAtoms || b >= forceField.numberOfPseudoAtoms) return;
@@ -295,7 +292,7 @@ void NLDFT::solve()
   const Crystal crystal = StructureInput::makeCrystal(system.framework.value());
   const PairInteractions interactions = StructureInput::makeInteractions(system.forceField);
   const LinearProbe probe = makeProbe(interactions, system.forceField, system.components.front());
-  requireLennardJonesPairs(system.forceField, system.framework.value(), system.components.front());
+  requireLennardJonesPairs(system.forceField, system.framework.value(), probe);
   const std::vector<BlockingSphere> spheres = blockingSpheresFromComponent(system.components.front());
 
   const uint3 gridSize = resolveGridSize(system, parameters);

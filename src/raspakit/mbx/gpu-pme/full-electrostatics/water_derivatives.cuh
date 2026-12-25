@@ -24,14 +24,28 @@ __global__ void realDerivatives(int n, const TensorPair* pairs, const int* count
         const bool damp = product > DBL_EPSILON;
         const double x = damp ? r2*r2*pow(product, -2.0 / 3.0) : 0.0;
         const double uc = 0.4*x, ud = (intra && (i%4 == 0 || j%4 == 0) ? 0.626 : 0.055)*x;
-        const double h = 2*invsqrtpi*alpha*exp(-alpha*alpha*r2);
-        const double b1 = (erfc(alpha*d)*inv + h)*inv2;
-        const double b2 = (3*b1 + 2*alpha*alpha*h)*inv2;
-        const double b3 = (5*b2 + 4*alpha*alpha*alpha*alpha*h)*inv2;
-        const double dc = intra ? 1.0 : (damp ? exp(-uc) : 0.0);
-        const double s1 = b1 - dc*inv*inv2;
-        const double s2 = b2 - (intra ? 3.0 : (3 + 4*uc)*dc)*inv*inv2*inv2;
-        const double s3 = b3 - (damp ? (15+16*ud+16*ud*ud)*exp(-ud)*inv*inv2*inv2*inv2 : 0.0);
+        double s1, s2, s3;
+        if (alpha*d < 1.0 && (intra || damp)) {
+            const double a = alpha*d, a3 = alpha*alpha*alpha, a5 = a3*alpha*alpha;
+            s1 = -a3*full_electrostatics::ewald_first(a);
+            s2 = -a5*full_electrostatics::ewald_second(a);
+            if (!intra) {
+                const double dc = full_electrostatics::decay(uc);
+                s1 += uc*dc*inv*inv2;
+                s2 += uc*(3*dc - 4*exp(-uc))*inv*inv2*inv2;
+            }
+            const double dipole = damp ? ud*(15*full_electrostatics::decay(ud) - 16*(1+ud)*exp(-ud)) : 15.0;
+            s3 = dipole*inv*inv2*inv2*inv2 - a5*alpha*alpha*full_electrostatics::ewald_third(a);
+        } else {
+            const double h = 2*invsqrtpi*alpha*exp(-alpha*alpha*r2);
+            const double b1 = (erfc(alpha*d)*inv + h)*inv2;
+            const double b2 = (3*b1 + 2*alpha*alpha*h)*inv2;
+            const double b3 = (5*b2 + 4*alpha*alpha*alpha*alpha*h)*inv2;
+            const double dc = intra ? 1.0 : (damp ? exp(-uc) : 0.0);
+            s1 = b1 - dc*inv*inv2;
+            s2 = b2 - (intra ? 3.0 : (3 + 4*uc)*dc)*inv*inv2*inv2;
+            s3 = b3 - (damp ? (15+16*ud+16*ud*ud)*exp(-ud)*inv*inv2*inv2*inv2 : 0.0);
+        }
         double ti = 0, tj = 0, dotMu = 0;
         for (int a = 0; a < 3; ++a) {
             ti += r[a]*mi[a];

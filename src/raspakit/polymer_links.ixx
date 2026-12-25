@@ -359,18 +359,24 @@ export struct PolymerLinkTable
     std::array<std::uint32_t, 2> atoms{};
     BondPotential potential{};
     std::uint32_t bondId{};
+    std::uint64_t startStep{};
+    std::optional<std::uint64_t> endStep{};
   };
   struct LinkBendTerm
   {
     std::array<std::uint32_t, 3> atoms{};
     BendPotential potential{};
     std::uint32_t bondId{};
+    std::uint64_t startStep{};
+    std::optional<std::uint64_t> endStep{};
   };
   struct LinkTorsionTerm
   {
     std::array<std::uint32_t, 4> atoms{};
     TorsionPotential potential{};
     std::uint32_t bondId{};
+    std::uint64_t startStep{};
+    std::optional<std::uint64_t> endStep{};
   };
   /// How a pair is treated by the non-bonded sums: at full strength, as a scaled (1-4) pair, or excluded.
   enum class PairState : std::uint8_t
@@ -580,7 +586,8 @@ export struct PolymerLinkTable
 
   /// The neighbours of a global atom index in the current topology: the component connectivity without the
   /// broken bonds, plus the polymer bonds.
-  std::vector<std::uint32_t> neighboursOf(std::uint32_t atom, const std::vector<Component> &components) const;
+  std::vector<std::uint32_t> neighboursOf(std::uint32_t atom, const std::vector<Component> &components,
+                                          bool includeBroken = false) const;
 
   /**
    * \brief The angular strain a bond between the atoms 'a' and 'b' would carry in the current geometry.

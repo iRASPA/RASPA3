@@ -58,6 +58,7 @@ ForceField::ForceField(std::vector<PseudoAtom> pseudoAtoms, std::vector<VDWParam
       shiftPotentials(pseudoAtoms.size() * pseudoAtoms.size(), shifted),
       tailCorrections(pseudoAtoms.size() * pseudoAtoms.size(), applyTailCorrections),
       mixingRule(mixingRule),
+      truncationMethod(shifted ? TruncationMethod::Shifted : TruncationMethod::Truncated),
       cutOffFrameworkVDW(cutOffFrameworkVDW),
       cutOffMoleculeVDW(cutOffMoleculeVDW),
       cutOffCoulomb(cutOffCoulomb),
@@ -429,7 +430,9 @@ ForceField::ForceField(std::string filePath)
 
     try
     {
-      if (item.contains("parameters"))
+      if (!item.contains("parameters") && !item.contains("parameters14") && type != VDWParameters::Type::None)
+        throw std::runtime_error("BinaryInteractions requires parameters or parameters14");
+      if (item.contains("parameters") || (type == VDWParameters::Type::None && !item.contains("parameters14")))
       {
         VDWParameters binaryInteraction = VDWParameters(type, scannedJsonParameters);
         // a pair of a zero epsilon or sigma has no interaction, as a pseudo-atom of one has (mixTable): an override
@@ -460,7 +463,7 @@ ForceField::ForceField(std::string filePath)
     catch (const std::exception& ex)
     {
       throw std::runtime_error(std::format("[ReadForceFieldBinaryInteractions]: incorrect vdw parameters {}\n{}\n",
-                                           item["parameters"].dump(), ex.what()));
+                                           item.contains("parameters") ? item["parameters"].dump() : "[]", ex.what()));
     }
 
     // the separate parameters of the 1-4 pairs of these two pseudo-atoms
@@ -875,7 +878,7 @@ ForceField::ForceField(std::string filePath)
 
   // after knowing the tail-correction settings and the cutoff, compute the derived parameters,
   // shifts, and tail-corrections for each pair
-  applySwitching();
+  applySwitching(true);
   preComputeDerivedParameters();
   preComputePotentialShift();
   preComputeTailCorrection();
@@ -1079,7 +1082,7 @@ void ForceField::mixTable(std::vector<VDWParameters>& table) const
   }
 }
 
-void ForceField::applySwitching()
+void ForceField::applySwitching(bool preserveExplicit)
 {
   const bool switched =
       truncationMethod == TruncationMethod::Switched || truncationMethod == TruncationMethod::ForceSwitched;
@@ -1093,7 +1096,7 @@ void ForceField::applySwitching()
       const bool plainOrSwitched = parameters.type == VDWParameters::Type::LennardJones ||
                                    parameters.type == VDWParameters::Type::LennardJonesSwitched ||
                                    parameters.type == VDWParameters::Type::LennardJonesForceSwitched;
-      if (plainOrSwitched)
+      if (plainOrSwitched && (!preserveExplicit || parameters.type == VDWParameters::Type::LennardJones))
       {
         parameters.type = switched ? switchedType : VDWParameters::Type::LennardJones;
       }
@@ -1101,6 +1104,11 @@ void ForceField::applySwitching()
   };
   convert(data);
   convert(data14);
+  if (preserveExplicit)
+    for (std::size_t i = 0; i < data.size(); ++i)
+      if (data[i].type == VDWParameters::Type::LennardJonesSwitched ||
+          data[i].type == VDWParameters::Type::LennardJonesForceSwitched)
+        shiftPotentials[i] = false;
   if (switched)
   {
     // the switched forms are zero at the cutoff: nothing to shift

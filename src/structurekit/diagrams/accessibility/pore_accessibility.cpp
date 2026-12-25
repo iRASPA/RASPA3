@@ -353,6 +353,13 @@ std::optional<std::size_t> PoreAccessibility::containingNode(const double3& poin
 {
   // No nodes, no ball to hold the point; and a classifier that was never built has no bins to look in.
   if (network.nodes.empty() || nodeBins.empty()) return std::nullopt;
+  // With no atoms every active node's free ball contains the entire periodic cell.
+  if (atomPositions.empty())
+  {
+    for (std::size_t i = 0; i < network.nodes.size(); ++i)
+      if (channels.nodePoreId[i] >= 0 && (!accessibleOnly || nodeAccessible[i])) return i;
+    return std::nullopt;
+  }
 
   double3 fractional = double3::fract(unitCell.inverseCell * point);
   double3 wrappedPoint = unitCell.cell * fractional;

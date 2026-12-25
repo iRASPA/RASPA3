@@ -261,6 +261,30 @@ void checkAll(const Setup &s, Small &d)
   };
   for (const Call &call : calls) check(s, call);
   check(s, calls[0], true);
+
+  // Public computePRec requires an exact input width. Exercise the protected
+  // device bridge directly with charges in the first of four columns.
+  struct Bridge : Pme
+  {
+    using Pme::tryCudaPotential;
+  } pme;
+  configure(pme, s);
+  const Values reference = run(pme, calls[0], false);
+  Matrix coordinates = view(d.xyz, 4), padded = view(d.multipoles, 4), potential(4, 4), empty(0, 0);
+  potential.setConstant(0.0);
+  Device on(true);
+  if (!pme.tryCudaPotential(0, false, padded, coordinates, coordinates, 1, false, potential, empty))
+    throw std::runtime_error("CUDA bridge declined the padded source test");
+  ++deviceCalls;
+  compare(reference, Values(potential[0], potential[0] + 16), describe(s) + ": padded monopole sources");
+  try
+  {
+    pme.tryCudaPotential(1, false, view(d.charges, 4), coordinates, coordinates, 1, false, potential, empty);
+    throw std::runtime_error("CUDA bridge accepted an undersized source matrix");
+  }
+  catch (const std::invalid_argument&)
+  {
+  }
 }
 
 // helPME builds its influence function again only when one of its "has changed" flags is set. setup() and

@@ -132,7 +132,8 @@ Potentials::Internal::distancePotentialEnergyGradientHessianStrain(
     const double3 &posB, bool zero_gradient)
 {
   const double3 dr = posA - posB;
-  const double rr = double3::dot(dr, dr);
+  const bool singular = type == BondType::LJ_12_6 || type == BondType::LennardJones || type == BondType::Buckingham;
+  const double rr = std::max(double3::dot(dr, dr), singular ? 1.0e-20 : 0.0);
   const double r = std::sqrt(rr);
 
   DistanceEnergyDerivatives derivatives{};

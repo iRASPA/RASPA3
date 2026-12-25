@@ -1402,3 +1402,42 @@ TEST(SYMMETRY_STRUCTURE_FIXES, angle_setters_keep_flipped_and_left_handed_triang
     EXPECT_NEAR(cell.alpha(), 70.0 * degree, 1e-10);
   }
 }
+
+TEST(SYMMETRY_STRUCTURE_FIXES, conventional_fcc_cell_and_mixed_bcc_primitive_have_the_correct_multiplicities)
+{
+  using Site = std::tuple<double3, std::size_t, double>;
+  const double3x3 cell(double3(4, 0, 0), double3(0, 4, 0), double3(0, 0, 4));
+  const std::vector<Site> fcc{{{0, 0, 0}, 29, 1}, {{0, 0.5, 0.5}, 29, 1},
+                              {{0.5, 0, 0.5}, 29, 1}, {{0.5, 0.5, 0}, 29, 1}};
+  const auto found = SKSpaceGroup::findSpaceGroup(cell, fcc, false, 1.e-3);
+  ASSERT_TRUE(found);
+  EXPECT_EQ(found->atoms.size(), 4uz);
+  EXPECT_EQ(found->asymmetricAtoms.size(), 1uz);
+  std::vector<Site> bcc;
+  for (const auto species : {26, 28})
+  {
+    bcc.emplace_back(double3(0, 0, 0), species, 0.5);
+    bcc.emplace_back(double3(0.50025, 0.5, 0.5), species, 0.5);
+  }
+  const auto primitive = SKSymmetryCell::findSmallestPrimitiveCell(bcc, bcc, cell, true, 0.01);
+  EXPECT_NEAR(std::abs(primitive.determinant()), 32.0, 1.e-10);
+}
+
+TEST(SYMMETRY_STRUCTURE_FIXES, a_buried_fourth_site_interrupts_the_free_space_trisector)
+{
+  const double3x3 cell(double3(12, 0, 0), double3(0, 12, 0), double3(0, 0, 12));
+  const double h = 0.075 * std::sqrt(3.0);
+  auto diagram = [&](double offset, double radius)
+  {
+    return SKApolloniusDiagram::create(cell, {{0.65, 0.5, 0.5}, {0.425, 0.5 + h, 0.5},
+        {0.425, 0.5 - h, 0.5}, {0.5, 0.5, 0.5 + offset / 12}, {0.5, 0.5, 0}}, {2, 2, 2, radius, 1});
+  };
+  auto bridge = [](const auto& edge) { return (edge.bottleneckPosition - double3(6, 6, 6)).length() < 1.e-6; };
+  // The second site cuts the arc strictly between the minimum and the next length sample.
+  for (const auto& d : {diagram(0.0, 0.5), diagram(0.204286, 0.25), diagram(-0.204286, 0.25)})
+  {
+    EXPECT_GT(d.verification.truncatedTriples, 0uz);
+    EXPECT_FALSE(std::ranges::any_of(d.edges, bridge));
+  }
+  EXPECT_TRUE(std::ranges::any_of(diagram(0.204286, 0.15).edges, bridge));
+}

@@ -199,7 +199,7 @@ export struct EnthalpyOfAdsorptionTerms
       // are collinear, as with pair or group swaps) has no enthalpy: the block is marked undefined and
       // skipped by the block statistics (see isFinite); using the failed inverse gave -RT for one
       // component and the LU factors for several
-      if (!m.inverse())
+      if (!m.resolvedCovariance(numberOfMoleculesSquared) || !m.inverse())
       {
         v.defined = false;
         return v;

@@ -202,6 +202,7 @@ VDWParameters::VDWParameters(VDWParameters::Type type, const std::vector<double>
       tailCorrectionEnergy(0.0),
       tailCorrectionPressure(0.0)
 {
+  if (type == Type::None) parameters.y = 1.0;
   ParameterMetadata metadata = parameterMetadata(type);
   if (values.size() < metadata.count)
   {
@@ -209,7 +210,7 @@ VDWParameters::VDWParameters(VDWParameters::Type type, const std::vector<double>
                                          nameOfType(type), metadata.count, values.size()));
   }
 
-  for (std::size_t i = 0; i < std::min(values.size(), std::size_t{6}); ++i)
+  for (std::size_t i = 0; i < metadata.count; ++i)
   {
     double value = values[i];
     if (i < metadata.count && metadata.isEnergy[i])

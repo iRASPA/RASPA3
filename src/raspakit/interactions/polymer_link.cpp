@@ -221,7 +221,7 @@ RunningEnergy evaluate(const ForceField &forceField, const SimulationBox &simula
   // --- the bonded terms across the polymer bonds ------------------------------------------------------------------
   for (const PolymerLinkTable::LinkBondTerm &term : table.linkBonds)
   {
-    const double lambda = lambdaOfBond(term.bondId);
+    const double lambda = table.rampFactor(term.startStep) - (term.endStep ? table.rampFactor(*term.endStep) : 0.0);
     if (lambda == 0.0) continue;
     const std::array<double3, 4> p = chain(term.atoms);
     if constexpr (Order == 0)
@@ -239,7 +239,7 @@ RunningEnergy evaluate(const ForceField &forceField, const SimulationBox &simula
   }
   for (const PolymerLinkTable::LinkBendTerm &term : table.linkBends)
   {
-    const double lambda = lambdaOfBond(term.bondId);
+    const double lambda = table.rampFactor(term.startStep) - (term.endStep ? table.rampFactor(*term.endStep) : 0.0);
     if (lambda == 0.0) continue;
     const std::array<double3, 4> p = chain(term.atoms);
     if constexpr (Order == 0)
@@ -256,7 +256,7 @@ RunningEnergy evaluate(const ForceField &forceField, const SimulationBox &simula
   }
   for (const PolymerLinkTable::LinkTorsionTerm &term : table.linkTorsions)
   {
-    const double lambda = lambdaOfBond(term.bondId);
+    const double lambda = table.rampFactor(term.startStep) - (term.endStep ? table.rampFactor(*term.endStep) : 0.0);
     if (lambda == 0.0) continue;
     const std::array<double3, 4> p = chain(term.atoms);
     if constexpr (Order == 0)

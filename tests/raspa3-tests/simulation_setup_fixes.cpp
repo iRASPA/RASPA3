@@ -890,6 +890,10 @@ TEST(SIMULATION_SETUP_FIXES, intramolecular_coulomb_of_a_zero_scaled_pair_is_fin
     EXPECT_TRUE(std::isfinite(atZero.firstDerivativeFactor));
     EXPECT_TRUE(std::isfinite(atZero.secondDerivativeFactor));
     EXPECT_GT(atZero.energy, 0.0);
+    const auto coincident = Potentials::intraMolecularCoulomb<2>(forceField, 0.5, 1.0, 1.0, 0.0, 1.0, -1.0);
+    EXPECT_LT(std::abs(coincident.energy), 1.e20);
+    EXPECT_LT(std::abs(coincident.firstDerivativeFactor), 1.e20);
+    EXPECT_LT(std::abs(coincident.secondDerivativeFactor), 1.e20);
     const Potentials::PairDerivatives<2> nearZero =
         Potentials::intraMolecularCoulomb<2>(forceField, 0.0, 1.0, 1.0, 1.0e-7, 1.0, -1.0);
     EXPECT_NEAR(atZero.energy, nearZero.energy, 1.0e-3);

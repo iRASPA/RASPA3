@@ -342,6 +342,7 @@ void BETSurfaceArea::run(const EnergyBackend &backend, const PairInteractions &i
     {
       std::size_t count = 0uz;
       double weight = 0.0;
+      double retained = 0.0;
       for (float energy : this->field.energy)
       {
         const double betaU = beta * static_cast<double>(energy);
@@ -350,12 +351,11 @@ void BETSurfaceArea::run(const EnergyBackend &backend, const PairInteractions &i
           ++count;
           weight += std::exp(-betaU - logShift);
         }
+        // Every retained exponent is at most threshold (at most 100 here).
+        // Summing them directly avoids cancellation against a single deep well.
+        else retained += std::exp(-betaU);
       }
-      const double remaining =
-          (totalWeight > weight)
-              ? std::exp(
-                    std::min(logShift + std::log((totalWeight - weight) / static_cast<double>(numberOfVoxels)), 690.0))
-              : 0.0;
+      const double remaining = retained / static_cast<double>(numberOfVoxels);
       std::print(myfile, "# {:>10.0f}  {:>12d}  {:>14.6g}  {:>12.6g}\n", threshold, count,
                  (totalWeight > 0.0) ? weight / totalWeight : 0.0, remaining);
     }

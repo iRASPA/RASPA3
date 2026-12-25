@@ -1021,7 +1021,8 @@ PolymerLinkTable::ApplyResult PolymerLinkTable::apply(std::size_t ruleIndex, std
 // ---- derived topology ---------------------------------------------------------------------------------------------
 
 std::vector<std::uint32_t> PolymerLinkTable::neighboursOf(std::uint32_t atom,
-                                                          const std::vector<Component> &components) const
+                                                          const std::vector<Component> &components,
+                                                          bool includeBroken) const
 {
   const PolymerAtomRef r = layout.ref(atom);
   const Component &component = components[r.componentId];
@@ -1032,7 +1033,7 @@ std::vector<std::uint32_t> PolymerLinkTable::neighboursOf(std::uint32_t atom,
     for (std::size_t local : component.connectivityTable.findAllNeighbors(r.atomIndex))
     {
       const std::uint32_t partner = static_cast<std::uint32_t>(start + local);
-      if (!brokenPairs.empty() && brokenPairs.contains(canonical<2>({atom, partner}))) continue;
+      if (!includeBroken && !brokenPairs.empty() && brokenPairs.contains(canonical<2>({atom, partner}))) continue;
       result.push_back(partner);
     }
   }
@@ -1127,8 +1128,8 @@ void PolymerLinkTable::rebuild(const ForceField &forceField, const std::vector<C
     const std::uint32_t A = static_cast<std::uint32_t>(layout.index(bonds[k].a));
     const std::uint32_t B = static_cast<std::uint32_t>(layout.index(bonds[k].b));
     keep(bondTerms, canonical<2>({A, B}), k);
-    const std::vector<std::uint32_t> nA = without(neighboursOf(A, components), B);
-    const std::vector<std::uint32_t> nB = without(neighboursOf(B, components), A);
+    const std::vector<std::uint32_t> nA = without(neighboursOf(A, components, true), B);
+    const std::vector<std::uint32_t> nB = without(neighboursOf(B, components, true), A);
     for (std::uint32_t X : nA) keep(bendTerms, canonical<3>({X, A, B}), k);
     for (std::uint32_t Y : nB) keep(bendTerms, canonical<3>({A, B, Y}), k);
     for (std::uint32_t X : nA)
@@ -1137,60 +1138,78 @@ void PolymerLinkTable::rebuild(const ForceField &forceField, const std::vector<C
       {
         if (X != Y) keep(torsionTerms, canonical<4>({X, A, B, Y}), k);
       }
-      for (std::uint32_t W : neighboursOf(X, components))
+      for (std::uint32_t W : neighboursOf(X, components, true))
       {
         if (W != A && W != B) keep(torsionTerms, canonical<4>({W, X, A, B}), k);
       }
     }
     for (std::uint32_t Y : nB)
     {
-      for (std::uint32_t Z : neighboursOf(Y, components))
+      for (std::uint32_t Z : neighboursOf(Y, components, true))
       {
         if (Z != B && Z != A) keep(torsionTerms, canonical<4>({A, B, Y, Z}), k);
       }
     }
   }
 
-  for (const auto &[key, k] : bondTerms)
+  // A link potential is active from its formation (or retyping) until the
+  // next retyping or break. Its weight is the difference of the two ramps,
+  // so even overlapping changes telescope to the final template.
+  std::unordered_map<std::uint32_t, std::vector<const Retyping*>> changesByAtom;
+  for (const auto& change : retypings)
+    changesByAtom[static_cast<std::uint32_t>(layout.index(change.atom))].push_back(&change);
+  auto buildLinks = [&]<std::size_t N>(const std::map<std::array<std::uint32_t, N>, std::uint32_t>& terms,
+                                       auto& links, auto lookup, const char* name)
   {
-    const std::optional<BondPotential> potential =
-        templates.bond({atoms[key[0]].type, atoms[key[1]].type}, {key[0], key[1]});
-    if (!potential.has_value())
+    for (const auto& [key, k] : terms)
     {
-      throw std::runtime_error(std::format(
-          "[Polymerization]: no 'Bonds' template for the polymer bond {}(add [[\"{}\", \"{}\"], ...] to the "
-          "'Polymerization' block)\n",
-          describe(key), typeName(key[0]), typeName(key[1])));
+      const auto formed = bonds[k].formedAtStep;
+      std::optional<std::uint64_t> broken;
+      for (std::size_t i = 1; i < N; ++i)
+      {
+        const auto it = brokenPairs.find(canonical<2>({key[i-1], key[i]}));
+        if (it != brokenPairs.end()) broken = std::min(broken.value_or(it->second), it->second);
+      }
+      if (broken && *broken <= formed) continue;
+      std::array<std::size_t, N> ids{};
+      std::ranges::copy(key, ids.begin());
+      std::set<std::uint64_t> steps{formed};
+      for (auto atom : key)
+        if (auto it = changesByAtom.find(atom); it != changesByAtom.end())
+          for (auto change : it->second)
+            if (change->step > formed && (!broken || change->step < *broken)) steps.insert(change->step);
+
+      for (auto it = steps.begin(); it != steps.end(); ++it)
+      {
+        const auto next = std::next(it);
+        const auto end = next == steps.end() ? broken : std::optional{*next};
+        std::array<std::uint16_t, N> types{};
+        for (std::size_t i = 0; i < N; ++i)
+        {
+          types[i] = atoms[key[i]].type;
+          if (auto history = changesByAtom.find(key[i]); history != changesByAtom.end())
+            for (auto change : history->second)
+              if (change->step > *it)
+              {
+                types[i] = change->from;
+                break;
+              }
+        }
+        auto potential = (templates.*lookup)(types, ids);
+        if (!potential)
+        {
+          std::string names;
+          for (auto type : types) names += std::format(" '{}' ", forceField.pseudoAtoms[type].name);
+          throw std::runtime_error(std::format("[Polymerization]: no '{}' template for {} at step {} ({})",
+                                               name, describe(key), *it, names));
+        }
+        links.push_back({key, *potential, k, *it, end});
+      }
     }
-    linkBonds.push_back(LinkBondTerm{key, potential.value(), k});
-  }
-  for (const auto &[key, k] : bendTerms)
-  {
-    const std::optional<BendPotential> potential = templates.bend(
-        {atoms[key[0]].type, atoms[key[1]].type, atoms[key[2]].type}, {key[0], key[1], key[2]});
-    if (!potential.has_value())
-    {
-      throw std::runtime_error(std::format(
-          "[Polymerization]: no 'Bends' template for the bend {}(add [[\"{}\", \"{}\", \"{}\"], ...] to the "
-          "'Polymerization' block)\n",
-          describe(key), typeName(key[0]), typeName(key[1]), typeName(key[2])));
-    }
-    linkBends.push_back(LinkBendTerm{key, potential.value(), k});
-  }
-  for (const auto &[key, k] : torsionTerms)
-  {
-    const std::optional<TorsionPotential> potential =
-        templates.torsion({atoms[key[0]].type, atoms[key[1]].type, atoms[key[2]].type, atoms[key[3]].type},
-                          {key[0], key[1], key[2], key[3]});
-    if (!potential.has_value())
-    {
-      throw std::runtime_error(std::format(
-          "[Polymerization]: no 'Torsions' template for the torsion {}(add [[\"{}\", \"{}\", \"{}\", \"{}\"], ...] "
-          "to the 'Polymerization' block)\n",
-          describe(key), typeName(key[0]), typeName(key[1]), typeName(key[2]), typeName(key[3])));
-    }
-    linkTorsions.push_back(LinkTorsionTerm{key, potential.value(), k});
-  }
+  };
+  buildLinks(bondTerms, linkBonds, &decltype(templates)::bond, "Bonds");
+  buildLinks(bendTerms, linkBends, &decltype(templates)::bend, "Bends");
+  buildLinks(torsionTerms, linkTorsions, &decltype(templates)::torsion, "Torsions");
 
   // The pairs whose non-bonded treatment changes: within three bonds of each other through a formed bond, or
   // through a broken bond. The events (formations and breakings) are replayed in the order of their steps on a
@@ -1251,10 +1270,8 @@ void PolymerLinkTable::rebuild(const ForceField &forceField, const std::vector<C
     }
     return result;
   };
-  // the atoms within 'maxDepth' bonds of 'start' (with their distance); 'extra' is a bond added to the topology
-  // (a broken bond, for the neighbourhood through it)
-  auto breadthFirst = [&](std::uint32_t start, std::size_t maxDepth,
-                          std::optional<std::array<std::uint32_t, 2>> extra = std::nullopt)
+  // The atoms within maxDepth bonds in the current replay topology.
+  auto breadthFirst = [&](std::uint32_t start, std::size_t maxDepth)
   {
     std::unordered_map<std::uint32_t, std::size_t> distance{{start, 0}};
     std::vector<std::uint32_t> frontier{start};
@@ -1263,13 +1280,7 @@ void PolymerLinkTable::rebuild(const ForceField &forceField, const std::vector<C
       std::vector<std::uint32_t> next{};
       for (std::uint32_t atom : frontier)
       {
-        std::vector<std::uint32_t> neighbours = neighboursAt(atom);
-        if (extra.has_value())
-        {
-          if (atom == (*extra)[0]) neighbours.push_back((*extra)[1]);
-          if (atom == (*extra)[1]) neighbours.push_back((*extra)[0]);
-        }
-        for (std::uint32_t neighbour : neighbours)
+        for (std::uint32_t neighbour : neighboursAt(atom))
         {
           if (distance.try_emplace(neighbour, depth).second) next.push_back(neighbour);
         }
@@ -1403,6 +1414,14 @@ void PolymerLinkTable::rebuild(const ForceField &forceField, const std::vector<C
   {
     std::size_t last = first;
     while (last < events.size() && events[last].step == events[first].step) ++last;
+    // Snapshot only the affected neighbourhoods before any simultaneous
+    // break. A released 1-3 or 1-4 path may cross several breaking bonds.
+    std::unordered_map<std::uint32_t, decltype(breadthFirst(0, 2))> before;
+    for (std::size_t e = first; e < last; ++e)
+      if (events[e].breaking)
+        for (auto atom : events[e].atoms)
+          if (!before.contains(atom)) before.emplace(atom, breadthFirst(atom, 2));
+
     // the topology after the events of this step
     for (std::size_t e = first; e < last; ++e)
     {
@@ -1426,7 +1445,7 @@ void PolymerLinkTable::rebuild(const ForceField &forceField, const std::vector<C
         // around a broken bond the affected pairs are the ones that were within three bonds through it: the
         // neighbourhoods in the topology with the bond still present
         const std::array<std::uint32_t, 2> bond = canonical<2>(event.atoms);
-        correctPairs(breadthFirst(bond[0], 2, bond), breadthFirst(bond[1], 2, bond), event.step, true);
+        correctPairs(before.at(bond[0]), before.at(bond[1]), event.step, true);
       }
       else
       {

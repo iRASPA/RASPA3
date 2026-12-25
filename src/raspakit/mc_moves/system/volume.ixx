@@ -90,6 +90,19 @@ std::optional<RunningEnergy> applyTrialVolume(System& system, const SimulationBo
 
 void restoreVolumeState(System& system, const SavedVolumeState& saved);
 
+/// Protect a live configuration while a move evaluates an in-place proposal.
+template<class Restore>
+struct RestoreOnException
+{
+  Restore restore;
+  int pending{std::uncaught_exceptions()};
+
+  ~RestoreOnException()
+  {
+    if (std::uncaught_exceptions() > pending) restore();
+  }
+};
+
 /// Whether every user-fixed cut-off still fits the minimum-image convention of the trial box (at most half of
 /// its smallest perpendicular width); the automatic cut-offs follow the box. A trial box that does not fit is
 /// refused before its energy is evaluated, as a compression or shear of the cell would otherwise sample pair

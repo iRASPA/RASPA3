@@ -149,6 +149,44 @@ std::vector<ApolloniusSphere> apolloniusTangentSpheres(const std::array<double3,
   return std::vector<ApolloniusSphere>(spheres.begin(), spheres.end());
 }
 
+// A slightly split vertex can form a plateau of numerically equal clearances.
+// Merge such nodes first so an uphill exit disqualifies the whole plateau.
+std::vector<std::size_t> VoronoiNetwork::roomMaxima() const
+{
+  std::vector<std::size_t> parent(nodes.size());
+  std::iota(parent.begin(), parent.end(), 0uz);
+  auto root = [&](std::size_t i)
+  {
+    while (parent[i] != i) i = parent[i] = parent[parent[i]];
+    return i;
+  };
+  auto tolerance = [](double r) { return 1.0e-9 * std::max(1.0, r); };
+  for (const auto& edge : edges)
+  {
+    const double a = nodes[edge.from].maximalRadius, b = nodes[edge.to].maximalRadius;
+    const double peak = std::max(a, b);
+    if (std::abs(a - b) > tolerance(peak) || edge.radius < peak - tolerance(peak)) continue;
+    const auto i = root(edge.from), j = root(edge.to);
+    if (nodes[i].maximalRadius < nodes[j].maximalRadius) parent[i] = j;
+    else parent[j] = i;
+  }
+  std::vector<bool> rises(nodes.size());
+  for (const auto& edge : edges)
+  {
+    for (const auto end : {edge.from, edge.to})
+    {
+      const auto other = end == edge.from ? edge.to : edge.from;
+      const double r = nodes[end].maximalRadius;
+      if (edge.radius >= r - tolerance(r) && nodes[other].maximalRadius > r + tolerance(r) &&
+          root(end) != root(other)) rises[root(end)] = true;
+    }
+  }
+  std::vector<std::size_t> rooms;
+  for (std::size_t i = 0; i < nodes.size(); ++i)
+    if (parent[i] == i && !rises[i] && nodes[i].maximalRadius > 0.0) rooms.push_back(i);
+  return rooms;
+}
+
 double VoronoiNetwork::largestIncludedSphereDiameter() const
 {
   double maximum = 0.0;

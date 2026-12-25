@@ -163,7 +163,7 @@ export struct BondPotential
    *
    * A static map that associates bond type names with their corresponding BondType enumeration values.
    */
-  static inline std::map<std::string, BondType> definitionForString{
+  static inline std::map<std::string, BondType, caseInsensitiveComparator> definitionForString{
       {"NONE", BondType::None},
       {"FIXED", BondType::Fixed},
       {"HARMONIC", BondType::Harmonic},

@@ -732,7 +732,7 @@ SurfaceVertices surfaceVertices(const PoreAccessibility& accessibility, const Bo
     // ones that also came through the two steps after this.
     if (vertex.tangents.size() > 3) ++result.onManySpheres;
 
-    if (!gatherHullNormals(vertex) || !solveVertexVelocity(vertex))
+    if (!gatherHullNormals(vertex) || (!vertex.hullNormals.empty() && !solveVertexVelocity(vertex)))
     {
       ++result.discarded;
       continue;
@@ -888,7 +888,9 @@ VertexTerms vertexTerms(const SasVertex& vertex, double probeRadius, const std::
   else
   {
     terms.shell = region.solidAngle * radius * radius * radius / 3.0;
-    terms.normalSpeed = -radius * radius * (double3::dot(vertex.velocity, region.moment) + region.solidAngle);
+    // A held probe disappears in a discrete volume jump and has no smooth velocity.
+    if (!vertex.hullNormals.empty())
+      terms.normalSpeed = -radius * radius * (double3::dot(vertex.velocity, region.moment) + region.solidAngle);
     terms.area = region.solidAngle * radius * radius;
   }
 

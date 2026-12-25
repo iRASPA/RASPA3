@@ -1900,6 +1900,15 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
       }
     }
 
+    auto parameterOf = [&](const double3& position)
+    {
+      if (shape == Shape::Line) return double3::dot(position, lineDirection);
+      const double second = double3::dot(position - planeOrigin, secondAxis);
+      if (shape == Shape::Branch) return second;
+      const double first = double3::dot(position - planeOrigin, firstAxis) - centreOffset;
+      return std::atan2(second / secondSemiAxis, first / firstSemiAxis);
+    };
+
     struct OrderedVertex
     {
       std::size_t vertex;
@@ -1919,11 +1928,10 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
       double3 position = incidentVertex.position - unitCell * double3(entry.offset.x, entry.offset.y, entry.offset.z);
       double3 outgoing = incidentVertex.branches[entry.branch].direction;
 
-      double along = 0.0;
+      const double along = parameterOf(position);
       bool forward = false;
       if (shape == Shape::Line)
       {
-        along = double3::dot(position, lineDirection);
         forward = double3::dot(outgoing, lineDirection) > 0.0;
       }
       else
@@ -1936,14 +1944,12 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
         {
           // The angle of the point on the ellipse, taken on the ellipse's own scale in each direction so
           // that a flattened one is measured as soundly as a round one, and the tangent there.
-          along = std::atan2(second / secondSemiAxis, first / firstSemiAxis);
           forward = secondSemiAxis * secondSemiAxis * first * secondStep -
                         firstSemiAxis * firstSemiAxis * second * firstStep >
                     0.0;
         }
         else
         {
-          along = second;
           forward = secondStep > 0.0;
         }
       }
@@ -2109,9 +2115,6 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
           fromOffset.z == toOffset.z)
         continue;
 
-      paired[p] = true;
-      paired[q] = true;
-
       int3 toImage(fromOffset.x - toOffset.x, fromOffset.y - toOffset.y, fromOffset.z - toOffset.z);
 
       std::array<std::size_t, 3> indices = baseIndices;
@@ -2212,6 +2215,66 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
       std::size_t narrowest = 0;
       for (std::size_t s = 1; s < sampleTotal; ++s)
         if (clearance[s] < clearance[narrowest]) narrowest = s;
+
+      // In free space, a fourth site can cut out even a very short interval between
+      // the omitted negative vertices. Split the buried arc at the exact tangencies.
+      // The sign of the clearance difference is constant between consecutive roots.
+      if (!allowNegativeRadius && clearance[narrowest] < 0.0)
+      {
+        auto arcParameter = [&](const double3& point)
+        {
+          double along = parameterOf(point);
+          if (wraps && along < alongFrom) along += 2.0 * std::numbers::pi;
+          return along;
+        };
+        // The endpoints have nonnegative clearance and there is only one minimum.
+        double left = alongFrom, right = alongTo;
+        for (const double3& point : trisectorPointsAtClearance(baseCentres, tangentRadii, 0.0))
+        {
+          const double along = arcParameter(point);
+          if (along <= alongFrom || along >= alongTo) continue;
+          if (along < arcParameter(curve[narrowest] - toArcFrame)) left = along;
+          else right = along;
+        }
+
+        // Every buried centre lies within site 0. Any intruder must overlap it.
+        // Query around its wrapped image, then work in the triple's common frame.
+        const double3 home = grid.positions[baseIndices[0]];
+        bool interrupted = false;
+        grid.forEachNear(home, tangentRadii[0] + maximumRadius,
+                         [&](std::size_t j, const double3& image, const int3&)
+        {
+          if (interrupted || (image - home).length() >= tangentRadii[0] + radii[j]) return;
+          const double3 site = baseCentres[0] + (image - home);
+          for (std::size_t i = 0; i < 3; ++i)
+            if (j == baseIndices[i] && (site - baseCentres[i]).length() < emptinessTolerance) return;
+
+          const double radius = radii[j] - emptinessTolerance;
+          if (radius <= 0.0) return;
+          const auto contacts = tangentSpheresOf({baseCentres[0], baseCentres[1], baseCentres[2], site},
+                                                {tangentRadii[0], tangentRadii[1], tangentRadii[2], radius}, true);
+          std::array<double, 4> cuts{left, right};
+          std::size_t count = 2;
+          for (const auto& contact : contacts)
+          {
+            const double along = arcParameter(contact.centre);
+            if (along > left && along < right) cuts[count++] = along;
+          }
+          std::sort(cuts.begin(), cuts.begin() + count);
+          for (std::size_t i = 1; i < count; ++i)
+          {
+            const auto point = curvePoint(std::midpoint(cuts[i - 1], cuts[i]));
+            if (point && point->second < 0.0 && (point->first - site).length() < radius + point->second)
+            {
+              interrupted = true;
+              return;
+            }
+          }
+        });
+        if (interrupted) continue;
+      }
+      paired[p] = true;
+      paired[q] = true;
 
       // The tangent of the trisector at the narrowest sample. The curve is the intersection of two
       // clearance bisectors, whose normals at a point are the differences of the unit vectors from the

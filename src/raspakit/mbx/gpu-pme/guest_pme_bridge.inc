@@ -274,6 +274,8 @@
         const int nOutput = static_cast<int>(probeOrders.size()) / 3;
         // As on the CPU path, the output matrix can have more columns than the request. MBX passes its N x 10
         // matrix for the six second derivatives.
+        if (parameters.nRows() != coords.nRows() || parameters.nCols() < static_cast<size_t>(nInput))
+            throw std::invalid_argument("MBX CUDA PME parameter matrix dimensions do not match the requested sources");
         if (potential.nRows() != points.nRows() || potential.nCols() < static_cast<size_t>(nOutput))
             throw std::invalid_argument("MBX CUDA PME potential matrix dimensions do not match the requested probes");
 
@@ -287,13 +289,22 @@
         const int nProbes = static_cast<int>(points.nRows());
         const auto fractionalParameters =
             cartesianTransform(sourceDegree, sourceShell, scaledRecVecs_.transpose(), parameters);
+        // The device source stride is exactly nInput, even for padded helPME matrices.
+        std::vector<Real> packed;
+        const Real* input = fractionalParameters[0];
+        if (fractionalParameters.nCols() != static_cast<size_t>(nInput)) {
+            packed.resize(coords.nRows() * nInput);
+            for (size_t i = 0; i < coords.nRows(); ++i)
+                std::copy_n(fractionalParameters[i], nInput, packed.data() + i * nInput);
+            input = packed.data();
+        }
         RealMat delta(points.nRows(), nOutput);
         const auto key = cudaInfluenceKey();
         const RealVec &influence = cudaInfluenceFunction(key);
         mbx_gpu::potential({gridDimensionA_, gridDimensionB_, gridDimensionC_, splineOrder_}, {key, influence.data()},
                            {nSources, sources.degree, nInput, sources.starts.data(), sources.values.data(),
                             srcOrders.data(), sources.id},
-                           fractionalParameters[0],
+                           input,
                            {nProbes, probes.degree, nOutput, probes.starts.data(), probes.values.data(),
                             probeOrders.data(), probes.id},
                            delta[0]);

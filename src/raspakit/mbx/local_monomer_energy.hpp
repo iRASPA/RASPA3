@@ -32,7 +32,8 @@ class MonomerLedger
   template<class System> static bool supported(System& system)
   {
 #if defined(RASPA_LOCAL_1B_NATIVE_DISPATCH)
-    if constexpr (requires { system.Get1bIgnorePoly(); }) return system.Get1bIgnorePoly().empty();
+    if constexpr (requires { system.Get1bIgnorePoly(); system.GetFFMons(); })
+      return system.GetFFMons().empty() && system.Get1bIgnorePoly().empty();
 #endif
     return false;
   }

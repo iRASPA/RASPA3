@@ -1173,7 +1173,7 @@ void MolecularDynamicsSpatialDecomposition::updateReportedPressure(std::size_t s
   const Thermobarostat& barostat = *system.thermobarostat;
   const double3x3 pressure = barostatPressureTensor(system, engine.molecularPressureTensor(), barostat.coupling,
                                                     barostat.translationalDegreesOfFreedom);
-  const double molecularIdeal = static_cast<double>(system.numberOfIdealGasPressurePoints()) / (system.beta * volume);
+  const double molecularIdeal = system.sampledIdealPressure();
   system.currentExcessPressureTensor = pressure;
   system.currentExcessPressureTensor.ax -= molecularIdeal;
   system.currentExcessPressureTensor.by -= molecularIdeal;
@@ -1199,7 +1199,9 @@ std::string MolecularDynamicsSpatialDecomposition::writeBarostatPressureWindow(s
     return {};
 
   const Thermobarostat& barostat = *system.thermobarostat;
-  const double conversion = 1e-5 * Units::PressureConversionFactor;
+  const bool reduced = Units::unitSystem == Units::System::ReducedUnits;
+  const double conversion = reduced ? 1.0 : 1e-5 * Units::PressureConversionFactor;
+  const std::string unit = reduced ? Units::unitOfPressureString : "bar";
   const double3x3 tensor =
       conversion * barostatPressureWindowSum[systemId] / static_cast<double>(barostatPressureWindowCount[systemId]);
   std::ostringstream stream;
@@ -1208,11 +1210,11 @@ std::string MolecularDynamicsSpatialDecomposition::writeBarostatPressureWindow(s
              "average is the external pressure):\n",
              barostatCouplingName(barostat.coupling), barostatPressureWindowCount[systemId]);
   std::print(stream, "------------------------------------------------------------------------------------------------------------------------\n");
-  std::print(stream, "{: .4e} {: .4e} {: .4e} [bar]\n", tensor.ax, tensor.bx, tensor.cx);
-  std::print(stream, "{: .4e} {: .4e} {: .4e} [bar]\n", tensor.ay, tensor.by, tensor.cy);
-  std::print(stream, "{: .4e} {: .4e} {: .4e} [bar]\n", tensor.az, tensor.bz, tensor.cz);
-  std::print(stream, "Barostat pressure:   {: .6e} [bar]   (external pressure {: .6e} [bar])\n\n", tensor.trace() / 3.0,
-             conversion * barostat.pressure);
+  std::print(stream, "{: .4e} {: .4e} {: .4e} [{}]\n", tensor.ax, tensor.bx, tensor.cx, unit);
+  std::print(stream, "{: .4e} {: .4e} {: .4e} [{}]\n", tensor.ay, tensor.by, tensor.cy, unit);
+  std::print(stream, "{: .4e} {: .4e} {: .4e} [{}]\n", tensor.az, tensor.bz, tensor.cz, unit);
+  std::print(stream, "Barostat pressure:   {: .6e} [{}]   (external pressure {: .6e} [{}])\n\n",
+             tensor.trace() / 3.0, unit, conversion * barostat.pressure, unit);
 
   barostatPressureWindowSum[systemId] = double3x3{};
   barostatPressureWindowCount[systemId] = 0;

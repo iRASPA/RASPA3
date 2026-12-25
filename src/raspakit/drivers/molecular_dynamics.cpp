@@ -349,7 +349,8 @@ void propagateCell(System& system, const double3x3& cellVelocity, BarostatCoupli
 // Offset of a molecule's rigid-group states inside System::groupData: the entries are ordered like
 // the molecules (component-major), with one GroupState per rigid group of the component.
 void refreshParticleNumberDependentState(RandomNumber& random, System& system, std::size_t selectedComponent,
-                                         MC_Moves::ParticleExchangeResult result, std::size_t exchangedMolecule)
+                                         MC_Moves::ParticleExchangeResult result, std::size_t exchangedMolecule,
+                                         bool previouslyConstrained)
 {
   if (result == MC_Moves::ParticleExchangeResult::Rejected) return;
 
@@ -423,14 +424,11 @@ void refreshParticleNumberDependentState(RandomNumber& random, System& system, s
       Integrators::initializeMoleculeVelocity(random, molecule, atoms, dynamics, component, system.temperature);
     }
 
-    // Where the total momentum is held at zero the molecule comes in with three degrees of freedom of the motion
-    // relative to the others, of reduced mass m M_old / M_new, and (3/2) k_B T belongs to them. A velocity drawn
-    // for the mass m and projected by the drift removal below leaves (3/2) k_B T M_old / M_new: half of it for the
-    // second molecule of two, while a deletion with the same projection takes exactly (3/2) k_B T along, so every
-    // insertion cooled the system. The velocity of the centre of mass of the molecule is scaled by
-    // sqrt(M_new / M_old) before the projection. (With a mobile framework the masses are those of the molecules
-    // alone and the factor is left at one: the framework outweighs them, and the factor is one to that ratio.)
-    if (system.conservesCenterOfMassMomentum() && !(system.framework && system.framework->hasMobileAtoms()))
+    // When the old system already had zero momentum, draw the relative motion with
+    // reduced mass m M_old / M_new before projection. A single unconstrained molecule
+    // already contributes its thermal COM motion to the relative velocity.
+    if (previouslyConstrained && system.conservesCenterOfMassMomentum() &&
+        !(system.framework && system.framework->hasMobileAtoms()))
     {
       double newMass = 0.0;
       for (const Molecule& record : system.moleculeData) newMass += record.mass;
@@ -451,12 +449,22 @@ void refreshParticleNumberDependentState(RandomNumber& random, System& system, s
             if (!component.rigidFragmentContaining(i).has_value()) dynamics[i].velocity += shift;
           }
         }
-        else
+        else if (!component.rigid)
         {
           for (std::size_t i = 0; i != molecule.numberOfAtoms; ++i) dynamics[i].velocity += shift;
         }
       }
     }
+  }
+  else if (previouslyConstrained && !system.conservesCenterOfMassMomentum() && system.moleculeData.size() == 1)
+  {
+    // Restore the independent thermal COM velocity removed from the former two-molecule system.
+    auto& survivor = system.moleculeData.front();
+    const double sigma = std::sqrt(Units::KB * system.temperature / (survivor.mass + component.totalMass));
+    const double3 drift = sigma * double3(random.Gaussian(), random.Gaussian(), random.Gaussian());
+    survivor.velocity += drift;
+    if (!system.components[survivor.componentId].rigid)
+      system.spanOfMoleculeDynamics()[survivor.atomIndex].velocity += drift;
   }
 
   // An inserted molecule brings thermal momentum and a deleted one takes its momentum along: while the centre-of-mass
@@ -716,10 +724,11 @@ MC_Moves::ParticleExchangeResult attemptParticleExchange(RandomNumber& random, S
   if (system.components[selectedComponent].mc_moves_probabilities.getProbability(Move::Types::SwapCBMC) <= 0.0)
     return MC_Moves::ParticleExchangeResult::Rejected;
 
+  const bool previouslyConstrained = system.conservesCenterOfMassMomentum();
   std::size_t exchangedMolecule{};
   const MC_Moves::ParticleExchangeResult result =
       MC_Moves::performMolecularDynamicsSwap(random, system, selectedComponent, exchangedMolecule);
-  refreshParticleNumberDependentState(random, system, selectedComponent, result, exchangedMolecule);
+  refreshParticleNumberDependentState(random, system, selectedComponent, result, exchangedMolecule, previouslyConstrained);
   return result;
 }
 
@@ -1575,11 +1584,10 @@ void MolecularDynamics::production(std::function<void()> call_back_function, std
         // reported whatever the coupling. 'sampleProperties' adds the ideal-gas part back.
         if (system.thermobarostat.has_value())
         {
-          const double volume = system.simulationBox.volume;
           system.currentExcessPressureTensor =
               barostatPressureTensor(system, molecularPressure.second, system.thermobarostat->coupling,
                                      system.thermobarostat->translationalDegreesOfFreedom);
-          const double ideal = static_cast<double>(system.numberOfIdealGasPressurePoints()) / (system.beta * volume);
+          const double ideal = system.sampledIdealPressure();
           system.currentExcessPressureTensor.ax -= ideal;
           system.currentExcessPressureTensor.by -= ideal;
           system.currentExcessPressureTensor.cz -= ideal;

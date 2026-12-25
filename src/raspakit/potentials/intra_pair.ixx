@@ -89,9 +89,10 @@ template <std::size_t Order>
   const double scalingTotal = scalingA * scalingB;
   // The bare pair f/r is taken only when it is there: a pair of zero scaling is carried for its exclusion term
   // alone and may sit at r = 0 (a shell on its core, a virtual site), where 0 * (1/r) is not zero.
-  const double rr = r * r;
-  const double inverseR = pairScaling == 0.0 ? 0.0 : pairScaling / r;
-  const double inverseR3 = pairScaling == 0.0 ? 0.0 : inverseR / rr;
+  const double safeR = std::max(r, 1.e-10);
+  const double rr = safeR * safeR;
+  const double inverseR = pairScaling / safeR;
+  const double inverseR3 = r > 0.0 ? inverseR / rr : 0.0;
   const double inverseR5 = pairScaling == 0.0 ? 0.0 : inverseR3 / rr;
 
   PairDerivatives<Order> result{};
@@ -199,7 +200,7 @@ inline double intraMolecularCoulombPotential(const ForceField &forceField, doubl
     return intraMolecularCoulomb<0>(forceField, pairScaling, scalingA, scalingB, r, 1.0, chargeB).energy;
   }
   if (chargeB == 0.0) return 0.0;
-  const double bare = pairScaling == 0.0 ? 0.0 : Units::CoulombicConversionFactor * pairScaling * chargeB / r;
+  const double bare = pairScaling == 0.0 ? 0.0 : Units::CoulombicConversionFactor * pairScaling * chargeB / std::max(r, 1.e-10);
   return bare + excludedPairCoulombPotential(forceField, scalingA, scalingB, r, chargeB);
 }
 
@@ -217,9 +218,11 @@ template <std::size_t Order>
     const double scaled = Units::CoulombicConversionFactor * chargeA * chargeB * pairScaling;
     if (scaled == 0.0) return {};
     PairDerivatives<Order> result{};
-    result.energy = scaled / r;
-    if constexpr (Order >= 1) result.firstDerivativeFactor = -result.energy / (r * r);
-    if constexpr (Order >= 2) result.secondDerivativeFactor = -3.0 * result.firstDerivativeFactor / (r * r);
+    const double safeR = std::max(r, 1.e-10);
+    result.energy = scaled / safeR;
+    if (!(r > 0.0)) return result;
+    if constexpr (Order >= 1) result.firstDerivativeFactor = -result.energy / (safeR * safeR);
+    if constexpr (Order >= 2) result.secondDerivativeFactor = -3.0 * result.firstDerivativeFactor / (safeR * safeR);
     return result;
   }
 

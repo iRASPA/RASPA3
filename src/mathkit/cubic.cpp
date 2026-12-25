@@ -3,6 +3,7 @@ module;
 module cubic;
 
 import std;
+import finite_value;
 
 int signR(double Z)
 {
@@ -34,6 +35,12 @@ double CBRT(double Z)
 int cubic(double A[4], double X[3], int* L)
 {
   const double THIRD = 1. / 3.;
+  for (int degree = 0; degree <= 3; ++degree)
+    if (!isFiniteValue(A[degree]))
+    {
+      *L = 0;
+      return 0;
+    }
   double W, P, Q, DIS;
   int i;
 
@@ -56,7 +63,7 @@ int cubic(double A[4], double X[3], int* L)
     std::frexp(A[3], &exponent3);
     for (int degree = 0; degree < 3; ++degree)
     {
-      if (A[degree] == 0.0 || !std::isfinite(A[degree])) continue;
+      if (A[degree] == 0.0) continue;
       std::frexp(A[degree], &exponent);
       // the smallest k with |A[degree]| / |A[3]| <= 2^(k (3 - degree) + 1)
       const int difference = exponent - exponent3;

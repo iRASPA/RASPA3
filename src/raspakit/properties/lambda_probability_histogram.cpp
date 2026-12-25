@@ -108,7 +108,7 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
   for (std::size_t i = 0; i < numberOfSamplePoints; ++i)
   {
     std::print(stream, "{}{:2d}-{:4f} (lambda) P: {: .5e} +/- {:.5e} bias: {: .5e} [-]\n", "    ", i,
-               static_cast<double>(i) * delta, normalize * histogram_avg.first[i], normalize * histogram_avg.second[i],
+               coordinate(i), normalize * histogram_avg.first[i], normalize * histogram_avg.second[i],
                biasFactor[i]);
   }
   std::print(stream, "\n\n");
@@ -166,7 +166,7 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
       for (std::size_t i = 0; i < numberOfSamplePoints; ++i)
       {
         std::print(stream, "{}{:2d}-{:4f} (lambda) Free energy: {:.6e} +/- {:.6e} [K]\n", "    ", i,
-                   static_cast<double>(i) * delta, conv * shiftedFreeEnergy(i),
+                   coordinate(i), conv * shiftedFreeEnergy(i),
                    conv * freeEnergy.second[i]);
       }
       std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
@@ -226,7 +226,7 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
       for (std::size_t i = 0; i < numberOfSamplePoints; ++i)
       {
         std::print(stream, "{}{:2d}-{:4f} (lambda) Free energy: {:.6e} +/- {:.6e} [-]\n", "    ", i,
-                   static_cast<double>(i) * delta, beta * shiftedFreeEnergy(i),
+                   coordinate(i), beta * shiftedFreeEnergy(i),
                    beta * freeEnergy.second[i]);
       }
       std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
@@ -299,7 +299,7 @@ std::string PropertyLambdaProbabilityHistogram::writeDUdLambdaStatistics(double 
     for (std::size_t binIndex = 0; binIndex < numberOfSamplePoints; ++binIndex)
     {
       std::print(stream, "{}{:2d}-{:5f} (lambda) <dU/dlambda>: {: .6e} +/- {:.6e} [K/-]\n", "    ", binIndex,
-                 static_cast<double>(binIndex) * delta, conv * dudlambda.first[binIndex],
+                 coordinate(binIndex), conv * dudlambda.first[binIndex],
                  conv * dudlambda.second[binIndex]);
     }
     std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
@@ -423,7 +423,7 @@ nlohmann::json PropertyLambdaProbabilityHistogram::jsonAveragesStatistics(
   for (std::size_t i = 0; i < numberOfSamplePoints; ++i)
   {
     std::print(stream, "{}{:2d}-{:4f} (lambda) P: {: .5e} +/- {:.5e} bias: {: .5e} [-]\n", "    ", i,
-               static_cast<double>(i) * delta, histogram_avg.first[i], histogram_avg.second[i], biasFactor[i]);
+               coordinate(i), histogram_avg.first[i], histogram_avg.second[i], biasFactor[i]);
   }
   std::print(stream, "\n\n");
   */
@@ -445,7 +445,7 @@ nlohmann::json PropertyLambdaProbabilityHistogram::jsonAveragesStatistics(
   for (std::size_t i = 0; i < numberOfSamplePoints; ++i)
   {
     std::print(stream, "{}{:2d}-{:4f} (lambda) Free energy: {:.6e} +/- {:.6e} [K]\n", "    ", i,
-               static_cast<double>(i) * delta, conv * freeEnergy.first[i], conv * freeEnergy.second[i]);
+               coordinate(i), conv * freeEnergy.first[i], conv * freeEnergy.second[i]);
   }
   */
   std::vector<double> excessChemicalPotentialBlocks(numberOfBlocks);
@@ -503,14 +503,9 @@ nlohmann::json PropertyLambdaProbabilityHistogram::jsonDUdLambdaStatistics(
   {
     std::pair<std::vector<double>, std::vector<double>> dudlambda = averageDuDlambda();
 
-    /*
-    for (std::size_t binIndex = 0; binIndex < numberOfSamplePoints; ++binIndex)
-    {
-      std::print(stream, "{}{:2d}-{:5f} (lambda) <dU/dlambda>: {: .6e} +/- {:.6e} [-]\n", "    ", binIndex,
-                 static_cast<double>(binIndex) * delta, conv * dudlambda.first[binIndex].x,
-                 conv * dudlambda.second[binIndex].x);
-    }
-    */
+    for (std::size_t bin = 0; bin < numberOfSamplePoints; ++bin)
+      status["bins"].push_back({{"lambda", coordinate(bin)}, {"dUdlambda[K]", Units::EnergyToKelvin * dudlambda.first[bin]},
+                                {"confidenceDUdlambda[K]", Units::EnergyToKelvin * dudlambda.second[bin]}});
     std::vector<double> excessChemicalPotentialBlocks(numberOfBlocks);
     for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
     {

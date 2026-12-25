@@ -304,9 +304,13 @@ SeriesSum logarithmicSum(double a, double b, int m, double w, double prefactor)
     sum += value;
     if (!isFiniteValue(sum)) return {sum, magnitude, false};
     // (the digamma functions of large arguments cancel among themselves as well)
-    magnitude += std::fabs(term) * (std::fabs(logW) + std::fabs(digamma(n + 1.0)) + std::fabs(digamma(n + m + 1.0)) +
-                                    std::fabs(digamma(a + n)) + std::fabs(digamma(b + n)));
-    if (n > 3 && std::fabs(value) <= std::numeric_limits<double>::epsilon() * std::fabs(sum))
+    const double scale = std::fabs(term) * (std::fabs(logW) + std::fabs(digamma(n + 1.0)) +
+                         std::fabs(digamma(n + m + 1.0)) + std::fabs(digamma(a + n)) + std::fabs(digamma(b + n)));
+    magnitude += scale;
+    // The signed bracket can vanish at an isolated index while the terms are still growing.
+    const double ratio = std::fabs((a + n) * (b + n) * w / ((n + 1.0) * (n + m + 1.0)));
+    constexpr double eps = std::numeric_limits<double>::epsilon();
+    if (n > 3 && ratio < 1.0 && scale <= eps * (1.0 - ratio) * std::max(std::fabs(sum), eps * magnitude))
       return {sum, magnitude, true};
   }
   return {sum, magnitude, false};

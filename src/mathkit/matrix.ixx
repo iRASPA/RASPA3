@@ -35,6 +35,29 @@ export class Matrix
 
   friend Matrix operator*(const Matrix& v1, const Matrix& v2);
 
+  // Test positive definiteness above the roundoff floor of the raw second moments.
+  // Cholesky of C - tolerance * diag(<N_i^2>) also detects dependent count fluctuations.
+  bool resolvedCovariance(const std::vector<std::vector<double>>& moments) const
+  {
+    Matrix lower(_rows, _rows, 0.0);
+    for (std::size_t i = 0; i < _rows; ++i)
+    {
+      for (std::size_t j = 0; j <= i; ++j)
+      {
+        double value = (*this)(i, j);
+        for (std::size_t k = 0; k < j; ++k) value -= lower(i, k) * lower(j, k);
+        if (i == j)
+        {
+          value -= 1.0e-10 * moments[i][i];
+          if (!(value > 0.0)) return false;
+          lower(i, i) = std::sqrt(value);
+        }
+        else lower(i, j) = value / lower(j, j);
+      }
+    }
+    return true;
+  }
+
   // Almost all LAPACK routines return an info::BlasInt argument which is one of :
   //
   // 0 if everything went smoothly,

@@ -1203,3 +1203,16 @@ TEST(energy_nldft, experimental_nitrogen_reference_requires_a_matching_probe_or_
     EXPECT_FALSE(NLDFTOptions::forProbe(probe).nitrogenProbe) << name;
   }
 }
+
+TEST(energy_nldft, dilute_reservoir_obeys_the_ideal_gas_limit_and_stops_at_saturation)
+{
+  NLDFTOptions options;
+  const auto bulk = nldftBulkCoexistence(options);
+  const double x = 1.e-30 / bulk.saturationPressure;
+  const double ideal = 1.e-30 / (1.380649e7 * options.temperature);
+  EXPECT_NEAR(nldftGasDensity(options, bulk, x) / ideal, 1.0, 1.e-12);
+  EXPECT_EQ(nldftGasDensity(options, bulk, 0.0), 0.0);
+  nldftApplyHenryPressureWindow(options, 0.0, 1000.0, 0.1);
+  EXPECT_DOUBLE_EQ(options.xHigh, 1.0);
+  EXPECT_DOUBLE_EQ(options.xLow, 0.2);
+}

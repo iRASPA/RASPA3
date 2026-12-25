@@ -633,6 +633,7 @@ void mergePolymerOverlay(Topology &topology, TableRegistry &tables, const Polyme
   // ---- the polymer bonds with their bends and torsions ------------------------------------------------
   for (const PolymerLinkTable::LinkBondTerm &term : links.linkBonds)
   {
+    if (term.endStep) continue;
     const std::array<std::size_t, 4> atoms = ids(term.atoms);
     if (atoms[0] == 0) { ++dropped; continue; }
     topology.bondList.push_back({registerBondType(topology, tables, term.potential), atoms});
@@ -640,12 +641,14 @@ void mergePolymerOverlay(Topology &topology, TableRegistry &tables, const Polyme
   }
   for (const PolymerLinkTable::LinkBendTerm &term : links.linkBends)
   {
+    if (term.endStep) continue;
     const std::array<std::size_t, 4> atoms = ids(term.atoms);
     if (atoms[0] == 0) { ++dropped; continue; }
     topology.angleList.push_back({registerBendType(topology, tables, term.potential), atoms});
   }
   for (const PolymerLinkTable::LinkTorsionTerm &term : links.linkTorsions)
   {
+    if (term.endStep) continue;
     const std::array<std::size_t, 4> atoms = ids(term.atoms);
     if (atoms[0] == 0) { ++dropped; continue; }
     topology.dihedralList.push_back({registerTorsionType(topology, tables, term.potential), atoms});

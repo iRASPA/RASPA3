@@ -1011,7 +1011,7 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
                                      ws.real(self)};
       ws.launch("mbxApplyField", arguments, n);
       ws.readReals(ws.applied, applied);
-      for (std::size_t i = 0; i < dims; ++i) ap[i] = v[i] - root[i] * applied[i];
+      for (std::size_t i = 0; i < dims; ++i) ap[i] = root[i] == 0.0 ? v[i] : v[i] - root[i] * applied[i];
     };
     const auto dot = [&](const std::vector<double>& a, const std::vector<double>& b)
     { return std::inner_product(a.begin(), a.end(), b.begin(), 0.0); };
@@ -1064,7 +1064,7 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
   *permanent = 0.5 * coulomb * sumPermanent;
   if (external) *external = 0.5 * coulomb * sumExternal;
   *induced = -0.5 * coulomb * sumInduced;
-  if (!isFiniteDouble(*permanent) || !isFiniteDouble(sumExternal) || !isFiniteDouble(*induced))
+  if (!isFiniteDouble(*permanent) || (external && !isFiniteDouble(*external)) || !isFiniteDouble(*induced))
     throw std::runtime_error(std::format("nonfinite MBX device {} energy", model.name));
   // (as the full electrostatics of mbx/gpu-pme: an evaluation on the device, mbx_gpu_pme_call_count)
   ++completedCalls;

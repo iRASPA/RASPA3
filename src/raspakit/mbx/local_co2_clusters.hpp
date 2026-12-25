@@ -60,7 +60,7 @@ inline bool supported(bblock::System& system, const std::string& monomer = "co2"
   const auto box = system.GetBox();
   const double r2 = system.Get2bCutoff(), r3 = includeTrimer ? system.Get3bCutoff() : 0.0;
   if (box.size() != 9 || !(r2 > 0.0) || (includeTrimer && !(r3 > 0.0))) return false;
-  if (ignoredHomogeneousTerm(system.Get2bIgnorePoly(), 2, monomer) ||
+  if (!system.GetFFMons().empty() || ignoredHomogeneousTerm(system.Get2bIgnorePoly(), 2, monomer) ||
       (includeTrimer && ignoredHomogeneousTerm(system.Get3bIgnorePoly(), 3, monomer))) return false;
   for (const auto& pair : system.GetTTMnrgPairs())
     if (pair.first == monomer && pair.second == monomer) return false;

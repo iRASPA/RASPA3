@@ -744,6 +744,8 @@ TEST(exact_pore_size_distribution, the_open_network_leaves_out_what_is_shut_in_a
   ASSERT_EQ(open.points.size(), whole.points.size());
   for (std::size_t row = 0; row < open.points.size(); ++row)
   {
+    const auto& point = open.points[row];
+    EXPECT_NEAR(point.accessible + point.inaccessible + point.undecided, point.distribution, 1.e-10) << "row " << row;
     EXPECT_LE(open.points[row].poreVolume, whole.points[row].poreVolume + 1.0e-9) << "row " << row;
     if (open.points[row].diameter > cageDiameter + 0.02)
     {

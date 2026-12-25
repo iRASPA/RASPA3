@@ -74,6 +74,7 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsVolumeMove
   }
 
   const SavedVolumeState savedA = saveVolumeState(systemA);
+  const RestoreOnException rollbackA{[&] { restoreVolumeState(systemA, savedA); }};
   const std::optional<RunningEnergy> trialEnergyA =
       timed(systemA, move, Move::Timing::NonEwald, [&] { return applyTrialVolume(systemA, newBoxA); });
 
@@ -91,6 +92,7 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsVolumeMove
   const double numberOfMoleculesB = numberOfScaledMolecules(systemB);
 
   const SavedVolumeState savedB = saveVolumeState(systemB);
+  const RestoreOnException rollbackB{[&] { restoreVolumeState(systemB, savedB); }};
   const std::optional<RunningEnergy> trialEnergyB =
       timed(systemB, move, Move::Timing::NonEwald, [&] { return applyTrialVolume(systemB, newBoxB); });
 

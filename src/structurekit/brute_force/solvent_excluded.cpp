@@ -415,16 +415,16 @@ BruteForceSolventExcluded BruteForceSolventExcluded::compute(const BruteForceStr
         // Every image of the other atom is its nearest one plus a lattice translation, and the nearest is
         // no further off than that translation is long, so the walk stops where it can no longer reach.
         double3 base = structure.nearestImage(home, elsewhere);
-        double reach = inflated.radii[atom] + inflated.radii[other];
+        const double reach = inflated.radii[atom] + inflated.radii[other] + 2.0 * contactTolerance;
 
         for (const BruteForceStructure::Image &image : inflated.images())
         {
-          if (image.distance - base.length() >= reach) break;
+          if (image.distance - base.length() > reach) break;
 
           double3 dr = base + image.translation;
 
           double distanceSquared = double3::dot(dr, dr);
-          if (distanceSquared >= reach * reach || distanceSquared < 1.0e-12) continue;
+          if (distanceSquared > reach * reach || distanceSquared < 1.0e-12) continue;
 
           double3 centre = home + dr;
 

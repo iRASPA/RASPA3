@@ -71,6 +71,7 @@ void EnergyVoidFraction::run(const PairInteractions &interactions, const Crystal
   double3x3 simulation_cell = simulation_box.cell;
 
   double sumBoltzmannWeight{};
+  double logShift{};
   std::size_t count{};
   for (std::size_t l = 0; l < number_of_iterations; ++l)
   {
@@ -130,7 +131,13 @@ void EnergyVoidFraction::run(const PairInteractions &interactions, const Crystal
       if (pocket < 0.0) energy = std::max(energy, std::min(-pocket * blockedEnergyPerAngstrom, ceiling));
 
       // held below the overflow of exp: a well deeper than 700 kT is no real framework
-      sumBoltzmannWeight += std::exp(std::min(-beta * energy, 700.0));
+      const double exponent = std::min(-beta * energy, 700.0);
+      if (exponent > logShift)
+      {
+        sumBoltzmannWeight *= std::exp(logShift - exponent);
+        logShift = exponent;
+      }
+      sumBoltzmannWeight += std::exp(exponent - logShift);
       count++;
     }
   }
@@ -140,7 +147,7 @@ void EnergyVoidFraction::run(const PairInteractions &interactions, const Crystal
   std::chrono::duration<double> timing = time_end - time_begin;
 
   this->numberOfInsertions = count;
-  this->boltzmannAverage = count > 0 ? sumBoltzmannWeight / static_cast<double>(count) : 0.0;
+  this->boltzmannAverage = count > 0 ? (sumBoltzmannWeight / static_cast<double>(count)) * std::exp(logShift) : 0.0;
 
   std::ofstream myfile;
   myfile.open(framework.name + ".energy.vf.cpu.txt");

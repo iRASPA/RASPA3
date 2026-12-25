@@ -55,21 +55,7 @@ std::vector<BlockingSphere> untouchedRoomSpheres(const PoreAccessibility& probeA
 
   // The rooms of the bare void: the nodes the clearance does not rise from along any passage that meets there
   // (the passage it rises along is as wide at its narrowest as the node it leaves).
-  std::vector<char> risesFrom(network.nodes.size(), 0);
-  for (const VoronoiEdge& edge : network.edges)
-  {
-    if (edge.from == edge.to) continue;
-    for (std::size_t end : {edge.from, edge.to})
-    {
-      const double peak = network.nodes[end].maximalRadius;
-      if (edge.radius >= peak - 1.0e-9 * std::max(1.0, peak)) risesFrom[end] = 1;
-    }
-  }
-  std::vector<std::size_t> rooms;
-  for (std::size_t node = 0; node < network.nodes.size(); ++node)
-  {
-    if (network.nodes[node].maximalRadius > 0.0 && risesFrom[node] == 0) rooms.push_back(node);
-  }
+  const auto rooms = network.roomMaxima();
 
   // Directions spread evenly over the sphere, and the shells they are tried on. How far the nearest position
   // of the probe is from a room is looked for outwards from the room, a shell at a time, so what is found is

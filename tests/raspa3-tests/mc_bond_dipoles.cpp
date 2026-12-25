@@ -442,6 +442,7 @@ TEST(BondDipoles, SmartMCForwardAndReverseDriftsMatchFullForces)
           atoms[j].position = center + (static_cast<double>(j) - 1.0) * double3(0, 0, 1.149);
       }
       box.rebuildConfigurationDerivedState();
+      box.fixedFrameworkStoredEik.freezeFramework();
       auto old = box.spanOfMolecule(0, 1);
       const auto compare = [&](System reference, const MC_Moves::PairFieldTrial* trial)
       {

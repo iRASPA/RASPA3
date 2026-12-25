@@ -853,10 +853,10 @@ void DeviceStep::beginBuild(const CellList& cells, const SimulationBox& box, std
 
   // the coarse grid: cells at least the list cutoff wide (27-cell stencil), 1 cell where the box is smaller
   const double listCutoff = cells.listCutoff;
-  const double3 widths = box.perpendicularWidths();
-  auto cellsAlong = [&](double width)
-  { return static_cast<std::int32_t>(std::clamp(std::floor(width / listCutoff), 1.0, 1024.0)); };
-  grid = int3(cellsAlong(widths.x), cellsAlong(widths.y), cellsAlong(widths.z));
+  // Share the CPU cutoff and total-cell limits. Coarsening sparse grids keeps the stencil valid.
+  grid = cells.cellGridFor(box, 1);
+  const auto cap = static_cast<std::int32_t>(std::ceil(std::cbrt(static_cast<double>(std::max(1uz, cells.numberOfAtoms)))));
+  grid = int3(std::min(grid.x, cap), std::min(grid.y, cap), std::min(grid.z, cap));
   const std::size_t numberOfCells =
       static_cast<std::size_t>(grid.x) * static_cast<std::size_t>(grid.y) * static_cast<std::size_t>(grid.z);
   const std::size_t numberOfAtoms = cells.numberOfAtoms;
@@ -1275,9 +1275,12 @@ void DeviceStep::packPositions(std::size_t part, std::span<const std::uint32_t> 
       if (dipoles.enabled())
       {
         const auto stride = 4 * slotOfSorted.size();
-        relative[stride] = static_cast<float>((cells.x[k] - tx) - static_cast<double>(slot[0]));
-        relative[stride + 1] = static_cast<float>((cells.y[k] - ty) - static_cast<double>(slot[1]));
-        relative[stride + 2] = static_cast<float>((cells.z[k] - tz) - static_cast<double>(slot[2]));
+        const volatile float hx = slot[0];
+        relative[stride] = static_cast<float>((cells.x[k] - tx) - static_cast<double>(hx));
+        const volatile float hy = slot[1];
+        relative[stride + 1] = static_cast<float>((cells.y[k] - ty) - static_cast<double>(hy));
+        const volatile float hz = slot[2];
+        relative[stride + 2] = static_cast<float>((cells.z[k] - tz) - static_cast<double>(hz));
         relative[stride + 3] = 0.0f;
       }
     }

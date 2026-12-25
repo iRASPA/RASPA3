@@ -1940,6 +1940,12 @@ export struct System
     }
   }
 
+  [[nodiscard]] double sampledIdealPressure() const
+  {
+    return static_cast<double>(numberOfIdealGasPressurePoints() + numberOfPinnedFractionalMolecules()) /
+           (beta * simulationBox.volume);
+  }
+
   [[nodiscard]] std::size_t numberOfPinnedFractionalMolecules() const
   {
     std::size_t count{};

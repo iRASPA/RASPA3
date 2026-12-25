@@ -33,6 +33,7 @@ export namespace Potentials
 [[clang::always_inline]] inline TriquinticDerivativeFactor potentialLennardJonesTriquinticDerivative(
     const ForceField& forcefield, const double& r2, const std::size_t& typeA, const std::size_t& typeB)
 {
+  if (forcefield(typeA, typeB).type == VDWParameters::Type::None) return {};
   double arg1 = 4.0 * forcefield(typeA, typeB).parameters.x;
   double arg2 = forcefield(typeA, typeB).parameters.y * forcefield(typeA, typeB).parameters.y;
   double arg3 = forcefield(typeA, typeB).shift;
@@ -55,6 +56,7 @@ export namespace Potentials
 [[clang::always_inline]] inline TriquinticDerivativeFactor potentialLennardJonesRepulsionTriquinticDerivative(
     const ForceField& forcefield, const double& r2, const std::size_t& typeA, const std::size_t& typeB)
 {
+  if (forcefield(typeA, typeB).type == VDWParameters::Type::None) return {};
   double arg1 = 4.0 * forcefield(typeA, typeB).parameters.x;
   double arg2 = forcefield(typeA, typeB).parameters.y * forcefield(typeA, typeB).parameters.y;
   double temp3 = (arg2 / r2) * (arg2 / r2) * (arg2 / r2);
@@ -77,6 +79,7 @@ export namespace Potentials
 [[clang::always_inline]] inline TriquinticDerivativeFactor potentialLennardJonesAttractionTriquinticDerivative(
     const ForceField& forcefield, const double& r2, const std::size_t& typeA, const std::size_t& typeB)
 {
+  if (forcefield(typeA, typeB).type == VDWParameters::Type::None) return {};
   double arg1 = 4.0 * forcefield(typeA, typeB).parameters.x;
   double arg2 = forcefield(typeA, typeB).parameters.y * forcefield(typeA, typeB).parameters.y;
   double temp3 = (arg2 / r2) * (arg2 / r2) * (arg2 / r2);

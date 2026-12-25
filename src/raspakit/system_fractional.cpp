@@ -1231,24 +1231,17 @@ void System::assignDUdlambdaGroups()
 // histogram; the Gibbs-conventional slot follows lambdaGibbs.
 std::uint8_t System::fractionalSlotDUdlambdaGroupId(std::size_t componentId, std::size_t slotIndex) const noexcept
 {
-  std::size_t driver = componentId;
-  if (components[componentId].pairComponentId.has_value() &&
-      components[componentId].pairComponentId.value() < components.size())
-  {
-    driver = std::min(componentId, components[componentId].pairComponentId.value());
-  }
-
   const std::size_t pairSwapBegin = indexOfPairSwapFractionalMoleculesPerComponent_CFCMC(componentId);
   const std::size_t pairSwapEnd = pairSwapBegin + numberOfPairSwapFractionalMoleculesPerComponent_CFCMC[componentId];
   const std::size_t pairSwapCBEnd = pairSwapEnd + numberOfPairSwapCBFractionalMoleculesPerComponent_CFCMC[componentId];
 
-  if (slotIndex >= pairSwapBegin && slotIndex < pairSwapEnd)
+  if (slotIndex >= pairSwapBegin && slotIndex < pairSwapCBEnd)
   {
-    return components[driver].lambdaPairSwap.dUdlambdaGroupId;
-  }
-  if (slotIndex >= pairSwapEnd && slotIndex < pairSwapCBEnd)
-  {
-    return components[driver].lambdaPairSwapCB.dUdlambdaGroupId;
+    const auto move = slotIndex < pairSwapEnd ? Move::Types::PairSwapCFCMC : Move::Types::PairSwapCBCFCMC;
+    for (std::size_t i = 0; i < components.size(); ++i)
+      if (componentDrivesPairSwapLambda(i, move) && (i == componentId || components[i].pairComponentId == componentId))
+        return (slotIndex < pairSwapEnd ? components[i].lambdaPairSwap : components[i].lambdaPairSwapCB).dUdlambdaGroupId;
+    return 0;
   }
 
   const std::size_t groupSwapBegin = indexOfGroupSwapFractionalMoleculesPerComponent_CFCMC(componentId);
@@ -1557,6 +1550,17 @@ void System::reactionLambdaSampleProductionHistograms(std::size_t blockIndex) no
     PropertyLambdaProbabilityHistogram& histogram = activeReactionLambdaHistogram(reaction);
     syncReactionLambdaBin(reaction);
     const double dudlambda = reactionDUdlambda(reaction);
+    auto reference = [&](const auto& counts)
+    {
+      double logWeight = 0.0;
+      for (std::size_t i = 0; i < counts.size(); ++i)
+        if (counts[i]) logWeight += static_cast<double>(counts[i]) * logIsolatedChargeWeightOfRigidComponent(i);
+      return -logWeight / beta;
+    };
+    const double reactants = reference(reaction.reactantStoichiometry);
+    const double products = reference(reaction.productStoichiometry);
+    reaction.lambda.isolatedMoleculeEnergy = reaction.isParallelRxCFC() ? products - reactants : reactants;
+    if (reaction.isSerialRxCFC()) reaction.lambdaProductSide.isolatedMoleculeEnergy = products;
     histogram.sampleHistogram(blockIndex, totalDensity, dudlambda, hasFractionals, decoupledWeight(&histogram),
                               decoupledWeight(nullptr));
   }

@@ -12,6 +12,7 @@ import opencl;
 import opencl_clearance_grid;
 import opencl_void_fraction;
 import opencl_pore_analysis;
+import energy_shared_pore_analysis;
 import opencl_pore_size_distribution;
 import opencl_blocking_spheres;
 import opencl_surface_area;
@@ -321,4 +322,33 @@ TEST(grid_clearance, void_behind_a_window_narrower_than_the_probe_is_not_reached
   // the inside of the cage is some 6% of the cell
   EXPECT_GT(distribution.voidFraction - distribution.accessibleVoidFraction, 0.03);
   EXPECT_GT(distribution.accessibleVoidFraction, 0.5);
+}
+
+TEST(grid_clearance, touching_voxels_count_towards_void_but_cannot_connect_cavities)
+{
+  ClearanceGrid grid;
+  grid.gridSize = uint3(3, 3, 3);
+  grid.clearance.assign(27, -1.0f);
+  grid.clearance[0] = 2.0f;
+  grid.clearance[1] = grid.clearance[2] = 0.0f;
+  const auto result = GridPoreDiameters::compute(grid);
+  EXPECT_EQ(result.numberOfVoidVoxels, 3uz);
+  EXPECT_FALSE(result.percolates);
+  EXPECT_EQ(result.includedAlongFreePathDiameter, 0.0);
+
+  const auto energy = EnergyPoreDiameters::compute(grid.gridSize, grid.clearance);
+  EXPECT_EQ(energy.numberOfVoidVoxels, 3uz);
+  EXPECT_DOUBLE_EQ(energy.includedSphereDiameter, 4.0);
+  EXPECT_FALSE(energy.percolates);
+  EXPECT_EQ(energy.dimensionalityAtThreshold, 0);
+  EXPECT_DOUBLE_EQ(energy.freeSphereDiameter, 0.0);
+  EXPECT_DOUBLE_EQ(energy.includedAlongFreePathDiameter, 0.0);
+  EXPECT_EQ(energy.freeSphereDiameterByDimension, result.freeSphereDiameterByDimension);
+
+  grid.clearance[1] = grid.clearance[2] = 0.25f;
+  const auto open = EnergyPoreDiameters::compute(grid.gridSize, grid.clearance);
+  EXPECT_TRUE(open.percolates);
+  EXPECT_EQ(open.dimensionalityAtThreshold, 1);
+  EXPECT_DOUBLE_EQ(open.freeSphereDiameter, 0.5);
+  EXPECT_DOUBLE_EQ(open.includedAlongFreePathDiameter, 4.0);
 }

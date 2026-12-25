@@ -169,15 +169,20 @@ struct Sampler
 
   // Volume behind components sealed or unplaced relative to the network `against`, and the reentrant
   // derivative on the reachable side. Shared by the normalisation sample and every diameter of the sweep.
+  struct DistributionSides
+  {
+    double accessible{}, inaccessible{}, undecided{};
+  };
   void splitByReference(const PoreAccessibility& accessibility, const BoundaryComponents& components,
                         const SolventExcludedGeometry& geometry, const PoreAccessibility& against, double& sealed,
-                        double& unplaced, double& reachableDerivative) const;
+                        double& unplaced, double& reachableDerivative, DistributionSides* sides = nullptr) const;
 
   // The pore volume and its derivative that the sweep is over: all of it, or the open network's share.
   struct Swept
   {
     double poreVolume{0.0};
     double distribution{0.0};
+    DistributionSides sides;
   };
   Swept swept(const PoreAccessibility& accessibility, const BoundaryComponents& components,
               const SolventExcludedGeometry& geometry) const;
@@ -228,7 +233,7 @@ void requireFloorAtProbe(const char* route, double probeRadius, double floorRadi
 
 void Sampler::splitByReference(const PoreAccessibility& accessibility, const BoundaryComponents& components,
                                const SolventExcludedGeometry& geometry, const PoreAccessibility& against,
-                               double& sealed, double& unplaced, double& reachableDerivative) const
+                               double& sealed, double& unplaced, double& reachableDerivative, DistributionSides* sides) const
 {
   sealed = 0.0;
   unplaced = 0.0;
@@ -242,7 +247,10 @@ void Sampler::splitByReference(const PoreAccessibility& accessibility, const Bou
     if (classification.resample)
       unplaced += held.volume;
     else if (!classification.inside && classification.accessible)
+    {
       reachableDerivative += held.distribution;
+      if (sides) sides->inaccessible += held.distribution;
+    }
     else
       sealed += held.volume;
   }
@@ -267,7 +275,15 @@ void Sampler::splitByReference(const PoreAccessibility& accessibility, const Bou
     const int side = percolates ? 1 : (!verdict.decided ? 0 : (verdict.accessible ? 1 : -1));
     if (side > 0)
     {
-      reachableDerivative += geometry.componentDistribution[component];
+      const double derivative = geometry.componentDistribution[component];
+      reachableDerivative += derivative;
+      if (sides)
+      {
+        const int currentSide = geometry.componentSide[component];
+        if (currentSide > 0) sides->accessible += derivative;
+        else if (currentSide < 0) sides->inaccessible += derivative;
+        else sides->undecided += derivative;
+      }
     }
     else if (side < 0)
     {
@@ -283,7 +299,8 @@ void Sampler::splitByReference(const PoreAccessibility& accessibility, const Bou
 Sampler::Swept Sampler::swept(const PoreAccessibility& accessibility, const BoundaryComponents& components,
                               const SolventExcludedGeometry& geometry) const
 {
-  if (!openNetwork) return {geometry.poreVolume, geometry.distribution};
+  if (!openNetwork) return {geometry.poreVolume, geometry.distribution,
+                            {geometry.accessibleDistribution, geometry.inaccessibleDistribution, geometry.undecidedDistribution}};
 
   // Put to the bare network as the probe's curve puts its surfaces to the probe's: a surface running away
   // through the crystal walls a channel, and any other is asked which pore of that network it faces. What
@@ -291,9 +308,10 @@ Sampler::Swept Sampler::swept(const PoreAccessibility& accessibility, const Boun
   double sealed = 0.0;
   double unplaced = 0.0;
   double openDerivative = 0.0;
-  splitByReference(accessibility, components, geometry, bare, sealed, unplaced, openDerivative);
+  DistributionSides sides;
+  splitByReference(accessibility, components, geometry, bare, sealed, unplaced, openDerivative, &sides);
   return {std::clamp(geometry.poreVolume - sealed - unplaced, 0.0, std::max(0.0, geometry.poreVolume)),
-          openDerivative};
+          openDerivative, sides};
 }
 
 // The void volume, which the whole curve is normalised by. It is the pore volume at zero probe radius, where
@@ -331,20 +349,8 @@ double Sampler::measureVoidVolume(double cellVolume)
   // a window or on a ridge, where the volume is continuous and its derivative is not, and the excess the
   // trapezium leaves across a bracket about such a point was reported as a room of that size. The passage
   // the clearance rises along is as wide at its narrowest as the node it leaves, which is how it is known.
-  std::vector<char> risesFrom(bare.network.nodes.size(), 0);
-  for (const VoronoiEdge& edge : bare.network.edges)
-  {
-    for (std::size_t end : {edge.from, edge.to})
-    {
-      const double peak = bare.network.nodes[end].maximalRadius;
-      if (edge.from != edge.to && edge.radius >= peak - 1.0e-9 * std::max(1.0, peak)) risesFrom[end] = 1;
-    }
-  }
-  for (std::size_t index = 0; index < bare.network.nodes.size(); ++index)
-  {
-    const VoronoiNode& node = bare.network.nodes[index];
-    if (node.maximalRadius > 0.0 && risesFrom[index] == 0) candidateDiameters.push_back(2.0 * node.maximalRadius);
-  }
+  for (const auto index : bare.network.roomMaxima())
+    candidateDiameters.push_back(2.0 * bare.network.nodes[index].maximalRadius);
   std::sort(candidateDiameters.begin(), candidateDiameters.end());
   // The family keeps its smallest diameter beside its largest. The tolerance is twice the half width of the
   // bracket about a candidate, and a family chains on for as long as each member is within it of the last: kept
@@ -499,9 +505,9 @@ Sample Sampler::at(double diameter, PoreSizeDistributionPoint* row)
     row->poreVolume = all.poreVolume;
     row->cumulative = sample.whole.cumulative;
     row->distribution = sample.whole.distribution;
-    row->accessible = 0.5 * geometry.accessibleDistribution * scale;
-    row->inaccessible = 0.5 * geometry.inaccessibleDistribution * scale;
-    row->undecided = 0.5 * geometry.undecidedDistribution * scale;
+    row->accessible = 0.5 * all.sides.accessible * scale;
+    row->inaccessible = 0.5 * all.sides.inaccessible * scale;
+    row->undecided = 0.5 * all.sides.undecided * scale;
     row->probeAccessiblePoreVolume = reachableVolume;
     row->probeAccessibleCumulative = sample.reachable.cumulative;
     row->probeAccessibleDistribution = sample.reachable.distribution;

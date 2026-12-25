@@ -1947,6 +1947,8 @@ void Interactions::computeEwaldFourierGradientSingleMolecule(
     induced.sites.assign(inducedSites.begin(), inducedSites.end());
     induced.prepare(forceField, simulationBox.inverseCell);
   }
+  const auto& storedValues = storedEik.values();
+  const auto* frameworkValues = framework ? &framework->values() : nullptr;
   cache.forEachWave([&](std::ptrdiff_t x, std::ptrdiff_t y)
   {
     Ewald::fillEikXYRow(eik_xy, eik_x, eik_y, atoms.size(), x, y);
@@ -1955,13 +1957,13 @@ void Interactions::computeEwaldFourierGradientSingleMolecule(
   },
   [&](std::size_t n, std::ptrdiff_t z, double3 k, double temp)
   {
-    const auto permanent = storedEik.sum[n];
+    const auto permanent = storedValues[n];
     auto sources = permanent;
     if (rebuild) spectrum.sums[n] = induced.sum(z);
     if (reaction) sources += spectrum.sums[n];
     if (!selected.empty())
     {
-      const auto probeFactor = 2.0 * temp * std::conj(full ? permanent : framework->sum[n]);
+      const auto probeFactor = 2.0 * temp * std::conj(full ? permanent : (*frameworkValues)[n]);
       for (const auto& d : selected)
       {
         const auto phase = Ewald::eikPhase(eik_z, eik_xy, atoms.size(), d.a, z);
@@ -2245,7 +2247,7 @@ RunningEnergy fourierSelfNetChargeDifference(
     rowPartialSums.resize(kz_max_unsigned + 1);
   }
   const bool storedHasGroups = storedEik.hasGroupSums;
-  const std::complex<double>* storedSums = storedEik.sum.data();
+  const std::complex<double>* storedSums = storedEik.values().data();
   std::complex<double>* trialSums = trialEik.sum.data();
   const auto partials = [&](std::size_t m)
   {
@@ -2403,7 +2405,7 @@ RunningEnergy fourierSelfNetChargeDifference(
         if constexpr (hasDipoles) dipoles->accumulate(kz, cksum_new);
         double temp = prefactors[nvec];
 
-        const std::complex<double>& storedSum = storedEik.sum[nvec];
+        const std::complex<double>& storedSum = storedEik.values()[nvec];
         const GroupComplexSums& storedGroups = storedEik.groups(nvec);
         if (omitInterInteractions)
         {

@@ -402,7 +402,14 @@ double3x3 SKSymmetryCell::findSmallestPrimitiveCell(
         {
           a.z += 1.0;
         }
-        translationVectors.push_back(a);
+        // Mixed species at one site give the same lattice translation.
+        const auto coincides = [&](const double3& b)
+        {
+          const double3 delta = a - b;
+          return (unitCell * (delta - double3::rint(delta))).length() <= symmetryPrecision;
+        };
+        if (!coincides(double3{}) && !std::ranges::any_of(translationVectors, coincides))
+          translationVectors.push_back(a);
       }
     }
 

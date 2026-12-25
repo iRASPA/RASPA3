@@ -228,6 +228,7 @@ struct ReciprocalPhonons
 
   explicit ReciprocalPhonons(const System& input, const ForceConstants* real = nullptr) : system(input)
   {
+    system.validateBondDipoles();
     const auto& ff = system.forceField;
     if (!ff.useCharge || !ff.usesEwaldFourier()) return;
     if (system.framework && !system.framework->rigid && ff.omitInterInteractions)
@@ -355,7 +356,7 @@ struct ReciprocalPhonons
         for (std::size_t axis = 0; axis < 3; ++axis) columns[p * n + index - 3 * fixed][axis] += phase * derivative[axis];
       }
     const auto sourceDofs = system.forceField.useEwaldGuestPolarization && !system.forceField.omitInterPolarization
-                                ? n : 3 * system.spanOfFrameworkAtoms().size();
+                                ? n : (fixed ? 0uz : 3 * system.spanOfFrameworkAtoms().size());
     ReciprocalGram gram(system.forceField.omitInterInteractions ? 0 : n, true);
     std::vector<Complex> v(n);
     if (!system.forceField.omitInterInteractions)

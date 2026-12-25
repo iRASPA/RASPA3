@@ -341,9 +341,13 @@ double densityAtMu(const BulkModel &model, double mu, double rhoLow, double rhoH
 
 double gasDensityAtPressure(const BulkModel &model, double pressure, double rhoHigh)
 {
-  double lo = 1.0e-18;
-  double hi = rhoHigh;
-  const double maximum = model.pressureOf(hi);
+  if (!(pressure > 0.0)) return 0.0;
+  // Bracket on the scale of the ideal gas, even at the bottom of a Henry window.
+  double lo = 0.0;
+  double hi = std::min(rhoHigh, 2.0 * pressure / model.T);
+  if (!(hi > 0.0)) return 0.0;
+  while (hi < rhoHigh && model.pressureOf(hi) < pressure) hi = std::min(rhoHigh, 2.0 * hi);
+  const double maximum = model.pressureOf(rhoHigh);
   if (pressure > maximum * (1.0 + 1.0e-12))
     throw std::domain_error(std::format("NLDFT: requested pressure {} Pa exceeds the gas branch limit {} Pa",
                                         pressure * pressureKA3ToPascal, maximum * pressureKA3ToPascal));
@@ -484,14 +488,9 @@ void nldftApplyHenryPressureWindow(NLDFTOptions &options, double henryMoleculesP
 
   const double p0 =
       (isothermSaturationPressurePa > 0.0) ? isothermSaturationPressurePa : nitrogenSaturationPressure;
-  double highestPressure = std::max(p0, lowestPressure);
-  // Keep at least a minimal log span so a single-point request still has distinct endpoints when
-  // the caller later densifies the grid; WHAM uses a factor-of-five floor between ladder ends.
-  if (highestPressure < lowestPressure * 5.0) highestPressure = lowestPressure * 5.0;
-
-  options.xLow = lowestPressure / p0;
-  options.xHigh = highestPressure / p0;
-  if (options.xHigh < options.xLow) std::swap(options.xLow, options.xHigh);
+  // Widen a narrow window at the dilute end, keeping the upper bound at saturation.
+  options.xLow = std::min(0.2, lowestPressure / p0);
+  options.xHigh = 1.0;
 }
 
 NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3 gridSize, const UnitCell& cell,

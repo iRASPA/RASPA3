@@ -88,16 +88,16 @@ CBMC::FlexibleBase sampleBase(RandomNumber &random, const CBMC::GrowthSettings &
   {
     std::optional<std::vector<Atom>> ring =
         CBMC::generateRingConformation(random, settings, beta, component, chainAtoms, step);
-    if (!ring.has_value()) return {CBMC::stepBeadPositions(chainAtoms, step), 1.0, true};
-    return {std::move(ring.value()), 1.0};
+    if (!ring.has_value()) return {CBMC::stepBeadPositions(chainAtoms, step), 0.0, true};
+    return {std::move(ring.value()), 0.0};
   }
   if (step.rigidBody)
   {
     std::optional<std::vector<Atom>> tilt =
         CBMC::generateRigidTilt(random, settings.numberOfTrialMovesPerOpenBead, beta, component, chainAtoms, step);
     // no tilt with the declared chirality of the hinge: every direction is dead
-    if (!tilt.has_value()) return {CBMC::stepBeadPositions(chainAtoms, step), 1.0, true};
-    return {std::move(tilt.value()), 1.0};
+    if (!tilt.has_value()) return {CBMC::stepBeadPositions(chainAtoms, step), 0.0, true};
+    return {std::move(tilt.value()), 0.0};
   }
   return CBMC::sampleExactFlexibleBase(random, beta, component, chainAtoms, step);
 }
@@ -142,7 +142,7 @@ bool oldStepParityHolds(const Component &component, const std::vector<Atom> &cha
 CBMC::FlexibleBase oldBase(double beta, const Component &component, const std::vector<Atom> &chainAtoms,
                            const CBMC::GrowStep &step)
 {
-  return {CBMC::stepBeadPositions(chainAtoms, step), CBMC::flexibleBaseClampWeight(beta, component, step, chainAtoms),
+  return {CBMC::stepBeadPositions(chainAtoms, step), CBMC::flexibleBaseLogClampWeight(beta, component, step, chainAtoms),
           !oldStepParityHolds(component, chainAtoms, step)};
 }
 
@@ -382,7 +382,7 @@ std::vector<CBMC::StepTrial> spinTrials(RandomNumber &random, const CBMC::Growth
         random, settings.numberOfTorsionTrialDirections, beta, forceField, simulationBox, chainAtoms, base.nextBeadAtoms,
         step, axis, pinned);
     trials[i] = {pinned ? base.nextBeadAtoms : std::move(torsion.positions),
-                 torsion.logRosenbluthWeight + std::log(base.clampWeight), torsion.dead || base.dead};
+                 torsion.logRosenbluthWeight + base.logClampWeight, torsion.dead || base.dead};
   }
   return trials;
 }

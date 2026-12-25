@@ -65,6 +65,13 @@ export struct PropertyLambdaProbabilityHistogram
   std::size_t numberOfSamplePoints{0};
   std::size_t currentBin{0};
   double delta{0.0};
+  // Derived from the system's archived coupling grid. Proposal bins still use delta.
+  std::vector<double> physicalLambda;
+  bool vdwOnlyGrid{false};
+  double coordinate(std::size_t bin) const
+  {
+    return physicalLambda.empty() ? static_cast<double>(bin) * delta : physicalLambda.at(bin);
+  }
 
   double WangLandauScalingFactor{1.0};
 
@@ -582,6 +589,29 @@ export struct PropertyLambdaProbabilityHistogram
   {
     const std::size_t n = data.size();
     if (n < 2uz) return 0.0;
+    if (!physicalLambda.empty())
+    {
+      if (physicalLambda.size() != n) throw std::invalid_argument("Lambda grid and histogram sizes differ");
+      // Integrate local quadratic interpolants on unequal intervals. For a VDW-only
+      // probe the endpoint at one also gives the zero derivative at the end of
+      // the active half of the path. The remaining interval contributes nothing.
+      auto node = [&](std::size_t i) { return vdwOnlyGrid ? std::min(0.5, coordinate(i)) : coordinate(i); };
+      double integral = 0.0;
+      for (std::size_t i = 0; i + 1 < n; i += 2)
+      {
+        const double h = node(i + 1) - node(i);
+        const double k = i + 2 < n ? node(i + 2) - node(i + 1) : 0.0;
+        if (h == 0.0) break;
+        if (k == 0.0)
+        {
+          integral += 0.5 * h * (data[i] + data[i + 1]);
+          break;
+        }
+        integral += (h + k) / 6.0 * ((2.0 - k / h) * data[i] +
+                     (h + k) * (h + k) / (h * k) * data[i + 1] + (2.0 - h / k) * data[i + 2]);
+      }
+      return integral;
+    }
     if (n == 2uz) return 0.5 * delta * (data[0] + data[1]);
 
     const std::size_t intervals = n - 1uz;

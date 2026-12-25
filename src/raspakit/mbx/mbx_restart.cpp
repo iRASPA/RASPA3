@@ -340,11 +340,13 @@ void MBXRestart::merge(System& system, const InputOptions& options, std::size_t 
   system.mbx.acceleration.gpuCO2ESP = stored.gpuCO2ESP;
   system.mbx.acceleration.gpuWaterESP = stored.gpuWaterESP;
   inherit(dimerAndSolverOptions);
+  const bool savedSchedule = stored.gpuInductionBatchedChecks || stored.gpuInductionDeviceConvergence ||
+                             stored.gpuInductionPollInterval != 0 || stored.gpuInductionConditionalGraph;
   if (!options.mc.requested.contains("MBXGPUInductionDeviceConvergence") ||
-      (stored.gpuInductionBatchedChecks && !options.mc.locked("MBXGPUInductionDeviceConvergence")))
+      (savedSchedule && !options.mc.locked("MBXGPUInductionDeviceConvergence")))
     system.mbx.acceleration.gpuInductionDeviceConvergence = stored.gpuInductionDeviceConvergence;
   if (!options.mc.requested.contains("MBXGPUInductionConditionalGraph") ||
-      (stored.gpuInductionBatchedChecks && !options.mc.locked("MBXGPUInductionConditionalGraph")))
+      (savedSchedule && !options.mc.locked("MBXGPUInductionConditionalGraph")))
     system.mbx.acceleration.gpuInductionConditionalGraph = stored.gpuInductionConditionalGraph;
   if (!options.mc.overlapPolicySpecified)
     system.mbx.acceleration.overlapPolicySpecified = stored.overlapPolicySpecified;
@@ -366,9 +368,9 @@ void MBXRestart::merge(System& system, const InputOptions& options, std::size_t 
   if (system.mbx.acceleration.espValidationEvery && !(stored.gpuWaterESP || stored.gpuCO2ESP))
     throw std::runtime_error("MBXESPValidationEvery requires an ESP checkpoint.");
   system.mbx.acceleration.gpuInductionGeometryGuess = stored.gpuInductionGeometryGuess;
-  // An Auto-injected poll interval must not override a saved batched host schedule.
+  // Keep the archived PCG schedule unless explicitly overridden.
   if (!options.mc.requested.contains("MBXGPUInductionPollInterval") ||
-      (stored.gpuInductionBatchedChecks && !options.mc.locked("MBXGPUInductionPollInterval")))
+      (savedSchedule && !options.mc.locked("MBXGPUInductionPollInterval")))
     system.mbx.acceleration.gpuInductionPollInterval = stored.gpuInductionPollInterval;
   if (!system.mbx.useGPUPME)
   {
@@ -389,12 +391,14 @@ void MBXRestart::merge(System& system, const InputOptions& options, std::size_t 
     resumed.gpuInductionBatchedChecks = (stored.gpuInductionBatchedChecks || resumed.gpuInductionBatchedChecks) &&
                                         !resumed.gpuInductionDeviceConvergence &&
                                         !resumed.gpuInductionConditionalGraph && resumed.gpuInductionPollInterval == 0;
+  if (!options.mc.requested.contains("MBXGPUWaterTrimers"))
+    system.mbx.acceleration.gpuWaterTrimers = stored.gpuWaterTrimers;
+  if (!options.mc.requested.contains("MBXWaterTrimerCache"))
+    system.mbx.acceleration.waterTrimerCache = storedWaterCache;
   if (resumed.autoTune && !stored.tuneSnapshot.empty()) restoreAutoTune(system, stored, monteCarlo);
   system.forceField.mbxCBMC.gpuFrameworkPairDifference = system.mbx.acceleration.gpuFrameworkPairDifference;
   system.forceField.mbxCBMC.gpuReusePacking = system.mbx.acceleration.gpuCBMCReusePacking;
   system.forceField.mbxCBMC.gpuTrialGeometry = system.mbx.acceleration.mbxGPUCBMCTrialGeometry;
-  if (!options.mc.requested.contains("MBXGPUWaterTrimers"))
-    system.mbx.acceleration.gpuWaterTrimers = stored.gpuWaterTrimers;
   if ((system.mbx.acceleration.gpuInductionGraph || system.mbx.acceleration.gpuInductionPollInterval) &&
       !(system.mbx.useGPUPME && system.mbx.mutualInduction &&
         (storedPCG || (nativeCM590CG && system.mbx.acceleration.gpuInductionPollInterval == 0))))
@@ -404,8 +408,6 @@ void MBXRestart::merge(System& system, const InputOptions& options, std::size_t 
     throw std::runtime_error("Archived induction solver requires CUDA and mutual induction.");
   if (system.mbx.acceleration.gpuWaterPairTensorReuse && !system.mbx.useGPUPME)
     throw std::runtime_error("Water-pair tensor reuse requires CUDA electrostatics on continuation.");
-  if (!options.mc.requested.contains("MBXWaterTrimerCache"))
-    system.mbx.acceleration.waterTrimerCache = storedWaterCache;
   if (!options.mc.requested.contains("MBXLocalCO2Clusters")) system.mbx.acceleration.localCO2Clusters = storedCO2Cache;
   system.forceField.mbxCBMC.parallelCO2 = options.parallelCO2CBMC;
   if (system.mbx.acceleration.gpuWaterTrimers)
@@ -416,7 +418,7 @@ void MBXRestart::merge(System& system, const InputOptions& options, std::size_t 
       throw std::runtime_error("Rigid GPU water trimers require MBXUseGPUPME on restart.");
   }
   system.forceField.mbxCBMC.gpuTrialEnergies =
-      options.mc.requested.contains("MBXGPUCBMCTrialEnergies") ? options.gpuCBMCTrialEnergies : storedBufferedCBMC;
+      options.mc.requested.contains("MBXGPUCBMCTrialEnergies") ? options.gpuCBMCTrialEnergies : system.mbx.useGPUPME && storedBufferedCBMC;
   system.forceField.mbxCBMC.gpuResidentGuests = options.gpuCBMCResidentGuests;
   system.forceField.mbxCBMC.gpuBufferedTransfers =
       options.mc.requested.contains("MBXGPUCBMCBufferedTransfers")

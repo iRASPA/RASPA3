@@ -1048,7 +1048,10 @@ std::string System::writeProductionStatusReportMD(std::size_t currentCycle, std:
 {
   std::ostringstream stream;
 
-  double conv = Units::EnergyToKelvin;
+  const double conv = Units::EnergyToKelvin;
+  const bool reduced = Units::unitSystem == Units::System::ReducedUnits;
+  const double pressureFactor = reduced ? 1.0 : 1e-5 * Units::PressureConversionFactor;
+  const std::string pressureUnit = reduced ? Units::unitOfPressureString : "bar";
 
   std::print(stream, "Current cycle: {} out of {}\n", currentCycle, numberOfProductionCycles);
   std::print(stream, "========================================================================================================================\n\n");
@@ -1071,7 +1074,10 @@ std::string System::writeProductionStatusReportMD(std::size_t currentCycle, std:
              com_velocity.z);
   std::print(stream, "Center of mass: {:12.8f} {:12.8f} {:12.8f}\n", com.x, com.y, com.z);
   std::print(stream, "Net charge: {:12.8f}\n", netCharge);
-  std::print(stream, "Time run: {:g} [ps]  {:g} [ns]\n\n", static_cast<double>(currentCycle) * timeStep,
+  if (reduced)
+    std::print(stream, "Time run: {:g} [{}]\n\n", static_cast<double>(currentCycle) * timeStep, Units::unitOfTimeString);
+  else
+    std::print(stream, "Time run: {:g} [ps]  {:g} [ns]\n\n", static_cast<double>(currentCycle) * timeStep,
              static_cast<double>(currentCycle) * timeStep / 1000.0);
 
   double translational_kinetic_energy = Integrators::computeTranslationalKineticEnergy(
@@ -1137,52 +1143,52 @@ std::string System::writeProductionStatusReportMD(std::size_t currentCycle, std:
   std::print(stream, "\n");
 
   std::pair<EnergyStatus, EnergyStatus> energyData = averageEnergies.average();
-  std::print(stream, "Total potential energy:   {: .6e} ({: .6e} +/- {:.6e}) [K]\n",
+  std::print(stream, "Total potential energy:   {: .6e} ({: .6e} +/- {:.6e}) [{}]\n",
              conv * currentEnergyStatus.totalEnergy.energy, conv * energyData.first.totalEnergy.energy,
-             conv * energyData.second.totalEnergy.energy);
+             conv * energyData.second.totalEnergy.energy, Units::displayedUnitOfEnergyString);
   std::print(stream, "------------------------------------------------------------------------------------------------------------------------\n");
   std::print(stream, "ExternalField-molecule\n");
-  std::print(stream, "    Van der Waals:        {: .6e} ({: .6e} +/- {:.6e}) [K]\n",
+  std::print(stream, "    Van der Waals:        {: .6e} ({: .6e} +/- {:.6e}) [{}]\n",
              conv * currentEnergyStatus.externalFieldMoleculeEnergy.VanDerWaals.energy,
              conv * energyData.first.externalFieldMoleculeEnergy.VanDerWaals.energy,
-             conv * energyData.second.externalFieldMoleculeEnergy.VanDerWaals.energy);
+             conv * energyData.second.externalFieldMoleculeEnergy.VanDerWaals.energy, Units::displayedUnitOfEnergyString);
   std::print(stream, "Framework-molecule\n");
-  std::print(stream, "    Van der Waals:        {: .6e} ({: .6e} +/- {:.6e}) [K]\n",
+  std::print(stream, "    Van der Waals:        {: .6e} ({: .6e} +/- {:.6e}) [{}]\n",
              conv * currentEnergyStatus.frameworkMoleculeEnergy.VanDerWaals.energy,
              conv * energyData.first.frameworkMoleculeEnergy.VanDerWaals.energy,
-             conv * energyData.second.frameworkMoleculeEnergy.VanDerWaals.energy);
-  std::print(stream, "    Van der Waals (Tail): {: .6e} ({: .6e} +/- {:.6e}) [K]\n",
+             conv * energyData.second.frameworkMoleculeEnergy.VanDerWaals.energy, Units::displayedUnitOfEnergyString);
+  std::print(stream, "    Van der Waals (Tail): {: .6e} ({: .6e} +/- {:.6e}) [{}]\n",
              conv * currentEnergyStatus.frameworkMoleculeEnergy.VanDerWaalsTailCorrection.energy,
              conv * energyData.first.frameworkMoleculeEnergy.VanDerWaalsTailCorrection.energy,
-             conv * energyData.second.frameworkMoleculeEnergy.VanDerWaalsTailCorrection.energy);
-  std::print(stream, "    Coulombic Real:       {: .6e} ({: .6e} +/- {:.6e}) [K]\n",
+             conv * energyData.second.frameworkMoleculeEnergy.VanDerWaalsTailCorrection.energy, Units::displayedUnitOfEnergyString);
+  std::print(stream, "    Coulombic Real:       {: .6e} ({: .6e} +/- {:.6e}) [{}]\n",
              conv * currentEnergyStatus.frameworkMoleculeEnergy.CoulombicReal.energy,
              conv * energyData.first.frameworkMoleculeEnergy.CoulombicReal.energy,
-             conv * energyData.second.frameworkMoleculeEnergy.CoulombicReal.energy);
-  std::print(stream, "    Coulombic Fourier:    {: .6e} ({: .6e} +/- {:.6e}) [K]\n",
+             conv * energyData.second.frameworkMoleculeEnergy.CoulombicReal.energy, Units::displayedUnitOfEnergyString);
+  std::print(stream, "    Coulombic Fourier:    {: .6e} ({: .6e} +/- {:.6e}) [{}]\n",
              conv * currentEnergyStatus.frameworkMoleculeEnergy.CoulombicFourier.energy,
              conv * energyData.first.frameworkMoleculeEnergy.CoulombicFourier.energy,
-             conv * energyData.second.frameworkMoleculeEnergy.CoulombicFourier.energy);
+             conv * energyData.second.frameworkMoleculeEnergy.CoulombicFourier.energy, Units::displayedUnitOfEnergyString);
   std::print(stream, "Molecule-molecule\n");
-  std::print(stream, "    Van der Waals:        {: .6e} ({: .6e} +/- {:.6e}) [K]\n",
+  std::print(stream, "    Van der Waals:        {: .6e} ({: .6e} +/- {:.6e}) [{}]\n",
              conv * currentEnergyStatus.interEnergy.VanDerWaals.energy,
              conv * energyData.first.interEnergy.VanDerWaals.energy,
-             conv * energyData.second.interEnergy.VanDerWaals.energy);
-  std::print(stream, "    Van der Waals (Tail): {: .6e} ({: .6e} +/- {:.6e}) [K]\n",
+             conv * energyData.second.interEnergy.VanDerWaals.energy, Units::displayedUnitOfEnergyString);
+  std::print(stream, "    Van der Waals (Tail): {: .6e} ({: .6e} +/- {:.6e}) [{}]\n",
              conv * currentEnergyStatus.interEnergy.VanDerWaalsTailCorrection.energy,
              conv * energyData.first.interEnergy.VanDerWaalsTailCorrection.energy,
-             conv * energyData.second.interEnergy.VanDerWaalsTailCorrection.energy);
-  std::print(stream, "    Coulombic Real:       {: .6e} ({: .6e} +/- {:.6e}) [K]\n",
+             conv * energyData.second.interEnergy.VanDerWaalsTailCorrection.energy, Units::displayedUnitOfEnergyString);
+  std::print(stream, "    Coulombic Real:       {: .6e} ({: .6e} +/- {:.6e}) [{}]\n",
              conv * currentEnergyStatus.interEnergy.CoulombicReal.energy,
              conv * energyData.first.interEnergy.CoulombicReal.energy,
-             conv * energyData.second.interEnergy.CoulombicReal.energy);
-  std::print(stream, "    Coulombic Fourier:    {: .6e} ({: .6e} +/- {:.6e}) [K]\n",
+             conv * energyData.second.interEnergy.CoulombicReal.energy, Units::displayedUnitOfEnergyString);
+  std::print(stream, "    Coulombic Fourier:    {: .6e} ({: .6e} +/- {:.6e}) [{}]\n",
              conv * currentEnergyStatus.interEnergy.CoulombicFourier.energy,
              conv * energyData.first.interEnergy.CoulombicFourier.energy,
-             conv * energyData.second.interEnergy.CoulombicFourier.energy);
-  std::print(stream, "    Molecule Intra:       {: .6e} ({: .6e} +/- {:.6e}) [K]\n",
+             conv * energyData.second.interEnergy.CoulombicFourier.energy, Units::displayedUnitOfEnergyString);
+  std::print(stream, "    Molecule Intra:       {: .6e} ({: .6e} +/- {:.6e}) [{}]\n",
              conv * currentEnergyStatus.intraEnergy.total().energy, conv * energyData.first.intraEnergy.total().energy,
-             conv * energyData.second.intraEnergy.total().energy);
+             conv * energyData.second.intraEnergy.total().energy, Units::displayedUnitOfEnergyString);
 
   std::print(stream, "\n");
   for (std::size_t componentId = 0; const Component& c : components)
@@ -1233,31 +1239,31 @@ std::string System::writeProductionStatusReportMD(std::size_t currentCycle, std:
 
   if (!usesIsotropicMBXPressure())
   {
-    double3x3 pressureTensor = 1e-5 * Units::PressureConversionFactor * average_pressure.first.totalPressureTensor;
+    double3x3 pressureTensor = pressureFactor * average_pressure.first.totalPressureTensor;
     double3x3 pressureTensorError =
-        1e-5 * Units::PressureConversionFactor * average_pressure.second.totalPressureTensor;
+        pressureFactor * average_pressure.second.totalPressureTensor;
 
     std::print(stream, "Average pressure tensor: \n");
     std::print(stream,
                "-------------------------------------------------------------------------------------------------------"
                "-----------------\n");
-    std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [bar]\n", pressureTensor.ax, pressureTensor.bx,
-               pressureTensor.cx, pressureTensorError.ax, pressureTensorError.bx, pressureTensorError.cx);
-    std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [bar]\n", pressureTensor.ay, pressureTensor.by,
-               pressureTensor.cy, pressureTensorError.ay, pressureTensorError.by, pressureTensorError.cy);
-    std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [bar]\n", pressureTensor.az, pressureTensor.bz,
-               pressureTensor.cz, pressureTensorError.az, pressureTensorError.bz, pressureTensorError.cz);
+    std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [{}]\n", pressureTensor.ax, pressureTensor.bx,
+               pressureTensor.cx, pressureTensorError.ax, pressureTensorError.bx, pressureTensorError.cx, pressureUnit);
+    std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [{}]\n", pressureTensor.ay, pressureTensor.by,
+               pressureTensor.cy, pressureTensorError.ay, pressureTensorError.by, pressureTensorError.cy, pressureUnit);
+    std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [{}]\n", pressureTensor.az, pressureTensor.bz,
+               pressureTensor.cz, pressureTensorError.az, pressureTensorError.bz, pressureTensorError.cz, pressureUnit);
   }
 
-  std::print(stream, "Ideal-gas pressure:  {: .6e} +/ {:.6e} [bar]\n",
-             1e-5 * Units::PressureConversionFactor * average_pressure.first.idealGasPressure,
-             1e-5 * Units::PressureConversionFactor * average_pressure.second.idealGasPressure);
-  std::print(stream, "Excess pressure:     {: .6e} +/ {:.6e} [bar]\n",
-             1e-5 * Units::PressureConversionFactor * average_pressure.first.excessPressure,
-             1e-5 * Units::PressureConversionFactor * average_pressure.second.excessPressure);
-  std::print(stream, "Pressure:            {: .6e} +/ {:.6e} [bar]\n\n",
-             1e-5 * Units::PressureConversionFactor * average_pressure.first.totalPressure,
-             1e-5 * Units::PressureConversionFactor * average_pressure.second.totalPressure);
+  std::print(stream, "Ideal-gas pressure:  {: .6e} +/ {:.6e} [{}]\n",
+             pressureFactor * average_pressure.first.idealGasPressure,
+             pressureFactor * average_pressure.second.idealGasPressure, pressureUnit);
+  std::print(stream, "Excess pressure:     {: .6e} +/ {:.6e} [{}]\n",
+             pressureFactor * average_pressure.first.excessPressure,
+             pressureFactor * average_pressure.second.excessPressure, pressureUnit);
+  std::print(stream, "Pressure:            {: .6e} +/ {:.6e} [{}]\n\n",
+             pressureFactor * average_pressure.first.totalPressure,
+             pressureFactor * average_pressure.second.totalPressure, pressureUnit);
 
   return stream.str();
 }

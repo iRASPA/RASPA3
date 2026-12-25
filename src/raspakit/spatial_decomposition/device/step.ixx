@@ -291,7 +291,7 @@ export class DeviceStep
   }
 
   bool pruning() const { return pruneSkin > 0.0; }
-  bool canReuseResidentLists() const { return residentMode && laneListsValid && !sampleRequested; }
+  bool canReuseResidentLists() const { return residentMode && laneListsValid && !sampleRequested && !dipoles.usesMutualPolarization(); }
   std::size_t numberOfSlots() const { return padded; }
   std::size_t numberOfIClusters() const { return padded / clusterI; }
   std::size_t numberOfBlocks() const { return outerBlocks; }

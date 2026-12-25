@@ -3562,8 +3562,13 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
       const auto trial = MC_Moves::WidomMove(random, selectedSystem, selectedComponent);
       const double value = trial.weight;
       if (selectedSystem.computeZeroLoadingHeatOfAdsorption)
+      {
+        auto adsorptionEnergy = trial.insertionEnergy;
+        if (adsorptionEnergy && selectedSystem.forceField.usesRealSpaceChargeCorrections())
+          *adsorptionEnergy += selectedSystem.logIsolatedChargeWeightOfRigidComponent(selectedComponent) / selectedSystem.beta;
         selectedSystem.components[selectedComponent].averageRosenbluthWeights.addZeroLoadingHeatSample(
-            currentBlock, value, trial.insertionEnergy, selectedSystem.weight());
+            currentBlock, value, adsorptionEnergy, selectedSystem.weight());
+      }
 
       std::size_t N = selectedSystem.numberOfIntegerMoleculesPerComponent[selectedComponent];
       double V = selectedSystem.simulationBox.volume;

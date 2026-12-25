@@ -1090,6 +1090,6 @@ __kernel void MolecularStrongestAtom(__global const float4 *position,
 
   int index = (iz * gridSize.y + iy) * gridSize.x + ix;
   // (a point the framework pushes away on balance is in a wall, and is the nearest atom's)
-  label[index] = (pullingAtom >= 0 && netPull <= 0.0f) ? pullingAtom : nearestAtom;
+  label[index] = (least < ceiling && pullingAtom >= 0 && netPull <= 0.0f) ? pullingAtom : nearestAtom;
 }
 )foo";
