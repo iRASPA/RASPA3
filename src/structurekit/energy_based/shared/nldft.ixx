@@ -130,11 +130,16 @@ export struct NLDFTOptions
   // divisor of its point count that keeps the spacing at or under this, which is worth an order of
   // magnitude in the FFTs. Zero switches the decimation off.
   double targetSpacing{0.25};  // Å
+
+  // Direct callers must opt in to the experimental 77 K nitrogen pressure.
+  bool nitrogenProbe{false};
+
+  static NLDFTOptions forProbe(const LinearProbe &probe);
 };
 
 // The model fluid's own bulk coexistence at the run temperature, by Maxwell construction on the uniform
-// limit of the functional. Densities in molecules / Å³, pressure in Pa. If the uniform limit has no
-// van der Waals loop, x is measured against experimental N2 P0 while μ and P stay the same EOS.
+// limit of the functional. Densities in molecules / Å³, pressure in Pa. For nitrogen near 77 K
+// the experimental reference can replace a missing or outlying model P0 within the gas branch.
 export struct NLDFTBulk
 {
   double saturationPressure{0.0};

@@ -1571,9 +1571,16 @@ void configureComponentMacrostates(System& system, const SimulationInput& input,
 
   // The collection row has one plus and one minus column per component.
   // Pair/group exchanges, reactions, and transfers between systems require other directions.
+  // A joint row has no lambda coordinate. Coupled fractional states would bias both its counts and energies.
+  for (const Component& component : system.components)
+    if (component.fixedLambdaBin.has_value())
+      throw std::invalid_argument(
+          std::format("TMMC: joint macrostates cannot use LambdaBinIndex on component '{}'", component.name));
+
   for (const auto move : {Move::Types::IdentityChangeCBMC,
                           Move::Types::GibbsIdentityChangeCBMC,
-                          Move::Types::SwapMultiTrialCBMC,
+                          Move::Types::SwapCFCMC,
+                          Move::Types::SwapCBCFCMC,
                           Move::Types::GibbsSwapMultiTrialCBMC,
                           Move::Types::GibbsVolume,
                           Move::Types::GibbsSwapCBMC,

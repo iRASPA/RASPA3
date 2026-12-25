@@ -25,6 +25,9 @@ import mc_moves_translation;
 import mc_moves_rotation;
 import mc_moves_gibbs_identity_change;
 import mc_moves_lambda_exchange;
+import mc_moves_gibbs_swap_serial_common;
+import mc_moves_move_types;
+import mc_moves_probabilities;
 
 TEST(electrostatic_polarization, Test_2_CO2_in_ITQ_29_2x2x2)
 {
@@ -310,4 +313,26 @@ TEST(electrostatic_polarization, stored_field_consistency_gibbs_identity_change)
   EXPECT_NEAR(runningI.potentialEnergy() - recomputedI.potentialEnergy(), 0.0, 1e-6);
   EXPECT_NEAR(runningII.polarization - recomputedII.polarization, 0.0, 1e-6);
   EXPECT_NEAR(runningII.potentialEnergy() - recomputedII.potentialEnergy(), 0.0, 1e-6);
+}
+
+TEST(electrostatic_polarization, trial_shuffle_keeps_both_old_fields_in_their_original_box)
+{
+  System a = makePinnedPairSystem(15, 7, true);
+  System b = makePinnedPairSystem(0, 11, true);
+  const double3 oldA = a.spanElectricFieldOld(0, 0).front();
+  const double3 oldB = b.spanElectricFieldOld(0, 0).front();
+  ASSERT_GT((oldA - oldB).length(), 1.e-8);
+  const double3 positionB = b.spanOfMolecule(0, 0).front().position;
+  MC_Moves::GibbsSwapSerialCommon::exchangeTrialMolecules(a, b, 0, 0, 0);
+  EXPECT_DOUBLE_EQ((a.spanOfMolecule(0, 0).front().position - positionB).length(), 0.0);
+  EXPECT_DOUBLE_EQ((a.spanElectricFieldOld(0, 0).front() - oldA).length(), 0.0);
+  EXPECT_DOUBLE_EQ((b.spanElectricFieldOld(0, 0).front() - oldB).length(), 0.0);
+}
+
+TEST(electrostatic_polarization, pinned_pair_contributes_two_particles_without_volume_reweighting)
+{
+  System system = makePinnedPairSystem(3, 7, false);
+  system.mc_moves_probabilities.setProbability(Move::Types::VolumeChange, 1.0);
+  EXPECT_EQ(system.numberOfPinnedFractionalMolecules(), 2uz);
+  EXPECT_DOUBLE_EQ(system.weight(), 1.0);
 }

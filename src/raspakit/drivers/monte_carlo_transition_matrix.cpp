@@ -53,6 +53,14 @@ bool isTMMCCrossSystemMove(Move::Types moveType)
   return crossSystemMoves.contains(moveType);
 }
 
+// Programmatic systems and old checkpoints can bypass the input move checks.
+void requireIntegerJointState(const System& system)
+{
+  if (system.tmmc.joint && std::ranges::any_of(system.numberOfFractionalMoleculesPerComponent,
+                                               [](std::size_t count) { return count != 0; }))
+    throw std::invalid_argument("TMMC: joint particle-number windows cannot include fractional molecules");
+}
+
 void sampleTMMCState(System& system, std::size_t componentId, TransitionMatrix::BiasUpdate update)
 {
   if (system.tmmc.joint)
@@ -113,6 +121,7 @@ MonteCarloTransitionMatrix::MonteCarloTransitionMatrix(const SimulationSchedule&
   if (this->systems.empty()) throw std::invalid_argument("MonteCarloTransitionMatrix: no systems given\n");
   for (const System& system : this->systems)
   {
+    requireIntegerJointState(system);
     if (system.averageEnergies.numberOfBlocks != numberOfBlocks)
     {
       throw std::invalid_argument(
@@ -205,6 +214,7 @@ void MonteCarloTransitionMatrix::setup()
   for (std::size_t i = 0uz; i < systems.size(); ++i)
   {
     const System& system = systems[i];
+    requireIntegerJointState(system);
     const bool volumeExchange = system.mc_moves_probabilities.getProbability(Move::Types::GibbsVolume) > 0.0;
     const bool transfer = std::ranges::any_of(
         system.components,
@@ -1347,6 +1357,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarloTr
     const auto& counts = system.numberOfIntegerMoleculesPerComponent;
     if (matrix.joint)
     {
+      requireIntegerJointState(system);
       matrix.joint->collectionRow(counts);
     }
     else if (system.tmmcComponent() >= counts.size() ||

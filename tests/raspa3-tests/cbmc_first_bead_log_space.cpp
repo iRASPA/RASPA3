@@ -13,6 +13,19 @@ import running_energy;
 import mc_moves_move_types;
 import mc_moves_probabilities;
 import cbmc;
+import cbmc_util;
+
+TEST(CBMC_SELECTION, draws_at_the_endpoints_never_select_a_dead_trial)
+{
+  RandomNumber random(42);
+  const std::array<double, 5> factors{-1.e300, 0.0, -1.e300, -0.5, -1.e300};
+  random.uniformDistribution = std::uniform_real_distribution<double>(0.0, 0.0);
+  EXPECT_EQ(CBMC::selectTrialPosition(random, factors).index, 1uz);
+  // Simulate the draw exceeding the sequential sum by one ulp.
+  const double high = std::nextafter(1.0, 2.0);
+  random.uniformDistribution = std::uniform_real_distribution<double>(high, high);
+  EXPECT_EQ(CBMC::selectTrialPosition(random, factors).index, 3uz);
+}
 
 // The first-bead Rosenbluth sums are formed in log space. An existing bead at a strongly repulsive site, well
 // inside the overlap criterion, has a Boltzmann factor that is zero in double precision; with a single first-bead

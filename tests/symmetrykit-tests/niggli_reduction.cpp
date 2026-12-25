@@ -6,6 +6,7 @@ import double3;
 import double3x3;
 
 import sksymmetrycell;
+import finite_value;
 import sktransformationmatrix;
 
 namespace
@@ -160,4 +161,16 @@ TEST(NiggliReduction, SkewedBasisReturnsTheCellOfItsChangeOfBasis)
     EXPECT_LE(reducedBasis[1].length(), reducedBasis[2].length() + tolerance);
     EXPECT_LE(reducedBasis[2].length(), 10.0);
   }
+}
+
+TEST(NiggliReduction, FiniteLengthsSurviveOverflowOfTheSquaredVolume)
+{
+  SKSymmetryCell cell(3.e60, 2.e60, 1.e60, 90.0, 90.0, 90.0);
+  const auto result = cell.computeReducedNiggliCellAndChangeOfBasisMatrix();
+  ASSERT_TRUE(result);
+  const auto& reduced = result->first;
+  ASSERT_TRUE(isFiniteValue(reduced.a()) && isFiniteValue(reduced.b()) && isFiniteValue(reduced.c()));
+  EXPECT_NEAR(reduced.a() / 1.e60, 1.0, 1.e-12);
+  EXPECT_NEAR(reduced.b() / 1.e60, 2.0, 1.e-12);
+  EXPECT_NEAR(reduced.c() / 1.e60, 3.0, 1.e-12);
 }

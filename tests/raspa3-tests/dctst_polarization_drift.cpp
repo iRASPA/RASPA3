@@ -396,3 +396,67 @@ TEST(DCTST_FREE_ENERGY, cage_occupancies_count_the_tagged_species_only)
   EXPECT_EQ(counted[state.cageA], 2uz);
   EXPECT_EQ(counted[state.cageB], 1uz);
 }
+
+TEST(DCTST_FREE_ENERGY, occupancy_windows_beyond_the_barrier_can_start_from_a_cage_center)
+{
+  ScopedCurrentPath workspace(std::filesystem::temp_directory_path() /
+      std::format("raspa3_dctst_start_{}", std::chrono::steady_clock::now().time_since_epoch().count()));
+  auto settings = makeMethaneSettings();
+  settings.cageOccupancies = std::make_pair(1uz, 0uz);
+  settings.windowCenters = {6.0, 7.0};
+  settings.numberOfFreeEnergyBins = 17;
+  settings.fineBinWidth = 0.1;
+  DynamicallyCorrectedTSTFreeEnergy driver(makeMethaneSystem(0, 1), settings, makeParameters());
+  driver.setup();
+  driver.buildWindows();
+  driver.systems[0].spanOfMolecule(1, 0)[0].position = driver.cageLattice.center(0);
+  for (std::size_t k = 0; k < driver.windows.size(); ++k)
+  {
+    driver.startWindow(0, k);
+    EXPECT_TRUE(driver.grid.contains(driver.windowData[k].startCoordinate));
+    driver.sampleWindow(0, k, 0);
+    EXPECT_DOUBLE_EQ(driver.windowData[k].count[0], 1.0);
+  }
+
+  // A uniform conditioned pilot has density 1/lambda right up to the barrier, even in a report
+  // bin straddling the edge of its support.
+  for (auto& block : driver.pilot[0].conditionedHistogram)
+    for (std::size_t i = 0; i < block.size(); ++i)
+      if (driver.grid.center(i) < driver.grid.barrier) block[i] = 100.0;
+  const auto profile = driver.analyzeProfile();
+  EXPECT_NEAR(profile.pilotBarrierProbability * driver.barrier.lambda, 1.0, 1.e-10);
+  for (std::size_t i = 0; i < profile.pilotDefined.size(); ++i)
+    if (profile.pilotDefined[i]) EXPECT_NEAR(profile.pilotFreeEnergy[i], 0.0, 1.e-10);
+}
+
+TEST(DCTST_FREE_ENERGY, unconditioned_reinsertions_visit_all_periodic_slices)
+{
+  ScopedCurrentPath workspace(std::filesystem::temp_directory_path() /
+      std::format("raspa3_dctst_slices_{}", std::chrono::steady_clock::now().time_since_epoch().count()));
+  auto settings = makeMethaneSettings();
+  settings.latticeDistance = 10.0;
+  settings.windowCenters = {0.0};
+  const auto ff = ForceField::makeZeoliteForceField(12.0, true, false, false);
+  auto methane = Component::makeMethane(ff, 0);
+  methane.name = "methane";
+  settings.taggedComponent = 0;
+  System box(ff, SimulationBox(40.0, 40.0, 40.0), false, 300.0, 1e4, 1.0, {}, {methane}, {}, {1}, 5);
+  DynamicallyCorrectedTSTFreeEnergy driver(std::move(box), settings, makeParameters());
+  driver.setup();
+  driver.buildWindows();
+  auto& system = driver.systems[0];
+  driver.windows[0].supportHalfWidth = 5.0;
+  std::ranges::fill(driver.windows[0].bias, 0.0);
+  driver.startWindow(0, 0);
+  system.runningEnergies = system.computeTotalEnergies();
+  std::array<std::size_t, 4> hits{};
+  for (std::size_t i = 0; i < 1000; ++i)
+  {
+    const auto change = driver.biasedReinsertionMove(0, 0);
+    ASSERT_TRUE(change.has_value());
+    system.runningEnergies += *change;
+    const auto q = driver.barrier.projection(system.simulationBox, system.spanOfMolecule(0, 0)[0].position);
+    ++hits[static_cast<std::size_t>((std::lround(q / 10.0) + 4) % 4)];
+  }
+  for (const auto count : hits) EXPECT_NEAR(static_cast<double>(count), 250.0, 65.0);
+}

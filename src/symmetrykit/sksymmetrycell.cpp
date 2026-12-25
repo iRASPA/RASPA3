@@ -3,6 +3,7 @@ module;
 module sksymmetrycell;
 
 import std;
+import finite_value;
 
 import int3;
 import int3x3;
@@ -927,7 +928,7 @@ SKSymmetryCell::computeReducedNiggliCellAndChangeOfBasisMatrix()
       std::max(A * B * C + 0.25 * (xi * eta * zeta - A * xi * xi - B * eta * eta - C * zeta * zeta),
                16.0 * std::numeric_limits<double>::epsilon() * A * B * C);
   double scale = std::cbrt(volumeSquared);
-  if (!(scale > 0.0) || !std::isfinite(scale))
+  if (!(scale > 0.0) || !isFiniteValue(scale))
   {
     scale = 1.0;
   }

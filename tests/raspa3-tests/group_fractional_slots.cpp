@@ -82,8 +82,11 @@ TEST(GROUP_FRACTIONAL_SLOTS, a_pinned_lambda_reaches_only_its_own_groups_fractio
   sodium.fixedLambdaBin = 4;
   potassium.fixedLambdaCoordinate = Component::FixedLambdaCoordinate::GroupSwap;
   potassium.fixedLambdaBin = 16;
-  const System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e4, 1.0, {},
+  System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e4, 1.0, {},
                       {sodium, potassium, makeIon(forceField, "Cl", 2, false)}, {}, {3, 3, 6}, 5);
+  system.mc_moves_probabilities.setProbability(Move::Types::VolumeChange, 1.0);
+  EXPECT_EQ(system.numberOfPinnedFractionalMolecules(), 4uz);
+  EXPECT_DOUBLE_EQ(system.weight(), 1.0);
   constexpr std::size_t chloride = 2;
 
   const std::size_t chlorideBegin = system.indexOfGroupSwapFractionalMoleculesPerComponent_CFCMC(chloride);

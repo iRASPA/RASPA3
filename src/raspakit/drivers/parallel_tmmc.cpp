@@ -2448,7 +2448,7 @@ void ParallelTMMC::refineWindows(std::size_t completedCycles)
         // A child only removes states. Keep the parent's annealed step
         // and bias, but measure flatness and travel on the new bounds.
         if (sharedBias) m.currentLambdaBin = state(id).second;
-        if ((adaptiveCeiling || sharedBias || !m.directCBMC.empty()) && m.lambdaChain())
+        if ((adaptiveCeiling || sharedBias || localFugacity || !m.directCBMC.empty()) && m.lambdaChain())
           m.lambdaAttempts.assign(m.cmatrix.size(), double3{});
         std::copy_n(bias.begin() + static_cast<std::ptrdiff_t>(offset), m.bias.size(), m.bias.begin());
         m.clearStatisticsKeepBias();
@@ -2597,7 +2597,7 @@ void ParallelTMMC::refineLambdaGrid(std::size_t completedCycles)
         }
       m.lambdaGrid = grid;
       m.initialize();
-      if (adaptiveCeiling || sharedBias || !m.directCBMC.empty())
+      if (adaptiveCeiling || sharedBias || localFugacity || !m.directCBMC.empty())
       {
         previousCeilingProposal = 0uz;
         m.lambdaAttempts.assign(m.cmatrix.size(), double3{});
@@ -5631,7 +5631,7 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
         m.directSquares.resize(m.directCBMC.size());
       }
       // Count proposal directions and acceptance sums over exactly the same interval.
-      if ((adaptiveCeiling || sharedBias || !system.tmmc.directCBMC.empty()) && system.tmmc.lambdaChain())
+      if ((adaptiveCeiling || sharedBias || localFugacity || !system.tmmc.directCBMC.empty()) && system.tmmc.lambdaChain())
         system.tmmc.lambdaAttempts.assign(system.tmmc.cmatrix.size(), double3{});
 
       for (std::size_t componentId = 0; componentId < system.components.size(); ++componentId)

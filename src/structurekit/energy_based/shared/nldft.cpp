@@ -233,9 +233,9 @@ double hardSphereVolume(double d) { return std::numbers::pi * d * d * d / 6.0; }
 double spherePairOverlap(double d, double separation)
 {
   const double R = 0.5 * d;
-  if (!(separation > 0.0) || separation >= 2.0 * R) return 0.0;
-  return std::numbers::pi * (2.0 * R - separation) * (2.0 * R - separation) * (separation + 4.0 * R) /
-         (12.0 * separation);
+  if (separation <= 0.0) return hardSphereVolume(d);
+  if (separation >= 2.0 * R) return 0.0;
+  return std::numbers::pi * (2.0 * R - separation) * (2.0 * R - separation) * (separation + 4.0 * R) / 12.0;
 }
 
 // Union volume of the dispersing-site spheres along the molecular axis. Pairwise inclusion-exclusion
@@ -261,7 +261,7 @@ BulkModel bulkModelOf(const NLDFTOptions &options)
   if (dumbbell)
   {
     // Independent-site η = n_sites ρ π d³/6 overcounts the fused dumbbell (two TraPPE N spheres
-    // overlap by ~9 Å³). That fluid is supercritical at 77 K and μ_hs oscillates in 8-rings.
+    // overlap by ~10 Å³). That fluid is supercritical at 77 K and μ_hs oscillates in 8-rings.
     // Scale the CS segment count so η = ρ V_union, matching the uniform White Bear n3 of
     // overlap-weighted site deposition.
     const double unionV = fusedSiteVolume(d, options.dumbbellSiteOffsets);
@@ -343,6 +343,10 @@ double gasDensityAtPressure(const BulkModel &model, double pressure, double rhoH
 {
   double lo = 1.0e-18;
   double hi = rhoHigh;
+  const double maximum = model.pressureOf(hi);
+  if (pressure > maximum * (1.0 + 1.0e-12))
+    throw std::domain_error(std::format("NLDFT: requested pressure {} Pa exceeds the gas branch limit {} Pa",
+                                        pressure * pressureKA3ToPascal, maximum * pressureKA3ToPascal));
   for (int iteration = 0; iteration < 100; ++iteration)
   {
     double mid = 0.5 * (lo + hi);
@@ -390,13 +394,14 @@ NLDFTBulk nldftBulkCoexistence(const NLDFTOptions &options)
   NLDFTBulk bulk;
   BulkModel model = bulkModelOf(options);
   bulk.meanFieldIntegral = model.a;
+  const bool nitrogenReference = options.nitrogenProbe && std::abs(options.temperature - nitrogenBETTemperature) <= 0.5;
 
   double lowSpinodal = 0.0;
   double highSpinodal = 0.0;
   if (!findSpinodals(model, lowSpinodal, highSpinodal))
   {
-    // No van der Waals loop at this T (the HS repulsion outruns the WCA tail). Keep the same μ(ρ)
-    // and P(ρ) the pore FMT uses, and measure x against experimental nitrogen P0.
+    if (!nitrogenReference)
+      throw std::domain_error("NLDFT: no bulk gas-liquid coexistence or experimental reference at this temperature");
     bulk.experimentalSaturation = true;
     bulk.saturationPressure = nitrogenSaturationPressure;
     bulk.liquidDensity = 0.45 / (model.sites * model.packingFactor);
@@ -430,7 +435,9 @@ NLDFTBulk nldftBulkCoexistence(const NLDFTOptions &options)
   // GCMC and the report Henry use experimental nitrogen P0; so does x when the model P0 is not
   // atmosphere-like. μ(ρ) and the liquid density stay those of the same functional.
   const bool dumbbell = !options.dumbbellSiteOffsets.empty() && options.dumbbellSiteDiameter > 0.0;
-  if ((dumbbell || siteAttraction(options)) &&
+  // Retain model coexistence when the experimental pressure would lie beyond the gas spinodal.
+  if (nitrogenReference && (dumbbell || siteAttraction(options)) &&
+      nitrogenSaturationPressure <= model.pressureOf(lowSpinodal) * pressureKA3ToPascal &&
       (bulk.saturationPressure < 5.0e4 || bulk.saturationPressure > 2.0e5))
   {
     bulk.experimentalSaturation = true;

@@ -756,41 +756,8 @@ void System::initializeFixedLambdaFractionalMolecules()
     histogram.setCurrentBin(component.fixedLambdaBin.value());
     const double lambda = histogram.lambdaValue();
 
-    switch (component.fixedLambdaCoordinate)
-    {
-      case Component::FixedLambdaCoordinate::GC:
-      {
-        rescale(componentId, indexOfGCFractionalMoleculesPerComponent_CFCMC(componentId), lambda,
-                histogram.dUdlambdaGroupId);
-        break;
-      }
-      case Component::FixedLambdaCoordinate::PairSwap:
-      {
-        // both fractional molecules of the ion-pair are coupled to the driving component's histogram
-        const std::size_t partner = component.pairComponentId.value();
-        rescale(componentId, indexOfPairSwapFractionalMoleculesPerComponent_CFCMC(componentId), lambda,
-                histogram.dUdlambdaGroupId);
-        rescale(partner, indexOfPairSwapFractionalMoleculesPerComponent_CFCMC(partner), lambda,
-                histogram.dUdlambdaGroupId);
-        break;
-      }
-      case Component::FixedLambdaCoordinate::GroupSwap:
-      {
-        // all fractional molecules of the group (the central component and every satellite
-        // occurrence) are coupled to the central component's histogram: those sub-slots of every member
-        // that belong to this group, and no other group's
-        for (std::size_t member = 0; member < components.size(); ++member)
-        {
-          const auto [first, count] = groupSwapFractionalSubSlotRange(member, componentId, Move::Types::GroupSwapCFCMC);
-          const std::size_t begin = indexOfGroupSwapFractionalMoleculesPerComponent_CFCMC(member) + first;
-          for (std::size_t k = 0; k < count; ++k)
-          {
-            rescale(member, begin + k, lambda, histogram.dUdlambdaGroupId);
-          }
-        }
-        break;
-      }
-    }
+    forEachFixedLambdaMolecule(componentId, [&](std::size_t member, std::size_t slot)
+                               { rescale(member, slot, lambda, histogram.dUdlambdaGroupId); });
   }
   // the pinned scalings and group ids of the slots: the copies of their atoms in the cell list held the switched-off
   // ones they were created with, and the effective pseudo-atom counts of the tail corrections (and the net charge

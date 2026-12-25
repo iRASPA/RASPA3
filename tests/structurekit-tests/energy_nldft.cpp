@@ -5,6 +5,7 @@ import std;
 import uint3;
 import unit_cell;
 import energy_shared_bet_surface_area;
+import energy_shared_linear_probe;
 import energy_shared_nldft;
 
 // The classical DFT isotherm on the energy grid: bulk coexistence, the uniform limit, the Henry limit and
@@ -142,6 +143,7 @@ TEST(energy_nldft, an_empty_box_holds_the_bulk_liquid)
 TEST(energy_nldft, a_molecular_empty_box_holds_the_bulk_gas)
 {
   NLDFTOptions options;
+  options.nitrogenProbe = true;
   options.pressurePoints = 2;
   options.xLow = 1.0;
   options.xHigh = 3.0;
@@ -295,6 +297,7 @@ TEST(energy_nldft, molecular_henry_is_the_orientation_average)
 TEST(energy_nldft, a_fused_dumbbell_is_subcritical_at_nitrogen_temperature)
 {
   NLDFTOptions options;
+  options.nitrogenProbe = true;
   options.dumbbellSiteOffsets = {-0.55, 0.55};
   options.dumbbellSiteDiameter = 3.306;
   NLDFTBulk bulk = nldftBulkCoexistence(options);
@@ -312,6 +315,7 @@ TEST(energy_nldft, a_fused_dumbbell_is_subcritical_at_nitrogen_temperature)
 TEST(energy_nldft, an_empty_box_with_a_dumbbell_holds_the_bulk_gas)
 {
   NLDFTOptions options;
+  options.nitrogenProbe = true;
   options.pressurePoints = 2;
   options.xLow = 0.1;
   options.xHigh = 0.3;
@@ -345,6 +349,7 @@ TEST(energy_nldft, an_empty_box_with_a_dumbbell_holds_the_bulk_gas)
 TEST(energy_nldft, an_empty_box_with_trappe_site_attraction_holds_the_bulk_gas)
 {
   NLDFTOptions options;
+  options.nitrogenProbe = true;
   options.pressurePoints = 2;
   options.xLow = 0.1;
   options.xHigh = 0.3;
@@ -377,6 +382,7 @@ TEST(energy_nldft, an_empty_box_with_trappe_site_attraction_holds_the_bulk_gas)
 TEST(energy_nldft, an_empty_box_with_trappe_dumbbell_and_site_attraction_holds_the_bulk_gas)
 {
   NLDFTOptions options;
+  options.nitrogenProbe = true;
   options.pressurePoints = 2;
   options.xLow = 0.1;
   options.xHigh = 0.3;
@@ -413,6 +419,7 @@ TEST(energy_nldft, an_empty_box_with_trappe_dumbbell_and_site_attraction_holds_t
 TEST(energy_nldft, trappe_site_attraction_mean_field_scales_as_site_count_squared)
 {
   NLDFTOptions one;
+  one.nitrogenProbe = true;
   one.attractiveSiteOffsets = {0.0};
   one.attractiveSigma = 3.306;
   one.attractiveEpsilon = 36.0;
@@ -563,6 +570,7 @@ const std::vector<Model> everyModel = {{"spherical", false, false, false},
 NLDFTGridIsotherm sweepOf(const Model &model, NLDFTOptions options, std::span<const float> energy, uint3 gridSize,
                           const UnitCell &cell, std::span<const float> orientations, std::size_t M)
 {
+  options.nitrogenProbe = true;
   if (model.dumbbell) withDumbbell(options);
   if (model.siteAttraction) withSiteAttraction(options);
   return model.molecular ? nldftIsothermOnGrid(energy, gridSize, cell, options, orientations, M)
@@ -744,6 +752,7 @@ TEST(energy_nldft, a_molecular_profile_owes_nothing_to_the_pressures_before_it)
   auto sweep = [&](int points)
   {
     NLDFTOptions options;
+    options.nitrogenProbe = true;
     options.pressurePoints = points;
     options.xLow = 1.0e-3 * std::pow(600.0, 3.0 / 5.0);
     options.xHigh = 0.6;
@@ -790,6 +799,7 @@ TEST(energy_nldft, a_pocket_that_fits_one_molecule_holds_one)
   double boltzmannIntegral = 0.0;
   const float well = -900.0f;
   NLDFTOptions options;
+  options.nitrogenProbe = true;
   options.epsilon = 1.0e-6;
   options.pressurePoints = 7;
   options.xLow = 1.0e-4;
@@ -1139,4 +1149,57 @@ TEST(energy_nldft, the_spherical_solver_ignores_site_offsets)
   for (std::size_t i = 0; i < result.isotherm.size(); ++i)
     EXPECT_NEAR(result.isotherm[i].moleculesPerCell, reference.isotherm[i].moleculesPerCell,
                 1e-9 * std::max(1.0, reference.isotherm[i].moleculesPerCell));
+}
+
+TEST(energy_nldft, fused_dumbbell_packing_uses_the_volume_of_two_spherical_caps)
+{
+  NLDFTOptions options;
+  options.nitrogenProbe = true;
+  options.epsilon = 0.0;  // no loop, the reference liquid has packing fraction 0.45
+  options.dumbbellSiteDiameter = 3.31;
+  const double radius = options.dumbbellSiteDiameter / 2.0;
+  const double sphere = 4.0 * std::numbers::pi * radius * radius * radius / 3.0;
+  for (const double separation : {0.0, 0.01, 1.10, 2.0, 3.31, 4.0})
+  {
+    options.dumbbellSiteOffsets = {0.0, separation};
+    const double height = std::max(0.0, radius - 0.5 * separation);
+    const double cap = std::numbers::pi * height * height * (radius - height / 3.0);
+    const auto bulk = nldftBulkCoexistence(options);
+    EXPECT_NEAR(bulk.liquidDensity * 2.0 * (sphere - cap), 0.45, 1.e-12) << separation;
+  }
+}
+
+TEST(energy_nldft, relative_pressure_must_be_reachable_on_the_gas_branch)
+{
+  NLDFTOptions options;
+  withDumbbell(options);
+  withSiteAttraction(options);
+  options.nitrogenProbe = true;
+  options.temperature = 35.0;
+  const auto bulk = nldftBulkCoexistence(options);
+  EXPECT_FALSE(bulk.experimentalSaturation);
+  ASSERT_GT(bulk.saturationPressure, 0.0);
+  EXPECT_LT(nldftGasDensity(options, bulk, 0.8), nldftGasDensity(options, bulk, 1.0));
+  EXPECT_THROW(nldftGasDensity(options, bulk, 1.e12), std::domain_error);
+}
+
+TEST(energy_nldft, experimental_nitrogen_reference_requires_a_matching_probe_or_explicit_opt_in)
+{
+  NLDFTOptions options;
+  options.epsilon = 1.e-6;  // no coexistence at 77 K
+  EXPECT_THROW(nldftBulkCoexistence(options), std::domain_error);
+  options.nitrogenProbe = true;
+  EXPECT_TRUE(nldftBulkCoexistence(options).experimentalSaturation);
+
+  LinearProbe probe;
+  for (const char *name : {"N2", "N2_TraPPE", "n2-trappe", "Nitrogen", "NITROGEN_TraPPE"})
+  {
+    probe.name = name;
+    EXPECT_TRUE(NLDFTOptions::forProbe(probe).nitrogenProbe) << name;
+  }
+  for (const char *name : {"", "O2", "N2O", "N2O_TraPPE", "nitrogen dioxide", "nitrogenous"})
+  {
+    probe.name = name;
+    EXPECT_FALSE(NLDFTOptions::forProbe(probe).nitrogenProbe) << name;
+  }
 }

@@ -11,6 +11,7 @@ import component;
 import framework;
 import int3;
 import bond_potential;
+import bond_dipole_definition;
 import forcefield;
 import system;
 import simulationbox;
@@ -689,4 +690,30 @@ TEST(minimization_driver, baker_rms_gradient_is_the_root_mean_square)
   const std::array<double, 4> gradient = {1.0, -1.0, 1.0, -1.0};
   const BakerStep step = computeBakerStep(hessian, gradient, options);
   EXPECT_NEAR(step.rmsGradient, 1.0, 1e-14);
+}
+
+// The two equal sites would be a one-site primitive cell if the basis ignored the dipole.
+TEST(minimization_driver, phonons_keep_the_full_basis_for_framework_bond_dipoles)
+{
+  ForceField ff({{"C", false, 12.0, 0.0, 0.0, 6, false}}, {{0.0, 3.0}},
+                ForceField::MixingRule::Lorentz_Berthelot, 5.0, 5.0, 5.0, false, false, true);
+  const SimulationBox box(12.0, 12.0, 12.0);
+  const Atom a({0.0, 0.0, 0.0}, 0.0, 1.0, 0, 0, 0, 0, true);
+  const Atom b({0.5, 0.5, 0.5}, 0.0, 1.0, 0, 0, 0, 0, true);
+  Framework framework(ff, "dipole", box, 1, {a, b}, {a, b}, int3(1, 1, 1));
+  framework.rigid = false;
+  framework.frameworkDefinitionName = "dipole";
+  framework.setBondDipoles({{0, 1, 0.1}});
+  System system(ff, box, false, 300.0, 1.e4, 1.0, {framework}, {}, {}, {}, 5);
+  MinimizationOptions options{};
+  options.maximumNumberOfSteps = 20;
+  options.computePhononDispersion = true;
+  options.phononUsePrimitiveCell = true;
+  options.phononDispersionPointsPerSegment = 2;
+  Minimization minimization(options, {system}, false);
+  ASSERT_NO_THROW(minimization.run());
+  const auto& dispersion = minimization.results.front().phononDispersion;
+  ASSERT_TRUE(dispersion);
+  ASSERT_FALSE(dispersion->modes.empty());
+  for (const PhononModes& modes : dispersion->modes) EXPECT_EQ(modes.eigenvalues.size(), 6uz);
 }

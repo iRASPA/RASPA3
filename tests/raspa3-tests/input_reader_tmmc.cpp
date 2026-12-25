@@ -25,6 +25,9 @@ import json;
 import thermobarostat;
 import units;
 import parallel_tempering;
+import parallel_thermodynamic_integration;
+import property_lambda_probability_histogram;
+import simulationbox;
 import parallel_tmmc;
 import reweighted_histogram;
 import double3;
@@ -241,6 +244,34 @@ TEST(INPUT_READER, rejects_duplicate_component_names)
   {
     const std::string message = error.what();
     EXPECT_NE(message.find("duplicate component name"), std::string::npos);
+  }
+}
+
+TEST(INPUT_READER_TMMC, joint_counts_support_multi_trial_but_exclude_coupled_fractional_states)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  workspace.write("second.json", molecule_fixtures::kMethaneJson);
+  auto input = readTMMCExample();
+  auto second = input["Components"][0];
+  second["Name"] = "second";
+  second.erase("SwapProbability");
+  input["Components"].push_back(second);
+  for (const char* move : {"CFCMC_SwapProbability", "CFCMC_CBMC_SwapProbability", "SwapMultiTrialProbability"})
+  {
+    auto trial = input;
+    trial["Components"][1][move] = 1.0;
+    const auto message = refusalOf(trial, move, workspace.path());
+    if (std::string_view(move) == "SwapMultiTrialProbability")
+      EXPECT_TRUE(message.empty()) << message;
+    else
+      EXPECT_NE(message.find("incompatible joint macrostate move"), std::string::npos) << message;
+  }
+  for (const int bin : {0, 1})
+  {
+    input["Components"][1]["LambdaBinIndex"] = bin;
+    const auto message = refusalOf(input, "joint_fixed_lambda", workspace.path());
+    EXPECT_NE(message.find("joint macrostates cannot use LambdaBinIndex"), std::string::npos) << message;
   }
 }
 
@@ -3647,4 +3678,57 @@ TEST(BondDipoles, adsorption_exchanges_resume_from_binary_checkpoint)
   auto wham = dipoleAdsorptionInput(false, "CFCMC_CBMC_SwapProbability");
   wham["Systems"][0]["ExternalPressures"] = {1.e6, 1.5e6, 2.e6, 3.e6, 4.e6};
   checkAdsorptionRestart<ReweightedHistogram>(workspace, wham);
+}
+
+TEST(PARALLEL_TI, stitched_ion_paths_use_all_isolated_energies_and_retain_block_errors)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  TemporaryInput input(readTMMCExample(), "ti", workspace.path());
+  InputReader reader(input.path().filename().string());
+  reader.numberOfLambdaBins = 3;
+  reader.numberOfBlocks = 5;
+  for (const bool group : {false, true})
+  {
+    ForceField ff({{"cation", false, 23.0, 1.0, 0.0, 11, false}, {"anion", false, 35.0, -1.0, 0.0, 17, false}},
+                  {{15.0, 2.6}, {140.0, 3.5}}, ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0,
+                  true, false, true);
+    ff.chargeMethod = ForceField::ChargeMethod::Wolf;
+    auto cation = Component::makeIon(ff, 0, "cation", 0, group ? 2.0 : 1.0);
+    auto anion = Component::makeIon(ff, 1, "anion", 1, -1.0);
+    cation.fixedLambdaBin = 0;
+    if (group)
+    {
+      cation.fixedLambdaCoordinate = Component::FixedLambdaCoordinate::GroupSwap;
+      cation.groupComponentIds = {1, 1};
+      cation.maximumGroupDistance = 8.0;
+    }
+    else
+    {
+      cation.fixedLambdaCoordinate = Component::FixedLambdaCoordinate::PairSwap;
+      cation.pairComponentId = 1;
+      anion.pairComponentId = 0;
+      cation.maximumPairDistance = anion.maximumPairDistance = 8.0;
+    }
+    cation.fixedLambdaHistogram() = PropertyLambdaProbabilityHistogram(5, 3);
+    reader.systems = {System(ff, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1.e5, 1.0, {}, {cation, anion}, {},
+                             {0, 0}, 5)};
+    ParallelThermodynamicIntegration driver(reader);
+    const auto& system = driver.systems.front();
+    EXPECT_EQ(system.numberOfPinnedFractionalMolecules(), group ? 3uz : 2uz);
+    const double partner = -system.logIsolatedChargeWeightOfRigidComponent(1) / system.beta;
+    ASSERT_NE(partner, 0.0);
+    const double isolated = -system.logIsolatedChargeWeightOfRigidComponent(0) / system.beta +
+                            (group ? 2.0 : 1.0) * partner;
+    for (auto& replica : driver.systems)
+    {
+      auto& histogram = replica.components[0].fixedLambdaHistogram();
+      for (std::size_t block = 0; block < 5; ++block)
+        histogram.sampleHistogram(block, 0.0, isolated + static_cast<double>(block) - 2.0, true, 1.0, 1.0);
+    }
+    const auto result = driver.jsonStitchedThermodynamicIntegration().at("cation");
+    for (const auto& error : result.at("confidenceDUdlambda[K]")) EXPECT_GT(error.get<double>(), 0.0);
+    for (const auto rule : {"Spline", "Simpson", "Trapezoid"})
+      EXPECT_NEAR(result.at(std::format("excessChemicalPotential{}[K]", rule)).get<double>(), 0.0, 1.e-7);
+  }
 }

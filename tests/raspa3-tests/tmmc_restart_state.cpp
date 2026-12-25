@@ -2989,3 +2989,34 @@ TEST(TMMC_HYBRID, stale_visits_do_not_mask_a_fresh_one_sided_stall)
     check(35100, -259.981);
   }
 }
+
+TEST(TMMC_LOCAL_FUGACITY, fixed_windows_count_directional_trials_during_equilibration)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 1;
+  p.sharedBias = false;
+  p.localFugacity = true;
+  ParallelTMMC driver(makeSystem(Move::Types::SwapCBCFCMC), {300.0}, p);
+  driver.runStage(ParallelTMMC::SimulationStage::Equilibration, 0);
+  const auto& m = driver.systems.front().tmmc;
+  ASSERT_TRUE(m.lambdaChain());
+  ASSERT_FALSE(m.cmatrix.empty());
+  EXPECT_EQ(m.lambdaAttempts.size(), m.cmatrix.size());
+}
+
+TEST(WHAM, derivative_follows_the_optimized_grid_without_a_transition_matrix)
+{
+  auto system = makeSystem(Move::Types::SwapCFCMC);
+  ASSERT_FALSE(system.tmmc.doTMMC);
+  auto& lambda = system.components.front().lambdaGC;
+  lambda.computeDUdlambda = true;
+  lambda.dUdlambdaGroupId = 1;
+  lambda.setCurrentBin(12);
+  system.tmmc.lambdaGrid.resize(21);
+  for (std::size_t k = 0; k < 21; ++k) system.tmmc.lambdaGrid[k] = static_cast<double>(k) / 40.0;
+  system.runningEnergies.dudlambdaVDW[0] = 3.0;
+  const double expected = system.currentDUdlambda(0.3, 1);
+  ASSERT_NE(expected, system.currentDUdlambda(lambda.lambdaValue(), 1));
+  system.sampleProperties(0, 0, 1);
+  EXPECT_DOUBLE_EQ(lambda.bookKeepingDUdlambda[0][12].first, expected);
+}

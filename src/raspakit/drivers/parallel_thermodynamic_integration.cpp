@@ -615,14 +615,22 @@ void ParallelThermodynamicIntegration::runStage(SimulationStage stage, std::size
   accumulateStageTime();
 }
 
+// All slots on this path contribute their isolated finite-cutoff charge energy to the integral.
+static double isolatedPathEnergy(const System& system, std::size_t driver)
+{
+  double logWeight{};
+  system.forEachFixedLambdaMolecule(driver, [&](std::size_t member, std::size_t)
+                                    { logWeight += system.logIsolatedChargeWeightOfRigidComponent(member); });
+  return -logWeight / system.beta;
+}
+
 void ParallelThermodynamicIntegration::writeDUdlambdaSnapshot(std::size_t cycle, std::size_t numberOfCycles) const
 {
   const PropertyLambdaProbabilityHistogram stitched = stitchedHistogram();
   // The energy a finite-cutoff charge method gives the molecule in isolation is in the integral of dU/dlambda (the
   // path couples it with the charges) and is not excess: the ideal-gas molecule has it. Taken off every integral
   // below, as the swap moves, the Widom insertions and the enthalpy take it off (zero for the Ewald summation).
-  const double isolatedMoleculeEnergy =
-      -systems.front().logIsolatedChargeWeightOfRigidComponent(tiComponentId) / systems.front().beta;
+  const double isolatedMoleculeEnergy = isolatedPathEnergy(systems.front(), tiComponentId);
   const std::vector<double> average = stitched.averagedDUdlambda();
 
   // Mid-run only the blocks reached so far contain samples; the confidence intervals are computed
@@ -962,6 +970,7 @@ PropertyLambdaProbabilityHistogram ParallelThermodynamicIntegration::stitchedHis
     {
       for (std::size_t bin = 0; bin < numberOfLambdaBins; ++bin)
       {
+        stitched.bookKeepingLambda[blockIndex][bin] += histogram.bookKeepingLambda[blockIndex][bin];
         stitched.bookKeepingDUdlambda[blockIndex][bin].first +=
             histogram.bookKeepingDUdlambda[blockIndex][bin].first;
         stitched.bookKeepingDUdlambda[blockIndex][bin].second +=
@@ -1035,8 +1044,7 @@ std::string ParallelThermodynamicIntegration::writeStitchedThermodynamicIntegrat
   // The energy a finite-cutoff charge method gives the molecule in isolation is in the integral of dU/dlambda (the
   // path couples it with the charges) and is not excess: the ideal-gas molecule has it. Taken off every integral
   // below, as the swap moves, the Widom insertions and the enthalpy take it off (zero for the Ewald summation).
-  const double isolatedMoleculeEnergy =
-      -systems.front().logIsolatedChargeWeightOfRigidComponent(tiComponentId) / systems.front().beta;
+  const double isolatedMoleculeEnergy = isolatedPathEnergy(systems.front(), tiComponentId);
   const Component& component = systems.front().components[tiComponentId];
 
   std::print(outStream, "Parallel thermodynamic integration: stitched <dU/dlambda>(lambda) curve\n");
@@ -1125,8 +1133,7 @@ nlohmann::json ParallelThermodynamicIntegration::jsonStitchedThermodynamicIntegr
   // The energy a finite-cutoff charge method gives the molecule in isolation is in the integral of dU/dlambda (the
   // path couples it with the charges) and is not excess: the ideal-gas molecule has it. Taken off every integral
   // below, as the swap moves, the Widom insertions and the enthalpy take it off (zero for the Ewald summation).
-  const double isolatedMoleculeEnergy =
-      -systems.front().logIsolatedChargeWeightOfRigidComponent(tiComponentId) / systems.front().beta;
+  const double isolatedMoleculeEnergy = isolatedPathEnergy(systems.front(), tiComponentId);
   const Component& component = systems.front().components[tiComponentId];
 
   std::pair<std::vector<double>, std::vector<double>> dudlambda = stitched.averageDuDlambda();

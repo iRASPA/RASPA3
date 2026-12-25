@@ -25,6 +25,7 @@ namespace MC_Moves::GibbsSwapSerialCommon
 void exchangeTrialMolecules(System& a, System& b, std::size_t component, std::size_t indexA, std::size_t indexB)
 {
   a.exchangeMolecule(b, component, indexA, indexB);
+  // exchangeMolecule swaps electricField too. Undo just that swap so each trial subtracts its own old field.
   if (a.forceField.computePolarization || b.forceField.computePolarization)
     std::ranges::swap_ranges(a.spanElectricFieldOld(component, indexA), b.spanElectricFieldOld(component, indexB));
 }

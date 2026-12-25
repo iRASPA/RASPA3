@@ -815,10 +815,14 @@ export struct System
   }
   /// A component for the next Monte Carlo step, uniform over the components that have at least one move (a step
   /// spent on an immobile species, one without any move, would be a no-op). Uniform over all when none has a move.
-  std::size_t randomComponent(RandomNumber& random)
+  /// A driver can supply a component with its own moves outside the ordinary move table.
+  std::size_t randomComponent(RandomNumber& random, std::optional<std::size_t> alwaysMovable = std::nullopt)
   {
-    const auto hasMoves = [](const Component& component)
-    { return std::ranges::any_of(component.mc_moves_probabilities.probabilities, [](double p) { return p > 0.0; }); };
+    const auto hasMoves = [&](const Component& component)
+    {
+      return (alwaysMovable && &component == &components[*alwaysMovable]) ||
+             std::ranges::any_of(component.mc_moves_probabilities.probabilities, [](double p) { return p > 0.0; });
+    };
     const std::size_t numberOfMovable = static_cast<std::size_t>(std::ranges::count_if(components, hasMoves));
     if (numberOfMovable == 0) return std::size_t(random.uniform() * static_cast<double>(components.size()));
     std::size_t draw = std::size_t(random.uniform() * static_cast<double>(numberOfMovable));
@@ -1773,8 +1777,8 @@ export struct System
   }
 
   /// The second factor of 'weight': V^-k for the k fractional slots the volume moves scale with the box (every
-  /// record of 'moleculeData' that is no integer molecule, less the switched-off placeholders of the serial Gibbs
-  /// swap, as 'numberOfScaledMolecules' counts them). One at a fixed volume.
+  /// record of 'moleculeData' that is no integer molecule, less inactive Gibbs placeholders and pinned TI
+  /// molecules, which belong to the sampled state). One at a fixed volume.
   double fractionalSlotVolumeWeight() const
   {
     if (!volumeFluctuates()) return 1.0;
@@ -1789,6 +1793,7 @@ export struct System
         slots -= std::min(slots, numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC[componentId]);
       }
     }
+    slots -= std::min(slots, numberOfPinnedFractionalMolecules());
     return std::pow(simulationBox.volume, -static_cast<double>(slots));
   }
 
@@ -1895,6 +1900,59 @@ export struct System
   [[nodiscard]] bool usesGibbsSwapCFCMC() const noexcept;
   void initializeGibbsConventionalFractionalMolecules(bool complementaryBox = false) noexcept;
   void initializeFixedLambdaFractionalMolecules();
+
+  /// Visit each (component, local slot) coupled to this pinned coordinate, including repeated satellites.
+  template <typename Visitor>
+  void forEachFixedLambdaMolecule(std::size_t componentId, Visitor visit) const
+  {
+    const Component& component = components[componentId];
+    switch (component.fixedLambdaCoordinate)
+    {
+      case Component::FixedLambdaCoordinate::GC:
+      {
+        visit(componentId, indexOfGCFractionalMoleculesPerComponent_CFCMC(componentId));
+        break;
+      }
+      case Component::FixedLambdaCoordinate::PairSwap:
+      {
+        // both fractional molecules of the ion-pair are coupled to the driving component's histogram
+        const std::size_t partner = component.pairComponentId.value();
+        visit(componentId, indexOfPairSwapFractionalMoleculesPerComponent_CFCMC(componentId));
+        visit(partner, indexOfPairSwapFractionalMoleculesPerComponent_CFCMC(partner));
+        break;
+      }
+      case Component::FixedLambdaCoordinate::GroupSwap:
+      {
+        // all fractional molecules of the group (the central component and every satellite
+        // occurrence) are coupled to the central component's histogram: those sub-slots of every member
+        // that belong to this group, and no other group's
+        for (std::size_t member = 0; member < components.size(); ++member)
+        {
+          const auto [first, count] = groupSwapFractionalSubSlotRange(member, componentId, Move::Types::GroupSwapCFCMC);
+          const std::size_t begin = indexOfGroupSwapFractionalMoleculesPerComponent_CFCMC(member) + first;
+          for (std::size_t k = 0; k < count; ++k)
+          {
+            visit(member, begin + k);
+          }
+        }
+        break;
+      }
+    }
+  }
+
+  [[nodiscard]] std::size_t numberOfPinnedFractionalMolecules() const
+  {
+    std::size_t count{};
+    for (std::size_t id = 0; id < components.size(); ++id)
+    {
+      const Component& component = components[id];
+      if (!component.fixedLambdaBin || !component.hasFractionalMolecule) continue;
+      if (component.fixedLambdaCoordinate == Component::FixedLambdaCoordinate::GC && !gcFractionalMoleculeIsActive(id))
+        continue;
+      forEachFixedLambdaMolecule(id, [&](std::size_t, std::size_t) { ++count; });
+    }
+    return count;
+  }
   void initializeGibbsSwapFractionalMoleculeGroupIds() noexcept;
   [[nodiscard]] bool hasReactionFractionalMolecules() const noexcept;
   [[nodiscard]] PropertyLambdaProbabilityHistogram& activeReactionLambdaHistogram(Reaction& reaction) noexcept;

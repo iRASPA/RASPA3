@@ -3,6 +3,7 @@ module;
 module special_functions;
 
 import std;
+import finite_value;
 
 // routine by Alexander Voigt
 // https://arxiv.org/abs/2201.01678
@@ -182,16 +183,13 @@ bool isNonPositiveInteger(double x) { return x <= 0.0 && x == std::floor(x); }
 // 1 / Gamma(x), zero at the poles of Gamma
 double reciprocalGamma(double x) { return isNonPositiveInteger(x) ? 0.0 : 1.0 / std::tgamma(x); }
 
-// Gamma(n1) Gamma(n2) / (Gamma(d1) Gamma(d2)), zero at a pole of the denominator. The plain product, except
-// where an argument is beyond the range of the gamma function (171.6): there Gamma(c) is an infinity and the
-// reciprocal of Gamma(c - a) zero, and their product, which is of order one, came out as NaN; it is then formed
-// from the logarithms.
-// (with a third factor Gamma(d3) of the denominator where one is given)
+// Gamma(n1) Gamma(n2) / (Gamma(d1) Gamma(d2) Gamma(d3)), zero at a denominator pole.
+// Switch to logs well before the individual factors overflow. Even Gamma(100)^2 exceeds double range.
 double gammaRatio(double n1, double n2, double d1, double d2, double d3 = 1.0)
 {
   if (isNonPositiveInteger(d1) || isNonPositiveInteger(d2) || isNonPositiveInteger(d3)) return 0.0;
   const double largest = std::max({std::fabs(n1), std::fabs(n2), std::fabs(d1), std::fabs(d2), std::fabs(d3)});
-  if (largest < 170.0)
+  if (largest < 80.0)
   {
     return std::tgamma(n1) * std::tgamma(n2) * reciprocalGamma(d1) * reciprocalGamma(d2) * reciprocalGamma(d3);
   }
@@ -217,18 +215,25 @@ double digamma(double x)
 }
 
 // A value with an estimate of its absolute rounding error: the rounding unit times the sum of the magnitudes of
-// the terms it was added up from (an infinity where a series did not converge or the value is not a number).
+// the terms it was added up from. A failed series leaves the estimate invalid.
 // 2F1 has several representations at every z, and which of them cancel depends on the parameters: the function
 // below works out the ones that apply and keeps the one with the smallest estimate.
 struct Estimate
 {
-  double value{std::numeric_limits<double>::quiet_NaN()};
-  double error{std::numeric_limits<double>::infinity()};
+  double value{};
+  double error{};
+  bool valid{false};
+
+  Estimate() = default;
+  Estimate(double v, double e) : value(v), error(e), valid(isFiniteValue(v) && isFiniteValue(e)) {}
 
   double relativeError() const
   {
-    if (!std::isfinite(value) || !std::isfinite(error)) return std::numeric_limits<double>::infinity();
-    return value != 0.0 ? error / std::fabs(value) : (error == 0.0 ? 0.0 : std::numeric_limits<double>::infinity());
+    constexpr double worst = std::numeric_limits<double>::max();
+    if (!valid) return worst;
+    if (value == 0.0) return error == 0.0 ? 0.0 : worst;
+    const double relative = error / std::fabs(value);
+    return isFiniteValue(relative) ? relative : worst;
   }
 };
 
@@ -257,7 +262,7 @@ SeriesSum powerSeries(double a, double b, double c, double z)
     if (term == 0.0) return {value, magnitude, true};
     value += term;
     magnitude += std::fabs(term);
-    if (!std::isfinite(value)) return {value, magnitude, false};
+    if (!isFiniteValue(value)) return {value, magnitude, false};
     // the ratio of successive terms tends to z: the rest of the series is about term * ratio / (1 - ratio)
     if (std::fabs(ratio) < 1.0 &&
         std::fabs(term) <= std::numeric_limits<double>::epsilon() * (1.0 - std::fabs(ratio)) *
@@ -276,8 +281,6 @@ Estimate seriesEstimate(double prefactor, double a, double b, double c, double z
   const SeriesSum sum = powerSeries(a, b, c, z);
   const double value = prefactor * sum.value;
   if (!sum.converged) return {};
-  // (a value beyond the range of a double is kept as that, without an error estimate)
-  if (!std::isfinite(value)) return {value, std::numeric_limits<double>::infinity()};
   return {value, roundingUnit * std::fabs(prefactor) * sum.magnitude};
 }
 
@@ -299,6 +302,7 @@ SeriesSum logarithmicSum(double a, double b, int m, double w, double prefactor)
     const double psi = digamma(a + n) + digamma(b + n);
     const double value = term * (logW - digamma(n + 1.0) - digamma(n + m + 1.0) + psi);
     sum += value;
+    if (!isFiniteValue(sum)) return {sum, magnitude, false};
     // (the digamma functions of large arguments cancel among themselves as well)
     magnitude += std::fabs(term) * (std::fabs(logW) + std::fabs(digamma(n + 1.0)) + std::fabs(digamma(n + m + 1.0)) +
                                     std::fabs(digamma(a + n)) + std::fabs(digamma(b + n)));
@@ -346,7 +350,6 @@ Estimate connectionFormula(double a, double b, double c, double w)
     value += second * sum.value;
     error += std::fabs(second) * sum.magnitude;
   }
-  if (!std::isfinite(value)) return {value, std::numeric_limits<double>::infinity()};
   // (the gamma functions are a few rounding units off themselves)
   return {value, 4.0 * roundingUnit * error};
 }
@@ -394,12 +397,13 @@ Estimate logarithmicFormula(double a, double b, double c, double w, double integ
       error += logarithmic.magnitude;
     }
   }
-  if (!std::isfinite(value)) return {value, std::numeric_limits<double>::infinity()};
   return {value, 4.0 * roundingUnit * error};
 }
 
 Estimate better(const Estimate& first, const Estimate& second)
 {
+  if (!first.valid) return second;
+  if (!second.valid) return first;
   return second.relativeError() < first.relativeError() ? second : first;
 }
 
@@ -416,10 +420,11 @@ Estimate hypergeometric2F1NearOne(double a, double b, double c, double w)
   const Estimate connection = connectionFormula(a, b, c, w);
   if (distance > 1.0e-6) return connection;
   Estimate logarithmic = logarithmicFormula(a, b, c, w, integerM);
+  if (!logarithmic.valid) return connection;
   // (the derivative of the function to c - a - b, by the size of its terms)
   logarithmic.error += distance * (logarithmic.error / (4.0 * roundingUnit)) *
                        (1.0 + std::fabs(std::log(w)) + std::log1p(std::fabs(a) + std::fabs(b) + std::fabs(c)));
-  return better(connection, logarithmic);
+  return better(connection, {logarithmic.value, logarithmic.error});
 }
 
 // the sign of Gamma(x): negative for x in (-1, 0), (-3, -2), ...
@@ -439,6 +444,9 @@ double signOfGamma(double x) { return (x < 0.0 && std::fmod(std::floor(x), 2.0) 
 // fewest is returned.
 double hypergeometric2F1(double a, double b, double c, double z)
 {
+  if (!isFiniteValue(a) || !isFiniteValue(b) || !isFiniteValue(c) || !isFiniteValue(z))
+    return std::numeric_limits<double>::quiet_NaN();
+
   // a polynomial first, for every z: it ends before a pole of c at a non-positive integer below a or b, where the
   // series (taken first for |z| <= 1/2) divided 0 by 0, as for 2F1(-1, 2; -2; z)
   if (isNonPositiveInteger(a) || isNonPositiveInteger(b))
@@ -460,7 +468,7 @@ double hypergeometric2F1(double a, double b, double c, double z)
     const double sign = signOfGamma(c) * (mu < 0.0 ? signOfGamma(-mu) : 1.0) * signOfGamma(a) * signOfGamma(b);
     return std::copysign(std::numeric_limits<double>::infinity(), sign);
   }
-  if (z > 1.0 || std::isnan(z)) return std::numeric_limits<double>::quiet_NaN();
+  if (z > 1.0) return std::numeric_limits<double>::quiet_NaN();
   if (z == 0.0) return 1.0;
 
   // The representations that hold at this z, the one that converges fastest and is the best conditioned for
@@ -478,10 +486,8 @@ double hypergeometric2F1(double a, double b, double c, double z)
     const double prefactor = std::pow(1.0 - z, -first);
     if (zPfaff <= 0.5 || isNonPositiveInteger(c - second)) return seriesEstimate(prefactor, first, c - second, c, zPfaff);
     Estimate estimate = hypergeometric2F1NearOne(first, c - second, c, 1.0 / (1.0 - z));
-    estimate.value *= prefactor;
-    estimate.error *= std::fabs(prefactor);
-    if (!std::isfinite(estimate.value)) estimate.error = std::numeric_limits<double>::infinity();
-    return estimate;
+    if (!estimate.valid) return estimate;
+    return Estimate{estimate.value * prefactor, estimate.error * std::fabs(prefactor)};
   };
   // (for z' beyond 1/2 also by its series, which converges slowly there but does not cancel for positive parameters)
   const auto pfaffSeries = [&](double first, double second)
@@ -526,8 +532,7 @@ double hypergeometric2F1(double a, double b, double c, double z)
   {
     const Estimate estimate = representation();
     if (estimate.relativeError() <= acceptedRelativeError) return estimate.value;
-    // (the first one that has a value, when none has an error estimate: a zero, or an infinity)
-    if (std::isnan(best.value) || estimate.relativeError() < best.relativeError()) best = estimate;
+    best = better(best, estimate);
   }
-  return best.value;
+  return best.valid ? best.value : std::numeric_limits<double>::quiet_NaN();
 }

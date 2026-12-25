@@ -169,6 +169,9 @@ bool reduceSystemToPrimitiveFramework(System& system, double symmetryPrecision)
   // into the primitive cell, and the groups, fixed atoms and group ids of a mixed framework would be lost. Both keep
   // the simulation cell.
   if (!system.moleculeData.empty() || framework.isMixed()) return false;
+  // The primitive topology does not map bond dipoles. Keep the full cell and its Hamiltonian.
+  if (!framework.bondDipoleDefinitions.empty() || !framework.bondDipoles.empty() || !framework.mobileBondDipoles.empty())
+    return false;
 
   const SimulationBox& box = system.simulationBox;
   const std::span<const Atom> frameworkAtoms = system.spanOfFrameworkAtoms();

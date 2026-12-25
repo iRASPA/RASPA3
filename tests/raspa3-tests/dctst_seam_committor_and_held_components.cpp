@@ -452,3 +452,43 @@ TEST(DCTST_FREE_ENERGY_CHECKS, massless_flexible_sites_and_constrained_tagged_mo
     EXPECT_THROW(DynamicallyCorrectedTST{reader}, std::runtime_error);
   }
 }
+
+TEST(DCTST_SEAM_AND_COMMITTOR, opposite_commitments_cancel_in_the_markov_tail_but_both_use_the_fit)
+{
+  TemporaryDirectory workspace;
+  workspace.write("force_field.json", input_reader_fixtures::kTmmcForceFieldJson);
+  workspace.write("tobacco-667.cif", input_reader_fixtures::kTobacco667Cif);
+  workspace.write("methane.json", molecule_fixtures::kMethaneJson);
+  ScopedCurrentPath currentPath(workspace.path());
+  writeInput(transmissionInput());
+  InputReader reader("simulation.json");
+  DynamicallyCorrectedTST driver(reader);
+  driver.plateauIndices = {driver.numberOfTimes - 1};
+  driver.handoverSteps = {1};
+  driver.externalRates[{1, 0}].rate = 1.0;
+  driver.externalRates[{1, 1}].rate = 2.0;
+  driver.externalRates[{2, 0}].rate = 3.0;
+  driver.transmission.assign(1, DcTSTTransmissionAccumulator(1, 2, 1, driver.numberOfTimes, 1, 0));
+  auto& accumulator = driver.transmission.front();
+  accumulator.numberOfTrajectoryPairs[0] = 2;
+  accumulator.numberOfTrajectories = 4;
+  accumulator.speed[0] = 2.0;
+  accumulator.selfCommitted[0].back() = 1.0;
+  DcTSTTransmissionAccumulator::NeighbourhoodState state;
+  state.column.nB = 3;
+  accumulator.hybridOccupancy[0][state.column] = {2.0, 2};
+  accumulator.hybridOccupancySigned[0][state.column] = 0.0;
+  for (const bool fullNeighbourhood : {false, true})
+  {
+    if (fullNeighbourhood)
+    {
+      accumulator.hybridNeighbourhood[0][state] = {2.0, 2};
+      accumulator.hybridNeighbourhoodSigned[0][state] = 0.0;
+    }
+    const auto result = driver.analyzeTransmission();
+    ASSERT_TRUE(result.rates && result.rates->fitValid);
+    ASSERT_EQ(result.hybrid.size(), 1uz);
+    EXPECT_DOUBLE_EQ(result.hybrid[0].unmeasuredWeight, 0.5);
+    EXPECT_DOUBLE_EQ(result.hybrid[0].markovTable, 0.0);
+  }
+}

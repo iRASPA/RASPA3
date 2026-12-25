@@ -21,6 +21,17 @@ import energy_shared_well_field;
 import energy_shared_well_surface;
 import energy_shared_bet_surface_area;
 
+NLDFTOptions NLDFTOptions::forProbe(const LinearProbe &probe)
+{
+  // Match a complete species name before a model suffix (N2_TraPPE), so N2O stays distinct.
+  std::string species = probe.name.substr(0, probe.name.find_first_of("_-"));
+  for (char &c : species) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  NLDFTOptions options;
+  options.nitrogenProbe = species == "n2" || species == "nitrogen";
+  options.headTailSymmetric = probe.headTailSymmetric;
+  return options;
+}
+
 NLDFTIsotherm::NLDFTIsotherm() {}
 
 NLDFTIsotherm::~NLDFTIsotherm() {}
@@ -97,9 +108,8 @@ void NLDFTIsotherm::run(const EnergyBackend &backend, const PairInteractions &in
   this->molecular = molecular;
   this->numberOfOrientations = molecular ? numberOfOrientations : 1;
 
-  NLDFTOptions options;
+  NLDFTOptions options = NLDFTOptions::forProbe(probe);
   options.temperature = temperature;
-  options.headTailSymmetric = probe.headTailSymmetric;
   if (molecular)
   {
     // Guest–guest TraPPE N–N (or the force field's dispersing sites): full 12-6 from r = σ, not WCA.

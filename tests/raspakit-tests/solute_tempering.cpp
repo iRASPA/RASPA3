@@ -794,3 +794,39 @@ TEST(solute_tempering, scaled_framework_grids_keep_the_overlap_of_a_framework_at
     EXPECT_TRUE(overlaps(replica)) << "lambda " << lambda;
   }
 }
+
+TEST(solute_tempering, md_exchange_rebuilds_stale_fields_and_structure_factors_before_acceptance)
+{
+  for (const bool polarize : {false, true})
+  {
+    System a = makeSystem();
+    a.forceField.computePolarization = polarize;
+    a.forceField.omitInterPolarization = false;
+    for (auto& type : a.forceField.pseudoAtoms) type.polarizability = 0.8;
+    a.rebuildConfigurationDerivedState();
+    System b = a;
+    placeMolecules(b, double3(0.7, -0.4, 1.1));
+    b.scaleSoluteHamiltonian(0, 0.3);
+    const auto logRatio = MC_Moves::ParallelTemperingLogAcceptance(a, b);
+    ASSERT_TRUE(logRatio);
+    const auto staleSums = b.storedEik;
+    const auto staleField = b.electricField;
+    b.storedEik = a.storedEik;
+    b.electricField = a.electricField;
+    a.storedEik = staleSums;
+    a.electricField = staleField;
+    RandomNumber random(112);
+    RandomNumber reference(112);
+    const bool expected = std::log(reference.uniform()) < *logRatio;
+    ASSERT_EQ(MC_Moves::ParallelTemperingSwapMolecularDynamics(random, a, b).has_value(), expected);
+    for (System* replica : {&a, &b})
+    {
+      System full = *replica;
+      full.computeTotalEnergies();
+      EXPECT_TRUE(replica->storedEik == full.storedEik);
+      if (polarize)
+        for (std::size_t i = 0; i < full.electricField.size(); ++i)
+          EXPECT_NEAR((replica->electricField[i] - full.electricField[i]).length(), 0.0, 1.e-8);
+    }
+  }
+}

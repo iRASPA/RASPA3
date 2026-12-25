@@ -14,6 +14,10 @@ import monte_carlo_transition_matrix;
 import simulation_schedule;
 import mc_moves_move_types;
 import mc_moves_probabilities;
+import mc_moves_swap_multi_trial_cbmc;
+import transition_matrix;
+import transition_matrix_nd;
+import running_energy;
 
 // The transition matrix is of the molecule count of one component, the adsorbate. A cation beside it is a
 // component too, picked for its own moves: those moves must neither see the adsorbate's bias (a cation count
@@ -418,4 +422,42 @@ TEST(TMMC_COMPONENT_TRACKING, gibbs_cfcmc_transfers_on_a_lambda_chain_are_refuse
 
   std::filesystem::current_path(previous);
   std::filesystem::remove_all(scratch);
+}
+
+TEST(TMMC_COMPONENT_TRACKING, multi_trial_swaps_respect_both_joint_window_walls)
+{
+  auto moves = translating();
+  moves.setProbability(Move::Types::SwapMultiTrialCBMC, 1.0);
+  System system = makeCationAdsorbateSystem(translating(), moves, 1, 1, 1.e5);
+  system.tmmc.doTMMC = true;
+  system.tmmc.joint.emplace(std::vector<std::size_t>{1, 1}, std::vector<std::size_t>{2, 1},
+                            std::vector<std::size_t>{0, 1}, 1, 1, true);
+  system.tmmc.initialize();
+  RandomNumber random(79);
+  system.pressure = 1.e20;
+  const auto insertion = MC_Moves::insertionMoveMultiTrialCBMC(random, system, 1);
+  EXPECT_GT(insertion.second.z, 0.0);
+  ASSERT_FALSE(insertion.first);
+  system.pressure = 1.e-20;
+  const auto deletion = MC_Moves::deletionMoveMultiTrialCBMC(random, system, 1, 0);
+  EXPECT_GT(deletion.second.x, 0.0);
+  EXPECT_FALSE(deletion.first);
+  EXPECT_EQ(system.numberOfIntegerMoleculesPerComponent[1], 1uz);
+}
+
+TEST(TMMC_COMPONENT_TRACKING, programmatic_joint_windows_refuse_fractional_molecules)
+{
+  auto moves = translating();
+  moves.setProbability(Move::Types::SwapCBCFCMC, 1.0);
+  std::vector<System> systems{makeCationAdsorbateSystem(translating(), moves, 1, 1, 1.e5)};
+  systems[0].tmmc.doTMMC = true;
+  systems[0].tmmc.joint.emplace(std::vector<std::size_t>{1, 1}, std::vector<std::size_t>{2, 2},
+                                std::vector<std::size_t>{0, 1}, 1, 1, true);
+  RandomNumber random(79);
+  SimulationSchedule schedule{0, 0, 20, 0, 1000, 10000, 5000, 5000};
+  EXPECT_THROW(MonteCarloTransitionMatrix(schedule, systems, random, 5), std::invalid_argument);
+
+  MonteCarloTransitionMatrix driver;
+  driver.systems = std::move(systems);
+  EXPECT_THROW(driver.setup(), std::invalid_argument);
 }

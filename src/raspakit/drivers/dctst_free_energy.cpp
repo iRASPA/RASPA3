@@ -1225,7 +1225,10 @@ void DynamicallyCorrectedTSTFreeEnergy::startWindow(std::size_t replicaId, std::
       state.cageB = state.cageOfMolecule[taggedIndex];
       state.cageA = cageLattice.neighbor(state.cageB, -barrier.lambda * barrier.normal);
     }
-    else
+    // Only the first quarter of B lies on the grid. If the nearest bead is deeper in B, start
+    // with its own cage as A so it can equilibrate towards the window from inside the grid.
+    const double3 bead = system.spanOfMolecule(selectedComponent, best)[component.startingBead].position;
+    if (!windowInCageB || !grid.contains(coordinate(system, state, bead)))
     {
       state.cageA = state.cageOfMolecule[taggedIndex];
       state.cageB = cageLattice.neighbor(state.cageA, barrier.lambda * barrier.normal);
@@ -1549,7 +1552,11 @@ std::optional<RunningEnergy> DynamicallyCorrectedTSTFreeEnergy::biasedReinsertio
   }
   else
   {
-    point = barrier.randomPointOnPlane(rng, system.simulationBox, xNew);
+    // Project a uniform point onto the nearest copy of xNew. Each of the period/lambda planes
+    // has a slab of width lambda, so every slice has the same forward and reverse probability.
+    point = system.simulationBox.randomPosition(rng);
+    const double q = barrier.projection(system.simulationBox, point);
+    point -= barrier.reducedCoordinate(q - xNew) * barrier.normal;
   }
   const double biasDifference = windowBias(windowIndex, xNew) - windowBias(windowIndex, xOld);
 
@@ -2254,9 +2261,11 @@ DynamicallyCorrectedTSTFreeEnergy::ProfileResult DynamicallyCorrectedTSTFreeEner
       std::size_t n{0};
       for (std::size_t b = 0; b < numberOfBins; ++b)
       {
-        density[reportBin(grid.center(b))] += histogram[b] / norm * grid.width;
-        coveredWidth[reportBin(grid.center(b))] += grid.width;
-        if (std::abs(grid.center(b) - grid.barrier) < 1.5 * grid.width)
+        const double x = grid.center(b);
+        if (occupancyMode && x >= grid.barrier) continue;
+        density[reportBin(x)] += histogram[b] / norm * grid.width;
+        coveredWidth[reportBin(x)] += grid.width;
+        if (std::abs(x - grid.barrier) < 1.5 * grid.width)
         {
           sum += histogram[b] / norm;
           ++n;
@@ -2288,6 +2297,7 @@ DynamicallyCorrectedTSTFreeEnergy::ProfileResult DynamicallyCorrectedTSTFreeEner
         for (std::size_t b = 0; b < numberOfBins; ++b)
         {
           const double x = grid.center(b);
+          if (occupancyMode && x >= grid.barrier) continue;
           if (x >= grid.normalizationBegin && x < grid.normalizationEnd) bnorm += h[b] * grid.width;
           if (std::abs(x - grid.barrier) < 1.5 * grid.width)
           {

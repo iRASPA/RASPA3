@@ -1002,19 +1002,9 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
   // (A fractional molecule at a pinned lambda is a particle of the state point as well: it moves, its centre of
   // mass is scaled with the box and the barostat counts its kinetic energy. Left out here, the sampled pressure
   // was k_B T / V per such molecule below the pressure the barostat holds.)
-  std::size_t pinnedFractionalMolecules{};
-  for (std::size_t componentId = 0; componentId < components.size(); ++componentId)
-  {
-    const Component& component = components[componentId];
-    if (component.hasFractionalMolecule && component.fixedLambdaBin.has_value() &&
-        component.fixedLambdaCoordinate == Component::FixedLambdaCoordinate::GC &&
-        gcFractionalMoleculeIsActive(componentId))
-    {
-      ++pinnedFractionalMolecules;
-    }
-  }
-  double currentIdealPressure =
-      static_cast<double>(numberOfIdealGasPressurePoints() + pinnedFractionalMolecules) / (beta * simulationBox.volume);
+  const double currentIdealPressure =
+      static_cast<double>(numberOfIdealGasPressurePoints() + numberOfPinnedFractionalMolecules()) /
+      (beta * simulationBox.volume);
 
   // The excess pressure tensor is that of the configuration it was computed for. The drivers compute it every few
   // cycles; sampled every cycle, a tensor up to nine cycles old was paired with the ideal-gas pressure and the
@@ -1043,8 +1033,10 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
     // (zero for the Ewald summation and for a flexible molecule, whose reference is its ideal-gas conformations)
     const double isolatedMoleculeEnergy = -logIsolatedChargeWeightOfRigidComponent(componentId) / beta;
 
-    const double lambda = tmmcTracks(componentId) ? tmmc.coupling(component.lambdaGC.currentBin, component.lambdaGC.delta)
-                                                 : component.lambdaGC.lambdaValue();
+    // BET can use an optimized coupling grid without enabling TMMC.
+    const double lambda = !tmmc.lambdaGrid.empty() && componentId == tmmcComponent()
+                              ? tmmc.coupling(component.lambdaGC.currentBin, component.lambdaGC.delta)
+                              : component.lambdaGC.lambdaValue();
     double dudlambda = currentDUdlambda(lambda, component.lambdaGC.dUdlambdaGroupId);
     // (active per component: only the fractional molecules of the serial Gibbs swaps follow the flag of the box)
     component.lambdaGC.isolatedMoleculeEnergy = isolatedMoleculeEnergy;

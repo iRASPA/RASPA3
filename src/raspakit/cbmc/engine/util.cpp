@@ -44,12 +44,17 @@ CBMC::TrialSelection CBMC::selectTrialPosition(RandomNumber &random, std::span<c
 
   // select the Boltzmann factor (the shifted factors are recomputed on the fly; the exp is cheaper than
   // the heap allocation this used to make per selection)
-  std::size_t selected = 0;
-  double cumw = std::exp(logBoltzmannFactors[0] - largest_value);
   const double ws = random.uniform() * sumShiftedBoltzmannFactors;
-  while (selected + 1 < logBoltzmannFactors.size() && cumw < ws)
+  double cumulative = 0.0;
+  std::size_t selected = static_cast<std::size_t>(match - logBoltzmannFactors.begin());
+  for (std::size_t i = 0; i < logBoltzmannFactors.size(); ++i)
   {
-    cumw += std::exp(logBoltzmannFactors[++selected] - largest_value);
+    const double weight = std::exp(logBoltzmannFactors[i] - largest_value);
+    if (!(weight > 0.0)) continue;
+    // Keep the last live trial if rounding leaves the cumulative sum just below the draw.
+    selected = i;
+    cumulative += weight;
+    if (cumulative > ws) break;
   }
 
   return {selected, largest_value + std::log(sumShiftedBoltzmannFactors)};

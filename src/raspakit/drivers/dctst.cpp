@@ -1551,7 +1551,7 @@ void DynamicallyCorrectedTST::performMonteCarloCycle(std::size_t replicaId)
 
   for (std::size_t step = 0; step != numberOfSteps; ++step)
   {
-    const std::size_t selectedComponent = system.randomComponent(rng);
+    const std::size_t selectedComponent = system.randomComponent(rng, settings.taggedComponent);
 
     // both stages sample the constrained ensemble: the tagged molecule is restricted to its in-plane
     // moves, all other molecules move with the single-molecule moves of their component
@@ -4071,7 +4071,7 @@ DynamicallyCorrectedTST::TransmissionResult DynamicallyCorrectedTST::analyzeTran
         {
           hybrid.markovAvailable = true;
           double table{0.0}, tableAxial{0.0}, fit{0.0}, fitAxial{0.0}, unmeasured{0.0};
-          auto accumulate = [&](const NeighbourhoodState& state, double weight)
+          auto accumulate = [&](const NeighbourhoodState& state, double weight, double unsignedWeight)
           {
             bool usedFit{false};
             bool dummy{false};
@@ -4079,15 +4079,17 @@ DynamicallyCorrectedTST::TransmissionResult DynamicallyCorrectedTST::analyzeTran
             tableAxial += weight * expectedSign(state, true, false, dummy);
             fit += weight * expectedSign(state, false, true, dummy);
             fitAxial += weight * expectedSign(state, false, false, dummy);
-            if (usedFit) unmeasured += weight;
+            if (usedFit) unmeasured += unsignedWeight;
           };
           if (!neighbourhood.empty())
           {
-            for (const auto& [state, weight] : neighbourhoodSigned) accumulate(state, weight);
+            for (const auto& [state, weight] : neighbourhoodSigned)
+              accumulate(state, weight, neighbourhood.at(state).first);
           }
           else
           {
-            for (const auto& [state, weight] : occupancySigned) accumulate(wrapColumn(state), weight);
+            for (const auto& [state, weight] : occupancySigned)
+              accumulate(wrapColumn(state), weight, occupancy.at(state).first);
           }
           // per member: sum_members |qdot| E[s] / sum_pairs |qdot|, relative to kappa_S^committed
           hybrid.markovTable = table / speed / selfCommittedFinal;

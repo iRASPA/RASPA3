@@ -41,48 +41,6 @@ static std::optional<std::size_t> fixedLambdaComponent(const System &system)
   return std::nullopt;
 }
 
-// all fractional molecules coupled to the pinned lambda coordinate: the single GC fractional
-// molecule, both molecules of an ion-pair, or all members of a CFCMC group
-static std::vector<std::pair<std::size_t, std::size_t>> pinnedFractionalMolecules(System &system,
-                                                                                  std::size_t tiComponentId)
-{
-  std::vector<std::pair<std::size_t, std::size_t>> molecules;
-  const Component &component = system.components[tiComponentId];
-
-  switch (component.fixedLambdaCoordinate)
-  {
-    case Component::FixedLambdaCoordinate::GC:
-    {
-      molecules.emplace_back(tiComponentId, system.indexOfGCFractionalMoleculesPerComponent_CFCMC(tiComponentId));
-      break;
-    }
-    case Component::FixedLambdaCoordinate::PairSwap:
-    {
-      const std::size_t partner = component.pairComponentId.value();
-      molecules.emplace_back(tiComponentId,
-                             system.indexOfPairSwapFractionalMoleculesPerComponent_CFCMC(tiComponentId));
-      molecules.emplace_back(partner, system.indexOfPairSwapFractionalMoleculesPerComponent_CFCMC(partner));
-      break;
-    }
-    case Component::FixedLambdaCoordinate::GroupSwap:
-    {
-      for (std::size_t member = 0; member < system.components.size(); ++member)
-      {
-        // the sub-slots of this member that belong to this group (a member may be shared with another group)
-        const auto [first, count] =
-            system.groupSwapFractionalSubSlotRange(member, tiComponentId, Move::Types::GroupSwapCFCMC);
-        const std::size_t begin = system.indexOfGroupSwapFractionalMoleculesPerComponent_CFCMC(member) + first;
-        for (std::size_t k = 0; k < count; ++k)
-        {
-          molecules.emplace_back(member, begin + k);
-        }
-      }
-      break;
-    }
-  }
-  return molecules;
-}
-
 // difference in scaled net charge when 'oldAtoms' is replaced by 'newAtoms'
 static double scaledChargeDifference(std::span<const Atom> newAtoms, std::span<const Atom> oldAtoms)
 {
@@ -153,7 +111,9 @@ static std::optional<LambdaRescaleTrial> rescaleToLambda(System &system, std::si
 {
   LambdaRescaleTrial trial{};
 
-  const std::vector<std::pair<std::size_t, std::size_t>> moleculeIds = pinnedFractionalMolecules(system, tiComponentId);
+  std::vector<std::pair<std::size_t, std::size_t>> moleculeIds;
+  system.forEachFixedLambdaMolecule(tiComponentId, [&](std::size_t member, std::size_t slot)
+                                    { moleculeIds.emplace_back(member, slot); });
   trial.molecules.reserve(moleculeIds.size());
   trial.oldAtoms.reserve(moleculeIds.size());
   for (const auto &[componentId, moleculeId] : moleculeIds)

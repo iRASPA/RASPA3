@@ -926,6 +926,14 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::ParallelTemperi
   const double temperatureA = systemA.temperature;
   const double temperatureB = systemB.temperature;
 
+  // MD updates the gradient scratch buffers. The incremental REST2 differences need the MC structure
+  // factors and permanent fields at the current positions, even on a rejected exchange.
+  if (systemA.soluteTemperingLambda != systemB.soluteTemperingLambda)
+  {
+    systemA.refreshStoredEwaldStructureFactors();
+    systemB.refreshStoredEwaldStructureFactors();
+  }
+
   // the configurational acceptance rule is the same as for Monte Carlo: with the momenta rescaled
   // below, the kinetic parts of the Boltzmann factors cancel exactly
   if (!ParallelTemperingSwap(random, systemA, systemB).has_value())
