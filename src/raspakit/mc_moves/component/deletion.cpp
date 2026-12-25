@@ -140,7 +140,8 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
     double acceptanceProbability = Pacc;
     if (mbxTrial.accept(MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc), random,
                         selectedMolecule, {}, *externalFieldMolecule + *frameworkMolecule, acceptanceEnergy,
-                        energyDifference, acceptanceProbability))
+                        energyDifference, acceptanceProbability) &&
+        fields.secondStage(random, energyDifference, &acceptanceProbability))
     {
       // Move accepted; update acceptance statistics
       component.mc_moves_statistics.addAccepted(move, 1);

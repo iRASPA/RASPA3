@@ -192,6 +192,7 @@ export class SpatialDecompositionForceEngine
 
   std::string writeStatus() const;
   std::string writeTimings() const;
+  auto lastMutualSolve() const { return devicePairs.lastMutualSolve(); }
 
   /// Whether the specialised Lennard-Jones + tabulated Ewald kernel is in use (else the generic kernels).
   bool usesFastKernel() const { return fastKernel; }

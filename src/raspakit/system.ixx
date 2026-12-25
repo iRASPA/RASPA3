@@ -451,6 +451,14 @@ export struct System
   RunningEnergy rigidEnergies;
   RunningEnergy runningEnergies;
 
+  /// Diagnostics for delayed decisions in this run segment. Reinitialized on
+  /// production entry, including after a checkpoint. No Markov state is stored.
+  struct MutualMCStatistics
+  {
+    std::size_t screens{}, solves{}, accepted{}, iterations{}, maximumIterations{};
+    double maximumRelativeResidual{};
+  } mutualMC{};
+
   double3x3 currentExcessPressureTensor;
   EnergyStatus currentEnergyStatus;
 
@@ -729,7 +737,7 @@ export struct System
   /// returned is then not a total (the kernels stop at the pair). '*overlap' is never cleared.
   RunningEnergy computeTotalEnergies(bool* overlap = nullptr, std::span<double> mbxEnergyTerms = {});
   RunningEnergy computeTotalEnergies(std::span<double> mbxEnergyTerms) { return computeTotalEnergies(nullptr, mbxEnergyTerms); }
-  RunningEnergy computePolarizationEnergy() noexcept;
+  RunningEnergy computePolarizationEnergy();
   RunningEnergy computeTotalGradients() noexcept;
   void computeTotalElectrostaticPotential();
 

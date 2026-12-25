@@ -195,8 +195,11 @@ def run(args, exe, device, host, direct_polarization, molecules, trajectory=None
     if not args.charges_only:
         mol["BondDipoles"] = [[0, 1, 0.35], [1, 2, -0.15]]
     system = dict(ExternalTemperature=320., ChargeMethod="Ewald", TimeStep=0.0001, Ensemble=args.ensemble,
-                  ComputePolarization=direct_polarization)
-    if not args.charges_only or direct_polarization:
+                  ComputePolarization=direct_polarization or args.mutual_polarization)
+    if args.mutual_polarization:
+        ff["TholeDamping"] = 0.39
+        system.update(PolarizationModel="Mutual", PolarizationTolerance=1.e-10 if device == "Direct" else 1.e-7)
+    elif not args.charges_only or direct_polarization:
         system.update(OmitInterPolarization=args.guest_field == "none",
                       UseEwaldGuestPolarization=direct_polarization and args.guest_field == "ewald")
     if args.mixed_group:
@@ -325,6 +328,22 @@ def run(args, exe, device, host, direct_polarization, molecules, trajectory=None
                 raise RuntimeError(f"Expected {expected}")
         if args.restart:
             restart_error, resumed = verify_restart(exe, d, cfg, report)
+        if args.mutual_polarization:
+            for directory in ([d, d / "resumed"] if args.restart else [d]):
+                output, = (directory / "output").glob("output*.json")
+                data = json.loads(output.read_text())
+                if device != "Direct" and "resident mutual polarization PCG" not in (report if directory == d else resumed):
+                    raise RuntimeError(f"No resident mutual polarization solver in {directory}")
+                stats = data["mutualPolarization"]
+                if not 0 <= stats["lastRelativeResidual"] <= system["PolarizationTolerance"]:
+                    raise RuntimeError(f"Unconverged mutual polarization in {directory}")
+                if molecules:
+                    totals = data["properties"]["averageEnergies"]["polarizationEnergy"]["block"]
+                    if not stats["maximumIterations"] or not totals or not all(math.isfinite(x) and x < 0 for x in totals):
+                        raise RuntimeError(f"Missing mutual polarization in {directory}")
+                if directory == d:
+                    memory["pcg_mean_iterations"] = stats["averageIterations"]
+                    memory["max_pcg_iterations"] = stats["maximumIterations"]
         if ((args.flexible_irmof or args.charges_only) and device != "Direct"
                 and direct_polarization and molecules and exe == args.exe):
             check_direct_polarization(d, cfg["Components"], host)
@@ -371,9 +390,10 @@ def run(args, exe, device, host, direct_polarization, molecules, trajectory=None
         # Direct polarization uses the same device kernels with zero permanent moments.
         for log in (report, resumed) if args.restart else (report,):
             counts = re.findall(r"(\d+) bond dipoles on the device", log)
-            if direct_polarization and not counts:
-                raise RuntimeError("Missing device direct polarization kernels in the bulk charge control")
-            if any(map(int, counts)) or (not direct_polarization and (counts or "resident guest FFT" in log)):
+            polarized = direct_polarization or args.mutual_polarization
+            if polarized and not counts:
+                raise RuntimeError("Missing device polarization kernels in the bulk charge control")
+            if any(map(int, counts)) or (not polarized and (counts or "resident guest FFT" in log)):
                 raise RuntimeError("Unexpected permanent dipoles or sampling in the bulk charge control")
     cycles = range(0, args.steps, cfg["PrintEvery"])
     label = f"{device} host={host} direct_polarization={direct_polarization} {args.ensemble}"
@@ -450,10 +470,11 @@ def run(args, exe, device, host, direct_polarization, molecules, trajectory=None
     field = re.findall(r"direct polarization including reaction mesh \(sampled, ms\): (\S+)", report)
     if field:
         result["sampled_direct_polarization_ms"] = float(field[-1])
-    profiles = re.findall(r"device stages \(sampled, ms\): pairs (\S+), mesh (\S+), direct polarization (\S+), "
+    polarization_stage = "mutual_polarization" if args.mutual_polarization else "direct_polarization"
+    profiles = re.findall(r"device stages \(sampled, ms\): pairs (\S+), mesh (\S+), (?:direct|mutual) polarization (\S+), "
                           r"bonded (\S+), dipole forces (\S+)", report)
     if profiles:
-        names = ("pairs", "mesh", "direct_polarization", "bonded", "dipole_forces")
+        names = ("pairs", "mesh", polarization_stage, "bonded", "dipole_forces")
         for name, value in zip(names, profiles[-1], strict=True):
             result[f"device_{name}_ms"] = float(value)
     elif args.profile_gpu and exe == args.exe:
@@ -463,7 +484,7 @@ def run(args, exe, device, host, direct_polarization, molecules, trajectory=None
         for entry in detail[-1].split(", "):
             name, value = entry.rsplit(" ", 1)
             result[f"dipole_{name.replace(' ', '_')}_ms"] = float(value)
-        for stage, names in (("direct_polarization", ("host_field", "probes", "field", "spread", "forward", "influence",
+        for stage, names in ((polarization_stage, ("host_field", "probes", "field", "spread", "forward", "influence",
                                              "backward", "reaction")), ("dipole_forces", ("host_forces", "pairs", "gather"))):
             if abs(sum(result[f"dipole_{key}_ms"] for key in names) - result[f"device_{stage}_ms"]) > 0.00001:
                 raise RuntimeError(f"Inconsistent GPU stage timings for {stage}")
@@ -495,7 +516,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", choices=["Direct", "Metal", "OpenCL", "CUDA"], nargs="+", required=True)
     parser.add_argument("--exe", type=Path, default=ROOT / "build/app/raspa3")
-    parser.add_argument("--initialization", type=int, default=4, help="MC cycles before MD")
+    parser.add_argument("--initialization", type=int, help="MC cycles before MD (4, or 0 for mutual polarization)")
+    parser.add_argument("--mutual-polarization", action="store_true", help="self-consistent polarization with Thole damping")
     parser.add_argument("--steps", type=int, help="production steps (200, or 10000 with --stability)")
     parser.add_argument("--sample-every", type=int, metavar="N",
                         help="sample the resident energy matrix every N steps (requires whole blocks of ten samples)")
@@ -549,6 +571,13 @@ def main():
     args = parser.parse_args()
     if not all(0 < x < math.inf for x in (args.framework_cutoff, args.molecule_cutoff)):
         parser.error("VDW cutoffs must be finite and positive")
+    if args.initialization is None:
+        args.initialization = 0 if args.mutual_polarization else 4
+    if args.mutual_polarization:
+        if (args.initialization or args.guest_field != "ewald"
+                or args.direct_polarization not in (None, "off")):
+            parser.error("--mutual-polarization requires Direct or resident GPU devices, full Ewald and no MC or direct polarization")
+        args.direct_polarization = "off"
     if args.direct_polarization is None:
         args.direct_polarization = "off" if args.charges_only else "both"
     if args.guest_field != "ewald" and args.direct_polarization == "off":
@@ -653,7 +682,9 @@ def benchmark(args, molecules):
                               molecules=molecules, repeats=args.repeats, initialization=args.initialization if molecules else 0,
                               ensemble=args.ensemble, framework_cutoff=args.framework_cutoff,
                               molecule_cutoff=args.molecule_cutoff,
-                              guest_field=args.guest_field if direct_polarization else None)
+                              guest_field=args.guest_field if direct_polarization or args.mutual_polarization else None)
+                if args.mutual_polarization:
+                    result["mutual_polarization"] = True
                 if device != "Direct":
                     result["mesh_spacing"] = args.mesh_spacing
                 if args.restart:

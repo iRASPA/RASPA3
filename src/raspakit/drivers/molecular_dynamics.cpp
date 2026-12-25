@@ -46,6 +46,7 @@ import mc_moves_statistics;
 import property_pressure;
 import transition_matrix;
 import interactions_ewald;
+import interactions_mutual_polarization;
 import equation_of_states;
 import integrators;
 import integrators_compute;
@@ -803,6 +804,20 @@ static void requireClassicalSystems(const std::vector<System>& systems)
   }
 }
 
+// A restart can enter any stage directly, bypassing setup.
+static void validateMutualDynamics(const MolecularDynamics& md)
+{
+  for (const auto& system : md.systems)
+  {
+    if (!system.forceField.mutualPolarization()) continue;
+    InputReader::validateElectrostatics(system, InputReader::SimulationType::MolecularDynamics);
+    if (md.numberOfPreInitializationCycles || md.numberOfInitializationCycles ||
+        molecularDynamicsHasParticleExchange(system.molecularDynamicsEnsemble))
+      throw std::runtime_error("Mutual polarization requires fixed composition and zero Monte Carlo "
+                               "pre-initialization and initialization cycles. Use MD equilibration instead.");
+  }
+}
+
 // the phases write to the streams that 'setup' opens: called before it they indexed an empty vector
 static void requireOpenedOutput(bool outputToFiles, std::size_t numberOfStreams, std::size_t numberOfSystems)
 {
@@ -919,6 +934,7 @@ void MolecularDynamics::createInterpolationGrids()
 void MolecularDynamics::setup()
 {
   requireClassicalSystems(systems);
+  validateMutualDynamics(*this);
   // the Monte Carlo steps of the (pre-)initialization pair two systems and address the component of both by one
   // index (as MonteCarlo::performCycle refuses)
   if (std::ranges::any_of(
@@ -1076,6 +1092,7 @@ void MolecularDynamics::tearDown()
 void MolecularDynamics::preInitialize(std::function<void()> call_back_function, std::size_t callBackEvery)
 {
   requireClassicalSystems(systems);
+  validateMutualDynamics(*this);
   std::size_t totalNumberOfMolecules{0uz};
   std::size_t totalNumberOfComponents{0uz};
   std::size_t numberOfStepsPerCycle{0uz};
@@ -1172,6 +1189,7 @@ void MolecularDynamics::preInitialize(std::function<void()> call_back_function, 
 void MolecularDynamics::initialize(std::function<void()> call_back_function, std::size_t callBackEvery)
 {
   requireClassicalSystems(systems);
+  validateMutualDynamics(*this);
   std::size_t totalNumberOfMolecules{0uz};
   std::size_t totalNumberOfComponents{0uz};
   std::size_t numberOfStepsPerCycle{0uz};
@@ -1271,6 +1289,7 @@ void MolecularDynamics::initialize(std::function<void()> call_back_function, std
 void MolecularDynamics::equilibrate(std::function<void()> call_back_function, std::size_t callBackEvery)
 {
   requireClassicalSystems(systems);
+  validateMutualDynamics(*this);
   requireOpenedOutput(outputToFiles, streams.size(), systems.size());
   if (simulationStage == SimulationStage::Equilibration) goto continueEquilibrationStage;
   simulationStage = SimulationStage::Equilibration;
@@ -1417,7 +1436,12 @@ void MolecularDynamics::equilibrate(std::function<void()> call_back_function, st
 void MolecularDynamics::production(std::function<void()> call_back_function, std::size_t callBackEvery)
 {
   requireClassicalSystems(systems);
+  validateMutualDynamics(*this);
   std::chrono::steady_clock::time_point t1, t2;
+  // Record the last solve of each integration step, separately for each box.
+  std::vector<Interactions::Polarization::Statistics> statistics;
+  if (outputToFiles && std::ranges::any_of(systems, [](const System& s) { return s.forceField.mutualPolarization(); }))
+    statistics.resize(systems.size());
 
   requireOpenedOutput(outputToFiles, streams.size(), systems.size());
   if (simulationStage == SimulationStage::Production) goto continueProductionStage;
@@ -1493,10 +1517,12 @@ void MolecularDynamics::production(std::function<void()> call_back_function, std
 
     estimation.setCurrentSample(currentCycle);
 
-    for (System& system : systems)
+    for (std::size_t index = 0; System& system : systems)
     {
       if (currentCycle % 3uz == 0uz) attemptParticleExchange(random, system);
       system.runningEnergies = molecularDynamicsStep(system);
+      if (!statistics.empty() && system.forceField.mutualPolarization()) statistics[index].addLastSolve();
+      ++index;
       ++numberOfSteps;
 
       system.accountConservedEnergy();
@@ -1689,6 +1715,17 @@ void MolecularDynamics::production(std::function<void()> call_back_function, std
   for (std::size_t system_id{0}; System& system : systems)
   {
     if (outputToFiles) system.writePropertiesEvolution(system_id, absoluteCurrentCycle, true);
+    if (!statistics.empty() && statistics[system_id].solves)
+    {
+      const auto& pcg = statistics[system_id];
+      std::print(streams[system_id], "Mutual polarization PCG over {} production steps, mean iterations {:.3f}, "
+                                     "maximum {}, final relative residual {:.6e}\n",
+                 pcg.solves, pcg.averageIterations(), pcg.maximumIterations, pcg.lastRelativeResidual);
+      outputJsons[system_id]["mutualPolarization"] = {{"steps", pcg.solves},
+                                                     {"averageIterations", pcg.averageIterations()},
+                                                     {"maximumIterations", pcg.maximumIterations},
+                                                     {"lastRelativeResidual", pcg.lastRelativeResidual}};
+    }
     ++system_id;
   }
 

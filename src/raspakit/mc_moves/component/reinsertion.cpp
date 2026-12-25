@@ -96,7 +96,7 @@ std::optional<RunningEnergy> MC_Moves::reinsertionMove(RandomNumber &random, Sys
   });
   if (!retraceData) return std::nullopt;
 
-  ElectrostaticTrial electrostatics;
+  ElectrostaticTrial electrostatics{ElectrostaticTrial::Test::Delayed};
   const auto correction = electrostatics.displace(system, component, move, newMolecule, molecule_atoms);
 
   // Metropolis acceptance with the weight ratio evaluated in log space: the raw Rosenbluth weights of a
@@ -122,7 +122,8 @@ std::optional<RunningEnergy> MC_Moves::reinsertionMove(RandomNumber &random, Sys
   // the exponent held to the range of a double: a regrowth out of a high-energy state overflowed to infinity
   double acceptanceProbability = MC_Moves::boundedExp(logAcceptance);
   if (mbxTrial.accept(raspa27_screen(random.uniform() < acceptanceProbability), random, selectedMolecule, newMolecule,
-                      growthDifference, classicalEnergyDifference, energyDifference, acceptanceProbability))
+                      growthDifference, classicalEnergyDifference, energyDifference, acceptanceProbability) &&
+      electrostatics.secondStage(random, system, energyDifference, &acceptanceProbability))
   {
     // Move is accepted; update statistics and state.
     component.mc_moves_statistics.addAccepted(move);

@@ -225,7 +225,8 @@ KERNEL void spreadGuestProbes(GLOBAL const float4* probes, CONSTANT const MeshPa
 #endif
 
 // Modes 0/1 set/add the permanent dipole gradients. Mode 2 saves all six independent
-// curvatures until direct polarization has determined the moment. The unused moment slot holds xy,xz,yz.
+// curvatures until polarization has determined the moment. The unused moment slot holds xy,xz,yz.
+// Mode 3 sets the fixed contribution. Mode 4 only interpolates the field for PCG.
 MESH_GATHER void interpolateSite(GLOBAL float4* sites, CONSTANT const MeshParameters* p,
                                      GLOBAL const float* potential, GLOBAL float4* gradients,
                                      uint site, uint mode, uint fixedStart, GLOBAL float2* weights, uint stride)
@@ -265,7 +266,7 @@ MESH_GATHER void interpolateSite(GLOBAL float4* sites, CONSTANT const MeshParame
         const float v = 2.0f * row[dipoleIndex(z.anchor, k, p->meshZ)];
         phi += v * z.w[k];
         dz += v * z.d[k];
-        if (mode != 2u || r.w > 0.0f) ddz += v * z.dd[k];
+        if (mode != 4u && (mode != 2u || r.w > 0.0f)) ddz += v * z.dd[k];
       }
       const float w = x.w[i] * y.w[j], dx = x.d[i] * y.w[j], dy = x.w[i] * y.d[j], dxy = x.d[i] * y.d[j];
       m.x += dx * phi;
@@ -280,7 +281,7 @@ MESH_GATHER void interpolateSite(GLOBAL float4* sites, CONSTANT const MeshParame
         crossTerms.y += dx * dz;
         crossTerms.z += dy * dz;
       }
-      else if (mode != 2u)
+      else if (mode != 2u && mode != 4u)
       {
         g.x += (mu.x * x.dd[i] * y.w[j] + mu.y * dxy) * phi + mu.z * dx * dz;
         g.y += (mu.x * dxy + mu.y * x.w[i] * y.dd[j]) * phi + mu.z * dy * dz;
@@ -723,9 +724,10 @@ void applyInfluence(GLOBAL float2* RESTRICT data, GLOBAL const float* RESTRICT m
     const float weight = (pz == 0 || nyquistZ != 0u) ? 1.0f : 2.0f;
     // The field needs only the cached influence, including the Nyquist
     // average. Remove the half-spectrum multiplicity used by sampling.
-    if (mode == 3u && weightMode == 2u)
+    if ((mode == 3u || mode == 4u) && weightMode == 2u)
     {
-      permanent[i] = (guestWeights[i] / weight) * data[i];
+      if (mode == 4u) data[i] = (guestWeights[i] / weight) * data[i];
+      else permanent[i] = (guestWeights[i] / weight) * data[i];
       continue;
     }
     const uint variants = (1u << nyquistX) * (1u << nyquistY) * (1u << nyquistZ);
@@ -771,9 +773,12 @@ void applyInfluence(GLOBAL float2* RESTRICT data, GLOBAL const float* RESTRICT m
     // to the other FFT buffer. The host swaps the handles before the inverse FFT.
     if (mode == 1u || mode == 3u) permanent[i] = g * F;
     else data[i] = g * F;
-    if (mode == 3u || g0 == 0.0f) continue;
+    if (mode == 3u || mode == 4u || g0 == 0.0f) continue;
     // Remove only the fixed self-interaction. Keep the full potential and permanent field for direct polarization.
-    float product = mode == 2u ? 2.0f * dot(permanent[i], F) : dot(F, F);
+    // Mutual strain differentiates the complete variational functional.
+    // Energy is already -mu.Eperm/2, but the virial also needs |Find|^2.
+    float product = mode == 2u || mode == 5u ? 2.0f * dot(permanent[i], F) : dot(F, F);
+    if (mode == 5u) product += dot(F,F);
     if (correction == 2u) product -= fixedPower[i];
     if (correction == 3u)
     {
@@ -823,7 +828,7 @@ void applyInfluence(GLOBAL float2* RESTRICT data, GLOBAL const float* RESTRICT m
     const float strain = weight * moduli * product;
     acc[1] += strain*xx0; acc[2] += strain*xy0; acc[3] += strain*xz0;
     acc[4] += strain*yy0; acc[5] += strain*yz0; acc[6] += strain*zz0;
-    if (mode != 2u)
+    if (mode != 2u && mode != 5u)
     {
       acc[0] += weight * g * product;
       acc[7] += weight * g0;
@@ -831,9 +836,9 @@ void applyInfluence(GLOBAL float2* RESTRICT data, GLOBAL const float* RESTRICT m
       acc[11] += weight*yy0; acc[12] += weight*yz0; acc[13] += weight*zz0;
     }
   }
-  if (mode == 3u) return;  // A field-only solve must preserve the permanent energy and strain.
+  if (mode == 3u || mode == 4u) return;  // A field-only solve must preserve the permanent energy and strain.
   // Keep the indices into acc constant after unrolling so it stays in registers.
-  if (mode == 2u)
+  if (mode == 2u || mode == 5u)
   {
 #pragma unroll
     for (uint q = 0; q < 6; ++q) scratch[q * INFLUENCE_GROUP + lid] = acc[q+1];

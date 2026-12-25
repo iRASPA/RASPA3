@@ -25,6 +25,7 @@ import cbmc_statistics;
 import simulationbox;
 import forcefield;
 import interactions_polarization_energy;
+import interactions_mutual_polarization;
 import units;
 import property_loading;
 import averages;
@@ -1608,6 +1609,7 @@ RunningEnergy System::computeTotalEnergies(bool* overlap, std::span<double> mbxE
 
 void System::validateBondDipoles() const
 {
+  forceField.validatePolarization();
   if (forceField.useEwaldGuestPolarization &&
       (!forceField.computePolarization || forceField.omitInterPolarization ||
        forceField.omitInterInteractions || !forceField.useCharge || !forceField.usesEwaldFourier()))
@@ -2010,13 +2012,19 @@ std::optional<std::vector<std::size_t>> System::crossLinkRegrowthPlacedSet(
   return placed;
 }
 
-RunningEnergy System::computePolarizationEnergy() noexcept
+RunningEnergy System::computePolarizationEnergy()
 {
   RunningEnergy energy{};
 
   std::span<const Atom> moleculeAtomPositions = spanOfMoleculeAtoms();
   std::span<double3> moleculeElectricField = spanOfMoleculeElectricField();
 
+  if (forceField.mutualPolarization())
+  {
+    energy.polarization = Interactions::Polarization::solve(forceField, simulationBox, moleculeAtomPositions,
+                                                          moleculeElectricField).energy;
+    return energy;
+  }
   for (std::size_t i = 0; i < moleculeAtomPositions.size(); ++i)
     energy.polarization += Interactions::polarizationEnergy(forceField, moleculeAtomPositions[i], moleculeElectricField[i]);
 

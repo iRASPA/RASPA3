@@ -12,6 +12,7 @@ import molecule;
 import component;
 import forcefield;
 import interactions_polarization_energy;
+import interactions_mutual_polarization;
 import framework;
 import simulationbox;
 import units;
@@ -297,7 +298,7 @@ void forEachFrameworkRigidOffset(const System& system, auto setOffset)
 // Each column is a derivative of the field at one polarizable atom. Keep
 // individual images until forming the outer product, including source-source
 // couplings whose lattice vector is the difference of the two source images.
-void directPolarizationDerivatives(const System& system, std::span<const std::uint8_t> movable,
+void permanentFieldDerivatives(const System& system, std::span<const std::uint8_t> movable,
                                    std::span<const double3x3> bases, std::span<const double3> offsets, bool hessian,
                                    Interactions::PolarizationDerivatives& result, bool splitMobilePhonons)
 {
@@ -408,15 +409,8 @@ void directPolarizationDerivatives(const System& system, std::span<const std::ui
   std::vector<Complex> phases(waves.size());
   std::vector<StrainResponse> strain(strainOnly && nb ? waves.size() : 0);
   std::map<std::pair<std::size_t, int3>, double3> columns;
-  for (std::size_t a = 0; a < atoms.size(); ++a)
+  const auto gatherPermanent = [&](std::size_t a, const DH::Site& point, bool collectPairs, bool collectField)
   {
-    const auto& atom = atoms[a];
-    const double alpha = Interactions::scaledPolarizability(ff, atom);
-    if (alpha == 0.0) continue;
-    DH::Site point;
-    point.a = a;
-    point.r = atom.position;
-    point.build(cell, n, metadata, {}, true, hessian);
     double3 field{};
     pairs.clear();
     columns.clear();
@@ -427,8 +421,8 @@ void directPolarizationDerivatives(const System& system, std::span<const std::ui
       const double3 r = same ? point.r - s.r : box.applyPeriodicBoundaryConditions(point.r - s.r);
       if (!same && r.length_squared() >= ff.cutOffCoulomb * ff.cutOffCoulomb) continue;
       const auto f = DH::radial(ff.EwaldAlpha, r.length_squared(), same);
-      field -= s.dipole ? BD::chargeGradient(f[1], f[2], 1.0, s.mu, r) : s.charge * f[1] * r;
-      if (!strainOnly || nb) pairs.push_back({&s, r, f});
+      if (collectField) field -= s.dipole ? BD::chargeGradient(f[1], f[2], 1.0, s.mu, r) : s.charge * f[1] * r;
+      if (collectPairs && (!strainOnly || nb)) pairs.push_back({&s, r, f});
     }
     if (!waves.empty()) probe.prepare(ff, box, 1, [&](std::size_t) { return point.r; });
     for (std::size_t w = 0; w < waves.size(); ++w)
@@ -436,10 +430,40 @@ void directPolarizationDerivatives(const System& system, std::span<const std::ui
       const auto& wave = waves[w];
       probe.beginWave(wave.index);
       phases[w] = probe.phase(0);
-      field += wave.weight * std::imag(phases[w] * std::conj(responses[w].sum)) * wave.k;
+      if (collectField) field += wave.weight * std::imag(phases[w] * std::conj(responses[w].sum)) * wave.k;
     }
-    point.mu = alpha * field;
-    result.energy -= 0.5 * double3::dot(point.mu, field);
+    return field;
+  };
+  std::span<const double3> moments;
+  if (ff.mutualPolarization())
+  {
+    if (!strainOnly) throw std::runtime_error("Mutual polarization Hessians and phonons are not supported");
+    std::vector<double3> field(atoms.size());
+    for (std::size_t a = 0; a < atoms.size(); ++a)
+    {
+      if (Interactions::scaledPolarizability(ff, atoms[a]) == 0.0) continue;
+      DH::Site point;
+      point.a = a;
+      point.r = atoms[a].position;
+      point.build(cell, n, metadata, {}, true, false);
+      field[a] = gatherPermanent(a, point, false, true);
+    }
+    const auto solution = Interactions::Polarization::solve(ff, box, atoms, field, {}, bases, offsets, result.cellGradient);
+    result.energy = solution.energy;
+    moments = solution.moments;
+  }
+  for (std::size_t a = 0; a < atoms.size(); ++a)
+  {
+    const auto& atom = atoms[a];
+    const double alpha = Interactions::scaledPolarizability(ff, atom);
+    if (alpha == 0.0) continue;
+    DH::Site point;
+    point.a = a;
+    point.r = atom.position;
+    point.build(cell, n, metadata, {}, true, hessian);
+    const auto field = gatherPermanent(a, point, true, moments.empty());
+    point.mu = moments.empty() ? alpha * field : moments[a];
+    if (moments.empty()) result.energy -= 0.5 * double3::dot(point.mu, field);
     for (const auto& [source, r, factors] : pairs)
     {
       const auto& s = *source;
@@ -732,7 +756,7 @@ Interactions::PolarizationDerivatives Interactions::computePolarizationDerivativ
 
   if (system.hasBondDipoles() || system.usesLivePolarization())
   {
-    directPolarizationDerivatives(system, movable, strainBases, moleculeAtomOffset, computeHessian, result,
+    permanentFieldDerivatives(system, movable, strainBases, moleculeAtomOffset, computeHessian, result,
                                   splitMobilePhonons);
     return result;
   }

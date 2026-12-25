@@ -132,7 +132,7 @@ std::optional<RunningEnergy> MC_Moves::crankshaftMove(RandomNumber &random, Syst
   if (system.crossLinkedMoleculeOverlaps(selectedComponent, selectedMolecule, trialAtoms)) return std::nullopt;
 
   // Compute Ewald energy contribution
-  ElectrostaticTrial electrostatics;
+  ElectrostaticTrial electrostatics{ElectrostaticTrial::Test::Delayed};
   const auto correction = electrostatics.displace(system, component, move, trialAtoms, molecule_atoms, rotatedAtoms);
 
   // Intramolecular energy contribution: bond lengths are invariant under the crankshaft rotation,
@@ -149,7 +149,8 @@ std::optional<RunningEnergy> MC_Moves::crankshaftMove(RandomNumber &random, Syst
   component.mc_moves_statistics.addConstructed(move, channel);
 
   // Apply acceptance/rejection rule based on Metropolis criterion
-  if (random.uniform() < MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy()))
+  if (random.uniform() < MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy()) &&
+      electrostatics.secondStage(random, system, energyDifference))
   {
     component.mc_moves_statistics.addAccepted(move, channel);
 

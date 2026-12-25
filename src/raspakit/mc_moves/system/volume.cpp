@@ -166,6 +166,23 @@ bool MC_Moves::volumeTrialBoxFitsCutOffs(const System& system, const SimulationB
   return true;
 }
 
+namespace
+{
+// Both volume moves evaluate the trial in place. A failed energy evaluation
+// (including a nonconvergent mutual solve) must leave the accepted box intact.
+struct RestoreVolumeOnException
+{
+  System& system;
+  const MC_Moves::SavedVolumeState& saved;
+  int pending{std::uncaught_exceptions()};
+
+  ~RestoreVolumeOnException()
+  {
+    if (std::uncaught_exceptions() > pending) MC_Moves::restoreVolumeState(system, saved);
+  }
+};
+}  // namespace
+
 std::optional<RunningEnergy> MC_Moves::volumeMove(RandomNumber& random, System& system)
 {
   Move::Types move = Move::Types::VolumeChange;
@@ -195,18 +212,7 @@ std::optional<RunningEnergy> MC_Moves::volumeMove(RandomNumber& random, System& 
   // The trial box is applied to the live system and its exact total energy computed; every non-accepting exit
   // restores the saved state.
   const SavedVolumeState saved = saveVolumeState(system);
-  // (also when an energy routine throws, as MBX does for a configuration it refuses: the caller that goes on
-  // finds the system as it was)
-  struct RestoreOnException
-  {
-    System& system;
-    const SavedVolumeState& saved;
-    int pending{std::uncaught_exceptions()};
-    ~RestoreOnException()
-    {
-      if (std::uncaught_exceptions() > pending) restoreVolumeState(system, saved);
-    }
-  } const restoreOnException{system, saved};
+  const RestoreVolumeOnException restoreOnException{system, saved};
   const double oldEnergy = mbxTrial.delayedAcceptance
                                ? timed(system, move, Move::Timing::NonEwald,
                                        [&] { return system.computeClassicalEnergies().potentialEnergy(); })
@@ -316,6 +322,7 @@ std::optional<RunningEnergy> MC_Moves::anisotropicVolumeMove(RandomNumber& rando
   if (!volumeTrialBoxFitsCutOffs(system, newBox)) return std::nullopt;
 
   const SavedVolumeState saved = saveVolumeState(system);
+  const RestoreVolumeOnException restoreOnException{system, saved};
   const std::optional<RunningEnergy> trialEnergy =
       timed(system, move, Move::Timing::NonEwald, [&] { return applyTrialVolume(system, newBox); });
 

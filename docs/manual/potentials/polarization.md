@@ -1,14 +1,15 @@
-# Direct polarization
-\page potential_polarization Direct polarization
+# Classical polarization
+\page potential_polarization Classical polarization
 
 In the classical force field, permanent charges and optional permanent
 bond dipoles create an electric field at each polarizable guest site.
 The site's electron cloud responds to that field, producing an induced
-dipole. This **direct polarization** requires no self-consistent iteration.
-The induced dipoles do not contribute to the field that polarizes other
-sites.
+dipole. Choose one response model with `PolarizationModel`. The default
+**direct polarization** uses the permanent field alone. **Mutual
+polarization** also includes the field of the induced guest dipoles.
+Framework atoms remain permanent sources in both models.
 
-## The model
+## Direct polarization
 
 A guest site \f$i\f$ with isotropic polarizability \f$\alpha_i\f$ responds
 to the sum of the enabled permanent fields,
@@ -33,7 +34,7 @@ A neutral site can have a nonzero polarizability. A system with atomic
 charges and no permanent bond dipoles can therefore have a nonzero
 polarization energy.
 
-## Choosing the field sources
+## Choosing the direct polarization field sources
 
 Set `"ComputePolarization": true` in the relevant entry of `Systems` in
 `simulation.json`. Set `polarizability` for the responding pseudo-atoms in
@@ -63,7 +64,7 @@ target molecule in the home cell and retains their periodic images.
 **Full Ewald** describes how the permanent field is calculated. The
 polarization response is still direct.
 
-## Energy and sampling
+## Direct polarization energy and sampling
 
 Squaring the sum of fields produces cross terms between sources.
 When a Monte Carlo move changes a source, its acceptance energy must
@@ -83,6 +84,138 @@ U_{A\leftarrow B} =
 The moment in each share comes from the full enabled field. A source
 can oppose that field and give a positive share. Summing the shares
 recovers the target energy. The system energy includes their total once.
+
+## Mutual polarization
+
+These system settings select the self-consistent model for CPU
+`MonteCarlo`, `MolecularDynamics`, `EnergyEvaluation` and resident GPU
+`MolecularDynamicsSpatialDecomposition`.
+
+```json
+{
+  "ComputePolarization": true,
+  "ChargeMethod": "Ewald",
+  "PolarizationModel": "Mutual",
+  "PolarizationDamping": "Thole",
+  "PolarizationSolver": "PCG",
+  "PolarizationTolerance": 1e-8,
+  "PolarizationMaximumIterations": 100
+}
+```
+
+Set `polarizability` in cubic angstroms on each responding guest pseudo-atom
+and supply a positive, dimensionless `TholeDamping` at the top level of
+`force_field.json`. Use a value fitted with your force field. The model
+automatically enables the full guest Ewald field. It omits primary-cell
+interactions within a molecule for both the permanent field and the
+induced response, while retaining periodic images. A neutral guest site
+can respond. Sites with zero polarizability do not enter the solve.
+
+Let \f$T\f$ map induced moments to their electric field and let
+\f$A=\alpha^{-1}-T\f$. The solver uses preconditioned conjugate gradients
+with the direct response as preconditioner to solve
+\f$A\mu=E_\mathrm{perm}\f$. The initial moments are zero. The Ewald sum
+includes the dipole self correction and the intramolecular exclusions.
+For the [exponential Thole model](https://tinkerdoc.readthedocs.io/en/latest/text/forcefield/polarize.html),
+\f$t=a r^3/\sqrt{\alpha_i\alpha_j}\f$ with polarizability volumes in
+the same length units as \f$r^3\f$. The factors on the isotropic and
+longitudinal terms of the free-space dipole tensor are
+\f$1-e^{-t}\f$ and \f$1-(1+t)e^{-t}\f$. The short-range correction
+applies only to induced pairs within the real-space cutoff. Choose a
+cutoff at which the correction is negligible. The permanent field stays
+unchanged. Set `"PolarizationDamping": "None"` only for an undamped model
+that remains stable at the relevant separations.
+
+At convergence the reported `polarizationEnergy` is
+\f$-\frac12\mu^T E_\mathrm{perm}\f$. Forces and molecular pressure
+differentiate the stationary functional
+\f$\frac12\mu^T A\mu-\mu^T E_\mathrm{perm}\f$ at fixed Cartesian
+moments. This includes the derivative of the damped induced-pair tensor
+and the reaction forces on permanent sources. The direct and mutual
+energies are alternatives. The per-source direct breakdown above applies
+only to direct polarization.
+
+The stopping test is \f$\sqrt{r^T\alpha r/(E_\mathrm{perm}^T\alpha E_\mathrm{perm})}\f$
+for residual \f$r=E_\mathrm{perm}-A\mu\f$. A zero field gives zero moments
+immediately. A nonfinite residual, nonpositive search curvature or
+exhausted iteration budget stops the run. Check close contacts, damping
+and force-field parameters before increasing the iteration limit.
+The `mutualPolarization` JSON object reports the iteration count and
+residual for energy evaluation. MD samples the last solve of each
+production step and reports the mean and maximum iteration counts and
+final residual for the current run segment.
+
+For MD, use fixed composition and set `NumberOfPreInitializationCycles`
+and `NumberOfInitializationCycles` to zero. Set `NumberOfEquilibrationCycles`
+for MD equilibration. Mutual polarization currently excludes fractional
+molecules, minimization, Hessians and phonons.
+
+### Monte Carlo
+
+With `SimulationType` set to `MonteCarlo`, local moves automatically use
+delayed acceptance. The first test uses direct polarization. RASPA updates
+the permanent field at stationary sites from the changed real-space sources
+and Ewald structure factors, then evaluates the fields at the proposed sites.
+Only proposals passing this test need a mutual solve. The second test uses
+the trial solution and the accepted state's stored mutual energy.
+
+Let \f$R_d\f$ be the ordinary acceptance ratio for the direct model,
+including proposal probabilities, reservoir factors and Rosenbluth weights
+where applicable. With \f$\Delta U_m\f$ and \f$\Delta U_d\f$ the changes in
+mutual and direct polarization energy, the acceptance probability is
+\f[
+  \min(1,R_d)\,\min\!\left(1,\exp[-\beta(\Delta U_m-\Delta U_d)]\right).
+\f]
+Each test uses an independent draw. The correction contains only the
+polarization difference, so proposal weights enter once. RASPA commits
+coordinates, fields, structure factors and the mutual energy together
+after both tests pass. Each trial solve starts from zero moments.
+
+Supported local moves include translations, rotations, conventional and
+CBMC swaps, full and partial CBMC reinsertion, bead moves, pivots,
+crankshafts, concerted rotation, reptation and double bridging or rebridging.
+Widom insertions use the full mutual energy for the insertion weight.
+Isotropic and anisotropic volume moves recompute the full trial energy.
+SmartMC, Gibbs transfers, fractional moves, reactions, replica exchange
+and transition-matrix sampling are unsupported.
+
+For the current production segment, `output.mutualPolarization` reports
+`screened` local trials, `solves` that reached the second test and
+`accepted` moves. The difference `screened - solves` counts avoided solves.
+These counters exclude early overlap rejections, Widom sampling and volume
+changes. `averageIterations`, `maximumIterations` and
+`maximumRelativeResidual` describe the second-stage solves.
+
+### Resident GPU dynamics
+
+Add these options at the top level of `simulation.json`. Set `PairDevice`
+to `Metal`, `OpenCL` or `CUDA`. The polarization settings above go inside
+each entry of `Systems`.
+
+```json
+{
+  "SimulationType": "MolecularDynamicsSpatialDecomposition",
+  "PairDevice": "Metal",
+  "Resident": true,
+  "PPPMInterpolationOrder": 6,
+  "NumberOfInitializationCycles": 0
+}
+```
+
+The spatial engine requires resident integration, device bonded terms,
+a device mesh and interpolation order 4 or higher. Each iteration applies
+the induced-dipole tensor using the same real-space neighbour rows and
+mesh as the permanent electrostatics. Positions, permanent fields,
+induced moments and PCG vectors stay on the GPU. The host checks a
+32-byte convergence record after each batch. The solver freezes the
+solution at the first converged iteration. The last mesh pass evaluates
+reaction forces and the induced contribution to the virial.
+
+GPU PCG uses single precision and reports the recursive residual.
+`PolarizationTolerance` controls the iterative solve. Mesh spacing,
+interpolation order and floating-point precision also affect the force
+error. Check energy, gradients and pressure against CPU Ewald on a
+representative small box before a production run.
 
 ## Limits
 

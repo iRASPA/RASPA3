@@ -311,8 +311,8 @@ std::optional<RunningEnergy> MC_Moves::partialReinsertionMove(RandomNumber &rand
             });
 
   const auto moved = Interactions::movedAtomIndices(newMolecule, molecule_atoms);
-  ElectrostaticTrial electrostatics;
-  const auto correction = electrostatics.displace(system, component, move, newMolecule, molecule_atoms, moved);
+  ElectrostaticTrial electrostatics{ElectrostaticTrial::Test::Delayed};
+  auto correction = electrostatics.displace(system, component, move, newMolecule, molecule_atoms, moved);
 
   // Metropolis acceptance with the weight ratio evaluated in log space: the raw Rosenbluth weights of a
   // long regrown segment underflow to zero, turning the raw quotient into NaN (silent reject) or inf
@@ -323,7 +323,8 @@ std::optional<RunningEnergy> MC_Moves::partialReinsertionMove(RandomNumber &rand
 
   // Apply Metropolis acceptance criterion.
   // the exponent held to the range of a double: a regrowth out of a high-energy state overflowed to infinity
-  if (random.uniform() < MC_Moves::boundedExp(logAcceptance))
+  if (random.uniform() < MC_Moves::boundedExp(logAcceptance) &&
+      electrostatics.secondStage(random, system, correction))
   {
     // Move is accepted; update statistics and state.
     component.mc_moves_statistics.addAccepted(move);

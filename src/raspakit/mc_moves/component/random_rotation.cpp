@@ -92,7 +92,8 @@ std::optional<RunningEnergy> MC_Moves::randomRotationMove(RandomNumber& random, 
   component.mc_moves_statistics.addConstructed(move, statisticsChannel);
 
   // Apply acceptance/rejection rule based on Metropolis criterion
-  if (random.uniform() < MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy()))
+  if (random.uniform() < MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy()) &&
+      fields.secondStage(random, energyDifference))
   {
     // Move accepted; update statistics
     component.mc_moves_statistics.addAccepted(move, statisticsChannel);

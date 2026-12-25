@@ -3,6 +3,7 @@ module;
 export module mc_moves_electrostatics;
 
 import std;
+import randomnumbers;
 import atom;
 import molecule;
 import component;
@@ -67,6 +68,12 @@ class FractionalElectrostatics
 class ElectrostaticTrial
 {
  public:
+  enum class Test { Single, Delayed };
+  ElectrostaticTrial() = default;
+  explicit ElectrostaticTrial(Test test) : delayed(test == Test::Delayed) {}
+  /// After the direct test passes, apply the mutual correction before any commit.
+  [[nodiscard]] bool secondStage(RandomNumber& random, System& system, RunningEnergy& difference,
+                                 double* probability = nullptr);
   /// Fixed identities. An explicit empty index set means no atoms moved.
   [[nodiscard]] RunningEnergy displace(System& system, Component& component, Move::Types move,
                                        std::span<const Atom> trial, std::span<const Atom> old,
@@ -88,7 +95,9 @@ class ElectrostaticTrial
   void insertField(System& system, std::size_t component);
 
  private:
-  bool unchanged{};
+  bool unchanged{}, delayed{};
+  Move::Types screenedMove{};
+  std::span<const Atom> incoming{}, outgoing{};
   Interactions::PolarizationTrial polarization;
   RunningEnergy finish(System& system, RunningEnergy energy, std::span<const Atom> added,
                        std::span<const Atom> removed, std::optional<std::span<const Atom>> background,
@@ -113,6 +122,7 @@ class PairFieldTrial
   /// Include the external and framework terms for a complete single-molecule displacement.
   [[nodiscard]] std::optional<RunningEnergy> fullDisplacement(Move::Types move, std::size_t component,
                                                               std::size_t molecule);
+  [[nodiscard]] bool secondStage(RandomNumber& random, RunningEnergy& difference, double* probability = nullptr);
   /// Update the old layout first. A swap then inserts newField or deletes the old slot.
   void accept() const;
 
@@ -120,6 +130,7 @@ class PairFieldTrial
   System& system;
   std::span<Atom> trial, old;
   Interactions::TrialField fields;
+  Move::Types screenedMove{};
   std::span<double3> neighborDelta;
 };
 /// Reduce the selected gradients before reusing the worker scratch. Pass the

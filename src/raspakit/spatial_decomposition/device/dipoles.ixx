@@ -36,6 +36,8 @@ export class DeviceDipoles
                     DeviceMesh& mesh, DeviceBonded& bonded);
   void enqueueForces(DeviceBuffer position, DeviceBuffer relative, DeviceBuffer slots, DeviceBuffer force,
                      DeviceMesh& mesh, DeviceBonded& bonded);
+  bool usesMutualPolarization() const { return mutual; }
+  std::pair<std::size_t, double> lastMutualSolve() const { return {previousIterations, residual}; }
   DeviceDipoleProfile profile{};
   void samplePairs(DeviceBuffer position, DeviceBuffer slots, DeviceBuffer relative, DeviceBonded& bonded,
                    DeviceBuffer species, std::uint32_t start, DeviceBuffer output, std::size_t groups,
@@ -85,6 +87,16 @@ export class DeviceDipoles
   std::uint32_t guestAtoms{0}, mobileStart{0};
   std::uint32_t polarize{}, reciprocalSources{};
   DeviceBufferOwner alphaBuffer{}, induced{}, probes{}, probeGradients{};
+  // The permanent field stays in induced until PCG has converged. The extra mesh
+  // sites keep the permanent probe Hessians intact for the variational forces.
+  bool mutual{};
+  float thole{-1.0f}, tolerance{}, residual{};
+  std::size_t iterationLimit{}, previousIterations{};
+  DeviceBufferOwner pcgSites{}, pcgMesh{}, pcgWork{}, pcgState{}, pcgPartials{};
+  std::uint32_t reductionGroups{};
+  DeviceKernel reduceKernel{}, prepareKernel{}, applyKernel{}, finishKernel{};
+  void solveMutual(DeviceBuffer position, DeviceBuffer relative, DeviceBuffer slots, DeviceMesh& mesh,
+                   DeviceBonded& bonded);
   std::vector<float> sums{};
   DeviceBufferOwner definitions{}, endpointOffsets{}, endpoints{}, offsets{}, neighbors{}, sites{}, gradients{},
       partialBuffer{};

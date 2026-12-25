@@ -254,10 +254,12 @@ all pairs of a rigid molecule; see
 The other pairs of a flexible molecule interact like any pair: a real-space
 term (scaled for a 1-4 pair) plus their share of the reciprocal sum.
 
-**Direct polarization.** The same Ewald sums give the permanent field
+**Classical polarization.** The same Ewald sums give the permanent field
 that induces [guest dipoles](\ref potential_polarization). The framework
-contributes both real and reciprocal terms. The guest contribution depends
-on `OmitInterPolarization` and `UseEwaldGuestPolarization`.
+contributes both real and reciprocal terms. Direct polarization uses the
+guest sources selected by `OmitInterPolarization` and
+`UseEwaldGuestPolarization`. Mutual polarization uses the full guest
+field and solves for the coupled induced dipoles at each configuration.
 
 **Second derivatives.** All four terms have analytic second derivatives,
 which the minimization and the normal-mode analysis use.

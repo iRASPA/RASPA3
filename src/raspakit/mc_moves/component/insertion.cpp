@@ -150,7 +150,8 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMove(RandomN
   double acceptanceProbability = Pacc;
   if (mbxTrial.accept(MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc), random, std::nullopt,
                       trialMolecule.second, *externalFieldMolecule + *frameworkMolecule, acceptanceEnergy,
-                      energyDifference, acceptanceProbability))
+                      energyDifference, acceptanceProbability) &&
+      fields.secondStage(random, energyDifference, &acceptanceProbability))
   {
     component.mc_moves_statistics.addAccepted(move, 0);
 

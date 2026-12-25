@@ -7,12 +7,30 @@ time and keep the build configuration, hardware and inputs identical.
 The tables below record measurements from different stages of development.
 Each comparison uses the reference described next to it.
 
-Here, **polarization** means [direct polarization](potentials/polarization.md).
+The historical measurements use [direct polarization](potentials/polarization.md).
 The benchmark varies the permanent sources of the electric field.
 Including the reciprocal guest field still gives a single response at each
 polarizable site. The MD benchmark uses `--direct-polarization` to switch
 this response on or off and reports the setting as `direct_polarization`.
 The `--guest-field` option selects the guest contribution to the field.
+
+To check mutual polarization on the classical CPU engine, run
+
+```sh
+python3 tests/benchmark_bond_dipoles_md.py --device Direct --mutual-polarization \
+  --mixed-group Flexible --stability --steps 100 --restart-tail 25
+```
+
+Here `Direct` names the CPU force engine. To run the same checks on a
+resident GPU, replace `--device Direct` with `--device Metal`,
+`--device OpenCL` or `--device CUDA`. The benchmark uses a test Thole
+parameter of 0.39 and solver tolerances of 1e-10 on the CPU and 1e-7
+on the GPU. It checks solver diagnostics and the restart trajectory
+for NVE, NVT, NPT and NPTPR. For longer pressure-controlled runs, add
+`--unit-cells 2 2 2 --molecules 32` to preserve the guest density while
+leaving room for the cell to contract above twice the neighbour-list radius.
+Use `--charges-only --molecules 32 --restart` in place of
+`--mixed-group Flexible --stability` for a bulk box without permanent dipoles.
 
 - [Monte Carlo](#monte-carlo)
 - [Walker memory and scheduling](#walker-memory-and-scheduling)
@@ -32,6 +50,12 @@ The latter reuses the permanent structure factors. A change to these sums
 updates the field at every guest site. For large probe sets, RASPA batches
 reciprocal rows into double-precision BLAS matrix products. Both paths
 use the same reciprocal cutoff.
+For [mutual polarization](potentials/polarization.md#monte-carlo), run
+`python3 tests/benchmark_bond_dipoles.py --mutual-polarization --molecules 16 --cycles 20`.
+The `mutual_polarization` array reports production counters for each
+repeat. Compare `solves` with `screened` to measure the fraction of trials
+that require a mutual solve. Add `--charges-only` to omit permanent dipoles.
+
 To benchmark polarized CFCMC and CB/CFCMC swaps separately, run
 `python3 tests/benchmark_bond_dipoles.py --fractional --ewald-guest --molecules 32 --cycles 120 --repeats 5`.
 A lambda hop that changes only the van der Waals coupling leaves the
@@ -434,6 +458,9 @@ uses fewer partial sums per column, with at most 64 frequencies
 accumulated by each lane. The reciprocal grid and cutoff are unchanged.
 
 The `device_*_ms` fields measure individual stages on the device.
+`device_mutual_polarization_ms` includes the PCG iterations and the
+reaction mesh. `pcg_mean_iterations` and `max_pcg_iterations` count
+iterations to convergence for production steps.
 `device_direct_polarization_ms` covers the direct polarization stage.
 When the reaction mesh is active, `sampled_direct_polarization_ms`
 reports the same time rounded to three decimal places.
@@ -488,7 +515,7 @@ The Mac timings were repeated with the build and CPU tests idle.
 These timings measure the cost of enabling polarization for this small
 system. Both columns for each metric use the same executable.
 
-Across all 21 cases per backend in the validation script, relative
+Across the original 21 cases per backend, relative
 errors against direct Ewald stayed below 4.57 × 10⁻⁵ for energy and
 6.61 × 10⁻⁵ for RMS gradients. Restart discrepancies stayed below
 4.22 × 10⁻⁶. The stability cases used 2,000 steps per ensemble.

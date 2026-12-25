@@ -22,6 +22,7 @@ import mc_moves_move_types;
 import mc_moves_electrostatics;
 import mc_moves_acceptance;
 import mc_moves_translation;
+import mc_moves_volume;
 import mc_moves_translation_smart_mc;
 import mc_moves_rotation_smart_mc;
 import mc_moves_translation_rotation_smart_mc;
@@ -47,6 +48,7 @@ import mc_moves_swap_cfcmc_cbmc;
 import mc_moves_reinsertion_multi_trial_cbmc;
 import mc_moves_gibbs_swap_multi_trial_cbmc;
 import mc_moves_statistics;
+import move_statistics;
 import ewald_structure_factor;
 import mc_moves_probabilities;
 import mc_moves_gibbs_swap_cbmc;
@@ -69,6 +71,12 @@ ForceField polarizedForceField(bool reciprocal)
   ff.useEwaldGuestPolarization = reciprocal;
   for (auto& type : ff.pseudoAtoms) type.polarizability = 0.8;
   return ff;
+}
+
+void enableMutual(ForceField& ff)
+{
+  using P = ForceFieldSettings::Polarization;
+  ff.settings.polarization = {P::Model::Mutual, P::Damping::Thole, 0.39, 1.e-11, 100};
 }
 
 // Recompute on a copy so a stale field cannot be repaired between moves.
@@ -516,9 +524,10 @@ TEST(BondDipoles, SmartMCMovesKeepAcceptedFieldsAndSpectrum)
 
 TEST(BondDipoles, DetailedBalanceForPolarizedTranslations)
 {
-  for (const bool reciprocal : {false, true})
+  for (auto [reciprocal, mutual] : {std::pair{false, false}, {true, false}, {true, true}})
   {
     auto ff = polarizedForceField(reciprocal);
+    if (mutual) enableMutual(ff);
     auto guest = Component::makeCO2(ff, 0, true);
     guest.bondDipoles = {{0, 1, 0.19}, {1, 2, -0.07}};
     System box(ff, SimulationBox(26, 28, 30, 1.38, 1.47, 1.59), false, 300.0, 1.e4, 1.0, {}, {guest}, {}, {3}, 5);
@@ -533,7 +542,22 @@ TEST(BondDipoles, DetailedBalanceForPolarizedTranslations)
     const auto transition = [](System& from, System& to)
     {
       MC_Moves::PairFieldTrial trial(from, to.spanOfMolecule(0, 0), from.spanOfMolecule(0, 0));
-      return trial.displacement(Move::Types::Translation, 0, 0);
+      auto delta = trial.displacement(Move::Types::Translation, 0, 0);
+      if (!delta) throw std::runtime_error("Unexpected overlap");
+      double probability = MC_Moves::boundedExp(-from.beta * delta->potentialEnergy());
+      const double direct = delta->polarization;
+      RandomNumber random(94);
+      const bool accepted = trial.secondStage(random, *delta, &probability);
+      const double exact = to.runningEnergies.polarization - from.runningEnergies.polarization;
+      if (accepted) EXPECT_NEAR(delta->polarization, exact, 1.e-9);
+      if (from.forceField.mutualPolarization())
+      {
+        const double correction = MC_Moves::boundedExp(-from.beta * (exact - direct));
+        const double screen = MC_Moves::boundedExp(-from.beta * (to.runningEnergies.potentialEnergy() -
+            from.runningEnergies.potentialEnergy() - exact + direct));
+        EXPECT_NEAR(probability, std::min(1.0, screen) * std::min(1.0, correction), 1.e-9);
+      }
+      return std::min(1.0, probability);
     };
     for (const double x : {-1.6, -0.5, 0.34, 0.9})
     {
@@ -542,15 +566,12 @@ TEST(BondDipoles, DetailedBalanceForPolarizedTranslations)
       other.runningEnergies = other.computeTotalEnergies();
       const auto forward = transition(box, other);
       const auto reverse = transition(other, box);
-      ASSERT_TRUE(forward && reverse);
-      const auto probability = [&](const RunningEnergy& change)
-      { return std::min(1.0, MC_Moves::boundedExp(-box.beta * change.potentialEnergy())); };
+      ASSERT_GT(forward, 0.0);
+      ASSERT_GT(reverse, 0.0);
       // Symmetric proposal densities cancel. Compare both incremental transition weights
       // with the equilibrium weight ratio from two independent full evaluations.
       const double logRatio = -box.beta * (other.runningEnergies.potentialEnergy() - box.runningEnergies.potentialEnergy());
-      EXPECT_NEAR(std::log(probability(*forward)) - std::log(probability(*reverse)), logRatio, 1.e-9);
-      EXPECT_NEAR(forward->polarization + reverse->polarization, 0.0, 1.e-9);
-      EXPECT_NEAR(forward->polarization, other.runningEnergies.polarization - box.runningEnergies.polarization, 1.e-9);
+      EXPECT_NEAR(std::log(forward) - std::log(reverse), logRatio, 1.e-9);
     }
     checkFields(box);
   }
@@ -558,11 +579,14 @@ TEST(BondDipoles, DetailedBalanceForPolarizedTranslations)
 
 TEST(BondDipoles, RigidAndCBMCMovesShareCommittedFields)
 {
-  for (const auto& [dipoles, reciprocal] : {std::pair{false, false}, {true, false}, {true, true}})
+  for (auto [dipoles, reciprocal, mutual] : {std::tuple{false, false, false}, {true, false, false},
+                                             {true, true, false}, {false, true, true}, {true, true, true}})
   {
     SCOPED_TRACE(dipoles);
     SCOPED_TRACE(reciprocal);
+    SCOPED_TRACE(mutual);
     auto ff = polarizedForceField(reciprocal);
+    if (mutual) enableMutual(ff);
     auto guest = Component::makeCO2(ff, 0, true);
     auto other = Component::makeCO2(ff, 1, true);
     if (dipoles) guest.bondDipoles.push_back({0, 1, 0.17});
@@ -610,11 +634,85 @@ TEST(BondDipoles, RigidAndCBMCMovesShareCommittedFields)
   }
 }
 
+TEST(MutualPolarization, VolumeAndDisplacementUseTheSameAcceptedField)
+{
+  auto ff = polarizedForceField(true);
+  enableMutual(ff);
+  auto guest = Component::makeCO2(ff, 0, true);
+  guest.bondDipoles = {{0, 1, 0.12}};
+  System box(ff, SimulationBox(26, 28, 30), false, 300.0, 1.e4, 1.0, {}, {guest}, {}, {8}, 5);
+  box.runningEnergies = box.computeTotalEnergies();
+  RandomNumber random(94);
+  box.mc_moves_statistics.setMaxChange(Move::Types::VolumeChange, 0.15);
+  int accepted{};
+  for (int step = 0; step < 24; ++step)
+  {
+    if (auto delta = MC_Moves::volumeMove(random, box))
+    {
+      box.runningEnergies += *delta;
+      ++accepted;
+    }
+    ASSERT_NO_FATAL_FAILURE(checkFields(box, true));
+    if (auto delta = MC_Moves::randomTranslationMove(random, box, 0, 0)) box.runningEnergies += *delta;
+    ASSERT_NO_FATAL_FAILURE(checkFields(box, true));
+  }
+  EXPECT_GT(accepted, 0);
+  EXPECT_LT(accepted, 24);
+  EXPECT_GT(box.mutualMC.screens, 0uz);
+  EXPECT_GE(box.mutualMC.screens, box.mutualMC.solves);
+  EXPECT_GE(box.mutualMC.solves, box.mutualMC.accepted);
+}
+
+TEST(MutualPolarization, RejectedScreenAndFailedSolvePreserveTheBox)
+{
+  auto ff = polarizedForceField(true);
+  enableMutual(ff);
+  auto guest = Component::makeCO2(ff, 0, true);
+  guest.bondDipoles = {{0, 1, 0.19}};
+  System box(ff, SimulationBox(26, 28, 30), false, 300.0, 1.e4, 1.0, {}, {guest}, {}, {8}, 5);
+  box.runningEnergies = box.computeTotalEnergies();
+  const auto original = box.storedEik;
+  const auto fields = box.electricField;
+  auto old = box.spanOfMolecule(0, 0);
+  std::vector<Atom> moved(old.begin(), old.end());
+  for (auto& atom : moved) atom.position.x += 0.01;
+  // With a one-iteration budget a premature solve in the screen would fail.
+  box.forceField.settings.polarization.maximumIterations = 1;
+  MC_Moves::ElectrostaticTrial trial{MC_Moves::ElectrostaticTrial::Test::Delayed};
+  auto delta = trial.displace(box, box.components[0], Move::Types::ReinsertionCBMC, moved, old);
+  RandomNumber random(14);
+  EXPECT_THROW(static_cast<void>(trial.secondStage(random, box, delta)), std::runtime_error);
+  EXPECT_EQ(original, box.storedEik);
+  EXPECT_EQ(fields, box.electricField);
+  box.forceField.settings.polarization.maximumIterations = 100;
+  EXPECT_EQ(box.mutualMC.screens, 1uz);
+  EXPECT_EQ(box.mutualMC.solves, 0uz);
+  // Make a second-stage rejection deterministic without mutating the live state.
+  delta.polarization -= 1000.0 / box.beta;
+  EXPECT_FALSE(trial.secondStage(random, box, delta));
+  EXPECT_EQ(box.mutualMC.solves, 1uz);
+  EXPECT_EQ(box.mutualMC.accepted, 0uz);
+
+  const double volume = box.simulationBox.volume;
+  box.forceField.settings.polarization.maximumIterations = 1;
+  std::get<MoveStatistics<double3>>(
+      box.mc_moves_statistics.stats[std::to_underlying(Move::Types::AnisotropicVolumeChange)])
+      .maxChange = double3(0.01, 0.01, 0.01);
+  EXPECT_THROW(static_cast<void>(MC_Moves::anisotropicVolumeMove(random, box)), std::runtime_error);
+  box.forceField.settings.polarization.maximumIterations = 100;
+  EXPECT_EQ(volume, box.simulationBox.volume);
+  EXPECT_EQ(original, box.storedEik);
+  EXPECT_EQ(fields, box.electricField);
+  checkFields(box, true);
+}
+
 TEST(BondDipoles, WidomUsesOnlyPolarizableTargetsAndRetainsAllSources)
 {
+  for (bool mutual : {false, true})
   for (bool active : {false, true})
   {
     auto ff = polarizedForceField(true);
+    if (mutual) enableMutual(ff);
     auto guest = Component::makeCO2(ff, 0, true);
     guest.bondDipoles.push_back({0, 1, 0.31});
     for (auto& type : ff.pseudoAtoms) type.polarizability = 0.0;

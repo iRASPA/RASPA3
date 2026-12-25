@@ -224,7 +224,7 @@ std::optional<RunningEnergy> MC_Moves::intramolecularDoubleRebridgingMove(Random
   // The full chain updates intramolecular exclusions and directed dipoles along
   // the reversed segment, even where the set of charge positions is unchanged.
   const auto movedIndices = Interactions::movedAtomIndices(trialAtoms, molecule_atoms);
-  ElectrostaticTrial electrostatics;
+  ElectrostaticTrial electrostatics{ElectrostaticTrial::Test::Delayed};
   const auto correction = electrostatics.displace(system, component, move, trialAtoms, molecule_atoms, movedIndices);
 
   // Intramolecular: the bonded terms across the four seams and the intramolecular non-bonded terms
@@ -239,7 +239,8 @@ std::optional<RunningEnergy> MC_Moves::intramolecularDoubleRebridgingMove(Random
 
   const double logAcceptance =
       -system.beta * energyDifference.potentialEnergy() + closure1->logWeight + closure2->logWeight + logChart;
-  if (random.uniform() < MC_Moves::boundedExp(logAcceptance))
+  if (random.uniform() < MC_Moves::boundedExp(logAcceptance) &&
+      electrostatics.secondStage(random, system, energyDifference))
   {
     component.mc_moves_statistics.addAccepted(move);
 

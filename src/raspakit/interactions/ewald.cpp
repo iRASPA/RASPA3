@@ -39,6 +39,8 @@ import interactions_polarization_energy;
 import interactions_ewald_kvector;
 import simd_lanes;
 import interactions_bond_dipole;
+import interactions_direct_polarization;
+import interactions_mutual_polarization;
 import interactions_pair_kernel;
 
 #include "field_profile.inc"
@@ -923,6 +925,8 @@ ElectrostaticScratchScope::~ElectrostaticScratchScope()
   reciprocalWork = ReciprocalScratch{};
   prefactorCache = PrefactorCache{};
   BD::realScratch() = BD::RealScratch{};
+  Polarization::scratchBuffers() = {};
+  Polarization::releaseWorkspace();
 }
 
 std::size_t polarizationPhaseBytes() noexcept
@@ -1206,6 +1210,25 @@ static void gatherEwaldField(const ForceField& ff, const SimulationBox& box, std
   }
 }
 
+void polarizationOperatorWaves(const ForceField& ff, const SimulationBox& box, std::vector<PolarizationWave>& waves)
+{
+  const auto& cache = reciprocalPrefactors(ff, box);
+  waves.clear();
+  waves.reserve(cache.factors.size());
+  int3 index{};
+  cache.forEachWave(
+      [&](std::ptrdiff_t x, std::ptrdiff_t y)
+      {
+        index.x = static_cast<std::int32_t>(x);
+        index.y = static_cast<std::int32_t>(y);
+      },
+      [&](std::size_t, std::ptrdiff_t z, double3 k, double temp)
+      {
+        index.z = static_cast<std::int32_t>(z);
+        waves.push_back({k, 2.0 * temp, 0.0, 0.0, index});
+      });
+}
+
 std::vector<PolarizationWave> polarizationWaves(const ForceField& ff, const SimulationBox& box,
                                                 std::span<const Atom> framework)
 {
@@ -1481,7 +1504,7 @@ static RunningEnergy fourierEnergyAndField(
   if (gatherAfter) gatherFieldTiles(cache, simulationBox, moleculeAtoms, {}, field, storedEik, {}, 0);
   if constexpr (withField)
     if (forceField.useEwaldGuestPolarization)
-      BD::directPolarizationExclusions(forceField, components, moleculeAtoms, field);
+      Interactions::Polarization::permanentExclusions(forceField, components, moleculeAtoms, field);
 
   if (!omitInterInteractions)
   {
@@ -1675,13 +1698,13 @@ RunningEnergy Interactions::computeEwaldFourierGradient(
                                  liveFramework ? &*framework : nullptr, frameworkAtoms, guestCount,
                                  atomDynamics, frameworkDynamics);
   // Charged sites induce moments even when the permanent bond list is empty.
-  const bool directPolarization = forceField.computePolarization;
-  const bool fullField = directPolarization && forceField.useEwaldGuestPolarization;
+  const bool polarize = forceField.computePolarization;
+  const bool fullField = polarize && forceField.useEwaldGuestPolarization;
   auto& field = reciprocalWork.field;
   auto& jacobian = reciprocalWork.jacobian;
   auto& derivatives = reciprocalWork.derivatives;
-  field.assign(directPolarization ? atomData.size() : 0, double3{});
-  jacobian.assign(directPolarization && (fullField || !frameworkAtoms.empty()) ? atomData.size() : 0, double3x3{});
+  field.assign(polarize ? atomData.size() : 0, double3{});
+  jacobian.assign(polarize && (fullField || !frameworkAtoms.empty()) ? atomData.size() : 0, double3x3{});
   derivatives.assign(dipoles.sites.size(), SiteGradient{});
   const auto sites = std::span<const BD::Site>(dipoles.sites);
   const auto addDipoleGradients = [&](std::size_t first, std::ptrdiff_t kz, double3 k, std::complex<double> factor)
@@ -1715,7 +1738,7 @@ RunningEnergy Interactions::computeEwaldFourierGradient(
     addDipoleGradients(0, kz, rk, 2.0 * temp * std::conj(sources));
   });
 
-  if (directPolarization)
+  if (polarize)
   {
     auto host = sites.subspan(guestCount);
     if (framework && !framework->bondDipoles.empty())
@@ -1729,17 +1752,37 @@ RunningEnergy Interactions::computeEwaldFourierGradient(
         host = combined;
       }
     }
-    if (fullField) BD::directPolarizationExclusions(forceField, components, atomData, field);
-    energySum.polarization = BD::directPolarizationGradient(
-        forceField, simulationBox, atomData, atomDynamics, frameworkAtoms, sites.first(guestCount), host, field,
-        jacobian, nullptr, liveFramework ? frameworkDynamics : std::span<AtomDynamics>{}, fixedFrameworkAtomCount);
-    if (fullField) BD::directPolarizationExclusions(forceField, components, atomData, field, {}, atomDynamics);
+    if (fullField) Polarization::permanentExclusions(forceField, components, atomData, field);
+    const auto hostDynamics = liveFramework ? frameworkDynamics : std::span<AtomDynamics>{};
+    std::span<const double3> moments;
+    if (forceField.mutualPolarization())
+    {
+      Polarization::permanentGradient<Polarization::Response::GatherField>(
+          forceField, simulationBox, atomData, {}, frameworkAtoms, sites.first(guestCount), host, field, {});
+      const auto solution = Polarization::solve(forceField, simulationBox, atomData, field, atomDynamics);
+      moments = solution.moments;
+      energySum.polarization = solution.energy;
+      // The mutual operator supplied the induced-induced gradient. Contract
+      // the permanent field derivatives and source torques at fixed moments.
+      Polarization::permanentGradient<Polarization::Response::FixedMoments>(
+          forceField, simulationBox, atomData, atomDynamics, frameworkAtoms, sites.first(guestCount), host, field,
+          jacobian, nullptr, hostDynamics, fixedFrameworkAtomCount, moments);
+    }
+    else
+      energySum.polarization = Polarization::permanentGradient(
+          forceField, simulationBox, atomData, atomDynamics, frameworkAtoms, sites.first(guestCount), host, field,
+          jacobian, nullptr, hostDynamics, fixedFrameworkAtomCount);
+    if (fullField) Polarization::permanentExclusions(forceField, components, atomData, field, {}, atomDynamics, moments);
     // Once the complete field is known, contract the induced moments into one structure factor.
     // Its interaction with each live source gives the reaction force, including the bond torque.
     if ((liveFramework || fullField) && !atomData.empty() && !cache.factors.empty())
     {
-      for (std::size_t a = 0; a < atomData.size(); ++a)
-        field[a] *= Interactions::scaledPolarizability(forceField, atomData[a]);
+      if (moments.empty())
+      {
+        for (std::size_t a = 0; a < atomData.size(); ++a)
+          field[a] *= Interactions::scaledPolarizability(forceField, atomData[a]);
+        moments = field;
+      }
       const auto firstDipole = fullField ? 0uz : guestCount;
       const auto chargeCount = fullField ? numberOfAtoms : frameworkOffset;
       cache.forEachWave([&](std::ptrdiff_t x, std::ptrdiff_t y)
@@ -1751,7 +1794,7 @@ RunningEnergy Interactions::computeEwaldFourierGradient(
       {
         std::complex<double> sum{};
         for (std::size_t a = 0; a < field.size(); ++a)
-          sum += double3::dot(k, field[a]) * Ewald::eikPhase(eik_z, eik_xy, numberOfAtoms, frameworkOffset + a, z);
+          sum += double3::dot(k, moments[a]) * Ewald::eikPhase(eik_z, eik_xy, numberOfAtoms, frameworkOffset + a, z);
         const auto factor = 2.0 * temp * std::complex<double>(-sum.imag(), -sum.real());
         for (std::size_t i = 0; i < chargeCount; ++i)
         {
@@ -1946,7 +1989,7 @@ void Interactions::computeEwaldFourierGradientSingleMolecule(
     BD::addMomentGradient(atoms, atomDynamics, bonds.sites[i], derivatives[i].moment);
   }
   if (rebuild) spectrum.probes.swap(induced.sites);
-  if (full) BD::directPolarizationExclusions(forceField, components, atoms, field, {}, atomDynamics);
+  if (full) Interactions::Polarization::permanentExclusions(forceField, components, atoms, field, {}, atomDynamics);
 }
 
 template<bool hasDipoles = false>
@@ -2070,7 +2113,7 @@ RunningEnergy Interactions::energyDifferenceEwaldFourier(
   if (!trialField.empty())
   {
     if (!fused) addEwaldFieldFromSums(forceField, simulationBox, newatoms, trialField, trialEik, {});
-    BD::directPolarizationExclusions(forceField, trialComponents, newatoms, trialField);
+    Interactions::Polarization::permanentExclusions(forceField, trialComponents, newatoms, trialField);
   }
   // the exclusions are not part of the energy under 'omitInterInteractions' (see computeEwaldFourierEnergy)
   if (forceField.omitInterInteractions) return energy;

@@ -95,6 +95,11 @@ class TrialField
   std::vector<double3> extended;
 };
 
+/// Solve on the staged guest field without changing the live atom layout.
+/// Insertions have no slot yet. Deletions still have their old slots.
+double mutualTrialDifference(System& system, std::span<const Atom> added, std::span<const Atom> removed,
+                             std::span<const double3> inserted = {});
+
 /// Simultaneous replacements in one box. Stage the background and surviving slots in electricFieldNew.
 /// Commit before permuting/deleting slots. Newly grown molecules receive their fields in growth order.
 class PolarizationTrial
@@ -102,7 +107,8 @@ class PolarizationTrial
  public:
   [[nodiscard]] double evaluate(System& system, std::span<const Atom> added, std::span<const Atom> removed,
                                 const EwaldStructureFactor* original = nullptr, std::uint8_t rescaledGroup = 0,
-                                bool energyOnly = false);
+                                bool energyOnly = false, bool directScreen = false);
+  std::span<const double3> insertedField() { return inserted.values(); }
   void accept(System& system) const;
   void insert(System& system, std::size_t component, std::size_t slot);
 

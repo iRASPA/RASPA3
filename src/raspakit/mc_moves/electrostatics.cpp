@@ -3,6 +3,8 @@ module;
 module mc_moves_electrostatics;
 
 import std;
+import randomnumbers;
+import mc_moves_acceptance;
 import atom;
 import atom_dynamics;
 import molecule;
@@ -19,6 +21,7 @@ import forcefield;
 import interactions_ewald;
 import interactions_intermolecular;
 import interactions_polarization;
+import interactions_mutual_polarization;
 import mc_moves_cputime;
 import mc_moves_move_types;
 
@@ -121,16 +124,23 @@ RunningEnergy MC_Moves::ElectrostaticTrial::finish(System& system, RunningEnergy
   if (system.hasBondDipoles()) energy += system.bondDipoleRealDifference(added, removed, background);
   // Reciprocal polarization needs the trial sums including the changed dipoles.
   if (!system.forceField.computePolarization) return energy;
-  const auto directPolarization = [&]
+  if (delayed && system.forceField.mutualPolarization())
+  {
+    screenedMove = timing ? timing->move : Move::Types::SwapCBMC;
+    ++system.mutualMC.screens;
+    incoming = added;
+    outgoing = removed;
+  }
+  const auto evaluatePolarization = [&]
   {
     return polarization.evaluate(system, added, removed, nullptr, rescaledGroup,
-                                 timing && timing->move == Move::Types::Widom);
+                                 timing && timing->move == Move::Types::Widom, delayed);
   };
   const bool measure = polarizationTime != nullptr;
   const auto start = measure ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
   energy.polarization +=
-      timing ? timed(timing->system, timing->component, timing->move, Move::Timing::Polarization, directPolarization)
-             : directPolarization();
+      timing ? timed(timing->system, timing->component, timing->move, Move::Timing::Polarization, evaluatePolarization)
+             : evaluatePolarization();
   if (measure) *polarizationTime = std::chrono::steady_clock::now() - start;
   return energy;
 }
@@ -190,6 +200,41 @@ RunningEnergy MC_Moves::ElectrostaticTrial::timedRescale(EwaldTiming timing, std
     record(Move::Timing::LambdaPolarization, polarizationTime);
   }
   return result;
+}
+
+// The proposal ratio, Rosenbluth weights and direct polarization were included
+// in the first test. Only the change of (U_mutual - U_direct) remains. Use an
+// independent draw and replace the surrogate in the running energy on success.
+static bool acceptMutual(RandomNumber& random, System& system, RunningEnergy& difference,
+                         std::span<const Atom> added, std::span<const Atom> removed,
+                         std::span<const double3> inserted, Move::Types move, double* probability)
+{
+  if (added.empty() && removed.empty()) return true;
+  const auto component = (added.empty() ? removed : added).front().componentId;
+  const double exact = MC_Moves::timed(system, system.components[component], move, Move::Timing::Polarization, [&]
+  {
+    return Interactions::mutualTrialDifference(system, added, removed, inserted);
+  });
+  Interactions::Polarization::Statistics solve;
+  solve.addLastSolve();
+  auto& stats = system.mutualMC;
+  ++stats.solves;
+  stats.iterations += solve.iterations;
+  stats.maximumIterations = std::max(stats.maximumIterations, solve.iterations);
+  stats.maximumRelativeResidual = std::max(stats.maximumRelativeResidual, solve.lastRelativeResidual);
+  const double factor = MC_Moves::boundedExp(-system.beta * (exact - difference.polarization));
+  if (probability) *probability = std::min(1.0, *probability) * std::min(1.0, factor);
+  if (!(random.uniform() < factor)) return false;
+  ++stats.accepted;
+  difference.polarization = exact;
+  return true;
+}
+
+bool MC_Moves::ElectrostaticTrial::secondStage(RandomNumber& random, System& system, RunningEnergy& difference,
+                                               double* probability)
+{
+  if (!delayed || !system.forceField.mutualPolarization()) return true;
+  return acceptMutual(random, system, difference, incoming, outgoing, polarization.insertedField(), screenedMove, probability);
 }
 
 void MC_Moves::ElectrostaticTrial::accept(System& system) const
@@ -262,6 +307,11 @@ RunningEnergy MC_Moves::PairFieldTrial::correction(Component& component, Move::T
   });
   if (!swap && dipoles) energy += real();
   if (!ff.computePolarization) return energy;
+  if (ff.mutualPolarization())
+  {
+    screenedMove = move;
+    ++system.mutualMC.screens;
+  }
   timed(system, component, move, Move::Timing::Polarization, [&]
   {
     if (ff.useEwaldGuestPolarization)
@@ -296,6 +346,18 @@ std::optional<RunningEnergy> MC_Moves::PairFieldTrial::displacement(Move::Types 
   // Linked molecules require a separate overlap check which excludes the linked pairs.
   if (!inter || system.crossLinkedMoleculeOverlaps(component, molecule, trial)) return std::nullopt;
   return *inter + correction(species, move) + system.crossLinkEnergyDifference(component, molecule, trial, old);
+}
+
+bool MC_Moves::PairFieldTrial::secondStage(RandomNumber& random, RunningEnergy& difference, double* probability)
+{
+  if (!system.forceField.mutualPolarization()) return true;
+  // The fused pair loop keeps the incoming molecule separate until acceptance.
+  if (!old.empty() && !trial.empty())
+  {
+    const auto offset = system.moleculeData[old.front().moleculeId].atomIndex;
+    std::ranges::copy(newField, system.spanOfMoleculeElectricFieldNew().subspan(offset, old.size()).begin());
+  }
+  return acceptMutual(random, system, difference, trial, old, newField, screenedMove, probability);
 }
 
 void MC_Moves::PairFieldTrial::accept() const

@@ -61,6 +61,9 @@ struct PolarizationWave
 std::vector<PolarizationWave> polarizationWaves(const ForceField& ff, const SimulationBox& box,
                                                std::span<const Atom> framework);
 
+/// Reuse storage for the reciprocal operator in successive polarization solves.
+void polarizationOperatorWaves(const ForceField& ff, const SimulationBox& box, std::vector<PolarizationWave>& waves);
+
 /// Gather the field of a structure-factor difference, or the unscaled derivative of one group.
 void addEwaldFieldFromSums(const ForceField& ff, const SimulationBox& box, std::span<const Atom> atoms,
                            std::span<double3> field, const EwaldStructureFactor& total,

@@ -1645,9 +1645,10 @@ std::string DeviceStep::timingReport() const
 {
   std::string text = std::format("    diagnostic replay wall time: {:.6f} [s]\n", diagnosticTime.count());
   if (context->profiling)
-    text += std::format("    device stages (sampled, ms): pairs {:.6f}, mesh {:.6f}, direct polarization {:.6f}, "
+    text += std::format("    device stages (sampled, ms): pairs {:.6f}, mesh {:.6f}, {} polarization {:.6f}, "
                         "bonded {:.6f}, dipole forces {:.6f}\n",
-                        1e3 * sampledKernelTime.count(), 1e3 * sampledMeshTime.count(), 1e3 * sampledFieldTime.count(),
+                        1e3 * sampledKernelTime.count(), 1e3 * sampledMeshTime.count(),
+                        dipoles.usesMutualPolarization() ? "mutual" : "direct", 1e3 * sampledFieldTime.count(),
                         1e3 * sampledBondedTime.count(), 1e3 * sampledDipoleTime.count());
   if (context->profiling && dipoles.enabled())
   {
@@ -1706,7 +1707,8 @@ std::string DeviceStep::status() const
   if (dipoles.enabled())
     result += std::format("    {} bond dipoles on the device, shared mesh and GPU-built neighbour lists\n",
                           dipoles.size());
-  if (dipoles.usesReactionMesh() && sampledFieldTime.count() > 0.0)
+  if (dipoles.usesMutualPolarization()) result += "    resident mutual polarization PCG with reaction mesh\n";
+  else if (dipoles.usesReactionMesh() && sampledFieldTime.count() > 0.0)
     result += std::format("    direct polarization including reaction mesh (sampled, ms): {:.3f}\n",
                           1e3 * sampledFieldTime.count());
   if (useBonded) result += bonded.status();

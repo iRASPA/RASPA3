@@ -135,8 +135,8 @@ std::optional<RunningEnergy> MC_Moves::reptationMove(RandomNumber &random, Syste
                   {.firstBead = CBMC::FirstBeadScheme::AlreadyPlaced, .beadsAlreadyPlaced = placedForRetrace});
             });
 
-  ElectrostaticTrial electrostatics;
-  const auto correction = electrostatics.displace(system, component, move, newMolecule, molecule_atoms);
+  ElectrostaticTrial electrostatics{ElectrostaticTrial::Test::Delayed};
+  auto correction = electrostatics.displace(system, component, move, newMolecule, molecule_atoms);
 
   // The grow and retrace plans belong to opposite chain ends and may partition the bonded terms
   // differently between the base samplers and the Rosenbluth weights (a branched unit grows its
@@ -156,7 +156,8 @@ std::optional<RunningEnergy> MC_Moves::reptationMove(RandomNumber &random, Syste
       -system.beta * correction.potentialEnergy() +
       growData->logRosenbluthWeight - retraceData.logRosenbluthWeight + logBaseNormalizationCorrection;
 
-  if (random.uniform() < MC_Moves::boundedExp(logAcceptance))
+  if (random.uniform() < MC_Moves::boundedExp(logAcceptance) &&
+      electrostatics.secondStage(random, system, correction))
   {
     component.mc_moves_statistics.addAccepted(move);
     component.mc_moves_statistics.addSubAccepted(move, direction);

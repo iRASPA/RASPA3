@@ -107,7 +107,7 @@ std::optional<RunningEnergy> MC_Moves::beadDisplacementMove(RandomNumber &random
   if (system.crossLinkedMoleculeOverlaps(selectedComponent, selectedMolecule, trialAtoms)) return std::nullopt;
 
   // Compute Ewald energy contribution
-  ElectrostaticTrial electrostatics;
+  ElectrostaticTrial electrostatics{ElectrostaticTrial::Test::Delayed};
   const auto correction = electrostatics.displace(system, component, move, trialAtoms, molecule_atoms, movedIndices);
 
   // Intramolecular energy contribution: every bonded term containing the bead and the
@@ -133,7 +133,8 @@ std::optional<RunningEnergy> MC_Moves::beadDisplacementMove(RandomNumber &random
   double acceptanceProbability = MC_Moves::boundedExp(
       -system.beta * (mbxTrial.singleTest ? energyDifference.potentialEnergy() : classicalDifference));
   if (mbxTrial.accept(random.uniform() < acceptanceProbability, random, selectedMolecule, trialAtoms, shortRange,
-                      classicalDifference, energyDifference, acceptanceProbability))
+                      classicalDifference, energyDifference, acceptanceProbability) &&
+      electrostatics.secondStage(random, system, energyDifference, &acceptanceProbability))
   {
     component.mc_moves_statistics.addAccepted(move, selectedDirection);
 

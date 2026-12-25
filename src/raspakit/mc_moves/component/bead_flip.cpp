@@ -133,7 +133,7 @@ std::optional<RunningEnergy> MC_Moves::beadFlipMove(RandomNumber &random, System
   if (system.crossLinkedMoleculeOverlaps(selectedComponent, selectedMolecule, trialAtoms)) return std::nullopt;
 
   // Compute Ewald energy contribution
-  ElectrostaticTrial electrostatics;
+  ElectrostaticTrial electrostatics{ElectrostaticTrial::Test::Delayed};
   const auto correction = electrostatics.displace(system, component, move, trialAtoms, molecule_atoms, movedIndices);
 
   // Intramolecular energy contribution: the bond lengths of the bead are invariant, the bends and
@@ -149,7 +149,8 @@ std::optional<RunningEnergy> MC_Moves::beadFlipMove(RandomNumber &random, System
   component.mc_moves_statistics.addConstructed(move, channel);
 
   // Metropolis criterion (symmetric proposal).
-  if (random.uniform() < MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy()))
+  if (random.uniform() < MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy()) &&
+      electrostatics.secondStage(random, system, energyDifference))
   {
     component.mc_moves_statistics.addAccepted(move, channel);
 

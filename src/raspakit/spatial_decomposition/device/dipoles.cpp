@@ -76,17 +76,44 @@ void DeviceDipoles::setTopology(DeviceContext& device, const System& system, Dev
       alphaByAtom[i] = static_cast<float>(Interactions::scaledPolarizability(ff, atoms[i], 1.0));
     if (std::ranges::all_of(alphaByAtom, [](float a) { return a == 0.0f; })) polarize = 0;
   }
+  mutual = polarize && ff.mutualPolarization();
+  previousIterations = 0;
+  residual = 0.0f;
+  thole = -1.0f;
+  if (mutual)
+  {
+    const auto& options = ff.settings.polarization;
+    thole = options.damping == ForceFieldSettings::Polarization::Damping::Thole ? static_cast<float>(options.thole) : 0.0f;
+    tolerance = static_cast<float>(options.tolerance);
+    iterationLimit = options.maximumIterations;
+    if (!(tolerance > 0) || (options.damping == ForceFieldSettings::Polarization::Damping::Thole && !(thole > 0)))
+      throw std::runtime_error("Mutual polarization parameters outside device precision");
+    pcgSites.allocate(device, guestAtoms * 8uz * sizeof(float), DeviceMemory::Device);
+    pcgMesh.allocate(device, guestAtoms * 8uz * sizeof(float), DeviceMemory::Device);
+    pcgWork.allocate(device, guestAtoms * 16uz * sizeof(float), DeviceMemory::Device);
+    pcgState.allocate(device, 8 * sizeof(float), DeviceMemory::Device);
+    reductionGroups = static_cast<std::uint32_t>(std::min(256uz, (guestAtoms + 8 * group - 1) / (8 * group)));
+    pcgPartials.allocate(device, reductionGroups * 2uz * sizeof(float), DeviceMemory::Device);
+  }
   // Reciprocal sources are independent of the real-space guest selection.
   // A rigid host supplies its own cached field. A packed host needs a separate solve.
   reciprocalSources = !polarize ? 0u : ff.useEwaldGuestPolarization ? 1u : fixedSites ? 2u : 0u;
   const auto guestBonds = reciprocalSources == 2 ? std::ranges::count(bonds, 0u, &Bond::framework) : 0;
-  mesh.setDeviceDipoles(bonds.size(), reciprocalSources == 1, reciprocalSources == 2, static_cast<std::uint32_t>(guestBonds));
+  mesh.setDeviceDipoles(bonds.size(), reciprocalSources == 1, reciprocalSources == 2, static_cast<std::uint32_t>(guestBonds), mutual);
   if (!enabled()) return;
-  if (!sitesKernel)
+  if (!sitesKernel || (mutual && !reduceKernel))
   {
-    const std::string source = dipoleSource();
+    std::string source = dipoleSource();
+    if (mutual) source += deviceKernelMutualPolarizationSource;
     const auto kernel = [&](const char* name)
-    { return context->compileKernel("dipoles", source.c_str(), DeviceMath::Strict, name); };
+    { return context->compileKernel(mutual ? "mutual-dipoles" : "dipoles", source.c_str(), DeviceMath::Strict, name); };
+    if (mutual)
+    {
+      reduceKernel = kernel("pcgReduce");
+      prepareKernel = kernel("pcgPrepare");
+      applyKernel = kernel("pcgApply");
+      finishKernel = kernel("pcgFinish");
+    }
     sitesKernel = kernel("dipoleSites");
     pairsKernel = kernel("dipolePairs");
     sampleKernel = kernel("sampleDipolePairs");
@@ -101,12 +128,12 @@ void DeviceDipoles::setTopology(DeviceContext& device, const System& system, Dev
     rowsKernel = kernel("buildDipoleRows");
   }
 
-  // Bits: charged source, intermolecular probe, framework-only probe, framework charge.
+  // Bits: charged source, intermolecular probe, framework-only probe, framework charge, mutual probe.
   std::vector<std::uint32_t> roles(atomCount);
   for (std::size_t i = 0; i < atomCount; ++i)
   {
     if (atoms[i].charge != 0.0) roles[i] = i < guestAtoms ? 1u : 9u;
-    if (polarize && i < guestAtoms && alphaByAtom[i] != 0.0f) roles[i] |= polarize == 1 ? 2u : 4u;
+    if (polarize && i < guestAtoms && alphaByAtom[i] != 0.0f) roles[i] |= mutual ? 18u : polarize == 1 ? 2u : 4u;
   }
   upload(device, flags, roles);
   upload(device, alphaBuffer, alphaByAtom);
@@ -174,11 +201,12 @@ void DeviceDipoles::setTopology(DeviceContext& device, const System& system, Dev
     }
     if (reciprocalSources == 1 && m.atomIndex < guestAtoms)
     {
-      // Only charge-probe pairs enter the primary-cell correction. Store both force directions once.
+      // Exclude primary charge-probe pairs and, for mutual polarization, probe-probe pairs.
       for (std::size_t a = m.atomIndex; a < m.atomIndex + m.numberOfAtoms; ++a)
         for (std::size_t b = m.atomIndex; b < a; ++b)
           if ((alphaByAtom[a] != 0.0f && atoms[b].charge != 0.0) ||
-              (alphaByAtom[b] != 0.0f && atoms[a].charge != 0.0))
+              (alphaByAtom[b] != 0.0f && atoms[a].charge != 0.0) ||
+              (mutual && alphaByAtom[a] != 0.0f && alphaByAtom[b] != 0.0f))
           {
             rows[bondCount + a].push_back(excluded | (bondCount + static_cast<std::uint32_t>(b)));
             rows[bondCount + b].push_back(excluded | (bondCount + static_cast<std::uint32_t>(a)));
@@ -338,6 +366,7 @@ void DeviceDipoles::enqueueField(DeviceBuffer position, DeviceBuffer relative, D
                                  DeviceMesh& mesh, DeviceBonded& bonded)
 {
   if (!polarize) return;
+  const std::uint32_t fieldMode = mutual ? 3u : polarize;
   const int3 n = mesh.meshSize();
   if (hostCount)
     profile.run(*context, profile.hostField, [&] { enqueueFramework(position, slots, relative, mesh, bonded, true); });
@@ -352,13 +381,75 @@ void DeviceDipoles::enqueueField(DeviceBuffer position, DeviceBuffer relative, D
       DeviceArg::value(guestAtoms),     DeviceArg::of(relative),      DeviceArg::of(definitions.get()),
       DeviceArg::of(probes.get()),      DeviceArg::of(probeGradients.get()), DeviceArg::value(reciprocalSources),
       DeviceArg::value(n.x),            DeviceArg::value(n.y),         DeviceArg::value(n.z),
-      DeviceArg::of(hostResults.get()), DeviceArg::value(hostAtoms), DeviceArg::value(polarize),
+      DeviceArg::of(hostResults.get()), DeviceArg::value(hostAtoms), DeviceArg::value(fieldMode),
       DeviceArg::of(force)};
   profile.run(*context, profile.field, [&] {
     context->launch(fieldKernel, args, (pairItems(guestAtoms, 0) + group - 1) / group, group);
+    if (mutual) solveMutual(position, relative, slots, mesh, bonded);
   });
   if (!reciprocalSources) return;
-  mesh.enqueueReaction(position, force, probes.get(), guestAtoms, atomCount, &profile, slots);
+  mesh.enqueueReaction(position, force, probes.get(), guestAtoms, atomCount, &profile, slots,
+                       mutual ? probeGradients.get() : DeviceBuffer{});
+}
+
+void DeviceDipoles::solveMutual(DeviceBuffer position, DeviceBuffer relative, DeviceBuffer slots,
+                                DeviceMesh& mesh, DeviceBonded& bonded)
+{
+  const auto n = mesh.meshSize();
+  const auto groups = (guestAtoms + group - 1) / group;
+  const auto reduce = [&](std::uint32_t mode)
+  {
+    const DeviceArg args[] = {DeviceArg::of(pcgWork.get()), DeviceArg::of(pcgState.get()), DeviceArg::of(alphaBuffer.get()),
+                              DeviceArg::of(induced.get()), DeviceArg::value(guestAtoms), DeviceArg::value(tolerance),
+                              DeviceArg::value(mode), DeviceArg::of(pcgPartials.get()), DeviceArg::value(reductionGroups)};
+    if (reductionGroups > 1) context->launch(reduceKernel, args, reductionGroups, group);
+    context->launch(reduceKernel, args, 1, group);
+  };
+  const DeviceArg prepare[] = {DeviceArg::of(pcgWork.get()), DeviceArg::of(pcgState.get()), DeviceArg::of(alphaBuffer.get()),
+                               DeviceArg::of(probes.get()), DeviceArg::of(pcgSites.get()), DeviceArg::of(bonded.parametersForStep()),
+                               DeviceArg::value(guestAtoms), DeviceArg::value(n.x), DeviceArg::value(n.y), DeviceArg::value(n.z)};
+  const DeviceArg apply[] = {
+      DeviceArg::of(pcgWork.get()), DeviceArg::of(pcgState.get()), DeviceArg::of(alphaBuffer.get()),
+      DeviceArg::of(pcgMesh.get()), DeviceArg::of(bonded.parametersForStep()), DeviceArg::of(position),
+      DeviceArg::of(relative), DeviceArg::of(slots), DeviceArg::of(offsets.get()), DeviceArg::of(neighbors.get()),
+      DeviceArg::of(sites.get()), DeviceArg::value(bondCount), DeviceArg::value(guestAtoms), DeviceArg::value(thole),
+      DeviceArg::value(n.x), DeviceArg::value(n.y), DeviceArg::value(n.z)};
+  reduce(0);
+  // Batch up to the previous solve length. Converged vectors are frozen by the
+  // device, so checking less frequently cannot change the stopping criterion.
+  // Mirror PcgState in the shared kernel source.
+  struct State
+  {
+    float initial, norm, coefficient, scale, status, iterations, relativeResidual, reserved;
+  } state{};
+  static_assert(sizeof(State) == 8 * sizeof(float));
+  for (std::size_t submitted = 0; submitted < iterationLimit;)
+  {
+    const auto batch = std::min(iterationLimit - submitted, submitted ? 2uz : previousIterations ? previousIterations : 6uz);
+    for (std::size_t k = 0; k < batch; ++k)
+    {
+      context->launch(prepareKernel, prepare, groups, group);
+      mesh.enqueueMutualField(pcgSites.get(), pcgMesh.get(), guestAtoms);
+      context->launch(applyKernel, apply, groups, group);
+      reduce(1);
+      reduce(2);
+    }
+    submitted += batch;
+    context->read(pcgState.get(), 0, sizeof(state), &state);
+    context->finish();
+    if (state.status < 0)
+      throw std::runtime_error("Resident mutual polarization PCG encountered non-positive curvature or a nonfinite residual");
+    if (state.status > 0) break;
+  }
+  if (state.status != 1.0f)
+    throw std::runtime_error(std::format("Resident mutual polarization PCG failed to converge in {} iterations (relative residual {})",
+                                         iterationLimit, state.relativeResidual));
+  previousIterations = static_cast<std::size_t>(state.iterations);
+  residual = state.relativeResidual;
+  const DeviceArg finish[] = {DeviceArg::of(pcgWork.get()), DeviceArg::of(induced.get()), DeviceArg::of(probes.get()),
+                              DeviceArg::of(probeGradients.get()), DeviceArg::of(bonded.parametersForStep()),
+                              DeviceArg::value(guestAtoms), DeviceArg::value(n.x), DeviceArg::value(n.y), DeviceArg::value(n.z)};
+  context->launch(finishKernel, finish, groups, group);
 }
 
 void DeviceDipoles::enqueueForces(DeviceBuffer position, DeviceBuffer relative, DeviceBuffer slots, DeviceBuffer force,
@@ -389,7 +480,8 @@ void DeviceDipoles::enqueueForces(DeviceBuffer position, DeviceBuffer relative, 
                             DeviceArg::value(polarize),
                             DeviceArg::of(probeGradients.get()),
                             DeviceArg::value(reciprocalSources),
-                            DeviceArg::of(hostResults.get()), DeviceArg::value(hostAtoms), DeviceArg::value(guestAtoms)};
+                            DeviceArg::of(hostResults.get()), DeviceArg::value(hostAtoms), DeviceArg::value(guestAtoms),
+                            DeviceArg::of(alphaBuffer.get()), DeviceArg::value(thole)};
   profile.run(*context, profile.pairs, [&] { context->launch(pairsKernel, args, sums.size() / partials, group); });
   const DeviceArg gather[] = {DeviceArg::of(slots),
                               DeviceArg::of(endpointOffsets.get()),

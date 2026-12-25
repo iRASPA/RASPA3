@@ -114,7 +114,8 @@ std::optional<RunningEnergy> MC_Moves::rotationMove(RandomNumber &random, System
   double acceptanceProbability = MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy());
   if (mbxTrial.accept(raspa27_screen(random.uniform() < acceptanceProbability), random, selectedMolecule,
                       trialMolecule.second, *externalFieldMolecule + *frameworkMolecule,
-                      energyDifference.potentialEnergy(), energyDifference, acceptanceProbability))
+                      energyDifference.potentialEnergy(), energyDifference, acceptanceProbability) &&
+      fields.secondStage(random, energyDifference, &acceptanceProbability))
   {
     component.mc_moves_statistics.addAccepted(move, selectedDirection);
 

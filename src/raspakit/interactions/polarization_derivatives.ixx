@@ -10,7 +10,12 @@ import double3x3;
 import system;
 
 /**
- * Analytic first and second derivatives of the (non-self-consistent) polarization energy
+ * Analytic molecular pressure for direct and mutual polarization. In mutual
+ * mode only the first strain derivative is available. The permanent field
+ * contraction uses the converged moments and the polarization operator
+ * supplies the induced-induced contribution at fixed moments.
+ *
+ * Direct polarization also supports analytic first and second derivatives of
  *
  *   U_pol = -1/2 sum_A alpha_A |E_A|^2,
  *

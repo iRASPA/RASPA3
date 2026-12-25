@@ -4195,6 +4195,86 @@ TEST_P(SpatialDecompositionDevice, resident_ewald_guest_polarization)
   }
 }
 
+TEST_P(SpatialDecompositionDevice, resident_mutual_polarization)
+{
+  const auto device = GetParam();
+  if (!DeviceStep::available(device)) GTEST_SKIP() << "no " << pairDeviceName(device) << " device";
+  using P = ForceFieldSettings::Polarization;
+  for (bool moments : {false, true})
+  {
+    SCOPED_TRACE(moments);
+    auto system = makeWaterSystem(17);
+    auto& ff = system.forceField;
+    if (moments) system.components[0].bondDipoles = {{0, 1, 0.075}, {0, 2, -0.035}};
+    ff.computePolarization = ff.useEwaldGuestPolarization = true;
+    ff.omitInterPolarization = false;
+    ff.settings.polarization.model = P::Model::Mutual;
+    ff.settings.polarization.damping = moments ? P::Damping::Thole : P::Damping::None;
+    // Deliberately screen over several angstroms to distinguish the damped
+    // operator from an unscreened tensor at typical intermolecular distances.
+    ff.settings.polarization.thole = 0.025;
+    for (auto& type : ff.pseudoAtoms) type.polarizability = 0.6;
+    if (moments)
+      for (auto& atom : system.spanOfMoleculeAtoms()) atom.charge = 0.0;
+    system.timeStep = 0.0001;
+    giveVelocities(system, 97, true);
+    auto settings = settingsFor(2, 0.25);
+    settings.pairDevice = device;
+    SpatialDecompositionForceEngine engine(settings);
+    engine.initialize(system);
+    ASSERT_TRUE(engine.usesResident()) << engine.writeStatus();
+    startState(system, engine);
+    RunningEnergy energy;
+    for (int step = 0; step < 5; ++step) energy = engine.residentVelocityVerlet(system);
+    engine.downloadResidentState(system);
+    const auto gradients = gradientsOf(system);
+    const auto pressure = engine.molecularPressureTensor();
+    const auto exact = system.computeTotalEnergies();
+    EXPECT_LT(exact.polarization, 0.0);
+    EXPECT_NEAR(energy.polarization, exact.polarization, 0.002 * std::abs(exact.polarization));
+    const auto reference = system.computeMolecularPressure();
+    EXPECT_LT(maxAbsDifference(pressure, reference.second), 0.002 * maxAbs(reference.second));
+    EXPECT_LT(rmsDifference(gradients, gradientsOf(system)), 0.002 * rmsNorm(gradients));
+    EXPECT_NE(engine.writeStatus().find("resident mutual polarization PCG"), std::string::npos);
+    const auto [iterations, residual] = engine.lastMutualSolve();
+    EXPECT_GT(iterations, 1uz);
+    EXPECT_LE(residual, ff.settings.polarization.tolerance);
+    EnergyStatus sampled;
+    engine.sampleBulkEnergy(system, energy, sampled);
+    EXPECT_DOUBLE_EQ(sampled.polarizationEnergy.energy, energy.polarization);
+    EXPECT_EQ(sampled.componentEnergy(0, 0).directPolarizationTotal, 0.0);
+
+    ff.settings.polarization.maximumIterations = 1;
+    SpatialDecompositionForceEngine limited(settings);
+    limited.initialize(system);
+    EXPECT_THROW(startState(system, limited), std::runtime_error);
+  }
+}
+
+TEST_P(SpatialDecompositionDevice, zero_field_mutual_polarization)
+{
+  const auto device = GetParam();
+  if (!DeviceStep::available(device)) GTEST_SKIP() << "no " << pairDeviceName(device) << " device";
+  auto system = makeWaterSystem(17);
+  auto& ff = system.forceField;
+  ff.computePolarization = ff.useEwaldGuestPolarization = true;
+  ff.omitInterPolarization = false;
+  ff.settings.polarization.model = ForceFieldSettings::Polarization::Model::Mutual;
+  ff.settings.polarization.thole = 0.39;
+  for (auto& type : ff.pseudoAtoms) type.polarizability = 0.6;
+  for (auto& atom : system.spanOfMoleculeAtoms()) atom.charge = 0.0;
+  auto settings = settingsFor(2);
+  settings.pairDevice = device;
+  settings.resident = false;
+  EXPECT_THROW(SpatialDecompositionForceEngine(settings).validateLayout(system), std::runtime_error);
+  settings.resident = true;
+  SpatialDecompositionForceEngine engine(settings);
+  engine.initialize(system);
+  EXPECT_EQ(engine.computeGradients(system, true).polarization, 0.0);
+  EXPECT_EQ(engine.lastMutualSolve().first, 0uz);
+  EXPECT_EQ(engine.lastMutualSolve().second, 0.0);
+}
+
 TEST_P(SpatialDecompositionDevice, resident_bond_dipole_pressure_follows_the_cell)
 {
   const auto device = GetParam();

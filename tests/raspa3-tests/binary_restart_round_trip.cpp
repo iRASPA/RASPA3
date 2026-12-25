@@ -74,11 +74,16 @@ TEST(BondDipoles, RestartRejectsInvalidDefinitionsAndEndpointMaps)
   EXPECT_THROW(roundTrip(host, copy, "host_alias"), std::runtime_error);
 }
 
-TEST(BondDipoles, PolarizedMCRestartContinuesSameTrajectory)
+static void checkPolarizedMCRestart(bool mutual)
 {
   auto ff = ForceField::makeZeoliteForceField(10.0, true, false, true);
   ff.computePolarization = ff.useEwaldGuestPolarization = true;
   ff.omitInterPolarization = false;
+  if (mutual)
+  {
+    ff.settings.polarization.model = ForceFieldSettings::Polarization::Model::Mutual;
+    ff.settings.polarization.thole = 0.39;
+  }
   for (auto& type : ff.pseudoAtoms) type.polarizability = 0.8;
   auto guest = Component::makeCO2(ff, 0, true);
   guest.bondDipoles = {{0, 1, 0.2}, {1, 2, -0.1}};
@@ -95,10 +100,11 @@ TEST(BondDipoles, PolarizedMCRestartContinuesSameTrajectory)
   };
   for (std::size_t i = 0; i < 80; ++i) step(run, i);
   MonteCarlo restarted;
-  roundTrip(run, restarted, "polarized_dipoles");
+  roundTrip(run, restarted, mutual ? "mutual_dipoles" : "polarized_dipoles");
   ASSERT_EQ(restarted.systems.size(), 1uz);
   auto& restored = restarted.systems.front();
   ASSERT_TRUE(restored.forceField.useEwaldGuestPolarization);
+  ASSERT_EQ(restored.forceField.mutualPolarization(), mutual);
   ASSERT_EQ(restored.components.front().bondDipoles.size(), 2uz);
   ASSERT_EQ(restored.electricField, original.electricField);
   ASSERT_EQ(restored.storedEik, original.storedEik);
@@ -120,6 +126,16 @@ TEST(BondDipoles, PolarizedMCRestartContinuesSameTrajectory)
   const auto full = restored.computeTotalEnergies();
   EXPECT_NEAR(running.polarization, full.polarization, 1.e-8);
   EXPECT_NEAR(running.potentialEnergy(), full.potentialEnergy(), 1.e-7);
+}
+
+TEST(BondDipoles, PolarizedMCRestartContinuesSameTrajectory)
+{
+  checkPolarizedMCRestart(false);
+}
+
+TEST(MutualPolarization, MCRestartContinuesSameTrajectory)
+{
+  checkPolarizedMCRestart(true);
 }
 
 TEST(BINARY_RESTART_ROUND_TRIP, framework_keeps_its_unit_cell_data)

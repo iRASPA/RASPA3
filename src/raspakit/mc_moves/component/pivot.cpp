@@ -130,7 +130,7 @@ std::optional<RunningEnergy> MC_Moves::pivotMove(RandomNumber &random, System &s
   if (system.crossLinkedMoleculeOverlaps(selectedComponent, selectedMolecule, trialAtoms)) return std::nullopt;
 
   // Compute Ewald energy contribution
-  ElectrostaticTrial electrostatics;
+  ElectrostaticTrial electrostatics{ElectrostaticTrial::Test::Delayed};
   const auto correction = electrostatics.displace(system, component, move, trialAtoms, molecule_atoms, movedIndices);
 
   // Intramolecular energy contribution: bond lengths and bend angles are invariant under the pivot
@@ -148,7 +148,8 @@ std::optional<RunningEnergy> MC_Moves::pivotMove(RandomNumber &random, System &s
   component.mc_moves_statistics.addSubConstructed(move, bondIndex);
 
   // Apply acceptance/rejection rule based on Metropolis criterion
-  if (random.uniform() < MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy()))
+  if (random.uniform() < MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy()) &&
+      electrostatics.secondStage(random, system, energyDifference))
   {
     component.mc_moves_statistics.addAccepted(move, channel);
     component.mc_moves_statistics.addSubAccepted(move, bondIndex);

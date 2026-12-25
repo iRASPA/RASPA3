@@ -198,7 +198,7 @@ std::optional<RunningEnergy> MC_Moves::concertedRotationMove(RandomNumber &rando
   if (system.crossLinkedMoleculeOverlaps(selectedComponent, selectedMolecule, trialAtoms)) return std::nullopt;
 
   // Compute Ewald energy contribution
-  ElectrostaticTrial electrostatics;
+  ElectrostaticTrial electrostatics{ElectrostaticTrial::Test::Delayed};
   const auto correction = electrostatics.displace(system, component, move, trialAtoms, molecule_atoms, movedIndices);
 
   // Intramolecular energy contribution: the window's bond lengths and backbone bends are invariant,
@@ -219,7 +219,8 @@ std::optional<RunningEnergy> MC_Moves::concertedRotationMove(RandomNumber &rando
                                std::log(static_cast<double>(forwardSolutions.size())) -
                                std::log(static_cast<double>(backwardSolutions.size())) + std::log(jacobianOld) -
                                std::log(jacobianNew);
-  if (random.uniform() < MC_Moves::boundedExp(logAcceptance))
+  if (random.uniform() < MC_Moves::boundedExp(logAcceptance) &&
+      electrostatics.secondStage(random, system, energyDifference))
   {
     component.mc_moves_statistics.addAccepted(move, channel);
 

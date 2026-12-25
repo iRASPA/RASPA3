@@ -187,7 +187,7 @@ DEVICE_FUNCTION bool dipoleNeighbor(uint i, uint j, uint count, uint mobileStart
   {
     if (same) return false;
     const uint u = flags[a-count], v = flags[b-count];
-    return ((u&1u) && (v&2u)) || ((u&2u) && (v&1u)) || ((u&4u) && (v&8u));
+    return (u&v&16u) || ((u&1u) && (v&2u)) || ((u&2u) && (v&1u)) || ((u&4u) && (v&8u));
   }
   if (b >= count && flags[b-count] == 0u) return false;
   if (!same) return true;
@@ -434,7 +434,7 @@ KERNEL void computeDirectPolarization(GLOBAL const float4* RESTRICT position, GL
   const uint item = GLOBAL_ID(), lid = LOCAL_ID();
   const uint a = item / DIPOLE_LANES, lane = item % DIPOLE_LANES, i = count + a;
   float3 e = FLOAT3(0.0f);
-  if (a < atoms && alpha[a] != 0.0f && (polarize == 1u || reciprocalSources == 2u))
+  if (a < atoms && alpha[a] != 0.0f && (polarize != 2u || reciprocalSources == 2u))
   {
     const float3 r = position[slots[a]].xyz;
     for (uint k = offsets[i] + lane; k < offsets[i+1]; k += DIPOLE_LANES)
@@ -470,6 +470,11 @@ KERNEL void computeDirectPolarization(GLOBAL const float4* RESTRICT position, GL
   if (hostCount) e -= host[5*i+1].xyz;
 #pragma unroll
   for (uint t = 1; t < DIPOLE_LANES; ++t) e += fields[lid+t];
+  if (polarize == 3u)
+  {
+    induced[a] = FLOAT4(e.x,e.y,e.z,0.0f);
+    return;
+  }
   const float3 m = alpha[a] * e;
   induced[a] = FLOAT4(m.x, m.y, m.z, -0.5f * dot(m,e));
   if (reciprocalSources)
@@ -482,6 +487,25 @@ KERNEL void computeDirectPolarization(GLOBAL const float4* RESTRICT position, GL
     probeGradients[2*a] = FLOAT4(g.x, g.y, g.z, 0.0f);
     probes[2*a+1] = FLOAT4(v.x, v.y, v.z, 0.0f);
   }
+}
+
+// Screen only the induced-induced free-space interaction. Primary exclusions
+// are -erf/r, independent of damping. Use the same derivatives in A and dU/dr.
+DEVICE_FUNCTION float3 mutualFactors(float rr, bool exclusion, float thole, float ai, float aj,
+                                      CONSTANT const BondedParameters* p)
+{
+  if (exclusion || thole == 0.0f) return dipoleFactors(rr, exclusion, p);
+  const float c = p->coulombFactor, exponent = thole / (c * sqrt(ai*aj));
+  const float r3 = rr * sqrt(rr), t = exponent * r3;
+  if (t > 30.0f) return dipoleFactors(rr, false, p);
+  float3 f = dipoleFactors(rr, true, p);
+  if (rr == 0.0f) return f - FLOAT3(c*exponent,0.0f,0.0f);
+  const float decay = exp(-t);
+  const float l3 = t < 0.05f ? t*(1.0f+t*(-0.5f+t*(1.0f/6.0f+t*(-1.0f/24.0f+t/120.0f)))) : 1.0f-decay;
+  const float l5 = t < 0.05f ? t*t*(0.5f+t*(-1.0f/3.0f+t*(0.125f-t/30.0f))) : l3-t*decay;
+  const float l7 = l5 - 0.6f*t*t*decay;
+  const float inv = 1.0f/rr;
+  return f + (c/r3)*FLOAT3(-l3,3.0f*l5*inv,-15.0f*l7*inv*inv);
 }
 
 // Shared by the force and component kernels. The charge sign follows
@@ -508,7 +532,8 @@ void dipolePairs(GLOBAL const float4* RESTRICT position, GLOBAL const float4* RE
                  GLOBAL float* RESTRICT partials, GLOBAL const float4* RESTRICT induced,
                  VALUE_ARG(uint, polarize), GLOBAL const float4* RESTRICT probeGradients,
                  VALUE_ARG(uint, reciprocalSources), GLOBAL const float4* RESTRICT host,
-                 VALUE_ARG(uint, hostCount), VALUE_ARG(uint, guestAtoms) KERNEL_INDEX_ARGS)
+                 VALUE_ARG(uint, hostCount), VALUE_ARG(uint, guestAtoms),
+                 GLOBAL const float* RESTRICT alpha, VALUE_ARG(float, thole) KERNEL_INDEX_ARGS)
 {
   LOCAL_DECL(float scratch[DIPOLE_PARTIALS * DIPOLE_GROUP]);
   LOCAL_DECL(float4 ends[2*DIPOLE_GROUP]);
@@ -564,7 +589,12 @@ void dipolePairs(GLOBAL const float4* RESTRICT position, GLOBAL const float4* RE
       {
         if (!react) continue;
         const float3 right = j-count < guestAtoms ? induced[j-count].xyz : FLOAT3(0.0f);
-        const float3 grad = momentField(f.x, f.y, rj.w * response.xyz - ri.w * right, dr);
+        float3 grad = momentField(f.x, f.y, rj.w * response.xyz - ri.w * right, dr);
+        if (thole >= 0.0f && guest && otherGuest && alpha[a] > 0.0f && alpha[j-count] > 0.0f)
+        {
+          const float3 tensor = mutualFactors(rr, exclusion, thole, alpha[a], alpha[j-count], p);
+          grad += dipolePairGradient(tensor.y, tensor.z, response.xyz, right, dr);
+        }
         g += grad;
         // The only excluded atom-atom rows are internal to a guest.
         if (!exclusion)

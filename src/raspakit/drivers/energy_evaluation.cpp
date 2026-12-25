@@ -12,6 +12,7 @@ import running_energy;
 import simulationbox;
 import units;
 import system;
+import interactions_mutual_polarization;
 
 namespace
 {
@@ -147,6 +148,17 @@ void EnergyEvaluation::run()
               : "The raw MBX one-body (1B) term is reported here but excluded from the RASPA-MBX total energy.";
     }
 
+    if (system.forceField.computePolarization)
+    {
+      systemOutput["polarizationModel"] = system.forceField.mutualPolarization() ? "Mutual" : "Direct";
+      if (system.forceField.mutualPolarization())
+      {
+        Interactions::Polarization::Statistics pcg;
+        pcg.addLastSolve();
+        systemOutput["mutualPolarization"] = {{"iterations", pcg.iterations},
+                                              {"relativeResidual", pcg.lastRelativeResidual}};
+      }
+    }
     output["systems"].push_back(std::move(systemOutput));
   }
 

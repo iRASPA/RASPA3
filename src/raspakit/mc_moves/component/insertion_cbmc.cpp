@@ -65,7 +65,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveCBMC(Ran
   // Update statistics for successfully constructed molecules
   system.components[selectedComponent].mc_moves_statistics.addConstructed(move, 0);
 
-  ElectrostaticTrial electrostatics;
+  ElectrostaticTrial electrostatics{ElectrostaticTrial::Test::Delayed};
   const auto correction = electrostatics.replace(system, newMolecule, {}, EwaldTiming{system, component, move});
 
   // Compute tail energy difference due to long-range corrections
@@ -140,7 +140,8 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveCBMC(Ran
   double acceptanceProbability = Pacc;
   if (mbxTrial.accept(raspa27_screen(MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc)), random,
                       std::nullopt, newMolecule, growData->energies, classicalEnergyDifference, energyDifference,
-                      acceptanceProbability))
+                      acceptanceProbability) &&
+      electrostatics.secondStage(random, system, energyDifference, &acceptanceProbability))
   {
     // Move accepted; update acceptance statistics
     component.mc_moves_statistics.addAccepted(move, 0);

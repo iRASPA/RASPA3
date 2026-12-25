@@ -62,6 +62,8 @@ export extern const char* const deviceKernelFrameworkSource;
 export extern const char* const deviceKernelBondedSource;
 /// Bond dipoles, compiled with the bonded source for its Ewald parameters and reductions.
 export extern const char* const deviceKernelDipoleSource;
+/// Induced-dipole PCG, compiled after the dipole source with strict arithmetic.
+export extern const char* const deviceKernelMutualPolarizationSource;
 /// Shared split-coordinate arithmetic for the integrator and dipole cutoff tests. Requires strict math.
 export extern const char* const deviceKernelDoubleFloatSource;
 /// The resident velocity-Verlet integrator in double-float arithmetic (resident_kernel_source.cpp); compile with

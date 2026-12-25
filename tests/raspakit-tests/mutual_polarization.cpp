@@ -1,0 +1,202 @@
+#include <gtest/gtest.h>
+
+import std;
+import int3;
+import double3;
+import units;
+import atom;
+import atom_dynamics;
+import pseudo_atom;
+import vdwparameters;
+import forcefield;
+import component;
+import system;
+import simulationbox;
+import running_energy;
+import energy_status;
+import integrators;
+import interactions_mutual_polarization;
+import interactions_polarization_operator;
+import input_reader;
+import mc_moves_move_types;
+import mc_moves_probabilities;
+import mc_cell_list;
+import double3x3;
+
+namespace
+{
+using P = ForceFieldSettings::Polarization;
+namespace Pol = Interactions::Polarization;
+
+ForceField mutualField()
+{
+  ForceField ff({{"Na+", false, 22.99, 1.0, 1.5, 11, false}, {"Cl-", false, 35.45, -1.0, 3.0, 17, false}},
+                {{15.0966, 2.65755}, {142.562, 3.51932}}, ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0,
+                true, false, true);
+  ff.computePolarization = ff.useEwaldGuestPolarization = true;
+  ff.omitInterPolarization = false;
+  ff.automaticEwald = false;
+  ff.EwaldAlpha = 0.30;
+  ff.numberOfWaveVectors = {9, 9, 9};
+  ff.settings.polarization = {P::Model::Mutual, P::Damping::Thole, 0.39, 1.e-12, 100};
+  return ff;
+}
+
+System ions()
+{
+  auto ff = mutualField();
+  const auto na = Component::makeIon(ff, 0, "Na+", 0, 1.0);
+  const auto cl = Component::makeIon(ff, 1, "Cl-", 1, -1.0);
+  const std::vector<std::vector<double3>> positions{{{5, 5, 5}}, {{8.5, 6, 5.2}}};
+  return System(ff, SimulationBox(26, 26, 26), false, 300.0, 1e5, 1.0, {}, {na, cl}, positions, {0, 0}, 5);
+}
+}  // namespace
+
+TEST(MutualPolarization, DenseReference)
+{
+  auto s = ions();
+  auto& ff = s.forceField;
+  // Zero reciprocal modes and a vanishing splitting parameter reduce the
+  // free-space dimer to three independent, analytically invertible 2x2 blocks.
+  ff.numberOfWaveVectors = {0, 0, 0};
+  ff.EwaldAlpha = 1.e-10;
+  auto atoms = s.spanOfMoleculeAtoms();
+  ASSERT_EQ(atoms.size(), 2uz);
+  const double r = 1.7;
+  atoms[1].position = atoms[0].position + double3(r, 0, 0);
+  const std::array field{double3(2, 1, -3), double3(-1, 0, 4)};
+  const double c = Units::CoulombicConversionFactor;
+  for (auto damping : {P::Damping::None, P::Damping::Thole})
+  {
+    ff.settings.polarization.damping = damping;
+    const auto solution = Pol::solve(ff, s.simulationBox, atoms, field);
+    EXPECT_LE(solution.relativeResidual, 1.e-12);
+    EXPECT_GT(solution.iterations, 1uz);
+    const double v = r * r * r;
+    const double t = 0.39 * v / std::sqrt(1.5 * 3.0);
+    const double decay = damping == P::Damping::None ? 0.0 : std::exp(-t);
+    for (std::size_t k = 0; k < 3; ++k)
+    {
+      const double a = 1.0 / 1.5, b = 1.0 / 3.0;
+      const double off = (1.0 - decay - (k == 0 ? 3.0 * (1.0 - (1.0 + t) * decay) : 0.0)) / v;
+      const double det = a * b - off * off;
+      EXPECT_NEAR(c * solution.moments[0][k], (b * field[0][k] - off * field[1][k]) / det, 1.e-10);
+      EXPECT_NEAR(c * solution.moments[1][k], (a * field[1][k] - off * field[0][k]) / det, 1.e-10);
+    }
+  }
+  ff.settings.polarization.maximumIterations = 1;
+  EXPECT_THROW(Pol::solve(ff, s.simulationBox, atoms, field), std::runtime_error);
+  ff.settings.polarization.damping = P::Damping::None;
+  atoms[1].position = atoms[0].position + double3(0.5, 0, 0);
+  const std::array unstable{double3(1, 0, 0), double3(1, 0, 0)};
+  EXPECT_THROW(Pol::solve(ff, s.simulationBox, atoms, unstable), std::runtime_error);
+  for (auto& atom : atoms) atom.scalingCoulomb = 0.0;
+  EXPECT_EQ(Pol::solve(ff, s.simulationBox, atoms, field).energy, 0.0);
+}
+
+TEST(MutualPolarization, EwaldSplitting)
+{
+  auto s = ions();
+  auto& ff = s.forceField;
+  ff.numberOfWaveVectors = {18, 18, 18};
+  ff.reciprocalCutOffSquared = 100.0;
+  ff.reciprocalIntegerCutOffSquared = 3 * 18 * 18;
+  ff.EwaldAlpha = 0.28;
+  s.precomputeTotalGradients();
+  const auto energy = s.runningEnergies.polarization;
+  const auto gradient = s.spanOfMoleculeDynamics()[0].gradient;
+  EXPECT_LT(energy, 0.0);
+  ff.EwaldAlpha = 0.38;
+  s.precomputeTotalGradients();
+  EXPECT_NEAR(energy, s.runningEnergies.polarization, 1.e-7);
+  EXPECT_NEAR((gradient - s.spanOfMoleculeDynamics()[0].gradient).length(), 0.0, 1.e-6);
+}
+
+TEST(MutualPolarization, NVE)
+{
+  auto s = ions();
+  s.precomputeTotalGradients();
+  const auto initial = s.runningEnergies.potentialEnergy();
+  const auto start = s.spanOfMoleculeAtoms()[0].position;
+  double drift{};
+  for (std::size_t step = 0; step < 100; ++step)
+  {
+    const auto e = Integrators::velocityVerlet(
+        s.moleculeData, s.spanOfMoleculeAtoms(), s.spanOfMoleculeDynamics(), s.components, 1.e-4, s.thermostat,
+        s.spanOfFrameworkAtoms(), s.forceField, s.simulationBox, s.eik_x, s.eik_y, s.eik_z, s.eik_xy, s.trialEik,
+        s.fixedFrameworkStoredEik, s.interpolationGrids, s.numberOfMoleculesPerComponent, s.framework,
+        s.spanOfFrameworkDynamics());
+    drift = std::max(drift, std::abs(e.conservedEnergy() - initial));
+    if (step % 10 == 0)
+      EXPECT_NEAR(e.polarization, s.computeMolecularPressure(false).first.polarizationEnergy.energy, 1.e-7);
+  }
+  EXPECT_GT((s.spanOfMoleculeAtoms()[0].position - start).length(), 1.e-5);
+  EXPECT_LT(drift / std::abs(initial), 1.e-6);
+}
+
+TEST(MutualPolarization, DriverValidation)
+{
+  using D = InputReader::SimulationType;
+  auto s = ions();
+  EXPECT_NO_THROW(InputReader::validateElectrostatics(s, D::EnergyEvaluation));
+  EXPECT_NO_THROW(InputReader::validateElectrostatics(s, D::MolecularDynamics));
+  EXPECT_NO_THROW(InputReader::validateElectrostatics(s, D::MolecularDynamicsSpatialDecomposition));
+  auto& moves = s.components.front().mc_moves_probabilities;
+  moves.setProbability(Move::Types::SwapCBMC, 1.0);
+  EXPECT_NO_THROW(InputReader::validateElectrostatics(s, D::MonteCarlo));
+  moves.setProbability(Move::Types::TranslationSmartMC, 1.0);
+  EXPECT_THROW(InputReader::validateElectrostatics(s, D::MonteCarlo), std::runtime_error);
+  moves.setProbability(Move::Types::TranslationSmartMC, 0.0);
+  for (auto driver : {D::MonteCarloTransitionMatrix, D::Minimization, D::DynamicallyCorrectedTST})
+    EXPECT_THROW(InputReader::validateElectrostatics(s, driver), std::runtime_error);
+  auto& ff = s.forceField;
+  ff.settings.polarization.thole = 0.0;
+  EXPECT_THROW(ff.validatePolarization(), std::runtime_error);
+  ff.settings.polarization.damping = P::Damping::None;
+  ff.useEwaldGuestPolarization = false;
+  EXPECT_THROW(ff.validatePolarization(), std::runtime_error);
+}
+
+TEST(MutualPolarization, SparseSitesAndPeriodicCellList)
+{
+  auto s = ions();
+  auto& ff = s.forceField;
+  ff.numberOfWaveVectors = {3, 4, 5};
+  const SimulationBox box(45.0, 46.0, 47.0, 1.36, 1.48, 1.61);
+  std::vector<Atom> atoms;
+  std::vector<double3> x, y;
+  for (std::size_t i = 0; i < 216; ++i)
+  {
+    auto& a = atoms.emplace_back(s.spanOfMoleculeAtoms()[i % 2]);
+    a.moleculeId = static_cast<std::uint32_t>(i);
+    a.position = box.cell * double3(static_cast<double>(i % 6) / 6, static_cast<double>(i / 6 % 6) / 6,
+                                    static_cast<double>(i / 36) / 6);
+    if (i % 4 == 0) a.scalingCoulomb = 0.0;
+    x.emplace_back(1.0, std::sin(static_cast<double>(i)), -1.0);
+    y.emplace_back(std::cos(static_cast<double>(i)), 0.75, 0.5);
+  }
+  Pol::Operator op;
+  op.prepare(ff, box, atoms);
+  ASSERT_TRUE(op.cells.enabled);
+  std::size_t count{};
+  for (auto i : op.active)
+    for (auto j : op.active)
+      if (i < j &&
+          box.applyPeriodicBoundaryConditions(atoms[i].position - atoms[j].position).length() < ff.cutOffCoulomb)
+        ++count;
+  EXPECT_EQ(op.pairs.size(), count);
+  auto ax = y, ay = x;
+  op.apply(x, ax);
+  op.apply(y, ay);
+  double lhs{}, rhs{};
+  for (std::size_t i = 0; i < atoms.size(); ++i)
+  {
+    lhs += double3::dot(x[i], ay[i]);
+    rhs += double3::dot(y[i], ax[i]);
+    if (i % 4 == 0) EXPECT_EQ(ax[i].length_squared(), 0.0);
+  }
+  EXPECT_NEAR(lhs, rhs, 1.e-12 * std::abs(rhs));
+  const auto solution = Pol::solve(ff, box, atoms, x);
+  op.apply(solution.moments, ax);
+  for (auto i : op.active) EXPECT_NEAR((x[i] - ax[i]).length(), 0.0, 1.e-10);
+}

@@ -798,7 +798,8 @@ TEST(MC_DOUBLE_BRIDGING, db_u0_torsions_uniform_and_tails_exchanged)
 TEST(MC_DOUBLE_BRIDGING, bond_dipoles_follow_exchanged_tails_and_reversed_segments)
 {
   for (bool moments : {false, true})
-  for (const auto& [polarize, reciprocal] : {std::pair{false, false}, {true, false}, {true, true}})
+  for (auto [polarize, reciprocal, mutual] : {std::tuple{false, false, false}, {true, false, false},
+                                              {true, true, false}, {true, true, true}})
   {
     if (!moments && !polarize) continue;
     SCOPED_TRACE(moments);
@@ -808,6 +809,11 @@ TEST(MC_DOUBLE_BRIDGING, bond_dipoles_follow_exchanged_tails_and_reversed_segmen
     ff.computePolarization = polarize;
     ff.omitInterPolarization = false;
     ff.useEwaldGuestPolarization = reciprocal;
+    if (mutual)
+    {
+      ff.settings.polarization.model = ForceFieldSettings::Polarization::Model::Mutual;
+      ff.settings.polarization.thole = 0.39;
+    }
     for (auto& type : ff.pseudoAtoms) type.polarizability = 0.4;
     Component chain = makeComponent(ff, "db-dipoles", chainJson(14, "0.0, 100.0, 0.0, 0.0", true));
     // Unequal directed moments distinguish a reversed segment from a permutation of identical charges.

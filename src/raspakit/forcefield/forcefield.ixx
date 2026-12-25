@@ -192,6 +192,13 @@ export struct ForceField
   /// dual cut-off, interpolation grids). No energy kernel reads these; see ForceFieldSettings.
   ForceFieldSettings settings{};
 
+  [[nodiscard]] bool mutualPolarization() const
+  {
+    return settings.polarization.model == ForceFieldSettings::Polarization::Model::Mutual;
+  }
+
+  void validatePolarization() const;
+
   /**
    * \brief Default constructor for the ForceField struct.
    */

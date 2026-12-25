@@ -11,6 +11,7 @@ import archive;
 import graceful_shutdown;
 import system;
 import interactions_ewald;
+import interactions_mutual_polarization;
 import framework;
 import randomnumbers;
 import input_reader;
@@ -575,8 +576,20 @@ MolecularDynamicsSpatialDecomposition::MolecularDynamicsSpatialDecomposition(Inp
 {
 }
 
+static void validateMutualStages(const MolecularDynamicsSpatialDecomposition& md)
+{
+  for (const auto& system : md.systems)
+  {
+    if (!system.forceField.mutualPolarization()) continue;
+    InputReader::validateElectrostatics(system, InputReader::SimulationType::MolecularDynamicsSpatialDecomposition);
+    if (md.numberOfPreInitializationCycles || md.numberOfInitializationCycles)
+      throw std::runtime_error("Mutual polarization requires zero MC initialization cycles. Use MD equilibration instead.");
+  }
+}
+
 void MolecularDynamicsSpatialDecomposition::run()
 {
+  validateMutualStages(*this);
   Interactions::ElectrostaticScratchScope scratchScope;
   switch (simulationStage)
   {
@@ -661,6 +674,7 @@ void MolecularDynamicsSpatialDecomposition::checkpointIfDue(std::size_t cycle)
 
 void MolecularDynamicsSpatialDecomposition::setup()
 {
+  validateMutualStages(*this);
   // (the forces of these systems are those of the classical force field)
   System::requireWithoutMBX(systems, "MolecularDynamicsSpatialDecomposition");
   // as MolecularDynamics::setup: the Monte Carlo steps of the (pre-)initialization pair two systems and address the
@@ -864,6 +878,7 @@ void MolecularDynamicsSpatialDecomposition::tearDown()
 
 void MolecularDynamicsSpatialDecomposition::preInitialize()
 {
+  validateMutualStages(*this);
   std::size_t totalNumberOfMolecules{0uz};
   std::size_t totalNumberOfComponents{0uz};
   std::size_t numberOfStepsPerCycle{0uz};
@@ -942,6 +957,7 @@ void MolecularDynamicsSpatialDecomposition::preInitialize()
 
 void MolecularDynamicsSpatialDecomposition::initialize()
 {
+  validateMutualStages(*this);
   std::size_t totalNumberOfMolecules{0uz};
   std::size_t totalNumberOfComponents{0uz};
   std::size_t numberOfStepsPerCycle{0uz};
@@ -1374,6 +1390,9 @@ void MolecularDynamicsSpatialDecomposition::equilibrate()
 
 void MolecularDynamicsSpatialDecomposition::production()
 {
+  std::vector<Interactions::Polarization::Statistics> statistics;
+  if (outputToFiles && std::ranges::any_of(systems, [](const System& s) { return s.forceField.mutualPolarization(); }))
+    statistics.resize(systems.size());
   std::chrono::steady_clock::time_point t1, t2;
 
   if (simulationStage == SimulationStage::Production)
@@ -1455,6 +1474,11 @@ void MolecularDynamicsSpatialDecomposition::production()
     {
       if (beforeSystemStep) beforeSystemStep(system_id);
       system.runningEnergies = molecularDynamicsStep(system_id);
+      if (!statistics.empty() && system.forceField.mutualPolarization())
+      {
+        const auto [iterations, residual] = engines[system_id].lastMutualSolve();
+        statistics[system_id].add(iterations, residual);
+      }
       ++numberOfSteps;
 
       system.accountConservedEnergy();
@@ -1599,6 +1623,17 @@ void MolecularDynamicsSpatialDecomposition::production()
   for (std::size_t system_id{0}; System& system : systems)
   {
     if (outputToFiles) system.writePropertiesEvolution(system_id, absoluteCurrentCycle, true);
+    if (!statistics.empty() && statistics[system_id].solves)
+    {
+      const auto& pcg = statistics[system_id];
+      std::print(streams[system_id], "Mutual polarization PCG over {} production steps, mean iterations {:.3f}, "
+                                     "maximum {}, final relative residual {:.6e}\n",
+                 pcg.solves, pcg.averageIterations(), pcg.maximumIterations, pcg.lastRelativeResidual);
+      outputJsons[system_id]["mutualPolarization"] = {{"steps", pcg.solves},
+                                                     {"averageIterations", pcg.averageIterations()},
+                                                     {"maximumIterations", pcg.maximumIterations},
+                                                     {"lastRelativeResidual", pcg.lastRelativeResidual}};
+    }
     ++system_id;
   }
   for (std::size_t system_id{0}; system_id < systems.size(); ++system_id) refreshHostState(system_id, true, true);

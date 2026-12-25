@@ -10,23 +10,10 @@ import pseudo_atom;
 import json;
 
 /**
- * \brief The sampling and numerical settings read from the force-field file, as opposed to the force-field
- * parameters themselves.
- *
- * A 'ForceField' is split in two: the parameters that define the Hamiltonian (pseudo-atoms, pair potentials,
- * cut-offs, truncation, charge method and Ewald parameters, external field) live directly in 'ForceField' and
- * are what every energy, gradient and Hessian routine reads; everything that only steers HOW a simulation
- * samples or evaluates that Hamiltonian lives here and is reached through 'ForceField::settings':
- *
- *  - the configurational-bias / recoil-growth sampling parameters (trial counts, Rosenbluth threshold, ring
- *    closure probabilities, the dual cut-off scheme), which the CBMC code copies into its 'GrowthSettings';
- *  - the framework interpolation grids (which pseudo-atoms, spacing or number of points, interpolation
- *    scheme, test points, output);
- *  - the interpolation grid of the external field (whether to use it, its size, output).
- *
- * None of these changes a single pair energy, so the pair kernels never read this struct. The keys are read
- * from the same JSON file as the parameters ('readFromJSON'), serialized with the force field and printed as
- * part of its status.
+ * Sampling, interpolation and polarization options serialized with ForceField.
+ * The force-field file supplies trial counts, grid parameters and Thole damping.
+ * Each system selects its polarization model and solver tolerances.
+ * The unpolarized pair kernels do not read these settings.
  */
 export struct ForceFieldSettings
 {
@@ -45,7 +32,22 @@ export struct ForceFieldSettings
     Triquintic = 27
   };
 
-  std::uint64_t versionNumber{1};  ///< Version number of the settings format.
+  std::uint64_t versionNumber{2};  ///< Version number of the settings format.
+
+  struct Polarization
+  {
+    enum class Model : std::uint8_t { Direct, Mutual };
+    enum class Damping : std::uint8_t { None, Thole };
+
+    Model model{Model::Direct};
+    Damping damping{Damping::Thole};
+    double thole{};  ///< Dimensionless exponential damping parameter from the force field.
+    double tolerance{1e-8};
+    std::size_t maximumIterations{100};
+
+    bool operator==(const Polarization&) const = default;
+  };
+  Polarization polarization{};
 
   // Configurational-bias Monte Carlo sampling parameters. None of these changes the sampled distribution,
   // only the efficiency (and cost) of the sampling.

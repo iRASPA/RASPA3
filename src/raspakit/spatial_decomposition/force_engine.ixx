@@ -155,6 +155,11 @@ export class ForceEngine
   {
     return std::visit([](const auto& engine) { return engine.writeStatus(); }, implementation);
   }
+  auto lastMutualSolve() const
+  {
+    return std::visit([](const auto& engine) { return engine.lastMutualSolve(); }, implementation);
+  }
+
   std::string writeTimings() const
   {
     return std::visit([](const auto& engine) { return engine.writeTimings(); }, implementation);

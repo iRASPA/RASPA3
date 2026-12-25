@@ -2097,6 +2097,60 @@ TEST(MD_PARALLEL_TEMPERING, dipoles_and_direct_polarization_survive_exchanges_an
   }
 }
 
+TEST(INPUT_READER_MD, mutual_polarization_options_and_restart)
+{
+  auto workspace = makeBoxMdWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  auto input = readNVTExample();
+  input["NumberOfInitializationCycles"] = 0;
+  input["Components"][0]["CreateNumberOfMolecules"] = 2;
+  auto& box = input["Systems"][0];
+  box["ChargeMethod"] = "Ewald";
+  box["ComputePolarization"] = true;
+  box["PolarizationModel"] = "Mutual";
+  box["PolarizationTolerance"] = 1.e-10;
+  box["PolarizationMaximumIterations"] = 37;
+  box["PolarizationSolver"] = "PCG";
+  EXPECT_NE(refusalOf(input, "missing_thole", workspace.path()).find("TholeDamping"), std::string::npos);
+  auto ff = nlohmann::json::parse(input_reader_fixtures::kBoxForceFieldJson);
+  ff["TholeDamping"] = 0.39;
+  workspace.write("force_field.json", ff.dump());
+
+  TemporaryInput file(input, "mutual", workspace.path());
+  InputReader reader(file.path().filename().string());
+  const auto& original = reader.systems.front().forceField;
+  ASSERT_TRUE(original.mutualPolarization());
+  EXPECT_TRUE(original.useEwaldGuestPolarization);
+  EXPECT_FALSE(original.omitInterPolarization);
+  EXPECT_EQ(original.settings.polarization.tolerance, 1.e-10);
+  EXPECT_EQ(original.settings.polarization.maximumIterations, 37uz);
+  EXPECT_EQ(original.settings.polarization.thole, 0.39);
+  {
+    std::ofstream out("mutual.bin", std::ios::binary);
+    Archive<std::ofstream> archive(out);
+    archive << original;
+  }
+  {
+    ForceField restored;
+    std::ifstream in("mutual.bin", std::ios::binary);
+    Archive<std::ifstream> archive(in);
+    archive >> restored;
+    EXPECT_EQ(restored.settings.polarization, original.settings.polarization);
+    EXPECT_NO_THROW(restored.validatePolarization());
+  }
+
+  const nlohmann::json invalidOptions{{"PolarizationSolver", "unknown"},     {"PolarizationModel", "Direct"},
+                                      {"PolarizationDamping", "unknown"},    {"PolarizationTolerance", 0.0},
+                                      {"PolarizationMaximumIterations", -1}, {"UseEwaldGuestPolarization", false},
+                                      {"OmitInterPolarization", true}};
+  for (const auto& [key, value] : invalidOptions.items())
+  {
+    auto invalid = input;
+    invalid["Systems"][0][key] = value;
+    EXPECT_FALSE(refusalOf(invalid, "invalid_mutual", workspace.path()).empty()) << key;
+  }
+}
+
 TEST(INPUT_READER_MD, programmatic_polarization_uses_the_same_driver_and_move_rules)
 {
   auto workspace = makeBoxMdWorkspace();

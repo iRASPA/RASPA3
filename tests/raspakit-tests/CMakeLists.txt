@@ -49,6 +49,7 @@ add_executable(unit_tests_raspakit
   electrostatic_potential.cpp
   electrostatic_field.cpp
   electrostatic_polarization.cpp
+  mutual_polarization.cpp
   nist_water_1.cpp
   nist_water_2.cpp
   nist_water_3.cpp

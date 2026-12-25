@@ -1,6 +1,7 @@
 """Reproducible MC timing and energy-drift checks for charge and bond-dipole paths.
 
 Run python3 tests/benchmark_bond_dipoles.py [--exe build/app/raspa3].
+Use --mutual-polarization to measure direct screens, mutual solves and acceptance.
 Use --chain-length 16 for single-bead moves on neutral, alternating-charge chains.
 Use --baseline-exe PATH to alternate builds on the same host and compare production medians.
 Wall times include startup and output.
@@ -31,6 +32,7 @@ class Sample(NamedTuple):
     peak_rss: int | None
     stages: dict | None = None
     move_times: dict | None = None
+    mutual: dict | None = None
 
 
 def walker_sample(directory, elapsed, peak_rss, walkers, threads, cycles, molecules):
@@ -59,7 +61,7 @@ def walker_sample(directory, elapsed, peak_rss, walkers, threads, cycles, molecu
 
 
 def run(exe, molecules, cycles, bonds, polarize, swaps, full_field, chain_length, walkers=None, threads=None,
-        warmup_cycles=8):
+        warmup_cycles=8, mutual=False):
     ff = json.loads((EXAMPLE / "force_field.json").read_text())
     ff.update(CutOffCoulomb=10.0, CutOffVDW=10.0, EwaldPrecision=1.e-9)
     for atom in ff["PseudoAtoms"]:
@@ -105,6 +107,9 @@ def run(exe, molecules, cycles, bonds, polarize, swaps, full_field, chain_length
         box.update(Type="Box", BoxLengths=[length]*3)
     if bonds:
         box.update(OmitInterPolarization=False, UseEwaldGuestPolarization=full_field)
+    if mutual:
+        ff["TholeDamping"] = 0.39
+        box.update(PolarizationModel="Mutual", PolarizationTolerance=1.e-10)
     cfg = dict(SimulationType="MonteCarlo", NumberOfProductionCycles=cycles,
                NumberOfInitializationCycles=warmup_cycles // 2,
                NumberOfEquilibrationCycles=warmup_cycles - warmup_cycles // 2,
@@ -154,7 +159,7 @@ def run(exe, molecules, cycles, bonds, polarize, swaps, full_field, chain_length
         if not all(map(math.isfinite, (actual, expected, difference))) or abs(difference) > 1.e-6:
             raise RuntimeError(f"{key} energy drift {difference} K")
         if key == "polarization/" and not swaps and not expected < 0:
-            raise RuntimeError("The direct polarization test has no field")
+            raise RuntimeError("The polarization test has no field")
         drift[key] = abs(difference)
     stages = None
     if isinstance(swaps, str):
@@ -179,7 +184,13 @@ def run(exe, molecules, cycles, bonds, polarize, swaps, full_field, chain_length
         if any(not math.isfinite(value) or (key != "Overhead" and value < 0)
                for stages in move_times.values() for key, value in stages.items()):
             raise RuntimeError("Invalid move timing")
-    return Sample(elapsed, timings["production"], max(drift.values()), peak_rss, stages, move_times)
+    pcg = output["mutualPolarization"] if mutual else None
+    if mutual:
+        if not (0 <= pcg["accepted"] <= pcg["solves"] <= pcg["screened"]):
+            raise RuntimeError(f"Inconsistent delayed acceptance statistics {pcg}")
+        if not 0 <= pcg["maximumRelativeResidual"] <= box["PolarizationTolerance"]:
+            raise RuntimeError(f"Unconverged mutual solve {pcg}")
+    return Sample(elapsed, timings["production"], max(drift.values()), peak_rss, stages, move_times, pcg)
 
 
 def main():
@@ -191,6 +202,8 @@ def main():
     parser.add_argument("--warmup-cycles", type=int, default=8,
                         help="total initialization and equilibration cycles for ordinary MC (default 8)")
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--mutual-polarization", action="store_true",
+                        help="exercise delayed acceptance with full Ewald and Thole damping")
     parser.add_argument("--fractional", action="store_true", help="time polarized CFCMC and CB/CFCMC swaps only")
     parser.add_argument("--charges-only", action="store_true",
                         help="time charge-only CO2 in a box and with direct polarization by a charged MFI framework")
@@ -205,6 +218,8 @@ def main():
     parser.add_argument("--reciprocal-only", action="store_true",
                         help="time only direct polarization with Ewald at fixed population")
     args = parser.parse_args()
+    if args.mutual_polarization and (args.fractional or args.walkers):
+        parser.error("Mutual polarization requires ordinary integer-molecule Monte Carlo")
     if args.warmup_cycles < 0 or (args.walkers and args.warmup_cycles != 8):
         parser.error("--warmup-cycles must be nonnegative and applies only to ordinary MC")
     if args.threads is not None and (not args.walkers or args.threads < 1):
@@ -218,7 +233,7 @@ def main():
     if args.fractional and (args.chain_length or args.scaling):
         parser.error("--fractional requires a single population of rigid guests")
     if args.charges_only and (args.chain_length or args.fractional or args.ewald_guest):
-        parser.error("--charges-only requires rigid guests and direct polarization by the framework alone")
+        parser.error("--charges-only requires rigid guests and cannot be combined with --fractional or --ewald-guest")
     if args.chain_length and (args.chain_length < 4 or args.chain_length % 2):
         parser.error("--chain-length must be even and at least 4")
     for population in args.scaling or [args.molecules]:
@@ -246,6 +261,10 @@ def benchmark(args, population, walkers):
         cases = [("charge", False, False, False, False), ("charge_host_direct_polarization", False, True, False, False)]
     if walkers or args.reciprocal_only:
         cases = [("walkers" if walkers else "ewald_direct_polarization", True, True, False, True)]
+    if args.mutual_polarization:
+        cases = [("mutual_polarization", not args.charges_only, True, False, True)]
+        if not args.reciprocal_only:
+            cases.append(("mutual_polarization_swaps", not args.charges_only, True, True, True))
     for name, bonds, polarize, swaps, full_field in cases:
         if args.scaling and not args.charges_only and (swaps or not bonds):
             continue
@@ -258,7 +277,7 @@ def benchmark(args, population, walkers):
         for _ in range(args.repeats):
             for exe, samples in builds:
                 samples.append(run(exe.resolve(), population, args.cycles, bonds, polarize, swaps,
-                                   full_field, args.chain_length, walkers, threads, args.warmup_cycles))
+                                   full_field, args.chain_length, walkers, threads, args.warmup_cycles, args.mutual_polarization))
             builds.reverse()
         production = statistics.median(row.production for row in runs)
         result = dict(case=name, initial_molecules=population, cycles=args.cycles, repeats=args.repeats,
@@ -276,6 +295,8 @@ def benchmark(args, population, walkers):
                 result[prefix + "move_seconds"] = {
                     move: {key: statistics.median(row.move_times[move][key] for row in samples) for key in stages}
                     for move, stages in samples[0].move_times.items()}
+        if runs[0].mutual:
+            result["mutual_polarization"] = [row.mutual for row in runs]
         if runs[0].stages:
             result["fractional_stages"] = {
                 stage: {key: statistics.median(row.stages[stage][key] for row in runs) for key in values}

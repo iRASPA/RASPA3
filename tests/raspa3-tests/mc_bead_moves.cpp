@@ -552,7 +552,7 @@ TEST(BondDipoles, PolarizedInternalMoves)
                             std::pair{Move::Types::PivotCBMC, &MC_Moves::pivotCBMCMove},
                             std::pair{Move::Types::ConcertedRotation, &MC_Moves::concertedRotationMove}};
   for (bool moments : {false, true})
-  for (bool reciprocal : {false, true})
+  for (auto [reciprocal, mutual] : {std::pair{false, false}, {true, false}, {true, true}})
     for (const auto& [move, attempt] : moves)
     {
       SCOPED_TRACE(Move::moveNames[std::to_underlying(move)]);
@@ -564,6 +564,11 @@ TEST(BondDipoles, PolarizedInternalMoves)
       ff.computePolarization = true;
       ff.omitInterPolarization = false;
       ff.useEwaldGuestPolarization = reciprocal;
+      if (mutual)
+      {
+        ff.settings.polarization.model = ForceFieldSettings::Polarization::Model::Mutual;
+        ff.settings.polarization.thole = 0.39;
+      }
       for (auto& type : ff.pseudoAtoms) type.polarizability = 0.8;
       const bool displacement = move == Move::Types::BeadDisplacement;
       auto chain =

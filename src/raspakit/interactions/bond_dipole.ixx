@@ -1,10 +1,9 @@
 module;
 
-#include "bond_dipole_pair.inc"
-
 export module interactions_bond_dipole;
 
 import std;
+import interactions_dipole_tensor;
 import bond_dipole_definition;
 import atom;
 import atom_dynamics;
@@ -12,7 +11,6 @@ import component;
 import double3;
 import double3x3;
 import forcefield;
-import interactions_polarization_energy;
 import framework;
 import simulationbox;
 import units;
@@ -86,7 +84,13 @@ inline void append(std::vector<Site>& sites, std::span<const Component> componen
   }
 }
 
-RASPA_DIPOLE_PAIRS(inline, double, double3, double3::dot)
+using DipoleTensor::chargeDipole;
+using DipoleTensor::chargeGradient;
+using DipoleTensor::dipoleDipole;
+using DipoleTensor::dipolePairGradient;
+using DipoleTensor::dipoleTransverse;
+using DipoleTensor::momentField;
+using DipoleTensor::radial;
 
 // For the molecular virial only translations of the midpoint enter. The moment is held fixed
 // and its orientation torque cancels against the intramolecular part of the virial.
@@ -229,97 +233,6 @@ inline void corrections(RunningEnergy& energy, const ForceField& ff, std::span<c
     if (status) status->componentEnergy(id, id).CoulombicFourier += EnergyDuDlambda(self + exclusion, 0.0);
     first += local.size();
     start += molecule.size();
-  }
-}
-
-// f[n] = (1/r d/dr)^n C erfc(alpha r)/r, or -C erf(alpha r)/r for exclusions.
-// Expand the latter at small r, including coincident charge and dipole centers.
-inline std::array<double, 5> radial(double alpha, double rr, bool exclusion)
-{
-  const double c = Units::CoulombicConversionFactor;
-  const double aa = alpha * alpha, x2 = aa * rr;
-  double z = 2.0 * c * alpha * std::numbers::inv_sqrtpi;
-  std::array<double, 5> f{};
-  if (exclusion && x2 < 1.0)
-  {
-    double term = -z;
-    for (int j = 0; j <= 18; ++j)
-    {
-      double value = term;
-      for (int i = 0; i <= 4; ++i)
-      {
-        f[static_cast<std::size_t>(i)] += value / (2 * (i + j) + 1);
-        value *= -2.0 * aa;
-      }
-      term *= -x2 / (j + 1);
-    }
-  }
-  else
-  {
-    const double r = std::sqrt(rr);
-    f[0] = c * (exclusion ? -std::erf(alpha * r) : std::erfc(alpha * r)) / r;
-    z *= std::exp(-x2);
-    for (int i = 1; i <= 4; ++i)
-    {
-      const auto n = static_cast<std::size_t>(i);
-      f[n] = (-(2 * i - 1) * f[n - 1] - z) / rr;
-      z *= -2.0 * aa;
-    }
-  }
-  return f;
-}
-
-// Remove the smooth primary-cell field of the probe's molecule, retaining periodic images.
-// All endpoints are unwrapped. The series in radial also covers probes at a bond midpoint.
-// With dynamics present the field is complete and we differentiate at fixed induced moments.
-inline void directPolarizationExclusions(const ForceField& ff, std::span<const Component> components,
-                                         std::span<const Atom> atoms, std::span<double3> field,
-                                         std::optional<double> sourceScale = {}, std::span<AtomDynamics> dynamics = {})
-{
-  for (std::size_t first = 0; first < atoms.size();)
-  {
-    const auto& component = components[atoms[first].componentId];
-    const auto end = first + component.definedAtoms.size();
-    const double scale = sourceScale.value_or(atoms[first].scalingCoulomb);
-    if (scale != 0.0)
-    {
-      for (std::size_t i = first; i < end; ++i)
-      {
-        const auto& probe = atoms[i];
-        const double3 mu = dynamics.empty() ? double3{} : scaledPolarizability(ff, probe) * field[i];
-        for (std::size_t j = first; j < end; ++j)
-        {
-          if (j == i || atoms[j].charge == 0.0) continue;
-          const auto r = probe.position - atoms[j].position;
-          const auto f = radial(ff.EwaldAlpha, r.length_squared(), true);
-          const double q = scale * atoms[j].charge;
-          if (dynamics.empty())
-            field[i] -= q * f[1] * r;
-          else
-          {
-            const auto g = -chargeGradient(f[1], f[2], q, mu, r);
-            dynamics[i].gradient += g;
-            dynamics[j].gradient -= g;
-          }
-        }
-        for (const auto& bond : component.bondDipoles)
-        {
-          const auto d = site(atoms, first, bond);
-          const auto r = probe.position - d.position;
-          const auto f = radial(ff.EwaldAlpha, r.length_squared(), true);
-          if (dynamics.empty())
-            field[i] += scale * momentField(f[1], f[2], d.moment, r);
-          else
-          {
-            const auto g = scale * pairGradient(f[1], f[2], f[3], Site{probe.position, mu, i, i}, d, r, {}, {});
-            dynamics[i].gradient += g;
-            addCenterGradient(dynamics, d, -g);
-            addMomentGradient(atoms, dynamics, d, chargeGradient(f[1], f[2], scale, mu, r));
-          }
-        }
-      }
-    }
-    first = end;
   }
 }
 
@@ -522,141 +435,19 @@ struct MolecularVirial
 // driver resets the whole set on exit, including a run that throws.
 struct RealScratch
 {
-  struct Pair
-  {
-    double3 r;
-    double f1, f2, f3;
-    std::size_t index;
-    const Site* bond;
-    bool fixed;
-  };
-  std::vector<Pair> pairs;
   std::vector<Site> mobile, sites, trialSites, others;
   std::vector<AtomDynamics> selectedDynamics;
   std::vector<std::size_t> first, next, slots;
-  std::vector<Atom> centers, probes, movedCharges;
+  std::vector<Atom> probes, movedCharges;
   std::vector<std::uint8_t> replaced;
   std::vector<double3> incoming, reciprocal, exchangeDelta;
-  MCCellList guestGrid, hostGrid, guests, hosts;
+  MCCellList guests, hosts;
 };
 
 inline RealScratch& realScratch()
 {
   static thread_local RealScratch buffers;
   return buffers;
-}
-
-// With m = alpha E held fixed, the differential of -alpha E.E/2 is -m.dE.
-// Cache the radial factors only for the current field point. The reciprocal
-// field and its Jacobian were gathered alongside the permanent forces.
-inline double directPolarizationGradient(const ForceField& ff, const SimulationBox& box, std::span<const Atom> atoms,
-                                         std::span<AtomDynamics> dynamics, std::span<const Atom> host,
-                                         std::span<const Site> bonds, std::span<const Site> fixed,
-                                         std::span<double3> field, std::span<const double3x3> jacobian,
-                                         MolecularVirial* virial = nullptr, std::span<AtomDynamics> hostDynamics = {},
-                                         std::size_t fixedCount = 0)
-{
-  // Rebuild at the current centers every time. Keep only the storage across calls.
-  // Never query a previous grid if this system is small or the cell has changed.
-  struct Sources
-  {
-    std::span<const Atom> atoms;
-    std::span<const Site> sites;
-    MCCellList& grid;
-    void index(const SimulationBox& box, double cutoff)
-    {
-      if (atoms.size() + sites.size() < 128 || !MCCellList::wouldBeEnabled(box, cutoff))
-      {
-        if (grid.valid) grid.invalidate();
-        return;
-      }
-      if (sites.empty()) return grid.build(atoms, box, cutoff);
-      auto& centers = realScratch().centers;
-      centers.clear();
-      centers.reserve(atoms.size() + sites.size());
-      centers.append_range(atoms);
-      for (const auto& d : sites)
-      {
-        centers.push_back(atoms[d.a]);
-        centers.back().position = d.position;
-      }
-      grid.build(centers, box, cutoff);
-    }
-  };
-  const bool inter = !ff.omitInterInteractions && !ff.omitInterPolarization;
-  auto& scratch = realScratch();
-  Sources guests{atoms, bonds, scratch.guestGrid}, framework{host, fixed, scratch.hostGrid};
-  if (inter) guests.index(box, ff.cutOffCoulomb);
-  framework.index(box, ff.cutOffCoulomb);
-  auto& pairs = realScratch().pairs;
-  double energy{};
-  for (std::size_t a = 0; a < atoms.size(); ++a)
-  {
-    const auto& atom = atoms[a];
-    const double alpha = Interactions::scaledPolarizability(ff, atom);
-    if (alpha == 0.0) continue;
-    pairs.clear();
-    const auto gather = [&](const Sources& sources, bool rigid)
-    {
-      const auto add = [&](std::size_t index, const double3* image)
-      {
-        const auto* d = index < sources.atoms.size() ? nullptr : &sources.sites[index - sources.atoms.size()];
-        const auto i = d ? d->a : index;
-        const auto& source = sources.atoms[i];
-        if (!rigid && source.componentId == atom.componentId && source.moleculeId == atom.moleculeId) return;
-        const double scale = d ? d->scaling : source.scalingCoulomb * source.charge;
-        if (scale == 0.0) return;
-        const double3 r = image ? atom.position - *image
-                                : box.applyPeriodicBoundaryConditions(atom.position - (d ? d->position : source.position));
-        if (r.length_squared() >= ff.cutOffCoulomb * ff.cutOffCoulomb) return;
-        const auto f = Potentials::potentialCoulomb<3>(ff, 1.0, 1.0, r.length(), 1.0, 1.0);
-        const auto& p = pairs.emplace_back(r, scale * f.firstDerivativeFactor, scale * f.secondDerivativeFactor,
-                                           scale * f.thirdDerivativeFactor, i, d, rigid);
-        field[a] += d ? momentField(p.f1, p.f2, d->moment, r) : -p.f1 * r;
-      };
-      if (sources.grid.enabled && sources.grid.valid)
-        sources.grid.forEachRecordWithin(box, atom.position, ff.cutOffCoulomb,
-                                         [&](const auto& entry, const auto& image) { add(entry.atomIndex, &image); });
-      else
-        for (std::size_t i = 0; i < sources.atoms.size() + sources.sites.size(); ++i) add(i, nullptr);
-    };
-    gather(framework, true);
-    if (inter) gather(guests, false);
-    const double3 m = alpha * field[a];
-    energy -= 0.5 * double3::dot(m, field[a]);
-    if (!jacobian.empty()) dynamics[a].gradient -= jacobian[a] * m;
-    for (const auto& p : pairs)
-    {
-      const double3 g = p.bond ? pairGradient(p.f1, p.f2, p.f3, Site{atom.position, m, a, a}, *p.bond, p.r, {}, {})
-                               : momentField(p.f1, p.f2, m, p.r);
-      dynamics[a].gradient += g;
-      if (p.fixed)
-      {
-        if (!hostDynamics.empty())
-        {
-          if (p.bond)
-            hostGradient(host, hostDynamics, *p.bond, -g, chargeGradient(p.f1, p.f2, 1.0, m, p.r), fixedCount);
-          else if (p.index >= fixedCount)
-            hostDynamics[p.index].gradient -= g;
-        }
-        continue;
-      }
-      if (virial)
-      {
-        const auto center = p.bond ? p.bond->position : atoms[p.index].position;
-        const auto arm = p.r - (atom.position - virial->com[a]) + (center - virial->com[p.index]);
-        accumulateStrainDerivative(virial->strain, arm, g);
-      }
-      if (p.bond)
-      {
-        addCenterGradient(dynamics, *p.bond, -g);
-        addMomentGradient(atoms, dynamics, *p.bond, chargeGradient(p.f1, p.f2, 1.0, m, p.r));
-      }
-      else
-        dynamics[p.index].gradient -= g;
-    }
-  }
-  return energy;
 }
 
 // The MC energy and field require only f1 and f2. Interpolate the smooth

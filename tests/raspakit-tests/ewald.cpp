@@ -24,6 +24,7 @@ import interactions_framework_molecule;
 import interactions_ewald;
 import ewald_structure_factor;
 import interactions_bond_dipole;
+import interactions_direct_polarization;
 import potential_pair_coulomb;
 import interactions_polarization;
 import mc_cell_list;
@@ -1053,6 +1054,7 @@ TEST(BondDipoles, StationaryMomentStillCorrectsMovingIntramolecularCharge)
 
 TEST(BondDipoles, PolarizationShearUsesTheOrderedDeformation)
 {
+  for (bool mutual : {false, true})
   for (auto [moments, massless] : {std::pair{false, false}, {true, false}, {false, true}})
   {
     SCOPED_TRACE(moments);
@@ -1061,6 +1063,12 @@ TEST(BondDipoles, PolarizationShearUsesTheOrderedDeformation)
     s.forceField.omitInterPolarization = false;
     s.forceField.useEwaldGuestPolarization = true;
     s.forceField.computePolarization = true;
+    if (mutual)
+    {
+      s.forceField.settings.polarization.model = ForceFieldSettings::Polarization::Model::Mutual;
+      s.forceField.settings.polarization.thole = 0.1;
+      s.forceField.settings.polarization.tolerance = 1.e-12;
+    }
     for (auto& type : s.forceField.pseudoAtoms)
     {
       type.polarizability = 1.2;
@@ -1285,11 +1293,12 @@ TEST(BondDipoles, EwaldGuestFieldMatchesUnitChargeForce)
 
 TEST(BondDipoles, PolarizationEndpointGradients)
 {
+  for (bool mutual : {false, true})
   for (bool moments : {false, true})
   for (bool charged : {false, true})
   for (bool fullField : {false, true})
   {
-    if (!charged && !moments) continue;
+    if ((!charged && !moments) || (mutual && !fullField)) continue;
     auto s = dipolarSystem(charged, moments);
     if (moments)
     {
@@ -1297,6 +1306,12 @@ TEST(BondDipoles, PolarizationEndpointGradients)
       s.components[0].bondDipoles.push_back({1, 2, 0.08});
     }
     s.forceField.computePolarization = true;
+    if (mutual)
+    {
+      s.forceField.settings.polarization.model = ForceFieldSettings::Polarization::Model::Mutual;
+      s.forceField.settings.polarization.thole = 0.1;
+      s.forceField.settings.polarization.tolerance = 1.e-12;
+    }
     s.forceField.useEwaldGuestPolarization = fullField;
     s.forceField.omitInterPolarization = false;
     for (auto& type : s.forceField.pseudoAtoms) type.polarizability = 1.2;
@@ -1631,7 +1646,7 @@ TEST(BondDipoles, DynamicsCellListMatchesDirectSum)
     std::vector<double3> field(source.size());
     sites.clear();
     BD::append(sites, s.components, source);
-    return BD::directPolarizationGradient(s.forceField, box, source, dynamics, {}, sites, {}, field, {});
+    return Interactions::Polarization::permanentGradient(s.forceField, box, source, dynamics, {}, sites, {}, field, {});
   };
   const auto smallEnergy = directPolarization(small);
   const auto largeEnergy = directPolarization(atoms);
@@ -2039,13 +2054,20 @@ TEST(BondDipoles, MobileFrameworkEndpointForces)
 {
   for (bool mixed : {false, true})
   for (auto [hostDipoles, guestDipoles] : {std::pair{true, true}, {false, true}, {false, false}})
-  for (auto [polarize, fullField] : {std::pair{false, false}, {true, false}, {true, true}})
+  for (auto [polarize, fullField, mutual] : {std::tuple{false, false, false}, {true, false, false},
+                                              {true, true, false}, {true, true, true}})
   {
     SCOPED_TRACE(testing::Message() << "mixed=" << mixed << " hostDipoles=" << hostDipoles
                                     << " polarize=" << polarize << " fullField=" << fullField);
     auto ff = ForceField::makeZeoliteForceField(10.0, true, false, true);
     ff.useEwaldRealSpaceTable = false;
     ff.computePolarization = polarize;
+    if (mutual)
+    {
+      ff.settings.polarization.model = ForceFieldSettings::Polarization::Model::Mutual;
+      ff.settings.polarization.thole = 0.39;
+      ff.settings.polarization.tolerance = 1.e-12;
+    }
     ff.useEwaldGuestPolarization = fullField;
     ff.omitInterPolarization = false;
     for (auto& type : ff.pseudoAtoms) type.polarizability = 1.2;

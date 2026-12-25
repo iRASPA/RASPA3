@@ -3697,10 +3697,10 @@ system. `"ChargeMethod"` is set per system.
     for testing only.
 
 -   `"ComputePolarization" : boolean`\
-    Enable [direct polarization](potentials/polarization.md). Each guest
-    site responds to the field of the enabled permanent charges and bond
-    dipoles. Induced dipoles do not polarize one another.
-    The energy is $-\tfrac12\sum_i\alpha_i|\mathbf E_i^{\mathrm{perm}}|^2$.
+    Enable [classical polarization](potentials/polarization.md). In the
+    default direct model, each guest site responds once to the enabled
+    permanent charges and bond dipoles. The energy is
+    $-\tfrac12\sum_i\alpha_i|\mathbf E_i^{\mathrm{perm}}|^2$.
 
     Direct polarization requires the electric field at the guest sites.
     RASPA therefore skips the framework energy interpolation grids
@@ -3708,21 +3708,49 @@ system. `"ChargeMethod"` is set per system.
     each responding pseudo-atom in the force field. Neutral sites can
     also respond to the field. Permanent
     bond dipoles are optional. Molecular dynamics with polarization
-    requires full Ewald electrostatics. In a box without a framework,
-    enable guest sources using one of the two options below.
+    requires full Ewald electrostatics.
+
+-   `"PolarizationModel" : string`\
+    Choose `"Direct"` (default) or `"Mutual"`. Mutual polarization requires
+    `ComputePolarization`, full Ewald, intermolecular interactions and the
+    full guest field. It sets `OmitInterPolarization` to `false` and
+    `UseEwaldGuestPolarization` to `true` when omitted. Use `EnergyEvaluation`
+    for single configurations or `MonteCarlo` for
+    [delayed acceptance](potentials/polarization.md#monte-carlo).
+    For fixed-composition dynamics use CPU
+    `MolecularDynamics` or resident `MolecularDynamicsSpatialDecomposition`
+    with Metal, OpenCL or CUDA and zero MC initialization cycles.
+    See [mutual polarization](potentials/polarization.md#mutual-polarization).
+
+-   `"PolarizationDamping" : string`\
+    Mutual only. The default `"Thole"` requires a positive dimensionless
+    `TholeDamping` parameter in `force_field.json`. Use `"None"` to disable
+    damping of induced pairs.
+
+-   `"PolarizationSolver" : string`\
+    Mutual only. `"PCG"` selects preconditioned conjugate gradients and
+    is the only supported solver.
+
+-   `"PolarizationTolerance" : real`\
+    Mutual only. Relative preconditioned residual tolerance in (0, 1),
+    default `1e-8`.
+
+-   `"PolarizationMaximumIterations" : integer`\
+    Mutual only. Positive limit on PCG iterations per solve, default
+    `100`. The simulation stops if convergence fails.
 
 -   `"OmitInterPolarization" : boolean`\
-    Default `true`. With `"ComputePolarization": true`, the default uses only
+    For direct polarization the default is `true`, which uses only
     the framework field, including its reciprocal contribution for Ewald.
     Set this option to `false` to include the real-space field from other
     guest molecules.
 
 -   `"UseEwaldGuestPolarization" : boolean`\
-    Default `false`. Set to `true` with `"ComputePolarization": true` to
+    For direct polarization the default is `false`. Set to `true` to
     include both real and reciprocal fields from permanent guest charges
     and bond dipoles. The field excludes sources on the same molecule
-    in the home cell and retains their periodic images. Induced moments
-    do not act as sources. This option enables guest polarization by
+    in the home cell and retains their periodic images. In the direct
+    model, induced moments do not act as sources. This option enables guest polarization by
     default and conflicts with an explicit `"OmitInterPolarization": true`.
     It requires full Ewald electrostatics and intermolecular interactions.
     Spatially decomposed dynamics supports this option for fully coupled

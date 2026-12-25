@@ -70,7 +70,7 @@ export class DeviceMesh
   PPPM::Dipole dipoleGradient(std::size_t i) const;
   /// Device-built sites go directly into the spread kernel. Their gradients stay on the device.
   void setDeviceDipoles(std::size_t count, bool ewaldGuestPolarization = false, bool frameworkOnly = false,
-                        std::uint32_t guestBonds = 0);
+                        std::uint32_t guestBonds = 0, bool mutual = false);
   struct GuestRange
   {
     std::uint32_t firstAtom{}, atoms{}, firstBond{}, bonds{};
@@ -103,8 +103,10 @@ export class DeviceMesh
   /// Store gradient and curvature at guest atoms for the direct polarization and charge forces.
   void interpolateProbes(DeviceBuffer sites, DeviceBuffer gradients, DeviceBuffer position, DeviceBuffer force,
                          DeviceBuffer slots, std::uint32_t guests, std::uint32_t atoms);
+  void enqueueMutualField(DeviceBuffer sites, DeviceBuffer gradients, std::uint32_t count);
   void enqueueReaction(DeviceBuffer position, DeviceBuffer force, DeviceBuffer probes, std::uint32_t count,
-                       std::uint32_t atoms, DeviceDipoleProfile* profile = nullptr, DeviceBuffer slots = {});
+                       std::uint32_t atoms, DeviceDipoleProfile* profile = nullptr, DeviceBuffer slots = {},
+                       DeviceBuffer mutualGradients = {});
   DeviceBuffer dipoleSites() const { return dipoleBuffer.get(); }
   DeviceBuffer dipoleForces() const { return dipoleGradientBuffer.get(); }
 
@@ -187,7 +189,7 @@ export class DeviceMesh
   std::vector<std::size_t> inducedTargets{};
   std::size_t permanentTransforms{}, guestTransforms{};
   DeviceBufferOwner guestWeights{}, guestSlices{}, guestTiles{}, productBuffer{}, reducedProducts{};
-  bool weightsReady{};
+  bool weightsReady{}, cacheMutualWeights{};
   std::size_t productStride{};
   std::vector<float> guestProducts{};
   std::uint32_t fixedFirst{}, fixedCount{}, fixedBonds{};
@@ -226,7 +228,7 @@ export class DeviceMesh
   void enqueueSpread(DeviceBuffer position, DeviceBuffer slots = {}, bool fixed = false);
   void spreadMoments(DeviceBuffer sites, std::uint32_t end, std::uint32_t first = 0, std::uint32_t axis = 0);
   void enqueueForwardTransforms(DeviceBuffer output, std::uint32_t batch = 1, std::uint32_t offset = 0);
-  enum class InfluencePass { Permanent, Fixed, FrameworkField, Reaction };
+  enum class InfluencePass { Permanent, Fixed, FrameworkField, Reaction, MutualField, MutualReaction };
   void enqueueSolve(InfluencePass pass, DeviceDipoleProfile& profile);
   void enqueueInfluence(InfluencePass pass);
   void enqueueBackwardTransforms();

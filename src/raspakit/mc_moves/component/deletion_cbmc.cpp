@@ -63,7 +63,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveCBMC(Rand
     });
     if (!retraceData) return {std::nullopt, double3(0.0, 1.0, 0.0)};
 
-    ElectrostaticTrial electrostatics;
+    ElectrostaticTrial electrostatics{ElectrostaticTrial::Test::Delayed};
     const auto correction = electrostatics.replace(system, {}, molecule, EwaldTiming{system, component, move});
 
     // Compute the tail energy difference due to the deletion
@@ -131,7 +131,8 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveCBMC(Rand
     double acceptanceProbability = Pacc;
     if (mbxTrial.accept(raspa27_screen(MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc)),
                         random, selectedMolecule, {}, -retraceData->energies, classicalEnergyDifference,
-                        energyDifference, acceptanceProbability))
+                        energyDifference, acceptanceProbability) &&
+        electrostatics.secondStage(random, system, energyDifference, &acceptanceProbability))
     {
       component.mc_moves_statistics.addAccepted(move, 1);
 

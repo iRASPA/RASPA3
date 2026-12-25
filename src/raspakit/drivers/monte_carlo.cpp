@@ -138,6 +138,10 @@ void MonteCarlo::run()
   mbxRunCounters = {.active = runWindow.active()};
   mbxRunTotalPerformance = nullptr;
   const bool resumedRun = simulationStage != SimulationStage::Uninitialized;
+  if (resumedRun)
+    for (const System& system : systems)
+      if (system.forceField.mutualPolarization())
+        InputReader::validateElectrostatics(system, InputReader::SimulationType::MonteCarlo);
   const auto runStart = std::chrono::steady_clock::now();
   validateMBXMonteCarloRun(systems, mbxBlockClock);
   switch (simulationStage)
@@ -1118,6 +1122,7 @@ void MonteCarlo::production(std::function<void()> call_back_function, std::size_
   std::chrono::steady_clock::time_point t1, t2;
 
   requireOpenedOutput(outputToFiles, streams.size(), systems.size());
+  for (auto& system : systems) system.mutualMC = {};
   if (simulationStage == SimulationStage::Production) goto continueProductionStage;
   simulationStage = SimulationStage::Production;
   inductionFraction.startProduction();
@@ -1452,6 +1457,18 @@ void MonteCarlo::output()
     // json statistics
     reportMBXBlocks(outputJsons[system_id]["output"], system, mbxBlockClock, inductionFraction, numberOfSteps,
                     printEvery);
+    if (system.forceField.mutualPolarization())
+    {
+      const auto& mc = system.mutualMC;
+      const double mean = mc.solves ? static_cast<double>(mc.iterations) / static_cast<double>(mc.solves) : 0.0;
+      std::print(stream, "Mutual polarization in this production segment: {} screened, {} PCG solves, {} accepted, "
+                         "{:.3f} mean iterations, {} maximum, {:.6e} maximum relative residual\n",
+                 mc.screens, mc.solves, mc.accepted, mean, mc.maximumIterations, mc.maximumRelativeResidual);
+      outputJsons[system_id]["output"]["mutualPolarization"] = {
+          {"screened", mc.screens}, {"solves", mc.solves}, {"accepted", mc.accepted},
+          {"averageIterations", mean}, {"maximumIterations", mc.maximumIterations},
+          {"maximumRelativeResidual", mc.maximumRelativeResidual}};
+    }
     outputJsons[system_id]["output"]["runningEnergies"] = system.runningEnergies.jsonMC();
     outputJsons[system_id]["output"]["recomputedEnergies"] = recomputedEnergies.jsonMC();
     outputJsons[system_id]["output"]["drift"] = drift.jsonMC();

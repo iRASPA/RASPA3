@@ -953,6 +953,13 @@ ForceField::ForceField(std::string filePath)
   if (!cutOffMoleculeVDWAutomatic) smallestExplicitCutOff = std::min(smallestExplicitCutOff, cutOffMoleculeVDW);
   if (!cutOffCoulombAutomatic) smallestExplicitCutOff = std::min(smallestExplicitCutOff, cutOffCoulomb);
   settings.readFromJSON(parsed_data, pseudoAtoms, smallestExplicitCutOff);
+  if (parsed_data.contains("TholeDamping"))
+  {
+    const auto& value = parsed_data["TholeDamping"];
+    if (!value.is_number() || !isFiniteValue(value.get<double>()) || !(value.get<double>() > 0.0))
+      throw std::runtime_error("TholeDamping must be a positive finite number");
+    settings.polarization.thole = value.get<double>();
+  }
 
   // A field read from file exists only as the interpolation grid; the energy routines have no analytic fallback
   if (potentialEnergySurfaceType == PotentialEnergySurfaceType::GridFile && !settings.useExternalFieldGrid)
@@ -1420,6 +1427,19 @@ std::string ForceField::printForceFieldStatus() const
   std::print(stream, "Overlap-criteria VDW:          {: .6e} [{}]\n\n", energyOverlapCriteria * Units::EnergyToKelvin,
              Units::displayedUnitOfEnergyString);
 
+  if (computePolarization)
+  {
+    std::print(stream, "Polarization model: {}\n", mutualPolarization() ? "Mutual" : "Direct");
+    if (mutualPolarization())
+    {
+      const auto& p = settings.polarization;
+      std::print(stream, "PCG tolerance: {:.6e}, maximum iterations: {}\n", p.tolerance, p.maximumIterations);
+      if (p.damping == ForceFieldSettings::Polarization::Damping::Thole)
+        std::print(stream, "Thole damping: {}\n", p.thole);
+      else
+        std::print(stream, "Polarization damping: none\n");
+    }
+  }
   std::print(stream, "{}", settings.printSamplingStatus());
 
   switch(mixingRule)
@@ -1599,6 +1619,17 @@ nlohmann::json ForceField::jsonForceFieldStatus() const
     }
   }
   status["interactions"] = interactions;
+  if (computePolarization) status["polarizationModel"] = mutualPolarization() ? "Mutual" : "Direct";
+  if (mutualPolarization())
+  {
+    const auto& p = settings.polarization;
+    const bool thole = p.damping == ForceFieldSettings::Polarization::Damping::Thole;
+    status["polarizationSolver"] = "PCG";
+    status["polarizationTolerance"] = p.tolerance;
+    status["polarizationMaximumIterations"] = p.maximumIterations;
+    status["polarizationDamping"] = thole ? "Thole" : "None";
+    if (thole) status["tholeDamping"] = p.thole;
+  }
   if (automaticEwald)
   {
     status["Ewald"]["precision"] = EwaldPrecision;
@@ -1990,6 +2021,24 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ForceField& 
   return archive;
 }
 
+void ForceField::validatePolarization() const
+{
+  using P = ForceFieldSettings::Polarization;
+  const auto& p = settings.polarization;
+  if (p.model == P::Model::Direct) return;
+  if (!mutualPolarization() || !computePolarization || !usesEwaldFourier() || !useEwaldGuestPolarization ||
+      omitInterPolarization || omitInterInteractions)
+    throw std::runtime_error("Mutual polarization requires ComputePolarization, full Ewald and the full guest field");
+  if (p.damping != P::Damping::None &&
+      (p.damping != P::Damping::Thole || !isFiniteValue(p.thole) || !(p.thole > 0.0)))
+    throw std::runtime_error("Mutual polarization with Thole damping requires positive TholeDamping in the force field");
+  if (!isFiniteValue(p.tolerance) || !(p.tolerance > 0.0 && p.tolerance < 1.0) || !p.maximumIterations)
+    throw std::runtime_error("PolarizationTolerance must be in (0,1) and PolarizationMaximumIterations must be positive");
+  for (const auto& a : pseudoAtoms)
+    if (!isFiniteValue(a.polarizability) || a.polarizability < 0.0)
+      throw std::runtime_error("Mutual polarization requires finite, nonnegative polarizabilities");
+}
+
 bool ForceField::operator==(const ForceField& other) const
 {
   // first the cheap ones
@@ -2056,6 +2105,7 @@ const std::set<std::string, ForceField::InsensitiveCompare> ForceField::options 
     "SelfInteractions",
     "BinaryInteractions",
     "EwaldPrecision",
+    "TholeDamping",
     "EwaldParameters",
     "ExternalFieldGridFileName",
     "ExternalFieldPotentialEnergySurface",

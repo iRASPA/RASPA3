@@ -1201,6 +1201,56 @@ void InputReader::validateElectrostatics(const System& system, SimulationType dr
   // Validate live data as well as definitions. C++ callers can change the
   // force field, move probabilities or topology after constructing a System.
   system.validateBondDipoles();
+  if (ff.mutualPolarization())
+  {
+    if (driver != MonteCarlo && driver != MolecularDynamics && driver != MolecularDynamicsSpatialDecomposition &&
+        driver != EnergyEvaluation)
+      throw std::runtime_error("Mutual polarization requires MonteCarlo, EnergyEvaluation, CPU MD or resident GPU MD");
+    if (driver == MonteCarlo)
+    {
+      // The collection matrix needs a physical transition probability even for
+      // proposals rejected before the second solve. Do not feed it the screen.
+      if (system.tmmc.doTMMC)
+        throw std::runtime_error("Mutual polarization does not support transition-matrix sampling");
+      const auto validateMoves = [](const MCMoveProbabilities& moves)
+      {
+        for (std::size_t i = 0; i < moves.probabilities.size(); ++i)
+        {
+          if (moves.probabilities[i] <= 0.0) continue;
+          switch (static_cast<Move::Types>(i))
+          {
+            case Move::Types::Translation:
+            case Move::Types::RandomTranslation:
+            case Move::Types::Rotation:
+            case Move::Types::RandomRotation:
+            case Move::Types::Swap:
+            case Move::Types::SwapCBMC:
+            case Move::Types::ReinsertionCBMC:
+            case Move::Types::PartialReinsertionCBMC:
+            case Move::Types::BeadDisplacement:
+            case Move::Types::BeadFlip:
+            case Move::Types::Pivot:
+            case Move::Types::PivotCBMC:
+            case Move::Types::Crankshaft:
+            case Move::Types::Reptation:
+            case Move::Types::ConcertedRotation:
+            case Move::Types::DoubleBridging:
+            case Move::Types::IntramolecularDoubleRebridging:
+            case Move::Types::VolumeChange:
+            case Move::Types::AnisotropicVolumeChange:
+            case Move::Types::Widom:
+              break;
+            default:
+              throw std::runtime_error(std::format("Mutual polarization does not support the {} move", Move::moveNames[i]));
+          }
+        }
+      };
+      validateMoves(system.mc_moves_probabilities);
+      for (const auto& component : system.components) validateMoves(component.mc_moves_probabilities);
+    }
+    if (std::ranges::any_of(system.numberOfFractionalMoleculesPerComponent, [](std::size_t n) { return n != 0; }))
+      throw std::runtime_error("Mutual polarization does not support fractional molecules");
+  }
   const bool dynamics = driver == MolecularDynamics || driver == MolecularDynamicsSpatialDecomposition;
   const bool mobilePolarization = dynamics || driver == EnergyEvaluation || driver == MonteCarlo ||
       driver == MonteCarloTransitionMatrix || driver == ParallelTMMC || driver == ReweightedHistogram ||
@@ -2647,6 +2697,38 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         if (!forceFields[systemId] || !value["OmitInterPolarization"].is_boolean())
           throw std::runtime_error("[Input reader]: OmitInterPolarization requires a force field and a boolean value");
         forceFields[systemId]->omitInterPolarization = value["OmitInterPolarization"].get<bool>();
+      }
+      const bool solverOptions = value.contains("PolarizationSolver") || value.contains("PolarizationDamping") ||
+                                 value.contains("PolarizationTolerance") || value.contains("PolarizationMaximumIterations");
+      if (value.contains("PolarizationModel") || solverOptions)
+      {
+        if (!forceFields[systemId]) throw std::runtime_error("PolarizationModel requires a force field");
+        auto& ff = *forceFields[systemId];
+        using P = ForceFieldSettings::Polarization;
+        auto& p = ff.settings.polarization;
+        const auto model = value.value("PolarizationModel", std::string("Direct"));
+        if (model != "Direct" && model != "Mutual")
+          throw std::runtime_error("PolarizationModel must be Direct or Mutual");
+        p.model = model == "Mutual" ? P::Model::Mutual : P::Model::Direct;
+        if (solverOptions && !ff.mutualPolarization())
+          throw std::runtime_error("Polarization solver and damping options require PolarizationModel Mutual");
+        if (ff.mutualPolarization())
+        {
+          if (!value.contains("OmitInterPolarization")) ff.omitInterPolarization = false;
+          if (!value.contains("UseEwaldGuestPolarization")) ff.useEwaldGuestPolarization = true;
+          if (value.value("PolarizationSolver", std::string("PCG")) != "PCG")
+            throw std::runtime_error("PolarizationSolver must be PCG");
+          const auto damping = value.value("PolarizationDamping", std::string("Thole"));
+          if (damping != "Thole" && damping != "None")
+            throw std::runtime_error("PolarizationDamping must be Thole or None");
+          p.damping = damping == "Thole" ? P::Damping::Thole : P::Damping::None;
+          if (value.contains("PolarizationMaximumIterations") && !value["PolarizationMaximumIterations"].is_number_unsigned())
+            throw std::runtime_error("PolarizationMaximumIterations must be a positive integer");
+          p.maximumIterations = value.value("PolarizationMaximumIterations", p.maximumIterations);
+          if (value.contains("PolarizationTolerance") && !value["PolarizationTolerance"].is_number())
+            throw std::runtime_error("PolarizationTolerance must be a number in (0,1)");
+          p.tolerance = value.value("PolarizationTolerance", p.tolerance);
+        }
       }
       if (value.contains("UseEwaldGuestPolarization"))
       {
@@ -8226,6 +8308,11 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "ComputePolarization",
     "OmitInterPolarization",
     "UseEwaldGuestPolarization",
+    "PolarizationModel",
+    "PolarizationSolver",
+    "PolarizationDamping",
+    "PolarizationTolerance",
+    "PolarizationMaximumIterations",
     "ChargeMethod",
     "ModifiedShiftedForceBeta",
     "VolumeMoveProbability",

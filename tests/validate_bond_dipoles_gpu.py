@@ -29,6 +29,11 @@ def commands(args):
     # no permanent dipoles to activate the field kernels on its behalf.
     yield bench + ["--charges-only", "--direct-polarization", "both", "--molecules", "64",
                    "--steps", "800", "--restart", "--repeats", "5"], 2
+    mutual = bench + ["--mutual-polarization", "--steps", str(args.steps), "--restart", "--repeats", "1"]
+    yield mutual + ["--charges-only", "--molecules", "64"], 1
+    # The single cell can contract below twice the neighbour-list radius in NPTPR.
+    yield mutual + ["--mixed-group", "Flexible", "--unit-cells", "2", "2", "2",
+                    "--molecules", "32", "--stability"], 4
     bench += ["--direct-polarization", "on"]
     mobile = bench + ["--flexible-irmof"]
     for field, framework, guest in [("ewald", "9", "8.5"), ("real", "8.5", "7.5"), ("none", "7.5", "9")]:
@@ -82,7 +87,10 @@ def main():
         rows = [json.loads(line) for line in result.stdout.splitlines()]
         if len(rows) != expected or any(r["device"] != args.device for r in rows):
             raise RuntimeError("Missing or unexpected benchmark output")
-        if "--charges-only" in cmd:
+        if "--mutual-polarization" in cmd:
+            if not all(r.get("mutual_polarization") and r["pcg_mean_iterations"] > 0 for r in rows):
+                raise RuntimeError("Missing mutual polarization diagnostics")
+        elif "--charges-only" in cmd:
             controls = [(r["guest_dipoles"], r["direct_polarization"]) for r in rows]
             if controls != [(0, False), (0, True)]:
                 raise RuntimeError("Missing bulk charge control or polarized trajectory")

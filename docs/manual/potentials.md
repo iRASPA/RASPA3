@@ -35,7 +35,7 @@ apart along its bonds.
 |---|---|---|
 | Dispersion and repulsion | The attraction between fluctuating electron clouds and the repulsion of overlapping ones: Lennard-Jones and twenty other pair potentials, with the mixing rules, the cutoff and the tail correction | \subpage potential_dispersion |
 | Electrostatics | The interaction between partial charges, summed over the periodic images with the Ewald method or a cutoff-based alternative | \subpage potential_electrostatics |
-| Direct polarization | The energy of guest dipoles induced by permanent charges and bond dipoles | \subpage potential_polarization |
+| Classical polarization | Direct and self-consistent mutual polarization of guest sites | \subpage potential_polarization |
 | Non-bonded interactions within a molecule | Which pairs of atoms of one flexible molecule interact, which are excluded, and how the 1-4 pairs are scaled | \subpage potential_intramolecular_nonbonded |
 
 ## Bonded interactions

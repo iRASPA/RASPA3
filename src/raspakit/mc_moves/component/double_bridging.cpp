@@ -287,7 +287,7 @@ std::optional<RunningEnergy> MC_Moves::doubleBridgingMove(RandomNumber& random, 
   // Update both chains together. Tail exchange changes intramolecular exclusions and
   // dipoles crossing a seam even when the endpoint charges have not moved.
   const auto movedIndices = Interactions::movedAtomIndices(allNew, allOld);
-  ElectrostaticTrial electrostatics;
+  ElectrostaticTrial electrostatics{ElectrostaticTrial::Test::Delayed};
   const auto correction = electrostatics.displace(system, component, move, allNew, allOld, movedIndices);
 
   // Intramolecular: bonded terms across the seams and the intramolecular non-bonded terms of the
@@ -305,7 +305,8 @@ std::optional<RunningEnergy> MC_Moves::doubleBridgingMove(RandomNumber& random, 
 
   const double logAcceptance =
       -system.beta * energyDifference.potentialEnergy() + closureI->logWeight + closureJ->logWeight + logSelection;
-  if (random.uniform() < MC_Moves::boundedExp(logAcceptance))
+  if (random.uniform() < MC_Moves::boundedExp(logAcceptance) &&
+      electrostatics.secondStage(random, system, energyDifference))
   {
     component.mc_moves_statistics.addAccepted(move);
 

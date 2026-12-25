@@ -49,6 +49,7 @@ import bend_torsion_potential;
 import cmap_potential;
 import interactions_ewald;
 import interactions_bond_dipole;
+import interactions_direct_polarization;
 import interactions_polarization_energy;
 import mc_cell_list;
 import spatial_decomposition_device_mesh;
@@ -235,10 +236,16 @@ static void validateMeshSystem(const System& system, const SpatialDecompositionS
   {
     throw std::runtime_error(std::format("[Spatial decomposition]: the force engine does not support {}\n", reason));
   }
+  if (system.forceField.mutualPolarization())
+  {
+    system.forceField.validatePolarization();
+    if (settings.pairDevice == PairDevice::CPU || !settings.resident || !settings.deviceMesh || !settings.deviceBonded)
+      throw std::runtime_error("Spatial mutual polarization requires resident GPU mesh and bonded kernels");
+  }
   // Even a fixed, charge-only host needs second spline derivatives for the force on an induced guest moment.
   if (settings.interpolationOrder < 4 &&
       (system.hasBondDipoles() || system.usesLivePolarization() || system.usesMeshFramework()))
-    throw std::runtime_error("BondDipoles and direct polarization on the mesh require PPPMInterpolationOrder >= 4");
+    throw std::runtime_error("BondDipoles and polarization on the mesh require PPPMInterpolationOrder >= 4");
 }
 
 void SpatialDecompositionForceEngine::validateLayout(const System& system) const
@@ -852,6 +859,8 @@ void SpatialDecompositionForceEngine::initialize(System& physical, const Simulat
       residentEnabled = true;
     }
   }
+  if (physical.forceField.mutualPolarization() && !residentEnabled)
+    throw std::runtime_error("Mutual polarization requires resident GPU integration: " + residentFallback);
   if (mobileLayout && !residentEnabled)
     throw std::runtime_error("[Spatial decomposition]: mobile frameworks require the resident integrator " + residentFallback);
   prepareComponentSampling(physical);
@@ -1634,7 +1643,7 @@ void SpatialDecompositionForceEngine::sampleBulkEnergy(System& system, const Run
     inter.VanDerWaalsTailCorrection.energy = base.tail;
     inter.CoulombicReal.energy = base.moleculeMoleculeCharge + (base.intraCoul - intra.intraCoul);
     inter.CoulombicFourier.energy = base.ewald_fourier + base.ewald_self + base.ewald_exclusion;
-    inter.directPolarization = inter.directPolarizationTotal = base.polarization;
+    if (!ff.mutualPolarization()) inter.directPolarization = inter.directPolarizationTotal = base.polarization;
     status.sumTotal();
     return;
   }
@@ -1691,7 +1700,7 @@ void SpatialDecompositionForceEngine::sampleBulkEnergy(System& system, const Run
   std::vector<std::span<const Atom>> ranges(n);
   std::vector<std::vector<BD::Site>> sites(n);
   std::vector<std::vector<double3>> fields;
-  if (ff.computePolarization && !ff.omitInterPolarization) fields.resize(n);
+  if (ff.computePolarization && !ff.mutualPolarization() && !ff.omitInterPolarization) fields.resize(n);
   std::size_t first = 0;
   for (std::size_t i = 0; i < n; ++i)
   {
@@ -1717,7 +1726,7 @@ void SpatialDecompositionForceEngine::sampleBulkEnergy(System& system, const Run
       fields[i].resize(atoms.size());
       sampleRealField(system, ranges[i], sites[i], fields[i]);
       if (ff.useEwaldGuestPolarization)
-        BD::directPolarizationExclusions(ff, system.components, ranges[i], std::span(fields[i]).subspan(begin, length));
+        Interactions::Polarization::permanentExclusions(ff, system.components, ranges[i], std::span(fields[i]).subspan(begin, length));
     }
   }
   if (useMesh)
@@ -1764,7 +1773,7 @@ void SpatialDecompositionForceEngine::prepareComponentSampling(const System& sys
     componentSample.reset();
   };
   if (!deviceBonded || (!deviceMesh && system.forceField.useCharge) || polymerHostFallback) return disable();
-  const bool directPolarization = system.forceField.computePolarization &&
+  const bool directPolarization = system.forceField.computePolarization && !system.forceField.mutualPolarization() &&
                          (system.framework || !system.forceField.omitInterPolarization);
   if (!devicePolymer && !system.framework && system.components.size() == 1 &&
       !system.components.front().intraMolecularPotentials.exclusions.numberOfNonExcludedPairs())
@@ -1901,7 +1910,7 @@ void SpatialDecompositionForceEngine::sampleComponentEnergy(const System& system
   // Direct polarization shares by target are assigned after the symmetric permanent
   // matrix. The framework supplies the rest of each target's field. In bulk
   // close the roundoff residual on the target's own diagonal.
-  for (std::size_t i = 0; i < size; ++i)
+  for (std::size_t i = 0; !system.forceField.mutualPolarization() && i < size; ++i)
   {
     const auto a = sample.ids[i];
     const auto& row = sample.energy[i];
@@ -3167,13 +3176,13 @@ RunningEnergy SpatialDecompositionForceEngine::dipolePairs(System& system, doubl
         probes[i].position = double3(pppm.meshSize()) * double3::fract(box.inverseCell * atoms[i].position);
         field[i] = -(back * pppm.interpolateDipole(probes[i]).moment);
       }
-      BD::directPolarizationExclusions(ff, system.components, atoms, field);
+      Interactions::Polarization::permanentExclusions(ff, system.components, atoms, field);
     }
-    energy.polarization = BD::directPolarizationGradient(ff, box, atoms, dynamics, {}, dipoles, {}, field, {},
+    energy.polarization = Interactions::Polarization::permanentGradient(ff, box, atoms, dynamics, {}, dipoles, {}, field, {},
                                                          virialRequested ? &virial : nullptr);
     if (ff.useEwaldGuestPolarization)
     {
-      BD::directPolarizationExclusions(ff, system.components, atoms, field, {}, dynamics);
+      Interactions::Polarization::permanentExclusions(ff, system.components, atoms, field, {}, dynamics);
       // Differentiate the permanent potential at the probe, holding its Cartesian moment fixed.
       for (std::size_t i = 0; i < atoms.size(); ++i)
       {

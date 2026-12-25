@@ -202,7 +202,7 @@ std::optional<RunningEnergy> MC_Moves::pivotCBMCMove(RandomNumber &random, Syste
 
   // The selected trial configuration and its Ewald Fourier correction.
   rotateInto(trialAtoms, selectedAngle);
-  ElectrostaticTrial electrostatics;
+  ElectrostaticTrial electrostatics{ElectrostaticTrial::Test::Delayed};
   const auto correction = electrostatics.displace(system, component, move, trialAtoms, molecule_atoms, movedIndices);
 
   RunningEnergy energyDifference = biasDifference + correction;
@@ -213,7 +213,8 @@ std::optional<RunningEnergy> MC_Moves::pivotCBMCMove(RandomNumber &random, Syste
   // Acceptance: the Rosenbluth ratio times the Metropolis factor of the part not in the bias.
   const double logAcceptance =
       logWeightNew.value() - logWeightOld - system.beta * correction.potentialEnergy();
-  if (logAcceptance >= 0.0 || random.uniform() < MC_Moves::boundedExp(logAcceptance))
+  if ((logAcceptance >= 0.0 || random.uniform() < MC_Moves::boundedExp(logAcceptance)) &&
+      electrostatics.secondStage(random, system, energyDifference))
   {
     component.mc_moves_statistics.addAccepted(move, channel);
     component.mc_moves_statistics.addSubAccepted(move, bondIndex);

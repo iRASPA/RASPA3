@@ -24,6 +24,8 @@ import interactions_polarization_energy;
 import system;
 import mc_cell_list;
 import interactions_bond_dipole;
+import interactions_direct_polarization;
+import interactions_mutual_polarization;
 import interactions_ewald;
 import interactions_framework_molecule;
 import interactions_intermolecular;
@@ -166,13 +168,16 @@ void gatherPolarizable(const System& system, std::span<const Atom> atoms, std::s
 double Interactions::PolarizationTrial::evaluate(System& system, std::span<const Atom> added,
                                                  std::span<const Atom> removed,
                                                  const EwaldStructureFactor* original, std::uint8_t rescaledGroup,
-                                                 bool energyOnly)
+                                                 bool energyOnly, bool directScreen)
 {
   const auto& ff = system.forceField;
   staged = false;
   if (!ff.computePolarization) return 0.0;
+  if (ff.mutualPolarization() && (rescaledGroup || original))
+    throw std::runtime_error("Mutual polarization does not support fractional or composite electrostatic trials");
   // Multiple-try growth reuses the same scratch space for successive candidates.
   next = 0;
+  if (!inserted.values().empty()) inserted.reset(0);
   const auto atoms = system.spanOfMoleculeAtoms();
   const auto stored = system.spanOfMoleculeElectricField();
   const auto scratch = system.spanOfMoleculeElectricFieldNew();
@@ -380,7 +385,53 @@ double Interactions::PolarizationTrial::evaluate(System& system, std::span<const
     });
   }
   staged = !energyOnly;
+  if (ff.mutualPolarization() && !directScreen)
+    return mutualTrialDifference(system, added, removed, inserted.values());
   return difference;
+}
+
+double Interactions::mutualTrialDifference(System& system, std::span<const Atom> added,
+                                            std::span<const Atom> removed, std::span<const double3> inserted)
+{
+  const auto atoms = system.spanOfMoleculeAtoms();
+  const auto staged = system.spanOfMoleculeElectricFieldNew();
+  // Preserve the accepted layout, structure factors and fields even on solver failure.
+  // Displacements use the staged field directly. Only swaps need a compact field.
+  auto& trial = BondDipoles::realScratch().probes;
+  auto& compact = BondDipoles::realScratch().reciprocal;
+  std::span<const double3> field = staged;
+  if (added.size() == removed.size())
+  {
+    trial.assign(atoms.begin(), atoms.end());
+    for (std::size_t i = 0; i < added.size();)
+    {
+      const auto& m = system.moleculeData.at(added[i].moleculeId);
+      if (added[i].moleculeId != removed[i].moleculeId || added[i].componentId != m.componentId ||
+          !m.numberOfAtoms || m.numberOfAtoms > added.size() - i)
+        throw std::invalid_argument("Mutual displacement requires complete molecules with unchanged identities");
+      std::ranges::copy(added.subspan(i, m.numberOfAtoms), trial.begin() + static_cast<std::ptrdiff_t>(m.atomIndex));
+      i += m.numberOfAtoms;
+    }
+  }
+  else
+  {
+    const auto changed = added.empty() ? removed : added;
+    if ((!added.empty() && !removed.empty()) || inserted.size() != added.size() ||
+        changed.size() != system.components.at(changed.front().componentId).definedAtoms.size() ||
+        (!removed.empty() && removed.size() != system.moleculeData.at(removed.front().moleculeId).numberOfAtoms))
+      throw std::invalid_argument("Mutual swap requires one complete insertion or deletion");
+    const auto first = removed.empty() ? atoms.size() : system.moleculeData.at(removed.front().moleculeId).atomIndex;
+    const auto end = first + removed.size();
+    trial.assign_range(atoms.first(first));
+    trial.append_range(added);
+    trial.append_range(atoms.subspan(end));
+    compact.assign_range(staged.first(first));
+    compact.append_range(inserted);
+    compact.append_range(staged.subspan(end));
+    field = compact;
+  }
+  const auto solution = Polarization::solve(system.forceField, system.simulationBox, trial, field);
+  return solution.energy - system.runningEnergies.polarization;
 }
 
 void Interactions::acceptGuestField(System& system)
@@ -415,7 +466,7 @@ void Interactions::addTrialGuestField(const System& system, std::span<const Atom
   if (atoms.empty()) return;
   // The permanent trial sum already contains all fixed and mobile framework sources.
   addEwaldFieldFromSums(system.forceField, system.simulationBox, atoms, field, system.trialEik, {});
-  BondDipoles::directPolarizationExclusions(system.forceField, system.components, atoms, field);
+  Interactions::Polarization::permanentExclusions(system.forceField, system.components, atoms, field);
 }
 
 void Interactions::addReciprocalNeighborDelta(const System& system, std::span<double3> delta)
@@ -436,7 +487,7 @@ void Interactions::accumulateRescaledField(const System& system, std::span<const
   if (ff.useEwaldGuestPolarization)
   {
     const auto offset = system.moleculeData[oldAtoms.front().moleculeId].atomIndex;
-    BondDipoles::directPolarizationExclusions(ff, system.components, newAtoms, delta.subspan(offset, newAtoms.size()),
+    Interactions::Polarization::permanentExclusions(ff, system.components, newAtoms, delta.subspan(offset, newAtoms.size()),
                                               scale);
   }
   visitMolecularField(system, newAtoms, scale, system.spanOfMoleculeAtoms(), &system.cellList(),
@@ -575,7 +626,7 @@ double Interactions::computePolarizationDUdlambda(const System& system, std::siz
     if (first.groupId == groupId)
     {
       if (!reciprocal.empty())
-        BondDipoles::directPolarizationExclusions(forceField, system.components, moleculeAtoms.subspan(start, count),
+        Interactions::Polarization::permanentExclusions(forceField, system.components, moleculeAtoms.subspan(start, count),
                                                   std::span(reciprocal).subspan(start, count), 1.0);
       visitMolecularField(system, moleculeAtoms.subspan(start, count), 1.0, moleculeAtoms, &system.cellList(),
                           [&](std::size_t j, double3 field)

@@ -308,6 +308,7 @@ export class DeviceStep
   std::chrono::duration<double> buildTime() const { return builtTime; }
 
   std::string status() const;
+  auto lastMutualSolve() const { return dipoles.lastMutualSolve(); }
 
  private:
   std::unique_ptr<DeviceContext> context{};

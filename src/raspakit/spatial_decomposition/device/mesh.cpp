@@ -331,8 +331,16 @@ void DeviceMesh::enqueueRealTransform(bool forward, DeviceBuffer data, std::uint
 }
 
 void DeviceMesh::setDeviceDipoles(std::size_t count, bool ewaldGuestPolarization, bool frameworkOnly,
-                                  std::uint32_t guestBonds)
+                                  std::uint32_t guestBonds, bool mutual)
 {
+  // Reuse the influence (including Nyquist averaging) over all PCG iterations
+  // even for single-component boxes without any component FFTs.
+  cacheMutualWeights = mutual;
+  if (mutual)
+  {
+    guestWeights.reserveDevice(*context, spectrumPoints() * sizeof(float));
+    weightsReady = false;
+  }
   firstFrameworkBond = frameworkOnly ? guestBonds : 0u;
   if (frameworkOnly)
     frameworkSpectrum.reserveDevice(*context, spectrumPoints() * 2 * sizeof(float));
@@ -510,10 +518,13 @@ void DeviceMesh::enqueueInfluence(InfluencePass pass)
   // The permanent pass populates the sampling weights before direct polarization,
   // even when a barostat changed the box on this step.
   const bool field = pass == InfluencePass::FrameworkField;
-  const bool reaction = pass == InfluencePass::Reaction;
+  const bool iteration = pass == InfluencePass::MutualField;
+  const bool mutual = pass == InfluencePass::MutualReaction;
+  const bool reaction = pass == InfluencePass::Reaction || mutual;
   const std::uint32_t weightMode = permanent && guestWeights && !weightsReady ? 1u :
-                                   (field || reaction) && weightsReady ? 2u : 0u;
-  const std::uint32_t mode = field ? 3u : reaction ? 2u : permanent && keepSpectrum ? 1u : 0u;
+                                   (field || reaction || iteration) && weightsReady ? 2u : 0u;
+  const std::uint32_t mode = iteration ? 4u : mutual ? 5u : field ? 3u : reaction ? 2u :
+                             permanent && keepSpectrum ? 1u : 0u;
   // Keep the all-source spectrum for component sampling. Only the field
   // sources enter the cross term with induced moments in the strain.
   auto& spectrum = field || (reaction && frameworkSpectrum) ? frameworkSpectrum : permanentSpectrum;
@@ -631,7 +642,7 @@ void DeviceMesh::prepareGuestSampling(std::span<const GuestRange> ranges, bool f
   guestProducts.clear();
   if (!guestTransforms)
   {
-    guestWeights.reset();
+    if (!cacheMutualWeights) guestWeights.reset();
     guestSlices.reset();
     guestTiles.reset();
     reducedProducts.reset();
@@ -862,14 +873,23 @@ void DeviceMesh::enqueueSolve(InfluencePass pass, DeviceDipoleProfile& profile)
   profile.run(*context, profile.backward, [&] { enqueueBackwardTransforms(); });
 }
 
+// Iterations update neither the retained permanent spectrum nor its partial sums.
+void DeviceMesh::enqueueMutualField(DeviceBuffer sites, DeviceBuffer gradients, std::uint32_t count)
+{
+  spreadMoments(sites, count);
+  DeviceDipoleProfile unused{};
+  enqueueSolve(InfluencePass::MutualField, unused);
+  interpolateDipoles(sites, gradients, count, 4u);
+}
+
 void DeviceMesh::enqueueReaction(DeviceBuffer position, DeviceBuffer force, DeviceBuffer probes, std::uint32_t count,
-                                 std::uint32_t atoms, DeviceDipoleProfile* timings, DeviceBuffer slots)
+                                 std::uint32_t atoms, DeviceDipoleProfile* timings, DeviceBuffer slots, DeviceBuffer mutualGradients)
 {
   DeviceDipoleProfile unused{};
   auto& profile = timings ? *timings : unused;
   // The permanent forward transform cleared the fixed-point grid. Spread only induced moments.
   profile.run(*context, profile.spread, [&] {
-    if (cacheSpline(count, atoms))
+    if (!mutualGradients && cacheSpline(count, atoms))
     {
       const DeviceArg args[] = {DeviceArg::of(probes), DeviceArg::of(parameterBuffer.get()),
                                 DeviceArg::of(meshBuffer.get()), DeviceArg::of(dataBuffer.get()), DeviceArg::value(count)};
@@ -878,7 +898,9 @@ void DeviceMesh::enqueueReaction(DeviceBuffer position, DeviceBuffer force, Devi
     else
       spreadMoments(probes, count);
   });
-  enqueueSolve(InfluencePass::Reaction, profile);
+  enqueueSolve(mutualGradients ? InfluencePass::MutualReaction : InfluencePass::Reaction, profile);
+  // Add the induced field's Hessian times mu and its moment derivative.
+  if (mutualGradients) interpolateDipoles(probes, mutualGradients, count, 1u);
   profile.run(*context, profile.reaction, [&] {
     if (!frameworkSpectrum) return enqueueInterpolate(position, force, true);
     // The adjoint of the restricted spread acts on exactly the same host sites.
