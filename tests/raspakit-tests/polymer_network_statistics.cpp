@@ -385,3 +385,56 @@ TEST(Polymer_links, a_scheme_names_each_reactant_and_each_bond_once)
                    }),
                std::runtime_error);
 }
+
+// A bond that a reaction broke and a later one formed again is a bond like any other. The table knew that the pair had
+// been broken, and left out every term through it from then on: the bond itself, and the bends and torsions of the
+// bonds formed next to it.
+TEST(Polymer_links, a_bond_that_is_formed_again_has_its_terms)
+{
+  const ForceField forceField = twoTypeForceField();
+  System system = reactiveSystem(forceField);
+  PolymerLinkTable& table = system.polymerLinks;
+  std::span<Atom> atoms = system.spanOfMoleculeAtoms();
+  // atoms: molecule m has head 2m and tail 2m + 1
+  const auto reference = [](std::uint32_t atom) { return PolymerAtomRef{0, atom / 2u, atom % 2u}; };
+  const auto form = [&](std::uint32_t a, std::uint32_t b, std::uint64_t step)
+  { table.bonds.push_back(PolymerBond{reference(a), reference(b), 1, step, 1.5}); };
+  const auto rebuild = [&]
+  {
+    table.currentStep = 5000;
+    table.rebuild(forceField, system.components, system.numberOfMoleculesPerComponent, atoms);
+  };
+  const auto has = [](const auto& terms, auto key)
+  {
+    auto reversed = key;
+    std::ranges::reverse(reversed);
+    return std::ranges::any_of(terms, [&](const auto& term)
+                               { return !term.endStep && (term.atoms == key || term.atoms == reversed); });
+  };
+  using Bond = std::array<std::uint32_t, 2>;
+  using Bend = std::array<std::uint32_t, 3>;
+  using Torsion = std::array<std::uint32_t, 4>;
+
+  // tail(0)-head(1) at step 1000, the molecule 1 split at step 2000
+  form(1, 2, 1000);
+  table.brokenBonds.push_back(BrokenBond{reference(2), reference(3), 2, 2000});
+  rebuild();
+  EXPECT_TRUE(has(table.linkBonds, Bond{1, 2}));
+  EXPECT_FALSE(has(table.linkBonds, Bond{2, 3}));
+  EXPECT_FALSE(has(table.linkBends, Bend{1, 2, 3}));
+
+  // still split: a bond formed next to the broken pair has no terms through it
+  form(3, 4, 2500);
+  rebuild();
+  EXPECT_TRUE(has(table.linkBonds, Bond{3, 4}));
+  EXPECT_FALSE(has(table.linkBends, Bend{2, 3, 4}));
+
+  // joined again at step 3000: the bond, and every term through it
+  form(2, 3, 3000);
+  rebuild();
+  EXPECT_TRUE(has(table.linkBonds, Bond{2, 3}));
+  EXPECT_TRUE(has(table.linkBends, Bend{1, 2, 3}));
+  EXPECT_TRUE(has(table.linkBends, Bend{2, 3, 4}));
+  EXPECT_TRUE(has(table.linkTorsions, Torsion{1, 2, 3, 4}));
+  EXPECT_TRUE(has(table.linkTorsions, Torsion{0, 1, 2, 3}));
+}

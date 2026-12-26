@@ -164,6 +164,9 @@ bool MC_Moves::volumeTrialBoxFitsCutOffs(const System& system, const SimulationB
   // are not performed in a smaller box: a trial box below that width is refused like one below a cut-off (it was
   // accepted, after which every pair or group swap of the run returned without a trial).
   if (system.largestPairOrGroupDistance() > halfSmallestWidth) return false;
+  // An automatic cut-off follows the box: it can fall below the switching distance, or leave the range in which the
+  // Ewald parameters follow from the precision. The trial ended the run there, where it only has to be rejected.
+  if (!forceField.automaticCutOffIsUsable(std::nextafter(halfSmallestWidth, 0.0))) return false;
   // Mutual polarization has no energy for a cell in which a molecule meets its own periodic image, and ends the run on
   // one: an extended molecule in a box that shrinks reaches it while every cut-off still fits. The molecules are
   // moved whole, so their present shapes are those of the trial box; an automatic cut-off is the one it will have

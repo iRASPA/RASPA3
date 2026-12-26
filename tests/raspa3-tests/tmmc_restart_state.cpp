@@ -2576,7 +2576,8 @@ TEST(TMMC_HYBRID, local_counts_of_helpers_survive_a_test_that_fails_between_barr
   p.numberOfEquilibrationCycles = 1000000;
   p.windowTestCycles = 20000;
   p.requiredWindowCrossings = 4;
-  ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
+  // (seven molecules are inside each of the three windows)
+  ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC, 7), {300.0}, p);
   driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
   driver.windowTravelTests.resize(3);
   driver.walkerJsons.resize(3);
@@ -2590,7 +2591,7 @@ TEST(TMMC_HYBRID, local_counts_of_helpers_survive_a_test_that_fails_between_barr
     test.localMaxUp.assign(m.cmatrix.size(), 0.0);
     test.localMaxDown.assign(m.cmatrix.size(), 0.0);
   };
-  const std::array low{0uz, 6uz, 13uz}, high{8uz, 15uz, 20uz};
+  const std::array low{0uz, 6uz, 7uz}, high{8uz, 15uz, 20uz};
   for (std::size_t id = 0; id < 3uz; ++id)
   {
     driver.systems[id].tmmc.minMacrostate = low[id];
@@ -2641,6 +2642,21 @@ TEST(TMMC_HYBRID, local_counts_of_helpers_survive_a_test_that_fails_between_barr
   EXPECT_EQ(counts.fugacityRatio, 2.0);
   EXPECT_NEAR(counts.increment(), -std::log(2.0), 1.0e-12);
   EXPECT_NEAR(rate, support / (200.0 * walkers * static_cast<double>(m.cmatrix.size())), 1.0e-12);
+
+  // This barrier assigned no helpers anew: those of the window have no local counts either. The next interval of a
+  // helper that still counted was added to the empty arrays of the window, and a restart file of this barrier refused.
+  for (const auto& helper : driver.equilibrationHelpers)
+  {
+    if (helper.target != 0uz) continue;
+    EXPECT_TRUE(helper.system.tmmc.localCMatrix.empty());
+    EXPECT_TRUE(helper.system.tmmc.localFugacityRatio.empty());
+    EXPECT_TRUE(helper.travel.localSquares.empty());
+    EXPECT_TRUE(helper.travel.localMaxUp.empty());
+    EXPECT_TRUE(helper.travel.localMaxDown.empty());
+  }
+  ParallelTMMC restored(makeSystem(Move::Types::SwapCBMC, 7), {300.0}, p);
+  ASSERT_NO_THROW(roundTrip(driver, restored, "tmmc_helpers_after_a_failed_test"));
+  EXPECT_EQ(restored.equilibrationHelpers.size(), driver.equilibrationHelpers.size());
 }
 
 // A window that returns to the refinement after a failed test needs new counts on every link, but not all of them.

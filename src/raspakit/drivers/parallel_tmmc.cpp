@@ -5360,12 +5360,20 @@ void ParallelTMMC::collectEquilibrationHelpers()
     auto& m = systems[id].tmmc;
     if (test.refining || m.localCMatrix.empty()) continue;
     retainCounts(*this, id);
-    m.localCMatrix.clear();
-    m.localFugacityRatio.clear();
-    test.localSquares.clear();
-    test.localMaxUp.clear();
-    test.localMaxDown.clear();
+    const auto clearLocalCounts = [](TransitionMatrix& matrix, WindowTravelTest& moments)
+    {
+      matrix.localCMatrix.clear();
+      matrix.localFugacityRatio.clear();
+      moments.localSquares.clear();
+      moments.localMaxUp.clear();
+      moments.localMaxDown.clear();
+    };
+    clearLocalCounts(m, test);
     test.localAttemptStart.clear();
+    // Not every barrier assigns the helpers anew. One that stays with the window has the same arrays as the window:
+    // its counts are added to them at the next barrier, and a restart file with other arrays is refused.
+    for (auto& helper : equilibrationHelpers)
+      if (helper.target == id) clearLocalCounts(helper.system.tmmc, helper.travel);
   }
 }
 

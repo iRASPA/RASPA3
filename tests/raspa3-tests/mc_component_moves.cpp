@@ -1111,3 +1111,19 @@ TEST(MC_COMPONENT_MOVES, the_exponential_of_an_acceptance_rule_is_finite)
   // a bias of +800 against an energy term of -800: of order one, where exp(800) * exp(-800) is inf * 0
   EXPECT_DOUBLE_EQ(MC_Moves::boundedExp(800.0 - 800.5), std::exp(-0.5));
 }
+
+// Atoms on top of one another have a torque beyond the range of a double. The reverse proposal of such a trial does not
+// exist: the ratio is that of an impossible move, and no difference of infinities.
+TEST(MC_COMPONENT_MOVES, smart_rotation_proposal_ratio_of_an_infinite_torque_is_that_of_an_impossible_move)
+{
+  volatile double large = 1.0e200;  // (its square is beyond the range)
+  const double3 step(0.6, 0.0, 0.0);
+  const double3 drift(0.1, 0.2, 0.0);
+  EXPECT_EQ(MC_Moves::logRotationProposalRatio(step, drift, double3(large, 0.0, 0.0), 0.5), -1.0e300);
+  EXPECT_EQ(MC_Moves::logRotationProposalRatio(step, double3(0.0, large, 0.0), drift, 0.5), -1.0e300);
+  EXPECT_EQ(MC_Moves::logRotationProposalRatio(double3(0.0, 0.0, 0.0), drift, double3(0.0, 0.0, large), 0.5), -1.0e300);
+  // the square of this one is in the range, but not when it is divided by the variance of a small step
+  volatile double nearLimit = 1.0e153;
+  EXPECT_EQ(MC_Moves::logRotationProposalRatio(step, drift, double3(0.0, nearLimit, 0.0), 0.01), -1.0e300);
+  EXPECT_EQ(MC_Moves::logRotationProposalRatio(step, double3(0.0, nearLimit, 0.0), drift, 0.01), -1.0e300);
+}

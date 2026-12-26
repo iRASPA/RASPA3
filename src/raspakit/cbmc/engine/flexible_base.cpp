@@ -285,7 +285,9 @@ CBMC::BaseCouplingConstants CBMC::estimateBaseCouplingConstants(double beta, std
   {
     for (std::size_t s = 0; s != batchSize; ++s)
     {
-      const double clampedBoltzmannFactor = std::min(1.0, std::exp(-beta * (drawIndependentBase() - referenceEnergy)));
+      // (the exponential of a base far below the reference energy overflows: it is not formed)
+      const double excess = drawIndependentBase() - referenceEnergy;
+      const double clampedBoltzmannFactor = excess <= 0.0 ? 1.0 : std::exp(-beta * excess);
       // jointly with the parity the sampler rejects on next (see logFlexibleBaseNormalization)
       const double accepted = baseParityHolds(step, atoms) ? clampedBoltzmannFactor : 0.0;
       sum += accepted;

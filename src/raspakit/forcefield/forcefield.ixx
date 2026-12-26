@@ -457,6 +457,14 @@ export struct ForceField
   void initializeAutomaticCutOff(const SimulationBox &simulationBox);
 
   /**
+   * \brief Whether the automatic cut-offs can have the value 'cutOff'.
+   *
+   * They can not below an explicit switching distance, or where no Ewald parameters follow from the precision:
+   * 'initializeAutomaticCutOff' ends the run there. A volume move rejects a trial box with such a cut-off.
+   */
+  [[nodiscard]] bool automaticCutOffIsUsable(double cutOff) const;
+
+  /**
    * \brief Rebuilds 'ewaldRealSpaceTable' for the current 'EwaldAlpha' and 'cutOffCoulomb' when it is out of date.
    *
    * Must be called after any direct assignment to 'EwaldAlpha' or 'cutOffCoulomb' (the initialize routines and

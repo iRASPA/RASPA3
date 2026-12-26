@@ -356,3 +356,38 @@ TEST(static_energy, cbmc_framework_energy_without_the_coulomb_grid_uses_the_pair
   EXPECT_NEAR(partial->frameworkMoleculeCharge, pairs->frameworkMoleculeCharge,
               1e-8 * std::abs(pairs->frameworkMoleculeCharge));
 }
+
+// Several molecules may change at once. The atoms of one of them are then no background for the others: a new atom was
+// paired with the old atoms of the other changed molecules as well as with their new ones.
+TEST(static_energy, tail_correction_difference_of_several_molecules)
+{
+  const ForceField forceField = ForceField::makeZeoliteForceField(12.0, false, true, true);
+  const Component c = Component::makeCO2(forceField, 0, true);
+  System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e4, 1.0, {}, {c}, {}, {4}, 5);
+  std::span<Atom> atoms = system.spanOfMoleculeAtoms();
+  for (std::size_t i = 0; i != 3; ++i) atoms[i].setScalingToFractional(0.4, std::uint8_t{1});
+  system.computeTailCorrectionCounts();
+
+  // the first two molecules change, the first one its scaling and the second one from whole to a fraction
+  const std::vector<Atom> before(atoms.begin(), atoms.begin() + 6);
+  std::vector<Atom> after = before;
+  for (std::size_t i = 0; i != 3; ++i) after[i].setScalingToFractional(0.7, std::uint8_t{1});
+  for (std::size_t i = 3; i != 6; ++i) after[i].setScalingToFractional(0.3, std::uint8_t{2});
+
+  const auto tail = [&]
+  { return Interactions::computeInterMolecularTailEnergy(system.forceField, system.simulationBox, atoms); };
+  const RunningEnergy total = tail();
+  const RunningEnergy difference = Interactions::computeInterMolecularTailEnergyDifference(
+      system.forceField, system.simulationBox, atoms, after, before);
+  const RunningEnergy aggregated = Interactions::computeInterMolecularTailEnergyDifferenceAggregated(
+      system.forceField, system.simulationBox, system.effectiveNumberOfPseudoAtomsVDW,
+      system.fractionalPseudoAtomCountsPerGroup, after, before);
+  std::ranges::copy(after, atoms.begin());
+  const RunningEnergy exact = tail() - total;
+
+  ASSERT_GT(std::abs(exact.tail), 1.0e-6);
+  EXPECT_NEAR(difference.tail, exact.tail, 1.0e-10);
+  EXPECT_NEAR(aggregated.tail, exact.tail, 1.0e-10);
+  for (std::size_t g = 0; g != maximumNumberOfDUDlambdaGroups; ++g)
+    EXPECT_NEAR(difference.dudlambdaVDW[g], exact.dudlambdaVDW[g], 1.0e-10);
+}

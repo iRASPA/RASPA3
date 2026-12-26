@@ -1592,6 +1592,43 @@ TEST(energy_well_surface, gpu_lewiner_agrees_with_cpu)
   EXPECT_NEAR(gpuArea.area, cpuArea.area, 0.01 * cpuArea.area);
 }
 
+// A field without any correlation between its points has every ambiguous cube in it, with tunnels of either sign. Both
+// extractors have to join the same corners there: the interior of a cube was tested on one slice, at which a tunnel is
+// not seen, and the two agreed on that. Only a cube that is undecided to the precision of a float can differ.
+TEST(energy_well_surface, gpu_lewiner_joins_the_corners_of_a_random_field_as_the_cpu)
+{
+  OpenCL::initialize();
+  if (!OpenCL::clContext.has_value())
+  {
+    GTEST_SKIP() << "no OpenCL device";
+  }
+
+  const uint3 gridSize{32, 32, 32};
+  std::mt19937_64 generator(7);
+  std::vector<float> field(32uz * 32uz * 32uz);
+  for (float &value : field)
+  {
+    const std::uint64_t bits = generator();
+    const double magnitude = 0.1 + 0.9 * static_cast<double>(bits >> 11) / 9007199254740992.0;
+    value = static_cast<float>((bits & 1) != 0 ? magnitude : -magnitude);
+  }
+
+  std::vector<double3> gradients;
+  const std::vector<double3> cpu = EnergyIsosurface::trianglesOfIsosurface(field, gridSize, 0.0, &gradients);
+  const std::vector<double3> gpu = trianglesOfLewinerIsosurface(field, gridSize, 0.0, &gradients);
+
+  const auto area = [](const std::vector<double3> &triangles)
+  {
+    double sum = 0.0;
+    for (std::size_t t = 0; t + 2 < triangles.size(); t += 3)
+      sum += 0.5 * double3::cross(triangles[t + 1] - triangles[t], triangles[t + 2] - triangles[t]).length();
+    return sum;
+  };
+  ASSERT_GT(cpu.size() / 3, 100000uz);
+  EXPECT_NEAR(static_cast<double>(gpu.size() / 3), static_cast<double>(cpu.size() / 3), 12.0);
+  EXPECT_NEAR(area(gpu), area(cpu), 1.0e-4 * area(cpu));
+}
+
 // The two extractors cut the same cubes the same ways, and a cube cut one of the ambiguous ways is given a vertex of
 // its own inside it. Its normal has to be the same from both, as the normals on the edges are: the mean of the field's
 // gradients on the cube's edges. The processor one took the mean of the unit normals there instead, and on a field

@@ -114,169 +114,83 @@ float sample_field(__global const float *field, int x, int y, int z, int nx, int
   return field[(wrap_index(z, nz) * ny + wrap_index(y, ny)) * nx + wrap_index(x, nx)];
 }
 
+__constant int faceCorners[24] = {
+  0, 4, 5, 1,
+  1, 5, 6, 2,
+  2, 6, 7, 3,
+  3, 7, 4, 0,
+  0, 3, 2, 1,
+  4, 7, 6, 5
+};
+
 int test_face(char face, __private const float *cube)
 {
-  const int corner_lookup[24] = {
-    0, 4, 5, 1,
-    1, 5, 6, 2,
-    2, 6, 7, 3,
-    3, 7, 4, 0,
-    0, 3, 2, 1,
-    4, 7, 6, 5
-  };
   int idx = (face < 0 ? -face : face) - 1;
-  float A = cube[corner_lookup[idx * 4 + 0]];
-  float B = cube[corner_lookup[idx * 4 + 1]];
-  float C = cube[corner_lookup[idx * 4 + 2]];
-  float D = cube[corner_lookup[idx * 4 + 3]];
+  float A = cube[faceCorners[idx * 4 + 0]];
+  float B = cube[faceCorners[idx * 4 + 1]];
+  float C = cube[faceCorners[idx * 4 + 2]];
+  float D = cube[faceCorners[idx * 4 + 3]];
   float det = A * C - B * D;
   if (fabs(det) < 1.0e-7f) return face >= 0;
   return (float)(face) * A * det >= 0.0f;
 }
 
-int test_interior(char s, char caseId, char config, char subconfig, __private const float *cube)
+void join_corners(__private int *group, int i, int j)
 {
-  float t, At = 0.0f, Bt = 0.0f, Ct = 0.0f, Dt = 0.0f, a, b;
-  int test = 0;
-  int edge = -1;
+  int from = group[i], to = group[j];
+  for (int p = 0; p < 8; ++p)
+    if (group[p] == from) group[p] = to;
+}
 
-  if (caseId == 4 || caseId == 10)
+// The corners that are joined through the interior of the cube, and not over its faces: 1 for two positive corners, -1
+// for two negative ones, 0 when the interior joins nothing (see 'MarchingCubes::interior_tunnel').
+int interior_tunnel(__private const float *cube)
+{
+  float a = (cube[4] - cube[0]) * (cube[6] - cube[2]) - (cube[7] - cube[3]) * (cube[5] - cube[1]);
+  float b = cube[2] * (cube[4] - cube[0]) + cube[0] * (cube[6] - cube[2]) - cube[1] * (cube[7] - cube[3]) -
+            cube[3] * (cube[5] - cube[1]);
+  if (a == 0.0f) return 0;
+  float t = -b / (2.0f * a);
+  if (t <= 0.0f || t >= 1.0f) return 0;
+
+  float slice[4];
+  for (int i = 0; i < 4; ++i) slice[i] = cube[i] + (cube[i + 4] - cube[i]) * t;
+  float difference = slice[0] * slice[2] - slice[1] * slice[3];
+
+  // a maximum can join the edges 0 and 2, a minimum the edges 1 and 3
+  int first = a < 0.0f ? 0 : 1;
+  if (a < 0.0f ? difference <= 0.0f : difference >= 0.0f) return 0;
+  int positive = slice[first] > 0.0f;
+  if ((slice[first + 2] > 0.0f) != positive || (slice[first + 1] > 0.0f) == positive ||
+      (slice[(first + 3) % 4] > 0.0f) == positive)
+    return 0;
+
+  // the corners joined by the edges and the faces
+  int group[8];
+  for (int p = 0; p < 8; ++p) group[p] = p;
+  for (int i = 0; i < 4; ++i)
   {
-    a = (cube[4] - cube[0]) * (cube[6] - cube[2]) - (cube[7] - cube[3]) * (cube[5] - cube[1]);
-    b = cube[2] * (cube[4] - cube[0]) + cube[0] * (cube[6] - cube[2]) - cube[1] * (cube[7] - cube[3]) -
-        cube[3] * (cube[5] - cube[1]);
-    if (a == 0.0f) return 1;
-    t = -b / (2.0f * a);
-    if (t < 0.0f || t > 1.0f) return 1;
-    At = cube[0] + (cube[4] - cube[0]) * t;
-    Bt = cube[3] + (cube[7] - cube[3]) * t;
-    Ct = cube[2] + (cube[6] - cube[2]) * t;
-    Dt = cube[1] + (cube[5] - cube[1]) * t;
+    int next = (i + 1) % 4;
+    if ((cube[i] > 0.0f) == (cube[next] > 0.0f)) join_corners(group, i, next);
+    if ((cube[i + 4] > 0.0f) == (cube[next + 4] > 0.0f)) join_corners(group, i + 4, next + 4);
+    if ((cube[i] > 0.0f) == (cube[i + 4] > 0.0f)) join_corners(group, i, i + 4);
   }
-  else
+  for (int face = 0; face < 6; ++face)
   {
-    if (caseId == 6) edge = test6[config * 3 + 2];
-    else if (caseId == 7) edge = test7[config * 5 + 4];
-    else if (caseId == 12) edge = test12[config * 4 + 3];
-    else if (caseId == 13) edge = tiling13_5_1[(config * 4 + subconfig) * 18];
-    else return s > 0;
-
-    if (edge == 0)
-    {
-      t = cube[0] / (cube[0] - cube[1]);
-      At = 0.0f;
-      Bt = cube[3] + (cube[2] - cube[3]) * t;
-      Ct = cube[7] + (cube[6] - cube[7]) * t;
-      Dt = cube[4] + (cube[5] - cube[4]) * t;
-    }
-    else if (edge == 1)
-    {
-      t = cube[1] / (cube[1] - cube[2]);
-      At = 0.0f;
-      Bt = cube[0] + (cube[3] - cube[0]) * t;
-      Ct = cube[4] + (cube[7] - cube[4]) * t;
-      Dt = cube[5] + (cube[6] - cube[5]) * t;
-    }
-    else if (edge == 2)
-    {
-      t = cube[2] / (cube[2] - cube[3]);
-      At = 0.0f;
-      Bt = cube[1] + (cube[0] - cube[1]) * t;
-      Ct = cube[5] + (cube[4] - cube[5]) * t;
-      Dt = cube[6] + (cube[7] - cube[6]) * t;
-    }
-    else if (edge == 3)
-    {
-      t = cube[3] / (cube[3] - cube[0]);
-      At = 0.0f;
-      Bt = cube[2] + (cube[1] - cube[2]) * t;
-      Ct = cube[6] + (cube[5] - cube[6]) * t;
-      Dt = cube[7] + (cube[4] - cube[7]) * t;
-    }
-    else if (edge == 4)
-    {
-      t = cube[4] / (cube[4] - cube[5]);
-      At = 0.0f;
-      Bt = cube[7] + (cube[6] - cube[7]) * t;
-      Ct = cube[3] + (cube[2] - cube[3]) * t;
-      Dt = cube[0] + (cube[1] - cube[0]) * t;
-    }
-    else if (edge == 5)
-    {
-      t = cube[5] / (cube[5] - cube[6]);
-      At = 0.0f;
-      Bt = cube[4] + (cube[7] - cube[4]) * t;
-      Ct = cube[0] + (cube[3] - cube[0]) * t;
-      Dt = cube[1] + (cube[2] - cube[1]) * t;
-    }
-    else if (edge == 6)
-    {
-      t = cube[6] / (cube[6] - cube[7]);
-      At = 0.0f;
-      Bt = cube[5] + (cube[4] - cube[5]) * t;
-      Ct = cube[1] + (cube[0] - cube[1]) * t;
-      Dt = cube[2] + (cube[3] - cube[2]) * t;
-    }
-    else if (edge == 7)
-    {
-      t = cube[7] / (cube[7] - cube[4]);
-      At = 0.0f;
-      Bt = cube[6] + (cube[5] - cube[6]) * t;
-      Ct = cube[2] + (cube[1] - cube[2]) * t;
-      Dt = cube[3] + (cube[0] - cube[3]) * t;
-    }
-    else if (edge == 8)
-    {
-      t = cube[0] / (cube[0] - cube[4]);
-      At = 0.0f;
-      Bt = cube[3] + (cube[7] - cube[3]) * t;
-      Ct = cube[2] + (cube[6] - cube[2]) * t;
-      Dt = cube[1] + (cube[5] - cube[1]) * t;
-    }
-    else if (edge == 9)
-    {
-      t = cube[1] / (cube[1] - cube[5]);
-      At = 0.0f;
-      Bt = cube[0] + (cube[4] - cube[0]) * t;
-      Ct = cube[3] + (cube[7] - cube[3]) * t;
-      Dt = cube[2] + (cube[6] - cube[2]) * t;
-    }
-    else if (edge == 10)
-    {
-      t = cube[2] / (cube[2] - cube[6]);
-      At = 0.0f;
-      Bt = cube[1] + (cube[5] - cube[1]) * t;
-      Ct = cube[0] + (cube[4] - cube[0]) * t;
-      Dt = cube[3] + (cube[7] - cube[3]) * t;
-    }
-    else if (edge == 11)
-    {
-      t = cube[3] / (cube[3] - cube[7]);
-      At = 0.0f;
-      Bt = cube[2] + (cube[6] - cube[2]) * t;
-      Ct = cube[1] + (cube[5] - cube[1]) * t;
-      Dt = cube[0] + (cube[4] - cube[0]) * t;
-    }
-    else return s > 0;
+    int c0 = faceCorners[face * 4], c1 = faceCorners[face * 4 + 1];
+    int c2 = faceCorners[face * 4 + 2], c3 = faceCorners[face * 4 + 3];
+    int sign = cube[c0] > 0.0f;
+    if ((cube[c2] > 0.0f) != sign || (cube[c1] > 0.0f) == sign || (cube[c3] > 0.0f) == sign) continue;
+    if (test_face((char)(face + 1), cube) == sign)
+      join_corners(group, c0, c2);
+    else
+      join_corners(group, c1, c3);
   }
 
-  if (At >= 0.0f) test += 1;
-  if (Bt >= 0.0f) test += 2;
-  if (Ct >= 0.0f) test += 4;
-  if (Dt >= 0.0f) test += 8;
-
-  if (test == 5)
-  {
-    if (At * Ct - Bt * Dt < 1.0e-7f) return s > 0;
-    return s < 0;
-  }
-  if (test == 10)
-  {
-    if (At * Ct - Bt * Dt >= 1.0e-7f) return s > 0;
-    return s < 0;
-  }
-  if (test == 7 || test == 11 || test == 13 || test == 14 || test == 15) return s < 0;
-  return s > 0;
+  int from = (cube[first] > 0.0f) == positive ? first : first + 4;
+  int to = (cube[first + 2] > 0.0f) == positive ? first + 2 : first + 6;
+  if (group[from] == group[to]) return 0;
+  return positive ? 1 : -1;
 }
 
 int fill_edges(__private char *edges, __constant char *table, int base, int n)
@@ -308,7 +222,7 @@ int tessellate(__private const float *cube, __private char *edges)
   }
   if (caseId == 4)
   {
-    if (test_interior(test4[config], caseId, config, subconfig, cube))
+    if (!interior_tunnel(cube))
       return fill_edges(edges, tiling4_1, config * 6, 2);
     return fill_edges(edges, tiling4_2, config * 18, 6);
   }
@@ -316,7 +230,7 @@ int tessellate(__private const float *cube, __private char *edges)
   if (caseId == 6)
   {
     if (test_face(test6[config * 3], cube)) return fill_edges(edges, tiling6_2, config * 15, 5);
-    if (test_interior(test6[config * 3 + 1], caseId, config, subconfig, cube))
+    if (!interior_tunnel(cube))
       return fill_edges(edges, tiling6_1_1, config * 9, 3);
     return fill_edges(edges, tiling6_1_2, config * 27, 9);
   }
@@ -332,7 +246,7 @@ int tessellate(__private const float *cube, __private char *edges)
     if (subconfig == 4) return fill_edges(edges, tiling7_2, (config * 3 + 2) * 15, 5);
     if (subconfig == 5) return fill_edges(edges, tiling7_3, (config * 3 + 1) * 27, 9);
     if (subconfig == 6) return fill_edges(edges, tiling7_3, (config * 3 + 2) * 27, 9);
-    if (test_interior(test7[config * 5 + 3], caseId, config, subconfig, cube))
+    if (interior_tunnel(cube))
       return fill_edges(edges, tiling7_4_2, config * 27, 9);
     return fill_edges(edges, tiling7_4_1, config * 15, 5);
   }
@@ -345,9 +259,7 @@ int tessellate(__private const float *cube, __private char *edges)
       if (test_face(test10[config * 3 + 1], cube))
       {
         char other = lewinerCases[(255 - lut) * 2 + 1];
-        float opposite[8];
-        for (int i = 0; i < 8; ++i) opposite[i] = -cube[i];
-        if (test_interior(test10[other * 3 + 2], caseId, other, subconfig, opposite))
+        if (!interior_tunnel(cube))
           return fill_edges(edges, tiling10_1_1_, config * 12, 4);
         for (int i = 0; i < 24; ++i) edges[i] = tiling10_1_2[other * 24 + 23 - i];
         return 8;
@@ -355,7 +267,7 @@ int tessellate(__private const float *cube, __private char *edges)
       return fill_edges(edges, tiling10_2, config * 24, 8);
     }
     if (test_face(test10[config * 3 + 1], cube)) return fill_edges(edges, tiling10_2_, config * 24, 8);
-    if (test_interior(test10[config * 3 + 2], caseId, config, subconfig, cube))
+    if (!interior_tunnel(cube))
       return fill_edges(edges, tiling10_1_1, config * 12, 4);
     return fill_edges(edges, tiling10_1_2, config * 24, 8);
   }
@@ -367,9 +279,7 @@ int tessellate(__private const float *cube, __private char *edges)
       if (test_face(test12[config * 4 + 1], cube))
       {
         char other = lewinerCases[(255 - lut) * 2 + 1];
-        float opposite[8];
-        for (int i = 0; i < 8; ++i) opposite[i] = -cube[i];
-        if (test_interior(test12[other * 4 + 2], caseId, other, subconfig, opposite))
+        if (!interior_tunnel(cube))
           return fill_edges(edges, tiling12_1_1_, config * 12, 4);
         for (int i = 0; i < 24; ++i) edges[i] = tiling12_1_2[other * 24 + 23 - i];
         return 8;
@@ -377,7 +287,7 @@ int tessellate(__private const float *cube, __private char *edges)
       return fill_edges(edges, tiling12_2, config * 24, 8);
     }
     if (test_face(test12[config * 4 + 1], cube)) return fill_edges(edges, tiling12_2_, config * 24, 8);
-    if (test_interior(test12[config * 4 + 2], caseId, config, subconfig, cube))
+    if (!interior_tunnel(cube))
       return fill_edges(edges, tiling12_1_1, config * 12, 4);
     return fill_edges(edges, tiling12_1_2, config * 24, 8);
   }
@@ -397,9 +307,19 @@ int tessellate(__private const float *cube, __private char *edges)
     if (kind >= 23 && kind <= 26)
     {
       char faceSub = (char)(kind - 23);
-      if (test_interior(test13[config * 7 + 6], caseId, config, faceSub, cube))
-        return fill_edges(edges, tiling13_5_1, (config * 4 + faceSub) * 18, 6);
-      return fill_edges(edges, tiling13_5_2, (config * 4 + faceSub) * 30, 10);
+      int tunnel = interior_tunnel(cube);
+      if (tunnel == 0) return fill_edges(edges, tiling13_5_1, (config * 4 + faceSub) * 18, 6);
+      if (tunnel > 0) return fill_edges(edges, tiling13_5_2, (config * 4 + faceSub) * 30, 10);
+      // the tunnel of the negative corner is that of the complementary field, with the winding reversed
+      char other = lewinerCases[(255 - lut) * 2 + 1];
+      float opposite[8];
+      for (int i = 0; i < 8; ++i) opposite[i] = -cube[i];
+      int faces = 0;
+      for (int i = 0; i < 6; ++i)
+        if (test_face(test13[other * 7 + i], opposite)) faces += 1 << i;
+      int base = (other * 4 + subconfig13[faces] - 23) * 30;
+      for (int i = 0; i < 30; ++i) edges[i] = tiling13_5_2[base + 29 - i];
+      return 10;
     }
     if (kind >= 27 && kind <= 38) return fill_edges(edges, tiling13_3_, (config * 12 + (kind - 27)) * 30, 10);
     if (kind >= 39 && kind <= 44) return fill_edges(edges, tiling13_2_, (config * 6 + (kind - 39)) * 18, 6);

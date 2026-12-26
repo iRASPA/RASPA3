@@ -37,8 +37,15 @@ export struct PressureData
   inline PressureData& operator+=(const PressureData& b)
   {
     hasExcessTensor = hasExcessTensor && b.hasExcessTensor;
-    totalPressureTensor += b.totalPressureTensor;
-    excessPressureTensor += b.excessPressureTensor;
+    if (hasExcessTensor)
+    {
+      totalPressureTensor += b.totalPressureTensor;
+      excessPressureTensor += b.excessPressureTensor;
+    }
+    else
+    {
+      markTensorsUnavailable();
+    }
     idealGasPressureTensor += b.idealGasPressureTensor;
 
     totalPressure += b.totalPressure;
@@ -57,6 +64,10 @@ export struct PressureData
     return double3x3(n, n, n, n, n, n, n, n, n);
   }
 
+  /// The two tensors of a value without an excess tensor. They are set and never computed with: the operators below
+  /// leave them out, since the result of an operation on a NaN is not defined with -ffast-math.
+  void markTensorsUnavailable() { totalPressureTensor = excessPressureTensor = unavailableTensor(); }
+
   double3x3 totalPressureTensor{};
   double3x3 excessPressureTensor{};
   double3x3 idealGasPressureTensor{};
@@ -73,8 +84,15 @@ export inline PressureData operator+(const PressureData &a, const PressureData &
   PressureData m{};
 
   m.hasExcessTensor = a.hasExcessTensor && b.hasExcessTensor;
-  m.totalPressureTensor = a.totalPressureTensor + b.totalPressureTensor;
-  m.excessPressureTensor = a.excessPressureTensor + b.excessPressureTensor;
+  if (m.hasExcessTensor)
+  {
+    m.totalPressureTensor = a.totalPressureTensor + b.totalPressureTensor;
+    m.excessPressureTensor = a.excessPressureTensor + b.excessPressureTensor;
+  }
+  else
+  {
+    m.markTensorsUnavailable();
+  }
   m.idealGasPressureTensor = a.idealGasPressureTensor + b.idealGasPressureTensor;
 
   m.totalPressure = a.totalPressure + b.totalPressure;
@@ -89,8 +107,15 @@ export inline PressureData operator-(const PressureData &a, const PressureData &
   PressureData m{};
 
   m.hasExcessTensor = a.hasExcessTensor && b.hasExcessTensor;
-  m.totalPressureTensor = a.totalPressureTensor - b.totalPressureTensor;
-  m.excessPressureTensor = a.excessPressureTensor - b.excessPressureTensor;
+  if (m.hasExcessTensor)
+  {
+    m.totalPressureTensor = a.totalPressureTensor - b.totalPressureTensor;
+    m.excessPressureTensor = a.excessPressureTensor - b.excessPressureTensor;
+  }
+  else
+  {
+    m.markTensorsUnavailable();
+  }
   m.idealGasPressureTensor = a.idealGasPressureTensor - b.idealGasPressureTensor;
 
   m.totalPressure = a.totalPressure - b.totalPressure;
@@ -105,8 +130,15 @@ export inline PressureData operator*(const PressureData &a, const PressureData &
   PressureData m{};
 
   m.hasExcessTensor = a.hasExcessTensor && b.hasExcessTensor;
-  m.totalPressureTensor = double3x3::multiplyElementWise(a.totalPressureTensor, b.totalPressureTensor);
-  m.excessPressureTensor = double3x3::multiplyElementWise(a.excessPressureTensor, b.excessPressureTensor);
+  if (m.hasExcessTensor)
+  {
+    m.totalPressureTensor = double3x3::multiplyElementWise(a.totalPressureTensor, b.totalPressureTensor);
+    m.excessPressureTensor = double3x3::multiplyElementWise(a.excessPressureTensor, b.excessPressureTensor);
+  }
+  else
+  {
+    m.markTensorsUnavailable();
+  }
   m.idealGasPressureTensor = double3x3::multiplyElementWise(a.idealGasPressureTensor, b.idealGasPressureTensor);
 
   m.totalPressure = a.totalPressure * b.totalPressure;
@@ -121,8 +153,15 @@ export inline PressureData operator*(const double& a, const PressureData &b)
   PressureData m{};
 
   m.hasExcessTensor = b.hasExcessTensor;
-  m.totalPressureTensor = a * b.totalPressureTensor;
-  m.excessPressureTensor = a * b.excessPressureTensor;
+  if (m.hasExcessTensor)
+  {
+    m.totalPressureTensor = a * b.totalPressureTensor;
+    m.excessPressureTensor = a * b.excessPressureTensor;
+  }
+  else
+  {
+    m.markTensorsUnavailable();
+  }
   m.idealGasPressureTensor = a * b.idealGasPressureTensor;
 
   m.totalPressure = a * b.totalPressure;
@@ -139,8 +178,15 @@ export inline PressureData operator/(const PressureData &a, const double& b)
   double inv_b = 1.0 / b;
 
   m.hasExcessTensor = a.hasExcessTensor;
-  m.totalPressureTensor = inv_b * a.totalPressureTensor;
-  m.excessPressureTensor = inv_b * a.excessPressureTensor;
+  if (m.hasExcessTensor)
+  {
+    m.totalPressureTensor = inv_b * a.totalPressureTensor;
+    m.excessPressureTensor = inv_b * a.excessPressureTensor;
+  }
+  else
+  {
+    m.markTensorsUnavailable();
+  }
   m.idealGasPressureTensor = inv_b * a.idealGasPressureTensor;
 
   m.totalPressure = inv_b * a.totalPressure;
@@ -155,8 +201,15 @@ export inline PressureData sqrt(const PressureData &a)
   PressureData m{};
 
   m.hasExcessTensor = a.hasExcessTensor;
-  m.totalPressureTensor = sqrt(a.totalPressureTensor);
-  m.excessPressureTensor = sqrt(a.excessPressureTensor);
+  if (m.hasExcessTensor)
+  {
+    m.totalPressureTensor = sqrt(a.totalPressureTensor);
+    m.excessPressureTensor = sqrt(a.excessPressureTensor);
+  }
+  else
+  {
+    m.markTensorsUnavailable();
+  }
   m.idealGasPressureTensor = sqrt(a.idealGasPressureTensor);
 
   m.totalPressure = std::sqrt(a.totalPressure);
@@ -182,12 +235,19 @@ export struct PropertyPressure : BlockAverage<PressureData>
                         double weight, std::optional<double> isotropicExcess = std::nullopt)
   {
     double3x3 ideal_gas_pressure_tensor = double3x3(idealGasPressureValue, idealGasPressureValue, idealGasPressureValue);
-    double excess_pressure = isotropicExcess.value_or(excessPressureTensor.trace() / 3.0);
+    double excess_pressure = isotropicExcess ? *isotropicExcess : excessPressureTensor.trace() / 3.0;
 
     PressureData sample;
     sample.hasExcessTensor = !isotropicExcess.has_value();
-    sample.totalPressureTensor = excessPressureTensor + ideal_gas_pressure_tensor;
-    sample.excessPressureTensor = excessPressureTensor;
+    if (sample.hasExcessTensor)
+    {
+      sample.totalPressureTensor = excessPressureTensor + ideal_gas_pressure_tensor;
+      sample.excessPressureTensor = excessPressureTensor;
+    }
+    else
+    {
+      sample.markTensorsUnavailable();
+    }
     sample.idealGasPressureTensor = ideal_gas_pressure_tensor;
     sample.totalPressure = idealGasPressureValue + excess_pressure;
     sample.excessPressure = excess_pressure;

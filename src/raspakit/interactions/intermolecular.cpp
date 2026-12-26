@@ -416,43 +416,42 @@ RunningEnergy Interactions::computeInterMolecularTailEnergyDifferenceAggregated(
 
   double preFactor = 2.0 * std::numbers::pi / simulationBox.volume;
 
+  // The pairs among the atoms that change are counted below, from the two lists. The molecules of these atoms are
+  // therefore no background for any of them: with more than one molecule in the lists, a new atom was paired with the
+  // old atoms of the other molecules as well.
+  const auto changes = [&](std::uint32_t molecule)
+  {
+    const auto isOfMolecule = [molecule](const Atom& atom) { return atom.moleculeId == molecule; };
+    return std::ranges::any_of(newatoms, isOfMolecule) || std::ranges::any_of(oldatoms, isOfMolecule);
+  };
+
   for (std::span<const Atom>::iterator it1 = moleculeAtoms.begin(); it1 != moleculeAtoms.end(); ++it1)
   {
-    std::size_t molA = static_cast<std::size_t>(it1->moleculeId);
+    if (changes(it1->moleculeId)) continue;
     std::size_t typeA = static_cast<std::size_t>(it1->type);
     std::uint8_t groupIdA = it1->groupId;
     double scalingVDWA = it1->scalingVDW;
 
     for (const Atom& atom : newatoms)
     {
-      std::size_t molB = static_cast<std::size_t>(atom.moleculeId);
+      std::size_t typeB = static_cast<std::size_t>(atom.type);
+      std::uint8_t groupIdB = atom.groupId;
+      double scalingVDWB = atom.scalingVDW;
 
-      if (molA != molB)
-      {
-        std::size_t typeB = static_cast<std::size_t>(atom.type);
-        std::uint8_t groupIdB = atom.groupId;
-        double scalingVDWB = atom.scalingVDW;
-
-        double temp = 2.0 * preFactor * forceField(typeA, typeB).tailCorrectionEnergy;
-        energySum.tail += scalingVDWA * scalingVDWB * temp;
-        energySum.addDudlambdaVDW(groupIdA, groupIdB, scalingVDWA, scalingVDWB, temp);
-      }
+      double temp = 2.0 * preFactor * forceField(typeA, typeB).tailCorrectionEnergy;
+      energySum.tail += scalingVDWA * scalingVDWB * temp;
+      energySum.addDudlambdaVDW(groupIdA, groupIdB, scalingVDWA, scalingVDWB, temp);
     }
 
     for (const Atom& atom : oldatoms)
     {
-      std::size_t molB = static_cast<std::size_t>(atom.moleculeId);
+      std::size_t typeB = static_cast<std::size_t>(atom.type);
+      std::uint8_t groupIdB = atom.groupId;
+      double scalingVDWB = atom.scalingVDW;
 
-      if (molA != molB)
-      {
-        std::size_t typeB = static_cast<std::size_t>(atom.type);
-        std::uint8_t groupIdB = atom.groupId;
-        double scalingVDWB = atom.scalingVDW;
-
-        double temp = 2.0 * preFactor * forceField(typeA, typeB).tailCorrectionEnergy;
-        energySum.tail -= scalingVDWA * scalingVDWB * temp;
-        energySum.addDudlambdaVDW(groupIdA, groupIdB, scalingVDWA, scalingVDWB, -temp);
-      }
+      double temp = 2.0 * preFactor * forceField(typeA, typeB).tailCorrectionEnergy;
+      energySum.tail -= scalingVDWA * scalingVDWB * temp;
+      energySum.addDudlambdaVDW(groupIdA, groupIdB, scalingVDWA, scalingVDWB, -temp);
     }
   }
 

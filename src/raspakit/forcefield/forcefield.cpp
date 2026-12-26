@@ -376,6 +376,7 @@ ForceField::ForceField(std::string filePath)
     }
 
   // Read binary interactions
+  const std::vector<bool> mixedVDW = declaredVDW;
   for (const auto& [_, item] : parsed_data["BinaryInteractions"].items())
   {
     std::string jsonType = item.value("type", "lennard-jones");
@@ -449,8 +450,10 @@ ForceField::ForceField(std::string filePath)
         data[indexB.value() * numberOfPseudoAtoms + indexA.value()] = binaryInteraction;
         // the 1-4 table was mixed from the regular pairs: an override of the regular pair is also the 1-4 pair,
         // unless the item gives 'parameters14' of its own or one of the pseudo-atoms has explicit 1-4 parameters
-        // (then the mixed 1-4 pair was meant)
+        // (then the mixed 1-4 pair was meant). A pair with a pseudo-atom without a self interaction was not mixed:
+        // its 1-4 pair would be left without an interaction.
         const bool explicit14 =
+            mixedVDW[*indexA * numberOfPseudoAtoms + *indexB] &&
             std::ranges::any_of(selfInteractions14, [&](const auto& self)
                                 { return self.first == indexA.value() || self.first == indexB.value(); });
         if (!data14.empty() && !item.contains("parameters14") && !explicit14)
@@ -875,6 +878,11 @@ ForceField::ForceField(std::string filePath)
       }
     }
   }
+
+  // An automatic cut-off gets its value from the simulation box. Until then it has a stand-in, that has to be above
+  // the switching distance as the cut-off itself: a larger switching distance was refused before the box was known.
+  if (cutOffFrameworkVDWAutomatic) cutOffFrameworkVDW = std::max(cutOffFrameworkVDW, 2.0 * switchingDistance);
+  if (cutOffMoleculeVDWAutomatic) cutOffMoleculeVDW = std::max(cutOffMoleculeVDW, 2.0 * switchingDistance);
 
   // after knowing the tail-correction settings and the cutoff, compute the derived parameters,
   // shifts, and tail-corrections for each pair
@@ -1700,6 +1708,53 @@ void ForceField::setAutomaticEwaldWaveVectors(const SimulationBox& simulationBox
                                                             numberOfWaveVectors.z * numberOfWaveVectors.z);
 }
 
+// The product of the Ewald alpha and the cut-off, and the reach of the wave vectors in units of 2 alpha, that follow
+// from a relative precision 'eps'. None where the precision is too loose for the cut-off.
+static std::optional<std::pair<double, double>> automaticEwaldEstimate(double eps, double cutOff)
+{
+  // The estimate holds for a precision well below 1 / r_c. At eps r_c = 1 the first logarithm is zero, alpha
+  // infinite and the wave-vector count the conversion of a NaN to an integer; a little below it the argument of
+  // the last logarithm passes one and its root is that of a negative number.
+  // Each argument is checked before its logarithm is taken: a zero precision or cut-off made the first one
+  // -inf and the product with it 0 * inf = NaN, which fast-math comparisons do not reliably catch.
+  const double tolArgument = eps * cutOff;
+  if (!(cutOff > 0.0) || !(tolArgument > 0.0) || !(tolArgument < 1.0)) return std::nullopt;
+  const double tol = std::sqrt(std::abs(std::log(tolArgument)));
+  const double alphaArgument = tolArgument * tol;
+  if (!(alphaArgument > 0.0) || !(alphaArgument < 1.0)) return std::nullopt;
+  const double alphaTimesCutOff = std::sqrt(std::abs(std::log(alphaArgument)));
+  const double scale = 2.0 * tol * alphaTimesCutOff / cutOff;
+  const double tol1Argument = tolArgument * scale * scale;
+  if (!(tol1Argument > 0.0) || !(tol1Argument < 1.0)) return std::nullopt;
+  return std::pair{alphaTimesCutOff, std::sqrt(-std::log(tol1Argument))};
+}
+
+bool ForceField::automaticCutOffIsUsable(double cutOff) const
+{
+  if (cutOffCoulombAutomatic && automaticEwald && useCharge && chargeMethod == ChargeMethod::Ewald &&
+      !automaticEwaldEstimate(std::min(std::fabs(EwaldPrecision), 0.5), cutOff))
+  {
+    return false;
+  }
+  if (switchingDistance < cutOff) return true;
+  const auto isSwitched = [](const VDWParameters& pair)
+  {
+    return pair.type == VDWParameters::Type::LennardJonesSwitched ||
+           pair.type == VDWParameters::Type::LennardJonesForceSwitched;
+  };
+  for (std::size_t i = 0; i < numberOfPseudoAtoms; ++i)
+  {
+    for (std::size_t j = 0; j < numberOfPseudoAtoms; ++j)
+    {
+      const std::size_t pair = i * numberOfPseudoAtoms + j;
+      const bool automatic = pseudoAtoms[i].framework || pseudoAtoms[j].framework ? cutOffFrameworkVDWAutomatic
+                                                                                  : cutOffMoleculeVDWAutomatic;
+      if (automatic && (isSwitched(data[pair]) || (!data14.empty() && isSwitched(data14[pair])))) return false;
+    }
+  }
+  return true;
+}
+
 void ForceField::initializeEwaldParameters(const SimulationBox& simulationBox)
 {
   if (automaticEwald)
@@ -1707,30 +1762,8 @@ void ForceField::initializeEwaldParameters(const SimulationBox& simulationBox)
     // compute the alpha-parameter and max k-vectors from the relative precision
     double eps = std::min(std::fabs(EwaldPrecision), 0.5);
 
-    // The estimate holds for a precision well below 1 / r_c. At eps r_c = 1 the first logarithm is zero, alpha
-    // infinite and the wave-vector count the conversion of a NaN to an integer; a little below it the argument of
-    // the last logarithm passes one and its root is that of a negative number.
-    // Each argument is checked before its logarithm is taken: a zero precision or cut-off made the first one
-    // -inf and the product with it 0 * inf = NaN, which fast-math comparisons do not reliably catch.
-    const double tolArgument = eps * cutOffCoulomb;
-    double tol{0.0};
-    double alphaTimesCutOff{0.0};
-    double tol1Argument{0.0};
-    bool validArguments = (cutOffCoulomb > 0.0) && (tolArgument > 0.0) && (tolArgument < 1.0);
-    if (validArguments)
-    {
-      tol = std::sqrt(std::abs(std::log(tolArgument)));
-      const double alphaArgument = tolArgument * tol;
-      validArguments = (alphaArgument > 0.0) && (alphaArgument < 1.0);
-      if (validArguments)
-      {
-        alphaTimesCutOff = std::sqrt(std::abs(std::log(alphaArgument)));
-        tol1Argument = tolArgument * (2.0 * tol * alphaTimesCutOff / cutOffCoulomb) *
-                       (2.0 * tol * alphaTimesCutOff / cutOffCoulomb);
-        validArguments = (tol1Argument > 0.0) && (tol1Argument < 1.0);
-      }
-    }
-    if (!validArguments)
+    const std::optional<std::pair<double, double>> estimate = automaticEwaldEstimate(eps, cutOffCoulomb);
+    if (!estimate)
     {
       // (a force field that does not use the Ewald summation keeps the parameters it has)
       if (useCharge && chargeMethod == ChargeMethod::Ewald)
@@ -1743,7 +1776,7 @@ void ForceField::initializeEwaldParameters(const SimulationBox& simulationBox)
     }
     else
     {
-      double tol1 = std::sqrt(-std::log(tol1Argument));
+      auto [alphaTimesCutOff, tol1] = *estimate;
       if (dipoleEwald())
       {
         // Dipole forces use third derivatives of erfc(alpha*r)/r. Bound

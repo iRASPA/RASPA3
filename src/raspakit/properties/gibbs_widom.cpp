@@ -35,32 +35,21 @@ std::string PropertyGibbsWidom::writeAveragesRosenbluthWeightStatistics(double t
     // the last box times <W> (a breathing host that ended closed reported half of it). The conversion
     // factors below are per unit volume.
     const std::pair<double, double> average_volume_weight = henryVolumeWeightResult(volume);
-    double frameworkDensity =
-        1e-3 * frameworkMass.value() /
-        (Units::LengthUnit * Units::LengthUnit * Units::LengthUnit * Units::AvogadroConstant);
-    double conversion_factor_mol_per_kg = 1.0 / (Units::MolarGasConstant * temperature * frameworkDensity);
+    const std::vector<HenryCoefficientUnit> units =
+        henryCoefficientUnits(temperature, frameworkMass.value(), number_of_unit_cells);
 
     std::print(stream, "    Henry coefficient based on Rosenbluth weight:\n");
     std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
     for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
     {
-      double blockAverage = conversion_factor_mol_per_kg * henryVolumeWeight(blockIndex, volume);
+      double blockAverage = units.front().factor * henryVolumeWeight(blockIndex, volume);
       std::print(stream, "        Block[ {:2d}] {: .6e}\n", blockIndex, blockAverage);
     }
     std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
-    std::print(stream, "    Average Henry coefficient:   {: .6e} +/- {: .6e} [mol/kg/Pa]\n",
-               average_volume_weight.first * conversion_factor_mol_per_kg,
-               average_volume_weight.second * conversion_factor_mol_per_kg);
-    if (number_of_unit_cells.has_value())
+    for (const auto& [factor, unit] : units)
     {
-      double conversion_factor_molecules_per_uc =
-          Units::AvogadroConstant * Units::LengthUnit * Units::LengthUnit * Units::LengthUnit /
-          (Units::MolarGasConstant * temperature *
-           static_cast<double>(number_of_unit_cells->x * number_of_unit_cells->y * number_of_unit_cells->z));
-
-      std::print(stream, "    Average Henry coefficient:   {: .6e} +/- {: .6e} [molec./uc/Pa]\n",
-                 average_volume_weight.first * conversion_factor_molecules_per_uc,
-                 average_volume_weight.second * conversion_factor_molecules_per_uc);
+      std::print(stream, "    Average Henry coefficient:   {: .6e} +/- {: .6e} [{}]\n",
+                 average_volume_weight.first * factor, average_volume_weight.second * factor, unit);
     }
     std::print(stream, "\n\n");
   }

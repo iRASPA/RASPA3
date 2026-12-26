@@ -52,15 +52,14 @@ void wrapMoleculeToPrimaryCell(System& system, std::size_t moleculeIndex)
   const double3 centerOfMass = component.rigid ? molecule.centerOfMassPosition : component.computeCenterOfMass(atoms);
   const double3 centerOfMassPbc = mappedMoleculeCenter(system, centerOfMass);
   const double3 shift = centerOfMassPbc - centerOfMass;
+  // The atoms of a flexible molecule were moved one by one: its stored centre follows them, wrapped or not.
+  molecule.centerOfMassPosition = centerOfMass;
   if (double3::dot(shift, shift) < 1.0e-30)
   {
     return;
   }
 
-  if (component.rigid)
-  {
-    molecule.centerOfMassPosition = centerOfMassPbc;
-  }
+  molecule.centerOfMassPosition = centerOfMassPbc;
   for (Atom& atom : atoms)
   {
     atom.position += shift;
@@ -332,8 +331,10 @@ void applyGeneralizedDisplacement(System& system, const MinimizationDofLayout& l
       // folded into the stored group centers of mass so the next regeneration does not undo it.
       const double3 com = component.computeCenterOfMass(moleculeAtoms);
       const double3 shift = mappedMoleculeCenter(system, com) - com;
+      molecule.centerOfMassPosition = com;
       if (double3::dot(shift, shift) >= 1.0e-30)
       {
+        molecule.centerOfMassPosition += shift;
         for (Atom& atom : moleculeAtoms) atom.position += shift;
         if (authoritativeGroups)
         {
@@ -411,8 +412,10 @@ void applyGeneralizedDisplacement(System& system, const MinimizationDofLayout& l
             system.spanOfMoleculeAtoms().subspan(molecule.atomIndex, molecule.numberOfAtoms);
         const double3 com = component.computeCenterOfMass(moleculeAtoms);
         const double3 shift = mappedMoleculeCenter(system, com) - com;
+        molecule.centerOfMassPosition = com;
         if (double3::dot(shift, shift) >= 1.0e-30)
         {
+          molecule.centerOfMassPosition += shift;
           for (Atom& atom : moleculeAtoms) atom.position += shift;
           if (authoritativeGroups)
           {

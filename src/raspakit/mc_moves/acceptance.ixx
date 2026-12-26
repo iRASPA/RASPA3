@@ -4,6 +4,8 @@ export module mc_moves_acceptance;
 
 import std;
 
+import finite_value;
+
 export namespace MC_Moves
 {
 /// Optional observation of a nearest-neighbor GC lambda proposal. Direction zero means no proposal.
@@ -21,10 +23,20 @@ struct LambdaTrial
  * infinite or zero; the code is built with -ffast-math, under which a comparison against an infinity is not
  * defined, and a product with a second factor (inf * 0) is not a number. The value is held finite: above 700 it
  * is exp(700), which is accepted whatever the uniform number, and below -700 it is zero, which is rejected.
+ *
+ * An exponent that is not a number is a move without an acceptance probability, and is rejected. A sum of finite terms
+ * can also leave the range of a double (the bias of a smart move, the energy difference of a hybrid move): minus
+ * infinity is rejected and plus infinity accepted. All three are read off the bits: with -ffast-math the comparison
+ * and the minimum below may give either of their results for them.
  */
 inline double boundedExp(double exponent)
 {
   constexpr double limit = 700.0;
+  if (!isFiniteValue(exponent))
+  {
+    const bool negative = std::bit_cast<std::int64_t>(exponent) < 0;
+    return isNotANumber(exponent) || negative ? 0.0 : std::exp(limit);
+  }
   if (!(exponent > -limit)) return 0.0;
   return std::exp(std::min(exponent, limit));
 }
@@ -36,14 +48,15 @@ inline double boundedExp(double exponent)
  * A reservoir of no fugacity (no external pressure, or a mole fraction of zero: a desorption into vacuum, a component
  * loaded beforehand) gives no insertion and accepts every deletion. Its logarithm is held far beyond the range of the
  * exponential ('boundedExp'), where the logarithm of 0 and the division by 0 gave -inf, +inf or NaN, which the
- * fast-math flags of the build assume never occur (and NaN fails every comparison of the Metropolis test).
+ * fast-math flags of the build assume never occur (and NaN fails every comparison of the Metropolis test). The
+ * difference of two logarithms: the quotient itself can leave the range of a double where both of its parts are in it.
  */
 inline double logSwapPrefactor(double numerator, double denominator)
 {
   constexpr double beyondRange = 1.0e300;
   if (!(numerator > 0.0)) return -beyondRange;
   if (!(denominator > 0.0)) return beyondRange;
-  return std::log(numerator / denominator);
+  return std::log(numerator) - std::log(denominator);
 }
 
 /// The acceptance probability of a move with and without the bias of its sampling.

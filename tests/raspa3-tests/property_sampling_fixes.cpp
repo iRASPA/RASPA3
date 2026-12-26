@@ -348,3 +348,59 @@ TEST(PROPERTY_SAMPLING, thermodynamic_integration_uses_physical_nodes_and_the_vd
   // dU/dlambda = lambda (0.5 - lambda) below 0.5 and zero above.
   EXPECT_NEAR(h.simpsonIntegral({0, 0.04, 0.06, 0.0525, 0}), 1.0 / 48.0, 1.e-13);
 }
+
+// The density of a lambda histogram, and with it the fugacity, is that of a box without the fractional molecules of
+// the other lambdas. A decoupled molecule still favours a large box (a factor V in the weight of a volume move), which
+// was not taken out for the molecules of the other lambdas: the densities of a mixture at constant pressure were those
+// of a larger box.
+TEST(PROPERTY_SAMPLING, the_density_of_a_lambda_is_without_the_volume_factor_of_the_other_lambdas)
+{
+  const ForceField forceField = ForceField::makeZeoliteForceField(12.0, false, true, false);
+  const std::uint16_t type = static_cast<std::uint16_t>(*forceField.findPseudoAtom("CH4"));
+  MCMoveProbabilities probabilities;
+  probabilities.setProbability(Move::Types::Translation, 1.0);
+  probabilities.setProbability(Move::Types::SwapCFCMC, 1.0);
+  const auto methane = [&](const std::string& name)
+  {
+    return Component(forceField, name, 190.564, 4599200, 0.01142, {Atom({0, 0, 0}, 0.0, 1.0, 0, type, 0, false, false)},
+                     {}, {}, 5, 21, probabilities, std::nullopt, false);
+  };
+
+  // the samples of two volumes: 'integers' molecules each, every fractional molecule decoupled
+  const std::array<double, 2> lengths{30.0, 45.0};
+  const auto sampledDensities = [&](const std::vector<Component>& components, const std::vector<std::size_t>& integers)
+  {
+    System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e4, 1.0, {}, components, {}, integers, 5);
+    system.mc_moves_probabilities.setProbability(Move::Types::VolumeChange, 1.0);
+    for (Component& component : system.components) component.lambdaGC.setCurrentBin(0);
+    for (const double length : lengths)
+    {
+      system.simulationBox = SimulationBox(length, length, length);
+      system.sampleProperties(0, 0, 0);
+    }
+    std::vector<double> densities;
+    for (const Component& component : system.components) densities.push_back(component.lambdaGC.averagedDensity(0));
+    return densities;
+  };
+  const auto expectedDensity = [&](double molecules, double slotsOfOtherLambdas)
+  {
+    double sum = 0.0, sumOfWeights = 0.0;
+    for (const double length : lengths)
+    {
+      const double volume = length * length * length;
+      const double weight = std::pow(volume, -slotsOfOtherLambdas);
+      sum += weight * molecules / volume;
+      sumOfWeights += weight;
+    }
+    return sum / sumOfWeights;
+  };
+
+  // one component: its own fractional molecule is part of the identity, and the samples have equal weights
+  const std::vector<double> pure = sampledDensities({methane("a")}, {4});
+  EXPECT_NEAR(pure[0], expectedDensity(4.0, 0.0), 1.0e-12 * pure[0]);
+
+  // two components: for each of them the fractional molecule of the other
+  const std::vector<double> mixture = sampledDensities({methane("a"), methane("b")}, {3, 5});
+  EXPECT_NEAR(mixture[0], expectedDensity(3.0, 1.0), 1.0e-12 * mixture[0]);
+  EXPECT_NEAR(mixture[1], expectedDensity(5.0, 1.0), 1.0e-12 * mixture[1]);
+}

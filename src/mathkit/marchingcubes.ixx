@@ -180,8 +180,10 @@ export class MarchingCubes
  protected:
   /** tesselates one cube */
   void process_cube(double *cube);
-  /** tests if the components of the tesselation of the cube should be connected through the interior of the cube */
-  bool test_interior(schar s, double *cube);
+  /** the sign of the two corners that the interior of the cube joins and its faces do not, 0 if there are none */
+  int interior_tunnel(double *cube);
+  /** adds the triangles of case 13.5, with or without a tunnel */
+  void add_case_13_5(double *cube);
 
   //-----------------------------------------------------------------------------
   // Operations

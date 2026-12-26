@@ -41,13 +41,13 @@ int cubic(double A[4], double X[3], int* L)
       *L = 0;
       return 0;
     }
-  double W, P, Q, DIS;
+  double W, Q;
   int i;
 
   // define cubic root as statement function
   //  In C, the function is defined outside of the cubic fct
 
-  // relative rounding tolerance of the quantities below; a repeated root makes p, Q or DIS vanish exactly
+  // relative rounding tolerance of the quantities below; a repeated root makes p, Q or the discriminant vanish exactly
   // only when the coefficients are dyadic, otherwise they come out a few ulps away from zero
   const double epsilon = 16.0 * std::numeric_limits<double>::epsilon();
 
@@ -197,17 +197,37 @@ int cubic(double A[4], double X[3], int* L)
   }
   else if (A[2] != 0.0)
   {
-    // quadratic problem
-    P = 0.5 * A[1] / A[2];
-    DIS = std::pow(P, 2) - A[0] / A[2];
-    if (DIS >= 0.0)
+    // The quadratic a x^2 + 2 h x + c is solved in the variable x = 2^k y, with a brought into [1, 2) and k chosen so
+    // that the roots y are of order one at most, as for the cubic: scaling by powers of two is exact.
+    const int exponent = std::ilogb(A[2]);
+    int k = std::numeric_limits<int>::min();
+    if (A[1] != 0.0) k = std::ilogb(A[1]) - 1 - exponent;
+    if (A[0] != 0.0) k = std::max(k, (std::ilogb(A[0]) - exponent + 1) >> 1);
+    if (A[1] == 0.0 && A[0] == 0.0) k = 0;
+    const double a = std::ldexp(A[2], -exponent);
+    const double h = std::ldexp(A[1], -1 - exponent - k);
+    const double c = std::ldexp(A[0], -exponent - 2 * k);
+
+    // The discriminant h^2 - a c with the rounding errors of its two products. (The coefficients were divided by A[2]
+    // first, and a repeated root was lost to a discriminant of a few ulps below zero. The products are volatile:
+    // fast-math arithmetic is free to replace an error term that is written out by zero.)
+    const volatile double square = h * h;
+    const volatile double product = a * c;
+    const volatile double squareError = std::fma(h, h, -square);
+    const volatile double productError = std::fma(a, c, -product);
+    const volatile double difference = square - product;
+    double discriminant = difference + (squareError - productError);
+    // (coefficients that are themselves rounded put a repeated root on either side of zero)
+    if (discriminant < 0.0 && -discriminant <= epsilon * (square + std::abs(product))) discriminant = 0.0;
+    if (discriminant >= 0.0)
     {
-      // 2 real solutions (equal ones for DIS == 0, a repeated root): the one of the larger magnitude without
-      // cancellation, the other from their product A[0] / A[2] (-P + sqrt(DIS) lost its digits for a small root)
-      const double larger = -P - std::copysign(std::sqrt(DIS), P);
-      const double smaller = larger != 0.0 ? (A[0] / A[2]) / larger : 0.0;
-      X[0] = std::min(larger, smaller);
-      X[1] = std::max(larger, smaller);
+      // 2 real solutions (equal ones for a repeated root): the one of the larger magnitude without
+      // cancellation, the other from their product c / a (it lost its digits for a small root)
+      const double sum = -h - std::copysign(std::sqrt(discriminant), h);
+      const double larger = sum / a;
+      const double smaller = discriminant == 0.0 ? larger : (sum != 0.0 ? c / sum : 0.0);
+      X[0] = std::ldexp(std::min(larger, smaller), k);
+      X[1] = std::ldexp(std::max(larger, smaller), k);
       *L = 2;
     }
     else
@@ -227,23 +247,5 @@ int cubic(double A[4], double X[3], int* L)
     // no equation
     *L = 0;
   }
-  /*
-   *     ==== perform one step of a newton iteration in order to minimize
-   *          round-off errors ====
-   */
-  for (i = 0; i < *L; i++)
-  {
-    // at a repeated root the derivative is rounding noise (it vanishes exactly only for dyadic coefficients)
-    // and the step would be O(1) garbage: skip it there, and keep a step only when it lowers the residual
-    const double derivative = A[1] + X[i] * (2.0 * A[2] + X[i] * 3.0 * A[3]);
-    const double derivativeScale =
-        std::abs(A[1]) + std::abs(X[i]) * (2.0 * std::abs(A[2]) + std::abs(X[i]) * 3.0 * std::abs(A[3]));
-    if (std::abs(derivative) <= epsilon * derivativeScale) continue;
-    const double residual = A[0] + X[i] * (A[1] + X[i] * (A[2] + X[i] * A[3]));
-    const double refined = X[i] - residual / derivative;
-    if (std::abs(A[0] + refined * (A[1] + refined * (A[2] + refined * A[3]))) < std::abs(residual)) X[i] = refined;
-    //  printf("\n X inside cubic %.15e\n", X[i]);
-  }
-
   return 0;
 }

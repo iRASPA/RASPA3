@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include "../test_support.hpp"
+
 import std;
 
 import double3;
@@ -129,7 +131,10 @@ TEST(TRANSITION_MATRIX, lambda_chain_indexes_and_adjacent_bias)
 
 TEST(TRANSITION_MATRIX, lnpi_does_not_infer_a_ratio_from_a_one_sided_link)
 {
+  // (the statistics file is written with every rebuild, by default below the folder the tests are started from)
+  const TemporaryDirectory workspace;
   TransitionMatrix matrix;
+  matrix.statisticsFileName = (workspace.path() / "tmmc_statistics.txt").string();
   matrix.doTMMC = true;
   matrix.useBias = true;
   matrix.useTMBias = true;

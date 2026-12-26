@@ -19,6 +19,8 @@ std::string PropertyPartialMolarProperties::writeAveragesStatistics(std::vector<
 
   // Conversion from simulation volume units (Angstrom^3 per molecule) to cm^3/mol.
   const double volumeToCm3PerMol = Units::VolumeConversionFactor * Units::AvogadroConstant * 1.0e6;
+  // (in reduced units there is no kelvin, joule, mole or centimetre)
+  const bool reduced = Units::unitSystem == Units::System::ReducedUnits;
 
   std::print(stream, "Partial molar properties\n");
   std::print(stream, "========================================================================================================================\n\n");
@@ -56,12 +58,16 @@ std::string PropertyPartialMolarProperties::writeAveragesStatistics(std::vector<
       }
       else
       {
-        std::print(stream, "    Partial molar energy:   {: .6e} +/- {: .6e} [K]\n",
+        std::print(stream, "    Partial molar energy:   {: .6e} +/- {: .6e} [{}]\n",
                    Units::EnergyToKelvin * properties.first.partialMolarEnergy[k],
-                   Units::EnergyToKelvin * properties.second.partialMolarEnergy[k]);
-        std::print(stream, "                            {: .6e} +/- {: .6e} [kJ/mol]\n",
-                   Units::EnergyToKJPerMol * properties.first.partialMolarEnergy[k],
-                   Units::EnergyToKJPerMol * properties.second.partialMolarEnergy[k]);
+                   Units::EnergyToKelvin * properties.second.partialMolarEnergy[k],
+                   reduced ? Units::unitOfEnergyString : "K");
+        if (!reduced)
+        {
+          std::print(stream, "                            {: .6e} +/- {: .6e} [kJ/mol]\n",
+                     Units::EnergyToKJPerMol * properties.first.partialMolarEnergy[k],
+                     Units::EnergyToKJPerMol * properties.second.partialMolarEnergy[k]);
+        }
       }
 
       std::print(stream, "  Partial molar volume (dV/dN at constant T and P):\n");
@@ -88,11 +94,15 @@ std::string PropertyPartialMolarProperties::writeAveragesStatistics(std::vector<
       }
       else
       {
-        std::print(stream, "    Partial molar volume:   {: .6e} +/- {: .6e} [A^3]\n",
-                   properties.first.partialMolarVolume[k], properties.second.partialMolarVolume[k]);
-        std::print(stream, "                            {: .6e} +/- {: .6e} [cm^3/mol]\n",
-                   volumeToCm3PerMol * properties.first.partialMolarVolume[k],
-                   volumeToCm3PerMol * properties.second.partialMolarVolume[k]);
+        std::print(stream, "    Partial molar volume:   {: .6e} +/- {: .6e} [{}]\n",
+                   properties.first.partialMolarVolume[k], properties.second.partialMolarVolume[k],
+                   reduced ? Units::unitOfVolumeString : "A^3");
+        if (!reduced)
+        {
+          std::print(stream, "                            {: .6e} +/- {: .6e} [cm^3/mol]\n",
+                     volumeToCm3PerMol * properties.first.partialMolarVolume[k],
+                     volumeToCm3PerMol * properties.second.partialMolarVolume[k]);
+        }
       }
       std::print(stream, "\n");
     }
@@ -109,6 +119,14 @@ nlohmann::json PropertyPartialMolarProperties::jsonAveragesStatistics(std::vecto
   nlohmann::json status;
 
   const double volumeToCm3PerMol = Units::VolumeConversionFactor * Units::AvogadroConstant * 1.0e6;
+
+  // (in reduced units there is no kelvin, joule, mole or centimetre)
+  using UnitList = std::vector<std::pair<double, std::string>>;
+  const bool reduced = Units::unitSystem == Units::System::ReducedUnits;
+  UnitList energyUnits = Units::reportedEnergyUnits();
+  for (auto& [factor, unit] : energyUnits) unit = std::format("[{}]", unit);
+  const UnitList volumeUnits = reduced ? UnitList{{1.0, std::format("[{}]", Units::unitOfVolumeString)}}
+                                       : UnitList{{1.0, "[A^3]"}, {volumeToCm3PerMol, "[cm^3/mol]"}};
 
   if (!swappableComponents.empty())
   {
@@ -136,24 +154,23 @@ nlohmann::json PropertyPartialMolarProperties::jsonAveragesStatistics(std::vecto
       }
 
       status[components[index].name]["partialMolarEnergy"]["block"] = blockEnergy;
-      status[components[index].name]["partialMolarEnergy"]["mean"]["[K]"] =
-          Units::EnergyToKelvin * properties.first.partialMolarEnergy[k];
-      status[components[index].name]["partialMolarEnergy"]["confidence"]["[K]"] =
-          Units::EnergyToKelvin * properties.second.partialMolarEnergy[k];
-      status[components[index].name]["partialMolarEnergy"]["mean"]["[kJ/mol]"] =
-          Units::EnergyToKJPerMol * properties.first.partialMolarEnergy[k];
-      status[components[index].name]["partialMolarEnergy"]["confidence"]["[kJ/mol]"] =
-          Units::EnergyToKJPerMol * properties.second.partialMolarEnergy[k];
+      for (const auto& [factor, unit] : energyUnits)
+      {
+        status[components[index].name]["partialMolarEnergy"]["mean"][unit] =
+            factor * properties.first.partialMolarEnergy[k];
+        status[components[index].name]["partialMolarEnergy"]["confidence"][unit] =
+            factor * properties.second.partialMolarEnergy[k];
+      }
 
       status[components[index].name]["partialMolarEnergy"]["constant"] = variableVolume ? "T,P" : "T,V";
       status[components[index].name]["partialMolarVolume"]["block"] = blockVolume;
-      status[components[index].name]["partialMolarVolume"]["mean"]["[A^3]"] = properties.first.partialMolarVolume[k];
-      status[components[index].name]["partialMolarVolume"]["confidence"]["[A^3]"] =
-          properties.second.partialMolarVolume[k];
-      status[components[index].name]["partialMolarVolume"]["mean"]["[cm^3/mol]"] =
-          volumeToCm3PerMol * properties.first.partialMolarVolume[k];
-      status[components[index].name]["partialMolarVolume"]["confidence"]["[cm^3/mol]"] =
-          volumeToCm3PerMol * properties.second.partialMolarVolume[k];
+      for (const auto& [factor, unit] : volumeUnits)
+      {
+        status[components[index].name]["partialMolarVolume"]["mean"][unit] =
+            factor * properties.first.partialMolarVolume[k];
+        status[components[index].name]["partialMolarVolume"]["confidence"][unit] =
+            factor * properties.second.partialMolarVolume[k];
+      }
       if (!properties.first.defined)
       {
         // no block with defined partial molar properties: null, not the zero the average started from

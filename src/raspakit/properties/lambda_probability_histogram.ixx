@@ -208,7 +208,8 @@ export struct PropertyLambdaProbabilityHistogram
   /// where they are all decoupled, 'System::decoupledWeight'): the histogram and dU/dlambda are sampled at every
   /// lambda of this histogram itself, under its own bias (the results take it out: the free-energy profile and the
   /// excess chemical potential add the bias back, and dU/dlambda at one lambda does not feel it), in the
-  /// configurations in which no other fractional molecule interacts.
+  /// configurations in which no other fractional molecule interacts. Where the volume changes, both weights have a
+  /// factor 1 / V for every fractional molecule of another lambda ('System::fractionalSlotVolumeWeight').
   ///
   /// 'densityWeight' is the weight of the density sample, that of the configurations in which every fractional
   /// molecule is decoupled, this one included. The fugacity identity beta f = <rho>_(lambda = 0) P(0) / P(1) takes

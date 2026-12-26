@@ -32,6 +32,15 @@ import property_loading;
 import potential_intra_pair;
 import energy_status;
 import framework;
+import property_radical_waiting_times;
+import property_partial_molar_properties;
+import property_pressure;
+import property_enthalpy;
+import property_energy_histogram;
+import property_lambda_probability_histogram;
+import average_energy_type;
+import finite_value;
+import int3;
 
 namespace
 {
@@ -457,4 +466,268 @@ TEST(PROPERTY_OUTPUT_FIXES, loading_archive_keeps_the_excess_reference_volume)
   }
   std::filesystem::remove(path);
   EXPECT_EQ(restored.excessReferenceVolume, 1234.5);
+}
+
+// The terms of a molecule compensate one another. The error of their sum follows from the sum in every block, and is
+// not the sum of the errors of the terms.
+TEST(PROPERTY_OUTPUT_FIXES, energy_json_gives_the_error_of_the_sum_of_the_intramolecular_terms)
+{
+  constexpr std::size_t blocks = 5;
+  PropertyEnergy energy(blocks, 0, 0, 1);
+  for (std::size_t block = 0; block != blocks; ++block)
+  {
+    const double fluctuation = block % 2 == 0 ? 40.0 : -40.0;
+    EnergyStatus sample(0, 0, 1);
+    sample.intraComponentEnergies[0].bend = (100.0 + fluctuation) * Units::KelvinToEnergy;
+    sample.intraComponentEnergies[0].torsion = (200.0 - fluctuation) * Units::KelvinToEnergy;
+    sample.sumTotal();
+    energy.addSample(block, sample, 1.0);
+  }
+
+  const ForceField forceField({{"X", false, 16.0, 0.0, 0.0, 1, false}}, {{150.0, 3.7}},
+                              ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, false);
+  std::vector<Component> components{Component(
+      forceField, "a", 190.0, 4.6e6, 0.0, {Atom({0.0, 0.0, 0.0}, 0.0, 1.0, 0, 0, 0, false, false)}, {}, {}, 5, 21)};
+  std::optional<Framework> noFramework{};
+  const nlohmann::json json = energy.jsonAveragesStatistics(false, noFramework, components);
+  const nlohmann::json& terms = json["Intra-Molecule"]["a"];
+  EXPECT_NEAR(terms["total"]["mean"].get<double>(), 300.0, 1.0e-9);
+  EXPECT_GT(terms["bend"]["confidence"].get<double>(), 10.0);
+  EXPECT_GT(terms["torsion"]["confidence"].get<double>(), 10.0);
+  EXPECT_NEAR(terms["total"]["confidence"].get<double>(), 0.0, 1.0e-9);
+}
+
+// A pressure of which only the trace is known has no tensor: the report had the ideal-gas part of one.
+TEST(PROPERTY_OUTPUT_FIXES, a_pressure_without_a_tensor_reports_none)
+{
+  for (const bool isotropic : {false, true})
+  {
+    PropertyPressure pressure(2);
+    const double3x3 excess(2.0, 4.0, 6.0);
+    for (std::size_t block = 0; block != 2; ++block)
+    {
+      pressure.addSample(block, 3.0, isotropic ? PressureData::unavailableTensor() : excess, 1.0,
+                         isotropic ? std::optional<double>(4.0) : std::nullopt);
+    }
+    const auto [mean, error] = pressure.average();
+    EXPECT_NEAR(mean.totalPressure, 7.0, 1.0e-12);
+    EXPECT_NEAR(error.totalPressure, 0.0, 1.0e-12);
+    EXPECT_NEAR(mean.idealGasPressureTensor.ax, 3.0, 1.0e-12);
+    // the tensor that does not exist is marked as such, whatever was computed with the pressure
+    EXPECT_EQ(isFiniteValue(mean.totalPressureTensor.ax), !isotropic);
+    EXPECT_EQ(isFiniteValue((2.0 * (mean + mean) - mean).excessPressureTensor.cz), !isotropic);
+    EXPECT_EQ(pressure.jsonAveragesStatistics(true).contains("averagePressureTensor"), !isotropic);
+    EXPECT_FALSE(pressure.jsonAveragesStatistics(false).contains("averagePressureTensor"));
+    const std::size_t with = pressure.writeAveragesStatistics(true).size();
+    const std::size_t without = pressure.writeAveragesStatistics(false).size();
+    if (isotropic)
+      EXPECT_EQ(with, without);
+    else
+      EXPECT_GT(with, without);
+  }
+}
+
+// A waiting time shorter than the first bin counts as the lower edge of that bin in the geometric mean, as in the
+// histogram: a reaction in the step after the last one took the mean down by its logarithm of zero.
+TEST(PROPERTY_OUTPUT_FIXES, a_waiting_time_of_zero_is_the_lower_edge_of_the_geometric_mean)
+{
+  PropertyRadicalWaitingTimes::Histogram histogram(10);
+  histogram.add(0.0);
+  EXPECT_NEAR(histogram.geometricMean(), 1.0e-3, 1.0e-15);
+  histogram.add(10.0);
+  EXPECT_NEAR(histogram.geometricMean(), 0.1, 1.0e-13);
+  EXPECT_NEAR(histogram.mean(), 5.0, 1.0e-13);
+  EXPECT_EQ(histogram.count, 2u);
+}
+
+namespace
+{
+class ReducedUnits
+{
+ public:
+  ReducedUnits() { Units::setUnits(Units::System::ReducedUnits); }
+  ~ReducedUnits() { Units::setUnits(Units::System::RASPA); }
+};
+}  // namespace
+
+// Reduced units have no pascal, kilogram, mole, kelvin or joule: the coefficients were converted with the constants of
+// the SI units, and had their labels.
+TEST(PROPERTY_OUTPUT_FIXES, widom_reports_in_reduced_units)
+{
+  const double temperature = 1.5, volume = 1000.0, mass = 250.0, weight = 2.0;
+  const auto makeWidom = [&]
+  {
+    PropertyWidom widom(2);
+    for (std::size_t block = 0; block != 2; ++block) widom.addWidomSample(block, weight, 10, volume, 1.0);
+    return widom;
+  };
+  {
+    const ReducedUnits units;
+    const double beta = 1.0 / (Units::KB * temperature);
+    const PropertyWidom widom = makeWidom();
+
+    const std::vector<HenryCoefficientUnit> henry = henryCoefficientUnits(temperature, mass, int3(1, 2, 3));
+    ASSERT_EQ(henry.size(), 2uz);
+    EXPECT_NEAR(henry[0].factor, beta / mass, 1.0e-14);
+    EXPECT_NEAR(henry[1].factor, beta / 6.0, 1.0e-14);
+
+    const std::string report =
+        widom.writeAveragesRosenbluthWeightStatistics(temperature, volume, mass, int3(1, 2, 3)) +
+        widom.writeAveragesZeroLoadingHeatOfAdsorptionStatistics(beta) +
+        widom.jsonAveragesRosenbluthWeightStatistics(temperature, volume, mass, int3(1, 2, 3)).dump() +
+        widom.jsonAveragesChemicalPotentialStatistics(beta, 1.0, 1.0).dump();
+    for (const std::string_view label : {"mol/kg", "/Pa]", "[K]", "kJ/mol"})
+      EXPECT_FALSE(report.contains(label)) << label << "\n" << report;
+    EXPECT_TRUE(report.contains(std::format("[{}]", henry[0].unit))) << report;
+    EXPECT_TRUE(report.contains(std::format("[{}]", henry[1].unit))) << report;
+
+    const nlohmann::json json = widom.jsonAveragesRosenbluthWeightStatistics(temperature, volume, mass, int3(1, 2, 3));
+    const double coefficient =
+        json["henryCoefficient"]["mean"][std::format("[{}]", henry[0].unit)].get<double>();
+    EXPECT_NEAR(coefficient, widom.henryVolumeWeight(0, volume) * beta / mass, 1.0e-12 * coefficient);
+  }
+
+  // the units of RASPA are what they were
+  const std::vector<HenryCoefficientUnit> henry = henryCoefficientUnits(300.0, mass, int3(1, 2, 3));
+  ASSERT_EQ(henry.size(), 2uz);
+  EXPECT_EQ(henry[0].unit, "mol/kg/Pa");
+  EXPECT_EQ(henry[1].unit, "molec./uc/Pa");
+  // <V W> / (R T M) with the volume in cubic metre and the molar mass in kilogram
+  EXPECT_NEAR(henry[0].factor, 1.0e-30 * 6.02214076e23 / (8.31446261815324 * 300.0 * 1.0e-3 * mass),
+              1.0e-6 * henry[0].factor);
+  EXPECT_NEAR(henry[1].factor, 1.0e-30 * 6.02214076e23 / (8.31446261815324 * 300.0 * 6.0), 1.0e-6 * henry[1].factor);
+}
+
+TEST(PROPERTY_OUTPUT_FIXES, partial_molar_properties_in_reduced_units)
+{
+  const ForceField forceField({{"X", false, 16.0, 0.0, 0.0, 1, false}}, {{150.0, 3.7}},
+                              ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, false);
+  std::vector<Component> components{Component(
+      forceField, "a", 190.0, 4.6e6, 0.0, {Atom({0.0, 0.0, 0.0}, 0.0, 1.0, 0, 0, 0, false, false)}, {}, {}, 5, 21)};
+  std::vector<std::size_t> swappable{0};
+  const auto report = [&]
+  {
+    PropertyPartialMolarProperties properties(3, 1);
+    properties.variableVolume = true;
+    for (std::size_t block = 0; block != 3; ++block)
+    {
+      for (const std::size_t n : {4uz, 6uz, 9uz})
+      {
+        const double molecules = static_cast<double>(n);
+        properties.addSample(block, PartialMolarPropertiesTerms({0}, {n}, -7.0 * molecules, 30.0 * molecules), 1.0);
+      }
+    }
+    return std::pair{properties.writeAveragesStatistics(swappable, components),
+                     properties.jsonAveragesStatistics(swappable, components)};
+  };
+  {
+    const ReducedUnits units;
+    const auto [text, json] = report();
+    for (const std::string_view label : {"[K]", "kJ/mol", "[A^3]", "cm^3"})
+    {
+      EXPECT_FALSE(text.contains(label)) << label << "\n" << text;
+      EXPECT_FALSE(json.dump().contains(label)) << label << "\n" << json.dump(2);
+    }
+    const std::string energy = std::format("[{}]", Units::unitOfEnergyString);
+    const std::string volume = std::format("[{}]", Units::unitOfVolumeString);
+    EXPECT_NEAR(json["a"]["partialMolarEnergy"]["mean"][energy].get<double>(), -7.0, 1.0e-9);
+    EXPECT_NEAR(json["a"]["partialMolarVolume"]["mean"][volume].get<double>(), 30.0, 1.0e-9);
+  }
+  const auto [text, json] = report();
+  EXPECT_NEAR(json["a"]["partialMolarEnergy"]["mean"]["[K]"].get<double>(), -7.0 * Units::EnergyToKelvin, 1.0e-7);
+  EXPECT_NEAR(json["a"]["partialMolarVolume"]["mean"]["[A^3]"].get<double>(), 30.0, 1.0e-9);
+  EXPECT_TRUE(text.contains("cm^3/mol"));
+}
+
+// The numbers of these reports were the reduced ones, with the labels of the SI units.
+TEST(PROPERTY_OUTPUT_FIXES, enthalpy_lambda_and_energy_histogram_reports_have_the_labels_of_their_units)
+{
+  const TemporaryDirectory workspace;
+  const ScopedCurrentPath currentPath(workspace.path());
+  const ForceField forceField({{"X", false, 16.0, 0.0, 0.0, 1, false}}, {{150.0, 3.7}},
+                              ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, false);
+  std::vector<Component> components;
+  for (const std::string name : {"a", "b"})
+    components.emplace_back(forceField, name, 190.0, 4.6e6, 0.0,
+                            std::vector<Atom>{Atom({0.0, 0.0, 0.0}, 0.0, 1.0, 0, 0, 0, false, false)},
+                            ConnectivityTable{}, Potentials::IntraMolecularPotentials{}, 5, 21);
+  std::vector<std::size_t> swappable{0, 1};
+
+  struct Reports
+  {
+    std::string text;
+    nlohmann::json enthalpy, lambda, dUdlambda;
+  };
+  const auto makeReports = [&]
+  {
+    constexpr std::size_t blocks = 3, bins = 5;
+    const double beta = 1.0 / (Units::KB * 2.0);
+    PropertyEnthalpy enthalpy(blocks, 2);
+    PropertyLambdaProbabilityHistogram lambda(blocks, bins);
+    lambda.computeDUdlambda = true;
+    PropertyEnergyHistogram energies(blocks, 10, {-10.0, 10.0}, 1, 1);
+    for (std::size_t block = 0; block != blocks; ++block)
+    {
+      for (const auto& [a, b] : {std::pair{4uz, 2uz}, {5uz, 2uz}, {4uz, 3uz}, {7uz, 5uz}})
+      {
+        const double energy = -3.0 * static_cast<double>(a) - 8.0 * static_cast<double>(b);
+        enthalpy.addSample(block, EnthalpyOfAdsorptionTerms({0, 1}, {a, b}, energy, 2.0), 1.0);
+      }
+      for (std::size_t bin = 0; bin != bins; ++bin)
+      {
+        lambda.currentBin = bin;
+        lambda.sampleHistogram(block, 0.01, -5.0, true, 1.0, 1.0);
+      }
+      energies.addSample(block, 0, AverageEnergyType{1.0, 1.0, 0.0, 0.0}, 1.0);
+    }
+    energies.writeOutput(0, 0);
+    std::ifstream file("energy_histogram/energy_histogram.s0.txt");
+    Reports reports{std::string(std::istreambuf_iterator<char>(file), {}),
+                    enthalpy.jsonAveragesStatistics(swappable, components),
+                    lambda.jsonAveragesStatistics(beta, 1.5, 2.5), lambda.jsonDUdLambdaStatistics(beta, 1.5, 2.5)};
+    EXPECT_TRUE(reports.text.contains("# column 1: energy ["));
+    reports.text += enthalpy.writeAveragesStatistics(swappable, components) +
+                    lambda.writeAveragesStatistics(beta, 1.5, 2.5) + lambda.writeDUdLambdaStatistics(beta, 1.5, 2.5);
+    return reports;
+  };
+
+  {
+    const ReducedUnits units;
+    const Reports reports = makeReports();
+    const std::string all =
+        reports.text + reports.enthalpy.dump() + reports.lambda.dump() + reports.dUdlambda.dump();
+    for (const std::string_view label : {"[K]", "[K/", "kJ/mol", "[Pa]"})
+      EXPECT_FALSE(all.contains(label)) << label << all;
+
+    const std::string energy = std::format("[{}]", Units::unitOfEnergyString);
+    EXPECT_TRUE(reports.text.contains(std::format("column 1: energy {}", energy)));
+    EXPECT_TRUE(reports.text.contains(std::format("[{}]", Units::unitOfPressureString)));
+    // one line for the energy of each component and of their total, not the same number twice
+    const std::regex line("Enthalpy of adsorption: +[-0-9.e+]+ \\+/- +[-0-9.e+]+ \\[");
+    EXPECT_EQ(std::distance(std::sregex_iterator(reports.text.begin(), reports.text.end(), line), {}), 3);
+    // <U N> of molecules of -3 and -8 without interactions: the enthalpies are those energies less k_B T
+    EXPECT_NEAR(reports.enthalpy["a"]["mean"].at(energy).get<double>(), -5.0, 1.0e-9);
+    EXPECT_NEAR(reports.enthalpy["b"]["mean"].at(energy).get<double>(), -10.0, 1.0e-9);
+    EXPECT_EQ(reports.enthalpy["total"]["mean"].size(), 1uz);
+    EXPECT_NEAR(reports.dUdlambda["excessChemicalPotential"]["mean"].at(energy).get<double>(), -5.0, 1.0e-9);
+    EXPECT_NEAR(reports.dUdlambda["bins"][2].at(std::format("dUdlambda{}", energy)).get<double>(), -5.0, 1.0e-9);
+    EXPECT_NEAR(reports.lambda["imposedChemicalPotential"].at(energy).get<double>(), 1.5, 1.0e-12);
+  }
+
+  // the reports in the units of RASPA are what they were
+  const Reports reports = makeReports();
+  for (const std::string_view label : {"column 1: energy [K]", "(lambda) <dU/dlambda>", " [K/-]", " [K]", " [kJ/mol]",
+                                       " [Pa]", "    Enthalpy of adsorption: -"})
+    EXPECT_TRUE(reports.text.contains(label)) << label << "\n" << reports.text;
+  const double ratio = Units::EnergyToKJPerMol / Units::EnergyToKelvin;
+  for (const nlohmann::json& value :
+       {reports.enthalpy["a"]["mean"], reports.enthalpy["total"]["mean"],
+        reports.lambda["idealGasChemicalPotential"]["mean"],
+        reports.dUdlambda["excessChemicalPotential"]["mean"], reports.dUdlambda["imposedChemicalPotential"]})
+  {
+    ASSERT_EQ(value.size(), 2uz) << value;
+    EXPECT_NEAR(value.at("[kJ/mol]").get<double>(), ratio * value.at("[K]").get<double>(),
+                1.0e-12 * std::abs(value.at("[K]").get<double>()));
+  }
+  EXPECT_NEAR(reports.dUdlambda["bins"][2]["dUdlambda[K]"].get<double>(), -5.0 * Units::EnergyToKelvin, 1.0e-9);
 }

@@ -1561,8 +1561,17 @@ void System::reactionLambdaSampleProductionHistograms(std::size_t blockIndex) no
     const double products = reference(reaction.productStoichiometry);
     reaction.lambda.isolatedMoleculeEnergy = reaction.isParallelRxCFC() ? products - reactants : reactants;
     if (reaction.isSerialRxCFC()) reaction.lambdaProductSide.isolatedMoleculeEnergy = products;
-    histogram.sampleHistogram(blockIndex, totalDensity, dudlambda, hasFractionals, decoupledWeight(&histogram),
-                              decoupledWeight(nullptr));
+    // (without the factor V of the slots of the other lambdas, as for the histograms of the components: the
+    // fractional molecules of a serial reaction are those of one side, of a parallel reaction those of both)
+    const auto moleculesOf = [](const std::vector<std::size_t>& stoichiometry)
+    { return std::accumulate(stoichiometry.begin(), stoichiometry.end(), 0uz); };
+    const bool parallel = reaction.isParallelRxCFC();
+    const std::size_t ownSlots =
+        (parallel || reaction.fractionalSideIsReactants ? moleculesOf(reaction.reactantStoichiometry) : 0uz) +
+        (parallel || !reaction.fractionalSideIsReactants ? moleculesOf(reaction.productStoichiometry) : 0uz);
+    const double volumeWeight = fractionalSlotVolumeWeight(ownSlots);
+    histogram.sampleHistogram(blockIndex, totalDensity, dudlambda, hasFractionals,
+                              decoupledWeight(&histogram) * volumeWeight, decoupledWeight(nullptr) * volumeWeight);
   }
 }
 

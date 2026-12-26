@@ -36,6 +36,9 @@ inline std::array<double, 5> dampedRadial(double ewaldAlpha, double rr, double e
   f[1] -= scale * lambda3;
   f[2] += 3.0 * scale * lambda5 / rr;
   f[3] -= 15.0 * scale * lambda7 / (rr * rr);
+  // the next member of the recursion lambda_{2n+1} = lambda_{2n-1} - r lambda_{2n-1}' / (2n - 1)
+  const double lambda9 = lambda7 + (3.0 / 35.0) * (1.0 - 3.0 * t) * t * t * decay;
+  f[4] += 105.0 * scale * lambda9 / (rr * rr * rr);
   return f;
 }
 

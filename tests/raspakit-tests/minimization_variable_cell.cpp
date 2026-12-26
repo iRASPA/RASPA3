@@ -924,3 +924,50 @@ TEST(BondDipoles, IsotropicHessian)
     EXPECT_NEAR(hessian.positionStrain()[p], hessian.positionPosition()[p * n + cell], 1.e-7);
   EXPECT_NEAR(hessian.strainStrain()[0], hessian.positionPosition()[cell * n + cell], 1.e-7);
 }
+
+// The atoms of a flexible molecule are displaced one by one, and the stored centre of the molecule goes with them,
+// whether or not the molecule is wrapped back into the cell. It stayed where it was.
+TEST(minimization_variable_cell, the_stored_centre_of_a_flexible_molecule_follows_its_atoms)
+{
+  const ForceField forceField({{"A", false, 14.0, 0.0, 0.0, 6, false}, {"B", false, 30.0, 0.0, 0.0, 8, false}},
+                              {{50.0, 3.5}, {60.0, 3.0}}, ForceField::MixingRule::Lorentz_Berthelot, 9.0, 9.0, 9.0,
+                              true, false, false);
+  ConnectivityTable connectivity(2);
+  connectivity[0, 1] = true;
+  connectivity[1, 0] = true;
+  Potentials::IntraMolecularPotentials potentials{};
+  potentials.bonds.push_back(BondPotential({0, 1}, BondType::Harmonic, {96500.0, 1.54}));
+  Component dimer(forceField, "dimer", 425.0, 3796000.0, 0.199,
+                  {Atom({0.0, 0.0, 0.0}, 0.0, 1.0, 0, 0, 0, false, false),
+                   Atom({1.54, 0.0, 0.0}, 0.0, 1.0, 0, 1, 0, false, false)},
+                  connectivity, potentials, 5, 21);
+  dimer.rigid = false;
+  System system(forceField, SimulationBox(24.0, 24.0, 24.0), false, 300.0, 1e4, 1.0, {}, {dimer}, {}, {2}, 5);
+  std::span<Atom> atoms = system.spanOfMoleculeAtoms();
+  atoms[0].position = double3(5.0, 6.0, 7.0);
+  atoms[1].position = double3(6.5, 6.0, 7.0);
+  atoms[2].position = double3(22.6, 12.0, 12.0);
+  atoms[3].position = double3(23.9, 12.0, 12.0);
+  for (std::size_t m = 0; m != 2; ++m)
+  {
+    system.moleculeData[m].centerOfMassPosition =
+        system.components[0].computeCenterOfMass(system.spanOfMolecule(0, m));
+  }
+
+  const MinimizationDofLayout layout = buildMinimizationDofLayout(system.moleculeData, system.components, 0, 0);
+  ASSERT_EQ(layout.numDofs(), 12uz);
+  for (std::size_t step = 0; step != 3; ++step)
+  {
+    std::vector<double> displacement(layout.numDofs());
+    for (std::size_t i = 0; i != displacement.size(); ++i) displacement[i] = 0.05 * static_cast<double>(1 + i % 5);
+    displacement[6] = displacement[9] = 0.5;  // the second molecule leaves the cell
+    applyGeneralizedDisplacement(system, layout, displacement);
+    for (std::size_t m = 0; m != 2; ++m)
+    {
+      const double3 centre = system.components[0].computeCenterOfMass(system.spanOfMolecule(0, m));
+      const double3 stored = system.moleculeData[m].centerOfMassPosition;
+      EXPECT_NEAR((stored - centre).length(), 0.0, 1.0e-12) << "molecule " << m << " after step " << step;
+    }
+  }
+  EXPECT_LT(system.moleculeData[1].centerOfMassPosition.x, 12.0);  // (it was wrapped)
+}

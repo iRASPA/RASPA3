@@ -1201,8 +1201,13 @@ void PolymerLinkTable::rebuild(const ForceField &forceField, const std::vector<C
       std::optional<std::uint64_t> broken;
       for (std::size_t i = 1; i < N; ++i)
       {
-        const auto it = brokenPairs.find(canonical<2>({key[i-1], key[i]}));
-        if (it != brokenPairs.end()) broken = std::min(broken.value_or(it->second), it->second);
+        const auto pair = canonical<2>({key[i-1], key[i]});
+        const auto it = brokenPairs.find(pair);
+        if (it == brokenPairs.end()) continue;
+        // A pair that a later reaction joined again is a bond: its break ended the terms of the molecule only.
+        const auto again = bondTerms.find(pair);
+        if (again != bondTerms.end() && bonds[again->second].formedAtStep >= it->second) continue;
+        broken = std::min(broken.value_or(it->second), it->second);
       }
       if (broken && *broken <= formed) continue;
       std::array<std::size_t, N> ids{};

@@ -14,3 +14,11 @@ export inline bool isFiniteValue(double value)
   const std::uint64_t copy = bits;
   return ((copy >> 52) & 0x7FFu) != 0x7FFu;
 }
+
+/// Whether 'value' is not a number, read off its bits for the same reason.
+export inline bool isNotANumber(double value)
+{
+  volatile std::uint64_t bits = std::bit_cast<std::uint64_t>(value);
+  const std::uint64_t copy = bits;
+  return (copy & 0x7FFF'FFFF'FFFF'FFFFu) > 0x7FF0'0000'0000'0000u;
+}

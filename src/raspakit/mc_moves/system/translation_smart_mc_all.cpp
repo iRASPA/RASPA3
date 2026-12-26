@@ -4,6 +4,7 @@ module mc_moves_translation_smart_mc_all;
 
 import std;
 
+import finite_value;
 import mc_moves_acceptance;
 
 import component;
@@ -147,17 +148,29 @@ std::optional<RunningEnergy> MC_Moves::translationSmartMCMoveAll(RandomNumber &r
     index += molecule.numberOfAtoms;
   }
 
-  // Forces on every molecule in the trial configuration (group states from the trial positions), and its exact
-  // energy.
+  // The exact energy of the trial configuration.
+  bool overlap = false;
+  const RunningEnergy newEnergy = system.computeTotalEnergies(&overlap);
+  system.mc_moves_statistics.addConstructed(move);
+
+  // a configuration a CBMC move could not retrace (a pair above the overlap criterion, an atom outside a
+  // confining wall) is refused as the volume move refuses it; the test is on the pairs, not on the totals. It comes
+  // before the forces, which overlapping atoms can take beyond the range of a double.
+  if (overlap || !isFiniteValue(newEnergy.potentialEnergy()))
+  {
+    restore();
+    time_end = std::chrono::steady_clock::now();
+    system.mc_moves_cputime[move][Move::Timing::Integration] += (time_end - time_begin);
+    return std::nullopt;
+  }
+
+  // Forces on every molecule in the trial configuration (group states from the trial positions). They leave the
+  // structure factors and the electric field of the energy above as they are.
   system.initializeGroupData();
   system.precomputeTotalGradients();
   const std::vector<double3> forceNew = netForces();
-  bool overlap = false;
-  const RunningEnergy newEnergy = system.computeTotalEnergies(&overlap);
   time_end = std::chrono::steady_clock::now();
   system.mc_moves_cputime[move][Move::Timing::Integration] += (time_end - time_begin);
-
-  system.mc_moves_statistics.addConstructed(move);
 
   // Metropolis-Hastings acceptance with the asymmetric-proposal correction summed over all molecules.
   double logBias = 0.0;
@@ -171,10 +184,7 @@ std::optional<RunningEnergy> MC_Moves::translationSmartMCMoveAll(RandomNumber &r
 
   const RunningEnergy energyDifference = newEnergy - oldEnergy;
 
-  // a configuration a CBMC move could not retrace (a pair above the overlap criterion, an atom outside a
-  // confining wall) is refused as the volume move refuses it; the test is on the pairs, not on the totals
-  if (!overlap &&
-      random.uniform() < MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy() + logBias))
+  if (random.uniform() < MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy() + logBias))
   {
     system.mc_moves_statistics.addAccepted(move);
 

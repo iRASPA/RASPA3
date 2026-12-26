@@ -9,6 +9,29 @@ import averages;
 import stringutils;
 import json;
 
+std::vector<HenryCoefficientUnit> henryCoefficientUnits(double temperature, double frameworkMass,
+                                                        std::optional<int3> numberOfUnitCells)
+{
+  const double cells = numberOfUnitCells.transform([](const int3& n) { return static_cast<double>(n.x * n.y * n.z); })
+                           .value_or(1.0);
+  std::vector<HenryCoefficientUnit> units;
+  if (Units::unitSystem == Units::System::ReducedUnits)
+  {
+    const double beta = 1.0 / (Units::KB * temperature);
+    units.push_back({beta / frameworkMass, std::format("molec./{}/({})", Units::unitOfMassString,
+                                                       Units::unitOfPressureString)});
+    if (numberOfUnitCells) units.push_back({beta / cells, std::format("molec./uc/({})", Units::unitOfPressureString)});
+    return units;
+  }
+
+  const double cubicMeter = Units::LengthUnit * Units::LengthUnit * Units::LengthUnit;
+  const double thermal = Units::MolarGasConstant * temperature;
+  const double frameworkDensity = 1e-3 * frameworkMass / (cubicMeter * Units::AvogadroConstant);
+  units.push_back({1.0 / (thermal * frameworkDensity), "mol/kg/Pa"});
+  if (numberOfUnitCells) units.push_back({Units::AvogadroConstant * cubicMeter / (thermal * cells), "molec./uc/Pa"});
+  return units;
+}
+
 std::string PropertyWidom::writeAveragesRosenbluthWeightStatistics(double temperature, double volume,
                                                                    std::optional<double> frameworkMass,
                                                                    std::optional<int3> number_of_unit_cells) const
@@ -35,32 +58,21 @@ std::string PropertyWidom::writeAveragesRosenbluthWeightStatistics(double temper
     // the last box times <W> (a breathing host that ended closed reported half of it). The conversion
     // factors below are per unit volume.
     const std::pair<double, double> average_volume_weight = henryVolumeWeightResult(volume);
-    double frameworkDensity =
-        1e-3 * frameworkMass.value() /
-        (Units::LengthUnit * Units::LengthUnit * Units::LengthUnit * Units::AvogadroConstant);
-    double conversion_factor_mol_per_kg = 1.0 / (Units::MolarGasConstant * temperature * frameworkDensity);
+    const std::vector<HenryCoefficientUnit> units =
+        henryCoefficientUnits(temperature, frameworkMass.value(), number_of_unit_cells);
 
     std::print(stream, "    Henry coefficient based on Rosenbluth weight:\n");
     std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
     for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
     {
-      double blockAverage = conversion_factor_mol_per_kg * henryVolumeWeight(blockIndex, volume);
+      double blockAverage = units.front().factor * henryVolumeWeight(blockIndex, volume);
       std::print(stream, "        Block[ {:2d}] {: .6e}\n", blockIndex, blockAverage);
     }
     std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
-    std::print(stream, "    Average Henry coefficient:   {: .6e} +/- {: .6e} [mol/kg/Pa]\n",
-               average_volume_weight.first * conversion_factor_mol_per_kg,
-               average_volume_weight.second * conversion_factor_mol_per_kg);
-    if (number_of_unit_cells.has_value())
+    for (const auto& [factor, unit] : units)
     {
-      double conversion_factor_molecules_per_uc =
-          Units::AvogadroConstant * Units::LengthUnit * Units::LengthUnit * Units::LengthUnit /
-          (Units::MolarGasConstant * temperature *
-           static_cast<double>(number_of_unit_cells->x * number_of_unit_cells->y * number_of_unit_cells->z));
-
-      std::print(stream, "    Average Henry coefficient:   {: .6e} +/- {: .6e} [molec./uc/Pa]\n",
-                 average_volume_weight.first * conversion_factor_molecules_per_uc,
-                 average_volume_weight.second * conversion_factor_molecules_per_uc);
+      std::print(stream, "    Average Henry coefficient:   {: .6e} +/- {: .6e} [{}]\n",
+                 average_volume_weight.first * factor, average_volume_weight.second * factor, unit);
     }
     std::print(stream, "\n\n");
   }
@@ -215,6 +227,18 @@ std::string PropertyWidom::writeAveragesZeroLoadingHeatOfAdsorptionStatistics(do
 
   std::print(stream, "    Zero-loading heat of adsorption from Widom insertion:\n");
   std::print(stream, "    ---------------------------------------------------------------------------\n");
+  if (Units::unitSystem == Units::System::ReducedUnits)
+  {
+    for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
+    {
+      std::print(stream, "        Block[ {:2d}] {: .6e} [{}]\n", blockIndex,
+                 averagedZeroLoadingHeatOfAdsorption(blockIndex, beta), Units::unitOfEnergyString);
+    }
+    std::print(stream, "    ---------------------------------------------------------------------------\n");
+    std::print(stream, "    Average Qst^0:                   {: .6e} +/- {: .6e} [{}]\n\n\n", average, error,
+               Units::unitOfEnergyString);
+    return stream.str();
+  }
   for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
   {
     const double blockAverage = averagedZeroLoadingHeatOfAdsorption(blockIndex, beta);
@@ -252,32 +276,19 @@ nlohmann::json PropertyWidom::jsonAveragesRosenbluthWeightStatistics(double temp
     // the last box times <W> (a breathing host that ended closed reported half of it). The conversion
     // factors below are per unit volume.
     const std::pair<double, double> average_volume_weight = henryVolumeWeightResult(volume);
-    double frameworkDensity =
-        1e-3 * frameworkMass.value() /
-        (Units::LengthUnit * Units::LengthUnit * Units::LengthUnit * Units::AvogadroConstant);
-    double conversion_factor_mol_per_kg = 1.0 / (Units::MolarGasConstant * temperature * frameworkDensity);
+    const std::vector<HenryCoefficientUnit> units =
+        henryCoefficientUnits(temperature, frameworkMass.value(), number_of_unit_cells);
 
     std::vector<double> henryBlocks(numberOfBlocks);
     for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
     {
-      henryBlocks[blockIndex] = conversion_factor_mol_per_kg * henryVolumeWeight(blockIndex, volume);
+      henryBlocks[blockIndex] = units.front().factor * henryVolumeWeight(blockIndex, volume);
     }
-    status["henryCoefficient"]["blocks"]["[mol/kg/Pa]"] = henryBlocks;
-    status["henryCoefficient"]["mean"]["[mol/kg/Pa]"] = average_volume_weight.first * conversion_factor_mol_per_kg;
-    status["henryCoefficient"]["confidence"]["[mol/kg/Pa]"] =
-        average_volume_weight.second * conversion_factor_mol_per_kg;
-
-    if (number_of_unit_cells.has_value())
+    status["henryCoefficient"]["blocks"][std::format("[{}]", units.front().unit)] = henryBlocks;
+    for (const auto& [factor, unit] : units)
     {
-      double conversion_factor_molecules_per_uc =
-          Units::AvogadroConstant * Units::LengthUnit * Units::LengthUnit * Units::LengthUnit /
-          (Units::MolarGasConstant * temperature *
-           static_cast<double>(number_of_unit_cells->x * number_of_unit_cells->y * number_of_unit_cells->z));
-
-      status["henryCoefficient"]["mean"]["[molec./uc/Pa]"] =
-          average_volume_weight.first * conversion_factor_molecules_per_uc;
-      status["henryCoefficient"]["confidence"]["[molec./uc/Pa]"] =
-          average_volume_weight.second * conversion_factor_molecules_per_uc;
+      status["henryCoefficient"]["mean"][std::format("[{}]", unit)] = average_volume_weight.first * factor;
+      status["henryCoefficient"]["confidence"][std::format("[{}]", unit)] = average_volume_weight.second * factor;
     }
   }
 
@@ -293,43 +304,27 @@ nlohmann::json PropertyWidom::jsonAveragesChemicalPotentialStatistics(double bet
   std::pair<WidomData, WidomData> average_chemical_potential = chemicalPotentialResult(beta);
   std::pair<double, double> average_fugacity = fugacityResult(beta);
 
-  std::vector<double> excessBlocksKelvin(numberOfBlocks);
+  std::vector<double> excessBlocks(numberOfBlocks);
   std::vector<double> fugacityBlocks(numberOfBlocks);
   for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
   {
-    excessBlocksKelvin[blockIndex] = Units::EnergyToKelvin * averagedChemicalPotential(blockIndex, beta).excess;
+    excessBlocks[blockIndex] = Units::EnergyToKelvin * averagedChemicalPotential(blockIndex, beta).excess;
     fugacityBlocks[blockIndex] = Units::PressureConversionFactor * averagedFugacity(blockIndex, beta);
   }
 
-  status["excessChemicalPotential"]["blocks"]["[K]"] = excessBlocksKelvin;
-  status["excessChemicalPotential"]["mean"]["[K]"] = Units::EnergyToKelvin * average_chemical_potential.first.excess;
-  status["excessChemicalPotential"]["confidence"]["[K]"] =
-      Units::EnergyToKelvin * average_chemical_potential.second.excess;
-  status["idealGasChemicalPotential"]["mean"]["[K]"] =
-      Units::EnergyToKelvin * average_chemical_potential.first.idealGas;
-  status["idealGasChemicalPotential"]["confidence"]["[K]"] =
-      Units::EnergyToKelvin * average_chemical_potential.second.idealGas;
-  status["totalChemicalPotential"]["mean"]["[K]"] = Units::EnergyToKelvin * average_chemical_potential.first.total;
-  status["totalChemicalPotential"]["confidence"]["[K]"] =
-      Units::EnergyToKelvin * average_chemical_potential.second.total;
-
-  status["excessChemicalPotential"]["mean"]["[kJ/mol]"] =
-      Units::EnergyToKJPerMol * average_chemical_potential.first.excess;
-  status["excessChemicalPotential"]["confidence"]["[kJ/mol]"] =
-      Units::EnergyToKJPerMol * average_chemical_potential.second.excess;
-  status["idealGasChemicalPotential"]["mean"]["[kJ/mol]"] =
-      Units::EnergyToKJPerMol * average_chemical_potential.first.idealGas;
-  status["idealGasChemicalPotential"]["confidence"]["[kJ/mol]"] =
-      Units::EnergyToKJPerMol * average_chemical_potential.second.idealGas;
-  status["totalChemicalPotential"]["mean"]["[kJ/mol]"] =
-      Units::EnergyToKJPerMol * average_chemical_potential.first.total;
-  status["totalChemicalPotential"]["confidence"]["[kJ/mol]"] =
-      Units::EnergyToKJPerMol * average_chemical_potential.second.total;
-
-  if (imposedChemicalPotential)
+  const std::vector<std::pair<double, std::string>> units = Units::reportedEnergyUnits();
+  status["excessChemicalPotential"]["blocks"][std::format("[{}]", units.front().second)] = excessBlocks;
+  const auto& [mean, confidence] = average_chemical_potential;
+  for (const auto& [factor, name] : units)
   {
-    status["imposedChemicalPotential"]["[K]"] = Units::EnergyToKelvin * imposedChemicalPotential.value();
-    status["imposedChemicalPotential"]["[kJ/mol]"] = Units::EnergyToKJPerMol * imposedChemicalPotential.value();
+    const std::string unit = std::format("[{}]", name);
+    status["excessChemicalPotential"]["mean"][unit] = factor * mean.excess;
+    status["excessChemicalPotential"]["confidence"][unit] = factor * confidence.excess;
+    status["idealGasChemicalPotential"]["mean"][unit] = factor * mean.idealGas;
+    status["idealGasChemicalPotential"]["confidence"][unit] = factor * confidence.idealGas;
+    status["totalChemicalPotential"]["mean"][unit] = factor * mean.total;
+    status["totalChemicalPotential"]["confidence"][unit] = factor * confidence.total;
+    if (imposedChemicalPotential) status["imposedChemicalPotential"][unit] = factor * imposedChemicalPotential.value();
   }
 
   status["measuredFugacity"]["blocks"] = fugacityBlocks;

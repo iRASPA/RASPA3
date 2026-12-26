@@ -49,7 +49,7 @@ void PropertyEnergyHistogram::writeOutput(std::size_t systemId, std::size_t curr
   std::ofstream stream_output(std::format("energy_histogram/energy_histogram.s{}.txt", systemId));
 
   stream_output << std::format("# energy_histogram, number of counts: {}\n", histogram.totalNumberOfCounts);
-  stream_output << "# column 1: energy [K]\n";
+  stream_output << std::format("# column 1: energy [{}]\n", Units::displayedUnitOfEnergyString);
   stream_output << "# column 2: total energy histogram [-]\n";
   stream_output << "# column 3: total energy histogram error [-]\n";
   stream_output << "# column 4: VDW energy histogram [-]\n";

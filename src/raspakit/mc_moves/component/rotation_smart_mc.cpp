@@ -4,6 +4,7 @@ module mc_moves_rotation_smart_mc;
 
 import std;
 
+import finite_value;
 import mc_moves_acceptance;
 
 import mc_moves_electrostatics;
@@ -33,6 +34,16 @@ double MC_Moves::logRotationProposalRatio(double3 angularDisplacement, double3 d
 {
   const double twoSigmaSquared = 2.0 * sigma * sigma;
   const double angle = angularDisplacement.length();
+  // A torque beyond the range of a double (atoms on top of one another) has no reverse proposal. The sums below would
+  // subtract infinities; the value is the one 'logSwapPrefactor' uses for an impossible move. The test is on the
+  // largest exponent of the sums: the rotation nearest a large drift is about as long as the drift, so that the
+  // square of their difference is at most four times that of the drift (a factor of two is kept in hand).
+  const auto outOfRange = [&](const double3& drift)
+  { return !isFiniteValue(8.0 * drift.length_squared() / twoSigmaSquared); };
+  if (!isFiniteValue(angle) || outOfRange(driftOld) || outOfRange(driftNew))
+  {
+    return -1.0e300;
+  }
   if (angle < 1.0e-14)
   {
     // the identity rotation: the principal term alone (its aliases have no axis)

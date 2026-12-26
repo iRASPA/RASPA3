@@ -135,14 +135,12 @@ SurfaceDistances surfaceDistances(const PoreAccessibility& accessibility, const 
         consider(circle.direction(end));
 
         double turning = std::atan2(double3::dot(outward, circle.second), double3::dot(outward, circle.first));
-        for (int half = 0; half < 2; ++half)
+        // The two turning points, half a circle apart, at every turn an arc can reach: it begins within one turn of
+        // zero and is at most one turn long, so that its angles lie between -pi and 4 pi.
+        for (int half = -2; half <= 5; ++half)
         {
-          for (int lift = 0; lift < 3; ++lift)
-          {
-            double angle = turning + static_cast<double>(half) * std::numbers::pi +
-                           static_cast<double>(lift - 1) * 2.0 * std::numbers::pi;
-            if (angle >= begin && angle <= end) consider(circle.direction(angle));
-          }
+          const double angle = turning + static_cast<double>(half) * std::numbers::pi;
+          if (angle >= begin && angle <= end) consider(circle.direction(angle));
         }
       }
     }

@@ -4,6 +4,7 @@ module mc_moves_hybridmc;
 
 import std;
 
+import finite_value;
 import mc_moves_acceptance;
 
 import ewald_structure_factor;
@@ -138,6 +139,45 @@ bool trajectoryEndsInRefusedConfiguration(const System& system, std::span<const 
 }
 
 /**
+ * \brief Integrates a trajectory of 'steps' steps; nothing when it has diverged.
+ *
+ * A time step too large for the forces (atoms close together) takes velocities and positions beyond the range of a
+ * double. Such a trajectory is a proposal that is refused, not an error: the run goes on, and the adaptive step size
+ * becomes smaller. The comparisons of the Metropolis test can not refuse it, since -ffast-math assumes that these
+ * values do not occur. The energies are looked at after every step, before the next one uses the positions. A cell
+ * list refuses a position that is not finite with an exception: that one means the same, and every other exception is
+ * passed on.
+ */
+std::optional<RunningEnergy> integrateTrajectory(std::size_t steps, RunningEnergy energy,
+                                                 std::span<const Atom> moleculeAtoms,
+                                                 std::span<const Atom> frameworkAtoms, auto&& step)
+{
+  const auto positionsAreFinite = [&]
+  {
+    const auto finite = [](const Atom& atom)
+    {
+      return isFiniteValue(atom.position.x) && isFiniteValue(atom.position.y) && isFiniteValue(atom.position.z);
+    };
+    return std::ranges::all_of(moleculeAtoms, finite) && std::ranges::all_of(frameworkAtoms, finite);
+  };
+  for (std::size_t i = 0; i < steps; ++i)
+  {
+    try
+    {
+      energy = step();
+    }
+    catch (const std::exception&)
+    {
+      if (positionsAreFinite()) throw;
+      return std::nullopt;
+    }
+    if (!isFiniteValue(energy.potentialEnergy()) || !isFiniteValue(energy.kineticEnergy())) return std::nullopt;
+  }
+  if (!positionsAreFinite()) return std::nullopt;
+  return energy;
+}
+
+/**
  * \brief The hybrid MC move with the trajectory integrated by the spatial-decomposition force engine, on the
  * system's own arrays (restored on rejection).
  *
@@ -229,16 +269,22 @@ std::optional<RunningEnergy> hybridMCMoveWithEngine(RandomNumber& random, System
   engine.computeGradients(system, false);
   Integrators::updateCenterOfMassAndQuaternionGradients(system.moleculeData, atomData, dynamicsData, system.components,
                                                         groupDataSpan);
-  RunningEnergy trajectoryEnergy{};
-  for (std::size_t step = 0; step < system.numberOfHybridMCSteps; ++step)
-  {
-    trajectoryEnergy = SpatialDecompositionIntegrator::engineVelocityVerlet(system, engine);
-  }
+  const std::optional<RunningEnergy> trajectoryEnergy =
+      integrateTrajectory(system.numberOfHybridMCSteps, RunningEnergy{}, atomData, {},
+                          [&] { return SpatialDecompositionIntegrator::engineVelocityVerlet(system, engine); });
   const std::chrono::steady_clock::time_point time_end = std::chrono::steady_clock::now();
   system.mc_moves_cputime[move][Move::Timing::Integration] += (time_end - time_begin);
   system.mc_moves_statistics.addConstructed(move);
   system.thermostat = std::move(savedThermostat);
   thermostatRestored = true;
+
+  if (!trajectoryEnergy)
+  {
+    restoreSavedConfiguration();
+    // Its lists were made for the positions of the diverged trajectory: the next move starts with a new engine.
+    system.hybridMCForceEngine.reset();
+    return std::nullopt;
+  }
 
   if (trajectoryEndsInRefusedConfiguration(system, system.moleculeData, atomData))
   {
@@ -246,7 +292,7 @@ std::optional<RunningEnergy> hybridMCMoveWithEngine(RandomNumber& random, System
     return std::nullopt;
   }
 
-  const double finalKinetic = trajectoryEnergy.translationalKineticEnergy + trajectoryEnergy.rotationalKineticEnergy;
+  const double finalKinetic = trajectoryEnergy->kineticEnergy();
   // the exact energy of the new configuration (this also refreshes the stored Ewald structure factors)
   const std::chrono::steady_clock::time_point time_energy = std::chrono::steady_clock::now();
   bool overlap = false;
@@ -256,13 +302,14 @@ std::optional<RunningEnergy> hybridMCMoveWithEngine(RandomNumber& random, System
 
   // a configuration a CBMC move could not retrace (a pair above the overlap criterion, an atom outside a
   // confining wall) is refused as the volume move refuses it; the test is on the pairs, not on the totals
-  if (!overlap && random.uniform() < MC_Moves::boundedExp(-system.beta * deltaH))
+  if (!overlap && isFiniteValue(finalEnergy.potentialEnergy()) &&
+      random.uniform() < MC_Moves::boundedExp(-system.beta * deltaH))
   {
     system.mc_moves_statistics.addAccepted(move);
     // the adaptive HMC step size is a property of the move, not of the system (the MD drivers read 'timeStep')
     system.timeStep = savedTimeStep;
-    finalEnergy.translationalKineticEnergy = trajectoryEnergy.translationalKineticEnergy;
-    finalEnergy.rotationalKineticEnergy = trajectoryEnergy.rotationalKineticEnergy;
+    finalEnergy.translationalKineticEnergy = trajectoryEnergy->translationalKineticEnergy;
+    finalEnergy.rotationalKineticEnergy = trajectoryEnergy->rotationalKineticEnergy;
     if (system.writeEnergyLog)
     {
       std::array<double, 7> terms{};
@@ -453,25 +500,27 @@ std::optional<RunningEnergy> MC_Moves::hybridMCMove(RandomNumber& random, System
       trialFrameworkDynamics, &system.forceField, groupDataSpan, frameworkGroupDataSpan);
   referenceEnergy.rotationalKineticEnergy = Integrators::computeRotationalKineticEnergy(
       moleculeData, system.components, groupDataSpan, system.framework, frameworkGroupDataSpan);
-  RunningEnergy currentEnergy = referenceEnergy;
 
   // integrate for N steps
   time_begin = std::chrono::steady_clock::now();
-  for (std::size_t step = 0; step < system.numberOfHybridMCSteps; ++step)
-  {
-    currentEnergy = Integrators::velocityVerlet(
-        moleculeData, moleculeAtomPositions, moleculeDynamics, system.components, dt, thermostat, trialFrameworkAtoms,
-        trajectoryForceField, system.simulationBox, system.eik_x, system.eik_y, system.eik_z, system.eik_xy,
-        system.trialEik, system.fixedFrameworkStoredEik, system.interpolationGrids,
-        system.numberOfMoleculesPerComponent, system.framework, trialFrameworkDynamics, groupDataSpan,
-        frameworkGroupDataSpan, &system.crossLinks, &system.polymerLinks, mbxGradients);
-  }
+  const std::optional<RunningEnergy> currentEnergy = integrateTrajectory(
+      system.numberOfHybridMCSteps, referenceEnergy, moleculeAtomPositions, trialFrameworkAtoms,
+      [&]
+      {
+        return Integrators::velocityVerlet(
+            moleculeData, moleculeAtomPositions, moleculeDynamics, system.components, dt, thermostat,
+            trialFrameworkAtoms, trajectoryForceField, system.simulationBox, system.eik_x, system.eik_y, system.eik_z,
+            system.eik_xy, system.trialEik, system.fixedFrameworkStoredEik, system.interpolationGrids,
+            system.numberOfMoleculesPerComponent, system.framework, trialFrameworkDynamics, groupDataSpan,
+            frameworkGroupDataSpan, &system.crossLinks, &system.polymerLinks, mbxGradients);
+      });
   time_end = std::chrono::steady_clock::now();
 
   system.mc_moves_cputime[move][Move::Timing::Integration] += (time_end - time_begin);
   system.mc_moves_statistics.addConstructed(move);
 
-  if (trajectoryEndsInRefusedConfiguration(system, moleculeData, moleculeAtomPositions))
+  // (the trajectory ran on copies: the system is still in its old configuration)
+  if (!currentEnergy || trajectoryEndsInRefusedConfiguration(system, moleculeData, moleculeAtomPositions))
   {
     return std::nullopt;
   }
@@ -548,19 +597,20 @@ std::optional<RunningEnergy> MC_Moves::hybridMCMove(RandomNumber& random, System
   // the Metropolis rule on the exact Hamiltonian H = U + K: a trajectory that lowers H is always accepted (the
   // proposal is reversible and volume-preserving, so this is detailed balance for the Boltzmann distribution)
   const double initialKinetic = referenceEnergy.translationalKineticEnergy + referenceEnergy.rotationalKineticEnergy;
-  const double finalKinetic = currentEnergy.translationalKineticEnergy + currentEnergy.rotationalKineticEnergy;
+  const double finalKinetic = currentEnergy->kineticEnergy();
   const double deltaH = (newEnergy.potentialEnergy() + finalKinetic) - (oldEnergy.potentialEnergy() + initialKinetic);
 
   // accept or reject based on energy difference
-  if (!overlap && random.uniform() < MC_Moves::boundedExp(-system.beta * deltaH))
+  if (!overlap && isFiniteValue(newEnergy.potentialEnergy()) &&
+      random.uniform() < MC_Moves::boundedExp(-system.beta * deltaH))
   {
     system.mc_moves_statistics.addAccepted(move);
 
     // The stored Ewald structure factors and the electric field already describe the new configuration. The
     // returned energy is the exact one (tail corrections, external field and polarization included); the caller
     // overwrites system.runningEnergies with it.
-    newEnergy.translationalKineticEnergy = currentEnergy.translationalKineticEnergy;
-    newEnergy.rotationalKineticEnergy = currentEnergy.rotationalKineticEnergy;
+    newEnergy.translationalKineticEnergy = currentEnergy->translationalKineticEnergy;
+    newEnergy.rotationalKineticEnergy = currentEnergy->rotationalKineticEnergy;
     if (system.writeEnergyLog)
     {
       std::array<double, 7> terms{};

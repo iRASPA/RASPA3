@@ -1051,7 +1051,11 @@ nlohmann::json PropertyEnergy::jsonAveragesStatistics(bool externalField, std::o
     for (std::size_t k = 0; k < components.size(); k++)
     {
       nlohmann::json &entry = status["Intra-Molecule"][components[k].name];
-      put(entry["total"], toKelvin, [k](EnergyStatus &e) { return e.intraComponentEnergies[k].total().energy; });
+      const auto total = [k](const EnergyStatus &e) { return e.intraComponentEnergies[k].total().energy; };
+      put(entry["total"], toKelvin, total);
+      // The terms of a molecule compensate one another: the error of their sum follows from the block values of the
+      // sum, and is not the sum of the errors of the terms.
+      entry["total"]["confidence"] = toKelvin * statistics(total).second;
       for (const auto &[name, member] : intraTerms)
       {
         put(entry[name], toKelvin, [k, member](EnergyStatus &e) { return e.intraComponentEnergies[k].*member; });

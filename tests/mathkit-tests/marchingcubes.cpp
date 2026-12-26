@@ -53,3 +53,196 @@ TEST(marchingcubes, Test_a_second_run_does_not_append_to_the_first)
     EXPECT_LT(static_cast<std::size_t>(cubes.triangles()[t].v3), cubes.nverts());
   }
 }
+
+namespace
+{
+// the trilinear interpolation of the values on the eight corners of a cube
+struct TrilinearCube
+{
+  std::array<double, 8> corners;  // x + 2 y + 4 z
+
+  double operator()(double x, double y, double z) const
+  {
+    double value = 0.0;
+    for (std::size_t p = 0; p < 8; ++p)
+      value += corners[p] * ((p & 1) ? x : 1.0 - x) * ((p & 2) ? y : 1.0 - y) * ((p & 4) ? z : 1.0 - z);
+    return value;
+  }
+
+  // Whether a face is about to change the corners that it joins: its saddle point is then too close to zero for any
+  // lattice to tell on which side it is.
+  bool undecidedFace() const
+  {
+    constexpr std::array<std::array<std::size_t, 4>, 6> faces{
+        {{0, 1, 3, 2}, {4, 5, 7, 6}, {0, 1, 5, 4}, {2, 3, 7, 6}, {0, 2, 6, 4}, {1, 3, 7, 5}}};
+    return std::ranges::any_of(faces,
+                               [&](const std::array<std::size_t, 4> &face)
+                               {
+                                 const double a = corners[face[0]], b = corners[face[1]];
+                                 const double c = corners[face[2]], d = corners[face[3]];
+                                 return std::abs(a * c - b * d) < 1.0e-3 * std::abs(a + c - b - d);
+                               });
+  }
+
+  // the number of connected regions of either sign on a lattice of n^3 points
+  std::pair<int, int> regions(std::size_t n) const
+  {
+    std::vector<bool> positive(n * n * n), seen(n * n * n);
+    const auto index = [n](std::size_t i, std::size_t j, std::size_t k) { return i + n * (j + n * k); };
+    const double h = 1.0 / static_cast<double>(n - 1);
+    for (std::size_t k = 0; k < n; ++k)
+      for (std::size_t j = 0; j < n; ++j)
+        for (std::size_t i = 0; i < n; ++i)
+          positive[index(i, j, k)] =
+              (*this)(static_cast<double>(i) * h, static_cast<double>(j) * h, static_cast<double>(k) * h) > 0.0;
+    std::pair<int, int> count{0, 0};
+    std::vector<std::array<std::size_t, 3>> stack;
+    for (std::size_t start = 0; start < n * n * n; ++start)
+    {
+      if (seen[start]) continue;
+      (positive[start] ? count.first : count.second)++;
+      seen[start] = true;
+      stack.push_back({start % n, start / n % n, start / (n * n)});
+      while (!stack.empty())
+      {
+        const auto point = stack.back();
+        stack.pop_back();
+        for (std::size_t axis = 0; axis < 3; ++axis)
+          for (const bool up : {false, true})
+          {
+            if (up ? point[axis] + 1 == n : point[axis] == 0) continue;
+            auto next = point;
+            next[axis] = up ? next[axis] + 1 : next[axis] - 1;
+            const std::size_t to = index(next[0], next[1], next[2]);
+            if (seen[to] || positive[to] != positive[start]) continue;
+            seen[to] = true;
+            stack.push_back(next);
+          }
+      }
+    }
+    return count;
+  }
+};
+
+struct MeshTopology
+{
+  int pieces;   // the connected pieces of the mesh
+  int borders;  // the closed curves in which it meets the faces of the cube: more than the pieces with a tunnel
+};
+
+// The topology of the mesh of one cube, or a description of what is wrong with the mesh: an edge inside the cube has a
+// triangle on either side, that pass it in opposite directions, and no piece has a handle.
+std::expected<MeshTopology, std::string> meshTopology(MarchingCubes &cubes)
+{
+  std::vector<int> parent(cubes.nverts()), border(cubes.nverts());
+  std::iota(parent.begin(), parent.end(), 0);
+  std::iota(border.begin(), border.end(), 0);
+  const auto root = [](const std::vector<int> &group, int v)
+  {
+    while (group[static_cast<std::size_t>(v)] != v) v = group[static_cast<std::size_t>(v)];
+    return v;
+  };
+  std::map<std::pair<int, int>, int> directed;
+  std::set<int> used;
+  for (std::size_t t = 0; t < cubes.ntrigs(); ++t)
+  {
+    const Triangle &triangle = cubes.triangles()[t];
+    const std::array v{triangle.v1, triangle.v2, triangle.v3};
+    for (std::size_t e = 0; e < 3; ++e)
+    {
+      used.insert(v[e]);
+      parent[static_cast<std::size_t>(root(parent, v[e]))] = root(parent, v[(e + 1) % 3]);
+      if (++directed[{v[e], v[(e + 1) % 3]}] > 1) return std::unexpected("an edge is passed twice in one direction");
+    }
+  }
+  const auto onOneFace = [&](int a, int b)
+  {
+    const Vertex &p = *cubes.vert(a), &q = *cubes.vert(b);
+    for (const auto &[u, w] : {std::pair{p.x, q.x}, std::pair{p.y, q.y}, std::pair{p.z, q.z}})
+      if (u == w && (u == 0.0 || u == 1.0)) return true;
+    return false;
+  };
+  std::set<int> onBorder;
+  for (const auto &[edge, count] : directed)
+  {
+    if (directed.contains({edge.second, edge.first})) continue;
+    if (!onOneFace(edge.first, edge.second)) return std::unexpected("the mesh has a border inside the cube");
+    border[static_cast<std::size_t>(root(border, edge.first))] = root(border, edge.second);
+    onBorder.insert({edge.first, edge.second});
+  }
+  const MeshTopology topology{
+      static_cast<int>(std::ranges::count_if(used, [&](int v) { return root(parent, v) == v; })),
+      static_cast<int>(std::ranges::count_if(onBorder, [&](int v) { return root(border, v) == v; }))};
+  // Euler: an edge inside the cube has two triangles, one on the border has one
+  const int halfEdges = static_cast<int>(directed.size());
+  const int borderEdges = static_cast<int>(onBorder.size());
+  const int characteristic =
+      static_cast<int>(used.size()) - (halfEdges + borderEdges) / 2 + static_cast<int>(cubes.ntrigs());
+  if (characteristic != 2 * topology.pieces - topology.borders)
+    return std::unexpected("a piece of the mesh has a handle");
+  return topology;
+}
+}  // namespace
+
+// The mesh of a cube separates the regions of the trilinear field: k surfaces leave k + 1 regions. The regions are
+// counted here from the field itself. The test of the interior of the cube read one slice where a tunnel can not be
+// seen, for the cases 6, 7, 12 and 13, and case 13.5 had the tunnel of one of its two isolated corners only.
+TEST(marchingcubes, the_mesh_of_a_cube_has_the_topology_of_the_trilinear_field)
+{
+  std::mt19937_64 generator(20261226);
+  std::uniform_real_distribution<double> magnitude(0.1, 1.0);
+  std::map<int, int> tested;  // by the number of positive corners; 100 is the checkerboard of case 13
+  std::map<std::string, int> failures;
+  std::array<int, 2> tunnels{};  // with the signs of case 13, and with any other signs
+  MarchingCubes cubes(2, 2, 2);
+  cubes.init_all();
+  const auto mesh = [&](const TrilinearCube &field, double sign)
+  {
+    for (std::size_t p = 0; p < 8; ++p)
+      cubes.set_data(sign * field.corners[p], p & 1, (p >> 1) & 1, p >> 2);
+    cubes.run(0.0);
+    return meshTopology(cubes);
+  };
+  for (int sample = 0; sample < 12000; ++sample)
+  {
+    // every second cube has the alternating signs of case 13, the one with the most ways to connect
+    const bool checkerboard = sample % 2 == 0;
+    const std::uint64_t bits = generator();
+    TrilinearCube field;
+    for (std::size_t p = 0; p < 8; ++p)
+    {
+      const bool positive = checkerboard ? std::popcount(p) % 2 == (sample / 2) % 2 : ((bits >> p) & 1) != 0;
+      // (a wide range of magnitudes: the tunnels need corners of a different weight)
+      const double u = magnitude(generator);
+      field.corners[p] = (positive ? 1.0 : -1.0) * u * u;
+    }
+    if (field.undecidedFace()) continue;
+    const auto count = field.regions(17);
+    if (count.first == 0 || count.second == 0) continue;
+    // A region that the coarse lattice cuts or joins differently is too thin to be counted.
+    if (field.regions(24) != count) continue;
+    int expected = count.first + count.second - 1;
+    ++tested[checkerboard ? 100 : static_cast<int>(std::popcount(bits & 255))];
+    for (const double sign : {1.0, -1.0})
+    {
+      const auto topology = mesh(field, sign);
+      // (a tunnel thinner than the spacing of both lattices is seen by a finer one)
+      for (std::size_t n = 48; n <= 192 && topology && topology->pieces != expected; n *= 2)
+      {
+        const auto finer = field.regions(n);
+        expected = finer.first + finer.second - 1;
+      }
+      if (!topology)
+        ++failures[topology.error()];
+      else if (topology->pieces != expected)
+        ++failures[std::format("{} pieces instead of {}", topology->pieces, expected)];
+      else if (topology->borders > topology->pieces)
+        ++tunnels[checkerboard ? 0 : 1];
+    }
+  }
+  for (const auto &[what, count] : failures) ADD_FAILURE() << what << ": " << count << " meshes";
+  EXPECT_GT(tested[100], 2000);
+  EXPECT_GT(tested[4], 500);
+  EXPECT_GT(tunnels[0], 20);
+  EXPECT_GT(tunnels[1], 5);
+}

@@ -2723,3 +2723,53 @@ TEST(thermobarostat, an_infinite_pressure_is_refused)
   EXPECT_NO_THROW(Thermobarostat(MolecularDynamicsEnsemble::NPT, CellMinimizationType::Isotropic,
                                  MonoclinicAngleType::Beta, 300.0, 1.0e5, 1.0e-3, 300, 3, 1, 0.5));
 }
+
+// A time step far too large for the forces takes the trajectory beyond the range of a double. It is a proposal that is
+// refused: the configuration is restored, and the next move starts from it. The energies of such a trajectory are not
+// numbers, which the acceptance test cannot refuse with -ffast-math, and the cell list ended the run on the positions.
+TEST(hybrid_mc, a_trajectory_that_diverges_is_refused)
+{
+  const ForceField forceField = ForceField::makeZeoliteForceField(11.8, true, false, true);
+  const Component methane = Component::makeMethane(forceField, 0);
+  const Component co2 = Component::makeCO2(forceField, 0, false);
+  for (const bool useForceEngine : {true, false})
+  {
+    for (const double timeStep : {1.0e3, 1.0e80, 1.0e160, 1.0e300})
+    {
+      System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e4, 1.0, {}, {methane, co2}, {}, {8, 4},
+                    5);
+      system.hybridMCUseForceEngine = useForceEngine;
+      system.numberOfHybridMCSteps = 10;
+      system.runningEnergies = system.computeTotalEnergies();
+      const std::span<const Atom> atoms = system.spanOfMoleculeAtoms();
+      const std::vector<Atom> before(atoms.begin(), atoms.end());
+
+      RandomNumber random(29);
+      for (std::size_t attempt = 0; attempt != 3; ++attempt)
+      {
+        system.mc_moves_statistics.setMaxChange(Move::Types::HybridMC, timeStep);
+        std::optional<RunningEnergy> energy;
+        ASSERT_NO_THROW(energy = MC_Moves::hybridMCMove(random, system))
+            << "engine " << useForceEngine << ", time step " << timeStep;
+        ASSERT_FALSE(energy.has_value()) << "engine " << useForceEngine << ", time step " << timeStep;
+        for (std::size_t i = 0; i != before.size(); ++i)
+        {
+          EXPECT_EQ(atoms[i].position.x, before[i].position.x);
+          EXPECT_EQ(atoms[i].position.y, before[i].position.y);
+          EXPECT_EQ(atoms[i].position.z, before[i].position.z);
+        }
+      }
+
+      // the state is that of before: its energy is the same, and a time step that fits the forces is accepted
+      EXPECT_NEAR(system.computeTotalEnergies().potentialEnergy(), system.runningEnergies.potentialEnergy(),
+                  1.0e-8 * std::max(1.0, std::abs(system.runningEnergies.potentialEnergy())));
+      std::size_t accepted = 0;
+      for (std::size_t attempt = 0; attempt != 10; ++attempt)
+      {
+        system.mc_moves_statistics.setMaxChange(Move::Types::HybridMC, 1.0e-4);
+        accepted += MC_Moves::hybridMCMove(random, system).has_value() ? 1uz : 0uz;
+      }
+      EXPECT_GT(accepted, 0uz) << "engine " << useForceEngine << ", time step " << timeStep;
+    }
+  }
+}

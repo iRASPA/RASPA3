@@ -1787,7 +1787,11 @@ export struct System
   /// The second factor of 'weight': V^-k for the k fractional slots the volume moves scale with the box (every
   /// record of 'moleculeData' that is no integer molecule, less inactive Gibbs placeholders and pinned TI
   /// molecules, which belong to the sampled state). One at a fixed volume.
-  double fractionalSlotVolumeWeight() const
+  ///
+  /// 'ownSlots' of them are left out of k. The identities of a lambda histogram are those of the ensemble with a
+  /// factor V for each fractional molecule on that lambda; the slots of the other lambdas are no part of it, and a
+  /// decoupled molecule still favours a large box.
+  double fractionalSlotVolumeWeight(std::size_t ownSlots = 0uz) const
   {
     if (!volumeFluctuates()) return 1.0;
     const std::size_t integerMolecules = std::accumulate(numberOfIntegerMoleculesPerComponent.begin(),
@@ -1802,6 +1806,7 @@ export struct System
       }
     }
     slots -= std::min(slots, numberOfPinnedFractionalMolecules());
+    slots -= std::min(slots, ownSlots);
     return std::pow(simulationBox.volume, -static_cast<double>(slots));
   }
 

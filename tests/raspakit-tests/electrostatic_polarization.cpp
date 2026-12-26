@@ -28,6 +28,7 @@ import mc_moves_lambda_exchange;
 import mc_moves_gibbs_swap_serial_common;
 import mc_moves_move_types;
 import mc_moves_probabilities;
+import interactions_polarization_damping;
 
 TEST(electrostatic_polarization, Test_2_CO2_in_ITQ_29_2x2x2)
 {
@@ -335,4 +336,30 @@ TEST(electrostatic_polarization, pinned_pair_contributes_two_particles_without_v
   system.mc_moves_probabilities.setProbability(Move::Types::VolumeChange, 1.0);
   EXPECT_EQ(system.numberOfPinnedFractionalMolecules(), 2uz);
   EXPECT_DOUBLE_EQ(system.weight(), 1.0);
+}
+
+// The damped radial functions are derivatives of one another, f[n + 1] = (1 / r) d f[n] / dr. The fourth one had no
+// damping: the Hessian of the polarization energy was not the derivative of its gradient for close pairs.
+TEST(electrostatic_polarization, the_damped_radial_functions_are_derivatives_of_one_another)
+{
+  for (const double alpha : {0.0, 0.25})
+  {
+    for (const double exponent : {0.05, 0.4, 2.0})
+    {
+      for (const double r : {0.5, 0.9, 1.4, 2.2, 3.1})
+      {
+        const auto at = [&](double distance)
+        { return Interactions::Polarization::dampedRadial(alpha, distance * distance, exponent); };
+        const double h = 1.0e-3 * r;
+        const std::array<double, 5> f = at(r);
+        const std::array<double, 5> a = at(r - 2.0 * h), b = at(r - h), c = at(r + h), d = at(r + 2.0 * h);
+        for (std::size_t n = 1; n != 4; ++n)
+        {
+          const double derivative = (a[n] - 8.0 * b[n] + 8.0 * c[n] - d[n]) / (12.0 * h);
+          EXPECT_NEAR(f[n + 1], derivative / r, 1.0e-6 * (std::abs(derivative / r) + std::abs(f[n]) / (r * r)))
+              << "function " << n + 1 << ", alpha " << alpha << ", exponent " << exponent << ", r " << r;
+        }
+      }
+    }
+  }
 }

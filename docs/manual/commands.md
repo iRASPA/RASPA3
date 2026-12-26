@@ -2372,7 +2372,11 @@ reported separately at the end of the simulation.
 -   `"FileName" : string`\
     For `"Type" : "Framework"`, loads the framework from this `CIF`-file path
     (the `.cif` extension may be omitted). The framework name is derived from
-    the file stem, unless `"Name"` overrides it.
+    the file stem, unless `"Name"` overrides it. Every atom of the file is
+    assigned the first pseudo-atom of the force field that has the name of:
+    its `_atom_site_label`, its `_atom_site_type_symbol`, the symbol without
+    its charge and digits (`Al3+` as `Al`, in any case of its letters), and
+    the label without its digits (`Si1` as `Si`).
 
 -   `"FrameworkDefinition" : string`\
     Loads a JSON framework definition. For example, set
@@ -2635,6 +2639,8 @@ See the [GPU mutual induction inputs](../mbx-cbmc-block.md#gpu-mutual-induction)
     full Ewald, both the direct integrator and the spatial-decomposition
     force engine include the forces from direct polarization when enabled.
     External fields enter the acceptance test through the endpoint energies.
+    A trajectory that diverges because its time step is too large for the
+    forces is rejected, and the adaptive time step becomes smaller.
     The centre-of-mass
     velocity is removed only when the total momentum is conserved along the
     trajectory (no rigid framework and no external field).
@@ -3420,7 +3426,8 @@ Output is written to the directory `radical_waiting_times`: per bin the lower
 and upper edge, the counts of the closed intervals (one column per rule, then
 the total) and of the open intervals, the probability densities per decade of
 time and the cumulative distributions; the header gives the mean, geometric
-mean and maximum of both. The status report of the polymerization adds the
+mean and maximum of both (in the geometric mean a time below \(10^{-3}\) ps
+counts as \(10^{-3}\) ps). The status report of the polymerization adds the
 counts, mean, median and maximum of the closed intervals and the mean, median
 and oldest age of the active groups with the number of groups older than ten
 times the mean waiting time.
@@ -3628,7 +3635,10 @@ system. `"ChargeMethod"` is set per system.
 
 -   `"SwitchingDistance" : floating-point-number`\
     Where the switching of `"switched"` and `"force-switched"` starts, in Å.
-    Default: 2 Å below the Van der Waals cutoff.
+    Default: 2 Å below the Van der Waals cutoff. With an automatic cutoff
+    (`"auto"`, half the box) a given distance has to be below the cutoff that
+    follows from the box; a volume change to a box too small for it is
+    rejected.
 
 -   `"TailCorrections" : boolean`\
     Whether to apply analytic tail corrections for the truncated Van der Waals
@@ -3848,7 +3858,14 @@ system. `"ChargeMethod"` is set per system.
     interaction defines them, a second table is built (mixed with the same
     mixing rule from the self 1-4 parameters, falling back to the regular
     parameters of a pseudo-atom without them) and used for the scaled 1-4 pairs
-    of every component, multiplied by `"Intra14VanDerWaalsScalingValue"`.
+    of every component, multiplied by `"Intra14VanDerWaalsScalingValue"`. A
+    binary interaction without `"parameters14"` is also the 1-4 pair of its two
+    pseudo-atoms, unless that pair was mixed from explicit 1-4 parameters of
+    one of them, which are then kept, also when the binary interaction is of
+    another type or `"none"`. A pair with a pseudo-atom without a self
+    interaction is not mixed: its binary interaction is always the 1-4 pair.
+    `"type" : "none"` with both `"parameters" : []` and `"parameters14" : []`
+    switches off the pair and its 1-4 pair.
 
 -   `"CMAPs" : list` <br>
     Correction maps for pairs of consecutive dihedral angles (the CMAP terms of

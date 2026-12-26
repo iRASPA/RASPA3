@@ -171,15 +171,16 @@ void MarchingCubes::compute_intersection_points(real iso)
 //_____________________________________________________________________________
 
 //_____________________________________________________________________________
+// the corners of the six faces, in the order around each face
+static constexpr int face_corners[6][4] = {{0, 4, 5, 1}, {1, 5, 6, 2}, {2, 6, 7, 3},
+                                           {3, 7, 4, 0}, {0, 3, 2, 1}, {4, 7, 6, 5}};
+
 // tests if the components of the tesselation of the cube should be connected by the interior of an ambiguous face
 // Test a face
 // if face>0 return true if the face contains a part of the surface
 bool MarchingCubes::test_face(schar face, double *cube)
 {
-  static int corner_lookup[6][4] = {{0, 4, 5, 1}, {1, 5, 6, 2}, {2, 6, 7, 3}, {3, 7, 4, 0}, {0, 3, 2, 1}, {4, 7, 6, 5}};
-
-  int idx = std::abs(face) - 1;
-  auto corners = corner_lookup[idx];
+  const auto &corners = face_corners[std::abs(face) - 1];
   auto A = cube[corners[0]];
   auto B = cube[corners[1]];
   auto C = cube[corners[2]];
@@ -195,195 +196,108 @@ bool MarchingCubes::test_face(schar face, double *cube)
 }
 
 //_____________________________________________________________________________
-// Test the interior of a cube
-// if s == 7, return true  if the interior is empty
-// if s ==-7, return false if the interior is empty
-bool MarchingCubes::test_interior(schar s, double *cube)
+// The corners that are joined through the interior of the cube, and not over its faces: 1 for two positive corners, -1
+// for two negative ones, 0 when the interior joins nothing.
+//
+// On a slice between the faces 0123 and 4567 the trilinear field is bilinear, with the values A, B, C and D on the four
+// edges that connect the two faces. Where A and C have one sign and B and D the other, the slice joins A with C when
+// A C - B D is positive, and B with D when it is negative. This difference is a quadratic function of the position of
+// the slice. Two corners that no face joins are not joined at the ends of the range in which the four values keep these
+// signs, so that they are joined inside if and only if the extremum of the quadratic function has the other sign and
+// lies in that range. The faces are taken as 'test_face' decides them: a pair that they join already is no tunnel.
+// (Following Chernyaev, CERN CN/95-17, 1995. Lewiner's test of the cases 6, 7, 12 and 13 looks at one slice through the
+// end of an edge, where one of the four values is zero and A C - B D can not have the sign of a tunnel.)
+int MarchingCubes::interior_tunnel(double *cube)
 //-----------------------------------------------------------------------------
 {
-  real t, At = 0, Bt = 0, Ct = 0, Dt = 0, a, b;
-  char test = 0;
-  char edge = -1;  // reference edge of the triangulation
+  const double a = (cube[4] - cube[0]) * (cube[6] - cube[2]) - (cube[7] - cube[3]) * (cube[5] - cube[1]);
+  const double b = cube[2] * (cube[4] - cube[0]) + cube[0] * (cube[6] - cube[2]) - cube[1] * (cube[7] - cube[3]) -
+                   cube[3] * (cube[5] - cube[1]);
+  if (a == 0.0) return 0;
+  const double t = -b / (2.0 * a);
+  if (t <= 0.0 || t >= 1.0) return 0;
 
-  switch (_case)
+  std::array<double, 4> slice;
+  for (std::size_t i = 0; i < 4; ++i) slice[i] = cube[i] + (cube[i + 4] - cube[i]) * t;
+  const double difference = slice[0] * slice[2] - slice[1] * slice[3];
+
+  // a maximum can join the edges 0 and 2, a minimum the edges 1 and 3
+  const std::size_t first = a < 0.0 ? 0 : 1;
+  if (a < 0.0 ? difference <= 0.0 : difference >= 0.0) return 0;
+  const bool positive = slice[first] > 0.0;
+  if ((slice[first + 2] > 0.0) != positive || (slice[first + 1] > 0.0) == positive ||
+      (slice[(first + 3) % 4] > 0.0) == positive)
   {
-    case 4:
-    case 10:
-      a = (cube[4] - cube[0]) * (cube[6] - cube[2]) - (cube[7] - cube[3]) * (cube[5] - cube[1]);
-      b = cube[2] * (cube[4] - cube[0]) + cube[0] * (cube[6] - cube[2]) - cube[1] * (cube[7] - cube[3]) -
-          cube[3] * (cube[5] - cube[1]);
-      // Without an interior extremum the two caps stay disconnected for either polarity.
-      if (a == 0.0) return true;
-      t = -b / (2 * a);
-      if (t < 0 || t > 1) return true;
-
-      At = cube[0] + (cube[4] - cube[0]) * t;
-      Bt = cube[3] + (cube[7] - cube[3]) * t;
-      Ct = cube[2] + (cube[6] - cube[2]) * t;
-      Dt = cube[1] + (cube[5] - cube[1]) * t;
-      break;
-
-    case 6:
-    case 7:
-    case 12:
-    case 13:
-      switch (_case)
-      {
-        case 6:
-          edge = test6[_config][2];
-          break;
-        case 7:
-          edge = test7[_config][4];
-          break;
-        case 12:
-          edge = test12[_config][3];
-          break;
-        case 13:
-          edge = tiling13_5_1[_config][_subconfig][0];
-          break;
-      }
-      switch (edge)
-      {
-        case 0:
-          t = cube[0] / (cube[0] - cube[1]);
-          At = 0;
-          Bt = cube[3] + (cube[2] - cube[3]) * t;
-          Ct = cube[7] + (cube[6] - cube[7]) * t;
-          Dt = cube[4] + (cube[5] - cube[4]) * t;
-          break;
-        case 1:
-          t = cube[1] / (cube[1] - cube[2]);
-          At = 0;
-          Bt = cube[0] + (cube[3] - cube[0]) * t;
-          Ct = cube[4] + (cube[7] - cube[4]) * t;
-          Dt = cube[5] + (cube[6] - cube[5]) * t;
-          break;
-        case 2:
-          t = cube[2] / (cube[2] - cube[3]);
-          At = 0;
-          Bt = cube[1] + (cube[0] - cube[1]) * t;
-          Ct = cube[5] + (cube[4] - cube[5]) * t;
-          Dt = cube[6] + (cube[7] - cube[6]) * t;
-          break;
-        case 3:
-          t = cube[3] / (cube[3] - cube[0]);
-          At = 0;
-          Bt = cube[2] + (cube[1] - cube[2]) * t;
-          Ct = cube[6] + (cube[5] - cube[6]) * t;
-          Dt = cube[7] + (cube[4] - cube[7]) * t;
-          break;
-        case 4:
-          t = cube[4] / (cube[4] - cube[5]);
-          At = 0;
-          Bt = cube[7] + (cube[6] - cube[7]) * t;
-          Ct = cube[3] + (cube[2] - cube[3]) * t;
-          Dt = cube[0] + (cube[1] - cube[0]) * t;
-          break;
-        case 5:
-          t = cube[5] / (cube[5] - cube[6]);
-          At = 0;
-          Bt = cube[4] + (cube[7] - cube[4]) * t;
-          Ct = cube[0] + (cube[3] - cube[0]) * t;
-          Dt = cube[1] + (cube[2] - cube[1]) * t;
-          break;
-        case 6:
-          t = cube[6] / (cube[6] - cube[7]);
-          At = 0;
-          Bt = cube[5] + (cube[4] - cube[5]) * t;
-          Ct = cube[1] + (cube[0] - cube[1]) * t;
-          Dt = cube[2] + (cube[3] - cube[2]) * t;
-          break;
-        case 7:
-          t = cube[7] / (cube[7] - cube[4]);
-          At = 0;
-          Bt = cube[6] + (cube[5] - cube[6]) * t;
-          Ct = cube[2] + (cube[1] - cube[2]) * t;
-          Dt = cube[3] + (cube[0] - cube[3]) * t;
-          break;
-        case 8:
-          t = cube[0] / (cube[0] - cube[4]);
-          At = 0;
-          Bt = cube[3] + (cube[7] - cube[3]) * t;
-          Ct = cube[2] + (cube[6] - cube[2]) * t;
-          Dt = cube[1] + (cube[5] - cube[1]) * t;
-          break;
-        case 9:
-          t = cube[1] / (cube[1] - cube[5]);
-          At = 0;
-          Bt = cube[0] + (cube[4] - cube[0]) * t;
-          Ct = cube[3] + (cube[7] - cube[3]) * t;
-          Dt = cube[2] + (cube[6] - cube[2]) * t;
-          break;
-        case 10:
-          t = cube[2] / (cube[2] - cube[6]);
-          At = 0;
-          Bt = cube[1] + (cube[5] - cube[1]) * t;
-          Ct = cube[0] + (cube[4] - cube[0]) * t;
-          Dt = cube[3] + (cube[7] - cube[3]) * t;
-          break;
-        case 11:
-          t = cube[3] / (cube[3] - cube[7]);
-          At = 0;
-          Bt = cube[2] + (cube[6] - cube[2]) * t;
-          Ct = cube[1] + (cube[5] - cube[1]) * t;
-          Dt = cube[0] + (cube[4] - cube[0]) * t;
-          break;
-        default:
-          std::cout << " Invalid edge " << edge << "\n";
-          print_cube(cube);
-          break;
-      }
-      break;
-
-    default:
-      std::cout << " Invalid ambiguous case " << _case << "\n";
-      print_cube(cube);
-      break;
+    return 0;
   }
 
-  if (At >= 0) test++;
-  if (Bt >= 0) test += 2;
-  if (Ct >= 0) test += 4;
-  if (Dt >= 0) test += 8;
-  switch (test)
+  // the corners joined by the edges and the faces
+  std::array<int, 8> group{0, 1, 2, 3, 4, 5, 6, 7};
+  const auto join = [&](int i, int j)
   {
-    case 0:
-      return s > 0;
-    case 1:
-      return s > 0;
-    case 2:
-      return s > 0;
-    case 3:
-      return s > 0;
-    case 4:
-      return s > 0;
-    case 5:
-      if (At * Ct - Bt * Dt < std::numeric_limits<double>::epsilon()) return s > 0;
-      break;
-    case 6:
-      return s > 0;
-    case 7:
-      return s < 0;
-    case 8:
-      return s > 0;
-    case 9:
-      return s > 0;
-    case 10:
-      if (At * Ct - Bt * Dt >= std::numeric_limits<double>::epsilon()) return s > 0;
-      break;
-    case 11:
-      return s < 0;
-    case 12:
-      return s > 0;
-    case 13:
-      return s < 0;
-    case 14:
-      return s < 0;
-    case 15:
-      return s < 0;
+    const int from = group[static_cast<std::size_t>(i)], to = group[static_cast<std::size_t>(j)];
+    std::ranges::replace(group, from, to);
+  };
+  for (int i = 0; i < 4; ++i)
+  {
+    const int next = (i + 1) % 4;
+    for (const auto &[u, v] : {std::pair{i, next}, std::pair{i + 4, next + 4}, std::pair{i, i + 4}})
+    {
+      if ((cube[u] > 0.0) == (cube[v] > 0.0)) join(u, v);
+    }
+  }
+  for (int face = 0; face < 6; ++face)
+  {
+    const auto &corners = face_corners[face];
+    const bool sign = cube[corners[0]] > 0.0;
+    if ((cube[corners[2]] > 0.0) != sign || (cube[corners[1]] > 0.0) == sign || (cube[corners[3]] > 0.0) == sign)
+    {
+      continue;
+    }
+    // (true where the face joins its two positive corners)
+    if (test_face(static_cast<schar>(face + 1), cube) == sign)
+      join(corners[0], corners[2]);
+    else
+      join(corners[1], corners[3]);
   }
 
-  return s < 0;
+  // the end of each of the two edges that has the sign of the slice
+  const auto corner = [&](std::size_t edge) { return (cube[edge] > 0.0) == positive ? edge : edge + 4; };
+  if (group[corner(first)] == group[corner(first + 2)]) return 0;
+  return positive ? 1 : -1;
+}
+//_____________________________________________________________________________
+
+//_____________________________________________________________________________
+// Case 13.5: one positive and one negative corner are cut off from the other corners of their sign on every face. The
+// interior joins none of them (13.5.1), the positive one or the negative one to its others (13.5.2). The table has the
+// tunnel of the positive one. The other is that of the complementary field, with the winding reversed.
+void MarchingCubes::add_case_13_5(double *cube)
+//-----------------------------------------------------------------------------
+{
+  const auto variant = [](uchar config, auto &&face_test)
+  {
+    int faces = 0;
+    for (int i = 0; i < 6; ++i)
+      if (face_test(test13[config][i])) faces += 1 << i;
+    return subconfig13[faces] - 23;
+  };
+  const int tunnel = interior_tunnel(cube);
+  _subconfig = static_cast<uchar>(variant(_config, [&](schar face) { return test_face(face, cube); }));
+  if (tunnel == 0)
+    add_triangle(tiling13_5_1[_config][_subconfig], 6);
+  else if (tunnel > 0)
+    add_triangle(tiling13_5_2[_config][_subconfig], 10);
+  else
+  {
+    const uchar opposite = static_cast<uchar>(cases[255 - _lut_entry][1]);
+    double complement[8];
+    for (int i = 0; i < 8; ++i) complement[i] = -cube[i];
+    const int other = variant(opposite, [&](schar face) { return test_face(face, complement); });
+    schar triangles[30];
+    std::reverse_copy(tiling13_5_2[opposite][other], tiling13_5_2[opposite][other] + 30, triangles);
+    add_triangle(triangles, 10);
+  }
 }
 //_____________________________________________________________________________
 
@@ -426,7 +340,7 @@ void MarchingCubes::process_cube(double *cube)
       break;
 
     case 4:
-      if (test_interior(test4[_config], cube))
+      if (!interior_tunnel(cube))
         add_triangle(tiling4_1[_config], 2);  // 4.1.1
       else
         add_triangle(tiling4_2[_config], 6);  // 4.1.2
@@ -441,7 +355,7 @@ void MarchingCubes::process_cube(double *cube)
         add_triangle(tiling6_2[_config], 5);  // 6.2
       else
       {
-        if (test_interior(test6[_config][1], cube))
+        if (!interior_tunnel(cube))
           add_triangle(tiling6_1_1[_config], 3);  // 6.1.1
         else
         {
@@ -482,7 +396,7 @@ void MarchingCubes::process_cube(double *cube)
           add_triangle(tiling7_3[_config][2], 9, v12);
           break;
         case 7:
-          if (test_interior(test7[_config][3], cube))
+          if (interior_tunnel(cube))
             add_triangle(tiling7_4_2[_config], 9);
           else
             add_triangle(tiling7_4_1[_config], 5);
@@ -503,20 +417,16 @@ void MarchingCubes::process_cube(double *cube)
       {
         if (test_face(test10[_config][1], cube))
         {
-          // Test the complementary field using its reference edge, then reverse the winding.
-          const auto original = _config;
-          _config = static_cast<uchar>(cases[255 - _lut_entry][1]);
-          double opposite[8];
-          for (int i = 0; i < 8; ++i) opposite[i] = -cube[i];
-          if (test_interior(test10[_config][2], opposite))
-            add_triangle(tiling10_1_1_[original], 4);
+          if (!interior_tunnel(cube))
+            add_triangle(tiling10_1_1_[_config], 4);
           else
           {
+            // the tunnel of the complementary field, with the winding reversed
+            const schar *opposite = tiling10_1_2[cases[255 - _lut_entry][1]];
             schar tunnel[24];
-            std::reverse_copy(tiling10_1_2[_config], tiling10_1_2[_config] + 24, tunnel);
+            std::reverse_copy(opposite, opposite + 24, tunnel);
             add_triangle(tunnel, 8);
           }
-          _config = original;
         }
         else
         {
@@ -533,7 +443,7 @@ void MarchingCubes::process_cube(double *cube)
         }
         else
         {
-          if (test_interior(test10[_config][2], cube))
+          if (!interior_tunnel(cube))
             add_triangle(tiling10_1_1[_config], 4);  // 10.1.1
           else
             add_triangle(tiling10_1_2[_config], 8);  // 10.1.2
@@ -550,20 +460,16 @@ void MarchingCubes::process_cube(double *cube)
       {
         if (test_face(test12[_config][1], cube))
         {
-          // Test the complementary field using its reference edge, then reverse the winding.
-          const auto original = _config;
-          _config = static_cast<uchar>(cases[255 - _lut_entry][1]);
-          double opposite[8];
-          for (int i = 0; i < 8; ++i) opposite[i] = -cube[i];
-          if (test_interior(test12[_config][2], opposite))
-            add_triangle(tiling12_1_1_[original], 4);
+          if (!interior_tunnel(cube))
+            add_triangle(tiling12_1_1_[_config], 4);
           else
           {
+            // the tunnel of the complementary field, with the winding reversed
+            const schar *opposite = tiling12_1_2[cases[255 - _lut_entry][1]];
             schar tunnel[24];
-            std::reverse_copy(tiling12_1_2[_config], tiling12_1_2[_config] + 24, tunnel);
+            std::reverse_copy(opposite, opposite + 24, tunnel);
             add_triangle(tunnel, 8);
           }
-          _config = original;
         }
         else
         {
@@ -580,7 +486,7 @@ void MarchingCubes::process_cube(double *cube)
         }
         else
         {
-          if (test_interior(test12[_config][2], cube))
+          if (!interior_tunnel(cube))
             add_triangle(tiling12_1_1[_config], 4);  // 12.1.1
           else
             add_triangle(tiling12_1_2[_config], 8);  // 12.1.2
@@ -687,32 +593,10 @@ void MarchingCubes::process_cube(double *cube)
           break;
 
         case 23: /* 13.5 */
-          _subconfig = 0;
-          if (test_interior(test13[_config][6], cube))
-            add_triangle(tiling13_5_1[_config][0], 6);
-          else
-            add_triangle(tiling13_5_2[_config][0], 10);
-          break;
         case 24: /* 13.5 */
-          _subconfig = 1;
-          if (test_interior(test13[_config][6], cube))
-            add_triangle(tiling13_5_1[_config][1], 6);
-          else
-            add_triangle(tiling13_5_2[_config][1], 10);
-          break;
         case 25: /* 13.5 */
-          _subconfig = 2;
-          if (test_interior(test13[_config][6], cube))
-            add_triangle(tiling13_5_1[_config][2], 6);
-          else
-            add_triangle(tiling13_5_2[_config][2], 10);
-          break;
         case 26: /* 13.5 */
-          _subconfig = 3;
-          if (test_interior(test13[_config][6], cube))
-            add_triangle(tiling13_5_1[_config][3], 6);
-          else
-            add_triangle(tiling13_5_2[_config][3], 10);
+          add_case_13_5(cube);
           break;
 
         case 27: /* 13.3 */

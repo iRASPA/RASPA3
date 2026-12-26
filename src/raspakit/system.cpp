@@ -1015,6 +1015,21 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
                               mbx.currentIsotropicExcessPressure);
   }
 
+  // The two weights of a sample of a lambda histogram (see 'sampleHistogram') with 'ownSlots' fractional molecules on
+  // that lambda: whether the other fractional molecules are decoupled, and all of them, each without the factor V
+  // that a volume move gives to every slot of another lambda. With two components on a lambda of their own at constant
+  // pressure, <1 / V> was that of a box with one molecule more, and the fugacities (N + 1) / (N + 2) of their value.
+  // (A pinned molecule belongs to the state point, 'fractionalSlotVolumeWeight' does not count it. The slots of the
+  // other box of a Gibbs ensemble are not known here.)
+  const double decoupled = decoupledWeight(nullptr);
+  const auto lambdaWeights = [&](const Component& component, const PropertyLambdaProbabilityHistogram& histogram,
+                                 std::size_t ownSlots)
+  {
+    const bool pinned = component.fixedLambdaBin.has_value() && &component.fixedLambdaHistogram() == &histogram;
+    const double volumeWeight = fractionalSlotVolumeWeight(pinned ? 0uz : ownSlots);
+    return std::pair{decoupledWeight(&histogram) * volumeWeight, decoupled * volumeWeight};
+  };
+
   for (std::size_t componentId{0}; Component& component : components)
   {
     double componentDensity =
@@ -1028,7 +1043,6 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
         (usesGCLambda(componentId) && numberOfMoleculesIsFixed(componentId))
             ? static_cast<double>(numberOfIntegerMoleculesPerComponent[componentId] + 1uz) / simulationBox.volume
             : componentDensity;
-    const double decoupled = decoupledWeight(nullptr);
     // (zero for the Ewald summation; for a flexible molecule the average over its ideal-gas conformations, which
     // was left out: its excess chemical potential kept the self term and the excluded pairs of its charges)
     const double isolatedMoleculeEnergy = isolatedChargeFreeEnergy(componentId);
@@ -1047,17 +1061,18 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
     double dudlambda = currentDUdlambda(lambda, component.lambdaGC.dUdlambdaGroupId);
     // (active per component: only the fractional molecules of the serial Gibbs swaps follow the flag of the box)
     component.lambdaGC.isolatedMoleculeEnergy = isolatedMoleculeEnergy;
+    const bool ownsSlot = usesGCLambda(componentId) && gcFractionalMoleculeIsActive(componentId);
+    const auto [othersGC, allGC] = lambdaWeights(component, component.lambdaGC, ownsSlot ? 1uz : 0uz);
     component.lambdaGC.sampleHistogram(currentBlock, lambdaDensity, dudlambda,
-                                       gcFractionalMoleculeIsActive(componentId),
-                                       decoupledWeight(&component.lambdaGC), decoupled);
+                                       gcFractionalMoleculeIsActive(componentId), othersGC, allGC);
 
     if (component.usesGibbsConventionalCFCMC())
     {
       const double gibbsLambda = component.lambdaGibbs.lambdaValue();
       const double gibbsDudlambda = currentDUdlambda(gibbsLambda, component.lambdaGibbs.dUdlambdaGroupId);
       component.lambdaGibbs.isolatedMoleculeEnergy = isolatedMoleculeEnergy;
-      component.lambdaGibbs.sampleHistogram(currentBlock, componentDensity, gibbsDudlambda, true,
-                                            decoupledWeight(&component.lambdaGibbs), decoupled);
+      const auto [others, all] = lambdaWeights(component, component.lambdaGibbs, 1uz);
+      component.lambdaGibbs.sampleHistogram(currentBlock, componentDensity, gibbsDudlambda, true, others, all);
     }
 
     // the pair and group fractional molecules are box-local: they do not follow the serial Gibbs flag of the box
@@ -1076,14 +1091,23 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
       }
       return energy;
     };
+    constexpr std::size_t pairSlots = 2;
+    auto groupSlots = [&](Move::Types move)
+    {
+      std::size_t slots = 0;
+      for (std::size_t member = 0; member < components.size(); ++member)
+        slots += groupSwapFractionalSubSlotRange(member, componentId, move).second;
+      return slots;
+    };
     if (componentDrivesPairSwapLambda(componentId, Move::Types::PairSwapCFCMC))
     {
       const double pairLambda = component.lambdaPairSwap.lambdaValue();
       component.lambdaPairSwap.isolatedMoleculeEnergy =
           isolatedMoleculeEnergy + isolatedChargeFreeEnergy(component.pairComponentId.value());
+      const auto [others, all] = lambdaWeights(component, component.lambdaPairSwap, pairSlots);
       component.lambdaPairSwap.sampleHistogram(
           currentBlock, noSingleSpeciesDensity, currentDUdlambda(pairLambda, component.lambdaPairSwap.dUdlambdaGroupId),
-          true, decoupledWeight(&component.lambdaPairSwap), decoupled);
+          true, others, all);
     }
 
     if (componentDrivesPairSwapLambda(componentId, Move::Types::PairSwapCBCFCMC))
@@ -1091,27 +1115,32 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
       const double pairLambda = component.lambdaPairSwapCB.lambdaValue();
       component.lambdaPairSwapCB.isolatedMoleculeEnergy =
           isolatedMoleculeEnergy + isolatedChargeFreeEnergy(component.pairComponentId.value());
+      const auto [others, all] = lambdaWeights(component, component.lambdaPairSwapCB, pairSlots);
       component.lambdaPairSwapCB.sampleHistogram(
           currentBlock, noSingleSpeciesDensity, currentDUdlambda(pairLambda, component.lambdaPairSwapCB.dUdlambdaGroupId),
-          true, decoupledWeight(&component.lambdaPairSwapCB), decoupled);
+          true, others, all);
     }
 
     if (componentDrivesGroupSwapLambda(componentId, Move::Types::GroupSwapCFCMC))
     {
       const double groupLambda = component.lambdaGroupSwap.lambdaValue();
       component.lambdaGroupSwap.isolatedMoleculeEnergy = groupReference(Move::Types::GroupSwapCFCMC);
+      const auto [others, all] =
+          lambdaWeights(component, component.lambdaGroupSwap, groupSlots(Move::Types::GroupSwapCFCMC));
       component.lambdaGroupSwap.sampleHistogram(
           currentBlock, noSingleSpeciesDensity, currentDUdlambda(groupLambda, component.lambdaGroupSwap.dUdlambdaGroupId),
-          true, decoupledWeight(&component.lambdaGroupSwap), decoupled);
+          true, others, all);
     }
 
     if (componentDrivesGroupSwapLambda(componentId, Move::Types::GroupSwapCBCFCMC))
     {
       const double groupLambda = component.lambdaGroupSwapCB.lambdaValue();
       component.lambdaGroupSwapCB.isolatedMoleculeEnergy = groupReference(Move::Types::GroupSwapCBCFCMC);
+      const auto [others, all] =
+          lambdaWeights(component, component.lambdaGroupSwapCB, groupSlots(Move::Types::GroupSwapCBCFCMC));
       component.lambdaGroupSwapCB.sampleHistogram(
           currentBlock, noSingleSpeciesDensity, currentDUdlambda(groupLambda, component.lambdaGroupSwapCB.dUdlambdaGroupId),
-          true, decoupledWeight(&component.lambdaGroupSwapCB), decoupled);
+          true, others, all);
     }
 
     ++componentId;

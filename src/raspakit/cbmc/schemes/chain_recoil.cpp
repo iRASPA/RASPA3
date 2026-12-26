@@ -129,7 +129,10 @@ std::optional<StepTrialEnergy> evaluateRecoilTrial(const RecoilContext& ctx, std
 // plan ('Component::recoilReferenceStepEnergies').
 double openProbability(const RecoilContext &ctx, std::size_t seg, double potentialEnergy)
 {
-  return std::min(1.0, std::exp(-ctx.env.beta * (potentialEnergy - ctx.referenceStepEnergies[seg])));
+  // (not the minimum of one and the exponential: far below the reference it overflows, and the fast-math flags of the
+  // build leave a comparison with an infinity undefined)
+  const double excess = potentialEnergy - ctx.referenceStepEnergies[seg];
+  return excess <= 0.0 ? 1.0 : std::exp(-ctx.env.beta * excess);
 }
 
 // Test whether an open pathway ('feeler') of 'depth' more steps can be grown starting at step 'seg'.

@@ -289,6 +289,15 @@ double BondBendPotential::calculateEnergy(const double3& posA, const double3& po
   }
 }
 
+// (theta - pi) / sin(theta), the factor in the gradient of a term that is even about the straight bend: -1 there. The
+// quotient of the two is rounding close to it, and a sine that is held at a smallest value made the gradient too small.
+static double straightBendRatio(double theta, double sine)
+{
+  constexpr double smallestSine = 1.0e-8;
+  if (sine > smallestSine) return (theta - std::numbers::pi) / sine;
+  return theta > 0.5 * std::numbers::pi ? -1.0 : (theta - std::numbers::pi) / smallestSine;
+}
+
 std::tuple<double, std::array<double3, 3>, double3x3> BondBendPotential::potentialEnergyGradientStrain(
     const double3 &posA, const double3 &posB, const double3 &posC) const
 {
@@ -310,6 +319,11 @@ std::tuple<double, std::array<double3, 3>, double3x3> BondBendPotential::potenti
   const double sin_true = std::sqrt(double3::dot(normal, normal));
   double theta = std::atan2(sin_true, cos_theta);
   double sin_theta = std::max(1.0e-8, sin_true);
+  // (theta - p_1) / sin(theta) of the harmonic terms: with p_1 = 180 degrees they are smooth at the straight bend
+  const auto harmonicRatio = [&](double reference)
+  {
+    return reference == std::numbers::pi ? straightBendRatio(theta, sin_true) : (theta - reference) / sin_theta;
+  };
 
   switch (type)
   {
@@ -331,7 +345,7 @@ std::tuple<double, std::array<double3, 3>, double3x3> BondBendPotential::potenti
       temp = theta - parameters[1];
       exp_term = std::exp(-(std::pow(rab, 8) + std::pow(rbc, 8)) / std::pow(parameters[2], 8));
       pterm = 0.5 * parameters[0] * temp * temp * exp_term;
-      gamma = (parameters[0] * (theta - parameters[1]) * exp_term) / sin_theta;
+      gamma = parameters[0] * exp_term * harmonicRatio(parameters[1]);
       gamsa = (8.0 * pterm / std::pow(parameters[2], 8)) * std::pow(rab, 7);
       gamsc = (8.0 * pterm / std::pow(parameters[2], 8)) * std::pow(rbc, 7);
       break;
@@ -339,7 +353,7 @@ std::tuple<double, std::array<double3, 3>, double3x3> BondBendPotential::potenti
       temp = theta - parameters[1];
       exp_term = std::exp(-(rab / parameters[2] + rbc / parameters[3]));
       pterm = 0.5 * parameters[0] * temp * temp * exp_term;
-      gamma = (parameters[0] * (theta - parameters[1]) * exp_term) / sin_theta;
+      gamma = parameters[0] * exp_term * harmonicRatio(parameters[1]);
       gamsa = pterm / parameters[2];
       gamsc = pterm / parameters[3];
       break;
@@ -350,8 +364,7 @@ std::tuple<double, std::array<double3, 3>, double3x3> BondBendPotential::potenti
         // p_1 = 180 degrees: U = p_0 t^2 / 8 exp(..), dU/dtheta = p_0 t / 4 exp(..), smooth through the straight
         // angle t = 0, where the general form below is 0/0 = NaN
         pterm = (parameters[0] / 8.0) * (theta - std::numbers::pi) * (theta - std::numbers::pi) * exp_term;
-        gamma = (parameters[0] / 4.0) * exp_term *
-                (sin_true > 0.0 ? (theta - std::numbers::pi) / sin_true : -1.0);
+        gamma = (parameters[0] / 4.0) * exp_term * straightBendRatio(theta, sin_true);
         gamsa = pterm / parameters[2];
         gamsc = pterm / parameters[3];
         break;
@@ -362,8 +375,7 @@ std::tuple<double, std::array<double3, 3>, double3x3> BondBendPotential::potenti
         const double t = theta - std::numbers::pi;
         temp = std::pow(parameters[1] - std::numbers::pi, 2) - t * t;
         pterm = parameters[0] * temp * temp * exp_term / (8.0e-16);
-        const double ratio = sin_true > 0.0 ? t / sin_true : -1.0;
-        gamma = -parameters[0] * temp * ratio * exp_term / 2.0e-16;
+        gamma = -parameters[0] * temp * straightBendRatio(theta, sin_true) * exp_term / 2.0e-16;
         gamsa = pterm / parameters[2];
         gamsc = pterm / parameters[3];
         break;
@@ -402,6 +414,17 @@ std::tuple<double, std::array<double3, 3>, double3x3> BondBendPotential::potenti
                     std::pow(std::numbers::pi - parameters[1], 3.0)) *
                exp_term) /
               sin_theta;
+      if (std::numbers::pi - theta < 1.0e-7)
+      {
+        // The form is smooth at the straight bend for every p_1, with dU/dtheta = 0 there. The two terms above cancel
+        // to their rounding: the derivative is taken from the curvature.
+        const double n = parameters[2];
+        const double b = std::numbers::pi - parameters[1];
+        const double curvature = n * (n - 1.0) * std::pow(std::numbers::pi, n - 2.0) * b * b * b * b -
+                                 4.0 * std::pow(std::numbers::pi, n) * b * b -
+                                 n * std::pow(std::numbers::pi, n - 1.0) * b * b * b;
+        gamma = parameters[0] * exp_term * curvature * straightBendRatio(theta, sin_true);
+      }
       gamsa = (8.0 * pterm / std::pow(parameters[3], 8)) * std::pow(rab, 7);
       gamsc = (8.0 * pterm / std::pow(parameters[3], 8)) * std::pow(rbc, 7);
       break;

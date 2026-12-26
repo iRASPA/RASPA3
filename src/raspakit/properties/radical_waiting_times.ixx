@@ -58,6 +58,7 @@ export struct PropertyRadicalWaitingTimes
     std::size_t binOf(double dt) const;
     void add(double dt);
     double mean() const { return count > 0 ? sum / static_cast<double>(count) : 0.0; }
+    /// The geometric mean; a time below the first bin counts as the lower edge of that bin.
     double geometricMean() const
     {
       return count > 0 ? std::exp(sumOfLogarithms / static_cast<double>(count)) : 0.0;
