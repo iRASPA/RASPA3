@@ -283,7 +283,7 @@ entire fractional chain. Initialization counts are discarded in both methods.
    weights and crossing failures restart the stability check.
 6. Every final window needs four end-to-end crossings by one walker
    under one frozen bias. The first integer test starts with 10,000
-   cycles and retries start with 20,000. For fractional windows the
+   cycles and retries start with 40,000. For fractional windows the
    first test gets 10,000 cycles per 32 chain links, rounded up and
    bounded between 20,000 and 40,000 cycles. Each molecule adds one link
    per lambda bin. Each of the first two failures adds 10,000 cycles to
@@ -321,6 +321,38 @@ entire fractional chain. Initialization counts are discarded in both methods.
    `biasRecoveries.restoredCycle` records early restoration during exploration.
    `windowTravel[].crossingTestExtensions` records each deadline change,
    including the number of crossings and the old and new cycle budgets.
+
+   A test without a crossing and a change of the window bounds both restart
+   the refinement of a window. On a link with a rare transition its counts can
+   take hundreds of thousands of cycles to collect again. The driver therefore
+   keeps them per link at a reduced weight: in each direction at most half of
+   the support that a link needs. The next refinement of any window with that
+   link continues at the same local reference and adds the retained counts to
+   the bias and to the support. A window still needs new counts on every link,
+   because the retained ones never suffice alone. The batches that measure
+   drift contain new counts only. Retained counts at another reference than
+   that of the live counts are not used. While at least four units of retained
+   support confirm a reference, only a link with reliable new counts can change
+   it. The driver drops retained counts once reliable new
+   counts of a link contradict them by more than the link drift tolerance and
+   twice their combined standard error, and after a change of the λ grid.
+   `refinement.retainedLinks` gives the number of links of the window that use
+   them. They are part of the restart file until the equilibration converges.
+
+   The counts of helpers and overlapping windows can make the pooled bias
+   ready before the primary walker has explored its window. The test therefore
+   waits until that walker has visited both the lowest and the highest
+   macrostate of its window since refinement started, and until the slopes
+   from the counts of the window, with those of its helpers, agree with the
+   pool. The limit on the cumulative difference across the window is twice
+   the window drift tolerance. A larger difference means that the window is
+   sampled in another packing than the neighbouring windows that supplied most
+   of the counts. Refinement, helpers and exchanges continue during the wait,
+   which lasts at most as long as the test that it delays. A window that
+   cannot be crossed thus still fails and can be rebalanced. The driver skips
+   the wait when less than two test budgets remain.
+   `refinement.travelWait` reports the start and maximum length of the wait,
+   the visits to both ends, and the difference in slope with its limit.
 
 `windowTravel` reports the phase, exploration attempts and held samples.
 The three limits are positive finite numbers in natural log units.
@@ -552,22 +584,43 @@ the original configurations and uses a feasible split or retries later.
 
 During adaptive HybridTM equilibration a window with at least two failed
 crossing tests can redistribute its work across up to six contiguous
-windows. Each outer donor must have passed with fewer failures. An
+windows. Each outer donor must have passed its test. Its own earlier
+failures do not matter, because the test that it passed measures its speed. An
 unqualified interior window outside a test can shift to reach a more
 distant donor if neither its width nor its estimated cost increases. A first timeout
-with zero crossings is eligible if the donors passed without a failure
-and the predicted maximum crossing time falls by at least 30%. The driver checks at the first bias update after a
+with zero crossings is eligible if the predicted maximum crossing time
+falls by at least 30%. The driver checks at the first bias update after a
 timeout and again at crossing-test intervals, including during recovery.
 The driver compares samples per crossing.
 For a passing test it divides the sample count by the required number
 of crossings. For a timeout it divides by the completed crossings plus
 one, crediting the unfinished crossing even when none completed. This
 conservative estimate limits how much work moves to the neighbour.
+The driver takes the larger of two values: that of the last test, and that
+of all failed tests on the same bounds together. A retry can be much shorter
+than the first test, and without a crossing it only shows that a crossing
+takes longer than the retry.
 The square root of the ratio calibrates the relative traversal cost.
 After repeated failures the required reduction is 20%. A timeout can
 move each boundary at most twice and must leave three travel budgets
 for requalification. After 70% of equilibration each cut must move at
 least two molecules and the predicted time must fall by at least 40%.
+
+A shorter crossing alone is no reason to move a boundary. The moved windows
+lose most of their counts, and those that have passed must cross again. The
+driver therefore estimates the number of cycles until every window of the group
+has passed, with and without the move, and moves the boundaries only if that
+number falls by at least half. The time per crossing is uncertain by a factor
+of two or more after a test with few crossings, whereas a neighbour that has
+passed is certain. The estimate adds the missing support of the slowest link of each
+window, at the rate at which the present counts were collected, to the required
+crossings. The walkers that no other window needs divide themselves over the
+open windows of the group. All of them add counts, but more walkers than
+required crossings do not shorten a test.
+`output.tmmc.windowRebalances[].expectedCycles` gives both numbers.
+`output.tmmc.declinedRebalances` lists the moves that the driver rejected.
+It does not reconsider a rejected move until another test of that window has
+failed, because the estimates fluctuate with every new count.
 
 Ceiling growth can redistribute new states across up to six final windows
 regardless of previous cut moves. The driver prices new increments at
@@ -577,10 +630,11 @@ If redistribution fails, a distinct fractional wall with a neighbour
 can grow to 60 chain links or the balanced two-window width, whichever
 is larger. The driver prepares configurations on copies before changing
 any window.
-Affected walkers retain measured bias differences, discard their old
-counts and repeat qualification. `output.tmmc.windowRebalances` records
-one entry per moved boundary, including the reason, window count, cut
-and predicted time ratio. This history persists across restarts.
+Affected walkers retain measured bias differences, keep their refined
+counts at the reduced weight described above and repeat qualification.
+`output.tmmc.windowRebalances` records one entry per moved boundary,
+including the reason, window count, cut, samples per crossing of the slow
+window and predicted time ratio. This history persists across restarts.
 
 When adapting the filling ceiling the driver retains two groups in the
 high-density tail until the ceiling stabilizes or the pair deadline.
@@ -596,7 +650,14 @@ the series. `output.tmmc.stableCeiling` records an early decision.
 
 Checks need fresh evidence at the wall. A rise exceeding 20% to more
 than `1e-10` restarts the series. After the pairs split the driver can
-still grow the range if three fresh pooled estimates exceed `1e-4`.
+still grow the range if three fresh pooled estimates exceed `1e-3`.
+This limit is ten times the one before the split. Independent estimates
+of an edge probability near `1e-4` can differ by several times, and growth
+restarts the uppermost windows. For argon in FAU and MFI, cutting the
+range where the edge probability is `1e-3` changes the mean loading by
+about 0.001 molecules.
+The same limit then applies to the start and the convergence of production,
+and to `ceilingProbabilityLimit` in the output. Fixed ranges keep `1e-4`.
 HybridTM requires effective support of at least 16 in both directions
 on every link in the final three integer increments, in each pool used
 for growth. After release the wall walkers must also have left exploration.
@@ -647,15 +708,37 @@ other new helper starts from an adjacent window when its current
 \f$(N,\lambda)\f$ fits the target chain. At the upper wall only the
 decoupled state fits. The driver alternates sides when both neighbours
 qualify and otherwise uses the available neighbour or the target itself.
-The `source` field of each helper start event identifies the copied walker.
+All helpers of a failed window start at the same barrier, at which a neighbour
+is often elsewhere in its own window. The driver therefore keeps the last state
+of each adjacent window that fitted the target chain, from the start of the
+first crossing test until the target passes, and uses it when the current state
+does not fit. These states are part of the binary restart file.
+The `source` field of each helper start event identifies the copied walker,
+and `recordedState` tells whether the helper started from such an earlier state.
 Each helper receives the target's current bias
 at every barrier, including checkpoints between pooled bias updates.
 Its transition weights, directional trials, maxima and second
 moments merge into the target before each update. This keeps the list of
 overlapping contributors unchanged. Assignments stay pinned until a test
-starts, the window or grid changes, or the slot is needed again. Only the
-primary walker takes the frozen crossing test. Assignment events appear
-in `output.tmmc.equilibrationHelpers`.
+starts, the window or grid changes, or the slot is needed again. Assignment
+events appear in `output.tmmc.equilibrationHelpers`.
+
+Helpers also take the frozen crossing test of their window. When a test starts
+the window keeps its helpers, up to an equal share for every window that has
+not passed. The other helpers move on. A slot that would otherwise be idle can
+join a test that is already running, half of them from the packing of a
+neighbour. The crossings of all test walkers count together. The window
+passes with the required number of crossings if the primary walker made all of
+them, or if at least two walkers crossed. A single helper cannot qualify a
+window. If the primary walker did not cross itself, it continues from the
+configuration of a helper that did. The sample count of the test includes the
+samples of each helper from its first visit to an end of the window, so that
+the number of test walkers does not change the measured time per crossing.
+After a test without any crossing the helpers start again from new
+configurations. After a partial test they continue the refinement.
+`windowTravel[]` reports `testHelpers`, `helperCrossings` (included in
+`crossings`) and `helpersThatCrossed`. The start event of a helper that joined
+a running test has `crossingTest` set.
 
 Production starts with one primary walker per final window, its tested
 bias frozen and fresh statistics. `output.tmmc.productionWindows` lists
@@ -906,11 +989,15 @@ prevents production. The safety checks record `wallStable`,
 Before the first contraction based on transition counts, a separate
 unconstrained saturation scout relaxes a copy of a dense walker. Agreement
 requires convergence within 2% or one molecule of the empty-start mean,
-whichever is larger. A higher converged plateau outside that tolerance
-can still permit partial rollback of a single HybridTM extension after
-subdivision. The driver retains at least half the extension and at least
-three molecules or five standard deviations above the dense mean, whichever
-is larger. It requires two new checks under the stricter contraction limits.
+whichever is larger. The last four blocks must also show no drift, because
+a dense packing can relax by less than 1% per block for many blocks.
+A converged plateau outside the tolerance raises the floor to at least
+three molecules or five standard deviations above its mean, whichever
+is larger, but not above the current ceiling. Contraction to that floor
+needs two new checks. A scout without a plateau keeps the current ceiling
+as the floor. After subdivision, a higher plateau permits partial rollback
+of a single HybridTM extension. The floor then also retains at least half
+of that extension, and the stricter contraction limits apply.
 The JSON field `denseCeilingScout.partialRollback` records this allowance.
 
 If a fractional link becomes impassable after a statistics reset, HybridTM
@@ -1548,7 +1635,11 @@ one state point.
   temperature share the physical λ grid and keep their own biases.
 - Binary checkpoints preserve the windows, exchange counters, active walkers,
   helper trajectories, block data and travel tests. Use `WriteBinaryRestartEvery` to save them
-  and `RestartFromBinaryFile` to resume.
+  and `RestartFromBinaryFile` to resume. A HybridTM equilibration that reaches its cycle limit
+  before every window has passed stops the run and always leaves a restart file. To continue it, set
+  `RestartFromBinaryFile` to `true` and `NumberOfEquilibrationCycles` to a number above the old
+  limit (1,000,000 for `"auto"`). The equilibration stays automatic. The new limit does not affect
+  an equilibration that has already converged.
 
 ## References
 

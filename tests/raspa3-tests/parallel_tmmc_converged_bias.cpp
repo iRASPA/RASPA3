@@ -888,6 +888,53 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, automatic_production_extends_only_failing_wal
   EXPECT_TRUE(simulation.productionRangeInsufficient);
 }
 
+// Equilibration accepts a settled ceiling up to a boundary probability of 1e-3. Production has to accept the same
+// range, or it would run to its limit. A fixed range keeps the limit of 1e-4.
+TEST(PARALLEL_TMMC_CONVERGED_BIAS, production_uses_the_boundary_limit_of_equilibration)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_boundary_limit"));
+  auto parameters = makeParameters();
+  parameters.automaticProduction = parameters.automaticWindows = true;
+  parameters.numberOfBlocks = 5;
+  parameters.reweightingPressureRange = {10.0, 100.0};
+  ParallelTMMC simulation(makeSwappingSystem(), {300.0}, parameters);
+  simulation.setup();
+  simulation.productionTravel.resize(2);
+  for (std::size_t id = 0; id < 2; ++id)
+  {
+    simulation.productionTravel[id].crossings = parameters.requiredWindowCrossings;
+    auto& rows = simulation.systems[id].tmmc.cmatrix;
+    simulation.productionStartCollectionMatrices.push_back(rows);
+    for (std::size_t b = 0; b < parameters.numberOfBlocks; ++b)
+    {
+      for (auto& row : rows) row += double3(1, 1, 1);
+      simulation.blockCollectionMatrices[id].push_back(rows);
+    }
+  }
+  auto edge = [&](std::size_t cycles)
+  {
+    simulation.checkProduction(cycles);
+    return simulation.outputJson["output"]["tmmc"]["productionChecks"][0].at("maxCeilingProbability").get<double>();
+  };
+  // Raise the pressure until the edge lies between the two limits.
+  double pressure = 100.0;
+  std::size_t cycles = 10000;
+  while (edge(cycles) < 3.e-4 && pressure < 1.e8)
+  {
+    pressure *= 1.05;
+    cycles += 1000;
+    simulation.reweightingPressureRange = {10.0, pressure};
+  }
+  const double probability = edge(cycles += 1000);
+  ASSERT_GT(probability, 1.e-4);
+  ASSERT_LT(probability, 1.e-3);
+  EXPECT_FALSE(simulation.checkProduction(cycles += 1000));
+  simulation.adaptiveCeiling = true;
+  EXPECT_FALSE(simulation.checkProduction(cycles += 1000));
+  simulation.ceilingFinalized = true;
+  EXPECT_TRUE(simulation.checkProduction(cycles += 1000));
+}
+
 TEST(PARALLEL_TMMC_CONVERGED_BIAS, loading_error_resumes_low_window_despite_unrelated_crossing_failure)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_loading_error"));
@@ -992,6 +1039,8 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, scout_tail_checks_drift_fluctuations_peak_and
   ceiling.peakOccupancy = 95;
   EXPECT_FALSE(ceiling.applyStableTMMCTail({78.7, 79.1, 79.7, 80.4}, {}));
   EXPECT_FALSE(ceiling.applyStableTMMCTail({90, 94, 94, 90}, {}));
+  // A dense start of argon in MFI: every step is below 1%, but the loading still falls.
+  EXPECT_FALSE(ceiling.applyStableTMMCTail({194.4, 192.9, 191.4, 189.8}, {}));
   EXPECT_FALSE(ceiling.applyStableTMMCTail({0, 0, 0, 0}, {}));
   EXPECT_EQ(ceiling.maxMacrostate, 169uz);
   EXPECT_FALSE(ceiling.converged);
@@ -1010,6 +1059,10 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, scout_tail_checks_drift_fluctuations_peak_and
   std::ranges::transform(fractional, moments.begin(), [](double m) { return m * m + 0.25; });
   ASSERT_TRUE(ceiling.applyStableTMMCTail(fractional, moments));
   EXPECT_EQ(ceiling.maxMacrostate, 98uz);
+  // The noise of a nearly empty box is no drift.
+  NitrogenBETFillingCeiling dilute;
+  dilute.gurvichCap = 450;
+  EXPECT_TRUE(dilute.applyStableTMMCTail({0.081, 0.084, 0.079, 0.083}, {0.09, 0.09, 0.09, 0.09}));
   ceiling.peakOccupancy = 110;
   ASSERT_TRUE(ceiling.applyStableTMMCTail({100, 100, 100, 100}, {10025, 10025, 10025, 10025}));
   EXPECT_EQ(ceiling.maxMacrostate, 125uz);
@@ -1716,7 +1769,12 @@ TEST(TMMC_HYBRID, balanced_split_prepares_wide_children_and_pins_helpers_until_t
     EXPECT_EQ(restored.systems[1].tmmc.bias, m.bias);
     restored.windowTravelTests[1].startTest(10000);
     restored.scheduleEquilibrationHelpers(20200);
-    EXPECT_TRUE(restored.equilibrationHelpers.empty());
+    // The helper goes on as a second walker of the test.
+    ASSERT_EQ(restored.equilibrationHelpers.size(), 1uz);
+    EXPECT_TRUE(restored.equilibrationHelpers.front().tested);
+    EXPECT_TRUE(restored.equilibrationHelpers.front().travel.biasHeld);
+    EXPECT_EQ(restored.equilibrationHelpers.front().rng, checkpointRng);
+    EXPECT_EQ(restored.windowTravelTests[1].testHelpers, 1uz);
     EXPECT_EQ(restored.windowTravelTests[1].crossings, 0uz);
     EXPECT_FALSE(restored.windowTravelTests[1].passed);
   }
@@ -2029,6 +2087,43 @@ TEST(TMMC_HYBRID, fractional_deadline_scales_with_chain_length_and_caps_retry_cr
   }
 }
 
+// In a dense window a crossing can take several test lengths. A retry without one ends before the crossings of the
+// walkers together could earn more time.
+TEST(TMMC_HYBRID, an_integer_retry_lasts_four_test_lengths)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_integer_retry"));
+  for (auto [failures, units] :
+       {std::array{0uz, 1uz}, std::array{1uz, 4uz}, std::array{2uz, 4uz}, std::array{5uz, 4uz}})
+  {
+    auto p = makeParameters();
+    p.numberOfWindows = 1;
+    p.windowTestCycles = 10;
+    p.numberOfEquilibrationCycles = 100000;
+    p.automaticWindows = p.automaticEquilibration = true;
+    ParallelTMMC driver(makeSwappingSystem(4), {300.0}, p);
+    driver.setup();
+    driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    driver.windowTravelTests.resize(1);
+    driver.numberOfStepsPerCycle = 1;
+    auto& test = driver.windowTravelTests.front();
+    test.refining = true;
+    test.failedTests = failures;
+    test.startTest(p.windowTestCycles);
+    test.cycles = p.windowTestCycles - 1uz;
+    driver.performWalkerCycle(0, driver.simulationStage, 0, p.windowTestCycles);
+    if (failures)
+    {
+      ASSERT_TRUE(test.biasHeld);
+      EXPECT_EQ(test.testCycles, units * p.windowTestCycles);
+      test.cycles = test.testCycles - 1uz;
+      driver.performWalkerCycle(0, driver.simulationStage, 0, units * p.windowTestCycles);
+    }
+    EXPECT_FALSE(test.biasHeld);
+    EXPECT_EQ(test.failedTests, failures + 1uz);
+    EXPECT_EQ(driver.walkerJsons[0]["failedCrossingTests"][0]["testCycles"], units * p.windowTestCycles);
+  }
+}
+
 TEST(TMMC_HYBRID, second_fractional_retry_can_complete_four_slow_crossings)
 {
   auto p = makeParameters();
@@ -2240,9 +2335,16 @@ TEST(TMMC_HYBRID, failed_window_helpers_borrow_only_in_range_configurations_and_
   }
   EXPECT_EQ(owner.cmatrix.front().z, 17.0);
   EXPECT_EQ(driver.systems[4].components[0].lambdaGC.currentBin, 4uz);
+  // The same helpers take the next test. The neighbours do not exchange during a test: their slots join it.
   retry.biasHeld = true;
   driver.scheduleEquilibrationHelpers(200);
-  EXPECT_TRUE(driver.equilibrationHelpers.empty());
+  ASSERT_EQ(driver.equilibrationHelpers.size(), 6uz);
+  for (std::size_t i = 0; i < expected.size(); ++i)
+  {
+    EXPECT_TRUE(driver.equilibrationHelpers[i].tested);
+    EXPECT_EQ(driver.equilibrationHelpers[i].system.components[0].lambdaGC.currentBin, expected[i]);
+  }
+  EXPECT_EQ(retry.testHelpers, 6uz);
   // Both donors are now at the upper wall with nonzero lambda.
   retry.biasHeld = false;
   owner.maxMacrostate = 3;
@@ -2251,6 +2353,423 @@ TEST(TMMC_HYBRID, failed_window_helpers_borrow_only_in_range_configurations_and_
   ASSERT_EQ(driver.equilibrationHelpers.size(), 4uz);
   for (const auto& helper : driver.equilibrationHelpers)
     EXPECT_EQ(helper.system.components[0].lambdaGC.currentBin, 0uz);
+}
+
+// The helpers of a failed window start together, at the barrier that ends its test. A neighbour that has been in the
+// overlap during the test, but is elsewhere at that barrier, still supplies its last state there. All helpers were
+// copies of the walker that had failed.
+TEST(TMMC_HYBRID, helpers_start_from_the_last_state_of_a_neighbour_in_the_overlap)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_recorded_sources"));
+  auto p = makeParameters();
+  p.automaticWindows = p.automaticEquilibration = p.adaptiveWalkers = true;
+  p.numberOfWindows = p.numberOfThreads = 7;
+  p.swapEvery = 50;
+  auto methane = makeSwappingSystem(0, true, 8);
+  methane.tmmc.minMacrostate = 3;
+  methane.tmmc.maxMacrostate = 16;
+  ParallelTMMC driver(methane, {300.0}, p);
+  driver.setup();
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(7);
+  for (auto& test : driver.windowTravelTests) test.passed = test.biasHeld = true;
+  auto place = [&](std::size_t id, std::size_t population, std::size_t bin)
+  {
+    auto& walker = driver.systems[id];
+    auto state = makeSwappingSystem(population, true, 8);
+    state.tmmc = std::move(walker.tmmc);
+    walker = std::move(state);
+    auto& m = walker.tmmc;
+    m.minMacrostate = id - 1;
+    m.maxMacrostate = id + 3;
+    m.initialize();
+    walker.components[0].lambdaGC.currentBin = m.currentLambdaBin = bin;
+    const auto slot = walker.indexOfFractionalMoleculeForMove(Move::Types::SwapCBCFCMC, 0);
+    for (auto& atom : walker.spanOfMolecule(0, slot)) atom.setScaling(walker.components[0].lambdaGC.lambdaValue());
+    walker.rebuildConfigurationDerivedState();
+  };
+  place(2, 4, 2);
+  place(3, 5, 0);
+  place(4, 4, 4);
+  auto& retry = driver.windowTravelTests[3];  // [2, 6]
+  retry.passed = false;                       // The test is running, both neighbours are in the window.
+  // Idle slots join the test, from the packings of the neighbours as well.
+  driver.scheduleEquilibrationHelpers(100);
+  ASSERT_EQ(driver.equilibrationHelpers.size(), 6uz);
+  for (const auto& helper : driver.equilibrationHelpers) EXPECT_TRUE(helper.tested && helper.travel.biasHeld);
+  place(2, 1, 5);
+  place(4, 7, 0);
+  driver.scheduleEquilibrationHelpers(150);
+  {
+    std::ofstream out("recorded.bin", std::ios::binary);
+    Archive<std::ofstream> archive(out);
+    archive << driver;
+  }
+  ParallelTMMC restored(methane, {300.0}, p);
+  {
+    std::ifstream in("recorded.bin", std::ios::binary);
+    Archive<std::ifstream> archive(in);
+    archive >> restored;
+  }
+  for (ParallelTMMC* d : {&driver, &restored})
+  {
+    auto& test = d->windowTravelTests[3];
+    test.biasHeld = false;
+    test.failedTests = 1;
+    d->scheduleEquilibrationHelpers(200);
+    ASSERT_EQ(d->equilibrationHelpers.size(), 4uz);
+    const std::array bins{4uz, 0uz, 2uz, 0uz};
+    const std::array populations{4uz, 5uz, 4uz, 5uz};
+    for (std::size_t i = 0; i < bins.size(); ++i)
+    {
+      const auto& helper = d->equilibrationHelpers[i];
+      EXPECT_EQ(helper.target, 3uz);
+      EXPECT_EQ(helper.system.components[0].lambdaGC.currentBin, bins[i]);
+      EXPECT_EQ(helper.system.numberOfIntegerMoleculesPerComponent[0], populations[i]);
+      EXPECT_EQ(helper.system.tmmc.bias, d->systems[3].tmmc.bias);
+    }
+    const auto& log = d->outputJson["output"]["tmmc"]["equilibrationHelpers"];
+    EXPECT_EQ(log.back()["recordedState"], false);
+    EXPECT_EQ(log[log.size() - 2uz]["recordedState"], true);
+    EXPECT_EQ(log[log.size() - 2uz]["source"], 2uz);
+    // Nothing is kept for a window that has passed.
+    test.passed = test.biasHeld = true;
+    d->scheduleEquilibrationHelpers(250);
+    for (const auto& states : d->overlapStates) EXPECT_FALSE(states[0] || states[1]);
+  }
+}
+
+TEST(TMMC_HYBRID, crossings_count_when_made_by_the_walker_or_by_two_walkers)
+{
+  WindowTravelTest test;
+  auto travelled = [&](std::size_t total, std::size_t byHelpers, std::size_t helpers)
+  {
+    test.crossings = total;
+    test.helperCrossings = byHelpers;
+    test.helperWalkers = helpers;
+    return test.travelled(4);
+  };
+  EXPECT_FALSE(travelled(3, 0, 0));
+  EXPECT_TRUE(travelled(4, 0, 0));
+  EXPECT_FALSE(travelled(9, 9, 1));  // One helper in a favourable packing.
+  EXPECT_TRUE(travelled(4, 4, 2));
+  EXPECT_TRUE(travelled(4, 3, 1));  // The walker and one helper.
+  EXPECT_FALSE(travelled(3, 2, 2));
+}
+
+// The helpers that refined the bias of a window take its crossing test along with its own walker.
+TEST(TMMC_HYBRID, helpers_share_the_crossing_test_of_their_window)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_shared_test"));
+  auto p = makeParameters();
+  p.automaticWindows = p.automaticEquilibration = p.adaptiveWalkers = true;
+  p.numberOfWindows = p.numberOfThreads = 4;
+  p.requiredWindowCrossings = 4;
+  p.numberOfEquilibrationCycles = 1000000;
+  auto methane = makeSwappingSystem();
+  methane.tmmc.maxMacrostate = 16;
+  ParallelTMMC driver(methane, {300.0}, p);
+  driver.setup();
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(4);
+  for (std::size_t id = 0; id < 4uz; ++id)
+  {
+    System state = makeSwappingSystem(3uz * id + 2uz);
+    driver.systems[id].exchangeConfiguration(state);
+    driver.systems[id].invalidateCellList();
+    driver.systems[id].rebuildConfigurationDerivedState();
+    auto& m = driver.systems[id].tmmc;
+    m.minMacrostate = 3uz * id;
+    m.maxMacrostate = 3uz * id + 5uz;
+    m.initialize();
+  }
+  for (auto id : {0uz, 1uz, 2uz}) driver.windowTravelTests[id].passed = driver.windowTravelTests[id].biasHeld = true;
+  auto& test = driver.windowTravelTests[3];
+  test.refining = true;
+  driver.scheduleEquilibrationHelpers(100);
+  ASSERT_EQ(driver.equilibrationHelpers.size(), 3uz);
+  for (const auto& helper : driver.equilibrationHelpers) EXPECT_FALSE(helper.tested || helper.travel.biasHeld);
+  test.startTest(1000);
+  driver.scheduleEquilibrationHelpers(200);
+  ASSERT_EQ(driver.equilibrationHelpers.size(), 3uz);
+  ASSERT_EQ(test.testHelpers, 3uz);
+
+  // Visits by a helper: to an end, and across.
+  auto cross = [](ParallelTMMC& d, std::size_t index, std::size_t crossings, std::size_t samples)
+  {
+    auto& travel = d.equilibrationHelpers[index].travel;
+    ASSERT_TRUE(travel.biasHeld);
+    if (travel.lastEnd == WindowTravelTest::End::None) travel.visit(9, 9, 14);
+    for (std::size_t i = 0; i < crossings; ++i)
+      travel.visit(travel.lastEnd == WindowTravelTest::End::Lower ? 14 : 9, 9, 14);
+    travel.heldSamples += samples;
+  };
+  test.heldSamples = 100;
+  cross(driver, 0, 3, 50);
+  cross(driver, 1, 0, 30);
+  driver.collectEquilibrationHelpers();
+  EXPECT_EQ(test.crossings, 3uz);
+  EXPECT_EQ(test.helperCrossings, 3uz);
+  EXPECT_EQ(test.helperWalkers, 1uz);
+  EXPECT_EQ(test.heldSamples, 180uz);
+  driver.collectEquilibrationHelpers();  // Nothing counts twice.
+  EXPECT_EQ(test.crossings, 3uz);
+  EXPECT_EQ(test.heldSamples, 180uz);
+  cross(driver, 0, 2, 0);
+  driver.collectEquilibrationHelpers();
+  EXPECT_EQ(test.crossings, 5uz);
+  EXPECT_FALSE(test.passed);  // All by one helper.
+  driver.scheduleEquilibrationHelpers(300);
+  ASSERT_EQ(driver.equilibrationHelpers.size(), 3uz);
+  EXPECT_EQ(test.testHelpers, 3uz);
+
+  // The state of the test goes through the checkpoint, with the end that each helper visited last.
+  {
+    std::ofstream out("shared.bin", std::ios::binary);
+    Archive<std::ofstream> archive(out);
+    archive << driver;
+  }
+  ParallelTMMC restored(methane, {300.0}, p);
+  {
+    std::ifstream in("shared.bin", std::ios::binary);
+    Archive<std::ifstream> archive(in);
+    archive >> restored;
+  }
+  for (ParallelTMMC* d : {&driver, &restored})
+  {
+    auto& shared = d->windowTravelTests[3];
+    ASSERT_EQ(d->equilibrationHelpers.size(), 3uz);
+    EXPECT_EQ(shared, test);
+    auto& second = d->equilibrationHelpers[1];
+    EXPECT_EQ(second.travel.lastEnd, WindowTravelTest::End::Lower);
+    cross(*d, 1, 1, 0);
+  }
+  driver.collectEquilibrationHelpers();
+  restored.collectEquilibrationHelpers();
+  for (ParallelTMMC* d : {&driver, &restored})
+  {
+    const auto& shared = d->windowTravelTests[3];
+    EXPECT_TRUE(shared.passed && shared.biasHeld);
+    EXPECT_EQ(shared.crossings, 6uz);
+    EXPECT_EQ(shared.helperWalkers, 2uz);
+    d->scheduleEquilibrationHelpers(400);
+    EXPECT_TRUE(d->equilibrationHelpers.empty());
+    EXPECT_TRUE(d->untravelledWalkers().empty());
+  }
+}
+
+TEST(TMMC_HYBRID, the_walker_of_a_window_takes_over_a_configuration_that_crossed)
+{
+  for (const bool own : {false, true})
+  {
+    SCOPED_TRACE(own);
+    ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_takeover"));
+    auto p = makeParameters();
+    p.automaticWindows = p.automaticEquilibration = p.adaptiveWalkers = true;
+    p.numberOfWindows = p.numberOfThreads = 3;
+    p.requiredWindowCrossings = 4;
+    ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
+    driver.setup();
+    driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    driver.windowTravelTests.resize(3);
+    for (std::size_t id = 0; id < 3uz; ++id)
+    {
+      auto& m = driver.systems[id].tmmc;
+      m.minMacrostate = 2uz * id;
+      m.maxMacrostate = 2uz * id + 4uz;
+      m.initialize();
+    }
+    for (auto id : {1uz, 2uz}) driver.windowTravelTests[id].passed = driver.windowTravelTests[id].biasHeld = true;
+    auto& test = driver.windowTravelTests[0];
+    test.refining = true;
+    test.startTest(1000);
+    driver.scheduleEquilibrationHelpers(100);
+    ASSERT_EQ(driver.equilibrationHelpers.size(), 2uz);
+    ASSERT_EQ(driver.systems[0].numberOfIntegerMoleculesPerComponent[0], 0uz);
+    for (auto& helper : driver.equilibrationHelpers)
+    {
+      System state = makeSwappingSystem(3);
+      helper.system.exchangeConfiguration(state);
+      helper.system.invalidateCellList();
+      helper.system.rebuildConfigurationDerivedState();
+      for (auto n : {0uz, 4uz, 0uz}) helper.travel.visit(n, 0, 4);
+    }
+    if (own)
+      for (auto n : {0uz, 4uz}) test.visit(n, 0, 4);
+    const auto bias = driver.systems[0].tmmc.bias;
+    driver.collectEquilibrationHelpers();
+    EXPECT_TRUE(test.passed);
+    auto& walker = driver.systems[0];
+    EXPECT_EQ(walker.numberOfIntegerMoleculesPerComponent[0], own ? 0uz : 3uz);
+    EXPECT_EQ(walker.tmmc.bias, bias);
+    EXPECT_NEAR(walker.runningEnergies.potentialEnergy(), walker.computeTotalEnergies().potentialEnergy(), 1.e-8);
+    driver.performWalkerCycle(0, driver.simulationStage, 0, 101);
+    EXPECT_NEAR(walker.runningEnergies.potentialEnergy(), walker.computeTotalEnergies().potentialEnergy(), 1.e-8);
+  }
+}
+
+TEST(TMMC_HYBRID, helpers_restart_after_a_test_without_a_crossing_and_stay_after_a_partial_one)
+{
+  for (const std::size_t crossings : {0uz, 1uz})
+  {
+    SCOPED_TRACE(crossings);
+    ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_failed_shared"));
+    auto p = makeParameters();
+    p.automaticWindows = p.automaticEquilibration = p.adaptiveWalkers = true;
+    p.numberOfWindows = p.numberOfThreads = 3;
+    p.requiredWindowCrossings = 4;
+    ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
+    driver.setup();
+    driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    driver.windowTravelTests.resize(3);
+    for (std::size_t id = 0; id < 3uz; ++id)
+    {
+      auto& m = driver.systems[id].tmmc;
+      m.minMacrostate = 2uz * id;
+      m.maxMacrostate = 2uz * id + 4uz;
+      m.initialize();
+    }
+    for (auto id : {1uz, 2uz}) driver.windowTravelTests[id].passed = driver.windowTravelTests[id].biasHeld = true;
+    auto& test = driver.windowTravelTests[0];
+    test.refining = true;
+    driver.scheduleEquilibrationHelpers(100);
+    test.startTest(1);
+    driver.scheduleEquilibrationHelpers(200);
+    ASSERT_EQ(driver.equilibrationHelpers.size(), 2uz);
+    const std::array rngs{driver.equilibrationHelpers[0].rng, driver.equilibrationHelpers[1].rng};
+    auto& travel = driver.equilibrationHelpers[0].travel;
+    travel.visit(0, 0, 4);
+    if (crossings) travel.visit(4, 0, 4);
+    travel.heldSamples = 10;
+    driver.collectEquilibrationHelpers();
+    test.endCycle(false, 4, 1);
+    ASSERT_EQ(test.failedTests, 1uz);
+    // Counts from the rest of the interval in which the test ended.
+    driver.equilibrationHelpers[1].travel.heldSamples = 7;
+    driver.collectEquilibrationHelpers();
+    driver.collectEquilibrationHelpers();
+    EXPECT_EQ(test.failedSamples, 17uz);
+    EXPECT_EQ(test.failedCrossings, crossings);
+    driver.scheduleEquilibrationHelpers(300);
+    ASSERT_EQ(driver.equilibrationHelpers.size(), 2uz);
+    for (std::size_t i = 0; i < 2uz; ++i)
+    {
+      const auto& helper = driver.equilibrationHelpers[i];
+      EXPECT_FALSE(helper.tested || helper.crossed || helper.travel.biasHeld);
+      EXPECT_EQ(helper.rng == rngs[i], crossings == 1uz);
+    }
+  }
+}
+
+// A test that starts early does not keep the helpers that the other windows need.
+TEST(TMMC_HYBRID, a_crossing_test_keeps_a_share_of_the_helpers)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_share"));
+  auto p = makeParameters();
+  p.automaticWindows = p.automaticEquilibration = p.adaptiveWalkers = true;
+  p.numberOfWindows = p.numberOfThreads = 6;
+  auto methane = makeSwappingSystem();
+  methane.tmmc.maxMacrostate = 20;
+  ParallelTMMC driver(methane, {300.0}, p);
+  driver.setup();
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(6);
+  for (std::size_t id = 0; id < 6uz; ++id)
+  {
+    auto& m = driver.systems[id].tmmc;
+    m.minMacrostate = 3uz * id;
+    m.maxMacrostate = 3uz * id + 5uz;
+    m.initialize();
+  }
+  for (std::size_t id = 1; id < 6uz; ++id)
+    driver.windowTravelTests[id].passed = driver.windowTravelTests[id].biasHeld = true;
+  driver.windowTravelTests[0].refining = true;
+  driver.scheduleEquilibrationHelpers(100);
+  auto helpersOf = [&](std::size_t id)
+  { return std::ranges::count(driver.equilibrationHelpers, id, &ParallelTMMC::ProductionHelper::target); };
+  ASSERT_EQ(helpersOf(0), 5);
+  // A second window opens again. Its own walker takes one of the threads.
+  driver.windowTravelTests[5] = {};
+  driver.windowTravelTests[0].startTest(10000);
+  driver.scheduleEquilibrationHelpers(200);
+  EXPECT_EQ(driver.equilibrationHelpers.size(), 4uz);
+  EXPECT_EQ(helpersOf(0), 3);
+  EXPECT_EQ(helpersOf(5), 1);
+  // Without another window that needs them, all take the test.
+  driver.windowTravelTests[5].passed = driver.windowTravelTests[5].biasHeld = true;
+  driver.scheduleEquilibrationHelpers(300);
+  EXPECT_EQ(helpersOf(0), 5);
+  for (const auto& helper : driver.equilibrationHelpers) EXPECT_TRUE(helper.tested);
+}
+
+TEST(TMMC_HYBRID, an_equilibration_at_its_limit_can_be_extended_from_the_restart_file)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_extend"));
+  auto p = makeParameters();
+  p.automaticWindows = p.automaticEquilibration = p.adaptiveWalkers = true;
+  p.numberOfWindows = p.numberOfThreads = 2;
+  p.numberOfEquilibrationCycles = 40;
+  ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
+  ASSERT_EQ(driver.writeBinaryRestartEvery, 0uz);
+  EXPECT_THROW(driver.run(), std::runtime_error);
+  // The checkpoint is there without periodic ones.
+  ASSERT_TRUE(std::filesystem::exists("restart_data.bin"));
+  ParallelTMMC restored(makeSwappingSystem(), {300.0}, p);
+  readBinaryRestartFile(restored, "restart_data.bin");
+  EXPECT_EQ(restored.numberOfEquilibrationCycles, 40uz);
+  EXPECT_EQ(restored.cyclesCompletedThisStage, 40uz);
+  restored.extendEquilibration(20);
+  EXPECT_EQ(restored.numberOfEquilibrationCycles, 40uz);
+  restored.extendEquilibration(90);
+  EXPECT_EQ(restored.numberOfEquilibrationCycles, 90uz);
+  EXPECT_THROW(restored.run(), std::runtime_error);
+  EXPECT_EQ(restored.cyclesCompletedThisStage, 90uz);
+  // One that has converged ended below its limit and stays finished, as does a run in production.
+  for (auto& test : restored.windowTravelTests) test.passed = test.biasHeld = test.pooledBias = true;
+  ASSERT_TRUE(restored.equilibrationHasConverged());
+  restored.extendEquilibration(200);
+  EXPECT_EQ(restored.numberOfEquilibrationCycles, 90uz);
+  for (auto& test : restored.windowTravelTests) test.passed = false;
+  restored.simulationStage = ParallelTMMC::SimulationStage::Production;
+  restored.extendEquilibration(200);
+  EXPECT_EQ(restored.numberOfEquilibrationCycles, 90uz);
+}
+
+// Production has no use for the counts of failed tests. An equilibration that continues from its limit still needs
+// them.
+TEST(TMMC_HYBRID, retained_counts_last_until_the_equilibration_converges)
+{
+  for (const bool converged : {false, true})
+  {
+    SCOPED_TRACE(converged);
+    ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_retained_end"));
+    auto p = makeParameters();
+    p.automaticWindows = p.automaticEquilibration = p.adaptiveWalkers = true;
+    p.numberOfWindows = p.numberOfThreads = 2;
+    p.numberOfEquilibrationCycles = 40;
+    ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
+    EXPECT_THROW(driver.run(), std::runtime_error);
+    ParallelTMMC restored(makeSwappingSystem(), {300.0}, p);
+    readBinaryRestartFile(restored, "restart_data.bin");
+    restored.extendEquilibration(90);
+    ASSERT_EQ(restored.numberOfEquilibrationCycles, 90uz);
+    // (at a reference of its own, so that no window uses it)
+    RetainedLink record;
+    record.counts = {8.0, 8.0, 1000.0, 1000.0};
+    record.counts.fugacityRatio = 3.0;
+    restored.retainedLinks.assign(1, std::vector<RetainedLink>(2, record));
+    if (converged)
+      for (auto& test : restored.windowTravelTests) test.passed = test.biasHeld = test.pooledBias = true;
+    ASSERT_EQ(restored.equilibrationHasConverged(), converged);
+    restored.runStage(ParallelTMMC::SimulationStage::Equilibration, 90);
+    EXPECT_EQ(restored.retainedLinks.empty(), converged);
+    if (converged) continue;
+    ParallelTMMC again(makeSwappingSystem(), {300.0}, p);
+    readBinaryRestartFile(again, "restart_data.bin");
+    EXPECT_EQ(again.cyclesCompletedThisStage, 90uz);
+    ASSERT_FALSE(again.retainedLinks.empty());
+    EXPECT_EQ(again.retainedLinks[0][1], record);
+  }
 }
 
 TEST(TMMC_HYBRID, idle_slots_can_help_unsplit_parents_but_never_held_tests)

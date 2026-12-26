@@ -1954,6 +1954,12 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     if (value.is_number_unsigned())
     {
       numberOfEquilibrationCycles = value.get<std::size_t>();
+      // The restart file knows whether the equilibration is automatic. The number is then its new limit, and the
+      // options that require an automatic equilibration stay valid.
+      const auto restart = parsed_data.find("RestartFromBinaryFile");
+      if (simulationType == SimulationType::ParallelTMMC && tmmcAutomaticWindows && restart != parsed_data.end() &&
+          restart->is_boolean() && restart->get<bool>())
+        automaticEquilibration = true;
     }
     else if (jsonIsAuto(value))
     {

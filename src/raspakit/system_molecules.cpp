@@ -681,6 +681,14 @@ void System::exchangeConfiguration(System& other)
     std::swap(mine.lambdaGroupSwap.currentBin, theirs.lambdaGroupSwap.currentBin);
     std::swap(mine.lambdaGroupSwapCB.currentBin, theirs.lambdaGroupSwapCB.currentBin);
   }
+  // The transition matrix stays, but its current bin follows the configuration. The next Monte Carlo move sets it
+  // again; a restart file written before that move would hold the bin of the other configuration.
+  for (System* replica : {this, &other})
+  {
+    const std::size_t tracked = replica->tmmcComponent();
+    if (replica->tmmc.lambdaChain() && tracked < replica->components.size())
+      replica->tmmc.currentLambdaBin = replica->components[tracked].lambdaGC.currentBin;
+  }
   for (std::size_t reaction = 0; reaction < std::min(reactions.list.size(), other.reactions.list.size()); ++reaction)
   {
     std::swap(reactions.list[reaction].lambda.currentBin, other.reactions.list[reaction].lambda.currentBin);

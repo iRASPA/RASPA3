@@ -78,6 +78,11 @@ TEST(system_bookkeeping, exchanging_configurations_swaps_the_fractional_counts_a
   b.components[0].lambdaPairSwap.currentBin = 9;
   a.components[0].lambdaGroupSwapCB.currentBin = 5;
   b.components[0].lambdaGroupSwapCB.currentBin = 1;
+  // The matrix of a chain over N and lambda keeps a copy of the bin of the configuration. It lagged behind until the
+  // next move, and a restart file written in between held the wrong bin.
+  a.components[0].lambdaGC.currentBin = a.tmmc.currentLambdaBin = 4;
+  b.components[0].lambdaGC.currentBin = b.tmmc.currentLambdaBin = 6;
+  a.tmmc.numberOfLambdaBins = b.tmmc.numberOfLambdaBins = 11;
 
   a.exchangeConfiguration(b);
 
@@ -89,6 +94,10 @@ TEST(system_bookkeeping, exchanging_configurations_swaps_the_fractional_counts_a
   EXPECT_EQ(b.components[0].lambdaPairSwap.currentBin, 3uz);
   EXPECT_EQ(a.components[0].lambdaGroupSwapCB.currentBin, 1uz);
   EXPECT_EQ(b.components[0].lambdaGroupSwapCB.currentBin, 5uz);
+  EXPECT_EQ(a.components[0].lambdaGC.currentBin, 6uz);
+  EXPECT_EQ(b.components[0].lambdaGC.currentBin, 4uz);
+  EXPECT_EQ(a.tmmc.currentLambdaBin, 6uz);
+  EXPECT_EQ(b.tmmc.currentLambdaBin, 4uz);
 }
 
 // The serial Rx/CFC state is part of the configuration: lambda, the fractional side and the fractional molecules

@@ -198,6 +198,9 @@ TEST(TMMC_BIAS_GUARDS, the_weight_leaves_out_a_lambda_bias_the_chain_does_not_ap
 // ln Pi belongs to the statistics: dropped with them, while the bias stays.
 TEST(TMMC_BIAS_GUARDS, dropping_the_statistics_drops_ln_pi_and_keeps_the_bias)
 {
+  // (the statistics file would end up in the folder from which the tests are run)
+  ScopedCurrentPath scratch(std::filesystem::temp_directory_path() /
+                            std::format("raspa3_test_{}_tmmc_bias_guards", test_support::uniqueSuffix()));
   TransitionMatrix matrix;
   matrix.doTMMC = true;
   matrix.useBias = true;

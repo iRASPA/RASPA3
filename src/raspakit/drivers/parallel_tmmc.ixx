@@ -126,6 +126,56 @@ export std::vector<double> tmmcBETLogAreaGradient(const std::vector<double>& log
 export std::optional<TMMCCeilingEstimate> tmmcEstimateCeiling(std::size_t lower, std::size_t floor,
     std::size_t limit, std::span<const double> first, std::span<const double> second);
 
+/// The pooled transitions of one link of the chain, in both directions.
+export struct PooledLink
+{
+  double up{}, down{}, forwardTotal{}, reverseTotal{}, maxUp{}, maxDown{};
+  // Set even for an empty row so a neighbour joining refinement later
+  // inherits the same fixed reference on the overlap.
+  double fugacityRatio{};
+  double upSquares{}, downSquares{};
+
+  // Bound the influence of a single observation in each direction without
+  // requiring many expected *unbiased* swaps across a steep free energy step.
+  // Missing individual weights fall back to the unit upper bound.
+  static double effective(double sum, double maximum, double squares)
+  {
+    // Kish effective sample size, with a second guard against any single
+    // observation exceeding one quarter of a direction's total at mass 16.
+    const double conservative = maximum > 0.0 ? sum / maximum : sum;
+    if (!(squares > 0.0)) return conservative;
+    const double normalized = sum / std::sqrt(squares);
+    return std::min(normalized * normalized, 4.0 * conservative);
+  }
+
+  double forwardSupport() const { return effective(up, maxUp, upSquares); }
+  double reverseSupport() const { return effective(down, maxDown, downSquares); }
+  double support() const { return std::min(forwardSupport(), reverseSupport()); }
+
+  bool supported() const
+  {
+    return std::min(forwardTotal, reverseTotal) >= 64.0 && up > 0.0 && down > 0.0;
+  }
+
+  double increment() const
+  {
+    const double measured = std::log(up) - std::log(forwardTotal) - std::log(down) + std::log(reverseTotal);
+    return fugacityRatio > 0.0 ? measured - std::log(fugacityRatio) : measured;
+  }
+
+  bool operator==(const PooledLink&) const = default;
+};
+
+/// Counts of a link from a window that failed its test without a crossing, or whose bounds have moved. Every link keeps
+/// its own totals, at the reference of its measurement: there are no rows shared with other links.
+export struct RetainedLink
+{
+  PooledLink counts{};
+  double supportPerTrial{};  ///< Effective support per swap trial of the window that measured them.
+
+  bool operator==(const RetainedLink&) const = default;
+};
+
 /**
  * \brief The test of one window in an automatic equilibration: does its walker travel from end to end while the
  *        bias is held fixed, as in production?
@@ -158,6 +208,13 @@ export struct WindowTravelTest
   std::size_t bestCoverage{0}, lastCoverageProgress{0};
   std::size_t explorationAttempts{0};
   std::size_t heldSamples{0};
+  // Totals of the failed tests on these bounds. The last test alone can be a short retry.
+  std::size_t failedSamples{0}, failedCrossings{0};
+  // First barrier at which the pooled bias was ready but the walker had not shown that it can use it (zero if none).
+  std::size_t travelWait{0};
+  // The share of helpers in the current (or last) test: how many took part, their crossings (included in the total) and
+  // how many of them crossed. Their counts are added at the barriers.
+  std::size_t testHelpers{0}, helperCrossings{0}, helperWalkers{0};
   // Largest individual directional contributions since the last matrix reset.
   std::vector<double> maxUp{}, maxDown{};
   std::vector<double> localMaxUp{}, localMaxDown{};
@@ -192,6 +249,9 @@ export struct WindowTravelTest
   /// Start a fixed-bias test once the recovery interval has elapsed.
   void startTest(std::size_t firstTestCycles);
   void endCycle(bool targetReached, std::size_t requiredCrossings, std::size_t firstTestCycles);
+  /// Whether the crossings of this test suffice: enough in total, by the walker of the window alone or by at least two
+  /// walkers. One helper in a favourable packing does not show that the others can travel.
+  bool travelled(std::size_t requiredCrossings) const;
 };
 
 /**
@@ -276,7 +336,9 @@ export struct ParallelTMMC
   ParallelTMMC(System templateSystem, std::vector<double> temperatures,
                ParallelTMMCParameters parameters = {});
 
-  std::uint64_t versionNumber{3};  ///< Version 3 separates stall detection from cumulative bias snapshots.
+  /// Version 3 separates stall detection from cumulative bias snapshots. Version 4 adds the totals of the failed tests,
+  /// the wait before a test, the share of the helpers in it and the recorded overlap states.
+  std::uint64_t versionNumber{4};
   std::vector<std::vector<double>> previousSharedIncrements;
   std::vector<std::vector<double>> previousSharedMass;
   std::size_t stableCeilingSince{0};
@@ -343,13 +405,23 @@ export struct ParallelTMMC
     RandomNumber rng;
     System system;
     std::size_t series{};  ///< One-based index, zero until the first retained snapshot.
+    bool tested{false};    ///< Equilibration: takes part in the current crossing test of its target.
+    bool crossed{false};   ///< Equilibration: has crossed the window in that test.
   };
   std::vector<ProductionHelper> helpers;
-  // Separate trajectories, pinned until the target starts its independent test.
+  // Separate trajectories. They refine the bias of their target and then take its crossing test with it.
   std::vector<ProductionHelper> equilibrationHelpers;
+  // The last state in which the lower and the upper neighbour of an unqualified window were inside it, per window.
+  // Helpers start together at one barrier, at which a neighbour is often elsewhere in its own window.
+  std::vector<std::array<std::optional<System>, 2>> overlapStates;
+  /// Down-weighted refinement counts per temperature and link (from the lowest macrostate), see retainCounts.
+  std::vector<std::vector<RetainedLink>> retainedLinks;
+  void recordOverlapStates();
   std::vector<SimulatedIsothermPoint> seedProbes;
   void scheduleEquilibrationHelpers(std::size_t cycle);
   void collectEquilibrationHelpers();
+  /// Raises the limit of an automatic equilibration that was restored from a restart file and has not finished.
+  void extendEquilibration(std::size_t limit);
   void performEquilibrationHelperCycle(ProductionHelper& helper);
   bool sampleEquilibration(System& system, RandomNumber& rng, std::size_t selected, std::size_t& fractional,
                            std::size_t block, std::optional<std::size_t> primary, WindowTravelTest* test);

@@ -1645,7 +1645,8 @@ bool stableOccupancyTail(const std::array<double, 4>& means)
   const double early = 0.5 * (means[0] + means[1]);
   const double late = 0.5 * (means[2] + means[3]);
   const auto [low, high] = std::ranges::minmax(means);
-  const double tolerance = scoutPlateauTolerance * early;
+  // the same lower bound as for successive blocks: a relative limit alone rejects the noise of a nearly empty box
+  const double tolerance = scoutPlateauTolerance * std::max(1.0, early);
   return low > 0.0 && std::abs(late - early) <= tolerance && high - low <= 3.0 * tolerance;
 }
 
@@ -1899,7 +1900,22 @@ NitrogenBETScoutPoint scoutOccupancy(System system, double pressurePa, std::size
 NitrogenBETScoutPoint scoutNitrogenBETOccupancy(System system, double pressurePa, std::size_t maximumCycles,
                                                 bool startFromCurrent, bool vaporRoot, bool optimizeLambda)
 {
-  return scoutOccupancy(std::move(system), pressurePa, maximumCycles, nullptr, startFromCurrent, vaporRoot, optimizeLambda);
+  if (!startFromCurrent)
+    return scoutOccupancy(std::move(system), pressurePa, maximumCycles, nullptr, false, vaporRoot, optimizeLambda);
+
+  // A dense start relaxes from above, by less than the tolerance per block near the end. Require a plateau over the
+  // last four blocks, and average those: the blocks on the way down do not belong to it.
+  OccupancyTail tail;
+  NitrogenBETScoutPoint point =
+      scoutOccupancy(std::move(system), pressurePa, maximumCycles, &tail, true, vaporRoot, optimizeLambda);
+  if (point.converged)
+  {
+    const auto blocks = static_cast<double>(tail.means.size());
+    point.meanOccupancy = std::accumulate(tail.means.begin(), tail.means.end(), 0.0) / blocks;
+    const double second = std::accumulate(tail.secondMoments.begin(), tail.secondMoments.end(), 0.0) / blocks;
+    point.standardDeviation = std::sqrt(std::max(0.0, second - point.meanOccupancy * point.meanOccupancy));
+  }
+  return point;
 }
 
 bool NitrogenBETFillingCeiling::applyStableTMMCTail(const std::array<double, 4>& means,
