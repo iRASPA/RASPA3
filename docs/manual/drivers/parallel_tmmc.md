@@ -289,7 +289,9 @@ entire fractional chain. Initialization counts are discarded in both methods.
    per lambda bin. Each of the first two failures adds 10,000 cycles to
    subsequent tests, or 20,000 for fractional windows entirely in the
    upper fifth of the loading range. Retry budgets start at most at
-   60,000 cycles.
+   60,000 cycles. After a crossing timeout has moved the bounds of a
+   window, its first test gets at least 40,000 cycles, because crossings
+   are known to be slow there.
 
    Just before the first dense fractional test times out without a crossing,
    the driver compares the frozen slopes with pooled refinement estimates at

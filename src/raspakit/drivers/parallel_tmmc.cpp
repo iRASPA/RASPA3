@@ -971,9 +971,28 @@ static bool denseFractionalWindow(const TransitionMatrix& m, std::size_t ceiling
   return m.lambdaChain() && m.minMacrostate >= ceiling - ceiling / 5uz;
 }
 
-static std::size_t hybridTravelBudget(const TransitionMatrix& m, const WindowTravelTest& test,
-                                      std::size_t base, std::size_t ceiling)
+// Whether the bounds of a window were moved because a window of its group could not be crossed in time. The history of
+// the moves is part of a restart file.
+static bool movedAfterTimeout(const ParallelTMMC& driver, std::size_t id)
 {
+  const nlohmann::json::json_pointer path("/output/tmmc/windowRebalances");
+  const nlohmann::json& json = driver.outputJson;
+  if (!json.contains(path)) return false;
+  return std::ranges::any_of(json.at(path),
+                             [id](const nlohmann::json& event)
+                             {
+                               const auto right = event.at("rightWalker").get<std::size_t>();
+                               return (right == id || right == id + 1uz) &&
+                                      event.value("reason", "") == "crossingTimeout";
+                             });
+}
+
+static std::size_t hybridTravelBudget(const ParallelTMMC& driver, std::size_t id)
+{
+  const auto& m = driver.systems[id].tmmc;
+  const auto& test = driver.windowTravelTests[id];
+  const auto base = driver.windowTestCycles;
+  const auto ceiling = driver.maxMacrostate;
   const auto links = std::max(1uz, m.numberOfChainStates() - 1uz);
   const auto retry = denseFractionalWindow(m, ceiling) ? 2uz : 1uz;
   auto initial = m.lambdaChain()
@@ -981,6 +1000,9 @@ static std::size_t hybridTravelBudget(const TransitionMatrix& m, const WindowTra
                                          retry * std::min(test.failedTests, 2uz))
                      // (in a dense window eight walkers together take about two units for a crossing)
                      : (test.failedTests ? 4uz : 1uz);
+  // Crossings are known to be slow in a window that was moved after a timeout. A short first test would mostly fail,
+  // and send the window back to exploration.
+  if (!test.failedTests && initial < 4uz && movedAfterTimeout(driver, id)) initial = 4uz;
   // A slow but consistent frozen chain can earn a longer initial
   // deadline at the barrier. Credit subsequent crossings up to 12 units.
   if (denseFractionalWindow(m, ceiling) && base && test.testCycles / base >= 8uz) initial = 8uz;
@@ -1826,7 +1848,7 @@ void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stag
     if (hybridTM && held && !test.passed && !test.travelled(requiredWindowCrossings) &&
         test.cycles + 1uz >= test.testCycles)
     {
-      const auto budget = hybridTravelBudget(matrix, test, windowTestCycles, maxMacrostate);
+      const auto budget = hybridTravelBudget(*this, walkerId);
       if (budget > test.testCycles)
       {
         walkerJsons[walkerId]["crossingTestExtensions"].push_back(
@@ -3746,7 +3768,7 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
       auto& m = systems[id].tmmc;
       test.startTest(windowTestCycles);
       if (!test.biasHeld) return;
-      if (hybridTM) test.testCycles = hybridTravelBudget(m, test, windowTestCycles, maxMacrostate);
+      if (hybridTM) test.testCycles = hybridTravelBudget(*this, id);
       test.pooledBias = pooled;
       if (pooled) ++pooledStarts;
       std::ranges::fill(m.wangLandauHistogram, 0.0);
@@ -4042,7 +4064,7 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
           const auto own = poolLinks(walkers.subspan(i, 1uz), minMacrostate, maxMacrostate, 0uz, 1uz,
                                      tests.subspan(i, 1uz), true);
           if (awaitsTravel(test, m, window, std::span(own).subspan(offset, window.size()), completedCycles,
-                           numberOfEquilibrationCycles, hybridTravelBudget(m, test, windowTestCycles, maxMacrostate),
+                           numberOfEquilibrationCycles, hybridTravelBudget(*this, first + i),
                            2.0 * refinementTolerances.windowDrift, report))
             continue;
         }
@@ -4956,7 +4978,7 @@ bool ParallelTMMC::rebalanceWindows(std::size_t slow, std::size_t completedCycle
       completedCycles >= numberOfEquilibrationCycles ||
       (adaptiveCeiling && !ceilingFinalized)) return false;
   const auto& test = windowTravelTests[slow];
-  const auto budget = hybridTravelBudget(systems[slow].tmmc, test, windowTestCycles, maxMacrostate);
+  const auto budget = hybridTravelBudget(*this, slow);
   if ((numberOfEquilibrationCycles - completedCycles) / 3uz < budget) return false;
   // Enough crossings by a single helper, with every other walker trapped, did not pass the test. Such a window may
   // still need another partition.

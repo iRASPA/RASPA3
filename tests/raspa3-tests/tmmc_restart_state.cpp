@@ -454,6 +454,66 @@ TEST(TMMC_SHARED_BIAS, rebalancing_must_save_more_than_a_new_qualification_costs
   }
 }
 
+// The windows of a move are known to be slow to cross. A first test of a single unit failed before any walker could
+// cross, and sent the window back to exploration.
+TEST(TMMC_SHARED_BIAS, windows_moved_after_a_timeout_start_with_the_budget_of_a_retry)
+{
+  for (const auto swap : {Move::Types::SwapCBMC, Move::Types::SwapCBCFCMC})
+  {
+    SCOPED_TRACE(swap == Move::Types::SwapCBMC ? "integer" : "fractional");
+    ParallelTMMCParameters p;
+    p.automaticWindows = p.automaticEquilibration = p.adaptiveWalkers = true;
+    p.numberOfWindows = 2;
+    p.numberOfEquilibrationCycles = 1000000;
+    p.requiredWindowCrossings = 4;
+    auto system = makeSystem(swap, 3);
+    system.tmmc.maxMacrostate = 7;
+    ParallelTMMC driver(system, {300.0}, p);
+    driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    driver.windowTravelTests.resize(2);
+    driver.walkerJsons.resize(2);
+    driver.numberOfStepsPerCycle = 0;
+    driver.systems[0].tmmc.maxMacrostate = 4;
+    driver.systems[1].tmmc.minMacrostate = 2;
+    for (auto& s : driver.systems) s.tmmc.initialize();
+
+    // The length of a first test that ends without a crossing.
+    auto firstTest = [](ParallelTMMC& d, std::size_t id)
+    {
+      auto& test = d.windowTravelTests[id];
+      test = {};
+      test.refining = true;
+      test.startTest(d.windowTestCycles);
+      for (std::size_t cycle = 1; test.biasHeld && cycle <= 20uz * d.windowTestCycles; ++cycle)
+        d.performWalkerCycle(id, d.simulationStage, 0, 60000uz + cycle);
+      EXPECT_FALSE(test.biasHeld);
+      return d.walkerJsons[id]["failedCrossingTests"].back()["testCycles"].get<std::size_t>() / d.windowTestCycles;
+    };
+    const auto before = firstTest(driver, 0);
+    EXPECT_LT(before, 4uz);
+    // A window that only grew with the ceiling keeps the ordinary first test.
+    auto& history = driver.outputJson["output"]["tmmc"]["windowRebalances"];
+    history.push_back({{"cycle", 1}, {"slowWalker", 1}, {"rightWalker", 1}, {"reason", "ceilingGrowth"}});
+    EXPECT_EQ(firstTest(driver, 0), before);
+    history.clear();
+
+    auto& slow = driver.windowTravelTests[0];
+    auto& fast = driver.windowTravelTests[1];
+    slow = fast = {};
+    fast.passed = fast.biasHeld = slow.refining = true;
+    fast.crossings = p.requiredWindowCrossings;
+    fast.heldSamples = 400000;
+    slow.heldSamples = 2000000;
+    slow.failedTests = 2;
+    ASSERT_TRUE(driver.rebalanceWindows(0, 50000));
+    ParallelTMMC restored(system, {300.0}, p);
+    roundTrip(driver, restored, "tmmc_moved_window_budget");
+    restored.numberOfStepsPerCycle = 0;
+    for (ParallelTMMC* d : {&driver, &restored})
+      for (std::size_t id : {0uz, 1uz}) EXPECT_EQ(firstTest(*d, id), 4uz);
+  }
+}
+
 // A retry that was cut short without a crossing says that a crossing takes longer than the retry. Judged by it alone
 // the window looked faster than a neighbour that had passed a long test, and kept its width.
 TEST(TMMC_SHARED_BIAS, a_short_retry_does_not_make_a_slow_window_look_fast)
