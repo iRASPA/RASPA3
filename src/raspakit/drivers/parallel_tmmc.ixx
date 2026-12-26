@@ -164,11 +164,13 @@ export struct WindowTravelTest
   // Directional second moments of the same probabilities as the collection rows.
   std::vector<double3> squares{}, localSquares{};
   std::vector<double> savedBias{}, stabilityTotals{};
+  std::vector<double> coverageTrials{};  ///< Last interval denominators while waiting for complete coverage.
   std::size_t stabilityCycle{}, stableIntervals{};
   void resetStability()
   {
     savedBias.clear();
     stabilityTotals.clear();
+    coverageTrials.clear();
     stabilityCycle = stableIntervals = 0uz;
   }
   // Direction counts at the last local-only recalibration. Global counts keep accumulating.
@@ -274,7 +276,7 @@ export struct ParallelTMMC
   ParallelTMMC(System templateSystem, std::vector<double> temperatures,
                ParallelTMMCParameters parameters = {});
 
-  std::uint64_t versionNumber{2};  ///< Version 1 is the RASPA 3.1.0 layout.
+  std::uint64_t versionNumber{3};  ///< Version 3 separates stall detection from cumulative bias snapshots.
   std::vector<std::vector<double>> previousSharedIncrements;
   std::vector<std::vector<double>> previousSharedMass;
   std::size_t stableCeilingSince{0};
