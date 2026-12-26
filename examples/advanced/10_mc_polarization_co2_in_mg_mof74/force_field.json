@@ -1,0 +1,235 @@
+{
+  "MixingRule": "Lorentz-Berthelot",
+  "TruncationMethod": "truncated",
+  "TailCorrections": false,
+  "CutOffVDW": 12.8,
+  "CutOffCoulomb": 12.8,
+  "EwaldPrecision": 1e-06,
+  "TholeDamping": 0.39,
+  "PseudoAtoms": [
+    {
+      "name": "Mg",
+      "framework": true,
+      "element": "Mg",
+      "mass": 24.305,
+      "charge": 1.56,
+      "polarizability": 0.119
+    },
+    {
+      "name": "O1",
+      "framework": true,
+      "element": "O",
+      "mass": 15.9994,
+      "charge": -0.899,
+      "polarizability": 0.575
+    },
+    {
+      "name": "O2",
+      "framework": true,
+      "element": "O",
+      "mass": 15.9994,
+      "charge": -0.752,
+      "polarizability": 0.575
+    },
+    {
+      "name": "O3",
+      "framework": true,
+      "element": "O",
+      "mass": 15.9994,
+      "charge": -0.903,
+      "polarizability": 0.575
+    },
+    {
+      "name": "C1",
+      "framework": true,
+      "element": "C",
+      "mass": 12.0107,
+      "charge": 0.9,
+      "polarizability": 0.916
+    },
+    {
+      "name": "C2",
+      "framework": true,
+      "element": "C",
+      "mass": 12.0107,
+      "charge": -0.314,
+      "polarizability": 0.916
+    },
+    {
+      "name": "C3",
+      "framework": true,
+      "element": "C",
+      "mass": 12.0107,
+      "charge": 0.456,
+      "polarizability": 0.916
+    },
+    {
+      "name": "C4",
+      "framework": true,
+      "element": "C",
+      "mass": 12.0107,
+      "charge": -0.234,
+      "polarizability": 0.916
+    },
+    {
+      "name": "H",
+      "framework": true,
+      "element": "H",
+      "mass": 1.00794,
+      "charge": 0.186,
+      "polarizability": 0.315
+    },
+    {
+      "name": "C_co2",
+      "framework": false,
+      "element": "C",
+      "mass": 12.0107,
+      "charge": 0.7,
+      "polarizability": 0.916
+    },
+    {
+      "name": "O_co2",
+      "framework": false,
+      "element": "O",
+      "mass": 15.9994,
+      "charge": -0.35,
+      "polarizability": 0.7955
+    }
+  ],
+  "SelfInteractions": [
+    {
+      "name": "Mg",
+      "type": "lennard-jones",
+      "parameters": [
+        55.09,
+        2.69
+      ]
+    },
+    {
+      "name": "O1",
+      "type": "lennard-jones",
+      "parameters": [
+        27.93,
+        3.12
+      ]
+    },
+    {
+      "name": "O2",
+      "type": "lennard-jones",
+      "parameters": [
+        27.93,
+        3.12
+      ]
+    },
+    {
+      "name": "O3",
+      "type": "lennard-jones",
+      "parameters": [
+        27.93,
+        3.12
+      ]
+    },
+    {
+      "name": "C1",
+      "type": "lennard-jones",
+      "parameters": [
+        45.8,
+        3.43
+      ]
+    },
+    {
+      "name": "C2",
+      "type": "lennard-jones",
+      "parameters": [
+        45.8,
+        3.43
+      ]
+    },
+    {
+      "name": "C3",
+      "type": "lennard-jones",
+      "parameters": [
+        45.8,
+        3.43
+      ]
+    },
+    {
+      "name": "C4",
+      "type": "lennard-jones",
+      "parameters": [
+        45.8,
+        3.43
+      ]
+    },
+    {
+      "name": "H",
+      "type": "lennard-jones",
+      "parameters": [
+        21.3,
+        2.57
+      ]
+    },
+    {
+      "name": "C_co2",
+      "type": "lennard-jones",
+      "parameters": [
+        23.4,
+        2.8
+      ]
+    },
+    {
+      "name": "O_co2",
+      "type": "lennard-jones",
+      "parameters": [
+        73.08,
+        3.05
+      ]
+    }
+  ],
+  "BinaryInteractions": [
+    {
+      "names": [
+        "C_co2",
+        "C_co2"
+      ],
+      "type": "lennard-jones",
+      "parameters": [
+        27.0,
+        2.8
+      ]
+    },
+    {
+      "names": [
+        "O_co2",
+        "O_co2"
+      ],
+      "type": "lennard-jones",
+      "parameters": [
+        79.0,
+        3.05
+      ]
+    },
+    {
+      "names": [
+        "C_co2",
+        "O_co2"
+      ],
+      "type": "lennard-jones",
+      "parameters": [
+        46.184412955021955,
+        2.925
+      ]
+    },
+    {
+      "names": [
+        "Mg",
+        "O_co2"
+      ],
+      "type": "lennard-jones",
+      "parameters": [
+        200.0,
+        2.44
+      ]
+    }
+  ]
+}

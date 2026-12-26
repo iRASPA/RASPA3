@@ -12,6 +12,7 @@
 7. [Reweighted histogram: methane VLE](#Example_advanced_7)
 8. [Rigid MBX CO₂ adsorption in MFI](#Example_advanced_8)
 9. [Bond dipoles](../../examples/advanced/9_bond_dipoles/README.md)
+10. [Polarization models for CO₂ adsorption in Mg-MOF-74 at 313 K](#Example_advanced_10)
 
 
 #### Monte Carlo: CFCMC Gibbs CO₂<a name="Example_advanced_1"></a>
@@ -659,3 +660,69 @@ Run from `examples/advanced/7_reweighted_histogram_vle_methane`:
 #### Rigid MBX CO₂ adsorption in MFI<a name="Example_advanced_8"></a>
 
 This short grand-canonical run samples conventional insertion, deletion, translation and rotation of CO₂ at 298 K and 1 bar. Build the `raspa3` executable with MBX enabled and run it from the [example directory](../../examples/advanced/8_mbx_co2_in_mfi). The final output JSON contains the running and recomputed energies and the individual MBX terms.
+
+#### Polarization models for CO₂ adsorption in Mg-MOF-74 at 313 K<a name="Example_advanced_10"></a>
+
+This Monte Carlo example compares mutual polarization, direct polarization,
+and no polarization for CO₂ adsorption in Mg-MOF-74 at 313 K. The supplied
+input runs the mutual-polarization model at 10 kPa. Run `./run` from
+[`examples/advanced/10_mc_polarization_co2_in_mg_mof74`](../../examples/advanced/10_mc_polarization_co2_in_mg_mof74).
+The inputs are `simulation.json`, `force_field.json`, `CO2.json`, and
+`Mg-MOF-74.cif`.
+
+The selected Mg–O(CO₂) Lennard-Jones pair is ε/kB = 200 K and σ = 2.44 Å.
+CO₂ site polarizabilities are 0.916 Å³ for carbon and 0.7955 Å³ per oxygen;
+mutual polarization uses TholeFull damping with coefficient 0.39.
+
+The [`plot`](../../examples/advanced/10_mc_polarization_co2_in_mg_mof74/plot)
+directory contains the plotting script and three generated PNG figures.
+Regenerate them with `python3 make_plots.py` from that directory; matplotlib
+is required. `model-results-313K.csv` contains pressure, excess loading and
+its error for all three polarization settings, plus absolute loading and
+adsorption enthalpy with their errors for mutual polarization, and the Herm
+excess-loading reference.
+`dft-comparison-data.csv` contains the distance-based DFT and RASPA3 energies;
+`experimental-qst-reference.csv` contains approximate digitizations of the
+Queen and Yu experimental heat curves.
+
+![313 K excess isotherms for mutual, direct, and no polarization](../../examples/advanced/10_mc_polarization_co2_in_mg_mof74/plot/isotherm.png)
+
+**Excess isotherm.** Both polarization models predict much more low-pressure
+uptake than the non-polarizable model. At 300 Pa, direct and mutual
+polarization give 0.385 and 0.358 mol kg⁻¹, while the model without
+polarization gives 0.047 mol kg⁻¹; the Herm reference is 0.484 mol kg⁻¹.
+At 2 kPa, direct and mutual polarization give 2.544 and 2.396 mol kg⁻¹,
+close to Herm's 2.304 mol kg⁻¹, while the non-polarizable result is
+0.306 mol kg⁻¹. Direct and mutual remain close over the range, and both
+overshoot the measured excess uptake at higher pressures.
+
+![313 K adsorption enthalpy with simulation uncertainty](../../examples/advanced/10_mc_polarization_co2_in_mg_mof74/plot/enthalpy-adsorption.png)
+
+**Adsorption enthalpy.** The mutual-polarization result starts near
+41 kJ mol⁻¹ at low loading, declines to about 27 kJ mol⁻¹ around
+1.2 CO₂ per Mg, then rises slightly at the highest sampled loadings where
+the error bars are broad. It follows the overall downward trend of the
+Queen and Yu points, which are approximate digitizations of published
+figure markers rather than raw measurements.
+
+![DFT comparison for the CO₂–Mg interaction](../../examples/advanced/10_mc_polarization_co2_in_mg_mof74/plot/dft-comparison.png)
+
+**DFT interaction curve.** The selected force field tracks the DFT curve
+well from about 2.8 to 3.5 Å, but overbinds around the short-range minimum:
+at 2.3 Å it gives −42.57 kJ mol⁻¹ versus −36.6 kJ mol⁻¹ from DFT. It also
+underbinds at 2.0 Å. This shows the uptake fit retains a short-range DFT
+mismatch, so the selected parameters are a compromise rather than a full
+reproduction of the DFT curve.
+
+Across the 17 Herm pressure points in range, excess-loading RMSE is
+1.214 mol/kg for mutual polarization, 0.996 mol/kg for direct polarization,
+and 1.751 mol/kg with polarization off. At 300 Pa, the four-replica means
+are 0.358, 0.385, and 0.047 mol/kg, respectively, compared with Herm's
+0.484 mol/kg. At 2 kPa they are 2.396, 2.544, and 0.306 mol/kg, compared
+with 2.304 mol/kg.
+
+The Queen and Yu curves are approximate digitizations of Figure 6(b) in
+[Goeminne et al. (2023)](https://backoffice.biblio.ugent.be/download/01H95S60CMH0SCHAYQ5Y62CTZK/01H95S8GAB821CP5KJJRDZYG1Q#page=17),
+based on [Queen et al. (2014)](https://doi.org/10.1039/C4SC02064B) and
+[Yu et al. (2013)](https://doi.org/10.1039/C3SC51319J). Simulation error
+bars show confidence estimates from the independent replica analysis.

@@ -87,6 +87,12 @@ recovers the target energy. The system energy includes their total once.
 
 ## Mutual polarization
 
+The [Mg-MOF-74 example](../../../examples/advanced/10_mc_polarization_co2_in_mg_mof74/README.md)
+compares mutual polarization, direct polarization, and a non-polarizable
+model for grand-canonical CO₂ adsorption at 313 K. It compares excess
+uptake with experiment and checks the Mg–O interaction against a DFT
+energy curve.
+
 These system settings select the self-consistent model for CPU
 `MonteCarlo`, `MolecularDynamics`, `EnergyEvaluation` and resident GPU
 `MolecularDynamicsSpatialDecomposition`.

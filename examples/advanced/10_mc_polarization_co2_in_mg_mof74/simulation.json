@@ -1,0 +1,36 @@
+{
+  "SimulationType": "MonteCarlo",
+  "RandomSeed": 7401,
+  "NumberOfInitializationCycles": 500,
+  "NumberOfEquilibrationCycles": 500,
+  "NumberOfProductionCycles": 2500,
+  "PrintEvery": 100,
+  "Systems": [
+    {
+      "Type": "Framework",
+      "Name": "Mg-MOF-74",
+      "NumberOfUnitCells": [1, 1, 4],
+      "UseChargesFrom": "PseudoAtoms",
+      "HeliumVoidFraction": 0.69651,
+      "ExternalTemperature": 313.0,
+      "ExternalPressure": 1.0e4,
+      "ChargeMethod": "Ewald",
+      "ComputePolarization": true,
+      "PolarizationModel": "Mutual",
+      "PolarizationDamping": "TholeFull",
+      "PolarizationSolver": "PCG",
+      "PolarizationTolerance": 1.0e-8,
+      "PolarizationMaximumIterations": 100
+    }
+  ],
+  "Components": [
+    {
+      "Name": "CO2",
+      "TranslationProbability": 0.5,
+      "RotationProbability": 0.5,
+      "ReinsertionProbability": 0.5,
+      "SwapProbability": 1.0,
+      "CreateNumberOfMolecules": 0
+    }
+  ]
+}
