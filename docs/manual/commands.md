@@ -1858,8 +1858,12 @@ reported separately at the end of the simulation.
     If no window qualifies by the peak, the search extends one pressure
     at a time until a window qualifies, stopping before the first drop
     of more than 1% below the peak. No interval extends beyond \(x=P/P_0=0.30\).
-    The highest \(R^2\) wins. Ties favor a wider pressure ratio and then
-    more distinct pressures.
+    The highest \(R^2\) sets the scale: windows with at most twice its misfit
+    \(1-R^2\) count as equally straight, because sampling noise decides
+    between nearly exact lines. Among those the most precise line wins, with
+    the smallest squared relative standard error of the slope,
+    \((1-R^2)/(R^2(n-2))\) for \(n\) points. Ties favor a wider pressure
+    ratio and then more distinct pressures.
 
     If no window qualifies, the fallback maximizes \(R^2-g^2-e^2\).
     Here \(g\) is the distance from \(n_m\) to the interval's loading

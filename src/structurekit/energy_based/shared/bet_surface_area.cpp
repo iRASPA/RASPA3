@@ -400,6 +400,22 @@ WindowFit sampledWindow(std::span<const IsothermPoint> points, std::size_t count
   bool selectedCrossing = false;
   std::size_t selectedCount = 0;
   double selectedScore = 0.0;
+  // Any smooth curve looks straight over a short range, and noise decides between nearly exact lines. The highest R²
+  // therefore only sets the scale: lines bent at most twice as much count as equally straight, as in modelWindow.
+  // Among those the most precise one is taken. Precision alone would reward the many points of a logarithmic grid
+  // at low pressure, which hardly constrain the line. Keep the qualifying windows that no other one beats in both.
+  struct Candidate
+  {
+    WindowFit window;
+    double misfit;
+    double variance;
+  };
+  std::vector<Candidate> candidates;
+  const auto tolerated = [](double misfit) { return 2.0 * misfit + roundoff; };
+  // The squared relative standard error of the slope, which sets the capacity.
+  const auto relativeVariance = [](const LinearFit &fit, std::size_t samples)
+  { return (1.0 - fit.rSquared) / (fit.rSquared * static_cast<double>(samples - 2)); };
+  double selectedVariance = 0.0;
   for (std::size_t first = 0; first < rising.size(); ++first)
   {
     const double low = rising[first].relativePressure;
@@ -432,21 +448,35 @@ WindowFit sampledWindow(std::span<const IsothermPoint> points, std::size_t count
       const double capacity = 1.0 / (fit.slope + fit.intercept);
 
       // Among qualifying windows, use only as much of the plateau as
-      // necessary, then maximize R². A longer extension often gives a
+      // necessary, then compare the lines. A longer extension often gives a
       // straighter line simply by including more of the saturated tail.
       const bool lessExtension = chosen.consistent && chosen.high > peakPressure && high < chosen.high;
       const double gap = (capacity - std::clamp(capacity, minLoading, maxLoading)) / capacity;
       const bool eligible = fit.rSquared >= minimumRSquared && gap == 0.0;
       // Skip the crossing lookup if even zero pressure error cannot win.
       if (chosen.consistent && !eligible) continue;
-      if (selectedCrossing && !lessExtension && (chosen.consistent || !eligible) &&
-          fit.rSquared - gap * gap < selectedScore - roundoff) continue;
+      if (selectedCrossing && !lessExtension &&
+          (chosen.consistent ? 1.0 - fit.rSquared > tolerated(1.0 - selectedScore)
+                             : !eligible && fit.rSquared - gap * gap < selectedScore - roundoff)) continue;
       const auto observed = monolayer.at(capacity);
       if (!observed && selectedCrossing) continue;
       const double predicted = 1.0 / (1.0 + std::sqrt(1.0 + fit.slope / fit.intercept));
       const double error = observed ? std::fabs(predicted - *observed) / *observed : 0.0;
       const bool allFour = eligible && observed && low <= *observed && *observed <= high && error <= 0.2;
       if (chosen.consistent && !allFour) continue;
+      if (allFour)
+      {
+        if (lessExtension) candidates.clear();
+        const double misfit = 1.0 - fit.rSquared;
+        const double variance = relativeVariance(fit, sums.count);
+        if (std::ranges::none_of(candidates, [&](const Candidate &other)
+                                 { return other.misfit <= misfit && other.variance <= variance; }))
+        {
+          std::erase_if(candidates, [&](const Candidate &other)
+                        { return misfit <= other.misfit && variance <= other.variance; });
+          candidates.push_back({{fit, low, high, true}, misfit, variance});
+        }
+      }
 
       // A dilute pocket can contain the fitted capacity but predict a very
       // different monolayer pressure. Penalize both errors on fallback lines.
@@ -465,9 +495,21 @@ WindowFit sampledWindow(std::span<const IsothermPoint> points, std::size_t count
       selectedCrossing = observed.has_value();
       selectedScore = score;
       selectedCount = distinct;
+      if (allFour) selectedVariance = relativeVariance(fit, sums.count);
     }
   }
 
+  if (chosen.consistent)
+  {
+    // Exact lines keep the order of the search above.
+    const double limit = tolerated(1.0 - chosen.fit.rSquared);
+    for (const auto &candidate : candidates)
+      if (candidate.misfit <= limit && candidate.variance < selectedVariance - roundoff)
+      {
+        selectedVariance = candidate.variance;
+        chosen = candidate.window;
+      }
+  }
   return chosen;
 }
 

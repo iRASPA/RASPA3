@@ -975,6 +975,35 @@ TEST(energy_bet_area, sampled_window_breaks_ties_by_pressure_ratio_then_distinct
   }
 }
 
+// Argon in MRT: a plateau over 1.7 decades and a short shoulder below the
+// Rouquerol peak both give lines with 1 - R² below 1e-6. Sampling noise in the
+// seventh decimal of R² chose between them, and moved the area by 5%.
+TEST(energy_bet_area, sampled_window_takes_the_most_precise_of_equally_straight_lines)
+{
+  // The short line has the highest R² in every case. The wide one bends up to twice as much, or clearly more.
+  for (const auto &[error, wide] : {std::pair{4.5e-4, true}, std::pair{5.e-4, true}, std::pair{8.e-4, false},
+                                   std::pair{1.e-2, false}})
+  {
+    std::vector<IsothermPoint> points;
+    const auto addLine = [&](double low, double upper, int count, double capacity, double c, double noise)
+    {
+      for (int i = 0; i < count; ++i)
+      {
+        const double x = low * std::pow(upper / low, static_cast<double>(i) / (count - 1));
+        const double n = capacity * c * x / ((1.0 - x) * (1.0 + (c - 1.0) * x));
+        points.push_back({x, n * (1.0 + (i % 2 ? noise : -noise))});
+      }
+    };
+    addLine(5.e-5, 5.e-3, 40, 8.0, 125000.0, error);
+    addLine(0.0235, 0.05, 12, 8.4, 1650.0, 1.2e-4);
+    const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
+    EXPECT_TRUE(fit.monolayerPressureConsistent);
+    EXPECT_NEAR(fit.monolayerCapacity, wide ? 8.0 : 8.4, 0.02) << error;
+    if (wide) EXPECT_LT(fit.windowHigh, 0.01);
+    else EXPECT_GT(fit.windowLow, 0.01);
+  }
+}
+
 // ERS geometry. A ratio of 1.78 at the penultimate point becomes 1.845
 // at the last one. A small change in the highest ordinate must not clip it.
 TEST(energy_bet_area, a_flat_peak_admits_the_next_pressure_until_a_real_drop)
