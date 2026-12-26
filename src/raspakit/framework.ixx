@@ -252,6 +252,14 @@ export struct Framework
   void generateIntraMolecularPotentials(const ForceField& forceField);
 
   /**
+   * \brief Makes the framework rigid or flexible, whatever its definition says (the input's 'FrameworkType').
+   *
+   * What was derived for the other type is derived again: the bond dipoles are split into the static and the
+   * mobile ones by the atoms that are fixed, and only a flexible framework has intramolecular pairs.
+   */
+  void setRigid(const ForceField& forceField, bool makeRigid);
+
+  /**
    * \brief Rebuilds the intra-framework van der Waals pair list with periodic-image replicas if needed.
    *
    * When the smallest perpendicular width of \p box is at least twice \p cutOffFrameworkVDW a single

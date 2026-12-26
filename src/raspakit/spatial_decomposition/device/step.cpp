@@ -227,6 +227,11 @@ void DeviceStep::initialize(PairDevice device, const System* mobileFramework)
   speciesBuffer.reset();
   sampleRows.clear();
   sampleBatches.clear();
+  samplePartials.clear();
+  sampleTermGroups = reductionGroups = 0;
+  directPolarizationGroups = directPolarizationLanes = 0;
+  termStartIndex = reductionStart = directPolarizationStart = 0;
+  sampleReciprocal = sampleRetypeVDW = sampleLinkCorrection = 0.0;
   samplePairKernel = reduceSampleKernel = reduceForceKernel = {};
   forceSumBuffer.reset();
   forceSums.clear();
@@ -258,6 +263,7 @@ void DeviceStep::initialize(PairDevice device, const System* mobileFramework)
   laneListsValid = false;
   compactedThisStep = false;
   meshProfiled = false;
+  parametersChanged = true;  // (the parameter buffer below is a new one)
   padded = 0;
   deviceKind = device;
   context = createDeviceContext(device);

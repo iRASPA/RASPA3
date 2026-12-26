@@ -13,6 +13,9 @@ import surface_curvature;
 
 double largestPlausibleTriangleArea(const double3x3 &unitCell, uint3 gridSize)
 {
+  // a grid without points has no triangles, and no voxel to hold one against
+  if (gridSize.x == 0 || gridSize.y == 0 || gridSize.z == 0) return 0.0;
+
   double3 voxelA = unitCell * double3(1.0 / static_cast<double>(gridSize.x), 0.0, 0.0);
   double3 voxelB = unitCell * double3(0.0, 1.0 / static_cast<double>(gridSize.y), 0.0);
   double3 voxelC = unitCell * double3(0.0, 0.0, 1.0 / static_cast<double>(gridSize.z));

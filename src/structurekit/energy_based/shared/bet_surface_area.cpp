@@ -171,12 +171,22 @@ double loadingOnCurve(std::span<const IsothermPoint> points, double x)
 
 // The BET line of a window, fitted to the curve through the points rather than to the points inside it: at the same
 // number of places, evenly apart in ln x as the points of an isotherm are, wherever the window lies among them.
+//
+// The places are as many as are asked for, but what they carry is what the points do. A window that holds fewer than
+// three of them has its places on one or two chords of the interpolation, whose straightness says nothing about the
+// isotherm: such a window is as little a fit as one with fewer than three points is off the curve.
 constexpr std::size_t placesOnCurve = 32;
 LinearFit fitLineOnCurve(std::span<const IsothermPoint> points, double xLow, double xHigh)
 {
   xLow = std::max(xLow, points.front().relativePressure);
   xHigh = std::min(xHigh, points.back().relativePressure);
   if (!(xHigh > xLow)) return {};
+  const auto inside = std::ranges::count_if(points, [&](const IsothermPoint &point)
+                                            {
+                                              return point.relativePressure >= xLow &&
+                                                     point.relativePressure <= xHigh;
+                                            });
+  if (inside < 3) return {};
   std::vector<IsothermPoint> places(placesOnCurve);
   const double logStep = std::log(xHigh / xLow) / static_cast<double>(placesOnCurve - 1);
   for (std::size_t place = 0; place < placesOnCurve; ++place)
@@ -484,12 +494,17 @@ WindowFit modelWindow(std::span<const IsothermPoint> points, double saturationLo
     return true;
   };
   const MonolayerPressure monolayer(points);
+  // A window is held to the pressures there are points at. One that began below the first of them was fitted from that
+  // point on and written down with the pressure it asked for, and of two such windows, which are the same fit, the
+  // one that asked for less was taken for the wider.
+  if (points.empty()) return {};
   for (double highFraction : {1.0, 0.75, 0.5, 0.35, 0.25})
   {
-    double high = xCap * highFraction;
+    const double high = std::min(xCap * highFraction, points.back().relativePressure);
     for (double lowFraction : {1.0 / 6.0, 0.1, 1.0 / 30.0, 0.01, 1.0e-3})
     {
-      double low = high * lowFraction;
+      const double low = std::max(high * lowFraction, points.front().relativePressure);
+      if (!(high > low)) continue;
       LinearFit fit = onCurve ? fitLineOnCurve(points, low, high) : fitLine(points, low, high);
       if (!physicalLine(fit, saturationLoading) || !risesWithin(low, high)) continue;
       const auto observed = monolayer.at(1.0 / (fit.slope + fit.intercept));

@@ -5566,6 +5566,47 @@ TEST_P(SpatialDecompositionDevice, engine_device_polymer_overlay_matches_host)
   }
 }
 
+// A scaled pair whose Coulomb factor is zero has no bare term, only the long-range part the Fourier sum counted, and
+// that is finite for two sites on one point: -2 alpha / sqrt(pi) C qq, on the host. The device left it out.
+TEST_P(SpatialDecompositionDevice, engine_device_polymer_overlay_takes_a_scaled_pair_without_coulomb_on_one_point)
+{
+  const PairDevice pairDevice = GetParam();
+  if (!DeviceStep::available(pairDevice)) GTEST_SKIP() << "no " << pairDeviceName(pairDevice) << " device";
+  System system = makePolymerSystem(7, 20, 6, 1000, 100, 2000.0);
+  // (no Lennard-Jones: the two molecules that share the point are closer than it allows)
+  for (VDWParameters& parameters : system.forceField.data) parameters.parameters.x = 0.0;
+  system.forceField.preComputePotentialShift();
+
+  PolymerLinkTable& table = system.polymerLinks;
+  std::set<std::size_t> bonded;
+  for (const PolymerLinkTable::PairCorrection& pair : table.pairCorrections)
+    for (const std::uint32_t atom : pair.atoms) bonded.insert(atom / 5uz);
+  std::vector<std::uint32_t> free;
+  for (std::uint32_t m = 0; m < system.moleculeData.size(); ++m)
+    if (!bonded.contains(m)) free.push_back(m);
+  ASSERT_GE(free.size(), 2uz);
+  // the second molecule is the mirror image of the first in the end atom that they share
+  std::span<Atom> atoms = system.spanOfMoleculeAtoms();
+  const std::uint32_t first = 5 * free[0], second = 5 * free[1];
+  const double3 shared = atoms[first + 3].position;
+  for (std::uint32_t i = 0; i < 5; ++i) atoms[second + i].position = 2.0 * shared - atoms[first + i].position;
+  system.moleculeData[free[1]].centerOfMassPosition = 2.0 * shared - system.moleculeData[free[0]].centerOfMassPosition;
+
+  PolymerLinkTable::PairCorrection correction;
+  correction.atoms = {first + 3, second + 3};
+  correction.counted = PolymerLinkTable::PairState::Full;
+  correction.wanted = PolymerLinkTable::PairState::Scaled;
+  correction.wantedScaling = {0.0, 0.0, true};
+  correction.listed = false;
+  table.pairCorrections.push_back(correction);
+  std::vector<std::array<std::uint32_t, 2>> unlisted;
+  for (const PolymerLinkTable::PairCorrection& pair : table.pairCorrections)
+    if (!pair.listed) unlisted.push_back(pair.atoms);
+  table.unlisted = PairListExclusions::fromPairs(atoms.size(), unlisted);
+
+  expectPolymerOverlayMatchesHost(pairDevice, system, "scaled pair on one point");
+}
+
 // A cut-off change (automatic cut-offs follow the cell in NPT) re-derives the Lennard-Jones shifts, which the device
 // polymer overlay bakes into its pair corrections: the overlay is built again, as the bonded topology is. It kept the
 // shifts of the old cut-off.

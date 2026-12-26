@@ -7,6 +7,11 @@ import unit_cell;
 import randomnumbers;
 import pore_accessibility;
 import voronoi_blocking_spheres;
+import crystal;
+import pair_interactions;
+import apollonius_blocking_spheres;
+import apollonius_accessible_volume;
+import voronoi_accessible_volume;
 
 // The sampled blocking spheres, and the allowances made for the sampling.
 //
@@ -265,6 +270,13 @@ TEST(blocking_spheres, among_the_bare_atoms_a_thin_wall_does_not_draw_a_sphere_a
     EXPECT_GT(cover.spheres.size(), 1uz) << samples << " samples";
     EXPECT_GE(cover.nearestCentres, cover.resolution) << samples << " samples";
     EXPECT_EQ(cover.roomyStandingOut, 0uz) << samples << " samples";
+    // None of them reaches through a gap in the wall: what a position of the probe in the channel needs is the ball of
+    // the probe about it. With the room among the bare atoms for their least radius they came to 0.85 of it. (Where
+    // the channel is comes from the samples, and the coarser ones are too far apart to hold a sphere to this.)
+    if (samples > 100000uz)
+    {
+      EXPECT_GE(cover.nearestToAChannelPosition, wideProbe);
+    }
   }
 }
 
@@ -317,4 +329,72 @@ TEST(blocking_spheres, a_pocket_longer_than_its_distance_to_the_channel_is_not_b
   for (const double3& centre : centres) EXPECT_TRUE(blocked(centre)) << centre.x;
   EXPECT_FALSE(blocked(double3(2.0, 2.0, 2.0)));
   EXPECT_FALSE(blocked(double3(12.0, 12.0, 20.0)));
+}
+
+
+// An object used a second time reports the second run alone: what a run that samples does not set was left from a run
+// that measured, the flag that says so and the pockets it measured included.
+TEST(blocking_spheres, a_second_run_does_not_keep_the_pockets_of_the_first)
+{
+  PairInteractions interactions;
+  interactions.numberOfTypes = 2;
+  interactions.names = {"probe", "O"};
+  interactions.charges = {0.0, 0.0};
+  interactions.parameters = {PairParameters{1.0, 1.0, 0.0}, PairParameters{2.3, 1.0, 0.0},
+                             PairParameters{2.3, 1.0, 0.0}, PairParameters{3.6, 1.0, 0.0}};
+  const auto crystalOf = [](const std::vector<double3>& positions, const UnitCell& cell)
+  {
+    Crystal crystal;
+    crystal.name = "blocking_spheres_second_run";
+    crystal.unitCell = cell;
+    crystal.mass = 100.0;
+    for (const double3& position : positions)
+    {
+      crystal.atoms.push_back(CrystalAtom{position, 0.0, 1});
+      crystal.fractionalPositions.push_back(double3::fract(crystal.unitCell.inverseCell * position));
+    }
+    return crystal;
+  };
+  const Crystal sealed = crystalOf(fibonacciShell(double3(6.0, 6.0, 6.0), 3.0, 32), UnitCell(12.0, 12.0, 12.0));
+  // four such cavities in a row, open to each other: a pocket longer than its distance to the channel beside it, which
+  // one sphere cannot block, so that the spheres are found by sampling
+  std::vector<double3> row;
+  const std::vector<double3> centres{double3(6.0, 6.0, 6.0), double3(10.0, 6.0, 6.0), double3(14.0, 6.0, 6.0),
+                                     double3(18.0, 6.0, 6.0)};
+  for (const double3& centre : centres)
+  {
+    for (const double3& position : fibonacciShell(centre, 3.0, 32))
+    {
+      if (std::ranges::none_of(centres, [&](const double3& other)
+                               { return (position - other).length() < 3.0 - 1.0e-9; }))
+        row.push_back(position);
+    }
+  }
+  const Crystal chain = crystalOf(row, UnitCell(24.0, 12.0, 12.0));
+
+  // (as a first run that measured leaves the object)
+  ApolloniusBlockingSpheres spheres;
+  spheres.measured = true;
+  spheres.pockets.emplace_back();
+  spheres.run(interactions, chain, "probe", 20000uz);
+  EXPECT_FALSE(spheres.fallbackReason.empty());
+  EXPECT_FALSE(spheres.measured);
+  EXPECT_TRUE(spheres.pockets.empty());
+
+  const auto measuredThenSampled = [&]<typename Volume>(Volume volume)
+  {
+    volume.splitMeasured = true;
+    volume.pockets.emplace_back();
+    volume.run(interactions, sealed, "probe", Volume::Method::Sampled, 20000uz);
+    EXPECT_FALSE(volume.splitMeasured);
+    EXPECT_TRUE(volume.pockets.empty());
+    EXPECT_GT(volume.inaccessibleVolume, 0.0);
+  };
+  measuredThenSampled(ApolloniusAccessibleVolume{});
+  measuredThenSampled(VoronoiAccessibleVolume{});
+
+  for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator("."))
+  {
+    if (entry.path().filename().string().starts_with(sealed.name)) std::filesystem::remove(entry.path());
+  }
 }

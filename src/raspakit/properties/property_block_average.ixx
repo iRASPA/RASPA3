@@ -65,7 +65,8 @@ struct BlockAverage
   std::size_t numberOfBlocks{};
   Sample zeroSample{};
   std::vector<std::pair<Sample, double>> bookKeeping;
-  /// The number of samples of each block: what 'filled' goes by. Without counts the blocks go by their weights.
+  /// The number of samples of each block that carry weight: what 'filled' goes by. Without counts the blocks go by
+  /// their weights.
   std::vector<std::size_t> numberOfSamples;
 
   BlockAverage() = default;
@@ -113,6 +114,10 @@ struct BlockAverage
 
   void addSample(std::size_t blockIndex, const Sample &sample, const double &weight)
   {
+    // A sample of weight zero is none of the ensemble that is averaged over (a fractional molecule that is not
+    // decoupled, see System::weight). Counted, a block with a handful of decoupled samples passed for a filled one,
+    // and an undefined value (zero times NaN) got into the sum.
+    if (!(weight > 0.0)) return;
     // Avoid constructing a scaled copy of a potentially large component matrix.
     if (weight == 1.0)
       bookKeeping[blockIndex].first += sample;

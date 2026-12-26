@@ -193,8 +193,9 @@ void OpenCLContext::releaseBuffer(DeviceBuffer& handle)
   Buffer& buffer = at(handle);
   if (buffer.mapped != nullptr)
   {
-    check(clEnqueueUnmapMemObject(queue.get(), buffer.memory.get(), buffer.mapped, 0, nullptr, nullptr),
-          "clEnqueueUnmapMemObject");
+    // (called by the destructor of the owner, also while an earlier error unwinds the stack: it can not throw, and
+    // the release of the memory object ends the mapping as well)
+    clEnqueueUnmapMemObject(queue.get(), buffer.memory.get(), buffer.mapped, 0, nullptr, nullptr);
     buffer.mapped = nullptr;
   }
   // the queue may still reference the buffer: the release waits for the enqueued work on it

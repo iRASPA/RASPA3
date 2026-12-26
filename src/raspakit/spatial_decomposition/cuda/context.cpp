@@ -435,16 +435,17 @@ void CUDAContext::releaseBuffer(DeviceBuffer& handle)
 {
   if (handle.id == 0) return;
   bind();
-  Buffer& buffer = at(handle);
-  freeDevice(buffer.device);  // stream-ordered: after the enqueued work on it
-  if (buffer.host != nullptr)
-  {
-    // an upload from the mirror may still be in flight
-    check(api, api.cuStreamSynchronize(stream), "cuStreamSynchronize");
-    api.cuMemFreeHost(buffer.host);
-  }
-  buffer = Buffer{};
+  // Called by the destructor of the owner, also while an earlier CUDA error unwinds the stack: nothing below throws
+  // (that error is the one to report, and the next checked call sees a sticky one), and the slot is given up first,
+  // so that the memory is freed once.
+  const Buffer released = std::exchange(at(handle), Buffer{});
   handle = DeviceBuffer{};
+  freeDevice(released.device);  // stream-ordered: after the enqueued work on it
+  if (released.host != nullptr)
+  {
+    // an upload from the mirror may still be in flight: if the stream can not be waited for, the mirror is left
+    if (api.cuStreamSynchronize(stream) == RASPA_CUDA_SUCCESS) api.cuMemFreeHost(released.host);
+  }
 }
 
 void* CUDAContext::map(DeviceBuffer handle, std::size_t bytes, bool forWriting, bool discard)

@@ -384,11 +384,18 @@ std::vector<BlockingSphere> computeBlockingSpheres(const PoreAccessibility& acce
       double admissible = accessiblePoints.empty() ? std::numeric_limits<double>::max()
                                                    : closestChannel - channelMargin - bareAllowance;
 
-      // Whatever the two above say, a sphere of the clearance at the centre is always safe: it holds no
-      // atom, so it lies in the free space, and being connected it cannot cross the neck that made this
-      // a pocket, so it is inside the pocket by construction. That floor is what keeps a pocket from
-      // being abandoned when the sampling puts an accessible point improbably close to its centre.
-      double radius = std::max(points[i].clearance + bareAllowance, std::min(wanted, admissible));
+      // Whatever the two above say, a sphere of the clearance at the centre is always safe among the
+      // positions of the probe's centre: it holds no atom, so it lies in the free space, and being
+      // connected it cannot cross the neck that made this a pocket, so it is inside the pocket by
+      // construction. That floor is what keeps a pocket from being abandoned when the sampling puts an
+      // accessible point improbably close to its centre.
+      //
+      // Among the bare atoms the same argument gives the clearance less the allowance. No position the
+      // probe can take from a channel is nearer than the clearance, and the ball of the probe about it
+      // comes the allowance nearer. The floor used to be the clearance and the allowance together, which
+      // is the room among the bare atoms: but those are open where the wall is shut to the probe only, and
+      // through such a window the sphere reached into the channel, past the limit just worked out.
+      double radius = std::max(points[i].clearance - bareAllowance, std::min(wanted, admissible));
 
       // How far the sphere reaches among the positions of the probe's centre, which is what the points
       // are. Among the bare atoms a position stands for the whole ball of the probe's radius about it, the
@@ -413,10 +420,10 @@ std::vector<BlockingSphere> computeBlockingSpheres(const PoreAccessibility& acce
       // still a pocket and closing it is the whole point.
       //
       // It is the reach that is held to the resolution and not the radius. A sphere among the bare atoms
-      // is never thinner than the allowance, so its radius would pass every time, and a sphere at each
-      // point of the rim then follows, as near to the last as the samples are to each other: sites a
-      // diagram is then asked to tell apart. Held to its reach, a sphere written deals with every point
-      // within a sample's spacing of it, and no later centre is nearer than that.
+      // that deals with any position at all is thicker than the allowance, so its radius would pass every
+      // time, and a sphere at each point of the rim then follows, as near to the last as the samples are to
+      // each other: sites a diagram is then asked to tell apart. Held to its reach, a sphere written deals
+      // with every point within a sample's spacing of it, and no later centre is nearer than that.
       if (reach < resolution && !first)
       {
         covered[i] = 1;

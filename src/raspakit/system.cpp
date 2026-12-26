@@ -1029,8 +1029,9 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
             ? static_cast<double>(numberOfIntegerMoleculesPerComponent[componentId] + 1uz) / simulationBox.volume
             : componentDensity;
     const double decoupled = decoupledWeight(nullptr);
-    // (zero for the Ewald summation and for a flexible molecule, whose reference is its ideal-gas conformations)
-    const double isolatedMoleculeEnergy = -logIsolatedChargeWeightOfRigidComponent(componentId) / beta;
+    // (zero for the Ewald summation; for a flexible molecule the average over its ideal-gas conformations, which
+    // was left out: its excess chemical potential kept the self term and the excluded pairs of its charges)
+    const double isolatedMoleculeEnergy = isolatedChargeFreeEnergy(componentId);
 
     // BET can use an optimized coupling grid without enabling TMMC.
     const bool customGrid = !tmmc.lambdaGrid.empty() && componentId == tmmcComponent();
@@ -1067,19 +1068,19 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
     constexpr double noSingleSpeciesDensity = 0.0;
     auto groupReference = [&](Move::Types move)
     {
-      double logWeight = 0.0;
+      double energy = 0.0;
       for (std::size_t member = 0; member < components.size(); ++member)
       {
         const auto count = groupSwapFractionalSubSlotRange(member, componentId, move).second;
-        if (count) logWeight += static_cast<double>(count) * logIsolatedChargeWeightOfRigidComponent(member);
+        if (count) energy += static_cast<double>(count) * isolatedChargeFreeEnergy(member);
       }
-      return -logWeight / beta;
+      return energy;
     };
     if (componentDrivesPairSwapLambda(componentId, Move::Types::PairSwapCFCMC))
     {
       const double pairLambda = component.lambdaPairSwap.lambdaValue();
-      component.lambdaPairSwap.isolatedMoleculeEnergy = isolatedMoleculeEnergy -
-          logIsolatedChargeWeightOfRigidComponent(component.pairComponentId.value()) / beta;
+      component.lambdaPairSwap.isolatedMoleculeEnergy =
+          isolatedMoleculeEnergy + isolatedChargeFreeEnergy(component.pairComponentId.value());
       component.lambdaPairSwap.sampleHistogram(
           currentBlock, noSingleSpeciesDensity, currentDUdlambda(pairLambda, component.lambdaPairSwap.dUdlambdaGroupId),
           true, decoupledWeight(&component.lambdaPairSwap), decoupled);
@@ -1088,8 +1089,8 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
     if (componentDrivesPairSwapLambda(componentId, Move::Types::PairSwapCBCFCMC))
     {
       const double pairLambda = component.lambdaPairSwapCB.lambdaValue();
-      component.lambdaPairSwapCB.isolatedMoleculeEnergy = isolatedMoleculeEnergy -
-          logIsolatedChargeWeightOfRigidComponent(component.pairComponentId.value()) / beta;
+      component.lambdaPairSwapCB.isolatedMoleculeEnergy =
+          isolatedMoleculeEnergy + isolatedChargeFreeEnergy(component.pairComponentId.value());
       component.lambdaPairSwapCB.sampleHistogram(
           currentBlock, noSingleSpeciesDensity, currentDUdlambda(pairLambda, component.lambdaPairSwapCB.dUdlambdaGroupId),
           true, decoupledWeight(&component.lambdaPairSwapCB), decoupled);

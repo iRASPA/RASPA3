@@ -927,7 +927,8 @@ std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t syst
 
   // The orientation weight of a candidate: exp(-dU / k_B T*) with dU the angular strain of the new bond(s) in the
   // current geometry (the atoms of the products typed as in the products), in Kelvin.
-  if (scheme.orientationWeighted() && !candidates.empty() && !table.derivedValid)
+  // The adjacency that rules out the pairs that are bonded already is derived as well.
+  if (!candidates.empty() && !table.derivedValid)
   {
     table.rebuild(system.forceField, components, system.numberOfMoleculesPerComponent, atoms);
   }
@@ -994,6 +995,8 @@ std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t syst
       std::swap(groups[0], groups[1]);
       std::swap(captureAtoms[0], captureAtoms[1]);
     }
+    // two groups whose atoms are bonded already (adjacent groups of a molecule, or a link of an earlier reaction)
+    if (!table.canFormBonds(rule, groups, components)) continue;
 
     const std::optional<std::vector<std::int8_t>> chiralities = resolveChiralities(rule, groups);
     if (!chiralities.has_value())

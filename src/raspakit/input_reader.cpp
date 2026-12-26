@@ -5203,11 +5203,15 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             const std::string frameworkType = value["FrameworkType"].get<std::string>();
             if (caseInSensStringCompare(frameworkType, "Flexible"))
             {
-              // a definition read as rigid built no nonbonded pairs (Framework::generateIntraMolecularPotentials):
-              // made flexible, its potentials are generated again, now with them
-              const bool regenerate = framework.rigid && value.contains("FrameworkDefinition");
-              framework.rigid = false;
-              if (regenerate) framework.generateIntraMolecularPotentials(forceFields[systemId].value());
+              // Without a definition there are no potentials to move on: the atoms had no real-space interaction with
+              // each other at all, next to an Ewald sum that did count them.
+              if (!value.contains("FrameworkDefinition"))
+              {
+                throw std::runtime_error(
+                    "[Input reader]: 'FrameworkType' 'Flexible' requires a 'FrameworkDefinition' with the potentials "
+                    "of the framework\n");
+              }
+              framework.setRigid(forceFields[systemId].value(), false);
             }
             else if (caseInSensStringCompare(frameworkType, "Rigid"))
             {
@@ -5217,7 +5221,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                     "[Input reader]: 'FrameworkType' 'Rigid' cannot override a framework definition that uses "
                     "'Groups'\n");
               }
-              framework.rigid = true;
+              if (value.contains("FrameworkDefinition")) framework.setRigid(forceFields[systemId].value(), true);
             }
             else
             {

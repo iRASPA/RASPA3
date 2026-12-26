@@ -2410,6 +2410,13 @@ reported separately at the end of the simulation.
     The Ewald requirements and restrictions for molecular bond dipoles below
     also apply to framework dipoles.
 
+-   `"FrameworkType" : string`\
+    `"Rigid"` or `"Flexible"`: overrides the `"Type"` of the framework
+    definition. The potentials and the bond dipoles are set up for the type
+    given here. `"Flexible"` requires a `"FrameworkDefinition"`, which holds
+    the potentials the atoms move on, and `"Rigid"` cannot override a
+    definition with `"Groups"`.
+
 -   `"NumberOfUnitCells" : [integer, integer, integer] or "auto"`\
     The number of unit cells in the `x`, `y`, and `z` directions. The super-cell
     contains these unit cells, and periodic boundary conditions are applied at
@@ -2987,9 +2994,12 @@ The keys of the `"Polymerization"` block (defaults in parentheses):
         whose pseudo-atom type changes.
     -   `"Capture" : {"Atoms" : ["A.x", "B.y"], "Radius" : r}` — the two
         atoms whose distance is the capture criterion of a bimolecular rule
-        (required for a bimolecular rule; `r` defaults to `4.0` Å).
+        (required for a bimolecular rule; `r` defaults to `4.0` Å): one of
+        each reactant, in either order.
     -   `"FormBonds" : [["A.x", "B.y"], ...]` — the bonds formed, each
-        between the two reactants.
+        between the two reactants and listed once. Two groups whose atoms
+        are bonded already, in the molecule or by an earlier reaction, are
+        no candidates for the rule.
     -   `"BreakBonds" : [["A.x", "A.y"], ...]` — the bonds broken, each a
         bond of the molecule topology between two role atoms of one
         reactant (and not one the same rule forms); a bond can be broken
@@ -4220,7 +4230,10 @@ not improved by it.
     give the ratio of the intramolecular configuration integrals of the
     temperatures, which the exchange of configurations with different numbers
     of molecules between two temperatures, and the reweighting between them,
-    need next to the weights.
+    need next to the weights. A given list sets the activity the replicas of
+    `ReweightedHistogram` sample. The reweighted isotherms, heats and coexistence
+    points of a ladder of temperatures refer to the true fugacity, also at the
+    temperature of a replica.
 
 -   `"IdealGasRosenbluthWeightTolerance" : floating-point-number`\
     The relative standard error to which an ideal-gas Rosenbluth weight that

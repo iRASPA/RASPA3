@@ -369,10 +369,21 @@ DEVICE_FUNCTION float3 mutualFactors(float rr, bool exclusion, float thole, floa
   float3 f = dipoleFactors(rr, true, p);
   if (rr == 0.0f) return f - FLOAT3(c*exponent,0.0f,0.0f);
   const float decay = exp(-t);
-  const float l3 = t < 0.05f ? t*(1.0f+t*(-0.5f+t*(1.0f/6.0f+t*(-1.0f/24.0f+t/120.0f)))) : 1.0f-decay;
-  const float l5 = t < 0.05f ? t*t*(0.5f+t*(-1.0f/3.0f+t*(0.125f-t/30.0f))) : l3-t*decay;
-  const float l7 = l5 - 0.6f*t*t*decay;
   const float inv = 1.0f/rr;
+  if (t < 0.05f)
+  {
+    // The series of the three factors with the power of r they share with 1/r^3, 1/r^5 and 1/r^7 divided out
+    // (t / r^3 is the exponent): for two sites that nearly meet t^2 is zero in single precision and 1/r^7 is not
+    // a number of it, and their product was not one either.
+    const float l3 = 1.0f+t*(-0.5f+t*(1.0f/6.0f+t*(-1.0f/24.0f+t/120.0f)));
+    const float l5 = 0.5f+t*(-1.0f/3.0f+t*(0.125f-t/30.0f));
+    const float l7 = l5 - 0.6f*decay;
+    const float r = sqrt(rr), scale = c*exponent;
+    return f + scale*FLOAT3(-l3,3.0f*exponent*l5*r,-15.0f*exponent*l7/r);
+  }
+  const float l3 = 1.0f-decay;
+  const float l5 = l3-t*decay;
+  const float l7 = l5 - 0.6f*t*t*decay;
   return f + (c/r3)*FLOAT3(-l3,3.0f*l5*inv,-15.0f*l7*inv*inv);
 }
 
@@ -877,9 +888,10 @@ KERNEL void frameworkPairs(GLOBAL const float4* RESTRICT position, GLOBAL const 
       const float4 param = lj[types[a]*typeCount + (uint)info.w];
       if (param.x != 0.0f)
       {
-        const float s = param.y / rr, s6 = s*s*s;
+        // (the closest distance of the pair kernel, and no direction for two sites on one point)
+        const float rrSafe = fmax(rr, 1.0e-4f), s = param.y / rrSafe, s6 = s*s*s;
         vdw += param.x*s6*(s6-1.0f) - param.z;
-        grad += (12.0f*param.x*s6*(0.5f-s6)/rr)*dr;
+        if (rr > 0.0f) grad += (12.0f*param.x*s6*(0.5f-s6)/rrSafe)*dr;
       }
     }
     bool inside = rr < p->cutOffChargeSquared;

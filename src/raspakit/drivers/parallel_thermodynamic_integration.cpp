@@ -615,13 +615,13 @@ void ParallelThermodynamicIntegration::runStage(SimulationStage stage, std::size
   accumulateStageTime();
 }
 
-// All slots on this path contribute their isolated finite-cutoff charge energy to the integral.
+// All slots on this path contribute the free energy of their isolated finite-cutoff charges to the integral.
 static double isolatedPathEnergy(const System& system, std::size_t driver)
 {
-  double logWeight{};
+  double energy{};
   system.forEachFixedLambdaMolecule(driver, [&](std::size_t member, std::size_t)
-                                    { logWeight += system.logIsolatedChargeWeightOfRigidComponent(member); });
-  return -logWeight / system.beta;
+                                    { energy += system.isolatedChargeFreeEnergy(member); });
+  return energy;
 }
 
 void ParallelThermodynamicIntegration::writeDUdlambdaSnapshot(std::size_t cycle, std::size_t numberOfCycles) const

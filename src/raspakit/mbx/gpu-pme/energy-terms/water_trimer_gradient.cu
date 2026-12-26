@@ -454,6 +454,12 @@ extern "C" int raspa_gpu_water_trimer_workspace_eval(void* workspace, unsigned i
                                                      const double* xyz, double* result) {
     auto* state = static_cast<TrimerWorkspace*>(workspace);
     if (!state || !xyz || !result || !count || count > state->capacity) return 1;
+    // The storage and the coefficients are on the device the workspace was made for.
+    int active = -1;
+    if (cudaGetDevice(&active) != cudaSuccess || active != state->device) {
+        cudaGetLastError();
+        return 2;
+    }
     // Input coordinates and returned totals are checked by the engine on the same evaluation.
     double* global_scratch = state->scratch_stride ? state->storage : nullptr;
     double* device_xyz = state->storage + static_cast<std::size_t>(state->capacity) * state->scratch_stride;

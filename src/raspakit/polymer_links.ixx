@@ -589,6 +589,11 @@ export struct PolymerLinkTable
   std::vector<std::uint32_t> neighboursOf(std::uint32_t atom, const std::vector<Component> &components,
                                           bool includeBroken = false) const;
 
+  /// Whether every bond 'rule' forms between 'groups' joins two atoms that are not bonded yet. Reads the current
+  /// adjacency ('neighboursOf'), which apply() keeps up to date and rebuild() restores after a restart.
+  bool canFormBonds(const ReactionRule &rule, std::span<const std::size_t> groups,
+                    const std::vector<Component> &components) const;
+
   /**
    * \brief The angular strain a bond between the atoms 'a' and 'b' would carry in the current geometry.
    *

@@ -88,6 +88,32 @@ constexpr InheritedOption scheduleOptions[] = {
     {"MBXGPUCBMCTrialGeometry", &MBXMCAcceleration::mbxGPUCBMCTrialGeometry},
 };
 
+/// Takes the work of the CUDA device out of the options of a binary restart that is continued on the CPU: what is
+/// inherited from them below is then what a CPU run can do. These are the options that choose how an energy is
+/// evaluated. The ones that change what is solved (the solver, the ESP split, the polynomial backend, the pressure
+/// estimator) are not among them: a restart that has them is refused on the CPU.
+void disableDeviceOptions(MBXMCAcceleration& stored)
+{
+  const auto disable = [&](std::span<const InheritedOption> list)
+  {
+    for (const InheritedOption& option : list)
+      if (std::string_view(option.key).starts_with("MBXGPU")) stored.*option.member = false;
+  };
+  disable(dimerAndSolverOptions);
+  disable(scheduleOptions);
+  stored.gpuWaterTwoBody = false;
+  stored.gpuWaterTwoBodyRebuilds = false;
+  stored.gpuWaterTrimers = false;
+  stored.gpuInductionDeviceConvergence = false;
+  stored.gpuInductionConditionalGraph = false;
+  stored.gpuInductionBatchedChecks = false;
+  stored.gpuInductionPollInterval = 0;
+  // (without a name that says so: the records are skipped of the pairs that the device holds, and the two search
+  // options work on a cache of accepted dimers, which went with the device where that was the only one)
+  stored.dimerSkipHostPairRecords = false;
+  if (!stored.acceptedDimerCache) stored.dimerModelCutoff = stored.dimerLinearSearch = false;
+}
+
 /// The scheduling choice that AutoTune made in the run that wrote the restart.
 void restoreAutoTune(System& system, const MBXMCAcceleration& stored, bool monteCarlo)
 {
@@ -103,6 +129,9 @@ void restoreAutoTune(System& system, const MBXMCAcceleration& stored, bool monte
     if (it == flags.end()) throw std::invalid_argument("Incompatible AutoTune continuation option " + key);
     const auto parsed = MBXMCAcceleration::parseTunedJsonValue(it->second, value);
     if (!parsed.has_value()) throw std::invalid_argument("Incompatible AutoTune continuation value type for " + key);
+    // (a choice of device work says nothing on the CPU: as the other inherited device options, it is left out there)
+    const bool selected = std::visit([](auto x) { return x != decltype(x){}; }, *parsed);
+    if (selected && !system.mbx.useGPUPME && std::string_view(key).starts_with("MBXGPU")) continue;
     parsedOverrides.emplace(key, *parsed);
   }
   const bool rigidWater = !system.mbx.flexibleWater && !system.framework && system.components.size() == 1 &&
@@ -273,7 +302,7 @@ void MBXRestart::merge(System& system, const InputOptions& options, std::size_t 
   // Buffered transfers are written with the GPU trial scoring enabled only.
   const bool storedBufferedCBMC = system.forceField.mbxCBMC.gpuBufferedTransfers;
   const bool storedCO2Cache = system.mbx.acceleration.localCO2Clusters;
-  const MBXMCAcceleration stored = system.mbx.acceleration;
+  MBXMCAcceleration stored = system.mbx.acceleration;
   if ((options.mc.requested.contains("MBXMolecularPCG") && stored.mixedMolecularPCG != options.mc.mixedMolecularPCG) ||
       (options.mc.requested.contains("MBXGPUGeneratedPIPs") && stored.generatedPIPs != options.mc.generatedPIPs) ||
       (options.mc.requested.contains("MBXGPUGeneratedPIPGradients") &&
@@ -325,6 +354,16 @@ void MBXRestart::merge(System& system, const InputOptions& options, std::size_t 
     throw std::runtime_error("The binary restart uses bulk CO2 CUDA electrostatics and requires MBXUseGPUPME.");
   if (rigidGPUPressure && !system.mbx.useGPUPME)
     throw std::runtime_error("The binary restart uses the rigid-water GPU pressure and requires MBXUseGPUPME.");
+  // An explicit CPU continuation disables inherited GPU work, before the options are checked together: the GPU
+  // options of the dimer search ended it there. A newly requested option on a CPU checkpoint must satisfy the
+  // fresh-input rule. (The flexible-water model has GPU terms without the GPU electrostatics.)
+  if (!system.mbx.useGPUPME && !system.mbx.flexibleWater)
+  {
+    for (const auto& [key, selected] : options.mc.requested)
+      if (selected && std::string_view(key).starts_with("MBXGPU"))
+        throw std::runtime_error(std::string(key) + " requires MBXUseGPUPME");
+    disableDeviceOptions(stored);
+  }
   system.mbx.blockGuestEwald = options.blockGuestEwald;
   if (options.blockClassical) system.mbx.blockClassicalReference = options.blockClassical;
   system.mbx.acceleration = options.mc;

@@ -174,7 +174,8 @@ std::optional<RunningEnergy> computeFractionalMoleculesEnergyDifference(
       runningNetCharge, chargeDerivativeOutsideBatch);
   if (system.hasBondDipoles())
     ewaldDifference += system.bondDipoleRealDifference(newAtomsCombined, oldAtomsCombined, background);
-  ewaldDifference += system.intraCoulombRescaleDifference(newAtomsCombined, oldAtomsCombined);
+  // (no 'intraCoulombRescaleDifference' here: the slot changes its conformation, and the callers take the internal
+  // energies of the two conformations, the Coulomb ones included, themselves)
   // under 'omitInterInteractions' the handed-over charge is the framework's and stays fixed
   if (!system.forceField.omitInterInteractions)
     runningNetCharge += Interactions::scaledNetChargeDifference(newAtomsCombined, oldAtomsCombined);

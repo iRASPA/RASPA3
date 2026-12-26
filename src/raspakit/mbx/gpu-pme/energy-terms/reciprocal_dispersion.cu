@@ -143,13 +143,17 @@ struct Ctx
   }
   bool bump(cudaStream_t stream = nullptr)
   {
-    if (++generation == 0 || generation == 1)
+    // The new number counts only once the table is clear: after a first clear that failed the number was 1, the
+    // next call passed over the clear, and what the allocation held was compared with the numbers that followed.
+    unsigned next = generation + 1;
+    if (next <= 1)
     {
       const cudaError_t rc = stream ? cudaMemsetAsync(seen.p, 0, sizeof(unsigned) * memoCount, stream)
                                     : cudaMemset(seen.p, 0, sizeof(unsigned) * memoCount);
       if (rc != cudaSuccess) return false;
-      generation = 1;
+      next = 1;
     }
+    generation = next;
     return true;
   }
 };

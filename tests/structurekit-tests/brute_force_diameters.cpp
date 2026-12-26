@@ -251,3 +251,44 @@ TEST(brute_force_diameters, the_roomiest_place_on_the_path_is_walked_to_from_mor
         << "seed " << entry.seed;
   }
 }
+
+
+// A shut cell with a wall thinner than the diagonal of a voxel. The wall x = y runs through the voxels of the
+// diagonal, and the ones on either side of such a voxel are both clear of it: the line between them goes through the
+// wall. With the walls y = 0.25 and z = 0.25 it shuts one cage to a unit cell, so what lies on the other side is the
+// image of the same cage. Taken for as wide as the room at its ends, that step made the cage run through the crystal.
+TEST(brute_force_diameters, a_diagonal_step_does_not_cut_through_a_thin_wall)
+{
+  constexpr double side = 4.0;
+  constexpr double wall = 0.34;  // the voxels are 0.5 apart: 0.354 from the plane of a diagonal to the next voxel
+  std::vector<double3> positions;
+  for (std::size_t height = 0; height < 10; ++height)
+  {
+    for (std::size_t along = 0; along < 14; ++along)
+    {
+      const double t = side * static_cast<double>(along) / 14.0;
+      positions.push_back(double3(t, t, 0.4 * static_cast<double>(height)));
+    }
+    for (std::size_t along = 0; along < 10; ++along)
+    {
+      positions.push_back(double3(0.4 * static_cast<double>(along), 0.4 * static_cast<double>(height), 0.25));
+      positions.push_back(double3(0.4 * static_cast<double>(along), 0.25, 0.4 * static_cast<double>(height)));
+    }
+  }
+  const std::vector<double> radii(positions.size(), wall);
+  const BruteForceStructure structure =
+      BruteForceStructure::create("shut cell", UnitCell(side, side, side), positions, radii);
+  const BruteForceVoxels voxels = BruteForceVoxels::build(structure, 0.5);
+  ASSERT_EQ(voxels.counts.x, 8);
+
+  // the two voxels beside a voxel of the wall are void, and what lies between them is not
+  const double3 before(0.75, 1.25, 2.25), after(1.25, 0.75, 2.25);
+  ASSERT_GT(structure.segmentClearance(before, double3(0.0, 0.0, 0.0)), 0.0);
+  ASSERT_GT(structure.segmentClearance(after, double3(0.0, 0.0, 0.0)), 0.0);
+  ASSERT_LT(structure.segmentClearance(before, after - before), 0.0);
+
+  const BruteForceDiameters diameters = BruteForceDiameters::compute(structure, voxels);
+  EXPECT_FALSE(diameters.percolates);
+  EXPECT_EQ(diameters.dimensionality, 0uz);
+  EXPECT_EQ(diameters.freeSphereDiameter, 0.0);
+}

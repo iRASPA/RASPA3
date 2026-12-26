@@ -237,9 +237,9 @@ export struct EnergyStatus
   }
 
   std::uint64_t versionNumber{2};  ///< (2: the MBX energy)
-  std::size_t numberOfExternalFields;
-  std::size_t numberOfFrameworks;
-  std::size_t numberOfComponents;
+  std::size_t numberOfExternalFields{};
+  std::size_t numberOfFrameworks{};
+  std::size_t numberOfComponents{};
   EnergyDuDlambda totalEnergy;
   EnergyIntra intraEnergy;
   EnergyInter externalFieldMoleculeEnergy;
@@ -257,10 +257,10 @@ export struct EnergyStatus
   /// The energy of a framework with mobile atoms with itself: its bonded terms and intra-framework pairs, and the
   /// Ewald terms among its own charges (zero for a rigid framework, whose own energy is a constant left out).
   EnergyDuDlambda frameworkEnergy;
-  double dUdlambda;
-  double translationalKineticEnergy;
-  double rotationalKineticEnergy;
-  double noseHooverEnergy;
+  double dUdlambda{};
+  double translationalKineticEnergy{};
+  double rotationalKineticEnergy{};
+  double noseHooverEnergy{};
 
   friend Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const EnergyStatus& e);
   friend Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, EnergyStatus& e);

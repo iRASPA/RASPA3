@@ -589,7 +589,8 @@ KERNEL void mbxRealPermanent(GLOBAL const REAL* RESTRICT position, GLOBAL const 
       ex += rx * e;
       ey += ry * e;
       ez += rz * e;
-      if (exact != 0u)
+      // (the interaction of two induced dipoles is cut off within a molecule as well, as MBX and the CUDA kernels do)
+      if (exact != 0u && r2 < cutoff2)
       {
         REAL add = RL(0.055);
         if (intra != 0u)

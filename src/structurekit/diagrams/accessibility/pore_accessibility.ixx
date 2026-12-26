@@ -116,6 +116,10 @@ export struct PoreAccessibility
   // Each bin remembers the largest free ball it holds, so a bin too far away to reach the point with
   // even that ball is skipped without looking inside it, and the search stops once no bin left can
   // reach at all.
+  //
+  // A bin says which cell a node is in only for the node brought into the home cell, so that is the position the
+  // search reads. The network's own can lie outside it, by a whole cell or by the last digit on a face of it.
+  std::vector<double3> wrappedNodePositions;  // Cartesian, home cell
   std::vector<std::vector<std::size_t>> nodeBins;
   std::vector<double> nodeBinMaximumClearance;
   double maximumNodeClearance{0.0};

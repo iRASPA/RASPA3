@@ -762,7 +762,10 @@ bool PolymerLinkTable::rampsActive() const
   {
     if (reacted(i) && currentStep < groupStep[i] + relaxationSteps) return true;
   }
-  return false;
+  // The overridden terms ramp from the step of the retyping, whatever the state of the group: a reaction that
+  // leaves a group in its initial state, or returns it there, retypes atoms as well.
+  return std::ranges::any_of(retypings, [&](const Retyping &retyping)
+                             { return currentStep < retyping.step + relaxationSteps; });
 }
 
 // ---- reactions ----------------------------------------------------------------------------------------------------
@@ -831,8 +834,27 @@ PolymerLinkTable::ApplyResult PolymerLinkTable::apply(std::size_t ruleIndex, std
   std::vector<std::array<std::uint32_t, 2>> bondAtoms{};
   for (const std::array<RoleIndex, 2> &bond : rule.bondAtoms)
   {
-    bondAtoms.push_back({atomOf(groups[bond[0].reactant], bond[0].role, components),
-                         atomOf(groups[bond[1].reactant], bond[1].role, components)});
+    const std::array<std::uint32_t, 2> pair{atomOf(groups[bond[0].reactant], bond[0].role, components),
+                                            atomOf(groups[bond[1].reactant], bond[1].role, components)};
+    const PolymerAtomRef ra = layout.ref(pair[0]);
+    const PolymerAtomRef rb = layout.ref(pair[1]);
+    auto isPair = [&](const auto &b) { return (b.a == ra && b.b == rb) || (b.a == rb && b.b == ra); };
+    // A second bond on a bonded pair would count its bond, bend and torsion terms twice. Taken from the logs of
+    // the bonds, which hold after a restart as well (a bond of the molecule that was broken can form again).
+    const Component &component = components[ra.componentId];
+    const bool bondedInMolecule = ra.sameMolecule(rb) && ra.atomIndex < component.connectivityTable.numberOfBeads &&
+                                  rb.atomIndex < component.connectivityTable.numberOfBeads &&
+                                  component.connectivityTable[ra.atomIndex, rb.atomIndex] &&
+                                  std::ranges::none_of(brokenBonds, isPair);
+    if (pair[0] == pair[1] || bondedInMolecule || std::ranges::any_of(bonds, isPair))
+    {
+      throw std::runtime_error(std::format(
+          "[Polymerization]: reaction '{}' bonds atom {} of molecule {} of component '{}' to atom {} of molecule {} "
+          "of component '{}', which are {}\n",
+          rule.name, ra.atomIndex, ra.moleculeIndex, components[ra.componentId].name, rb.atomIndex, rb.moleculeIndex,
+          components[rb.componentId].name, pair[0] == pair[1] ? "the same atom" : "bonded already"));
+    }
+    bondAtoms.push_back(pair);
   }
   std::vector<std::array<std::uint32_t, 4>> centreAtoms{};
   for (std::size_t k = 0; k < rule.stereoAtoms.size(); ++k) centreAtoms.push_back(stereoAtoms(rule, k, groups, components));
@@ -1019,6 +1041,18 @@ PolymerLinkTable::ApplyResult PolymerLinkTable::apply(std::size_t ruleIndex, std
 }
 
 // ---- derived topology ---------------------------------------------------------------------------------------------
+
+bool PolymerLinkTable::canFormBonds(const ReactionRule &rule, std::span<const std::size_t> groups,
+                                    const std::vector<Component> &components) const
+{
+  return std::ranges::all_of(rule.bondAtoms,
+                             [&](const std::array<RoleIndex, 2> &bond)
+                             {
+                               const std::uint32_t a = atomOf(groups[bond[0].reactant], bond[0].role, components);
+                               const std::uint32_t b = atomOf(groups[bond[1].reactant], bond[1].role, components);
+                               return a != b && !std::ranges::contains(neighboursOf(a, components), b);
+                             });
+}
 
 std::vector<std::uint32_t> PolymerLinkTable::neighboursOf(std::uint32_t atom,
                                                           const std::vector<Component> &components,
@@ -2014,6 +2048,8 @@ PolymerLinkTable::NetworkStatistics PolymerLinkTable::networkStatistics(const Si
   // fractions are taken of the same units, the molecules with every further fragment of a split one counted
   // (taken of the unsplit molecules, ten split initiators and ninety monomers in one network were a gel fraction
   // of 110 / 100).
+  // (also those of a split molecule that no polymer bond has reached yet, which the walk over the bonds left out)
+  for (const BrokenBond &bond : brokenBonds) fragmentsOf(bond.a);
   for (const auto &[molecule, split] : fragments)
   {
     if (molecule.first < groupsPerMolecule.size() && groupsPerMolecule[molecule.first] > 0 && split.count > 1)

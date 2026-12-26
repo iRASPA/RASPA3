@@ -2401,6 +2401,59 @@ TEST(TMMC_MIXED, jackknife_keeps_both_paths_and_rejects_missing_contributions)
   EXPECT_LT(missing.front(), -1.e299);
 }
 
+// Without 'combinePathways' the direct increment is a fallback for a fractional link that is not measured. The full
+// estimate below has every fractional link, the one at N = 0 from the first block alone: a replicate without that
+// block has a gap there. It took the direct increment, and the error bar held the difference of two estimators.
+TEST(TMMC_MIXED, a_jackknife_replicate_does_not_fall_back_where_the_full_estimate_did_not)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_mixed_jackknife_fallback"));
+  auto p = makeParameters();
+  p.numberOfWindows = 1;
+  p.numberOfBlocks = 3;
+  ParallelTMMC driver(makeSwappingSystem(0, true), {300.0}, p);
+  ASSERT_FALSE(driver.combinePathways);
+  driver.setup();
+  auto& m = driver.systems.front().tmmc;
+  driver.productionStartCollectionMatrices = {m.cmatrix};
+  m.lambdaAttempts.resize(m.cmatrix.size());
+  const std::size_t bins = m.lambdaBinCount();
+  for (std::size_t b = 0; b < p.numberOfBlocks; ++b)
+  {
+    for (auto& row : m.lambdaAttempts) row += double3(100, 0, 100);
+    for (std::size_t i = 0; i < m.cmatrix.size(); ++i)
+    {
+      // Only the first block has fractional transitions between N = 0 and N = 1.
+      const bool missing = b > 0 && i < bins;
+      m.cmatrix[i] += missing ? double3(0, 200, 0) : double3(50, 100, 50);
+    }
+    for (auto& row : m.directCBMC) row += double3(20, 120, 60);
+    // No block has fractional transitions between N = 1 and N = 2: there the full estimate is the direct one.
+    // (the row at the start of the path also holds the way back to N = 0)
+    for (std::size_t i = bins + 1; i < 2 * bins; ++i) m.cmatrix[i] = double3(0, 200, 0);
+    driver.blockCollectionMatrices.front().push_back(driver.productionCollectionMatrix(0));
+  }
+  std::vector<double> weights;
+  const auto full = driver.pooledLogPi(0, std::nullopt, false, false, nullptr, {}, nullptr, {}, &weights);
+  ASSERT_GE(weights.size(), 3uz);
+  EXPECT_EQ(weights[0], 0.0);
+  EXPECT_EQ(weights[1], 1.0);
+  EXPECT_EQ(weights[2], 0.0);
+  EXPECT_GT(full.front(), -1.e299);
+  EXPECT_GT(full.back(), -1.e299);
+
+  std::vector<std::size_t> gaps;
+  const auto missing =
+      driver.pooledLogPi(0, 0, true, false, nullptr, {}, nullptr, {}, &weights, &gaps);
+  EXPECT_EQ(gaps, (std::vector<std::size_t>{0uz}));
+  EXPECT_LT(missing.front(), -1.e299);
+  // The replicates that keep the block have the estimate of all of them.
+  gaps.clear();
+  const auto supported =
+      driver.pooledLogPi(0, 1, true, false, nullptr, {}, nullptr, {}, &weights, &gaps);
+  EXPECT_TRUE(gaps.empty());
+  EXPECT_GT(supported.front(), -1.e299);
+}
+
 TEST(TMMC_LOCAL_FUGACITY, mixed_production_checks_compare_corrected_uncombined_estimates)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_mixed_local_check"));

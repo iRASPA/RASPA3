@@ -596,7 +596,16 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Proper
 
 Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyLambdaProbabilityHistogram &p)
 {
-  archive >> p.versionNumber;
+  std::uint64_t versionNumber;
+  archive >> versionNumber;
+  if (versionNumber > p.versionNumber)
+  {
+    const std::source_location &location = std::source_location::current();
+    throw std::runtime_error(
+        std::format("Invalid version reading 'PropertyLambdaProbabilityHistogram' at line {} in file {}\n",
+                    location.line(), location.file_name()));
+  }
+
   archive >> p.numberOfBlocks;
 
   archive >> p.numberOfSamplePoints;

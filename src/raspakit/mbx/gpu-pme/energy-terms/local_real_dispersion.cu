@@ -132,21 +132,21 @@ __device__ double moleculeEnergy(const double* a, const double* b, bool intra, c
   const double cutoff = m.p[49], alpha = m.p[50];
   for (int i = 0; i < 3; ++i)
   {
-    double fa[3];
-    for (int k = 0; k < 3; ++k)
-      fa[k] = m.inverse[k] * a[3 * i] + m.inverse[k + 3] * a[3 * i + 1] + m.inverse[k + 6] * a[3 * i + 2];
     for (int j = intra ? i + 1 : 0; j < 3; ++j)
     {
       const int ij = 3 * i + j;
+      // The separation first, then its nearest image: the coordinates are not wrapped, and a molecule that has moved
+      // through many cells lost the digits of a short distance in the difference of two long vectors.
+      const double x = a[3 * i] - b[3 * j], y = a[3 * i + 1] - b[3 * j + 1], z = a[3 * i + 2] - b[3 * j + 2];
       double f[3], r2 = 0.0;
       for (int k = 0; k < 3; ++k)
       {
-        f[k] = m.inverse[k] * b[3 * j] + m.inverse[k + 3] * b[3 * j + 1] + m.inverse[k + 6] * b[3 * j + 2];
-        f[k] -= round(f[k] - fa[k]);
+        f[k] = m.inverse[k] * x + m.inverse[k + 3] * y + m.inverse[k + 6] * z;
+        f[k] -= round(f[k]);
       }
       for (int k = 0; k < 3; ++k)
       {
-        const double dr = a[3 * i + k] - (m.box[k] * f[0] + m.box[k + 3] * f[1] + m.box[k + 6] * f[2]);
+        const double dr = m.box[k] * f[0] + m.box[k + 3] * f[1] + m.box[k + 6] * f[2];
         r2 += dr * dr;
       }
       if (!isfinite(r2) || r2 < 1.e-20 || fabs(r2 - cutoff * cutoff) < 1.e-8) return nan("");

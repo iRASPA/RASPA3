@@ -157,6 +157,14 @@ MetalContext::~MetalContext()
   catch (...)
   {
   }
+  // finish() ends at the first batch that failed. The command buffers do not retain what they use: the batches
+  // after it are waited for as well before anything is released (their reads have nowhere to go any more).
+  while (!committed.empty())
+  {
+    raspaMetalWait(committed.front().commands, nullptr, 0);
+    destroyBatch(committed.front());
+    committed.pop_front();
+  }
   if (open.has_value()) destroyBatch(*open);
   for (Kernel& kernel : kernels) raspaMetalDestroyPipeline(kernel.pipeline);
   for (auto& [key, library] : libraries) raspaMetalDestroyLibrary(library);

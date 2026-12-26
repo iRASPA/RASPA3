@@ -522,9 +522,11 @@ void DynamicallyCorrectedTSTFreeEnergy::setup()
              barrier.normal.y, barrier.normal.z);
   std::print(stream, "Lattice (cage-to-cage) distance lambda:  {} [A]\n", barrier.lambda);
   std::print(stream, "Cages along the normal in the box:       {:.3f}\n",
-             double3::dot(double3::abs(barrier.normal), front.simulationBox.perpendicularWidths()) / barrier.lambda);
+             barrier.period / barrier.lambda);
   {
-    const double3 f = cageLattice.inverseCell * cageLattice.origin;
+    // (of the unit cell, as 'CageCenter' is given: see DynamicallyCorrectedTST)
+    const double3 f = (front.framework.has_value() ? front.framework->simulationBox.inverseCell
+                                                   : cageLattice.inverseCell) * cageLattice.origin;
     const double3 reduced(f.x - std::floor(f.x), f.y - std::floor(f.y), f.z - std::floor(f.z));
     std::print(stream, "Cage center (unit-cell fractional):      {:.4f} {:.4f} {:.4f}{}\n", reduced.x, reduced.y,
                reduced.z,
@@ -1022,6 +1024,8 @@ void DynamicallyCorrectedTSTFreeEnergy::runWindows()
 
             for (std::size_t windowIndex = 0; windowIndex < windows.size(); ++windowIndex)
             {
+              // the windows that are left are not started (placing the tagged molecule can take long)
+              if (GracefulShutdown::requested()) break;
               if (windows[windowIndex].replica != replicaId) continue;
               DcTSTWindowAccumulator& accumulator = windowData[windowIndex];
               const DcTSTWindowState& state = windowStates[replicaId];
@@ -1943,23 +1947,24 @@ DynamicallyCorrectedTSTFreeEnergy::ProfileResult DynamicallyCorrectedTSTFreeEner
     }
     solution.available = true;
 
-    // the bin estimate: the mean density of the bins whose centers are within 1.5 bin widths of the plane (the
-    // bin on the plane and its two neighbors; the plane is on a bin center for an odd number of bins and on a
-    // bin edge otherwise, 1.5 avoids the equality case)
+    // the bin estimate: the mean density of the bins whose centers are within 1.25 bin widths of the plane. The
+    // plane is on a bin center for an odd number of bins (the bin on the plane and its two neighbors) and on a bin
+    // edge otherwise (the bin on either side): the centers are at whole or at half widths, and 1.25 is neither. (At
+    // 1.5 the rounding of the centers decided whether the second bin on either side took part.)
     {
       double sum{0.0};
       std::size_t n{0};
       double logLargest = DcTSTWham::logZero;
       for (std::size_t b = 0; b < numberOfBins; ++b)
       {
-        if (solution.defined[b] && std::abs(grid.center(b) - grid.barrier) < 1.5 * grid.width)
+        if (solution.defined[b] && std::abs(grid.center(b) - grid.barrier) < 1.25 * grid.width)
         {
           logLargest = std::max(logLargest, solution.logDensity[b]);
         }
       }
       for (std::size_t b = 0; b < numberOfBins; ++b)
       {
-        if (solution.defined[b] && std::abs(grid.center(b) - grid.barrier) < 1.5 * grid.width)
+        if (solution.defined[b] && std::abs(grid.center(b) - grid.barrier) < 1.25 * grid.width)
         {
           sum += std::exp(solution.logDensity[b] - logLargest);
           ++n;
@@ -2272,7 +2277,7 @@ DynamicallyCorrectedTSTFreeEnergy::ProfileResult DynamicallyCorrectedTSTFreeEner
         if (occupancyMode && x >= grid.barrier) continue;
         density[reportBin(x)] += histogram[b] / norm * grid.width;
         coveredWidth[reportBin(x)] += grid.width;
-        if (std::abs(x - grid.barrier) < 1.5 * grid.width)
+        if (std::abs(x - grid.barrier) < 1.25 * grid.width)
         {
           sum += histogram[b] / norm;
           ++n;
@@ -2306,7 +2311,7 @@ DynamicallyCorrectedTSTFreeEnergy::ProfileResult DynamicallyCorrectedTSTFreeEner
           const double x = grid.center(b);
           if (occupancyMode && x >= grid.barrier) continue;
           if (x >= grid.normalizationBegin && x < grid.normalizationEnd) bnorm += h[b] * grid.width;
-          if (std::abs(x - grid.barrier) < 1.5 * grid.width)
+          if (std::abs(x - grid.barrier) < 1.25 * grid.width)
           {
             bsum += h[b];
             ++bn;

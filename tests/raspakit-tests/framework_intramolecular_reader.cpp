@@ -881,13 +881,11 @@ TEST(framework_intramolecular_reader, rigid_framework_builds_no_nonbonded_pairs)
     EXPECT_EQ(framework.intraMolecularPotentials.vanDerWaals.size(), rigid ? 0uz : 3uz);
     EXPECT_EQ(framework.intraMolecularImageShifts.vanDerWaals.size(), rigid ? 0uz : 3uz);
 
-    // made flexible afterwards (the input's 'FrameworkType'), the potentials are generated again with the pairs
-    if (rigid)
-    {
-      framework.rigid = false;
-      framework.generateIntraMolecularPotentials(forceField);
-      EXPECT_EQ(framework.intraMolecularPotentials.vanDerWaals.size(), 3uz);
-    }
+    // made the other type afterwards (the input's 'FrameworkType'), the potentials are those of that type
+    framework.setRigid(forceField, !rigid);
+    EXPECT_EQ(framework.rigid, !rigid);
+    EXPECT_EQ(framework.intraMolecularPotentials.vanDerWaals.size(), rigid ? 3uz : 0uz);
+    EXPECT_EQ(framework.intraMolecularImageShifts.vanDerWaals.size(), rigid ? 3uz : 0uz);
   }
 }
 
@@ -923,6 +921,16 @@ TEST(BondDipoles, FrameworkDefinitionAndRestart)
   ASSERT_EQ(host.mobileBondDipoles.size(), 1uz);
   EXPECT_EQ(host.mobileBondDipoles.front().A, 0uz);
   EXPECT_EQ(host.mobileBondDipoles.front().B, 1uz);
+
+  // The input's 'FrameworkType' overrides that of the definition: a dipole is static or mobile by the type the
+  // framework has in the end, and not by the one it was read with.
+  host.setRigid(ff, true);
+  EXPECT_TRUE(host.mobileBondDipoles.empty());
+  ASSERT_EQ(host.bondDipoles.size(), 1uz);
+  EXPECT_NEAR(host.bondDipoles[0].moment.x, -1.25 / Units::DebyeConversionFactor, 1.e-12);
+  host.setRigid(ff, false);
+  EXPECT_TRUE(host.bondDipoles.empty());
+  EXPECT_EQ(host.mobileBondDipoles.size(), 1uz);
 }
 
 TEST(BondDipoles, SkewCellUsesShortestBondAndMatchingReplica)

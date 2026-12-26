@@ -2038,8 +2038,12 @@ std::vector<double> ParallelTMMC::pooledLogPi(std::size_t temperature, std::opti
   };
   if (direct.empty()) return integrate();
   const auto integer = tmmcLogIncrements(direct, n, 1uz, -1e300, -1e299, {}, directLogRatios);
-  const bool fixed = combinePathways && leaveOut && fullDirectWeights;
-  if (combinePathways && !block && fullDirectWeights) fullDirectWeights->resize(chain.size());
+  // A leave-one-out replicate keeps the estimator of the full estimate at every link, also where the direct
+  // increment is only the fallback for a missing one (a share of zero or one). A replicate that has lost the one
+  // block that supports a fractional link has a gap there: taking the direct increment in its place put the
+  // difference between the two estimators in the error bar.
+  const bool fixed = leaveOut && fullDirectWeights;
+  if (!block && fullDirectWeights) fullDirectWeights->resize(chain.size());
   auto share = [&](std::size_t i)
   {
     if (fixed) return fullDirectWeights->at(i);
@@ -2096,7 +2100,7 @@ std::vector<double> ParallelTMMC::pooledLogPi(std::size_t temperature, std::opti
   for (std::size_t i = 0; i < chain.size(); ++i)
   {
     const double weight = share(i);
-    if (combinePathways && !block && fullDirectWeights) (*fullDirectWeights)[i] = weight;
+    if (!block && fullDirectWeights) (*fullDirectWeights)[i] = weight;
     chain[i] = mixedIncrement(chain[i], integer[i], weight);
   }
   return integrate();

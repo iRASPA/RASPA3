@@ -603,7 +603,11 @@ of a molecule are cancelled by the reciprocal sum when the molecule is alone
 in a large box. Without a reciprocal sum they remain: a molecule has this
 energy even in an empty box. It is part of the ideal-gas reference of the
 insertion and deletion moves, so that a fugacity imposes the same density
-with these methods as with the Ewald sum.
+with these methods as with the Ewald sum. The excess chemical potential from
+a \f$\lambda\f$ path (CFCMC, thermodynamic integration) leaves it out for
+the same reason. For a flexible molecule it is the free energy of switching
+on the charges of the isolated molecule, computed before the run from the
+same growths of the isolated molecule as its Rosenbluth weight.
 
 **Fractional molecules** have their charges scaled. Forces and the pressure
 are available for all methods.

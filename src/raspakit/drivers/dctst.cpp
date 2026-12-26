@@ -625,7 +625,7 @@ void DynamicallyCorrectedTST::setup()
              barrier.normal.y, barrier.normal.z);
   std::print(stream, "Lattice (cage-to-cage) distance lambda:  {} [A]\n", barrier.lambda);
   std::print(stream, "Cages along the normal in the box:       {:.3f}\n",
-             double3::dot(double3::abs(barrier.normal), front.simulationBox.perpendicularWidths()) / barrier.lambda);
+             barrier.period / barrier.lambda);
   std::print(stream, "Number of replicas (threads):            {}\n", numberOfReplicas);
   std::print(stream, "Number of blocks per replica:            {}\n", numberOfBlocks);
   std::print(stream, "Initialization cycles (constrained):     {}\n", numberOfInitializationCycles);
@@ -683,7 +683,10 @@ void DynamicallyCorrectedTST::setup()
   {
     // the same in unit-cell fractional coordinates, reduced to [0, 1): the user can check that this is a cage
     // center of the framework (for LTA with the sodalite cage at the origin: 0.5 0.5 0.5)
-    const double3 f = cageLattice.inverseCell * cageLattice.origin;
+    // (of the unit cell, as 'CageCenter' is given: the cell of the cage lattice is a part of it when there are more
+    // cages in one)
+    const double3 f = (front.framework.has_value() ? front.framework->simulationBox.inverseCell
+                                                   : cageLattice.inverseCell) * cageLattice.origin;
     const double3 reduced(f.x - std::floor(f.x), f.y - std::floor(f.y), f.z - std::floor(f.z));
     std::print(stream, "Cage center (unit-cell fractional):      {:.4f} {:.4f} {:.4f}{}\n", reduced.x, reduced.y,
                reduced.z,
@@ -3267,7 +3270,8 @@ void DynamicallyCorrectedTST::writePairRecordHeader(std::size_t replicaId)
   std::print(file, "#   kappa_S (plateau) = sum w c24 / sum w;   kappa_S committed (plateau) = sum w c26 / sum w;   "
                    "kappa_C (plateau, all) = sum w (c24 + c28) / sum w\n");
   std::print(file, "#   conditioned (event-ended members only, s = +1 for '+', -1 for '-'): kappa^cond = 2 sum w s Delta / sum w\n");
-  std::print(file, "#   epsilon_before = sum w (c16 + c18) / sum w;   epsilon_after = sum w (c17 + c19) / sum w\n");
+  std::print(file, "#   epsilon_before = sum w (c16 + c18) / sum w c27;   epsilon_after = sum w (c17 + c19) / sum w c27"
+                   "   (relative to kappa_S committed = sum w c27 / sum w)\n");
   const std::size_t numberOfEventOrders = transmission[replicaId].byEvent.size();
   if (numberOfEventOrders > 1uz)
   {

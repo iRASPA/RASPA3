@@ -1136,3 +1136,37 @@ TEST(energy_bet_area, the_fallback_penalizes_a_dilute_pockets_pressure_mismatch)
   EXPECT_DOUBLE_EQ(fit.windowHigh, 0.10);
   EXPECT_NEAR(fit.monolayerCapacity, 145.97, 0.01);
 }
+
+// The window of a curve is one of the pressures the curve has points at. A window asked for from below the first of
+// them was fitted from that point on and written down from where it was asked for.
+TEST(energy_bet_area, a_window_does_not_start_below_the_first_point)
+{
+  constexpr double capacity = 10.0, c = 100.0;
+  const auto loading = [](double x) { return capacity * c * x / ((1.0 - x) * (1.0 + (c - 1.0) * x)); };
+  std::vector<IsothermPoint> points;
+  for (double x = 0.02; x < 0.9; x *= 1.05) points.push_back({.relativePressure = x, .moleculesPerCell = loading(x)});
+
+  for (const WindowReading reading : {WindowReading::Curve, WindowReading::Model})
+  {
+    const BETSurfaceArea bet = BETSurfaceArea::fromIsotherm(points, 1000.0, 1000.0, 16.2, 57.7, reading, false);
+    ASSERT_GT(bet.monolayerCapacity, 0.0);
+    EXPECT_GE(bet.windowLow, points.front().relativePressure);
+    EXPECT_LE(bet.windowHigh, points.back().relativePressure);
+    EXPECT_LT(bet.windowLow, bet.windowHigh);
+    EXPECT_NEAR(bet.monolayerCapacity, capacity, 0.02 * capacity);
+    EXPECT_NEAR(bet.cConstant, c, 0.1 * c);
+  }
+}
+
+// Two points make one chord, and the places the line is fitted at are all on it: any two points were a BET line
+// of thirty-two places, whatever the isotherm did between them.
+TEST(energy_bet_area, a_window_with_two_points_of_the_curve_is_no_fit)
+{
+  const std::vector<IsothermPoint> points{{.relativePressure = 0.05, .moleculesPerCell = 6.0},
+                                          {.relativePressure = 0.25, .moleculesPerCell = 9.0},
+                                          {.relativePressure = 0.90, .moleculesPerCell = 12.0}};
+  const BETSurfaceArea bet =
+      BETSurfaceArea::fromIsotherm(points, 1000.0, 1000.0, 16.2, 57.7, WindowReading::Curve, false);
+  EXPECT_TRUE(bet.plateauReading);
+  EXPECT_FALSE(bet.monolayerPressureConsistent);
+}

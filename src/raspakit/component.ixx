@@ -258,6 +258,12 @@ export struct Component
   /// one ladder share; it is what an exchange of configurations with different molecule counts, and a reweighting,
   /// between two temperatures need. Set by 'Preparation::prepareIdealGasReferences'.
   std::optional<double> logInsertionNormalization{};
+  /// The free energy it takes to couple the charges of the isolated flexible molecule under a finite-cutoff charge
+  /// method: the part of the free energy along a lambda path of this component that the ideal-gas molecule has as
+  /// well ('System::isolatedChargeFreeEnergy'). Set by 'Preparation::prepareIdealGasRosenbluthWeights' and
+  /// 'Preparation::prepareIdealGasReferences' at the temperature and the Coulomb cut-off of the system; zero for a
+  /// component without fractional molecules, and for a rigid one, whose energy is taken from its atoms.
+  double isolatedChargeFreeEnergy{0.0};
   std::optional<double> idealGasEnergy{};            ///< Optional ideal gas energy [J].
   /// The ideal-gas energies of a temperature ladder [J], one per temperature of the ladder (in its order): the mean
   /// intramolecular energy of a flexible molecule in the ideal gas depends on the temperature. A driver that

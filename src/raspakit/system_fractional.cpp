@@ -1552,10 +1552,10 @@ void System::reactionLambdaSampleProductionHistograms(std::size_t blockIndex) no
     const double dudlambda = reactionDUdlambda(reaction);
     auto reference = [&](const auto& counts)
     {
-      double logWeight = 0.0;
+      double energy = 0.0;
       for (std::size_t i = 0; i < counts.size(); ++i)
-        if (counts[i]) logWeight += static_cast<double>(counts[i]) * logIsolatedChargeWeightOfRigidComponent(i);
-      return -logWeight / beta;
+        if (counts[i]) energy += static_cast<double>(counts[i]) * isolatedChargeFreeEnergy(i);
+      return energy;
     };
     const double reactants = reference(reaction.reactantStoichiometry);
     const double products = reference(reaction.productStoichiometry);

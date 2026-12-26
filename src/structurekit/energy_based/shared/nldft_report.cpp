@@ -61,6 +61,19 @@ void NLDFTIsotherm::run(const EnergyBackend &backend, const PairInteractions &in
   // keep when it fits; the backend (GPU if present) is asked first, and only a field that comes back without
   // the orientation energies, too large for the device to hold in one piece, is fetched from the CPU instead.
   const bool wantsMolecular = probe.sites.size() > 1 && numberOfOrientations > 1;
+  // Neither route keeps more than this, and there is nothing to go on with then: a guest of several sites has no
+  // spherical model. Said before the field is computed, and computed again on the other route, for nothing.
+  constexpr std::size_t largestOrientationField = 1'000'000'000uz;
+  const std::size_t gridPoints = static_cast<std::size_t>(gridSize.x) * gridSize.y * gridSize.z;
+  if (wantsMolecular && gridPoints > largestOrientationField / numberOfOrientations)
+  {
+    throw std::invalid_argument(std::format(
+        "NLDFT: the energy of probe '{}' in {} orientations on a {} x {} x {} grid is {:.1f} GB, more than the {:.0f} "
+        "GB that are kept in memory; use a coarser grid or fewer orientations\n",
+        probe.name, numberOfOrientations, gridSize.x, gridSize.y, gridSize.z,
+        4.0e-9 * static_cast<double>(gridPoints) * static_cast<double>(numberOfOrientations),
+        4.0e-9 * static_cast<double>(largestOrientationField)));
+  }
   if (backend.wellField)
   {
     this->field = backend.wellField(interactions, framework, probe, gridSize, numberOfOrientations, thermalEnergy,
@@ -75,7 +88,7 @@ void NLDFTIsotherm::run(const EnergyBackend &backend, const PairInteractions &in
   {
     const std::size_t voxels = this->field.energy.size();
     if (!wantsMolecular || this->field.numberOfOrientations != 1 || !this->field.orientationEnergy.empty() ||
-        voxels == 0 || voxels * numberOfOrientations > 1'000'000'000uz)
+        voxels == 0 || voxels > largestOrientationField / numberOfOrientations)
     {
       return;
     }
@@ -149,14 +162,20 @@ void NLDFTIsotherm::run(const EnergyBackend &backend, const PairInteractions &in
       }
       options.attractiveSiteOffsets.push_back(site.offset);
     }
-    if (!options.attractiveSiteOffsets.empty())
+    // Without a dispersing site there is no diameter and no attraction to model the guest with: the functional kept
+    // those of nitrogen, whatever the probe was.
+    if (options.attractiveSiteOffsets.empty())
     {
-      options.dumbbellSiteOffsets = options.attractiveSiteOffsets;
-      options.dumbbellSiteDiameter = options.attractiveSigma;
-      options.hardSphereDiameter = options.attractiveSigma;
-      options.sigma = options.attractiveSigma;
-      options.cutoff = nldftCutoffFactor * options.attractiveSigma;
+      throw std::invalid_argument(std::format(
+          "NLDFT: probe '{}' has no site with a positive Lennard-Jones sigma and epsilon; the molecular functional "
+          "needs one\n",
+          probe.name));
     }
+    options.dumbbellSiteOffsets = options.attractiveSiteOffsets;
+    options.dumbbellSiteDiameter = options.attractiveSigma;
+    options.hardSphereDiameter = options.attractiveSigma;
+    options.sigma = options.attractiveSigma;
+    options.cutoff = nldftCutoffFactor * options.attractiveSigma;
   }
   else
   {
@@ -393,10 +412,6 @@ void NLDFTIsotherm::run(const EnergyBackend &backend, const PairInteractions &in
   {
     std::print(myfile, "# Density: spherical ρ(r). V_ext is the Helmholtz field, clipped at {:.3g} kT.\n",
                options.wellFloorInKT);
-    if (wantsMolecular && !this->molecular)
-    {
-      std::print(myfile, "# WARNING: U(r, ω) did not fit in memory; fell back to spherical ρ on the Helmholtz field\n");
-    }
   }
   std::print(myfile, "#\n");
   std::print(myfile, "# The grand potential is the standard NLDFT functional: fundamental-measure hard spheres\n");

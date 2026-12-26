@@ -1160,7 +1160,11 @@ A direct attempt is possible only at the decoupled bin. Selecting it at
 another bin leaves the state unchanged. Its acceptance probabilities go
 into a separate matrix. By default reconstruction uses the fractional
 path where all its links are measured and falls back to the direct
-estimate where a link is missing.
+estimate where a link is missing. The full data decide this for each
+increment. A jackknife replicate keeps that choice: if the omitted block
+holds the only support of a fractional path, the replicate has a gap
+there instead of the direct estimate, and the error is not available
+until more blocks support the path.
 
 ### Combining both pathways
 

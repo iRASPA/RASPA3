@@ -74,6 +74,15 @@ struct PeriodicUnionFind
     offset[rootB] = between;
     return std::nullopt;
   }
+
+  // Whether 'join' would find out anything: the two are not yet known to be joined by this very way.
+  bool isNew(std::size_t a, std::size_t b, const int3 &crossing)
+  {
+    auto [rootA, toRootA] = find(a);
+    auto [rootB, toRootB] = find(b);
+    return rootA != rootB || toRootA.x + crossing.x != toRootB.x || toRootA.y + crossing.y != toRootB.y ||
+           toRootA.z + crossing.z != toRootB.z;
+  }
 };
 
 
@@ -84,6 +93,7 @@ struct Hop
   std::size_t to;
   int3 crossing;
   float width;
+  bool measured;  // whether `width` is the room along the hop, or still that at its ends
 };
 }  // namespace
 
@@ -186,10 +196,15 @@ BruteForceDiameters BruteForceDiameters::compute(const BruteForceStructure &stru
   // piece being built arrives back at a voxel it already holds by a route that crossed the boundary. The
   // width at which that happens is how wide a sphere can get all the way through the crystal.
   //
-  // The width of a hop is the room at its narrower end. The room along the hop can be less than that, but
-  // by no more than half its length, the clearance changing by no more than the distance moved; so the same
-  // pass run with that subtracted gives a width every sphere is shown to manage, and the two together
-  // bracket the answer.
+  // The width of a hop between face neighbours is the room at its narrower end. The room along the hop can be
+  // less than that, but by no more than half its length, the clearance changing by no more than the distance
+  // moved; so the same pass run with that subtracted gives a width every sphere is shown to manage, and the two
+  // together bracket the answer.
+  //
+  // A diagonal hop passes between voxels it does not visit, and those can be in the wall. Two voxels of one piece
+  // are not joined by just any line between them: across the corner of a wall, or from a shut cage to its own image,
+  // the line runs through an atom, and taken by the room at its ends it made a cage with thin walls run through the
+  // crystal. So a diagonal is as wide as the room along it, and is no hop at all where that is negative.
   std::vector<Hop> hops;
   hops.reserve(voxels.numberOfVoidVoxels * 13);
 
@@ -243,7 +258,8 @@ BruteForceDiameters BruteForceDiameters::compute(const BruteForceStructure &stru
             hops.push_back(Hop{.from = here,
                                .to = there,
                                .crossing = crossing,
-                               .width = std::min(voxels.clearance[here], voxels.clearance[there])});
+                               .width = std::min(voxels.clearance[here], voxels.clearance[there]),
+                               .measured = std::abs(step.x) + std::abs(step.y) + std::abs(step.z) == 1});
           }
         }
       }
@@ -251,7 +267,15 @@ BruteForceDiameters BruteForceDiameters::compute(const BruteForceStructure &stru
   }
   self.numberOfEdges = hops.size();
 
-  std::ranges::sort(hops, [](const Hop &a, const Hop &b) { return a.width > b.width; });
+  // The room along a hop, which is never more than the room at its ends.
+  auto roomAlong = [&](const Hop &hop)
+  {
+    const double3 from = voxels.fractionalCentre(hop.from);
+    const double3 to = voxels.fractionalCentre(hop.to) + double3(static_cast<double>(hop.crossing.x),
+                                                                 static_cast<double>(hop.crossing.y),
+                                                                 static_cast<double>(hop.crossing.z));
+    return structure.segmentClearance(structure.unitCell.cell * from, structure.unitCell.cell * (to - from));
+  };
 
   // The pass. Returns the hop at which the void first runs away through the crystal, the vectors the piece
   // that ran away repeats under, and the pieces as they stand with every hop of that width in.
@@ -264,25 +288,48 @@ BruteForceDiameters BruteForceDiameters::compute(const BruteForceStructure &stru
   // Every piece that closes a loop at that width is a way through as good as any other, but they do not add up:
   // a vector one of them runs away along says nothing about the directions of another. So the repeats are kept
   // piece by piece, and the dimensionality is that of the piece that runs the most ways.
+  //
+  // The room along a diagonal takes a pass over the atoms, and most diagonals join voxels the wider hops have joined
+  // already, for which it does not matter. So it is measured when a diagonal comes up that would join something, and
+  // a diagonal that turns out narrower than its ends goes back among the rest to come up again at its own width.
   struct WayThrough
   {
-    std::size_t closedAt;  // index into hops, or hops.size() when nothing ran away
+    std::optional<Hop> closedBy;  // the hop the void first ran away with, when it did
     std::map<std::size_t, std::vector<int3>> repeatsOfPiece;  // by the root of each piece that ran away
     PeriodicUnionFind pieces;
   };
   auto widestWayThrough = [&]()
   {
-    WayThrough way{hops.size(), {}, PeriodicUnionFind(numberOfVoxels)};
+    WayThrough way{std::nullopt, {}, PeriodicUnionFind(numberOfVoxels)};
     std::vector<std::pair<std::size_t, int3>> found;  // a voxel of the piece, and the vector it repeats under
 
-    for (std::size_t index = 0; index < hops.size(); ++index)
+    auto narrower = [](const Hop &a, const Hop &b) { return a.width < b.width; };
+    std::ranges::make_heap(hops, narrower);
+    while (!hops.empty())
     {
-      const Hop &hop = hops[index];
-      if (way.closedAt < hops.size() && hop.width < hops[way.closedAt].width) break;
+      std::ranges::pop_heap(hops, narrower);
+      Hop hop = hops.back();
+      hops.pop_back();
+      if (way.closedBy.has_value() && hop.width < way.closedBy->width) break;
+
+      if (!hop.measured)
+      {
+        if (!way.pieces.isNew(hop.from, hop.to, hop.crossing)) continue;
+        const double room = roomAlong(hop);
+        if (room < 0.0) continue;
+        hop.measured = true;
+        if (static_cast<float>(room) < hop.width)
+        {
+          hop.width = static_cast<float>(room);
+          hops.push_back(hop);
+          std::ranges::push_heap(hops, narrower);
+          continue;
+        }
+      }
 
       if (std::optional<int3> repeat = way.pieces.join(hop.from, hop.to, hop.crossing); repeat.has_value())
       {
-        if (way.closedAt == hops.size()) way.closedAt = index;
+        if (!way.closedBy.has_value()) way.closedBy = hop;
         found.emplace_back(hop.from, repeat.value());
       }
     }
@@ -305,8 +352,8 @@ BruteForceDiameters BruteForceDiameters::compute(const BruteForceStructure &stru
 
   WayThrough way = widestWayThrough();
 
-  self.percolates = way.closedAt < hops.size();
-  double width = self.percolates ? static_cast<double>(hops[way.closedAt].width) : 0.0;
+  self.percolates = way.closedBy.has_value();
+  double width = self.percolates ? static_cast<double>(way.closedBy->width) : 0.0;
   for (const auto &[root, repeats] : way.repeatsOfPiece)
   {
     self.dimensionality = std::max(self.dimensionality, static_cast<std::size_t>(latticeVectorRank(repeats)));
@@ -336,7 +383,7 @@ BruteForceDiameters BruteForceDiameters::compute(const BruteForceStructure &stru
       if (!way.repeatsOfPiece.contains(pieces.find(voxel).first)) continue;
       onThePath.push_back(voxel);
     }
-    if (onThePath.empty()) onThePath.push_back(hops[way.closedAt].from);
+    if (onThePath.empty()) onThePath.push_back(way.closedBy->from);
 
     auto [position, clearance] = bestOfTheWalksFrom(onThePath, width);
 

@@ -642,7 +642,7 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
               });
     if (systemB.hasBondDipoles())
       EwaldEnergyDifferenceB += systemB.bondDipoleRealDifference(fractionalMoleculeB, oldFractionalMoleculeB);
-    EwaldEnergyDifferenceB += systemB.intraCoulombRescaleDifference(fractionalMoleculeB, oldFractionalMoleculeB);
+    // (the intramolecular Coulomb energies are in 'growData' and 'intraEnergyPlaceholderB')
     if (!systemB.forceField.omitInterInteractions)
       netChargeB += Interactions::scaledNetChargeDifference(fractionalMoleculeB, oldFractionalMoleculeB);
 

@@ -4659,6 +4659,7 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Compon
   archive << c.connectivityTable;
   archive << c.intraMolecularPotentials;
   archive << c.bondDipoles;
+  archive << c.isolatedChargeFreeEnergy;
   archive << c.intra14VanDerWaalsScaling;
   archive << c.intra14ChargeChargeScaling;
   archive << c.fragmentGraph;
@@ -4803,9 +4804,11 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, Component &c
   archive >> c.connectivityTable;
   archive >> c.intraMolecularPotentials;
   c.bondDipoles.clear();
+  c.isolatedChargeFreeEnergy = 0.0;
   if (versionNumber >= 2)
   {
     archive >> c.bondDipoles;
+    archive >> c.isolatedChargeFreeEnergy;
     for (const auto& bond : c.bondDipoles)
       if (!bond.validFor(c.definedAtoms.size())) throw std::runtime_error("Invalid component BondDipoles in restart");
   }

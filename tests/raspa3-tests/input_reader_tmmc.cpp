@@ -228,6 +228,20 @@ TEST(INPUT_READER, framework_file_name_loads_path_and_derives_name_from_stem)
   EXPECT_EQ(reader.systems[0].framework->name, "tobacco-667");
 }
 
+// Without a definition a framework has no potentials to move on: made flexible all the same, its atoms had no
+// real-space interaction with each other, next to an Ewald sum that did count them.
+TEST(INPUT_READER, a_flexible_framework_needs_a_definition)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  nlohmann::json input = readTMMCExample();
+  input["Systems"][0]["FrameworkType"] = "Rigid";
+  EXPECT_EQ(refusalOf(input, "framework_type_rigid", workspace.path()), "");
+  input["Systems"][0]["FrameworkType"] = "Flexible";
+  const std::string refusal = refusalOf(input, "framework_type_flexible", workspace.path());
+  EXPECT_TRUE(refusal.contains("requires a 'FrameworkDefinition'")) << refusal;
+}
+
 TEST(INPUT_READER, rejects_duplicate_component_names)
 {
   TemporaryDirectory workspace = makeTmmcWorkspace();

@@ -110,6 +110,43 @@ TEST(BINARY_RESTART_ROUND_TRIP, co2_spline_reuse_follows_the_restart_device)
   EXPECT_THROW(resume(), std::runtime_error);
 }
 
+// 'MBXUseGPUPME' false in the input of a continuation takes the run to the CPU. What the restart had the device do goes
+// with it: the options that need the device ended the continuation, one after the other.
+TEST(BINARY_RESTART_ROUND_TRIP, a_cpu_continuation_drops_the_device_options_of_the_restart)
+{
+  constexpr bool MBXMCAcceleration::* deviceOptions[] = {
+      &MBXMCAcceleration::gpuAcceptedDimerCache,         &MBXMCAcceleration::gpuLocalRealDispersion,
+      &MBXMCAcceleration::gpuReciprocalDispersion,       &MBXMCAcceleration::gpuCO2Trimers,
+      &MBXMCAcceleration::gpuInductionDeviceConvergence, &MBXMCAcceleration::gpuInductionStreamOverlap,
+      &MBXMCAcceleration::gpuInductionWarmStart,         &MBXMCAcceleration::gpuWaterDampingTable,
+      &MBXMCAcceleration::gpuPrelayoutInfluence,         &MBXMCAcceleration::gpuInductionBlockCache,
+      &MBXMCAcceleration::gpuWaterPairTensorReuse,       &MBXMCAcceleration::gpuCO2PairTensorReuse,
+      &MBXMCAcceleration::gpuFrameworkPairDifference,    &MBXMCAcceleration::gpuCBMCReusePacking,
+      &MBXMCAcceleration::gpuPackedTermResults,          &MBXMCAcceleration::gpuInductionGraph,
+      &MBXMCAcceleration::dimerSkipHostPairRecords,
+  };
+  System input{};
+  System checkpoint{};
+  input.mbx.settings = checkpoint.mbx.settings = "{}";
+  checkpoint.mbx.useGPUPME = true;
+  for (const auto option : deviceOptions) checkpoint.mbx.acceleration.*option = true;
+  checkpoint.mbx.acceleration.localMonomerEnergy = true;
+  input.mbx.acceleration.requested["MBXUseGPUPME"] = false;
+  const auto resume = [&] { MBXRestart(std::span(&input, 1), true).apply(std::span(&checkpoint, 1)); };
+
+  ASSERT_NO_THROW(resume());
+  EXPECT_FALSE(checkpoint.mbx.useGPUPME);
+  for (std::size_t i = 0; i != std::size(deviceOptions); ++i)
+    EXPECT_FALSE(checkpoint.mbx.acceleration.*deviceOptions[i]) << i;
+  // what the CPU does as well stays
+  EXPECT_TRUE(checkpoint.mbx.acceleration.localMonomerEnergy);
+
+  // asked for by the input of the continuation, a device option is refused as in the input of a new run
+  input.mbx.acceleration.requested["MBXGPUAcceptedDimerCache"] = true;
+  input.mbx.acceleration.gpuAcceptedDimerCache = true;
+  EXPECT_THROW(resume(), std::runtime_error);
+}
+
 TEST(BondDipoles, RestartRejectsInvalidDefinitionsAndEndpointMaps)
 {
   const auto ff = ForceField::makeZeoliteForceField(10.0, true, false, true);

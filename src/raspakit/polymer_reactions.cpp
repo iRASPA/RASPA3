@@ -405,6 +405,13 @@ void ReactionScheme::resolve(const std::vector<Component> &components, const For
       {
         throw std::runtime_error(where + "'Capture' names the same atom twice\n");
       }
+      if (rule.captureAtoms[0].reactant == rule.captureAtoms[1].reactant)
+      {
+        throw std::runtime_error(where + "'Capture' names two atoms of one reactant (the distance is the one between "
+                                         "the two reactants)\n");
+      }
+      // the scan reads the capture atom of reactant i from entry i: the atoms can be listed in either order
+      if (rule.captureAtoms[0].reactant != 0) std::swap(rule.captureAtoms[0], rule.captureAtoms[1]);
       if (rule.captureRadius <= 0.0) throw std::runtime_error(where + "'Capture' 'Radius' must be positive\n");
     }
     else
@@ -421,6 +428,12 @@ void ReactionScheme::resolve(const std::vector<Component> &components, const For
     {
       throw std::runtime_error(where + "'InitialEvents' applies to unimolecular reactions only\n");
     }
+    auto listsBond = [](const std::vector<std::array<RoleIndex, 2>> &list, const std::array<RoleIndex, 2> &atoms)
+    {
+      return std::ranges::any_of(list, [&](const std::array<RoleIndex, 2> &bond)
+                                 { return (bond[0] == atoms[0] && bond[1] == atoms[1]) ||
+                                          (bond[0] == atoms[1] && bond[1] == atoms[0]); });
+    };
     rule.bondAtoms.clear();
     for (const std::array<RoleRef, 2> &bond : rule.formBonds)
     {
@@ -435,6 +448,11 @@ void ReactionScheme::resolve(const std::vector<Component> &components, const For
         throw std::runtime_error(std::format("{}'FormBonds' entry [{}, {}] lies within one group (the bonds join the two "
                                              "reactants)\n",
                                              where, bond[0].text(), bond[1].text()));
+      }
+      if (listsBond(rule.bondAtoms, atoms))
+      {
+        throw std::runtime_error(std::format("{}'FormBonds' lists the bond [{}, {}] twice\n", where, bond[0].text(),
+                                             bond[1].text()));
       }
       rule.bondAtoms.push_back(atoms);
     }
@@ -453,9 +471,12 @@ void ReactionScheme::resolve(const std::vector<Component> &components, const For
                                              "topology, within one group, can be broken)\n",
                                              where, bond[0].text(), bond[1].text()));
       }
-      if (std::ranges::any_of(rule.bondAtoms, [&](const std::array<RoleIndex, 2> &formed)
-                              { return (formed[0] == atoms[0] && formed[1] == atoms[1]) ||
-                                       (formed[0] == atoms[1] && formed[1] == atoms[0]); }))
+      if (listsBond(rule.breakAtoms, atoms))
+      {
+        throw std::runtime_error(std::format("{}'BreakBonds' lists the bond [{}, {}] twice\n", where, bond[0].text(),
+                                             bond[1].text()));
+      }
+      if (listsBond(rule.bondAtoms, atoms))
       {
         throw std::runtime_error(std::format("{}'BreakBonds' entry [{}, {}] is also formed by the reaction\n", where,
                                              bond[0].text(), bond[1].text()));

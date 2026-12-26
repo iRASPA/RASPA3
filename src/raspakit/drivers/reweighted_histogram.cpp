@@ -2401,31 +2401,35 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
   }
   // A flexible adsorbate on a temperature ladder is sampled at the activity beta f e^{-L(beta)}, with L the ln of
   // what its insertions divide beta f by ('Component::logInsertionNormalization'): the sample (N, U) has the
-  // weight -N L(beta) next to N ln(beta f), at a replica and at a state point that is reweighted to (there L is
-  // the ln of the intramolecular configuration integral). At the temperature of a replica it is the normalization
-  // of that replica, which holds the weight the replica was run with. Zero where no reference is needed.
-  std::map<double, double> logNormalizationOfBeta;
-  for (std::size_t i = 0; i < reweightingTemperatures.size() && i < reweightingLogNormalization.size(); ++i)
+  // weight -N L(beta) next to N ln(beta f). Zero where no reference is needed.
+  //
+  // The replicas and the state points that are reweighted to have each their own. That of a replica describes how
+  // its samples were made and holds the weight the replica was run with. That of a target is the ln of the
+  // intramolecular configuration integral, so that the target is at the fugacity it is reported at. The two are
+  // the same unless an 'IdealGasRosenbluthWeight' was given that is not the weight of the growth. (One table over
+  // the temperatures held both, with the replica's value at the temperature of a replica: the isotherms, heats
+  // and coexistence points then jumped at those temperatures.)
+  std::vector<double> stateLogNormalization(numberOfReplicas);
+  for (std::size_t stateId = 0; stateId < numberOfReplicas; ++stateId)
   {
-    logNormalizationOfBeta[1.0 / (Units::KB * reweightingTemperatures[i])] = reweightingLogNormalization[i];
-  }
-  for (const System& system : systems)
-  {
-    logNormalizationOfBeta[system.beta] =
+    const System& system = systems[stateId];
+    stateLogNormalization[stateId] =
         system.components[system.tmmcComponent()].logInsertionNormalization.value_or(0.0);
   }
-  auto logNormalizationAt = [&](double beta)
+  auto targetLogNormalizationAt = [&](double beta)
   {
-    // (the nearest key within a rounding: a beta computed again as 1 / (k_B T) need not have the bits of the
-    // one stored, and an exact lookup that misses returned zero without a word)
-    auto it = logNormalizationOfBeta.lower_bound(beta);
-    if (it != logNormalizationOfBeta.begin() &&
-        (it == logNormalizationOfBeta.end() || beta - std::prev(it)->first < it->first - beta))
+    // (within a rounding: a beta computed again as 1 / (k_B T) need not have the bits of the one stored)
+    auto matches = [&](double other) { return std::abs(other - beta) <= 1.0e-12 * std::abs(beta); };
+    for (std::size_t i = 0; i < reweightingTemperatures.size() && i < reweightingLogNormalization.size(); ++i)
     {
-      --it;
+      if (matches(1.0 / (Units::KB * reweightingTemperatures[i]))) return reweightingLogNormalization[i];
     }
-    if (it == logNormalizationOfBeta.end()) return 0.0;
-    return std::abs(it->first - beta) <= 1.0e-12 * std::abs(beta) ? it->second : 0.0;
+    // a temperature that is not in the list of targets has only the value of a replica
+    for (std::size_t stateId = 0; stateId < numberOfReplicas; ++stateId)
+    {
+      if (matches(stateBeta[stateId])) return stateLogNormalization[stateId];
+    }
+    return 0.0;
   };
 
   // At a common temperature beta U cancels from every likelihood ratio.
@@ -2514,7 +2518,7 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
       reducedPotential[binId * numberOfReplicas + stateId] =
           (isothermal ? 0.0 : stateBeta[stateId] * binMeanEnergy[binId]) -
           static_cast<double>(binMoleculeCount[binId]) *
-              (stateLogBetaFugacity[stateId] - logNormalizationAt(stateBeta[stateId]));
+              (stateLogBetaFugacity[stateId] - stateLogNormalization[stateId]);
     }
   }
 
@@ -2876,9 +2880,8 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
       (flexibleHeatComponent && !heatComponent.idealGasEnergy.has_value()) ||
       std::ranges::any_of(reweightingTemperatures, lacksIdealGasEnergyAt);
   auto reweightIsostericHeat = [&](const std::vector<double>& logDensityOfStates, double beta,
-                                   double logBetaFugacity) -> std::optional<double>
+                                   double logActivity) -> std::optional<double>
   {
-    const double logActivity = logBetaFugacity - logNormalizationAt(beta);
     double largest = logZero;
     std::vector<double> logWeights(numberOfBins, logZero);
     for (std::size_t binId = 0; binId < numberOfBins; ++binId)
@@ -2923,10 +2926,10 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
            covariance / varianceOfMolecules;
   };
 
+  // ('logActivity' is ln(beta f) - L, with the L of the replica or of the target the state point belongs to)
   auto reweight = [&](const std::vector<double>& logDensityOfStates, double beta,
-                      double logBetaFugacity) -> std::pair<double, double>
+                      double logActivity) -> std::pair<double, double>
   {
-    const double logActivity = logBetaFugacity - logNormalizationAt(beta);
     double largest = logZero;
     std::vector<double> logWeights(numberOfBins, logZero);
     for (std::size_t binId = 0; binId < numberOfBins; ++binId)
@@ -2997,7 +3000,7 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
     if (previous)
     {
       const auto j = *previous;
-      const auto activity = [&](std::size_t k) { return stateLogBetaFugacity[k] - logNormalizationAt(stateBeta[k]); };
+      const auto activity = [&](std::size_t k) { return stateLogBetaFugacity[k] - stateLogNormalization[k]; };
       freeEnergies[i] = freeEnergies[j] + 0.5 * (meanU[i] + meanU[j]) * (stateBeta[i] - stateBeta[j]) -
                         0.5 * (meanN[i] + meanN[j]) * (activity(i) - activity(j));
     }
@@ -3148,17 +3151,17 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
     }
   }
 
-  // mean and confidence-interval error of the reweighted molecule count at (beta, ln(beta f));
+  // mean and confidence-interval error of the reweighted molecule count at (beta, ln(beta f) - L);
   // the error is the jackknife estimate from the solutions with one block left out
-  auto reweightWithError = [&](double beta, double logBetaFugacity) -> std::tuple<double, double, double>
+  auto reweightWithError = [&](double beta, double logActivity) -> std::tuple<double, double, double>
   {
-    const auto [mean, effectiveSamples] = reweight(logDensityOfStates, beta, logBetaFugacity);
+    const auto [mean, effectiveSamples] = reweight(logDensityOfStates, beta, logActivity);
     std::vector<double> leaveOneOutValues;
     leaveOneOutValues.reserve(numberOfBlocks);
     for (std::size_t block = 0; block < numberOfBlocks; ++block)
     {
       if (!jackknifeIsValid[block]) continue;
-      leaveOneOutValues.push_back(reweight(jackknifeLogDensityOfStates[block], beta, logBetaFugacity).first);
+      leaveOneOutValues.push_back(reweight(jackknifeLogDensityOfStates[block], beta, logActivity).first);
     }
     const double error = jackknifeErrorEstimate(leaveOneOutValues, mean, numberOfFilledBlocks);
     return {mean, error, effectiveSamples};
@@ -3246,7 +3249,8 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
       std::vector<double> loadingErrors;
       for (std::size_t i = 0; i < numberOfTargetPressures; ++i)
       {
-        const auto [pressure, fugacity, logActivity] = targetState(temperature, i);
+        const auto [pressure, fugacity, logBetaFugacity] = targetState(temperature, i);
+        const double logActivity = logBetaFugacity - targetLogNormalizationAt(beta);
         const auto [mean, error, ess] = reweightWithError(beta, logActivity);
         if (!isFiniteValue(mean) || !isFiniteValue(error) || error < 0.0 || !isFiniteValue(ess) || ess < 1.0)
         {
@@ -3334,7 +3338,7 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
       const double directError = toMoleculesPerUnitCell * loadingError.numberOfMolecules[adsorbateId];
 
       const auto [reweightedLoadingSupercell, reweightedErrorSupercell, effectiveSamples] =
-          reweightWithError(stateBeta[stateId], stateLogBetaFugacity[stateId]);
+          reweightWithError(stateBeta[stateId], stateLogBetaFugacity[stateId] - stateLogNormalization[stateId]);
       const double reweightedLoading = toMoleculesPerUnitCell * reweightedLoadingSupercell;
       const double reweightedError = toMoleculesPerUnitCell * reweightedErrorSupercell;
       const double samples = std::accumulate(stateBlockCounts[stateId].begin(), stateBlockCounts[stateId].end(), 0.0);
@@ -3431,9 +3435,9 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
     for (std::size_t pressureIndex = 0; pressureIndex < numberOfTargetPressures; ++pressureIndex)
     {
       const auto [targetPressure, fugacityPa, logBetaFugacity] = targetState(targetTemperature, pressureIndex);
-      const auto [loading, loadingError, effectiveSamples] = reweightWithError(targetBeta, logBetaFugacity);
-      const std::optional<double> isostericHeat =
-          reweightIsostericHeat(logDensityOfStates, targetBeta, logBetaFugacity);
+      const double logActivity = logBetaFugacity - targetLogNormalizationAt(targetBeta);
+      const auto [loading, loadingError, effectiveSamples] = reweightWithError(targetBeta, logActivity);
+      const std::optional<double> isostericHeat = reweightIsostericHeat(logDensityOfStates, targetBeta, logActivity);
       const double loadingPerCell = toMoleculesPerUnitCell * loading;
       const double loadingErrorPerCell = toMoleculesPerUnitCell * loadingError;
 
@@ -3543,10 +3547,10 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
             blockPoints.reserve(isotherm.points.size());
             for (const ReweightedIsothermPoint& point : isotherm.points)
             {
-              const double logBetaFugacity =
-                  std::log(targetBeta * point.fugacity / Units::PressureConversionFactor);
-              const double loading =
-                  reweight(jackknifeLogDensityOfStates[block], targetBeta, logBetaFugacity).first;
+              const double logActivity =
+                  std::log(targetBeta * point.fugacity / Units::PressureConversionFactor) -
+                  targetLogNormalizationAt(targetBeta);
+              const double loading = reweight(jackknifeLogDensityOfStates[block], targetBeta, logActivity).first;
               blockPoints.push_back(
                   SimulatedIsothermPoint{point.pressure, toMoleculesPerUnitCell * loading});
             }
@@ -3690,7 +3694,7 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
     auto moleculeDistribution = [&](const std::vector<double>& logDOS, double beta,
                                     double logBetaFugacity) -> std::vector<double>
     {
-      const double logActivity = logBetaFugacity - logNormalizationAt(beta);
+      const double logActivity = logBetaFugacity - targetLogNormalizationAt(beta);
       std::vector<double> logProbability(maximumMoleculeCount + 1uz, logZero);
       for (std::size_t n = 0; n <= maximumMoleculeCount; ++n)
       {

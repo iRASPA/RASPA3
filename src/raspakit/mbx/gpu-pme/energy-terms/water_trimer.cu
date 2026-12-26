@@ -47,6 +47,7 @@ struct Workspace {
     Buffer<double> snapshots[4];
     bool resident=false;
     int changed=-1, validN[4]{};
+    int centerCount[4]{};  // the waters whose center energies a slot holds, 0 for none
     unsigned long long residentPatches=0, residentBases=0, reclaimed=0;
     size_t previousEnd=0;
     Buffer<int> topology;
@@ -206,18 +207,32 @@ __global__ void total(int n,const double* centers,double* sum){
 extern "C" void* raspa_water_trimer_create(){
     return new(std::nothrow) water_trimer::Workspace;
 }
-extern "C" void raspa_water_trimer_destroy(void* p){delete static_cast<water_trimer::Workspace*>(p);}
+extern "C" void raspa_water_trimer_destroy(void* p){
+    auto* w=static_cast<water_trimer::Workspace*>(p);
+    if(!w)return;
+    // Device memory, pinned pages and the event belong to the device they were made on, which need not be the
+    // current one here.
+    int previous=-1;
+    const bool changed=w->device>=0 && cudaGetDevice(&previous)==cudaSuccess && previous!=w->device;
+    if(changed)cudaSetDevice(w->device);
+    delete w;
+    if(changed)cudaSetDevice(previous);
+}
 extern "C" int raspa_gpu_water_trimer_set_parallel(void* context,int enabled){
     if(!context)return 1;
     auto& w=*static_cast<water_trimer::Workspace*>(context);
     if(enabled && !w.parallel){
         const auto bytes=water_trimer_program::slots*sizeof(double);
         int device=0,available=0;
-        if(cudaGetDevice(&device)!=cudaSuccess||
+        // (the attribute is set for the current device: that has to be the one the workspace is used on)
+        if(cudaGetDevice(&device)!=cudaSuccess||(w.device>=0 && w.device!=device)||
            cudaDeviceGetAttribute(&available,cudaDevAttrMaxSharedMemoryPerBlockOptin,device)!=cudaSuccess||
            available < static_cast<int>(bytes+sizeof(double))||
-           cudaFuncSetAttribute(water_trimer::evaluateParallel,cudaFuncAttributeMaxDynamicSharedMemorySize,bytes)!=cudaSuccess)
+           cudaFuncSetAttribute(water_trimer::evaluateParallel,cudaFuncAttributeMaxDynamicSharedMemorySize,bytes)!=cudaSuccess){
+            // (cleared, for a later launch not to report it as its own)
+            cudaGetLastError();
             return 1;
+        }
     }
     w.parallel=enabled!=0;
     return 0;
@@ -244,6 +259,8 @@ extern "C" int raspa_gpu_water_trimer_state(void* context,int n,const double* xy
     auto& w=*static_cast<Workspace*>(context);
     int now=-1;if(cudaGetDevice(&now)!=cudaSuccess || (w.device>=0 && w.device!=now))return 2;
     w.device=now;
+    // A parent slot without the center energies of these waters gives the sums of another state, or reads past its end.
+    if(parent>=0 && (w.centerCount[parent]!=n || w.centers[parent].capacity<size_t(n)))return 1;
     const cudaStream_t stream=raspa_term_returns::shortRangeStream();
     if(w.lastStream!=stream){
         if(cudaStreamSynchronize(w.lastStream)!=cudaSuccess)return 2;
@@ -256,6 +273,9 @@ extern "C" int raspa_gpu_water_trimer_state(void* context,int n,const double* xy
     // A larger coordinate buffer does not keep its contents. Forget the host mirror first: if a later
     // allocation fails, the next call at the old population must not skip the upload into that buffer.
     if(w.coords.capacity<coordCount)w.mirror.clear();
+    // The target slot is written over below. It holds a state again once everything has run.
+    w.centerCount[target]=0;
+    w.validN[target]=0;
     if(!w.coords.reserve(coordCount,false,stream) || !w.topology.reserve(count,false,stream) ||
        !w.ledger.reserve(size_t(first)+nnew,first!=0,stream) ||
        !w.centers[target].reserve(n,false,stream) || !w.scalar.reserve(1,false,stream))return 2;
@@ -276,7 +296,6 @@ extern "C" int raspa_gpu_water_trimer_state(void* context,int n,const double* xy
     if(w.resident){
         if(!w.snapshots[target].reserve(coordCount,false,stream))return failAsync();
         activeXYZ=w.snapshots[target].p;
-        w.validN[target]=0;
         const bool patch=parent>=0 && w.validN[parent]==n && w.changed>=0 && w.changed<n;
         if(patch && cudaMemcpyAsync(activeXYZ,w.snapshots[parent].p,coordCount*sizeof(double),
                                     cudaMemcpyDeviceToDevice,stream)!=cudaSuccess)return failAsync();
@@ -288,7 +307,6 @@ extern "C" int raspa_gpu_water_trimer_state(void* context,int n,const double* xy
                 return failAsync();
         }else if(cudaMemcpy(activeXYZ+off,xyz+off,bytes,cudaMemcpyHostToDevice)!=cudaSuccess)return 2;
         ++(patch ? w.residentPatches : w.residentBases);
-        w.validN[target]=n;
         w.coordBytes+=bytes;
     }else if(!w.uploadCoordinates(n,xyz,stream))return failAsync();
     if(parent>=0 && size_t(first)<w.previousEnd)w.reclaimed+=w.previousEnd-size_t(first);
@@ -306,7 +324,7 @@ extern "C" int raspa_gpu_water_trimer_state(void* context,int n,const double* xy
         const cudaError_t copyCenters=stream
             ? cudaMemcpyAsync(w.centers[target].p,w.centers[parent].p,n*sizeof(double),cudaMemcpyDeviceToDevice,stream)
             : cudaMemcpy(w.centers[target].p,w.centers[parent].p,n*sizeof(double),cudaMemcpyDeviceToDevice);
-        if(copyCenters!=cudaSuccess)return 2;
+        if(copyCenters!=cudaSuccess)return failAsync();
     }
     const int* keys=w.topology.p;
     Cell cell{};
@@ -327,7 +345,9 @@ extern "C" int raspa_gpu_water_trimer_state(void* context,int n,const double* xy
       if(nrows)sumRows<<<(nrows+63)/64,64,0,stream>>>(nrows,centers,offsets,offsets+nrows+1,w.ledger.p,w.centers[target].p);
       total<<<1,1,0,stream>>>(n,w.centers[target].p,w.scalar.p);
     }
-    if(cudaGetLastError()!=cudaSuccess || raspa_term_returns::read(raspa_term_returns::Trimer,out,w.scalar.p,1)!=cudaSuccess)return 2;
+    if(cudaGetLastError()!=cudaSuccess || raspa_term_returns::read(raspa_term_returns::Trimer,out,w.scalar.p,1)!=cudaSuccess)return failAsync();
+    w.centerCount[target]=n;
+    if(w.resident)w.validN[target]=n;
     ++w.calls;w.terms+=nnew;w.scalarBytes+=sizeof(double);w.indexBytes+=count*sizeof(int);
     return 0;
 }

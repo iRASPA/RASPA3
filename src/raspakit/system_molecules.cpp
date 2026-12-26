@@ -1253,6 +1253,17 @@ double System::logIsolatedChargeWeightOfRigidComponent(std::size_t componentId) 
   return -beta * isolatedChargeCorrectionEnergy(atoms);
 }
 
+double System::isolatedChargeFreeEnergy(std::size_t componentId) const
+{
+  if (usesMBX()) return 0.0;
+  const Component& component = components[componentId];
+  if (component.rigid || component.atoms.size() <= 1uz)
+  {
+    return -logIsolatedChargeWeightOfRigidComponent(componentId) / beta;
+  }
+  return component.isolatedChargeFreeEnergy;
+}
+
 std::vector<Atom> System::equilibratedIdealGasConformation(RandomNumber& random, std::size_t selectedComponent,
                                                           bool singleTrialDirection)
 {

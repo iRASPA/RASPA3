@@ -138,12 +138,18 @@ DEVICE_FUNCTION void polymerPairState(uint state, PRIVATE const float* P, float 
   if (!(rr > 0.0f))
   {
     // two sites on one point (a core and its shell): the excluded pair still has the finite limit of its Ewald
-    // exclusion energy, -C qq 2 alpha / sqrt(pi), which the early return left out; every other state has no
-    // separation to work with and no force along it
-    if (state != 0u && state != 1u && charged && p->fourier != 0u)
+    // exclusion energy, -C qq 2 alpha / sqrt(pi), which the early return left out, and so has a scaled pair whose
+    // Coulomb factor f_c is zero (its bare term is not there; the host books it with the Coulomb energy). Every
+    // other state has no separation to work with and no force along it.
+    const bool excluded = state != 0u && state != 1u;
+    if ((excluded || (state == 1u && P[3] == 0.0f)) && charged && p->fourier != 0u)
     {
       const float prefactor = p->coulombFactor * qq;
-      *uExclusion = -prefactor * p->alpha * (erfOverXMinusLimit(0.0f) + TWO_OVER_SQRT_PI);
+      const float energy = -prefactor * p->alpha * (erfOverXMinusLimit(0.0f) + TWO_OVER_SQRT_PI);
+      if (excluded)
+        *uExclusion = energy;
+      else
+        *uCoulomb = energy;
       *factor -= prefactor * p->alpha * p->alpha * p->alpha * erfExclusionForceFactor(0.0f);
     }
     return;

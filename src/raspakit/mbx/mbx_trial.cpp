@@ -85,7 +85,7 @@ bool MBXVolumeTrial::accept(RandomNumber& random, double firstDraw, double energ
     std::array<std::size_t, 2>& counts = system.mbx.acceptance[std::to_underlying(move)];
     ++counts[0];
     const double secondDraw = random.uniform();
-    accepted = secondDraw < correction;
+    accepted = stageOne.secondDecision(secondDraw < correction);
     if (accepted) ++counts[1];
     probability = std::min(1.0, probability) * std::min(1.0, correction);
     if (probe.probing)

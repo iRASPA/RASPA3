@@ -17,6 +17,7 @@ import energy_probe_energy_grid;
 import energy_shared_probe_energy_grid;
 import energy_shared_molecular_energy_grid;
 import energy_shared_molecular_void_fraction;
+import energy_shared_energy_barrier;
 import units;
 import opencl;
 
@@ -433,4 +434,21 @@ TEST(energy_well_field, a_repulsive_grid_keeps_its_large_excess_chemical_potenti
 
   // -ln((e^-800 + e^-900) / 2) = 800 + ln 2 (to within e^-100)
   EXPECT_NEAR(result.excessChemicalPotential / kT, 800.0 + std::log(2.0), 1.0e-3);
+}
+
+
+// The report divides by k_B T: a temperature that is not above zero gave rates that are not numbers, or that rise with
+// the barrier.
+TEST(energy_barrier, a_temperature_that_is_not_above_zero_is_refused)
+{
+  PairInteractions interactions = probeAndAtom();
+  Crystal framework = threeAtomsOnTheOrigin();
+  const ProbeEnergyGrid grid = ProbeEnergyGridCPU::compute(interactions, framework, "X", gridSize);
+  EnergyBarrier barrier;
+  for (const double temperature : {0.0, -300.0, std::bit_cast<double>(0x7ff8000000000000ull)})
+  {
+    EXPECT_THROW(barrier.run(interactions, framework, grid, temperature), std::invalid_argument);
+  }
+  EXPECT_NO_THROW(barrier.run(interactions, framework, grid, 300.0));
+  std::filesystem::remove(framework.name + ".grid.barrier." + grid.backend + ".txt");
 }

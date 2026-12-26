@@ -22,7 +22,8 @@ import brute_force_voxels;
 //
 //   Df is the widest bottleneck of a path that leaves the cell and comes back to where it started as a
 //   different image of itself, which is what percolation is. Every pair of neighbouring void voxels is an
-//   edge, as wide as the room at its narrower end, and the edges are then added widest first until the piece
+//   edge, as wide as the room at its narrower end (and a diagonal one as the room along it, since it can cut
+//   through a wall that both its ends are clear of), and the edges are then added widest first until the piece
 //   they are in repeats itself under some lattice vector. The width at which that happens is Df/2. This is
 //   limited by the spacing, and both ways: the true bottleneck lies wherever it lies, and a grid line passes
 //   near it but not through it, which makes Df come out small; and the room along an edge can be less than at

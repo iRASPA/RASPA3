@@ -94,7 +94,7 @@ export struct PropertyLambdaProbabilityHistogram
   std::vector<std::vector<std::pair<double, double>>> bookKeepingDUdlambda;
 
   // The energy a finite-cutoff charge method gives the molecule of this lambda path in isolation (its self term
-  // and the completion of its excluded pairs, 'System::isolatedChargeCorrectionEnergy'; zero for the Ewald
+  // and the completion of its excluded pairs, 'System::isolatedChargeFreeEnergy'; zero for the Ewald
   // summation). The path couples it with the charges, so it is in the free energy between the ends and in the
   // integral of dU/dlambda; the ideal-gas molecule the excess chemical potential refers to has it as well. It is
   // taken off both estimates, as the swap moves, the Widom insertions and the enthalpy take it off: left in, an

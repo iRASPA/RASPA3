@@ -31,6 +31,7 @@ import ewald_structure_factor;
 import interactions_framework_molecule;
 import interactions_intermolecular;
 import interactions_ewald;
+import interactions_polarization_operator;
 import mc_moves_move_types;
 import mc_moves_cputime;
 
@@ -163,6 +164,20 @@ bool MC_Moves::volumeTrialBoxFitsCutOffs(const System& system, const SimulationB
   // are not performed in a smaller box: a trial box below that width is refused like one below a cut-off (it was
   // accepted, after which every pair or group swap of the run returned without a trial).
   if (system.largestPairOrGroupDistance() > halfSmallestWidth) return false;
+  // Mutual polarization has no energy for a cell in which a molecule meets its own periodic image, and ends the run on
+  // one: an extended molecule in a box that shrinks reaches it while every cut-off still fits. The molecules are
+  // moved whole, so their present shapes are those of the trial box; an automatic cut-off is the one it will have
+  // there ('ForceField::initializeAutomaticCutOff').
+  if (forceField.computePolarization && forceField.mutualPolarization())
+  {
+    const double cutOff =
+        forceField.cutOffCoulombAutomatic ? std::nextafter(halfSmallestWidth, 0.0) : forceField.cutOffCoulomb;
+    if (Interactions::Polarization::reachesOwnPeriodicImage(forceField, newBox, cutOff, system.spanOfMoleculeAtoms(),
+                                                            system.components))
+    {
+      return false;
+    }
+  }
   return true;
 }
 

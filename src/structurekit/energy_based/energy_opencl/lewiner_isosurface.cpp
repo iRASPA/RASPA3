@@ -794,7 +794,11 @@ std::vector<double3> trianglesOfLewinerIsosurface(std::span<const float> field, 
     throw std::runtime_error(std::format(
         "LewinerIsosurface: the field has {} values, too few for a {} x {} x {} grid\n", field.size(), nx, ny, nz));
   }
-  if (nVoxels == 0) return {};
+  if (nVoxels == 0)
+  {
+    if (gradients != nullptr) gradients->clear();
+    return {};
+  }
 
   // one set of kernels, whose arguments are set call by call: one surface at a time
   static std::mutex oneAtATime;

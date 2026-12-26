@@ -388,9 +388,14 @@ ExactVoidSplit exactVoidSplitByComponents(const PoreAccessibility& accessibility
       split.signDisagreementVolume += std::abs(enclosed);
     }
 
+    // Void, and enclosed, so sealed to the probe the surface was measured with. Under the geometric policy that makes
+    // it a pocket, whatever the network makes of it. Under the network policy the network answers for another, smaller
+    // probe, and where that one gets in the void is reachable: the area and the excluded volume of the same surface
+    // are then the channel's, and so is its volume.
+    if (enclosed > 0.0 && sides[component].side > 0) continue;
+
     if (enclosed > 0.0)
     {
-      // Void, and enclosed, so sealed: a pocket, whatever the network makes of it.
       ++split.numberOfPockets;
       if (answer.proved) ++split.provedPockets;
 

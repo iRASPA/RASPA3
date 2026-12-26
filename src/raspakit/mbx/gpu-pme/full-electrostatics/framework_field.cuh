@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 
 namespace framework_cuda {
 using full_electrostatics::Buffer;
@@ -31,12 +32,17 @@ struct SiteSet {
     int count = 0, mask = 0;
 
     void reserve(int sites, bool save) {
+        // What was kept is overwritten below: it counts again once the caller has queued all of the new.
+        count = 0;
+        // (the index has at least two slots per site, a power of two of them that has to fit the mask)
+        constexpr int maximumSites = 1 << 30;
+        if (sites < 0 || sites > maximumSites) throw std::length_error("too many framework field sites");
         phi.reserve(sites);
         field.reserve(sites);
         if (save) {
             xyz.reserve(sites);
-            unsigned size = 2;
-            while (size < 2u*static_cast<unsigned>(sites)) size *= 2;
+            std::size_t size = 2;
+            while (size < 2*static_cast<std::size_t>(sites)) size *= 2;
             slots.reserve(size);
             mask = static_cast<int>(size - 1);
             checkCuda(cudaMemsetAsync(slots.p, 0xff, size*sizeof(int)), "clear framework site index");
@@ -137,7 +143,8 @@ __global__ void sample(Geometry g, int nhost, const double3* host, const double*
         const double z=((delta.z-n0*g.lattice[2])-n1*g.lattice[5])-n2*g.lattice[8];
         const double r2=x*x+y*y+z*z;
         if (r2 >= g.cutoff2) continue;
-        if (r2 == 0.0) { v=CUDART_NAN; continue; }
+        // A site on an atom of the framework has no potential and no field: neither may look like a number.
+        if (r2 == 0.0) { v=fx=fy=fz=CUDART_NAN; continue; }
         const double r=sqrt(r2), ar=g.alpha*r;
         const auto radial=esp ? co2_esp::radial(r,sqrt(g.cutoff2)) : co2_esp::Radial{};
         const double screened=esp?radial.potential:erfc(ar)/r;

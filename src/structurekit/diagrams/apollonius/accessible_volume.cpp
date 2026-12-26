@@ -20,6 +20,10 @@ void ApolloniusAccessibleVolume::run(const PairInteractions& interactions, const
 {
   std::chrono::steady_clock::time_point time_begin = std::chrono::steady_clock::now();
 
+  // (every member is a result: an object used a second time kept what the second run does not set, the pockets and
+  // the measured division of the first when the second fell back to sampling)
+  *this = ApolloniusAccessibleVolume{};
+
   std::optional<std::size_t> probeType = interactions.findType(probePseudoAtom);
   if (!probeType.has_value())
   {

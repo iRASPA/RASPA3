@@ -26,6 +26,8 @@ import skrotationalchangeofbasis;
 import skspacegroupdatabase;
 import skspacegroup;
 import property_lambda_probability_histogram;
+import archive;
+import reaction;
 
 namespace
 {
@@ -188,4 +190,43 @@ TEST(BUG_REPORT_FIXES, lambda_histogram_reports_no_chemical_potential_without_an
   ASSERT_TRUE(lambda.sampledAtBothEnds());
   EXPECT_NE(lambda.averageTotalChemicalPotential(beta, 0.0).first, 0.0);
   EXPECT_GT(lambda.averageFugacity(beta, 0.0).first, 0.0);
+}
+
+// A restart written by a later version of the histogram is refused as that of every other property is: its version
+// number was read into the object, and the fields that followed were read by the layout of this version.
+TEST(BUG_REPORT_FIXES, lambda_histogram_of_a_later_version_is_refused)
+{
+  const std::filesystem::path path = std::filesystem::temp_directory_path() / "raspa3_lambda_histogram_version.bin";
+  const auto write = [&](std::uint64_t version)
+  {
+    PropertyLambdaProbabilityHistogram histogram(5, 21);
+    histogram.versionNumber = version;
+    std::ofstream stream(path, std::ios::binary);
+    Archive<std::ofstream> archive(stream);
+    archive << histogram;
+  };
+  const auto read = [&]
+  {
+    PropertyLambdaProbabilityHistogram histogram(5, 21);
+    std::ifstream stream(path, std::ios::binary);
+    Archive<std::ifstream> archive(stream);
+    archive >> histogram;
+    return histogram.numberOfSamplePoints;
+  };
+  const std::uint64_t current = PropertyLambdaProbabilityHistogram(5, 21).versionNumber;
+  write(current);
+  EXPECT_EQ(read(), 21uz);
+  write(current + 1);
+  EXPECT_THROW(read(), std::runtime_error);
+  std::filesystem::remove(path);
+}
+
+// (made in memory that is not zero: the identifier was left as it was found)
+TEST(BUG_REPORT_FIXES, a_default_reaction_has_an_identifier)
+{
+  alignas(Reaction) std::array<std::byte, sizeof(Reaction)> storage;
+  storage.fill(std::byte{0xff});
+  Reaction* reaction = new (storage.data()) Reaction();
+  EXPECT_EQ(reaction->id, 0uz);
+  reaction->~Reaction();
 }

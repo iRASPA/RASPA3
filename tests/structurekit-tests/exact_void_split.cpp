@@ -971,3 +971,47 @@ TEST(exact_void_split, by_components_the_channel_radius_is_the_same_in_a_skewed_
     EXPECT_LT(nearest[index], split.pockets[index].channelRadius + 0.15);
   }
 }
+
+
+// A cavity no probe of its own surface can leave, which a smaller one is said to get into. Divided by what the network
+// says of that smaller probe, its wall is a wall of the channel: the area and the excluded volume took it for one,
+// while the void split still wrote it down as a pocket and took its volume from the channel's.
+TEST(exact_void_split, by_components_a_cavity_the_network_reaches_is_no_pocket)
+{
+  const double a = 14.0;
+  const UnitCell box(a, a, a);
+  const double3 centre(0.5 * a, 0.5 * a, 0.5 * a);
+  const PoreAccessibility geometry = cageGeometry(box, cageCentres(centre, 3.0, 32), 1.8);
+  const BoundaryComponents components = boundaryComponents(geometry);
+  std::vector<ComponentVerdict> verdicts = boundaryComponentVerdicts(geometry, components);
+
+  const auto splitBy = [&](SurfaceSidePolicy policy)
+  {
+    const MeasuredPatches patches = exactAccessibleSurfaceAreaByComponent(geometry, components, verdicts, 1,
+                                                                          SurfaceMoments::andCentre, policy);
+    return exactVoidSplitByComponents(geometry, components, verdicts, patches, box.volume);
+  };
+
+  // the network finds the cavity sealed: a pocket by either division
+  const ExactVoidSplit sealed = splitBy(SurfaceSidePolicy::geometric);
+  ASSERT_EQ(sealed.numberOfPockets, 1uz);
+  ASSERT_GT(sealed.inaccessibleVolume, 1.0);
+  const ExactVoidSplit sealedByNetwork = splitBy(SurfaceSidePolicy::network);
+  EXPECT_EQ(sealedByNetwork.numberOfPockets, 1uz);
+  EXPECT_NEAR(sealedByNetwork.inaccessibleVolume, sealed.inaccessibleVolume, 1.0e-9);
+
+  // the smaller probe gets everywhere
+  for (ComponentVerdict& verdict : verdicts)
+  {
+    verdict.decided = true;
+    verdict.accessible = true;
+  }
+  const ExactVoidSplit reached = splitBy(SurfaceSidePolicy::network);
+  EXPECT_EQ(reached.numberOfPockets, 0uz);
+  EXPECT_EQ(reached.inaccessibleVolume, 0.0);
+  EXPECT_NEAR(reached.accessibleVolume, reached.voidVolume, 1.0e-9);
+  EXPECT_NEAR(reached.voidVolume, sealed.voidVolume, 1.0e-9);
+
+  // by the geometry a closed surface is sealed whatever the network says
+  EXPECT_EQ(splitBy(SurfaceSidePolicy::geometric).numberOfPockets, 1uz);
+}

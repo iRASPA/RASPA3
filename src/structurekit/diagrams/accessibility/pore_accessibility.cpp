@@ -144,13 +144,17 @@ PoreAccessibility PoreAccessibility::createFromNetwork(VoronoiNetwork network, M
 
   // The nodes into the same bins, for the containment test. Nodes too narrow for the probe are left out:
   // they carry no pore and so can say nothing about a point that lands in one of them.
+  accessibility.wrappedNodePositions.reserve(accessibility.network.nodes.size());
+  for (const VoronoiNode& node : accessibility.network.nodes)
+  {
+    accessibility.wrappedNodePositions.push_back(unitCell.cell * double3::fract(unitCell.inverseCell * node.position));
+  }
   accessibility.nodeBins.assign(accessibility.bins.size(), {});
   accessibility.nodeBinMaximumClearance.assign(accessibility.bins.size(), 0.0);
   for (std::size_t i = 0; i < accessibility.network.nodes.size(); ++i)
   {
     if (accessibility.channels.nodePoreId[i] < 0) continue;
-    double3 fractional = double3::fract(unitCell.inverseCell * accessibility.network.nodes[i].position);
-    int3 bin = binOfFractional(fractional, gridSize);
+    int3 bin = binOfFractional(unitCell.inverseCell * accessibility.wrappedNodePositions[i], gridSize);
     std::size_t index = static_cast<std::size_t>((bin.z * gridSize.y + bin.y) * gridSize.x + bin.x);
     accessibility.nodeBins[index].push_back(i);
     accessibility.nodeBinMaximumClearance[index] =
@@ -395,7 +399,7 @@ std::optional<std::size_t> PoreAccessibility::containingNode(const double3& poin
           for (std::size_t nodeIndex : nodeBins[index])
           {
             if (accessibleOnly && nodeAccessible[nodeIndex] == 0) continue;
-            double3 delta = network.nodes[nodeIndex].position + imageShift;
+            double3 delta = wrappedNodePositions[nodeIndex] + imageShift;
             double reach = delta.length() - nodeClearance[nodeIndex];
             if (reach < deepest)
             {

@@ -904,6 +904,15 @@ export struct System
   /// charges.
   [[nodiscard]] double logIsolatedChargeWeightOfRigidComponent(std::size_t componentId) const;
 
+  /// The free energy a finite-cutoff charge method gives a molecule of component 'componentId' in isolation when its
+  /// charges are coupled, F(lambda = 1) - F(lambda = 0) of the molecule on its own. A lambda path couples it with
+  /// the charges, and the ideal-gas molecule that an excess chemical potential refers to has it as well: it is what
+  /// is taken off the free energy between the ends of a path and off the integral of dU/dlambda. For a molecule of
+  /// one conformation it is the energy 'isolatedChargeCorrectionEnergy'; for a flexible one it is the average over
+  /// its conformations that the preparation left in 'Component::isolatedChargeFreeEnergy'. Zero with the Ewald
+  /// summation, without charges and with MBX.
+  [[nodiscard]] double isolatedChargeFreeEnergy(std::size_t componentId) const;
+
   /// The intramolecular Coulomb kernel energy of a conformation of component 'componentId' at full coupling minus
   /// its ideal-gas (bare) intramolecular Coulomb energy: the Ewald compensation -C q_A q_B erf(alpha r)/r summed over
   /// the non-excluded pairs inside the cutoff. Zero unless the Fourier part of the Ewald sum is used.

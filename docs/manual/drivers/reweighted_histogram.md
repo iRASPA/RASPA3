@@ -378,6 +378,14 @@ Peng-Robinson equation of state). The fluctuations give the isosteric heat by
 the same formula as in a single simulation, now as a continuous function of
 loading.
 
+For a flexible adsorbate on a temperature ladder, the reweighted results refer
+to the true fugacity at every temperature, whatever `"IdealGasRosenbluthWeight"`
+the replicas were run with. A replica that was given a weight other than that of
+the growth sampled another activity than that of its pressure. The analysis
+accounts for this, so its directly measured loading then differs from the
+reweighted isotherm at the same temperature and pressure. The self-consistency
+check compares each replica with the state it sampled.
+
 **How far can one reweight?** The answer is in the samples. The reweighted
 average is a weighted sum over the pooled samples, and when a few samples
 carry most of the weight the result is unreliable. The *effective sample

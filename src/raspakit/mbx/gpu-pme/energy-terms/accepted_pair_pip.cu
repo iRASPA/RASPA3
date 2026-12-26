@@ -27,6 +27,7 @@ struct Slot
 };
 struct Workspace
 {
+  int device = -1;
   Slot slot[4];
   cudaStream_t side{}, lastStream{};
   cudaEvent_t inputs{}, done{}, h2dDone{};
@@ -36,6 +37,16 @@ struct Workspace
   size_t hostIntCap{};
   bool h2dPending{};
   unsigned long long forks{}, spread{};
+  // The buffers, the streams and the events belong to the device of the first evaluation, and are of no use on another.
+  bool onOwnDevice() {
+    int current = -1;
+    if (cudaGetDevice(&current) != cudaSuccess) {
+      cudaGetLastError();
+      return false;
+    }
+    if (device < 0) device = current;
+    return current == device;
+  }
   void syncStreams() {
     if (lastStream) checkCuda(cudaStreamSynchronize(lastStream),"sync pair PIP stream");
     if (side) checkCuda(cudaStreamSynchronize(side),"sync water dimer side stream");
@@ -426,6 +437,9 @@ __global__ void commitDimerRows(int n, int previous, int removed, int added,
     // Make both partials visible before this block signals completion.
     __threadfence();
     last=atomicInc(finished,n-1)==unsigned(n-1);
+    // And the partials of the other blocks visible to this one before it sums them: the count is relaxed, and the
+    // fence of a block that writes orders nothing for the one that reads.
+    if (last) __threadfence();
   }
   __syncthreads();
   if (last && lane<4)
@@ -439,12 +453,25 @@ __global__ void commitDimerRows(int n, int previous, int removed, int added,
 }  // namespace pp
 extern "C" int raspa_pair_pip_supports_cm590() { return 1; }
 extern "C" void* raspa_pair_pip_create() { return new (std::nothrow) pp::Workspace; }
-extern "C" void raspa_pair_pip_destroy(void* p) { delete static_cast<pp::Workspace*>(p); }
+extern "C" void raspa_pair_pip_destroy(void* p)
+{
+  auto* w = static_cast<pp::Workspace*>(p);
+  if (!w) return;
+  int previous = -1;
+  const bool changed = w->device >= 0 && cudaGetDevice(&previous) == cudaSuccess && previous != w->device;
+  if (changed) cudaSetDevice(w->device);
+  delete w;
+  if (changed) cudaSetDevice(previous);
+}
+// (status of both evaluations when the current device is not that of the workspace; 1 and 2 ask the host to start
+// again from the native energy)
+static constexpr int pairPIPWrongDevice = 3;
 extern "C" int raspa_pair_pip_evaluate(void* opaque, int water, int slot, int base, int n, int prev, int removed,
                                        int added, const double* xyz, const double* box, const double* inv, int npairs,
                                        const int* keys, double* values)
 {
   auto& w = *static_cast<pp::Workspace*>(opaque);
+  if (!w.onOwnDevice()) return pairPIPWrongDevice;
   const cudaStream_t stream = raspa_term_returns::shortRangeStream();
   w.bindStream(stream);
   auto& target = w.slot[slot];
@@ -558,6 +585,7 @@ extern "C" int raspa_pair_pip_evaluate_v2(void* opaque, int water, int slot, int
                                           int* members, double* values, int* newPairs)
 {
   auto& w = *static_cast<pp::Workspace*>(opaque);
+  if (!w.onOwnDevice()) return pairPIPWrongDevice;
   const cudaStream_t baseStream = raspa_term_returns::shortRangeStream();
   w.bindStream(baseStream);
   auto& target = w.slot[slot];

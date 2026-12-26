@@ -157,8 +157,10 @@ DEVICE_FUNCTION float bondTerm(uint type, PRIVATE const float* P, float3 posA, f
                                PRIVATE float3* gB)
 {
   const float3 dr = posA - posB;
-  const float rr = dot(dr, dr);
-  const float r = sqrt(rr);
+  const float r = sqrt(dot(dr, dr));
+  // two atoms on one point: the terms in 1/r^6 and 1/r^12 are held off zero as in the pair kernel (inf - inf is no
+  // number, and one term spoils the sum of its whole work-group); the gradient has no direction there, see below
+  const float rr = type >= 5u && type <= 7u ? fmax(dot(dr, dr), 1.0e-4f) : dot(dr, dr);
   float U = 0.0f;
   float DF = 0.0f;
   float temp, temp2, r1;
@@ -233,9 +235,15 @@ DEVICE_FUNCTION float bendTerm(uint type, PRIVATE const float* P, float3 posA, f
 {
   float3 dr_ab = posA - posB;
   const float r_ab = length(dr_ab);
-  dr_ab /= r_ab;
   float3 dr_cb = posC - posB;
   const float r_cb = length(dr_cb);
+  // an arm of no length has no angle
+  if (!(r_ab > 0.0f) || !(r_cb > 0.0f))
+  {
+    *gA = *gB = *gC = FLOAT3(0.0f, 0.0f, 0.0f);
+    return 0.0f;
+  }
+  dr_ab /= r_ab;
   dr_cb /= r_cb;
   const float cos_theta = clamp(dot(dr_ab, dr_cb), -1.0f, 1.0f);
   // the angle from its sine and cosine, the sine from the cross product: in single precision cos(pi - d) rounds to
@@ -500,8 +508,10 @@ DEVICE_FUNCTION float pairTerm(uint kind, PRIVATE const float* P, float4 posA, f
     // (a pair of no strength has no energy, also on one point, where its divisions were 0 * inf)
     if (rr < P[3] && P[0] != 0.0f)
     {
-      const float invRR = 1.0f / rr;
-      const float r = sqrt(rr);
+      // two sites on one point: held off zero as in the pair kernel, and without a force (0 * inf)
+      const float rrSafe = fmax(rr, 1.0e-4f);
+      const float invRR = 1.0f / rrSafe;
+      const float r = sqrt(rrSafe);
       const float invR = 1.0f / r;
       // P[1] is sigma^2 here (the polymer overlay carries sigma^6)
       const float s = P[1] * invRR;
@@ -519,7 +529,7 @@ DEVICE_FUNCTION float pairTerm(uint kind, PRIVATE const float* P, float4 posA, f
         f = switched.y;
       }
       U = u;
-      DF = f;
+      DF = rr > 0.0f ? f : 0.0f;
     }
   }
   else if (P[1] != 0.0f && p->fourier != 0 && p->useCharge != 0)
@@ -527,13 +537,15 @@ DEVICE_FUNCTION float pairTerm(uint kind, PRIVATE const float* P, float4 posA, f
     const float scaled = p->coulombFactor * posA.w * posB.w * P[0];
     if (scaled != 0.0f)
     {
-      U = scaled / sqrt(rr);
-      DF = -U / rr;
+      U = scaled / fmax(sqrt(rr), 1.0e-10f);
+      DF = rr > 0.0f ? -U / rr : 0.0f;
     }
   }
   else if (p->useCharge != 0 && rr < p->cutOffChargeSquared && posA.w * posB.w != 0.0f)
   {
+    // (held off zero in the divisions, and no force without a direction, as Potentials::intraMolecularCoulomb)
     const float r = sqrt(rr);
+    const float safeR = fmax(r, 1.0e-10f);
     const float x = p->alpha * r;
     const float gaussian = p->twoAlphaOverSqrtPi * exp(-x * x);
     const float prefactor = p->coulombFactor * posA.w * posB.w;
@@ -542,8 +554,8 @@ DEVICE_FUNCTION float pairTerm(uint kind, PRIVATE const float* P, float4 posA, f
       // erf(alpha r)/r -> 2 alpha/sqrt(pi) and its force factor -> finite at r = 0 (a pair on one point); the bare
       // f/r of a pair of zero scaling is no term (not 0/0)
       const float potential = rr > 0.0f ? erf(x) / r : p->alpha * TWO_OVER_SQRT_PI;
-      const float bare = P[0] != 0.0f ? P[0] / r : 0.0f;
-      const float bareFactor = P[0] != 0.0f ? P[0] / (rr * r) : 0.0f;
+      const float bare = P[0] != 0.0f ? P[0] / safeR : 0.0f;
+      const float bareFactor = P[0] != 0.0f && rr > 0.0f ? P[0] / (rr * r) : 0.0f;
       // the exclusion force factor: the series for x <= 0.5, where the closed form cancels and is 0/0 at r = 0
       const float exclusionFactor = x * x <= 0.25f
                                         ? p->alpha * p->alpha * p->alpha * erfExclusionForceFactor(x)
@@ -556,8 +568,8 @@ DEVICE_FUNCTION float pairTerm(uint kind, PRIVATE const float* P, float4 posA, f
       // no Fourier sum counted the pair: the scaled real-space term f C qA qB erfc(alpha r)/r, as the host (a pair
       // of zero scaling has none)
       const float erfcValue = erfc(x);
-      U = prefactor * P[0] * erfcValue / r;
-      DF = -prefactor * P[0] * (gaussian / r + erfcValue / rr) / r;
+      U = prefactor * P[0] * erfcValue / safeR;
+      DF = rr > 0.0f ? -prefactor * P[0] * (gaussian / r + erfcValue / rr) / r : 0.0f;
     }
   }
   *gA = DF * dr;

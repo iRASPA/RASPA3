@@ -448,6 +448,14 @@ void Framework::applyFrameworkDefinition(const ForceField& forceField,
   generateIntraMolecularPotentials(forceField);
 }
 
+void Framework::setRigid(const ForceField& forceField, bool makeRigid)
+{
+  if (rigid == makeRigid) return;
+  rigid = makeRigid;
+  setBondDipoles(bondDipoleDefinitions);
+  generateIntraMolecularPotentials(forceField);
+}
+
 void Framework::updateBondDipoleCell(const SimulationBox& superCell)
 {
   const auto n = numberOfUnitCells;

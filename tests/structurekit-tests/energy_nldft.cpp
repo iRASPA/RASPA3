@@ -7,6 +7,12 @@ import unit_cell;
 import energy_shared_bet_surface_area;
 import energy_shared_linear_probe;
 import energy_shared_nldft;
+import energy_shared_energy_backend;
+import energy_shared_well_field;
+import energy_shared_electrostatic_potential_grid;
+import blocking_spheres;
+import crystal;
+import pair_interactions;
 
 // The classical DFT isotherm on the energy grid: bulk coexistence, the uniform limit, the Henry limit and
 // pore condensation, each on a grid small enough to run in seconds.
@@ -1227,4 +1233,54 @@ TEST(energy_nldft, pressure_window_uses_liquid_reference_only_at_its_temperature
   EXPECT_NO_THROW(nldftApplyHenryPressureWindow(options, nitrogenSaturationPressure, 1000.0, 1.e5));
   nldftApplyHenryPressureWindow(options, nitrogenSaturationPressure, 1000.0, 1.e5, 0.01);
   EXPECT_NEAR(options.xLow, 1.e-7, 1.e-15);
+}
+
+// What the molecular functional cannot be given is refused, and before the work is done where that can be told: a
+// field with every orientation in it that is larger than is kept in memory (it was computed on both routes and the
+// guest then modelled with the constants of nitrogen), and a guest none of whose sites disperses.
+TEST(energy_nldft, a_molecule_the_functional_cannot_be_given_is_refused)
+{
+  PairInteractions interactions{};
+  interactions.numberOfTypes = 1;
+  interactions.names = {"X"};
+  interactions.charges = {0.0};
+  interactions.parameters = {PairParameters{}};  // a site that does not disperse
+  Crystal crystal{};
+  crystal.name = "empty";
+  crystal.unitCell = UnitCell(10.0, 10.0, 10.0);
+  crystal.mass = 100.0;
+  LinearProbe probe{};
+  probe.name = "dumbbell";
+  probe.sites = {{.type = 0, .offset = -0.5, .charge = 0.0, .name = "X"},
+                 {.type = 0, .offset = 0.5, .charge = 0.0, .name = "X"}};
+
+  std::size_t fields = 0;
+  EnergyBackend backend{};
+  backend.name = "test";
+  backend.wellField = [&](const PairInteractions&, const Crystal& framework, const LinearProbe& guest, uint3 size,
+                          std::size_t orientations, double thermalEnergy, std::span<const BlockingSphere>, double,
+                          double, const ElectrostaticPotentialGrid*, double)
+  {
+    ++fields;
+    WellField field{};
+    field.gridSize = size;
+    field.unitCell = framework.unitCell;
+    field.probe = guest;
+    field.thermalEnergy = thermalEnergy;
+    field.numberOfOrientations = orientations;
+    const std::size_t voxels = static_cast<std::size_t>(size.x) * size.y * size.z;
+    // the large grid is to be refused before it comes here: it is never allocated, whatever becomes of that
+    if (voxels * orientations > 1'000'000uz) throw std::logic_error("a field that does not fit was asked for");
+    field.energy.assign(voxels, 0.0f);
+    field.orientationEnergy.assign(voxels * orientations, 0.0f);
+    return field;
+  };
+
+  NLDFTIsotherm isotherm;
+  EXPECT_THROW(isotherm.run(backend, interactions, crystal, probe, uint3(1024, 1024, 1024), 64uz, 77.355),
+               std::invalid_argument);
+  EXPECT_EQ(fields, 0uz);
+  EXPECT_THROW(isotherm.run(backend, interactions, crystal, probe, uint3(4, 4, 4), 8uz, 77.355),
+               std::invalid_argument);
+  EXPECT_EQ(fields, 1uz);
 }

@@ -311,6 +311,62 @@ TEST(DCTST_FREE_ENERGY_CHECKS, programmatic_settings_are_held_to_the_rules_of_th
                std::runtime_error);
 }
 
+// The report of the geometry: the number of cages along the normal is the repeat distance of the box over the lattice
+// distance (the projection of the box widths on an oblique normal is longer than that), and the cage center is in
+// fractions of the unit cell, as 'CageCenter' is given, also with more than one cage in a cell.
+TEST(DCTST_FREE_ENERGY_CHECKS, the_report_counts_the_cages_of_an_oblique_normal_and_the_center_in_the_unit_cell)
+{
+  TemporaryDirectory workspace;
+  ScopedCurrentPath currentPath(workspace.path());
+  DcTSTFreeEnergyParameters parameters;
+  parameters.numberOfBlocks = 5;
+  parameters.randomSeed = 17;
+  auto reported = [](const std::string& label)
+  {
+    for (const auto& entry : std::filesystem::directory_iterator("output"))
+    {
+      std::ifstream file(entry.path());
+      for (std::string line; std::getline(file, line);)
+      {
+        if (!line.starts_with(label)) continue;
+        std::istringstream values(line.substr(label.size()));
+        std::vector<double> numbers;
+        for (double value; values >> value;) numbers.push_back(value);
+        return numbers;
+      }
+    }
+    return std::vector<double>{};
+  };
+
+  {
+    DcTSTFreeEnergySettings settings = makeFreeEnergySettings();
+    settings.barrierNormal = double3(1.0, 1.0, 0.0);
+    settings.latticeDistance = 2.0 * 11.8671 / std::numbers::sqrt2;  // the period of the two cells along (1 1 0)
+    DynamicallyCorrectedTSTFreeEnergy driver(makeCO2System(8), settings, parameters);
+    driver.setup();
+    const std::vector<double> cages = reported("Cages along the normal in the box:");
+    ASSERT_EQ(cages.size(), 1uz);
+    EXPECT_NEAR(cages[0], 1.0, 1e-3);
+  }
+  std::filesystem::remove_all("output");
+  {
+    DcTSTFreeEnergySettings settings = makeFreeEnergySettings();
+    settings.latticeDistance = 0.5 * 11.8671;
+    settings.cagesPerUnitCell = int3(2, 2, 2);
+    settings.cageCenter = double3(0.25, 0.25, 0.75);
+    DynamicallyCorrectedTSTFreeEnergy driver(makeCO2System(8), settings, parameters);
+    driver.setup();
+    const std::vector<double> center = reported("Cage center (unit-cell fractional):");
+    ASSERT_EQ(center.size(), 3uz);
+    EXPECT_NEAR(center[0], 0.25, 1e-3);
+    EXPECT_NEAR(center[1], 0.25, 1e-3);
+    EXPECT_NEAR(center[2], 0.75, 1e-3);
+    const std::vector<double> cages = reported("Cages along the normal in the box:");
+    ASSERT_EQ(cages.size(), 1uz);
+    EXPECT_NEAR(cages[0], 4.0, 1e-3);
+  }
+}
+
 // The plain reaction coordinate is periodic: explicit window centers are points of a circle (the gap across
 // +-lambda/2 counts for the stiffness), and a 'WindowRange' of the whole period is that period, not an interval
 // with a window on both of its ends.

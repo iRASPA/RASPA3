@@ -4,8 +4,10 @@ import std;
 
 import atom;
 import component;
+import connectivity_table;
 import double3;
 import forcefield;
+import intra_molecular_potentials;
 import mc_moves;
 import mc_moves_swap_cfcmc_cbmc;
 import mc_moves_group_swap;
@@ -1060,6 +1062,40 @@ TEST(MC_COMPONENT_MOVES, a_volume_trial_box_smaller_than_the_pair_sphere_is_refu
   // the same box holds a sphere of radius 1.0
   for (Component& component : system.components) component.maximumPairDistance = 1.0;
   EXPECT_TRUE(MC_Moves::volumeTrialBoxFitsCutOffs(system, smallBox));
+}
+
+// Mutual polarization has no energy for a box in which a molecule meets its own periodic image. An extended molecule
+// reaches such a box while every cut-off still fits, and the energy of the trial then ended the run.
+TEST(MC_COMPONENT_MOVES, a_volume_trial_box_in_which_a_molecule_meets_its_image_is_refused)
+{
+  ForceField forceField({{"P", false, 14.0, 0.2, 1.0, 6, false}, {"M", false, 14.0, -0.2, 1.0, 6, false}},
+                        {{50.0, 3.0}, {50.0, 3.0}}, ForceField::MixingRule::Lorentz_Berthelot, 8.0, 8.0, 8.0, false,
+                        false, true);
+  forceField.computePolarization = forceField.useEwaldGuestPolarization = true;
+  forceField.omitInterPolarization = false;
+  forceField.settings.polarization.model = ForceFieldSettings::Polarization::Model::Mutual;
+  forceField.settings.polarization.thole = 0.39;
+
+  ConnectivityTable connectivity(2);
+  connectivity[0, 1] = connectivity[1, 0] = true;
+  const std::vector<Atom> beads{Atom({0.0, 0.0, 0.0}, 0.2, 1.0, 0, 0, 0, false, false),
+                                Atom({9.0, 0.0, 0.0}, -0.2, 1.0, 0, 1, 0, false, false)};
+  const Component rod(forceField, "rod", 425.0, 3796000.0, 0.199, beads, connectivity,
+                      Potentials::IntraMolecularPotentials{}, 5, 21);
+  System system(forceField, SimulationBox(20.0, 20.0, 20.0), false, 300.0, 1e4, 1.0, {}, {rod}, {}, {1}, 5);
+  std::span<Atom> atoms = system.spanOfMoleculeAtoms();
+  atoms[0].position = double3(2.0, 10.0, 10.0);
+  atoms[1].position = double3(11.0, 10.0, 10.0);
+
+  // the image of an end is 9 A less than the box away from the other: 9 A here, and the cut-off is 8 A
+  EXPECT_TRUE(MC_Moves::volumeTrialBoxFitsCutOffs(system, SimulationBox(18.0, 18.0, 18.0)));
+  // 7.5 A, where the cut-off is still below half the box
+  const SimulationBox small(16.5, 16.5, 16.5);
+  EXPECT_FALSE(MC_Moves::volumeTrialBoxFitsCutOffs(system, small));
+
+  // it is the mutual polarization that has no energy there
+  system.forceField.computePolarization = false;
+  EXPECT_TRUE(MC_Moves::volumeTrialBoxFitsCutOffs(system, small));
 }
 
 // The exponential of an acceptance rule is held finite: an exponent beyond the range of a double is an accepted or

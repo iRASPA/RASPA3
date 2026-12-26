@@ -18,6 +18,25 @@ namespace raspa_term_returns { cudaStream_t shortRangeStream() noexcept; }
 
 namespace
 {
+// Device memory, streams and events belong to the device they were made on, which need not be the current one when a
+// workspace goes: makes that device current for as long as this lives.
+struct DeviceScope
+{
+  int previous = -1;
+  bool changed = false;
+  explicit DeviceScope(int device)
+  {
+    changed = device >= 0 && cudaGetDevice(&previous) == cudaSuccess && previous != device;
+    if (changed) cudaSetDevice(device);
+  }
+  ~DeviceScope()
+  {
+    if (changed) cudaSetDevice(previous);
+  }
+  DeviceScope(const DeviceScope&) = delete;
+  DeviceScope& operator=(const DeviceScope&) = delete;
+};
+
 struct Buffers
 {
   int device = -1;
@@ -27,6 +46,7 @@ struct Buffers
   ~Buffers()
   {
     if (calls) std::fprintf(stderr, "MBX_GPU_CO2_TRIMERS calls=%llu trimers=%llu\n", calls, trimers);
+    const DeviceScope scope(device);
     if (xyz) cudaFree(xyz);
     if (energies) cudaFree(energies);
   }
@@ -91,6 +111,7 @@ struct SiteBuffers {
   unsigned long long calls=0,terms=0,bytes=0;
   ~SiteBuffers(){
     if(calls)std::fprintf(stderr,"MBX_GPU_CO2_TRIMER_SITES calls=%llu trimers=%llu coordinate_h2d_bytes=%llu\n",calls,terms,bytes);
+    const DeviceScope scope(device);
     if(xyz)cudaFree(xyz);if(ids)cudaFree(ids);if(energy)cudaFree(energy);
   }
   bool prepare(int n,const double* coords,int count){
@@ -161,6 +182,18 @@ __global__ void evaluateCooperative(const double* xyz,const int* ids,Triclinic c
   }
   if(threadIdx.x==0)E[blockIdx.x]=v[program::output]*sw;
 }
+// Whether the cooperative kernel can be launched on the current device. Where the device does not have the shared
+// memory for it, or will not set it aside, every trimer is evaluated by a thread of its own instead ('evaluateSites').
+// The failure is that of this question alone: its error is cleared, for the next launch not to report it as its own.
+bool allowCooperative(int device){
+  const auto bytes=co2_trimer_program::slots*sizeof(double);
+  int maximum=0;
+  const bool allowed=cudaDeviceGetAttribute(&maximum,cudaDevAttrMaxSharedMemoryPerBlockOptin,device)==cudaSuccess &&
+      maximum>=static_cast<int>(bytes+16) &&
+      cudaFuncSetAttribute(evaluateCooperative,cudaFuncAttributeMaxDynamicSharedMemorySize,bytes)==cudaSuccess;
+  if(!allowed)cudaGetLastError();
+  return allowed;
+}
 }
 extern "C" int raspa_gpu_co2_trimer_sites(int n,const double* coords,int count,const int* keys,
                                           const double* box,const double* inv,double* out){
@@ -169,13 +202,7 @@ extern "C" int raspa_gpu_co2_trimer_sites(int n,const double* coords,int count,c
   if(!w.prepare(n,coords,count)||cudaMemcpy(w.ids,keys,3*std::size_t(count)*sizeof(int),cudaMemcpyHostToDevice)!=cudaSuccess)return 2;
   Triclinic cell;std::copy_n(box,9,cell.box);std::copy_n(inv,9,cell.inv);
   static thread_local int configured=-1;
-  if(configured<0){
-    int maximum=0;if(cudaDeviceGetAttribute(&maximum,cudaDevAttrMaxSharedMemoryPerBlockOptin,w.device)!=cudaSuccess)return 2;
-    const auto bytes=co2_trimer_program::slots*sizeof(double);
-    const bool fits=maximum>=int(bytes+16);
-    if(fits&&cudaFuncSetAttribute(evaluateCooperative,cudaFuncAttributeMaxDynamicSharedMemorySize,bytes)!=cudaSuccess)return 2;
-    configured=fits;
-  }
+  if(configured<0)configured=allowCooperative(w.device);
   if(configured)evaluateCooperative<<<count,128,co2_trimer_program::slots*sizeof(double)>>>(w.xyz,w.ids,cell,w.energy);
   else evaluateSites<<<(std::size_t(count)+31)/32,32>>>(count,w.xyz,w.ids,cell,w.energy);
   if(cudaGetLastError()!=cudaSuccess||cudaMemcpy(out,w.energy,count*sizeof(double),cudaMemcpyDeviceToHost)!=cudaSuccess)return 2;
@@ -260,17 +287,8 @@ struct Workspace {
     hostTopologyCap = cap;
     return true;
   }
-  bool configureCooperative() {
-    if (cooperative >= 0) return true;
-    int maximum = 0;
-    if (cudaDeviceGetAttribute(&maximum, cudaDevAttrMaxSharedMemoryPerBlockOptin, device) != cudaSuccess) return false;
-    const auto bytes = co2_trimer_program::slots * sizeof(double);
-    const bool fits = maximum >= static_cast<int>(bytes + 16);
-    if (fits &&
-        cudaFuncSetAttribute(evaluateCooperative, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes) != cudaSuccess)
-      return false;
-    cooperative = fits ? 1 : 0;
-    return true;
+  void configureCooperative() {
+    if (cooperative < 0) cooperative = allowCooperative(device) ? 1 : 0;
   }
   bool uploadCoordinates(int n, const double* xyz, cudaStream_t stream) {
     const std::size_t count = 9 * std::size_t(n);
@@ -347,7 +365,12 @@ __global__ void total(int n, const double* centers, const double* absCenters, do
 }  // namespace co2_trimer_state
 
 extern "C" void* raspa_co2_trimer_create() { return new (std::nothrow) co2_trimer_state::Workspace; }
-extern "C" void raspa_co2_trimer_destroy(void* p) { delete static_cast<co2_trimer_state::Workspace*>(p); }
+extern "C" void raspa_co2_trimer_destroy(void* p) {
+  auto* w = static_cast<co2_trimer_state::Workspace*>(p);
+  if (!w) return;
+  const DeviceScope scope(w->device);
+  delete w;
+}
 
 // Packed topology: [3*nnew ordered molecule IDs, nrows centers, nrows+1 row offsets, nrefs term IDs].
 // Writes out[0] = total 3B energy and out[1] = sum of absolute 3B term energies.
@@ -368,7 +391,7 @@ extern "C" int raspa_gpu_co2_trimer_state(void* context, int n, const double* xy
       (w.centerCount[parent] != n || w.centers[parent].capacity < std::size_t(n) ||
        w.absCenters[parent].capacity < std::size_t(n)))
     return 1;
-  if (!w.configureCooperative()) return 2;
+  w.configureCooperative();
   const cudaStream_t stream = raspa_term_returns::shortRangeStream();
   if (w.lastStream != stream) {
     if (cudaStreamSynchronize(w.lastStream) != cudaSuccess) return 2;
@@ -381,6 +404,8 @@ extern "C" int raspa_gpu_co2_trimer_state(void* context, int n, const double* xy
   // A larger coordinate buffer does not keep its contents. Forget the host mirror first: if a later
   // allocation fails, the next call at the old population must not skip the upload into that buffer.
   if (w.coords.capacity < coordCount) w.mirror.clear();
+  // The sums of the target slot are written over below: they are those of a state again once all of it has run.
+  w.centerCount[target] = 0;
   if (!w.coords.reserve(coordCount, false, stream) || !w.topology.reserve(count, false, stream) ||
       !w.ledger.reserve(std::size_t(first) + std::size_t(nnew), first != 0, stream) ||
       !w.centers[target].reserve(std::size_t(n), false, stream) ||
