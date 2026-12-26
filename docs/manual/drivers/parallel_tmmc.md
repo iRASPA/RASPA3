@@ -281,6 +281,14 @@ entire fractional chain. Initialization counts are discarded in both methods.
    Setting a stricter link limit than the window limit requires disjoint
    batch agreement. Changes in contributors, window bounds or reference
    weights and crossing failures restart the stability check.
+
+   A rearrangement of the molecules that is slower than the longest batch
+   keeps the batches apart, however long the refinement lasts. After 40,000
+   cycles of refinement the driver therefore starts the test once every link
+   has full cumulative support and the bias has settled: its range of change
+   since the last snapshot is within the limit of the second route. Freezing
+   such a bias changes little, whereas crossings count only under a frozen
+   bias. `refinement.lastCheck.result` is then `settledBias`.
 6. Every final window needs four end-to-end crossings by one walker
    under one frozen bias. The first integer test starts with 10,000
    cycles and retries start with 40,000. For fractional windows the
@@ -299,17 +307,27 @@ entire fractional chain. Initialization counts are discarded in both methods.
    support. If both the largest link residual and the cumulative residual
    range meet the configured drift tolerances, the same test can continue
    to 80,000 cycles. Retries need a crossing to earn an extension.
+
+   A crossing of a dense window can take longer than a whole test. The driver
+   therefore counts the steps of all walkers of a test across every link. If
+   each link was passed in both directions at least as often as the number of
+   crossings that a test needs, the window is slow but not blocked. Under the
+   same conditions for support and residuals, such a test of any window,
+   including a retry, continues to 120,000 cycles and then in steps of
+   120,000 cycles. Beyond 240,000 cycles it needs at least one crossing for
+   every 240,000 cycles. These extensions have the reason `everyLinkPassed`.
+
    Each of the first three crossings earns another
-   20,000 cycles, subject to a 120,000-cycle total limit. The test ends
+   20,000 cycles, up to a total of 120,000 cycles. The test ends
    as soon as the walker passes. Extensions keep
    the bias, last endpoint, crossings and visit histogram intact and
    never extend the overall equilibration limit.
 
-   A partial timeout keeps the refined transition counts and local
-   references. The first new baseline reports `partialCrossingTimeout`
+   A partial timeout, or one after steps in both directions on every link,
+   keeps the refined transition counts and local references. The first new baseline reports `partialCrossingTimeout`
    in `refinement.lastCheck.result`. The next test requires fresh stability
    checks and starts with zero crossings. If a test ends without any
-   crossings and time remains for recovery, the driver reopens the link
+   crossings, some link was not passed in both directions and time remains for recovery, the driver reopens the link
    with the largest adjacent log visit difference (one added to each count).
    When the primary walker crosses that link or attempts it in both
    directions, the next shared update with a bidirectional estimate
@@ -324,7 +342,7 @@ entire fractional chain. Initialization counts are discarded in both methods.
    `windowTravel[].crossingTestExtensions` records each deadline change,
    including the number of crossings and the old and new cycle budgets.
 
-   A test without a crossing and a change of the window bounds both restart
+   Such a blocked test and a change of the window bounds both restart
    the refinement of a window. On a link with a rare transition its counts can
    take hundreds of thousands of cycles to collect again. The driver therefore
    keeps them per link at a reduced weight: in each direction at most half of
@@ -623,6 +641,8 @@ required crossings do not shorten a test.
 `output.tmmc.declinedRebalances` lists the moves that the driver rejected.
 It does not reconsider a rejected move until another test of that window has
 failed, because the estimates fluctuate with every new count.
+It never moves a boundary back to where it was before an earlier timeout.
+The `reason` of a rejected move is `expectedCycles` or `earlierBounds`.
 
 Ceiling growth can redistribute new states across up to six final windows
 regardless of previous cut moves. The driver prices new increments at
@@ -972,6 +992,12 @@ from the anchor to the current ceiling must have support. The same
 declining-tail calculation uses a tighter limit of \f$10^{-6}\f$ on both
 the proposed edge probability and the extrapolated omitted mass.
 The driver leaves at least one crossing-test interval for re-equilibration.
+The first counts of a new wall can put the dense states many orders of
+magnitude too low. With HybridTM they do not overrule earlier checks with
+a stable, well-supported wall until the bias at the present wall is
+stable too: a maximum to which such a check gave a probability above
+\f$10^{-5}\f$ is kept, and one that exceeded the edge limit is not
+returned to.
 For a reversible HybridTM extension the current edge must be below
 \f$10^{-6}\f$, and both the retained edge and extrapolated omitted mass
 must be at most \f$10^{-5}\f$. The previous wall remains the lower limit.
@@ -982,11 +1008,13 @@ toward growth. For integer CBMC each of the last three links also needs
 at least 16 units of accumulated acceptance probability in each direction
 (`minimumTailMass`). If no dense scout has run, the driver runs one before
 growing. A converged mean plus five standard deviations below the wall
-defers that proposal and requires three fresh confirmations. Routine
-growth and contraction stop after 70% of equilibration. The separate
-blocked-link rollback below remains available. A late unsafe wall still
-prevents production. The safety checks record `wallStable`,
-`timeForGrowth` and `reversible`.
+defers that proposal and requires three fresh confirmations. Growth stops
+after 70% of equilibration while any window still has to pass its test.
+Once all of them have passed, only the excess at the wall holds back
+production, and the range can grow until 90% of equilibration. A later
+unsafe wall still prevents production. Contraction and the separate
+blocked-link rollback below remain available. The safety checks record
+`wallStable`, `timeForGrowth` and `reversible`.
 
 Before the first contraction based on transition counts, a separate
 unconstrained saturation scout relaxes a copy of a dense walker. Agreement
@@ -1550,7 +1578,8 @@ The following diagnostics appear under `output.tmmc`.
   `missingForward` and `missingReverse` identify the unsupported directions.
 - Each entry in `windowTravel` includes `failedCrossingTests` with the cycle,
   window bounds, test duration and crossings for each failed fixed-bias
-  test, including failures before window subdivision or a grid update.
+  test, and whether the walkers passed every link in both directions
+  (`everyLinkPassed`), including failures before window subdivision or a grid update.
 
 The checks do not detect a metastable basin missed by every walker.
 Compare independent seeds and inspect the filling region before relying

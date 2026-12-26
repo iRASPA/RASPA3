@@ -454,6 +454,50 @@ TEST(TMMC_SHARED_BIAS, rebalancing_must_save_more_than_a_new_qualification_costs
   }
 }
 
+// Moving a cut back to where it was before a timeout repeats that failure, and resets both windows once more.
+TEST(TMMC_SHARED_BIAS, a_timeout_never_moves_a_cut_back)
+{
+  std::size_t cut = 0;
+  for (const auto* reason : {"none", "ceilingGrowth", "crossingTimeout"})
+  {
+    SCOPED_TRACE(reason);
+    ParallelTMMCParameters p;
+    p.automaticWindows = p.automaticEquilibration = p.adaptiveWalkers = true;
+    p.numberOfWindows = 2;
+    p.numberOfEquilibrationCycles = 1000000;
+    p.requiredWindowCrossings = 4;
+    ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC, 10), {300.0}, p);
+    driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    driver.windowTravelTests.resize(2);
+    driver.systems[0].tmmc.maxMacrostate = 11;
+    driver.systems[1].tmmc.minMacrostate = 9;
+    for (auto& s : driver.systems) s.tmmc.initialize();
+    auto& slow = driver.windowTravelTests[0];
+    auto& fast = driver.windowTravelTests[1];
+    fast.passed = fast.biasHeld = slow.refining = true;
+    fast.crossings = p.requiredWindowCrossings;
+    fast.heldSamples = 400000;
+    slow.heldSamples = 2000000;
+    slow.failedTests = 2;
+    auto& tmmc = driver.outputJson["output"]["tmmc"];
+    if (cut)
+      tmmc["windowRebalances"].push_back({{"cycle", 1}, {"slowWalker", 1}, {"rightWalker", 1}, {"oldCut", cut},
+                                          {"newCut", 11}, {"reason", reason}});
+    const bool returns = std::string_view(reason) == "crossingTimeout";
+    EXPECT_EQ(driver.rebalanceWindows(0, 50000), !returns);
+    if (!cut) cut = driver.systems[0].tmmc.maxMacrostate;
+    ASSERT_LT(cut, 11uz);
+    EXPECT_EQ(driver.systems[0].tmmc.maxMacrostate, returns ? 11uz : cut);
+    EXPECT_EQ(fast.passed, returns);
+    EXPECT_EQ(tmmc.contains("declinedRebalances"), returns);
+    if (!returns) continue;
+    EXPECT_EQ(tmmc["declinedRebalances"].back().at("reason"), "earlierBounds");
+    // It is judged once.
+    EXPECT_FALSE(driver.rebalanceWindows(0, 60000));
+    EXPECT_EQ(tmmc["declinedRebalances"].size(), 1uz);
+  }
+}
+
 // The windows of a move are known to be slow to cross. A first test of a single unit failed before any walker could
 // cross, and sent the window back to exploration.
 TEST(TMMC_SHARED_BIAS, windows_moved_after_a_timeout_start_with_the_budget_of_a_retry)
@@ -849,6 +893,7 @@ TEST(TMMC_SHARED_BIAS, hybrid_ceiling_requires_reliable_tail_and_can_reverse_an_
   test.refining = true;
   // An edge around 1e-7 was too large for the old 1e-8 gate, even
   // though the previous wall and its extrapolated tail are both safe.
+  test.stableIntervals = 1;  // Only a stable bias overrules the checks that led to the growth.
   sample(40000, 53);
   EXPECT_GT(driver.lastCeilingProbability, 1.e-8);
   EXPECT_LT(driver.lastCeilingProbability, 1.e-6);
@@ -923,6 +968,95 @@ TEST(TMMC_SHARED_BIAS, a_settled_ceiling_ignores_a_marginal_edge_probability)
   }
   EXPECT_EQ(driver.maxMacrostate, 24uz);
   EXPECT_GE(cycle, 45000uz);
+}
+
+// A boundary move discards the counts at the wall. The first new ones can put the dense states far too low, and used to
+// cut off states that a settled bias had given a clear probability.
+TEST(TMMC_SHARED_BIAS, first_counts_never_overrule_a_settled_ceiling)
+{
+  struct Case
+  {
+    double edge;
+    bool stable;
+    double support;
+    std::size_t stableNow;
+    std::size_t expected;
+  };
+  for (const auto& c : {Case{7.0e-5, true, 1000.0, 0uz, 22uz}, Case{2.0e-3, true, 1000.0, 0uz, 23uz},
+                        Case{7.0e-5, false, 1000.0, 0uz, 18uz}, Case{7.0e-5, true, 3.0, 0uz, 18uz},
+                        Case{1.0e-7, true, 1000.0, 0uz, 18uz}, Case{7.0e-5, true, 1000.0, 1uz, 18uz}})
+  {
+    SCOPED_TRACE(std::format("edge {} stable {} support {} now {}", c.edge, c.stable, c.support, c.stableNow));
+    ParallelTMMCParameters p;
+    p.automaticWindows = p.automaticEquilibration = true;
+    p.numberOfWindows = 1;
+    p.numberOfEquilibrationCycles = 1000000;
+    ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
+    driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    driver.adaptiveCeiling = driver.ceilingFinalized = driver.denseScoutDone = true;
+    driver.ceilingFloor = 18;
+    driver.ceilingLimit = 28;
+    auto& scout = driver.nitrogenBETFillingCeiling.emplace();
+    scout.meanOccupancy = 5.0;
+    scout.saturationPressure = driver.referencePressure;
+    driver.windowTravelTests.resize(1);
+    driver.walkerJsons.resize(1);
+    driver.resizeCeiling(24, 5000);
+    ASSERT_EQ(driver.maxMacrostate, 24uz);
+    driver.ceilingFloor = 18;
+    driver.outputJson["output"]["tmmc"]["ceilingSafetyChecks"].push_back(
+        {{"cycle", 5000}, {"maximum", 22}, {"pooledEdge", c.edge}, {"tailSupport", c.support}, {"wallReady", true},
+         {"wallStable", c.stable}});
+    driver.windowTravelTests.front().refining = true;
+    driver.windowTravelTests.front().stableIntervals = c.stableNow;
+    for (auto cycle : {10000uz, 15000uz})
+    {
+      EXPECT_EQ(driver.maxMacrostate, 24uz);
+      std::ranges::fill(driver.systems.front().tmmc.cmatrix,
+                        double3(1000, 1000, 100) * static_cast<double>(cycle / 5000uz));
+      driver.refineCeiling(cycle);
+    }
+    EXPECT_EQ(driver.maxMacrostate, c.expected);
+  }
+}
+
+// Late growth resets windows that may not qualify again in time. Once all of them have passed, though, an excess at the
+// edge is all that holds back production. The driver used to wait for the end of the equilibration, and then stopped.
+TEST(TMMC_SHARED_BIAS, a_late_excess_extends_the_range_once_every_window_has_passed)
+{
+  for (const bool passed : {true, false})
+    for (const std::size_t start : {800000uz, 950000uz})
+    {
+      SCOPED_TRACE(std::format("passed {} start {}", passed, start));
+      ParallelTMMCParameters p;
+      p.automaticWindows = p.automaticEquilibration = true;
+      p.numberOfWindows = 1;
+      p.numberOfEquilibrationCycles = 1000000;
+      ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
+      driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+      driver.adaptiveCeiling = driver.ceilingFinalized = driver.denseScoutDone = true;
+      driver.ceilingFloor = 20;
+      driver.ceilingLimit = 28;
+      auto& scout = driver.nitrogenBETFillingCeiling.emplace();
+      scout.meanOccupancy = 5.0;
+      scout.saturationPressure = driver.referencePressure;
+      driver.windowTravelTests.resize(1);
+      driver.walkerJsons.resize(1);
+      auto& test = driver.windowTravelTests.front();
+      test.refining = true;
+      test.stableIntervals = 1;
+      test.passed = test.biasHeld = test.pooledBias = passed;
+      for (auto cycle = start; cycle < start + 15000uz; cycle += 5000uz)
+      {
+        EXPECT_EQ(driver.maxMacrostate, 20uz);
+        std::ranges::fill(driver.systems.front().tmmc.cmatrix,
+                          double3(100, 100, 100) * static_cast<double>(cycle / 1000uz));
+        driver.refineCeiling(cycle);
+        EXPECT_FALSE(driver.equilibrationHasConverged());
+      }
+      // The last tenth of the cycles is too short to qualify the new range.
+      EXPECT_EQ(driver.maxMacrostate, passed && start == 800000uz ? 24uz : 20uz);
+    }
 }
 
 // A dense start can end in a packing a few molecules above the equilibrium loading. Any disagreement used to lock the
@@ -2787,6 +2921,46 @@ TEST(TMMC_HYBRID, retained_counts_protect_their_reference_from_weak_evidence)
   }
 }
 
+// A slow rearrangement of the molecules keeps successive batches apart forever. Once the bias itself no longer changes,
+// the refinement ends after the longest batch. A bias that still changes keeps the window waiting.
+TEST(TMMC_HYBRID, a_settled_bias_is_tested_although_the_batches_disagree)
+{
+  for (const bool settled : {true, false})
+    for (const std::size_t start : {0uz, 20000uz})
+    {
+      SCOPED_TRACE(std::format("settled {} start {}", settled, start));
+      ParallelTMMCParameters p;
+      p.numberOfWindows = 1;
+      p.automaticWindows = p.automaticEquilibration = true;
+      p.numberOfEquilibrationCycles = 1000000;
+      ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC, 18), {300.0}, p);
+      driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+      driver.windowTravelTests.resize(1);
+      driver.walkerJsons.resize(1);
+      auto& test = driver.windowTravelTests.front();
+      test.refining = true;
+      test.refinementStart = test.batchCycle = start;
+      auto& m = driver.systems.front().tmmc;
+      m.minMacrostate = 16;
+      m.initialize();
+      std::size_t tested = 0;
+      for (std::size_t cycle = start + 5000uz; cycle <= start + 70000uz && !tested; cycle += 5000uz)
+      {
+        // One slope is different in every interval. Few of all counts are new, or half of them.
+        const auto turn = (cycle - start) / 5000uz;
+        const double weight = turn == 1uz ? (settled ? 1.0e6 : 100.0) : (settled ? 100.0 : 100.0 * std::pow(2.0, turn));
+        const double rare = weight * std::exp(-2.5 * static_cast<double>(turn - 1uz));
+        for (auto& row : m.cmatrix) row += double3(weight, 2.0 * weight, weight);
+        m.cmatrix[1].z += rare - weight;
+        m.cmatrix[1].y -= rare - weight;
+        driver.updateSharedBias(cycle);
+        if (test.biasHeld) tested = cycle;
+      }
+      EXPECT_EQ(tested, settled ? start + 40000uz : 0uz);
+      if (settled) EXPECT_EQ(driver.walkerJsons[0]["refinement"]["lastCheck"]["result"], "settledBias");
+    }
+}
+
 TEST(TMMC_HYBRID, stationary_cumulative_bias_cannot_hide_a_noisy_fractional_hop)
 {
   ParallelTMMCParameters p;
@@ -3687,6 +3861,213 @@ TEST(TMMC_HYBRID, zero_crossing_extension_requires_consistent_supported_local_sl
   d.updateSharedBias(210002);
   EXPECT_EQ(test.testCycles, 40000uz);
   EXPECT_EQ(d.walkerJsons[0]["crossingTestExtensions"].size(), 1uz);
+}
+
+// Every step of a walker during its test counts for the links that it passes, and for no others.
+TEST(TMMC_HYBRID, a_test_counts_the_steps_across_each_link)
+{
+  WindowTravelTest test;
+  test.step(0, 1, 4);
+  EXPECT_TRUE(test.coverageTrials.empty());  // No test is running.
+  test.startTest(10);
+  test.step(2, 2, 4);
+  test.step(1, 5, 4);  // Outside the window.
+  EXPECT_TRUE(test.coverageTrials.empty());
+  EXPECT_FALSE(test.connected(4, 0));
+  test.step(0, 3, 4);
+  test.step(3, 1, 4);
+  EXPECT_EQ(test.coverageTrials, (std::vector<double>{1, 0, 1, 1, 1, 1, 0, 0}));
+  test.step(3, 4, 4);
+  test.step(4, 0, 4);
+  EXPECT_TRUE(test.connected(4, 1));
+  EXPECT_FALSE(test.connected(4, 2));
+  EXPECT_FALSE(test.connected(5, 1));
+  EXPECT_EQ(test.crossings, 0uz);
+  for (std::size_t i = 0; i < 10uz; ++i) test.endCycle(false, 4, 10);
+  EXPECT_FALSE(test.biasHeld);
+  EXPECT_FALSE(test.connected(4, 1));
+
+  for (const auto swap : {Move::Types::SwapCBMC, Move::Types::SwapCBCFCMC})
+  {
+    SCOPED_TRACE(swap == Move::Types::SwapCBMC ? "integer" : "fractional");
+    ParallelTMMCParameters p;
+    p.numberOfWindows = 1;
+    p.numberOfEquilibrationCycles = 1000000;
+    p.automaticWindows = p.automaticEquilibration = true;
+    ParallelTMMC d(makeSystem(swap), {300.0}, p);
+    d.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    d.windowTravelTests.resize(1);
+    d.walkerJsons.resize(1);
+    d.numberOfStepsPerCycle = 1;
+    auto& system = d.systems.front();
+    auto& m = system.tmmc;
+    m.initialize();
+    auto state = [&]
+    { return m.chainIndex(system.numberOfIntegerMoleculesPerComponent[0], system.components[0].lambdaGC.currentBin); };
+    auto& walker = d.windowTravelTests.front();
+    walker.refining = true;
+    walker.startTest(100000);
+    std::vector<double> expected(2uz * (m.bias.size() - 1uz));
+    double total = 0.0;
+    for (std::size_t cycle = 1; cycle <= 2000uz; ++cycle)
+    {
+      const auto from = state();
+      d.performWalkerCycle(0, d.simulationStage, 0, cycle);
+      const auto to = state();
+      for (auto j = std::min(from, to); j < std::max(from, to); ++j, ++total)
+        ++expected[2uz * j + (to > from ? 0uz : 1uz)];
+    }
+    ASSERT_GT(total, 20.0);
+    EXPECT_EQ(walker.coverageTrials, expected);
+  }
+}
+
+// A crossing of a dense window can take longer than a test. Steps in both directions on every link show that such a
+// window is slow, not blocked. Its test goes on, also in a retry, while the bias agrees and crossings keep coming.
+TEST(TMMC_HYBRID, a_slow_test_that_passed_every_link_goes_on)
+{
+  for (const auto swap : {Move::Types::SwapCBMC, Move::Types::SwapCBCFCMC})
+  {
+    SCOPED_TRACE(swap == Move::Types::SwapCBMC ? "integer" : "fractional");
+    ParallelTMMCParameters p;
+    p.numberOfWindows = 1;
+    p.numberOfEquilibrationCycles = 1000000;
+    p.automaticWindows = p.automaticEquilibration = p.localFugacityRefinement = true;
+    const auto system = makeSystem(swap, 18);
+    ParallelTMMC d(system, {300.0}, p);
+    d.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    d.windowTravelTests.resize(1);
+    d.walkerJsons.resize(1);
+    auto& test = d.windowTravelTests.front();
+    auto& m = d.systems.front().tmmc;
+    m.minMacrostate = 16;
+    m.initialize();
+    test.localMaxUp.assign(m.cmatrix.size(), 1.0);
+    test.localMaxDown.assign(m.cmatrix.size(), 1.0);
+    test.localSquares.assign(m.cmatrix.size(), double3(100, 0, 200));
+    if (m.lambdaChain()) m.lambdaAttempts.assign(m.cmatrix.size(), double3(500, 0, 500));
+    m.localCMatrix.assign(m.cmatrix.size(), double3(100, 200, 200));
+    m.localFugacityRatio.assign(m.cmatrix.size() + 1uz, 2.0);
+    test.failedTests = 2;
+    test.refining = test.pooledBias = test.biasHeld = true;
+    test.testCycles = 40000;
+    test.cycles = test.testCycles - 1uz;
+    const auto links = m.bias.size() - 1uz;
+    test.coverageTrials.assign(2uz * links, 4.0);
+    test.coverageTrials[3] = 3.0;
+    d.updateSharedBias(100000);
+    EXPECT_EQ(test.testCycles, 40000uz);
+    test.step(2, 1, links);
+    // More time does not help when the counts contradict the bias of the test.
+    const auto bias = m.bias;
+    for (auto j = 0uz; j < m.bias.size(); ++j) m.bias[j] = 3.0 * static_cast<double>(j);
+    d.updateSharedBias(100001);
+    EXPECT_EQ(test.testCycles, 40000uz);
+    m.bias = bias;
+    // The steps are part of a restart file.
+    ParallelTMMC restored(system, {300.0}, p);
+    roundTrip(d, restored, "tmmc_connected_test");
+    EXPECT_EQ(restored.windowTravelTests, d.windowTravelTests);
+    for (ParallelTMMC* driver : {&d, &restored})
+    {
+      driver->updateSharedBias(100002);
+      const auto& t = driver->windowTravelTests.front();
+      EXPECT_EQ(t.testCycles, 120000uz);
+      EXPECT_TRUE(t.biasHeld);
+      const auto& extension = driver->walkerJsons[0]["crossingTestExtensions"].back();
+      EXPECT_EQ(extension.at("reason"), "everyLinkPassed");
+      EXPECT_EQ(extension.at("to"), 120000);
+    }
+    test.cycles = 119999;
+    d.updateSharedBias(180002);
+    EXPECT_EQ(test.testCycles, 240000uz);
+    // From here on every 24 units need a crossing.
+    test.cycles = 239999;
+    d.updateSharedBias(300002);
+    EXPECT_EQ(test.testCycles, 240000uz);
+    test.crossings = 1;
+    d.updateSharedBias(300003);
+    EXPECT_EQ(test.testCycles, 360000uz);
+    test.cycles = 359999;
+    d.updateSharedBias(420002);
+    EXPECT_EQ(test.testCycles, 480000uz);
+    test.cycles = 479999;
+    d.updateSharedBias(540002);
+    EXPECT_EQ(test.testCycles, 480000uz);
+    EXPECT_EQ(d.walkerJsons[0]["crossingTestExtensions"].size(), 4uz);
+  }
+}
+
+// The counts of a slow window are as good as those of any other. A failed test sets them aside only if some link was
+// not passed in both directions. The steps of the helpers count too.
+TEST(TMMC_HYBRID, a_failed_test_that_passed_every_link_keeps_its_counts)
+{
+  for (const bool connected : {true, false})
+  {
+    SCOPED_TRACE(connected);
+    ParallelTMMCParameters p;
+    p.automaticWindows = p.automaticEquilibration = p.adaptiveWalkers = p.localFugacityRefinement = true;
+    p.numberOfWindows = p.numberOfThreads = 3;
+    p.numberOfEquilibrationCycles = 1000000;
+    p.requiredWindowCrossings = 4;
+    ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
+    driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    driver.windowTravelTests.resize(3);
+    driver.walkerJsons.resize(3);
+    const std::array low{0uz, 6uz, 13uz}, high{8uz, 15uz, 20uz};
+    for (std::size_t id = 0; id < 3uz; ++id)
+    {
+      auto& s = driver.systems[id].tmmc;
+      s.minMacrostate = low[id];
+      s.maxMacrostate = high[id];
+      s.initialize();
+      s.localCMatrix.assign(s.cmatrix.size(), double3(100, 200, 100));
+      s.localFugacityRatio.assign(s.cmatrix.size() + 1uz, 2.0);
+      driver.windowTravelTests[id].refining = true;
+      if (id) driver.windowTravelTests[id].passed = driver.windowTravelTests[id].biasHeld = true;
+    }
+    auto& test = driver.windowTravelTests[0];
+    auto& m = driver.systems[0].tmmc;
+    const auto links = m.bias.size() - 1uz;
+    test.startTest(10000);
+    driver.scheduleEquilibrationHelpers(100);
+    ASSERT_FALSE(driver.equilibrationHelpers.empty());
+    // The walker stays in the lower half of the window and a helper in the upper half.
+    auto& helper = driver.equilibrationHelpers.front();
+    ASSERT_TRUE(helper.travel.biasHeld);
+    for (std::size_t i = 0; i < 4uz; ++i)
+    {
+      test.step(0, 4, links);
+      test.step(4, 0, links);
+      helper.travel.step(4, links, links);
+      if (connected || i) helper.travel.step(links, 4, links);
+    }
+    EXPECT_FALSE(test.connected(links, 4));
+    driver.collectEquilibrationHelpers();
+    EXPECT_EQ(test.connected(links, 4), connected);
+    EXPECT_TRUE(helper.travel.coverageTrials.empty());
+    const auto counts = m.localCMatrix;
+
+    driver.numberOfStepsPerCycle = 0;
+    test.testCycles = 80000;
+    test.cycles = test.testCycles - 1uz;
+    driver.performWalkerCycle(0, driver.simulationStage, 0, 90000);
+    driver.collectEquilibrationHelpers();
+    EXPECT_FALSE(test.biasHeld);
+    EXPECT_EQ(test.failedTests, 1uz);
+    EXPECT_TRUE(test.coverageTrials.empty());
+    EXPECT_EQ(test.refining, connected);
+    EXPECT_EQ(driver.walkerJsons[0]["failedCrossingTests"].back().at("everyLinkPassed"), connected);
+    EXPECT_EQ(driver.walkerJsons[0].contains("biasRecoveries"), !connected);
+    if (connected)
+    {
+      EXPECT_EQ(m.localCMatrix, counts);
+      EXPECT_EQ(test.batchCycle, 90000uz);
+      EXPECT_FALSE(test.recoveryLink.has_value());
+    }
+    else
+      EXPECT_TRUE(m.localCMatrix.empty());
+  }
 }
 
 TEST(TMMC_SHARED_BIAS, dense_growth_and_timeouts_can_reach_a_distant_donor)

@@ -221,7 +221,9 @@ export struct WindowTravelTest
   // Directional second moments of the same probabilities as the collection rows.
   std::vector<double3> squares{}, localSquares{};
   std::vector<double> savedBias{}, stabilityTotals{};
-  std::vector<double> coverageTrials{};  ///< Last interval denominators while waiting for complete coverage.
+  /// Last interval denominators while waiting for complete coverage. That wait is over during a test. The field then
+  /// holds the steps of the test walkers up and down each link.
+  std::vector<double> coverageTrials{};
   std::size_t stabilityCycle{}, stableIntervals{};
   void resetStability()
   {
@@ -249,6 +251,11 @@ export struct WindowTravelTest
   /// Start a fixed-bias test once the recovery interval has elapsed.
   void startTest(std::size_t firstTestCycles);
   void endCycle(bool targetReached, std::size_t requiredCrossings, std::size_t firstTestCycles);
+  /// Counts a step along the chain during a test, on every link between the two states.
+  void step(std::size_t from, std::size_t to, std::size_t links);
+  /// Whether the walkers of this test together took every link at least \p minimum times in both directions. A window
+  /// without a crossing is slow then, not blocked.
+  bool connected(std::size_t links, std::size_t minimum) const;
   /// Whether the crossings of this test suffice: enough in total, by the walker of the window alone or by at least two
   /// walkers. One helper in a favourable packing does not show that the others can travel.
   bool travelled(std::size_t requiredCrossings) const;
