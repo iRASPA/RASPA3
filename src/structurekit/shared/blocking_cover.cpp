@@ -189,6 +189,8 @@ GridBlockingCover coverPockets(uint3 gridSize, const UnitCell &unitCell,
       double toReachable = distanceToReachable(centre, wanted + halfDiagonal + 2.0 * probeRadius);
       double admissible = toReachable == unreachable ? unreachable : std::max(toReachable - halfDiagonal, 0.0);
       sphere.radius = std::min(wanted, admissible);
+      // (`wanted` and `admissible` end at positions of the probe's centre: the probe's radius takes the one on to the
+      // atoms and keeps the other off the probe in the channel. It is not counted twice, see `cavityBlockingRadius`.)
       sphere.cavityRadius = std::max(sphere.radius, std::min(wanted + probeRadius, admissible - probeRadius));
       sphere.clipped = admissible < wanted;
       sphere.pocket = poreIndex;

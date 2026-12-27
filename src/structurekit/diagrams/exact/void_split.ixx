@@ -87,6 +87,9 @@ export struct PocketGeometry
   // The sphere to block this pocket with: as far as the pocket goes, or as far as it may go without reaching a
   // channel, whichever is the shorter. It is never smaller than `freeRadius`, the nearest wall to the centre
   // being the pocket's own.
+  //
+  // This is a radius among the positions of the probe's centre, for analyses that place that probe. It is NOT the
+  // radius for a simulation, which is `cavityBlockingRadius` (voronoi_blocking_spheres).
   double blockingRadius() const { return std::min(coveringRadius, channelRadius); }
 
   // Whether that sphere holds the whole pocket, so that nothing is left for a second one.

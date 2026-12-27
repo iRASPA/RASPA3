@@ -45,6 +45,11 @@ std::vector<BlockingSphere> bareBlockingSpheres(const ExactVoidSplit& split, dou
 
 double cavityBlockingRadius(const PocketGeometry& pocket, double probeRadius)
 {
+  // The probe's radius is not counted twice here. The framework atoms of the split are already larger by it, so
+  // `coveringRadius` ends where the probe's *centre* does, a probe radius before the atoms. Adding it reaches them.
+  // Without it the sodalite cage of FAU got a sphere of 1.9 Å instead of 3.2 Å, and small or partly coupled (CFCMC)
+  // atoms were put in the shell around it. `channelRadius` ends at a centre in the same way: there it is subtracted,
+  // to keep the whole probe in the channel free. See the header for the reasoning.
   const double holds = pocket.coveringRadius + probeRadius;
   const double clear = pocket.hasChannel() ? pocket.channelRadius - probeRadius : holds;
   return std::max(pocket.blockingRadius(), std::min(holds, clear));

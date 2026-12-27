@@ -118,8 +118,9 @@ std::vector<double4> compute(const Framework &framework, const ForceField &force
   blocking.compute(unitCell, fractionalPositions, radii, probeRadius);
 
   std::vector<double4> pockets;
-  // the whole cavity up to the atoms, not only where the centre of the helium can be: a molecule has smaller atoms
-  // and, in the CFCMC moves, partly coupled ones, which fit around a sphere of the latter
+  // The whole cavity up to the atoms ('cavities'), not only where the centre of the helium can be ('spheres'): a
+  // molecule has smaller atoms and, in the CFCMC moves, partly coupled ones, which fit around a sphere of the latter.
+  // The test 'the_automatic_pockets_are_the_whole_cavities' fails with 'spheres'.
   pockets.reserve(blocking.cavities.size());
   for (const BlockingSphere &sphere : blocking.cavities)
   {

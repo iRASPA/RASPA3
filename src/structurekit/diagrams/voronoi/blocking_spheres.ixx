@@ -38,7 +38,8 @@ export import blocking_spheres;
 // The one case the argument does not reach is a pocket bent far enough round the framework for its centroid to
 // lie in the void beyond it, where both radii are measured from the wrong side of a wall. That is refused
 // rather than capped, and the structure falls back to sampling; it does not arise on the atlas.
-// One sphere per pocket of a measured split: at the pocket's centre, of its blocking radius.
+// One sphere per pocket of a measured split: at the pocket's centre, of its blocking radius. They hold the positions
+// of the probe's centre only. A simulation needs `cavityBlockingSpheres`.
 export std::vector<BlockingSphere> exactBlockingSpheres(const ExactVoidSplit& split);
 
 // The same pockets as balls of the bare structure, which is where the hybrid pore-size routes put them.

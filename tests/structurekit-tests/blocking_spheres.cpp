@@ -99,6 +99,13 @@ struct Blocked
   double depthInChannel{-std::numeric_limits<double>::max()};
 };
 
+double largestRadius(const std::vector<BlockingSphere>& spheres)
+{
+  double radius = 0.0;
+  for (const BlockingSphere& sphere : spheres) radius = std::max(radius, sphere.radius);
+  return radius;
+}
+
 Blocked blockedBy(const Lattice& lattice, const std::vector<BlockingSphere>& spheres)
 {
   RandomNumber random(3uz);
@@ -161,8 +168,10 @@ TEST(blocking_spheres, a_simulation_blocks_the_whole_cavity_and_nothing_of_the_c
   const PoreAccessibility accessibility =
       PoreAccessibility::create(lattice.box, lattice.fractionalPositions, lattice.radii, probe);
   const std::size_t samples = 100000;
-  const std::vector<BlockingSphere> sampled =
-      cavityBlockingSpheres(accessibility, samples, probe, computeBlockingSpheres(accessibility, samples));
+  const std::vector<BlockingSphere> centres = computeBlockingSpheres(accessibility, samples);
+  const std::vector<BlockingSphere> sampled = cavityBlockingSpheres(accessibility, samples, probe, centres);
+  // (the allowance for the distance between the samples can cover the cage without the probe's radius)
+  EXPECT_NEAR(largestRadius(sampled), largestRadius(centres) + probe, 0.2 * probe);
   EXPECT_GT(blockedBy(lattice, sampled).shareOfCage, 0.99);
   EXPECT_LE(blockedBy(lattice, sampled).depthInChannel, 1.0e-9);
 }
@@ -182,10 +191,16 @@ TEST(blocking_spheres, the_sampled_void_blocks_the_whole_cavity_and_nothing_of_t
   }
 
   MC_BlockingPockets pockets;
-  pockets.run(structure, SampledRoadmap::build(structure, samplingBackendCPU(), 20000, 50));
+  pockets.run(structure, SampledRoadmap::build(structure, samplingBackendCPU(), 160000, 50));
   for (const char* extension : {".block", ".mc.block.cpu.txt"}) std::filesystem::remove(structure.name + extension);
 
   ASSERT_FALSE(pockets.spheres.empty());
+  // The probe's radius comes on top of the allowance for the distance between the samples, which would hide that it is
+  // missing. (The farthest sample falls a little short of the end of the pocket.)
+  VoronoiBlockingSpheres measured;
+  measured.compute(lattice.box, lattice.fractionalPositions, lattice.radii, probe);
+  ASSERT_EQ(measured.spheres.size(), 1uz);
+  EXPECT_GT(largestRadius(pockets.spheres), measured.spheres[0].radius + pockets.resolution + 0.3 * probe);
   EXPECT_GT(blockedBy(lattice, pockets.spheres).shareOfCage, 0.98);
   EXPECT_LE(blockedBy(lattice, pockets.spheres).depthInChannel, 1.0e-9);
 }

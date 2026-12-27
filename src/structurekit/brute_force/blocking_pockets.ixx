@@ -22,6 +22,7 @@ export struct BruteForcePocket
   double channelRadius{std::numeric_limits<double>::max()};  // Å, in to the nearest voxel of a channel
 
   bool hasChannel() const { return channelRadius < 0.5 * std::numeric_limits<double>::max(); }
+  // (among the positions of the probe's centre: not the radius for a simulation, see 'cavityBlockingRadius')
   double blockingRadius() const { return std::min(coveringRadius, channelRadius); }
   bool coversPocket() const { return coveringRadius <= channelRadius; }
 };
