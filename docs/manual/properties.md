@@ -377,7 +377,8 @@ into derived properties:
   isotherm over the pressure range selected by the Rouquerol consistency
   criteria, which gives the monolayer capacity \f$n_m\f$ and the constant
   \f$C\f$; the area is \f$n_m\f$ times the cross-section of the adsorbate
-  molecule.
+  molecule. Often several pressure ranges meet the criteria: the output gives
+  the lowest, highest and mean area over all of them.
 
 The [NLDFT driver](\ref driver_nldft) reports an isotherm and a BET area from
 density functional theory.

@@ -8120,7 +8120,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
         for (std::size_t branchIndex = 0; branchIndex < branches.size(); ++branchIndex)
         {
           const auto& [branchName, branchPoints] = branches[branchIndex];
-          const BETSurfaceArea bet =
+          BETSurfaceArea bet =
               fitNitrogenBET(pointsFromBranch(*branchPoints), unitCellMass, unitCellVolume, probe,
                              supportsNitrogenTPlot(frontComponent, temperature));
           if (localFugacity && branchIndex == 0uz && bet.monolayerPressureConsistent)
@@ -8182,6 +8182,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
             finiteLayerAreaValues.reserve(availableBlocks);
             finiteLayerMonolayerValues.reserve(availableBlocks);
             finiteLayerCValues.reserve(availableBlocks);
+            std::vector<std::vector<SimulatedIsothermPoint>> blockIsotherms;
 
             for (std::size_t block = 0; block < availableBlocks; ++block)
             {
@@ -8236,7 +8237,11 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
                   finiteLayerBlockCConstants.push_back(blockFit.cConstant);
                 }
               }
+              blockIsotherms.push_back(std::move(blockPoints));
             }
+            if (bet.validWindows)
+              bet.validWindows->meanCapacityError = validWindowsMeanError(bet, blockIsotherms, unitCellMass,
+                                                                          unitCellVolume, probe, availableBlocks);
 
             if (betBlocksUsed >= 3uz)
             {

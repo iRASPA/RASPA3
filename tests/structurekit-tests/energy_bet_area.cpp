@@ -1027,6 +1027,87 @@ TEST(energy_bet_area, sampled_window_takes_the_most_precise_of_equally_straight_
   }
 }
 
+// The same two lines. Which of them the fit takes turns on the noise, but not which windows are valid.
+TEST(energy_bet_area, the_valid_windows_contain_the_area_on_either_side_of_a_jump_of_the_fit)
+{
+  std::vector<double> fitted, means;
+  for (const double error : {5.e-4, 8.e-4})
+  {
+    std::vector<IsothermPoint> points;
+    const auto addLine = [&](double low, double upper, int count, double capacity, double c, double noise)
+    {
+      for (int i = 0; i < count; ++i)
+      {
+        const double x = low * std::pow(upper / low, static_cast<double>(i) / (count - 1));
+        const double n = capacity * c * x / ((1.0 - x) * (1.0 + (c - 1.0) * x));
+        points.push_back({x, n * (1.0 + (i % 2 ? noise : -noise))});
+      }
+    };
+    addLine(5.e-5, 5.e-3, 40, 8.0, 125000.0, error);
+    addLine(0.0235, 0.05, 12, 8.4, 1650.0, 1.2e-4);
+    const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
+    ASSERT_TRUE(fit.validWindows);
+    const auto &valid = *fit.validWindows;
+    EXPECT_LE(valid.lowestCapacity, 8.0 + 1.e-3);
+    EXPECT_GE(valid.highestCapacity, 8.4 - 1.e-3);
+    EXPECT_LE(valid.lowestCapacity, fit.monolayerCapacity);
+    EXPECT_GE(valid.highestCapacity, fit.monolayerCapacity);
+    EXPECT_NEAR(fit.gravimetricAreaOf(fit.monolayerCapacity), fit.gravimetricArea, 1.e-9 * fit.gravimetricArea);
+    fitted.push_back(fit.monolayerCapacity);
+    means.push_back(valid.meanCapacity);
+  }
+  EXPECT_GT(fitted[1] - fitted[0], 0.35);
+  EXPECT_NEAR(means[0], means[1], 0.01);
+}
+
+// On an exact BET isotherm the choice is free. On two kinds of sites it is not, and then a densely tabulated part of
+// the isotherm may not dominate the spread or its mean. The mean of all windows with equal weights moves by 0.13 of
+// the spread here. (What remains is from the lines themselves, which are fitted to more points in the dense part.)
+TEST(energy_bet_area, the_spread_of_the_valid_windows_belongs_to_the_isotherm_and_not_to_its_grid)
+{
+  const auto tabulate = [](bool dense, double second)
+  {
+    std::vector<IsothermPoint> points;
+    for (int i = 0; i <= 600; ++i)
+    {
+      const double x = 1.e-4 * std::pow(3000.0, i / 600.0);
+      if (i % 5 && !(dense && x > 0.02)) continue;
+      points.push_back({x, 10.0 * finiteLayerBETOccupancy(x, 200.0, 0.0) +
+                               second * finiteLayerBETOccupancy(x, 5.0, 0.0)});
+    }
+    return BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
+  };
+  const auto exact = tabulate(false, 0.0);
+  ASSERT_TRUE(exact.validWindows);
+  EXPECT_GT(exact.validWindows->count, 10uz);
+  EXPECT_NEAR(exact.validWindows->lowestCapacity, 10.0, 1.e-8);
+  EXPECT_NEAR(exact.validWindows->highestCapacity, 10.0, 1.e-8);
+  EXPECT_NEAR(exact.validWindows->meanCapacity, 10.0, 1.e-8);
+
+  const auto coarse = tabulate(false, 3.0), dense = tabulate(true, 3.0);
+  ASSERT_TRUE(coarse.validWindows && dense.validWindows);
+  const auto &a = *coarse.validWindows;
+  const auto &b = *dense.validWindows;
+  EXPECT_GT(b.count, 5 * a.count);
+  const double spread = a.highestCapacity - a.lowestCapacity;
+  EXPECT_GT(spread, 0.02 * a.meanCapacity);
+  EXPECT_NEAR(a.lowestCapacity, b.lowestCapacity, 0.15 * spread);
+  EXPECT_NEAR(a.highestCapacity, b.highestCapacity, 0.15 * spread);
+  EXPECT_NEAR(a.meanCapacity, b.meanCapacity, 0.08 * spread);
+}
+
+TEST(energy_bet_area, only_a_valid_search_reports_other_windows)
+{
+  // The pressures of 'a_cumulative_bet_drop_cannot_reenter_through_the_sparse_fallback'
+  std::vector<IsothermPoint> points;
+  for (const auto [x, y] : {std::pair{0.02, 0.0015}, {0.05, 0.0032}, {0.10, 0.006}, {0.15, 0.0056}, {0.20, 0.0052}})
+    points.push_back({x, x / ((1.0 - x) * y)});
+  const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, 14.2, 47.5);
+  EXPECT_FALSE(fit.monolayerPressureConsistent);
+  EXPECT_FALSE(fit.validWindows);
+  EXPECT_FALSE(BETSurfaceArea::fromIsothermFixedWindow(points, 100.0, 1000.0, 0.02, 0.20, 14.2, 47.5).validWindows);
+}
+
 // ERS geometry. A ratio of 1.78 at the penultimate point becomes 1.845
 // at the last one. A small change in the highest ordinate must not clip it.
 TEST(energy_bet_area, a_flat_peak_admits_the_next_pressure_until_a_real_drop)

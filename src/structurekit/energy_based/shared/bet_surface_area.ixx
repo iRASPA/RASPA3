@@ -210,6 +210,29 @@ export struct BETSurfaceArea
   };
   std::optional<PostWindow> postWindow;
 
+  // The windows of a sampled isotherm that all meet the criteria of a "Valid" fit. The criteria leave open which of
+  // them is the right one, and the area depends on that choice. A small change of the isotherm can move the fit from
+  // one to another, in argon isotherms by up to 5% of the area. More sampling does not reduce this spread, and an
+  // error estimate within one fixed window does not contain it.
+  struct ValidWindows
+  {
+    std::size_t count{};
+    // The monolayer capacity n_m over these windows [molecules / unit cell]. The mean gives every window the weight of
+    // its two pressures in ln x, so that a densely tabulated part of the isotherm does not dominate it.
+    double lowestCapacity{};
+    double highestCapacity{};
+    double meanCapacity{};
+    // The sampling error of the mean, for a caller that can estimate it. The distance from the lowest to the highest
+    // is not an error of the mean: it stays the same however well the isotherm is known.
+    std::optional<double> meanCapacityError;
+  };
+  std::optional<ValidWindows> validWindows;
+  // The area [m²/g] that belongs to a capacity, with the cross-section and mass of this fit.
+  double gravimetricAreaOf(double capacity) const
+  {
+    return monolayerCapacity > 0.0 ? gravimetricArea * (capacity / monolayerCapacity) : 0.0;
+  }
+
   // Classify the pooled window search. Fixed-window refits only estimate uncertainty.
   std::string_view betStatus() const
   {

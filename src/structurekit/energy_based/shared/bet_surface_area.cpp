@@ -377,25 +377,34 @@ struct MonolayerPressure
 constexpr double minimumBETOrdinateFraction = 0.90;
 constexpr double sampledFallTolerance = 1.0e-2;
 
-WindowFit sampledWindow(std::span<const IsothermPoint> points, std::size_t count, double saturationLoading)
+// What a window of a sampled isotherm has to have to be a BET line.
+constexpr double minimumRSquared = 0.99;
+constexpr std::size_t minimumPoints = 5;
+constexpr double minimumRatio = 1.8;
+constexpr double monolayerPressureTolerance = 0.2;
+
+// A nearly level maximum can move by a sample under very small changes
+// in loading. Permit a contiguous extension past the peak, stopping at
+// the first real fall. Never cross a valley to a later filling step.
+std::span<const IsothermPoint> risingWithPlateau(std::span<const IsothermPoint> points, std::size_t count)
 {
-  constexpr double minimumRSquared = 0.99;
-  constexpr double roundoff = 1.e-12;
-  // A nearly level maximum can move by a sample under very small changes
-  // in loading. Permit a contiguous extension past the peak, stopping at
-  // the first real fall. Never cross a valley to a later filling step.
   if (count == 0) return {};
-  const double peakPressure = points[count - 1].relativePressure;
   const double threshold = (1.0 - sampledFallTolerance) * ordinate(points[count - 1]);
   while (count < points.size() && points[count].relativePressure <= 0.30 && ordinate(points[count]) >= threshold)
     ++count;
-  const auto rising = points.first(count);
+  return points.first(count);
+}
+
+WindowFit sampledWindow(std::span<const IsothermPoint> points, std::size_t count, double saturationLoading)
+{
+  constexpr double roundoff = 1.e-12;
+  if (count == 0) return {};
+  const double peakPressure = points[count - 1].relativePressure;
+  const auto rising = risingWithPlateau(points, count);
   // A fallback line may reach its monolayer outside the search region.
   const MonolayerPressure monolayer(points);
   // Each pair of endpoints costs one update to the regression and the largest
   // n(1-x) so far. A fall from that maximum also invalidates all longer prefixes.
-  constexpr std::size_t minimumPoints = 5;
-  constexpr double minimumRatio = 1.8;
   WindowFit chosen{};
   bool selectedCrossing = false;
   std::size_t selectedCount = 0;
@@ -462,7 +471,8 @@ WindowFit sampledWindow(std::span<const IsothermPoint> points, std::size_t count
       if (!observed && selectedCrossing) continue;
       const double predicted = 1.0 / (1.0 + std::sqrt(1.0 + fit.slope / fit.intercept));
       const double error = observed ? std::fabs(predicted - *observed) / *observed : 0.0;
-      const bool allFour = eligible && observed && low <= *observed && *observed <= high && error <= 0.2;
+      const bool allFour = eligible && observed && low <= *observed && *observed <= high &&
+                           error <= monolayerPressureTolerance;
       if (chosen.consistent && !allFour) continue;
       if (allFour)
       {
@@ -511,6 +521,71 @@ WindowFit sampledWindow(std::span<const IsothermPoint> points, std::size_t count
       }
   }
   return chosen;
+}
+
+// All windows with the properties that 'sampledWindow' asks of a consistent one. It takes the least extension past the
+// peak and then the most precise of the straightest lines. That gives one number, but neither rule says that the
+// others are wrong: which window ends up first can turn on a single pressure at a flat maximum, or on the last digits
+// of R². Hence all of them count here, and with equal rights.
+std::optional<BETSurfaceArea::ValidWindows> findValidWindows(std::span<const IsothermPoint> points, std::size_t count,
+                                                             double saturationLoading)
+{
+  const auto rising = risingWithPlateau(points, count);
+  const MonolayerPressure monolayer(points);
+  // The width in ln x that a pressure stands for, half of the way to either neighbour. Repeated pressures share it.
+  std::vector<double> width(rising.size());
+  for (std::size_t i = 0; i < rising.size(); ++i)
+  {
+    const double low = rising[i == 0 ? i : i - 1].relativePressure;
+    const double high = rising[std::min(i + 1, rising.size() - 1)].relativePressure;
+    width[i] = low > 0.0 && high > low ? 0.5 * std::log(high / low) : 0.0;
+  }
+
+  BETSurfaceArea::ValidWindows result{};
+  double sum = 0.0, weights = 0.0;
+  for (std::size_t first = 0; first < rising.size(); ++first)
+  {
+    const double low = rising[first].relativePressure;
+    if (!(low > 0.0) || (first && low == rising[first - 1].relativePressure)) continue;
+    LineSums sums;
+    double highest = 0.0, highestY = 0.0;
+    double minLoading = rising[first].moleculesPerCell, maxLoading = minLoading;
+    std::size_t distinct = 0;
+    for (std::size_t last = first; last < rising.size(); ++last)
+    {
+      const double high = rising[last].relativePressure;
+      const double rise = ordinate(rising[last]);
+      if (!(rise > 0.0) || !isBoundedValue(rise) || rise < highest * (1.0 - sampledFallTolerance)) break;
+      highest = std::max(highest, rise);
+      minLoading = std::min(minLoading, rising[last].moleculesPerCell);
+      maxLoading = std::max(maxLoading, rising[last].moleculesPerCell);
+      const double y = high / rise;
+      if (!isBoundedValue(y) || y < minimumBETOrdinateFraction * highestY) break;
+      highestY = std::max(highestY, y);
+      sums.add(high, y);
+      if (last + 1 < rising.size() && high == rising[last + 1].relativePressure) continue;
+      if (++distinct < minimumPoints || high < minimumRatio * low) continue;
+
+      const LinearFit fit = sums.line();
+      if (!physicalLine(fit, saturationLoading) || fit.rSquared < minimumRSquared) continue;
+      const double capacity = 1.0 / (fit.slope + fit.intercept);
+      if (capacity < minLoading || capacity > maxLoading) continue;
+      const auto observed = monolayer.at(capacity);
+      if (!observed || *observed < low || *observed > high) continue;
+      const double predicted = 1.0 / (1.0 + std::sqrt(1.0 + fit.slope / fit.intercept));
+      if (std::fabs(predicted - *observed) > monolayerPressureTolerance * *observed) continue;
+
+      result.lowestCapacity = result.count ? std::min(result.lowestCapacity, capacity) : capacity;
+      result.highestCapacity = std::max(result.highestCapacity, capacity);
+      ++result.count;
+      const double weight = width[first] * width[last];
+      sum += weight * capacity;
+      weights += weight;
+    }
+  }
+  if (!result.count || !(weights > 0.0)) return std::nullopt;
+  result.meanCapacity = std::clamp(sum / weights, result.lowestCapacity, result.highestCapacity);
+  return result;
 }
 
 // Preserve the calibrated pressure ranges for the synthetic site and lattice
@@ -751,7 +826,10 @@ void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, doub
     result.cConstant = 1.0 + chosen.slope / chosen.intercept;
     result.monolayerPressureConsistent = consistent;
     if (consistent && reading == WindowReading::Points)
+    {
       result.postWindow = inspectPostWindow(points, xHigh, xCap, chosen);
+      result.validWindows = findValidWindows(points, count, result.saturationLoading);
+    }
   }
 
   // Still nothing: no line through this isotherm is a BET line, and the reason is always the same. The

@@ -1430,6 +1430,36 @@ and does not establish a phase transition. Other outcomes are
 `Inconsistent`, `PlateauFallback` and `Unavailable`. Fallback areas
 are diagnostic only and carry no BET precision estimate.
 
+More than one window can be valid, and the area depends on which one is
+fitted. The choice is a convention: a small change of the isotherm can move
+the fit to another valid window. The final report therefore also gives the
+lowest, highest and mean area over all valid windows. These are the windows
+of at least five pressures and a pressure ratio of at least 1.8 that meet the
+criteria of a `Valid` fit. They may extend past the maximum of $n(1-x)$ until
+it has fallen by 1%, as the fitted window may. The mean weights a window by
+the width of its end points in $\ln x$, so that a dense part of the pressure
+grid does not dominate it. The JSON field `validWindows` contains `count`,
+`lowestArea`, `highestArea`, `meanArea` and `meanAreaError` (m²/g). Each
+production check has them in `betValidWindows`, without the error.
+
+The mean and the range answer different questions.
+
+- The error of the mean is its sampling error, a jackknife estimate that
+  searches the valid windows again in each isotherm with one block left out.
+  It decreases with longer sampling. Use the mean and its error to compare two
+  runs or methods for the same material. The report omits the error if one of
+  these isotherms has no valid window.
+- The range tells how far the area depends on the choice of the window. It is
+  a property of the isotherm and does not decrease with longer sampling, so it
+  is not an error of the mean and takes no part in the BET target or in
+  stopping the production. Quote it with an area that is compared with
+  experiment or with another analysis.
+
+The error of the fitted area is the sampling error in the fitted window only.
+Two runs can differ by more than that error if they are fitted in different
+windows. The areas need not be spread evenly over the range: with two groups
+of valid windows the mean can lie between them.
+
 For a valid sampled fit with positive slope, the final BET report checks
 how well the line extrapolates above its upper endpoint. Starting at that
 endpoint, the scan follows distinct pressures up to the Rouquerol peak

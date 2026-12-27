@@ -7,6 +7,7 @@ import std;
 import finite_value;
 
 import archive;
+import averages;
 import energy_shared_bet_surface_area;
 import json;
 import int3;
@@ -133,9 +134,40 @@ BETSurfaceArea fitNitrogenBETFixedWindow(std::span<const SimulatedIsothermPoint>
                                                  probe.liquidVolume, saturationLoading(points, probe.saturationPressure));
 }
 
+// The areas [m²/g] of all windows that are as valid as the fitted one, null without a valid fit.
+static nlohmann::json validWindowsJson(const BETSurfaceArea& bet)
+{
+  if (!bet.validWindows) return nullptr;
+  const auto& valid = *bet.validWindows;
+  nlohmann::json result = {{"count", valid.count},
+                           {"lowestArea", bet.gravimetricAreaOf(valid.lowestCapacity)},
+                           {"highestArea", bet.gravimetricAreaOf(valid.highestCapacity)},
+                           {"meanArea", bet.gravimetricAreaOf(valid.meanCapacity)}};
+  if (valid.meanCapacityError) result["meanAreaError"] = bet.gravimetricAreaOf(*valid.meanCapacityError);
+  return result;
+}
+
+std::optional<double> validWindowsMeanError(const BETSurfaceArea& bet,
+                                            std::span<const std::vector<SimulatedIsothermPoint>> leaveOneOutIsotherms,
+                                            double mass, double cellVolume, const BETProbeProperties& probe,
+                                            std::size_t numberOfBlocks)
+{
+  if (!bet.validWindows || leaveOneOutIsotherms.size() < 3uz) return std::nullopt;
+  std::vector<double> means;
+  for (const auto& points : leaveOneOutIsotherms)
+  {
+    const auto fit = fitNitrogenBET(points, mass, cellVolume, probe);
+    if (!fit.validWindows) return std::nullopt;
+    means.push_back(fit.validWindows->meanCapacity);
+  }
+  const double error = jackknifeErrorEstimate(means, bet.validWindows->meanCapacity, numberOfBlocks);
+  return isFiniteValue(error) ? std::optional(error) : std::nullopt;
+}
+
 void recordBETWindow(nlohmann::json& check, const BETSurfaceArea& bet, std::span<double> loadingErrors)
 {
   check["betStatus"] = bet.betStatus();
+  check["betValidWindows"] = validWindowsJson(bet);
   if (!bet.monolayerPressureConsistent && bet.gravimetricArea > 0.0 && isFiniteValue(bet.gravimetricArea))
   {
     check["diagnosticBETArea"] = bet.gravimetricArea;
@@ -236,6 +268,16 @@ void writeNitrogenBETSummary(std::ostream& stream, const BETSurfaceArea& bet, co
   }
   std::print(stream, "{}    fit window:            {:.4g} -- {:.4g} in P/P0, r² = {:.5f}\n", indent, bet.windowLow,
              bet.windowHigh, bet.rSquared);
+  if (bet.validWindows)
+  {
+    const auto& valid = *bet.validWindows;
+    std::print(stream, "{}    mean, valid windows:   {:14.4f}{} [m²/g] ({} windows)\n", indent,
+               bet.gravimetricAreaOf(valid.meanCapacity),
+               valid.meanCapacityError ? std::format(" ± {:.4f}", bet.gravimetricAreaOf(*valid.meanCapacityError)) : "",
+               valid.count);
+    std::print(stream, "{}    range, valid windows:  {:14.4f} -- {:.4f} [m²/g] by the choice of the window\n", indent,
+               bet.gravimetricAreaOf(valid.lowestCapacity), bet.gravimetricAreaOf(valid.highestCapacity));
+  }
   writePostWindow(stream, bet, indent);
   if (bet.microporeVolume > 0.0)
   {
@@ -330,6 +372,7 @@ nlohmann::json nitrogenBETJson(const BETSurfaceArea& bet, const BETProbeProperti
                          post && post->slopeRatio ? nlohmann::json(*post->slopeRatio) : unavailable},
                         {"partialSurfaceWarning", post && post->partialSurfaceWarning},
                         {"diagnosticOnly", !bet.monolayerPressureConsistent},
+                        {"validWindows", validWindowsJson(bet)},
                         {"fitLeverage", leverage},
                         {"gravimetricArea", bet.gravimetricArea},
                         {"volumetricArea", bet.volumetricArea},

@@ -3502,7 +3502,7 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
         {
           points.push_back(SimulatedIsothermPoint{point.pressure, point.moleculesPerCell});
         }
-        const BETSurfaceArea bet = fitNitrogenBET(points, unitCellMass, unitCellVolume, probe,
+        BETSurfaceArea bet = fitNitrogenBET(points, unitCellMass, unitCellVolume, probe,
                                                      supportsNitrogenTPlot(frontComponent, isotherm.temperature));
         const FiniteLayerBETFit finiteLayer =
             fitNitrogenFiniteLayerBET(points, unitCellMass, unitCellVolume, probe);
@@ -3542,6 +3542,7 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
           finiteLayerAreaValues.reserve(numberOfBlocks);
           finiteLayerMonolayerValues.reserve(numberOfBlocks);
           finiteLayerCValues.reserve(numberOfBlocks);
+          std::vector<std::vector<SimulatedIsothermPoint>> blockIsotherms;
 
           for (std::size_t block = 0; block < numberOfBlocks; ++block)
           {
@@ -3599,7 +3600,11 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
                 finiteLayerBlockCConstants.push_back(blockFit.cConstant);
               }
             }
+            blockIsotherms.push_back(std::move(blockPoints));
           }
+          if (bet.validWindows)
+            bet.validWindows->meanCapacityError = validWindowsMeanError(bet, blockIsotherms, unitCellMass,
+                                                                        unitCellVolume, probe, numberOfFilledBlocks);
 
           if (betBlocksUsed >= 3uz)
           {

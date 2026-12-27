@@ -1818,6 +1818,76 @@ TEST(BET_POST_WINDOW, sustained_excess_warns_without_changing_the_fit_or_fixed_w
   }
 }
 
+TEST(BET_VALID_WINDOWS, the_report_and_the_checks_give_the_mean_with_its_error_and_the_range)
+{
+  const BETProbeProperties probe{14.2, 47.0, 100000.0};
+  std::vector<SimulatedIsothermPoint> points;
+  const auto add = [&](double low, double high, int count, double capacity, double c)
+  {
+    for (int i = 0; i < count; ++i)
+    {
+      const double x = low * std::pow(high / low, static_cast<double>(i) / (count - 1));
+      points.push_back({x * probe.saturationPressure, capacity * c * x / ((1.0 - x) * (1.0 + (c - 1.0) * x))});
+    }
+  };
+  add(5.e-5, 5.e-3, 40, 8.0, 125000.0);
+  add(0.0235, 0.05, 12, 8.4, 1650.0);
+  auto fit = fitNitrogenBET(points, 1000.0, 1000.0, probe);
+  ASSERT_EQ(fit.betStatus(), "Valid");
+  ASSERT_TRUE(fit.validWindows);
+
+  const auto json = nitrogenBETJson(fit, probe).at("validWindows");
+  EXPECT_FALSE(json.contains("meanAreaError"));
+  const double low = json.at("lowestArea"), high = json.at("highestArea"), mean = json.at("meanArea");
+  EXPECT_EQ(json.at("count"), fit.validWindows->count);
+  EXPECT_LE(low, fit.gravimetricArea * (1.0 + 1.e-9));
+  EXPECT_GE(high, fit.gravimetricArea * (1.0 - 1.e-9));
+  EXPECT_NEAR(high / low, 8.4 / 8.0, 2.e-3);
+  EXPECT_GT(mean, low);
+  EXPECT_LT(mean, high);
+
+  // The production checks record the same numbers, and an isotherm without a valid window gives none.
+  nlohmann::json check;
+  std::vector<double> errors;
+  recordBETWindow(check, fit, errors);
+  EXPECT_EQ(check.at("betValidWindows"), json);
+  recordBETWindow(check, BETSurfaceArea{}, errors);
+  EXPECT_TRUE(check.at("betValidWindows").is_null());
+
+  // Leave-one-out isotherms that differ by a factor only have the same windows, and the mean follows the factor. The
+  // jackknife error is then known: t sqrt((n - 1) / n sum d_i^2) with t = 2.776 for four degrees of freedom.
+  constexpr std::array factors{0.998, 0.999, 1.0, 1.001, 1.002};
+  std::vector<std::vector<SimulatedIsothermPoint>> replicates;
+  double squares = 0.0;
+  for (const double factor : factors)
+  {
+    auto& replicate = replicates.emplace_back(points);
+    for (auto& point : replicate) point.moleculesPerCell *= factor;
+    squares += (factor - 1.0) * (factor - 1.0);
+  }
+  const auto error = validWindowsMeanError(fit, replicates, 1000.0, 1000.0, probe, 5uz);
+  ASSERT_TRUE(error);
+  const double expected = 2.7764 * std::sqrt(0.8 * squares) * fit.validWindows->meanCapacity;
+  EXPECT_NEAR(*error, expected, 1.e-3 * expected);
+  // The error says how well the mean is known. The range by the choice of the window is another matter.
+  EXPECT_LT(2.0 * *error, 0.5 * (fit.validWindows->highestCapacity - fit.validWindows->lowestCapacity));
+
+  std::ostringstream without, with;
+  writeNitrogenBETSummary(without, fit, probe);
+  fit.validWindows->meanCapacityError = error;
+  writeNitrogenBETSummary(with, fit, probe);
+  const double meanError = nitrogenBETJson(fit, probe).at("validWindows").at("meanAreaError");
+  EXPECT_NEAR(meanError / mean, expected / fit.validWindows->meanCapacity, 1.e-5);
+  EXPECT_NE(with.str().find(std::format("{:.4f} ± {:.4f} [m²/g]", mean, meanError)), std::string::npos) << with.str();
+  EXPECT_NE(without.str().find(std::format("{:.4f} [m²/g] (", mean)), std::string::npos) << without.str();
+  EXPECT_NE(with.str().find(std::format("{:.4f} -- {:.4f} [m²/g]", low, high)), std::string::npos) << with.str();
+
+  // Too few isotherms, or one without a valid window, give no error.
+  EXPECT_FALSE(validWindowsMeanError(fit, std::span(replicates).first(2), 1000.0, 1000.0, probe, 5uz));
+  replicates.back().resize(3);
+  EXPECT_FALSE(validWindowsMeanError(fit, replicates, 1000.0, 1000.0, probe, 5uz));
+}
+
 TEST(BET_POST_WINDOW, requires_distinct_pressures_and_a_sufficient_span)
 {
   const BETProbeProperties probe{14.2, 47.0, 100000.0};
