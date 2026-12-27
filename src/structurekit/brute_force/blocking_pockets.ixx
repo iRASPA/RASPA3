@@ -36,6 +36,8 @@ export struct BlockingAudit
   std::size_t pocketVoxelsLeftOpen{0};   // sealed void no sphere covers, so a molecule could be put there
   double volumeLeftOpen{0.0};            // Å³
 
+  std::size_t pocketVoxelsPartlyOpen{0};  // sealed void where no sphere holds the whole ball of the probe
+  double volumePartlyOpen{0.0};           // Å³
   std::size_t channelVoxelsCoveredUp{0};  // void a molecule belongs in that the spheres refuse
   double volumeCoveredUp{0.0};            // Å³
 
@@ -55,5 +57,9 @@ export struct BruteForceBlockingPockets
 };
 
 // Holds a set of spheres, given as fractional centres and radii in Å, against the flood.
+//
+// The flood is of the positions of the probe's centre. A sphere that only just holds those lets an atom smaller than
+// the probe in around it, so the ball of 'probeRadius' about each of them is looked at as well.
 export BlockingAudit auditBlockingSpheres(const BruteForceStructure &structure, const BruteForceVoxels &voxels,
-                                          const std::vector<std::pair<double3, double>> &spheres);
+                                          const std::vector<std::pair<double3, double>> &spheres,
+                                          double probeRadius = 0.0);

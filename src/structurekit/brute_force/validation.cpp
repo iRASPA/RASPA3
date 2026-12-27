@@ -474,7 +474,8 @@ void BruteForceValidation::run(const PairInteractions &interactions, const Cryst
       std::string refused = blockingSpheresRefused(split);
       if (refused.empty())
       {
-        std::vector<BlockingSphere> spheres = exactBlockingSpheres(split);
+        // The spheres a simulation reads: they block the whole cavity, not only the positions of the probe's centre.
+        std::vector<BlockingSphere> spheres = cavityBlockingSpheres(split, voidProbeRadius);
 
         std::vector<std::pair<double3, double>> asPairs;
         asPairs.reserve(spheres.size());
@@ -483,7 +484,7 @@ void BruteForceValidation::run(const PairInteractions &interactions, const Cryst
           asPairs.emplace_back(sphere.centerFractional, sphere.radius);
         }
 
-        this->blockingAudit = auditBlockingSpheres(voidInflated, voidVoxels, asPairs);
+        this->blockingAudit = auditBlockingSpheres(voidInflated, voidVoxels, asPairs, voidProbeRadius);
 
         // Not a comparison of two numbers but a property the spheres either have or do not: they must cover
         // every scrap of void a molecule cannot reach and none of the void it can. A sphere that fails the
@@ -496,6 +497,32 @@ void BruteForceValidation::run(const PairInteractions &interactions, const Cryst
             .bruteForce = this->blockingAudit.volumeLeftOpen,
             .tolerance = 4.0 * voidVoxels.voxelVolume,
             .basis = "sealed void outside every sphere, which a simulation would insert into"});
+
+        // An atom smaller than the probe fits around a sphere that only just holds the positions of the probe's
+        // centre. Where a channel is too near for a sphere over the whole cavity there is no more to be had, and
+        // without a pocket on the grid there is nothing to look at.
+        const bool wholeCavities = std::ranges::all_of(
+            split.pockets,
+            [&](const PocketGeometry &pocket)
+            {
+              const double whole = pocket.coveringRadius + voidProbeRadius;
+              return cavityBlockingRadius(pocket, voidProbeRadius) >= whole - 1.0e-9;
+            });
+        const bool pocketsSeen = !this->blockingPockets.pockets.empty();
+        this->checks.push_back(BruteForceCheck{
+            .property = "Blocking spheres hold the whole probe",
+            .units = "Å³",
+            .exact = 0.0,
+            .bruteForce = this->blockingAudit.volumePartlyOpen,
+            .tolerance = 4.0 * voidVoxels.voxelVolume,
+            .basis = !pocketsSeen ? std::string("not judged: the grid found no sealed pocket")
+                     : !wholeCavities
+                         ? std::format("{} Å³ of sealed void where the probe sticks out (reported, not judged: a "
+                                       "channel is too near for a sphere over the whole cavity)",
+                                       this->blockingAudit.volumePartlyOpen)
+                         : std::string("sealed void where the probe sticks out of every sphere, which leaves room "
+                                       "for a smaller atom"),
+            .applicable = pocketsSeen && wholeCavities});
 
         this->checks.push_back(BruteForceCheck{
             .property = "Blocking spheres cover no open void",
