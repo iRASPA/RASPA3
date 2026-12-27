@@ -9782,7 +9782,8 @@ struct AliasEntry
   std::string_view name;   // name in the species database
 };
 
-constexpr std::array<AliasEntry, 86> aliasTable = {{
+// The length is deduced: a declared length larger than the list would add empty entries, which name no species.
+constexpr auto aliasTable = std::to_array<AliasEntry>({
     AliasEntry{"1butene"sv, "1-C4H8  1-buten"sv},
     AliasEntry{"2methylbutane"sv, "C5H12,i-pentane"sv},
     AliasEntry{"2methylpropane"sv, "C4H10 isobutane"sv},
@@ -9867,7 +9868,7 @@ constexpr std::array<AliasEntry, 86> aliasTable = {{
     AliasEntry{"styrene"sv, "C8H8  Styrene"sv},
     AliasEntry{"tetrahydrofuran"sv, "C4H8O T.H.Furan"sv},
     AliasEntry{"thf"sv, "C4H8O T.H.Furan"sv},
-}};
+});
 
 // case-insensitive matching, ignoring all non-alphanumeric characters
 std::string normalizeName(std::string_view name)
@@ -9896,8 +9897,9 @@ const std::map<std::string, std::size_t> &speciesLookupTable()
     }
     for (const AliasEntry &alias : aliasTable)
     {
-      auto it = lookup.find(normalizeName(alias.name));
-      lookup.try_emplace(std::string(alias.alias), it->second);
+      // An alias of a species that the database does not hold is left out, instead of read past the end.
+      const auto it = lookup.find(normalizeName(alias.name));
+      if (it != lookup.end()) lookup.try_emplace(std::string(alias.alias), it->second);
     }
     return lookup;
   }();

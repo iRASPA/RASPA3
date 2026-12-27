@@ -145,8 +145,9 @@ bool trajectoryEndsInRefusedConfiguration(const System& system, std::span<const 
  * double. Such a trajectory is a proposal that is refused, not an error: the run goes on, and the adaptive step size
  * becomes smaller. The comparisons of the Metropolis test can not refuse it, since -ffast-math assumes that these
  * values do not occur. The energies are looked at after every step, before the next one uses the positions. A cell
- * list refuses a position that is not finite with an exception: that one means the same, and every other exception is
- * passed on.
+ * list refuses a position that is not finite with an exception: that one means the same. So does SHAKE or RATTLE
+ * that can not hold the constraints at this time step, with positions that are still finite: the run stopped on it,
+ * although the step size of the move is adapted and not set. Every other exception is passed on.
  */
 std::optional<RunningEnergy> integrateTrajectory(std::size_t steps, RunningEnergy energy,
                                                  std::span<const Atom> moleculeAtoms,
@@ -165,6 +166,10 @@ std::optional<RunningEnergy> integrateTrajectory(std::size_t steps, RunningEnerg
     try
     {
       energy = step();
+    }
+    catch (const Integrators::ConstraintConvergenceError&)
+    {
+      return std::nullopt;
     }
     catch (const std::exception&)
     {
@@ -250,10 +255,10 @@ std::optional<RunningEnergy> hybridMCMoveWithEngine(RandomNumber& random, System
   // Boltzmann velocities (the reference energy carries their kinetic energy); a bulk fluid has a free lab frame
   Integrators::initializeVelocities(random, system.moleculeData, atomData, dynamicsData, system.components,
                                     system.temperature, std::nullopt, {}, {}, &system.forceField, groupDataSpan);
-  // Total momentum is conserved along this trajectory (no rigid framework, no external field). Removing the
-  // centre-of-mass velocity puts the draw on the P = 0 hyperplane, which the reverse move then shares; it is done
-  // only when the system counts that constraint in its degrees of freedom (not for a single atom or a single rigid
-  // molecule, which would otherwise never translate and report a translational temperature of zero).
+  // Total momentum is conserved along this trajectory (no rigid framework, no external field, no mesh forces).
+  // Removing the centre-of-mass velocity puts the draw on the P = 0 hyperplane, which the reverse move then shares;
+  // it is done only when the system counts that constraint in its degrees of freedom (not for a single atom or a
+  // single rigid molecule, which would otherwise never translate and report a translational temperature of zero).
   if (removeDrift)
   {
     Integrators::removeCenterOfMassVelocityDrift(system.moleculeData, atomData, dynamicsData, system.components,
@@ -369,10 +374,17 @@ std::optional<RunningEnergy> MC_Moves::hybridMCMove(RandomNumber& random, System
   // Reject when there is nothing to propagate: no molecules without mobile framework atoms.
   if (!hasMovableFramework && system.moleculeData.empty()) return std::nullopt;
 
+  // The removal needs forces that conserve the momentum, and the forces of a mesh do not: the PPPM mesh of the
+  // engine and the PME meshes of MBX leave a small net force. The trajectory then ends off the P = 0 hyperplane, at
+  // momenta the reverse move can not draw, and the centre-of-mass kinetic energy it gained was added to the energy
+  // difference of the acceptance. The velocities of such a trajectory keep their drift.
+  const bool engineForcesConserveMomentum = !system.forceField.usesEwaldFourier();
+  const bool exactForcesConserveMomentum = !system.usesMBX();
+
   if (HybridMCEngine* engineHolder = hybridMCEngine(system))
   {
     return hybridMCMoveWithEngine(random, system, engineHolder->engine, system.mc_moves_statistics.getMaxChange(move),
-                                  momentumIsConserved);
+                                  momentumIsConserved && engineForcesConserveMomentum);
   }
 
   // all copied data: moleculeData, moleculeAtomPositions, moleculeDynamics,
@@ -468,7 +480,7 @@ std::optional<RunningEnergy> MC_Moves::hybridMCMove(RandomNumber& random, System
 
   // Remove the centre-of-mass drift when the momentum is conserved: the P = 0 hyperplane the velocities are drawn
   // on is then invariant along the trajectory, so the reversed final momenta can be drawn by the reverse move.
-  if (momentumIsConserved)
+  if (momentumIsConserved && exactForcesConserveMomentum)
   {
     Integrators::removeCenterOfMassVelocityDrift(
         moleculeData, moleculeAtomPositions, moleculeDynamics, system.components, system.framework, trialFrameworkAtoms,
@@ -611,6 +623,9 @@ std::optional<RunningEnergy> MC_Moves::hybridMCMove(RandomNumber& random, System
     // overwrites system.runningEnergies with it.
     newEnergy.translationalKineticEnergy = currentEnergy->translationalKineticEnergy;
     newEnergy.rotationalKineticEnergy = currentEnergy->rotationalKineticEnergy;
+    // The MBX energy does not go through the molecule cell list, which then still holds the old positions as
+    // current (the classical energy rebuilt it). The drivers invalidate it after this move; a direct caller did not.
+    if (system.usesMBX()) system.invalidateCellList();
     if (system.writeEnergyLog)
     {
       std::array<double, 7> terms{};

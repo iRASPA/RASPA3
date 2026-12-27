@@ -171,6 +171,38 @@ std::vector<T> parseList(std::size_t size, const std::string& item, auto json)
       std::format("[Input reader (parseList)]: key '{}', value {} should be array of numbers\n", item, json.dump()));
 }
 
+// A list of counts (numbers of molecules, stoichiometric coefficients). The conversion of the JSON library to an
+// unsigned integer takes every number: -1 wrapped around to 18446744073709551615 molecules to create (or reactants
+// of a reaction), and 1.5 was cut down to 1. Every element has to be a non-negative integer, also when written as
+// a floating-point number (2.0, 1e2).
+std::vector<std::size_t> parseCountList(const std::string& key, const auto& json)
+{
+  if (!json.is_array())
+  {
+    throw std::runtime_error(
+        std::format("[Input reader]: '{}' must be a list of non-negative integers, not {}\n", key, json.dump()));
+  }
+  std::vector<std::size_t> values{};
+  values.reserve(json.size());
+  for (const auto& element : json)
+  {
+    if (element.is_number_unsigned())
+    {
+      values.push_back(element.template get<std::size_t>());
+      continue;
+    }
+    const double number = element.is_number_float() ? element.template get<double>() : -1.0;
+    if (!(number >= 0.0) || !(number <= 9007199254740992.0) || std::floor(number) != number)
+    {
+      throw std::runtime_error(std::format(
+          "[Input reader]: '{}' must be a list of non-negative integers, {} is not one (in {})\n", key,
+          element.dump(), json.dump()));
+    }
+    values.push_back(static_cast<std::size_t>(number));
+  }
+  return values;
+}
+
 // 'Name' is an identity that ends up in output filenames (bias factors, density grids, ...), so it
 // may not be a path; 'FileName' is the keyword for loading a definition from a path.
 void checkNameIsNotAPath(const std::string& owner, const std::string& name)
@@ -1135,7 +1167,17 @@ static std::size_t nonNegativeInteger(const nlohmann::basic_json<nlohmann::raspa
 // count written as 1e5 or 100000.0 is parsed as a floating-point number: the tests on an unsigned integer then
 // skipped the key without a word, and the run went on with the default (no cycles). Such a value is taken as the
 // integer it is; one that is no non-negative integer is refused.
-const std::set<std::string_view> integerValuedKeys = {
+// The keys of the input are matched without regard to case, and so is this list: a key in another case than the one
+// listed here kept its floating-point value, and its count was skipped as before.
+struct KeyLessWithoutCase
+{
+  bool operator()(std::string_view a, std::string_view b) const
+  {
+    return std::ranges::lexicographical_compare(
+        a, b, [](unsigned char x, unsigned char y) { return std::tolower(x) < std::tolower(y); });
+  }
+};
+const std::set<std::string_view, KeyLessWithoutCase> integerValuedKeys = {
       "BETScoutMaximumCycles", "BarostatChainLength", "BinsPerDecadeRadicalWaitingTimes", "BufferLengthVACF",
       "ConstraintMaximumIterations", "ConversionBinsPolymerChains", "CrankshaftMaxSegmentSize",
       "CreateNumberOfMolecules", "ElasticConstantsSampleEvery", "HybridMCMoveNumberOfSteps", "InitialEvents",
@@ -1166,6 +1208,12 @@ const std::set<std::string_view> integerValuedKeys = {
       "WriteMSDEvery", "WriteMoleculeBackboneEvery", "WriteMoleculePropertiesEvery", "WriteMoleculeShapeEvery",
       "WriteNumberOfMoleculesEvolutionEvery", "WriteNumberOfMoleculesHistogramEvery", "WritePolymerChainsEvery",
       "WriteRDFEvery", "WriteRadicalWaitingTimesEvery", "WriteVACFEvery", "WriteVolumeEvolutionEvery",
+      // (counts that were read as unsigned integers but were not listed here)
+      "EventFrameEvery", "MaxMacrostate", "MaximumReactionsPerScan", "MinMacrostate",
+      "PolarizationMaximumIterations", "RelaxationSteps", "SampleTMMCEvery", "ScanEvery", "StartCycle",
+      "WHAMMaximumProductionCycles", "WriteRestartEvery", "WriteTMMCEvery",
+      // (lists of counts, whose elements are tested as unsigned integers one by one: [2.0, 2.0, 2.0] was refused)
+      "CageOccupancies", "CagesPerUnitCell", "DomainGrid", "PhononDOSMesh",
 };
 
 static void normalizeIntegerValues(nlohmann::basic_json<nlohmann::raspa_map>& node, bool integerValued, const std::string& key)
@@ -3128,7 +3176,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       if (item.contains("FractionalIdentityExchangeProbability"))
       {
         const auto& value = item["FractionalIdentityExchangeProbability"];
-        if (!value.is_number() || !std::isfinite(value.get<double>()) || value.get<double>() < 0.0)
+        if (!value.is_number() || !isFiniteValue(value.get<double>()) || value.get<double>() < 0.0)
           throw std::runtime_error("[Input reader]: FractionalIdentityExchangeProbability must be a nonnegative weight");
         if (value.get<double>() > 0.0 && tmmcFractionalIdentityExchangeFraction > 0.0)
           throw std::runtime_error("[Input reader]: choose either FractionalIdentityExchangeProbability or "
@@ -4177,8 +4225,16 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
 
       if (item.contains("CreateNumberOfMolecules") && item["CreateNumberOfMolecules"].is_array())
       {
+        // (checked element by element: a negative number of molecules wrapped around to an unsigned one)
         std::vector<std::size_t> initialNumberOfMolecule =
-            parseList<std::size_t>(jsonNumberOfSystems, "CreateNumberOfMolecules", item["CreateNumberOfMolecules"]);
+            parseCountList("CreateNumberOfMolecules", item["CreateNumberOfMolecules"]);
+        if (initialNumberOfMolecule.empty())
+        {
+          throw std::runtime_error(
+              "[Input reader]: key 'CreateNumberOfMolecules' needs at least one value, an empty list was given\n");
+        }
+        // as the other lists per system: the last value fills the systems that are not listed
+        initialNumberOfMolecule.resize(jsonNumberOfSystems, initialNumberOfMolecule.back());
         for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
         {
           jsonCreateNumberOfMolecules[i][componentId] = initialNumberOfMolecule[i];
@@ -4495,8 +4551,10 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             throw std::runtime_error(
                 std::format("[Input reader]: each reaction must contain 'Reactants' and 'Products'\n"));
           }
-          Reaction reaction(reactionId, reactionItem["Reactants"].get<std::vector<std::size_t>>(),
-                            reactionItem["Products"].get<std::vector<std::size_t>>());
+          // (the stoichiometric coefficients per component, checked element by element: a negative or a fractional
+          // coefficient was converted to an unsigned integer without a word)
+          Reaction reaction(reactionId, parseCountList("Reactants", reactionItem["Reactants"]),
+                            parseCountList("Products", reactionItem["Products"]));
           reaction.maximumLambdaChange = defaultMaximumLambdaChange;
           reaction.maximumLambdaChangeProducts = defaultMaximumLambdaChangeProducts;
           reaction.lambdaSwitchPoint = defaultLambdaSwitchPoint;
@@ -5037,7 +5095,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             }
             if (std::ranges::any_of(
                     restart_positions, [](const double3& position)
-                    { return !std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z); }))
+                    { return !isFiniteValue(position.x) || !isFiniteValue(position.y) || !isFiniteValue(position.z); }))
             {
               throw std::runtime_error(
                   std::format("[Input reader]: restart file '{}' contains a non-finite coordinate for component '{}'",
@@ -5515,7 +5573,29 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
 
       readCrossLinks(value, systems[systemId]);
       validateElectrostatics(systems[systemId], simulationType, value.contains("Polymerization"));
-      readPolymerization(value, systems[systemId], polymerizationSettings);
+      // The driver has one set of reaction settings for all its systems. Every block was read into that one set:
+      // the settings of a later system replaced those of the earlier ones for the keys it gave, and what it left out
+      // kept the value of the earlier system instead of the default. Each block is read on its own, and a system
+      // that asks for other settings than the first is refused.
+      if (value.contains("Polymerization"))
+      {
+        PolymerizationSettings systemSettings{};
+        readPolymerization(value, systems[systemId], systemSettings);
+        if (polymerizationSettingsSystem.has_value() && !(systemSettings == polymerizationSettings))
+        {
+          throw std::runtime_error(std::format(
+              "[Input reader]: the 'Polymerization' settings of system {} differ from those of system {} "
+              "('ScanEvery', 'StartCycle', 'TargetConversion', 'RelaxationSteps', 'MaximumReactionsPerScan', the "
+              "output switches, 'TemplateFile' and 'Tacticity' hold for all systems of a run; the 'Reactions' and "
+              "the bonded tables may differ)\n",
+              systemId, *polymerizationSettingsSystem));
+        }
+        if (!polymerizationSettingsSystem.has_value())
+        {
+          polymerizationSettings = systemSettings;
+          polymerizationSettingsSystem = systemId;
+        }
+      }
 
       if (value.contains("ComputeEnergyHistogram") && value["ComputeEnergyHistogram"].is_boolean())
       {
@@ -7551,12 +7631,18 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       {
         if (j == systems[i].tmmcComponent())
         {
-          std::size_t numberOfMolecules = systems[i].initialNumberOfMolecules[j];
+          // The molecules that are there, as for ParallelTMMC below, and not only the ones that
+          // 'CreateNumberOfMolecules' asks for: those read from a 'RestartFileName' are not in that number, and a
+          // restart outside the range passed this test (and one inside it with 'CreateNumberOfMolecules' 0 and a
+          // range that starts above zero was refused).
+          std::size_t numberOfMolecules = j < systems[i].numberOfIntegerMoleculesPerComponent.size()
+                                              ? systems[i].numberOfIntegerMoleculesPerComponent[j]
+                                              : systems[i].initialNumberOfMolecules[j];
           if (numberOfMolecules < systems[i].tmmc.minMacrostate || numberOfMolecules > systems[i].tmmc.maxMacrostate)
           {
             throw std::runtime_error(
-                std::format("Error: Molecules created ({}) need to fit into the TMMC macrostate "
-                            "range ({}-{})\n",
+                std::format("Error: the initial number of molecules ({}, from 'CreateNumberOfMolecules' or "
+                            "'RestartFileName') needs to fit into the TMMC macrostate range ({}-{})\n",
                             numberOfMolecules, systems[i].tmmc.minMacrostate, systems[i].tmmc.maxMacrostate));
           }
         }
@@ -7925,9 +8011,23 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   if (computeBET && hasFramework &&
       (simulationType == SimulationType::ReweightedHistogram || simulationType == SimulationType::ParallelTMMC))
   {
-    const bool maxSpecified =
+    bool maxSpecified =
         !systems.empty() && parsed_data.contains("Systems") && parsed_data["Systems"].is_array() &&
         !parsed_data["Systems"].empty() && parsed_data["Systems"][0].contains("MacroStateMaximumNumberOfMolecules");
+    // ParallelTMMC also takes the ceiling as 'MaxMacrostate', of the system or of the adsorbate that is counted
+    // (configureComponentMacrostates). Only the long key was looked for here: a ceiling given by the short one
+    // was taken as left out, the range became automatic and the number was never read.
+    if (!maxSpecified && simulationType == SimulationType::ParallelTMMC && !systems.empty())
+    {
+      const auto givesCeiling = [](const auto& item)
+      { return item.is_object() && item.contains("MaxMacrostate") && !jsonIsAuto(item["MaxMacrostate"]); };
+      const std::size_t tracked = systems.front().tmmcComponent();
+      maxSpecified =
+          (parsed_data.contains("Systems") && parsed_data["Systems"].is_array() &&
+           !parsed_data["Systems"].empty() && givesCeiling(parsed_data["Systems"][0])) ||
+          (parsed_data.contains("Components") && parsed_data["Components"].is_array() &&
+           tracked < parsed_data["Components"].size() && givesCeiling(parsed_data["Components"][tracked]));
+    }
     if (!maxSpecified)
     {
       autoMacroStateMaximum = true;
@@ -8187,13 +8287,13 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     if (!probe.crossSection.has_value() || !(probe.crossSection.value() > 0.0))
     {
       throw std::runtime_error(
-          std::format("[Input reader]: 'ComputeBET' requires component '{}' to set a positive 'CrossSection' [횇짼]\n",
+          std::format("[Input reader]: 'ComputeBET' requires component '{}' to set a positive 'CrossSection' [Å²]\n",
                       probe.name));
     }
     if (!probe.liquidVolume.has_value() || !(probe.liquidVolume.value() > 0.0))
     {
       throw std::runtime_error(std::format(
-          "[Input reader]: 'ComputeBET' requires component '{}' to set a positive 'LiquidVolume' [횇쨀/molecule]\n",
+          "[Input reader]: 'ComputeBET' requires component '{}' to set a positive 'LiquidVolume' [Å³/molecule]\n",
           probe.name));
     }
     if (!probe.saturationPressure.has_value() || !(probe.saturationPressure.value() > 0.0))

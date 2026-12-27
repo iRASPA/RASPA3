@@ -397,12 +397,15 @@ void addFrameworkEwaldExclusion(const System& system, ForceConstants& forceConst
   const std::span<const Atom> frameworkAtoms = system.spanOfFrameworkAtoms();
   const double alpha = forceField.EwaldAlpha;
 
+  // The shortest image, as in forEachFrameworkPair: the bonded partner that the pair sum leaves out or scales.
+  // Rounding the fractional separation gives another image beyond half the smallest width of a skewed cell.
+  const double rangeSquared = box.minimumImageRangeSquared();
   for (const auto& pair : Interactions::frameworkChargePairs(*system.framework))
   {
     const std::size_t i = pair[0];
     const std::size_t j = pair[1];
     const double3 rawSeparation = frameworkAtoms[i].position - frameworkAtoms[j].position;
-    const double3 dr = box.applyPeriodicBoundaryConditions(rawSeparation);
+    const double3 dr = box.shortestImage(rawSeparation, rangeSquared);
     const double rr = double3::dot(dr, dr);
     const double r = std::sqrt(rr);
 

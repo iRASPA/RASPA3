@@ -41,8 +41,13 @@ std::optional<RunningEnergy> MC_Moves::randomTranslationMove(RandomNumber &rando
 
   // Select a random direction (0: x, 1: y, 2: z)
   std::size_t selectedDirection = std::size_t(3.0 * random.uniform());
-  // Generate a random displacement along the selected direction
-  s[selectedDirection] = random.uniform();
+  // A random displacement of at most half a cell vector to either side along the selected direction. On the torus
+  // of a periodic system that is the same uniform position along the cell vector as a displacement over [0, 1) of
+  // it, which was drawn before. The one-sided draw had no reverse move where the energy is not periodic (an analytic
+  // external field or a non-periodic grid is evaluated at the position itself, which is not wrapped), and it moved
+  // every accepted molecule half a cell further along +a, +b or +c on average, at the cost of the digits of its
+  // coordinates in a long run.
+  s[selectedDirection] = random.uniform() - 0.5;
   displacement = system.simulationBox.cell * s;
 
   // Update move counts for the selected direction

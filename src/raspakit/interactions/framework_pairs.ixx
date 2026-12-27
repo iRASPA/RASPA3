@@ -62,11 +62,28 @@ void forEachFrameworkPair(const ForceField& ff, const Framework& host, const Sim
   {
     return atoms[i].position + box.cell * double3(shift.x, shift.y, shift.z);
   };
-  const auto nearest = [&](std::size_t i, std::size_t j)
+  // The image that rounding the fractional separation gives. It is the shortest image up to half the smallest
+  // perpendicular width of the cell, and the centre of the shells that hold every image inside a cutoff.
+  const auto rounded = [&](std::size_t i, std::size_t j)
   {
     const double3 s = box.inverseCell * (atoms[i].position - atoms[j].position);
     return int3(static_cast<int>(std::round(s.x)), static_cast<int>(std::round(s.y)), static_cast<int>(std::round(s.z)));
   };
+  // The shortest image, which is the bonded one of an excluded or scaled pair (Framework::periodicImageShift,
+  // bondedPartnersAreNearestImages). Beyond half the smallest perpendicular width a skewed cell can hold a shorter
+  // image than the rounded one: in a hexagonal cell of 8 A a pair at (0.4, 3.8, 0) A rounds to the image at 5.4 A.
+  // The bonded partner then got the full pair interaction and its scaling went to an image that is not bonded.
+  const double range2 = box.minimumImageRangeSquared();
+  const auto shortestFrom = [&](std::size_t i, std::size_t j, int3 shift)
+  {
+    if (box.type == SimulationBox::Type::Rectangular) return shift;
+    const double3 wrapped = atoms[i].position - shifted(j, shift);
+    if (double3::dot(wrapped, wrapped) <= range2) return shift;
+    const double3 s = box.inverseCell * (wrapped - box.shortestImage(wrapped, range2));
+    return shift + int3(static_cast<int>(std::round(s.x)), static_cast<int>(std::round(s.y)),
+                        static_cast<int>(std::round(s.z)));
+  };
+  const auto nearest = [&](std::size_t i, std::size_t j) { return shortestFrom(i, j, rounded(i, j)); };
   if (!host.usesImplicitPairs())
   {
     // Preserve listed charges, scaling and replicated images in older archives and custom frameworks.
@@ -86,7 +103,7 @@ void forEachFrameworkPair(const ForceField& ff, const Framework& host, const Sim
         if constexpr (requires { term.pair14; }) is14 |= term.pair14;
         if (is14 && replicated)
         {
-          const double3 minimum = box.applyPeriodicBoundaryConditions(dr);
+          const double3 minimum = box.shortestImage(dr, range2);
           is14 = double3::dot(dr, dr) <= double3::dot(minimum, minimum) * (1.0 + 1.0e-10);
         }
         const FrameworkPair pair{i, j, image, dr};
@@ -114,15 +131,18 @@ void forEachFrameworkPair(const ForceField& ff, const Framework& host, const Sim
     evaluate({i, j, {int3{}, shift}, atoms[i].position - shifted(j, shift)}, is14, vdw, coul,
              atoms[i].charge, atoms[j].charge);
   };
-  const auto replicas = [&](std::size_t i, std::size_t j, int3 origin)
+  // Every image inside the replica cutoff but 'primary', which the caller excludes, scales or emits itself. The
+  // shells are around the rounded image 'origin': an image n cells from it is at least (|n_k| - 1/2) w_k away.
+  const auto replicas = [&](std::size_t i, std::size_t j, int3 origin, int3 primary)
   {
     for (int x = -shell.x; x <= shell.x; ++x)
       for (int y = -shell.y; y <= shell.y; ++y)
         for (int z = -shell.z; z <= shell.z; ++z)
         {
-          if (x == 0 && y == 0 && z == 0) continue;
+          const int3 image = origin + int3(x, y, z);
+          if (image == primary) continue;
           if (i == j && std::array{x, y, z} < std::array{0, 0, 0}) continue;
-          emit(i, j, origin + int3(x, y, z), false, images.vanDerWaalsReplicated, images.coulombsReplicated);
+          emit(i, j, image, false, images.vanDerWaalsReplicated, images.coulombsReplicated);
         }
   };
 
@@ -131,13 +151,14 @@ void forEachFrameworkPair(const ForceField& ff, const Framework& host, const Sim
     if (host.isFixedAtom(i) && host.isFixedAtom(j)) return;
     const bool excluded = topology.isExcludedFromPairList(i, j);
     if (excluded && replicaCutoff == 0.0) return;
-    const int3 shift = nearest(i, j);
+    const int3 origin = rounded(i, j);
+    const int3 shift = shortestFrom(i, j, origin);
     if (!excluded) emit(i, j, shift, false, 1.0, 1.0);
-    if (replicaCutoff > 0.0) replicas(i, j, shift);
+    if (replicaCutoff > 0.0) replicas(i, j, origin, shift);
   });
   if (replicaCutoff > 0.0)
     for (std::size_t i = 0; i < atoms.size(); ++i)
-      if (!host.isFixedAtom(i)) replicas(i, i, int3{});
+      if (!host.isFixedAtom(i)) replicas(i, i, int3{}, int3{});
 
   // The scaled Coulomb interaction can extend beyond the real-space cutoff.
   for (const auto& pair : topology.scaledPairs)

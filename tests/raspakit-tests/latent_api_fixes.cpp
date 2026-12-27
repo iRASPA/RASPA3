@@ -285,6 +285,34 @@ TEST(latent_api_fixes, massless_probe_molecule_record_takes_the_geometric_centre
   EXPECT_EQ(std::to_string(com.z), std::to_string(3.0));
 }
 
+// A reaction of the polymerization retypes atoms, also to a pseudo atom of another mass. The centre of mass and the
+// mass of the molecule record follow the types the atoms have now (they were those of the unreacted molecule).
+TEST(latent_api_fixes, centre_of_mass_follows_the_masses_of_retyped_atoms)
+{
+  ForceField forceField({{"A", false, 12.0, 0.0, 0.0, 6, false}, {"B", false, 36.0, 0.0, 0.0, 6, false}},
+                        {{10.0, 3.0}, {10.0, 3.0}}, ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0,
+                        false, false, false);
+  const Component dimer(forceField, "dimer", 1.0, 1.0, 0.0,
+                        {Atom(double3(0.0, 0.0, 0.0), 0.0, 1.0, 0u, 0u, 0u, 0u, false),
+                         Atom(double3(1.0, 0.0, 0.0), 0.0, 1.0, 0u, 0u, 0u, 0u, false)},
+                        {}, {}, 5, 21);
+
+  // as defined: two atoms of mass 12
+  std::vector<Atom> atoms{Atom(double3(2.0, 1.0, 0.0), 0.0, 1.0, 0u, 0u, 0u, 0u, false),
+                          Atom(double3(4.0, 1.0, 0.0), 0.0, 1.0, 0u, 0u, 0u, 0u, false)};
+  EXPECT_NEAR(dimer.computeCenterOfMass(atoms).x, 3.0, 1e-12);
+  EXPECT_NEAR(dimer.createMoleculeRecord(atoms).centerOfMassPosition.x, 3.0, 1e-12);
+  EXPECT_NEAR(dimer.createMoleculeRecord(atoms).mass, 24.0, 1e-12);
+
+  // the second atom retyped to the pseudo atom of mass 36: (12 * 2 + 36 * 4) / 48
+  atoms[1].type = 1;
+  EXPECT_NEAR(dimer.computeCenterOfMass(atoms).x, 3.5, 1e-12);
+  const Molecule record = dimer.createMoleculeRecord(atoms);
+  EXPECT_NEAR(record.centerOfMassPosition.x, 3.5, 1e-12);
+  EXPECT_NEAR(record.centerOfMassPosition.y, 1.0, 1e-12);
+  EXPECT_NEAR(record.mass, 48.0, 1e-12);
+}
+
 TEST(latent_api_fixes, framework_scaled_14_ewald_is_continuous_across_cutoff)
 {
   ForceField forceField = ForceField::makeZeoliteForceField(6.0, true, false, true);

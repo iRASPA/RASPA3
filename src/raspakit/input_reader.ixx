@@ -292,6 +292,8 @@ export struct InputReader
   DcTSTSettings dctstSettings{};  ///< Settings of the dcTST transmission driver ('dcTST' object of the system block).
   DcTSTFreeEnergySettings dctstFreeEnergySettings{};  ///< Settings of the dcTST free-energy driver (same object).
   PolymerizationSettings polymerizationSettings{};  ///< Settings of the 'Polymerization' driver ('Polymerization' object).
+  /// The system whose 'Polymerization' block gave 'polymerizationSettings' (the first one that has a block).
+  std::optional<std::size_t> polymerizationSettingsSystem{};
 
   ForceField forceField;          ///< Force field used for defining interactions in the simulation.
   std::vector<System> systems{};  ///< Vector of simulation systems configured for the simulation.

@@ -681,6 +681,36 @@ TEST(minimization_driver, baker_step_near_a_saddle_moves_along_the_unstable_mode
   EXPECT_GT(std::abs(step.displacement[0]), std::abs(step.displacement[1]));
 }
 
+// With the default 'MinimizationConvergenceFactor' of one the step is held to the rms gradient. At a symmetric
+// saddle the gradient along the unstable mode is rounding, and so is the rms gradient: the hold left a step below
+// the last digit of a coordinate, while the step before the hold was too long for the escape along the mode to take
+// over. With a negative mode left the step is held to the maximum step length only.
+TEST(minimization_driver, baker_step_at_a_saddle_is_not_held_to_the_rms_gradient)
+{
+  const MinimizationOptions options{};
+  ASSERT_EQ(options.convergenceFactor, 1.0);
+  const std::size_t size = 100;
+  std::vector<double> hessian(size * size, 0.0);
+  for (std::size_t i = 0; i < size; ++i) hessian[i * size + i] = i == 0 ? -1.0 : 1.0;
+  std::vector<double> gradient(size, 0.0);
+  gradient[0] = 2.0e-14;
+  const BakerStep saddle = computeBakerStep(hessian, gradient, options);
+  ASSERT_EQ(saddle.negativeModes, 1u);
+  EXPECT_FALSE(saddle.converged);
+  EXPECT_LT(saddle.rmsGradient, 1.0e-14);
+  EXPECT_GT(saddle.unclampedStepNorm, 1.0e-2);
+  EXPECT_EQ(saddle.stepNorm, std::min(saddle.unclampedStepNorm, options.maximumStepLength));
+  EXPECT_LT(saddle.displacement[0], 0.0);
+
+  // without a negative mode the hold stands
+  hessian[0] = 1.0;
+  gradient.assign(size, 1.0e-2);
+  const BakerStep convex = computeBakerStep(hessian, gradient, options);
+  ASSERT_EQ(convex.negativeModes, 0u);
+  EXPECT_GT(convex.unclampedStepNorm, convex.rmsGradient);
+  EXPECT_NEAR(convex.stepNorm, convex.rmsGradient, 1.0e-15);
+}
+
 // The root mean square of the gradient is |g| / sqrt(N), not |g| / N.
 TEST(minimization_driver, baker_rms_gradient_is_the_root_mean_square)
 {

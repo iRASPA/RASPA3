@@ -369,8 +369,8 @@ std::string Polymerization::status(std::size_t systemId)
 
 std::uint64_t Polymerization::waitingTimeReferenceStep(std::size_t systemId) const
 {
-  return reactionsStoppedStep[systemId] > 0 ? reactionsStoppedStep[systemId]
-                                            : md.systems[systemId].polymerLinks.currentStep;
+  // (by the flag and not by a step above zero: reactions that the activation stopped were stopped at step zero)
+  return reactionsFinished[systemId] ? reactionsStoppedStep[systemId] : md.systems[systemId].polymerLinks.currentStep;
 }
 
 std::string Polymerization::waitingTimeText(std::size_t systemId) const
@@ -397,7 +397,35 @@ void Polymerization::beforeStep(std::size_t systemId)
   // still, and the first step after every reaction ran without any force of the new terms.
   if (md.simulationStage != MolecularDynamicsSpatialDecomposition::SimulationStage::Production) return;
   if (md.currentCycle < settings.startCycle) return;
-  ++md.systems[systemId].polymerLinks.currentStep;
+
+  System& system = md.systems[systemId];
+  PolymerLinkTable& table = system.polymerLinks;
+  // The reactions are activated before the first step is counted, at step zero. Activated after that step, the step
+  // ran on the monomers as they were (without the radicals of the initial events), and the first scan came in the
+  // same call: with 'ScanEvery' of one the radicals reacted at a waiting time of zero, and the frame of that scan
+  // was written over the files of the activation, both named after step 1.
+  if (!table.activated)
+  {
+    // the activation retypes atoms and re-evaluates the forces on the host: the host state must be current
+    md.engines[systemId].downloadResidentState(system);
+    activate(systemId);
+    // the initial events (or a target of zero) can meet the target conversion before the first scan
+    if (!reactionsFinished[systemId] && table.conversion() >= settings.targetConversion) stopReactions(systemId);
+  }
+  ++table.currentStep;
+}
+
+void Polymerization::stopReactions(std::size_t systemId)
+{
+  const PolymerLinkTable& table = md.systems[systemId].polymerLinks;
+  reactionsFinished[systemId] = 1;
+  reactionsStoppedStep[systemId] = table.currentStep;
+  if (md.outputToFiles)
+  {
+    std::ostream stream(md.streams[systemId].rdbuf());
+    std::print(stream, "Polymerization: target conversion {:g} reached at cycle {} (step {}); the reactions stop\n\n",
+               settings.targetConversion, md.currentCycle, table.currentStep);
+  }
 }
 
 void Polymerization::afterStep(std::size_t systemId)
@@ -407,28 +435,9 @@ void Polymerization::afterStep(std::size_t systemId)
 
   System& system = md.systems[systemId];
   PolymerLinkTable& table = system.polymerLinks;
-  // The reactions stop where the conversion has reached its target: after a scan, and after the activation, whose
-  // initial events (or a target of zero) can meet it before the first scan. Tested after the scan only, that scan
-  // still made its bonds past the target, and the stop was stamped at the step of the scan.
-  const auto stopAtTargetConversion = [&]
-  {
-    if (table.conversion() < settings.targetConversion) return;
-    reactionsFinished[systemId] = 1;
-    reactionsStoppedStep[systemId] = table.currentStep;
-    if (md.outputToFiles)
-    {
-      std::ostream stream(md.streams[systemId].rdbuf());
-      std::print(stream, "Polymerization: target conversion {:g} reached at cycle {} (step {}); the reactions stop\n\n",
-                 settings.targetConversion, md.currentCycle, table.currentStep);
-    }
-  };
-  if (!table.activated)
-  {
-    // the activation retypes atoms and re-evaluates the forces on the host: the host state must be current
-    md.engines[systemId].downloadResidentState(system);
-    activate(systemId);
-    if (!reactionsFinished[systemId]) stopAtTargetConversion();
-  }
+  // (The reactions stop where the conversion has reached its target: after a scan here, and after the activation
+  // in 'beforeStep'. Tested after the scan only, that scan still made its bonds past the target, and the stop was
+  // stamped at the step of the scan.)
 
   writeWaitingTimes(systemId, false);
   if (system.propertyPolymerChains.has_value())
@@ -456,7 +465,7 @@ void Polymerization::afterStep(std::size_t systemId)
     writeEventFrame(systemId, events);
   }
 
-  stopAtTargetConversion();
+  if (table.conversion() >= settings.targetConversion) stopReactions(systemId);
 }
 
 void Polymerization::activate(std::size_t systemId)

@@ -114,6 +114,10 @@ static std::optional<LambdaRescaleTrial> rescaleToLambda(System &system, std::si
   std::vector<std::pair<std::size_t, std::size_t>> moleculeIds;
   system.forEachFixedLambdaMolecule(tiComponentId, [&](std::size_t member, std::size_t slot)
                                     { moleculeIds.emplace_back(member, slot); });
+  // Without a pinned molecule there is nothing to rescale and no Ewald sum is made: 'trialEik' is then what an
+  // earlier move left there, and an accepted exchange (at an energy difference of zero, always) put it in the place
+  // of the stored structure factors.
+  if (moleculeIds.empty()) return std::nullopt;
   trial.molecules.reserve(moleculeIds.size());
   trial.oldAtoms.reserve(moleculeIds.size());
   for (const auto &[componentId, moleculeId] : moleculeIds)
@@ -245,6 +249,16 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::LambdaExchange(
   {
     return std::nullopt;
   }
+  // The two replicas exchange bins of one grid. The driver makes them from one template; two systems put together
+  // by hand with grids of another size or spacing would each take a bin that is not on its own grid.
+  if (lambdaA.numberOfSamplePoints != lambdaB.numberOfSamplePoints || lambdaA.delta != lambdaB.delta ||
+      binA >= lambdaA.numberOfSamplePoints || binB >= lambdaB.numberOfSamplePoints)
+  {
+    return std::nullopt;
+  }
+  // (bin * delta, and not 'coordinate(bin)' of a custom grid: the pinned molecules are scaled by bin * delta where
+  // they are made, 'System::initializeFixedLambdaFractionalMolecules', and a custom grid is that of the lambda
+  // chain of a transition-matrix run, whose lambda moves a pinned component can not be given.)
   const double lambdaValueA = static_cast<double>(binA) * lambdaA.delta;
   const double lambdaValueB = static_cast<double>(binB) * lambdaB.delta;
 

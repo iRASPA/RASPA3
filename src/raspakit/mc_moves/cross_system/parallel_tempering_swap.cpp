@@ -884,7 +884,10 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::ParallelTemperi
       timed(systemA, move, Move::Timing::Fugacity,
             [&] { return ParallelTemperingLogAcceptance(systemA, systemB, sharedTemplate); });
 
-  if (!logAcceptance.has_value())
+  // An acceptance that is not a number (an energy that is not one, or the difference of two that are infinite) is
+  // no exchange. The comparison below does not say so: it is not defined on a NaN under -ffast-math, and the other
+  // moves go through 'boundedExp', which reads it off the bits.
+  if (!logAcceptance.has_value() || isNotANumber(*logAcceptance))
   {
     return std::nullopt;
   }

@@ -3224,7 +3224,10 @@ EXPAND_MODULE(MODULE_NAME)
 
     nanobind::class_<EnergyStatus>(m, "EnergyStatus")
         .def_rw("total_energy", &EnergyStatus::totalEnergy)
-        .def("__repr__", &EnergyStatus::repr);
+        // An energy status reaches Python through PropertyEnergy.result(), which hands it over in Kelvin; repr()
+        // converts from internal units to Kelvin. Printing it converted twice (times 1.2027^2 instead of 1.2027):
+        // the status is taken back to internal units for the print.
+        .def("__repr__", [](const EnergyStatus& status) { return (Units::KelvinToEnergy * status).repr(); });
 
     nanobind::class_<PropertyEnergy>(m, "PropertyEnergy")
         // convert result to units of Kelvin

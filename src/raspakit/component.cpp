@@ -935,6 +935,16 @@ void Component::buildDistanceConstraints()
           description + " has an arm that is not a FIXED bond (an angle constraint, not a distance)");
       continue;
     }
+    // Three atoms in a line (an angle of 180 degrees, as in a linear triatomic, or of 0) are not held by their
+    // three distances: to first order the 1-3 distance is the sum or the difference of the two bonds and constrains
+    // nothing more, and no correction along the line brings the middle atom back onto it. SHAKE did not converge on
+    // such a molecule, and the rank of its constraints counted seven degrees of freedom for a body that has five.
+    if (!(std::abs(std::sin(bend.parameters[0])) > 1.0e-6))
+    {
+      unsupportedDynamicsConstraints.push_back(
+          description + " is straight: distances between flexible atoms do not hold three atoms in a line");
+      continue;
+    }
     const double a = first->length;
     const double b = second->length;
     const double squared = a * a + b * b - 2.0 * a * b * std::cos(bend.parameters[0]);
@@ -945,8 +955,8 @@ void Component::buildDistanceConstraints()
   {
     if (ureyBradley.type != UreyBradleyType::Fixed) continue;
     if (insideOneRigidFragment(ureyBradley.identifiers)) continue;
-    // a fixed bend between the same two atoms already holds the distance
-    if (find(ureyBradley.identifiers[0], ureyBradley.identifiers[1]) != nullptr) continue;
+    // (a fixed bend or bond between the same two atoms already holds the distance: 'add' leaves the term out when
+    // the two agree, and refuses it when they ask for different lengths, which went unnoticed before)
     const std::string description =
         std::format("the FIXED Urey-Bradley distance {}-{}", ureyBradley.identifiers[0], ureyBradley.identifiers[1]);
     if (touchesRigidFragment(ureyBradley.identifiers))
@@ -1971,6 +1981,20 @@ const Component::BridgingTopology &Component::bridgingTopology() const
       }
       if (!imageSign.has_value()) continue;
 
+      // A centre without either neighbouring backbone atom (a centre of the side group itself) is carried as a
+      // whole by both maps, which are proper rigid motions of the backbone atom and its side atoms: it keeps the
+      // handedness of its image whichever map is taken. It decides nothing between the two, and a pair whose image
+      // has the other handedness can not keep the pattern at all. Taken by the rule of the backbone centres below,
+      // it asked for the re-projection where both maps do (and dropped the pair when a backbone centre asked for
+      // the copy in place), and for the copy in place where neither does (a pair that no trial could pass).
+      const bool hasNeighbour = std::ranges::any_of(
+          center.ids, [&](std::size_t atom) { return atom == backboneAtom(k - 1) || atom == backboneAtom(k + 1); });
+      if (!hasNeighbour)
+      {
+        if (imageSign.value() != declaredSign(center)) return std::nullopt;
+        continue;
+      }
+
       const bool reproject = (imageSign.value() == declaredSign(center));
       if (decision.has_value() && decision.value() != reproject) return std::nullopt;
       decision = reproject;
@@ -2341,14 +2365,23 @@ std::vector<Atom> Component::rotatePositions(const simd_quatd &q) const
 
 Molecule Component::createMoleculeRecord(std::span<const Atom> moleculeAtoms) const
 {
+  // The masses of the atoms as they are now: a reaction of the polymerization retypes atoms, also to a pseudo atom
+  // of another mass, and the record of such a molecule had the centre and the mass of the unreacted monomer. For a
+  // molecule of the component's own types these are the masses of the definition, and their sum is 'totalMass'.
   double3 com{};
+  double summedMass{};
+  bool retyped = false;
   for (std::size_t i = 0; i != moleculeAtoms.size(); ++i)
   {
-    com += definedAtoms[i].second * moleculeAtoms[i].position;
+    const double mass = atomMass(i, moleculeAtoms[i]);
+    retyped = retyped || mass != definedAtoms[i].second;
+    com += mass * moleculeAtoms[i].position;
+    summedMass += mass;
   }
-  if (totalMass > 0.0)
+  const double moleculeMass = retyped ? summedMass : totalMass;
+  if (moleculeMass > 0.0)
   {
-    com = com / totalMass;
+    com = com / moleculeMass;
   }
   else
   {
@@ -2377,31 +2410,29 @@ Molecule Component::createMoleculeRecord(std::span<const Atom> moleculeAtoms) co
     orientation = rotation.quaternion().normalized();
   }
 
-  return Molecule(com, orientation, totalMass, static_cast<std::size_t>(moleculeAtoms.front().componentId),
+  return Molecule(com, orientation, moleculeMass, static_cast<std::size_t>(moleculeAtoms.front().componentId),
                   moleculeAtoms.size());
 }
 
 double3 Component::computeCenterOfMass(std::span<Atom> atom_list) const
 {
-  std::vector<std::pair<Atom, double>> a{definedAtoms};
-  for (std::size_t i = 0; i != a.size(); ++i)
-  {
-    a[i].first.position = atom_list[i].position;
-  }
   double3 com{};
   double3 centroid{};
   double total_mass{};
-  for (const auto &[atom, mass] : a)
+  for (std::size_t i = 0; i != definedAtoms.size(); ++i)
   {
-    com += mass * atom.position;
-    centroid += atom.position;
+    // the mass of the atom as it is now, which a reaction of the polymerization can have changed with its type
+    // (the masses of the definition gave the centre of the unreacted monomer, in the movies and the flexible moves)
+    const double mass = atomMass(i, atom_list[i]);
+    com += mass * atom_list[i].position;
+    centroid += atom_list[i].position;
     total_mass += mass;
   }
   // A massless (dummy or probe) molecule has no centre of mass: the geometric centre, as the molecule record has
   // it. The origin was returned, which every such molecule shares: a volume change scaled none of them and the
   // movie writer moved them all by the same lattice vector.
   if (total_mass > 0.0) return com / total_mass;
-  return a.empty() ? double3{} : centroid / static_cast<double>(a.size());
+  return definedAtoms.empty() ? double3{} : centroid / static_cast<double>(definedAtoms.size());
 }
 
 std::string Component::printStatus(std::size_t componentId, const ForceField &forceField, double inputPressure) const

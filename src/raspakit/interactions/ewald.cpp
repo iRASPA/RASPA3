@@ -593,12 +593,15 @@ void addFrameworkChargeExclusionStrainDerivative(double3x3& strainDerivative, co
 {
   if (!forceField.useCharge) return;
   if (!forceField.usesEwaldFourier() && !forceField.usesRealSpaceChargeCorrections()) return;
+  // The shortest image, as in forEachFrameworkPair: the bonded partner that the pair sum leaves out or scales.
+  // Rounding the fractional separation gives another image beyond half the smallest width of a skewed cell.
+  const double rangeSquared = simulationBox.minimumImageRangeSquared();
   for (const auto& pair : Interactions::frameworkChargePairs(framework))
   {
     const std::size_t i = pair[0];
     const std::size_t j = pair[1];
     const double3 dr =
-        simulationBox.applyPeriodicBoundaryConditions(frameworkAtoms[i].position - frameworkAtoms[j].position);
+        simulationBox.shortestImage(frameworkAtoms[i].position - frameworkAtoms[j].position, rangeSquared);
     const ExclusionPairTerm term =
         chargeExclusionPairTerm(forceField, frameworkAtoms[i], frameworkAtoms[j], double3::dot(dr, dr), 1.0);
     if (!term.active) continue;
@@ -620,10 +623,13 @@ void addFrameworkChargeExclusionEnergy(RunningEnergy& energy, const ForceField& 
                                        const SimulationBox& simulationBox, const Framework& framework,
                                        std::span<const Atom> frameworkAtoms)
 {
+  // The shortest image, as in forEachFrameworkPair: the bonded partner that the pair sum leaves out or scales.
+  // Rounding the fractional separation gives another image beyond half the smallest width of a skewed cell.
+  const double rangeSquared = simulationBox.minimumImageRangeSquared();
   for (const auto& pair : Interactions::frameworkChargePairs(framework))
   {
-    const double3 dr = simulationBox.applyPeriodicBoundaryConditions(frameworkAtoms[pair[0]].position -
-                                                                     frameworkAtoms[pair[1]].position);
+    const double3 dr = simulationBox.shortestImage(
+        frameworkAtoms[pair[0]].position - frameworkAtoms[pair[1]].position, rangeSquared);
     const ExclusionPairTerm term =
         chargeExclusionPairTerm(forceField, frameworkAtoms[pair[0]], frameworkAtoms[pair[1]], double3::dot(dr, dr), 1.0);
     if (term.active) energy.ewald_exclusion += term.energy;
@@ -1621,12 +1627,15 @@ RunningEnergy Interactions::computeEwaldFourierGradient(
         addRealSpaceSelfEnergy(energySum, forceField, frameworkAtoms.subspan(framework->numberOfFixedAtoms()));
 
         const double cutOffSquared = forceField.cutOffCoulomb * forceField.cutOffCoulomb;
+        // The shortest image, as in forEachFrameworkPair: the bonded partner that the pair sum leaves out or scales.
+        // Rounding the fractional separation gives another image beyond half the smallest width of a skewed cell.
+        const double rangeSquared = simulationBox.minimumImageRangeSquared();
         for (const auto& pair : Interactions::frameworkChargePairs(*framework))
         {
           const std::size_t i = pair[0];
           const std::size_t j = pair[1];
           double3 dr =
-              simulationBox.applyPeriodicBoundaryConditions(frameworkAtoms[i].position - frameworkAtoms[j].position);
+              simulationBox.shortestImage(frameworkAtoms[i].position - frameworkAtoms[j].position, rangeSquared);
           const double rr = double3::dot(dr, dr);
           if (rr >= cutOffSquared) continue;
           const double r = std::sqrt(rr);
@@ -1829,12 +1838,15 @@ RunningEnergy Interactions::computeEwaldFourierGradient(
 
     if (liveFramework)
     {
+      // The shortest image, as in forEachFrameworkPair: the bonded partner that the pair sum leaves out or scales.
+      // Rounding the fractional separation gives another image beyond half the smallest width of a skewed cell.
+      const double rangeSquared = simulationBox.minimumImageRangeSquared();
       for (const auto& pair : Interactions::frameworkChargePairs(*framework))
       {
         const std::size_t i = pair[0];
         const std::size_t j = pair[1];
         const double3 dr =
-            simulationBox.applyPeriodicBoundaryConditions(frameworkAtoms[i].position - frameworkAtoms[j].position);
+            simulationBox.shortestImage(frameworkAtoms[i].position - frameworkAtoms[j].position, rangeSquared);
         const double rr = double3::dot(dr, dr);
         const double r = std::sqrt(rr);
         const double chargeProduct = Units::CoulombicConversionFactor * frameworkAtoms[i].scalingCoulomb *

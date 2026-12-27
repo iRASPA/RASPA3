@@ -129,6 +129,16 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
 
   PropertyLambdaProbabilityHistogram& lambdaA = componentA.lambdaGC;
   PropertyLambdaProbabilityHistogram& lambdaB = componentB.lambdaGC;
+  // The fractional molecule keeps its bin when it changes box, and the bias of both boxes is read at that bin: the
+  // two histograms are of one grid. The input reader makes them from one component definition; two systems put
+  // together by hand with grids of another size or spacing are held here, before a bin is read past the end.
+  if (lambdaA.numberOfSamplePoints != lambdaB.numberOfSamplePoints || lambdaA.delta != lambdaB.delta ||
+      lambdaA.currentBin >= lambdaA.biasFactor.size() || lambdaA.currentBin >= lambdaB.biasFactor.size())
+  {
+    return std::nullopt;
+  }
+  // (Both boxes are weighted with the beta of systemA below. The Gibbs ensemble is at one temperature, and the
+  // input reader refuses a pair of boxes at two: the beta of systemB is the same number.)
   std::size_t oldBin = lambdaA.currentBin;
   double deltaLambda = lambdaA.delta;
   double oldLambda = componentA.lambdaGC.lambdaValue();

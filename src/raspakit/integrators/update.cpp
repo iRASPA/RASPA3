@@ -528,12 +528,18 @@ void constrainMoleculePositions(const Component& component, std::span<Atom> atom
       const double projection = double3::dot(separation, reference[k]);
       // the bond turned (nearly) perpendicular to where it was a step ago: no correction along the old bond
       // restores its length
-      if (!(std::abs(projection) > 1.0e-6 * lengthSquared) || !(inverseMassA + inverseMassB > 0.0))
+      if (!(inverseMassA + inverseMassB > 0.0))
       {
         throw std::runtime_error(std::format(
             "[Molecular dynamics]: SHAKE cannot restore the constrained distance between atoms {} and {} of a "
-            "molecule of component '{}' (the bond rotated too far in one step, or both atoms are massless); "
-            "reduce the time step.\n",
+            "molecule of component '{}' (both atoms are massless).\n",
+            a, b, component.name));
+      }
+      if (!(std::abs(projection) > 1.0e-6 * lengthSquared))
+      {
+        throw Integrators::ConstraintConvergenceError(std::format(
+            "[Molecular dynamics]: SHAKE cannot restore the constrained distance between atoms {} and {} of a "
+            "molecule of component '{}' (the bond rotated too far in one step); reduce the time step.\n",
             a, b, component.name));
       }
       const double multiplier = difference / (2.0 * (inverseMassA + inverseMassB) * projection);
@@ -544,7 +550,7 @@ void constrainMoleculePositions(const Component& component, std::span<Atom> atom
     }
     if (converged) return;
   }
-  throw std::runtime_error(std::format(
+  throw Integrators::ConstraintConvergenceError(std::format(
       "[Molecular dynamics]: SHAKE did not converge to a relative tolerance of {:g} in {} iterations for a molecule "
       "of component '{}'; reduce the time step, or raise 'ConstraintMaximumIterations' or 'ConstraintTolerance'.\n",
       component.constraintTolerance, component.constraintMaximumIterations, component.name));
@@ -602,7 +608,7 @@ void Integrators::constrainMoleculeVelocities(const Component& component, std::s
     }
     if (converged) return;
   }
-  throw std::runtime_error(std::format(
+  throw Integrators::ConstraintConvergenceError(std::format(
       "[Molecular dynamics]: RATTLE did not converge to a relative tolerance of {:g} in {} iterations for a "
       "molecule of component '{}'; raise 'ConstraintMaximumIterations' or 'ConstraintTolerance'.\n",
       component.constraintTolerance, component.constraintMaximumIterations, component.name));

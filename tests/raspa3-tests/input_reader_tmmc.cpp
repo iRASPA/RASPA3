@@ -3936,3 +3936,111 @@ TEST(INPUT_READER, explicit_switched_and_disabled_pairs_survive_global_truncatio
   workspace.write("force_field.json", json.dump());
   EXPECT_THROW((void)ForceField(path), std::runtime_error);
 }
+
+// The keys of the input are matched without regard to case. A count written as a floating-point number is taken as
+// the integer it is under every spelling of its key (the list of such keys was matched by case: under another
+// spelling the count stayed a floating-point number and was skipped, here nothing was created), and under the
+// keys that were read as counts but were missing from the list.
+TEST(INPUT_READER, integer_valued_floats_are_read_whatever_the_case_of_the_key)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+
+  nlohmann::json input = readTMMCExample();
+  input.erase("NumberOfProductionCycles");
+  input["numberofproductioncycles"] = 2.0e3;
+  input["Components"][0].erase("CreateNuMberofmolecules");
+  input["Components"][0]["createNUMBERofmolecules"] = 10.0;
+  input["SampleTMMCEvery"] = 1.0e2;
+  input["WriteRestartEvery"] = 5.0e3;
+  TemporaryInput temporary(std::move(input), "integer_keys", workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  EXPECT_EQ(reader.numberOfProductionCycles, 2000uz);
+  ASSERT_EQ(reader.systems.size(), 1uz);
+  EXPECT_EQ(reader.systems[0].initialNumberOfMolecules[0], 10uz);
+
+  // (a count that is no integer is still refused)
+  nlohmann::json fractional = readTMMCExample();
+  fractional["SampleTMMCEvery"] = 2.5;
+  EXPECT_NE(refusalOf(std::move(fractional), "integer_keys_fraction", workspace.path()), "");
+}
+
+// A list of numbers of molecules, one per system: a negative element was converted to an unsigned integer by the
+// JSON library and asked for 18446744073709551615 molecules.
+TEST(INPUT_READER, a_list_of_numbers_of_molecules_holds_non_negative_integers_only)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+
+  const auto withList = [](nlohmann::json list)
+  {
+    nlohmann::json input = readTMMCExample();
+    input["Components"][0].erase("CreateNuMberofmolecules");
+    input["Components"][0]["CreateNumberOfMolecules"] = std::move(list);
+    return input;
+  };
+  EXPECT_NE(refusalOf(withList(nlohmann::json::array({-1})), "count_list_negative", workspace.path()), "");
+  EXPECT_NE(refusalOf(withList(nlohmann::json::array({1.5})), "count_list_fraction", workspace.path()), "");
+  EXPECT_NE(refusalOf(withList(nlohmann::json::array({"ten"})), "count_list_string", workspace.path()), "");
+  EXPECT_NE(refusalOf(withList(nlohmann::json::array()), "count_list_empty", workspace.path()), "");
+
+  for (nlohmann::json list : {nlohmann::json::array({10}), nlohmann::json::array({10.0})})
+  {
+    TemporaryInput temporary(withList(std::move(list)), "count_list", workspace.path());
+    InputReader reader(temporary.path().filename().string());
+    ASSERT_EQ(reader.systems.size(), 1uz);
+    EXPECT_EQ(reader.systems[0].initialNumberOfMolecules[0], 10uz);
+  }
+}
+
+// 'ParallelTMMC' takes the ceiling of the range as 'MaxMacrostate' too, of the system or of the adsorbate. With
+// 'ComputeBET' only 'MacroStateMaximumNumberOfMolecules' was looked for: a ceiling given by the short key was
+// taken as left out, and replaced by the automatic one.
+TEST(INPUT_READER, compute_bet_keeps_the_ceiling_given_as_max_macrostate)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+
+  for (const bool onComponent : {false, true})
+  {
+    nlohmann::json input = readParallelTMMCExample();
+    input["ComputeBET"] = true;
+    setBETProbeProperties(input["Components"][0]);
+    input["Systems"][0].erase("MacroStateMaximumNumberOfMolecules");
+    (onComponent ? input["Components"][0] : input["Systems"][0])["MaxMacrostate"] = 40;
+    TemporaryInput temporary(std::move(input), "bet_short_ceiling", workspace.path());
+
+    InputReader reader(temporary.path().filename().string());
+    EXPECT_FALSE(reader.autoMacroStateMaximum) << onComponent;
+    EXPECT_EQ(reader.systems[0].tmmc.maxMacrostate, 40uz) << onComponent;
+  }
+}
+
+// The lists of counts: every element is tested as an unsigned integer, so a list written with floating-point
+// numbers, [2.0, 2.0, 2.0], was refused although each of its elements is a whole number.
+TEST(INPUT_READER, lists_of_integer_valued_floats_are_read)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+
+  nlohmann::json input = readNVTExample();
+  input["NumberOfThreads"] = 8;
+  input["DomainGrid"] = nlohmann::json::array({2.0, 2.0, 2.0});
+  input["PhononDOSMesh"] = nlohmann::json::array({4.0, 3.0, 2.0});
+  TemporaryInput temporary(std::move(input), "integer_lists", workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  ASSERT_TRUE(reader.spatialDecompositionSettings.domainGrid.has_value());
+  EXPECT_EQ(reader.spatialDecompositionSettings.domainGrid->x, 2);
+  EXPECT_EQ(reader.spatialDecompositionSettings.domainGrid->y, 2);
+  EXPECT_EQ(reader.spatialDecompositionSettings.domainGrid->z, 2);
+  EXPECT_EQ(reader.minimizationOptions.phononDOSMesh.x, 4);
+  EXPECT_EQ(reader.minimizationOptions.phononDOSMesh.y, 3);
+  EXPECT_EQ(reader.minimizationOptions.phononDOSMesh.z, 2);
+
+  // (a list with an element that is no whole number is still refused)
+  nlohmann::json fractional = readNVTExample();
+  fractional["PhononDOSMesh"] = nlohmann::json::array({4.0, 3.5, 2.0});
+  EXPECT_NE(refusalOf(std::move(fractional), "integer_lists_fraction", workspace.path()), "");
+}

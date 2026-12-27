@@ -55,6 +55,9 @@ TEST(nasa_polynomials, name_matching)
   EXPECT_TRUE(NASAPolynomials::contains("methanol"));
   EXPECT_TRUE(NASAPolynomials::contains("argon"));
   EXPECT_FALSE(NASAPolynomials::contains("unobtainium"));
+  // a name without a letter or digit normalizes to the empty string, which is no species and no alias
+  EXPECT_FALSE(NASAPolynomials::contains(""));
+  EXPECT_FALSE(NASAPolynomials::contains(" -,"));
 
   EXPECT_EQ(NASAPolynomials::logPartitionFunction("propene", 450.0),
             NASAPolynomials::logPartitionFunction("C3H6 propylene", 450.0));

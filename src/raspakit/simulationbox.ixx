@@ -4,6 +4,8 @@ export module simulationbox;
 
 import std;
 
+import finite_value;
+
 import archive;
 
 import double3;
@@ -197,7 +199,9 @@ export struct SimulationBox
     {
       // (a cell without width has no shortest image to find; the nearest shell, as a cell that is reduced)
       const double count = std::floor(length / width + 0.5);
-      return (width > 0.0 && std::isfinite(count)) ? static_cast<int>(std::clamp(count, 1.0, 1.0e3)) : 1;
+      // (read off the bits: under -ffast-math std::isfinite is true of everything, and the count of a cell without
+      // width, infinite or not a number, went on to the clamp and the cast)
+      return (width > 0.0 && isFiniteValue(count)) ? static_cast<int>(std::clamp(count, 1.0, 1.0e3)) : 1;
     };
     const int3 n(shells(widths.x), shells(widths.y), shells(widths.z));
     for (int i = -n.x; i <= n.x; ++i)

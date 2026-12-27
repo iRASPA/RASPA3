@@ -136,9 +136,12 @@ export struct Polymerization
   /// Opens the bond logs and the event logs (append mode on a restart).
   void openBondLogs();
 
-  /// The hook of the MD driver: called after every MD step of a system.
+  /// The hooks of the MD driver: called before and after every MD step of a system. The first one activates the
+  /// reactions at the start cycle (step zero) and counts the step; the second one scans for reactions.
   void beforeStep(std::size_t systemId);
   void afterStep(std::size_t systemId);
+  /// Ends the reactions of a system at its current step (the target conversion was reached).
+  void stopReactions(std::size_t systemId);
   /// The status block of the MD driver's reports.
   std::string status(std::size_t systemId);
   /// The orientation-weight line of the status (empty without an 'OrientationTemperature').

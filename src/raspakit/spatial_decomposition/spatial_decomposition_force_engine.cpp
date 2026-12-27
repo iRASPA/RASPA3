@@ -122,6 +122,9 @@ bool regularFrameworkPairs(const Potentials::IntraMolecularPotentials& terms, co
   return match;
 }
 
+// The cutoff of the lists of the mobile sites. The van der Waals cutoff of a rigid framework is left out on
+// purpose: its sites are in no list of this cell list, and a larger cutoff here would only lengthen the lists of the
+// guests. The guest-host list of the device has its own radius, which DeviceDipoles::build holds to half the cell.
 double pairCutoff(const ForceField& ff, bool mobile)
 {
   double cutoff = ff.cutOffMoleculeVDW;

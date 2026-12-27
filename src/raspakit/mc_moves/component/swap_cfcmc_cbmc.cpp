@@ -92,8 +92,6 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
 
   // Select a new bin based on the maximum change
   std::make_signed_t<std::size_t> selectedNewBin = lambda.selectNewBin(random, trial ? 0.0 : maxChange);
-  // Register before any overlap or empty-box rejection. Both directions have probability 1/2.
-  if (trial) *trial = {oldBin, selectedNewBin > static_cast<int>(oldBin) ? 1 : -1, 0.0};
   // A 2D (N, λ) collection matrix is a nearest-neighbour chain: jumps of more than one bin
   // would skip states and break the three-neighbor C recursion.
   if (recordsLambdaChain(system, selectedComponent, insertionDisabled, deletionDisabled))
@@ -102,6 +100,11 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
     selectedNewBin = static_cast<std::make_signed_t<std::size_t>>(oldBin) + (up ? 1 : -1);
     system.tmmc.recordLambdaAttempt(system.numberOfIntegerMoleculesPerComponent[selectedComponent], oldBin, up);
   }
+  // Register before any overlap or empty-box rejection. Both directions have probability 1/2. The direction is
+  // that of the step that is made: it was taken from the first draw, which a recorded (N, lambda) chain replaces
+  // above. The two do not meet today (the observer is the reweighted-histogram driver, which refuses a transition
+  // matrix), so this changed no result.
+  if (trial) *trial = {oldBin, selectedNewBin > static_cast<std::make_signed_t<std::size_t>>(oldBin) ? 1 : -1, 0.0};
 
   // Store the current number of integer molecules
   std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[selectedComponent];

@@ -961,18 +961,21 @@ void MonteCarloTransitionMatrix::production()
     {
       // the virial of this configuration before it is sampled: sampleProperties adds the current excess pressure to
       // the pressure averages, and computed after it the first cycle sampled no virial and the others an earlier one
-      std::optional<std::pair<EnergyStatus, double3x3>> freshPressure{};
+      bool freshPressure = false;
       std::chrono::steady_clock::duration freshPressureTime{};
       if (currentCycle % 10uz == 0uz || currentCycle % printEvery == 0uz)
       {
         const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-        freshPressure = system.computeMolecularPressure();
-        system.currentEnergyStatus = freshPressure->first;
-        system.currentExcessPressureTensor = freshPressure->second / system.simulationBox.volume;
+        // As the Monte Carlo driver: for a classical system this is the molecular virial over the volume, as it
+        // was here. With MBX, which this driver runs too, it also sets the isotropic estimator of the water
+        // stencils that the pressure average then samples; the plain routine that was called here never set it,
+        // and the analytic tensor that such a system does not use was stored instead.
+        system.updateMolecularPressureForMC();
+        freshPressure = true;
         freshPressureTime = std::chrono::steady_clock::now() - start;
       }
       // (the pressure is sampled in the cycles its tensor was computed for)
-      system.sampleProperties(system_id, estimation.currentBin, currentCycle, false, freshPressure.has_value());
+      system.sampleProperties(system_id, estimation.currentBin, currentCycle, false, freshPressure);
       if (system.forceBasedRDFSampleDue(currentCycle))
       {
         system.sampleForceBasedRDFWithFullGradients(currentCycle, estimation.currentBin);
@@ -980,10 +983,8 @@ void MonteCarloTransitionMatrix::production()
 
       if (currentCycle % 10uz == 0uz || currentCycle % printEvery == 0uz)
       {
-        const std::pair<EnergyStatus, double3x3> molecularPressure = *freshPressure;
-
         system.mc_moves_cputime.energyPressureComputation += freshPressureTime;
-        system.averageEnergies.addSample(estimation.currentBin, molecularPressure.first, system.weight());
+        system.averageEnergies.addSample(estimation.currentBin, system.currentEnergyStatus, system.weight());
       }
 
       system.writeSampledPropertiesMC(system_id, currentCycle);
@@ -1169,7 +1170,8 @@ void MonteCarloTransitionMatrix::output()
                                                        system.usesMBX()));
     if (system.hasMolecularPressure() && !(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
-      std::print(stream, "{}", system.averagePressure.writeAveragesStatistics());
+      // (the isotropic MBX estimator has no tensor to print, as in the Monte Carlo driver)
+      std::print(stream, "{}", system.averagePressure.writeAveragesStatistics(!system.usesIsotropicMBXPressure()));
     }
     std::print(
         stream, "{}",
@@ -1227,7 +1229,8 @@ void MonteCarloTransitionMatrix::output()
     outputJsons[system_id]["properties"]["averageEnergies"] =
         system.averageEnergies.jsonAveragesStatistics(system.hasExternalField, system.framework, system.components);
     if (system.hasMolecularPressure())
-      outputJsons[system_id]["properties"]["averagePressure"] = system.averagePressure.jsonAveragesStatistics();
+      outputJsons[system_id]["properties"]["averagePressure"] =
+          system.averagePressure.jsonAveragesStatistics(!system.usesIsotropicMBXPressure());
     else
       outputJsons[system_id]["properties"]["averagePressure"] = nullptr;
     outputJsons[system_id]["properties"]["averageLoadings"] = system.averageLoadings.jsonAveragesStatistics(

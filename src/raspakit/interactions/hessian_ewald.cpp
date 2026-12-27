@@ -368,12 +368,15 @@ void addShiftedExclusionHessian(RunningEnergy& energySum, const ForceField& forc
   // Ewald framework exclusion block but uses the shifted completion q_i q_j (V(r) - 1/r).
   if (liveFramework)
   {
+    // The shortest image, as in forEachFrameworkPair: the bonded partner that the pair sum leaves out or scales.
+    // Rounding the fractional separation gives another image beyond half the smallest width of a skewed cell.
+    const double rangeSquared = simulationBox.minimumImageRangeSquared();
     for (const auto& pair : Interactions::frameworkChargePairs(*framework))
     {
       const std::size_t i = pair[0];
       const std::size_t j = pair[1];
       double3 dr =
-          simulationBox.applyPeriodicBoundaryConditions(frameworkAtoms[i].position - frameworkAtoms[j].position);
+          simulationBox.shortestImage(frameworkAtoms[i].position - frameworkAtoms[j].position, rangeSquared);
       const double rr = double3::dot(dr, dr);
       if (rr >= cutOffSquared) continue;
       const double r = std::sqrt(rr);
@@ -1175,12 +1178,15 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
 
     if (flexibleFramework || mixed)
     {
+      // The shortest image, as in forEachFrameworkPair: the bonded partner that the pair sum leaves out or scales.
+      // Rounding the fractional separation gives another image beyond half the smallest width of a skewed cell.
+      const double rangeSquared = simulationBox.minimumImageRangeSquared();
       for (const auto& pair : Interactions::frameworkChargePairs(*framework))
       {
         const std::size_t i = pair[0];
         const std::size_t j = pair[1];
         double3 dr =
-            simulationBox.applyPeriodicBoundaryConditions(frameworkAtoms[i].position - frameworkAtoms[j].position);
+            simulationBox.shortestImage(frameworkAtoms[i].position - frameworkAtoms[j].position, rangeSquared);
         const double rr = double3::dot(dr, dr);
         const double r = std::sqrt(rr);
         const double chargeProduct = Units::CoulombicConversionFactor * frameworkAtoms[i].scalingCoulomb *

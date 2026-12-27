@@ -4649,9 +4649,19 @@ TEST(spatial_decomposition, hybrid_mc_engine_path_follows_the_exact_trajectory_r
   ASSERT_TRUE(engine.hybridMCForceEngine != nullptr);
   EXPECT_TRUE(exact.hybridMCForceEngine == nullptr);
 
-  // the engine forces (mesh Ewald, tabulated erfc) steer the same trajectory to within their accuracy
+  // The engine forces (mesh Ewald, tabulated erfc) steer the same trajectory to within their accuracy, in the frame
+  // of the centre of mass. The exact path removes the drift of the velocities it draws, as its forces conserve the
+  // momentum; the mesh forces of the engine do not, and its trajectory keeps the drift of the draw (off the P = 0
+  // hyperplane the reverse move could not draw its end point). The two therefore differ by the displacement of
+  // the centre of mass over the trajectory, the same for every atom.
   const std::vector<double3> exactPositions = positionsOf(exact);
-  const std::vector<double3> enginePositions = positionsOf(engine);
+  std::vector<double3> enginePositions = positionsOf(engine);
+  ASSERT_EQ(enginePositions.size(), exactPositions.size());
+  double3 drift{};
+  for (std::size_t i = 0; i != enginePositions.size(); ++i) drift += enginePositions[i] - exactPositions[i];
+  drift = drift / static_cast<double>(enginePositions.size());
+  EXPECT_GT(drift.length(), 1e-5);
+  for (double3& position : enginePositions) position -= drift;
   EXPECT_LT(rmsDifference(enginePositions, exactPositions), 1e-5);
 
   // the returned energies are the exact energies of the new configuration (what the caller stores as the running

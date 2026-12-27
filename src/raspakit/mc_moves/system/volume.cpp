@@ -6,6 +6,7 @@ import std;
 import units;
 import mbx_trial;
 import finite_double;
+import finite_value;
 
 import mc_moves_acceptance;
 
@@ -144,6 +145,10 @@ bool MC_Moves::volumeTrialBoxFitsCutOffs(const System& system, const SimulationB
   const ForceField& forceField = system.forceField;
   const double3 widths = newBox.perpendicularWidths();
   const double halfSmallestWidth = 0.5 * std::min({widths.x, widths.y, widths.z});
+
+  // A box without volume, or one whose widths are not numbers, fits nothing. The comparisons below do not say so:
+  // they are not defined on a NaN under -ffast-math, and with automatic cut-offs none of them is made.
+  if (!isFiniteValue(halfSmallestWidth) || !(halfSmallestWidth > 0.0)) return false;
 
   if (!forceField.cutOffMoleculeVDWAutomatic && forceField.cutOffMoleculeVDW > halfSmallestWidth) return false;
   if (!forceField.cutOffFrameworkVDWAutomatic && !system.spanOfFrameworkAtoms().empty() &&
@@ -290,6 +295,8 @@ double MC_Moves::anisotropicPressureWork(const System& system, const SimulationB
 
   // deviatoric part: a constant tension -V_0 (p_aa - p) / L_a^0 on each pair of faces (linear strain with
   // respect to the reference cell); it vanishes identically for a hydrostatic pressure tensor
+  // (The lengths divided by are those of the box the system was made with, which every constructor of System sets
+  // and which has a volume: they are positive, and need no guard here.)
   const SimulationBox& reference = system.referenceSimulationBox;
   const double deviatoricWork =
       reference.volume * ((p.x - hydrostaticPressure) * (newBox.lengthA - oldBox.lengthA) / reference.lengthA +

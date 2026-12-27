@@ -188,6 +188,18 @@ void DcTSTMoves::validateSystem(const System& system, std::size_t taggedComponen
                                            "mass and is not part of a rigid group\n",
                                            driverName, tagged.startingBead, tagged.name));
     }
+    // A bead of a rigid molecule or of a rigid group moves with the mass of that body: the free-energy stage, which
+    // returns below before the sites are looked at, divided by it for the speed of the bead (an infinite speed, and
+    // a rate that is not a number, for a body of massless sites).
+    const std::optional<std::size_t> fragment =
+        tagged.startingBead < tagged.atoms.size() ? tagged.rigidFragmentContaining(tagged.startingBead) : std::nullopt;
+    if ((tagged.rigid && !(tagged.totalMass > 0.0)) ||
+        (!tagged.rigid && fragment.has_value() && !(tagged.fragmentGraph.fragments[*fragment].mass > 0.0)))
+    {
+      throw std::runtime_error(std::format("dcTST: '{}': the rigid {} that holds the reaction bead of the tagged "
+                                           "component '{}' has no mass\n",
+                                           driverName, tagged.rigid ? "molecule" : "group", tagged.name));
+    }
   }
   if (!integratesTrajectories) return;
   // Only the transmission stage integrates the remaining sites.

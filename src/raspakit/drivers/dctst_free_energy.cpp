@@ -1815,7 +1815,19 @@ double DynamicallyCorrectedTSTFreeEnergy::beadThermalSpeed() const
         beadInverseEffectiveMass(tagged, system.moleculeData[index], atoms, tagged.startingBead, barrier.normal);
     return std::sqrt(2.0 * Units::KB * system.temperature * inverseMass / std::numbers::pi);
   }
-  const double mass = tagged.rigid ? tagged.totalMass : tagged.definedAtoms[tagged.startingBead].second;
+  // No molecule of the tagged component, which the set-up refuses, so this is not reached: the mass of the body
+  // that the bead moves with, the rigid molecule, the rigid group that holds the bead, or the bead itself. The
+  // mass of the bead was taken for a bead of a rigid group too, which may be a massless site of a group with mass
+  // (zero, and an infinite speed); DcTSTMoves::validateSystem holds each of the three above zero.
+  double mass = tagged.definedAtoms[tagged.startingBead].second;
+  if (tagged.rigid)
+  {
+    mass = tagged.totalMass;
+  }
+  else if (const std::optional<std::size_t> fragment = tagged.rigidFragmentContaining(tagged.startingBead))
+  {
+    mass = tagged.fragmentGraph.fragments[*fragment].mass;
+  }
   return std::sqrt(2.0 * Units::KB * system.temperature / mass / std::numbers::pi);
 }
 
@@ -1934,29 +1946,40 @@ DynamicallyCorrectedTSTFreeEnergy::ProfileResult DynamicallyCorrectedTSTFreeEner
         if (-reducedPotential[k][b] > DcTSTWham::forbiddenLogWeight) solution.reachable[b] = true;
       }
     }
-    double largest = DcTSTWham::logZero;
-    for (std::size_t b = 0; b < numberOfBins; ++b)
+    // The shift of the exponentials is the largest ln P of the bins the normalization runs over. It was the largest
+    // of all bins: with occupancies the grid goes on past the barrier into the next cage, outside the
+    // normalization, and a density there more than ~745 kT above the cage that is normalized (never reached at
+    // the free energies of a physical system) made every term of the integral underflow, and the solution was
+    // dropped as empty.
+    const auto inNormalization = [&](std::size_t b)
     {
-      if (wham.logDensity[b] > DcTSTWham::logZeroThreshold) largest = std::max(largest, wham.logDensity[b]);
-    }
-    if (largest <= DcTSTWham::logZeroThreshold) return solution;
-    double norm{0.0};
+      const double x = grid.center(b);
+      return x >= grid.normalizationBegin && x < grid.normalizationEnd;
+    };
+    double largest = DcTSTWham::logZero;
     for (std::size_t b = 0; b < numberOfBins; ++b)
     {
       if (wham.logDensity[b] <= DcTSTWham::logZeroThreshold) continue;
       solution.defined[b] = true;
-      solution.density[b] = std::exp(wham.logDensity[b] - largest);
-      const double x = grid.center(b);
-      if (x >= grid.normalizationBegin && x < grid.normalizationEnd) norm += solution.density[b] * grid.width;
+      if (inNormalization(b)) largest = std::max(largest, wham.logDensity[b]);
+    }
+    // (no sampled bin in the normalization range: nothing to normalize by, as before)
+    if (largest <= DcTSTWham::logZeroThreshold) return solution;
+    double norm{0.0};
+    for (std::size_t b = 0; b < numberOfBins; ++b)
+    {
+      if (solution.defined[b] && inNormalization(b)) norm += std::exp(wham.logDensity[b] - largest) * grid.width;
     }
     if (norm <= 0.0) return solution;
-    for (double& p : solution.density) p /= norm;
     // ln P kept in log space: exp(ln P - largest) underflows to zero for barriers above ~745 kT, and the log of
     // that zero poisoned the fit, the profile and the block errors
     const double logNorm = largest + std::log(norm);
     for (std::size_t b = 0; b < numberOfBins; ++b)
     {
-      if (solution.defined[b]) solution.logDensity[b] = wham.logDensity[b] - logNorm;
+      if (!solution.defined[b]) continue;
+      solution.logDensity[b] = wham.logDensity[b] - logNorm;
+      // (held to the range of a double: a bin outside the normalization can lie above it)
+      solution.density[b] = std::exp(std::min(700.0, solution.logDensity[b]));
     }
     solution.available = true;
 

@@ -1002,6 +1002,108 @@ TEST(MC_DOUBLE_BRIDGING, db_external_field_sees_the_lattice_shift_of_the_tails)
               1e-8 * std::max(1.0, std::abs(recomputed.potentialEnergy())));
 }
 
+// A chain whose side groups hold the chiral centres themselves: on every interior backbone atom i a branch atom
+// with two different substituents, and the centre [branch, i, first, second] declared, which has neither
+// neighbouring backbone atom. The handedness of the centres alternates along the chain ('alternating') or is the
+// same on every unit.
+std::string branchedSideGroupJson(bool alternating)
+{
+  constexpr std::size_t backbone = 16;
+  constexpr double dx = 1.2916, dy = 0.8387;  // 1.54 A bonds, 114 degree bends
+  std::string pseudoAtoms{}, connectivity{}, chiralCenters{};
+  for (std::size_t i = 0; i != backbone; ++i)
+  {
+    pseudoAtoms += std::format("{}[\"CH2\", [{}, {}, 0.0]]", i == 0 ? "" : ", ", dx * static_cast<double>(i),
+                               (i % 2 == 1) ? dy : 0.0);
+    if (i + 1 != backbone) connectivity += std::format("{}[{}, {}]", i == 0 ? "" : ", ", i, i + 1);
+  }
+  for (std::size_t i = 1; i + 1 != backbone; ++i)
+  {
+    const std::size_t branch = backbone + 3 * (i - 1);
+    const double x = dx * static_cast<double>(i);
+    const double y = ((i % 2 == 1) ? dy : 0.0) + ((i % 2 == 1) ? 1.059 : -1.059);
+    // The two substituents at -x and +x of the branch atom. The branch points away from the bend, to +y or -y in
+    // turn, so that the same placement on every unit alternates in handedness; interchanging the two on the even
+    // units makes it uniform.
+    const double side = (alternating || i % 2 == 1) ? 1.0 : -1.0;
+    pseudoAtoms += std::format(", [\"CH3\", [{}, {}, 1.118]], [\"CHA\", [{}, {}, 1.918]], [\"CHB\", [{}, {}, 1.918]]",
+                               x, y, x + side * 1.3, y, x - side * 1.3, y);
+    connectivity += std::format(", [{}, {}], [{}, {}], [{}, {}]", i, branch, branch, branch + 1, branch, branch + 2);
+    chiralCenters += std::format("{}[{}, {}, {}, {}]", i == 1 ? "" : ", ", branch, i, branch + 1, branch + 2);
+  }
+  return std::format(R"({{
+  "CriticalTemperature" : 617.7,
+  "CriticalPressure" : 2110000.0,
+  "AcentricFactor" : 0.492,
+  "pseudoAtoms" : [{}],
+  "Connectivity" : [{}],
+  "ChiralCenters" : [{}],
+  "Bonds" : [
+    [["CH2", "CH2"], "FIXED", [1.54]],
+    [["CH2", "CH3"], "FIXED", [1.54]],
+    [["CH3", "CHA"], "HARMONIC", [96500.0, 1.526]],
+    [["CH3", "CHB"], "HARMONIC", [96500.0, 1.526]]
+  ],
+  "Bends" : [
+    [["CH2", "CH2", "CH2"], "HARMONIC", [62500.0, 114.0]],
+    [["CH2", "CH2", "CH3"], "HARMONIC", [62500.0, 112.0]],
+    [["CH2", "CH3", "CHA"], "HARMONIC", [62500.0, 112.0]],
+    [["CH2", "CH3", "CHB"], "HARMONIC", [62500.0, 112.0]],
+    [["CHA", "CH3", "CHB"], "HARMONIC", [62500.0, 112.0]]
+  ],
+  "Torsions" : [
+    [["CH2", "CH2", "CH2", "CH2"], "TRAPPE", [0.0, 0.0, 0.0, 0.0]],
+    [["CH3", "CH2", "CH2", "CH2"], "TRAPPE", [0.0, 0.0, 0.0, 0.0]],
+    [["CH3", "CH2", "CH2", "CH3"], "TRAPPE", [0.0, 0.0, 0.0, 0.0]],
+    [["CH2", "CH2", "CH3", "CHA"], "TRAPPE", [0.0, 0.0, 0.0, 0.0]],
+    [["CH2", "CH2", "CH3", "CHB"], "TRAPPE", [0.0, 0.0, 0.0, 0.0]]
+  ],
+  "VanDerWaals" : "auto"
+}}
+)",
+                     pseudoAtoms, connectivity, chiralCenters);
+}
+
+// A chiral centre that lies wholly in a side group (the backbone atom of its unit and side atoms, neither
+// neighbouring backbone atom) is carried as a whole by both maps of the side groups: the re-projection through
+// the local frames and the copy in place are proper rigid motions of the backbone atom with its side atoms. It
+// keeps the handedness of the unit it comes from under either, so it decides nothing between the two, and a pair
+// (a, b) whose slots k and a+4+b-k differ in declared handedness can not keep the pattern. Such a centre was
+// read as a backbone centre: the pairs with a + b odd of the alternating chain were kept, with the copy in
+// place, and every trial on them was refused by the check of the centres.
+TEST(MC_DOUBLE_BRIDGING, idr_side_group_centres_do_not_select_the_side_group_map)
+{
+  const ForceField forceField = makeZeroForceField();
+
+  Component uniform = makeComponent(forceField, "idr-branch-uniform", branchedSideGroupJson(false));
+  ASSERT_EQ(uniform.intraMolecularPotentials.chiralCenters.size(), 14uz);
+  const std::vector<double> uniformSigns = chiralSigns(uniform, uniform.atoms);
+  for (std::size_t i = 1; i < uniformSigns.size(); ++i) EXPECT_EQ(uniformSigns[i], uniformSigns[0]);
+  const Component::BridgingTopology& uniformTopology = uniform.bridgingTopology();
+  ASSERT_GT(uniformTopology.sitePairs.size(), 0uz);
+  std::size_t odd = 0;
+  for (std::size_t p = 0; p != uniformTopology.sitePairs.size(); ++p)
+  {
+    // every slot has the handedness of its image: every pair is kept, and nothing asks for the copy in place
+    EXPECT_TRUE(uniformTopology.sitePairReprojectsSideGroups[p]);
+    odd += (uniformTopology.sitePairs[p][0] + uniformTopology.sitePairs[p][1]) % 2;
+  }
+  ASSERT_GT(odd, 0uz);
+
+  Component alternating = makeComponent(forceField, "idr-branch-alternating", branchedSideGroupJson(true));
+  const std::vector<double> alternatingSigns = chiralSigns(alternating, alternating.atoms);
+  for (std::size_t i = 1; i < alternatingSigns.size(); ++i) EXPECT_EQ(alternatingSigns[i], -alternatingSigns[i - 1]);
+  const Component::BridgingTopology& alternatingTopology = alternating.bridgingTopology();
+  ASSERT_GT(alternatingTopology.sitePairs.size(), 0uz);
+  EXPECT_LT(alternatingTopology.sitePairs.size(), uniformTopology.sitePairs.size());
+  for (std::size_t p = 0; p != alternatingTopology.sitePairs.size(); ++p)
+  {
+    // slot k and its image a+4+b-k have the same handedness exactly when a + b is even
+    EXPECT_EQ((alternatingTopology.sitePairs[p][0] + alternatingTopology.sitePairs[p][1]) % 2, 0uz);
+    EXPECT_TRUE(alternatingTopology.sitePairReprojectsSideGroups[p]);
+  }
+}
+
 // The reversed segment of the rebridging runs through its units in the opposite direction. The side groups
 // are therefore either re-projected through the local frames (handedness with respect to the chain direction
 // kept) or copied in place (handedness inverted); which map takes the declared stereo pattern onto itself is

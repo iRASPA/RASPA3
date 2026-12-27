@@ -267,6 +267,18 @@ void DeviceDipoles::build(const CellList& cells, const SimulationBox& box, Devic
   const double radius = 1.e-4 + std::max(cells.listCutoff, hostRadius);
   radiusSquared = static_cast<float>(radius * radius);
   const auto widths = box.perpendicularWidths();
+  // The kernels take one image of a guest-host pair, by rounding its fractional separation, which is the nearest
+  // one up to half the smallest width of the cell. The cell list holds the cutoffs of the mobile sites to that
+  // (CellList::setup), and the van der Waals cutoff of a rigid host is not among them: with a larger one a pair
+  // inside cutoff + skin was dropped from the list at its rounded image, and was missing once it came closer.
+  if (const double halfWidth = 0.5 * std::min({widths.x, widths.y, widths.z}); hostCount && hostRadius > halfWidth)
+  {
+    throw std::runtime_error(std::format(
+        "[Device framework]: the framework van der Waals cutoff + skin ({:.3f} A) exceeds half the smallest "
+        "perpendicular width of the box ({:.3f} A); reduce 'CutOffFrameworkVDW' or 'VerletSkin', or use more unit "
+        "cells\n",
+        hostRadius, halfWidth));
+  }
   // A sparse box must not allocate a histogram proportional to the empty volume.
   const double limit = std::min(1024.0, std::ceil(std::cbrt(static_cast<double>(size))));
   auto along = [&](double width) { return static_cast<std::uint32_t>(std::clamp(width / radius, 1.0, limit)); };
