@@ -1065,7 +1065,8 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
     const bool ownsSlot = usesGCLambda(componentId) && gcFractionalMoleculeIsActive(componentId);
     const auto [othersGC, allGC] = lambdaWeights(component, component.lambdaGC, ownsSlot ? 1uz : 0uz);
     component.lambdaGC.sampleHistogram(currentBlock, lambdaDensity, dudlambda,
-                                       gcFractionalMoleculeIsActive(componentId), othersGC, allGC);
+                                       gcFractionalMoleculeIsActive(componentId), othersGC, allGC,
+                                       decoupledMoleculesOutsidePockets({component.lambdaGC.dUdlambdaGroupId}));
 
     if (component.usesGibbsConventionalCFCMC())
     {
@@ -1073,7 +1074,8 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
       const double gibbsDudlambda = currentDUdlambda(gibbsLambda, component.lambdaGibbs.dUdlambdaGroupId);
       component.lambdaGibbs.isolatedMoleculeEnergy = isolatedMoleculeEnergy;
       const auto [others, all] = lambdaWeights(component, component.lambdaGibbs, 1uz);
-      component.lambdaGibbs.sampleHistogram(currentBlock, componentDensity, gibbsDudlambda, true, others, all);
+      component.lambdaGibbs.sampleHistogram(currentBlock, componentDensity, gibbsDudlambda, true, others, all,
+                                            decoupledMoleculesOutsidePockets({component.lambdaGibbs.dUdlambdaGroupId}));
     }
 
     // the pair and group fractional molecules are box-local: they do not follow the serial Gibbs flag of the box
@@ -1108,7 +1110,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
       const auto [others, all] = lambdaWeights(component, component.lambdaPairSwap, pairSlots);
       component.lambdaPairSwap.sampleHistogram(
           currentBlock, noSingleSpeciesDensity, currentDUdlambda(pairLambda, component.lambdaPairSwap.dUdlambdaGroupId),
-          true, others, all);
+          true, others, all, decoupledMoleculesOutsidePockets({component.lambdaPairSwap.dUdlambdaGroupId}));
     }
 
     if (componentDrivesPairSwapLambda(componentId, Move::Types::PairSwapCBCFCMC))
@@ -1119,7 +1121,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
       const auto [others, all] = lambdaWeights(component, component.lambdaPairSwapCB, pairSlots);
       component.lambdaPairSwapCB.sampleHistogram(
           currentBlock, noSingleSpeciesDensity, currentDUdlambda(pairLambda, component.lambdaPairSwapCB.dUdlambdaGroupId),
-          true, others, all);
+          true, others, all, decoupledMoleculesOutsidePockets({component.lambdaPairSwapCB.dUdlambdaGroupId}));
     }
 
     if (componentDrivesGroupSwapLambda(componentId, Move::Types::GroupSwapCFCMC))
@@ -1130,7 +1132,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
           lambdaWeights(component, component.lambdaGroupSwap, groupSlots(Move::Types::GroupSwapCFCMC));
       component.lambdaGroupSwap.sampleHistogram(
           currentBlock, noSingleSpeciesDensity, currentDUdlambda(groupLambda, component.lambdaGroupSwap.dUdlambdaGroupId),
-          true, others, all);
+          true, others, all, decoupledMoleculesOutsidePockets({component.lambdaGroupSwap.dUdlambdaGroupId}));
     }
 
     if (componentDrivesGroupSwapLambda(componentId, Move::Types::GroupSwapCBCFCMC))
@@ -1141,7 +1143,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
           lambdaWeights(component, component.lambdaGroupSwapCB, groupSlots(Move::Types::GroupSwapCBCFCMC));
       component.lambdaGroupSwapCB.sampleHistogram(
           currentBlock, noSingleSpeciesDensity, currentDUdlambda(groupLambda, component.lambdaGroupSwapCB.dUdlambdaGroupId),
-          true, others, all);
+          true, others, all, decoupledMoleculesOutsidePockets({component.lambdaGroupSwapCB.dUdlambdaGroupId}));
     }
 
     ++componentId;

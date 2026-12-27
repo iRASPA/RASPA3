@@ -1210,9 +1210,30 @@ bool System::insideBlockedPockets(const Component& component, std::span<const At
 {
   // Same test the CBMC grow applies to every trial set; a molecule returned by a CBMC grow therefore
   // never needs this check again. It remains for placements that bypass CBMC and for fractional
-  // molecules whose 'scalingVDW' (which scales the pocket radius) is changed in place.
+  // molecules whose 'scalingVDW' is changed in place: a pocket does not act on a decoupled molecule.
   return CBMC::insideBlockedPockets(framework, component, molecule_atoms);
 }
+
+bool System::decoupledMoleculesOutsidePockets(std::initializer_list<std::uint8_t> groupIds) const
+{
+  std::vector<Atom> coupled{};
+  for (std::size_t componentId = 0; componentId < components.size(); ++componentId)
+  {
+    const Component& component = components[componentId];
+    if (component.blockingPockets.empty()) continue;
+    for (std::size_t slot = 0; slot < numberOfFractionalMoleculesPerComponent[componentId]; ++slot)
+    {
+      const std::span<const Atom> molecule = spanOfMolecule(componentId, slot);
+      if (molecule.empty() || molecule.front().groupId == 0 || molecule.front().scalingVDW > 0.0) continue;
+      if (std::ranges::find(groupIds, molecule.front().groupId) == groupIds.end()) continue;
+      coupled.assign(molecule.begin(), molecule.end());
+      for (Atom& atom : coupled) atom.scalingVDW = 1.0;
+      if (insideBlockedPockets(component, coupled)) return false;
+    }
+  }
+  return true;
+}
+
 std::vector<Atom> System::randomConfiguration(RandomNumber& random, std::size_t selectedComponent,
                                               const std::span<const Atom> molecule)
 {

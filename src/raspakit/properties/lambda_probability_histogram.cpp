@@ -303,14 +303,23 @@ std::string PropertyLambdaProbabilityHistogram::writeDUdLambdaStatistics(double 
                  Units::displayedUnitOfEnergyString);
     }
     std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
+    if (pathIsRestricted())
+    {
+      // (the jump next to lambda = 0 that no average of dU/dlambda contains: 'averagedPocketFreeEnergy')
+      std::print(stream, "    Fraction of the decoupled molecules outside the blocking pockets: {: .6e} [-]\n",
+                 endSamples(endSamples(0uz).restricted() ? 0uz : 1uz).openFraction());
+      std::print(stream, "    Free energy of the blocking pockets (in the values below):        {: .6e} [{}]\n",
+                 Units::EnergyToKelvin * averagedPocketFreeEnergy(beta), Units::displayedUnitOfEnergyString);
+      std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
+    }
     std::print(stream, "    Excess chemical potential: integral du/dlambda over lambda (Simpson's rule)\n");
     for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
     {
-      double blockAverage = averagedExcessChemicalPotentialDUdlambda(blockIndex);
+      double blockAverage = averagedExcessChemicalPotentialDUdlambda(blockIndex, beta);
       std::print(stream, "        Block[ {:2d}] {}\n", blockIndex, Units::EnergyToKelvin * blockAverage);
     }
     std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
-    std::pair<double, double> averageExcessChemicalPotentialDUDlambda = averageExcessChemicalPotentialDUdlambda();
+    std::pair<double, double> averageExcessChemicalPotentialDUDlambda = averageExcessChemicalPotentialDUdlambda(beta);
     std::pair<double, double> averageIdealGasChemicalPotentialDUDlambda = averageIdealGasChemicalPotential(beta);
     std::pair<double, double> averageTotalChemicalPotentialDUDlambda = averageTotalChemicalPotential(beta);
     std::pair<double, double> averageFugacityDUDlambda = averageFugacityDUdlambda(beta);
@@ -489,14 +498,21 @@ nlohmann::json PropertyLambdaProbabilityHistogram::jsonDUdLambdaStatistics(
     std::vector<double> excessChemicalPotentialBlocks(numberOfBlocks);
     for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
     {
-      double blockAverage = averagedExcessChemicalPotentialDUdlambda(blockIndex);
+      double blockAverage = averagedExcessChemicalPotentialDUdlambda(blockIndex, beta);
       excessChemicalPotentialBlocks[blockIndex] = Units::EnergyToKelvin * blockAverage;
     }
-    std::pair<double, double> averageExcessChemicalPotentialDUDlambda = averageExcessChemicalPotentialDUdlambda();
+    std::pair<double, double> averageExcessChemicalPotentialDUDlambda = averageExcessChemicalPotentialDUdlambda(beta);
     std::pair<double, double> averageIdealGasChemicalPotentialDUDlambda = averageIdealGasChemicalPotential(beta);
     std::pair<double, double> averageTotalChemicalPotentialDUDlambda = averageTotalChemicalPotential(beta);
     std::pair<double, double> averageFugacityDUDlambda = averageFugacityDUdlambda(beta);
 
+    if (pathIsRestricted())
+    {
+      status["blockingPockets"]["fractionOutside"] =
+          endSamples(endSamples(0uz).restricted() ? 0uz : 1uz).openFraction();
+      status["blockingPockets"][std::format("freeEnergy[{}]", Units::displayedUnitOfEnergyString)] =
+          Units::EnergyToKelvin * averagedPocketFreeEnergy(beta);
+    }
     status["excessChemicalPotential"]["blocks"] = excessChemicalPotentialBlocks;
     for (const auto& [factor, unit] : Units::reportedEnergyUnits())
     {
@@ -547,6 +563,9 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Proper
   archive << p.occupancyTotal;
   archive << p.isolatedMoleculeEnergy;
 
+  archive << p.bookKeepingEnds;
+  archive << p.bookKeepingOpenEnds;
+
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
 #endif
@@ -588,6 +607,18 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyLamb
   archive >> p.occupancyCount;
   archive >> p.occupancyTotal;
   archive >> p.isolatedMoleculeEnergy;
+
+  if (versionNumber >= 2)
+  {
+    archive >> p.bookKeepingEnds;
+    archive >> p.bookKeepingOpenEnds;
+  }
+  else
+  {
+    // The fraction outside the pockets is measured on the samples from here on.
+    p.bookKeepingEnds.assign(p.numberOfBlocks, std::vector<double>(2uz));
+    p.bookKeepingOpenEnds.assign(p.numberOfBlocks, std::vector<std::pair<double, double>>(2uz));
+  }
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

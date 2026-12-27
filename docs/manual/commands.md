@@ -4391,6 +4391,11 @@ not improved by it.
     All three forms may be given in the molecule definition file as well, and
     what the two files say is added together.
 
+    A fractional molecule is not blocked at λ = 0 and is blocked with the full
+    radius at every λ above it. The page on
+    [blocking pockets](\ref blocking_pockets_page) explains why, how `"auto"`
+    chooses the spheres, and the term they add to thermodynamic integration.
+
 -   `"LambdaBiasFileName" : string`\
     Points to a JSON file of preset λ values, allowing optimized CFCMC
     simulations to run without re-estimating the biasing weights with

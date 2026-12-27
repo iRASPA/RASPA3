@@ -52,13 +52,15 @@ export struct PropertyLambdaProbabilityHistogram
         density(numberOfBlocks),
         computeDUdlambda(false),
         bookKeepingDUdlambda(std::vector<std::vector<std::pair<double, double>>>(
-            numberOfBlocks, std::vector<std::pair<double, double>>(numberOfSamplePoints)))
+            numberOfBlocks, std::vector<std::pair<double, double>>(numberOfSamplePoints))),
+        bookKeepingEnds(numberOfBlocks, std::vector<double>(2uz)),
+        bookKeepingOpenEnds(numberOfBlocks, std::vector<std::pair<double, double>>(2uz))
   {
   }
 
   bool operator==(PropertyLambdaProbabilityHistogram const &) const = default;
 
-  std::uint64_t versionNumber{1};
+  std::uint64_t versionNumber{2};
   // zero for a default-constructed histogram (Python constructs one): read uninitialized they sized the results
   std::size_t numberOfBlocks{0};
 
@@ -93,6 +95,15 @@ export struct PropertyLambdaProbabilityHistogram
   // per-block, per-bin (sum of dU/dlambda, number of samples)
   std::vector<std::vector<std::pair<double, double>>> bookKeepingDUdlambda;
 
+  // The ends of the path (0: lambda = 0, 1: lambda = 1), where a molecule can be decoupled. A decoupled molecule has
+  // the whole volume, a coupled one only the part outside the blocking pockets. That free energy is a jump next to
+  // the end, not a slope: no average of dU/dlambda contains it. It follows from the samples at the end itself.
+  // per block, per end: the number of samples
+  std::vector<std::vector<double>> bookKeepingEnds;
+  // per block, per end: (sum of dU/dlambda, number of samples) of those in which the path goes on, with every
+  // decoupled molecule outside the pockets
+  std::vector<std::vector<std::pair<double, double>>> bookKeepingOpenEnds;
+
   // The energy a finite-cutoff charge method gives the molecule of this lambda path in isolation (its self term
   // and the completion of its excluded pairs, 'System::isolatedChargeFreeEnergy'; zero for the Ewald
   // summation). The path couples it with the charges, so it is in the free energy between the ends and in the
@@ -113,6 +124,8 @@ export struct PropertyLambdaProbabilityHistogram
     numberOfBlocks = blocks;
     bookKeepingLambda.assign(blocks, std::vector<double>(numberOfSamplePoints));
     bookKeepingDUdlambda.assign(blocks, std::vector<std::pair<double, double>>(numberOfSamplePoints));
+    bookKeepingEnds.assign(blocks, std::vector<double>(2uz));
+    bookKeepingOpenEnds.assign(blocks, std::vector<std::pair<double, double>>(2uz));
     density = BlockAverage<double>(blocks);
   }
 
@@ -136,6 +149,8 @@ export struct PropertyLambdaProbabilityHistogram
       std::fill(bookKeepingDUdlambda[i].begin(), bookKeepingDUdlambda[i].end(),
                 std::make_pair<double, double>(0.0, 0.0));
     }
+    bookKeepingEnds.assign(numberOfBlocks, std::vector<double>(2uz));
+    bookKeepingOpenEnds.assign(numberOfBlocks, std::vector<std::pair<double, double>>(2uz));
 
     occupancyCount = 0;
     occupancyTotal = 0;
@@ -215,8 +230,12 @@ export struct PropertyLambdaProbabilityHistogram
   /// molecule is decoupled, this one included. The fugacity identity beta f = <rho>_(lambda = 0) P(0) / P(1) takes
   /// the density there: sampled at every lambda, weighted by exp(-bias), it was the density next to a fractional
   /// molecule that is nearly whole wherever the excess chemical potential is well below zero.
+  ///
+  /// 'outsidePockets' tells whether the decoupled molecules of this path lie outside the blocking pockets
+  /// ('System::decoupledMoleculesOutsidePockets'). It matters at the ends of the path only.
   void sampleHistogram(std::size_t blockIndex, double fluidDensity, double dUdlambda,
-                       bool containsTheFractionalMolecule, double weightOfTheOthers, double densityWeight)
+                       bool containsTheFractionalMolecule, double weightOfTheOthers, double densityWeight,
+                       bool outsidePockets = true)
   {
     if (containsTheFractionalMolecule)
     {
@@ -224,6 +243,17 @@ export struct PropertyLambdaProbabilityHistogram
 
       bookKeepingDUdlambda[blockIndex][currentBin].first += weightOfTheOthers * dUdlambda;
       bookKeepingDUdlambda[blockIndex][currentBin].second += weightOfTheOthers;
+
+      if (currentBin == 0uz || currentBin + 1uz == numberOfSamplePoints)
+      {
+        const std::size_t end = currentBin == 0uz ? 0uz : 1uz;
+        bookKeepingEnds[blockIndex][end] += weightOfTheOthers;
+        if (outsidePockets)
+        {
+          bookKeepingOpenEnds[blockIndex][end].first += weightOfTheOthers * dUdlambda;
+          bookKeepingOpenEnds[blockIndex][end].second += weightOfTheOthers;
+        }
+      }
     }
 
     density.addSample(blockIndex, fluidDensity, densityWeight);
@@ -559,12 +589,74 @@ export struct PropertyLambdaProbabilityHistogram
     return summedBlocks;
   }
 
-  std::vector<double> averagedDUdlambda(std::size_t blockIndex) const
+  /// The samples at one end of the path, and those of them outside the pockets, as (sum of dU/dlambda, number).
+  struct EndSamples
   {
-    return binAverages(bookKeepingDUdlambda[blockIndex]);
+    double all{};
+    std::pair<double, double> open{};
+
+    bool restricted() const { return open.second < all; }
+    /// The fraction of the samples that lies outside the pockets (one without samples: nothing is known to be blocked).
+    double openFraction() const { return all > 0.0 ? open.second / all : 1.0; }
+  };
+
+  EndSamples endSamples(std::size_t blockIndex, std::size_t end) const
+  {
+    return {bookKeepingEnds[blockIndex][end], bookKeepingOpenEnds[blockIndex][end]};
+  }
+  EndSamples endSamples(std::size_t end) const
+  {
+    EndSamples sum{};
+    for (std::size_t blockIndex = 0; blockIndex != numberOfBlocks; ++blockIndex)
+    {
+      const EndSamples block = endSamples(blockIndex, end);
+      sum.all += block.all;
+      sum.open = pairSum(sum.open, block.open);
+    }
+    return sum;
   }
 
-  std::vector<double> averagedDUdlambda() const { return binAverages(summedDUdlambdaBins()); }
+  /// Whether some sample at an end of the path was inside a blocking pocket.
+  bool pathIsRestricted() const { return endSamples(0uz).restricted() || endSamples(1uz).restricted(); }
+
+  /// The free energy, over the whole path, of keeping the molecule out of the blocking pockets: -ln f / beta for
+  /// the molecule that couples from lambda = 0, with f the fraction of the decoupled molecules outside the pockets,
+  /// and the reverse for a molecule that is decoupled at lambda = 1 (a reactant of a parallel reaction). To be added
+  /// to the integral of dU/dlambda. The histogram has it: it counts lambda = 0 in the whole volume.
+  static double pocketFreeEnergy(const EndSamples& first, const EndSamples& last, double beta)
+  {
+    if (!(first.openFraction() > 0.0) || !(last.openFraction() > 0.0)) return 0.0;
+    return (std::log(last.openFraction()) - std::log(first.openFraction())) / beta;
+  }
+  double averagedPocketFreeEnergy(std::size_t blockIndex, double beta) const
+  {
+    return pocketFreeEnergy(endSamples(blockIndex, 0uz), endSamples(blockIndex, 1uz), beta);
+  }
+  double averagedPocketFreeEnergy(double beta) const
+  {
+    return pocketFreeEnergy(endSamples(0uz), endSamples(1uz), beta);
+  }
+
+  /// The averages the integral starts and ends with are those next to the ends: over the samples outside the pockets.
+  /// (Inside a pocket a molecule can lie in the framework, where dU/dlambda at lambda = 0 is large.)
+  static std::vector<double> withOpenEnds(std::vector<double> averages, const EndSamples& first, const EndSamples& last)
+  {
+    if (averages.empty()) return averages;
+    if (first.restricted() && first.open.second > 0.0) averages.front() = first.open.first / first.open.second;
+    if (last.restricted() && last.open.second > 0.0) averages.back() = last.open.first / last.open.second;
+    return averages;
+  }
+
+  std::vector<double> averagedDUdlambda(std::size_t blockIndex) const
+  {
+    return withOpenEnds(binAverages(bookKeepingDUdlambda[blockIndex]), endSamples(blockIndex, 0uz),
+                        endSamples(blockIndex, 1uz));
+  }
+
+  std::vector<double> averagedDUdlambda() const
+  {
+    return withOpenEnds(binAverages(summedDUdlambdaBins()), endSamples(0uz), endSamples(1uz));
+  }
 
   std::pair<std::vector<double>, std::vector<double>> averageDuDlambda() const
   {
@@ -638,6 +730,13 @@ export struct PropertyLambdaProbabilityHistogram
     return sum;
   }
 
+  /// Whether both ends have a sample outside the pockets, or no samples: without one the free energy of the pockets
+  /// has no estimate.
+  static bool endsAreOpen(const EndSamples& first, const EndSamples& last)
+  {
+    return first.openFraction() > 0.0 && last.openFraction() > 0.0;
+  }
+
   /// The blocks whose integral over lambda is an estimate: those with a dU/dlambda sample in every bin. A bin
   /// without one enters the integral as zero, so a block that visited part of the lambda path gave part of the
   /// integral (the blocks were taken when any bin was visited, or, for the total chemical potential and the
@@ -645,6 +744,7 @@ export struct PropertyLambdaProbabilityHistogram
   bool blockSampledAtEveryLambda(std::size_t blockIndex) const
   {
     return bookKeepingDUdlambda[blockIndex].size() >= 2uz &&
+           endsAreOpen(endSamples(blockIndex, 0uz), endSamples(blockIndex, 1uz)) &&
            std::ranges::all_of(bookKeepingDUdlambda[blockIndex],
                                [](const std::pair<double, double> &sample) { return sample.second > 0.0; });
   }
@@ -654,7 +754,7 @@ export struct PropertyLambdaProbabilityHistogram
   bool sampledAtEveryLambda() const
   {
     const auto bins = summedDUdlambdaBins();
-    return bins.size() >= 2uz &&
+    return bins.size() >= 2uz && endsAreOpen(endSamples(0uz), endSamples(1uz)) &&
            std::ranges::all_of(bins, [](const std::pair<double, double> &sample) { return sample.second > 0.0; });
   }
   bool integratedChemicalPotentialEstimated() const { return sampledAtEveryLambda() && density.averaged() > 0.0; }
@@ -663,29 +763,30 @@ export struct PropertyLambdaProbabilityHistogram
     return blockSampledAtEveryLambda(blockIndex) && density.averaged(blockIndex) > 0.0;
   }
 
-  /// The integral over lambda (zero, no estimate, unless every bin has a dU/dlambda sample: an unvisited bin
-  /// entered the integral as zero).
-  double averagedExcessChemicalPotentialDUdlambda(std::size_t blockIndex) const
+  /// The integral over lambda, with the free energy of the blocking pockets (zero, no estimate, unless every bin has
+  /// a dU/dlambda sample: an unvisited bin entered the integral as zero).
+  double averagedExcessChemicalPotentialDUdlambda(std::size_t blockIndex, double beta) const
   {
     if (!blockSampledAtEveryLambda(blockIndex)) return 0.0;
-    return simpsonIntegral(averagedDUdlambda(blockIndex)) - isolatedMoleculeEnergy;
+    return simpsonIntegral(averagedDUdlambda(blockIndex)) + averagedPocketFreeEnergy(blockIndex, beta) -
+           isolatedMoleculeEnergy;
   }
 
-  double averagedExcessChemicalPotentialDUdlambda() const
+  double averagedExcessChemicalPotentialDUdlambda(double beta) const
   {
     if (!sampledAtEveryLambda()) return 0.0;
-    return simpsonIntegral(averagedDUdlambda()) - isolatedMoleculeEnergy;
+    return simpsonIntegral(averagedDUdlambda()) + averagedPocketFreeEnergy(beta) - isolatedMoleculeEnergy;
   }
 
-  std::pair<double, double> averageExcessChemicalPotentialDUdlambda() const
+  std::pair<double, double> averageExcessChemicalPotentialDUdlambda(double beta) const
   {
     if (!sampledAtEveryLambda()) return {0.0, 0.0};
-    double average = averagedExcessChemicalPotentialDUdlambda();
+    double average = averagedExcessChemicalPotentialDUdlambda(beta);
 
     std::vector<double> blockAverages;
     for (std::size_t blockIndex = 0; blockIndex != numberOfBlocks; ++blockIndex)
       if (blockSampledAtEveryLambda(blockIndex))
-        blockAverages.push_back(averagedExcessChemicalPotentialDUdlambda(blockIndex));
+        blockAverages.push_back(averagedExcessChemicalPotentialDUdlambda(blockIndex, beta));
 
     double confidenceIntervalError = blockErrorEstimate<double>(blockAverages, average);
 
@@ -697,12 +798,12 @@ export struct PropertyLambdaProbabilityHistogram
   std::pair<double, double> averageTotalChemicalPotential(double beta) const
   {
     if (!integratedChemicalPotentialEstimated()) return {0.0, 0.0};
-    double average = averagedExcessChemicalPotentialDUdlambda() + averagedIdealGasChemicalPotential(beta);
+    double average = averagedExcessChemicalPotentialDUdlambda(beta) + averagedIdealGasChemicalPotential(beta);
 
     std::vector<double> blockAverages;
     for (std::size_t blockIndex = 0; blockIndex != numberOfBlocks; ++blockIndex)
       if (blockIntegratedChemicalPotentialEstimated(blockIndex))
-        blockAverages.push_back(averagedExcessChemicalPotentialDUdlambda(blockIndex) +
+        blockAverages.push_back(averagedExcessChemicalPotentialDUdlambda(blockIndex, beta) +
                                 averagedIdealGasChemicalPotential(blockIndex, beta));
 
     double confidenceIntervalError = blockErrorEstimate<double>(blockAverages, average);
@@ -714,7 +815,7 @@ export struct PropertyLambdaProbabilityHistogram
   {
     if (!integratedChemicalPotentialEstimated()) return {0.0, 0.0};
     double average = fugacityOfChemicalPotential(
-        density.averaged(), averagedExcessChemicalPotentialDUdlambda() + averagedIdealGasChemicalPotential(beta),
+        density.averaged(), averagedExcessChemicalPotentialDUdlambda(beta) + averagedIdealGasChemicalPotential(beta),
         beta);
 
     std::vector<double> blockAverages;
@@ -722,7 +823,8 @@ export struct PropertyLambdaProbabilityHistogram
       if (blockIntegratedChemicalPotentialEstimated(blockIndex))
         blockAverages.push_back(fugacityOfChemicalPotential(
             density.averaged(blockIndex),
-            averagedExcessChemicalPotentialDUdlambda(blockIndex) + averagedIdealGasChemicalPotential(blockIndex, beta),
+            averagedExcessChemicalPotentialDUdlambda(blockIndex, beta) +
+                averagedIdealGasChemicalPotential(blockIndex, beta),
             beta));
 
     double confidenceIntervalError = blockErrorEstimate<double>(blockAverages, average);

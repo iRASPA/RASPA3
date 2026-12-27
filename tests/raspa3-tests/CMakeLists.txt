@@ -60,6 +60,7 @@ add_executable(unit_tests_raspa3
   group_fractional_slots.cpp
   serial_reaction_fractional_layout.cpp
   swap_cfcmc_blocked_pockets.cpp
+  blocking_pocket_free_energy.cpp
   enthalpy_of_adsorption.cpp
   lambda_histogram_free_energy.cpp
   cbmc_first_bead_log_space.cpp

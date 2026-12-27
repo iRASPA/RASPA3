@@ -234,7 +234,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC(Random
                     atom.setScalingToFractional(newLambda, groupId);
                   });
 
-    // the pocket radius scales with scalingVDW: the new fractional molecule is tested at its own coupling
+    // the pockets act on a coupled molecule only: the new fractional molecule is tested at its own coupling
     // (newLambda), the same test the reverse crossing applies to the molecule it demotes
     if ((system.insideBlockedPockets(component, trialMolecule.second)))
     {
@@ -517,7 +517,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC(Random
 
       // The demoted molecule at its new coupling is what the reverse crossing (an insertion at newLambda)
       // tests against the pockets; testing the deleted molecule at scaling zero, as was done, tested nothing
-      // (the pocket radius scales with scalingVDW), which broke the reversibility of the two crossings.
+      // (the pockets do not act on a decoupled molecule), which broke the reversibility of the two crossings.
       if ((system.insideBlockedPockets(component, newFractionalMolecule)))
       {
         // Restore molecules and reject

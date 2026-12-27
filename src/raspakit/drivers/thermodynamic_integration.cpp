@@ -625,6 +625,16 @@ std::string ThermodynamicIntegration::writeThermodynamicIntegrationPoint(const S
       std::print(stream, "    <dU/dlambda>: {: .6e} +/- {: .6e} [kJ/mol]\n",
                  Units::EnergyToKJPerMol * dudlambda.first[binIndex],
                  Units::EnergyToKJPerMol * dudlambda.second[binIndex]);
+      if (lambda.pathIsRestricted())
+      {
+        // a run at lambda = 0 measures what the integral of dU/dlambda over all runs has to be completed with
+        std::print(stream, "    fraction outside the blocking pockets: {: .6e} [-]\n",
+                   lambda.endSamples(0uz).openFraction());
+        std::print(stream, "    add to the integral (blocking pockets): {: .6e} [K]\n",
+                   Units::EnergyToKelvin * lambda.averagedPocketFreeEnergy(system.beta));
+        std::print(stream, "    add to the integral (blocking pockets): {: .6e} [kJ/mol]\n",
+                   Units::EnergyToKJPerMol * lambda.averagedPocketFreeEnergy(system.beta));
+      }
       std::print(stream, "\n");
     }
     ++componentId;
@@ -661,6 +671,14 @@ nlohmann::json ThermodynamicIntegration::jsonThermodynamicIntegrationPoint(const
       status[component.name]["confidenceDUdlambda[K]"] = Units::EnergyToKelvin * dudlambda.second[binIndex];
       status[component.name]["averageDUdlambda[kJ/mol]"] = Units::EnergyToKJPerMol * dudlambda.first[binIndex];
       status[component.name]["confidenceDUdlambda[kJ/mol]"] = Units::EnergyToKJPerMol * dudlambda.second[binIndex];
+      if (lambda.pathIsRestricted())
+      {
+        status[component.name]["blockingPockets"]["fractionOutside"] = lambda.endSamples(0uz).openFraction();
+        status[component.name]["blockingPockets"]["freeEnergy[K]"] =
+            Units::EnergyToKelvin * lambda.averagedPocketFreeEnergy(system.beta);
+        status[component.name]["blockingPockets"]["freeEnergy[kJ/mol]"] =
+            Units::EnergyToKJPerMol * lambda.averagedPocketFreeEnergy(system.beta);
+      }
     }
   }
 

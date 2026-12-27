@@ -68,8 +68,11 @@ bool CBMC::insideBlockedPockets(const std::optional<Framework> &framework, const
         // compute the periodic boundary conditions with the single unit cell of the framework
         const double rr = framework->simulationBox.shortestImageDistanceSquared(dr, rangeSquared);
 
-        double vdwScaling = atom.scalingVDW;
-        if (rr < vdwScaling * radius_squared)
+        // A decoupled molecule is an ideal-gas molecule and has the whole volume: the excess chemical potential is
+        // measured from it. Above lambda = 0 the pocket has its full radius. With a radius that grows with lambda a
+        // molecule can settle in a pocket that is still small, and the free energy of the growing pocket is in none
+        // of the averages of dU/dlambda; now it is all in the first step (PropertyLambdaProbabilityHistogram).
+        if (atom.scalingVDW > 0.0 && rr < radius_squared)
         {
           return true;
         }

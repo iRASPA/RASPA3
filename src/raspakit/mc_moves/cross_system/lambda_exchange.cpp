@@ -139,8 +139,8 @@ static std::optional<LambdaRescaleTrial> rescaleToLambda(System &system, std::si
     // the rescaled molecules in place, and the cell-list moves that follow would otherwise see the old lambda.
     system.cellListAtomsMoved(molecule);
 
-    // The pocket radius scales with the VDW scaling: a molecule outside every pocket at its own lambda can be
-    // inside one at the larger lambda of the partner replica.
+    // The pockets do not act on a decoupled molecule: at lambda = 0 it can be inside one, and it cannot take the
+    // larger lambda of the partner replica there.
     if (system.insideBlockedPockets(system.components[moleculeIds[i].first], molecule))
     {
       restoreLambdaRescale(system, trial);

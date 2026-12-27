@@ -72,10 +72,10 @@ TEST(PROPERTY_SAMPLING, the_excess_chemical_potential_along_lambda_is_less_the_e
   }
   // equal visits and no bias: no free-energy difference; a constant dU/dlambda of -240 integrates to -240
   EXPECT_NEAR(histogram.averagedExcessChemicalPotential(beta), 0.0, 1.0e-12);
-  EXPECT_NEAR(histogram.averagedExcessChemicalPotentialDUdlambda(), -240.0, 1.0e-10);
+  EXPECT_NEAR(histogram.averagedExcessChemicalPotentialDUdlambda(beta), -240.0, 1.0e-10);
   histogram.isolatedMoleculeEnergy = -240.0;
   EXPECT_NEAR(histogram.averagedExcessChemicalPotential(beta), 240.0, 1.0e-10);
-  EXPECT_NEAR(histogram.averagedExcessChemicalPotentialDUdlambda(), 0.0, 1.0e-10);
+  EXPECT_NEAR(histogram.averagedExcessChemicalPotentialDUdlambda(beta), 0.0, 1.0e-10);
 }
 
 // The pair energies of two components are booked half on (A, B) and half on (B, A), and the report of the pair

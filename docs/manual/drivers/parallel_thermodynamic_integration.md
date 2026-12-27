@@ -105,6 +105,12 @@ integrals gives the confidence interval. This is correct even though the bins
 are correlated by the exchanges, because the correlation is contained within
 each block.
 
+With [blocking pockets](\ref blocking_pockets_page) the free energy of keeping
+the molecule out of them, \f$-k_BT\ln f\f$, is added to all three values and to
+the integral of every block. The replica at \f$\lambda = 0\f$, where the pockets
+do not act, measures \f$f\f$: the fraction of its samples outside the pockets.
+The output lists \f$f\f$ and the term.
+
 During the run the current curve and the running spline integral are written
 to a file that is overwritten at regular intervals, so the convergence can be
 followed.

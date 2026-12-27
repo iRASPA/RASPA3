@@ -219,9 +219,9 @@ TEST(LAMBDA_HISTOGRAM_FREE_ENERGY, unvisited_bins_are_left_out_of_the_errors_and
   EXPECT_NEAR(dudlambda[2], 2.0, 1e-12);
   EXPECT_NEAR(dudlambdaError[2], 0.0, 1e-12);
 
-  EXPECT_DOUBLE_EQ(histogram.averagedExcessChemicalPotentialDUdlambda(blocks - 1), 0.0);
-  EXPECT_NEAR(histogram.averagedExcessChemicalPotentialDUdlambda(0), 2.0, 1e-12);
-  const auto [excess, excessError] = histogram.averageExcessChemicalPotentialDUdlambda();
+  EXPECT_DOUBLE_EQ(histogram.averagedExcessChemicalPotentialDUdlambda(blocks - 1, beta), 0.0);
+  EXPECT_NEAR(histogram.averagedExcessChemicalPotentialDUdlambda(0, beta), 2.0, 1e-12);
+  const auto [excess, excessError] = histogram.averageExcessChemicalPotentialDUdlambda(beta);
   EXPECT_NEAR(excess, 2.0, 1e-12);
   EXPECT_NEAR(excessError, 0.0, 1e-12);
 
@@ -232,8 +232,8 @@ TEST(LAMBDA_HISTOGRAM_FREE_ENERGY, unvisited_bins_are_left_out_of_the_errors_and
 
   // a run that never reached a bin has no integral
   for (std::size_t block = 0; block < blocks; ++block) histogram.bookKeepingDUdlambda[block][bins - 1] = {0.0, 0.0};
-  EXPECT_DOUBLE_EQ(histogram.averagedExcessChemicalPotentialDUdlambda(), 0.0);
-  const auto [missing, missingError] = histogram.averageExcessChemicalPotentialDUdlambda();
+  EXPECT_DOUBLE_EQ(histogram.averagedExcessChemicalPotentialDUdlambda(beta), 0.0);
+  const auto [missing, missingError] = histogram.averageExcessChemicalPotentialDUdlambda(beta);
   EXPECT_DOUBLE_EQ(missing, 0.0);
   EXPECT_DOUBLE_EQ(missingError, 0.0);
 }

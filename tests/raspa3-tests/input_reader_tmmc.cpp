@@ -3874,6 +3874,47 @@ TEST(PARALLEL_TI, stitched_ion_paths_use_all_isolated_energies_and_retain_block_
   }
 }
 
+// The replica at lambda = 0 measures the free energy of keeping the molecule out of the blocking pockets, and every
+// quadrature rule, the blocks and the output have it.
+TEST(PARALLEL_TI, the_free_energy_of_the_blocking_pockets_is_in_every_integral)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  TemporaryInput input(readTMMCExample(), "ti", workspace.path());
+  InputReader reader(input.path().filename().string());
+  reader.numberOfLambdaBins = 3;
+  reader.numberOfBlocks = 5;
+  ForceField ff({{"cation", false, 23.0, 0.0, 0.0, 11, false}}, {{15.0, 2.6}},
+                ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, false);
+  auto bead = Component::makeIon(ff, 0, "bead", 0, 0.0);
+  bead.fixedLambdaBin = 0;
+  bead.fixedLambdaHistogram() = PropertyLambdaProbabilityHistogram(5, 3);
+  bead.fixedLambdaHistogram().computeDUdlambda = true;
+  reader.systems = {System(ff, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1.e5, 1.0, {}, {bead}, {}, {0}, 5)};
+  ParallelThermodynamicIntegration driver(reader);
+  const double beta = driver.systems.front().beta;
+  const std::array<std::size_t, 5> open{40, 50, 60, 50, 50};
+  for (auto& replica : driver.systems)
+  {
+    auto& histogram = replica.components[0].fixedLambdaHistogram();
+    for (std::size_t block = 0; block < 5; ++block)
+      for (std::size_t sample = 0; sample < 100; ++sample)
+      {
+        const bool outside = histogram.currentBin != 0 || sample < open[block];
+        histogram.sampleHistogram(block, 0.0, outside ? 7.0 : 1.e6, true, 1.0, 1.0, outside);
+      }
+  }
+  const double exact = Units::EnergyToKelvin * (7.0 - std::log(0.5) / beta);
+  const auto result = driver.jsonStitchedThermodynamicIntegration().at("bead");
+  for (const auto rule : {"Spline", "Simpson", "Trapezoid"})
+    EXPECT_NEAR(result.at(std::format("excessChemicalPotential{}[K]", rule)).get<double>(), exact, 1.e-7);
+  EXPECT_NEAR(result.at("blockingPockets").at("fractionOutside").get<double>(), 0.5, 1.e-12);
+  EXPECT_NEAR(result.at("blockingPockets").at("freeEnergy[K]").get<double>(),
+              Units::EnergyToKelvin * -std::log(0.5) / beta, 1.e-7);
+  EXPECT_NE(driver.writeStitchedThermodynamicIntegration().find("free energy of the blocking pockets"),
+            std::string::npos);
+}
+
 TEST(INPUT_READER, explicit_switched_and_disabled_pairs_survive_global_truncation)
 {
   TemporaryDirectory workspace = makeTmmcWorkspace();

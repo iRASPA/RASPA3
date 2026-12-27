@@ -739,8 +739,8 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
                      return a;
                    });
 
-    // The pocket radius scales with the VDW scaling: a molecule that is outside every pocket at the old lambda can
-    // be inside one at a larger lambda (and at lambda = 0 it is never inside any).
+    // The pockets do not act on a decoupled molecule: at lambda = 0 it can be inside one, and from there it cannot
+    // couple.
     if (systemA.insideBlockedPockets(componentA, trialPositions)) return std::nullopt;
 
     // Snapshot effective tail-correction counts; threaded through the sub-step.

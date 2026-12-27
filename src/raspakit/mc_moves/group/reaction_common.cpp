@@ -54,9 +54,8 @@ namespace MC_Moves::ReactionCommon
 }
 
 // Atoms of molecules (possibly of several components) rescaled in place: true when any of them lies inside a
-// blocked pocket of its component at the new scaling. The pocket radius scales with the VDW scaling, so a
-// molecule outside every pocket at a small lambda can be inside one when its lambda grows or when it is promoted
-// to a whole molecule.
+// blocked pocket of its component at the new scaling. The pockets do not act on a decoupled molecule, so one that
+// lies inside a pocket at lambda = 0 cannot couple there.
 [[nodiscard]] static bool anyInsideBlockedPockets(const System& system, std::span<const Atom> atoms) noexcept
 {
   for (const Atom& atom : atoms)

@@ -690,11 +690,11 @@ void System::initializeFixedLambdaFractionalMolecules()
     }
 
     // The slot was created switched off ('createInitialMolecules' grows every fractional molecule at scaling
-    // zero, where the pocket radius is zero and it feels nothing), or pinned before at a smaller lambda: at the
+    // zero, where it feels nothing, the pockets included), or pinned before at a smaller lambda: at the
     // pinned lambda the molecule may lie inside a blocked pocket, or overlap with the framework or another
     // molecule (above lambda = 0.5 the soft core is gone and the overlap is the full repulsion). Grow it anew at
-    // that scaling; the grow filters every trial position against the pockets with the radius of the scaling it
-    // is grown with and refuses overlaps, so the result needs no further check.
+    // that scaling; the grow filters every trial position against the pockets and refuses overlaps, so the result
+    // needs no further check.
     const Component& component = components[componentId];
     if (!insideBlockedPockets(component, molecule) &&
         CBMC::computeExternalNonOverlappingEnergy(makeGrowContext(CBMC::CutOffMode::Full), component, molecule)
@@ -1571,7 +1571,9 @@ void System::reactionLambdaSampleProductionHistograms(std::size_t blockIndex) no
         (parallel || !reaction.fractionalSideIsReactants ? moleculesOf(reaction.productStoichiometry) : 0uz);
     const double volumeWeight = fractionalSlotVolumeWeight(ownSlots);
     histogram.sampleHistogram(blockIndex, totalDensity, dudlambda, hasFractionals,
-                              decoupledWeight(&histogram) * volumeWeight, decoupledWeight(nullptr) * volumeWeight);
+                              decoupledWeight(&histogram) * volumeWeight, decoupledWeight(nullptr) * volumeWeight,
+                              decoupledMoleculesOutsidePockets(
+                                  {reaction.lambda.dUdlambdaGroupId, reaction.lambdaProductSide.dUdlambdaGroupId}));
   }
 }
 

@@ -8,6 +8,7 @@
 - \subpage commands
 - \subpage potentials
 - \subpage mc_moves
+- \subpage blocking_pockets_page
 - \subpage drivers
 - \subpage properties
 - \subpage polymers

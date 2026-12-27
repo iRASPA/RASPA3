@@ -2372,6 +2372,10 @@ export struct System
 
   bool insideBlockedPockets(const Component& component, std::span<const Atom> molecule_atoms) const;
 
+  /// Whether the decoupled fractional molecules (at zero scaling) that carry one of these dU/dlambda groups lie outside
+  /// the blocking pockets. The pockets do not act on them before they couple.
+  bool decoupledMoleculesOutsidePockets(std::initializer_list<std::uint8_t> groupIds) const;
+
   /**
    * \brief Samples the block averages of the thermodynamic properties of the current state.
    *
