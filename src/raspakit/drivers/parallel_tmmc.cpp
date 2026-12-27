@@ -3500,13 +3500,18 @@ double batchIncrementChange(const PooledLink& link, std::span<const double> coun
 // Measure the full bias on a fixed clock independent of TM feedback and
 // disjoint-batch growth. Offsets cancel in the range of the differences.
 // 'settled' tells whether the bias of a chain with reliable support has stopped changing, also if some link had no new
-// counts since the last snapshot or the batches still disagree.
+// counts since the last snapshot or the batches still disagree. A link that the walkers no longer reach would keep the
+// first snapshot for good, and with it every change of the bias since then. Judge such a chain once per longest batch
+// and renew the snapshot if the bias still changed.
 bool stationaryBias(WindowTravelTest& test, std::span<const PooledLink> links, std::span<const PooledLink> live,
                     const TransitionMatrix& m, std::size_t cycle, std::size_t interval, double correction,
                     const TMMCRefinementTolerances& limits, nlohmann::json* report, bool& settled)
 {
   settled = false;
   if (cycle < test.stabilityCycle + interval) return false;
+  const auto periods = [&](std::size_t at)
+  { return (std::max(at, test.refinementStart) - test.refinementStart) / maximumRefinementBatchCycles; };
+  const bool due = periods(cycle) > periods(test.stabilityCycle);
   const bool compare = !test.savedBias.empty();
   double low = 0.0, high = 0.0, largestChange = 0.0;
   bool covered = compare;
@@ -3546,7 +3551,9 @@ bool stationaryBias(WindowTravelTest& test, std::span<const PooledLink> links, s
   }
   test.stabilityCycle = cycle;
   test.coverageTrials.clear();
-  if (!compare || covered)
+  const auto limit = std::min({0.25, limits.windowDrift, limits.biasChange});
+  const bool outdated = compare && !covered && due && high - low > limit;
+  if (!compare || covered || outdated)
   {
     test.savedBias = m.bias;
     test.stabilityTotals.clear();
@@ -3559,12 +3566,12 @@ bool stationaryBias(WindowTravelTest& test, std::span<const PooledLink> links, s
     for (const auto& link : live)
       test.coverageTrials.insert(test.coverageTrials.end(), {link.forwardTotal, link.reverseTotal});
   }
-  const auto limit = std::min({0.25, limits.windowDrift, limits.biasChange});
   // A deliberately stricter per-link criterion still requires batch agreement.
   const bool steady = high - low <= limit && correction <= limits.biasChange && limits.linkDrift >= limits.windowDrift;
   const bool stable = steady && largestChange <= 2.0 * limits.linkDrift;
-  settled = compare && steady && std::ranges::all_of(links, [](const PooledLink& link)
-                                                     { return link.supported() && link.support() >= reliableMass; });
+  settled = compare && steady && (covered || due) &&
+            std::ranges::all_of(links, [](const PooledLink& link)
+                                { return link.supported() && link.support() >= reliableMass; });
   if (!compare || !stable)
     test.stableIntervals = 0uz;
   else if (covered)
@@ -3574,6 +3581,7 @@ bool stationaryBias(WindowTravelTest& test, std::span<const PooledLink> links, s
                                    {"drift", high - low},
                                    {"limit", limit},
                                    {"freshCoverage", covered},
+                                   {"snapshotRenewed", covered || outdated},
                                    {"maxBatchLinkChange", largestChange},
                                    {"stableIntervals", test.stableIntervals}};
   return covered && test.stableIntervals >= 2uz;
@@ -5364,6 +5372,15 @@ std::optional<std::size_t> neighbouringWindow(const ParallelTMMC& driver, std::s
   return id;
 }
 
+// How long the current batch of a refinement has been waiting. Batches are scheduled for at most
+// maximumRefinementBatchCycles: one that takes longer lacks new counts on some link, which the walkers in their present
+// packing do not reach.
+std::size_t refinementWait(const WindowTravelTest& test, std::size_t cycle)
+{
+  if (!test.refining || test.biasHeld || test.passed) return 0uz;
+  return cycle - std::min(cycle, std::max(test.batchCycle, test.refinementStart));
+}
+
 struct HelperSource
 {
   std::size_t id{};
@@ -5371,13 +5388,15 @@ struct HelperSource
   bool recorded{};        ///< The state is from an earlier barrier.
 };
 
-// Seed alternate helpers from the overlap during or after a test. Prefer the
-// upper neighbour first, then alternate sides when both states fit. Use the
-// last state of a neighbour in the overlap if it is elsewhere at this barrier.
-HelperSource helperSource(const ParallelTMMC& driver, std::size_t target, std::size_t load)
+// Seed alternate helpers from the overlap during or after a test, and in a
+// refinement that waits for counts. Prefer the upper neighbour first, then
+// alternate sides when both states fit. Use the last state of a neighbour in
+// the overlap if it is elsewhere at this barrier.
+HelperSource helperSource(const ParallelTMMC& driver, std::size_t target, std::size_t load, std::size_t cycle)
 {
   const auto& test = driver.windowTravelTests[target];
-  if (!(test.failedTests || test.biasHeld) || load % 2uz) return {target};
+  const bool waits = refinementWait(test, cycle) > maximumRefinementBatchCycles;
+  if (!(test.failedTests || test.biasHeld || waits) || load % 2uz) return {target};
   const auto& m = driver.systems[target].tmmc;
   for (bool upper : {load % 4uz == 0uz, load % 4uz != 0uz})
   {
@@ -5392,17 +5411,21 @@ HelperSource helperSource(const ParallelTMMC& driver, std::size_t target, std::s
 }
 
 // The windows whose neighbours are followed: those that can take helpers from another packing, during a test and after
-// a failed one.
-bool needsOverlapStates(const WindowTravelTest& test) { return !test.passed && (test.biasHeld || test.failedTests); }
+// a failed one, or soon because their refinement waits for counts.
+bool needsOverlapStates(const WindowTravelTest& test, std::size_t cycle)
+{
+  return !test.passed &&
+         (test.biasHeld || test.failedTests || refinementWait(test, cycle) > maximumRefinementBatchCycles / 2uz);
+}
 }  // namespace
 
-void ParallelTMMC::recordOverlapStates()
+void ParallelTMMC::recordOverlapStates(std::size_t cycle)
 {
   overlapStates.resize(systems.size());
   for (std::size_t id = 0; id < systems.size(); ++id)
   {
     auto& states = overlapStates[id];
-    if (!needsOverlapStates(windowTravelTests[id]))
+    if (!needsOverlapStates(windowTravelTests[id], cycle))
     {
       states = {};
       continue;
@@ -5580,7 +5603,7 @@ void ParallelTMMC::extendEquilibration(std::size_t limit)
 void ParallelTMMC::scheduleEquilibrationHelpers(std::size_t cycle)
 {
   if (!hybridTM || !adaptiveWalkers || simulationStage != SimulationStage::Equilibration) return;
-  recordOverlapStates();
+  recordOverlapStates(cycle);
   std::vector<std::size_t> load(systems.size());
   std::vector<bool> spare(systems.size());
   std::size_t busy = 0;
@@ -5608,6 +5631,22 @@ void ParallelTMMC::scheduleEquilibrationHelpers(std::size_t cycle)
     if (!windowTravelTests[id].passed && !isParent(id)) ++open[id / walkersPerTemperature()];
   for (std::size_t t = 0; t < numberOfTemperatures; ++t)
     if (open[t]) share[t] = (share[t] + open[t] - 1uz) / open[t];
+  // The helpers of a refinement that waits for counts on some link are copies of its own walker, in the same packing.
+  // Start them again once per wait, from other packings where a neighbour has one. The log tells when each started.
+  auto started = [&](const ProductionHelper& helper)
+  {
+    for (const auto& event : std::views::reverse(log))
+      if (event.at("event") == "start" && event.at("slot") == helper.slot) return event.at("cycle").get<std::size_t>();
+    return 0uz;
+  };
+  auto starved = [&](const ProductionHelper& helper)
+  {
+    const auto& test = windowTravelTests[helper.target];
+    const auto wait = refinementWait(test, cycle);
+    return wait > maximumRefinementBatchCycles && !isParent(helper.target) &&
+           helperSource(*this, helper.target, 0uz, cycle).state &&
+           started(helper) <= cycle - wait + maximumRefinementBatchCycles;
+  };
   std::erase_if(equilibrationHelpers,
                 [&](const auto& helper)
                 {
@@ -5619,7 +5658,8 @@ void ParallelTMMC::scheduleEquilibrationHelpers(std::size_t cycle)
                   // After a test without a crossing the helpers start again, from other packings.
                   const bool failed = helper.tested && !test.biasHeld && !test.crossings;
                   const bool joins = held && !helper.tested;
-                  if (!capacity || !spare[helper.slot] || test.passed || failed || (held && isParent(id)) ||
+                  if (!capacity || !spare[helper.slot] || test.passed || failed || starved(helper) ||
+                      (held && isParent(id)) ||
                       (joins && testers[id] >= share[id / walkersPerTemperature()]) || !sameBounds(m, target) ||
                       m.lambdaGrid != target.lambdaGrid)
                   {
@@ -5683,7 +5723,7 @@ void ParallelTMMC::scheduleEquilibrationHelpers(std::size_t cycle)
     }
     if (target == end) continue;
     const auto seed = walkerSeed(random.seed, slot + systems.size(), cycle);
-    const auto source = helperSource(*this, target, load[target]);
+    const auto source = helperSource(*this, target, load[target], cycle);
     auto& helper =
         equilibrationHelpers.emplace_back(ProductionHelper{slot, target, {}, RandomNumber(seed), systems[target]});
     if (source.state)

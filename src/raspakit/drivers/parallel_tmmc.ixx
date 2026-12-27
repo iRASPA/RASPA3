@@ -423,7 +423,7 @@ export struct ParallelTMMC
   std::vector<std::array<std::optional<System>, 2>> overlapStates;
   /// Down-weighted refinement counts per temperature and link (from the lowest macrostate), see retainCounts.
   std::vector<std::vector<RetainedLink>> retainedLinks;
-  void recordOverlapStates();
+  void recordOverlapStates(std::size_t cycle);
   std::vector<SimulatedIsothermPoint> seedProbes;
   void scheduleEquilibrationHelpers(std::size_t cycle);
   void collectEquilibrationHelpers();

@@ -2707,6 +2707,86 @@ TEST(TMMC_HYBRID, helpers_start_from_the_last_state_of_a_neighbour_in_the_overla
   }
 }
 
+// A refinement that waits for counts on some link has all of its walkers in one packing, because its helpers were copies
+// of its own walker. After the longest batch they start again, every other one from the packing of a neighbour.
+TEST(TMMC_HYBRID, helpers_of_a_refinement_that_waits_for_counts_start_again_from_the_neighbours)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_waiting_refinement"));
+  auto p = makeParameters();
+  p.automaticWindows = p.automaticEquilibration = p.adaptiveWalkers = true;
+  p.numberOfWindows = p.numberOfThreads = 7;
+  auto methane = makeSwappingSystem(0, true, 8);
+  methane.tmmc.minMacrostate = 3;
+  methane.tmmc.maxMacrostate = 16;
+  ParallelTMMC driver(methane, {300.0}, p);
+  driver.setup();
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.windowTravelTests.resize(7);
+  for (auto& test : driver.windowTravelTests) test.passed = test.biasHeld = true;
+  auto place = [&](std::size_t id, std::size_t population)
+  {
+    auto& walker = driver.systems[id];
+    auto state = makeSwappingSystem(population, true, 8);
+    state.tmmc = std::move(walker.tmmc);
+    walker = std::move(state);
+    auto& m = walker.tmmc;
+    m.minMacrostate = id - 1;
+    m.maxMacrostate = id + 3;
+    m.initialize();
+    walker.rebuildConfigurationDerivedState();
+  };
+  place(2, 3);
+  place(3, 6);
+  place(4, 4);
+  auto& test = driver.windowTravelTests[3];  // [2, 6]
+  test.passed = test.biasHeld = false;
+  test.refining = true;
+  auto populations = [&]
+  {
+    std::vector<std::size_t> result;
+    for (const auto& helper : driver.equilibrationHelpers)
+    {
+      EXPECT_EQ(helper.target, 3uz);
+      EXPECT_FALSE(helper.tested);
+      result.push_back(helper.system.numberOfIntegerMoleculesPerComponent[0]);
+    }
+    return result;
+  };
+  auto events = [&] { return driver.outputJson["output"]["tmmc"]["equilibrationHelpers"].size(); };
+
+  // Copies of the walker itself, as long as the batches complete or the longest one can still do so.
+  const std::vector<std::size_t> own(6uz, 6uz);
+  for (const std::size_t cycle : {100uz, 20000uz, 40000uz})
+  {
+    driver.scheduleEquilibrationHelpers(cycle);
+    EXPECT_EQ(populations(), own);
+  }
+  EXPECT_EQ(events(), 6uz);
+
+  // The lower neighbour leaves the overlap just before the helpers start again: its last state there is used.
+  place(2, 1);
+  driver.scheduleEquilibrationHelpers(40100);
+  const std::vector<std::size_t> mixed{4, 6, 3, 6, 4, 6};
+  EXPECT_EQ(populations(), mixed);
+  EXPECT_EQ(events(), 18uz);
+
+  // Once per wait. The new helpers need time to add their counts.
+  for (const std::size_t cycle : {40200uz, 60000uz, 90000uz}) driver.scheduleEquilibrationHelpers(cycle);
+  EXPECT_EQ(events(), 18uz);
+  test.batchCycle = 90000;
+  driver.scheduleEquilibrationHelpers(130000);
+  EXPECT_EQ(events(), 18uz);
+  driver.scheduleEquilibrationHelpers(130100);
+  EXPECT_EQ(events(), 30uz);
+
+  // Without a neighbour in the overlap another start would only repeat the same packing.
+  test.batchCycle = 130100;
+  place(4, 7);
+  driver.overlapStates.clear();
+  driver.scheduleEquilibrationHelpers(170200);
+  EXPECT_EQ(events(), 30uz);
+}
+
 TEST(TMMC_HYBRID, crossings_count_when_made_by_the_walker_or_by_two_walkers)
 {
   WindowTravelTest test;

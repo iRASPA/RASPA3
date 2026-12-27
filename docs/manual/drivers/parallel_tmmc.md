@@ -289,6 +289,12 @@ entire fractional chain. Initialization counts are discarded in both methods.
    since the last snapshot is within the limit of the second route. Freezing
    such a bias changes little, whereas crossings count only under a frozen
    bias. `refinement.lastCheck.result` is then `settledBias`.
+
+   If the walkers no longer reach some link, the snapshot is not renewed by
+   new counts on every link. The driver then judges the bias once every 40,000
+   cycles of refinement. It starts the test if the bias has settled since the
+   snapshot, and otherwise takes a new snapshot
+   (`refinement.cumulativeBias.snapshotRenewed`).
 6. Every final window needs four end-to-end crossings by one walker
    under one frozen bias. The first integer test starts with 10,000
    cycles and retries start with 40,000. For fractional windows the
@@ -760,6 +766,11 @@ is often elsewhere in its own window. The driver therefore keeps the last state
 of each adjacent window that fitted the target chain, from the start of the
 first crossing test until the target passes, and uses it when the current state
 does not fit. These states are part of the binary restart file.
+A refinement whose batch has waited longer than 40,000 cycles for new counts
+on some link has all of its walkers in one packing. Its helpers then start
+again, once per wait, in the same way as after a failed test: every other one
+from an adjacent window. They continue unchanged if no neighbour has a state
+that fits.
 The `source` field of each helper start event identifies the copied walker,
 and `recordedState` tells whether the helper started from such an earlier state.
 Each helper receives the target's current bias

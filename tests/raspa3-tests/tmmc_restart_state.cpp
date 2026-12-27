@@ -3031,6 +3031,57 @@ TEST(TMMC_HYBRID, a_settled_bias_is_tested_although_the_batches_disagree)
     }
 }
 
+// The walkers of a window no longer reach one link. The bias was compared with the snapshot from before that, so that an
+// early change of another link kept the window waiting for good, also when the bias had not changed for a long time.
+TEST(TMMC_HYBRID, a_link_without_new_counts_does_not_keep_an_outdated_bias_for_comparison)
+{
+  for (const bool settles : {true, false})
+    for (const std::size_t start : {0uz, 20000uz})
+    {
+      SCOPED_TRACE(std::format("settles {} start {}", settles, start));
+      ParallelTMMCParameters p;
+      p.numberOfWindows = 1;
+      p.automaticWindows = p.automaticEquilibration = true;
+      p.numberOfEquilibrationCycles = 1000000;
+      ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC, 18), {300.0}, p);
+      driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+      driver.windowTravelTests.resize(1);
+      driver.walkerJsons.resize(1);
+      auto& test = driver.windowTravelTests.front();
+      test.refining = true;
+      test.refinementStart = test.batchCycle = start;
+      auto& m = driver.systems.front().tmmc;
+      m.minMacrostate = 16;
+      m.initialize();
+      for (auto& row : m.cmatrix) row = double3(1.0e5, 2.0e5, 1.0e5);
+      std::size_t tested = 0;
+      for (std::size_t cycle = start + 5000uz; cycle <= start + 150000uz && !tested; cycle += 5000uz)
+      {
+        // From the second interval on, only the upper link has new counts. It changes in the third interval, or slowly
+        // all the time: too little to notice from one interval to the next.
+        const auto turn = (cycle - start) / 5000uz;
+        if (turn == 3uz && settles) m.cmatrix[1].z += 1.0e5;
+        const double weight = turn > 1uz && !settles ? 0.05 * m.cmatrix[1].z : 10.0;
+        m.cmatrix[1].z += weight;
+        m.cmatrix[2] += double3(10.0, 10.0, 0.0);
+        driver.updateSharedBias(cycle);
+        if (test.biasHeld) tested = cycle;
+        const auto& check = driver.walkerJsons[0]["refinement"]["cumulativeBias"];
+        if (turn == 8uz)
+        {
+          EXPECT_EQ(check["snapshotRenewed"], true);
+          EXPECT_GT(check["drift"], check["limit"]);
+        }
+        if (turn == 9uz)
+        {
+          EXPECT_LT(check["drift"], check["limit"]);
+        }
+      }
+      EXPECT_EQ(tested, settles ? start + 80000uz : 0uz);
+      if (settles) EXPECT_EQ(driver.walkerJsons[0]["refinement"]["lastCheck"]["result"], "settledBias");
+    }
+}
+
 TEST(TMMC_HYBRID, stationary_cumulative_bias_cannot_hide_a_noisy_fractional_hop)
 {
   ParallelTMMCParameters p;
