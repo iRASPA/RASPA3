@@ -1,4 +1,5 @@
 # MBX acceleration audit
+\page mbx_acceleration_audit MBX acceleration audit
 
 [Switch inventory](mbx-acceleration-audit.csv) · [Input guide](mbx-options.md) · [Preset implementation](../src/raspakit/mbx/acceleration_plan.inc)
 

@@ -1,4 +1,5 @@
 # RASPA3–MBX integration
+\page mbx_integration RASPA3–MBX integration
 
 The Molecular Thermodynamics and Advanced Processes Lab (MTAP Lab, Chung Research Group), Pusan National University, contributed the RASPA3 Monte Carlo interface to MBX and nested sampling for polarizable adsorbates. This branch includes [RASPA3 v3.1.0](https://github.com/iRASPA/RASPA3/releases/tag/v3.1.0) and was tested with the Paesani Lab’s [MBX v1.4.0](https://github.com/paesanilab/MBX/releases/tag/v1.4.0) at [`0e01b75b`](https://github.com/paesanilab/MBX/commit/0e01b75b47611d7d51f27a34b112bdc5e2090a50).
 

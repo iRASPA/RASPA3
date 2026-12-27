@@ -1,8 +1,9 @@
 # MBX polarization blocks for bulk fluids and adsorption
+\page mbx_cbmc_block MBX polarization blocks for bulk fluids and adsorption
 
 Nested Monte Carlo groups a fixed number of attempted molecular moves into one proposal. Use one box containing one or more rigid MBX species, with or without a fixed framework. Supported molecular moves are translation, rotation, CBMC reinsertion, and CBMC insertion/deletion. A fixed-composition bulk box also supports isotropic NPT volume moves. Fractional molecules, Widom insertion, TMMC, and multi-box moves are outside the block algorithm.
 
-See the [MBX option reference](mbx-options.md) for PME parameters, runtime settings and build options.
+See the \ref mbx_options "MBX option reference" for PME parameters, runtime settings and build options.
 
 ## Input options
 
@@ -14,8 +15,8 @@ Set the keys in the MBX-enabled `Systems` entry of `simulation.json`. On a fresh
 | `MBXCacheFrameworkField` | Cache the fixed-charge framework's reciprocal-space electrostatic potential on a particle-mesh Ewald (PME) grid. Environment fallback: `RASPA_MBX_HOST_CACHE=1`. |
 | `MBXReuseFrameworkSiteFields` | With the framework cache, also reuse its potential and electric field at unchanged guest sites, including MBX virtual sites. |
 | `MBXReuseStateEnergy` | Reuse the energy of a configuration that MBX evaluated before, in bulk or in a framework. Default: on. Set `false` to get one MBX evaluation for each energy request. The key of a configuration contains the molecular species, the atom types in intramolecular order and the exact coordinates. The engine also checks the cell, the MBX settings and the framework. Full and reference energies have separate entries. Environment variable: `RASPA_MBX_OLD_CACHE=0` sets the reuse to off when no other value applies. [Reuse rules](#reusing-the-energy-of-a-known-configuration) |
-| `MBXDelayedAcceptance` | Test a move with the classical force field first and with MBX only when it passes. Default: on. Inner block moves and TMMC swaps are tested once. Volume moves use a direct MBX test by default; enable both `MBXVolumeDelayedAcceptance` and `MBXDelayedAcceptance` for two-stage isotropic volume trials. [Delayed acceptance](mbx-upstream-sync.md#delayed-acceptance) |
-| `MBXMutualInduction` | With `false`, sample the energy without mutual induction (direct polarization only, no dipole iterations): a cheaper model for screening, not the MBX potential. Blocks are not available then. Default: on. [Commands](manual/commands.md) |
+| `MBXDelayedAcceptance` | Test a move with the classical force field first and with MBX only when it passes. Default: on. Inner block moves and TMMC swaps are tested once. Volume moves use a direct MBX test by default; enable both `MBXVolumeDelayedAcceptance` and `MBXDelayedAcceptance` for two-stage isotropic volume trials. See \ref mbx_upstream_sync "delayed acceptance". |
+| `MBXMutualInduction` | With `false`, sample the energy without mutual induction (direct polarization only, no dipole iterations): a cheaper model for screening, not the MBX potential. Blocks are not available then. Default: on. See \ref commands "commands". |
 | `MBXBlockGuestEwald` | Use incremental Ewald sums for permanent electrostatics inside molecular blocks. Supports rigid CO₂ in a single-component bulk box or a rigid framework with cached fields, and single-component bulk rigid MB-pol water. Default: off. |
 | `MBXBlockDuringEquilibration` | Apply the same fixed-length blocks during equilibration. Requires positive `MBXCBMCBlockLength`. |
 | `MBXBlockWasteRecycling` | Record optional waste-recycling estimates of mean loading and energy in production. |

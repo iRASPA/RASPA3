@@ -2467,6 +2467,11 @@ reported separately at the end of the simulation.
     it tried when the file is found in neither place. Without `"ForceField"`,
     the `force_field.json` in the working directory is used.
 
+### MBX extension options <a name="mbx-extension-options"></a>
+
+See the [MBX extension manual](mbx_extension.md) for the build requirements,
+supported models, and execution guides.
+
 -   `"UseMBX" : boolean`\
     Selects the MBX guest-energy model for this system. The current MBX
     integration supports regular Monte Carlo, single-box transition-matrix Monte Carlo, fixed-cell molecular minimization and single-point energy calculations

@@ -1,4 +1,5 @@
 # MBX model and parameter catalog
+\page mbx_models MBX model and parameter catalog
 
 The [model index](../src/raspakit/mbx/gpu-pme/generated/catalog.json) records the scalar and gradient selectors from [MBX 1.4.0 at 0e01b75](https://github.com/paesanilab/MBX/tree/0e01b75b47611d7d51f27a34b112bdc5e2090a50). It includes MB-nrg, MB-pol and related built-in models. Fitted coefficients remain in the original distributions. Keep their [licenses](https://github.com/paesanilab/MBX/blob/0e01b75b47611d7d51f27a34b112bdc5e2090a50/LICENSE) and cite the [model papers](https://github.com/paesanilab/MBX/blob/0e01b75b47611d7d51f27a34b112bdc5e2090a50/README.md#associated-publications-and-how-to-cite).
 
@@ -30,7 +31,7 @@ python3 -B "$G/catalog.py" --model co2cm590
 python3 -B "$G/catalog.py" --example 012 --periodic
 ```
 
-[Upstream settings](../src/raspakit/mbx/gpu-pme/generated/pef-settings.json) preserve the MBX section of 30 [example cases](https://github.com/paesanilab/MBX/tree/0e01b75b47611d7d51f27a34b112bdc5e2090a50/examples/PEFs) with isolated and periodic variants. The command prints the MBX section as JSON. Check the box, cutoffs, interaction exclusions and TTM settings before using one. For instance, 007 omits the Li⁺–water–water polynomial and 012 retains it. Case 035 omits the CO₂ trimer. The periodic version of 042 selects a TTM methane–water pair. These examples do not change RASPA defaults. See [MC and CUDA options](mbx-options.md).
+[Upstream settings](../src/raspakit/mbx/gpu-pme/generated/pef-settings.json) preserve the MBX section of 30 [example cases](https://github.com/paesanilab/MBX/tree/0e01b75b47611d7d51f27a34b112bdc5e2090a50/examples/PEFs) with isolated and periodic variants. The command prints the MBX section as JSON. Check the box, cutoffs, interaction exclusions and TTM settings before using one. For instance, 007 omits the Li⁺–water–water polynomial and 012 retains it. Case 035 omits the CO₂ trimer. The periodic version of 042 selects a TTM methane–water pair. These examples do not change RASPA defaults. See \ref mbx_options "MC and CUDA options".
 
 ## Extract numerical parameters locally
 

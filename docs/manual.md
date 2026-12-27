@@ -1,4 +1,5 @@
 # User Manual
+\page user_manual User Manual
 
 - \subpage manual_main
 - \subpage units
@@ -12,5 +13,6 @@
 - \subpage polymers
 - \subpage examples
 - \subpage restart
+- \subpage mbx_extension
 - \subpage FAQ
 - \subpage structure

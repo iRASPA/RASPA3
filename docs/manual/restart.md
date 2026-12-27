@@ -178,7 +178,7 @@ Coordinate JSON stores whole-molecule positions. Fractional molecules and flexib
 
 ## Using binary-restart-files
 
-A binary restart restores the simulation state, including the random-number generator and running statistics. See the [MBX restart settings](../mbx-cbmc-block.md) for options that can be overridden on continuation.
+A binary restart restores the simulation state, including the random-number generator and running statistics. See the \ref mbx_extension "MBX extension manual", including the \ref mbx_cbmc_block "block settings", for options that can be overridden on continuation.
 
 During the simulation a file named `restart_data.bin` is written out.
 The option to continue from this file is
