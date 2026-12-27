@@ -38,6 +38,9 @@ void GridVoidFraction::run(const PairInteractions &interactions, const Crystal &
   }
   this->probeRadius = 0.5 * interactions[probeType.value()].sizeParameter;
 
+  // (the fractions are counts of points over the number of points: of no points, 0 / 0)
+  grid.requirePoints("GridVoidFraction");
+
   GridComponents components = GridComponents::compute(grid.gridSize, grid.clearance, this->probeRadius);
 
   const double volume = framework.unitCell.volume;

@@ -67,6 +67,10 @@ LinearProbe makeProbe(const PairInteractions& interactions, const ForceField& fo
     {
       // the charge the component file gives the site, not the pseudo-atom's default
       single->sites.front().charge = atom.charge;
+      // The probe is the component, as for a molecule of several sites: its name selects the nitrogen reference
+      // (the experimental P0, the BET analysis; 'NLDFTOptions::forProbe') and labels the output files. Left at the
+      // name of the pseudo-atom, a one-site nitrogen model whose site is not itself called N2 lost both.
+      single->name = component.name;
       return single.value();
     }
   }

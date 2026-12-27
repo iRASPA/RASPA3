@@ -294,6 +294,29 @@ TEST(energy_bet_area, lattice_isotherm_is_henry_anchored_and_condenses_at_the_we
   }
 }
 
+// A site too weak to hold anything is on the Henry line all the way down: its occupancy is the activity times its own
+// Boltzmann factor, however small that is. The occupancy was found by bisection from 1e-18 upwards, and below that it
+// came back as 1e-18, a floor under every site that the Henry limit does not have.
+TEST(energy_bet_area, the_lattice_isotherm_has_no_floor_under_an_occupancy_below_the_bracket)
+{
+  const double kT = 1.0;
+  const double capacity = 3.0;
+  // above and below the mean-field critical coupling |W| = 4 kT: the single branch, and the dilute branch of two
+  for (const double qL : {1.0, 8.0})
+  {
+    // exp((-q_L - U) / kT) = exp(-38), so that the occupancy passes 1e-18 inside the pressure range
+    const LatticeSite site{capacity, 38.0 - qL};
+    const LatticeIsotherm model = latticeGasIsothermLogHenry(std::span(&site, 1), std::nullopt, kT, qL);
+    ASSERT_FALSE(model.isotherm.empty());
+    EXPECT_LT(model.isotherm.front().moleculesPerCell, 1.0e-18 * capacity);
+    EXPECT_GT(model.isotherm.back().moleculesPerCell, 1.0e-18 * capacity);
+    for (const IsothermPoint& point : model.isotherm)
+    {
+      const double henry = capacity * point.relativePressure * std::exp(-38.0);
+      EXPECT_NEAR(point.moleculesPerCell, henry, 1.0e-6 * henry) << "x = " << point.relativePressure;
+    }
+  }
+}
 
 // The lattice gas on a graph, where the attraction is between sites. A site that holds several molecules is
 // that many molecules in one place, alike in everything and no neighbours of each other, and that is all it

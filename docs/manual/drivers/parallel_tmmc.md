@@ -1242,7 +1242,9 @@ For three or more bins the driver can adjust the grid three times in early
 equilibration. The first check occurs after `RescaleWangLandauEvery` cycles
 or one eighth of the equilibration budget, whichever comes first. The next
 checks occur at twice and four times that cycle count. Runs shorter than
-eight equilibration cycles skip these checks.
+eight equilibration cycles skip these checks. The cycle count is that of
+the budget the equilibration started with (`output.tmmc.lambdaGridInterval`).
+A larger limit given with a restart file does not repeat the checks.
 
 Each temperature has its own grid shared by all its walkers. The driver
 pools collection rows at the same molecule count and measures the geometric

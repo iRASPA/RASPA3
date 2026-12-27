@@ -2735,6 +2735,53 @@ TEST(TMMC_HYBRID, an_equilibration_at_its_limit_can_be_extended_from_the_restart
   EXPECT_EQ(restored.numberOfEquilibrationCycles, 90uz);
 }
 
+// The lambda grid is checked after one, two and four intervals of the limit that the equilibration started with. Taken
+// from a larger limit the checks came back at later cycles, where a change of the grid clears the counts and the
+// crossing tests of its temperature, also the ones that had passed.
+TEST(TMMC_HYBRID, an_extended_equilibration_keeps_the_schedule_of_its_lambda_grid_checks)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_hybrid_extend_grid"));
+  auto p = makeParameters();
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.numberOfWindows = 1;
+  p.numberOfEquilibrationCycles = 40;
+  ParallelTMMC driver(makeSwappingSystem(0, true), {300.0}, p);
+  driver.setup();
+  ASSERT_TRUE(driver.sharedBias);
+  ASSERT_GE(driver.systems.front().tmmc.lambdaBinCount(), 3uz);
+  // An equilibration at its limit, as a restart file of an earlier version has it: without a record of the schedule.
+  driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver.cyclesCompletedThisStage = 40;
+  driver.windowTravelTests.assign(driver.systems.size(), WindowTravelTest{});
+  ASSERT_FALSE(driver.equilibrationHasConverged());
+  auto& stats = driver.outputJson["output"]["tmmc"];
+  ASSERT_FALSE(stats.contains("lambdaGridInterval"));
+  driver.extendEquilibration(400);
+  ASSERT_EQ(driver.numberOfEquilibrationCycles, 400uz);
+  // 40 cycles: a pooled update every 40 / 16 = 2 cycles, with checks after 2, 4 and 8 cycles. The interval of 400
+  // cycles is 25, with checks at cycles 50 and 100 that the run would still meet.
+  ASSERT_TRUE(stats.contains("lambdaGridInterval"));
+  EXPECT_EQ(stats["lambdaGridInterval"].get<std::size_t>(), 2uz);
+  driver.extendEquilibration(4000);
+  ASSERT_EQ(driver.numberOfEquilibrationCycles, 4000uz);
+  EXPECT_EQ(stats["lambdaGridInterval"].get<std::size_t>(), 2uz);
+}
+
+// With fewer production cycles than blocks the first block boundaries coincide at cycle zero, and the first cycle is
+// not in block 0. No snapshot of nothing is put in front of it: every block holds the counts of a cycle.
+TEST(PARALLEL_TMMC_CONVERGED_BIAS, fewer_production_cycles_than_blocks_leave_no_empty_block)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_short_production"));
+  auto p = makeParameters();
+  p.numberOfBlocks = 5;
+  p.numberOfProductionCycles = 2;
+  ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
+  driver.setup();
+  driver.runStage(ParallelTMMC::SimulationStage::Production, 2uz);
+  ASSERT_EQ(driver.blockCollectionMatrices.size(), driver.systems.size());
+  for (const auto& snapshots : driver.blockCollectionMatrices) EXPECT_EQ(snapshots.size(), 2uz);
+}
+
 // Production has no use for the counts of failed tests. An equilibration that continues from its limit still needs
 // them.
 TEST(TMMC_HYBRID, retained_counts_last_until_the_equilibration_converges)

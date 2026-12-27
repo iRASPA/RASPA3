@@ -43,6 +43,76 @@ std::vector<BlockingSphere> bareBlockingSpheres(const ExactVoidSplit& split, dou
   return spheres;
 }
 
+namespace
+{
+// How far a sphere about `centre` may reach, and no further than `limit`, before it meets the channels of the graph of
+// `accessibility`: the free balls at the vertices a probe reaches from a channel and the tube swept along each edge
+// between two of them, in every periodic copy. The graph is cut on the inflated atoms, so these are positions of the
+// probe's centre; `allowance` is held off them as well, the probe's radius where the whole probe is to be kept clear.
+//
+// It is a bound from the diagram alone, whatever a sampling or a reading of the surface made of the channel.
+double channelGraphLimit(const PoreAccessibility& accessibility, const double3& centre, double limit, double allowance)
+{
+  const auto& graph = accessibility.network;
+  const auto& cell = graph.unitCell;
+  const double3 widths = cell.perpendicularWidths();
+  for (std::size_t i = 0; i < graph.nodes.size(); ++i)
+  {
+    if (!accessibility.nodeAccessible[i]) continue;
+    const auto& vertex = graph.nodes[i];
+    // The free ball at the vertex is the larger of the two accounts of it: the radius of the diagram, and the room
+    // measured there against the atoms (`nodeClearance`, a ball that provably holds none). A vertex gathered from
+    // several carries the least of their radii, by up to the distance they are gathered over below the room there is.
+    const double freeRadius = i < accessibility.nodeClearance.size()
+                                  ? std::max(vertex.radius, accessibility.nodeClearance[i])
+                                  : vertex.radius;
+    limit = std::min(limit, cell.shortestImage(centre - vertex.position, nullptr).length() - freeRadius - allowance);
+    if (vertex.maximalRadius > 0.0)
+      limit = std::min(limit, cell.shortestImage(centre - vertex.maximalPosition, nullptr).length() -
+                                  vertex.maximalRadius - allowance);
+  }
+  auto protectSegment = [&](const double3& a, const double3& b, double radius)
+  {
+    const double3 ab = b - a;
+    const double rr = double3::dot(ab, ab);
+    if (!(rr > 0.0)) return;
+    // A closer segment must have its midpoint within this distance of the centre.
+    const double reach = limit + radius + 0.5 * std::sqrt(rr);
+    const double3 mid = cell.inverseCell * (a + 0.5 * ab - centre);
+    const double3 wrapped = mid - double3::rint(mid);
+    const int nx = static_cast<int>(reach / widths.x + 0.5);
+    const int ny = static_cast<int>(reach / widths.y + 0.5);
+    const int nz = static_cast<int>(reach / widths.z + 0.5);
+    for (int i = -nx; i <= nx; ++i)
+      for (int j = -ny; j <= ny; ++j)
+        for (int k = -nz; k <= nz; ++k)
+        {
+          const double3 offset = cell.cell * (wrapped + double3(i, j, k));
+          const double t = std::clamp(double3::dot(offset, ab) / rr, -0.5, 0.5);
+          limit = std::min(limit, (offset - t * ab).length() - radius);
+        }
+  };
+  for (const auto& edge : graph.edges)
+  {
+    if (limit <= 0.0) break;
+    if (edge.from > edge.to || !accessibility.nodeAccessible[edge.from] || !accessibility.nodeAccessible[edge.to] ||
+        edge.radius <= 0.0)
+      continue;
+    const double3 a = graph.nodes[edge.from].position;
+    const double3 b = graph.nodes[edge.to].position + cell.cell * double3(edge.delta.x, edge.delta.y, edge.delta.z);
+    // Apollonius arcs can bend away from the straight chord at their narrowest point.
+    if (edge.hasBottleneckGeometry)
+    {
+      protectSegment(a, edge.bottleneckPosition, edge.radius + allowance);
+      protectSegment(edge.bottleneckPosition, b, edge.radius + allowance);
+    }
+    else
+      protectSegment(a, b, edge.radius + allowance);
+  }
+  return limit;
+}
+}  // namespace
+
 std::vector<BlockingSphere> untouchedRoomSpheres(const PoreAccessibility& probeAccessibility,
                                                  const PoreAccessibility& bare, double probeRadius)
 {
@@ -74,58 +144,7 @@ std::vector<BlockingSphere> untouchedRoomSpheres(const PoreAccessibility& probeA
   // vertices and the tube swept along each channel edge, including periodic copies.
   // The graph uses inflated atoms. Add the probe radius back to protect the entire probe.
   auto channelLimit = [&](const double3& centre, double limit)
-  {
-    const auto& graph = probeAccessibility.network;
-    const auto& cell = graph.unitCell;
-    const double3 widths = cell.perpendicularWidths();
-    for (std::size_t i = 0; i < graph.nodes.size(); ++i)
-    {
-      if (!probeAccessibility.nodeAccessible[i]) continue;
-      const auto& vertex = graph.nodes[i];
-      limit = std::min(limit, cell.shortestImage(centre - vertex.position, nullptr).length() - vertex.radius - probeRadius);
-      if (vertex.maximalRadius > 0.0)
-        limit = std::min(limit, cell.shortestImage(centre - vertex.maximalPosition, nullptr).length() -
-                                    vertex.maximalRadius - probeRadius);
-    }
-    auto protectSegment = [&](const double3& a, const double3& b, double radius)
-    {
-      const double3 ab = b - a;
-      const double rr = double3::dot(ab, ab);
-      if (!(rr > 0.0)) return;
-      // A closer segment must have its midpoint within this distance of the room.
-      const double reach = limit + radius + 0.5 * std::sqrt(rr);
-      const double3 mid = cell.inverseCell * (a + 0.5 * ab - centre);
-      const double3 wrapped = mid - double3::rint(mid);
-      const int nx = static_cast<int>(reach / widths.x + 0.5);
-      const int ny = static_cast<int>(reach / widths.y + 0.5);
-      const int nz = static_cast<int>(reach / widths.z + 0.5);
-      for (int i = -nx; i <= nx; ++i)
-        for (int j = -ny; j <= ny; ++j)
-          for (int k = -nz; k <= nz; ++k)
-          {
-            const double3 offset = cell.cell * (wrapped + double3(i, j, k));
-            const double t = std::clamp(double3::dot(offset, ab) / rr, -0.5, 0.5);
-            limit = std::min(limit, (offset - t * ab).length() - radius);
-          }
-    };
-    for (const auto& edge : graph.edges)
-    {
-      if (limit <= 0.0) break;
-      if (edge.from > edge.to || !probeAccessibility.nodeAccessible[edge.from] ||
-          !probeAccessibility.nodeAccessible[edge.to] || edge.radius <= 0.0) continue;
-      const double3 a = graph.nodes[edge.from].position;
-      const double3 b = graph.nodes[edge.to].position + cell.cell * double3(edge.delta.x, edge.delta.y, edge.delta.z);
-      // Apollonius arcs can bend away from the straight chord at their narrowest point.
-      if (edge.hasBottleneckGeometry)
-      {
-        protectSegment(a, edge.bottleneckPosition, edge.radius + probeRadius);
-        protectSegment(edge.bottleneckPosition, b, edge.radius + probeRadius);
-      }
-      else
-        protectSegment(a, b, edge.radius + probeRadius);
-    }
-    return limit;
-  };
+  { return channelGraphLimit(probeAccessibility, centre, limit, probeRadius); };
 
   std::vector<double> blockingRadius(rooms.size(), 0.0);
   forEachIndex(rooms.size(), workersAvailable(),
@@ -383,6 +402,16 @@ std::vector<BlockingSphere> computeBlockingSpheres(const PoreAccessibility& acce
       // the whole of it.
       double admissible = accessiblePoints.empty() ? std::numeric_limits<double>::max()
                                                    : closestChannel - channelMargin - bareAllowance;
+
+      // The samples say where the channel is only as finely as they fall, and a channel can be too thin to hold any:
+      // a passage a few hundredths of an Ångström wide in the positions of the probe's centre, or any channel at all
+      // where few points are thrown. With no accessible sample there was no limit, and with none in that passage none
+      // from it, and the sphere went on to the far end of its pocket straight across the channel. The diagram has
+      // every channel however thin, as it has every pocket: the free balls at its accessible vertices and the
+      // passages between them are positions the probe reaches, with no margin to allow for, and no sphere is taken
+      // into them. (Looked for no further than the sphere is wanted, which is as far as it goes in any case.) A
+      // structure with no channel has no such vertex, and its pockets keep their one sphere over the whole of each.
+      admissible = std::min(admissible, channelGraphLimit(accessibility, center, wanted, bareAllowance));
 
       // Whatever the two above say, a sphere of the clearance at the centre is always safe among the
       // positions of the probe's centre: it holds no atom, so it lies in the free space, and being

@@ -60,6 +60,10 @@ class ProbeCentreCloud
   // with one of those in reach is inside the space the probe can occupy, and so is not on its surface.
   bool anyWithin(const BruteForceStructure &structure, const double3 &position, double distance) const
   {
+    // nothing is nearer than no distance at all (the distances are compared squared, and a negative one, as a probe
+    // of under the whisker held off its radius gives, came out as a positive reach)
+    if (!(distance > 0.0)) return false;
+
     double3 s = structure.wrappedFractional(position);
     double3 home = this->unitCell.cell * s;
 

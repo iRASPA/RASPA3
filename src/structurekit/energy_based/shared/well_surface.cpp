@@ -1123,9 +1123,14 @@ WellSurface wellSurfaceOfField(const Crystal &framework, const PairInteractions 
     double weight = 1.0;
     if (beta > 0.0)
     {
-      double w0 = std::exp(std::min(-patch.energy[0] * beta, 700.0));
-      double w1 = std::exp(std::min(-patch.energy[1] * beta, 700.0));
-      double w2 = std::exp(std::min(-patch.energy[2] * beta, 700.0));
+      // The exponent is held where the sum over the surface stays a number as well as each term of it: exp(600) is
+      // 4e260, which leaves forty-seven decades for the area and for the factor to m²/g. Held at 700, the largest a
+      // double can take the exponential of, a few terms at the bound were finite and their sum, over 2e4 Å² of them,
+      // was not (and the build turns infinities off).
+      constexpr double largestExponent = 600.0;
+      double w0 = std::exp(std::min(-patch.energy[0] * beta, largestExponent));
+      double w1 = std::exp(std::min(-patch.energy[1] * beta, largestExponent));
+      double w2 = std::exp(std::min(-patch.energy[2] * beta, largestExponent));
       weight = (w0 + w1 + w2) / 3.0;
     }
     result.weightedArea += area * weight;

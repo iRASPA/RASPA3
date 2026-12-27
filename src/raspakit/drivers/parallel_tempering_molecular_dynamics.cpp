@@ -25,6 +25,7 @@ import double3;
 import double3x3;
 import property_lambda_probability_histogram;
 import mc_moves;
+import mc_moves_move_types;
 import mc_moves_cputime;
 import mc_moves_statistics;
 import mc_moves_parallel_tempering_swap;
@@ -115,6 +116,50 @@ static void refreshKineticAndExtendedEnergies(System& system)
     system.runningEnergies.thermobarostatEnergy =
         system.thermobarostat->energy(system.simulationBox.volume, system.simulationBox.cell);
   }
+}
+
+// The name of an enabled Monte Carlo move (of the system or of a component) that changes the number of molecules
+// of a species or the volume of the box; std::nullopt when the moves keep both.
+static std::optional<std::string> moveThatChangesTheStatePoint(const System& system)
+{
+  for (const Move::Types move : {Move::Types::VolumeChange,
+                                 Move::Types::AnisotropicVolumeChange,
+                                 Move::Types::GibbsVolume,
+                                 Move::Types::Swap,
+                                 Move::Types::SwapCBMC,
+                                 Move::Types::SwapMultiTrialCBMC,
+                                 Move::Types::SwapCFCMC,
+                                 Move::Types::SwapCBCFCMC,
+                                 Move::Types::GibbsSwapCBMC,
+                                 Move::Types::GibbsSwapMultiTrialCBMC,
+                                 Move::Types::GibbsSwapCFCMC,
+                                 Move::Types::GibbsSwapCBCFCMC,
+                                 Move::Types::GibbsConventionalCFCMC,
+                                 Move::Types::GibbsConventionalCBCFCMC,
+                                 Move::Types::PairSwap,
+                                 Move::Types::PairSwapCBMC,
+                                 Move::Types::PairSwapCFCMC,
+                                 Move::Types::PairSwapCBCFCMC,
+                                 Move::Types::GroupSwap,
+                                 Move::Types::GroupSwapCBMC,
+                                 Move::Types::GroupSwapCFCMC,
+                                 Move::Types::GroupSwapCBCFCMC,
+                                 Move::Types::IdentityChangeCBMC,
+                                 Move::Types::GibbsIdentityChangeCBMC,
+                                 Move::Types::ReactionCBMC,
+                                 Move::Types::ReactionConventionalCFCMC,
+                                 Move::Types::ReactionConventionalCBCFCMC,
+                                 Move::Types::ReactionCFCMC,
+                                 Move::Types::ReactionCBCFCMC})
+  {
+    if (system.mc_moves_probabilities.getProbability(move) > 0.0 ||
+        std::ranges::any_of(system.components, [move](const Component& component)
+                            { return component.mc_moves_probabilities.getProbability(move) > 0.0; }))
+    {
+      return Move::moveNames[std::to_underlying(move)];
+    }
+  }
+  return std::nullopt;
 }
 
 ParallelTemperingMolecularDynamics::ParallelTemperingMolecularDynamics(InputReader& reader)
@@ -218,6 +263,22 @@ void ParallelTemperingMolecularDynamics::setup()
 {
   // (the forces of these systems are those of the classical force field)
   System::requireWithoutMBX(systems, "ParallelTemperingMolecularDynamics");
+  // The dynamics samples neither the number of molecules nor the box: every replica keeps those the Monte Carlo
+  // initialization leaves it with. A move that changes them ends the initialization with another N or V at every
+  // temperature, and the exchange then passes those frozen counts and boxes around between the replicas, weighted
+  // by the fugacities and the p V work of an open or isobaric ensemble that no replica samples (and refuses every
+  // exchange of different counts at a pressure of zero). The replicas must start the dynamics from one (N, V).
+  // (Refused where the run starts, with the other things the driver can not run: the replicas of such an input
+  // can still be constructed and their state points inspected.)
+  if (const std::optional<std::string> move = moveThatChangesTheStatePoint(systems.front()))
+  {
+    throw std::runtime_error(std::format(
+        "[ParallelTemperingMolecularDynamics]: the move '{}' changes the number of molecules or the volume during "
+        "the Monte Carlo initialization, which would leave the replicas (canonical, at one N and V) with different "
+        "state points; create the molecules with 'CreateNumberOfMolecules' (or a restart file) and remove the "
+        "move\n",
+        move.value()));
+  }
   for (System& system : systems)
   {
     if (const std::optional<std::string> reason = system.timeCorrelationReplicaExchangeReason(systems.size() > 1))

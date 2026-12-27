@@ -1519,7 +1519,11 @@ void ReweightedHistogram::performSwapSweep(SimulationStage stage, std::size_t nu
   bool temperatureDirection = (swapSweeps % 2uz == 0uz);
   if (temperatureDirection && numberOfTemperatures < 2uz) temperatureDirection = false;
   if (!temperatureDirection && numberOfPressures < 2uz) temperatureDirection = true;
-  const std::size_t offset = (swapSweeps / 2uz) % 2uz;
+  // A direction of the grid is visited every other sweep, the only direction of a ladder (one temperature or one
+  // pressure) at every sweep: there the offset changes with every sweep, as in ParallelTempering. Halved as on the
+  // grid, each pairing was used twice in a row, and a configuration moved along the ladder half as often.
+  const bool grid = numberOfTemperatures >= 2uz && numberOfPressures >= 2uz;
+  const std::size_t offset = (grid ? swapSweeps / 2uz : swapSweeps) % 2uz;
 
   if (temperatureDirection)
   {

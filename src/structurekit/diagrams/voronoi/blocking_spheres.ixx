@@ -119,6 +119,11 @@ export std::vector<BlockingSphere> withoutContainedSpheres(const UnitCell& unitC
 // nothing in between: the radii collapsed and a pocket came back covered by hundreds of spheres too small to
 // block anything, or was abandoned altogether.
 //
+// Neither is left to the samples alone. The pockets start from the diagram's own nodes, so that one too small
+// for a sample to land in is still covered; and the channel is also the diagram's, the free balls at its
+// accessible nodes and the passages between them, which bound a sphere wherever the samples missed a channel too
+// thin for them, or all of it.
+//
 // Below both limits sits a floor that holds regardless: a sphere of the clearance at its centre holds no atom,
 // so it lies in the free space, and being connected it cannot cross the neck that made the pocket a pocket.
 // Such a sphere is inside the pocket by construction. That floor is the sampled route's version of the argument

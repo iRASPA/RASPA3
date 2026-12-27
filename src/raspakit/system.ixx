@@ -692,6 +692,11 @@ export struct System
   /// The interactions of a framework with itself are not checked, they are listed over the periodic images in a
   /// narrow cell (a flexible framework minimized in a single unit cell); a system without components has no others.
   void checkMinimumImageCutOffs() const;
+  /// The largest cut-off that the energies of the molecules take by minimum image in this system: a cut-off that is
+  /// set automatically follows the box, the framework cut-off counts only with a framework and the Coulomb cut-off
+  /// only with charges (their defaults are no demand on a bulk fluid or on an uncharged system). The cell of a
+  /// barostat is held to it like the cell the run starts with.
+  double minimumImageCutOff() const;
 
   /// Whether molecular dynamics conserves a total momentum that can be removed from the velocities (with its three
   /// degrees of freedom): more than one mobile entity, no lab-fixed framework atoms and no external field.
@@ -1784,6 +1789,26 @@ export struct System
            mc_moves_probabilities.getProbability(Move::Types::GibbsVolume) > 0.0;
   }
 
+  /// The pressure term of the enthalpy of this box: the function of the box that its volume changes are weighed
+  /// with. That is p V for a barostat (it holds the scalar pressure) and for the volume moves under a hydrostatic
+  /// pressure tensor. Under 'ExternalPressureX/Y/Z' the volume moves weigh their boxes with the constant-stress
+  /// work of 'MC_Moves::anisotropicPressureWork', the state function
+  /// p_h V + V_0 sum_a (p_aa - p_h) (L_a / L_a^0 - 1) with p_h the mean of the tensor and the reference cell of
+  /// the system; the scalar pressure is then that of the reservoir only. The fluctuation formulas (the enthalpy
+  /// of adsorption) need the covariance with the term that is in the weight: with p V under such a tensor they
+  /// were those of another ensemble than the one sampled.
+  double pressureEnthalpyTerm() const
+  {
+    const double3& p = pressureTensorDiagonal;
+    if (thermobarostat.has_value() || (p.x == p.y && p.y == p.z)) return pressure * simulationBox.volume;
+    const double hydrostaticPressure = (p.x + p.y + p.z) / 3.0;
+    const SimulationBox& reference = referenceSimulationBox;
+    return hydrostaticPressure * simulationBox.volume +
+           reference.volume * ((p.x - hydrostaticPressure) * (simulationBox.lengthA / reference.lengthA - 1.0) +
+                               (p.y - hydrostaticPressure) * (simulationBox.lengthB / reference.lengthB - 1.0) +
+                               (p.z - hydrostaticPressure) * (simulationBox.lengthC / reference.lengthC - 1.0));
+  }
+
   /// The second factor of 'weight': V^-k for the k fractional slots the volume moves scale with the box (every
   /// record of 'moleculeData' that is no integer molecule, less inactive Gibbs placeholders and pinned TI
   /// molecules, which belong to the sampled state). One at a fixed volume.
@@ -1813,6 +1838,13 @@ export struct System
   /// Whether the number of molecules of a component is fixed: no move exchanges it with a reservoir, another box
   /// or another species. Its fugacity then follows from the density of one molecule more (the Widom insertions and
   /// the Widom CFCMC lambda path add a molecule to N of them; see sampleProperties and PropertyWidom).
+  ///
+  /// The window of a transition matrix that holds a single molecule count pins the count whatever the moves: every
+  /// swap out of it is refused (one dimension of a joint matrix, or the whole window of a single-component one).
+  /// The moves are read from the tables of all components: the count of the partner of a pair swap, of a satellite
+  /// of a group swap and of the target of an identity change fluctuates through the table of another component.
+  /// A reaction changes the counts of its reactants and products only, and only while a reaction move is on: an
+  /// inert solvent of a reactive system has a fixed number of molecules.
   bool numberOfMoleculesIsFixed(std::size_t componentId) const
   {
     if (tmmc.doTMMC && tmmc.joint)
@@ -1825,19 +1857,41 @@ export struct System
         if (joint.minMacrostate[dimension] == joint.maxMacrostate[dimension]) return true;
       }
     }
-    const MCMoveProbabilities& p = components[componentId].mc_moves_probabilities;
-    for (const Move::Types move :
-         {Move::Types::Swap, Move::Types::SwapCBMC, Move::Types::SwapCFCMC, Move::Types::SwapCBCFCMC,
-          Move::Types::SwapMultiTrialCBMC, Move::Types::GibbsSwapCBMC, Move::Types::GibbsSwapCFCMC,
-          Move::Types::GibbsSwapCBCFCMC, Move::Types::GibbsSwapMultiTrialCBMC, Move::Types::GibbsConventionalCFCMC,
-          Move::Types::GibbsConventionalCBCFCMC, Move::Types::PairSwap, Move::Types::PairSwapCBMC,
-          Move::Types::PairSwapCFCMC, Move::Types::PairSwapCBCFCMC, Move::Types::GroupSwap,
-          Move::Types::GroupSwapCBMC, Move::Types::GroupSwapCFCMC, Move::Types::GroupSwapCBCFCMC,
-          Move::Types::IdentityChangeCBMC, Move::Types::GibbsIdentityChangeCBMC})
+    if (tmmcTracks(componentId) && !tmmc.joint && tmmc.rejectOutOfBound && tmmc.minMacrostate == tmmc.maxMacrostate &&
+        numberOfIntegerMoleculesPerComponent[componentId] == tmmc.minMacrostate)
     {
-      if (p.getProbability(move) > 0.0) return false;
+      return true;
     }
-    return reactions.list.empty();
+    if (swappableFromMoves()[componentId]) return false;
+    return !reactionChangesNumberOfMolecules(componentId);
+  }
+
+  /// Whether a reaction move changes the number of molecules of 'componentId': a reaction move is on and one of the
+  /// reactions has more of the component on one side than on the other. A species with the same stoichiometry on
+  /// both sides (a catalyst) is taken out and put back in the same move: its number of molecules is fixed.
+  bool reactionChangesNumberOfMolecules(std::size_t componentId) const
+  {
+    const bool reactionMoves = std::ranges::any_of(
+        std::array{Move::Types::ReactionCBMC, Move::Types::ReactionConventionalCFCMC,
+                   Move::Types::ReactionConventionalCBCFCMC, Move::Types::ReactionCFCMC, Move::Types::ReactionCBCFCMC},
+        [&](Move::Types move)
+        {
+          return mc_moves_probabilities.getProbability(move) > 0.0 ||
+                 std::ranges::any_of(components, [&](const Component& component)
+                                     { return component.mc_moves_probabilities.getProbability(move) > 0.0; });
+        });
+    return reactionMoves &&
+           std::ranges::any_of(reactions.list,
+                               [&](const Reaction& reaction)
+                               {
+                                 const std::size_t reactants = componentId < reaction.reactantStoichiometry.size()
+                                                                   ? reaction.reactantStoichiometry[componentId]
+                                                                   : 0uz;
+                                 const std::size_t products = componentId < reaction.productStoichiometry.size()
+                                                                  ? reaction.productStoichiometry[componentId]
+                                                                  : 0uz;
+                                 return reactants != products;
+                               });
   }
 
   /// Wang-Landau updates the GC lambda bias only while this box holds a real fractional molecule.

@@ -441,6 +441,8 @@ nlohmann::json nitrogenFiniteLayerBETJson(const FiniteLayerBETFit& fit, const BE
 namespace
 {
 constexpr double ladderBottomFillFraction = 1.0e-3;
+// The bottom of the pressure ladder is never above this relative pressure P / P0.
+constexpr double ladderBottomHighestRelativePressure = 1.0e-3;
 constexpr double ladderSpacing = 5.0;
 constexpr std::size_t minimumNumberOfPressures = 8;
 constexpr std::size_t maximumNumberOfPressures = 32;
@@ -529,11 +531,16 @@ NitrogenBETPressurePlan planNitrogenBETPressures(System system, double temperatu
   plan.packingCapacity = unitCellVolume / probe.liquidVolume;
   plan.henryCoefficientPerCell = henryCoefficientPerCell(system, temperature, cells);
   plan.highestPressure = probe.saturationPressure;
-  plan.lowestPressure = 1.0;
+  // The bottom of the ladder is at most 1 Pa, and always below P0: the ceiling of 1 Pa is that of nitrogen and
+  // argon at their boiling points (a relative pressure of 1e-5). A probe with a P0 of that size or below (a
+  // 'SaturationPressure' is any positive number) had its ladder start at or above saturation: an inverted span,
+  // sampling above P0, and a negative number of decades cast to a count below.
+  const double highestLadderBottom = std::min(1.0, ladderBottomHighestRelativePressure * probe.saturationPressure);
+  plan.lowestPressure = highestLadderBottom;
   if (plan.henryCoefficientPerCell > 0.0)
   {
     plan.lowestPressure =
-        std::min(1.0, ladderBottomFillFraction * plan.packingCapacity / plan.henryCoefficientPerCell);
+        std::min(highestLadderBottom, ladderBottomFillFraction * plan.packingCapacity / plan.henryCoefficientPerCell);
   }
 
   double samplingHighest = std::max(plan.highestPressure, plan.lowestPressure * ladderSpacing);
@@ -542,7 +549,7 @@ NitrogenBETPressurePlan planNitrogenBETPressures(System system, double temperatu
   const double reweightingDecades = std::log10(plan.highestPressure / plan.lowestPressure);
   plan.tmmcReweightingNumberOfPressures = std::max(
       minimumNumberOfTMMCReweightingPressures,
-      static_cast<std::size_t>(reweightingPressurePointsPerDecade * std::ceil(reweightingDecades)));
+      static_cast<std::size_t>(reweightingPressurePointsPerDecade * std::ceil(std::max(reweightingDecades, 0.0))));
 
   std::print("  Henry coefficient {:.4e} molecules/cell/Pa, pressures {:.4g} -- {:.4g} Pa\n",
              plan.henryCoefficientPerCell, plan.lowestPressure, plan.highestPressure);

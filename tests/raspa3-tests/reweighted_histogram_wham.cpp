@@ -1066,6 +1066,30 @@ TEST(REWEIGHTED_HISTOGRAM_WHAM, warmup_exchange_rates_refine_only_automatic_ladd
   }
 }
 
+// A ladder has one direction, visited at every sweep: the two sets of disjoint pairs take turns from sweep to sweep.
+// With the offset of the grid (which visits a direction every other sweep) each set was used twice in a row.
+TEST(REWEIGHTED_HISTOGRAM_WHAM, swap_sweeps_of_a_ladder_alternate_between_the_two_sets_of_pairs)
+{
+  TemporaryDirectory workspace;
+  ScopedCurrentPath currentPath(workspace.path());
+  auto system = makeIdealParticleSystem();
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::Swap, 1.0);
+  system.components[0].swappable = true;
+  system.components[0].fugacityCoefficientGiven = true;
+  ReweightedHistogramParameters parameters;
+  const std::vector<double> ladder{1.e2, 1.e3, 1.e4, 1.e5};
+  ReweightedHistogram simulation(std::move(system), {300.0}, ladder, parameters);
+  simulation.setup();
+  ASSERT_EQ(simulation.swapAttemptsPerPressurePair.size(), 3uz);
+  const auto stage = ReweightedHistogram::SimulationStage::Equilibration;
+  simulation.performSwapSweep(stage, 1000);
+  EXPECT_EQ(simulation.swapAttemptsPerPressurePair, (std::vector<std::size_t>{1, 0, 1}));
+  simulation.performSwapSweep(stage, 1000);
+  EXPECT_EQ(simulation.swapAttemptsPerPressurePair, (std::vector<std::size_t>{1, 1, 1}));
+  simulation.performSwapSweep(stage, 1000);
+  EXPECT_EQ(simulation.swapAttemptsPerPressurePair, (std::vector<std::size_t>{2, 1, 2}));
+}
+
 TEST(REWEIGHTED_HISTOGRAM_WHAM, explicit_ladder_checks_overlap_without_moving_pressures)
 {
   auto simulation = makeTwoStateDriver();

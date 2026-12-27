@@ -178,6 +178,12 @@ static constexpr int face_corners[6][4] = {{0, 4, 5, 1}, {1, 5, 6, 2}, {2, 6, 7,
 // tests if the components of the tesselation of the cube should be connected by the interior of an ambiguous face
 // Test a face
 // if face>0 return true if the face contains a part of the surface
+//
+// A face whose saddle lies on the level (A C = B D, to the tolerance) joins its positive corners. That is a rule about
+// the field on the face: the cube across the face reads the same four values, with the two products exchanged, and
+// decides the same, so the two meshes meet. It is not a rule that changes sides with the field, and the test on the
+// complementary field -cube is therefore not the inverse of the test on cube: where the faces of the complement are
+// wanted they are the inverse of these (see 'add_case_13_5'), and are not tested anew.
 bool MarchingCubes::test_face(schar face, double *cube)
 {
   const auto &corners = face_corners[std::abs(face) - 1];
@@ -272,6 +278,12 @@ int MarchingCubes::interior_tunnel(double *cube)
 // Case 13.5: one positive and one negative corner are cut off from the other corners of their sign on every face. The
 // interior joins none of them (13.5.1), the positive one or the negative one to its others (13.5.2). The table has the
 // tunnel of the positive one. The other is that of the complementary field, with the winding reversed.
+//
+// The faces of the complementary field are those of the field, inverted: a face joins the positive corners of the one
+// where it does not join those of the other. They are taken from the field, and not tested on the complement: a face
+// with its saddle on the level joins its positive corners in either ('test_face'), so that tested there the faces were
+// not the inverse, their subconfiguration was none of 13.5, and the tiling was read from outside the table (the sixth
+// of its four for the cube 1 -1 3 -2 -1 1 -2 0.1). Inverted, a subconfiguration of 13.5 is one of 13.5 again.
 void MarchingCubes::add_case_13_5(double *cube)
 //-----------------------------------------------------------------------------
 {
@@ -291,9 +303,7 @@ void MarchingCubes::add_case_13_5(double *cube)
   else
   {
     const uchar opposite = static_cast<uchar>(cases[255 - _lut_entry][1]);
-    double complement[8];
-    for (int i = 0; i < 8; ++i) complement[i] = -cube[i];
-    const int other = variant(opposite, [&](schar face) { return test_face(face, complement); });
+    const int other = variant(opposite, [&](schar face) { return !test_face(face, cube); });
     schar triangles[30];
     std::reverse_copy(tiling13_5_2[opposite][other], tiling13_5_2[opposite][other] + 30, triangles);
     add_triangle(triangles, 10);
@@ -671,6 +681,13 @@ void MarchingCubes::process_cube(double *cube)
           add_triangle(tiling13_1_[_config], 4);
           break;
 
+        // The faces of a trilinear field join in no other way: with the corners of one sign p and of the other n, two
+        // opposite faces that both join their positive corners have p0 p2 p5 p7 >= n1 n3 n4 n6, and two that both
+        // join their negative ones have it smaller, so that no field has one pair of each. Saddles that lie on the
+        // level exactly keep to this, and so do the faces of a field that does. It is reached only where the
+        // tolerance of 'test_face' decides a face against the sign of its saddle, the four values of the face being
+        // within the square root of that tolerance of the level, or two opposite saddles both within it. The cube is
+        // then left without triangles; nothing is read from a table.
         default:
           std::cout << "Marching Cubes: Impossible case 13?\n";
           print_cube(cube);

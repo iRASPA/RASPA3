@@ -798,7 +798,8 @@ void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, doub
 // nitrogen-nitrogen coupling W (negative). The entropy term is the ideal lattice-gas mixing entropy.
 double sitePotential(double theta, double t, double W, double kT)
 {
-  double mixing = theta * std::log(theta) + (1.0 - theta) * std::log(1.0 - theta);
+  // (theta ln theta is nought at nought, where an occupancy below the smallest double lands)
+  double mixing = (theta > 0.0 ? theta * std::log(theta) : 0.0) + (1.0 - theta) * std::log(1.0 - theta);
   return -t * theta + 0.5 * W * theta * theta + kT * mixing;
 }
 
@@ -826,24 +827,30 @@ double latticeOccupancy(double t, double W, double kT)
   constexpr double edge = 1.0e-18;
   // 1.0 - 1.0e-18 rounds to 1.0, where the logarithms diverge; take the largest double below one
   constexpr double top = 1.0 - 0x1.0p-53;
+  auto g = [&](double theta) { return kT * std::log(theta / (1.0 - theta)) + W * theta - t; };
+  // The dilute root between the edge of the bracket and `hi`, or below the edge. There the bisection has nowhere to
+  // go and gave the edge back, a floor of 1e-18 under the occupancy of every site, where the Henry limit has none:
+  // the occupancy of a site the gas hardly reaches goes on falling with the pressure. Below the edge W theta is under
+  // the last digit of t and 1 - theta is one, so the root is the ideal one, exp(t / kT).
+  auto diluteRoot = [&](double hi)
+  { return g(edge) >= 0.0 ? std::exp(t / kT) : solveOccupancyBranch(edge, hi, t, W, kT); };
   if (!(std::fabs(W) > 4.0 * kT))
   {
-    return solveOccupancyBranch(edge, top, t, W, kT);
+    return diluteRoot(top);
   }
   double disc = std::sqrt(1.0 - 4.0 * kT / std::fabs(W));
   double thetaLow = 0.5 * (1.0 - disc);   // upper spinodal of the dilute branch
   double thetaHigh = 0.5 * (1.0 + disc);  // lower spinodal of the filled branch
-  auto g = [&](double theta) { return kT * std::log(theta / (1.0 - theta)) + W * theta - t; };
   bool hasDilute = g(thetaLow) >= 0.0;
   bool hasFilled = g(thetaHigh) <= 0.0;
   if (hasDilute && hasFilled)
   {
-    double dilute = solveOccupancyBranch(edge, thetaLow, t, W, kT);
+    double dilute = diluteRoot(thetaLow);
     double filled = solveOccupancyBranch(thetaHigh, top, t, W, kT);
     return (sitePotential(dilute, t, W, kT) <= sitePotential(filled, t, W, kT)) ? dilute : filled;
   }
   if (hasFilled) return solveOccupancyBranch(thetaHigh, top, t, W, kT);
-  return solveOccupancyBranch(edge, thetaLow, t, W, kT);
+  return diluteRoot(thetaLow);
 }
 
 // What share of the filament is a pore the contact sheet has not already drawn. The two meshes bound the

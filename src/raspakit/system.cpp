@@ -988,7 +988,8 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
                                    logIsolatedChargeWeightOfRigidComponent(componentId) / beta;
     }
   }
-  const double enthalpy = adsorptionPotentialEnergy + (isobaric ? pressure * simulationBox.volume : 0.0);
+  // (the pressure term of the weight the box is sampled with: see 'pressureEnthalpyTerm')
+  const double enthalpy = adsorptionPotentialEnergy + (isobaric ? pressureEnthalpyTerm() : 0.0);
   EnthalpyOfAdsorptionTerms enthalpyTerms =
       EnthalpyOfAdsorptionTerms(swappableComponents, numberOfIntegerMoleculesPerComponent, enthalpy, temperature);
   averageEnthalpiesOfAdsorption.addSample(currentBlock, enthalpyTerms, w);
@@ -1368,17 +1369,22 @@ void System::checkPairAndGroupDistances() const
   }
 }
 
+double System::minimumImageCutOff() const
+{
+  return std::max(
+      {forceField.cutOffMoleculeVDWAutomatic ? 0.0 : forceField.cutOffMoleculeVDW,
+       framework.has_value() && !forceField.cutOffFrameworkVDWAutomatic ? forceField.cutOffFrameworkVDW : 0.0,
+       forceField.useCharge && !forceField.cutOffCoulombAutomatic ? forceField.cutOffCoulomb : 0.0,
+       // (the cut-offs of MBX are those of its settings; the volume move holds its trial boxes to them)
+       usesMBX() ? mbx.engine.largestCutOff(mbx.settings) : 0.0});
+}
+
 void System::checkMinimumImageCutOffs() const
 {
   // The coordinate container of an isolated cluster supplies no periodic images to MBX.
   if (components.empty() || mbx.minimizationCluster) return;
 
-  const double cutOff =
-      std::max({forceField.cutOffMoleculeVDWAutomatic ? 0.0 : forceField.cutOffMoleculeVDW,
-                framework.has_value() && !forceField.cutOffFrameworkVDWAutomatic ? forceField.cutOffFrameworkVDW : 0.0,
-                forceField.useCharge && !forceField.cutOffCoulombAutomatic ? forceField.cutOffCoulomb : 0.0,
-                // (the cut-offs of MBX are those of its settings; the volume move holds its trial boxes to them)
-                usesMBX() ? mbx.engine.largestCutOff(mbx.settings) : 0.0});
+  const double cutOff = minimumImageCutOff();
   const double3 widths = simulationBox.perpendicularWidths();
   if (std::min({widths.x, widths.y, widths.z}) >= 2.0 * cutOff) return;
 

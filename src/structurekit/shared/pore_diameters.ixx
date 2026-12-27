@@ -38,7 +38,9 @@ export struct PoreDiameters
 //
 // Widest is in the max-min sense, the path whose narrowest edge is as wide as possible, so the edges are
 // added widest first and the first one that closes a loop with a non-zero net lattice offset is the
-// bottleneck of the best percolating path there is.
+// bottleneck of the best percolating path there is. An edge is as wide as its own radius and no wider than
+// the nodes it joins, as `ChannelAnalysis` prunes them, so that the radius found is the largest probe radius
+// below which that analysis finds a channel among these nodes.
 //
 // Channels that never meet can share that bottleneck, and then each is as good a path as the other, so
 // `componentNodes` holds the nodes of all of them. `limitingEdge` is one bottleneck among those.
@@ -46,7 +48,7 @@ export struct PercolatingPath
 {
   bool percolates{false};
   std::size_t limitingEdge{0};  // index into network.edges of the bottleneck
-  double radius{0.0};           // its radius [Å]; twice this is the Df of these nodes
+  double radius{0.0};           // how wide it is [Å], with the nodes at its ends; twice this is the Df of these nodes
   std::vector<std::size_t> componentNodes;
 };
 

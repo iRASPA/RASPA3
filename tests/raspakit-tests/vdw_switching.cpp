@@ -24,6 +24,7 @@ import spatial_decomposition_settings;
 import spatial_decomposition_force_engine;
 import spatial_decomposition_device_step;
 import mc_moves_volume;
+import json;
 
 // The switched Lennard-Jones truncations of the biomolecular force fields: the quintic potential switch of
 // OpenMM / GROMACS ("TruncationMethod": "switched") and the CHARMM force switch ("force-switched"), both acting on
@@ -183,6 +184,28 @@ TEST(vdw_switching, tail_corrections_cover_the_switching_region)
     plain.computeDerivedParameters(cutOff, 300.0);
     EXPECT_LT(energy, Potentials::potentialCorrectionVDW(plain, cutOff));
   }
+}
+
+// The JSON report of the force field lists every pair, whatever its potential: a pair other than a plain
+// Lennard-Jones or Morse one (a switched Lennard-Jones pair after the conversion below) was a JSON null.
+TEST(vdw_switching, the_json_report_lists_the_switched_pairs)
+{
+  const ForceField forceField = makeArgonForceField(ForceField::TruncationMethod::Switched);
+  const nlohmann::json status = forceField.jsonForceFieldStatus();
+  ASSERT_EQ(status["interactions"].size(), 3uz);
+  for (const nlohmann::json& interaction : status["interactions"])
+  {
+    ASSERT_FALSE(interaction.is_null());
+    EXPECT_EQ(interaction["potential"].get<std::string>(),
+              VDWParameters::nameOfType(VDWParameters::Type::LennardJonesSwitched));
+    EXPECT_TRUE(interaction.contains("typeA"));
+    EXPECT_FALSE(interaction["parameters"].empty());
+  }
+
+  // a plain Lennard-Jones pair: sigma is a length
+  const nlohmann::json plain = ForceField::makeZeoliteForceField(12.0, true, false, false).jsonForceFieldStatus();
+  ASSERT_FALSE(plain["interactions"].empty());
+  EXPECT_TRUE(plain["interactions"][0].contains("σ [Å]"));
 }
 
 TEST(vdw_switching, force_field_converts_its_lennard_jones_pairs)

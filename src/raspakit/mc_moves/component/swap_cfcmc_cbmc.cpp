@@ -717,8 +717,9 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
         electrostatics.timedRescale({system, component, timer}, trialPositions, molecule);
 
     // Compute tail-correction energy difference (Brick-CFCMC-style aggregated accounting)
+    // (timed like the other terms of the hop: under the Widom move when the insertions or deletions are off)
     [[maybe_unused]] RunningEnergy tailEnergyDifference =
-        timed(system, component, move, Move::Timing::LambdaTail,
+        timed(system, component, timer, timer == move ? Move::Timing::LambdaTail : Move::Timing::Tail,
               [&] { return system.tailEnergyDifference(trialPositions, molecule); });
 
     // Sum up all energy differences

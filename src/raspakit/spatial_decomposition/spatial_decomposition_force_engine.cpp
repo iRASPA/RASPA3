@@ -1508,18 +1508,16 @@ DeviceResident::Coupling SpatialDecompositionForceEngine::residentBarostatFirstH
     throw std::runtime_error("[Spatial decomposition]: the barostat produced an invalid or singular cell\n");
   }
   system.simulationBox = SimulationBox(cell);
-  const ForceField& forceField = system.forceField;
   const double3 widths = system.simulationBox.perpendicularWidths();
   const double halfWidth = 0.5 * std::min({widths.x, widths.y, widths.z});
-  const double requiredWidth =
-      2.0 * std::max({forceField.cutOffFrameworkVDWAutomatic ? 0.0 : forceField.cutOffFrameworkVDW,
-                      forceField.cutOffMoleculeVDWAutomatic ? 0.0 : forceField.cutOffMoleculeVDW,
-                      forceField.cutOffCoulombAutomatic ? 0.0 : forceField.cutOffCoulomb});
-  if (2.0 * halfWidth <= requiredWidth)
+  // (as in 'System::checkMinimumImageCutOffs': no framework cut-off without a framework, no Coulomb cut-off
+  // without charges)
+  const double requiredWidth = 2.0 * system.minimumImageCutOff();
+  if (2.0 * halfWidth < requiredWidth)
   {
     throw std::runtime_error(
         std::format("[Spatial decomposition]: the barostat cell violates the minimum-image cutoff requirement "
-                    "(widths: {}, {}, {}; required > {})\n",
+                    "(widths: {}, {}, {}; required >= {})\n",
                     widths.x, widths.y, widths.z, requiredWidth));
   }
   if (cellList.listCutoff > halfWidth)

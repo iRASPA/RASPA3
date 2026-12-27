@@ -246,3 +246,54 @@ TEST(marchingcubes, the_mesh_of_a_cube_has_the_topology_of_the_trilinear_field)
   EXPECT_GT(tunnels[0], 20);
   EXPECT_GT(tunnels[1], 5);
 }
+
+// Case 13.5 with the tunnel of its negative corner is drawn from the table of the complementary field, by the faces
+// of that field. A face whose saddle lies on the level joins its positive corners, in the field and in its complement
+// alike, so the faces of the complement tested anew were not the inverse of those of the field, and what they gave was
+// no subconfiguration of 13.5: here the sixth of its four, read past the end of the table.
+TEST(marchingcubes, case_13_5_with_the_saddle_of_a_face_on_the_level_is_drawn_from_its_table)
+{
+  // the face 0 4 5 1 has 1 * 1 = (-1) * (-1); the interior joins the negative corner 3 to the other three
+  constexpr std::array<double, 8> values{1, -1, 3, -2, -1, 1, -2, 0.1};
+  MarchingCubes cubes(2, 2, 2);
+  cubes.init_all();
+  for (double sign : {1.0, -1.0})
+  {
+    for (int p = 0; p < 8; ++p) cubes.set_data(sign * values[p], (p ^ (p >> 1)) & 1, (p >> 1) & 1, p >> 2);
+    cubes.run(0.0);
+    const auto topology = meshTopology(cubes);
+    ASSERT_TRUE(topology.has_value()) << topology.error() << " (sign " << sign << ")";
+    for (std::size_t t = 0; t < cubes.ntrigs(); ++t)
+    {
+      EXPECT_LT(static_cast<std::size_t>(cubes.triangles()[t].v1), cubes.nverts());
+      EXPECT_LT(static_cast<std::size_t>(cubes.triangles()[t].v2), cubes.nverts());
+      EXPECT_LT(static_cast<std::size_t>(cubes.triangles()[t].v3), cubes.nverts());
+    }
+    // the tunnel of 13.5.2 for the field; its complement has one face more that joins the positive corners (13.3)
+    if (sign > 0.0) EXPECT_EQ(cubes.ntrigs(), 10uz);
+  }
+}
+
+// The four subconfigurations of 13.5 are each other's complements: with every face inverted, and read in the order of
+// the faces of the complementary configuration, one of them is another of them.
+TEST(marchingcubes, the_complement_of_case_13_5_is_case_13_5)
+{
+  for (int config = 0; config < 2; ++config)
+  {
+    int found = 0;
+    for (int faces = 0; faces < 64; ++faces)
+    {
+      const int kind = MarchingCubes::subconfig13[faces];
+      if (kind < 23 || kind > 26) continue;
+      ++found;
+      std::array<bool, 7> joined{};  // by the number of the face
+      for (int i = 0; i < 6; ++i) joined[static_cast<std::size_t>(MarchingCubes::test13[config][i])] = (faces >> i) & 1;
+      int inverted = 0;
+      for (int i = 0; i < 6; ++i)
+        if (!joined[static_cast<std::size_t>(MarchingCubes::test13[1 - config][i])]) inverted += 1 << i;
+      const int other = MarchingCubes::subconfig13[inverted];
+      EXPECT_TRUE(other >= 23 && other <= 26) << "configuration " << config << ", faces " << faces;
+    }
+    EXPECT_EQ(found, 4);
+  }
+}

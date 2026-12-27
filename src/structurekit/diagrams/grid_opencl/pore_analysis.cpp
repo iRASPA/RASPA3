@@ -76,6 +76,9 @@ void GridPoreAnalysis::run(const PairInteractions &interactions, const Crystal &
   }
   this->probeRadius = 0.5 * interactions[probeType.value()].sizeParameter;
 
+  // (the report divides the cell among the points of the grid)
+  grid.requirePoints("GridPoreAnalysis");
+
   this->diameters = GridPoreDiameters::compute(grid);
   this->channels = GridComponents::compute(grid.gridSize, grid.clearance, this->probeRadius);
 

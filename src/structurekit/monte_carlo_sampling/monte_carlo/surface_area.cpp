@@ -89,8 +89,8 @@ void MC_SurfaceArea::run(const SampledStructure &structure, const SampledProbe &
   std::print(myfile, "# half-width of the 95% confidence interval (Student-t times the standard\n");
   std::print(myfile, "# error of the mean from the sum and sum of squares of the passes).\n");
   std::print(myfile, "{} +/- {} [Å²]\n", this->surfaceArea, this->surfaceAreaError);
-  std::print(myfile, "{} +/- {} [m²/cm³]\n", 1.0e4 * this->surfaceArea / structure.unitCell.volume,
-             1.0e4 * this->surfaceAreaError / structure.unitCell.volume);
+  std::print(myfile, "{} +/- {} [m²/cm³]\n", this->surfaceArea * structure.volumetricFactor(),
+             this->surfaceAreaError * structure.volumetricFactor());
   std::print(myfile, "{} +/- {} [m²/g]\n", this->surfaceArea * structure.gravimetricFactor(),
              this->surfaceAreaError * structure.gravimetricFactor());
   myfile.close();

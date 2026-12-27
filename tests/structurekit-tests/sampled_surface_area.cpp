@@ -447,3 +447,36 @@ TEST(sampled_surface_area, two_passes_have_an_error_bar)
   sampledOnDevice.run(pair, SampledProbe{}, 2, 500);
   EXPECT_GT(sampledOnDevice.surfaceAreaError, 0.0);
 }
+
+// A structure of no atoms in a cell that was never given has no area and no volume to take it per: the report says
+// nought per volume, as it says nought per gram, and not a number that is none (0 / 0).
+TEST(sampled_surface_area, an_area_per_volume_of_a_cell_without_volume_is_nought)
+{
+  ReportCleanup cleanup;
+  SampledStructure empty;
+  empty.name = "sampled_surface_area_test";
+  ASSERT_EQ(empty.unitCell.volume, 0.0);
+  EXPECT_EQ(empty.volumetricFactor(), 0.0);
+  EXPECT_NEAR(structureOf(UnitCell(10.0, 10.0, 10.0), {}, 1.0).volumetricFactor(), 10.0, 1.0e-12);
+
+  MC_SurfaceArea sampled;
+  sampled.run(empty, SampledProbe{}, 2, 4);
+  Integration_SurfaceArea integration;
+  integration.run(empty, SampledProbe{}, 4);
+
+  for (const char* file :
+       {"sampled_surface_area_test.mc.sa.cpu.txt", "sampled_surface_area_test.integration.sa.cpu.txt"})
+  {
+    std::ifstream stream(file);
+    ASSERT_TRUE(stream.good()) << file;
+    std::string line;
+    bool found = false;
+    while (std::getline(stream, line))
+    {
+      if (!line.contains("[m²/cm³]")) continue;
+      found = true;
+      EXPECT_FALSE(line.contains("nan") || line.contains("inf")) << file << ": " << line;
+    }
+    EXPECT_TRUE(found) << file;
+  }
+}

@@ -2143,6 +2143,52 @@ TEST(MD_PARALLEL_TEMPERING, dipoles_and_direct_polarization_survive_exchanges_an
   }
 }
 
+// The replicas of replica-exchange molecular dynamics are canonical at one (N, V): a Monte Carlo move of the
+// initialization that inserts molecules or changes the box leaves every temperature with another state point, which
+// the dynamics does not sample and the exchange then passes around. Such a move is refused when the run starts.
+TEST(MD_PARALLEL_TEMPERING, initialization_moves_that_change_the_count_or_the_volume_are_refused)
+{
+  auto workspace = makeBoxMdWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  const auto ladder = []
+  {
+    auto input = readNVTExample();
+    input["SimulationType"] = "ParallelTemperingMolecularDynamics";
+    auto& box = input["Systems"][0];
+    for (const char* key : {"ExternalTemperature", "ComputeMSD", "SampleMSDEvery", "WriteMSDEvery"}) box.erase(key);
+    box["ExternalTemperatures"] = {295.0, 305.0};
+    input["Components"][0]["CreateNumberOfMolecules"] = 12;
+    return input;
+  };
+  const auto refusal = [&](nlohmann::json input, const std::string& name) -> std::string
+  {
+    TemporaryInput file(std::move(input), name, workspace.path());
+    InputReader reader(file.path().filename().string());
+    ParallelTemperingMolecularDynamics driver(reader);
+    try
+    {
+      driver.setup();
+    }
+    catch (const std::runtime_error& error)
+    {
+      return error.what();
+    }
+    return {};
+  };
+
+  EXPECT_EQ(refusal(ladder(), "remd_fixed_state_point"), std::string{});
+
+  auto swap = ladder();
+  swap["Systems"][0]["ExternalPressure"] = 1.0e5;
+  swap["Components"][0]["SwapProbability"] = 1.0;
+  EXPECT_NE(refusal(swap, "remd_swap").find("changes the number of molecules or the volume"), std::string::npos);
+
+  auto volume = ladder();
+  volume["Systems"][0]["ExternalPressure"] = 1.0e5;
+  volume["Systems"][0]["VolumeMoveProbability"] = 1.0;
+  EXPECT_NE(refusal(volume, "remd_volume").find("changes the number of molecules or the volume"), std::string::npos);
+}
+
 TEST(INPUT_READER_MD, mutual_polarization_options_and_restart)
 {
   auto workspace = makeBoxMdWorkspace();

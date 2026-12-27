@@ -21,6 +21,7 @@ add_executable(unit_tests_structurekit
                        structurekit_edge_cases.cpp
                        energy_isosurface.cpp
                        energy_well_field.cpp
+                       energy_molecular_wall.cpp
   structure_parallel.cpp
   unit_cell.cpp
   exact_sphere_sweep.cpp

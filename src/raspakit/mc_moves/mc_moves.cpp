@@ -2639,6 +2639,14 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
   captureTMMCLambdaBin(selectedSystem, selectedComponent);
 
   std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
+  // The insertion / deletion split of the pair and group swaps (their reports list both; never recorded, they
+  // showed 0 s for every run).
+  const auto addExchangeTime = [&](Move::Timing timing)
+  {
+    const auto elapsed = std::chrono::steady_clock::now() - t1;
+    selectedSystem.components[selectedComponent].mc_moves_cputime[moveType][timing] += elapsed;
+    selectedSystem.mc_moves_cputime[moveType][timing] += elapsed;
+  };
   switch (moveType)
   {
     case Move::Types::Translation:
@@ -3208,6 +3216,7 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
         }
         if (pairTMMCMember.has_value() && selectedSystem.tmmcTracksIntegerSwap(pairTMMCMember.value()))
           selectedSystem.tmmc.updateMatrix(Pacc, oldPairN);
+        addExchangeTime(Move::Timing::InsertionTotal);
       }
       else
       {
@@ -3222,6 +3231,7 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
         }
         if (pairTMMCMember.has_value() && selectedSystem.tmmcTracksIntegerSwap(pairTMMCMember.value()))
           selectedSystem.tmmc.updateMatrix(Pacc, oldPairN);
+        addExchangeTime(Move::Timing::DeletionTotal);
       }
       break;
     }
@@ -3237,6 +3247,7 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
         }
         if (pairTMMCMember.has_value() && selectedSystem.tmmcTracksIntegerSwap(pairTMMCMember.value()))
           selectedSystem.tmmc.updateMatrix(Pacc, oldPairN);
+        addExchangeTime(Move::Timing::InsertionTotal);
       }
       else
       {
@@ -3251,6 +3262,7 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
         }
         if (pairTMMCMember.has_value() && selectedSystem.tmmcTracksIntegerSwap(pairTMMCMember.value()))
           selectedSystem.tmmc.updateMatrix(Pacc, oldPairN);
+        addExchangeTime(Move::Timing::DeletionTotal);
       }
       break;
     }
@@ -3266,6 +3278,7 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
         }
         if (groupTMMCMember.has_value() && selectedSystem.tmmcTracksIntegerSwap(groupTMMCMember.value()))
           selectedSystem.tmmc.updateMatrix(Pacc, oldGroupN);
+        addExchangeTime(Move::Timing::InsertionTotal);
       }
       else
       {
@@ -3282,6 +3295,7 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
         }
         if (groupTMMCMember.has_value() && selectedSystem.tmmcTracksIntegerSwap(groupTMMCMember.value()))
           selectedSystem.tmmc.updateMatrix(Pacc, oldGroupN);
+        addExchangeTime(Move::Timing::DeletionTotal);
       }
       break;
     }
@@ -3298,6 +3312,7 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
         }
         if (groupTMMCMember.has_value() && selectedSystem.tmmcTracksIntegerSwap(groupTMMCMember.value()))
           selectedSystem.tmmc.updateMatrix(Pacc, oldGroupN);
+        addExchangeTime(Move::Timing::InsertionTotal);
       }
       else
       {
@@ -3314,6 +3329,7 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
         }
         if (groupTMMCMember.has_value() && selectedSystem.tmmcTracksIntegerSwap(groupTMMCMember.value()))
           selectedSystem.tmmc.updateMatrix(Pacc, oldGroupN);
+        addExchangeTime(Move::Timing::DeletionTotal);
       }
       break;
     }

@@ -549,7 +549,8 @@ std::vector<std::int32_t> MolecularEnergyGridCPU::strongestAtoms(const PairInter
                        }
 
                        // The reciprocal half of the electrostatic sum belongs to no one atom, so it takes no part in
-                       // the label below. It does belong in the weight, which is about how the molecule sits.
+                       // which atom pulls hardest below. It does belong in the weight, which is about how the
+                       // molecule sits, and in whether the framework holds the molecule here at all.
                        if (useCharges)
                        {
                          for (std::size_t site = 0; site < numberOfSites; ++site)
@@ -567,19 +568,24 @@ std::vector<std::int32_t> MolecularEnergyGridCPU::strongestAtoms(const PairInter
                      // and nothing overflows. Inside a wall every orientation is at the ceiling and the weights come
                      // out equal, which is the right answer there: no orientation is preferred because none is
                      // possible.
+                     // The energy of the molecule as it sits, which is the whole of it: both halves of the
+                     // electrostatic sum, since where the sum is split is arbitrary and nothing may turn on it.
                      double normalisation = 0.0;
+                     double meanEnergy = 0.0;
                      for (std::size_t o = 0; o < numberOfDirections; ++o)
                      {
-                       weight[o] = std::exp(-beta * (weight[o] - least));
+                       const double energy = weight[o];
+                       weight[o] = std::exp(-beta * (energy - least));
                        normalisation += weight[o];
+                       meanEnergy += weight[o] * energy;
                      }
                      for (std::size_t o = 0; o < numberOfDirections; ++o) weight[o] /= normalisation;
+                     meanEnergy /= normalisation;
 
                      double strongestPull = 0.0;
                      double nearestDistanceSquared = std::numeric_limits<double>::max();
                      std::int32_t pullingAtom = -1;
                      std::int32_t nearestAtom = -1;
-                     double netPull = 0.0;
 
                      for (std::size_t iatom = 0; iatom < numberOfAtoms; ++iatom)
                      {
@@ -593,7 +599,6 @@ std::vector<std::int32_t> MolecularEnergyGridCPU::strongestAtoms(const PairInter
                          closestOverOrientations = std::min(closestOverOrientations, closest);
                        }
 
-                       netPull += pull;
                        if (pull < strongestPull)
                        {
                          strongestPull = pull;
@@ -609,7 +614,12 @@ std::vector<std::int32_t> MolecularEnergyGridCPU::strongestAtoms(const PairInter
                      const std::size_t voxel = (iz * gridSize.y + iy) * gridSize.x + ix;
                      // (a point the framework pushes away on balance is in a wall, and is the nearest atom's:
                      // the atoms beyond sigma still pull there, and the hardest of them was given another's core)
-                     labels[voxel] = (least < ceiling && pullingAtom >= 0 && netPull <= 0.0) ? pullingAtom : nearestAtom;
+                     // The balance is the energy of the molecule there, as it is for a single site. Struck on the
+                     // pulls of the atoms alone it left out the reciprocal half of the electrostatic sum and moved
+                     // with the Ewald splitting: a site held by its charges, with the near half of them repelling
+                     // at the alpha in use, was a wall.
+                     labels[voxel] =
+                         (least < ceiling && pullingAtom >= 0 && meanEnergy <= 0.0) ? pullingAtom : nearestAtom;
                    }
                  }
                });

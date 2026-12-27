@@ -310,13 +310,14 @@ int tessellate(__private const float *cube, __private char *edges)
       int tunnel = interior_tunnel(cube);
       if (tunnel == 0) return fill_edges(edges, tiling13_5_1, (config * 4 + faceSub) * 18, 6);
       if (tunnel > 0) return fill_edges(edges, tiling13_5_2, (config * 4 + faceSub) * 30, 10);
-      // the tunnel of the negative corner is that of the complementary field, with the winding reversed
+      // The tunnel of the negative corner is that of the complementary field, with the winding reversed. The faces
+      // of the complement are those of the field inverted, which is again a subconfiguration of 13.5. They are not
+      // tested on the complement: a face with its saddle on the level joins its positive corners in either field, and
+      // the index then came out past the end of the table (see 'MarchingCubes::add_case_13_5').
       char other = lewinerCases[(255 - lut) * 2 + 1];
-      float opposite[8];
-      for (int i = 0; i < 8; ++i) opposite[i] = -cube[i];
       int faces = 0;
       for (int i = 0; i < 6; ++i)
-        if (test_face(test13[other * 7 + i], opposite)) faces += 1 << i;
+        if (!test_face(test13[other * 7 + i], cube)) faces += 1 << i;
       int base = (other * 4 + subconfig13[faces] - 23) * 30;
       for (int i = 0; i < 30; ++i) edges[i] = tiling13_5_2[base + 29 - i];
       return 10;
@@ -324,6 +325,8 @@ int tessellate(__private const float *cube, __private char *edges)
     if (kind >= 27 && kind <= 38) return fill_edges(edges, tiling13_3_, (config * 12 + (kind - 27)) * 30, 10);
     if (kind >= 39 && kind <= 44) return fill_edges(edges, tiling13_2_, (config * 6 + (kind - 39)) * 18, 6);
     if (kind == 45) return fill_edges(edges, tiling13_1_, config * 12, 4);
+    // (faces no trilinear field joins this way: reached only where the tolerance of 'test_face' decides a face
+    // against the sign of its saddle, see the same case of 'MarchingCubes::process_cube'; no table is read)
     return 0;
   }
   if (caseId == 14) return fill_edges(edges, tiling14, config * 12, 4);

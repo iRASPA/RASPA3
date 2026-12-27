@@ -43,6 +43,18 @@ export struct ClearanceGrid
 
   std::size_t numberOfVoxels() const { return this->clearance.size(); }
 
+  // Whether the field holds a value for every point of a grid that has a point along each axis. A grid built by
+  // `compute` does. One written by hand, or never filled in, need not, and the routes that are handed a grid index
+  // the field by these counts and divide by them: they ask this first (`requirePoints`).
+  bool hasPoints() const
+  {
+    const std::size_t points = static_cast<std::size_t>(this->gridSize.x) * this->gridSize.y * this->gridSize.z;
+    return points > 0 && this->clearance.size() == points;
+  }
+
+  // Throws, in the name of the route that was handed the grid, where it has no such points.
+  void requirePoints(std::string_view route) const;
+
   std::size_t voxelIndex(std::size_t i, std::size_t j, std::size_t k) const
   {
     return (k * this->gridSize.y + j) * this->gridSize.x + i;

@@ -45,6 +45,13 @@ PoreWindow PoreWindow::measure(const VoronoiNetwork& network, const double3& pos
 
   double normalLength = normal.length();
   if (normalLength <= 0.0 || network.atomPositionsFractional.empty()) return window;
+  // The window is what the atoms leave of a plane, each by its own radius, in a cell that has widths. A network from
+  // either builder has a radius to every atom and a cell with volume; one put together by hand need not, and has
+  // nothing a window could be measured against.
+  if (network.atomRadii.size() != network.atomPositionsFractional.size() || !(std::fabs(network.unitCell.volume) > 0.0))
+  {
+    return window;
+  }
   double3 axisNormal = normal / normalLength;
   window.normal = axisNormal;
 

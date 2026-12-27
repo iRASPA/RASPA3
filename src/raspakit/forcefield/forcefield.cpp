@@ -1610,7 +1610,7 @@ nlohmann::json ForceField::jsonForceFieldStatus() const
           interactions[count]["typeB"] = pseudoAtoms[j].name;
           interactions[count]["potential"] = "Lennard-Jones";
           interactions[count]["ε/kʙ [K]"] = data[i * numberOfPseudoAtoms + j].parameters.x * Units::EnergyToKelvin;
-          interactions[count]["σ/kʙ [Å]"] = data[i * numberOfPseudoAtoms + j].parameters.y;
+          interactions[count]["σ [Å]"] = data[i * numberOfPseudoAtoms + j].parameters.y;
           interactions[count]["shift [K]"] = data[i * numberOfPseudoAtoms + j].shift * Units::EnergyToKelvin;
           interactions[count]["tailCorrections"] = tailCorrections[i * numberOfPseudoAtoms + j];
           break;
@@ -1628,8 +1628,32 @@ nlohmann::json ForceField::jsonForceFieldStatus() const
           interactions[count]["tailCorrections"] =
               tailCorrections[i * numberOfPseudoAtoms + j];
           break;
-        default:
+        case VDWParameters::Type::None:
+          interactions[count]["typeA"] = pseudoAtoms[i].name;
+          interactions[count]["typeB"] = pseudoAtoms[j].name;
+          interactions[count]["potential"] = "None";
           break;
+        default:
+        {
+          // every other potential, as in the text report: its name and its parameters in the order of the input
+          // (the energies in K). Left out, the entry of such a pair was a JSON null, also that of a Lennard-Jones
+          // pair once the truncation made it a switched or force-switched one.
+          const VDWParameters& vdw = data[i * numberOfPseudoAtoms + j];
+          const VDWParameters::ParameterMetadata metadata = VDWParameters::parameterMetadata(vdw.type);
+          std::vector<double> parameters(metadata.count);
+          for (std::size_t k = 0; k < metadata.count; ++k)
+          {
+            parameters[k] = k < 4 ? vdw.parameters[k] : vdw.parameters2[k - 4];
+            if (metadata.isEnergy[k]) parameters[k] *= Units::EnergyToKelvin;
+          }
+          interactions[count]["typeA"] = pseudoAtoms[i].name;
+          interactions[count]["typeB"] = pseudoAtoms[j].name;
+          interactions[count]["potential"] = VDWParameters::nameOfType(vdw.type);
+          interactions[count]["parameters"] = parameters;
+          interactions[count]["shift [K]"] = vdw.shift * Units::EnergyToKelvin;
+          interactions[count]["tailCorrections"] = tailCorrections[i * numberOfPseudoAtoms + j];
+          break;
+        }
       }
       count++;
     }

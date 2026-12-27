@@ -339,6 +339,88 @@ TEST(PROPERTY_SAMPLING, the_weight_of_a_configuration_is_that_of_the_integer_mol
   EXPECT_TRUE(system.numberOfMoleculesIsFixed(0uz));
 }
 
+// Whether the number of molecules of a component is fixed selects its fugacity estimator (N + 1 over <V W> against
+// <N / V> over <W>). It is read from the moves of every component and from the reactions the component takes part
+// in: the partner of a pair swap and the target of an identity change fluctuate through the table of another
+// component, an inert species of a reactive system does not fluctuate at all, and neither does the component of a
+// transition-matrix window of a single molecule count.
+TEST(PROPERTY_SAMPLING, the_number_of_molecules_is_fixed_unless_a_move_or_a_reaction_changes_it)
+{
+  const ForceField forceField = ForceField::makeZeoliteForceField(12.0, false, true, false);
+  const std::uint16_t type = static_cast<std::uint16_t>(*forceField.findPseudoAtom("CH4"));
+  MCMoveProbabilities probabilities;
+  probabilities.setProbability(Move::Types::Translation, 1.0);
+  probabilities.setProbability(Move::Types::Widom, 1.0);
+  const auto bead = [&](const std::string& name)
+  {
+    return Component(forceField, name, 190.564, 4599200, 0.01142, {Atom({0, 0, 0}, 0.0, 1.0, 0, type, 0, false, false)},
+                     {}, {}, 5, 21, probabilities, std::nullopt, false);
+  };
+  System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e4, 1.0, {},
+                {bead("a"), bead("b"), bead("c")}, {}, {3, 3, 3}, 5);
+  for (std::size_t componentId = 0; componentId < 3; ++componentId)
+    EXPECT_TRUE(system.numberOfMoleculesIsFixed(componentId));
+
+  // the partner of a pair swap that is configured on the other species only
+  system.components[0].pairComponentId = 1uz;
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::PairSwap, 1.0);
+  EXPECT_FALSE(system.numberOfMoleculesIsFixed(0uz));
+  EXPECT_FALSE(system.numberOfMoleculesIsFixed(1uz));
+  EXPECT_TRUE(system.numberOfMoleculesIsFixed(2uz));
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::PairSwap, 0.0);
+  system.components[0].pairComponentId.reset();
+
+  // the satellites of a group swap
+  system.components[0].groupComponentIds = {2uz};
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::GroupSwapCBMC, 1.0);
+  EXPECT_FALSE(system.numberOfMoleculesIsFixed(0uz));
+  EXPECT_TRUE(system.numberOfMoleculesIsFixed(1uz));
+  EXPECT_FALSE(system.numberOfMoleculesIsFixed(2uz));
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::GroupSwapCBMC, 0.0);
+  system.components[0].groupComponentIds.clear();
+
+  // the target of an identity change
+  system.components[0].identityChanges = {1uz};
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::IdentityChangeCBMC, 1.0);
+  EXPECT_FALSE(system.numberOfMoleculesIsFixed(0uz));
+  EXPECT_FALSE(system.numberOfMoleculesIsFixed(1uz));
+  EXPECT_TRUE(system.numberOfMoleculesIsFixed(2uz));
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::IdentityChangeCBMC, 0.0);
+  system.components[0].identityChanges.clear();
+
+  // a reaction a <-> b with c as an inert solvent: nothing changes while no reaction move is on
+  system.reactions.list.emplace_back(0uz, std::vector<std::size_t>{1, 0, 0}, std::vector<std::size_t>{0, 1, 0});
+  for (std::size_t componentId = 0; componentId < 3; ++componentId)
+    EXPECT_TRUE(system.numberOfMoleculesIsFixed(componentId));
+  system.mc_moves_probabilities.setProbability(Move::Types::ReactionCBMC, 1.0);
+  EXPECT_FALSE(system.numberOfMoleculesIsFixed(0uz));
+  EXPECT_FALSE(system.numberOfMoleculesIsFixed(1uz));
+  EXPECT_TRUE(system.numberOfMoleculesIsFixed(2uz));
+  // a catalyst, with the same stoichiometry on both sides, is taken out and put back by the same move
+  system.reactions.list.clear();
+  system.reactions.list.emplace_back(0uz, std::vector<std::size_t>{1, 0, 1}, std::vector<std::size_t>{0, 1, 1});
+  EXPECT_FALSE(system.numberOfMoleculesIsFixed(0uz));
+  EXPECT_FALSE(system.numberOfMoleculesIsFixed(1uz));
+  EXPECT_TRUE(system.numberOfMoleculesIsFixed(2uz));
+  system.mc_moves_probabilities.setProbability(Move::Types::ReactionCBMC, 0.0);
+  system.reactions.list.clear();
+
+  // a transition-matrix window of one molecule count refuses every swap of the tracked component
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::Swap, 1.0);
+  ASSERT_FALSE(system.numberOfMoleculesIsFixed(0uz));
+  system.tmmc.doTMMC = true;
+  ASSERT_EQ(system.tmmcComponent(), 0uz);
+  system.tmmc.minMacrostate = 3uz;
+  system.tmmc.maxMacrostate = 3uz;
+  EXPECT_TRUE(system.numberOfMoleculesIsFixed(0uz));
+  // a wider window, or one the walls of which are open, does not
+  system.tmmc.maxMacrostate = 4uz;
+  EXPECT_FALSE(system.numberOfMoleculesIsFixed(0uz));
+  system.tmmc.maxMacrostate = 3uz;
+  system.tmmc.rejectOutOfBound = false;
+  EXPECT_FALSE(system.numberOfMoleculesIsFixed(0uz));
+}
+
 TEST(PROPERTY_SAMPLING, thermodynamic_integration_uses_physical_nodes_and_the_vdw_endpoint)
 {
   PropertyLambdaProbabilityHistogram h(1, 5);

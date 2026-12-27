@@ -79,6 +79,9 @@ export struct SampledStructure
   // What an area in Å² is multiplied by to become one in m²/g.
   double gravimetricFactor() const;
 
+  // What an area in Å² is multiplied by to become one in m²/cm³.
+  double volumetricFactor() const;
+
   // What a volume in Å³ is multiplied by to become one in cm³/g.
   double gravimetricVolumeFactor() const;
 

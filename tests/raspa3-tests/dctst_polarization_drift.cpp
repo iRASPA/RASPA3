@@ -400,6 +400,39 @@ TEST(DCTST_FREE_ENERGY, cage_occupancies_count_the_tagged_species_only)
   EXPECT_EQ(counted[state.cageB], 1uz);
 }
 
+// A lattice of two cages has no third cage to hold molecules, and every other molecule is in A or in B: the excess of
+// one cage is what the other is short of, and the molecules are moved across. (The excess was refused for want of
+// another cage before the other cage of the pair was looked at.)
+TEST(DCTST_FREE_ENERGY, on_a_lattice_of_two_cages_the_excess_of_one_cage_fills_the_other)
+{
+  ScopedCurrentPath workspace(
+      std::filesystem::temp_directory_path() /
+      std::format("raspa3_dctst_two_cages_{}", std::chrono::steady_clock::now().time_since_epoch().count()));
+  const ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  const Framework framework = Framework::makeITQ29(forceField, int3(2, 1, 1));
+  Component methane = Component::makeMethane(forceField, 0);
+  methane.name = "methane";
+  // (the three other molecules: one of the two requests has to move molecules, wherever they start)
+  for (const auto [nA, nB] : {std::pair{1uz, 3uz}, std::pair{4uz, 0uz}})
+  {
+    DcTSTFreeEnergySettings settings = makeSettings();
+    settings.taggedComponentName = "methane";
+    settings.taggedComponent = 0;
+    settings.cageOccupancies = std::make_pair(nA, nB);
+    DynamicallyCorrectedTSTFreeEnergy driver(
+        System(forceField, std::nullopt, false, 300.0, 1e4, 1.0, {framework}, {methane}, {}, {4}, 5), settings,
+        makeParameters());
+    driver.setup();
+    driver.buildWindows();
+    ASSERT_EQ(driver.cageLattice.numberOfCages(), 2uz);
+    ASSERT_NO_THROW(driver.startWindow(0, 0));
+    const DcTSTWindowState& state = driver.windowStates[0];
+    const std::vector<std::size_t> counted = driver.countOccupancies(driver.systems[0]);
+    EXPECT_EQ(counted[state.cageA], nA);
+    EXPECT_EQ(counted[state.cageB], nB);
+  }
+}
+
 TEST(DCTST_FREE_ENERGY, occupancy_windows_beyond_the_barrier_can_start_from_a_cage_center)
 {
   ScopedCurrentPath workspace(std::filesystem::temp_directory_path() /

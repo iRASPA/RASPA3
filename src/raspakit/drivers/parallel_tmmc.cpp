@@ -1607,6 +1607,20 @@ namespace
 constexpr double reliableMass = 16.0;
 constexpr double provisionalSlopeLimit = 16.0;
 
+// The lambda grid of an equilibration of 'cycles' cycles is checked after one, two and four times this number of
+// cycles: three early chances to learn the grid, with at least half the stage left to equilibrate again.
+std::size_t lambdaGridInterval(const ParallelTMMC& driver, std::size_t cycles)
+{
+  const auto every = driver.rescaleWangLandauEvery;
+  const auto pooled = driver.automaticEquilibration && driver.sharedBias;
+  return std::min(pooled ? std::min(every, std::max(1uz, cycles / 16uz)) : every, cycles / 8uz);
+}
+
+bool tunesLambdaGrid(const ParallelTMMC& driver)
+{
+  return driver.optimizeLambda && !driver.systems.empty() && driver.systems.front().tmmc.lambdaBinCount() >= 3uz;
+}
+
 // Both the barrier and the exploration bound must use the same cadence.
 // TMMCUpdateEvery counts steps, rounded up to cycles at the initial ceiling.
 std::size_t hybridSyncInterval(const ParallelTMMC& driver, std::size_t cycles)
@@ -1876,6 +1890,16 @@ void ParallelTMMC::performWalkerCycle(std::size_t walkerId, SimulationStage stag
         test.testCycles = budget;
       }
     }
+    // The clock of a test is that of the walker of its window: the deadline is checked here, in the thread of the
+    // walker and within the interval between two barriers. The helpers that take the test along are added at the
+    // barriers only ('collectEquilibrationHelpers'), so what they crossed since the last barrier does not count
+    // towards the deadline: at most one interval (GracefulShutdown::checkEvery cycles) of a test of
+    // 'windowTestCycles' or more. That is by design. The deadline is a budget, and a test that ends without the
+    // last interval of its helpers costs a retry at most. Nothing that was sampled is lost: the transition counts of
+    // a helper do not depend on the bias and go to the window at every barrier, also when its walker has returned
+    // to exploration and changed its bias; the crossings and samples of the rest of the interval go to the totals of
+    // the failed tests (the time per crossing); and the barrier sets the local counts aside ('retainCounts') before
+    // it clears them.
     // (a test that ends discards its steps)
     const bool connected = hybridTM && held && test.connected(matrix.bias.size() - 1uz, requiredWindowCrossings);
     test.endCycle(!sharedBias && matrix.wangLandauFactor <= wangLandauTarget, requiredWindowCrossings, windowTestCycles);
@@ -5409,7 +5433,9 @@ void ParallelTMMC::collectEquilibrationHelpers()
     }
     else if (extra.biasHeld && !test.passed)
     {
-      // The test ended within the interval.
+      // The test ended within the interval: its walker reached the deadline in 'performWalkerCycle', before the
+      // counts of this interval could be added. They are those of the test that failed, not a reason to revive it:
+      // its walker has gone on without the held bias since.
       test.failedSamples += extra.heldSamples;
       test.failedCrossings += extra.crossings;
     }
@@ -5468,6 +5494,14 @@ void ParallelTMMC::extendEquilibration(std::size_t limit)
   if (!automaticEquilibration || simulationStage > SimulationStage::Equilibration ||
       limit <= numberOfEquilibrationCycles ||
       (simulationStage == SimulationStage::Equilibration && equilibrationHasConverged())) return;
+  // The checks of the lambda grid stay on the schedule of the limit that the stage started with ('runStage' keeps
+  // it in the output, which is part of a restart file). A restart file of an earlier version has no record of it:
+  // the limit that it was written with is the closest there is.
+  if (simulationStage == SimulationStage::Equilibration && cyclesCompletedThisStage && tunesLambdaGrid(*this))
+  {
+    auto& stored = outputJson["output"]["tmmc"]["lambdaGridInterval"];
+    if (!stored.is_number_unsigned()) stored = lambdaGridInterval(*this, numberOfEquilibrationCycles);
+  }
   numberOfEquilibrationCycles = limit;
 }
 
@@ -6723,7 +6757,20 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
                               ? std::min(rescaleWangLandauEvery, std::max(1uz, numberOfCycles / 16uz))
                               : rescaleWangLandauEvery;
   const auto syncEvery = automatic && hybridTM ? hybridSyncInterval(*this, numberOfCycles) : wlInterval;
-  const auto interval = std::min(wlInterval, numberOfCycles / 8uz);
+  auto interval = std::min(wlInterval, numberOfCycles / 8uz);
+  // The checks of the grid belong to the start of the equilibration, and their cycles follow from the length that
+  // the stage started with. A limit that is raised on a restart ('extendEquilibration') lengthens the interval:
+  // taken from the new limit, checks that had passed came back at later cycles (a change of the grid clears the
+  // counts and the crossing tests of its temperature, also those that had passed), and the checks of the ceiling
+  // waited for them. The interval of the start is kept in the output, which is part of a restart file.
+  if (stage == SimulationStage::Equilibration && tunesLambdaGrid(*this))
+  {
+    auto& stored = outputJson["output"]["tmmc"]["lambdaGridInterval"];
+    if (startCycle != 0uz && stored.is_number_unsigned())
+      interval = stored.get<std::size_t>();
+    else
+      stored = interval;
+  }
   const bool tuneGrid = stage == SimulationStage::Equilibration && optimizeLambda &&
                         systems.front().tmmc.lambdaBinCount() >= 3uz && interval != 0uz;
   auto gridCheckDue = [=](std::size_t cycle)
@@ -6791,8 +6838,14 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
   // Preserve the per-walker block schedule across worker changes and restarts.
   std::vector<BlockErrorEstimation> estimates(numberOfWalkers,
       BlockErrorEstimation(numberOfBlocks, std::max(1uz, numberOfProductionCycles)));
-  std::vector<std::size_t> currentBlocks;
-  for (const auto& snapshots : blockCollectionMatrices) currentBlocks.push_back(snapshots.size());
+  // The block that is open when the stage starts or resumes: that of the last cycle that was sampled, or of the
+  // first cycle. A snapshot closes it when a cycle enters another block. It is not the number of snapshots: with
+  // fewer production cycles than blocks the leading block boundaries coincide at cycle zero, so that the first
+  // cycle is not in block 0, and a snapshot of nothing was put in front of it (a block without counts, and a
+  // jackknife replicate equal to the full estimate).
+  BlockErrorEstimation openBlock(numberOfBlocks, std::max(1uz, numberOfProductionCycles));
+  openBlock.setCurrentSample(startCycle ? startCycle - 1uz : 0uz);
+  std::vector<std::size_t> currentBlocks(blockCollectionMatrices.size(), openBlock.currentBin);
   auto advance = [&](std::size_t walkerId, std::size_t begin, std::size_t end)
   {
     auto& system = systems[walkerId];

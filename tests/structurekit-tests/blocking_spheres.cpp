@@ -6,6 +6,7 @@ import double3;
 import unit_cell;
 import randomnumbers;
 import pore_accessibility;
+import voronoi_network;
 import voronoi_blocking_spheres;
 import crystal;
 import pair_interactions;
@@ -115,6 +116,76 @@ TEST(blocking_spheres, the_channel_margin_is_the_spacing_of_the_samples_and_not_
   EXPECT_LT(open.front().radius, 6.0 + atomRadius + probe);
 }
 
+// A channel too thin for the samples to find. The sampled limit of a sphere is the nearest accessible sample, and with
+// none there was no limit: the sphere of a pocket went on to the pocket's far end and the spacing of the samples past
+// it, across whatever channel lay within that. The diagram has the channel however thin it is, as it has the pockets.
+
+namespace
+{
+
+// A packing of spheres on a grid of 2 Å, solid to the probe, with two things cut from it. A gallery, a block of two
+// columns by two left out over seven layers and shut at both ends, which is a pocket 13 Å long and little over 1 Å
+// wide to the probe's centre. And, with one column of the packing between them, a single column left out the whole
+// height of the cell: a tunnel that leaves the centre of this probe 0.05 Å at its narrowest and 0.3 Å at its widest,
+// two parts in ten thousand of the cell.
+constexpr double thinProbe = 0.15;
+
+Lattice galleryBesideAHairlineTunnel()
+{
+  Lattice lattice;
+  for (int i = 0; i < 10; ++i)
+    for (int j = 0; j < 10; ++j)
+      for (int k = 0; k < 10; ++k)
+      {
+        const bool inGallery = (i == 4 || i == 5) && (j == 4 || j == 5) && k >= 2 && k <= 8;
+        const bool inTunnel = i == 7 && j == 5;
+        if (inGallery || inTunnel) continue;
+        lattice.add(double3(2.0 * i, 2.0 * j, 2.0 * k), atomRadius);
+      }
+  return lattice;
+}
+
+}  // namespace
+
+TEST(blocking_spheres, no_sphere_reaches_a_channel_the_samples_did_not_find)
+{
+  const Lattice lattice = galleryBesideAHairlineTunnel();
+  const PoreAccessibility accessibility =
+      PoreAccessibility::create(lattice.box, lattice.fractionalPositions, lattice.radii, thinProbe);
+  ASSERT_EQ(accessibility.channels.numberOfChannels, 1uz);
+  ASSERT_GE(accessibility.channels.numberOfPockets, 1uz);
+
+  // from a few points, where no throw finds any channel, to enough to fill the gallery and still miss the tunnel
+  for (const std::size_t samples : {1uz, 16uz, 256uz, 2048uz})
+  {
+    const std::vector<BlockingSphere> spheres = computeBlockingSpheres(accessibility, samples);
+    ASSERT_FALSE(spheres.empty()) << samples << " samples";
+    for (const BlockingSphere& sphere : spheres)
+    {
+      const double3 centre = lattice.box.cell * sphere.centerFractional;
+      for (std::size_t node = 0; node < accessibility.network.nodes.size(); ++node)
+      {
+        if (accessibility.nodeAccessible[node] == 0) continue;
+        const VoronoiNode& vertex = accessibility.network.nodes[node];
+        const double separation = lattice.box.applyPeriodicBoundaryConditions(centre - vertex.position).length();
+        // the free ball at a vertex of the channel is room the probe's centre reaches
+        ASSERT_GE(separation - sphere.radius, vertex.radius - 1.0e-9)
+            << samples << " samples: a sphere of radius " << sphere.radius << " reaches into the tunnel";
+      }
+    }
+
+    // the gallery is still shut: its deepest point is in a sphere whatever the tunnel held the spheres to
+    const double3 middle(9.0, 9.0, 10.0);
+    EXPECT_TRUE(std::ranges::any_of(spheres,
+                                    [&](const BlockingSphere& sphere)
+                                    {
+                                      const double3 centre = lattice.box.cell * sphere.centerFractional;
+                                      return lattice.box.applyPeriodicBoundaryConditions(centre - middle).length() <
+                                             sphere.radius;
+                                    }))
+        << samples << " samples";
+  }
+}
 
 // The same spheres wanted among the bare atoms, where a pocket's cavity goes on a probe radius past the
 // outermost position of the probe's centre. A sampled position then stands for the ball of that radius about

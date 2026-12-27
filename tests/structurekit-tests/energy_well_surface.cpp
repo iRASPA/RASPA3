@@ -1629,6 +1629,40 @@ TEST(energy_well_surface, gpu_lewiner_joins_the_corners_of_a_random_field_as_the
   EXPECT_NEAR(area(gpu), area(cpu), 1.0e-4 * area(cpu));
 }
 
+// Case 13.5 with the tunnel of its negative corner is read from the table of the complementary field. Where the saddle
+// of a face lies on the level the face joins its positive corners in the field and in its complement alike, and the
+// faces of the complement tested anew gave an index past the end of that table: the device then drew whatever lay
+// there. The faces of the complement are those of the field inverted, on the device as on the processor.
+TEST(energy_well_surface, gpu_lewiner_agrees_with_cpu_where_the_saddle_of_a_face_is_on_the_level)
+{
+  OpenCL::initialize();
+  if (!OpenCL::clContext.has_value())
+  {
+    GTEST_SKIP() << "no OpenCL device";
+  }
+
+  // one cube of alternating signs in a field that is positive elsewhere: on its face 0 4 5 1, 1 * 1 = (-1) * (-1)
+  constexpr std::array<float, 8> values{1.0f, -1.0f, 3.0f, -2.0f, -1.0f, 1.0f, -2.0f, 0.1f};
+  const uint3 gridSize{4, 4, 4};
+  for (const float sign : {1.0f, -1.0f})
+  {
+    std::vector<float> field(64uz, 5.0f * sign);
+    for (std::size_t p = 0; p < 8; ++p)
+    {
+      const std::size_t i = 1 + ((p ^ (p >> 1)) & 1), j = 1 + ((p >> 1) & 1), k = 1 + (p >> 2);
+      field[(k * 4 + j) * 4 + i] = sign * values[p];
+    }
+
+    std::vector<double3> cpuGradients;
+    std::vector<double3> gpuGradients;
+    const std::vector<double3> cpu = EnergyIsosurface::trianglesOfIsosurface(field, gridSize, 0.0, &cpuGradients);
+    const std::vector<double3> gpu = trianglesOfLewinerIsosurface(field, gridSize, 0.0, &gpuGradients);
+    ASSERT_GT(cpu.size(), 0uz);
+    ASSERT_EQ(gpu.size(), cpu.size()) << "sign " << sign;
+    for (std::size_t v = 0; v < cpu.size(); ++v) ASSERT_LT((cpu[v] - gpu[v]).length(), 1.0e-4) << "vertex " << v;
+  }
+}
+
 // The two extractors cut the same cubes the same ways, and a cube cut one of the ambiguous ways is given a vertex of
 // its own inside it. Its normal has to be the same from both, as the normals on the edges are: the mean of the field's
 // gradients on the cube's edges. The processor one took the mean of the unit normals there instead, and on a field

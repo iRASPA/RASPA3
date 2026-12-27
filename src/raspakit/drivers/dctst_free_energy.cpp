@@ -1306,6 +1306,19 @@ void DynamicallyCorrectedTSTFreeEnergy::startWindow(std::size_t replicaId, std::
       if (cage != state.cageA && cage != state.cageB) return cage;
     }
   };
+  // where the excess of cage A or B goes: a random other cage, or, on a lattice of two cages (A and B only), the
+  // other cage of the pair while that one is short of its own target
+  auto excessDestination = [&](std::size_t cage)
+  {
+    if (hasOtherCages) return randomOtherCage();
+    const auto [other, otherTarget] =
+        (cage == state.cageA) ? std::pair{state.cageB, nB} : std::pair{state.cageA, nA - 1uz};
+    if (state.occupancy[other] >= otherTarget)
+    {
+      throw std::runtime_error("dcTST: no cage besides A and B to move the excess molecules to\n");
+    }
+    return other;
+  };
   const std::size_t initialA = state.occupancy[state.cageA];
   const std::size_t initialB = state.occupancy[state.cageB];
   std::size_t relocations{0};
@@ -1313,8 +1326,8 @@ void DynamicallyCorrectedTSTFreeEnergy::startWindow(std::size_t replicaId, std::
   {
     while (state.occupancy[cage] > target)
     {
-      if (!hasOtherCages) throw std::runtime_error("dcTST: no cage besides A and B to move the excess molecules to\n");
-      relocate(randomMoleculeWhere([&](std::size_t c) { return c == cage; }).value(), randomOtherCage());
+      const std::size_t destination = excessDestination(cage);
+      relocate(randomMoleculeWhere([&](std::size_t c) { return c == cage; }).value(), destination);
       ++relocations;
     }
   }

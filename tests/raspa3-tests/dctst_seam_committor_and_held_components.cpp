@@ -509,6 +509,43 @@ TEST(DCTST_FREE_ENERGY_CHECKS, massless_flexible_sites_and_constrained_tagged_mo
   }
 }
 
+// The smoothed column displacement of another molecule is the counterpart of Q_local: over a completed sequence of
+// hops it adds up to the signed number of windows of the column that were crossed. The smooth coordinate of the
+// center of a cage is its column index (A' = -2, A = -1, B = 0, B' = +1) plus one half, clamped to [-3/2, 3/2].
+TEST(DCTST_SEAM_AND_COMMITTOR, the_smoothed_column_displacement_counts_what_Q_local_counts)
+{
+  const auto step = [](std::optional<int> before, double smoothBefore, std::optional<int> now, double smoothNow,
+                       std::optional<int> afterAxialHop = std::nullopt)
+  { return DynamicallyCorrectedTST::smoothColumnDisplacement(before, smoothBefore, now, smoothNow, afterAxialHop); };
+
+  // inside a cage, and through the window between A and B: the coordinate is continuous
+  EXPECT_DOUBLE_EQ(step(-1, -0.7, -1, -0.4), 0.3);
+  EXPECT_DOUBLE_EQ(step(-1, -0.05, 0, 0.02, 0), 0.07);
+  // from the center of A to the center of B: one crossing
+  EXPECT_DOUBLE_EQ(step(-1, -0.5, -1, -0.05) + step(-1, -0.05, 0, 0.02, 0) + step(0, 0.02, 0, 0.5), 1.0);
+  // an entry starts from the center of the cage, an exit is taken back to it; outside the column nothing counts
+  EXPECT_DOUBLE_EQ(step(std::nullopt, 0.0, 0, 0.8), 0.3);
+  EXPECT_DOUBLE_EQ(step(0, 0.8, std::nullopt, 0.0), -0.3);
+  EXPECT_DOUBLE_EQ(step(std::nullopt, 0.0, std::nullopt, 0.0), 0.0);
+
+  // A ring of four cages: B' and A' are neighbours through the fourth window, which is not a window of the column
+  // and does not change Q_local. The clamped coordinates on its two sides differ by three cages.
+  EXPECT_DOUBLE_EQ(step(1, 1.5, -2, -1.5), 0.0);
+  EXPECT_DOUBLE_EQ(step(-2, -1.5, 1, 1.5), 0.0);
+  // (an exit at the center of the old cage and an entry at the center of the new one)
+  EXPECT_DOUBLE_EQ(step(1, 1.25, -2, -1.5), 0.25);
+  // once around the ring from the center of B: the three windows of the column
+  EXPECT_DOUBLE_EQ(
+      step(0, 0.5, 1, 1.5, 1) + step(1, 1.5, -2, -1.5) + step(-2, -1.5, -1, -0.5, -1) + step(-1, -0.5, 0, 0.5, 0), 3.0);
+
+  // A diagonal crossing: through the window from A to B and out of the column sideways in one step. Q_local counts
+  // the crossing, and the molecule leaves from the center of B.
+  EXPECT_DOUBLE_EQ(step(-1, -0.5, std::nullopt, 0.0, 0), 1.0);
+  EXPECT_DOUBLE_EQ(step(0, 0.5, std::nullopt, 0.0, -1), -1.0);
+  // (through the fourth window of the ring and out: no window of the column was crossed)
+  EXPECT_DOUBLE_EQ(step(1, 1.5, std::nullopt, 0.0), 0.0);
+}
+
 TEST(DCTST_SEAM_AND_COMMITTOR, opposite_commitments_cancel_in_the_markov_tail_but_both_use_the_fit)
 {
   TemporaryDirectory workspace;

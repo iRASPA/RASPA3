@@ -407,11 +407,27 @@ void Polymerization::afterStep(std::size_t systemId)
 
   System& system = md.systems[systemId];
   PolymerLinkTable& table = system.polymerLinks;
+  // The reactions stop where the conversion has reached its target: after a scan, and after the activation, whose
+  // initial events (or a target of zero) can meet it before the first scan. Tested after the scan only, that scan
+  // still made its bonds past the target, and the stop was stamped at the step of the scan.
+  const auto stopAtTargetConversion = [&]
+  {
+    if (table.conversion() < settings.targetConversion) return;
+    reactionsFinished[systemId] = 1;
+    reactionsStoppedStep[systemId] = table.currentStep;
+    if (md.outputToFiles)
+    {
+      std::ostream stream(md.streams[systemId].rdbuf());
+      std::print(stream, "Polymerization: target conversion {:g} reached at cycle {} (step {}); the reactions stop\n\n",
+                 settings.targetConversion, md.currentCycle, table.currentStep);
+    }
+  };
   if (!table.activated)
   {
     // the activation retypes atoms and re-evaluates the forces on the host: the host state must be current
     md.engines[systemId].downloadResidentState(system);
     activate(systemId);
+    if (!reactionsFinished[systemId]) stopAtTargetConversion();
   }
 
   writeWaitingTimes(systemId, false);
@@ -440,17 +456,7 @@ void Polymerization::afterStep(std::size_t systemId)
     writeEventFrame(systemId, events);
   }
 
-  if (table.conversion() >= settings.targetConversion)
-  {
-    reactionsFinished[systemId] = 1;
-    reactionsStoppedStep[systemId] = table.currentStep;
-    if (md.outputToFiles)
-    {
-      std::ostream stream(md.streams[systemId].rdbuf());
-      std::print(stream, "Polymerization: target conversion {:g} reached at cycle {} (step {}); the reactions stop\n\n",
-                 settings.targetConversion, md.currentCycle, table.currentStep);
-    }
-  }
+  stopAtTargetConversion();
 }
 
 void Polymerization::activate(std::size_t systemId)
@@ -1012,11 +1018,18 @@ std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t syst
       strain = angularStrainInKelvin(rule, groups);
       weight = rule.orientationWeight(strain.value());
     }
-    const double p = rule.probabilityPerScan(scanTime) * weight;
-    if (p < 1.0 && md.random.uniform() >= p)
+    const double baseProbability = rule.probabilityPerScan(scanTime);
+    const double p = baseProbability * weight;
+    if (p < 1.0)
     {
-      if (rule.orientationTemperature.has_value()) ++orientationRejections[systemId];
-      continue;
+      const double draw = md.random.uniform();
+      if (draw >= p)
+      {
+        // counted as rejected by the orientation only where the weight made the difference: a draw the
+        // probability of the rule refuses on its own (every draw at a weight of one) is no orientation rejection
+        if (draw < baseProbability) ++orientationRejections[systemId];
+        continue;
+      }
     }
     if (strain.has_value())
     {
@@ -1031,7 +1044,15 @@ std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t syst
   }
 
   // ---- the unimolecular rules: every group in the reactant state that did not react in this scan ---------------
-  for (std::size_t r = 0; r < scheme.rules.size(); ++r)
+  // The groups that react are drawn first, and where 'MaximumReactionsPerScan' leaves room for fewer, those that
+  // do react are chosen among them at random. Applied in the order of the group indices up to the cap, the
+  // reactions of a capped scan always went to the first groups of the table (the first molecules of the first
+  // component) and the last ones waited for as long as the cap held. Without a cap that binds, the draws and the
+  // events are the same either way.
+  const std::size_t capacity =
+      settings.maximumReactionsPerScan - std::min(settings.maximumReactionsPerScan, events.size());
+  std::vector<std::pair<std::size_t, std::size_t>> drawn{};
+  for (std::size_t r = 0; capacity > 0 && r < scheme.rules.size(); ++r)
   {
     const ReactionRule& rule = scheme.rules[r];
     if (rule.bimolecular()) continue;
@@ -1039,13 +1060,28 @@ std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t syst
     if (p <= 0.0) continue;
     for (std::size_t i = 0; i < table.numberOfGroups(); ++i)
     {
-      if (events.size() >= settings.maximumReactionsPerScan) break;
       if (table.typeOf(i) != rule.reactantType[0] || table.state(i) != rule.reactantState[0]) continue;
       if (reacted.contains(i)) continue;
       if (p < 1.0 && md.random.uniform() >= p) continue;
-      events.push_back(react(systemId, r, std::span<const std::size_t>(&i, 1), {}, {noAtom, noAtom}, 0.0, {}));
+      drawn.emplace_back(r, i);
       reacted.insert(i);
     }
+  }
+  if (drawn.size() > capacity)
+  {
+    for (std::size_t n = 0; n < capacity; ++n)
+    {
+      const std::size_t remaining = drawn.size() - n;
+      const std::size_t pick =
+          n + std::min(static_cast<std::size_t>(md.random.uniform() * static_cast<double>(remaining)), remaining - 1);
+      std::swap(drawn[n], drawn[pick]);
+    }
+    drawn.resize(capacity);
+    std::ranges::sort(drawn);
+  }
+  for (const auto& [r, group] : drawn)
+  {
+    events.push_back(react(systemId, r, std::span<const std::size_t>(&group, 1), {}, {noAtom, noAtom}, 0.0, {}));
   }
   if (!events.empty() && settings.writeBondLog && systemId < bondLogs.size()) std::flush(bondLogs[systemId]);
   return events;

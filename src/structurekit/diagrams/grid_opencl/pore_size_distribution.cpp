@@ -62,6 +62,9 @@ void GridPoreSizeDistribution::run(const PairInteractions &interactions, const C
   }
   this->probeRadius = 0.5 * interactions[probeType.value()].sizeParameter;
 
+  // (the curve is in shares of the points: of no points, 0 / 0, and the device makes no buffer of no size)
+  grid.requirePoints("GridPoreSizeDistribution");
+
   std::chrono::steady_clock::time_point time_begin = std::chrono::steady_clock::now();
 
   const std::size_t numberOfVoxels = grid.numberOfVoxels();

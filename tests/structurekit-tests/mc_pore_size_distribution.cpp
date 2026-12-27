@@ -58,7 +58,10 @@ void checkRoute(Route &route, const SampledStructure &structure, const std::stri
                 std::size_t iterations)
 {
   const double standardError = std::sqrt(voidFraction() * (1.0 - voidFraction()) / static_cast<double>(iterations));
-  const double range = 2.5;  // short of most of the room in the box, so nearly every point is past the last bin
+  // The range is a diameter, as it is on every other route to this curve: read as a radius, the one flag of the
+  // command line asked this route for a curve twice as long as the others, in bins twice as wide. It is short of most
+  // of the room in the box, so nearly every point is past the last bin.
+  const double range = 5.0;
 
   route.run(structure, iterations, std::size_t{1}, range);
 
@@ -73,8 +76,8 @@ void checkRoute(Route &route, const SampledStructure &structure, const std::stri
   EXPECT_DOUBLE_EQ(route.histogram_cummulative[bins - 1], route.histogram[bins - 1] + (route.histogram_cummulative[0] - drawn));
   EXPECT_LT(drawn, route.histogram_cummulative[0]);
 
-  // A density over the diameter: the height is the share per Å, and the width of a bin is twice that of the radii.
-  const double width = 2.0 * range / static_cast<double>(bins);
+  // A density over the diameter: the height is the share per Å, and the bins divide the range that was asked for.
+  const double width = range / static_cast<double>(bins);
   std::vector<std::pair<double, double>> curve = readCurve(file);
   ASSERT_EQ(curve.size(), bins);
   double integral = 0.0;
@@ -195,11 +198,12 @@ void checkNothingIsWiderThanTheRoom(Route &route, const SampledStructure &struct
                                     std::size_t iterations)
 {
   constexpr std::size_t bins = 45;
-  constexpr double range = 9.0;
+  constexpr double range = 18.0;  // a diameter
   route.run(structure, iterations, std::size_t{64}, range);
   std::filesystem::remove(file);
 
-  const std::size_t firstBinPastTheRoom = static_cast<std::size_t>(std::ceil(largestFreeRadius / (range / bins))) + 1;
+  const std::size_t firstBinPastTheRoom =
+      static_cast<std::size_t>(std::ceil(2.0 * largestFreeRadius / (range / bins))) + 1;
   ASSERT_LT(firstBinPastTheRoom, bins);
   double drawn = 0.0;
   double pastTheRoom = 0.0;

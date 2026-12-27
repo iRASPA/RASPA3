@@ -30,6 +30,14 @@ ClearanceGrid::ClearanceGrid() {}
 
 ClearanceGrid::~ClearanceGrid() {}
 
+void ClearanceGrid::requirePoints(std::string_view route) const
+{
+  if (this->hasPoints()) return;
+  throw std::runtime_error(
+      std::format("{}: the clearance grid is {} x {} x {} points and holds {} values; it must have at least one point "
+                  "along each axis and a value for every point\n",
+                  route, this->gridSize.x, this->gridSize.y, this->gridSize.z, this->clearance.size()));
+}
 
 double3 ClearanceGrid::fractionalPosition(std::size_t i, std::size_t j, std::size_t k) const
 {

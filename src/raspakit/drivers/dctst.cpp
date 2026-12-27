@@ -1015,11 +1015,15 @@ void DynamicallyCorrectedTST::loadFreeEnergyInput()
       }
       std::sort(handoverSteps.begin(), handoverSteps.end());
       handoverSteps.erase(std::unique(handoverSteps.begin(), handoverSteps.end()), handoverSteps.end());
-      if (handoverSteps.size() != settings.handoverTimes.size())
+      // The accumulators are indexed by handover step. The times written with them are always those of the steps:
+      // a list given out of order, or with times between two steps, kept its own order and values when only its
+      // length was compared, and the k-th time in the output then belonged to another accumulator.
+      const std::size_t requestedHandovers = settings.handoverTimes.size();
+      settings.handoverTimes.clear();
+      for (std::size_t steps : handoverSteps) settings.handoverTimes.push_back(static_cast<double>(steps) * timeStep);
+      if (handoverSteps.size() != requestedHandovers)
       {
-        // the accumulators were sized with settings.handoverTimes; keep the two lists aligned
-        settings.handoverTimes.clear();
-        for (std::size_t steps : handoverSteps) settings.handoverTimes.push_back(static_cast<double>(steps) * timeStep);
+        // the accumulators were sized with the requested list
         for (DcTSTTransmissionAccumulator& accumulator : transmission)
         {
           accumulator.hybridTagged.assign(handoverSteps.size(), std::vector<double>(numberOfBlocks, 0.0));
@@ -1032,12 +1036,23 @@ void DynamicallyCorrectedTST::loadFreeEnergyInput()
           accumulator.hybridTruncated.assign(handoverSteps.size(), 0uz);
         }
       }
-      std::print(stream, "Hybrid estimator of the collective excess (committor-smoothed displacements at the handover "
-                         "times, Markov closure of the race):\n");
-      std::print(stream, "    handover times after commitment:     ");
-      for (std::size_t steps : handoverSteps) std::print(stream, "{:g} ", static_cast<double>(steps) * timeStep);
-      std::print(stream, "[ps]\n\n");
-      outputJson["dcTST"]["handoverTimes"] = settings.handoverTimes;
+      if (handoverSteps.empty())
+      {
+        // every time lies at or beyond the end of the trajectories: 'hybridEnabled' is false
+        std::print(stream,
+                   "WARNING: every time of 'HandoverTimes' is at or beyond 'TrajectoryTime'; the hybrid estimator is "
+                   "disabled\n\n");
+      }
+      else
+      {
+        std::print(stream,
+                   "Hybrid estimator of the collective excess (committor-smoothed displacements at the handover "
+                   "times, Markov closure of the race):\n");
+        std::print(stream, "    handover times after commitment:     ");
+        for (std::size_t steps : handoverSteps) std::print(stream, "{:g} ", static_cast<double>(steps) * timeStep);
+        std::print(stream, "[ps]\n\n");
+        outputJson["dcTST"]["handoverTimes"] = settings.handoverTimes;
+      }
     }
   }
   std::flush(stream);
@@ -1139,6 +1154,38 @@ void DynamicallyCorrectedTST::buildCommittorTable(const std::vector<double>& qGr
     cumulative += weight;
   }
   for (double& p : committorTable) p /= cumulative;
+}
+
+double DynamicallyCorrectedTST::smoothColumnDisplacement(std::optional<int> indexBefore, double smoothBefore,
+                                                         std::optional<int> indexNow, double smoothNow,
+                                                         std::optional<int> indexAfterAxialHop)
+{
+  // the smooth coordinate of the center of a cage of the column
+  auto center = [](int index) { return static_cast<double>(index) + 0.5; };
+  if (indexNow.has_value())
+  {
+    if (indexBefore.has_value())
+    {
+      // in the same cage, or through a window of the column into the next one: the coordinate is continuous
+      const int cagesMoved = indexNow.value() - indexBefore.value();
+      if (cagesMoved >= -1 && cagesMoved <= 1) return smoothNow - smoothBefore;
+      // On a ring of exactly four cages B' and A' are neighbours through the fourth window, which is not a window
+      // of the column: 'columnWindow' has no index for it and Q_local does not change. A hop through it takes the
+      // column index from +1 to -2 (or back) in one step. It is an exit at the center of the old cage and an entry
+      // at the center of the new one, not a displacement of three cages (the difference of the two clamped
+      // coordinates, -3 or +3, was added to the sum).
+      return (center(indexBefore.value()) - smoothBefore) + (smoothNow - center(indexNow.value()));
+    }
+    return smoothNow - center(indexNow.value());
+  }
+  if (indexBefore.has_value())
+  {
+    // A diagonal crossing (a hop through a window of the column and a lateral hop out of the column in the same
+    // step) leaves the column from the cage that the axial hop took the molecule to. Q_local has counted that hop:
+    // taken back to the center of the cage before the step, the sum was one crossing short of it.
+    return center(indexAfterAxialHop.value_or(indexBefore.value())) - smoothBefore;
+  }
+  return 0.0;
 }
 
 double DynamicallyCorrectedTST::smoothCageCoordinate(double q) const
@@ -2134,6 +2181,20 @@ void DynamicallyCorrectedTST::prepareOccupancies(std::size_t replicaId)
     }
   };
 
+  // where the excess of cage A or B goes: a random other cage, or, on a lattice of two cages (A and B only), the
+  // other cage of the pair while that one is short of its own target
+  auto excessDestination = [&](std::size_t cage)
+  {
+    if (hasOtherCages) return randomOtherCage();
+    const auto [other, otherTarget] =
+        (cage == state.cageA) ? std::pair{state.cageB, nB} : std::pair{state.cageA, nA - 1uz};
+    if (state.occupancy[other] >= otherTarget)
+    {
+      throw std::runtime_error("dcTST: no cage besides A and B to move the excess molecules to\n");
+    }
+    return other;
+  };
+
   const std::size_t initialA = state.occupancy[state.cageA];
   const std::size_t initialB = state.occupancy[state.cageB];
   std::size_t relocations{0};
@@ -2141,11 +2202,8 @@ void DynamicallyCorrectedTST::prepareOccupancies(std::size_t replicaId)
   {
     while (state.occupancy[cage] > target)
     {
-      if (!hasOtherCages)
-      {
-        throw std::runtime_error("dcTST: no cage besides A and B to move the excess molecules to\n");
-      }
-      relocate(randomMoleculeWhere([&](std::size_t c) { return c == cage; }).value(), randomOtherCage());
+      const std::size_t destination = excessDestination(cage);
+      relocate(randomMoleculeWhere([&](std::size_t c) { return c == cage; }).value(), destination);
       ++relocations;
     }
   }
@@ -2486,8 +2544,9 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
     double firstEventTagged{0.0}, firstEventOthers{0.0};
     std::size_t nextHandover{0};
     // hybrid mode: the column index of a cage (A' = -2, A = -1, B = 0, B' = +1 in the lab frame; unique with four
-    // or more cages along the normal), the smooth coordinate of the center of such a cage, and the smooth
-    // coordinate of another molecule from its displacement along the normal from the center of its committed cage
+    // or more cages along the normal; the smooth coordinate of the center of such a cage is its index + 1/2), and
+    // the smooth coordinate of another molecule from its displacement along the normal from the center of its
+    // committed cage
     auto columnIndex = [&](std::size_t cage) -> std::optional<int>
     {
       if (cage == noCage) return std::nullopt;
@@ -2497,7 +2556,6 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
       if (cage == cageC) return 1;
       return std::nullopt;
     };
-    auto columnCenter = [](int index) { return static_cast<double>(index) + 0.5; };
     auto smoothOtherCoordinate = [&](std::size_t j, int index)
     {
       const double x = double3::dot(cageLattice.cell * cageOffset[j], barrier.normal);
@@ -2505,6 +2563,10 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
     };
     std::vector<char> inColumnBefore(numberOfMolecules, 0);
     std::vector<int> columnIndexBefore(numberOfMolecules, 0);
+    // the column index a hop through a window of the column took the molecule to in the current step: the cage
+    // it leaves the column from when a lateral hop of the same step (a diagonal crossing) then takes it out
+    std::vector<char> axialColumnHop(numberOfMolecules, 0);
+    std::vector<int> columnIndexAfterAxialHop(numberOfMolecules, 0);
     if (hybridMode)
     {
       for (std::size_t j = 0; j < numberOfMolecules; ++j)
@@ -2724,6 +2786,7 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
         for (std::size_t j = 0; j < numberOfMolecules; ++j)
         {
           if (committedCage[j] == noCage) continue;
+          axialColumnHop[j] = 0;
           // the axial direction first, then the lateral ones, and every axis crossed in this step (a diagonal
           // crossing used to drop the axial hop when a lateral axis came first)
           const std::array<std::size_t, 3> axisOrder{
@@ -2778,6 +2841,15 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
                 }
               }
             }
+            // (independent of 'terminated', like the cages themselves: the smoothed displacement is tracked on)
+            if (hybridMode && static_cast<int>(i) == axis.axis && columnWindow(cage, hop * axis.sign).has_value())
+            {
+              if (const std::optional<int> after = columnIndex(newCage); after.has_value())
+              {
+                axialColumnHop[j] = 1;
+                columnIndexAfterAxialHop[j] = after.value();
+              }
+            }
             committedCage[j] = newCage;
             cageOffset[j][i] -= static_cast<double>(hop);  // now measured from the center of the new cage
           }
@@ -2790,7 +2862,8 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
       // leaves the column (laterally, or along the normal beyond A' or B') takes its contribution back to the
       // center of the cage it left, and one that enters starts from the center of the cage it enters: like
       // Q_local, only hops between cages of the column count, not the position inside a cage at the entry or
-      // the exit.
+      // the exit (see 'smoothColumnDisplacement' for the hop across the fourth window of a ring of four cages and
+      // for a diagonal crossing).
       if (hybridMode)
       {
         smoothQ[taggedIndex] = smoothCoordinate(unwrappedQ[taggedIndex]);
@@ -2798,16 +2871,11 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
         {
           if (j == taggedIndex) continue;
           const std::optional<int> index = columnIndex(committedCage[j]);
-          if (index.has_value())
-          {
-            const double c = smoothOtherCoordinate(j, index.value());
-            smoothOthers += c - (inColumnBefore[j] ? smoothQ[j] : columnCenter(index.value()));
-            smoothQ[j] = c;
-          }
-          else if (inColumnBefore[j])
-          {
-            smoothOthers += columnCenter(columnIndexBefore[j]) - smoothQ[j];
-          }
+          const double c = index.has_value() ? smoothOtherCoordinate(j, index.value()) : 0.0;
+          smoothOthers += smoothColumnDisplacement(
+              inColumnBefore[j] ? std::optional<int>{columnIndexBefore[j]} : std::nullopt, smoothQ[j], index, c,
+              axialColumnHop[j] ? std::optional<int>{columnIndexAfterAxialHop[j]} : std::nullopt);
+          if (index.has_value()) smoothQ[j] = c;
           inColumnBefore[j] = index.has_value();
           if (index.has_value()) columnIndexBefore[j] = index.value();
         }

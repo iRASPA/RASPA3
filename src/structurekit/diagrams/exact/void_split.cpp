@@ -216,6 +216,14 @@ std::vector<double> channelSurfaceDistances(const PoreAccessibility& accessibili
   if (centres.empty()) return {};
   const auto components = boundaryComponents(accessibility);
   const auto verdicts = boundaryComponentVerdicts(accessibility, components);
+  // A surface is left out only where the network has decided it is a pocket's. The sign of the volume a surface
+  // encloses, which `surfaceSides` and the void split go by, is not asked here, and that is meant: it takes the
+  // moments of every surface, a sweep of all the atoms, where this is a walk over the patches, and it could only
+  // take surfaces away. A sealed void the network has no node in (too small for a vertex with room at it, the
+  // `signDisagreements` of the split) therefore stays among the surfaces that face a channel. Every surface kept
+  // can only bring a distance down, and the distances are caps on blocking spheres (`untouchedRoomSpheres`): a room
+  // beside such a void is filled a little short of it, and no sphere is ever let into a channel for want of a
+  // surface that was dropped. The same holds for the undecided ones.
   std::vector<std::uint8_t> facesChannel(components.numberOfComponents, 1);
   for (std::size_t i = 0; i < verdicts.size(); ++i)
     if (!components.componentPercolates[i] && verdicts[i].decided && !verdicts[i].accessible) facesChannel[i] = 0;

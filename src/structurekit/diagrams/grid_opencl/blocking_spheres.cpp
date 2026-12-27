@@ -42,6 +42,9 @@ void GridBlockingSpheres::run(const PairInteractions &interactions, const Crysta
   this->probeRadius = 0.5 * interactions[probeType.value()].sizeParameter;
   this->gridSeconds = grid.seconds;
 
+  // (the pocket fraction is a count of points over the number of points: of no points, 0 / 0)
+  grid.requirePoints("GridBlockingSpheres");
+
   std::chrono::steady_clock::time_point time_begin = std::chrono::steady_clock::now();
 
   GridComponents components = GridComponents::compute(grid.gridSize, grid.clearance, this->probeRadius);

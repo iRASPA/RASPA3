@@ -307,7 +307,15 @@ class RingSampler
 
     if (ring_.anchored())
     {
-      // no orientation to draw again: a seed of the wrong parity is no seed
+      // No orientation is drawn again, and neither is the free angle about the line of a unit on one line: a seed
+      // of the wrong parity is a dead trial direction (weight zero among the requested number of directions). That
+      // is the exact account of the angles the placed atoms off the line exclude. A direction is then drawn from
+      // g(b) [parity holds] / Z with one Z for the old and the new chain, although the share of the allowed angles
+      // differs between the two (it depends on where the placed substituents of the monitored centres sit about
+      // the line). Drawing the angle again until the parity holds would divide by that share instead: a
+      // normalization that depends on the placed atoms, for which the acceptance of grow against retrace has no
+      // term. (The free ring below does draw again: its centres see one placed neighbour, and the share of the
+      // allowed orientations is the same wherever that neighbour is.)
       placeSeedOnFrame(seedAtoms);
       if (!parityPreserved()) return false;
       // The mirror image in the plane of the unit (of its anchor and the two atoms that span it), or in any plane

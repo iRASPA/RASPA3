@@ -330,13 +330,12 @@ void propagateCell(System& system, const double3x3& cellVelocity, BarostatCoupli
   }
   system.simulationBox = SimulationBox(cell);
   const double3 widths = system.simulationBox.perpendicularWidths();
-  const double requiredWidth =
-      2.0 * std::max({system.forceField.cutOffFrameworkVDWAutomatic ? 0.0 : system.forceField.cutOffFrameworkVDW,
-                      system.forceField.cutOffMoleculeVDWAutomatic ? 0.0 : system.forceField.cutOffMoleculeVDW,
-                      system.forceField.cutOffCoulombAutomatic ? 0.0 : system.forceField.cutOffCoulomb});
-  if (std::min({widths.x, widths.y, widths.z}) <= requiredWidth)
+  // (the cut-offs the system is held to when it is built, 'System::checkMinimumImageCutOffs': not that of a
+  // framework that is not there, nor the Coulomb cut-off of a system without charges)
+  const double requiredWidth = 2.0 * system.minimumImageCutOff();
+  if (std::min({widths.x, widths.y, widths.z}) < requiredWidth)
     throw std::runtime_error(std::format(
-        "Thermobarostat cell violates the minimum-image cutoff requirement (widths: {}, {}, {}; required > {})",
+        "Thermobarostat cell violates the minimum-image cutoff requirement (widths: {}, {}, {}; required >= {})",
         widths.x, widths.y, widths.z, requiredWidth));
   system.forceField.initializeAutomaticCutOff(system.simulationBox);
   system.forceField.initializeEwaldParameters(system.simulationBox);
