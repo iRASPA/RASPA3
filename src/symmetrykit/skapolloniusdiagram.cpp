@@ -445,7 +445,11 @@ std::vector<std::size_t> coincidentGroups(const double3x3& unitCell, const doubl
       return hash;
     }
   };
-  std::unordered_map<std::array<std::int32_t, 3>, std::vector<std::size_t>, CellHash> occupants;
+  // The points of a grid cell are held in clusters, each a set of points that are already united. A new point
+  // that matches one member of a cluster belongs with all of them, so the search of that cluster stops there.
+  // In a highly symmetric structure thousands of copies fall on one spot, and comparing every pair of them
+  // takes longer than all the rest of the diagram.
+  std::unordered_map<std::array<std::int32_t, 3>, std::vector<std::vector<std::size_t>>, CellHash> occupants;
 
   // Coincidence is transitive: a vertex within tolerance of two earlier copies that are slightly further apart
   // than the tolerance from each other joins them into one group. Every match is united (union-find), not only
@@ -470,21 +474,28 @@ std::vector<std::size_t> coincidentGroups(const double3x3& unitCell, const doubl
                                                 (own.z + oz + divisions.z) % divisions.z};
           auto entry = occupants.find(neighbour);
           if (entry == occupants.end()) continue;
-          for (std::size_t other : entry->second)
+          for (const std::vector<std::size_t>& cluster : entry->second)
           {
-            double3 delta = inverseCell * (positions[p] - positions[other]);
-            delta = double3(delta.x - std::round(delta.x), delta.y - std::round(delta.y),
-                            delta.z - std::round(delta.z));
-            if ((unitCell * delta).length() < tolerance)
+            const std::size_t left = find(p);
+            const std::size_t right = find(cluster.front());
+            if (left == right) continue;
+            const bool matches = std::ranges::any_of(cluster, [&](std::size_t other)
             {
-              std::size_t left = find(p);
-              std::size_t right = find(other);
-              if (left != right) parent[left] = right;
-            }
+              double3 delta = inverseCell * (positions[p] - positions[other]);
+              delta = double3(delta.x - std::round(delta.x), delta.y - std::round(delta.y),
+                              delta.z - std::round(delta.z));
+              return (unitCell * delta).length() < tolerance;
+            });
+            if (matches) parent[left] = right;
           }
         }
 
-    occupants[{own.x, own.y, own.z}].push_back(p);
+    std::vector<std::vector<std::size_t>>& clusters = occupants[{own.x, own.y, own.z}];
+    auto home = std::ranges::find_if(clusters, [&](const auto& cluster) { return find(cluster.front()) == find(p); });
+    if (home != clusters.end())
+      home->push_back(p);
+    else
+      clusters.push_back({p});
   }
 
   // the representative of each vertex's group (a vertex alone in its group is its own)

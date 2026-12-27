@@ -831,6 +831,63 @@ TEST(SYMMETRY_STRUCTURE_FIXES, coincident_groups_merge_transitively)
   EXPECT_EQ(wrappedGroup[0], wrappedGroup[1]);
 }
 
+TEST(SYMMETRY_STRUCTURE_FIXES, coincident_groups_are_those_of_a_comparison_of_all_pairs)
+{
+  // Points close together around a few spots, one of them on a corner of the periodic cell, in chains and clouds
+  // about as wide as the tolerance: which of them belong together depends on every pair being taken into account.
+  const double3x3 cell(double3(8.0, 0.0, 0.0), double3(2.0, 9.0, 0.0), double3(-1.0, 1.5, 7.0));
+  const double3x3 inverse = cell.inverse();
+  const double3 widths(1.0 / double3(inverse.ax, inverse.bx, inverse.cx).length(),
+                       1.0 / double3(inverse.ay, inverse.by, inverse.cy).length(),
+                       1.0 / double3(inverse.az, inverse.bz, inverse.cz).length());
+  const double tolerance = 1.0e-3;
+  const std::array spots{double3(0.0, 0.0, 0.0), double3(3.0, 4.0, 2.0), double3(6.0, 7.0, 5.0)};
+  std::mt19937_64 generator(12);
+  std::size_t largestNumberOfGroups = 0;
+  for (const double spread : {0.3, 1.0, 2.0, 4.0})
+  {
+    for (std::size_t trial = 0; trial < 25; ++trial)
+    {
+      std::uniform_real_distribution<double> offset(-spread * tolerance, spread * tolerance);
+      std::vector<double3> positions;
+      for (std::size_t i = 0; i < 120; ++i)
+        positions.push_back(spots[i % 3] + double3(offset(generator), offset(generator), offset(generator)));
+
+      std::vector<std::size_t> label(positions.size());
+      std::iota(label.begin(), label.end(), 0uz);
+      for (std::size_t i = 0; i < positions.size(); ++i)
+        for (std::size_t j = 0; j < i; ++j)
+        {
+          double3 delta = inverse * (positions[i] - positions[j]);
+          delta = double3(delta.x - std::round(delta.x), delta.y - std::round(delta.y), delta.z - std::round(delta.z));
+          if ((cell * delta).length() < tolerance) std::ranges::replace(label, std::size_t{label[i]}, label[j]);
+        }
+
+      const std::vector<std::size_t> group = coincidentGroups(cell, inverse, widths, positions, tolerance);
+      ASSERT_EQ(group.size(), positions.size());
+      for (std::size_t i = 0; i < positions.size(); ++i)
+        for (std::size_t j = 0; j < i; ++j)
+          ASSERT_EQ(group[i] == group[j], label[i] == label[j]) << spread << " " << trial << " " << i << " " << j;
+      largestNumberOfGroups = std::max(largestNumberOfGroups, std::set(group.begin(), group.end()).size());
+    }
+  }
+  EXPECT_GT(largestNumberOfGroups, 20uz);
+}
+
+TEST(SYMMETRY_STRUCTURE_FIXES, coincident_groups_do_not_compare_all_copies_of_one_spot)
+{
+  // A highly symmetric structure puts very many copies on one spot. Comparing all pairs of them made the diagram of
+  // LTA seventy times slower; for this number it would take minutes.
+  const double3x3 cell(double3(10.0, 0.0, 0.0), double3(0.0, 10.0, 0.0), double3(0.0, 0.0, 10.0));
+  std::vector<double3> positions(200000, double3(5.0, 5.0, 5.0));
+  for (std::size_t i = 0; i < positions.size(); ++i) positions[i].x += 1.0e-14 * static_cast<double>(i % 7);
+  positions.push_back(double3(1.0, 1.0, 1.0));
+  const std::vector<std::size_t> group =
+      coincidentGroups(cell, cell.inverse(), double3(10.0, 10.0, 10.0), positions, 1.0e-6);
+  EXPECT_EQ(std::set(group.begin(), group.end()).size(), 2uz);
+  EXPECT_NE(group.front(), group.back());
+}
+
 TEST(SYMMETRY_STRUCTURE_FIXES, largest_empty_sphere_radius_and_position_describe_the_same_vertex)
 {
   // in the diagram of the entire space every vertex can lie inside the spheres, with a negative radius; the radius
