@@ -5631,8 +5631,9 @@ void ParallelTMMC::scheduleEquilibrationHelpers(std::size_t cycle)
     if (!windowTravelTests[id].passed && !isParent(id)) ++open[id / walkersPerTemperature()];
   for (std::size_t t = 0; t < numberOfTemperatures; ++t)
     if (open[t]) share[t] = (share[t] + open[t] - 1uz) / open[t];
-  // The helpers of a refinement that waits for counts on some link are copies of its own walker, in the same packing.
-  // Start them again once per wait, from other packings where a neighbour has one. The log tells when each started.
+  // The helpers of a refinement that waits for counts on some link are copies of its own walker, in the same packing, or
+  // have returned to it. Start each of them again after the longest batch, from other packings where a neighbour has
+  // one. The log tells when each started.
   auto started = [&](const ProductionHelper& helper)
   {
     for (const auto& event : std::views::reverse(log))
@@ -5641,11 +5642,9 @@ void ParallelTMMC::scheduleEquilibrationHelpers(std::size_t cycle)
   };
   auto starved = [&](const ProductionHelper& helper)
   {
-    const auto& test = windowTravelTests[helper.target];
-    const auto wait = refinementWait(test, cycle);
-    return wait > maximumRefinementBatchCycles && !isParent(helper.target) &&
-           helperSource(*this, helper.target, 0uz, cycle).state &&
-           started(helper) <= cycle - wait + maximumRefinementBatchCycles;
+    return refinementWait(windowTravelTests[helper.target], cycle) > maximumRefinementBatchCycles &&
+           !isParent(helper.target) && cycle >= started(helper) + maximumRefinementBatchCycles &&
+           helperSource(*this, helper.target, 0uz, cycle).state;
   };
   std::erase_if(equilibrationHelpers,
                 [&](const auto& helper)

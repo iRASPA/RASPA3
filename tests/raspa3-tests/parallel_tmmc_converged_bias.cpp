@@ -2756,7 +2756,7 @@ TEST(TMMC_HYBRID, helpers_of_a_refinement_that_waits_for_counts_start_again_from
 
   // Copies of the walker itself, as long as the batches complete or the longest one can still do so.
   const std::vector<std::size_t> own(6uz, 6uz);
-  for (const std::size_t cycle : {100uz, 20000uz, 40000uz})
+  for (const std::size_t cycle : {0uz, 20000uz, 40000uz})
   {
     driver.scheduleEquilibrationHelpers(cycle);
     EXPECT_EQ(populations(), own);
@@ -2770,20 +2770,21 @@ TEST(TMMC_HYBRID, helpers_of_a_refinement_that_waits_for_counts_start_again_from
   EXPECT_EQ(populations(), mixed);
   EXPECT_EQ(events(), 18uz);
 
-  // Once per wait. The new helpers need time to add their counts.
-  for (const std::size_t cycle : {40200uz, 60000uz, 90000uz}) driver.scheduleEquilibrationHelpers(cycle);
+  // The new helpers get the same time to add their counts. After that they start again if the window still waits.
+  for (const std::size_t cycle : {40200uz, 60000uz, 80000uz}) driver.scheduleEquilibrationHelpers(cycle);
   EXPECT_EQ(events(), 18uz);
-  test.batchCycle = 90000;
-  driver.scheduleEquilibrationHelpers(130000);
-  EXPECT_EQ(events(), 18uz);
-  driver.scheduleEquilibrationHelpers(130100);
+  driver.scheduleEquilibrationHelpers(80100);
+  EXPECT_EQ(events(), 30uz);
+
+  // A new batch ends the wait, however long the helpers have been running.
+  test.batchCycle = 100000;
+  driver.scheduleEquilibrationHelpers(140000);
   EXPECT_EQ(events(), 30uz);
 
   // Without a neighbour in the overlap another start would only repeat the same packing.
-  test.batchCycle = 130100;
   place(4, 7);
   driver.overlapStates.clear();
-  driver.scheduleEquilibrationHelpers(170200);
+  driver.scheduleEquilibrationHelpers(140100);
   EXPECT_EQ(events(), 30uz);
 }
 

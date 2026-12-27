@@ -767,10 +767,11 @@ of each adjacent window that fitted the target chain, from the start of the
 first crossing test until the target passes, and uses it when the current state
 does not fit. These states are part of the binary restart file.
 A refinement whose batch has waited longer than 40,000 cycles for new counts
-on some link has all of its walkers in one packing. Its helpers then start
-again, once per wait, in the same way as after a failed test: every other one
-from an adjacent window. They continue unchanged if no neighbour has a state
-that fits.
+on some link has all of its walkers in one packing. Each of its helpers that
+has run for 40,000 cycles then starts again, in the same way as after a failed
+test: every other one from an adjacent window. This repeats as long as the
+window waits. The helpers continue unchanged if no neighbour has a state that
+fits.
 The `source` field of each helper start event identifies the copied walker,
 and `recordedState` tells whether the helper started from such an earlier state.
 Each helper receives the target's current bias
