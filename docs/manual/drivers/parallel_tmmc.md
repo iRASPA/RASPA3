@@ -1010,8 +1010,8 @@ A contraction requires a declining tail in both pools. At a candidate
 ceiling \f$C\f$, the edge probability \f$p_C\f$ after truncation and the
 estimated omitted mass \f$p_C r/(1-r)\f$ must each be at most
 \f$5\times10^{-5}\f$. The ratio \f$r\f$ is the largest adjacent
-probability ratio over the last three increments and all higher
-increments in either pool. A denser phase beyond the sampled range
+probability ratio in either pool from the step to the candidate up to the
+present ceiling, and over at least the last three increments. A denser phase beyond the sampled range
 can invalidate this geometric extrapolation.
 
 The ceiling checks report the current `floor` and `contractionStop`.
@@ -1022,6 +1022,18 @@ lower wall (`edgeProbability`) or beyond it (`omittedMass`). The
 search also respects the scout floor and requires three measured links.
 After the split, `tailProposal` records the estimate before the support
 and remaining-time checks.
+
+The scout floor assumes that the loading fluctuates to both sides of its
+mean. In full pores it does not. Argon in CHA at 87 K stops at 6 atoms per
+cage, 324 in the simulation cell. The scouts find \f$323.5\pm1\f$ and never
+more than 324, and the next atom costs 20 \f$k_BT\f$. Five standard
+deviations then keep loadings with a probability of \f$10^{-50}\f$ in the
+range. No pressure visits them, and their windows can fail their crossing
+tests for the rest of the run. After the pairs split, HybridTM therefore
+lowers the floor to one state above the highest loading that a scout
+visited, and the measured tail decides. The JSON field
+`measuredCeilingFloor` records this. The floor stays where it is if the
+dense scout found another plateau or if the range has been extended.
 
 After the pairs split, two fresh pooled checks must each put the edge
 probability below \f$10^{-8}\f$ before a contraction. Every increment
@@ -1058,7 +1070,9 @@ unconstrained saturation scout relaxes a copy of a dense walker. Agreement
 requires convergence within 2% or one molecule of the empty-start mean,
 whichever is larger. The last four blocks must also show no drift, because
 a dense packing can relax by less than 1% per block for many blocks.
-A converged plateau outside the tolerance raises the floor to at least
+A converged plateau within the tolerance raises the floor to five standard
+deviations above its mean, or only to its mean once the measured tail
+decides. A converged plateau outside the tolerance raises the floor to at least
 three molecules or five standard deviations above its mean, whichever
 is larger, but not above the current ceiling. Contraction to that floor
 needs two new checks. A scout without a plateau keeps the current ceiling
@@ -1066,6 +1080,36 @@ as the floor. After subdivision, a higher plateau permits partial rollback
 of a single HybridTM extension. The floor then also retains at least half
 of that extension, and the stricter contraction limits apply.
 The JSON field `denseCeilingScout.partialRollback` records this allowance.
+
+The highest loading that matters is the one where \f$f^*(N)\f$ passes the
+largest requested fugacity \f$f_0\f$. A soft distribution needs several more
+states, until its tail is negligible. Full pores do not. In CHA
+\f$f^*/f_0\f$ is 0.02 for the step from 323 to 324 atoms and more than
+\f$10^8\f$ for the next one. That single overfilled state would still be
+hard to sample, because its molecules hardly rearrange. HybridTM closes the
+range at the last loading before such a jump if all of these hold.
+
+- The next loading has less than \f$10^{-6}\f$ of the probability of the last
+  one at \f$P_0\f$, and every measured step beyond it also goes down.
+- No scout visited a higher loading.
+- The dense scout agrees with the saturation scout.
+- A second check with new attempts confirms the ratio.
+
+Integer CBMC cannot reach the next loading in CHA at all, so there are no
+moves back from it and the step has no estimate. The attempts bound it. The
+probability ratio of two successive loadings is the mean acceptance of the
+insertion over that of the deletion, and a molecule too many is not harder to
+remove than the last one that fits. The bound counts only if the same number
+of attempts with the acceptance of the previous insertion would have given
+ample counts.
+
+The last loading of a closed range can be the most probable one, so its
+probability no longer counts as an excess at the wall. With integer CBMC,
+insertions beyond it are still attempted and counted, and the range opens
+again if they become possible during equilibration. `closedCeiling` and
+`closedCeilingChecks` in the JSON output give the number of attempts and the
+ratio. A denser packing that neither the scouts nor the walkers find stays
+unseen, as in an ordinary grand-canonical simulation.
 
 If a fractional link becomes impassable after a statistics reset, HybridTM
 can remove up to two molecules from the latest extension, subject to the

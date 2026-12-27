@@ -1059,6 +1059,151 @@ TEST(TMMC_SHARED_BIAS, a_late_excess_extends_the_range_once_every_window_has_pas
     }
 }
 
+// Full pores have a one-sided distribution: argon in CHA stops at 6 atoms per cage, and the next atom costs 20 kT. The
+// scouts put the floor of the ceiling at five standard deviations above the mean loading. That kept loadings with a
+// probability of 1e-50 in the range, and their windows never passed a test.
+TEST(TMMC_SHARED_BIAS, a_measured_tail_replaces_the_fluctuation_margin_of_the_scouts)
+{
+  const std::vector<double> slopes{5, 5, 5, 5, 4, -20, -15, -15, -15, -15};
+  const auto estimate = tmmcEstimateCeiling(0uz, 6uz, 20uz, slopes, slopes);
+  ASSERT_TRUE(estimate);
+  EXPECT_EQ(estimate->proposal, 6uz);
+  EXPECT_EQ(estimate->contractionStop, "floor");
+  // The most probable loading itself can never be the ceiling.
+  EXPECT_EQ(tmmcEstimateCeiling(0uz, 2uz, 20uz, slopes, slopes)->proposal, 6uz);
+
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 1;
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.sharedBias = p.hybridTM = true;
+  p.numberOfEquilibrationCycles = 1000000;
+  enum class Case { Agreement, NoDenseScout, Disagreement, Extended, PairsNotSplit };
+  // A step to the next loading that costs 19 kT closes the range at the last loading before it. One of 12 kT is not
+  // negligible itself, and the range keeps the state behind it.
+  for (const auto [type, steep] :
+       {std::pair{Case::Agreement, true}, std::pair{Case::Agreement, false}, std::pair{Case::NoDenseScout, false},
+        std::pair{Case::Disagreement, true}, std::pair{Case::Extended, true}, std::pair{Case::PairsNotSplit, true}})
+  {
+    ParallelTMMC d(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
+    d.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    d.nitrogenBETPressurePlan = makePlan();
+    auto& scout = d.nitrogenBETFillingCeiling.emplace();
+    scout.meanOccupancy = 9.5;
+    scout.peakOccupancy = 10;
+    scout.saturationPressure = d.referencePressure;
+    d.adaptiveCeiling = true;
+    d.ceilingFinalized = type != Case::PairsNotSplit;
+    d.ceilingFloor = 18;
+    d.ceilingLimit = 25;
+    d.windowTravelTests.resize(1);
+    d.walkerJsons.resize(1);
+    d.windowTravelTests.front().refining = true;
+    auto& stats = d.outputJson["output"]["tmmc"];
+    d.denseScoutDone = type != Case::NoDenseScout;
+    if (d.denseScoutDone) stats["denseCeilingScout"] = {{"agreement", type != Case::Disagreement}};
+    if (type == Case::Extended) stats["ceilingUpdates"].push_back({{"previous", 18}, {"maximum", 20}, {"cycle", 1000}});
+    auto& rows = d.systems.front().tmmc.cmatrix;
+    for (std::size_t n = 0; n < rows.size(); ++n)
+      rows[n] = n < 10 ? double3(1000, 98000, 1000 * std::exp(4.0))
+                       : double3(1000, 99000, 1000 * std::exp(n == 10 && !steep ? -12.0 : -19.0));
+    for (auto& row : rows) row = row * 1e9;
+    d.refineCeiling(200000);
+    const bool released = type == Case::Agreement || type == Case::NoDenseScout;
+    EXPECT_EQ(d.ceilingFloor, released ? 11uz : 18uz);
+    EXPECT_EQ(stats.contains("measuredCeilingFloor"), released);
+    if (type == Case::Agreement)
+    {
+      EXPECT_EQ(d.maxMacrostate, 20uz);
+      for (auto& row : d.systems.front().tmmc.cmatrix) row = row * 2.0;
+      d.refineCeiling(205000);
+      EXPECT_EQ(d.maxMacrostate, steep ? 10uz : 11uz);
+      ASSERT_TRUE(stats.contains("closedCeiling"));
+      EXPECT_EQ(stats["closedCeiling"]["maximum"], d.maxMacrostate);
+    }
+    if (type == Case::NoDenseScout)
+    {
+      // A dense scout that agrees relaxed from above. Its fluctuations do not raise the floor again. One that finds
+      // another plateau does.
+      NitrogenBETScoutPoint dense;
+      dense.converged = true;
+      dense.meanOccupancy = 10.2;
+      dense.standardDeviation = 1.5;
+      d.applyDenseCeilingScout(dense, 19, 205000);
+      EXPECT_EQ(d.ceilingFloor, 11uz);
+      dense.meanOccupancy = 13.0;
+      d.applyDenseCeilingScout(dense, 19, 205000);
+      EXPECT_EQ(d.ceilingFloor, 20uz);
+    }
+  }
+}
+
+// CBMC of argon in CHA never places a seventh atom in a cage. The loading above 324 then has no reverse moves, and every
+// ceiling decision was suspended for the rest of the run.
+TEST(TMMC_SHARED_BIAS, a_loading_that_cbmc_cannot_reach_closes_the_range)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 1;
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.sharedBias = p.hybridTM = true;
+  p.numberOfEquilibrationCycles = 1000000;
+  enum class Case { Closes, Disagreement, FewAttempts, Possible, BelowPeak };
+  for (const auto type : {Case::Closes, Case::Disagreement, Case::FewAttempts, Case::Possible, Case::BelowPeak})
+  {
+    ParallelTMMC d(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
+    d.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    d.nitrogenBETPressurePlan = makePlan();
+    auto& scout = d.nitrogenBETFillingCeiling.emplace();
+    scout.meanOccupancy = 9.5;
+    scout.peakOccupancy = type == Case::BelowPeak ? 11 : 10;
+    scout.saturationPressure = d.referencePressure;
+    d.adaptiveCeiling = d.ceilingFinalized = d.denseScoutDone = true;
+    d.ceilingFloor = 18;
+    d.ceilingLimit = 25;
+    d.windowTravelTests.resize(1);
+    d.walkerJsons.resize(1);
+    d.windowTravelTests.front().refining = true;
+    auto& stats = d.outputJson["output"]["tmmc"];
+    stats["denseCeilingScout"] = {{"agreement", type != Case::Disagreement}, {"mean", 9.6}};
+    auto& rows = d.systems.front().tmmc.cmatrix;
+    std::ranges::fill(rows, double3{});
+    for (std::size_t n = 0; n < 10; ++n) rows[n] = double3(20, 1e6, 1000);
+    rows[10] = double3(20, type == Case::FewAttempts ? 1e3 : 1e6, type == Case::Possible ? 1e-3 : 1e-9);
+    d.refineCeiling(200000);
+    EXPECT_EQ(d.maxMacrostate, 20uz);
+    for (auto& row : rows) row = row * 2.0;
+    d.refineCeiling(205000);
+    if (type != Case::Closes)
+    {
+      EXPECT_EQ(d.maxMacrostate, 20uz);
+      EXPECT_FALSE(stats.contains("closedCeiling"));
+      continue;
+    }
+    EXPECT_EQ(d.maxMacrostate, 10uz);
+    ASSERT_TRUE(stats.contains("closedCeiling"));
+    EXPECT_EQ(stats["closedCeiling"]["maximum"], 10);
+
+    // The last loading is the most probable one, but that is no reason to extend the range again.
+    auto fill = [&](double up)
+    {
+      auto& present = d.systems.front().tmmc.cmatrix;
+      ASSERT_EQ(present.size(), 11uz);
+      for (auto& row : present) row = double3(20, 1e6, 1000);
+      present.back().z = up;
+    };
+    for (const auto cycle : {210000uz, 215000uz, 220000uz, 225000uz})
+    {
+      fill(1e-9);
+      d.refineCeiling(cycle);
+      EXPECT_EQ(d.maxMacrostate, 10uz);
+      EXPECT_EQ(d.unsafeCeilingChecks, 0uz);
+    }
+    // Insertions that do become possible open it again.
+    fill(500.0);
+    d.refineCeiling(230000);
+    EXPECT_FALSE(stats.contains("closedCeiling"));
+  }
+}
+
 // A dense start can end in a packing a few molecules above the equilibrium loading. Any disagreement used to lock the
 // current maximum, far above both plateaus, for the rest of the run.
 TEST(TMMC_SHARED_BIAS, a_disagreeing_dense_plateau_sets_the_floor_with_its_own_margin)

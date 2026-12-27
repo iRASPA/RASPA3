@@ -1107,8 +1107,18 @@ double boundaryProbabilityLimit(const ParallelTMMC& driver)
   return driver.adaptiveCeiling && driver.ceilingFinalized ? settledBoundaryProbability : maxBoundaryProbability;
 }
 
+// The loading above the ceiling has a negligible probability. The last loading can be the most probable one then, and
+// nothing is missing beyond it. See closeCeiling.
+bool closedCeiling(const ParallelTMMC& driver)
+{
+  const nlohmann::json::json_pointer path("/output/tmmc/closedCeiling/maximum");
+  return driver.adaptiveCeiling && driver.outputJson.contains(path) &&
+         driver.outputJson.at(path) == driver.maxMacrostate;
+}
+
 bool unresolvedCeiling(const ParallelTMMC& driver)
 {
+  if (closedCeiling(driver)) return false;
   // A weak high-edge measurement cannot justify growth or certify a
   // safe ceiling. The wall walker keeps sampling even after passing.
   return driver.adaptiveCeiling &&
@@ -2951,12 +2961,15 @@ static std::optional<TMMCCeilingEstimate> estimateCeiling(std::size_t lower, std
 
   // Walk inward only through a declining tail in every pool.
   // A second peak, even a small one, stops the search. Use the least
-  // favourable measured ratio in the suffix and the last three links.
+  // favourable measured ratio in the suffix. It has at least three links,
+  // and those beyond the candidate count too: full pores can go from a
+  // rising to a steeply falling distribution within one molecule.
   // Seed with a measured link. Infinity is not a valid sentinel under -ffast-math.
   double worst = slopes.front().back();
-  for (std::size_t i = size; i >= 3uz && lower + i >= floor; --i)
+  for (std::size_t i = size; i >= 1uz && lower + i >= floor; --i)
   {
-    for (auto k = i - 3uz; k < i; ++k) worst = std::max({worst, slopes.front()[k], slopes.back()[k]});
+    for (auto k = std::min(i - 1uz, size - 3uz); k < size; ++k)
+      worst = std::max({worst, slopes.front()[k], slopes.back()[k]});
     if (worst >= 0.0)
     {
       result.contractionStop = "nonDecliningTail";
@@ -4407,13 +4420,47 @@ static std::size_t lowestMeasuredCeiling(const nlohmann::json& checks, double ed
   return lowest;
 }
 
+// The scouts set the floor before anything is measured, several standard deviations above the mean loading. That margin
+// assumes a symmetric distribution. Full pores have a one-sided one: the scouts of argon in CHA fluctuate below 6
+// atoms per cage and never exceed it, while the next atom costs 20 kT. The margin then keeps loadings that no pressure
+// visits, and their windows may never pass a test. Once the pairs have split, the transition counts of the tail decide.
+// The floor only keeps what a scout has visited, and one state more. A dense scout that found another plateau and an
+// extension of the range keep their own floors.
+static void releaseScoutMargin(ParallelTMMC& driver, std::size_t completedCycles)
+{
+  auto& stats = driver.outputJson["output"]["tmmc"];
+  if (!driver.hybridTM || !driver.ceilingFinalized || stats.contains("measuredCeilingFloor")) return;
+  if (driver.denseScoutDone &&
+      !(stats.contains("denseCeilingScout") && stats["denseCeilingScout"].value("agreement", false)))
+    return;
+  if (stats.contains("ceilingUpdates") &&
+      std::ranges::any_of(stats["ceilingUpdates"], [](const auto& event)
+                          { return event.at("maximum") > event.at("previous"); }))
+    return;
+  const nlohmann::json::json_pointer path("/initialization/ceilingScouts/highestScoutPeak");
+  const auto& scout = *driver.nitrogenBETFillingCeiling;
+  const auto peak = std::max(scout.peakOccupancy, driver.outputJson.value(path, 0uz));
+  if (static_cast<double>(peak) < scout.meanOccupancy) return;  // no record of what the scouts visited
+  auto floor = std::max(peak + 1uz, driver.numberOfWindows + 2uz);
+  if (driver.denseScoutDone)
+    floor = std::max(floor, static_cast<std::size_t>(std::ceil(stats["denseCeilingScout"].value("mean", 0.0))));
+  if (floor >= driver.ceilingFloor) return;
+  stats["measuredCeilingFloor"] = {{"cycle", completedCycles}, {"previous", driver.ceilingFloor}, {"floor", floor}};
+  driver.ceilingFloor = floor;
+  driver.previousCeilingProposal = 0uz;
+}
+
 static std::optional<NitrogenBETScoutPoint> runDenseCeilingScout(ParallelTMMC& driver, std::size_t completedCycles)
 {
   const auto& scout = *driver.nitrogenBETFillingCeiling;
   // Relax a copy of a dense walker at P0 without any window or TMMC
   // weights. Start the scout at the decoupled endpoint.
   auto count = [](const System& s) { return s.numberOfIntegerMoleculesPerComponent[s.tmmcComponent()]; };
-  const auto& source = *std::ranges::max_element(driver.systems, {}, count);
+  // The walker of the last window visits its dense end only now and then. Its helpers can be there as well.
+  const System* densest = &*std::ranges::max_element(driver.systems, {}, count);
+  for (const auto& helper : driver.equilibrationHelpers)
+    if (count(helper.system) > count(*densest)) densest = &helper.system;
+  const auto& source = *densest;
   if (count(source) < scout.peakOccupancy) return std::nullopt;
   System dense = source;
   if (dense.tmmc.lambdaChain())
@@ -4430,6 +4477,100 @@ static std::optional<NitrogenBETScoutPoint> runDenseCeilingScout(ParallelTMMC& d
                                                 driver.optimizeLambda);
   driver.applyDenseCeilingScout(probe, count(source), completedCycles);
   return probe;
+}
+
+// The highest loading that matters is the one where the fugacity of equal probability f*(N) of the step to N + 1 passes
+// the largest requested fugacity f0. A soft distribution needs several more states, until its tail is negligible. Full
+// pores do not: every cage of CHA holds 6 argon atoms, and f* jumps from 0.02 f0 to 1e8 f0 for the next one. Even that
+// single overfilled state is hard to sample, because its molecules hardly rearrange. Its step may not converge for the
+// rest of the run, while no pressure ever visits it. Close the range at the last loading before such a jump.
+// Integer CBMC cannot reach the next loading at all and has no moves back from it. Its attempts still bound the step.
+// The ratio of two loadings is the acceptance of the insertion over that of the deletion, and a molecule too many is
+// not harder to remove than the last one that fits. A walker that starts from the densest configuration must agree with
+// the scouts, and two checks with new attempts must confirm the ratio.
+static bool closeCeiling(ParallelTMMC& driver, std::span<const PooledLink> links, std::size_t bins, std::size_t anchor,
+                         double delta, std::size_t completedCycles)
+{
+  constexpr double negligible = 1.e-6;  // the limit for the omitted tail of a measured contraction
+  const auto& scout = *driver.nitrogenBETFillingCeiling;
+  if (static_cast<double>(scout.peakOccupancy) < scout.meanOccupancy) return false;
+  auto& stats = driver.outputJson["output"]["tmmc"];
+  const auto increments = ceilingLogIncrements(links, bins);
+  const auto upper = increments.size();
+  auto connected = [&](std::size_t n) { return increments[n] > -1e299; };
+  for (std::size_t n = anchor; n < upper; ++n)
+  {
+    // The step to the next loading at f0, measured or bounded by the attempts.
+    const auto step = links.subspan(n * bins, bins);
+    double ratio = 0.0, trials = 0.0, expected = 0.0;
+    for (const auto& link : step) trials += link.forwardTotal;
+    if (connected(n))
+    {
+      expected = std::ranges::min(step | std::views::transform(&PooledLink::support));
+      ratio = std::exp(std::min(0.0, increments[n] + delta));
+    }
+    else
+    {
+      if (bins > 1uz || n == anchor || !(trials > 0.0)) return false;
+      const auto& last = links[n - 1uz];
+      const auto& reverse = step.front().supported() ? step.front() : last;
+      // With the acceptance of the last insertion these attempts would have given ample counts.
+      expected = trials * last.up / last.forwardTotal;
+      ratio = step.front().up / trials * std::exp(delta) / (reverse.down / reverse.reverseTotal);
+    }
+    if (ratio > negligible || n == anchor)
+    {
+      if (!connected(n)) return false;
+      continue;
+    }
+    // Keep every loading that a scout visited, and any denser state behind a barrier.
+    if (n < scout.peakOccupancy || n < driver.numberOfWindows + 2uz || expected < reliableMass) return false;
+    const auto last = bins > 1uz ? ceilingSupport(links.first(n * bins), bins) : links[n - 1uz].support();
+    if (last < reliableMass) return false;
+    for (auto m = n + 1uz; m < upper && connected(m); ++m)
+      if (increments[m] + delta >= 0.0) return false;
+    if (!driver.denseScoutDone && !runDenseCeilingScout(driver, completedCycles)) return false;
+    if (!stats.contains("denseCeilingScout") || !stats["denseCeilingScout"].value("agreement", false)) return false;
+
+    auto& checks = stats["closedCeilingChecks"];
+    const bool confirmed = !checks.empty() && checks.back().at("proposal") == n &&
+                           checks.back().at("maximum") == upper && trials > checks.back().at("trials").get<double>();
+    checks.push_back({{"cycle", completedCycles}, {"maximum", upper}, {"proposal", n}, {"trials", trials},
+                      {"measured", connected(n)}, {"expectedCounts", expected}, {"nextLoadingRatio", ratio},
+                      {"confirmed", confirmed}});
+    if (!confirmed) return false;
+    driver.ceilingFloor = std::min(driver.ceilingFloor, n);
+    driver.resizeCeiling(n, completedCycles);
+    if (driver.maxMacrostate != n) return false;
+    stats["closedCeiling"] = checks.back();
+    stats["closedCeiling"]["maximum"] = n;
+    std::print(driver.stream,
+               "Equilibration cycle {}: closed the range at {} molecules, the next loading has a relative probability "
+               "of {:.1g} at P0\n", completedCycles, n, ratio);
+    return true;
+  }
+  return false;
+}
+
+// Insertions beyond a closed ceiling are still attempted and counted, and rejected. If whole molecules can be inserted
+// after all, open the range again and let the edge probability decide. The first hop of a fractional molecule says
+// nothing about the whole step, which was measured before the range was closed.
+static bool staysClosed(ParallelTMMC& driver, std::span<const PooledLink> links, std::size_t bins, double delta)
+{
+  if (bins > 1uz) return true;
+  double up = 0.0, trials = 0.0;
+  for (const auto& system : driver.systems)
+  {
+    const auto& m = system.tmmc;
+    if (m.maxMacrostate != driver.maxMacrostate || m.cmatrix.empty()) continue;
+    up += m.cmatrix.back().z;
+    trials += m.cmatrix.back().x + m.cmatrix.back().y + m.cmatrix.back().z;
+  }
+  const auto& last = links.back();
+  if (up < 2.0 || !last.supported() || up / trials * std::exp(delta) <= 1.e-6 * last.down / last.reverseTotal)
+    return true;
+  driver.outputJson["output"]["tmmc"].erase("closedCeiling");
+  return false;
 }
 
 void ParallelTMMC::refineCeiling(std::size_t completedCycles)
@@ -4475,6 +4616,7 @@ void ParallelTMMC::refineCeiling(std::size_t completedCycles)
                         std::max(numberOfEquilibrationCycles / 10uz, windowTestCycles));
   const bool timeForContraction = completedCycles < numberOfEquilibrationCycles &&
                                   numberOfEquilibrationCycles - completedCycles > windowTestCycles;
+  releaseScoutMargin(*this, completedCycles);
   if (hybridTM && ceilingFloor < upper && timeForContraction)
   {
     if (auto next = blockedCeilingProposal(stats, pooled, bins, anchor, ceilingFloor, delta, completedCycles))
@@ -4485,6 +4627,12 @@ void ParallelTMMC::refineCeiling(std::size_t completedCycles)
   }
   if (ceilingFinalized)
   {
+    if (closedCeiling(*this) && staysClosed(*this, pooled, bins, delta))
+    {
+      unsafeCeilingChecks = 0uz;
+      return;
+    }
+    if (hybridTM && timeForContraction && closeCeiling(*this, pooled, bins, anchor, delta, completedCycles)) return;
     if (upper == ceilingLimit && upper == ceilingFloor)
     {
       unsafeCeilingChecks = 0uz;
@@ -4696,7 +4844,12 @@ void ParallelTMMC::applyDenseCeilingScout(const NitrogenBETScoutPoint& probe, st
   // A converged plateau outside the tolerance sets the floor with its own margin. A dense packing can stay a few
   // molecules above the equilibrium loading. Locking the current maximum for that would keep windows far above both
   // plateaus, which no pressure visits. Only a scout without a plateau leaves the range as it is.
-  if (probe.converged)
+  if (probe.converged && agreement && stats.contains("measuredCeilingFloor"))
+  {
+    // The measured tail decides. The fluctuations of a packing that relaxes from above add nothing to it.
+    ceilingFloor = std::min(upper, std::max(ceilingFloor, static_cast<std::size_t>(std::ceil(probe.meanOccupancy))));
+  }
+  else if (probe.converged)
   {
     const auto margin = static_cast<std::size_t>(std::ceil(
         probe.meanOccupancy + std::max(agreement ? 0.0 : 3.0, 5.0 * probe.standardDeviation)));
@@ -6397,7 +6550,7 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
         const double delta = std::log(tmmcFugacity(system, numberOfTemperatures, p, vaporRoot)) - std::log(reference);
         logFugacityShifts.push_back(delta);
         const auto [mean, tail] = meanAndCeiling(full, delta, minMacrostate, probabilities);
-        if (tail > ceiling)
+        if (tail > ceiling && !closedCeiling(*this))
         {
           ceiling = tail;
           for (std::size_t b = 0; b < numberOfBlocks; ++b)
@@ -8262,7 +8415,8 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
           if (fullSupport) point["localCeilingProbability"] = meanAndCeiling(logPi, delta, minMacrostate).second;
           outputJson["output"]["tmmc"]["localFugacity"][temperatureIndex]["equilibrium"].push_back(std::move(point));
         }
-        if (fullSupport && meanAndCeiling(logPi, delta, minMacrostate).second > boundaryProbabilityLimit(*this))
+        if (fullSupport && !closedCeiling(*this) &&
+            meanAndCeiling(logPi, delta, minMacrostate).second > boundaryProbabilityLimit(*this))
           validity["ceilingPressuresPa"].push_back(targetPressure);
 
         std::array<std::vector<double>, 3> blockValues;
