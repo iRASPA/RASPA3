@@ -47,12 +47,14 @@ void ApolloniusBlockingSpheres::run(const PairInteractions& interactions, const 
     measured = true;
     pockets = split.pockets;
     spheres = exactBlockingSpheres(split);
+    cavities = cavityBlockingSpheres(split, probeRadius);
   }
   else
   {
     std::size_t samples = numberOfSamples.value_or(static_cast<std::size_t>(200.0 * volume));
     spheres = computeBlockingSpheres(classifier.accessibility, samples);
+    cavities = cavityBlockingSpheres(classifier.accessibility, samples, probeRadius, spheres);
   }
 
-  writeBlockingSpheres(framework.name, "apollonius", probePseudoAtom, probeRadius, spheres, pockets, fallbackReason);
+  writeBlockingSpheres(framework.name, "apollonius", probePseudoAtom, probeRadius, cavities, pockets, fallbackReason);
 }

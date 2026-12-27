@@ -19,9 +19,9 @@ import grid_connected_components;
 // list of regions to be covered and a mask of the points a sphere must keep out of, and from there the
 // covering is the same arithmetic.
 //
-// A sphere here is compared against the centres of the atoms a simulation tries to insert, so what it covers
-// is the region a centre could occupy and not the pocket's whole room, which is larger by the probe all
-// round.
+// The covering is of the region the centre of the probe could occupy. The pocket's whole room is larger by the
+// probe all round, and a simulation, which tests the centres of atoms that can be smaller than the probe, has
+// to be kept out of that: `cavityRadius` is for it.
 //
 // A sphere is placed at the middle of the pocket and grown until it reaches the pocket's furthest point,
 // which is one sphere for a pocket of any ordinary shape. Growing that far takes in framework, and other
@@ -34,9 +34,13 @@ import grid_connected_components;
 // point, and a pocket that a cut leaves partly uncovered is given further spheres until none of it is left.
 export struct GridBlockingSphere
 {
-  // What a simulation reads: where the sphere sits in the cell, and how far it reaches.
+  // Where the sphere sits in the cell, and how far it reaches among the positions of the probe's centre.
   double3 centreFractional{0.0, 0.0, 0.0};
   double radius{0.0};  // Å
+
+  // How far it reaches for a simulation: the probe's radius further, over the whole cavity up to the atoms, but
+  // not into the ball of a probe at a reachable point. Never less than `radius`.
+  double cavityRadius{0.0};  // Å
 
   // Which region it was drawn for, which grid point it was centred on, and how much of the region it took.
   std::size_t pocket{0};
@@ -71,7 +75,10 @@ export struct GridBlockingCover
 // `reachable` marks the points a sphere must not grow into. It is the caller's statement of where the
 // molecule is entitled to be, and it is not simply the complement of the pockets: the space between them is
 // neither, being room the molecule cannot occupy at all.
+//
+// `probeRadius` is the radius of the probe whose centre the regions are for, and zero where they are not those
+// of a hard sphere, as in an energy landscape. `cavityRadius` is then the same as `radius`.
 export GridBlockingCover coverPockets(uint3 gridSize, const UnitCell &unitCell,
                                   std::span<const std::int32_t> voxelPore, const std::vector<GridPore> &pores,
                                   std::span<const std::uint8_t> needsCover, std::span<const float> width,
-                                  std::span<const std::uint8_t> reachable);
+                                  std::span<const std::uint8_t> reachable, double probeRadius = 0.0);

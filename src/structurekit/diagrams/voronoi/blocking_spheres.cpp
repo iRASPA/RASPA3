@@ -43,6 +43,35 @@ std::vector<BlockingSphere> bareBlockingSpheres(const ExactVoidSplit& split, dou
   return spheres;
 }
 
+double cavityBlockingRadius(const PocketGeometry& pocket, double probeRadius)
+{
+  const double holds = pocket.coveringRadius + probeRadius;
+  const double clear = pocket.hasChannel() ? pocket.channelRadius - probeRadius : holds;
+  return std::max(pocket.blockingRadius(), std::min(holds, clear));
+}
+
+std::vector<BlockingSphere> cavityBlockingSpheres(const ExactVoidSplit& split, double probeRadius)
+{
+  std::vector<BlockingSphere> spheres;
+  spheres.reserve(split.pockets.size());
+  for (const PocketGeometry& pocket : split.pockets)
+  {
+    const double radius = cavityBlockingRadius(pocket, probeRadius);
+    if (radius <= 0.0) continue;
+    spheres.push_back(BlockingSphere{pocket.centreFractional, radius});
+  }
+  return spheres;
+}
+
+std::vector<BlockingSphere> cavityBlockingSpheres(const PoreAccessibility& accessibility, std::size_t numberOfSamples,
+                                                  double probeRadius, const std::vector<BlockingSphere>& spheres)
+{
+  // Where a channel is near, the spheres among the bare atoms can be smaller than those of the probe's centre: both.
+  std::vector<BlockingSphere> cavities = computeBlockingSpheres(accessibility, numberOfSamples, probeRadius);
+  cavities.insert(cavities.end(), spheres.begin(), spheres.end());
+  return withoutContainedSpheres(accessibility.unitCell, std::move(cavities));
+}
+
 namespace
 {
 // How far a sphere about `centre` may reach, and no further than `limit`, before it meets the channels of the graph of
@@ -496,20 +525,24 @@ void writeBlockingSpheres(const std::string& frameworkName, const std::string& d
   }
   else
   {
-    std::print(report, "# One sphere per pocket, at the centroid of the pocket, of the lesser of two radii:\n");
-    std::print(report, "#   `covering`, how far the pocket's own wall gets from that centre, which holds the\n");
-    std::print(report, "#     whole pocket and nothing outside its walls; and\n");
+    std::print(report, "# One sphere per pocket, at the centroid of the pocket. Two radii are measured for the\n");
+    std::print(report, "# centre of the probe:\n");
+    std::print(report, "#   `covering`, how far the pocket's own wall gets from that centre, which holds all\n");
+    std::print(report, "#     positions of the probe in the pocket; and\n");
     std::print(report, "#   `channel`, how near the boundary of the accessible void comes, past which a sphere\n");
     std::print(report, "#     would block part of a pore. `none` where the structure has no channel at all.\n");
-    std::print(report, "# Both are extrema over the same patches of the same surfaces, in closed form, so the\n");
-    std::print(report, "# radius is neither a sampling estimate nor a bound: it is attained.\n");
+    std::print(report, "# Both are extrema over the same patches of the same surfaces, in closed form.\n");
+    std::print(report, "# `radius` is the sphere written for a simulation. It blocks the whole cavity up to the\n");
+    std::print(report, "# atoms: the covering radius plus that of the probe, but no further than the channel\n");
+    std::print(report, "# radius less that of the probe, and never less than the lesser of the two measured radii.\n");
     std::print(report, "#     s_a         s_b         s_c      volume [Å³]  covering [Å]  channel [Å]  radius [Å]\n");
     for (const PocketGeometry& pocket : pockets)
     {
       std::print(report, "Sphere: {:11.7f} {:11.7f} {:11.7f} {:11.5f} {:9.4f} {:>12} {:9.4f}{}\n",
                  pocket.centreFractional.x, pocket.centreFractional.y, pocket.centreFractional.z, pocket.volume,
                  pocket.coveringRadius, pocket.hasChannel() ? std::format("{:9.4f}", pocket.channelRadius) : "none",
-                 pocket.blockingRadius(), pocket.coversPocket() ? "" : "  (capped short of the pocket)");
+                 cavityBlockingRadius(pocket, probeRadius),
+                 pocket.coversPocket() ? "" : "  (capped short of the pocket)");
     }
   }
   report.close();
@@ -563,11 +596,13 @@ void VoronoiBlockingSpheres::compute(const UnitCell& unitCell, const std::vector
     measured = true;
     pockets = split.pockets;
     spheres = exactBlockingSpheres(split);
+    cavities = cavityBlockingSpheres(split, probeRadius);
   }
   else
   {
     std::size_t samples = numberOfSamples.value_or(static_cast<std::size_t>(200.0 * volume));
     spheres = computeBlockingSpheres(accessibility, samples);
+    cavities = cavityBlockingSpheres(accessibility, samples, probeRadius, spheres);
   }
 }
 
@@ -576,5 +611,5 @@ void VoronoiBlockingSpheres::run(const PairInteractions& interactions, const Cry
 {
   compute(interactions, framework, probePseudoAtom, numberOfSamples);
 
-  writeBlockingSpheres(framework.name, "voronoi", probePseudoAtom, probeRadius, spheres, pockets, fallbackReason);
+  writeBlockingSpheres(framework.name, "voronoi", probePseudoAtom, probeRadius, cavities, pockets, fallbackReason);
 }

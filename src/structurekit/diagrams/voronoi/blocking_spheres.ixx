@@ -43,7 +43,7 @@ export std::vector<BlockingSphere> exactBlockingSpheres(const ExactVoidSplit& sp
 
 // The same pockets as balls of the bare structure, which is where the hybrid pore-size routes put them.
 //
-// A blocking sphere is drawn in the space of the probe's centre, and that is where a simulation reads it. The
+// These blocking spheres are drawn in the space of the probe's centre. The
 // hybrid routes set it among the bare atoms instead and inflate everything by the radius of each row, so the
 // sphere has to be carried into that space, and its two limits go opposite ways there. The cavity of a pocket
 // reaches a probe radius beyond the wall the probe's centre sees, so the radius that holds it is the covering
@@ -52,6 +52,22 @@ export std::vector<BlockingSphere> exactBlockingSpheres(const ExactVoidSplit& sp
 // centre's space, a sphere would leave a shell of every cavity open below the probe's diameter and reach a
 // probe radius into the channel above it. A pocket whose two limits cross leaves no sphere at all.
 export std::vector<BlockingSphere> bareBlockingSpheres(const ExactVoidSplit& split, double probeRadius);
+
+// The radius a simulation blocks a pocket with: the whole cavity, up to the atoms around it.
+//
+// A simulation tests the centres of the atoms of a molecule, not the centre of the probe the pocket was found with.
+// An atom smaller than the probe, or one that is only partly coupled (CFCMC), fits where the probe's centre does not:
+// between the outermost position of that centre and the wall. In a pocket that just holds the probe the positions of
+// its centre are a ball of a few hundredths of an Ångström, and a sphere of that radius blocks nothing. So the probe's
+// radius is added, as far as the channels allow, for atoms of any size. The sphere is never smaller than the one that
+// holds the positions of the probe's centre: that one reaches no position of a probe in a channel either.
+export double cavityBlockingRadius(const PocketGeometry& pocket, double probeRadius);
+export std::vector<BlockingSphere> cavityBlockingSpheres(const ExactVoidSplit& split, double probeRadius);
+
+// The same for pockets that are sampled ('computeBlockingSpheres'); 'spheres' are those of the probe's centre.
+export std::vector<BlockingSphere> cavityBlockingSpheres(const PoreAccessibility& accessibility,
+                                                         std::size_t numberOfSamples, double probeRadius,
+                                                         const std::vector<BlockingSphere>& spheres);
 
 // The sites of the blocked structure the hybrid pore-size routes sweep: the framework's atoms, and the bare
 // blocking spheres of the pockets sealed to the probe of `probeAccessibility` -- measured from `split` where
@@ -136,8 +152,7 @@ export std::vector<BlockingSphere> withoutContainedSpheres(const UnitCell& unitC
 // `bareAllowance` is the one case where an allowance is right: the spheres are wanted among the bare atoms, as
 // `bareBlockingSpheres` gives the measured ones, and then the reach grows by it and the channel limit comes
 // down by it, for the reason given there. So does the floor: the clearance is how near a position of the probe in
-// a channel can be, and its ball comes the allowance nearer. Zero, the default, is the probe-centre space a
-// simulation reads.
+// a channel can be, and its ball comes the allowance nearer. Zero, the default, is the space of the probe's centre.
 // The spheres are then those the same covering gives among the positions of the probe's centre, with the
 // channel limit brought in by twice the allowance, each made the allowance wider: a sampled position is done
 // with when the ball of that radius about it is inside a sphere, not when the position is.
@@ -153,7 +168,11 @@ export void writeBlockingSpheres(const std::string& frameworkName, const std::st
 
 export struct VoronoiBlockingSpheres
 {
+  // In the space of the probe's centre, for the analyses that place that probe.
   std::vector<BlockingSphere> spheres;
+
+  // The whole cavities, for a simulation ('cavityBlockingRadius').
+  std::vector<BlockingSphere> cavities;
 
   // Whether the spheres came from the surface or from sampling, and why not from the surface when they did not.
   bool measured{false};

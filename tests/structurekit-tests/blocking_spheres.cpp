@@ -13,6 +13,11 @@ import pair_interactions;
 import apollonius_blocking_spheres;
 import apollonius_accessible_volume;
 import voronoi_accessible_volume;
+import sampled_structure;
+import sampling_backend;
+import mc_backend;
+import sampled_roadmap;
+import mc_blocking_pockets;
 
 // The sampled blocking spheres, and the allowances made for the sampling.
 //
@@ -86,8 +91,104 @@ std::vector<BlockingSphere> spheresOf(const Lattice& lattice, std::size_t sample
   return computeBlockingSpheres(accessibility, samples);
 }
 
+// What the spheres of a simulation do to the positions of the probe in 'cageInACell': the share of those in the cage of
+// which the whole ball of the probe is inside one sphere, and how far a sphere reaches into a ball in the channel.
+struct Blocked
+{
+  double shareOfCage{0.0};
+  double depthInChannel{-std::numeric_limits<double>::max()};
+};
+
+Blocked blockedBy(const Lattice& lattice, const std::vector<BlockingSphere>& spheres)
+{
+  RandomNumber random(3uz);
+  std::size_t inCage = 0, held = 0, inChannel = 0;
+  Blocked blocked;
+  for (std::size_t i = 0; i < 100000; ++i)
+  {
+    const double3 position(20.0 * random.uniform(), 20.0 * random.uniform(), 20.0 * random.uniform());
+    double clearance = std::numeric_limits<double>::max();
+    for (std::size_t atom = 0; atom < lattice.radii.size(); ++atom)
+    {
+      const double3 delta = lattice.box.applyPeriodicBoundaryConditions(
+          position - lattice.box.cell * lattice.fractionalPositions[atom]);
+      clearance = std::min(clearance, delta.length() - lattice.radii[atom]);
+    }
+    if (clearance < probe) continue;
+
+    double depth = -std::numeric_limits<double>::max();
+    for (const BlockingSphere& sphere : spheres)
+    {
+      const double3 delta =
+          lattice.box.applyPeriodicBoundaryConditions(position - lattice.box.cell * sphere.centerFractional);
+      depth = std::max(depth, sphere.radius - delta.length());
+    }
+    if ((position - cageCentre).length() < 6.0)
+    {
+      ++inCage;
+      if (depth >= probe - 1.0e-9) ++held;
+    }
+    else
+    {
+      ++inChannel;
+      blocked.depthInChannel = std::max(blocked.depthInChannel, depth + probe);
+    }
+  }
+  EXPECT_GT(inCage, 500uz);
+  EXPECT_GT(inChannel, 500uz);
+  blocked.shareOfCage = static_cast<double>(held) / static_cast<double>(std::max(inCage, 1uz));
+  return blocked;
+}
+
 }  // namespace
 
+// A simulation tests the centres of atoms, which can be smaller than the probe the pocket was found with: its spheres
+// hold the whole ball of the probe at every position in the cage, and touch no such ball in the channel. (A sphere
+// that holds the positions of the probe's centre only is short by the probe's radius.)
+TEST(blocking_spheres, a_simulation_blocks_the_whole_cavity_and_nothing_of_the_channel)
+{
+  const Lattice lattice = cageInACell(std::nullopt);
+  VoronoiBlockingSpheres measured;
+  measured.compute(lattice.box, lattice.fractionalPositions, lattice.radii, probe);
+  ASSERT_TRUE(measured.measured) << measured.fallbackReason;
+  ASSERT_EQ(measured.cavities.size(), 1uz);
+  EXPECT_NEAR(measured.cavities[0].radius, measured.spheres[0].radius + probe, 1.0e-9);
+
+  EXPECT_LT(blockedBy(lattice, measured.spheres).shareOfCage, 0.9);
+  EXPECT_DOUBLE_EQ(blockedBy(lattice, measured.cavities).shareOfCage, 1.0);
+  EXPECT_LE(blockedBy(lattice, measured.cavities).depthInChannel, 1.0e-9);
+
+  const PoreAccessibility accessibility =
+      PoreAccessibility::create(lattice.box, lattice.fractionalPositions, lattice.radii, probe);
+  const std::size_t samples = 100000;
+  const std::vector<BlockingSphere> sampled =
+      cavityBlockingSpheres(accessibility, samples, probe, computeBlockingSpheres(accessibility, samples));
+  EXPECT_GT(blockedBy(lattice, sampled).shareOfCage, 0.99);
+  EXPECT_LE(blockedBy(lattice, sampled).depthInChannel, 1.0e-9);
+}
+
+// The same for the pockets that are found by sampling the void.
+TEST(blocking_spheres, the_sampled_void_blocks_the_whole_cavity_and_nothing_of_the_channel)
+{
+  const Lattice lattice = cageInACell(std::nullopt);
+  SampledStructure structure;
+  structure.name = "blocking_spheres_sampled_void_test";
+  structure.unitCell = lattice.box;
+  structure.probeRadius = probe;
+  for (std::size_t i = 0; i < lattice.radii.size(); ++i)
+  {
+    structure.positions.push_back(lattice.box.cell * lattice.fractionalPositions[i]);
+    structure.radii.push_back(lattice.radii[i] + probe);
+  }
+
+  MC_BlockingPockets pockets;
+  pockets.run(structure, SampledRoadmap::build(structure, samplingBackendCPU(), 20000, 50));
+  for (const char* extension : {".block", ".mc.block.cpu.txt"}) std::filesystem::remove(structure.name + extension);
+
+  ASSERT_FALSE(pockets.spheres.empty());
+  EXPECT_GT(blockedBy(lattice, pockets.spheres).shareOfCage, 0.98);
+  EXPECT_LE(blockedBy(lattice, pockets.spheres).depthInChannel, 1.0e-9);
+}
 
 TEST(blocking_spheres, the_channel_margin_is_the_spacing_of_the_samples_and_not_of_the_accessible_ones)
 {

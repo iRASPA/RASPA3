@@ -4368,17 +4368,16 @@ not improved by it.
         "BlockingPockets" : "auto"
 
     The void is split into what a helium probe can reach and what it cannot,
-    and each unreachable cavity is covered by a sphere at its centre, of the
-    lesser of the radius that holds the cavity and the radius past which the
-    sphere would reach a channel. The spheres are a property of the framework
-    and of the probe, so every component asking for them gets the same ones,
-    and the framework is measured once. Silicalite comes back with none, being
-    all channel; KFI comes back with eight, its two *lta* cages and its six
-    *pau* cages. This needs the force field to give the framework atoms a van
-    der Waals size of their own: a force field that leaves them without
-    self-interactions and instead names every framework-guest pair outright
-    describes a framework of points, and the run stops and says so rather than
-    reporting that nothing is blocked.
+    and each unreachable cavity is covered by a sphere at its centre that blocks
+    the whole cavity, up to the atoms around it, without reaching a channel. The
+    spheres are a property of the framework and of the probe, so every component
+    asking for them gets the same ones, and the framework is measured once.
+    Silicalite comes back with none, being all channel; KFI comes back with
+    eight, its two *lta* cages and its six *pau* cages. This needs the force
+    field to give the framework atoms a van der Waals size of their own: a force
+    field that leaves them without self-interactions and instead names every
+    framework-guest pair outright describes a framework of points, and the run
+    stops and says so rather than reporting that nothing is blocked.
 
     Written as any other string, it is the name of a `.block` file to read the
     pockets from, in the format the structural analysis writes: the number of

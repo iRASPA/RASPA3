@@ -1098,7 +1098,9 @@ void CommandLine::run(int argc, char *argv[])
         radii.push_back(well_depth_factor * contactDistance(probeType.value(), atom.type));
       }
 
-      return sampledStructure(std::move(radii));
+      SampledStructure structure = sampledStructure(std::move(radii));
+      structure.probeRadius = 0.5 * well_depth_factor * interactions[probeType.value()].sizeParameter;
+      return structure;
     };
 
     if (state.test(CommandLine::State::TessellationComputation))
@@ -1764,7 +1766,7 @@ void CommandLine::run(int argc, char *argv[])
 
         ApolloniusBlockingSpheres blocks;
         blocks.run(geometry, crystal, probe);
-        report(blocks.spheres.size(), blocks.measured, blocks.fallbackReason);
+        report(blocks.cavities.size(), blocks.measured, blocks.fallbackReason);
       }
       else if (!onTheGrid && !use_monte_carlo_methods && (use_voronoi || !use_energy_methods))
       {
@@ -1774,7 +1776,7 @@ void CommandLine::run(int argc, char *argv[])
 
         VoronoiBlockingSpheres blocks;
         blocks.run(geometry, crystal, probe);
-        report(blocks.spheres.size(), blocks.measured, blocks.fallbackReason);
+        report(blocks.cavities.size(), blocks.measured, blocks.fallbackReason);
       }
     }
 

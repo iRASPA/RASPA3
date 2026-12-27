@@ -118,8 +118,10 @@ std::vector<double4> compute(const Framework &framework, const ForceField &force
   blocking.compute(unitCell, fractionalPositions, radii, probeRadius);
 
   std::vector<double4> pockets;
-  pockets.reserve(blocking.spheres.size());
-  for (const BlockingSphere &sphere : blocking.spheres)
+  // the whole cavity up to the atoms, not only where the centre of the helium can be: a molecule has smaller atoms
+  // and, in the CFCMC moves, partly coupled ones, which fit around a sphere of the latter
+  pockets.reserve(blocking.cavities.size());
+  for (const BlockingSphere &sphere : blocking.cavities)
   {
     pockets.push_back(
         double4(sphere.centerFractional.x, sphere.centerFractional.y, sphere.centerFractional.z, sphere.radius));

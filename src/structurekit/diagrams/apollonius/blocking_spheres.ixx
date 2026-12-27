@@ -18,7 +18,9 @@ import voronoi_blocking_spheres;
 // the choice between them costs only what building the diagram costs.
 export struct ApolloniusBlockingSpheres
 {
+  // In the space of the probe's centre, and the whole cavities for a simulation; see voronoi_blocking_spheres.
   std::vector<BlockingSphere> spheres;
+  std::vector<BlockingSphere> cavities;
 
   // Whether the spheres came from the surface or from sampling, and why not from the surface when they did not.
   bool measured{false};

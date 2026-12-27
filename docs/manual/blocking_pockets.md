@@ -32,6 +32,10 @@ added together. It has three forms:
 | a list of `[s_x, s_y, s_z, radius]` | fractional positions in the unit cell and a radius in Ångström |
 | any other string | the name of a `.block` file with the same four numbers per line |
 
+A simulation tests the *centres* of the atoms. The radius to give is therefore
+that of the cavity up to the surface of the framework atoms: with a smaller one
+a small atom of a molecule, or a fractional molecule, fits around the sphere.
+
 The output file lists the spheres that are used, under
 `number of blocking-pockets`. See the
 [list of input keys](\ref commands) for the details of the file format.
@@ -51,10 +55,11 @@ The framework is measured once, before the first molecule is placed:
 2. The space where the centre of the probe fits is divided into *channels*,
    which run through the crystal, and *pockets*, which are closed on all
    sides.
-3. Every pocket gets one sphere at its centre. The radius is the one that
-   just holds the pocket, or, if that is smaller, the one at which the sphere
-   would reach a channel. A sphere therefore never takes away space that
-   belongs to a channel.
+3. Every pocket gets a sphere at its centre that blocks the *whole cavity*, up
+   to the atoms around it. Its radius is the distance from the centre to the
+   farthest position of the helium, plus the radius of the helium. It is made
+   smaller if it would otherwise reach a channel, so a sphere never takes away
+   space that belongs to a channel.
 
 Three consequences are worth knowing.
 
@@ -63,10 +68,11 @@ Three consequences are worth knowing.
   adsorbate cannot is not blocked. Check this for large molecules, and add
   those spheres to a list or a `.block` file.
 - **A site that is too small for helium is not a pocket.** The centre of the
-  double six-ring in CHA is an example. Its nearest oxygen atoms are at
-  2.94 Å, and helium needs 2.97 Å. No sphere is made, and for whole
-  molecules none is needed because the energy keeps them out. A *fractional*
-  molecule is smaller and can be there; see
+  double six-ring in CHA is a borderline case. Helium needs 1.32 Å of room.
+  In the idealized structure of the zeolite atlas there is 1.29 Å and no
+  sphere is made; in the structure of silica chabazite (`CHA_SI`) there is
+  1.35 Å and one is. For whole molecules none is needed because the energy
+  keeps them out. A *fractional* molecule is smaller and can be there; see
   [below](#blocking-small-sites).
 - **The framework atoms need a size.** Some force fields define only the
   framework-adsorbate pairs. The run then stops with a message; give the

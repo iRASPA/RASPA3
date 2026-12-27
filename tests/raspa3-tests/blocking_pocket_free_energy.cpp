@@ -4,6 +4,7 @@ import std;
 
 import archive;
 import atom;
+import blocking_pockets;
 import component;
 import double3;
 import double4;
@@ -15,6 +16,7 @@ import mc_moves_probabilities;
 import monte_carlo;
 import property_lambda_probability_histogram;
 import pseudo_atom;
+import randomnumbers;
 import reaction;
 import simulationbox;
 import system;
@@ -126,6 +128,53 @@ TEST(BLOCKING_POCKET_FREE_ENERGY, a_pocket_does_not_act_on_a_decoupled_molecule_
   molecule.front().scalingVDW = 1.0;
   molecule.front().position.z = 10.0 + 1.01 * pocketRadius;
   EXPECT_FALSE(system.insideBlockedPockets(system.components[0], molecule));
+}
+
+// The automatic pockets are the whole sodalite cages of FAU. They were the positions of the centre of the helium, a
+// sphere of 1.9 Angstrom in a cage with 2.5 Angstrom of room at its centre: a partly coupled molecule, or a small atom
+// of a molecule, sat around it.
+TEST(BLOCKING_POCKET_FREE_ENERGY, the_automatic_pockets_are_the_whole_cavities)
+{
+  const ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  const Framework framework = Framework::makeFAU(forceField, int3(1, 1, 1));
+  const std::vector<double4> pockets = BlockingPockets::compute(framework, forceField);
+  ASSERT_EQ(pockets.size(), 8uz);
+
+  constexpr double helium = 0.5 * BlockingPockets::heliumProbeSizeParameter;
+  const SimulationBox& box = framework.simulationBox;
+  RandomNumber random(5uz);
+  std::size_t inCage = 0, inChannel = 0;
+  for (std::size_t i = 0; i < 40000; ++i)
+  {
+    const double3 position = box.cell * double3(random.uniform(), random.uniform(), random.uniform());
+    double clearance = std::numeric_limits<double>::max();
+    for (const Atom& atom : framework.unitCellAtoms)
+    {
+      const std::size_t type = static_cast<std::size_t>(atom.type);
+      const double3 delta = box.applyPeriodicBoundaryConditions(position - atom.position);
+      clearance = std::min(clearance, delta.length() - 0.5 * forceField(type, type).sizeParameter());
+    }
+    if (clearance < helium) continue;
+    double toCentre = std::numeric_limits<double>::max(), radius = 0.0;
+    for (const double4& pocket : pockets)
+    {
+      const double3 delta =
+          box.applyPeriodicBoundaryConditions(position - box.cell * double3(pocket.x, pocket.y, pocket.z));
+      if (delta.length() < toCentre) toCentre = delta.length(), radius = pocket.w;
+    }
+    if (toCentre < 4.0)
+    {
+      ++inCage;
+      EXPECT_LE(toCentre + helium, radius + 1.0e-6);
+    }
+    else
+    {
+      ++inChannel;
+      EXPECT_GE(toCentre - helium, radius - 1.0e-6);
+    }
+  }
+  EXPECT_GT(inCage, 100uz);
+  EXPECT_GT(inChannel, 1000uz);
 }
 
 TEST(BLOCKING_POCKET_FREE_ENERGY, the_integral_is_completed_with_the_fraction_of_open_samples)

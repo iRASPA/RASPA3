@@ -152,8 +152,11 @@ void MC_BlockingPockets::run(const SampledStructure &structure, const SampledRoa
       }
       first = false;
 
-      this->spheres.push_back(
-          BlockingSphere{double3::fract(unitCell.inverseCell * center), radius});
+      // The points are positions of the probe's centre, and a simulation tests the centres of atoms that can be
+      // smaller: the sphere that is written holds the ball of the probe at each of them, as far as the channel allows.
+      const double cavity =
+          std::max(radius, std::min(wanted + structure.probeRadius, admissible - structure.probeRadius));
+      this->spheres.push_back(BlockingSphere{double3::fract(unitCell.inverseCell * center), cavity});
       wrote = true;
 
       for (std::size_t j = i; j < pocket.size(); ++j)
@@ -178,11 +181,12 @@ void MC_BlockingPockets::run(const SampledStructure &structure, const SampledRoa
   std::print(report, "# Timing (blocking, on the processor either way): {} [s]\n", this->seconds);
   std::print(report, "# Spheres written to {}.block: {}\n", structure.name, this->spheres.size());
   std::print(report, "# Sample resolution: {} [Å]\n", this->resolution);
-  std::print(report, "# Every point below is a position for the probe's centre, so the radii need no further\n");
-  std::print(report, "# allowance for the probe's size. A sphere reaches as far as the furthest point of its\n");
-  std::print(report, "# pocket left uncovered and no nearer a channel than the sample can tell, and never\n");
-  std::print(report, "# less than the clearance at its own centre, which is inside the pocket by\n");
-  std::print(report, "# construction.\n");
+  std::print(report, "# A sphere blocks the whole cavity up to the atoms. The points are positions of the probe's\n");
+  std::print(report, "# centre, so it reaches as far as the furthest point of its pocket left uncovered plus the\n");
+  std::print(report, "# radius of the probe ({} [Å]), but not into the ball of a probe in a channel, as finely\n",
+             structure.probeRadius);
+  std::print(report, "# as the sample can tell. It is never less than the clearance at its own centre, which is\n");
+  std::print(report, "# inside the pocket by construction.\n");
   std::print(report, "#\n");
   std::print(report, "# A pocket no point landed in is a pocket left open, which is what this route can do\n");
   std::print(report, "# that the surface routes cannot. The counts below are what says whether the sample was\n");

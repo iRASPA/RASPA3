@@ -68,6 +68,10 @@ export struct SampledStructure
 
   double mass{0.0};  // g/mol, one unit cell
 
+  // Å, the part of every contact radius that is the size of the probe itself; zero for a point probe. What was
+  // sampled for the centre of the probe is this much wider among the bare atoms.
+  double probeRadius{0.0};
+
   // Periodic neighbour bins; filled lazily by overlaps / clearance / segmentBottleneck.
   mutable SampledNeighborGrid neighborGrid{};
 

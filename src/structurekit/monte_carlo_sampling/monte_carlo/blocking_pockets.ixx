@@ -14,9 +14,10 @@ import sampled_roadmap;
 // The two things a blocking sphere has to do pull against each other: between them the spheres of a pocket
 // must hold all of it, or a molecule still gets into the part they miss, and none of them may reach a
 // channel, or the simulation loses part of its own pore. Sampling answers both from the points themselves.
-// Every point here is a position for the probe's *centre*, the probe already being in the contact radii, so
-// distances between points are in those terms and a radius read off them needs no further allowance for the
-// probe's size.
+// Every point here is a position for the probe's *centre*, the probe already being in the contact radii, and
+// the covering is done in those terms. A simulation tests the centres of atoms that can be smaller than the
+// probe, so the spheres that are written are the probe's radius larger, as far as the channels allow: they
+// block the whole cavity up to the atoms.
 //
 // A sphere reaches as far as the furthest point of its pocket still uncovered and no further than the
 // nearest point a probe can occupy from a channel; and below both of those sits a floor that holds
