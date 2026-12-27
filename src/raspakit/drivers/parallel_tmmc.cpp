@@ -3349,17 +3349,45 @@ struct LocalReferenceUpdates
   std::vector<double> ratios;
   std::vector<bool> reliableWindows;
   std::vector<bool> emergency;
+  std::vector<bool> stalled;  ///< Links that would not get enough support at their present reference.
 };
+
+// A reference far from balance makes one direction so rare that a few large contributions carry its whole estimate.
+// Each of them lowers the effective support again, also after the link has qualified for its first batches. The
+// refinement then waits for support that does not come, while the saved batch and the windows that have passed at the
+// same reference lock it. Report such a link once the refinement has been waiting for longer than the longest batch
+// and the link would need at least as long again. Of the two estimates of the balanced reference, take the one with
+// the largest support.
+std::optional<double> stalledReference(const PooledLink& link, const PooledLink& global, const RetainedLink& retained,
+                                       const WindowTravelTest& test, std::size_t cycle)
+{
+  const auto since = std::max(test.batchCycle, test.refinementStart);
+  const bool waiting = test.refining && !test.biasHeld && !test.passed;
+  if (!waiting || cycle < since + maximumRefinementBatchCycles) return std::nullopt;
+  if (!(link.fugacityRatio > 0.0) || std::min(link.forwardTotal, link.reverseTotal) < 1024.0) return std::nullopt;
+  auto counts = link;
+  if (usesRetained(link, retained)) accumulate(counts, retained.counts);
+  const double support = counts.supported() ? counts.support() : 0.0;
+  const double more = static_cast<double>(maximumRefinementBatchCycles) /
+                      static_cast<double>(cycle - test.refinementStart);
+  if (support * (1.0 + more) >= reliableMass) return std::nullopt;
+  const bool useGlobal = global.supported() && global.support() > support;
+  if ((useGlobal ? global.support() : support) < 4.0) return std::nullopt;
+  const double target = std::clamp(-(useGlobal ? global : counts).increment(), -60.0, 60.0);
+  if (std::abs(target - std::log(link.fugacityRatio)) <= 2.0) return std::nullopt;
+  return target;
+}
 
 // An exploratory bias can be several log units away from a balanced
 // reference. Decide once from a common snapshot, before any window freezes.
 // A link already used in a comparison or a fixed test keeps its reference.
 LocalReferenceUpdates localReferenceUpdates(std::span<const System> walkers, std::span<const WindowTravelTest> tests,
                                              std::span<const PooledLink> links, std::span<const PooledLink> global,
-                                             std::span<const RetainedLink> retained, std::size_t lower, bool late)
+                                             std::span<const RetainedLink> retained, std::size_t lower, bool late,
+                                             std::size_t cycle)
 {
   LocalReferenceUpdates updates{std::vector<double>(links.size()), std::vector<bool>(walkers.size()),
-                                std::vector<bool>(links.size())};
+                                std::vector<bool>(links.size()), std::vector<bool>(links.size())};
   for (std::size_t i = 0; i < walkers.size(); ++i)
   {
     const auto& m = walkers[i].tmmc;
@@ -3415,6 +3443,30 @@ LocalReferenceUpdates localReferenceUpdates(std::span<const System> walkers, std
         changes[j] = std::exp(target);
         updates.emergency[offset + j] = emergency;
       }
+    }
+  }
+  // The vetoes above protect measurements that still make progress. A stalled link has none to protect. A window that
+  // has passed keeps its bias and its result, and only collects its counts again. A test in progress needs the counts
+  // for its extensions and always ends: wait for it.
+  for (std::size_t i = 0; i < walkers.size(); ++i)
+  {
+    const auto& m = walkers[i].tmmc;
+    if (m.localCMatrix.empty()) continue;
+    const auto offset = (m.minMacrostate - lower) * m.lambdaBinCount();
+    for (std::size_t k = offset; k + 1uz < offset + m.bias.size(); ++k)
+    {
+      const auto target = stalledReference(links[k], global[k], retained[k], tests[i], cycle);
+      if (!target) continue;
+      const auto n = lower + k / m.lambdaBinCount();
+      bool tested = false;
+      for (std::size_t other = 0; other < walkers.size(); ++other)
+      {
+        const auto& owner = walkers[other].tmmc;
+        tested |= owner.minMacrostate <= n && n < owner.maxMacrostate && tests[other].biasHeld && !tests[other].passed;
+      }
+      if (tested) continue;
+      updates.ratios[k] = std::exp(*target);
+      updates.emergency[k] = updates.stalled[k] = true;
     }
   }
   return updates;
@@ -3790,10 +3842,10 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
     // (a window that enters the refinement at this barrier can still add to the record)
     std::vector<bool> carried(refined.size());
     for (std::size_t k = 0; k < refined.size(); ++k) carried[k] = usesRetained(refined[k], retained[k]);
-    const auto [newReferences, reliableWindows, emergency] =
+    const auto [newReferences, reliableWindows, emergency, stalled] =
         localFugacityRefinement
             ? localReferenceUpdates(walkers, tests, refined, links, retained, minMacrostate,
-                                    lateEquilibration(completedCycles, numberOfEquilibrationCycles))
+                                    lateEquilibration(completedCycles, numberOfEquilibrationCycles), completedCycles)
             : LocalReferenceUpdates{};
     auto needsAdjustment = [&](const TransitionMatrix& m)
     {
@@ -4156,6 +4208,10 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
         const auto offset = (m.minMacrostate - minMacrostate) * m.lambdaBinCount();
         bool provisional = false;
         bool repair = false;
+        bool unblocked = false;
+        for (std::size_t j = 0; j + 1uz < m.bias.size(); ++j) unblocked |= stalled[offset + j];
+        // The other links of the window lose their counts with the rows that they share with a stalled link.
+        if (unblocked && !m.lambdaChain()) retainCounts(*this, first + i);
         for (std::size_t j = 0; j + 1uz < m.bias.size(); ++j)
         {
           if (newReferences[offset + j] <= 0.0) continue;
@@ -4198,12 +4254,17 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
         test.resetStability();
         test.stabilityCycle = test.refinementStart = test.batchCycle = completedCycles;
         test.bestCoverage = test.lastCoverageProgress = 0uz;
+        // (only a stalled link changes the reference of a window with a saved batch)
+        test.batchCounts.clear();
+        test.batchDuration = 0uz;
+        test.batchDisagreed = false;
         test.batchTotals.clear();
         test.batchMembers.clear();
         if (first + i < walkerJsons.size())
         {
           auto& json = walkerJsons[first + i];
           auto& report = json["refinement"];
+          if (unblocked) report["stalledReferenceCycle"] = completedCycles;
           if (repair) report["emergencyReferenceCycle"] = completedCycles;
           if (provisional) report["weakLinkAdjustmentCycle"] = completedCycles;
           else if (test.localReferencesAdjusted) report["localReferenceAdjustmentCycle"] = completedCycles;
@@ -4214,6 +4275,17 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
           json["localRefinementRatios"] =
               std::vector<double>(m.localFugacityRatio.begin() + 1, m.localFugacityRatio.end() - 1);
         }
+      }
+      for (std::size_t k = 0; k < stalled.size(); ++k)
+      {
+        if (!stalled[k]) continue;
+        // (a later refinement must not take the old reference from the record)
+        retained[k] = {};
+        const auto bins = systems[first].tmmc.lambdaBinCount();
+        std::print(stream, "Equilibration cycle {} at {} K: reference of the stalled link {} -> {} (lambda bin {}) "
+                           "moved from {:.3f} to {:.3f} log units\n",
+                   completedCycles, temperatures[t], minMacrostate + k / bins, minMacrostate + k / bins + 1uz, k % bins,
+                   std::log(refined[k].fugacityRatio), std::log(newReferences[k]));
       }
     }
     previous = std::move(increments);
@@ -5634,6 +5706,38 @@ void ParallelTMMC::scheduleEquilibrationHelpers(std::size_t cycle)
   }
 }
 
+// The crossings of a window in production, with those of its helpers, as in the test during equilibration. A window
+// that needed all of its helpers there cannot be crossed four times by one walker in a reasonable time. The log of the
+// assignments holds the crossings of the helpers that have stopped or passed, and is part of a restart file.
+WindowTravelTest ParallelTMMC::windowTravelInProduction(std::size_t walkerId) const
+{
+  WindowTravelTest travel;
+  travel.crossings = productionTravel.at(walkerId).crossings;
+  auto add = [&](std::size_t crossings)
+  {
+    if (!crossings) return;
+    travel.crossings += crossings;
+    travel.helperCrossings += crossings;
+    ++travel.helperWalkers;
+  };
+  const nlohmann::json::json_pointer path("/output/tmmc/helperAssignments");
+  const nlohmann::json& json = outputJson;
+  if (json.contains(path))
+    for (const auto& event : json.at(path))
+      if (event.at("target") == walkerId) add(event.value("crossings", 0uz));
+  for (const auto& helper : helpers)
+    if (helper.target == walkerId && !helper.travel.passed) add(helper.travel.crossings);
+  return travel;
+}
+
+// The log entry of a helper that stops. One that has passed has reported its crossings already.
+static nlohmann::json helperStop(const ParallelTMMC::ProductionHelper& helper, std::size_t cycle)
+{
+  nlohmann::json event = {{"cycle", cycle}, {"slot", helper.slot}, {"target", helper.target}, {"event", "stop"}};
+  if (!helper.travel.passed) event["crossings"] = helper.travel.crossings;
+  return event;
+}
+
 // Lend idle CPU slots to windows whose uncertainty affects the isotherm.
 // Each extra trajectory starts from a configuration in the destination
 // window, with that window's frozen bias and a separate random stream.
@@ -5677,7 +5781,7 @@ void ParallelTMMC::scheduleHelpers(std::size_t completedCycles, bool canStart, s
   {
     if (occupied[helper.slot] || !demand[helper.target] || (!canStart && !helper.travel.passed))
     {
-      log.push_back({{"cycle", completedCycles}, {"slot", helper.slot}, {"target", helper.target}, {"event", "stop"}});
+      log.push_back(helperStop(helper, completedCycles));
       return true;
     }
     --demand[helper.target];
@@ -5725,7 +5829,9 @@ void ParallelTMMC::performHelperCycle(ProductionHelper& helper, std::size_t bloc
 
 // Each contributing batch adds the same duration (to within one cycle)
 // to each jackknife block. Accumulate raw rows in slot order, keeping the
-// primary walker statistics independent for the overlap and travel tests.
+// primary walker statistics independent for the overlap test.
+// The crossings of a helper count for its window from the start, its samples only after its own test. It starts as a
+// copy of the primary walker: without crossings of its own it would mostly count the packing of that walker again.
 void ParallelTMMC::collectHelpers(std::size_t block)
 {
   for (auto& helper : helpers)
@@ -6053,6 +6159,83 @@ struct BETPrecision
 };
 }  // namespace
 
+namespace
+{
+// A change of the loading by less than this does not justify more sampling, unless a stricter precision was requested.
+constexpr double negligibleLoadingChange = 0.01;
+
+struct NegligibleIncrements
+{
+  std::vector<std::size_t> increments;
+  double loadingChange{};         ///< Largest relative change of the loading by all of them together.
+  std::size_t pressureIndex{};    ///< Where that is.
+  double betChange{};             ///< Their relative change of the BET area.
+};
+
+// Which poorly known increments cannot change the requested results noticeably? An increment that is off by d scales
+// Pi at every higher N by exp(d). Near the ceiling, where a dense window is the slowest to sample, this moves little
+// probability at any requested pressure. Take the deviations (zero for an increment that is known well enough) in the
+// least favourable direction, and add up their changes: together they have to stay within the tolerance everywhere.
+NegligibleIncrements negligibleIncrements(const std::vector<double>& logPi, std::size_t lowest,
+                                          std::span<const double> logFugacityShifts, std::span<const double> deviations,
+                                          double loadingTolerance, std::span<const double> betGradient = {},
+                                          double betTolerance = 0.0)
+{
+  std::vector<std::size_t> uncertain;
+  for (std::size_t j = 0; j < deviations.size(); ++j)
+    if (deviations[j] > 0.0) uncertain.push_back(j);
+  NegligibleIncrements result;
+  if (uncertain.empty() || logFugacityShifts.empty()) return result;
+
+  // Moves all probability to one side already. A larger one would leave only roundoff in the sums below.
+  constexpr double largestDeviation = 20.0;
+  const auto pressures = logFugacityShifts.size();
+  std::vector<std::vector<double>> changes(uncertain.size(), std::vector<double>(pressures));
+  std::vector<double> probabilities(logPi.size());
+  for (std::size_t i = 0; i < pressures; ++i)
+  {
+    const double mean = meanAndCeiling(logPi, logFugacityShifts[i], lowest, probabilities).first;
+    double above = 0.0, moment = 0.0;
+    auto k = logPi.size() - 1uz;
+    for (std::size_t u = uncertain.size(); u-- > 0uz;)
+    {
+      for (; k > uncertain[u]; --k)
+      {
+        above += probabilities[k];
+        moment += (static_cast<double>(lowest + k) - mean) * probabilities[k];
+      }
+      for (const double sign : {-1.0, 1.0})
+      {
+        const double factor = std::expm1(sign * std::min(deviations[uncertain[u]], largestDeviation));
+        const double change = std::abs(factor * moment / (1.0 + factor * above));
+        changes[u][i] = std::max(changes[u][i], mean > 0.0 ? change / mean : 0.0);
+      }
+    }
+  }
+
+  std::vector<std::size_t> order(uncertain.size());
+  std::iota(order.begin(), order.end(), 0uz);
+  std::ranges::stable_sort(order, {}, [&](std::size_t u) { return std::ranges::max(changes[u]); });
+  std::vector<double> total(pressures);
+  for (const auto u : order)
+  {
+    const auto j = uncertain[u];
+    const double bet = result.betChange + (betGradient.empty() ? 0.0 : std::abs(betGradient[j]) * deviations[j]);
+    auto sum = total;
+    for (std::size_t i = 0; i < pressures; ++i) sum[i] += changes[u][i];
+    if (std::ranges::max(sum) > loadingTolerance || (!betGradient.empty() && bet > betTolerance)) continue;
+    total = std::move(sum);
+    result.betChange = bet;
+    result.increments.push_back(lowest + j);
+  }
+  std::ranges::sort(result.increments);
+  const auto largest = std::ranges::max_element(total);
+  result.loadingChange = *largest;
+  result.pressureIndex = static_cast<std::size_t>(largest - total.begin());
+  return result;
+}
+}  // namespace
+
 bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double> priority)
 {
   // Each test uses only frozen-bias production samples. Keep collecting for
@@ -6071,12 +6254,15 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
     // Adjacent comparisons alone can miss a gradual spread across seeds.
     std::vector<double> lowest(maxMacrostate - minMacrostate, 1e300);
     std::vector<double> highest(maxMacrostate - minMacrostate, -1e300);
+    std::vector<std::size_t> untravelled;
     for (std::size_t id = first; id < end; ++id)
     {
       const auto& m = systems[id].tmmc;
       bool needsMore = false;
       const auto g = productionIncrements(*this, t, m, m.cmatrix, shifts, directShifts, &needsMore);
-      if (productionTravel[id].crossings < requiredWindowCrossings || !connected(g) || needsMore) extend[id] = 1uz;
+      const bool travelled = windowTravelInProduction(id).travelled(requiredWindowCrossings);
+      if (!travelled) untravelled.push_back(id);
+      if (!travelled || !connected(g) || needsMore) extend[id] = 1uz;
       for (std::size_t i = 0; i < g.size(); ++i)
       {
         if (g[i] <= -1e299) continue;
@@ -6104,8 +6290,10 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
     const auto full = pooledLogPi(t, std::nullopt, false, false, &pathDisagreements, shifts, nullptr, directShifts,
                                   &fullWeights, &gaps);
     for (auto n : pathDisagreements) extendAt(n);
+    // How far a poorly known increment may be off, zero for the others.
+    std::vector<double> deviations(lowest.size(), 0.0);
     for (std::size_t i = 0; i < lowest.size(); ++i)
-      if (highest[i] - lowest[i] > poorlyConvergedIncrementError) extendAt(minMacrostate + i);
+      if (highest[i] - lowest[i] > poorlyConvergedIncrementError) deviations[i] = highest[i] - lowest[i];
     std::vector<std::vector<double>> jack;
     bool supported = connected(full);
     bool allBlocksConnected = true;
@@ -6138,6 +6326,7 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
     std::size_t dominantBETIncrement = 0uz;
     std::vector<std::size_t> betIncrements;
     bool extendAll = !supported && gaps.empty();
+    NegligibleIncrements negligible;
     if (supported)
     {
       std::vector<double> incrementErrors(full.size() - 1uz);
@@ -6146,10 +6335,12 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
       {
         for (std::size_t b = 0; b < numberOfBlocks; ++b) values[b] = jack[b][i + 1uz] - jack[b][i];
         incrementErrors[i] = jackknifeErrorEstimate(values, full[i + 1uz] - full[i], numberOfBlocks);
-        if (incrementErrors[i] > poorlyConvergedIncrementError) extendAt(minMacrostate + i);
+        if (incrementErrors[i] > poorlyConvergedIncrementError)
+          deviations[i] = std::max(deviations[i], incrementErrors[i]);
       }
 
       std::vector<double> probabilities(full.size());
+      std::vector<double> logFugacityShifts, betGradient;
       std::vector<double> needed(incrementErrors.size(), 0.0);
       const auto& system = systems[first];
       const auto& component = system.components[system.tmmcComponent()];
@@ -6165,6 +6356,7 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
       {
         const double p = gridPressure(reweightingPressureRange, reweightingNumberOfPressures, i);
         const double delta = std::log(tmmcFugacity(system, numberOfTemperatures, p, vaporRoot)) - std::log(reference);
+        logFugacityShifts.push_back(delta);
         const auto [mean, tail] = meanAndCeiling(full, delta, minMacrostate, probabilities);
         if (tail > ceiling)
         {
@@ -6228,12 +6420,12 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
         betValid = bet.evaluate(system, probe, cells, *betTarget, history, estimator, completedCycles);
         if (betValid)
         {
-          const auto gradient =
+          betGradient =
               tmmcBETLogAreaGradient(full, minMacrostate, bet.points, bet.shifts, probe.saturationPressure, bet.fit);
-          const double share = *betTarget / static_cast<double>(gradient.size());
-          for (std::size_t i = 0; i < gradient.size(); ++i)
+          const double share = *betTarget / static_cast<double>(betGradient.size());
+          for (std::size_t i = 0; i < betGradient.size(); ++i)
           {
-            const double contribution = std::abs(gradient[i]) * incrementErrors[i];
+            const double contribution = std::abs(betGradient[i]) * incrementErrors[i];
             if (contribution > dominantBETError)
             {
               dominantBETError = contribution;
@@ -6249,7 +6441,15 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
       }
       for (std::size_t i = 0; i < needed.size(); ++i)
         if (needed[i] > 0.0) extendAt(minMacrostate + i, needed[i]);
+      negligible = negligibleIncrements(full, minMacrostate, logFugacityShifts, deviations,
+                                        std::min(negligibleLoadingChange, targetRelativeLoadingError.value_or(1.0)),
+                                        betGradient, betTarget.value_or(0.0));
     }
+    std::vector<std::size_t> uncertain;
+    for (std::size_t i = 0; i < deviations.size(); ++i)
+      if (deviations[i] > 0.0 && !std::ranges::binary_search(negligible.increments, minMacrostate + i))
+        uncertain.push_back(minMacrostate + i);
+    for (const auto n : uncertain) extendAt(n);
     // Without a dominant precision target, share spare slots among the windows
     // still failing their own checks. Score before adding exchange neighbours.
     // Extra samples improve pooled estimates, never a primary's crossing count.
@@ -6273,7 +6473,11 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
     readyExceptBET &= supported && !extendAll && ceiling <= ceilingProbabilityLimit &&
                       (!targetRelativeLoadingError || worstError <= *targetRelativeLoadingError) &&
                       std::ranges::all_of(flags, [](auto flag) { return !flag; });
-    if (betTarget && bet.passes < 2uz && betIncrements.empty()) extendAll = true;
+    // No BET area can be computed across a missing increment. That is no reason to continue all windows if it lasts:
+    // the finished ones would occupy the threads that helpers need to find the increment.
+    const bool lastingGap = !gaps.empty() && !history.empty() && history.back().contains("unsupportedIncrements") &&
+                            !history.back().at("unsupportedIncrements").empty();
+    if (betTarget && bet.passes < 2uz && betIncrements.empty() && !lastingGap) extendAll = true;
     if (extendAll || ceiling > ceilingProbabilityLimit) std::ranges::fill(flags, 1uz);
     if (swapEvery && hybridTM)
     {
@@ -6293,6 +6497,11 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
               {"allBlocksConnected", allBlocksConnected},
               {"unsupportedIncrements", gaps},
               {"pathDisagreements", pathDisagreements},
+              {"walkersWithoutCrossings", untravelled},
+              {"uncertainIncrements", uncertain},
+              {"negligibleIncrements", negligible.increments},
+              {"negligibleLoadingChange", negligible.loadingChange},
+              {"negligibleBETAreaChange", negligible.betChange},
               {"targetRelativeLoadingError", nullptr},
               {"loadingConverged", nullptr},
               {"targetRelativeBETAreaError", nullptr},
@@ -7089,8 +7298,7 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
       else if (!helpers.empty())
       {
         for (const auto& helper : helpers)
-          outputJson["output"]["tmmc"]["helperAssignments"].push_back(
-              {{"cycle", completedCycles}, {"slot", helper.slot}, {"target", helper.target}, {"event", "stop"}});
+          outputJson["output"]["tmmc"]["helperAssignments"].push_back(helperStop(helper, completedCycles));
         helpers.clear();
       }
       if (productionConverged || productionRangeInsufficient || noWindow)
@@ -7259,7 +7467,10 @@ void ParallelTMMC::output()
   stats["exchangeAccepted"] = exchangeAccepted;
   for (std::size_t id = 0; id < productionTravel.size(); ++id)
   {
+    const auto travel = windowTravelInProduction(id);
     stats["productionTravel"][id] = {{"crossings", productionTravel[id].crossings},
+                                     {"helperCrossings", travel.helperCrossings},
+                                     {"helpersThatCrossed", travel.helperWalkers},
                                      {"cycles", stepsPerWalker[id] / numberOfStepsPerCycle},
                                      {"window", {systems[id].tmmc.minMacrostate, systems[id].tmmc.maxMacrostate}}};
   }
@@ -7351,10 +7562,13 @@ void ParallelTMMC::output()
 
 // Compare neighboring walkers at the same temperature before pooling their production rows.
 // The absolute tolerance is a diagnostic on the same log scale as the block-error warning.
-static void reportWindowOverlap(ParallelTMMC& driver, std::size_t temperatureIndex, std::span<const double> shifts,
-                                std::span<const double> directShifts, double logZeroThreshold)
+// Returns the largest difference for every increment.
+static std::vector<double> reportWindowOverlap(ParallelTMMC& driver, std::size_t temperatureIndex,
+                                               std::span<const double> shifts, std::span<const double> directShifts,
+                                               double logZeroThreshold)
 {
-  if (driver.walkersPerTemperature() < 2uz) return;
+  std::vector<double> differences(driver.maxMacrostate - driver.minMacrostate, 0.0);
+  if (driver.walkersPerTemperature() < 2uz) return differences;
   const double temperature = driver.temperatures[temperatureIndex];
   std::print(driver.stream, "Window overlap at {} K: independent increments ln Pi(N+1) - ln Pi(N), tolerance {}\n",
              temperature, poorlyConvergedIncrementError);
@@ -7393,6 +7607,8 @@ static void reportWindowOverlap(ParallelTMMC& driver, std::size_t temperatureInd
       ++compared;
       const double difference = std::abs(x - y);
       if (difference > poorlyConvergedIncrementError) ++disagreements;
+      auto& known = differences[n - driver.minMacrostate];
+      known = std::max(known, difference);
       if (difference > largest || compared == 1uz)
       {
         largest = difference;
@@ -7420,6 +7636,7 @@ static void reportWindowOverlap(ParallelTMMC& driver, std::size_t temperatureInd
     left = std::move(right);
   }
   std::print(driver.stream, "\n");
+  return differences;
 }
 
 namespace
@@ -7629,7 +7846,8 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
     { return tmmcFugacity(windowFront, numberOfTemperatures, pressurePa, vaporRoot); };
 
     const auto [shifts, directShifts] = productionLogRatios(*this, temperatureIndex);
-    reportWindowOverlap(*this, temperatureIndex, shifts, directShifts, logZeroThreshold);
+    const auto overlapDifferences =
+        reportWindowOverlap(*this, temperatureIndex, shifts, directShifts, logZeroThreshold);
 
     std::size_t availableBlocks = numberOfBlocks;
     for (std::size_t windowIndex = 0; windowIndex < walkersPerTemperature(); ++windowIndex)
@@ -7704,7 +7922,8 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
           missing.push_back(index);
           continue;
         }
-        if (incrementBlocks[index] < availableBlocks || incrementError[index] > poorlyConvergedIncrementError)
+        if (incrementBlocks[index] < availableBlocks || incrementError[index] > poorlyConvergedIncrementError ||
+            overlapDifferences[index] > poorlyConvergedIncrementError)
         {
           poor.push_back(index);
         }
@@ -7723,12 +7942,41 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
                    "             from the isotherms.\n",
                    ranges(missing));
       }
+      // An increment that is not measured in every block can have a small error by chance.
+      NegligibleIncrements negligible;
+      if (!poor.empty() && missing.empty())
+      {
+        std::vector<double> deviations(numberOfMacrostates - 1uz, 0.0), deltas;
+        for (const auto index : poor)
+          deviations[index] =
+              std::max({incrementError[index], overlapDifferences[index], poorlyConvergedIncrementError});
+        for (std::size_t i = 0; i < reweightingNumberOfPressures; ++i)
+          deltas.push_back(logBetaFugacityToDelta(
+              fugacityOfPressure(gridPressure(reweightingPressureRange, reweightingNumberOfPressures, i))));
+        negligible =
+            negligibleIncrements(logPi, minMacrostate, deltas, deviations,
+                                 std::min(negligibleLoadingChange, targetRelativeLoadingError.value_or(1.0)));
+        std::erase_if(poor, [&](std::size_t index)
+                      { return std::ranges::binary_search(negligible.increments, minMacrostate + index); });
+      }
       if (!poor.empty())
       {
         std::print(stream,
-                   "    WARNING: poorly converged increments out of N = {}: error above {}, or not measured in\n"
-                   "             every block. The isotherms and the BET area are not reliable; run longer.\n",
+                   "    WARNING: poorly converged increments out of N = {}: error or difference between windows\n"
+                   "             above {}, or not measured in every block. The isotherms and the BET area are not\n"
+                   "             reliable; run longer.\n",
                    ranges(poor), poorlyConvergedIncrementError);
+      }
+      if (!negligible.increments.empty())
+      {
+        auto indices = negligible.increments;
+        for (auto& index : indices) index -= minMacrostate;
+        std::print(stream,
+                   "    uncertain increments without effect:   N = {}: error or difference between windows above\n"
+                   "             {}, or not measured in every block. Together they change the loading by at most\n"
+                   "             {:.2g}% (at {:.4g} Pa).\n",
+                   ranges(indices), poorlyConvergedIncrementError, 100.0 * negligible.loadingChange,
+                   gridPressure(reweightingPressureRange, reweightingNumberOfPressures, negligible.pressureIndex));
       }
       {
         std::string windows;

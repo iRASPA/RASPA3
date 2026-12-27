@@ -494,11 +494,35 @@ batch comparison and crossing checks. The usual adjustment remains available.
 A log-reference discrepancy exceeding eight can trigger an emergency
 repair before all links are covered. The affected link needs both
 directions sampled and either reliable support or at least 1,024 trial
-units per direction. A saved comparison batch or a frozen test in any
-owner vetoes the change. Fractional chains reset the affected directions
+units per direction. A saved comparison batch, a frozen test or a passed
+test in any owner vetoes the change. Fractional chains reset the affected directions
 and their trial baselines. Integer CBMC resets the local matrix because
 the two directions share row totals. Global counts are preserved.
 The diagnostic is `refinement.emergencyReferenceCycle`.
+
+The support of a link can fall below 16 again after its first batches,
+when a few large contributions arrive in the rare direction of a poor
+reference. A saved batch or a window that has passed would then lock that
+reference, and the refinement would wait for support until the end of the
+run. The driver therefore moves the reference of such a stalled link in
+spite of these locks when all of the following hold.
+
+- The refinement has waited for 40,000 cycles since it started and since
+  its last batch.
+- The link has at least 1,024 trials in both directions. At the rate so
+  far, another 40,000 cycles would not give it full support.
+- The balanced log reference differs from the current value by more than
+  2. It comes from the local or the global counts, whichever has the
+  larger support, which must be at least 4.
+- No window with this link is in a fixed-bias test. The driver waits
+  until such a test ends.
+
+All windows with the link adopt the new reference and collect local
+counts again: an integer window on all its links, with a reduced record
+of the counts on the other ones, a fractional window on this link only.
+A window that has passed keeps its bias and stays passed. The output
+reports the old and new reference, and `refinement.stalledReferenceCycle`
+gives the cycle.
 
 Once every link in a window meets the cumulative support requirements,
 the driver checks how far the provisional references are from balance.
@@ -513,7 +537,8 @@ trial counts. Only subsequent trials enter the new local averages.
 A window joining at the same barrier or still missing reliable
 measurements can inherit a shared ratio and later adjust its own
 interior links. A window that has already made its own adjustment,
-saved a batch or frozen its bias prevents changes to its links.
+saved a batch or frozen its bias prevents changes to its links, except
+to a stalled one.
 
 `refinement.inheritedReferenceCycle` records the most recent inherited
 adjustment while the window was still collecting evidence.
@@ -1518,16 +1543,18 @@ to the requested errors relative to their targets. Once precision is met,
 HybridTM shares spare slots equally among windows still failing other checks.
 Neighbours active only for exchange receive no helpers. Each helper starts
 with the target's configuration, frozen bias and a separate random stream.
-It must pass the fixed-bias crossing test. The driver discards every
-warm-up batch through the one in which the helper passes. Starting a helper
-requires at least two batches remaining.
+Its crossings count for the crossing requirement of its window, described
+below. Its samples count only after it has passed the fixed-bias crossing
+test itself: until then it can still be in the packing of the walker that it
+was copied from. The driver discards every warm-up batch through the one in
+which the helper passes. Starting a helper requires at least two batches
+remaining.
 
 Only subsequent complete batches enter the pooled TMMC estimates and visit
 histogram. Each trajectory contributes consecutive samples to equal-duration
-jackknife blocks. Per-walker files, property averages, crossing requirements
-and individual coverage checks still refer to the primary walkers. Helpers
-cannot qualify a trapped primary walker. The JSON `output.tmmc` records
-`helperAssignments`, `helperWarmupSteps` and retained `helperSteps`.
+jackknife blocks. Per-walker files, property averages and individual
+coverage checks still refer to the primary walkers. The JSON `output.tmmc`
+records `helperAssignments`, `helperWarmupSteps` and retained `helperSteps`.
 The files `tmmc/helper_statistics_w<ID>.parallel_tmmc.txt` give the
 additional chain rows and visits grouped by the target's global walker ID.
 Helpers use additional memory and CPU time within the same thread limit.
@@ -1539,20 +1566,45 @@ The thread limit, automatic production checks and primary pauses still apply.
 All walkers at that temperature resume if the upper boundary probability
 is too high or if a failed check cannot be traced to specific increments.
 This includes a BET fit that needs a confirmation batch but has no
-dominant error contribution.
+dominant error contribution. It also includes a chain with a missing
+increment, for which no BET area exists. If an increment is missing at two
+successive checks, only the windows that contain it or fail another check
+continue, and spare slots go to the windows with the missing increment.
 
 The following checks must pass together.
 
-- Each walker completes four production crossings and measures every
-  increment in its window in both directions.
+- Each window is crossed four times in production, and its walker measures
+  every increment in both directions. The crossings of the helpers count, as
+  in the test during equilibration, if at least two walkers have crossed or
+  the walker of the window has made all four itself. One walker can need
+  longer than the whole run in a dense window.
 - Shared increments across walkers agree to within 0.5 natural log units.
   A mixed run also checks both paths per walker and in the pooled data,
   with the counting-noise screen below.
 - The pooled distribution is connected in the full sample and every
   leave-one-block-out estimate. The jackknife error of each increment is at
   most 0.5 natural log units.
+- Exceptions to these two limits are increments that cannot change the
+  requested results, see below.
 - All enabled precision targets pass. At every requested pressure, the
   probability at the upper molecule count must be at most 0.0001.
+
+Increments close to the ceiling are the slowest to sample in a dense
+framework, and those above the loading at the highest pressure hardly
+affect any result. An increment from \f$N\f$ to \f$N+1\f$ that is off by
+\f$d\f$ multiplies \f$\Pi\f$ at every higher \f$N\f$ by \f$e^d\f$. For each
+increment above a limit the driver takes its error or the difference
+between walkers, whichever is larger, and computes the change of the
+loading at every pressure in the least favourable direction. It accepts
+such increments as long as their changes add up to at most 1% of the
+loading at each pressure, or to the loading target if that is stricter,
+and to at most the BET target for the BET area. The other increments keep
+their windows running. In each production check, `uncertainIncrements`
+lists these, `negligibleIncrements` the accepted ones, and
+`negligibleLoadingChange` and `negligibleBETAreaChange` give the combined
+relative changes. `walkersWithoutCrossings` lists the windows that still
+need crossings. The final report warns about poorly converged increments
+only if they matter, and otherwise gives their effect on the loading.
 
 Raw pathway differences remain in `pathways`. A mixed-path difference
 can block production when both direct rows have at least 64 trials, both
@@ -1577,7 +1629,9 @@ ceiling and a new equilibration. Convergence remains false.
 Check `output.tmmc.productionConverged` before using an automatic result.
 A run that reaches the cap with failed checks writes diagnostics and sets
 this flag to false. `productionChecks` gives the last checks per temperature
-and `productionTravel` gives cycles and crossings per walker. In each check,
+and `productionTravel` gives cycles and crossings per walker, with the
+crossings of its helpers as `helperCrossings` and the number of helpers that
+crossed as `helpersThatCrossed`. In each check,
 `maxRelativeLoadingErrorPressurePa` gives the pressure of the largest
 relative loading error. `loadingErrorIncrements` lists the lower molecule
 counts of the increments selected across all failing pressures.

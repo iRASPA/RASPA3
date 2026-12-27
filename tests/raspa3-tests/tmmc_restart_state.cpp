@@ -3579,6 +3579,155 @@ TEST(TMMC_HYBRID, held_overlap_vetoes_recalibration_but_allows_other_links_to_ch
   EXPECT_FALSE(driver.windowTravelTests[1].localReferencesAdjusted);
 }
 
+namespace
+{
+// Two windows share the links 5->6 and 6->7. The first one has passed, the second one has saved a comparison batch.
+// Both lock the reference of 5->6, which is ten log units from balance.
+std::unique_ptr<ParallelTMMC> makeStalledReference(Move::Types swap)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 2;
+  p.automaticWindows = p.automaticEquilibration = p.localFugacityRefinement = true;
+  p.numberOfEquilibrationCycles = 1000000;
+  auto driver = std::make_unique<ParallelTMMC>(makeSystem(swap), std::vector<double>{300.0}, p);
+  driver->simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+  driver->windowTravelTests.resize(2);
+  driver->walkerJsons.resize(2);
+  driver->systems[0].tmmc.maxMacrostate = 7;
+  driver->systems[1].tmmc.minMacrostate = 5;
+  for (auto& walker : driver->systems)
+  {
+    auto& m = walker.tmmc;
+    m.initialize();
+    std::ranges::fill(m.cmatrix, double3(1000, 1000, 1000));
+    if (m.lambdaChain()) m.lambdaAttempts.assign(m.cmatrix.size(), double3(1500, 0, 1500));
+  }
+  driver->updateSharedBias(100);
+  for (std::size_t i = 0; i < 2; ++i)
+  {
+    auto& m = driver->systems[i].tmmc;
+    auto& test = driver->windowTravelTests[i];
+    const auto link = 5uz * m.lambdaBinCount() - m.minMacrostate * m.lambdaBinCount();
+    // (the start of the refinement has cleared the global counts)
+    std::ranges::fill(m.cmatrix, double3(1000, 1000, 1000));
+    std::ranges::fill(m.localCMatrix, double3(1000, 1000, 1000));
+    if (m.lambdaChain()) m.lambdaAttempts.assign(m.cmatrix.size(), double3(3000, 0, 3000));
+    test.maxUp.assign(m.cmatrix.size(), 1.0);
+    test.maxDown.assign(m.cmatrix.size(), 1.0);
+    test.squares.clear();
+    m.localFugacityRatio[link + 1uz] = std::exp(10.0);
+    // Two large contributions carry the reverse direction.
+    m.localCMatrix[link + 1uz] = double3(2, 1998, 1000);
+    test.localMaxUp.assign(m.cmatrix.size(), 1.0);
+    test.localMaxDown.assign(m.cmatrix.size(), 1.0);
+    test.localSquares.clear();
+    test.localReferencesAdjusted = true;
+    test.batchCycle = 5100;
+  }
+  driver->windowTravelTests[0].biasHeld = driver->windowTravelTests[0].passed = true;
+  auto& waiting = driver->windowTravelTests[1];
+  const auto links = driver->systems[1].tmmc.bias.size() - 1uz;
+  waiting.batchCounts.assign(6uz * links, 100.0);
+  waiting.batchTotals.assign(6uz * links, 0.0);
+  waiting.batchDuration = 5000;
+  waiting.batchMembers = {0, 100, 1, 100};
+  return driver;
+}
+}  // namespace
+
+// The support of a link can fall below its limit after the first batch, when a few large contributions arrive. A window
+// that had passed and the saved batch locked the reference, and the refinement waited until the end of the run.
+TEST(TMMC_HYBRID, a_stalled_link_gets_a_balanced_reference_although_its_windows_lock_it)
+{
+  for (const auto swap : {Move::Types::SwapCBMC, Move::Types::SwapCBCFCMC})
+  {
+    SCOPED_TRACE(swap == Move::Types::SwapCBMC ? "integer" : "fractional");
+    auto d = makeStalledReference(swap);
+    auto& a = d->systems[0].tmmc;
+    auto& b = d->systems[1].tmmc;
+    const auto bins = a.lambdaBinCount();
+    const bool integer = !a.lambdaChain();
+    const auto bias = a.bias;
+    d->updateSharedBias(45000);  // The batch is open for less than 40,000 cycles.
+    ASSERT_NEAR(std::log(a.localFugacityRatio[5uz * bins + 1uz]), 10.0, 1.e-12);
+    ASSERT_EQ(a.localCMatrix[1].x, 1000.0);
+
+    d->updateSharedBias(45100);
+    // The global counts of this link are balanced at a reference of one.
+    EXPECT_NEAR(std::log(a.localFugacityRatio[5uz * bins + 1uz]), 0.0, 1.e-12);
+    EXPECT_EQ(b.localFugacityRatio[1], a.localFugacityRatio[5uz * bins + 1uz]);
+    EXPECT_EQ(a.localCMatrix[5uz * bins].z, 0.0);
+    EXPECT_EQ(b.localCMatrix[1].x, 0.0);
+    // The directions of an integer row share their trials, those of a fractional row do not.
+    EXPECT_EQ(a.localCMatrix[1].x, integer ? 0.0 : 1000.0);
+    EXPECT_EQ(b.localCMatrix[5].z, integer ? 0.0 : 1000.0);
+    // The global counts, and the result of the window that has passed, remain.
+    EXPECT_EQ(a.cmatrix[1].x, 1000.0);
+    EXPECT_TRUE(d->windowTravelTests[0].passed && d->windowTravelTests[0].biasHeld);
+    EXPECT_EQ(a.bias, bias);
+    const auto& waiting = d->windowTravelTests[1];
+    EXPECT_TRUE(waiting.refining && !waiting.biasHeld);
+    EXPECT_TRUE(waiting.batchCounts.empty() && waiting.batchTotals.empty());
+    EXPECT_EQ(waiting.refinementStart, 45100uz);
+    for (const auto& json : d->walkerJsons) EXPECT_EQ(json["refinement"]["stalledReferenceCycle"], 45100);
+    // Integer links that lost their counts with the stalled one keep a record. The stalled one does not.
+    const auto& retained = d->retainedLinks.front();
+    EXPECT_EQ(retained[5uz * bins].counts, PooledLink{});
+    EXPECT_NEAR(retained[8uz * bins].counts.support(), integer ? 8.0 : 0.0, 1.e-10);
+
+    ParallelTMMC restored(makeSystem(swap), {300.0}, {});
+    roundTrip(*d, restored, "parallel_tmmc_stalled_reference");
+    EXPECT_EQ(d->windowTravelTests, restored.windowTravelTests);
+    // New counts at the new reference qualify the window.
+    for (std::size_t cycle = 50100; cycle <= 60100 && !restored.windowTravelTests[1].biasHeld; cycle += 5000)
+    {
+      for (auto& walker : restored.systems)
+      {
+        auto& m = walker.tmmc;
+        for (auto& row : m.cmatrix) row += double3(100, 100, 100);
+        for (auto& row : m.localCMatrix) row += double3(100, 100, 100);
+        for (auto& row : m.lambdaAttempts) row += double3(150, 0, 150);
+      }
+      restored.updateSharedBias(cycle);
+    }
+    EXPECT_TRUE(restored.windowTravelTests[1].biasHeld);
+  }
+}
+
+TEST(TMMC_HYBRID, a_reference_stays_if_its_link_progresses_or_is_balanced_or_tested)
+{
+  enum class Case { Progress, Balanced, Tested, Few };
+  for (const auto c : {Case::Progress, Case::Balanced, Case::Tested, Case::Few})
+  {
+    SCOPED_TRACE(static_cast<int>(c));
+    auto d = makeStalledReference(Move::Types::SwapCBMC);
+    for (auto& walker : d->systems)
+    {
+      auto& m = walker.tmmc;
+      const auto j = 5uz - m.minMacrostate;
+      // Twelve units of support in 45,000 cycles: another 40,000 cycles are enough.
+      if (c == Case::Progress) m.localCMatrix[j + 1uz] = double3(6, 1994, 1000);
+      if (c == Case::Balanced) m.localFugacityRatio[j + 1uz] = std::exp(1.5);
+      if (c == Case::Few)
+      {
+        std::ranges::fill(m.localCMatrix, double3(100, 100, 100));
+        m.localCMatrix[j + 1uz] = double3(1, 299, 100);
+      }
+    }
+    if (c == Case::Tested) d->windowTravelTests[0].passed = false;
+    const auto before = d->systems[1].tmmc.localFugacityRatio;
+    const auto counts = d->systems[0].tmmc.localCMatrix;
+    d->updateSharedBias(45100);
+    EXPECT_EQ(d->systems[1].tmmc.localFugacityRatio, before);
+    EXPECT_EQ(d->systems[0].tmmc.localCMatrix, counts);
+    EXPECT_FALSE(d->walkerJsons[1]["refinement"].contains("stalledReferenceCycle"));
+    if (c != Case::Tested) continue;
+    d->windowTravelTests[0].passed = true;  // It ends, and then the reference moves.
+    d->updateSharedBias(45200);
+    EXPECT_NEAR(std::log(d->systems[1].tmmc.localFugacityRatio[1]), 0.0, 1.e-12);
+  }
+}
+
 TEST(TMMC_HYBRID, uncovered_endpoints_receive_bounded_corrections_before_the_first_batch)
 {
   ParallelTMMCParameters p;

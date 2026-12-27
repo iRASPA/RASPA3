@@ -2696,6 +2696,68 @@ TEST(PARALLEL_TMMC_BET, precise_first_fit_keeps_sampling_until_confirmed_across_
   EXPECT_EQ(history.back()["betConsecutivePasses"], 0);
 }
 
+// Without one of its increments the chain gives no BET area, and the BET target alone would keep all windows running.
+// The finished ones would then occupy the threads for helpers of the window that misses the increment.
+TEST(PARALLEL_TMMC_BET, a_lasting_gap_does_not_keep_the_finished_windows_running)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  auto input = betStoppingInput();
+  input["NumberOfWindows"] = 3;
+  input["NumberOfThreads"] = 3;
+  TemporaryInput file(input, "lasting_gap", workspace.path());
+  InputReader reader(file.path().filename().string());
+  ParallelTMMC driver(reader);
+  driver.setup();
+  ASSERT_EQ(driver.systems.size(), 3uz);
+  driver.productionTravel.resize(3);
+  for (auto& travel : driver.productionTravel) travel.crossings = driver.requiredWindowCrossings;
+  for (const auto& system : driver.systems) driver.productionStartCollectionMatrices.push_back(system.tmmc.cmatrix);
+  auto batch = [&](bool gap)
+  {
+    for (std::size_t id = 0; id < 3; ++id)
+    {
+      auto& m = driver.systems[id].tmmc;
+      for (std::size_t b = 0; b < driver.numberOfBlocks; ++b)
+      {
+        for (std::size_t i = 0; i < m.cmatrix.size(); ++i)
+        {
+          const auto n = m.minMacrostate + i;
+          m.cmatrix[i] += n ? double3(1, 198, gap && n == 31 ? 0.0 : 1.0) : double3(0, 100, 100);
+        }
+        driver.blockCollectionMatrices[id].push_back(m.cmatrix);
+      }
+    }
+  };
+  const std::vector<std::size_t> all{1, 1, 1}, last{0, 0, 1};
+  std::vector<double> priority(3);
+  batch(true);
+  EXPECT_FALSE(driver.checkProduction(10000, priority));
+  const auto& check = driver.outputJson["output"]["tmmc"]["productionChecks"][0];
+  ASSERT_EQ(check.at("unsupportedIncrements"), std::vector<std::size_t>{31}) << check.dump();
+  // It can close in the next batch. Do not interrupt the others for that.
+  EXPECT_EQ(driver.activeWalkers, all);
+  for (std::size_t k = 2; k <= 3; ++k)
+  {
+    batch(true);
+    EXPECT_FALSE(driver.checkProduction(10000 * k, priority));
+    EXPECT_EQ(driver.activeWalkers, last);
+    EXPECT_GT(priority[2], 0.0);
+  }
+  driver.scheduleHelpers(30000, true, priority);
+  ASSERT_EQ(driver.helpers.size(), 2uz);
+  for (const auto& helper : driver.helpers) EXPECT_EQ(helper.target, 2uz);
+
+  // With the increment there is a BET area again, which needs its usual confirmation by all windows.
+  for (int i = 0; i < 3; ++i) batch(false);
+  EXPECT_FALSE(driver.checkProduction(60000, priority));
+  EXPECT_TRUE(check.at("unsupportedIncrements").empty());
+  EXPECT_EQ(check.at("betConsecutivePasses"), 1) << check.dump();
+  EXPECT_EQ(driver.activeWalkers, all);
+  batch(false);
+  EXPECT_TRUE(driver.checkProduction(70000, priority)) << check.dump();
+}
+
 // Changing just C changes the dilute loading but leaves the fitted monolayer
 // capacity unchanged. The two precision criteria should disagree.
 TEST(PARALLEL_TMMC_BET, combined_targets_keep_sampling_for_dilute_loading)

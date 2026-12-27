@@ -1537,6 +1537,274 @@ TEST(TMMC_HYBRID, production_helpers_pool_local_rows_without_qualifying_a_slow_p
   EXPECT_NEAR(point.at("differenceError").get<double>(), primary.moleculesPerCellError, 1.e-12);
 }
 
+// Near the ceiling a dense window samples slowest, and the poorly known increments there can be irrelevant at every
+// requested pressure. They block production only if their errors together change the loading by more than 1%.
+TEST(PARALLEL_TMMC_CONVERGED_BIAS, only_increments_that_can_change_the_isotherm_block_production)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_negligible_increments"));
+  auto parameters = makeParameters();
+  parameters.automaticProduction = parameters.automaticWindows = true;
+  parameters.numberOfBlocks = 5;
+  parameters.reweightingNumberOfPressures = 7;
+  auto system = makeSwappingSystem();
+  system.components.front().fugacityCoefficient = 1.0;
+  system.components.front().fugacityCoefficientGiven = true;
+  ParallelTMMC simulation(std::move(system), {300.0}, parameters);
+  simulation.setup();
+  simulation.productionTravel.resize(2);
+  const auto& left = simulation.systems[0].tmmc;
+  const auto& right = simulation.systems[1].tmmc;
+  ASSERT_GT(left.maxMacrostate, right.minMacrostate);
+  ASSERT_LE(left.maxMacrostate, 6uz);
+  for (std::size_t id = 0; id < 2; ++id)
+  {
+    simulation.productionTravel[id].crossings = parameters.requiredWindowCrossings;
+    auto& m = simulation.systems[id].tmmc;
+    simulation.productionStartCollectionMatrices.push_back(m.cmatrix);
+    for (std::size_t b = 0; b < parameters.numberOfBlocks; ++b)
+    {
+      for (auto& row : m.cmatrix) row += double3(100, 800, 100);
+      if (id == 1)
+      {
+        // The windows disagree on the first shared increment, by the same amount in every block.
+        m.cmatrix.front() += double3(0, -100, 100);
+        // Two increments near the ceiling have most of their insertions in one block.
+        for (auto n : {6uz, 7uz})
+          m.cmatrix[n - m.minMacrostate] += double3(0, 90, b == 2 ? 200.0 + 40.0 * static_cast<double>(n) : -90.0);
+      }
+      simulation.blockCollectionMatrices[id].push_back(m.cmatrix);
+    }
+  }
+
+  const auto logPi = simulation.pooledLogPi(0, std::nullopt, false);
+  std::map<std::size_t, double> deviations{{right.minMacrostate, std::log(2.0)}};
+  for (auto n : {6uz, 7uz})
+  {
+    std::vector<double> values;
+    for (std::size_t b = 0; b < parameters.numberOfBlocks; ++b)
+    {
+      const auto jack = simulation.pooledLogPi(0, b, true);
+      values.push_back(jack[n + 1uz] - jack[n]);
+    }
+    deviations[n] = jackknifeErrorEstimate(values, logPi[n + 1uz] - logPi[n], parameters.numberOfBlocks);
+    ASSERT_GT(deviations[n], 0.5);
+  }
+  // Change the loading directly: shift ln Pi at every higher N.
+  auto loading = [&](std::vector<double> weights, double pressure)
+  {
+    double sum = 0.0, moment = 0.0;
+    for (std::size_t n = 0; n < weights.size(); ++n)
+    {
+      const double w = std::exp(weights[n] + static_cast<double>(n) * std::log(pressure / 1.0e6));
+      sum += w;
+      moment += static_cast<double>(n) * w;
+    }
+    return moment / sum;
+  };
+  auto largestChange = [&](const std::vector<std::size_t>& increments)
+  {
+    double largest = 0.0;
+    const auto [low, high] = simulation.reweightingPressureRange;
+    for (std::size_t i = 0; i < parameters.reweightingNumberOfPressures; ++i)
+    {
+      const double pressure = low * std::pow(high / low, static_cast<double>(i) / 6.0);
+      double total = 0.0;
+      for (auto n : increments)
+      {
+        double change = 0.0;
+        for (double sign : {-1.0, 1.0})
+        {
+          auto shifted = logPi;
+          for (auto k = n + 1uz; k < shifted.size(); ++k) shifted[k] += sign * deviations.at(n);
+          change = std::max(change, std::abs(loading(shifted, pressure) / loading(logPi, pressure) - 1.0));
+        }
+        total += change;
+      }
+      largest = std::max(largest, total);
+    }
+    return largest;
+  };
+
+  std::size_t cycles = 0;
+  std::set<std::size_t> counts;
+  for (double pressure = 2.0e4; pressure < 1.2e6; pressure *= 1.3)
+  {
+    SCOPED_TRACE(pressure);
+    simulation.reweightingPressureRange = {1.0e3, pressure};
+    const bool converged = simulation.checkProduction(cycles += 10000);
+    const auto& check = simulation.outputJson["output"]["tmmc"]["productionChecks"][0];
+    const auto uncertain = check.at("uncertainIncrements").get<std::vector<std::size_t>>();
+    const auto negligible = check.at("negligibleIncrements").get<std::vector<std::size_t>>();
+    counts.insert(uncertain.size());
+    ASSERT_EQ(uncertain.size() + negligible.size(), deviations.size());
+    const double change = largestChange(negligible);
+    EXPECT_LE(change, 0.01);
+    EXPECT_NEAR(check.at("negligibleLoadingChange").get<double>(), change, 1.0e-10);
+    for (auto n : uncertain)
+    {
+      auto more = negligible;
+      more.push_back(n);
+      EXPECT_GT(largestChange(more), 0.01);
+    }
+    if (pressure < 3.0e4)
+    {
+      // Nothing that matters is uncertain.
+      EXPECT_TRUE(uncertain.empty());
+      EXPECT_TRUE(converged);
+    }
+    if (!uncertain.empty())
+    {
+      EXPECT_FALSE(converged);
+      EXPECT_TRUE(simulation.activeWalkers[1]);
+    }
+  }
+  EXPECT_TRUE(counts.contains(0uz));
+  EXPECT_TRUE(counts.contains(deviations.size()));
+
+  // A stricter loading target leaves less room.
+  simulation.reweightingPressureRange = {1.0e3, 1.2e5};
+  simulation.checkProduction(cycles += 10000);
+  const auto& check = simulation.outputJson["output"]["tmmc"]["productionChecks"][0];
+  const auto before = check.at("negligibleIncrements").size();
+  simulation.targetRelativeLoadingError = 1.0e-7;
+  simulation.checkProduction(cycles += 10000);
+  EXPECT_LT(check.at("negligibleIncrements").size(), before);
+  EXPECT_LE(check.at("negligibleLoadingChange").get<double>(), 1.0e-7);
+
+  // The final report has to say the same: no warning about the isotherm for an increment without effect.
+  simulation.targetRelativeLoadingError.reset();
+  auto report = [&](double pressure)
+  {
+    simulation.reweightingPressureRange = {1.0e3, pressure};
+    simulation.performTransitionMatrixAnalysis();
+    simulation.stream.flush();
+    auto text = combinedOutput();
+    return text.substr(text.rfind("Collection-matrix support"));
+  };
+  const auto low = report(2.0e4);
+  EXPECT_FALSE(low.contains("WARNING: poorly converged")) << low;
+  EXPECT_TRUE(low.contains(std::format("without effect:   N = {}, 6--7:", right.minMacrostate))) << low;
+  const auto high = report(1.0e6);
+  EXPECT_TRUE(high.contains(std::format("poorly converged increments out of N = {}, 6--7:", right.minMacrostate)))
+      << high;
+  EXPECT_FALSE(high.contains("without effect")) << high;
+}
+
+// Equilibration qualifies a slow window with the crossings of all test walkers together. Production has to accept the
+// same: one walker can need longer than the whole run for four crossings.
+TEST(TMMC_HYBRID, production_counts_the_crossings_of_helpers)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_shared_production_crossings"));
+  auto p = makeParameters();
+  p.automaticWindows = p.automaticEquilibration = p.automaticProduction = true;
+  p.hybridTM = p.localFugacity = p.adaptiveWalkers = true;
+  p.numberOfBlocks = 3;
+  p.numberOfThreads = 4;
+  p.minimumWalkersPerWindow = 2;
+  p.numberOfEquilibrationCycles = 1000000;
+  p.reweightingPressureRange = {10.0, 100.0};
+  auto system = makeSwappingSystem();
+  system.tmmc.maxMacrostate = 20;
+  auto& moves = system.components.front().mc_moves_probabilities;
+  moves.setProbability(Move::Types::Swap, 0.0);
+  moves.setProbability(Move::Types::SwapCBMC, 1.0);
+  ParallelTMMC driver(std::move(system), {300.0}, p);
+  driver.setup();
+  const auto walkers = driver.systems.size();
+  ASSERT_GE(walkers, 4uz);
+  driver.simulationStage = ParallelTMMC::SimulationStage::Production;
+  driver.productionTravel.resize(walkers);
+  driver.activeWalkers.assign(walkers, 0uz);
+  driver.activeWalkers[0] = 1;
+  for (std::size_t id = 0; id < walkers; ++id)
+  {
+    driver.productionTravel[id].biasHeld = true;
+    driver.productionTravel[id].crossings = id ? p.requiredWindowCrossings : 0uz;
+    auto& m = driver.systems[id].tmmc;
+    m.fixWangLandauBias();
+    driver.productionStartCollectionMatrices.push_back(m.cmatrix);
+    m.localCMatrix.resize(m.cmatrix.size());
+    m.localFugacityRatio.assign(m.cmatrix.size() + 1uz, 1.0);
+    for (std::size_t b = 0; b < p.numberOfBlocks; ++b)
+    {
+      for (auto& row : m.cmatrix) row += double3(100, 800, 100);
+      m.localCMatrix = m.cmatrix;
+      driver.blockCollectionMatrices[id].push_back(driver.productionCollectionMatrix(id));
+    }
+  }
+  std::vector<double> priority(walkers);
+  EXPECT_FALSE(driver.checkProduction(10000, priority));
+  const auto& check = driver.outputJson["output"]["tmmc"]["productionChecks"][0];
+  EXPECT_EQ(check.at("walkersWithoutCrossings"), (std::vector<std::size_t>{0}));
+  driver.scheduleHelpers(10000, true, priority);
+  ASSERT_GE(driver.helpers.size(), 3uz);
+  while (driver.helpers.size() > 3uz) driver.helpers.pop_back();
+  for (const auto& helper : driver.helpers) ASSERT_EQ(helper.target, 0uz);
+
+  // Three crossings by one helper, then a fourth by another. The third helper has none.
+  auto batch = [&]
+  {
+    for (std::size_t b = 0; b < p.numberOfBlocks; ++b)
+    {
+      for (auto& helper : driver.helpers)
+      {
+        auto& m = helper.system.tmmc;
+        std::ranges::fill(m.cmatrix, double3(100, 800, 100));
+        m.localCMatrix = m.cmatrix;
+        m.numberOfSteps = 1000uz * m.cmatrix.size();
+      }
+      driver.collectHelpers(b);
+    }
+  };
+  driver.helpers[0].travel.crossings = 3;
+  batch();
+  EXPECT_FALSE(driver.windowTravelInProduction(0).travelled(p.requiredWindowCrossings));
+  EXPECT_FALSE(driver.checkProduction(20000, priority));
+  driver.helpers[1].travel.crossings = 1;
+  batch();
+  auto travel = driver.windowTravelInProduction(0);
+  EXPECT_EQ(travel.crossings, 4uz);
+  EXPECT_EQ(travel.helperWalkers, 2uz);
+  EXPECT_TRUE(driver.checkProduction(30000, priority));
+  EXPECT_TRUE(check.at("walkersWithoutCrossings").empty());
+  EXPECT_EQ(driver.productionTravel[0].crossings, 0uz);
+  // Their samples still wait for a test of their own.
+  for (const auto& helper : driver.helpers) EXPECT_FALSE(helper.travel.passed);
+  EXPECT_TRUE(driver.helperBlocks.empty());
+  // A walker that does not reach all of its window blocks production, whatever the helpers do.
+  for (auto& snapshot : driver.blockCollectionMatrices[0]) snapshot.front().z = 0.0;
+  auto& primary = driver.systems[0].tmmc;
+  primary.cmatrix.front().z = primary.localCMatrix.front().z = 0.0;
+  EXPECT_FALSE(driver.checkProduction(40000, priority));
+  EXPECT_TRUE(driver.activeWalkers[0]);
+
+  // The crossings stay when helpers stop, whether or not they had passed.
+  driver.helpers[0].travel.crossings = 4;
+  batch();
+  EXPECT_TRUE(driver.helpers[0].travel.passed);
+  EXPECT_EQ(driver.windowTravelInProduction(0).crossings, 5uz);
+  driver.scheduleHelpers(40000, true, std::vector<double>(walkers, 0.0));
+  EXPECT_TRUE(driver.helpers.empty());
+  EXPECT_EQ(driver.windowTravelInProduction(0).crossings, 5uz);
+  std::ranges::fill(priority, 0.0);
+  priority[0] = 1.0;
+  driver.activeWalkers.assign(walkers, 0uz);
+  driver.activeWalkers[0] = 1;
+  driver.scheduleHelpers(50000, true, priority);
+  ASSERT_FALSE(driver.helpers.empty());
+  driver.helpers.front().travel.crossings = 2;
+  EXPECT_EQ(driver.windowTravelInProduction(0).crossings, 7uz);
+  driver.scheduleHelpers(60000, true, std::vector<double>(walkers, 0.0));
+  EXPECT_TRUE(driver.helpers.empty());
+  travel = driver.windowTravelInProduction(0);
+  EXPECT_EQ(travel.crossings, 7uz);
+  EXPECT_EQ(travel.helperWalkers, 3uz);
+  // The log is part of a restart file.
+  const auto log = driver.outputJson;
+  driver.outputJson = nlohmann::json::parse(log.dump());
+  EXPECT_EQ(driver.windowTravelInProduction(0), travel);
+}
+
 TEST(TMMC_LOCAL_FUGACITY, primary_support_and_overlap_follow_corrected_local_links)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_primary_references"));

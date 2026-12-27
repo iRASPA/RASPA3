@@ -548,6 +548,8 @@ export struct ParallelTMMC
   void scheduleHelpers(std::size_t completedCycles, bool canStart, std::span<const double> priority);
   void collectHelpers(std::size_t block);
   void performHelperCycle(ProductionHelper& helper, std::size_t block);
+  /// The crossings of a window in production by its own walker and its helpers, which may have stopped.
+  WindowTravelTest windowTravelInProduction(std::size_t walkerId) const;
   /// Split failing windows using the configurations already in their parent.
   void refineWindows(std::size_t completedCycles);
   void scaleWalkerCount();
