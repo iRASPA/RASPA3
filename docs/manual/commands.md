@@ -2341,7 +2341,7 @@ reported separately at the end of the simulation.
     (the cell-matrix mass of `NPTPR` is $W/3$), and the barostat chain masses
     are $k_B T\,\tau_b^2$. The integrator is the measure-preserving scheme of
     Tuckerman et al., J. Phys. A 39, 5629 (2006); the reported conserved
-    quantity includes $W\dot\epsilon^2/2 + PV$ and the two chain energies.
+    quantity includes \f$W\dot\epsilon^2/2 + PV\f$ and the two chain energies.
 
 ### Box/Framework options <a name="boxframework-options"></a>
 
