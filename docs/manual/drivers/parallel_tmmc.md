@@ -1087,10 +1087,12 @@ states, until its tail is negligible. Full pores do not. In CHA
 \f$f^*/f_0\f$ is 0.02 for the step from 323 to 324 atoms and more than
 \f$10^8\f$ for the next one. That single overfilled state would still be
 hard to sample, because its molecules hardly rearrange. HybridTM closes the
-range at the last loading before such a jump if all of these hold.
+range at the lowest loading for which all of these hold.
 
-- The next loading has less than \f$10^{-6}\f$ of the probability of the last
-  one at \f$P_0\f$, and every measured step beyond it also goes down.
+- Every higher loading has less than \f$10^{-6}\f$ of the probability of the
+  most probable loading at \f$P_0\f$.
+- One of those steps alone lowers the probability by that factor, and every
+  measured step beyond the last retained loading goes down.
 - No scout visited a higher loading.
 - The dense scout agrees with the saturation scout.
 - A second check with new attempts confirms the ratio.
@@ -1102,6 +1104,13 @@ insertion over that of the deletion, and a molecule too many is not harder to
 remove than the last one that fits. The bound counts only if the same number
 of attempts with the acceptance of the previous insertion would have given
 ample counts.
+
+The first measured steps between overfilled loadings are much too small,
+because the molecules still have to rearrange. The range can then close a few
+loadings too high. The steps keep growing while the last windows are sampled,
+so the checks continue, now without the need for a single steep step. The
+range closes again at a lower loading if that removes a window that has not
+passed its crossing test yet.
 
 The last loading of a closed range can be the most probable one, so its
 probability no longer counts as an excess at the wall. With integer CBMC,

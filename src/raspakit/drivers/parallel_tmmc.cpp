@@ -4508,6 +4508,11 @@ static std::optional<NitrogenBETScoutPoint> runDenseCeilingScout(ParallelTMMC& d
 // The ratio of two loadings is the acceptance of the insertion over that of the deletion, and a molecule too many is
 // not harder to remove than the last one that fits. A walker that starts from the densest configuration must agree with
 // the scouts, and two checks with new attempts must confirm the ratio.
+// The first measured steps between overfilled loadings are much too small, because the molecules still have to
+// rearrange. The first steep one can then be a few loadings too high: 329 instead of 324 for CHA. It only shows that
+// the pores are full. The range closes at the lowest loading beyond which every probability is negligible compared to
+// the most probable loading. The steps keep growing while the last windows are sampled, so a closed range is checked
+// again.
 static bool closeCeiling(ParallelTMMC& driver, std::span<const PooledLink> links, std::size_t bins, std::size_t anchor,
                          double delta, std::size_t completedCycles)
 {
@@ -4517,8 +4522,18 @@ static bool closeCeiling(ParallelTMMC& driver, std::span<const PooledLink> links
   auto& stats = driver.outputJson["output"]["tmmc"];
   const auto increments = ceilingLogIncrements(links, bins);
   const auto upper = increments.size();
+  const bool closed = closedCeiling(driver);
   auto connected = [&](std::size_t n) { return increments[n] > -1e299; };
-  for (std::size_t n = anchor; n < upper; ++n)
+  // The loading to close at, with the probability of the next one at f0 relative to the most probable loading.
+  struct Candidate
+  {
+    std::size_t loading;
+    double relative, trials, expected;
+  };
+  std::optional<Candidate> candidate;
+  bool steep = false;
+  double relative = 1.0;
+  for (std::size_t n = anchor; n < upper && !steep; ++n)
   {
     // The step to the next loading at f0, measured or bounded by the attempts.
     const auto step = links.subspan(n * bins, bins);
@@ -4538,46 +4553,66 @@ static bool closeCeiling(ParallelTMMC& driver, std::span<const PooledLink> links
       expected = trials * last.up / last.forwardTotal;
       ratio = step.front().up / trials * std::exp(delta) / (reverse.down / reverse.reverseTotal);
     }
-    if (ratio > negligible || n == anchor)
-    {
-      if (!connected(n)) return false;
-      continue;
-    }
-    // Keep every loading that a scout visited, and any denser state behind a barrier.
-    if (n < scout.peakOccupancy || n < driver.numberOfWindows + 2uz || expected < reliableMass) return false;
-    const auto last = bins > 1uz ? ceilingSupport(links.first(n * bins), bins) : links[n - 1uz].support();
-    if (last < reliableMass) return false;
-    for (auto m = n + 1uz; m < upper && connected(m); ++m)
-      if (increments[m] + delta >= 0.0) return false;
-    if (!driver.denseScoutDone && !runDenseCeilingScout(driver, completedCycles)) return false;
-    if (!stats.contains("denseCeilingScout") || !stats["denseCeilingScout"].value("agreement", false)) return false;
-
-    auto& checks = stats["closedCeilingChecks"];
-    const bool confirmed = !checks.empty() && checks.back().at("proposal") == n &&
-                           checks.back().at("maximum") == upper && trials > checks.back().at("trials").get<double>();
-    checks.push_back({{"cycle", completedCycles}, {"maximum", upper}, {"proposal", n}, {"trials", trials},
-                      {"measured", connected(n)}, {"expectedCounts", expected}, {"nextLoadingRatio", ratio},
-                      {"confirmed", confirmed}});
-    if (!confirmed) return false;
-    driver.ceilingFloor = std::min(driver.ceilingFloor, n);
-    driver.resizeCeiling(n, completedCycles);
-    if (driver.maxMacrostate != n) return false;
-    stats["closedCeiling"] = checks.back();
-    stats["closedCeiling"]["maximum"] = n;
-    std::print(driver.stream,
-               "Equilibration cycle {}: closed the range at {} molecules, the next loading has a relative probability "
-               "of {:.1g} at P0\n", completedCycles, n, ratio);
-    return true;
+    // A step up can lead to a second peak. Compare with the highest of all loadings so far.
+    relative = connected(n) ? std::min(1.0, relative * std::exp(std::min(700.0, increments[n] + delta)))
+                            : relative * ratio;
+    if (relative > negligible || n == anchor)
+      candidate.reset();
+    else if (!candidate)
+      candidate = {n, relative, trials, expected};
+    // Without a steep step the tail is that of a soft distribution, which has its own limits.
+    steep = candidate && (ratio <= negligible || closed);
+    if (!steep && !connected(n)) return false;
   }
-  return false;
+  if (!steep) return false;
+  const auto n = candidate->loading;
+  // A closed range only shrinks if that removes a window that still has to pass.
+  if (closed &&
+      std::ranges::none_of(std::views::iota(0uz, std::min(driver.systems.size(), driver.windowTravelTests.size())),
+                           [&](std::size_t id)
+                           {
+                             return driver.systems[id].tmmc.maxMacrostate > n && !driver.windowTravelTests[id].passed;
+                           }))
+    return false;
+  // Keep every loading that a scout visited, and any denser state behind a barrier.
+  if (n < scout.peakOccupancy || n < driver.numberOfWindows + 2uz || candidate->expected < reliableMass) return false;
+  const auto last = bins > 1uz ? ceilingSupport(links.first(n * bins), bins) : links[n - 1uz].support();
+  if (last < reliableMass) return false;
+  for (auto m = n + 1uz; m < upper && connected(m); ++m)
+    if (increments[m] + delta >= 0.0) return false;
+  if (!driver.denseScoutDone && !runDenseCeilingScout(driver, completedCycles)) return false;
+  if (!stats.contains("denseCeilingScout") || !stats["denseCeilingScout"].value("agreement", false)) return false;
+
+  auto& checks = stats["closedCeilingChecks"];
+  const bool confirmed = !checks.empty() && checks.back().at("proposal") == n &&
+                         checks.back().at("maximum") == upper &&
+                         candidate->trials > checks.back().at("trials").get<double>();
+  checks.push_back({{"cycle", completedCycles}, {"maximum", upper}, {"proposal", n}, {"trials", candidate->trials},
+                    {"measured", connected(n)}, {"expectedCounts", candidate->expected},
+                    {"nextLoadingRatio", candidate->relative}, {"confirmed", confirmed}});
+  if (!confirmed) return false;
+  driver.ceilingFloor = std::min(driver.ceilingFloor, n);
+  driver.resizeCeiling(n, completedCycles);
+  if (driver.maxMacrostate != n) return false;
+  stats["closedCeiling"] = checks.back();
+  stats["closedCeiling"]["maximum"] = n;
+  std::print(driver.stream,
+             "Equilibration cycle {}: closed the range at {} molecules, the next loading has a relative probability "
+             "of {:.1g} at P0\n", completedCycles, n, candidate->relative);
+  return true;
 }
 
 // Insertions beyond a closed ceiling are still attempted and counted, and rejected. If whole molecules can be inserted
 // after all, open the range again and let the edge probability decide. The first hop of a fractional molecule says
 // nothing about the whole step, which was measured before the range was closed.
-static bool staysClosed(ParallelTMMC& driver, std::span<const PooledLink> links, std::size_t bins, double delta)
+static bool staysClosed(ParallelTMMC& driver, std::span<const PooledLink> links, std::size_t bins, std::size_t anchor,
+                        double delta)
 {
   if (bins > 1uz) return true;
+  // The probability of the last loading at f0 relative to the most probable one, as in closeCeiling.
+  double relative = 1.0;
+  for (const double x : ceilingLogIncrements(links, bins) | std::views::drop(anchor))
+    relative = x > -1e299 ? std::min(1.0, relative * std::exp(std::min(700.0, x + delta))) : 1.0;
   double up = 0.0, trials = 0.0;
   for (const auto& system : driver.systems)
   {
@@ -4587,7 +4622,8 @@ static bool staysClosed(ParallelTMMC& driver, std::span<const PooledLink> links,
     trials += m.cmatrix.back().x + m.cmatrix.back().y + m.cmatrix.back().z;
   }
   const auto& last = links.back();
-  if (up < 2.0 || !last.supported() || up / trials * std::exp(delta) <= 1.e-6 * last.down / last.reverseTotal)
+  if (up < 2.0 || !last.supported() ||
+      relative * up / trials * std::exp(delta) <= 1.e-6 * last.down / last.reverseTotal)
     return true;
   driver.outputJson["output"]["tmmc"].erase("closedCeiling");
   return false;
@@ -4647,9 +4683,10 @@ void ParallelTMMC::refineCeiling(std::size_t completedCycles)
   }
   if (ceilingFinalized)
   {
-    if (closedCeiling(*this) && staysClosed(*this, pooled, bins, delta))
+    if (closedCeiling(*this) && staysClosed(*this, pooled, bins, anchor, delta))
     {
       unsafeCeilingChecks = 0uz;
+      if (hybridTM && timeForContraction) closeCeiling(*this, pooled, bins, anchor, delta, completedCycles);
       return;
     }
     if (hybridTM && timeForContraction && closeCeiling(*this, pooled, bins, anchor, delta, completedCycles)) return;

@@ -1137,6 +1137,68 @@ TEST(TMMC_SHARED_BIAS, a_measured_tail_replaces_the_fluctuation_margin_of_the_sc
   }
 }
 
+// The steps between overfilled loadings start much too small and grow while their windows are sampled. CFCMC of argon
+// in CHA closed its range at 329 atoms, five above the last loading that fits, because only that step was steep enough
+// by itself. A closed range never changed again, and the windows between 324 and 329 did not pass.
+TEST(TMMC_SHARED_BIAS, a_closed_range_closes_again_at_a_lower_loading_once_the_steps_have_relaxed)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 1;
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.sharedBias = p.hybridTM = true;
+  p.numberOfEquilibrationCycles = 1000000;
+  // A window that has passed would have to pass again on its new bounds, for nothing.
+  for (const bool passed : {false, true})
+  {
+    SCOPED_TRACE(passed);
+    ParallelTMMC d(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
+    d.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    d.nitrogenBETPressurePlan = makePlan();
+    auto& scout = d.nitrogenBETFillingCeiling.emplace();
+    scout.meanOccupancy = 9.5;
+    scout.peakOccupancy = 10;
+    scout.saturationPressure = d.referencePressure;
+    d.adaptiveCeiling = d.ceilingFinalized = d.denseScoutDone = true;
+    d.ceilingFloor = 11;
+    d.ceilingLimit = 25;
+    d.windowTravelTests.resize(1);
+    d.walkerJsons.resize(1);
+    d.windowTravelTests.front().refining = true;
+    auto& stats = d.outputJson["output"]["tmmc"];
+    stats["denseCeilingScout"] = {{"agreement", true}, {"mean", 9.6}};
+    // The steps above 10 molecules cost this much, up to a wall above 13 molecules.
+    auto check = [&](double cost, double wall, double attempts, std::size_t cycle)
+    {
+      auto& rows = d.systems.front().tmmc.cmatrix;
+      for (std::size_t n = 0; n < rows.size(); ++n)
+        rows[n] = (n < 10 ? double3(1000, 98000, 1000 * std::exp(4.0))
+                          : double3(1000, 99000, 1000 * std::exp(n < 13 ? -cost : -wall))) * attempts;
+      d.refineCeiling(cycle);
+    };
+    // Without a steep step the pores are not full, and the ordinary limits of the tail decide.
+    check(10.0, 10.0, 1e9, 200000);
+    EXPECT_FALSE(stats.contains("closedCeilingChecks"));
+    // The wall shows that the pores are full. The probability is negligible after two steps already.
+    check(10.0, 19.0, 2e9, 205000);
+    EXPECT_EQ(d.maxMacrostate, 20uz);
+    check(10.0, 19.0, 3e9, 210000);
+    EXPECT_EQ(d.maxMacrostate, 11uz);
+    ASSERT_TRUE(stats.contains("closedCeiling"));
+    EXPECT_EQ(stats["closedCeiling"]["maximum"], 11uz);
+    d.windowTravelTests.front().refining = true;
+    d.windowTravelTests.front().passed = passed;
+    // Still above the limit of 1e-6.
+    check(12.0, 19.0, 4e9, 215000);
+    check(12.0, 19.0, 5e9, 220000);
+    EXPECT_EQ(d.maxMacrostate, 11uz);
+    check(18.0, 19.0, 6e9, 225000);
+    EXPECT_EQ(d.maxMacrostate, 11uz);
+    check(18.0, 19.0, 7e9, 230000);
+    EXPECT_EQ(d.maxMacrostate, passed ? 11uz : 10uz);
+    EXPECT_EQ(stats["closedCeiling"]["maximum"], d.maxMacrostate);
+  }
+}
+
 // CBMC of argon in CHA never places a seventh atom in a cage. The loading above 324 then has no reverse moves, and
 // every ceiling decision was suspended for the rest of the run.
 TEST(TMMC_SHARED_BIAS, a_loading_that_cbmc_cannot_reach_closes_the_range)
