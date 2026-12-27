@@ -2991,6 +2991,26 @@ static std::optional<TMMCCeilingEstimate> estimateCeiling(std::size_t lower, std
   return result;
 }
 
+TMMCLoadingPrecision tmmcLoadingPrecision(std::span<const TMMCIsothermPoint> isotherm, double windowLow,
+                                          double windowHigh, double limit)
+{
+  TMMCLoadingPrecision result{.limit = limit};
+  for (const auto& point : isotherm)
+  {
+    if (!point.valid || !(point.moleculesPerCell > 0.0)) continue;
+    const double error = point.moleculesPerCellError / point.moleculesPerCell;
+    auto& part = point.pressure < windowLow    ? result.below
+                 : point.pressure > windowHigh ? result.above
+                                               : result.inside;
+    if (!(part.pressure > 0.0) || error > part.error) part = {error, point.pressure};
+    if (!(error > limit)) continue;
+    if (!result.numberAboveLimit++) result.lowestAboveLimit = result.highestAboveLimit = point.pressure;
+    result.lowestAboveLimit = std::min(result.lowestAboveLimit, point.pressure);
+    result.highestAboveLimit = std::max(result.highestAboveLimit, point.pressure);
+  }
+  return result;
+}
+
 std::optional<TMMCCeilingEstimate> tmmcEstimateCeiling(std::size_t lower, std::size_t floor, std::size_t limit,
                                                        std::span<const double> first, std::span<const double> second)
 {
@@ -8153,11 +8173,18 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
       }
       if (!poor.empty())
       {
+        // A production that only had to reach a precise BET area did so. It stops the windows that the area does not
+        // need, and their loadings had no target.
+        const bool onlyBET = temperatureIndex == 0uz && automaticProduction && productionConverged &&
+                             targetRelativeBETAreaError && !targetRelativeLoadingError;
         std::print(stream,
                    "    WARNING: poorly converged increments out of N = {}: error or difference between windows\n"
-                   "             above {}, or not measured in every block. The isotherms and the BET area are not\n"
-                   "             reliable; run longer.\n",
-                   ranges(poor), poorlyConvergedIncrementError);
+                   "             above {}, or not measured in every block. {}\n",
+                   ranges(poor), poorlyConvergedIncrementError,
+                   onlyBET ? "The BET area reached its target, but the\n"
+                             "             loadings that depend on these increments are not reliable. The BET section\n"
+                             "             lists the loading errors inside and outside the BET window."
+                           : "The isotherms and the BET area are not\n             reliable; run longer.");
       }
       if (!negligible.increments.empty())
       {
@@ -8558,6 +8585,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
         std::print(stream, "BET extraction at {} [K]\n", temperature);
         nlohmann::json betJson;
         betJson["temperature"] = temperature;
+        std::optional<std::pair<double, double>> window;
         for (std::size_t branchIndex = 0; branchIndex < branches.size(); ++branchIndex)
         {
           const auto& [branchName, branchPoints] = branches[branchIndex];
@@ -8587,6 +8615,8 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
             area["window"] = {bet.windowLow, bet.windowHigh};
             outputJson["output"]["tmmc"]["localFugacity"][temperatureIndex]["betArea"] = std::move(area);
           }
+          if (branchIndex == 0uz && bet.monolayerPressureConsistent)
+            window = std::pair{bet.windowLow * probe.saturationPressure, bet.windowHigh * probe.saturationPressure};
           const FiniteLayerBETFit finiteLayer =
               fitNitrogenFiniteLayerBET(pointsFromBranch(*branchPoints), unitCellMass, unitCellVolume, probe);
 
@@ -8758,6 +8788,38 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
           }
           entry["finiteLayer"] = std::move(finiteLayerEntry);
           betJson[std::string(branchName)] = std::move(entry);
+        }
+        if (window && errorsAvailable)
+        {
+          // (the fit window ends at points of the isotherm: rounding must not move them out of it)
+          const auto [low, high] = *window;
+          const auto precision =
+              tmmcLoadingPrecision(storedIsotherm.equilibrium, low * (1.0 - 1.0e-9), high * (1.0 + 1.0e-9), 0.01);
+          std::print(stream, "    Largest loading errors of the equilibrium isotherm\n");
+          auto& report = betJson["loadingErrors"];
+          report = {{"windowPa", {low, high}}, {"limit", precision.limit},
+                    {"pointsAboveLimit", precision.numberAboveLimit}};
+          for (const auto& [name, label, part] :
+               {std::tuple{"insideWindow", std::format("in the BET window, {:.4g} -- {:.4g} Pa:", low, high),
+                           precision.inside},
+                std::tuple{"belowWindow", std::string("below the BET window:"), precision.below},
+                std::tuple{"aboveWindow", std::string("above the BET window:"), precision.above}})
+          {
+            if (!(part.pressure > 0.0)) continue;
+            std::print(stream, "        {:<44} {:.2g}% (at {:.4g} Pa)\n", label, 100.0 * part.error, part.pressure);
+            report[name] = {{"relativeError", part.error}, {"pressurePa", part.pressure}};
+          }
+          if (precision.numberAboveLimit)
+          {
+            report["pressuresAboveLimitPa"] = {precision.lowestAboveLimit, precision.highestAboveLimit};
+            std::print(stream, "        above {:.2g}% at {} of {} pressures, between {:.4g} and {:.4g} Pa\n",
+                       100.0 * precision.limit, precision.numberAboveLimit, storedIsotherm.equilibrium.size(),
+                       precision.lowestAboveLimit, precision.highestAboveLimit);
+            if (targetRelativeBETAreaError && !targetRelativeLoadingError)
+              std::print(stream,
+                         "        Only the BET area had a precision target. Set 'TMMCTargetRelativeLoadingError' as\n"
+                         "        well for the loadings at every pressure.\n");
+          }
         }
         outputJson["output"]["tmmc"]["bet"].push_back(std::move(betJson));
         std::print(stream, "    BET plots written to tmmc/bet_{{branch}}_{}.parallel_tmmc.txt\n\n", temperature);

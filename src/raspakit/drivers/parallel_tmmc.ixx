@@ -302,6 +302,24 @@ export struct TMMCIsothermPoint
   bool bimodal{false};                ///< True when Pi(N) has two basins at this pressure.
 };
 
+/// Largest relative loading errors of an isotherm inside, below and above the pressures of a BET window. A precise BET
+/// area says nothing about the loadings outside its window.
+export struct TMMCLoadingPrecision
+{
+  struct Part
+  {
+    double error{0.0};     ///< Largest relative error.
+    double pressure{0.0};  ///< Pressure of the largest error [Pa]. Zero without any point.
+  };
+  Part inside{}, below{}, above{};
+  double limit{0.0};
+  std::size_t numberAboveLimit{0};                      ///< Points with a relative error above the limit.
+  double lowestAboveLimit{0.0}, highestAboveLimit{0.0};  ///< Their lowest and highest pressure [Pa].
+};
+
+export TMMCLoadingPrecision tmmcLoadingPrecision(std::span<const TMMCIsothermPoint> isotherm, double windowLow,
+                                                 double windowHigh, double limit);
+
 /// The three TMMC isotherm branches at one temperature.
 export struct TMMCIsotherm
 {

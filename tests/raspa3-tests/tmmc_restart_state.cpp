@@ -1137,8 +1137,8 @@ TEST(TMMC_SHARED_BIAS, a_measured_tail_replaces_the_fluctuation_margin_of_the_sc
   }
 }
 
-// CBMC of argon in CHA never places a seventh atom in a cage. The loading above 324 then has no reverse moves, and every
-// ceiling decision was suspended for the rest of the run.
+// CBMC of argon in CHA never places a seventh atom in a cage. The loading above 324 then has no reverse moves, and
+// every ceiling decision was suspended for the rest of the run.
 TEST(TMMC_SHARED_BIAS, a_loading_that_cbmc_cannot_reach_closes_the_range)
 {
   ParallelTMMCParameters p;

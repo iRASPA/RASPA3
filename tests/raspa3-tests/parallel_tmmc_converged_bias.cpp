@@ -1690,6 +1690,31 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, only_increments_that_can_change_the_isotherm_
   EXPECT_FALSE(high.contains("without effect")) << high;
 }
 
+// A production with only a BET target stops the windows that the area does not need. The report has to say where the
+// loadings are uncertain: inside the BET window or outside it.
+TEST(TMMC_HYBRID, loading_errors_are_reported_inside_and_outside_the_BET_window)
+{
+  std::vector<TMMCIsothermPoint> points;
+  for (auto [pressure, loading, error] :
+       {std::tuple{0.0, 0.0, 0.0}, std::tuple{1.0, 1.0, 0.05}, std::tuple{10.0, 50.0, 4.0},
+        std::tuple{80.0, 100.0, 1.5}, std::tuple{300.0, 200.0, 0.2}, std::tuple{500.0, 200.0, 0.4},
+        std::tuple{600.0, 210.0, 0.21}, std::tuple{1000.0, 220.0, 0.022}})
+    points.push_back({.pressure = pressure, .moleculesPerCell = loading, .moleculesPerCellError = error});
+  points.push_back({.pressure = 700.0, .moleculesPerCell = 1.0, .moleculesPerCellError = 1.0, .valid = false});
+
+  const auto result = tmmcLoadingPrecision(points, 300.0, 500.0, 0.01);
+  EXPECT_DOUBLE_EQ(result.inside.error, 0.002);
+  EXPECT_EQ(result.inside.pressure, 500.0);
+  EXPECT_DOUBLE_EQ(result.below.error, 0.08);
+  EXPECT_EQ(result.below.pressure, 10.0);
+  EXPECT_DOUBLE_EQ(result.above.error, 0.001);
+  EXPECT_EQ(result.above.pressure, 600.0);
+  EXPECT_EQ(result.numberAboveLimit, 3uz);
+  EXPECT_EQ(result.lowestAboveLimit, 1.0);
+  EXPECT_EQ(result.highestAboveLimit, 80.0);
+  EXPECT_EQ(tmmcLoadingPrecision(points, 300.0, 1000.0, 0.01).above.pressure, 0.0);
+}
+
 // Equilibration qualifies a slow window with the crossings of all test walkers together. Production has to accept the
 // same: one walker can need longer than the whole run for four crossings.
 TEST(TMMC_HYBRID, production_counts_the_crossings_of_helpers)

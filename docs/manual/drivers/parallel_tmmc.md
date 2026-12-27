@@ -1485,7 +1485,13 @@ these keys in the simulation input.
 Omit the loading target for BET-only screening. Loading errors are still
 reported. The denominator is the mean loading, including below one molecule
 per box. A precise BET area alone gives no guarantee of accurate loadings
-outside the fit window.
+outside the fit window. In argon on CHA at 87 K the area is known within
+0.2%, and the loadings in its window of 311 to 575 Pa within 0.11%. Below
+80 Pa, where the isotherm is steep, the errors reach 8%. The windows for
+those loadings stop early, because the area does not need them. The report
+lists the largest loading errors inside, below and above the BET window, and
+the pressures with an error above 1%. The JSON output has them in
+`loadingErrors` of each `bet` entry.
 
 BET stopping requires a framework, a probe with BET properties and
 `ComputeBET` enabled. It applies at the first temperature, where the probe's
