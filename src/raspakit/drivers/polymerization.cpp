@@ -919,10 +919,20 @@ std::vector<Polymerization::Candidate> Polymerization::reactionCandidates(const 
             }
     }
   }
-  // closest pairs first; ties broken by the rule and the group indices (a deterministic order for a given random
-  // stream)
+  // closest pairs first; ties broken by the group indices and the rule (a deterministic order for a given random
+  // stream). The rules that compete for one pair of groups are next to each other, for the scan to take them in
+  // a random order. The pair is taken without the order of its groups: two rules that list the same reactants the
+  // other way round ([A, B] and [B, A]) have the groups as (a, b) and as (b, a), compete for them all the same, and
+  // were not next to each other.
   std::ranges::sort(candidates, [](const Candidate& x, const Candidate& y)
-                    { return std::tie(x.distance, x.rule, x.a, x.b) < std::tie(y.distance, y.rule, y.a, y.b); });
+                    {
+                      const auto key = [](const Candidate& c)
+                      {
+                        return std::tuple(c.distance, std::min(c.a, c.b), std::max(c.a, c.b), c.rule, c.a, c.atomA,
+                                          c.atomB);
+                      };
+                      return key(x) < key(y);
+                    });
 
   return candidates;
 }
@@ -936,7 +946,35 @@ std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t syst
   std::span<Atom> atoms = system.spanOfMoleculeAtoms();
   const double scanTime = static_cast<double>(settings.scanEvery) * system.timeStep;
 
-  const auto candidates = reactionCandidates(system, scanTime, md.currentCycle);
+  auto candidates = reactionCandidates(system, scanTime, md.currentCycle);
+  // Rules that compete for the same pair of groups are at the same distance, and were tried in the order of the
+  // rules: the first with its probability p0, the second with (1 - p0) p1 only, twice as rare at equal
+  // probabilities of one half and never at p0 = 1. They are tried in a random order. (No random number is drawn
+  // where no two rules compete.) The pair is the two groups in either order, and whatever atoms the rules capture
+  // at: a group reacts once, so the rules compete for it also where they measure the same distance between other
+  // atoms of the two. With the atoms and the order in the comparison, three rules at one distance of which the
+  // middle one, in the order of the rules, captured at other atoms were three runs of one, and not shuffled.
+  for (std::size_t first = 0; first < candidates.size();)
+  {
+    const auto samePair = [&](const Candidate& x, const Candidate& y)
+    {
+      return x.distance == y.distance && std::min(x.a, x.b) == std::min(y.a, y.b) &&
+             std::max(x.a, x.b) == std::max(y.a, y.b);
+    };
+    std::size_t last = first + 1;
+    while (last < candidates.size() && samePair(candidates[last], candidates[first]))
+    {
+      ++last;
+    }
+    for (std::size_t n = first; n + 1 < last; ++n)
+    {
+      const std::size_t remaining = last - n;
+      const std::size_t pick =
+          n + std::min(static_cast<std::size_t>(md.random.uniform() * static_cast<double>(remaining)), remaining - 1);
+      std::swap(candidates[n], candidates[pick]);
+    }
+    first = last;
+  }
   std::vector<ReactionEvent> events{};
   std::unordered_set<std::size_t> reacted{};
 
@@ -1060,19 +1098,65 @@ std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t syst
   // events are the same either way.
   const std::size_t capacity =
       settings.maximumReactionsPerScan - std::min(settings.maximumReactionsPerScan, events.size());
+  //
+  // Rules that act on the same state of the same type of group are channels of one decay. Drawn rule after rule,
+  // the first took its probability p0 and the second what the first left, (1 - p0) p1: two channels of equal rate
+  // at one half per scan reacted two to one, and the second never where the first was certain. A group that was
+  // drawn and then cut by the cap had, on top of that, been taken from the rules after it. The group is now drawn
+  // once, with the probability that any of its channels fires, 1 - prod (1 - p_r), and the channel is chosen in
+  // proportion to its rate, -ln(1 - p_r) per scan (among the certain ones, where there are any). A state with one
+  // rule is drawn as before, with the same random numbers.
   std::vector<std::pair<std::size_t, std::size_t>> drawn{};
-  for (std::size_t r = 0; capacity > 0 && r < scheme.rules.size(); ++r)
+  std::vector<std::size_t> unimolecularRules{};
+  std::vector<double> probability(scheme.rules.size(), 0.0);
+  for (std::size_t r = 0; r < scheme.rules.size(); ++r)
   {
+    if (scheme.rules[r].bimolecular()) continue;
+    probability[r] = scheme.rules[r].probabilityPerScan(scanTime);
+    if (probability[r] > 0.0) unimolecularRules.push_back(r);
+  }
+  for (std::size_t r : unimolecularRules)
+  {
+    if (capacity == 0) break;
     const ReactionRule& rule = scheme.rules[r];
-    if (rule.bimolecular()) continue;
-    const double p = rule.probabilityPerScan(scanTime);
-    if (p <= 0.0) continue;
+    std::vector<std::size_t> channels{};
+    for (std::size_t q : unimolecularRules)
+    {
+      if (scheme.rules[q].reactantType[0] == rule.reactantType[0] &&
+          scheme.rules[q].reactantState[0] == rule.reactantState[0])
+        channels.push_back(q);
+    }
+    // (the groups of these rules are drawn with the first of them)
+    if (channels.front() != r) continue;
+
+    double none = 1.0;
+    std::vector<double> rates(channels.size(), 0.0);
+    const bool certain = std::ranges::any_of(channels, [&](std::size_t q) { return probability[q] >= 1.0; });
+    for (std::size_t c = 0; c < channels.size(); ++c)
+    {
+      const double p = probability[channels[c]];
+      none *= std::max(0.0, 1.0 - p);
+      rates[c] = certain ? (p >= 1.0 ? 1.0 : 0.0) : -std::log1p(-p);
+    }
+    const double any = channels.size() == 1 ? probability[r] : 1.0 - none;
+    const double totalRate = std::accumulate(rates.begin(), rates.end(), 0.0);
+
     for (std::size_t i = 0; i < table.numberOfGroups(); ++i)
     {
       if (table.typeOf(i) != rule.reactantType[0] || table.state(i) != rule.reactantState[0]) continue;
       if (reacted.contains(i)) continue;
-      if (p < 1.0 && md.random.uniform() >= p) continue;
-      drawn.emplace_back(r, i);
+      if (any < 1.0 && md.random.uniform() >= any) continue;
+      std::size_t chosen = 0;
+      if (channels.size() > 1)
+      {
+        double remaining = md.random.uniform() * totalRate;
+        while (chosen + 1 < channels.size() && remaining >= rates[chosen])
+        {
+          remaining -= rates[chosen];
+          ++chosen;
+        }
+      }
+      drawn.emplace_back(channels[chosen], i);
       reacted.insert(i);
     }
   }

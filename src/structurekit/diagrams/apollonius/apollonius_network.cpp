@@ -58,8 +58,19 @@ void ApolloniusPoreNetwork::writeHeader(std::ostream& stream) const
 
 ApolloniusPoreNetwork ApolloniusPoreNetwork::create(const UnitCell& unitCell,
                                                     const std::vector<double3>& fractionalPositions,
-                                                    const std::vector<double>& radii)
+                                                    const std::vector<double>& givenRadii)
 {
+  // One radius to an atom, as in 'VoronoiNetwork::create': no radii are atoms of no radius. With fewer radii than
+  // atoms the diagram came back empty without a word, and the network kept the radii it was given, which everything
+  // downstream reads atom by atom.
+  if (!givenRadii.empty() && givenRadii.size() != fractionalPositions.size())
+  {
+    throw std::invalid_argument(std::format("ApolloniusPoreNetwork: {} radii for {} atoms", givenRadii.size(),
+                                            fractionalPositions.size()));
+  }
+  const std::vector<double> radii =
+      givenRadii.empty() ? std::vector<double>(fractionalPositions.size(), 0.0) : givenRadii;
+
   ApolloniusPoreNetwork result;
   VoronoiNetwork& network = result.network;
 

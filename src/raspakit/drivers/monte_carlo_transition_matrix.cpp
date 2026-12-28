@@ -1027,8 +1027,9 @@ void MonteCarloTransitionMatrix::production()
   for (std::size_t system_id{0}; System& system : systems)
   {
     // Refresh the estimate after the final partial interval without changing the saved bias.
+    // (the statistics are written once, below: the refresh wrote them too, and the file was written twice here)
     if (system.tmmc.doTMMC && !system.tmmc.joint)
-      system.tmmc.recomputeLnPiAndBias(TransitionMatrix::BiasUpdate::Keep);
+      system.tmmc.recomputeLnPiAndBias(TransitionMatrix::BiasUpdate::Keep, false);
     system.tmmc.writeStatistics();
     // TMMC writes the initialization coordinates before sampling. Preserve the
     // actual endpoint for MBX energy and accepted-state replay checks.
@@ -1118,7 +1119,12 @@ void MonteCarloTransitionMatrix::output()
     if (system.tmmc.doTMMC && !system.tmmc.joint)
     {
       const std::size_t trackedComponent = system.tmmcComponent();
-      system.tmmc.recomputeLnPiAndBias(TransitionMatrix::BiasUpdate::Keep);
+      // The estimate is that of the end of the production, which refreshed it and wrote the statistics; it is
+      // refreshed here for an output that is written on its own. No step lies between the two: this is no update
+      // to count (the file said one more than there were) and no reason to write the statistics a third time.
+      const std::size_t numberOfUpdates = system.tmmc.numberOfUpdates;
+      system.tmmc.recomputeLnPiAndBias(TransitionMatrix::BiasUpdate::Keep, false);
+      system.tmmc.numberOfUpdates = numberOfUpdates;
       const std::optional<std::pair<double, double>> reweighted =
           system.tmmc.reweightedMoleculeCountMeanAndVariance();
       std::print(stream, "Transition-matrix reweighting\n");

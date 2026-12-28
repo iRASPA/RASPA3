@@ -614,7 +614,10 @@ LewinerGpu buildGpu()
 LewinerGpu &device()
 {
   static LewinerGpu gpu;
-  if (!gpu.ready || gpu.context != OpenCL::clContext.value())
+  // (without a context, after OpenCL was shut down following an earlier run, the handles of that run are let go
+  // and 'buildGpu' says that there is no device: asked for its value, the empty context threw
+  // std::bad_optional_access first, with the handles still held)
+  if (!gpu.ready || !OpenCL::clContext.has_value() || gpu.context != OpenCL::clContext.value())
   {
     gpu.release();
     gpu = buildGpu();

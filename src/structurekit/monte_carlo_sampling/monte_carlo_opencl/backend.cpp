@@ -575,6 +575,14 @@ std::shared_ptr<SamplingDevice> device()
   static std::shared_ptr<SamplingDevice> shared;
   static cl_context builtFor = nullptr;
   const std::lock_guard<std::mutex> lock(guard);
+  // (without a context, after OpenCL was shut down following an earlier run, the kernels of that run are let go
+  // and the absence of a device is said in words, not by the std::bad_optional_access of the empty context)
+  if (!OpenCL::clContext.has_value() || !OpenCL::clDeviceId.has_value() || !OpenCL::clCommandQueue.has_value())
+  {
+    shared.reset();
+    builtFor = nullptr;
+    throw std::runtime_error("mc_opencl_backend: no OpenCL device found\n");
+  }
   if (!shared || builtFor != OpenCL::clContext.value())
   {
     shared = std::make_shared<SamplingDevice>();

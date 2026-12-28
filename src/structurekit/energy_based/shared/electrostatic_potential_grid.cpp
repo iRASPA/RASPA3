@@ -48,7 +48,17 @@ double ElectrostaticPotentialGrid::exactPotentialAt(const Crystal &framework, do
           double3 t = ds + double3(static_cast<double>(a), static_cast<double>(b), static_cast<double>(c));
           double3 dr = cell * t;
           double r = dr.length();
-          if (r >= this->cutOff || r < 1.0e-8) continue;
+          if (r >= this->cutOff) continue;
+          if (r < 1.0e-8)
+          {
+            // At the site of an atom its own 1/r has no value, and what is asked for is the potential of all the
+            // others. The far half still holds the smooth part of this atom, q erf(alpha r)/r, which is
+            // 2 alpha/sqrt(pi) q at r = 0: skipped without taking that away, the potential at an atom moved with
+            // the split (some 2e4 K per unit charge over the splits of the check below, for an atom at the
+            // centre of the cell, where one of its samples is).
+            near -= charge * 2.0 * this->alpha / std::sqrt(std::numbers::pi);
+            continue;
+          }
 
           near += charge * std::erfc(this->alpha * r) / r;
         }

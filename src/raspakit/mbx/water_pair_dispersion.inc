@@ -19,7 +19,10 @@ static auto periodicWaterDerivativeSettings(bblock::System& system, std::size_t 
   if (std::strcmp(MBX_VERSION, "1.4.0") != 0 || coordinates % 9 || coordinates / 9 != monomers.size() ||
       monomers.empty() || !std::ranges::all_of(monomers, [](const auto& id) { return id == "h2o"; }) ||
       system.GetBox().size() != 9 || params.at("monomers_file") != "" || params.at("nonbonded_file") != "" ||
-      params.at("connectivity_file") != "")
+      params.at("connectivity_file") != "" ||
+      // (monomers handed to the force-field terms, "ff_mons", are not those of the built-in model: the other
+      // built-in paths refuse them, and here the MB-pol derivatives were evaluated for them without a word)
+      !system.GetFFMons().empty())
     throw std::invalid_argument("CUDA water derivatives require periodic pure water with the built-in MB-pol parameters");
   return params;
 }

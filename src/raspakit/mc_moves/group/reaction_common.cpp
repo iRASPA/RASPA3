@@ -892,7 +892,10 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
     system.computeTailCorrectionCounts();
     reaction.currentLambda = lambdaNew;
     lambdaHistogram.setCurrentBin(newBin);
-    acceptChargedEwaldMove(system);
+    // The trial structure factor is that of this move only where there were fractional molecules to rescale.
+    // Without any (a side of the reaction without molecules) nothing was computed, and the exchange put the
+    // structure factor of an earlier, possibly rejected, trial in place of the stored one.
+    if (!oldAtoms.empty()) acceptChargedEwaldMove(system);
 
     return scalingDifference.value();
   }
@@ -1602,6 +1605,7 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
   // reactants are coupled with (1 - lambda), products with lambda
   Interactions::PolarizationTrial polarization;
   std::optional<RunningEnergy> scalingDifference = RunningEnergy{};
+  bool rescaled = false;
   {
     std::vector<Atom> oldAtoms;
     std::vector<Atom> newAtoms;
@@ -1642,6 +1646,7 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
       // Fourier term
       *scalingDifference += system.intraCoulombRescaleDifference(newAtoms, oldAtoms);
       scalingDifference->polarization += polarization.evaluate(system, newAtoms, oldAtoms);
+      rescaled = true;
     }
   }
 
@@ -1659,7 +1664,9 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
   system.mc_moves_statistics.addAccepted(move);
   polarization.accept(system);
 
-  Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
+  // (only where the trial structure factor was computed: a reaction without fractional molecules rescales nothing,
+  // and the exchange took the structure factor of an earlier trial for the accepted one)
+  if (rescaled) Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
   setReactionFractionalScaling(system, reaction, lambdaNew);
   // the effective (scaling-weighted) pseudo-atom counts used by the tail corrections follow the new lambda
   system.computeTailCorrectionCounts();

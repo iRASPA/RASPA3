@@ -105,16 +105,16 @@ bool CBMC::insideBlockedPockets(const std::optional<Framework> &framework, const
     const double3 w = double3::cross(posA - axisBegin, v);
     return w.length_squared() < externalFieldGeometryParameters.x * externalFieldGeometryParameters.x;
   };
-  // 'first' and 'second' index the two transverse components (0 = x, 1 = y, 2 = z) compared against the
+  // 'first' and 'second' index the two transverse directions (0 = x, 1 = y, 2 = z) compared against the
   // half-widths in 'externalFieldGeometryParameters.x' and '.y'; the same cyclic choice as in
-  // Interactions::computeExternalFieldEnergy: (y, z) along x, (z, x) along y, (x, y) along z.
+  // Interactions::computeExternalFieldEnergy: (y, z) along x, (z, x) along y, (x, y) along z. One function for
+  // both, so that the growth and the total energy keep the same channel in a cell that is not orthorhombic.
   const auto insideRectangle = [&](const double3 &posA, const double3 &axisBegin, const double3 &axisEnd,
                                    std::size_t first, std::size_t second)
   {
-    const double3 v = (axisEnd - axisBegin).normalized();
-    const double3 w = double3::cross(posA - axisBegin, v);
-    return std::abs(w[first]) < externalFieldGeometryParameters.x &&
-           std::abs(w[second]) < externalFieldGeometryParameters.y;
+    return Interactions::insideRectangularChannel(posA, axisBegin, axisEnd, first, second,
+                                                  externalFieldGeometryParameters.x,
+                                                  externalFieldGeometryParameters.y);
   };
 
   for (const Atom &atom : atoms)

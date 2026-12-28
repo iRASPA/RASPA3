@@ -303,10 +303,18 @@ VoronoiNetwork VoronoiNetwork::create(const UnitCell& unitCell,
     }
   }
 
-  // From one vertex to another of the same home cell by the shortest way round, in fractions.
-  auto shortestWay = [](const double3& from, const double3& to)
+  // From one vertex to another of the same home cell by the shortest way round, in fractions. Rounding each
+  // fraction to the nearest whole gives the shortest way for two points nearer than half the width of the cell
+  // along every axis, which those of one node are in any cell but one sheared to next to nothing: a lattice of 5 A
+  // given as a = (5,0,0), b = (1000,5,0), c = (0,0,5) is 0.025 A wide across b and c, vertices 0.02 A apart are
+  // 0.8 of a apart in fractions, and rounded they were 1 A apart: not joined, with their nodes and the shifts of
+  // the edges between them elsewhere. There the shortest image is asked of the cell.
+  const bool roundingIsShortest =
+      std::min({perpendicularWidths.x, perpendicularWidths.y, perpendicularWidths.z}) > 8.0 * mergeTolerance;
+  auto shortestWay = [&](const double3& from, const double3& to)
   {
     double3 difference = to - from;
+    if (!roundingIsShortest) return inverseCell * unitCell.shortestImage(cell * difference, nullptr);
     difference.x -= std::round(difference.x);
     difference.y -= std::round(difference.y);
     difference.z -= std::round(difference.z);
@@ -396,6 +404,16 @@ VoronoiNetwork VoronoiNetwork::create(const UnitCell& unitCell,
                                      meanWay[nodeIndex] / static_cast<double>(numberOfVertices[nodeIndex]));
     node.position = cell * node.fractional;
   }
+  // How far a node stands from the farthest of its vertices. An edge was measured between the vertices of a cell
+  // and is laid between the nodes, each end moved by no more than this.
+  std::vector<double> nodeSpread(network.nodes.size(), 0.0);
+  for (std::size_t vertex = 0; vertex < numberOfCellVertices; ++vertex)
+  {
+    const std::size_t nodeIndex = nodeOfVertex[vertex];
+    const double3 way = shortestWay(vertexWrapped[headOf(vertex)], vertexWrapped[vertex]) -
+                        meanWay[nodeIndex] / static_cast<double>(numberOfVertices[nodeIndex]);
+    nodeSpread[nodeIndex] = std::max(nodeSpread[nodeIndex], (cell * way).length());
+  }
 
   // Undirected edges keyed by (min node, max node, oriented lattice shift). Every cell that
   // shares an edge registers its own bottleneck contribution, so entries are collected into a
@@ -455,6 +473,14 @@ VoronoiNetwork VoronoiNetwork::create(const UnitCell& unitCell,
         double3 shift = (fractionalQ - fractionalP) - (nodeB - nodeA);
         int3 delta(static_cast<int>(std::lround(shift.x)), static_cast<int>(std::lround(shift.y)),
                    static_cast<int>(std::lround(shift.z)));
+        if (!roundingIsShortest)
+        {
+          // (each end is whole cell vectors from its node, but for the little that a node is from its vertices,
+          // which is more than half a fraction in a cell this thin)
+          const int3 wholeQ = unitCell.translationToShortestImage(cell * (fractionalQ - nodeB));
+          const int3 wholeP = unitCell.translationToShortestImage(cell * (fractionalP - nodeA));
+          delta = int3(wholeQ.x - wholeP.x, wholeQ.y - wholeP.y, wholeQ.z - wholeP.z);
+        }
 
         double3 relativeP = polyhedron.verticesCartesian[p];
         double3 relativeQ = polyhedron.verticesCartesian[q];
@@ -689,7 +715,12 @@ VoronoiNetwork VoronoiNetwork::create(const UnitCell& unitCell,
     double clearance = forward.radius;
     double narrowest = std::numeric_limits<double>::max();
     double along = 0.0;
-    forEachAtomNear(wrappedMidpoint, halfLength + forward.radius + maximumAtomRadius,
+    // (The atom that set the radius is that far, less its own radius, from the segment the cell measured, and
+    // further from this one by as much as the ends were moved. Without that allowance it could be out of reach:
+    // the radius stood, but the narrowest point was put at another atom, or nowhere.)
+    forEachAtomNear(wrappedMidpoint,
+                    halfLength + forward.radius + maximumAtomRadius +
+                        std::max(nodeSpread[forward.from], nodeSpread[forward.to]),
                     [&](std::size_t j, const double3& atomImage)
                     {
                       double3 a = p + shift - atomImage;

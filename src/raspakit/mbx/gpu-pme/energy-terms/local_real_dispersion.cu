@@ -90,7 +90,24 @@ struct Buffers
   }
   bool init(int d)
   {
-    if (device >= 0) return device == d && xyz && ids && pairs && partial && result;
+    if (device >= 0 && device != d)
+    {
+      // The buffers belong to the device they were made on. A thread that goes on on another device gets buffers
+      // there (they were refused, and with them every evaluation of the thread from then on): those of the first
+      // device are released on that device.
+      if (cudaSetDevice(device) != cudaSuccess)
+      {
+        cudaGetLastError();
+        return false;
+      }
+      release();
+      if (cudaSetDevice(d) != cudaSuccess)
+      {
+        cudaGetLastError();
+        return false;
+      }
+    }
+    if (device >= 0) return xyz && ids && pairs && partial && result;
     seen.resize(geometryLimit);
     if (cudaMalloc(&xyz, geometryLimit * 9 * sizeof(double)) != cudaSuccess ||
         cudaMalloc(&ids, 2 * geometryLimit * sizeof(unsigned)) != cudaSuccess ||
@@ -334,31 +351,43 @@ static int evaluateReal(bool full, int n0, const unsigned* id0, const double* x0
     if (cudaStreamSynchronize(b.lastStream) != cudaSuccess) return fail();
     b.lastStream = stream;
   }
+  // A failure once the uploads of this call have started leaves part of them on the stream and part of the
+  // coordinates marked as present: the stream is waited for (the staged host memory is used again by the next
+  // call), and the epoch forgotten, so that the next call starts from an empty table and uploads everything. The
+  // epoch was kept, and the next call at that epoch read the coordinates that never arrived.
+  const auto failStaged = [&]()
+  {
+    if (stream && cudaStreamSynchronize(stream) != cudaSuccess) cudaGetLastError();
+    cudaGetLastError();
+    b.h2dPending = false;
+    b.epoch = 0;
+    return -1;
+  };
   if (b.epoch != epoch)
   {
     const cudaError_t clearStatus = stream ? cudaMemsetAsync(b.pairs, 0, pairSlots * sizeof(Entry), stream)
                                            : cudaMemset(b.pairs, 0, pairSlots * sizeof(Entry));
-    if (clearStatus != cudaSuccess) return fail();
+    if (clearStatus != cudaSuccess) return failStaged();
     std::fill(b.seen.begin(), b.seen.end(), 0);
     b.epoch = epoch;
   }
-  if (stream && (!b.ensurePinned() || !b.waitH2D())) return fail();
-  if (!uploadCoordinates(b, id0, x0, n0, stream) || !uploadCoordinates(b, id1, x1, n1, stream)) return fail();
+  if (stream && (!b.ensurePinned() || !b.waitH2D())) return failStaged();
+  if (!uploadCoordinates(b, id0, x0, n0, stream) || !uploadCoordinates(b, id1, x1, n1, stream)) return failStaged();
   if (stream)
   {
     if (n0) std::memcpy(b.hostIds, id0, size_t(n0) * sizeof(unsigned));
     if (n1) std::memcpy(b.hostIds + n0, id1, size_t(n1) * sizeof(unsigned));
     if (cudaMemcpyAsync(b.ids, b.hostIds, size_t(n) * sizeof(unsigned), cudaMemcpyHostToDevice, stream) != cudaSuccess)
-      return fail();
-    if (cudaEventRecord(b.h2dDone, stream) != cudaSuccess) return fail();
+      return failStaged();
+    if (cudaEventRecord(b.h2dDone, stream) != cudaSuccess) return failStaged();
     b.h2dPending = true;
   }
   else
   {
     if (n0 && cudaMemcpy(b.ids, id0, size_t(n0) * sizeof(unsigned), cudaMemcpyHostToDevice) != cudaSuccess)
-      return fail();
+      return failStaged();
     if (n1 && cudaMemcpy(b.ids + n0, id1, size_t(n1) * sizeof(unsigned), cudaMemcpyHostToDevice) != cudaSuccess)
-      return fail();
+      return failStaged();
   }
   Params m{};
   std::copy_n(box, 9, m.box);
@@ -377,12 +406,18 @@ static int evaluateReal(bool full, int n0, const unsigned* id0, const double* x0
       fullReal<<<blocks, threads, 0, stream>>>(b.ids, b.xyz, m, n, b.partial);
     else
       incident<<<blocks, threads, 0, stream>>>(b.ids, b.xyz, b.pairs, m, n0, n1, removed, added, b.partial);
-    if (cudaGetLastError() != cudaSuccess) return -1;
+    if (cudaGetLastError() != cudaSuccess) return failStaged();
     reduce<<<1, 1, 0, stream>>>(b.partial, blocks, b.result);
   }
-  if (cudaGetLastError() != cudaSuccess) return fail();
-  if (stream && !raspa_packed_terms_active() && cudaStreamSynchronize(stream) != cudaSuccess) return fail();
-  if (raspa_term_returns::read(raspa_term_returns::Real, answer, b.result, 1) != cudaSuccess) return fail();
+  // (a failure takes the reserved nodes back: see raspa_term_returns::cancelGraphNodes)
+  const auto failReserved = [&]()
+  {
+    if (nodes) raspa_term_returns::cancelGraphNodes(raspa_term_returns::Real);
+    return failStaged();
+  };
+  if (cudaGetLastError() != cudaSuccess) return failReserved();
+  if (stream && !raspa_packed_terms_active() && cudaStreamSynchronize(stream) != cudaSuccess) return failReserved();
+  if (raspa_term_returns::read(raspa_term_returns::Real, answer, b.result, 1) != cudaSuccess) return failReserved();
   if (!std::isfinite(*answer) || std::abs(*answer) > 1.e6)
   {
     b.epoch = 0;

@@ -99,7 +99,9 @@ export struct NLDFTOptions
   double tolerance{1.0e-4};
   // The descent also stops once the grand potential and the loading have both moved, over a hundred of its steps, by
   // less than this fraction of the loading: the tail of a pore packed close to solid, where the residual is still
-  // coming down long after neither of them shows it. Zero is a tenth of the tolerance.
+  // coming down long after neither of them shows it. Zero is a tenth of the tolerance. A profile whose steps were
+  // mostly refused or cut back to nothing over those hundred steps has not gone steady: it is reported as not
+  // converged.
   double steadyTolerance{0.0};
   std::size_t maxIterations{2000};  // per pressure point (warm-started from the last *converged* profile)
   bool seedLiquid{false};           // start from the bulk liquid (empty-box coexistence test); default is Henry

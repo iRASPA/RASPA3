@@ -233,6 +233,9 @@ extern "C" int raspa_gpu_water_trimer_set_parallel(void* context,int enabled){
             cudaGetLastError();
             return 1;
         }
+        // The attribute was set for this device: the workspace is its from here on. Left unset, a thread that
+        // changed device before the first evaluation ran the kernel where the shared memory was never asked for.
+        w.device=device;
     }
     w.parallel=enabled!=0;
     return 0;
@@ -257,17 +260,23 @@ extern "C" int raspa_gpu_water_trimer_state(void* context,int n,const double* xy
        target<0 || target>3 || parent>=4 || parent< -1 || target==parent || nnew<0 || nrows<0 || nrows>n ||
        first<0 || first>std::numeric_limits<int>::max()-nnew || nrefs<0 || (parent<0 && nrows!=n))return 1;
     auto& w=*static_cast<Workspace*>(context);
-    int now=-1;if(cudaGetDevice(&now)!=cudaSuccess || (w.device>=0 && w.device!=now))return 2;
+    // A failed runtime call stays the last error of the thread until it is read: every failure below reads it, so
+    // that the next launch of another unit, which checks cudaGetLastError(), does not report it as its own.
+    const auto unusable=[](){
+        cudaGetLastError();
+        return 2;
+    };
+    int now=-1;if(cudaGetDevice(&now)!=cudaSuccess || (w.device>=0 && w.device!=now))return unusable();
     w.device=now;
     // A parent slot without the center energies of these waters gives the sums of another state, or reads past its end.
     if(parent>=0 && (w.centerCount[parent]!=n || w.centers[parent].capacity<size_t(n)))return 1;
     const cudaStream_t stream=raspa_term_returns::shortRangeStream();
     if(w.lastStream!=stream){
-        if(cudaStreamSynchronize(w.lastStream)!=cudaSuccess)return 2;
+        if(cudaStreamSynchronize(w.lastStream)!=cudaSuccess)return unusable();
         w.h2dPending=false;
         w.lastStream=stream;
     }
-    if(!w.waitH2D())return 2;
+    if(!w.waitH2D())return unusable();
     const size_t coordCount=9*size_t(n);
     const size_t count=3*size_t(nnew)+2*size_t(nrows)+1+nrefs;
     // A larger coordinate buffer does not keep its contents. Forget the host mirror first: if a later
@@ -278,13 +287,15 @@ extern "C" int raspa_gpu_water_trimer_state(void* context,int n,const double* xy
     w.validN[target]=0;
     if(!w.coords.reserve(coordCount,false,stream) || !w.topology.reserve(count,false,stream) ||
        !w.ledger.reserve(size_t(first)+nnew,first!=0,stream) ||
-       !w.centers[target].reserve(n,false,stream) || !w.scalar.reserve(1,false,stream))return 2;
+       !w.centers[target].reserve(n,false,stream) || !w.scalar.reserve(1,false,stream))return unusable();
     if(stream){
-        if(!w.ensurePinnedCoords(coordCount) || !w.ensurePinnedTopology(count))return 2;
-        if(!w.h2dDone && cudaEventCreateWithFlags(&w.h2dDone,cudaEventDisableTiming)!=cudaSuccess)return 2;
+        if(!w.ensurePinnedCoords(coordCount) || !w.ensurePinnedTopology(count))return unusable();
+        if(!w.h2dDone && cudaEventCreateWithFlags(&w.h2dDone,cudaEventDisableTiming)!=cudaSuccess)return unusable();
     }
     const auto failAsync=[&](){
         if(stream && cudaStreamSynchronize(stream)!=cudaSuccess)cudaGetLastError();
+        // (also where the synchronization succeeds: the call that failed left its error)
+        cudaGetLastError();
         w.h2dPending=false;
         return 2;
     };
@@ -305,7 +316,7 @@ extern "C" int raspa_gpu_water_trimer_state(void* context,int n,const double* xy
             std::memcpy(w.hostCoords,xyz+off,bytes);
             if(cudaMemcpyAsync(activeXYZ+off,w.hostCoords,bytes,cudaMemcpyHostToDevice,stream)!=cudaSuccess)
                 return failAsync();
-        }else if(cudaMemcpy(activeXYZ+off,xyz+off,bytes,cudaMemcpyHostToDevice)!=cudaSuccess)return 2;
+        }else if(cudaMemcpy(activeXYZ+off,xyz+off,bytes,cudaMemcpyHostToDevice)!=cudaSuccess)return unusable();
         ++(patch ? w.residentPatches : w.residentBases);
         w.coordBytes+=bytes;
     }else if(!w.uploadCoordinates(n,xyz,stream))return failAsync();
@@ -317,7 +328,7 @@ extern "C" int raspa_gpu_water_trimer_state(void* context,int n,const double* xy
         if(cudaEventRecord(w.h2dDone,stream)!=cudaSuccess)return failAsync();
         w.h2dPending=true;
     } else {
-        if(cudaMemcpy(w.topology.p,packed,count*sizeof(int),cudaMemcpyHostToDevice)!=cudaSuccess)return 2;
+        if(cudaMemcpy(w.topology.p,packed,count*sizeof(int),cudaMemcpyHostToDevice)!=cudaSuccess)return unusable();
     }
     // A cache hit returns directly on the host, before this interface.
     if(parent>=0){
@@ -345,7 +356,11 @@ extern "C" int raspa_gpu_water_trimer_state(void* context,int n,const double* xy
       if(nrows)sumRows<<<(nrows+63)/64,64,0,stream>>>(nrows,centers,offsets,offsets+nrows+1,w.ledger.p,w.centers[target].p);
       total<<<1,1,0,stream>>>(n,w.centers[target].p,w.scalar.p);
     }
-    if(cudaGetLastError()!=cudaSuccess || raspa_term_returns::read(raspa_term_returns::Trimer,out,w.scalar.p,1)!=cudaSuccess)return failAsync();
+    if(cudaGetLastError()!=cudaSuccess || raspa_term_returns::read(raspa_term_returns::Trimer,out,w.scalar.p,1)!=cudaSuccess){
+        // (the reserved nodes are taken back: see raspa_term_returns::cancelGraphNodes)
+        if(nodes)raspa_term_returns::cancelGraphNodes(raspa_term_returns::Trimer);
+        return failAsync();
+    }
     w.centerCount[target]=n;
     if(w.resident)w.validN[target]=n;
     ++w.calls;w.terms+=nnew;w.scalarBytes+=sizeof(double);w.indexBytes+=count*sizeof(int);

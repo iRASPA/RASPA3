@@ -160,6 +160,12 @@ bool MC_Moves::volumeTrialBoxFitsCutOffs(const System& system, const SimulationB
   {
     return false;
   }
+  // The cut-off that the box is held to at the start ('System::checkMinimumImageCutOffs'), which is the largest of
+  // the above and of the capture radii of the cross-link bonds and of the polymerization. A partner is looked for
+  // within a capture radius with the image that rounding gives, the nearest only up to half the smallest width:
+  // with the cut-offs automatic, or shorter than the radius, a volume move could shrink or shear the box below
+  // twice the radius, which the start and the barostats of MD refuse.
+  if (system.minimumImageCutOff() > halfSmallestWidth) return false;
   // MBX has cut-offs of its own (the real-space sums and the many-body polynomials), fixed by its settings: its
   // minimum image needs them inside the trial box as well
   // (MBX asks for a cell that is wider than twice its cut-offs, not as wide: a cell at the limit is refused here,

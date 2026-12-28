@@ -24,6 +24,7 @@ import spatial_decomposition_settings;
 import spatial_decomposition_force_engine;
 import spatial_decomposition_device_step;
 import mc_moves_volume;
+import cross_links;
 import json;
 
 // The switched Lennard-Jones truncations of the biomolecular force fields: the quintic potential switch of
@@ -496,4 +497,28 @@ TEST(vdw_switching, a_volume_move_is_refused_where_no_ewald_parameters_follow_fr
   const auto fits = [&](double l) { return MC_Moves::volumeTrialBoxFitsCutOffs(system, SimulationBox(l, l, l)); };
   for (const double l : usable) EXPECT_TRUE(fits(l)) << l;
   for (const double l : unusable) EXPECT_FALSE(fits(l)) << l;
+}
+
+
+// A partner of a cross-link bond is looked for within the capture radius, with the image that rounding gives: the
+// box is held to twice that radius as to twice a cut-off, at the start and by a volume move alike. The move asked
+// after the cut-offs only, and with those shorter than the radius it shrank the box below twice the radius.
+TEST(vdw_switching, a_volume_move_is_refused_below_twice_the_capture_radius_of_a_cross_link)
+{
+  const ForceField forceField({{"A", false, 14.0, 0.0, 0.0, 6, false}}, {{80.0, 3.5}},
+                              ForceField::MixingRule::Lorentz_Berthelot, 9.0, 9.0, 9.0, true, false, false);
+  const Component component(forceField, "A", 190.0, 4.6e6, 0.0,
+                            {Atom({0.0, 0.0, 0.0}, 0.0, 1.0, 0, 0, 0, false, false)}, {}, {}, 5, 21);
+  System system(forceField, SimulationBox(40.0, 40.0, 40.0), false, 300.0, 1e4, 1.0, {}, {component}, {}, {2}, 5);
+  EXPECT_TRUE(MC_Moves::volumeTrialBoxFitsCutOffs(system, SimulationBox(26.0, 26.0, 26.0)));
+
+  CrossLinkBondType type{};
+  type.siteTypeA = "A";
+  type.siteTypeB = "A";
+  type.captureRadius = 14.0;
+  system.crossLinks.bondTypes.push_back(type);
+  EXPECT_DOUBLE_EQ(system.minimumImageCutOff(), 14.0);
+  EXPECT_TRUE(MC_Moves::volumeTrialBoxFitsCutOffs(system, SimulationBox(30.0, 30.0, 30.0)));
+  EXPECT_FALSE(MC_Moves::volumeTrialBoxFitsCutOffs(system, SimulationBox(26.0, 26.0, 26.0)));
+  EXPECT_FALSE(MC_Moves::volumeTrialBoxFitsCutOffs(system, SimulationBox(40.0, 40.0, 26.0)));
 }

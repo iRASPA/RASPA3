@@ -11,6 +11,7 @@ import pair_interactions;
 import energy_shared_linear_probe;
 import energy_shared_molecular_energy_grid;
 import energy_shared_electrostatic_potential_grid;
+import units;
 
 namespace
 {
@@ -107,6 +108,11 @@ struct FieldRequest
   std::size_t interactionsDigest{0};
   std::size_t probeDigest{0};
   std::size_t frameworkDigest{0};
+  // The unit system the field was built in. Its energies are in the units of the build, through the Boltzmann
+  // constant and the Coulomb factor: a field asked for again after 'Units::setUnits' was handed back as it was.
+  double boltzmann{0.0};
+  double kelvinToEnergy{0.0};
+  double coulombFactor{0.0};
 
   bool sameAs(const FieldRequest &other) const
   {
@@ -117,7 +123,9 @@ struct FieldRequest
            this->gridSize.z == other.gridSize.z && this->numberOfOrientations == other.numberOfOrientations &&
            this->temperature == other.temperature && this->electrostatics == other.electrostatics &&
            this->relativePrecision == other.relativePrecision && this->interactionsDigest == other.interactionsDigest &&
-           this->probeDigest == other.probeDigest && this->frameworkDigest == other.frameworkDigest;
+           this->probeDigest == other.probeDigest && this->frameworkDigest == other.frameworkDigest &&
+           this->boltzmann == other.boltzmann && this->kelvinToEnergy == other.kelvinToEnergy &&
+           this->coulombFactor == other.coulombFactor;
   }
 };
 
@@ -161,6 +169,9 @@ MolecularField buildMolecularField(const EnergyBackend &backend, const PairInter
   request.interactionsDigest = digestOf(interactions);
   request.probeDigest = digestOf(probe);
   request.frameworkDigest = digestOf(framework);
+  request.boltzmann = Units::KB;
+  request.kelvinToEnergy = Units::KelvinToEnergy;
+  request.coulombFactor = Units::CoulombicConversionFactor;
 
   std::scoped_lock lock(heldMutex);
   if (haveHeld && heldRequest.sameAs(request))

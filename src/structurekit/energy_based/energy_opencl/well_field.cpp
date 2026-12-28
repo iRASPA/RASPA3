@@ -998,7 +998,9 @@ static df reduceOrientations(df *energies, float *clearances, int *dummyHit, int
     {
       if(energy < least)
       {
-        sum = sum * exp(-beta * (least - energy)) + 1.0f;
+        // (the first orientation has nothing gathered to scale: its floor is the largest float, and the exponent
+        // of that times a beta above one is no number to rely on)
+        sum = (sum > 0.0f ? sum * exp(-beta * (least - energy)) : 0.0f) + 1.0f;
         least = energy;
         leastDf = energyDf;
       }

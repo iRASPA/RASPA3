@@ -155,9 +155,20 @@ export struct DcTSTPilotAccumulator
   DcTSTPilotAccumulator() = default;
   DcTSTPilotAccumulator(std::size_t numberOfBlocks, std::size_t numberOfBins, std::size_t numberOfConditionedBins);
 
+  /// The tables hold the occupancies up to 'maximumOccupancy' per cage. A larger one is refused: it was counted
+  /// as the largest, so that every cage with more molecules was the class of 31, in the joint distribution, in
+  /// the distribution at the barrier and in the probability of the requested pair, while the transmission driver
+  /// names its classes by the occupancies as they are and found no weight for them.
   [[nodiscard]] static std::size_t occupancyIndex(std::size_t nA, std::size_t nB)
   {
-    return std::min(nA, maximumOccupancy) * (maximumOccupancy + 1uz) + std::min(nB, maximumOccupancy);
+    if (nA > maximumOccupancy || nB > maximumOccupancy)
+    {
+      throw std::runtime_error(std::format(
+          "[dcTST]: a pair of cages holds {} and {} molecules; the occupancy statistics hold up to {} molecules per "
+          "cage (use more cages per unit cell, or fewer molecules)\n",
+          nA, nB, maximumOccupancy));
+    }
+    return nA * (maximumOccupancy + 1uz) + nB;
   }
 };
 

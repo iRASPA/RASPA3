@@ -290,6 +290,16 @@ DynamicallyCorrectedTSTFreeEnergy::DynamicallyCorrectedTSTFreeEnergy(System temp
       numberOfReplicas(std::max(1uz, settings.numberOfReplicas))
 {
   occupancyMode = settings.cageOccupancies.has_value();
+  // (said here, before any sampling: the tables of the pilot hold no more per cage, and the class asked for would
+  // be refused at the first sample of it)
+  if (occupancyMode && std::max(settings.cageOccupancies->first, settings.cageOccupancies->second) >
+                           DcTSTPilotAccumulator::maximumOccupancy)
+  {
+    throw std::runtime_error(std::format(
+        "DynamicallyCorrectedTSTFreeEnergy: 'CageOccupancies' [{}, {}] is beyond the {} molecules per cage that the "
+        "occupancy tables hold\n",
+        settings.cageOccupancies->first, settings.cageOccupancies->second, DcTSTPilotAccumulator::maximumOccupancy));
+  }
   settings.sampleEvery = std::max(1uz, settings.sampleEvery);
 
   barrier = DcTSTBarrier(templateSystem.simulationBox, settings.barrierPosition, settings.barrierNormal,
@@ -2185,7 +2195,8 @@ DynamicallyCorrectedTSTFreeEnergy::ProfileResult DynamicallyCorrectedTSTFreeEner
       pBin.push_back(s.barrierProbabilityBin);
       pFit.push_back(s.barrierProbability);
       if (s.barrierDefined) fFit.push_back(-s.logBarrierProbability - s.minimumFreeEnergy);
-      offsets.push_back(s.barrierOffset);
+      // (a block without a valid fit, or with a fit that has no maximum, has no offset: its zero is not a sample of it)
+      if (s.fit.valid && s.fit.c > 0.0) offsets.push_back(s.barrierOffset);
     }
     result.barrierProbabilityBinError = meanAndError(pBin).second;
     result.barrierProbabilityError = meanAndError(pFit).second;

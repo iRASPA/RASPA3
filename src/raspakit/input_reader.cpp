@@ -17,6 +17,7 @@ import atom;
 import pseudo_atom;
 import framework;
 import component;
+import equation_of_states;
 import blocking_pockets;
 import simulationbox;
 import forcefield;
@@ -4553,8 +4554,19 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           }
           // (the stoichiometric coefficients per component, checked element by element: a negative or a fractional
           // coefficient was converted to an unsigned integer without a word)
-          Reaction reaction(reactionId, parseCountList("Reactants", reactionItem["Reactants"]),
-                            parseCountList("Products", reactionItem["Products"]));
+          std::vector<std::size_t> reactantCounts = parseCountList("Reactants", reactionItem["Reactants"]);
+          std::vector<std::size_t> productCounts = parseCountList("Products", reactionItem["Products"]);
+          // (a reaction without a molecule on either side changes nothing, and its moves have no fractional
+          // molecule to act on)
+          const auto isZero = [](std::size_t count) { return count == 0; };
+          if (std::ranges::all_of(reactantCounts, isZero) && std::ranges::all_of(productCounts, isZero))
+          {
+            throw std::runtime_error(std::format(
+                "[Input reader]: reaction {}: all stoichiometric coefficients of 'Reactants' and 'Products' are "
+                "zero\n",
+                reactionId));
+          }
+          Reaction reaction(reactionId, std::move(reactantCounts), std::move(productCounts));
           reaction.maximumLambdaChange = defaultMaximumLambdaChange;
           reaction.maximumLambdaChangeProducts = defaultMaximumLambdaChangeProducts;
           reaction.lambdaSwitchPoint = defaultLambdaSwitchPoint;
@@ -5481,6 +5493,30 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           }
           systems[systemId].input_pressure = inputPressureDiagonal.x;
           systems[systemId].pressure = inputPressureDiagonal.x / Units::PressureConversionFactor;
+          // The equation of state of the system was made at its construction, where this pressure was not known
+          // yet (zero): the swap moves then ran with a fugacity coefficient of one, and the excess loading and the
+          // density of the bulk fluid were those of an empty reservoir. It is made again at the pressure, as
+          // 'ExternalPressure' has it; a reservoir of negative pressure is refused as it is there.
+          const bool hasSwappableComponent = std::ranges::any_of(
+              systems[systemId].components, [](const Component& component) { return component.swappable; });
+          if (hasSwappableComponent && !(inputPressureDiagonal.x >= 0.0))
+          {
+            throw std::runtime_error(std::format(
+                "[Input reader]: system {}: the hydrostatic pressure of 'ExternalPressureX/Y/Z' must not be negative "
+                "with components that are exchanged with a reservoir\n",
+                systemId));
+          }
+          if (inputPressureDiagonal.x >= 0.0)
+          {
+            for (Component& component : systems[systemId].components)
+            {
+              if (!component.fugacityCoefficientGiven) component.fugacityCoefficient = std::nullopt;
+            }
+            systems[systemId].equationOfState = EquationOfState(
+                EquationOfState::Type::PengRobinson, EquationOfState::MixingRules::VanDerWaals,
+                systems[systemId].temperature, systems[systemId].input_pressure, systems[systemId].simulationBox,
+                systems[systemId].heliumVoidFraction, systems[systemId].components);
+          }
         }
         if (systems[systemId].cellMinimizationType != CellMinimizationType::Fixed &&
             (value.contains("ExternalPressureX") || value.contains("ExternalPressureY") ||
@@ -5805,6 +5841,14 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       if (value.contains("TimeStep") && value["TimeStep"].is_number())
       {
         systems[systemId].timeStep = value["TimeStep"].get<double>();
+        // (a time step of zero or less integrates nothing, and the numbers of steps the drivers derive from it,
+        // times divided by the time step, are then negative or without bound)
+        if (!isFiniteValue(systems[systemId].timeStep) || !(systems[systemId].timeStep > 0.0))
+        {
+          throw std::runtime_error(std::format(
+              "[Input reader]: system {}: 'TimeStep' ({}) must be positive and finite\n", systemId,
+              systems[systemId].timeStep));
+        }
       }
 
       // dynamically corrected transition state theory: the 'dcTST' object of the system block, shared by the

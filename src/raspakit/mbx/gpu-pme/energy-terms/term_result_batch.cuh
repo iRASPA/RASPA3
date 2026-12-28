@@ -35,4 +35,8 @@ struct PendingKernel {
 // Reserve nodes only for the common local-update topology. Full rebuilds,
 // unusual layouts and non-packed evaluations use the ordinary launch path.
 PendingKernel* reserveGraphNodes(Kind kind, cudaStream_t stream);
+// Takes reserved nodes back. A unit that fails after reserving them returns to a caller that may free the device
+// buffers the nodes point at and go on without the device: left queued, the nodes were launched on that freed
+// memory by the flush of the frame, together with the terms of the other units.
+void cancelGraphNodes(Kind kind) noexcept;
 }

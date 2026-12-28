@@ -895,12 +895,6 @@ bool SKSymmetryCell::isLargerThenZeroXiEtaZeta(double xi, double eta, double zet
   return ((n_positive == 3) || (n_zero == 0 && n_positive == 1));
 }
 
-template <typename T>
-int sign(T val)
-{
-  return (T(0) < val) - (val < T(0));
-}
-
 /// Ref: I. Krivy, B. Gruber,  "A Unified Algorithm for Determining the Reduced (Niggli) Cell",  Acta Cryst. (1976).
 /// A32, 297-298
 ///    R. W. Grosse-Kunstleve, N. K. Sauter and P. D. Adams, "Numerically stable algorithms for the computation of
@@ -974,9 +968,40 @@ algorithmStart:
     return std::nullopt;
   }
 
+  // One tolerance for every comparison of a pass, and one below the smallest squared length. The fixed 1e-5 is a
+  // relative tolerance on a cell of the shape of a cube only: on a plate or a needle the smallest of A, B and C,
+  // divided by V^(2/3), is itself below it, and an entry that is +A or -A in full then "is zero" as well. A
+  // tolerance per step did not mend that, it set the steps against each other: step 4 took an entry eta = +A
+  // below 1e-5 for zero and left its sign, step 6 took it for +A and reduced it, and the two went round for ever;
+  // and step 5, with a tolerance relative to B that had grown beyond A, found xi "equal to -B" at a distance at
+  // which the steps before it had told it apart, and added to C what the next steps took away again. With the
+  // one tolerance, an entry within it of -B (of -A) is negative for every step alike.
+  const double tolerance = epsilon * std::min({1.0, A, B, C});
+  const auto smaller = [tolerance](double x, double y) { return x < (y - tolerance); };
+  const auto larger = [tolerance](double x, double y) { return y < (x - tolerance); };
+  const auto equal = [tolerance](double x, double y) { return !((x < (y - tolerance)) || (y < (x - tolerance))); };
+  // step 3 applies when the three are positive, or one is and none is zero
+  const auto allPositiveOrOne = [&](double first, double second, double third)
+  {
+    std::size_t positive = 0;
+    std::size_t zero = 0;
+    for (const double value : {first, second, third})
+    {
+      if (smaller(0.0, value))
+      {
+        positive += 1;
+      }
+      else if (!smaller(value, 0.0))
+      {
+        zero += 1;
+      }
+    }
+    return positive == 3 || (zero == 0 && positive == 1);
+  };
+
   // step 1
-  if (SKSymmetryCell::isLargerThen(A, B) ||
-      (SKSymmetryCell::isEqualTo(A, B) && (SKSymmetryCell::isLargerThen(std::fabs(xi), std::fabs(eta)))))
+  if (larger(A, B) ||
+      (equal(A, B) && (larger(std::fabs(xi), std::fabs(eta)))))
   {
     SKTransformationMatrix matrixC = SKTransformationMatrix(int3(0, -1, 0), int3(-1, 0, 0), int3(0, 0, -1));
     // assert(matrixC.determinant() == 1);
@@ -988,8 +1013,8 @@ algorithmStart:
   }
 
   // step 2
-  if (SKSymmetryCell::isLargerThen(B, C) ||
-      (SKSymmetryCell::isEqualTo(B, C) && (SKSymmetryCell::isLargerThen(std::fabs(eta), std::fabs(zeta)))))
+  if (larger(B, C) ||
+      (equal(B, C) && (larger(std::fabs(eta), std::fabs(zeta)))))
   {
     SKTransformationMatrix matrixC = SKTransformationMatrix(int3(-1, 0, 0), int3(0, 0, -1), int3(0, -1, 0));
     // assert(matrixC.determinant() == 1);
@@ -1003,18 +1028,18 @@ algorithmStart:
   }
 
   // step 3
-  if (SKSymmetryCell::isLargerThenZeroXiEtaZeta(xi, eta, zeta))
+  if (allPositiveOrOne(xi, eta, zeta))
   {
     std::array<int, 3> f = {1, 1, 1};
-    if (SKSymmetryCell::isSmallerThen(xi, 0.0))
+    if (smaller(xi, 0.0))
     {
       f[0] = -1;
     }
-    if (SKSymmetryCell::isSmallerThen(eta, 0.0))
+    if (smaller(eta, 0.0))
     {
       f[1] = -1;
     }
-    if (SKSymmetryCell::isSmallerThen(zeta, 0.0))
+    if (smaller(zeta, 0.0))
     {
       f[2] = -1;
     }
@@ -1031,27 +1056,27 @@ algorithmStart:
   {
     std::size_t p = 0;
     std::array<int, 3> f = {1, 1, 1};
-    if (SKSymmetryCell::isLargerThen(xi, 0.0))
+    if (larger(xi, 0.0))
     {
       f[0] = -1;
     }
-    else if (!SKSymmetryCell::isSmallerThen(xi, 0.0))
+    else if (!smaller(xi, 0.0))
     {
       p = 0;
     }
-    if (SKSymmetryCell::isLargerThen(eta, 0.0))
+    if (larger(eta, 0.0))
     {
       f[1] = -1;
     }
-    else if (!SKSymmetryCell::isSmallerThen(eta, 0.0))
+    else if (!smaller(eta, 0.0))
     {
       p = 1;
     }
-    if (SKSymmetryCell::isLargerThen(zeta, 0.0))
+    if (larger(zeta, 0.0))
     {
       f[2] = -1;
     }
-    else if (!SKSymmetryCell::isSmallerThen(zeta, 0.0))
+    else if (!smaller(zeta, 0.0))
     {
       p = 2;
     }
@@ -1071,58 +1096,95 @@ algorithmStart:
     zeta *= f[0] * f[1];
   }
 
+  // Steps 5, 6 and 7 take away (s = 1) or add (s = -1) one basis vector to another. The sign was sign(xi), of an
+  // entry found equal to B or to -B within the absolute tolerance, and on a cell far from cubic the two do not
+  // agree: with the smallest squared length below the tolerance (A / V^(2/3) <= 1e-5: a cell of 0.01 by 10 by 1000
+  // Angstrom), a small positive eta is "equal to -A" and was reduced with s = +1, the step of the other case, and
+  // the reduction went back and forth between two bases until it gave up. And where an entry had cancelled to
+  // exactly zero, sign(0) = 0 left the change-of-basis matrix as it was while A was added to B or C all the same:
+  // the metric no longer belonged to the matrix. Each case now has its own sign (Grosse-Kunstleve et al., 2004),
+  // and "equal to B" is taken with the tolerance of the pass, which is below A, B and C, so that it implies the
+  // sign of the entry.
+
   // step 5
-  if ((SKSymmetryCell::isLargerThen(std::fabs(xi), B)) ||
-      (SKSymmetryCell::isEqualTo(xi, B) && SKSymmetryCell::isSmallerThen(2.0 * eta, zeta)) ||
-      (SKSymmetryCell::isEqualTo(xi, -B) && SKSymmetryCell::isSmallerThen(zeta, 0.0)))
   {
-    SKTransformationMatrix matrixC = SKTransformationMatrix(int3(1, 0, 0), int3(0, 1, 0), int3(0, -sign(xi), 1));
-    // assert(matrixC.determinant() == 1);
-    changeOfBasisMatrix = changeOfBasisMatrix * matrixC;
+    int s = 0;
+    if (xi > B + tolerance || (std::fabs(xi - B) <= tolerance && smaller(2.0 * eta, zeta)))
+    {
+      s = 1;
+    }
+    else if (xi < -B - tolerance || (std::fabs(xi + B) <= tolerance && smaller(zeta, 0.0)))
+    {
+      s = -1;
+    }
+    if (s != 0)
+    {
+      SKTransformationMatrix matrixC = SKTransformationMatrix(int3(1, 0, 0), int3(0, 1, 0), int3(0, -s, 1));
+      // assert(matrixC.determinant() == 1);
+      changeOfBasisMatrix = changeOfBasisMatrix * matrixC;
 
-    C = B + C - xi * sign(xi);
-    eta = eta - zeta * sign(xi);
-    xi = xi - 2.0 * B * sign(xi);
+      C = B + C - xi * s;
+      eta = eta - zeta * s;
+      xi = xi - 2.0 * B * s;
 
-    goto algorithmStart;
+      goto algorithmStart;
+    }
   }
 
   // step 6
-  if ((SKSymmetryCell::isLargerThen(std::fabs(eta), A)) ||
-      (SKSymmetryCell::isEqualTo(eta, A) && SKSymmetryCell::isSmallerThen(2.0 * xi, zeta)) ||
-      (SKSymmetryCell::isEqualTo(eta, -A) && SKSymmetryCell::isSmallerThen(zeta, 0.0)))
   {
-    SKTransformationMatrix matrixC = SKTransformationMatrix(int3(1, 0, 0), int3(0, 1, 0), int3(-sign(eta), 0, 1));
-    // assert(matrixC.determinant() == 1);
-    changeOfBasisMatrix = changeOfBasisMatrix * matrixC;
+    int s = 0;
+    if (eta > A + tolerance || (std::fabs(eta - A) <= tolerance && smaller(2.0 * xi, zeta)))
+    {
+      s = 1;
+    }
+    else if (eta < -A - tolerance || (std::fabs(eta + A) <= tolerance && smaller(zeta, 0.0)))
+    {
+      s = -1;
+    }
+    if (s != 0)
+    {
+      SKTransformationMatrix matrixC = SKTransformationMatrix(int3(1, 0, 0), int3(0, 1, 0), int3(-s, 0, 1));
+      // assert(matrixC.determinant() == 1);
+      changeOfBasisMatrix = changeOfBasisMatrix * matrixC;
 
-    C = A + C - eta * sign(eta);
-    xi = xi - zeta * sign(eta);
-    eta = eta - 2.0 * A * sign(eta);
+      C = A + C - eta * s;
+      xi = xi - zeta * s;
+      eta = eta - 2.0 * A * s;
 
-    goto algorithmStart;
+      goto algorithmStart;
+    }
   }
 
   // step7
-  if ((SKSymmetryCell::isLargerThen(std::fabs(zeta), A)) ||
-      (SKSymmetryCell::isEqualTo(zeta, A) && SKSymmetryCell::isSmallerThen(2.0 * xi, eta)) ||
-      (SKSymmetryCell::isEqualTo(zeta, -A) && SKSymmetryCell::isSmallerThen(eta, 0.0)))
   {
-    SKTransformationMatrix matrixC = SKTransformationMatrix(int3(1, 0, 0), int3(-sign(zeta), 1, 0), int3(0, 0, 1));
-    // assert(matrixC.determinant() == 1);
-    changeOfBasisMatrix = changeOfBasisMatrix * matrixC;
+    int s = 0;
+    if (zeta > A + tolerance || (std::fabs(zeta - A) <= tolerance && smaller(2.0 * xi, eta)))
+    {
+      s = 1;
+    }
+    else if (zeta < -A - tolerance || (std::fabs(zeta + A) <= tolerance && smaller(eta, 0.0)))
+    {
+      s = -1;
+    }
+    if (s != 0)
+    {
+      SKTransformationMatrix matrixC = SKTransformationMatrix(int3(1, 0, 0), int3(-s, 1, 0), int3(0, 0, 1));
+      // assert(matrixC.determinant() == 1);
+      changeOfBasisMatrix = changeOfBasisMatrix * matrixC;
 
-    B = A + B - zeta * sign(zeta);
-    xi = xi - eta * sign(zeta);
-    zeta = zeta - 2.0 * A * sign(zeta);
+      B = A + B - zeta * s;
+      xi = xi - eta * s;
+      zeta = zeta - 2.0 * A * s;
 
-    goto algorithmStart;
+      goto algorithmStart;
+    }
   }
 
   // step 8
-  if (SKSymmetryCell::isSmallerThen(xi + eta + zeta + A + B, 0.0) ||
-      (SKSymmetryCell::isEqualTo(xi + eta + zeta + A + B, 0.0) &&
-       SKSymmetryCell::isLargerThen(2.0 * (A + eta) + zeta, 0.0)))
+  if (smaller(xi + eta + zeta + A + B, 0.0) ||
+      (equal(xi + eta + zeta + A + B, 0.0) &&
+       larger(2.0 * (A + eta) + zeta, 0.0)))
   {
     SKTransformationMatrix matrixC = SKTransformationMatrix(int3(1, 0, 0), int3(0, 1, 0), int3(1, 1, 1));
     // assert(matrixC.determinant() == 1);

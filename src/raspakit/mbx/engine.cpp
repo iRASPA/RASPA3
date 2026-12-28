@@ -992,8 +992,10 @@ Slot& acquire(MBXEngine& engine, const MBXEngine::Configuration& configuration, 
     if (hostMode == Slot::HostMode::ClusterGPUWaterTrimer || hostMode == Slot::HostMode::PeriodicGPUWaterTrimer)
     {
       const auto params = slot->system.GetJsonConfig().at("MBX");
+      // (monomers of the force-field terms, "ff_mons", are not those of the built-in model)
       if (std::strcmp(MBX_VERSION, "1.4.0") != 0 || !slot->system.Get3bIgnorePoly().empty() ||
-          params.at("monomers_file") != "" || params.at("nonbonded_file") != "" || params.at("connectivity_file") != "")
+          !slot->system.GetFFMons().empty() || params.at("monomers_file") != "" ||
+          params.at("nonbonded_file") != "" || params.at("connectivity_file") != "")
         throw std::invalid_argument(
             "CUDA water-trimer minimization requires the built-in MB-pol model with 3B enabled");
       slot->system.Add3bIgnorePoly("h2o", "h2o", "h2o");

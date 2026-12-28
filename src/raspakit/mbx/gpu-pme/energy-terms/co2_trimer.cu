@@ -89,15 +89,23 @@ extern "C" int raspa_gpu_co2_trimer_batch(int count, const double* xyz, double* 
   if (count < 0 || !xyz || !energies) return static_cast<int>(cudaErrorInvalidValue);
   const std::size_t n = static_cast<std::size_t>(count);
   auto& b = buffers;
+  // An error of an allocation or of a copy stays with the runtime until it is asked for: it is taken off here, so
+  // that the next launch of another unit, which checks cudaGetLastError(), does not report it as its own (as the
+  // other entries of this unit do; this one returned with the error left behind).
+  const auto failed = [](cudaError_t error)
+  {
+    cudaGetLastError();
+    return static_cast<int>(error);
+  };
   cudaError_t e = b.reserve(n);
-  if (e != cudaSuccess) return static_cast<int>(e);
+  if (e != cudaSuccess) return failed(e);
   e = cudaMemcpy(b.xyz, xyz, n * 27 * sizeof(double), cudaMemcpyHostToDevice);
-  if (e != cudaSuccess) return static_cast<int>(e);
+  if (e != cudaSuccess) return failed(e);
   evaluate<<<(n + 63) / 64, 64>>>(n, b.xyz, b.energies);
   e = cudaGetLastError();
   if (e != cudaSuccess) return static_cast<int>(e);
   e = cudaMemcpy(energies, b.energies, n * sizeof(double), cudaMemcpyDeviceToHost);
-  if (e != cudaSuccess) return static_cast<int>(e);
+  if (e != cudaSuccess) return failed(e);
   ++b.calls;
   b.trimers += n;
   return 0;
@@ -199,13 +207,16 @@ extern "C" int raspa_gpu_co2_trimer_sites(int n,const double* coords,int count,c
                                           const double* box,const double* inv,double* out){
   if(n<1||count<1||!coords||!keys||!box||!inv||!out)return 1;
   auto& w=siteBuffers;
-  if(!w.prepare(n,coords,count)||cudaMemcpy(w.ids,keys,3*std::size_t(count)*sizeof(int),cudaMemcpyHostToDevice)!=cudaSuccess)return 2;
+  // A failed runtime call stays the last error of the thread until it is read: every failure below reads it, so
+  // that the next launch of another unit, which checks cudaGetLastError(), does not report it as its own.
+  const auto unusable=[](){cudaGetLastError();return 2;};
+  if(!w.prepare(n,coords,count)||cudaMemcpy(w.ids,keys,3*std::size_t(count)*sizeof(int),cudaMemcpyHostToDevice)!=cudaSuccess)return unusable();
   Triclinic cell;std::copy_n(box,9,cell.box);std::copy_n(inv,9,cell.inv);
   static thread_local int configured=-1;
   if(configured<0)configured=allowCooperative(w.device);
   if(configured)evaluateCooperative<<<count,128,co2_trimer_program::slots*sizeof(double)>>>(w.xyz,w.ids,cell,w.energy);
   else evaluateSites<<<(std::size_t(count)+31)/32,32>>>(count,w.xyz,w.ids,cell,w.energy);
-  if(cudaGetLastError()!=cudaSuccess||cudaMemcpy(out,w.energy,count*sizeof(double),cudaMemcpyDeviceToHost)!=cudaSuccess)return 2;
+  if(cudaGetLastError()!=cudaSuccess||cudaMemcpy(out,w.energy,count*sizeof(double),cudaMemcpyDeviceToHost)!=cudaSuccess)return unusable();
   ++w.calls;w.terms+=count;return 0;
 }
 
@@ -384,8 +395,13 @@ extern "C" int raspa_gpu_co2_trimer_state(void* context, int n, const double* xy
       (parent < 0 && nrows != n))
     return 1;
   auto& w = *static_cast<Workspace*>(context);
+  // (every failure below reads the error it leaves: see raspa_gpu_co2_trimer_sites)
+  const auto unusable = []() {
+    cudaGetLastError();
+    return 2;
+  };
   int now = -1;
-  if (cudaGetDevice(&now) != cudaSuccess || (w.device >= 0 && w.device != now)) return 2;
+  if (cudaGetDevice(&now) != cudaSuccess || (w.device >= 0 && w.device != now)) return unusable();
   w.device = now;
   if (parent >= 0 &&
       (w.centerCount[parent] != n || w.centers[parent].capacity < std::size_t(n) ||
@@ -394,11 +410,11 @@ extern "C" int raspa_gpu_co2_trimer_state(void* context, int n, const double* xy
   w.configureCooperative();
   const cudaStream_t stream = raspa_term_returns::shortRangeStream();
   if (w.lastStream != stream) {
-    if (cudaStreamSynchronize(w.lastStream) != cudaSuccess) return 2;
+    if (cudaStreamSynchronize(w.lastStream) != cudaSuccess) return unusable();
     w.h2dPending = false;
     w.lastStream = stream;
   }
-  if (!w.waitH2D()) return 2;
+  if (!w.waitH2D()) return unusable();
   const std::size_t coordCount = 9 * std::size_t(n);
   const std::size_t count = 3 * std::size_t(nnew) + 2 * std::size_t(nrows) + 1 + std::size_t(nrefs);
   // A larger coordinate buffer does not keep its contents. Forget the host mirror first: if a later
@@ -410,13 +426,15 @@ extern "C" int raspa_gpu_co2_trimer_state(void* context, int n, const double* xy
       !w.ledger.reserve(std::size_t(first) + std::size_t(nnew), first != 0, stream) ||
       !w.centers[target].reserve(std::size_t(n), false, stream) ||
       !w.absCenters[target].reserve(std::size_t(n), false, stream) || !w.scalar.reserve(2, false, stream))
-    return 2;
+    return unusable();
   if (stream) {
-    if (!w.ensurePinnedCoords(coordCount) || !w.ensurePinnedTopology(count)) return 2;
-    if (!w.h2dDone && cudaEventCreateWithFlags(&w.h2dDone, cudaEventDisableTiming) != cudaSuccess) return 2;
+    if (!w.ensurePinnedCoords(coordCount) || !w.ensurePinnedTopology(count)) return unusable();
+    if (!w.h2dDone && cudaEventCreateWithFlags(&w.h2dDone, cudaEventDisableTiming) != cudaSuccess) return unusable();
   }
   const auto failAsync = [&]() {
     if (stream && cudaStreamSynchronize(stream) != cudaSuccess) cudaGetLastError();
+    // (also where the synchronization succeeds: the call that failed left its error)
+    cudaGetLastError();
     w.h2dPending = false;
     return 2;
   };
@@ -429,7 +447,7 @@ extern "C" int raspa_gpu_co2_trimer_state(void* context, int n, const double* xy
     if (cudaEventRecord(w.h2dDone, stream) != cudaSuccess) return failAsync();
     w.h2dPending = true;
   } else {
-    if (cudaMemcpy(w.topology.p, packed, count * sizeof(int), cudaMemcpyHostToDevice) != cudaSuccess) return 2;
+    if (cudaMemcpy(w.topology.p, packed, count * sizeof(int), cudaMemcpyHostToDevice) != cudaSuccess) return unusable();
   }
   if (parent >= 0) {
     const std::size_t bytes = std::size_t(n) * sizeof(double);

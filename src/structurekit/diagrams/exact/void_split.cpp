@@ -338,13 +338,23 @@ ExactVoidSplit exactVoidSplitByComponents(const PoreAccessibility& accessibility
     // not a bound on it, and the ball of it lies within the pocket. A pocket bent round a corner can have its
     // centroid outside itself, in the framework, where the clearance is negative, or in a channel beyond,
     // where a ball about it would block a pore. Neither leaves a ball to write, and both say so with a zero.
-    pocket.centreInChannel = accessibility.provablyAccessible(pocket.centre);
-    pocket.freeRadius = pocket.centreInChannel ? 0.0 : std::max(0.0, accessibility.clearance(pocket.centre));
-
     SurfaceDistances distances =
         surfaceDistances(accessibility, components, facesChannel, static_cast<std::int32_t>(component), centre);
     pocket.coveringRadius = distances.reach;
     pocket.channelRadius = distances.channel;
+
+    // Whether the centre is in a channel. A free ball of a channel node about it is one proof, and was the only
+    // one asked for; but those balls do not fill a channel, least of all its necks, and the centroid of a pocket
+    // wound round the mouth of a channel is in the middle of that mouth: void, with room to spare, held by no
+    // ball, and a sphere was written there. The surfaces answer it for every point: the ball of the clearance
+    // about a point in the void is free, so the point is in the region bounded by the surface that ball touches,
+    // the nearest one. Where that is a surface with the accessible void before it (the nearest of those is the
+    // channel distance, which leaves the pocket's own wall out), the centre is in that void.
+    const double clearance = accessibility.clearance(pocket.centre);
+    const bool nearestSurfaceFacesChannel =
+        clearance > 0.0 && pocket.hasChannel() && distances.channel <= clearance * (1.0 + 1.0e-9) + 1.0e-9;
+    pocket.centreInChannel = accessibility.provablyAccessible(pocket.centre) || nearestSurfaceFacesChannel;
+    pocket.freeRadius = pocket.centreInChannel ? 0.0 : std::max(0.0, clearance);
   };
 
   // A cluster of atoms standing inside a pocket. Its surface encloses solid, and what it encloses is room the

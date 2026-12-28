@@ -153,6 +153,16 @@ double bornTailIntegral(const ForceField& forceField, std::size_t typeA, std::si
 {
   const VDWParameters& parameters = forceField(typeA, typeB);
   if (parameters.tailCorrectionPressure == 0.0) return 0.0;
+  // A switched potential: dT/drc is zero, and the integral is -5 T as it stands. The difference quotient below is
+  // not zero for it. The closed form of the tail keeps the switch of the stored cut-off, so that it does not
+  // change above that cut-off and changes below it: a kink the central difference straddles. The error was 5e-4
+  // of the integral for a switch from 8 to 10 Angstrom, some percent from 9.9, and larger than the integral (and
+  // of the other sign) once the switch began within the two steps below the cut-off.
+  if (parameters.type == VDWParameters::Type::LennardJonesSwitched ||
+      parameters.type == VDWParameters::Type::LennardJonesForceSwitched)
+  {
+    return -5.0 * parameters.tailCorrectionPressure;
+  }
   const double rc = forceField.cutOffVDW(typeA, typeB);
   const double h = 1.0e-3 * rc;
   const auto tail = [&](double r) { return Potentials::potentialCorrectionPressure(parameters, r); };

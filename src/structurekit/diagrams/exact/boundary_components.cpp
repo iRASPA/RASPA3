@@ -220,7 +220,11 @@ std::optional<double3> firstCrossingToward(const std::vector<SphereCircle>& circ
     double a = double3::dot(direction, circle.axis);
     double b = double3::dot(tangent, circle.axis);
     double amplitude = std::hypot(a, b);
-    if (amplitude < circle.cosineHalfAngle) continue;  // this sinusoid never reaches that height
+    // This sinusoid never reaches that height: from below, or, for a cap wider than a hemisphere (a negative
+    // height), from above, the whole path inside the cap. Without the absolute value the second case went on, and
+    // the clamp below made two roots of it half a turn from the phase. A direction that is exposed is outside
+    // every cap and cannot be in that case; one within the tolerance of a circle can.
+    if (amplitude < std::abs(circle.cosineHalfAngle)) continue;
 
     // Standing on this circle and heading into its cap, the crossing is where the path starts. The roots below
     // are taken from past the start, which is right for a circle the path is leaving and passed this one over:
@@ -530,7 +534,20 @@ std::vector<ComponentVerdict> boundaryComponentVerdicts(const PoreAccessibility&
         haveSurface = true;
       }
 
+      // The step off the surface is the one step that is not inside a free ball, the clearance being zero where it
+      // starts, and it is void only if nothing else comes within it. Where a window has just closed, the atoms
+      // that close it overlap by next to nothing and the wall between the pocket and the channel is thinner than
+      // the step (5e-4 A across for an overlap of 1e-8 A of atoms of 3 A): a step taken there landed beyond the
+      // wall, in the channel, and the pocket was proved open. The ball about the middle of the step holds the whole
+      // step, and is free when the clearance there is half the step, which it is with this atom alone in reach.
+      // Where it is not, a shorter step is tried, and a surface point that nothing certifies is left to the next.
       double walked = firstStep;
+      while (walked >= firstStep / 1024.0 &&
+             accessibility.clearance(surface + outward * (0.5 * walked)) < 0.5 * walked * (1.0 - 1.0e-6))
+      {
+        walked *= 0.5;
+      }
+      if (walked < firstStep / 1024.0) continue;
       for (std::size_t step = 0; step < stepLimit && walked < reachLimit; ++step)
       {
         double3 point = surface + outward * walked;
@@ -1112,10 +1129,17 @@ void chooseComponentRepresentatives(const PoreAccessibility& accessibility, Boun
 
       double3 outward = boundary.patchRepresentative[patch];
       double3 point = accessibility.atomPositions[atomIndex] + outward * accessibility.atomRadii[atomIndex];
+      // This is a ranking and no more: which pore a surface faces is proved by the walk of
+      // 'boundaryComponentVerdicts', every step of which stays in the void, so that a ray ranked high for room
+      // that lies beyond a wall is tried, stops at the wall, and costs a walk. The ray is followed no further
+      // than the first of these points that is inside an atom, which keeps the room behind a wall it is seen to
+      // cross out of the ranking (a wall thinner than the spacing of the points is not seen, and need not be).
       double room = 0.0;
       for (double step : {0.25, 0.5, 1.0, 2.0})
       {
-        room = std::max(room, accessibility.clearance(point + outward * step));
+        const double clearance = accessibility.clearance(point + outward * step);
+        if (clearance <= 0.0) break;
+        room = std::max(room, clearance);
       }
 
       auto& candidates = ranked[static_cast<std::size_t>(component)];

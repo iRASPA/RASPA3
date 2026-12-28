@@ -77,6 +77,13 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
     if (!frameworkMolecule.has_value()) return {std::nullopt, double3(0.0, 1.0, 0.0)};
 
     // A single MBX test skips the classical guest pairs.
+    // The insertion does compute them in that mode, for the overlap between the molecules, which is the support of
+    // the chain with MBX ('System::computeMBXEnergies'). That is not an asymmetry to repair here: a configuration
+    // without an overlap has none after a molecule is taken out, so the deletion cannot leave the support, and the
+    // insertion that would leave it is refused. Within the support the two directions are tested on the same
+    // energy difference. Only a run started from a configuration with an overlap (a restart file made with another
+    // force field) is outside of it, until the overlapping molecule is moved or deleted; testing the old state here
+    // would refuse that deletion and keep such a run there.
     const auto interMolecule = mbxTrial.singleTest ? std::optional{RunningEnergy{}} : fields.pairs();
     if (!interMolecule) return {std::nullopt, double3(0.0, 1.0, 0.0)};
     const auto correction = fields.correction(component, move);

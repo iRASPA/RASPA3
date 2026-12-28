@@ -154,8 +154,13 @@ void MC_BlockingPockets::run(const SampledStructure &structure, const SampledRoa
 
       // The points are positions of the probe's centre, and a simulation tests the centres of atoms that can be
       // smaller: the sphere that is written holds the ball of the probe at each of them, as far as the channel allows.
-      const double cavity =
-          std::max(radius, std::min(wanted + structure.probeRadius, admissible - structure.probeRadius));
+      // The floor of the radius is part of what is enlarged: the ball of the clearance holds centres of the probe
+      // alone, and the cavity around it is the radius of the probe wider. With the reach of the points alone, a
+      // pocket whose points all lie close to its centre (a clearance of 2 with the reach at 0.2, for a probe of
+      // 1.5) was written with the radius of the centres, 2 instead of 3.5. The reach includes the spacing of the
+      // samples, so that this takes a sample far denser than the points in the pocket suggest: it is rare.
+      const double cavity = std::max(radius, std::min(std::max(wanted, pocket[i].clearance) + structure.probeRadius,
+                                                      admissible - structure.probeRadius));
       this->spheres.push_back(BlockingSphere{double3::fract(unitCell.inverseCell * center), cavity});
       wrote = true;
 

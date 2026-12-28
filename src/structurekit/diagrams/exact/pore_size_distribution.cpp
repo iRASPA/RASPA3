@@ -289,8 +289,11 @@ void Sampler::splitByReference(const PoreAccessibility& accessibility, const Bou
     {
       sealed += geometry.componentEnclosedVolume[component] + geometry.componentShellVolume[component];
     }
-    else
+    else if (geometry.componentEnclosedVolume[component] > 0.0)
     {
+      // (void alone: a cluster of atoms that the network could not place has a negative volume, which made the
+      // unplaced volume negative and the reachable volume larger by the volume of the cluster; see
+      // 'solventExcludedGeometry')
       unplaced += geometry.componentEnclosedVolume[component] + geometry.componentShellVolume[component];
     }
   }
@@ -564,7 +567,13 @@ std::vector<Sample> evaluateRows(Sampler& sampler, std::vector<PoreSizeDistribut
   while (evaluated < rows.size() && rows[evaluated].diameter <= cutoff) ++evaluated;
   evaluate(0, evaluated);
 
-  while (evaluated > 0 && evaluated < rows.size() && rows[evaluated - 1].whole.cumulative > spikeFloor)
+  // Either series: the two are measured against different volumes with the one floor ('wantsNarrowing'), and where
+  // the probe reaches a small part of the void its widest room can be under the floor of the whole and most of the
+  // primary curve. Stopped on the whole void alone, the rows past it stayed empty, and the sweep found the volume
+  // of that room gone between the last row evaluated and a row that never was: a spike at the edge of a bin, in
+  // place of the room where it is.
+  while (evaluated > 0 && evaluated < rows.size() &&
+         (rows[evaluated - 1].whole.cumulative > spikeFloor || rows[evaluated - 1].reachable.cumulative > spikeFloor))
   {
     const std::size_t to = std::min(rows.size(), evaluated + workers);
     evaluate(evaluated, to);

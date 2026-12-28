@@ -41,7 +41,8 @@ typedef struct
   uint flags;     // bit 0: inter-molecular (strain derivative and virial correction); bit 1: the pair energies go to
                   // the intramolecular slot; bit 2: the pair lists leave the pair out (the term supplies
                   // lambda wanted + (1 - lambda) counted instead of lambda (wanted - counted)); bit 3: the atoms are
-                  // of one molecule (its relative geometry, not the minimum image)
+                  // of one molecule (its relative geometry, not the minimum image); bit 4: the counted treatment of
+                  // a pair is the exclusion of the molecule itself (at the stored geometry)
   uint padding[3];
   float parameters[6];   // link / replacement parameters; pair: wanted (f 4 eps, sigma^6, f shift, f_coulomb);
                          // stereocentre: k, chi V_0
@@ -350,7 +351,9 @@ R"CLC(
         const float3 imaged = polymerMinimumImage(pos4[0].xyz - pos4[1].xyz, p);
         // (the wanted treatment follows the polymer bonds: always the minimum image, as on the host)
         const float3 drWanted = imaged;
-        const float3 drCounted = (term.type2 == 2u) ? stored : imaged;
+        // (the stored geometry for the exclusion of the molecule itself only, bit 4: an exclusion that an earlier
+        // correction of the pair added was added at the minimum image)
+        const float3 drCounted = ((term.flags & 16u) != 0u) ? stored : imaged;
         // An intramolecular correction (a scaled pair with a retyped atom, flag 2) differs between its two
         // treatments in the Lennard-Jones parameters only: the Coulomb parts would cancel exactly in the energy and
         // up to rounding in the gradient factor. Evaluated with zero charge, so that neither is computed.

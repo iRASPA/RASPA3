@@ -283,27 +283,22 @@ void applyTPlot(BETSurfaceArea &result, double mass, double liquidVolume)
   }
   if (plot.size() < 3) return;
 
+  // The sums about the means, as for the BET line. With the raw sums the determinant n sum(t^2) - (sum t)^2 of points
+  // at one thickness (replicas at a single pressure) is the rounding of a difference of equal numbers, 1e-14 and not
+  // zero, and the test for a singular fit let it through: an external area of hundreds of m^2/g of either sign, and
+  // a negative R^2. About the means the spread of equal thicknesses is exactly zero. A line takes two of them.
+  LineSums sums;
+  for (const auto &[thickness, volume] : plot) sums.add(thickness, volume);
   const double count = static_cast<double>(plot.size());
-  double sumT = 0.0;
-  double sumV = 0.0;
-  double sumTT = 0.0;
-  double sumTV = 0.0;
-  for (const auto &[thickness, volume] : plot)
-  {
-    sumT += thickness;
-    sumV += volume;
-    sumTT += thickness * thickness;
-    sumTV += thickness * volume;
-  }
-  const double determinant = count * sumTT - sumT * sumT;
-  if (!(std::fabs(determinant) > 0.0)) return;
+  if (!(sums.xx > 1.0e-24 * count * sums.meanX * sums.meanX)) return;
 
-  const double slope = (count * sumTV - sumT * sumV) / determinant;
-  const double intercept = (sumTT * sumV - sumT * sumTV) / determinant;
+  const double slope = sums.xy / sums.xx;
+  const double intercept = sums.meanY - slope * sums.meanX;
+  if (!isBoundedValue(slope) || !isBoundedValue(intercept)) return;
 
   double totalSquares = 0.0;
   double residualSquares = 0.0;
-  const double mean = sumV / count;
+  const double mean = sums.meanY;
   for (const auto &[thickness, volume] : plot)
   {
     totalSquares += (volume - mean) * (volume - mean);
@@ -532,12 +527,20 @@ std::optional<BETSurfaceArea::ValidWindows> findValidWindows(std::span<const Iso
 {
   const auto rising = risingWithPlateau(points, count);
   const MonolayerPressure monolayer(points);
-  // The width in ln x that a pressure stands for, half of the way to either neighbour. Repeated pressures share it.
+  // The width in ln x that a pressure stands for, half of the way to either neighbour. Repeated pressures share it:
+  // the neighbours are the pressures next below and next above, not the points next in the list. Taken from those,
+  // a pressure given twice had half its width at the first point and the other half at the last, and a window that
+  // begins or ends there (it begins at the first point of a pressure and ends at the last) was weighted with the one
+  // half; at either end of the isotherm that half was zero, and the only window there is could be dropped with it.
   std::vector<double> width(rising.size());
   for (std::size_t i = 0; i < rising.size(); ++i)
   {
-    const double low = rising[i == 0 ? i : i - 1].relativePressure;
-    const double high = rising[std::min(i + 1, rising.size() - 1)].relativePressure;
+    const double here = rising[i].relativePressure;
+    std::size_t below = i, above = i;
+    while (below > 0 && rising[below].relativePressure == here) --below;
+    while (above + 1 < rising.size() && rising[above].relativePressure == here) ++above;
+    const double low = std::min(rising[below].relativePressure, here);
+    const double high = std::max(rising[above].relativePressure, here);
     width[i] = low > 0.0 && high > low ? 0.5 * std::log(high / low) : 0.0;
   }
 

@@ -1373,10 +1373,21 @@ void System::checkPairAndGroupDistances() const
 
 double System::minimumImageCutOff() const
 {
+  // The capture radii of the cross-link bonds and of the polymerization count as cut-offs: a partner is looked for
+  // within them with the image that rounding the fractional separation gives, which is the nearest only up to half
+  // the smallest perpendicular width, and the bond that is then made is evaluated with that same image. With the
+  // van der Waals cut-offs automatic, or shorter than the capture radius, a skewed box narrower than twice the
+  // radius passed, and partners across it were not found.
+  double captureRadius = 0.0;
+  for (const CrossLinkBondType& bondType : crossLinks.bondTypes)
+    captureRadius = std::max(captureRadius, bondType.captureRadius);
+  for (const auto& rule : polymerLinks.scheme.rules)
+    if (rule.reactants.size() > 1uz) captureRadius = std::max(captureRadius, rule.captureRadius);
   return std::max(
       {forceField.cutOffMoleculeVDWAutomatic ? 0.0 : forceField.cutOffMoleculeVDW,
        framework.has_value() && !forceField.cutOffFrameworkVDWAutomatic ? forceField.cutOffFrameworkVDW : 0.0,
        forceField.useCharge && !forceField.cutOffCoulombAutomatic ? forceField.cutOffCoulomb : 0.0,
+       captureRadius,
        // (the cut-offs of MBX are those of its settings; the volume move holds its trial boxes to them)
        usesMBX() ? mbx.engine.largestCutOff(mbx.settings) : 0.0});
 }
@@ -1399,7 +1410,7 @@ void System::checkMinimumImageCutOffs() const
   }
   throw std::runtime_error(std::format(
       "[System]: the perpendicular widths {:.5f} {:.5f} {:.5f} of the cell are not all at least twice the cut-off "
-      "{:.5f}; the energies would miss the periodic images within the cut-off (minimum-image convention), {}\n",
+      "(or capture radius) {:.5f}; the energies would miss the periodic images within the cut-off (minimum-image convention), {}\n",
       widths.x, widths.y, widths.z, cutOff, remedy));
 }
 
@@ -1599,6 +1610,12 @@ void System::precomputeTotalGradients()
 // far above the overlap criterion, though: the sum reported an overlap for every configuration (and stopped short
 // of its total), so a hybrid MC trajectory or a volume change of a polymerized system was always refused. The
 // overlap is a pair above the criterion that the polymer topology does not exclude.
+// The table is of the pairs that were excluded at some point of their history, and a pair that a broken bond has
+// given back its full interaction stays in it. That is meant: the overlay supplies the whole energy of such a pair
+// (it is in no pair list any more), so nothing is missing from the total, and a trial state with the pair above
+// the criterion is refused on that energy as it would be on the flag. What the flag would add is the refusal of
+// every evaluation while the two atoms, a bond length apart when their bond breaks, are still within the
+// criterion at the end of the ramp: the stall described above, for the moves that would take them apart.
 static RunningEnergy interMolecularEnergyWithPolymerLinks(const ForceField& forceField, const SimulationBox& box,
                                                           const MCCellList& cellList,
                                                           std::span<const Atom> moleculeAtoms,

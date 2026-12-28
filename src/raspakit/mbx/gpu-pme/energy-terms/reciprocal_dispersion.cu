@@ -22,6 +22,12 @@ namespace
 {
 thread_local cudaStream_t current_stream = nullptr;
 constexpr int threads = 128, partials = 128, memoN = 1024;
+// The kernels index the mesh and the expanded charges with an int, and step past the last element before they test
+// for it: by a block of threads (the index of a thread of the last block, and the block count (m + threads - 1) /
+// threads on the host) or by the whole grid of the reduction ('dotGrid'). A count within that stride of the largest
+// int overflowed there, and the wrapped index, negative, passed the test against the count. The counts are held
+// that stride below the largest int.
+constexpr long long largestCount = static_cast<long long>(std::numeric_limits<int>::max()) - threads * partials;
 constexpr int memoCount = memoN * (memoN + 1) / 2;
 template <class T>
 struct Buffer
@@ -342,7 +348,7 @@ extern "C" int raspa_reciprocal_create_stream(void** result, const int* dims, in
   *result = nullptr;
   if (order < 1 || order > 16 || std::min({dims[0], dims[1], dims[2]}) < order) return 1;
   const size_t n = size_t(dims[0]) * dims[1] * dims[2], f = size_t(dims[2]) * dims[1] * (dims[0] / 2 + 1);
-  if (n > size_t(std::numeric_limits<int>::max())) return 1;
+  if (n > size_t(largestCount)) return 1;
   auto* c = new (std::nothrow) Ctx;
   if (!c) return 2;
   c->d = {dims[0], dims[1], dims[2], order};
@@ -415,7 +421,7 @@ extern "C" int raspa_reciprocal_base_stream(void* ctx, int n, const RaspaRecipro
   auto& c = *static_cast<Ctx*>(ctx);
   const int o = c.d.o;
   const long long expanded = 1LL * n * o * o * o;
-  if (n < 1 || expanded > std::numeric_limits<int>::max()) return 1;
+  if (n < 1 || expanded > largestCount) return 1;
   int m = int(expanded);
   const auto fail = []()
   {
@@ -473,7 +479,18 @@ extern "C" int raspa_reciprocal_delta_stream(void* ctx, int n, const RaspaRecipr
   }
   if (!c.sites.need(n, stream) || !c.quad.need(size_t(pairs) + n, stream) || !c.copySites(sites, n, stream))
     return fail();
-  if (auto* nodes=raspa_term_returns::reserveGraphNodes(raspa_term_returns::Reciprocal,stream))
+  // An error an earlier unit left unread is not one of the launches below: read here, for the check after them
+  // not to take it for theirs.
+  cudaGetLastError();
+  auto* nodes=raspa_term_returns::reserveGraphNodes(raspa_term_returns::Reciprocal,stream);
+  // A failure after the reservation takes the nodes back: the caller frees this context and goes on without the
+  // device, and the nodes, still queued, were launched on the freed buffers when the frame was flushed.
+  const auto failReserved = [&]()
+  {
+    if (nodes) raspa_term_returns::cancelGraphNodes(raspa_term_returns::Reciprocal);
+    return fail();
+  };
+  if (nodes)
   {
     nodes[0].set(pairs,threads,0,deltaPairs,c.sites.p,n,c.d,c.kernel.p,c.generation,c.seen.p,c.pairMemo.p,c.quad.p);
     nodes[1].set(n,threads,0,deltaLinear,c.sites.p,n,c.d,c.phi.p,c.quad.p+pairs);
@@ -486,9 +503,10 @@ extern "C" int raspa_reciprocal_delta_stream(void* ctx, int n, const RaspaRecipr
     deltaLinear<<<n, threads, 0, stream>>>(c.sites.p, n, c.d, c.phi.p, c.quad.p + pairs);
     deltaResult<<<1, threads, 0, stream>>>(c.sites.p, n, c.quad.p, c.base_tot.p, zero, prefac, c.tot.p);
   }
-  if (cudaGetLastError() != cudaSuccess) return fail();
-  if (stream && !raspa_packed_terms_active() && cudaStreamSynchronize(stream) != cudaSuccess) return fail();
-  if (raspa_term_returns::read(raspa_term_returns::Reciprocal, out, c.tot.p, 2) != cudaSuccess) return fail();
+  if (cudaGetLastError() != cudaSuccess) return failReserved();
+  if (stream && !raspa_packed_terms_active() && cudaStreamSynchronize(stream) != cudaSuccess) return failReserved();
+  if (raspa_term_returns::read(raspa_term_returns::Reciprocal, out, c.tot.p, 2) != cudaSuccess)
+    return failReserved();
   return 0;
 }
 extern "C" int raspa_reciprocal_delta(void* ctx, int n, const RaspaReciprocalSite* sites, double zero, double prefac,

@@ -32,6 +32,7 @@ import energy_opencl_well_field;
 import energy_opencl_lewiner_isosurface;
 import surface_curvature;
 import opencl;
+import units;
 
 // The Apollonius well surface, on landscapes whose wells can be written down.
 //
@@ -396,6 +397,40 @@ TEST(energy_well_surface, a_periodic_slit_packs_on_the_midplane)
   EXPECT_NEAR(packingArea(surface), surface.filamentMedialArea, 1.0e-9);
   EXPECT_LT(surface.filamentRidgeLength, 0.20 * ly);
   EXPECT_LT(packingLength(surface), 0.20 * ly);
+}
+
+// The same slit in a cell that is longer across it than along it (the cell doubled across the slit, or a little
+// longer that way): still a slit. It was one only where the axis across it was the shortest edge of the cell, and
+// was otherwise packed as a single file, with no midplane at all.
+TEST(energy_well_surface, a_periodic_slit_is_a_slit_whatever_the_edge_across_it)
+{
+  for (const double lx : {12.1, 24.0})
+  {
+    const double ly = 12.0, lz = 12.0;
+    const uint3 gridSize{lx > 20.0 ? 64uz : 32uz, 32, 32};
+    PairInteractions interactions = oneType(sigma, epsilon);
+    Crystal framework = emptyBox(UnitCell(lx, ly, lz));
+    addAtom(framework, 0.5, 0.5, 0.5);
+
+    WellField field = blankField(gridSize, framework.unitCell);
+    field.probe = probeOf(interactions, "X");
+    for (std::size_t k = 0; k < gridSize.z; ++k)
+    {
+      for (std::size_t j = 0; j < gridSize.y; ++j)
+      {
+        for (std::size_t i = 14; i <= 18; ++i)
+        {
+          markFilament(field, field.voxelIndex(i, j, k));
+        }
+      }
+    }
+
+    WellSurface surface = wellSurfaceOfField(framework, interactions, field, 0.0, 0.001, 0.0, {});
+
+    const double expected = ly * lz;
+    EXPECT_NEAR(surface.filamentMedialArea, expected, 0.20 * expected) << "a = " << lx;
+    EXPECT_LT(packingLength(surface), 0.20 * ly) << "a = " << lx;
+  }
 }
 
 // A flat pancake that wraps no axis (10 Å by 10 Å across, 1.9 Å thick) is told apart from a file by the shape of
@@ -1799,4 +1834,34 @@ TEST(energy_well_surface, the_device_route_computes_a_field_with_more_orientatio
   EXPECT_EQ(gpu.numberOfOrientations, cpu.numberOfOrientations);
   ASSERT_EQ(gpu.energy.size(), cpu.energy.size());
   for (std::size_t i = 0; i < cpu.energy.size(); ++i) EXPECT_EQ(gpu.energy[i], cpu.energy[i]);
+}
+
+
+// At the site of an atom the exact potential is that of all the other charges: the Madelung potential, which does
+// not know where the Ewald sum was split. The atom's own term was skipped in the near half with its smooth part left
+// in the far half, 2 alpha/sqrt(pi) q, so that the potential there moved with the split.
+TEST(energy_well_surface, the_exact_potential_at_an_atom_is_that_of_the_others_at_any_split)
+{
+  // the CsCl structure: a positive charge at the centre of a cube of negative ones
+  const double edge = 4.0;
+  Crystal framework = emptyBox(UnitCell(edge, edge, edge));
+  framework.atoms.push_back(CrystalAtom{double3(0.0, 0.0, 0.0), -1.0, 0});
+  framework.fractionalPositions.push_back(double3(0.0, 0.0, 0.0));
+  framework.atoms.push_back(CrystalAtom{double3(0.5 * edge, 0.5 * edge, 0.5 * edge), 1.0, 0});
+  framework.fractionalPositions.push_back(double3(0.5, 0.5, 0.5));
+
+  const double madelung = 1.76267477307;
+  const double expected = -madelung / (0.5 * std::sqrt(3.0) * edge) * Units::CoulombicConversionFactor;
+  for (const double alphaTimesCutOff : {4.0, 4.75, 5.5})
+  {
+    ElectrostaticPotentialGrid grid;
+    grid.cutOff = 12.0;
+    grid.alpha = alphaTimesCutOff / grid.cutOff;
+    grid.largestWaveVector = 2.0 * grid.alpha * std::sqrt(-std::log(1.0e-9));
+    grid.netCharge = 0.0;
+    EXPECT_NEAR(grid.exactPotentialAt(framework, double3(0.5, 0.5, 0.5)), expected, 1.0e-6 * std::abs(expected))
+        << "alpha = " << grid.alpha;
+    EXPECT_NEAR(grid.exactPotentialAt(framework, double3(0.0, 0.0, 0.0)), -expected, 1.0e-6 * std::abs(expected))
+        << "alpha = " << grid.alpha;
+  }
 }

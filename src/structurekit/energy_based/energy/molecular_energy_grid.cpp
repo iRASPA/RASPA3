@@ -316,7 +316,10 @@ MolecularEnergyGrid MolecularEnergyGridCPU::compute(const PairInteractions &inte
                        {
                          // A deeper orientation resets what the sum is measured from, so everything gathered so far is
                          // scaled down to the new floor before this one is added at its full weight.
-                         sum = sum * std::exp(-beta * (least - total)) + 1.0;
+                         // (The first orientation has nothing gathered to scale, and the floor it is measured from
+                         // is the largest double: times a beta above one, in reduced units below T* = 1, that is
+                         // beyond a double, and the release build is compiled to assume no infinity is ever made.)
+                         sum = (sum > 0.0 ? sum * std::exp(-beta * (least - total)) : 0.0) + 1.0;
                          least = total;
                        }
                        else

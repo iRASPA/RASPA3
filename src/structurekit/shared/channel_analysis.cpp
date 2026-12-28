@@ -126,10 +126,22 @@ std::vector<std::array<int128, 3>> echelonBasis(const std::vector<int3>& vectors
 
 std::vector<int3> latticeBasis(const std::vector<int3>& vectors)
 {
+  // The entries of the reduced basis are bounded by the minors of the vectors, their products, and need not fit
+  // the 32 bits of the vectors themselves (windings of tens of thousands of cells). Cut down to 32 bits they
+  // wrapped, and the basis kept, reduced again with every further winding, was that of another lattice, of
+  // another rank even. No pore of a crystal winds that far: it is refused, not wrapped.
+  const auto narrow = [](int128 value)
+  {
+    if (value > std::numeric_limits<std::int32_t>::max() || value < std::numeric_limits<std::int32_t>::min())
+    {
+      throw std::overflow_error("latticeBasis: a basis vector of the winding lattice does not fit 32 bits\n");
+    }
+    return static_cast<int>(value);
+  };
   std::vector<int3> basis;
   for (const std::array<int128, 3>& row : echelonBasis(vectors))
   {
-    basis.push_back(int3(static_cast<int>(row[0]), static_cast<int>(row[1]), static_cast<int>(row[2])));
+    basis.push_back(int3(narrow(row[0]), narrow(row[1]), narrow(row[2])));
   }
   return basis;
 }

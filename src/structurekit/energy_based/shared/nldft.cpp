@@ -1452,6 +1452,9 @@ NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3
     double omega = grandPotentialOf(muOverT);
     double omegaBefore = omega;
     double loadingBefore = loadingOf();
+    // the steps since the last look at Omega and the loading that were refused, or cut back to nothing
+    std::size_t stepsWithoutMovement = 0;
+    constexpr int cutsToNothing = 20;
     for (std::size_t iteration = 0; iteration < options.maxIterations; ++iteration)
     {
       relativeResidual = residual;
@@ -1463,13 +1466,25 @@ NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3
       // and the tail can be several hundred long, which on a cage packed to solid left the loading a part and a half in
       // ten thousand out. It is for a profile that is still moving, slowly. One that has stopped because it cannot move
       // is not converged, and what did that is dealt with where the direction is set.
+      //
+      // The change is held against the loading itself. Against no less than one molecule per cell, as it was, a
+      // loading far below one was steady whatever it did: at 1e-5 molecules per cell the whole of it is within the
+      // allowance. And the steps of the window have to be steps: a direction that raises Omega is cut back until
+      // the slack of the line search lets it through, at a millionth of its length and less, or is refused, and a
+      // hundred of those leave Omega and the loading where they were without the profile being anywhere near its
+      // minimum. A window of mostly such steps is the profile that cannot move: it ends the descent as not converged.
+      // The residual is still not asked, for the reason above.
       if (iteration > 0 && iteration % steadyWindow == 0)
       {
         const double loadingNow = loadingOf();
-        const double allowed = steadyTolerance * std::max(loadingNow, 1.0);
-        if (std::fabs(omega - omegaBefore) < allowed && std::fabs(loadingNow - loadingBefore) < allowed) return true;
+        const double allowed = steadyTolerance * loadingNow;
+        if (std::fabs(omega - omegaBefore) < allowed && std::fabs(loadingNow - loadingBefore) < allowed)
+        {
+          return 2uz * stepsWithoutMovement < steadyWindow;
+        }
         omegaBefore = omega;
         loadingBefore = loadingNow;
+        stepsWithoutMovement = 0;
       }
 
       eachOf(unknowns, [&](std::size_t v) { direction[v] = gradient[v]; });
@@ -1533,6 +1548,7 @@ NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3
           {
             residualTrial = gradientAt(muOverT, logTrial, gradientTrial);
             accepted = true;
+            if (trial >= cutsToNothing) ++stepsWithoutMovement;
             break;
           }
         }
@@ -1543,6 +1559,7 @@ NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3
       {
         place(logRho);
         if (stored == 0) return false;
+        ++stepsWithoutMovement;
         stored = 0;
         residual = gradientAt(muOverT, logRho, gradient);
         continue;

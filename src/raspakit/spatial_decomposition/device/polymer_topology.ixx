@@ -51,6 +51,9 @@ export struct PolymerOverlayTopology
   /// The atoms of the term are of one molecule: its geometry is the stored geometry of the molecule (the relative
   /// positions the bonded kernels evaluate the monomer terms at), not the minimum image (see polymer_link.cpp).
   static constexpr std::uint32_t sameMolecule = 8u;
+  /// The counted treatment of a pair correction is the exclusion of the molecule itself, at its stored geometry
+  /// (PolymerLinkTable::PairCorrection::countedFromMoleculeExclusions); without it the minimum image.
+  static constexpr std::uint32_t countedAtStoredGeometry = 16u;
   /// The step of the ramp that is always fully on (the retype corrections).
   static constexpr std::uint64_t alwaysOn = std::numeric_limits<std::uint64_t>::max();
 

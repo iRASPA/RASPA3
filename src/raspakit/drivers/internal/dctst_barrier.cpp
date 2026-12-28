@@ -9,11 +9,31 @@ import double3;
 import double3x3;
 import simulationbox;
 import randomnumbers;
+import finite_value;
+
+// The unit normal of the barrier, of a direction and a box that have one. A normal of zero length (or not finite)
+// was normalized all the same and a box without volume has no reciprocal vectors: 0/0, and the Miller indices of
+// the plane rounded from it (the conversion of a NaN to an integer). The input reader refuses both; a barrier
+// built by hand reached here with them.
+static double3 unitNormalOfBarrier(const SimulationBox& simulationBox, const double3& cartesianNormal)
+{
+  const double length = cartesianNormal.length();
+  if (!isFiniteValue(length) || !(length > 0.0))
+  {
+    throw std::invalid_argument("dcTST: the barrier normal must be a finite vector of non-zero length\n");
+  }
+  const double volume = simulationBox.cell.determinant();
+  if (!isFiniteValue(volume) || !(std::abs(volume) > 0.0))
+  {
+    throw std::invalid_argument("dcTST: the periodic box of the barrier has no volume\n");
+  }
+  return cartesianNormal / length;
+}
 
 DcTSTBarrier::DcTSTBarrier(const SimulationBox& simulationBox, double3 fractionalPosition, double3 cartesianNormal,
                            double latticeDistance)
     : point(simulationBox.cell * fractionalPosition),
-      normal(double3::normalize(cartesianNormal)),
+      normal(unitNormalOfBarrier(simulationBox, cartesianNormal)),
       lambda(latticeDistance)
 {
   // two unit vectors spanning the plane: start from the Cartesian axis least aligned with the normal

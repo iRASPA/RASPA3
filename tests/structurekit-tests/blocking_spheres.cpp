@@ -585,3 +585,19 @@ TEST(blocking_spheres, a_second_run_does_not_keep_the_pockets_of_the_first)
     if (entry.path().filename().string().starts_with(sealed.name)) std::filesystem::remove(entry.path());
   }
 }
+
+
+// One radius to an atom. Fewer radii than atoms left the atoms in the bins and the radii short of them, and every
+// query read past their end; no radii at all are atoms of no radius, inflated by the probe like any others.
+TEST(blocking_spheres, the_radii_of_an_accessibility_are_one_to_an_atom)
+{
+  const Lattice lattice = cageInACell(std::nullopt);
+  std::vector<double> short_ = lattice.radii;
+  short_.pop_back();
+  EXPECT_THROW(PoreAccessibility::create(lattice.box, lattice.fractionalPositions, short_, probe),
+               std::invalid_argument);
+
+  const PoreAccessibility points = PoreAccessibility::create(lattice.box, lattice.fractionalPositions, {}, probe);
+  ASSERT_EQ(points.atomRadii.size(), lattice.fractionalPositions.size());
+  for (const double radius : points.atomRadii) EXPECT_DOUBLE_EQ(radius, probe);
+}

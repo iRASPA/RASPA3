@@ -1874,6 +1874,8 @@ RunningEnergy System::computeMBXEnergies(bool* overlap, std::span<double> mbxEne
   // configurations out of the short distances the polynomials of MBX were not fitted for. A move that asks for the
   // overlap of a whole configuration (hybrid Monte Carlo, the volume move) is held to the same support; it took a
   // trajectory into such a hole on a lower energy. Tested per pair, not on the sum.
+  // The moves of a molecule test the trial state only, not the old one: the chain starts inside the support and no
+  // accepted move leaves it, so the old state has no overlap, and a test of it would be spent on a foregone answer.
   if (overlap && !*overlap)
   {
     const std::optional<RunningEnergy> screening =

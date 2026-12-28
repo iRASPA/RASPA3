@@ -1096,6 +1096,52 @@ TEST(energy_bet_area, the_spread_of_the_valid_windows_belongs_to_the_isotherm_an
   EXPECT_NEAR(a.meanCapacity, b.meanCapacity, 0.08 * spread);
 }
 
+// A pressure given twice, as by two runs, is one pressure: the windows weigh what they did with each given once. The
+// width in ln x of a pressure was taken from the points next in the list, half of it at the first point of a pressure
+// and half at the last, and none at the first or the last pressure of the isotherm.
+TEST(energy_bet_area, the_valid_windows_weigh_a_repeated_pressure_as_one)
+{
+  const auto tabulate = [](int repeats)
+  {
+    std::vector<IsothermPoint> points;
+    for (int i = 0; i <= 600; ++i)
+    {
+      const double x = 1.e-4 * std::pow(3000.0, i / 600.0);
+      if (i % 5 && !(x > 0.02)) continue;
+      for (int repeat = 0; repeat < repeats; ++repeat)
+        points.push_back({x, 10.0 * finiteLayerBETOccupancy(x, 200.0, 0.0) + 3.0 * finiteLayerBETOccupancy(x, 5.0, 0.0)});
+    }
+    return BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
+  };
+  const auto once = tabulate(1), twice = tabulate(2);
+  ASSERT_TRUE(once.validWindows && twice.validWindows);
+  EXPECT_EQ(once.validWindows->count, twice.validWindows->count);
+  EXPECT_NEAR(once.validWindows->lowestCapacity, twice.validWindows->lowestCapacity, 1.e-8);
+  EXPECT_NEAR(once.validWindows->highestCapacity, twice.validWindows->highestCapacity, 1.e-8);
+  EXPECT_NEAR(once.validWindows->meanCapacity, twice.validWindows->meanCapacity, 1.e-8);
+}
+
+// Replicas at one pressure are one thickness of the reference film, and no line runs through one thickness. The
+// determinant of the raw sums is then the rounding of a difference of equal numbers and not zero: the t-plot was
+// fitted all the same, with an external area of hundreds of m^2/g of either sign.
+TEST(energy_bet_area, the_t_plot_is_not_fitted_to_replicas_at_one_pressure)
+{
+  for (const double x : {0.06, 0.09, 0.12, 0.15, 0.17})
+  {
+    std::vector<IsothermPoint> points;
+    for (int i = 0; i < 20; ++i)
+    {
+      const double low = 1.e-6 * std::pow(5.e3, i / 19.0);
+      points.push_back({low, 10.0 * finiteLayerBETOccupancy(low, 200.0, 0.0)});
+    }
+    for (const double noise : {-0.01, 0.0, 0.004, 0.01})
+      points.push_back({x, 10.0 * finiteLayerBETOccupancy(x, 200.0, 0.0) * (1.0 + noise)});
+    const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
+    EXPECT_EQ(fit.tPlotNumberOfPoints, 0uz) << "x = " << x;
+    EXPECT_EQ(fit.tPlotExternalArea, 0.0) << "x = " << x;
+  }
+}
+
 TEST(energy_bet_area, only_a_valid_search_reports_other_windows)
 {
   // The pressures of 'a_cumulative_bet_drop_cannot_reenter_through_the_sparse_fallback'

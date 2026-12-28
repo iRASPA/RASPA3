@@ -59,7 +59,15 @@ PoreAccessibility PoreAccessibility::create(const UnitCell& unitCell,
 {
   // Inflate atoms by the probe radius; the network's node radii then measure the room
   // available to the probe's centre.
-  std::vector<double> inflatedRadii(radii.size());
+  // One radius to an atom. No radii at all are atoms of no radius, as the network takes them, and they are inflated
+  // like any others: handed on as no radii, the probe was not in the network (points for its centre) at all. Any
+  // other number of them is a mistake of the caller, and the queries read the radius of every atom.
+  if (!radii.empty() && radii.size() != fractionalPositions.size())
+  {
+    throw std::invalid_argument(std::format("PoreAccessibility: {} radii for {} atoms", radii.size(),
+                                            fractionalPositions.size()));
+  }
+  std::vector<double> inflatedRadii(fractionalPositions.size(), probeRadius);
   for (std::size_t i = 0; i < radii.size(); ++i) inflatedRadii[i] = radii[i] + probeRadius;
 
   return createFromNetwork(VoronoiNetwork::create(unitCell, fractionalPositions, inflatedRadii), Metric::Power,
@@ -75,6 +83,14 @@ PoreAccessibility PoreAccessibility::createFromNetwork(VoronoiNetwork network, M
   if (!(unitCell.volume > 0.0))
   {
     throw std::invalid_argument("PoreAccessibility: the unit cell has no volume");
+  }
+  // every query reads the radius of each atom it finds in the bins, and the vectors to the nodes of its cell
+  if (network.atomRadii.size() != network.atomPositionsFractional.size() ||
+      network.atomNodeVectors.size() != network.atomPositionsFractional.size())
+  {
+    throw std::invalid_argument(std::format(
+        "PoreAccessibility: a network of {} atoms with {} radii and the nodes of {} cells",
+        network.atomPositionsFractional.size(), network.atomRadii.size(), network.atomNodeVectors.size()));
   }
   accessibility.unitCell = unitCell;
   accessibility.metric = metric;

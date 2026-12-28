@@ -1192,57 +1192,122 @@ void PolymerLinkTable::rebuild(const ForceField &forceField, const std::vector<C
   std::unordered_map<std::uint32_t, std::vector<const Retyping*>> changesByAtom;
   for (const auto& change : retypings)
     changesByAtom[static_cast<std::uint32_t>(layout.index(change.atom))].push_back(&change);
+  //
+  // A term is there while every bond it runs through is, and is a link term while one of them is a polymer bond.
+  // The bonds of a term have lives of their own: a bond of the molecule from the start to its breaking, a polymer
+  // bond from its formation (to its breaking, where a later reaction breaks it). The lives of the term are the
+  // intersections of those, each started by the polymer bond that completes it. One life was kept per term, that of
+  // its newest bond: with a polymer bond A-B formed at t1, the bond X-A of the molecule broken at t2 and joined
+  // again by a polymer bond at t3, the bend X-A-B was given the life from t3 only. Its first life, from t1 to t2,
+  // was dropped: where t3 fell inside the ramp of the breaking, the part of the bend still ramping out went from
+  // its weight to nothing in one step.
+  struct TermLife
+  {
+    std::optional<std::uint64_t> start{};  ///< No value: from the start of the run (the bonds of the molecule).
+    std::optional<std::uint64_t> end{};    ///< No value: not ended.
+    std::optional<std::uint32_t> bond{};   ///< The polymer bond whose formation is the start.
+  };
+  std::map<std::array<std::uint32_t, 2>, std::vector<std::uint32_t>> polymerBondsOfPair{};
+  for (std::uint32_t k = 0; k < bonds.size(); ++k)
+  {
+    polymerBondsOfPair[canonical<2>({static_cast<std::uint32_t>(layout.index(bonds[k].a)),
+                                     static_cast<std::uint32_t>(layout.index(bonds[k].b))})]
+        .push_back(k);
+  }
+  auto livesOfPair = [&](const std::array<std::uint32_t, 2>& pair)
+  {
+    std::vector<TermLife> lives{};
+    const auto brokenIt = brokenPairs.find(pair);
+    const std::optional<std::uint64_t> brokenStep =
+        brokenIt == brokenPairs.end() ? std::nullopt : std::optional{brokenIt->second};
+    const PolymerAtomRef ra = layout.ref(pair[0]);
+    const PolymerAtomRef rb = layout.ref(pair[1]);
+    if (ra.sameMolecule(rb) && ra.atomIndex < components[ra.componentId].connectivityTable.numberOfBeads)
+    {
+      for (std::size_t local : components[ra.componentId].connectivityTable.findAllNeighbors(ra.atomIndex))
+      {
+        if (local != rb.atomIndex) continue;
+        lives.push_back(TermLife{std::nullopt, brokenStep, std::nullopt});
+        break;
+      }
+    }
+    if (const auto it = polymerBondsOfPair.find(pair); it != polymerBondsOfPair.end())
+    {
+      for (std::uint32_t k : it->second)
+      {
+        // (a pair that a reaction joined after its breaking is a bond: the break ended the bond of the molecule)
+        const std::uint64_t formed = bonds[k].formedAtStep;
+        lives.push_back(TermLife{formed, brokenStep && *brokenStep > formed ? brokenStep : std::nullopt, k});
+      }
+    }
+    return lives;
+  };
   auto buildLinks = [&]<std::size_t N>(const std::map<std::array<std::uint32_t, N>, std::uint32_t>& terms,
                                        auto& links, auto lookup, const char* name)
   {
-    for (const auto& [key, k] : terms)
+    for (const auto& [key, newest] : terms)
     {
-      const auto formed = bonds[k].formedAtStep;
-      std::optional<std::uint64_t> broken;
+      std::vector<TermLife> lives{TermLife{}};
       for (std::size_t i = 1; i < N; ++i)
       {
-        const auto pair = canonical<2>({key[i-1], key[i]});
-        const auto it = brokenPairs.find(pair);
-        if (it == brokenPairs.end()) continue;
-        // A pair that a later reaction joined again is a bond: its break ended the terms of the molecule only.
-        const auto again = bondTerms.find(pair);
-        if (again != bondTerms.end() && bonds[again->second].formedAtStep >= it->second) continue;
-        broken = std::min(broken.value_or(it->second), it->second);
+        const std::vector<TermLife> pairLives = livesOfPair(canonical<2>({key[i - 1], key[i]}));
+        std::vector<TermLife> combined{};
+        for (const TermLife& a : lives)
+        {
+          for (const TermLife& b : pairLives)
+          {
+            TermLife life{};
+            const bool startOfB = b.start && (!a.start || *b.start > *a.start);
+            life.start = startOfB ? b.start : a.start;
+            life.bond = startOfB ? b.bond : a.bond;
+            life.end = a.end && b.end ? std::optional{std::min(*a.end, *b.end)} : (a.end ? a.end : b.end);
+            if (life.start && life.end && *life.end <= *life.start) continue;
+            combined.push_back(life);
+          }
+        }
+        lives = std::move(combined);
       }
-      if (broken && *broken <= formed) continue;
-      std::array<std::size_t, N> ids{};
-      std::ranges::copy(key, ids.begin());
-      std::set<std::uint64_t> steps{formed};
-      for (auto atom : key)
-        if (auto it = changesByAtom.find(atom); it != changesByAtom.end())
-          for (auto change : it->second)
-            if (change->step > formed && (!broken || change->step < *broken)) steps.insert(change->step);
-
-      for (auto it = steps.begin(); it != steps.end(); ++it)
+      for (const TermLife& life : lives)
       {
-        const auto next = std::next(it);
-        const auto end = next == steps.end() ? broken : std::optional{*next};
-        std::array<std::uint16_t, N> types{};
-        for (std::size_t i = 0; i < N; ++i)
+        // (without a polymer bond: a term of the molecule itself)
+        if (!life.bond) continue;
+        const std::uint32_t k = *life.bond;
+        const auto formed = *life.start;
+        const std::optional<std::uint64_t> broken = life.end;
+        std::array<std::size_t, N> ids{};
+        std::ranges::copy(key, ids.begin());
+        std::set<std::uint64_t> steps{formed};
+        for (auto atom : key)
+          if (auto it = changesByAtom.find(atom); it != changesByAtom.end())
+            for (auto change : it->second)
+              if (change->step > formed && (!broken || change->step < *broken)) steps.insert(change->step);
+
+        for (auto it = steps.begin(); it != steps.end(); ++it)
         {
-          types[i] = atoms[key[i]].type;
-          if (auto history = changesByAtom.find(key[i]); history != changesByAtom.end())
-            for (auto change : history->second)
-              if (change->step > *it)
-              {
-                types[i] = change->from;
-                break;
-              }
+          const auto next = std::next(it);
+          const auto end = next == steps.end() ? broken : std::optional{*next};
+          std::array<std::uint16_t, N> types{};
+          for (std::size_t i = 0; i < N; ++i)
+          {
+            types[i] = atoms[key[i]].type;
+            if (auto history = changesByAtom.find(key[i]); history != changesByAtom.end())
+              for (auto change : history->second)
+                if (change->step > *it)
+                {
+                  types[i] = change->from;
+                  break;
+                }
+          }
+          auto potential = (templates.*lookup)(types, ids);
+          if (!potential)
+          {
+            std::string names;
+            for (auto type : types) names += std::format(" '{}' ", forceField.pseudoAtoms[type].name);
+            throw std::runtime_error(std::format("[Polymerization]: no '{}' template for {} at step {} ({})",
+                                                 name, describe(key), *it, names));
+          }
+          links.push_back({key, *potential, k, *it, end});
         }
-        auto potential = (templates.*lookup)(types, ids);
-        if (!potential)
-        {
-          std::string names;
-          for (auto type : types) names += std::format(" '{}' ", forceField.pseudoAtoms[type].name);
-          throw std::runtime_error(std::format("[Polymerization]: no '{}' template for {} at step {} ({})",
-                                               name, describe(key), *it, names));
-        }
-        links.push_back({key, *potential, k, *it, end});
       }
     }
   };
@@ -1416,6 +1481,21 @@ void PolymerLinkTable::rebuild(const ForceField &forceField, const std::vector<C
       {
         if (u == v || du + 1 + dv > 3) continue;
         const std::array<std::uint32_t, 2> key = canonical<2>({u, v});
+        // Two atoms of one rigid group are excluded whatever their distance along the bonds, and stay so: the
+        // group holds them. A flexible atom bonded to two atoms of the group makes them a 1-3 pair through it,
+        // and the breaking of one of those bonds released the pair, as if its exclusion had been that of the
+        // path: the non-bonded interaction of two atoms at a fixed distance was switched on.
+        {
+          const PolymerAtomRef ru = layout.ref(key[0]);
+          const PolymerAtomRef rv = layout.ref(key[1]);
+          if (ru.sameMolecule(rv))
+          {
+            const Component &component = components[ru.componentId];
+            const std::optional<std::size_t> group = component.rigidFragmentContaining(ru.atomIndex);
+            if (component.rigid || (group.has_value() && group == component.rigidFragmentContaining(rv.atomIndex)))
+              continue;
+          }
+        }
         const std::size_t d = graphDistance(key[0], key[1]);  // in the topology of the event (4: beyond three bonds)
 
         auto chainIt = chains.find(key);
@@ -1443,6 +1523,8 @@ void PolymerLinkTable::rebuild(const ForceField &forceField, const std::vector<C
         correction.wanted = wanted.state;
         correction.wantedScaling = wanted.scaling;
         correction.listed = true;
+        // (only the first entry of a pair takes away what the sums of the molecule count)
+        correction.countedFromMoleculeExclusions = chainIt == chains.end() && counted.state == PairState::Excluded;
         if (chainIt == chains.end()) chainIt = chains.emplace(key, PairChain{counted, {}}).first;
         chainIt->second.entries.push_back(chain.size());
         chain.push_back(correction);

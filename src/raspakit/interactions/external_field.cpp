@@ -48,18 +48,15 @@ bool insideCylinder(const double3& posA, const double3& axisBegin, const double3
   return w.length_squared() < radius * radius;
 }
 
-// Whether 'posA' lies within the rectangular channel along 'axisBegin -> axisEnd'. 'first' and 'second' index
-// the two transverse components of w = (posA - axisBegin) x v that are compared against the channel width
-// (externalFieldGeometryParameters.x) and height (externalFieldGeometryParameters.y). The same cyclic choice of
-// components is made for the three axes: (y, z) for a channel along x, (z, x) along y, and (x, y) along z, so
-// that the width is the extent along z, x, and y, and the height the extent along y, z, and x, respectively.
+// Whether 'posA' lies within the rectangular channel along 'axisBegin -> axisEnd', of the width
+// (externalFieldGeometryParameters.x) and height (externalFieldGeometryParameters.y): see
+// 'Interactions::insideRectangularChannel'.
 bool insideRectangle(const double3& posA, const double3& axisBegin, const double3& axisEnd, std::size_t first,
                      std::size_t second, const double4& externalFieldGeometryParameters)
 {
-  const double3 v = (axisEnd - axisBegin).normalized();
-  const double3 w = double3::cross(posA - axisBegin, v);
-  return std::abs(w[first]) < externalFieldGeometryParameters.x &&
-         std::abs(w[second]) < externalFieldGeometryParameters.y;
+  return Interactions::insideRectangularChannel(posA, axisBegin, axisEnd, first, second,
+                                                externalFieldGeometryParameters.x,
+                                                externalFieldGeometryParameters.y);
 }
 
 ExternalFieldValue externalFieldValue(const ForceField& forceField, const SimulationBox& simulationBox,
@@ -142,6 +139,38 @@ ExternalFieldValue externalFieldValue(const ForceField& forceField, const Simula
   return value;
 }
 }  // namespace
+
+// The components 'first' and 'second' of w = (position - axisBegin) x v were compared with the width and the
+// height: the distances along v x e_first and v x e_second. Those two vectors are perpendicular and of unit length
+// only where the channel runs along the third Cartesian axis, as in an orthorhombic cell. Along the b vector of a
+// hexagonal cell v x e_x has the length sin(120 degrees), and the height was 1.155 times the one asked for; along
+// the c vector of a triclinic cell the two are not perpendicular either, and the cross-section was a stretched
+// parallelogram, without bound where c has no component along z. The first direction is now v x e_first made of
+// unit length, and the second the one perpendicular to it and to the channel: the same two as before in an
+// orthorhombic cell.
+bool Interactions::insideRectangularChannel(const double3& position, const double3& axisBegin, const double3& axisEnd,
+                                            std::size_t first, std::size_t second, double halfWidth,
+                                            double halfHeight)
+{
+  const double3 v = (axisEnd - axisBegin).normalized();
+  const double3 difference = position - axisBegin;
+  const auto unitAxis = [](std::size_t axis)
+  { return double3(axis == 0 ? 1.0 : 0.0, axis == 1 ? 1.0 : 0.0, axis == 2 ? 1.0 : 0.0); };
+
+  double3 widthDirection = double3::cross(v, unitAxis(first));
+  if (widthDirection.length_squared() > 1.0e-12)
+  {
+    widthDirection = widthDirection.normalized();
+    const double3 heightDirection = double3::cross(v, widthDirection);
+    return std::abs(double3::dot(difference, widthDirection)) < halfWidth &&
+           std::abs(double3::dot(difference, heightDirection)) < halfHeight;
+  }
+  // the channel runs along 'first' itself: the second direction is then the one that is defined
+  const double3 heightDirection = double3::cross(v, unitAxis(second)).normalized();
+  widthDirection = double3::cross(heightDirection, v);
+  return std::abs(double3::dot(difference, widthDirection)) < halfWidth &&
+         std::abs(double3::dot(difference, heightDirection)) < halfHeight;
+}
 
 double Interactions::analyticExternalFieldEnergy(const ForceField& forceField, const double3& position)
 {

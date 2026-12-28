@@ -309,6 +309,8 @@ struct SasVertex
   std::vector<double3> tangents;     // unit, from the vertex toward each touching atom's centre
   std::vector<double3> hullNormals;  // the region on the probe's sphere is where all of these are met
   double3 velocity{0.0, 0.0, 0.0};   // how the vertex moves as the probe grows
+  // Whether it moves at all: false for a vertex that is there at this radius only (see 'solveVertexVelocity')
+  bool smooth{true};
   std::int32_t component{-1};
 };
 
@@ -514,13 +516,22 @@ bool gatherTangents(const PoreAccessibility& accessibility, const BoundaryCompon
 // below it, left every pair with a contact on either side, no edge at all, and no patch. Contacts all within the
 // tolerance of one plane are taken in order round it, each plane facing the way the contacts lean as a whole, as
 // three contacts are taken round their cycle: the patch is the hemisphere where they go all the way round and
-// nothing where they leave more than half the circle open. The plane through two directions all but parallel or
-// opposite turns with the last digits of them, and is left out.
+// nothing where they leave more than half the circle open; contacts that are on both sides of the plane all the
+// same, and all the way round, are in no hemisphere, and are asked for first. The plane through two directions all
+// but parallel or opposite turns with the last digits of them, and is left out.
 bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, std::vector<double3>& normals,
                         std::vector<std::pair<std::size_t, std::size_t>>& pairs)
 {
   const double sideTolerance = 4.0 * contactTolerance;
-  constexpr double pairTolerance = 1.0e-5;
+  // Two directions closer to parallel or opposite than the directions are known to have no plane of their own. The
+  // bound was 1e-5, a hundred times that: four contacts on half a circle, lifted by 2e-6 out of its plane, have
+  // their first and last 4e-6 from opposite, and the plane through those two, which closes the patch, was left
+  // out. The patch was then the hemisphere over the three other planes, twice the quarter of the sphere it is.
+  const double pairTolerance = sideTolerance;
+  // The side of a plane taken as it is computed, for the question that the tolerance must not decide (below): the
+  // contacts of a framework that are in one plane by its symmetry are in it to the last digits, and are not taken
+  // for contacts on both sides of it.
+  constexpr double strictTolerance = 1.0e-10;
   const std::size_t touching = t.size();
 
   // the plane of the two directions furthest from parallel
@@ -551,6 +562,40 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
     lean += side;
     if (std::abs(side) > sideTolerance) coplanar = false;
   }
+  // Contacts on both sides of every plane through two of them, and all the way round, lie in no hemisphere: four
+  // at the corners of a flattened tetrahedron, alternately 1.5e-7 above and below a plane, hold the probe as those
+  // of a regular one do, and the patch is the whole sphere. Taken round the plane as below they gave half of it,
+  // and, where the vertex is asked how it moves, a velocity of one over the flattening. They lie in no hemisphere
+  // where no plane through two of them has the others on one side, which is asked here as the numbers have it and
+  // not within the tolerance. It is asked of every set of contacts and not of those within the tolerance of one
+  // plane only: with one pair lifted by 1e-5 and the other let down by 1.5e-7 the contacts are not within it, and
+  // in the search for the edges of the hull below, which is within the tolerance, the pair let down counted as on
+  // the plane of the pair lifted: an edge, and a hemisphere for the whole sphere.
+  {
+    bool inNoHemisphere = true;
+    for (std::size_t a = 0; a + 1 < touching && inNoHemisphere; ++a)
+    {
+      for (std::size_t b = a + 1; b < touching && inNoHemisphere; ++b)
+      {
+        double3 normal = double3::cross(t[a], t[b]);
+        const double length = normal.length();
+        if (length < pairTolerance) continue;
+        normal = normal * (1.0 / length);
+        bool anyPositive = false;
+        bool anyNegative = false;
+        for (std::size_t c = 0; c < touching; ++c)
+        {
+          if (c == a || c == b) continue;
+          const double side = double3::dot(normal, t[c]);
+          if (side > strictTolerance) anyPositive = true;
+          if (side < -strictTolerance) anyNegative = true;
+        }
+        if (!(anyPositive && anyNegative)) inNoHemisphere = false;
+      }
+    }
+    if (inNoHemisphere) return true;  // no plane: the whole sphere
+  }
+
   if (coplanar)
   {
     if (lean < 0.0) pole = -pole;
@@ -643,8 +688,17 @@ bool gatherHullNormals(SasVertex& vertex)
 
 
 // How the vertex moves as the probe grows, from |x - c_m|^2 = (r_m + r)^2 differentiated: the tangency
-// conditions (x - c_m).x' = R_m, three of which fix it. Where more than three atoms meet they are consistent,
-// so the best conditioned triple is taken. False where no triple is far enough from coplanar to solve.
+// conditions (x - c_m).x' = R_m, three of which fix it. Where more than three atoms meet by the symmetry of the
+// framework the conditions are consistent, and the best conditioned triple is taken. False where no triple is far
+// enough from coplanar to solve.
+//
+// They need not be consistent: more than three atoms also meet at a vertex that is there at one radius only, the
+// probe passing from one set of three to another. Five contacts along +x, -x, +y, -y and +z ask for a velocity
+// with a component of minus one along x and along -x at once. The velocity of the best triple was taken all the
+// same, (-1, -1, -1) there, and with it a negative term, -pi r^2, in a derivative that has none; four contacts all
+// but opposite in pairs gave a term of one over what they lack. Such a vertex keeps its patch and its part of the
+// shell, which are those of the surface at this radius, and takes no part in the derivative ('smooth'), as a held
+// probe takes none.
 bool solveVertexVelocity(SasVertex& vertex)
 {
   const std::size_t touching = vertex.tangents.size();
@@ -673,6 +727,20 @@ bool solveVertexVelocity(SasVertex& vertex)
         moves = true;
       }
     }
+  }
+  if (moves && touching > 3)
+  {
+    // (the directions are known to about the tolerance the contacts are gathered at: the conditions of a vertex
+    // that moves hold to that times the velocity, those of one that does not are out by the order of one)
+    // The allowance stays well below the one that the conditions of a vertex that does not move are out by: left
+    // to grow with the velocity it passed two itself at a velocity of 2e4, and four contacts within 1e-5 of one
+    // plane, of which the fourth has the condition out by two, moved at 1e5.
+    const double allowed = std::min(0.1, 1.0e-4 * std::max(1.0, vertex.velocity.length()));
+    for (const double3& tangent : vertex.tangents)
+    {
+      if (std::abs(double3::dot(tangent, vertex.velocity) + 1.0) > allowed) vertex.smooth = false;
+    }
+    if (!vertex.smooth) vertex.velocity = double3(0.0, 0.0, 0.0);
   }
   return moves;
 }
@@ -895,8 +963,9 @@ VertexTerms vertexTerms(const SasVertex& vertex, double probeRadius, const std::
   else
   {
     terms.shell = region.solidAngle * radius * radius * radius / 3.0;
-    // A held probe disappears in a discrete volume jump and has no smooth velocity.
-    if (!vertex.hullNormals.empty())
+    // A held probe disappears in a discrete volume jump and has no smooth velocity; neither has a vertex whose
+    // contacts do not agree on one ('solveVertexVelocity').
+    if (!vertex.hullNormals.empty() && vertex.smooth)
       terms.normalSpeed = -radius * radius * (double3::dot(vertex.velocity, region.moment) + region.solidAngle);
     terms.area = region.solidAngle * radius * radius;
   }
@@ -1156,9 +1225,15 @@ SolventExcludedGeometry solventExcludedGeometry(const PoreAccessibility& accessi
     const double enclosed = -(moments.radiusWeightedArea + moments.originWeighted) / 3.0;
     result.componentEnclosedVolume[component] = enclosed;
 
+    // A surface that closes around atoms, a cluster that floats in the void, encloses a negative volume: with its
+    // shell, minus the volume the cluster excludes. In a pocket that is room taken out of the pocket; in open void
+    // it is nothing, the cluster being no part of the pore volume to begin with. Where the network could not say
+    // which, it was entered as undecided volume all the same: a negative undecided volume, and an accessible
+    // volume above the pore volume by the volume of the cluster. It is left out, as in the void split: the
+    // undecided volume is void that could not be placed, and is not negative.
     if (sides[component].side < 0)
       result.inaccessiblePoreVolume += enclosed + result.componentShellVolume[component];
-    else if (sides[component].side == 0)
+    else if (sides[component].side == 0 && enclosed > 0.0)
       result.undecidedPoreVolume += enclosed + result.componentShellVolume[component];
   }
   result.accessiblePoreVolume = result.poreVolume - result.inaccessiblePoreVolume - result.undecidedPoreVolume;

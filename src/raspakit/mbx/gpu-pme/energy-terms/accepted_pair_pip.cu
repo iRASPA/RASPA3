@@ -609,6 +609,12 @@ extern "C" int raspa_pair_pip_evaluate_v2(void* opaque, int water, int slot, int
     // The evaluation graph already has a parallel dimer branch. Stage inputs
     // on its parent stream so they are visible before any graph node executes.
     auto* nodes=water==1 ? raspa_term_returns::reserveGraphNodes(raspa_term_returns::Pair,baseStream) : nullptr;
+    // The reserved nodes are taken back where this evaluation does not complete (an error below is thrown): see
+    // raspa_term_returns::cancelGraphNodes.
+    struct NodeGuard {
+        bool reserved;
+        ~NodeGuard(){ if(reserved) raspa_term_returns::cancelGraphNodes(raspa_term_returns::Pair); }
+    } graphNodes{nodes!=nullptr};
     const bool useSide = !nodes && (paths & WaterConcurrentPIP) != 0;
     cudaStream_t stream = baseStream;
     if (useSide) { w.prepareSide(baseStream); stream = w.side; }
@@ -627,6 +633,13 @@ extern "C" int raspa_pair_pip_evaluate_v2(void* opaque, int water, int slot, int
         }
         double* staged = w.ensureHostDoubles((updateCell ? 18 : 0) + (added >= 0 ? 9 : 0));
         w.ensureH2DEvent();
+        // An upload that fails half-way leaves the copies before it on the stream, reading the staged host memory:
+        // the stream is waited for before the error leaves (the side stream has the guard above; the stream of
+        // the caller had none here, unlike the staging of the separate path below).
+        struct H2DFailGuard {
+          cudaStream_t s;
+          ~H2DFailGuard() { if (s && cudaStreamSynchronize(s) != cudaSuccess) cudaGetLastError(); }
+        } h2dGuard{useSide ? nullptr : stream};
         size_t off = 0;
         if (updateCell)
         {
@@ -647,6 +660,7 @@ extern "C" int raspa_pair_pip_evaluate_v2(void* opaque, int water, int slot, int
                         "upload moved PIP coordinates");
         }
         w.recordH2D(stream);
+        h2dGuard.s = nullptr;
       }
     }
     else
@@ -684,6 +698,7 @@ extern "C" int raspa_pair_pip_evaluate_v2(void* opaque, int water, int slot, int
     }
     double summary[4]{};
     pp::checkCuda(raspa_term_returns::read(raspa_term_returns::Pair,summary,w.result.p,4),"read dimer rows");
+    graphNodes.reserved=false;
     pending.stream=nullptr;
     values[0]=summary[0]; values[1]=summary[1]; *newPairs=static_cast<int>(summary[2]);
     if (summary[3]!=0.0) return 2;

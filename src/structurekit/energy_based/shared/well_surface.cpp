@@ -786,6 +786,16 @@ void assignFilamentPacking(WellSurface &result, const WellField &field, const Un
     if (!w.a && !w.b && !w.c && !nearPlanar[s] && !sheetAdjacent[s]) pocketSites[c].push_back(filamentIndex[s]);
   }
   const double a = unitCell.lengthA, b = unitCell.lengthB, cLen = unitCell.lengthC;
+  // How much of the medial ridge of each component is a plane within the neighbourhood of its points, which is
+  // what tells a sheet that wraps two axes from channels that cross in a plane (a file within that reach, but
+  // for the crossing itself).
+  std::vector<std::size_t> ridgeSites(componentWraps.size(), 0), planarRidgeSites(componentWraps.size(), 0);
+  for (std::size_t s = 0; s < nFilament; ++s)
+  {
+    if (componentOf[s] < 0 || !ridge[s]) continue;
+    ++ridgeSites[static_cast<std::size_t>(componentOf[s])];
+    if (ridgePlanar[s]) ++planarRidgeSites[static_cast<std::size_t>(componentOf[s])];
+  }
   for (std::size_t c = 0; c < componentWraps.size(); ++c)
   {
     const ComponentWrap w = componentWraps[c];
@@ -795,10 +805,17 @@ void assignFilamentPacking(WellSurface &result, const WellField &field, const Un
     const double nC = w.c ? filesAlong(2, nz, nx, ny, static_cast<int>(c)) : 0.0;
     // a sheet spans two independent translations: an inclined one (rank 2 over all three axes) is a slit, and a
     // file that wraps two axes along one diagonal translation (rank 1) is never one
+    // A sheet across one axis was a slit only where that axis was the shortest edge of the cell. That is no
+    // property of the sheet: the same slit across a = 12 of a cubic cell was a file when a was 12.1, or 24 with
+    // the cell doubled along a, and its midplane, 144 A^2 of it, was packed as a single file. The shape of the
+    // ridge decides, as it does for a flat pocket that wraps no axis; the edges are asked only for a component
+    // without a ridge to look at.
+    const bool acrossShortestEdge =
+        (!w.a && a <= b && a <= cLen) || (!w.b && b <= a && b <= cLen) || (!w.c && cLen <= a && cLen <= b);
+    const bool planarRidge = ridgeSites[c] > 0 ? 2 * planarRidgeSites[c] >= ridgeSites[c] : acrossShortestEdge;
     const bool slit =
         (w.rank == 2 && nWrap == 3) ||
-        (w.rank == 2 && nWrap == 2 && (!w.a || nA < 1.5) && (!w.b || nB < 1.5) && (!w.c || nC < 1.5) &&
-         ((!w.a && a <= b && a <= cLen) || (!w.b && b <= a && b <= cLen) || (!w.c && cLen <= a && cLen <= b)));
+        (w.rank == 2 && nWrap == 2 && (!w.a || nA < 1.5) && (!w.b || nB < 1.5) && (!w.c || nC < 1.5) && planarRidge);
     slitComponent[c] = slit ? 1 : 0;
     if (slit) continue;
     if (!hasWell[c]) continue;

@@ -266,11 +266,25 @@ static void validateReweightingTemplate(const System& system, std::span<const do
 // the reduced potentials through ln(beta f) (a zero pressure gave -inf, and 0 * -inf for the empty box).
 static void validateReweightingRun(std::size_t numberOfBlocks, std::span<const double> temperatures,
                                    std::span<const double> pressures, std::span<const double> reweightingTemperatures,
-                                   std::pair<double, double> reweightingPressureRange)
+                                   std::pair<double, double> reweightingPressureRange,
+                                   std::size_t reweightingNumberOfPressures)
 {
   if (numberOfBlocks == 0uz)
   {
     throw std::runtime_error("[ReweightedHistogram]: 'NumberOfBlocks' must be at least 1\n");
+  }
+  // (the input reader checks both for the keywords it reads; a range given the wrong way round was reweighted to
+  // its first pressure alone without a word, and no pressures left the isotherms without a point)
+  if (reweightingNumberOfPressures == 0uz)
+  {
+    throw std::runtime_error("[ReweightedHistogram]: the number of reweighting pressures must be at least 1\n");
+  }
+  if (reweightingPressureRange.second < reweightingPressureRange.first)
+  {
+    throw std::runtime_error(std::format(
+        "[ReweightedHistogram]: the reweighting pressure range [{}, {}] must run from its lowest to its highest "
+        "pressure\n",
+        reweightingPressureRange.first, reweightingPressureRange.second));
   }
   auto requirePositive = [](std::span<const double> values, std::string_view what)
   {
@@ -441,7 +455,8 @@ ReweightedHistogram::ReweightedHistogram(InputReader& reader)
         reader.reweightingPressureRange.value_or(std::make_pair(pressures.front(), pressures.back()));
   }
 
-  validateReweightingRun(numberOfBlocks, temperatures, pressures, reweightingTemperatures, reweightingPressureRange);
+  validateReweightingRun(numberOfBlocks, temperatures, pressures, reweightingTemperatures, reweightingPressureRange,
+                         reweightingNumberOfPressures);
 
   initializeReplicas(std::move(templateSystem));
   numberOfStepsPerCycle = std::max(1uz, systems.front().tmmc.maxMacrostate);
@@ -492,7 +507,8 @@ ReweightedHistogram::ReweightedHistogram(System templateSystem, std::vector<doub
       reweightingPressureRange.first != pressures.front() || reweightingPressureRange.second != pressures.front();
   validateReweightingTemplate(templateSystem, temperatures, pressures.size(), reweightsBeyondTheSample);
 
-  validateReweightingRun(numberOfBlocks, temperatures, pressures, reweightingTemperatures, reweightingPressureRange);
+  validateReweightingRun(numberOfBlocks, temperatures, pressures, reweightingTemperatures, reweightingPressureRange,
+                         reweightingNumberOfPressures);
 
   initializeReplicas(std::move(templateSystem));
   numberOfStepsPerCycle = std::max(1uz, systems.front().tmmc.maxMacrostate);

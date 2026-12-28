@@ -523,6 +523,30 @@ DynamicallyCorrectedTST::DynamicallyCorrectedTST(InputReader& reader)
     settings.handoverTimes.clear();
   }
 
+  // The numbers of steps are the times divided by the time step of the system. A time step of zero, a negative one
+  // or one far too small made the quotient negative or larger than any integer: rounded and converted to an
+  // unsigned integer it was 2^63 and more, and the arrays sized with it could not be allocated.
+  constexpr double maximumNumberOfSteps = 1.0e12;
+  if (!isFiniteValue(templateSystem.timeStep) || !(templateSystem.timeStep > 0.0))
+  {
+    throw std::runtime_error(
+        std::format("dcTST: the 'TimeStep' of the system ({} [ps]) must be positive and finite\n",
+                    templateSystem.timeStep));
+  }
+  if (!(settings.trajectoryTime / templateSystem.timeStep < maximumNumberOfSteps))
+  {
+    throw std::runtime_error(std::format(
+        "dcTST: 'TrajectoryTime' ({} [ps]) is more than {} steps of 'TimeStep' ({} [ps])\n", settings.trajectoryTime,
+        maximumNumberOfSteps, templateSystem.timeStep));
+  }
+  for (double tau : settings.handoverTimes)
+  {
+    if (!isFiniteValue(tau) || !(tau > 0.0))
+    {
+      throw std::runtime_error(std::format("dcTST: 'HandoverTimes' must be positive and finite ({} [ps])\n", tau));
+    }
+  }
+
   // the trajectories are integrated with the system time step; the transmission functions are stored
   // every 'sampleTrajectoryEvery' steps
   numberOfTrajectorySteps =
@@ -1010,6 +1034,11 @@ void DynamicallyCorrectedTST::loadFreeEnergyInput()
       const double timeStep = front.timeStep;
       for (double tau : settings.handoverTimes)
       {
+        // A handover at or after the end of the trajectories is not used (its steps are not below those of the
+        // trajectory), and is left out before it is turned into steps: the input reader refuses one, but a time
+        // set from a program, 1e20 ps for one, is more steps than an integer holds, and rounding it to one is
+        // not defined.
+        if (!(tau < settings.trajectoryTime)) continue;
         const std::size_t steps = std::max(1uz, static_cast<std::size_t>(std::llround(tau / timeStep)));
         if (steps < numberOfTrajectorySteps) handoverSteps.push_back(steps);
       }

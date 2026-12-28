@@ -763,7 +763,9 @@ __kernel void MolecularEnergyField(__global const float4 *position,
     {
       // A deeper orientation resets what the sum is measured from, so everything gathered so far is scaled
       // down to the new floor before this one is added at its full weight.
-      sum = sum * exp(-beta * (least - total)) + 1.0f;
+      // (the first orientation has nothing gathered to scale: its floor is the largest float, and the exponent
+      // of that times a beta above one is no number to rely on)
+      sum = (sum > 0.0f ? sum * exp(-beta * (least - total)) : 0.0f) + 1.0f;
       least = total;
     }
     else

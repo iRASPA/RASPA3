@@ -178,6 +178,9 @@ void VoronoiSurfaceArea::run(const PairInteractions& interactions, const Crystal
   else
   {
     SurfaceAreaSample sample = sampleAccessibleSurfaceArea(accessibility, density, reachPtr);
+    // (the excluded surface is of the exact method alone: an object that measured before and samples now kept the
+    // surface of the earlier run, of another structure or probe)
+    excludedSurface = SolventExcludedGeometry{};
     accessibleSurfaceArea = sample.accessible;
     inaccessibleSurfaceArea = sample.inaccessible;
     undecidedSurfaceArea = 0.0;

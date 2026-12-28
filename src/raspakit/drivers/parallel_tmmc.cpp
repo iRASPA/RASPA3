@@ -7503,6 +7503,26 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
     if (!helpers.empty() && snapshots != (completedCycles - 1uz) * snapshotCount / numberOfCycles)
       collectHelpers((snapshots - 1uz) % numberOfBlocks);
     collectEquilibrationHelpers();
+    // A helper runs in the place of a parked walker, on a window whose test is still open. Both can end at any
+    // barrier (a neighbour whose test timed out takes a donation again, and its donor is no longer parked; the
+    // test of the target passes), while the helpers are assigned at the barriers of the bias only: until the next
+    // of those the walker and the helper in its place both ran, more trajectories than there are workers, and a
+    // helper went on sampling a window that had passed. Such helpers stop here, as 'scheduleEquilibrationHelpers'
+    // stops them.
+    if (!equilibrationHelpers.empty())
+    {
+      auto& helperLog = outputJson["output"]["tmmc"]["equilibrationHelpers"];
+      std::erase_if(equilibrationHelpers,
+                    [&](const auto& helper)
+                    {
+                      if (parkedWalker(*this, helper.slot) && !windowTravelTests[helper.target].passed) return false;
+                      helperLog.push_back({{"event", "stop"},
+                                           {"cycle", completedCycles},
+                                           {"slot", helper.slot},
+                                           {"target", helper.target}});
+                      return true;
+                    });
+    }
     if (gridCheckDue(completedCycles)) refineLambdaGrid(completedCycles);
     if (ceilingCheckDue(completedCycles)) refineCeiling(completedCycles);
     if (automatic && (completedCycles % syncEvery == 0uz || completedCycles == numberOfCycles))

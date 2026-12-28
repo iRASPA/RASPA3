@@ -12,6 +12,9 @@ import mc_moves_probabilities;
 import parallel_tmmc;
 import simulationbox;
 import system;
+import units;
+import double3;
+import interactions_external_field;
 
 // A cubic equation of state is built from a component's critical temperature and pressure. They are optional
 // in a molecule file and nought when left out, and a component without them has no equation of state of its
@@ -222,4 +225,64 @@ TEST(EQUATION_OF_STATE, a_single_root_fluid_is_classified_as_a_whole)
   EXPECT_EQ(state(methaneCriticalTemperature, methaneCriticalPressure, 300.0, 1.0e7),
             EquationOfState::FluidState::SuperCriticalFluid);
   EXPECT_EQ(state(0.0, 0.0, 300.0, 1.0e5), EquationOfState::FluidState::Gas);
+}
+
+
+// In reduced units the temperature, the pressure and the volume are reduced already, and the molecules of the bulk
+// fluid in the excess volume are y P* V* / (Z T*). The gas constant, the Avogadro constant and the cubic Angstrom of
+// the SI expression were in it all the same: 1.4e7 times too few molecules, so that the excess loading was the
+// absolute loading, and a density 8314 times too small.
+TEST(EQUATION_OF_STATE, the_excess_molecules_in_reduced_units_are_those_of_the_reduced_ideal_gas)
+{
+  struct Reduced
+  {
+    Reduced() { Units::setUnits(Units::System::ReducedUnits); }
+    ~Reduced() { Units::setUnits(Units::System::RASPA); }
+  } reduced;
+
+  const double temperature = 2.0, pressure = 0.1, edge = 30.0;
+  const ForceField forceField({{"X", false, 1.0, 0.0, 0.0, 1, false}}, {{1.0, 1.0}},
+                              ForceField::MixingRule::Lorentz_Berthelot, 3.0, 3.0, 3.0, true, false, false);
+  MCMoveProbabilities probabilities;
+  probabilities.setProbability(Move::Types::Translation, 1.0);
+  probabilities.setProbability(Move::Types::Swap, 1.0);
+  // no critical constants: an ideal gas, a compressibility of one
+  const Component particle(forceField, "particle", 0.0, 0.0, 0.0,
+                           {Atom({0.0, 0.0, 0.0}, 0.0, 1.0, 0, 0, 0, false, false)}, {}, {}, 5, 21, probabilities);
+  const System system(forceField, SimulationBox(edge, edge, edge), false, temperature, pressure, 1.0, {}, {particle},
+                      {}, {0}, 5);
+
+  const Component& component = system.components.front();
+  const double numberDensity = pressure / temperature;
+  EXPECT_NEAR(component.amountOfExcessMolecules, numberDensity * edge * edge * edge, 1.0e-9 * numberDensity * 27000.0);
+  EXPECT_NEAR(component.bulkFluidDensity, numberDensity * component.totalMass,
+              1.0e-9 * numberDensity * component.totalMass);
+}
+
+// The rectangular channel along a cell vector that is not along its Cartesian axis (b of a hexagonal cell): the
+// cross-section is the rectangle perpendicular to the channel, of the given half-width and half-height, at every
+// point along it. Measured along the fixed Cartesian axes, it was a parallelogram sheared with the cell.
+TEST(EQUATION_OF_STATE, a_rectangular_channel_along_a_skewed_cell_vector_has_a_rectangular_cross_section)
+{
+  const double3 begin(0.0, 0.0, 0.0);
+  const double3 end(-5.0, 5.0 * std::sqrt(3.0), 0.0);
+  const double3 along = (end - begin) * (1.0 / (end - begin).length());
+  // (z, x) for a channel along y: the width across the channel in the plane of a and b, the height along z
+  const double3 width(0.5 * std::sqrt(3.0), 0.5, 0.0);
+  const double3 height(0.0, 0.0, 1.0);
+  ASSERT_NEAR(double3::dot(width, along), 0.0, 1.0e-12);
+  for (const double fraction : {0.1, 0.5, 0.9})
+  {
+    const double3 onAxis = begin + (end - begin) * fraction;
+    for (const double sign : {-1.0, 1.0})
+    {
+      EXPECT_TRUE(Interactions::insideRectangularChannel(onAxis + width * (sign * 1.95), begin, end, 2, 0, 2.0, 1.0));
+      EXPECT_FALSE(Interactions::insideRectangularChannel(onAxis + width * (sign * 2.05), begin, end, 2, 0, 2.0, 1.0));
+      EXPECT_TRUE(Interactions::insideRectangularChannel(onAxis + height * (sign * 0.95), begin, end, 2, 0, 2.0, 1.0));
+      EXPECT_FALSE(Interactions::insideRectangularChannel(onAxis + height * (sign * 1.05), begin, end, 2, 0, 2.0, 1.0));
+      // the corners of the rectangle
+      EXPECT_TRUE(Interactions::insideRectangularChannel(onAxis + width * (sign * 1.95) + height * 0.95, begin, end, 2,
+                                                         0, 2.0, 1.0));
+    }
+  }
 }

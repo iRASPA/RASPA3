@@ -410,6 +410,10 @@ export struct PolymerLinkTable
     PairScalingInfo wantedScaling{};
     std::uint64_t step{};  ///< The step of the (newest) bond formation or breaking that changed the pair (ramp).
     bool listed{true};
+    /// 'counted' is the exclusion of the molecule itself, which its sums take at the stored geometry: the first
+    /// entry of a pair the component excludes. An exclusion that an earlier entry of the pair asked for ('wanted'
+    /// there, 'counted' here) was added at the minimum image and is taken away at the minimum image.
+    bool countedFromMoleculeExclusions{false};
   };
   /// A bonded term of a molecule whose parameters change because an atom of it was retyped, or that is switched
   /// off because it runs through a broken bond (the replacement is then the zero potential: BondType::None,

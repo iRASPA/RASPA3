@@ -62,7 +62,8 @@ export struct ElectrostaticPotentialGrid
 
   // The whole potential at one point, near part and far, summed on the processor in double precision. Slow,
   // and meant for checking rather than for use. It reads the tabulated far part off this grid and sums the
-  // near part itself, so it is the same arithmetic whichever builder filled the grid in.
+  // near part itself, so it is the same arithmetic whichever builder filled the grid in. At the site of an atom it
+  // is the potential of all the other charges.
   double exactPotentialAt(const Crystal &framework, double3 fractionalPosition) const;
 
   // Recomputes the whole potential at a few points for several splits. The answers must agree; how well they

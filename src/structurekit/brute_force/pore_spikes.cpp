@@ -714,9 +714,10 @@ BruteForcePoreSpikes BruteForcePoreSpikes::compute(const BruteForceStructure &st
   kept.reserve(maxFamilies);
   for (auto &family : families)
   {
+    // (asked before a family is kept: asked after, a limit of zero was never met, and every family was kept)
+    if (kept.size() >= maxFamilies) break;
     if (family.weight < weightFloor) continue;
     kept.push_back(std::move(family));
-    if (kept.size() == maxFamilies) break;
   }
   self.families = std::move(kept);
 
