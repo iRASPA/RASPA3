@@ -7,7 +7,8 @@ struct JointBudget
   double swapFactor{1.0}, fugacityFactor{1.0};
 };
 
-JointBudget jointBudget(JointInput& input, JointPair shape, const InputReader& reader)
+JointBudget jointBudget(JointInput& input, JointPair shape, const InputReader& reader, bool mobileHost,
+                        bool tetheredProtons)
 {
   constexpr auto key = "JointTMMCAdaptiveWalkers";
   if (!input.contains(key)) return {};
@@ -32,6 +33,9 @@ JointBudget jointBudget(JointInput& input, JointPair shape, const InputReader& r
                 count("MinRoundTrips"), std::nullopt};
   if (transfer)
   {
+    if (mobileHost || tetheredProtons)
+      throw std::invalid_argument(
+          "InterfaceSampling requires a rigid framework without mobile host atoms or tethered protons");
     const auto& cfg = options.at("InterfaceSampling");
     if (!cfg.is_object() || cfg.size() != 3 || !cfg.contains("PriorityAxis") ||
         !cfg.at("PriorityAxis").is_number_unsigned() || cfg.at("PriorityAxis").get<std::size_t>() > 1 ||
@@ -49,10 +53,26 @@ JointBudget jointBudget(JointInput& input, JointPair shape, const InputReader& r
     b.swapFactor = factor("SwapMultiplier");
     b.fugacityFactor = factor("FugacityMultiplier");
     const auto& component = input.at("Components").at(*b.priorityAxis);
-    if (shape[*b.priorityAxis] == 1 || !component.contains("SwapProbability") ||
-        !component.at("SwapProbability").is_number() || !(component.at("SwapProbability").get<double>() > 0.0) ||
-        !isFiniteValue(component.at("SwapProbability").get<double>() * b.swapFactor))
-      throw std::invalid_argument("InterfaceSampling needs a split priority axis with positive SwapProbability");
+    bool hasPositiveSwap = false;
+    for (const char* swapKey : {"SwapProbability", "SwapConventionalProbability"})
+    {
+      if (!component.contains(swapKey)) continue;
+      if (!component.at(swapKey).is_number())
+      {
+        hasPositiveSwap = false;
+        break;
+      }
+      const double w = component.at(swapKey).get<double>();
+      if (!isFiniteValue(w) || w < 0.0 || !isFiniteValue(w * b.swapFactor))
+      {
+        hasPositiveSwap = false;
+        break;
+      }
+      if (w > 0.0) hasPositiveSwap = true;
+    }
+    if (shape[*b.priorityAxis] == 1 || !hasPositiveSwap)
+      throw std::invalid_argument(
+          "InterfaceSampling needs a split priority axis with positive SwapProbability or SwapConventionalProbability");
   }
   // Check the entire grid's maximum histogram budget before creating the run directory.
   const auto n = shape[0] * shape[1];
@@ -90,11 +110,15 @@ struct JointEvidence
     for (std::size_t w = 0; w < walkers; ++w)
     {
       const auto dir = (walkers == 1 ? tile.dir : tile.dir / "joint-tmmc" / std::format("walker-{}", w)) / "tmmc";
+      if (!std::filesystem::is_regular_file(dir / "handoff.json"))
+        throw std::runtime_error("Missing joint handoff manifest");
       const auto index = nlohmann::json::parse(std::ifstream(dir / "handoff.json"));
       for (std::size_t slot = 0; slot <= 4; ++slot)
       {
         const auto name = std::format("face-{}.json", slot);
         if (slot < 4 && !index.contains(name)) continue;
+        if (!index.contains(name) || !std::filesystem::is_regular_file(dir / name))
+          throw std::runtime_error("Invalid joint handoff manifest");
         const auto& raw = index.at(name);
         const auto n = raw.at("counts").get<JointPair>();
         const auto step = raw.at("step").get<std::size_t>();
@@ -186,13 +210,13 @@ std::size_t jointEnsembleComponents(const std::vector<JointTile>& ensembles,
   return components;
 }
 
-#include "joint_tmmc_interfaces.inc"
-
 struct JointNeed
 {
   std::size_t missing{}, weak{}, deficientAxes{};
   double deficit{};
 };
+
+#include "joint_tmmc_interfaces.inc"
 
 std::vector<std::size_t> planJointRound(const std::vector<JointTile>& pooled,
                                         const std::vector<JointEvidence>& evidence, JointPair shape,
@@ -259,7 +283,7 @@ std::vector<std::size_t> planJointRound(const std::vector<JointTile>& pooled,
               {"round_trips", trips},
               {"unmet_windows", unmet}};
   if (budget.priorityAxis)
-    return targetJointInterfaces(pooled, evidence, gaps, budget, order, seed, targets);
+    return targetJointInterfaces(pooled, evidence, needs, gaps, budget, order, seed, targets);
   order.resize(std::min(order.size(), budget.batch));
   return order;
 }

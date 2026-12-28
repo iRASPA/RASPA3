@@ -282,6 +282,28 @@ def check_handoffs(binary, root, cfg):
         check(read(own / rec["file"]) == read(own / h["path"] / "joint-start/loaded.json"), "own-window start")
     print("Nested handoff and terminal fallback verified")
 
+    # Conventional swap support and single-interface cap without spurious round-trip fallback.
+    conv_components = []
+    for c in cfg["Components"]:
+        cc = {k: v for k, v in c.items() if k != "SwapProbability"}
+        cc["SwapConventionalProbability"] = 1.0
+        cc["MinMacrostate"] = 10
+        cc["MaxMacrostate"] = 15
+        conv_components.append(cc)
+    single_gap = dict(warm, NumberOfWindows=[1, 2], JointTMMCOverlap=[0, 2], JointTMMCMaxWorkers=2,
+                      JointTMMCWalkers=1, Components=conv_components,
+                      JointTMMCFugacityScales=[[1.0], [0.9, 1.1]],
+                      JointTMMCAdaptiveWalkers=dict(budget, MaxRounds=1, WalkersPerRound=2,
+                                                    CyclesPerWalker=40, MinSharedVisitsPerHalf=20000,
+                                                    MinRoundTrips=1))
+    gap_grid = run(binary, root, "single-gap-conv", single_gap)
+    gap_info = read(gap_grid / "grid.json")
+    if all(w["round_trips"][1] >= 1 for w in gap_info["windows"]):
+        check(len(gap_info["helpers"]) == 1, ("spurious fallback helper", gap_info["helpers"]))
+    check(read(gap_grid / "helper-0/simulation.json")["Components"][1]["SwapConventionalProbability"] == 2.5,
+          "conventional swap multiplier")
+    print("Conventional-swap InterfaceSampling and single-interface allocation cap verified")
+
 
 def check_exchange(binary, root, config):
     """Reconstruct both sides of every pre-equilibration swap from the recorded terminal frames."""
@@ -411,6 +433,11 @@ def main():
              {"Components": [{k: v for k, v in cfg["Components"][0].items() if k != "FugacityCoefficient"},
                              cfg["Components"][1]]},
              "unit fugacity coefficients"),
+            ("dup_names", {"Components": [cfg["Components"][0], dict(cfg["Components"][1], Name="testA")]},
+             "duplicate component name"),
+            ("reserved_name",
+             {"Components": [cfg["Components"][0], dict(cfg["Components"][1], Name="Velocities", FileName="testB.json")]},
+             "reserved restart keys"),
         ):
             run(binary, root, label, {**cfg, **override}, error)
         print("Invalid inputs rejected")

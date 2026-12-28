@@ -15,6 +15,7 @@ struct JointTarget
 
 std::vector<std::size_t> targetJointInterfaces(const std::vector<JointTile>& tiles,
                                                const std::vector<JointEvidence>& evidence,
+                                               const std::vector<JointNeed>& needs,
                                                const std::vector<JointGap>& gaps, const JointBudget& budget,
                                                const std::vector<std::size_t>& eligible, std::uint64_t seed,
                                                std::vector<JointTarget>& targets)
@@ -90,7 +91,7 @@ std::vector<std::size_t> targetJointInterfaces(const std::vector<JointTile>& til
   for (auto i : eligible)
   {
     if (order.size() == budget.batch) break;
-    if (used[i]) continue;
+    if (used[i] || !needs[i].deficientAxes) continue;
     targets[i] = {i, i, *budget.priorityAxis, false, evidence[i].frames.back()};
     order.push_back(i);
   }

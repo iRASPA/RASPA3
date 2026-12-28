@@ -149,10 +149,11 @@ to leave that setting unchanged.
 }
 ```
 
-This option requires nonzero equilibration, a split priority axis (0 or 1), a positive
-`SwapProbability` on that component and explicit `JointTMMCFugacityScales`. The latter
-can be arrays of ones. Both multipliers must be finite and at least one. Keep a separate
-hold period for equilibration at the learned bias when using `JointTMMCAxisBias`.
+This option requires nonzero equilibration, a rigid host without mobile framework atoms or tethered
+protons, a split priority axis (0 or 1), a positive `SwapProbability` or `SwapConventionalProbability` on that
+component and explicit `JointTMMCFugacityScales`. The latter can be arrays of ones. Both
+multipliers must be finite and at least one. Keep a separate hold period for equilibration at
+the learned bias when using `JointTMMCAxisBias`.
 
 **Recording.** Each worker keeps up to five guest configurations under `tmmc/`. For each
 face, it saves the first production visit and replaces it with the first visit in the
@@ -208,9 +209,9 @@ merge this top-level object into a binary grid input.
 }
 ```
 
-Choose a split `FirstAxis` (0 or 1 in component order), one primary walker per window,
-`JointTMMCTrackCrossings: true`, a positive fixed step count per cycle and positive final
-equilibration. Both block counts must be positive integers. Omit the object to skip the
+Choose a split `FirstAxis` (0 or 1 in component order), one primary walker per window, a rigid host
+without mobile framework atoms or tethered protons, `JointTMMCTrackCrossings: true`, a positive fixed
+step count per cycle and positive final equilibration. Both block counts must be positive integers. Omit the object to skip the
 extra blocks. Set `Enabled` to `false` to run the same blocks and checks without swaps.
 
 Each block advances all windows at their sampling fugacities with the TMMC bias disabled.

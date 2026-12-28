@@ -8,6 +8,7 @@ using JointInput = nlohmann::basic_json<nlohmann::raspa_map>;
 struct JointTile
 {
   JointPair index{}, lo{}, hi{}, start{};
+  std::array<double, 2> scale{1.0, 1.0};
   std::array<double, 2> logRatio{};
   std::filesystem::path dir;
   std::filesystem::path warmStart;
@@ -47,6 +48,7 @@ struct JointTile
     }
     if (!production) throw std::runtime_error("Missing final joint production matrix in " + dir.string());
     const auto size = (hi[0] - lo[0] + 1) * width();
+    visits = 0;
     counts.resize(size);
     weight.resize(size);
     for (std::size_t k = 0; k < size; ++k)
@@ -232,8 +234,8 @@ void summarizeGrid(const std::filesystem::path& root, const std::vector<JointTil
 }
 
 bool dispatchJointGrid(const InputReader& reader, const TransitionMatrixMultidimensional& matrix,
-                       JointPair initialCounts, JointInput& input, const std::filesystem::path& root,
-                       std::uint64_t seed)
+                       JointPair initialCounts, bool mobileHost, bool tetheredProtons, JointInput& input,
+                       const std::filesystem::path& root, std::uint64_t seed)
 {
   namespace fs = std::filesystem;
   const auto walkers = reader.jointTMMCWalkers;
@@ -262,8 +264,8 @@ bool dispatchJointGrid(const InputReader& reader, const TransitionMatrixMultidim
       throw std::invalid_argument("JointTMMCMaxWorkers must fit at least one complete window");
     limit = item.get<std::size_t>();
   }
-  const auto budget = jointBudget(input, shape, reader);
-  const auto exchange = parseJointExchange(input, shape, reader);
+  const auto budget = jointBudget(input, shape, reader, mobileHost, tetheredProtons);
+  const auto exchange = parseJointExchange(input, shape, reader, mobileHost, tetheredProtons);
   input.erase("NumberOfWindows");
   input.erase("JointTMMCOverlap");
   input.erase("JointTMMCMaxWorkers");
@@ -365,6 +367,7 @@ bool dispatchJointGrid(const InputReader& reader, const TransitionMatrixMultidim
       for (std::size_t k = 0; k < 2; ++k)
       {
         const double ratio = scales[k][t.index[k]];
+        t.scale[k] = ratio;
         t.logRatio[k] = std::log(ratio);
         sample[k] = partial[k] * ratio;
         bound += std::abs(t.logRatio[k]) * double(t.hi[k] - t.lo[k]);
@@ -464,9 +467,9 @@ bool dispatchJointGrid(const InputReader& reader, const TransitionMatrixMultidim
         }
         if (reweight)
         {
-          const double p0 = partial[0] * (t.warmStart.empty() ? scales[0][t.index[0]] : std::exp(t.logRatio[0]));
-          const double p1 = partial[1] * (t.warmStart.empty() ? scales[1][t.index[1]] : std::exp(t.logRatio[1]));
-          if (!t.warmStart.empty()) entry(i)["sampling_partial_Pa"] = std::array<double, 2>{p0,p1};
+          const double p0 = partial[0] * t.scale[0];
+          const double p1 = partial[1] * t.scale[1];
+          if (!t.warmStart.empty()) entry(i)["sampling_partial_Pa"] = std::array<double, 2>{p0, p1};
           child["Systems"][0]["ExternalPressure"] = p0 + p1;
           child["Components"][0]["MolFraction"] = p0 / (p0 + p1);
           child["Components"][1]["MolFraction"] = p1 / (p0 + p1);
@@ -563,8 +566,10 @@ bool dispatchJointGrid(const InputReader& reader, const TransitionMatrixMultidim
     input["NumberOfProductionCycles"] = budget.cycles;
     if (budget.priorityAxis)
     {
-      auto& prob = input["Components"][*budget.priorityAxis]["SwapProbability"];
-      prob = prob.get<double>() * budget.swapFactor;
+      auto& comp = input["Components"][*budget.priorityAxis];
+      for (const char* swapKey : {"SwapProbability", "SwapConventionalProbability"})
+        if (comp.contains(swapKey) && comp[swapKey].get<double>() > 0.0)
+          comp[swapKey] = comp[swapKey].get<double>() * budget.swapFactor;
     }
     for (std::size_t round = 0;; ++round)
     {
@@ -612,6 +617,7 @@ bool dispatchJointGrid(const InputReader& reader, const TransitionMatrixMultidim
         helper.lo = parent.lo;
         helper.hi = parent.hi;
         helper.start = parent.start;
+        helper.scale = parent.scale;
         helper.logRatio = parent.logRatio;
         helper.dir = root / std::format("helper-{}", tiles.size() - primary);
         report["helpers"].push_back({{"window", id}, {"round", round + 1}, {"path", helper.dir.filename().string()}});
@@ -621,7 +627,11 @@ bool dispatchJointGrid(const InputReader& reader, const TransitionMatrixMultidim
           helper.start = target.origin.counts;
           helper.warmStart = target.origin.file;
           const auto direction = target.neighbor == id ? 0 : (target.neighbor > id ? 1 : -1);
-          helper.logRatio[target.axis] += double(direction) * std::log(budget.fugacityFactor);
+          if (direction > 0)
+            helper.scale[target.axis] *= budget.fugacityFactor;
+          else if (direction < 0)
+            helper.scale[target.axis] /= budget.fugacityFactor;
+          helper.logRatio[target.axis] = std::log(helper.scale[target.axis]);
           report["helpers"].back()["handoff"] = {
               {"source", target.transfer ? target.neighbor : id}, {"target_neighbor", target.neighbor},
               {"axis", target.axis}, {"initial", helper.start}, {"source_step", target.origin.step},

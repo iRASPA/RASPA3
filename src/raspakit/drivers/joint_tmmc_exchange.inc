@@ -6,10 +6,14 @@ struct JointExchange
   bool enabled{};
 };
 
-JointExchange parseJointExchange(JointInput& input, JointPair shape, const InputReader& reader)
+JointExchange parseJointExchange(JointInput& input, JointPair shape, const InputReader& reader, bool mobileHost,
+                                 bool tetheredProtons)
 {
   constexpr auto key = "JointTMMCReplicaExchange";
   if (!input.contains(key)) return {};
+  if (mobileHost || tetheredProtons)
+    throw std::invalid_argument(
+        "JointTMMCReplicaExchange requires a rigid framework without mobile host atoms or tethered protons");
   const auto& options = input.at(key);
   if (!options.is_object() || options.size() != 4 || !options.contains("Enabled") ||
       !options.at("Enabled").is_boolean() || !options.contains("FirstAxis") ||
@@ -50,7 +54,6 @@ void exchangeJointEndpoints(std::vector<JointTile>& tiles, JointPair shape, cons
   }
   auto fits = [](const JointTile& tile, JointPair n)
   { return tile.lo[0] <= n[0] && n[0] <= tile.hi[0] && tile.lo[1] <= n[1] && n[1] <= tile.hi[1]; };
-  auto logWeight = [](const JointTile& t, JointPair n) { return std::log(t.weight[t.offset(n[0], n[1])]); };
   JointPair attempts{}, eligible{}, accepted{};
   std::mt19937_64 rng(walkerSeed(seed, round, std::numeric_limits<std::uint64_t>::max()));
   for (std::size_t pass = 0; pass < 4; ++pass)
@@ -71,7 +74,8 @@ void exchangeJointEndpoints(std::vector<JointTile>& tiles, JointPair shape, cons
       if (fits(a, y) && fits(b, x))
       {
         ++eligible[axis];
-        const double ratio = (logWeight(a, y) - logWeight(a, x)) + (logWeight(b, x) - logWeight(b, y));
+        const double ratio = (double(y[0]) - double(x[0])) * (a.logRatio[0] - b.logRatio[0]) +
+                             (double(y[1]) - double(x[1])) * (a.logRatio[1] - b.logRatio[1]);
         if (!isFiniteValue(ratio)) throw std::runtime_error("Invalid exchange acceptance ratio");
         const auto draw = std::generate_canonical<double, 53>(rng);
         const bool accept = mode.enabled && (ratio >= 0.0 || draw == 0.0 || std::log(draw) < ratio);
