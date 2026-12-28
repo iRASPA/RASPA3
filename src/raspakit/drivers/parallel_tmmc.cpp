@@ -3070,6 +3070,9 @@ void ParallelTMMC::applyCeilingScouts(const NitrogenBETScoutPoint& middle, const
   const bool plateau = high.converged && agree;
   // Early TMMC slopes can be too steep before packing relaxes. Keep the
   // scout fluctuation margin and three states beyond any empty-start peak.
+  // Do not lower this floor once the tail has counts: for CFCMC of argon in
+  // FAU the first steps put 131 atoms below 1e-6, the settled bias at 0.07.
+  // Full pores, with a one-sided distribution, are left to 'closeCeiling'.
   const auto peak = std::max({scout.peakOccupancy, high.peakOccupancy, middle.peakOccupancy});
   ceilingFloor = std::min(maxMacrostate, std::max(peak + 3uz, static_cast<std::size_t>(
                                               std::ceil(scout.meanOccupancy + 5.0 * scout.standardDeviation))));
@@ -4440,36 +4443,6 @@ static std::size_t lowestMeasuredCeiling(const nlohmann::json& checks, double ed
   return lowest;
 }
 
-// The scouts set the floor before anything is measured, several standard deviations above the mean loading. That margin
-// assumes a symmetric distribution. Full pores have a one-sided one: the scouts of argon in CHA fluctuate below 6
-// atoms per cage and never exceed it, while the next atom costs 20 kT. The margin then keeps loadings that no pressure
-// visits, and their windows may never pass a test. Once the pairs have split, the transition counts of the tail decide.
-// The floor only keeps what a scout has visited, and one state more. A dense scout that found another plateau and an
-// extension of the range keep their own floors.
-static void releaseScoutMargin(ParallelTMMC& driver, std::size_t completedCycles)
-{
-  auto& stats = driver.outputJson["output"]["tmmc"];
-  if (!driver.hybridTM || !driver.ceilingFinalized || stats.contains("measuredCeilingFloor")) return;
-  if (driver.denseScoutDone &&
-      !(stats.contains("denseCeilingScout") && stats["denseCeilingScout"].value("agreement", false)))
-    return;
-  if (stats.contains("ceilingUpdates") &&
-      std::ranges::any_of(stats["ceilingUpdates"], [](const auto& event)
-                          { return event.at("maximum") > event.at("previous"); }))
-    return;
-  const nlohmann::json::json_pointer path("/initialization/ceilingScouts/highestScoutPeak");
-  const auto& scout = *driver.nitrogenBETFillingCeiling;
-  const auto peak = std::max(scout.peakOccupancy, driver.outputJson.value(path, 0uz));
-  if (static_cast<double>(peak) < scout.meanOccupancy) return;  // no record of what the scouts visited
-  auto floor = std::max(peak + 1uz, driver.numberOfWindows + 2uz);
-  if (driver.denseScoutDone)
-    floor = std::max(floor, static_cast<std::size_t>(std::ceil(stats["denseCeilingScout"].value("mean", 0.0))));
-  if (floor >= driver.ceilingFloor) return;
-  stats["measuredCeilingFloor"] = {{"cycle", completedCycles}, {"previous", driver.ceilingFloor}, {"floor", floor}};
-  driver.ceilingFloor = floor;
-  driver.previousCeilingProposal = 0uz;
-}
-
 static std::optional<NitrogenBETScoutPoint> runDenseCeilingScout(ParallelTMMC& driver, std::size_t completedCycles)
 {
   const auto& scout = *driver.nitrogenBETFillingCeiling;
@@ -4676,7 +4649,6 @@ void ParallelTMMC::refineCeiling(std::size_t completedCycles)
                         std::max(numberOfEquilibrationCycles / 10uz, windowTestCycles));
   const bool timeForContraction = completedCycles < numberOfEquilibrationCycles &&
                                   numberOfEquilibrationCycles - completedCycles > windowTestCycles;
-  releaseScoutMargin(*this, completedCycles);
   if (hybridTM && ceilingFloor < upper && timeForContraction)
   {
     if (auto next = blockedCeilingProposal(stats, pooled, bins, anchor, ceilingFloor, delta, completedCycles))
@@ -4905,12 +4877,7 @@ void ParallelTMMC::applyDenseCeilingScout(const NitrogenBETScoutPoint& probe, st
   // A converged plateau outside the tolerance sets the floor with its own margin. A dense packing can stay a few
   // molecules above the equilibrium loading. Locking the current maximum for that would keep windows far above both
   // plateaus, which no pressure visits. Only a scout without a plateau leaves the range as it is.
-  if (probe.converged && agreement && stats.contains("measuredCeilingFloor"))
-  {
-    // The measured tail decides. The fluctuations of a packing that relaxes from above add nothing to it.
-    ceilingFloor = std::min(upper, std::max(ceilingFloor, static_cast<std::size_t>(std::ceil(probe.meanOccupancy))));
-  }
-  else if (probe.converged)
+  if (probe.converged)
   {
     const auto margin = static_cast<std::size_t>(std::ceil(
         probe.meanOccupancy + std::max(agreement ? 0.0 : 3.0, 5.0 * probe.standardDeviation)));

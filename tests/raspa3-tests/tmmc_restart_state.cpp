@@ -1060,9 +1060,10 @@ TEST(TMMC_SHARED_BIAS, a_late_excess_extends_the_range_once_every_window_has_pas
 }
 
 // Full pores have a one-sided distribution: argon in CHA stops at 6 atoms per cage, and the next atom costs 20 kT. The
-// scouts put the floor of the ceiling at five standard deviations above the mean loading. That kept loadings with a
-// probability of 1e-50 in the range, and their windows never passed a test.
-TEST(TMMC_SHARED_BIAS, a_measured_tail_replaces_the_fluctuation_margin_of_the_scouts)
+// scouts put the floor of the ceiling at five standard deviations above the mean loading, which keeps loadings with a
+// probability of 1e-50. Only such a wall closes the range below that floor. A soft tail does not: its first steps can
+// be far too steep. CFCMC of argon in FAU went to 131 atoms that way, which has a relative probability of 0.07.
+TEST(TMMC_SHARED_BIAS, only_a_wall_takes_the_ceiling_below_the_floor_of_the_scouts)
 {
   const std::vector<double> slopes{5, 5, 5, 5, 4, -20, -15, -15, -15, -15};
   const auto estimate = tmmcEstimateCeiling(0uz, 6uz, 20uz, slopes, slopes);
@@ -1077,13 +1078,17 @@ TEST(TMMC_SHARED_BIAS, a_measured_tail_replaces_the_fluctuation_margin_of_the_sc
   p.automaticWindows = p.automaticEquilibration = true;
   p.sharedBias = p.hybridTM = true;
   p.numberOfEquilibrationCycles = 1000000;
-  enum class Case { Agreement, NoDenseScout, Disagreement, Extended, PairsNotSplit };
-  // A step to the next loading that costs 19 kT closes the range at the last loading before it. One of 12 kT is not
-  // negligible itself, and the range keeps the state behind it.
-  for (const auto [type, steep] :
-       {std::pair{Case::Agreement, true}, std::pair{Case::Agreement, false}, std::pair{Case::NoDenseScout, false},
-        std::pair{Case::Disagreement, true}, std::pair{Case::Extended, true}, std::pair{Case::PairsNotSplit, true}})
+  // The cost in kT of the step from 10 to 11 molecules and of the steps after it, and the resulting ceiling. A step
+  // of 19 kT closes the range at the last loading before it. One of 12 kT is not negligible itself, and the range
+  // keeps the state behind it. With steps of 8 kT the tail ends at the floor.
+  struct Case
   {
+    double first, next;
+    std::size_t maximum;
+  };
+  for (const auto& [first, next, maximum] : {Case{19.0, 19.0, 10uz}, Case{12.0, 19.0, 11uz}, Case{8.0, 8.0, 18uz}})
+  {
+    SCOPED_TRACE(first);
     ParallelTMMC d(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
     d.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
     d.nitrogenBETPressurePlan = makePlan();
@@ -1091,49 +1096,27 @@ TEST(TMMC_SHARED_BIAS, a_measured_tail_replaces_the_fluctuation_margin_of_the_sc
     scout.meanOccupancy = 9.5;
     scout.peakOccupancy = 10;
     scout.saturationPressure = d.referencePressure;
-    d.adaptiveCeiling = true;
-    d.ceilingFinalized = type != Case::PairsNotSplit;
+    d.adaptiveCeiling = d.ceilingFinalized = d.denseScoutDone = true;
     d.ceilingFloor = 18;
     d.ceilingLimit = 25;
     d.windowTravelTests.resize(1);
     d.walkerJsons.resize(1);
     d.windowTravelTests.front().refining = true;
     auto& stats = d.outputJson["output"]["tmmc"];
-    d.denseScoutDone = type != Case::NoDenseScout;
-    if (d.denseScoutDone) stats["denseCeilingScout"] = {{"agreement", type != Case::Disagreement}};
-    if (type == Case::Extended) stats["ceilingUpdates"].push_back({{"previous", 18}, {"maximum", 20}, {"cycle", 1000}});
+    stats["denseCeilingScout"] = {{"agreement", true}};
     auto& rows = d.systems.front().tmmc.cmatrix;
     for (std::size_t n = 0; n < rows.size(); ++n)
       rows[n] = n < 10 ? double3(1000, 98000, 1000 * std::exp(4.0))
-                       : double3(1000, 99000, 1000 * std::exp(n == 10 && !steep ? -12.0 : -19.0));
+                       : double3(1000, 99000, 1000 * std::exp(n == 10 ? -first : -next));
     for (auto& row : rows) row = row * 1e9;
     d.refineCeiling(200000);
-    const bool released = type == Case::Agreement || type == Case::NoDenseScout;
-    EXPECT_EQ(d.ceilingFloor, released ? 11uz : 18uz);
-    EXPECT_EQ(stats.contains("measuredCeilingFloor"), released);
-    if (type == Case::Agreement)
-    {
-      EXPECT_EQ(d.maxMacrostate, 20uz);
-      for (auto& row : d.systems.front().tmmc.cmatrix) row = row * 2.0;
-      d.refineCeiling(205000);
-      EXPECT_EQ(d.maxMacrostate, steep ? 10uz : 11uz);
-      ASSERT_TRUE(stats.contains("closedCeiling"));
-      EXPECT_EQ(stats["closedCeiling"]["maximum"], d.maxMacrostate);
-    }
-    if (type == Case::NoDenseScout)
-    {
-      // A dense scout that agrees relaxed from above. Its fluctuations do not raise the floor again. One that finds
-      // another plateau does.
-      NitrogenBETScoutPoint dense;
-      dense.converged = true;
-      dense.meanOccupancy = 10.2;
-      dense.standardDeviation = 1.5;
-      d.applyDenseCeilingScout(dense, 19, 205000);
-      EXPECT_EQ(d.ceilingFloor, 11uz);
-      dense.meanOccupancy = 13.0;
-      d.applyDenseCeilingScout(dense, 19, 205000);
-      EXPECT_EQ(d.ceilingFloor, 20uz);
-    }
+    EXPECT_EQ(d.ceilingFloor, 18uz);
+    EXPECT_EQ(d.maxMacrostate, 20uz);
+    for (auto& row : d.systems.front().tmmc.cmatrix) row = row * 2.0;
+    d.refineCeiling(205000);
+    EXPECT_EQ(d.maxMacrostate, maximum);
+    ASSERT_EQ(stats.contains("closedCeiling"), maximum < 18uz);
+    if (maximum < 18uz) EXPECT_EQ(stats["closedCeiling"]["maximum"], maximum);
   }
 }
 
