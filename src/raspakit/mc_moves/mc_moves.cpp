@@ -3586,7 +3586,9 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
             currentBlock, value, adsorptionEnergy, selectedSystem.weight());
       }
 
-      std::size_t N = selectedSystem.numberOfIntegerMoleculesPerComponent[selectedComponent];
+      // (the molecules of the sampled state: with the fractional molecules of a parallel reaction that are whole
+      // at the sampled end of its lambda path)
+      std::size_t N = selectedSystem.numberOfSampledMoleculesPerComponent()[selectedComponent];
       double V = selectedSystem.simulationBox.volume;
 
       selectedSystem.components[selectedComponent].averageRosenbluthWeights.addWidomSample(

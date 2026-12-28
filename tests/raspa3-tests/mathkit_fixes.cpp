@@ -214,6 +214,72 @@ TEST(MATHKIT_FIXES, cubic_returns_a_triple_root_three_times)
   for (std::size_t i = 0; i < 3; ++i) EXPECT_NEAR(roots[i], 1.0 / 3.0, 1e-15) << "root " << i;
 }
 
+// Roots more than a hundred orders of magnitude apart: on the scale of the largest one the constant term is below
+// the smallest normal number, and the smallest root was lost with it.
+TEST(MATHKIT_FIXES, cubic_keeps_the_small_roots_next_to_a_very_large_one)
+{
+  // (x + 1e120) (x + 1) (x + 1e-120), whose smallest root came out as zero
+  double separated[4] = {1.0, 1.0e120, 1.0e120, 1.0};
+  double roots[3] = {0.0, 0.0, 0.0};
+  int numberOfRoots = 0;
+  cubic(separated, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 3);
+  EXPECT_NEAR(roots[0] / -1.0e120, 1.0, 1.0e-12);
+  EXPECT_NEAR(roots[1], -1.0, 1.0e-12);
+  EXPECT_NEAR(roots[2] / -1.0e-120, 1.0, 1.0e-12);
+
+  // (x + 1e120) (x + 1e-120)^2, whose double root came out as zero and twice its value
+  double doubleRoot[4] = {1.0e-120, 2.0, 1.0e120, 1.0};
+  cubic(doubleRoot, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 3);
+  EXPECT_NEAR(roots[0] / -1.0e120, 1.0, 1.0e-12);
+  EXPECT_NEAR(roots[1] / -1.0e-120, 1.0, 1.0e-6);
+  EXPECT_NEAR(roots[2] / -1.0e-120, 1.0, 1.0e-6);
+
+  // (x + 1e165) (x + 1e-165)^2: the constant term over the largest root is below the smallest normal number too
+  double furtherApart[4] = {1.0e-165, 2.0, 1.0e165, 1.0};
+  cubic(furtherApart, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 3);
+  EXPECT_NEAR(roots[0] / -1.0e165, 1.0, 1.0e-12);
+  EXPECT_NEAR(roots[1] / -1.0e-165, 1.0, 1.0e-6);
+  EXPECT_NEAR(roots[2] / -1.0e-165, 1.0, 1.0e-6);
+
+  // 1e-200 (x + 1e120) (x + 1) (x + 1e-120): coefficients that are all small
+  double smallCoefficients[4] = {1.0e-200, 1.0e-80, 1.0e-80, 1.0e-200};
+  cubic(smallCoefficients, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 3);
+  EXPECT_NEAR(roots[0] / -1.0e120, 1.0, 1.0e-12);
+  EXPECT_NEAR(roots[1], -1.0, 1.0e-12);
+  EXPECT_NEAR(roots[2] / -1.0e-120, 1.0, 1.0e-12);
+
+  // 1e-250 (x + 1e250) (x + 1e75)^2: a large constant term and a small leading coefficient
+  double smallLeading[4] = {1.0e150, 2.0e75, 1.0, 1.0e-250};
+  cubic(smallLeading, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 3);
+  EXPECT_NEAR(roots[0] / -1.0e250, 1.0, 1.0e-12);
+  EXPECT_NEAR(roots[1] / -1.0e75, 1.0, 1.0e-6);
+  EXPECT_NEAR(roots[2] / -1.0e75, 1.0, 1.0e-6);
+
+  // (x - 1e120) (x^2 + x + 1): one real root, the pair is complex
+  double complexPair[4] = {-1.0e120, -1.0e120, -1.0e120, 1.0};
+  cubic(complexPair, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 1);
+  EXPECT_NEAR(roots[0] / 1.0e120, 1.0, 1.0e-12);
+
+  // (x^2 + 1e150 x + 1e300) (x + 1e-160): the real root is the small one
+  double smallReal[4] = {1.0e140, 1.0e300, 1.0e150, 1.0};
+  cubic(smallReal, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 1);
+  EXPECT_NEAR(roots[0] / -1.0e-160, 1.0, 1.0e-12);
+
+  // x^2 + 1e165 x + 1, whose smaller root came out as zero
+  double quadratic[4] = {1.0, 1.0e165, 1.0, 0.0};
+  cubic(quadratic, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 2);
+  EXPECT_NEAR(roots[0] / -1.0e165, 1.0, 1.0e-12);
+  EXPECT_NEAR(roots[1] / -1.0e-165, 1.0, 1.0e-12);
+}
+
 TEST(MATHKIT_FIXES, cubic_keeps_three_distinct_and_single_real_roots)
 {
   // (x + 2)(x - 1)(x - 4) = x^3 - 3x^2 - 6x + 8

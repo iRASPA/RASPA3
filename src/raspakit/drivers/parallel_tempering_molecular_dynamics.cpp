@@ -808,6 +808,9 @@ void ParallelTemperingMolecularDynamics::runStage(SimulationStage stage, std::si
                 }
 
                 // (the pressure is sampled in the cycles its tensor was computed for)
+                // (dU/dlambda of the polarization reads the field and the structure factors of the Monte Carlo moves, which
+                // the dynamics does not update)
+                system.refreshPolarizationCachesForDUdlambda();
                 system.sampleProperties(replicaId, estimation.currentBin, cycle, false,
                                         cycle % 10uz == 0uz || cycle % printEvery == 0uz);
                 // the gradients of the integrator step are current; reuse them for the force-based RDF

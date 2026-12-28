@@ -130,8 +130,14 @@ int test_face(char face, __private const float *cube)
   float B = cube[faceCorners[idx * 4 + 1]];
   float C = cube[faceCorners[idx * 4 + 2]];
   float D = cube[faceCorners[idx * 4 + 3]];
+  // A saddle on the level is one whose two products are equal to their rounding, and not below a fixed number: the
+  // difference is of the size of the field squared, and with corners within 3e-4 of the level (0.04 K of an energy,
+  // 3e-4 Angstrom of a clearance) every face was below 1e-7 and "on the level" whatever its sign, where the test
+  // in the interior takes the sign as it is. The two then disagreed, and a cube of case 13 came out as a
+  // combination that has no tiling: no triangles, a hole in the surface.
   float det = A * C - B * D;
-  if (fabs(det) < 1.0e-7f) return face >= 0;
+  float scale = fabs(A * C) + fabs(B * D);
+  if (fabs(det) <= 4.0f * FLT_EPSILON * scale) return face >= 0;
   return (float)(face) * A * det >= 0.0f;
 }
 
@@ -342,7 +348,10 @@ void load_cube(__global const float *field, int i, int j, int k, int nx, int ny,
   for (int p = 0; p < 8; ++p)
   {
     cube[p] = sample_field(field, i + ox[p], j + oy[p], k + oz[p], nx, ny, nz) - iso;
-    if (fabs(cube[p]) < 1.0e-7f) cube[p] = 1.0e-7f;
+    // (a corner on the level is taken as above it, so that no edge ends on the surface. Only a corner that is on
+    // it: every value within 1e-7 of the level was made positive, the negative ones among them. By the rounding
+    // unit of a float, as 'MarchingCubes::run' does by that of a double.)
+    if (cube[p] == 0.0f) cube[p] = FLT_EPSILON;
   }
 }
 

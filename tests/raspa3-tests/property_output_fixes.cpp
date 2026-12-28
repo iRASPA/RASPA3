@@ -731,3 +731,54 @@ TEST(PROPERTY_OUTPUT_FIXES, enthalpy_lambda_and_energy_histogram_reports_have_th
   }
   EXPECT_NEAR(reports.dUdlambda["bins"][2]["dUdlambda[K]"].get<double>(), -5.0 * Units::EnergyToKelvin, 1.0e-9);
 }
+
+// The density of a fluid in reduced units was the number density under the unit of a mass density, half the
+// density of a fluid of dimers of beads of mass one. The pressure in the JSON output was labelled Pa and the
+// temperature K, whatever the units of the run.
+TEST(PROPERTY_OUTPUT_FIXES, density_pressure_and_temperature_carry_the_reduced_units)
+{
+  const ForceField forceField({{"X", false, 16.0, 0.0, 0.0, 1, false}}, {{150.0, 3.7}},
+                              ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, false);
+  const std::vector<Component> components{
+      Component(forceField, "a", 190.0, 4.6e6, 0.0,
+                {Atom({0.0, 0.0, 0.0}, 0.0, 1.0, 0, 0, 0, false, false),
+                 Atom({1.0, 0.0, 0.0}, 0.0, 1.0, 0, 0, 0, false, false)},
+                {}, {}, 5, 21)};
+  const double mass = components[0].totalMass;
+  ASSERT_NEAR(mass, 32.0, 1.0e-12);
+
+  const SimulationBox box(10.0, 10.0, 10.0);
+  PropertyLoading loading(3, 1);
+  for (std::size_t block = 0; block != 3; ++block) loading.addSample(block, LoadingData(1, {5}, box), 1.0);
+  PropertyPressure pressure(2);
+  for (std::size_t block = 0; block != 2; ++block)
+    pressure.addSample(block, 3.0, PressureData::unavailableTensor(), 1.0, std::optional<double>(4.0));
+  PropertyTemperature temperature(2);
+  for (std::size_t block = 0; block != 2; ++block) temperature.addSample(block, 1.5, 1.0);
+
+  {
+    const ReducedUnits units;
+    const std::string densityUnit = std::format("[{}]", Units::unitOfDensityString);
+    const nlohmann::json json = loading.jsonAveragesStatistics(components, std::nullopt, std::nullopt);
+    EXPECT_NEAR(json["a"]["density"]["mean"][densityUnit].get<double>(), mass * 5.0 / 1000.0, 1.0e-12);
+    const std::string text = loading.writeAveragesStatistics(components, std::nullopt, std::nullopt);
+    EXPECT_TRUE(text.contains(std::format("Density average  {: .6e} +/-", mass * 5.0 / 1000.0))) << text;
+    EXPECT_TRUE(text.contains(densityUnit)) << text;
+
+    const nlohmann::json pressureJson = pressure.jsonAveragesStatistics(false);
+    EXPECT_FALSE(pressureJson.dump().contains("[Pa]")) << pressureJson.dump(2);
+    EXPECT_TRUE(pressureJson.contains(std::format("isotropicPressure [{}]", Units::unitOfPressureString)));
+    EXPECT_TRUE(pressureJson.contains(std::format("isotropicExcessPressure [{}]", Units::unitOfPressureString)));
+
+    const std::string temperatureText = temperature.writeAveragesStatistics("Translational");
+    EXPECT_FALSE(temperatureText.contains("[K]")) << temperatureText;
+    EXPECT_TRUE(temperatureText.contains(std::format("[{}]", Units::unitOfTemperatureString))) << temperatureText;
+  }
+
+  // the units of RASPA are what they were
+  const nlohmann::json json = loading.jsonAveragesStatistics(components, std::nullopt, std::nullopt);
+  EXPECT_NEAR(json["a"]["density"]["mean"][std::format("[{}]", Units::unitOfDensityString)].get<double>(),
+              mass * 5.0 / 1000.0 / (1000.0 * 1.0e-30 * Units::AvogadroConstant), 1.0e-6);
+  EXPECT_TRUE(pressure.jsonAveragesStatistics(false).contains("isotropicPressure [Pa]"));
+  EXPECT_TRUE(temperature.writeAveragesStatistics("Translational").contains("[K]"));
+}

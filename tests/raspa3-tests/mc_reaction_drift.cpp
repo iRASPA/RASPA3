@@ -1124,6 +1124,55 @@ TEST(MC_REACTION_DRIFT, reaction_mixed_parallel_serial_fractionals_init)
   EXPECT_TRUE(std::isfinite(system.runningEnergies.potentialEnergy()));
 }
 
+// A parallel Rx/CFC reaction has fractional molecules of both sides and no lambda at which all are decoupled. The
+// averages are taken at the two ends of its path, where the molecules of one side are whole (and are counted as
+// molecules) and those of the other are not there, each end with the weight that makes the two together the
+// ensemble of whole molecules: exp(-bias) prod_i (q_i V)^c_i N_i! / (N_i + c_i)! for c_i coupled molecules, over
+// the number of ends that reach the composition. (The averages were taken at lambda = 0 alone, with the reactant
+// fractional molecules interacting in full and not counted.)
+TEST(MC_REACTION_DRIFT, parallel_reaction_ends_count_their_coupled_fractional_molecules)
+{
+  MCMoveProbabilities systemProbabilities = MCMoveProbabilities();
+  systemProbabilities.setProbability(Move::Types::ReactionConventionalCFCMC, 1.0);
+
+  // 2 propane <-> 2 butane, 40 and 20 molecules, ln q = 1 for both
+  System system = makePropaneButaneReactionSystem(systemProbabilities);
+  system.createReactionFractionalMolecules();
+  Reaction& reaction = system.reactions.list[0];
+  ASSERT_TRUE(reaction.isParallelRxCFC());
+  const std::vector<std::size_t> whole = system.numberOfIntegerMoleculesPerComponent;
+  ASSERT_EQ(whole, (std::vector<std::size_t>{40uz, 20uz}));
+  const std::size_t last = reaction.lambda.numberOfSamplePoints - 1uz;
+  const double volume = system.simulationBox.volume;
+
+  reaction.lambda.currentBin = 0uz;
+  EXPECT_EQ(system.numberOfSampledMoleculesPerComponent(), (std::vector<std::size_t>{42uz, 20uz}));
+  const double reactantEnd = system.parallelReactionEndpointWeight(nullptr);
+  EXPECT_GT(system.weight(), 0.0);
+
+  reaction.lambda.currentBin = last;
+  EXPECT_EQ(system.numberOfSampledMoleculesPerComponent(), (std::vector<std::size_t>{40uz, 22uz}));
+  const double productEnd = system.parallelReactionEndpointWeight(nullptr);
+  EXPECT_GT(system.weight(), 0.0);
+
+  reaction.lambda.currentBin = last / 2uz;
+  EXPECT_EQ(system.numberOfSampledMoleculesPerComponent(), whole);
+  EXPECT_EQ(system.parallelReactionEndpointWeight(nullptr), 0.0);
+  EXPECT_EQ(system.weight(), 0.0);
+  // (its own histogram and dU/dlambda are sampled at every lambda of its own)
+  EXPECT_EQ(system.parallelReactionEndpointWeight(&reaction.lambda), 1.0);
+
+  // (q V)^2 / ((N + 1) (N + 2)), with the constant exp(-(2 ln q + 2 ln q) / 2) taken off, over the two ends that
+  // reach each composition
+  EXPECT_NEAR(reactantEnd / (0.5 * volume * volume / (41.0 * 42.0)), 1.0, 1.0e-12);
+  EXPECT_NEAR(productEnd / (0.5 * volume * volume / (21.0 * 22.0)), 1.0, 1.0e-12);
+
+  // a bias at an end is taken off there
+  reaction.lambda.biasFactor[last] = 1.5;
+  reaction.lambda.currentBin = last;
+  EXPECT_NEAR(system.parallelReactionEndpointWeight(nullptr) / productEnd, std::exp(-1.5), 1.0e-12);
+}
+
 TEST(MC_REACTION_DRIFT, reaction_parallel_two_reactions_init)
 {
   MCMoveProbabilities systemProbabilities = MCMoveProbabilities();

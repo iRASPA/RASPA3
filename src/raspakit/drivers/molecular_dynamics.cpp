@@ -1610,6 +1610,9 @@ void MolecularDynamics::production(std::function<void()> call_back_function, std
     for (std::size_t system_id{0}; System& system : systems)
     {
       // (the pressure is sampled in the cycles its tensor was computed for)
+      // (dU/dlambda of the polarization reads the field and the structure factors of the Monte Carlo moves, which
+      // the dynamics does not update)
+      system.refreshPolarizationCachesForDUdlambda();
       system.sampleProperties(system_id, estimation.currentBin, currentCycle, false,
                               currentCycle % 10uz == 0uz || currentCycle % printEvery == 0uz);
       // MD forces from the integrator step above are current; reuse them for the force-based RDF.

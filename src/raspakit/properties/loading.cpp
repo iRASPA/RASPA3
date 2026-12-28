@@ -151,8 +151,11 @@ std::string PropertyLoading::writeAveragesStatistics(std::vector<Component> comp
         case Units::System::ReducedUnits:
           std::print(stream, "    Density average  {: .6e} +/- {: .6e} [molecules]\n",
                      loadingAverage.first.numberOfMolecules[i], loadingAverage.second.numberOfMolecules[i]);
-          std::print(stream, "    Density average  {: .6e} +/- {: .6e} [{}]\n", loadingAverage.first.numberDensities[i],
-                     loadingAverage.second.numberDensities[i], Units::unitOfDensityString);
+          // (a mass density, as its unit says: the number density times the mass of the molecule. Printed as it
+          // was, a fluid of dimers of beads of mass one had half its density under that unit.)
+          std::print(stream, "    Density average  {: .6e} +/- {: .6e} [{}]\n",
+                     components[i].totalMass * loadingAverage.first.numberDensities[i],
+                     components[i].totalMass * loadingAverage.second.numberDensities[i], Units::unitOfDensityString);
           if (loadingAverage.first.totalNumberOfMolecules > 0.0)
           {
             // (the error of the ratio over the blocks: the error of N_i over the mean of N gave a single
@@ -241,9 +244,11 @@ nlohmann::json PropertyLoading::jsonAveragesStatistics(const std::vector<Compone
     }
     else
     {
+      // (a mass density in reduced units as well: the unit is that of a mass per volume)
       const double densityConversionFactor =
-          reduced ? 1.0 : components[i].totalMass / (1000.0 * Units::Angstrom * Units::Angstrom * Units::Angstrom *
-                                                    Units::AvogadroConstant);
+          reduced ? components[i].totalMass
+                  : components[i].totalMass / (1000.0 * Units::Angstrom * Units::Angstrom * Units::Angstrom *
+                                               Units::AvogadroConstant);
       const std::string densityUnit = std::format("[{}]", Units::unitOfDensityString);
       component["density"]["mean"][densityUnit] = densityConversionFactor * loadingAverage.first.numberDensities[i];
       component["density"]["confidence"][densityUnit] =

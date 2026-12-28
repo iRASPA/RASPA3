@@ -1705,8 +1705,9 @@ export struct System
   //
   // A lambda that is pinned (thermodynamic integration at one lambda) is the state point asked for and has no
   // decoupled state to wait for: it counts with one. So does the lambda of an (N, lambda) transition-matrix chain,
-  // which keeps its own statistics. The parallel reaction move has fractional molecules of both sides, of which
-  // one side is always coupled: there the bias is removed as before.
+  // which keeps its own statistics. The parallel reaction move has fractional molecules of both sides, and no
+  // lambda at which all of them are decoupled: it counts at the two ends of its path, where the molecules of one
+  // side are whole and those of the other are not there ('parallelReactionEndpointWeight').
   // The ion-pair and group CFCMC lambda coordinates live on the driving component of the pair/group
   // (see componentDrivesPairSwapLambda / componentDrivesGroupSwapLambda) and are included under the
   // same gating as in sampleProperties().
@@ -1771,15 +1772,58 @@ export struct System
       for (const Reaction& reaction : reactions.list)
       {
         // (a reaction of the ReactionCBMC move among them has no fractional molecules and no lambda)
-        if (!reaction.isSerialRxCFC() && !reaction.isParallelRxCFC()) continue;
+        if (!reaction.isSerialRxCFC()) continue;
         const PropertyLambdaProbabilityHistogram& histogram = activeReactionLambdaHistogram(reaction);
         if (&histogram == excluded) continue;
-        w *= reaction.isParallelRxCFC() ? histogram.weight() : (histogram.currentBin == 0uz ? 1.0 : 0.0);
+        w *= histogram.currentBin == 0uz ? 1.0 : 0.0;
       }
+      w *= parallelReactionEndpointWeight(excluded);
     }
 
     return w;
   }
+
+  /// Brings the electric field, the Ewald structure factors and the cell list of the molecules up to the present
+  /// positions and box, where dU/dlambda of the polarization is about to be sampled from them (a fractional
+  /// molecule with its charges partly coupled). The Monte Carlo moves keep them current; an MD step moves every
+  /// atom and updates none of them (its fields and structure factors are those of the integrator), so that
+  /// 'Interactions::computePolarizationDUdlambda' read those of the configuration before the dynamics, and after
+  /// a change of the box a structure factor of another number of wave vectors, beyond its end. To be called by
+  /// the MD drivers before 'sampleProperties'. Nothing is done, and nothing is paid, where it is not needed.
+  void refreshPolarizationCachesForDUdlambda();
+
+  /// The factor of 'decoupledWeight' of the parallel reaction moves (Rx/CFC with fractional molecules of the
+  /// reactants and of the products, coupled with 1 - lambda and with lambda), those of the lambda histogram
+  /// 'excluded' left aside.
+  ///
+  /// The bias was taken off at every lambda (exp(-eta)), as if every lambda were a state of the system asked for.
+  /// In between the ends it is none: at lambda = 1/2 the molecules of both sides have their full van der Waals
+  /// interaction at once, and where the molecules are bound (adsorption, a liquid) nearly all of the unbiased weight
+  /// is there, the energy of nu_R + nu_P molecules too many in every average. The states asked for are the two
+  /// ends: at lambda = 0 the fractional reactants are whole molecules and the fractional products do not interact,
+  /// at lambda = 1 the other way round. The weight is zero elsewhere.
+  ///
+  /// At an end the box holds M_i = N_i + c_i molecules of component i, the N_i whole ones and the c_i coupled
+  /// fractional ones ('coupledReactionFractionalMoleculesPerComponent'). The moves sample the whole molecules with
+  /// (q_i V)^N_i / N_i! (Rosch and Maginn, eq. 27) and the fractional ones with no such factor, where the reaction
+  /// ensemble has (q_i V)^M_i / M_i!: the weight is exp(-eta) prod_i (q_i V)^c_i N_i! / (N_i + c_i)!. With it the
+  /// two ends are the same ensemble, and both are sampled. A composition that both ends reach (N_i + c_i molecules
+  /// as reactants coupled and as products coupled) is then counted twice, one that only one end reaches (fewer
+  /// molecules of a component than the other side needs) once: the weight is divided by the number of ends, over
+  /// all parallel reactions, that reach the composition. (The factor V^c here and the 1 / V for every fractional
+  /// slot of 'fractionalSlotVolumeWeight' leave 1 / V for the decoupled molecules only.)
+  [[nodiscard]] double parallelReactionEndpointWeight(const PropertyLambdaProbabilityHistogram* excluded) const;
+
+  /// The fractional molecules of the parallel reaction moves that are whole at the present lambda, per component:
+  /// those of the reactants of a reaction at lambda = 0 and of its products at lambda = 1, none in between (and
+  /// none of the reaction of the lambda histogram 'excluded'). They are molecules of the sampled state: with the
+  /// whole molecules in the energies and in the virial, and to be counted with them.
+  [[nodiscard]] std::vector<std::size_t> coupledReactionFractionalMoleculesPerComponent(
+      const PropertyLambdaProbabilityHistogram* excluded = nullptr) const;
+
+  /// The molecules of the sampled state per component: the integer molecules and the coupled fractional molecules
+  /// of the parallel reaction moves.
+  [[nodiscard]] std::vector<std::size_t> numberOfSampledMoleculesPerComponent() const;
 
   /// Whether the volume of the box changes during the run (a barostat or a volume move).
   bool volumeFluctuates() const
@@ -2009,7 +2053,12 @@ export struct System
 
   [[nodiscard]] double sampledIdealPressure() const
   {
-    return static_cast<double>(numberOfIdealGasPressurePoints() + numberOfPinnedFractionalMolecules()) /
+    // (the fractional molecules of a parallel reaction that are whole at the sampled end of its lambda path are
+    // molecules of the state as well, with their virial in the excess pressure: left out, the pressure was
+    // k_B T / V per such molecule too low)
+    const std::vector<std::size_t> coupled = coupledReactionFractionalMoleculesPerComponent();
+    return static_cast<double>(numberOfIdealGasPressurePoints() + numberOfPinnedFractionalMolecules() +
+                               std::accumulate(coupled.begin(), coupled.end(), 0uz)) /
            (beta * simulationBox.volume);
   }
 

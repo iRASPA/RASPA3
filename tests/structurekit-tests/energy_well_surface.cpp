@@ -1661,6 +1661,17 @@ TEST(energy_well_surface, gpu_lewiner_joins_the_corners_of_a_random_field_as_the
   };
   ASSERT_GT(cpu.size() / 3, 100000uz);
   EXPECT_NEAR(static_cast<double>(gpu.size() / 3), static_cast<double>(cpu.size() / 3), 12.0);
+
+  // The surface of a field does not depend on the size of its numbers. The device took a face whose products
+  // differ by less than the rounding unit of a float as undecided, which for small values is every face, and made
+  // every value within 1e-7 of the level positive: of this field times 2^-24 nothing was left to draw.
+  {
+    std::vector<float> scaled(field);
+    for (float &value : scaled) value = std::ldexp(value, -24);
+    std::vector<double3> scaledGradients;
+    const std::vector<double3> gpuScaled = trianglesOfLewinerIsosurface(scaled, gridSize, 0.0, &scaledGradients);
+    EXPECT_EQ(gpuScaled.size(), gpu.size());
+  }
   EXPECT_NEAR(area(gpu), area(cpu), 1.0e-4 * area(cpu));
 }
 

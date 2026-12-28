@@ -548,6 +548,13 @@ ForceField::ForceField(std::string filePath)
       EwaldPrecision = parsed_data["EwaldPrecision"].get<double>();
       automaticEwald = true;
     }
+    else
+    {
+      // (a value of another type, true or a list for one, was passed over and the default precision used)
+      throw std::runtime_error(std::format(
+          "[ForceField reader]: key 'EwaldPrecision', value {} should be \"High\", \"Medium\", \"Low\" or a number\n",
+          parsed_data["EwaldPrecision"].dump()));
+    }
   }
 
   if (parsed_data.contains("EwaldParameters"))
@@ -557,7 +564,7 @@ ForceField::ForceField(std::string filePath)
       if (parsed_data["EwaldParameters"].size() != 4)
       {
         throw std::runtime_error(
-            std::format("[ForceField reader]: key '{}', value {} should be array of one floaying point number and 3 "
+            std::format("[ForceField reader]: key '{}', value {} should be array of one floating point number and 3 "
                         "integer numbers\n",
                         "EwaldParameters", parsed_data["EwaldParameters"].dump()));
       }
@@ -573,7 +580,7 @@ ForceField::ForceField(std::string filePath)
       catch (nlohmann::json::exception& ex)
       {
         throw std::runtime_error(
-            std::format("[ForceField reader]: key '{}', value {} should be array of one floaying point number and 3 "
+            std::format("[ForceField reader]: key '{}', value {} should be array of one floating point number and 3 "
                         "integer numbers\n",
                         "EwaldParameters", parsed_data["EwaldParameters"].dump()));
       }
@@ -592,108 +599,63 @@ ForceField::ForceField(std::string filePath)
       numberOfWaveVectors = value;
       automaticEwald = false;
     }
+    else
+    {
+      // (a value that is no list was passed over, and the Ewald parameters stayed those of the precision)
+      throw std::runtime_error(
+          std::format("[ForceField reader]: key '{}', value {} should be array of one floating point number and 3 "
+                      "integer numbers\n",
+                      "EwaldParameters", parsed_data["EwaldParameters"].dump()));
+    }
   }
 
-  if (parsed_data.contains("CutOff"))
+  // A cut-off is a number or "auto". Anything else was passed over without a word: "14.0" in quotes, "automatic",
+  // true or a list left the cut-off at its default of 12 Angstrom (or automatic, for the charges), a default that
+  // passes every check below, and the run was that of another force field than the one written.
+  const auto readCutOff = [&](const char* key, auto&& set)
   {
-    if (parsed_data["CutOff"].is_string())
+    if (!parsed_data.contains(key)) return;
+    const nlohmann::basic_json<nlohmann::raspa_map>& item = parsed_data[key];
+    if (item.is_string() && caseInSensStringCompare(item.get<std::string>(), "auto"))
     {
-      std::string cutOffString = parsed_data["CutOff"].get<std::string>();
-
-      if (caseInSensStringCompare(cutOffString, "auto"))
-      {
-        cutOffFrameworkVDWAutomatic = true;
-        cutOffMoleculeVDWAutomatic = true;
-      }
+      set(true, 0.0);
+      return;
     }
-
-    if (parsed_data["CutOff"].is_number())
+    if (item.is_number())
     {
-      cutOffFrameworkVDWAutomatic = false;
-      cutOffMoleculeVDWAutomatic = false;
-      cutOffFrameworkVDW = parsed_data["CutOff"].get<double>();
-      cutOffMoleculeVDW = parsed_data["CutOff"].get<double>();
+      set(false, item.get<double>());
+      return;
     }
-  }
-
-  if (parsed_data.contains("CutOffVDW"))
+    throw std::runtime_error(
+        std::format("[ForceField reader]: key '{}', value {} should be a number or \"auto\"\n", key, item.dump()));
+  };
+  const auto setBothVDW = [&](bool automatic, double value)
   {
-    if (parsed_data["CutOffVDW"].is_string())
+    cutOffFrameworkVDWAutomatic = automatic;
+    cutOffMoleculeVDWAutomatic = automatic;
+    if (!automatic)
     {
-      std::string cutOffString = parsed_data["CutOffVDW"].get<std::string>();
-
-      if (caseInSensStringCompare(cutOffString, "auto"))
-      {
-        cutOffFrameworkVDWAutomatic = true;
-        cutOffMoleculeVDWAutomatic = true;
-      }
+      cutOffFrameworkVDW = value;
+      cutOffMoleculeVDW = value;
     }
-
-    if (parsed_data["CutOffVDW"].is_number())
-    {
-      cutOffFrameworkVDWAutomatic = false;
-      cutOffMoleculeVDWAutomatic = false;
-      cutOffFrameworkVDW = parsed_data["CutOffVDW"].get<double>();
-      cutOffMoleculeVDW = parsed_data["CutOffVDW"].get<double>();
-    }
-  }
-
-  if (parsed_data.contains("CutOffFrameworkVDW"))
-  {
-    if (parsed_data["CutOffFrameworkVDW"].is_string())
-    {
-      std::string cutOffFrameworkVdwString = parsed_data["CutOffFrameworkVDW"].get<std::string>();
-
-      if (caseInSensStringCompare(cutOffFrameworkVdwString, "auto"))
-      {
-        cutOffFrameworkVDWAutomatic = true;
-      }
-    }
-
-    if (parsed_data["CutOffFrameworkVDW"].is_number())
-    {
-      cutOffFrameworkVDWAutomatic = false;
-      cutOffFrameworkVDW = parsed_data["CutOffFrameworkVDW"].get<double>();
-    }
-  }
-
-  if (parsed_data.contains("CutOffMoleculeVDW"))
-  {
-    if (parsed_data["CutOffMoleculeVDW"].is_string())
-    {
-      std::string cutOffMoleculeVDWString = parsed_data["CutOffMoleculeVDW"].get<std::string>();
-
-      if (caseInSensStringCompare(cutOffMoleculeVDWString, "auto"))
-      {
-        cutOffMoleculeVDWAutomatic = true;
-      }
-    }
-
-    if (parsed_data["CutOffMoleculeVDW"].is_number())
-    {
-      cutOffMoleculeVDWAutomatic = false;
-      cutOffMoleculeVDW = parsed_data["CutOffMoleculeVDW"].get<double>();
-    }
-  }
-
-  if (parsed_data.contains("CutOffCoulomb"))
-  {
-    if (parsed_data["CutOffCoulomb"].is_string())
-    {
-      std::string cutOffCoulombString = parsed_data["CutOffCoulomb"].get<std::string>();
-
-      if (caseInSensStringCompare(cutOffCoulombString, "auto"))
-      {
-        cutOffCoulombAutomatic = true;
-      }
-    }
-
-    if (parsed_data["CutOffCoulomb"].is_number())
-    {
-      cutOffCoulombAutomatic = false;
-      cutOffCoulomb = parsed_data["CutOffCoulomb"].get<double>();
-    }
-  }
+  };
+  readCutOff("CutOff", setBothVDW);
+  readCutOff("CutOffVDW", setBothVDW);
+  readCutOff("CutOffFrameworkVDW", [&](bool automatic, double value)
+             {
+               cutOffFrameworkVDWAutomatic = automatic;
+               if (!automatic) cutOffFrameworkVDW = value;
+             });
+  readCutOff("CutOffMoleculeVDW", [&](bool automatic, double value)
+             {
+               cutOffMoleculeVDWAutomatic = automatic;
+               if (!automatic) cutOffMoleculeVDW = value;
+             });
+  readCutOff("CutOffCoulomb", [&](bool automatic, double value)
+             {
+               cutOffCoulombAutomatic = automatic;
+               if (!automatic) cutOffCoulomb = value;
+             });
 
   // a cut-off that was given is a positive length: zero, a negative number or a value outside the range of a double
   // went into the shifts and tail corrections as 1/0 and NaN
@@ -709,6 +671,18 @@ ForceField::ForceField(std::string filePath)
     requireCutOff("CutOffFrameworkVDW", cutOffFrameworkVDWAutomatic, cutOffFrameworkVDW);
     requireCutOff("CutOffMoleculeVDW", cutOffMoleculeVDWAutomatic, cutOffMoleculeVDW);
     requireCutOff("CutOffCoulomb", cutOffCoulombAutomatic, cutOffCoulomb);
+  }
+
+  // (a list of pairs that is no list, one pair written without the outer brackets for one, was passed over)
+  for (const char* key : {"ShiftedPotentialPairs", "TruncatedPotentialPairs", "TailCorrectionPairs",
+                          "NoTailCorrectionPairs"})
+  {
+    if (parsed_data.contains(key) && !parsed_data[key].is_array())
+    {
+      throw std::runtime_error(std::format(
+          "[ForceField reader]: key '{}', value {} should be an array of pairs of pseudo-atom names\n", key,
+          parsed_data[key].dump()));
+    }
   }
 
   if (parsed_data.contains("ShiftedPotentialPairs"))

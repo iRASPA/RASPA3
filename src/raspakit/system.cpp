@@ -966,7 +966,12 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
                                   : 0.0;
   averageTemperature.addSample(currentBlock, overallTemperature, w);
 
-  loadings = LoadingData(components.size(), numberOfIntegerMoleculesPerComponent, simulationBox);
+  // The molecules of the sampled state: the integer molecules, and the fractional molecules of a parallel reaction
+  // that are whole at the end of its lambda path that is sampled ('parallelReactionEndpointWeight'). Their energy
+  // is in the running energies: counted by the integer molecules alone, the loadings, the enthalpies of adsorption
+  // and the partial molar properties were those of nu molecules fewer than the energy they were paired with.
+  const std::vector<std::size_t> sampledMoleculesPerComponent = numberOfSampledMoleculesPerComponent();
+  loadings = LoadingData(components.size(), sampledMoleculesPerComponent, simulationBox);
   averageLoadings.addSample(currentBlock, loadings, w);
 
   // in an isobaric open ensemble (muPT) the volume fluctuates with N: the enthalpy is U + P V
@@ -983,20 +988,20 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
   {
     for (std::size_t componentId = 0; componentId < components.size(); ++componentId)
     {
-      if (numberOfIntegerMoleculesPerComponent[componentId] == 0) continue;
-      adsorptionPotentialEnergy += static_cast<double>(numberOfIntegerMoleculesPerComponent[componentId]) *
+      if (sampledMoleculesPerComponent[componentId] == 0) continue;
+      adsorptionPotentialEnergy += static_cast<double>(sampledMoleculesPerComponent[componentId]) *
                                    logIsolatedChargeWeightOfRigidComponent(componentId) / beta;
     }
   }
   // (the pressure term of the weight the box is sampled with: see 'pressureEnthalpyTerm')
   const double enthalpy = adsorptionPotentialEnergy + (isobaric ? pressureEnthalpyTerm() : 0.0);
   EnthalpyOfAdsorptionTerms enthalpyTerms =
-      EnthalpyOfAdsorptionTerms(swappableComponents, numberOfIntegerMoleculesPerComponent, enthalpy, temperature);
+      EnthalpyOfAdsorptionTerms(swappableComponents, sampledMoleculesPerComponent, enthalpy, temperature);
   averageEnthalpiesOfAdsorption.addSample(currentBlock, enthalpyTerms, w);
 
   PartialMolarPropertiesTerms partialMolarTerms =
-      PartialMolarPropertiesTerms(swappableComponents, numberOfIntegerMoleculesPerComponent,
-                                  adsorptionPotentialEnergy, simulationBox.volume);
+      PartialMolarPropertiesTerms(swappableComponents, sampledMoleculesPerComponent, adsorptionPotentialEnergy,
+                                  simulationBox.volume);
   averagePartialMolarProperties.variableVolume = isobaric;
   averagePartialMolarProperties.addSample(currentBlock, partialMolarTerms, w);
 
@@ -1034,7 +1039,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
   for (std::size_t componentId{0}; Component& component : components)
   {
     double componentDensity =
-        static_cast<double>(numberOfIntegerMoleculesPerComponent[componentId]) / simulationBox.volume;
+        static_cast<double>(sampledMoleculesPerComponent[componentId]) / simulationBox.volume;
     // The density of the fugacity identity, taken where every fractional molecule is decoupled and without the
     // factor 1 / V of 'weight' (the identities are those of the ensemble the volume moves sample, with a factor V
     // for the fractional slot). Where the component is exchanged, beta f = <N / V> P(0) / P(1). Where its number
@@ -1042,7 +1047,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
     // N / V an ideal gas of one molecule at constant pressure reported half its pressure, and an empty box none.
     const double lambdaDensity =
         (usesGCLambda(componentId) && numberOfMoleculesIsFixed(componentId))
-            ? static_cast<double>(numberOfIntegerMoleculesPerComponent[componentId] + 1uz) / simulationBox.volume
+            ? static_cast<double>(sampledMoleculesPerComponent[componentId] + 1uz) / simulationBox.volume
             : componentDensity;
     // (zero for the Ewald summation; for a flexible molecule the average over its ideal-gas conformations, which
     // was left out: its excess chemical potential kept the self term and the excluded pairs of its charges)
@@ -1199,7 +1204,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
 
   if (averageNumberOfMoleculesHistogram.has_value())
   {
-    averageNumberOfMoleculesHistogram->addSample(currentBlock, currentCycle, numberOfIntegerMoleculesPerComponent, w);
+    averageNumberOfMoleculesHistogram->addSample(currentBlock, currentCycle, sampledMoleculesPerComponent, w);
   }
 
   if (propertyMSD.has_value())

@@ -2062,6 +2062,76 @@ TEST(apollonius, annulus_between_two_rings_is_one_face)
   EXPECT_EQ(facesOfTheFirst, 1u);
 }
 
+// A ring that goes round the apex of its sheet and bounds a face of its own, with two holes in that face whose
+// boundaries have vertices. Whether a ring bounds a face of its own was asked below the band of its clearances as
+// well as above it, and below the band of a ring round the apex is the middle of its own disc: no such ring was
+// taken to bound a face, the two holes were left as two faces, and the ring was put on the first of them.
+TEST(apollonius, holes_with_vertices_in_the_disc_of_a_ring_round_the_apex_are_boundaries_of_one_face)
+{
+  const double edge = 50.0;
+  const double3x3 cell(double3(edge, 0.0, 0.0), double3(0.0, edge, 0.0), double3(0.0, 0.0, edge));
+  const double3 origin(25.0, 25.0, 25.0);
+  // two spheres of radius 5 on the axis, whose sheet is the plane between them (clearance 1 at its apex); a
+  // sphere further up the axis that is as near at 7 from the axis, the ring; and two pairs of small spheres in
+  // the plane at 2 from the axis on either side, each pair a hole between two vertices
+  const std::vector<double3> positions{origin + double3(0.0, 0.0, -6.0),  origin + double3(0.0, 0.0, 6.0),
+                                       origin + double3(0.0, 0.0, 10.0),  origin + double3(2.0, 0.3, 0.0),
+                                       origin + double3(2.0, -0.3, 0.0),  origin + double3(-2.0, 0.3, 0.0),
+                                       origin + double3(-2.0, -0.3, 0.0)};
+  const double ringRadius = 7.0;
+  const double third = 5.0 + std::sqrt(ringRadius * ringRadius + 100.0) - std::sqrt(ringRadius * ringRadius + 36.0);
+  const std::vector<double> radii{5.0, 5.0, third, 0.2, 0.2, 0.2, 0.2};
+  std::vector<double3> fractionalPositions;
+  for (const double3& position : positions) fractionalPositions.push_back((1.0 / edge) * position);
+
+  SKApolloniusDiagram diagram =
+      SKApolloniusDiagram::create(cell, fractionalPositions, radii, 1, SKApolloniusRegion::FreeSpace);
+
+  std::size_t facesOfTheFirst = 0;
+  for (const SKApolloniusFace& face : diagram.faces)
+  {
+    if (face.site1 != 0 || face.site2 != 1 || !(face.site2Image == int3(0, 0, 0))) continue;
+    ++facesOfTheFirst;
+    // the ring and the two arcs of either hole
+    EXPECT_EQ(face.edgeIndices.size(), 5u);
+    std::size_t rings = 0;
+    for (std::size_t e : face.edgeIndices)
+    {
+      if (!diagram.edges[e].isLoop) continue;
+      ++rings;
+      EXPECT_NEAR(diagram.edges[e].bottleneckRadius, std::sqrt(ringRadius * ringRadius + 36.0) - 5.0, 1.0e-9);
+    }
+    EXPECT_EQ(rings, 1u);
+  }
+  EXPECT_EQ(facesOfTheFirst, 1u);
+}
+
+// A slab with far more vacuum than 128 times the first radius the sites of a box are looked for within: the
+// search was widened seven times and no further, the boxes in the middle of the vacuum found no site and were
+// skipped, and with them the vertices there, those of the largest empty spheres of the cell.
+// (Not run with the others: it takes minutes. A box far into the vacuum has the images of the slab over hundreds
+// of Angstrom to either side to reckon with, thousands of sites, and there are thousands of such boxes.)
+TEST(apollonius, DISABLED_the_vacuum_of_a_slab_cell_far_from_every_site_is_searched)
+{
+  const double height = 4000.0;
+  const double3x3 cell(double3(10.0, 0.0, 0.0), double3(0.0, 10.0, 0.0), double3(0.0, 0.0, height));
+  const std::vector<double3> positions{double3(1.0, 1.0, 1.0), double3(6.0, 2.0, 2.5), double3(3.0, 7.0, 1.5),
+                                       double3(8.0, 8.0, 3.0), double3(5.0, 5.0, 4.0)};
+  const std::vector<double> radii{1.0, 1.2, 0.9, 1.1, 1.0};
+  std::vector<double3> fractionalPositions;
+  for (const double3& position : positions)
+    fractionalPositions.push_back(double3(position.x / 10.0, position.y / 10.0, position.z / height));
+
+  SKApolloniusDiagram diagram =
+      SKApolloniusDiagram::create(cell, fractionalPositions, radii, 1, SKApolloniusRegion::FreeSpace);
+
+  // the empty spheres between the slab and its image, half the vacuum in radius
+  double largest = 0.0;
+  for (const SKApolloniusVertex& vertex : diagram.vertices) largest = std::max(largest, vertex.radius);
+  EXPECT_GT(largest, 0.49 * (height - 4.0) - 2.0);
+  EXPECT_LT(largest, 0.5 * height);
+}
+
 // Four spheres in a plane whose tangent sphere has its centre in that plane: a double root, whose discriminant
 // is the rounding of a difference of equal numbers and of either sign. The sphere was lost where it fell below
 // zero, which depends on how the four are turned and where they stand.

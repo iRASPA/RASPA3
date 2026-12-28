@@ -66,7 +66,10 @@ void MarchingCubes::run(real iso)
         for (int p = 0; p < 8; ++p)
         {
           cube[p] = get_data(int3{_i + ((p ^ (p >> 1)) & 1), _j + ((p >> 1) & 1), _k + ((p >> 2) & 1)}) - iso;
-          if (std::abs(cube[p]) < std::numeric_limits<double>::epsilon())
+          // (a corner on the level is taken as above it, so that no edge ends on the surface. Only a corner that
+          // is on it: every value within epsilon of the level was made positive, the negative ones among them,
+          // which for a field of small numbers, a probability density for one, is a change of sign of the field.)
+          if (cube[p] == 0.0)
           {
             cube[p] = std::numeric_limits<double>::epsilon();
           }
@@ -143,14 +146,10 @@ void MarchingCubes::compute_intersection_points(real iso)
         else
           cube[4] = cube[0];
 
-        if (std::abs(cube[0]) < std::numeric_limits<double>::epsilon())
-          cube[0] = std::numeric_limits<double>::epsilon();
-        if (std::abs(cube[1]) < std::numeric_limits<double>::epsilon())
-          cube[1] = std::numeric_limits<double>::epsilon();
-        if (std::abs(cube[3]) < std::numeric_limits<double>::epsilon())
-          cube[3] = std::numeric_limits<double>::epsilon();
-        if (std::abs(cube[4]) < std::numeric_limits<double>::epsilon())
-          cube[4] = std::numeric_limits<double>::epsilon();
+        if (cube[0] == 0.0) cube[0] = std::numeric_limits<double>::epsilon();
+        if (cube[1] == 0.0) cube[1] = std::numeric_limits<double>::epsilon();
+        if (cube[3] == 0.0) cube[3] = std::numeric_limits<double>::epsilon();
+        if (cube[4] == 0.0) cube[4] = std::numeric_limits<double>::epsilon();
 
         if (cube[0] < 0)
         {
@@ -192,7 +191,12 @@ bool MarchingCubes::test_face(schar face, double *cube)
   auto C = cube[corners[2]];
   auto D = cube[corners[3]];
 
-  if (std::abs(A * C - B * D) < std::numeric_limits<double>::epsilon())
+  // "To the tolerance" is to the rounding of the two products, and not below a fixed number: the difference is of
+  // the size of the field squared, and for a field of numbers below 1.5e-8 every face was below epsilon and on the
+  // level whatever its sign, where the test in the interior takes the sign as it is. A cube of case 13 then came
+  // out as a combination that has no tiling ("Impossible case 13?"), and left a hole.
+  if (std::abs(A * C - B * D) <=
+      4.0 * std::numeric_limits<double>::epsilon() * (std::abs(A * C) + std::abs(B * D)))
   {
     return face >= 0;
   }

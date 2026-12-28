@@ -324,6 +324,31 @@ TEST(grid_clearance, void_behind_a_window_narrower_than_the_probe_is_not_reached
   EXPECT_GT(distribution.accessibleVoidFraction, 0.5);
 }
 
+// An object used a second time, on a structure without any void, kept the time on the device of the run before:
+// it is set only where there is a void to sweep.
+TEST(grid_clearance, a_pore_size_distribution_without_void_reports_no_time_on_the_device)
+{
+  OpenCL::initialize();
+  if (!OpenCL::clContext.has_value()) GTEST_SKIP() << "no OpenCL device";
+
+  ReportCleanup cleanup;
+  PairInteractions interactions = probeOfRadiusOne();
+  Crystal framework = oneAtom();
+  ClearanceGrid grid = ClearanceGrid::compute(interactions, framework, gridSize);
+
+  GridPoreSizeDistribution distribution;
+  distribution.run(interactions, framework, "X", grid, 20.0, 10uz);
+  ASSERT_GT(distribution.numberOfVoidVoxels, 0uz);
+  EXPECT_GT(distribution.gpuSeconds, 0.0);
+
+  // the same grid with every point inside an atom
+  ClearanceGrid solid = grid;
+  std::ranges::fill(solid.clearance, -1.0f);
+  distribution.run(interactions, framework, "X", solid, 20.0, 10uz);
+  EXPECT_EQ(distribution.numberOfVoidVoxels, 0uz);
+  EXPECT_EQ(distribution.gpuSeconds, 0.0);
+}
+
 TEST(grid_clearance, touching_voxels_count_towards_void_but_cannot_connect_cavities)
 {
   ClearanceGrid grid;

@@ -53,6 +53,13 @@ TEST(random, categorical_distribution_handles_infinite_overflowing_and_nan_weigh
   EXPECT_NEAR(static_cast<double>(counts[1]) / 35000.0, 1.0 / 7.0, 0.01);
   EXPECT_NEAR(static_cast<double>(counts[2]) / 35000.0, 3.0 / 7.0, 0.015);
 
+  // exp(709) and a third of it: one over the largest is below the smallest normal number, and a build that
+  // flushes such numbers to zero had a total of zero for weights that are finite and positive
+  const std::vector<double> boltzmann{std::exp(709.0), std::exp(709.0) / 3.0};
+  counts = {};
+  for (std::size_t draw = 0; draw != 40000; ++draw) ++counts[random.categoricalDistribution(boltzmann)];
+  EXPECT_NEAR(static_cast<double>(counts[0]) / 40000.0, 0.75, 0.01);
+
   const std::vector<double> withNaN{1.0, nan};
   EXPECT_THROW(static_cast<void>(random.categoricalDistribution(withNaN)), std::invalid_argument);
 }

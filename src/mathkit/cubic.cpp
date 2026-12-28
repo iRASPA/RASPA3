@@ -76,6 +76,59 @@ int cubic(double A[4], double X[3], int* L)
     const double c = std::ldexp(A[1], -exponent3 - 2 * k);
     const double d = std::ldexp(A[0], -exponent3 - 3 * k);
 
+    // Roots more than a hundred orders of magnitude apart: on the scale of the largest one the constant term, the
+    // product of the three, is below the smallest normal number, and with it the smallest root was lost
+    // ((x + 1e120) (x + 1) (x + 1e-120) had a root of zero for -1e-120, and a small double root came out as zero
+    // and twice its value). Without the constant term the scaled cubic is y times a quadratic, whose root of the
+    // larger magnitude is the largest root of the cubic to within the rounding. That root is divided out of the
+    // cubic as it was given, from its constant term upwards, and the quadratic that is left, with the smaller
+    // roots, is solved on a scale of its own.
+    if (A[0] != 0.0 && std::abs(d) < std::numeric_limits<double>::min())
+    {
+      double outerQuadratic[4] = {c, b, a, 0.0};
+      double outer[3]{};
+      int numberOfOuter = 0;
+      cubic(outerQuadratic, outer, &numberOfOuter);
+      const double scaledLargest =
+          numberOfOuter == 2 ? (std::abs(outer[0]) > std::abs(outer[1]) ? outer[0] : outer[1]) : 0.0;
+      if (scaledLargest == 0.0)
+      {
+        // a complex pair on the scale of the coefficients: the one real root is the small one, at which the
+        // terms of the second and third degree are beyond the rounding
+        *L = 0;
+        if (A[1] != 0.0)
+        {
+          X[0] = -A[0] / A[1];
+          *L = 1;
+        }
+        return 0;
+      }
+      const double largest = std::ldexp(scaledLargest, k);
+      // (With the coefficients times a power of two that brings the constant term to the size of one, which
+      // leaves the roots as they are: the constant term over the largest root can itself be below the smallest
+      // normal number, for (x + 1e165) (x + 1e-165)^2 or for coefficients that are all small, and the double
+      // root came out as zero and twice its value again. The power brings the constant term to the size of the
+      // largest root, so that their quotient is of the size of one, and is no larger and no smaller than the
+      // other coefficients allow: taken from the constant term alone it took a small leading coefficient next
+      // to a large constant term to zero, and the two roots at -1e75 of 1e-250 (x + 1e250) (x + 1e75)^2 with
+      // it.)
+      int shift = std::ilogb(largest) - std::ilogb(A[0]);
+      shift = std::min(shift, 1000 - std::ilogb(A[3]));
+      if (A[1] != 0.0) shift = std::min(shift, 1000 - std::ilogb(A[1]));
+      shift = std::max(shift, -1000 - std::ilogb(A[3]));
+      const double constant = std::ldexp(A[0], shift);
+      double innerQuadratic[4] = {-constant / largest, 0.0, std::ldexp(A[3], shift), 0.0};
+      innerQuadratic[1] = (innerQuadratic[0] - std::ldexp(A[1], shift)) / largest;
+      double inner[3]{};
+      int numberOfInner = 0;
+      cubic(innerQuadratic, inner, &numberOfInner);
+      X[0] = largest;
+      *L = 1;
+      for (int root = 0; root < numberOfInner; ++root) X[(*L)++] = inner[root];
+      std::sort(X, X + *L);
+      return 0;
+    }
+
     // y = t - W turns it into the depressed cubic t^3 + 3 p t - 2 Q = 0
     W = b / a * THIRD;
     const double p = c / a * THIRD - W * W;
@@ -226,8 +279,17 @@ int cubic(double A[4], double X[3], int* L)
       const double sum = -h - std::copysign(std::sqrt(discriminant), h);
       const double larger = sum / a;
       const double smaller = discriminant == 0.0 ? larger : (sum != 0.0 ? c / sum : 0.0);
-      X[0] = std::ldexp(std::min(larger, smaller), k);
-      X[1] = std::ldexp(std::max(larger, smaller), k);
+      const double first = std::ldexp(larger, k);
+      double second = std::ldexp(smaller, k);
+      // (Roots more than a hundred and fifty orders of magnitude apart: on the scale of the larger one the
+      // constant term is below the smallest normal number, and the smaller root, x^2 + 1e165 x + 1 = 0 at -1e-165,
+      // came out as zero. It is their product A[0] / A[2] over the larger root, with the constant as it was given.)
+      if (A[0] != 0.0 && sum != 0.0 && std::abs(c) < std::numeric_limits<double>::min())
+      {
+        second = A[0] / std::ldexp(sum, exponent + k);
+      }
+      X[0] = std::min(first, second);
+      X[1] = std::max(first, second);
       *L = 2;
     }
     else

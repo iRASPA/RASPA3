@@ -81,15 +81,37 @@ double li2(double x)
   return r + s * y * p / q;
 }
 
+// A bound on the magnitude of the ratio of every pair of successive terms of the series from term n on,
+// |z (a + m) (b + m) / ((c + m) (m + 1))| for m >= n. Each of (a + m) / (m + 1) and (b + m) / (c + m) goes to
+// one from one side once its denominator is positive, so it stays below the larger of its present magnitude and
+// one (and likewise with a and b exchanged: the smaller of the two bounds is taken). There is none, the largest
+// double, while c + n is not positive.
+// The series was taken to have converged where one ratio was below one and one term below the rounding. With a
+// close to a negative integer the terms all but vanish there and come back: at the size of one where c + n comes
+// close to zero further on (2F1(-2 + 2^-45, 1; -5 + 2^-50; 1/2) = 0.425 stopped at 1.225, with an error estimate
+// of the rounding), or by ratios that are above one again for a large b.
+double laterRatiosBound(double a, double b, double c, double z, double n)
+{
+  if (!(c + n > 0.0)) return std::numeric_limits<double>::max();
+  const auto bounded = [](double numerator, double denominator)
+  { return std::max(std::fabs(numerator) / denominator, 1.0); };
+  return std::fabs(z) * std::min(bounded(a + n, n + 1.0) * bounded(b + n, c + n),
+                                 bounded(b + n, n + 1.0) * bounded(a + n, c + n));
+}
+
 // Note convergence restrictions: abs(x) < 1 and c not a negative integer or zero
 // the direct series sum_n (a)_n (b)_n / (c)_n x^n / n!, which converges for |x| < 1 (and for a terminating series)
 double hypergeometric(double a, double b, double c, double x)
 {
-  const int nMax = 2000;
+  // (a polynomial is summed to its end: stopped after 2000 terms, 2F1(-10000, 1; 5500; -1) was 34000 times too
+  // small)
+  const auto degree = [](double parameter)
+  { return parameter <= 0.0 && parameter == std::floor(parameter) ? -parameter : 0.0; };
+  const double terms = std::max({2000.0, degree(a) + 1.0, degree(b) + 1.0});
   double term = 1.0;
   double value = 1.0;
 
-  for (int n = 0; n < nMax; ++n)
+  for (double n = 0.0; n < terms; n += 1.0)
   {
     // a zero numerator ends the polynomial; checked first so that a = c = -m does not divide 0 by 0
     if (a + n == 0.0 || b + n == 0.0) break;
@@ -98,7 +120,11 @@ double hypergeometric(double a, double b, double c, double x)
     term *= ratio;
     if (term == 0.0) break;
     value += term;
-    if (std::fabs(ratio) < 1.0 && std::fabs(term) <= std::numeric_limits<double>::epsilon() * std::fabs(value)) break;
+    // (the rest of the series is below term * bound / (1 - bound), see 'laterRatiosBound')
+    const double bound = laterRatiosBound(a, b, c, x, n);
+    if (bound < 1.0 &&
+        std::fabs(term) * bound <= std::numeric_limits<double>::epsilon() * (1.0 - bound) * std::fabs(value))
+      break;
   }
 
   return value;
@@ -249,11 +275,13 @@ struct SeriesSum
 // the series sum_n (a)_n (b)_n / (c)_n z^n / n! for |z| < 1 (and a terminating one)
 SeriesSum powerSeries(double a, double b, double c, double z)
 {
-  const int maximumNumberOfTerms = 200000;
+  // (a polynomial is summed to its end, whatever its degree)
+  const double maximumNumberOfTerms =
+      std::max({200000.0, isNonPositiveInteger(a) ? 1.0 - a : 0.0, isNonPositiveInteger(b) ? 1.0 - b : 0.0});
   double term = 1.0;
   double value = 1.0;
   double magnitude = 1.0;
-  for (int n = 0; n < maximumNumberOfTerms; ++n)
+  for (double n = 0.0; n < maximumNumberOfTerms; n += 1.0)
   {
     // a zero numerator ends the polynomial; checked first so that a = c = -m does not divide 0 by 0
     if (a + n == 0.0 || b + n == 0.0) return {value, magnitude, true};
@@ -263,9 +291,11 @@ SeriesSum powerSeries(double a, double b, double c, double z)
     value += term;
     magnitude += std::fabs(term);
     if (!isFiniteValue(value)) return {value, magnitude, false};
-    // the ratio of successive terms tends to z: the rest of the series is about term * ratio / (1 - ratio)
-    if (std::fabs(ratio) < 1.0 &&
-        std::fabs(term) <= std::numeric_limits<double>::epsilon() * (1.0 - std::fabs(ratio)) *
+    // the ratio of successive terms tends to z: the rest of the series is below term * bound / (1 - bound), with
+    // the bound on every later ratio of 'laterRatiosBound' (the ratio of this term alone says nothing of them)
+    const double bound = laterRatiosBound(a, b, c, z, n);
+    if (bound < 1.0 &&
+        std::fabs(term) <= std::numeric_limits<double>::epsilon() * (1.0 - bound) *
                                std::max(std::fabs(value), std::numeric_limits<double>::epsilon() * magnitude))
     {
       return {value, magnitude, true};
@@ -455,7 +485,44 @@ double hypergeometric2F1(double a, double b, double c, double z)
   // series (taken first for |z| <= 1/2) divided 0 by 0, as for 2F1(-1, 2; -2; z)
   if (isNonPositiveInteger(a) || isNonPositiveInteger(b))
   {
-    return hypergeometric(a, b, c, z);
+    if (z == 0.0) return 1.0;
+    // 'p' = -m the parameter that ends the series first, 'q' the other
+    double p = a;
+    double q = b;
+    if (!isNonPositiveInteger(p) || (isNonPositiveInteger(q) && q > p)) std::swap(p, q);
+    const double m = -p;
+    // c a non-positive integer above -m: the function is not defined (the series is taken as it is, to the pole)
+    if (isNonPositiveInteger(c) && -c < m) return hypergeometric(a, b, c, z);
+
+    // The polynomial was summed as it stands, without a look at what it lost: its terms alternate for z > 0 and
+    // are far larger than their sum for a high degree (2F1(-60, 60; 60; 1/2) = 8.7e-19 came out as -4.4e-7, and
+    // 2F1(-60, 1; 1; 1) = 0 as 3.3). It is now one of the representations among which the one that lost the
+    // fewest digits is taken, as for the function that does not end.
+    if (z == 1.0)
+    {
+      // Chu-Vandermonde: 2F1(-m, q; c; 1) = (c - q)_m / (c)_m, a product without a sum
+      double value = 1.0;
+      for (double k = 0.0; k < m; k += 1.0) value *= (c - q + k) / (c + k);
+      return value;
+    }
+    Estimate best = seriesEstimate(1.0, p, q, c, z);
+    if (best.relativeError() <= 1.0e3 * std::numeric_limits<double>::epsilon()) return best.value;
+    // Pfaff: (1 - z)^m 2F1(-m, c - q; c; z / (z - 1)), a polynomial as well, of terms of one sign for z < 1
+    // where c - q and c are positive
+    best = better(best, seriesEstimate(std::pow(1.0 - z, m), p, c - q, c, z / (z - 1.0)));
+    if (best.relativeError() <= 1.0e3 * std::numeric_limits<double>::epsilon()) return best.value;
+    // Euler: (1 - z)^(c + m - q) 2F1(c + m, c - q; c; z), a series, for |z| < 1 (a polynomial too where c - q is
+    // a non-positive integer)
+    // Not for c a non-positive integer (at or below -m here). The polynomial and Pfaff's are finite sums of
+    // rational terms in c with (c)_m in the denominator, which is not zero; Euler's series is not: c + m is a
+    // non-positive integer too and ends it at -(c + m), before the pole of c, and what the terms beyond the pole
+    // add up to in the limit is left out. 2F1(-40, -45; -42; 1/2) = 2.44e-13 came out as half of that, with an
+    // error estimate of the rounding that took it over Pfaff's, which is right.
+    if (!isNonPositiveInteger(c) && (std::fabs(z) < 1.0 || (z < 1.0 && isNonPositiveInteger(c - q))))
+    {
+      best = better(best, seriesEstimate(std::pow(1.0 - z, c + m - q), c + m, c - q, c, z));
+    }
+    return best.valid ? best.value : hypergeometric(a, b, c, z);
   }
 
   const double mu = c - a - b;

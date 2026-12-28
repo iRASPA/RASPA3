@@ -18,6 +18,26 @@ TEST(marchingcubes, opposite_caps_stay_disconnected_for_both_polarities)
   }
 }
 
+// The surface of a field does not depend on the size of its numbers. The face test took a difference of products
+// below epsilon as a tie, which for values below 1.5e-8 is every face, and values within epsilon of the level were
+// made positive, the negative ones among them.
+TEST(marchingcubes, a_field_of_small_numbers_has_the_surface_of_the_field_scaled_to_one)
+{
+  constexpr std::array<double, 8> values{10, 1, 1, -1, 1, -0.5, 1, 2};
+  MarchingCubes cubes(2, 2, 2);
+  cubes.init_all();
+  for (double scale : {1.0, 1.0e-9, 1.0e-17, 1.0e-30})
+  {
+    for (double sign : {1.0, -1.0})
+    {
+      for (int p = 0; p < 8; ++p)
+        cubes.set_data(scale * sign * values[p], (p ^ (p >> 1)) & 1, (p >> 1) & 1, p >> 2);
+      cubes.run(0.0);
+      EXPECT_EQ(cubes.ntrigs(), 2uz) << scale << " " << sign;
+    }
+  }
+}
+
 TEST(marchingcubes, Test_a_second_run_does_not_append_to_the_first)
 {
   // the distance from the centre of a 12^3 grid, so isosurfaces are spheres

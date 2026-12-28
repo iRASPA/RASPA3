@@ -3923,9 +3923,17 @@ DynamicallyCorrectedTST::TransmissionResult DynamicallyCorrectedTST::analyzeTran
     OccupancyRates rates;
     const bool haveKTST = barrierProbability.has_value() && result.meanSpeed > 0.0;
     const double kTST = haveKTST ? 0.5 * result.meanSpeed * barrierProbability.value() : 0.0;
+    // The rate of a class is that of the single hop n -> n'. With trajectories of a fixed time that is the plateau
+    // of the cage count (or of its committor-smoothed form). With trajectories that end on events they are followed
+    // through 'terminationEvents' further hops after the commitment, and the cage count they end on has those in
+    // it: the hop times the correlation of the hops after it, which depends on the occupancies and does not cancel
+    // between classes. The fit of log k, the race of the Markov closure and the rates given from fixed-time runs
+    // ('OccupancyRateInputs') all ask for the hop itself: there the coordinate frozen at the commitment is taken.
+    const bool ratesOfTheCommitment = settings.trajectoryTermination == DcTSTSettings::TrajectoryTermination::Event;
     for (const TransmissionResult::OccupancyClass& item : result.classes)
     {
-      const double kappaUsed = result.smoothAvailable ? item.kappaSmooth : item.kappa;
+      const double kappaUsed =
+          ratesOfTheCommitment ? item.kappaCommitted : (result.smoothAvailable ? item.kappaSmooth : item.kappa);
       if (item.pilotWeight > 0.0 && item.tstRatio > 0.0)
       {
         result.classesReweightedKappa += item.pilotWeight * kappaUsed * item.tstRatio;
@@ -4426,7 +4434,9 @@ void DynamicallyCorrectedTST::output()
       if (barrierProbability.has_value() && kappa.classesReweightedCoverage > 0.0)
       {
         const double kTST = 0.5 * kappa.meanSpeed * barrierProbability.value();
-        const double kappaUsed = kappa.smoothAvailable ? kappa.selfSmoothPlateau : kappa.selfPlateau;
+        // (the same kappa as the rates of the classes: that of the commitment where the trajectories end on events)
+        const double kappaUsed = eventMode ? kappa.selfCommittedPlateau
+                                           : (kappa.smoothAvailable ? kappa.selfSmoothPlateau : kappa.selfPlateau);
         std::print(stream,
                    "    consistency: sum P(n,n') k(n->n') = {:.6e} [1/ps],  kappa k^TST = {:.6e} [1/ps]\n",
                    kappa.classesReweightedKappa * kTST, kappaUsed * kTST);

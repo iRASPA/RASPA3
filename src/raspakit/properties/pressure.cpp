@@ -157,9 +157,14 @@ nlohmann::json PropertyPressure::jsonAveragesStatistics(bool tensor) const
   }
   else
   {
-    status["isotropicPressure [Pa]"]["mean"] = conv * average_pressure.first.totalPressure;
-    status["isotropicPressure [Pa]"]["confidence"] = conv * average_pressure.second.totalPressure;
-    status["isotropicExcessPressure [Pa]"]["mean"] = conv * average_pressure.first.excessPressure;
+    // (the unit of the unit system: the keys said Pa for a run in reduced units as well, whose values are in
+    // epsilon / sigma^3)
+    const std::string isotropicPressure = std::format("isotropicPressure [{}]", Units::unitOfPressureString);
+    const std::string isotropicExcessPressure =
+        std::format("isotropicExcessPressure [{}]", Units::unitOfPressureString);
+    status[isotropicPressure]["mean"] = conv * average_pressure.first.totalPressure;
+    status[isotropicPressure]["confidence"] = conv * average_pressure.second.totalPressure;
+    status[isotropicExcessPressure]["mean"] = conv * average_pressure.first.excessPressure;
   }
 
   /* TODO

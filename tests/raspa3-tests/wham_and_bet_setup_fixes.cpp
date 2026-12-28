@@ -337,6 +337,13 @@ TEST(WHAM_AND_BET_SETUP_FIXES, equal_weight_point_is_found_inside_a_window_narro
   ASSERT_TRUE(locatedWide.has_value());
   EXPECT_NEAR(locatedWide.value(), transition, 1e-9);
 
+  // The point of equal weights itself is returned as it is: with an even number of scan points on a range that is
+  // symmetric about it, the first midpoint is that point, and what came back was a quarter of a scan step off it.
+  auto centred = [](double x) -> MacrostateScanPoint { return {500.0 * x, 205.0 + 390.0 * x}; };
+  const std::optional<double> locatedCentred = locateEqualWeightPoint(-1.0, 1.0, 4, centred);
+  ASSERT_TRUE(locatedCentred.has_value());
+  EXPECT_NEAR(locatedCentred.value(), 0.0, 1.0e-12);
+
   // a loading that does not rise anywhere has no transition, and neither has an empty range
   auto flat = [](double) -> MacrostateScanPoint { return {std::nullopt, 50.0}; };
   EXPECT_FALSE(locateEqualWeightPoint(-5.0, 5.0, 200, flat).has_value());

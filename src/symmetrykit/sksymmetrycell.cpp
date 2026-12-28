@@ -185,11 +185,24 @@ bool metricsSimilar(const SKSymmetryCell& metricCell, const double3x3& transform
     return false;
   }
 
+  // The angles are compared as the lengths are, by a distance: the chord 2 sin(d / 2) of the difference d of an
+  // angle, times the length of the two cell vectors that enclose it (their geometric mean, of both cells, as in
+  // spglib), against the precision, which is a length. It was sin(d) against the precision: an angle against a
+  // length, the same for a cell of 1 and of 100 Angstrom (a corner of the latter 1 Angstrom out of place passed
+  // at a precision of 0.01), and not a measure that grows with d, back at zero for angles that add up to 180
+  // degrees.
   const SKSymmetryCell transformedMetricCell = SKSymmetryCell::createFromMetricTensor(transformedMetricTensor);
-  const double3 angleDifference(std::sin(std::fabs(metricCell.alpha() - transformedMetricCell.alpha())),
-                                std::sin(std::fabs(metricCell.beta() - transformedMetricCell.beta())),
-                                std::sin(std::fabs(metricCell.gamma() - transformedMetricCell.gamma())));
-  if (std::fabs(std::max({angleDifference.x, angleDifference.y, angleDifference.z})) > symmetryPrecision)
+  const auto chord = [](double first, double second) { return 2.0 * std::sin(0.5 * std::fabs(first - second)); };
+  const auto meanLength = [](double first, double second, double third, double fourth)
+  { return 0.5 * std::sqrt((first + second) * (third + fourth)); };
+  const double3 angleDifference(
+      chord(metricCell.alpha(), transformedMetricCell.alpha()) *
+          meanLength(metricCell.b(), transformedMetricCell.b(), metricCell.c(), transformedMetricCell.c()),
+      chord(metricCell.beta(), transformedMetricCell.beta()) *
+          meanLength(metricCell.a(), transformedMetricCell.a(), metricCell.c(), transformedMetricCell.c()),
+      chord(metricCell.gamma(), transformedMetricCell.gamma()) *
+          meanLength(metricCell.a(), transformedMetricCell.a(), metricCell.b(), transformedMetricCell.b()));
+  if (std::max({angleDifference.x, angleDifference.y, angleDifference.z}) > symmetryPrecision)
   {
     return false;
   }
@@ -374,6 +387,43 @@ double3x3 SKSymmetryCell::findSmallestPrimitiveCell(
     const std::vector<std::tuple<double3, std::size_t, double>>& atoms, double3x3 unitCell,
     bool allowPartialOccupancies, double symmetryPrecision = 1e-2)
 {
+  // Two points closer than the precision are found by taking their fractional difference to the nearest integer,
+  // component by component. That is the nearest image as long as every perpendicular width of the cell is more
+  // than twice the precision (a component of the difference of two such points is their distance over that width
+  // at most, below one half). A cell sheared far enough has a width below that: a cubic 2x1x1 supercell written
+  // on a basis that long was 6 Angstrom "apart" from its own translation copy, the primitive translation was not
+  // found, and the symmetry of the lattice was lost. Such a cell is taken on its Delaunay-reduced basis, which
+  // spans the same lattice with the widths as large as they get; the cell that is returned is a cell of the
+  // lattice, and does not depend on the basis the atoms were given on.
+  {
+    const auto smallestWidth = [](const double3x3& cell)
+    {
+      const double volume = std::fabs(cell.determinant());
+      const double largestFace = std::max({double3::cross(cell[1], cell[2]).length(),
+                                           double3::cross(cell[2], cell[0]).length(),
+                                           double3::cross(cell[0], cell[1]).length()});
+      return largestFace > 0.0 ? volume / largestFace : 0.0;
+    };
+    const double width = smallestWidth(unitCell);
+    if (width > 0.0 && width < 2.0 * symmetryPrecision)
+    {
+      const std::optional<double3x3> reduced = computeDelaunayReducedCell(unitCell, symmetryPrecision);
+      // (a lattice with a vector shorter than twice the precision has no basis that is wider: left as it is)
+      if (reduced.has_value() && smallestWidth(reduced.value()) > 1.5 * width)
+      {
+        const double3x3 toReduced = reduced->inverse() * unitCell;
+        const auto onReducedBasis = [&](const std::vector<std::tuple<double3, std::size_t, double>>& given)
+        {
+          std::vector<std::tuple<double3, std::size_t, double>> moved = given;
+          for (auto& atom : moved) std::get<0>(atom) = double3::fract(toReduced * std::get<0>(atom));
+          return moved;
+        };
+        return findSmallestPrimitiveCell(onReducedBasis(reducedAtoms), onReducedBasis(atoms), reduced.value(),
+                                         allowPartialOccupancies, symmetryPrecision);
+      }
+    }
+  }
+
   std::vector<double3> translationVectors{};
 
   if (reducedAtoms.size() > 0)

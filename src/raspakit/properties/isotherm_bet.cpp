@@ -671,6 +671,11 @@ std::optional<double> locateEqualWeightPoint(double lower, double upper, std::si
   {
     const double midpoint = 0.5 * (lowerX + upperX);
     const MacrostateScanPoint point = evaluate(midpoint);
+    // The point of equal weights itself: returned as it is. The bracket was moved to it first and the middle of
+    // the new bracket returned, a quarter of the old bracket away from the point just found. With an even number
+    // of scan points on a range that is symmetric about the root, the first midpoint is the root, and what came
+    // back was a quarter of a scan step off it, which can lie outside a narrow window of two phases.
+    if (point.weightDifference.has_value() && std::abs(point.weightDifference.value()) < 1e-10) return midpoint;
     const bool liquidSide = point.weightDifference.has_value() ? point.weightDifference.value() >= 0.0
                                                                : point.meanMolecules >= middleMolecules;
     if (liquidSide)
@@ -681,7 +686,6 @@ std::optional<double> locateEqualWeightPoint(double lower, double upper, std::si
     {
       lowerX = midpoint;
     }
-    if (point.weightDifference.has_value() && std::abs(point.weightDifference.value()) < 1e-10) break;
     if (upperX - lowerX < 1e-13) break;
   }
   return 0.5 * (lowerX + upperX);

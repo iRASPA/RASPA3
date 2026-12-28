@@ -98,3 +98,37 @@ TEST(special_functions, a_zero_digamma_bracket_does_not_end_the_logarithmic_seri
   EXPECT_NEAR(hypergeometric2F1(5, 5, 10, 0.718900792132491), 15.216994861535273, 1.e-10);
   EXPECT_NEAR(hypergeometric2F1(5, 5, 10, 0.6642101769132625), 10.956004449880465, 1.e-10);
 }
+
+// With a close to a negative integer the terms of the series all but vanish there, and come back where c + n
+// comes close to zero further on: the sum was stopped at the first, 1.225, with an error estimate of the rounding.
+TEST(special_functions, hypergeometric2F1_terms_that_vanish_and_come_back)
+{
+  const double a = -2.0 + 0x1p-45;
+  const double c = -5.0 + 0x1p-50;
+  EXPECT_NEAR(hypergeometric2F1(a, 1.0, c, 0.5), 0.4249999999999724, 1.0e-9);
+  EXPECT_NEAR(hypergeometric(a, 1.0, c, 0.5), 0.4249999999999724, 1.0e-9);
+}
+
+// A polynomial (a or b a non-positive integer) was summed as it stands: alternating terms far larger than their
+// sum for a high degree, and no more than 2000 of them.
+TEST(special_functions, hypergeometric2F1_polynomials_of_a_high_degree)
+{
+  // (1/2)^60, which came out as -4.4e-7
+  EXPECT_NEAR(hypergeometric2F1(-60.0, 60.0, 60.0, 0.5) / 8.673617379884035e-19, 1.0, 1.0e-10);
+  EXPECT_NEAR(hypergeometric2F1(60.0, -60.0, 60.0, 0.5) / 8.673617379884035e-19, 1.0, 1.0e-10);
+  // (1 - z)^60 at z = 1, which came out as 3.3
+  EXPECT_EQ(hypergeometric2F1(-60.0, 1.0, 1.0, 1.0), 0.0);
+  EXPECT_NEAR(hypergeometric2F1(-40.0, 1.5, 2.5, 0.9) / 0.005877010223956318, 1.0, 1.0e-10);
+  // c a non-positive integer below a: the polynomial ends before the pole
+  EXPECT_NEAR(hypergeometric2F1(-30.0, 3.5, -45.0, 0.75) / 10.362235801022463, 1.0, 1.0e-10);
+  // of degree 10000, which was stopped after 2000 terms, at 4.09e285
+  EXPECT_NEAR(hypergeometric2F1(-10000.0, 1.0, 5500.0, -1.0) / 1.385018829759003e290, 1.0, 1.0e-10);
+  EXPECT_NEAR(hypergeometric(-10000.0, 1.0, 5500.0, -1.0) / 1.385018829759003e290, 1.0, 1.0e-10);
+  // c a non-positive integer at or below -m: Euler's transformation ends its series before the pole of c and
+  // leaves out what lies beyond it, half of the value here, with an error estimate of the rounding
+  EXPECT_NEAR(hypergeometric2F1(-40.0, -45.0, -42.0, 0.5) / 2.440107736463954e-13, 1.0, 1.0e-9);
+  EXPECT_NEAR(hypergeometric2F1(-10.0, 2.5, -12.0, 0.3) / 2.0333613594271887, 1.0, 1.0e-12);
+  // of a low degree, as before
+  EXPECT_NEAR(hypergeometric2F1(-2.0, 1.0, 1.0, 0.4), 0.36, 1.0e-15);
+  EXPECT_NEAR(hypergeometric2F1(-1.0, 2.0, -2.0, 0.5), 1.5, 1.0e-15);
+}

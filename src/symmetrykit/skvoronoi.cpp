@@ -71,6 +71,8 @@ struct Workspace
   // (distance, candidate) pairs, so that putting a shell in order of distance moves sixteen bytes per
   // candidate rather than the whole of one.
   std::vector<std::pair<double, std::uint32_t>> shellOrder;
+  // the offsets of a shell along each axis whose layer of bins holds a site
+  std::array<std::vector<int>, 3> shellOffsets;
 };
 
 Polyhedron makeInitialCube(double halfWidth)
@@ -195,13 +197,24 @@ bool cutByPlane(Polyhedron &poly, const double3 &n, double b, const PolyFace &so
   }
   std::erase_if(poly.faces, [](const PolyFace &face) { return face.vertexIndices.size() < 3; });
 
-  // The cross-section consists of the interpolated vertices plus any original vertices
-  // lying exactly on the plane.
+  // The cross-section consists of the interpolated vertices plus the original vertices lying on the plane that a
+  // face that is left still has. A vertex on the plane whose faces were all dropped above (a shallow bevel or
+  // cap, with no vertex strictly inside) is no corner of what remains: it lies inside the cross-section, or beyond
+  // it within the tolerance, and sorted by angle with the corners it made the closing face a zig-zag, of less
+  // than its area (a cube with such a bevel lost 12% of the face and 2% of its volume).
+  constexpr std::int8_t onPlaneAndKept = 2;
+  for (const PolyFace &face : poly.faces)
+  {
+    for (std::size_t index : face.vertexIndices)
+    {
+      if (index < oldVertexCount && ws.side[index] == 0) ws.side[index] = onPlaneAndKept;
+    }
+  }
   ws.loop.clear();
   for (const Workspace::EdgeCut &cut : ws.edgeCuts) ws.loop.push_back({0.0, cut.index});
   for (std::size_t i = 0; i < oldVertexCount; ++i)
   {
-    if (ws.side[i] == 0) ws.loop.push_back({0.0, i});
+    if (ws.side[i] == onPlaneAndKept) ws.loop.push_back({0.0, i});
   }
 
   if (ws.loop.size() >= 3)
@@ -309,12 +322,18 @@ SKVoronoi::SKVoronoi(const double3x3 &unitCell, const std::vector<double3> &frac
   _bins.assign(static_cast<std::size_t>(_gridSize.x) * static_cast<std::size_t>(_gridSize.y) *
                    static_cast<std::size_t>(_gridSize.z),
                {});
+  _layerOccupied[0].assign(static_cast<std::size_t>(_gridSize.x), 0);
+  _layerOccupied[1].assign(static_cast<std::size_t>(_gridSize.y), 0);
+  _layerOccupied[2].assign(static_cast<std::size_t>(_gridSize.z), 0);
   for (std::size_t i = 0; i < _positions.size(); ++i)
   {
     int bx = std::min(_gridSize.x - 1, static_cast<int>(_positions[i].x * static_cast<double>(_gridSize.x)));
     int by = std::min(_gridSize.y - 1, static_cast<int>(_positions[i].y * static_cast<double>(_gridSize.y)));
     int bz = std::min(_gridSize.z - 1, static_cast<int>(_positions[i].z * static_cast<double>(_gridSize.z)));
     _bins[static_cast<std::size_t>((bz * _gridSize.y + by) * _gridSize.x + bx)].push_back(i);
+    _layerOccupied[0][static_cast<std::size_t>(bx)] = 1;
+    _layerOccupied[1][static_cast<std::size_t>(by)] = 1;
+    _layerOccupied[2][static_cast<std::size_t>(bz)] = 1;
   }
 
   // The Voronoi cell of any site is contained in the Voronoi cell of the lattice itself,
@@ -383,14 +402,37 @@ SKVoronoiCell SKVoronoi::computeCell(std::size_t siteIndex) const
     if (k > 0 && lowerBound * lowerBound > searchRadiusSquared) break;
 
     shellCandidates.clear();
-    for (int ox = -k; ox <= k; ++ox)
+    // The bins of the shell, in the order of their offsets (x, then y, then z): those on the surface of the
+    // cube of half-width k, and of those the ones in a layer of bins that holds a site along every axis. Every
+    // bin of the whole cube was gone through for each shell, the surface picked out of it by its offsets: k^3
+    // bins a shell where k^2 are on it, and in a cell far longer than it is wide, a slab with a vacuum, where
+    // the walk goes on for hundreds of shells of bins without a site, that took minutes for one cell.
+    const std::array<int, 3> siteBins{siteBin.x, siteBin.y, siteBin.z};
+    const std::array<int, 3> extents{_gridSize.x, _gridSize.y, _gridSize.z};
+    for (std::size_t axis = 0; axis < 3; ++axis)
     {
-      for (int oy = -k; oy <= k; ++oy)
+      ws.shellOffsets[axis].clear();
+      for (int offset = -k; offset <= k; ++offset)
       {
-        for (int oz = -k; oz <= k; ++oz)
-        {
-          if (std::max({std::abs(ox), std::abs(oy), std::abs(oz)}) != k) continue;
-
+        const int layer = binAndImage(siteBins[axis] + offset, extents[axis]).first;
+        if (_layerOccupied[axis][static_cast<std::size_t>(layer)]) ws.shellOffsets[axis].push_back(offset);
+      }
+    }
+    // the offsets at the two faces of the shell along an axis, which are all a bin off the other faces has
+    const auto endsOf = [&](std::size_t axis)
+    {
+      const std::vector<int> &offsets = ws.shellOffsets[axis];
+      std::span<const int> all(offsets);
+      if (all.empty()) return std::pair{all, all};
+      const std::size_t atLow = (all.front() == -k) ? 1uz : 0uz;
+      const std::size_t atHigh = (k > 0 && all.back() == k) ? 1uz : 0uz;
+      return std::pair{all.first(atLow), all.last(atHigh)};
+    };
+    const auto [lowY, highY] = endsOf(1);
+    const auto [lowZ, highZ] = endsOf(2);
+    const bool facesOfZ = !lowZ.empty() || !highZ.empty();
+    const auto visitBin = [&](int ox, int oy, int oz)
+    {
           auto [bx, lx] = binAndImage(siteBin.x + ox, _gridSize.x);
           auto [by, ly] = binAndImage(siteBin.y + oy, _gridSize.y);
           auto [bz, lz] = binAndImage(siteBin.z + oz, _gridSize.z);
@@ -411,7 +453,30 @@ SKVoronoiCell SKVoronoi::computeCell(std::size_t siteIndex) const
             }
             shellCandidates.push_back({rsq, delta, j, int3(lx, ly, lz)});
           }
-        }
+    };
+    const auto visitRow = [&](int ox, int oy, bool onShell)
+    {
+      if (onShell)
+      {
+        for (int oz : ws.shellOffsets[2]) visitBin(ox, oy, oz);
+      }
+      else
+      {
+        for (int oz : lowZ) visitBin(ox, oy, oz);
+        for (int oz : highZ) visitBin(ox, oy, oz);
+      }
+    };
+    for (int ox : ws.shellOffsets[0])
+    {
+      const bool onShellX = std::abs(ox) == k;
+      if (onShellX || facesOfZ)
+      {
+        for (int oy : ws.shellOffsets[1]) visitRow(ox, oy, onShellX || std::abs(oy) == k);
+      }
+      else
+      {
+        for (int oy : lowY) visitRow(ox, oy, true);
+        for (int oy : highY) visitRow(ox, oy, true);
       }
     }
     // Nearest first, both so that the loop below can stop at the first candidate out of range and so

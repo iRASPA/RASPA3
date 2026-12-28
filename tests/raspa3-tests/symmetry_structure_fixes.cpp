@@ -677,6 +677,69 @@ TEST(SYMMETRY_STRUCTURE_FIXES, lattice_symmetry_counts_follow_the_metric)
   EXPECT_EQ(SKSymmetryCell::findLatticeSymmetry(triclinic, 1e-2).rotations().size(), 2uz);
 }
 
+// The angles of two cells were compared by the sine of their difference against the precision, a length: the same
+// for a cell of half an Angstrom and of a hundred, and back at zero for angles that add up to 180 degrees.
+TEST(SYMMETRY_STRUCTURE_FIXES, cell_angles_are_compared_as_distances)
+{
+  // a monoclinic cell of 100 x 110 x 120 whose beta is 0.0042 rad off 90 degrees, a corner half an Angstrom out
+  // of place: it passed as orthorhombic (8 operations) at a precision of 0.01
+  const double3x3 large(double3(100.0, 0.0, 0.0), double3(0.0, 110.0, 0.0), double3(0.5, 0.0, 120.0));
+  EXPECT_EQ(SKSymmetryCell::findLatticeSymmetry(large, 1e-2).rotations().size(), 4uz);
+
+  // a cube of half an Angstrom with a corner 0.004 out of place, within the precision: it was not cubic
+  const double3x3 small(double3(0.5, 0.0, 0.0), double3(0.0, 0.5, 0.0), double3(0.004, 0.0, 0.5));
+  EXPECT_EQ(SKSymmetryCell::findLatticeSymmetry(small, 1e-2).rotations().size(), 48uz);
+
+  // gamma of 0.2 and of 179.8 degrees, a difference whose sine is 0.007
+  const auto metric = [](double gammaDegrees)
+  {
+    const double gamma = gammaDegrees * std::numbers::pi / 180.0;
+    const double3x3 cell(double3(1.0, 0.0, 0.0), double3(std::cos(gamma), std::sin(gamma), 0.0),
+                         double3(0.0, 0.0, 1.0));
+    return cell.transpose() * cell;
+  };
+  EXPECT_FALSE(SKSymmetryCell::checkMetricSimilarity(metric(179.8), metric(0.2), 1e-2));
+  EXPECT_TRUE(SKSymmetryCell::checkMetricSimilarity(metric(60.0005), metric(60.0), 1e-2));
+}
+
+// The translations of the lattice are looked for with fractional differences taken to the nearest integer, which
+// is the nearest image only in a cell that is wider than twice the precision: a cell sheared beyond that is taken
+// on its reduced basis.
+TEST(SYMMETRY_STRUCTURE_FIXES, a_strongly_sheared_cell_keeps_the_symmetry_of_its_lattice)
+{
+  using Atom = std::tuple<double3, std::size_t, double>;
+  // a simple cubic lattice of 3 Angstrom as a 2 x 1 x 1 supercell, the second atom 0.002 off in x and y
+  const std::array<double3, 2> cartesian{double3(0.0, 0.0, 0.0), double3(3.002, 0.002, 0.0)};
+  const auto find = [&](const double3x3& cell)
+  {
+    const double3x3 inverse = cell.inverse();
+    std::vector<Atom> atoms;
+    for (const double3& position : cartesian) atoms.push_back(Atom{double3::fract(inverse * position), 1, 1.0});
+    return SKSpaceGroup::findSpaceGroup(cell, atoms, false, 1e-2);
+  };
+  const double3x3 plain(double3(6.0, 0.0, 0.0), double3(0.0, 3.0, 0.0), double3(0.0, 0.0, 3.0));
+  // the same lattice on a basis with b + 400 a for b: the planes of b and c are 0.0075 Angstrom apart
+  const double3x3 sheared(double3(6.0, 0.0, 0.0), double3(2400.0, 3.0, 0.0), double3(0.0, 0.0, 3.0));
+
+  const std::optional<SKSpaceGroup::FoundSpaceGroupInfo> foundPlain = find(plain);
+  const std::optional<SKSpaceGroup::FoundSpaceGroupInfo> foundSheared = find(sheared);
+  ASSERT_TRUE(foundPlain.has_value());
+  ASSERT_TRUE(foundSheared.has_value());
+  // P m -3 m
+  EXPECT_EQ(foundPlain->HallNumber, 517uz);
+  EXPECT_EQ(foundSheared->HallNumber, 517uz);
+
+  const std::optional<SKPointGroup> pointGroup = SKSpaceGroup::findPointGroup(sheared, [&]
+  {
+    const double3x3 inverse = sheared.inverse();
+    std::vector<Atom> atoms;
+    for (const double3& position : cartesian) atoms.push_back(Atom{double3::fract(inverse * position), 1, 1.0});
+    return atoms;
+  }(), false, 1e-2);
+  ASSERT_TRUE(pointGroup.has_value());
+  EXPECT_EQ(pointGroup->number(), 32uz);
+}
+
 TEST(SYMMETRY_STRUCTURE_FIXES, smallest_primitive_cell_of_left_handed_and_small_cells)
 {
   // a 2 x 1 x 1 supercell of a simple cubic lattice: two atoms, the primitive cell has half the volume
