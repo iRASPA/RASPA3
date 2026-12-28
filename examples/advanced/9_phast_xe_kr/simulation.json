@@ -1,0 +1,41 @@
+{
+  "SimulationType": "MonteCarlo",
+  "NumberOfInitializationCycles": 100,
+  "NumberOfProductionCycles": 500,
+  "PrintEvery": 100,
+  "RandomSeed": 24081,
+  "ForceField": "../../../data/forcefields/PHAST-XeKr",
+  "Systems": [
+    {
+      "Type": "Framework",
+      "Name": "Cu-BTC",
+      "FileName": "../../basic/11_mc_adsorption_of_co2_in_cu_btc/Cu-BTC.cif",
+      "NumberOfUnitCells": [1, 1, 1],
+      "UseChargesFrom": "PseudoAtoms",
+      "ChargeMethod": "Ewald",
+      "PHASTMutualPolarization": true,
+      "ExternalTemperature": 298.15,
+      "ExternalPressure": 100000.0
+    }
+  ],
+  "Components": [
+    {
+      "Name": "Xe",
+      "FileName": "../../../data/molecules/phast/Xe.json",
+      "MolFraction": 0.2,
+      "FugacityCoefficient": 1.0,
+      "TranslationProbability": 0.5,
+      "SwapConventionalProbability": 1.0,
+      "CreateNumberOfMolecules": 0
+    },
+    {
+      "Name": "Kr",
+      "FileName": "../../../data/molecules/phast/Kr.json",
+      "MolFraction": 0.8,
+      "FugacityCoefficient": 1.0,
+      "TranslationProbability": 0.5,
+      "SwapConventionalProbability": 1.0,
+      "CreateNumberOfMolecules": 0
+    }
+  ]
+}

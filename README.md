@@ -70,6 +70,9 @@ cmake --build build-mbx-app --target raspa3 --parallel 4
 
 ## Examples
 
+For **Xe/Kr adsorption in HKUST-1**, see the [PHAST GCMC example](examples/advanced/9_phast_xe_kr/README.md).
+It uses the native CPU force field, with optional mutual induction, in either a classical or an MBX-enabled build.
+
 Enable MBX in `simulation.json` by setting `"UseMBX": true` and `"MBXSettingsFile": "mbx.json"` under `Systems[]`:
 
 ```bash

@@ -83,6 +83,7 @@ add_executable(unit_tests_raspakit
   polarization_phonon.cpp
   rotation_matrix.cpp
   vdw_potentials.cpp
+  phast.cpp
   vdw_switching.cpp
   cmap.cpp
   cff_cross_mixing.cpp

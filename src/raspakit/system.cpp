@@ -86,6 +86,7 @@ import interactions_external_field;
 import interactions_external_field_grid;
 import interactions_polarization_derivatives;
 import potential_pair_coulomb;
+import interactions_phast;
 import equation_of_states;
 import thermostat;
 import thermobarostat;
@@ -2013,8 +2014,12 @@ RunningEnergy System::computeClassicalEnergies(bool* overlap)
     Interactions::computeExternalFieldEnergy(hasExternalField, forceField, simulationBox, moleculeAtomPositions,
                                              externalFieldEnergy, externalFieldInterpolationGrid, overlap);
 
-    return frameworkMoleculeEnergy + intermolecularEnergy + tailEnergy + ewaldEnergy + runningIntraEnergy +
-           externalFieldEnergy;
+    RunningEnergy total = frameworkMoleculeEnergy + intermolecularEnergy + tailEnergy + ewaldEnergy +
+                          runningIntraEnergy + externalFieldEnergy;
+    if (forceField.phastMutualPolarization)
+      total.polarization = Interactions::phastInduction(forceField, simulationBox, frameworkAtomPositions,
+                                                       moleculeAtomPositions);
+    return total;
   }
 }
 
@@ -2545,6 +2550,12 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressureImpl(bool sym
       pressureInfo.second.mm[i / 3][i % 3] += pol.cellGradient[i];
   }
 
+  if (forceField.phastMutualPolarization)
+  {
+    const double energy = Interactions::phastInduction(forceField, simulationBox, spanOfFrameworkAtoms(),
+                                                        spanOfMoleculeAtoms(), &pressureInfo.second);
+    pressureInfo.first.polarizationEnergy = EnergyDuDlambda(energy, 0.0);
+  }
   if (usesMBX()) addMBXMolecularPressure(pressureInfo, pressureDynamics, separateMBXVirial);
   pressureInfo.first.sumTotal();
 

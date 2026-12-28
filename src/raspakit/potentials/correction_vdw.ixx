@@ -167,6 +167,7 @@ inline double potentialCorrectionVDW(const VDWParameters &parameters, double cut
       return exponentialTailTerm(A, b, std::exp(-br) * (2.0 + br * (2.0 + br))) - C4 / rc - C6 / (3.0 * rc3) -
              C8 / (5.0 * rc5) - C10 / (7.0 * rc7);
     }
+    case VDWParameters::Type::PHAST:
     case VDWParameters::Type::PellenqNicholson:
     {
       double A = parameters.parameters.x;

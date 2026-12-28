@@ -260,7 +260,7 @@ TEST(forcefield_options, angular_morse_switch_round_trip_preserves_legacy_layout
     EXPECT_EQ(restored.useEwaldGuestPolarization, ff.useEwaldGuestPolarization);
   };
   // the plain upstream version 1 whenever nothing fork-specific is stored, the fork tag otherwise
-  const std::uint64_t tagged = ForceField::forkArchiveTag | ForceField::forkArchiveLayout;
+  const std::uint64_t tagged = ForceField::forkArchiveTag | 1u;  // (layout 2 only with PHAST settings)
   roundTrip(parse("").value(), 1);
   roundTrip(angularForceField(""), tagged);
   roundTrip(angularForceField(", -0.06, -0.7, 0.08"), tagged);

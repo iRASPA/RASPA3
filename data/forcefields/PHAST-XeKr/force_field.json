@@ -1,0 +1,26 @@
+{
+  "TruncationMethod": "truncated",
+  "TailCorrections": false,
+  "CutOffVDW": 12.0,
+  "CutOffCoulomb": 12.0,
+  "PseudoAtoms": [
+    {"name": "Cu1", "framework": true, "element": "Cu", "mass": 63.5463, "charge": 1.08076, "polarizability": 0.29252, "source": "MPMC bab2c062 / 03_phahst_h2_hkust-1"},
+    {"name": "O1", "framework": true, "element": "O", "mass": 15.999, "charge": -0.72538, "polarizability": 1.68064, "source": "MPMC bab2c062 / 03_phahst_h2_hkust-1"},
+    {"name": "C1", "framework": true, "element": "C", "mass": 12.011, "charge": 0.93474, "polarizability": 0.71317, "source": "MPMC bab2c062 / 03_phahst_h2_hkust-1"},
+    {"name": "C2", "framework": true, "element": "C", "mass": 12.011, "charge": -0.21244, "polarizability": 0.71317, "source": "MPMC bab2c062 / 03_phahst_h2_hkust-1"},
+    {"name": "C3", "framework": true, "element": "C", "mass": 12.011, "charge": 0.00951, "polarizability": 0.71317, "source": "MPMC bab2c062 / 03_phahst_h2_hkust-1"},
+    {"name": "H1", "framework": true, "element": "H", "mass": 1.0079, "charge": 0.17857, "polarizability": 0.02117, "source": "MPMC bab2c062 / 03_phahst_h2_hkust-1"},
+    {"name": "Xe", "framework": false, "element": "Xe", "mass": 131.293, "charge": 0, "polarizability": 4.026, "source": "Hogan and Space, DOI 10.1021/acs.jctc.0c00837"},
+    {"name": "Kr", "framework": false, "element": "Kr", "mass": 83.798, "charge": 0, "polarizability": 2.497, "source": "Hogan and Space, DOI 10.1021/acs.jctc.0c00837"}
+  ],
+  "SelfInteractions": [
+    {"name": "Cu1", "type": "PHAST", "parameters": [8.82345, 2.73851, 6.96956, 262.82938, 13951.4974]},
+    {"name": "O1", "type": "PHAST", "parameters": [3.89544, 3.23867, 27.70093, 709.36452, 19820.89339]},
+    {"name": "C1", "type": "PHAST", "parameters": [4.00147, 3.35929, 11.88969, 547.51694, 27317.97855]},
+    {"name": "C2", "type": "PHAST", "parameters": [4.00147, 3.35929, 11.88969, 547.51694, 27317.97855]},
+    {"name": "C3", "type": "PHAST", "parameters": [4.00147, 3.35929, 11.88969, 547.51694, 27317.97855]},
+    {"name": "H1", "type": "PHAST", "parameters": [3.63874, 1.87446, 0.16278, 5.03239, 202.99322]},
+    {"name": "Xe", "type": "PHAST", "parameters": [3.24691, 4.47518, 288.4, 11390, 551047]},
+    {"name": "Kr", "type": "PHAST", "parameters": [3.52894, 4.03477, 130.1, 3981, 149225]}
+  ]
+}

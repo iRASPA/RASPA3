@@ -1,0 +1,27 @@
+{
+  "TruncationMethod": "truncated",
+  "TailCorrections": false,
+  "CutOffVDW": 12.0,
+  "CutOffCoulomb": 12.0,
+  "MixingRule": "Lorentz-Berthelot",
+  "PseudoAtoms": [
+    {"name": "Cu1", "framework": true, "element": "Cu", "mass": 63.5463, "charge": 1.08076, "polarizability": 0, "source": "MPMC bab2c062 / 03_phahst_h2_hkust-1"},
+    {"name": "O1", "framework": true, "element": "O", "mass": 15.999, "charge": -0.72538, "polarizability": 0, "source": "MPMC bab2c062 / 03_phahst_h2_hkust-1"},
+    {"name": "C1", "framework": true, "element": "C", "mass": 12.011, "charge": 0.93474, "polarizability": 0, "source": "MPMC bab2c062 / 03_phahst_h2_hkust-1"},
+    {"name": "C2", "framework": true, "element": "C", "mass": 12.011, "charge": -0.21244, "polarizability": 0, "source": "MPMC bab2c062 / 03_phahst_h2_hkust-1"},
+    {"name": "C3", "framework": true, "element": "C", "mass": 12.011, "charge": 0.00951, "polarizability": 0, "source": "MPMC bab2c062 / 03_phahst_h2_hkust-1"},
+    {"name": "H1", "framework": true, "element": "H", "mass": 1.0079, "charge": 0.17857, "polarizability": 0, "source": "MPMC bab2c062 / 03_phahst_h2_hkust-1"},
+    {"name": "Xe", "framework": false, "element": "Xe", "mass": 131.293, "charge": 0, "polarizability": 4.0232578, "source": "MPMC bab2c062 / xe_hogan"},
+    {"name": "Kr", "framework": false, "element": "Kr", "mass": 83.798, "charge": 0, "polarizability": 2.5004096, "source": "MPMC bab2c062 / kr_hogan"}
+  ],
+  "SelfInteractions": [
+    {"name": "Cu1", "type": "Lennard-Jones", "parameters": [2.5161, 3.11369], "source": "UFF"},
+    {"name": "O1", "type": "Lennard-Jones", "parameters": [48.1581, 3.03315], "source": "DREIDING"},
+    {"name": "C1", "type": "Lennard-Jones", "parameters": [47.8562, 3.47299], "source": "DREIDING"},
+    {"name": "C2", "type": "Lennard-Jones", "parameters": [47.8562, 3.47299], "source": "DREIDING"},
+    {"name": "C3", "type": "Lennard-Jones", "parameters": [47.8562, 3.47299], "source": "DREIDING"},
+    {"name": "H1", "type": "Lennard-Jones", "parameters": [7.64893, 2.84642], "source": "DREIDING"},
+    {"name": "Xe", "type": "Lennard-Jones", "parameters": [237.985247, 3.956802]},
+    {"name": "Kr", "type": "Lennard-Jones", "parameters": [183.795833, 3.601271]}
+  ]
+}

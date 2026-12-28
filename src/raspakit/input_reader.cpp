@@ -2782,6 +2782,14 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         }
         forceFields[systemId]->computePolarization = value["ComputePolarization"].get<bool>();
       }
+      if (value.contains("PHASTMutualPolarization"))
+      {
+        if (!forceFields[systemId] || !value["PHASTMutualPolarization"].is_boolean())
+          throw std::runtime_error("[Input reader]: PHASTMutualPolarization requires a force field and a boolean");
+        forceFields[systemId]->phastMutualPolarization = value["PHASTMutualPolarization"].get<bool>();
+        if (forceFields[systemId]->phastMutualPolarization && forceFields[systemId]->computePolarization)
+          throw std::runtime_error("[Input reader]: PHASTMutualPolarization and ComputePolarization are exclusive");
+      }
 
       if (value.contains("OmitInterPolarization"))
       {
@@ -8590,6 +8598,36 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   for (std::size_t i = 0; i < systems.size(); ++i)
   {
     const auto& system = systems[i];
+    if (system.forceField.phastMutualPolarization)
+    {
+      if (systems.size() != 1 ||
+          (simulationType != SimulationType::MonteCarlo && simulationType != SimulationType::EnergyEvaluation) ||
+          system.usesMBX() || !system.framework || system.framework->hasMobileAtoms() || system.hasExternalField ||
+          system.propertyRadialDistributionFunction || !system.crossLinks.empty() || !system.polymerLinks.empty() ||
+          !system.reactions.list.empty())
+        throw std::runtime_error("[Input reader]: PHASTMutualPolarization requires one rigid framework in MonteCarlo "
+                                 "or EnergyEvaluation without MBX, force-based RDF, external fields or reactions");
+      for (const auto& atom : system.spanOfFrameworkAtoms())
+        if (!(system.forceField.pseudoAtoms[atom.type].polarizability > 0.0))
+          throw std::runtime_error("[Input reader]: PHASTMutualPolarization needs positive framework polarizabilities");
+      for (const Component& c : system.components)
+      {
+        if (c.atoms.size() != 1 || c.atoms[0].charge != 0.0 ||
+            !(system.forceField.pseudoAtoms[c.atoms[0].type].polarizability > 0.0))
+          throw std::runtime_error("[Input reader]: PHASTMutualPolarization requires neutral polarizable atoms");
+        if (simulationType == SimulationType::EnergyEvaluation) continue;
+        for (std::size_t j = 0; j < Move::moveNames.size(); ++j)
+        {
+          const auto move = static_cast<Move::Types>(j);
+          if (move != Move::Types::Translation && move != Move::Types::Swap &&
+              (c.mc_moves_probabilities.getProbability(move) > 0.0 ||
+               system.mc_moves_probabilities.getProbability(move) > 0.0))
+            throw std::runtime_error(std::format("[Input reader]: PHASTMutualPolarization does not support '{}'. "
+                                                 "Use TranslationProbability and SwapConventionalProbability",
+                                                 Move::moveNames[j]));
+        }
+      }
+    }
     if (!system.forceField.orientationRows.empty() &&
         (!system.usesMBX() ||
          (simulationType != SimulationType::MonteCarlo && simulationType != SimulationType::EnergyEvaluation)))
@@ -8809,6 +8847,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
       "PolarizationDamping",
       "PolarizationTolerance",
       "PolarizationMaximumIterations",
+      "PHASTMutualPolarization",
       "ChargeMethod",
       "ModifiedShiftedForceBeta",
       "VolumeMoveProbability",

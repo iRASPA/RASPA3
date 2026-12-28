@@ -1134,6 +1134,14 @@ void ForceField::mixTable(std::vector<VDWParameters>& table) const
         table[j * numberOfPseudoAtoms + i] = none;
         continue;
       }
+      if (selfI.type == VDWParameters::Type::PHAST && selfJ.type == VDWParameters::Type::PHAST)
+      {
+        // Smith repulsion and geometric dispersion are intrinsic to PHAST, independent of the LJ rule.
+        const VDWParameters mixed = VDWParameters::mixPHAST(selfI, selfJ);
+        table[i * numberOfPseudoAtoms + j] = mixed;
+        table[j * numberOfPseudoAtoms + i] = mixed;
+        continue;
+      }
       if (selfI.type != selfJ.type || !isEpsilonSigmaForm(selfI.type)) continue;
 
       const double epsI = selfI.parameters.x;
@@ -1573,6 +1581,11 @@ std::string ForceField::printForceFieldStatus() const
     default:
       std::unreachable();
   }
+  if (std::ranges::any_of(data, [](const VDWParameters& p) { return p.type == VDWParameters::Type::PHAST; }))
+    std::print(stream, "PHAST pairs use Smith repulsion and geometric C6, C8, C10 mixing. "
+                       "Stored coefficients are A [K], beta [1/A], C6, C8, C10 [K A^n].\n");
+  if (phastMutualPolarization)
+    std::print(stream, "PHAST mutual induction: exponential Thole (2.1304 / A), Wolf field (0.13 / A)\n");
   std::print(stream, "Truncation method: {}\n", truncationMethodName(truncationMethod));
   if (truncationMethod == TruncationMethod::Switched || truncationMethod == TruncationMethod::ForceSwitched)
   {
@@ -1715,6 +1728,19 @@ nlohmann::json ForceField::jsonForceFieldStatus() const
           interactions[count]["shift [K]"] = data[i * numberOfPseudoAtoms + j].shift * Units::EnergyToKelvin;
           interactions[count]["tailCorrections"] = tailCorrections[i * numberOfPseudoAtoms + j];
           break;
+        case VDWParameters::Type::PHAST:
+        {
+          const auto& p = data[i * numberOfPseudoAtoms + j];
+          interactions[count] = {{"typeA", pseudoAtoms[i].name}, {"typeB", pseudoAtoms[j].name},
+                                 {"potential", "PHAST"}, {"beta [1/A]", p.parameters.y}, {"rho [A]", p.parameters2.y},
+                                 {"A [K]", p.parameters.x * Units::EnergyToKelvin},
+                                 {"C6 [K A^6]", p.parameters.z * Units::EnergyToKelvin},
+                                 {"C8 [K A^8]", p.parameters.w * Units::EnergyToKelvin},
+                                 {"C10 [K A^10]", p.parameters2.x * Units::EnergyToKelvin},
+                                 {"shift [K]", p.shift * Units::EnergyToKelvin},
+                                 {"tailCorrections", bool(tailCorrections[i * numberOfPseudoAtoms + j])}};
+          break;
+        }
         case VDWParameters::Type::Morse:
           interactions[count]["typeA"] = pseudoAtoms[i].name;
           interactions[count]["typeB"] = pseudoAtoms[j].name;
@@ -1771,6 +1797,8 @@ nlohmann::json ForceField::jsonForceFieldStatus() const
     status["polarizationDamping"] = dampPermanentField() ? "TholeFull" : thole ? "Thole" : "None";
     if (thole) status["tholeDamping"] = p.thole;
   }
+  if (phastMutualPolarization)
+    status["PHASTMutualPolarization"] = true;
   if (automaticEwald)
   {
     status["Ewald"]["precision"] = EwaldPrecision;
@@ -2038,11 +2066,16 @@ std::string_view ForceField::chargeMethodName(ChargeMethod method)
 
 Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const ForceField& f)
 {
-  // Without orientation rows or the guest-field flag the file is the plain upstream version 1, which every reader
-  // understands. Anything else is written under the fork tag: a plain number here would collide with the upstream
-  // numbering (upstream version 2 has the guest-field flag but no rows).
-  const bool forkLayout = !f.orientationRows.empty() || f.useEwaldGuestPolarization;
-  archive << (forkLayout ? (ForceField::forkArchiveTag | ForceField::forkArchiveLayout) : std::uint64_t{1});
+  // Without orientation rows, the guest-field flag or PHAST the file is the plain upstream version 1, which every
+  // reader understands. Anything else is written under the fork tag: a plain number here would collide with the
+  // upstream numbering (upstream version 2 has the guest-field flag but no rows). Layout 2 adds the PHAST settings,
+  // so that an older reader refuses an unknown pair type instead of reading it as no interaction.
+  const bool phastLayout =
+      f.phastMutualPolarization ||
+      std::ranges::any_of(f.data, [](const VDWParameters& p) { return p.type == VDWParameters::Type::PHAST; }) ||
+      std::ranges::any_of(f.data14, [](const VDWParameters& p) { return p.type == VDWParameters::Type::PHAST; });
+  const bool forkLayout = phastLayout || !f.orientationRows.empty() || f.useEwaldGuestPolarization;
+  archive << (forkLayout ? (ForceField::forkArchiveTag | (phastLayout ? 2u : 1u)) : std::uint64_t{1});
 
   archive << f.data;
   archive << f.data14;
@@ -2100,6 +2133,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const ForceF
       archive << row.switchOn;
     }
   }
+  if (phastLayout) archive << f.phastMutualPolarization;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -2125,18 +2159,21 @@ Archive<std::ifstream>& ForceField::readArchive(Archive<std::ifstream>& archive,
   //   plain 3, 4         (fork) rows with 13 parameters; 4 adds the switch radius
   //   plain 5            (fork) guest-field flag, rows with 13 parameters and the switch radius
   //   tag | 1            (fork) as plain 5
+  //   plain 6, tag | 2   (fork) as plain 5, then the PHAST settings
   bool guestFlag{false};
   bool rows{false};
   std::size_t rowParameters{13};
   bool switchRadius{false};
+  bool phastFields{false};
   bool ambiguousPlainTwo{false};
   if ((versionNumber & ForceField::forkArchiveTagMask) == ForceField::forkArchiveTag)
   {
     const std::uint64_t layout = versionNumber & ~ForceField::forkArchiveTagMask;
-    if (layout != 1)
-      throw std::runtime_error(std::format("Invalid fork layout {} reading 'ForceField' (this build reads layout 1)\n",
-                                           layout));
+    if (layout < 1 || layout > ForceField::forkArchiveLayout)
+      throw std::runtime_error(std::format("Invalid fork layout {} reading 'ForceField' (this build reads 1..{})\n",
+                                           layout, ForceField::forkArchiveLayout));
     guestFlag = rows = switchRadius = true;
+    phastFields = layout >= 2;
   }
   else if (versionNumber == 0 || versionNumber > f.versionNumber)
   {
@@ -2153,6 +2190,7 @@ Archive<std::ifstream>& ForceField::readArchive(Archive<std::ifstream>& archive,
     rows = true;
     switchRadius = versionNumber >= 4;
     guestFlag = versionNumber >= 5;
+    phastFields = versionNumber >= 6;
   }
 
   archive >> f.data;
@@ -2259,6 +2297,8 @@ Archive<std::ifstream>& ForceField::readArchive(Archive<std::ifstream>& archive,
         throw std::runtime_error("Invalid angular Morse shift in restart");
     }
   }
+  f.phastMutualPolarization = false;
+  if (phastFields) archive >> f.phastMutualPolarization;
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;
@@ -2311,6 +2351,7 @@ bool ForceField::operator==(const ForceField& other) const
       // what else changes the energy: the polarization terms, the omitted interactions and the external field
       computePolarization != other.computePolarization || omitInterPolarization != other.omitInterPolarization ||
       useEwaldGuestPolarization != other.useEwaldGuestPolarization ||
+      phastMutualPolarization != other.phastMutualPolarization ||
       omitInterInteractions != other.omitInterInteractions ||
       potentialEnergySurfaceType != other.potentialEnergySurfaceType ||
       potentialEnergySurfaceOrigin != other.potentialEnergySurfaceOrigin ||

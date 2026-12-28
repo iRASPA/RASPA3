@@ -32,6 +32,7 @@ import averages;
 import interactions_framework_molecule;
 import interactions_external_field;
 import mc_moves_electrostatics;
+import interactions_phast;
 import mc_moves_move_types;
 import mc_moves_cputime;
 
@@ -122,7 +123,18 @@ std::optional<RunningEnergy> MC_Moves::translationMove(RandomNumber &random, Sys
 
   const auto guest = fields.displacement(move, selectedComponent, selectedMolecule);
   if (!guest) return std::nullopt;
-  RunningEnergy energyDifference = *externalFieldMolecule + *frameworkMolecule + *guest;
+
+  RunningEnergy polarizationDifference;
+  if (system.forceField.phastMutualPolarization)
+  {
+    auto delta = Interactions::phastInductionDifference(
+        system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), system.spanOfMoleculeAtoms(),
+        trialMolecule.second, molecule_atoms, system.runningEnergies.polarization);
+    if (!delta) return std::nullopt;
+    polarizationDifference.polarization = *delta;
+  }
+
+  RunningEnergy energyDifference = *externalFieldMolecule + *frameworkMolecule + *guest + polarizationDifference;
   if (mbxTrial.singleTest)
     energyDifference =
         mbxTrial.singleDifference(selectedMolecule, trialMolecule.second, *externalFieldMolecule + *frameworkMolecule);

@@ -26,6 +26,7 @@ import interactions_framework_molecule;
 import interactions_intermolecular;
 import interactions_external_field;
 import mc_moves_electrostatics;
+import interactions_phast;
 import mc_moves_move_types;
 import mc_moves_cputime;
 import mc_moves_acceptance;
@@ -99,8 +100,18 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
                            system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), {}, molecule);
               });
 
+    RunningEnergy polarizationDifference;
+    if (system.forceField.phastMutualPolarization)
+    {
+      auto delta = Interactions::phastInductionDifference(
+          system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), system.spanOfMoleculeAtoms(),
+          {}, molecule, system.runningEnergies.polarization);
+      if (!delta) return {std::nullopt, double3(0.0, 1.0, 0.0)};
+      polarizationDifference.polarization = *delta;
+    }
+
     RunningEnergy energyDifference = *externalFieldMolecule + *frameworkMolecule + *interMolecule + correction +
-                                     tailEnergyDifference;
+                                     tailEnergyDifference + polarizationDifference;
     if (mbxTrial.singleTest)
       energyDifference = mbxTrial.singleDifference(selectedMolecule, {}, *externalFieldMolecule + *frameworkMolecule);
 

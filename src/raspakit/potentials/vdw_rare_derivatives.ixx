@@ -342,6 +342,7 @@ export [[clang::noinline]] [[clang::preserve_most]] inline RareVDWDerivatives ev
              p.parameters.w * power(r, -6.0) - p.parameters2.x * power(r, -8.0) -
              p.parameters2.y * power(r, -10.0) - p.shift;
       break;
+    case VDWParameters::Type::PHAST:
     case VDWParameters::Type::PellenqNicholson:
     {
       RadialJet br = p.parameters.y * r;

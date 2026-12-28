@@ -153,6 +153,7 @@ inline double potentialCorrectionPressure(const VDWParameters &parameters, doubl
       return -exponentialTailTerm(A, b, (6.0 + br * (6.0 + br * (3.0 + br))) * std::exp(-br)) + (4.0 * C4) / rc +
              (2.0 * C6) / rc3 + (8.0 * C8) / (5.0 * rc5) + (10.0 * C10) / (7.0 * rc7);
     }
+    case VDWParameters::Type::PHAST:
     case VDWParameters::Type::PellenqNicholson:
     {
       double A = parameters.parameters.x;

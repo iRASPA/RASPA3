@@ -106,16 +106,16 @@ export struct ForceField
   std::vector<bool> logMorseSite{};
   std::size_t logCenterType{};
   /// Highest plain (untagged) version this reader accepts. Plain 1 and 2 are the upstream RASPA3 layouts (2 adds
-  /// useEwaldGuestPolarization); this fork wrote plain 2..5 with orientation rows before upstream used 2, so a plain
-  /// 2 is told apart on reading (see ForceField::readArchive). New fork files carry forkArchiveTag | layout instead.
-  std::uint64_t versionNumber{5};
+  /// useEwaldGuestPolarization); this fork wrote plain 2..6 before upstream used 2, so a plain 2 is told apart on
+  /// reading (see ForceField::readArchive). New fork files carry forkArchiveTag | layout instead.
+  std::uint64_t versionNumber{6};
   /// Fork-owned version tag ('MB' in the top bytes): never collides with an upstream version number, and an upstream
   /// reader refuses it as a version that is too new instead of misreading it.
   static constexpr std::uint64_t forkArchiveTag = 0x4D42'0000'0000'0000;
   static constexpr std::uint64_t forkArchiveTagMask = 0xFFFF'0000'0000'0000;
-  /// Fork layout 1: useEwaldGuestPolarization after omitInterPolarization, orientation rows with 13 parameters and
-  /// the switch radius after the mixing rule.
-  static constexpr std::uint64_t forkArchiveLayout = 1;
+  /// Highest fork layout. 1: useEwaldGuestPolarization after omitInterPolarization, orientation rows with 13
+  /// parameters and the switch radius after the mixing rule. 2: layout 1 followed by the PHAST settings.
+  static constexpr std::uint64_t forkArchiveLayout = 2;
 
   std::vector<VDWParameters>
       data{};  ///< Interaction parameters between pseudo-atoms; size is numberOfPseudoAtoms squared.
@@ -205,6 +205,7 @@ export struct ForceField
 
   bool computePolarization{false};   ///< Indicates if polarization effects are computed.
   bool useEwaldGuestPolarization{false};  ///< Include the reciprocal guest field and primary-cell exclusions.
+  bool phastMutualPolarization{false};  ///< Rigid host / neutral adsorbate Thole model, exclusive of direct induction.
   bool omitInterPolarization{true};  ///< If true, omits polarization between molecules.
 
   // The external field: an analytic test surface or a potential read from a cube file. Which one and where it
