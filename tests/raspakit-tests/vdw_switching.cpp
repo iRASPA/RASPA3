@@ -23,6 +23,9 @@ import integrators_update;
 import spatial_decomposition_settings;
 import spatial_decomposition_force_engine;
 import spatial_decomposition_device_step;
+import mc_moves_volume;
+import cross_links;
+import json;
 
 // The switched Lennard-Jones truncations of the biomolecular force fields: the quintic potential switch of
 // OpenMM / GROMACS ("TruncationMethod": "switched") and the CHARMM force switch ("force-switched"), both acting on
@@ -182,6 +185,28 @@ TEST(vdw_switching, tail_corrections_cover_the_switching_region)
     plain.computeDerivedParameters(cutOff, 300.0);
     EXPECT_LT(energy, Potentials::potentialCorrectionVDW(plain, cutOff));
   }
+}
+
+// The JSON report of the force field lists every pair, whatever its potential: a pair other than a plain
+// Lennard-Jones or Morse one (a switched Lennard-Jones pair after the conversion below) was a JSON null.
+TEST(vdw_switching, the_json_report_lists_the_switched_pairs)
+{
+  const ForceField forceField = makeArgonForceField(ForceField::TruncationMethod::Switched);
+  const nlohmann::json status = forceField.jsonForceFieldStatus();
+  ASSERT_EQ(status["interactions"].size(), 3uz);
+  for (const nlohmann::json& interaction : status["interactions"])
+  {
+    ASSERT_FALSE(interaction.is_null());
+    EXPECT_EQ(interaction["potential"].get<std::string>(),
+              VDWParameters::nameOfType(VDWParameters::Type::LennardJonesSwitched));
+    EXPECT_TRUE(interaction.contains("typeA"));
+    EXPECT_FALSE(interaction["parameters"].empty());
+  }
+
+  // a plain Lennard-Jones pair: sigma is a length
+  const nlohmann::json plain = ForceField::makeZeoliteForceField(12.0, true, false, false).jsonForceFieldStatus();
+  ASSERT_FALSE(plain["interactions"].empty());
+  EXPECT_TRUE(plain["interactions"][0].contains("σ [Å]"));
 }
 
 TEST(vdw_switching, force_field_converts_its_lennard_jones_pairs)
@@ -390,4 +415,110 @@ TEST(vdw_switching, spatial_decomposition_kernels_evaluate_the_switched_forms)
       check(settings, 2e-5, std::format("{} {}", name, pairDeviceName(pairDevice)));
     }
   }
+}
+
+// "CutOff": "auto" with a switching distance above the 12 Angstrom that stand in for the cut-off until the box is
+// known: the file was refused, for a cut-off that it does not have. The box decides, and a volume move to a box too
+// small for the switching distance is refused, where the new cut-off ended the run.
+TEST(vdw_switching, an_automatic_cut_off_is_compared_with_the_switching_distance_once_the_box_is_known)
+{
+  const std::filesystem::path directory =
+      std::filesystem::temp_directory_path() / "raspa_vdw_switching_automatic_test";
+  std::filesystem::create_directories(directory);
+  {
+    std::ofstream file(directory / "force_field.json");
+    file << R"({
+  "MixingRule": "Lorentz-Berthelot",
+  "TruncationMethod": "switched",
+  "SwitchingDistance": 13.0,
+  "TailCorrections": false,
+  "CutOff": "auto",
+  "ChargeMethod": "None",
+  "PseudoAtoms": [{"name": "A", "framework": false, "element": "C", "mass": 14.0, "charge": 0.0}],
+  "SelfInteractions": [{"name": "A", "type": "lennard-jones", "parameters": [80.0, 3.5]}]
+})";
+  }
+  std::optional<ForceField> forceField;
+  ASSERT_NO_THROW(forceField.emplace((directory / "force_field.json").string()));
+  std::filesystem::remove_all(directory);
+  EXPECT_EQ(forceField->switchingDistance, 13.0);
+
+  const Component component(*forceField, "A", 190.0, 4.6e6, 0.0,
+                            {Atom({0.0, 0.0, 0.0}, 0.0, 1.0, 0, 0, 0, false, false)}, {}, {}, 5, 21);
+  const System system(*forceField, SimulationBox(40.0, 40.0, 40.0), false, 300.0, 1e4, 1.0, {}, {component}, {}, {2},
+                      5);
+  EXPECT_NEAR(system.forceField.cutOffMoleculeVDW, 20.0, 1.0e-12);
+  EXPECT_EQ(system.forceField(0, 0).type, VDWParameters::Type::LennardJonesSwitched);
+  EXPECT_EQ(system.forceField(0, 0).parameters2.y, 13.0);
+
+  EXPECT_TRUE(MC_Moves::volumeTrialBoxFitsCutOffs(system, SimulationBox(30.0, 30.0, 30.0)));
+  EXPECT_FALSE(MC_Moves::volumeTrialBoxFitsCutOffs(system, SimulationBox(26.0, 26.0, 26.0)));
+  EXPECT_FALSE(MC_Moves::volumeTrialBoxFitsCutOffs(system, SimulationBox(40.0, 40.0, 24.0)));
+  EXPECT_THROW(ForceField(*forceField).initializeAutomaticCutOff(SimulationBox(24.0, 24.0, 24.0)), std::runtime_error);
+}
+
+// The Ewald parameters follow from the precision and the cut-off, and none do where the precision is loose for a large
+// automatic cut-off. A volume move to such a box is refused, where it ended the run.
+TEST(vdw_switching, a_volume_move_is_refused_where_no_ewald_parameters_follow_from_the_precision)
+{
+  ForceField forceField({{"A", false, 14.0, 0.5, 0.0, 6, false}, {"B", false, 14.0, -0.5, 0.0, 6, false}},
+                        {{80.0, 3.5}, {80.0, 3.5}}, ForceField::MixingRule::Lorentz_Berthelot, 9.0, 9.0, 9.0, true,
+                        false, true);
+  forceField.EwaldPrecision = 0.05;
+  forceField.automaticEwald = true;
+  forceField.cutOffCoulombAutomatic = true;
+  std::vector<double> usable, unusable;
+  for (double length = 20.0; length < 60.0; length += 1.0)
+  {
+    ForceField trial = forceField;
+    const SimulationBox box(length, length, length);
+    bool works = true;
+    try
+    {
+      trial.initializeAutomaticCutOff(box);
+      trial.initializeEwaldParameters(box);
+    }
+    catch (const std::exception&)
+    {
+      works = false;
+    }
+    (works ? usable : unusable).push_back(length);
+  }
+  ASSERT_FALSE(usable.empty());
+  ASSERT_FALSE(unusable.empty());
+
+  const Component component(forceField, "AB", 190.0, 4.6e6, 0.0,
+                            {Atom({0.0, 0.0, 0.0}, 0.5, 1.0, 0, 0, 0, false, false),
+                             Atom({1.0, 0.0, 0.0}, -0.5, 1.0, 0, 1, 0, false, false)},
+                            {}, {}, 5, 21);
+  const double length = usable.front();
+  const System system(forceField, SimulationBox(length, length, length), false, 300.0, 1e4, 1.0, {}, {component}, {},
+                      {2}, 5);
+  const auto fits = [&](double l) { return MC_Moves::volumeTrialBoxFitsCutOffs(system, SimulationBox(l, l, l)); };
+  for (const double l : usable) EXPECT_TRUE(fits(l)) << l;
+  for (const double l : unusable) EXPECT_FALSE(fits(l)) << l;
+}
+
+
+// A partner of a cross-link bond is looked for within the capture radius, with the image that rounding gives: the
+// box is held to twice that radius as to twice a cut-off, at the start and by a volume move alike. The move asked
+// after the cut-offs only, and with those shorter than the radius it shrank the box below twice the radius.
+TEST(vdw_switching, a_volume_move_is_refused_below_twice_the_capture_radius_of_a_cross_link)
+{
+  const ForceField forceField({{"A", false, 14.0, 0.0, 0.0, 6, false}}, {{80.0, 3.5}},
+                              ForceField::MixingRule::Lorentz_Berthelot, 9.0, 9.0, 9.0, true, false, false);
+  const Component component(forceField, "A", 190.0, 4.6e6, 0.0,
+                            {Atom({0.0, 0.0, 0.0}, 0.0, 1.0, 0, 0, 0, false, false)}, {}, {}, 5, 21);
+  System system(forceField, SimulationBox(40.0, 40.0, 40.0), false, 300.0, 1e4, 1.0, {}, {component}, {}, {2}, 5);
+  EXPECT_TRUE(MC_Moves::volumeTrialBoxFitsCutOffs(system, SimulationBox(26.0, 26.0, 26.0)));
+
+  CrossLinkBondType type{};
+  type.siteTypeA = "A";
+  type.siteTypeB = "A";
+  type.captureRadius = 14.0;
+  system.crossLinks.bondTypes.push_back(type);
+  EXPECT_DOUBLE_EQ(system.minimumImageCutOff(), 14.0);
+  EXPECT_TRUE(MC_Moves::volumeTrialBoxFitsCutOffs(system, SimulationBox(30.0, 30.0, 30.0)));
+  EXPECT_FALSE(MC_Moves::volumeTrialBoxFitsCutOffs(system, SimulationBox(26.0, 26.0, 26.0)));
+  EXPECT_FALSE(MC_Moves::volumeTrialBoxFitsCutOffs(system, SimulationBox(40.0, 40.0, 26.0)));
 }

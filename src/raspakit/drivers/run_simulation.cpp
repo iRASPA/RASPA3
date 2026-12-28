@@ -56,7 +56,8 @@ void runSimulation(InputReader& inputReader)
     energyBiasOverrides.push_back(
         {system.energyBiasSettings, system.energyBiasInputSpecified, system.componentEnergyBiasEnabled});
   }
-  const MBXRestart mbxRestart(inputSystems, inputReader.simulationType == InputReader::SimulationType::MonteCarlo);
+  const MBXRestart mbxRestart(inputSystems, inputReader.simulationType == InputReader::SimulationType::MonteCarlo,
+                              inputReader.simulationType == InputReader::SimulationType::MonteCarloTransitionMatrix);
   auto applyInputDevice = [&](std::vector<System>& systems)
   {
     for (std::size_t idx = 0; idx < systems.size(); ++idx)
@@ -235,6 +236,9 @@ void runSimulation(InputReader& inputReader)
       if (inputReader.restartFromBinary)
       {
         readBinaryRestartFile(reweighted_histogram, inputReader.restartFromBinaryFileName);
+        // The archive restores the original schedule. An explicit NumberOfThreads
+        // in the restart input overrides only the worker count.
+        if (inputReader.wham.threads) reweighted_histogram.wham.threads = inputReader.wham.threads;
         applyInputDevices(reweighted_histogram.systems);
       }
       reweighted_histogram.run();
@@ -245,7 +249,10 @@ void runSimulation(InputReader& inputReader)
       ParallelTMMC parallel_tmmc(inputReader);
       if (inputReader.restartFromBinary)
       {
+        // An equilibration that ran into its limit can go on with a larger one.
+        const std::size_t limit = parallel_tmmc.numberOfEquilibrationCycles;
         readBinaryRestartFile(parallel_tmmc, inputReader.restartFromBinaryFileName);
+        parallel_tmmc.extendEquilibration(limit);
         applyInputDevices(parallel_tmmc.systems);
       }
       // Preparation can use the general pool. During sampling the walker

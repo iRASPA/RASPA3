@@ -72,10 +72,10 @@ TEST(PROPERTY_SAMPLING, the_excess_chemical_potential_along_lambda_is_less_the_e
   }
   // equal visits and no bias: no free-energy difference; a constant dU/dlambda of -240 integrates to -240
   EXPECT_NEAR(histogram.averagedExcessChemicalPotential(beta), 0.0, 1.0e-12);
-  EXPECT_NEAR(histogram.averagedExcessChemicalPotentialDUdlambda(), -240.0, 1.0e-10);
+  EXPECT_NEAR(histogram.averagedExcessChemicalPotentialDUdlambda(beta), -240.0, 1.0e-10);
   histogram.isolatedMoleculeEnergy = -240.0;
   EXPECT_NEAR(histogram.averagedExcessChemicalPotential(beta), 240.0, 1.0e-10);
-  EXPECT_NEAR(histogram.averagedExcessChemicalPotentialDUdlambda(), 0.0, 1.0e-10);
+  EXPECT_NEAR(histogram.averagedExcessChemicalPotentialDUdlambda(beta), 0.0, 1.0e-10);
 }
 
 // The pair energies of two components are booked half on (A, B) and half on (B, A), and the report of the pair
@@ -337,4 +337,152 @@ TEST(PROPERTY_SAMPLING, the_weight_of_a_configuration_is_that_of_the_integer_mol
   component.mc_moves_probabilities.setProbability(Move::Types::SwapCFCMC, 0.0);
   component.mc_moves_probabilities.setProbability(Move::Types::WidomCFCMC, 1.0);
   EXPECT_TRUE(system.numberOfMoleculesIsFixed(0uz));
+}
+
+// Whether the number of molecules of a component is fixed selects its fugacity estimator (N + 1 over <V W> against
+// <N / V> over <W>). It is read from the moves of every component and from the reactions the component takes part
+// in: the partner of a pair swap and the target of an identity change fluctuate through the table of another
+// component, an inert species of a reactive system does not fluctuate at all, and neither does the component of a
+// transition-matrix window of a single molecule count.
+TEST(PROPERTY_SAMPLING, the_number_of_molecules_is_fixed_unless_a_move_or_a_reaction_changes_it)
+{
+  const ForceField forceField = ForceField::makeZeoliteForceField(12.0, false, true, false);
+  const std::uint16_t type = static_cast<std::uint16_t>(*forceField.findPseudoAtom("CH4"));
+  MCMoveProbabilities probabilities;
+  probabilities.setProbability(Move::Types::Translation, 1.0);
+  probabilities.setProbability(Move::Types::Widom, 1.0);
+  const auto bead = [&](const std::string& name)
+  {
+    return Component(forceField, name, 190.564, 4599200, 0.01142, {Atom({0, 0, 0}, 0.0, 1.0, 0, type, 0, false, false)},
+                     {}, {}, 5, 21, probabilities, std::nullopt, false);
+  };
+  System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e4, 1.0, {},
+                {bead("a"), bead("b"), bead("c")}, {}, {3, 3, 3}, 5);
+  for (std::size_t componentId = 0; componentId < 3; ++componentId)
+    EXPECT_TRUE(system.numberOfMoleculesIsFixed(componentId));
+
+  // the partner of a pair swap that is configured on the other species only
+  system.components[0].pairComponentId = 1uz;
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::PairSwap, 1.0);
+  EXPECT_FALSE(system.numberOfMoleculesIsFixed(0uz));
+  EXPECT_FALSE(system.numberOfMoleculesIsFixed(1uz));
+  EXPECT_TRUE(system.numberOfMoleculesIsFixed(2uz));
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::PairSwap, 0.0);
+  system.components[0].pairComponentId.reset();
+
+  // the satellites of a group swap
+  system.components[0].groupComponentIds = {2uz};
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::GroupSwapCBMC, 1.0);
+  EXPECT_FALSE(system.numberOfMoleculesIsFixed(0uz));
+  EXPECT_TRUE(system.numberOfMoleculesIsFixed(1uz));
+  EXPECT_FALSE(system.numberOfMoleculesIsFixed(2uz));
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::GroupSwapCBMC, 0.0);
+  system.components[0].groupComponentIds.clear();
+
+  // the target of an identity change
+  system.components[0].identityChanges = {1uz};
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::IdentityChangeCBMC, 1.0);
+  EXPECT_FALSE(system.numberOfMoleculesIsFixed(0uz));
+  EXPECT_FALSE(system.numberOfMoleculesIsFixed(1uz));
+  EXPECT_TRUE(system.numberOfMoleculesIsFixed(2uz));
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::IdentityChangeCBMC, 0.0);
+  system.components[0].identityChanges.clear();
+
+  // a reaction a <-> b with c as an inert solvent: nothing changes while no reaction move is on
+  system.reactions.list.emplace_back(0uz, std::vector<std::size_t>{1, 0, 0}, std::vector<std::size_t>{0, 1, 0});
+  for (std::size_t componentId = 0; componentId < 3; ++componentId)
+    EXPECT_TRUE(system.numberOfMoleculesIsFixed(componentId));
+  system.mc_moves_probabilities.setProbability(Move::Types::ReactionCBMC, 1.0);
+  EXPECT_FALSE(system.numberOfMoleculesIsFixed(0uz));
+  EXPECT_FALSE(system.numberOfMoleculesIsFixed(1uz));
+  EXPECT_TRUE(system.numberOfMoleculesIsFixed(2uz));
+  // a catalyst, with the same stoichiometry on both sides, is taken out and put back by the same move
+  system.reactions.list.clear();
+  system.reactions.list.emplace_back(0uz, std::vector<std::size_t>{1, 0, 1}, std::vector<std::size_t>{0, 1, 1});
+  EXPECT_FALSE(system.numberOfMoleculesIsFixed(0uz));
+  EXPECT_FALSE(system.numberOfMoleculesIsFixed(1uz));
+  EXPECT_TRUE(system.numberOfMoleculesIsFixed(2uz));
+  system.mc_moves_probabilities.setProbability(Move::Types::ReactionCBMC, 0.0);
+  system.reactions.list.clear();
+
+  // a transition-matrix window of one molecule count refuses every swap of the tracked component
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::Swap, 1.0);
+  ASSERT_FALSE(system.numberOfMoleculesIsFixed(0uz));
+  system.tmmc.doTMMC = true;
+  ASSERT_EQ(system.tmmcComponent(), 0uz);
+  system.tmmc.minMacrostate = 3uz;
+  system.tmmc.maxMacrostate = 3uz;
+  EXPECT_TRUE(system.numberOfMoleculesIsFixed(0uz));
+  // a wider window, or one the walls of which are open, does not
+  system.tmmc.maxMacrostate = 4uz;
+  EXPECT_FALSE(system.numberOfMoleculesIsFixed(0uz));
+  system.tmmc.maxMacrostate = 3uz;
+  system.tmmc.rejectOutOfBound = false;
+  EXPECT_FALSE(system.numberOfMoleculesIsFixed(0uz));
+}
+
+TEST(PROPERTY_SAMPLING, thermodynamic_integration_uses_physical_nodes_and_the_vdw_endpoint)
+{
+  PropertyLambdaProbabilityHistogram h(1, 5);
+  h.physicalLambda = {0, 0.1, 0.2, 0.35, 1};
+  EXPECT_NEAR(h.simpsonIntegral({0, 0.01, 0.04, 0.1225, 1}), 1.0 / 3.0, 1.e-13);
+  h.vdwOnlyGrid = true;
+  // dU/dlambda = lambda (0.5 - lambda) below 0.5 and zero above.
+  EXPECT_NEAR(h.simpsonIntegral({0, 0.04, 0.06, 0.0525, 0}), 1.0 / 48.0, 1.e-13);
+}
+
+// The density of a lambda histogram, and with it the fugacity, is that of a box without the fractional molecules of
+// the other lambdas. A decoupled molecule still favours a large box (a factor V in the weight of a volume move), which
+// was not taken out for the molecules of the other lambdas: the densities of a mixture at constant pressure were those
+// of a larger box.
+TEST(PROPERTY_SAMPLING, the_density_of_a_lambda_is_without_the_volume_factor_of_the_other_lambdas)
+{
+  const ForceField forceField = ForceField::makeZeoliteForceField(12.0, false, true, false);
+  const std::uint16_t type = static_cast<std::uint16_t>(*forceField.findPseudoAtom("CH4"));
+  MCMoveProbabilities probabilities;
+  probabilities.setProbability(Move::Types::Translation, 1.0);
+  probabilities.setProbability(Move::Types::SwapCFCMC, 1.0);
+  const auto methane = [&](const std::string& name)
+  {
+    return Component(forceField, name, 190.564, 4599200, 0.01142, {Atom({0, 0, 0}, 0.0, 1.0, 0, type, 0, false, false)},
+                     {}, {}, 5, 21, probabilities, std::nullopt, false);
+  };
+
+  // the samples of two volumes: 'integers' molecules each, every fractional molecule decoupled
+  const std::array<double, 2> lengths{30.0, 45.0};
+  const auto sampledDensities = [&](const std::vector<Component>& components, const std::vector<std::size_t>& integers)
+  {
+    System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e4, 1.0, {}, components, {}, integers, 5);
+    system.mc_moves_probabilities.setProbability(Move::Types::VolumeChange, 1.0);
+    for (Component& component : system.components) component.lambdaGC.setCurrentBin(0);
+    for (const double length : lengths)
+    {
+      system.simulationBox = SimulationBox(length, length, length);
+      system.sampleProperties(0, 0, 0);
+    }
+    std::vector<double> densities;
+    for (const Component& component : system.components) densities.push_back(component.lambdaGC.averagedDensity(0));
+    return densities;
+  };
+  const auto expectedDensity = [&](double molecules, double slotsOfOtherLambdas)
+  {
+    double sum = 0.0, sumOfWeights = 0.0;
+    for (const double length : lengths)
+    {
+      const double volume = length * length * length;
+      const double weight = std::pow(volume, -slotsOfOtherLambdas);
+      sum += weight * molecules / volume;
+      sumOfWeights += weight;
+    }
+    return sum / sumOfWeights;
+  };
+
+  // one component: its own fractional molecule is part of the identity, and the samples have equal weights
+  const std::vector<double> pure = sampledDensities({methane("a")}, {4});
+  EXPECT_NEAR(pure[0], expectedDensity(4.0, 0.0), 1.0e-12 * pure[0]);
+
+  // two components: for each of them the fractional molecule of the other
+  const std::vector<double> mixture = sampledDensities({methane("a"), methane("b")}, {3, 5});
+  EXPECT_NEAR(mixture[0], expectedDensity(3.0, 1.0), 1.0e-12 * mixture[0]);
+  EXPECT_NEAR(mixture[1], expectedDensity(5.0, 1.0), 1.0e-12 * mixture[1]);
 }

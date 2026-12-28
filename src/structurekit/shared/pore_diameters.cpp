@@ -40,6 +40,15 @@ PercolatingPath widestPercolatingPath(const VoronoiNetwork& network, std::span<c
   std::vector<char> inSubset(network.nodes.size(), 0);
   for (std::size_t node : nodes) inSubset[node] = 1;
 
+  // How wide a sphere passes an edge: it stands at both ends of it on the way, so no wider than the room at either
+  // node, which is how the channel analysis has it (a node is left out below its own radius, and its edges with it).
+  // In either diagram the clearance at a node is at least that along the edges that meet there, but a node gathered
+  // from several vertices carries the least of theirs, which can be less, by about the distance they are gathered
+  // over. Taken on the edge alone, the free sphere came out wider than the widest probe the channel analysis finds a
+  // channel for, and a probe between the two was told there is a way through that the analysis then did not have.
+  auto passable = [&](const VoronoiEdge& edge)
+  { return std::min({edge.radius, network.nodes[edge.from].radius, network.nodes[edge.to].radius}); };
+
   // Process edges from widest to narrowest; the first edge that closes a loop with a
   // non-zero net lattice offset marks the percolation threshold (the free sphere).
   std::vector<std::size_t> order;
@@ -50,7 +59,7 @@ PercolatingPath widestPercolatingPath(const VoronoiNetwork& network, std::span<c
     if (inSubset[edge.from] != 0 && inSubset[edge.to] != 0) order.push_back(i);
   }
   std::sort(order.begin(), order.end(),
-            [&](std::size_t a, std::size_t b) { return network.edges[a].radius > network.edges[b].radius; });
+            [&](std::size_t a, std::size_t b) { return passable(network.edges[a]) > passable(network.edges[b]); });
 
   // The components are read off once every edge as wide as the bottleneck has been added, not when the
   // first of them closed the loop: a node behind a neck exactly that wide is reachable at the bottleneck's
@@ -62,12 +71,12 @@ PercolatingPath widestPercolatingPath(const VoronoiNetwork& network, std::span<c
   for (std::size_t index : order)
   {
     const VoronoiEdge& edge = network.edges[index];
+    const double width = passable(edge);
     // an edge with no clearance is buried in the atoms (the network keeps them): no sphere passes it, so a
-    // structure that percolates only through such edges does not percolate
-    if (edge.radius <= 0.0) break;
-    if (path.percolates && edge.radius < path.radius) break;
-    // nor does one pass an edge that ends at a vertex inside the atoms, as the channel analysis has it
-    if (network.nodes[edge.from].radius <= 0.0 || network.nodes[edge.to].radius <= 0.0) continue;
+    // structure that percolates only through such edges does not percolate; nor does one pass an edge that ends at
+    // a vertex inside the atoms, as the channel analysis has it
+    if (width <= 0.0) break;
+    if (path.percolates && width < path.radius) break;
 
     auto [rootFrom, accFrom] = unionFind.find(edge.from);
     auto [rootTo, accTo] = unionFind.find(edge.to);
@@ -81,7 +90,7 @@ PercolatingPath widestPercolatingPath(const VoronoiNetwork& network, std::span<c
         {
           path.percolates = true;
           path.limitingEdge = index;
-          path.radius = edge.radius;
+          path.radius = width;
         }
         percolatingMembers.push_back(edge.from);
       }

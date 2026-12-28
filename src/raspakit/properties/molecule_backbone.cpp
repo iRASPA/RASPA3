@@ -394,7 +394,7 @@ PropertyMoleculeBackbone::Averages PropertyMoleculeBackbone::overallAverages(std
 }
 
 std::pair<double, double> PropertyMoleculeBackbone::statistics(
-    std::size_t component, const std::function<double(const Averages &)> &function) const
+    std::size_t component, const std::function<std::optional<double>(const Averages &)> &function) const
 {
   std::vector<Averages> blocks(numberOfBlocks);
   for (std::size_t block = 0; block < numberOfBlocks; ++block) blocks[block] = blockAverages(block, component);
@@ -403,13 +403,15 @@ std::pair<double, double> PropertyMoleculeBackbone::statistics(
 
 std::pair<double, double> PropertyMoleculeBackbone::statistics(
     std::size_t component, const Averages &overall, std::span<const Averages> blocks,
-    const std::function<double(const Averages &)> &function) const
+    const std::function<std::optional<double>(const Averages &)> &function) const
 {
   double totalSamples{0.0};
   for (std::size_t block = 0; block < numberOfBlocks; ++block) totalSamples += numberOfCounts[block][component];
   if (totalSamples <= 0.0) return {0.0, 0.0};
 
-  double mean = function(overall);
+  const auto estimate = function(overall);
+  if (!estimate) return {};
+  const double mean = *estimate;
 
   double sumOfSquares{0.0};
   std::size_t numberOfSamples{0};
@@ -417,7 +419,9 @@ std::pair<double, double> PropertyMoleculeBackbone::statistics(
   {
     if (numberOfCounts[block][component] > 0.0)
     {
-      double value = function(blocks[block]) - mean;
+      const auto fit = function(blocks[block]);
+      if (!fit) continue;
+      double value = *fit - mean;
       sumOfSquares += value * value;
       ++numberOfSamples;
     }
@@ -446,7 +450,7 @@ double PropertyMoleculeBackbone::persistenceLengthFromProjection(const Averages 
 // of C(k) itself and the log of a small anticorrelation dip (a chain whose backbone alternates bond
 // angles has C(k) oscillating with the repeat period) does not dominate. Requires at least three
 // points and a decaying slope; otherwise zero is returned.
-double PropertyMoleculeBackbone::persistenceLengthFromFit(const Averages &averages)
+std::optional<double> PropertyMoleculeBackbone::persistenceLengthFromFitEstimate(const Averages &averages)
 {
   std::vector<double> x{}, y{}, w{};
   for (std::size_t k = 0; k < averages.bondCorrelation.size(); ++k)
@@ -457,21 +461,21 @@ double PropertyMoleculeBackbone::persistenceLengthFromFit(const Averages &averag
     y.push_back(std::log(c));
     w.push_back(c * c);
   }
-  if (x.size() < 3) return 0.0;
+  if (x.size() < 3) return std::nullopt;
   std::optional<double> s = slope(x, y, w);
-  if (!s.has_value() || s.value() >= 0.0) return 0.0;
+  if (!s.has_value() || s.value() >= 0.0) return std::nullopt;
   return -averages.moments[BondLength] / s.value();
 }
 
 // Log-log slope of <r^2(k)> against k over Nb/8 <= k <= Nb/2 divided by two; the window skips the
 // stiff short-range regime and the finite-size roll-off near the full chain. Requires at least four
 // points (Nb >= 16); otherwise zero is returned.
-double PropertyMoleculeBackbone::floryExponent(const Averages &averages)
+std::optional<double> PropertyMoleculeBackbone::floryExponentEstimate(const Averages &averages)
 {
   std::size_t numberOfBeads = averages.internalDistanceSquared.size() + 1;
   std::size_t kMin = std::max<std::size_t>(2, numberOfBeads / 8);
   std::size_t kMax = numberOfBeads / 2;
-  if (kMax < kMin + 3) return 0.0;
+  if (kMax < kMin + 3) return std::nullopt;
 
   std::vector<double> x{}, y{};
   for (std::size_t k = kMin; k <= kMax; ++k)
@@ -481,9 +485,10 @@ double PropertyMoleculeBackbone::floryExponent(const Averages &averages)
     x.push_back(std::log(static_cast<double>(k)));
     y.push_back(std::log(r2));
   }
-  if (x.size() < 4) return 0.0;
+  if (x.size() < 4) return std::nullopt;
   std::optional<double> s = slope(x, y);
-  return s.has_value() ? 0.5 * s.value() : 0.0;
+  if (!s) return std::nullopt;
+  return 0.5 * *s;
 }
 
 double PropertyMoleculeBackbone::debyeFunction(double x)
@@ -521,33 +526,33 @@ void PropertyMoleculeBackbone::writeOutput(std::size_t systemId, const std::vect
     const Averages overall = overallAverages(c);
     std::vector<Averages> blocks(numberOfBlocks);
     for (std::size_t block = 0; block < numberOfBlocks; ++block) blocks[block] = blockAverages(block, c);
-    auto statistics = [&](const std::function<double(const Averages &)> &function)
+    auto statistics = [&](const std::function<std::optional<double>(const Averages &)> &function)
     { return this->statistics(c, overall, blocks, function); };
 
     auto [meanL, errorL] = statistics([](const Averages &a) { return a.moments[BondLength]; });
     auto [meanL2, errorL2] = statistics([](const Averages &a) { return a.moments[BondLengthSquared]; });
     auto [meanR2, errorR2] = statistics([](const Averages &a) { return a.moments[EndToEndSquared]; });
     auto [meanRg2, errorRg2] = statistics([](const Averages &a) { return a.moments[RadiusOfGyrationSquared]; });
+    auto ratio = [](double numerator, double denominator) -> std::optional<double>
+    {
+      if (!(denominator > 0.0)) return std::nullopt;
+      return numerator / denominator;
+    };
     auto [ratioR2Rg2, errorRatioR2Rg2] = statistics(
-        [](const Averages &a)
-        {
-          return a.moments[RadiusOfGyrationSquared] > 0.0 ? a.moments[EndToEndSquared] / a.moments[RadiusOfGyrationSquared]
-                                                          : 0.0;
-        });
+        [&](const Averages &a) { return ratio(a.moments[EndToEndSquared], a.moments[RadiusOfGyrationSquared]); });
     auto [characteristicRatio, errorCharacteristicRatio] = statistics(
-        [numberOfBonds](const Averages &a)
+        [&](const Averages &a)
         {
-          double l = a.moments[BondLength];
-          return l > 0.0 ? a.moments[EndToEndSquared] / (static_cast<double>(numberOfBonds) * l * l) : 0.0;
+          const double l = a.moments[BondLength];
+          return ratio(a.moments[EndToEndSquared], static_cast<double>(numberOfBonds) * l * l);
         });
     auto [kuhnLength, errorKuhnLength] =
-        statistics([rMax](const Averages &a) { return rMax > 0.0 ? a.moments[EndToEndSquared] / rMax : 0.0; });
-    auto [kuhnSegments, errorKuhnSegments] = statistics(
-        [rMax](const Averages &a)
-        { return a.moments[EndToEndSquared] > 0.0 ? rMax * rMax / a.moments[EndToEndSquared] : 0.0; });
+        statistics([&](const Averages &a) { return ratio(a.moments[EndToEndSquared], rMax); });
+    auto [kuhnSegments, errorKuhnSegments] =
+        statistics([&](const Averages &a) { return ratio(rMax * rMax, a.moments[EndToEndSquared]); });
     auto [persistenceProjection, errorPersistenceProjection] = statistics(persistenceLengthFromProjection);
-    auto [persistenceFit, errorPersistenceFit] = statistics(persistenceLengthFromFit);
-    auto [nu, errorNu] = statistics(floryExponent);
+    auto [persistenceFit, errorPersistenceFit] = statistics(persistenceLengthFromFitEstimate);
+    auto [nu, errorNu] = statistics(floryExponentEstimate);
 
     std::size_t kMin = std::max<std::size_t>(2, numberOfBeads / 8);
     std::size_t kMax = numberOfBeads / 2;

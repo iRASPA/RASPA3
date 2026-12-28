@@ -139,10 +139,16 @@ struct Buffers {
         }
         // Keep shortStream handle valid across thread-local teardown order so
         // peer translation-unit destructors synchronizing lastStream stay safe.
+        // (on the device that owns the stream, the graph and the record, which need not be the current one when
+        // the thread ends: on another device these calls fail and leave them allocated)
+        int now=-1;
+        const bool switched=device>=0 && cudaGetDevice(&now)==cudaSuccess && now!=device && cudaSetDevice(device)==cudaSuccess;
         if(shortStream && cudaStreamSynchronize(shortStream)!=cudaSuccess) cudaGetLastError();
         evaluation.clear();
         if(gpu)cudaFree(gpu);
         if(pinned)cudaFreeHost(pinned);
+        if(switched)cudaSetDevice(now);
+        cudaGetLastError();
     }
 };
 thread_local Buffers buffers;
@@ -159,6 +165,9 @@ PendingKernel* reserveGraphNodes(Kind k,cudaStream_t stream) {
        active->submitted || ((active->queued|active->mask)&(1u<<k))) return nullptr;
     active->queued|=1u<<k;
     return buffers.evaluation.pending+EvaluationGraph::begin[k];
+}
+void cancelGraphNodes(Kind k) noexcept {
+    if(active && !active->submitted) active->queued&=~(1u<<k);
 }
 void submit(Frame& f) {
     if(f.submitted) return;
@@ -221,7 +230,12 @@ extern "C" int raspa_water_evaluation_graph(int enable) {
 extern "C" void raspa_run_packed_terms(void(*next)(void*),void* ctx) {
     using namespace raspa_term_returns;
     if(active)throw std::logic_error("Nested MBX evaluations cannot share returned component data");
-    if(buffers.prepare()!=cudaSuccess)throw std::runtime_error("Could not initialize MBX short-range CUDA stream");
+    // (a failed runtime call stays the last error of the thread until it is read: left there, the next launch of
+    // another unit, which checks cudaGetLastError(), reports it as its own)
+    if(buffers.prepare()!=cudaSuccess){
+        cudaGetLastError();
+        throw std::runtime_error("Could not initialize MBX short-range CUDA stream");
+    }
     Frame frame;frame.next=next;frame.ctx=ctx;
     struct StreamScope {
         cudaStream_t stream{};
@@ -245,7 +259,10 @@ extern "C" void raspa_run_packed_terms(void(*next)(void*),void* ctx) {
         }
     } scope(buffers.shortStream,frame);
     active=&frame;next(ctx);flush(frame);
-    if(frame.failure!=cudaSuccess)throw std::runtime_error("Could not fetch MBX component results");
+    if(frame.failure!=cudaSuccess){
+        cudaGetLastError();
+        throw std::runtime_error("Could not fetch MBX component results");
+    }
     ++buffers.evaluations;
     if(frame.transfers==1)++buffers.one;
     if(frame.transfers==0)++buffers.empty;

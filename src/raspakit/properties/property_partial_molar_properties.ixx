@@ -211,7 +211,7 @@ export struct PartialMolarPropertiesTerms
 
       // a singular covariance has no partial molar properties: the block is marked undefined and skipped by
       // the block statistics (see isFinite)
-      if (!m.inverse())
+      if (!m.resolvedCovariance(numberOfMoleculesSquared) || !m.inverse())
       {
         v.defined = false;
         return v;

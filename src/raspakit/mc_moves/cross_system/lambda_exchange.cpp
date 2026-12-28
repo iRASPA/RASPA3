@@ -41,48 +41,6 @@ static std::optional<std::size_t> fixedLambdaComponent(const System &system)
   return std::nullopt;
 }
 
-// all fractional molecules coupled to the pinned lambda coordinate: the single GC fractional
-// molecule, both molecules of an ion-pair, or all members of a CFCMC group
-static std::vector<std::pair<std::size_t, std::size_t>> pinnedFractionalMolecules(System &system,
-                                                                                  std::size_t tiComponentId)
-{
-  std::vector<std::pair<std::size_t, std::size_t>> molecules;
-  const Component &component = system.components[tiComponentId];
-
-  switch (component.fixedLambdaCoordinate)
-  {
-    case Component::FixedLambdaCoordinate::GC:
-    {
-      molecules.emplace_back(tiComponentId, system.indexOfGCFractionalMoleculesPerComponent_CFCMC(tiComponentId));
-      break;
-    }
-    case Component::FixedLambdaCoordinate::PairSwap:
-    {
-      const std::size_t partner = component.pairComponentId.value();
-      molecules.emplace_back(tiComponentId,
-                             system.indexOfPairSwapFractionalMoleculesPerComponent_CFCMC(tiComponentId));
-      molecules.emplace_back(partner, system.indexOfPairSwapFractionalMoleculesPerComponent_CFCMC(partner));
-      break;
-    }
-    case Component::FixedLambdaCoordinate::GroupSwap:
-    {
-      for (std::size_t member = 0; member < system.components.size(); ++member)
-      {
-        // the sub-slots of this member that belong to this group (a member may be shared with another group)
-        const auto [first, count] =
-            system.groupSwapFractionalSubSlotRange(member, tiComponentId, Move::Types::GroupSwapCFCMC);
-        const std::size_t begin = system.indexOfGroupSwapFractionalMoleculesPerComponent_CFCMC(member) + first;
-        for (std::size_t k = 0; k < count; ++k)
-        {
-          molecules.emplace_back(member, begin + k);
-        }
-      }
-      break;
-    }
-  }
-  return molecules;
-}
-
 // difference in scaled net charge when 'oldAtoms' is replaced by 'newAtoms'
 static double scaledChargeDifference(std::span<const Atom> newAtoms, std::span<const Atom> oldAtoms)
 {
@@ -153,7 +111,13 @@ static std::optional<LambdaRescaleTrial> rescaleToLambda(System &system, std::si
 {
   LambdaRescaleTrial trial{};
 
-  const std::vector<std::pair<std::size_t, std::size_t>> moleculeIds = pinnedFractionalMolecules(system, tiComponentId);
+  std::vector<std::pair<std::size_t, std::size_t>> moleculeIds;
+  system.forEachFixedLambdaMolecule(tiComponentId, [&](std::size_t member, std::size_t slot)
+                                    { moleculeIds.emplace_back(member, slot); });
+  // Without a pinned molecule there is nothing to rescale and no Ewald sum is made: 'trialEik' is then what an
+  // earlier move left there, and an accepted exchange (at an energy difference of zero, always) put it in the place
+  // of the stored structure factors.
+  if (moleculeIds.empty()) return std::nullopt;
   trial.molecules.reserve(moleculeIds.size());
   trial.oldAtoms.reserve(moleculeIds.size());
   for (const auto &[componentId, moleculeId] : moleculeIds)
@@ -179,8 +143,8 @@ static std::optional<LambdaRescaleTrial> rescaleToLambda(System &system, std::si
     // the rescaled molecules in place, and the cell-list moves that follow would otherwise see the old lambda.
     system.cellListAtomsMoved(molecule);
 
-    // The pocket radius scales with the VDW scaling: a molecule outside every pocket at its own lambda can be
-    // inside one at the larger lambda of the partner replica.
+    // The pockets do not act on a decoupled molecule: at lambda = 0 it can be inside one, and it cannot take the
+    // larger lambda of the partner replica there.
     if (system.insideBlockedPockets(system.components[moleculeIds[i].first], molecule))
     {
       restoreLambdaRescale(system, trial);
@@ -194,6 +158,7 @@ static std::optional<LambdaRescaleTrial> rescaleToLambda(System &system, std::si
       return std::nullopt;
     }
     trial.energyDifference += nonEwaldDifference.value();
+    if (system.hasBondDipoles()) trial.energyDifference += system.bondDipoleRealDifference(molecule, oldMolecule);
 
     // the dU/dlambda-tagged charge outside this molecule, the pinned molecules (rescaled in place, in their state in
     // the chain) and every other fractional molecule alike
@@ -226,14 +191,11 @@ static std::optional<LambdaRescaleTrial> rescaleToLambda(System &system, std::si
     if (!system.forceField.omitInterPolarization)
     {
       trial.electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
+      Interactions::addReciprocalNeighborDelta(system, trial.electricFieldNeighborDelta);
       for (std::size_t i = 0; i < trial.molecules.size(); ++i)
       {
-        std::vector<double3> fieldNew(trial.molecules[i].size());
-        std::vector<double3> fieldOld(trial.oldAtoms[i].size());
-        [[maybe_unused]] std::optional<RunningEnergy> e =
-            Interactions::computeInterMolecularPolarizationElectricFieldDifference(
-                system.forceField, system.simulationBox, trial.electricFieldNeighborDelta, fieldNew, fieldOld,
-                system.spanOfMoleculeAtoms(), trial.molecules[i], trial.oldAtoms[i]);
+        Interactions::accumulateRescaledField(system, trial.molecules[i], trial.oldAtoms[i],
+                                              trial.electricFieldNeighborDelta);
       }
       trial.energyDifference += Interactions::computePolarizationEnergyNeighborDifference(
           system.forceField, system.spanOfMoleculeElectricField(), trial.electricFieldNeighborDelta,
@@ -287,6 +249,16 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::LambdaExchange(
   {
     return std::nullopt;
   }
+  // The two replicas exchange bins of one grid. The driver makes them from one template; two systems put together
+  // by hand with grids of another size or spacing would each take a bin that is not on its own grid.
+  if (lambdaA.numberOfSamplePoints != lambdaB.numberOfSamplePoints || lambdaA.delta != lambdaB.delta ||
+      binA >= lambdaA.numberOfSamplePoints || binB >= lambdaB.numberOfSamplePoints)
+  {
+    return std::nullopt;
+  }
+  // (bin * delta, and not 'coordinate(bin)' of a custom grid: the pinned molecules are scaled by bin * delta where
+  // they are made, 'System::initializeFixedLambdaFractionalMolecules', and a custom grid is that of the lambda
+  // chain of a transition-matrix run, whose lambda moves a pinned component can not be given.)
   const double lambdaValueA = static_cast<double>(binA) * lambdaA.delta;
   const double lambdaValueB = static_cast<double>(binB) * lambdaB.delta;
 

@@ -208,12 +208,15 @@ class ThreadPool
               {
                 // wait until signaled
                 tasks_[id].signal.acquire();
+                bool consumedPermit = true;
 
                 do
                 {
                   // invoke the task
                   while (auto task = tasks_[id].tasks.pop_front())
                   {
+                    if (!consumedPermit) (void)tasks_[id].signal.try_acquire();
+                    consumedPermit = false;
                     unassigned_tasks_.fetch_sub(1, std::memory_order_release);
                     try
                     {

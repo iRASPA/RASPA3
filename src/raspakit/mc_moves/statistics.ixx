@@ -66,7 +66,7 @@ export struct SubMoveStatistics
 
 export struct MCMoveStatistics
 {
-  std::uint64_t versionNumber{3};  ///< Version 3 adds FractionalIdentityExchange.
+  std::uint64_t versionNumber{2};  ///< Version 2 adds fractional reinsertion and identity exchange.
 
   bool operator==(MCMoveStatistics const&) const = default;
 

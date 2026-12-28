@@ -174,8 +174,7 @@ ParallelTempering::ParallelTempering(InputReader& reader)
     soluteComponentId = static_cast<std::size_t>(std::distance(templateSystem.components.begin(), it));
 
     // the per-replica Hamiltonians are realized by scaling the pair parameters of the solute pseudo-atom
-    // types; the replicas can not share framework interpolation grids for those types, and the
-    // polarization energy does not decompose into the scaled solute/solvent terms
+    // types. The replicas cannot share framework interpolation grids for those types.
     const std::vector<bool> soluteTypes = templateSystem.pseudoAtomTypesOfComponent(soluteComponentId.value());
     for (std::size_t type : templateSystem.forceField.settings.gridPseudoAtomIndices)
     {
@@ -186,11 +185,6 @@ ParallelTempering::ParallelTempering(InputReader& reader)
                         "for the solute pseudo-atom type '{}'; remove it from 'UseInterpolationGrids'\n",
                         templateSystem.forceField.pseudoAtoms[type].name));
       }
-    }
-    if (templateSystem.forceField.computePolarization)
-    {
-      throw std::runtime_error(
-          std::format("[ParallelTempering]: solute tempering is incompatible with 'ComputePolarization'\n"));
     }
   }
 
@@ -266,6 +260,7 @@ void ParallelTempering::setup()
   System::requireWithoutMBX(systems, "ParallelTempering");
   for (System& system : systems)
   {
+    InputReader::validateElectrostatics(system, InputReader::SimulationType::ParallelTempering);
     if (const std::optional<std::string> reason = system.timeCorrelationReplicaExchangeReason(systems.size() > 1))
       throw std::runtime_error(std::format("ParallelTempering: {}\n", reason.value()));
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
@@ -311,8 +306,12 @@ void ParallelTempering::setup()
       }
       std::print(stream, "{}",
                  wrapText(lambdaLadder, "Solute scaling lambda = T / T_eff:           ", std::string(45, ' ')));
-      std::print(stream, "  (solute-solute and intramolecular interactions scaled by lambda, solute-solvent by "
-                         "sqrt(lambda))\n");
+      std::print(stream, "  Solute pair and intramolecular energies scale by lambda. "
+                         "Solute-solvent and solute-framework pairs scale by sqrt(lambda).\n");
+      if (systems.front().hasBondDipoles())
+        std::print(stream, "  Solute charges and permanent bond moments scale by sqrt(lambda).\n");
+      if (systems.front().forceField.computePolarization)
+        std::print(stream, "  Direct polarization uses rescaled guest fields and fixed polarizabilities.\n");
     }
     if (parallelTemperingSwapEvery == 0uz)
     {
@@ -756,7 +755,7 @@ void ParallelTempering::runStage(SimulationStage stage, std::size_t numberOfCycl
 
               // the step sizes are tuned while the system equilibrates only: an adaptive kernel during production
               // makes the chain depend on its history and breaks detailed balance
-              if (stage != SimulationStage::Production && cycle % optimizeMCMovesEvery == 0uz)
+              if (stage != SimulationStage::Production && (cycle + 1uz) % optimizeMCMovesEvery == 0uz)
               {
                 system.optimizeMCMoves();
               }

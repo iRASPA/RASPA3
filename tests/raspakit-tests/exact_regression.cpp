@@ -200,17 +200,18 @@ TEST(exact_regression, itq29_pore_size_distribution)
   // the contacts are gathered at, and a probe held on every side its whole sphere for a patch: the samples the
   // sweep narrows onto a closing room moved the cliff of the 9.53 room by 1.3e-4, and 4e-5 of the weight from
   // the continuous part to the spikes, the two coming to 1.00073 as before; the rows below did not move)
+  // Match the near-coplanar cutoff to the vertex merge tolerance when resolving closing rooms.
   expectRecorded({
       {"void volume", 926.80710761972296, curve.voidVolume},
       {"probe accessible volume", 703.88411171993005, curve.probeAccessibleVolume},
 
-      {"integral", 0.26690426887094321, curve.integral},
-      {"singular weight", 0.73382148759155275, curve.singularWeight},
-      {"largest diameter", 9.5313935775402001, curve.largestDiameter},
+      {"integral", 0.26694798463291403, curve.integral},
+      {"singular weight", 0.73382739283748766, curve.singularWeight},
+      {"largest diameter", 9.5319511831811834, curve.largestDiameter},
 
-      {"probe accessible integral", 0.18360142385421721, curve.probeAccessibleIntegral},
-      {"probe accessible singular weight", 0.81704219034130199, curve.probeAccessibleSingularWeight},
-      {"probe accessible largest diameter", 10.317499816416699, curve.probeAccessibleLargestDiameter},
+      {"probe accessible integral", 0.18361172898142952, curve.probeAccessibleIntegral},
+      {"probe accessible singular weight", 0.81710434903299867, curve.probeAccessibleSingularWeight},
+      {"probe accessible largest diameter", 10.317804266060708, curve.probeAccessibleLargestDiameter},
   });
 
   // The whole of the void has some pore size, so the continuous part and the spikes come to one between them.

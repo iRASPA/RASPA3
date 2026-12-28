@@ -110,6 +110,34 @@ TEST(REWEIGHTED_HISTOGRAM_WHAM, recovers_sampled_mean_and_reports_convergence)
   EXPECT_TRUE(std::filesystem::exists("wham/reweighted_free_energies.reweighted_histogram.txt"));
 }
 
+// A replica that was run with another 'IdealGasRosenbluthWeight' than that of the growth (twice it here) samples half
+// the activity of its fugacity. The reweighted isotherm is at the fugacity it is reported at, for the temperature of
+// the replica as for one next to it: it took the normalization of the replica at the former, and jumped there.
+TEST(REWEIGHTED_HISTOGRAM_WHAM, a_given_rosenbluth_weight_belongs_to_the_replica_and_not_to_its_temperature)
+{
+  TemporaryDirectory workspace;
+  ScopedCurrentPath currentPath(workspace.path());
+
+  ReweightedHistogram simulation = makeSingleStateDriver();
+  addBalancedSamples(simulation);
+  simulation.reweightingTemperatures = {300.0, 300.0001};
+  simulation.setup();
+  simulation.systems[0].components[0].logInsertionNormalization = std::log(2.0);
+  simulation.reweightingLogNormalization = {0.0, 0.0};
+  simulation.performReweightingAnalysis();
+
+  // the replica against its own samples: half of them hold a molecule
+  EXPECT_NEAR(simulation.outputJson["output"]["reweighting"]["states"][0]["reweightedLoading"].get<double>(), 0.5,
+              1.0e-8);
+  // at twice the activity the odds of the molecule are two to one
+  ASSERT_EQ(simulation.reweightedIsotherms.size(), 2uz);
+  for (const auto& isotherm : simulation.reweightedIsotherms)
+  {
+    ASSERT_EQ(isotherm.points.size(), 1uz);
+    EXPECT_NEAR(isotherm.points[0].moleculesPerCell, 2.0 / 3.0, 1.0e-5) << isotherm.temperature;
+  }
+}
+
 TEST(REWEIGHTED_HISTOGRAM_WHAM, empty_samples_skip_analysis)
 {
   TemporaryDirectory workspace;
@@ -1036,6 +1064,30 @@ TEST(REWEIGHTED_HISTOGRAM_WHAM, warmup_exchange_rates_refine_only_automatic_ladd
     EXPECT_EQ(simulation.systems[i].components[0].fugacityCoefficient, 1.0);
     EXPECT_EQ(simulation.swapAttemptsPerPressurePair[i - 1], 0uz);
   }
+}
+
+// A ladder has one direction, visited at every sweep: the two sets of disjoint pairs take turns from sweep to sweep.
+// With the offset of the grid (which visits a direction every other sweep) each set was used twice in a row.
+TEST(REWEIGHTED_HISTOGRAM_WHAM, swap_sweeps_of_a_ladder_alternate_between_the_two_sets_of_pairs)
+{
+  TemporaryDirectory workspace;
+  ScopedCurrentPath currentPath(workspace.path());
+  auto system = makeIdealParticleSystem();
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::Swap, 1.0);
+  system.components[0].swappable = true;
+  system.components[0].fugacityCoefficientGiven = true;
+  ReweightedHistogramParameters parameters;
+  const std::vector<double> ladder{1.e2, 1.e3, 1.e4, 1.e5};
+  ReweightedHistogram simulation(std::move(system), {300.0}, ladder, parameters);
+  simulation.setup();
+  ASSERT_EQ(simulation.swapAttemptsPerPressurePair.size(), 3uz);
+  const auto stage = ReweightedHistogram::SimulationStage::Equilibration;
+  simulation.performSwapSweep(stage, 1000);
+  EXPECT_EQ(simulation.swapAttemptsPerPressurePair, (std::vector<std::size_t>{1, 0, 1}));
+  simulation.performSwapSweep(stage, 1000);
+  EXPECT_EQ(simulation.swapAttemptsPerPressurePair, (std::vector<std::size_t>{1, 1, 1}));
+  simulation.performSwapSweep(stage, 1000);
+  EXPECT_EQ(simulation.swapAttemptsPerPressurePair, (std::vector<std::size_t>{2, 1, 2}));
 }
 
 TEST(REWEIGHTED_HISTOGRAM_WHAM, explicit_ladder_checks_overlap_without_moving_pressures)

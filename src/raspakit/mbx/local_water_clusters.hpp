@@ -89,7 +89,7 @@ inline bool supported(bblock::System& system) {
     const auto box = system.GetBox();
     const double r2 = system.Get2bCutoff(), r3 = system.Get3bCutoff();
     if (box.size() != 9 || !(r2 > 0 && r3 > 0) ||
-        !system.Get2bIgnorePoly().empty() || !system.Get3bIgnorePoly().empty()) return false;
+        !system.GetFFMons().empty() || !system.Get2bIgnorePoly().empty() || !system.Get3bIgnorePoly().empty()) return false;
     // (a water pair that the input gives to TTM-nrg has no MB-pol dimer term: as local_co2_clusters.hpp)
     for (const auto& pair : system.GetTTMnrgPairs())
         if (pair.first == "h2o" && pair.second == "h2o") return false;

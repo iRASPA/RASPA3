@@ -762,7 +762,10 @@ bool PolymerLinkTable::rampsActive() const
   {
     if (reacted(i) && currentStep < groupStep[i] + relaxationSteps) return true;
   }
-  return false;
+  // The overridden terms ramp from the step of the retyping, whatever the state of the group: a reaction that
+  // leaves a group in its initial state, or returns it there, retypes atoms as well.
+  return std::ranges::any_of(retypings, [&](const Retyping &retyping)
+                             { return currentStep < retyping.step + relaxationSteps; });
 }
 
 // ---- reactions ----------------------------------------------------------------------------------------------------
@@ -831,8 +834,27 @@ PolymerLinkTable::ApplyResult PolymerLinkTable::apply(std::size_t ruleIndex, std
   std::vector<std::array<std::uint32_t, 2>> bondAtoms{};
   for (const std::array<RoleIndex, 2> &bond : rule.bondAtoms)
   {
-    bondAtoms.push_back({atomOf(groups[bond[0].reactant], bond[0].role, components),
-                         atomOf(groups[bond[1].reactant], bond[1].role, components)});
+    const std::array<std::uint32_t, 2> pair{atomOf(groups[bond[0].reactant], bond[0].role, components),
+                                            atomOf(groups[bond[1].reactant], bond[1].role, components)};
+    const PolymerAtomRef ra = layout.ref(pair[0]);
+    const PolymerAtomRef rb = layout.ref(pair[1]);
+    auto isPair = [&](const auto &b) { return (b.a == ra && b.b == rb) || (b.a == rb && b.b == ra); };
+    // A second bond on a bonded pair would count its bond, bend and torsion terms twice. Taken from the logs of
+    // the bonds, which hold after a restart as well (a bond of the molecule that was broken can form again).
+    const Component &component = components[ra.componentId];
+    const bool bondedInMolecule = ra.sameMolecule(rb) && ra.atomIndex < component.connectivityTable.numberOfBeads &&
+                                  rb.atomIndex < component.connectivityTable.numberOfBeads &&
+                                  component.connectivityTable[ra.atomIndex, rb.atomIndex] &&
+                                  std::ranges::none_of(brokenBonds, isPair);
+    if (pair[0] == pair[1] || bondedInMolecule || std::ranges::any_of(bonds, isPair))
+    {
+      throw std::runtime_error(std::format(
+          "[Polymerization]: reaction '{}' bonds atom {} of molecule {} of component '{}' to atom {} of molecule {} "
+          "of component '{}', which are {}\n",
+          rule.name, ra.atomIndex, ra.moleculeIndex, components[ra.componentId].name, rb.atomIndex, rb.moleculeIndex,
+          components[rb.componentId].name, pair[0] == pair[1] ? "the same atom" : "bonded already"));
+    }
+    bondAtoms.push_back(pair);
   }
   std::vector<std::array<std::uint32_t, 4>> centreAtoms{};
   for (std::size_t k = 0; k < rule.stereoAtoms.size(); ++k) centreAtoms.push_back(stereoAtoms(rule, k, groups, components));
@@ -1020,8 +1042,21 @@ PolymerLinkTable::ApplyResult PolymerLinkTable::apply(std::size_t ruleIndex, std
 
 // ---- derived topology ---------------------------------------------------------------------------------------------
 
+bool PolymerLinkTable::canFormBonds(const ReactionRule &rule, std::span<const std::size_t> groups,
+                                    const std::vector<Component> &components) const
+{
+  return std::ranges::all_of(rule.bondAtoms,
+                             [&](const std::array<RoleIndex, 2> &bond)
+                             {
+                               const std::uint32_t a = atomOf(groups[bond[0].reactant], bond[0].role, components);
+                               const std::uint32_t b = atomOf(groups[bond[1].reactant], bond[1].role, components);
+                               return a != b && !std::ranges::contains(neighboursOf(a, components), b);
+                             });
+}
+
 std::vector<std::uint32_t> PolymerLinkTable::neighboursOf(std::uint32_t atom,
-                                                          const std::vector<Component> &components) const
+                                                          const std::vector<Component> &components,
+                                                          bool includeBroken) const
 {
   const PolymerAtomRef r = layout.ref(atom);
   const Component &component = components[r.componentId];
@@ -1032,7 +1067,7 @@ std::vector<std::uint32_t> PolymerLinkTable::neighboursOf(std::uint32_t atom,
     for (std::size_t local : component.connectivityTable.findAllNeighbors(r.atomIndex))
     {
       const std::uint32_t partner = static_cast<std::uint32_t>(start + local);
-      if (!brokenPairs.empty() && brokenPairs.contains(canonical<2>({atom, partner}))) continue;
+      if (!includeBroken && !brokenPairs.empty() && brokenPairs.contains(canonical<2>({atom, partner}))) continue;
       result.push_back(partner);
     }
   }
@@ -1127,8 +1162,8 @@ void PolymerLinkTable::rebuild(const ForceField &forceField, const std::vector<C
     const std::uint32_t A = static_cast<std::uint32_t>(layout.index(bonds[k].a));
     const std::uint32_t B = static_cast<std::uint32_t>(layout.index(bonds[k].b));
     keep(bondTerms, canonical<2>({A, B}), k);
-    const std::vector<std::uint32_t> nA = without(neighboursOf(A, components), B);
-    const std::vector<std::uint32_t> nB = without(neighboursOf(B, components), A);
+    const std::vector<std::uint32_t> nA = without(neighboursOf(A, components, true), B);
+    const std::vector<std::uint32_t> nB = without(neighboursOf(B, components, true), A);
     for (std::uint32_t X : nA) keep(bendTerms, canonical<3>({X, A, B}), k);
     for (std::uint32_t Y : nB) keep(bendTerms, canonical<3>({A, B, Y}), k);
     for (std::uint32_t X : nA)
@@ -1137,60 +1172,148 @@ void PolymerLinkTable::rebuild(const ForceField &forceField, const std::vector<C
       {
         if (X != Y) keep(torsionTerms, canonical<4>({X, A, B, Y}), k);
       }
-      for (std::uint32_t W : neighboursOf(X, components))
+      for (std::uint32_t W : neighboursOf(X, components, true))
       {
         if (W != A && W != B) keep(torsionTerms, canonical<4>({W, X, A, B}), k);
       }
     }
     for (std::uint32_t Y : nB)
     {
-      for (std::uint32_t Z : neighboursOf(Y, components))
+      for (std::uint32_t Z : neighboursOf(Y, components, true))
       {
         if (Z != B && Z != A) keep(torsionTerms, canonical<4>({A, B, Y, Z}), k);
       }
     }
   }
 
-  for (const auto &[key, k] : bondTerms)
+  // A link potential is active from its formation (or retyping) until the
+  // next retyping or break. Its weight is the difference of the two ramps,
+  // so even overlapping changes telescope to the final template.
+  std::unordered_map<std::uint32_t, std::vector<const Retyping*>> changesByAtom;
+  for (const auto& change : retypings)
+    changesByAtom[static_cast<std::uint32_t>(layout.index(change.atom))].push_back(&change);
+  //
+  // A term is there while every bond it runs through is, and is a link term while one of them is a polymer bond.
+  // The bonds of a term have lives of their own: a bond of the molecule from the start to its breaking, a polymer
+  // bond from its formation (to its breaking, where a later reaction breaks it). The lives of the term are the
+  // intersections of those, each started by the polymer bond that completes it. One life was kept per term, that of
+  // its newest bond: with a polymer bond A-B formed at t1, the bond X-A of the molecule broken at t2 and joined
+  // again by a polymer bond at t3, the bend X-A-B was given the life from t3 only. Its first life, from t1 to t2,
+  // was dropped: where t3 fell inside the ramp of the breaking, the part of the bend still ramping out went from
+  // its weight to nothing in one step.
+  struct TermLife
   {
-    const std::optional<BondPotential> potential =
-        templates.bond({atoms[key[0]].type, atoms[key[1]].type}, {key[0], key[1]});
-    if (!potential.has_value())
-    {
-      throw std::runtime_error(std::format(
-          "[Polymerization]: no 'Bonds' template for the polymer bond {}(add [[\"{}\", \"{}\"], ...] to the "
-          "'Polymerization' block)\n",
-          describe(key), typeName(key[0]), typeName(key[1])));
-    }
-    linkBonds.push_back(LinkBondTerm{key, potential.value(), k});
-  }
-  for (const auto &[key, k] : bendTerms)
+    std::optional<std::uint64_t> start{};  ///< No value: from the start of the run (the bonds of the molecule).
+    std::optional<std::uint64_t> end{};    ///< No value: not ended.
+    std::optional<std::uint32_t> bond{};   ///< The polymer bond whose formation is the start.
+  };
+  std::map<std::array<std::uint32_t, 2>, std::vector<std::uint32_t>> polymerBondsOfPair{};
+  for (std::uint32_t k = 0; k < bonds.size(); ++k)
   {
-    const std::optional<BendPotential> potential = templates.bend(
-        {atoms[key[0]].type, atoms[key[1]].type, atoms[key[2]].type}, {key[0], key[1], key[2]});
-    if (!potential.has_value())
-    {
-      throw std::runtime_error(std::format(
-          "[Polymerization]: no 'Bends' template for the bend {}(add [[\"{}\", \"{}\", \"{}\"], ...] to the "
-          "'Polymerization' block)\n",
-          describe(key), typeName(key[0]), typeName(key[1]), typeName(key[2])));
-    }
-    linkBends.push_back(LinkBendTerm{key, potential.value(), k});
+    polymerBondsOfPair[canonical<2>({static_cast<std::uint32_t>(layout.index(bonds[k].a)),
+                                     static_cast<std::uint32_t>(layout.index(bonds[k].b))})]
+        .push_back(k);
   }
-  for (const auto &[key, k] : torsionTerms)
+  auto livesOfPair = [&](const std::array<std::uint32_t, 2>& pair)
   {
-    const std::optional<TorsionPotential> potential =
-        templates.torsion({atoms[key[0]].type, atoms[key[1]].type, atoms[key[2]].type, atoms[key[3]].type},
-                          {key[0], key[1], key[2], key[3]});
-    if (!potential.has_value())
+    std::vector<TermLife> lives{};
+    const auto brokenIt = brokenPairs.find(pair);
+    const std::optional<std::uint64_t> brokenStep =
+        brokenIt == brokenPairs.end() ? std::nullopt : std::optional{brokenIt->second};
+    const PolymerAtomRef ra = layout.ref(pair[0]);
+    const PolymerAtomRef rb = layout.ref(pair[1]);
+    if (ra.sameMolecule(rb) && ra.atomIndex < components[ra.componentId].connectivityTable.numberOfBeads)
     {
-      throw std::runtime_error(std::format(
-          "[Polymerization]: no 'Torsions' template for the torsion {}(add [[\"{}\", \"{}\", \"{}\", \"{}\"], ...] "
-          "to the 'Polymerization' block)\n",
-          describe(key), typeName(key[0]), typeName(key[1]), typeName(key[2]), typeName(key[3])));
+      for (std::size_t local : components[ra.componentId].connectivityTable.findAllNeighbors(ra.atomIndex))
+      {
+        if (local != rb.atomIndex) continue;
+        lives.push_back(TermLife{std::nullopt, brokenStep, std::nullopt});
+        break;
+      }
     }
-    linkTorsions.push_back(LinkTorsionTerm{key, potential.value(), k});
-  }
+    if (const auto it = polymerBondsOfPair.find(pair); it != polymerBondsOfPair.end())
+    {
+      for (std::uint32_t k : it->second)
+      {
+        // (a pair that a reaction joined after its breaking is a bond: the break ended the bond of the molecule)
+        const std::uint64_t formed = bonds[k].formedAtStep;
+        lives.push_back(TermLife{formed, brokenStep && *brokenStep > formed ? brokenStep : std::nullopt, k});
+      }
+    }
+    return lives;
+  };
+  auto buildLinks = [&]<std::size_t N>(const std::map<std::array<std::uint32_t, N>, std::uint32_t>& terms,
+                                       auto& links, auto lookup, const char* name)
+  {
+    for (const auto& [key, newest] : terms)
+    {
+      std::vector<TermLife> lives{TermLife{}};
+      for (std::size_t i = 1; i < N; ++i)
+      {
+        const std::vector<TermLife> pairLives = livesOfPair(canonical<2>({key[i - 1], key[i]}));
+        std::vector<TermLife> combined{};
+        for (const TermLife& a : lives)
+        {
+          for (const TermLife& b : pairLives)
+          {
+            TermLife life{};
+            const bool startOfB = b.start && (!a.start || *b.start > *a.start);
+            life.start = startOfB ? b.start : a.start;
+            life.bond = startOfB ? b.bond : a.bond;
+            life.end = a.end && b.end ? std::optional{std::min(*a.end, *b.end)} : (a.end ? a.end : b.end);
+            if (life.start && life.end && *life.end <= *life.start) continue;
+            combined.push_back(life);
+          }
+        }
+        lives = std::move(combined);
+      }
+      for (const TermLife& life : lives)
+      {
+        // (without a polymer bond: a term of the molecule itself)
+        if (!life.bond) continue;
+        const std::uint32_t k = *life.bond;
+        const auto formed = *life.start;
+        const std::optional<std::uint64_t> broken = life.end;
+        std::array<std::size_t, N> ids{};
+        std::ranges::copy(key, ids.begin());
+        std::set<std::uint64_t> steps{formed};
+        for (auto atom : key)
+          if (auto it = changesByAtom.find(atom); it != changesByAtom.end())
+            for (auto change : it->second)
+              if (change->step > formed && (!broken || change->step < *broken)) steps.insert(change->step);
+
+        for (auto it = steps.begin(); it != steps.end(); ++it)
+        {
+          const auto next = std::next(it);
+          const auto end = next == steps.end() ? broken : std::optional{*next};
+          std::array<std::uint16_t, N> types{};
+          for (std::size_t i = 0; i < N; ++i)
+          {
+            types[i] = atoms[key[i]].type;
+            if (auto history = changesByAtom.find(key[i]); history != changesByAtom.end())
+              for (auto change : history->second)
+                if (change->step > *it)
+                {
+                  types[i] = change->from;
+                  break;
+                }
+          }
+          auto potential = (templates.*lookup)(types, ids);
+          if (!potential)
+          {
+            std::string names;
+            for (auto type : types) names += std::format(" '{}' ", forceField.pseudoAtoms[type].name);
+            throw std::runtime_error(std::format("[Polymerization]: no '{}' template for {} at step {} ({})",
+                                                 name, describe(key), *it, names));
+          }
+          links.push_back({key, *potential, k, *it, end});
+        }
+      }
+    }
+  };
+  buildLinks(bondTerms, linkBonds, &decltype(templates)::bond, "Bonds");
+  buildLinks(bendTerms, linkBends, &decltype(templates)::bend, "Bends");
+  buildLinks(torsionTerms, linkTorsions, &decltype(templates)::torsion, "Torsions");
 
   // The pairs whose non-bonded treatment changes: within three bonds of each other through a formed bond, or
   // through a broken bond. The events (formations and breakings) are replayed in the order of their steps on a
@@ -1251,10 +1374,8 @@ void PolymerLinkTable::rebuild(const ForceField &forceField, const std::vector<C
     }
     return result;
   };
-  // the atoms within 'maxDepth' bonds of 'start' (with their distance); 'extra' is a bond added to the topology
-  // (a broken bond, for the neighbourhood through it)
-  auto breadthFirst = [&](std::uint32_t start, std::size_t maxDepth,
-                          std::optional<std::array<std::uint32_t, 2>> extra = std::nullopt)
+  // The atoms within maxDepth bonds in the current replay topology.
+  auto breadthFirst = [&](std::uint32_t start, std::size_t maxDepth)
   {
     std::unordered_map<std::uint32_t, std::size_t> distance{{start, 0}};
     std::vector<std::uint32_t> frontier{start};
@@ -1263,13 +1384,7 @@ void PolymerLinkTable::rebuild(const ForceField &forceField, const std::vector<C
       std::vector<std::uint32_t> next{};
       for (std::uint32_t atom : frontier)
       {
-        std::vector<std::uint32_t> neighbours = neighboursAt(atom);
-        if (extra.has_value())
-        {
-          if (atom == (*extra)[0]) neighbours.push_back((*extra)[1]);
-          if (atom == (*extra)[1]) neighbours.push_back((*extra)[0]);
-        }
-        for (std::uint32_t neighbour : neighbours)
+        for (std::uint32_t neighbour : neighboursAt(atom))
         {
           if (distance.try_emplace(neighbour, depth).second) next.push_back(neighbour);
         }
@@ -1366,6 +1481,21 @@ void PolymerLinkTable::rebuild(const ForceField &forceField, const std::vector<C
       {
         if (u == v || du + 1 + dv > 3) continue;
         const std::array<std::uint32_t, 2> key = canonical<2>({u, v});
+        // Two atoms of one rigid group are excluded whatever their distance along the bonds, and stay so: the
+        // group holds them. A flexible atom bonded to two atoms of the group makes them a 1-3 pair through it,
+        // and the breaking of one of those bonds released the pair, as if its exclusion had been that of the
+        // path: the non-bonded interaction of two atoms at a fixed distance was switched on.
+        {
+          const PolymerAtomRef ru = layout.ref(key[0]);
+          const PolymerAtomRef rv = layout.ref(key[1]);
+          if (ru.sameMolecule(rv))
+          {
+            const Component &component = components[ru.componentId];
+            const std::optional<std::size_t> group = component.rigidFragmentContaining(ru.atomIndex);
+            if (component.rigid || (group.has_value() && group == component.rigidFragmentContaining(rv.atomIndex)))
+              continue;
+          }
+        }
         const std::size_t d = graphDistance(key[0], key[1]);  // in the topology of the event (4: beyond three bonds)
 
         auto chainIt = chains.find(key);
@@ -1393,6 +1523,8 @@ void PolymerLinkTable::rebuild(const ForceField &forceField, const std::vector<C
         correction.wanted = wanted.state;
         correction.wantedScaling = wanted.scaling;
         correction.listed = true;
+        // (only the first entry of a pair takes away what the sums of the molecule count)
+        correction.countedFromMoleculeExclusions = chainIt == chains.end() && counted.state == PairState::Excluded;
         if (chainIt == chains.end()) chainIt = chains.emplace(key, PairChain{counted, {}}).first;
         chainIt->second.entries.push_back(chain.size());
         chain.push_back(correction);
@@ -1403,6 +1535,14 @@ void PolymerLinkTable::rebuild(const ForceField &forceField, const std::vector<C
   {
     std::size_t last = first;
     while (last < events.size() && events[last].step == events[first].step) ++last;
+    // Snapshot only the affected neighbourhoods before any simultaneous
+    // break. A released 1-3 or 1-4 path may cross several breaking bonds.
+    std::unordered_map<std::uint32_t, decltype(breadthFirst(0, 2))> before;
+    for (std::size_t e = first; e < last; ++e)
+      if (events[e].breaking)
+        for (auto atom : events[e].atoms)
+          if (!before.contains(atom)) before.emplace(atom, breadthFirst(atom, 2));
+
     // the topology after the events of this step
     for (std::size_t e = first; e < last; ++e)
     {
@@ -1426,7 +1566,7 @@ void PolymerLinkTable::rebuild(const ForceField &forceField, const std::vector<C
         // around a broken bond the affected pairs are the ones that were within three bonds through it: the
         // neighbourhoods in the topology with the bond still present
         const std::array<std::uint32_t, 2> bond = canonical<2>(event.atoms);
-        correctPairs(breadthFirst(bond[0], 2, bond), breadthFirst(bond[1], 2, bond), event.step, true);
+        correctPairs(before.at(bond[0]), before.at(bond[1]), event.step, true);
       }
       else
       {
@@ -1995,6 +2135,8 @@ PolymerLinkTable::NetworkStatistics PolymerLinkTable::networkStatistics(const Si
   // fractions are taken of the same units, the molecules with every further fragment of a split one counted
   // (taken of the unsplit molecules, ten split initiators and ninety monomers in one network were a gel fraction
   // of 110 / 100).
+  // (also those of a split molecule that no polymer bond has reached yet, which the walk over the bonds left out)
+  for (const BrokenBond &bond : brokenBonds) fragmentsOf(bond.a);
   for (const auto &[molecule, split] : fragments)
   {
     if (molecule.first < groupsPerMolecule.size() && groupsPerMolecule[molecule.first] > 0 && split.count > 1)

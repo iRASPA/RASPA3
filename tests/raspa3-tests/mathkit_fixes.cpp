@@ -983,3 +983,79 @@ TEST(MATHKIT_FIXES, euler_angles_close_to_a_pole_are_not_snapped_to_it)
   EXPECT_NEAR(found.x, 0.3, 1.0e-6);
   EXPECT_EQ(found.z, 0.0);
 }
+
+// A repeated root of a quadratic whose root is no binary fraction: the coefficients were divided by the first one, and
+// the discriminant of the rounded quotients came out a few ulps below zero, without a root.
+TEST(MATHKIT_FIXES, quadratic_keeps_a_repeated_root_and_the_range_of_its_coefficients)
+{
+  const auto solve = [](double c, double b, double a)
+  {
+    double coefficients[4] = {c, b, a, 0.0};
+    double roots[3] = {0.0, 0.0, 0.0};
+    int numberOfRoots = 0;
+    cubic(coefficients, roots, &numberOfRoots);
+    return std::vector<double>(roots, roots + numberOfRoots);
+  };
+
+  // (p x - q)^2, exact in doubles
+  std::size_t missed = 0;
+  for (int p = 1; p <= 60; ++p)
+  {
+    for (int q = -60; q <= 60; ++q)
+    {
+      const std::vector<double> roots =
+          solve(static_cast<double>(q * q), -2.0 * static_cast<double>(p * q), static_cast<double>(p * p));
+      const double root = static_cast<double>(q) / static_cast<double>(p);
+      if (roots.size() != 2uz)
+      {
+        ++missed;
+        continue;
+      }
+      EXPECT_NEAR(roots[0], root, 4.0e-16 * std::abs(root)) << p << " " << q;
+      EXPECT_NEAR(roots[1], root, 4.0e-16 * std::abs(root)) << p << " " << q;
+    }
+  }
+  EXPECT_EQ(missed, 0uz);
+
+  // two roots, close together or far apart: (x - 1) (x - 1 - 2^-20), (x - 1e-9) (x - 1e9)
+  const double close = 1.0 + std::ldexp(1.0, -20);
+  const std::vector<double> pair = solve(close, -(1.0 + close), 1.0);
+  ASSERT_EQ(pair.size(), 2uz);
+  EXPECT_NEAR(pair[0], 1.0, 1.0e-15);
+  EXPECT_NEAR(pair[1], close, 1.0e-15);
+  const std::vector<double> apart = solve(1.0, -(1.0e9 + 1.0e-9), 1.0);
+  ASSERT_EQ(apart.size(), 2uz);
+  EXPECT_NEAR(apart[0], 1.0e-9, 1.0e-24);
+  EXPECT_NEAR(apart[1], 1.0e9, 1.0e-6);
+
+  // squares beyond the range of a double: (x - 2) (x - 3) with coefficients of 1e200 and 1e-200
+  for (const double scale : {1.0e200, 1.0e-200, -1.0e200})
+  {
+    const std::vector<double> roots = solve(6.0 * scale, -5.0 * scale, scale);
+    ASSERT_EQ(roots.size(), 2uz) << scale;
+    EXPECT_NEAR(roots[0], 2.0, 1.0e-14) << scale;
+    EXPECT_NEAR(roots[1], 3.0, 1.0e-14) << scale;
+  }
+
+  // no real root, however close: x^2 + 2^-60 and (x - 1)^2 + 2^-40
+  EXPECT_TRUE(solve(std::ldexp(1.0, -60), 0.0, 1.0).empty());
+  EXPECT_TRUE(solve(1.0 + std::ldexp(1.0, -40), -2.0, 1.0).empty());
+}
+
+// The rotation of one set of positions onto another needs two sets of one size: the second was read beyond its end.
+TEST(MATHKIT_FIXES, the_rotation_of_a_set_of_positions_refuses_another_size)
+{
+  std::vector<double3> a{double3(1.0, 0.0, 0.0), double3(0.0, 1.0, 0.0), double3(0.0, 0.0, 2.0)};
+  std::vector<double3> b{double3(1.0, 0.0, 0.0), double3(0.0, 1.0, 0.0)};
+  const double3 origin(0.0, 0.0, 0.0);
+  EXPECT_THROW(std::ignore = double3x3::computeRotationMatrix(origin, a, origin, b), std::invalid_argument);
+
+  // a rotation is recovered, and a mirror image gives a rotation as well
+  const double3x3 rotation = double3x3::buildRotationMatrix(simd_quatd::fromAxisAngle(0.7, double3(0.6, 0.0, 0.8)));
+  std::vector<double3> rotated;
+  for (const double3& position : a) rotated.push_back(rotation * position);
+  const double3x3 fitted = double3x3::computeRotationMatrix(origin, a, origin, rotated);
+  for (std::size_t i = 0; i != a.size(); ++i) EXPECT_LT((fitted * a[i] - rotated[i]).length(), 1.0e-14);
+  for (double3& position : rotated) position = -position;
+  EXPECT_NEAR(double3x3::computeRotationMatrix(origin, a, origin, rotated).determinant(), 1.0, 1.0e-14);
+}

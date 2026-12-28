@@ -15,12 +15,11 @@ import randomnumbers;
 import system;
 import running_energy;
 import forcefield;
-import interactions_ewald;
 import mc_moves_move_types;
 import mc_moves_cputime;
 import mc_moves_multi_trial_common;
 
-// Multiple-try reinsertion. Every weight is W~ = W e^{-beta U_F(state)} with U_F the Fourier energy of the
+// Multiple-try reinsertion. Every weight is W~ = W e^{-beta U_F(state)} with U_F the correction energy of the
 // whole state the trial would produce; the common factor e^{-beta U_F(current)} cancels between the two
 // sets, so the energies are measured relative to the CURRENT state throughout. Forward set: M regrowths k
 // with W~_k = W_k e^{-beta dU_F(k, o)}; the selected trial is i. Reverse set: the old configuration o itself
@@ -51,7 +50,8 @@ std::optional<RunningEnergy> MC_Moves::reinsertionMoveMultiTrialCBMC(RandomNumbe
   const std::size_t numberOfTrials = std::max<std::size_t>(1, component.numberOfTrialMolecules);
 
   // Both sets: the long-range energy of a regrowth k is dU_F(k, o); that of the old configuration is zero.
-  const CBMC::LongRangeCorrection longRange = longRangeCorrection(system, oldMolecule, false, 0.0);
+  MultiTrialCorrection correction(system, MultiTrialCorrection::Mode::Reinsertion, oldMolecule);
+  const auto longRange = correction.weights();
 
   std::optional<CBMC::MultiTrialGrowResult> growData =
       timed(system, component, move, Move::Timing::NonEwald,
@@ -67,19 +67,15 @@ std::optional<RunningEnergy> MC_Moves::reinsertionMoveMultiTrialCBMC(RandomNumbe
                                           growData->selected.firstBeadLogStoredR, numberOfTrials, longRange);
             });
 
-  // Re-evaluate the selected trial so that 'trialEik' holds its structure factor.
-  std::span<const Atom> newMolecule = std::span(growData->selected.atoms.begin(), growData->selected.atoms.end());
-  const LongRangeDifference selectedLongRange =
-      timed(system, component, move, Move::Timing::Ewald,
-            [&] { return longRangeDifference(system, newMolecule, oldMolecule, false); });
-
   const double logAcceptance = growData->logMeanWeight - retraceData.logMeanWeight +
                                growData->logProposalCorrection + retraceData.logProposalCorrection;
   // the exponent held to the range of a double: a regrowth out of a high-energy state overflowed to infinity
   if (random.uniform() < MC_Moves::boundedExp(logAcceptance))
   {
     component.mc_moves_statistics.addAccepted(move);
-    Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
+    const std::span<const Atom> newMolecule = growData->selected.atoms;
+    const RunningEnergy selectedLongRange =
+        timed(system, component, move, Move::Timing::Ewald, [&] { return correction.accept(newMolecule); });
     std::copy(newMolecule.begin(), newMolecule.end(), moleculeAtoms.begin());
     system.cellListAtomsMoved(moleculeAtoms);
     // the grown record carries the new center of mass and orientation; the position of the molecule in the atom
@@ -87,7 +83,7 @@ std::optional<RunningEnergy> MC_Moves::reinsertionMoveMultiTrialCBMC(RandomNumbe
     const std::size_t atomIndex = molecule.atomIndex;
     molecule = growData->selected.molecule;
     molecule.atomIndex = atomIndex;
-    return (growData->selected.energies - retraceData.old.energies) + selectedLongRange.total();
+    return (growData->selected.energies - retraceData.old.energies) + selectedLongRange;
   }
   return std::nullopt;
 }

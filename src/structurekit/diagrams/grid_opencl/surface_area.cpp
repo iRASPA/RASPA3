@@ -49,6 +49,13 @@ void GridSurfaceArea::run(const PairInteractions &interactions, const Crystal &f
   }
   this->probeRadius = 0.5 * interactions[probeType.value()].sizeParameter;
 
+  // (a grid of no points has no surface to draw, and its counts are divided by below)
+  grid.requirePoints("GridSurfaceArea");
+  if (grid.closestAtom.size() != grid.clearance.size())
+  {
+    throw std::runtime_error("GridSurfaceArea: the clearance grid names no nearest atom for its points\n");
+  }
+
   // The totals are added to triangle by triangle below, so a second run on the same object starts them over
   // rather than adding to what the first one left.
   this->accessibleSurfaceArea = 0.0;
@@ -182,6 +189,53 @@ void GridSurfaceArea::run(const PairInteractions &interactions, const Crystal &f
                            static_cast<double>(baseJ + dj) / static_cast<double>(ny),
                            static_cast<double>(baseK + dk) / static_cast<double>(nz));
             double distance = (cell * (corner - centre)).length();
+            if (distance < nearest)
+            {
+              nearest = distance;
+              atom = grid.closestAtom[voxel];
+            }
+          }
+        }
+      }
+    }
+
+    // A piece lying in a plane of the grid lies in the cubes on either side of that plane, and the one read above is
+    // whichever its middle rounded into. It is cut from the cube on the solid side: a point whose clearance is the
+    // level exactly is open, by a hair, and the wall is drawn in its own plane from the cube below it. Read from the
+    // other, the piece has no solid corner, and its area was in the total and in no atom's share. The solid corner
+    // nearest it is then looked for in the cubes across each plane of the grid that the piece's middle lies in.
+    if (atom < 0)
+    {
+      const double steps[3] = {centre.x * static_cast<double>(nx), centre.y * static_cast<double>(ny),
+                               centre.z * static_cast<double>(nz)};
+      const std::size_t counts[3] = {nx, ny, nz};
+      std::ptrdiff_t low[3], high[3];
+      for (std::size_t axis = 0; axis < 3; ++axis)
+      {
+        const double plane = std::round(steps[axis]);
+        const bool inPlane = std::abs(steps[axis] - plane) < 1.0e-9 * std::max(1.0, plane);
+        const std::ptrdiff_t base =
+            static_cast<std::ptrdiff_t>(std::min(static_cast<std::size_t>(steps[axis]), counts[axis] - 1));
+        low[axis] = inPlane ? static_cast<std::ptrdiff_t>(plane) - 1 : base;
+        high[axis] = inPlane ? static_cast<std::ptrdiff_t>(plane) + 1 : base + 1;
+      }
+      for (std::ptrdiff_t k = low[2]; k <= high[2]; ++k)
+      {
+        for (std::ptrdiff_t j = low[1]; j <= high[1]; ++j)
+        {
+          for (std::ptrdiff_t i = low[0]; i <= high[0]; ++i)
+          {
+            const auto wrap = [](std::ptrdiff_t index, std::size_t count)
+            {
+              const std::ptrdiff_t n = static_cast<std::ptrdiff_t>(count);
+              return static_cast<std::size_t>(((index % n) + n) % n);
+            };
+            const std::size_t voxel = grid.voxelIndex(wrap(i, nx), wrap(j, ny), wrap(k, nz));
+            if (grid.clearance[voxel] >= threshold) continue;
+            const double3 corner(static_cast<double>(i) / static_cast<double>(nx),
+                                 static_cast<double>(j) / static_cast<double>(ny),
+                                 static_cast<double>(k) / static_cast<double>(nz));
+            const double distance = (cell * (corner - centre)).length();
             if (distance < nearest)
             {
               nearest = distance;

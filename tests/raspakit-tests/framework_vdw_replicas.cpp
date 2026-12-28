@@ -13,6 +13,7 @@ import framework;
 import van_der_waals_potential;
 import vdwparameters;
 import intra_molecular_potentials;
+import intra_molecular_exclusions;
 import potential_pair_vdw;
 import potential_pair_derivatives;
 import potential_pair_coulomb;
@@ -437,5 +438,78 @@ TEST(framework_vdw_replicas, dynamics_refuses_a_mobile_framework_with_a_replicat
     {
       EXPECT_NO_THROW(system.requireSupportedDynamicsConstraints());
     }
+  }
+}
+
+// Beyond half the smallest perpendicular width of a skewed cell, rounding the fractional separation does not give
+// the shortest image: in a hexagonal cell of 8 A the 1-4 pair at (0.4, 3.8, 0) A (3.82 A) rounds to the image one
+// cell along b, at 5.40 A. The bonded image is the shortest one. The pair loop took the rounded one: the list of a
+// large framework left the bonded 1-4 pair at full strength and scaled the image that is not bonded, and the listed
+// pairs of a small framework gave that image the 1-4 parameters.
+TEST(framework_vdw_replicas, the_bonded_image_in_a_skewed_cell_is_the_shortest_one)
+{
+  const double cutOff = 10.0;
+  ForceField forceField({{"C", false, 12.0, 0.0, 0.0, 6, false}}, {{100.0, 3.0}},
+                        ForceField::MixingRule::Lorentz_Berthelot, cutOff, cutOff, cutOff, false, false, false);
+  forceField.setPair14SelfInteraction(0, VDWParameters(40.0, 3.4));
+  forceField.preComputeCutOffDependentParameters();
+
+  const SimulationBox box(8.0, 8.0, 12.0, 0.5 * std::numbers::pi, 0.5 * std::numbers::pi, 2.0 * std::numbers::pi / 3.0);
+  const double3 origin(2.0, 0.5, 5.0);
+  const std::array<double3, 4> positions{origin, origin + double3(0.2, 1.2, 1.4), origin + double3(0.2, 2.6, 1.4),
+                                         origin + double3(0.4, 3.8, 0.0)};
+  {
+    const double3 separation = positions[0] - positions[3];
+    const double3 roundedImage = box.applyPeriodicBoundaryConditions(separation);
+    ASSERT_GT(roundedImage.length(), separation.length() + 1.0);
+    ASSERT_NEAR(box.shortestImage(separation, box.minimumImageRangeSquared()).length(), separation.length(), 1.0e-12);
+  }
+  std::vector<Atom> atoms;
+  for (const double3& position : positions) atoms.emplace_back(box.inverseCell * position, 0.0, 1.0, 0, 0, 0, 0, true);
+
+  const double scaling = 0.5;
+  Framework listed(forceField, "skewed-chain", box, 1, atoms, atoms, int3(1, 1, 1));
+  listed.rigid = false;
+  listed.intra14VanDerWaalsScaling = scaling;
+  listed.generateIntraMolecularPotentials(forceField);
+  ASSERT_EQ(listed.connectivityTable.findAllBonds().size(), 3uz);
+  ASSERT_FALSE(listed.usesImplicitPairs());
+
+  // the same framework with the exclusion table of a large one in place of the listed pairs
+  Framework implicit = listed;
+  implicit.intraMolecularPotentials.vanDerWaals.clear();
+  implicit.intraMolecularImageShifts.vanDerWaals.clear();
+  implicit.intraMolecularPotentials.exclusions =
+      IntraMolecularExclusions::fromPairs(4, {{0, 1}, {1, 2}, {2, 3}, {0, 2}, {1, 3}});
+  implicit.intraMolecularPotentials.exclusions.setScaledPairs({{0, 3, scaling, 1.0, true}});
+  ASSERT_TRUE(implicit.usesImplicitPairs());
+
+  // every image inside the cutoff, the bonded image of a pair left out (1-2, 1-3) or scaled with the 1-4 parameters
+  double reference = 0.0;
+  for (std::size_t i = 0; i < positions.size(); ++i)
+    for (std::size_t j = i; j < positions.size(); ++j)
+      for (int a = -4; a <= 4; ++a)
+        for (int b = -4; b <= 4; ++b)
+          for (int c = -4; c <= 4; ++c)
+          {
+            const bool bondedImage = a == 0 && b == 0 && c == 0;
+            if (bondedImage && j - i < 3) continue;
+            const double3 dr = listed.atoms[i].position - (listed.atoms[j].position + box.cell * double3(a, b, c));
+            const double rr = double3::dot(dr, dr);
+            if (rr >= cutOff * cutOff) continue;
+            reference += bondedImage
+                             ? scaling * Potentials::potentialVDW<0>(forceField.pair14(0, 0), 1.0, 1.0, rr).energy
+                             : (i == j ? 0.5 : 1.0) * Potentials::potentialVDW<0>(forceField, 1.0, 1.0, rr, 0, 0).energy;
+          }
+  ASSERT_GT(std::abs(reference), 1.0);
+
+  for (Framework* framework : {&listed, &implicit})
+  {
+    SCOPED_TRACE(framework->usesImplicitPairs() ? "exclusion table" : "listed pairs");
+    framework->regenerateVanDerWaalsImageList(forceField, box, cutOff);
+    ASSERT_TRUE(framework->hasReplicatedNonBondedPairs());
+    const double energy =
+        Interactions::computeFrameworkIntraMolecularEnergy(forceField, *framework, box, framework->atoms).intraVDW;
+    EXPECT_NEAR(energy, reference, 1.0e-8 * std::abs(reference));
   }
 }

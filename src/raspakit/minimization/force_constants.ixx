@@ -6,6 +6,7 @@ import std;
 
 import int3;
 import system;
+import interactions_polarization_derivatives;
 
 /**
  * Image-resolved interatomic force constants in Cartesian atomic coordinates.
@@ -30,11 +31,17 @@ export class ForceConstants
   std::size_t dimension() const noexcept { return _dimension; }
   std::size_t numberOfImages() const noexcept { return _blocks.size(); }
 
+  /** Writable row-major block for a given lattice vector, initially zero. */
+  std::span<double> image(int3 latticeVector);
+
   /** Accumulate a 3x3 Cartesian block (row-major) at atom pair (i, j) and lattice vector R. */
   void addBlock(std::size_t i, std::size_t j, int3 latticeVector, const std::array<double, 9>& block);
 
   /** Accumulate a full dense (3N)x(3N) row-major matrix into the block for lattice vector R. */
   void addToImage(int3 latticeVector, std::span<const double> matrix);
+
+  // Cache the local field Jacobians for combination with shifted reciprocal sources along a k path.
+  std::vector<Interactions::PolarizationProbe> polarizationProbes;
 
   using BlockMap = std::unordered_map<int3, std::vector<double>, int3::hashFunction>;
 
@@ -61,17 +68,15 @@ export class ForceConstants
  *    improper torsions and the scaled/nonbonded intra van der Waals and Coulomb pairs),
  *  - molecule intramolecular terms (bonds, bends, urey-bradley, torsions, cross terms and the intra
  *    van der Waals / Coulomb pairs), which are image-free and land in the home cell Phi(0),
+ *  - charge-dipole and dipole-dipole interactions on the bond endpoints, including exclusions,
  *  - the Ewald intramolecular exclusion correction (-C q_i q_j erf(alpha r)/r for every intramolecular
  *    pair), whose short-ranged Hessian is folded into the image-resolved blocks when the force field
  *    uses Ewald charges.
  *
  * Global atom ordering matches the minimization DOF layout: flexible framework atoms first, then
- * molecule atoms. Rigid molecules and polarization are rejected with an exception so results are never
- * silently partial. The long-ranged reciprocal-space Ewald contribution is NOT part of the real-space
- * force constants; it is added separately at each k-point (see computeEwaldReciprocalDynamicalMatrix).
- *
- * Summed over images, the result reproduces the position-position block of the analytic generalized
- * Hessian for such a system (see the fold-consistency tests).
+ * molecule atoms. Use the projected dispersion route for rigid bodies. The reciprocal Ewald
+ * contribution is added at each k-point, including the field response of mobile framework sources.
+ * At Gamma the combined result reproduces the analytic position-position Hessian.
  */
 /**
  * True when the system carries generalized (non-Cartesian) degrees of freedom: a rigid molecule, a semi-flexible

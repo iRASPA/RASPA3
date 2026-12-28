@@ -9,6 +9,7 @@ import simulationbox;
 import property_block_average;
 import property_conventional_rdf;
 import property_msd;
+import energy_status;
 
 // Regression tests: the blocks that take part in the statistics of a biased run, the error of the conventional
 // radial distribution function where the number of molecules changes, the volume of its shells, and the
@@ -39,6 +40,35 @@ TEST(COMPUTED_PROPERTY_FIXES, a_complete_block_of_low_weight_takes_part_in_the_s
   weightless.addSample(1, 1.0, 0.0);
   EXPECT_FALSE(weightless.filled(1));
   EXPECT_FALSE(weightless.filled(2));
+
+  // samples of weight zero (a fractional molecule that is not decoupled) are none of the block: with two of its ten
+  // samples in the ensemble the second block is as little filled as the last one above
+  BlockAverage<double> fractional(3);
+  for (std::size_t i = 0; i != 10; ++i)
+  {
+    fractional.addSample(0, 1.0, 1.0);
+    fractional.addSample(1, 5.0, i < 2 ? 1.0 : 0.0);
+    fractional.addSample(2, 1.0, 0.5);
+  }
+  EXPECT_TRUE(fractional.filled(0));
+  EXPECT_FALSE(fractional.filled(1));
+  EXPECT_TRUE(fractional.filled(2));
+}
+
+// Every number of an energy status starts at zero, whatever was in the memory it is made in.
+TEST(COMPUTED_PROPERTY_FIXES, an_energy_status_starts_at_zero)
+{
+  alignas(EnergyStatus) std::array<std::byte, sizeof(EnergyStatus)> storage;
+  storage.fill(std::byte{0x41});
+  EnergyStatus* status = std::construct_at(reinterpret_cast<EnergyStatus*>(storage.data()));
+  EXPECT_EQ(status->numberOfExternalFields, 0uz);
+  EXPECT_EQ(status->numberOfFrameworks, 0uz);
+  EXPECT_EQ(status->numberOfComponents, 0uz);
+  EXPECT_EQ(status->dUdlambda, 0.0);
+  EXPECT_EQ(status->translationalKineticEnergy, 0.0);
+  EXPECT_EQ(status->rotationalKineticEnergy, 0.0);
+  EXPECT_EQ(status->noseHooverEnergy, 0.0);
+  std::destroy_at(status);
 }
 
 TEST(COMPUTED_PROPERTY_FIXES, the_error_of_the_rdf_of_an_ideal_gas_does_not_follow_the_number_of_molecules)

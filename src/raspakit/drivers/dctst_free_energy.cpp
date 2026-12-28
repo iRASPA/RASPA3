@@ -6,7 +6,6 @@ import std;
 
 import finite_value;
 
-import mc_moves_acceptance;
 
 import stringutils;
 import hardware_info;
@@ -39,11 +38,7 @@ import mc_moves_rotation;
 import mc_moves_random_rotation;
 import mc_moves_reinsertion;
 import mc_moves_partial_reinsertion;
-import interactions_framework_molecule;
-import interactions_intermolecular;
 import interactions_ewald;
-import interactions_external_field;
-import interactions_polarization;
 import json;
 import graceful_shutdown;
 import dctst_free_energy_settings;
@@ -158,24 +153,6 @@ double beadInverseEffectiveMass(const Component& component, const Molecule& mole
   return 1.0 / component.atomMass(bead, atoms[bead]);
 }
 
-// An accepted move of one molecule commits its new electric field and, with molecule-molecule polarization, the
-// change of the field on every other atom into the stored field (the same commit as the standard moves).
-void commitElectricField(System& system, std::size_t selectedComponent, std::size_t selectedMolecule,
-                         std::span<const double3> electricFieldMoleculeNew,
-                         std::span<const double3> electricFieldNeighborDelta)
-{
-  if (!system.forceField.omitInterPolarization)
-  {
-    std::span<double3> storedElectricField = system.spanOfMoleculeElectricField();
-    for (std::size_t i = 0; i < storedElectricField.size(); ++i)
-    {
-      storedElectricField[i] += electricFieldNeighborDelta[i];
-    }
-  }
-  std::span<double3> electricFieldMolecule = system.spanElectricFieldOld(selectedComponent, selectedMolecule);
-  std::copy(electricFieldMoleculeNew.begin(), electricFieldMoleculeNew.end(), electricFieldMolecule.begin());
-}
-
 DcTSTGrid makeGrid(double begin, double end, double requestedWidth, double barrier, double normalizationBegin,
                    double normalizationEnd)
 {
@@ -287,74 +264,6 @@ void rethrowWorkerException(const std::vector<std::exception_ptr>& errors)
   }
 }
 
-// The physics the drivers support, checked here so that programmatic construction is held to the same rules as the
-// input reader. Both drivers: a rigid framework (the barrier and the cages are fixed in the laboratory frame). The
-// transmission driver integrates trajectories with the molecular-dynamics integrator, which evaluates neither
-// polarization nor external-field forces (the Monte Carlo stages would include them) and does not give the
-// reaction-bead velocity of a semi-flexible tagged molecule.
-void validateDcTSTSystem(const System& system, std::size_t taggedComponent, std::string_view driverName,
-                         bool integratesTrajectories)
-{
-  if (taggedComponent >= system.components.size())
-  {
-    throw std::runtime_error(std::format("dcTST: '{}': the tagged component {} does not exist\n", driverName,
-                                         taggedComponent));
-  }
-  if (system.framework.has_value() && system.framework->hasMobileAtoms())
-  {
-    throw std::runtime_error(std::format("dcTST: '{}' supports rigid frameworks only\n", driverName));
-  }
-  // the bonds between molecules tie the tagged molecule to others (its moves and the occupancy constraint move one
-  // molecule) and change the topology the free-energy profile is taken in
-  if (!system.crossLinks.empty() || !system.polymerLinks.empty())
-  {
-    throw std::runtime_error(std::format(
-        "dcTST: '{}' does not support bonds between molecules (cross-links or polymer bonds)\n", driverName));
-  }
-  // The transmission coefficient takes the mean speed of the tagged bead from its effective mass along the normal,
-  // which a FIXED bond (held by RATTLE) changes: the bead and its constrained partners move together. That mass is
-  // the one of the free bead here, and k_TST came out too large against the projected kappa.
-  if (!system.components[taggedComponent].distanceConstraints.empty())
-  {
-    throw std::runtime_error(
-        std::format("dcTST: '{}': the tagged component '{}' has FIXED bonds (distance "
-                    "constraints), which are not supported; use stiff bond potentials\n",
-                    driverName, system.components[taggedComponent].name));
-  }
-  // the thermal speed of the reaction bead is taken from its inverse effective mass (beadInverseEffectiveMass): a
-  // massless bead outside a rigid group has none (the free-energy stages move it by Monte Carlo only, so the other
-  // massless sites are allowed here)
-  {
-    const Component& tagged = system.components[taggedComponent];
-    if (!tagged.rigid && tagged.startingBead < tagged.atoms.size() &&
-        !tagged.rigidFragmentContaining(tagged.startingBead).has_value() &&
-        !(tagged.atomMass(tagged.startingBead, tagged.atoms[tagged.startingBead]) > 0.0))
-    {
-      throw std::runtime_error(std::format("dcTST: '{}': the reaction bead {} of the tagged component '{}' has no "
-                                           "mass and is not part of a rigid group\n",
-                                           driverName, tagged.startingBead, tagged.name));
-    }
-  }
-  if (!integratesTrajectories) return;
-  if (system.forceField.computePolarization)
-  {
-    throw std::runtime_error(std::format("dcTST: '{}' does not support polarization (the trajectories are "
-                                         "integrated without polarization forces)\n",
-                                         driverName));
-  }
-  if (system.components[taggedComponent].isSemiFlexible())
-  {
-    throw std::runtime_error(std::format("dcTST: '{}': the tagged component '{}' is semi-flexible, which is not "
-                                         "supported (rigid or fully flexible molecules only)\n",
-                                         driverName, system.components[taggedComponent].name));
-  }
-  if (system.hasExternalField)
-  {
-    throw std::runtime_error(std::format("dcTST: '{}' does not support an external field (the trajectories are "
-                                         "integrated without its forces)\n",
-                                         driverName));
-  }
-}
 }  // namespace
 
 DynamicallyCorrectedTSTFreeEnergy::DynamicallyCorrectedTSTFreeEnergy(InputReader& reader)
@@ -381,11 +290,21 @@ DynamicallyCorrectedTSTFreeEnergy::DynamicallyCorrectedTSTFreeEnergy(System temp
       numberOfReplicas(std::max(1uz, settings.numberOfReplicas))
 {
   occupancyMode = settings.cageOccupancies.has_value();
+  // (said here, before any sampling: the tables of the pilot hold no more per cage, and the class asked for would
+  // be refused at the first sample of it)
+  if (occupancyMode && std::max(settings.cageOccupancies->first, settings.cageOccupancies->second) >
+                           DcTSTPilotAccumulator::maximumOccupancy)
+  {
+    throw std::runtime_error(std::format(
+        "DynamicallyCorrectedTSTFreeEnergy: 'CageOccupancies' [{}, {}] is beyond the {} molecules per cage that the "
+        "occupancy tables hold\n",
+        settings.cageOccupancies->first, settings.cageOccupancies->second, DcTSTPilotAccumulator::maximumOccupancy));
+  }
   settings.sampleEvery = std::max(1uz, settings.sampleEvery);
 
   barrier = DcTSTBarrier(templateSystem.simulationBox, settings.barrierPosition, settings.barrierNormal,
                          settings.latticeDistance);
-  validateDcTSTSystem(templateSystem, settings.taggedComponent, "DynamicallyCorrectedTSTFreeEnergy", false);
+  DcTSTMoves::validateSystem(templateSystem, settings.taggedComponent, "DynamicallyCorrectedTSTFreeEnergy", false);
   // the moves the drivers perform, and a tagged molecule that can change its orientation and conformation
   DcTSTMoves::validate(templateSystem, settings.taggedComponent, "DynamicallyCorrectedTSTFreeEnergy",
                        settings.reinsertionTaggedProbability, settings.cageOccupancies.has_value());
@@ -577,6 +496,7 @@ void DynamicallyCorrectedTSTFreeEnergy::setup()
   System::requireWithoutMBX(systems, "DynamicallyCorrectedTSTFreeEnergy");
   for (System& system : systems)
   {
+    DcTSTMoves::validateSystem(system, settings.taggedComponent, "DynamicallyCorrectedTSTFreeEnergy", false);
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
   }
@@ -612,9 +532,11 @@ void DynamicallyCorrectedTSTFreeEnergy::setup()
              barrier.normal.y, barrier.normal.z);
   std::print(stream, "Lattice (cage-to-cage) distance lambda:  {} [A]\n", barrier.lambda);
   std::print(stream, "Cages along the normal in the box:       {:.3f}\n",
-             double3::dot(double3::abs(barrier.normal), front.simulationBox.perpendicularWidths()) / barrier.lambda);
+             barrier.period / barrier.lambda);
   {
-    const double3 f = cageLattice.inverseCell * cageLattice.origin;
+    // (of the unit cell, as 'CageCenter' is given: see DynamicallyCorrectedTST)
+    const double3 f = (front.framework.has_value() ? front.framework->simulationBox.inverseCell
+                                                   : cageLattice.inverseCell) * cageLattice.origin;
     const double3 reduced(f.x - std::floor(f.x), f.y - std::floor(f.y), f.z - std::floor(f.z));
     std::print(stream, "Cage center (unit-cell fractional):      {:.4f} {:.4f} {:.4f}{}\n", reduced.x, reduced.y,
                reduced.z,
@@ -810,7 +732,7 @@ void DynamicallyCorrectedTSTFreeEnergy::runInitialization()
             {
               if (GracefulShutdown::requested()) break;
               performUnconstrainedCycle(replicaId, SimulationStage::Initialization);
-              if (cycle % optimizeMCMovesEvery == 0uz) system.optimizeMCMoves();
+              if ((cycle + 1uz) % optimizeMCMovesEvery == 0uz) system.optimizeMCMoves();
               if (cycle % printEvery == 0uz)
               {
                 std::print(replicaStream, "Cycle {} of {} (initialization)\n{}\n", cycle, numberOfInitializationCycles,
@@ -1112,6 +1034,8 @@ void DynamicallyCorrectedTSTFreeEnergy::runWindows()
 
             for (std::size_t windowIndex = 0; windowIndex < windows.size(); ++windowIndex)
             {
+              // the windows that are left are not started (placing the tagged molecule can take long)
+              if (GracefulShutdown::requested()) break;
               if (windows[windowIndex].replica != replicaId) continue;
               DcTSTWindowAccumulator& accumulator = windowData[windowIndex];
               const DcTSTWindowState& state = windowStates[replicaId];
@@ -1139,7 +1063,7 @@ void DynamicallyCorrectedTSTFreeEnergy::runWindows()
                   sampleWindow(replicaId, windowIndex, estimation.currentBin);
                 }
                 // the step sizes are tuned during the equilibration of the window only
-                if (!inProduction && cycle % optimizeMCMovesEvery == 0uz)
+                if (!inProduction && (cycle + 1uz) % optimizeMCMovesEvery == 0uz)
                 {
                   system.optimizeMCMoves();
                   accumulator.optimize();
@@ -1315,7 +1239,10 @@ void DynamicallyCorrectedTSTFreeEnergy::startWindow(std::size_t replicaId, std::
       state.cageB = state.cageOfMolecule[taggedIndex];
       state.cageA = cageLattice.neighbor(state.cageB, -barrier.lambda * barrier.normal);
     }
-    else
+    // Only the first quarter of B lies on the grid. If the nearest bead is deeper in B, start
+    // with its own cage as A so it can equilibrate towards the window from inside the grid.
+    const double3 bead = system.spanOfMolecule(selectedComponent, best)[component.startingBead].position;
+    if (!windowInCageB || !grid.contains(coordinate(system, state, bead)))
     {
       state.cageA = state.cageOfMolecule[taggedIndex];
       state.cageB = cageLattice.neighbor(state.cageA, barrier.lambda * barrier.normal);
@@ -1389,6 +1316,19 @@ void DynamicallyCorrectedTSTFreeEnergy::startWindow(std::size_t replicaId, std::
       if (cage != state.cageA && cage != state.cageB) return cage;
     }
   };
+  // where the excess of cage A or B goes: a random other cage, or, on a lattice of two cages (A and B only), the
+  // other cage of the pair while that one is short of its own target
+  auto excessDestination = [&](std::size_t cage)
+  {
+    if (hasOtherCages) return randomOtherCage();
+    const auto [other, otherTarget] =
+        (cage == state.cageA) ? std::pair{state.cageB, nB} : std::pair{state.cageA, nA - 1uz};
+    if (state.occupancy[other] >= otherTarget)
+    {
+      throw std::runtime_error("dcTST: no cage besides A and B to move the excess molecules to\n");
+    }
+    return other;
+  };
   const std::size_t initialA = state.occupancy[state.cageA];
   const std::size_t initialB = state.occupancy[state.cageB];
   std::size_t relocations{0};
@@ -1396,8 +1336,8 @@ void DynamicallyCorrectedTSTFreeEnergy::startWindow(std::size_t replicaId, std::
   {
     while (state.occupancy[cage] > target)
     {
-      if (!hasOtherCages) throw std::runtime_error("dcTST: no cage besides A and B to move the excess molecules to\n");
-      relocate(randomMoleculeWhere([&](std::size_t c) { return c == cage; }).value(), randomOtherCage());
+      const std::size_t destination = excessDestination(cage);
+      relocate(randomMoleculeWhere([&](std::size_t c) { return c == cage; }).value(), destination);
       ++relocations;
     }
   }
@@ -1576,89 +1516,10 @@ std::optional<RunningEnergy> DynamicallyCorrectedTSTFreeEnergy::biasedTranslatio
   }
   const double biasDifference = windowBias(windowIndex, xNew) - windowBias(windowIndex, xOld);
 
-  // Polarization follows the bookkeeping of MC_Moves::translationMove: the field on the moved molecule (new
-  // and old) from the framework, the reciprocal space and, with molecule-molecule polarization, the other
-  // molecules, plus the change of the field on every other atom; an accepted move commits both into the
-  // stored field so that the running polarization energy stays consistent with a full recomputation.
-  const bool polarization = system.forceField.computePolarization;
-  const bool interPolarization = polarization && !system.forceField.omitInterPolarization;
-  std::vector<double3> electricFieldMoleculeNew(moleculeAtoms.size());
-  std::vector<double3> electricFieldMoleculeOld(moleculeAtoms.size());
-  std::vector<double3> electricFieldNeighborDelta;
-
-  std::optional<RunningEnergy> externalFieldMolecule = Interactions::computeExternalFieldEnergyDifference(
-      system.hasExternalField, system.forceField, system.simulationBox, system.externalFieldInterpolationGrid,
-      trialMolecule.second, moleculeAtoms);
-  if (!externalFieldMolecule.has_value()) return std::nullopt;
-
-  std::optional<RunningEnergy> frameworkMolecule =
-      polarization
-          ? Interactions::computeFrameworkMoleculeEnergyDifference(
-                system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
-                system.spanOfFrameworkAtoms(), electricFieldMoleculeNew, electricFieldMoleculeOld, trialMolecule.second,
-                moleculeAtoms)
-          : Interactions::computeFrameworkMoleculeEnergyDifference(
-                system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
-                system.frameworkCellList(), system.spanOfFrameworkAtoms(), trialMolecule.second, moleculeAtoms);
-  if (!frameworkMolecule.has_value()) return std::nullopt;
-
-  std::optional<RunningEnergy> interMolecule;
-  if (interPolarization)
-  {
-    electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
-    interMolecule = Interactions::computeInterMolecularPolarizationElectricFieldDifference(
-        system.forceField, system.simulationBox, electricFieldNeighborDelta, electricFieldMoleculeNew,
-        electricFieldMoleculeOld, system.spanOfMoleculeAtoms(), trialMolecule.second, moleculeAtoms);
-  }
-  else
-  {
-    interMolecule = Interactions::computeInterMolecularEnergyDifference(system.forceField, system.simulationBox,
-                                                                        system.cellList(), system.spanOfMoleculeAtoms(),
-                                                                        trialMolecule.second, moleculeAtoms);
-  }
-  if (!interMolecule.has_value()) return std::nullopt;
-
-  const RunningEnergy ewaldFourierEnergy =
-      polarization
-          ? Interactions::energyDifferenceEwaldFourier(
-                system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik,
-                system.storedEik, system.trialEik, system.forceField, system.simulationBox, system.components,
-                electricFieldMoleculeNew, electricFieldMoleculeOld, trialMolecule.second, moleculeAtoms)
-          : Interactions::energyDifferenceEwaldFourier(
-                system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik,
-                system.forceField, system.simulationBox, system.components, trialMolecule.second, moleculeAtoms);
-
-  RunningEnergy polarizationDifference;
-  if (polarization)
-  {
-    polarizationDifference = Interactions::computePolarizationEnergyDifference(
-        system.forceField, electricFieldMoleculeNew, electricFieldMoleculeOld, trialMolecule.second, moleculeAtoms);
-    if (interPolarization)
-    {
-      polarizationDifference += Interactions::computePolarizationEnergyNeighborDifference(
-          system.forceField, system.spanOfMoleculeElectricField(), electricFieldNeighborDelta,
-          system.spanOfMoleculeAtoms());
-    }
-  }
-
-  const RunningEnergy energyDifference = externalFieldMolecule.value() + frameworkMolecule.value() +
-                                         interMolecule.value() + ewaldFourierEnergy + polarizationDifference;
-
-  if (rng.uniform() < MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy() - biasDifference))
-  {
-    ++statistics.translationAccepted;
-    Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
-    std::copy(trialMolecule.second.cbegin(), trialMolecule.second.cend(), moleculeAtoms.begin());
-    system.cellListAtomsMoved(moleculeAtoms);
-    molecule = trialMolecule.first;
-    if (polarization)
-    {
-      commitElectricField(system, selectedComponent, state.taggedLocalIndex, electricFieldMoleculeNew,
-                          electricFieldNeighborDelta);
-    }
-    return energyDifference;
-  }
-  return std::nullopt;
+  const auto change = DcTSTMoves::translateTagged(rng, system, selectedComponent, state.taggedLocalIndex,
+                                                trialMolecule, biasDifference);
+  if (change) ++statistics.translationAccepted;
+  return change;
 }
 
 std::optional<RunningEnergy> DynamicallyCorrectedTSTFreeEnergy::biasedReinsertionMove(std::size_t replicaId,
@@ -1673,7 +1534,6 @@ std::optional<RunningEnergy> DynamicallyCorrectedTSTFreeEnergy::biasedReinsertio
   const std::size_t selectedComponent = settings.taggedComponent;
   const Component& component = system.components[selectedComponent];
   std::span<Atom> moleculeAtoms = system.spanOfMolecule(selectedComponent, state.taggedLocalIndex);
-  Molecule& molecule = system.moleculeData[taggedComponentOffset(system) + state.taggedLocalIndex];
 
   ++statistics.reinsertionTrials;
 
@@ -1719,7 +1579,11 @@ std::optional<RunningEnergy> DynamicallyCorrectedTSTFreeEnergy::biasedReinsertio
   }
   else
   {
-    point = barrier.randomPointOnPlane(rng, system.simulationBox, xNew);
+    // Project a uniform point onto the nearest copy of xNew. Each of the period/lambda planes
+    // has a slab of width lambda, so every slice has the same forward and reverse probability.
+    point = system.simulationBox.randomPosition(rng);
+    const double q = barrier.projection(system.simulationBox, point);
+    point -= barrier.reducedCoordinate(q - xNew) * barrier.normal;
   }
   const double biasDifference = windowBias(windowIndex, xNew) - windowBias(windowIndex, xOld);
 
@@ -1743,69 +1607,10 @@ std::optional<RunningEnergy> DynamicallyCorrectedTSTFreeEnergy::biasedReinsertio
   const CBMC::RetraceResult retraceData =
       CBMC::retraceMolecule(rng, context, component, moleculeAtoms, {.firstBead = CBMC::FirstBeadScheme::Pinned});
 
-  const RunningEnergy energyFourierDifference = Interactions::energyDifferenceEwaldFourier(
-      system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-      system.simulationBox, system.components, growData->atoms, moleculeAtoms);
-
-  // Polarization follows the bookkeeping of MC_Moves::reinsertionMove: the field on the reinserted molecule
-  // (new and old) from the framework, the reciprocal space and, with molecule-molecule polarization, the other
-  // molecules (whose inter-molecular energy is in the Rosenbluth weights already, so that energy is discarded),
-  // plus the change of the field on every other atom; an accepted move commits both into the stored field.
-  const bool polarization = system.forceField.computePolarization;
-  const bool interPolarization = polarization && !system.forceField.omitInterPolarization;
-  std::vector<double3> electricFieldMoleculeNew(moleculeAtoms.size());
-  std::vector<double3> electricFieldMoleculeOld(moleculeAtoms.size());
-  std::vector<double3> electricFieldNeighborDelta;
-  RunningEnergy polarizationDifference;
-  if (polarization)
-  {
-    Interactions::computeFrameworkMoleculeElectricFieldDifference(
-        system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), electricFieldMoleculeNew,
-        electricFieldMoleculeOld, growData->atoms, moleculeAtoms);
-    Interactions::computeEwaldFourierElectricFieldDifference(
-        system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik, system.storedEik,
-        system.trialEik, system.forceField, system.simulationBox, electricFieldMoleculeNew, electricFieldMoleculeOld,
-        growData->atoms, moleculeAtoms);
-    if (interPolarization)
-    {
-      electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
-      [[maybe_unused]] const std::optional<RunningEnergy> interPolarizationEnergy =
-          Interactions::computeInterMolecularPolarizationElectricFieldDifference(
-              system.forceField, system.simulationBox, electricFieldNeighborDelta, electricFieldMoleculeNew,
-              electricFieldMoleculeOld, system.spanOfMoleculeAtoms(), growData->atoms, moleculeAtoms);
-    }
-    polarizationDifference = Interactions::computePolarizationEnergyDifference(
-        system.forceField, electricFieldMoleculeNew, electricFieldMoleculeOld, growData->atoms, moleculeAtoms);
-    if (interPolarization)
-    {
-      polarizationDifference += Interactions::computePolarizationEnergyNeighborDifference(
-          system.forceField, system.spanOfMoleculeElectricField(), electricFieldNeighborDelta,
-          system.spanOfMoleculeAtoms());
-    }
-  }
-
-  const double logAcceptance =
-      -system.beta * (energyFourierDifference.potentialEnergy() + polarizationDifference.potentialEnergy()) +
-      growData->logRosenbluthWeight - retraceData.logRosenbluthWeight - biasDifference;
-
-  if (rng.uniform() < MC_Moves::boundedExp(logAcceptance))
-  {
-    ++statistics.reinsertionAccepted;
-    Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
-    for (std::size_t i = 0; i < moleculeAtoms.size(); ++i) moleculeAtoms[i].position = growData->atoms[i].position;
-    system.cellListAtomsMoved(moleculeAtoms);
-    Molecule record = growData->molecule;
-    record.atomIndex = molecule.atomIndex;
-    record.numberOfAtoms = molecule.numberOfAtoms;
-    molecule = record;
-    if (polarization)
-    {
-      commitElectricField(system, selectedComponent, state.taggedLocalIndex, electricFieldMoleculeNew,
-                          electricFieldNeighborDelta);
-    }
-    return (growData->energies - retraceData.energies) + energyFourierDifference + polarizationDifference;
-  }
-  return std::nullopt;
+  const auto change = DcTSTMoves::reinsertTagged(rng, system, selectedComponent, state.taggedLocalIndex,
+                                                *growData, retraceData, biasDifference);
+  if (change) ++statistics.reinsertionAccepted;
+  return change;
 }
 
 // =================================================================================================
@@ -1837,8 +1642,8 @@ void DynamicallyCorrectedTSTFreeEnergy::samplePilot(std::size_t replicaId, std::
       accumulator.beadSpeedSum += std::sqrt(2.0 * kT * inverseMass / std::numbers::pi);
       accumulator.beadSpeedCount += 1.0;
       // the orientations of the transition state: the samples on a dividing plane
-      bool onDividingPlane = std::abs(barrier.reducedCoordinate(barrier.projection(system.simulationBox, position))) <
-                             DcTSTWindowAccumulator::barrierOccupancyHalfWidth;
+      const double offset = barrier.reducedCoordinate(barrier.projection(system.simulationBox, position));
+      bool onDividingPlane = std::abs(offset) < grid.width;
       if (onDividingPlane && occupancyMode)
       {
         // of the conditioned ensemble only: the hop along +normal through this plane with the requested (n_A, n_B),
@@ -1852,8 +1657,8 @@ void DynamicallyCorrectedTSTFreeEnergy::samplePilot(std::size_t replicaId, std::
       }
       if (onDividingPlane)
       {
-        accumulator.barrierSpeedSum += std::sqrt(2.0 * kT * inverseMass / std::numbers::pi);
-        accumulator.barrierSpeedCount += 1.0;
+        accumulator.barrierSpeedSum[offset >= 0.0] += std::sqrt(2.0 * kT * inverseMass / std::numbers::pi);
+        accumulator.barrierSpeedCount[offset >= 0.0] += 1.0;
       }
     }
     const double x = barrier.reducedCoordinate(barrier.projection(system.simulationBox, position));
@@ -1922,14 +1727,14 @@ void DynamicallyCorrectedTSTFreeEnergy::sampleWindow(std::size_t replicaId, std:
   accumulator.sumBias[block] += windowBias(windowIndex, x);
 
   // the thermal speed of the reaction bead for the orientation it has on the dividing plane (see beadThermalSpeed)
-  if (std::abs(x - grid.barrier) < DcTSTWindowAccumulator::barrierOccupancyHalfWidth)
+  if (std::abs(x - grid.barrier) < grid.width)
   {
     const Molecule& molecule =
         system.moleculeData[system.moleculeIndexOfComponent(settings.taggedComponent, state.taggedLocalIndex)];
     const double inverseMass =
         beadInverseEffectiveMass(component, molecule, atoms, component.startingBead, barrier.normal);
-    accumulator.barrierSpeedSum += std::sqrt(2.0 * Units::KB * system.temperature * inverseMass / std::numbers::pi);
-    accumulator.barrierSpeedCount += 1.0;
+    accumulator.barrierSpeedSum[x >= grid.barrier] += std::sqrt(2.0 * Units::KB * system.temperature * inverseMass / std::numbers::pi);
+    accumulator.barrierSpeedCount[x >= grid.barrier] += 1.0;
   }
 
   // occupancies of the two cages sharing the window while the tagged molecule is on the dividing plane
@@ -1981,22 +1786,24 @@ double DynamicallyCorrectedTSTFreeEnergy::beadThermalSpeed() const
   // k^TST = <|qdot|>_{q*} P(q*) / 2 takes the mean speed over the configurations on the dividing surface. For a
   // rigid molecule with its reaction bead off the center of mass the effective mass of the bead depends on the
   // orientation, and a molecule in a window is not oriented as in the cage (CO2 end-on in an eight-ring): the
-  // average over the pilot's cage orientations was up to a few tens of percent too high. The samples within the
-  // barrier slab are used (windows and pilot); the cage average only when there are fewer than a hundred.
+  // two adjacent conditional means interpolate to the plane independently of window populations.
   {
-    double sum{0.0};
-    double count{0.0};
-    for (const DcTSTWindowAccumulator& accumulator : windowData)
+    std::array<double, 2> sum{}, count{};
+    auto collect = [&](const auto& accumulator)
     {
-      sum += accumulator.barrierSpeedSum;
-      count += accumulator.barrierSpeedCount;
-    }
-    for (const DcTSTPilotAccumulator& accumulator : pilot)
+      for (std::size_t side = 0; side < 2; ++side)
+      {
+        sum[side] += accumulator.barrierSpeedSum[side];
+        count[side] += accumulator.barrierSpeedCount[side];
+      }
+    };
+    for (const auto& accumulator : windowData) collect(accumulator);
+    for (const auto& accumulator : pilot) collect(accumulator);
+    if (count[0] + count[1] >= 100.0)
     {
-      sum += accumulator.barrierSpeedSum;
-      count += accumulator.barrierSpeedCount;
+      if (count[0] > 0.0 && count[1] > 0.0) return 0.5 * (sum[0] / count[0] + sum[1] / count[1]);
+      return (sum[0] + sum[1]) / (count[0] + count[1]);
     }
-    if (count >= 100.0) return sum / count;
   }
   double sum{0.0};
   double count{0.0};
@@ -2018,7 +1825,19 @@ double DynamicallyCorrectedTSTFreeEnergy::beadThermalSpeed() const
         beadInverseEffectiveMass(tagged, system.moleculeData[index], atoms, tagged.startingBead, barrier.normal);
     return std::sqrt(2.0 * Units::KB * system.temperature * inverseMass / std::numbers::pi);
   }
-  const double mass = tagged.rigid ? tagged.totalMass : tagged.definedAtoms[tagged.startingBead].second;
+  // No molecule of the tagged component, which the set-up refuses, so this is not reached: the mass of the body
+  // that the bead moves with, the rigid molecule, the rigid group that holds the bead, or the bead itself. The
+  // mass of the bead was taken for a bead of a rigid group too, which may be a massless site of a group with mass
+  // (zero, and an infinite speed); DcTSTMoves::validateSystem holds each of the three above zero.
+  double mass = tagged.definedAtoms[tagged.startingBead].second;
+  if (tagged.rigid)
+  {
+    mass = tagged.totalMass;
+  }
+  else if (const std::optional<std::size_t> fragment = tagged.rigidFragmentContaining(tagged.startingBead))
+  {
+    mass = tagged.fragmentGraph.fragments[*fragment].mass;
+  }
   return std::sqrt(2.0 * Units::KB * system.temperature / mass / std::numbers::pi);
 }
 
@@ -2137,49 +1956,61 @@ DynamicallyCorrectedTSTFreeEnergy::ProfileResult DynamicallyCorrectedTSTFreeEner
         if (-reducedPotential[k][b] > DcTSTWham::forbiddenLogWeight) solution.reachable[b] = true;
       }
     }
-    double largest = DcTSTWham::logZero;
-    for (std::size_t b = 0; b < numberOfBins; ++b)
+    // The shift of the exponentials is the largest ln P of the bins the normalization runs over. It was the largest
+    // of all bins: with occupancies the grid goes on past the barrier into the next cage, outside the
+    // normalization, and a density there more than ~745 kT above the cage that is normalized (never reached at
+    // the free energies of a physical system) made every term of the integral underflow, and the solution was
+    // dropped as empty.
+    const auto inNormalization = [&](std::size_t b)
     {
-      if (wham.logDensity[b] > DcTSTWham::logZeroThreshold) largest = std::max(largest, wham.logDensity[b]);
-    }
-    if (largest <= DcTSTWham::logZeroThreshold) return solution;
-    double norm{0.0};
+      const double x = grid.center(b);
+      return x >= grid.normalizationBegin && x < grid.normalizationEnd;
+    };
+    double largest = DcTSTWham::logZero;
     for (std::size_t b = 0; b < numberOfBins; ++b)
     {
       if (wham.logDensity[b] <= DcTSTWham::logZeroThreshold) continue;
       solution.defined[b] = true;
-      solution.density[b] = std::exp(wham.logDensity[b] - largest);
-      const double x = grid.center(b);
-      if (x >= grid.normalizationBegin && x < grid.normalizationEnd) norm += solution.density[b] * grid.width;
+      if (inNormalization(b)) largest = std::max(largest, wham.logDensity[b]);
+    }
+    // (no sampled bin in the normalization range: nothing to normalize by, as before)
+    if (largest <= DcTSTWham::logZeroThreshold) return solution;
+    double norm{0.0};
+    for (std::size_t b = 0; b < numberOfBins; ++b)
+    {
+      if (solution.defined[b] && inNormalization(b)) norm += std::exp(wham.logDensity[b] - largest) * grid.width;
     }
     if (norm <= 0.0) return solution;
-    for (double& p : solution.density) p /= norm;
     // ln P kept in log space: exp(ln P - largest) underflows to zero for barriers above ~745 kT, and the log of
     // that zero poisoned the fit, the profile and the block errors
     const double logNorm = largest + std::log(norm);
     for (std::size_t b = 0; b < numberOfBins; ++b)
     {
-      if (solution.defined[b]) solution.logDensity[b] = wham.logDensity[b] - logNorm;
+      if (!solution.defined[b]) continue;
+      solution.logDensity[b] = wham.logDensity[b] - logNorm;
+      // (held to the range of a double: a bin outside the normalization can lie above it)
+      solution.density[b] = std::exp(std::min(700.0, solution.logDensity[b]));
     }
     solution.available = true;
 
-    // the bin estimate: the mean density of the bins whose centers are within 1.5 bin widths of the plane (the
-    // bin on the plane and its two neighbors; the plane is on a bin center for an odd number of bins and on a
-    // bin edge otherwise, 1.5 avoids the equality case)
+    // the bin estimate: the mean density of the bins whose centers are within 1.25 bin widths of the plane. The
+    // plane is on a bin center for an odd number of bins (the bin on the plane and its two neighbors) and on a bin
+    // edge otherwise (the bin on either side): the centers are at whole or at half widths, and 1.25 is neither. (At
+    // 1.5 the rounding of the centers decided whether the second bin on either side took part.)
     {
       double sum{0.0};
       std::size_t n{0};
       double logLargest = DcTSTWham::logZero;
       for (std::size_t b = 0; b < numberOfBins; ++b)
       {
-        if (solution.defined[b] && std::abs(grid.center(b) - grid.barrier) < 1.5 * grid.width)
+        if (solution.defined[b] && std::abs(grid.center(b) - grid.barrier) < 1.25 * grid.width)
         {
           logLargest = std::max(logLargest, solution.logDensity[b]);
         }
       }
       for (std::size_t b = 0; b < numberOfBins; ++b)
       {
-        if (solution.defined[b] && std::abs(grid.center(b) - grid.barrier) < 1.5 * grid.width)
+        if (solution.defined[b] && std::abs(grid.center(b) - grid.barrier) < 1.25 * grid.width)
         {
           sum += std::exp(solution.logDensity[b] - logLargest);
           ++n;
@@ -2282,9 +2113,14 @@ DynamicallyCorrectedTSTFreeEnergy::ProfileResult DynamicallyCorrectedTSTFreeEner
       std::ranges::nth_element(errors, errors.begin() + static_cast<std::ptrdiff_t>(errors.size() / 2uz));
       floor = 0.1 * errors[errors.size() / 2uz];
     }
+    const double fallbackError = errors.empty() ? 1.0 : std::ranges::max(errors);
     for (std::size_t b = 0; b < numberOfBins; ++b)
     {
-      if (!hasError[b]) continue;
+      if (!hasError[b])
+      {
+        fitWeights[b] = 1.0 / (fallbackError * fallbackError);
+        continue;
+      }
       const double error = std::max(fineError[b], floor);
       fitWeights[b] = 1.0 / (error * error);
     }
@@ -2359,7 +2195,8 @@ DynamicallyCorrectedTSTFreeEnergy::ProfileResult DynamicallyCorrectedTSTFreeEner
       pBin.push_back(s.barrierProbabilityBin);
       pFit.push_back(s.barrierProbability);
       if (s.barrierDefined) fFit.push_back(-s.logBarrierProbability - s.minimumFreeEnergy);
-      offsets.push_back(s.barrierOffset);
+      // (a block without a valid fit, or with a fit that has no maximum, has no offset: its zero is not a sample of it)
+      if (s.fit.valid && s.fit.c > 0.0) offsets.push_back(s.barrierOffset);
     }
     result.barrierProbabilityBinError = meanAndError(pBin).second;
     result.barrierProbabilityError = meanAndError(pFit).second;
@@ -2483,9 +2320,11 @@ DynamicallyCorrectedTSTFreeEnergy::ProfileResult DynamicallyCorrectedTSTFreeEner
       std::size_t n{0};
       for (std::size_t b = 0; b < numberOfBins; ++b)
       {
-        density[reportBin(grid.center(b))] += histogram[b] / norm * grid.width;
-        coveredWidth[reportBin(grid.center(b))] += grid.width;
-        if (std::abs(grid.center(b) - grid.barrier) < 1.5 * grid.width)
+        const double x = grid.center(b);
+        if (occupancyMode && x >= grid.barrier) continue;
+        density[reportBin(x)] += histogram[b] / norm * grid.width;
+        coveredWidth[reportBin(x)] += grid.width;
+        if (std::abs(x - grid.barrier) < 1.25 * grid.width)
         {
           sum += histogram[b] / norm;
           ++n;
@@ -2517,8 +2356,9 @@ DynamicallyCorrectedTSTFreeEnergy::ProfileResult DynamicallyCorrectedTSTFreeEner
         for (std::size_t b = 0; b < numberOfBins; ++b)
         {
           const double x = grid.center(b);
+          if (occupancyMode && x >= grid.barrier) continue;
           if (x >= grid.normalizationBegin && x < grid.normalizationEnd) bnorm += h[b] * grid.width;
-          if (std::abs(x - grid.barrier) < 1.5 * grid.width)
+          if (std::abs(x - grid.barrier) < 1.25 * grid.width)
           {
             bsum += h[b];
             ++bn;

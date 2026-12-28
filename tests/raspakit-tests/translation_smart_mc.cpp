@@ -87,7 +87,7 @@ TEST(translation_smart_mc, single_molecule_force_matches_full_gradient)
                                                         system.spanOfMoleculeAtoms(), selected, fastDynamics);
     Interactions::computeEwaldFourierGradientSingleMolecule(system.eik_x, system.eik_y, system.eik_z, system.eik_xy,
                                                             system.storedEik, system.forceField, system.simulationBox,
-                                                            selected, fastDynamics);
+                                                            system.components, selected, fastDynamics);
     double3 fastForce{};
     for (const AtomDynamics &d : fastDynamics) fastForce += d.gradient;
     fastForce = -fastForce;
@@ -108,7 +108,7 @@ TEST(translation_smart_mc, single_molecule_force_matches_full_gradient)
                                                         system.spanOfMoleculeAtoms(), selected, fastDynamics);
     Interactions::computeEwaldFourierGradientSingleMolecule(system.eik_x, system.eik_y, system.eik_z, system.eik_xy,
                                                             system.storedEik, system.forceField, system.simulationBox,
-                                                            selected, fastDynamics);
+                                                            system.components, selected, fastDynamics);
     double3 fastForce{};
     for (const AtomDynamics &d : fastDynamics) fastForce += d.gradient;
     fastForce = -fastForce;

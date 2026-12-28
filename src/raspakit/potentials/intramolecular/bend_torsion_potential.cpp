@@ -299,13 +299,18 @@ std::tuple<double, std::array<double3, 4>, double3x3> BendTorsionPotential::pote
   // another angle than the Hessian's
   const double cross_theta1 = double3::cross(Dab_vec, Dbc).length();
   double theta1 = std::atan2(cross_theta1, dot_ab);
-  double sin_theta1 = std::max(1.0e-8, cross_theta1 / rab);
+  // The derivative of the smoothing goes to zero with the sine at a straight bend, so that their ratio is finite there:
+  // a sine held at 1e-8 made it too small. (Below 1e-11 rad the smoothed terms return zero.)
+  const bool isSmoothed = type != BendTorsionType::CVFF && type != BendTorsionType::CFF;
+  const auto smallestSine = [isSmoothed](double theta)
+  { return isSmoothed && theta > 0.5 * std::numbers::pi ? 1.0e-12 : 1.0e-8; };
+  double sin_theta1 = std::max(smallestSine(theta1), cross_theta1 / rab);
 
   double dot_cd = double3::dot(Dcd_vec, Dbc);
   double cos_theta2 = std::clamp(-dot_cd / rcd, -1.0, 1.0);
   const double cross_theta2 = double3::cross(Dcd_vec, Dbc).length();
   double theta2 = std::atan2(cross_theta2, -dot_cd);
-  double sin_theta2 = std::max(1.0e-8, cross_theta2 / rcd);
+  double sin_theta2 = std::max(smallestSine(theta2), cross_theta2 / rcd);
 
   // a smoothed term vanishes with its gradient at a straight bend, where the dihedral is undefined (normalizing a zero
   // arm gave NaN, and 0 times NaN poisoned the energy and the gradient)

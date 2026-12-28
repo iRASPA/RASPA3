@@ -6,6 +6,7 @@ import std;
 import units;
 import mbx_trial;
 import finite_double;
+import finite_value;
 
 import mc_moves_acceptance;
 
@@ -31,6 +32,7 @@ import ewald_structure_factor;
 import interactions_framework_molecule;
 import interactions_intermolecular;
 import interactions_ewald;
+import interactions_polarization_operator;
 import mc_moves_move_types;
 import mc_moves_cputime;
 
@@ -113,6 +115,7 @@ void MC_Moves::restoreVolumeState(System& system, const SavedVolumeState& saved)
   std::copy(saved.atoms.begin(), saved.atoms.end(), system.spanOfMoleculeAtoms().begin());
   system.storedEik = saved.storedEik;
   system.fixedFrameworkStoredEik = saved.fixedFrameworkStoredEik;
+  system.mobileFrameworkFieldEik.clear();
   if (system.forceField.computePolarization)
   {
     std::copy(saved.electricField.begin(), saved.electricField.end(), system.spanOfMoleculeElectricField().begin());
@@ -143,6 +146,10 @@ bool MC_Moves::volumeTrialBoxFitsCutOffs(const System& system, const SimulationB
   const double3 widths = newBox.perpendicularWidths();
   const double halfSmallestWidth = 0.5 * std::min({widths.x, widths.y, widths.z});
 
+  // A box without volume, or one whose widths are not numbers, fits nothing. The comparisons below do not say so:
+  // they are not defined on a NaN under -ffast-math, and with automatic cut-offs none of them is made.
+  if (!isFiniteValue(halfSmallestWidth) || !(halfSmallestWidth > 0.0)) return false;
+
   if (!forceField.cutOffMoleculeVDWAutomatic && forceField.cutOffMoleculeVDW > halfSmallestWidth) return false;
   if (!forceField.cutOffFrameworkVDWAutomatic && !system.spanOfFrameworkAtoms().empty() &&
       forceField.cutOffFrameworkVDW > halfSmallestWidth)
@@ -153,6 +160,12 @@ bool MC_Moves::volumeTrialBoxFitsCutOffs(const System& system, const SimulationB
   {
     return false;
   }
+  // The cut-off that the box is held to at the start ('System::checkMinimumImageCutOffs'), which is the largest of
+  // the above and of the capture radii of the cross-link bonds and of the polymerization. A partner is looked for
+  // within a capture radius with the image that rounding gives, the nearest only up to half the smallest width:
+  // with the cut-offs automatic, or shorter than the radius, a volume move could shrink or shear the box below
+  // twice the radius, which the start and the barostats of MD refuse.
+  if (system.minimumImageCutOff() > halfSmallestWidth) return false;
   // MBX has cut-offs of its own (the real-space sums and the many-body polynomials), fixed by its settings: its
   // minimum image needs them inside the trial box as well
   // (MBX asks for a cell that is wider than twice its cut-offs, not as wide: a cell at the limit is refused here,
@@ -167,6 +180,23 @@ bool MC_Moves::volumeTrialBoxFitsCutOffs(const System& system, const SimulationB
   // are not performed in a smaller box: a trial box below that width is refused like one below a cut-off (it was
   // accepted, after which every pair or group swap of the run returned without a trial).
   if (system.largestPairOrGroupDistance() > halfSmallestWidth) return false;
+  // An automatic cut-off follows the box: it can fall below the switching distance, or leave the range in which the
+  // Ewald parameters follow from the precision. The trial ended the run there, where it only has to be rejected.
+  if (!forceField.automaticCutOffIsUsable(std::nextafter(halfSmallestWidth, 0.0))) return false;
+  // Mutual polarization has no energy for a cell in which a molecule meets its own periodic image, and ends the run on
+  // one: an extended molecule in a box that shrinks reaches it while every cut-off still fits. The molecules are
+  // moved whole, so their present shapes are those of the trial box; an automatic cut-off is the one it will have
+  // there ('ForceField::initializeAutomaticCutOff').
+  if (forceField.computePolarization && forceField.mutualPolarization())
+  {
+    const double cutOff =
+        forceField.cutOffCoulombAutomatic ? std::nextafter(halfSmallestWidth, 0.0) : forceField.cutOffCoulomb;
+    if (Interactions::Polarization::reachesOwnPeriodicImage(forceField, newBox, cutOff, system.spanOfMoleculeAtoms(),
+                                                            system.components))
+    {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -199,18 +229,7 @@ std::optional<RunningEnergy> MC_Moves::volumeMove(RandomNumber& random, System& 
   // The trial box is applied to the live system and its exact total energy computed; every non-accepting exit
   // restores the saved state.
   const SavedVolumeState saved = saveVolumeState(system);
-  // (also when an energy routine throws, as MBX does for a configuration it refuses: the caller that goes on
-  // finds the system as it was)
-  struct RestoreOnException
-  {
-    System& system;
-    const SavedVolumeState& saved;
-    int pending{std::uncaught_exceptions()};
-    ~RestoreOnException()
-    {
-      if (std::uncaught_exceptions() > pending) restoreVolumeState(system, saved);
-    }
-  } const restoreOnException{system, saved};
+  const RestoreOnException restoreOnException{[&] { restoreVolumeState(system, saved); }};
   const double oldEnergy = mbxTrial.delayedAcceptance
                                ? timed(system, move, Move::Timing::NonEwald,
                                        [&] { return system.computeClassicalEnergies().potentialEnergy(); })
@@ -288,6 +307,8 @@ double MC_Moves::anisotropicPressureWork(const System& system, const SimulationB
 
   // deviatoric part: a constant tension -V_0 (p_aa - p) / L_a^0 on each pair of faces (linear strain with
   // respect to the reference cell); it vanishes identically for a hydrostatic pressure tensor
+  // (The lengths divided by are those of the box the system was made with, which every constructor of System sets
+  // and which has a volume: they are positive, and need no guard here.)
   const SimulationBox& reference = system.referenceSimulationBox;
   const double deviatoricWork =
       reference.volume * ((p.x - hydrostaticPressure) * (newBox.lengthA - oldBox.lengthA) / reference.lengthA +
@@ -321,6 +342,7 @@ std::optional<RunningEnergy> MC_Moves::anisotropicVolumeMove(RandomNumber& rando
   if (!volumeTrialBoxFitsCutOffs(system, newBox)) return std::nullopt;
 
   const SavedVolumeState saved = saveVolumeState(system);
+  const RestoreOnException restoreOnException{[&] { restoreVolumeState(system, saved); }};
   const std::optional<RunningEnergy> trialEnergy =
       timed(system, move, Move::Timing::NonEwald, [&] { return applyTrialVolume(system, newBox); });
 

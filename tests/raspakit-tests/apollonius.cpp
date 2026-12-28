@@ -2142,3 +2142,90 @@ TEST(apollonius, clipped_arcs_account_for_the_branches_without_an_edge)
     EXPECT_TRUE(entire.verification.isComplete()) << "seed " << seed;
   }
 }
+
+
+// A face hump off the axis of its sheet with a hole in it: the disc that the third site leaves of the sheet of the
+// first two, and a fourth site nearer in the middle of that disc. Off the axis the ring of the disc has the third
+// site nearer below and above its band of clearances, bounds a face of its own, and was given that face whatever
+// was inside: the ring of the hole was a second face, and Euler's formula one over.
+TEST(apollonius, a_hole_in_a_face_hump_off_the_axis_is_a_boundary_of_the_same_face)
+{
+  const double edge = 20.0;
+  const double3x3 cell(double3(edge, 0.0, 0.0), double3(0.0, edge, 0.0), double3(0.0, 0.0, edge));
+  const double3 origin(10.0, 10.0, 10.0);
+  const std::vector<double3> positions{origin, origin + double3(4.0, 0.0, 0.0), origin + double3(-2.0, 2.0, 0.0),
+                                       origin + double3(0.17695448, -0.17659873, 0.0)};
+  const std::vector<double> radii{0.5, 2.0, 3.15, 0.27};
+  std::vector<double3> fractionalPositions;
+  for (const double3& position : positions) fractionalPositions.push_back((1.0 / edge) * position);
+
+  for (const SKApolloniusRegion region : {SKApolloniusRegion::EntireSpace, SKApolloniusRegion::FreeSpace})
+  {
+    const SKApolloniusDiagram diagram = SKApolloniusDiagram::create(cell, fractionalPositions, radii, 1, region);
+    // every ring is on one face of each of the two sites of its sheet, and two rings of one sheet that are the rim
+    // and the hole of one region are on the same face
+    std::size_t facesOfRingsOfTheFirstPair = 0;
+    std::size_t ringsOfTheFirstPair = 0;
+    for (const SKApolloniusFace& face : diagram.faces)
+    {
+      if (face.site1 != 0 || face.site2 != 1 || !(face.site2Image == int3(0, 0, 0))) continue;
+      std::size_t rings = 0;
+      for (std::size_t e : face.edgeIndices)
+        if (diagram.edges[e].isLoop) ++rings;
+      if (rings > 0) ++facesOfRingsOfTheFirstPair;
+      ringsOfTheFirstPair += rings;
+    }
+    // the rim of the disc and the rim of the hole in it
+    ASSERT_EQ(ringsOfTheFirstPair, 2uz) << "region " << static_cast<int>(region);
+    EXPECT_EQ(facesOfRingsOfTheFirstPair, 1uz) << "region " << static_cast<int>(region);
+    EXPECT_EQ(diagram.verification.ringsOfUncertainFace, 0uz);
+  }
+}
+
+
+// The same disc with three small sites round its middle: each is nearer in a lobe, the lobes meet at vertices and
+// close a hole in the disc, and in the middle between them the two sites of the sheet are the nearest again, an
+// island of the sheet inside the hole. The rim of the island is not a boundary of the disc. Every boundary inside
+// the disc was put on its face: the island and the disc around the hole were one face, closed, and one short.
+TEST(apollonius, an_island_in_a_hole_of_a_face_hump_is_a_face_of_its_own)
+{
+  const double edge = 20.0;
+  const double3x3 cell(double3(edge, 0.0, 0.0), double3(0.0, edge, 0.0), double3(0.0, 0.0, edge));
+  const double3 origin(10.0, 10.0, 10.0);
+  const std::vector<double3> positions{origin,
+                                       origin + double3(4.0, 0.0, 0.0),
+                                       origin + double3(-2.0, 2.0, 0.0),
+                                       origin + double3(0.21376, -0.338092, 0.0),
+                                       origin + double3(0.306495, -0.245654, 0.075597),
+                                       origin + double3(0.306495, -0.245654, -0.075597)};
+  const std::vector<double> radii{0.5, 2.0, 3.15, 0.111203, 0.111203, 0.111203};
+  std::vector<double3> fractionalPositions;
+  for (const double3& position : positions) fractionalPositions.push_back((1.0 / edge) * position);
+
+  for (const SKApolloniusRegion region : {SKApolloniusRegion::EntireSpace, SKApolloniusRegion::FreeSpace})
+  {
+    const SKApolloniusDiagram diagram = SKApolloniusDiagram::create(cell, fractionalPositions, radii, 1, region);
+    std::size_t facesWithTheRing = 0;
+    std::size_t facesOfVerticesAlone = 0;
+    for (const SKApolloniusFace& face : diagram.faces)
+    {
+      if (face.site1 != 0 || face.site2 != 1 || !(face.site2Image == int3(0, 0, 0))) continue;
+      std::size_t rings = 0;
+      for (std::size_t e : face.edgeIndices)
+        if (diagram.edges[e].isLoop) ++rings;
+      if (rings > 0)
+      {
+        ++facesWithTheRing;
+        // the rim of the disc with the rim of the hole in it
+        EXPECT_GT(face.edgeIndices.size(), rings);
+      }
+      else
+      {
+        ++facesOfVerticesAlone;
+      }
+    }
+    EXPECT_EQ(facesWithTheRing, 1uz) << "region " << static_cast<int>(region);
+    EXPECT_EQ(facesOfVerticesAlone, 1uz) << "region " << static_cast<int>(region);
+    EXPECT_EQ(diagram.verification.ringsOfUncertainFace, 0uz);
+  }
+}

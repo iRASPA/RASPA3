@@ -1,4 +1,5 @@
 # Choosing an FFT mesh for a fixed cell
+\page mbx_fft_mesh Choosing an FFT mesh for a fixed cell
 
 MBX chooses a mesh from the grid density by default. For a fixed cell on a single rank, `pme_mesh.py` writes a new MBX settings file with matching electrostatic and dispersion dimensions. Use the full cell-vector lengths in angstroms, including framework replication.
 

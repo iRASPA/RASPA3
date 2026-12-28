@@ -42,6 +42,9 @@ void GridBlockingSpheres::run(const PairInteractions &interactions, const Crysta
   this->probeRadius = 0.5 * interactions[probeType.value()].sizeParameter;
   this->gridSeconds = grid.seconds;
 
+  // (the pocket fraction is a count of points over the number of points: of no points, 0 / 0)
+  grid.requirePoints("GridBlockingSpheres");
+
   std::chrono::steady_clock::time_point time_begin = std::chrono::steady_clock::now();
 
   GridComponents components = GridComponents::compute(grid.gridSize, grid.clearance, this->probeRadius);
@@ -69,7 +72,7 @@ void GridBlockingSpheres::run(const PairInteractions &interactions, const Crysta
   }
 
   GridBlockingCover cover = coverPockets(grid.gridSize, framework.unitCell, components.voxelPore, components.pores,
-                                     needsCover, grid.clearance, isChannel);
+                                     needsCover, grid.clearance, isChannel, this->probeRadius);
 
   this->spheres = cover.spheres;
   this->numberOfClippedSpheres = cover.numberOfClippedSpheres;
@@ -90,7 +93,7 @@ void GridBlockingSpheres::run(const PairInteractions &interactions, const Crysta
   for (const GridBlockingSphere &sphere : this->spheres)
   {
     std::print(blockFile, "{} {} {} {}\n", sphere.centreFractional.x, sphere.centreFractional.y,
-               sphere.centreFractional.z, sphere.radius);
+               sphere.centreFractional.z, sphere.cavityRadius);
   }
   blockFile.close();
 
@@ -129,7 +132,8 @@ void GridBlockingSpheres::run(const PairInteractions &interactions, const Crysta
   std::print(report, "# themselves being no more than a covering of whatever the pockets turned out to be.\n");
   std::print(report, "#\n");
   std::print(report, "# column 1-3: centre, fractional\n");
-  std::print(report, "# column 4: radius [Å]\n");
+  std::print(report, "# column 4: radius [Å], over the whole cavity up to the atoms: the radius of the probe further\n");
+  std::print(report, "#   than the positions of its centre, but not into the ball of a probe in a channel\n");
   std::print(report, "# column 5: which pocket\n");
   std::print(report, "# column 6: grid points of that pocket this sphere covered\n");
   std::print(report, "# column 7: what stopped it growing\n");
@@ -137,7 +141,7 @@ void GridBlockingSpheres::run(const PairInteractions &interactions, const Crysta
   for (const GridBlockingSphere &sphere : this->spheres)
   {
     std::print(report, "Sphere: {:11.7f} {:11.7f} {:11.7f} {:11.5f} {:7} {:9}  {}\n", sphere.centreFractional.x,
-               sphere.centreFractional.y, sphere.centreFractional.z, sphere.radius, sphere.pocket,
+               sphere.centreFractional.y, sphere.centreFractional.z, sphere.cavityRadius, sphere.pocket,
                sphere.voxelsCovered,
                sphere.clipped ? "a channel" : "the pocket");
   }

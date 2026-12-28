@@ -130,6 +130,9 @@ void CurvatureAreas::add(double area, const TriangleCurvature &curvature, const 
 
 CurvatureBands curvatureBandsForGrid(const double3x3 &unitCell, uint3 gridSize)
 {
+  // a grid without points has no spacing, and resolves no curvature
+  if (gridSize.x == 0 || gridSize.y == 0 || gridSize.z == 0) return CurvatureBands{.sharpest = 0.0};
+
   double3 alongA = unitCell * double3(1.0 / static_cast<double>(gridSize.x), 0.0, 0.0);
   double3 alongB = unitCell * double3(0.0, 1.0 / static_cast<double>(gridSize.y), 0.0);
   double3 alongC = unitCell * double3(0.0, 0.0, 1.0 / static_cast<double>(gridSize.z));

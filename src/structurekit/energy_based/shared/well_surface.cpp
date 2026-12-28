@@ -772,8 +772,30 @@ void assignFilamentPacking(WellSurface &result, const WellField &field, const Un
   double nFilesA = 0.0, nFilesB = 0.0, nFilesC = 0.0;
   // files that run along no axis (a [110] or (2,3,0) file): their packed lengths, each along its own period
   double lengthDiagonal = 0.0;
-  double pockets = 0.0;
+  double pocketLength = 0.0;
+  // A connected pocket can also contain broad sheets and voxels above the isovalue.
+  // Only filament sites contribute to its file length.
+  std::vector<std::vector<std::size_t>> pocketSites(componentWraps.size());
+  std::vector<bool> hasWell(componentWraps.size(), false);
+  for (std::size_t s = 0; s < nFilament; ++s)
+  {
+    if (componentOf[s] < 0) continue;
+    const auto c = static_cast<std::size_t>(componentOf[s]);
+    hasWell[c] = true;
+    const auto& w = componentWraps[c];
+    if (!w.a && !w.b && !w.c && !nearPlanar[s] && !sheetAdjacent[s]) pocketSites[c].push_back(filamentIndex[s]);
+  }
   const double a = unitCell.lengthA, b = unitCell.lengthB, cLen = unitCell.lengthC;
+  // How much of the medial ridge of each component is a plane within the neighbourhood of its points, which is
+  // what tells a sheet that wraps two axes from channels that cross in a plane (a file within that reach, but
+  // for the crossing itself).
+  std::vector<std::size_t> ridgeSites(componentWraps.size(), 0), planarRidgeSites(componentWraps.size(), 0);
+  for (std::size_t s = 0; s < nFilament; ++s)
+  {
+    if (componentOf[s] < 0 || !ridge[s]) continue;
+    ++ridgeSites[static_cast<std::size_t>(componentOf[s])];
+    if (ridgePlanar[s]) ++planarRidgeSites[static_cast<std::size_t>(componentOf[s])];
+  }
   for (std::size_t c = 0; c < componentWraps.size(); ++c)
   {
     const ComponentWrap w = componentWraps[c];
@@ -783,22 +805,38 @@ void assignFilamentPacking(WellSurface &result, const WellField &field, const Un
     const double nC = w.c ? filesAlong(2, nz, nx, ny, static_cast<int>(c)) : 0.0;
     // a sheet spans two independent translations: an inclined one (rank 2 over all three axes) is a slit, and a
     // file that wraps two axes along one diagonal translation (rank 1) is never one
+    // A sheet across one axis was a slit only where that axis was the shortest edge of the cell. That is no
+    // property of the sheet: the same slit across a = 12 of a cubic cell was a file when a was 12.1, or 24 with
+    // the cell doubled along a, and its midplane, 144 A^2 of it, was packed as a single file. The shape of the
+    // ridge decides, as it does for a flat pocket that wraps no axis; the edges are asked only for a component
+    // without a ridge to look at.
+    const bool acrossShortestEdge =
+        (!w.a && a <= b && a <= cLen) || (!w.b && b <= a && b <= cLen) || (!w.c && cLen <= a && cLen <= b);
+    const bool planarRidge = ridgeSites[c] > 0 ? 2 * planarRidgeSites[c] >= ridgeSites[c] : acrossShortestEdge;
     const bool slit =
         (w.rank == 2 && nWrap == 3) ||
-        (w.rank == 2 && nWrap == 2 && (!w.a || nA < 1.5) && (!w.b || nB < 1.5) && (!w.c || nC < 1.5) &&
-         ((!w.a && a <= b && a <= cLen) || (!w.b && b <= a && b <= cLen) || (!w.c && cLen <= a && cLen <= b)));
+        (w.rank == 2 && nWrap == 2 && (!w.a || nA < 1.5) && (!w.b || nB < 1.5) && (!w.c || nC < 1.5) && planarRidge);
     slitComponent[c] = slit ? 1 : 0;
     if (slit) continue;
-    bool hasWell = false;
-    for (std::size_t s = 0; s < nFilament && !hasWell; ++s)
-    {
-      if (componentOf[s] == static_cast<int>(c)) hasWell = true;
-    }
-    if (!hasWell) continue;
+    if (!hasWell[c]) continue;
     if (nWrap == 0)
     {
-      // A component that wraps nothing is a pocket and no file, and is counted further down.
-      pockets += 1.0;
+      const auto& sites = pocketSites[c];
+      if (sites.empty()) continue;
+      // Measure the extent in the connected, unwrapped pocket, independent of the cell axes.
+      auto point = [&](std::size_t i)
+      {
+        int x, y, z;
+        decode(i, x, y, z);
+        return unitCell.cell * double3(imageX[i] + double(x) / nx, imageY[i] + double(y) / ny,
+                                        imageZ[i] + double(z) / nz);
+      };
+      double3 centroid{};
+      for (auto i : sites) centroid += point(i);
+      centroid = centroid / static_cast<double>(sites.size());
+      double radius = 0.0;
+      for (auto i : sites) radius = std::max(radius, (point(i) - centroid).length());
+      pocketLength += std::max(1.0, std::round(2.0 * radius / fileSpacing)) * fileSpacing;
       continue;
     }
     auto addFiles = [&](double n) -> double
@@ -872,23 +910,11 @@ void assignFilamentPacking(WellSurface &result, const WellField &field, const Un
     if (!(period > 0.0)) return 0.0;
     return std::max(1.0, std::round(unitCell.volume / period / (fileSpacing * fileSpacing)));
   };
-  const double wrappingAlongA = nFilesA;
   nFilesA = std::min(nFilesA, roomAcross(a));
   nFilesB = std::min(nFilesB, roomAcross(b));
   nFilesC = std::min(nFilesC, roomAcross(cLen));
 
-  // The pockets. One that wraps nothing has all along been counted as a file all the same, along a and with
-  // the whole of that edge for its length, and the files along a were held to what fits along the shorter
-  // of the other two edges. On real frameworks it is that allowance and not the count that sets the figure:
-  // silicalite's two dozen specks come to three files. Nothing of that is changed here, where it is the
-  // count of the files that do wrap that was wrong: the pockets are given what the old allowance leaves
-  // over once those are counted, which is what they had.
-  if (pockets > 0.0)
-  {
-    const double allowance = std::max(1.0, std::round(std::min(b, cLen) / fileSpacing));
-    nFilesA += std::min(pockets, std::max(0.0, allowance - wrappingAlongA));
-  }
-  const double length1D =
+  const double length1D = pocketLength +
       packedLength(nFilesA, a) + packedLength(nFilesB, b) + packedLength(nFilesC, cLen) + lengthDiagonal;
 
   for (std::size_t s = 0; s < nFilament; ++s)
@@ -1114,9 +1140,14 @@ WellSurface wellSurfaceOfField(const Crystal &framework, const PairInteractions 
     double weight = 1.0;
     if (beta > 0.0)
     {
-      double w0 = std::exp(std::min(-patch.energy[0] * beta, 700.0));
-      double w1 = std::exp(std::min(-patch.energy[1] * beta, 700.0));
-      double w2 = std::exp(std::min(-patch.energy[2] * beta, 700.0));
+      // The exponent is held where the sum over the surface stays a number as well as each term of it: exp(600) is
+      // 4e260, which leaves forty-seven decades for the area and for the factor to m²/g. Held at 700, the largest a
+      // double can take the exponential of, a few terms at the bound were finite and their sum, over 2e4 Å² of them,
+      // was not (and the build turns infinities off).
+      constexpr double largestExponent = 600.0;
+      double w0 = std::exp(std::min(-patch.energy[0] * beta, largestExponent));
+      double w1 = std::exp(std::min(-patch.energy[1] * beta, largestExponent));
+      double w2 = std::exp(std::min(-patch.energy[2] * beta, largestExponent));
       weight = (w0 + w1 + w2) / 3.0;
     }
     result.weightedArea += area * weight;

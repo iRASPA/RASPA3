@@ -13,6 +13,7 @@ import double4;
 import simd_quatd;
 import averages;
 import atom;
+export import bond_dipole_definition;
 import molecule;
 import forcefield;
 import property_lambda_probability_histogram;
@@ -157,7 +158,7 @@ export struct Component
             std::vector<std::vector<std::size_t>> rigidBodies = {}, double intra14VanDerWaalsScaling = 0.0,
             double intra14ChargeChargeScaling = 0.0) noexcept(false);
 
-  std::uint64_t versionNumber{1};  ///< Version number for serialization.
+  std::uint64_t versionNumber{2};  ///< Version number for serialization.
 
   Type type{0};  ///< Type of the component (Adsorbate or Cation).
 
@@ -257,6 +258,12 @@ export struct Component
   /// one ladder share; it is what an exchange of configurations with different molecule counts, and a reweighting,
   /// between two temperatures need. Set by 'Preparation::prepareIdealGasReferences'.
   std::optional<double> logInsertionNormalization{};
+  /// The free energy it takes to couple the charges of the isolated flexible molecule under a finite-cutoff charge
+  /// method: the part of the free energy along a lambda path of this component that the ideal-gas molecule has as
+  /// well ('System::isolatedChargeFreeEnergy'). Set by 'Preparation::prepareIdealGasRosenbluthWeights' and
+  /// 'Preparation::prepareIdealGasReferences' at the temperature and the Coulomb cut-off of the system; zero for a
+  /// component without fractional molecules, and for a rigid one, whose energy is taken from its atoms.
+  double isolatedChargeFreeEnergy{0.0};
   std::optional<double> idealGasEnergy{};            ///< Optional ideal gas energy [J].
   /// The ideal-gas energies of a temperature ladder [J], one per temperature of the ladder (in its order): the mean
   /// intramolecular energy of a flexible molecule in the ideal gas depends on the temperature. A driver that
@@ -330,6 +337,10 @@ export struct Component
   // [-pi, pi] about the neighbour axis, or a uniform bond direction for a terminal bead) instead of
   // perturbing it within the adaptive window; same rationale as 'pivotRandomizationFraction'.
   double beadFlipRandomizationFraction{0.2};  ///< Fraction of bead-flip attempts with a full randomization.
+
+  using BondDipole = BondDipoleDefinition;
+  std::vector<BondDipole> bondDipoles{};
+
   std::vector<std::pair<Atom, double>> definedAtoms{};  ///< List of defined atoms and their masses.
 
   /// The masses of the force field's pseudo-atoms by type (ForceField::pseudoAtoms[].mass), so that the mass of

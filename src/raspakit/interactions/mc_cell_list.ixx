@@ -411,12 +411,15 @@ export struct MCCellList
    * stencil with a larger index are enumerated (a cell the stencil reaches twice around a short axis is
    * taken once). The callback receives '(const Record &a, const Record &b)' in no particular order; the
    * caller does the distance test (with the minimum image) and the same-molecule exclusion. This is the
-   * full-energy counterpart of 'forEachRecordWithin'.
+   * full-energy counterpart of 'forEachRecordWithin'. Parallel callers can partition the
+   * originating cells among workers, each with a private accumulator.
    */
   template <typename Callback>
-  inline void forEachPairOnce(Callback&& callback) const
+  inline void forEachPairOnce(Callback&& callback, std::size_t worker = 0, std::size_t workers = 1) const
   {
-    if (!valid || !enabled) return;
+    if (!valid || !enabled || worker >= workers || worker >= totalNumberOfCells) return;
+    // At most one worker per originating cell, including for oversized caller-supplied strides.
+    workers = std::min(workers, totalNumberOfCells);
     int ranges[3];
     bool whole[3];
     for (std::size_t axis = 0; axis < 3; ++axis)
@@ -437,7 +440,9 @@ export struct MCCellList
     {
       for (int cy = 0; cy < numberOfCells.y; ++cy)
       {
-        for (int cz = 0; cz < numberOfCells.z; ++cz)
+        const auto row = cellIndex(cx, cy, 0);
+        const auto first = workers == 1 ? 0uz : (worker + workers - row % workers) % workers;
+        for (int cz = static_cast<int>(first); cz < numberOfCells.z; cz += static_cast<int>(workers))
         {
           const std::size_t cell = cellIndex(cx, cy, cz);
           const std::size_t base = cell * capacity;

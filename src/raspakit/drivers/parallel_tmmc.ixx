@@ -114,6 +114,7 @@ export struct TMMCCeilingEstimate
   double boundaryProbability;
   double tailEstimate;
   double mean;
+  std::string_view contractionStop{"minimumLinks"};
 };
 
 /// Derivatives of log(BET area) with respect to the log Pi increments, for a fixed fit window.
@@ -124,6 +125,56 @@ export std::vector<double> tmmcBETLogAreaGradient(const std::vector<double>& log
 
 export std::optional<TMMCCeilingEstimate> tmmcEstimateCeiling(std::size_t lower, std::size_t floor,
     std::size_t limit, std::span<const double> first, std::span<const double> second);
+
+/// The pooled transitions of one link of the chain, in both directions.
+export struct PooledLink
+{
+  double up{}, down{}, forwardTotal{}, reverseTotal{}, maxUp{}, maxDown{};
+  // Set even for an empty row so a neighbour joining refinement later
+  // inherits the same fixed reference on the overlap.
+  double fugacityRatio{};
+  double upSquares{}, downSquares{};
+
+  // Bound the influence of a single observation in each direction without
+  // requiring many expected *unbiased* swaps across a steep free energy step.
+  // Missing individual weights fall back to the unit upper bound.
+  static double effective(double sum, double maximum, double squares)
+  {
+    // Kish effective sample size, with a second guard against any single
+    // observation exceeding one quarter of a direction's total at mass 16.
+    const double conservative = maximum > 0.0 ? sum / maximum : sum;
+    if (!(squares > 0.0)) return conservative;
+    const double normalized = sum / std::sqrt(squares);
+    return std::min(normalized * normalized, 4.0 * conservative);
+  }
+
+  double forwardSupport() const { return effective(up, maxUp, upSquares); }
+  double reverseSupport() const { return effective(down, maxDown, downSquares); }
+  double support() const { return std::min(forwardSupport(), reverseSupport()); }
+
+  bool supported() const
+  {
+    return std::min(forwardTotal, reverseTotal) >= 64.0 && up > 0.0 && down > 0.0;
+  }
+
+  double increment() const
+  {
+    const double measured = std::log(up) - std::log(forwardTotal) - std::log(down) + std::log(reverseTotal);
+    return fugacityRatio > 0.0 ? measured - std::log(fugacityRatio) : measured;
+  }
+
+  bool operator==(const PooledLink&) const = default;
+};
+
+/// Counts of a link from a window that failed its test without a crossing, or whose bounds have moved. Every link keeps
+/// its own totals, at the reference of its measurement: there are no rows shared with other links.
+export struct RetainedLink
+{
+  PooledLink counts{};
+  double supportPerTrial{};  ///< Effective support per swap trial of the window that measured them.
+
+  bool operator==(const RetainedLink&) const = default;
+};
 
 /**
  * \brief The test of one window in an automatic equilibration: does its walker travel from end to end while the
@@ -157,17 +208,28 @@ export struct WindowTravelTest
   std::size_t bestCoverage{0}, lastCoverageProgress{0};
   std::size_t explorationAttempts{0};
   std::size_t heldSamples{0};
+  // Totals of the failed tests on these bounds. The last test alone can be a short retry.
+  std::size_t failedSamples{0}, failedCrossings{0};
+  // First barrier at which the pooled bias was ready but the walker had not shown that it can use it (zero if none).
+  std::size_t travelWait{0};
+  // The share of helpers in the current (or last) test: how many took part, their crossings (included in the total) and
+  // how many of them crossed. Their counts are added at the barriers.
+  std::size_t testHelpers{0}, helperCrossings{0}, helperWalkers{0};
   // Largest individual directional contributions since the last matrix reset.
   std::vector<double> maxUp{}, maxDown{};
   std::vector<double> localMaxUp{}, localMaxDown{};
   // Directional second moments of the same probabilities as the collection rows.
   std::vector<double3> squares{}, localSquares{};
   std::vector<double> savedBias{}, stabilityTotals{};
+  /// Last interval denominators while waiting for complete coverage. That wait is over during a test. The field then
+  /// holds the steps of the test walkers up and down each link.
+  std::vector<double> coverageTrials{};
   std::size_t stabilityCycle{}, stableIntervals{};
   void resetStability()
   {
     savedBias.clear();
     stabilityTotals.clear();
+    coverageTrials.clear();
     stabilityCycle = stableIntervals = 0uz;
   }
   // Direction counts at the last local-only recalibration. Global counts keep accumulating.
@@ -189,6 +251,14 @@ export struct WindowTravelTest
   /// Start a fixed-bias test once the recovery interval has elapsed.
   void startTest(std::size_t firstTestCycles);
   void endCycle(bool targetReached, std::size_t requiredCrossings, std::size_t firstTestCycles);
+  /// Counts a step along the chain during a test, on every link between the two states.
+  void step(std::size_t from, std::size_t to, std::size_t links);
+  /// Whether the walkers of this test together took every link at least \p minimum times in both directions. A window
+  /// without a crossing is slow then, not blocked.
+  bool connected(std::size_t links, std::size_t minimum) const;
+  /// Whether the crossings of this test suffice: enough in total, by the walker of the window alone or by at least two
+  /// walkers. One helper in a favourable packing does not show that the others can travel.
+  bool travelled(std::size_t requiredCrossings) const;
 };
 
 /**
@@ -231,6 +301,24 @@ export struct TMMCIsothermPoint
   bool valid{true};                   ///< False for disconnected estimates or unavailable errors.
   bool bimodal{false};                ///< True when Pi(N) has two basins at this pressure.
 };
+
+/// Largest relative loading errors of an isotherm inside, below and above the pressures of a BET window. A precise BET
+/// area says nothing about the loadings outside its window.
+export struct TMMCLoadingPrecision
+{
+  struct Part
+  {
+    double error{0.0};     ///< Largest relative error.
+    double pressure{0.0};  ///< Pressure of the largest error [Pa]. Zero without any point.
+  };
+  Part inside{}, below{}, above{};
+  double limit{0.0};
+  std::size_t numberAboveLimit{0};                      ///< Points with a relative error above the limit.
+  double lowestAboveLimit{0.0}, highestAboveLimit{0.0};  ///< Their lowest and highest pressure [Pa].
+};
+
+export TMMCLoadingPrecision tmmcLoadingPrecision(std::span<const TMMCIsothermPoint> isotherm, double windowLow,
+                                                 double windowHigh, double limit);
 
 /// The three TMMC isotherm branches at one temperature.
 export struct TMMCIsotherm
@@ -275,7 +363,9 @@ export struct ParallelTMMC
   ParallelTMMC(System templateSystem, std::vector<double> temperatures,
                ParallelTMMCParameters parameters = {});
 
-  std::uint64_t versionNumber{2};  ///< Version 1 is the RASPA 3.1.0 layout.
+  /// Version 3 separates stall detection from cumulative bias snapshots. Version 4 adds the totals of the failed tests,
+  /// the wait before a test, the share of the helpers in it and the recorded overlap states.
+  std::uint64_t versionNumber{4};
   std::vector<std::vector<double>> previousSharedIncrements;
   std::vector<std::vector<double>> previousSharedMass;
   std::size_t stableCeilingSince{0};
@@ -342,13 +432,23 @@ export struct ParallelTMMC
     RandomNumber rng;
     System system;
     std::size_t series{};  ///< One-based index, zero until the first retained snapshot.
+    bool tested{false};    ///< Equilibration: takes part in the current crossing test of its target.
+    bool crossed{false};   ///< Equilibration: has crossed the window in that test.
   };
   std::vector<ProductionHelper> helpers;
-  // Separate trajectories, pinned until the target starts its independent test.
+  // Separate trajectories. They refine the bias of their target and then take its crossing test with it.
   std::vector<ProductionHelper> equilibrationHelpers;
+  // The last state in which the lower and the upper neighbour of an unqualified window were inside it, per window.
+  // Helpers start together at one barrier, at which a neighbour is often elsewhere in its own window.
+  std::vector<std::array<std::optional<System>, 2>> overlapStates;
+  /// Down-weighted refinement counts per temperature and link (from the lowest macrostate), see retainCounts.
+  std::vector<std::vector<RetainedLink>> retainedLinks;
+  void recordOverlapStates(std::size_t cycle);
   std::vector<SimulatedIsothermPoint> seedProbes;
   void scheduleEquilibrationHelpers(std::size_t cycle);
   void collectEquilibrationHelpers();
+  /// Raises the limit of an automatic equilibration that was restored from a restart file and has not finished.
+  void extendEquilibration(std::size_t limit);
   void performEquilibrationHelperCycle(ProductionHelper& helper);
   bool sampleEquilibration(System& system, RandomNumber& rng, std::size_t selected, std::size_t& fractional,
                            std::size_t block, std::optional<std::size_t> primary, WindowTravelTest* test);
@@ -468,6 +568,8 @@ export struct ParallelTMMC
   void scheduleHelpers(std::size_t completedCycles, bool canStart, std::span<const double> priority);
   void collectHelpers(std::size_t block);
   void performHelperCycle(ProductionHelper& helper, std::size_t block);
+  /// The crossings of a window in production by its own walker and its helpers, which may have stopped.
+  WindowTravelTest windowTravelInProduction(std::size_t walkerId) const;
   /// Split failing windows using the configurations already in their parent.
   void refineWindows(std::size_t completedCycles);
   void scaleWalkerCount();
@@ -477,9 +579,11 @@ export struct ParallelTMMC
   void prepareCeiling(const System& system);
   void applyCeilingScouts(const NitrogenBETScoutPoint& middle, const NitrogenBETScoutPoint& high);
   void refineCeiling(std::size_t completedCycles);
+  void applyDenseCeilingScout(const NitrogenBETScoutPoint& probe, std::size_t start, std::size_t completedCycles);
   void confirmCeilingProposal(std::size_t proposed, std::size_t completedCycles);
   void resizeCeiling(std::size_t upper, std::size_t completedCycles);
   void refineLambdaGrid(std::size_t completedCycles);
+  [[nodiscard]] std::size_t windowExchangeInterval(SimulationStage stage) const;
   void exchangeWindows(std::size_t completedCycles);
   bool checkProduction(std::size_t completedCycles, std::span<double> priority = {});
   std::vector<double3> productionBlock(std::size_t walker, std::size_t block) const;

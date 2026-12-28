@@ -650,6 +650,14 @@ static CBMC::GrowStep nextGrowthStep(const ConnectivityTable &connectivity, cons
       std::optional<std::size_t> previousBead = firstPlacedNeighbor(connectivity, currentBead, placed,
                                                                     [&](std::size_t i) { return clusterOf(i) != cluster; });
 
+      // A rigid unit that shares the anchor with the ring (a spiro atom) is part of the cluster, and where it is all
+      // that is placed around the anchor it is the reference. Without one the step was grown as a seed, which has no
+      // spin: the bends and torsions across the spiro atom entered no weight at all, and its parity was not looked at.
+      if (!previousBead.has_value())
+      {
+        previousBead = firstPlacedNeighbor(connectivity, currentBead, placed, [](std::size_t) { return true; });
+      }
+
       return makeStep(CBMC::GrowStep::Kind::CloseRing, previousBead, currentBead, std::move(nextBeads), false);
     }
 

@@ -1,0 +1,28 @@
+{
+  "SimulationType": "MonteCarlo",
+  "RandomSeed": 712,
+  "NumberOfInitializationCycles": 100,
+  "NumberOfEquilibrationCycles": 100,
+  "NumberOfProductionCycles": 500,
+  "PrintEvery": 100,
+  "Systems": [
+    {
+      "Type": "Framework",
+      "Name": "MFI_SI",
+      "NumberOfUnitCells": [1, 1, 2],
+      "ChargeMethod": "Ewald",
+      "ExternalTemperature": 400.0,
+      "ExternalPressure": 100000.0
+    }
+  ],
+  "Components": [
+    {
+      "Name": "NH3",
+      "TranslationProbability": 0.5,
+      "RotationProbability": 0.5,
+      "CreateNumberOfMolecules": 0,
+      "SwapProbability": 1.0,
+      "FugacityCoefficient": 1.0
+    }
+  ]
+}

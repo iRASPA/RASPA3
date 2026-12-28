@@ -10,7 +10,7 @@ import mc_moves_move_types;
 
 export struct MCMoveProbabilities
 {
-  std::uint64_t versionNumber{3};  ///< Version 3 adds FractionalIdentityExchange.
+  std::uint64_t versionNumber{2};  ///< Version 2 adds fractional reinsertion and identity exchange.
 
   bool operator==(MCMoveProbabilities const &) const = default;
 

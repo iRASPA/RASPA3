@@ -352,3 +352,28 @@ TEST(Polymer_chains, topologies_and_spanning_rings)
                 3.6 * 3.6, 1e-10);
   }
 }
+
+// The units of a chain are the pieces of molecules that the bonds of the molecules themselves hold together. Two
+// pieces of a split molecule that a reaction bonds to each other again are two units with a polymer bond between
+// them: joined into one unit through that bond, the chain was one unit short and taken for a cycle.
+TEST(Polymer_chains, recombined_pieces_of_a_split_molecule_are_two_units)
+{
+  const ForceField forceField = twoTypeForceField();
+  const std::array<double3, 4> positions{double3(10.0, 10.0, 10.0), double3(11.4, 10.0, 10.0),
+                                         double3(12.8, 10.0, 10.0), double3(14.2, 10.0, 10.0)};
+  System system = reactiveSystem(forceField, SimulationBox(30.0, 30.0, 30.0), 2, positions);
+  PolymerLinkTable& table = system.polymerLinks;
+  // the bond of dimer 0 broke, its two beads were bonded again by a reaction, and its tail to the head of dimer 1
+  table.brokenBonds = {BrokenBond{.a = {0, 0, 0}, .b = {0, 0, 1}, .reaction = 1, .brokenAtStep = 0}};
+  table.bonds = {PolymerBond{.a = {0, 0, 0}, .b = {0, 0, 1}, .reaction = 1, .formedAtStep = 0},
+                 PolymerBond{.a = {0, 0, 1}, .b = {0, 1, 0}, .reaction = 1, .formedAtStep = 0}};
+  table.rebuild(forceField, system.components, system.numberOfMoleculesPerComponent, system.spanOfMoleculeAtoms());
+
+  const std::vector<PropertyPolymerChains::Chain> chains =
+      PropertyPolymerChains::findChains(table, system.components, system.simulationBox, system.spanOfMoleculeAtoms());
+  ASSERT_EQ(chains.size(), 1uz);
+  EXPECT_EQ(chains.front().atoms.size(), 4uz);
+  EXPECT_EQ(chains.front().polymerBonds, 2uz);
+  EXPECT_EQ(chains.front().length, 3uz);
+  EXPECT_EQ(chains.front().topology, PropertyPolymerChains::Topology::Linear);
+}

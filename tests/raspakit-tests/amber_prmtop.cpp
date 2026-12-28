@@ -487,6 +487,25 @@ TEST(amber_prmtop, chamber_charges_use_the_charmm_coulomb_constant)
   EXPECT_NEAR(prmtop.charges[0], -6.67300626 / std::sqrt(332.0716), 1e-12);
 }
 
+TEST(amber_prmtop, retains_repulsive_self_and_attractive_only_cross_coefficients)
+{
+  TestFiles files;
+  std::string text = prmtopText;
+  text.replace(text.find("6.75612247E+02"), 14, "0.00000000E+00");
+  text.replace(text.find("9.71708117E+04"), 14, "0.00000000E+00");
+  writeText(files.prmtop, text.c_str());
+  const auto result = AMBER::readPrmtop(files.prmtop, files.inpcrd);
+  bool foundSelf = false, foundCross = false;
+  for (const auto& pair : result.forceField["SelfInteractions"])
+    if (pair["type"] == "12-6" && pair["parameters"][0].get<double>() > 0.0 && pair["parameters"][1] == 0.0)
+      foundSelf = true;
+  for (const auto& pair : result.forceField["BinaryInteractions"])
+    if (pair["type"] == "12-6" && pair["parameters"][0] == 0.0 && pair["parameters"][1].get<double>() > 0.0)
+      foundCross = true;
+  EXPECT_TRUE(foundSelf);
+  EXPECT_TRUE(foundCross);
+}
+
 TEST(amber_prmtop, conversion_layout)
 {
   TestFiles files;

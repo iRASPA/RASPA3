@@ -32,6 +32,7 @@ import energy_opencl_well_field;
 import energy_opencl_lewiner_isosurface;
 import surface_curvature;
 import opencl;
+import units;
 
 // The Apollonius well surface, on landscapes whose wells can be written down.
 //
@@ -198,6 +199,21 @@ TEST(energy_shared_blocking_mask, apply_to_a_flat_field)
 
   const std::size_t centre = voxelOf(gridSize, double3(0.5, 0.5, 0.5));
   EXPECT_NEAR(static_cast<double>(energy[centre]), 2000.0, 1.0);
+  sphere.radius = 1.251;
+  std::ranges::fill(energy, -10.0f);
+  applyBlockingSpheresToEnergy(energy, gridSize, unitCell, std::span(&sphere, 1), 1000.0, 1.0e7, 100.0);
+  EXPECT_NEAR(static_cast<double>(energy[centre + 1]), 101.0, 1.e-5);
+
+  std::ranges::fill(energy, -10.0f);
+  applyBlockingSpheresToEnergy(energy, gridSize, unitCell, std::span(&sphere, 1), 1000.0, 1.0e7, -100.0);
+  EXPECT_NEAR(energy[centre + 1], 1.0f, 1.e-5f);
+
+  for (double iso : {100.0, 120.0})
+  {
+    std::ranges::fill(energy, -10.0f);
+    applyBlockingSpheresToEnergy(energy, gridSize, unitCell, std::span(&sphere, 1), 1000.0, 100.0, iso);
+    EXPECT_FLOAT_EQ(energy[centre + 1], 100.0f);
+  }
   EXPECT_NEAR(static_cast<double>(energy[0]), -10.0, 1.0e-6);
 }
 
@@ -381,6 +397,40 @@ TEST(energy_well_surface, a_periodic_slit_packs_on_the_midplane)
   EXPECT_NEAR(packingArea(surface), surface.filamentMedialArea, 1.0e-9);
   EXPECT_LT(surface.filamentRidgeLength, 0.20 * ly);
   EXPECT_LT(packingLength(surface), 0.20 * ly);
+}
+
+// The same slit in a cell that is longer across it than along it (the cell doubled across the slit, or a little
+// longer that way): still a slit. It was one only where the axis across it was the shortest edge of the cell, and
+// was otherwise packed as a single file, with no midplane at all.
+TEST(energy_well_surface, a_periodic_slit_is_a_slit_whatever_the_edge_across_it)
+{
+  for (const double lx : {12.1, 24.0})
+  {
+    const double ly = 12.0, lz = 12.0;
+    const uint3 gridSize{lx > 20.0 ? 64uz : 32uz, 32, 32};
+    PairInteractions interactions = oneType(sigma, epsilon);
+    Crystal framework = emptyBox(UnitCell(lx, ly, lz));
+    addAtom(framework, 0.5, 0.5, 0.5);
+
+    WellField field = blankField(gridSize, framework.unitCell);
+    field.probe = probeOf(interactions, "X");
+    for (std::size_t k = 0; k < gridSize.z; ++k)
+    {
+      for (std::size_t j = 0; j < gridSize.y; ++j)
+      {
+        for (std::size_t i = 14; i <= 18; ++i)
+        {
+          markFilament(field, field.voxelIndex(i, j, k));
+        }
+      }
+    }
+
+    WellSurface surface = wellSurfaceOfField(framework, interactions, field, 0.0, 0.001, 0.0, {});
+
+    const double expected = ly * lz;
+    EXPECT_NEAR(surface.filamentMedialArea, expected, 0.20 * expected) << "a = " << lx;
+    EXPECT_LT(packingLength(surface), 0.20 * ly) << "a = " << lx;
+  }
 }
 
 // A flat pancake that wraps no axis (10 Å by 10 Å across, 1.9 Å thick) is told apart from a file by the shape of
@@ -576,6 +626,30 @@ TEST(energy_well_surface, a_short_periodic_tube_packs_one_site_per_cell)
   EXPECT_NEAR(packingLength(surface), surface.filamentRidgeLength, 1.0e-9);
 }
 
+
+TEST(energy_well_surface, a_closed_pocket_only_packs_its_below_isovalue_filament)
+{
+  const uint3 gridSize{32, 32, 32};
+  PairInteractions interactions = oneType(sigma, epsilon);
+  Crystal framework = emptyBox(UnitCell(16.0, 16.0, 16.0));
+  addAtom(framework, 0.5, 0.5, 0.5);
+  WellField field = blankField(gridSize, framework.unitCell);
+  field.probe = probeOf(interactions, "X");
+
+  // A long non-wrapping medial channel with only one attractive voxel at its centre.
+  for (std::size_t k = 2; k < 30; ++k)
+    for (std::size_t j = 14; j <= 18; ++j)
+      for (std::size_t i = 14; i <= 18; ++i)
+      {
+        const auto v = field.voxelIndex(i, j, k);
+        field.distance[v] = -0.5f;
+        field.reliability[v] = 0.0f;
+      }
+  markFilament(field, field.voxelIndex(16, 16, 16));
+  const auto surface = wellSurfaceOfField(framework, interactions, field, 0.0, 0.001, 0.0, {});
+  EXPECT_EQ(surface.filamentVoxels.size(), 1uz);
+  EXPECT_NEAR(surface.filamentRidgeLength, nitrogenLinearSpacing, 1.e-9);
+}
 
 // Energy pinches a wrapping channel into disconnected pockets. The medial tube still wraps, so packing
 // is one file, not the leftover midplane of the pockets.
@@ -1553,6 +1627,77 @@ TEST(energy_well_surface, gpu_lewiner_agrees_with_cpu)
   EXPECT_NEAR(gpuArea.area, cpuArea.area, 0.01 * cpuArea.area);
 }
 
+// A field without any correlation between its points has every ambiguous cube in it, with tunnels of either sign. Both
+// extractors have to join the same corners there: the interior of a cube was tested on one slice, at which a tunnel is
+// not seen, and the two agreed on that. Only a cube that is undecided to the precision of a float can differ.
+TEST(energy_well_surface, gpu_lewiner_joins_the_corners_of_a_random_field_as_the_cpu)
+{
+  OpenCL::initialize();
+  if (!OpenCL::clContext.has_value())
+  {
+    GTEST_SKIP() << "no OpenCL device";
+  }
+
+  const uint3 gridSize{32, 32, 32};
+  std::mt19937_64 generator(7);
+  std::vector<float> field(32uz * 32uz * 32uz);
+  for (float &value : field)
+  {
+    const std::uint64_t bits = generator();
+    const double magnitude = 0.1 + 0.9 * static_cast<double>(bits >> 11) / 9007199254740992.0;
+    value = static_cast<float>((bits & 1) != 0 ? magnitude : -magnitude);
+  }
+
+  std::vector<double3> gradients;
+  const std::vector<double3> cpu = EnergyIsosurface::trianglesOfIsosurface(field, gridSize, 0.0, &gradients);
+  const std::vector<double3> gpu = trianglesOfLewinerIsosurface(field, gridSize, 0.0, &gradients);
+
+  const auto area = [](const std::vector<double3> &triangles)
+  {
+    double sum = 0.0;
+    for (std::size_t t = 0; t + 2 < triangles.size(); t += 3)
+      sum += 0.5 * double3::cross(triangles[t + 1] - triangles[t], triangles[t + 2] - triangles[t]).length();
+    return sum;
+  };
+  ASSERT_GT(cpu.size() / 3, 100000uz);
+  EXPECT_NEAR(static_cast<double>(gpu.size() / 3), static_cast<double>(cpu.size() / 3), 12.0);
+  EXPECT_NEAR(area(gpu), area(cpu), 1.0e-4 * area(cpu));
+}
+
+// Case 13.5 with the tunnel of its negative corner is read from the table of the complementary field. Where the saddle
+// of a face lies on the level the face joins its positive corners in the field and in its complement alike, and the
+// faces of the complement tested anew gave an index past the end of that table: the device then drew whatever lay
+// there. The faces of the complement are those of the field inverted, on the device as on the processor.
+TEST(energy_well_surface, gpu_lewiner_agrees_with_cpu_where_the_saddle_of_a_face_is_on_the_level)
+{
+  OpenCL::initialize();
+  if (!OpenCL::clContext.has_value())
+  {
+    GTEST_SKIP() << "no OpenCL device";
+  }
+
+  // one cube of alternating signs in a field that is positive elsewhere: on its face 0 4 5 1, 1 * 1 = (-1) * (-1)
+  constexpr std::array<float, 8> values{1.0f, -1.0f, 3.0f, -2.0f, -1.0f, 1.0f, -2.0f, 0.1f};
+  const uint3 gridSize{4, 4, 4};
+  for (const float sign : {1.0f, -1.0f})
+  {
+    std::vector<float> field(64uz, 5.0f * sign);
+    for (std::size_t p = 0; p < 8; ++p)
+    {
+      const std::size_t i = 1 + ((p ^ (p >> 1)) & 1), j = 1 + ((p >> 1) & 1), k = 1 + (p >> 2);
+      field[(k * 4 + j) * 4 + i] = sign * values[p];
+    }
+
+    std::vector<double3> cpuGradients;
+    std::vector<double3> gpuGradients;
+    const std::vector<double3> cpu = EnergyIsosurface::trianglesOfIsosurface(field, gridSize, 0.0, &cpuGradients);
+    const std::vector<double3> gpu = trianglesOfLewinerIsosurface(field, gridSize, 0.0, &gpuGradients);
+    ASSERT_GT(cpu.size(), 0uz);
+    ASSERT_EQ(gpu.size(), cpu.size()) << "sign " << sign;
+    for (std::size_t v = 0; v < cpu.size(); ++v) ASSERT_LT((cpu[v] - gpu[v]).length(), 1.0e-4) << "vertex " << v;
+  }
+}
+
 // The two extractors cut the same cubes the same ways, and a cube cut one of the ambiguous ways is given a vertex of
 // its own inside it. Its normal has to be the same from both, as the normals on the edges are: the mean of the field's
 // gradients on the cube's edges. The processor one took the mean of the unit normals there instead, and on a field
@@ -1689,4 +1834,34 @@ TEST(energy_well_surface, the_device_route_computes_a_field_with_more_orientatio
   EXPECT_EQ(gpu.numberOfOrientations, cpu.numberOfOrientations);
   ASSERT_EQ(gpu.energy.size(), cpu.energy.size());
   for (std::size_t i = 0; i < cpu.energy.size(); ++i) EXPECT_EQ(gpu.energy[i], cpu.energy[i]);
+}
+
+
+// At the site of an atom the exact potential is that of all the other charges: the Madelung potential, which does
+// not know where the Ewald sum was split. The atom's own term was skipped in the near half with its smooth part left
+// in the far half, 2 alpha/sqrt(pi) q, so that the potential there moved with the split.
+TEST(energy_well_surface, the_exact_potential_at_an_atom_is_that_of_the_others_at_any_split)
+{
+  // the CsCl structure: a positive charge at the centre of a cube of negative ones
+  const double edge = 4.0;
+  Crystal framework = emptyBox(UnitCell(edge, edge, edge));
+  framework.atoms.push_back(CrystalAtom{double3(0.0, 0.0, 0.0), -1.0, 0});
+  framework.fractionalPositions.push_back(double3(0.0, 0.0, 0.0));
+  framework.atoms.push_back(CrystalAtom{double3(0.5 * edge, 0.5 * edge, 0.5 * edge), 1.0, 0});
+  framework.fractionalPositions.push_back(double3(0.5, 0.5, 0.5));
+
+  const double madelung = 1.76267477307;
+  const double expected = -madelung / (0.5 * std::sqrt(3.0) * edge) * Units::CoulombicConversionFactor;
+  for (const double alphaTimesCutOff : {4.0, 4.75, 5.5})
+  {
+    ElectrostaticPotentialGrid grid;
+    grid.cutOff = 12.0;
+    grid.alpha = alphaTimesCutOff / grid.cutOff;
+    grid.largestWaveVector = 2.0 * grid.alpha * std::sqrt(-std::log(1.0e-9));
+    grid.netCharge = 0.0;
+    EXPECT_NEAR(grid.exactPotentialAt(framework, double3(0.5, 0.5, 0.5)), expected, 1.0e-6 * std::abs(expected))
+        << "alpha = " << grid.alpha;
+    EXPECT_NEAR(grid.exactPotentialAt(framework, double3(0.0, 0.0, 0.0)), -expected, 1.0e-6 * std::abs(expected))
+        << "alpha = " << grid.alpha;
+  }
 }

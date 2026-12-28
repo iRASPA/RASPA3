@@ -1,0 +1,40 @@
+{
+  "SimulationType": "Minimization",
+  "MaximumNumberOfMinimizationSteps": 300,
+  "RMSGradientTolerance": 1e-06,
+  "MaxGradientTolerance": 1e-06,
+  "ComputeNormalModes": true,
+  "ComputePhononDispersion": true,
+  "PhononDispersionPointsPerSegment": 10,
+  "PhononUsePrimitiveCell": false,
+  "PhononDispersionPath": [
+    {
+      "Label": "G",
+      "kPoint": [0, 0, 0]
+    },
+    {
+      "Label": "X",
+      "kPoint": [0.5, 0, 0]
+    },
+    {
+      "Label": "M",
+      "kPoint": [0.5, 0.5, 0]
+    },
+    {
+      "Label": "G",
+      "kPoint": [0, 0, 0]
+    }
+  ],
+  "Systems": [
+    {
+      "Type": "Framework",
+      "Name": "chain",
+      "FrameworkDefinition": "framework",
+      "FrameworkType": "Flexible",
+      "NumberOfUnitCells": [1, 1, 1],
+      "ChargeMethod": "Ewald",
+      "Ensemble": "NVT",
+      "ExternalTemperature": 300.0
+    }
+  ]
+}

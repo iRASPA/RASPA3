@@ -583,7 +583,10 @@ struct Neighbourhood
       {
         if (energy < least)
         {
-          sum = sum * std::exp(-beta * (least - energy)) + 1.0;
+          // (The first orientation has nothing gathered to scale, and the floor it is measured from is the largest
+          // double: times a beta above one, in reduced units below T* = 1, that is beyond a double, and the
+          // release build is compiled to assume no infinity is ever made. As in the molecular energy grid.)
+          sum = (sum > 0.0 ? sum * std::exp(-beta * (least - energy)) : 0.0) + 1.0;
           least = energy;
         }
         else
@@ -629,6 +632,7 @@ struct Neighbourhood
       {
         if (!this->sites[s].dispersion || !(here[s].epsilon4 > 0.0)) continue;
         double3 d = image.dr + this->sites[s].offset * axis;
+        if (!(double3::dot(d, d) < this->cutOffSquared)) continue;
         double r = d.length();
         if (!(r > 1.0e-6)) continue;
         double weighted = r - here[s].contact;

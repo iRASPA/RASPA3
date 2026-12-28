@@ -139,16 +139,18 @@ export struct PropertyMoleculeBackbone
   // Block-combined mean and 95% confidence-interval error of a function of the averages: the mean is
   // evaluated on the all-block averages, the error from the scatter of the per-block evaluations.
   std::pair<double, double> statistics(std::size_t component,
-                                       const std::function<double(const Averages &)> &function) const;
+                                       const std::function<std::optional<double>(const Averages &)> &function) const;
   // Same, on precomputed averages ('blocks' holds one entry per block; empty blocks have zero counts).
   std::pair<double, double> statistics(std::size_t component, const Averages &overall,
                                        std::span<const Averages> blocks,
-                                       const std::function<double(const Averages &)> &function) const;
+                                       const std::function<std::optional<double>(const Averages &)> &function) const;
 
   // Derived chain descriptors of a set of averages (exposed for testing).
   static double persistenceLengthFromProjection(const Averages &averages);
-  static double persistenceLengthFromFit(const Averages &averages);
-  static double floryExponent(const Averages &averages);
+  static std::optional<double> persistenceLengthFromFitEstimate(const Averages &averages);
+  static double persistenceLengthFromFit(const Averages &averages) { return persistenceLengthFromFitEstimate(averages).value_or(0.0); }
+  static std::optional<double> floryExponentEstimate(const Averages &averages);
+  static double floryExponent(const Averages &averages) { return floryExponentEstimate(averages).value_or(0.0); }
   static double debyeFunction(double x);
 
   void writeOutput(std::size_t systemId, const std::vector<Component> &components, std::size_t currentCycle);

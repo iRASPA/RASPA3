@@ -22,6 +22,7 @@ import interactions_intermolecular;
 import interactions_framework_molecule;
 import interactions_ewald;
 import interactions_polarization_derivatives;
+import interactions_polarization;
 import minimization_cell_layout;
 import mc_moves_translation;
 import connectivity_table;
@@ -479,6 +480,23 @@ System makeOverlappingDummySystem(ForceField::ChargeMethod chargeMethod, bool du
   return system;
 }
 }  // namespace
+
+TEST(polarization_pressure, fractional_insertion_uses_only_real_space_with_wolf)
+{
+  System system = makeOverlappingDummySystem(ForceField::ChargeMethod::Wolf, true, double3(3.0, 3.0, 12.0));
+  system.forceField.omitInterPolarization = true;
+  system.forceField.useEwaldGuestPolarization = false;
+  system.forceField.numberOfWaveVectors = int3(6, 6, 6);
+  auto integer = system.spanOfMoleculeAtoms().first(1);
+  std::array<Atom, 1> trial{integer.front()};
+  trial.front().position = double3(5.5, 4.0, 4.0);
+  Interactions::TrialField field;
+  const std::array<Interactions::FractionalInsertion, 1> insertions{{{integer, integer, trial, field}}};
+  std::span<double3> delta;
+  const auto change = Interactions::fractionalInsertionPolarization(system, insertions, delta);
+  EXPECT_LT(change.polarization, 0.0);
+  EXPECT_TRUE(isFiniteValue(change.polarization));
+}
 
 TEST(polarization_pressure, uncharged_site_on_top_of_a_polarizable_atom_has_no_effect)
 {

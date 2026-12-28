@@ -242,7 +242,7 @@ void Integration_OpenCL_SurfaceArea::run(const SampledStructure &structure, cons
   std::print(myfile, "# Number of integration points per atom: {}\n", number_of_slices * number_of_slices);
   std::print(myfile, "# GPU Timing: {} [s]\n", this->seconds);
   std::print(myfile, "{} [Å²]\n", this->surfaceArea);
-  std::print(myfile, "{} [m²/cm³]\n", 1.0e4 * this->surfaceArea / structure.unitCell.volume);
+  std::print(myfile, "{} [m²/cm³]\n", this->surfaceArea * structure.volumetricFactor());
   std::print(myfile, "{} [m²/g]\n", this->surfaceArea * structure.gravimetricFactor());
   myfile.close();
 }

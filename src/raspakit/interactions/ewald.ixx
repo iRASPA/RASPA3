@@ -5,11 +5,14 @@ export module interactions_ewald;
 import std;
 
 import ewald_structure_factor;
+import units;
 
+import int3;
 import double3;
 import double3x3;
 import atom;
 import atom_dynamics;
+import bond_dipole_definition;
 import running_energy;
 import energy_status;
 import simulationbox;
@@ -19,6 +22,57 @@ import component;
 
 export namespace Interactions
 {
+/// Keep temporary tables for a simulation, including all its MC steps. The
+/// outermost scope releases them on the calling thread. Worker threads release
+/// theirs at thread exit. No accepted fields or structure factors are affected.
+class ElectrostaticScratchScope
+{
+ public:
+  ElectrostaticScratchScope() noexcept;
+  ~ElectrostaticScratchScope();
+  ElectrostaticScratchScope(const ElectrostaticScratchScope&) = delete;
+  ElectrostaticScratchScope& operator=(const ElectrostaticScratchScope&) = delete;
+};
+
+/// Bytes retained for blocked probe positions and their three phase tables on this worker.
+std::size_t polarizationPhaseBytes() noexcept;
+
+/// Positive charge self coefficient. The energy subtracts it for every squared charge.
+inline double ewaldChargeSelfPrefactor(double alpha, double conversion = Units::CoulombicConversionFactor)
+{
+  return conversion * alpha / std::sqrt(std::numbers::pi);
+}
+
+/// Coefficient of the net charge squared, including the single-ion Fourier contribution.
+inline double ewaldIonCorrection(double alpha, double singleIonSum)
+{
+  return ewaldChargeSelfPrefactor(alpha) - singleIonSum;
+}
+
+/// Wave, field weight and charge structure factor used by polarization derivatives.
+struct PolarizationWave
+{
+  double3 k{};
+  double weight{};
+  double structureReal{}, structureImaginary{};
+  int3 index{};  ///< Signed phase-table indices in the same cutoff order as the permanent sum.
+};
+
+std::vector<PolarizationWave> polarizationWaves(const ForceField& ff, const SimulationBox& box,
+                                               std::span<const Atom> framework);
+
+/// Reuse storage for the reciprocal operator in successive polarization solves.
+void polarizationOperatorWaves(const ForceField& ff, const SimulationBox& box, std::vector<PolarizationWave>& waves);
+
+/// Gather the field of a structure-factor difference, or the unscaled derivative of one group.
+void addEwaldFieldFromSums(const ForceField& ff, const SimulationBox& box, std::span<const Atom> atoms,
+                           std::span<double3> field, const EwaldStructureFactor& total,
+                           const EwaldStructureFactor& subtract, std::size_t group = 0);
+
+/// Add the reciprocal response of a complete tagged group at fixed geometry.
+void addRescaledGroupField(const ForceField& ff, const SimulationBox& box, std::span<const Atom> atoms,
+                           std::span<double3> field, const EwaldStructureFactor& stored, std::size_t group, double ds);
+
 /**
  * \brief Computes the Ewald Fourier energy contribution for a single ion.
  *
@@ -63,11 +117,13 @@ double computeEwaldFourierEnergySingleIon(std::vector<std::complex<double>> &eik
  * \param forceField The force field parameters.
  * \param simulationBox The simulation box parameters.
  * \param frameworkAtoms The atoms of the rigid framework.
+ * \param fixedDipoles Permanent bond moments in the rigid supercell.
  */
 void precomputeEwaldFourierRigid(std::vector<std::complex<double>>& eik_x, std::vector<std::complex<double>>& eik_y,
                                  std::vector<std::complex<double>>& eik_z, std::vector<std::complex<double>>& eik_xy,
                                  EwaldStructureFactor& fixedFrameworkStoredEik, const ForceField& forceField,
-                                 const SimulationBox& simulationBox, std::span<const Atom> frameworkAtoms);
+                                 const SimulationBox& simulationBox, std::span<const Atom> frameworkAtoms,
+                                 std::span<const BondDipoleSite> fixedDipoles = {});
 
 /**
  * \brief Computes the Ewald Fourier energy for the system.
@@ -147,6 +203,10 @@ std::set<std::array<std::size_t, 2>> frameworkExcludedChargePairs(const Framewor
  * \param netChargeDerivativeExternal The per-group summed charge of dU/dlambda group-tagged atoms outside
  *                  'newatoms'/'oldatoms' (e.g. the partner fractional molecule in chained pair
  *                  moves); needed for the dU/dlambda of the net-charge correction.
+ * \param trialField Optional field at newatoms. Adds the full reciprocal guest field including exclusions.
+ * \param rescaledGroup Nonzero only when replacing the entire tagged group at fixed coordinates and charges
+ *                      with a common change in Coulomb scaling. Its stored derivative supplies the phases.
+ * \param trialComponents Optional target Hamiltonian for REST2, with its own permanent bond moments.
  * \return The running energy containing the Ewald Fourier energy difference.
  */
 RunningEnergy energyDifferenceEwaldFourier(
@@ -155,7 +215,9 @@ RunningEnergy energyDifferenceEwaldFourier(
     EwaldStructureFactor& storedEik, EwaldStructureFactor& trialEik, const ForceField& forceField,
     const SimulationBox& simulationBox, std::span<const Component> components, std::span<const Atom> newatoms,
     std::span<const Atom> oldatoms, double netCharge = 0.0,
-    const std::array<double, maximumNumberOfDUDlambdaGroups>& netChargeDerivativeExternal = {});
+    const std::array<double, maximumNumberOfDUDlambdaGroups>& netChargeDerivativeExternal = {},
+    std::span<double3> trialField = {}, std::uint8_t rescaledGroup = 0,
+    std::span<const Component> trialComponents = {});
 
 /**
  * \brief Change of the Coulomb-scaled net charge sum(scalingCoulomb * charge) when 'oldatoms' is replaced by
@@ -316,36 +378,22 @@ RunningEnergy computeEwaldFourierGradient(
 /**
  * \brief Computes the reciprocal-space (Fourier) Ewald force acting on the atoms of a single molecule.
  *
- * The reciprocal Ewald energy is a functional of the total structure factor S(k) = sum_j q_j s_j exp(i k.r_j)
- * of the whole system (rigid framework plus all molecules). The force on atom a of the selected molecule is
- *   F_a = -dU/dr_a = -prefactor sum_k A(k) 2 q_a s_a Im[ conj(S(k)) exp(i k.r_a) ] k,
- * which depends on the *complete* structure factor but only on the positions of the selected molecule's atoms.
- * This lets the force on one molecule be evaluated in O(N_k * n_selected) time by reusing a precomputed total
- * structure factor, instead of the O(N_k * N_atoms) full-system gradient.
- *
- * For a single-molecule move the caller supplies:
- *   - \p storedEik = S_old (the maintained structure factor) together with the current atom positions to obtain
- *     the force at the old configuration, or
- *   - \p storedEik = S_new (as produced by \ref energyDifferenceEwaldFourier in \c trialEik) together with the
- *     trial atom positions to obtain the force at the new configuration.
- *
- * Only the accumulated gradient stored in \p atomDynamics is updated; intramolecular self/exclusion corrections
- * are deliberately omitted because they cancel in the net (center-of-mass) force of a rigid translation.
- *
- * \param eik_x,eik_y,eik_z,eik_xy Scratch buffers for the exp(i k.r) recurrences (resized as needed).
- * \param storedEik The total structure factor S(k) of the whole system (framework + molecules).
- * \param forceField The force field parameters.
- * \param simulationBox The simulation box.
- * \param atoms The atoms of the selected molecule at the configuration whose force is requested.
- * \param atomDynamics Per-atom gradient accumulator (size = atoms.size()).
+ * Reuse the current or trial permanent spectrum for a rigid displacement. Permanent
+ * intramolecular terms cancel in the net force and torque. For polarization, supply
+ * the selected field and either the framework spectrum or all induced moments
+ * at the same configuration. The full guest field also needs the reaction forces.
  */
 void computeEwaldFourierGradientSingleMolecule(std::vector<std::complex<double>>& eik_x,
                                                std::vector<std::complex<double>>& eik_y,
                                                std::vector<std::complex<double>>& eik_z,
                                                std::vector<std::complex<double>>& eik_xy,
                                                const EwaldStructureFactor& storedEik, const ForceField& forceField,
-                                               const SimulationBox& simulationBox, std::span<const Atom> atoms,
-                                               std::span<AtomDynamics> atomDynamics);
+                                               const SimulationBox& simulationBox, std::span<const Component> components,
+                                               std::span<const Atom> atoms,
+                                               std::span<AtomDynamics> atomDynamics,
+                                               std::span<double3> field = {},
+                                               std::span<const BondDipoleSite> inducedSites = {},
+                                               const EwaldStructureFactor* framework = nullptr);
 
 /**
  * \brief Computes the Ewald Fourier energy and its strain derivative.
@@ -448,7 +496,7 @@ RunningEnergy computeEwaldFourierElectricField(
     const SimulationBox& simulationBox, std::span<double3> electricFieldMolecules,
     const std::vector<Component>& components, const std::vector<std::size_t>& numberOfMoleculesPerComponent,
     std::span<Atom> atomData, double netChargeFramework = 0.0, const std::optional<Framework>& framework = std::nullopt,
-    std::span<const Atom> frameworkAtoms = {});
+    std::span<const Atom> frameworkAtoms = {}, EwaldStructureFactor* frameworkField = nullptr);
 
 /**
  * \brief Computes the periodic Coulomb potential matrix used in charge equilibration.

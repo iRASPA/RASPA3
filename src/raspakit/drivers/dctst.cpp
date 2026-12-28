@@ -43,11 +43,7 @@ import mc_moves_partial_reinsertion;
 import integrators;
 import integrators_compute;
 import integrators_update;
-import interactions_framework_molecule;
-import interactions_intermolecular;
 import interactions_ewald;
-import interactions_external_field;
-import interactions_polarization;
 import thermostat;
 import json;
 import graceful_shutdown;
@@ -409,65 +405,6 @@ void rethrowWorkerException(const std::vector<std::exception_ptr>& errors)
   }
 }
 
-// The physics the drivers support, checked here so that programmatic construction is held to the same rules as the
-// input reader. Both drivers: a rigid framework (the barrier and the cages are fixed in the laboratory frame). The
-// transmission driver integrates trajectories with the molecular-dynamics integrator, which evaluates neither
-// polarization nor external-field forces (the Monte Carlo stages would include them) and does not give the
-// reaction-bead velocity of a semi-flexible tagged molecule.
-void validateDcTSTSystem(const System& system, std::size_t taggedComponent, std::string_view driverName,
-                         bool integratesTrajectories)
-{
-  if (taggedComponent >= system.components.size())
-  {
-    throw std::runtime_error(std::format("dcTST: '{}': the tagged component {} does not exist\n", driverName,
-                                         taggedComponent));
-  }
-  if (system.framework.has_value() && system.framework->hasMobileAtoms())
-  {
-    throw std::runtime_error(std::format("dcTST: '{}' supports rigid frameworks only\n", driverName));
-  }
-  // the bonds between molecules tie the tagged molecule to others (its moves and the occupancy constraint move one
-  // molecule) and change the topology the free-energy profile is taken in
-  if (!system.crossLinks.empty() || !system.polymerLinks.empty())
-  {
-    throw std::runtime_error(std::format(
-        "dcTST: '{}' does not support bonds between molecules (cross-links or polymer bonds)\n", driverName));
-  }
-  // as DynamicallyCorrectedTSTFreeEnergy: the transmission coefficient is projected on the speed of the free
-  // reaction bead, which a FIXED bond (held by RATTLE) ties to its constrained partners
-  if (!system.components[taggedComponent].distanceConstraints.empty())
-  {
-    throw std::runtime_error(
-        std::format("dcTST: '{}': the tagged component '{}' has FIXED bonds (distance "
-                    "constraints), which are not supported; use stiff bond potentials\n",
-                    driverName, system.components[taggedComponent].name));
-  }
-  if (!integratesTrajectories) return;
-  // as the molecular-dynamics drivers: a massless site outside a rigid group can not be integrated (the bath and
-  // the velocity initialization divide by its mass)
-  if (const std::optional<std::string> reason = system.masslessFlexibleSiteReason())
-  {
-    throw std::runtime_error(std::format("dcTST: '{}' can not integrate {}\n", driverName, reason.value()));
-  }
-  if (system.forceField.computePolarization)
-  {
-    throw std::runtime_error(std::format("dcTST: '{}' does not support polarization (the trajectories are "
-                                         "integrated without polarization forces)\n",
-                                         driverName));
-  }
-  if (system.components[taggedComponent].isSemiFlexible())
-  {
-    throw std::runtime_error(std::format("dcTST: '{}': the tagged component '{}' is semi-flexible, which is not "
-                                         "supported (rigid or fully flexible molecules only)\n",
-                                         driverName, system.components[taggedComponent].name));
-  }
-  if (system.hasExternalField)
-  {
-    throw std::runtime_error(std::format("dcTST: '{}' does not support an external field (the trajectories are "
-                                         "integrated without its forces)\n",
-                                         driverName));
-  }
-}
 }  // namespace
 
 DynamicallyCorrectedTST::DynamicallyCorrectedTST(InputReader& reader)
@@ -484,7 +421,7 @@ DynamicallyCorrectedTST::DynamicallyCorrectedTST(InputReader& reader)
 
   barrier = DcTSTBarrier(templateSystem.simulationBox, settings.barrierPosition, settings.barrierNormal,
                          settings.latticeDistance);
-  validateDcTSTSystem(templateSystem, settings.taggedComponent, "DynamicallyCorrectedTST", true);
+  DcTSTMoves::validateSystem(templateSystem, settings.taggedComponent, "DynamicallyCorrectedTST", true);
   // the moves the drivers perform, and a tagged molecule that can change its orientation and conformation
   DcTSTMoves::validate(templateSystem, settings.taggedComponent, "DynamicallyCorrectedTST",
                        settings.reinsertionInPlaneProbability, settings.cageOccupancies.has_value());
@@ -586,12 +523,36 @@ DynamicallyCorrectedTST::DynamicallyCorrectedTST(InputReader& reader)
     settings.handoverTimes.clear();
   }
 
+  // The numbers of steps are the times divided by the time step of the system. A time step of zero, a negative one
+  // or one far too small made the quotient negative or larger than any integer: rounded and converted to an
+  // unsigned integer it was 2^63 and more, and the arrays sized with it could not be allocated.
+  constexpr double maximumNumberOfSteps = 1.0e12;
+  if (!isFiniteValue(templateSystem.timeStep) || !(templateSystem.timeStep > 0.0))
+  {
+    throw std::runtime_error(
+        std::format("dcTST: the 'TimeStep' of the system ({} [ps]) must be positive and finite\n",
+                    templateSystem.timeStep));
+  }
+  if (!(settings.trajectoryTime / templateSystem.timeStep < maximumNumberOfSteps))
+  {
+    throw std::runtime_error(std::format(
+        "dcTST: 'TrajectoryTime' ({} [ps]) is more than {} steps of 'TimeStep' ({} [ps])\n", settings.trajectoryTime,
+        maximumNumberOfSteps, templateSystem.timeStep));
+  }
+  for (double tau : settings.handoverTimes)
+  {
+    if (!isFiniteValue(tau) || !(tau > 0.0))
+    {
+      throw std::runtime_error(std::format("dcTST: 'HandoverTimes' must be positive and finite ({} [ps])\n", tau));
+    }
+  }
+
   // the trajectories are integrated with the system time step; the transmission functions are stored
   // every 'sampleTrajectoryEvery' steps
-  settings.sampleTrajectoryEvery = std::max(1uz, settings.sampleTrajectoryEvery);
   numberOfTrajectorySteps =
       std::max(1uz, static_cast<std::size_t>(std::llround(settings.trajectoryTime / templateSystem.timeStep)));
-  numberOfTimes = numberOfTrajectorySteps / settings.sampleTrajectoryEvery + 1uz;
+  settings.sampleTrajectoryEvery = std::clamp(settings.sampleTrajectoryEvery, 1uz, numberOfTrajectorySteps);
+  numberOfTimes = 2uz + (numberOfTrajectorySteps - 1uz) / settings.sampleTrajectoryEvery;
 
   // the trajectories are NVE: no thermostat is used by this driver
   templateSystem.thermostat = std::nullopt;
@@ -650,6 +611,7 @@ void DynamicallyCorrectedTST::setup()
   System::requireWithoutMBX(systems, "DynamicallyCorrectedTST");
   for (System& system : systems)
   {
+    DcTSTMoves::validateSystem(system, settings.taggedComponent, "DynamicallyCorrectedTST", true);
     // FIXED terms are held with SHAKE/RATTLE: refuse what cannot be held before the first step
     system.requireSupportedDynamicsConstraints();
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
@@ -687,7 +649,7 @@ void DynamicallyCorrectedTST::setup()
              barrier.normal.y, barrier.normal.z);
   std::print(stream, "Lattice (cage-to-cage) distance lambda:  {} [A]\n", barrier.lambda);
   std::print(stream, "Cages along the normal in the box:       {:.3f}\n",
-             double3::dot(double3::abs(barrier.normal), front.simulationBox.perpendicularWidths()) / barrier.lambda);
+             barrier.period / barrier.lambda);
   std::print(stream, "Number of replicas (threads):            {}\n", numberOfReplicas);
   std::print(stream, "Number of blocks per replica:            {}\n", numberOfBlocks);
   std::print(stream, "Initialization cycles (constrained):     {}\n", numberOfInitializationCycles);
@@ -745,7 +707,10 @@ void DynamicallyCorrectedTST::setup()
   {
     // the same in unit-cell fractional coordinates, reduced to [0, 1): the user can check that this is a cage
     // center of the framework (for LTA with the sodalite cage at the origin: 0.5 0.5 0.5)
-    const double3 f = cageLattice.inverseCell * cageLattice.origin;
+    // (of the unit cell, as 'CageCenter' is given: the cell of the cage lattice is a part of it when there are more
+    // cages in one)
+    const double3 f = (front.framework.has_value() ? front.framework->simulationBox.inverseCell
+                                                   : cageLattice.inverseCell) * cageLattice.origin;
     const double3 reduced(f.x - std::floor(f.x), f.y - std::floor(f.y), f.z - std::floor(f.z));
     std::print(stream, "Cage center (unit-cell fractional):      {:.4f} {:.4f} {:.4f}{}\n", reduced.x, reduced.y,
                reduced.z,
@@ -887,7 +852,7 @@ void DynamicallyCorrectedTST::loadFreeEnergyInput()
     {
       const double3 n(header["barrierNormal"][0].get<double>(), header["barrierNormal"][1].get<double>(),
                       header["barrierNormal"][2].get<double>());
-      if (std::abs(std::abs(double3::dot(n, barrier.normal)) - 1.0) > 1e-6)
+      if (std::abs(double3::dot(n, barrier.normal) - 1.0) > 1e-6)
       {
         throw std::runtime_error("dcTST: 'FreeEnergyInput' was computed for a different barrier normal\n");
       }
@@ -1069,16 +1034,25 @@ void DynamicallyCorrectedTST::loadFreeEnergyInput()
       const double timeStep = front.timeStep;
       for (double tau : settings.handoverTimes)
       {
+        // A handover at or after the end of the trajectories is not used (its steps are not below those of the
+        // trajectory), and is left out before it is turned into steps: the input reader refuses one, but a time
+        // set from a program, 1e20 ps for one, is more steps than an integer holds, and rounding it to one is
+        // not defined.
+        if (!(tau < settings.trajectoryTime)) continue;
         const std::size_t steps = std::max(1uz, static_cast<std::size_t>(std::llround(tau / timeStep)));
         if (steps < numberOfTrajectorySteps) handoverSteps.push_back(steps);
       }
       std::sort(handoverSteps.begin(), handoverSteps.end());
       handoverSteps.erase(std::unique(handoverSteps.begin(), handoverSteps.end()), handoverSteps.end());
-      if (handoverSteps.size() != settings.handoverTimes.size())
+      // The accumulators are indexed by handover step. The times written with them are always those of the steps:
+      // a list given out of order, or with times between two steps, kept its own order and values when only its
+      // length was compared, and the k-th time in the output then belonged to another accumulator.
+      const std::size_t requestedHandovers = settings.handoverTimes.size();
+      settings.handoverTimes.clear();
+      for (std::size_t steps : handoverSteps) settings.handoverTimes.push_back(static_cast<double>(steps) * timeStep);
+      if (handoverSteps.size() != requestedHandovers)
       {
-        // the accumulators were sized with settings.handoverTimes; keep the two lists aligned
-        settings.handoverTimes.clear();
-        for (std::size_t steps : handoverSteps) settings.handoverTimes.push_back(static_cast<double>(steps) * timeStep);
+        // the accumulators were sized with the requested list
         for (DcTSTTransmissionAccumulator& accumulator : transmission)
         {
           accumulator.hybridTagged.assign(handoverSteps.size(), std::vector<double>(numberOfBlocks, 0.0));
@@ -1091,12 +1065,23 @@ void DynamicallyCorrectedTST::loadFreeEnergyInput()
           accumulator.hybridTruncated.assign(handoverSteps.size(), 0uz);
         }
       }
-      std::print(stream, "Hybrid estimator of the collective excess (committor-smoothed displacements at the handover "
-                         "times, Markov closure of the race):\n");
-      std::print(stream, "    handover times after commitment:     ");
-      for (std::size_t steps : handoverSteps) std::print(stream, "{:g} ", static_cast<double>(steps) * timeStep);
-      std::print(stream, "[ps]\n\n");
-      outputJson["dcTST"]["handoverTimes"] = settings.handoverTimes;
+      if (handoverSteps.empty())
+      {
+        // every time lies at or beyond the end of the trajectories: 'hybridEnabled' is false
+        std::print(stream,
+                   "WARNING: every time of 'HandoverTimes' is at or beyond 'TrajectoryTime'; the hybrid estimator is "
+                   "disabled\n\n");
+      }
+      else
+      {
+        std::print(stream,
+                   "Hybrid estimator of the collective excess (committor-smoothed displacements at the handover "
+                   "times, Markov closure of the race):\n");
+        std::print(stream, "    handover times after commitment:     ");
+        for (std::size_t steps : handoverSteps) std::print(stream, "{:g} ", static_cast<double>(steps) * timeStep);
+        std::print(stream, "[ps]\n\n");
+        outputJson["dcTST"]["handoverTimes"] = settings.handoverTimes;
+      }
     }
   }
   std::flush(stream);
@@ -1198,6 +1183,38 @@ void DynamicallyCorrectedTST::buildCommittorTable(const std::vector<double>& qGr
     cumulative += weight;
   }
   for (double& p : committorTable) p /= cumulative;
+}
+
+double DynamicallyCorrectedTST::smoothColumnDisplacement(std::optional<int> indexBefore, double smoothBefore,
+                                                         std::optional<int> indexNow, double smoothNow,
+                                                         std::optional<int> indexAfterAxialHop)
+{
+  // the smooth coordinate of the center of a cage of the column
+  auto center = [](int index) { return static_cast<double>(index) + 0.5; };
+  if (indexNow.has_value())
+  {
+    if (indexBefore.has_value())
+    {
+      // in the same cage, or through a window of the column into the next one: the coordinate is continuous
+      const int cagesMoved = indexNow.value() - indexBefore.value();
+      if (cagesMoved >= -1 && cagesMoved <= 1) return smoothNow - smoothBefore;
+      // On a ring of exactly four cages B' and A' are neighbours through the fourth window, which is not a window
+      // of the column: 'columnWindow' has no index for it and Q_local does not change. A hop through it takes the
+      // column index from +1 to -2 (or back) in one step. It is an exit at the center of the old cage and an entry
+      // at the center of the new one, not a displacement of three cages (the difference of the two clamped
+      // coordinates, -3 or +3, was added to the sum).
+      return (center(indexBefore.value()) - smoothBefore) + (smoothNow - center(indexNow.value()));
+    }
+    return smoothNow - center(indexNow.value());
+  }
+  if (indexBefore.has_value())
+  {
+    // A diagonal crossing (a hop through a window of the column and a lateral hop out of the column in the same
+    // step) leaves the column from the cage that the axial hop took the molecule to. Q_local has counted that hop:
+    // taken back to the center of the cage before the step, the sum was one crossing short of it.
+    return center(indexAfterAxialHop.value_or(indexBefore.value())) - smoothBefore;
+  }
+  return 0.0;
 }
 
 double DynamicallyCorrectedTST::smoothCageCoordinate(double q) const
@@ -1345,23 +1362,6 @@ void fitOccupancyRates(DynamicallyCorrectedTST::OccupancyRates& rates)
   rates.fitRms = std::sqrt(residual / std::max(weightSum, 1e-300));
 }
 
-// An accepted move of the tagged molecule commits its new electric field and, with molecule-molecule polarization,
-// the change of the field on every other atom into the stored field (the same commit as the standard moves).
-void commitElectricField(System& system, std::size_t selectedComponent, std::size_t selectedMolecule,
-                         std::span<const double3> electricFieldMoleculeNew,
-                         std::span<const double3> electricFieldNeighborDelta)
-{
-  if (!system.forceField.omitInterPolarization)
-  {
-    std::span<double3> storedElectricField = system.spanOfMoleculeElectricField();
-    for (std::size_t i = 0; i < storedElectricField.size(); ++i)
-    {
-      storedElectricField[i] += electricFieldNeighborDelta[i];
-    }
-  }
-  std::span<double3> electricFieldMolecule = system.spanElectricFieldOld(selectedComponent, selectedMolecule);
-  std::copy(electricFieldMoleculeNew.begin(), electricFieldMoleculeNew.end(), electricFieldMolecule.begin());
-}
 }  // namespace
 
 
@@ -1487,7 +1487,7 @@ void DynamicallyCorrectedTST::runStage(SimulationStage stage, std::size_t number
 
               // the step sizes are tuned before the sampled cycles only: an adaptive kernel while the
               // barrier ensemble is sampled breaks detailed balance
-              if (!(stage == SimulationStage::Transmission && production) && cycle % optimizeMCMovesEvery == 0uz)
+              if (!(stage == SimulationStage::Transmission && production) && (cycle + 1uz) % optimizeMCMovesEvery == 0uz)
               {
                 system.optimizeMCMoves();
                 constrainedMoves[replicaId].optimize();
@@ -1630,7 +1630,7 @@ void DynamicallyCorrectedTST::performMonteCarloCycle(std::size_t replicaId)
 
   for (std::size_t step = 0; step != numberOfSteps; ++step)
   {
-    const std::size_t selectedComponent = system.randomComponent(rng);
+    const std::size_t selectedComponent = system.randomComponent(rng, settings.taggedComponent);
 
     // both stages sample the constrained ensemble: the tagged molecule is restricted to its in-plane
     // moves, all other molecules move with the single-molecule moves of their component
@@ -1765,93 +1765,18 @@ std::optional<RunningEnergy> DynamicallyCorrectedTST::translationInPlaneMove(std
     }
   }
 
-  // Polarization follows the bookkeeping of MC_Moves::translationMove (and DynamicallyCorrectedTSTFreeEnergy): the
-  // field on the moved molecule (new and old) from the framework, the reciprocal space and, with molecule-molecule
-  // polarization, the other molecules, plus the change of the field on every other atom; an accepted move commits
-  // both into the stored field so that the running polarization energy stays consistent with a full recomputation.
-  const bool polarization = system.forceField.computePolarization;
-  const bool interPolarization = polarization && !system.forceField.omitInterPolarization;
-  std::vector<double3> electricFieldMoleculeNew(moleculeAtoms.size());
-  std::vector<double3> electricFieldMoleculeOld(moleculeAtoms.size());
-  std::vector<double3> electricFieldNeighborDelta;
-
-  std::optional<RunningEnergy> externalFieldMolecule = Interactions::computeExternalFieldEnergyDifference(
-      system.hasExternalField, system.forceField, system.simulationBox, system.externalFieldInterpolationGrid,
-      trialMolecule.second, moleculeAtoms);
-  if (!externalFieldMolecule.has_value()) return std::nullopt;
-
-  std::optional<RunningEnergy> frameworkMolecule =
-      polarization
-          ? Interactions::computeFrameworkMoleculeEnergyDifference(
-                system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
-                system.spanOfFrameworkAtoms(), electricFieldMoleculeNew, electricFieldMoleculeOld, trialMolecule.second,
-                moleculeAtoms)
-          : Interactions::computeFrameworkMoleculeEnergyDifference(
-                system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
-                system.frameworkCellList(), system.spanOfFrameworkAtoms(), trialMolecule.second, moleculeAtoms);
-  if (!frameworkMolecule.has_value()) return std::nullopt;
-
-  std::optional<RunningEnergy> interMolecule;
-  if (interPolarization)
-  {
-    electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
-    interMolecule = Interactions::computeInterMolecularPolarizationElectricFieldDifference(
-        system.forceField, system.simulationBox, electricFieldNeighborDelta, electricFieldMoleculeNew,
-        electricFieldMoleculeOld, system.spanOfMoleculeAtoms(), trialMolecule.second, moleculeAtoms);
-  }
-  else
-  {
-    interMolecule = Interactions::computeInterMolecularEnergyDifference(system.forceField, system.simulationBox,
-                                                                        system.cellList(), system.spanOfMoleculeAtoms(),
-                                                                        trialMolecule.second, moleculeAtoms);
-  }
-  if (!interMolecule.has_value()) return std::nullopt;
-
-  const RunningEnergy ewaldFourierEnergy =
-      polarization
-          ? Interactions::energyDifferenceEwaldFourier(
-                system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik,
-                system.storedEik, system.trialEik, system.forceField, system.simulationBox, system.components,
-                electricFieldMoleculeNew, electricFieldMoleculeOld, trialMolecule.second, moleculeAtoms)
-          : Interactions::energyDifferenceEwaldFourier(
-                system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik,
-                system.forceField, system.simulationBox, system.components, trialMolecule.second, moleculeAtoms);
-
-  RunningEnergy polarizationDifference;
-  if (polarization)
-  {
-    polarizationDifference = Interactions::computePolarizationEnergyDifference(
-        system.forceField, electricFieldMoleculeNew, electricFieldMoleculeOld, trialMolecule.second, moleculeAtoms);
-    if (interPolarization)
-    {
-      polarizationDifference += Interactions::computePolarizationEnergyNeighborDifference(
-          system.forceField, system.spanOfMoleculeElectricField(), electricFieldNeighborDelta,
-          system.spanOfMoleculeAtoms());
-    }
-  }
-
-  const RunningEnergy energyDifference = externalFieldMolecule.value() + frameworkMolecule.value() +
-                                         interMolecule.value() + ewaldFourierEnergy + polarizationDifference;
-
-  if (rng.uniform() < MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy()))
+  const auto change = DcTSTMoves::translateTagged(rng, system, selectedComponent, 0uz,
+                                                trialMolecule, 0.0);
+  if (change)
   {
     ++statistics.translationAccepted;
-    Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
-    std::copy(trialMolecule.second.cbegin(), trialMolecule.second.cend(), moleculeAtoms.begin());
-    system.cellListAtomsMoved(moleculeAtoms);
-    molecule = trialMolecule.first;
-    if (polarization)
-    {
-      commitElectricField(system, selectedComponent, 0uz, electricFieldMoleculeNew, electricFieldNeighborDelta);
-    }
     if (state.active)
     {
       state.cageA = trialCages.first;
       state.cageB = trialCages.second;
     }
-    return energyDifference;
   }
-  return std::nullopt;
+  return change;
 }
 
 std::optional<RunningEnergy> DynamicallyCorrectedTST::reinsertionInPlaneMove(std::size_t replicaId)
@@ -1863,7 +1788,6 @@ std::optional<RunningEnergy> DynamicallyCorrectedTST::reinsertionInPlaneMove(std
   const std::size_t selectedComponent = settings.taggedComponent;
   const Component& component = system.components[selectedComponent];
   std::span<Atom> moleculeAtoms = system.spanOfMolecule(selectedComponent, 0uz);
-  Molecule& molecule = system.moleculeData[taggedMoleculeIndex(system)];
 
   ++statistics.reinsertionTrials;
 
@@ -1901,79 +1825,18 @@ std::optional<RunningEnergy> DynamicallyCorrectedTST::reinsertionInPlaneMove(std
   const CBMC::RetraceResult retraceData =
       CBMC::retraceMolecule(rng, context, component, moleculeAtoms, {.firstBead = CBMC::FirstBeadScheme::Pinned});
 
-  const RunningEnergy energyFourierDifference = Interactions::energyDifferenceEwaldFourier(
-      system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-      system.simulationBox, system.components, growData->atoms, moleculeAtoms);
-
-  // Polarization follows the bookkeeping of MC_Moves::reinsertionMove (and DynamicallyCorrectedTSTFreeEnergy): the
-  // field on the reinserted molecule (new and old) from the framework, the reciprocal space and, with
-  // molecule-molecule polarization, the other molecules (whose inter-molecular energy is in the Rosenbluth weights
-  // already, so that energy is discarded), plus the change of the field on every other atom; an accepted move
-  // commits both into the stored field.
-  const bool polarization = system.forceField.computePolarization;
-  const bool interPolarization = polarization && !system.forceField.omitInterPolarization;
-  std::vector<double3> electricFieldMoleculeNew(moleculeAtoms.size());
-  std::vector<double3> electricFieldMoleculeOld(moleculeAtoms.size());
-  std::vector<double3> electricFieldNeighborDelta;
-  RunningEnergy polarizationDifference;
-  if (polarization)
-  {
-    Interactions::computeFrameworkMoleculeElectricFieldDifference(
-        system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), electricFieldMoleculeNew,
-        electricFieldMoleculeOld, growData->atoms, moleculeAtoms);
-    Interactions::computeEwaldFourierElectricFieldDifference(
-        system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik, system.storedEik,
-        system.trialEik, system.forceField, system.simulationBox, electricFieldMoleculeNew, electricFieldMoleculeOld,
-        growData->atoms, moleculeAtoms);
-    if (interPolarization)
-    {
-      electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
-      [[maybe_unused]] const std::optional<RunningEnergy> interPolarizationEnergy =
-          Interactions::computeInterMolecularPolarizationElectricFieldDifference(
-              system.forceField, system.simulationBox, electricFieldNeighborDelta, electricFieldMoleculeNew,
-              electricFieldMoleculeOld, system.spanOfMoleculeAtoms(), growData->atoms, moleculeAtoms);
-    }
-    polarizationDifference = Interactions::computePolarizationEnergyDifference(
-        system.forceField, electricFieldMoleculeNew, electricFieldMoleculeOld, growData->atoms, moleculeAtoms);
-    if (interPolarization)
-    {
-      polarizationDifference += Interactions::computePolarizationEnergyNeighborDifference(
-          system.forceField, system.spanOfMoleculeElectricField(), electricFieldNeighborDelta,
-          system.spanOfMoleculeAtoms());
-    }
-  }
-
-  const double logAcceptance =
-      -system.beta * (energyFourierDifference.potentialEnergy() + polarizationDifference.potentialEnergy()) +
-      growData->logRosenbluthWeight - retraceData.logRosenbluthWeight;
-
-  if (rng.uniform() < MC_Moves::boundedExp(logAcceptance))
+  const auto change = DcTSTMoves::reinsertTagged(rng, system, selectedComponent, 0uz,
+                                                *growData, retraceData, 0.0);
+  if (change)
   {
     ++statistics.reinsertionAccepted;
-    Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
-    for (std::size_t i = 0; i < moleculeAtoms.size(); ++i)
-    {
-      moleculeAtoms[i].position = growData->atoms[i].position;
-    }
-    system.cellListAtomsMoved(moleculeAtoms);
-
-    Molecule record = growData->molecule;
-    record.atomIndex = molecule.atomIndex;
-    record.numberOfAtoms = molecule.numberOfAtoms;
-    molecule = record;
-    if (polarization)
-    {
-      commitElectricField(system, selectedComponent, 0uz, electricFieldMoleculeNew, electricFieldNeighborDelta);
-    }
     if (state.active)
     {
       state.cageA = trialCages.first;
       state.cageB = trialCages.second;
     }
-
-    return (growData->energies - retraceData.energies) + energyFourierDifference + polarizationDifference;
   }
-  return std::nullopt;
+  return change;
 }
 
 void DynamicallyCorrectedTST::createConstrainedConfiguration(std::size_t replicaId)
@@ -2347,6 +2210,20 @@ void DynamicallyCorrectedTST::prepareOccupancies(std::size_t replicaId)
     }
   };
 
+  // where the excess of cage A or B goes: a random other cage, or, on a lattice of two cages (A and B only), the
+  // other cage of the pair while that one is short of its own target
+  auto excessDestination = [&](std::size_t cage)
+  {
+    if (hasOtherCages) return randomOtherCage();
+    const auto [other, otherTarget] =
+        (cage == state.cageA) ? std::pair{state.cageB, nB} : std::pair{state.cageA, nA - 1uz};
+    if (state.occupancy[other] >= otherTarget)
+    {
+      throw std::runtime_error("dcTST: no cage besides A and B to move the excess molecules to\n");
+    }
+    return other;
+  };
+
   const std::size_t initialA = state.occupancy[state.cageA];
   const std::size_t initialB = state.occupancy[state.cageB];
   std::size_t relocations{0};
@@ -2354,11 +2231,8 @@ void DynamicallyCorrectedTST::prepareOccupancies(std::size_t replicaId)
   {
     while (state.occupancy[cage] > target)
     {
-      if (!hasOtherCages)
-      {
-        throw std::runtime_error("dcTST: no cage besides A and B to move the excess molecules to\n");
-      }
-      relocate(randomMoleculeWhere([&](std::size_t c) { return c == cage; }).value(), randomOtherCage());
+      const std::size_t destination = excessDestination(cage);
+      relocate(randomMoleculeWhere([&](std::size_t c) { return c == cage; }).value(), destination);
       ++relocations;
     }
   }
@@ -2679,7 +2553,7 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
     deltaSelf[0] = 0.5 * direction;
     deltaSelfTwoState[0] = 0.5 * direction;
     deltaSelfCommitted[0] = 0.5 * direction;
-    deltaSelfSmooth[0] = 0.5 * direction;
+    if (smoothMode) deltaSelfSmooth[0] = smoothCageCoordinate(0.0);
     outcome = TrajectoryOutcome{};
     outcome.handover.assign(numberOfHandovers, Handover{});
     bool& committed = outcome.committed;
@@ -2699,8 +2573,9 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
     double firstEventTagged{0.0}, firstEventOthers{0.0};
     std::size_t nextHandover{0};
     // hybrid mode: the column index of a cage (A' = -2, A = -1, B = 0, B' = +1 in the lab frame; unique with four
-    // or more cages along the normal), the smooth coordinate of the center of such a cage, and the smooth
-    // coordinate of another molecule from its displacement along the normal from the center of its committed cage
+    // or more cages along the normal; the smooth coordinate of the center of such a cage is its index + 1/2), and
+    // the smooth coordinate of another molecule from its displacement along the normal from the center of its
+    // committed cage
     auto columnIndex = [&](std::size_t cage) -> std::optional<int>
     {
       if (cage == noCage) return std::nullopt;
@@ -2710,14 +2585,17 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
       if (cage == cageC) return 1;
       return std::nullopt;
     };
-    auto columnCenter = [](int index) { return static_cast<double>(index) + 0.5; };
     auto smoothOtherCoordinate = [&](std::size_t j, int index)
     {
       const double x = double3::dot(cageLattice.cell * cageOffset[j], barrier.normal);
-      return smoothCageCoordinate((static_cast<double>(index) + 0.5) * barrier.lambda + x);
+      return smoothCoordinate((static_cast<double>(index) + 0.5) * barrier.lambda + x);
     };
     std::vector<char> inColumnBefore(numberOfMolecules, 0);
     std::vector<int> columnIndexBefore(numberOfMolecules, 0);
+    // the column index a hop through a window of the column took the molecule to in the current step: the cage
+    // it leaves the column from when a lateral hop of the same step (a diagonal crossing) then takes it out
+    std::vector<char> axialColumnHop(numberOfMolecules, 0);
+    std::vector<int> columnIndexAfterAxialHop(numberOfMolecules, 0);
     if (hybridMode)
     {
       for (std::size_t j = 0; j < numberOfMolecules; ++j)
@@ -2842,7 +2720,7 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
       deltaSelfTwoState[t] = (qTagged > 0.0) ? 0.5 : -0.5;
       deltaSelfCommitted[t] = committed ? committedValue : deltaSelfTwoState[t];
       // the committor-smoothed variant: the step of the net cage count replaced by p_B across each window
-      if (smoothMode) deltaSelfSmooth[t] = smoothCoordinate(qTagged);
+      if (smoothMode) deltaSelfSmooth[t] = smoothCageCoordinate(qTagged);
       for (std::size_t j = 0; j < numberOfMolecules; ++j)
       {
         if (j == taggedIndex) continue;
@@ -2937,6 +2815,7 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
         for (std::size_t j = 0; j < numberOfMolecules; ++j)
         {
           if (committedCage[j] == noCage) continue;
+          axialColumnHop[j] = 0;
           // the axial direction first, then the lateral ones, and every axis crossed in this step (a diagonal
           // crossing used to drop the axial hop when a lateral axis came first)
           const std::array<std::size_t, 3> axisOrder{
@@ -2991,6 +2870,15 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
                 }
               }
             }
+            // (independent of 'terminated', like the cages themselves: the smoothed displacement is tracked on)
+            if (hybridMode && static_cast<int>(i) == axis.axis && columnWindow(cage, hop * axis.sign).has_value())
+            {
+              if (const std::optional<int> after = columnIndex(newCage); after.has_value())
+              {
+                axialColumnHop[j] = 1;
+                columnIndexAfterAxialHop[j] = after.value();
+              }
+            }
             committedCage[j] = newCage;
             cageOffset[j][i] -= static_cast<double>(hop);  // now measured from the center of the new cage
           }
@@ -3003,7 +2891,8 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
       // leaves the column (laterally, or along the normal beyond A' or B') takes its contribution back to the
       // center of the cage it left, and one that enters starts from the center of the cage it enters: like
       // Q_local, only hops between cages of the column count, not the position inside a cage at the entry or
-      // the exit.
+      // the exit (see 'smoothColumnDisplacement' for the hop across the fourth window of a ring of four cages and
+      // for a diagonal crossing).
       if (hybridMode)
       {
         smoothQ[taggedIndex] = smoothCoordinate(unwrappedQ[taggedIndex]);
@@ -3011,16 +2900,11 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
         {
           if (j == taggedIndex) continue;
           const std::optional<int> index = columnIndex(committedCage[j]);
-          if (index.has_value())
-          {
-            const double c = smoothOtherCoordinate(j, index.value());
-            smoothOthers += c - (inColumnBefore[j] ? smoothQ[j] : columnCenter(index.value()));
-            smoothQ[j] = c;
-          }
-          else if (inColumnBefore[j])
-          {
-            smoothOthers += columnCenter(columnIndexBefore[j]) - smoothQ[j];
-          }
+          const double c = index.has_value() ? smoothOtherCoordinate(j, index.value()) : 0.0;
+          smoothOthers += smoothColumnDisplacement(
+              inColumnBefore[j] ? std::optional<int>{columnIndexBefore[j]} : std::nullopt, smoothQ[j], index, c,
+              axialColumnHop[j] ? std::optional<int>{columnIndexAfterAxialHop[j]} : std::nullopt);
+          if (index.has_value()) smoothQ[j] = c;
           inColumnBefore[j] = index.has_value();
           if (index.has_value()) columnIndexBefore[j] = index.value();
         }
@@ -3422,7 +3306,7 @@ std::vector<std::size_t> DynamicallyCorrectedTST::computePlateauIndices() const
   std::vector<std::size_t> indices;
   for (std::size_t t = 0; t < numberOfTimes; ++t)
   {
-    const double time = static_cast<double>(t * settings.sampleTrajectoryEvery) * timeStep;
+    const double time = static_cast<double>(std::min(t * settings.sampleTrajectoryEvery, numberOfTrajectorySteps)) * timeStep;
     if (time >= plateauBegin - 1e-12 && time <= plateauEnd + 1e-12) indices.push_back(t);
   }
   if (indices.empty()) indices.push_back(numberOfTimes - 1uz);
@@ -3434,8 +3318,8 @@ void DynamicallyCorrectedTST::writePairRecordHeader(std::size_t replicaId)
   const System& system = systems[replicaId];
   const Component& tagged = system.components[settings.taggedComponent];
   const double commitDistance = (settings.commitDistance > 0.0) ? settings.commitDistance : 0.5 * barrier.lambda;
-  const double plateauBegin = static_cast<double>(plateauIndices.front() * settings.sampleTrajectoryEvery) * system.timeStep;
-  const double plateauEnd = static_cast<double>(plateauIndices.back() * settings.sampleTrajectoryEvery) * system.timeStep;
+  const double plateauBegin = static_cast<double>(std::min(plateauIndices.front() * settings.sampleTrajectoryEvery, numberOfTrajectorySteps)) * system.timeStep;
+  const double plateauEnd = static_cast<double>(std::min(plateauIndices.back() * settings.sampleTrajectoryEvery, numberOfTrajectorySteps)) * system.timeStep;
 
   std::ostream file(pairStreams[replicaId].rdbuf());
   std::print(file, "# dcTST per-pair records of component '{}', replica {} of {} (seed {})\n", tagged.name, replicaId,
@@ -3483,7 +3367,8 @@ void DynamicallyCorrectedTST::writePairRecordHeader(std::size_t replicaId)
   std::print(file, "#   kappa_S (plateau) = sum w c24 / sum w;   kappa_S committed (plateau) = sum w c26 / sum w;   "
                    "kappa_C (plateau, all) = sum w (c24 + c28) / sum w\n");
   std::print(file, "#   conditioned (event-ended members only, s = +1 for '+', -1 for '-'): kappa^cond = 2 sum w s Delta / sum w\n");
-  std::print(file, "#   epsilon_before = sum w (c16 + c18) / sum w;   epsilon_after = sum w (c17 + c19) / sum w\n");
+  std::print(file, "#   epsilon_before = sum w (c16 + c18) / sum w c27;   epsilon_after = sum w (c17 + c19) / sum w c27"
+                   "   (relative to kappa_S committed = sum w c27 / sum w)\n");
   const std::size_t numberOfEventOrders = transmission[replicaId].byEvent.size();
   if (numberOfEventOrders > 1uz)
   {
@@ -3670,7 +3555,7 @@ DynamicallyCorrectedTST::TransmissionResult DynamicallyCorrectedTST::analyzeTran
   result.time.resize(numberOfTimes);
   for (std::size_t t = 0; t < numberOfTimes; ++t)
   {
-    result.time[t] = static_cast<double>(t * settings.sampleTrajectoryEvery) * system.timeStep;
+    result.time[t] = static_cast<double>(std::min(t * settings.sampleTrajectoryEvery, numberOfTrajectorySteps)) * system.timeStep;
   }
 
   // plateau window
@@ -4287,7 +4172,7 @@ DynamicallyCorrectedTST::TransmissionResult DynamicallyCorrectedTST::analyzeTran
         {
           hybrid.markovAvailable = true;
           double table{0.0}, tableAxial{0.0}, fit{0.0}, fitAxial{0.0}, unmeasured{0.0};
-          auto accumulate = [&](const NeighbourhoodState& state, double weight)
+          auto accumulate = [&](const NeighbourhoodState& state, double weight, double unsignedWeight)
           {
             bool usedFit{false};
             bool dummy{false};
@@ -4295,15 +4180,17 @@ DynamicallyCorrectedTST::TransmissionResult DynamicallyCorrectedTST::analyzeTran
             tableAxial += weight * expectedSign(state, true, false, dummy);
             fit += weight * expectedSign(state, false, true, dummy);
             fitAxial += weight * expectedSign(state, false, false, dummy);
-            if (usedFit) unmeasured += weight;
+            if (usedFit) unmeasured += unsignedWeight;
           };
           if (!neighbourhood.empty())
           {
-            for (const auto& [state, weight] : neighbourhoodSigned) accumulate(state, weight);
+            for (const auto& [state, weight] : neighbourhoodSigned)
+              accumulate(state, weight, neighbourhood.at(state).first);
           }
           else
           {
-            for (const auto& [state, weight] : occupancySigned) accumulate(wrapColumn(state), weight);
+            for (const auto& [state, weight] : occupancySigned)
+              accumulate(wrapColumn(state), weight, occupancy.at(state).first);
           }
           // per member: sum_members |qdot| E[s] / sum_pairs |qdot|, relative to kappa_S^committed
           hybrid.markovTable = table / speed / selfCommittedFinal;
@@ -4765,19 +4652,14 @@ void DynamicallyCorrectedTST::output()
     auto report = [&](std::string_view label, double importedProbability, double importedProbabilityError)
     {
       const double kTST = 0.5 * kappa.meanSpeed * importedProbability;
-      const double kTSTError =
-          kTST * std::sqrt(std::pow(kappa.meanSpeedError / std::max(kappa.meanSpeed, 1e-300), 2) +
-                           std::pow(importedProbabilityError / std::max(importedProbability, 1e-300), 2));
+      const double kTSTError = 0.5 * std::hypot(kappa.meanSpeedError * importedProbability,
+                                                kappa.meanSpeed * importedProbabilityError);
       const double lambdaSquared = barrier.lambda * barrier.lambda;
       const double conversion = Units::DiffusionConversionFactor;
       std::print(stream, "Rates and diffusion coefficients ({}):\n", label);
       std::print(stream, "    k^TST:                               {:.6e} +/- {:.2e} [1/ps]\n", kTST, kTSTError);
       const double kS = kappa.selfPlateau * kTST;
-      // relative errors from the magnitudes (a noisy kappa_S can be negative: max(kappa, 1e-300) then blew the
-      // error up by 1e300, and a negative prefactor printed a negative error)
-      const double kSError =
-          std::abs(kS) * std::sqrt(std::pow(kTSTError / std::max(kTST, 1e-300), 2) +
-                                   std::pow(kappa.selfPlateauError / std::max(std::abs(kappa.selfPlateau), 1e-300), 2));
+      const double kSError = std::hypot(kTSTError * kappa.selfPlateau, kTST * kappa.selfPlateauError);
       std::print(stream, "    k_(A->B) = kappa_S k^TST:            {:.6e} +/- {:.2e} [1/ps]\n", kS, kSError);
       std::print(stream, "    D_S = kappa_S k^TST lambda^2:        {:.6e} +/- {:.2e} [m^2/s]\n",
                  kS * lambdaSquared * conversion, kSError * lambdaSquared * conversion);
@@ -4785,10 +4667,7 @@ void DynamicallyCorrectedTST::output()
       if (kappa.smoothAvailable)
       {
         kSSmooth = kappa.selfSmoothPlateau * kTST;
-        kSSmoothError =
-            std::abs(kSSmooth) *
-            std::sqrt(std::pow(kTSTError / std::max(kTST, 1e-300), 2) +
-                      std::pow(kappa.selfSmoothPlateauError / std::max(std::abs(kappa.selfSmoothPlateau), 1e-300), 2));
+        kSSmoothError = std::hypot(kTSTError * kappa.selfSmoothPlateau, kTST * kappa.selfSmoothPlateauError);
         std::print(stream, "    k_(A->B) = kappa_S^smooth k^TST:     {:.6e} +/- {:.2e} [1/ps]\n", kSSmooth, kSSmoothError);
         std::print(stream, "    D_S = kappa_S^smooth k^TST lambda^2: {:.6e} +/- {:.2e} [m^2/s]\n",
                    kSSmooth * lambdaSquared * conversion, kSSmoothError * lambdaSquared * conversion);
@@ -4797,11 +4676,7 @@ void DynamicallyCorrectedTST::output()
       for (std::size_t s = 0; s < numberOfShells; ++s)
       {
         const double kC = kappa.collectivePlateau[s] * kTST;
-        const double kCError =
-            std::abs(kC) *
-            std::sqrt(
-                std::pow(kTSTError / std::max(kTST, 1e-300), 2) +
-                std::pow(kappa.collectivePlateauError[s] / std::max(std::abs(kappa.collectivePlateau[s]), 1e-300), 2));
+        const double kCError = std::hypot(kTSTError * kappa.collectivePlateau[s], kTST * kappa.collectivePlateauError[s]);
         kCErrors[s] = kCError;
         if (s + 1 == numberOfShells)
           std::print(stream, "    D_C = kappa_C k^TST lambda^2 (all):  {:.6e} +/- {:.2e} [m^2/s]\n"
@@ -4821,14 +4696,9 @@ void DynamicallyCorrectedTST::output()
       {
         EventRates rates;
         rates.kSelf = order.selfEvent * kTST;
-        rates.kSelfError = std::abs(rates.kSelf) *
-                           std::sqrt(std::pow(kTSTError / std::max(kTST, 1e-300), 2) +
-                                     std::pow(order.selfEventError / std::max(std::abs(order.selfEvent), 1e-300), 2));
+        rates.kSelfError = std::hypot(kTSTError * order.selfEvent, kTST * order.selfEventError);
         rates.kCollective = order.collectiveEvent * kTST;
-        rates.kCollectiveError =
-            std::abs(rates.kCollective) *
-            std::sqrt(std::pow(kTSTError / std::max(kTST, 1e-300), 2) +
-                      std::pow(order.collectiveEventError / std::max(std::abs(order.collectiveEvent), 1e-300), 2));
+        rates.kCollectiveError = std::hypot(kTSTError * order.collectiveEvent, kTST * order.collectiveEventError);
         return rates;
       };
       EventRates lastRates;

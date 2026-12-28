@@ -788,8 +788,9 @@ void MBXSystemInput::configure(MBXInputJSON& value, System& current, const MBXRu
       executionOption("MBXGPUWaterPairTensorReuse", nullptr, false, requireExplicitDevice);
   if (execution.gpuWaterPairTensorReuse && !(ordinaryMC && waterTermModel))
     throw std::invalid_argument("MBXGPUWaterPairTensorReuse requires single-component bulk water MC");
-  execution.gpuWaterPermanentPairReuse = executionOption("MBXGPUWaterPermanentPairReuse", nullptr, false, true);
-  if (execution.gpuWaterPermanentPairReuse && !(execution.gpuWaterPairTensorReuse && inductionModel))
+  execution.gpuWaterPermanentPairReuse = executionOption("MBXGPUWaterPermanentPairReuse", nullptr, false, requireExplicitDevice);
+  if (execution.gpuWaterPermanentPairReuse && (!inductionModel || (!execution.gpuWaterPairTensorReuse &&
+       (!run.restartFromBinary || value.contains("MBXGPUWaterPairTensorReuse")))))
     throw std::invalid_argument(
         "MBXGPUWaterPermanentPairReuse requires water GPU electrostatics and MBXGPUWaterPairTensorReuse");
   execution.waterOneBodyDA = executionOption("MBXWaterOneBodyDA", nullptr, false, false);
@@ -1021,7 +1022,8 @@ void MBXSystemInput::configure(MBXInputJSON& value, System& current, const MBXRu
         "MBXGPUInductionWarmStart with MBX.dipole_tolerance above 1e-22: trial energies depend on the accepted "
         "state at the solver tolerance. Tighten dipole_tolerance or enable MBXGPUHylleraasEnergy for detailed "
         "balance at that level.");
-  if (execution.gpuWaterIncrementalField && !execution.gpuWaterPermanentPairReuse)
+  if (execution.gpuWaterIncrementalField && !execution.gpuWaterPermanentPairReuse &&
+      (!run.restartFromBinary || value.contains("MBXGPUWaterPermanentPairReuse")))
     throw std::invalid_argument("MBXGPUWaterIncrementalField requires MBXGPUWaterPermanentPairReuse");
   if (execution.gpuWaterPMEFirst && !execution.gpuInductionStreamOverlap &&
       (!run.restartFromBinary || value.contains("MBXGPUInductionStreamOverlap")))
@@ -1121,7 +1123,8 @@ void MBXSystemInput::configure(MBXInputJSON& value, System& current, const MBXRu
     throw std::invalid_argument(
         "MBXGPUInductionMolecularPCG requires mutual induction in water or "
         "dedicated CUDA CO2. Flexible water also requires MBXGPUFlexibleWaterElectrostatics.");
-  execution.gpuCO2SplineReuse = executionOption("MBXGPUCO2SplineReuse", "MBX_GPU_CO2_SPLINE_REUSE", false, true);
+  execution.gpuCO2SplineReuse =
+      executionOption("MBXGPUCO2SplineReuse", "MBX_GPU_CO2_SPLINE_REUSE", false, requireExplicitDevice);
   if (plan->tune)
   {
     execution.tuneWater = !plan->generic && waterTermModel && execution.gpuInductionMolecularPCG;

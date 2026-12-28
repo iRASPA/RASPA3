@@ -1,6 +1,7 @@
 # Maintaining the MBX interface
+\page mbx_maintenance Maintaining the MBX interface
 
-The [supported moves](mbx-upstream-sync.md#supported-mbx-moves-and-ensembles) and [block sampling guide](mbx-cbmc-block.md) describe the rigid-guest model. The [archived maintenance notes](https://github.com/Chung-Research-Group/RASPA3-MBX/blob/fcf3d7a96044f471212f8b3191952b7d92ce362a/docs/mbx-maintenance.md) retain the branch history and original maintenance decisions.
+The \ref mbx_upstream_sync "supported moves" and \ref mbx_cbmc_block "block sampling guide" describe the rigid-guest model. The [archived maintenance notes](https://github.com/Chung-Research-Group/RASPA3-MBX/blob/fcf3d7a96044f471212f8b3191952b7d92ce362a/docs/mbx-maintenance.md) retain the branch history and original maintenance decisions.
 
 <a id="retained-target-and-state-contract"></a>
 
@@ -61,6 +62,6 @@ The input type `System::MBXSettingOverrides` holds the six values. The binary ar
 
 ## Settings, restart and verification
 
-The binary checkpoint stores the text of the MBX settings, the MBX settings path and the bare-framework electrostatic reference. The stored text includes the PME values that `simulation.json` gave. A continued run takes the MBX settings from the stored text. It can omit the six PME keys. If it gives one of them, `System::requireMBXSettingOverrides` compares the value with the stored value, and a different value stops the run. Preserve the settings file and its hash across continuation. Record both code revisions, compiler flags and the input and MBX library hashes. [Dependency and ABI requirements](mbx-public-migration.md)
+The binary checkpoint stores the text of the MBX settings, the MBX settings path and the bare-framework electrostatic reference. The stored text includes the PME values that `simulation.json` gave. A continued run takes the MBX settings from the stored text. It can omit the six PME keys. If it gives one of them, `System::requireMBXSettingOverrides` compares the value with the stored value, and a different value stops the run. Preserve the settings file and its hash across continuation. Record both code revisions, compiler flags and the input and MBX library hashes. See \ref mbx_public_migration "dependency and ABI requirements".
 
 For changes to an energy or move routine, compare an accepted configuration to a full energy recalculation and verify the state after rejection and restart. The drift check at the end of a run calculates the final state again without the stored energy. For other comparisons, set `MBXReuseStateEnergy` to `false`, because with the reuse on, the recalculation of a known configuration returns the stored energy. Exercise empty boxes, multiple-component indexing and unsupported moves. Run the [MBX-enabled and classical CI configurations](../.github/workflows/mbx-validation.yml) and [self-contained examples](../examples/raspa3_mbx/README.md). The short example inputs check execution. Adsorption averages require equilibrated trajectories.

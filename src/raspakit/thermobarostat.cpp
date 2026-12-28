@@ -240,6 +240,10 @@ void Thermobarostat::refreshDegreesOfFreedom(std::size_t newTranslationalDegrees
 
 void Thermobarostat::initialize(RandomNumber& random)
 {
+  if (molecularDynamicsUsesIsotropicBarostat(ensemble)) cellType = CellMinimizationType::Isotropic;
+  cellDegreesOfFreedom = thermobarostatCellDegreesOfFreedom(cellType);
+  if (!cellDegreesOfFreedom) throw std::runtime_error("Thermobarostat requires a variable CellType");
+  yoshidaSuzukiWeights = ::yoshidaSuzukiWeights(numberOfYoshidaSuzukiSteps);
   if (chainLength == 0) throw std::runtime_error("BarostatChainLength must be positive");
   if (numberOfRespaSteps == 0) throw std::runtime_error("NumberOfRespaSteps must be positive");
   // (a default-built barostat names a chain of five and holds none of it: the chain is sized here)
@@ -456,10 +460,19 @@ double sinhc(double value)
   return std::sinh(value) / value;
 }
 
+static int matrixScaling(const double3x3& matrix)
+{
+  for (std::size_t column = 0; column < 3; ++column)
+    for (std::size_t row = 0; row < 3; ++row)
+      if (!isFiniteValue(matrix.mm[column][row])) throw std::runtime_error("Nonfinite cell velocity");
+  const double norm = matrixNorm(matrix);
+  if (!isFiniteValue(norm)) throw std::runtime_error("Cell velocity norm overflow");
+  return norm > 0.5 ? static_cast<int>(std::ceil(std::log2(norm))) + 1 : 0;
+}
+
 double3x3 matrixExponential(const double3x3& matrix)
 {
-  const double norm = matrixNorm(matrix);
-  const int scaling = norm > 0.5 ? std::max(0, static_cast<int>(std::ceil(std::log2(norm / 0.5)))) : 0;
+  const int scaling = matrixScaling(matrix);
   const double3x3 scaled = matrix * std::ldexp(1.0, -scaling);
   double3x3 result = double3x3::identity();
   double3x3 term = result;
@@ -477,8 +490,7 @@ double3x3 matrixPhi1(const double3x3& matrix)
 {
   // Scaled and squared as the exponential above: phi_1(2 B) = (1/2) (I + e^B) phi_1(B). The plain series of a
   // matrix of large norm adds terms far larger than its sum (phi_1(-25 I) = 0.04 I came out as -2.2e6 I).
-  const double norm = matrixNorm(matrix);
-  const int scaling = norm > 0.5 ? std::max(0, static_cast<int>(std::ceil(std::log2(norm / 0.5)))) : 0;
+  const int scaling = matrixScaling(matrix);
   const double3x3 scaled = matrix * std::ldexp(1.0, -scaling);
   double3x3 result = double3x3::identity();       // phi_1(B) = sum_k B^k / (k + 1)!
   double3x3 exponential = double3x3::identity();  // e^B = sum_k B^k / k!

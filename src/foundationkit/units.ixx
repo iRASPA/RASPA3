@@ -227,6 +227,10 @@ export struct Units
 
   static void setUnits(Units::System unit_system);
 
+  /// The units in which the energies of the reports are given, each with its factor from the internal energy: kelvin
+  /// and kJ/mol. In reduced units the reduced energy alone: both factors are one there, and neither unit exists.
+  static std::vector<std::pair<double, std::string>> reportedEnergyUnits();
+
   /**
    * \brief Generates a string representation of the current unit settings.
    *

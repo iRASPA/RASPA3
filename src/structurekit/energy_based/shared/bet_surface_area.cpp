@@ -25,6 +25,25 @@ BETSurfaceArea::~BETSurfaceArea() {}
 
 namespace
 {
+// Accumulate positive terms in log space, including the capacity of each site.
+struct LogSum
+{
+  std::optional<double> value;
+
+  void add(double capacity, double exponent)
+  {
+    if (!(capacity > 0.0)) return;
+    const double term = std::log(capacity) + exponent;
+    if (!value) value = term;
+    else value = std::max(*value, term) + std::log1p(std::exp(-std::abs(*value - term)));
+  }
+
+  double anchor(double target) const
+  {
+    return value && target > 0.0 ? std::log(target) - *value : 0.0;
+  }
+};
+
 // How many sites the filament is split into, in order of depth and with equal capacity each. Enough that
 // the depth profile of a channel is resolved into a rise the BET line can be read off, few enough that
 // every bin still carries a real share of the capacity rather than a single deep voxel.
@@ -152,12 +171,22 @@ double loadingOnCurve(std::span<const IsothermPoint> points, double x)
 
 // The BET line of a window, fitted to the curve through the points rather than to the points inside it: at the same
 // number of places, evenly apart in ln x as the points of an isotherm are, wherever the window lies among them.
+//
+// The places are as many as are asked for, but what they carry is what the points do. A window that holds fewer than
+// three of them has its places on one or two chords of the interpolation, whose straightness says nothing about the
+// isotherm: such a window is as little a fit as one with fewer than three points is off the curve.
 constexpr std::size_t placesOnCurve = 32;
 LinearFit fitLineOnCurve(std::span<const IsothermPoint> points, double xLow, double xHigh)
 {
   xLow = std::max(xLow, points.front().relativePressure);
   xHigh = std::min(xHigh, points.back().relativePressure);
   if (!(xHigh > xLow)) return {};
+  const auto inside = std::ranges::count_if(points, [&](const IsothermPoint &point)
+                                            {
+                                              return point.relativePressure >= xLow &&
+                                                     point.relativePressure <= xHigh;
+                                            });
+  if (inside < 3) return {};
   std::vector<IsothermPoint> places(placesOnCurve);
   const double logStep = std::log(xHigh / xLow) / static_cast<double>(placesOnCurve - 1);
   for (std::size_t place = 0; place < placesOnCurve; ++place)
@@ -254,27 +283,22 @@ void applyTPlot(BETSurfaceArea &result, double mass, double liquidVolume)
   }
   if (plot.size() < 3) return;
 
+  // The sums about the means, as for the BET line. With the raw sums the determinant n sum(t^2) - (sum t)^2 of points
+  // at one thickness (replicas at a single pressure) is the rounding of a difference of equal numbers, 1e-14 and not
+  // zero, and the test for a singular fit let it through: an external area of hundreds of m^2/g of either sign, and
+  // a negative R^2. About the means the spread of equal thicknesses is exactly zero. A line takes two of them.
+  LineSums sums;
+  for (const auto &[thickness, volume] : plot) sums.add(thickness, volume);
   const double count = static_cast<double>(plot.size());
-  double sumT = 0.0;
-  double sumV = 0.0;
-  double sumTT = 0.0;
-  double sumTV = 0.0;
-  for (const auto &[thickness, volume] : plot)
-  {
-    sumT += thickness;
-    sumV += volume;
-    sumTT += thickness * thickness;
-    sumTV += thickness * volume;
-  }
-  const double determinant = count * sumTT - sumT * sumT;
-  if (!(std::fabs(determinant) > 0.0)) return;
+  if (!(sums.xx > 1.0e-24 * count * sums.meanX * sums.meanX)) return;
 
-  const double slope = (count * sumTV - sumT * sumV) / determinant;
-  const double intercept = (sumTT * sumV - sumT * sumTV) / determinant;
+  const double slope = sums.xy / sums.xx;
+  const double intercept = sums.meanY - slope * sums.meanX;
+  if (!isBoundedValue(slope) || !isBoundedValue(intercept)) return;
 
   double totalSquares = 0.0;
   double residualSquares = 0.0;
-  const double mean = sumV / count;
+  const double mean = sums.meanY;
   for (const auto &[thickness, volume] : plot)
   {
     totalSquares += (volume - mean) * (volume - mean);
@@ -346,31 +370,56 @@ struct MonolayerPressure
 
 // A filling step can increase n(1-x) while turning the BET plot sharply down.
 constexpr double minimumBETOrdinateFraction = 0.90;
+constexpr double sampledFallTolerance = 1.0e-2;
+
+// What a window of a sampled isotherm has to have to be a BET line.
+constexpr double minimumRSquared = 0.99;
+constexpr std::size_t minimumPoints = 5;
+constexpr double minimumRatio = 1.8;
+constexpr double monolayerPressureTolerance = 0.2;
+
+// A nearly level maximum can move by a sample under very small changes
+// in loading. Permit a contiguous extension past the peak, stopping at
+// the first real fall. Never cross a valley to a later filling step.
+std::span<const IsothermPoint> risingWithPlateau(std::span<const IsothermPoint> points, std::size_t count)
+{
+  if (count == 0) return {};
+  const double threshold = (1.0 - sampledFallTolerance) * ordinate(points[count - 1]);
+  while (count < points.size() && points[count].relativePressure <= 0.30 && ordinate(points[count]) >= threshold)
+    ++count;
+  return points.first(count);
+}
 
 WindowFit sampledWindow(std::span<const IsothermPoint> points, std::size_t count, double saturationLoading)
 {
-  constexpr double fallTolerance = 1.0e-2;
-  constexpr double minimumRSquared = 0.99;
   constexpr double roundoff = 1.e-12;
-  // A nearly level maximum can move by a sample under very small changes
-  // in loading. Permit a contiguous extension past the peak, stopping at
-  // the first real fall. Never cross a valley to a later filling step.
   if (count == 0) return {};
   const double peakPressure = points[count - 1].relativePressure;
-  const double threshold = (1.0 - fallTolerance) * ordinate(points[count - 1]);
-  while (count < points.size() && points[count].relativePressure <= 0.30 && ordinate(points[count]) >= threshold)
-    ++count;
-  const auto rising = points.first(count);
+  const auto rising = risingWithPlateau(points, count);
   // A fallback line may reach its monolayer outside the search region.
   const MonolayerPressure monolayer(points);
   // Each pair of endpoints costs one update to the regression and the largest
   // n(1-x) so far. A fall from that maximum also invalidates all longer prefixes.
-  constexpr std::size_t minimumPoints = 5;
-  constexpr double minimumRatio = 1.8;
   WindowFit chosen{};
   bool selectedCrossing = false;
   std::size_t selectedCount = 0;
   double selectedScore = 0.0;
+  // Any smooth curve looks straight over a short range, and noise decides between nearly exact lines. The highest R²
+  // therefore only sets the scale: lines bent at most twice as much count as equally straight, as in modelWindow.
+  // Among those the most precise one is taken. Precision alone would reward the many points of a logarithmic grid
+  // at low pressure, which hardly constrain the line. Keep the qualifying windows that no other one beats in both.
+  struct Candidate
+  {
+    WindowFit window;
+    double misfit;
+    double variance;
+  };
+  std::vector<Candidate> candidates;
+  const auto tolerated = [](double misfit) { return 2.0 * misfit + roundoff; };
+  // The squared relative standard error of the slope, which sets the capacity.
+  const auto relativeVariance = [](const LinearFit &fit, std::size_t samples)
+  { return (1.0 - fit.rSquared) / (fit.rSquared * static_cast<double>(samples - 2)); };
+  double selectedVariance = 0.0;
   for (std::size_t first = 0; first < rising.size(); ++first)
   {
     const double low = rising[first].relativePressure;
@@ -386,7 +435,7 @@ WindowFit sampledWindow(std::span<const IsothermPoint> points, std::size_t count
       const double high = rising[last].relativePressure;
       if (chosen.consistent && high > std::max(peakPressure, chosen.high)) break;
       const double rise = ordinate(rising[last]);
-      if (!(rise > 0.0) || !isBoundedValue(rise) || rise < highest * (1.0 - fallTolerance)) break;
+      if (!(rise > 0.0) || !isBoundedValue(rise) || rise < highest * (1.0 - sampledFallTolerance)) break;
       highest = std::max(highest, rise);
       minLoading = std::min(minLoading, rising[last].moleculesPerCell);
       maxLoading = std::max(maxLoading, rising[last].moleculesPerCell);
@@ -403,21 +452,36 @@ WindowFit sampledWindow(std::span<const IsothermPoint> points, std::size_t count
       const double capacity = 1.0 / (fit.slope + fit.intercept);
 
       // Among qualifying windows, use only as much of the plateau as
-      // necessary, then maximize R². A longer extension often gives a
+      // necessary, then compare the lines. A longer extension often gives a
       // straighter line simply by including more of the saturated tail.
       const bool lessExtension = chosen.consistent && chosen.high > peakPressure && high < chosen.high;
       const double gap = (capacity - std::clamp(capacity, minLoading, maxLoading)) / capacity;
       const bool eligible = fit.rSquared >= minimumRSquared && gap == 0.0;
       // Skip the crossing lookup if even zero pressure error cannot win.
       if (chosen.consistent && !eligible) continue;
-      if (selectedCrossing && !lessExtension && (chosen.consistent || !eligible) &&
-          fit.rSquared - gap * gap < selectedScore - roundoff) continue;
+      if (selectedCrossing && !lessExtension &&
+          (chosen.consistent ? 1.0 - fit.rSquared > tolerated(1.0 - selectedScore)
+                             : !eligible && fit.rSquared - gap * gap < selectedScore - roundoff)) continue;
       const auto observed = monolayer.at(capacity);
       if (!observed && selectedCrossing) continue;
       const double predicted = 1.0 / (1.0 + std::sqrt(1.0 + fit.slope / fit.intercept));
       const double error = observed ? std::fabs(predicted - *observed) / *observed : 0.0;
-      const bool allFour = eligible && observed && low <= *observed && *observed <= high && error <= 0.2;
+      const bool allFour = eligible && observed && low <= *observed && *observed <= high &&
+                           error <= monolayerPressureTolerance;
       if (chosen.consistent && !allFour) continue;
+      if (allFour)
+      {
+        if (lessExtension) candidates.clear();
+        const double misfit = 1.0 - fit.rSquared;
+        const double variance = relativeVariance(fit, sums.count);
+        if (std::ranges::none_of(candidates, [&](const Candidate &other)
+                                 { return other.misfit <= misfit && other.variance <= variance; }))
+        {
+          std::erase_if(candidates, [&](const Candidate &other)
+                        { return misfit <= other.misfit && variance <= other.variance; });
+          candidates.push_back({{fit, low, high, true}, misfit, variance});
+        }
+      }
 
       // A dilute pocket can contain the fitted capacity but predict a very
       // different monolayer pressure. Penalize both errors on fallback lines.
@@ -436,10 +500,95 @@ WindowFit sampledWindow(std::span<const IsothermPoint> points, std::size_t count
       selectedCrossing = observed.has_value();
       selectedScore = score;
       selectedCount = distinct;
+      if (allFour) selectedVariance = relativeVariance(fit, sums.count);
     }
   }
 
+  if (chosen.consistent)
+  {
+    // Exact lines keep the order of the search above.
+    const double limit = tolerated(1.0 - chosen.fit.rSquared);
+    for (const auto &candidate : candidates)
+      if (candidate.misfit <= limit && candidate.variance < selectedVariance - roundoff)
+      {
+        selectedVariance = candidate.variance;
+        chosen = candidate.window;
+      }
+  }
   return chosen;
+}
+
+// All windows with the properties that 'sampledWindow' asks of a consistent one. It takes the least extension past the
+// peak and then the most precise of the straightest lines. That gives one number, but neither rule says that the
+// others are wrong: which window ends up first can turn on a single pressure at a flat maximum, or on the last digits
+// of R². Hence all of them count here, and with equal rights.
+std::optional<BETSurfaceArea::ValidWindows> findValidWindows(std::span<const IsothermPoint> points, std::size_t count,
+                                                             double saturationLoading)
+{
+  const auto rising = risingWithPlateau(points, count);
+  const MonolayerPressure monolayer(points);
+  // The width in ln x that a pressure stands for, half of the way to either neighbour. Repeated pressures share it:
+  // the neighbours are the pressures next below and next above, not the points next in the list. Taken from those,
+  // a pressure given twice had half its width at the first point and the other half at the last, and a window that
+  // begins or ends there (it begins at the first point of a pressure and ends at the last) was weighted with the one
+  // half; at either end of the isotherm that half was zero, and the only window there is could be dropped with it.
+  std::vector<double> width(rising.size());
+  for (std::size_t i = 0; i < rising.size(); ++i)
+  {
+    const double here = rising[i].relativePressure;
+    std::size_t below = i, above = i;
+    while (below > 0 && rising[below].relativePressure == here) --below;
+    while (above + 1 < rising.size() && rising[above].relativePressure == here) ++above;
+    const double low = std::min(rising[below].relativePressure, here);
+    const double high = std::max(rising[above].relativePressure, here);
+    width[i] = low > 0.0 && high > low ? 0.5 * std::log(high / low) : 0.0;
+  }
+
+  BETSurfaceArea::ValidWindows result{};
+  double sum = 0.0, weights = 0.0;
+  for (std::size_t first = 0; first < rising.size(); ++first)
+  {
+    const double low = rising[first].relativePressure;
+    if (!(low > 0.0) || (first && low == rising[first - 1].relativePressure)) continue;
+    LineSums sums;
+    double highest = 0.0, highestY = 0.0;
+    double minLoading = rising[first].moleculesPerCell, maxLoading = minLoading;
+    std::size_t distinct = 0;
+    for (std::size_t last = first; last < rising.size(); ++last)
+    {
+      const double high = rising[last].relativePressure;
+      const double rise = ordinate(rising[last]);
+      if (!(rise > 0.0) || !isBoundedValue(rise) || rise < highest * (1.0 - sampledFallTolerance)) break;
+      highest = std::max(highest, rise);
+      minLoading = std::min(minLoading, rising[last].moleculesPerCell);
+      maxLoading = std::max(maxLoading, rising[last].moleculesPerCell);
+      const double y = high / rise;
+      if (!isBoundedValue(y) || y < minimumBETOrdinateFraction * highestY) break;
+      highestY = std::max(highestY, y);
+      sums.add(high, y);
+      if (last + 1 < rising.size() && high == rising[last + 1].relativePressure) continue;
+      if (++distinct < minimumPoints || high < minimumRatio * low) continue;
+
+      const LinearFit fit = sums.line();
+      if (!physicalLine(fit, saturationLoading) || fit.rSquared < minimumRSquared) continue;
+      const double capacity = 1.0 / (fit.slope + fit.intercept);
+      if (capacity < minLoading || capacity > maxLoading) continue;
+      const auto observed = monolayer.at(capacity);
+      if (!observed || *observed < low || *observed > high) continue;
+      const double predicted = 1.0 / (1.0 + std::sqrt(1.0 + fit.slope / fit.intercept));
+      if (std::fabs(predicted - *observed) > monolayerPressureTolerance * *observed) continue;
+
+      result.lowestCapacity = result.count ? std::min(result.lowestCapacity, capacity) : capacity;
+      result.highestCapacity = std::max(result.highestCapacity, capacity);
+      ++result.count;
+      const double weight = width[first] * width[last];
+      sum += weight * capacity;
+      weights += weight;
+    }
+  }
+  if (!result.count || !(weights > 0.0)) return std::nullopt;
+  result.meanCapacity = std::clamp(sum / weights, result.lowestCapacity, result.highestCapacity);
+  return result;
 }
 
 // Preserve the calibrated pressure ranges for the synthetic site and lattice
@@ -465,12 +614,17 @@ WindowFit modelWindow(std::span<const IsothermPoint> points, double saturationLo
     return true;
   };
   const MonolayerPressure monolayer(points);
+  // A window is held to the pressures there are points at. One that began below the first of them was fitted from that
+  // point on and written down with the pressure it asked for, and of two such windows, which are the same fit, the
+  // one that asked for less was taken for the wider.
+  if (points.empty()) return {};
   for (double highFraction : {1.0, 0.75, 0.5, 0.35, 0.25})
   {
-    double high = xCap * highFraction;
+    const double high = std::min(xCap * highFraction, points.back().relativePressure);
     for (double lowFraction : {1.0 / 6.0, 0.1, 1.0 / 30.0, 0.01, 1.0e-3})
     {
-      double low = high * lowFraction;
+      const double low = std::max(high * lowFraction, points.front().relativePressure);
+      if (!(high > low)) continue;
       LinearFit fit = onCurve ? fitLineOnCurve(points, low, high) : fitLine(points, low, high);
       if (!physicalLine(fit, saturationLoading) || !risesWithin(low, high)) continue;
       const auto observed = monolayer.at(1.0 / (fit.slope + fit.intercept));
@@ -511,6 +665,67 @@ WindowFit modelWindow(std::span<const IsothermPoint> points, double saturationLo
     return *pick;
   }
   return {};
+}
+
+// Compare the measured rise above the selected window with its extrapolated
+// line. This probes model adequacy, independently of the in-window R².
+std::optional<BETSurfaceArea::PostWindow> inspectPostWindow(std::span<const IsothermPoint> points,
+                                                           double high, double cap, const LinearFit &fit)
+{
+  // The extrapolation stops sooner than the window search at a downturn.
+  constexpr double minimumPostOrdinateFraction = 0.98;
+  if (!(fit.slope > 0.0)) return std::nullopt;
+  const auto first = std::ranges::lower_bound(points, high, {}, &IsothermPoint::relativePressure);
+  if (first == points.end() || first->relativePressure != high) return std::nullopt;
+
+  BETSurfaceArea::PostWindow result{};
+  LineSums post;
+  double reference = 0.0, highestG = 0.0, highestY = 0.0;
+  // sampledWindow can extend just past a flat peak. Keep the anchor in
+  // that case, with no higher-pressure samples for a slope estimate.
+  const double end = std::max(cap, high);
+  for (auto it = first; it != points.end() && it->relativePressure <= end;)
+  {
+    // Average repeated measurements at each pressure, including the anchor.
+    const double x = it->relativePressure;
+    double g = 0.0;
+    std::size_t count = 0;
+    do
+    {
+      g += (ordinate(*it) - g) / static_cast<double>(++count);
+      ++it;
+    } while (it != points.end() && it->relativePressure == x);
+    if (!(g > 0.0) || !isBoundedValue(g) || g < highestG * (1.0 - sampledFallTolerance)) break;
+    const double y = x / g;
+    if (!(y > 0.0) || !isBoundedValue(y) || y < highestY * minimumPostOrdinateFraction) break;
+    if (!post.count) reference = g;
+
+    // n/n_BET = y_BET/y on the same loading basis. Use the actual fitted
+    // coefficients to avoid a second transformation through n_m and C.
+    const double ratio = (fit.intercept + fit.slope * x) / y;
+    if (!isBoundedValue(ratio) || !isBoundedValue(g / reference)) break;
+    highestG = std::max(highestG, g);
+    highestY = std::max(highestY, y);
+    result.lastPressure = x;
+    result.betExcess = std::max(result.betExcess, ratio);
+    post.add(x, y);
+  }
+  if (!post.count) return std::nullopt;
+  result.points = post.count;
+  result.rouquerolOverhang = highestG / reference;
+  if (post.count >= 5 && result.lastPressure >= 1.2 * high)
+  {
+    const auto line = post.line();
+    if (line.ok && isBoundedValue(line.slope / fit.slope))
+    {
+      result.slopeRatio = line.slope / fit.slope;
+      // Screening thresholds only. The mechanism behind excess uptake
+      // cannot be inferred from these three correlated measurements.
+      result.partialSurfaceWarning =
+          result.rouquerolOverhang >= 1.10 && result.betExcess >= 1.10 && *result.slopeRatio <= 0.75;
+    }
+  }
+  return result;
 }
 
 void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, double crossSection, double liquidVolume,
@@ -613,6 +828,11 @@ void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, doub
     result.monolayerCapacity = 1.0 / (chosen.slope + chosen.intercept);
     result.cConstant = 1.0 + chosen.slope / chosen.intercept;
     result.monolayerPressureConsistent = consistent;
+    if (consistent && reading == WindowReading::Points)
+    {
+      result.postWindow = inspectPostWindow(points, xHigh, xCap, chosen);
+      result.validWindows = findValidWindows(points, count, result.saturationLoading);
+    }
   }
 
   // Still nothing: no line through this isotherm is a BET line, and the reason is always the same. The
@@ -659,7 +879,8 @@ void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, doub
 // nitrogen-nitrogen coupling W (negative). The entropy term is the ideal lattice-gas mixing entropy.
 double sitePotential(double theta, double t, double W, double kT)
 {
-  double mixing = theta * std::log(theta) + (1.0 - theta) * std::log(1.0 - theta);
+  // (theta ln theta is nought at nought, where an occupancy below the smallest double lands)
+  double mixing = (theta > 0.0 ? theta * std::log(theta) : 0.0) + (1.0 - theta) * std::log(1.0 - theta);
   return -t * theta + 0.5 * W * theta * theta + kT * mixing;
 }
 
@@ -687,24 +908,30 @@ double latticeOccupancy(double t, double W, double kT)
   constexpr double edge = 1.0e-18;
   // 1.0 - 1.0e-18 rounds to 1.0, where the logarithms diverge; take the largest double below one
   constexpr double top = 1.0 - 0x1.0p-53;
+  auto g = [&](double theta) { return kT * std::log(theta / (1.0 - theta)) + W * theta - t; };
+  // The dilute root between the edge of the bracket and `hi`, or below the edge. There the bisection has nowhere to
+  // go and gave the edge back, a floor of 1e-18 under the occupancy of every site, where the Henry limit has none:
+  // the occupancy of a site the gas hardly reaches goes on falling with the pressure. Below the edge W theta is under
+  // the last digit of t and 1 - theta is one, so the root is the ideal one, exp(t / kT).
+  auto diluteRoot = [&](double hi)
+  { return g(edge) >= 0.0 ? std::exp(t / kT) : solveOccupancyBranch(edge, hi, t, W, kT); };
   if (!(std::fabs(W) > 4.0 * kT))
   {
-    return solveOccupancyBranch(edge, top, t, W, kT);
+    return diluteRoot(top);
   }
   double disc = std::sqrt(1.0 - 4.0 * kT / std::fabs(W));
   double thetaLow = 0.5 * (1.0 - disc);   // upper spinodal of the dilute branch
   double thetaHigh = 0.5 * (1.0 + disc);  // lower spinodal of the filled branch
-  auto g = [&](double theta) { return kT * std::log(theta / (1.0 - theta)) + W * theta - t; };
   bool hasDilute = g(thetaLow) >= 0.0;
   bool hasFilled = g(thetaHigh) <= 0.0;
   if (hasDilute && hasFilled)
   {
-    double dilute = solveOccupancyBranch(edge, thetaLow, t, W, kT);
+    double dilute = diluteRoot(thetaLow);
     double filled = solveOccupancyBranch(thetaHigh, top, t, W, kT);
     return (sitePotential(dilute, t, W, kT) <= sitePotential(filled, t, W, kT)) ? dilute : filled;
   }
   if (hasFilled) return solveOccupancyBranch(thetaHigh, top, t, W, kT);
-  return solveOccupancyBranch(edge, thetaLow, t, W, kT);
+  return diluteRoot(thetaLow);
 }
 
 // What share of the filament is a pore the contact sheet has not already drawn. The two meshes bound the
@@ -979,6 +1206,15 @@ LatticeIsotherm latticeGasIsotherm(std::span<const LatticeSite> sites, double he
                                    double thermalEnergy, double heatOfLiquefaction,
                                    std::span<const std::vector<std::uint32_t>> neighbours)
 {
+  std::optional<double> logHenry;
+  if (henryMoleculesPerCell > 0.0) logHenry = std::log(henryMoleculesPerCell);
+  return latticeGasIsothermLogHenry(sites, logHenry, thermalEnergy, heatOfLiquefaction, neighbours);
+}
+
+LatticeIsotherm latticeGasIsothermLogHenry(std::span<const LatticeSite> sites, std::optional<double> logHenry,
+                                          double thermalEnergy, double heatOfLiquefaction,
+                                          std::span<const std::vector<std::uint32_t>> neighbours)
+{
   LatticeIsotherm model;
   if (sites.empty() || !(thermalEnergy > 0.0)) return model;
 
@@ -988,21 +1224,21 @@ LatticeIsotherm latticeGasIsotherm(std::span<const LatticeSite> sites, double he
   // The bare lattice Henry slope, sum over sites of capacity exp((W/2 - U)/kT); the anchor scales the
   // activity so the model's x -> 0 slope is the exact grid limit. The shift absorbs the vibrational
   // prefactor the lattice entropy misses.
-  double henryRaw = 0.0;
+  LogSum henryRaw;
   double saturation = 0.0;
   for (const LatticeSite &site : sites)
   {
     if (!(site.capacity > 0.0)) continue;
     saturation += site.capacity;
-    henryRaw += site.capacity * std::exp(std::min((0.5 * W - site.energy) / kT, 700.0));
+    henryRaw.add(site.capacity, (0.5 * W - site.energy) / kT);
   }
-  const double f = (henryRaw > 0.0 && henryMoleculesPerCell > 0.0) ? henryMoleculesPerCell / henryRaw : 1.0;
-  model.henryPrefactor = f;
+  const double logF = logHenry && henryRaw.value ? *logHenry - *henryRaw.value : 0.0;
+  model.henryPrefactor = std::exp(std::min(700.0, logF));
   model.saturationCapacity = saturation;
 
   // mu(x) = W/2 + kT ln(f x): coexistence of bulk liquid (U = 0, theta -> 1) with its vapour at x = 1,
   // shifted by the Henry anchor.
-  auto chemicalPotential = [&](double x) { return 0.5 * W + kT * std::log(f * x); };
+  auto chemicalPotential = [&](double x) { return 0.5 * W + kT * (logF + std::log(x)); };
 
   const bool coupled = (neighbours.size() == sites.size());
 
@@ -1080,7 +1316,8 @@ LatticeIsotherm latticeGasIsotherm(std::span<const LatticeSite> sites, double he
     return omega;
   };
 
-  const std::vector<double> grid = relativePressureGrid(saturation, henryMoleculesPerCell);
+  // The pressure grid stops at 1e-30 even for the strongest binders.
+  const std::vector<double> grid = relativePressureGrid(saturation, logHenry ? std::exp(std::min(*logHenry, 700.0)) : 0.0);
   model.isotherm.reserve(grid.size());
 
   if (!coupled)
@@ -1502,7 +1739,7 @@ BETSurfaceArea BETSurfaceArea::fromSamples(std::span<const SheetPatch> patches,
   struct Site
   {
     double capacity{0.0};
-    double rawC{0.0};
+    double logRawC{0.0};
     bool multilayer{true};
   };
 
@@ -1512,7 +1749,7 @@ BETSurfaceArea BETSurfaceArea::fromSamples(std::span<const SheetPatch> patches,
   const double beta = (thermalEnergy > 0.0) ? 1.0 / thermalEnergy : 0.0;
   double sheetArea = 0.0;
   double sheetCapacity = 0.0;
-  double sheetHenryRaw = 0.0;
+  LogSum sheetHenryRaw;
 
   for (const SheetPatch &patch : patches)
   {
@@ -1521,12 +1758,11 @@ BETSurfaceArea BETSurfaceArea::fromSamples(std::span<const SheetPatch> patches,
     site.capacity = patch.area / nitrogenCrossSection;
     site.multilayer = true;
     double energy = (patch.energy[0] + patch.energy[1] + patch.energy[2]) / 3.0;
-    double exponent = std::min((-energy - heatOfLiquefaction) * beta, 700.0);
-    site.rawC = (beta > 0.0) ? std::exp(exponent) : 1.0;
+    site.logRawC = (-energy - heatOfLiquefaction) * beta;
     sites.push_back(site);
     sheetArea += patch.area;
     sheetCapacity += site.capacity;
-    sheetHenryRaw += site.capacity * site.rawC;
+    sheetHenryRaw.add(site.capacity, site.logRawC);
   }
 
   bool geometricPacking = false;
@@ -1535,7 +1771,7 @@ BETSurfaceArea BETSurfaceArea::fromSamples(std::span<const SheetPatch> patches,
     if (voxel.area > 0.0 || voxel.length > 0.0) geometricPacking = true;
   }
 
-  double filamentHenryRaw = 0.0;
+  LogSum filamentHenryRaw;
   bool filamentIsPlanar = false;
   for (const FilamentVoxel &voxel : filament)
   {
@@ -1562,10 +1798,8 @@ BETSurfaceArea BETSurfaceArea::fromSamples(std::span<const SheetPatch> patches,
       result.filamentBlobCapacity += cap;
     }
     if (!(cap > 0.0)) continue;
-    double exponent = std::min((-voxel.energy - heatOfLiquefaction) * beta, 700.0);
-    double rawC = (beta > 0.0) ? std::exp(exponent) : 1.0;
     result.filamentCapacity += cap;
-    filamentHenryRaw += cap * rawC;
+    filamentHenryRaw.add(cap, (-voxel.energy - heatOfLiquefaction) * beta);
   }
 
   // The sheet and the filament read one pore two ways, so the filament keeps only the share of it the
@@ -1578,7 +1812,6 @@ BETSurfaceArea BETSurfaceArea::fromSamples(std::span<const SheetPatch> patches,
   result.filamentFileCapacity *= unsheeted;
   result.filamentMidplaneCapacity *= unsheeted;
   result.filamentBlobCapacity *= unsheeted;
-  filamentHenryRaw *= unsheeted;
 
   if (result.filamentCapacity > 0.0)
   {
@@ -1590,22 +1823,22 @@ BETSurfaceArea BETSurfaceArea::fromSamples(std::span<const SheetPatch> patches,
     Site site;
     site.capacity = result.filamentCapacity;
     site.multilayer = filamentIsPlanar && sheetArea > 0.0;
-    site.rawC = (sheetCapacity > 0.0) ? sheetHenryRaw / sheetCapacity
-                                      : filamentHenryRaw / result.filamentCapacity;
+    site.logRawC = sheetCapacity > 0.0 ? *sheetHenryRaw.value - std::log(sheetCapacity)
+                                       : *filamentHenryRaw.value + std::log(unsheeted) - std::log(site.capacity);
     sites.push_back(site);
   }
 
-  double henryRaw = 0.0;
-  for (const Site &site : sites) henryRaw += site.capacity * site.rawC;
-  double f = (henryRaw > 0.0 && henryMoleculesPerCell > 0.0) ? henryMoleculesPerCell / henryRaw : 1.0;
-  result.henryAnchor = f;
+  LogSum henryRaw;
+  for (const Site &site : sites) henryRaw.add(site.capacity, site.logRawC);
+  const double logF = henryRaw.anchor(henryMoleculesPerCell);
+  result.henryAnchor = std::exp(std::min(logF, 700.0));
 
   auto nOfX = [&](double x)
   {
     double n = 0.0;
     for (const Site &site : sites)
     {
-      double C = f * site.rawC;
+      const double C = std::exp(std::min(700.0, logF + site.logRawC));
       n += site.capacity * (site.multilayer ? betOccupancy(x, C, multilayerRoom) : langmuirOccupancy(x, C));
     }
     return n;

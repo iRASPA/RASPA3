@@ -34,7 +34,7 @@ double blockingSphereDistance(double3 fractional, const UnitCell &unitCell, std:
 
 
 void applyBlockingSpheresToEnergy(std::span<float> energy, uint3 gridSize, const UnitCell &unitCell,
-                                  std::span<const BlockingSphere> spheres, double energyPerAngstrom, double ceiling)
+                                  std::span<const BlockingSphere> spheres, double energyPerAngstrom, double ceiling, double isoValue)
 {
   if (spheres.empty() || energy.empty()) return;
   if (gridSize.x == 0 || gridSize.y == 0 || gridSize.z == 0) return;
@@ -62,11 +62,15 @@ void applyBlockingSpheresToEnergy(std::span<float> energy, uint3 gridSize, const
                        if (pocket < 0.0)
                        {
                          const std::size_t voxel = (iz * gridSize.y + iy) * gridSize.x + ix;
-                         // No lower than what the framework makes of the point: a sphere reaches into the walls
-                         // round its pocket, and the foot of the ramp, nought at the sphere's surface, written
-                         // over the energy of an atom's core there left a rim of void inside the wall.
-                         energy[voxel] = std::max(
-                             energy[voxel], static_cast<float>(std::min(-pocket * energyPerAngstrom, ceiling)));
+                         // The first float on the solid side avoids counting a shallow point
+                         // as void when the ramp rounds back to the requested isovalue.
+                         const float solid = std::nextafter(static_cast<float>(isoValue),
+                                                            std::numeric_limits<float>::max());
+                         // A blocked voxel must never contribute attractive binding energy.
+                         const double ramp = std::max(isoValue, 0.0) - pocket * energyPerAngstrom;
+                         const double value = energyPerAngstrom > 0.0 ? ramp : ceiling;
+                         energy[voxel] = std::min(static_cast<float>(ceiling),
+                                                  std::max({energy[voxel], solid, static_cast<float>(value)}));
                        }
                      }
                    }
@@ -87,14 +91,14 @@ std::vector<BlockingSphere> analysisBlockingSpheres(const PairInteractions &inte
 
 
 EnergyBackend withBlockedPockets(EnergyBackend backend, std::span<const BlockingSphere> spheres,
-                                 double energyPerAngstrom, double ceiling)
+                                 double energyPerAngstrom, double ceiling, double isoValue)
 {
   if (spheres.empty()) return backend;
 
   std::vector<BlockingSphere> held(spheres.begin(), spheres.end());
 
   // what is blocked, for the key of the held molecular field (exact values: another set of spheres is another field)
-  backend.blocking += std::format("ramp {} ceiling {}:", energyPerAngstrom, ceiling);
+  backend.blocking += std::format("ramp {} ceiling {} level {}:", energyPerAngstrom, ceiling, isoValue);
   for (const BlockingSphere& sphere : held)
   {
     backend.blocking += std::format(" {} {} {} {}", sphere.centerFractional.x, sphere.centerFractional.y,
@@ -104,12 +108,12 @@ EnergyBackend withBlockedPockets(EnergyBackend backend, std::span<const Blocking
 
   std::function<ProbeEnergyGrid(const PairInteractions &, const Crystal &, std::string, uint3)> originalProbe =
       backend.probeEnergyGrid;
-  backend.probeEnergyGrid = [originalProbe, held, energyPerAngstrom, ceiling](
+  backend.probeEnergyGrid = [originalProbe, held, energyPerAngstrom, ceiling, isoValue](
                                 const PairInteractions &interactions, const Crystal &framework, std::string probe,
                                 uint3 gridSize)
   {
     ProbeEnergyGrid grid = originalProbe(interactions, framework, probe, gridSize);
-    applyBlockingSpheresToEnergy(grid.energy, grid.gridSize, grid.unitCell, held, energyPerAngstrom, ceiling);
+    applyBlockingSpheresToEnergy(grid.energy, grid.gridSize, grid.unitCell, held, energyPerAngstrom, ceiling, isoValue);
     return grid;
   };
 
@@ -117,14 +121,14 @@ EnergyBackend withBlockedPockets(EnergyBackend backend, std::span<const Blocking
                                     double, const ElectrostaticPotentialGrid *)>
       originalMolecular = backend.molecularEnergyGrid;
   backend.molecularEnergyGrid =
-      [originalMolecular, held, energyPerAngstrom, ceiling](
+      [originalMolecular, held, energyPerAngstrom, ceiling, isoValue](
           const PairInteractions &interactions, const Crystal &framework, const LinearProbe &probe, uint3 gridSize,
           std::size_t numberOfOrientations, double temperature, const ElectrostaticPotentialGrid *potential)
   {
     MolecularEnergyGrid grid =
         originalMolecular(interactions, framework, probe, gridSize, numberOfOrientations, temperature, potential);
-    applyBlockingSpheresToEnergy(grid.freeEnergy, grid.gridSize, grid.unitCell, held, energyPerAngstrom, ceiling);
-    applyBlockingSpheresToEnergy(grid.minimumEnergy, grid.gridSize, grid.unitCell, held, energyPerAngstrom, ceiling);
+    applyBlockingSpheresToEnergy(grid.freeEnergy, grid.gridSize, grid.unitCell, held, energyPerAngstrom, ceiling, isoValue);
+    applyBlockingSpheresToEnergy(grid.minimumEnergy, grid.gridSize, grid.unitCell, held, energyPerAngstrom, ceiling, isoValue);
     return grid;
   };
 

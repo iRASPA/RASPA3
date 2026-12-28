@@ -6,7 +6,18 @@ import double3;
 import unit_cell;
 import randomnumbers;
 import pore_accessibility;
+import voronoi_network;
 import voronoi_blocking_spheres;
+import crystal;
+import pair_interactions;
+import apollonius_blocking_spheres;
+import apollonius_accessible_volume;
+import voronoi_accessible_volume;
+import sampled_structure;
+import sampling_backend;
+import mc_backend;
+import sampled_roadmap;
+import mc_blocking_pockets;
 
 // The sampled blocking spheres, and the allowances made for the sampling.
 //
@@ -80,8 +91,119 @@ std::vector<BlockingSphere> spheresOf(const Lattice& lattice, std::size_t sample
   return computeBlockingSpheres(accessibility, samples);
 }
 
+// What the spheres of a simulation do to the positions of the probe in 'cageInACell': the share of those in the cage of
+// which the whole ball of the probe is inside one sphere, and how far a sphere reaches into a ball in the channel.
+struct Blocked
+{
+  double shareOfCage{0.0};
+  double depthInChannel{-std::numeric_limits<double>::max()};
+};
+
+double largestRadius(const std::vector<BlockingSphere>& spheres)
+{
+  double radius = 0.0;
+  for (const BlockingSphere& sphere : spheres) radius = std::max(radius, sphere.radius);
+  return radius;
+}
+
+Blocked blockedBy(const Lattice& lattice, const std::vector<BlockingSphere>& spheres)
+{
+  RandomNumber random(3uz);
+  std::size_t inCage = 0, held = 0, inChannel = 0;
+  Blocked blocked;
+  for (std::size_t i = 0; i < 100000; ++i)
+  {
+    const double3 position(20.0 * random.uniform(), 20.0 * random.uniform(), 20.0 * random.uniform());
+    double clearance = std::numeric_limits<double>::max();
+    for (std::size_t atom = 0; atom < lattice.radii.size(); ++atom)
+    {
+      const double3 delta = lattice.box.applyPeriodicBoundaryConditions(
+          position - lattice.box.cell * lattice.fractionalPositions[atom]);
+      clearance = std::min(clearance, delta.length() - lattice.radii[atom]);
+    }
+    if (clearance < probe) continue;
+
+    double depth = -std::numeric_limits<double>::max();
+    for (const BlockingSphere& sphere : spheres)
+    {
+      const double3 delta =
+          lattice.box.applyPeriodicBoundaryConditions(position - lattice.box.cell * sphere.centerFractional);
+      depth = std::max(depth, sphere.radius - delta.length());
+    }
+    if ((position - cageCentre).length() < 6.0)
+    {
+      ++inCage;
+      if (depth >= probe - 1.0e-9) ++held;
+    }
+    else
+    {
+      ++inChannel;
+      blocked.depthInChannel = std::max(blocked.depthInChannel, depth + probe);
+    }
+  }
+  EXPECT_GT(inCage, 500uz);
+  EXPECT_GT(inChannel, 500uz);
+  blocked.shareOfCage = static_cast<double>(held) / static_cast<double>(std::max(inCage, 1uz));
+  return blocked;
+}
+
 }  // namespace
 
+// A simulation tests the centres of atoms, which can be smaller than the probe the pocket was found with: its spheres
+// hold the whole ball of the probe at every position in the cage, and touch no such ball in the channel. (A sphere
+// that holds the positions of the probe's centre only is short by the probe's radius.)
+TEST(blocking_spheres, a_simulation_blocks_the_whole_cavity_and_nothing_of_the_channel)
+{
+  const Lattice lattice = cageInACell(std::nullopt);
+  VoronoiBlockingSpheres measured;
+  measured.compute(lattice.box, lattice.fractionalPositions, lattice.radii, probe);
+  ASSERT_TRUE(measured.measured) << measured.fallbackReason;
+  ASSERT_EQ(measured.cavities.size(), 1uz);
+  EXPECT_NEAR(measured.cavities[0].radius, measured.spheres[0].radius + probe, 1.0e-9);
+
+  EXPECT_LT(blockedBy(lattice, measured.spheres).shareOfCage, 0.9);
+  EXPECT_DOUBLE_EQ(blockedBy(lattice, measured.cavities).shareOfCage, 1.0);
+  EXPECT_LE(blockedBy(lattice, measured.cavities).depthInChannel, 1.0e-9);
+
+  const PoreAccessibility accessibility =
+      PoreAccessibility::create(lattice.box, lattice.fractionalPositions, lattice.radii, probe);
+  const std::size_t samples = 100000;
+  const std::vector<BlockingSphere> centres = computeBlockingSpheres(accessibility, samples);
+  const std::vector<BlockingSphere> sampled = cavityBlockingSpheres(accessibility, samples, probe, centres);
+  // (the allowance for the distance between the samples can cover the cage without the probe's radius)
+  EXPECT_NEAR(largestRadius(sampled), largestRadius(centres) + probe, 0.2 * probe);
+  EXPECT_GT(blockedBy(lattice, sampled).shareOfCage, 0.99);
+  EXPECT_LE(blockedBy(lattice, sampled).depthInChannel, 1.0e-9);
+}
+
+// The same for the pockets that are found by sampling the void.
+TEST(blocking_spheres, the_sampled_void_blocks_the_whole_cavity_and_nothing_of_the_channel)
+{
+  const Lattice lattice = cageInACell(std::nullopt);
+  SampledStructure structure;
+  structure.name = "blocking_spheres_sampled_void_test";
+  structure.unitCell = lattice.box;
+  structure.probeRadius = probe;
+  for (std::size_t i = 0; i < lattice.radii.size(); ++i)
+  {
+    structure.positions.push_back(lattice.box.cell * lattice.fractionalPositions[i]);
+    structure.radii.push_back(lattice.radii[i] + probe);
+  }
+
+  MC_BlockingPockets pockets;
+  pockets.run(structure, SampledRoadmap::build(structure, samplingBackendCPU(), 160000, 50));
+  for (const char* extension : {".block", ".mc.block.cpu.txt"}) std::filesystem::remove(structure.name + extension);
+
+  ASSERT_FALSE(pockets.spheres.empty());
+  // The probe's radius comes on top of the allowance for the distance between the samples, which would hide that it is
+  // missing. (The farthest sample falls a little short of the end of the pocket.)
+  VoronoiBlockingSpheres measured;
+  measured.compute(lattice.box, lattice.fractionalPositions, lattice.radii, probe);
+  ASSERT_EQ(measured.spheres.size(), 1uz);
+  EXPECT_GT(largestRadius(pockets.spheres), measured.spheres[0].radius + pockets.resolution + 0.3 * probe);
+  EXPECT_GT(blockedBy(lattice, pockets.spheres).shareOfCage, 0.98);
+  EXPECT_LE(blockedBy(lattice, pockets.spheres).depthInChannel, 1.0e-9);
+}
 
 TEST(blocking_spheres, the_channel_margin_is_the_spacing_of_the_samples_and_not_of_the_accessible_ones)
 {
@@ -110,6 +232,76 @@ TEST(blocking_spheres, the_channel_margin_is_the_spacing_of_the_samples_and_not_
   EXPECT_LT(open.front().radius, 6.0 + atomRadius + probe);
 }
 
+// A channel too thin for the samples to find. The sampled limit of a sphere is the nearest accessible sample, and with
+// none there was no limit: the sphere of a pocket went on to the pocket's far end and the spacing of the samples past
+// it, across whatever channel lay within that. The diagram has the channel however thin it is, as it has the pockets.
+
+namespace
+{
+
+// A packing of spheres on a grid of 2 Å, solid to the probe, with two things cut from it. A gallery, a block of two
+// columns by two left out over seven layers and shut at both ends, which is a pocket 13 Å long and little over 1 Å
+// wide to the probe's centre. And, with one column of the packing between them, a single column left out the whole
+// height of the cell: a tunnel that leaves the centre of this probe 0.05 Å at its narrowest and 0.3 Å at its widest,
+// two parts in ten thousand of the cell.
+constexpr double thinProbe = 0.15;
+
+Lattice galleryBesideAHairlineTunnel()
+{
+  Lattice lattice;
+  for (int i = 0; i < 10; ++i)
+    for (int j = 0; j < 10; ++j)
+      for (int k = 0; k < 10; ++k)
+      {
+        const bool inGallery = (i == 4 || i == 5) && (j == 4 || j == 5) && k >= 2 && k <= 8;
+        const bool inTunnel = i == 7 && j == 5;
+        if (inGallery || inTunnel) continue;
+        lattice.add(double3(2.0 * i, 2.0 * j, 2.0 * k), atomRadius);
+      }
+  return lattice;
+}
+
+}  // namespace
+
+TEST(blocking_spheres, no_sphere_reaches_a_channel_the_samples_did_not_find)
+{
+  const Lattice lattice = galleryBesideAHairlineTunnel();
+  const PoreAccessibility accessibility =
+      PoreAccessibility::create(lattice.box, lattice.fractionalPositions, lattice.radii, thinProbe);
+  ASSERT_EQ(accessibility.channels.numberOfChannels, 1uz);
+  ASSERT_GE(accessibility.channels.numberOfPockets, 1uz);
+
+  // from a few points, where no throw finds any channel, to enough to fill the gallery and still miss the tunnel
+  for (const std::size_t samples : {1uz, 16uz, 256uz, 2048uz})
+  {
+    const std::vector<BlockingSphere> spheres = computeBlockingSpheres(accessibility, samples);
+    ASSERT_FALSE(spheres.empty()) << samples << " samples";
+    for (const BlockingSphere& sphere : spheres)
+    {
+      const double3 centre = lattice.box.cell * sphere.centerFractional;
+      for (std::size_t node = 0; node < accessibility.network.nodes.size(); ++node)
+      {
+        if (accessibility.nodeAccessible[node] == 0) continue;
+        const VoronoiNode& vertex = accessibility.network.nodes[node];
+        const double separation = lattice.box.applyPeriodicBoundaryConditions(centre - vertex.position).length();
+        // the free ball at a vertex of the channel is room the probe's centre reaches
+        ASSERT_GE(separation - sphere.radius, vertex.radius - 1.0e-9)
+            << samples << " samples: a sphere of radius " << sphere.radius << " reaches into the tunnel";
+      }
+    }
+
+    // the gallery is still shut: its deepest point is in a sphere whatever the tunnel held the spheres to
+    const double3 middle(9.0, 9.0, 10.0);
+    EXPECT_TRUE(std::ranges::any_of(spheres,
+                                    [&](const BlockingSphere& sphere)
+                                    {
+                                      const double3 centre = lattice.box.cell * sphere.centerFractional;
+                                      return lattice.box.applyPeriodicBoundaryConditions(centre - middle).length() <
+                                             sphere.radius;
+                                    }))
+        << samples << " samples";
+  }
+}
 
 // The same spheres wanted among the bare atoms, where a pocket's cavity goes on a probe radius past the
 // outermost position of the probe's centre. A sampled position then stands for the ball of that radius about
@@ -265,6 +457,13 @@ TEST(blocking_spheres, among_the_bare_atoms_a_thin_wall_does_not_draw_a_sphere_a
     EXPECT_GT(cover.spheres.size(), 1uz) << samples << " samples";
     EXPECT_GE(cover.nearestCentres, cover.resolution) << samples << " samples";
     EXPECT_EQ(cover.roomyStandingOut, 0uz) << samples << " samples";
+    // None of them reaches through a gap in the wall: what a position of the probe in the channel needs is the ball of
+    // the probe about it. With the room among the bare atoms for their least radius they came to 0.85 of it. (Where
+    // the channel is comes from the samples, and the coarser ones are too far apart to hold a sphere to this.)
+    if (samples > 100000uz)
+    {
+      EXPECT_GE(cover.nearestToAChannelPosition, wideProbe);
+    }
   }
 }
 
@@ -317,4 +516,88 @@ TEST(blocking_spheres, a_pocket_longer_than_its_distance_to_the_channel_is_not_b
   for (const double3& centre : centres) EXPECT_TRUE(blocked(centre)) << centre.x;
   EXPECT_FALSE(blocked(double3(2.0, 2.0, 2.0)));
   EXPECT_FALSE(blocked(double3(12.0, 12.0, 20.0)));
+}
+
+
+// An object used a second time reports the second run alone: what a run that samples does not set was left from a run
+// that measured, the flag that says so and the pockets it measured included.
+TEST(blocking_spheres, a_second_run_does_not_keep_the_pockets_of_the_first)
+{
+  PairInteractions interactions;
+  interactions.numberOfTypes = 2;
+  interactions.names = {"probe", "O"};
+  interactions.charges = {0.0, 0.0};
+  interactions.parameters = {PairParameters{1.0, 1.0, 0.0}, PairParameters{2.3, 1.0, 0.0},
+                             PairParameters{2.3, 1.0, 0.0}, PairParameters{3.6, 1.0, 0.0}};
+  const auto crystalOf = [](const std::vector<double3>& positions, const UnitCell& cell)
+  {
+    Crystal crystal;
+    crystal.name = "blocking_spheres_second_run";
+    crystal.unitCell = cell;
+    crystal.mass = 100.0;
+    for (const double3& position : positions)
+    {
+      crystal.atoms.push_back(CrystalAtom{position, 0.0, 1});
+      crystal.fractionalPositions.push_back(double3::fract(crystal.unitCell.inverseCell * position));
+    }
+    return crystal;
+  };
+  const Crystal sealed = crystalOf(fibonacciShell(double3(6.0, 6.0, 6.0), 3.0, 32), UnitCell(12.0, 12.0, 12.0));
+  // four such cavities in a row, open to each other: a pocket longer than its distance to the channel beside it, which
+  // one sphere cannot block, so that the spheres are found by sampling
+  std::vector<double3> row;
+  const std::vector<double3> centres{double3(6.0, 6.0, 6.0), double3(10.0, 6.0, 6.0), double3(14.0, 6.0, 6.0),
+                                     double3(18.0, 6.0, 6.0)};
+  for (const double3& centre : centres)
+  {
+    for (const double3& position : fibonacciShell(centre, 3.0, 32))
+    {
+      if (std::ranges::none_of(centres, [&](const double3& other)
+                               { return (position - other).length() < 3.0 - 1.0e-9; }))
+        row.push_back(position);
+    }
+  }
+  const Crystal chain = crystalOf(row, UnitCell(24.0, 12.0, 12.0));
+
+  // (as a first run that measured leaves the object)
+  ApolloniusBlockingSpheres spheres;
+  spheres.measured = true;
+  spheres.pockets.emplace_back();
+  spheres.run(interactions, chain, "probe", 20000uz);
+  EXPECT_FALSE(spheres.fallbackReason.empty());
+  EXPECT_FALSE(spheres.measured);
+  EXPECT_TRUE(spheres.pockets.empty());
+
+  const auto measuredThenSampled = [&]<typename Volume>(Volume volume)
+  {
+    volume.splitMeasured = true;
+    volume.pockets.emplace_back();
+    volume.run(interactions, sealed, "probe", Volume::Method::Sampled, 20000uz);
+    EXPECT_FALSE(volume.splitMeasured);
+    EXPECT_TRUE(volume.pockets.empty());
+    EXPECT_GT(volume.inaccessibleVolume, 0.0);
+  };
+  measuredThenSampled(ApolloniusAccessibleVolume{});
+  measuredThenSampled(VoronoiAccessibleVolume{});
+
+  for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator("."))
+  {
+    if (entry.path().filename().string().starts_with(sealed.name)) std::filesystem::remove(entry.path());
+  }
+}
+
+
+// One radius to an atom. Fewer radii than atoms left the atoms in the bins and the radii short of them, and every
+// query read past their end; no radii at all are atoms of no radius, inflated by the probe like any others.
+TEST(blocking_spheres, the_radii_of_an_accessibility_are_one_to_an_atom)
+{
+  const Lattice lattice = cageInACell(std::nullopt);
+  std::vector<double> short_ = lattice.radii;
+  short_.pop_back();
+  EXPECT_THROW(PoreAccessibility::create(lattice.box, lattice.fractionalPositions, short_, probe),
+               std::invalid_argument);
+
+  const PoreAccessibility points = PoreAccessibility::create(lattice.box, lattice.fractionalPositions, {}, probe);
+  ASSERT_EQ(points.atomRadii.size(), lattice.fractionalPositions.size());
+  for (const double radius : points.atomRadii) EXPECT_DOUBLE_EQ(radius, probe);
 }

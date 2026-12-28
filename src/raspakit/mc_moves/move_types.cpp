@@ -113,22 +113,25 @@ std::array<std::string, std::to_underlying(Move::Timing::Count)> Move::timingNam
   "Energy",
   "Fugacity",
   "Integration",
-  "MBX"
+  "MBX",
+  "Insertion-Polarization",
+  "Deletion-Polarization",
+  "Lambda-Polarization"
 };
 
 std::array<std::vector<Move::Timing>, std::to_underlying(Move::Types::Count)> Move::timingKeys = {
     // Translation
     std::vector<Move::Timing>{Move::Timing::ExternalFieldMolecule, Move::Timing::FrameworkMolecule,
-                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald, Move::Timing::MBX},
+                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald, Move::Timing::Polarization, Move::Timing::MBX},
     // RandomTranslation
     std::vector<Move::Timing>{Move::Timing::ExternalFieldMolecule, Move::Timing::FrameworkMolecule,
-                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald},
+                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald, Move::Timing::Polarization},
     // Rotation
     std::vector<Move::Timing>{Move::Timing::ExternalFieldMolecule, Move::Timing::FrameworkMolecule,
-                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald, Move::Timing::MBX},
+                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald, Move::Timing::Polarization, Move::Timing::MBX},
     // RandomRotation
     std::vector<Move::Timing>{Move::Timing::ExternalFieldMolecule, Move::Timing::FrameworkMolecule,
-                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald},
+                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald, Move::Timing::Polarization},
     // TranslationSmartMC
     std::vector<Move::Timing>{Move::Timing::Integration},
     // TranslationSmartMCAll
@@ -144,26 +147,27 @@ std::array<std::vector<Move::Timing>, std::to_underlying(Move::Types::Count)> Mo
     // AnisotropicVolumeChange
     std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Tail, Move::Timing::Ewald},
     // ReinsertionCBMC
-    std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Ewald, Move::Timing::MBX},
+    std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Ewald, Move::Timing::Polarization, Move::Timing::MBX},
     // PartialReinsertionCBMC
-    std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Ewald, Move::Timing::MBX},
+    std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Ewald, Move::Timing::Polarization, Move::Timing::MBX},
     // IdentityChangeCBMC
-    std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Tail, Move::Timing::Ewald},
+    std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Tail, Move::Timing::Ewald, Move::Timing::Polarization},
     // IdentitySwitchCBMC
-    std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Ewald},
+    std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Ewald, Move::Timing::Polarization},
     // Swap
     std::vector<Move::Timing>{Move::Timing::InsertionTotal, Move::Timing::DeletionTotal, Move::Timing::NonEwald,
-                              Move::Timing::Tail, Move::Timing::Ewald, Move::Timing::MBX},
+                              Move::Timing::Tail, Move::Timing::Ewald, Move::Timing::Polarization, Move::Timing::MBX},
     // SwapCBMC
     std::vector<Move::Timing>{Move::Timing::InsertionTotal, Move::Timing::DeletionTotal, Move::Timing::NonEwald,
-                              Move::Timing::Tail, Move::Timing::Ewald, Move::Timing::MBX},
+                              Move::Timing::Tail, Move::Timing::Ewald, Move::Timing::Polarization, Move::Timing::MBX},
     // SwapCFCMC
     std::vector<Move::Timing>{
         Move::Timing::InsertionExternalField, Move::Timing::InsertionFramework, Move::Timing::InsertionMolecule,
         Move::Timing::InsertionEwald, Move::Timing::InsertionTail, Move::Timing::DeletionExternalField,
         Move::Timing::DeletionFramework, Move::Timing::DeletionMolecule, Move::Timing::DeletionEwald,
         Move::Timing::DeletionTail, Move::Timing::LambdaExternalField, Move::Timing::LambdaFramework,
-        Move::Timing::LambdaMolecule, Move::Timing::LambdaEwald, Move::Timing::LambdaTail},
+        Move::Timing::LambdaMolecule, Move::Timing::LambdaEwald, Move::Timing::LambdaTail,
+        Move::Timing::InsertionPolarization, Move::Timing::DeletionPolarization, Move::Timing::LambdaPolarization},
     // SwapCBCFCMC
     std::vector<Move::Timing>{
         Move::Timing::InsertionExternalField, Move::Timing::InsertionFramework, Move::Timing::InsertionMolecule,
@@ -171,11 +175,12 @@ std::array<std::vector<Move::Timing>, std::to_underlying(Move::Types::Count)> Mo
         Move::Timing::DeletionExternalField, Move::Timing::DeletionFramework, Move::Timing::DeletionMolecule,
         Move::Timing::DeletionNonEwald, Move::Timing::DeletionEwald, Move::Timing::DeletionTail,
         Move::Timing::LambdaExternalField, Move::Timing::LambdaFramework, Move::Timing::LambdaMolecule,
-        Move::Timing::LambdaNonEwald, Move::Timing::LambdaEwald, Move::Timing::LambdaTail},
+        Move::Timing::LambdaNonEwald, Move::Timing::LambdaEwald, Move::Timing::LambdaTail,
+        Move::Timing::InsertionPolarization, Move::Timing::DeletionPolarization, Move::Timing::LambdaPolarization},
     // GibbsVolume
     std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Tail, Move::Timing::Ewald},
     // GibbsSwapCBMC
-    std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Tail, Move::Timing::Ewald},
+    std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Tail, Move::Timing::Ewald, Move::Timing::Polarization},
     // GibbsConventionalCFCMC
     std::vector<Move::Timing>{},
     // GibbsConventionalCBCFCMC
@@ -193,9 +198,9 @@ std::array<std::vector<Move::Timing>, std::to_underlying(Move::Types::Count)> Mo
                               Move::Timing::LambdaShuffleNonEwald, Move::Timing::LambdaShuffleEwald,
                               Move::Timing::LambdaShuffleTail},
     // GibbsIdentityChangeCBMC
-    std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Tail, Move::Timing::Ewald},
+    std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Tail, Move::Timing::Ewald, Move::Timing::Polarization},
     // Widom
-    std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Tail, Move::Timing::Ewald, Move::Timing::MBX},
+    std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Tail, Move::Timing::Ewald, Move::Timing::Polarization, Move::Timing::MBX},
     // WidomCFCMC
     std::vector<Move::Timing>{Move::Timing::ExternalField, Move::Timing::Molecule, Move::Timing::Framework,
                               Move::Timing::Ewald, Move::Timing::Tail},
@@ -253,27 +258,27 @@ std::array<std::vector<Move::Timing>, std::to_underlying(Move::Types::Count)> Mo
                               Move::Timing::MoleculeMolecule, Move::Timing::Ewald},
     // Pivot
     std::vector<Move::Timing>{Move::Timing::ExternalFieldMolecule, Move::Timing::FrameworkMolecule,
-                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald},
+                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald, Move::Timing::Polarization},
     // Crankshaft
     std::vector<Move::Timing>{Move::Timing::ExternalFieldMolecule, Move::Timing::FrameworkMolecule,
-                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald},
+                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald, Move::Timing::Polarization},
     // Reptation
-    std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Ewald},
+    std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Ewald, Move::Timing::Polarization},
     // ConcertedRotation
     std::vector<Move::Timing>{Move::Timing::ExternalFieldMolecule, Move::Timing::FrameworkMolecule,
-                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald},
+                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald, Move::Timing::Polarization},
     // BeadDisplacement
     std::vector<Move::Timing>{Move::Timing::ExternalFieldMolecule, Move::Timing::FrameworkMolecule,
-                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald},
+                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald, Move::Timing::Polarization},
     // BeadFlip
     std::vector<Move::Timing>{Move::Timing::ExternalFieldMolecule, Move::Timing::FrameworkMolecule,
-                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald},
+                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald, Move::Timing::Polarization},
     // DoubleBridging
     std::vector<Move::Timing>{Move::Timing::ExternalFieldMolecule, Move::Timing::FrameworkMolecule,
-                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald},
+                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald, Move::Timing::Polarization},
     // IntramolecularDoubleRebridging
     std::vector<Move::Timing>{Move::Timing::ExternalFieldMolecule, Move::Timing::FrameworkMolecule,
-                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald},
+                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald, Move::Timing::Polarization},
     // CrossLinkSwap
     std::vector<Move::Timing>{Move::Timing::MoleculeMolecule},
     // CrossLinkFormationScission
@@ -282,7 +287,7 @@ std::array<std::vector<Move::Timing>, std::to_underlying(Move::Types::Count)> Mo
     std::vector<Move::Timing>{Move::Timing::MoleculeMolecule},
     // PivotCBMC
     std::vector<Move::Timing>{Move::Timing::ExternalFieldMolecule, Move::Timing::FrameworkMolecule,
-                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald},
+                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald, Move::Timing::Polarization},
     // SwapMultiTrialCBMC
     std::vector<Move::Timing>{Move::Timing::InsertionTotal, Move::Timing::DeletionTotal, Move::Timing::NonEwald,
                               Move::Timing::Ewald},

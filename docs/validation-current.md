@@ -1,4 +1,5 @@
 # Validation record for the 26 October 2026 revision
+\page mbx_validation_record Validation record for the 26 October 2026 revision
 
 The R153 tests used the patch subsequently committed as `281772cbd61c805f1a1b713b5dd290187bd0cff9` on base `df7a90656e8e2a8ad276ca8310b161ec61f506af`. The [source binding](validation/r155/SOURCE_BINDING.json) identifies the six files. These counts apply to that revision.
 

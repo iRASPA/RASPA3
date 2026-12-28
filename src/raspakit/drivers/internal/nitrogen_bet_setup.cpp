@@ -5,6 +5,8 @@ module nitrogen_bet_setup;
 import std;
 
 import system;
+import component;
+import system_preparation;
 import framework;
 import int3;
 import isotherm_bet;
@@ -17,17 +19,36 @@ NitrogenBETAutoSetupResult applyNitrogenBETAutoSetup(System& templateSystem, dou
 {
   NitrogenBETAutoSetupResult result;
 
+  if (!planPressures && !scoutFillingCeiling) return result;
+  if (templateSystem.components.empty()) throw std::invalid_argument("The BET scout requires an adsorbate");
+  System scoutSystem = templateSystem;
+  pinSystemTemperature(scoutSystem, temperature);
+  // Both drivers pin the scout to the first temperature of their ladder.
+  auto& probe = scoutSystem.components[scoutSystem.tmmcComponent()];
+  if (!probe.idealGasRosenbluthWeightLadder.empty())
+  {
+    const double weight = probe.idealGasRosenbluthWeightLadder.front();
+    if (!(weight > 0.0)) throw std::invalid_argument("The BET scout ideal-gas weight must be positive");
+    probe.idealGasRosenbluthWeight = weight;
+    probe.idealGasRosenbluthWeightEstimate.reset();
+  }
+  Preparation::prepareStatePoint(scoutSystem);
+  // The Henry scout grows a Widom trial even if production uses only ordinary swaps.
+  if (planPressures && !probe.rigid && probe.atoms.size() > 1 && !probe.idealGasRosenbluthWeight)
+  {
+    const auto reference = Preparation::idealGasRosenbluthWeight(scoutSystem, scoutSystem.tmmcComponent());
+    probe.idealGasRosenbluthWeight = std::exp(reference.logRosenbluthWeight);
+    probe.idealGasRosenbluthWeightEstimate = Component::IdealGasRosenbluthWeightEstimate{
+        .temperature = reference.temperature, .logRosenbluthWeight = reference.logRosenbluthWeight,
+        .relativeError = reference.relativeError, .numberOfGrows = reference.numberOfGrows, .converged = reference.converged};
+  }
   if (planPressures)
   {
-    result.pressurePlan = planNitrogenBETPressures(templateSystem, temperature, numberOfThreads);
+    result.pressurePlan = planNitrogenBETPressures(scoutSystem, temperature, numberOfThreads);
   }
 
   if (scoutFillingCeiling)
   {
-    // the P0 occupancy scout runs at the temperature the ladder is placed for (the template may carry a
-    // different ExternalTemperature than the front of the temperature ladder)
-    System scoutSystem = templateSystem;
-    pinSystemTemperature(scoutSystem, temperature);
     result.fillingCeiling = scoutNitrogenBETFillingCeiling(std::move(scoutSystem), scoutMaximumCycles, useTMMCTail,
                                                          vaporRoot, optimizeLambda);
     templateSystem.tmmc.maxMacrostate =

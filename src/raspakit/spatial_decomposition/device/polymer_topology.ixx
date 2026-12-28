@@ -51,6 +51,9 @@ export struct PolymerOverlayTopology
   /// The atoms of the term are of one molecule: its geometry is the stored geometry of the molecule (the relative
   /// positions the bonded kernels evaluate the monomer terms at), not the minimum image (see polymer_link.cpp).
   static constexpr std::uint32_t sameMolecule = 8u;
+  /// The counted treatment of a pair correction is the exclusion of the molecule itself, at its stored geometry
+  /// (PolymerLinkTable::PairCorrection::countedFromMoleculeExclusions); without it the minimum image.
+  static constexpr std::uint32_t countedAtStoredGeometry = 16u;
   /// The step of the ramp that is always fully on (the retype corrections).
   static constexpr std::uint64_t alwaysOn = std::numeric_limits<std::uint64_t>::max();
 
@@ -66,6 +69,6 @@ export struct PolymerOverlayTopology
   std::vector<std::uint32_t> refStart{};    ///< CSR offsets of the gradient slots per participating atom
   std::vector<std::uint32_t> refLinkEnd{};  ///< per participating atom: end of its inter-molecular slots
   std::vector<std::uint32_t> refs{};        ///< gradient slots (4 * term + role)
-  std::vector<std::uint64_t> rampSteps{};   ///< per ramp: the step the ramp started at
+  std::vector<std::pair<std::uint64_t, std::optional<std::uint64_t>>> rampSteps{};  ///< Start and optional end.
   std::size_t numberOfRetypeCorrections{0};
 };

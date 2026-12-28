@@ -16,6 +16,8 @@ import torsion_potential;
 import van_der_waals_potential;
 import coulomb_potential;
 import units;
+import interactions_ewald;
+import bond_dipole_definition;
 import intra_molecular_potentials;
 import intra_molecular_exclusions;
 
@@ -76,8 +78,17 @@ bool BondedTopology::supports(const System& system, std::string& reason)
   return true;
 }
 
-void BondedTopology::build(const System& system)
+std::pair<double, double> BondedTopology::Sources::corrections(double alpha, double conversion, bool charge,
+                                                               bool dipoles) const
 {
+  const double factor = charge ? Interactions::ewaldChargeSelfPrefactor(alpha, conversion) : 0.0;
+  const double self = dipoles ? Interactions::BondDipoles::selfEnergy(alpha, moments) : 0.0;
+  return {self - factor * charges, -2.0 * factor * excludedProducts};
+}
+
+void BondedTopology::build(const System& system, std::optional<std::size_t> fixedSites)
+{
+  const bool mobile = fixedSites.has_value();
   terms.clear();
   gradientOffset.clear();
   atomGradientStart.clear();
@@ -174,8 +185,11 @@ void BondedTopology::build(const System& system)
           shift = 4.0 * parameters.parameters.x * sigma6 *
                   (sigma6 * invRc3 * invRc3 * invRs3 * invRs3 - invRc3 * invRs3);
         }
-        const double values[3] = {pair.scalingVDW * 4.0 * parameters.parameters.x,
-                                  parameters.parameters.y * parameters.parameters.y, pair.scalingVDW * shift};
+        const double rc = mobile && c + 1 == system.components.size() ? forceField.cutOffFrameworkVDW
+                                                                      : forceField.cutOffMoleculeVDW;
+        const double values[5] = {pair.scalingVDW * 4.0 * parameters.parameters.x,
+                                  parameters.parameters.y * parameters.parameters.y, pair.scalingVDW * shift, rc * rc,
+                                  parameters.parameters2.y};
         addTerm(4, 0, identifiers, values);
       }
       // The Coulomb term reads the charges of the atoms (the relative positions carry them), so it follows a
@@ -186,9 +200,12 @@ void BondedTopology::build(const System& system)
       // reactive component evaluates to zero until a retyping charges it).
       const bool charged = component.atoms[pair.atomA].charge != 0.0 && component.atoms[pair.atomB].charge != 0.0;
       const bool mayBeRetyped = !component.reactiveGroups.empty();
-      if (forceField.useCharge && (charged || mayBeRetyped))
+      if (forceField.useCharge && (charged || mayBeRetyped) &&
+          !(mobile && c + 1 == system.components.size() && pair.scalingCoulomb == 0.0))
       {
-        const double values[1] = {pair.scalingCoulomb};
+        // The framework also lists a scaled 1-4 pair in its Ewald exclusions.
+        const bool scaledHost = mobile && c + 1 == system.components.size() && pair.scalingCoulomb != 1.0;
+        const double values[2] = {pair.scalingCoulomb, scaledHost ? 1.0 : 0.0};
         addTerm(5, 0, identifiers, values);
       }
     }
@@ -219,6 +236,7 @@ void BondedTopology::build(const System& system)
     info.termOffset = componentTermOffset[c];
     info.instanceBase = static_cast<std::uint32_t>(instances);
     info.gradientBase = static_cast<std::uint32_t>(numberOfGradients);
+    info.framework = mobile && m + 1 == system.moleculeData.size();
     molecules.push_back(info);
     instanceMolecule.insert(instanceMolecule.end(), componentTerms[c], static_cast<std::uint32_t>(m));
     moleculeOfAtom.insert(moleculeOfAtom.end(), molecule.numberOfAtoms, static_cast<std::uint32_t>(m));
@@ -233,20 +251,27 @@ void BondedTopology::build(const System& system)
 
   const std::span<const Atom> atoms = system.spanOfMoleculeAtoms();
   massOfAtom.reserve(atoms.size());
-  chargeSquaredSum = 0.0;
   for (const Atom& atom : atoms)
-  {
     massOfAtom.push_back(static_cast<float>(system.forceField.pseudoAtoms[atom.type].mass));
-    chargeSquaredSum += atom.charge * atom.charge;
-  }
-  exclusionChargeProductSum = 0.0;
+  total = {};
+  sources.assign(system.components.size() > 1 ? system.components.size() : 0, {});
   for (const Molecule& molecule : system.moleculeData)
   {
-    const std::span<const Atom> moleculeAtoms = atoms.subspan(molecule.atomIndex, molecule.numberOfAtoms);
-    for (const std::array<std::uint32_t, 2>& pair : system.components[molecule.componentId].intraMolecularPotentials.exclusions.pairs)
-    {
-      exclusionChargeProductSum += moleculeAtoms[pair[0]].charge * moleculeAtoms[pair[1]].charge;
-    }
+    const auto& component = system.components[molecule.componentId];
+    auto& sums = sources.empty() ? total : sources[molecule.componentId];
+    const auto local = atoms.subspan(molecule.atomIndex, molecule.numberOfAtoms);
+    const auto fixed = mobile && molecule.atomIndex == molecules.back().firstAtom ? *fixedSites : 0uz;
+    for (const auto& atom : local.subspan(fixed)) sums.charges += atom.charge * atom.charge;
+    for (const auto& d : component.bondDipoles)
+      if (std::max(d.A, d.B) >= fixed) sums.moments += d.magnitude * d.magnitude;
+    for (const auto& pair : component.intraMolecularPotentials.exclusions.pairs)
+      sums.excludedProducts += local[pair[0]].charge * local[pair[1]].charge;
+  }
+  for (const auto& sums : sources)
+  {
+    total.charges += sums.charges;
+    total.moments += sums.moments;
+    total.excludedProducts += sums.excludedProducts;
   }
 }
 

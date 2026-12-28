@@ -19,6 +19,12 @@ import interactions_ewald;
 import running_energy;
 import integrators_cputime;
 
+static const GroupState& checkedGroup(std::span<const GroupState> groups, std::size_t index)
+{
+  if (index >= groups.size()) throw std::invalid_argument("Insufficient rigid group state for kinetic energy");
+  return groups[index];
+}
+
 double Integrators::computeTranslationalKineticEnergy(std::span<const Molecule> moleculeData,
                                                       std::span<const Atom> moleculeAtomPositions,
                                                       std::span<const AtomDynamics> moleculeDynamics,
@@ -48,7 +54,7 @@ double Integrators::computeTranslationalKineticEnergy(std::span<const Molecule> 
       {
         if (group.isRigidBody())
         {
-          const GroupState& state = groupData[groupIndex + rigidRank];
+          const GroupState& state = checkedGroup(groupData, groupIndex + rigidRank);
           energy += 0.5 * group.mass * double3::dot(state.velocity, state.velocity);
           ++rigidRank;
         }
@@ -93,7 +99,7 @@ double Integrators::computeTranslationalKineticEnergy(std::span<const Molecule> 
       for (const FrameworkGroup& group : framework->groups)
       {
         if (!group.isRigidBody()) continue;
-        const GroupState& state = frameworkGroupData[rigidRank];
+        const GroupState& state = checkedGroup(frameworkGroupData, rigidRank);
         energy += 0.5 * group.mass * double3::dot(state.velocity, state.velocity);
         ++rigidRank;
       }
@@ -145,7 +151,7 @@ double Integrators::computeRotationalKineticEnergy(std::span<const Molecule> mol
         {
           if (group.isRigidBody())
           {
-            const GroupState& state = groupData[groupIndex + rigidRank];
+            const GroupState& state = checkedGroup(groupData, groupIndex + rigidRank);
             energy += rotationalEnergy(state.orientationMomentum, state.orientation, group.inertiaVector,
                                        group.inverseInertiaVector);
             ++rigidRank;
@@ -172,7 +178,7 @@ double Integrators::computeRotationalKineticEnergy(std::span<const Molecule> mol
     for (const FrameworkGroup& group : framework->groups)
     {
       if (!group.isRigidBody()) continue;
-      const GroupState& state = frameworkGroupData[rigidRank];
+      const GroupState& state = checkedGroup(frameworkGroupData, rigidRank);
       energy += rotationalEnergy(state.orientationMomentum, state.orientation, group.inertiaVector,
                                  group.inverseInertiaVector);
       ++rigidRank;

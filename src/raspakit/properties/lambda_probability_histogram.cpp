@@ -108,7 +108,7 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
   for (std::size_t i = 0; i < numberOfSamplePoints; ++i)
   {
     std::print(stream, "{}{:2d}-{:4f} (lambda) P: {: .5e} +/- {:.5e} bias: {: .5e} [-]\n", "    ", i,
-               static_cast<double>(i) * delta, normalize * histogram_avg.first[i], normalize * histogram_avg.second[i],
+               coordinate(i), normalize * histogram_avg.first[i], normalize * histogram_avg.second[i],
                biasFactor[i]);
   }
   std::print(stream, "\n\n");
@@ -166,7 +166,7 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
       for (std::size_t i = 0; i < numberOfSamplePoints; ++i)
       {
         std::print(stream, "{}{:2d}-{:4f} (lambda) Free energy: {:.6e} +/- {:.6e} [K]\n", "    ", i,
-                   static_cast<double>(i) * delta, conv * shiftedFreeEnergy(i),
+                   coordinate(i), conv * shiftedFreeEnergy(i),
                    conv * freeEnergy.second[i]);
       }
       std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
@@ -226,7 +226,7 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
       for (std::size_t i = 0; i < numberOfSamplePoints; ++i)
       {
         std::print(stream, "{}{:2d}-{:4f} (lambda) Free energy: {:.6e} +/- {:.6e} [-]\n", "    ", i,
-                   static_cast<double>(i) * delta, beta * shiftedFreeEnergy(i),
+                   coordinate(i), beta * shiftedFreeEnergy(i),
                    beta * freeEnergy.second[i]);
       }
       std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
@@ -298,61 +298,57 @@ std::string PropertyLambdaProbabilityHistogram::writeDUdLambdaStatistics(double 
     std::pair<std::vector<double>, std::vector<double>> dudlambda = averageDuDlambda();
     for (std::size_t binIndex = 0; binIndex < numberOfSamplePoints; ++binIndex)
     {
-      std::print(stream, "{}{:2d}-{:5f} (lambda) <dU/dlambda>: {: .6e} +/- {:.6e} [K/-]\n", "    ", binIndex,
-                 static_cast<double>(binIndex) * delta, conv * dudlambda.first[binIndex],
-                 conv * dudlambda.second[binIndex]);
+      std::print(stream, "{}{:2d}-{:5f} (lambda) <dU/dlambda>: {: .6e} +/- {:.6e} [{}/-]\n", "    ", binIndex,
+                 coordinate(binIndex), conv * dudlambda.first[binIndex], conv * dudlambda.second[binIndex],
+                 Units::displayedUnitOfEnergyString);
     }
     std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
+    if (pathIsRestricted())
+    {
+      // (the jump next to lambda = 0 that no average of dU/dlambda contains: 'averagedPocketFreeEnergy')
+      std::print(stream, "    Fraction of the decoupled molecules outside the blocking pockets: {: .6e} [-]\n",
+                 endSamples(endSamples(0uz).restricted() ? 0uz : 1uz).openFraction());
+      std::print(stream, "    Free energy of the blocking pockets (in the values below):        {: .6e} [{}]\n",
+                 Units::EnergyToKelvin * averagedPocketFreeEnergy(beta), Units::displayedUnitOfEnergyString);
+      std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
+    }
     std::print(stream, "    Excess chemical potential: integral du/dlambda over lambda (Simpson's rule)\n");
     for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
     {
-      double blockAverage = averagedExcessChemicalPotentialDUdlambda(blockIndex);
+      double blockAverage = averagedExcessChemicalPotentialDUdlambda(blockIndex, beta);
       std::print(stream, "        Block[ {:2d}] {}\n", blockIndex, Units::EnergyToKelvin * blockAverage);
     }
     std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
-    std::pair<double, double> averageExcessChemicalPotentialDUDlambda = averageExcessChemicalPotentialDUdlambda();
+    std::pair<double, double> averageExcessChemicalPotentialDUDlambda = averageExcessChemicalPotentialDUdlambda(beta);
     std::pair<double, double> averageIdealGasChemicalPotentialDUDlambda = averageIdealGasChemicalPotential(beta);
     std::pair<double, double> averageTotalChemicalPotentialDUDlambda = averageTotalChemicalPotential(beta);
     std::pair<double, double> averageFugacityDUDlambda = averageFugacityDUdlambda(beta);
-    std::print(stream, "    Excess chemical potential:   {: .6e} +/- {: .6e} [K]\n",
-               Units::EnergyToKelvin * averageExcessChemicalPotentialDUDlambda.first,
-               Units::EnergyToKelvin * averageExcessChemicalPotentialDUDlambda.second);
-    std::print(stream, "    Ideal chemical potential:    {: .6e} +/- {: .6e} [K]\n",
-               Units::EnergyToKelvin * averageIdealGasChemicalPotentialDUDlambda.first,
-               Units::EnergyToKelvin * averageIdealGasChemicalPotentialDUDlambda.second);
-    std::print(stream, "    Total chemical potential:    {: .6e} +/- {: .6e} [K]\n",
-               Units::EnergyToKelvin * averageTotalChemicalPotentialDUDlambda.first,
-               Units::EnergyToKelvin * averageTotalChemicalPotentialDUDlambda.second);
-
-    if (imposedChemicalPotential)
+    for (const auto& [factor, unit] : Units::reportedEnergyUnits())
     {
-      std::print(stream, "    Imposed chemical potential:  {: .6e} [K]\n",
-                 Units::EnergyToKelvin * imposedChemicalPotential.value());
+      std::print(stream, "    Excess chemical potential:   {: .6e} +/- {: .6e} [{}]\n",
+                 factor * averageExcessChemicalPotentialDUDlambda.first,
+                 factor * averageExcessChemicalPotentialDUDlambda.second, unit);
+      std::print(stream, "    Ideal chemical potential:    {: .6e} +/- {: .6e} [{}]\n",
+                 factor * averageIdealGasChemicalPotentialDUDlambda.first,
+                 factor * averageIdealGasChemicalPotentialDUDlambda.second, unit);
+      std::print(stream, "    Total chemical potential:    {: .6e} +/- {: .6e} [{}]\n",
+                 factor * averageTotalChemicalPotentialDUDlambda.first,
+                 factor * averageTotalChemicalPotentialDUDlambda.second, unit);
+      if (imposedChemicalPotential)
+      {
+        std::print(stream, "    Imposed chemical potential:  {: .6e} [{}]\n", factor * imposedChemicalPotential.value(),
+                   unit);
+      }
+      std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
     }
-    std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
-    std::print(stream, "    Excess chemical potential:   {: .6e} +/- {: .6e} [kJ/mol]\n",
-               Units::EnergyToKJPerMol * averageExcessChemicalPotentialDUDlambda.first,
-               Units::EnergyToKJPerMol * averageExcessChemicalPotentialDUDlambda.second);
-    std::print(stream, "    Ideal chemical potential:    {: .6e} +/- {: .6e} [kJ/mol]\n",
-               Units::EnergyToKJPerMol * averageIdealGasChemicalPotentialDUDlambda.first,
-               Units::EnergyToKJPerMol * averageIdealGasChemicalPotentialDUDlambda.second);
-    std::print(stream, "    Total chemical potential:    {: .6e} +/- {: .6e} [kJ/mol]\n",
-               Units::EnergyToKJPerMol * averageTotalChemicalPotentialDUDlambda.first,
-               Units::EnergyToKJPerMol * averageTotalChemicalPotentialDUDlambda.second);
-    if (imposedChemicalPotential)
-    {
-      std::print(stream, "    Imposed chemical potential:  {: .6e} [kJ/mol]\n",
-                 Units::EnergyToKJPerMol * imposedChemicalPotential.value());
-    }
-    std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
     if (imposedFugacity)
     {
-      std::print(stream, "    Imposed fugacity:            {: .6e} [Pa]\n",
-                 Units::PressureConversionFactor * imposedFugacity.value());
+      std::print(stream, "    Imposed fugacity:            {: .6e} [{}]\n",
+                 Units::PressureConversionFactor * imposedFugacity.value(), Units::unitOfPressureString);
     }
-    std::print(stream, "    Measured fugacity:           {: .6e} +/- {: .6e} [Pa]\n",
+    std::print(stream, "    Measured fugacity:           {: .6e} +/- {: .6e} [{}]\n",
                Units::PressureConversionFactor * averageFugacityDUDlambda.first,
-               Units::PressureConversionFactor * averageFugacityDUDlambda.second);
+               Units::PressureConversionFactor * averageFugacityDUDlambda.second, Units::unitOfPressureString);
 
     std::print(stream, "\n\n");
   }
@@ -423,7 +419,7 @@ nlohmann::json PropertyLambdaProbabilityHistogram::jsonAveragesStatistics(
   for (std::size_t i = 0; i < numberOfSamplePoints; ++i)
   {
     std::print(stream, "{}{:2d}-{:4f} (lambda) P: {: .5e} +/- {:.5e} bias: {: .5e} [-]\n", "    ", i,
-               static_cast<double>(i) * delta, histogram_avg.first[i], histogram_avg.second[i], biasFactor[i]);
+               coordinate(i), histogram_avg.first[i], histogram_avg.second[i], biasFactor[i]);
   }
   std::print(stream, "\n\n");
   */
@@ -445,7 +441,7 @@ nlohmann::json PropertyLambdaProbabilityHistogram::jsonAveragesStatistics(
   for (std::size_t i = 0; i < numberOfSamplePoints; ++i)
   {
     std::print(stream, "{}{:2d}-{:4f} (lambda) Free energy: {:.6e} +/- {:.6e} [K]\n", "    ", i,
-               static_cast<double>(i) * delta, conv * freeEnergy.first[i], conv * freeEnergy.second[i]);
+               coordinate(i), conv * freeEnergy.first[i], conv * freeEnergy.second[i]);
   }
   */
   std::vector<double> excessChemicalPotentialBlocks(numberOfBlocks);
@@ -457,32 +453,22 @@ nlohmann::json PropertyLambdaProbabilityHistogram::jsonAveragesStatistics(
             : 0.0;
   }
 
-  status["excessChemicalPotential"]["blocks"]["[K]"] = excessChemicalPotentialBlocks;
-  status["excessChemicalPotential"]["mean"]["[K]"] =
-      Units::EnergyToKelvin * (excessChemicalPotential.first + excessChemicalPotentialBias);
-  status["excessChemicalPotential"]["confidence"]["[K]"] = Units::EnergyToKelvin * excessChemicalPotential.second;
-  status["idealGasChemicalPotential"]["mean"]["[K]"] = Units::EnergyToKelvin * idealGasChemicalPotential.first;
-  status["idealGasChemicalPotential"]["confidence"]["[K]"] = Units::EnergyToKelvin * idealGasChemicalPotential.second;
-  // (the key was "totalGasChemicalPotential": it is the total, the excess and the ideal-gas part together, and no
-  // property of a gas)
-  status["totalChemicalPotential"]["mean"]["[K]"] = Units::EnergyToKelvin * totalChemicalPotential.first;
-  status["totalChemicalPotential"]["confidence"]["[K]"] = Units::EnergyToKelvin * totalChemicalPotential.second;
-
-  status["excessChemicalPotential"]["mean"]["[kJ/mol]"] =
-      Units::EnergyToKJPerMol * (excessChemicalPotential.first + excessChemicalPotentialBias);
-  status["excessChemicalPotential"]["confidence"]["[kJ/mol]"] =
-      Units::EnergyToKJPerMol * excessChemicalPotential.second;
-  status["idealGasChemicalPotential"]["mean"]["[kJ/mol]"] = Units::EnergyToKJPerMol * idealGasChemicalPotential.first;
-  status["idealGasChemicalPotential"]["confidence"]["[kJ/mol]"] =
-      Units::EnergyToKJPerMol * idealGasChemicalPotential.second;
-  status["totalChemicalPotential"]["mean"]["[kJ/mol]"] = Units::EnergyToKJPerMol * totalChemicalPotential.first;
-  status["totalChemicalPotential"]["confidence"]["[kJ/mol]"] =
-      Units::EnergyToKJPerMol * totalChemicalPotential.second;
-
-  if (imposedChemicalPotential)
+  const std::vector<std::pair<double, std::string>> energyUnits = Units::reportedEnergyUnits();
+  status["excessChemicalPotential"]["blocks"][std::format("[{}]", energyUnits.front().second)] =
+      excessChemicalPotentialBlocks;
+  for (const auto& [factor, unit] : energyUnits)
   {
-    status["imposedChemicalPotential"]["[K]"] = Units::EnergyToKelvin * imposedChemicalPotential.value();
-    status["imposedChemicalPotential"]["[kJ/mol]"] = Units::EnergyToKJPerMol * imposedChemicalPotential.value();
+    const std::string key = std::format("[{}]", unit);
+    status["excessChemicalPotential"]["mean"][key] =
+        factor * (excessChemicalPotential.first + excessChemicalPotentialBias);
+    status["excessChemicalPotential"]["confidence"][key] = factor * excessChemicalPotential.second;
+    status["idealGasChemicalPotential"]["mean"][key] = factor * idealGasChemicalPotential.first;
+    status["idealGasChemicalPotential"]["confidence"][key] = factor * idealGasChemicalPotential.second;
+    // (the key was "totalGasChemicalPotential": it is the total, the excess and the ideal-gas part together, and no
+    // property of a gas)
+    status["totalChemicalPotential"]["mean"][key] = factor * totalChemicalPotential.first;
+    status["totalChemicalPotential"]["confidence"][key] = factor * totalChemicalPotential.second;
+    if (imposedChemicalPotential) status["imposedChemicalPotential"][key] = factor * imposedChemicalPotential.value();
   }
   if (imposedFugacity)
   {
@@ -503,56 +489,41 @@ nlohmann::json PropertyLambdaProbabilityHistogram::jsonDUdLambdaStatistics(
   {
     std::pair<std::vector<double>, std::vector<double>> dudlambda = averageDuDlambda();
 
-    /*
-    for (std::size_t binIndex = 0; binIndex < numberOfSamplePoints; ++binIndex)
-    {
-      std::print(stream, "{}{:2d}-{:5f} (lambda) <dU/dlambda>: {: .6e} +/- {:.6e} [-]\n", "    ", binIndex,
-                 static_cast<double>(binIndex) * delta, conv * dudlambda.first[binIndex].x,
-                 conv * dudlambda.second[binIndex].x);
-    }
-    */
+    const std::string profile = std::format("dUdlambda[{}]", Units::displayedUnitOfEnergyString);
+    const std::string profileError = std::format("confidenceDUdlambda[{}]", Units::displayedUnitOfEnergyString);
+    for (std::size_t bin = 0; bin < numberOfSamplePoints; ++bin)
+      status["bins"].push_back({{"lambda", coordinate(bin)},
+                                {profile, Units::EnergyToKelvin * dudlambda.first[bin]},
+                                {profileError, Units::EnergyToKelvin * dudlambda.second[bin]}});
     std::vector<double> excessChemicalPotentialBlocks(numberOfBlocks);
     for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
     {
-      double blockAverage = averagedExcessChemicalPotentialDUdlambda(blockIndex);
+      double blockAverage = averagedExcessChemicalPotentialDUdlambda(blockIndex, beta);
       excessChemicalPotentialBlocks[blockIndex] = Units::EnergyToKelvin * blockAverage;
     }
-    std::pair<double, double> averageExcessChemicalPotentialDUDlambda = averageExcessChemicalPotentialDUdlambda();
+    std::pair<double, double> averageExcessChemicalPotentialDUDlambda = averageExcessChemicalPotentialDUdlambda(beta);
     std::pair<double, double> averageIdealGasChemicalPotentialDUDlambda = averageIdealGasChemicalPotential(beta);
     std::pair<double, double> averageTotalChemicalPotentialDUDlambda = averageTotalChemicalPotential(beta);
     std::pair<double, double> averageFugacityDUDlambda = averageFugacityDUdlambda(beta);
 
-    status["excessChemicalPotential"]["blocks"] = excessChemicalPotentialBlocks;
-    status["excessChemicalPotential"]["mean"]["[K]"] =
-        Units::EnergyToKelvin * averageExcessChemicalPotentialDUDlambda.first;
-    status["excessChemicalPotential"]["confidence"]["[K]"] =
-        Units::EnergyToKelvin * averageExcessChemicalPotentialDUDlambda.second;
-    status["idealChemicalPotential"]["mean"]["[K]"] =
-        Units::EnergyToKelvin * averageIdealGasChemicalPotentialDUDlambda.first;
-    status["idealChemicalPotential"]["confidence"]["[K]"] =
-        Units::EnergyToKelvin * averageIdealGasChemicalPotentialDUDlambda.second;
-    status["totalChemicalPotential"]["mean"]["[K]"] =
-        Units::EnergyToKelvin * averageTotalChemicalPotentialDUDlambda.first;
-    status["totalChemicalPotential"]["confidence"]["[K]"] =
-        Units::EnergyToKelvin * averageTotalChemicalPotentialDUDlambda.second;
-
-    status["excessChemicalPotential"]["mean"]["[kJ/mol]"] =
-        Units::EnergyToKJPerMol * averageExcessChemicalPotentialDUDlambda.first;
-    status["excessChemicalPotential"]["confidence"]["[kJ/mol]"] =
-        Units::EnergyToKJPerMol * averageExcessChemicalPotentialDUDlambda.second;
-    status["idealChemicalPotential"]["mean"]["[kJ/mol]"] =
-        Units::EnergyToKJPerMol * averageIdealGasChemicalPotentialDUDlambda.first;
-    status["idealChemicalPotential"]["confidence"]["[kJ/mol]"] =
-        Units::EnergyToKJPerMol * averageIdealGasChemicalPotentialDUDlambda.second;
-    status["totalChemicalPotential"]["mean"]["[kJ/mol]"] =
-        Units::EnergyToKJPerMol * averageTotalChemicalPotentialDUDlambda.first;
-    status["totalChemicalPotential"]["confidence"]["[kJ/mol]"] =
-        Units::EnergyToKJPerMol * averageTotalChemicalPotentialDUDlambda.second;
-
-    if (imposedChemicalPotential)
+    if (pathIsRestricted())
     {
-      status["imposedChemicalPotential"]["[K]"] = Units::EnergyToKelvin * imposedChemicalPotential.value();
-      status["imposedChemicalPotential"]["[kJ/mol]"] = Units::EnergyToKJPerMol * imposedChemicalPotential.value();
+      status["blockingPockets"]["fractionOutside"] =
+          endSamples(endSamples(0uz).restricted() ? 0uz : 1uz).openFraction();
+      status["blockingPockets"][std::format("freeEnergy[{}]", Units::displayedUnitOfEnergyString)] =
+          Units::EnergyToKelvin * averagedPocketFreeEnergy(beta);
+    }
+    status["excessChemicalPotential"]["blocks"] = excessChemicalPotentialBlocks;
+    for (const auto& [factor, unit] : Units::reportedEnergyUnits())
+    {
+      const std::string key = std::format("[{}]", unit);
+      status["excessChemicalPotential"]["mean"][key] = factor * averageExcessChemicalPotentialDUDlambda.first;
+      status["excessChemicalPotential"]["confidence"][key] = factor * averageExcessChemicalPotentialDUDlambda.second;
+      status["idealChemicalPotential"]["mean"][key] = factor * averageIdealGasChemicalPotentialDUDlambda.first;
+      status["idealChemicalPotential"]["confidence"][key] = factor * averageIdealGasChemicalPotentialDUDlambda.second;
+      status["totalChemicalPotential"]["mean"][key] = factor * averageTotalChemicalPotentialDUDlambda.first;
+      status["totalChemicalPotential"]["confidence"][key] = factor * averageTotalChemicalPotentialDUDlambda.second;
+      if (imposedChemicalPotential) status["imposedChemicalPotential"][key] = factor * imposedChemicalPotential.value();
     }
 
     if (imposedFugacity)
@@ -592,6 +563,9 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Proper
   archive << p.occupancyTotal;
   archive << p.isolatedMoleculeEnergy;
 
+  archive << p.bookKeepingEnds;
+  archive << p.bookKeepingOpenEnds;
+
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
 #endif
@@ -601,7 +575,16 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Proper
 
 Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyLambdaProbabilityHistogram &p)
 {
-  archive >> p.versionNumber;
+  std::uint64_t versionNumber;
+  archive >> versionNumber;
+  if (versionNumber > p.versionNumber)
+  {
+    const std::source_location &location = std::source_location::current();
+    throw std::runtime_error(
+        std::format("Invalid version reading 'PropertyLambdaProbabilityHistogram' at line {} in file {}\n",
+                    location.line(), location.file_name()));
+  }
+
   archive >> p.numberOfBlocks;
 
   archive >> p.numberOfSamplePoints;
@@ -624,6 +607,18 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyLamb
   archive >> p.occupancyCount;
   archive >> p.occupancyTotal;
   archive >> p.isolatedMoleculeEnergy;
+
+  if (versionNumber >= 2)
+  {
+    archive >> p.bookKeepingEnds;
+    archive >> p.bookKeepingOpenEnds;
+  }
+  else
+  {
+    // The fraction outside the pockets is measured on the samples from here on.
+    p.bookKeepingEnds.assign(p.numberOfBlocks, std::vector<double>(2uz));
+    p.bookKeepingOpenEnds.assign(p.numberOfBlocks, std::vector<std::pair<double, double>>(2uz));
+  }
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

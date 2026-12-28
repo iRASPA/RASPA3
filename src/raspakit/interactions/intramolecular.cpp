@@ -17,6 +17,7 @@ import double3x3;
 import int3;
 import forcefield;
 import framework;
+import framework_pairs;
 import atom;
 import atom_dynamics;
 import molecule;
@@ -31,20 +32,6 @@ import coulomb_potential;
 import component;
 import units;
 import threadpool;
-
-namespace
-{
-// Whether a framework Coulomb pair is a scaled 1-4 pair (Potentials::frameworkScaledPairCoulomb): listed as a 1-4 pair,
-// with a scaling other than one, and at its bonded image only when that is the minimum image, as the 1-4 Van der
-// Waals pairs; otherwise it is a regular pair.
-bool scaledFramework14Pair(const std::set<std::array<std::size_t, 2>>& pairs14, std::size_t A, std::size_t B,
-                           double scaling, const double3& dr, const SimulationBox& simulationBox)
-{
-  if (scaling == 1.0 || !pairs14.contains({std::min(A, B), std::max(A, B)})) return false;
-  const double3 minimumImage = simulationBox.applyPeriodicBoundaryConditions(dr);
-  return double3::dot(dr, dr) <= double3::dot(minimumImage, minimumImage) * (1.0 + 1.0e-10);
-}
-}  // namespace
 
 RunningEnergy Interactions::computeFrameworkIntraMolecularEnergy(const ForceField& forceField,
                                                                  const Framework& framework,
@@ -62,27 +49,7 @@ RunningEnergy Interactions::computeFrameworkIntraMolecularEnergy(const ForceFiel
   };
   const auto& potentials = framework.intraMolecularPotentials;
   const auto& images = framework.intraMolecularImageShifts;
-  // a pair at its minimum image follows the atoms (a replicated list is evaluated as listed)
-  const std::vector<std::array<int3, 2>> vanDerWaalsImages = framework.nonBondedPairImages(false, simulationBox, atoms);
-  const std::vector<std::array<int3, 2>> coulombImages = framework.nonBondedPairImages(true, simulationBox, atoms);
-  std::set<std::array<std::size_t, 2>> pairs12And13;
-  std::set<std::array<std::size_t, 2>> pairs14;
-  if (!framework.connectivityTable.table.empty())
-  {
-    for (const std::array<std::size_t, 2>& bond : framework.connectivityTable.findAllBonds())
-    {
-      pairs12And13.insert({std::min(bond[0], bond[1]), std::max(bond[0], bond[1])});
-    }
-    for (const std::array<std::size_t, 3>& bend : framework.connectivityTable.findAllBends())
-    {
-      pairs12And13.insert({std::min(bend[0], bend[2]), std::max(bend[0], bend[2])});
-    }
-    for (const std::array<std::size_t, 4>& torsion : framework.connectivityTable.findAllTorsions())
-    {
-      const std::array<std::size_t, 2> pair{std::min(torsion[0], torsion[3]), std::max(torsion[0], torsion[3])};
-      if (!pairs12And13.contains(pair)) pairs14.insert(pair);
-    }
-  }
+
 
   for (std::size_t index = 0; index < potentials.bonds.size(); ++index)
   {
@@ -115,53 +82,12 @@ RunningEnergy Interactions::computeFrameworkIntraMolecularEnergy(const ForceFiel
   accumulateTorsions(potentials.torsions, images.torsions, &RunningEnergy::torsion);
   accumulateTorsions(potentials.improperTorsions, images.improperTorsions, &RunningEnergy::improperTorsion);
 
-  for (std::size_t index = 0; index < potentials.vanDerWaals.size(); ++index)
-  {
-    const VanDerWaalsPotential& potential = potentials.vanDerWaals[index];
-    const std::size_t A = potential.identifiers[0];
-    const std::size_t B = potential.identifiers[1];
-    const double3 dr =
-        shiftedPosition(A, vanDerWaalsImages[index][0]) - shiftedPosition(B, vanDerWaalsImages[index][1]);
-    const double rr = double3::dot(dr, dr);
-    // the 1-4 pair (at its bonded, minimum image; whatever its scaling) takes the 1-4 parameters of the force field,
-    // and like every pair (and the 1-4 pairs of a molecule) it ends at the cutoff
-    bool is14 = pairs14.contains({std::min(A, B), std::max(A, B)});
-    if (is14)
-    {
-      const double3 minimumImage = simulationBox.applyPeriodicBoundaryConditions(dr);
-      is14 = rr <= double3::dot(minimumImage, minimumImage) * (1.0 + 1.0e-10);
-    }
-    if (rr < forceField.cutOffFrameworkVDW * forceField.cutOffFrameworkVDW)
-    {
-      const Potentials::PairDerivatives<0> factor = Potentials::potentialVDW<0>(
-          forceField.pair(static_cast<std::size_t>(atoms[A].type), static_cast<std::size_t>(atoms[B].type), is14), 1.0,
-          1.0, rr);
-      energy.intraVDW += potential.scaling * factor.energy;
-    }
-  }
-  if (forceField.useCharge)
-  {
-    for (std::size_t index = 0; index < potentials.coulombs.size(); ++index)
-    {
-      const CoulombPotential& potential = potentials.coulombs[index];
-      const std::size_t A = potential.identifiers[0];
-      const std::size_t B = potential.identifiers[1];
-      const double3 dr = shiftedPosition(A, coulombImages[index][0]) - shiftedPosition(B, coulombImages[index][1]);
-      const double rr = double3::dot(dr, dr);
-      if (scaledFramework14Pair(pairs14, A, B, potential.scaling, dr, simulationBox))
+  Interactions::forEachFrameworkPair<0>(
+      forceField, framework, simulationBox, atoms,
+      [&](const auto&, const auto& factor, double scale, bool coulomb)
       {
-        energy.intraCoul += Potentials::frameworkScaledPairCoulomb<0>(forceField, potential.scaling, std::sqrt(rr),
-                                                                      potential.chargeA, potential.chargeB)
-                                .energy;
-      }
-      else if (rr < forceField.cutOffCoulomb * forceField.cutOffCoulomb)
-      {
-        energy.intraCoul += potential.scaling * Potentials::potentialCoulomb<0>(forceField, 1.0, 1.0, std::sqrt(rr),
-                                                                                potential.chargeA, potential.chargeB)
-                                                    .energy;
-      }
-    }
-  }
+        (coulomb ? energy.intraCoul : energy.intraVDW) += scale * factor.energy;
+      });
   return energy;
 }
 
@@ -186,27 +112,7 @@ RunningEnergy Interactions::computeFrameworkIntraMolecularGradient(const ForceFi
   };
   const auto& potentials = framework.intraMolecularPotentials;
   const auto& images = framework.intraMolecularImageShifts;
-  // a pair at its minimum image follows the atoms (a replicated list is evaluated as listed)
-  const std::vector<std::array<int3, 2>> vanDerWaalsImages = framework.nonBondedPairImages(false, simulationBox, atoms);
-  const std::vector<std::array<int3, 2>> coulombImages = framework.nonBondedPairImages(true, simulationBox, atoms);
-  std::set<std::array<std::size_t, 2>> pairs12And13;
-  std::set<std::array<std::size_t, 2>> pairs14;
-  if (!framework.connectivityTable.table.empty())
-  {
-    for (const std::array<std::size_t, 2>& bond : framework.connectivityTable.findAllBonds())
-    {
-      pairs12And13.insert({std::min(bond[0], bond[1]), std::max(bond[0], bond[1])});
-    }
-    for (const std::array<std::size_t, 3>& bend : framework.connectivityTable.findAllBends())
-    {
-      pairs12And13.insert({std::min(bend[0], bend[2]), std::max(bend[0], bend[2])});
-    }
-    for (const std::array<std::size_t, 4>& torsion : framework.connectivityTable.findAllTorsions())
-    {
-      const std::array<std::size_t, 2> pair{std::min(torsion[0], torsion[3]), std::max(torsion[0], torsion[3])};
-      if (!pairs12And13.contains(pair)) pairs14.insert(pair);
-    }
-  }
+
 
   for (std::size_t index = 0; index < potentials.bonds.size(); ++index)
   {
@@ -261,60 +167,12 @@ RunningEnergy Interactions::computeFrameworkIntraMolecularGradient(const ForceFi
     addMobileGradient(A, gradient);
     addMobileGradient(B, -gradient);
   };
-  for (std::size_t index = 0; index < potentials.vanDerWaals.size(); ++index)
-  {
-    const VanDerWaalsPotential& potential = potentials.vanDerWaals[index];
-    const std::size_t A = potential.identifiers[0];
-    const std::size_t B = potential.identifiers[1];
-    const double3 dr =
-        shiftedPosition(A, vanDerWaalsImages[index][0]) - shiftedPosition(B, vanDerWaalsImages[index][1]);
-    const double rr = double3::dot(dr, dr);
-    // the 1-4 pair (at its bonded, minimum image; whatever its scaling) takes the 1-4 parameters of the force field,
-    // and like every pair (and the 1-4 pairs of a molecule) it ends at the cutoff
-    bool is14 = pairs14.contains({std::min(A, B), std::max(A, B)});
-    if (is14)
-    {
-      const double3 minimumImage = simulationBox.applyPeriodicBoundaryConditions(dr);
-      is14 = rr <= double3::dot(minimumImage, minimumImage) * (1.0 + 1.0e-10);
-    }
-    if (rr < forceField.cutOffFrameworkVDW * forceField.cutOffFrameworkVDW)
-    {
-      const Potentials::PairDerivatives<1> factor = Potentials::potentialVDW<1>(
-          forceField.pair(static_cast<std::size_t>(atoms[A].type), static_cast<std::size_t>(atoms[B].type), is14), 1.0,
-          1.0, rr);
-      accumulateRadial(A, B, dr, factor, potential.scaling, energy.intraVDW);
-    }
-  }
-  if (forceField.useCharge)
-  {
-    for (std::size_t index = 0; index < potentials.coulombs.size(); ++index)
-    {
-      const CoulombPotential& potential = potentials.coulombs[index];
-      const std::size_t A = potential.identifiers[0];
-      const std::size_t B = potential.identifiers[1];
-      const double3 dr = shiftedPosition(A, coulombImages[index][0]) - shiftedPosition(B, coulombImages[index][1]);
-      const double rr = double3::dot(dr, dr);
-      const double r = std::sqrt(rr);
-      if (scaledFramework14Pair(pairs14, A, B, potential.scaling, dr, simulationBox))
+  Interactions::forEachFrameworkPair<1>(
+      forceField, framework, simulationBox, atoms,
+      [&](const auto& pair, const auto& factor, double scale, bool coulomb)
       {
-        const Potentials::PairDerivatives<1> factor = Potentials::frameworkScaledPairCoulomb<1>(
-            forceField, potential.scaling, r, potential.chargeA, potential.chargeB);
-        energy.intraCoul += factor.energy;
-        const double3 gradient = factor.firstDerivativeFactor * dr;
-        addMobileGradient(A, gradient);
-        addMobileGradient(B, -gradient);
-      }
-      else if (rr < forceField.cutOffCoulomb * forceField.cutOffCoulomb)
-      {
-        const Potentials::PairDerivatives<1> factor =
-            Potentials::potentialCoulomb<1>(forceField, 1.0, 1.0, r, potential.chargeA, potential.chargeB);
-        energy.intraCoul += potential.scaling * factor.energy;
-        const double3 gradient = potential.scaling * factor.firstDerivativeFactor * dr;
-        addMobileGradient(A, gradient);
-        addMobileGradient(B, -gradient);
-      }
-    }
-  }
+        accumulateRadial(pair.a, pair.b, pair.dr, factor, scale, coulomb ? energy.intraCoul : energy.intraVDW);
+      });
   return energy;
 }
 
@@ -350,27 +208,7 @@ std::pair<RunningEnergy, double3x3> Interactions::computeFrameworkIntraMolecular
   };
   const auto& potentials = framework.intraMolecularPotentials;
   const auto& images = framework.intraMolecularImageShifts;
-  // a pair at its minimum image follows the atoms (a replicated list is evaluated as listed)
-  const std::vector<std::array<int3, 2>> vanDerWaalsImages = framework.nonBondedPairImages(false, simulationBox, atoms);
-  const std::vector<std::array<int3, 2>> coulombImages = framework.nonBondedPairImages(true, simulationBox, atoms);
-  std::set<std::array<std::size_t, 2>> pairs12And13;
-  std::set<std::array<std::size_t, 2>> pairs14;
-  if (!framework.connectivityTable.table.empty())
-  {
-    for (const std::array<std::size_t, 2>& bond : framework.connectivityTable.findAllBonds())
-    {
-      pairs12And13.insert({std::min(bond[0], bond[1]), std::max(bond[0], bond[1])});
-    }
-    for (const std::array<std::size_t, 3>& bend : framework.connectivityTable.findAllBends())
-    {
-      pairs12And13.insert({std::min(bend[0], bend[2]), std::max(bend[0], bend[2])});
-    }
-    for (const std::array<std::size_t, 4>& torsion : framework.connectivityTable.findAllTorsions())
-    {
-      const std::array<std::size_t, 2> pair{std::min(torsion[0], torsion[3]), std::max(torsion[0], torsion[3])};
-      if (!pairs12And13.contains(pair)) pairs14.insert(pair);
-    }
-  }
+
 
   for (std::size_t index = 0; index < potentials.bonds.size(); ++index)
   {
@@ -416,66 +254,16 @@ std::pair<RunningEnergy, double3x3> Interactions::computeFrameworkIntraMolecular
   accumulateTorsions(potentials.torsions, images.torsions, &RunningEnergy::torsion);
   accumulateTorsions(potentials.improperTorsions, images.improperTorsions, &RunningEnergy::improperTorsion);
 
-  for (std::size_t index = 0; index < potentials.vanDerWaals.size(); ++index)
-  {
-    const VanDerWaalsPotential& potential = potentials.vanDerWaals[index];
-    const std::size_t A = potential.identifiers[0];
-    const std::size_t B = potential.identifiers[1];
-    const double3 dr =
-        shiftedPosition(A, vanDerWaalsImages[index][0]) - shiftedPosition(B, vanDerWaalsImages[index][1]);
-    const double rr = double3::dot(dr, dr);
-    // the 1-4 pair (at its bonded, minimum image; whatever its scaling) takes the 1-4 parameters of the force field,
-    // and like every pair (and the 1-4 pairs of a molecule) it ends at the cutoff
-    bool is14 = pairs14.contains({std::min(A, B), std::max(A, B)});
-    if (is14)
-    {
-      const double3 minimumImage = simulationBox.applyPeriodicBoundaryConditions(dr);
-      is14 = rr <= double3::dot(minimumImage, minimumImage) * (1.0 + 1.0e-10);
-    }
-    if (rr < forceField.cutOffFrameworkVDW * forceField.cutOffFrameworkVDW)
-    {
-      const Potentials::PairDerivatives<1> factor = Potentials::potentialVDW<1>(
-          forceField.pair(static_cast<std::size_t>(atoms[A].type), static_cast<std::size_t>(atoms[B].type), is14), 1.0,
-          1.0, rr);
-      energy.intraVDW += potential.scaling * factor.energy;
-      const double3 gradient = potential.scaling * factor.firstDerivativeFactor * dr;
-      addMobileGradient(A, gradient);
-      addMobileGradient(B, -gradient);
-      addPairStrain(gradient, dr);
-    }
-  }
-  if (forceField.useCharge)
-  {
-    for (std::size_t index = 0; index < potentials.coulombs.size(); ++index)
-    {
-      const CoulombPotential& potential = potentials.coulombs[index];
-      const std::size_t A = potential.identifiers[0];
-      const std::size_t B = potential.identifiers[1];
-      const double3 dr = shiftedPosition(A, coulombImages[index][0]) - shiftedPosition(B, coulombImages[index][1]);
-      const double rr = double3::dot(dr, dr);
-      const double r = std::sqrt(rr);
-      if (scaledFramework14Pair(pairs14, A, B, potential.scaling, dr, simulationBox))
+  Interactions::forEachFrameworkPair<1>(
+      forceField, framework, simulationBox, atoms,
+      [&](const auto& pair, const auto& factor, double scale, bool coulomb)
       {
-        const Potentials::PairDerivatives<1> factor = Potentials::frameworkScaledPairCoulomb<1>(
-            forceField, potential.scaling, r, potential.chargeA, potential.chargeB);
-        energy.intraCoul += factor.energy;
-        const double3 gradient = factor.firstDerivativeFactor * dr;
-        addMobileGradient(A, gradient);
-        addMobileGradient(B, -gradient);
-        addPairStrain(gradient, dr);
-      }
-      else if (rr < forceField.cutOffCoulomb * forceField.cutOffCoulomb)
-      {
-        const Potentials::PairDerivatives<1> factor =
-            Potentials::potentialCoulomb<1>(forceField, 1.0, 1.0, r, potential.chargeA, potential.chargeB);
-        energy.intraCoul += potential.scaling * factor.energy;
-        const double3 gradient = potential.scaling * factor.firstDerivativeFactor * dr;
-        addMobileGradient(A, gradient);
-        addMobileGradient(B, -gradient);
-        addPairStrain(gradient, dr);
-      }
-    }
-  }
+        (coulomb ? energy.intraCoul : energy.intraVDW) += scale * factor.energy;
+        const double3 gradient = scale * factor.firstDerivativeFactor * pair.dr;
+        addMobileGradient(pair.a, gradient);
+        addMobileGradient(pair.b, -gradient);
+        addPairStrain(gradient, pair.dr);
+      });
   return {energy, strain};
 }
 

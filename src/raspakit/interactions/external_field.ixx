@@ -21,6 +21,17 @@ export namespace Interactions
 /// energy (the confining geometries, and a field that only exists as a grid).
 [[nodiscard]] double analyticExternalFieldEnergy(const ForceField &forceField, const double3 &position);
 
+/// Whether 'position' lies within the rectangular channel along 'axisBegin -> axisEnd', of half-width
+/// 'halfWidth' and half-height 'halfHeight'. 'first' and 'second' (0 = x, 1 = y, 2 = z) are the Cartesian axes
+/// whose cross products with the channel axis give the two directions the position is measured along: (y, z) for
+/// a channel along x, (z, x) along y and (x, y) along z, so that in an orthorhombic cell the width is the extent
+/// along z, x and y, and the height the extent along y, z and x, respectively. The two directions are made
+/// orthonormal and perpendicular to the channel, so that the cross-section is the same rectangle whatever the
+/// direction of the cell vector the channel runs along.
+[[nodiscard]] bool insideRectangularChannel(const double3 &position, const double3 &axisBegin,
+                                            const double3 &axisEnd, std::size_t first, std::size_t second,
+                                            double halfWidth, double halfHeight);
+
 /**
  * \brief Computes the external field energy contribution for the system.
  *

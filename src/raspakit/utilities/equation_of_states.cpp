@@ -325,6 +325,26 @@ void EquationOfState::computeComponentFluidProperties(EquationOfState::Type type
                           components[i].criticalTemperature, components[i].criticalPressure};
       });
 
+  // The molecules of the bulk fluid in the excess volume, and the density of that fluid. The gas constant, the
+  // Avogadro constant and the cubic Angstrom are SI numbers and belong to the RASPA units only: in reduced units
+  // the temperature, the pressure and the volume are reduced already (k_B = 1), and the number of molecules is
+  // y P* V* / (Z T*). With the SI numbers there, the excess molecules came out 1.4e7 times too small, so that the
+  // excess loading was the absolute loading, and the density 8314 times too small.
+  const bool reducedUnits = Units::unitSystem == Units::System::ReducedUnits;
+  auto excessMolecules = [&](const Component &component, double Z)
+  {
+    if (reducedUnits) return component.molFraction * excess_volume * pressure / (Z * temperature);
+    return component.molFraction * Units::AvogadroConstant * excess_volume * Units::AngstromCubed * pressure /
+           (Z * Units::MolarGasConstant * temperature);
+  };
+  auto bulkDensity = [&](const Component &component, double Z)
+  {
+    // reduced units: mass per volume, the number density times the mass of the molecule
+    if (reducedUnits) return (component.molFraction * pressure / (Z * temperature)) * component.totalMass;
+    return (component.molFraction * pressure / (Z * Units::MolarGasConstant * temperature)) * component.totalMass /
+           1000.0;
+  };
+
   // get the gas-phase fugacity coefficient
   for (std::size_t i = 0; i < components.size(); ++i)
   {
@@ -336,12 +356,8 @@ void EquationOfState::computeComponentFluidProperties(EquationOfState::Type type
         {
           components[i].fugacityCoefficient = fugacityCoefficients[i][0];
         }
-        components[i].amountOfExcessMolecules = components[i].molFraction * Units::AvogadroConstant * excess_volume *
-                                                Units::AngstromCubed * pressure /
-                                                (compressibility[0] * Units::MolarGasConstant * temperature);
-        components[i].bulkFluidDensity =
-            (components[i].molFraction * pressure / (compressibility[0] * Units::MolarGasConstant * temperature)) *
-            components[i].totalMass / 1000.0;
+        components[i].amountOfExcessMolecules = excessMolecules(components[i], compressibility[0]);
+        components[i].bulkFluidDensity = bulkDensity(components[i], compressibility[0]);
         components[i].compressibility = compressibility[0];
         fluidState = singleRootState;
       }
@@ -356,12 +372,8 @@ void EquationOfState::computeComponentFluidProperties(EquationOfState::Type type
           {
             components[i].fugacityCoefficient = fugacityCoefficients[i][root];
           }
-          components[i].amountOfExcessMolecules = components[i].molFraction * Units::AvogadroConstant * excess_volume *
-                                                  Units::AngstromCubed * pressure /
-                                                  (compressibility[root] * Units::MolarGasConstant * temperature);
-          components[i].bulkFluidDensity =
-              (components[i].molFraction * pressure / (compressibility[root] * Units::MolarGasConstant * temperature)) *
-              components[i].totalMass / 1000.0;
+          components[i].amountOfExcessMolecules = excessMolecules(components[i], compressibility[root]);
+          components[i].bulkFluidDensity = bulkDensity(components[i], compressibility[root]);
           components[i].compressibility = compressibility[root];
         }
         else
@@ -370,12 +382,8 @@ void EquationOfState::computeComponentFluidProperties(EquationOfState::Type type
           {
             components[i].fugacityCoefficient = fugacityCoefficients[i][0];
           }
-          components[i].amountOfExcessMolecules = components[i].molFraction * Units::AvogadroConstant * excess_volume *
-                                                  Units::AngstromCubed * pressure /
-                                                  (compressibility[0] * Units::MolarGasConstant * temperature);
-          components[i].bulkFluidDensity =
-              (components[i].molFraction * pressure / (compressibility[0] * Units::MolarGasConstant * temperature)) *
-              components[i].totalMass / 1000.0;
+          components[i].amountOfExcessMolecules = excessMolecules(components[i], compressibility[0]);
+          components[i].bulkFluidDensity = bulkDensity(components[i], compressibility[0]);
           components[i].compressibility = compressibility[0];
           fluidState = singleRootState;
         }

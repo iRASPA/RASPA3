@@ -23,7 +23,7 @@ export struct Reaction
    *
    * Initializes a Reaction object with default values.
    */
-  Reaction() {};
+  Reaction() = default;
 
   /**
    * \brief Constructs a Reaction with specified parameters.
@@ -48,7 +48,7 @@ export struct Reaction
 
   std::uint64_t versionNumber{1};  ///< Version number of the Reaction struct.
 
-  std::size_t id;                                  ///< Unique identifier for the reaction.
+  std::size_t id{0};                               ///< Unique identifier for the reaction.
   /// Stoichiometry of reactants (one entry per adsorbate component; values may exceed 1).
   std::vector<std::size_t> reactantStoichiometry;
   /// Stoichiometry of products (one entry per adsorbate component; values may exceed 1).

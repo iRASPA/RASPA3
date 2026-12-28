@@ -83,11 +83,13 @@ TEST(REPLICA_ROUND_TRIPS, excursion_without_reaching_the_top_is_not_a_round_trip
   walk(tracker, 2, 0);  // and back
   EXPECT_EQ(tracker.roundTrips, 0uz);
 
-  // the walker that started at the top is Down; bringing it to the bottom closes a round trip for it,
-  // since it has visited the hottest replica (where it started)
+  // A walker starting at the top must first visit the bottom to start a round trip.
   EXPECT_EQ(tracker.walkerAtReplica[3], 3uz);
   walk(tracker, 3, 0);
-  EXPECT_EQ(tracker.roundTrips, 1uz);
+  EXPECT_EQ(tracker.roundTrips, 0uz);
+  EXPECT_EQ(tracker.roundTripsPerWalker[3], 0uz);
+  walk(tracker, 0, 3);
+  walk(tracker, 3, 0);
   EXPECT_EQ(tracker.roundTripsPerWalker[3], 1uz);
 }
 

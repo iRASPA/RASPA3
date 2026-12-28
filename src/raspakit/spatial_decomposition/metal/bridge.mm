@@ -12,6 +12,7 @@ struct RaspaMetalDevice
 {
   id<MTLDevice> device;
   id<MTLCommandQueue> queue;
+  size_t peakAllocatedBytes{};
 };
 
 struct RaspaMetalBuffer
@@ -129,6 +130,11 @@ extern "C"
     return static_cast<size_t>([device->device maxThreadgroupMemoryLength]);
   }
 
+  size_t raspaMetalPeakAllocatedBytes(const RaspaMetalDevice* device)
+  {
+    return device->peakAllocatedBytes;
+  }
+
   RaspaMetalBuffer* raspaMetalCreateBuffer(RaspaMetalDevice* device, size_t bytes)
   {
     @autoreleasepool
@@ -138,6 +144,10 @@ extern "C"
       id<MTLBuffer> buffer = [device->device newBufferWithLength:(bytes < 16 ? 16 : bytes)
                                                          options:MTLResourceStorageModeShared];
       if (buffer == nil) return NULL;
+      // Include staging buffers and resources retained by in-flight batches.
+      // Poll at allocation, never in the per-step submission path.
+      const size_t allocated = [device->device currentAllocatedSize];
+      if (allocated > device->peakAllocatedBytes) device->peakAllocatedBytes = allocated;
       RaspaMetalBuffer* handle = new RaspaMetalBuffer{};
       handle->buffer = buffer;
       return handle;
@@ -166,10 +176,16 @@ extern "C"
       {
 #if defined(__MAC_15_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_15_0
         options.mathMode = mathMode == 0 ? MTLMathModeSafe : mathMode == 1 ? MTLMathModeRelaxed : MTLMathModeFast;
+        // A setting of its own from macOS 15 on, and fast by default whatever the mode: the kernels call the
+        // unqualified functions (exp, sqrt, ...), which 'fastMathEnabled = NO' made the precise ones before.
+        options.mathFloatingPointFunctions =
+            mathMode == 2 ? MTLMathFloatingPointFunctionsFast : MTLMathFloatingPointFunctionsPrecise;
 #else
         // an SDK older than macOS 15 (conda-forge builds against 11.0) does not declare 'mathMode': set it by
-        // name, with the values of MTLMathMode (safe 0, relaxed 1, fast 2)
+        // name, with the values of MTLMathMode (safe 0, relaxed 1, fast 2) and of MTLMathFloatingPointFunctions
+        // (fast 0, precise 1)
         [options setValue:@(mathMode == 0 ? 0 : mathMode == 1 ? 1 : 2) forKey:@"mathMode"];
+        [options setValue:@(mathMode == 2 ? 0 : 1) forKey:@"mathFloatingPointFunctions"];
 #endif
       }
       else
@@ -330,6 +346,13 @@ extern "C"
       [commands->commandBuffer commit];
       commands->committed = true;
     }
+  }
+
+  double raspaMetalElapsed(RaspaMetalCommands* commands)
+  {
+    if (@available(macOS 10.15, *))
+      return commands->commandBuffer.GPUEndTime - commands->commandBuffer.GPUStartTime;
+    return 0.0;
   }
 
   int raspaMetalWait(RaspaMetalCommands* commands, char* error, size_t errorCapacity)

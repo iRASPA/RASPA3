@@ -17,6 +17,7 @@ import atom;
 import pseudo_atom;
 import framework;
 import component;
+import equation_of_states;
 import blocking_pockets;
 import simulationbox;
 import forcefield;
@@ -38,6 +39,7 @@ import bend_potential;
 import partition_function;
 import property_lambda_probability_histogram;
 import transition_matrix;
+import isotherm_bet;
 import transition_matrix_nd;
 import simulation_schedule;
 import property_conventional_rdf;
@@ -168,6 +170,38 @@ std::vector<T> parseList(std::size_t size, const std::string& item, auto json)
   }
   throw std::runtime_error(
       std::format("[Input reader (parseList)]: key '{}', value {} should be array of numbers\n", item, json.dump()));
+}
+
+// A list of counts (numbers of molecules, stoichiometric coefficients). The conversion of the JSON library to an
+// unsigned integer takes every number: -1 wrapped around to 18446744073709551615 molecules to create (or reactants
+// of a reaction), and 1.5 was cut down to 1. Every element has to be a non-negative integer, also when written as
+// a floating-point number (2.0, 1e2).
+std::vector<std::size_t> parseCountList(const std::string& key, const auto& json)
+{
+  if (!json.is_array())
+  {
+    throw std::runtime_error(
+        std::format("[Input reader]: '{}' must be a list of non-negative integers, not {}\n", key, json.dump()));
+  }
+  std::vector<std::size_t> values{};
+  values.reserve(json.size());
+  for (const auto& element : json)
+  {
+    if (element.is_number_unsigned())
+    {
+      values.push_back(element.template get<std::size_t>());
+      continue;
+    }
+    const double number = element.is_number_float() ? element.template get<double>() : -1.0;
+    if (!(number >= 0.0) || !(number <= 9007199254740992.0) || std::floor(number) != number)
+    {
+      throw std::runtime_error(std::format(
+          "[Input reader]: '{}' must be a list of non-negative integers, {} is not one (in {})\n", key,
+          element.dump(), json.dump()));
+    }
+    values.push_back(static_cast<std::size_t>(number));
+  }
+  return values;
 }
 
 // 'Name' is an identity that ends up in output filenames (bias factors, density grids, ...), so it
@@ -1134,7 +1168,17 @@ static std::size_t nonNegativeInteger(const nlohmann::basic_json<nlohmann::raspa
 // count written as 1e5 or 100000.0 is parsed as a floating-point number: the tests on an unsigned integer then
 // skipped the key without a word, and the run went on with the default (no cycles). Such a value is taken as the
 // integer it is; one that is no non-negative integer is refused.
-const std::set<std::string_view> integerValuedKeys = {
+// The keys of the input are matched without regard to case, and so is this list: a key in another case than the one
+// listed here kept its floating-point value, and its count was skipped as before.
+struct KeyLessWithoutCase
+{
+  bool operator()(std::string_view a, std::string_view b) const
+  {
+    return std::ranges::lexicographical_compare(
+        a, b, [](unsigned char x, unsigned char y) { return std::tolower(x) < std::tolower(y); });
+  }
+};
+const std::set<std::string_view, KeyLessWithoutCase> integerValuedKeys = {
       "BETScoutMaximumCycles", "BarostatChainLength", "BinsPerDecadeRadicalWaitingTimes", "BufferLengthVACF",
       "ConstraintMaximumIterations", "ConversionBinsPolymerChains", "CrankshaftMaxSegmentSize",
       "CreateNumberOfMolecules", "ElasticConstantsSampleEvery", "HybridMCMoveNumberOfSteps", "InitialEvents",
@@ -1165,6 +1209,12 @@ const std::set<std::string_view> integerValuedKeys = {
       "WriteMSDEvery", "WriteMoleculeBackboneEvery", "WriteMoleculePropertiesEvery", "WriteMoleculeShapeEvery",
       "WriteNumberOfMoleculesEvolutionEvery", "WriteNumberOfMoleculesHistogramEvery", "WritePolymerChainsEvery",
       "WriteRDFEvery", "WriteRadicalWaitingTimesEvery", "WriteVACFEvery", "WriteVolumeEvolutionEvery",
+      // (counts that were read as unsigned integers but were not listed here)
+      "EventFrameEvery", "MaxMacrostate", "MaximumReactionsPerScan", "MinMacrostate",
+      "PolarizationMaximumIterations", "RelaxationSteps", "SampleTMMCEvery", "ScanEvery", "StartCycle",
+      "WHAMMaximumProductionCycles", "WriteRestartEvery", "WriteTMMCEvery",
+      // (lists of counts, whose elements are tested as unsigned integers one by one: [2.0, 2.0, 2.0] was refused)
+      "CageOccupancies", "CagesPerUnitCell", "DomainGrid", "PhononDOSMesh",
 };
 
 static void normalizeIntegerValues(nlohmann::basic_json<nlohmann::raspa_map>& node, bool integerValued, const std::string& key)
@@ -1194,6 +1244,105 @@ static void normalizeIntegerValues(nlohmann::basic_json<nlohmann::raspa_map>& no
 }
 
 #include "joint_tmmc_input.inc"
+
+void InputReader::validateElectrostatics(const System& system, SimulationType driver, bool polymerization)
+{
+  using enum SimulationType;
+  const auto& ff = system.forceField;
+  // Validate live data as well as definitions. C++ callers can change the
+  // force field, move probabilities or topology after constructing a System.
+  system.validateBondDipoles();
+  if (ff.mutualPolarization())
+  {
+    if (driver != MonteCarlo && driver != MolecularDynamics && driver != MolecularDynamicsSpatialDecomposition &&
+        driver != EnergyEvaluation)
+      throw std::runtime_error("Mutual polarization requires MonteCarlo, EnergyEvaluation, CPU MD or resident GPU MD");
+    if (driver == MonteCarlo)
+    {
+      // The collection matrix needs a physical transition probability even for
+      // proposals rejected before the second solve. Do not feed it the screen.
+      if (system.tmmc.doTMMC)
+        throw std::runtime_error("Mutual polarization does not support transition-matrix sampling");
+      const auto validateMoves = [](const MCMoveProbabilities& moves)
+      {
+        for (std::size_t i = 0; i < moves.probabilities.size(); ++i)
+        {
+          if (moves.probabilities[i] <= 0.0) continue;
+          switch (static_cast<Move::Types>(i))
+          {
+            case Move::Types::Translation:
+            case Move::Types::RandomTranslation:
+            case Move::Types::Rotation:
+            case Move::Types::RandomRotation:
+            case Move::Types::Swap:
+            case Move::Types::SwapCBMC:
+            case Move::Types::ReinsertionCBMC:
+            case Move::Types::PartialReinsertionCBMC:
+            case Move::Types::BeadDisplacement:
+            case Move::Types::BeadFlip:
+            case Move::Types::Pivot:
+            case Move::Types::PivotCBMC:
+            case Move::Types::Crankshaft:
+            case Move::Types::Reptation:
+            case Move::Types::ConcertedRotation:
+            case Move::Types::DoubleBridging:
+            case Move::Types::IntramolecularDoubleRebridging:
+            case Move::Types::VolumeChange:
+            case Move::Types::AnisotropicVolumeChange:
+            case Move::Types::Widom:
+              break;
+            default:
+              throw std::runtime_error(std::format("Mutual polarization does not support the {} move", Move::moveNames[i]));
+          }
+        }
+      };
+      validateMoves(system.mc_moves_probabilities);
+      for (const auto& component : system.components) validateMoves(component.mc_moves_probabilities);
+    }
+    if (std::ranges::any_of(system.numberOfFractionalMoleculesPerComponent, [](std::size_t n) { return n != 0; }))
+      throw std::runtime_error("Mutual polarization does not support fractional molecules");
+  }
+  const bool dynamics = driver == MolecularDynamics || driver == MolecularDynamicsSpatialDecomposition;
+  const bool mobilePolarization = dynamics || driver == EnergyEvaluation || driver == MonteCarlo ||
+      driver == MonteCarloTransitionMatrix || driver == ParallelTMMC || driver == ReweightedHistogram ||
+      driver == Minimization;
+  if (system.hasBondDipoles() && !mobilePolarization && driver != ParallelTempering &&
+      driver != ParallelTemperingMolecularDynamics && driver != ThermodynamicIntegration &&
+      driver != ParallelThermodynamicIntegration && driver != DynamicallyCorrectedTST &&
+      driver != DynamicallyCorrectedTSTFreeEnergy)
+    throw std::runtime_error("BondDipoles are unsupported by this simulation type");
+
+  if (!ff.computePolarization) return;
+  // Linked pairs would otherwise polarize each other at bond distance. Check
+  // the planned topology as well, before the first reaction creates a link.
+  const bool crossLinks = system.crossLinks.enabled() || !system.crossLinks.empty();
+  if (crossLinks || polymerization || driver == Polymerization || !system.polymerLinks.templates.empty() ||
+      !system.polymerLinks.empty())
+    throw std::runtime_error(std::format(
+        "ComputePolarization with '{}': polarization is not supported for bonds between molecules",
+        crossLinks ? "CrossLinkBonds" : "Polymerization"));
+  if (system.framework && system.framework->hasMobileAtoms() && (!mobilePolarization || !ff.usesEwaldFourier()))
+    throw std::runtime_error("Mobile framework polarization requires full Ewald and a driver supporting mobile sources");
+  if (ff.usesEwaldFourier()) return;
+  if (dynamics || driver == ParallelTemperingMolecularDynamics || driver == DynamicallyCorrectedTST)
+    throw std::runtime_error("Molecular dynamics requires full Ewald for polarization forces");
+
+  // These moves use the full Ewald trial to update the induced energy and stored fields.
+  const auto check = [](const MCMoveProbabilities& moves, std::string_view owner)
+  {
+    using enum Move::Types;
+    for (const auto move : {SwapMultiTrialCBMC, ReinsertionMultiTrialCBMC, GibbsSwapMultiTrialCBMC, GibbsSwapCBMC,
+                            GibbsSwapCFCMC, GibbsSwapCBCFCMC, GibbsConventionalCFCMC, GibbsConventionalCBCFCMC,
+                            DoubleBridging, IntramolecularDoubleRebridging, Pivot, PivotCBMC, Crankshaft,
+                            ConcertedRotation, BeadDisplacement, BeadFlip, ReactionCBMC, ReactionCFCMC,
+                            ReactionCBCFCMC, ReactionConventionalCFCMC, ReactionConventionalCBCFCMC})
+      if (moves.getProbability(move) > 0.0)
+        throw std::runtime_error(std::format("{} enables the '{}' move, which does not support polarization "
+                                             "without full Ewald", owner, Move::moveNames[std::to_underlying(move)]));
+  };
+  for (const auto& component : system.components) check(component.mc_moves_probabilities, component.name);
+  check(system.mc_moves_probabilities, "System");
+}
 
 InputReader::InputReader(const std::string inputFile)
 {
@@ -1498,6 +1647,12 @@ void configureComponentMacrostates(System& system, const SimulationInput& input,
 
   // The collection row has one plus and one minus column per component.
   // Pair/group exchanges, reactions, and transfers between systems require other directions.
+  // A joint row has no lambda coordinate. Coupled fractional states would bias both its counts and energies.
+  for (const Component& component : system.components)
+    if (component.fixedLambdaBin.has_value())
+      throw std::invalid_argument(
+          std::format("TMMC: joint macrostates cannot use LambdaBinIndex on component '{}'", component.name));
+
   for (const auto move : {Move::Types::IdentityChangeCBMC,
                           Move::Types::GibbsIdentityChangeCBMC,
                           Move::Types::SwapMultiTrialCBMC,
@@ -1878,6 +2033,12 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     if (value.is_number_unsigned())
     {
       numberOfEquilibrationCycles = value.get<std::size_t>();
+      // The restart file knows whether the equilibration is automatic. The number is then its new limit, and the
+      // options that require an automatic equilibration stay valid.
+      const auto restart = parsed_data.find("RestartFromBinaryFile");
+      if (simulationType == SimulationType::ParallelTMMC && tmmcAutomaticWindows && restart != parsed_data.end() &&
+          restart->is_boolean() && restart->get<bool>())
+        automaticEquilibration = true;
     }
     else if (jsonIsAuto(value))
     {
@@ -2556,6 +2717,12 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                                            pairDeviceName(cbmcDevice), reason.empty() ? "" : ": " + reason));
     }
   }
+  if (parsed_data.contains("ValidateForceEngine"))
+  {
+    if (!parsed_data["ValidateForceEngine"].is_boolean())
+      throw std::runtime_error("[Input reader]: 'ValidateForceEngine' must be a boolean\n");
+    spatialDecompositionSettings.validateForceEngine = parsed_data["ValidateForceEngine"].get<bool>();
+  }
   if (parsed_data.contains("Resident"))
   {
     if (!parsed_data["Resident"].is_boolean())
@@ -2615,6 +2782,57 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           throw std::runtime_error(std::format("[Input reader]: No forcefield specified or found'\n"));
         }
         forceFields[systemId]->computePolarization = value["ComputePolarization"].get<bool>();
+      }
+
+      if (value.contains("OmitInterPolarization"))
+      {
+        if (!forceFields[systemId] || !value["OmitInterPolarization"].is_boolean())
+          throw std::runtime_error("[Input reader]: OmitInterPolarization requires a force field and a boolean value");
+        forceFields[systemId]->omitInterPolarization = value["OmitInterPolarization"].get<bool>();
+      }
+      const bool solverOptions = value.contains("PolarizationSolver") || value.contains("PolarizationDamping") ||
+                                 value.contains("PolarizationTolerance") || value.contains("PolarizationMaximumIterations");
+      if (value.contains("PolarizationModel") || solverOptions)
+      {
+        if (!forceFields[systemId]) throw std::runtime_error("PolarizationModel requires a force field");
+        auto& ff = *forceFields[systemId];
+        using P = ForceFieldSettings::Polarization;
+        auto& p = ff.settings.polarization;
+        for (const auto* option : {"PolarizationModel", "PolarizationSolver", "PolarizationDamping"})
+          if (value.contains(option) && !value.at(option).is_string())
+            throw std::runtime_error(std::format("{} must be a string", option));
+        const auto model = value.value("PolarizationModel", std::string("Direct"));
+        if (model != "Direct" && model != "Mutual")
+          throw std::runtime_error("PolarizationModel must be Direct or Mutual");
+        p.model = model == "Mutual" ? P::Model::Mutual : P::Model::Direct;
+        if (solverOptions && !ff.mutualPolarization())
+          throw std::runtime_error("Polarization solver and damping options require PolarizationModel Mutual");
+        if (ff.mutualPolarization())
+        {
+          if (!value.contains("OmitInterPolarization")) ff.omitInterPolarization = false;
+          if (!value.contains("UseEwaldGuestPolarization")) ff.useEwaldGuestPolarization = true;
+          if (value.value("PolarizationSolver", std::string("PCG")) != "PCG")
+            throw std::runtime_error("PolarizationSolver must be PCG");
+          const auto damping = value.value("PolarizationDamping", std::string("Thole"));
+          if (damping == "TholeFull") p.damping = P::Damping::TholeFull;
+          else if (damping == "Thole") p.damping = P::Damping::Thole;
+          else if (damping == "None") p.damping = P::Damping::None;
+          else throw std::runtime_error("PolarizationDamping must be TholeFull, Thole or None");
+          if (value.contains("PolarizationMaximumIterations") && !value["PolarizationMaximumIterations"].is_number_unsigned())
+            throw std::runtime_error("PolarizationMaximumIterations must be a positive integer");
+          p.maximumIterations = value.value("PolarizationMaximumIterations", p.maximumIterations);
+          if (value.contains("PolarizationTolerance") && !value["PolarizationTolerance"].is_number())
+            throw std::runtime_error("PolarizationTolerance must be a number in (0,1)");
+          p.tolerance = value.value("PolarizationTolerance", p.tolerance);
+        }
+      }
+      if (value.contains("UseEwaldGuestPolarization"))
+      {
+        if (!forceFields[systemId] || !value["UseEwaldGuestPolarization"].is_boolean())
+          throw std::runtime_error("[Input reader]: UseEwaldGuestPolarization requires a force field and a boolean value");
+        auto& ff = *forceFields[systemId];
+        ff.useEwaldGuestPolarization = value["UseEwaldGuestPolarization"].get<bool>();
+        if (ff.useEwaldGuestPolarization && !value.contains("OmitInterPolarization")) ff.omitInterPolarization = false;
       }
 
       if (value.contains("ChargeMethod") && value["ChargeMethod"].is_string())
@@ -2989,7 +3207,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       if (item.contains("FractionalIdentityExchangeProbability"))
       {
         const auto& value = item["FractionalIdentityExchangeProbability"];
-        if (!value.is_number() || !std::isfinite(value.get<double>()) || value.get<double>() < 0.0)
+        if (!value.is_number() || !isFiniteValue(value.get<double>()) || value.get<double>() < 0.0)
           throw std::runtime_error("[Input reader]: FractionalIdentityExchangeProbability must be a nonnegative weight");
         if (value.get<double>() > 0.0 && tmmcFractionalIdentityExchangeFraction > 0.0)
           throw std::runtime_error("[Input reader]: choose either FractionalIdentityExchangeProbability or "
@@ -3249,9 +3467,9 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           auto& probe = jsonComponents[i][componentId];
           const auto sites = probe.atoms.size();
           const auto& ff = *forceFields[i];
-          const bool electrostatic = ff.computePolarization ||
-              (ff.useCharge && std::ranges::any_of(probe.atoms, [](const Atom& a) { return a.charge != 0.0; }));
-          const auto bins = probe.rigid && sites == 1uz && !electrostatic && tmmcOptimizeLambda ? 6uz
+          const bool electrostatic = !vdwOnlyProbe(ff, probe);
+          // Leave enough VDW intervals for the dense windows that form after early grid tuning.
+          const auto bins = probe.rigid && sites == 1uz && !electrostatic && tmmcOptimizeLambda ? 8uz
                             : probe.rigid && sites <= 3uz ? 10uz
                             : std::clamp(sites + 6uz + 2uz * (electrostatic + !probe.rigid), 12uz, 20uz);
           numberOfLambdaBins = jsonNumberOfLambdaBins = bins;
@@ -4052,8 +4270,16 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
 
       if (item.contains("CreateNumberOfMolecules") && item["CreateNumberOfMolecules"].is_array())
       {
+        // (checked element by element: a negative number of molecules wrapped around to an unsigned one)
         std::vector<std::size_t> initialNumberOfMolecule =
-            parseList<std::size_t>(jsonNumberOfSystems, "CreateNumberOfMolecules", item["CreateNumberOfMolecules"]);
+            parseCountList("CreateNumberOfMolecules", item["CreateNumberOfMolecules"]);
+        if (initialNumberOfMolecule.empty())
+        {
+          throw std::runtime_error(
+              "[Input reader]: key 'CreateNumberOfMolecules' needs at least one value, an empty list was given\n");
+        }
+        // as the other lists per system: the last value fills the systems that are not listed
+        initialNumberOfMolecule.resize(jsonNumberOfSystems, initialNumberOfMolecule.back());
         for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
         {
           jsonCreateNumberOfMolecules[i][componentId] = initialNumberOfMolecule[i];
@@ -4371,8 +4597,21 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             throw std::runtime_error(
                 std::format("[Input reader]: each reaction must contain 'Reactants' and 'Products'\n"));
           }
-          Reaction reaction(reactionId, reactionItem["Reactants"].get<std::vector<std::size_t>>(),
-                            reactionItem["Products"].get<std::vector<std::size_t>>());
+          // (the stoichiometric coefficients per component, checked element by element: a negative or a fractional
+          // coefficient was converted to an unsigned integer without a word)
+          std::vector<std::size_t> reactantCounts = parseCountList("Reactants", reactionItem["Reactants"]);
+          std::vector<std::size_t> productCounts = parseCountList("Products", reactionItem["Products"]);
+          // (a reaction without a molecule on either side changes nothing, and its moves have no fractional
+          // molecule to act on)
+          const auto isZero = [](std::size_t count) { return count == 0; };
+          if (std::ranges::all_of(reactantCounts, isZero) && std::ranges::all_of(productCounts, isZero))
+          {
+            throw std::runtime_error(std::format(
+                "[Input reader]: reaction {}: all stoichiometric coefficients of 'Reactants' and 'Products' are "
+                "zero\n",
+                reactionId));
+          }
+          Reaction reaction(reactionId, std::move(reactantCounts), std::move(productCounts));
           reaction.maximumLambdaChange = defaultMaximumLambdaChange;
           reaction.maximumLambdaChangeProducts = defaultMaximumLambdaChangeProducts;
           reaction.lambdaSwitchPoint = defaultLambdaSwitchPoint;
@@ -5086,7 +5325,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             }
             if (std::ranges::any_of(
                     restart_positions, [](const double3& position)
-                    { return !std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z); }))
+                    { return !isFiniteValue(position.x) || !isFiniteValue(position.y) || !isFiniteValue(position.z); }))
             {
               throw std::runtime_error(
                   std::format("[Input reader]: restart file '{}' contains a non-finite coordinate for component '{}'",
@@ -5265,11 +5504,15 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             const std::string frameworkType = value["FrameworkType"].get<std::string>();
             if (caseInSensStringCompare(frameworkType, "Flexible"))
             {
-              // a definition read as rigid built no nonbonded pairs (Framework::generateIntraMolecularPotentials):
-              // made flexible, its potentials are generated again, now with them
-              const bool regenerate = framework.rigid && value.contains("FrameworkDefinition");
-              framework.rigid = false;
-              if (regenerate) framework.generateIntraMolecularPotentials(forceFields[systemId].value());
+              // Without a definition there are no potentials to move on: the atoms had no real-space interaction with
+              // each other at all, next to an Ewald sum that did count them.
+              if (!value.contains("FrameworkDefinition"))
+              {
+                throw std::runtime_error(
+                    "[Input reader]: 'FrameworkType' 'Flexible' requires a 'FrameworkDefinition' with the potentials "
+                    "of the framework\n");
+              }
+              framework.setRigid(forceFields[systemId].value(), false);
             }
             else if (caseInSensStringCompare(frameworkType, "Rigid"))
             {
@@ -5279,7 +5522,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                     "[Input reader]: 'FrameworkType' 'Rigid' cannot override a framework definition that uses "
                     "'Groups'\n");
               }
-              framework.rigid = true;
+              if (value.contains("FrameworkDefinition")) framework.setRigid(forceFields[systemId].value(), true);
             }
             else
             {
@@ -5287,8 +5530,6 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                   "[Input reader]: unknown 'FrameworkType' '{}'; expected 'Rigid' or 'Flexible'\n", frameworkType));
             }
           }
-
-          std::optional<Framework> jsonFrameworkComponents{framework};
 
           if (simulationType == SimulationType::EnergyEvaluation && restart_simulation_box.has_value())
           {
@@ -5302,7 +5543,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           // create system
           systems[systemId] =
               System(forceFields[systemId].value(), std::nullopt, hasExternalField, T, P, heliumVoidFraction,
-                     jsonFrameworkComponents, jsonComponents[systemId], jsonRestartFilePositions[systemId],
+                     std::move(framework), jsonComponents[systemId], jsonRestartFilePositions[systemId],
                      jsonCreateNumberOfMolecules[systemId], jsonNumberOfBlocks, mc_moves_probabilities, writeEnergyLog,
                      computeZeroLoadingHeatOfAdsorption, mbxInput);
         }
@@ -5483,6 +5724,30 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           }
           systems[systemId].input_pressure = inputPressureDiagonal.x;
           systems[systemId].pressure = inputPressureDiagonal.x / Units::PressureConversionFactor;
+          // The equation of state of the system was made at its construction, where this pressure was not known
+          // yet (zero): the swap moves then ran with a fugacity coefficient of one, and the excess loading and the
+          // density of the bulk fluid were those of an empty reservoir. It is made again at the pressure, as
+          // 'ExternalPressure' has it; a reservoir of negative pressure is refused as it is there.
+          const bool hasSwappableComponent = std::ranges::any_of(
+              systems[systemId].components, [](const Component& component) { return component.swappable; });
+          if (hasSwappableComponent && !(inputPressureDiagonal.x >= 0.0))
+          {
+            throw std::runtime_error(std::format(
+                "[Input reader]: system {}: the hydrostatic pressure of 'ExternalPressureX/Y/Z' must not be negative "
+                "with components that are exchanged with a reservoir\n",
+                systemId));
+          }
+          if (inputPressureDiagonal.x >= 0.0)
+          {
+            for (Component& component : systems[systemId].components)
+            {
+              if (!component.fugacityCoefficientGiven) component.fugacityCoefficient = std::nullopt;
+            }
+            systems[systemId].equationOfState = EquationOfState(
+                EquationOfState::Type::PengRobinson, EquationOfState::MixingRules::VanDerWaals,
+                systems[systemId].temperature, systems[systemId].input_pressure, systems[systemId].simulationBox,
+                systems[systemId].heliumVoidFraction, systems[systemId].components);
+          }
         }
         if (systems[systemId].cellMinimizationType != CellMinimizationType::Fixed &&
             (value.contains("ExternalPressureX") || value.contains("ExternalPressureY") ||
@@ -5574,69 +5839,28 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       }
 
       readCrossLinks(value, systems[systemId]);
-      // The bonds between molecules (cross-links, polymer bonds) exclude the non-bonded pair terms of the linked
-      // atoms, but not their contribution to the electric field of the induced-dipole model: a linked pair would
-      // polarize itself at bond distance.
-      if (systems[systemId].forceField.computePolarization &&
-          (systems[systemId].crossLinks.enabled() || value.contains("Polymerization")))
+      validateElectrostatics(systems[systemId], simulationType, value.contains("Polymerization"));
+      // The driver has one set of reaction settings for all its systems. Every block was read into that one set:
+      // the settings of a later system replaced those of the earlier ones for the keys it gave, and what it left out
+      // kept the value of the earlier system instead of the default. Each block is read on its own, and a system
+      // that asks for other settings than the first is refused.
+      if (value.contains("Polymerization"))
       {
-        throw std::runtime_error(
-            std::format("[Input reader]: system {} combines 'ComputePolarization' with {}; the electric field of "
-                        "the induced-dipole model does not exclude the pairs a bond between molecules excludes, so "
-                        "polarization is not supported for bonds between molecules\n",
-                        systemId, systems[systemId].crossLinks.enabled() ? "'CrossLinkBonds'" : "'Polymerization'"));
-      }
-      readPolymerization(value, systems[systemId], polymerizationSettings);
-
-      // The moves that leave the induced-dipole energy and the stored electric field out: the multiple-try moves
-      // fold the long-range terms into every trial weight, the Gibbs transfers and the reactions move molecules
-      // between boxes or change their identity without the polarization terms, and the bridging moves refuse the
-      // combination. Named here rather than run with wrong energies or silently refused.
-      if (systems[systemId].forceField.computePolarization)
-      {
-        // The polarization field of the framework is taken from the structure factor of the lab-fixed framework
-        // atoms in the Monte Carlo differences, the electrostatic potential and the analytic derivatives and
-        // pressure: the charges of mobile (flexible or rigid-group) framework atoms would be missing from it, and
-        // the Monte Carlo energies would drift.
-        if (systems[systemId].framework.has_value() && systems[systemId].framework->hasMobileAtoms())
+        PolymerizationSettings systemSettings{};
+        readPolymerization(value, systems[systemId], systemSettings);
+        if (polymerizationSettingsSystem.has_value() && !(systemSettings == polymerizationSettings))
         {
           throw std::runtime_error(std::format(
-              "[Input reader]: system {}: 'ComputePolarization' is not supported with a flexible or mixed framework "
-              "(its mobile atoms are not part of the framework field)\n",
-              systemId));
+              "[Input reader]: the 'Polymerization' settings of system {} differ from those of system {} "
+              "('ScanEvery', 'StartCycle', 'TargetConversion', 'RelaxationSteps', 'MaximumReactionsPerScan', the "
+              "output switches, 'TemplateFile' and 'Tacticity' hold for all systems of a run; the 'Reactions' and "
+              "the bonded tables may differ)\n",
+              systemId, *polymerizationSettingsSystem));
         }
-        for (const Component& component : systems[systemId].components)
+        if (!polymerizationSettingsSystem.has_value())
         {
-          for (const Move::Types moveType : {Move::Types::SwapMultiTrialCBMC, Move::Types::ReinsertionMultiTrialCBMC,
-                                             Move::Types::GibbsSwapMultiTrialCBMC, Move::Types::GibbsSwapCBMC,
-                                             Move::Types::GibbsSwapCFCMC, Move::Types::GibbsSwapCBCFCMC,
-                                             Move::Types::GibbsConventionalCFCMC, Move::Types::GibbsConventionalCBCFCMC,
-                                             Move::Types::DoubleBridging, Move::Types::IntramolecularDoubleRebridging,
-                                             // these return without an attempt under polarization (they change the
-                                             // internal geometry without the induced-dipole terms): enabled, their
-                                             // share of the move probability was spent on nothing
-                                             Move::Types::Pivot, Move::Types::PivotCBMC, Move::Types::Crankshaft,
-                                             Move::Types::ConcertedRotation, Move::Types::BeadDisplacement,
-                                             Move::Types::BeadFlip})
-          {
-            if (component.mc_moves_probabilities.getProbability(moveType) > 0.0)
-            {
-              throw std::runtime_error(std::format(
-                  "[Input reader]: component '{}' enables the '{}' move, which does not support polarization\n",
-                  component.name, Move::moveNames[std::to_underlying(moveType)]));
-            }
-          }
-        }
-        for (const Move::Types moveType :
-             {Move::Types::ReactionCBMC, Move::Types::ReactionCFCMC, Move::Types::ReactionCBCFCMC,
-              Move::Types::ReactionConventionalCFCMC, Move::Types::ReactionConventionalCBCFCMC})
-        {
-          if (systems[systemId].mc_moves_probabilities.getProbability(moveType) > 0.0)
-          {
-            throw std::runtime_error(
-                std::format("[Input reader]: system {} enables the '{}' move, which does not support polarization\n",
-                            systemId, Move::moveNames[std::to_underlying(moveType)]));
-          }
+          polymerizationSettings = systemSettings;
+          polymerizationSettingsSystem = systemId;
         }
       }
 
@@ -5848,6 +6072,14 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       if (value.contains("TimeStep") && value["TimeStep"].is_number())
       {
         systems[systemId].timeStep = value["TimeStep"].get<double>();
+        // (a time step of zero or less integrates nothing, and the numbers of steps the drivers derive from it,
+        // times divided by the time step, are then negative or without bound)
+        if (!isFiniteValue(systems[systemId].timeStep) || !(systems[systemId].timeStep > 0.0))
+        {
+          throw std::runtime_error(std::format(
+              "[Input reader]: system {}: 'TimeStep' ({}) must be positive and finite\n", systemId,
+              systems[systemId].timeStep));
+        }
       }
 
       // dynamically corrected transition state theory: the 'dcTST' object of the system block, shared by the
@@ -7675,12 +7907,18 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       {
         if (j == systems[i].tmmcComponent())
         {
-          std::size_t numberOfMolecules = systems[i].initialNumberOfMolecules[j];
+          // The molecules that are there, as for ParallelTMMC below, and not only the ones that
+          // 'CreateNumberOfMolecules' asks for: those read from a 'RestartFileName' are not in that number, and a
+          // restart outside the range passed this test (and one inside it with 'CreateNumberOfMolecules' 0 and a
+          // range that starts above zero was refused).
+          std::size_t numberOfMolecules = j < systems[i].numberOfIntegerMoleculesPerComponent.size()
+                                              ? systems[i].numberOfIntegerMoleculesPerComponent[j]
+                                              : systems[i].initialNumberOfMolecules[j];
           if (numberOfMolecules < systems[i].tmmc.minMacrostate || numberOfMolecules > systems[i].tmmc.maxMacrostate)
           {
             throw std::runtime_error(
-                std::format("Error: Molecules created ({}) need to fit into the TMMC macrostate "
-                            "range ({}-{})\n",
+                std::format("Error: the initial number of molecules ({}, from 'CreateNumberOfMolecules' or "
+                            "'RestartFileName') needs to fit into the TMMC macrostate range ({}-{})\n",
                             numberOfMolecules, systems[i].tmmc.minMacrostate, systems[i].tmmc.maxMacrostate));
           }
         }
@@ -7795,17 +8033,16 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     }
   }
 
-  // The force-based RDF takes the forces of the gradient routines, which evaluate no external-field and no
-  // polarization forces: with either, the Monte Carlo chain samples another potential than the estimator uses.
+  // The force-based estimator needs gradients of the full sampled potential.
   for (std::size_t systemId = 0; systemId < systems.size(); ++systemId)
   {
-    if (systems[systemId].propertyRadialDistributionFunction.has_value() &&
-        (systems[systemId].hasExternalField || systems[systemId].forceField.computePolarization))
+    const auto& box = systems[systemId];
+    if (box.propertyRadialDistributionFunction &&
+        (box.hasExternalField || (box.forceField.computePolarization && !box.forceField.usesEwaldFourier())))
     {
       throw std::runtime_error(std::format(
           "[Input reader]: 'ComputeRDF' (the force-based RDF) is not available with an external field or with "
-          "polarization (system {}): their forces are not evaluated; use 'ComputeConventionalRDF'\n",
-          systemId));
+          "polarization without full Ewald (system {}). Use 'ComputeConventionalRDF' instead.\n", systemId));
     }
     // And it needs the force along the free displacement of each site. A rigid group carries the total force of
     // its body, in which the constraint forces cancel; an atom held by a fixed bond length or angle outside a
@@ -7825,9 +8062,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     }
   }
 
-  // The molecular-dynamics integrator evaluates the pair, Ewald and intramolecular forces only: a system with an
-  // external field or with polarization would be integrated without those forces (and without their energies in the
-  // running energies), so the Monte Carlo simulation types are the ones that support them.
+  // The full Ewald gradient pass includes direct polarization forces.
   if (simulationType == SimulationType::MolecularDynamics ||
       simulationType == SimulationType::ParallelTemperingMolecularDynamics)
   {
@@ -7844,7 +8079,6 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             driverName, feature, systemId));
       };
       if (systems[systemId].hasExternalField) reject("an external field");
-      if (systems[systemId].forceField.computePolarization) reject("polarization");
 
       // A CFCMC move needs its lambda walked, and these drivers make no such move during the dynamics: the
       // fractional molecule stayed at whatever lambda the initialization ended on, partly coupled for the whole
@@ -7900,20 +8134,15 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       throw std::runtime_error(
           std::format("[Input reader]: '{}' requires a 'dcTST' object in the system block\n", driverName));
     }
-    if (system.framework.has_value() && system.framework->hasMobileAtoms())
+    try
     {
-      throw std::runtime_error(std::format("[Input reader]: '{}' supports rigid frameworks only\n", driverName));
+      DcTSTMoves::validateSystem(system, taggedComponent, driverName, !freeEnergyDriver);
+    }
+    catch (const std::runtime_error& error)
+    {
+      throw std::runtime_error(std::format("[Input reader]: {}", error.what()));
     }
     const Component& tagged = system.components[taggedComponent];
-    // (the free-energy driver is Monte Carlo only: it samples semi-flexible molecules and polarization, which
-    // the trajectories of the transmission driver do not integrate; both were refused for either driver)
-    if (!freeEnergyDriver && tagged.isSemiFlexible())
-    {
-      throw std::runtime_error(
-          std::format("[Input reader]: '{}': the tagged component '{}' is semi-flexible, which "
-                      "is not supported (rigid or fully flexible molecules only)\n",
-                      driverName, tagged.name));
-    }
     if (system.numberOfMoleculesPerComponent[taggedComponent] == 0)
     {
       throw std::runtime_error(
@@ -7942,24 +8171,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     {
       throw std::runtime_error(std::format("[Input reader]: {}", error.what()));
     }
-    if (!freeEnergyDriver && system.forceField.computePolarization)
-    {
-      throw std::runtime_error(std::format("[Input reader]: '{}' does not support polarization\n", driverName));
-    }
-    // the trajectories are integrated without external-field forces (as in 'MolecularDynamics'), while the Monte
-    // Carlo stages would include the field
-    if (!freeEnergyDriver && system.hasExternalField)
-    {
-      throw std::runtime_error(
-          "[Input reader]: 'DynamicallyCorrectedTST' does not support an external field (the trajectories are "
-          "integrated without its forces)\n");
-    }
-    // the trajectories include the link forces, but the moves of the tagged molecule leave the link energy out
-    if (!system.crossLinks.empty() ||
-        system.mc_moves_probabilities.getProbability(Move::Types::CrossLinkFormationScission) > 0.0)
-    {
+    if (system.mc_moves_probabilities.getProbability(Move::Types::CrossLinkFormationScission) > 0.0)
       throw std::runtime_error(std::format("[Input reader]: '{}' does not support cross-links\n", driverName));
-    }
     if (!freeEnergyDriver && dctstSettings.trajectoryTermination == DcTSTSettings::TrajectoryTermination::Event &&
         !system.framework.has_value())
     {
@@ -8013,9 +8226,9 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                         "use 'SimulationType': 'MolecularDynamics' instead\n",
                         feature, systemId));
       };
-      if (system.framework.has_value() || system.numberOfFrameworkAtoms > 0) reject("a framework");
+      if ((system.framework || system.numberOfFrameworkAtoms > 0) && !system.usesMeshFramework())
+        reject("a framework without BondDipoles or Ewald polarization");
       if (system.hasExternalField) reject("an external field");
-      if (system.forceField.computePolarization) reject("polarization");
       if (!system.crossLinks.empty()) reject("cross-link bonds");
       if (molecularDynamicsHasParticleExchange(system.molecularDynamicsEnsemble))
       {
@@ -8074,9 +8287,23 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   if (computeBET && hasFramework &&
       (simulationType == SimulationType::ReweightedHistogram || simulationType == SimulationType::ParallelTMMC))
   {
-    const bool maxSpecified =
+    bool maxSpecified =
         !systems.empty() && parsed_data.contains("Systems") && parsed_data["Systems"].is_array() &&
         !parsed_data["Systems"].empty() && parsed_data["Systems"][0].contains("MacroStateMaximumNumberOfMolecules");
+    // ParallelTMMC also takes the ceiling as 'MaxMacrostate', of the system or of the adsorbate that is counted
+    // (configureComponentMacrostates). Only the long key was looked for here: a ceiling given by the short one
+    // was taken as left out, the range became automatic and the number was never read.
+    if (!maxSpecified && simulationType == SimulationType::ParallelTMMC && !systems.empty())
+    {
+      const auto givesCeiling = [](const auto& item)
+      { return item.is_object() && item.contains("MaxMacrostate") && !jsonIsAuto(item["MaxMacrostate"]); };
+      const std::size_t tracked = systems.front().tmmcComponent();
+      maxSpecified =
+          (parsed_data.contains("Systems") && parsed_data["Systems"].is_array() &&
+           !parsed_data["Systems"].empty() && givesCeiling(parsed_data["Systems"][0])) ||
+          (parsed_data.contains("Components") && parsed_data["Components"].is_array() &&
+           tracked < parsed_data["Components"].size() && givesCeiling(parsed_data["Components"][tracked]));
+    }
     if (!maxSpecified)
     {
       autoMacroStateMaximum = true;
@@ -8340,13 +8567,13 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     if (!probe.crossSection.has_value() || !(probe.crossSection.value() > 0.0))
     {
       throw std::runtime_error(
-          std::format("[Input reader]: 'ComputeBET' requires component '{}' to set a positive 'CrossSection' [횇짼]\n",
+          std::format("[Input reader]: 'ComputeBET' requires component '{}' to set a positive 'CrossSection' [Å²]\n",
                       probe.name));
     }
     if (!probe.liquidVolume.has_value() || !(probe.liquidVolume.value() > 0.0))
     {
       throw std::runtime_error(std::format(
-          "[Input reader]: 'ComputeBET' requires component '{}' to set a positive 'LiquidVolume' [횇쨀/molecule]\n",
+          "[Input reader]: 'ComputeBET' requires component '{}' to set a positive 'LiquidVolume' [Å³/molecule]\n",
           probe.name));
     }
     if (!probe.saturationPressure.has_value() || !(probe.saturationPressure.value() > 0.0))
@@ -8476,160 +8703,169 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::genera
     "PairDevice",
     "CBMCDevice",
     "Resident",
+    "ValidateForceEngine",
     "DomainGrid",
     "Components",
     "Systems"};
 
 const std::set<std::string, InputReader::InsensitiveCompare> InputReader::systemOptions = []
 {
-  std::set<std::string, InputReader::InsensitiveCompare> options{"MinMacrostate",
-                                                                 "MaxMacrostate",
-                                                                 "ForceField",
-                                                                 "OmitEwaldFourier",
-                                                                 "ComputePolarization",
-                                                                 "ChargeMethod",
-                                                                 "ModifiedShiftedForceBeta",
-                                                                 "VolumeMoveProbability",
-                                                                 "AnisotropicVolumeMoveProbability",
-                                                                 "GibbsVolumeMoveProbability",
-                                                                 "ParallelTemperingSwapProbability",
-                                                                 "HybridMCProbability",
-                                                                 "HybridMCMoveNumberOfSteps",
-                                                                 "HybridMCUseForceEngine",
-                                                                 "CrossLinkSwapProbability",
-                                                                 "CrossLinkFormationProbability",
-                                                                 "CrossLinkExchangeProbability",
-                                                                 "CrossLinkBonds",
-                                                                 "InitialCrossLinks",
-                                                                 "Polymerization",
-                                                                 "TranslationSmartMCAllProbability",
-                                                                 "ForceBiasTranslationAllProbability",
-                                                                 "RotationSmartMCAllProbability",
-                                                                 "Type",
-                                                                 "ExternalTemperature",
-                                                                 "ExternalTemperatures",
-                                                                 "SoluteTemperingComponent",
-                                                                 "SoluteTemperingTemperatures",
-                                                                 "ExternalPressures",
-                                                                 "ExternalPressure",
-                                                                 "ExternalPressureX",
-                                                                 "ExternalPressureY",
-                                                                 "ExternalPressureZ",
-                                                                 "UseChargesFrom",
-                                                                 "Framework",
-                                                                 "FrameworkDefinition",
-                                                                 "FrameworkType",
-                                                                 "CellType",
-                                                                 "MonoclinicAngleType",
-                                                                 "Name",
-                                                                 "FileName",
-                                                                 "NumberOfUnitCells",
-                                                                 "HeliumVoidFraction",
-                                                                 "BoxLengths",
-                                                                 "BoxAngles",
-                                                                 "ExternalField",
-                                                                 "PrintEnergyTerms",
-                                                                 "WriteEnergyLog",
-                                                                 "ComputeZeroLoadingHeatOfAdsorption",
-                                                                 "UseEnergyBias",
-                                                                 "EnergyBiasMode",
-                                                                 "EnergyBiasSpacing",
-                                                                 "EnergyBiasGridSize",
-                                                                 "EnergyBiasOrientations",
-                                                                 "EnergyBiasTempering",
-                                                                 "EnergyBiasFloor",
-                                                                 "EnergyBiasEnvelope",
-                                                                 "EnergyBiasRebuildEvery",
-                                                                 "EnergyBiasRebuildDrift",
-                                                                 "ComputeEnergyHistogram",
-                                                                 "SampleEnergyHistogramEvery",
-                                                                 "WriteEnergyHistogramEvery",
-                                                                 "NumberOfBinsEnergyHistogram",
-                                                                 "LowerLimitEnergyHistogram",
-                                                                 "UpperLimitEnergyHistogram",
-                                                                 "ComputeNumberOfMoleculesHistogram",
-                                                                 "SampleNumberOfMoleculesHistogramEvery",
-                                                                 "WriteNumberOfMoleculesHistogramEvery",
-                                                                 "LowerLimitNumberOfMoleculesHistogram",
-                                                                 "UpperLimitNumberOfMoleculesHistogram",
-                                                                 "ComputeElasticConstantsFromFluctuations",
-                                                                 "ElasticConstantsSampleEvery",
-                                                                 "ComputeRDF",
-                                                                 "SampleRDFEvery",
-                                                                 "WriteRDFEvery",
-                                                                 "NumberOfBinsRDF",
-                                                                 "UpperLimitRDF",
-                                                                 "ComputeConventionalRDF",
-                                                                 "SampleConventionalRDFEvery",
-                                                                 "WriteConventionalRDFEvery",
-                                                                 "NumberOfBinsConventionalRDF",
-                                                                 "RangeConventionalRDF",
-                                                                 "ComputeRadicalWaitingTimes",
-                                                                 "WriteRadicalWaitingTimesEvery",
-                                                                 "BinsPerDecadeRadicalWaitingTimes",
-                                                                 "ComputePolymerChains",
-                                                                 "SamplePolymerChainsEvery",
-                                                                 "WritePolymerChainsEvery",
-                                                                 "SamplingPolymerChains",
-                                                                 "LagStepsPolymerChains",
-                                                                 "ConversionBinsPolymerChains",
-                                                                 "MinimumLengthPolymerChains",
-                                                                 "MassWeightedPolymerChains",
-                                                                 "ComputeMSD",
-                                                                 "SampleMSDEvery",
-                                                                 "WriteMSDEvery",
-                                                                 "SampleNumberOfMoleculesEvolutionEvery",
-                                                                 "WriteNumberOfMoleculesEvolutionEvery",
-                                                                 "SampleVolumeEvolutionEvery",
-                                                                 "WriteVolumeEvolutionEvery",
-                                                                 "NumberOfBlockElementsMSD",
-                                                                 "ComputeVACF",
-                                                                 "SampleVACFEvery",
-                                                                 "WriteVACFEvery",
-                                                                 "NumberOfBuffersVACF",
-                                                                 "BufferLengthVACF",
-                                                                 "ComputeDensityGrid",
-                                                                 "SampleDensityGridEvery",
-                                                                 "WriteDensityGridEvery",
-                                                                 "DensityGridSize",
-                                                                 "DensityGridPseudoAtomsList",
-                                                                 "DensityGridNormalization",
-                                                                 "DensityGridBinning",
-                                                                 "OutputPDBMovie",
-                                                                 "SampleMovieEvery",
-                                                                 "RestrictMoviePositionsToBox",
-                                                                 "ComputeNumberOfMoleculesEvolution",
-                                                                 "ComputeVolumeEvolution",
-                                                                 "WriteLammpsData",
-                                                                 "WriteLammpsDataEvery",
-                                                                 "Ensemble",
-                                                                 "ThermostatChainLength",
-                                                                 "Thermostat",
-                                                                 "LangevinFriction",
-                                                                 "BarostatChainLength",
-                                                                 "NumberOfRespaSteps",
-                                                                 "NumberOfYoshidaSuzukiSteps",
-                                                                 "TimeScaleParameterThermostat",
-                                                                 "TimeScaleParameterBarostat",
-                                                                 "BarostatCoupling",
-                                                                 "TimeStep",
-                                                                 "MacroStateUseBias",
-                                                                 "MacroStateUseWangLandau",
-                                                                 "MacroStateRezeroAfterInitialization",
-                                                                 "MacroStateMinimumNumberOfMolecules",
-                                                                 "MacroStateMaximumNumberOfMolecules",
-                                                                 "RestartFileName",
-                                                                 "ReactionCBMCProbability",
-                                                                 "ReactionConventionalCFCMCProbability",
-                                                                 "ReactionConventionalCBCFCMCProbability",
-                                                                 "ReactionCFCMCProbability",
-                                                                 "ReactionCBCFCMCProbability",
-                                                                 "MaximumReactionLambdaChange",
-                                                                 "MaximumReactionLambdaChangeProducts",
-                                                                 "LambdaSwitchPoint",
-                                                                 "Reactions",
-                                                                 "ThermochemicalDatabase",
-                                                                 "dcTST"};
+  std::set<std::string, InputReader::InsensitiveCompare> options{
+      "MinMacrostate",
+      "MaxMacrostate",
+      "ForceField",
+      "OmitEwaldFourier",
+      "ComputePolarization",
+      "OmitInterPolarization",
+      "UseEwaldGuestPolarization",
+      "PolarizationModel",
+      "PolarizationSolver",
+      "PolarizationDamping",
+      "PolarizationTolerance",
+      "PolarizationMaximumIterations",
+      "ChargeMethod",
+      "ModifiedShiftedForceBeta",
+      "VolumeMoveProbability",
+      "AnisotropicVolumeMoveProbability",
+      "GibbsVolumeMoveProbability",
+      "ParallelTemperingSwapProbability",
+      "HybridMCProbability",
+      "HybridMCMoveNumberOfSteps",
+      "HybridMCUseForceEngine",
+      "CrossLinkSwapProbability",
+      "CrossLinkFormationProbability",
+      "CrossLinkExchangeProbability",
+      "CrossLinkBonds",
+      "InitialCrossLinks",
+      "Polymerization",
+      "TranslationSmartMCAllProbability",
+      "ForceBiasTranslationAllProbability",
+      "RotationSmartMCAllProbability",
+      "Type",
+      "ExternalTemperature",
+      "ExternalTemperatures",
+      "SoluteTemperingComponent",
+      "SoluteTemperingTemperatures",
+      "ExternalPressures",
+      "ExternalPressure",
+      "ExternalPressureX",
+      "ExternalPressureY",
+      "ExternalPressureZ",
+      "UseChargesFrom",
+      "Framework",
+      "FrameworkDefinition",
+      "FrameworkType",
+      "CellType",
+      "MonoclinicAngleType",
+      "Name",
+      "FileName",
+      "NumberOfUnitCells",
+      "HeliumVoidFraction",
+      "BoxLengths",
+      "BoxAngles",
+      "ExternalField",
+      "PrintEnergyTerms",
+      "WriteEnergyLog",
+      "ComputeZeroLoadingHeatOfAdsorption",
+      "UseEnergyBias",
+      "EnergyBiasMode",
+      "EnergyBiasSpacing",
+      "EnergyBiasGridSize",
+      "EnergyBiasOrientations",
+      "EnergyBiasTempering",
+      "EnergyBiasFloor",
+      "EnergyBiasEnvelope",
+      "EnergyBiasRebuildEvery",
+      "EnergyBiasRebuildDrift",
+      "ComputeEnergyHistogram",
+      "SampleEnergyHistogramEvery",
+      "WriteEnergyHistogramEvery",
+      "NumberOfBinsEnergyHistogram",
+      "LowerLimitEnergyHistogram",
+      "UpperLimitEnergyHistogram",
+      "ComputeNumberOfMoleculesHistogram",
+      "SampleNumberOfMoleculesHistogramEvery",
+      "WriteNumberOfMoleculesHistogramEvery",
+      "LowerLimitNumberOfMoleculesHistogram",
+      "UpperLimitNumberOfMoleculesHistogram",
+      "ComputeElasticConstantsFromFluctuations",
+      "ElasticConstantsSampleEvery",
+      "ComputeRDF",
+      "SampleRDFEvery",
+      "WriteRDFEvery",
+      "NumberOfBinsRDF",
+      "UpperLimitRDF",
+      "ComputeConventionalRDF",
+      "SampleConventionalRDFEvery",
+      "WriteConventionalRDFEvery",
+      "NumberOfBinsConventionalRDF",
+      "RangeConventionalRDF",
+      "ComputeRadicalWaitingTimes",
+      "WriteRadicalWaitingTimesEvery",
+      "BinsPerDecadeRadicalWaitingTimes",
+      "ComputePolymerChains",
+      "SamplePolymerChainsEvery",
+      "WritePolymerChainsEvery",
+      "SamplingPolymerChains",
+      "LagStepsPolymerChains",
+      "ConversionBinsPolymerChains",
+      "MinimumLengthPolymerChains",
+      "MassWeightedPolymerChains",
+      "ComputeMSD",
+      "SampleMSDEvery",
+      "WriteMSDEvery",
+      "SampleNumberOfMoleculesEvolutionEvery",
+      "WriteNumberOfMoleculesEvolutionEvery",
+      "SampleVolumeEvolutionEvery",
+      "WriteVolumeEvolutionEvery",
+      "NumberOfBlockElementsMSD",
+      "ComputeVACF",
+      "SampleVACFEvery",
+      "WriteVACFEvery",
+      "NumberOfBuffersVACF",
+      "BufferLengthVACF",
+      "ComputeDensityGrid",
+      "SampleDensityGridEvery",
+      "WriteDensityGridEvery",
+      "DensityGridSize",
+      "DensityGridPseudoAtomsList",
+      "DensityGridNormalization",
+      "DensityGridBinning",
+      "OutputPDBMovie",
+      "SampleMovieEvery",
+      "RestrictMoviePositionsToBox",
+      "ComputeNumberOfMoleculesEvolution",
+      "ComputeVolumeEvolution",
+      "WriteLammpsData",
+      "WriteLammpsDataEvery",
+      "Ensemble",
+      "ThermostatChainLength",
+      "Thermostat",
+      "LangevinFriction",
+      "BarostatChainLength",
+      "NumberOfRespaSteps",
+      "NumberOfYoshidaSuzukiSteps",
+      "TimeScaleParameterThermostat",
+      "TimeScaleParameterBarostat",
+      "BarostatCoupling",
+      "TimeStep",
+      "MacroStateUseBias",
+      "MacroStateUseWangLandau",
+      "MacroStateRezeroAfterInitialization",
+      "MacroStateMinimumNumberOfMolecules",
+      "MacroStateMaximumNumberOfMolecules",
+      "RestartFileName",
+      "ReactionCBMCProbability",
+      "ReactionConventionalCFCMCProbability",
+      "ReactionConventionalCBCFCMCProbability",
+      "ReactionCFCMCProbability",
+      "ReactionCBCFCMCProbability",
+      "MaximumReactionLambdaChange",
+      "MaximumReactionLambdaChangeProducts",
+      "LambdaSwitchPoint",
+      "Reactions",
+      "ThermochemicalDatabase",
+      "dcTST"};
   for (const std::string_view option : mbxSystemOptions()) options.emplace(option);
   return options;
 }();

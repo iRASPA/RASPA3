@@ -99,6 +99,24 @@ independent because they come from separate runs:
 \f$\delta^2(\Delta F) = \sum_k w_k^2\,\delta_k^2\f$ with \f$w_k\f$ the weights
 of the quadrature rule.
 
+### With blocking pockets
+
+[Blocking pockets](\ref blocking_pockets_page) do not act on the molecule at
+\f$\lambda = 0\f$ and act with their full radius at every \f$\lambda\f$ above
+it. The free energy of that step is not in
+\f$\langle\partial U/\partial\lambda\rangle\f$ and has to be added,
+
+\f[
+\mu^\text{ex} = -k_BT\ln f
++ \int_0^1 \left\langle \frac{\partial U}{\partial\lambda}\right\rangle_\lambda d\lambda ,
+\f]
+
+with \f$f\f$ the fraction of the samples at \f$\lambda = 0\f$ in which the
+molecule is outside the pockets. The run at `"LambdaBinIndex" : 0` prints
+\f$f\f$ and the term to add. The average it reports for
+\f$\partial U/\partial\lambda\f$ is over the samples outside the pockets, which
+is the value the integral starts with.
+
 ## Compared with the other routes to a chemical potential
 
 - **Widom insertion** measures
@@ -118,6 +136,8 @@ of the quadrature rule.
 - The system must be equilibrated at each \f$\lambda\f$ separately; the
   environment of a nearly decoupled molecule differs from that of a coupled
   one.
+- With blocking pockets, the term \f$-k_BT\ln f\f$ of the run at
+  \f$\lambda = 0\f$ must be added to the integral.
 - The curve \f$\langle\partial U/\partial\lambda\rangle(\lambda)\f$ should be
   inspected, not only its integral. A kink or a jump signals a transition
   along the path (the molecule moving to a different site, for instance),

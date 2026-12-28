@@ -12,6 +12,7 @@ import running_energy;
 import simulationbox;
 import units;
 import system;
+import interactions_mutual_polarization;
 
 namespace
 {
@@ -64,6 +65,7 @@ void EnergyEvaluation::run()
   for (std::size_t systemId = 0; systemId != systems.size(); ++systemId)
   {
     const System& system = systems[systemId];
+    InputReader::validateElectrostatics(system, InputReader::SimulationType::EnergyEvaluation);
     const bool hasFractionalConfiguration =
         std::ranges::any_of(system.components, [](const Component& component)
                             { return component.hasFractionalMolecule || component.fixedLambdaBin.has_value(); }) ||
@@ -100,6 +102,8 @@ void EnergyEvaluation::run()
     system.validateMBX();
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
+    system.createExternalFieldInterpolationGrid(std::cout, systemId);
+    system.createFrameworkInterpolationGrids(std::cout);
     system.precomputeTotalRigidEnergy();
 
     std::array<double, 7> mbxTerms{};
@@ -146,6 +150,17 @@ void EnergyEvaluation::run()
               : "The raw MBX one-body (1B) term is reported here but excluded from the RASPA-MBX total energy.";
     }
 
+    if (system.forceField.computePolarization)
+    {
+      systemOutput["polarizationModel"] = system.forceField.mutualPolarization() ? "Mutual" : "Direct";
+      if (system.forceField.mutualPolarization())
+      {
+        Interactions::Polarization::Statistics pcg;
+        pcg.addLastSolve();
+        systemOutput["mutualPolarization"] = {{"iterations", pcg.iterations},
+                                              {"relativeResidual", pcg.lastRelativeResidual}};
+      }
+    }
     output["systems"].push_back(std::move(systemOutput));
   }
 

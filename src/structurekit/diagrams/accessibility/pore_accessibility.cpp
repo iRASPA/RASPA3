@@ -59,7 +59,15 @@ PoreAccessibility PoreAccessibility::create(const UnitCell& unitCell,
 {
   // Inflate atoms by the probe radius; the network's node radii then measure the room
   // available to the probe's centre.
-  std::vector<double> inflatedRadii(radii.size());
+  // One radius to an atom. No radii at all are atoms of no radius, as the network takes them, and they are inflated
+  // like any others: handed on as no radii, the probe was not in the network (points for its centre) at all. Any
+  // other number of them is a mistake of the caller, and the queries read the radius of every atom.
+  if (!radii.empty() && radii.size() != fractionalPositions.size())
+  {
+    throw std::invalid_argument(std::format("PoreAccessibility: {} radii for {} atoms", radii.size(),
+                                            fractionalPositions.size()));
+  }
+  std::vector<double> inflatedRadii(fractionalPositions.size(), probeRadius);
   for (std::size_t i = 0; i < radii.size(); ++i) inflatedRadii[i] = radii[i] + probeRadius;
 
   return createFromNetwork(VoronoiNetwork::create(unitCell, fractionalPositions, inflatedRadii), Metric::Power,
@@ -75,6 +83,14 @@ PoreAccessibility PoreAccessibility::createFromNetwork(VoronoiNetwork network, M
   if (!(unitCell.volume > 0.0))
   {
     throw std::invalid_argument("PoreAccessibility: the unit cell has no volume");
+  }
+  // every query reads the radius of each atom it finds in the bins, and the vectors to the nodes of its cell
+  if (network.atomRadii.size() != network.atomPositionsFractional.size() ||
+      network.atomNodeVectors.size() != network.atomPositionsFractional.size())
+  {
+    throw std::invalid_argument(std::format(
+        "PoreAccessibility: a network of {} atoms with {} radii and the nodes of {} cells",
+        network.atomPositionsFractional.size(), network.atomRadii.size(), network.atomNodeVectors.size()));
   }
   accessibility.unitCell = unitCell;
   accessibility.metric = metric;
@@ -144,13 +160,17 @@ PoreAccessibility PoreAccessibility::createFromNetwork(VoronoiNetwork network, M
 
   // The nodes into the same bins, for the containment test. Nodes too narrow for the probe are left out:
   // they carry no pore and so can say nothing about a point that lands in one of them.
+  accessibility.wrappedNodePositions.reserve(accessibility.network.nodes.size());
+  for (const VoronoiNode& node : accessibility.network.nodes)
+  {
+    accessibility.wrappedNodePositions.push_back(unitCell.cell * double3::fract(unitCell.inverseCell * node.position));
+  }
   accessibility.nodeBins.assign(accessibility.bins.size(), {});
   accessibility.nodeBinMaximumClearance.assign(accessibility.bins.size(), 0.0);
   for (std::size_t i = 0; i < accessibility.network.nodes.size(); ++i)
   {
     if (accessibility.channels.nodePoreId[i] < 0) continue;
-    double3 fractional = double3::fract(unitCell.inverseCell * accessibility.network.nodes[i].position);
-    int3 bin = binOfFractional(fractional, gridSize);
+    int3 bin = binOfFractional(unitCell.inverseCell * accessibility.wrappedNodePositions[i], gridSize);
     std::size_t index = static_cast<std::size_t>((bin.z * gridSize.y + bin.y) * gridSize.x + bin.x);
     accessibility.nodeBins[index].push_back(i);
     accessibility.nodeBinMaximumClearance[index] =
@@ -353,6 +373,13 @@ std::optional<std::size_t> PoreAccessibility::containingNode(const double3& poin
 {
   // No nodes, no ball to hold the point; and a classifier that was never built has no bins to look in.
   if (network.nodes.empty() || nodeBins.empty()) return std::nullopt;
+  // With no atoms every active node's free ball contains the entire periodic cell.
+  if (atomPositions.empty())
+  {
+    for (std::size_t i = 0; i < network.nodes.size(); ++i)
+      if (channels.nodePoreId[i] >= 0 && (!accessibleOnly || nodeAccessible[i])) return i;
+    return std::nullopt;
+  }
 
   double3 fractional = double3::fract(unitCell.inverseCell * point);
   double3 wrappedPoint = unitCell.cell * fractional;
@@ -388,7 +415,7 @@ std::optional<std::size_t> PoreAccessibility::containingNode(const double3& poin
           for (std::size_t nodeIndex : nodeBins[index])
           {
             if (accessibleOnly && nodeAccessible[nodeIndex] == 0) continue;
-            double3 delta = network.nodes[nodeIndex].position + imageShift;
+            double3 delta = wrappedNodePositions[nodeIndex] + imageShift;
             double reach = delta.length() - nodeClearance[nodeIndex];
             if (reach < deepest)
             {

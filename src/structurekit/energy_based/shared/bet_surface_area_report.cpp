@@ -176,6 +176,7 @@ void BETSurfaceArea::run(const EnergyBackend &backend, const PairInteractions &i
   // occupancy is kept finite.
   double logShift = 0.0;
   double logBoltzmann = -std::numeric_limits<double>::max();
+  applyBlockingSpheresToEnergy(field.energy, field.gridSize, field.unitCell, blockingSpheres, 0.0, ceiling);
   if (!this->field.energy.empty())
   {
     logShift = -std::numeric_limits<double>::max();
@@ -189,10 +190,10 @@ void BETSurfaceArea::run(const EnergyBackend &backend, const PairInteractions &i
   // n = (P0 V / kT) <exp(-U/kT)>, the Henry occupancy of the cell at saturation pressure, in molecules.
   const double volumeSI = framework.unitCell.volume * Units::Angstrom * Units::Angstrom * Units::Angstrom;
   const double kT = Units::BoltzmannConstant * temperature;
-  const double henryMoleculesPerCell =
-      (kT > 0.0 && !this->field.energy.empty())
-          ? std::exp(std::min(std::log(nitrogenSaturationPressure * volumeSI / kT) + logBoltzmann, 690.0))
-          : 0.0;
+  std::optional<double> logHenry;
+  if (kT > 0.0 && volumeSI > 0.0 && !this->field.energy.empty())
+    logHenry = std::log(nitrogenSaturationPressure * volumeSI / kT) + logBoltzmann;
+  const double henryMoleculesPerCell = logHenry ? std::exp(std::min(*logHenry, 690.0)) : 0.0;
 
   const double heatOfLiquefaction = nitrogenHeatOfLiquefactionKJMol / Units::EnergyToKJPerMol;
 
@@ -251,7 +252,7 @@ void BETSurfaceArea::run(const EnergyBackend &backend, const PairInteractions &i
   this->filamentFileGravimetricArea = gravimetricOf(mesh.filamentFileCapacity);
   this->filamentMidplaneGravimetricArea = gravimetricOf(mesh.filamentMidplaneCapacity);
 
-  LatticeIsotherm lattice = latticeGasIsotherm(geometry.sites, henryMoleculesPerCell,
+  LatticeIsotherm lattice = latticeGasIsothermLogHenry(geometry.sites, logHenry,
                                                temperature * Units::KelvinToEnergy, heatOfLiquefaction,
                                                geometry.neighbours);
   BETSurfaceArea latticeFit =
@@ -342,6 +343,7 @@ void BETSurfaceArea::run(const EnergyBackend &backend, const PairInteractions &i
     {
       std::size_t count = 0uz;
       double weight = 0.0;
+      double retained = 0.0;
       for (float energy : this->field.energy)
       {
         const double betaU = beta * static_cast<double>(energy);
@@ -350,12 +352,11 @@ void BETSurfaceArea::run(const EnergyBackend &backend, const PairInteractions &i
           ++count;
           weight += std::exp(-betaU - logShift);
         }
+        // Every retained exponent is at most threshold (at most 100 here).
+        // Summing them directly avoids cancellation against a single deep well.
+        else retained += std::exp(-betaU);
       }
-      const double remaining =
-          (totalWeight > weight)
-              ? std::exp(
-                    std::min(logShift + std::log((totalWeight - weight) / static_cast<double>(numberOfVoxels)), 690.0))
-              : 0.0;
+      const double remaining = retained / static_cast<double>(numberOfVoxels);
       std::print(myfile, "# {:>10.0f}  {:>12d}  {:>14.6g}  {:>12.6g}\n", threshold, count,
                  (totalWeight > 0.0) ? weight / totalWeight : 0.0, remaining);
     }

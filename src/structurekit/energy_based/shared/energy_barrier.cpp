@@ -12,6 +12,7 @@ import skspacegroupdatabase;
 import crystal;
 import pair_interactions;
 import units;
+import finite_value;
 import energy_shared_probe_energy_grid;
 import energy_shared_energy_backend;
 import grid_percolation;
@@ -123,9 +124,23 @@ std::pair<int, double> EnergyBarrier::dimensionalityWithin(double margin) const
 }
 
 
+namespace
+{
+// The report divides by k_B T and takes Boltzmann factors.
+void requireTemperature(double temperature)
+{
+  if (!isFiniteValue(temperature) || !(temperature > 0.0))
+  {
+    throw std::invalid_argument(std::format("EnergyBarrier: the temperature {} is not above zero\n", temperature));
+  }
+}
+}  // namespace
+
+
 void EnergyBarrier::run(const EnergyBackend &backend, const PairInteractions &interactions, const Crystal &framework,
                         std::string probePseudoAtom, uint3 gridSize, double atTemperature)
 {
+  requireTemperature(atTemperature);  // (before the grid is made)
   ProbeEnergyGrid energyGrid = backend.probeEnergyGrid(interactions, framework, probePseudoAtom, gridSize);
   this->run(interactions, framework, energyGrid, atTemperature);
 }
@@ -174,6 +189,7 @@ EnergyBarrier EnergyBarrier::fromField(uint3 gridSize, std::span<const float> en
 void EnergyBarrier::run(const PairInteractions &interactions, const Crystal &framework,
                         const ProbeEnergyGrid &energyGrid, double atTemperature)
 {
+  requireTemperature(atTemperature);
   if (energyGrid.numberOfVoxels() == 0)
   {
     this->grid = energyGrid;

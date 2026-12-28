@@ -91,6 +91,23 @@ class System:
         """
 
     @property
+    def has_bond_dipoles(self) -> bool: ...
+
+    @property
+    def guest_bond_dipole_sites(
+        self,
+    ) -> list[tuple[int, int, tuple[float, float, float], tuple[float, float, float], float]]:
+        """Snapshot of guest indices, midpoint in Angstrom, unscaled moment in Debye and scaling."""
+        ...
+
+    @property
+    def framework_bond_dipole_sites(
+        self,
+    ) -> list[tuple[int, int, tuple[float, float, float], tuple[float, float, float], float]]:
+        """Snapshot of framework indices, midpoint in Angstrom, unscaled moment in Debye and scaling."""
+        ...
+
+    @property
     def components(self) -> collections.abc.Sequence[Component]:
         """Return the configured list of components."""
         ...

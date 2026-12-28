@@ -26,7 +26,7 @@ SampledWay widestWayOf(const SampledStructure &structure, const double3 &origin,
                        std::size_t depth, RandomNumber &random)
 {
   SampledWay straight = straightWayOf(structure, origin, displacement);
-  if (depth == 0) return straight;
+  if (depth == 0 || structure.size() == 0) return straight;
 
   double length = displacement.length();
   if (length <= 0.0) return straight;
@@ -100,6 +100,12 @@ SamplingBackend samplingBackendCPU()
   backend.walksUphill = [](const SampledStructure &structure, std::span<const SampledPeak> starts,
                            std::span<const std::uint32_t> seeds, std::size_t steps, std::span<SampledPeak> into)
   {
+    if (structure.size() == 0)
+    {
+      for (std::size_t i = 0; i < starts.size(); ++i)
+        into[i] = SampledPeak{.radius = structure.clearance(starts[i].position), .position = starts[i].position};
+      return;
+    }
     const double finalStepFraction = 1.0e-4;
     const double shrink = steps > 0 ? std::pow(finalStepFraction, 1.0 / static_cast<double>(steps)) : 1.0;
 

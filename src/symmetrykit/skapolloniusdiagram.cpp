@@ -445,7 +445,11 @@ std::vector<std::size_t> coincidentGroups(const double3x3& unitCell, const doubl
       return hash;
     }
   };
-  std::unordered_map<std::array<std::int32_t, 3>, std::vector<std::size_t>, CellHash> occupants;
+  // The points of a grid cell are held in clusters, each a set of points that are already united. A new point
+  // that matches one member of a cluster belongs with all of them, so the search of that cluster stops there.
+  // In a highly symmetric structure thousands of copies fall on one spot, and comparing every pair of them
+  // takes longer than all the rest of the diagram.
+  std::unordered_map<std::array<std::int32_t, 3>, std::vector<std::vector<std::size_t>>, CellHash> occupants;
 
   // Coincidence is transitive: a vertex within tolerance of two earlier copies that are slightly further apart
   // than the tolerance from each other joins them into one group. Every match is united (union-find), not only
@@ -470,21 +474,28 @@ std::vector<std::size_t> coincidentGroups(const double3x3& unitCell, const doubl
                                                 (own.z + oz + divisions.z) % divisions.z};
           auto entry = occupants.find(neighbour);
           if (entry == occupants.end()) continue;
-          for (std::size_t other : entry->second)
+          for (const std::vector<std::size_t>& cluster : entry->second)
           {
-            double3 delta = inverseCell * (positions[p] - positions[other]);
-            delta = double3(delta.x - std::round(delta.x), delta.y - std::round(delta.y),
-                            delta.z - std::round(delta.z));
-            if ((unitCell * delta).length() < tolerance)
+            const std::size_t left = find(p);
+            const std::size_t right = find(cluster.front());
+            if (left == right) continue;
+            const bool matches = std::ranges::any_of(cluster, [&](std::size_t other)
             {
-              std::size_t left = find(p);
-              std::size_t right = find(other);
-              if (left != right) parent[left] = right;
-            }
+              double3 delta = inverseCell * (positions[p] - positions[other]);
+              delta = double3(delta.x - std::round(delta.x), delta.y - std::round(delta.y),
+                              delta.z - std::round(delta.z));
+              return (unitCell * delta).length() < tolerance;
+            });
+            if (matches) parent[left] = right;
           }
         }
 
-    occupants[{own.x, own.y, own.z}].push_back(p);
+    std::vector<std::vector<std::size_t>>& clusters = occupants[{own.x, own.y, own.z}];
+    auto home = std::ranges::find_if(clusters, [&](const auto& cluster) { return find(cluster.front()) == find(p); });
+    if (home != clusters.end())
+      home->push_back(p);
+    else
+      clusters.push_back({p});
   }
 
   // the representative of each vertex's group (a vertex alone in its group is its own)
@@ -1900,6 +1911,15 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
       }
     }
 
+    auto parameterOf = [&](const double3& position)
+    {
+      if (shape == Shape::Line) return double3::dot(position, lineDirection);
+      const double second = double3::dot(position - planeOrigin, secondAxis);
+      if (shape == Shape::Branch) return second;
+      const double first = double3::dot(position - planeOrigin, firstAxis) - centreOffset;
+      return std::atan2(second / secondSemiAxis, first / firstSemiAxis);
+    };
+
     struct OrderedVertex
     {
       std::size_t vertex;
@@ -1919,11 +1939,10 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
       double3 position = incidentVertex.position - unitCell * double3(entry.offset.x, entry.offset.y, entry.offset.z);
       double3 outgoing = incidentVertex.branches[entry.branch].direction;
 
-      double along = 0.0;
+      const double along = parameterOf(position);
       bool forward = false;
       if (shape == Shape::Line)
       {
-        along = double3::dot(position, lineDirection);
         forward = double3::dot(outgoing, lineDirection) > 0.0;
       }
       else
@@ -1936,14 +1955,12 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
         {
           // The angle of the point on the ellipse, taken on the ellipse's own scale in each direction so
           // that a flattened one is measured as soundly as a round one, and the tangent there.
-          along = std::atan2(second / secondSemiAxis, first / firstSemiAxis);
           forward = secondSemiAxis * secondSemiAxis * first * secondStep -
                         firstSemiAxis * firstSemiAxis * second * firstStep >
                     0.0;
         }
         else
         {
-          along = second;
           forward = secondStep > 0.0;
         }
       }
@@ -2109,9 +2126,6 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
           fromOffset.z == toOffset.z)
         continue;
 
-      paired[p] = true;
-      paired[q] = true;
-
       int3 toImage(fromOffset.x - toOffset.x, fromOffset.y - toOffset.y, fromOffset.z - toOffset.z);
 
       std::array<std::size_t, 3> indices = baseIndices;
@@ -2212,6 +2226,66 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
       std::size_t narrowest = 0;
       for (std::size_t s = 1; s < sampleTotal; ++s)
         if (clearance[s] < clearance[narrowest]) narrowest = s;
+
+      // In free space, a fourth site can cut out even a very short interval between
+      // the omitted negative vertices. Split the buried arc at the exact tangencies.
+      // The sign of the clearance difference is constant between consecutive roots.
+      if (!allowNegativeRadius && clearance[narrowest] < 0.0)
+      {
+        auto arcParameter = [&](const double3& point)
+        {
+          double along = parameterOf(point);
+          if (wraps && along < alongFrom) along += 2.0 * std::numbers::pi;
+          return along;
+        };
+        // The endpoints have nonnegative clearance and there is only one minimum.
+        double left = alongFrom, right = alongTo;
+        for (const double3& point : trisectorPointsAtClearance(baseCentres, tangentRadii, 0.0))
+        {
+          const double along = arcParameter(point);
+          if (along <= alongFrom || along >= alongTo) continue;
+          if (along < arcParameter(curve[narrowest] - toArcFrame)) left = along;
+          else right = along;
+        }
+
+        // Every buried centre lies within site 0. Any intruder must overlap it.
+        // Query around its wrapped image, then work in the triple's common frame.
+        const double3 home = grid.positions[baseIndices[0]];
+        bool interrupted = false;
+        grid.forEachNear(home, tangentRadii[0] + maximumRadius,
+                         [&](std::size_t j, const double3& image, const int3&)
+        {
+          if (interrupted || (image - home).length() >= tangentRadii[0] + radii[j]) return;
+          const double3 site = baseCentres[0] + (image - home);
+          for (std::size_t i = 0; i < 3; ++i)
+            if (j == baseIndices[i] && (site - baseCentres[i]).length() < emptinessTolerance) return;
+
+          const double radius = radii[j] - emptinessTolerance;
+          if (radius <= 0.0) return;
+          const auto contacts = tangentSpheresOf({baseCentres[0], baseCentres[1], baseCentres[2], site},
+                                                {tangentRadii[0], tangentRadii[1], tangentRadii[2], radius}, true);
+          std::array<double, 4> cuts{left, right};
+          std::size_t count = 2;
+          for (const auto& contact : contacts)
+          {
+            const double along = arcParameter(contact.centre);
+            if (along > left && along < right) cuts[count++] = along;
+          }
+          std::sort(cuts.begin(), cuts.begin() + count);
+          for (std::size_t i = 1; i < count; ++i)
+          {
+            const auto point = curvePoint(std::midpoint(cuts[i - 1], cuts[i]));
+            if (point && point->second < 0.0 && (point->first - site).length() < radius + point->second)
+            {
+              interrupted = true;
+              return;
+            }
+          }
+        });
+        if (interrupted) continue;
+      }
+      paired[p] = true;
+      paired[q] = true;
 
       // The tangent of the trisector at the narrowest sample. The curve is the intersection of two
       // clearance bisectors, whose normals at a point are the differences of the unit vectors from the
@@ -2751,13 +2825,34 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
   // the diagram, which a point just outside the inner one settles.
   //
   // A boundary that does not close, cut off by the free region, has no inside to speak of and is left as it is.
-  auto joinLoopsOfOneRegion = [&](const PrimitivePatch& patch, std::map<FaceCorner, FaceCorner>& parent, auto&& find)
+  struct Loop
   {
+    FaceCorner member;
+    std::vector<std::size_t> edges;  // positions in the edges of the patch
+    std::vector<double2> outline;
+    std::vector<std::size_t> arcMiddles;  // samples in the middle of an arc, where the curve has no corner
+    double area;
+  };
+  auto insideOutline = [](const std::vector<double2>& outline, const double2& point)
+  {
+    bool in = false;
+    for (std::size_t i = 0, j = outline.size() - 1; i < outline.size(); j = i++)
+      if ((outline[i].y > point.y) != (outline[j].y > point.y) &&
+          point.x < outline[i].x + (outline[j].x - outline[i].x) * (point.y - outline[i].y) / (outline[j].y - outline[i].y))
+        in = !in;
+    return in;
+  };
+  // The closed boundaries with vertices of a surface, laid flat: one to a component of its edges as the vertices
+  // connect them, so they are asked for before components are joined. With a single component there is nothing to
+  // join, and they are made only where they are asked for all the same ('always': a surface with a disc on it).
+  auto closedLoopsOf = [&](const PrimitivePatch& patch, auto&& find, bool always)
+  {
+    std::vector<Loop> loops;
     std::map<FaceCorner, std::vector<std::size_t>> edgesOfComponent;
     for (std::size_t e = 0; e < patch.edges.size(); ++e)
       if (!diagram.edges[patch.edges[e].edgeIndex].isLoop)
         edgesOfComponent[find(cornersOf(patch.edges[e])[0])].push_back(e);
-    if (edgesOfComponent.size() < 2) return;
+    if (edgesOfComponent.empty() || (edgesOfComponent.size() < 2 && !always)) return loops;
 
     const double3 ownerCentre = grid.positions[patch.owner];
     const double3 otherCentre =
@@ -2765,14 +2860,6 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
     const double ownerRadius = radii[patch.owner];
     const double otherRadius = radii[patch.other];
 
-    struct Loop
-    {
-      FaceCorner member;
-      std::vector<double2> outline;
-      std::vector<std::size_t> arcMiddles;  // samples in the middle of an arc, where the curve has no corner
-      double area;
-    };
-    std::vector<Loop> loops;
     for (const auto& [root, members] : edgesOfComponent)
     {
       // Each corner of a closed boundary is met by two of its edges, so walking from one comes back to it.
@@ -2783,7 +2870,7 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
       for (const auto& [corner, meeting] : atCorner) closed = closed && meeting.size() == 2;
       if (!closed) continue;
 
-      Loop loop{root, {}, {}, 0.0};
+      Loop loop{root, members, {}, {}, 0.0};
       std::set<std::size_t> walked;
       FaceCorner corner = cornersOf(patch.edges[members.front()])[0];
       for (std::size_t step = 0; step < members.size(); ++step)
@@ -2812,16 +2899,20 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
       loop.area = std::abs(loop.area);
       loops.push_back(std::move(loop));
     }
+    return loops;
+  };
 
-    auto inside = [](const std::vector<double2>& outline, const double2& point)
-    {
-      bool in = false;
-      for (std::size_t i = 0, j = outline.size() - 1; i < outline.size(); j = i++)
-        if ((outline[i].y > point.y) != (outline[j].y > point.y) &&
-            point.x < outline[i].x + (outline[j].x - outline[i].x) * (point.y - outline[i].y) / (outline[j].y - outline[i].y))
-          in = !in;
-      return in;
-    };
+  auto joinLoopsOfOneRegion = [&](const PrimitivePatch& patch, const std::vector<Loop>& loops,
+                                  std::map<FaceCorner, FaceCorner>& parent, auto&& find)
+  {
+    if (loops.size() < 2) return;
+    const auto& inside = insideOutline;
+
+    const double3 ownerCentre = grid.positions[patch.owner];
+    const double3 otherCentre =
+        grid.positions[patch.other] + unitCell * double3(patch.relativeImage.x, patch.relativeImage.y, patch.relativeImage.z);
+    const double ownerRadius = radii[patch.owner];
+    const double otherRadius = radii[patch.other];
 
     for (const Loop& hole : loops)
     {
@@ -2905,7 +2996,103 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
       FaceCorner right = find(corners[1]);
       if (left != right) parent[left] = right;
     }
-    joinLoopsOfOneRegion(patch, parent, find);
+    // (the rings that bound a face of their own are asked for first: the loops are made for a surface that has one)
+    std::vector<std::size_t> discRings;  // positions in the edges of the patch
+    for (std::size_t e = 0; e < patch.edges.size(); ++e)
+      if (diagram.edges[patch.edges[e].edgeIndex].isLoop && ringBoundsOwnFace(patch.edges[e])) discRings.push_back(e);
+    const std::vector<Loop> loops = closedLoopsOf(patch, find, !discRings.empty());
+    joinLoopsOfOneRegion(patch, loops, parent, find);
+
+    // A ring that bounds a face of its own bounds the disc it encloses, and that disc can have holes: another site
+    // nearer in the middle of it, behind a ring of its own or behind arcs between vertices. The holes are further
+    // boundaries of the one region. The disc is where every further site of the ring is farther than the
+    // clearance, so that a point of the sheet is placed by its distances alone, in the frame of the patch.
+    const double3 patchOwnerCentre = grid.positions[patch.owner];
+    const double3 patchOtherCentre =
+        grid.positions[patch.other] + unitCell * double3(patch.relativeImage.x, patch.relativeImage.y, patch.relativeImage.z);
+    auto inFrameOfPatch = [&](const PatchEdge& patchEdge, const double3& point)
+    {
+      const int3& owner = diagram.edges[patchEdge.edgeIndex].siteImages[patchEdge.ownerLocal];
+      return point - unitCell * double3(owner.x, owner.y, owner.z);
+    };
+    auto insideDiscOf = [&](const PatchEdge& ringEdge, const double3& point)
+    {
+      const SKApolloniusEdge& ring = diagram.edges[ringEdge.edgeIndex];
+      const int3& owner = ring.siteImages[ringEdge.ownerLocal];
+      const double clearance = (point - patchOwnerCentre).length() - radii[patch.owner];
+      for (std::size_t local = 0; local < ring.siteIndices.size(); ++local)
+      {
+        if (local == ringEdge.ownerLocal || local == ringEdge.otherLocal) continue;
+        const int3& image = ring.siteImages[local];
+        const double3 centre = grid.positions[ring.siteIndices[local]] +
+                               unitCell * double3(image.x - owner.x, image.y - owner.y, image.z - owner.z);
+        if (!((point - centre).length() - radii[ring.siteIndices[local]] > clearance + 1.0e-9)) return false;
+      }
+      return true;
+    };
+    // the middle of an arc between two vertices, in the frame of the patch
+    auto middleOf = [&](const PatchEdge& patchEdge) -> std::optional<double3>
+    {
+      auto path = arcPaths.find(patchEdge.edgeIndex);
+      if (path == arcPaths.end() || path->second.empty()) return std::nullopt;
+      return inFrameOfPatch(patchEdge, path->second[path->second.size() / 2]);
+    };
+    auto flattened = [&](const double3& point)
+    { return flattenedOnSheet(patchOwnerCentre, radii[patch.owner], patchOtherCentre, radii[patch.other], point); };
+    // The closed boundaries inside a disc, and of those the smallest that holds a point of the sheet other than
+    // one of its own ('ownEdge'): the boundary directly around it.
+    auto loopsInsideDisc = [&](std::size_t ringPosition)
+    {
+      std::vector<const Loop*> within;
+      for (const Loop& loop : loops)
+      {
+        const std::optional<double3> middle = middleOf(patch.edges[loop.edges.front()]);
+        if (middle.has_value() && insideDiscOf(patch.edges[ringPosition], middle.value())) within.push_back(&loop);
+      }
+      return within;
+    };
+    auto loopAround = [&](const std::vector<const Loop*>& within, const double3& point,
+                          std::optional<std::size_t> ownEdge) -> const Loop*
+    {
+      const double2 flat = flattened(point);
+      const Loop* around = nullptr;
+      for (const Loop* loop : within)
+      {
+        if (ownEdge.has_value() && std::ranges::find(loop->edges, ownEdge.value()) != loop->edges.end()) continue;
+        if (!insideOutline(loop->outline, flat)) continue;
+        if (around == nullptr || loop->area < around->area) around = loop;
+      }
+      return around;
+    };
+    // The boundaries with vertices inside one disc that have no other boundary around them are holes in the one
+    // region, and are joined here. The ring is put on their face below. A boundary with another around it is not
+    // a boundary of the disc: it is across that other, a hole, from the region of the disc, the rim of an island
+    // of the sheet left in the hole (three sites nearer round the middle of a disc, and the two of the sheet
+    // nearest again between them), or of the same region as the boundary around it, which was settled where the
+    // loops of one region are joined. Every boundary inside the disc was joined to it: the island was one face
+    // with the disc around the hole it lies in, a closed face, and Euler's formula one under.
+    std::map<std::size_t, FaceCorner> holeOfDisc;
+    std::map<std::size_t, std::vector<const Loop*>> loopsOfDisc;
+    for (std::size_t ringPosition : discRings)
+    {
+      const std::vector<const Loop*>& within =
+          loopsOfDisc.try_emplace(ringPosition, loopsInsideDisc(ringPosition)).first->second;
+      for (std::size_t e = 0; e < patch.edges.size(); ++e)
+      {
+        const PatchEdge& patchEdge = patch.edges[e];
+        if (diagram.edges[patchEdge.edgeIndex].isLoop) continue;
+        const std::optional<double3> middle = middleOf(patchEdge);
+        if (!middle.has_value() || !insideDiscOf(patch.edges[ringPosition], middle.value())) continue;
+        if (loopAround(within, middle.value(), e) != nullptr) continue;
+        const FaceCorner corner = find(cornersOf(patchEdge)[0]);
+        auto [iterator, inserted] = holeOfDisc.try_emplace(ringPosition, corner);
+        if (!inserted)
+        {
+          const FaceCorner joined = find(iterator->second);
+          if (joined != corner) parent[corner] = joined;
+        }
+      }
+    }
 
     std::map<FaceCorner, std::size_t> componentFace;
     for (const PatchEdge& patchEdge : patch.edges)
@@ -2930,11 +3117,55 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
     std::optional<std::size_t> faceOfRingsAlone;
     std::size_t ringsOnThatFace = 0;
 
-    for (const PatchEdge& patchEdge : patch.edges)
+    // The face of the disc that a ring encloses: that of the holes in it with vertices, or one that starts with
+    // the ring. A ring that is a hole in the disc is put on that face too. Off the axis of the sheet the ring of
+    // a disc has the third site nearer both below and above its band of clearances, bounds a face of its own by
+    // that test, and was given that face whatever was inside it: a hole there was taken for a second region (a
+    // ring for an annulus about the axis that is not there), two faces for the one, and Euler's formula one over.
+    std::map<std::size_t, std::size_t> faceOfDisc;
+    auto discFace = [&](std::size_t ringPosition)
     {
+      auto [iterator, inserted] = faceOfDisc.try_emplace(ringPosition, diagram.faces.size());
+      if (!inserted) return iterator->second;
+      if (auto hole = holeOfDisc.find(ringPosition); hole != holeOfDisc.end())
+      {
+        iterator->second = componentFace.at(find(hole->second));
+        diagram.faces[iterator->second].edgeIndices.push_back(patch.edges[ringPosition].edgeIndex);
+        return iterator->second;
+      }
+      diagram.faces.push_back(SKApolloniusFace{
+          patch.owner, patch.other, patch.relativeImage, {patch.edges[ringPosition].edgeIndex}, true});
+      cornerDegrees.emplace_back();
+      return iterator->second;
+    };
+
+    for (std::size_t position = 0; position < patch.edges.size(); ++position)
+    {
+      const PatchEdge& patchEdge = patch.edges[position];
       if (!diagram.edges[patchEdge.edgeIndex].isLoop) continue;
 
-      const bool boundsOwnFace = ringBoundsOwnFace(patchEdge);
+      const bool boundsOwnFace = std::ranges::find(discRings, position) != discRings.end();
+      if (boundsOwnFace)
+      {
+        discFace(position);
+        continue;
+      }
+      if (!discRings.empty())
+      {
+        const double3 onRing = inFrameOfPatch(patchEdge, diagram.edges[patchEdge.edgeIndex].bottleneckPosition);
+        auto around = std::ranges::find_if(
+            discRings, [&](std::size_t ringPosition) { return insideDiscOf(patch.edges[ringPosition], onRing); });
+        if (around != discRings.end())
+        {
+          // a hole in the face of the boundary directly around it, an island in a hole of the disc for one, and
+          // in the face of the disc where there is none
+          const Loop* directlyAround = loopAround(loopsOfDisc.at(*around), onRing, std::nullopt);
+          const std::size_t face = directlyAround != nullptr ? componentFace.at(find(directlyAround->member))
+                                                             : discFace(*around);
+          diagram.faces[face].edgeIndices.push_back(patchEdge.edgeIndex);
+          continue;
+        }
+      }
       if (componentFace.empty() && !boundsOwnFace)
       {
         if (!faceOfRingsAlone.has_value())
@@ -2960,10 +3191,6 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
         diagram.faces[componentFace.begin()->second].edgeIndices.push_back(patchEdge.edgeIndex);
         continue;
       }
-
-      diagram.faces.push_back(
-          SKApolloniusFace{patch.owner, patch.other, patch.relativeImage, {patchEdge.edgeIndex}, true});
-      cornerDegrees.emplace_back();
     }
   }
 

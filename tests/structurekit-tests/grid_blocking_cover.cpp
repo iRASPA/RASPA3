@@ -100,6 +100,36 @@ TEST(grid_blocking_cover, one_cavity_gets_one_sphere_over_its_middle)
   EXPECT_EQ(cover.spheres[0].voxelsCovered, 125u);
 }
 
+// A simulation is given the whole cavity: the probe's radius further than the positions of its centre, but not into
+// the ball of a probe at a reachable point, and never less than the sphere over those positions.
+TEST(grid_blocking_cover, the_sphere_for_a_simulation_goes_on_to_the_atoms_but_not_into_the_channel)
+{
+  const uint3 gridSize(20, 20, 20);
+  Region region(gridSize, 20.0);
+  region.paint(int3(4, 4, 4), int3(8, 8, 8), 1.0f);
+  const GridComponents components = region.componentsAbove(0.5);
+  const std::vector<std::uint8_t> needsCover(1, 1);
+
+  // the reachable rod runs along x at z = 6, 'away' steps in y from the middle of the cavity
+  const auto firstSphere = [&](std::size_t away, double probeRadius)
+  {
+    std::vector<std::uint8_t> reachable(region.openness.size(), 0);
+    for (std::size_t i = 0; i < gridSize.x; ++i) reachable[(6 * gridSize.y + 6 + away) * gridSize.x + i] = 1;
+    return coverPockets(gridSize, region.box, components.voxelPore, components.pores, needsCover, region.openness,
+                        reachable, probeRadius)
+        .spheres.at(0);
+  };
+
+  const double halfDiagonal = 0.5 * std::sqrt(3.0);
+  const double wanted = 2.0 * std::sqrt(3.0) + halfDiagonal;  // 4.33
+
+  EXPECT_NEAR(firstSphere(10, 0.0).cavityRadius, wanted, 1.0e-9) << "no probe, nothing to add";
+  EXPECT_NEAR(firstSphere(10, 1.32).radius, wanted, 1.0e-9) << "the covering itself does not change";
+  EXPECT_NEAR(firstSphere(10, 1.32).cavityRadius, wanted + 1.32, 1.0e-9);
+  EXPECT_NEAR(firstSphere(7, 1.32).cavityRadius, 7.0 - halfDiagonal - 1.32, 1.0e-9) << "stopped by the channel";
+  EXPECT_NEAR(firstSphere(6, 1.32).cavityRadius, wanted, 1.0e-9) << "never less than the positions of the centre";
+}
+
 TEST(grid_blocking_cover, a_sphere_stops_at_the_reachable_room_beside_it)
 {
   // The same cavity, with a rod of reachable points running past it four grid steps from its middle. The

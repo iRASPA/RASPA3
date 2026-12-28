@@ -135,14 +135,12 @@ SurfaceDistances surfaceDistances(const PoreAccessibility& accessibility, const 
         consider(circle.direction(end));
 
         double turning = std::atan2(double3::dot(outward, circle.second), double3::dot(outward, circle.first));
-        for (int half = 0; half < 2; ++half)
+        // The two turning points, half a circle apart, at every turn an arc can reach: it begins within one turn of
+        // zero and is at most one turn long, so that its angles lie between -pi and 4 pi.
+        for (int half = -2; half <= 5; ++half)
         {
-          for (int lift = 0; lift < 3; ++lift)
-          {
-            double angle = turning + static_cast<double>(half) * std::numbers::pi +
-                           static_cast<double>(lift - 1) * 2.0 * std::numbers::pi;
-            if (angle >= begin && angle <= end) consider(circle.direction(angle));
-          }
+          const double angle = turning + static_cast<double>(half) * std::numbers::pi;
+          if (angle >= begin && angle <= end) consider(circle.direction(angle));
         }
       }
     }
@@ -163,7 +161,7 @@ SurfaceDistances surfaceDistances(const PoreAccessibility& accessibility, const 
     // The pocket's own surface, in the frame it was measured in.
     for (std::size_t patch = 0; patch < components.componentOfPatch[atomIndex].size(); ++patch)
     {
-      if (components.componentOfPatch[atomIndex][patch] != component) continue;
+      if (component < 0 || components.componentOfPatch[atomIndex][patch] != component) continue;
       const int3 offset = components.offsetOfPatch[atomIndex][patch];
       const double3 inFrame =
           accessibility.atomPositions[atomIndex] +
@@ -210,6 +208,31 @@ SurfaceDistances surfaceDistances(const PoreAccessibility& accessibility, const 
     }
   }
   return result;
+}
+
+std::vector<double> channelSurfaceDistances(const PoreAccessibility& accessibility,
+                                             std::span<const double3> centres)
+{
+  if (centres.empty()) return {};
+  const auto components = boundaryComponents(accessibility);
+  const auto verdicts = boundaryComponentVerdicts(accessibility, components);
+  // A surface is left out only where the network has decided it is a pocket's. The sign of the volume a surface
+  // encloses, which `surfaceSides` and the void split go by, is not asked here, and that is meant: it takes the
+  // moments of every surface, a sweep of all the atoms, where this is a walk over the patches, and it could only
+  // take surfaces away. A sealed void the network has no node in (too small for a vertex with room at it, the
+  // `signDisagreements` of the split) therefore stays among the surfaces that face a channel. Every surface kept
+  // can only bring a distance down, and the distances are caps on blocking spheres (`untouchedRoomSpheres`): a room
+  // beside such a void is filled a little short of it, and no sphere is ever let into a channel for want of a
+  // surface that was dropped. The same holds for the undecided ones.
+  std::vector<std::uint8_t> facesChannel(components.numberOfComponents, 1);
+  for (std::size_t i = 0; i < verdicts.size(); ++i)
+    if (!components.componentPercolates[i] && verdicts[i].decided && !verdicts[i].accessible) facesChannel[i] = 0;
+
+  std::vector<double> distances;
+  distances.reserve(centres.size());
+  for (const auto& centre : centres)
+    distances.push_back(surfaceDistances(accessibility, components, facesChannel, -1, centre).channel);
+  return distances;
 }
 
 ExactVoidSplit exactVoidSplit(const PoreAccessibility& accessibility, const MeasuredPatches& patches,
@@ -315,13 +338,23 @@ ExactVoidSplit exactVoidSplitByComponents(const PoreAccessibility& accessibility
     // not a bound on it, and the ball of it lies within the pocket. A pocket bent round a corner can have its
     // centroid outside itself, in the framework, where the clearance is negative, or in a channel beyond,
     // where a ball about it would block a pore. Neither leaves a ball to write, and both say so with a zero.
-    pocket.centreInChannel = accessibility.provablyAccessible(pocket.centre);
-    pocket.freeRadius = pocket.centreInChannel ? 0.0 : std::max(0.0, accessibility.clearance(pocket.centre));
-
     SurfaceDistances distances =
         surfaceDistances(accessibility, components, facesChannel, static_cast<std::int32_t>(component), centre);
     pocket.coveringRadius = distances.reach;
     pocket.channelRadius = distances.channel;
+
+    // Whether the centre is in a channel. A free ball of a channel node about it is one proof, and was the only
+    // one asked for; but those balls do not fill a channel, least of all its necks, and the centroid of a pocket
+    // wound round the mouth of a channel is in the middle of that mouth: void, with room to spare, held by no
+    // ball, and a sphere was written there. The surfaces answer it for every point: the ball of the clearance
+    // about a point in the void is free, so the point is in the region bounded by the surface that ball touches,
+    // the nearest one. Where that is a surface with the accessible void before it (the nearest of those is the
+    // channel distance, which leaves the pocket's own wall out), the centre is in that void.
+    const double clearance = accessibility.clearance(pocket.centre);
+    const bool nearestSurfaceFacesChannel =
+        clearance > 0.0 && pocket.hasChannel() && distances.channel <= clearance * (1.0 + 1.0e-9) + 1.0e-9;
+    pocket.centreInChannel = accessibility.provablyAccessible(pocket.centre) || nearestSurfaceFacesChannel;
+    pocket.freeRadius = pocket.centreInChannel ? 0.0 : std::max(0.0, clearance);
   };
 
   // A cluster of atoms standing inside a pocket. Its surface encloses solid, and what it encloses is room the
@@ -365,15 +398,20 @@ ExactVoidSplit exactVoidSplitByComponents(const PoreAccessibility& accessibility
     split.closureDefect = std::max(split.closureDefect, defect);
 
     double enclosed = -(moments.radiusWeightedArea + moments.originWeighted) / 3.0;
-    if ((enclosed > 0.0) != (answer.decided && !answer.accessible))
+    if (enclosed > 0.0 && !(answer.decided && !answer.accessible))
     {
       ++split.signDisagreements;
       split.signDisagreementVolume += std::abs(enclosed);
     }
 
+    // Void, and enclosed, so sealed to the probe the surface was measured with. Under the geometric policy that makes
+    // it a pocket, whatever the network makes of it. Under the network policy the network answers for another, smaller
+    // probe, and where that one gets in the void is reachable: the area and the excluded volume of the same surface
+    // are then the channel's, and so is its volume.
+    if (enclosed > 0.0 && sides[component].side > 0) continue;
+
     if (enclosed > 0.0)
     {
-      // Void, and enclosed, so sealed: a pocket, whatever the network makes of it.
       ++split.numberOfPockets;
       if (answer.proved) ++split.provedPockets;
 

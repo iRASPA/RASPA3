@@ -105,7 +105,7 @@ export struct ForceField
   // Immutable during trial evaluation, including parallel CBMC. No Hamiltonian or archive change.
   std::vector<bool> logMorseSite{};
   std::size_t logCenterType{};
-  std::uint64_t versionNumber{4};  ///< Version number of the force field format.
+  std::uint64_t versionNumber{5};  ///< Version number of the force field format.
 
   std::vector<VDWParameters>
       data{};  ///< Interaction parameters between pseudo-atoms; size is numberOfPseudoAtoms squared.
@@ -194,6 +194,7 @@ export struct ForceField
   bool omitInterInteractions{false};  ///< If true, omits interactions between molecules.
 
   bool computePolarization{false};   ///< Indicates if polarization effects are computed.
+  bool useEwaldGuestPolarization{false};  ///< Include the reciprocal guest field and primary-cell exclusions.
   bool omitInterPolarization{true};  ///< If true, omits polarization between molecules.
 
   // The external field: an analytic test surface or a potential read from a cube file. Which one and where it
@@ -206,6 +207,28 @@ export struct ForceField
   /// The sampling and numerical settings read from the force-field file (CBMC trial counts, recoil growth,
   /// dual cut-off, interpolation grids). No energy kernel reads these; see ForceFieldSettings.
   ForceFieldSettings settings{};
+
+  [[nodiscard]] bool mutualPolarization() const
+  {
+    return settings.polarization.model == ForceFieldSettings::Polarization::Model::Mutual;
+  }
+
+  [[nodiscard]] bool dampPermanentField() const
+  {
+    return mutualPolarization() && settings.polarization.damping == ForceFieldSettings::Polarization::Damping::TholeFull;
+  }
+
+  /// Derived from the system topology, including components with zero population.
+  bool hasPermanentDipoles{};
+
+  // With a real-space-only guest field, changing alpha changes the direct
+  // polarization model. Keep the charge split for that legacy field.
+  [[nodiscard]] bool dipoleEwald() const
+  {
+    return usesEwaldFourier() && (hasPermanentDipoles || (computePolarization && useEwaldGuestPolarization));
+  }
+
+  void validatePolarization() const;
 
   /**
    * \brief Default constructor for the ForceField struct.
@@ -292,7 +315,7 @@ export struct ForceField
   /// Converts the Lennard-Jones pairs of both tables to the switched form of 'truncationMethod' (Switched,
   /// ForceSwitched) and clears their potential shift; the other truncation methods convert the switched forms back
   /// to plain Lennard-Jones. Called after mixing; the pre-computations must follow.
-  void applySwitching();
+  void applySwitching(bool preserveExplicit = false);
 
   /// Sets the truncation method and the switching distance (0: default) and redoes the pre-computations.
   void setTruncationMethod(TruncationMethod method, double switchingDistanceVDW = 0.0);
@@ -448,6 +471,14 @@ export struct ForceField
    * Coulomb cut-off also re-derives the Ewald parameters.
    */
   void initializeAutomaticCutOff(const SimulationBox &simulationBox);
+
+  /**
+   * \brief Whether the automatic cut-offs can have the value 'cutOff'.
+   *
+   * They can not below an explicit switching distance, or where no Ewald parameters follow from the precision:
+   * 'initializeAutomaticCutOff' ends the run there. A volume move rejects a trial box with such a cut-off.
+   */
+  [[nodiscard]] bool automaticCutOffIsUsable(double cutOff) const;
 
   /**
    * \brief Rebuilds 'ewaldRealSpaceTable' for the current 'EwaldAlpha' and 'cutOffCoulomb' when it is out of date.

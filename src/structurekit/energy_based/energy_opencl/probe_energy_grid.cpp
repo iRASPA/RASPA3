@@ -237,6 +237,7 @@ __kernel void ProbeEnergyField(__global const float4 *position,
                       0.0f);
 
   float total = 0.0f;
+  int overlap = 0;
 
   // The atom pulling hardest, and the nearest one in case none of them pulls. An atom's claim is its own
   // contribution to the sum, over all of its images within the cutoff, so that an atom is not credited twice
@@ -302,11 +303,9 @@ __kernel void ProbeEnergyField(__global const float4 *position,
 
             // Each term is held down before it is added rather than the sum afterwards, so that no term ever
             // overflows to something a later addition would turn into a value that is not a number.
-            // A pair at the ceiling is an overlap, and the voxel is then at the ceiling whatever the atoms around it
-            // add: the term is entered twice over, so that no attraction brings the sum back under the ceiling it
-            // is held to at the end (once was within the rounding of a float of it, and came out below).
             float pairEnergy = epsilon4 * ratio3 * (ratio3 - 1.0f) - shift;
-            contribution += (pairEnergy >= ceiling) ? 2.0f * ceiling : pairEnergy;
+            if (pairEnergy >= ceiling) overlap = 1;
+            else contribution += pairEnergy;
           }
         }
       }
@@ -327,8 +326,8 @@ __kernel void ProbeEnergyField(__global const float4 *position,
   }
 
   int voxel = (iz * gridSize.y + iy) * gridSize.x + ix;
-  energy[voxel] = min(total, ceiling);
+  energy[voxel] = overlap ? ceiling : min(total, ceiling);
   // (a point the framework pushes away on balance is in a wall, and is the nearest atom's)
-  strongestAtom[voxel] = (pullingAtom >= 0 && total <= 0.0f) ? pullingAtom : nearestAtom;
+  strongestAtom[voxel] = (!overlap && pullingAtom >= 0 && total <= 0.0f) ? pullingAtom : nearestAtom;
 }
 )foo";

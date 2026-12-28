@@ -198,8 +198,16 @@ BakerStep computeBakerStep(std::span<const double> hessian, std::span<const doub
   }
   result.stepNorm = std::sqrt(result.stepNorm);
   result.unclampedStepNorm = result.stepNorm;
+  // The step is held to the rms gradient where the surface is convex, so that it shortens as the minimum comes near.
+  // With a negative mode left it is not: near a saddle the gradient is small because of the saddle, and the hold
+  // took the step off the hilltop down with it. At a symmetric saddle, where the gradient along the unstable mode
+  // is rounding (1e-14), the rational function gives a step of 0.02 and the hold left 1e-15 of it, less than the
+  // last digit of a coordinate. The escape along the mode did not take over, since it goes by the step before the
+  // hold (useNegativeModeEscape), and the minimization stood still until its last iteration.
   const double adaptiveMaximum =
-      std::min(options.maximumStepLength, std::pow(result.rmsGradient, options.convergenceFactor));
+      result.negativeModes == 0
+          ? std::min(options.maximumStepLength, std::pow(result.rmsGradient, options.convergenceFactor))
+          : options.maximumStepLength;
   if (result.stepNorm > adaptiveMaximum && result.stepNorm > 0.0)
   {
     const double scale = adaptiveMaximum / result.stepNorm;

@@ -676,6 +676,24 @@ TEST(exact_void_split, by_components_a_winding_surface_still_closes)
 }
 
 
+TEST(exact_void_split, a_percolating_surface_limits_blocking_even_if_the_graph_misses_the_channel)
+{
+  const UnitCell box(12.0, 12.0, 12.0);
+  auto geometry = cageGeometry(box, {double3(2.0, 6.0, 6.0), double3(6.0, 6.0, 6.0), double3(10.0, 6.0, 6.0)}, 2.4);
+  // Model a graph with a missed neck. The chain of overlapping spheres still wraps along x.
+  std::ranges::fill(geometry.nodeAccessible, 0);
+  const auto components = boundaryComponents(geometry);
+  ASSERT_EQ(components.numberOfComponents, 1uz);
+  ASSERT_TRUE(components.componentPercolates[0]);
+  const auto verdicts = boundaryComponentVerdicts(geometry, components);
+  ASSERT_TRUE(verdicts[0].decided);
+  ASSERT_FALSE(verdicts[0].accessible);
+  const std::array centres{double3(6.0, 10.0, 6.0)};
+  const auto distances = channelSurfaceDistances(geometry, centres);
+  ASSERT_EQ(distances.size(), 1uz);
+  EXPECT_NEAR(distances[0], 4.0 - 2.4, 1.e-10);
+}
+
 // Nothing sealed off: one surface, percolating, and no inaccessible volume at all.
 TEST(exact_void_split, by_components_an_open_structure_has_no_pockets)
 {
@@ -952,4 +970,48 @@ TEST(exact_void_split, by_components_the_channel_radius_is_the_same_in_a_skewed_
     EXPECT_GE(nearest[index], split.pockets[index].channelRadius);
     EXPECT_LT(nearest[index], split.pockets[index].channelRadius + 0.15);
   }
+}
+
+
+// A cavity no probe of its own surface can leave, which a smaller one is said to get into. Divided by what the network
+// says of that smaller probe, its wall is a wall of the channel: the area and the excluded volume took it for one,
+// while the void split still wrote it down as a pocket and took its volume from the channel's.
+TEST(exact_void_split, by_components_a_cavity_the_network_reaches_is_no_pocket)
+{
+  const double a = 14.0;
+  const UnitCell box(a, a, a);
+  const double3 centre(0.5 * a, 0.5 * a, 0.5 * a);
+  const PoreAccessibility geometry = cageGeometry(box, cageCentres(centre, 3.0, 32), 1.8);
+  const BoundaryComponents components = boundaryComponents(geometry);
+  std::vector<ComponentVerdict> verdicts = boundaryComponentVerdicts(geometry, components);
+
+  const auto splitBy = [&](SurfaceSidePolicy policy)
+  {
+    const MeasuredPatches patches = exactAccessibleSurfaceAreaByComponent(geometry, components, verdicts, 1,
+                                                                          SurfaceMoments::andCentre, policy);
+    return exactVoidSplitByComponents(geometry, components, verdicts, patches, box.volume);
+  };
+
+  // the network finds the cavity sealed: a pocket by either division
+  const ExactVoidSplit sealed = splitBy(SurfaceSidePolicy::geometric);
+  ASSERT_EQ(sealed.numberOfPockets, 1uz);
+  ASSERT_GT(sealed.inaccessibleVolume, 1.0);
+  const ExactVoidSplit sealedByNetwork = splitBy(SurfaceSidePolicy::network);
+  EXPECT_EQ(sealedByNetwork.numberOfPockets, 1uz);
+  EXPECT_NEAR(sealedByNetwork.inaccessibleVolume, sealed.inaccessibleVolume, 1.0e-9);
+
+  // the smaller probe gets everywhere
+  for (ComponentVerdict& verdict : verdicts)
+  {
+    verdict.decided = true;
+    verdict.accessible = true;
+  }
+  const ExactVoidSplit reached = splitBy(SurfaceSidePolicy::network);
+  EXPECT_EQ(reached.numberOfPockets, 0uz);
+  EXPECT_EQ(reached.inaccessibleVolume, 0.0);
+  EXPECT_NEAR(reached.accessibleVolume, reached.voidVolume, 1.0e-9);
+  EXPECT_NEAR(reached.voidVolume, sealed.voidVolume, 1.0e-9);
+
+  // by the geometry a closed surface is sealed whatever the network says
+  EXPECT_EQ(splitBy(SurfaceSidePolicy::geometric).numberOfPockets, 1uz);
 }

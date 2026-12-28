@@ -187,6 +187,17 @@ std::vector<PropertyPolymerChains::Chain> PropertyPolymerChains::findChains(cons
   // the part of a molecule that its own bonds connect within the chain (the root of 'unitOf' per atom). Counted by
   // molecule, a chain that two pieces of one initiator end counted one unit too few and was taken for a cycle, and the
   // state of the groups of one piece was that of the chain of the other piece as well.
+  // The bonds of the molecule itself, that is: not a polymer bond between two of its atoms. Two pieces of a split
+  // molecule that a reaction bonds to each other again (a geminate recombination) stay two units with one polymer
+  // bond between them; joined into one unit, that bond was one "within a piece" and the linear chain a cycle. A
+  // polymer bond within a piece that is whole does close a ring, and is counted as such below.
+  std::set<std::pair<std::size_t, std::size_t>> polymerBonded{};
+  for (const PolymerBond& bond : table.bonds)
+  {
+    const std::size_t a = table.layout.index(bond.a);
+    const std::size_t b = table.layout.index(bond.b);
+    polymerBonded.emplace(std::min(a, b), std::max(a, b));
+  }
   std::vector<std::size_t> unitOf(table.layout.numberOfAtoms, unassigned);
   for (std::size_t id = 0; Chain &chain : chains)
   {
@@ -201,10 +212,11 @@ std::vector<PropertyPolymerChains::Chain> PropertyPolymerChains::findChains(cons
     {
       for (std::size_t next : adjacency[id][k])
       {
-        if (table.layout.moleculeOf(chain.atoms[k]) == table.layout.moleculeOf(chain.atoms[next]))
-        {
-          parent[root(k)] = root(next);
-        }
+        const std::size_t a = chain.atoms[k];
+        const std::size_t b = chain.atoms[next];
+        if (table.layout.moleculeOf(a) != table.layout.moleculeOf(b)) continue;
+        if (polymerBonded.contains({std::min(a, b), std::max(a, b)})) continue;
+        parent[root(k)] = root(next);
       }
     }
     for (std::size_t k = 0; k < chain.atoms.size(); ++k) unitOf[chain.atoms[k]] = chain.atoms[root(k)];

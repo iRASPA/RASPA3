@@ -167,7 +167,7 @@ TEST(TMMC_BIAS_GUARDS, replica_swap_adds_the_unclamped_log_biases)
 }
 
 // The averages are taken where the fractional molecule is decoupled (lambda = 0), whatever the bias of that bin;
-// on an (N, lambda) chain the lambda is the chain's and every lambda counts.
+// the same restriction applies when the chain owns lambda.
 TEST(TMMC_BIAS_GUARDS, the_weight_leaves_out_a_lambda_bias_the_chain_does_not_apply)
 {
   System system = makeTMMCBox(3, 0, 10, Move::Types::SwapCFCMC);
@@ -188,12 +188,19 @@ TEST(TMMC_BIAS_GUARDS, the_weight_leaves_out_a_lambda_bias_the_chain_does_not_ap
   system.tmmc.numberOfLambdaBins = component.lambdaGC.numberOfSamplePoints;
   system.tmmc.initialize();
   EXPECT_TRUE(system.tmmcOwnsGCLambda(0));
+  EXPECT_DOUBLE_EQ(system.weight(), 0.0);
+  component.lambdaGC.setCurrentBin(1);
+  EXPECT_DOUBLE_EQ(system.weight(), 0.0);
+  component.lambdaGC.setCurrentBin(0);
   EXPECT_DOUBLE_EQ(system.weight(), 1.0);
 }
 
 // ln Pi belongs to the statistics: dropped with them, while the bias stays.
 TEST(TMMC_BIAS_GUARDS, dropping_the_statistics_drops_ln_pi_and_keeps_the_bias)
 {
+  // (the statistics file would end up in the folder from which the tests are run)
+  ScopedCurrentPath scratch(std::filesystem::temp_directory_path() /
+                            std::format("raspa3_test_{}_tmmc_bias_guards", test_support::uniqueSuffix()));
   TransitionMatrix matrix;
   matrix.doTMMC = true;
   matrix.useBias = true;

@@ -22,7 +22,9 @@ void PropertyRadicalWaitingTimes::Histogram::add(double dt)
   ++counts[binOf(dt)];
   ++count;
   sum += dt;
-  sumOfLogarithms += std::log(std::max(dt, 1e-300));
+  // A time below the first bin counts as the lower edge of it, as in the histogram: a group that has only just become
+  // active has an age of zero, and the logarithm of a smallest number of 1e-300 decided the geometric mean.
+  sumOfLogarithms += std::log(std::max(dt, lowerEdge(0)));
   maximum = std::max(maximum, dt);
 }
 

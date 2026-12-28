@@ -68,8 +68,11 @@ bool CBMC::insideBlockedPockets(const std::optional<Framework> &framework, const
         // compute the periodic boundary conditions with the single unit cell of the framework
         const double rr = framework->simulationBox.shortestImageDistanceSquared(dr, rangeSquared);
 
-        double vdwScaling = atom.scalingVDW;
-        if (rr < vdwScaling * radius_squared)
+        // A decoupled molecule is an ideal-gas molecule and has the whole volume: the excess chemical potential is
+        // measured from it. Above lambda = 0 the pocket has its full radius. With a radius that grows with lambda a
+        // molecule can settle in a pocket that is still small, and the free energy of the growing pocket is in none
+        // of the averages of dU/dlambda; now it is all in the first step (PropertyLambdaProbabilityHistogram).
+        if (atom.scalingVDW > 0.0 && rr < radius_squared)
         {
           return true;
         }
@@ -102,16 +105,16 @@ bool CBMC::insideBlockedPockets(const std::optional<Framework> &framework, const
     const double3 w = double3::cross(posA - axisBegin, v);
     return w.length_squared() < externalFieldGeometryParameters.x * externalFieldGeometryParameters.x;
   };
-  // 'first' and 'second' index the two transverse components (0 = x, 1 = y, 2 = z) compared against the
+  // 'first' and 'second' index the two transverse directions (0 = x, 1 = y, 2 = z) compared against the
   // half-widths in 'externalFieldGeometryParameters.x' and '.y'; the same cyclic choice as in
-  // Interactions::computeExternalFieldEnergy: (y, z) along x, (z, x) along y, (x, y) along z.
+  // Interactions::computeExternalFieldEnergy: (y, z) along x, (z, x) along y, (x, y) along z. One function for
+  // both, so that the growth and the total energy keep the same channel in a cell that is not orthorhombic.
   const auto insideRectangle = [&](const double3 &posA, const double3 &axisBegin, const double3 &axisEnd,
                                    std::size_t first, std::size_t second)
   {
-    const double3 v = (axisEnd - axisBegin).normalized();
-    const double3 w = double3::cross(posA - axisBegin, v);
-    return std::abs(w[first]) < externalFieldGeometryParameters.x &&
-           std::abs(w[second]) < externalFieldGeometryParameters.y;
+    return Interactions::insideRectangularChannel(posA, axisBegin, axisEnd, first, second,
+                                                  externalFieldGeometryParameters.x,
+                                                  externalFieldGeometryParameters.y);
   };
 
   for (const Atom &atom : atoms)
@@ -143,8 +146,8 @@ bool CBMC::insideBlockedPockets(const std::optional<Framework> &framework, const
         case ForceField::PotentialEnergySurfaceType::None:
           break;
         case ForceField::PotentialEnergySurfaceType::GridFile:
-          // only available through the interpolation grid ('GridFile' requires 'UseExternalFieldGrid')
-          break;
+          // A nonperiodic file has no continuation outside its interpolation domain.
+          return std::nullopt;
         case ForceField::PotentialEnergySurfaceType::CylinderX:
           if (!insideCylinder(wrappedA, simulationBox.cell * double3{0.0, 0.5, 0.5},
                               simulationBox.cell * double3{1.0, 0.5, 0.5}))

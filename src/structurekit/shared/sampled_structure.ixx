@@ -68,6 +68,10 @@ export struct SampledStructure
 
   double mass{0.0};  // g/mol, one unit cell
 
+  // Å, the part of every contact radius that is the size of the probe itself; zero for a point probe. What was
+  // sampled for the centre of the probe is this much wider among the bare atoms.
+  double probeRadius{0.0};
+
   // Periodic neighbour bins; filled lazily by overlaps / clearance / segmentBottleneck.
   mutable SampledNeighborGrid neighborGrid{};
 
@@ -78,6 +82,9 @@ export struct SampledStructure
 
   // What an area in Å² is multiplied by to become one in m²/g.
   double gravimetricFactor() const;
+
+  // What an area in Å² is multiplied by to become one in m²/cm³.
+  double volumetricFactor() const;
 
   // What a volume in Å³ is multiplied by to become one in cm³/g.
   double gravimetricVolumeFactor() const;

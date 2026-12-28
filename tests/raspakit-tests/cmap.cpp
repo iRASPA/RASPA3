@@ -650,3 +650,30 @@ TEST(cmap, analytic_hessian_matches_finite_differences_of_the_gradient)
       }
     }
 }
+
+// A dihedral with a bend that is straight to rounding has no angle. The gradient of the end atom at that bend was cut
+// off by itself, and the four forces that were left had a net torque.
+TEST(cmap, the_gradient_of_a_dihedral_has_no_net_torque_at_a_straight_bend)
+{
+  for (const double offset : {1.0e-1, 1.0e-4, 1.0e-8, 2.0e-10, 1.0e-11, 1.0e-12, 0.0})
+  {
+    for (const bool reversed : {false, true})
+    {
+      std::array<double3, 4> positions{double3(-1.5, offset, 0.0), double3(0.0, 0.0, 0.0), double3(1.5, 0.0, 0.0),
+                                       double3(2.0, 1.0, 1.1)};
+      if (reversed) std::ranges::reverse(positions);
+      const auto [phi, gradient] =
+          CMAPPotential::dihedralAngleAndGradient(positions[0], positions[1], positions[2], positions[3]);
+      double3 force{}, torque{};
+      double scale = 1.0;
+      for (std::size_t k = 0; k != 4; ++k)
+      {
+        force += gradient[k];
+        torque += double3::cross(positions[k], gradient[k]);
+        scale = std::max(scale, gradient[k].length());
+      }
+      EXPECT_LT(force.length(), 1.0e-13 * scale) << "offset " << offset << ", reversed " << reversed;
+      EXPECT_LT(torque.length(), 1.0e-13 * scale + 1.0e-12) << "offset " << offset << ", reversed " << reversed;
+    }
+  }
+}

@@ -8,6 +8,7 @@ import component;
 import cross_links;
 import double3;
 import forcefield;
+import interactions_bond_dipole;
 import interactions_ewald;
 import interactions_external_field;
 import interactions_framework_molecule;
@@ -57,6 +58,15 @@ std::optional<RunningEnergy> exchangeRealSpace(System& system, std::span<const A
   const auto all = system.spanOfMoleculeAtoms();
   const auto a = static_cast<std::size_t>(fractional.data() - all.data());
   const auto b = static_cast<std::size_t>(integer.data() - all.data());
+  if (system.hasBondDipoles())
+  {
+    // The pair of exchanging molecules has the same product of couplings in either order.
+    std::vector<Atom> others;
+    others.reserve(all.size() - 2 * size);
+    for (const auto part : {all.first(a), all.subspan(a + size, b - a - size), all.subspan(b + size)})
+      others.insert(others.end(), part.begin(), part.end());
+    delta += system.bondDipoleRealDifference(trial, old, others);
+  }
   for (const auto background : {all.first(a), all.subspan(a + size, b - a - size), all.subspan(b + size)})
   {
     if (background.empty()) continue;
@@ -88,32 +98,28 @@ RunningEnergy exchangePolarization(System& system, std::span<Atom> fractional, s
                Interactions::computePolarizationEnergyDifference(ff, fieldB, fieldB, trial.first(size), integer);
   if (!ff.useCharge || ff.omitInterInteractions || ff.omitInterPolarization) return delta;
 
-  // Only the changed charges contribute. The reciprocal part of the stored
-  // polarization field comes from the fixed framework.
-  const auto chargeChange = [&](std::size_t j)
-  { return (trial[j].scalingCoulomb - old[j].scalingCoulomb) * trial[j].charge; };
-  if (std::ranges::none_of(old, [](const Atom& atom) { return atom.charge != 0.0; })) return delta;
-  const auto& box = system.simulationBox;
-  const auto& cells = system.cellList();
-  const auto scratch = system.spanOfMoleculeElectricFieldNew();
-  const double cutoff = ff.cutOffCoulomb;
-  const auto visit = [&](std::size_t index)
+  // Return the buffer for reuse only after clearing every touched site. An exception
+  // discards the partial sums and leaves the thread's scratch buffer empty.
+  auto& buffer = Interactions::BondDipoles::realScratch().exchangeDelta;
+  auto fieldDelta = std::exchange(buffer, std::vector<double3>{});
+  fieldDelta.resize(all.size());
+  Interactions::accumulateRescaledField(system, trial.first(size), old.first(size), fieldDelta, &changed);
+  Interactions::accumulateRescaledField(system, trial.last(size), old.last(size), fieldDelta, &changed);
+  if (ff.useEwaldGuestPolarization)
   {
-    const auto& target = all[index];
-    double3 dField{};
-    for (std::size_t j = 0; j < trial.size(); ++j)
-    {
-      const auto& source = trial[j];
-      if (target.moleculeId == source.moleculeId) continue;
-      const double dq = chargeChange(j);
-      if (dq == 0.0) continue;
-      const auto dr = box.applyPeriodicBoundaryConditions(target.position - source.position);
-      const double rr = double3::dot(dr, dr);
-      if (rr >= cutoff * cutoff) continue;
-      const auto gradient = Potentials::potentialCoulomb<1>(ff, 1.0, 1.0, std::sqrt(rr), 1.0, 1.0);
-      dField -= dq * gradient.firstDerivativeFactor * dr;
-    }
-    if (dField.x == 0.0 && dField.y == 0.0 && dField.z == 0.0) return;
+    Interactions::addReciprocalNeighborDelta(system, fieldDelta);
+    changed.resize(all.size());
+    std::iota(changed.begin(), changed.end(), 0uz);
+  }
+  else
+  {
+    std::ranges::sort(changed);
+    changed.erase(std::ranges::unique(changed).begin(), changed.end());
+  }
+  const auto scratch = system.spanOfMoleculeElectricFieldNew();
+  for (const auto index : changed)
+  {
+    const auto dField = std::exchange(fieldDelta[index], double3{});
     // Square the field only after accumulating both sources, retaining
     // the cross term for neighbours shared by the two molecules.
     auto atom = all.subspan(index, 1);
@@ -122,25 +128,8 @@ RunningEnergy exchangePolarization(System& system, std::span<Atom> fractional, s
     delta += Interactions::computePolarizationEnergyNeighborDifference(ff, fields.subspan(index, 1),
                                                                        std::span(&dField, 1), atom);
     scratch[index] = fields[index] + dField;
-    changed.push_back(index);
-  };
-  if (cells.enabled && cells.valid)
-  {
-    std::vector<std::size_t> candidates;
-    for (std::size_t j = 0; j < trial.size(); ++j)
-    {
-      if (chargeChange(j) == 0.0) continue;
-      cells.forEachRecordWithin(box, trial[j].position, cutoff,
-                                [&](const auto& entry, const auto&) { candidates.push_back(entry.atomIndex); });
-    }
-    std::ranges::sort(candidates);
-    candidates.erase(std::ranges::unique(candidates).begin(), candidates.end());
-    for (const auto i : candidates) visit(i);
   }
-  else
-  {
-    for (std::size_t i = 0; i < all.size(); ++i) visit(i);
-  }
+  buffer = std::move(fieldDelta);
   return delta;
 }
 }  // namespace
@@ -195,10 +184,7 @@ std::optional<RunningEnergy> MC_Moves::fractionalIdentityExchangeMove(RandomNumb
   auto real = timed(system, component, exchangeMove, Move::Timing::NonEwald,
                     [&]
                     {
-                      auto energy = exchangeRealSpace(system, fractional, integer, trial, old);
-                      if (energy && system.forceField.computePolarization)
-                        *energy += exchangePolarization(system, fractional, integer, trial, old, changedFields);
-                      return energy;
+                      return exchangeRealSpace(system, fractional, integer, trial, old);
                     });
   if (!real) return std::nullopt;
   RunningEnergy delta = *real;
@@ -214,6 +200,9 @@ std::optional<RunningEnergy> MC_Moves::fractionalIdentityExchangeMove(RandomNumb
                             system.intraCoulombRescaleDifference(trial, old);
                    });
   }
+
+  if (system.forceField.computePolarization)
+    delta += exchangePolarization(system, fractional, integer, trial, old, changedFields);
 
   // The reverse proposal selects the same two slots with the same probability.
   // N, lambda, composition, and hence the expanded-ensemble bias all cancel.

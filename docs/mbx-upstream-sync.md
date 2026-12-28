@@ -1,4 +1,5 @@
 # RASPA3-MBX release synchronization
+\page mbx_upstream_sync RASPA3-MBX release synchronization
 
 The `mbx-integration` branch includes RASPA3 v3.1.0 and upstream revision `e33c4ae7`. For the integration features, see the [release notes](release-notes-mbx-integration.md). The [original synchronization report](https://github.com/Chung-Research-Group/RASPA3-MBX/blob/fcf3d7a96044f471212f8b3191952b7d92ce362a/docs/mbx-upstream-sync.md) records the August 2026 merge, its conflict decisions and the historical test results.
 

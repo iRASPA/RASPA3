@@ -26,7 +26,7 @@ module spatial_decomposition_device_kernels;
 // No atomics.
 const char* const deviceKernelPolymerSource = R"CLC(
 #define POLYMER_GROUP 64
-#define POLYMER_TERM_PARTIALS 17
+#define POLYMER_TERM_PARTIALS 18
 #define POLYMER_ATOM_PARTIALS 9
 
 typedef struct
@@ -41,7 +41,8 @@ typedef struct
   uint flags;     // bit 0: inter-molecular (strain derivative and virial correction); bit 1: the pair energies go to
                   // the intramolecular slot; bit 2: the pair lists leave the pair out (the term supplies
                   // lambda wanted + (1 - lambda) counted instead of lambda (wanted - counted)); bit 3: the atoms are
-                  // of one molecule (its relative geometry, not the minimum image)
+                  // of one molecule (its relative geometry, not the minimum image); bit 4: the counted treatment of
+                  // a pair is the exclusion of the molecule itself (at the stored geometry)
   uint padding[3];
   float parameters[6];   // link / replacement parameters; pair: wanted (f 4 eps, sigma^6, f shift, f_coulomb);
                          // stereocentre: k, chi V_0
@@ -71,7 +72,7 @@ typedef struct
   float switchA12;
   float switchA6;
   uint fourier;  // the Fourier sum is evaluated: its long-range part is removed from the scaled and excluded pairs
-  uint padding[3];
+  uint retypeStart, retypeOffset, padding;
 } PolymerParameters;
 
 DEVICE_FUNCTION float3 polymerMinimumImage(float3 dr, CONSTANT const PolymerParameters* p)
@@ -116,28 +117,11 @@ DEVICE_FUNCTION void polymerLennardJones(PRIVATE const float* P, float rr, float
   float f = 12.0f * P[0] * rri3 * (0.5f - rri3) * invRR;
   if (p->switchMode != 0u && rr > p->switchDistanceSquared)
   {
-    if (p->switchMode == 1u)
-    {
-      const float x = (r - p->switchDistance) * p->switchInverseWidth;
-      const float x2 = x * x;
-      const float oneMinusX = 1.0f - x;
-      const float sw = 1.0f + x2 * x * (-10.0f + x * (15.0f - 6.0f * x));
-      const float dsw = -30.0f * p->switchInverseWidth * x2 * oneMinusX * oneMinusX;
-      const float uPlain = P[0] * (rri6 - rri3);
-      f = f * sw + uPlain * dsw * invR;
-      u = uPlain * sw;
-    }
-    else
-    {
-      const float c6 = P[0] * P[1];
-      const float c12 = c6 * P[1];
-      const float invR3 = invR * invRR;
-      const float invR4 = invR3 * invR;
-      const float d3 = invR3 - p->switchInverseCutOff3;
-      const float d6 = invR3 * invR3 - p->switchInverseCutOff3 * p->switchInverseCutOff3;
-      u = p->switchA12 * c12 * d6 * d6 - p->switchA6 * c6 * d3 * d3;
-      f = (-12.0f * p->switchA12 * c12 * d6 * invR3 * invR4 + 6.0f * p->switchA6 * c6 * d3 * invR4) * invR;
-    }
+    const float2 switched = switchedLJ(p->switchMode, p->switchDistance, p->cutOffVDWSquared, p->cutOffVDWSquared,
+                                        p->switchInverseWidth, p->switchInverseCutOff3, p->switchA12, p->switchA6,
+                                        P[0], P[1], rri3, f, r, invR, invRR);
+    u = switched.x;
+    f = switched.y;
   }
   *uVDW = u;
   *factor += f;
@@ -155,12 +139,18 @@ DEVICE_FUNCTION void polymerPairState(uint state, PRIVATE const float* P, float 
   if (!(rr > 0.0f))
   {
     // two sites on one point (a core and its shell): the excluded pair still has the finite limit of its Ewald
-    // exclusion energy, -C qq 2 alpha / sqrt(pi), which the early return left out; every other state has no
-    // separation to work with and no force along it
-    if (state != 0u && state != 1u && charged && p->fourier != 0u)
+    // exclusion energy, -C qq 2 alpha / sqrt(pi), which the early return left out, and so has a scaled pair whose
+    // Coulomb factor f_c is zero (its bare term is not there; the host books it with the Coulomb energy). Every
+    // other state has no separation to work with and no force along it.
+    const bool excluded = state != 0u && state != 1u;
+    if ((excluded || (state == 1u && P[3] == 0.0f)) && charged && p->fourier != 0u)
     {
       const float prefactor = p->coulombFactor * qq;
-      *uExclusion = -prefactor * p->alpha * (erfOverXMinusLimit(0.0f) + TWO_OVER_SQRT_PI);
+      const float energy = -prefactor * p->alpha * (erfOverXMinusLimit(0.0f) + TWO_OVER_SQRT_PI);
+      if (excluded)
+        *uExclusion = energy;
+      else
+        *uCoulomb = energy;
       *factor -= prefactor * p->alpha * p->alpha * p->alpha * erfExclusionForceFactor(0.0f);
     }
     return;
@@ -361,7 +351,9 @@ R"CLC(
         const float3 imaged = polymerMinimumImage(pos4[0].xyz - pos4[1].xyz, p);
         // (the wanted treatment follows the polymer bonds: always the minimum image, as on the host)
         const float3 drWanted = imaged;
-        const float3 drCounted = (term.type2 == 2u) ? stored : imaged;
+        // (the stored geometry for the exclusion of the molecule itself only, bit 4: an exclusion that an earlier
+        // correction of the pair added was added at the minimum image)
+        const float3 drCounted = ((term.flags & 16u) != 0u) ? stored : imaged;
         // An intramolecular correction (a scaled pair with a retyped atom, flag 2) differs between its two
         // treatments in the Lennard-Jones parameters only: the Coulomb parts would cancel exactly in the energy and
         // up to rounding in the gradient factor. Evaluated with zero charge, so that neither is computed.
@@ -372,8 +364,14 @@ R"CLC(
         // the pair lists supply the counted value of a listed pair, nothing of an unlisted one
         const float countedWeight = unlisted ? (1.0f - lam) : -lam;
         acc[((term.flags & 2u) != 0u) ? 7u : 4u] = lam * wVDW + countedWeight * cVDW;
+        if (g >= p->retypeStart) partials[p->retypeOffset + (g - p->retypeStart)] = acc[7];
         acc[5] = lam * wCoulomb + countedWeight * cCoulomb;
         acc[6] = lam * wExclusion + countedWeight * cExclusion;
+        // Sampling restores unlisted pairs in the component matrix. Only the ramped difference
+        // belongs to the link, even when the force kernel had to supply the entire pair.
+        // Retyped 1-4 parameters (flag 2) belong to the monomer instead.
+        if ((term.flags & 2u) == 0u && lam != 0.0f)
+          acc[17] = lam * ((wVDW - cVDW) + (wCoulomb - cCoulomb) + (wExclusion - cExclusion));
         const float3 gWanted = (lam * wFactor) * drWanted;
         const float3 gCounted = (countedWeight * cFactor) * drCounted;
         gA = gWanted + gCounted;

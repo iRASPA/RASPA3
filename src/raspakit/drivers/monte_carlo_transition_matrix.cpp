@@ -59,6 +59,14 @@ bool isTMMCCrossSystemMove(Move::Types moveType)
   return crossSystemMoves.contains(moveType);
 }
 
+// Programmatic systems and old checkpoints can bypass the input move checks.
+void requireIntegerJointState(const System& system)
+{
+  if (system.tmmc.joint && std::ranges::any_of(system.numberOfFractionalMoleculesPerComponent,
+                                               [](std::size_t count) { return count != 0; }))
+    throw std::invalid_argument("TMMC: joint particle-number windows cannot include fractional molecules");
+}
+
 void sampleTMMCState(System& system, std::size_t componentId, TransitionMatrix::BiasUpdate update)
 {
   if (system.tmmc.joint)
@@ -120,6 +128,7 @@ MonteCarloTransitionMatrix::MonteCarloTransitionMatrix(const SimulationSchedule&
   if (this->systems.empty()) throw std::invalid_argument("MonteCarloTransitionMatrix: no systems given\n");
   for (const System& system : this->systems)
   {
+    requireIntegerJointState(system);
     if (system.averageEnergies.numberOfBlocks != numberOfBlocks)
     {
       throw std::invalid_argument(
@@ -166,6 +175,7 @@ System& MonteCarloTransitionMatrix::randomSystem()
 
 void MonteCarloTransitionMatrix::run()
 {
+  Interactions::ElectrostaticScratchScope scratchScope;
   for (const System& system : systems)
   {
     if (system.usesMBX() && systems.size() != 1) throw std::runtime_error("MBX TMMC requires one simulation box");
@@ -211,6 +221,7 @@ void MonteCarloTransitionMatrix::setup()
   for (std::size_t i = 0uz; i < systems.size(); ++i)
   {
     const System& system = systems[i];
+    requireIntegerJointState(system);
     const bool volumeExchange = system.mc_moves_probabilities.getProbability(Move::Types::GibbsVolume) > 0.0;
     const bool transfer = std::ranges::any_of(
         system.components,
@@ -284,16 +295,8 @@ void MonteCarloTransitionMatrix::setup()
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
 
-    // The input reader refuses this combination; a system put together in code reaches the driver without that
-    // check. The polarization field of the framework is taken from the structure factor of its lab-fixed atoms:
-    // the charges of mobile framework atoms are missing from the Monte Carlo field differences, and the energies
-    // drift.
-    if (system.forceField.computePolarization && system.framework.has_value() && system.framework->hasMobileAtoms())
-    {
-      throw std::runtime_error(
-          "Monte Carlo with 'ComputePolarization' is not supported with a flexible or mixed framework (its mobile "
-          "atoms are not part of the framework field)\n");
-    }
+    // Bond-dipole trials use the current fixed and mobile framework sources.
+    InputReader::validateElectrostatics(system, InputReader::SimulationType::MonteCarloTransitionMatrix);
 
     // The serial Gibbs swap shares one active fractional molecule between its boxes: on in the first box, off in
     // the others. Every other system (independent boxes with their own CFCMC moves, the conventional Gibbs swap
@@ -704,7 +707,7 @@ void MonteCarloTransitionMatrix::preInitialize()
       }
     }
 
-    if (currentCycle % optimizeMCMovesEvery == 0uz)
+    if ((currentCycle + 1uz) % optimizeMCMovesEvery == 0uz)
     {
       for (System& system : systems)
       {
@@ -769,7 +772,7 @@ void MonteCarloTransitionMatrix::initialize()
       }
     }
 
-    if (currentCycle % optimizeMCMovesEvery == 0uz)
+    if ((currentCycle + 1uz) % optimizeMCMovesEvery == 0uz)
     {
       for (System& system : systems)
       {
@@ -857,7 +860,7 @@ void MonteCarloTransitionMatrix::equilibrate()
       }
     }
 
-    if (currentCycle % optimizeMCMovesEvery == 0uz)
+    if ((currentCycle + 1uz) % optimizeMCMovesEvery == 0uz)
     {
       for (System& system : systems)
       {
@@ -1036,18 +1039,21 @@ void MonteCarloTransitionMatrix::production()
     {
       // the virial of this configuration before it is sampled: sampleProperties adds the current excess pressure to
       // the pressure averages, and computed after it the first cycle sampled no virial and the others an earlier one
-      std::optional<std::pair<EnergyStatus, double3x3>> freshPressure{};
+      bool freshPressure = false;
       std::chrono::steady_clock::duration freshPressureTime{};
       if (currentCycle % 10uz == 0uz || currentCycle % printEvery == 0uz)
       {
         const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-        freshPressure = system.computeMolecularPressure();
-        system.currentEnergyStatus = freshPressure->first;
-        system.currentExcessPressureTensor = freshPressure->second / system.simulationBox.volume;
+        // As the Monte Carlo driver: for a classical system this is the molecular virial over the volume, as it
+        // was here. With MBX, which this driver runs too, it also sets the isotropic estimator of the water
+        // stencils that the pressure average then samples; the plain routine that was called here never set it,
+        // and the analytic tensor that such a system does not use was stored instead.
+        system.updateMolecularPressureForMC();
+        freshPressure = true;
         freshPressureTime = std::chrono::steady_clock::now() - start;
       }
       // (the pressure is sampled in the cycles its tensor was computed for)
-      system.sampleProperties(system_id, estimation.currentBin, currentCycle, false, freshPressure.has_value());
+      system.sampleProperties(system_id, estimation.currentBin, currentCycle, false, freshPressure);
       if (system.forceBasedRDFSampleDue(currentCycle))
       {
         system.sampleForceBasedRDFWithFullGradients(currentCycle, estimation.currentBin);
@@ -1055,10 +1061,8 @@ void MonteCarloTransitionMatrix::production()
 
       if (currentCycle % 10uz == 0uz || currentCycle % printEvery == 0uz)
       {
-        const std::pair<EnergyStatus, double3x3> molecularPressure = *freshPressure;
-
         system.mc_moves_cputime.energyPressureComputation += freshPressureTime;
-        system.averageEnergies.addSample(estimation.currentBin, molecularPressure.first, system.weight());
+        system.averageEnergies.addSample(estimation.currentBin, system.currentEnergyStatus, system.weight());
       }
 
       system.writeSampledPropertiesMC(system_id, currentCycle);
@@ -1101,8 +1105,9 @@ void MonteCarloTransitionMatrix::production()
   for (std::size_t system_id{0}; System& system : systems)
   {
     // Refresh the estimate after the final partial interval without changing the saved bias.
+    // (the statistics are written once, below: the refresh wrote them too, and the file was written twice here)
     if (system.tmmc.doTMMC && !system.tmmc.joint)
-      system.tmmc.recomputeLnPiAndBias(TransitionMatrix::BiasUpdate::Keep);
+      system.tmmc.recomputeLnPiAndBias(TransitionMatrix::BiasUpdate::Keep, false);
     system.tmmc.writeStatistics();
     if (system.tmmc.joint) system.tmmc.joint->writeCrossings();
 #ifdef __linux__
@@ -1196,7 +1201,12 @@ void MonteCarloTransitionMatrix::output()
     if (system.tmmc.doTMMC && !system.tmmc.joint)
     {
       const std::size_t trackedComponent = system.tmmcComponent();
-      system.tmmc.recomputeLnPiAndBias(TransitionMatrix::BiasUpdate::Keep);
+      // The estimate is that of the end of the production, which refreshed it and wrote the statistics; it is
+      // refreshed here for an output that is written on its own. No step lies between the two: this is no update
+      // to count (the file said one more than there were) and no reason to write the statistics a third time.
+      const std::size_t numberOfUpdates = system.tmmc.numberOfUpdates;
+      system.tmmc.recomputeLnPiAndBias(TransitionMatrix::BiasUpdate::Keep, false);
+      system.tmmc.numberOfUpdates = numberOfUpdates;
       const std::optional<std::pair<double, double>> reweighted =
           system.tmmc.reweightedMoleculeCountMeanAndVariance();
       std::print(stream, "Transition-matrix reweighting\n");
@@ -1248,7 +1258,8 @@ void MonteCarloTransitionMatrix::output()
                                                        system.usesMBX()));
     if (system.hasMolecularPressure() && !(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
-      std::print(stream, "{}", system.averagePressure.writeAveragesStatistics());
+      // (the isotropic MBX estimator has no tensor to print, as in the Monte Carlo driver)
+      std::print(stream, "{}", system.averagePressure.writeAveragesStatistics(!system.usesIsotropicMBXPressure()));
     }
     std::print(
         stream, "{}",
@@ -1306,7 +1317,8 @@ void MonteCarloTransitionMatrix::output()
     outputJsons[system_id]["properties"]["averageEnergies"] =
         system.averageEnergies.jsonAveragesStatistics(system.hasExternalField, system.framework, system.components);
     if (system.hasMolecularPressure())
-      outputJsons[system_id]["properties"]["averagePressure"] = system.averagePressure.jsonAveragesStatistics();
+      outputJsons[system_id]["properties"]["averagePressure"] =
+          system.averagePressure.jsonAveragesStatistics(!system.usesIsotropicMBXPressure());
     else
       outputJsons[system_id]["properties"]["averagePressure"] = nullptr;
     outputJsons[system_id]["properties"]["averageLoadings"] = system.averageLoadings.jsonAveragesStatistics(
@@ -1436,6 +1448,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarloTr
     const auto& counts = system.numberOfIntegerMoleculesPerComponent;
     if (matrix.joint)
     {
+      requireIntegerJointState(system);
       matrix.joint->collectionRow(counts);
     }
     else if (system.tmmcComponent() >= counts.size() ||

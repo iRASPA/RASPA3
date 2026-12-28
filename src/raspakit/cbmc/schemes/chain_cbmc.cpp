@@ -8,6 +8,8 @@ module cbmc_chain_cbmc;
 import std;
 import forcefield;
 
+import double3;
+import double3x3;
 import randomnumbers;
 import component;
 import molecule;
@@ -42,41 +44,83 @@ thread_local ChainPhaseTimes chainTimes;
 /// Rosenbluth weight accumulated while generating it.
 struct EvaluatedTrial
 {
-  std::vector<Atom> positions;
+  std::span<const Atom> positions;
   CBMC::StepTrialEnergy energy;
   double logTorsionWeight;
 };
 
-// The trial directions of a step: the operator engine's trials, filtered to the non-overlapping ones
-// and paired with their energies. 'firstSurvived' records explicitly whether trial direction 0 passed
-// the filter (the retrace needs to know that its old configuration, which it pins as trial 0, is still
-// among the survivors).
-struct EvaluatedTrials
+// A batch lives through selection and placement. Its views refer either to a
+// single uniform-orientation array or to the general operator's owned trials.
+struct TrialBatch
 {
-  std::vector<EvaluatedTrial> trials{};
-  bool firstSurvived{false};
+  std::vector<Atom> orientations{};
+  std::vector<CBMC::StepTrial> generated{};
+  std::vector<std::span<const Atom>> positions{};
+  std::vector<EvaluatedTrial> survivors{};
+  bool firstSurvived{};
+
+  void generate(RandomNumber& random, const CBMC::GrowContext& context, const Component& component,
+                std::vector<Atom>& chainAtoms, const CBMC::GrowStep& step, bool retrace)
+  {
+    const auto count = context.settings.numberOfTrialDirections;
+    positions.clear();
+    survivors.clear();
+    firstSurvived = false;
+    generated.clear();
+    positions.reserve(count);
+    survivors.reserve(count);
+    const auto width = step.nextBeads.size();
+    if (step.kind == CBMC::GrowStep::Kind::PlaceSeedFragment && step.rigidBody && !step.previousBead &&
+        step.rigidTilt.chiralCenters.empty() && width &&
+        !(width == 2 && CBMC::rigidCO2TrialBatchEnabled(context.forceField, component)))
+    {
+      // No junction, relaxation or parity rejection. Draw exactly one rotation
+      // per new direction. Direction zero of a retrace is the existing pose.
+      if (count > orientations.max_size() / width) throw std::length_error("Rigid trial batch too large");
+      orientations.resize(count * width);
+      const double3 anchor = chainAtoms[step.currentBead].position;
+      const double3 origin = component.atoms[step.currentBead].position;
+      for (std::size_t i = 0; i < count; ++i)
+      {
+        auto trial = std::span(orientations).subspan(i * width, width);
+        for (std::size_t k = 0; k < width; ++k) trial[k] = chainAtoms[step.nextBeads[k]];
+        if (!retrace || i)
+        {
+          const double3x3 rotation = random.randomRotationMatrix();
+          for (std::size_t k = 0; k < width; ++k)
+            trial[k].position = anchor + rotation * (component.atoms[step.nextBeads[k]].position - origin);
+        }
+        positions.push_back(trial);
+      }
+      return;
+    }
+    const auto generateStep = retrace ? CBMC::generateRetraceTrials : CBMC::generateGrowTrials;
+    generated = generateStep(random, context.settings, context.beta, context.forceField, context.simulationBox,
+                             component, chainAtoms, step, count);
+    for (const auto& trial : generated) positions.push_back(trial.positions);
+  }
 };
 
-EvaluatedTrials evaluateTrials(const CBMC::GrowContext &context, const Component &component,
-                               const CBMC::GrowStep &step, std::vector<Atom> &chainAtoms,
-                               std::vector<CBMC::StepTrial> stepTrials, const CBMC::StepTethers &tethersOfStep,
-                               bool *oldGuestOverlap = nullptr)
+thread_local TrialBatch trialBatch;
+
+void evaluateTrials(const CBMC::GrowContext& context, const Component& component, const CBMC::GrowStep& step,
+                    std::vector<Atom>& chainAtoms, TrialBatch& trials, const CBMC::StepTethers& tethersOfStep,
+                    bool* oldGuestOverlap = nullptr)
 {
   Raspa27Scope p27_cbmc_trial_generation_and_scoring("cbmc_trial_generation_and_scoring");
-  EvaluatedTrials evaluated{};
-  if (stepTrials.empty()) return evaluated;
-  evaluated.trials.reserve(stepTrials.size());
-
-  // The trial sets of a step lie within a bond length (or the rigid body's radius) of the same anchor:
-  // their inter-molecular background (and the framework atoms around them, when the framework is evaluated
-  // by pairs) is gathered once and shared.
+  const auto& trialSets = trials.positions;
+  if (trialSets.empty()) return;
+  const auto dead = [&](std::size_t i) { return !trials.generated.empty() && trials.generated[i].dead; };
+  const auto accept = [&](std::size_t i, const CBMC::StepTrialEnergy& energy)
+  {
+    if (i == 0) trials.firstSurvived = true;
+    trials.survivors.push_back(
+        {trialSets[i], energy, trials.generated.empty() ? 0.0 : trials.generated[i].logTorsionWeight});
+  };
+  // Gather the shared background once for all directions around this anchor.
   thread_local Interactions::Neighbourhood neighbourhood{};
   thread_local Interactions::Neighbourhood frameworkNeighbourhood{};
-  thread_local std::vector<std::span<const Atom>> trialSets;
-  trialSets.clear();
-  trialSets.reserve(stepTrials.size());
-  for (const CBMC::StepTrial& trial : stepTrials) trialSets.push_back(trial.positions);
-  const bool rigidBatch = stepTrials.size() >= 2 &&
+  const bool rigidBatch = trialSets.size() >= 2 &&
                           CBMC::rigidCO2TrialEnergyBatchEnabled(context.forceField, component) &&
                           step.kind == CBMC::GrowStep::Kind::PlaceSeedFragment && step.rigidBody &&
                           step.nextBeads.size() + 1 == component.atoms.size() && step.rigidTilt.chiralCenters.empty() &&
@@ -97,25 +141,20 @@ EvaluatedTrials evaluateTrials(const CBMC::GrowContext &context, const Component
         CBMC::scoreRigidCO2TrialBatch(batchContext, component, trialSets, false, oldGuestOverlap, deferred);
     for (std::size_t i = 0; i < batch.size(); ++i)
     {
-      if (stepTrials[i].dead || !batch[i]) continue;
-      if (i == 0) evaluated.firstSurvived = true;
-      evaluated.trials.push_back({std::move(stepTrials[i].positions), {*batch[i], {}}, stepTrials[i].logTorsionWeight});
+      if (dead(i) || !batch[i]) continue;
+      accept(i, {*batch[i], {}});
     }
-    return evaluated;
+    return;
   }
 
-  for (std::size_t i = 0; i != stepTrials.size(); ++i)
+  for (std::size_t i = 0; i != trialSets.size(); ++i)
   {
     // a dead direction (every spin behind a chiral wall, see the torsion selection) is no trial at all
-    if (stepTrials[i].dead) continue;
-    std::optional<CBMC::StepTrialEnergy> energy =
-        CBMC::evaluateStepTrial(batchContext, component, step, chainAtoms, stepTrials[i].positions, tethersOfStep,
-                                i == 0 ? oldGuestOverlap : nullptr);
-    if (!energy.has_value()) continue;
-    if (i == 0) evaluated.firstSurvived = true;
-    evaluated.trials.push_back({std::move(stepTrials[i].positions), energy.value(), stepTrials[i].logTorsionWeight});
+    if (dead(i)) continue;
+    std::optional<CBMC::StepTrialEnergy> energy = CBMC::evaluateStepTrial(
+        batchContext, component, step, chainAtoms, trialSets[i], tethersOfStep, i == 0 ? oldGuestOverlap : nullptr);
+    if (energy) accept(i, *energy);
   }
-  return evaluated;
 }
 
 struct StepWeight
@@ -150,7 +189,8 @@ StepWeight stepWeight(RandomNumber &random, double beta, std::size_t numberOfTri
   Raspa27Scope p27_cbmc_trial_weight("cbmc_trial_weight");
   const bool coupled = step.kind == CBMC::GrowStep::Kind::CloseBridge;
 
-  std::vector<double> logBoltzmannFactors{};
+  thread_local std::vector<double> logBoltzmannFactors{};
+  logBoltzmannFactors.clear();
   logBoltzmannFactors.reserve(trials.size());
   for (const EvaluatedTrial &trial : trials)
   {
@@ -209,16 +249,15 @@ StepWeight stepWeight(RandomNumber &random, double beta, std::size_t numberOfTri
     const bool timed = context.forceField.mbxCBMC.profile;
     auto tick = timed ? ChainPhaseTimes::Clock::now() : ChainPhaseTimes::Clock::time_point{};
     Raspa27Scope p27_gen("cbmc_generate_grow");
-    auto generatedTrials = generateGrowTrials(random, settings, beta, context.forceField, context.simulationBox,
-                                              component, chainAtoms, step, settings.numberOfTrialDirections);
+    trialBatch.generate(random, context, component, chainAtoms, step, false);
     p27_gen.stop();
     if (timed)
     {
       ++chainTimes.grow;
       chainTimes.proposals += std::chrono::duration<double>(ChainPhaseTimes::Clock::now() - tick).count();
     }
-    std::vector<EvaluatedTrial> trials =
-        evaluateTrials(context, component, step, chainAtoms, std::move(generatedTrials), tethers.at(seg)).trials;
+    evaluateTrials(context, component, step, chainAtoms, trialBatch, tethers.at(seg));
+    const auto& trials = trialBatch.survivors;
     if (trials.empty()) return std::nullopt;
 
     if (timed) tick = ChainPhaseTimes::Clock::now();
@@ -259,21 +298,19 @@ StepWeight stepWeight(RandomNumber &random, double beta, std::size_t numberOfTri
     const bool timed = context.forceField.mbxCBMC.profile;
     auto tick = timed ? ChainPhaseTimes::Clock::now() : ChainPhaseTimes::Clock::time_point{};
     Raspa27Scope p27_gen("cbmc_generate_retrace");
-    auto generatedTrials = generateRetraceTrials(random, settings, beta, context.forceField, context.simulationBox,
-                                                 component, chainAtoms, step, settings.numberOfTrialDirections);
+    trialBatch.generate(random, context, component, chainAtoms, step, true);
     p27_gen.stop();
     if (timed)
     {
       ++chainTimes.retrace;
       chainTimes.proposals += std::chrono::duration<double>(ChainPhaseTimes::Clock::now() - tick).count();
     }
-    EvaluatedTrials evaluated = evaluateTrials(context, component, step, chainAtoms, std::move(generatedTrials),
-                                               tethers.at(seg), &oldGuestOverlap);
+    evaluateTrials(context, component, step, chainAtoms, trialBatch, tethers.at(seg), &oldGuestOverlap);
 
     // The old configuration must survive the overlap filter as trial direction 0.
-    if (!evaluated.firstSurvived) throwExistingConfigurationOverlaps("CBMC", component, seg, step, oldGuestOverlap);
+    if (!trialBatch.firstSurvived) throwExistingConfigurationOverlaps("CBMC", component, seg, step, oldGuestOverlap);
 
-    const std::vector<EvaluatedTrial> &trials = evaluated.trials;
+    const auto& trials = trialBatch.survivors;
     if (timed) tick = ChainPhaseTimes::Clock::now();
     const StepWeight weight =
         stepWeight(random, beta, settings.numberOfTrialDirections, step, chainAtoms, trials, true);

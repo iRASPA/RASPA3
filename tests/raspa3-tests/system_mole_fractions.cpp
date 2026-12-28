@@ -242,6 +242,12 @@ TEST(SYSTEM_MOLE_FRACTIONS, system_moves_are_joined_into_the_components_that_hav
   RandomNumber random(5);
   for (std::size_t i = 0; i != 200; ++i) EXPECT_EQ(mixed.randomComponent(random), 0uz);
 
+  // A tagged component in dcTST has its own in-plane moves even without regular moves.
+  std::size_t taggedSteps{};
+  for (std::size_t i = 0; i != 200; ++i) taggedSteps += mixed.randomComponent(random, 1uz) == 1uz;
+  EXPECT_GT(taggedSteps, 0uz);
+  EXPECT_LT(taggedSteps, 200uz);
+
   // no component has a move of its own: the system moves are still drawn
   System fixed(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e4, 1.0, {},
                {immobile("ions"), immobile("more ions")}, {}, {2, 2}, 5, systemMoves);

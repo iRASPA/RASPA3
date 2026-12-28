@@ -80,8 +80,8 @@ std::vector<double4> readBlockingPocketFile(const std::string &fileName);
  * \brief Computes the blocking pockets of a framework, as seen by a helium probe.
  *
  * Inflates the framework atoms by the probe, splits the void into what the probe can reach and what it
- * cannot, and covers each unreachable pocket with a sphere at its centroid, of the lesser of the radius that
- * holds the pocket and the radius past which the sphere would reach a channel. Falls back to sampling the
+ * cannot, and covers each unreachable pocket with a sphere at its centroid that blocks the whole cavity, up to the
+ * atoms around it, but does not reach a channel. Falls back to sampling the
  * void for the structures the surfaces cannot be measured on.
  *
  * The pockets are a property of the framework and of the probe, and so are the same for every component of

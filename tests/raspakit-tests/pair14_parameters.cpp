@@ -392,3 +392,98 @@ TEST(pair14_parameters, a_binary_interaction_of_zero_parameters_is_none)
   EXPECT_EQ(forceField(1, 0).type, VDWParameters::Type::None);
   EXPECT_NE(forceField(0, 0).type, VDWParameters::Type::None);
 }
+
+// A pseudo-atom without a self interaction has no mixed pairs. Its binary interaction with a pseudo-atom that has 1-4
+// parameters is then also the 1-4 pair: the mixed pair that the 1-4 table was thought to hold is none, and the 1-4
+// pairs of the two did not interact.
+TEST(pair14_parameters, a_binary_interaction_of_a_pair_that_was_not_mixed_is_also_its_14_pair)
+{
+  const std::filesystem::path directory =
+      std::filesystem::temp_directory_path() / std::format("raspa_pair14_unmixed_{}", ::getpid());
+  std::filesystem::create_directories(directory);
+  {
+    std::ofstream file(directory / "force_field.json");
+    file << R"({
+  "MixingRule": "Lorentz-Berthelot",
+  "TruncationMethod": "truncated",
+  "TailCorrections": false,
+  "CutOff": 12.0,
+  "ChargeMethod": "None",
+  "PseudoAtoms": [
+    {"name": "A", "framework": false, "element": "C", "mass": 14.0, "charge": 0.0},
+    {"name": "B", "framework": false, "element": "O", "mass": 16.0, "charge": 0.0},
+    {"name": "C", "framework": false, "element": "N", "mass": 14.0, "charge": 0.0}
+  ],
+  "SelfInteractions": [
+    {"name": "A", "type": "lennard-jones", "parameters": [80.0, 3.5], "parameters14": [20.0, 3.0]},
+    {"name": "C", "type": "lennard-jones", "parameters": [60.0, 3.2]}
+  ],
+  "BinaryInteractions": [
+    {"names": ["A", "B"], "type": "lennard-jones", "parameters": [70.0, 3.1]},
+    {"names": ["A", "C"], "type": "lennard-jones", "parameters": [90.0, 3.3]}
+  ]
+})";
+  }
+  const ForceField forceField((directory / "force_field.json").string());
+  std::filesystem::remove_all(directory);
+
+  ASSERT_TRUE(forceField.hasPair14Parameters());
+  EXPECT_NEAR(forceField(0, 1).parameters.x * Units::EnergyToKelvin, 70.0, 1e-10);
+  for (const auto& [a, b] : {std::pair{0uz, 1uz}, std::pair{1uz, 0uz}})
+  {
+    EXPECT_EQ(forceField.pair14(a, b).type, VDWParameters::Type::LennardJones);
+    EXPECT_NEAR(forceField.pair14(a, b).parameters.x * Units::EnergyToKelvin, 70.0, 1e-10);
+    EXPECT_NEAR(forceField.pair14(a, b).parameters.y, 3.1, 1e-12);
+  }
+  // C has a self interaction: its 1-4 pair with A stays the mixed one
+  EXPECT_NEAR(forceField.pair14(0, 2).parameters.x * Units::EnergyToKelvin, std::sqrt(20.0 * 60.0), 1e-10);
+}
+
+// A 1-4 pair that was mixed from explicit 1-4 parameters is kept whatever the type of the binary interaction is, no
+// interaction included. An empty list for either pair switches off both.
+TEST(pair14_parameters, a_binary_interaction_of_another_type_keeps_the_mixed_14_pair)
+{
+  const auto read = [](std::string_view binaryInteraction)
+  {
+    const std::filesystem::path directory =
+        std::filesystem::temp_directory_path() / std::format("raspa_pair14_types_{}", ::getpid());
+    std::filesystem::create_directories(directory);
+    {
+      std::ofstream file(directory / "force_field.json");
+      file << R"({
+  "MixingRule": "Lorentz-Berthelot",
+  "TruncationMethod": "truncated",
+  "TailCorrections": false,
+  "CutOff": 12.0,
+  "ChargeMethod": "None",
+  "PseudoAtoms": [
+    {"name": "A", "framework": false, "element": "C", "mass": 14.0, "charge": 0.0},
+    {"name": "B", "framework": false, "element": "O", "mass": 16.0, "charge": 0.0}
+  ],
+  "SelfInteractions": [
+    {"name": "A", "type": "lennard-jones", "parameters": [80.0, 3.5], "parameters14": [20.0, 3.0]},
+    {"name": "B", "type": "lennard-jones", "parameters": [60.0, 3.2]}
+  ],
+  "BinaryInteractions": [{"names": ["A", "B"], )"
+           << binaryInteraction << "}]}";
+    }
+    const ForceField forceField((directory / "force_field.json").string());
+    std::filesystem::remove_all(directory);
+    return forceField;
+  };
+
+  const ForceField none = read(R"("type": "none")");
+  EXPECT_EQ(none(0, 1).type, VDWParameters::Type::None);
+  const ForceField buckingham = read(R"("type": "buckingham", "parameters": [1.0e7, 3.6, 1.0e5])");
+  EXPECT_EQ(buckingham(0, 1).type, VDWParameters::Type::BuckingHam);
+  for (const ForceField* forceField : {&none, &buckingham})
+  {
+    EXPECT_EQ(forceField->pair14(0, 1).type, VDWParameters::Type::LennardJones);
+    EXPECT_NEAR(forceField->pair14(0, 1).parameters.x * Units::EnergyToKelvin, std::sqrt(20.0 * 60.0), 1e-10);
+  }
+
+  const ForceField both = read(R"("type": "none", "parameters": [], "parameters14": [])");
+  EXPECT_EQ(both(0, 1).type, VDWParameters::Type::None);
+  EXPECT_EQ(both.pair14(0, 1).type, VDWParameters::Type::None);
+  EXPECT_EQ(both.pair14(1, 0).type, VDWParameters::Type::None);
+}

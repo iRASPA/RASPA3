@@ -8,6 +8,9 @@ import int3;
 import double3;
 import double3x3;
 import simulationbox;
+import atom;
+import bond_dipole_definition;
+import spatial_decomposition_worker_team;
 
 /**
  * \brief Smooth particle-mesh Ewald (SPME) evaluation of the reciprocal-space Coulomb sum.
@@ -51,6 +54,25 @@ export class PPPM
   void initialize(const SimulationBox& box, double alpha, double meshSpacing, std::size_t order,
                   std::size_t numberOfThreads, double coulombConversionFactor);
 
+  /// Use an existing mesh size when sampling a device trajectory on the host.
+  void initializeMesh(const SimulationBox& box, double alphaValue, int3 size, std::size_t orderValue,
+                      std::size_t numberOfThreads, double conversion, bool measurePlans = true);
+
+  /// Permanent reciprocal energy matrix, with one half of each cross term in each triangle.
+  /// Optionally accumulate each source component's electric field at all guest atoms in component order.
+  std::vector<double> componentEnergies(std::span<const std::span<const Atom>> components,
+                                        std::span<const std::vector<BondDipoleSite>> sites,
+                                        std::span<std::vector<double3>> fields = {}, WorkerTeam* team = nullptr);
+
+  /// Rigid source potential and its six symmetric strain derivatives per node (xx xy xz yy yz zz).
+  /// Precomputed once for a fixed cell, including the rotation of the framework moments.
+  static std::vector<std::array<float, 8>> frameworkPotential(const SimulationBox& box, double alpha, int3 size,
+      std::size_t order, double conversion, std::span<const Atom> atoms, std::span<const BondDipoleSite> sites);
+
+  // Fixed-only part to remove from a joint framework and guest mesh.
+  static std::pair<double, double3x3> fixedContribution(const SimulationBox& box, double alpha, int3 size,
+      std::size_t order, double conversion, std::span<const Atom> atoms, std::span<const BondDipoleSite> sites);
+
   bool initialized() const { return fft.forwardPlan != nullptr; }
   int3 meshSize() const { return mesh; }
   /// G at a point of the half spectrum (mz <= K_z / 2).
@@ -80,7 +102,17 @@ export class PPPM
   /// of `thread`, sized to the mesh sub-box the atoms touch; with a single thread directly into the FFT input
   /// (which is cleared first). Must be followed by reduceMeshes on every thread when there is more than one.
   void spread(std::size_t thread, std::span<const std::uint32_t> atoms, const double* x, const double* y,
-              const double* z, const double* charge, const double* scalingCoulomb);
+              const double* z, const double* charge, const double* scalingCoulomb, bool serial = false);
+
+  /// Position and moment in mesh coordinates, or their two energy derivatives.
+  struct Dipole
+  {
+    double3 position, moment;
+  };
+  /// Add the directional derivative of the assignment weights to the assembled charge mesh.
+  void spreadDipoles(std::span<const Dipole> dipoles);
+  /// Interpolate the Hessian times the moment and the gradient of the solved potential.
+  Dipole interpolateDipole(const Dipole& dipole) const;
 
   /// Assembles the FFT input for the x-slab of this thread out of `numberOfThreads`: the planes are zeroed and
   /// the buffers of all threads whose sub-box covers them are added (after all threads finished spreading).
@@ -96,8 +128,10 @@ export class PPPM
   /// (forwardTransform), every thread multiplies its x-slab of the half spectrum with the influence function and
   /// accumulates its share of the energy and strain derivative (applyInfluence), and thread 0 reduces the shares
   /// and transforms back into the potential mesh (backwardTransform, returning the reciprocal energy).
-  void forwardTransform();
-  void applyInfluence(std::size_t thread, std::size_t numberOfThreads, bool withVirial);
+  void forwardTransform(bool savePermanent = false);
+  /// Solve the induced sources alone and add their cross strain with the saved permanent spectrum.
+  void solveInduced(std::span<const Dipole> induced, bool withVirial);
+  void applyInfluence(std::size_t thread, std::size_t numberOfThreads, bool withVirial, bool response = false);
   double backwardTransform(std::size_t numberOfThreads);
 
   /// Strain derivative sum_m G(m) |F(Q)(m)|^2 [I - 2 (1/k^2 + 1/(4 alpha^2)) k k^T] of the last solve(true).
@@ -132,6 +166,9 @@ export class PPPM
   static void bsplineWeights(std::size_t order, double w, std::span<double> weights, std::span<double> derivatives);
 
  private:
+  void spreadCharges(std::span<const Atom> atoms, WorkerTeam* team = nullptr);
+  std::vector<Dipole> spreadSites(std::span<const BondDipoleSite> sites);
+  std::vector<std::array<double, 6>> influenceDerivative;
   int3 mesh{0, 0, 0};
   std::size_t order{5};
   double alpha{0.0};
@@ -191,11 +228,18 @@ export class PPPM
     std::vector<std::uint32_t> histogramX{}, histogramY{}, histogramZ{};  ///< Anchor counts per mesh plane.
   };
   std::vector<ThreadBuffer> threadBuffers{};
+  void clearAnchors(ThreadBuffer& buffer);
+  double3 meshPosition(const double3& position) const;
+  void addAnchor(ThreadBuffer& buffer, double q, const double3& u);
+  void spreadAnchors(ThreadBuffer& buffer, bool direct);
 
+  std::vector<std::array<double, 2>> permanentSpectrum{};
   std::vector<double> influence{};  ///< G(m) on the half spectrum.
   std::vector<double> bsplineModulusX{}, bsplineModulusY{}, bsplineModulusZ{};
   double singleIonSum{0.0};
   double3x3 ionStrain{};
+  std::vector<Dipole> spreadFramework(const SimulationBox& box, double alphaValue, int3 size, std::size_t orderValue,
+      double conversion, std::span<const Atom> atoms, std::span<const BondDipoleSite> sites);
   double3x3 reciprocalStrain{};
   std::vector<double> partialIonSum{};        ///< Per-thread single-ion sums of the influence-function slabs.
   std::vector<double3x3> partialIonStrain{};  ///< Per-thread single-ion strain tensors of the slabs.

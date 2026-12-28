@@ -18,6 +18,7 @@ import mc_moves_deletion_cbmc;
 import mc_moves_insertion;
 import mc_moves_insertion_cbmc;
 import cbmc;
+import mc_moves_acceptance;
 
 // The Ewald, tail and polarization energy differences of the swap-type moves enter the acceptance rule in
 // log space. Their separate Boltzmann factor is not representable when |beta dU| exceeds ~709 (it becomes
@@ -160,4 +161,27 @@ TEST(MC_ACCEPTANCE_LOG_SPACE, swap_moves_with_a_reservoir_of_no_fugacity)
   EXPECT_EQ(std::to_string(acceptance.x).find("nan"), std::string::npos);
   EXPECT_EQ(std::to_string(acceptance.x).find("inf"), std::string::npos);
   EXPECT_GE(acceptance.x, 1.0);
+}
+
+// The prefactor of a swap is the difference of two logarithms: the quotient of a small and a large number leaves the
+// range of a double where the numbers themselves do not. An exponent that is not a number belongs to no acceptance
+// probability, and is rejected. One that a sum took to an infinity has the sign of that sum.
+TEST(MC_ACCEPTANCE_LOG_SPACE, prefactors_outside_the_range_of_a_quotient_and_exponents_that_are_no_number)
+{
+  volatile double small = 1.0e-200;
+  volatile double large = 1.0e200;
+  const double expected = 400.0 * std::numbers::ln10;
+  EXPECT_NEAR(MC_Moves::logSwapPrefactor(small, large), -expected, 1.0e-9);
+  EXPECT_NEAR(MC_Moves::logSwapPrefactor(large, small), expected, 1.0e-9);
+  EXPECT_NEAR(MC_Moves::logSwapPrefactor(6.0, 2.0), std::log(3.0), 1.0e-14);
+
+  volatile std::uint64_t bits = 0x7FF8'0000'0000'0000u;
+  EXPECT_EQ(MC_Moves::boundedExp(std::bit_cast<double>(static_cast<std::uint64_t>(bits))), 0.0);
+  bits = 0xFFF8'0000'0000'0001u;
+  EXPECT_EQ(MC_Moves::boundedExp(std::bit_cast<double>(static_cast<std::uint64_t>(bits))), 0.0);
+  bits = 0xFFF0'0000'0000'0000u;
+  EXPECT_EQ(MC_Moves::boundedExp(std::bit_cast<double>(static_cast<std::uint64_t>(bits))), 0.0);
+  bits = 0x7FF0'0000'0000'0000u;
+  EXPECT_EQ(MC_Moves::boundedExp(std::bit_cast<double>(static_cast<std::uint64_t>(bits))), std::exp(700.0));
+  EXPECT_DOUBLE_EQ(MC_Moves::boundedExp(-1.0), std::exp(-1.0));
 }

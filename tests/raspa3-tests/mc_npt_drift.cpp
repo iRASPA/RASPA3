@@ -378,6 +378,32 @@ TEST(MC_NPT_DRIFT, anisotropic_pressure_work_is_a_state_function)
   EXPECT_GT(std::abs(linearized(a, b) - isotropic), 1e-4 * std::abs(isotropic));
 }
 
+// The pressure term of the sampled enthalpy is the state function the volume moves weigh the box with: its
+// difference between two boxes is the work of the move. Under 'ExternalPressureX/Y/Z' that is the constant-stress
+// work and not the scalar pressure times the volume, whose covariance with N (the enthalpy of adsorption) is that
+// of another ensemble.
+TEST(MC_NPT_DRIFT, the_pressure_term_of_the_enthalpy_is_the_work_of_the_volume_move)
+{
+  System system = makeDiluteCO2System();
+  const SimulationBox a = system.simulationBox;
+  const SimulationBox b = a.scaled(double3(1.07, 0.95, 1.02));
+
+  // hydrostatic: p V
+  EXPECT_DOUBLE_EQ(system.pressureEnthalpyTerm(), system.pressure * a.volume);
+
+  system.pressureTensorDiagonal = double3(1e4, 1.2e4, 0.8e4) / Units::PressureConversionFactor;
+  const double before = system.pressureEnthalpyTerm();
+  // (in the reference cell the deviatoric part is zero)
+  const double hydrostatic =
+      (system.pressureTensorDiagonal.x + system.pressureTensorDiagonal.y + system.pressureTensorDiagonal.z) / 3.0;
+  EXPECT_NEAR(before, hydrostatic * a.volume, 1e-12 * std::abs(before));
+  system.simulationBox = b;
+  const double after = system.pressureEnthalpyTerm();
+  const double work = MC_Moves::anisotropicPressureWork(system, a, b);
+  EXPECT_NEAR(after - before, work, 1e-12 * (std::abs(after) + std::abs(before)));
+  EXPECT_GT(std::abs((after - before) - system.pressure * (b.volume - a.volume)), 1e-6 * std::abs(work));
+}
+
 TEST(MC_NPT_DRIFT, volume_move_rederives_the_ewald_wave_vectors_for_the_new_box)
 {
   // A user-fixed Coulomb cut-off with automatic Ewald parameters: alpha is box independent but the number of

@@ -199,31 +199,45 @@ struct MeshDelta {
     bool use_gpu=false;
     double self_prefac=0;
     std::vector<RaspaReciprocalSite> gpu_rows;
-    void checked_status(int result)const{
+    // The companion returns 2 where the device cannot be used: a CUDA call failed, or the context belongs to
+    // another device than the current one. The native mesh gives the energy then. Any other status is a fault of
+    // the call.
+    static constexpr int device_unusable = 2;
+    static void checked_status(int result){
         if(result!=0)throw std::runtime_error("GPU dispersion failed, status "+std::to_string(result));
     }
-    void populate_gpu(Solver& solver, const Matrix& parameters, const Matrix& coordinates) {
+    // The context goes, and the base that it held with it. A later base makes a context on the device that is
+    // current by then.
+    void release_gpu() {
+        gpu.reset();
+        gpu_kernel_dirty = false;
+        valid = false;
+        gpu_self_valid = false;
+    }
+    int create_gpu() {
+        if(!raspa_reciprocal_create || !raspa_reciprocal_base || !raspa_reciprocal_delta ||
+           !raspa_reciprocal_destroy || !raspa_reciprocal_invalidate_pairs)
+            throw std::runtime_error("GPU dispersion companion unavailable");
+        void* ptr=nullptr;
+        const int status=raspa_reciprocal_create(&ptr,dimensions,order,kernel.data());
+        if(status==0)gpu.reset(ptr);
+        gpu_shape = {dimensions[0], dimensions[1], dimensions[2], order};
+        gpu_kernel_dirty = false;
+        return status;
+    }
+    // This configuration on the native mesh, as whole() has it without a device.
+    double native_energy(Solver& solver, const Matrix& parameters, const Matrix& coordinates) {
+        gpu_self_valid = false;
+        ++gpu_stats.fallbacks;
+        const double result = solver.computeERec(0, parameters, coordinates);
+        solver.raspaInfluenceFunctionIsCurrent();
+        return result;
+    }
+    // Makes the base on the device. False when the device cannot be used: there is no context and no base then.
+    bool populate_gpu(Solver& solver, const Matrix& parameters, const Matrix& coordinates) {
         if (gpu && (gpu_shape[0] != dimensions[0] || gpu_shape[1] != dimensions[1] ||
                     gpu_shape[2] != dimensions[2] || gpu_shape[3] != order)) {
             gpu.reset();
-            gpu_kernel_dirty = false;
-        }
-        if (!gpu) {
-            if(!raspa_reciprocal_create || !raspa_reciprocal_base || !raspa_reciprocal_delta ||
-               !raspa_reciprocal_destroy || !raspa_reciprocal_invalidate_pairs)
-                throw std::runtime_error("GPU dispersion companion unavailable");
-            void* ptr=nullptr;checked_status(raspa_reciprocal_create(&ptr,dimensions,order,kernel.data()));
-            gpu.reset(ptr);
-            gpu_shape = {dimensions[0], dimensions[1], dimensions[2], order};
-            gpu_kernel_dirty = false;
-        } else if (gpu_kernel_dirty) {
-            if (raspa_reciprocal_update_kernel) {
-                checked_status(raspa_reciprocal_update_kernel(gpu.get(), kernel.data()));
-            } else {
-                gpu.reset();
-                void* ptr=nullptr;checked_status(raspa_reciprocal_create(&ptr,dimensions,order,kernel.data()));
-                gpu.reset(ptr);
-            }
             gpu_kernel_dirty = false;
         }
         const size_t count=parameters.nRows();
@@ -233,12 +247,33 @@ struct MeshDelta {
             solver.raspaSiteSplines(coordinates[i],dst.start,dst.weight);
             dst.charge=dst.original=parameters[i][0];dst.identifier=-1;
         }
-        double values[2]={};checked_status(raspa_reciprocal_base(gpu.get(),int(count),gpu_rows.data(),zero,self_prefac,values));
+        double values[2]={};
+        // A context that is here already can be that of another device: contexts are taken over from other cells by
+        // the shape of their mesh alone, and the current device can change between two calls. One that cannot be
+        // used is replaced, once, by one made on the current device.
+        for (;;) {
+            const bool made = !gpu || (gpu_kernel_dirty && !raspa_reciprocal_update_kernel);
+            int status = 0;
+            if (made) {
+                gpu.reset();
+                status = create_gpu();
+            } else if (gpu_kernel_dirty) {
+                status = raspa_reciprocal_update_kernel(gpu.get(), kernel.data());
+                gpu_kernel_dirty = status != 0;
+            }
+            if (status == 0)
+                status = raspa_reciprocal_base(gpu.get(),int(count),gpu_rows.data(),zero,self_prefac,values);
+            if (status == 0) break;
+            release_gpu();
+            if (status != device_unusable) checked_status(status);
+            if (made) return false;
+        }
         if(!std::isfinite(values[0]) || !std::isfinite(values[1])) throw std::runtime_error("Nonfinite GPU dispersion reference");
         base_energy=values[0];gpu_self_energy=values[1];gpu_self_valid=true;
         ++gpu_stats.bases;
+        return true;
     }
-    double evaluate_gpu_delta(){
+    double evaluate_gpu_delta(Solver& solver, const Matrix& parameters, const Matrix& coordinates){
         gpu_rows.resize(delta.size());
         for(size_t i=0;i<delta.size();++i){
             const int id=delta[i].first;
@@ -247,7 +282,13 @@ struct MeshDelta {
             std::copy_n(weights.data()+size_t(id)*3*order,3*order,dst.weight);
             dst.identifier=id;dst.charge=delta[i].second;dst.original=sites[id].parameter;
         }
-        double values[2]={};checked_status(raspa_reciprocal_delta(gpu.get(),int(delta.size()),gpu_rows.data(),zero,self_prefac,values));
+        double values[2]={};
+        const int status=raspa_reciprocal_delta(gpu.get(),int(delta.size()),gpu_rows.data(),zero,self_prefac,values);
+        if(status==device_unusable){
+            release_gpu();
+            return native_energy(solver, parameters, coordinates);
+        }
+        checked_status(status);
         if(!std::isfinite(values[0]) || !std::isfinite(values[1])) throw std::runtime_error("Nonfinite GPU incremental dispersion");
         gpu_self_energy=values[1];gpu_self_valid=true;++gpu_stats.deltas;++counts.incremental;
         return values[0];
@@ -342,7 +383,12 @@ struct MeshDelta {
     // rejected add no work for it to save) would keep them for the length of the run. The sites of the last
     // difference are the ones in use: they stay, with their pairs.
     void forget_unused_sites() {
-        if(use_gpu && gpu) checked_status(raspa_reciprocal_invalidate_pairs(gpu.get()));
+        if(use_gpu && gpu){
+            const int status=raspa_reciprocal_invalidate_pairs(gpu.get());
+            // (the names below are given again: a context that keeps the old pairs is of no use, nor is its base)
+            if(status==device_unusable)release_gpu();
+            else checked_status(status);
+        }
         std::vector<Site> used_sites;
         std::vector<double> used_weights;
         std::vector<int> name(sites.size(), -1);
@@ -391,7 +437,7 @@ struct MeshDelta {
             }
         }
         if(use_gpu) solver.raspaInfluenceFunctionIsCurrent();
-        if(use_gpu) populate_gpu(solver,parameters,coordinates);
+        if(use_gpu && !populate_gpu(solver,parameters,coordinates)) return native_energy(solver,parameters,coordinates);
         base_xyz.assign(coordinates[0], coordinates[0] + 3 * count);
         base_parameters.assign(parameters[0], parameters[0] + count);
         base_sum = 0.0;
@@ -550,7 +596,9 @@ struct MeshDelta {
             return whole(solver, parameters, coordinates);
         }
         double work = 0.0;
-        if (!valid || !difference(solver, parameters, coordinates, work) || avoidable + work > renewal_cost()) {
+        // (the difference can lose the base: see forget_unused_sites())
+        if (!valid || !difference(solver, parameters, coordinates, work) || !valid ||
+            avoidable + work > renewal_cost()) {
             // Configurations that share nothing with each other (every molecule moved) are left to the whole mesh
             // for a growing number of calls. The base is made after them, not before: the configuration that
             // follows a new base is then one move away from it, where a base from before those calls is as many
@@ -570,7 +618,7 @@ struct MeshDelta {
         }
         avoidable += work;
         used_since_base = true;
-        if(use_gpu)return evaluate_gpu_delta();
+        if(use_gpu)return evaluate_gpu_delta(solver, parameters, coordinates);
         double first = 0.0, second = 0.0, sum = 0.0;
         for (size_t i = 0; i < delta.size(); ++i) {
             const double wi = delta[i].second;

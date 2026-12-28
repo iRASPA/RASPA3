@@ -17,11 +17,11 @@ import cbmc_grow_step;
 export namespace CBMC
 {
 /// A sampled flexible base conformation: the positions of the step's next beads, and the clamp-excess
-/// weight of the accepted draw (one unless the coupling energy fell below the reference constant).
+/// log weight of the accepted draw (zero unless the coupling energy fell below the reference constant).
 struct FlexibleBase
 {
   std::vector<Atom> nextBeadAtoms;
-  double clampWeight;
+  double logClampWeight{0.0};
   /// No base could be drawn (a ring seed without the declared chirality): every direction of the step is dead.
   bool dead{false};
 };
@@ -33,7 +33,7 @@ struct FlexibleBase
  * anchor-bend density on the cone about the previous-current axis (uniform azimuth), and the step's
  * internal couplings -- sibling-sibling bends and the base-routed unsampled terms (see the growth
  * plan's term classification) -- are imposed by clamped rejection sampling. The draw carries no
- * Rosenbluth weight apart from the rare clamp excess (see 'flexibleBaseClampWeight'), so this
+ * Rosenbluth weight apart from the rare clamp excess (see 'flexibleBaseLogClampWeight'), so this
  * distribution must be the exact bonded Boltzmann of its terms: the former internal Metropolis MC
  * (finite, reservoir-seeded, adaptive step sizes) only approximated it, and its deviations depended on
  * the structure of the growth step -- harmless for moves that pair grow and retrace on the same growth
@@ -65,14 +65,10 @@ FlexibleBase sampleExactFlexibleBase(RandomNumber &random, double beta, const Co
                                      std::vector<Atom> &chainAtoms, const GrowStep &step);
 
 /**
- * \brief The clamp-excess weight of a base conformation, max(1, e^{-beta (u - u_ref)}).
- *
- * One wherever the rejection acceptance was unclamped, the acceptance excess where the coupling
- * energy fell below the reference. It multiplies the step's trial weights on growth (freshly sampled
- * base) and retrace (the old positions ARE the base), restoring exactness of the density x weight
- * product for any reference constant. Returns one for steps without base coupling.
+ * The log correction for the capped rejection probability on growth and retrace.
+ * Zero for steps without base coupling.
  */
-double flexibleBaseClampWeight(double beta, const Component &component, const GrowStep &step,
+double flexibleBaseLogClampWeight(double beta, const Component &component, const GrowStep &step,
                                std::span<const Atom> atoms);
 
 /**

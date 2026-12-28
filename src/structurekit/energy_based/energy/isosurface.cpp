@@ -25,6 +25,13 @@ std::vector<double3> EnergyIsosurface::trianglesOfIsosurface(std::span<const flo
         gridSize.y, gridSize.z));
   }
 
+  // no grid, no surface (the wrap below takes a remainder by the size of the grid)
+  if (numberOfGridPoints == 0uz)
+  {
+    if (gradients != nullptr) gradients->clear();
+    return {};
+  }
+
   // The cell is periodic, so the cube spanning its far face is the one that runs back round to the near face,
   // and leaving it out loses a whole boundary layer of surface. The GPU extractor reaches round with a modulo
   // on the sample index; this one cannot, so the field is given an extra plane on each side that repeats the

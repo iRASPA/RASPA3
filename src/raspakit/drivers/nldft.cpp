@@ -67,6 +67,10 @@ LinearProbe makeProbe(const PairInteractions& interactions, const ForceField& fo
     {
       // the charge the component file gives the site, not the pseudo-atom's default
       single->sites.front().charge = atom.charge;
+      // The probe is the component, as for a molecule of several sites: its name selects the nitrogen reference
+      // (the experimental P0, the BET analysis; 'NLDFTOptions::forProbe') and labels the output files. Left at the
+      // name of the pseudo-atom, a one-site nitrogen model whose site is not itself called N2 lost both.
+      single->name = component.name;
       return single.value();
     }
   }
@@ -182,15 +186,12 @@ std::vector<BlockingSphere> blockingSpheresFromComponent(const Component& compon
 // evaluated as the 12-6 pair it is not, the second as no interaction at all, without a word. The pairs this driver
 // evaluates, a framework atom with a site of the adsorbate and two sites of the adsorbate, are asked to be of the
 // form it evaluates.
-void requireLennardJonesPairs(const ForceField& forceField, const Framework& framework, const Component& component)
+void requireLennardJonesPairs(const ForceField& forceField, const Framework& framework, const LinearProbe& probe)
 {
   std::set<std::size_t> frameworkTypes;
   for (const Atom& atom : framework.unitCellAtoms) frameworkTypes.insert(static_cast<std::size_t>(atom.type));
   std::set<std::size_t> probeTypes;
-  for (const auto& definedAtom : component.definedAtoms)
-  {
-    probeTypes.insert(static_cast<std::size_t>(definedAtom.first.type));
-  }
+  for (const auto& site : probe.sites) probeTypes.insert(site.type);
   const auto require = [&](std::size_t a, std::size_t b)
   {
     if (a >= forceField.numberOfPseudoAtoms || b >= forceField.numberOfPseudoAtoms) return;
@@ -295,7 +296,7 @@ void NLDFT::solve()
   const Crystal crystal = StructureInput::makeCrystal(system.framework.value());
   const PairInteractions interactions = StructureInput::makeInteractions(system.forceField);
   const LinearProbe probe = makeProbe(interactions, system.forceField, system.components.front());
-  requireLennardJonesPairs(system.forceField, system.framework.value(), system.components.front());
+  requireLennardJonesPairs(system.forceField, system.framework.value(), probe);
   const std::vector<BlockingSphere> spheres = blockingSpheresFromComponent(system.components.front());
 
   const uint3 gridSize = resolveGridSize(system, parameters);
@@ -338,8 +339,8 @@ void NLDFT::output()
   std::print(out, "  mode: {}\n", result.molecular ? "ρ(r, ω)" : "spherical ρ(r)");
   std::print(out, "  model P0: {} Pa{}\n", result.bulk.saturationPressure,
              result.bulk.experimentalSaturation ? " (experimental N2 table; no bulk loop)" : "");
-  std::print(out, "  Henry occupancy at experimental P0: {} / cell\n", result.henryMoleculesPerCell);
-  std::print(out, "  BET gravimetric area: {} m^2/g (C = {}, n_m = {} / cell, window {}--{})\n",
+  std::print(out, "  Henry occupancy at 101325 Pa: {} / cell\n", result.henryMoleculesPerCell);
+  if (result.fit.monolayerCapacity > 0.0) std::print(out, "  BET gravimetric area: {} m^2/g (C = {}, n_m = {} / cell, window {}--{})\n",
              result.fit.gravimetricArea, result.fit.cConstant, result.fit.monolayerCapacity, result.fit.windowLow,
              result.fit.windowHigh);
   if (!result.isotherm.empty())

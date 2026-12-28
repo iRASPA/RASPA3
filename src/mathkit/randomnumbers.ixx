@@ -45,10 +45,16 @@ export struct RandomNumber
   /// Restores the engine from its textual representation.
   void setEngineState(const std::string &state);
 
+  /// A draw in [0, 1). The many places that take an index as 'std::size_t(n * uniform())' rely on the open end: for
+  /// a draw of at most 1 - 2^-53 the product rounds to a double below n for every n, so the index stays in range.
+  /// The standard asks for [0, 1), but libc++ makes the draw from the 64 bits of the engine converted to a double,
+  /// which rounds the 1024 largest of them up to 2^64 and gives exactly one (once in 2^54 draws). Such a draw is
+  /// the largest double below one here.
   inline double uniform()
   {
     ++count;
-    return uniformDistribution(mt);
+    const double value = uniformDistribution(mt);
+    return value < 1.0 ? value : 0x1.fffffffffffffp-1;
   }
 
   inline std::size_t uniform_integer(std::size_t first, std::size_t last)

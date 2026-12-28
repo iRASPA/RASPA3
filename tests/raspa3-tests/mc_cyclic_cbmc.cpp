@@ -1206,3 +1206,86 @@ TEST(MC_CYCLIC_CBMC, a_ring_closed_onto_a_rigid_unit_is_seeded_with_either_mirro
   const RunningEnergy recomputed = system.computeTotalEnergies();
   EXPECT_NEAR((system.runningEnergies - recomputed).potentialEnergy(), 0.0, 1e-6);
 }
+
+// A flexible ring and a rigid unit that share one atom (a spiro atom). With the unit placed first, the ring is closed
+// onto the shared atom with the unit as its reference. It was closed as if nothing were placed yet: without a spin
+// about the shared atom, and without the bends and the torsions across it in any weight.
+TEST(MC_CYCLIC_CBMC, a_ring_on_a_spiro_atom_of_a_rigid_unit_feels_the_unit)
+{
+  constexpr std::string_view spiroJson = R"({
+  "CriticalTemperature" : 553.6,
+  "CriticalPressure" : 4073000.0,
+  "AcentricFactor" : 0.211,
+  "pseudoAtoms" :
+    [
+      ["CH2_c", [0.0, 0.0, 0.0]],
+      ["CH2_c", [-0.86, 0.0, 1.277]],
+      ["CH2_c", [-0.86, 0.0, -1.277]],
+      ["CH2_c", [0.77, 1.333679, 0.0]],
+      ["CH2_c", [2.31, 1.333679, 0.0]],
+      ["CH2_c", [3.08, 0.0, 0.0]],
+      ["CH2_c", [2.31, -1.333679, 0.0]],
+      ["CH2_c", [0.77, -1.333679, 0.0]]
+    ],
+  "Connectivity" : [[0, 1], [0, 2], [0, 3], [3, 4], [4, 5], [5, 6], [6, 7], [7, 0]],
+  "RigidBodies" : [[1, 0, 2]],
+  "StartingBead" : 1,
+  "Bonds" : [[["CH2_c", "CH2_c"], "HARMONIC", [96500.0, 1.54]]],
+  "Bends" : [[["CH2_c", "CH2_c", "CH2_c"], "HARMONIC", [62500.0, 112.0]]],
+  "Torsions" : [[["CH2_c", "CH2_c", "CH2_c", "CH2_c"], "TRAPPE", [0.0, 355.03, -68.19, 791.32]]],
+  "VanDerWaals" : "auto"
+}
+)";
+  const ForceField forceField = makeCyclohexaneForceField();
+  MCMoveProbabilities probabilities = MCMoveProbabilities();
+  probabilities.setProbability(Move::Types::ReinsertionCBMC, 1.0);
+  TemporaryFile file("spiro.json", spiroJson);
+  const Component spiro(Component::Type::Adsorbate, 0, forceField, "spiro", file.stemPath().string(), 5, 21,
+                        probabilities, std::nullopt, false);
+
+  const std::vector<CBMC::GrowStep> plan = spiro.growthPlan({1});
+  ASSERT_EQ(plan.size(), 2uz);
+  EXPECT_EQ(plan[0].kind, CBMC::GrowStep::Kind::PlaceSeedFragment);
+  EXPECT_EQ(plan[1].kind, CBMC::GrowStep::Kind::CloseRing);
+  EXPECT_EQ(plan[1].currentBead, 0uz);
+  ASSERT_TRUE(plan[1].previousBead.has_value());
+  EXPECT_TRUE(plan[1].previousBead == 1uz || plan[1].previousBead == 2uz);
+
+  System system =
+      System(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e4, 1.0, {}, {spiro}, {}, {1}, 5);
+  system.runningEnergies = system.computeTotalEnergies();
+  RandomNumber random(21);
+  std::size_t accepted = 0;
+  double sum = 0.0, lowest = 180.0, highest = 0.0;
+  std::size_t count = 0;
+  for (std::size_t i = 0; i != 2000; ++i)
+  {
+    if (const std::optional<RunningEnergy> difference = MC_Moves::reinsertionMove(random, system, 0, 0);
+        difference.has_value())
+    {
+      system.runningEnergies += difference.value();
+      ++accepted;
+    }
+    if (i < 200) continue;
+    const std::span<const Atom> atoms = std::as_const(system).spanOfMolecule(0, 0);
+    for (const std::size_t unit : {1uz, 2uz})
+    {
+      for (const std::size_t ring : {3uz, 7uz})
+      {
+        const double3 a = (atoms[unit].position - atoms[0].position).normalized();
+        const double3 b = (atoms[ring].position - atoms[0].position).normalized();
+        const double angle = std::acos(std::clamp(double3::dot(a, b), -1.0, 1.0)) * 180.0 / std::numbers::pi;
+        sum += angle;
+        ++count;
+        lowest = std::min(lowest, angle);
+        highest = std::max(highest, angle);
+      }
+    }
+  }
+  EXPECT_GT(accepted, 20uz);
+  // k = 62500 K: the bends stay within some degrees of 112 at 300 K, less what the ring and the unit ask of them
+  EXPECT_NEAR(sum / static_cast<double>(count), 109.0, 5.0);
+  EXPECT_GT(lowest, 85.0);
+  EXPECT_LT(highest, 135.0);
+  EXPECT_NEAR(system.runningEnergies.potentialEnergy(), system.computeTotalEnergies().potentialEnergy(), 1.0e-6);
+}

@@ -233,21 +233,22 @@ double hardSphereVolume(double d) { return std::numbers::pi * d * d * d / 6.0; }
 double spherePairOverlap(double d, double separation)
 {
   const double R = 0.5 * d;
-  if (!(separation > 0.0) || separation >= 2.0 * R) return 0.0;
-  return std::numbers::pi * (2.0 * R - separation) * (2.0 * R - separation) * (separation + 4.0 * R) /
-         (12.0 * separation);
+  if (separation <= 0.0) return hardSphereVolume(d);
+  if (separation >= 2.0 * R) return 0.0;
+  return std::numbers::pi * (2.0 * R - separation) * (2.0 * R - separation) * (separation + 4.0 * R) / 12.0;
 }
 
 // Union volume of the dispersing-site spheres along the molecular axis. Pairwise inclusion-exclusion
-// is exact for a dumbbell; for three or more sites it ignores triple overlap (N2 has two).
+// is exact for equal collinear spheres. The nearest preceding sphere covers all earlier overlaps.
 double fusedSiteVolume(double d, const std::vector<double> &offsets)
 {
   const double V = hardSphereVolume(d);
   if (offsets.size() <= 1) return V;
   double unionV = static_cast<double>(offsets.size()) * V;
-  for (std::size_t i = 0; i < offsets.size(); ++i)
-    for (std::size_t j = i + 1; j < offsets.size(); ++j)
-      unionV -= spherePairOverlap(d, std::fabs(offsets[j] - offsets[i]));
+  auto sorted = offsets;
+  std::ranges::sort(sorted);
+  for (std::size_t i = 1; i < sorted.size(); ++i)
+    unionV -= spherePairOverlap(d, sorted[i] - sorted[i - 1]);
   return std::max(unionV, V);
 }
 
@@ -261,7 +262,7 @@ BulkModel bulkModelOf(const NLDFTOptions &options)
   if (dumbbell)
   {
     // Independent-site η = n_sites ρ π d³/6 overcounts the fused dumbbell (two TraPPE N spheres
-    // overlap by ~9 Å³). That fluid is supercritical at 77 K and μ_hs oscillates in 8-rings.
+    // overlap by ~10 Å³). That fluid is supercritical at 77 K and μ_hs oscillates in 8-rings.
     // Scale the CS segment count so η = ρ V_union, matching the uniform White Bear n3 of
     // overlap-weighted site deposition.
     const double unionV = fusedSiteVolume(d, options.dumbbellSiteOffsets);
@@ -341,8 +342,16 @@ double densityAtMu(const BulkModel &model, double mu, double rhoLow, double rhoH
 
 double gasDensityAtPressure(const BulkModel &model, double pressure, double rhoHigh)
 {
-  double lo = 1.0e-18;
-  double hi = rhoHigh;
+  if (!(pressure > 0.0)) return 0.0;
+  // Bracket on the scale of the ideal gas, even at the bottom of a Henry window.
+  double lo = 0.0;
+  double hi = std::min(rhoHigh, 2.0 * pressure / model.T);
+  if (!(hi > 0.0)) return 0.0;
+  while (hi < rhoHigh && model.pressureOf(hi) < pressure) hi = std::min(rhoHigh, 2.0 * hi);
+  const double maximum = model.pressureOf(rhoHigh);
+  if (pressure > maximum * (1.0 + 1.0e-12))
+    throw std::domain_error(std::format("NLDFT: requested pressure {} Pa exceeds the gas branch limit {} Pa",
+                                        pressure * pressureKA3ToPascal, maximum * pressureKA3ToPascal));
   for (int iteration = 0; iteration < 100; ++iteration)
   {
     double mid = 0.5 * (lo + hi);
@@ -390,13 +399,14 @@ NLDFTBulk nldftBulkCoexistence(const NLDFTOptions &options)
   NLDFTBulk bulk;
   BulkModel model = bulkModelOf(options);
   bulk.meanFieldIntegral = model.a;
+  const bool nitrogenReference = options.usesNitrogenReference();
 
   double lowSpinodal = 0.0;
   double highSpinodal = 0.0;
   if (!findSpinodals(model, lowSpinodal, highSpinodal))
   {
-    // No van der Waals loop at this T (the HS repulsion outruns the WCA tail). Keep the same μ(ρ)
-    // and P(ρ) the pore FMT uses, and measure x against experimental nitrogen P0.
+    if (!nitrogenReference)
+      throw std::domain_error("NLDFT: no bulk gas-liquid coexistence or experimental reference at this temperature");
     bulk.experimentalSaturation = true;
     bulk.saturationPressure = nitrogenSaturationPressure;
     bulk.liquidDensity = 0.45 / (model.sites * model.packingFactor);
@@ -430,7 +440,9 @@ NLDFTBulk nldftBulkCoexistence(const NLDFTOptions &options)
   // GCMC and the report Henry use experimental nitrogen P0; so does x when the model P0 is not
   // atmosphere-like. μ(ρ) and the liquid density stay those of the same functional.
   const bool dumbbell = !options.dumbbellSiteOffsets.empty() && options.dumbbellSiteDiameter > 0.0;
-  if ((dumbbell || siteAttraction(options)) &&
+  // Retain model coexistence when the experimental pressure would lie beyond the gas spinodal.
+  if (nitrogenReference && (dumbbell || siteAttraction(options)) &&
+      nitrogenSaturationPressure <= model.pressureOf(lowSpinodal) * pressureKA3ToPascal &&
       (bulk.saturationPressure < 5.0e4 || bulk.saturationPressure > 2.0e5))
   {
     bulk.experimentalSaturation = true;
@@ -455,15 +467,16 @@ double nldftGasDensity(const NLDFTOptions &options, const NLDFTBulk &bulk, doubl
 
 
 void nldftApplyHenryPressureWindow(NLDFTOptions &options, double henryMoleculesPerCellAtExperimentalP0,
-                                   double cellVolumeAngstrom3, double isothermSaturationPressurePa)
+                                   double cellVolumeAngstrom3, double isothermSaturationPressurePa, double liquidDensity)
 {
   // K_H [molecules / cell / Pa] from the reported occupancy at experimental P0.
   const double henryCoefficient =
       (henryMoleculesPerCellAtExperimentalP0 > 0.0 && nitrogenSaturationPressure > 0.0)
           ? henryMoleculesPerCellAtExperimentalP0 / nitrogenSaturationPressure
           : 0.0;
-  const double packingCapacity =
-      (cellVolumeAngstrom3 > 0.0) ? cellVolumeAngstrom3 / nitrogenLiquidVolume : 0.0;
+  // With no liquid reference the absolute pressure floor still defines a valid window.
+  const double packingCapacity = cellVolumeAngstrom3 *
+      (options.usesNitrogenReference() ? 1.0 / nitrogenLiquidVolume : liquidDensity);
 
   double lowestPressure = nldftPressureWindowFloorPa;
   if (henryCoefficient > 0.0 && packingCapacity > 0.0)
@@ -477,14 +490,9 @@ void nldftApplyHenryPressureWindow(NLDFTOptions &options, double henryMoleculesP
 
   const double p0 =
       (isothermSaturationPressurePa > 0.0) ? isothermSaturationPressurePa : nitrogenSaturationPressure;
-  double highestPressure = std::max(p0, lowestPressure);
-  // Keep at least a minimal log span so a single-point request still has distinct endpoints when
-  // the caller later densifies the grid; WHAM uses a factor-of-five floor between ladder ends.
-  if (highestPressure < lowestPressure * 5.0) highestPressure = lowestPressure * 5.0;
-
-  options.xLow = lowestPressure / p0;
-  options.xHigh = highestPressure / p0;
-  if (options.xHigh < options.xLow) std::swap(options.xLow, options.xHigh);
+  // Widen a narrow window at the dilute end, keeping the upper bound at saturation.
+  options.xLow = std::min(0.2, lowestPressure / p0);
+  options.xHigh = 1.0;
 }
 
 NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3 gridSize, const UnitCell& cell,
@@ -1444,6 +1452,9 @@ NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3
     double omega = grandPotentialOf(muOverT);
     double omegaBefore = omega;
     double loadingBefore = loadingOf();
+    // the steps since the last look at Omega and the loading that were refused, or cut back to nothing
+    std::size_t stepsWithoutMovement = 0;
+    constexpr int cutsToNothing = 20;
     for (std::size_t iteration = 0; iteration < options.maxIterations; ++iteration)
     {
       relativeResidual = residual;
@@ -1455,13 +1466,25 @@ NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3
       // and the tail can be several hundred long, which on a cage packed to solid left the loading a part and a half in
       // ten thousand out. It is for a profile that is still moving, slowly. One that has stopped because it cannot move
       // is not converged, and what did that is dealt with where the direction is set.
+      //
+      // The change is held against the loading itself. Against no less than one molecule per cell, as it was, a
+      // loading far below one was steady whatever it did: at 1e-5 molecules per cell the whole of it is within the
+      // allowance. And the steps of the window have to be steps: a direction that raises Omega is cut back until
+      // the slack of the line search lets it through, at a millionth of its length and less, or is refused, and a
+      // hundred of those leave Omega and the loading where they were without the profile being anywhere near its
+      // minimum. A window of mostly such steps is the profile that cannot move: it ends the descent as not converged.
+      // The residual is still not asked, for the reason above.
       if (iteration > 0 && iteration % steadyWindow == 0)
       {
         const double loadingNow = loadingOf();
-        const double allowed = steadyTolerance * std::max(loadingNow, 1.0);
-        if (std::fabs(omega - omegaBefore) < allowed && std::fabs(loadingNow - loadingBefore) < allowed) return true;
+        const double allowed = steadyTolerance * loadingNow;
+        if (std::fabs(omega - omegaBefore) < allowed && std::fabs(loadingNow - loadingBefore) < allowed)
+        {
+          return 2uz * stepsWithoutMovement < steadyWindow;
+        }
         omegaBefore = omega;
         loadingBefore = loadingNow;
+        stepsWithoutMovement = 0;
       }
 
       eachOf(unknowns, [&](std::size_t v) { direction[v] = gradient[v]; });
@@ -1525,6 +1548,7 @@ NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3
           {
             residualTrial = gradientAt(muOverT, logTrial, gradientTrial);
             accepted = true;
+            if (trial >= cutsToNothing) ++stepsWithoutMovement;
             break;
           }
         }
@@ -1535,6 +1559,7 @@ NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3
       {
         place(logRho);
         if (stored == 0) return false;
+        ++stepsWithoutMovement;
         stored = 0;
         residual = gradientAt(muOverT, logRho, gradient);
         continue;

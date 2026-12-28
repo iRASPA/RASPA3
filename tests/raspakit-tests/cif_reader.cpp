@@ -459,3 +459,46 @@ O  O1  0.4 0.5 0.6 {} -1.025
   ASSERT_FALSE(disordered.has_value());
   EXPECT_EQ(disordered.error(), CIFReader::ParseError::partialOccupancy);
 }
+
+// The type symbol states the element of a site, its label only suggests one: a site 'Si1' that holds aluminium. The
+// label without its digits came before the symbol without its charge, and the site was read as silicon.
+TEST(cif_reader, a_type_symbol_goes_before_a_label_without_its_digits)
+{
+  const ForceField forceField({{"Si", true, 28.0855, 2.05, 0.0, 14, false},
+                               {"Al", true, 26.982, 1.75, 0.0, 13, false},
+                               {"O", true, 15.999, -1.025, 0.0, 8, false},
+                               {"Al2", true, 26.982, 1.5, 0.0, 13, false}},
+                              {{22.0, 2.3}, {22.0, 2.3}, {53.0, 3.3}, {22.0, 2.3}},
+                              ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, true, false);
+  constexpr std::string_view cif = R"(
+data_test
+_cell_length_a 10.0
+_cell_length_b 10.0
+_cell_length_c 10.0
+_cell_angle_alpha 90.0
+_cell_angle_beta 90.0
+_cell_angle_gamma 90.0
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+Si1 Al3+ 0.0 0.0 0.0
+Si2 AL   0.1 0.0 0.0
+Al2 Al3+ 0.2 0.0 0.0
+Al3 Al   0.3 0.0 0.0
+T1  Si4+ 0.4 0.0 0.0
+O1  Q    0.5 0.0 0.0
+)";
+  const auto parsed = CIFReader::readCIFString(std::string(cif), forceField, CIFReader::UseChargesFrom::PseudoAtoms);
+  ASSERT_TRUE(parsed.has_value());
+  const auto& [simulationBox, spaceGroupHallNumber, definedAtoms, unitCellAtoms] = parsed.value();
+  const std::vector<std::string> expected{"Al", "Al", "Al2", "Al", "Si", "O"};
+  ASSERT_EQ(definedAtoms.size(), expected.size());
+  for (std::size_t i = 0; i != expected.size(); ++i)
+  {
+    EXPECT_EQ(static_cast<std::size_t>(definedAtoms[i].type), forceField.findPseudoAtom(expected[i]).value())
+        << "site " << i << " should be " << expected[i];
+  }
+}

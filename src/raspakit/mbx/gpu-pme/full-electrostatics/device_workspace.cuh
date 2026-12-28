@@ -40,6 +40,16 @@ __device__ inline double ewald_second(double a) {
     return (3.0 * ewald_first(a) - 2.0 * two_inv_sqrt_pi * exp(-a2)) / a2;
 }
 
+// (5 ewald_second(a) - 8 exp(-a^2) / sqrt(pi)) / a^2, expanded at the origin.
+__device__ inline double ewald_third(double a) {
+    const double two_inv_sqrt_pi = 1.12837916709551257390;
+    const double x = a*a;
+    if (a >= 0.5) return (5.0*ewald_second(a) - 4.0*two_inv_sqrt_pi*exp(-x))/x;
+    double sum = 0.0;
+    for (int k = 11; k >= 0; --k) sum = 1.0/(7 + 2*k) - x*sum/(k + 1);
+    return 8.0*two_inv_sqrt_pi*sum;
+}
+
 __device__ inline double decay(double u) {
     if (u < 0.25)
         return 1.0 + u * (-1.0 / 2.0 + u * (1.0 / 6.0 + u * (-1.0 / 24.0 + u * (1.0 / 120.0 + u * (-1.0 / 720.0 +

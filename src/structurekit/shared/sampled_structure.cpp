@@ -161,6 +161,13 @@ double SampledStructure::gravimetricFactor() const
   return Units::Angstrom * Units::Angstrom * Units::AvogadroConstant / this->mass;
 }
 
+double SampledStructure::volumetricFactor() const
+{
+  // (no cell volume: no amount per volume, rather than the 0 / 0 a structure of no atoms in such a cell reported)
+  if (!(std::fabs(this->unitCell.volume) > 0.0)) return 0.0;
+  return 1.0e4 / this->unitCell.volume;
+}
+
 double SampledStructure::gravimetricVolumeFactor() const
 {
   if (!(this->mass > 0.0)) return 0.0;

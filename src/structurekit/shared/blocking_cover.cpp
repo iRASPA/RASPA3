@@ -15,7 +15,7 @@ import grid_connected_components;
 GridBlockingCover coverPockets(uint3 gridSize, const UnitCell &unitCell,
                            std::span<const std::int32_t> voxelPore, const std::vector<GridPore> &pores,
                            std::span<const std::uint8_t> needsCover, std::span<const float> width,
-                           std::span<const std::uint8_t> reachable)
+                           std::span<const std::uint8_t> reachable, double probeRadius)
 {
   std::chrono::steady_clock::time_point time_begin = std::chrono::steady_clock::now();
 
@@ -185,9 +185,13 @@ GridBlockingCover coverPockets(uint3 gridSize, const UnitCell &unitCell,
       // stops half a voxel short of it: through the point itself it would hold half that voxel, which is room
       // the molecule is owed. The look for the nearest reachable point has to go that half voxel further.
       GridBlockingSphere sphere;
-      double toReachable = distanceToReachable(centre, wanted + halfDiagonal);
+      // (And twice the probe's radius for the whole cavity: it goes on that far here, and the channel there.)
+      double toReachable = distanceToReachable(centre, wanted + halfDiagonal + 2.0 * probeRadius);
       double admissible = toReachable == unreachable ? unreachable : std::max(toReachable - halfDiagonal, 0.0);
       sphere.radius = std::min(wanted, admissible);
+      // (`wanted` and `admissible` end at positions of the probe's centre: the probe's radius takes the one on to the
+      // atoms and keeps the other off the probe in the channel. It is not counted twice, see `cavityBlockingRadius`.)
+      sphere.cavityRadius = std::max(sphere.radius, std::min(wanted + probeRadius, admissible - probeRadius));
       sphere.clipped = admissible < wanted;
       sphere.pocket = poreIndex;
       sphere.centreVoxel = centre;

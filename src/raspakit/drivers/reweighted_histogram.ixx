@@ -184,7 +184,7 @@ export struct ReweightedHistogram
   ReweightedHistogram(System templateSystem, std::vector<double> temperatures, std::vector<double> pressures,
                       ReweightedHistogramParameters parameters = {});
 
-  std::uint64_t versionNumber{4};  ///< v1 is RASPA 3.1.0, v2 adds stopping, v3 ladder statistics, v4 lambda matrices.
+  std::uint64_t versionNumber{2};  ///< Version 2 adds stopping criteria, ladder statistics and lambda matrices.
 
   RandomNumber random;  ///< Random number generator (seeding + swap acceptance).
 

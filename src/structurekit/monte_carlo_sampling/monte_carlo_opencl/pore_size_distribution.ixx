@@ -17,7 +17,7 @@ import sampled_structure;
 
 // The sampled pore-size distribution on the GPU. See `mc_pore_size_distribution` for what is being
 // estimated: the inner loop over trial sphere centres is what the device does, one centre per work item,
-// each reporting the radius it found to a single atomic maximum.
+// each reporting the radius it found to a single atomic maximum. `maximumRange` is a diameter there and here.
 export struct MC_OpenCL_PoreSizeDistribution
 {
   cl_program poreSizeDistributionProgram{nullptr};

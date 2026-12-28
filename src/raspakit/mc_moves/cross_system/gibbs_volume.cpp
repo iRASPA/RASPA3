@@ -54,6 +54,10 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsVolumeMove
   double maxVolumeChangeA = systemA.mc_moves_statistics.getMaxChange(move);
   double oldVolumeB = systemB.simulationBox.volume;
   double totalVolume = oldVolumeA + oldVolumeB;
+  // (The exponent is the logarithm of the volume ratio, moved by at most the maximum change of 1.5. The split below
+  // loses its digits beyond an exponent of 36 and overflows beyond 709, which is a box 10^15 times smaller than its
+  // partner: no run comes near, and the trial boxes of such a split have no finite positive width and are refused
+  // by 'volumeTrialBoxFitsCutOffs'. The split is therefore left in this form.)
   double expdv = std::exp(std::log(oldVolumeA / oldVolumeB) + maxVolumeChangeA * (2.0 * random.uniform() - 1.0));
   double newVolumeA = expdv * totalVolume / (1.0 + expdv);
   double newVolumeB = totalVolume - newVolumeA;
@@ -74,6 +78,7 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsVolumeMove
   }
 
   const SavedVolumeState savedA = saveVolumeState(systemA);
+  const RestoreOnException rollbackA{[&] { restoreVolumeState(systemA, savedA); }};
   const std::optional<RunningEnergy> trialEnergyA =
       timed(systemA, move, Move::Timing::NonEwald, [&] { return applyTrialVolume(systemA, newBoxA); });
 
@@ -91,6 +96,7 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsVolumeMove
   const double numberOfMoleculesB = numberOfScaledMolecules(systemB);
 
   const SavedVolumeState savedB = saveVolumeState(systemB);
+  const RestoreOnException rollbackB{[&] { restoreVolumeState(systemB, savedB); }};
   const std::optional<RunningEnergy> trialEnergyB =
       timed(systemB, move, Move::Timing::NonEwald, [&] { return applyTrialVolume(systemB, newBoxB); });
 

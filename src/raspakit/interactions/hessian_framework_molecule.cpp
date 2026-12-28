@@ -151,15 +151,19 @@ RunningEnergy Interactions::computeFrameworkMoleculeHessian(
         }
         if (mixed)
         {
-          // Mixed frameworks: project both sides onto their generalized DOFs (fixed framework
-          // atoms carry an empty site and drop out; rigid-group atoms couple through the group's
-          // center-of-mass and orientation DOFs). Variable-cell terms are not supported here.
+          const auto site = Minimization::makeFrameworkHessianSite(layout, rigidCache, frameworkAtom);
+          const double3 comB =
+              site.orientationBase ? rigidCache.frameworkBodyCenterOfMass(frameworkAtom) : it2->position;
+          const double3 arm = dr - (it1->position - comA) + (it2->position - comB);
+          const double3 affine = site.positionBase ? comA - comB : comA;
           const double3 gradientA = factors.firstDerivativeFactor * dr;
+          for (std::size_t col = 0; col < 3; ++col)
+            for (std::size_t row = 0; row < 3; ++row)
+              hessian.strainGradient().mm[col][row] += arm[col] * gradientA[row];
           Minimization::scatterRadialHessianSites(
-              hessian,
-              {Minimization::makeHessianSite(layout, rigidCache, moleculeIndex, localAtom),
-               Minimization::makeFrameworkHessianSite(layout, rigidCache, frameworkAtom)},
-              {gradientA, -gradientA}, factors.firstDerivativeFactor, factors.secondDerivativeFactor, dr);
+              hessian, {Minimization::makeHessianSite(layout, rigidCache, moleculeIndex, localAtom), site},
+              {gradientA, -gradientA}, factors.firstDerivativeFactor, factors.secondDerivativeFactor, dr,
+              {&cellLayout, {arm, double3{}}, {affine, double3{}}});
           return;
         }
         if (flexibleFramework)

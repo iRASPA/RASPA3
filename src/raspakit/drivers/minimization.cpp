@@ -169,6 +169,9 @@ bool reduceSystemToPrimitiveFramework(System& system, double symmetryPrecision)
   // into the primitive cell, and the groups, fixed atoms and group ids of a mixed framework would be lost. Both keep
   // the simulation cell.
   if (!system.moleculeData.empty() || framework.isMixed()) return false;
+  // The primitive topology does not map bond dipoles. Keep the full cell and its Hamiltonian.
+  if (!framework.bondDipoleDefinitions.empty() || !framework.bondDipoles.empty() || !framework.mobileBondDipoles.empty())
+    return false;
 
   const SimulationBox& box = system.simulationBox;
   const std::span<const Atom> frameworkAtoms = system.spanOfFrameworkAtoms();
@@ -262,7 +265,7 @@ bool reduceSystemToPrimitiveFramework(System& system, double symmetryPrecision)
       const auto pathCounts = [](const Framework& f) -> std::array<std::size_t, 3>
       {
         std::array<std::size_t, 3> counts{};
-        if (f.connectivityTable.table.empty()) return counts;
+        if (f.connectivityTable.empty()) return counts;
         std::vector<std::size_t> degree(f.atoms.size());
         for (std::size_t atom = 0; atom < f.atoms.size(); ++atom)
         {
@@ -352,6 +355,9 @@ Minimization::Minimization(const MinimizationOptions& options, std::vector<Syste
 
 void Minimization::setup()
 {
+  for (const System& system : systems)
+    InputReader::validateElectrostatics(system, InputReader::SimulationType::Minimization);
+
   // on a binary restart the deserialized results (of the already-minimized systems) are kept
   if (results.size() != systems.size())
   {
@@ -616,7 +622,7 @@ void Minimization::preInitialize()
       }
     }
 
-    if (currentCycle % optimizeMCMovesEvery == 0uz)
+    if ((currentCycle + 1uz) % optimizeMCMovesEvery == 0uz)
     {
       for (System& system : systems)
       {
@@ -655,7 +661,7 @@ void Minimization::initialize()
       }
     }
 
-    if (currentCycle % optimizeMCMovesEvery == 0uz)
+    if ((currentCycle + 1uz) % optimizeMCMovesEvery == 0uz)
     {
       for (System& system : systems)
       {
@@ -715,7 +721,7 @@ void Minimization::equilibrate()
       }
     }
 
-    if (currentCycle % optimizeMCMovesEvery == 0uz)
+    if ((currentCycle + 1uz) % optimizeMCMovesEvery == 0uz)
     {
       for (System& system : systems)
       {
@@ -932,8 +938,8 @@ void Minimization::runPhase()
       }
 
       const auto checkpointIteration =
-          useLBFGS && iteration + 1uz == options.maximumNumberOfSteps ? iteration : iteration + 1uz;
-      // A capped L-BFGS iteration has only evaluated the stored geometry. Repeat
+          iteration + 1uz == options.maximumNumberOfSteps ? iteration : iteration + 1uz;
+      // A capped iteration has only evaluated the stored geometry. Repeat
       // that evaluation on restart so the increased step limit permits a move.
       // Otherwise the next evaluation follows the displacement just applied.
       if (writeBinaryRestartEvery != 0uz && (iteration + 1uz) % writeBinaryRestartEvery == 0uz && !step.converged &&
@@ -1018,7 +1024,7 @@ void Minimization::runPhase()
       }
     }
 
-    if (useLBFGS && !systemResult.converged)
+    if (!systemResult.converged)
     {
       runSystemIndex = systemIndex;
       // Preserve the checkpointed iteration when the step limit did not allow any new step to run.
@@ -1031,7 +1037,7 @@ void Minimization::runPhase()
     // resumed run continues with the next system
     runSystemIndex = systemIndex + 1uz;
     runIteration = 0uz;
-    if (writeBinaryRestartEvery != 0uz)
+    if (writeBinaryRestartEvery != 0uz && outputToFiles)
     {
       writeBinaryRestartFile();
     }

@@ -30,6 +30,17 @@ export struct EnergyOpenCLSurfaceArea
 {
   EnergyOpenCLSurfaceArea();
   ~EnergyOpenCLSurfaceArea();
+  EnergyOpenCLSurfaceArea(const EnergyOpenCLSurfaceArea&) = delete;
+  EnergyOpenCLSurfaceArea& operator=(const EnergyOpenCLSurfaceArea&) = delete;
+  EnergyOpenCLSurfaceArea(EnergyOpenCLSurfaceArea&& other) noexcept { *this = std::move(other); }
+  EnergyOpenCLSurfaceArea& operator=(EnergyOpenCLSurfaceArea&& other) noexcept
+  {
+    std::swap(energyGridProgram, other.energyGridProgram);
+    std::swap(energyGridKernel, other.energyGridKernel);
+    std::swap(energyGridWorkGroupSize, other.energyGridWorkGroupSize);
+    std::swap(area, other.area);
+    return *this;
+  }
 
   cl_program energyGridProgram{};
   cl_kernel energyGridKernel{};

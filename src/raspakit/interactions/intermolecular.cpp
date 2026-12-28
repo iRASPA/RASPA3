@@ -16,6 +16,7 @@ import simulationbox;
 import double3;
 import double3x3;
 import forcefield;
+import interactions_polarization_damping;
 import atom;
 import energy_dudlambda;
 import energy_status_inter;
@@ -244,18 +245,24 @@ void Interactions::updateEffectiveTypeCounts(std::vector<double>& effectiveTypeC
 RunningEnergy Interactions::computeInterMolecularTailEnergyDifferenceAggregated(
     const ForceField& forceField, const SimulationBox& simulationBox, std::span<const double> effectiveTypeCounts,
     const std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups>& groupCounts, std::span<const Atom> newatoms,
-    std::span<const Atom> oldatoms) noexcept
+    std::span<const Atom> oldatoms, std::span<const Atom> priorNew, std::span<const Atom> priorOld) noexcept
 {
   Raspa27Scope profile28("fn_Interactions_computeInterMolecularTailEnergyDifferenceAggregated");
   if (forceField.omitInterInteractions) return RunningEnergy{};
 
-  std::vector<double> effectiveAfter(effectiveTypeCounts.begin(), effectiveTypeCounts.end());
-  std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups> groupAfter = groupCounts;
+  // The result owns no counts. Reuse the per-type storage between successive
+  // fractional trials, including when a worker switches to another system.
+  thread_local std::vector<double> effectiveAfter;
+  thread_local std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups> groupAfter;
+  effectiveAfter.assign(effectiveTypeCounts.begin(), effectiveTypeCounts.end());
+  groupAfter = groupCounts;
 
+  // Rebuild the intermediate state locally. A rejected or interleaved trial
+  // must never modify the system counts or depend on a previous call.
+  updateEffectiveTypeCounts(effectiveAfter, groupAfter, priorNew, priorOld);
+  const auto before = computeInterMolecularTailEnergyAggregated(forceField, simulationBox, effectiveAfter, groupAfter);
   updateEffectiveTypeCounts(effectiveAfter, groupAfter, newatoms, oldatoms);
-
-  return computeInterMolecularTailEnergyAggregated(forceField, simulationBox, effectiveAfter, groupAfter) -
-         computeInterMolecularTailEnergyAggregated(forceField, simulationBox, effectiveTypeCounts, groupCounts);
+  return computeInterMolecularTailEnergyAggregated(forceField, simulationBox, effectiveAfter, groupAfter) - before;
 }
 
 // used in mc_moves_translation.cpp, mc_moves_rotation.cpp,
@@ -409,43 +416,42 @@ RunningEnergy Interactions::computeInterMolecularTailEnergyDifferenceAggregated(
 
   double preFactor = 2.0 * std::numbers::pi / simulationBox.volume;
 
+  // The pairs among the atoms that change are counted below, from the two lists. The molecules of these atoms are
+  // therefore no background for any of them: with more than one molecule in the lists, a new atom was paired with the
+  // old atoms of the other molecules as well.
+  const auto changes = [&](std::uint32_t molecule)
+  {
+    const auto isOfMolecule = [molecule](const Atom& atom) { return atom.moleculeId == molecule; };
+    return std::ranges::any_of(newatoms, isOfMolecule) || std::ranges::any_of(oldatoms, isOfMolecule);
+  };
+
   for (std::span<const Atom>::iterator it1 = moleculeAtoms.begin(); it1 != moleculeAtoms.end(); ++it1)
   {
-    std::size_t molA = static_cast<std::size_t>(it1->moleculeId);
+    if (changes(it1->moleculeId)) continue;
     std::size_t typeA = static_cast<std::size_t>(it1->type);
     std::uint8_t groupIdA = it1->groupId;
     double scalingVDWA = it1->scalingVDW;
 
     for (const Atom& atom : newatoms)
     {
-      std::size_t molB = static_cast<std::size_t>(atom.moleculeId);
+      std::size_t typeB = static_cast<std::size_t>(atom.type);
+      std::uint8_t groupIdB = atom.groupId;
+      double scalingVDWB = atom.scalingVDW;
 
-      if (molA != molB)
-      {
-        std::size_t typeB = static_cast<std::size_t>(atom.type);
-        std::uint8_t groupIdB = atom.groupId;
-        double scalingVDWB = atom.scalingVDW;
-
-        double temp = 2.0 * preFactor * forceField(typeA, typeB).tailCorrectionEnergy;
-        energySum.tail += scalingVDWA * scalingVDWB * temp;
-        energySum.addDudlambdaVDW(groupIdA, groupIdB, scalingVDWA, scalingVDWB, temp);
-      }
+      double temp = 2.0 * preFactor * forceField(typeA, typeB).tailCorrectionEnergy;
+      energySum.tail += scalingVDWA * scalingVDWB * temp;
+      energySum.addDudlambdaVDW(groupIdA, groupIdB, scalingVDWA, scalingVDWB, temp);
     }
 
     for (const Atom& atom : oldatoms)
     {
-      std::size_t molB = static_cast<std::size_t>(atom.moleculeId);
+      std::size_t typeB = static_cast<std::size_t>(atom.type);
+      std::uint8_t groupIdB = atom.groupId;
+      double scalingVDWB = atom.scalingVDW;
 
-      if (molA != molB)
-      {
-        std::size_t typeB = static_cast<std::size_t>(atom.type);
-        std::uint8_t groupIdB = atom.groupId;
-        double scalingVDWB = atom.scalingVDW;
-
-        double temp = 2.0 * preFactor * forceField(typeA, typeB).tailCorrectionEnergy;
-        energySum.tail -= scalingVDWA * scalingVDWB * temp;
-        energySum.addDudlambdaVDW(groupIdA, groupIdB, scalingVDWA, scalingVDWB, -temp);
-      }
+      double temp = 2.0 * preFactor * forceField(typeA, typeB).tailCorrectionEnergy;
+      energySum.tail -= scalingVDWA * scalingVDWB * temp;
+      energySum.addDudlambdaVDW(groupIdA, groupIdB, scalingVDWA, scalingVDWB, -temp);
     }
   }
 
@@ -1076,7 +1082,11 @@ RunningEnergy Interactions::computeInterMolecularElectricField(const ForceField&
           Potentials::PairDerivatives<0> energyFactor =
               Potentials::potentialVDW<0>(forceField, scalingVDWA, scalingVDWB, rr, typeA, typeB);
 
-          if (overlap != nullptr && energyFactor.energy > overlapCriteria) *overlap = true;
+          if (overlap && energyFactor.energy > overlapCriteria)
+          {
+            *overlap = true;
+            return {};
+          }
           energySum.moleculeMoleculeVDW += energyFactor.energy;
           energySum.addDudlambdaVDW(groupIdA, groupIdB, scalingVDWA, scalingVDWB, energyFactor.dUdlambda);
         }
@@ -1099,8 +1109,7 @@ RunningEnergy Interactions::computeInterMolecularElectricField(const ForceField&
 
           if (accumulateField)
           {
-            Potentials::PairDerivatives<1> gradient =
-                Potentials::potentialCoulomb<1>(forceField, 1.0, 1.0, r, 1.0, 1.0);
+            const auto gradient = Polarization::fieldFactors<1>(forceField, rr, *it2, *it1, *it1);
 
             double gradientFactorA = scalingCoulombB * chargeB * gradient.firstDerivativeFactor;
             std::size_t indexA = static_cast<std::size_t>(std::distance(moleculeAtoms.begin(), it1));
@@ -1197,7 +1206,7 @@ std::optional<RunningEnergy> Interactions::computeInterMolecularElectricFieldDif
           }
 
           if (!accumulateField) continue;
-          Potentials::PairDerivatives<1> gradient = Potentials::potentialCoulomb<1>(forceField, 1.0, 1.0, r, 1.0, 1.0);
+          const auto gradient = Polarization::fieldFactors<1>(forceField, rr, *it2, *it1, *it1);
 
           double gradientFactorA = scalingCoulombB * chargeB * gradient.firstDerivativeFactor;
           if (indexA < fieldChangeMolecules.size()) fieldChangeMolecules[indexA] -= gradientFactorA * dr;
@@ -1249,7 +1258,7 @@ std::optional<RunningEnergy> Interactions::computeInterMolecularElectricFieldDif
           }
 
           if (!accumulateField) continue;
-          Potentials::PairDerivatives<1> gradient = Potentials::potentialCoulomb<1>(forceField, 1.0, 1.0, r, 1.0, 1.0);
+          const auto gradient = Polarization::fieldFactors<1>(forceField, rr, *it2, *it1, *it1);
 
           double gradientFactorA = scalingCoulombB * chargeB * gradient.firstDerivativeFactor;
           if (indexA < fieldChangeMolecules.size()) fieldChangeMolecules[indexA] += gradientFactorA * dr;
@@ -1271,152 +1280,67 @@ std::optional<RunningEnergy> Interactions::computeInterMolecularPolarizationElec
     const ForceField& forceField, const SimulationBox& simulationBox, std::span<double3> electricFieldNeighborDelta,
     std::span<double3> electricFieldMoleculeNew, std::span<double3> electricFieldMoleculeOld,
     std::span<const Atom> moleculeAtoms, std::span<const Atom> newatoms, std::span<const Atom> oldatoms,
-    bool checkOverlap) noexcept
+    bool checkOverlap, const MCCellList* cells) noexcept
 {
-  double3 dr;
-  double rr;
-
   RunningEnergy energySum{};
-  bool overlap = false;
-
   if (forceField.omitInterInteractions) return energySum;
-  // the energy difference is computed regardless; only the field accumulation follows the polarization switch
-  const bool accumulateField = !forceField.omitInterPolarization;
-
-  bool useCharge = forceField.useCharge;
-  const double overlapCriteria = forceField.energyOverlapCriteria;
-  const double cutOffMoleculeVDWSquared = forceField.cutOffMoleculeVDW * forceField.cutOffMoleculeVDW;
-  const double cutOffChargeSquared = forceField.cutOffCoulomb * forceField.cutOffCoulomb;
-
-  // it1 runs over every atom currently in the system (the "neighbors"); atoms belonging to the moved molecule are
-  // skipped through the moleculeId comparison so their neighbor-delta entries remain zero.
-  for (std::span<const Atom>::iterator it1 = moleculeAtoms.begin(); it1 != moleculeAtoms.end(); ++it1)
+  bool overlap = false;
+  const double vdw = forceField.cutOffMoleculeVDW, coulomb = forceField.cutOffCoulomb;
+  const double radius = std::max(vdw, forceField.useCharge ? coulomb : 0.0);
+  // Finish both field updates even on overlap. Some callers use only the field difference.
+  const auto change = [&](std::span<const Atom> moved, std::span<double3> field, double sign)
   {
-    std::size_t indexA = static_cast<std::size_t>(std::distance(moleculeAtoms.begin(), it1));
-    std::size_t molA = static_cast<std::size_t>(it1->moleculeId);
-    double3 posA = it1->position;
-    std::size_t typeA = static_cast<std::size_t>(it1->type);
-    std::uint8_t groupIdA = it1->groupId;
-    double scalingVDWA = it1->scalingVDW;
-    double scalingCoulombA = it1->scalingCoulomb;
-    double chargeA = it1->charge;
-
-    for (std::span<const Atom>::iterator it2 = newatoms.begin(); it2 != newatoms.end(); ++it2)
+    for (std::size_t j = 0; j < moved.size(); ++j)
     {
-      std::size_t indexB = static_cast<std::size_t>(std::distance(newatoms.begin(), it2));
-      std::size_t molB = static_cast<std::size_t>(it2->moleculeId);
-
-      if (molA != molB)
+      const auto& b = moved[j];
+      const auto pair = [&](std::size_t i)
       {
-        double3 posB = it2->position;
-        std::size_t typeB = static_cast<std::size_t>(it2->type);
-        std::uint8_t groupIdB = it2->groupId;
-        double scalingVDWB = it2->scalingVDW;
-        double scalingCoulombB = it2->scalingCoulomb;
-        double chargeB = it2->charge;
-
-        dr = posA - posB;
-        dr = simulationBox.applyPeriodicBoundaryConditions(dr);
-        rr = double3::dot(dr, dr);
-
-        if (rr < cutOffMoleculeVDWSquared)
+        const auto& a = moleculeAtoms[i];
+        if (a.moleculeId == b.moleculeId) return;
+        const double3 dr = simulationBox.applyPeriodicBoundaryConditions(a.position - b.position);
+        const double rr = dr.length_squared();
+        if (rr < vdw * vdw)
         {
-          Potentials::PairDerivatives<0> energyFactor =
-              Potentials::potentialVDW<0>(forceField, scalingVDWA, scalingVDWB, rr, typeA, typeB);
-          // an overlap is reported at the end: the field deltas are completed first, so that a caller that applies
-          // them (most ignore the energy) is not left with the new-atom part added and the old-atom part missing
-          if (checkOverlap && energyFactor.energy > overlapCriteria) overlap = true;
-
-          energySum.moleculeMoleculeVDW += energyFactor.energy;
-          energySum.addDudlambdaVDW(groupIdA, groupIdB, scalingVDWA, scalingVDWB, energyFactor.dUdlambda);
+          const auto f = Potentials::potentialVDW<0>(forceField, a.scalingVDW, b.scalingVDW, rr, a.type, b.type);
+          if (sign > 0 && checkOverlap && f.energy > forceField.energyOverlapCriteria) overlap = true;
+          energySum.moleculeMoleculeVDW += sign * f.energy;
+          energySum.addDudlambdaVDW(a.groupId, b.groupId, a.scalingVDW, b.scalingVDW, sign * f.dUdlambda);
         }
-        if (useCharge && rr < cutOffChargeSquared)
+        if (!forceField.useCharge || rr >= coulomb * coulomb) return;
+        const double r = std::sqrt(rr);
+        // The unit-probe radial evaluation also gives the energy at full coupling.
+        // Fractional pairs have a coupling-dependent shift and require their own evaluation.
+        const auto f = Potentials::potentialCoulomb<1>(forceField, 1.0, 1.0, r, 1.0, 1.0);
+        const double q = a.charge * b.charge;
+        const double scale = a.scalingCoulomb * b.scalingCoulomb;
+        if (q != 0.0 && scale == 1.0)
         {
-          double r = std::sqrt(rr);
-
-          // energy/dU/dlambda follow the pair-kernel skip of uncharged or Coulomb-decoupled pairs; the field does not
-          if (chargeA * chargeB != 0.0 && scalingCoulombA * scalingCoulombB != 0.0)
-          {
-            Potentials::PairDerivatives<0> energyFactor =
-                Potentials::potentialCoulomb<0>(forceField, scalingCoulombA, scalingCoulombB, r, chargeA, chargeB);
-
-            energySum.moleculeMoleculeCharge += energyFactor.energy;
-            energySum.addDudlambdaCharge(groupIdA, groupIdB, scalingCoulombA, scalingCoulombB,
-                                         energyFactor.dUdlambda);
-          }
-
-          if (!accumulateField) continue;
-          Potentials::PairDerivatives<1> gradient = Potentials::potentialCoulomb<1>(forceField, 1.0, 1.0, r, 1.0, 1.0);
-
-          // field on the neighbor atom due to the moved atom at its new position (added contribution)
-          double gradientFactorA = scalingCoulombB * chargeB * gradient.firstDerivativeFactor;
-          electricFieldNeighborDelta[indexA] -= gradientFactorA * dr;
-
-          // field on the moved atom (new position) due to the neighbor
-          double gradientFactorB = scalingCoulombA * chargeA * gradient.firstDerivativeFactor;
-          electricFieldMoleculeNew[indexB] += gradientFactorB * dr;
+          energySum.moleculeMoleculeCharge += sign * q * f.energy;
+          energySum.addDudlambdaCharge(a.groupId, b.groupId, a.scalingCoulomb, b.scalingCoulomb, sign * q * f.dUdlambda);
         }
-      }
+        else if (q != 0.0 && scale != 0.0)
+        {
+          const auto pairEnergy = Potentials::potentialCoulomb<0>(forceField, a.scalingCoulomb, b.scalingCoulomb,
+                                                                 r, a.charge, b.charge);
+          energySum.moleculeMoleculeCharge += sign * pairEnergy.energy;
+          energySum.addDudlambdaCharge(a.groupId, b.groupId, a.scalingCoulomb, b.scalingCoulomb,
+                                       sign * pairEnergy.dUdlambda);
+        }
+        if (forceField.omitInterPolarization) return;
+        const auto h = Polarization::fieldFactors(forceField, rr, b, a, a, f);
+        electricFieldNeighborDelta[i] -= (sign * b.scalingCoulomb * b.charge * h.firstDerivativeFactor) * dr;
+        // The old field is negated, just as in the framework and Fourier kernels.
+        field[j] += (sign * a.scalingCoulomb * a.charge * h.firstDerivativeFactor) * dr;
+      };
+      if (cells && cells->enabled && cells->valid)
+        cells->forEachRecordWithin(simulationBox, b.position, radius,
+                                   [&](const auto& entry, const auto&) { pair(entry.atomIndex); });
+      else
+        for (std::size_t i = 0; i < moleculeAtoms.size(); ++i) pair(i);
     }
-
-    for (std::span<const Atom>::iterator it2 = oldatoms.begin(); it2 != oldatoms.end(); ++it2)
-    {
-      std::size_t indexB = static_cast<std::size_t>(std::distance(oldatoms.begin(), it2));
-      std::size_t molB = static_cast<std::size_t>(it2->moleculeId);
-
-      if (molA != molB)
-      {
-        double3 posB = it2->position;
-        std::size_t typeB = static_cast<std::size_t>(it2->type);
-        std::uint8_t groupIdB = it2->groupId;
-        double scalingVDWB = it2->scalingVDW;
-        double scalingCoulombB = it2->scalingCoulomb;
-        double chargeB = it2->charge;
-
-        dr = posA - posB;
-        dr = simulationBox.applyPeriodicBoundaryConditions(dr);
-        rr = double3::dot(dr, dr);
-
-        if (rr < cutOffMoleculeVDWSquared)
-        {
-          Potentials::PairDerivatives<0> energyFactor =
-              Potentials::potentialVDW<0>(forceField, scalingVDWA, scalingVDWB, rr, typeA, typeB);
-
-          energySum.moleculeMoleculeVDW -= energyFactor.energy;
-          energySum.addDudlambdaVDW(groupIdA, groupIdB, scalingVDWA, scalingVDWB, -energyFactor.dUdlambda);
-        }
-        if (useCharge && rr < cutOffChargeSquared)
-        {
-          double r = std::sqrt(rr);
-
-          if (chargeA * chargeB != 0.0 && scalingCoulombA * scalingCoulombB != 0.0)
-          {
-            Potentials::PairDerivatives<0> energyFactor =
-                Potentials::potentialCoulomb<0>(forceField, scalingCoulombA, scalingCoulombB, r, chargeA, chargeB);
-
-            energySum.moleculeMoleculeCharge -= energyFactor.energy;
-            energySum.addDudlambdaCharge(groupIdA, groupIdB, scalingCoulombA, scalingCoulombB,
-                                         -energyFactor.dUdlambda);
-          }
-
-          if (!accumulateField) continue;
-          Potentials::PairDerivatives<1> gradient = Potentials::potentialCoulomb<1>(forceField, 1.0, 1.0, r, 1.0, 1.0);
-
-          // remove the contribution of the moved atom at its old position from the neighbor field
-          double gradientFactorA = scalingCoulombB * chargeB * gradient.firstDerivativeFactor;
-          electricFieldNeighborDelta[indexA] += gradientFactorA * dr;
-
-          // field on the moved atom (old position) due to the neighbor. NOTE: the "Old" buffer follows the same
-          // convention as computeFrameworkMoleculeEnergyDifference and energyDifferenceEwaldFourier, which store
-          // the negated old field (it is only ever used squared in computePolarizationEnergyDifference); use -=
-          // here as well so the framework, reciprocal and inter-molecular contributions stay sign-consistent.
-          double gradientFactorB = scalingCoulombA * chargeA * gradient.firstDerivativeFactor;
-          electricFieldMoleculeOld[indexB] -= gradientFactorB * dr;
-        }
-      }
-    }
-  }
-
+  };
+  change(newatoms, electricFieldMoleculeNew, 1.0);
+  change(oldatoms, electricFieldMoleculeOld, -1.0);
   if (overlap) return std::nullopt;
   return std::optional{energySum};
 }

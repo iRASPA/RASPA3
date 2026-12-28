@@ -135,7 +135,7 @@ double CBMC::unsampledInternalLogFactor(double beta, const GrowStep &step, const
     };
 
     Potentials::IntraMolecularPotentials outside{};
-    outside.ureyBradleys = reachingOutside(step.intra.ureyBradleys);
+    outside.ureyBradleys = step.rigidBody ? reachingOutside(step.intra.ureyBradleys) : step.intra.ureyBradleys;
     outside.inversionBends = reachingOutside(step.intra.inversionBends);
     outside.outOfPlaneBends = reachingOutside(step.intra.outOfPlaneBends);
     outside.improperTorsions = reachingOutside(step.intra.improperTorsions);

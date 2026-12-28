@@ -73,12 +73,6 @@ std::vector<double> pseudoInverse(const std::vector<double>& matrix, std::size_t
 
 void throwIfElasticConstantsUnsupported(const System& system)
 {
-  if (system.framework && system.framework->isMixed())
-  {
-    throw std::runtime_error(
-        "Elastic constants do not support mixed fixed/rigid/flexible frameworks: the cell derivatives are not "
-        "implemented for them");
-  }
   // The analytic derivatives and the Born tensors hold neither the bonded terms of the bonds between molecules nor
   // the removal of the non-bonded pairs those bonds exclude: two linked atoms at the bond length kept their full
   // r^-12 repulsion in the Born term, off by orders of magnitude.
@@ -159,6 +153,16 @@ double bornTailIntegral(const ForceField& forceField, std::size_t typeA, std::si
 {
   const VDWParameters& parameters = forceField(typeA, typeB);
   if (parameters.tailCorrectionPressure == 0.0) return 0.0;
+  // A switched potential: dT/drc is zero, and the integral is -5 T as it stands. The difference quotient below is
+  // not zero for it. The closed form of the tail keeps the switch of the stored cut-off, so that it does not
+  // change above that cut-off and changes below it: a kink the central difference straddles. The error was 5e-4
+  // of the integral for a switch from 8 to 10 Angstrom, some percent from 9.9, and larger than the integral (and
+  // of the other sign) once the switch began within the two steps below the cut-off.
+  if (parameters.type == VDWParameters::Type::LennardJonesSwitched ||
+      parameters.type == VDWParameters::Type::LennardJonesForceSwitched)
+  {
+    return -5.0 * parameters.tailCorrectionPressure;
+  }
   const double rc = forceField.cutOffVDW(typeA, typeB);
   const double h = 1.0e-3 * rc;
   const auto tail = [&](double r) { return Potentials::potentialCorrectionPressure(parameters, r); };

@@ -22,6 +22,7 @@ import simulationbox;
 import interactions_framework_molecule;
 import interactions_intermolecular;
 import interactions_ewald;
+import interactions_polarization;
 import interactions_external_field;
 import mc_moves_move_types;
 import mc_moves_cputime;
@@ -106,9 +107,10 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
 {
   // one system paired with itself is not a pair of boxes: both ends of the move would act on the same storage
   if (&systemA == &systemB) return std::nullopt;
-  // the transfers move molecules between the boxes without the induced-dipole terms (the input reader refuses the
-  // mix up front; a system built in code is held here)
-  if (systemA.forceField.computePolarization || systemB.forceField.computePolarization) return std::nullopt;
+  if ((systemA.forceField.computePolarization && !systemA.forceField.usesEwaldFourier()) ||
+      (systemB.forceField.computePolarization && !systemB.forceField.usesEwaldFourier()))
+    return std::nullopt;
+  Interactions::PolarizationTrial polA, polB;
   Move::Types move = Move::Types::GibbsSwapCBCFCMC;
   Component& componentA = systemA.components[selectedComponent];
   Component& componentB = systemB.components[selectedComponent];
@@ -123,6 +125,16 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
 
   PropertyLambdaProbabilityHistogram& lambdaA = componentA.lambdaGC;
   PropertyLambdaProbabilityHistogram& lambdaB = componentB.lambdaGC;
+  // The fractional molecule keeps its bin when it changes box, and the bias of both boxes is read at that bin: the
+  // two histograms are of one grid. The input reader makes them from one component definition; two systems put
+  // together by hand with grids of another size or spacing are held here, before a bin is read past the end.
+  if (lambdaA.numberOfSamplePoints != lambdaB.numberOfSamplePoints || lambdaA.delta != lambdaB.delta ||
+      lambdaA.currentBin >= lambdaA.biasFactor.size() || lambdaA.currentBin >= lambdaB.biasFactor.size())
+  {
+    return std::nullopt;
+  }
+  // (Both boxes are weighted with the beta of systemA below. The Gibbs ensemble is at one temperature, and the
+  // input reader refuses a pair of boxes at two: the beta of systemB is the same number.)
   std::size_t oldBin = lambdaA.currentBin;
   double deltaLambda = lambdaA.delta;
   double oldLambda = componentA.lambdaGC.lambdaValue();
@@ -196,6 +208,8 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
                     systemA.forceField, systemA.simulationBox, systemA.components, {}, oldFractionalMoleculeA,
                     netChargeA, systemA.ewaldMoveChargeDerivative(oldFractionalMoleculeA));
               });
+    if (systemA.hasBondDipoles())
+      EwaldFourierDifferenceRetraceA += systemA.bondDipoleRealDifference({}, oldFractionalMoleculeA);
     if (!systemA.forceField.omitInterInteractions)
       netChargeA += Interactions::scaledNetChargeDifference({}, oldFractionalMoleculeA);
 
@@ -253,6 +267,8 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
                     std::span(growDataA->atoms.begin(), growDataA->atoms.end()), {}, netChargeA,
                     systemA.ewaldMoveChargeDerivative({}));
               });
+    if (systemA.hasBondDipoles())
+      EwaldFourierDifferenceGrowA += systemA.bondDipoleRealDifference(growDataA->atoms, {});
     if (!systemA.forceField.omitInterInteractions)
       netChargeA += Interactions::scaledNetChargeDifference(growDataA->atoms, {});
 
@@ -311,6 +327,8 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
                     systemB.forceField, systemB.simulationBox, systemB.components, {}, selectedIntegerMoleculeB,
                     netChargeB, systemB.ewaldMoveChargeDerivative(selectedIntegerMoleculeB));
               });
+    if (systemB.hasBondDipoles())
+      EwaldFourierDifferenceRetraceB += systemB.bondDipoleRealDifference({}, selectedIntegerMoleculeB);
     if (!systemB.forceField.omitInterInteractions)
       netChargeB += Interactions::scaledNetChargeDifference({}, selectedIntegerMoleculeB);
 
@@ -370,6 +388,8 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
                     systemB.forceField, systemB.simulationBox, systemB.components, fractionalMoleculeB,
                     oldFractionalMoleculeB, netChargeB, systemB.ewaldMoveChargeDerivative(fractionalMoleculeB));
               });
+    if (systemB.hasBondDipoles())
+      EwaldFourierDifferenceGrowB += systemB.bondDipoleRealDifference(fractionalMoleculeB, oldFractionalMoleculeB);
     if (!systemB.forceField.omitInterInteractions)
       netChargeB += Interactions::scaledNetChargeDifference(fractionalMoleculeB, oldFractionalMoleculeB);
 
@@ -395,6 +415,14 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
     // two transfers cancel, leaving the molecule-count factor of the integer transfer.
     double preFactor = static_cast<double>(systemB.numberOfIntegerMoleculesPerComponent[selectedComponent]) /
                        (1.0 + static_cast<double>(systemA.numberOfIntegerMoleculesPerComponent[selectedComponent]));
+
+    const auto [polarizationChangeA, polarizationChangeB] = interchangePolarization(
+        systemA, systemB, polA, polB, oldFractionalMoleculeA, growDataA->atoms, oldFractionalMoleculeB,
+        oldSelectedIntegerMoleculeB, fractionalMoleculeB);
+    energyDifferenceA.polarization += polarizationChangeA;
+    energyDifferenceB.polarization += polarizationChangeB;
+    unbiasedDifferenceA.polarization += polarizationChangeA;
+    unbiasedDifferenceB.polarization += polarizationChangeB;
 
     componentA.mc_moves_statistics.addConstructed(move, 0);
 
@@ -424,6 +452,8 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
     if (MC_Moves::acceptedWithBias(random.uniform(), tmmcBias, acceptance.sampling))
     {
       componentA.mc_moves_statistics.addAccepted(move, 0);
+      polA.accept(systemA);
+      polB.accept(systemB);
 
       transferFractionalMoleculeOwnership(systemA, systemB, selectedComponent);
       std::swap(componentA.lambdaGC.currentBin, componentB.lambdaGC.currentBin);
@@ -439,6 +469,7 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
       integerRecordA = growDataA->molecule;
       systemA.insertMolecule(selectedComponent, systemB.moleculeData[globalFractionalMoleculeIndexB],
                              oldFractionalMoleculeB);
+      polA.insert(systemA, selectedComponent, systemA.numberOfMoleculesPerComponent[selectedComponent] - 1);
       systemA.swapMolecules(selectedComponent, indexFractionalMoleculeA,
                             systemA.numberOfMoleculesPerComponent[selectedComponent] - 1);
 
@@ -518,6 +549,8 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
                     systemA.forceField, systemA.simulationBox, systemA.components, {}, oldFractionalMoleculeA,
                     netChargeA, systemA.ewaldMoveChargeDerivative(oldFractionalMoleculeA));
               });
+    if (systemA.hasBondDipoles())
+      EwaldFourierDifferenceRetraceA += systemA.bondDipoleRealDifference({}, oldFractionalMoleculeA);
     if (!systemA.forceField.omitInterInteractions)
       netChargeA += Interactions::scaledNetChargeDifference({}, oldFractionalMoleculeA);
 
@@ -526,7 +559,7 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
               [&] { return computeTailEnergyDifference(systemA, tailEffA, tailGroupA, {}, oldFractionalMoleculeA); });
 
     // swap the active and the inactive fractional molecule
-    systemA.exchangeMolecule(systemB, selectedComponent, indexFractionalMoleculeA, indexFractionalMoleculeB);
+    exchangeTrialMolecules(systemA, systemB, selectedComponent, indexFractionalMoleculeA, indexFractionalMoleculeB);
 
     // System A becomes inactive: its fractional must not contribute dUdlambda (groupId 0).
     for (Atom& atom : fractionalMoleculeA)
@@ -546,7 +579,7 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
     // Rejection: the molecules back to their systems, then the pre-move state of the fractional slots.
     auto undoExchange = [&]()
     {
-      systemA.exchangeMolecule(systemB, selectedComponent, indexFractionalMoleculeA, indexFractionalMoleculeB);
+      exchangeTrialMolecules(systemA, systemB, selectedComponent, indexFractionalMoleculeA, indexFractionalMoleculeB);
       restoreFractionalMolecules(systemA, snapshotA);
       std::copy(oldFractionalMoleculeB.begin(), oldFractionalMoleculeB.end(), fractionalMoleculeB.begin());
       systemB.cellListAtomsMoved(fractionalMoleculeB);
@@ -617,7 +650,9 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
                     systemB.forceField, systemB.simulationBox, systemB.components, fractionalMoleculeB,
                     oldFractionalMoleculeB, netChargeB, systemB.ewaldMoveChargeDerivative(fractionalMoleculeB));
               });
-    EwaldEnergyDifferenceB += systemB.intraCoulombRescaleDifference(fractionalMoleculeB, oldFractionalMoleculeB);
+    if (systemB.hasBondDipoles())
+      EwaldEnergyDifferenceB += systemB.bondDipoleRealDifference(fractionalMoleculeB, oldFractionalMoleculeB);
+    // (the intramolecular Coulomb energies are in 'growData' and 'intraEnergyPlaceholderB')
     if (!systemB.forceField.omitInterInteractions)
       netChargeB += Interactions::scaledNetChargeDifference(fractionalMoleculeB, oldFractionalMoleculeB);
 
@@ -634,6 +669,13 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
         EwaldEnergyDifferenceB + tailEnergyDifferenceB;
 
     RunningEnergy energyDifferenceB = growData->energies + EwaldEnergyDifferenceB + tailEnergyDifferenceB - intraEnergyPlaceholderB;
+
+    const auto polarizationChangeA = polA.evaluate(systemA, fractionalMoleculeA, oldFractionalMoleculeA);
+    const auto polarizationChangeB = polB.evaluate(systemB, fractionalMoleculeB, oldFractionalMoleculeB);
+    energyDifferenceA.polarization += polarizationChangeA;
+    energyDifferenceB.polarization += polarizationChangeB;
+    unbiasedDifferenceA.polarization += polarizationChangeA;
+    unbiasedDifferenceB.polarization += polarizationChangeB;
 
     componentA.mc_moves_statistics.addConstructed(move, 1);
 
@@ -654,6 +696,8 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
                  biasTerm))
     {
       componentA.mc_moves_statistics.addAccepted(move, 1);
+      polA.accept(systemA);
+      polB.accept(systemB);
 
       Interactions::acceptEwaldMove(systemA.forceField, systemA.storedEik, systemA.trialEik);
       Interactions::acceptEwaldMove(systemB.forceField, systemB.storedEik, systemB.trialEik);
@@ -705,8 +749,8 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
                      return a;
                    });
 
-    // The pocket radius scales with the VDW scaling: a molecule that is outside every pocket at the old lambda can
-    // be inside one at a larger lambda (and at lambda = 0 it is never inside any).
+    // The pockets do not act on a decoupled molecule: at lambda = 0 it can be inside one, and from there it cannot
+    // couple.
     if (systemA.insideBlockedPockets(componentA, trialPositions)) return std::nullopt;
 
     // Snapshot effective tail-correction counts; threaded through the sub-step.
@@ -750,7 +794,10 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
                     systemA.forceField, systemA.simulationBox, systemA.components, trialPositions, fractionalMoleculeA,
                     systemA.ewaldMoveNetCharge(), systemA.ewaldMoveChargeDerivative(fractionalMoleculeA));
               });
+    if (systemA.hasBondDipoles())
+      EwaldFourierDifference += systemA.bondDipoleRealDifference(trialPositions, fractionalMoleculeA);
     EwaldFourierDifference += systemA.intraCoulombRescaleDifference(trialPositions, fractionalMoleculeA);
+    EwaldFourierDifference.polarization += polA.evaluate(systemA, trialPositions, fractionalMoleculeA);
 
     RunningEnergy tailEnergyDifference = timed(
         systemA, componentA, move, Move::Timing::LambdaChangeTail, [&]
@@ -768,6 +815,7 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
       Interactions::acceptEwaldMove(systemA.forceField, systemA.storedEik, systemA.trialEik);
 
       componentA.mc_moves_statistics.addAccepted(move, 2);
+      polA.accept(systemA);
 
       std::copy(trialPositions.begin(), trialPositions.end(), fractionalMoleculeA.begin());
       systemA.cellListAtomsMoved(fractionalMoleculeA);

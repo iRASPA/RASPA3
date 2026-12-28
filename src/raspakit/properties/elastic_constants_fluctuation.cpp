@@ -5,6 +5,7 @@ module property_elastic_constants_fluctuation;
 import std;
 import archive;
 import units;
+import averages;
 import elastic_tensor;
 
 namespace
@@ -193,6 +194,46 @@ ElasticFluctuationTerms operator*(double a, const ElasticFluctuationTerms& b)
 
 ElasticFluctuationTerms operator/(const ElasticFluctuationTerms& a, double b) { return (1.0 / b) * a; }
 
+std::pair<ElasticFluctuationData, std::vector<ElasticFluctuationData>>
+PropertyElasticConstantsFluctuation::jackknifeEstimates() const
+{
+  // Unit-weight NVT samples. Pool raw moments to retain stress fluctuations between blocks.
+  ElasticFluctuationTerms total{};
+  double count = 0.0;
+  for (std::size_t block = 0; block < bookKeeping.size(); ++block)
+  {
+    if (!filled(block)) continue;
+    const auto& [sum, n] = bookKeeping[block];
+    total += sum;
+    count += n;
+  }
+  if (!(count > 0.0)) return {};
+  auto estimate = [](const ElasticFluctuationTerms& sum, double n)
+  {
+    auto terms = sum / n;
+    if (n > 1.0)
+      for (std::size_t i = 0; i < elasticVoigtSize; ++i)
+        for (std::size_t j = 0; j < elasticVoigtSize; ++j)
+        {
+          double& product = elasticAt(terms.stressProducts, i, j);
+          product += (product - terms.configurationalStress[i] * terms.configurationalStress[j]) / (n - 1.0);
+        }
+    return terms.compositeProperty();
+  };
+  const auto mean = estimate(total, count);
+  std::vector<ElasticFluctuationData> omitted;
+  for (std::size_t block = 0; block < bookKeeping.size(); ++block)
+  {
+    if (!filled(block)) continue;
+    const auto& [sum, n] = bookKeeping[block];
+    if (!(n > 0.0 && count > n)) continue;
+    auto rest = total;
+    rest += -1.0 * sum;
+    omitted.emplace_back(estimate(rest, count - n));
+  }
+  return {mean, std::move(omitted)};
+}
+
 std::string PropertyElasticConstantsFluctuation::writeAveragesStatistics(double eigenvalueTolerance) const
 {
   const auto [mean, confidence] = average();
@@ -200,8 +241,14 @@ std::string PropertyElasticConstantsFluctuation::writeAveragesStatistics(double 
   const double conversion = reduced ? 1.0 : 1.0e-9 * Units::PressureConversionFactor;
   const std::string_view unit = reduced ? "reduced pressure" : "GPa";
   const ElasticDerivedProperties derived = deriveElasticProperties(mean.tangentStiffness, eigenvalueTolerance);
-  const double sampleCount = std::accumulate(bookKeeping.begin(), bookKeeping.end(), 0.0,
-                                             [](double count, const auto& block) { return count + block.second; });
+  double sampleCount = 0.0;
+  std::size_t filledBlocks = 0;
+  for (std::size_t block = 0; block < bookKeeping.size(); ++block)
+  {
+    if (!filled(block)) continue;
+    sampleCount += bookKeeping[block].second;
+    ++filledBlocks;
+  }
   std::string output = std::format(
       "\nIsothermal elastic constants from NVT stress fluctuations\n"
       "========================================================================================================================\n"
@@ -216,7 +263,7 @@ std::string PropertyElasticConstantsFluctuation::writeAveragesStatistics(double 
       "Hydrostatic prestress correction [{}]\n{}\n"
       "Prestress-corrected tangent stiffness [{}]\n{}\n"
       "Tangent-stiffness confidence interval [{}]\n{}\n",
-      sampleCount, numberOfBlocks, unit, conversion * mean.configurationalStress[0],
+      sampleCount, filledBlocks, unit, conversion * mean.configurationalStress[0],
       conversion * mean.configurationalStress[1], conversion * mean.configurationalStress[2],
       conversion * mean.configurationalStress[3], conversion * mean.configurationalStress[4],
       conversion * mean.configurationalStress[5], unit, conversion * mean.kineticStress[0],
@@ -243,8 +290,8 @@ std::string PropertyElasticConstantsFluctuation::writeAveragesStatistics(double 
   }
   else
     output += "Compliance and derived Reuss/Hill moduli are unavailable because the tensor is singular.\n";
-  if (sampleCount < 3.0 * static_cast<double>(numberOfBlocks))
-    output += "Warning: fewer than three elastic samples per block; confidence intervals are not reliable.\n";
+  if (filledBlocks < 3 || sampleCount < 3.0 * static_cast<double>(filledBlocks))
+    output += "Warning: too few filled blocks or elastic samples per block for reliable confidence intervals.\n";
   return output;
 }
 

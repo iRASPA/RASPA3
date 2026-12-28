@@ -89,9 +89,10 @@ template <std::size_t Order>
   const double scalingTotal = scalingA * scalingB;
   // The bare pair f/r is taken only when it is there: a pair of zero scaling is carried for its exclusion term
   // alone and may sit at r = 0 (a shell on its core, a virtual site), where 0 * (1/r) is not zero.
-  const double rr = r * r;
-  const double inverseR = pairScaling == 0.0 ? 0.0 : pairScaling / r;
-  const double inverseR3 = pairScaling == 0.0 ? 0.0 : inverseR / rr;
+  const double safeR = std::max(r, 1.e-10);
+  const double rr = safeR * safeR;
+  const double inverseR = pairScaling / safeR;
+  const double inverseR3 = r > 0.0 ? inverseR / rr : 0.0;
   const double inverseR5 = pairScaling == 0.0 ? 0.0 : inverseR3 / rr;
 
   PairDerivatives<Order> result{};
@@ -199,47 +200,42 @@ inline double intraMolecularCoulombPotential(const ForceField &forceField, doubl
     return intraMolecularCoulomb<0>(forceField, pairScaling, scalingA, scalingB, r, 1.0, chargeB).energy;
   }
   if (chargeB == 0.0) return 0.0;
-  const double bare = pairScaling == 0.0 ? 0.0 : Units::CoulombicConversionFactor * pairScaling * chargeB / r;
+  const double bare = pairScaling == 0.0 ? 0.0 : Units::CoulombicConversionFactor * pairScaling * chargeB / std::max(r, 1.e-10);
   return bare + excludedPairCoulombPotential(forceField, scalingA, scalingB, r, chargeB);
 }
 
-/**
- * \brief The scaled (1-4) Coulomb pair of a flexible framework, the framework's counterpart of intraMolecularCoulomb.
- *
- * The pair is among the excluded charge pairs of the framework (Interactions::frameworkExcludedChargePairs), whose
- * correction the Ewald and real-space routines add on their own (Ewald: -C qA qB erf(alpha r)/r at every r; the
- * real-space methods: C qA qB (V(r) - 1/r) inside the cutoff). This is the molecule's scaled pair less that
- * correction, so that the two together are the molecule's: the bare s C qA qB / r inside the cutoff under Ewald and
- * the real-space methods, C qA qB erf(alpha r)/r (the long-range part the Fourier sum counts) beyond it under Ewald and
- * nothing under the real-space methods, and the scaled cut-off pair potential under a plain cut-off method.
- */
+// A scaled framework 1-4 pair is excluded separately from the Ewald sum at every distance.
+// Its explicit minimum-image interaction must therefore remain s C qA qB / r even beyond the
+// real-space cutoff. Switching back to erf(alpha r)/r there introduces a (1-s) jump.
+// Real-space methods still use the ordinary cutoff and their separate completion term.
 template <std::size_t Order>
 [[clang::always_inline]] inline PairDerivatives<Order> frameworkScaledPairCoulomb(const ForceField &forceField,
                                                                                 double pairScaling, double r,
                                                                                 double chargeA, double chargeB)
 {
+  if (forceField.usesEwaldFourier() && !forceField.omitInterInteractions)
+  {
+    const double scaled = Units::CoulombicConversionFactor * chargeA * chargeB * pairScaling;
+    if (scaled == 0.0) return {};
+    PairDerivatives<Order> result{};
+    const double safeR = std::max(r, 1.e-10);
+    result.energy = scaled / safeR;
+    if (!(r > 0.0)) return result;
+    if constexpr (Order >= 1) result.firstDerivativeFactor = -result.energy / (safeR * safeR);
+    if constexpr (Order >= 2) result.secondDerivativeFactor = -3.0 * result.firstDerivativeFactor / (safeR * safeR);
+    return result;
+  }
+
   PairDerivatives<Order> result = intraMolecularCoulomb<Order>(forceField, pairScaling, 1.0, 1.0, r, chargeA, chargeB);
   result.dUdlambda = 0.0;
-  const double prefactor = Units::CoulombicConversionFactor * chargeA * chargeB;
-  if (prefactor == 0.0) return result;
-  // under 'omitInterInteractions' the Ewald and real-space routines add no framework exclusion correction, and the
-  // pair above is already the bare scaled one
-  if (forceField.omitInterInteractions) return result;
-  const double rr = r * r;
-  if (forceField.usesEwaldFourier())
+  if (!forceField.omitInterInteractions && forceField.usesRealSpaceChargeCorrections() && r < forceField.cutOffCoulomb)
   {
-    const EwaldExclusionFactors exclusion = ewaldExclusionFactors(forceField.EwaldAlpha, 1.0, r);
-    result.energy += prefactor * exclusion.potential;
-    if constexpr (Order >= 1) result.firstDerivativeFactor += prefactor * exclusion.firstDerivativeFactor;
-    if constexpr (Order >= 2) result.secondDerivativeFactor += prefactor * exclusion.secondDerivativeFactor;
-  }
-  else if (forceField.usesRealSpaceChargeCorrections() && rr < forceField.cutOffCoulomb * forceField.cutOffCoulomb)
-  {
+    const double prefactor = Units::CoulombicConversionFactor * chargeA * chargeB;
+    if (prefactor == 0.0) return result;
     const CoulombRealSpaceFactors factors = coulombRealSpaceCompletionFactors(forceField, r);
     result.energy -= prefactor * factors.potential;
     if constexpr (Order >= 1) result.firstDerivativeFactor -= prefactor * factors.firstDerivativeFactor;
-    if constexpr (Order >= 2)
-      result.secondDerivativeFactor -= prefactor * factors.secondDerivativeFactor;
+    if constexpr (Order >= 2) result.secondDerivativeFactor -= prefactor * factors.secondDerivativeFactor;
   }
   return result;
 }

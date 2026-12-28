@@ -34,6 +34,7 @@ extern "C"
   size_t raspaMetalLocalMemorySize(const RaspaMetalDevice* device);
 
   /// A buffer in shared storage (unified memory: host-visible through raspaMetalBufferContents).
+  size_t raspaMetalPeakAllocatedBytes(const RaspaMetalDevice* device);
   RaspaMetalBuffer* raspaMetalCreateBuffer(RaspaMetalDevice* device, size_t bytes);
   void raspaMetalDestroyBuffer(RaspaMetalBuffer* buffer);
   void* raspaMetalBufferContents(RaspaMetalBuffer* buffer);
@@ -61,6 +62,8 @@ extern "C"
                       RaspaMetalBuffer* destination, size_t destinationOffset, size_t bytes);
   /// Ends the encoders and commits; the handle stays valid for raspaMetalWait / raspaMetalDestroyCommands.
   void raspaMetalCommit(RaspaMetalCommands* commands);
+  /// Device duration of a completed command buffer in seconds.
+  double raspaMetalElapsed(RaspaMetalCommands* commands);
   /// Blocks until the committed command buffer completed; returns 0 on success, else writes the error.
   int raspaMetalWait(RaspaMetalCommands* commands, char* error, size_t errorCapacity);
   void raspaMetalDestroyCommands(RaspaMetalCommands* commands);

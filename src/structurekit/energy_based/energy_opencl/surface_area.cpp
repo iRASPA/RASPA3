@@ -335,7 +335,7 @@ void EnergyOpenCLSurfaceArea::run(const PairInteractions &interactions, const Cr
 
   // The pockets the probe cannot reach, written onto the field the way the backend writes them onto its own.
   applyBlockingSpheresToEnergy(std::span(output).first(temp), grid_size, framework.unitCell, blockingSpheres,
-                               blockedEnergyPerAngstrom, ceiling);
+                               blockedEnergyPerAngstrom, ceiling, isoValue);
 
   IsosurfaceArea surface = areaOfIsosurface(framework, std::span(output).first(temp), grid_size, isoValue);
   double accumulated_surface_area = surface.area;
@@ -419,6 +419,7 @@ __kernel void ComputeEnergyGrid(__global float4 *position,
 
   int iatom;
   float value = 0.0f;
+  int overlap = 0;
   float4 s,t,dr,pos;
 
   float4 gridpos = gridposition[igrid];
@@ -450,11 +451,9 @@ __kernel void ComputeEnergyGrid(__global float4 *position,
         float rri3 = temp * temp * temp;
         // Each term is held down before it is added, so that none overflows to something a later addition
         // would turn into a value that is not a number.
-        // A pair at the ceiling is an overlap, and the voxel is then at the ceiling whatever the atoms around it
-        // add: the term is entered twice over, so that no attraction brings the sum back under the ceiling it
-        // is held to at the end (once was within the rounding of a float of it, and came out below).
         float pairEnergy = epsilon[iatom] * (rri3 * (rri3 - 1.0f)) - shift[iatom];
-        value += (pairEnergy >= ceiling) ? 2.0f * ceiling : pairEnergy;
+        if (pairEnergy >= ceiling) overlap = 1;
+        else value += pairEnergy;
       }
     }
   }
@@ -463,6 +462,11 @@ __kernel void ComputeEnergyGrid(__global float4 *position,
   // that is held at the ceiling, once, when the last of them is in. Holding each batch down by itself made
   // the field depend on which atoms happened to share a batch: two overlaps in two batches came to twice
   // the ceiling, and in one batch to once.
+  if (overlap || output[igrid] == FLT_MAX)
+  {
+    output[igrid] = lastBatch ? ceiling : FLT_MAX;
+    return;
+  }
   float total = output[ igrid ] + value;
   output[ igrid ] = (lastBatch != 0) ? min(total, ceiling) : total;
 }

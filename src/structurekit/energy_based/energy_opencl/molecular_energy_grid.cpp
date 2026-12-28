@@ -763,7 +763,9 @@ __kernel void MolecularEnergyField(__global const float4 *position,
     {
       // A deeper orientation resets what the sum is measured from, so everything gathered so far is scaled
       // down to the new floor before this one is added at its full weight.
-      sum = sum * exp(-beta * (least - total)) + 1.0f;
+      // (the first orientation has nothing gathered to scale: its floor is the largest float, and the exponent
+      // of that times a beta above one is no number to rely on)
+      sum = (sum > 0.0f ? sum * exp(-beta * (least - total)) : 0.0f) + 1.0f;
       least = total;
     }
     else
@@ -978,8 +980,8 @@ __kernel void MolecularOrientationEnergies(__global const float4 *position,
                                   longestCutOffSquared, alpha, useCharges, ceiling, &closest, &excluded);
     }
 
-    // The reciprocal half of the electrostatic sum belongs to no one atom, so it takes no part in the label.
-    // It does belong here, since this is what decides how the molecule sits.
+    // The reciprocal half of the electrostatic sum belongs to no one atom, so it takes no part in which atom pulls
+    // hardest. It does belong here, since this is what decides how the molecule sits, and whether it is held at all.
     if(useCharges != 0)
     {
       for(int site = 0; site < numberOfSites; site++)
@@ -1047,14 +1049,22 @@ __kernel void MolecularStrongestAtom(__global const float4 *position,
   float least = MAXFLOAT;
   for(int o = 0; o < numberOfOrientations; o++) least = fmin(least, energies[o]);
 
+  // The energy of the molecule as it sits, which is the whole of it: both halves of the electrostatic sum, since
+  // where the sum is split is arbitrary and nothing may turn on it.
   float normalisation = 0.0f;
-  for(int o = 0; o < numberOfOrientations; o++) normalisation += exp(-beta * (energies[o] - least));
+  float meanEnergy = 0.0f;
+  for(int o = 0; o < numberOfOrientations; o++)
+  {
+    float weight = exp(-beta * (energies[o] - least));
+    normalisation += weight;
+    meanEnergy += weight * energies[o];
+  }
+  meanEnergy /= normalisation;
 
   float strongestPull = 0.0f;
   float nearestDistanceSquared = MAXFLOAT;
   int pullingAtom = -1;
   int nearestAtom = -1;
-  float netPull = 0.0f;
 
   for(int iatom = 0; iatom < numberOfAtoms; iatom++)
   {
@@ -1075,7 +1085,6 @@ __kernel void MolecularStrongestAtom(__global const float4 *position,
       closestOverOrientations = fmin(closestOverOrientations, closest);
     }
 
-    netPull += pull;
     if(pull < strongestPull)
     {
       strongestPull = pull;
@@ -1089,7 +1098,9 @@ __kernel void MolecularStrongestAtom(__global const float4 *position,
   }
 
   int index = (iz * gridSize.y + iy) * gridSize.x + ix;
-  // (a point the framework pushes away on balance is in a wall, and is the nearest atom's)
-  label[index] = (pullingAtom >= 0 && netPull <= 0.0f) ? pullingAtom : nearestAtom;
+  // (a point the framework pushes away on balance is in a wall, and is the nearest atom's; the balance is the energy
+  // of the molecule there and not the pulls of the atoms alone, which leave out the reciprocal half, as on the
+  // processor)
+  label[index] = (least < ceiling && pullingAtom >= 0 && meanEnergy <= 0.0f) ? pullingAtom : nearestAtom;
 }
 )foo";

@@ -255,6 +255,15 @@ TEST(energy_bet_area, a_deep_planar_filament_does_not_steal_the_sheet)
 }
 
 
+TEST(energy_bet_area, deep_well_does_not_shift_the_activity_of_other_sites)
+{
+  const std::array<LatticeSite, 2> sites{{{1.0, -1008.0}, {5.0, -2.0}}};
+  const auto model = latticeGasIsothermLogHenry(sites, 1000.0, 1.0, 8.0);
+  EXPECT_NEAR(model.henryPrefactor, 1.0, 1.e-12);
+  ASSERT_FALSE(model.isotherm.empty());
+  EXPECT_GT(model.isotherm.back().moleculesPerCell, 5.75);
+}
+
 // The lattice-gas isotherm on geometric sites: Henry-anchored at x -> 0, and a well of depth U condenses
 // at x = exp(U/kT)/f, filling to its capacity.
 TEST(energy_bet_area, lattice_isotherm_is_henry_anchored_and_condenses_at_the_well_depth)
@@ -285,6 +294,29 @@ TEST(energy_bet_area, lattice_isotherm_is_henry_anchored_and_condenses_at_the_we
   }
 }
 
+// A site too weak to hold anything is on the Henry line all the way down: its occupancy is the activity times its own
+// Boltzmann factor, however small that is. The occupancy was found by bisection from 1e-18 upwards, and below that it
+// came back as 1e-18, a floor under every site that the Henry limit does not have.
+TEST(energy_bet_area, the_lattice_isotherm_has_no_floor_under_an_occupancy_below_the_bracket)
+{
+  const double kT = 1.0;
+  const double capacity = 3.0;
+  // above and below the mean-field critical coupling |W| = 4 kT: the single branch, and the dilute branch of two
+  for (const double qL : {1.0, 8.0})
+  {
+    // exp((-q_L - U) / kT) = exp(-38), so that the occupancy passes 1e-18 inside the pressure range
+    const LatticeSite site{capacity, 38.0 - qL};
+    const LatticeIsotherm model = latticeGasIsothermLogHenry(std::span(&site, 1), std::nullopt, kT, qL);
+    ASSERT_FALSE(model.isotherm.empty());
+    EXPECT_LT(model.isotherm.front().moleculesPerCell, 1.0e-18 * capacity);
+    EXPECT_GT(model.isotherm.back().moleculesPerCell, 1.0e-18 * capacity);
+    for (const IsothermPoint& point : model.isotherm)
+    {
+      const double henry = capacity * point.relativePressure * std::exp(-38.0);
+      EXPECT_NEAR(point.moleculesPerCell, henry, 1.0e-6 * henry) << "x = " << point.relativePressure;
+    }
+  }
+}
 
 // The lattice gas on a graph, where the attraction is between sites. A site that holds several molecules is
 // that many molecules in one place, alike in everything and no neighbours of each other, and that is all it
@@ -966,6 +998,162 @@ TEST(energy_bet_area, sampled_window_breaks_ties_by_pressure_ratio_then_distinct
   }
 }
 
+// Argon in MRT: a plateau over 1.7 decades and a short shoulder below the
+// Rouquerol peak both give lines with 1 - R² below 1e-6. Sampling noise in the
+// seventh decimal of R² chose between them, and moved the area by 5%.
+TEST(energy_bet_area, sampled_window_takes_the_most_precise_of_equally_straight_lines)
+{
+  // The short line has the highest R² in every case. The wide one bends up to twice as much, or clearly more.
+  for (const auto &[error, wide] : {std::pair{4.5e-4, true}, std::pair{5.e-4, true}, std::pair{8.e-4, false},
+                                   std::pair{1.e-2, false}})
+  {
+    std::vector<IsothermPoint> points;
+    const auto addLine = [&](double low, double upper, int count, double capacity, double c, double noise)
+    {
+      for (int i = 0; i < count; ++i)
+      {
+        const double x = low * std::pow(upper / low, static_cast<double>(i) / (count - 1));
+        const double n = capacity * c * x / ((1.0 - x) * (1.0 + (c - 1.0) * x));
+        points.push_back({x, n * (1.0 + (i % 2 ? noise : -noise))});
+      }
+    };
+    addLine(5.e-5, 5.e-3, 40, 8.0, 125000.0, error);
+    addLine(0.0235, 0.05, 12, 8.4, 1650.0, 1.2e-4);
+    const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
+    EXPECT_TRUE(fit.monolayerPressureConsistent);
+    EXPECT_NEAR(fit.monolayerCapacity, wide ? 8.0 : 8.4, 0.02) << error;
+    if (wide) EXPECT_LT(fit.windowHigh, 0.01);
+    else EXPECT_GT(fit.windowLow, 0.01);
+  }
+}
+
+// The same two lines. Which of them the fit takes turns on the noise, but not which windows are valid.
+TEST(energy_bet_area, the_valid_windows_contain_the_area_on_either_side_of_a_jump_of_the_fit)
+{
+  std::vector<double> fitted, means;
+  for (const double error : {5.e-4, 8.e-4})
+  {
+    std::vector<IsothermPoint> points;
+    const auto addLine = [&](double low, double upper, int count, double capacity, double c, double noise)
+    {
+      for (int i = 0; i < count; ++i)
+      {
+        const double x = low * std::pow(upper / low, static_cast<double>(i) / (count - 1));
+        const double n = capacity * c * x / ((1.0 - x) * (1.0 + (c - 1.0) * x));
+        points.push_back({x, n * (1.0 + (i % 2 ? noise : -noise))});
+      }
+    };
+    addLine(5.e-5, 5.e-3, 40, 8.0, 125000.0, error);
+    addLine(0.0235, 0.05, 12, 8.4, 1650.0, 1.2e-4);
+    const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
+    ASSERT_TRUE(fit.validWindows);
+    const auto &valid = *fit.validWindows;
+    EXPECT_LE(valid.lowestCapacity, 8.0 + 1.e-3);
+    EXPECT_GE(valid.highestCapacity, 8.4 - 1.e-3);
+    EXPECT_LE(valid.lowestCapacity, fit.monolayerCapacity);
+    EXPECT_GE(valid.highestCapacity, fit.monolayerCapacity);
+    EXPECT_NEAR(fit.gravimetricAreaOf(fit.monolayerCapacity), fit.gravimetricArea, 1.e-9 * fit.gravimetricArea);
+    fitted.push_back(fit.monolayerCapacity);
+    means.push_back(valid.meanCapacity);
+  }
+  EXPECT_GT(fitted[1] - fitted[0], 0.35);
+  EXPECT_NEAR(means[0], means[1], 0.01);
+}
+
+// On an exact BET isotherm the choice is free. On two kinds of sites it is not, and then a densely tabulated part of
+// the isotherm may not dominate the spread or its mean. The mean of all windows with equal weights moves by 0.13 of
+// the spread here. (What remains is from the lines themselves, which are fitted to more points in the dense part.)
+TEST(energy_bet_area, the_spread_of_the_valid_windows_belongs_to_the_isotherm_and_not_to_its_grid)
+{
+  const auto tabulate = [](bool dense, double second)
+  {
+    std::vector<IsothermPoint> points;
+    for (int i = 0; i <= 600; ++i)
+    {
+      const double x = 1.e-4 * std::pow(3000.0, i / 600.0);
+      if (i % 5 && !(dense && x > 0.02)) continue;
+      points.push_back({x, 10.0 * finiteLayerBETOccupancy(x, 200.0, 0.0) +
+                               second * finiteLayerBETOccupancy(x, 5.0, 0.0)});
+    }
+    return BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
+  };
+  const auto exact = tabulate(false, 0.0);
+  ASSERT_TRUE(exact.validWindows);
+  EXPECT_GT(exact.validWindows->count, 10uz);
+  EXPECT_NEAR(exact.validWindows->lowestCapacity, 10.0, 1.e-8);
+  EXPECT_NEAR(exact.validWindows->highestCapacity, 10.0, 1.e-8);
+  EXPECT_NEAR(exact.validWindows->meanCapacity, 10.0, 1.e-8);
+
+  const auto coarse = tabulate(false, 3.0), dense = tabulate(true, 3.0);
+  ASSERT_TRUE(coarse.validWindows && dense.validWindows);
+  const auto &a = *coarse.validWindows;
+  const auto &b = *dense.validWindows;
+  EXPECT_GT(b.count, 5 * a.count);
+  const double spread = a.highestCapacity - a.lowestCapacity;
+  EXPECT_GT(spread, 0.02 * a.meanCapacity);
+  EXPECT_NEAR(a.lowestCapacity, b.lowestCapacity, 0.15 * spread);
+  EXPECT_NEAR(a.highestCapacity, b.highestCapacity, 0.15 * spread);
+  EXPECT_NEAR(a.meanCapacity, b.meanCapacity, 0.08 * spread);
+}
+
+// A pressure given twice, as by two runs, is one pressure: the windows weigh what they did with each given once. The
+// width in ln x of a pressure was taken from the points next in the list, half of it at the first point of a pressure
+// and half at the last, and none at the first or the last pressure of the isotherm.
+TEST(energy_bet_area, the_valid_windows_weigh_a_repeated_pressure_as_one)
+{
+  const auto tabulate = [](int repeats)
+  {
+    std::vector<IsothermPoint> points;
+    for (int i = 0; i <= 600; ++i)
+    {
+      const double x = 1.e-4 * std::pow(3000.0, i / 600.0);
+      if (i % 5 && !(x > 0.02)) continue;
+      for (int repeat = 0; repeat < repeats; ++repeat)
+        points.push_back({x, 10.0 * finiteLayerBETOccupancy(x, 200.0, 0.0) + 3.0 * finiteLayerBETOccupancy(x, 5.0, 0.0)});
+    }
+    return BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
+  };
+  const auto once = tabulate(1), twice = tabulate(2);
+  ASSERT_TRUE(once.validWindows && twice.validWindows);
+  EXPECT_EQ(once.validWindows->count, twice.validWindows->count);
+  EXPECT_NEAR(once.validWindows->lowestCapacity, twice.validWindows->lowestCapacity, 1.e-8);
+  EXPECT_NEAR(once.validWindows->highestCapacity, twice.validWindows->highestCapacity, 1.e-8);
+  EXPECT_NEAR(once.validWindows->meanCapacity, twice.validWindows->meanCapacity, 1.e-8);
+}
+
+// Replicas at one pressure are one thickness of the reference film, and no line runs through one thickness. The
+// determinant of the raw sums is then the rounding of a difference of equal numbers and not zero: the t-plot was
+// fitted all the same, with an external area of hundreds of m^2/g of either sign.
+TEST(energy_bet_area, the_t_plot_is_not_fitted_to_replicas_at_one_pressure)
+{
+  for (const double x : {0.06, 0.09, 0.12, 0.15, 0.17})
+  {
+    std::vector<IsothermPoint> points;
+    for (int i = 0; i < 20; ++i)
+    {
+      const double low = 1.e-6 * std::pow(5.e3, i / 19.0);
+      points.push_back({low, 10.0 * finiteLayerBETOccupancy(low, 200.0, 0.0)});
+    }
+    for (const double noise : {-0.01, 0.0, 0.004, 0.01})
+      points.push_back({x, 10.0 * finiteLayerBETOccupancy(x, 200.0, 0.0) * (1.0 + noise)});
+    const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
+    EXPECT_EQ(fit.tPlotNumberOfPoints, 0uz) << "x = " << x;
+    EXPECT_EQ(fit.tPlotExternalArea, 0.0) << "x = " << x;
+  }
+}
+
+TEST(energy_bet_area, only_a_valid_search_reports_other_windows)
+{
+  // The pressures of 'a_cumulative_bet_drop_cannot_reenter_through_the_sparse_fallback'
+  std::vector<IsothermPoint> points;
+  for (const auto [x, y] : {std::pair{0.02, 0.0015}, {0.05, 0.0032}, {0.10, 0.006}, {0.15, 0.0056}, {0.20, 0.0052}})
+    points.push_back({x, x / ((1.0 - x) * y)});
+  const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, 14.2, 47.5);
+  EXPECT_FALSE(fit.monolayerPressureConsistent);
+  EXPECT_FALSE(fit.validWindows);
+  EXPECT_FALSE(BETSurfaceArea::fromIsothermFixedWindow(points, 100.0, 1000.0, 0.02, 0.20, 14.2, 47.5).validWindows);
+}
+
 // ERS geometry. A ratio of 1.78 at the penultimate point becomes 1.845
 // at the last one. A small change in the highest ordinate must not clip it.
 TEST(energy_bet_area, a_flat_peak_admits_the_next_pressure_until_a_real_drop)
@@ -986,7 +1174,71 @@ TEST(energy_bet_area, a_flat_peak_admits_the_next_pressure_until_a_real_drop)
     {
       EXPECT_DOUBLE_EQ(fit.windowHigh, 0.09970);
       EXPECT_NEAR(fit.monolayerCapacity, 40.0, 0.15);
+      ASSERT_TRUE(fit.postWindow);
+      EXPECT_EQ(fit.postWindow->points, 1uz);
+      EXPECT_FALSE(fit.postWindow->slopeRatio);
     }
+  }
+}
+
+TEST(energy_bet_area, homogeneous_and_finite_layer_fits_do_not_warn_about_partial_coverage)
+{
+  for (const double c : {15.0, 100.0})
+    for (const double layers : {0.0, 2.0, 3.0})
+    {
+      SCOPED_TRACE(std::format("C={} layers={}", c, layers));
+      std::vector<IsothermPoint> points;
+      for (int i = 1; i <= 350; ++i)
+      {
+        const double x = static_cast<double>(i) / 1000.0;
+        points.push_back({x, 10.0 * finiteLayerBETOccupancy(x, c, layers)});
+      }
+      const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, 14.2, 47.5);
+      ASSERT_EQ(fit.betStatus(), "Valid");
+      ASSERT_TRUE(fit.postWindow);
+      EXPECT_FALSE(fit.postWindow->partialSurfaceWarning);
+      EXPECT_LE(fit.postWindow->betExcess, 1.0 + 1.e-10);
+      if (fit.postWindow->slopeRatio) EXPECT_GE(*fit.postWindow->slopeRatio, 1.0 - 1.e-10);
+    }
+}
+
+TEST(energy_bet_area, capillary_step_ends_the_post_window_scan)
+{
+  std::vector<IsothermPoint> points;
+  for (int i = 1; i <= 22; ++i)
+  {
+    const double x = static_cast<double>(i) / 100.0;
+    points.push_back({x, 10.0 * finiteLayerBETOccupancy(x, 80.0, 0.0)});
+  }
+  points.push_back({0.24, 50.0});
+  points.push_back({0.26, 52.0});
+  const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, 14.2, 47.5);
+  ASSERT_EQ(fit.betStatus(), "Valid");
+  ASSERT_TRUE(fit.postWindow);
+  EXPECT_EQ(fit.postWindow->points, 1uz);
+  EXPECT_DOUBLE_EQ(fit.postWindow->lastPressure, 0.22);
+  EXPECT_FALSE(fit.postWindow->slopeRatio);
+  EXPECT_FALSE(fit.postWindow->partialSurfaceWarning);
+}
+
+TEST(energy_bet_area, two_affinities_can_leave_no_post_window_span)
+{
+  // A mixture can remain nearly linear right up to the search cap.
+  // Absence of a warning does not establish a homogeneous surface.
+  for (bool logarithmic : {false, true})
+  {
+    std::vector<IsothermPoint> points;
+    for (int i = 0; i < 200; ++i)
+    {
+      const double x = logarithmic ? 0.001 * std::pow(300.0, i / 199.0) : (i + 1) * 0.0015;
+      points.push_back({x, finiteLayerBETOccupancy(x, 50.0, 0.0) + finiteLayerBETOccupancy(x, 3.0, 0.0)});
+    }
+    const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, 14.2, 47.5);
+    ASSERT_EQ(fit.betStatus(), "Valid");
+    ASSERT_TRUE(fit.postWindow);
+    EXPECT_GT(fit.windowHigh, 0.28);
+    EXPECT_FALSE(fit.postWindow->slopeRatio);
+    EXPECT_FALSE(fit.postWindow->partialSurfaceWarning);
   }
 }
 
@@ -998,6 +1250,7 @@ TEST(energy_bet_area, a_cumulative_bet_drop_cannot_reenter_through_the_sparse_fa
     points.push_back({x, x / ((1.0 - x) * y)});
   const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, 14.2, 47.5);
   EXPECT_EQ(fit.betStatus(), "CondensationLimited");
+  EXPECT_FALSE(fit.postWindow);
   EXPECT_TRUE(fit.plateauReading);
   EXPECT_FALSE(fit.monolayerPressureConsistent);
   // A fixed-window refit checks the line's physical parameters only.
@@ -1061,4 +1314,38 @@ TEST(energy_bet_area, the_fallback_penalizes_a_dilute_pockets_pressure_mismatch)
   EXPECT_DOUBLE_EQ(fit.windowLow, 0.03);
   EXPECT_DOUBLE_EQ(fit.windowHigh, 0.10);
   EXPECT_NEAR(fit.monolayerCapacity, 145.97, 0.01);
+}
+
+// The window of a curve is one of the pressures the curve has points at. A window asked for from below the first of
+// them was fitted from that point on and written down from where it was asked for.
+TEST(energy_bet_area, a_window_does_not_start_below_the_first_point)
+{
+  constexpr double capacity = 10.0, c = 100.0;
+  const auto loading = [](double x) { return capacity * c * x / ((1.0 - x) * (1.0 + (c - 1.0) * x)); };
+  std::vector<IsothermPoint> points;
+  for (double x = 0.02; x < 0.9; x *= 1.05) points.push_back({.relativePressure = x, .moleculesPerCell = loading(x)});
+
+  for (const WindowReading reading : {WindowReading::Curve, WindowReading::Model})
+  {
+    const BETSurfaceArea bet = BETSurfaceArea::fromIsotherm(points, 1000.0, 1000.0, 16.2, 57.7, reading, false);
+    ASSERT_GT(bet.monolayerCapacity, 0.0);
+    EXPECT_GE(bet.windowLow, points.front().relativePressure);
+    EXPECT_LE(bet.windowHigh, points.back().relativePressure);
+    EXPECT_LT(bet.windowLow, bet.windowHigh);
+    EXPECT_NEAR(bet.monolayerCapacity, capacity, 0.02 * capacity);
+    EXPECT_NEAR(bet.cConstant, c, 0.1 * c);
+  }
+}
+
+// Two points make one chord, and the places the line is fitted at are all on it: any two points were a BET line
+// of thirty-two places, whatever the isotherm did between them.
+TEST(energy_bet_area, a_window_with_two_points_of_the_curve_is_no_fit)
+{
+  const std::vector<IsothermPoint> points{{.relativePressure = 0.05, .moleculesPerCell = 6.0},
+                                          {.relativePressure = 0.25, .moleculesPerCell = 9.0},
+                                          {.relativePressure = 0.90, .moleculesPerCell = 12.0}};
+  const BETSurfaceArea bet =
+      BETSurfaceArea::fromIsotherm(points, 1000.0, 1000.0, 16.2, 57.7, WindowReading::Curve, false);
+  EXPECT_TRUE(bet.plateauReading);
+  EXPECT_FALSE(bet.monolayerPressureConsistent);
 }

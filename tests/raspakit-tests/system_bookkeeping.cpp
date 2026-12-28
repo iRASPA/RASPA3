@@ -78,6 +78,11 @@ TEST(system_bookkeeping, exchanging_configurations_swaps_the_fractional_counts_a
   b.components[0].lambdaPairSwap.currentBin = 9;
   a.components[0].lambdaGroupSwapCB.currentBin = 5;
   b.components[0].lambdaGroupSwapCB.currentBin = 1;
+  // The matrix of a chain over N and lambda keeps a copy of the bin of the configuration. It lagged behind until the
+  // next move, and a restart file written in between held the wrong bin.
+  a.components[0].lambdaGC.currentBin = a.tmmc.currentLambdaBin = 4;
+  b.components[0].lambdaGC.currentBin = b.tmmc.currentLambdaBin = 6;
+  a.tmmc.numberOfLambdaBins = b.tmmc.numberOfLambdaBins = 11;
 
   a.exchangeConfiguration(b);
 
@@ -89,6 +94,10 @@ TEST(system_bookkeeping, exchanging_configurations_swaps_the_fractional_counts_a
   EXPECT_EQ(b.components[0].lambdaPairSwap.currentBin, 3uz);
   EXPECT_EQ(a.components[0].lambdaGroupSwapCB.currentBin, 1uz);
   EXPECT_EQ(b.components[0].lambdaGroupSwapCB.currentBin, 5uz);
+  EXPECT_EQ(a.components[0].lambdaGC.currentBin, 6uz);
+  EXPECT_EQ(b.components[0].lambdaGC.currentBin, 4uz);
+  EXPECT_EQ(a.tmmc.currentLambdaBin, 6uz);
+  EXPECT_EQ(b.tmmc.currentLambdaBin, 4uz);
 }
 
 // The serial Rx/CFC state is part of the configuration: lambda, the fractional side and the fractional molecules
@@ -177,4 +186,26 @@ TEST(system_bookkeeping, status_reports_print_the_pinned_lambda_coordinate)
   EXPECT_NE(system.writeEquilibrationStatusReportMC(1, 10).find(expected), std::string::npos);
   EXPECT_NE(system.writeEquilibrationStatusReportMD(1, 10).find(expected), std::string::npos);
   EXPECT_NE(system.writeProductionStatusReportMC("", std::nullopt).find(expected), std::string::npos);
+}
+
+// The cell of a barostat is held to the cut-offs the energies of the molecules take by minimum image, the ones the
+// system is checked against when it is built: not to the framework cut-off of a system without a framework, nor
+// to the Coulomb cut-off of a system without charges (their defaults of 12 A stopped a bulk fluid with a shorter
+// molecule cut-off in a box between the two on the first barostat step).
+TEST(system_bookkeeping, the_minimum_image_cut_off_leaves_out_what_the_system_does_not_have)
+{
+  ForceField forceField = makeParticleForceField();
+  forceField.cutOffMoleculeVDW = 9.0;
+  forceField.cutOffFrameworkVDW = 12.0;
+  forceField.cutOffCoulomb = 12.0;
+  forceField.useCharge = false;
+  System system = makeParticleSystem(forceField, 4);
+  ASSERT_FALSE(system.framework.has_value());
+  EXPECT_DOUBLE_EQ(system.minimumImageCutOff(), 9.0);
+  EXPECT_NO_THROW(system.checkMinimumImageCutOffs());
+
+  system.forceField.useCharge = true;
+  EXPECT_DOUBLE_EQ(system.minimumImageCutOff(), 12.0);
+  system.forceField.cutOffCoulombAutomatic = true;
+  EXPECT_DOUBLE_EQ(system.minimumImageCutOff(), 9.0);
 }

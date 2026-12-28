@@ -3,6 +3,20 @@
 import std;
 
 import special_functions;
+import finite_value;
+
+TEST(special_functions, hypergeometric2F1_handles_overflowing_gamma_products_and_nan)
+{
+  const double value = hypergeometric2F1(100.0, 100.0, 105.0, 0.6);
+  ASSERT_TRUE(isFiniteValue(value));
+  EXPECT_NEAR(value / 7.384781515825182e37, 1.0, 1.0e-11);
+  // Gauss's formula simplifies to 99/98 here, with both numerator factors larger than 1e150.
+  EXPECT_NEAR(hypergeometric2F1(1.0, 1.0, 100.0, 1.0), 99.0 / 98.0, 1.0e-12);
+  volatile double z = std::numeric_limits<double>::quiet_NaN();
+  const double invalid = hypergeometric2F1(1.0, 1.0, 2.0, z);
+  EXPECT_NE(std::to_string(invalid).find("nan"), std::string::npos);
+  EXPECT_FALSE(isFiniteValue(hypergeometric2F1(1.0, 1.0, 2.0, 1.5)));
+}
 
 // For z < -1 Pfaff's z / (z - 1) is near 1, and its distance from 1 was formed as 1 - z / (z - 1): it lost the digits
 // of |z| and was exactly 1 for z below -2^53, where the function came out infinite (for b < a, where Gauss's value at
@@ -77,4 +91,10 @@ TEST(special_functions, hypergeometric2F1_at_one_with_large_parameters)
   EXPECT_EQ(hypergeometric2F1(180.0, 180.0, 200.0, 1.0), std::numeric_limits<double>::infinity());
   EXPECT_EQ(hypergeometric2F1(180.5, 180.0, 360.5, 1.0), std::numeric_limits<double>::infinity());
   EXPECT_EQ(hypergeometric2F1(-0.5, 180.0, 170.0, 1.0), -std::numeric_limits<double>::infinity());
+}
+
+TEST(special_functions, a_zero_digamma_bracket_does_not_end_the_logarithmic_series)
+{
+  EXPECT_NEAR(hypergeometric2F1(5, 5, 10, 0.718900792132491), 15.216994861535273, 1.e-10);
+  EXPECT_NEAR(hypergeometric2F1(5, 5, 10, 0.6642101769132625), 10.956004449880465, 1.e-10);
 }

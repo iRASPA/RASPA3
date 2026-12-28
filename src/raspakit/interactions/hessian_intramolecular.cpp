@@ -10,6 +10,7 @@ import int3;
 import units;
 import forcefield;
 import framework;
+import framework_pairs;
 import simulationbox;
 import intra_molecular_potentials;
 import bond_potential;
@@ -70,19 +71,27 @@ void removeRigidOffsetStrainGradient(GeneralizedHessian& hessian, const Minimiza
   }
 }
 
-// The same for a framework term: rigid-group atoms of a mixed framework follow the center of mass of their group.
+// Rigid sites follow their group's center. Fixed sites and lattice images move with
+// the cell but have no position DOF in the global affine Hessian projection.
 template <std::size_t N>
-void removeFrameworkRigidOffsetStrainGradient(GeneralizedHessian& hessian, const MinimizationDofLayout& layout,
-                                              const Minimization::RigidDerivativeCache& rigidCache,
-                                              std::span<const Atom> frameworkAtoms,
-                                              const std::array<std::size_t, N>& atomIds,
-                                              const std::array<double3, N>& gradients)
+Minimization::TermStrain<N> frameworkTermStrain(GeneralizedHessian& hessian, const MinimizationDofLayout& layout,
+                                                const Minimization::RigidDerivativeCache& rigidCache,
+                                                std::span<const Atom> frameworkAtoms,
+                                                const std::array<std::size_t, N>& atomIds,
+                                                const std::array<double3, N>& gradients,
+                                                const CellMinimizationLayout& cell,
+                                                const std::array<double3, N>& shifted)
 {
+  Minimization::TermStrain<N> strain{.cell = &cell};
   for (std::size_t i = 0; i < N; ++i)
   {
     const std::size_t atom = atomIds[i];
-    if (!layout.frameworkAtomRigidComDof(atom).has_value()) continue;
-    const double3 offset = frameworkAtoms[atom].position - rigidCache.frameworkBodyCenterOfMass(atom);
+    const bool rigid = layout.frameworkAtomRigidComDof(atom).has_value();
+    const double3 point = rigid ? rigidCache.frameworkBodyCenterOfMass(atom) : frameworkAtoms[atom].position;
+    strain.arm[i] = point + (shifted[i] - frameworkAtoms[atom].position);
+    if (rigid || layout.frameworkAtomDof(atom, MinimizationDofAxis::X)) strain.affine[i] = point;
+    if (!rigid) continue;
+    const double3 offset = frameworkAtoms[atom].position - point;
     const double3& gradient = gradients[i];
     hessian.strainGradient().ax -= offset.x * gradient.x;
     hessian.strainGradient().bx -= offset.y * gradient.x;
@@ -94,6 +103,7 @@ void removeFrameworkRigidOffsetStrainGradient(GeneralizedHessian& hessian, const
     hessian.strainGradient().bz -= offset.y * gradient.z;
     hessian.strainGradient().cz -= offset.z * gradient.z;
   }
+  return strain;
 }
 
 // The single isotropic strain (numStrain 1) of a term of a semi-flexible molecule. Under exp(epsilon) scaling an atom
@@ -343,9 +353,10 @@ RunningEnergy Interactions::computeFrameworkIntraMolecularHessian(
     hessian.strainGradient().cz += dr.z * gradientA.z;
     if (mixed)
     {
-      removeFrameworkRigidOffsetStrainGradient<2>(hessian, layout, rigidCache, atoms, {A, B}, {gradientA, -gradientA});
+      const auto projection = frameworkTermStrain<2>(hessian, layout, rigidCache, atoms, {A, B},
+                                                     {gradientA, -gradientA}, cellLayout, {positionA, positionB});
       Minimization::scatterRadialHessianSites(hessian, {frameworkSite(A), frameworkSite(B)}, {gradientA, -gradientA},
-                                              f1, f2, dr);
+                                              f1, f2, dr, projection);
       return;
     }
     Minimization::scatterAtomicPositionPositionByDof(hessian, dofBase(A), dofBase(B), f1, f2, dr);
@@ -363,27 +374,7 @@ RunningEnergy Interactions::computeFrameworkIntraMolecularHessian(
 
   const auto& potentials = framework.intraMolecularPotentials;
   const auto& images = framework.intraMolecularImageShifts;
-  // a pair at its minimum image follows the atoms (a replicated list is evaluated as listed)
-  const std::vector<std::array<int3, 2>> vanDerWaalsImages = framework.nonBondedPairImages(false, simulationBox, atoms);
-  const std::vector<std::array<int3, 2>> coulombImages = framework.nonBondedPairImages(true, simulationBox, atoms);
-  std::set<std::array<std::size_t, 2>> pairs12And13;
-  std::set<std::array<std::size_t, 2>> pairs14;
-  if (!framework.connectivityTable.table.empty())
-  {
-    for (const std::array<std::size_t, 2>& bond : framework.connectivityTable.findAllBonds())
-    {
-      pairs12And13.insert({std::min(bond[0], bond[1]), std::max(bond[0], bond[1])});
-    }
-    for (const std::array<std::size_t, 3>& bend : framework.connectivityTable.findAllBends())
-    {
-      pairs12And13.insert({std::min(bend[0], bend[2]), std::max(bend[0], bend[2])});
-    }
-    for (const std::array<std::size_t, 4>& torsion : framework.connectivityTable.findAllTorsions())
-    {
-      const std::array<std::size_t, 2> pair{std::min(torsion[0], torsion[3]), std::max(torsion[0], torsion[3])};
-      if (!pairs12And13.contains(pair)) pairs14.insert(pair);
-    }
-  }
+
   for (std::size_t index = 0; index < potentials.bonds.size(); ++index)
   {
     const BondPotential& bond = potentials.bonds[index];
@@ -398,10 +389,10 @@ RunningEnergy Interactions::computeFrameworkIntraMolecularHessian(
     hessian.strainGradient() += strain;
     if (mixed)
     {
-      removeFrameworkRigidOffsetStrainGradient<2>(hessian, layout, rigidCache, atoms, {A, B},
-                                                  {gradient[0], gradient[1]});
-      Minimization::scatterRadialHessianSites(hessian, {frameworkSite(A), frameworkSite(B)},
-                                              {gradient[0], gradient[1]}, f1, f2, positionA - positionB);
+      const auto projection = frameworkTermStrain<2>(hessian, layout, rigidCache, atoms, {A, B}, gradient, cellLayout,
+                                                     {positionA, positionB});
+      Minimization::scatterRadialHessianSites(hessian, {frameworkSite(A), frameworkSite(B)}, {gradient[0], gradient[1]},
+                                              f1, f2, positionA - positionB, projection);
       continue;
     }
     Minimization::scatterAtomicPositionPositionByDof(hessian, dofBase(A), dofBase(B), f1, f2, positionA - positionB);
@@ -430,10 +421,11 @@ RunningEnergy Interactions::computeFrameworkIntraMolecularHessian(
     hessian.strainGradient() += strain;
     if (mixed)
     {
-      removeFrameworkRigidOffsetStrainGradient<3>(hessian, layout, rigidCache, atoms, ids, gradient);
-      Minimization::scatterBendHessianSites(hessian, {frameworkSite(ids[0]), frameworkSite(ids[1]),
-                                                      frameworkSite(ids[2])},
-                                            gradient, geometry);
+      const auto projection =
+          frameworkTermStrain(hessian, layout, rigidCache, atoms, ids, gradient, cellLayout, shifted);
+      Minimization::scatterBendHessianSites(hessian,
+                                            {frameworkSite(ids[0]), frameworkSite(ids[1]), frameworkSite(ids[2])},
+                                            gradient, geometry, projection);
       continue;
     }
     Minimization::scatterBendHessianByDof(hessian, {dofBase(ids[0]), dofBase(ids[1]), dofBase(ids[2])}, geometry);
@@ -466,11 +458,11 @@ RunningEnergy Interactions::computeFrameworkIntraMolecularHessian(
       hessian.strainGradient() += strain;
       if (mixed)
       {
-        removeFrameworkRigidOffsetStrainGradient<4>(hessian, layout, rigidCache, atoms, ids, gradient);
-        Minimization::scatterTorsionHessianSites(hessian,
-                                                 {frameworkSite(ids[0]), frameworkSite(ids[1]), frameworkSite(ids[2]),
-                                                  frameworkSite(ids[3])},
-                                                 gradient, geometry);
+        const auto projection =
+            frameworkTermStrain(hessian, layout, rigidCache, atoms, ids, gradient, cellLayout, shifted);
+        Minimization::scatterTorsionHessianSites(
+            hessian, {frameworkSite(ids[0]), frameworkSite(ids[1]), frameworkSite(ids[2]), frameworkSite(ids[3])},
+            gradient, geometry, projection);
         continue;
       }
       Minimization::scatterTorsionHessianByDof(
@@ -491,68 +483,13 @@ RunningEnergy Interactions::computeFrameworkIntraMolecularHessian(
   accumulateTorsions(potentials.torsions, images.torsions, &RunningEnergy::torsion);
   accumulateTorsions(potentials.improperTorsions, images.improperTorsions, &RunningEnergy::improperTorsion);
 
-  for (std::size_t index = 0; index < potentials.vanDerWaals.size(); ++index)
-  {
-    const VanDerWaalsPotential& potential = potentials.vanDerWaals[index];
-    const std::size_t A = potential.identifiers[0];
-    const std::size_t B = potential.identifiers[1];
-    const double3 dr =
-        shiftedPosition(A, vanDerWaalsImages[index][0]) - shiftedPosition(B, vanDerWaalsImages[index][1]);
-    const double rr = double3::dot(dr, dr);
-    // the 1-4 pair (at its bonded, minimum image; whatever its scaling) takes the 1-4 parameters of the force field,
-    // and like every pair (and the 1-4 pairs of a molecule) it ends at the cutoff
-    bool is14 = pairs14.contains({std::min(A, B), std::max(A, B)});
-    if (is14)
-    {
-      const double3 minimumImage = simulationBox.applyPeriodicBoundaryConditions(dr);
-      is14 = rr <= double3::dot(minimumImage, minimumImage) * (1.0 + 1.0e-10);
-    }
-    if (rr < forceField.cutOffFrameworkVDW * forceField.cutOffFrameworkVDW)
-    {
-      const Potentials::PairDerivatives<2> factors = Potentials::potentialVDW<2>(
-          forceField.pair(static_cast<std::size_t>(atoms[A].type), static_cast<std::size_t>(atoms[B].type), is14), 1.0,
-          1.0, rr);
-      accumulateRadial(A, B, vanDerWaalsImages[index], potential.scaling * factors.energy,
-                       potential.scaling * factors.firstDerivativeFactor,
-                       potential.scaling * factors.secondDerivativeFactor, energies.intraVDW);
-    }
-  }
-
-  if (forceField.useCharge)
-  {
-    for (std::size_t index = 0; index < potentials.coulombs.size(); ++index)
-    {
-      const CoulombPotential& potential = potentials.coulombs[index];
-      const std::size_t A = potential.identifiers[0];
-      const std::size_t B = potential.identifiers[1];
-      const double3 dr = shiftedPosition(A, coulombImages[index][0]) - shiftedPosition(B, coulombImages[index][1]);
-      const double rr = double3::dot(dr, dr);
-      bool scaled14 = potential.scaling != 1.0 && pairs14.contains({std::min(A, B), std::max(A, B)});
-      if (scaled14)
+  Interactions::forEachFrameworkPair<2>(
+      forceField, framework, simulationBox, atoms,
+      [&](const auto& pair, const auto& factor, double scale, bool coulomb)
       {
-        // the 1-4 pair at its bonded image only when that is the minimum image, as the 1-4 Van der Waals pairs
-        const double3 minimumImage = simulationBox.applyPeriodicBoundaryConditions(dr);
-        scaled14 = rr <= double3::dot(minimumImage, minimumImage) * (1.0 + 1.0e-10);
-      }
-      if (scaled14)
-      {
-        const Potentials::PairDerivatives<2> factors = Potentials::frameworkScaledPairCoulomb<2>(
-            forceField, potential.scaling, std::sqrt(rr), potential.chargeA, potential.chargeB);
-        accumulateRadial(A, B, coulombImages[index], factors.energy, factors.firstDerivativeFactor,
-                         factors.secondDerivativeFactor, energies.intraCoul);
-      }
-      else if (rr < forceField.cutOffCoulomb * forceField.cutOffCoulomb)
-      {
-        const double r = std::sqrt(rr);
-        const Potentials::PairDerivatives<2> factors =
-            Potentials::potentialCoulomb<2>(forceField, 1.0, 1.0, r, potential.chargeA, potential.chargeB);
-        accumulateRadial(A, B, coulombImages[index], potential.scaling * factors.energy,
-                         potential.scaling * factors.firstDerivativeFactor,
-                         potential.scaling * factors.secondDerivativeFactor, energies.intraCoul);
-      }
-    }
-  }
-
+        accumulateRadial(pair.a, pair.b, pair.images, scale * factor.energy, scale * factor.firstDerivativeFactor,
+                         scale * factor.secondDerivativeFactor, coulomb ? energies.intraCoul : energies.intraVDW);
+      });
   return energies;
 }
 

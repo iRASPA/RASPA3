@@ -68,7 +68,7 @@ void MC_SurfaceArea::run(const SampledStructure &structure, const SampledProbe &
       0.0,   12.71, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228,
       2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086};
   this->surfaceAreaError = 0.0;
-  if (number_of_iterations >= 3)
+  if (number_of_iterations >= 2)
   {
     // Passes that all read the same have no scatter, and the two terms can then round to a difference below zero.
     double standard_error = std::sqrt(std::max(0.0, sum_of_squares - sum * sum / n) / (n * (n - 1.0)));
@@ -89,8 +89,8 @@ void MC_SurfaceArea::run(const SampledStructure &structure, const SampledProbe &
   std::print(myfile, "# half-width of the 95% confidence interval (Student-t times the standard\n");
   std::print(myfile, "# error of the mean from the sum and sum of squares of the passes).\n");
   std::print(myfile, "{} +/- {} [Å²]\n", this->surfaceArea, this->surfaceAreaError);
-  std::print(myfile, "{} +/- {} [m²/cm³]\n", 1.0e4 * this->surfaceArea / structure.unitCell.volume,
-             1.0e4 * this->surfaceAreaError / structure.unitCell.volume);
+  std::print(myfile, "{} +/- {} [m²/cm³]\n", this->surfaceArea * structure.volumetricFactor(),
+             this->surfaceAreaError * structure.volumetricFactor());
   std::print(myfile, "{} +/- {} [m²/g]\n", this->surfaceArea * structure.gravimetricFactor(),
              this->surfaceAreaError * structure.gravimetricFactor());
   myfile.close();

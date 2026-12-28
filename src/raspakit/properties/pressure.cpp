@@ -21,12 +21,14 @@ std::string PropertyPressure::writeAveragesStatistics(bool tensor) const
   std::print(stream, "========================================================================================================================\n\n");
 
   std::pair<PressureData, PressureData> average_pressure = average();
+  // (a pressure of which only the trace is known has no tensor to report)
+  const bool writeTensor = tensor && average_pressure.first.hasExcessTensor;
 
   switch (Units::unitSystem)
   {
     case Units::System::RASPA:
     {
-      if (tensor)
+      if (writeTensor)
       {
         double3x3 pressureTensor = 1e-5 * Units::PressureConversionFactor * average_pressure.first.totalPressureTensor;
         double3x3 pressureTensorError =
@@ -85,7 +87,7 @@ std::string PropertyPressure::writeAveragesStatistics(bool tensor) const
     break;
     case Units::System::ReducedUnits:
     {
-      if (tensor)
+      if (writeTensor)
       {
         double3x3 pressureTensor = Units::PressureConversionFactor * average_pressure.first.totalPressureTensor;
         double3x3 pressureTensorError = Units::PressureConversionFactor * average_pressure.second.totalPressureTensor;
@@ -147,7 +149,8 @@ nlohmann::json PropertyPressure::jsonAveragesStatistics(bool tensor) const
 
   std::pair<PressureData, PressureData> average_pressure = average();
 
-  if (tensor)
+  // (a pressure of which only the trace is known has no tensor to report)
+  if (tensor && average_pressure.first.hasExcessTensor)
   {
     status["averagePressureTensor"]["mean"] = conv * average_pressure.first.totalPressureTensor;
     status["averagePressureTensor"]["confidence"] = conv * average_pressure.second.totalPressureTensor;

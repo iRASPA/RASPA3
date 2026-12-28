@@ -4,6 +4,8 @@ export module simulationbox;
 
 import std;
 
+import finite_value;
+
 import archive;
 
 import double3;
@@ -181,16 +183,25 @@ export struct SimulationBox
   /// the shortest image there: a covalent bond or a blocked pocket across such a cell went unseen.
   double shortestImageDistanceSquared(const double3& dr, double rangeSquared) const
   {
+    return shortestImage(dr, rangeSquared).length_squared();
+  }
+
+  /// With a zero threshold also return the actual shortest displacement for bond construction.
+  double3 shortestImage(const double3& dr, double rangeSquared = 0.0) const
+  {
     const double3 wrapped = applyPeriodicBoundaryConditions(dr);
+    double3 best = wrapped;
     double shortest = double3::dot(wrapped, wrapped);
-    if (type == SimulationBox::Type::Rectangular || shortest <= rangeSquared) return shortest;
+    if (type == SimulationBox::Type::Rectangular || shortest <= rangeSquared) return best;
     const double3 widths = perpendicularWidths();
     const double length = std::sqrt(shortest);
     const auto shells = [length](double width)
     {
       // (a cell without width has no shortest image to find; the nearest shell, as a cell that is reduced)
       const double count = std::floor(length / width + 0.5);
-      return (width > 0.0 && std::isfinite(count)) ? static_cast<int>(std::clamp(count, 1.0, 1.0e3)) : 1;
+      // (read off the bits: under -ffast-math std::isfinite is true of everything, and the count of a cell without
+      // width, infinite or not a number, went on to the clamp and the cast)
+      return (width > 0.0 && isFiniteValue(count)) ? static_cast<int>(std::clamp(count, 1.0, 1.0e3)) : 1;
     };
     const int3 n(shells(widths.x), shells(widths.y), shells(widths.z));
     for (int i = -n.x; i <= n.x; ++i)
@@ -202,11 +213,16 @@ export struct SimulationBox
           if (i == 0 && j == 0 && k == 0) continue;
           const double3 image =
               wrapped + cell * double3(static_cast<double>(i), static_cast<double>(j), static_cast<double>(k));
-          shortest = std::min(shortest, double3::dot(image, image));
+          const double squared = image.length_squared();
+          if (squared < shortest)
+          {
+            shortest = squared;
+            best = image;
+          }
         }
       }
     }
-    return shortest;
+    return best;
   }
 
   ALWAYS_INLINE inline double3 mapToBox(const double3& dr) const

@@ -32,6 +32,8 @@ import interactions_intermolecular;
 import interactions_internal;
 import molecule;
 import interactions_ewald;
+import interactions_bond_dipole;
+import interactions_polarization;
 import interactions_cross_link;
 import interactions_external_field;
 import mc_moves_move_types;
@@ -124,6 +126,8 @@ bool matchingGCFractionalLayout(const System& systemA, const System& systemB)
 
 bool matchingLambdaGrids(const System& systemA, const System& systemB)
 {
+  // The bin travels with the fractional atoms, including their physical scaling.
+  if (systemA.tmmc.lambdaGrid != systemB.tmmc.lambdaGrid) return false;
   for (std::size_t componentId = 0; componentId < systemA.components.size(); ++componentId)
   {
     const Component& componentA = systemA.components[componentId];
@@ -148,7 +152,7 @@ bool matchingLambdaGrids(const System& systemA, const System& systemB)
 }
 
 // Solute tempering: the replicas share the Hamiltonian except for the scaled pair parameters and
-// charges of the tempered component, which the exchange accounts for explicitly.
+// charges and bond moments of the tempered component, which the exchange accounts for explicitly.
 // A replica that was never scaled (lambda = 1, no component recorded) is compatible with a scaled one.
 std::optional<std::size_t> temperedComponent(const System& systemA, const System& systemB)
 {
@@ -276,7 +280,9 @@ bool compatibleMobileTopology(const System& systemA, const System& systemB)
   {
     const Framework& frameworkA = systemA.framework.value();
     const Framework& frameworkB = systemB.framework.value();
-    if (frameworkA.name != frameworkB.name || frameworkA.simulationBox != frameworkB.simulationBox ||
+    if (!frameworkA.hasSameMotionLayout(frameworkB) || frameworkA.name != frameworkB.name ||
+        frameworkA.simulationBox != frameworkB.simulationBox ||
+        frameworkA.bondDipoleDefinitions != frameworkB.bondDipoleDefinitions ||
         frameworkA.numberOfUnitCells != frameworkB.numberOfUnitCells ||
         frameworkA.atoms.size() != frameworkB.atoms.size() || systemA.simulationBox != systemB.simulationBox)
     {
@@ -308,6 +314,19 @@ bool compatibleMobileTopology(const System& systemA, const System& systemB)
     }
     const std::optional<std::size_t> temperedId = temperedComponent(systemA, systemB);
     const bool tempered = temperedId.has_value() && temperedId.value() == componentId;
+    // The configuration carries no bond moments. The receiving replica supplies them, so
+    // only the known REST2 scale may differ, including for a lambda-one reference replica.
+    if (tempered && systemA.soluteTemperingLambda != systemB.soluteTemperingLambda)
+    {
+      const double scale = std::sqrt(systemB.soluteTemperingLambda / systemA.soluteTemperingLambda);
+      if (!std::ranges::equal(componentA.bondDipoles, componentB.bondDipoles, [scale](const auto& a, const auto& b)
+          {
+            const double expected = scale * a.magnitude;
+            return a.A == b.A && a.B == b.B &&
+                   std::abs(expected - b.magnitude) <= 1.e-12 * std::max(std::abs(expected), std::abs(b.magnitude));
+          })) return false;
+    }
+    else if (componentA.bondDipoles != componentB.bondDipoles) return false;
     for (std::size_t atomId = 0; atomId < componentA.atoms.size(); ++atomId)
     {
       const bool same = tempered ? sameAtomDefinitionUpToCharge(componentA.atoms[atomId], componentB.atoms[atomId])
@@ -330,6 +349,7 @@ bool compatibleMobileTopology(const System& systemA, const System& systemB)
 std::optional<double> tmmcLogBiasChange(const System& replica, const System& from, const System& to)
 {
   if (!replica.tmmc.doTMMC) return 0.0;
+  if (replica.tmmc.joint) return std::nullopt;
   if (replica.components.empty()) return 0.0;
 
   // the chain is of the tracked component (the adsorbate), not of whatever component comes first
@@ -353,12 +373,28 @@ std::optional<double> tmmcLogBiasChange(const System& replica, const System& fro
   return replica.tmmc.bias[newIndex] - replica.tmmc.bias[oldIndex];
 }
 
-// Solute tempering: E_target(X) - E_holder(X) for the configuration X held by 'holder', i.e. the energy
-// change of switching the solute's pair parameters, charges and intramolecular potentials from the
-// Hamiltonian of 'holder' to that of 'target' at fixed positions. Only the solute-involving terms
-// differ: the solute's intramolecular energy and its pair interactions with everything (real space,
-// tail corrections, framework, Ewald Fourier/self/exclusion). The cost is that of a few
-// single-molecule energy evaluations. Empty when an energy routine reports an overlap.
+// A solute-solute pair has two scaled sources. A solute-solvent or solute-host pair has
+// one. Evaluate only pairs involving the solute, with the original charges and moments.
+double soluteDipoleChange(const System& holder, std::span<const Atom> solute, double factor)
+{
+  namespace BD = Interactions::BondDipoles;
+  std::vector<Atom> solvent;
+  solvent.reserve(holder.spanOfMoleculeAtoms().size() - solute.size());
+  for (const auto& atom : holder.spanOfMoleculeAtoms())
+    if (atom.componentId != solute.front().componentId) solvent.push_back(atom);
+  std::vector<BD::Site> sites, others;
+  BD::append(sites, holder.components, solute);
+  BD::append(others, holder.components, solvent);
+  const auto& ff = holder.forceField;
+  const auto& box = holder.simulationBox;
+  const auto mixed = BD::real<true>(ff, box, holder.spanOfFrameworkAtoms(), solute, sites, solvent, others,
+                                    nullptr, &holder.frameworkCellList(), nullptr, {}, holder.frameworkWithBondDipoles());
+  const auto internal = BD::real<false>(ff, box, {}, solute, sites, solute, sites);
+  return (factor - 1.0) * mixed.potentialEnergy() + (factor * factor - 1.0) * internal.potentialEnergy();
+}
+
+// E_target(X) - E_holder(X) at fixed positions. Only solute sources change,
+// but all polarizable guests see their field. An overlap rejects the swap.
 std::optional<double> soluteHamiltonianChange(const System& holder, const System& target);
 }  // namespace
 
@@ -472,20 +508,40 @@ std::optional<double> soluteHamiltonianChange(const System& holder, const System
             .tail;
   }
 
-  // Ewald: Fourier, self, net-charge and intramolecular-exclusion terms of the rescaled solute charges
-  // (the Ewald parameters are the same in both replicas: same box, same cut-off)
+  if (holder.hasBondDipoles()) change += soluteDipoleChange(holder, soluteHolder, chargeFactor);
+
+  // REST2 changes the permanent charges and bond moments, not the fractional
+  // coupling that sets the soft-core distance in charge exclusions.
   {
-    std::vector<std::complex<double>> eik_x{};
-    std::vector<std::complex<double>> eik_y{};
-    std::vector<std::complex<double>> eik_z{};
-    std::vector<std::complex<double>> eik_xy{};
+    std::vector<std::complex<double>> eik_x, eik_y, eik_z, eik_xy;
     EwaldStructureFactor storedEik = holder.storedEik;
     EwaldStructureFactor trialEik{};
+    const auto& ff = holder.forceField;
     change += Interactions::energyDifferenceEwaldFourier(eik_x, eik_y, eik_z, eik_xy, storedEik, trialEik,
-                                                         holder.forceField, holder.simulationBox, holder.components,
+                                                         ff, holder.simulationBox, holder.components,
                                                          soluteTarget, soluteHolder, holder.ewaldMoveNetCharge(),
-                                                         holder.ewaldMoveChargeDerivative(soluteHolder))
+                                                         holder.ewaldMoveChargeDerivative(soluteHolder), {}, 0,
+                                                         target.components)
                   .potentialEnergy();
+
+    // All guest probes see the combined field change. The framework field is
+    // unchanged and enters through the stored field in the cross term.
+    if (ff.computePolarization && ff.useCharge && !ff.omitInterInteractions && !ff.omitInterPolarization)
+    {
+      std::vector<double3> delta(atoms.size());
+      if (ff.useEwaldGuestPolarization)
+        Interactions::addEwaldFieldFromSums(ff, holder.simulationBox, atoms, delta, trialEik, storedEik);
+      // The real field is linear in source strength. Reuse the fixed-position
+      // field update without changing the coupling of any polarizable probe.
+      auto sources = soluteHolder;
+      for (auto& atom : sources) atom.scalingCoulomb *= chargeFactor;
+      const auto count = holder.components[componentId].atoms.size();
+      for (std::size_t i = 0; i < sources.size(); i += count)
+        Interactions::accumulateRescaledField(holder, std::span(sources).subspan(i, count),
+                                              std::span(soluteHolder).subspan(i, count), delta);
+      change += Interactions::computePolarizationEnergyNeighborDifference(
+          ff, holder.spanOfMoleculeElectricField(), delta, atoms).polarization;
+    }
   }
 
   // intramolecular energy of the solute molecules with the scaled potentials of either replica
@@ -585,15 +641,13 @@ bool hasFlexibleOpenComponent(const System& system)
   return std::ranges::any_of(system.components, isFlexibleOpenComponent);
 }
 
-std::optional<std::string> unsupportedReason(const System& system, bool soluteTempering, bool checkFlexible)
+std::optional<std::string> unsupportedReason(const System& system, bool soluteTempering, bool sharedTemplate)
 {
-  if (system.framework.has_value() && system.framework->hasMobileAtoms())
-  {
-    return std::string(
-        "a framework with mobile (flexible) atoms is not supported: the replica-exchange swap "
-        "exchanges the adsorbates only, and a replica would keep its own framework configuration "
-        "with the energies of its partner");
-  }
+  if (system.tmmc.joint) return std::string("joint TMMC windows do not support replica exchange");
+  // Only WHAM and ParallelTMMC clone the same framework Hamiltonian into every walker.
+  if (system.framework && system.framework->hasMobileAtoms() &&
+      (!sharedTemplate || soluteTempering || (!system.hasBondDipoles() && !system.usesLivePolarization())))
+    return std::string("mobile framework exchange requires replicas of a common dipolar or polarizable template");
   // (refused here rather than at every exchange: a ladder of such replicas ran to the end without one accepted
   // swap and without a word about it)
   if (!system.reactions.list.empty())
@@ -623,29 +677,25 @@ std::optional<std::string> unsupportedReason(const System& system, bool soluteTe
   // flexible molecule the normalization of the bonded distributions its growth draws from is in the activity as
   // well: across temperatures it is computed ('Preparation::prepareIdealGasReferences'), for the scaled Hamiltonians of solute
   // tempering it is not.
-  if (checkFlexible && hasFlexibleOpenComponent(system))
+  if (soluteTempering && hasFlexibleOpenComponent(system))
   {
     return std::string(
         "solute tempering of an open ensemble with a flexible molecule is not supported: a replica samples the "
         "activity beta f over the intramolecular configuration integral of its own Hamiltonian, which the swap of "
         "configurations with different molecule counts does not know");
   }
-  if (soluteTempering && system.forceField.computePolarization)
-  {
-    return std::string(
-        "solute tempering is not supported together with polarization: the change of the solute "
-        "Hamiltonian at a swap has no polarization term");
-  }
   return std::nullopt;
 }
 }  // namespace
 
-std::optional<std::string> MC_Moves::parallelTemperingUnsupportedReason(const System& system, bool soluteTempering)
+std::optional<std::string> MC_Moves::parallelTemperingUnsupportedReason(const System& system, bool soluteTempering,
+                                                                        bool sharedTemplate)
 {
-  return unsupportedReason(system, soluteTempering, soluteTempering);
+  return unsupportedReason(system, soluteTempering, sharedTemplate);
 }
 
-std::optional<double> MC_Moves::ParallelTemperingLogAcceptance(const System& systemA, const System& systemB)
+std::optional<double> MC_Moves::ParallelTemperingLogAcceptance(const System& systemA, const System& systemB,
+                                                               bool sharedTemplate)
 {
   // the cases the drivers refuse up front (see parallelTemperingUnsupportedReason). Between two replicas at one
   // temperature and one Hamiltonian (a pressure ladder) a flexible molecule samples beta f / q(beta) with the
@@ -653,27 +703,24 @@ std::optional<double> MC_Moves::ParallelTemperingLogAcceptance(const System& sys
   // needed, which the replicas carry once they were prepared ('Preparation::prepareIdealGasReferences'); a pair that was not
   // is refused.
   const bool soluteTempering = temperedComponent(systemA, systemB).has_value();
-  if (unsupportedReason(systemA, soluteTempering, soluteTempering).has_value() ||
-      unsupportedReason(systemB, soluteTempering, soluteTempering).has_value())
+  if (unsupportedReason(systemA, soluteTempering, sharedTemplate).has_value() ||
+      unsupportedReason(systemB, soluteTempering, sharedTemplate).has_value())
   {
     return std::nullopt;
   }
+  if (!compatibleMobileTopology(systemA, systemB)) return std::nullopt;
   if (systemA.beta != systemB.beta)
   {
     for (std::size_t componentId = 0; componentId < systemA.components.size(); ++componentId)
     {
       const Component& componentA = systemA.components[componentId];
-      if (!isFlexibleOpenComponent(componentA)) continue;
+      if (!isFlexibleOpenComponent(componentA) && !isFlexibleOpenComponent(systemB.components[componentId])) continue;
       if (componentId >= systemB.components.size() || !componentA.logInsertionNormalization.has_value() ||
           !systemB.components[componentId].logInsertionNormalization.has_value())
       {
         return std::nullopt;
       }
     }
-  }
-  if (!compatibleMobileTopology(systemA, systemB))
-  {
-    return std::nullopt;
   }
 
   // Symmetric exchange of configurations X_A ↔ X_B between ensembles (β_A, f_A) and (β_B, f_B).
@@ -816,8 +863,9 @@ std::optional<double> MC_Moves::ParallelTemperingLogAcceptance(const System& sys
   return logR;
 }
 
-std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::ParallelTemperingSwap(RandomNumber &random,
-                                                                                       System &systemA, System &systemB)
+std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::ParallelTemperingSwap(RandomNumber& random,
+                                                                                       System& systemA, System& systemB,
+                                                                                       bool sharedTemplate)
 {
   Move::Types move = Move::Types::ParallelTempering;
 
@@ -833,9 +881,13 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::ParallelTemperi
   systemA.mc_moves_statistics.addTrial(move);
 
   const std::optional<double> logAcceptance =
-      timed(systemA, move, Move::Timing::Fugacity, [&] { return ParallelTemperingLogAcceptance(systemA, systemB); });
+      timed(systemA, move, Move::Timing::Fugacity,
+            [&] { return ParallelTemperingLogAcceptance(systemA, systemB, sharedTemplate); });
 
-  if (!logAcceptance.has_value())
+  // An acceptance that is not a number (an energy that is not one, or the difference of two that are infinite) is
+  // no exchange. The comparison below does not say so: it is not defined on a NaN under -ffast-math, and the other
+  // moves go through 'boundedExp', which reads it off the bits.
+  if (!logAcceptance.has_value() || isNotANumber(*logAcceptance))
   {
     return std::nullopt;
   }
@@ -875,6 +927,14 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::ParallelTemperi
 {
   const double temperatureA = systemA.temperature;
   const double temperatureB = systemB.temperature;
+
+  // MD updates the gradient scratch buffers. The incremental REST2 differences need the MC structure
+  // factors and permanent fields at the current positions, even on a rejected exchange.
+  if (systemA.soluteTemperingLambda != systemB.soluteTemperingLambda)
+  {
+    systemA.refreshStoredEwaldStructureFactors();
+    systemB.refreshStoredEwaldStructureFactors();
+  }
 
   // the configurational acceptance rule is the same as for Monte Carlo: with the momenta rescaled
   // below, the kinetic parts of the Boltzmann factors cancel exactly

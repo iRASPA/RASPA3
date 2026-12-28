@@ -196,6 +196,15 @@ class Framework:
         ...
 
     @property
+    def bond_dipoles(self) -> list[tuple[int, int, float]]:
+        """Zero-based expanded unit-cell atom indices and signed magnitude in Debye."""
+        ...
+
+    def with_bond_dipoles(self, bonds: collections.abc.Sequence[tuple[int, int, float]]) -> "Framework":
+        """Return a copy with the specified definitions for a new system."""
+        ...
+
+    @property
     def name(self) -> str: ...
     @property
     def rigid(self) -> bool:

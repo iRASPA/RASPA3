@@ -4,7 +4,9 @@ module voronoi_blocking_spheres;
 
 import std;
 
+import int3;
 import double3;
+import double3x3;
 import unit_cell;
 import randomnumbers;
 import crystal;
@@ -41,6 +43,110 @@ std::vector<BlockingSphere> bareBlockingSpheres(const ExactVoidSplit& split, dou
   return spheres;
 }
 
+double cavityBlockingRadius(const PocketGeometry& pocket, double probeRadius)
+{
+  // The probe's radius is not counted twice here. The framework atoms of the split are already larger by it, so
+  // `coveringRadius` ends where the probe's *centre* does, a probe radius before the atoms. Adding it reaches them.
+  // Without it the sodalite cage of FAU got a sphere of 1.9 Å instead of 3.2 Å, and small or partly coupled (CFCMC)
+  // atoms were put in the shell around it. `channelRadius` ends at a centre in the same way: there it is subtracted,
+  // to keep the whole probe in the channel free. See the header for the reasoning.
+  const double holds = pocket.coveringRadius + probeRadius;
+  const double clear = pocket.hasChannel() ? pocket.channelRadius - probeRadius : holds;
+  return std::max(pocket.blockingRadius(), std::min(holds, clear));
+}
+
+std::vector<BlockingSphere> cavityBlockingSpheres(const ExactVoidSplit& split, double probeRadius)
+{
+  std::vector<BlockingSphere> spheres;
+  spheres.reserve(split.pockets.size());
+  for (const PocketGeometry& pocket : split.pockets)
+  {
+    const double radius = cavityBlockingRadius(pocket, probeRadius);
+    if (radius <= 0.0) continue;
+    spheres.push_back(BlockingSphere{pocket.centreFractional, radius});
+  }
+  return spheres;
+}
+
+std::vector<BlockingSphere> cavityBlockingSpheres(const PoreAccessibility& accessibility, std::size_t numberOfSamples,
+                                                  double probeRadius, const std::vector<BlockingSphere>& spheres)
+{
+  // Where a channel is near, the spheres among the bare atoms can be smaller than those of the probe's centre: both.
+  std::vector<BlockingSphere> cavities = computeBlockingSpheres(accessibility, numberOfSamples, probeRadius);
+  cavities.insert(cavities.end(), spheres.begin(), spheres.end());
+  return withoutContainedSpheres(accessibility.unitCell, std::move(cavities));
+}
+
+namespace
+{
+// How far a sphere about `centre` may reach, and no further than `limit`, before it meets the channels of the graph of
+// `accessibility`: the free balls at the vertices a probe reaches from a channel and the tube swept along each edge
+// between two of them, in every periodic copy. The graph is cut on the inflated atoms, so these are positions of the
+// probe's centre; `allowance` is held off them as well, the probe's radius where the whole probe is to be kept clear.
+//
+// It is a bound from the diagram alone, whatever a sampling or a reading of the surface made of the channel.
+double channelGraphLimit(const PoreAccessibility& accessibility, const double3& centre, double limit, double allowance)
+{
+  const auto& graph = accessibility.network;
+  const auto& cell = graph.unitCell;
+  const double3 widths = cell.perpendicularWidths();
+  for (std::size_t i = 0; i < graph.nodes.size(); ++i)
+  {
+    if (!accessibility.nodeAccessible[i]) continue;
+    const auto& vertex = graph.nodes[i];
+    // The free ball at the vertex is the larger of the two accounts of it: the radius of the diagram, and the room
+    // measured there against the atoms (`nodeClearance`, a ball that provably holds none). A vertex gathered from
+    // several carries the least of their radii, by up to the distance they are gathered over below the room there is.
+    const double freeRadius = i < accessibility.nodeClearance.size()
+                                  ? std::max(vertex.radius, accessibility.nodeClearance[i])
+                                  : vertex.radius;
+    limit = std::min(limit, cell.shortestImage(centre - vertex.position, nullptr).length() - freeRadius - allowance);
+    if (vertex.maximalRadius > 0.0)
+      limit = std::min(limit, cell.shortestImage(centre - vertex.maximalPosition, nullptr).length() -
+                                  vertex.maximalRadius - allowance);
+  }
+  auto protectSegment = [&](const double3& a, const double3& b, double radius)
+  {
+    const double3 ab = b - a;
+    const double rr = double3::dot(ab, ab);
+    if (!(rr > 0.0)) return;
+    // A closer segment must have its midpoint within this distance of the centre.
+    const double reach = limit + radius + 0.5 * std::sqrt(rr);
+    const double3 mid = cell.inverseCell * (a + 0.5 * ab - centre);
+    const double3 wrapped = mid - double3::rint(mid);
+    const int nx = static_cast<int>(reach / widths.x + 0.5);
+    const int ny = static_cast<int>(reach / widths.y + 0.5);
+    const int nz = static_cast<int>(reach / widths.z + 0.5);
+    for (int i = -nx; i <= nx; ++i)
+      for (int j = -ny; j <= ny; ++j)
+        for (int k = -nz; k <= nz; ++k)
+        {
+          const double3 offset = cell.cell * (wrapped + double3(i, j, k));
+          const double t = std::clamp(double3::dot(offset, ab) / rr, -0.5, 0.5);
+          limit = std::min(limit, (offset - t * ab).length() - radius);
+        }
+  };
+  for (const auto& edge : graph.edges)
+  {
+    if (limit <= 0.0) break;
+    if (edge.from > edge.to || !accessibility.nodeAccessible[edge.from] || !accessibility.nodeAccessible[edge.to] ||
+        edge.radius <= 0.0)
+      continue;
+    const double3 a = graph.nodes[edge.from].position;
+    const double3 b = graph.nodes[edge.to].position + cell.cell * double3(edge.delta.x, edge.delta.y, edge.delta.z);
+    // Apollonius arcs can bend away from the straight chord at their narrowest point.
+    if (edge.hasBottleneckGeometry)
+    {
+      protectSegment(a, edge.bottleneckPosition, edge.radius + allowance);
+      protectSegment(edge.bottleneckPosition, b, edge.radius + allowance);
+    }
+    else
+      protectSegment(a, b, edge.radius + allowance);
+  }
+  return limit;
+}
+}  // namespace
+
 std::vector<BlockingSphere> untouchedRoomSpheres(const PoreAccessibility& probeAccessibility,
                                                  const PoreAccessibility& bare, double probeRadius)
 {
@@ -55,37 +161,12 @@ std::vector<BlockingSphere> untouchedRoomSpheres(const PoreAccessibility& probeA
 
   // The rooms of the bare void: the nodes the clearance does not rise from along any passage that meets there
   // (the passage it rises along is as wide at its narrowest as the node it leaves).
-  std::vector<char> risesFrom(network.nodes.size(), 0);
-  for (const VoronoiEdge& edge : network.edges)
-  {
-    if (edge.from == edge.to) continue;
-    for (std::size_t end : {edge.from, edge.to})
-    {
-      const double peak = network.nodes[end].maximalRadius;
-      if (edge.radius >= peak - 1.0e-9 * std::max(1.0, peak)) risesFrom[end] = 1;
-    }
-  }
-  std::vector<std::size_t> rooms;
-  for (std::size_t node = 0; node < network.nodes.size(); ++node)
-  {
-    if (network.nodes[node].maximalRadius > 0.0 && risesFrom[node] == 0) rooms.push_back(node);
-  }
+  const auto rooms = network.roomMaxima();
 
-  // Directions spread evenly over the sphere, and the shells they are tried on. How far the nearest position
-  // of the probe is from a room is looked for outwards from the room, a shell at a time, so what is found is
-  // that distance to within the spacing of the shells, and the spacing is then held off the radius.
-  constexpr std::size_t numberOfDirections = 128;
-  constexpr double shellSpacing = 0.05;
-  constexpr double furthest = 12.0;
-  std::vector<double3> directions(numberOfDirections);
-  const double goldenAngle = std::numbers::pi * (3.0 - std::sqrt(5.0));
-  for (std::size_t k = 0; k < numberOfDirections; ++k)
-  {
-    const double z = 1.0 - 2.0 * (static_cast<double>(k) + 0.5) / static_cast<double>(numberOfDirections);
-    const double rho = std::sqrt(std::max(0.0, 1.0 - z * z));
-    const double angle = goldenAngle * static_cast<double>(k);
-    directions[k] = double3(rho * std::cos(angle), rho * std::sin(angle), z);
-  }
+  std::vector<double3> centres;
+  centres.reserve(rooms.size());
+  for (auto index : rooms) centres.push_back(network.nodes[index].maximalPosition);
+  const auto distances = channelSurfaceDistances(probeAccessibility, centres);
 
   auto reachable = [&](const double3& point)
   {
@@ -93,30 +174,26 @@ std::vector<BlockingSphere> untouchedRoomSpheres(const PoreAccessibility& probeA
     return !classification.inside && !classification.resample && classification.accessible;
   };
 
+  // Bound the sphere independently of the surface classification. Protect the free balls at channel
+  // vertices and the tube swept along each channel edge, including periodic copies.
+  // The graph uses inflated atoms. Add the probe radius back to protect the entire probe.
+  auto channelLimit = [&](const double3& centre, double limit)
+  { return channelGraphLimit(probeAccessibility, centre, limit, probeRadius); };
+
   std::vector<double> blockingRadius(rooms.size(), 0.0);
   forEachIndex(rooms.size(), workersAvailable(),
                [&](std::size_t, std::size_t index)
                {
                  const VoronoiNode& node = network.nodes[rooms[index]];
                  const double3 centre = node.maximalPosition;
-                 const double touching = node.maximalRadius + probeRadius;
-
                  if (reachable(centre)) return;
-                 for (double shell = shellSpacing; shell <= furthest; shell += shellSpacing)
-                 {
-                   for (const double3& direction : directions)
-                   {
-                     if (!reachable(centre + direction * shell)) continue;
-                     // within reach of the room's own sphere: the probe touches it, and it is corrugation
-                     if (shell < touching) return;
-                     blockingRadius[index] = shell - shellSpacing - probeRadius;
-                     return;
-                   }
-                 }
-                 // No position of the probe within the furthest shell: the room is not reached at all, and was
-                 // left open, its whole void counted as accessible. Filled by its own free ball instead, which
-                 // holds no atom and reaches no position of the probe (none is nearer than the furthest shell).
-                 blockingRadius[index] = std::min(node.maximalRadius, furthest - shellSpacing - probeRadius);
+                 // If the probe reaches even part of the free ball, the room is wall corrugation.
+                 // With no surface to measure, only fill the free ball itself.
+                 const double clear = distances[index] < 0.5 * std::numeric_limits<double>::max()
+                                          ? distances[index] - probeRadius : node.maximalRadius;
+                 if (clear < node.maximalRadius) return;
+                 const double cap = channelLimit(centre, clear);
+                 if (cap >= node.maximalRadius) blockingRadius[index] = cap;
                });
 
   std::vector<BlockingSphere> spheres;
@@ -360,11 +437,28 @@ std::vector<BlockingSphere> computeBlockingSpheres(const PoreAccessibility& acce
       double admissible = accessiblePoints.empty() ? std::numeric_limits<double>::max()
                                                    : closestChannel - channelMargin - bareAllowance;
 
-      // Whatever the two above say, a sphere of the clearance at the centre is always safe: it holds no
-      // atom, so it lies in the free space, and being connected it cannot cross the neck that made this
-      // a pocket, so it is inside the pocket by construction. That floor is what keeps a pocket from
-      // being abandoned when the sampling puts an accessible point improbably close to its centre.
-      double radius = std::max(points[i].clearance + bareAllowance, std::min(wanted, admissible));
+      // The samples say where the channel is only as finely as they fall, and a channel can be too thin to hold any:
+      // a passage a few hundredths of an Ångström wide in the positions of the probe's centre, or any channel at all
+      // where few points are thrown. With no accessible sample there was no limit, and with none in that passage none
+      // from it, and the sphere went on to the far end of its pocket straight across the channel. The diagram has
+      // every channel however thin, as it has every pocket: the free balls at its accessible vertices and the
+      // passages between them are positions the probe reaches, with no margin to allow for, and no sphere is taken
+      // into them. (Looked for no further than the sphere is wanted, which is as far as it goes in any case.) A
+      // structure with no channel has no such vertex, and its pockets keep their one sphere over the whole of each.
+      admissible = std::min(admissible, channelGraphLimit(accessibility, center, wanted, bareAllowance));
+
+      // Whatever the two above say, a sphere of the clearance at the centre is always safe among the
+      // positions of the probe's centre: it holds no atom, so it lies in the free space, and being
+      // connected it cannot cross the neck that made this a pocket, so it is inside the pocket by
+      // construction. That floor is what keeps a pocket from being abandoned when the sampling puts an
+      // accessible point improbably close to its centre.
+      //
+      // Among the bare atoms the same argument gives the clearance less the allowance. No position the
+      // probe can take from a channel is nearer than the clearance, and the ball of the probe about it
+      // comes the allowance nearer. The floor used to be the clearance and the allowance together, which
+      // is the room among the bare atoms: but those are open where the wall is shut to the probe only, and
+      // through such a window the sphere reached into the channel, past the limit just worked out.
+      double radius = std::max(points[i].clearance - bareAllowance, std::min(wanted, admissible));
 
       // How far the sphere reaches among the positions of the probe's centre, which is what the points
       // are. Among the bare atoms a position stands for the whole ball of the probe's radius about it, the
@@ -389,10 +483,10 @@ std::vector<BlockingSphere> computeBlockingSpheres(const PoreAccessibility& acce
       // still a pocket and closing it is the whole point.
       //
       // It is the reach that is held to the resolution and not the radius. A sphere among the bare atoms
-      // is never thinner than the allowance, so its radius would pass every time, and a sphere at each
-      // point of the rim then follows, as near to the last as the samples are to each other: sites a
-      // diagram is then asked to tell apart. Held to its reach, a sphere written deals with every point
-      // within a sample's spacing of it, and no later centre is nearer than that.
+      // that deals with any position at all is thicker than the allowance, so its radius would pass every
+      // time, and a sphere at each point of the rim then follows, as near to the last as the samples are to
+      // each other: sites a diagram is then asked to tell apart. Held to its reach, a sphere written deals
+      // with every point within a sample's spacing of it, and no later centre is nearer than that.
       if (reach < resolution && !first)
       {
         covered[i] = 1;
@@ -436,20 +530,24 @@ void writeBlockingSpheres(const std::string& frameworkName, const std::string& d
   }
   else
   {
-    std::print(report, "# One sphere per pocket, at the centroid of the pocket, of the lesser of two radii:\n");
-    std::print(report, "#   `covering`, how far the pocket's own wall gets from that centre, which holds the\n");
-    std::print(report, "#     whole pocket and nothing outside its walls; and\n");
+    std::print(report, "# One sphere per pocket, at the centroid of the pocket. Two radii are measured for the\n");
+    std::print(report, "# centre of the probe:\n");
+    std::print(report, "#   `covering`, how far the pocket's own wall gets from that centre, which holds all\n");
+    std::print(report, "#     positions of the probe in the pocket; and\n");
     std::print(report, "#   `channel`, how near the boundary of the accessible void comes, past which a sphere\n");
     std::print(report, "#     would block part of a pore. `none` where the structure has no channel at all.\n");
-    std::print(report, "# Both are extrema over the same patches of the same surfaces, in closed form, so the\n");
-    std::print(report, "# radius is neither a sampling estimate nor a bound: it is attained.\n");
+    std::print(report, "# Both are extrema over the same patches of the same surfaces, in closed form.\n");
+    std::print(report, "# `radius` is the sphere written for a simulation. It blocks the whole cavity up to the\n");
+    std::print(report, "# atoms: the covering radius plus that of the probe, but no further than the channel\n");
+    std::print(report, "# radius less that of the probe, and never less than the lesser of the two measured radii.\n");
     std::print(report, "#     s_a         s_b         s_c      volume [Å³]  covering [Å]  channel [Å]  radius [Å]\n");
     for (const PocketGeometry& pocket : pockets)
     {
       std::print(report, "Sphere: {:11.7f} {:11.7f} {:11.7f} {:11.5f} {:9.4f} {:>12} {:9.4f}{}\n",
                  pocket.centreFractional.x, pocket.centreFractional.y, pocket.centreFractional.z, pocket.volume,
                  pocket.coveringRadius, pocket.hasChannel() ? std::format("{:9.4f}", pocket.channelRadius) : "none",
-                 pocket.blockingRadius(), pocket.coversPocket() ? "" : "  (capped short of the pocket)");
+                 cavityBlockingRadius(pocket, probeRadius),
+                 pocket.coversPocket() ? "" : "  (capped short of the pocket)");
     }
   }
   report.close();
@@ -503,11 +601,13 @@ void VoronoiBlockingSpheres::compute(const UnitCell& unitCell, const std::vector
     measured = true;
     pockets = split.pockets;
     spheres = exactBlockingSpheres(split);
+    cavities = cavityBlockingSpheres(split, probeRadius);
   }
   else
   {
     std::size_t samples = numberOfSamples.value_or(static_cast<std::size_t>(200.0 * volume));
     spheres = computeBlockingSpheres(accessibility, samples);
+    cavities = cavityBlockingSpheres(accessibility, samples, probeRadius, spheres);
   }
 }
 
@@ -516,5 +616,5 @@ void VoronoiBlockingSpheres::run(const PairInteractions& interactions, const Cry
 {
   compute(interactions, framework, probePseudoAtom, numberOfSamples);
 
-  writeBlockingSpheres(framework.name, "voronoi", probePseudoAtom, probeRadius, spheres, pockets, fallbackReason);
+  writeBlockingSpheres(framework.name, "voronoi", probePseudoAtom, probeRadius, cavities, pockets, fallbackReason);
 }

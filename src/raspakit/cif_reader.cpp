@@ -647,7 +647,9 @@ std::expected<void, CIFReader::ParseError> CIFReader::parseLoop([[maybe_unused]]
         // oxidation state next to a generic Zn, as in RASPA2 force fields); the element, _atom_site_type_symbol,
         // used to be tried first and took the generic type for the site. A label that is only a name (T1, O1 in
         // the IZA files) is not a pseudo-atom, and the element is used, as before. Digits are stripped last, so
-        // that an exact type never loses to a stripped label or element.
+        // that an exact type never loses to a stripped label or element. Of these two the type symbol comes first
+        // in each of its notations: it states the element, where a stripped label only suggests one (a site Si1 that
+        // holds Al3+ was read as Si, and one that holds Al as Al).
         std::string siteLabel;
         if (std::map<std::string, std::string>::iterator atomSiteIndex =
                 dictionary.find(std::string("_atom_site_label"));
@@ -657,7 +659,6 @@ std::expected<void, CIFReader::ParseError> CIFReader::parseLoop([[maybe_unused]]
         }
         std::optional<std::size_t> index1 = lookUpExact(siteLabel);
         if (!index1.has_value()) index1 = lookUpExact(chemicalElement);
-        if (!index1.has_value()) index1 = lookUpStripped(siteLabel);
         if (!index1.has_value()) index1 = lookUpStripped(chemicalElement);
         if (!index1.has_value() && !chemicalElement.empty())
         {
@@ -669,6 +670,7 @@ std::expected<void, CIFReader::ParseError> CIFReader::parseLoop([[maybe_unused]]
                          [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
           index1 = lookUpStripped(normalized);
         }
+        if (!index1.has_value()) index1 = lookUpStripped(siteLabel);
         if (!index1.has_value())
         {
           return std::unexpected(CIFReader::ParseError::invalidForceField);

@@ -1,4 +1,5 @@
 # RASPA3–MBX: six general-suite failures
+\page mbx_r153_report RASPA3–MBX: six general-suite failures
 
 23 October 2026. R153. This report addresses the author's request to explain the six failures, attempt repairs, and assess whether they must be fixed. The isolated candidate is based on published main `df7a90656e8e2a8ad276ca8310b161ec61f506af`; original evidence and sealed manuscript v42 are preserved.
 

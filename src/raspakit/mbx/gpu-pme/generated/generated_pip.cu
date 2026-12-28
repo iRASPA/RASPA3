@@ -160,7 +160,13 @@ struct Buffer
 {
   T* ptr{};
   size_t capacity{};
-  ~Buffer() { if (ptr) cudaFree(ptr); }
+  ~Buffer() { release(); }
+  void release()
+  {
+    if (ptr) cudaFree(ptr);
+    ptr = nullptr;
+    capacity = 0;
+  }
 
   bool reserve(size_t n)
   {
@@ -182,8 +188,25 @@ struct Buffer
 struct Workspace
 {
   const Model* loaded{};
+  int device{-1};
   Buffer<Instruction> code;
   Buffer<double> constants, xyz, scratch, results;
+
+  // The buffers are those of the device the workspace is bound to, which need not be the current one when the
+  // thread ends: freed on another device the calls fail and the memory stays. The owning device is made current.
+  ~Workspace()
+  {
+    int now = -1;
+    const bool switched =
+        device >= 0 && cudaGetDevice(&now) == cudaSuccess && now != device && cudaSetDevice(device) == cudaSuccess;
+    code.release();
+    constants.release();
+    xyz.release();
+    scratch.release();
+    results.release();
+    if (switched) cudaSetDevice(now);
+    cudaGetLastError();
+  }
 
   bool load(const Model& m)
   {
@@ -218,6 +241,7 @@ bool calculate(const Model& m, const double* x, size_t count, int nxyz, bool gra
   thread_local int boundDevice = device;
   if (device != boundDevice) return false;
   thread_local Workspace w;
+  w.device = boundDevice;
   if (!w.load(m) || !w.scratch.reserve(slots) || !w.xyz.upload(x, count * step) || !w.results.reserve(count * width))
     return fail();
   for (size_t start = 0; start < count; start += stride)

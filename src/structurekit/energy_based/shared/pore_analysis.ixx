@@ -52,6 +52,8 @@ export struct EnergyPoreDiameters
   int dimensionalityAtThreshold{0};
   std::size_t numberOfVoidVoxels{0};
   double seconds{0.0};
+
+  static EnergyPoreDiameters compute(uint3 gridSize, std::span<const float> distance);
 };
 
 export struct EnergyPoreAnalysis

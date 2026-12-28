@@ -73,6 +73,9 @@ EnergyOpenCLVoidFraction::EnergyOpenCLVoidFraction()
         throw std::runtime_error(std::format("OpenCL clGetKernelWorkGroupInfo failed at {} : {}\n", __FILE__, __LINE__));
       }
 
+      // Both kernels share the padded grid, so their least common multiple stays bounded.
+      energyGridWorkGroupSize = std::bit_floor(energyGridWorkGroupSize);
+
       const char* energyVoidFractionShaderSourceCode = EnergyOpenCLVoidFraction::energyVoidFractionKernelSource;
       energyVoidFractionProgram =
           clCreateProgramWithSource(OpenCL::clContext.value(), 1, &energyVoidFractionShaderSourceCode, nullptr, &err);
@@ -99,6 +102,15 @@ EnergyOpenCLVoidFraction::EnergyOpenCLVoidFraction()
       {
         throw std::runtime_error("clGetKernelWorkGroupInfo failed");
       }
+      cl_ulong localBytes{}, staticBytes{};
+      if (clGetDeviceInfo(OpenCL::clDeviceId.value(), CL_DEVICE_LOCAL_MEM_SIZE, sizeof(localBytes),
+                          &localBytes, nullptr) != CL_SUCCESS ||
+          clGetKernelWorkGroupInfo(energyVoidFractionKernel, OpenCL::clDeviceId.value(), CL_KERNEL_LOCAL_MEM_SIZE,
+                                   sizeof(staticBytes), &staticBytes, nullptr) != CL_SUCCESS ||
+          localBytes < staticBytes + sizeof(cl_float))
+        throw std::runtime_error("Insufficient OpenCL local memory for void fraction reduction");
+      energyVoidFractionWorkGroupSize = std::bit_floor(std::min<std::size_t>(
+          {energyVoidFractionWorkGroupSize, (localBytes - staticBytes) / sizeof(cl_float), 256uz}));
     }
     catch (...)
     {
@@ -129,7 +141,7 @@ EnergyOpenCLVoidFraction::~EnergyOpenCLVoidFraction()
 
 void EnergyOpenCLVoidFraction::run(const PairInteractions& interactions, const Crystal& framework,
                                    std::string probePseudoAtom, uint3 gridSize, double temperature,
-                                   std::span<const BlockingSphere> blockingSpheres, double blockedEnergyPerAngstrom,
+                                   std::span<const BlockingSphere> blockingSpheres, double,
                                    double ceiling)
 {
   if (!OpenCL::clContext.has_value() || !OpenCL::clDeviceId.has_value() || !OpenCL::clCommandQueue.has_value())
@@ -144,13 +156,6 @@ void EnergyOpenCLVoidFraction::run(const PairInteractions& interactions, const C
   if (temperature <= 0.0)
   {
     throw std::runtime_error("EnergyOpenCLVoidFraction: a Boltzmann average needs a temperature above zero\n");
-  }
-  // Nought for either is the usual figure, as on the well-surface and BET routes: a ramp of nought and a
-  // ceiling of nought make a pocket worth nothing at all, which is open void, and nobody who hands over
-  // spheres is asking for that.
-  if (blockedEnergyPerAngstrom == 0.0)
-  {
-    blockedEnergyPerAngstrom = blockedEnergyPerAngstromInKelvin * Units::KelvinToEnergy;
   }
   if (ceiling == 0.0) ceiling = probeEnergyCeilingInKelvin * Units::KelvinToEnergy;
 
@@ -373,7 +378,7 @@ void EnergyOpenCLVoidFraction::run(const PairInteractions& interactions, const C
   {
     OpenCL::readBuffer(outputMemory, sizeof(cl_float) * output.size(), output.data());
     applyBlockingSpheresToEnergy(std::span(output).first(temp), gridSize, framework.unitCell, blockingSpheres,
-                                 blockedEnergyPerAngstrom, ceiling);
+                                 0.0, std::numeric_limits<float>::max());
     OpenCL::writeBuffer(outputMemory, sizeof(cl_float) * output.size(), output.data());
   }
 
@@ -391,19 +396,18 @@ void EnergyOpenCLVoidFraction::run(const PairInteractions& interactions, const C
   cl_int clNumberOfPoints = cl_int(temp);
   cl_float clBeta = cl_float(1.0 / (Units::KB * temperature));
 
-  // Each weight is held below e^700, as on the CPU, and not below e^80: a float holds no more than e^88.7, so
-  // a field whose deepest point is beyond e^80 has its weights summed relative to that point, e^(-βU - shift),
-  // and the shift put back in double precision at the end. Where no point is that deep the shift is nought
-  // and the weights are what they always were.
+  // Shift even moderate wells so a large float workgroup cannot overflow the partial sum.
   constexpr double exponentCeiling = 700.0;
   if (blockingSpheres.empty()) OpenCL::readBuffer(outputMemory, sizeof(cl_float) * output.size(), output.data());
-  double largestExponent = 0.0;
+  // Exponents below this floor already underflow the final double precision average.
+  double largestExponent = -745.0;
   for (std::size_t i = 0; i < temp; ++i)
   {
+    if (output[i] == std::numeric_limits<float>::max()) continue;
     const double exponent = -static_cast<double>(clBeta) * static_cast<double>(output[i]);
     if (isFiniteValue(exponent)) largestExponent = std::max(largestExponent, exponent);
   }
-  const double logShift = largestExponent > 80.0 ? std::min(largestExponent, exponentCeiling) : 0.0;
+  const double logShift = std::min(largestExponent, exponentCeiling);
   cl_float clExponentCeiling = cl_float(exponentCeiling);
   cl_float clLogShift = cl_float(logShift);
 
@@ -496,6 +500,7 @@ __kernel void ComputeEnergyGrid(__global float4 *position,
 
   int iatom;
   float value = 0.0f;
+  int overlap = 0;
   float4 s,t,dr,pos;
 
   float4 gridpos = gridposition[igrid];
@@ -527,11 +532,9 @@ __kernel void ComputeEnergyGrid(__global float4 *position,
         float rri3 = temp * temp * temp;
         // Each term is held down before it is added, so that none overflows to something a later addition
         // would turn into a value that is not a number.
-        // A pair at the ceiling is an overlap, and the voxel is then at the ceiling whatever the atoms around it
-        // add: the term is entered twice over, so that no attraction brings the sum back under the ceiling it
-        // is held to at the end (once was within the rounding of a float of it, and came out below).
         float pairEnergy = epsilon[iatom]*(rri3*(rri3-1.0f)) - shift[iatom];
-        value += (pairEnergy >= ceiling) ? 2.0f * ceiling : pairEnergy;
+        if (pairEnergy >= ceiling) overlap = 1;
+        else value += pairEnergy;
       }
     }
   }
@@ -540,6 +543,12 @@ __kernel void ComputeEnergyGrid(__global float4 *position,
   // that is held at the ceiling, once, when the last of them is in. Holding each batch down by itself made
   // the field depend on which atoms happened to share a batch: two overlaps in two batches came to twice
   // the ceiling, and in one batch to once.
+  // Carry the overlap flag across batches in a reserved output value.
+  if (overlap || output[igrid] == FLT_MAX)
+  {
+    output[igrid] = lastBatch ? ceiling : FLT_MAX;
+    return;
+  }
   float total = output[ igrid ] + value;
   output[ igrid ] = (lastBatch != 0) ? min(total, ceiling) : total;
 }
@@ -566,7 +575,7 @@ __kernel void ComputeVoidFraction (__global const float *input,
    // voxel in an unshielded Coulomb well (a charged framework atom without dispersion) turned the whole void
    // fraction into infinity. Relative to the deepest point no weight is above one, and a group's sum of them
    // stays within the float range; the host puts the shift back.
-   localSums[local_id] = global_id < (size_t)numberOfPoints
+   localSums[local_id] = global_id < (size_t)numberOfPoints && input[global_id] != FLT_MAX
                              ? exp(fmin(-beta * input[global_id], exponentCeiling) - logShift) : 0.0f;
 
    // Fold the upper part of what is left onto the lower, until one sum is left. A group may be of any size,

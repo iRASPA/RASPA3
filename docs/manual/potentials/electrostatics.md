@@ -254,9 +254,12 @@ all pairs of a rigid molecule; see
 The other pairs of a flexible molecule interact like any pair: a real-space
 term (scaled for a 1-4 pair) plus their share of the reciprocal sum.
 
-**Polarization.** The electric field at the atoms, needed for the
-[induced dipoles](\ref potential_polarization), is obtained from the same
-real-space and reciprocal sums.
+**Classical polarization.** The same Ewald sums give the permanent field
+that induces [guest dipoles](\ref potential_polarization). The framework
+contributes both real and reciprocal terms. Direct polarization uses the
+guest sources selected by `OmitInterPolarization` and
+`UseEwaldGuestPolarization`. Mutual polarization uses the full guest
+field and solves for the coupled induced dipoles at each configuration.
 
 **Second derivatives.** All four terms have analytic second derivatives,
 which the minimization and the normal-mode analysis use.
@@ -600,7 +603,11 @@ of a molecule are cancelled by the reciprocal sum when the molecule is alone
 in a large box. Without a reciprocal sum they remain: a molecule has this
 energy even in an empty box. It is part of the ideal-gas reference of the
 insertion and deletion moves, so that a fugacity imposes the same density
-with these methods as with the Ewald sum.
+with these methods as with the Ewald sum. The excess chemical potential from
+a \f$\lambda\f$ path (CFCMC, thermodynamic integration) leaves it out for
+the same reason. For a flexible molecule it is the free energy of switching
+on the charges of the isolated molecule, computed before the run from the
+same growths of the isolated molecule as its Rosenbluth weight.
 
 **Fractional molecules** have their charges scaled. Forces and the pressure
 are available for all methods.

@@ -28,11 +28,11 @@ GridPoreDiameters GridPoreDiameters::compute(const ClearanceGrid &grid)
   // A sphere is twice its radius across, and the sweep dealt in radii.
   diameters.includedSphereDiameter = 2.0 * std::max(0.0, grid.maximumClearance());
   diameters.numberOfVoidVoxels = swept.numberOfVoxels;
-  diameters.percolates = swept.percolates;
-  diameters.dimensionalityAtThreshold = swept.dimensionalityAtThreshold;
+  diameters.percolates = swept.percolates && swept.percolationOpenness > 0.0;
+  diameters.dimensionalityAtThreshold = diameters.percolates ? swept.dimensionalityAtThreshold : 0;
   diameters.seconds = swept.seconds;
 
-  if (swept.percolates)
+  if (diameters.percolates)
   {
     diameters.freeSphereDiameter = 2.0 * swept.percolationOpenness;
     diameters.includedAlongFreePathDiameter = 2.0 * swept.highestOpennessOnPath;
@@ -44,7 +44,7 @@ GridPoreDiameters GridPoreDiameters::compute(const ClearanceGrid &grid)
   {
     double openness = swept.opennessByDimension[dimension];
     diameters.freeSphereDiameterByDimension[dimension] =
-        (openness == std::numeric_limits<double>::lowest()) ? 0.0 : 2.0 * openness;
+        2.0 * std::max(0.0, openness);
   }
 
   return diameters;
@@ -75,6 +75,9 @@ void GridPoreAnalysis::run(const PairInteractions &interactions, const Crystal &
                                          probePseudoAtom));
   }
   this->probeRadius = 0.5 * interactions[probeType.value()].sizeParameter;
+
+  // (the report divides the cell among the points of the grid)
+  grid.requirePoints("GridPoreAnalysis");
 
   this->diameters = GridPoreDiameters::compute(grid);
   this->channels = GridComponents::compute(grid.gridSize, grid.clearance, this->probeRadius);
@@ -143,9 +146,11 @@ void GridPoreAnalysis::run(const PairInteractions &interactions, const Crystal &
   for (std::size_t i = 0; i < this->channels.pores.size(); ++i)
   {
     const GridPore &pore = this->channels.pores[i];
-    std::print(channelFile, "  pore {}: {} dimensionality={} points={} widest ball diameter={:.5f} [Å]\n", i,
+    // (a cell without atoms has room without limit, held as the largest float: a mark, written as the word and
+    // not as 6.8e38 Angstrom)
+    std::print(channelFile, "  pore {}: {} dimensionality={} points={} widest ball diameter={} [Å]\n", i,
                pore.isChannel ? "channel" : "pocket", pore.dimensionality, pore.numberOfVoxels,
-               2.0 * pore.largestOpenness);
+               poreDiameterText(2.0 * pore.largestOpenness));
   }
   channelFile.close();
 }

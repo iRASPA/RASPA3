@@ -1240,7 +1240,7 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
       continue;
     }
     forceField["SelfInteractions"].push_back({{"name", definition.name},
-                                              {"type", "lennard-jones"},
+                                              {"type", pairStyleOf(it->second) == "lj/smooth/linear" ? "lennard-jones-shifted-force" : "lennard-jones"},
                                               {"parameters", {(*lj)[0] * unitFactor, (*lj)[1]}}});
   }
   for (std::size_t type : missingSelf)
@@ -1261,7 +1261,7 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
         {
           if (b.type != ij.second) continue;
           forceField["BinaryInteractions"].push_back({{"names", {a.name, b.name}},
-                                                      {"type", "lennard-jones"},
+                                                      {"type", pairStyleOf(line) == "lj/smooth/linear" ? "lennard-jones-shifted-force" : "lennard-jones"},
                                                       {"parameters", {(*lj)[0] * unitFactor, (*lj)[1]}}});
         }
       }

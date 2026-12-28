@@ -57,7 +57,12 @@ distribution at their temperatures. The driver therefore requires the
 `"NVT"` ensemble. A micro-canonical replica has no temperature in that sense,
 and the barostat and particle-exchange ensembles would let the volume or the
 number of molecules differ between replicas, which the swap does not account
-for.
+for. For the same reason the Monte Carlo moves of the initialization stages
+may not change the number of molecules or the box: swap, pair-swap,
+group-swap, Gibbs, identity-change, reaction and volume moves are refused,
+because they would end the initialization with a different loading or volume
+at every temperature. Create the molecules with `"CreateNumberOfMolecules"`
+or start from a restart file.
 
 ## Stages and the swap interval
 

@@ -346,6 +346,16 @@ export struct DynamicallyCorrectedTST
   /// step at every window replaced by the committor, so that it equals the expected final cage count of a
   /// molecule found at q.
   [[nodiscard]] double smoothCageCoordinate(double q) const;
+  /// Change over one integration step of the smoothed column displacement of another molecule, the counterpart of
+  /// Q_local in the hybrid estimator. 'indexBefore' and 'indexNow' are the column indices (A' = -2, A = -1, B = 0,
+  /// B' = +1) of the cage the molecule is committed to before and after the step, empty outside the column;
+  /// 'smoothBefore' and 'smoothNow' are its smooth cage coordinates (clamped to the column) where the index is set;
+  /// 'indexAfterAxialHop' is the column index that a hop through a window of the column took it to in this step.
+  /// A molecule that enters starts from the center of its cage (index + 1/2) and one that leaves is taken back to
+  /// the center of the cage it left, so that a completed sequence of hops adds up to Q_local.
+  [[nodiscard]] static double smoothColumnDisplacement(std::optional<int> indexBefore, double smoothBefore,
+                                                       std::optional<int> indexNow, double smoothNow,
+                                                       std::optional<int> indexAfterAxialHop);
   /// Builds 'committorTable' from the free-energy profile (q grid and beta F) of the free-energy driver's JSON,
   /// 'barrierOffset' being the q of the barrier on that grid (lambda/2 for a conditioned profile over cage A).
   void buildCommittorTable(const std::vector<double>& q, const std::vector<double>& betaF, double barrierOffset);

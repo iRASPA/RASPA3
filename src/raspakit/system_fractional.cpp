@@ -690,11 +690,11 @@ void System::initializeFixedLambdaFractionalMolecules()
     }
 
     // The slot was created switched off ('createInitialMolecules' grows every fractional molecule at scaling
-    // zero, where the pocket radius is zero and it feels nothing), or pinned before at a smaller lambda: at the
+    // zero, where it feels nothing, the pockets included), or pinned before at a smaller lambda: at the
     // pinned lambda the molecule may lie inside a blocked pocket, or overlap with the framework or another
     // molecule (above lambda = 0.5 the soft core is gone and the overlap is the full repulsion). Grow it anew at
-    // that scaling; the grow filters every trial position against the pockets with the radius of the scaling it
-    // is grown with and refuses overlaps, so the result needs no further check.
+    // that scaling; the grow filters every trial position against the pockets and refuses overlaps, so the result
+    // needs no further check.
     const Component& component = components[componentId];
     if (!insideBlockedPockets(component, molecule) &&
         CBMC::computeExternalNonOverlappingEnergy(makeGrowContext(CBMC::CutOffMode::Full), component, molecule)
@@ -756,41 +756,8 @@ void System::initializeFixedLambdaFractionalMolecules()
     histogram.setCurrentBin(component.fixedLambdaBin.value());
     const double lambda = histogram.lambdaValue();
 
-    switch (component.fixedLambdaCoordinate)
-    {
-      case Component::FixedLambdaCoordinate::GC:
-      {
-        rescale(componentId, indexOfGCFractionalMoleculesPerComponent_CFCMC(componentId), lambda,
-                histogram.dUdlambdaGroupId);
-        break;
-      }
-      case Component::FixedLambdaCoordinate::PairSwap:
-      {
-        // both fractional molecules of the ion-pair are coupled to the driving component's histogram
-        const std::size_t partner = component.pairComponentId.value();
-        rescale(componentId, indexOfPairSwapFractionalMoleculesPerComponent_CFCMC(componentId), lambda,
-                histogram.dUdlambdaGroupId);
-        rescale(partner, indexOfPairSwapFractionalMoleculesPerComponent_CFCMC(partner), lambda,
-                histogram.dUdlambdaGroupId);
-        break;
-      }
-      case Component::FixedLambdaCoordinate::GroupSwap:
-      {
-        // all fractional molecules of the group (the central component and every satellite
-        // occurrence) are coupled to the central component's histogram: those sub-slots of every member
-        // that belong to this group, and no other group's
-        for (std::size_t member = 0; member < components.size(); ++member)
-        {
-          const auto [first, count] = groupSwapFractionalSubSlotRange(member, componentId, Move::Types::GroupSwapCFCMC);
-          const std::size_t begin = indexOfGroupSwapFractionalMoleculesPerComponent_CFCMC(member) + first;
-          for (std::size_t k = 0; k < count; ++k)
-          {
-            rescale(member, begin + k, lambda, histogram.dUdlambdaGroupId);
-          }
-        }
-        break;
-      }
-    }
+    forEachFixedLambdaMolecule(componentId, [&](std::size_t member, std::size_t slot)
+                               { rescale(member, slot, lambda, histogram.dUdlambdaGroupId); });
   }
   // the pinned scalings and group ids of the slots: the copies of their atoms in the cell list held the switched-off
   // ones they were created with, and the effective pseudo-atom counts of the tail corrections (and the net charge
@@ -883,9 +850,8 @@ double System::currentDUdlambda(double lambda, std::size_t groupId) const noexce
   double value = runningEnergies.dudlambda(lambda, groupId);
   if (forceField.computePolarization && groupId != 0)
   {
-    value += Scaling::scalingCoulombDerivative(lambda) *
-             Interactions::computePolarizationDUdlambda(forceField, simulationBox, spanOfMoleculeAtoms(),
-                                                        spanOfMoleculeElectricField(), groupId);
+    const double derivative = Scaling::scalingCoulombDerivative(lambda);
+    if (derivative != 0.0) value += derivative * Interactions::computePolarizationDUdlambda(*this, groupId);
   }
   return value;
 }
@@ -1265,24 +1231,17 @@ void System::assignDUdlambdaGroups()
 // histogram; the Gibbs-conventional slot follows lambdaGibbs.
 std::uint8_t System::fractionalSlotDUdlambdaGroupId(std::size_t componentId, std::size_t slotIndex) const noexcept
 {
-  std::size_t driver = componentId;
-  if (components[componentId].pairComponentId.has_value() &&
-      components[componentId].pairComponentId.value() < components.size())
-  {
-    driver = std::min(componentId, components[componentId].pairComponentId.value());
-  }
-
   const std::size_t pairSwapBegin = indexOfPairSwapFractionalMoleculesPerComponent_CFCMC(componentId);
   const std::size_t pairSwapEnd = pairSwapBegin + numberOfPairSwapFractionalMoleculesPerComponent_CFCMC[componentId];
   const std::size_t pairSwapCBEnd = pairSwapEnd + numberOfPairSwapCBFractionalMoleculesPerComponent_CFCMC[componentId];
 
-  if (slotIndex >= pairSwapBegin && slotIndex < pairSwapEnd)
+  if (slotIndex >= pairSwapBegin && slotIndex < pairSwapCBEnd)
   {
-    return components[driver].lambdaPairSwap.dUdlambdaGroupId;
-  }
-  if (slotIndex >= pairSwapEnd && slotIndex < pairSwapCBEnd)
-  {
-    return components[driver].lambdaPairSwapCB.dUdlambdaGroupId;
+    const auto move = slotIndex < pairSwapEnd ? Move::Types::PairSwapCFCMC : Move::Types::PairSwapCBCFCMC;
+    for (std::size_t i = 0; i < components.size(); ++i)
+      if (componentDrivesPairSwapLambda(i, move) && (i == componentId || components[i].pairComponentId == componentId))
+        return (slotIndex < pairSwapEnd ? components[i].lambdaPairSwap : components[i].lambdaPairSwapCB).dUdlambdaGroupId;
+    return 0;
   }
 
   const std::size_t groupSwapBegin = indexOfGroupSwapFractionalMoleculesPerComponent_CFCMC(componentId);
@@ -1591,8 +1550,30 @@ void System::reactionLambdaSampleProductionHistograms(std::size_t blockIndex) no
     PropertyLambdaProbabilityHistogram& histogram = activeReactionLambdaHistogram(reaction);
     syncReactionLambdaBin(reaction);
     const double dudlambda = reactionDUdlambda(reaction);
-    histogram.sampleHistogram(blockIndex, totalDensity, dudlambda, hasFractionals, decoupledWeight(&histogram),
-                              decoupledWeight(nullptr));
+    auto reference = [&](const auto& counts)
+    {
+      double energy = 0.0;
+      for (std::size_t i = 0; i < counts.size(); ++i)
+        if (counts[i]) energy += static_cast<double>(counts[i]) * isolatedChargeFreeEnergy(i);
+      return energy;
+    };
+    const double reactants = reference(reaction.reactantStoichiometry);
+    const double products = reference(reaction.productStoichiometry);
+    reaction.lambda.isolatedMoleculeEnergy = reaction.isParallelRxCFC() ? products - reactants : reactants;
+    if (reaction.isSerialRxCFC()) reaction.lambdaProductSide.isolatedMoleculeEnergy = products;
+    // (without the factor V of the slots of the other lambdas, as for the histograms of the components: the
+    // fractional molecules of a serial reaction are those of one side, of a parallel reaction those of both)
+    const auto moleculesOf = [](const std::vector<std::size_t>& stoichiometry)
+    { return std::accumulate(stoichiometry.begin(), stoichiometry.end(), 0uz); };
+    const bool parallel = reaction.isParallelRxCFC();
+    const std::size_t ownSlots =
+        (parallel || reaction.fractionalSideIsReactants ? moleculesOf(reaction.reactantStoichiometry) : 0uz) +
+        (parallel || !reaction.fractionalSideIsReactants ? moleculesOf(reaction.productStoichiometry) : 0uz);
+    const double volumeWeight = fractionalSlotVolumeWeight(ownSlots);
+    histogram.sampleHistogram(blockIndex, totalDensity, dudlambda, hasFractionals,
+                              decoupledWeight(&histogram) * volumeWeight, decoupledWeight(nullptr) * volumeWeight,
+                              decoupledMoleculesOutsidePockets(
+                                  {reaction.lambda.dUdlambdaGroupId, reaction.lambdaProductSide.dUdlambdaGroupId}));
   }
 }
 

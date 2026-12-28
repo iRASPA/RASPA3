@@ -57,6 +57,17 @@ static std::vector<double> definedTotals(const std::vector<std::optional<double>
   return defined;
 }
 
+// an enthalpy with its error, a line for each energy unit
+static void writeEnthalpy(std::ostream& stream, double mean, double confidence)
+{
+  std::string_view label = "Enthalpy of adsorption:";
+  for (const auto& [factor, unit] : Units::reportedEnergyUnits())
+  {
+    std::print(stream, "    {:23} {: .6e} +/- {: .6e} [{}]\n", label, factor * mean, factor * confidence, unit);
+    label = "";
+  }
+}
+
 std::string PropertyEnthalpy::writeAveragesStatistics(std::vector<std::size_t> &swappableComponents,
                                                       std::vector<Component> &components) const
 {
@@ -96,12 +107,7 @@ std::string PropertyEnthalpy::writeAveragesStatistics(std::vector<std::size_t> &
       }
       else
       {
-        std::print(stream, "    Enthalpy of adsorption: {: .6e} +/- {: .6e} [K]\n",
-                   Units::EnergyToKelvin * (enthalpy.first.values[k] - idealGasTerm),
-                   Units::EnergyToKelvin * enthalpy.second.values[k]);
-        std::print(stream, "                            {: .6e} +/- {: .6e} [kJ/mol]\n",
-                   Units::EnergyToKJPerMol * (enthalpy.first.values[k] - idealGasTerm),
-                   Units::EnergyToKJPerMol * enthalpy.second.values[k]);
+        writeEnthalpy(stream, enthalpy.first.values[k] - idealGasTerm, enthalpy.second.values[k]);
       }
       if (lacksIdealGasEnergy(components[index]))
       {
@@ -133,10 +139,7 @@ std::string PropertyEnthalpy::writeAveragesStatistics(std::vector<std::size_t> &
       }
       else
       {
-        std::print(stream, "    Enthalpy of adsorption: {: .6e} +/- {: .6e} [K]\n",
-                   Units::EnergyToKelvin * totalEnthalpy.first, Units::EnergyToKelvin * totalEnthalpy.second);
-        std::print(stream, "                            {: .6e} +/- {: .6e} [kJ/mol]\n",
-                   Units::EnergyToKJPerMol * totalEnthalpy.first, Units::EnergyToKJPerMol * totalEnthalpy.second);
+        writeEnthalpy(stream, totalEnthalpy.first, totalEnthalpy.second);
       }
       for (std::size_t k = 0; k < swappableComponents.size(); k++)
       {
@@ -182,12 +185,12 @@ nlohmann::json PropertyEnthalpy::jsonAveragesStatistics(std::vector<std::size_t>
       status[components[index].name]["block"] = blockEnthalpy;
       if (enthalpy.first.defined)
       {
-        status[components[index].name]["mean"]["[K]"] =
-            Units::EnergyToKelvin * (enthalpy.first.values[k] - idealGasTerm);
-        status[components[index].name]["confidence"]["[K]"] = Units::EnergyToKelvin * enthalpy.second.values[k];
-        status[components[index].name]["mean"]["[kJ/mol]"] =
-            Units::EnergyToKJPerMol * (enthalpy.first.values[k] - idealGasTerm);
-        status[components[index].name]["confidence"]["[kJ/mol]"] = Units::EnergyToKJPerMol * enthalpy.second.values[k];
+        for (const auto& [factor, unit] : Units::reportedEnergyUnits())
+        {
+          const std::string key = std::format("[{}]", unit);
+          status[components[index].name]["mean"][key] = factor * (enthalpy.first.values[k] - idealGasTerm);
+          status[components[index].name]["confidence"][key] = factor * enthalpy.second.values[k];
+        }
       }
       else
       {
@@ -228,10 +231,12 @@ nlohmann::json PropertyEnthalpy::jsonAveragesStatistics(std::vector<std::size_t>
       }
       else
       {
-        status["total"]["mean"]["[K]"] = Units::EnergyToKelvin * totalEnthalpy.first;
-        status["total"]["confidence"]["[K]"] = Units::EnergyToKelvin * totalEnthalpy.second;
-        status["total"]["mean"]["[kJ/mol]"] = Units::EnergyToKJPerMol * totalEnthalpy.first;
-        status["total"]["confidence"]["[kJ/mol]"] = Units::EnergyToKJPerMol * totalEnthalpy.second;
+        for (const auto& [factor, unit] : Units::reportedEnergyUnits())
+        {
+          const std::string key = std::format("[{}]", unit);
+          status["total"]["mean"][key] = factor * totalEnthalpy.first;
+          status["total"]["confidence"][key] = factor * totalEnthalpy.second;
+        }
       }
     }
   }

@@ -8,6 +8,7 @@ import archive;
 import json;
 import system;
 import component;
+import forcefield;
 
 export import energy_shared_bet_surface_area;
 
@@ -37,7 +38,8 @@ export Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, BETPr
 export BETProbeProperties requireBETProbeProperties(const Component& component);
 export bool supportsNitrogenTPlot(const Component& component, double temperature);
 
-/// Physical coupling grid shared by fractional BET scouts and ParallelTMMC walkers.
+/// Physical coupling grid shared by fractional BET scouts, WHAM and ParallelTMMC.
+export bool vdwOnlyProbe(const ForceField& forceField, const Component& probe);
 export bool vdwOnlyProbe(const System& system);
 export double lambdaForVDW(double coupling);
 export void initializeVDWProbeGrid(System& system);
@@ -56,6 +58,13 @@ export BETSurfaceArea fitNitrogenBET(std::span<const SimulatedIsothermPoint> poi
 export BETSurfaceArea fitNitrogenBETFixedWindow(std::span<const SimulatedIsothermPoint> points, double mass,
                                                 double cellVolume, double windowLow, double windowHigh,
                                                 const BETProbeProperties& probe);
+
+/// Jackknife error of the mean capacity over all valid windows of \p bet. The windows are searched again in every
+/// leave-one-out isotherm, so that the error contains windows that become valid or invalid. Nothing if there are fewer
+/// than three of these isotherms, or if one has no valid window: leaving that one out would understate the error.
+export std::optional<double> validWindowsMeanError(
+    const BETSurfaceArea& bet, std::span<const std::vector<SimulatedIsothermPoint>> leaveOneOutIsotherms, double mass,
+    double cellVolume, const BETProbeProperties& probe, std::size_t numberOfBlocks);
 
 /// Record the pooled fit and the nearest-rank 90th percentile of relative loading errors.
 export void recordBETWindow(nlohmann::json& check, const BETSurfaceArea& bet, std::span<double> loadingErrors);

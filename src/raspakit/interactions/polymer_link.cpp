@@ -221,7 +221,7 @@ RunningEnergy evaluate(const ForceField &forceField, const SimulationBox &simula
   // --- the bonded terms across the polymer bonds ------------------------------------------------------------------
   for (const PolymerLinkTable::LinkBondTerm &term : table.linkBonds)
   {
-    const double lambda = lambdaOfBond(term.bondId);
+    const double lambda = table.rampFactor(term.startStep) - (term.endStep ? table.rampFactor(*term.endStep) : 0.0);
     if (lambda == 0.0) continue;
     const std::array<double3, 4> p = chain(term.atoms);
     if constexpr (Order == 0)
@@ -239,7 +239,7 @@ RunningEnergy evaluate(const ForceField &forceField, const SimulationBox &simula
   }
   for (const PolymerLinkTable::LinkBendTerm &term : table.linkBends)
   {
-    const double lambda = lambdaOfBond(term.bondId);
+    const double lambda = table.rampFactor(term.startStep) - (term.endStep ? table.rampFactor(*term.endStep) : 0.0);
     if (lambda == 0.0) continue;
     const std::array<double3, 4> p = chain(term.atoms);
     if constexpr (Order == 0)
@@ -256,7 +256,7 @@ RunningEnergy evaluate(const ForceField &forceField, const SimulationBox &simula
   }
   for (const PolymerLinkTable::LinkTorsionTerm &term : table.linkTorsions)
   {
-    const double lambda = lambdaOfBond(term.bondId);
+    const double lambda = table.rampFactor(term.startStep) - (term.endStep ? table.rampFactor(*term.endStep) : 0.0);
     if (lambda == 0.0) continue;
     const std::array<double3, 4> p = chain(term.atoms);
     if constexpr (Order == 0)
@@ -325,7 +325,11 @@ RunningEnergy evaluate(const ForceField &forceField, const SimulationBox &simula
     // that a bond closing a molecule through the boundary asks for is that of the near image. Taken at the stored
     // separation it removed the Fourier term of the far image and left that of the bonded one.
     const double3 drWanted = imaged;
-    const double3 drCounted = pair.counted == PairState::Excluded ? excluded : imaged;
+    // The stored separation is that of the exclusion the molecule itself counts. An exclusion that an earlier
+    // correction of the pair asked for was added at the minimum image: a pair that went from full to excluded
+    // (a bond closing a 1-3 path) and back (the bond broken again) had the first added at the minimum image and
+    // taken away at the stored separation, which left the difference of the two for good where they differ.
+    const double3 drCounted = pair.countedFromMoleculeExclusions ? excluded : imaged;
     // A full pair within one molecule is not a pair of the inter-molecular sum: the intramolecular potentials of
     // the component hold it at a scaling of one, also under 'omitInterInteractions', where the inter-molecular
     // value is nothing. Taken as nothing there, a ring closure kept its non-bonded pair and a broken bond did not
@@ -518,7 +522,7 @@ void Interactions::computePolymerLinkElectrostaticPotential(const ForceField &fo
     const bool sameMolecule = layout.ref(pair.atoms[0]).sameMolecule(layout.ref(pair.atoms[1]));
     const double3 excluded = sameMolecule ? a.position - b.position : imaged;
     const double rWanted = imaged.length();
-    const double rCounted = (pair.counted == PairState::Excluded ? excluded : imaged).length();
+    const double rCounted = (pair.countedFromMoleculeExclusions ? excluded : imaged).length();
     // (a full pair within one molecule is the intramolecular pair at a scaling of one, as for the energy)
     const bool intraFull = forceField.omitInterInteractions && sameMolecule;
     const PairScalingInfo unscaled{1.0, 1.0, false};

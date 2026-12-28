@@ -276,75 +276,97 @@ TEST(MC_FRACTIONAL_REINSERTION, no_energy_drift_with_the_cfcmc_swaps)
   }
 }
 
-// The markers after the shorter version 1 and 2 arrays must survive a read by the current driver.
+// RASPA 3.1.0 used shorter arrays. Verify the stream remains aligned after each one.
 TEST(MC_FRACTIONAL_REINSERTION, reads_the_per_move_arrays_of_older_restart_files)
 {
-  for (const auto version : {1uz, 2uz})
+  constexpr std::uint64_t version = 1;
+  constexpr auto oldCount = Move::countBeforeFractionalReinsertion;
+  constexpr std::uint64_t marker = 0x1234567890abcdefULL;
+  ASSERT_LT(oldCount, std::to_underlying(Move::Types::Count));
+
+  MCMoveStatistics statistics;
+  for (int i = 0; i < 3; ++i) statistics.addTrial(Move::Types::ReinsertionCBMC);
+  for (int i = 0; i < 2; ++i) statistics.addTrial(Move::Types::GibbsSwapMultiTrialCBMC);
+  std::vector<double> oldProbabilities(oldCount, 0.0);
+  oldProbabilities[std::to_underlying(Move::Types::GibbsSwapMultiTrialCBMC)] = 0.75;
+
+  TemporaryFile file("old_moves.bin", "");
   {
-    const auto oldCount =
-        version == 1 ? Move::countBeforeFractionalReinsertion : Move::countBeforeFractionalIdentityExchange;
-    constexpr std::uint64_t marker = 0x1234567890abcdefULL;
-    ASSERT_LT(oldCount, std::to_underlying(Move::Types::Count));
+    std::ofstream stream(file.path(), std::ios::binary);
+    Archive<std::ofstream> archive(stream);
+    archive << version << oldProbabilities << marker;
 
-    MCMoveStatistics statistics;
-    for (int i = 0; i < 3; ++i) statistics.addTrial(Move::Types::ReinsertionCBMC);
-    for (int i = 0; i < 2; ++i) statistics.addTrial(Move::Types::GibbsSwapMultiTrialCBMC);
-    std::vector<double> oldProbabilities(oldCount, 0.0);
-    oldProbabilities[std::to_underlying(Move::Types::GibbsSwapMultiTrialCBMC)] = 0.75;
-
-    TemporaryFile file("old_moves.bin", "");
+    archive << version;
+    for (const auto& stat : statistics.stats | std::views::take(oldCount)) archive << stat;
+    for (const SubMoveStatistics& sub : statistics.subMoves | std::views::take(oldCount))
     {
-      std::ofstream stream(file.path(), std::ios::binary);
-      Archive<std::ofstream> archive(stream);
-      archive << std::uint64_t{version} << oldProbabilities << marker;
-
-      archive << std::uint64_t{version};
-      for (const auto& stat : statistics.stats | std::views::take(oldCount)) archive << stat;
-      for (const SubMoveStatistics& sub : statistics.subMoves | std::views::take(oldCount))
-      {
-        archive << sub.trials << sub.constructed << sub.accepted;
-      }
-      archive << marker;
-
-      MCMoveCpuTime times;
-      times[Move::Types::GibbsSwapMultiTrialCBMC][Move::Timing::Total] = std::chrono::duration<double>(2.5);
-      // (RASPA 3.1.0: without the column of MBX, which is the last one)
-      archive << std::uint64_t{version};
-      for (const auto& row : times.timingMap | std::views::take(oldCount))
-      {
-        std::array<std::chrono::duration<double>, std::to_underlying(Move::Timing::MBX)> oldRow{};
-        std::ranges::copy(row | std::views::take(oldRow.size()), oldRow.begin());
-        if (version == 1)
-          archive << oldRow;
-        else
-          archive << row;
-      }
-      for (int i = 0; i < 7; ++i) archive << std::chrono::duration<double>(1.0 + i);
-      archive << marker;
+      archive << sub.trials << sub.constructed << sub.accepted;
     }
+    archive << marker;
 
-    std::ifstream stream(file.path(), std::ios::binary);
-    Archive<std::ifstream> archive(stream);
-    std::uint64_t read{};
-
-    MCMoveProbabilities probabilities;
-    archive >> probabilities >> read;
-    EXPECT_EQ(read, marker);
-    EXPECT_EQ(probabilities.getProbability(Move::Types::GibbsSwapMultiTrialCBMC), 0.75);
-    EXPECT_EQ(probabilities.probabilities.size(), std::to_underlying(Move::Types::Count));
-    EXPECT_EQ(probabilities.getProbability(Move::Types::FractionalReinsertionCBMC), 0.0);
-
-    MCMoveStatistics readStatistics;
-    archive >> readStatistics >> read;
-    EXPECT_EQ(read, marker);
-    EXPECT_EQ(readStatistics, statistics);
-
-    MCMoveCpuTime readTimes;
-    archive >> readTimes >> read;
-    EXPECT_EQ(read, marker);
-    EXPECT_EQ(readTimes[Move::Types::GibbsSwapMultiTrialCBMC][Move::Timing::Total].count(), 2.5);
-    EXPECT_EQ(readTimes[Move::Types::FractionalReinsertionCBMC][Move::Timing::Total].count(), 0.0);
-    EXPECT_EQ(probabilities.getProbability(Move::Types::FractionalIdentityExchange), 0.0);
-    EXPECT_EQ(readTimes[Move::Types::FractionalIdentityExchange][Move::Timing::Total].count(), 0.0);
+    MCMoveCpuTime times;
+    times[Move::Types::GibbsSwapMultiTrialCBMC][Move::Timing::Total] = std::chrono::duration<double>(2.5);
+    // The release predates the MBX and polarization columns.
+    archive << version;
+    for (const auto& row : times.timingMap | std::views::take(oldCount))
+    {
+      std::array<std::chrono::duration<double>, std::to_underlying(Move::Timing::MBX)> oldRow{};
+      std::ranges::copy(row | std::views::take(oldRow.size()), oldRow.begin());
+      archive << oldRow;
+    }
+    for (int i = 0; i < 7; ++i) archive << std::chrono::duration<double>(1.0 + i);
+    archive << marker;
   }
+
+  std::ifstream stream(file.path(), std::ios::binary);
+  Archive<std::ifstream> archive(stream);
+  std::uint64_t read{};
+
+  MCMoveProbabilities probabilities;
+  archive >> probabilities >> read;
+  EXPECT_EQ(read, marker);
+  EXPECT_EQ(probabilities.getProbability(Move::Types::GibbsSwapMultiTrialCBMC), 0.75);
+  EXPECT_EQ(probabilities.probabilities.size(), std::to_underlying(Move::Types::Count));
+  EXPECT_EQ(probabilities.getProbability(Move::Types::FractionalReinsertionCBMC), 0.0);
+
+  MCMoveStatistics readStatistics;
+  archive >> readStatistics >> read;
+  EXPECT_EQ(read, marker);
+  EXPECT_EQ(readStatistics, statistics);
+
+  MCMoveCpuTime readTimes;
+  archive >> readTimes >> read;
+  EXPECT_EQ(read, marker);
+  EXPECT_EQ(readTimes[Move::Types::GibbsSwapMultiTrialCBMC][Move::Timing::Total].count(), 2.5);
+  EXPECT_EQ(readTimes[Move::Types::FractionalReinsertionCBMC][Move::Timing::Total].count(), 0.0);
+  EXPECT_EQ(probabilities.getProbability(Move::Types::FractionalIdentityExchange), 0.0);
+  EXPECT_EQ(readTimes[Move::Types::FractionalIdentityExchange][Move::Timing::Total].count(), 0.0);
+}
+
+TEST(MC_FRACTIONAL_REINSERTION, format_two_preserves_fractional_moves_and_polarization_timers)
+{
+  TemporaryFile file("move_timings.bin", "");
+  constexpr auto move = Move::Types::FractionalIdentityExchange;
+  MCMoveProbabilities probabilities;
+  probabilities.setProbability(move, 0.75);
+  MCMoveStatistics statistics;
+  statistics.addTrial(move);
+  MCMoveCpuTime times;
+  times[move][Move::Timing::MBX] = std::chrono::duration<double>(2.5);
+  times[move][Move::Timing::LambdaPolarization] = std::chrono::duration<double>(1.25);
+  {
+    std::ofstream stream(file.path(), std::ios::binary);
+    Archive<std::ofstream> archive(stream);
+    archive << probabilities << statistics << times;
+  }
+  std::ifstream stream(file.path(), std::ios::binary);
+  Archive<std::ifstream> archive(stream);
+  MCMoveProbabilities restoredProbabilities;
+  MCMoveStatistics restoredStatistics;
+  MCMoveCpuTime restoredTimes;
+  archive >> restoredProbabilities >> restoredStatistics >> restoredTimes;
+  EXPECT_EQ(restoredProbabilities.getProbability(move), 0.75);
+  EXPECT_EQ(restoredStatistics, statistics);
+  EXPECT_EQ(restoredTimes[move][Move::Timing::MBX].count(), 2.5);
+  EXPECT_EQ(restoredTimes[move][Move::Timing::LambdaPolarization].count(), 1.25);
 }

@@ -317,6 +317,12 @@ void Units::setUnits(Units::System unit_system)
   }
 }
 
+std::vector<std::pair<double, std::string>> Units::reportedEnergyUnits()
+{
+  if (unitSystem == System::ReducedUnits) return {{1.0, unitOfEnergyString}};
+  return {{EnergyToKelvin, "K"}, {EnergyToKJPerMol, "kJ/mol"}};
+}
+
 std::string Units::printStatus()
 {
   std::ostringstream stream;

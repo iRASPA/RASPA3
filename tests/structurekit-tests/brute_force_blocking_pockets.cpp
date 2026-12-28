@@ -197,3 +197,38 @@ TEST(brute_force_blocking_pockets, the_voxels_of_a_pocket_lie_in_one_piece_once_
       }
   EXPECT_GT(steps, 40uz);
 }
+
+// The audit of a set of spheres tells a sphere that only just holds the positions of the probe's centre, which leaves
+// room for a smaller atom around it, from one that holds the whole cavity, and says when a sphere reaches the channel.
+TEST(brute_force_blocking_pockets, the_audit_tells_whether_the_whole_probe_is_held)
+{
+  constexpr double probe = 0.5;
+  const double3 middle(10.0, 10.0, 10.0);
+  const std::vector<double3> positions = fibonacciShell(middle, 6.0, 128);
+  const std::vector<double> radii(positions.size(), 1.8 + probe);
+  const BruteForceStructure structure =
+      BruteForceStructure::create("cage", UnitCell(20.0, 20.0, 20.0), positions, radii);
+  const BruteForceVoxels voxels = BruteForceVoxels::build(structure, 0.25);
+  const BruteForceBlockingPockets blocking = BruteForceBlockingPockets::compute(structure, voxels);
+  ASSERT_EQ(blocking.pockets.size(), 1uz);
+  const BruteForcePocket &pocket = blocking.pockets.front();
+  ASSERT_TRUE(pocket.hasChannel());
+  ASSERT_GT(pocket.channelRadius, pocket.coveringRadius + 2.0 * probe);
+
+  const auto auditOf = [&](double radius)
+  { return auditBlockingSpheres(structure, voxels, {{pocket.centreFractional, radius}}, probe); };
+
+  const BlockingAudit centresOnly = auditOf(pocket.coveringRadius);
+  EXPECT_TRUE(centresOnly.clean());
+  EXPECT_GT(centresOnly.pocketVoxelsPartlyOpen, 0uz);
+  EXPECT_LT(centresOnly.pocketVoxelsPartlyOpen, pocket.numberOfVoxels);
+  EXPECT_DOUBLE_EQ(centresOnly.volumePartlyOpen,
+                   static_cast<double>(centresOnly.pocketVoxelsPartlyOpen) * voxels.voxelVolume);
+
+  const BlockingAudit wholeCavity = auditOf(pocket.coveringRadius + probe);
+  EXPECT_TRUE(wholeCavity.clean());
+  EXPECT_EQ(wholeCavity.pocketVoxelsPartlyOpen, 0uz);
+
+  EXPECT_GT(auditOf(pocket.channelRadius + 1.0).channelVoxelsCoveredUp, 0uz);
+  EXPECT_EQ(auditBlockingSpheres(structure, voxels, {}, probe).pocketVoxelsPartlyOpen, pocket.numberOfVoxels);
+}

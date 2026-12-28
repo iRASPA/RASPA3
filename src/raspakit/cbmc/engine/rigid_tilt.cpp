@@ -50,7 +50,6 @@ class RigidTiltSampler
         anchorReference_(component.atoms[step.currentBead].position),
         anchorPosition_(chainAtoms[step.currentBead].position),
         rotationStats_(component.cbmcMoveStatistics[step.currentBead].rigidTiltRotationChange),
-        saved_(step.nextBeads.size()),
         holonomicJunction_(step.rigidTilt.junctionBend.has_value() &&
                            (step.rigidTilt.junctionBend->type == BendType::Fixed ||
                             step.rigidTilt.junctionBend->type == BendType::Rigid))
@@ -186,6 +185,8 @@ class RigidTiltSampler
   void relax()
   {
     const std::size_t numberOfTrials = 2 * numberOfTrialMovesPerOpenBead_ * nextBeads_.size();
+    // Uniform tilts never need a rollback buffer for junction rotations.
+    saved_.resize(nextBeads_.size());
     for (std::size_t trial = 0; trial != numberOfTrials; ++trial) rotationMove();
   }
 

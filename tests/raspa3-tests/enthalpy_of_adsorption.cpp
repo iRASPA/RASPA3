@@ -188,3 +188,14 @@ TEST(ENTHALPY_OF_ADSORPTION, no_defined_block_gives_an_undefined_average_and_val
     EXPECT_EQ(std::to_string(error), std::to_string(0.0));
   }
 }
+
+TEST(ENTHALPY_OF_ADSORPTION, roundoff_does_not_create_independent_count_fluctuations)
+{
+  auto constant = EnthalpyOfAdsorptionTerms({0}, {50}, -1.0, temperature);
+  constant.numberOfMoleculesSquared[0][0] += 1.e-11;
+  EXPECT_FALSE(constant.compositeProperty().defined);
+  auto pair = (EnthalpyOfAdsorptionTerms({0, 1}, {1, 8}, -2.0, temperature) +
+               EnthalpyOfAdsorptionTerms({0, 1}, {2, 9}, -3.0, temperature)) / 2.0;
+  pair.numberOfMoleculesSquared[1][1] += 1.e-13;
+  EXPECT_FALSE(pair.compositeProperty().defined);
+}

@@ -7,6 +7,7 @@ import archive;
 import json;
 import units;
 import elastic_tensor;
+import averages;
 export import property_block_average;
 
 export struct ElasticFluctuationData
@@ -62,6 +63,33 @@ export struct PropertyElasticConstantsFluctuation : BlockAverage<ElasticFluctuat
   {
   }
 
+  using BlockAverage<ElasticFluctuationTerms>::averaged;
+  ElasticFluctuationData averaged() const { return average().first; }
+  // Apply the same transform to the pooled estimate and each leave-one-block-out estimate.
+  template <typename Transform>
+  auto statistics(Transform transform) const
+  {
+    const auto [mean, omitted] = jackknifeEstimates();
+    const auto transformed = std::optional{transform(mean)};
+    using Result = typename decltype(transformed)::value_type;
+    std::vector<Result> estimates;
+    Result center{};
+    for (const auto& estimate : omitted)
+    {
+      const auto value = std::optional{transform(estimate)};
+      if (value && usable(*value)) center += estimates.emplace_back(*value);
+    }
+    if (!estimates.empty()) center = (1.0 / static_cast<double>(estimates.size())) * center;
+    return std::make_pair(transformed.value_or(Result{}), jackknifeErrorEstimate(estimates, center, omitted.size()));
+  }
+
+  std::pair<ElasticFluctuationData, ElasticFluctuationData> average() const
+  {
+    return statistics([](const ElasticFluctuationData& data) { return data; });
+  }
   std::string writeAveragesStatistics(double eigenvalueTolerance = 1.0e-8) const;
   nlohmann::json jsonAveragesStatistics(double eigenvalueTolerance = 1.0e-8) const;
+
+ private:
+  std::pair<ElasticFluctuationData, std::vector<ElasticFluctuationData>> jackknifeEstimates() const;
 };

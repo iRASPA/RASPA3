@@ -63,7 +63,7 @@ export inline bool isDevice(PairDevice device) { return device != PairDevice::CP
 
 export struct SpatialDecompositionSettings
 {
-  std::uint64_t versionNumber{1};
+  std::uint64_t versionNumber{2};
 
   /// Number of worker threads (1: every phase runs on the calling thread through the same code path).
   std::size_t numberOfThreads{1};
@@ -113,10 +113,14 @@ export struct SpatialDecompositionSettings
   /// stays on the device and the velocity-Verlet integrator runs there in double-float arithmetic (hi + lo
   /// floats, "emulated double"); the host keeps the thermostat and barostat chains and the list rebuilds and
   /// downloads the state only when it samples properties or writes a restart file. Covers the NVE, NVT and
-  /// isotropic NPT (molecular coupling) ensembles; falls back to the host integrator when the system is not
+  /// NPT and NPT-PR (molecular coupling) ensembles; falls back to the host integrator when the system is not
   /// covered (semi-flexible molecules, flexible-cell or atomically coupled barostats, automatic cutoffs with a
   /// barostat, bonded terms on the host). Input option 'Resident'.
   bool resident{true};
+
+  /// Compare with direct summation at stage entry. Limit the default quadratic diagnostic to small boxes.
+  std::optional<bool> validateForceEngine{};
+  bool checkForces(std::size_t sites) const { return validateForceEngine.value_or(sites <= 4096); }
 
   bool operator==(const SpatialDecompositionSettings&) const = default;
 
@@ -145,6 +149,8 @@ export Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const
   archive << s.deviceMesh;
   archive << s.deviceBonded;
   archive << s.resident;
+  archive << s.validateForceEngine.has_value();
+  if (s.validateForceEngine) archive << *s.validateForceEngine;
   return archive;
 }
 
@@ -191,5 +197,12 @@ export Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, Spati
   archive >> s.deviceMesh;
   archive >> s.deviceBonded;
   archive >> s.resident;
+  s.validateForceEngine.reset();
+  if (versionNumber >= 2)
+  {
+    bool specified;
+    archive >> specified;
+    if (specified) archive >> s.validateForceEngine.emplace();
+  }
   return archive;
 }

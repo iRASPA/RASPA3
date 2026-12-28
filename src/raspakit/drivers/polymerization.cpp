@@ -10,6 +10,7 @@ import double3x3;
 import atom;
 import molecule;
 import system;
+import simulationbox;
 import component;
 import running_energy;
 import input_reader;
@@ -258,6 +259,10 @@ void Polymerization::writeSettings()
 
 void Polymerization::run()
 {
+  // Restarts can resume past md.setup(). Check the reaction driver before rebuilding any links.
+  for (const System& system : md.systems)
+    InputReader::validateElectrostatics(system, InputReader::SimulationType::Polymerization);
+
   md.beforeSystemStep = [this](std::size_t systemId) { beforeStep(systemId); };
   md.afterSystemStep = [this](std::size_t systemId) { afterStep(systemId); };
   md.extraStatus = [this](std::size_t systemId) { return status(systemId); };
@@ -364,8 +369,8 @@ std::string Polymerization::status(std::size_t systemId)
 
 std::uint64_t Polymerization::waitingTimeReferenceStep(std::size_t systemId) const
 {
-  return reactionsStoppedStep[systemId] > 0 ? reactionsStoppedStep[systemId]
-                                            : md.systems[systemId].polymerLinks.currentStep;
+  // (by the flag and not by a step above zero: reactions that the activation stopped were stopped at step zero)
+  return reactionsFinished[systemId] ? reactionsStoppedStep[systemId] : md.systems[systemId].polymerLinks.currentStep;
 }
 
 std::string Polymerization::waitingTimeText(std::size_t systemId) const
@@ -392,7 +397,35 @@ void Polymerization::beforeStep(std::size_t systemId)
   // still, and the first step after every reaction ran without any force of the new terms.
   if (md.simulationStage != MolecularDynamicsSpatialDecomposition::SimulationStage::Production) return;
   if (md.currentCycle < settings.startCycle) return;
-  ++md.systems[systemId].polymerLinks.currentStep;
+
+  System& system = md.systems[systemId];
+  PolymerLinkTable& table = system.polymerLinks;
+  // The reactions are activated before the first step is counted, at step zero. Activated after that step, the step
+  // ran on the monomers as they were (without the radicals of the initial events), and the first scan came in the
+  // same call: with 'ScanEvery' of one the radicals reacted at a waiting time of zero, and the frame of that scan
+  // was written over the files of the activation, both named after step 1.
+  if (!table.activated)
+  {
+    // the activation retypes atoms and re-evaluates the forces on the host: the host state must be current
+    md.engines[systemId].downloadResidentState(system);
+    activate(systemId);
+    // the initial events (or a target of zero) can meet the target conversion before the first scan
+    if (!reactionsFinished[systemId] && table.conversion() >= settings.targetConversion) stopReactions(systemId);
+  }
+  ++table.currentStep;
+}
+
+void Polymerization::stopReactions(std::size_t systemId)
+{
+  const PolymerLinkTable& table = md.systems[systemId].polymerLinks;
+  reactionsFinished[systemId] = 1;
+  reactionsStoppedStep[systemId] = table.currentStep;
+  if (md.outputToFiles)
+  {
+    std::ostream stream(md.streams[systemId].rdbuf());
+    std::print(stream, "Polymerization: target conversion {:g} reached at cycle {} (step {}); the reactions stop\n\n",
+               settings.targetConversion, md.currentCycle, table.currentStep);
+  }
 }
 
 void Polymerization::afterStep(std::size_t systemId)
@@ -402,12 +435,9 @@ void Polymerization::afterStep(std::size_t systemId)
 
   System& system = md.systems[systemId];
   PolymerLinkTable& table = system.polymerLinks;
-  if (!table.activated)
-  {
-    // the activation retypes atoms and re-evaluates the forces on the host: the host state must be current
-    md.engines[systemId].downloadResidentState(system);
-    activate(systemId);
-  }
+  // (The reactions stop where the conversion has reached its target: after a scan here, and after the activation
+  // in 'beforeStep'. Tested after the scan only, that scan still made its bonds past the target, and the stop was
+  // stamped at the step of the scan.)
 
   writeWaitingTimes(systemId, false);
   if (system.propertyPolymerChains.has_value())
@@ -435,17 +465,7 @@ void Polymerization::afterStep(std::size_t systemId)
     writeEventFrame(systemId, events);
   }
 
-  if (table.conversion() >= settings.targetConversion)
-  {
-    reactionsFinished[systemId] = 1;
-    reactionsStoppedStep[systemId] = table.currentStep;
-    if (md.outputToFiles)
-    {
-      std::ostream stream(md.streams[systemId].rdbuf());
-      std::print(stream, "Polymerization: target conversion {:g} reached at cycle {} (step {}); the reactions stop\n\n",
-                 settings.targetConversion, md.currentCycle, table.currentStep);
-    }
-  }
+  if (table.conversion() >= settings.targetConversion) stopReactions(systemId);
 }
 
 void Polymerization::activate(std::size_t systemId)
@@ -768,14 +788,18 @@ void Polymerization::logEvent(std::size_t systemId, const ReactionEvent& event)
              radical);
 }
 
-std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t systemId)
+std::vector<Polymerization::Candidate> Polymerization::reactionCandidates(const System& system, double scanTime,
+                                                                          std::size_t cycle)
 {
-  System& system = md.systems[systemId];
-  PolymerLinkTable& table = system.polymerLinks;
-  const ReactionScheme& scheme = table.scheme;
-  const std::vector<Component>& components = system.components;
-  std::span<Atom> atoms = system.spanOfMoleculeAtoms();
-  const double scanTime = static_cast<double>(settings.scanEvery) * system.timeStep;
+  const auto& table = system.polymerLinks;
+  const auto& scheme = table.scheme;
+  const auto& components = system.components;
+  const auto atoms = system.spanOfMoleculeAtoms();
+  const auto& box = system.simulationBox;
+  const auto widths = box.volume == 0.0 ? double3{} : box.perpendicularWidths();
+  if (nonFinite(widths) || widths.x <= 0.0 || widths.y <= 0.0 || widths.z <= 0.0)
+    throw std::runtime_error(std::format("[Polymerization]: invalid box widths at step {} (cycle {})\n",
+                                         table.currentStep, cycle));
 
   // Diverged dynamics show up here as NaN coordinates: under -ffast-math a NaN passes the capture-radius test
   // and breaks the ordering of the candidate sort (which then reads past its range), so stop with a message.
@@ -788,7 +812,7 @@ std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t syst
       throw std::runtime_error(std::format(
           "[Polymerization]: the position of atom {} of molecule {} (component {}) is not finite at step {} "
           "(cycle {}); the dynamics diverged (check the time step, the relaxation of new bonds and the forces)\n",
-          ref.atomIndex, ref.moleculeIndex, ref.componentId, table.currentStep, md.currentCycle));
+          ref.atomIndex, ref.moleculeIndex, ref.componentId, table.currentStep, cycle));
     }
     return position;
   };
@@ -800,22 +824,16 @@ std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t syst
     std::uint32_t atom;  // the capture atom
     double3 position;
   };
-  struct Candidate
-  {
-    double distance;
-    std::uint16_t rule;
-    std::size_t a;
-    std::size_t b;
-    std::uint32_t atomA;
-    std::uint32_t atomB;
-  };
   std::vector<Candidate> candidates{};
   for (std::size_t r = 0; r < scheme.rules.size(); ++r)
   {
     const ReactionRule& rule = scheme.rules[r];
     if (!rule.bimolecular() || rule.probabilityPerScan(scanTime) <= 0.0) continue;
     std::array<std::vector<Reactant>, 2> reactants{};
-    for (std::size_t side = 0; side < (rule.symmetric() ? 1uz : 2uz); ++side)
+    // Only identical capture roles in a symmetric rule are unordered. For distinct roles
+    // build both lists once, so both assignments use their actual capture positions.
+    const bool unordered = rule.symmetric() && rule.captureAtoms[0].role == rule.captureAtoms[1].role;
+    for (std::size_t side = 0; side < (unordered ? 1uz : 2uz); ++side)
     {
       for (std::size_t i = 0; i < table.numberOfGroups(); ++i)
       {
@@ -827,7 +845,7 @@ std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t syst
     const double radiusSquared = rule.captureRadius * rule.captureRadius;
     auto consider = [&](const Reactant& x, const Reactant& y)
     {
-      if (x.group == y.group) return;
+      if (x.group == y.group || (unordered && x.group > y.group)) return;
       if (!rule.allowIntramolecular && table.groupRef(x.group).sameMolecule(table.groupRef(y.group))) return;
       const double3 dr = system.simulationBox.applyPeriodicBoundaryConditions(x.position - y.position);
       const double rr = double3::dot(dr, dr);
@@ -836,50 +854,134 @@ std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t syst
         candidates.push_back(Candidate{std::sqrt(rr), static_cast<std::uint16_t>(r), x.group, y.group, x.atom, y.atom});
       }
     };
-    if (rule.symmetric())
+    const auto& left = reactants[0];
+    const auto& right = unordered ? left : reactants[1];
+    if (left.empty() || right.empty()) continue;
+    // Very few chain ends or a small population: avoid building an index for a short linear scan.
+    if (std::min(left.size(), right.size()) <= 8 || left.size() <= 4096 / right.size())
     {
-      // Both reactants are drawn from the same list. With the same capture role on both sides the pair is
-      // unordered (the roles are assigned at random on acceptance); with different roles both assignments are
-      // distinct candidates with their own capture distance.
-      const std::vector<Reactant>& list = reactants[0];
-      const bool sameRole = rule.captureAtoms[0].role == rule.captureAtoms[1].role;
-      for (std::size_t i = 0; i < list.size(); ++i)
-      {
-        for (std::size_t j = i + 1; j < list.size(); ++j)
-        {
-          if (sameRole)
-          {
-            consider(list[i], list[j]);
-          }
-          else
-          {
-            const std::uint32_t atomJ = table.atomOf(list[j].group, rule.captureAtoms[1].role, components);
-            const std::uint32_t atomI = table.atomOf(list[i].group, rule.captureAtoms[1].role, components);
-            consider(list[i], Reactant{list[j].group, atomJ, positionOf(atomJ)});
-            consider(list[j], Reactant{list[i].group, atomI, positionOf(atomI)});
-          }
-        }
-      }
+      for (const auto& x : left)
+        for (const auto& y : right) consider(x, y);
+      continue;
     }
-    else
+
+    // Probe with the smaller population. Keep the rule's original role order when emitting a pair.
+    const bool indexLeft = left.size() > right.size();
+    const auto& indexed = indexLeft ? left : right;
+    const auto& probes = indexLeft ? right : left;
+
+    // Leave room for roundoff when a perpendicular width is an exact multiple of the
+    // radius. The final distance test still uses the strict physical cutoff.
+    const double cellWidth = rule.captureRadius * (1.0 + 1.e-9);
+    std::array<std::size_t, 3> shape{};
+    for (std::size_t k = 0; k < 3; ++k)
     {
-      for (const Reactant& x : reactants[0])
-      {
-        for (const Reactant& y : reactants[1]) consider(x, y);
-      }
+      // The periodic stencil already covers every cell on axes of length three or less.
+      const auto count = std::min(widths[k] / cellWidth, static_cast<double>(indexed.size()));
+      shape[k] = count >= 4.0 ? static_cast<std::size_t>(count) : 1uz;
+    }
+    // Bound storage in dilute boxes. Coarsening only widens the cells.
+    while (shape[0] > 4 * indexed.size() / shape[1] / shape[2])
+    {
+      auto& longest = *std::ranges::max_element(shape);
+      longest = longest < 8 ? 1uz : longest / 2;
+    }
+    const auto cell = [&](const double3& position)
+    {
+      const auto s = double3::fract(box.inverseCell * position);
+      std::array<std::size_t, 3> c{};
+      for (std::size_t k = 0; k < 3; ++k)
+        c[k] = std::min(shape[k] - 1, static_cast<std::size_t>(s[k] * static_cast<double>(shape[k])));
+      return c;
+    };
+    const auto index = [&](std::size_t x, std::size_t y, std::size_t z)
+    { return (x * shape[1] + y) * shape[2] + z; };
+    std::vector<std::size_t> head(shape[0] * shape[1] * shape[2], noGroup), next(indexed.size());
+    for (std::size_t j = 0; j < indexed.size(); ++j)
+    {
+      const auto c = cell(indexed[j].position);
+      next[j] = std::exchange(head[index(c[0], c[1], c[2])], j);
+    }
+    for (const auto& probe : probes)
+    {
+      const auto c = cell(probe.position);
+      std::array<std::array<std::size_t, 3>, 3> neighbours{};
+      for (std::size_t k = 0; k < 3; ++k)
+        neighbours[k] = {c[k], c[k] == 0 ? shape[k] - 1 : c[k] - 1, c[k] + 1 == shape[k] ? 0 : c[k] + 1};
+      const auto axis = [&](std::size_t k) { return std::span(neighbours[k]).first(shape[k] == 1 ? 1uz : 3uz); };
+      for (auto a : axis(0))
+        for (auto b : axis(1))
+          for (auto d : axis(2))
+            for (auto j = head[index(a, b, d)]; j != noGroup; j = next[j])
+            {
+              if (indexLeft) consider(indexed[j], probe);
+              else consider(probe, indexed[j]);
+            }
     }
   }
-  // closest pairs first; ties broken by the rule and the group indices (a deterministic order for a given random
-  // stream)
+  // closest pairs first; ties broken by the group indices and the rule (a deterministic order for a given random
+  // stream). The rules that compete for one pair of groups are next to each other, for the scan to take them in
+  // a random order. The pair is taken without the order of its groups: two rules that list the same reactants the
+  // other way round ([A, B] and [B, A]) have the groups as (a, b) and as (b, a), compete for them all the same, and
+  // were not next to each other.
   std::ranges::sort(candidates, [](const Candidate& x, const Candidate& y)
-                    { return std::tie(x.distance, x.rule, x.a, x.b) < std::tie(y.distance, y.rule, y.a, y.b); });
+                    {
+                      const auto key = [](const Candidate& c)
+                      {
+                        return std::tuple(c.distance, std::min(c.a, c.b), std::max(c.a, c.b), c.rule, c.a, c.atomA,
+                                          c.atomB);
+                      };
+                      return key(x) < key(y);
+                    });
 
+  return candidates;
+}
+
+std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t systemId)
+{
+  System& system = md.systems[systemId];
+  PolymerLinkTable& table = system.polymerLinks;
+  const ReactionScheme& scheme = table.scheme;
+  const std::vector<Component>& components = system.components;
+  std::span<Atom> atoms = system.spanOfMoleculeAtoms();
+  const double scanTime = static_cast<double>(settings.scanEvery) * system.timeStep;
+
+  auto candidates = reactionCandidates(system, scanTime, md.currentCycle);
+  // Rules that compete for the same pair of groups are at the same distance, and were tried in the order of the
+  // rules: the first with its probability p0, the second with (1 - p0) p1 only, twice as rare at equal
+  // probabilities of one half and never at p0 = 1. They are tried in a random order. (No random number is drawn
+  // where no two rules compete.) The pair is the two groups in either order, and whatever atoms the rules capture
+  // at: a group reacts once, so the rules compete for it also where they measure the same distance between other
+  // atoms of the two. With the atoms and the order in the comparison, three rules at one distance of which the
+  // middle one, in the order of the rules, captured at other atoms were three runs of one, and not shuffled.
+  for (std::size_t first = 0; first < candidates.size();)
+  {
+    const auto samePair = [&](const Candidate& x, const Candidate& y)
+    {
+      return x.distance == y.distance && std::min(x.a, x.b) == std::min(y.a, y.b) &&
+             std::max(x.a, x.b) == std::max(y.a, y.b);
+    };
+    std::size_t last = first + 1;
+    while (last < candidates.size() && samePair(candidates[last], candidates[first]))
+    {
+      ++last;
+    }
+    for (std::size_t n = first; n + 1 < last; ++n)
+    {
+      const std::size_t remaining = last - n;
+      const std::size_t pick =
+          n + std::min(static_cast<std::size_t>(md.random.uniform() * static_cast<double>(remaining)), remaining - 1);
+      std::swap(candidates[n], candidates[pick]);
+    }
+    first = last;
+  }
   std::vector<ReactionEvent> events{};
   std::unordered_set<std::size_t> reacted{};
 
   // The orientation weight of a candidate: exp(-dU / k_B T*) with dU the angular strain of the new bond(s) in the
   // current geometry (the atoms of the products typed as in the products), in Kelvin.
-  if (scheme.orientationWeighted() && !candidates.empty() && !table.derivedValid)
+  // The adjacency that rules out the pairs that are bonded already is derived as well.
+  if (!candidates.empty() && !table.derivedValid)
   {
     table.rebuild(system.forceField, components, system.numberOfMoleculesPerComponent, atoms);
   }
@@ -946,6 +1048,8 @@ std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t syst
       std::swap(groups[0], groups[1]);
       std::swap(captureAtoms[0], captureAtoms[1]);
     }
+    // two groups whose atoms are bonded already (adjacent groups of a molecule, or a link of an earlier reaction)
+    if (!table.canFormBonds(rule, groups, components)) continue;
 
     const std::optional<std::vector<std::int8_t>> chiralities = resolveChiralities(rule, groups);
     if (!chiralities.has_value())
@@ -961,11 +1065,18 @@ std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t syst
       strain = angularStrainInKelvin(rule, groups);
       weight = rule.orientationWeight(strain.value());
     }
-    const double p = rule.probabilityPerScan(scanTime) * weight;
-    if (p < 1.0 && md.random.uniform() >= p)
+    const double baseProbability = rule.probabilityPerScan(scanTime);
+    const double p = baseProbability * weight;
+    if (p < 1.0)
     {
-      if (rule.orientationTemperature.has_value()) ++orientationRejections[systemId];
-      continue;
+      const double draw = md.random.uniform();
+      if (draw >= p)
+      {
+        // counted as rejected by the orientation only where the weight made the difference: a draw the
+        // probability of the rule refuses on its own (every draw at a weight of one) is no orientation rejection
+        if (draw < baseProbability) ++orientationRejections[systemId];
+        continue;
+      }
     }
     if (strain.has_value())
     {
@@ -980,21 +1091,90 @@ std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t syst
   }
 
   // ---- the unimolecular rules: every group in the reactant state that did not react in this scan ---------------
+  // The groups that react are drawn first, and where 'MaximumReactionsPerScan' leaves room for fewer, those that
+  // do react are chosen among them at random. Applied in the order of the group indices up to the cap, the
+  // reactions of a capped scan always went to the first groups of the table (the first molecules of the first
+  // component) and the last ones waited for as long as the cap held. Without a cap that binds, the draws and the
+  // events are the same either way.
+  const std::size_t capacity =
+      settings.maximumReactionsPerScan - std::min(settings.maximumReactionsPerScan, events.size());
+  //
+  // Rules that act on the same state of the same type of group are channels of one decay. Drawn rule after rule,
+  // the first took its probability p0 and the second what the first left, (1 - p0) p1: two channels of equal rate
+  // at one half per scan reacted two to one, and the second never where the first was certain. A group that was
+  // drawn and then cut by the cap had, on top of that, been taken from the rules after it. The group is now drawn
+  // once, with the probability that any of its channels fires, 1 - prod (1 - p_r), and the channel is chosen in
+  // proportion to its rate, -ln(1 - p_r) per scan (among the certain ones, where there are any). A state with one
+  // rule is drawn as before, with the same random numbers.
+  std::vector<std::pair<std::size_t, std::size_t>> drawn{};
+  std::vector<std::size_t> unimolecularRules{};
+  std::vector<double> probability(scheme.rules.size(), 0.0);
   for (std::size_t r = 0; r < scheme.rules.size(); ++r)
   {
+    if (scheme.rules[r].bimolecular()) continue;
+    probability[r] = scheme.rules[r].probabilityPerScan(scanTime);
+    if (probability[r] > 0.0) unimolecularRules.push_back(r);
+  }
+  for (std::size_t r : unimolecularRules)
+  {
+    if (capacity == 0) break;
     const ReactionRule& rule = scheme.rules[r];
-    if (rule.bimolecular()) continue;
-    const double p = rule.probabilityPerScan(scanTime);
-    if (p <= 0.0) continue;
+    std::vector<std::size_t> channels{};
+    for (std::size_t q : unimolecularRules)
+    {
+      if (scheme.rules[q].reactantType[0] == rule.reactantType[0] &&
+          scheme.rules[q].reactantState[0] == rule.reactantState[0])
+        channels.push_back(q);
+    }
+    // (the groups of these rules are drawn with the first of them)
+    if (channels.front() != r) continue;
+
+    double none = 1.0;
+    std::vector<double> rates(channels.size(), 0.0);
+    const bool certain = std::ranges::any_of(channels, [&](std::size_t q) { return probability[q] >= 1.0; });
+    for (std::size_t c = 0; c < channels.size(); ++c)
+    {
+      const double p = probability[channels[c]];
+      none *= std::max(0.0, 1.0 - p);
+      rates[c] = certain ? (p >= 1.0 ? 1.0 : 0.0) : -std::log1p(-p);
+    }
+    const double any = channels.size() == 1 ? probability[r] : 1.0 - none;
+    const double totalRate = std::accumulate(rates.begin(), rates.end(), 0.0);
+
     for (std::size_t i = 0; i < table.numberOfGroups(); ++i)
     {
-      if (events.size() >= settings.maximumReactionsPerScan) break;
       if (table.typeOf(i) != rule.reactantType[0] || table.state(i) != rule.reactantState[0]) continue;
       if (reacted.contains(i)) continue;
-      if (p < 1.0 && md.random.uniform() >= p) continue;
-      events.push_back(react(systemId, r, std::span<const std::size_t>(&i, 1), {}, {noAtom, noAtom}, 0.0, {}));
+      if (any < 1.0 && md.random.uniform() >= any) continue;
+      std::size_t chosen = 0;
+      if (channels.size() > 1)
+      {
+        double remaining = md.random.uniform() * totalRate;
+        while (chosen + 1 < channels.size() && remaining >= rates[chosen])
+        {
+          remaining -= rates[chosen];
+          ++chosen;
+        }
+      }
+      drawn.emplace_back(channels[chosen], i);
       reacted.insert(i);
     }
+  }
+  if (drawn.size() > capacity)
+  {
+    for (std::size_t n = 0; n < capacity; ++n)
+    {
+      const std::size_t remaining = drawn.size() - n;
+      const std::size_t pick =
+          n + std::min(static_cast<std::size_t>(md.random.uniform() * static_cast<double>(remaining)), remaining - 1);
+      std::swap(drawn[n], drawn[pick]);
+    }
+    drawn.resize(capacity);
+    std::ranges::sort(drawn);
+  }
+  for (const auto& [r, group] : drawn)
+  {
+    events.push_back(react(systemId, r, std::span<const std::size_t>(&group, 1), {}, {noAtom, noAtom}, 0.0, {}));
   }
   if (!events.empty() && settings.writeBondLog && systemId < bondLogs.size()) std::flush(bondLogs[systemId]);
   return events;
@@ -1290,13 +1470,13 @@ nlohmann::json Polymerization::eventRecord(std::size_t systemId, std::span<const
       nlohmann::json torsionsLammpsIds = nlohmann::json::array();
       for (const PolymerLinkTable::LinkBendTerm& term : table.linkBends)
       {
-        if (term.bondId != bondIndex) continue;
+        if (term.endStep || term.bondId != bondIndex) continue;
         bends.push_back(term.atoms);
         bendsLammpsIds.push_back({lammpsId(term.atoms[0]), lammpsId(term.atoms[1]), lammpsId(term.atoms[2])});
       }
       for (const PolymerLinkTable::LinkTorsionTerm& term : table.linkTorsions)
       {
-        if (term.bondId != bondIndex) continue;
+        if (term.endStep || term.bondId != bondIndex) continue;
         torsions.push_back(term.atoms);
         torsionsLammpsIds.push_back(
             {lammpsId(term.atoms[0]), lammpsId(term.atoms[1]), lammpsId(term.atoms[2]), lammpsId(term.atoms[3])});

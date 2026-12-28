@@ -27,6 +27,7 @@ struct Slot
 };
 struct Workspace
 {
+  int device = -1;
   Slot slot[4];
   cudaStream_t side{}, lastStream{};
   cudaEvent_t inputs{}, done{}, h2dDone{};
@@ -36,6 +37,16 @@ struct Workspace
   size_t hostIntCap{};
   bool h2dPending{};
   unsigned long long forks{}, spread{};
+  // The buffers, the streams and the events belong to the device of the first evaluation, and are of no use on another.
+  bool onOwnDevice() {
+    int current = -1;
+    if (cudaGetDevice(&current) != cudaSuccess) {
+      cudaGetLastError();
+      return false;
+    }
+    if (device < 0) device = current;
+    return current == device;
+  }
   void syncStreams() {
     if (lastStream) checkCuda(cudaStreamSynchronize(lastStream),"sync pair PIP stream");
     if (side) checkCuda(cudaStreamSynchronize(side),"sync water dimer side stream");
@@ -426,6 +437,9 @@ __global__ void commitDimerRows(int n, int previous, int removed, int added,
     // Make both partials visible before this block signals completion.
     __threadfence();
     last=atomicInc(finished,n-1)==unsigned(n-1);
+    // And the partials of the other blocks visible to this one before it sums them: the count is relaxed, and the
+    // fence of a block that writes orders nothing for the one that reads.
+    if (last) __threadfence();
   }
   __syncthreads();
   if (last && lane<4)
@@ -439,12 +453,25 @@ __global__ void commitDimerRows(int n, int previous, int removed, int added,
 }  // namespace pp
 extern "C" int raspa_pair_pip_supports_cm590() { return 1; }
 extern "C" void* raspa_pair_pip_create() { return new (std::nothrow) pp::Workspace; }
-extern "C" void raspa_pair_pip_destroy(void* p) { delete static_cast<pp::Workspace*>(p); }
+extern "C" void raspa_pair_pip_destroy(void* p)
+{
+  auto* w = static_cast<pp::Workspace*>(p);
+  if (!w) return;
+  int previous = -1;
+  const bool changed = w->device >= 0 && cudaGetDevice(&previous) == cudaSuccess && previous != w->device;
+  if (changed) cudaSetDevice(w->device);
+  delete w;
+  if (changed) cudaSetDevice(previous);
+}
+// (status of both evaluations when the current device is not that of the workspace; 1 and 2 ask the host to start
+// again from the native energy)
+static constexpr int pairPIPWrongDevice = 3;
 extern "C" int raspa_pair_pip_evaluate(void* opaque, int water, int slot, int base, int n, int prev, int removed,
                                        int added, const double* xyz, const double* box, const double* inv, int npairs,
                                        const int* keys, double* values)
 {
   auto& w = *static_cast<pp::Workspace*>(opaque);
+  if (!w.onOwnDevice()) return pairPIPWrongDevice;
   const cudaStream_t stream = raspa_term_returns::shortRangeStream();
   w.bindStream(stream);
   auto& target = w.slot[slot];
@@ -558,6 +585,7 @@ extern "C" int raspa_pair_pip_evaluate_v2(void* opaque, int water, int slot, int
                                           int* members, double* values, int* newPairs)
 {
   auto& w = *static_cast<pp::Workspace*>(opaque);
+  if (!w.onOwnDevice()) return pairPIPWrongDevice;
   const cudaStream_t baseStream = raspa_term_returns::shortRangeStream();
   w.bindStream(baseStream);
   auto& target = w.slot[slot];
@@ -581,6 +609,12 @@ extern "C" int raspa_pair_pip_evaluate_v2(void* opaque, int water, int slot, int
     // The evaluation graph already has a parallel dimer branch. Stage inputs
     // on its parent stream so they are visible before any graph node executes.
     auto* nodes=water==1 ? raspa_term_returns::reserveGraphNodes(raspa_term_returns::Pair,baseStream) : nullptr;
+    // The reserved nodes are taken back where this evaluation does not complete (an error below is thrown): see
+    // raspa_term_returns::cancelGraphNodes.
+    struct NodeGuard {
+        bool reserved;
+        ~NodeGuard(){ if(reserved) raspa_term_returns::cancelGraphNodes(raspa_term_returns::Pair); }
+    } graphNodes{nodes!=nullptr};
     const bool useSide = !nodes && (paths & WaterConcurrentPIP) != 0;
     cudaStream_t stream = baseStream;
     if (useSide) { w.prepareSide(baseStream); stream = w.side; }
@@ -599,6 +633,13 @@ extern "C" int raspa_pair_pip_evaluate_v2(void* opaque, int water, int slot, int
         }
         double* staged = w.ensureHostDoubles((updateCell ? 18 : 0) + (added >= 0 ? 9 : 0));
         w.ensureH2DEvent();
+        // An upload that fails half-way leaves the copies before it on the stream, reading the staged host memory:
+        // the stream is waited for before the error leaves (the side stream has the guard above; the stream of
+        // the caller had none here, unlike the staging of the separate path below).
+        struct H2DFailGuard {
+          cudaStream_t s;
+          ~H2DFailGuard() { if (s && cudaStreamSynchronize(s) != cudaSuccess) cudaGetLastError(); }
+        } h2dGuard{useSide ? nullptr : stream};
         size_t off = 0;
         if (updateCell)
         {
@@ -619,6 +660,7 @@ extern "C" int raspa_pair_pip_evaluate_v2(void* opaque, int water, int slot, int
                         "upload moved PIP coordinates");
         }
         w.recordH2D(stream);
+        h2dGuard.s = nullptr;
       }
     }
     else
@@ -656,6 +698,7 @@ extern "C" int raspa_pair_pip_evaluate_v2(void* opaque, int water, int slot, int
     }
     double summary[4]{};
     pp::checkCuda(raspa_term_returns::read(raspa_term_returns::Pair,summary,w.result.p,4),"read dimer rows");
+    graphNodes.reserved=false;
     pending.stream=nullptr;
     values[0]=summary[0]; values[1]=summary[1]; *newPairs=static_cast<int>(summary[2]);
     if (summary[3]!=0.0) return 2;

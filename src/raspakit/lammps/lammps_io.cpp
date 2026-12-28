@@ -402,7 +402,7 @@ std::string writeInputScript(const Topology &topology)
       if (pair.term.style == "table")
       {
         line += std::format(" {} {} {}", topology.options.tableFile, pair.tableKeyword,
-                            formatValue(topology.cutOffVDW));
+                            formatValue(pair.cutOff));
       }
       else
       {

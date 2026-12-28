@@ -52,7 +52,8 @@ for 1-4 pairs. They are given as `"parameters14"` in the interactions of the
 force-field file. When any interaction defines them, a second table is built,
 with the same mixing rule, and used for the 1-4 pairs of every component
 (still multiplied by the scaling value). A site without 1-4 parameters uses
-its regular ones.
+its regular ones, and so does a pair that has a binary interaction but no
+mixed one, because one of its sites has no self interaction.
 
 ## Rigid bodies
 

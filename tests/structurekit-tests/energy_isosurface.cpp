@@ -4,7 +4,10 @@ import std;
 
 import uint3;
 import double3;
+import double3x3;
 import energy_isosurface;
+import energy_shared_isosurface;
+import surface_curvature;
 
 // The processor extractor's vertex normals. The field is periodic and the extractor repeats the first plane
 // at the far end, so the normals on the two planes that meet there have to be central differences read round
@@ -211,4 +214,20 @@ TEST(energy_isosurface, the_normal_inside_a_cube_is_the_mean_of_the_gradients_on
 
   EXPECT_GT(inside, 50uz) << "the surface has to have such vertices for this to have asked anything";
   EXPECT_GT(toldApart, inside / 2) << "and the two means have to differ at them";
+}
+
+
+// A grid without points has no surface. The extractor took remainders by its size, and the bounds that go by the size
+// of a voxel divided by it.
+TEST(energy_isosurface, a_grid_without_points_has_no_surface)
+{
+  const double3x3 cell(10.0, 10.0, 10.0);
+  for (const uint3 size : {uint3{0, 0, 0}, uint3{0, 4, 4}, uint3{4, 0, 4}, uint3{4, 4, 0}})
+  {
+    std::vector<double3> gradients{double3(1.0, 0.0, 0.0)};
+    EXPECT_TRUE(EnergyIsosurface::trianglesOfIsosurface({}, size, 0.0, &gradients).empty());
+    EXPECT_TRUE(gradients.empty());
+    EXPECT_EQ(largestPlausibleTriangleArea(cell, size), 0.0);
+    EXPECT_EQ(curvatureBandsForGrid(cell, size).sharpest, 0.0);
+  }
 }

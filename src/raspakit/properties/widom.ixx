@@ -10,6 +10,19 @@ import averages;
 import json;
 export import property_block_average;
 
+/// A unit in which a Henry coefficient is reported, and the factor to it from <V W>.
+export struct HenryCoefficientUnit
+{
+  double factor;
+  std::string unit;
+};
+
+/// The units of the Henry coefficient of a host of mass 'frameworkMass': per mass of the host, and per unit cell when
+/// their number is given. In reduced units the coefficient is <V W> / (k_B T) per mass or cell; the pascal, the
+/// kilogram and the mole have no meaning there.
+export std::vector<HenryCoefficientUnit> henryCoefficientUnits(double temperature, double frameworkMass,
+                                                               std::optional<int3> numberOfUnitCells);
+
 export struct WidomData
 {
   WidomData():

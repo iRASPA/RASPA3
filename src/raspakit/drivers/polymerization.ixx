@@ -11,6 +11,7 @@ import molecular_dynamics_spatial_decomposition;
 import polymerization_settings;
 import polymer_reactions;
 import polymer_links;
+import system;
 
 /**
  * \brief Stochastic reactive molecular dynamics with user-defined reaction rules (polymerization) on the
@@ -135,9 +136,12 @@ export struct Polymerization
   /// Opens the bond logs and the event logs (append mode on a restart).
   void openBondLogs();
 
-  /// The hook of the MD driver: called after every MD step of a system.
+  /// The hooks of the MD driver: called before and after every MD step of a system. The first one activates the
+  /// reactions at the start cycle (step zero) and counts the step; the second one scans for reactions.
   void beforeStep(std::size_t systemId);
   void afterStep(std::size_t systemId);
+  /// Ends the reactions of a system at its current step (the target conversion was reached).
+  void stopReactions(std::size_t systemId);
   /// The status block of the MD driver's reports.
   std::string status(std::size_t systemId);
   /// The orientation-weight line of the status (empty without an 'OrientationTemperature').
@@ -154,6 +158,15 @@ export struct Polymerization
   void activate(std::size_t systemId);
   /// The configuration the next centre of a chain has to take, given the configuration of the centre before it.
   std::int8_t nextChirality(std::int8_t previous);
+  struct Candidate
+  {
+    double distance;
+    std::uint16_t rule;
+    std::size_t a, b;
+    std::uint32_t atomA, atomB;
+  };
+  /// Ordered capture pairs before any random draws or topology changes.
+  static std::vector<Candidate> reactionCandidates(const System& system, double scanTime, std::size_t cycle);
   /// One reaction scan of a system; returns the accepted reactions (logged to the bond log).
   std::vector<ReactionEvent> scan(std::size_t systemId);
   /// Applies rule 'rule' to 'groups' with the resolved configurations, records and logs the event.

@@ -1,4 +1,5 @@
 # Public MBX dependency
+\page mbx_public_migration Public MBX dependency
 
 RASPA3-MBX uses [Paesani Lab MBX v1.4.0](https://github.com/paesanilab/MBX/releases/tag/v1.4.0), commit [`0e01b75b`](https://github.com/paesanilab/MBX/commit/0e01b75b47611d7d51f27a34b112bdc5e2090a50). The August 2026 migration audit found that the legacy private fork added an OpenMP source fix and carried no RASPA-specific interaction parameters. The public release supplies the energy and electrostatic interface used by RASPA. [Complete audit and revision comparison](https://github.com/Chung-Research-Group/RASPA3-MBX/blob/fcf3d7a96044f471212f8b3191952b7d92ce362a/docs/mbx-public-migration.md)
 

@@ -178,7 +178,7 @@ Coordinate JSON stores whole-molecule positions. Fractional molecules and flexib
 
 ## Using binary-restart-files
 
-A binary restart restores the simulation state, including the random-number generator and running statistics. See the [MBX restart settings](../mbx-cbmc-block.md) for options that can be overridden on continuation.
+A binary restart restores the simulation state, including the random-number generator and running statistics. See the \ref mbx_extension "MBX extension manual", including the \ref mbx_cbmc_block "block settings", for options that can be overridden on continuation.
 
 During the simulation a file named `restart_data.bin` is written out.
 The option to continue from this file is
@@ -201,3 +201,29 @@ build (ideally the same commit) to resume them; compatibility with another
 RASPA release or fork is not guaranteed. Coordinate JSON is more portable for
 whole-molecule positions, but it does not preserve the complete simulation
 state described above.
+
+### Bond dipoles
+
+Binary restarts preserve guest and framework definitions, the atom order
+for mixed frameworks and the guest Ewald polarization setting. ParallelTMMC
+and WHAM use the saved worker count unless you set `NumberOfThreads`
+in the restart input. Each walker keeps
+its accepted structure factors, electric fields and random stream.
+Temporary phase tables and trial sums are rebuilt as needed.
+With a mobile dipolar framework, WHAM and ParallelTMMC resume the host
+and guest configuration of each walker together. To check a change of
+worker count with both drivers, run
+`python3 tests/check_bond_dipoles_reproducibility.py --mobile`.
+
+For direct polarization, energy records store the contribution of each
+source to each target separately from the total polarization energy.
+When an older record lacks this breakdown, RASPA initializes the
+accumulators to zero. Start a fresh production average if you need source
+contributions for every sample.
+
+When reading an older compatible record without dipoles, RASPA defaults
+to empty definitions and omits the reciprocal guest field from direct
+polarization. A binary restart continues the saved model. To add dipoles
+to existing whole-molecule coordinates, start a run with revised definitions
+and a coordinate restart. Re-equilibrate before collecting statistics.
+Keep the original checkpoint if you may need to return to an older build.

@@ -46,6 +46,7 @@ import mc_moves_statistics;
 import property_pressure;
 import transition_matrix;
 import interactions_ewald;
+import interactions_mutual_polarization;
 import equation_of_states;
 import integrators;
 import integrators_compute;
@@ -329,16 +330,17 @@ void propagateCell(System& system, const double3x3& cellVelocity, BarostatCoupli
   }
   system.simulationBox = SimulationBox(cell);
   const double3 widths = system.simulationBox.perpendicularWidths();
-  const double requiredWidth =
-      2.0 * std::max({system.forceField.cutOffFrameworkVDWAutomatic ? 0.0 : system.forceField.cutOffFrameworkVDW,
-                      system.forceField.cutOffMoleculeVDWAutomatic ? 0.0 : system.forceField.cutOffMoleculeVDW,
-                      system.forceField.cutOffCoulombAutomatic ? 0.0 : system.forceField.cutOffCoulomb});
-  if (std::min({widths.x, widths.y, widths.z}) <= requiredWidth)
+  // (the cut-offs the system is held to when it is built, 'System::checkMinimumImageCutOffs': not that of a
+  // framework that is not there, nor the Coulomb cut-off of a system without charges)
+  const double requiredWidth = 2.0 * system.minimumImageCutOff();
+  if (std::min({widths.x, widths.y, widths.z}) < requiredWidth)
     throw std::runtime_error(std::format(
-        "Thermobarostat cell violates the minimum-image cutoff requirement (widths: {}, {}, {}; required > {})",
+        "Thermobarostat cell violates the minimum-image cutoff requirement (widths: {}, {}, {}; required >= {})",
         widths.x, widths.y, widths.z, requiredWidth));
   system.forceField.initializeAutomaticCutOff(system.simulationBox);
   system.forceField.initializeEwaldParameters(system.simulationBox);
+  if (system.framework && !system.framework->bondDipoles.empty())
+    system.framework->updateBondDipoleCell(system.simulationBox);
   // The reciprocal mesh and the stored rigid-framework structure factor belong to the old cell.
   system.precomputeTotalRigidEnergy();
 }
@@ -346,7 +348,8 @@ void propagateCell(System& system, const double3x3& cellVelocity, BarostatCoupli
 // Offset of a molecule's rigid-group states inside System::groupData: the entries are ordered like
 // the molecules (component-major), with one GroupState per rigid group of the component.
 void refreshParticleNumberDependentState(RandomNumber& random, System& system, std::size_t selectedComponent,
-                                         MC_Moves::ParticleExchangeResult result, std::size_t exchangedMolecule)
+                                         MC_Moves::ParticleExchangeResult result, std::size_t exchangedMolecule,
+                                         bool previouslyConstrained)
 {
   if (result == MC_Moves::ParticleExchangeResult::Rejected) return;
 
@@ -420,16 +423,13 @@ void refreshParticleNumberDependentState(RandomNumber& random, System& system, s
       Integrators::initializeMoleculeVelocity(random, molecule, atoms, dynamics, component, system.temperature);
     }
 
-    // Where the total momentum is held at zero the molecule comes in with three degrees of freedom of the motion
-    // relative to the others, of reduced mass m M_old / M_new, and (3/2) k_B T belongs to them. A velocity drawn
-    // for the mass m and projected by the drift removal below leaves (3/2) k_B T M_old / M_new: half of it for the
-    // second molecule of two, while a deletion with the same projection takes exactly (3/2) k_B T along, so every
-    // insertion cooled the system. The velocity of the centre of mass of the molecule is scaled by
-    // sqrt(M_new / M_old) before the projection. (With a mobile framework the masses are those of the molecules
-    // alone and the factor is left at one: the framework outweighs them, and the factor is one to that ratio.)
-    if (system.conservesCenterOfMassMomentum() && !(system.framework && system.framework->hasMobileAtoms()))
+    // When the old system already had zero momentum, draw the relative motion with
+    // reduced mass m M_old / M_new before projection. A single unconstrained molecule
+    // already contributes its thermal COM motion to the relative velocity.
+    if (previouslyConstrained && system.conservesCenterOfMassMomentum())
     {
       double newMass = 0.0;
+      for (const Atom& atom : system.spanOfFrameworkAtoms()) newMass += system.forceField.pseudoAtoms[atom.type].mass;
       for (const Molecule& record : system.moleculeData) newMass += record.mass;
       const double oldMass = newMass - molecule.mass;
       if (oldMass > 0.0 && molecule.mass > 0.0)
@@ -448,12 +448,22 @@ void refreshParticleNumberDependentState(RandomNumber& random, System& system, s
             if (!component.rigidFragmentContaining(i).has_value()) dynamics[i].velocity += shift;
           }
         }
-        else
+        else if (!component.rigid)
         {
           for (std::size_t i = 0; i != molecule.numberOfAtoms; ++i) dynamics[i].velocity += shift;
         }
       }
     }
+  }
+  else if (previouslyConstrained && !system.conservesCenterOfMassMomentum() && system.moleculeData.size() == 1)
+  {
+    // Restore the independent thermal COM velocity removed from the former two-molecule system.
+    auto& survivor = system.moleculeData.front();
+    const double sigma = std::sqrt(Units::KB * system.temperature / (survivor.mass + component.totalMass));
+    const double3 drift = sigma * double3(random.Gaussian(), random.Gaussian(), random.Gaussian());
+    survivor.velocity += drift;
+    if (!system.components[survivor.componentId].rigid)
+      system.spanOfMoleculeDynamics()[survivor.atomIndex].velocity += drift;
   }
 
   // An inserted molecule brings thermal momentum and a deleted one takes its momentum along: while the centre-of-mass
@@ -713,10 +723,11 @@ MC_Moves::ParticleExchangeResult attemptParticleExchange(RandomNumber& random, S
   if (system.components[selectedComponent].mc_moves_probabilities.getProbability(Move::Types::SwapCBMC) <= 0.0)
     return MC_Moves::ParticleExchangeResult::Rejected;
 
+  const bool previouslyConstrained = system.conservesCenterOfMassMomentum();
   std::size_t exchangedMolecule{};
   const MC_Moves::ParticleExchangeResult result =
       MC_Moves::performMolecularDynamicsSwap(random, system, selectedComponent, exchangedMolecule);
-  refreshParticleNumberDependentState(random, system, selectedComponent, result, exchangedMolecule);
+  refreshParticleNumberDependentState(random, system, selectedComponent, result, exchangedMolecule, previouslyConstrained);
   return result;
 }
 
@@ -801,6 +812,20 @@ static void requireClassicalSystems(const std::vector<System>& systems)
   }
 }
 
+// A restart can enter any stage directly, bypassing setup.
+static void validateMutualDynamics(const MolecularDynamics& md)
+{
+  for (const auto& system : md.systems)
+  {
+    if (!system.forceField.mutualPolarization()) continue;
+    InputReader::validateElectrostatics(system, InputReader::SimulationType::MolecularDynamics);
+    if (md.numberOfPreInitializationCycles || md.numberOfInitializationCycles ||
+        molecularDynamicsHasParticleExchange(system.molecularDynamicsEnsemble))
+      throw std::runtime_error("Mutual polarization requires fixed composition and zero Monte Carlo "
+                               "pre-initialization and initialization cycles. Use MD equilibration instead.");
+  }
+}
+
 // the phases write to the streams that 'setup' opens: called before it they indexed an empty vector
 static void requireOpenedOutput(bool outputToFiles, std::size_t numberOfStreams, std::size_t numberOfSystems)
 {
@@ -817,6 +842,7 @@ System& MolecularDynamics::randomSystem()
 
 void MolecularDynamics::run()
 {
+  Interactions::ElectrostaticScratchScope scratchScope;
   // Semi-flexible molecules (components with rigid/flexible 'Groups') are integrated with a per-group
   // rigid-body scheme. The fixed-cell (NVE / NVT) and constant-pressure (NPT / NPT-PR) ensembles couple
   // the barostat to the rigid-group centers of mass and the flexible atoms. In the grand-canonical MD
@@ -874,6 +900,8 @@ void MolecularDynamics::createOutputFiles()
 
 void MolecularDynamics::checkpointIfDue(std::size_t cycle)
 {
+  if (outputToFiles && writeRestartEvery && (cycle + 1uz) % writeRestartEvery == 0uz)
+    for (std::size_t id = 0; id < systems.size(); ++id) systems[id].writeRestartFile(id);
   // After every 'writeBinaryRestartEvery' cycles of the stage: the cycle counted here is the one that has just been
   // done, from zero, and the test on it wrote after the first cycle and then one cycle after each interval, and
   // never at the end of a stage of exactly that many cycles.
@@ -916,6 +944,7 @@ void MolecularDynamics::createInterpolationGrids()
 void MolecularDynamics::setup()
 {
   requireClassicalSystems(systems);
+  validateMutualDynamics(*this);
   // the Monte Carlo steps of the (pre-)initialization pair two systems and address the component of both by one
   // index (as MonteCarlo::performCycle refuses)
   if (std::ranges::any_of(
@@ -961,10 +990,7 @@ void MolecularDynamics::setup()
       throw std::runtime_error(
           "MolecularDynamics does not support an external field: the integrator evaluates no "
           "external-field forces");
-    if (system.forceField.computePolarization)
-      throw std::runtime_error(
-          "MolecularDynamics does not support polarization: the integrator evaluates no "
-          "polarization forces");
+    InputReader::validateElectrostatics(system, InputReader::SimulationType::MolecularDynamics);
     if (const std::optional<std::string> reason = system.molecularDynamicsEnsembleMismatchReason())
       throw std::runtime_error(std::format("MolecularDynamics can not run {}\n", reason.value()));
     if (const std::optional<std::string> reason = system.thermobarostatUnsupportedReason())
@@ -1076,6 +1102,7 @@ void MolecularDynamics::tearDown()
 void MolecularDynamics::preInitialize(std::function<void()> call_back_function, std::size_t callBackEvery)
 {
   requireClassicalSystems(systems);
+  validateMutualDynamics(*this);
   std::size_t totalNumberOfMolecules{0uz};
   std::size_t totalNumberOfComponents{0uz};
   std::size_t numberOfStepsPerCycle{0uz};
@@ -1155,7 +1182,7 @@ void MolecularDynamics::preInitialize(std::function<void()> call_back_function, 
       }
     }
 
-    if (currentCycle % optimizeMCMovesEvery == 0uz)
+    if ((currentCycle + 1uz) % optimizeMCMovesEvery == 0uz)
     {
       for (System& system : systems)
       {
@@ -1172,6 +1199,7 @@ void MolecularDynamics::preInitialize(std::function<void()> call_back_function, 
 void MolecularDynamics::initialize(std::function<void()> call_back_function, std::size_t callBackEvery)
 {
   requireClassicalSystems(systems);
+  validateMutualDynamics(*this);
   std::size_t totalNumberOfMolecules{0uz};
   std::size_t totalNumberOfComponents{0uz};
   std::size_t numberOfStepsPerCycle{0uz};
@@ -1254,7 +1282,7 @@ void MolecularDynamics::initialize(std::function<void()> call_back_function, std
       }
     }
 
-    if (currentCycle % optimizeMCMovesEvery == 0uz)
+    if ((currentCycle + 1uz) % optimizeMCMovesEvery == 0uz)
     {
       for (System& system : systems)
       {
@@ -1271,6 +1299,7 @@ void MolecularDynamics::initialize(std::function<void()> call_back_function, std
 void MolecularDynamics::equilibrate(std::function<void()> call_back_function, std::size_t callBackEvery)
 {
   requireClassicalSystems(systems);
+  validateMutualDynamics(*this);
   requireOpenedOutput(outputToFiles, streams.size(), systems.size());
   if (simulationStage == SimulationStage::Equilibration) goto continueEquilibrationStage;
   simulationStage = SimulationStage::Equilibration;
@@ -1400,7 +1429,7 @@ void MolecularDynamics::equilibrate(std::function<void()> call_back_function, st
       }
     }
 
-    if (currentCycle % optimizeMCMovesEvery == 0uz)
+    if ((currentCycle + 1uz) % optimizeMCMovesEvery == 0uz)
     {
       for (System& system : systems)
       {
@@ -1417,7 +1446,12 @@ void MolecularDynamics::equilibrate(std::function<void()> call_back_function, st
 void MolecularDynamics::production(std::function<void()> call_back_function, std::size_t callBackEvery)
 {
   requireClassicalSystems(systems);
+  validateMutualDynamics(*this);
   std::chrono::steady_clock::time_point t1, t2;
+  // Record the last solve of each integration step, separately for each box.
+  std::vector<Interactions::Polarization::Statistics> statistics;
+  if (outputToFiles && std::ranges::any_of(systems, [](const System& s) { return s.forceField.mutualPolarization(); }))
+    statistics.resize(systems.size());
 
   requireOpenedOutput(outputToFiles, streams.size(), systems.size());
   if (simulationStage == SimulationStage::Production) goto continueProductionStage;
@@ -1493,10 +1527,12 @@ void MolecularDynamics::production(std::function<void()> call_back_function, std
 
     estimation.setCurrentSample(currentCycle);
 
-    for (System& system : systems)
+    for (std::size_t index = 0; System& system : systems)
     {
       if (currentCycle % 3uz == 0uz) attemptParticleExchange(random, system);
       system.runningEnergies = molecularDynamicsStep(system);
+      if (!statistics.empty() && system.forceField.mutualPolarization()) statistics[index].addLastSolve();
+      ++index;
       ++numberOfSteps;
 
       system.accountConservedEnergy();
@@ -1549,11 +1585,10 @@ void MolecularDynamics::production(std::function<void()> call_back_function, std
         // reported whatever the coupling. 'sampleProperties' adds the ideal-gas part back.
         if (system.thermobarostat.has_value())
         {
-          const double volume = system.simulationBox.volume;
           system.currentExcessPressureTensor =
               barostatPressureTensor(system, molecularPressure.second, system.thermobarostat->coupling,
                                      system.thermobarostat->translationalDegreesOfFreedom);
-          const double ideal = static_cast<double>(system.numberOfIdealGasPressurePoints()) / (system.beta * volume);
+          const double ideal = system.sampledIdealPressure();
           system.currentExcessPressureTensor.ax -= ideal;
           system.currentExcessPressureTensor.by -= ideal;
           system.currentExcessPressureTensor.cz -= ideal;
@@ -1689,6 +1724,17 @@ void MolecularDynamics::production(std::function<void()> call_back_function, std
   for (std::size_t system_id{0}; System& system : systems)
   {
     if (outputToFiles) system.writePropertiesEvolution(system_id, absoluteCurrentCycle, true);
+    if (!statistics.empty() && statistics[system_id].solves)
+    {
+      const auto& pcg = statistics[system_id];
+      std::print(streams[system_id], "Mutual polarization PCG over {} production steps, mean iterations {:.3f}, "
+                                     "maximum {}, final relative residual {:.6e}\n",
+                 pcg.solves, pcg.averageIterations(), pcg.maximumIterations, pcg.lastRelativeResidual);
+      outputJsons[system_id]["mutualPolarization"] = {{"steps", pcg.solves},
+                                                     {"averageIterations", pcg.averageIterations()},
+                                                     {"maximumIterations", pcg.maximumIterations},
+                                                     {"lastRelativeResidual", pcg.lastRelativeResidual}};
+    }
     ++system_id;
   }
 

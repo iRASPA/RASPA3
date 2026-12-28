@@ -258,6 +258,44 @@ TEST(constraints, a_fixed_angle_with_a_flexible_arm_is_refused_by_the_dynamics)
   EXPECT_THROW(step(system, thermostat), std::runtime_error);
 }
 
+// A straight FIXED bend between two FIXED bonds (a linear triatomic) gave a 1-3 distance of the sum of the bonds,
+// which holds nothing the bonds do not hold and leaves SHAKE without a direction to bring the middle atom back
+// onto the line: the dynamics refuses it instead of failing to converge.
+TEST(constraints, a_straight_fixed_angle_is_refused_by_the_dynamics)
+{
+  const ForceField forceField = makeForceField();
+  for (const double angle : {180.0, 0.0})
+  {
+    Potentials::IntraMolecularPotentials potentials{};
+    potentials.bonds = {BondPotential({0, 1}, BondType::Fixed, {1.0}), BondPotential({1, 2}, BondType::Fixed, {1.2})};
+    potentials.bends = {BendPotential({0, 1, 2}, BendType::Fixed, {angle})};
+    const double end = angle == 0.0 ? -1.2 : 1.2;
+    const Component trimer(forceField, "linear", 305.33, 4871800.0, 0.0993,
+                           {site({-1.0, 0.0, 0.0}), site({0.0, 0.0, 0.0}), site({end, 0.0, 0.0})}, chain(3), potentials,
+                           5, 21);
+    EXPECT_EQ(trimer.distanceConstraints.size(), 2uz) << angle;
+    ASSERT_EQ(trimer.unsupportedDynamicsConstraints.size(), 1uz) << angle;
+    EXPECT_THROW(trimer.requireSupportedDynamicsConstraints(), std::runtime_error);
+  }
+}
+
+// A FIXED Urey-Bradley distance next to a FIXED bend between FIXED bonds: one constraint when the two agree, and a
+// refusal when they do not (the Urey-Bradley term was left out without a word, whatever its length).
+TEST(constraints, a_fixed_urey_bradley_distance_that_contradicts_the_fixed_angle_is_refused)
+{
+  const ForceField forceField = makeForceField();
+  const double distance = 2.0 * std::sin(0.5 * 109.47 * std::numbers::pi / 180.0);
+  for (const bool agrees : {true, false})
+  {
+    Component trimer = makeTrimer(forceField);
+    trimer.intraMolecularPotentials.ureyBradleys = {
+        UreyBradleyPotential({0, 2}, UreyBradleyType::Fixed, {agrees ? distance : distance + 0.1})};
+    trimer.buildDistanceConstraints();
+    EXPECT_EQ(trimer.distanceConstraints.size(), 3uz);
+    EXPECT_EQ(trimer.unsupportedDynamicsConstraints.size(), agrees ? 0uz : 1uz);
+  }
+}
+
 TEST(constraints, drawn_velocities_are_stationary_and_carry_the_temperature_of_the_remaining_freedom)
 {
   const ForceField forceField = makeForceField();

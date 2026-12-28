@@ -996,8 +996,10 @@ Slot& acquire(MBXEngine& engine, const MBXEngine::Configuration& configuration, 
     if (hostMode == Slot::HostMode::ClusterGPUWaterTrimer || hostMode == Slot::HostMode::PeriodicGPUWaterTrimer)
     {
       const auto params = slot->system.GetJsonConfig().at("MBX");
+      // (monomers of the force-field terms, "ff_mons", are not those of the built-in model)
       if (std::strcmp(MBX_VERSION, "1.4.0") != 0 || !slot->system.Get3bIgnorePoly().empty() ||
-          params.at("monomers_file") != "" || params.at("nonbonded_file") != "" || params.at("connectivity_file") != "")
+          !slot->system.GetFFMons().empty() || params.at("monomers_file") != "" ||
+          params.at("nonbonded_file") != "" || params.at("connectivity_file") != "")
         throw std::invalid_argument(
             "CUDA water-trimer minimization requires the built-in MB-pol model with 3B enabled");
       slot->system.Add3bIgnorePoly("h2o", "h2o", "h2o");
@@ -1580,18 +1582,34 @@ void MBXEngine::requestCUDADevice() noexcept
 namespace
 {
 // MB-pol's fourth site lies on the HOH bisector. MBX verifies this construction for the configured rigid template.
-std::vector<double> electrostaticSites(std::span<const double> real, bool water)
+// The hydrogens are taken at their image nearest to the oxygen, as MBX makes its molecules whole: the bisector of a
+// molecule that is split over a face of the cell is not that of its three stored positions. ('cell' has the three
+// lattice vectors one after the other. The molecules of RASPA are whole, and their coordinates are used as they are.)
+std::vector<double> electrostaticSites(std::span<const double> real, bool water, const std::array<double, 9>& cell)
 {
   if (real.size() % 9 != 0) throw std::logic_error("Incomplete rigid guest molecule");
   if (!water) return {real.begin(), real.end()};
   constexpr double gamma = 0.426706882;
+  const std::array<double, 9> inverse = MBXGuestEwald::detail::Cell(cell).inverse;
   std::vector<double> sites;
   sites.reserve(real.size() / 9 * 12);
   for (std::size_t i = 0; i < real.size(); i += 9)
   {
-    sites.insert(sites.end(), real.begin() + i, real.begin() + i + 9);
-    for (std::size_t j = i; j < i + 3; ++j)
-      sites.push_back((1.0 - gamma) * real[j] + (0.5 * gamma) * (real[j + 3] + real[j + 6]));
+    std::array<double, 9> whole;
+    std::copy_n(real.begin() + i, 9, whole.begin());
+    for (std::size_t h = 3; h < 9; h += 3)
+    {
+      const double x = whole[h] - whole[0], y = whole[h + 1] - whole[1], z = whole[h + 2] - whole[2];
+      for (std::size_t axis = 0; axis < 3; ++axis)
+      {
+        const double images = std::floor(inverse[axis] * x + inverse[axis + 3] * y + inverse[axis + 6] * z + 0.5);
+        if (images == 0.0) continue;
+        for (std::size_t k = 0; k < 3; ++k) whole[h + k] -= images * cell[3 * axis + k];
+      }
+    }
+    sites.insert(sites.end(), whole.begin(), whole.end());
+    for (std::size_t j = 0; j < 3; ++j)
+      sites.push_back((1.0 - gamma) * whole[j] + (0.5 * gamma) * (whole[j + 3] + whole[j + 6]));
   }
   return sites;
 }
@@ -1638,7 +1656,7 @@ std::string MBXEngine::prepareGuestEwald(const std::string& settings, const Host
     probe.SetUpFromJson(settings);
     const auto charges = probe.GetCharges();
     const auto factors = probe.GetPolarizabilityFactors();
-    const auto expected = electrostaticSites(molecule.xyz, water);
+    const auto expected = electrostaticSites(molecule.xyz, water, this->host.cell);
     const auto sites = probe.GetXyz();
     if (sites.size() != expected.size() || charges.size() * 3 != sites.size() || factors.size() != charges.size())
       return "unexpected number of MBX electrostatic sites";
@@ -1681,7 +1699,7 @@ double MBXEngine::guestEwaldTrial(const Configuration& retained, const Configura
   requireCoordinates(next);
   try
   {
-    const auto xyz = electrostaticSites(retained.xyz, water);
+    const auto xyz = electrostaticSites(retained.xyz, water, this->host.cell);
     if (!state.current || *state.current != retained.xyz)
     {
       if (state.pending && *state.pending == retained.xyz && sum.hasTrial())
@@ -1717,7 +1735,7 @@ double MBXEngine::guestEwaldTrial(const Configuration& retained, const Configura
       return sum.energy() + state.currentHost;
     }
     state.pending.reset();
-    const auto trialSites = electrostaticSites(added, water);
+    const auto trialSites = electrostaticSites(added, water, this->host.cell);
     const std::size_t width = 3 * state.sites.size();
     const double guest = sum.trial(xyz, removed, trialSites);
     const double oldHost =
@@ -1741,7 +1759,7 @@ std::array<double, 2> MBXEngine::guestEwaldEndpoint(const Configuration& configu
 {
   if (!guestReference) throw std::logic_error("Guest Ewald reference has not been prepared");
   requireCoordinates(configuration);
-  const auto xyz = electrostaticSites(configuration.xyz, guestReference->sites.size() == 4);
+  const auto xyz = electrostaticSites(configuration.xyz, guestReference->sites.size() == 4, host.cell);
   return {guestReference->sum->evaluate(xyz), guestHostEnergy(*this, xyz)};
 }
 
@@ -3185,6 +3203,7 @@ void MBXEngine::forgetEnergies()
   acceptedPairs.reset();
   for (Slot& slot : slots)
   {
+    slot.monomerLedger = {};
     slot.waterClusters = {};
     slot.waterTrimers = {};
   }

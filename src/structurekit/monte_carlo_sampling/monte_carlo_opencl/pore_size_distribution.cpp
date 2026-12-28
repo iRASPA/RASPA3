@@ -184,8 +184,9 @@ void MC_OpenCL_PoreSizeDistribution::run(const SampledStructure &structure,
   cl_int number_of_atoms = cl_int(numberOfAtoms);
   cl_int number_of_inner_steps_parameter = cl_int(number_of_inner_steps);
 
+  // The range is a diameter, as on the other routes to this curve, and the bins are of radius: half as wide.
   // (no bins is a histogram of nothing, and a bin of no width rather than a range over nought)
-  double delta_r = numberOfBins > 0 ? maximumRange.value_or(10.0) / static_cast<double>(numberOfBins) : 0.0;
+  double delta_r = numberOfBins > 0 ? 0.5 * maximumRange.value_or(20.0) / static_cast<double>(numberOfBins) : 0.0;
 
   // A second run is a run of its own and does not add to the first.
   std::ranges::fill(histogram, 0.0);
@@ -285,7 +286,8 @@ void MC_OpenCL_PoreSizeDistribution::run(const SampledStructure &structure,
     if (!(delta_r > 0.0)) continue;
 
     // A size past the end of the range is drawn in no bin, and is at or above every one of them.
-    const double bin = static_cast<double>(largest_radius[0]) / delta_r;
+    const double range = delta_r * static_cast<double>(numberOfBins);
+    const double bin = static_cast<double>(largest_radius[0]) < range ? static_cast<double>(largest_radius[0]) / delta_r : static_cast<double>(numberOfBins);
     const std::size_t index = bin < static_cast<double>(numberOfBins) ? static_cast<std::size_t>(bin) : numberOfBins;
     if(index < numberOfBins) histogram[index]++;
     for(std::size_t k = 0; k <= index && k < numberOfBins; ++k)
@@ -330,26 +332,6 @@ void MC_OpenCL_PoreSizeDistribution::run(const SampledStructure &structure,
 const char* MC_OpenCL_PoreSizeDistribution::poreSizeDistributionKernelSource = R"foo(
 
 // Function to perform the atomic max
-// https://stackoverflow.com/questions/18950732/atomic-max-for-floats-in-opencl
-//
-inline void AtomicMax(volatile __global float *source, const float operand)
-{
-  union 
-  {
-    unsigned int intVal;
-    float floatVal;
-  } newVal;
-  union
-  {
-    unsigned int intVal;
-    float floatVal;
-  } prevVal;
-  do 
-  {
-     prevVal.floatVal = *source;
-     newVal.floatVal = max(prevVal.floatVal,operand);
-  } while (atomic_cmpxchg((volatile __global unsigned int *)source, prevVal.intVal, newVal.intVal) != prevVal.intVal);
-}
 
 // The shortest image of a displacement, in Angstrom. The cell handed in is an obtuse superbase of the lattice:
 // the image nearest in fractions of it to begin with, and then whichever of its three vectors, their sums in
@@ -455,6 +437,6 @@ __kernel void ComputePoreSizeDistribution(__global float4 *frameworkPositions,
   // Compared as distances and not as squares: room without limit squared is past what a float holds.
   if(sqrt(rr) > radius) return;
 
-  AtomicMax(largest_radius, radius);
+  atomic_max((volatile __global int *)largest_radius, as_int(fmax(radius, 0.0f)));
 }
 )foo";

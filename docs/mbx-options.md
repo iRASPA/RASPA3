@@ -1,6 +1,7 @@
 # MBX input and execution options
+\page mbx_options MBX input and execution options
 
-See the [MBX model catalog](mbx-models.md) for model identifiers, available cross terms, example settings and local parameter extraction.
+See the \ref mbx_models "MBX model catalog" for model identifiers, available cross terms, example settings and local parameter extraction.
 
 See [fixed-cell UFF framework sampling](mbx-joint-hmc.md) for experimental host and guest hybrid Monte Carlo.
 
@@ -353,9 +354,9 @@ When overriding mesh density, leave the corresponding `grid_fftdim_elec` or `gri
 
 | Calculation | Settings and defaults |
 |---|---|
-| Block sampling, waste recycling, induction fractions and fixed-framework fields | [Block and field options](mbx-cbmc-block.md#input-options) |
-| Local two- and three-body updates, parallel CO₂ CBMC and PME spline buffers | [Monte Carlo execution](mbx-cbmc-block.md#mbx-monte-carlo-execution-options) · [Local energy updates](mbx-cbmc-block.md#local-energy-updates-in-monte-carlo) |
-| Dimer lists, CBMC timing and the dipole solver | [Dimer and CBMC options](mbx-cbmc-block.md#dimer-neighbor-search-and-cbmc-profiling) · [GPU mutual induction](mbx-cbmc-block.md#gpu-mutual-induction) |
+| Block sampling, waste recycling, induction fractions and fixed-framework fields | \ref mbx_cbmc_block "Block and field options" |
+| Local two- and three-body updates, parallel CO₂ CBMC and PME spline buffers | \ref mbx_cbmc_block "Monte Carlo execution and local energy updates" |
+| Dimer lists, CBMC timing and the dipole solver | \ref mbx_cbmc_block "Dimer, CBMC, and GPU mutual induction options" |
 | CUDA trimer energies, graph replay, resident trial data and batched component energies | [CUDA options and dependencies](release-notes-mbx-integration.md#optional-cuda-paths-for-monte-carlo-energy-evaluations) |
 | Checkpoint caches, accepted-energy logs, production snapshots and per-evaluation timing | [Output options](release-notes-mbx-integration.md#npt-sampling-and-output) |
 

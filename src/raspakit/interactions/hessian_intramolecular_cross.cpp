@@ -311,6 +311,8 @@ RunningEnergy Interactions::computeIntraMolecularBondBendHessian(
           Minimization::angleInternalCoordinate(atom_span[A].position, atom_span[B].position, atom_span[C].position);
 
       const auto& p = term.parameters;
+      // Keep the physical branch when straightAngleInCosine probes away from the cap.
+      const bool cappedScreenedVessal = std::abs(theta.value - std::numbers::pi) < 1.0e-8;
       // the derivatives of U in (r_ab, r_bc, theta) at the coordinate values given
       const auto evaluate = [&](const std::array<double, 3>& values) -> CoordinateDerivatives
       {
@@ -352,11 +354,11 @@ RunningEnergy Interactions::computeIntraMolecularBondBendHessian(
               U = (p[0] / 8.0) * (thetaMinusPi * thetaMinusPi) * expDual(exponent);
               break;
             }
-            // at the straight angle itself the wall of the form is infinite and has no derivatives (they were
-            // infinity times zero, NaN); none, as the gradient routine takes it
-            if (thetaMinusPi.v == 0.0) break;
+            // The denominator is constant inside the same cap as the energy and force.
+            const Dual<3> denominator =
+                cappedScreenedVessal ? Dual<3>::constant(1.0e-16) : thetaMinusPi * thetaMinusPi;
             const Dual<3> bracket = ((p[1] - pi) * (p[1] - pi)) - (thetaMinusPi * thetaMinusPi);
-            U = (Dual<3>::constant(p[0] / 8.0) * reciprocal(thetaMinusPi * thetaMinusPi)) * (bracket * bracket) *
+            U = (Dual<3>::constant(p[0] / 8.0) * reciprocal(denominator)) * (bracket * bracket) *
                 expDual(exponent);
             break;
           }

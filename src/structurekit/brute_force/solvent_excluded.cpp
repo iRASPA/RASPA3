@@ -60,6 +60,10 @@ class ProbeCentreCloud
   // with one of those in reach is inside the space the probe can occupy, and so is not on its surface.
   bool anyWithin(const BruteForceStructure &structure, const double3 &position, double distance) const
   {
+    // nothing is nearer than no distance at all (the distances are compared squared, and a negative one, as a probe
+    // of under the whisker held off its radius gives, came out as a positive reach)
+    if (!(distance > 0.0)) return false;
+
     double3 s = structure.wrappedFractional(position);
     double3 home = this->unitCell.cell * s;
 
@@ -279,13 +283,22 @@ double lowestAlongArc(const double3 &m, const double3 &p, const double3 &q)
 // below it, left every pair with a contact on either side, no edge at all, and no patch. Contacts all within the
 // tolerance of one plane are taken in order round it, each plane facing the way the contacts lean as a whole, as
 // three contacts are taken round their cycle: the patch is the hemisphere where they go all the way round and
-// nothing where they leave more than half the circle open. The plane through two directions all but parallel or
-// opposite turns with the last digits of them, and is left out.
+// nothing where they leave more than half the circle open; contacts that are on both sides of the plane all the
+// same, and all the way round, are in no hemisphere, and are asked for first. The plane through two directions all
+// but parallel or opposite turns with the last digits of them, and is left out.
 bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, std::vector<double3>& normals,
                         std::vector<std::pair<std::size_t, std::size_t>>& pairs)
 {
   const double sideTolerance = 4.0 * contactTolerance;
-  constexpr double pairTolerance = 1.0e-5;
+  // Two directions closer to parallel or opposite than the directions are known to have no plane of their own. The
+  // bound was 1e-5, a hundred times that: four contacts on half a circle, lifted by 2e-6 out of its plane, have
+  // their first and last 4e-6 from opposite, and the plane through those two, which closes the patch, was left
+  // out. The patch was then the hemisphere over the three other planes, twice the quarter of the sphere it is.
+  const double pairTolerance = sideTolerance;
+  // The side of a plane taken as it is computed, for the question that the tolerance must not decide (below): the
+  // contacts of a framework that are in one plane by its symmetry are in it to the last digits, and are not taken
+  // for contacts on both sides of it.
+  constexpr double strictTolerance = 1.0e-10;
   const std::size_t touching = t.size();
 
   // the plane of the two directions furthest from parallel
@@ -316,6 +329,40 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
     lean += side;
     if (std::abs(side) > sideTolerance) coplanar = false;
   }
+  // Contacts on both sides of every plane through two of them, and all the way round, lie in no hemisphere: four
+  // at the corners of a flattened tetrahedron, alternately 1.5e-7 above and below a plane, hold the probe as those
+  // of a regular one do, and the patch is the whole sphere. Taken round the plane as below they gave half of it,
+  // and, where the vertex is asked how it moves, a velocity of one over the flattening. They lie in no hemisphere
+  // where no plane through two of them has the others on one side, which is asked here as the numbers have it and
+  // not within the tolerance. It is asked of every set of contacts and not of those within the tolerance of one
+  // plane only: with one pair lifted by 1e-5 and the other let down by 1.5e-7 the contacts are not within it, and
+  // in the search for the edges of the hull below, which is within the tolerance, the pair let down counted as on
+  // the plane of the pair lifted: an edge, and a hemisphere for the whole sphere.
+  {
+    bool inNoHemisphere = true;
+    for (std::size_t a = 0; a + 1 < touching && inNoHemisphere; ++a)
+    {
+      for (std::size_t b = a + 1; b < touching && inNoHemisphere; ++b)
+      {
+        double3 normal = double3::cross(t[a], t[b]);
+        const double length = normal.length();
+        if (length < pairTolerance) continue;
+        normal = normal * (1.0 / length);
+        bool anyPositive = false;
+        bool anyNegative = false;
+        for (std::size_t c = 0; c < touching; ++c)
+        {
+          if (c == a || c == b) continue;
+          const double side = double3::dot(normal, t[c]);
+          if (side > strictTolerance) anyPositive = true;
+          if (side < -strictTolerance) anyNegative = true;
+        }
+        if (!(anyPositive && anyNegative)) inNoHemisphere = false;
+      }
+    }
+    if (inNoHemisphere) return true;  // no plane: the whole sphere
+  }
+
   if (coplanar)
   {
     if (lean < 0.0) pole = -pole;
@@ -415,16 +462,16 @@ BruteForceSolventExcluded BruteForceSolventExcluded::compute(const BruteForceStr
         // Every image of the other atom is its nearest one plus a lattice translation, and the nearest is
         // no further off than that translation is long, so the walk stops where it can no longer reach.
         double3 base = structure.nearestImage(home, elsewhere);
-        double reach = inflated.radii[atom] + inflated.radii[other];
+        const double reach = inflated.radii[atom] + inflated.radii[other] + 2.0 * contactTolerance;
 
         for (const BruteForceStructure::Image &image : inflated.images())
         {
-          if (image.distance - base.length() >= reach) break;
+          if (image.distance - base.length() > reach) break;
 
           double3 dr = base + image.translation;
 
           double distanceSquared = double3::dot(dr, dr);
-          if (distanceSquared >= reach * reach || distanceSquared < 1.0e-12) continue;
+          if (distanceSquared > reach * reach || distanceSquared < 1.0e-12) continue;
 
           double3 centre = home + dr;
 

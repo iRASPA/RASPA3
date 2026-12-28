@@ -604,17 +604,13 @@ TEST(polarization_phonon, gamma_point_matches_normal_modes_rigid_molecule_in_fra
   }
 }
 
-// The Ewald reciprocal field of the induced-dipole model holds the framework through the structure factor of its
-// lab-fixed atoms: with charged mobile framework atoms the Monte Carlo differences missed their field (it drifted
-// with every move) and the pressure terminated the program (a throw from inside a noexcept function). The input
-// reader refused the mix; the System does as well now, for a system built in code or from Python. Uncharged mobile
-// atoms contribute nothing to the field and are accepted.
-TEST(polarization_phonon, system_refuses_charged_mobile_framework_atoms_with_ewald_polarization)
+TEST(polarization_phonon, mobile_framework_charges_polarize_guests_without_bond_dipoles)
 {
   ForceField forceField({{"P", false, 15.0, 0.4, 1.5, 8, false}, {"N", false, 14.0, -0.4, 1.2, 8, false}},
                         {{60.0, 3.0}, {40.0, 3.2}}, ForceField::MixingRule::Lorentz_Berthelot, 11.0, 11.0, 11.0, true,
                         false, true);
   forceField.computePolarization = true;
+  forceField.useEwaldRealSpaceTable = false;
   forceField.automaticEwald = false;
   forceField.EwaldAlpha = 0.3;
   forceField.numberOfWaveVectors = int3(8, 8, 8);
@@ -629,14 +625,14 @@ TEST(polarization_phonon, system_refuses_charged_mobile_framework_atoms_with_ewa
     Framework framework(forceField, "flexible", box, 1, frameworkAtoms, frameworkAtoms, {1, 1, 1});
     framework.rigid = false;
     ASSERT_TRUE(framework.hasMobileAtoms());
+    System system(forceField, box, false, 300.0, 1e4, 1.0, {framework}, {cation}, {}, {1}, 5);
+    ASSERT_FALSE(system.hasBondDipoles());
+    system.spanOfMoleculeAtoms()[0].position = {9.0, 12.0, 12.0};
+    const auto energy = system.computeTotalEnergies();
     if (charge != 0.0)
-    {
-      EXPECT_THROW(System(forceField, box, false, 300.0, 1e4, 1.0, {framework}, {cation}, {}, {1}, 5),
-                   std::runtime_error);
-    }
+      EXPECT_LT(energy.polarization, 0.0);
     else
-    {
-      EXPECT_NO_THROW(System(forceField, box, false, 300.0, 1e4, 1.0, {framework}, {cation}, {}, {1}, 5));
-    }
+      EXPECT_EQ(energy.polarization, 0.0);
+    EXPECT_NEAR(system.computeMolecularPressure().first.polarizationEnergy.energy, energy.polarization, 1.e-9);
   }
 }

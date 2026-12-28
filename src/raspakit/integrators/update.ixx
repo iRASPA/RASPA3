@@ -23,6 +23,14 @@ import polymer_links;
 
 export namespace Integrators
 {
+/// SHAKE or RATTLE could not hold the constraints of a molecule within their iterations: the step was too large for
+/// them. Molecular dynamics stops on it as on any other error. A hybrid Monte Carlo trajectory, whose time step is
+/// adapted and not set, refuses the proposal.
+struct ConstraintConvergenceError : std::runtime_error
+{
+  using std::runtime_error::runtime_error;
+};
+
 /**
  * \brief Scales the velocities and orientation momenta of molecules.
  *

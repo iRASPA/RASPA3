@@ -76,6 +76,9 @@ export struct PolymerizationSettings
   double chiralForceConstant{40000.0};   ///< [K] of the restraint on the normalised chiral volume ('ForceConstant').
   double chiralReferenceVolume{0.6};     ///< [-] magnitude of the normalised chiral volume held ('ReferenceVolume').
 
+  /// (the input reader holds the settings of every system against those of the first: the driver has one set)
+  bool operator==(const PolymerizationSettings &) const = default;
+
   static std::string tacticityName(Tacticity tacticity)
   {
     switch (tacticity)

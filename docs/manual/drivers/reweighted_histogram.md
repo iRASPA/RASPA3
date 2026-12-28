@@ -172,10 +172,9 @@ Explicit grids and all production pressures stay fixed.
 and fugacity of each replica. Replica filenames retain the initial pressures
 so that a restart appends to the same files.
 
-WHAM restart format 4 saves the bias method, transition matrices and
-stability checks together with the ladder statistics. Formats 1 (RASPA
-3.1.0), 2 and 3 resume with Wang–Landau. Unfinished automatic equilibration
-from format 2 starts fresh overlap checks at the saved configuration.
+WHAM restart format 2 saves the bias method, transition matrices and
+stability checks together with the ladder statistics. RASPA 3.1.0
+checkpoints use format 1 and resume with Wang–Landau.
 
 ## Learning the fractional bias
 
@@ -307,6 +306,56 @@ and does not establish a phase transition. Other outcomes are
 `Inconsistent`, `PlateauFallback` and `Unavailable`. Fallback areas
 are diagnostic only and carry no BET precision estimate.
 
+More than one window can be valid, and the area depends on which one is
+fitted. The choice is a convention: a small change of the isotherm can move
+the fit to another valid window. The final report therefore also gives the
+lowest, highest and mean area over all valid windows. These are the windows
+of at least five pressures and a pressure ratio of at least 1.8 that meet the
+criteria of a `Valid` fit. They may extend past the maximum of $n(1-x)$ until
+it has fallen by 1%, as the fitted window may. The mean weights a window by
+the width of its end points in $\ln x$, so that a dense part of the pressure
+grid does not dominate it. The JSON field `validWindows` contains `count`,
+`lowestArea`, `highestArea`, `meanArea` and `meanAreaError` (m²/g). Each
+production check has them in `betValidWindows`, without the error.
+
+The mean and the range answer different questions.
+
+- The error of the mean is its sampling error, a jackknife estimate that
+  searches the valid windows again in each isotherm with one block left out.
+  It decreases with longer sampling. Use the mean and its error to compare two
+  runs or methods for the same material. The report omits the error if one of
+  these isotherms has no valid window.
+- The range tells how far the area depends on the choice of the window. It is
+  a property of the isotherm and does not decrease with longer sampling, so it
+  is not an error of the mean and takes no part in the BET target or in
+  stopping the production. Quote it with an area that is compared with
+  experiment or with another analysis.
+
+The error of the fitted area is the sampling error in the fitted window only.
+Two runs can differ by more than that error if they are fitted in different
+windows. The areas need not be spread evenly over the range: with two groups
+of valid windows the mean can lie between them.
+
+For a valid sampled fit with positive slope, the final BET report checks
+how well the line extrapolates above its upper endpoint. Starting at that
+endpoint, the scan follows distinct pressures up to the Rouquerol peak
+or $P/P_0=0.30$, whichever comes first. Repeated loadings at one pressure
+are averaged. The scan stops before $g=n(1-x)$ falls more than 1% or
+$y=x/g$ falls more than 2% below their respective running maxima.
+
+The JSON fields `postWindowPoints` and `postWindowEnd` give the count
+including the anchor and the last relative pressure. The driver sets
+`partialSurfaceWarning` when all three conditions hold.
+
+- `postWindowRouquerolOverhang`, the maximum $g$ divided by its anchor value, is at least 1.10.
+- `postWindowBETExcess`, the maximum measured loading divided by the BET prediction at the same pressure, is at least 1.10. This ratio has a floor of one.
+- `postWindowSlopeRatio`, the least-squares slope of $y$ against $x$ divided by the fitted slope, is at most 0.75. It is null unless the scan includes at least five distinct pressures and reaches 1.2 times the anchor pressure.
+
+These thresholds screen for systematic excess uptake. Heterogeneous sites
+and cooperative filling can both affect the extrapolation. A missing slope
+leaves the warning off even on heterogeneous surfaces. The warning changes
+neither `betStatus` nor the fit, its uncertainty or production stopping.
+
 After three consecutive complete checks with the same non-valid status,
 automatic production can stop with `terminationReason` set to
 `NoValidBETWindow` and `productionConverged` set to `false`.
@@ -359,6 +408,14 @@ Peng-Robinson equation of state). The fluctuations give the isosteric heat by
 the same formula as in a single simulation, now as a continuous function of
 loading.
 
+For a flexible adsorbate on a temperature ladder, the reweighted results refer
+to the true fugacity at every temperature, whatever `"IdealGasRosenbluthWeight"`
+the replicas were run with. A replica that was given a weight other than that of
+the growth sampled another activity than that of its pressure. The analysis
+accounts for this, so its directly measured loading then differs from the
+reweighted isotherm at the same temperature and pressure. The self-consistency
+check compares each replica with the state it sampled.
+
 **How far can one reweight?** The answer is in the samples. The reweighted
 average is a weighted sum over the pooled samples, and when a few samples
 carry most of the weight the result is unreliable. The *effective sample
@@ -394,7 +451,8 @@ the run, but not within each block, do not spoil the error.
 
 The output notes in how many blocks the state points do not overlap within the
 block: the run is then short. The BET fits are repeated in the pressure window of
-the full fit, so the error of the area leaves out the choice of the window. No
+the full fit, so the error of the area leaves out the choice of the window; the
+range of the area over all valid windows is given next to it. No
 estimate from one run sees fluctuations slower than a block; compare independent
 runs when in doubt.
 
@@ -439,6 +497,11 @@ Two practical points follow from the theory:
   diagnostic.
 - **One adsorbate.** The histograms are collected over the number of
   molecules of one component. Cations of a fixed number may be present.
+- **Permanent bond dipoles.** Use Ewald electrostatics for dipoles on
+  the adsorbate or a rigid framework. The sampled energy includes the
+  dipole interactions and, when enabled, polarization. Fractional runs
+  contribute at λ = 0. The BET scouts and replicas keep the Coulomb
+  interval for a dipolar probe even when its site charges are zero.
 - **Temperature-independent potentials.** The method reuses each sampled
   energy at all temperatures, so potentials that depend on the temperature
   (Feynman-Hibbs) are refused.

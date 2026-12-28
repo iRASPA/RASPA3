@@ -25,9 +25,8 @@ import averages;
 import forcefield;
 import interactions_framework_molecule;
 import interactions_intermolecular;
-import interactions_ewald;
 import interactions_external_field;
-import interactions_polarization;
+import mc_moves_electrostatics;
 import mc_moves_move_types;
 import mc_moves_cputime;
 
@@ -115,9 +114,6 @@ std::optional<RunningEnergy> MC_Moves::identityChangeMove(RandomNumber &random, 
   }
 
   std::span<const Atom> newMolecule = std::span(growData->atoms.begin(), growData->atoms.end());
-  std::vector<Atom> old_molecule(oldMoleculeAtoms.begin(), oldMoleculeAtoms.end());
-  std::vector<double3> old_electric_field(old_molecule.size());
-  std::vector<double3> new_electric_field(newMolecule.size());
 
   startComponent.mc_moves_statistics.addConstructed(move);
 
@@ -129,15 +125,9 @@ std::optional<RunningEnergy> MC_Moves::identityChangeMove(RandomNumber &random, 
                                            {.firstBead = CBMC::FirstBeadScheme::Pinned});
             });
 
-  RunningEnergy energyFourierDifference =
-      timed(system, startComponent, move, Move::Timing::Ewald,
-            [&]
-            {
-              return Interactions::energyDifferenceEwaldFourier(
-                  system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik,
-                  system.forceField, system.simulationBox, system.components, newMolecule, oldMoleculeAtoms,
-                  system.ewaldMoveNetCharge(), system.ewaldMoveChargeDerivative(oldMoleculeAtoms));
-            });
+  ElectrostaticTrial electrostatics;
+  const auto correction = electrostatics.replace(system, newMolecule, oldMoleculeAtoms,
+                                                  EwaldTiming{system, startComponent, move});
 
   // Tail correction from the scaled (scalingVDW) pseudo-atom composition of the box, so that coexisting
   // fractional molecules count with their coupling and their dU/dlambda is carried along.
@@ -153,53 +143,10 @@ std::optional<RunningEnergy> MC_Moves::identityChangeMove(RandomNumber &random, 
                                                                                 newMolecule, oldMoleculeAtoms);
             });
 
-  std::vector<double3> electricFieldNeighborDelta;
-  RunningEnergy polarizationDifference;
-  if (system.forceField.computePolarization)
-  {
-    Interactions::computeFrameworkMoleculeElectricFieldDifference(system.forceField, system.simulationBox,
-                                                                  system.spanOfFrameworkAtoms(), new_electric_field,
-                                                                  old_electric_field, growData->atoms, old_molecule);
-
-    Interactions::computeEwaldFourierElectricFieldDifference(
-        system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik, system.storedEik,
-        system.trialEik, system.forceField, system.simulationBox, new_electric_field, old_electric_field,
-        growData->atoms, old_molecule);
-
-    // Molecule-molecule polarization: the old and new molecule occupy the same "slot", so the grown atoms are given
-    // the old molecule's id for the field-difference so that the transformed molecule's own atoms are skipped (only
-    // the field change on the surrounding molecules is retained). The inter-molecular energy is already accounted for
-    // through CBMC, so the returned energy is discarded.
-    if (!system.forceField.omitInterPolarization)
-    {
-      std::vector<Atom> newAtomsForField(growData->atoms.begin(), growData->atoms.end());
-      if (!old_molecule.empty())
-      {
-        for (Atom &atom : newAtomsForField) atom.moleculeId = old_molecule.front().moleculeId;
-      }
-
-      electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
-      [[maybe_unused]] std::optional<RunningEnergy> interPolarizationEnergy =
-          Interactions::computeInterMolecularPolarizationElectricFieldDifference(
-              system.forceField, system.simulationBox, electricFieldNeighborDelta, new_electric_field,
-              old_electric_field, system.spanOfMoleculeAtoms(), newAtomsForField, old_molecule);
-    }
-
-    polarizationDifference = Interactions::computePolarizationEnergyDifference(
-        system.forceField, new_electric_field, old_electric_field, growData->atoms, old_molecule);
-
-    if (!system.forceField.omitInterPolarization)
-    {
-      polarizationDifference += Interactions::computePolarizationEnergyNeighborDifference(
-          system.forceField, system.spanOfMoleculeElectricField(), electricFieldNeighborDelta,
-          system.spanOfMoleculeAtoms());
-    }
-  }
-
   // Ewald and polarization energy differences in log space (the Boltzmann factor of the Fourier/self terms of
   // charged molecules overflows or underflows on its own)
   const double logCorrectionFactorEwald =
-      -system.beta * (energyFourierDifference.potentialEnergy() + polarizationDifference.potentialEnergy());
+      -system.beta * correction.potentialEnergy();
 
   const double logIdealGasRosenbluthWeightNew = newComponentData.logIdealGasRosenbluthWeight();
   const double logIdealGasRosenbluthWeightOld = oldComponentData.logIdealGasRosenbluthWeight();
@@ -226,20 +173,10 @@ std::optional<RunningEnergy> MC_Moves::identityChangeMove(RandomNumber &random, 
   {
     startComponent.mc_moves_statistics.addAccepted(move);
 
-    const RunningEnergy energyDifference = (growData->energies - retraceData.energies) + energyFourierDifference +
-                                           tailEnergyDifference + polarizationDifference;
+    const RunningEnergy energyDifference = (growData->energies - retraceData.energies) + correction +
+                                           tailEnergyDifference;
 
-    Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
-
-    // Apply the field changes on the surrounding molecules before the old molecule is removed and the new one added.
-    if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
-    {
-      std::span<double3> storedElectricField = system.spanOfMoleculeElectricField();
-      for (std::size_t i = 0; i < storedElectricField.size(); ++i)
-      {
-        storedElectricField[i] += electricFieldNeighborDelta[i];
-      }
-    }
+    electrostatics.accept(system);
 
     std::vector<Atom> acceptedAtoms(growData->atoms.begin(), growData->atoms.end());
     for (Atom &atom : acceptedAtoms)
@@ -251,14 +188,8 @@ std::optional<RunningEnergy> MC_Moves::identityChangeMove(RandomNumber &random, 
     acceptedMolecule.componentId = newComponent;
 
     system.deleteMolecule(oldComponent, selectedMoleculeOld, oldMoleculeAtoms);
-    if (system.forceField.computePolarization)
-    {
-      system.insertMoleculePolarization(newComponent, acceptedMolecule, acceptedAtoms, new_electric_field);
-    }
-    else
-    {
-      system.insertMolecule(newComponent, acceptedMolecule, acceptedAtoms);
-    }
+    system.insertMolecule(newComponent, acceptedMolecule, acceptedAtoms);
+    electrostatics.insertField(system, newComponent);
 
     return energyDifference;
   }

@@ -1,0 +1,26 @@
+{
+  "SimulationType": "MolecularDynamics",
+  "RandomSeed": 712,
+  "NumberOfInitializationCycles": 100,
+  "NumberOfEquilibrationCycles": 100,
+  "NumberOfProductionCycles": 2000,
+  "PrintEvery": 100,
+  "Systems": [
+    {
+      "Type": "Box",
+      "BoxLengths": [25.0, 25.0, 25.0],
+      "ExternalTemperature": 400.0,
+      "ChargeMethod": "Ewald",
+      "Ensemble": "NVE",
+      "TimeStep": 0.0001
+    }
+  ],
+  "Components": [
+    {
+      "Name": "water",
+      "TranslationProbability": 0.5,
+      "RotationProbability": 0.5,
+      "CreateNumberOfMolecules": 8
+    }
+  ]
+}

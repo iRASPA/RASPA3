@@ -201,8 +201,8 @@ void rejectAllBinsExceptCurrent(Component &component)
   component.lambdaGibbs.biasFactor[oldBin] = 0.0;
 }
 
-// True when a molecule sits inside a blocking pocket of its component (the pocket radius scales with the VDW
-// scaling, so switched-off placeholders never do).
+// True when a molecule sits inside a blocking pocket of its component (the pockets do not act on a decoupled
+// molecule, so switched-off placeholders never do).
 bool anyMoleculeInsideBlockedPockets(const System &system)
 {
   for (std::size_t componentId = 0; componentId < system.components.size(); ++componentId)

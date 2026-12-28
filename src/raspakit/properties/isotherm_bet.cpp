@@ -7,6 +7,7 @@ import std;
 import finite_value;
 
 import archive;
+import averages;
 import energy_shared_bet_surface_area;
 import json;
 import int3;
@@ -24,12 +25,17 @@ import system;
 import system_preparation;
 import units;
 
+bool vdwOnlyProbe(const ForceField& forceField, const Component& probe)
+{
+  // Bond moments follow the Coulomb half of the path even on uncharged sites.
+  return !forceField.computePolarization && probe.bondDipoles.empty() &&
+         (!forceField.useCharge ||
+          (!probe.atoms.empty() && std::ranges::all_of(probe.atoms, [](const Atom& atom) { return atom.charge == 0.0; })));
+}
+
 bool vdwOnlyProbe(const System& system)
 {
-  const auto& atoms = system.components[system.tmmcComponent()].atoms;
-  return !system.forceField.computePolarization &&
-         (!system.forceField.useCharge ||
-          (!atoms.empty() && std::ranges::all_of(atoms, [](const Atom& atom) { return atom.charge == 0.0; })));
+  return vdwOnlyProbe(system.forceField, system.components[system.tmmcComponent()]);
 }
 
 // Inverse of Scaling::scalingVDW on the interval where VDW changes.
@@ -128,9 +134,40 @@ BETSurfaceArea fitNitrogenBETFixedWindow(std::span<const SimulatedIsothermPoint>
                                                  probe.liquidVolume, saturationLoading(points, probe.saturationPressure));
 }
 
+// The areas [m²/g] of all windows that are as valid as the fitted one, null without a valid fit.
+static nlohmann::json validWindowsJson(const BETSurfaceArea& bet)
+{
+  if (!bet.validWindows) return nullptr;
+  const auto& valid = *bet.validWindows;
+  nlohmann::json result = {{"count", valid.count},
+                           {"lowestArea", bet.gravimetricAreaOf(valid.lowestCapacity)},
+                           {"highestArea", bet.gravimetricAreaOf(valid.highestCapacity)},
+                           {"meanArea", bet.gravimetricAreaOf(valid.meanCapacity)}};
+  if (valid.meanCapacityError) result["meanAreaError"] = bet.gravimetricAreaOf(*valid.meanCapacityError);
+  return result;
+}
+
+std::optional<double> validWindowsMeanError(const BETSurfaceArea& bet,
+                                            std::span<const std::vector<SimulatedIsothermPoint>> leaveOneOutIsotherms,
+                                            double mass, double cellVolume, const BETProbeProperties& probe,
+                                            std::size_t numberOfBlocks)
+{
+  if (!bet.validWindows || leaveOneOutIsotherms.size() < 3uz) return std::nullopt;
+  std::vector<double> means;
+  for (const auto& points : leaveOneOutIsotherms)
+  {
+    const auto fit = fitNitrogenBET(points, mass, cellVolume, probe);
+    if (!fit.validWindows) return std::nullopt;
+    means.push_back(fit.validWindows->meanCapacity);
+  }
+  const double error = jackknifeErrorEstimate(means, bet.validWindows->meanCapacity, numberOfBlocks);
+  return isFiniteValue(error) ? std::optional(error) : std::nullopt;
+}
+
 void recordBETWindow(nlohmann::json& check, const BETSurfaceArea& bet, std::span<double> loadingErrors)
 {
   check["betStatus"] = bet.betStatus();
+  check["betValidWindows"] = validWindowsJson(bet);
   if (!bet.monolayerPressureConsistent && bet.gravimetricArea > 0.0 && isFiniteValue(bet.gravimetricArea))
   {
     check["diagnosticBETArea"] = bet.gravimetricArea;
@@ -160,6 +197,20 @@ bool persistentInvalidBET(nlohmann::json& check, const nlohmann::json* prior, bo
   }
   check["invalidBETChecks"] = count;
   return count >= 3uz;
+}
+
+static void writePostWindow(std::ostream& stream, const BETSurfaceArea& bet, std::string_view indent)
+{
+  if (!bet.postWindow) return;
+  const auto& post = *bet.postWindow;
+  std::print(stream, "{}    BET extrapolation through P/P0 = {:.5g} ({} pressures including window endpoint)\n"
+                     "{}    Rouquerol overhang {:.4f}, BET excess {:.4f}, slope ratio {}\n",
+             indent, post.lastPressure, post.points, indent, post.rouquerolOverhang, post.betExcess,
+             post.slopeRatio ? std::format("{:.4f}", *post.slopeRatio) : "unavailable");
+  if (post.partialSurfaceWarning)
+    std::print(stream, "{}    Warning! Uptake above the window exceeds the infinite-layer BET extrapolation by {:.1f}%. "
+                       "The fit may capture only a high-affinity part of the surface.\n",
+               indent, 100.0 * (post.betExcess - 1.0));
 }
 
 void writeNitrogenBETSummary(std::ostream& stream, const BETSurfaceArea& bet, const BETProbeProperties& probe,
@@ -217,6 +268,17 @@ void writeNitrogenBETSummary(std::ostream& stream, const BETSurfaceArea& bet, co
   }
   std::print(stream, "{}    fit window:            {:.4g} -- {:.4g} in P/P0, r² = {:.5f}\n", indent, bet.windowLow,
              bet.windowHigh, bet.rSquared);
+  if (bet.validWindows)
+  {
+    const auto& valid = *bet.validWindows;
+    std::print(stream, "{}    mean, valid windows:   {:14.4f}{} [m²/g] ({} windows)\n", indent,
+               bet.gravimetricAreaOf(valid.meanCapacity),
+               valid.meanCapacityError ? std::format(" ± {:.4f}", bet.gravimetricAreaOf(*valid.meanCapacityError)) : "",
+               valid.count);
+    std::print(stream, "{}    range, valid windows:  {:14.4f} -- {:.4f} [m²/g] by the choice of the window\n", indent,
+               bet.gravimetricAreaOf(valid.lowestCapacity), bet.gravimetricAreaOf(valid.highestCapacity));
+  }
+  writePostWindow(stream, bet, indent);
   if (bet.microporeVolume > 0.0)
   {
     std::print(stream, "{}    micropore volume:      {:14.4f} [mL/g] (Gurvich, {:.4f} molecules / cell as liquid)\n",
@@ -249,6 +311,7 @@ void writeNitrogenBETTable(std::ostream& stream, const BETSurfaceArea& bet, cons
       std::print(stream, "# Estimate only. No window meets all four Rouquerol criteria with r² ≥ 0.99.\n");
     }
   }
+  writePostWindow(stream, bet, "#");
   std::print(stream, "# column 5 is 1 inside the fitted window (the points the BET line is read from)\n");
   std::print(stream, "# {:>12} {:>16} {:>16} {:>16} {:>8}\n", "x = P/P0", "n [molec/cell]", "n(1-x)", "x/(n(1-x))",
              "window");
@@ -298,8 +361,18 @@ nlohmann::json nitrogenBETJson(const BETSurfaceArea& bet, const BETProbeProperti
   {
     return bet.tPlotNumberOfPoints >= 3 ? nlohmann::json(value) : nlohmann::json(nullptr);
   };
+  const auto& post = bet.postWindow;
+  const nlohmann::json unavailable = nullptr;
   return nlohmann::json{{"betStatus", bet.betStatus()},
+                        {"postWindowPoints", post ? post->points : 0uz},
+                        {"postWindowEnd", post ? nlohmann::json(post->lastPressure) : unavailable},
+                        {"postWindowRouquerolOverhang", post ? nlohmann::json(post->rouquerolOverhang) : unavailable},
+                        {"postWindowBETExcess", post ? nlohmann::json(post->betExcess) : unavailable},
+                        {"postWindowSlopeRatio",
+                         post && post->slopeRatio ? nlohmann::json(*post->slopeRatio) : unavailable},
+                        {"partialSurfaceWarning", post && post->partialSurfaceWarning},
                         {"diagnosticOnly", !bet.monolayerPressureConsistent},
+                        {"validWindows", validWindowsJson(bet)},
                         {"fitLeverage", leverage},
                         {"gravimetricArea", bet.gravimetricArea},
                         {"volumetricArea", bet.volumetricArea},
@@ -411,6 +484,8 @@ nlohmann::json nitrogenFiniteLayerBETJson(const FiniteLayerBETFit& fit, const BE
 namespace
 {
 constexpr double ladderBottomFillFraction = 1.0e-3;
+// The bottom of the pressure ladder is never above this relative pressure P / P0.
+constexpr double ladderBottomHighestRelativePressure = 1.0e-3;
 constexpr double ladderSpacing = 5.0;
 constexpr std::size_t minimumNumberOfPressures = 8;
 constexpr std::size_t maximumNumberOfPressures = 32;
@@ -499,11 +574,16 @@ NitrogenBETPressurePlan planNitrogenBETPressures(System system, double temperatu
   plan.packingCapacity = unitCellVolume / probe.liquidVolume;
   plan.henryCoefficientPerCell = henryCoefficientPerCell(system, temperature, cells);
   plan.highestPressure = probe.saturationPressure;
-  plan.lowestPressure = 1.0;
+  // The bottom of the ladder is at most 1 Pa, and always below P0: the ceiling of 1 Pa is that of nitrogen and
+  // argon at their boiling points (a relative pressure of 1e-5). A probe with a P0 of that size or below (a
+  // 'SaturationPressure' is any positive number) had its ladder start at or above saturation: an inverted span,
+  // sampling above P0, and a negative number of decades cast to a count below.
+  const double highestLadderBottom = std::min(1.0, ladderBottomHighestRelativePressure * probe.saturationPressure);
+  plan.lowestPressure = highestLadderBottom;
   if (plan.henryCoefficientPerCell > 0.0)
   {
     plan.lowestPressure =
-        std::min(1.0, ladderBottomFillFraction * plan.packingCapacity / plan.henryCoefficientPerCell);
+        std::min(highestLadderBottom, ladderBottomFillFraction * plan.packingCapacity / plan.henryCoefficientPerCell);
   }
 
   double samplingHighest = std::max(plan.highestPressure, plan.lowestPressure * ladderSpacing);
@@ -512,7 +592,7 @@ NitrogenBETPressurePlan planNitrogenBETPressures(System system, double temperatu
   const double reweightingDecades = std::log10(plan.highestPressure / plan.lowestPressure);
   plan.tmmcReweightingNumberOfPressures = std::max(
       minimumNumberOfTMMCReweightingPressures,
-      static_cast<std::size_t>(reweightingPressurePointsPerDecade * std::ceil(reweightingDecades)));
+      static_cast<std::size_t>(reweightingPressurePointsPerDecade * std::ceil(std::max(reweightingDecades, 0.0))));
 
   std::print("  Henry coefficient {:.4e} molecules/cell/Pa, pressures {:.4g} -- {:.4g} Pa\n",
              plan.henryCoefficientPerCell, plan.lowestPressure, plan.highestPressure);
@@ -816,7 +896,7 @@ MonotonePCHIP makeMonotonePCHIP(std::vector<double> x, std::vector<double> y)
   }
 
   d[0] = ((2.0 * h[0] + h[1]) * delta[0] - h[0] * delta[1]) / (h[0] + h[1]);
-  if (d[0] * delta[0] < 0.0)
+  if (d[0] * delta[0] <= 0.0)
   {
     d[0] = 0.0;
   }
@@ -826,7 +906,7 @@ MonotonePCHIP makeMonotonePCHIP(std::vector<double> x, std::vector<double> y)
   }
 
   d[n - 1] = ((2.0 * h[n - 2] + h[n - 3]) * delta[n - 2] - h[n - 2] * delta[n - 3]) / (h[n - 2] + h[n - 3]);
-  if (d[n - 1] * delta[n - 2] < 0.0)
+  if (d[n - 1] * delta[n - 2] <= 0.0)
   {
     d[n - 1] = 0.0;
   }
@@ -1615,7 +1695,8 @@ bool stableOccupancyTail(const std::array<double, 4>& means)
   const double early = 0.5 * (means[0] + means[1]);
   const double late = 0.5 * (means[2] + means[3]);
   const auto [low, high] = std::ranges::minmax(means);
-  const double tolerance = scoutPlateauTolerance * early;
+  // the same lower bound as for successive blocks: a relative limit alone rejects the noise of a nearly empty box
+  const double tolerance = scoutPlateauTolerance * std::max(1.0, early);
   return low > 0.0 && std::abs(late - early) <= tolerance && high - low <= 3.0 * tolerance;
 }
 
@@ -1869,7 +1950,22 @@ NitrogenBETScoutPoint scoutOccupancy(System system, double pressurePa, std::size
 NitrogenBETScoutPoint scoutNitrogenBETOccupancy(System system, double pressurePa, std::size_t maximumCycles,
                                                 bool startFromCurrent, bool vaporRoot, bool optimizeLambda)
 {
-  return scoutOccupancy(std::move(system), pressurePa, maximumCycles, nullptr, startFromCurrent, vaporRoot, optimizeLambda);
+  if (!startFromCurrent)
+    return scoutOccupancy(std::move(system), pressurePa, maximumCycles, nullptr, false, vaporRoot, optimizeLambda);
+
+  // A dense start relaxes from above, by less than the tolerance per block near the end. Require a plateau over the
+  // last four blocks, and average those: the blocks on the way down do not belong to it.
+  OccupancyTail tail;
+  NitrogenBETScoutPoint point =
+      scoutOccupancy(std::move(system), pressurePa, maximumCycles, &tail, true, vaporRoot, optimizeLambda);
+  if (point.converged)
+  {
+    const auto blocks = static_cast<double>(tail.means.size());
+    point.meanOccupancy = std::accumulate(tail.means.begin(), tail.means.end(), 0.0) / blocks;
+    const double second = std::accumulate(tail.secondMoments.begin(), tail.secondMoments.end(), 0.0) / blocks;
+    point.standardDeviation = std::sqrt(std::max(0.0, second - point.meanOccupancy * point.meanOccupancy));
+  }
+  return point;
 }
 
 bool NitrogenBETFillingCeiling::applyStableTMMCTail(const std::array<double, 4>& means,

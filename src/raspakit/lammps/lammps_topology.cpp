@@ -633,6 +633,7 @@ void mergePolymerOverlay(Topology &topology, TableRegistry &tables, const Polyme
   // ---- the polymer bonds with their bends and torsions ------------------------------------------------
   for (const PolymerLinkTable::LinkBondTerm &term : links.linkBonds)
   {
+    if (term.endStep) continue;
     const std::array<std::size_t, 4> atoms = ids(term.atoms);
     if (atoms[0] == 0) { ++dropped; continue; }
     topology.bondList.push_back({registerBondType(topology, tables, term.potential), atoms});
@@ -640,12 +641,14 @@ void mergePolymerOverlay(Topology &topology, TableRegistry &tables, const Polyme
   }
   for (const PolymerLinkTable::LinkBendTerm &term : links.linkBends)
   {
+    if (term.endStep) continue;
     const std::array<std::size_t, 4> atoms = ids(term.atoms);
     if (atoms[0] == 0) { ++dropped; continue; }
     topology.angleList.push_back({registerBendType(topology, tables, term.potential), atoms});
   }
   for (const PolymerLinkTable::LinkTorsionTerm &term : links.linkTorsions)
   {
+    if (term.endStep) continue;
     const std::array<std::size_t, 4> atoms = ids(term.atoms);
     if (atoms[0] == 0) { ++dropped; continue; }
     topology.dihedralList.push_back({registerTorsionType(topology, tables, term.potential), atoms});
@@ -834,7 +837,7 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
   {
     for (std::size_t j = i; j < forceField.numberOfPseudoAtoms; ++j)
     {
-      PairEntry entry{i + 1, j + 1, pairTerm(forceField, i, j), ""};
+      PairEntry entry{i + 1, j + 1, pairTerm(forceField, i, j), "", forceField.cutOffVDW(i, j)};
       if (entry.term.style == "table")
       {
         entry.tableKeyword = std::format("P{}_{}", i + 1, j + 1);
@@ -842,7 +845,7 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
             entry.tableKeyword,
             // (to the cut-off of the pair: a framework-molecule pair with its own cut-off was tabulated to that of
             // the molecules)
-            pairTableBody(forceField, i, j, forceField.cutOffVDW(i, j), entry.tableKeyword, topology.options.grid));
+            pairTableBody(forceField, i, j, entry.cutOff, entry.tableKeyword, topology.options.grid));
       }
       topology.pairs.push_back(std::move(entry));
     }

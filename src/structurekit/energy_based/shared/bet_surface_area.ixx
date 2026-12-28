@@ -105,6 +105,11 @@ export LatticeIsotherm latticeGasIsotherm(std::span<const LatticeSite> sites, do
                                           double thermalEnergy, double heatOfLiquefaction,
                                           std::span<const std::vector<std::uint32_t>> neighbours = {});
 
+// Preserve grid Henry anchors beyond the range of a double. An absent anchor leaves the activity unchanged.
+export LatticeIsotherm latticeGasIsothermLogHenry(std::span<const LatticeSite> sites, std::optional<double> logHenry,
+                                                  double thermalEnergy, double heatOfLiquefaction,
+                                                  std::span<const std::vector<std::uint32_t>> neighbours = {});
+
 // Contact-sheet and filament packing turned into lattice sites. A 1-D file packs L / v_L^{1/3}, a 2-D
 // midplane area / 16.2, a blob (no mesh) dV / v_L. When a sheet is present the filament's energy is the
 // sheet's, so a deep core cannot steal the Henry match.
@@ -191,6 +196,42 @@ export struct BETSurfaceArea
   // within 20%. Sampled windows also need R² >= 0.99. Whole-rise and plateau estimates leave this flag unset.
   bool monolayerPressureConsistent{false};
   bool condensationLimited{false};
+
+  // Extrapolation beyond a valid sampled fit. Count the upper endpoint
+  // once. These observations never participate in window selection.
+  struct PostWindow
+  {
+    std::size_t points{};
+    double lastPressure{};
+    double rouquerolOverhang{1.0};
+    double betExcess{1.0};
+    std::optional<double> slopeRatio;
+    bool partialSurfaceWarning{};
+  };
+  std::optional<PostWindow> postWindow;
+
+  // The windows of a sampled isotherm that all meet the criteria of a "Valid" fit. The criteria leave open which of
+  // them is the right one, and the area depends on that choice. A small change of the isotherm can move the fit from
+  // one to another, in argon isotherms by up to 5% of the area. More sampling does not reduce this spread, and an
+  // error estimate within one fixed window does not contain it.
+  struct ValidWindows
+  {
+    std::size_t count{};
+    // The monolayer capacity n_m over these windows [molecules / unit cell]. The mean gives every window the weight of
+    // its two pressures in ln x, so that a densely tabulated part of the isotherm does not dominate it.
+    double lowestCapacity{};
+    double highestCapacity{};
+    double meanCapacity{};
+    // The sampling error of the mean, for a caller that can estimate it. The distance from the lowest to the highest
+    // is not an error of the mean: it stays the same however well the isotherm is known.
+    std::optional<double> meanCapacityError;
+  };
+  std::optional<ValidWindows> validWindows;
+  // The area [m²/g] that belongs to a capacity, with the cross-section and mass of this fit.
+  double gravimetricAreaOf(double capacity) const
+  {
+    return monolayerCapacity > 0.0 ? gravimetricArea * (capacity / monolayerCapacity) : 0.0;
+  }
 
   // Classify the pooled window search. Fixed-window refits only estimate uncertainty.
   std::string_view betStatus() const

@@ -275,4 +275,166 @@ TEST(Polymer_links, network_nodes_are_the_fragments_of_a_split_molecule)
   EXPECT_EQ(ring.numberOfClusters, 1uz);
   EXPECT_EQ(ring.cycleRank, 0uz);
   EXPECT_EQ(ring.spanningClusters, 0uz);
+
+  // a split molecule that no polymer bond has reached yet: its fragments are units all the same, and the fraction in
+  // the largest cluster is taken of both halves of the initiator (the monomers have no groups here, and count above
+  // the line only: of the unsplit initiator the fraction was two)
+  table.bonds.clear();
+  const PolymerLinkTable::NetworkStatistics untouched =
+      table.networkStatistics(system.simulationBox, system.components, atoms);
+  EXPECT_EQ(untouched.moleculesInNetwork, 0uz);
+  table.bonds.push_back(PolymerBond{PolymerAtomRef{1, 0, 0}, PolymerAtomRef{1, 1, 0}, 0, 0, 1.5});
+  const PolymerLinkTable::NetworkStatistics pair =
+      table.networkStatistics(system.simulationBox, system.components, atoms);
+  EXPECT_EQ(pair.largestCluster, 2uz);
+  EXPECT_NEAR(pair.gelFraction, 1.0, 1e-12);
+}
+
+// The terms a retyping changes are ramped from its step on, whatever the state the reaction leaves the group in: a
+// reaction that puts the group back in its initial state retypes atoms as well, and its ramp ended at once.
+TEST(Polymer_links, a_retyping_ramps_also_when_the_group_is_in_its_initial_state)
+{
+  const ForceField forceField = twoTypeForceField();
+  System system = reactiveSystem(forceField);
+  PolymerLinkTable& table = system.polymerLinks;
+  table.relaxationSteps = 100;
+  table.currentStep = 5000;
+  EXPECT_FALSE(table.rampsActive());
+
+  table.retypings.push_back(Retyping{.atom = PolymerAtomRef{0, 2, 0}, .from = 0, .to = 1, .step = 4950});
+  EXPECT_TRUE(table.rampsActive());
+  table.currentStep = 5049;
+  EXPECT_TRUE(table.rampsActive());
+  table.currentStep = 5050;
+  EXPECT_FALSE(table.rampsActive());
+}
+
+// A pair that is bonded already takes no second bond, which would count its bond, bend and torsion terms twice: a
+// bond of the molecule, or one of an earlier reaction. The scan leaves such a pair out, and the reaction refuses it.
+TEST(Polymer_links, a_bonded_pair_takes_no_second_bond)
+{
+  const ForceField forceField = twoTypeForceField();
+  System system = reactiveSystem(forceField);
+  PolymerLinkTable& table = system.polymerLinks;
+  std::span<Atom> atoms = system.spanOfMoleculeAtoms();
+  const ReactionRule& propagation = table.scheme.rules[1];
+  const auto react = [&](std::array<std::size_t, 2> groups)
+  {
+    table.apply(1, groups, {}, {}, forceField, system.components, atoms, std::span<Molecule>(system.moleculeData),
+                system.simulationBox, 1000);
+  };
+
+  const std::array<std::size_t, 2> first{0, 1}, second{1, 2}, itself{1, 1};
+  const auto before = table.groupState;
+  EXPECT_TRUE(table.canFormBonds(propagation, first, system.components));
+  react(first);
+  ASSERT_EQ(table.bonds.size(), 1uz);
+
+  EXPECT_FALSE(table.canFormBonds(propagation, first, system.components));
+  // (tail and head of one molecule: the bond the molecule has itself)
+  EXPECT_FALSE(table.canFormBonds(propagation, itself, system.components));
+  // with the groups back in the states of the reactants, the bond is all there is against it
+  const auto after = std::exchange(table.groupState, before);
+  EXPECT_THROW(react(first), std::runtime_error);
+  EXPECT_EQ(table.bonds.size(), 1uz);
+  table.groupState = after;
+
+  EXPECT_TRUE(table.canFormBonds(propagation, second, system.components));
+  react(second);
+  EXPECT_EQ(table.bonds.size(), 2uz);
+
+  // the adjacency is that of the bonds after a rebuild as well, as after a restart
+  table.rebuild(forceField, system.components, system.numberOfMoleculesPerComponent, atoms);
+  EXPECT_FALSE(table.canFormBonds(propagation, first, system.components));
+  EXPECT_FALSE(table.canFormBonds(propagation, second, system.components));
+}
+
+// What a scheme says of its bonds is checked when it is resolved: the capture distance is one between the two
+// reactants, in either order, and no bond is named twice.
+TEST(Polymer_links, a_scheme_names_each_reactant_and_each_bond_once)
+{
+  const ForceField forceField = twoTypeForceField();
+  const System system = reactiveSystem(forceField);
+  const ReactionScheme& resolved = system.polymerLinks.scheme;
+  const auto resolve = [&](auto&& change)
+  {
+    ReactionScheme scheme = resolved;
+    change(scheme);
+    scheme.resolve(system.components, forceField);
+    return scheme;
+  };
+  const RoleRef radicalTail{"R", "tail"}, radicalHead{"R", "head"}, monomerHead{"M", "head"};
+
+  const ReactionScheme swapped = resolve([&](ReactionScheme& scheme)
+                                         {
+                                           scheme.rules[1].capture =
+                                               std::array<RoleRef, 2>{monomerHead, radicalTail};
+                                         });
+  EXPECT_EQ(swapped.rules[1].captureAtoms, resolved.rules[1].captureAtoms);
+  EXPECT_THROW(resolve([&](ReactionScheme& scheme)
+                       { scheme.rules[1].capture = std::array<RoleRef, 2>{radicalTail, radicalHead}; }),
+               std::runtime_error);
+  EXPECT_THROW(resolve([&](ReactionScheme& scheme)
+                       { scheme.rules[1].formBonds = {{radicalTail, monomerHead}, {monomerHead, radicalTail}}; }),
+               std::runtime_error);
+  EXPECT_THROW(resolve(
+                   [&](ReactionScheme& scheme)
+                   {
+                     scheme.rules[2].breakBonds = {{RoleRef{"D", "head"}, RoleRef{"D", "tail"}},
+                                                   {RoleRef{"D", "tail"}, RoleRef{"D", "head"}}};
+                   }),
+               std::runtime_error);
+}
+
+// A bond that a reaction broke and a later one formed again is a bond like any other. The table knew that the pair had
+// been broken, and left out every term through it from then on: the bond itself, and the bends and torsions of the
+// bonds formed next to it.
+TEST(Polymer_links, a_bond_that_is_formed_again_has_its_terms)
+{
+  const ForceField forceField = twoTypeForceField();
+  System system = reactiveSystem(forceField);
+  PolymerLinkTable& table = system.polymerLinks;
+  std::span<Atom> atoms = system.spanOfMoleculeAtoms();
+  // atoms: molecule m has head 2m and tail 2m + 1
+  const auto reference = [](std::uint32_t atom) { return PolymerAtomRef{0, atom / 2u, atom % 2u}; };
+  const auto form = [&](std::uint32_t a, std::uint32_t b, std::uint64_t step)
+  { table.bonds.push_back(PolymerBond{reference(a), reference(b), 1, step, 1.5}); };
+  const auto rebuild = [&]
+  {
+    table.currentStep = 5000;
+    table.rebuild(forceField, system.components, system.numberOfMoleculesPerComponent, atoms);
+  };
+  const auto has = [](const auto& terms, auto key)
+  {
+    auto reversed = key;
+    std::ranges::reverse(reversed);
+    return std::ranges::any_of(terms, [&](const auto& term)
+                               { return !term.endStep && (term.atoms == key || term.atoms == reversed); });
+  };
+  using Bond = std::array<std::uint32_t, 2>;
+  using Bend = std::array<std::uint32_t, 3>;
+  using Torsion = std::array<std::uint32_t, 4>;
+
+  // tail(0)-head(1) at step 1000, the molecule 1 split at step 2000
+  form(1, 2, 1000);
+  table.brokenBonds.push_back(BrokenBond{reference(2), reference(3), 2, 2000});
+  rebuild();
+  EXPECT_TRUE(has(table.linkBonds, Bond{1, 2}));
+  EXPECT_FALSE(has(table.linkBonds, Bond{2, 3}));
+  EXPECT_FALSE(has(table.linkBends, Bend{1, 2, 3}));
+
+  // still split: a bond formed next to the broken pair has no terms through it
+  form(3, 4, 2500);
+  rebuild();
+  EXPECT_TRUE(has(table.linkBonds, Bond{3, 4}));
+  EXPECT_FALSE(has(table.linkBends, Bend{2, 3, 4}));
+
+  // joined again at step 3000: the bond, and every term through it
+  form(2, 3, 3000);
+  rebuild();
+  EXPECT_TRUE(has(table.linkBonds, Bond{2, 3}));
+  EXPECT_TRUE(has(table.linkBends, Bend{1, 2, 3}));
+  EXPECT_TRUE(has(table.linkBends, Bend{2, 3, 4}));
+  EXPECT_TRUE(has(table.linkTorsions, Torsion{1, 2, 3, 4}));
+  EXPECT_TRUE(has(table.linkTorsions, Torsion{0, 1, 2, 3}));
 }

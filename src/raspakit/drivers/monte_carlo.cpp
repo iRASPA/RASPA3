@@ -132,11 +132,16 @@ System& MonteCarlo::randomSystem()
 
 void MonteCarlo::run()
 {
+  Interactions::ElectrostaticScratchScope scratchScope;
   MBXDiagnostics::Window runWindow;
   runWindow.open(systems);
   mbxRunCounters = {.active = runWindow.active()};
   mbxRunTotalPerformance = nullptr;
   const bool resumedRun = simulationStage != SimulationStage::Uninitialized;
+  if (resumedRun)
+    for (const System& system : systems)
+      if (system.forceField.mutualPolarization())
+        InputReader::validateElectrostatics(system, InputReader::SimulationType::MonteCarlo);
   const auto runStart = std::chrono::steady_clock::now();
   validateMBXMonteCarloRun(systems, mbxBlockClock);
   switch (simulationStage)
@@ -271,16 +276,8 @@ void MonteCarlo::setup()
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
 
-    // The input reader refuses this combination; a system put together in code reaches the driver without that
-    // check. The polarization field of the framework is taken from the structure factor of its lab-fixed atoms:
-    // the charges of mobile framework atoms are missing from the Monte Carlo field differences, and the energies
-    // drift.
-    if (system.forceField.computePolarization && system.framework.has_value() && system.framework->hasMobileAtoms())
-    {
-      throw std::runtime_error(
-          "Monte Carlo with 'ComputePolarization' is not supported with a flexible or mixed framework (its mobile "
-          "atoms are not part of the framework field)\n");
-    }
+    // Bond-dipole trials use the current fixed and mobile framework sources.
+    InputReader::validateElectrostatics(system, InputReader::SimulationType::MonteCarlo);
 
     // The serial Gibbs swap shares one active fractional molecule between its boxes: on in the first box, off in
     // the others. Every other system (independent boxes with their own CFCMC moves, the conventional Gibbs swap
@@ -537,7 +534,7 @@ void MonteCarlo::performCycle()
   // acceptance test: a block is completed before the move sizes are adjusted or the production starts.
   MBXCycle mbxCycle(systems, mbxBlockClock, random, currentCycle, production, equilibration);
   const bool finishBeforeBoundary =
-      equilibration && (currentCycle % optimizeMCMovesEvery == 0 || currentCycle + 1 == numberOfEquilibrationCycles ||
+      equilibration && ((currentCycle + 1uz) % optimizeMCMovesEvery == 0 || currentCycle + 1 == numberOfEquilibrationCycles ||
                         // (an automatic equilibration can end here)
                         (automaticEquilibration && (currentCycle + 1) % rescaleWangLandauEvery == 0));
   const auto sampleProduction = [this](std::size_t sampleIndex) { sampleProductionProperties(sampleIndex); };
@@ -725,7 +722,7 @@ void MonteCarlo::preInitialize(std::function<void()> call_back_function, std::si
       }
     }
 
-    if (currentCycle % optimizeMCMovesEvery == 0uz)
+    if ((currentCycle + 1uz) % optimizeMCMovesEvery == 0uz)
     {
       for (System& system : systems)
       {
@@ -838,7 +835,7 @@ void MonteCarlo::initialize(std::function<void()> call_back_function, std::size_
       }
     }
 
-    if (currentCycle % optimizeMCMovesEvery == 0uz)
+    if ((currentCycle + 1uz) % optimizeMCMovesEvery == 0uz)
     {
       for (System& system : systems)
       {
@@ -964,7 +961,7 @@ void MonteCarlo::equilibrate(std::function<void()> call_back_function, std::size
       }
     }
 
-    if (currentCycle % optimizeMCMovesEvery == 0uz)
+    if ((currentCycle + 1uz) % optimizeMCMovesEvery == 0uz)
     {
       for (System& system : systems)
       {
@@ -1141,6 +1138,7 @@ void MonteCarlo::production(std::function<void()> call_back_function, std::size_
   std::chrono::steady_clock::time_point t1, t2;
 
   requireOpenedOutput(outputToFiles, streams.size(), systems.size());
+  for (auto& system : systems) system.mutualMC = {};
   if (outputToFiles)
     for (std::size_t i = 0; i < systems.size(); ++i)
     {
@@ -1488,6 +1486,18 @@ void MonteCarlo::output()
     // json statistics
     reportMBXBlocks(outputJsons[system_id]["output"], system, mbxBlockClock, inductionFraction, numberOfSteps,
                     printEvery);
+    if (system.forceField.mutualPolarization())
+    {
+      const auto& mc = system.mutualMC;
+      const double mean = mc.solves ? static_cast<double>(mc.iterations) / static_cast<double>(mc.solves) : 0.0;
+      std::print(stream, "Mutual polarization in this production segment: {} screened, {} PCG solves, {} accepted, "
+                         "{:.3f} mean iterations, {} maximum, {:.6e} maximum relative residual\n",
+                 mc.screens, mc.solves, mc.accepted, mean, mc.maximumIterations, mc.maximumRelativeResidual);
+      outputJsons[system_id]["output"]["mutualPolarization"] = {
+          {"screened", mc.screens}, {"solves", mc.solves}, {"accepted", mc.accepted},
+          {"averageIterations", mean}, {"maximumIterations", mc.maximumIterations},
+          {"maximumRelativeResidual", mc.maximumRelativeResidual}};
+    }
     outputJsons[system_id]["output"]["runningEnergies"] = system.runningEnergies.jsonMC();
     outputJsons[system_id]["output"]["recomputedEnergies"] = recomputedEnergies.jsonMC();
     outputJsons[system_id]["output"]["drift"] = drift.jsonMC();

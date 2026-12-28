@@ -826,6 +826,23 @@ std::string PropertyEnergy::writeAveragesStatistics(bool externalField, std::opt
              prefactor * computedAverage.second.polarizationEnergy.energy, Units::displayedUnitOfEnergyString);
   std::print(stream, "\n");
 
+  for (std::size_t k = 0; k < components.size(); ++k)
+  {
+    auto& mean = computedAverage.first;
+    auto& error = computedAverage.second;
+    if (mean.componentEnergy(k, k).directPolarizationTotal == 0.0) continue;
+    std::print(stream, "    Direct polarization on {}  {: .6e} +/- {: .6e} [{}]\n", components[k].name,
+               prefactor * mean.componentEnergy(k, k).directPolarizationTotal,
+               prefactor * error.componentEnergy(k, k).directPolarizationTotal, Units::displayedUnitOfEnergyString);
+    if (framework)
+      std::print(stream, "      from framework  {: .6e} +/- {: .6e}\n",
+                 prefactor * mean.frameworkComponentEnergy(0, k).directPolarization,
+                 prefactor * error.frameworkComponentEnergy(0, k).directPolarization);
+    for (std::size_t l = 0; l < components.size(); ++l)
+      std::print(stream, "      from {}  {: .6e} +/- {: .6e}\n", components[l].name,
+                 prefactor * mean.componentEnergy(k, l).directPolarization,
+                 prefactor * error.componentEnergy(k, l).directPolarization);
+  }
   std::print(stream, "Cross-link energy{}\n", Units::displayedUnitOfEnergyConversionString);
   std::print(stream, "------------------------------------------------------------------------------------------------------------------------\n");
   for (std::size_t i = 0; i < numberOfBlocks; ++i)
@@ -1034,7 +1051,11 @@ nlohmann::json PropertyEnergy::jsonAveragesStatistics(bool externalField, std::o
     for (std::size_t k = 0; k < components.size(); k++)
     {
       nlohmann::json &entry = status["Intra-Molecule"][components[k].name];
-      put(entry["total"], toKelvin, [k](EnergyStatus &e) { return e.intraComponentEnergies[k].total().energy; });
+      const auto total = [k](const EnergyStatus &e) { return e.intraComponentEnergies[k].total().energy; };
+      put(entry["total"], toKelvin, total);
+      // The terms of a molecule compensate one another: the error of their sum follows from the block values of the
+      // sum, and is not the sum of the errors of the terms.
+      entry["total"]["confidence"] = toKelvin * statistics(total).second;
       for (const auto &[name, member] : intraTerms)
       {
         put(entry[name], toKelvin, [k, member](EnergyStatus &e) { return e.intraComponentEnergies[k].*member; });
@@ -1044,6 +1065,18 @@ nlohmann::json PropertyEnergy::jsonAveragesStatistics(bool externalField, std::o
     put(status["translationalKineticEnergy"], toKelvin, [](EnergyStatus &e) { return e.translationalKineticEnergy; });
     put(status["rotationalKineticEnergy"], toKelvin, [](EnergyStatus &e) { return e.rotationalKineticEnergy; });
     put(status["noseHooverEnergy"], toKelvin, [](EnergyStatus &e) { return e.noseHooverEnergy; });
+    for (std::size_t k = 0; k < components.size(); ++k)
+    {
+      if (computedAverage.first.componentEnergy(k, k).directPolarizationTotal == 0.0) continue;
+      auto& target = status["directPolarizationByTarget"][components[k].name];
+      put(target["total"], toKelvin, [k](EnergyStatus& e) { return e.componentEnergy(k, k).directPolarizationTotal; });
+      if (computedAverage.first.numberOfFrameworks)
+        put(target["framework"], toKelvin,
+            [k](EnergyStatus& e) { return e.frameworkComponentEnergy(0, k).directPolarization; });
+      for (std::size_t l = 0; l < components.size(); ++l)
+        put(target["fromComponent"][components[l].name], toKelvin,
+            [k, l](EnergyStatus& e) { return e.componentEnergy(k, l).directPolarization; });
+    }
     put(status["polarizationEnergy"], toKelvin, [](EnergyStatus &e) { return e.polarizationEnergy.energy; });
     put(status["crossLinkEnergy"], toKelvin, [](EnergyStatus &e) { return e.crossLinkEnergy.energy; });
     put(status["frameworkEnergy"], toKelvin, [](EnergyStatus &e) { return e.frameworkEnergy.energy; });

@@ -10,6 +10,7 @@ import json;
 import input_reader;
 import system;
 import mbx_state;
+import mbx_restart;
 import forcefield;
 import component;
 import simulationbox;
@@ -449,4 +450,54 @@ TEST(mbx_autotune_options, unsupported_device_and_loose_tolerance_fallbacks)
   invalidTunePressure["Systems"][0]["MBXAutoTunePressure"] = true;
   dir.write("simulation_invalid_pressure_tune.json", invalidTunePressure.dump(2));
   EXPECT_THROW({ InputReader bad("simulation_invalid_pressure_tune.json"); }, std::exception);
+}
+
+TEST(mbx_autotune_options, archived_pcg_schedule_precedes_automatic_convergence_defaults)
+{
+  TemporaryDirectory dir;
+  writeRigidWaterFixture(dir);
+  dir.write("simulation.json", baseSimulationJson().dump());
+  ScopedCurrentPath cwd(dir.path());
+  InputReader reader("simulation.json");
+  for (bool device : {true, false})
+  {
+    auto input = reader.systems;
+    auto archived = reader.systems;
+    auto& saved = archived.front().mbx;
+    saved.useGPUPME = true;
+    saved.mutualInduction = true;
+    saved.acceleration.gpuInductionMolecularPCG = true;
+    saved.acceleration.gpuInductionDeviceConvergence = device;
+    saved.acceleration.gpuInductionPollInterval = device ? 0 : 2;
+    auto& options = input.front().mbx.acceleration;
+    options.requested["MBXUseGPUPME"] = true;
+    options.requested["MBXGPUInductionMolecularPCG"] = true;
+    options.gpuInductionMolecularPCG = true;
+    options.gpuInductionPollInterval = device ? 2 : 0;
+    options.gpuInductionDeviceConvergence = !device;
+    options.requested["MBXGPUInductionDeviceConvergence"] = !device;
+    options.requested["MBXGPUInductionPollInterval"] = device;
+    options.automaticOptions = {"MBXGPUInductionDeviceConvergence", "MBXGPUInductionPollInterval"};
+    MBXRestart(input, true).apply(archived);
+    EXPECT_EQ(saved.acceleration.gpuInductionDeviceConvergence, device);
+    EXPECT_EQ(saved.acceleration.gpuInductionPollInterval, device ? 0 : 2);
+  }
+}
+
+TEST(mbx_autotune_options, cpu_continuation_drops_buffered_gpu_cbmc_trials)
+{
+  TemporaryDirectory dir;
+  writeRigidWaterFixture(dir);
+  dir.write("simulation.json", baseSimulationJson().dump());
+  ScopedCurrentPath cwd(dir.path());
+  InputReader reader("simulation.json");
+  auto archived = reader.systems;
+  auto& saved = archived.front();
+  saved.mbx.useGPUPME = true;
+  saved.forceField.mbxCBMC.gpuBufferedTransfers = true;
+  saved.forceField.mbxCBMC.gpuTrialEnergies = true;
+  MBXRestart(reader.systems, true).apply(archived);
+  EXPECT_FALSE(saved.mbx.useGPUPME);
+  EXPECT_FALSE(saved.forceField.mbxCBMC.gpuTrialEnergies);
+  EXPECT_FALSE(saved.forceField.mbxCBMC.gpuBufferedTransfers);
 }

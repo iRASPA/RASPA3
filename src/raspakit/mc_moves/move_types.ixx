@@ -125,13 +125,18 @@ export struct Move
     Fugacity,
     Integration,
     MBX,
+    InsertionPolarization,
+    DeletionPolarization,
+    // Ordinary trials and fractional lambda hops are disjoint move types.
+    // They can share a timer column.
+    Polarization,
+    LambdaPolarization = Polarization,
     Count
   };
 
   /// The number of move types before 'FractionalReinsertionCBMC' was added: the length of the per-move arrays in
   /// the binary-restart files written up to then.
   static constexpr std::size_t countBeforeFractionalReinsertion = 60;
-  static constexpr std::size_t countBeforeFractionalIdentityExchange = 61;
 
   static std::array<std::string, std::to_underlying(Move::Types::Count)> moveNames;
 

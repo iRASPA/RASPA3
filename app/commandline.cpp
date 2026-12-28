@@ -659,12 +659,13 @@ void CommandLine::run(int argc, char *argv[])
   // out of the file the route wrote.
   auto unblockedEnergyBackend = [&] { return use_gpu ? openCLEnergyBackend() : cpuEnergyBackend(); };
 
-  auto energyBackend = [&]
+  auto energyBackend = [&](bool surface = false)
   {
     EnergyBackend backend = unblockedEnergyBackend();
     if (apply_blocking && !analysis_blocking.empty())
     {
-      backend = withBlockedPockets(backend, analysis_blocking, blocking_ramp, blocking_ceiling);
+      backend = withBlockedPockets(backend, analysis_blocking, surface ? blocking_ramp : 0.0, blocking_ceiling,
+                                   surface ? iso_value : 0.0);
     }
     return backend;
   };
@@ -1097,7 +1098,9 @@ void CommandLine::run(int argc, char *argv[])
         radii.push_back(well_depth_factor * contactDistance(probeType.value(), atom.type));
       }
 
-      return sampledStructure(std::move(radii));
+      SampledStructure structure = sampledStructure(std::move(radii));
+      structure.probeRadius = 0.5 * well_depth_factor * interactions[probeType.value()].sizeParameter;
+      return structure;
     };
 
     if (state.test(CommandLine::State::TessellationComputation))
@@ -1123,13 +1126,13 @@ void CommandLine::run(int argc, char *argv[])
         EnergyTessellation tessellation;
         if (molecule_name.has_value())
         {
-          tessellation.run(energyBackend(), interactions, crystal,
+          tessellation.run(energyBackend(true), interactions, crystal,
                            energyMolecule("tessellation", "probe-He"), iso_value, gridSize, energyOrientations(),
                            temperature);
         }
         else
         {
-          tessellation.run(energyBackend(), interactions, crystal, geometricProbe("probe-He"), iso_value,
+          tessellation.run(energyBackend(true), interactions, crystal, geometricProbe("probe-He"), iso_value,
                            gridSize);
         }
         std::cout << "iso-surface " << tessellation.totalGravimetricArea << " m^2/g divided among "
@@ -1241,7 +1244,7 @@ void CommandLine::run(int argc, char *argv[])
         if (molecule.has_value())
         {
           MolecularSurfaceArea sa;
-          sa.run(energyBackend(), interactions, crystal, molecule.value(), iso_value, gridSize,
+          sa.run(energyBackend(true), interactions, crystal, molecule.value(), iso_value, gridSize,
                  number_of_orientations, temperature);
           std::cout << "free-energy surface: " << sa.gravimetricArea << " m^2/g, minimum-energy surface: "
                     << sa.minimumEnergyGravimetricArea << " m^2/g (orientational excess "
@@ -1267,7 +1270,7 @@ void CommandLine::run(int argc, char *argv[])
           }
 
           MolecularSurfaceArea sa;
-          sa.run(energyBackend(), interactions, crystal, single.value(), iso_value, gridSize, 1, temperature);
+          sa.run(energyBackend(true), interactions, crystal, single.value(), iso_value, gridSize, 1, temperature);
           std::cout << "surface: " << sa.gravimetricArea << " m^2/g" << std::endl;
         }
       }
@@ -1763,7 +1766,7 @@ void CommandLine::run(int argc, char *argv[])
 
         ApolloniusBlockingSpheres blocks;
         blocks.run(geometry, crystal, probe);
-        report(blocks.spheres.size(), blocks.measured, blocks.fallbackReason);
+        report(blocks.cavities.size(), blocks.measured, blocks.fallbackReason);
       }
       else if (!onTheGrid && !use_monte_carlo_methods && (use_voronoi || !use_energy_methods))
       {
@@ -1773,7 +1776,7 @@ void CommandLine::run(int argc, char *argv[])
 
         VoronoiBlockingSpheres blocks;
         blocks.run(geometry, crystal, probe);
-        report(blocks.spheres.size(), blocks.measured, blocks.fallbackReason);
+        report(blocks.cavities.size(), blocks.measured, blocks.fallbackReason);
       }
     }
 

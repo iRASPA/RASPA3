@@ -99,10 +99,43 @@ RunningEnergy driftOfTaggedMoves(DynamicallyCorrectedTSTFreeEnergy& driver, std:
                                                               : driver.biasedTranslationMove(0, windowIndex);
     if (energyDifference.has_value()) system.runningEnergies += energyDifference.value();
   }
-  return system.runningEnergies - system.computeTotalEnergies();
+  System reference = system;
+  const auto full = reference.computeTotalEnergies();
+  const auto field = system.spanOfMoleculeElectricField();
+  const auto expected = reference.spanOfMoleculeElectricField();
+  for (std::size_t i = 0; i < field.size(); ++i)
+    EXPECT_NEAR((field[i] - expected[i]).length(), 0.0, 1.e-7) << i;
+  return system.runningEnergies - full;
 }
 
 }  // namespace
+
+TEST(BondDipoles, DcTSTFreeEnergySamplesPolarizedGuestAndFrameworkDipoles)
+{
+  ScopedCurrentPath workspace(std::filesystem::temp_directory_path() /
+      std::format("raspa3_dctst_ewald_{}", std::chrono::steady_clock::now().time_since_epoch().count()));
+  auto system = makePolarizableSystem(4);
+  system.forceField.useEwaldGuestPolarization = true;
+  system.components.front().bondDipoles = {{0, 1, 0.1}};
+  system.framework->setBondDipoles({{0, 1, -0.07}});
+  DcTSTFreeEnergyParameters parameters;
+  parameters.numberOfBlocks = 5;
+  parameters.randomSeed = 17;
+  DynamicallyCorrectedTSTFreeEnergy driver(system, makeSettings(), parameters);
+  driver.setup();
+  driver.buildWindows();
+  for (std::size_t window = 0; window < driver.windows.size(); ++window)
+  {
+    const auto drift = driftOfTaggedMoves(driver, window, 0.5, 250);
+    EXPECT_NEAR(drift.polarization, 0.0, 1.e-6);
+    EXPECT_NEAR(drift.ewald_fourier, 0.0, 1.e-6);
+    EXPECT_NEAR(drift.potentialEnergy(), 0.0, 1.e-6);
+  }
+  const auto& stats = driver.windowData.front();
+  EXPECT_GT(stats.translationAccepted, 0uz);
+  EXPECT_GT(stats.reinsertionAccepted, 0uz);
+  EXPECT_LT(stats.translationAccepted + stats.reinsertionAccepted, 250uz);
+}
 
 TEST(DCTST_POLARIZATION_DRIFT, tagged_translation_and_reinsertion_keep_the_polarization_energy_consistent)
 {
@@ -323,11 +356,14 @@ TEST(DCTST_FREE_ENERGY, repeated_window_centers_keep_a_finite_bias)
   // the thermal speed is that of the samples on the dividing surface once there are enough of them
   const double cageSpeed = driver.beadThermalSpeed();
   EXPECT_GT(cageSpeed, 0.0);
-  driver.windowData[0].barrierSpeedSum = 250.0;
-  driver.windowData[0].barrierSpeedCount = 50.0;
+  driver.windowData[0].barrierSpeedSum[0] = 250.0;
+  driver.windowData[0].barrierSpeedCount[0] = 50.0;
   EXPECT_DOUBLE_EQ(driver.beadThermalSpeed(), cageSpeed);
-  driver.windowData[0].barrierSpeedCount = 125.0;
+  driver.windowData[0].barrierSpeedCount[0] = 125.0;
   EXPECT_DOUBLE_EQ(driver.beadThermalSpeed(), 2.0);
+  driver.windowData[0].barrierSpeedSum[1] = 100.0;
+  driver.windowData[0].barrierSpeedCount[1] = 25.0;
+  EXPECT_DOUBLE_EQ(driver.beadThermalSpeed(), 3.0);
 }
 
 // The cage occupancies are those of the tagged species: a cation in the cage was counted, and taken off its site
@@ -362,4 +398,101 @@ TEST(DCTST_FREE_ENERGY, cage_occupancies_count_the_tagged_species_only)
   const std::vector<std::size_t> counted = driver.countOccupancies(system);
   EXPECT_EQ(counted[state.cageA], 2uz);
   EXPECT_EQ(counted[state.cageB], 1uz);
+}
+
+// A lattice of two cages has no third cage to hold molecules, and every other molecule is in A or in B: the excess of
+// one cage is what the other is short of, and the molecules are moved across. (The excess was refused for want of
+// another cage before the other cage of the pair was looked at.)
+TEST(DCTST_FREE_ENERGY, on_a_lattice_of_two_cages_the_excess_of_one_cage_fills_the_other)
+{
+  ScopedCurrentPath workspace(
+      std::filesystem::temp_directory_path() /
+      std::format("raspa3_dctst_two_cages_{}", std::chrono::steady_clock::now().time_since_epoch().count()));
+  const ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  const Framework framework = Framework::makeITQ29(forceField, int3(2, 1, 1));
+  Component methane = Component::makeMethane(forceField, 0);
+  methane.name = "methane";
+  // (the three other molecules: one of the two requests has to move molecules, wherever they start)
+  for (const auto [nA, nB] : {std::pair{1uz, 3uz}, std::pair{4uz, 0uz}})
+  {
+    DcTSTFreeEnergySettings settings = makeSettings();
+    settings.taggedComponentName = "methane";
+    settings.taggedComponent = 0;
+    settings.cageOccupancies = std::make_pair(nA, nB);
+    DynamicallyCorrectedTSTFreeEnergy driver(
+        System(forceField, std::nullopt, false, 300.0, 1e4, 1.0, {framework}, {methane}, {}, {4}, 5), settings,
+        makeParameters());
+    driver.setup();
+    driver.buildWindows();
+    ASSERT_EQ(driver.cageLattice.numberOfCages(), 2uz);
+    ASSERT_NO_THROW(driver.startWindow(0, 0));
+    const DcTSTWindowState& state = driver.windowStates[0];
+    const std::vector<std::size_t> counted = driver.countOccupancies(driver.systems[0]);
+    EXPECT_EQ(counted[state.cageA], nA);
+    EXPECT_EQ(counted[state.cageB], nB);
+  }
+}
+
+TEST(DCTST_FREE_ENERGY, occupancy_windows_beyond_the_barrier_can_start_from_a_cage_center)
+{
+  ScopedCurrentPath workspace(std::filesystem::temp_directory_path() /
+      std::format("raspa3_dctst_start_{}", std::chrono::steady_clock::now().time_since_epoch().count()));
+  auto settings = makeMethaneSettings();
+  settings.cageOccupancies = std::make_pair(1uz, 0uz);
+  settings.windowCenters = {6.0, 7.0};
+  settings.numberOfFreeEnergyBins = 17;
+  settings.fineBinWidth = 0.1;
+  DynamicallyCorrectedTSTFreeEnergy driver(makeMethaneSystem(0, 1), settings, makeParameters());
+  driver.setup();
+  driver.buildWindows();
+  driver.systems[0].spanOfMolecule(1, 0)[0].position = driver.cageLattice.center(0);
+  for (std::size_t k = 0; k < driver.windows.size(); ++k)
+  {
+    driver.startWindow(0, k);
+    EXPECT_TRUE(driver.grid.contains(driver.windowData[k].startCoordinate));
+    driver.sampleWindow(0, k, 0);
+    EXPECT_DOUBLE_EQ(driver.windowData[k].count[0], 1.0);
+  }
+
+  // A uniform conditioned pilot has density 1/lambda right up to the barrier, even in a report
+  // bin straddling the edge of its support.
+  for (auto& block : driver.pilot[0].conditionedHistogram)
+    for (std::size_t i = 0; i < block.size(); ++i)
+      if (driver.grid.center(i) < driver.grid.barrier) block[i] = 100.0;
+  const auto profile = driver.analyzeProfile();
+  EXPECT_NEAR(profile.pilotBarrierProbability * driver.barrier.lambda, 1.0, 1.e-10);
+  for (std::size_t i = 0; i < profile.pilotDefined.size(); ++i)
+    if (profile.pilotDefined[i]) EXPECT_NEAR(profile.pilotFreeEnergy[i], 0.0, 1.e-10);
+}
+
+TEST(DCTST_FREE_ENERGY, unconditioned_reinsertions_visit_all_periodic_slices)
+{
+  ScopedCurrentPath workspace(std::filesystem::temp_directory_path() /
+      std::format("raspa3_dctst_slices_{}", std::chrono::steady_clock::now().time_since_epoch().count()));
+  auto settings = makeMethaneSettings();
+  settings.latticeDistance = 10.0;
+  settings.windowCenters = {0.0};
+  const auto ff = ForceField::makeZeoliteForceField(12.0, true, false, false);
+  auto methane = Component::makeMethane(ff, 0);
+  methane.name = "methane";
+  settings.taggedComponent = 0;
+  System box(ff, SimulationBox(40.0, 40.0, 40.0), false, 300.0, 1e4, 1.0, {}, {methane}, {}, {1}, 5);
+  DynamicallyCorrectedTSTFreeEnergy driver(std::move(box), settings, makeParameters());
+  driver.setup();
+  driver.buildWindows();
+  auto& system = driver.systems[0];
+  driver.windows[0].supportHalfWidth = 5.0;
+  std::ranges::fill(driver.windows[0].bias, 0.0);
+  driver.startWindow(0, 0);
+  system.runningEnergies = system.computeTotalEnergies();
+  std::array<std::size_t, 4> hits{};
+  for (std::size_t i = 0; i < 1000; ++i)
+  {
+    const auto change = driver.biasedReinsertionMove(0, 0);
+    ASSERT_TRUE(change.has_value());
+    system.runningEnergies += *change;
+    const auto q = driver.barrier.projection(system.simulationBox, system.spanOfMolecule(0, 0)[0].position);
+    ++hits[static_cast<std::size_t>((std::lround(q / 10.0) + 4) % 4)];
+  }
+  for (const auto count : hits) EXPECT_NEAR(static_cast<double>(count), 250.0, 65.0);
 }

@@ -87,10 +87,20 @@ std::vector<IdealGasReference> idealGasReferences(const System& system, std::siz
                                                   std::span<const double> temperatures,
                                                   const IdealGasSettings& settings = {});
 
+/// The free energy of coupling the charges of the isolated flexible molecule of component 'componentId' under the
+/// finite-cutoff charge method of 'system' ('System::isolatedChargeFreeEnergy'), from grows of the isolated molecule:
+///
+///   F(1) - F(0) = -k_B T ln [<W> / <W exp(beta (U(1) - U(0)))>],
+///
+/// with W the weight of a grow at full coupling and U(1) - U(0) the part of its intramolecular energy that is scaled
+/// with the charges (the self term, the excluded pairs, and what the kernel of the other pairs changes by).
+double isolatedChargeFreeEnergy(const System& system, std::size_t componentId, const IdealGasSettings& settings = {});
+
 /// Gives every component of 'systems' that needs one ('needsIdealGasRosenbluthWeight') and has none its ideal-gas
 /// Rosenbluth weight at the temperature of its system, with 'Component::idealGasRosenbluthWeightEstimate' telling
 /// that it was computed. A weight that was given is left as it is; one that was computed at another temperature
-/// is computed again. Each system is taken on its own: the systems need not be replicas of each other.
+/// is computed again. Each system is taken on its own: the systems need not be replicas of each other. Also gives
+/// the flexible components with fractional molecules their 'Component::isolatedChargeFreeEnergy'.
 void prepareIdealGasRosenbluthWeights(std::span<System> systems, const IdealGasSettings& settings = {});
 
 /// Gives the replicas of a ladder their ideal-gas energy ('Component::idealGasEnergy', the mean intramolecular
@@ -112,7 +122,8 @@ void prepareIdealGasEnergies(std::span<System> systems, std::span<const double> 
 /// Returns, per component, the ln of the configuration integral at 'otherTemperatures' on the scale of the
 /// normalizations of the replicas (zeros for a component that needs none): the reference of a state point that is
 /// reweighted to but not sampled. The ideal-gas energies of the replicas are given first
-/// ('prepareIdealGasEnergies').
+/// ('prepareIdealGasEnergies'), and the flexible components with fractional molecules get their
+/// 'Component::isolatedChargeFreeEnergy'.
 std::vector<std::vector<double>> prepareIdealGasReferences(std::span<System> systems,
                                                            std::span<const double> ladderTemperatures = {},
                                                            std::span<const double> otherTemperatures = {},

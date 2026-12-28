@@ -99,7 +99,9 @@ export struct NLDFTOptions
   double tolerance{1.0e-4};
   // The descent also stops once the grand potential and the loading have both moved, over a hundred of its steps, by
   // less than this fraction of the loading: the tail of a pore packed close to solid, where the residual is still
-  // coming down long after neither of them shows it. Zero is a tenth of the tolerance.
+  // coming down long after neither of them shows it. Zero is a tenth of the tolerance. A profile whose steps were
+  // mostly refused or cut back to nothing over those hundred steps has not gone steady: it is reported as not
+  // converged.
   double steadyTolerance{0.0};
   std::size_t maxIterations{2000};  // per pressure point (warm-started from the last *converged* profile)
   bool seedLiquid{false};           // start from the bulk liquid (empty-box coexistence test); default is Henry
@@ -130,11 +132,20 @@ export struct NLDFTOptions
   // divisor of its point count that keeps the spacing at or under this, which is worth an order of
   // magnitude in the FFTs. Zero switches the decimation off.
   double targetSpacing{0.25};  // Å
+
+  // Direct callers must opt in to the experimental 77 K nitrogen pressure.
+  bool nitrogenProbe{false};
+  bool usesNitrogenReference() const
+  {
+    return nitrogenProbe && std::abs(temperature - nitrogenBETTemperature) <= 0.5;
+  }
+
+  static NLDFTOptions forProbe(const LinearProbe &probe);
 };
 
 // The model fluid's own bulk coexistence at the run temperature, by Maxwell construction on the uniform
-// limit of the functional. Densities in molecules / Å³, pressure in Pa. If the uniform limit has no
-// van der Waals loop, x is measured against experimental N2 P0 while μ and P stay the same EOS.
+// limit of the functional. Densities in molecules / Å³, pressure in Pa. For nitrogen near 77 K
+// the experimental reference can replace a missing or outlying model P0 within the gas branch.
 export struct NLDFTBulk
 {
   double saturationPressure{0.0};
@@ -157,7 +168,8 @@ export double nldftGasDensity(const NLDFTOptions &options, const NLDFTBulk &bulk
 export inline constexpr double nldftPressureWindowFillFraction = 1.0e-3;
 export inline constexpr double nldftPressureWindowFloorPa = 1.0;
 export void nldftApplyHenryPressureWindow(NLDFTOptions &options, double henryMoleculesPerCellAtExperimentalP0,
-                                          double cellVolumeAngstrom3, double isothermSaturationPressurePa);
+                                          double cellVolumeAngstrom3, double isothermSaturationPressurePa,
+                                          double liquidDensity = 0.0);
 
 // Pure and unit-testable: energies in Kelvin on the periodic grid (x varying fastest), any cell shape.
 // One point of a sweep, with what says how stable it is. The grand potential is of the profile at this pressure, in

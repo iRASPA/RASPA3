@@ -13,10 +13,16 @@ import pseudo_atom;
 import framework;
 import component;
 import system;
+import mbx_state;
+import mbx_restart;
 import simulationbox;
 import write_lammps_data;
 import sample_movies;
 import mc_moves_move_types;
+import mc_moves_random_translation;
+import double3;
+import running_energy;
+import ewald_structure_factor;
 import mc_moves_probabilities;
 import json;
 import monte_carlo;
@@ -34,22 +40,197 @@ namespace
 template <typename T>
 void roundTrip(const T& original, T& restored, std::string_view name)
 {
-  const std::filesystem::path path =
-      std::filesystem::temp_directory_path() / std::format("raspa3_{}_{}.bin", name, test_support::uniqueSuffix());
+  TemporaryFile file(std::format("{}.bin", name), "");
   {
-    std::ofstream stream(path, std::ios::binary);
+    std::ofstream stream(file.path(), std::ios::binary);
     Archive<std::ofstream> archive(stream);
     archive << original;
   }
   {
-    std::ifstream stream(path, std::ios::binary);
+    std::ifstream stream(file.path(), std::ios::binary);
     Archive<std::ifstream> archive(stream);
     archive >> restored;
   }
-  std::filesystem::remove(path);
 }
 
 }  // namespace
+
+TEST(BINARY_RESTART_ROUND_TRIP, mbx_schedules_are_versioned_independently_of_device_availability)
+{
+  const auto ff = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  System original(ff, SimulationBox(26.0, 28.0, 30.0), false, 300.0, 1.e4, 1.0, {},
+                  {Component::makeMethane(ff, 0)}, {}, {1}, 5);
+  // Exercise the binary layout without initializing an MBX engine.
+  constexpr bool MBXMCAcceleration::* flags[] = {
+      &MBXMCAcceleration::gpuCO2PCGFusion,
+      &MBXMCAcceleration::gpuCO2DampingTable,
+      &MBXMCAcceleration::gpuCO2SplineReuse,
+      &MBXMCAcceleration::gpuWaterPairTensorReuse,
+      &MBXMCAcceleration::gpuWaterPermanentPairReuse,
+      &MBXMCAcceleration::waterOneBodyDA,
+      &MBXMCAcceleration::waterCBMCSharedNeighbors,
+      &MBXMCAcceleration::gpuInductionBlockCache,
+      &MBXMCAcceleration::gpuWaterElectrostaticNeighborList,
+      &MBXMCAcceleration::gpuOptimizedPMEInterpolation,
+      &MBXMCAcceleration::gpuWaterPMEFirst,
+      &MBXMCAcceleration::gpuWaterPolarizableSitesOnly,
+      &MBXMCAcceleration::gpuWaterPCGFusion,
+      &MBXMCAcceleration::gpuWaterIncrementalField,
+  };
+  for (auto flag : flags) original.mbx.acceleration.*flag = true;
+  System restored;
+  roundTrip(original, restored, "mbx_schedules");
+  for (auto flag : flags) EXPECT_TRUE(restored.mbx.acceleration.*flag);
+
+  original.versionNumber = 3;
+  roundTrip(original, restored, "mbx_before_schedules");
+  for (auto flag : flags) EXPECT_FALSE(restored.mbx.acceleration.*flag);
+}
+
+TEST(BINARY_RESTART_ROUND_TRIP, co2_spline_reuse_follows_the_restart_device)
+{
+  System input{};
+  System checkpoint{};
+  input.mbx.settings = checkpoint.mbx.settings = "{}";
+  checkpoint.mbx.useGPUPME = true;
+  checkpoint.mbx.acceleration.gpuCO2SplineReuse = true;
+  const auto resume = [&] { MBXRestart(std::span(&input, 1), true).apply(std::span(&checkpoint, 1)); };
+
+  resume();
+  EXPECT_TRUE(checkpoint.mbx.useGPUPME);
+  EXPECT_TRUE(checkpoint.mbx.acceleration.gpuCO2SplineReuse);
+
+  input.mbx.acceleration.requested["MBXUseGPUPME"] = false;
+  resume();
+  EXPECT_FALSE(checkpoint.mbx.useGPUPME);
+  EXPECT_FALSE(checkpoint.mbx.acceleration.gpuCO2SplineReuse);
+
+  input.mbx.acceleration.requested["MBXGPUCO2SplineReuse"] = true;
+  input.mbx.acceleration.gpuCO2SplineReuse = true;
+  EXPECT_THROW(resume(), std::runtime_error);
+}
+
+// 'MBXUseGPUPME' false in the input of a continuation takes the run to the CPU. What the restart had the device do goes
+// with it: the options that need the device ended the continuation, one after the other.
+TEST(BINARY_RESTART_ROUND_TRIP, a_cpu_continuation_drops_the_device_options_of_the_restart)
+{
+  constexpr bool MBXMCAcceleration::* deviceOptions[] = {
+      &MBXMCAcceleration::gpuAcceptedDimerCache,         &MBXMCAcceleration::gpuLocalRealDispersion,
+      &MBXMCAcceleration::gpuReciprocalDispersion,       &MBXMCAcceleration::gpuCO2Trimers,
+      &MBXMCAcceleration::gpuInductionDeviceConvergence, &MBXMCAcceleration::gpuInductionStreamOverlap,
+      &MBXMCAcceleration::gpuInductionWarmStart,         &MBXMCAcceleration::gpuWaterDampingTable,
+      &MBXMCAcceleration::gpuPrelayoutInfluence,         &MBXMCAcceleration::gpuInductionBlockCache,
+      &MBXMCAcceleration::gpuWaterPairTensorReuse,       &MBXMCAcceleration::gpuCO2PairTensorReuse,
+      &MBXMCAcceleration::gpuFrameworkPairDifference,    &MBXMCAcceleration::gpuCBMCReusePacking,
+      &MBXMCAcceleration::gpuPackedTermResults,          &MBXMCAcceleration::gpuInductionGraph,
+      &MBXMCAcceleration::dimerSkipHostPairRecords,
+  };
+  System input{};
+  System checkpoint{};
+  input.mbx.settings = checkpoint.mbx.settings = "{}";
+  checkpoint.mbx.useGPUPME = true;
+  for (const auto option : deviceOptions) checkpoint.mbx.acceleration.*option = true;
+  checkpoint.mbx.acceleration.localMonomerEnergy = true;
+  input.mbx.acceleration.requested["MBXUseGPUPME"] = false;
+  const auto resume = [&] { MBXRestart(std::span(&input, 1), true).apply(std::span(&checkpoint, 1)); };
+
+  ASSERT_NO_THROW(resume());
+  EXPECT_FALSE(checkpoint.mbx.useGPUPME);
+  for (std::size_t i = 0; i != std::size(deviceOptions); ++i)
+    EXPECT_FALSE(checkpoint.mbx.acceleration.*deviceOptions[i]) << i;
+  // what the CPU does as well stays
+  EXPECT_TRUE(checkpoint.mbx.acceleration.localMonomerEnergy);
+
+  // asked for by the input of the continuation, a device option is refused as in the input of a new run
+  input.mbx.acceleration.requested["MBXGPUAcceptedDimerCache"] = true;
+  input.mbx.acceleration.gpuAcceptedDimerCache = true;
+  EXPECT_THROW(resume(), std::runtime_error);
+}
+
+TEST(BondDipoles, RestartRejectsInvalidDefinitionsAndEndpointMaps)
+{
+  const auto ff = ForceField::makeZeoliteForceField(10.0, true, false, true);
+  auto guest = Component::makeCO2(ff, 0, true);
+  auto restored = guest;
+  guest.bondDipoles = {{0, guest.definedAtoms.size(), 0.2}};
+  EXPECT_THROW(roundTrip(guest, restored, "guest_index"), std::runtime_error);
+  guest.bondDipoles = {{0, 1, 1.e300}};
+  EXPECT_THROW(roundTrip(guest, restored, "guest_magnitude"), std::runtime_error);
+
+  auto host = Framework::makeFAU(ff, int3(1, 1, 1));
+  Framework copy;
+  host.setBondDipoles({{0, 1, 0.2}});
+  host.dipoleAtomMap.resize(host.atoms.size());
+  std::iota(host.dipoleAtomMap.begin(), host.dipoleAtomMap.end(), 0uz);
+  host.dipoleAtomMap.front() = host.atoms.size();
+  EXPECT_THROW(roundTrip(host, copy, "host_index"), std::runtime_error);
+  host.dipoleAtomMap.front() = 1;
+  EXPECT_THROW(roundTrip(host, copy, "host_alias"), std::runtime_error);
+}
+
+static void checkPolarizedMCRestart(bool mutual)
+{
+  auto ff = ForceField::makeZeoliteForceField(10.0, true, false, true);
+  ff.computePolarization = ff.useEwaldGuestPolarization = true;
+  ff.omitInterPolarization = false;
+  if (mutual)
+  {
+    ff.settings.polarization.model = ForceFieldSettings::Polarization::Model::Mutual;
+    ff.settings.polarization.thole = 0.39;
+  }
+  for (auto& type : ff.pseudoAtoms) type.polarizability = 0.8;
+  auto guest = Component::makeCO2(ff, 0, true);
+  guest.bondDipoles = {{0, 1, 0.2}, {1, 2, -0.1}};
+  System box(ff, SimulationBox(26.0, 28.0, 30.0), false, 300.0, 1e4, 1.0, {}, {guest}, {}, {25}, 5);
+  MonteCarlo run({0, 0, 0, 0, 1000, 10000, 5000, 5000}, {box}, 42uz, 5, false);
+  auto& original = run.systems.front();
+  original.runningEnergies = original.computeTotalEnergies();
+  const auto step = [](MonteCarlo& driver, std::size_t i)
+  {
+    auto& s = driver.systems.front();
+    auto change = MC_Moves::randomTranslationMove(driver.random, s, 0, i % 25);
+    if (change) s.runningEnergies += *change;
+    return change.has_value();
+  };
+  for (std::size_t i = 0; i < 80; ++i) step(run, i);
+  MonteCarlo restarted;
+  roundTrip(run, restarted, mutual ? "mutual_dipoles" : "polarized_dipoles");
+  ASSERT_EQ(restarted.systems.size(), 1uz);
+  auto& restored = restarted.systems.front();
+  ASSERT_TRUE(restored.forceField.useEwaldGuestPolarization);
+  ASSERT_EQ(restored.forceField.mutualPolarization(), mutual);
+  ASSERT_EQ(restored.components.front().bondDipoles.size(), 2uz);
+  ASSERT_EQ(restored.electricField, original.electricField);
+  ASSERT_EQ(restored.storedEik, original.storedEik);
+  std::size_t accepted = 0;
+  for (std::size_t i = 80; i < 336; ++i)
+  {
+    const bool moved = step(run, i);
+    ASSERT_EQ(step(restarted, i), moved) << i;
+    accepted += moved;
+  }
+  EXPECT_GT(accepted, 0uz);
+  EXPECT_LT(accepted, 256uz);
+  EXPECT_EQ(restored.storedEik, original.storedEik);
+  // Restart rebuilds the cell list. Its real-space sums can visit neighbors in a different order.
+  ASSERT_EQ(restored.electricField.size(), original.electricField.size());
+  for (std::size_t i = 0; i < restored.electricField.size(); ++i)
+    EXPECT_NEAR((restored.electricField[i] - original.electricField[i]).length(), 0.0, 1.e-10) << i;
+  const auto running = restored.runningEnergies;
+  const auto full = restored.computeTotalEnergies();
+  EXPECT_NEAR(running.polarization, full.polarization, 1.e-8);
+  EXPECT_NEAR(running.potentialEnergy(), full.potentialEnergy(), 1.e-7);
+}
+
+TEST(BondDipoles, PolarizedMCRestartContinuesSameTrajectory)
+{
+  checkPolarizedMCRestart(false);
+}
+
+TEST(MutualPolarization, MCRestartContinuesSameTrajectory)
+{
+  checkPolarizedMCRestart(true);
+}
 
 TEST(BINARY_RESTART_ROUND_TRIP, framework_keeps_its_unit_cell_data)
 {

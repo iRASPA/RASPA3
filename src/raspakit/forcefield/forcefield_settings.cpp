@@ -379,6 +379,11 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const ForceF
   archive << s.useExternalFieldGrid;
   archive << s.numberOfExternalFieldGridPoints;
   archive << s.writeExternalFieldInterpolationGrid;
+  archive << s.polarization.model;
+  archive << s.polarization.damping;
+  archive << s.polarization.thole;
+  archive << s.polarization.tolerance;
+  archive << s.polarization.maximumIterations;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -426,6 +431,15 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ForceFieldSe
   archive >> s.useExternalFieldGrid;
   archive >> s.numberOfExternalFieldGridPoints;
   archive >> s.writeExternalFieldInterpolationGrid;
+  s.polarization = {};
+  if (versionNumber >= 2)
+  {
+    archive >> s.polarization.model;
+    archive >> s.polarization.damping;
+    archive >> s.polarization.thole;
+    archive >> s.polarization.tolerance;
+    archive >> s.polarization.maximumIterations;
+  }
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

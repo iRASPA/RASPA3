@@ -9,6 +9,11 @@ import crystal;
 import pair_interactions;
 import opencl_clearance_grid;
 import opencl_surface_area;
+import opencl_void_fraction;
+import opencl_blocking_spheres;
+import opencl_pore_analysis;
+import opencl_pore_size_distribution;
+import opencl;
 import grid_connected_components;
 
 // How the clearance-grid route shares out its surface: among the pores it faces and the atoms it belongs to.
@@ -164,4 +169,62 @@ TEST(grid_surface_area, running_twice_gives_the_same_answer_as_running_once)
   EXPECT_DOUBLE_EQ(twice.curvature.total(), once.curvature.total());
   EXPECT_DOUBLE_EQ(twice.accessibleCurvature.total(), once.accessibleCurvature.total());
   EXPECT_DOUBLE_EQ(twice.inaccessibleCurvature.total(), once.inaccessibleCurvature.total());
+}
+
+// A plane of points whose clearance is the probe's radius exactly. They are open, by a hair, and the wall below them
+// is drawn in their own plane, from the cubes under it. The cube a triangle was cut from is found again from where the
+// triangle lies, and a triangle lying in a plane of the grid lies in the cubes on either side of it: read from the one
+// above, it had no solid corner, and its area was in the total and in no atom's share.
+TEST(grid_surface_area, a_wall_lying_in_a_plane_of_the_grid_still_belongs_to_an_atom)
+{
+  ReportCleanup cleanup;
+  ClearanceGrid grid = solidGrid();
+  for (std::size_t j = 0; j < points; ++j)
+  {
+    for (std::size_t i = 0; i < points; ++i)
+    {
+      grid.clearance[grid.voxelIndex(i, j, 2)] = -1.0f;  // inside an atom
+      grid.clearance[grid.voxelIndex(i, j, 3)] = 1.0f;   // the probe's radius
+      grid.clearance[grid.voxelIndex(i, j, 4)] = 1.5f;
+      for (std::size_t k = 4; k < points; ++k) grid.closestAtom[grid.voxelIndex(i, j, k)] = 1;
+    }
+  }
+
+  GridSurfaceArea surface;
+  surface.run(probeOfRadiusOne(), twoAtoms(), "X", grid);
+
+  ASSERT_EQ(surface.atomSurfaceArea.size(), 2u);
+  EXPECT_NEAR(surface.totalSurfaceArea, 2.0 * edge * edge, 1.0e-9);
+  EXPECT_NEAR(surface.atomSurfaceArea[0], edge * edge, 1.0e-9) << "the wall in the plane of the grid";
+  EXPECT_NEAR(surface.atomSurfaceArea[1], edge * edge, 1.0e-9);
+  EXPECT_NEAR(surface.atomSurfaceArea[0] + surface.atomSurfaceArea[1], surface.totalSurfaceArea, 1.0e-9);
+}
+
+// A grid that was never filled in has no points to index and none to divide by: the routes that are handed one say so,
+// as building one of no points does.
+TEST(grid_surface_area, a_grid_without_points_is_refused_by_every_route_it_is_handed_to)
+{
+  ReportCleanup cleanup;
+  const ClearanceGrid empty;
+  const PairInteractions interactions = probeOfRadiusOne();
+  const Crystal framework = twoAtoms();
+
+  GridSurfaceArea surface;
+  EXPECT_THROW(surface.run(interactions, framework, "X", empty), std::runtime_error);
+  GridVoidFraction fraction;
+  EXPECT_THROW(fraction.run(interactions, framework, "X", empty), std::runtime_error);
+  GridBlockingSpheres blocking;
+  EXPECT_THROW(blocking.run(interactions, framework, "X", empty), std::runtime_error);
+  GridPoreAnalysis analysis;
+  EXPECT_THROW(analysis.run(interactions, framework, "X", empty), std::runtime_error);
+
+  // counts that do not go with the fields are no better
+  ClearanceGrid mismatched = solidGrid();
+  mismatched.gridSize = uint3(points, points, points + 1);
+  EXPECT_THROW(surface.run(interactions, framework, "X", mismatched), std::runtime_error);
+
+  OpenCL::initialize();
+  if (!OpenCL::clContext.has_value()) return;
+  GridPoreSizeDistribution distribution;
+  EXPECT_THROW(distribution.run(interactions, framework, "X", empty, std::nullopt, std::nullopt), std::runtime_error);
 }

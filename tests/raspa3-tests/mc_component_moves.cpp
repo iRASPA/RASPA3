@@ -4,8 +4,10 @@ import std;
 
 import atom;
 import component;
+import connectivity_table;
 import double3;
 import forcefield;
+import intra_molecular_potentials;
 import mc_moves;
 import mc_moves_swap_cfcmc_cbmc;
 import mc_moves_group_swap;
@@ -1062,6 +1064,40 @@ TEST(MC_COMPONENT_MOVES, a_volume_trial_box_smaller_than_the_pair_sphere_is_refu
   EXPECT_TRUE(MC_Moves::volumeTrialBoxFitsCutOffs(system, smallBox));
 }
 
+// Mutual polarization has no energy for a box in which a molecule meets its own periodic image. An extended molecule
+// reaches such a box while every cut-off still fits, and the energy of the trial then ended the run.
+TEST(MC_COMPONENT_MOVES, a_volume_trial_box_in_which_a_molecule_meets_its_image_is_refused)
+{
+  ForceField forceField({{"P", false, 14.0, 0.2, 1.0, 6, false}, {"M", false, 14.0, -0.2, 1.0, 6, false}},
+                        {{50.0, 3.0}, {50.0, 3.0}}, ForceField::MixingRule::Lorentz_Berthelot, 8.0, 8.0, 8.0, false,
+                        false, true);
+  forceField.computePolarization = forceField.useEwaldGuestPolarization = true;
+  forceField.omitInterPolarization = false;
+  forceField.settings.polarization.model = ForceFieldSettings::Polarization::Model::Mutual;
+  forceField.settings.polarization.thole = 0.39;
+
+  ConnectivityTable connectivity(2);
+  connectivity[0, 1] = connectivity[1, 0] = true;
+  const std::vector<Atom> beads{Atom({0.0, 0.0, 0.0}, 0.2, 1.0, 0, 0, 0, false, false),
+                                Atom({9.0, 0.0, 0.0}, -0.2, 1.0, 0, 1, 0, false, false)};
+  const Component rod(forceField, "rod", 425.0, 3796000.0, 0.199, beads, connectivity,
+                      Potentials::IntraMolecularPotentials{}, 5, 21);
+  System system(forceField, SimulationBox(20.0, 20.0, 20.0), false, 300.0, 1e4, 1.0, {}, {rod}, {}, {1}, 5);
+  std::span<Atom> atoms = system.spanOfMoleculeAtoms();
+  atoms[0].position = double3(2.0, 10.0, 10.0);
+  atoms[1].position = double3(11.0, 10.0, 10.0);
+
+  // the image of an end is 9 A less than the box away from the other: 9 A here, and the cut-off is 8 A
+  EXPECT_TRUE(MC_Moves::volumeTrialBoxFitsCutOffs(system, SimulationBox(18.0, 18.0, 18.0)));
+  // 7.5 A, where the cut-off is still below half the box
+  const SimulationBox small(16.5, 16.5, 16.5);
+  EXPECT_FALSE(MC_Moves::volumeTrialBoxFitsCutOffs(system, small));
+
+  // it is the mutual polarization that has no energy there
+  system.forceField.computePolarization = false;
+  EXPECT_TRUE(MC_Moves::volumeTrialBoxFitsCutOffs(system, small));
+}
+
 // The exponential of an acceptance rule is held finite: an exponent beyond the range of a double is an accepted or
 // a rejected move, not an infinity (whose comparison is not defined under -ffast-math) or, as a product of two
 // exponentials, not a number.
@@ -1074,4 +1110,20 @@ TEST(MC_COMPONENT_MOVES, the_exponential_of_an_acceptance_rule_is_finite)
   EXPECT_GT(MC_Moves::boundedExp(1.0e4), 1.0e300);
   // a bias of +800 against an energy term of -800: of order one, where exp(800) * exp(-800) is inf * 0
   EXPECT_DOUBLE_EQ(MC_Moves::boundedExp(800.0 - 800.5), std::exp(-0.5));
+}
+
+// Atoms on top of one another have a torque beyond the range of a double. The reverse proposal of such a trial does not
+// exist: the ratio is that of an impossible move, and no difference of infinities.
+TEST(MC_COMPONENT_MOVES, smart_rotation_proposal_ratio_of_an_infinite_torque_is_that_of_an_impossible_move)
+{
+  volatile double large = 1.0e200;  // (its square is beyond the range)
+  const double3 step(0.6, 0.0, 0.0);
+  const double3 drift(0.1, 0.2, 0.0);
+  EXPECT_EQ(MC_Moves::logRotationProposalRatio(step, drift, double3(large, 0.0, 0.0), 0.5), -1.0e300);
+  EXPECT_EQ(MC_Moves::logRotationProposalRatio(step, double3(0.0, large, 0.0), drift, 0.5), -1.0e300);
+  EXPECT_EQ(MC_Moves::logRotationProposalRatio(double3(0.0, 0.0, 0.0), drift, double3(0.0, 0.0, large), 0.5), -1.0e300);
+  // the square of this one is in the range, but not when it is divided by the variance of a small step
+  volatile double nearLimit = 1.0e153;
+  EXPECT_EQ(MC_Moves::logRotationProposalRatio(step, drift, double3(0.0, nearLimit, 0.0), 0.01), -1.0e300);
+  EXPECT_EQ(MC_Moves::logRotationProposalRatio(step, double3(0.0, nearLimit, 0.0), drift, 0.01), -1.0e300);
 }

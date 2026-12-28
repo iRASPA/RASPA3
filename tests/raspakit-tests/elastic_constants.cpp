@@ -87,7 +87,8 @@ double energyAtLogarithmicStrain(System system, const std::array<double, 6>& str
 {
   system.cellMinimizationType = CellMinimizationType::Regular;
   const MinimizationDofLayout layout =
-      buildMinimizationDofLayout(system.moleculeData, system.components, system.spanOfFrameworkAtoms().size(), 6);
+      buildMinimizationDofLayout(system.moleculeData, system.components, system.spanOfFrameworkAtoms().size(), 6,
+                                 system.framework ? &*system.framework : nullptr);
   std::vector<double> displacement(layout.numDofs(), 0.0);
   for (std::size_t coordinate = 0; coordinate < strain.size(); ++coordinate)
   {
@@ -329,6 +330,31 @@ TEST(elastic_constants_fluctuation, synthetic_samples_recover_covariance_and_kin
   EXPECT_DOUBLE_EQ(result.stiffness[1], result.stiffness[6]);
 }
 
+TEST(elastic_constants_fluctuation, constant_blocks_retain_between_block_stress_variance)
+{
+  PropertyElasticConstantsFluctuation property(4);
+  for (std::size_t block = 0; block < 3; ++block)
+  {
+    std::array<double, 6> stress{};
+    stress[0] = static_cast<double>(block);
+    for (int repeat = 0; repeat < 2; ++repeat)
+      property.addSample(block, ElasticFluctuationTerms(stress, {}, {}, 1.0, 1.0, 0.0), 1.0);
+  }
+  const auto [mean, error] = property.average();
+  EXPECT_NEAR(mean.fluctuation[0], -4.0 / 5.0, 1.e-14);
+  EXPECT_GT(error.fluctuation[0], 0.0);
+  std::array<double, 6> outlier{};
+  outlier[0] = 100.0;
+  property.addSample(3, ElasticFluctuationTerms(outlier, {}, {}, 1.0, 1.0, 0.0), 1.0);
+  const auto [partialMean, partialError] = property.average();
+  EXPECT_DOUBLE_EQ(partialMean.fluctuation[0], mean.fluctuation[0]);
+  EXPECT_DOUBLE_EQ(partialError.fluctuation[0], error.fluctuation[0]);
+  const auto [value, confidence] = property.statistics([](const auto& data) { return data.fluctuation[0]; });
+  EXPECT_DOUBLE_EQ(value, mean.fluctuation[0]);
+  EXPECT_DOUBLE_EQ(confidence, error.fluctuation[0]);
+  EXPECT_NE(property.writeAveragesStatistics().find("Samples: 6; blocks: 3"), std::string::npos);
+}
+
 TEST(elastic_constants_fluctuation, harmonic_canonical_quadrature_recovers_known_stiffness)
 {
   constexpr double bornStiffness = 10.0;
@@ -394,49 +420,56 @@ namespace
 {
 System makeMixedFrameworkSystem()
 {
-  ForceField forceField({{"C", true, 12.0, 0.0, 0.0, 6, true}}, {{80.0, 3.0}}, ForceField::MixingRule::Lorentz_Berthelot,
-                        5.0, 5.0, 5.0, true, false, false);
+  ForceField forceField({{"C", true, 12.0, 0.0, 0.0, 6, true}}, {{0.0, 3.0}}, ForceField::MixingRule::Lorentz_Berthelot,
+                        5.0, 5.0, 5.0, true, false, true);
   const SimulationBox box(14.0, 14.0, 14.0);
+  // Two anchors, a mobile midpoint and two springs under equal tension.
+  // Unequal stiffnesses give a nonzero internal relaxation under axial strain.
   std::vector<Atom> atoms;
-  for (const double3& position : {double3(4.0, 7.0, 7.0), double3(5.4, 7.3, 7.0), double3(6.8, 6.8, 7.0)})
-  {
-    atoms.push_back(Atom(position / 14.0, 0.0, 1.0, 0, 0, 0, 0, true));
-  }
+  for (double x : {5.6, 8.4, 7.0}) atoms.emplace_back(double3(x / 14.0, 0.5, 0.5), 0.0, 1.0, 0, 0, 0, 0, true);
   Framework framework(forceField, "mixed-chain", box, 1, atoms, atoms, int3(1, 1, 1));
-
-  const std::filesystem::path definition = std::filesystem::temp_directory_path() / "raspa3-elastic-mixed-framework.json";
-  std::ofstream(definition) << R"({"Type": "Flexible",
-                                   "Groups": [{"Type": "Fixed", "Atoms": [0]}, {"Type": "Flexible", "Atoms": [1, 2]}],
-                                   "Intra14VanDerWaalsScalingValue": 0.0,
-                                   "Intra14ChargeChargeScalingValue": 0.0})";
-  framework.readFrameworkDefinition(forceField, definition.string());
-  std::filesystem::remove(definition);
-  EXPECT_TRUE(framework.isMixed());
+  framework.rigid = false;
+  framework.groups = {{FrameworkGroupType::Fixed, {0, 1}}, {FrameworkGroupType::Flexible, {2}}};
+  framework.atomGroupIds = {0, 0, 1};
+  framework.finalizeGroupCache();
+  framework.intraMolecularPotentials.bonds = {BondPotential({0, 2}, BondType::Harmonic, {1200.0, 1.2}),
+                                              BondPotential({1, 2}, BondType::Harmonic, {2400.0, 1.3})};
+  framework.intraMolecularImageShifts.bonds.resize(2);
+  framework.setBondDipoles({{0, 2, 0.12}, {1, 2, 0.12}});
   return System(forceField, box, false, 300.0, 1.0e4, 1.0, framework, {}, {}, {}, 5);
 }
 
-template <typename Function>
-void expectUnsupportedMixedFramework(Function&& function)
-{
-  try
-  {
-    function();
-    FAIL() << "a mixed framework must be rejected";
-  }
-  catch (const std::runtime_error& error)
-  {
-    EXPECT_NE(std::string_view(error.what()).find("Elastic constants"), std::string_view::npos) << error.what();
-  }
-}
 }  // namespace
 
-// The cell derivatives behind the elastic constants are not available for a mixed framework: a clear error, not an
-// inconsistent degree-of-freedom layout.
-TEST(elastic_constants, mixed_framework_is_rejected)
+TEST(BondDipoles, MixedFrameworkElasticConstants)
 {
-  const System system = makeMixedFrameworkSystem();
-  expectUnsupportedMixedFramework([&] { (void)computeElasticConstants(system, 1.0e-8); });
-  expectUnsupportedMixedFramework([&] { (void)computeAffineBornTensor(system); });
+  System system = makeMixedFrameworkSystem();
+  system.pressure = 0.0;
+  const auto result = computeElasticConstants(system);
+  const auto affine = computeAffineBornTensor(system);
+  // Limit cancellation in second differences of the longer dipolar Fourier sum.
+  constexpr double h = 2.e-4;
+  system.cellMinimizationType = CellMinimizationType::Regular;
+  const auto layout = buildMinimizationDofLayout(system.moleculeData, system.components, 3, 6, &*system.framework);
+  const auto energy = [&](double strain, double dx)
+  {
+    auto copy = system;
+    std::vector<double> delta(layout.numDofs());
+    delta[*layout.cellDof(0)] = std::log1p(strain);
+    delta[*layout.frameworkAtomDof(2, MinimizationDofAxis::X)] = dx;
+    applyGeneralizedDisplacement(copy, layout, delta);
+    return copy.computeTotalEnergies().potentialEnergy();
+  };
+  const double initial = energy(0, 0);
+  const auto curvature = [&](double a, double b) { return (a - 2 * initial + b) / (h * h); };
+  const double born = curvature(energy(h, 0), energy(-h, 0));
+  const double spring = curvature(energy(0, h), energy(0, -h));
+  const double coupling = (energy(h, h) + energy(-h, -h) - energy(h, -h) - energy(-h, h)) / (4 * h * h);
+  ASSERT_GT(spring, 0.0);
+  EXPECT_NEAR(affine[0], born / system.simulationBox.volume, 1.e-6);
+  EXPECT_NEAR(result.relaxation[0], coupling * coupling / (spring * system.simulationBox.volume), 1.e-6);
+  EXPECT_GT(result.relaxation[0], 0.0);
+  for (std::size_t i = 0; i < affine.size(); ++i) EXPECT_NEAR(result.born[i], affine[i], 1.e-10);
 }
 
 // The Green-Lagrange Born term of the stress-fluctuation formula is the second derivative of the energy in the strain

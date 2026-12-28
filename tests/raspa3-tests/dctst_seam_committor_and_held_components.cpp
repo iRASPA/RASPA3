@@ -311,6 +311,62 @@ TEST(DCTST_FREE_ENERGY_CHECKS, programmatic_settings_are_held_to_the_rules_of_th
                std::runtime_error);
 }
 
+// The report of the geometry: the number of cages along the normal is the repeat distance of the box over the lattice
+// distance (the projection of the box widths on an oblique normal is longer than that), and the cage center is in
+// fractions of the unit cell, as 'CageCenter' is given, also with more than one cage in a cell.
+TEST(DCTST_FREE_ENERGY_CHECKS, the_report_counts_the_cages_of_an_oblique_normal_and_the_center_in_the_unit_cell)
+{
+  TemporaryDirectory workspace;
+  ScopedCurrentPath currentPath(workspace.path());
+  DcTSTFreeEnergyParameters parameters;
+  parameters.numberOfBlocks = 5;
+  parameters.randomSeed = 17;
+  auto reported = [](const std::string& label)
+  {
+    for (const auto& entry : std::filesystem::directory_iterator("output"))
+    {
+      std::ifstream file(entry.path());
+      for (std::string line; std::getline(file, line);)
+      {
+        if (!line.starts_with(label)) continue;
+        std::istringstream values(line.substr(label.size()));
+        std::vector<double> numbers;
+        for (double value; values >> value;) numbers.push_back(value);
+        return numbers;
+      }
+    }
+    return std::vector<double>{};
+  };
+
+  {
+    DcTSTFreeEnergySettings settings = makeFreeEnergySettings();
+    settings.barrierNormal = double3(1.0, 1.0, 0.0);
+    settings.latticeDistance = 2.0 * 11.8671 / std::numbers::sqrt2;  // the period of the two cells along (1 1 0)
+    DynamicallyCorrectedTSTFreeEnergy driver(makeCO2System(8), settings, parameters);
+    driver.setup();
+    const std::vector<double> cages = reported("Cages along the normal in the box:");
+    ASSERT_EQ(cages.size(), 1uz);
+    EXPECT_NEAR(cages[0], 1.0, 1e-3);
+  }
+  std::filesystem::remove_all("output");
+  {
+    DcTSTFreeEnergySettings settings = makeFreeEnergySettings();
+    settings.latticeDistance = 0.5 * 11.8671;
+    settings.cagesPerUnitCell = int3(2, 2, 2);
+    settings.cageCenter = double3(0.25, 0.25, 0.75);
+    DynamicallyCorrectedTSTFreeEnergy driver(makeCO2System(8), settings, parameters);
+    driver.setup();
+    const std::vector<double> center = reported("Cage center (unit-cell fractional):");
+    ASSERT_EQ(center.size(), 3uz);
+    EXPECT_NEAR(center[0], 0.25, 1e-3);
+    EXPECT_NEAR(center[1], 0.25, 1e-3);
+    EXPECT_NEAR(center[2], 0.75, 1e-3);
+    const std::vector<double> cages = reported("Cages along the normal in the box:");
+    ASSERT_EQ(cages.size(), 1uz);
+    EXPECT_NEAR(cages[0], 4.0, 1e-3);
+  }
+}
+
 // The plain reaction coordinate is periodic: explicit window centers are points of a circle (the gap across
 // +-lambda/2 counts for the stiffness), and a 'WindowRange' of the whole period is that period, not an interval
 // with a window on both of its ends.
@@ -450,5 +506,82 @@ TEST(DCTST_FREE_ENERGY_CHECKS, massless_flexible_sites_and_constrained_tagged_mo
     InputReader reader("simulation.json");
     reader.systems.front().components[0].distanceConstraints.push_back(Component::DistanceConstraint{0, 0, 1.0});
     EXPECT_THROW(DynamicallyCorrectedTST{reader}, std::runtime_error);
+  }
+}
+
+// The smoothed column displacement of another molecule is the counterpart of Q_local: over a completed sequence of
+// hops it adds up to the signed number of windows of the column that were crossed. The smooth coordinate of the
+// center of a cage is its column index (A' = -2, A = -1, B = 0, B' = +1) plus one half, clamped to [-3/2, 3/2].
+TEST(DCTST_SEAM_AND_COMMITTOR, the_smoothed_column_displacement_counts_what_Q_local_counts)
+{
+  const auto step = [](std::optional<int> before, double smoothBefore, std::optional<int> now, double smoothNow,
+                       std::optional<int> afterAxialHop = std::nullopt)
+  { return DynamicallyCorrectedTST::smoothColumnDisplacement(before, smoothBefore, now, smoothNow, afterAxialHop); };
+
+  // inside a cage, and through the window between A and B: the coordinate is continuous
+  EXPECT_DOUBLE_EQ(step(-1, -0.7, -1, -0.4), 0.3);
+  EXPECT_DOUBLE_EQ(step(-1, -0.05, 0, 0.02, 0), 0.07);
+  // from the center of A to the center of B: one crossing
+  EXPECT_DOUBLE_EQ(step(-1, -0.5, -1, -0.05) + step(-1, -0.05, 0, 0.02, 0) + step(0, 0.02, 0, 0.5), 1.0);
+  // an entry starts from the center of the cage, an exit is taken back to it; outside the column nothing counts
+  EXPECT_DOUBLE_EQ(step(std::nullopt, 0.0, 0, 0.8), 0.3);
+  EXPECT_DOUBLE_EQ(step(0, 0.8, std::nullopt, 0.0), -0.3);
+  EXPECT_DOUBLE_EQ(step(std::nullopt, 0.0, std::nullopt, 0.0), 0.0);
+
+  // A ring of four cages: B' and A' are neighbours through the fourth window, which is not a window of the column
+  // and does not change Q_local. The clamped coordinates on its two sides differ by three cages.
+  EXPECT_DOUBLE_EQ(step(1, 1.5, -2, -1.5), 0.0);
+  EXPECT_DOUBLE_EQ(step(-2, -1.5, 1, 1.5), 0.0);
+  // (an exit at the center of the old cage and an entry at the center of the new one)
+  EXPECT_DOUBLE_EQ(step(1, 1.25, -2, -1.5), 0.25);
+  // once around the ring from the center of B: the three windows of the column
+  EXPECT_DOUBLE_EQ(
+      step(0, 0.5, 1, 1.5, 1) + step(1, 1.5, -2, -1.5) + step(-2, -1.5, -1, -0.5, -1) + step(-1, -0.5, 0, 0.5, 0), 3.0);
+
+  // A diagonal crossing: through the window from A to B and out of the column sideways in one step. Q_local counts
+  // the crossing, and the molecule leaves from the center of B.
+  EXPECT_DOUBLE_EQ(step(-1, -0.5, std::nullopt, 0.0, 0), 1.0);
+  EXPECT_DOUBLE_EQ(step(0, 0.5, std::nullopt, 0.0, -1), -1.0);
+  // (through the fourth window of the ring and out: no window of the column was crossed)
+  EXPECT_DOUBLE_EQ(step(1, 1.5, std::nullopt, 0.0), 0.0);
+}
+
+TEST(DCTST_SEAM_AND_COMMITTOR, opposite_commitments_cancel_in_the_markov_tail_but_both_use_the_fit)
+{
+  TemporaryDirectory workspace;
+  workspace.write("force_field.json", input_reader_fixtures::kTmmcForceFieldJson);
+  workspace.write("tobacco-667.cif", input_reader_fixtures::kTobacco667Cif);
+  workspace.write("methane.json", molecule_fixtures::kMethaneJson);
+  ScopedCurrentPath currentPath(workspace.path());
+  writeInput(transmissionInput());
+  InputReader reader("simulation.json");
+  DynamicallyCorrectedTST driver(reader);
+  driver.plateauIndices = {driver.numberOfTimes - 1};
+  driver.handoverSteps = {1};
+  driver.externalRates[{1, 0}].rate = 1.0;
+  driver.externalRates[{1, 1}].rate = 2.0;
+  driver.externalRates[{2, 0}].rate = 3.0;
+  driver.transmission.assign(1, DcTSTTransmissionAccumulator(1, 2, 1, driver.numberOfTimes, 1, 0));
+  auto& accumulator = driver.transmission.front();
+  accumulator.numberOfTrajectoryPairs[0] = 2;
+  accumulator.numberOfTrajectories = 4;
+  accumulator.speed[0] = 2.0;
+  accumulator.selfCommitted[0].back() = 1.0;
+  DcTSTTransmissionAccumulator::NeighbourhoodState state;
+  state.column.nB = 3;
+  accumulator.hybridOccupancy[0][state.column] = {2.0, 2};
+  accumulator.hybridOccupancySigned[0][state.column] = 0.0;
+  for (const bool fullNeighbourhood : {false, true})
+  {
+    if (fullNeighbourhood)
+    {
+      accumulator.hybridNeighbourhood[0][state] = {2.0, 2};
+      accumulator.hybridNeighbourhoodSigned[0][state] = 0.0;
+    }
+    const auto result = driver.analyzeTransmission();
+    ASSERT_TRUE(result.rates && result.rates->fitValid);
+    ASSERT_EQ(result.hybrid.size(), 1uz);
+    EXPECT_DOUBLE_EQ(result.hybrid[0].unmeasuredWeight, 0.5);
+    EXPECT_DOUBLE_EQ(result.hybrid[0].markovTable, 0.0);
   }
 }

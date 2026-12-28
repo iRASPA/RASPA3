@@ -370,31 +370,47 @@ simd_quatd double3x3::quaternion() const
   return q;
 }
 
-std::tuple<double3x3, double3, double3x3> double3x3::singularValueDecomposition() const
+// The factors U, the singular values and V^T of a 3 x 3 matrix; none when LAPACK did not converge.
+static std::optional<std::tuple<double3x3, double3, double3x3>> decompose(const double3x3& m)
 {
-  blas_int m1 = 3, n = 3, lda = 3, ldu = 3, ldvt = 3, info, lwork;
-
+  blas_int rows = 3, columns = 3, lda = 3, ldu = 3, ldvt = 3, info = 0;
   char jobU = 'A';
   char jobVT = 'A';
 
-  double s[3], u[9], vt[9];
-  std::array<double, 9> matrix{this->ax, this->ay, this->az, this->bx, this->by, this->bz, this->cx, this->cy, this->cz};
+  std::array<double, 3> s{};
+  std::array<double, 9> u{}, vt{};
+  std::array<double, 9> matrix{m.ax, m.ay, m.az, m.bx, m.by, m.bz, m.cx, m.cy, m.cz};
 
   // a 3 x 3 needs a workspace of 15 doubles; a fixed one, instead of asking LAPACK for the size on every call
-  std::array<double, 128> work{{}};
-  lwork = static_cast<blas_int>(work.size());
-  dgesvd_(&jobU, &jobVT, &m1, &n, matrix.data(), &lda, s, u, &ldu, vt, &ldvt, work.data(), &lwork, &info);
+  std::array<double, 128> work{};
+  blas_int lwork = static_cast<blas_int>(work.size());
+  dgesvd_(&jobU, &jobVT, &rows, &columns, matrix.data(), &lda, s.data(), u.data(), &ldu, vt.data(), &ldvt, work.data(),
+          &lwork, &info);
+  if (info != 0) return std::nullopt;
 
-  if (info > 0)
+  return std::tuple{double3x3(u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8]), double3(s[0], s[1], s[2]),
+                    double3x3(vt[0], vt[1], vt[2], vt[3], vt[4], vt[5], vt[6], vt[7], vt[8])};
+}
+
+// The rotation V U^T. A reflection (the determinant of V U^T is that of V times that of U) is turned into a rotation by
+// flipping the last singular direction: decided from the factors, so that only the one product that is returned is
+// formed.
+static double3x3 rotationOfFactors(const double3x3& u, const double3x3& vt)
+{
+  if (vt.determinant() * u.determinant() < 0.0)
   {
-    std::print("The algorithm computing SVD failed to converge.\n");
+    return vt.transpose() * double3x3(double3(1.0, 0.0, 0.0), double3(0.0, 1.0, 0.0), double3(0.0, 0.0, -1.0)) *
+           u.transpose();
   }
+  return vt.transpose() * u.transpose();
+}
 
-  double3 sigma = double3(s[0], s[1], s[2]);
-  double3x3 matrix_u = double3x3(u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8]);
-  double3x3 matrix_vt = double3x3(vt[0], vt[1], vt[2], vt[3], vt[4], vt[5], vt[6], vt[7], vt[8]);
-
-  return {matrix_u, sigma, matrix_vt};
+std::tuple<double3x3, double3, double3x3> double3x3::singularValueDecomposition() const
+{
+  // (a message was printed, and the factors that LAPACK had not computed were returned)
+  const auto factors = decompose(*this);
+  if (!factors) throw std::runtime_error("The singular value decomposition of a 3 x 3 matrix did not converge\n");
+  return *factors;
 }
 
 // https://igl.ethz.ch/projects/ARAP/svd_rot.pdf
@@ -402,6 +418,9 @@ std::tuple<double3x3, double3, double3x3> double3x3::singularValueDecomposition(
 double3x3 double3x3::computeRotationMatrix(double3 center_of_mass_A, std::span<double3> positions_A,
                                            double3 center_of_mass_B, std::span<double3> positions_B)
 {
+  if (positions_A.size() != positions_B.size())
+    throw std::invalid_argument("The rotation of one set of positions onto another needs two sets of one size\n");
+
   double3x3 H{};
 
   for (std::size_t i = 0; i < positions_A.size(); ++i)
@@ -422,36 +441,10 @@ double3x3 double3x3::computeRotationMatrix(double3 center_of_mass_A, std::span<d
     H.cz += vec_i.z * vec_j.z;
   }
 
-  blas_int m1 = 3, n = 3, lda = 3, ldu = 3, ldvt = 3, info, lwork;
-
-  char jobU = 'A';
-  char jobVT = 'A';
-
-  double s[3], u[9], vt[9];
-  std::array<double, 9> matrix{H.ax, H.ay, H.az, H.bx, H.by, H.bz, H.cx, H.cy, H.cz};
-
-  // a 3 x 3 needs a workspace of 15 doubles; a fixed one, instead of asking LAPACK for the size on every call
-  std::array<double, 128> work{{}};
-  lwork = static_cast<blas_int>(work.size());
-  dgesvd_(&jobU, &jobVT, &m1, &n, matrix.data(), &lda, s, u, &ldu, vt, &ldvt, work.data(), &lwork, &info);
-
-  if (info != 0)
-  {
-    std::print("The algorithm computing SVD failed to converge.\n");
-  }
-
-  //double3x3 sigma = double3x3(s[0], 0.0, 0.0, 0.0, s[1], 0.0, 0.0, 0.0, s[2]);
-  double3x3 matrix_u = double3x3(u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8]);
-  double3x3 matrix_vt = double3x3(vt[0], vt[1], vt[2], vt[3], vt[4], vt[5], vt[6], vt[7], vt[8]);
-
-  // a reflection (the determinant of V U^T is that of V times that of U) is turned into a rotation by flipping the
-  // last singular direction: decided from the factors, so that only the one product that is returned is formed
-  if (matrix_vt.determinant() * matrix_u.determinant() < 0.0)
-  {
-    return matrix_vt.transpose() * double3x3(double3(1.0, 0.0, 0.0), double3(0.0, 1.0, 0.0), double3(0.0, 0.0, -1.0)) *
-           matrix_u.transpose();
-  }
-  return matrix_vt.transpose() * matrix_u.transpose();
+  const auto factors = decompose(H);
+  if (!factors) throw std::runtime_error("The rotation of one set of positions onto another did not converge\n");
+  const auto& [u, sigma, vt] = *factors;
+  return rotationOfFactors(u, vt);
 }
 
 double3x3 double3x3::computeRotationMatrix(double3 a, double3 b)
@@ -476,36 +469,11 @@ double3x3 double3x3::computeRotationMatrixSVD(double3 vec_i, double3 vec_j)
   H.cy = vec_i.y * vec_j.z;
   H.cz = vec_i.z * vec_j.z;
 
-  blas_int m = 3, n = 3, lda = 3, ldu = 3, ldvt = 3, info, lwork;
-
-  char jobU = 'A';
-  char jobVT = 'A';
-
-  double s[3], u[9], vt[9];
-  std::array<double, 9> matrix{H.ax, H.ay, H.az, H.bx, H.by, H.bz, H.cx, H.cy, H.cz};
-
-  // a 3 x 3 needs a workspace of 15 doubles; a fixed one, instead of asking LAPACK for the size on every call
-  std::array<double, 128> work{{}};
-  lwork = static_cast<blas_int>(work.size());
-  dgesvd_(&jobU, &jobVT, &m, &n, matrix.data(), &lda, s, u, &ldu, vt, &ldvt, work.data(), &lwork, &info);
-
-  if (info != 0)
-  {
-    // fall back in case Lapack has numerical problems
-    return double3x3::computeRotationMatrix(vec_i, vec_j);
-  }
-
-  double3x3 matrix_u = double3x3(u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8]);
-  double3x3 matrix_vt = double3x3(vt[0], vt[1], vt[2], vt[3], vt[4], vt[5], vt[6], vt[7], vt[8]);
-
-  // a reflection (the determinant of V U^T is that of V times that of U) is turned into a rotation by flipping the
-  // last singular direction: decided from the factors, so that only the one product that is returned is formed
-  if (matrix_vt.determinant() * matrix_u.determinant() < 0.0)
-  {
-    return matrix_vt.transpose() * double3x3(double3(1.0, 0.0, 0.0), double3(0.0, 1.0, 0.0), double3(0.0, 0.0, -1.0)) *
-           matrix_u.transpose();
-  }
-  return matrix_vt.transpose() * matrix_u.transpose();
+  // fall back in case Lapack has numerical problems
+  const auto factors = decompose(H);
+  if (!factors) return double3x3::computeRotationMatrix(vec_i, vec_j);
+  const auto& [u, sigma, vt] = *factors;
+  return rotationOfFactors(u, vt);
 }
 
 Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const double3x3& vec)

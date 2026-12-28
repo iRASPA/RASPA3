@@ -12,6 +12,8 @@ import int3;
 import double3;
 import double3x3;
 import simulationbox;
+import atom;
+import bond_dipole_definition;
 
 namespace
 {
@@ -111,6 +113,13 @@ void PPPM::bsplineWeights(std::size_t p, double w, std::span<double> weights, st
 void PPPM::initialize(const SimulationBox& box, double alphaValue, double meshSpacing, std::size_t orderValue,
                       std::size_t numberOfThreads, double coulombConversionFactor)
 {
+  initializeMesh(box, alphaValue, chooseMesh(box, meshSpacing, orderValue), orderValue, numberOfThreads,
+                 coulombConversionFactor);
+}
+
+void PPPM::initializeMesh(const SimulationBox& box, double alphaValue, int3 size, std::size_t orderValue,
+                          std::size_t numberOfThreads, double coulombConversionFactor, bool measurePlans)
+{
   fft.release();
   threadBuffers.clear();
 
@@ -118,7 +127,7 @@ void PPPM::initialize(const SimulationBox& box, double alphaValue, double meshSp
   order = std::clamp<std::size_t>(orderValue, 3, 7);
   conversionFactor = coulombConversionFactor;
 
-  mesh = chooseMesh(box, meshSpacing, order);
+  mesh = size;
 
   const std::size_t threads = std::max<std::size_t>(1, numberOfThreads);
   const std::size_t n = realSize();
@@ -143,15 +152,167 @@ void PPPM::initialize(const SimulationBox& box, double alphaValue, double meshSp
     std::scoped_lock lock(fftwPlannerMutex);
     std::call_once(fftwThreadsOnce, [] { fftw_init_threads(); });
     fftw_plan_with_nthreads(static_cast<int>(threads));
+    // A one-off host sample of a device trajectory should not benchmark FFT algorithms at the first reaction.
+    const unsigned flags = measurePlans ? FFTW_MEASURE : FFTW_ESTIMATE;
     fft.forwardPlan = fftw_plan_dft_r2c_3d(mesh.x, mesh.y, mesh.z, fft.chargeMesh,
-                                           static_cast<fftw_complex*>(fft.spectrum), FFTW_MEASURE);
+                                           static_cast<fftw_complex*>(fft.spectrum), flags);
     fft.backwardPlan = fftw_plan_dft_c2r_3d(mesh.x, mesh.y, mesh.z, static_cast<fftw_complex*>(fft.spectrum),
-                                            fft.potential, FFTW_MEASURE);
+                                            fft.potential, flags);
   }
   std::fill_n(fft.chargeMesh, n, 0.0);
 
   computeBsplineModuli();
   computeInfluenceFunction(box);
+}
+
+std::vector<std::array<float, 8>> PPPM::frameworkPotential(const SimulationBox& box, double alpha, int3 size,
+    std::size_t order, double conversion, std::span<const Atom> atoms, std::span<const BondDipoleSite> sites)
+{
+  PPPM p;
+  p.mesh = size;
+  p.influenceDerivative.resize(p.complexSize());
+  auto bonds = p.spreadFramework(box, alpha, size, order, conversion, atoms, sites);
+  const double3 dims(size);
+  p.forwardTransform(true);
+  p.applyInfluence(0, 1, false);
+  p.backwardTransform(1);
+  std::vector<std::array<float, 8>> result(p.realSize());
+  for (std::size_t i = 0; i < result.size(); ++i) result[i][0] = static_cast<float>(2.0 * p.fft.potential[i]);
+
+  // A fixed bond follows the affine cell. Only normalization changes its fractional moment.
+  // Differentiate G*S as G*dS + dG*S, retaining the Nyquist averages of the ordinary mesh.
+  auto* spectrum = static_cast<fftw_complex*>(p.fft.spectrum);
+  std::size_t axis = 0;
+  for (std::size_t a = 0; a < 3; ++a)
+    for (std::size_t b = a; b < 3; ++b, ++axis)
+    {
+      std::fill_n(p.fft.chargeMesh, p.realSize(), 0.0);
+      for (std::size_t i = 0; i < sites.size(); ++i)
+      {
+        const auto m = sites[i].moment;
+        const double mm = m.length_squared();
+        const double factor = mm > 0.0 ? -m[a] * m[b] / mm : 0.0;
+        bonds[i].moment = dims * (box.inverseCell * ((factor * sites[i].scaling) * m));
+      }
+      p.spreadDipoles(bonds);
+      p.forwardTransform();
+      for (std::size_t i = 0; i < p.complexSize(); ++i)
+        for (std::size_t j = 0; j < 2; ++j)
+          spectrum[i][j] = p.influence[i] * spectrum[i][j] + p.influenceDerivative[i][axis] * p.permanentSpectrum[i][j];
+      p.backwardTransform(1);
+      for (std::size_t i = 0; i < result.size(); ++i)
+        result[i][axis + 1] = static_cast<float>(2.0 * p.fft.potential[i]);
+    }
+  return result;
+}
+
+std::pair<double, double3x3> PPPM::fixedContribution(const SimulationBox& box, double alpha, int3 size,
+    std::size_t order, double conversion, std::span<const Atom> atoms, std::span<const BondDipoleSite> sites)
+{
+  PPPM p;
+  const auto bonds = p.spreadFramework(box, alpha, size, order, conversion, atoms, sites);
+  const double energy = p.solve(true);
+  auto strain = p.reciprocalStrainTensor();
+  for (std::size_t i = 0; i < bonds.size(); ++i)
+  {
+    const auto m = sites[i].moment;
+    const double mm = m.length_squared();
+    if (mm == 0.0) continue;
+    const auto h = p.interpolateDipole(bonds[i]).moment;
+    const double factor = double3::dot(bonds[i].moment, h) / mm;
+    for (std::size_t j = 0; j < 3; ++j) strain[j] += (factor * m[j]) * m;
+  }
+  return {energy, strain};
+}
+
+void PPPM::spreadCharges(std::span<const Atom> atoms, WorkerTeam* team)
+{
+  // Component order is not spatial order. Bucket anchors by x slab to bound the private grids
+  // to a slab plus the spline halo, even for chains crossing the box.
+  const std::size_t workers = team && atoms.size() >= 1024 ? team->size() : 1;
+  for (std::size_t i = 0; i < workers; ++i) clearAnchors(threadBuffers[i]);
+  for (const Atom& atom : atoms)
+  {
+    const double q = atom.scalingCoulomb * atom.charge;
+    if (q == 0.0) continue;
+    const auto u = meshPosition(atom.position);
+    const auto slab = static_cast<std::size_t>(u.x) * workers / static_cast<std::size_t>(mesh.x);
+    addAnchor(threadBuffers[slab], q, u);
+  }
+  if (workers == 1) return spreadAnchors(threadBuffers[0], true);
+  team->run([&](std::size_t worker)
+  {
+    team->phase([&] { spreadAnchors(threadBuffers[worker], false); });
+    if (!team->failed()) reduceMeshes(worker, workers);
+  });
+}
+
+std::vector<double> PPPM::componentEnergies(std::span<const std::span<const Atom>> components,
+                                             std::span<const std::vector<BondDipoleSite>> sites,
+                                             std::span<std::vector<double3>> fields, WorkerTeam* team)
+{
+  // Reuse the FFT plans and two real grids. The inverse transform holds G Q_i, so its dot product
+  // with Q_j gives the symmetric share of the cross energy, without storing a spectrum per species.
+  if (team && (team->size() != numberOfThreads() || team->size() == 1)) team = nullptr;
+  const auto n = components.size();
+  std::vector<double> matrix(n * n);
+  for (std::size_t i = 0; i < n; ++i)
+  {
+    if (components[i].empty()) continue;
+    spreadCharges(components[i], team);
+    spreadSites(sites[i]);
+    if (team)
+    {
+      forwardTransform();
+      team->run([&](std::size_t worker) { applyInfluence(worker, team->size(), false); });
+      matrix[i * n + i] = backwardTransform(team->size());
+    }
+    else
+      matrix[i * n + i] = solve(false);
+    if (!fields.empty())
+    {
+      // Reuse the current source potential before the next component overwrites it.
+      const double3 dims(mesh);
+      const auto back = (double3x3(dims) * inverseCell).transpose();
+      std::size_t a = 0;
+      for (const auto& range : components)
+        for (const auto& atom : range)
+        {
+          const auto r = dims * double3::fract(inverseCell * atom.position);
+          fields[i][a++] -= back * interpolateDipole({r, {}}).moment;
+        }
+    }
+    for (std::size_t j = 0; j < i; ++j)
+    {
+      if (components[j].empty()) continue;
+      spreadCharges(components[j], team);
+      spreadSites(sites[j]);
+      matrix[i * n + j] = matrix[j * n + i] =
+          std::inner_product(fft.chargeMesh, fft.chargeMesh + realSize(), fft.potential, 0.0);
+    }
+  }
+  return matrix;
+}
+
+std::vector<PPPM::Dipole> PPPM::spreadFramework(const SimulationBox& box, double alphaValue, int3 size, std::size_t orderValue,
+    double conversion, std::span<const Atom> atoms, std::span<const BondDipoleSite> sites)
+{
+  // The framework potential and fixed contribution each use a temporary mesh.
+  initializeMesh(box, alphaValue, size, orderValue, 1, conversion, false);
+  spreadCharges(atoms);
+  return spreadSites(sites);
+}
+
+std::vector<PPPM::Dipole> PPPM::spreadSites(std::span<const BondDipoleSite> sites)
+{
+  std::vector<Dipole> bonds;
+  bonds.reserve(sites.size());
+  const double3 dims(mesh);
+  for (const auto& d : sites)
+    bonds.push_back({dims * double3::fract(inverseCell * d.position),
+                     dims * (inverseCell * (d.scaling * d.moment))});
+  spreadDipoles(bonds);
+  return bonds;
 }
 
 int3 PPPM::chooseMesh(const SimulationBox& box, double meshSpacing, std::size_t order)
@@ -241,11 +402,9 @@ void PPPM::computeInfluenceSlab(std::size_t thread, std::size_t numberOfThreads)
   for (std::int32_t mx = first; mx < last; ++mx)
   {
     const std::int32_t sx = (mx > mesh.x / 2) ? mx - mesh.x : mx;
-    const double3 kx = 2.0 * std::numbers::pi * static_cast<double>(sx) * rowX;
     for (std::int32_t my = 0; my < mesh.y; ++my)
     {
       const std::int32_t sy = (my > mesh.y / 2) ? my - mesh.y : my;
-      const double3 kxy = kx + 2.0 * std::numbers::pi * static_cast<double>(sy) * rowY;
       for (std::int32_t mz = 0; mz < static_cast<std::int32_t>(halfZ); ++mz)
       {
         const std::size_t index =
@@ -302,6 +461,11 @@ void PPPM::computeInfluenceSlab(std::size_t thread, std::size_t numberOfThreads)
                            bsplineModulusY[static_cast<std::size_t>(my)] *
                            bsplineModulusZ[static_cast<std::size_t>(mz)];
         ionTensor += (weight / static_cast<double>(variants)) * strain;
+        if (!influenceDerivative.empty() && bare > 0.0)
+        {
+          const auto dg = (-influence[index] / (bare * static_cast<double>(variants))) * strain;
+          influenceDerivative[index] = {dg.ax, dg.bx, dg.cx, dg.by, dg.cy, dg.cz};
+        }
       }
     }
   }
@@ -388,44 +552,126 @@ std::pair<std::int32_t, std::int32_t> coveringArc(std::span<const std::uint32_t>
 }
 }  // namespace
 
+namespace
+{
+struct DipoleAxis
+{
+  std::array<double, 8> w{}, d{}, dd{};
+  std::array<std::size_t, 8> index{};
+
+  DipoleAxis(double u, std::size_t n, std::size_t p)
+  {
+    if (!isFiniteValue(u)) throw std::runtime_error("Non-finite dipole or polarization probe position in PPPM");
+    const auto anchor = static_cast<std::size_t>(std::clamp(u, 0.0, static_cast<double>(n - 1)));
+    const double t = u - static_cast<double>(anchor);
+    PPPM::bsplineWeights(p, t, w, d);
+    // M''_p(x) = M'_{p-1}(x) - M'_{p-1}(x-1). The linear spline has slopes +1 and -1.
+    std::array<double, 8> lower{}, slopes{1.0, -1.0};
+    if (p > 3) PPPM::bsplineWeights(p - 1, t, lower, slopes);
+    for (std::size_t j = 0; j < p; ++j)
+    {
+      dd[j] = slopes[j] - (j ? slopes[j - 1] : 0.0);
+      index[j] = anchor >= j ? anchor - j : anchor + n - j;
+    }
+  }
+};
+
+// Use exactly the same stencil for assignment and differentiation, including across mesh faces.
+template <bool gather>
+PPPM::Dipole dipoleStencil(const PPPM::Dipole& site, int3 mesh, std::size_t p, double* values)
+{
+  const auto nx = static_cast<std::size_t>(mesh.x), ny = static_cast<std::size_t>(mesh.y),
+             nz = static_cast<std::size_t>(mesh.z);
+  const DipoleAxis x(site.position.x, nx, p), y(site.position.y, ny, p), z(site.position.z, nz, p);
+  const auto mu = site.moment;
+  PPPM::Dipole g{};
+  for (std::size_t i = 0; i < p; ++i)
+    for (std::size_t j = 0; j < p; ++j)
+    {
+      double* row = values + (x.index[i] * ny + y.index[j]) * nz;
+      const double w = x.w[i] * y.w[j], dx = x.d[i] * y.w[j], dy = x.w[i] * y.d[j];
+      const double xy = mu.x * dx + mu.y * dy;
+      double phi = 0.0, dz = 0.0, ddz = 0.0;
+      for (std::size_t k = 0; k < p; ++k)
+      {
+        if constexpr (gather)
+        {
+          const double v = 2.0 * row[z.index[k]];
+          phi += v * z.w[k];
+          dz += v * z.d[k];
+          ddz += v * z.dd[k];
+        }
+        else
+          row[z.index[k]] += xy * z.w[k] + mu.z * w * z.d[k];
+      }
+      if constexpr (gather)
+      {
+        g.moment += double3(dx * phi, dy * phi, w * dz);
+        const double dxy = x.d[i] * y.d[j];
+        g.position.x += (mu.x * x.dd[i] * y.w[j] + mu.y * dxy) * phi + mu.z * dx * dz;
+        g.position.y += (mu.x * dxy + mu.y * x.w[i] * y.dd[j]) * phi + mu.z * dy * dz;
+        g.position.z += xy * dz + mu.z * w * ddz;
+      }
+    }
+  return g;
+}
+}  // namespace
+
+void PPPM::spreadDipoles(std::span<const Dipole> dipoles)
+{
+  for (const auto& d : dipoles) dipoleStencil<false>(d, mesh, order, fft.chargeMesh);
+}
+
+PPPM::Dipole PPPM::interpolateDipole(const Dipole& dipole) const
+{
+  return dipoleStencil<true>(dipole, mesh, order, fft.potential);
+}
+
 void PPPM::spread(std::size_t thread, std::span<const std::uint32_t> atoms, const double* x, const double* y,
-                  const double* z, const double* charge, const double* scalingCoulomb)
+                  const double* z, const double* charge, const double* scalingCoulomb, bool serial)
 {
   ThreadBuffer& buffer = threadBuffers[thread];
+  clearAnchors(buffer);
+  for (const std::uint32_t i : atoms)
+  {
+    const double q = scalingCoulomb[i] * charge[i];
+    if (q != 0.0) addAnchor(buffer, q, meshPosition({x[i], y[i], z[i]}));
+  }
+  spreadAnchors(buffer, serial || threadBuffers.size() == 1);
+}
+
+void PPPM::clearAnchors(ThreadBuffer& buffer)
+{
+  buffer.anchors.clear();
+  std::ranges::fill(buffer.histogramX, 0u);
+  std::ranges::fill(buffer.histogramY, 0u);
+  std::ranges::fill(buffer.histogramZ, 0u);
+}
+
+double3 PPPM::meshPosition(const double3& position) const
+{
+  const auto s = inverseCell * position;
+  // Validate before the conversion to an integer histogram index.
+  if (!isFiniteValue(s.x) || !isFiniteValue(s.y) || !isFiniteValue(s.z))
+    throw std::runtime_error("[Spatial decomposition]: an atom position is not a number; reduce the time step\n");
+  const auto axis = [](double x, double n) { return std::min((x - std::floor(x)) * n, std::nextafter(n, 0.0)); };
+  return {axis(s.x, mesh.x), axis(s.y, mesh.y), axis(s.z, mesh.z)};
+}
+
+void PPPM::addAnchor(ThreadBuffer& buffer, double q, const double3& u)
+{
+  buffer.anchors.insert(buffer.anchors.end(), {q, u.x, u.y, u.z});
+  ++buffer.histogramX[static_cast<std::size_t>(u.x)];
+  ++buffer.histogramY[static_cast<std::size_t>(u.y)];
+  ++buffer.histogramZ[static_cast<std::size_t>(u.z)];
+}
+
+void PPPM::spreadAnchors(ThreadBuffer& buffer, bool direct)
+{
   const std::size_t p = order;
   const std::int32_t Kx = mesh.x;
   const std::int32_t Ky = mesh.y;
   const std::int32_t Kz = mesh.z;
-  const bool direct = (threadBuffers.size() == 1);
-
-  // pass 1: anchors (the mesh point at or below the atom along every axis) and their counts per plane
-  buffer.anchors.clear();
-  std::fill(buffer.histogramX.begin(), buffer.histogramX.end(), 0u);
-  std::fill(buffer.histogramY.begin(), buffer.histogramY.end(), 0u);
-  std::fill(buffer.histogramZ.begin(), buffer.histogramZ.end(), 0u);
-  for (const std::uint32_t i : atoms)
-  {
-    const double q = scalingCoulomb[i] * charge[i];
-    if (q == 0.0) continue;
-    const double3 r(x[i], y[i], z[i]);
-    double3 s = inverseCell * r;
-    // (not a number: the index below would be the conversion of a NaN, a write far outside the histogram)
-    if (!isFiniteValue(s.x) || !isFiniteValue(s.y) || !isFiniteValue(s.z))
-    {
-      throw std::runtime_error("[Spatial decomposition]: an atom position is not a number; reduce the time step\n");
-    }
-    s.x -= std::floor(s.x);
-    s.y -= std::floor(s.y);
-    s.z -= std::floor(s.z);
-    const double ux = std::min(s.x * static_cast<double>(Kx), std::nextafter(static_cast<double>(Kx), 0.0));
-    const double uy = std::min(s.y * static_cast<double>(Ky), std::nextafter(static_cast<double>(Ky), 0.0));
-    const double uz = std::min(s.z * static_cast<double>(Kz), std::nextafter(static_cast<double>(Kz), 0.0));
-    buffer.anchors.insert(buffer.anchors.end(), {q, ux, uy, uz});
-    ++buffer.histogramX[static_cast<std::size_t>(ux)];
-    ++buffer.histogramY[static_cast<std::size_t>(uy)];
-    ++buffer.histogramZ[static_cast<std::size_t>(uz)];
-  }
-
   // the sub-box of the mesh touched by these atoms: the anchors' arcs plus the order - 1 planes of the spline
   // support below them; with one thread the FFT input itself is the target
   double* grid = nullptr;
@@ -554,9 +800,28 @@ double PPPM::solve(bool withVirial)
   return backwardTransform(1);
 }
 
-void PPPM::forwardTransform() { fftw_execute(static_cast<fftw_plan>(fft.forwardPlan)); }
+void PPPM::forwardTransform(bool savePermanent)
+{
+  fftw_execute(static_cast<fftw_plan>(fft.forwardPlan));
+  if (savePermanent)
+  {
+    permanentSpectrum.resize(complexSize());
+    std::memcpy(permanentSpectrum.data(), fft.spectrum, complexSize() * sizeof(fftw_complex));
+  }
+}
 
-void PPPM::applyInfluence(std::size_t thread, std::size_t numberOfThreads, bool withVirial)
+void PPPM::solveInduced(std::span<const Dipole> induced, bool withVirial)
+{
+  std::fill_n(fft.chargeMesh, realSize(), 0.0);
+  spreadDipoles(induced);
+  forwardTransform();
+  const auto permanentStrain = reciprocalStrain;
+  applyInfluence(0, 1, withVirial, true);
+  backwardTransform(1);
+  reciprocalStrain += permanentStrain;
+}
+
+void PPPM::applyInfluence(std::size_t thread, std::size_t numberOfThreads, bool withVirial, bool response)
 {
   const std::size_t threads = std::min(std::max<std::size_t>(1, numberOfThreads), partialEnergy.size());
   if (thread >= threads) return;
@@ -609,7 +874,9 @@ void PPPM::applyInfluence(std::size_t thread, std::size_t numberOfThreads, bool 
           F[index][1] = g * im;
           if (g == 0.0) continue;
           const double weight = (mz == 0 || mz == nyquistZ) ? 1.0 : 2.0;
-          const double e = weight * g * (re * re + im * im);
+          const double product = response ? 2.0 * (re * permanentSpectrum[index][0] + im * permanentSpectrum[index][1])
+                                          : re * re + im * im;
+          const double e = weight * g * product;
           energy += e;
           const bool nyquistX = (mesh.x % 2 == 0) && mx == mesh.x / 2;
           const bool nyquistY = (mesh.y % 2 == 0) && my == mesh.y / 2;

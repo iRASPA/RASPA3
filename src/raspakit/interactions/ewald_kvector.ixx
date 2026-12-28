@@ -40,9 +40,9 @@ inline void buildEikTables(std::vector<std::complex<double>>& eik_x, std::vector
     eik_y[i + 0 * numberOfAtoms] = std::complex<double>(1.0, 0.0);
     eik_z[i + 0 * numberOfAtoms] = std::complex<double>(1.0, 0.0);
     double3 s = 2.0 * std::numbers::pi * (inverseCell * position(i));
-    eik_x[i + 1 * numberOfAtoms] = std::complex<double>(std::cos(s.x), std::sin(s.x));
-    eik_y[i + 1 * numberOfAtoms] = std::complex<double>(std::cos(s.y), std::sin(s.y));
-    eik_z[i + 1 * numberOfAtoms] = std::complex<double>(std::cos(s.z), std::sin(s.z));
+    if (kxMax) eik_x[i + numberOfAtoms] = std::complex<double>(std::cos(s.x), std::sin(s.x));
+    if (kyMax) eik_y[i + numberOfAtoms] = std::complex<double>(std::cos(s.y), std::sin(s.y));
+    if (kzMax) eik_z[i + numberOfAtoms] = std::complex<double>(std::cos(s.z), std::sin(s.z));
   }
 
   // Calculate remaining positive kx, ky and kz by recurrence

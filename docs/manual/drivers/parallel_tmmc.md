@@ -53,8 +53,13 @@ every link from \f$(N,0)\f$ to \f$(N+1,0)\f$.
 
 The combined text output gives the number of comparable increments and the
 largest absolute difference, including its molecule count and both estimates.
-A difference above 0.5 natural log units triggers a warning. This threshold
-serves as a practical check and has no statistical significance level.
+The output also counts the differences above 0.5 natural log units. This
+threshold is a practical check without a statistical significance level. Two
+correct windows often exceed it near full loading, where the molecules hardly
+rearrange, and this has almost no effect on the isotherm. The table therefore
+gives no warning. The report on the support of \f$\ln\Pi\f$ warns if these
+differences can change the loading by more than the accepted amount, and
+otherwise gives their effect.
 Missing measurements trigger a separate warning. The JSON array
 `output.tmmc.windowOverlap` lists both estimates for each shared increment,
 with `null` for missing values. The check leaves the pooled estimate unchanged.
@@ -273,38 +278,112 @@ entire fractional chain. Initialization counts are discarded in both methods.
    Smaller configured window or bias limits also apply. Every interval needs
    fresh positive weights and at least 64 trials in each direction on every
    link, full cumulative support and an acceptable current bias correction.
+   Once a disjoint batch is available, the driver also compares it with
+   the current batch, even while the latter is growing. A change larger
+   than twice `TMMCEquilibrationLinkDrift` on any one link breaks the
+   sequence of stable intervals. This catches a noisy lambda hop even
+   when earlier samples dominate the cumulative bias.
    Setting a stricter link limit than the window limit requires disjoint
    batch agreement. Changes in contributors, window bounds or reference
    weights and crossing failures restart the stability check.
+
+   A rearrangement of the molecules that is slower than the longest batch
+   keeps the batches apart, however long the refinement lasts. After 40,000
+   cycles of refinement the driver therefore starts the test once every link
+   has full cumulative support and the bias has settled: its range of change
+   since the last snapshot is within the limit of the second route. Freezing
+   such a bias changes little, whereas crossings count only under a frozen
+   bias. `refinement.lastCheck.result` is then `settledBias`.
+
+   If the walkers no longer reach some link, the snapshot is not renewed by
+   new counts on every link. The driver then judges the bias once every 40,000
+   cycles of refinement. It starts the test if the bias has settled since the
+   snapshot, and otherwise takes a new snapshot
+   (`refinement.cumulativeBias.snapshotRenewed`).
 6. Every final window needs four end-to-end crossings by one walker
    under one frozen bias. The first integer test starts with 10,000
-   cycles and retries start with 20,000. For fractional windows the
+   cycles and retries start with 40,000. For fractional windows the
    first test gets 10,000 cycles per 32 chain links, rounded up and
    bounded between 20,000 and 40,000 cycles. Each molecule adds one link
    per lambda bin. Each of the first two failures adds 10,000 cycles to
-   subsequent tests. For example, a four-molecule window with ten lambda
-   bins starts with 20,000 cycles, then gets 30,000 on the first retry
-   and 40,000 on later retries. At the deadline the walker earns 20,000
-   additional cycles for each of the first three crossings on the current
-   bias. The test ends as soon as the walker passes. Extensions keep
+   subsequent tests, or 20,000 for fractional windows entirely in the
+   upper fifth of the loading range. Retry budgets start at most at
+   60,000 cycles. After a crossing timeout has moved the bounds of a
+   window, its first test gets at least 40,000 cycles, because crossings
+   are known to be slow there.
+
+   Just before the first dense fractional test times out without a crossing,
+   the driver compares the frozen slopes with pooled refinement estimates at
+   a synchronization barrier. Every link needs reliable bidirectional
+   support. If both the largest link residual and the cumulative residual
+   range meet the configured drift tolerances, the same test can continue
+   to 80,000 cycles. Retries need a crossing to earn an extension.
+
+   A crossing of a dense window can take longer than a whole test. The driver
+   therefore counts the steps of all walkers of a test across every link. If
+   each link was passed in both directions at least as often as the number of
+   crossings that a test needs, the window is slow but not blocked. Under the
+   same conditions for support and residuals, such a test of any window,
+   including a retry, continues to 120,000 cycles and then in steps of
+   120,000 cycles. Beyond 240,000 cycles it needs at least one crossing for
+   every 240,000 cycles. These extensions have the reason `everyLinkPassed`.
+
+   Each of the first three crossings earns another
+   20,000 cycles, up to a total of 120,000 cycles. The test ends
+   as soon as the walker passes. Extensions keep
    the bias, last endpoint, crossings and visit histogram intact and
    never extend the overall equilibration limit.
 
-   A partial timeout keeps the refined transition counts and local
-   references. The first new baseline reports `partialCrossingTimeout`
+   A partial timeout, or one after steps in both directions on every link,
+   keeps the refined transition counts and local references. The first new baseline reports `partialCrossingTimeout`
    in `refinement.lastCheck.result`. The next test requires fresh stability
    checks and starts with zero crossings. If a test ends without any
-   crossings and time remains for recovery, the driver reopens the link
+   crossings, some link was not passed in both directions and time remains for recovery, the driver reopens the link
    with the largest adjacent log visit difference (one added to each count).
-   Exploration continues across that link for at least 10,000 cycles and
-   until all links have sufficient support for refinement. The driver caps the exploration clock at
+   When the primary walker crosses that link or attempts it in both
+   directions, the next shared update with a bidirectional estimate
+   restores its measured slope even if another link still lacks support.
+   The driver caps the exploration clock at
    `256S`. The same per-interval limit applies during recovery. Before
-   clearing the exploration counts, the driver restores the reopened
-   link's bias increment from the measured forward and reverse rates.
+   clearing the exploration counts at handoff, the driver restores any
+   link still open from the measured forward and reverse rates.
    Fresh refinement samples must still pass the usual stability checks.
    `biasRecoveries.reopenedLink` gives the zero-based local chain link.
+   `biasRecoveries.restoredCycle` records early restoration during exploration.
    `windowTravel[].crossingTestExtensions` records each deadline change,
    including the number of crossings and the old and new cycle budgets.
+
+   Such a blocked test and a change of the window bounds both restart
+   the refinement of a window. On a link with a rare transition its counts can
+   take hundreds of thousands of cycles to collect again. The driver therefore
+   keeps them per link at a reduced weight: in each direction at most half of
+   the support that a link needs. The next refinement of any window with that
+   link continues at the same local reference and adds the retained counts to
+   the bias and to the support. A window still needs new counts on every link,
+   because the retained ones never suffice alone. The batches that measure
+   drift contain new counts only. Retained counts at another reference than
+   that of the live counts are not used. While at least four units of retained
+   support confirm a reference, only a link with reliable new counts can change
+   it. The driver drops retained counts once reliable new
+   counts of a link contradict them by more than the link drift tolerance and
+   twice their combined standard error, and after a change of the λ grid.
+   `refinement.retainedLinks` gives the number of links of the window that use
+   them. They are part of the restart file until the equilibration converges.
+
+   The counts of helpers and overlapping windows can make the pooled bias
+   ready before the primary walker has explored its window. The test therefore
+   waits until that walker has visited both the lowest and the highest
+   macrostate of its window since refinement started, and until the slopes
+   from the counts of the window, with those of its helpers, agree with the
+   pool. The limit on the cumulative difference across the window is twice
+   the window drift tolerance. A larger difference means that the window is
+   sampled in another packing than the neighbouring windows that supplied most
+   of the counts. Refinement, helpers and exchanges continue during the wait,
+   which lasts at most as long as the test that it delays. A window that
+   cannot be crossed thus still fails and can be rebalanced. The driver skips
+   the wait when less than two test budgets remain.
+   `refinement.travelWait` reports the start and maximum length of the wait,
+   the visits to both ends, and the difference in slope with its limit.
 
 `windowTravel` reports the phase, exploration attempts and held samples.
 The three limits are positive finite numbers in natural log units.
@@ -321,7 +400,8 @@ After equilibration, inspect `output.tmmc.windowTravel[i].refinement` in
   or the window, a large bias correction and a stable comparison.
   For a sampling shortfall, `lastCheck` includes the first failing link,
   directional weights, trial totals and cumulative support.
-- `cumulativeBias` records the snapshot drift, limit, fresh coverage and
+- `cumulativeBias` records the snapshot drift, limit, fresh coverage,
+  largest change between batches on any link (`maxBatchLinkChange`) and
   number of consecutive stable intervals. A `lastCheck.result` of
   `stationaryBias` means this route allowed a crossing test.
 - `lastComparison` gives the largest absolute increment change and its
@@ -340,7 +420,7 @@ The Wang–Landau target has no role in HybridTM qualification.
 For links with effective support below 16, HybridTM bounds the provisional
 slope target to ±16 log units and limits each update to one log unit.
 A reopened crossing-test link receives the bounded target in one step
-at handoff. On entering refinement the driver also clamps each weak
+when it closes. On entering refinement the driver also clamps each weak
 link's actual bias increment to ±16, even if its support is below two
 and it received no update. Reliable links retain their measured slopes.
 
@@ -425,11 +505,35 @@ batch comparison and crossing checks. The usual adjustment remains available.
 A log-reference discrepancy exceeding eight can trigger an emergency
 repair before all links are covered. The affected link needs both
 directions sampled and either reliable support or at least 1,024 trial
-units per direction. A saved comparison batch or a frozen test in any
-owner vetoes the change. Fractional chains reset the affected directions
+units per direction. A saved comparison batch, a frozen test or a passed
+test in any owner vetoes the change. Fractional chains reset the affected directions
 and their trial baselines. Integer CBMC resets the local matrix because
 the two directions share row totals. Global counts are preserved.
 The diagnostic is `refinement.emergencyReferenceCycle`.
+
+The support of a link can fall below 16 again after its first batches,
+when a few large contributions arrive in the rare direction of a poor
+reference. A saved batch or a window that has passed would then lock that
+reference, and the refinement would wait for support until the end of the
+run. The driver therefore moves the reference of such a stalled link in
+spite of these locks when all of the following hold.
+
+- The refinement has waited for 40,000 cycles since it started and since
+  its last batch.
+- The link has at least 1,024 trials in both directions. At the rate so
+  far, another 40,000 cycles would not give it full support.
+- The balanced log reference differs from the current value by more than
+  2. It comes from the local or the global counts, whichever has the
+  larger support, which must be at least 4.
+- No window with this link is in a fixed-bias test. The driver waits
+  until such a test ends.
+
+All windows with the link adopt the new reference and collect local
+counts again: an integer window on all its links, with a reduced record
+of the counts on the other ones, a fractional window on this link only.
+A window that has passed keeps its bias and stays passed. The output
+reports the old and new reference, and `refinement.stalledReferenceCycle`
+gives the cycle.
 
 Once every link in a window meets the cumulative support requirements,
 the driver checks how far the provisional references are from balance.
@@ -444,7 +548,8 @@ trial counts. Only subsequent trials enter the new local averages.
 A window joining at the same barrier or still missing reliable
 measurements can inherit a shared ratio and later adjust its own
 interior links. A window that has already made its own adjustment,
-saved a batch or frozen its bias prevents changes to its links.
+saved a batch or frozen its bias prevents changes to its links, except
+to a stalled one.
 
 `refinement.inheritedReferenceCycle` records the most recent inherited
 adjustment while the window was still collecting evidence.
@@ -534,27 +639,60 @@ the original configurations and uses a feasible split or retries later.
 `windowSplits[].preparedWalkers` counts the prepared configurations.
 
 During adaptive HybridTM equilibration a window with at least two failed
-crossing tests can redistribute its work across two or three contiguous
-windows. Each donor must have passed with fewer failures. A first timeout
-with zero crossings is eligible if the donors passed without a failure
-and the predicted maximum crossing time falls by at least 30%. The driver checks at the first bias update after a
+crossing tests can redistribute its work across up to six contiguous
+windows. Each outer donor must have passed its test. Its own earlier
+failures do not matter, because the test that it passed measures its speed. An
+unqualified interior window outside a test can shift to reach a more
+distant donor if neither its width nor its estimated cost increases. A first timeout
+with zero crossings is eligible if the predicted maximum crossing time
+falls by at least 30%. The driver checks at the first bias update after a
 timeout and again at crossing-test intervals, including during recovery.
 The driver compares samples per crossing.
 For a passing test it divides the sample count by the required number
 of crossings. For a timeout it divides by the completed crossings plus
 one, crediting the unfinished crossing even when none completed. This
 conservative estimate limits how much work moves to the neighbour.
+The driver takes the larger of two values: that of the last test, and that
+of all failed tests on the same bounds together. A retry can be much shorter
+than the first test, and without a crossing it only shows that a crossing
+takes longer than the retry.
 The square root of the ratio calibrates the relative traversal cost.
-After repeated failures the required reduction is 20%. A ceiling extension
-can also redistribute the new states across up to three final windows,
-using squared width to estimate travel time for unsampled states. It
-requires at least 20% improvement over assigning them all to the last
-window. Each boundary can shift at most twice under these rules. The
-driver prepares configurations on copies before changing any window.
-Affected walkers retain measured bias differences, discard their old
-counts and repeat qualification. `output.tmmc.windowRebalances` records
-one entry per moved boundary, including the reason, window count, cut
-and predicted time ratio. This history persists across restarts.
+After repeated failures the required reduction is 20%. A timeout can
+move each boundary at most twice and must leave three travel budgets
+for requalification. After 70% of equilibration each cut must move at
+least two molecules and the predicted time must fall by at least 40%.
+
+A shorter crossing alone is no reason to move a boundary. The moved windows
+lose most of their counts, and those that have passed must cross again. The
+driver therefore estimates the number of cycles until every window of the group
+has passed, with and without the move, and moves the boundaries only if that
+number falls by at least half. The time per crossing is uncertain by a factor
+of two or more after a test with few crossings, whereas a neighbour that has
+passed is certain. The estimate adds the missing support of the slowest link of each
+window, at the rate at which the present counts were collected, to the required
+crossings. The walkers that no other window needs divide themselves over the
+open windows of the group. All of them add counts, but more walkers than
+required crossings do not shorten a test.
+`output.tmmc.windowRebalances[].expectedCycles` gives both numbers.
+`output.tmmc.declinedRebalances` lists the moves that the driver rejected.
+It does not reconsider a rejected move until another test of that window has
+failed, because the estimates fluctuate with every new count.
+It never moves a boundary back to where it was before an earlier timeout.
+The `reason` of a rejected move is `expectedCycles` or `earlierBounds`.
+
+Ceiling growth can redistribute new states across up to six final windows
+regardless of previous cut moves. The driver prices new increments at
+the mean cost of the last three and checks both predicted traversal
+cost and width against assigning the extension to the last window.
+If redistribution fails, a distinct fractional wall with a neighbour
+can grow to 60 chain links or the balanced two-window width, whichever
+is larger. The driver prepares configurations on copies before changing
+any window.
+Affected walkers retain measured bias differences, keep their refined
+counts at the reduced weight described above and repeat qualification.
+`output.tmmc.windowRebalances` records one entry per moved boundary,
+including the reason, window count, cut, samples per crossing of the slow
+window and predicted time ratio. This history persists across restarts.
 
 When adapting the filling ceiling the driver retains two groups in the
 high-density tail until the ceiling stabilizes or the pair deadline.
@@ -570,7 +708,14 @@ the series. `output.tmmc.stableCeiling` records an early decision.
 
 Checks need fresh evidence at the wall. A rise exceeding 20% to more
 than `1e-10` restarts the series. After the pairs split the driver can
-still grow the range if three fresh pooled estimates exceed `1e-4`.
+still grow the range if three fresh pooled estimates exceed `1e-3`.
+This limit is ten times the one before the split. Independent estimates
+of an edge probability near `1e-4` can differ by several times, and growth
+restarts the uppermost windows. For argon in FAU and MFI, cutting the
+range where the edge probability is `1e-3` changes the mean loading by
+about 0.001 molecules.
+The same limit then applies to the start and the convergence of production,
+and to `ceilingProbabilityLimit` in the output. Fixed ranges keep `1e-4`.
 HybridTM requires effective support of at least 16 in both directions
 on every link in the final three integer increments, in each pool used
 for growth. After release the wall walkers must also have left exploration.
@@ -615,15 +760,49 @@ reports the actual comparison with the target. A walker can have
 With HybridTM and `TMMCAdaptiveWalkers`, a qualified walker can lend its
 idle thread to a final window that is still exploring or refining.
 If no final window at that temperature can use a new helper, unsplit
-parent windows can receive one. The donor configuration remains parked. Each helper samples a private copy
-with an independent random stream. It receives the target's current bias
+parent windows can receive one. Each helper samples a private copy
+with an independent random stream. After a failed crossing test, every
+other new helper starts from an adjacent window when its current
+\f$(N,\lambda)\f$ fits the target chain. At the upper wall only the
+decoupled state fits. The driver alternates sides when both neighbours
+qualify and otherwise uses the available neighbour or the target itself.
+All helpers of a failed window start at the same barrier, at which a neighbour
+is often elsewhere in its own window. The driver therefore keeps the last state
+of each adjacent window that fitted the target chain, from the start of the
+first crossing test until the target passes, and uses it when the current state
+does not fit. These states are part of the binary restart file.
+A refinement whose batch has waited longer than 40,000 cycles for new counts
+on some link has all of its walkers in one packing. Each of its helpers that
+has run for 40,000 cycles then starts again, in the same way as after a failed
+test: every other one from an adjacent window. This repeats as long as the
+window waits. The helpers continue unchanged if no neighbour has a state that
+fits.
+The `source` field of each helper start event identifies the copied walker,
+and `recordedState` tells whether the helper started from such an earlier state.
+Each helper receives the target's current bias
 at every barrier, including checkpoints between pooled bias updates.
 Its transition weights, directional trials, maxima and second
 moments merge into the target before each update. This keeps the list of
 overlapping contributors unchanged. Assignments stay pinned until a test
-starts, the window or grid changes, or the slot is needed again. Only the
-primary walker takes the frozen crossing test. Assignment events appear
-in `output.tmmc.equilibrationHelpers`.
+starts, the window or grid changes, or the slot is needed again. Assignment
+events appear in `output.tmmc.equilibrationHelpers`.
+
+Helpers also take the frozen crossing test of their window. When a test starts
+the window keeps its helpers, up to an equal share for every window that has
+not passed. The other helpers move on. A slot that would otherwise be idle can
+join a test that is already running, half of them from the packing of a
+neighbour. The crossings of all test walkers count together. The window
+passes with the required number of crossings if the primary walker made all of
+them, or if at least two walkers crossed. A single helper cannot qualify a
+window. If the primary walker did not cross itself, it continues from the
+configuration of a helper that did. The sample count of the test includes the
+samples of each helper from its first visit to an end of the window, so that
+the number of test walkers does not change the measured time per crossing.
+After a test without any crossing the helpers start again from new
+configurations. After a partial test they continue the refinement.
+`windowTravel[]` reports `testHelpers`, `helperCrossings` (included in
+`crossings`) and `helpersThatCrossed`. The start event of a helper that joined
+a running test has `crossingTest` set.
 
 Production starts with one primary walker per final window, its tested
 bias frozen and fresh statistics. `output.tmmc.productionWindows` lists
@@ -836,9 +1015,30 @@ A contraction requires a declining tail in both pools. At a candidate
 ceiling \f$C\f$, the edge probability \f$p_C\f$ after truncation and the
 estimated omitted mass \f$p_C r/(1-r)\f$ must each be at most
 \f$5\times10^{-5}\f$. The ratio \f$r\f$ is the largest adjacent
-probability ratio over the last three increments and all higher
-increments in either pool. A denser phase beyond the sampled range
+probability ratio in either pool from the step to the candidate up to the
+present ceiling, and over at least the last three increments. A denser phase beyond the sampled range
 can invalidate this geometric extrapolation.
+
+The ceiling checks report the current `floor` and `contractionStop`.
+The latter identifies what stopped the inward search at the proposed
+ceiling. A small probability at the current wall can coexist with a
+second peak (`nonDecliningTail`) or excessive probability at the next
+lower wall (`edgeProbability`) or beyond it (`omittedMass`). The
+search also respects the scout floor and requires three measured links.
+After the split, `tailProposal` records the estimate before the support
+and remaining-time checks.
+
+The scout floor assumes that the loading fluctuates to both sides of its
+mean. In full pores it does not. Argon in CHA at 87 K stops at 6 atoms per
+cage, 324 in the simulation cell. The scouts find \f$323.5\pm1\f$ and never
+more than 324, and the next atom costs 20 \f$k_BT\f$. Five standard
+deviations then keep loadings with a probability of \f$10^{-50}\f$ in the
+range. No pressure visits them, and their windows can fail their crossing
+tests for the rest of the run. After the pairs split, HybridTM therefore
+lowers the floor to one state above the highest loading that a scout
+visited, and the measured tail decides. The JSON field
+`measuredCeilingFloor` records this. The floor stays where it is if the
+dense scout found another plateau or if the range has been extended.
 
 After the pairs split, two fresh pooled checks must each put the edge
 probability below \f$10^{-8}\f$ before a contraction. Every increment
@@ -846,20 +1046,97 @@ from the anchor to the current ceiling must have support. The same
 declining-tail calculation uses a tighter limit of \f$10^{-6}\f$ on both
 the proposed edge probability and the extrapolated omitted mass.
 The driver leaves at least one crossing-test interval for re-equilibration.
+The first counts of a new wall can put the dense states many orders of
+magnitude too low. With HybridTM they do not overrule earlier checks with
+a stable, well-supported wall until the bias at the present wall is
+stable too: a maximum to which such a check gave a probability above
+\f$10^{-5}\f$ is kept, and one that exceeded the edge limit is not
+returned to.
 For a reversible HybridTM extension the current edge must be below
 \f$10^{-6}\f$, and both the retained edge and extrapolated omitted mass
 must be at most \f$10^{-5}\f$. The previous wall remains the lower limit.
 
 After subdivision, HybridTM requires a stable cumulative bias interval
 or a qualified fixed bias at the wall before counting excess probability
-toward growth. The remaining budget must cover at least 10% of the
-equilibration limit and one initial crossing-test interval. A late unsafe
-wall still prevents production. The safety checks record `wallStable`,
-`timeForGrowth` and `reversible`.
+toward growth. For integer CBMC each of the last three links also needs
+at least 16 units of accumulated acceptance probability in each direction
+(`minimumTailMass`). If no dense scout has run, the driver runs one before
+growing. A converged mean plus five standard deviations below the wall
+defers that proposal and requires three fresh confirmations. Growth stops
+after 70% of equilibration while any window still has to pass its test.
+Once all of them have passed, only the excess at the wall holds back
+production, and the range can grow until 90% of equilibration. A later
+unsafe wall still prevents production. Contraction and the separate
+blocked-link rollback below remain available. The safety checks record
+`wallStable`, `timeForGrowth` and `reversible`.
 
-Before the first contraction based on transition counts a separate unconstrained saturation scout
-relaxes a copy of a dense walker. It must converge and agree with the
-empty-start mean within 2% or one molecule, whichever is larger.
+Before the first contraction based on transition counts, a separate
+unconstrained saturation scout relaxes a copy of a dense walker. Agreement
+requires convergence within 2% or one molecule of the empty-start mean,
+whichever is larger. The last four blocks must also show no drift, because
+a dense packing can relax by less than 1% per block for many blocks.
+A converged plateau within the tolerance raises the floor to five standard
+deviations above its mean, or only to its mean once the measured tail
+decides. A converged plateau outside the tolerance raises the floor to at least
+three molecules or five standard deviations above its mean, whichever
+is larger, but not above the current ceiling. Contraction to that floor
+needs two new checks. A scout without a plateau keeps the current ceiling
+as the floor. After subdivision, a higher plateau permits partial rollback
+of a single HybridTM extension. The floor then also retains at least half
+of that extension, and the stricter contraction limits apply.
+The JSON field `denseCeilingScout.partialRollback` records this allowance.
+
+The highest loading that matters is the one where \f$f^*(N)\f$ passes the
+largest requested fugacity \f$f_0\f$. A soft distribution needs several more
+states, until its tail is negligible. Full pores do not. In CHA
+\f$f^*/f_0\f$ is 0.02 for the step from 323 to 324 atoms and more than
+\f$10^8\f$ for the next one. That single overfilled state would still be
+hard to sample, because its molecules hardly rearrange. HybridTM closes the
+range at the lowest loading for which all of these hold.
+
+- Every higher loading has less than \f$10^{-6}\f$ of the probability of the
+  most probable loading at \f$P_0\f$.
+- One of those steps alone lowers the probability by that factor, and every
+  measured step beyond the last retained loading goes down.
+- No scout visited a higher loading.
+- The dense scout agrees with the saturation scout.
+- No earlier check with a settled bias found a clear probability at this
+  loading or a higher one.
+- A second check with new attempts confirms the ratio.
+
+Integer CBMC cannot reach the next loading in CHA at all, so there are no
+moves back from it and the step has no estimate. The attempts bound it. The
+probability ratio of two successive loadings is the mean acceptance of the
+insertion over that of the deletion, and a molecule too many is not harder to
+remove than the last one that fits. The bound counts only if the same number
+of attempts with the acceptance of the previous insertion would have given
+ample counts.
+
+The first measured steps between overfilled loadings are much too small,
+because the molecules still have to rearrange. The range can then close a few
+loadings too high. The steps keep growing while the last windows are sampled,
+so the checks continue, now without the need for a single steep step. The
+range closes again at a lower loading if that removes a window that has not
+passed its crossing test yet.
+
+The last loading of a closed range can be the most probable one, so its
+probability no longer counts as an excess at the wall. With integer CBMC,
+insertions beyond it are still attempted and counted, and the range opens
+again if they become possible during equilibration. `closedCeiling` and
+`closedCeilingChecks` in the JSON output give the number of attempts and the
+ratio. A denser packing that neither the scouts nor the walkers find stays
+unseen, as in an ordinary grand-canonical simulation.
+
+If a fractional link becomes impassable after a statistics reset, HybridTM
+can remove up to two molecules from the latest extension, subject to the
+same floor. A previous fully supported estimate at the extended ceiling
+must have shown a negligible tail. The blocked link needs at least 10,000
+forward attempts with zero acceptance weight and no reverse attempts.
+Two checks 5,000 cycles apart must show fresh attempts and retained endpoint
+mass, a supported declining tail, and both retained edge probability and
+estimated omitted mass at most \f$10^{-6}\f$. `blockedCeilingChecks`
+records these measurements. A rejected move alone cannot justify contraction.
+
 The driver moves windows inward from the upper end, preserving two
 shared increments and the walker count. To fit a lowered wall it removes
 excess unlinked molecules from the equilibration configuration, reserving
@@ -933,10 +1210,19 @@ The interval is in cycles and the default is off. Alternating pairs of
 neighbouring windows at the same temperature attempt swaps using their
 fixed biases. An accepted exchange resets the starting endpoint of the
 crossing test. Exchange attempts contribute no transition counts.
-HybridTM also exchanges configurations during equilibration. Walkers
-taking a frozen crossing test never exchange. A passed walker still
-monitoring the adaptive ceiling can exchange with its lower neighbour
-until that neighbour freezes its bias. Other passed walkers are excluded.
+With exchange enabled, HybridTM uses the smaller of the configured
+interval and 50 cycles during automatic equilibration. For example, a
+setting of 500 schedules alternating pairs every 50 cycles during
+equilibration and every 500 during production. Each eligible pair gets
+a turn every other sweep. The output reports `equilibrationExchangeEvery`
+and `productionExchangeEvery`. Zero disables both. Walkers
+taking a frozen crossing test never exchange. Passed walkers keep their
+tested biases and remain active beside an overlapping window during
+refinement or recovery from a failed test. They can exchange on either
+side until the neighbour freezes its bias. A passed walker monitoring
+the adaptive ceiling can also exchange with its lower neighbour during
+initial exploration. Further visits leave the completed crossing count
+unchanged.
 During automatic production HybridTM keeps the immediate exchange
 neighbours of struggling walkers active.
 
@@ -1019,19 +1305,27 @@ fixed production bias unchanged.
 
 `TMMCOptimizeLambda` defaults to true. With polarization disabled,
 the initial grid spaces bins uniformly in van der Waals coupling if
-electrostatics are off or every site on the tracked probe has zero charge.
-A charged framework can therefore use this grid for argon. A neutral
-molecule with charged sites still needs the electrostatic part of the
-path when charges are enabled. Set
-`TMMCOptimizeLambda` to false to keep a uniform λ grid throughout the run.
-ParallelTMMC occupancy scouts use the same initial physical grid, with
-ordinary grand-canonical λ sampling and no transition-matrix weights.
+electrostatics are off or the tracked probe has zero site charges and
+no permanent bond dipoles. A charged or dipolar framework can therefore
+use this grid for argon. A probe with bond dipoles needs the Coulomb
+part of the path even when every site has zero charge. Its moments
+follow the physical λ value of each bin when the driver adjusts the grid.
+Set `TMMCOptimizeLambda` to false to keep a uniform λ grid throughout the run.
+ParallelTMMC occupancy scouts use ordinary grand-canonical λ sampling
+with no transition-matrix weights. They retain uniform spacing in van
+der Waals coupling for optimized neutral probes. With six bins the main
+TMMC run starts those probes at couplings 0, 0.225, 0.45, 0.675, 0.90
+and 1. When the preceding interval costs more than the final one, grid
+refinement allows the penultimate coupling to fall to 0.75. Otherwise
+it targets 0.90–0.95, subject to the per-update displacement limit.
 
 For ParallelTMMC, `"NumberOfLambdaBins": "auto"` selects the grid before
 the BET scouts. An integer-only run uses one bin. A rigid single-site
-probe uses six bins with `TMMCOptimizeLambda` enabled when neither
-polarization nor site charges contribute. Other rigid probes with at most
-three sites use ten bins. Larger or flexible probes use 12–20 bins based
+probe uses eight bins when `TMMCOptimizeLambda` is enabled and only
+van der Waals interactions contribute to the coupling. The seven
+intervals give dense windows finer resolution after early grid tuning
+ends. Other rigid probes with at most three sites use ten bins.
+Larger or flexible probes use 12–20 bins based
 on site count, flexibility and electrostatic interactions. The same bin
 count applies to every window. Numeric settings remain fixed.
 
@@ -1045,12 +1339,14 @@ For three or more bins the driver can adjust the grid three times in early
 equilibration. The first check occurs after `RescaleWangLandauEvery` cycles
 or one eighth of the equilibration budget, whichever comes first. The next
 checks occur at twice and four times that cycle count. Runs shorter than
-eight equilibration cycles skip these checks.
+eight equilibration cycles skip these checks. The cycle count is that of
+the budget the equilibration started with (`output.tmmc.lambdaGridInterval`).
+A larger limit given with a restart file does not repeat the checks.
 
 Each temperature has its own grid shared by all its walkers. The driver
 pools collection rows at the same molecule count and measures the geometric
 mean of forward and reverse transition probabilities for each λ interval.
-Measurements in the upper quarter of the loading range get three times
+Measurements in the upper tenth of the loading range get nine times
 the weight of other levels to resolve difficult dense coupling steps.
 Hops that change the molecule count are excluded. Both rows need at least
 32 proposals. A grid update needs measurements for at least half the
@@ -1080,7 +1376,11 @@ A direct attempt is possible only at the decoupled bin. Selecting it at
 another bin leaves the state unchanged. Its acceptance probabilities go
 into a separate matrix. By default reconstruction uses the fractional
 path where all its links are measured and falls back to the direct
-estimate where a link is missing.
+estimate where a link is missing. The full data decide this for each
+increment. A jackknife replicate keeps that choice: if the omitted block
+holds the only support of a fractional path, the replicate has a gap
+there instead of the direct estimate, and the error is not available
+until more blocks support the path.
 
 ### Combining both pathways
 
@@ -1201,7 +1501,13 @@ these keys in the simulation input.
 Omit the loading target for BET-only screening. Loading errors are still
 reported. The denominator is the mean loading, including below one molecule
 per box. A precise BET area alone gives no guarantee of accurate loadings
-outside the fit window.
+outside the fit window. In argon on CHA at 87 K the area is known within
+0.2%, and the loadings in its window of 311 to 575 Pa within 0.11%. Below
+80 Pa, where the isotherm is steep, the errors reach 8%. The windows for
+those loadings stop early, because the area does not need them. The report
+lists the largest loading errors inside, below and above the BET window, and
+the pressures with an error above 1%. The JSON output has them in
+`loadingErrors` of each `bet` entry.
 
 BET stopping requires a framework, a probe with BET properties and
 `ComputeBET` enabled. It applies at the first temperature, where the probe's
@@ -1226,6 +1532,56 @@ a drop in the rising region through the maximum of $n(1-x)$ gives
 and does not establish a phase transition. Other outcomes are
 `Inconsistent`, `PlateauFallback` and `Unavailable`. Fallback areas
 are diagnostic only and carry no BET precision estimate.
+
+More than one window can be valid, and the area depends on which one is
+fitted. The choice is a convention: a small change of the isotherm can move
+the fit to another valid window. The final report therefore also gives the
+lowest, highest and mean area over all valid windows. These are the windows
+of at least five pressures and a pressure ratio of at least 1.8 that meet the
+criteria of a `Valid` fit. They may extend past the maximum of $n(1-x)$ until
+it has fallen by 1%, as the fitted window may. The mean weights a window by
+the width of its end points in $\ln x$, so that a dense part of the pressure
+grid does not dominate it. The JSON field `validWindows` contains `count`,
+`lowestArea`, `highestArea`, `meanArea` and `meanAreaError` (m²/g). Each
+production check has them in `betValidWindows`, without the error.
+
+The mean and the range answer different questions.
+
+- The error of the mean is its sampling error, a jackknife estimate that
+  searches the valid windows again in each isotherm with one block left out.
+  It decreases with longer sampling. Use the mean and its error to compare two
+  runs or methods for the same material. The report omits the error if one of
+  these isotherms has no valid window.
+- The range tells how far the area depends on the choice of the window. It is
+  a property of the isotherm and does not decrease with longer sampling, so it
+  is not an error of the mean and takes no part in the BET target or in
+  stopping the production. Quote it with an area that is compared with
+  experiment or with another analysis.
+
+The error of the fitted area is the sampling error in the fitted window only.
+Two runs can differ by more than that error if they are fitted in different
+windows. The areas need not be spread evenly over the range: with two groups
+of valid windows the mean can lie between them.
+
+For a valid sampled fit with positive slope, the final BET report checks
+how well the line extrapolates above its upper endpoint. Starting at that
+endpoint, the scan follows distinct pressures up to the Rouquerol peak
+or $P/P_0=0.30$, whichever comes first. Repeated loadings at one pressure
+are averaged. The scan stops before $g=n(1-x)$ falls more than 1% or
+$y=x/g$ falls more than 2% below their respective running maxima.
+
+The JSON fields `postWindowPoints` and `postWindowEnd` give the count
+including the anchor and the last relative pressure. The driver sets
+`partialSurfaceWarning` when all three conditions hold.
+
+- `postWindowRouquerolOverhang`, the maximum $g$ divided by its anchor value, is at least 1.10.
+- `postWindowBETExcess`, the maximum measured loading divided by the BET prediction at the same pressure, is at least 1.10. This ratio has a floor of one.
+- `postWindowSlopeRatio`, the least-squares slope of $y$ against $x$ divided by the fitted slope, is at most 0.75. It is null unless the scan includes at least five distinct pressures and reaches 1.2 times the anchor pressure.
+
+These thresholds screen for systematic excess uptake. Heterogeneous sites
+and cooperative filling can both affect the extrapolation. A missing slope
+leaves the warning off even on heterogeneous surfaces. The warning changes
+neither `betStatus` nor the fit, its uncertainty or production stopping.
 
 After three consecutive complete checks with the same non-valid status,
 automatic production can stop with `terminationReason` set to
@@ -1265,16 +1621,18 @@ to the requested errors relative to their targets. Once precision is met,
 HybridTM shares spare slots equally among windows still failing other checks.
 Neighbours active only for exchange receive no helpers. Each helper starts
 with the target's configuration, frozen bias and a separate random stream.
-It must pass the fixed-bias crossing test. The driver discards every
-warm-up batch through the one in which the helper passes. Starting a helper
-requires at least two batches remaining.
+Its crossings count for the crossing requirement of its window, described
+below. Its samples count only after it has passed the fixed-bias crossing
+test itself: until then it can still be in the packing of the walker that it
+was copied from. The driver discards every warm-up batch through the one in
+which the helper passes. Starting a helper requires at least two batches
+remaining.
 
 Only subsequent complete batches enter the pooled TMMC estimates and visit
 histogram. Each trajectory contributes consecutive samples to equal-duration
-jackknife blocks. Per-walker files, property averages, crossing requirements
-and individual coverage checks still refer to the primary walkers. Helpers
-cannot qualify a trapped primary walker. The JSON `output.tmmc` records
-`helperAssignments`, `helperWarmupSteps` and retained `helperSteps`.
+jackknife blocks. Per-walker files, property averages and individual
+coverage checks still refer to the primary walkers. The JSON `output.tmmc`
+records `helperAssignments`, `helperWarmupSteps` and retained `helperSteps`.
 The files `tmmc/helper_statistics_w<ID>.parallel_tmmc.txt` give the
 additional chain rows and visits grouped by the target's global walker ID.
 Helpers use additional memory and CPU time within the same thread limit.
@@ -1286,20 +1644,45 @@ The thread limit, automatic production checks and primary pauses still apply.
 All walkers at that temperature resume if the upper boundary probability
 is too high or if a failed check cannot be traced to specific increments.
 This includes a BET fit that needs a confirmation batch but has no
-dominant error contribution.
+dominant error contribution. It also includes a chain with a missing
+increment, for which no BET area exists. If an increment is missing at two
+successive checks, only the windows that contain it or fail another check
+continue, and spare slots go to the windows with the missing increment.
 
 The following checks must pass together.
 
-- Each walker completes four production crossings and measures every
-  increment in its window in both directions.
+- Each window is crossed four times in production, and its walker measures
+  every increment in both directions. The crossings of the helpers count, as
+  in the test during equilibration, if at least two walkers have crossed or
+  the walker of the window has made all four itself. One walker can need
+  longer than the whole run in a dense window.
 - Shared increments across walkers agree to within 0.5 natural log units.
   A mixed run also checks both paths per walker and in the pooled data,
   with the counting-noise screen below.
 - The pooled distribution is connected in the full sample and every
   leave-one-block-out estimate. The jackknife error of each increment is at
   most 0.5 natural log units.
+- Exceptions to these two limits are increments that cannot change the
+  requested results, see below.
 - All enabled precision targets pass. At every requested pressure, the
   probability at the upper molecule count must be at most 0.0001.
+
+Increments close to the ceiling are the slowest to sample in a dense
+framework, and those above the loading at the highest pressure hardly
+affect any result. An increment from \f$N\f$ to \f$N+1\f$ that is off by
+\f$d\f$ multiplies \f$\Pi\f$ at every higher \f$N\f$ by \f$e^d\f$. For each
+increment above a limit the driver takes its error or the difference
+between walkers, whichever is larger, and computes the change of the
+loading at every pressure in the least favourable direction. It accepts
+such increments as long as their changes add up to at most 1% of the
+loading at each pressure, or to the loading target if that is stricter,
+and to at most the BET target for the BET area. The other increments keep
+their windows running. In each production check, `uncertainIncrements`
+lists these, `negligibleIncrements` the accepted ones, and
+`negligibleLoadingChange` and `negligibleBETAreaChange` give the combined
+relative changes. `walkersWithoutCrossings` lists the windows that still
+need crossings. The final report warns about poorly converged increments
+only if they matter, and otherwise gives their effect on the loading.
 
 Raw pathway differences remain in `pathways`. A mixed-path difference
 can block production when both direct rows have at least 64 trials, both
@@ -1324,7 +1707,9 @@ ceiling and a new equilibration. Convergence remains false.
 Check `output.tmmc.productionConverged` before using an automatic result.
 A run that reaches the cap with failed checks writes diagnostics and sets
 this flag to false. `productionChecks` gives the last checks per temperature
-and `productionTravel` gives cycles and crossings per walker. In each check,
+and `productionTravel` gives cycles and crossings per walker, with the
+crossings of its helpers as `helperCrossings` and the number of helpers that
+crossed as `helpersThatCrossed`. In each check,
 `maxRelativeLoadingErrorPressurePa` gives the pressure of the largest
 relative loading error. `loadingErrorIncrements` lists the lower molecule
 counts of the increments selected across all failing pressures.
@@ -1357,7 +1742,8 @@ The following diagnostics appear under `output.tmmc`.
   `missingForward` and `missingReverse` identify the unsupported directions.
 - Each entry in `windowTravel` includes `failedCrossingTests` with the cycle,
   window bounds, test duration and crossings for each failed fixed-bias
-  test, including failures before window subdivision or a grid update.
+  test, and whether the walkers passed every link in both directions
+  (`everyLinkPassed`), including failures before window subdivision or a grid update.
 
 The checks do not detect a metastable basin missed by every walker.
 Compare independent seeds and inspect the filling region before relying
@@ -1439,9 +1825,16 @@ one state point.
 ## Limits
 
 - Use one system with one tracked adsorbate.
+- For permanent bond dipoles, use Ewald electrostatics. Window exchange
+  supports a bulk system or a rigid framework. Walkers at the same
+  temperature share the physical λ grid and keep their own biases.
 - Binary checkpoints preserve the windows, exchange counters, active walkers,
   helper trajectories, block data and travel tests. Use `WriteBinaryRestartEvery` to save them
-  and `RestartFromBinaryFile` to resume.
+  and `RestartFromBinaryFile` to resume. A HybridTM equilibration that reaches its cycle limit
+  before every window has passed stops the run and always leaves a restart file. To continue it, set
+  `RestartFromBinaryFile` to `true` and `NumberOfEquilibrationCycles` to a number above the old
+  limit (1,000,000 for `"auto"`). The equilibration stays automatic. The new limit does not affect
+  an equilibration that has already converged.
 
 ## References
 

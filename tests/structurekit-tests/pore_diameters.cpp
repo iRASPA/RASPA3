@@ -6,6 +6,7 @@ import int3;
 import double3;
 import unit_cell;
 import voronoi_network;
+import channel_analysis;
 import pore_diameters;
 
 // The widest percolating path and what hangs off it. The network here is written by hand, a few nodes and
@@ -45,8 +46,9 @@ VoronoiNetwork tinyNetwork()
     network.edges.push_back(backward);
   };
   // Node 0 is a channel along x closing on its own image; node 1 is a wider room hanging off it through a
-  // neck exactly as wide as the channel's own bottleneck.
-  node(double3(1.0, 5.0, 5.0), 1.0);
+  // neck exactly as wide as the channel's own bottleneck. (A node has at least the room of the passages that meet
+  // at it.)
+  node(double3(1.0, 5.0, 5.0), 2.0);
   node(double3(5.0, 5.0, 5.0), 3.0);
   edge(0, 0, int3(1, 0, 0), 2.0);  // the loop, listed first so that it is met first among the ties
   edge(0, 1, int3(0, 0, 0), 2.0);  // the tied neck to the room
@@ -87,7 +89,7 @@ TEST(pore_diameters, a_room_behind_a_narrower_neck_is_not_on_the_path)
   PercolatingPath path = widestPercolatingPath(network, all);
   ASSERT_TRUE(path.percolates);
   EXPECT_EQ(path.componentNodes.size(), 1uz);
-  EXPECT_NEAR(PoreDiameters::compute(network).includedAlongFreePathDiameter, 2.0, 1.0e-12);
+  EXPECT_NEAR(PoreDiameters::compute(network).includedAlongFreePathDiameter, 4.0, 1.0e-12);
 }
 
 
@@ -202,4 +204,25 @@ TEST(pore_diameters, a_cage_joined_only_through_buried_edges_does_not_percolate)
   EXPECT_NEAR(diameters.includedSphereDiameter, 6.0, 1e-12);
   EXPECT_EQ(diameters.freeSphereDiameter, 0.0);
   EXPECT_EQ(diameters.includedAlongFreePathDiameter, 0.0);
+}
+
+// A sphere that passes an edge stands at both of its ends on the way, so the passage is no wider than the nodes it
+// joins. A node gathered from several vertices of the diagram carries the least clearance of them, which can be below
+// that of the edges that meet there, and the channel analysis leaves such a node out for a probe between the two. The
+// free sphere is then the widest probe for which the analysis finds a channel, and not one it finds none for.
+TEST(pore_diameters, the_free_sphere_is_the_widest_probe_the_channel_analysis_finds_a_channel_for)
+{
+  VoronoiNetwork network = tinyNetwork();
+  network.nodes[0].radius = 1.5;  // below the 2.0 of the loop that closes on it
+
+  PercolatingPath path = widestPercolatingPath(network, std::vector<std::size_t>{0, 1});
+  ASSERT_TRUE(path.percolates);
+  EXPECT_NEAR(path.radius, 1.5, 1.0e-12);
+  EXPECT_NEAR(PoreDiameters::compute(network).freeSphereDiameter, 3.0, 1.0e-12);
+
+  EXPECT_GT(ChannelAnalysis::compute(network, path.radius - 1.0e-9).numberOfChannels, 0uz);
+  EXPECT_EQ(ChannelAnalysis::compute(network, path.radius + 1.0e-9).numberOfChannels, 0uz);
+
+  // the room behind its neck of 2.0 is reached through that node as well, at the node's width
+  EXPECT_EQ(path.componentNodes.size(), 2uz);
 }

@@ -6,6 +6,8 @@
 import std;
 
 import units;
+import atom;
+import double3;
 import forcefield;
 import component;
 import simulationbox;
@@ -902,5 +904,70 @@ TEST(IDEAL_GAS_REFERENCES, ideal_gas_energies_of_a_ladder_are_given_per_temperat
     ASSERT_TRUE(systems[0].components[0].rigid);
     for (System& system : systems) system.components[0].idealGasEnergy = 1.0;
     EXPECT_NO_THROW(Preparation::prepareIdealGasEnergies(systems, temperatures));
+  }
+}
+
+// The free energy a finite-cutoff charge method gives an isolated flexible molecule when its charges are switched on:
+// a lambda path has it between its ends, and the excess chemical potential refers to a molecule that has it already.
+// Left in, mu_ex of a flexible charged molecule was off by it. For two charges on a soft spring it is a ratio of two
+// integrals over their distance, with the energy of the box as the integrand.
+TEST(IDEAL_GAS_REFERENCES, a_flexible_charged_molecule_has_the_free_energy_of_its_own_charges)
+{
+  constexpr std::string_view json = R"({
+  "CriticalTemperature" : 300.0,
+  "CriticalPressure" : 4000000.0,
+  "AcentricFactor" : 0.0,
+  "pseudoAtoms" : [["P", [0.0, 0.0, 0.0]], ["M", [2.0, 0.0, 0.0]]],
+  "Connectivity" : [[0, 1]],
+  "Bonds" : [[["P", "M"], "HARMONIC", [2000.0, 2.0]]]
+}
+)";
+  ForceField forceField({{"P", false, 15.0, 0.6, 0.0, 6, false}, {"M", false, 15.0, -0.6, 0.0, 6, false}},
+                        {{50.0, 3.0}, {50.0, 3.0}}, ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true,
+                        false, true);
+  forceField.EwaldAlpha = 0.2;
+  for (const ForceField::ChargeMethod method : {ForceField::ChargeMethod::Wolf, ForceField::ChargeMethod::Ewald})
+  {
+    forceField.chargeMethod = method;
+    std::vector<System> systems;
+    systems.push_back(makeSystem(forceField, "ion-pair", json, 300.0));
+    systems[0].components[0].hasFractionalMolecule = true;
+    Preparation::prepareIdealGasRosenbluthWeights(systems);
+    const double computed = systems[0].isolatedChargeFreeEnergy(0);
+    if (method == ForceField::ChargeMethod::Ewald)
+    {
+      EXPECT_EQ(computed, 0.0);
+      continue;
+    }
+
+    // one molecule in the box, stretched to every distance, with its charges and without
+    System box = makeSystem(forceField, "ion-pair", json, 300.0, 1);
+    const double beta = box.beta;
+    std::span<Atom> atoms = box.spanOfMoleculeAtoms();
+    ASSERT_EQ(atoms.size(), 2uz);
+    const auto energy = [&](double r, double scaling)
+    {
+      atoms[0].position = double3(10.0, 10.0, 10.0);
+      atoms[1].position = double3(10.0 + r, 10.0, 10.0);
+      for (Atom& atom : atoms) atom.scalingCoulomb = scaling;
+      return box.computeTotalEnergies().potentialEnergy();
+    };
+    constexpr std::size_t steps = 2000;
+    const double offset = energy(2.0, 1.0);
+    double coupled = 0.0, decoupled = 0.0;
+    for (std::size_t i = 0; i != steps; ++i)
+    {
+      const double r = 4.5 * (static_cast<double>(i) + 0.5) / static_cast<double>(steps);
+      coupled += r * r * std::exp(-beta * (energy(r, 1.0) - offset));
+      decoupled += r * r * std::exp(-beta * energy(r, 0.0));
+    }
+    const double expected = offset - std::log(coupled / decoupled) / beta;
+    ASSERT_GT(std::abs(beta * expected), 0.1);
+    EXPECT_NEAR(beta * computed, beta * expected, 0.02) << "beta F " << beta * expected;
+
+    // no fractional molecule, no path: the component is told of none
+    systems[0].components[0].hasFractionalMolecule = false;
+    Preparation::prepareIdealGasRosenbluthWeights(systems);
+    EXPECT_EQ(systems[0].isolatedChargeFreeEnergy(0), 0.0);
   }
 }

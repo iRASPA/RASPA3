@@ -359,18 +359,24 @@ export struct PolymerLinkTable
     std::array<std::uint32_t, 2> atoms{};
     BondPotential potential{};
     std::uint32_t bondId{};
+    std::uint64_t startStep{};
+    std::optional<std::uint64_t> endStep{};
   };
   struct LinkBendTerm
   {
     std::array<std::uint32_t, 3> atoms{};
     BendPotential potential{};
     std::uint32_t bondId{};
+    std::uint64_t startStep{};
+    std::optional<std::uint64_t> endStep{};
   };
   struct LinkTorsionTerm
   {
     std::array<std::uint32_t, 4> atoms{};
     TorsionPotential potential{};
     std::uint32_t bondId{};
+    std::uint64_t startStep{};
+    std::optional<std::uint64_t> endStep{};
   };
   /// How a pair is treated by the non-bonded sums: at full strength, as a scaled (1-4) pair, or excluded.
   enum class PairState : std::uint8_t
@@ -404,6 +410,10 @@ export struct PolymerLinkTable
     PairScalingInfo wantedScaling{};
     std::uint64_t step{};  ///< The step of the (newest) bond formation or breaking that changed the pair (ramp).
     bool listed{true};
+    /// 'counted' is the exclusion of the molecule itself, which its sums take at the stored geometry: the first
+    /// entry of a pair the component excludes. An exclusion that an earlier entry of the pair asked for ('wanted'
+    /// there, 'counted' here) was added at the minimum image and is taken away at the minimum image.
+    bool countedFromMoleculeExclusions{false};
   };
   /// A bonded term of a molecule whose parameters change because an atom of it was retyped, or that is switched
   /// off because it runs through a broken bond (the replacement is then the zero potential: BondType::None,
@@ -580,7 +590,13 @@ export struct PolymerLinkTable
 
   /// The neighbours of a global atom index in the current topology: the component connectivity without the
   /// broken bonds, plus the polymer bonds.
-  std::vector<std::uint32_t> neighboursOf(std::uint32_t atom, const std::vector<Component> &components) const;
+  std::vector<std::uint32_t> neighboursOf(std::uint32_t atom, const std::vector<Component> &components,
+                                          bool includeBroken = false) const;
+
+  /// Whether every bond 'rule' forms between 'groups' joins two atoms that are not bonded yet. Reads the current
+  /// adjacency ('neighboursOf'), which apply() keeps up to date and rebuild() restores after a restart.
+  bool canFormBonds(const ReactionRule &rule, std::span<const std::size_t> groups,
+                    const std::vector<Component> &components) const;
 
   /**
    * \brief The angular strain a bond between the atoms 'a' and 'b' would carry in the current geometry.

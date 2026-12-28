@@ -104,7 +104,7 @@ BruteForceBlockingPockets BruteForceBlockingPockets::compute(const BruteForceStr
 }
 
 BlockingAudit auditBlockingSpheres(const BruteForceStructure &structure, const BruteForceVoxels &voxels,
-                                   const std::vector<std::pair<double3, double>> &spheres)
+                                   const std::vector<std::pair<double3, double>> &spheres, double probeRadius)
 {
   BlockingAudit audit;
   audit.numberOfSpheres = spheres.size();
@@ -118,11 +118,12 @@ BlockingAudit auditBlockingSpheres(const BruteForceStructure &structure, const B
 
   std::size_t numberOfVoxels = voxels.regionOf.size();
 
-  // Each worker audits a stretch of the voxels into counters of its own. What is collected is two counts and a
+  // Each worker audits a stretch of the voxels into counters of its own. What is collected is three counts and a
   // maximum, none of which depends on the order they were collected in, so this comes out the same to the bit
   // on any number of threads.
   const std::size_t workers = workersAvailable();
   std::vector<std::size_t> leftOpenOfWorker(workers, 0);
+  std::vector<std::size_t> partlyOpenOfWorker(workers, 0);
   std::vector<std::size_t> coveredUpOfWorker(workers, 0);
   std::vector<double> worstOfWorker(workers, 0.0);
 
@@ -158,20 +159,25 @@ BlockingAudit auditBlockingSpheres(const BruteForceStructure &structure, const B
                        worstOfWorker[worker] = std::max(worstOfWorker[worker], deepest);
                      }
                    }
-                   else if (!covered)
+                   else
                    {
-                     ++leftOpenOfWorker[worker];
+                     if (!covered) ++leftOpenOfWorker[worker];
+                     // (the farthest position in a pocket is just held by the sphere that is measured from it)
+                     if (!covered || deepest < probeRadius - 1.0e-6) ++partlyOpenOfWorker[worker];
                    }
                  }
                });
 
   std::size_t leftOpen = std::reduce(leftOpenOfWorker.begin(), leftOpenOfWorker.end());
+  std::size_t partlyOpen = std::reduce(partlyOpenOfWorker.begin(), partlyOpenOfWorker.end());
   std::size_t coveredUp = std::reduce(coveredUpOfWorker.begin(), coveredUpOfWorker.end());
   double worst = std::ranges::max(worstOfWorker);
 
   audit.pocketVoxelsLeftOpen = leftOpen;
+  audit.pocketVoxelsPartlyOpen = partlyOpen;
   audit.channelVoxelsCoveredUp = coveredUp;
   audit.volumeLeftOpen = static_cast<double>(leftOpen) * voxels.voxelVolume;
+  audit.volumePartlyOpen = static_cast<double>(partlyOpen) * voxels.voxelVolume;
   audit.volumeCoveredUp = static_cast<double>(coveredUp) * voxels.voxelVolume;
   audit.worstOverreach = worst;
 

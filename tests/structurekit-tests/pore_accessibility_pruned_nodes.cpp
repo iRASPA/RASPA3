@@ -257,3 +257,35 @@ TEST(channel_analysis, a_component_that_closes_on_a_sublattice_is_that_many_chan
   EXPECT_EQ(single.pores[0].multiplicity, 1uz);
   EXPECT_EQ(single.numberOfChannels, 1uz);
 }
+
+// The nodes are kept in bins by where they lie in the home cell. A network can have a node a whole cell away from
+// there, or on the far face by the last digit, and the search then measured from the position as the network had it:
+// off by a cell from the bin it was found in, so that the node held none of the points in its own ball.
+TEST(pore_accessibility, a_node_outside_the_home_cell_holds_the_same_points)
+{
+  const UnitCell box{10.0, 11.0, 12.0};
+  const std::vector<double3> fractionalPositions{double3(0.0, 0.0, 0.0), double3(0.5, 0.5, 0.5)};
+  const std::vector<double> radii{2.5, 2.5};
+  const PoreAccessibility home = PoreAccessibility::create(box, fractionalPositions, radii, 0.0);
+
+  VoronoiNetwork moved = home.network;
+  for (std::size_t i = 0; i < moved.nodes.size(); ++i)
+  {
+    const double3 shift(static_cast<double>(i % 3) - 1.0, static_cast<double>(i % 2), 0.0);
+    moved.nodes[i].position = moved.nodes[i].position + box.cell * shift;
+  }
+  const PoreAccessibility shifted =
+      PoreAccessibility::createFromNetwork(std::move(moved), PoreAccessibility::Metric::Power, 0.0);
+
+  RandomNumber random{std::optional<std::size_t>(5)};
+  std::size_t held = 0;
+  for (std::size_t s = 0; s < 5000; ++s)
+  {
+    const double3 point = box.cell * double3(random.uniform(), random.uniform(), random.uniform());
+    const std::optional<std::size_t> expected = home.containingNode(point);
+    const std::optional<std::size_t> found = shifted.containingNode(point);
+    ASSERT_EQ(found.has_value(), expected.has_value()) << "point " << s;
+    if (expected.has_value()) ++held;
+  }
+  EXPECT_GT(held, 1000uz);
+}

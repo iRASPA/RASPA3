@@ -21,6 +21,7 @@ import simulationbox;
 import running_energy;
 import forcefield;
 import interactions_ewald;
+import interactions_bond_dipole;
 import interactions_intermolecular;
 import interactions_framework_molecule;
 import interactions_internal;
@@ -35,6 +36,13 @@ import interactions_cross_link;
 import polymer_links;
 import interactions_polymer_link;
 import thermostat;
+
+template <class T>
+static T& checkedGroup(std::span<T> groups, std::size_t index)
+{
+  if (index >= groups.size()) throw std::invalid_argument("Insufficient rigid group state for integration");
+  return groups[index];
+}
 
 // molecule.velocity / centerOfMassPosition are what VACF and MSD read. Rigid molecules integrate
 // those fields directly. Semi-flexible and flexible molecules integrate groups and atoms; the
@@ -53,7 +61,7 @@ void Integrators::syncNonRigidMoleculeCenterOfMass(Molecule& molecule, std::span
     for (const Fragment& group : component.fragmentGraph.fragments)
     {
       if (!group.isRigidBody()) continue;
-      const GroupState& state = groupData[groupIndex + rigidRank];
+      const GroupState& state = checkedGroup(groupData, groupIndex + rigidRank);
       com += group.mass * state.centerOfMassPosition;
       momentum += group.mass * state.velocity;
       ++rigidRank;
@@ -103,7 +111,7 @@ void Integrators::scaleVelocities(std::span<Molecule> moleculeData, std::span<At
       {
         if (group.isRigidBody())
         {
-          GroupState& state = groupData[groupIndex + rigidRank];
+          GroupState& state = checkedGroup(groupData, groupIndex + rigidRank);
           state.velocity *= scaling.first;
           state.orientationMomentum *= scaling.second;
           ++rigidRank;
@@ -136,8 +144,8 @@ void Integrators::scaleVelocities(std::span<Molecule> moleculeData, std::span<At
     for (const FrameworkGroup& group : framework->groups)
     {
       if (!group.isRigidBody()) continue;
-      frameworkGroupData[rigidRank].velocity *= scaling.first;
-      frameworkGroupData[rigidRank].orientationMomentum *= scaling.second;
+      checkedGroup(frameworkGroupData, rigidRank).velocity *= scaling.first;
+      checkedGroup(frameworkGroupData, rigidRank).orientationMomentum *= scaling.second;
       ++rigidRank;
     }
     for (std::size_t i = 0; i != frameworkDynamics.size(); ++i)
@@ -191,7 +199,7 @@ void Integrators::removeCenterOfMassVelocityDrift(std::span<Molecule> moleculeDa
         {
           if (group.isRigidBody())
           {
-            const GroupState& state = groupData[groupIndex + rigidRank];
+            const GroupState& state = checkedGroup(groupData, groupIndex + rigidRank);
             totalMass += group.mass;
             totalMomentum += group.mass * state.velocity;
             ++rigidRank;
@@ -222,7 +230,7 @@ void Integrators::removeCenterOfMassVelocityDrift(std::span<Molecule> moleculeDa
       {
         if (!group.isRigidBody()) continue;
         totalMass += group.mass;
-        totalMomentum += group.mass * frameworkGroupData[rigidRank].velocity;
+        totalMomentum += group.mass * checkedGroup(frameworkGroupData, rigidRank).velocity;
         ++rigidRank;
       }
       for (std::size_t i = 0; i != frameworkAtomPositions.size(); ++i)
@@ -255,7 +263,7 @@ void Integrators::removeCenterOfMassVelocityDrift(std::span<Molecule> moleculeDa
       {
         if (group.isRigidBody())
         {
-          groupData[groupIndex + rigidRank].velocity -= totalVelocity;
+          checkedGroup(groupData, groupIndex + rigidRank).velocity -= totalVelocity;
           ++rigidRank;
         }
       }
@@ -284,7 +292,7 @@ void Integrators::removeCenterOfMassVelocityDrift(std::span<Molecule> moleculeDa
     for (const FrameworkGroup& group : framework->groups)
     {
       if (!group.isRigidBody()) continue;
-      frameworkGroupData[rigidRank].velocity -= totalVelocity;
+      checkedGroup(frameworkGroupData, rigidRank).velocity -= totalVelocity;
       ++rigidRank;
     }
     for (std::size_t i = 0; i != frameworkDynamics.size(); ++i)
@@ -321,7 +329,7 @@ void Integrators::updatePositions(std::span<Molecule> moleculeData, std::span<At
       {
         if (group.isRigidBody())
         {
-          GroupState& state = groupData[groupIndex + rigidRank];
+          GroupState& state = checkedGroup(groupData, groupIndex + rigidRank);
           state.centerOfMassPosition += dt * state.velocity;
           ++rigidRank;
         }
@@ -363,7 +371,7 @@ void Integrators::updatePositions(std::span<Molecule> moleculeData, std::span<At
     for (const FrameworkGroup& group : framework->groups)
     {
       if (!group.isRigidBody()) continue;
-      frameworkGroupData[rigidRank].centerOfMassPosition += dt * frameworkGroupData[rigidRank].velocity;
+      checkedGroup(frameworkGroupData, rigidRank).centerOfMassPosition += dt * checkedGroup(frameworkGroupData, rigidRank).velocity;
       ++rigidRank;
     }
     for (std::size_t i = 0; i != frameworkAtomPositions.size(); ++i)
@@ -403,7 +411,7 @@ void Integrators::updateVelocities(std::span<Molecule> moleculeData, std::span<A
       {
         if (group.isRigidBody())
         {
-          GroupState& state = groupData[groupIndex + rigidRank];
+          GroupState& state = checkedGroup(groupData, groupIndex + rigidRank);
           state.velocity -= 0.5 * dt * state.gradient / group.mass;
           state.orientationMomentum -= 0.5 * dt * state.orientationGradient;
           ++rigidRank;
@@ -454,7 +462,7 @@ void Integrators::updateVelocities(std::span<Molecule> moleculeData, std::span<A
     for (const FrameworkGroup& group : framework->groups)
     {
       if (!group.isRigidBody()) continue;
-      GroupState& state = frameworkGroupData[rigidRank];
+      GroupState& state = checkedGroup(frameworkGroupData, rigidRank);
       state.velocity -= 0.5 * dt * state.gradient / group.mass;
       state.orientationMomentum -= 0.5 * dt * state.orientationGradient;
       ++rigidRank;
@@ -520,12 +528,18 @@ void constrainMoleculePositions(const Component& component, std::span<Atom> atom
       const double projection = double3::dot(separation, reference[k]);
       // the bond turned (nearly) perpendicular to where it was a step ago: no correction along the old bond
       // restores its length
-      if (!(std::abs(projection) > 1.0e-6 * lengthSquared) || !(inverseMassA + inverseMassB > 0.0))
+      if (!(inverseMassA + inverseMassB > 0.0))
       {
         throw std::runtime_error(std::format(
             "[Molecular dynamics]: SHAKE cannot restore the constrained distance between atoms {} and {} of a "
-            "molecule of component '{}' (the bond rotated too far in one step, or both atoms are massless); "
-            "reduce the time step.\n",
+            "molecule of component '{}' (both atoms are massless).\n",
+            a, b, component.name));
+      }
+      if (!(std::abs(projection) > 1.0e-6 * lengthSquared))
+      {
+        throw Integrators::ConstraintConvergenceError(std::format(
+            "[Molecular dynamics]: SHAKE cannot restore the constrained distance between atoms {} and {} of a "
+            "molecule of component '{}' (the bond rotated too far in one step); reduce the time step.\n",
             a, b, component.name));
       }
       const double multiplier = difference / (2.0 * (inverseMassA + inverseMassB) * projection);
@@ -536,7 +550,7 @@ void constrainMoleculePositions(const Component& component, std::span<Atom> atom
     }
     if (converged) return;
   }
-  throw std::runtime_error(std::format(
+  throw Integrators::ConstraintConvergenceError(std::format(
       "[Molecular dynamics]: SHAKE did not converge to a relative tolerance of {:g} in {} iterations for a molecule "
       "of component '{}'; reduce the time step, or raise 'ConstraintMaximumIterations' or 'ConstraintTolerance'.\n",
       component.constraintTolerance, component.constraintMaximumIterations, component.name));
@@ -594,7 +608,7 @@ void Integrators::constrainMoleculeVelocities(const Component& component, std::s
     }
     if (converged) return;
   }
-  throw std::runtime_error(std::format(
+  throw Integrators::ConstraintConvergenceError(std::format(
       "[Molecular dynamics]: RATTLE did not converge to a relative tolerance of {:g} in {} iterations for a "
       "molecule of component '{}'; raise 'ConstraintMaximumIterations' or 'ConstraintTolerance'.\n",
       component.constraintTolerance, component.constraintMaximumIterations, component.name));
@@ -726,7 +740,7 @@ void Integrators::setMoleculeVelocities(Molecule& molecule, std::span<const Atom
     for (const Fragment& group : component.fragmentGraph.fragments)
     {
       if (!group.isRigidBody()) continue;
-      GroupState& state = groupData[groupIndex + rigidRank];
+      GroupState& state = checkedGroup(groupData, groupIndex + rigidRank);
       setBody(group.atoms, [&](std::size_t k) { return group.atomMasses[k]; }, state.velocity,
               state.orientationMomentum, state.orientation, group.inertiaVector, group.inverseInertiaVector);
       ++rigidRank;
@@ -800,7 +814,7 @@ void Integrators::langevinVelocityStep(Thermostat& thermostat, double dt, std::s
         for (const Fragment& group : component.fragmentGraph.fragments)
         {
           if (!group.isRigidBody()) continue;
-          GroupState& state = groupData[groupIndex + rigidRank];
+          GroupState& state = checkedGroup(groupData, groupIndex + rigidRank);
           kickBody(state.velocity, state.orientationMomentum, state.orientation, group.mass, group.inertiaVector,
                    group.inverseInertiaVector, true);
           ++rigidRank;
@@ -831,7 +845,7 @@ void Integrators::langevinVelocityStep(Thermostat& thermostat, double dt, std::s
     for (const FrameworkGroup& group : framework->groups)
     {
       if (!group.isRigidBody()) continue;
-      GroupState& state = frameworkGroupData[rigidRank];
+      GroupState& state = checkedGroup(frameworkGroupData, rigidRank);
       kickBody(state.velocity, state.orientationMomentum, state.orientation, group.mass, group.inertiaVector,
                group.inverseInertiaVector, true);
       ++rigidRank;
@@ -970,7 +984,7 @@ void Integrators::initializeVelocities(RandomNumber& random, std::span<Molecule>
       {
         if (group.isRigidBody())
         {
-          initializeGroupVelocity(random, groupData[groupIndex + rigidRank], group, temperature);
+          initializeGroupVelocity(random, checkedGroup(groupData, groupIndex + rigidRank), group, temperature);
           ++rigidRank;
         }
       }
@@ -1006,7 +1020,7 @@ void Integrators::initializeVelocities(RandomNumber& random, std::span<Molecule>
     for (const FrameworkGroup& group : framework->groups)
     {
       if (!group.isRigidBody()) continue;
-      initializeFrameworkGroupVelocity(random, frameworkGroupData[rigidRank], group, temperature);
+      initializeFrameworkGroupVelocity(random, checkedGroup(frameworkGroupData, rigidRank), group, temperature);
       ++rigidRank;
     }
     for (std::size_t i = 0; i != frameworkAtomPositions.size(); ++i)
@@ -1053,7 +1067,7 @@ void Integrators::createCartesianPositions(std::span<Molecule> moleculeData,
         {
           if (component.fragmentGraph.fragments[g].isRigidBody())
           {
-            component.regenerateFragmentAtoms(groupData[groupIndex + rigidRank], g, span);
+            component.regenerateFragmentAtoms(checkedGroup(groupData, groupIndex + rigidRank), g, span);
             ++rigidRank;
           }
         }
@@ -1099,7 +1113,7 @@ void Integrators::createCartesianPositions(std::span<Molecule> moleculeData,
     for (std::size_t g = 0; g != framework->groups.size(); ++g)
     {
       if (!framework->groups[g].isRigidBody()) continue;
-      framework->regenerateGroupAtoms(frameworkGroupData[rigidRank], g, frameworkAtomPositions);
+      framework->regenerateGroupAtoms(checkedGroup(frameworkGroupData, rigidRank), g, frameworkAtomPositions);
       ++rigidRank;
     }
   }
@@ -1125,7 +1139,7 @@ void Integrators::noSquishFreeRotorOrderTwo(std::span<Molecule> moleculeData, co
       for (const Fragment& group : component.fragmentGraph.fragments)
       {
         if (!group.isRigidBody()) continue;
-        GroupState& state = groupData[groupIndex + rigidRank];
+        GroupState& state = checkedGroup(groupData, groupIndex + rigidRank);
         std::pair<simd_quatd, simd_quatd> pq = std::make_pair(state.orientationMomentum, state.orientation);
         pq = Rigid::NoSquishFreeRotorOrderTwo(dt, pq, group.inverseInertiaVector);
         state.orientationMomentum = pq.first;
@@ -1145,13 +1159,13 @@ void Integrators::noSquishFreeRotorOrderTwo(std::span<Molecule> moleculeData, co
     molecule.orientationMomentum = pq.first;
     molecule.orientation = pq.second;
   }
-  if (framework && !frameworkGroupData.empty())
+  if (framework)
   {
     std::size_t rigidRank{};
     for (const FrameworkGroup& group : framework->groups)
     {
       if (!group.isRigidBody()) continue;
-      GroupState& state = frameworkGroupData[rigidRank];
+      GroupState& state = checkedGroup(frameworkGroupData, rigidRank);
       std::pair<simd_quatd, simd_quatd> pq = std::make_pair(state.orientationMomentum, state.orientation);
       pq = Rigid::NoSquishFreeRotorOrderTwo(dt, pq, group.inverseInertiaVector);
       state.orientationMomentum = pq.first;
@@ -1197,7 +1211,7 @@ void Integrators::updateCenterOfMassAndQuaternionVelocities(std::span<Molecule> 
         for (const Fragment& group : component.fragmentGraph.fragments)
         {
           if (!group.isRigidBody()) continue;
-          momentum += group.mass * groupData[groupIndex + rigidRank].velocity;
+          momentum += group.mass * checkedGroup(groupData, groupIndex + rigidRank).velocity;
           ++rigidRank;
         }
       }
@@ -1281,7 +1295,7 @@ void Integrators::updateCenterOfMassAndQuaternionGradients(std::span<Molecule> m
         const Fragment& group = component.fragmentGraph.fragments[g];
         if (!group.isRigidBody()) continue;
 
-        GroupState& state = groupData[groupIndex + rigidRank];
+        GroupState& state = checkedGroup(groupData, groupIndex + rigidRank);
         double3 com_gradient{};
         for (std::size_t atom : group.atoms)
         {
@@ -1347,7 +1361,7 @@ void Integrators::updateCenterOfMassAndQuaternionGradients(std::span<Molecule> m
       const FrameworkGroup& group = framework->groups[g];
       if (!group.isRigidBody()) continue;
 
-      GroupState& state = frameworkGroupData[rigidRank];
+      GroupState& state = checkedGroup(frameworkGroupData, rigidRank);
       double3 com_gradient{};
       for (std::size_t atom : group.atoms)
       {
@@ -1410,6 +1424,13 @@ RunningEnergy Integrators::updateGradients(
       framework, frameworkDynamics);
   RunningEnergy intermolecularEnergy = Interactions::computeInterMolecularGradient(
       forceField, simulationBox, moleculeAtomPositions, moleculeDynamics);
+  if ((framework && !framework->bondDipoleDefinitions.empty()) || Interactions::BondDipoles::enabled(components))
+  {
+    intermolecularEnergy += Interactions::BondDipoles::fullReal(
+        forceField, simulationBox, components, frameworkAtomPositions, moleculeAtomPositions, nullptr, moleculeDynamics,
+        nullptr, nullptr, framework ? &*framework : nullptr, {},
+        flexibleFramework ? frameworkDynamics : std::span<AtomDynamics>{});
+  }
   double netChargeFramework = 0.0;
   for (const Atom& atom : frameworkAtomPositions)
   {

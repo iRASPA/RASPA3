@@ -56,6 +56,10 @@ void VoronoiAccessibleVolume::run(const PairInteractions& interactions, const Cr
 {
   std::chrono::steady_clock::time_point time_begin = std::chrono::steady_clock::now();
 
+  // (every member is a result: an object used a second time kept what the second run does not set, the pockets and
+  // the measured division of the first when the second fell back to sampling)
+  *this = VoronoiAccessibleVolume{};
+
   std::optional<std::size_t> probeType = interactions.findType(probePseudoAtom);
   if (!probeType.has_value())
   {
@@ -139,9 +143,11 @@ void VoronoiAccessibleVolume::run(const PairInteractions& interactions, const Cr
       // the sample the accessible one could come out the larger of the two. So the sample's proportion is
       // applied to the measured void.
       const double sampledVoid = accessibleVolumeFraction + inaccessibleVolumeFraction;
-      const double accessibleShare = (sampledVoid > 0.0) ? accessibleVolumeFraction / sampledVoid : 0.0;
+      // With no sampled void, use the graph to decide whether any channel exists.
+      const bool hasChannel = std::ranges::contains(accessibility.nodeAccessible, 1);
+      const double accessibleShare = sampledVoid > 0.0 ? accessibleVolumeFraction / sampledVoid : (hasChannel ? 1.0 : 0.0);
       accessibleVolume = accessibleShare * voidVolume;
-      inaccessibleVolume = (sampledVoid > 0.0) ? voidVolume - accessibleVolume : 0.0;
+      inaccessibleVolume = voidVolume - accessibleVolume;
       accessibleVolumeFraction = accessibleVolume / volume;
       inaccessibleVolumeFraction = inaccessibleVolume / volume;
     }

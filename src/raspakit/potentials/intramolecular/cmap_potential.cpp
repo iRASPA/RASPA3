@@ -294,14 +294,19 @@ std::pair<double, std::array<double3, 4>> CMAPPotential::dihedralAngleAndGradien
   const double b2Length = std::sqrt(b2Squared);
   const double phi = std::atan2(b2Length * double3::dot(b1, n), double3::dot(m, n));
 
+  // A dihedral with a straight bend or with B on C has no angle, and no gradient of it. (Each denominator used to be
+  // held off zero by itself: one of the end atoms then had a smaller gradient than its geometry asks for, the central
+  // atoms took the full arms of both, and the four forces had a net torque.)
+  const double mSquared = double3::dot(m, m);
+  const double nSquared = double3::dot(n, n);
+  constexpr double degenerate = 1.0e-20;
+  if (mSquared <= degenerate || nSquared <= degenerate || b2Squared <= degenerate) return {phi, {}};
+
   // Blondel & Karplus (1996); the central atoms by translation and rotation invariance
-  const double mSquared = std::max(double3::dot(m, m), 1.0e-20);
-  const double nSquared = std::max(double3::dot(n, n), 1.0e-20);
   const double3 gradientA = (-b2Length / mSquared) * m;
   const double3 gradientD = (b2Length / nSquared) * n;
-  // (held off zero as the two normals are: B on C gave 0 / 0 here, times the zero gradients of A and D a NaN)
-  const double p = double3::dot(b1, b2) / std::max(b2Squared, 1.0e-20);
-  const double q = double3::dot(b3, b2) / std::max(b2Squared, 1.0e-20);
+  const double p = double3::dot(b1, b2) / b2Squared;
+  const double q = double3::dot(b3, b2) / b2Squared;
   const double3 gradientB = -gradientA - p * gradientA + q * gradientD;
   const double3 gradientC = -gradientD + p * gradientA - q * gradientD;
   return {phi, {gradientA, gradientB, gradientC, gradientD}};

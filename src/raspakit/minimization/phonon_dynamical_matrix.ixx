@@ -51,8 +51,8 @@ export std::vector<std::complex<double>> computeDynamicalMatrix(const ForceConst
  *
  * Only the reciprocal part is produced here; the short-ranged erfc real-space Coulomb and the
  * intramolecular exclusion correction (molecule pairs and flexible-framework bonded pairs) are already
- * part of the real-space force constants. Charges of a rigid framework are fixed, so they add no matrix
- * rows/columns but enter the molecule self term as a static structure factor.
+ * part of the real-space force constants. Charges and bond dipoles share the same structure-factor
+ * derivatives. Fixed framework charges and dipoles contribute to the equilibrium field only.
  */
 export std::vector<std::complex<double>> computeEwaldReciprocalDynamicalMatrix(const System& system,
                                                                                std::span<const double> inverseSqrtMass,

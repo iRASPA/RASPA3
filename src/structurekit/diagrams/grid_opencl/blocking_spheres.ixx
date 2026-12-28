@@ -20,9 +20,9 @@ import grid_blocking_cover;
 // nothing has to be decided here about what is sealed off and what is not, and the grid is doing what a grid
 // is good at, which is knowing the shape of a region rather than guessing at it from samples.
 //
-// A sphere here is compared against the centres of the atoms a simulation tries to insert, so what it covers is
-// the region the probe's centre can occupy in the pocket and not the pocket's whole room, which is larger by
-// the probe's radius all round.
+// A simulation compares a sphere against the centres of the atoms it tries to insert, which can be smaller than
+// the probe. So the spheres that are written cover the pocket's whole room (`cavityRadius`), which is larger by
+// the probe's radius all round than the region its centre can occupy.
 //
 // The covering itself is the same for any route that can say which regions are sealed and where the probe is
 // entitled to be, so it lives in `grid_blocking_cover` and is shared with the energy route, which decides

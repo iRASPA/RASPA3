@@ -19,8 +19,9 @@ void MC_PoreSizeDistribution::run(const SampledStructure &structure, std::option
 
   std::chrono::steady_clock::time_point time_begin = std::chrono::steady_clock::now();
 
+  // The range is a diameter, as on the other routes to this curve, and the bins are of radius: half as wide.
   // (no bins is a histogram of nothing, and a bin of no width rather than a range over nought)
-  double delta_r = numberOfBins > 0 ? maximumRange.value_or(10.0) / static_cast<double>(numberOfBins) : 0.0;
+  double delta_r = numberOfBins > 0 ? 0.5 * maximumRange.value_or(20.0) / static_cast<double>(numberOfBins) : 0.0;
 
   // A second run is a run of its own and does not add to the first.
   std::ranges::fill(histogram, 0.0);
@@ -56,7 +57,8 @@ void MC_PoreSizeDistribution::run(const SampledStructure &structure, std::option
     if (!(delta_r > 0.0)) continue;
 
     // A size past the end of the range is drawn in no bin, and is at or above every one of them.
-    const double bin = largest_radius / delta_r;
+    const double range = delta_r * static_cast<double>(numberOfBins);
+    const double bin = largest_radius < range ? largest_radius / delta_r : static_cast<double>(numberOfBins);
     const std::size_t index = bin < static_cast<double>(numberOfBins) ? static_cast<std::size_t>(bin) : numberOfBins;
     if (index < numberOfBins) histogram[index]++;
     for (std::size_t k = 0; k <= index && k < numberOfBins; ++k)

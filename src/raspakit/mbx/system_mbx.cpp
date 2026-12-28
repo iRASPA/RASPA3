@@ -2117,6 +2117,8 @@ RunningEnergy System::computeMBXEnergies(bool* overlap, std::span<double> mbxEne
   // configurations out of the short distances the polynomials of MBX were not fitted for. A move that asks for the
   // overlap of a whole configuration (hybrid Monte Carlo, the volume move) is held to the same support; it took a
   // trajectory into such a hole on a lower energy. Tested per pair, not on the sum.
+  // The moves of a molecule test the trial state only, not the old one: the chain starts inside the support and no
+  // accepted move leaves it, so the old state has no overlap, and a test of it would be spent on a foregone answer.
   if (overlap && !*overlap)
   {
     const std::optional<RunningEnergy> screening =
@@ -2405,7 +2407,7 @@ namespace
 // so that the reader cannot get out of step with the writer. Device handles, caches and the options that are read
 // from the input of every run are not part of it.
 template <typename SystemType, typename Visitor>
-void visitMBXArchive(SystemType& s, Visitor&& visit)
+void visitMBXArchive(SystemType& s, std::uint64_t version, Visitor&& visit)
 {
   visit(s.mbx.settings, s.mbx.frameworkPermanentEnergy, s.mbx.settingsFilePath, s.mbx.flexibleWater,
         s.mbx.mutualInduction, s.mbx.useGPUPME, s.mbx.gpuFlexibleWaterElectrostatics, s.mbx.minimizationCluster);
@@ -2441,6 +2443,11 @@ void visitMBXArchive(SystemType& s, Visitor&& visit)
   // CBMC and the tuning
   visit(mc.profileCBMC, mc.gpuFrameworkPairDifference, mc.gpuCBMCReusePacking, mc.mbxGPUCBMCTrialGeometry,
         s.forceField.mbxCBMC.gpuBufferedTransfers, mc.autoTunePressure, mc.tuneSnapshot);
+  if (version >= 4)
+    visit(mc.gpuCO2PCGFusion, mc.gpuCO2DampingTable, mc.gpuCO2SplineReuse, mc.gpuWaterPairTensorReuse,
+          mc.gpuWaterPermanentPairReuse, mc.waterOneBodyDA, mc.waterCBMCSharedNeighbors, mc.gpuInductionBlockCache,
+          mc.gpuWaterElectrostaticNeighborList, mc.gpuOptimizedPMEInterpolation, mc.gpuWaterPMEFirst,
+          mc.gpuWaterPolarizableSitesOnly, mc.gpuWaterPCGFusion, mc.gpuWaterIncrementalField);
 }
 }  // namespace
 
@@ -2456,10 +2463,10 @@ void System::releaseMBXCachesForCheckpoint() const
 
 void System::writeMBXArchive(Archive<std::ofstream>& archive) const
 {
-  visitMBXArchive(*this, [&archive](const auto&... fields) { ((archive << fields), ...); });
+  visitMBXArchive(*this, versionNumber, [&archive](const auto&... fields) { ((archive << fields), ...); });
 }
 
-void System::readMBXArchive(Archive<std::ifstream>& archive, bool stored, bool forMinimization)
+void System::readMBXArchive(Archive<std::ifstream>& archive, std::uint64_t version, bool forMinimization)
 {
   // Everything that is not in the file starts from its default, also in a system that was in use.
   mbx.acceleration = {};
@@ -2475,9 +2482,9 @@ void System::readMBXArchive(Archive<std::ifstream>& archive, bool stored, bool f
   mbx.minimizationGPUWaterTrimerCalls.reset();
   retainedCacheCheckpointWrites = 0;
 
-  if (stored)
+  if (version >= 3)
   {
-    visitMBXArchive(*this, [&archive](auto&... fields) { ((archive >> fields), ...); });
+    visitMBXArchive(*this, version, [&archive](auto&... fields) { ((archive >> fields), ...); });
   }
   else
   {
@@ -2515,7 +2522,7 @@ void System::readMBXArchive(Archive<std::ifstream>& archive, bool stored, bool f
   if (mbx.minimizationCluster && (!forMinimization || !usesMBX()))
     throw std::invalid_argument("An isolated MBX cluster checkpoint requires the minimization driver");
 
-  if (stored)
+  if (version >= 3)
   {
     if (forMinimization)
       validateMBXMinimization();

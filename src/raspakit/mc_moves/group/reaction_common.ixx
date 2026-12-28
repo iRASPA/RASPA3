@@ -10,10 +10,15 @@ import running_energy;
 import cbmc_results;
 import reaction;
 import system;
+import interactions_polarization;
 import mc_moves_move_types;
 
 export namespace MC_Moves::ReactionCommon
 {
+[[nodiscard]] RunningEnergy computeChargedGroupEwaldDifference(
+    System& system, std::span<const Atom> newAtoms, std::span<const Atom> oldAtoms,
+    std::optional<std::array<double, maximumNumberOfDUDlambdaGroups>> externalChargeDerivative = std::nullopt) noexcept;
+
 enum class ReactionMoveKind : std::uint8_t
 {
   LambdaChange = 0,
@@ -91,7 +96,8 @@ void deleteSelectedMolecules(System& system,
                              std::span<const std::pair<std::size_t, std::size_t>> selectedMolecules) noexcept;
 
 void insertGrownMolecules(System& system, std::span<const CBMC::GrowResult> growData,
-                          std::span<const std::size_t> productStoichiometry) noexcept;
+                          std::span<const std::size_t> productStoichiometry,
+                          Interactions::PolarizationTrial& polarization) noexcept;
 
 [[nodiscard]] std::optional<RunningEnergy> parallelReactionMove(RandomNumber& random, System& system,
                                                                 Move::Types move, bool useCBMC);

@@ -32,6 +32,8 @@ struct IdealGasGrows
   std::size_t attempts{0};
   std::vector<double> logWeight{};
   std::vector<double> energy{};
+  // ln of the weight of each grow for the molecule with its charges decoupled (lambda = 0): filled on request only
+  std::vector<double> logDecoupledWeight{};
   bool converged{false};
 
   // ln sum_j W_j exp(-betaShift U_j)
@@ -54,15 +56,22 @@ struct IdealGasGrows
 
   bool hasErrorEstimate() const { return !logWeight.empty() && attempts >= 2uz; }
 
-  // the standard error of the mean weight over the mean weight (the grows are independent of each other)
+  // the standard error of the mean weight over the mean weight (the grows are independent of each other): the
+  // larger of the two when the weights of the decoupled molecule are asked for
   double relativeError() const
   {
     // (no error estimate from fewer than two grows: the largest number, not an infinity, which a comparison under
     // -ffast-math is free to call anything; 'hasErrorEstimate' is what the convergence test asks)
     if (!hasErrorEstimate()) return std::numeric_limits<double>::max();
-    const double largest = *std::ranges::max_element(logWeight);
+    const double error = relativeErrorOf(logWeight);
+    return logDecoupledWeight.empty() ? error : std::max(error, relativeErrorOf(logDecoupledWeight));
+  }
+
+  double relativeErrorOf(const std::vector<double>& logWeights) const
+  {
+    const double largest = *std::ranges::max_element(logWeights);
     double sum = 0.0, sumOfSquares = 0.0;
-    for (const double value : logWeight)
+    for (const double value : logWeights)
     {
       const double weight = std::exp(value - largest);
       sum += weight;
@@ -164,8 +173,10 @@ void forEachChunk(std::size_t count, const std::function<void(std::size_t)>& bod
 // Every chunk has a generator of its own, seeded with 'seed' and the number of the chunk, and a copy of the
 // component of its own (the growth fills caches of the component as it goes): what a chunk gives does not depend on
 // the thread that makes it nor on the chunks made before it.
+//
+// 'weighDecoupled' asks for the weights of the molecule with decoupled charges as well ('logDecoupledWeight').
 IdealGasGrows growIdealGas(const System& system, std::size_t componentId, std::size_t seed,
-                           const Preparation::IdealGasSettings& settings)
+                           const Preparation::IdealGasSettings& settings, bool weighDecoupled = false)
 {
   const CBMC::GrowContext context = system.makeIdealGasGrowContext();
 
@@ -181,6 +192,7 @@ IdealGasGrows growIdealGas(const System& system, std::size_t componentId, std::s
   {
     std::vector<double> logWeight{};
     std::vector<double> energy{};
+    std::vector<double> logDecoupledWeight{};
   };
 
   // the tolerance that was asked for the component ('IdealGasRosenbluthWeightTolerance') comes before the default
@@ -218,12 +230,23 @@ IdealGasGrows growIdealGas(const System& system, std::size_t componentId, std::s
                                    .computeInternalEnergies(system.forceField, system.simulationBox, growData->atoms)
                                    .potentialEnergy() -
                                compensation + correction);
+        if (weighDecoupled)
+        {
+          // The energy at lambda = 0 minus the one at full coupling: the kernel of the non-excluded pairs changes
+          // with the scaling, and the self term and the excluded pairs are gone.
+          std::vector<Atom> decoupled = growData->atoms;
+          for (Atom& atom : decoupled) atom.scalingCoulomb = 0.0;
+          chunk.logDecoupledWeight.push_back(chunk.logWeight.back() -
+                                             system.beta * system.intraCoulombScalingEnergy(decoupled));
+        }
       }
     });
     for (const Chunk& chunk : chunks)
     {
       grows.logWeight.insert(grows.logWeight.end(), chunk.logWeight.begin(), chunk.logWeight.end());
       grows.energy.insert(grows.energy.end(), chunk.energy.begin(), chunk.energy.end());
+      grows.logDecoupledWeight.insert(grows.logDecoupledWeight.end(), chunk.logDecoupledWeight.begin(),
+                                      chunk.logDecoupledWeight.end());
     }
     numberOfChunks = wanted;
     grows.attempts = numberOfChunks * growsPerChunk;
@@ -295,6 +318,79 @@ void setComputedWeight(Component& component, const Preparation::IdealGasReferenc
                                                   .relativeError = reference.relativeError,
                                                   .numberOfGrows = reference.numberOfGrows,
                                                   .converged = reference.converged};
+}
+
+// ln sum_j exp(logWeights_j)
+double logSumOfWeights(const std::vector<double>& logWeights)
+{
+  const double largest = *std::ranges::max_element(logWeights);
+  double sum = 0.0;
+  for (const double value : logWeights) sum += std::exp(value - largest);
+  return largest + std::log(sum);
+}
+
+// Whether the free energy of a lambda path of 'system' holds that of the charges of the isolated molecule of
+// component 'componentId', and has to be told what it is: a flexible molecule with fractional molecules under a
+// finite-cutoff charge method (that of a molecule of one conformation follows from its atoms).
+bool needsIsolatedChargeFreeEnergy(const System& system, std::size_t componentId)
+{
+  const Component& component = system.components[componentId];
+  if (component.rigid || component.atoms.size() <= 1uz || system.usesMBX()) return false;
+  if (!system.forceField.useCharge || !system.forceField.usesRealSpaceChargeCorrections() ||
+      system.forceField.omitInterInteractions)
+  {
+    return false;
+  }
+  if (std::ranges::all_of(component.atoms, [](const Atom& atom) { return atom.charge == 0.0; })) return false;
+  return component.hasFractionalMolecule ||
+         std::ranges::any_of(system.numberOfReactionFractionalMoleculesPerComponent_CFCMC,
+                             [&](const std::vector<std::size_t>& counts)
+                             { return componentId < counts.size() && counts[componentId] > 0uz; });
+}
+
+// Every component gets the value of its own system: one that was carried over from another temperature or another
+// charge method is replaced, or put back to zero.
+void setIsolatedChargeFreeEnergies(std::span<System> systems, const Preparation::IdealGasSettings& settings)
+{
+  struct Computed
+  {
+    std::size_t systemId;
+    std::size_t componentId;
+  };
+  std::vector<Computed> computed;
+  for (std::size_t systemId = 0; systemId < systems.size(); ++systemId)
+  {
+    System& system = systems[systemId];
+    for (std::size_t componentId = 0; componentId < system.components.size(); ++componentId)
+    {
+      double& value = system.components[componentId].isolatedChargeFreeEnergy;
+      value = 0.0;
+      if (!needsIsolatedChargeFreeEnergy(system, componentId)) continue;
+      // Replicas that differ in lambda or in pressure only (those of a parallel thermodynamic integration) hold the
+      // same isolated molecule: it is grown for the first of them.
+      const auto same = std::ranges::find_if(
+          computed,
+          [&](const Computed& entry)
+          {
+            const System& other = systems[entry.systemId];
+            return entry.componentId == componentId && other.temperature == system.temperature &&
+                   other.soluteTemperingLambda == system.soluteTemperingLambda &&
+                   other.soluteTemperingComponent == system.soluteTemperingComponent &&
+                   other.forceField.chargeMethod == system.forceField.chargeMethod &&
+                   other.forceField.cutOffCoulomb == system.forceField.cutOffCoulomb &&
+                   other.forceField.EwaldAlpha == system.forceField.EwaldAlpha &&
+                   other.components.size() == system.components.size() &&
+                   other.components[componentId].name == system.components[componentId].name;
+          });
+      if (same != computed.end())
+      {
+        value = systems[same->systemId].components[componentId].isolatedChargeFreeEnergy;
+        continue;
+      }
+      value = Preparation::isolatedChargeFreeEnergy(system, componentId, settings);
+      computed.push_back({systemId, componentId});
+    }
+  }
 }
 
 // a weight that was computed at another temperature than that of the system is none
@@ -459,6 +555,13 @@ Preparation::IdealGasReference Preparation::idealGasRosenbluthWeight(const Syste
   return makeReference(system.temperature, growIdealGas(system, componentId, 1500uz, settings));
 }
 
+double Preparation::isolatedChargeFreeEnergy(const System& system, std::size_t componentId,
+                                             const IdealGasSettings& settings)
+{
+  const IdealGasGrows grows = growIdealGas(system, componentId, 1500uz, settings, true);
+  return -(logSumOfWeights(grows.logWeight) - logSumOfWeights(grows.logDecoupledWeight)) / system.beta;
+}
+
 std::vector<Preparation::IdealGasReference> Preparation::idealGasReferences(const System& system,
                                                                             std::size_t componentId,
                                                                             std::span<const double> temperatures,
@@ -514,6 +617,7 @@ void Preparation::prepareIdealGasRosenbluthWeights(std::span<System> systems, co
     }
     setRigidChargeCorrectionWeights(system);
   }
+  setIsolatedChargeFreeEnergies(systems, settings);
 }
 
 void Preparation::prepareIdealGasEnergies(std::span<System> systems, std::span<const double> ladderTemperatures)
@@ -736,5 +840,6 @@ std::vector<std::vector<double>> Preparation::prepareIdealGasReferences(std::spa
     }
   }
   for (System& system : systems) setRigidChargeCorrectionWeights(system);
+  setIsolatedChargeFreeEnergies(systems, settings);
   return others;
 }

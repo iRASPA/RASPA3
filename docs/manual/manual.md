@@ -86,6 +86,13 @@ based on the following ideas:
     settings and incorporate `RASPA3` into existing workflows. Extension
     and modification of the code is relatively straightforward.
 
+## MBX extension
+
+RASPA3 can optionally use MBX many-body potentials for supported rigid-molecule
+Monte Carlo simulations. The \ref mbx_extension "MBX extension manual" gathers
+the build instructions, input settings, supported sampling methods, examples,
+and implementation references.
+
 ## Output from `RASPA`
 
 `RASPA` generates output from the simulation. Some data is just

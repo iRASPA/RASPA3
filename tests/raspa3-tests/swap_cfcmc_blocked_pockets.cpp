@@ -17,8 +17,8 @@ import mc_moves_move_types;
 import mc_moves_probabilities;
 import mc_moves_swap_cfcmc;
 
-// The blocking-pocket test of the conventional CFCMC swap: the pocket radius scales with the VDW coupling of the
-// atom tested, so the molecule that becomes fractional at the new lambda is what both crossings must test. A
+// The blocking-pocket test of the conventional CFCMC swap: the pockets do not act on a decoupled
+// molecule, so the molecule that becomes fractional at the new lambda is what both crossings must test. A
 // deletion crossing tested the molecule it had just decoupled (never inside any pocket) and not the molecule it
 // demotes, so it could demote a molecule into a pocket that an insertion at the same lambda would refuse.
 
@@ -72,9 +72,8 @@ TEST(SWAP_CFCMC_BLOCKED_POCKETS, a_deletion_crossing_tests_the_demoted_molecule_
 {
   constexpr std::size_t molecules = 20;
 
-  // a pocket whose radius covers the whole FAU cell at (nearly) full coupling (the radius is scaled by the
-  // square root of scalingVDW): the molecule a deletion crossing demotes to lambda = 1 - epsilon is inside it
-  // wherever it is, so no deletion crossing may ever be accepted
+  // a pocket whose radius covers the whole FAU cell: the molecule a deletion crossing demotes to
+  // lambda = 1 - epsilon is inside it wherever it is, so no deletion crossing may ever be accepted
   System blocked = makeMethaneInFAU(molecules);
   blocked.components[0].blockingPockets.push_back(double4(0.5, 0.5, 0.5, 100.0));
   parkFractionalMoleculeDecoupled(blocked);

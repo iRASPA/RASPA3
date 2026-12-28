@@ -9,6 +9,7 @@ import double3x3;
 import simd_quatd;
 import simulationbox;
 import system;
+import framework;
 import spatial_decomposition_cell_list;
 import spatial_decomposition_device_context;
 import spatial_decomposition_device_step;
@@ -33,9 +34,9 @@ import spatial_decomposition_device_step;
  *    chain and the second half with the corrected forces.
  *  - The Nose-Hoover chain stays on the host: it needs the two kinetic-energy sums of the step, which are
  *    reduced on the device in double-float, and returns the scale factors that enter the next first half.
- *  - The isotropic barostat (Martyna-Tobias-Klein, molecular coupling) stays on the host as well: it needs the
- *    molecular virial of the forces and the kinetic virial sum M |V|^2 of the centre-of-mass velocities (reduced
- *    on the device with the kinetic energies), and returns the scalar velocity propagator and the cell and drift
+ *  - The barostat (Martyna-Tobias-Klein, molecular coupling) stays on the host as well: it needs the
+ *    molecular virial of the forces and the kinetic virial tensor of the centre-of-mass velocities (reduced
+ *    on the device with the kinetic energies), and returns the velocity propagator and the cell and drift
  *    factors of the step (Coupling), which the kernels apply to the centres of mass; the atoms of a flexible
  *    molecule follow their centre of mass. The slot positions are wrapped with the integer wrap counts of the
  *    binning and the current cell (setBox), so that the box may change between the list builds.
@@ -45,8 +46,10 @@ import spatial_decomposition_device_step;
  * state. The slot layout follows the list builds of DeviceStep through setLayout(); the constant tables (masses,
  * molecule and component records, body-fixed reference positions) are written by upload().
  *
- * Covers rigid and flexible molecules (no semi-flexible components, no framework, no particle exchange) in the
- * NVE and NVT ensembles and the isotropic NPT ensemble with molecular coupling. Movable value type.
+ * Mobile frameworks use a single force topology. Each rigid group has its own integration record.
+ * Flexible atoms use Cartesian updates and fixed atoms have zero inverse mass.
+ * Covers rigid and flexible molecules (no semi-flexible components or particle exchange) in the
+ * NVE and NVT ensembles and the NPT and NPT-PR ensembles with molecular coupling. Movable value type.
  */
 export class DeviceResident
 {
@@ -66,7 +69,8 @@ export class DeviceResident
 
   /// Host -> device: the constant tables and the dynamic state of the system (positions, velocities, molecule
   /// records), the current gradients into the force buffer of the step, and the slot layout of the step.
-  void upload(const System& system, DeviceStep& step, const CellList& cells);
+  void upload(const System& system, DeviceStep& step, const CellList& cells,
+              const Framework* mobileFramework = nullptr);
   /// The slot layout and the wrap counts of the atoms after a list build (the device state is unchanged); sets
   /// the box as well.
   void setLayout(DeviceStep& step, const CellList& cells, const SimulationBox& box);
@@ -85,22 +89,23 @@ export class DeviceResident
     double rotational{1.0};
   };
 
-  /// The isotropic barostat coupling of a step (molecular coupling; see the class comment): the scalar velocity
+  /// Barostat coupling of a step (molecular coupling; see the class comment): the velocity
   /// propagator S applied to the centre-of-mass velocities in both halves, the cell factor e = exp(dt v_cell) and
   /// the drift factor d = dt phi_1(dt v_cell) of the centres of mass in the first half, R' = e R + d V.
   struct Coupling
   {
     bool enabled{false};
-    double propagator{1.0};
-    double cellFactor{1.0};
-    double driftFactor{0.0};
+    bool tensor{false};
+    double3x3 propagator{double3x3::identity()};
+    double3x3 cellFactor{double3x3::identity()};
+    double3x3 driftFactor{};
   };
 
   /// First half of the step: scaling and kick with the forces in the step's force buffer, drift, free rotor,
   /// cartesian positions, slot positions and the displacement reduction (read back; complete after the wait on
-  /// the returned event). With `coupling.enabled` the barostat coupling of the velocities and the cell
+  /// the returned event, or after the second half when deferring the wait). With `coupling.enabled` the barostat coupling of the velocities and the cell
   /// propagation of the centres of mass are applied as well (setBox must hold the propagated cell).
-  DeviceEvent enqueueFirstHalf(const Scaling& scaling, double timeStep, const Coupling& coupling);
+  DeviceEvent enqueueFirstHalf(const Scaling& scaling, double timeStep, const Coupling& coupling, bool deferPackWait);
   /// Largest squared displacements since the list build and since the list compaction, after the wait.
   struct Displacement
   {
@@ -109,19 +114,18 @@ export class DeviceResident
   };
   Displacement collectDisplacement() const;
   /// Slot positions and displacements only (after a list build: the positions did not change, the layout did).
-  DeviceEvent enqueuePack();
+  DeviceEvent enqueuePack(bool deferWait = false);
 
   /// Second half of the step with the forces in the step's force buffer: molecular gradients and torques, kick
   /// into the pending velocity buffers (with the barostat coupling of the velocities when enabled), kinetic
   /// energies (read back; complete after the wait).
   DeviceEvent enqueueSecondHalf(double timeStep, const Coupling& coupling);
-  /// Kinetic energies of the pending velocities, after the wait; with the coupling also the kinetic virial
-  /// sum_k M_k |V_k|^2 of the centre-of-mass velocities (the trace of the kinetic virial of the barostat).
+  /// Kinetic energies and the molecular kinetic virial of the pending velocities after the wait.
   struct Kinetic
   {
     double translational{0.0};
     double rotational{0.0};
-    double virialTrace{0.0};
+    double3x3 virial{};  ///< Only the trace (stored in ax) is needed for an isotropic step.
   };
   Kinetic collectKinetic() const;
   /// Makes the pending velocities the current ones (the second half is accepted).
@@ -147,10 +151,12 @@ export class DeviceResident
 
   std::size_t atoms{0}, molecules{0}, components{0}, references{0};
   std::size_t atomGroups{0}, moleculeGroups{0};
+  std::size_t guestAtoms{0}, guestGroups{0}, kineticGroups{0};
 
   // atoms (system order); the velocities in two sets (current and pending, see acceptVelocities)
   DeviceBufferOwner positionHi{}, positionLo{};
   std::array<DeviceBufferOwner, 2> velocityHi{}, velocityLo{};
+  std::optional<std::array<float, 24>> referenceMaps{};
   DeviceBufferOwner atomMass{}, atomInfo{}, slotOfAtom{}, wrapOfAtom{}, cellTable{};
   // molecules
   DeviceBufferOwner comHi{}, comLo{};
@@ -168,10 +174,11 @@ export class DeviceResident
   std::size_t current{0};  ///< index of the current velocity buffers (the other set is the pending one)
 
   std::vector<float> packHost{}, kineticHost{};
+  bool tensorKinetic{false};
   std::vector<float> stage{};           ///< host staging of the uploads and downloads (float4 arrays)
   std::vector<std::uint32_t> stageU{};  ///< host staging of the uint arrays
 
-  void ensureBuffers(const System& system);
+  void ensureBuffers(const System& system, std::size_t rigidGroups, std::size_t guestCount);
   void writeFloat4(DeviceBufferOwner& buffer, std::span<const float> values);
   void readFloat4(const DeviceBufferOwner& buffer, std::size_t count, std::vector<float>& into);
 };

@@ -181,6 +181,51 @@ TEST(MC_CFCMC_FLEXIBLE_CHARGED_DRIFT, gibbs_swap_cfcmc_between_two_boxes)
   }
 }
 
+// The fractional slot of the box that hands over the molecule takes the placeholder conformation of the other box. The
+// move takes the internal energies of the two conformations, and the change of the Coulomb scaling of one that stays
+// in place was added to it when the two were the same: it is in the internal energies already.
+TEST(MC_CFCMC_FLEXIBLE_CHARGED_DRIFT, gibbs_swap_cfcmc_between_boxes_with_equal_fractional_conformations)
+{
+  const ForceField forceField = makeChargedAlkaneForceField();
+  MCMoveProbabilities probabilities;
+  probabilities.setProbability(Move::Types::GibbsSwapCFCMC, 1.0);
+  const Component butane = makeChargedButane(forceField, probabilities);
+  const auto makeBox = [&]
+  { return System(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e5, 1.0, {}, {butane}, {}, {5}, 5); };
+  MonteCarlo mc({0, 0, 3, 3, 1000, 10000, 5000, 5000}, std::vector<System>{makeBox(), makeBox()}, 29uz, 5, false);
+  mc.setup();
+  System& a = mc.systems[0];
+  System& b = mc.systems[1];
+
+  RandomNumber random(7);
+  std::size_t fractionalMoleculeSystem = a.containsTheFractionalMoleculeOfComponent[0] ? 0uz : 1uz;
+  double largestDrift = 0.0;
+  std::size_t handedOver = 0;
+  for (std::size_t step = 0; step < 400; ++step)
+  {
+    const bool aIsActive = a.containsTheFractionalMoleculeOfComponent[0] != 0;
+    System& active = aIsActive ? a : b;
+    System& inactive = aIsActive ? b : a;
+    // the placeholder of the inactive box (it interacts with nothing) on the conformation of the active one
+    const std::size_t indexActive = active.indexOfFractionalMoleculeForMove(Move::Types::GibbsSwapCFCMC, 0);
+    const std::size_t indexInactive = inactive.indexOfFractionalMoleculeForMove(Move::Types::GibbsSwapCFCMC, 0);
+    std::span<Atom> from = active.spanOfMolecule(0, indexActive);
+    std::span<Atom> to = inactive.spanOfMolecule(0, indexInactive);
+    for (std::size_t i = 0; i < from.size(); ++i) to[i].position = from[i].position;
+    inactive.cellListAtomsMoved(to);
+    active.runningEnergies = active.computeTotalEnergies();
+    inactive.runningEnergies = inactive.computeTotalEnergies();
+
+    MC_Moves::performRandomMoveProduction(random, active, inactive, 0, fractionalMoleculeSystem, 0);
+    handedOver += (a.containsTheFractionalMoleculeOfComponent[0] != 0) != aIsActive;
+    for (System* s : {&a, &b})
+      largestDrift =
+          std::max(largestDrift, std::abs((s->runningEnergies - s->computeTotalEnergies()).potentialEnergy()));
+  }
+  EXPECT_GT(handedOver, 10uz);
+  EXPECT_LT(largestDrift, 1e-6);
+}
+
 namespace
 {
 void runGibbsDrift(Move::Types move, std::size_t seed)

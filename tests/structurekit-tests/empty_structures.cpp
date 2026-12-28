@@ -104,3 +104,53 @@ TEST(empty_structures, the_apollonius_route_on_no_atoms_builds_a_classifier_that
   EXPECT_TRUE(built.accessibility.atomPositions.empty());
   expectTheAnswersOfNoAtoms(built.accessibility);
 }
+
+TEST(empty_structures, an_atom_free_network_with_a_node_has_unbounded_clearance)
+{
+  VoronoiNetwork network;
+  network.unitCell = UnitCell(10.0, 11.0, 12.0);
+  network.nodes.resize(1);
+  network.nodes.front().radius = 2.0;
+  const auto a = PoreAccessibility::createFromNetwork(network, PoreAccessibility::Metric::Clearance);
+  EXPECT_EQ(a.containingNode(double3(1, 2, 3)), 0uz);
+  EXPECT_FALSE(a.containingNode(double3(1, 2, 3), true).has_value());
+}
+
+TEST(empty_structures, a_split_room_is_one_maximum_unless_the_plateau_has_an_uphill_exit)
+{
+  VoronoiNetwork network;
+  network.nodes.resize(3);
+  network.nodes[0].maximalRadius = network.nodes[1].maximalRadius = 2.5;
+  network.nodes[2].maximalRadius = 3.0;
+  for (auto& node : network.nodes) node.radius = node.maximalRadius;
+  network.edges.resize(2);
+  network.edges[0].from = 0;
+  network.edges[0].to = 1;
+  network.edges[0].radius = 2.5 - 1.e-10;
+  network.edges[1].from = 1;
+  network.edges[1].to = 2;
+  network.edges[1].radius = 2.0;
+  EXPECT_EQ(network.roomMaxima().size(), 2uz);
+  network.edges[1].radius = 2.5;
+  EXPECT_EQ(network.roomMaxima(), std::vector<std::size_t>{2});
+}
+
+// A window is measured against the atoms of the network and their radii. A network put together by hand can have
+// atoms and no radii for them, or a cell without volume, and then there is nothing to measure a window against: it
+// comes back unmeasured, as it does for a network of no atoms.
+TEST(empty_structures, a_window_of_a_network_without_radii_or_volume_is_left_unmeasured)
+{
+  VoronoiNetwork withoutRadii;
+  withoutRadii.unitCell = UnitCell(10.0, 11.0, 12.0);
+  withoutRadii.atomPositionsFractional = {double3(0.1, 0.1, 0.1), double3(0.6, 0.6, 0.6)};
+  const PoreWindow unmeasured = PoreWindow::measure(withoutRadii, double3(5.0, 5.0, 5.0), double3(0.0, 0.0, 1.0));
+  EXPECT_FALSE(unmeasured.measured);
+  EXPECT_EQ(unmeasured.freeRadius, 0.0);
+
+  VoronoiNetwork flat;
+  flat.atomPositionsFractional = {double3(0.1, 0.1, 0.1)};
+  flat.atomRadii = {1.0};
+  const PoreWindow inNoCell = PoreWindow::measure(flat, double3(0.0, 0.0, 0.0), double3(0.0, 0.0, 1.0));
+  EXPECT_FALSE(inNoCell.measured);
+  EXPECT_EQ(inNoCell.freeRadius, 0.0);
+}

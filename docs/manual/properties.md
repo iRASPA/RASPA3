@@ -352,6 +352,12 @@ See the pages on [thermodynamic integration](\ref driver_thermodynamic_integrati
 and its [parallel version](\ref driver_parallel_thermodynamic_integration),
 which also perform the integration.
 
+With blocking pockets the integral lacks the free energy of keeping the
+molecule out of them, \f$-k_BT\ln f\f$ with \f$f\f$ the fraction of the
+decoupled molecules outside the pockets. It is measured at \f$\lambda = 0\f$
+and included in the reported chemical potential; see
+[blocking pockets](\ref blocking_pockets_page).
+
 ### The macrostate distribution {#property-lnpi}
 
 The transition-matrix drivers record the collection matrix of acceptance
@@ -377,7 +383,8 @@ into derived properties:
   isotherm over the pressure range selected by the Rouquerol consistency
   criteria, which gives the monolayer capacity \f$n_m\f$ and the constant
   \f$C\f$; the area is \f$n_m\f$ times the cross-section of the adsorbate
-  molecule.
+  molecule. Often several pressure ranges meet the criteria: the output gives
+  the lowest, highest and mean area over all of them.
 
 The [NLDFT driver](\ref driver_nldft) reports an isotherm and a BET area from
 density functional theory.

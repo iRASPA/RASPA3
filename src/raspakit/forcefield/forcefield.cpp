@@ -58,6 +58,7 @@ ForceField::ForceField(std::vector<PseudoAtom> pseudoAtoms, std::vector<VDWParam
       shiftPotentials(pseudoAtoms.size() * pseudoAtoms.size(), shifted),
       tailCorrections(pseudoAtoms.size() * pseudoAtoms.size(), applyTailCorrections),
       mixingRule(mixingRule),
+      truncationMethod(shifted ? TruncationMethod::Shifted : TruncationMethod::Truncated),
       cutOffFrameworkVDW(cutOffFrameworkVDW),
       cutOffMoleculeVDW(cutOffMoleculeVDW),
       cutOffCoulomb(cutOffCoulomb),
@@ -375,6 +376,7 @@ ForceField::ForceField(std::string filePath)
     }
 
   // Read binary interactions
+  const std::vector<bool> mixedVDW = declaredVDW;
   for (const auto& [_, item] : parsed_data["BinaryInteractions"].items())
   {
     std::string jsonType = item.value("type", "lennard-jones");
@@ -429,7 +431,9 @@ ForceField::ForceField(std::string filePath)
 
     try
     {
-      if (item.contains("parameters"))
+      if (!item.contains("parameters") && !item.contains("parameters14") && type != VDWParameters::Type::None)
+        throw std::runtime_error("BinaryInteractions requires parameters or parameters14");
+      if (item.contains("parameters") || (type == VDWParameters::Type::None && !item.contains("parameters14")))
       {
         VDWParameters binaryInteraction = VDWParameters(type, scannedJsonParameters);
         // a pair of a zero epsilon or sigma has no interaction, as a pseudo-atom of one has (mixTable): an override
@@ -446,8 +450,10 @@ ForceField::ForceField(std::string filePath)
         data[indexB.value() * numberOfPseudoAtoms + indexA.value()] = binaryInteraction;
         // the 1-4 table was mixed from the regular pairs: an override of the regular pair is also the 1-4 pair,
         // unless the item gives 'parameters14' of its own or one of the pseudo-atoms has explicit 1-4 parameters
-        // (then the mixed 1-4 pair was meant)
+        // (then the mixed 1-4 pair was meant). A pair with a pseudo-atom without a self interaction was not mixed:
+        // its 1-4 pair would be left without an interaction.
         const bool explicit14 =
+            mixedVDW[*indexA * numberOfPseudoAtoms + *indexB] &&
             std::ranges::any_of(selfInteractions14, [&](const auto& self)
                                 { return self.first == indexA.value() || self.first == indexB.value(); });
         if (!data14.empty() && !item.contains("parameters14") && !explicit14)
@@ -460,7 +466,7 @@ ForceField::ForceField(std::string filePath)
     catch (const std::exception& ex)
     {
       throw std::runtime_error(std::format("[ReadForceFieldBinaryInteractions]: incorrect vdw parameters {}\n{}\n",
-                                           item["parameters"].dump(), ex.what()));
+                                           item.contains("parameters") ? item["parameters"].dump() : "[]", ex.what()));
     }
 
     // the separate parameters of the 1-4 pairs of these two pseudo-atoms
@@ -986,9 +992,14 @@ ForceField::ForceField(std::string filePath)
     }
   }
 
+  // An automatic cut-off gets its value from the simulation box. Until then it has a stand-in, that has to be above
+  // the switching distance as the cut-off itself: a larger switching distance was refused before the box was known.
+  if (cutOffFrameworkVDWAutomatic) cutOffFrameworkVDW = std::max(cutOffFrameworkVDW, 2.0 * switchingDistance);
+  if (cutOffMoleculeVDWAutomatic) cutOffMoleculeVDW = std::max(cutOffMoleculeVDW, 2.0 * switchingDistance);
+
   // after knowing the tail-correction settings and the cutoff, compute the derived parameters,
   // shifts, and tail-corrections for each pair
-  applySwitching();
+  applySwitching(true);
   preComputeDerivedParameters();
   preComputePotentialShift();
   preComputeTailCorrection();
@@ -1066,6 +1077,13 @@ ForceField::ForceField(std::string filePath)
   if (!cutOffMoleculeVDWAutomatic) smallestExplicitCutOff = std::min(smallestExplicitCutOff, cutOffMoleculeVDW);
   if (!cutOffCoulombAutomatic) smallestExplicitCutOff = std::min(smallestExplicitCutOff, cutOffCoulomb);
   settings.readFromJSON(parsed_data, pseudoAtoms, smallestExplicitCutOff);
+  if (parsed_data.contains("TholeDamping"))
+  {
+    const auto& value = parsed_data["TholeDamping"];
+    if (!value.is_number() || !isFiniteValue(value.get<double>()) || !(value.get<double>() > 0.0))
+      throw std::runtime_error("TholeDamping must be a positive finite number");
+    settings.polarization.thole = value.get<double>();
+  }
 
   // A field read from file exists only as the interpolation grid; the energy routines have no analytic fallback
   if (potentialEnergySurfaceType == PotentialEnergySurfaceType::GridFile && !settings.useExternalFieldGrid)
@@ -1185,7 +1203,7 @@ void ForceField::mixTable(std::vector<VDWParameters>& table) const
   }
 }
 
-void ForceField::applySwitching()
+void ForceField::applySwitching(bool preserveExplicit)
 {
   const bool switched =
       truncationMethod == TruncationMethod::Switched || truncationMethod == TruncationMethod::ForceSwitched;
@@ -1199,7 +1217,7 @@ void ForceField::applySwitching()
       const bool plainOrSwitched = parameters.type == VDWParameters::Type::LennardJones ||
                                    parameters.type == VDWParameters::Type::LennardJonesSwitched ||
                                    parameters.type == VDWParameters::Type::LennardJonesForceSwitched;
-      if (plainOrSwitched)
+      if (plainOrSwitched && (!preserveExplicit || parameters.type == VDWParameters::Type::LennardJones))
       {
         parameters.type = switched ? switchedType : VDWParameters::Type::LennardJones;
       }
@@ -1207,6 +1225,11 @@ void ForceField::applySwitching()
   };
   convert(data);
   convert(data14);
+  if (preserveExplicit)
+    for (std::size_t i = 0; i < data.size(); ++i)
+      if (data[i].type == VDWParameters::Type::LennardJonesSwitched ||
+          data[i].type == VDWParameters::Type::LennardJonesForceSwitched)
+        shiftPotentials[i] = false;
   if (switched)
   {
     // the switched forms are zero at the cutoff: nothing to shift
@@ -1533,6 +1556,19 @@ std::string ForceField::printForceFieldStatus() const
   std::print(stream, "Overlap-criteria VDW:          {: .6e} [{}]\n\n", energyOverlapCriteria * Units::EnergyToKelvin,
              Units::displayedUnitOfEnergyString);
 
+  if (computePolarization)
+  {
+    std::print(stream, "Polarization model: {}\n", mutualPolarization() ? "Mutual" : "Direct");
+    if (mutualPolarization())
+    {
+      const auto& p = settings.polarization;
+      std::print(stream, "PCG tolerance: {:.6e}, maximum iterations: {}\n", p.tolerance, p.maximumIterations);
+      if (p.damping != ForceFieldSettings::Polarization::Damping::None)
+        std::print(stream, "Thole damping: {} ({})\n", p.thole, dampPermanentField() ? "permanent and induced" : "induced only");
+      else
+        std::print(stream, "Polarization damping: none\n");
+    }
+  }
   std::print(stream, "{}", settings.printSamplingStatus());
 
   switch(mixingRule)
@@ -1687,7 +1723,7 @@ nlohmann::json ForceField::jsonForceFieldStatus() const
           interactions[count]["typeB"] = pseudoAtoms[j].name;
           interactions[count]["potential"] = "Lennard-Jones";
           interactions[count]["ε/kʙ [K]"] = data[i * numberOfPseudoAtoms + j].parameters.x * Units::EnergyToKelvin;
-          interactions[count]["σ/kʙ [Å]"] = data[i * numberOfPseudoAtoms + j].parameters.y;
+          interactions[count]["σ [Å]"] = data[i * numberOfPseudoAtoms + j].parameters.y;
           interactions[count]["shift [K]"] = data[i * numberOfPseudoAtoms + j].shift * Units::EnergyToKelvin;
           interactions[count]["tailCorrections"] = tailCorrections[i * numberOfPseudoAtoms + j];
           break;
@@ -1705,16 +1741,52 @@ nlohmann::json ForceField::jsonForceFieldStatus() const
           interactions[count]["tailCorrections"] =
               tailCorrections[i * numberOfPseudoAtoms + j];
           break;
-        default:
+        case VDWParameters::Type::None:
+          interactions[count]["typeA"] = pseudoAtoms[i].name;
+          interactions[count]["typeB"] = pseudoAtoms[j].name;
+          interactions[count]["potential"] = "None";
           break;
+        default:
+        {
+          // every other potential, as in the text report: its name and its parameters in the order of the input
+          // (the energies in K). Left out, the entry of such a pair was a JSON null, also that of a Lennard-Jones
+          // pair once the truncation made it a switched or force-switched one.
+          const VDWParameters& vdw = data[i * numberOfPseudoAtoms + j];
+          const VDWParameters::ParameterMetadata metadata = VDWParameters::parameterMetadata(vdw.type);
+          std::vector<double> parameters(metadata.count);
+          for (std::size_t k = 0; k < metadata.count; ++k)
+          {
+            parameters[k] = k < 4 ? vdw.parameters[k] : vdw.parameters2[k - 4];
+            if (metadata.isEnergy[k]) parameters[k] *= Units::EnergyToKelvin;
+          }
+          interactions[count]["typeA"] = pseudoAtoms[i].name;
+          interactions[count]["typeB"] = pseudoAtoms[j].name;
+          interactions[count]["potential"] = VDWParameters::nameOfType(vdw.type);
+          interactions[count]["parameters"] = parameters;
+          interactions[count]["shift [K]"] = vdw.shift * Units::EnergyToKelvin;
+          interactions[count]["tailCorrections"] = tailCorrections[i * numberOfPseudoAtoms + j];
+          break;
+        }
       }
       count++;
     }
   }
   status["interactions"] = interactions;
+  if (computePolarization) status["polarizationModel"] = mutualPolarization() ? "Mutual" : "Direct";
+  if (mutualPolarization())
+  {
+    const auto& p = settings.polarization;
+    const bool thole = p.damping != ForceFieldSettings::Polarization::Damping::None;
+    status["polarizationSolver"] = "PCG";
+    status["polarizationTolerance"] = p.tolerance;
+    status["polarizationMaximumIterations"] = p.maximumIterations;
+    status["polarizationDamping"] = dampPermanentField() ? "TholeFull" : thole ? "Thole" : "None";
+    if (thole) status["tholeDamping"] = p.thole;
+  }
   if (automaticEwald)
   {
     status["Ewald"]["precision"] = EwaldPrecision;
+    if (dipoleEwald()) status["Ewald"]["dipolePrecision"] = true;
   }
   status["Ewald"]["alpha"] = EwaldAlpha;
   status["Ewald"]["kVectors"] = {numberOfWaveVectors.x, numberOfWaveVectors.y, numberOfWaveVectors.z};
@@ -1773,6 +1845,53 @@ void ForceField::setAutomaticEwaldWaveVectors(const SimulationBox& simulationBox
                                                             numberOfWaveVectors.z * numberOfWaveVectors.z);
 }
 
+// The product of the Ewald alpha and the cut-off, and the reach of the wave vectors in units of 2 alpha, that follow
+// from a relative precision 'eps'. None where the precision is too loose for the cut-off.
+static std::optional<std::pair<double, double>> automaticEwaldEstimate(double eps, double cutOff)
+{
+  // The estimate holds for a precision well below 1 / r_c. At eps r_c = 1 the first logarithm is zero, alpha
+  // infinite and the wave-vector count the conversion of a NaN to an integer; a little below it the argument of
+  // the last logarithm passes one and its root is that of a negative number.
+  // Each argument is checked before its logarithm is taken: a zero precision or cut-off made the first one
+  // -inf and the product with it 0 * inf = NaN, which fast-math comparisons do not reliably catch.
+  const double tolArgument = eps * cutOff;
+  if (!(cutOff > 0.0) || !(tolArgument > 0.0) || !(tolArgument < 1.0)) return std::nullopt;
+  const double tol = std::sqrt(std::abs(std::log(tolArgument)));
+  const double alphaArgument = tolArgument * tol;
+  if (!(alphaArgument > 0.0) || !(alphaArgument < 1.0)) return std::nullopt;
+  const double alphaTimesCutOff = std::sqrt(std::abs(std::log(alphaArgument)));
+  const double scale = 2.0 * tol * alphaTimesCutOff / cutOff;
+  const double tol1Argument = tolArgument * scale * scale;
+  if (!(tol1Argument > 0.0) || !(tol1Argument < 1.0)) return std::nullopt;
+  return std::pair{alphaTimesCutOff, std::sqrt(-std::log(tol1Argument))};
+}
+
+bool ForceField::automaticCutOffIsUsable(double cutOff) const
+{
+  if (cutOffCoulombAutomatic && automaticEwald && useCharge && chargeMethod == ChargeMethod::Ewald &&
+      !automaticEwaldEstimate(std::min(std::fabs(EwaldPrecision), 0.5), cutOff))
+  {
+    return false;
+  }
+  if (switchingDistance < cutOff) return true;
+  const auto isSwitched = [](const VDWParameters& pair)
+  {
+    return pair.type == VDWParameters::Type::LennardJonesSwitched ||
+           pair.type == VDWParameters::Type::LennardJonesForceSwitched;
+  };
+  for (std::size_t i = 0; i < numberOfPseudoAtoms; ++i)
+  {
+    for (std::size_t j = 0; j < numberOfPseudoAtoms; ++j)
+    {
+      const std::size_t pair = i * numberOfPseudoAtoms + j;
+      const bool automatic = pseudoAtoms[i].framework || pseudoAtoms[j].framework ? cutOffFrameworkVDWAutomatic
+                                                                                  : cutOffMoleculeVDWAutomatic;
+      if (automatic && (isSwitched(data[pair]) || (!data14.empty() && isSwitched(data14[pair])))) return false;
+    }
+  }
+  return true;
+}
+
 void ForceField::initializeEwaldParameters(const SimulationBox& simulationBox)
 {
   if (automaticEwald)
@@ -1780,30 +1899,8 @@ void ForceField::initializeEwaldParameters(const SimulationBox& simulationBox)
     // compute the alpha-parameter and max k-vectors from the relative precision
     double eps = std::min(std::fabs(EwaldPrecision), 0.5);
 
-    // The estimate holds for a precision well below 1 / r_c. At eps r_c = 1 the first logarithm is zero, alpha
-    // infinite and the wave-vector count the conversion of a NaN to an integer; a little below it the argument of
-    // the last logarithm passes one and its root is that of a negative number.
-    // Each argument is checked before its logarithm is taken: a zero precision or cut-off made the first one
-    // -inf and the product with it 0 * inf = NaN, which fast-math comparisons do not reliably catch.
-    const double tolArgument = eps * cutOffCoulomb;
-    double tol{0.0};
-    double alphaTimesCutOff{0.0};
-    double tol1Argument{0.0};
-    bool validArguments = (cutOffCoulomb > 0.0) && (tolArgument > 0.0) && (tolArgument < 1.0);
-    if (validArguments)
-    {
-      tol = std::sqrt(std::abs(std::log(tolArgument)));
-      const double alphaArgument = tolArgument * tol;
-      validArguments = (alphaArgument > 0.0) && (alphaArgument < 1.0);
-      if (validArguments)
-      {
-        alphaTimesCutOff = std::sqrt(std::abs(std::log(alphaArgument)));
-        tol1Argument = tolArgument * (2.0 * tol * alphaTimesCutOff / cutOffCoulomb) *
-                       (2.0 * tol * alphaTimesCutOff / cutOffCoulomb);
-        validArguments = (tol1Argument > 0.0) && (tol1Argument < 1.0);
-      }
-    }
-    if (!validArguments)
+    const std::optional<std::pair<double, double>> estimate = automaticEwaldEstimate(eps, cutOffCoulomb);
+    if (!estimate)
     {
       // (a force field that does not use the Ewald summation keeps the parameters it has)
       if (useCharge && chargeMethod == ChargeMethod::Ewald)
@@ -1816,9 +1913,35 @@ void ForceField::initializeEwaldParameters(const SimulationBox& simulationBox)
     }
     else
     {
+      auto [alphaTimesCutOff, tol1] = *estimate;
+      if (dipoleEwald())
+      {
+        // Dipole forces use third derivatives of erfc(alpha*r)/r. Bound
+        // the radial third derivative at rc relative to 6/rc^4. In k-space
+        // integrate the k^3 exp(-k^2/(4 alpha^2)) force envelope outside
+        // the reciprocal sphere. Never relax the charge estimates.
+        const auto reach = [eps](double lower, auto tail)
+        {
+          if (tail(lower) <= eps) return lower;
+          double upper = std::max(2.0, lower);
+          while (tail(upper) > eps) upper *= 2.0;
+          for (int i = 0; i < 48; ++i)
+          {
+            const double mid = 0.5 * (lower + upper);
+            if (tail(mid) > eps) lower = mid;
+            else upper = mid;
+          }
+          return upper;
+        };
+        alphaTimesCutOff = reach(alphaTimesCutOff, [](double x)
+        {
+          const double t = x * x;
+          return std::erfc(x) + 2.0 * std::numbers::inv_sqrtpi * x * std::exp(-t) *
+                                    (1.0 + (2.0 / 3.0) * t * (1.0 + t));
+        });
+        tol1 = reach(tol1, [](double y) { return (1.0 + y * y) * std::exp(-y * y); });
+      }
       EwaldAlpha = alphaTimesCutOff / cutOffCoulomb;
-
-      const double tol1 = std::sqrt(-std::log(tol1Argument));
 
       setAutomaticEwaldWaveVectors(simulationBox, tol1);
     }
@@ -1876,55 +1999,9 @@ void ForceField::initializeAutomaticCutOff(const SimulationBox& simulationBox)
 
   // explicitly given 'EwaldParameters' are kept, also with an automatic Coulomb cutoff
   if (cutOffCoulombAutomatic && automaticEwald)
-  {
-    // compute the alpha-parameter and max k-vectors from the relative precision
-    double eps = std::min(std::fabs(EwaldPrecision), 0.5);
-
-    // The estimate holds for a precision well below 1 / r_c. At eps r_c = 1 the first logarithm is zero, alpha
-    // infinite and the wave-vector count the conversion of a NaN to an integer; a little below it the argument of
-    // the last logarithm passes one and its root is that of a negative number.
-    // Each argument is checked before its logarithm is taken: a zero precision or cut-off made the first one
-    // -inf and the product with it 0 * inf = NaN, which fast-math comparisons do not reliably catch.
-    const double tolArgument = eps * cutOffCoulomb;
-    double tol{0.0};
-    double alphaTimesCutOff{0.0};
-    double tol1Argument{0.0};
-    bool validArguments = (cutOffCoulomb > 0.0) && (tolArgument > 0.0) && (tolArgument < 1.0);
-    if (validArguments)
-    {
-      tol = std::sqrt(std::abs(std::log(tolArgument)));
-      const double alphaArgument = tolArgument * tol;
-      validArguments = (alphaArgument > 0.0) && (alphaArgument < 1.0);
-      if (validArguments)
-      {
-        alphaTimesCutOff = std::sqrt(std::abs(std::log(alphaArgument)));
-        tol1Argument = tolArgument * (2.0 * tol * alphaTimesCutOff / cutOffCoulomb) *
-                       (2.0 * tol * alphaTimesCutOff / cutOffCoulomb);
-        validArguments = (tol1Argument > 0.0) && (tol1Argument < 1.0);
-      }
-    }
-    if (!validArguments)
-    {
-      // (a force field that does not use the Ewald summation keeps the parameters it has)
-      if (useCharge && chargeMethod == ChargeMethod::Ewald)
-      {
-        throw std::runtime_error(std::format(
-            "[ForceField]: an 'EwaldPrecision' of {} is too loose for a Coulomb cut-off of {} Angstrom to derive "
-            "the Ewald parameters from; use a smaller precision (the default is 1e-6) or give 'EwaldParameters'\n",
-            EwaldPrecision, cutOffCoulomb));
-      }
-    }
-    else
-    {
-      EwaldAlpha = alphaTimesCutOff / cutOffCoulomb;
-
-      const double tol1 = std::sqrt(-std::log(tol1Argument));
-
-      setAutomaticEwaldWaveVectors(simulationBox, tol1);
-    }
-  }
-
-  updateEwaldRealSpaceTable();
+    initializeEwaldParameters(simulationBox);
+  else
+    updateEwaldRealSpaceTable();
 }
 
 ForceField::ChargeMethod ForceField::chargeMethodFromString(const std::string& value)
@@ -1973,12 +2050,13 @@ std::string_view ForceField::chargeMethodName(ChargeMethod method)
 
 Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const ForceField& f)
 {
-  // Keep the original v1, v2 and v3 layouts for all previously supported inputs.
+  // Keep the original v1..v4 layouts for previously supported inputs; v5 adds useEwaldGuestPolarization.
   std::uint64_t orientationVersion = f.orientationRows.empty() ? 1u : 2u;
   if (std::ranges::any_of(f.orientationRows, [](const auto& row) { return row.switchOn != 0.0; }))
     orientationVersion = 4;
   else if (std::ranges::any_of(f.orientationRows, [](const auto& row) { return row.angular && row.p[10] != 0.0; }))
     orientationVersion = 3;
+  if (f.useEwaldGuestPolarization) orientationVersion = 5;
   archive << orientationVersion;
 
   archive << f.data;
@@ -2017,6 +2095,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const ForceF
 
   archive << f.computePolarization;
   archive << f.omitInterPolarization;
+  if (orientationVersion >= 5) archive << f.useEwaldGuestPolarization;
 
   archive << f.potentialEnergySurfaceType;
   archive << f.potentialEnergySurfaceOrigin;
@@ -2026,7 +2105,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const ForceF
   archive << f.settings;
   // the mixing rule, used again whenever the pair tables are re-mixed after a restart
   archive << f.mixingRule;
-  if (!f.orientationRows.empty())
+  if (orientationVersion >= 2)
   {
     archive << f.orientationRows.size();
     for (const auto& row : f.orientationRows)
@@ -2091,6 +2170,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ForceField& 
 
   archive >> f.computePolarization;
   archive >> f.omitInterPolarization;
+  f.useEwaldGuestPolarization = false;
+  if (versionNumber >= 5) archive >> f.useEwaldGuestPolarization;
 
   archive >> f.potentialEnergySurfaceType;
   archive >> f.potentialEnergySurfaceOrigin;
@@ -2140,6 +2221,24 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ForceField& 
   return archive;
 }
 
+void ForceField::validatePolarization() const
+{
+  using P = ForceFieldSettings::Polarization;
+  const auto& p = settings.polarization;
+  if (p.model == P::Model::Direct) return;
+  if (!mutualPolarization() || !computePolarization || !usesEwaldFourier() || !useEwaldGuestPolarization ||
+      omitInterPolarization || omitInterInteractions)
+    throw std::runtime_error("Mutual polarization requires ComputePolarization, full Ewald and the full guest field");
+  if (p.damping != P::Damping::None &&
+      ((p.damping != P::Damping::Thole && !dampPermanentField()) || !isFiniteValue(p.thole) || !(p.thole > 0.0)))
+    throw std::runtime_error("Mutual polarization with Thole damping requires positive TholeDamping in the force field");
+  if (!isFiniteValue(p.tolerance) || !(p.tolerance > 0.0 && p.tolerance < 1.0) || !p.maximumIterations)
+    throw std::runtime_error("PolarizationTolerance must be in (0,1) and PolarizationMaximumIterations must be positive");
+  for (const auto& a : pseudoAtoms)
+    if (!isFiniteValue(a.polarizability) || a.polarizability < 0.0)
+      throw std::runtime_error("Mutual polarization requires finite, nonnegative polarizabilities");
+}
+
 bool ForceField::operator==(const ForceField& other) const
 {
   // first the cheap ones
@@ -2156,6 +2255,7 @@ bool ForceField::operator==(const ForceField& other) const
       reciprocalCutOffSquared != other.reciprocalCutOffSquared ||
       // what else changes the energy: the polarization terms, the omitted interactions and the external field
       computePolarization != other.computePolarization || omitInterPolarization != other.omitInterPolarization ||
+      useEwaldGuestPolarization != other.useEwaldGuestPolarization ||
       omitInterInteractions != other.omitInterInteractions ||
       potentialEnergySurfaceType != other.potentialEnergySurfaceType ||
       potentialEnergySurfaceOrigin != other.potentialEnergySurfaceOrigin ||
@@ -2207,6 +2307,7 @@ const std::set<std::string, ForceField::InsensitiveCompare> ForceField::options 
     "FrameworkMoleculeAngularMorse",
     "FrameworkMoleculeOrientation",
     "EwaldPrecision",
+    "TholeDamping",
     "EwaldParameters",
     "ExternalFieldGridFileName",
     "ExternalFieldPotentialEnergySurface",

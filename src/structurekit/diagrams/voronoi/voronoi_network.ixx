@@ -88,6 +88,7 @@ export struct VoronoiNetwork
 
   // Diameter of the largest included sphere (Di) = 2 * max node radius.
   double largestIncludedSphereDiameter() const;
+  std::vector<std::size_t> roomMaxima() const;
 
   // Builds the network for atoms at the given fractional positions with the given radii.
   static VoronoiNetwork create(const UnitCell& unitCell,

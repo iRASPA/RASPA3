@@ -30,11 +30,24 @@ struct Storage {
   ~Storage(){
     if(calls)std::fprintf(stderr,"MBX_GPU_CBMC_GEOMETRY calls=%llu rotations=%llu\n",calls,rotationsUsed);
     if(inlined || oversized)std::fprintf(stderr,"MBX_GPU_CBMC_INLINE_ROTATIONS batches=%llu oversized=%llu explicit_h2d_bytes_avoided=%llu\n",inlined,oversized,explicitBytesAvoided);
+    // The memory is that of the device it was allocated on, which need not be the current one when the thread ends:
+    // freed on another device the call fails and the memory stays. The owning device is made current for it.
+    int now=-1;
+    const bool switched=device>=0 && cudaGetDevice(&now)==cudaSuccess && now!=device && cudaSetDevice(device)==cudaSuccess;
     if(rotations)cudaFree(rotations);
     if(sites)cudaFree(sites);
+    if(switched)cudaSetDevice(now);
+    cudaGetLastError();
   }
 };
 thread_local Storage storage;
+// A failed runtime call stays the last error of the thread until it is read. The caller goes on without the device
+// after a failure here: left unread, the error was reported by the next launch of another unit, which checks
+// cudaGetLastError(), as its own.
+inline int unusable(){
+  cudaGetLastError();
+  return 2;
+}
 __device__ __forceinline__ void transformElement(std::size_t i,const double* rotations,const Shape& body,double* sites){
   const int axis=static_cast<int>(i%3);
   const double* offset=body.offset+3*((i%6)/3);
@@ -75,11 +88,11 @@ extern "C" int raspa_gpu_co2_trial_geometry(int count,const double* rotations,co
   if(count==0)return 0;
   if(count<0||!rotations||!anchor||!offsets||!sites)return 1;
   const auto n=static_cast<std::size_t>(count);
-  if(!storage.reserve(n))return 2;
+  if(!storage.reserve(n))return unusable();
   Shape body;std::memcpy(body.anchor,anchor,sizeof(body.anchor));std::memcpy(body.offset,offsets,sizeof(body.offset));
-  if(cudaMemcpy(storage.rotations,rotations,9*n*sizeof(double),cudaMemcpyHostToDevice)!=cudaSuccess)return 2;
+  if(cudaMemcpy(storage.rotations,rotations,9*n*sizeof(double),cudaMemcpyHostToDevice)!=cudaSuccess)return unusable();
   transform<<<(6*n+63)/64,64>>>(n,storage.rotations,body,storage.sites);
-  if(cudaGetLastError()!=cudaSuccess||cudaMemcpy(sites,storage.sites,6*n*sizeof(double),cudaMemcpyDeviceToHost)!=cudaSuccess)return 2;
+  if(cudaGetLastError()!=cudaSuccess||cudaMemcpy(sites,storage.sites,6*n*sizeof(double),cudaMemcpyDeviceToHost)!=cudaSuccess)return unusable();
   ++storage.calls;storage.rotationsUsed+=n;
   return 0;
 }
@@ -93,7 +106,7 @@ extern "C" int raspa_gpu_co2_trial_geometry_inline(int count,const double* rotat
     return raspa_gpu_co2_trial_geometry(count,rotations,anchor,offsets,sites);
   }
   const auto n=static_cast<std::size_t>(count);
-  if(!storage.reserve(n)) return 2;
+  if(!storage.reserve(n)) return unusable();
   Shape body;
   std::memcpy(body.anchor,anchor,sizeof(body.anchor));
   std::memcpy(body.offset,offsets,sizeof(body.offset));
@@ -102,7 +115,7 @@ extern "C" int raspa_gpu_co2_trial_geometry_inline(int count,const double* rotat
   else if(n<=16) launchInline<16>(n,rotations,body,storage.sites);
   else launchInline<32>(n,rotations,body,storage.sites);
   if(cudaGetLastError()!=cudaSuccess ||
-     cudaMemcpy(sites,storage.sites,6*n*sizeof(double),cudaMemcpyDeviceToHost)!=cudaSuccess) return 2;
+     cudaMemcpy(sites,storage.sites,6*n*sizeof(double),cudaMemcpyDeviceToHost)!=cudaSuccess) return unusable();
   ++storage.calls;
   ++storage.inlined;
   storage.rotationsUsed+=n;
