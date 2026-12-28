@@ -13,6 +13,8 @@ import vdwparameters;
 import potential_pair_vdw;
 import potential_pair_derivatives;
 import interactions_phast;
+import running_energy;
+import energy_status;
 
 namespace
 {
@@ -161,5 +163,140 @@ TEST(phast, full_dipole_solve_and_mc_differences)
   EXPECT_NEAR(Interactions::phastInduction(ff, box, host, gas), boundary, 1e-10);
   ff.pseudoAtoms[1].polarizability = 0;
   EXPECT_THROW(Interactions::phastInduction(ff, box, host, gas), std::invalid_argument);
+}
+Atom noble(double3 position, std::uint16_t type)
+{
+  return Atom(position, 0.0, 1.0, 0, type, 0, 0, 0);
+}
+
+TEST(phast, cdm_replaces_c6_and_preserves_the_empty_host_reference)
+{
+  auto ff = pairField();
+  const SimulationBox box(32, 32, 32);
+  std::vector<Atom> gas{noble(double3(0, 0, 0), 0), noble(double3(4.2, 0, 0), 1),
+                        noble(double3(2.1, 3.637306695894642, 0), 1)};
+  const auto energy = [&](std::span<const Atom> host, std::span<const Atom> guests)
+  { return Units::EnergyToKelvin * Interactions::phastDispersion(ff, box, host, guests); };
+  const auto pair = std::span(gas).first(2);
+  EXPECT_EQ(energy(pair, {}), 0.0);
+  EXPECT_EQ(energy({}, std::span(gas).first(1)), 0.0);
+  // MPMC bab2c062 at 4.2 A. CDM = -243.72651493 K and the replaced
+  // damped Kr-Xe C6 term = -241.62436845 K. The original C8/C10 terms stay in the pair kernel.
+  EXPECT_NEAR(energy({}, pair), -2.102146477706, 1e-8);
+  EXPECT_NEAR(energy({}, gas), 0.538001744905, 1e-8);
+  EXPECT_NEAR(energy(pair, std::span(gas).last(1)), energy({}, gas) - energy({}, pair), 1e-8);
+  std::swap(gas[0], gas[2]);
+  EXPECT_NEAR(energy({}, gas), 0.538001744905, 1e-8);
+  EXPECT_NEAR(energy({}, pair), -6.555451526979, 1e-8);
+  gas[2].type = 1;
+  EXPECT_NEAR(energy({}, gas), -2.733520317687, 1e-8);
+  gas[0].type = gas[1].type = 0;
+  EXPECT_NEAR(energy({}, pair), -1.166516956197, 1e-8);
+  EXPECT_NEAR(energy({}, gas), 2.190176980128, 1e-8);
+  gas[0].type = gas[1].type = 1;
+  gas[0].position = double3(0, 0, 0);
+  gas[1].position.x = 13.2;  // No pair subtraction beyond the 12 A cutoff.
+  EXPECT_NEAR(energy({}, pair), -0.3780384116046, 1e-8);
+  gas[1].position.x += 32.0;
+  EXPECT_NEAR(energy({}, pair), -0.3780384116046, 1e-8);
+  gas[1].position.x = 1.6;
+  EXPECT_THROW(energy({}, pair), std::runtime_error);
+  EXPECT_FALSE(Interactions::phastDispersionDifference(ff, box, {}, pair.first(1), pair.last(1), {}, 0.0));
+}
+
+TEST(phast, screened_trial_matches_full_spectrum_after_rejected_moves_and_changes_of_host)
+{
+  auto ff = pairField();
+  const SimulationBox box(32, 32, 32);
+  std::vector<Atom> host{noble(double3(0, 0, 0), 1), noble(double3(3.9, 1.0, 0), 0)};
+  std::vector<Atom> gas{noble(double3(2.1, -3.8, 0.4), 1), noble(double3(1.8, 3.9, 1.4), 0),
+                        noble(double3(0.4, 0.3, 4.2), 1)};
+  const auto solve = [&](std::span<const Atom> sites) { return Interactions::phastDispersion(ff, box, host, sites); };
+  for (double damping : {3.042, 2.1304, 2.342, 2.554})
+  {
+    ff.phastMBDDamping = damping;
+    host[1].position.x += 0.3;
+    const auto first = std::span(gas).first(2);
+    const auto third = std::span(gas).last(1);
+    const double base = solve(first);
+    const double all = solve(gas);
+    auto move = gas[0];
+    move.position.y -= 1.2;
+    auto changed = gas;
+    changed[0] = move;
+    const auto delta = [&](std::span<const Atom> now, std::span<const Atom> added, std::span<const Atom> old,
+                           double current, double expected)
+    {
+      auto trial = Interactions::phastDispersionDifference(ff, box, host, now, added, old, current);
+      ASSERT_TRUE(trial);
+      EXPECT_NEAR(Units::EnergyToKelvin * (*trial + current - expected), 0.0, 1e-7);
+    };
+    delta(first, third, {}, base, all);
+    delta(gas, {&move, 1}, first.first(1), all, solve(changed));  // Leave translation uncommitted.
+    delta(gas, {}, third, all, base);
+    delta(gas, {}, first.last(1), all, solve(std::vector<Atom>{gas[0], gas[2]}));
+    auto overlap = gas[0];
+    overlap.position = double3(1.0, 0, 0);
+    EXPECT_FALSE(Interactions::phastDispersionDifference(ff, box, host, gas, {&overlap, 1}, third, all));
+    delta(first, third, {}, base, all);
+  }
+}
+
+TEST(phast, dispersion_strain_includes_screening_and_pair_subtraction)
+{
+  const auto ff = pairField();
+  const SimulationBox box(32, 32, 32);
+  const std::vector<Atom> host{noble(double3(0, 0, 0), 1), noble(double3(4.1, 0.5, 0), 0)};
+  const std::vector<Atom> gas{noble(double3(1.9, -3.0, -1.1), 0), noble(double3(1.3, 3.9, 1.8), 1)};
+  double3x3 strain{};
+  Interactions::phastDispersion(ff, box, host, gas, &strain);
+  const auto deformed = [&](double dx, double dy)
+  {
+    auto a = host, b = gas;
+    for (auto* list : {&a, &b})
+      for (auto& site : *list) site.position.x += dx * site.position.x + dy * site.position.y;
+    return Interactions::phastDispersion(ff, box, a, b) * Units::EnergyToKelvin;
+  };
+  constexpr double h = 2e-5;
+  EXPECT_NEAR(strain.ax * Units::EnergyToKelvin, (deformed(h, 0) - deformed(-h, 0)) / (2 * h), 5e-5);
+  EXPECT_NEAR(strain.ay * Units::EnergyToKelvin, (deformed(0, h) - deformed(0, -h)) / (2 * h), 5e-5);
+}
+
+TEST(phast, dispersion_restart_and_energy_accounting)
+{
+  auto ff = pairField();
+  ff.phastMBD = ff.phastGPU = true;
+  ff.phastMBDDamping = 2.342;
+  RunningEnergy e;
+  e.phastMBD = -3.75;
+  e.polarization = -1.25;
+  e.frameworkMoleculeVDW = -8.0;
+  EnergyStatus status;
+  EXPECT_EQ(status.numberOfComponents, 0u);
+  EXPECT_EQ(status.numberOfFrameworks, 0u);
+  EXPECT_EQ(status.numberOfExternalFields, 0u);
+  status.phastMBD.energy = e.phastMBD;
+  status.polarizationEnergy.energy = e.polarization;
+  const auto path = std::filesystem::temp_directory_path() / "raspa3_phast_mbd_round_trip.bin";
+  {
+    std::ofstream file(path, std::ios::binary);
+    Archive<std::ofstream> output(file);
+    output << ff << e << status;
+  }
+  ForceField restored;
+  RunningEnergy loaded;
+  EnergyStatus averages;
+  {
+    std::ifstream file(path, std::ios::binary);
+    Archive<std::ifstream> input(file);
+    input >> restored >> loaded >> averages;
+  }
+  std::filesystem::remove(path);
+  EXPECT_TRUE(restored.phastMBD && restored.phastGPU);
+  EXPECT_DOUBLE_EQ(restored.phastMBDDamping, ff.phastMBDDamping);
+  EXPECT_DOUBLE_EQ(loaded.potentialEnergy(), -13.0);
+  EXPECT_DOUBLE_EQ(loaded.VanDerWaalsEnergy(), -11.75);
+  EXPECT_DOUBLE_EQ((loaded - e).phastMBD, 0.0);
+  EXPECT_DOUBLE_EQ((averages + status).phastMBD.energy, -7.5);
 }
 }  // namespace

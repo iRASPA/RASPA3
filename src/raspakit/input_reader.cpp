@@ -21,6 +21,8 @@ import equation_of_states;
 import blocking_pockets;
 import simulationbox;
 import forcefield;
+import vdwparameters;
+import interactions_phast;
 import double3;
 import double4;
 import units;
@@ -2840,6 +2842,27 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         auto& ff = *forceFields[systemId];
         ff.useEwaldGuestPolarization = value["UseEwaldGuestPolarization"].get<bool>();
         if (ff.useEwaldGuestPolarization && !value.contains("OmitInterPolarization")) ff.omitInterPolarization = false;
+      }
+      if (value.contains("PHASTMBD") || value.contains("PHASTMBDDamping") || value.contains("PHASTGPU"))
+      {
+        if (!forceFields[systemId]) throw std::runtime_error("[Input reader]: PHAST needs a force field");
+        auto& ff = *forceFields[systemId];
+        for (const auto* key : {"PHASTMBD", "PHASTGPU"})
+          if (value.contains(key) && !value[key].is_boolean())
+            throw std::runtime_error(std::format("[Input reader]: {} requires a boolean", key));
+        ff.phastMBD = value.value("PHASTMBD", false);
+        ff.phastGPU = value.value("PHASTGPU", false);
+        if (value.contains("PHASTMBDDamping"))
+        {
+          if (!ff.phastMBD || !value["PHASTMBDDamping"].is_number())
+            throw std::runtime_error("[Input reader]: PHASTMBDDamping needs PHASTMBD and a positive number in 1/A");
+          ff.phastMBDDamping = value["PHASTMBDDamping"].get<double>();
+          if (!isFiniteValue(ff.phastMBDDamping) || ff.phastMBDDamping <= 0.0)
+            throw std::runtime_error("[Input reader]: PHASTMBDDamping must be finite and positive");
+        }
+        if (ff.phastGPU && !(ff.phastMBD || ff.phastMutualPolarization))
+          throw std::runtime_error("[Input reader]: PHASTGPU requires PHASTMBD or PHASTMutualPolarization");
+        if (ff.phastGPU) Interactions::requirePHASTGPU();
       }
 
       if (value.contains("ChargeMethod") && value["ChargeMethod"].is_string())
@@ -8598,23 +8621,42 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   for (std::size_t i = 0; i < systems.size(); ++i)
   {
     const auto& system = systems[i];
-    if (system.forceField.phastMutualPolarization)
+    if (system.forceField.phastMBD || system.forceField.phastMutualPolarization)
     {
+      const auto& ff = system.forceField;
       if (systems.size() != 1 ||
           (simulationType != SimulationType::MonteCarlo && simulationType != SimulationType::EnergyEvaluation) ||
-          system.usesMBX() || !system.framework || system.framework->hasMobileAtoms() || system.hasExternalField ||
+          system.usesMBX() || (ff.phastMutualPolarization && !system.framework) ||
+          (system.framework && system.framework->hasMobileAtoms()) || system.hasExternalField ||
           system.propertyRadialDistributionFunction || !system.crossLinks.empty() || !system.polymerLinks.empty() ||
           !system.reactions.list.empty())
-        throw std::runtime_error("[Input reader]: PHASTMutualPolarization requires one rigid framework in MonteCarlo "
-                                 "or EnergyEvaluation without MBX, force-based RDF, external fields or reactions");
+        throw std::runtime_error("[Input reader]: PHAST requires one fixed-cell MC or EnergyEvaluation system without "
+                                 "MBX, mobile framework, force RDF, external fields or reactions. Mutual induction needs a host");
+      if (ff.phastMBD)
+      {
+        if (ff.computePolarization || ff.omitInterInteractions ||
+            ff.truncationMethod != ForceField::TruncationMethod::Truncated ||
+            std::ranges::find(ff.tailCorrections, true) != ff.tailCorrections.end() ||
+            std::ranges::find(ff.shiftPotentials, true) != ff.shiftPotentials.end())
+          throw std::runtime_error("[Input reader]: PHASTMBD needs unshifted truncated PHAST pairs, no tails, "
+                                   "interactions enabled and mutual or no induction");
+        std::set<std::size_t> types;
+        for (const auto& atom : system.spanOfFrameworkAtoms()) types.insert(atom.type);
+        for (const auto& c : system.components)
+          for (const auto& atom : c.atoms) types.insert(atom.type);
+        for (auto i : types)
+          for (auto j : types)
+            if (ff(i, j).type != VDWParameters::Type::PHAST || !(ff(i, j).parameters.z > 0.0))
+              throw std::runtime_error("[Input reader]: PHASTMBD requires PHAST pairs with positive C6");
+      }
       for (const auto& atom : system.spanOfFrameworkAtoms())
         if (!(system.forceField.pseudoAtoms[atom.type].polarizability > 0.0))
-          throw std::runtime_error("[Input reader]: PHASTMutualPolarization needs positive framework polarizabilities");
+          throw std::runtime_error("[Input reader]: PHAST needs positive framework polarizabilities");
       for (const Component& c : system.components)
       {
         if (c.atoms.size() != 1 || c.atoms[0].charge != 0.0 ||
             !(system.forceField.pseudoAtoms[c.atoms[0].type].polarizability > 0.0))
-          throw std::runtime_error("[Input reader]: PHASTMutualPolarization requires neutral polarizable atoms");
+          throw std::runtime_error("[Input reader]: PHAST requires neutral polarizable atoms");
         if (simulationType == SimulationType::EnergyEvaluation) continue;
         for (std::size_t j = 0; j < Move::moveNames.size(); ++j)
         {
@@ -8622,7 +8664,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           if (move != Move::Types::Translation && move != Move::Types::Swap &&
               (c.mc_moves_probabilities.getProbability(move) > 0.0 ||
                system.mc_moves_probabilities.getProbability(move) > 0.0))
-            throw std::runtime_error(std::format("[Input reader]: PHASTMutualPolarization does not support '{}'. "
+            throw std::runtime_error(std::format("[Input reader]: PHAST does not support '{}'. "
                                                  "Use TranslationProbability and SwapConventionalProbability",
                                                  Move::moveNames[j]));
         }
@@ -8848,6 +8890,9 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
       "PolarizationTolerance",
       "PolarizationMaximumIterations",
       "PHASTMutualPolarization",
+      "PHASTMBD",
+      "PHASTMBDDamping",
+      "PHASTGPU",
       "ChargeMethod",
       "ModifiedShiftedForceBeta",
       "VolumeMoveProbability",

@@ -40,6 +40,9 @@ std::string EnergyStatus::printEnergyStatus(const std::vector<Component> &compon
   if (mbxEnergy.energy != 0.0)
     std::print(stream, "    MBX:                                     {: .6e} [{}]\n", conv * mbxEnergy.energy,
                Units::displayedUnitOfEnergyString);
+  if (phastMBD.energy != 0.0)
+    std::print(stream, "    PHAST-MBD correction:                    {: .6e} [{}]\n", conv * phastMBD.energy,
+               Units::displayedUnitOfEnergyString);
   std::print(stream, "    polarization:                            {: .6e} [{}/-]\n", conv * polarizationEnergy.energy,
              Units::displayedUnitOfEnergyString);
   std::print(stream, "    cross-links:                             {: .6e} [{}/-]\n", conv * crossLinkEnergy.energy,
@@ -144,6 +147,9 @@ std::string EnergyStatus::repr() const
   if (mbxEnergy.energy != 0.0)
     std::print(stream, "    MBX:                                     {: .6e} [{}]\n", conv * mbxEnergy.energy,
                Units::displayedUnitOfEnergyString);
+  if (phastMBD.energy != 0.0)
+    std::print(stream, "    PHAST-MBD correction:                    {: .6e} [{}]\n", conv * phastMBD.energy,
+               Units::displayedUnitOfEnergyString);
   std::print(stream, "    polarization:                            {: .6e} [{}/-]\n", conv * polarizationEnergy.energy,
              Units::displayedUnitOfEnergyString);
   std::print(stream, "    cross-links:                             {: .6e} [{}/-]\n", conv * crossLinkEnergy.energy,
@@ -164,7 +170,8 @@ std::string EnergyStatus::repr() const
 
 Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const EnergyStatus &e)
 {
-  archive << e.versionNumber;
+  const std::uint64_t version = e.phastMBD.energy != 0.0 ? 3 : 2;
+  archive << version;
 
   archive << e.numberOfExternalFields;
   archive << e.numberOfFrameworks;
@@ -186,6 +193,7 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Energy
   archive << e.rotationalKineticEnergy;
   archive << e.noseHooverEnergy;
   archive << e.mbxEnergy;  // (version 2)
+  if (version >= 3) archive << e.phastMBD;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -226,6 +234,8 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, EnergyStatus
   archive >> e.noseHooverEnergy;
   e.mbxEnergy = EnergyDuDlambda(0.0, 0.0);
   if (versionNumber >= 2) archive >> e.mbxEnergy;
+  e.phastMBD = EnergyDuDlambda(0.0, 0.0);
+  if (versionNumber >= 3) archive >> e.phastMBD;
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

@@ -163,16 +163,21 @@ export struct RunningEnergy
    *
    * Sums up all the potential energy components, including interactions with external fields, framework-molecule
    * interactions, molecule-molecule interactions, Ewald sums, intramolecular energies, tail corrections, and
-   * polarization, MBX and any separately evaluated framework potential.
+   * polarization, PHAST-MBD, MBX and any separately evaluated framework potential.
    *
    * \return The total potential energy.
    */
   inline double potentialEnergy() const
   {
+#if defined(__clang__)
+    // A saved state and its live copy must give the same total after a rejected move.
+    // With fast-math the two inlined sums can otherwise use different reduction trees.
+#pragma clang fp reassociate(off)
+#endif
     return externalFieldVDW + frameworkMoleculeVDW + moleculeMoleculeVDW + externalFieldCharge +
            frameworkMoleculeCharge + moleculeMoleculeCharge + ewald_fourier + ewald_self + ewald_exclusion + bond +
            ureyBradley + bend + inversionBend + outOfPlaneBend + torsion + improperTorsion + bondBond + bondBend +
-           bondTorsion + bendBend + bendTorsion + cmap + intraVDW + intraCoul + crossLink + tail + mbxEnergy +
+           bondTorsion + bendBend + bendTorsion + cmap + intraVDW + intraCoul + crossLink + tail + mbxEnergy + phastMBD +
            polarization + frameworkInternal;
   }
 
@@ -199,7 +204,7 @@ export struct RunningEnergy
    */
   inline double VanDerWaalsEnergy() const
   {
-    return externalFieldVDW + frameworkMoleculeVDW + moleculeMoleculeVDW + intraVDW + tail;
+    return externalFieldVDW + frameworkMoleculeVDW + moleculeMoleculeVDW + intraVDW + tail + phastMBD;
   }
 
   /**
@@ -334,6 +339,7 @@ export struct RunningEnergy
     tail = 0.0;
     polarization = 0.0;
     mbxEnergy = 0.0;
+    phastMBD = 0.0;
     frameworkInternal = 0.0;
     hostGuest.reset();
     dudlambdaVDW.fill(0.0);
@@ -375,6 +381,7 @@ export struct RunningEnergy
     tail += b.tail;
     polarization += b.polarization;
     mbxEnergy += b.mbxEnergy;
+    phastMBD += b.phastMBD;
     frameworkInternal += b.frameworkInternal;
     addHostGuest(b);
     for (std::size_t i = 0; i < maximumNumberOfDUDlambdaGroups; ++i)
@@ -421,6 +428,7 @@ export struct RunningEnergy
     tail -= b.tail;
     polarization -= b.polarization;
     mbxEnergy -= b.mbxEnergy;
+    phastMBD -= b.phastMBD;
     frameworkInternal -= b.frameworkInternal;
     addHostGuest(b, -1.0);
     for (std::size_t i = 0; i < maximumNumberOfDUDlambdaGroups; ++i)
@@ -468,6 +476,7 @@ export struct RunningEnergy
     v.tail = -tail;
     v.polarization = -polarization;
     v.mbxEnergy = -mbxEnergy;
+    v.phastMBD = -phastMBD;
     v.frameworkInternal = -frameworkInternal;
     v.addHostGuest(*this, -1.0);
     for (std::size_t i = 0; i < maximumNumberOfDUDlambdaGroups; ++i)
@@ -514,6 +523,7 @@ export struct RunningEnergy
     tail *= b;
     polarization *= b;
     mbxEnergy *= b;
+    phastMBD *= b;
     frameworkInternal *= b;
     if (hostGuest) for (double& value : *hostGuest) value *= b;
     for (std::size_t i = 0; i < maximumNumberOfDUDlambdaGroups; ++i)
@@ -531,7 +541,7 @@ export struct RunningEnergy
   }
 
 
-  std::uint64_t versionNumber{3};  ///< Version number for serialization.
+  std::uint64_t versionNumber{4};  ///< Version number for serialization.
 
   double externalFieldVDW;         ///< Energy from van der Waals interactions with external field.
   double frameworkMoleculeVDW;     ///< Energy from van der Waals interactions between framework and molecules.
@@ -585,6 +595,7 @@ export struct RunningEnergy
 
   double frameworkInternal{};         ///< Separate host potential in RASPA units, excluding host-guest interactions.
   double mbxEnergy{};                 ///< Retained many-body guest and host electrostatic energy.
+  double phastMBD{};                  ///< CDM dispersion minus the replaced PHAST pair C6 energy.
   double polarization;                ///< Energy contribution from polarization effects.
   std::array<double, maximumNumberOfDUDlambdaGroups>
       dudlambdaVDW;  ///< Per-group derivative of van der Waals energy with respect to lambda.
@@ -640,6 +651,7 @@ export inline RunningEnergy operator+(const RunningEnergy& a, const RunningEnerg
   m.tail = a.tail + b.tail;
   m.polarization = a.polarization + b.polarization;
   m.mbxEnergy = a.mbxEnergy + b.mbxEnergy;
+  m.phastMBD = a.phastMBD + b.phastMBD;
   m.frameworkInternal = a.frameworkInternal + b.frameworkInternal;
   m.hostGuest = a.hostGuest;
   m.addHostGuest(b);
@@ -688,6 +700,7 @@ export inline RunningEnergy operator-(const RunningEnergy& a, const RunningEnerg
   m.tail = a.tail - b.tail;
   m.polarization = a.polarization - b.polarization;
   m.mbxEnergy = a.mbxEnergy - b.mbxEnergy;
+  m.phastMBD = a.phastMBD - b.phastMBD;
   m.frameworkInternal = a.frameworkInternal - b.frameworkInternal;
   m.hostGuest = a.hostGuest;
   m.addHostGuest(b, -1.0);
@@ -735,6 +748,7 @@ export inline RunningEnergy operator*(double a, const RunningEnergy b)
   m.tail = a * b.tail;
   m.polarization = a * b.polarization;
   m.mbxEnergy = a * b.mbxEnergy;
+  m.phastMBD = a * b.phastMBD;
   m.frameworkInternal = a * b.frameworkInternal;
   m.addHostGuest(b, a);
   for (std::size_t i = 0; i < maximumNumberOfDUDlambdaGroups; ++i)
@@ -782,6 +796,7 @@ export inline RunningEnergy operator*(const RunningEnergy a, double b)
   m.tail = b * a.tail;
   m.polarization = b * a.polarization;
   m.mbxEnergy = b * a.mbxEnergy;
+  m.phastMBD = b * a.phastMBD;
   m.frameworkInternal = b * a.frameworkInternal;
   m.addHostGuest(a, b);
   for (std::size_t i = 0; i < maximumNumberOfDUDlambdaGroups; ++i)

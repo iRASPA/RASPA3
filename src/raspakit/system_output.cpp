@@ -1038,6 +1038,13 @@ std::string System::writeProductionStatusReportMC(const std::string& statusLine,
                conv * energyData.first.mbxEnergy.energy, conv * energyData.second.mbxEnergy.energy,
                Units::displayedUnitOfEnergyString);
   }
+  if (forceField.phastMBD)
+  {
+    std::print(stream, "PHAST-MBD correction{}   {: .6e} ({: .6e} +/- {:.6e}) [{}]\n",
+               Units::displayedUnitOfEnergyConversionString, conv * currentEnergyStatus.phastMBD.energy,
+               conv * energyData.first.phastMBD.energy, conv * energyData.second.phastMBD.energy,
+               Units::displayedUnitOfEnergyString);
+  }
 
   std::print(stream, "\n");
 
@@ -1383,6 +1390,7 @@ nlohmann::json System::jsonSystemStatus() const
     system["mbxEnergy [K]"] = runningEnergies.mbxEnergy * Units::EnergyToKelvin;
   }
 
+  if (forceField.phastMBD) system["PHAST-MBD correction [K]"] = runningEnergies.phastMBD * Units::EnergyToKelvin;
   system.merge_patch(simulationBox.jsonStatus());
   return system;
 }

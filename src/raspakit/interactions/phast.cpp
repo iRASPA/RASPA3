@@ -1,5 +1,9 @@
 module;
 
+#ifdef RASPA_PHAST_CUDA
+#include "cuda/phast_cuda.h"
+#endif
+
 module interactions_phast;
 
 import std;
@@ -47,69 +51,7 @@ struct Site
 
 double wolfField(double r) { return (std::erfc(wolf * r) / r + twoAlpha * std::exp(-wolf * wolf * r * r)) / r; }
 
-// A_ij = a I + b r r^T. The tensor uses every minimum-image pair, including
-// framework-framework pairs. Only the permanent charge field is cut off.
-struct Tensor
-{
-  double a, b, da, db;
-
-  explicit Tensor(double r)
-  {
-    const double x = damping * r;
-    const double ex = std::exp(-x);
-    const double f2 = 1.0 - ex * (1.0 + x + 0.5 * x * x);
-    const double f3 = f2 - ex * x * x * x / 6.0;
-    const double inv = 1.0 / r;
-    const double inv3 = inv * inv * inv;
-    a = f2 * inv3;
-    b = -3.0 * f3 * inv3 * inv * inv;
-    da = b * r;
-    db = -5.0 * b * inv - 0.5 * damping * ex * x * x * x * inv3 * inv * inv;
-  }
-};
-
-double distance(double3 dr)
-{
-  const double r = std::sqrt(double3::dot(dr, dr));
-  if (!(r > 0.0)) throw std::runtime_error("PHAST: coincident polarization sites");
-  return r;
-}
-
-// At exactly half an orthorhombic box the signs of the off-diagonal tensor
-// elements would otherwise depend on the rounding of the CIF coordinates.
-// Average over the degenerate images in both the matrix and its strain derivative.
-void forDipoleImages(const SimulationBox& box, double3 dr, const auto& visit)
-{
-  unsigned ties = 0;
-  if (box.type == SimulationBox::Type::Rectangular)
-  {
-    const double lengths[] = {box.cell.ax, box.cell.by, box.cell.cz};
-    for (std::size_t k = 0; k < 3; ++k)
-      if (std::abs(std::abs(dr[k]) - 0.5 * lengths[k]) < 1e-12 * lengths[k]) ties |= 1u << k;
-  }
-  if (!ties) return visit(dr, 1.0);
-  const double weight = 1.0 / static_cast<double>(1u << std::popcount(ties));
-  for (unsigned mask = ties;; mask = (mask - 1) & ties)
-  {
-    double3 image = dr;
-    for (std::size_t k = 0; k < 3; ++k)
-      if (mask & (1u << k)) image[k] = -image[k];
-    visit(image, weight);
-    if (!mask) break;
-  }
-}
-
-void tensorBlock(double* block, std::size_t ld, const SimulationBox& box, double3 dr)
-{
-  const Tensor t(distance(dr));
-  forDipoleImages(box, dr,
-                  [&](double3 image, double weight)
-                  {
-                    for (std::size_t j = 0; j < 3; ++j)
-                      for (std::size_t i = 0; i < 3; ++i)
-                        block[i + j * ld] += weight * ((i == j ? t.a : 0.0) + t.b * image[i] * image[j]);
-                  });
-}
+using namespace PhastDetail;
 
 BlasInt dimension(std::size_t n)
 {
@@ -128,7 +70,7 @@ std::vector<double> diagonalBlock(const SimulationBox& box, const std::vector<Si
     for (std::size_t j = 0; j < i; ++j)
     {
       double3 dr = box.applyPeriodicBoundaryConditions(sites[i].position - sites[j].position);
-      tensorBlock(a.data() + 3 * (i + j * n), n, box, dr);
+      tensorBlock(a.data() + 3 * (i + j * n), n, box, dr, damping);
     }
   }
   return a;
@@ -156,6 +98,7 @@ struct HostResponse
   SimulationBox::Type type{SimulationBox::Type::Rectangular};
   std::vector<Site> sites;
   std::vector<double> lower;
+  bool gpu{false};
   struct Columns
   {
     double3 position;
@@ -163,12 +106,25 @@ struct HostResponse
   };
   std::vector<Columns> columns;
 
-  void prepare(const SimulationBox& box, const std::vector<Site>& host)
+  void prepare(const SimulationBox& box, const std::vector<Site>& host, bool useGPU)
   {
-    if (cell == box.cell && type == box.type && sites == host) return;
+    if (cell == box.cell && type == box.type && sites == host && gpu == useGPU) return;
     auto matrix = diagonalBlock(box, host);
     if (!host.empty() && !factor(dimension(host.size()), matrix))
       throw std::runtime_error("PHAST: framework dipole matrix is not positive definite");
+    if (useGPU)
+    {
+      Interactions::requirePHASTGPU();
+#ifdef RASPA_PHAST_CUDA
+      const BlasInt h = dimension(host.size());
+      if (h > std::numeric_limits<int>::max()) throw std::length_error("PHAST CUDA: matrix too large");
+      std::vector<double> inverse(matrix.size());
+      for (std::size_t i = 0; i < 3 * host.size(); ++i) inverse[i * (3 * host.size() + 1)] = 1.0;
+      solve(matrix, h, inverse.data(), h, "N");
+      phast_cuda_set_host(static_cast<int>(h), inverse.data(), true);
+#endif
+    }
+    gpu = useGPU;
     lower = std::move(matrix);
     cell = box.cell;
     type = box.type;
@@ -191,8 +147,13 @@ struct HostResponse
         auto& entry = next.emplace_back(g.position, std::vector<double>(9 * sites.size()));
         for (std::size_t i = 0; i < sites.size(); ++i)
           tensorBlock(entry.values.data() + 3 * i, 3 * sites.size(), box,
-                      box.applyPeriodicBoundaryConditions(sites[i].position - g.position));
-        solve(lower, h, entry.values.data(), 3, "N");
+                      box.applyPeriodicBoundaryConditions(sites[i].position - g.position), damping);
+#ifdef RASPA_PHAST_CUDA
+        if (gpu)
+          phast_cuda_project(static_cast<int>(h), entry.values.data(), entry.values.data(), true);
+        else
+#endif
+          solve(lower, h, entry.values.data(), 3, "N");
       }
       const auto& v = next.back().values;
       w.insert(w.end(), v.begin(), v.end());
@@ -214,7 +175,7 @@ void addStrain(double3x3& strain, const SimulationBox& box, const std::vector<Si
       const double3 v(mu[3 * j], mu[3 * j + 1], mu[3 * j + 2]);
       const double3 delta = box.applyPeriodicBoundaryConditions(sites[i].position - sites[j].position);
       const double r = distance(delta);
-      const Tensor t(r);
+      const Tensor t(r, damping);
       forDipoleImages(
           box, delta,
           [&](double3 dr, double weight)
@@ -258,7 +219,7 @@ std::optional<double> induction(const ForceField& ff, const SimulationBox& box, 
   }
 
   static thread_local HostResponse cache;
-  cache.prepare(box, host);
+  cache.prepare(box, host, ff.phastGPU);
   const BlasInt h = dimension(host.size());
   const BlasInt n = dimension(guests.size());
   const double rc = ff.cutOffCoulomb;
@@ -304,6 +265,15 @@ std::optional<double> induction(const ForceField& ff, const SimulationBox& box, 
 }
 }  // namespace
 
+void Interactions::requirePHASTGPU()
+{
+#ifdef RASPA_PHAST_CUDA
+  phast_cuda_initialize();
+#else
+  throw std::runtime_error("PHASTGPU requires a build configured with -DBUILD_PHAST_CUDA=ON");
+#endif
+}
+
 double Interactions::phastInduction(const ForceField& ff, const SimulationBox& box, std::span<const Atom> host,
                                     std::span<const Atom> guests, double3x3* strain)
 {
@@ -317,13 +287,7 @@ std::optional<double> Interactions::phastInductionDifference(const ForceField& f
                                                              std::span<const Atom> added, std::span<const Atom> old,
                                                              double currentEnergy)
 {
-  std::vector<Atom> trial;
-  trial.reserve(guests.size() + added.size());
-  for (const Atom& a : guests)
-    if (old.empty() || &a != old.data()) trial.push_back(a);
-  if (old.size() > 1 || trial.size() + old.size() != guests.size())
-    throw std::invalid_argument("PHAST: expected a single original guest or an empty span");
-  trial.insert(trial.end(), added.begin(), added.end());
+  const auto trial = PhastDetail::trialGuests(guests, added, old);
   const auto energy = induction(ff, box, host, trial, nullptr);
   if (!energy) return std::nullopt;
   return *energy - currentEnergy;

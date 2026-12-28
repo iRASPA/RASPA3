@@ -125,6 +125,14 @@ std::optional<RunningEnergy> MC_Moves::translationMove(RandomNumber &random, Sys
   if (!guest) return std::nullopt;
 
   RunningEnergy polarizationDifference;
+  if (system.forceField.phastMBD)
+  {
+    auto delta = Interactions::phastDispersionDifference(
+        system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), system.spanOfMoleculeAtoms(),
+        trialMolecule.second, molecule_atoms, system.runningEnergies.phastMBD);
+    if (!delta) return std::nullopt;
+    polarizationDifference.phastMBD = *delta;
+  }
   if (system.forceField.phastMutualPolarization)
   {
     auto delta = Interactions::phastInductionDifference(

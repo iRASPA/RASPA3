@@ -2019,6 +2019,9 @@ RunningEnergy System::computeClassicalEnergies(bool* overlap)
     if (forceField.phastMutualPolarization)
       total.polarization = Interactions::phastInduction(forceField, simulationBox, frameworkAtomPositions,
                                                        moleculeAtomPositions);
+    if (forceField.phastMBD)
+      total.phastMBD = Interactions::phastDispersion(forceField, simulationBox, frameworkAtomPositions,
+                                                     moleculeAtomPositions);
     return total;
   }
 }
@@ -2555,6 +2558,12 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressureImpl(bool sym
     const double energy = Interactions::phastInduction(forceField, simulationBox, spanOfFrameworkAtoms(),
                                                         spanOfMoleculeAtoms(), &pressureInfo.second);
     pressureInfo.first.polarizationEnergy = EnergyDuDlambda(energy, 0.0);
+  }
+  if (forceField.phastMBD)
+  {
+    const double energy = Interactions::phastDispersion(forceField, simulationBox, spanOfFrameworkAtoms(),
+                                                         spanOfMoleculeAtoms(), &pressureInfo.second);
+    pressureInfo.first.phastMBD = EnergyDuDlambda(energy, 0.0);
   }
   if (usesMBX()) addMBXMolecularPressure(pressureInfo, pressureDynamics, separateMBXVirial);
   pressureInfo.first.sumTotal();

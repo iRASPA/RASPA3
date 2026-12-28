@@ -16,7 +16,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="new run directory")
     parser.add_argument("--exe", default=os.environ.get("RASPA3_EXECUTABLE", "raspa3"))
-    parser.add_argument("--model", choices=("phast", "legacy-lj"), default="phast")
+    parser.add_argument("--model", choices=("phast", "phast-mbd", "legacy-lj"), default="phast")
+    parser.add_argument("--gpu", action="store_true", help="require CUDA PHAST linear algebra")
+    parser.add_argument("--mbd-damping", type=float, help="exponential dispersion damping [1/Angstrom]")
     parser.add_argument("--polarization", choices=("mutual", "direct", "off"))
     parser.add_argument("--xe", type=float, default=0.2, help="Xe mole fraction, including 0 and 1")
     parser.add_argument("--temperature", type=float, default=298.15, help="K")
@@ -33,7 +35,14 @@ def main():
     if args.initialization < 0 or args.production < 1 or not 0 <= args.seed < 2**64:
         parser.error("invalid initialization, production or seed")
     legacy = args.model == "legacy-lj"
+    mbd = args.model == "phast-mbd"
     pol = args.polarization or ("direct" if legacy else "mutual")
+    if mbd and pol == "direct":
+        parser.error("PHAST-MBD supports mutual or off")
+    if args.gpu and not (mbd or pol == "mutual"):
+        parser.error("--gpu needs PHAST-MBD or mutual induction")
+    if args.mbd_damping is not None and not (mbd and math.isfinite(args.mbd_damping) and args.mbd_damping > 0):
+        parser.error("--mbd-damping needs --model phast-mbd and a finite positive value")
     if legacy and pol == "mutual":
         parser.error("the legacy LJ host has no polarizabilities, use direct or off")
     exe = shutil.which(args.exe)
@@ -56,6 +65,11 @@ def main():
     system["ExternalTemperature"] = args.temperature
     system["ExternalPressure"] = args.pressure
     system["PHASTMutualPolarization"] = pol == "mutual"
+    if mbd:
+        system["PHASTMBD"] = True
+        system["PHASTMBDDamping"] = args.mbd_damping or 3.042
+    if args.gpu:
+        system["PHASTGPU"] = True
     system["ComputePolarization"] = pol == "direct"
     fractions = {"Xe": args.xe, "Kr": 1 - args.xe}
     cfg["Components"] = [c for c in cfg["Components"] if fractions[c["Name"]] > 0]
@@ -77,6 +91,12 @@ def main():
     settings = data["initialization"]["forceField"]
     if settings.get("PHASTMutualPolarization", False) != (pol == "mutual"):
         raise RuntimeError("the executable did not confirm the requested induction model")
+    if settings.get("PHASTMBD", False) != mbd or settings.get("PHASTGPU", False) != args.gpu:
+        raise RuntimeError("the executable did not confirm the requested dispersion model or backend")
+    if mbd:
+        if settings.get("PHASTMBDDamping") != system["PHASTMBDDamping"]:
+            raise RuntimeError("the executable did not confirm the requested MBD damping")
+        print("Final PHAST-MBD correction [K]", data["output"]["recomputedEnergies"]["PHAST-MBD correction [K]"])
     rows = data["properties"]["averageLoadings"]
     loadings = {c["Name"]: rows[c["Name"]]["mean"]["[mol/kg-framework]"] for c in cfg["Components"]}
     print(f"Absolute loading [mol/kg] {loadings}")

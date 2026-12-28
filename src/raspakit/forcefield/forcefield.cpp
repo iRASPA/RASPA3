@@ -1584,6 +1584,10 @@ std::string ForceField::printForceFieldStatus() const
   if (std::ranges::any_of(data, [](const VDWParameters& p) { return p.type == VDWParameters::Type::PHAST; }))
     std::print(stream, "PHAST pairs use Smith repulsion and geometric C6, C8, C10 mixing. "
                        "Stored coefficients are A [K], beta [1/A], C6, C8, C10 [K A^n].\n");
+  if (phastMBD)
+    std::print(stream, "PHAST-MBD: CDM replaces damped pair C6, damping {} / A, minimum images\n", phastMBDDamping);
+  if (phastMBD || phastMutualPolarization)
+    std::print(stream, "PHAST linear algebra: {}\n", phastGPU ? "CUDA" : "CPU");
   if (phastMutualPolarization)
     std::print(stream, "PHAST mutual induction: exponential Thole (2.1304 / A), Wolf field (0.13 / A)\n");
   std::print(stream, "Truncation method: {}\n", truncationMethodName(truncationMethod));
@@ -1799,6 +1803,12 @@ nlohmann::json ForceField::jsonForceFieldStatus() const
   }
   if (phastMutualPolarization)
     status["PHASTMutualPolarization"] = true;
+  if (phastMBD || phastMutualPolarization) status["PHASTGPU"] = phastGPU;
+  if (phastMBD)
+  {
+    status["PHASTMBD"] = true;
+    status["PHASTMBDDamping"] = phastMBDDamping;
+  }
   if (automaticEwald)
   {
     status["Ewald"]["precision"] = EwaldPrecision;
@@ -2071,7 +2081,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const ForceF
   // upstream numbering (upstream version 2 has the guest-field flag but no rows). Layout 2 adds the PHAST settings,
   // so that an older reader refuses an unknown pair type instead of reading it as no interaction.
   const bool phastLayout =
-      f.phastMutualPolarization ||
+      f.phastMutualPolarization || f.phastMBD || f.phastGPU ||
       std::ranges::any_of(f.data, [](const VDWParameters& p) { return p.type == VDWParameters::Type::PHAST; }) ||
       std::ranges::any_of(f.data14, [](const VDWParameters& p) { return p.type == VDWParameters::Type::PHAST; });
   const bool forkLayout = phastLayout || !f.orientationRows.empty() || f.useEwaldGuestPolarization;
@@ -2133,7 +2143,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const ForceF
       archive << row.switchOn;
     }
   }
-  if (phastLayout) archive << f.phastMutualPolarization;
+  if (phastLayout) archive << f.phastMutualPolarization << f.phastMBD << f.phastMBDDamping << f.phastGPU;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -2297,8 +2307,9 @@ Archive<std::ifstream>& ForceField::readArchive(Archive<std::ifstream>& archive,
         throw std::runtime_error("Invalid angular Morse shift in restart");
     }
   }
-  f.phastMutualPolarization = false;
-  if (phastFields) archive >> f.phastMutualPolarization;
+  f.phastMutualPolarization = f.phastMBD = f.phastGPU = false;
+  f.phastMBDDamping = 3.042;
+  if (phastFields) archive >> f.phastMutualPolarization >> f.phastMBD >> f.phastMBDDamping >> f.phastGPU;
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;
@@ -2351,7 +2362,8 @@ bool ForceField::operator==(const ForceField& other) const
       // what else changes the energy: the polarization terms, the omitted interactions and the external field
       computePolarization != other.computePolarization || omitInterPolarization != other.omitInterPolarization ||
       useEwaldGuestPolarization != other.useEwaldGuestPolarization ||
-      phastMutualPolarization != other.phastMutualPolarization ||
+      phastMutualPolarization != other.phastMutualPolarization || phastMBD != other.phastMBD ||
+      phastMBDDamping != other.phastMBDDamping || phastGPU != other.phastGPU ||
       omitInterInteractions != other.omitInterInteractions ||
       potentialEnergySurfaceType != other.potentialEnergySurfaceType ||
       potentialEnergySurfaceOrigin != other.potentialEnergySurfaceOrigin ||
