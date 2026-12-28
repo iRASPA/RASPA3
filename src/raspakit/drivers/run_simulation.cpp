@@ -7,6 +7,7 @@ import json;
 import minimization_cell_layout;
 import system;
 import forcefield;
+import interactions_phast;
 import mbx_restart;
 import energy_evaluation;
 
@@ -81,6 +82,19 @@ void runSimulation(InputReader& inputReader)
         }
       }
       system.cbmcDevice = inputReader.cbmcDevice;
+      if (idx < inputReader.phastGPUOverrides.size() && inputReader.phastGPUOverrides[idx].has_value())
+      {
+        system.forceField.phastGPU = *inputReader.phastGPUOverrides[idx];
+        if (system.forceField.phastGPU && !(system.forceField.phastMBD || system.forceField.phastMutualPolarization))
+          throw std::runtime_error("[Input reader]: PHASTGPU requires PHASTMBD or PHASTMutualPolarization");
+      }
+      if (system.forceField.phastMBD || system.forceField.phastMutualPolarization)
+      {
+        if (systems.size() != 1uz || inputReader.simulationType != InputReader::SimulationType::MonteCarlo)
+          throw std::runtime_error("[Input reader]: PHAST binary restart requires a single-system MonteCarlo run");
+        system.validatePHASTConfiguration(true, "[Input reader]");
+        system.checkMinimumImageCutOffs();
+      }
     }
   };
   auto applyInputDevices = [&](std::vector<System>& systems)

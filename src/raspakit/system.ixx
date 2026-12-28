@@ -779,6 +779,8 @@ export struct System
   /// only with charges (their defaults are no demand on a bulk fluid or on an uncharged system). The cell of a
   /// barostat is held to it like the cell the run starts with.
   double minimumImageCutOff() const;
+  /// Validates force-field, host, guest, and move invariants for PHAST mutual induction and PHAST-MBD.
+  void validatePHASTConfiguration(bool requireMonteCarloMoves, std::string_view prefix = "[System]") const;
 
   /// Whether molecular dynamics conserves a total momentum that can be removed from the velocities (with its three
   /// degrees of freedom): more than one mobile entity, no lab-fixed framework atoms and no external field.

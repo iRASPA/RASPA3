@@ -60,20 +60,20 @@ BlasInt dimension(std::size_t n)
   return static_cast<BlasInt>(3 * n);
 }
 
-std::vector<double> diagonalBlock(const SimulationBox& box, const std::vector<Site>& sites)
+bool diagonalBlock(const SimulationBox& box, const std::vector<Site>& sites, bool trial, std::vector<double>& a)
 {
   const auto n = static_cast<std::size_t>(dimension(sites.size()));
-  std::vector<double> a(n * n);
+  a.assign(n * n, 0.0);
   for (std::size_t i = 0; i < sites.size(); ++i)
   {
     for (std::size_t k = 3 * i; k < 3 * i + 3; ++k) a[k * (n + 1)] = 1.0 / sites[i].alpha;
     for (std::size_t j = 0; j < i; ++j)
     {
-      double3 dr = box.applyPeriodicBoundaryConditions(sites[i].position - sites[j].position);
-      tensorBlock(a.data() + 3 * (i + j * n), n, box, dr, damping);
+      if (!tensorBlock(a.data() + 3 * (i + j * n), n, box, sites[i].position - sites[j].position, damping, trial))
+        return false;
     }
   }
-  return a;
+  return std::ranges::all_of(a, isFiniteValue);
 }
 
 bool factor(BlasInt n, std::vector<double>& a)
@@ -109,7 +109,9 @@ struct HostResponse
   void prepare(const SimulationBox& box, const std::vector<Site>& host, bool useGPU)
   {
     if (cell == box.cell && type == box.type && sites == host && gpu == useGPU) return;
-    auto matrix = diagonalBlock(box, host);
+    std::vector<double> matrix;
+    if (!diagonalBlock(box, host, false, matrix))
+      throw std::runtime_error("PHAST: framework dipole matrix is nonfinite");
     if (!host.empty() && !factor(dimension(host.size()), matrix))
       throw std::runtime_error("PHAST: framework dipole matrix is not positive definite");
     if (useGPU)
@@ -132,7 +134,7 @@ struct HostResponse
     columns.clear();
   }
 
-  void project(const SimulationBox& box, const std::vector<Site>& guests, std::vector<double>& w)
+  bool project(const SimulationBox& box, const std::vector<Site>& guests, bool trial, std::vector<double>& w)
   {
     const BlasInt h = dimension(sites.size());
     std::vector<Columns> next;
@@ -146,19 +148,23 @@ struct HostResponse
       {
         auto& entry = next.emplace_back(g.position, std::vector<double>(9 * sites.size()));
         for (std::size_t i = 0; i < sites.size(); ++i)
-          tensorBlock(entry.values.data() + 3 * i, 3 * sites.size(), box,
-                      box.applyPeriodicBoundaryConditions(sites[i].position - g.position), damping);
+          if (!tensorBlock(entry.values.data() + 3 * i, 3 * sites.size(), box, sites[i].position - g.position,
+                           damping, trial))
+            return false;
+        if (!std::ranges::all_of(entry.values, isFiniteValue)) return false;
 #ifdef RASPA_PHAST_CUDA
         if (gpu)
           phast_cuda_project(static_cast<int>(h), entry.values.data(), entry.values.data(), true);
         else
 #endif
           solve(lower, h, entry.values.data(), 3, "N");
+        if (!std::ranges::all_of(entry.values, isFiniteValue)) return false;
       }
       const auto& v = next.back().values;
       w.insert(w.end(), v.begin(), v.end());
     }
     columns = std::move(next);
+    return true;
   }
 };
 
@@ -173,16 +179,15 @@ void addStrain(double3x3& strain, const SimulationBox& box, const std::vector<Si
     for (std::size_t j = 0; j < i; ++j)
     {
       const double3 v(mu[3 * j], mu[3 * j + 1], mu[3 * j + 2]);
-      const double3 delta = box.applyPeriodicBoundaryConditions(sites[i].position - sites[j].position);
-      const double r = distance(delta);
-      const Tensor t(r, damping);
+      std::optional<Tensor> t;
       forDipoleImages(
-          box, delta,
-          [&](double3 dr, double weight)
+          box, sites[i].position - sites[j].position, false,
+          [&](double3 dr, double r, double weight)
           {
+            if (!t) t.emplace(r, damping);
             const double ur = double3::dot(u, dr);
             const double vr = double3::dot(v, dr);
-            double3 grad = ((t.da * double3::dot(u, v) + t.db * ur * vr) / r) * dr + t.b * (vr * u + ur * v);
+            double3 grad = ((t->da * double3::dot(u, v) + t->db * ur * vr) / r) * dr + t->b * (vr * u + ur * v);
             if (i >= nh && j < nh && r < rc)
             {
               const double rad = wolfField(r);
@@ -197,7 +202,7 @@ void addStrain(double3x3& strain, const SimulationBox& box, const std::vector<Si
 }
 
 std::optional<double> induction(const ForceField& ff, const SimulationBox& box, std::span<const Atom> framework,
-                                std::span<const Atom> molecules, double3x3* strain)
+                                std::span<const Atom> molecules, bool trial, double3x3* strain)
 {
   if (molecules.empty() || framework.empty()) return 0.0;
   std::vector<Site> host, guests;
@@ -230,27 +235,41 @@ std::optional<double> induction(const ForceField& ff, const SimulationBox& box, 
     double3 e{};
     for (const auto& site : host)
     {
-      double3 dr = box.applyPeriodicBoundaryConditions(guests[i].position - site.position);
-      const double r = distance(dr);
+      double3 dr{};
+      double r{};
+      if (!shortestSeparation(box, guests[i].position - site.position, trial, dr, r)) return std::nullopt;
       if (r < rc) e += (site.charge * (wolfField(r) - offset) / r) * dr;
     }
     for (std::size_t k = 0; k < 3; ++k) field[3 * i + k] = e[k];
+  }
+  if (!std::ranges::all_of(field, isFiniteValue))
+  {
+    if (trial) return std::nullopt;
+    throw std::runtime_error("PHAST: nonfinite permanent electric field");
   }
 
   // No permanent field on the host from its own charges or from neutral guests.
   // Solve (A_GG - W^T W) mu_G = E_G and recover mu_H only when needed.
   std::vector<double> w;
   w.reserve(9 * host.size() * guests.size());
-  cache.project(box, guests, w);
-  auto schur = diagonalBlock(box, guests);
+  std::vector<double> schur;
+  if (!cache.project(box, guests, trial, w) || !diagonalBlock(box, guests, trial, schur))
+  {
+    if (trial) return std::nullopt;
+    throw std::runtime_error("PHAST: nonfinite dipole matrix");
+  }
   dsyrk_("L", "T", &n, &h, &minusOne, w.data(), &h, &one, schur.data(), &n);
-  if (!factor(n, schur)) return std::nullopt;
+  if (!std::ranges::all_of(schur, isFiniteValue) || !factor(n, schur)) return std::nullopt;
   auto mu = field;
   solve(schur, n, mu.data(), 1, "N");
   solve(schur, n, mu.data(), 1, "T");
   const double energy =
       -0.5 * Units::CoulombicConversionFactor * std::inner_product(mu.begin(), mu.end(), field.begin(), 0.0);
-  if (!isFiniteValue(energy)) throw std::runtime_error("PHAST: nonfinite induction energy");
+  if (!isFiniteValue(energy))
+  {
+    if (trial) return std::nullopt;
+    throw std::runtime_error("PHAST: nonfinite induction energy");
+  }
   if (strain)
   {
     std::vector<double> allMu(3 * host.size());
@@ -277,7 +296,7 @@ void Interactions::requirePHASTGPU()
 double Interactions::phastInduction(const ForceField& ff, const SimulationBox& box, std::span<const Atom> host,
                                     std::span<const Atom> guests, double3x3* strain)
 {
-  const auto energy = induction(ff, box, host, guests, strain);
+  const auto energy = induction(ff, box, host, guests, false, strain);
   if (!energy) throw std::runtime_error("PHAST: dipole matrix is not positive definite");
   return *energy;
 }
@@ -288,7 +307,7 @@ std::optional<double> Interactions::phastInductionDifference(const ForceField& f
                                                              double currentEnergy)
 {
   const auto trial = PhastDetail::trialGuests(guests, added, old);
-  const auto energy = induction(ff, box, host, trial, nullptr);
+  const auto energy = induction(ff, box, host, trial, true, nullptr);
   if (!energy) return std::nullopt;
   return *energy - currentEnergy;
 }

@@ -291,6 +291,8 @@ export struct InputReader
   MinimizationOptions minimizationOptions{};
   SpatialDecompositionSettings spatialDecompositionSettings{};  ///< Settings of the spatial-decomposition MD engine.
   PairDevice cbmcDevice{PairDevice::CPU};  ///< Device of the multiple-try CBMC grower ('CBMCDevice').
+  /// Per-system explicit 'PHASTGPU' override from simulation.json, applied across binary restarts.
+  std::vector<std::optional<bool>> phastGPUOverrides{};
   DcTSTSettings dctstSettings{};  ///< Settings of the dcTST transmission driver ('dcTST' object of the system block).
   DcTSTFreeEnergySettings dctstFreeEnergySettings{};  ///< Settings of the dcTST free-energy driver (same object).
   PolymerizationSettings polymerizationSettings{};  ///< Settings of the 'Polymerization' driver ('Polymerization' object).

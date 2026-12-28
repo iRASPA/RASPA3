@@ -15,6 +15,7 @@ import double4;
 import atom;
 import atom_dynamics;
 import interactions_ewald;
+import interactions_phast;
 import component;
 import blocking_pockets;
 import molecule;
@@ -909,9 +910,22 @@ void System::createInitialMolecules(const std::vector<std::vector<double3>>& ini
         .forPlacement();
   };
 
-  // A grown molecule is valid when it exists and does not overlap with its environment.
+  // A grown molecule is valid when it exists, does not overlap with its environment, and (under PHAST
+  // mutual induction or PHAST-MBD) keeps the collective dipole/oscillator matrix positive definite.
   auto isValid = [&](const std::optional<CBMC::GrowResult>& growData)
-  { return growData.has_value() && growData->energies.potentialEnergy() <= forceField.energyOverlapCriteria; };
+  {
+    if (!growData.has_value() || growData->energies.potentialEnergy() > forceField.energyOverlapCriteria) return false;
+    if (!growData->atoms.empty() && growData->atoms.front().isFractional != 0) return true;
+    if (forceField.phastMutualPolarization &&
+        !Interactions::phastInductionDifference(forceField, simulationBox, spanOfFrameworkAtoms(),
+                                                spanOfMoleculeAtoms(), growData->atoms, {}, 0.0))
+      return false;
+    if (forceField.phastMBD &&
+        !Interactions::phastDispersionDifference(forceField, simulationBox, spanOfFrameworkAtoms(),
+                                                 spanOfMoleculeAtoms(), growData->atoms, {}, 0.0))
+      return false;
+    return true;
+  };
 
   // The configuration a component is created with. A growth alone samples a conformation with
   // probability prod_i exp(-beta u_i) / w_i, not the Boltzmann distribution: the missing factor is its

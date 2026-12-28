@@ -32,47 +32,160 @@ struct Tensor
   }
 };
 
+inline constexpr double minSiteSeparationSquared = 1.0e-60;
+
 inline double distance(double3 dr)
 {
-  const double r = std::sqrt(double3::dot(dr, dr));
-  if (!(r > 0.0)) throw std::runtime_error("PHAST: coincident polarization sites");
-  return r;
+  const double rr = double3::dot(dr, dr);
+  if (!(rr > minSiteSeparationSquared) || !std::isfinite(rr))
+    throw std::runtime_error("PHAST: coincident polarization sites");
+  return std::sqrt(rr);
 }
 
-// At exactly half an orthorhombic box the signs of the off-diagonal tensor
-// elements would otherwise depend on the rounding of the CIF coordinates.
-// Average over the degenerate images in both the matrix and its strain derivative.
-void forDipoleImages(const SimulationBox& box, double3 dr, const auto& visit)
+// Resolve all Wigner-Seitz minimum-image separations (and average exact boundary ties)
+// in both orthorhombic and triclinic/rotated cells. In trial mode coincident sites
+// return false so Monte Carlo moves reject the overlap instead of aborting the run.
+bool forDipoleImages(const SimulationBox& box, double3 rawDelta, bool trial, const auto& visit)
 {
-  unsigned ties = 0;
-  if (box.type == SimulationBox::Type::Rectangular)
+  const auto fail = [&]() -> bool
   {
+    if (trial) return false;
+    throw std::runtime_error("PHAST: coincident polarization sites");
+  };
+
+  if (box.type == SimulationBox::Type::Rectangular && !box.rotated())
+  {
+    const double3 dr = box.applyPeriodicBoundaryConditions(rawDelta);
+    const double rr = double3::dot(dr, dr);
+    if (!(rr > minSiteSeparationSquared) || !std::isfinite(rr)) return fail();
+    const double r = std::sqrt(rr);
+    unsigned ties = 0;
     const double lengths[] = {box.cell.ax, box.cell.by, box.cell.cz};
     for (std::size_t k = 0; k < 3; ++k)
       if (std::abs(std::abs(dr[k]) - 0.5 * lengths[k]) < 1e-12 * lengths[k]) ties |= 1u << k;
+    if (!ties)
+    {
+      visit(dr, r, 1.0);
+      return true;
+    }
+    const double weight = 1.0 / static_cast<double>(1u << std::popcount(ties));
+    for (unsigned mask = ties;; mask = (mask - 1) & ties)
+    {
+      double3 image = dr;
+      for (std::size_t k = 0; k < 3; ++k)
+        if (mask & (1u << k)) image[k] = -image[k];
+      visit(image, r, weight);
+      if (!mask) break;
+    }
+    return true;
   }
-  if (!ties) return visit(dr, 1.0);
-  const double weight = 1.0 / static_cast<double>(1u << std::popcount(ties));
-  for (unsigned mask = ties;; mask = (mask - 1) & ties)
+
+  const double3 wrapped = box.applyPeriodicBoundaryConditions(rawDelta);
+  const double rrWrapped = double3::dot(wrapped, wrapped);
+  if (!std::isfinite(rrWrapped)) return fail();
+  const double rangeSq = box.minimumImageRangeSquared();
+  if (rrWrapped < (1.0 - 1.0e-10) * rangeSq)
   {
-    double3 image = dr;
-    for (std::size_t k = 0; k < 3; ++k)
-      if (mask & (1u << k)) image[k] = -image[k];
-    visit(image, weight);
-    if (!mask) break;
+    if (!(rrWrapped > minSiteSeparationSquared)) return fail();
+    visit(wrapped, std::sqrt(rrWrapped), 1.0);
+    return true;
   }
+
+  const double3 widths = box.perpendicularWidths();
+  const double length = std::sqrt(rrWrapped);
+  const auto shells = [length](double width)
+  {
+    const double count = (width > 0.0) ? std::ceil(length / width + 0.5) : 1.0;
+    return std::isfinite(count) ? static_cast<int>(std::clamp(count, 1.0, 1.0e3)) : 1;
+  };
+  const int nx = shells(widths.x), ny = shells(widths.y), nz = shells(widths.z);
+  double minRR = rrWrapped;
+  for (int ix = -nx; ix <= nx; ++ix)
+    for (int iy = -ny; iy <= ny; ++iy)
+      for (int iz = -nz; iz <= nz; ++iz)
+      {
+        if (ix == 0 && iy == 0 && iz == 0) continue;
+        const double3 image =
+            wrapped + box.cell * double3(static_cast<double>(ix), static_cast<double>(iy), static_cast<double>(iz));
+        minRR = std::min(minRR, double3::dot(image, image));
+      }
+  if (!(minRR > minSiteSeparationSquared) || !std::isfinite(minRR)) return fail();
+  const double minR = std::sqrt(minRR);
+  const double tol = 1.0e-12 * minR;
+
+  std::array<double3, 32> stackTies{};
+  std::vector<double3> extraTies;
+  std::size_t count = 0;
+  for (int ix = -nx; ix <= nx; ++ix)
+    for (int iy = -ny; iy <= ny; ++iy)
+      for (int iz = -nz; iz <= nz; ++iz)
+      {
+        const double3 image =
+            (ix == 0 && iy == 0 && iz == 0)
+                ? wrapped
+                : wrapped +
+                      box.cell * double3(static_cast<double>(ix), static_cast<double>(iy), static_cast<double>(iz));
+        if (std::abs(std::sqrt(double3::dot(image, image)) - minR) <= tol)
+        {
+          if (count < stackTies.size())
+            stackTies[count] = image;
+          else
+            extraTies.push_back(image);
+          ++count;
+        }
+      }
+  if (count == 0)
+  {
+    visit(wrapped, minR, 1.0);
+    return true;
+  }
+  const double weight = 1.0 / static_cast<double>(count);
+  const std::size_t stackCount = std::min(count, stackTies.size());
+  for (std::size_t k = 0; k < stackCount; ++k) visit(stackTies[k], minR, weight);
+  for (const double3& image : extraTies) visit(image, minR, weight);
+  return true;
 }
 
-inline void tensorBlock(double* block, std::size_t ld, const SimulationBox& box, double3 dr, double damping)
+inline bool shortestSeparation(const SimulationBox& box, double3 rawDelta, bool trial, double3& outDr, double& outR)
 {
-  const Tensor t(distance(dr), damping);
-  forDipoleImages(box, dr,
-                  [&](double3 image, double weight)
-                  {
-                    for (std::size_t j = 0; j < 3; ++j)
-                      for (std::size_t i = 0; i < 3; ++i)
-                        block[i + j * ld] += weight * ((i == j ? t.a : 0.0) + t.b * image[i] * image[j]);
-                  });
+  if (box.type == SimulationBox::Type::Rectangular && !box.rotated())
+  {
+    outDr = box.applyPeriodicBoundaryConditions(rawDelta);
+    const double rr = double3::dot(outDr, outDr);
+    if (!(rr > minSiteSeparationSquared) || !std::isfinite(rr))
+    {
+      if (trial) return false;
+      throw std::runtime_error("PHAST: coincident polarization sites");
+    }
+    outR = std::sqrt(rr);
+    return true;
+  }
+  bool captured = false;
+  const bool ok = forDipoleImages(box, rawDelta, trial,
+                                  [&](double3 image, double r, double)
+                                  {
+                                    if (!captured)
+                                    {
+                                      outDr = image;
+                                      outR = r;
+                                      captured = true;
+                                    }
+                                  });
+  return ok && captured;
+}
+
+inline bool tensorBlock(double* block, std::size_t ld, const SimulationBox& box, double3 rawDelta, double damping,
+                        bool trial = false)
+{
+  std::optional<Tensor> t;
+  return forDipoleImages(box, rawDelta, trial,
+                         [&](double3 image, double r, double weight)
+                         {
+                           if (!t) t.emplace(r, damping);
+                           for (std::size_t j = 0; j < 3; ++j)
+                             for (std::size_t i = 0; i < 3; ++i)
+                               block[i + j * ld] += weight * ((i == j ? t->a : 0.0) + t->b * image[i] * image[j]);
+                         });
 }
 
 inline std::vector<Atom> trialGuests(std::span<const Atom> guests, std::span<const Atom> added, std::span<const Atom> old)

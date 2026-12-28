@@ -280,6 +280,13 @@ void MonteCarlo::setup()
 
     // Bond-dipole trials use the current fixed and mobile framework sources.
     InputReader::validateElectrostatics(system, InputReader::SimulationType::MonteCarlo);
+    if (system.forceField.phastMBD || system.forceField.phastMutualPolarization)
+    {
+      if (systems.size() != 1uz)
+        throw std::runtime_error("[Monte Carlo]: PHAST requires one fixed-cell system");
+      system.validatePHASTConfiguration(true, "[Monte Carlo]");
+      system.checkMinimumImageCutOffs();
+    }
 
     // The serial Gibbs swap shares one active fractional molecule between its boxes: on in the first box, off in
     // the others. Every other system (independent boxes with their own CFCMC moves, the conventional Gibbs swap

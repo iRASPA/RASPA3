@@ -2363,7 +2363,7 @@ bool ForceField::operator==(const ForceField& other) const
       computePolarization != other.computePolarization || omitInterPolarization != other.omitInterPolarization ||
       useEwaldGuestPolarization != other.useEwaldGuestPolarization ||
       phastMutualPolarization != other.phastMutualPolarization || phastMBD != other.phastMBD ||
-      phastMBDDamping != other.phastMBDDamping || phastGPU != other.phastGPU ||
+      phastMBDDamping != other.phastMBDDamping ||
       omitInterInteractions != other.omitInterInteractions ||
       potentialEnergySurfaceType != other.potentialEnergySurfaceType ||
       potentialEnergySurfaceOrigin != other.potentialEnergySurfaceOrigin ||

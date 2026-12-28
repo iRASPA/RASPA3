@@ -24,6 +24,7 @@ import component;
 import interactions_bond_dipole;
 import cbmc_statistics;
 import simulationbox;
+import vdwparameters;
 import forcefield;
 import interactions_polarization_energy;
 import interactions_mutual_polarization;
@@ -1394,7 +1395,9 @@ double System::minimumImageCutOff() const
   return std::max(
       {forceField.cutOffMoleculeVDWAutomatic ? 0.0 : forceField.cutOffMoleculeVDW,
        framework.has_value() && !forceField.cutOffFrameworkVDWAutomatic ? forceField.cutOffFrameworkVDW : 0.0,
-       forceField.useCharge && !forceField.cutOffCoulombAutomatic ? forceField.cutOffCoulomb : 0.0,
+       (forceField.useCharge || forceField.phastMutualPolarization) && !forceField.cutOffCoulombAutomatic
+           ? forceField.cutOffCoulomb
+           : 0.0,
        captureRadius,
        // (the cut-offs of MBX are those of its settings; the volume move holds its trial boxes to them)
        usesMBX() ? mbx.engine.largestCutOff(mbx.settings) : 0.0});
@@ -1420,6 +1423,66 @@ void System::checkMinimumImageCutOffs() const
       "[System]: the perpendicular widths {:.5f} {:.5f} {:.5f} of the cell are not all at least twice the cut-off "
       "(or capture radius) {:.5f}; the energies would miss the periodic images within the cut-off (minimum-image convention), {}\n",
       widths.x, widths.y, widths.z, cutOff, remedy));
+}
+
+void System::validatePHASTConfiguration(bool requireMonteCarloMoves, std::string_view prefix) const
+{
+  if (!forceField.phastMBD && !forceField.phastMutualPolarization) return;
+  const auto& ff = forceField;
+  if (usesMBX() || uffHost || ff.computePolarization || (ff.phastMutualPolarization && !framework) ||
+      (framework && framework->hasMobileAtoms()) || hasExternalField || propertyRadialDistributionFunction ||
+      !crossLinks.empty() || !polymerLinks.empty() || !reactions.list.empty())
+    throw std::runtime_error(std::format(
+        "{}: PHAST requires one fixed-cell MC or EnergyEvaluation system without MBX, mobile framework, "
+        "direct polarization, force RDF, external fields or reactions. Mutual induction needs a host",
+        prefix));
+  if (ff.omitInterInteractions)
+    throw std::runtime_error(std::format("{}: PHAST does not support OmitInterInteractions", prefix));
+  if (ff.phastGPU) Interactions::requirePHASTGPU();
+  if (ff.phastMBD)
+  {
+    if (!(ff.phastMBDDamping > 0.0 && isFiniteValue(ff.phastMBDDamping)))
+      throw std::runtime_error(std::format("{}: PHASTMBDDamping must be finite and positive", prefix));
+    if (ff.truncationMethod != ForceField::TruncationMethod::Truncated ||
+        std::ranges::find(ff.tailCorrections, true) != ff.tailCorrections.end() ||
+        std::ranges::find(ff.shiftPotentials, true) != ff.shiftPotentials.end())
+      throw std::runtime_error(std::format(
+          "{}: PHASTMBD needs unshifted truncated PHAST pairs, no tails, interactions enabled and mutual or no induction",
+          prefix));
+    std::set<std::size_t> types;
+    for (const auto& atom : spanOfFrameworkAtoms()) types.insert(atom.type);
+    for (const auto& c : components)
+      for (const auto& atom : c.atoms) types.insert(atom.type);
+    for (const auto& atom : spanOfMoleculeAtoms()) types.insert(atom.type);
+    for (auto i : types)
+      for (auto j : types)
+        if (i >= ff.numberOfPseudoAtoms || j >= ff.numberOfPseudoAtoms ||
+            ff(i, j).type != VDWParameters::Type::PHAST || !(ff(i, j).parameters.z > 0.0))
+          throw std::runtime_error(std::format("{}: PHASTMBD requires PHAST pairs with positive C6", prefix));
+  }
+  for (const auto& atom : spanOfFrameworkAtoms())
+    if (atom.type >= ff.pseudoAtoms.size() || !(ff.pseudoAtoms[atom.type].polarizability > 0.0) ||
+        !isFiniteValue(ff.pseudoAtoms[atom.type].polarizability))
+      throw std::runtime_error(std::format("{}: PHAST needs positive framework polarizabilities", prefix));
+  for (const Component& c : components)
+  {
+    if (c.atoms.size() != 1 || c.atoms[0].charge != 0.0 || c.hasFractionalMolecule || c.fixedLambdaBin.has_value() ||
+        c.atoms[0].type >= ff.pseudoAtoms.size() || !(ff.pseudoAtoms[c.atoms[0].type].polarizability > 0.0) ||
+        !isFiniteValue(ff.pseudoAtoms[c.atoms[0].type].polarizability))
+      throw std::runtime_error(std::format("{}: PHAST requires neutral polarizable atoms", prefix));
+  }
+  if (!requireMonteCarloMoves) return;
+  for (std::size_t j = 0; j < Move::moveNames.size(); ++j)
+  {
+    const auto move = static_cast<Move::Types>(j);
+    if (move == Move::Types::Translation || move == Move::Types::Swap) continue;
+    const bool enabledOnComponent = std::ranges::any_of(
+        components, [move](const Component& c) { return c.mc_moves_probabilities.getProbability(move) > 0.0; });
+    if (mc_moves_probabilities.getProbability(move) > 0.0 || enabledOnComponent)
+      throw std::runtime_error(std::format("{}: PHAST does not support '{}'. "
+                                           "Use TranslationProbability and SwapConventionalProbability",
+                                           prefix, Move::moveNames[j]));
+  }
 }
 
 void System::refreshStoredEwaldStructureFactors()

@@ -27,7 +27,11 @@ struct Buffer
   Buffer() = default;
   Buffer(const Buffer&) = delete;
   Buffer& operator=(const Buffer&) = delete;
-  ~Buffer() { if (data) cudaFree(data); }
+  ~Buffer()
+  {
+    int currentDevice = 0;
+    if (data && cudaGetDevice(&currentDevice) == cudaSuccess) cudaFree(data);
+  }
 
   T* reserve(std::size_t n)
   {
@@ -73,8 +77,12 @@ struct State
   }
   ~State()
   {
-    cusolverDnDestroy(solver);
-    cublasDestroy(blas);
+    int currentDevice = 0;
+    if (cudaGetDevice(&currentDevice) == cudaSuccess)
+    {
+      cusolverDnDestroy(solver);
+      cublasDestroy(blas);
+    }
   }
 };
 

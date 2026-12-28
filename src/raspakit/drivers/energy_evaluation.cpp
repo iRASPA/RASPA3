@@ -102,6 +102,13 @@ void EnergyEvaluation::run()
     system.validateMBX();
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
+    if (system.forceField.phastMBD || system.forceField.phastMutualPolarization)
+    {
+      if (systems.size() != 1uz)
+        throw std::runtime_error("[EnergyEvaluation]: PHAST requires one fixed-cell system");
+      system.validatePHASTConfiguration(false, "[EnergyEvaluation]");
+      system.checkMinimumImageCutOffs();
+    }
     system.createExternalFieldInterpolationGrid(std::cout, systemId);
     system.createFrameworkInterpolationGrids(std::cout);
     system.precomputeTotalRigidEnergy();

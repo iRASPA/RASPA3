@@ -82,26 +82,27 @@ Sites oscillators(const ForceField& ff, std::span<const Atom> atoms)
   return sites;
 }
 
-void coupling(double* block, std::size_t ld, const SimulationBox& box, const Oscillator& a, const Oscillator& b,
-              double damping)
+bool coupling(double* block, std::size_t ld, const SimulationBox& box, const Oscillator& a, const Oscillator& b,
+              double damping, bool trial)
 {
-  tensorBlock(block, ld, box, box.applyPeriodicBoundaryConditions(a.position - b.position), damping);
+  if (!tensorBlock(block, ld, box, a.position - b.position, damping, trial)) return false;
   for (std::size_t j = 0; j < 3; ++j)
     for (std::size_t i = 0; i < 3; ++i) block[i + j * ld] *= a.scale * b.scale;
+  return true;
 }
 
 // Lower triangle of the mass-weighted oscillator matrix. Each diagonal is omega^2.
-Matrix oscillatorMatrix(const SimulationBox& box, const Sites& sites, double damping)
+bool oscillatorMatrix(const SimulationBox& box, const Sites& sites, double damping, bool trial, Matrix& a)
 {
   const std::size_t n = static_cast<std::size_t>(dim(sites.size()));
-  Matrix a(n * n);
+  a.assign(n * n, 0.0);
   for (std::size_t i = 0; i < sites.size(); ++i)
   {
     for (std::size_t k = 3 * i; k < 3 * i + 3; ++k) a[k * (n + 1)] = sites[i].omega * sites[i].omega;
     for (std::size_t j = 0; j < i; ++j)
-      coupling(a.data() + 3 * (i + n * j), n, box, sites[i], sites[j], damping);
+      if (!coupling(a.data() + 3 * (i + n * j), n, box, sites[i], sites[j], damping, trial)) return false;
   }
-  return a;
+  return std::ranges::all_of(a, isFiniteValue);
 }
 
 // LAPACK and cuSOLVER both consume the lower triangle. Never clip an unstable mode.
@@ -109,12 +110,17 @@ struct Spectrum
 {
   Matrix vectors, lambda, inverseRoot;
 
-  bool evaluate(Matrix matrix, BlasInt n, bool gpu, bool strain)
+  bool evaluate(Matrix matrix, BlasInt n, bool gpu, bool strain, bool trial = false)
   {
     vectors = std::move(matrix);
     lambda.resize(static_cast<std::size_t>(n));
     if (strain) inverseRoot.resize(vectors.size());
     if (!n) return true;
+    if (!std::ranges::all_of(vectors, isFiniteValue))
+    {
+      if (trial) return false;
+      throw std::runtime_error("PHAST-MBD: nonfinite oscillator matrix");
+    }
     if (gpu)
     {
       Interactions::requirePHASTGPU();
@@ -135,7 +141,11 @@ struct Spectrum
       Matrix work(static_cast<std::size_t>(lwork));
       std::vector<BlasInt> iwork(static_cast<std::size_t>(liwork));
       dsyevd_(job, "L", &n, vectors.data(), &n, lambda.data(), work.data(), &lwork, iwork.data(), &liwork, &info);
-      if (info) throw std::runtime_error(std::format("PHAST-MBD: dsyevd failed ({})", info));
+      if (info)
+      {
+        if (trial) return false;
+        throw std::runtime_error(std::format("PHAST-MBD: dsyevd failed ({})", info));
+      }
       if (strain && lambda.front() > 0.0)
       {
         const auto ld = static_cast<std::size_t>(n);
@@ -148,7 +158,10 @@ struct Spectrum
       }
     }
     if (!isFiniteValue(lambda.front()) || !isFiniteValue(lambda.back()))
+    {
+      if (trial) return false;
       throw std::runtime_error("PHAST-MBD: nonfinite spectrum");
+    }
     return lambda.front() > 0.0;
   }
 
@@ -162,14 +175,16 @@ struct Spectrum
 
 // Remove precisely the pair term already included by the ordinary truncated
 // PHAST kernel. The collective contribution itself uses every minimum image.
-double removeC6(const ForceField& ff, const SimulationBox& box, const Sites& sites, std::size_t nh, double3x3* strain)
+bool removeC6(const ForceField& ff, const SimulationBox& box, const Sites& sites, std::size_t nh, bool trial,
+              double3x3* strain, double& outResult)
 {
   double result = 0.0;
   for (std::size_t i = nh; i < sites.size(); ++i)
     for (std::size_t j = 0; j < i; ++j)
     {
-      const double3 dr = box.applyPeriodicBoundaryConditions(sites[i].position - sites[j].position);
-      const double r = distance(dr);
+      double3 dr{};
+      double r{};
+      if (!shortestSeparation(box, sites[i].position - sites[j].position, trial, dr, r)) return false;
       if (r >= (j < nh ? ff.cutOffFrameworkVDW : ff.cutOffMoleculeVDW)) continue;
       const auto& p = ff(sites[i].type, sites[j].type);
       const double x = p.parameters.y * r;
@@ -192,7 +207,8 @@ double removeC6(const ForceField& ff, const SimulationBox& box, const Sites& sit
         Interactions::accumulateStrainDerivative(*strain, factor * dr, dr);
       }
     }
-  return result;
+  outResult = result;
+  return true;
 }
 
 // d Tr(sqrt(C)) = Tr(C^(-1/2) dC)/2. Each symmetric cross block occurs twice.
@@ -204,11 +220,10 @@ void dispersionStrain(const SimulationBox& box, const Sites& sites, double dampi
   for (std::size_t i = 0; i < sites.size(); ++i)
     for (std::size_t j = 0; j < i; ++j)
     {
-      const double3 delta = box.applyPeriodicBoundaryConditions(sites[i].position - sites[j].position);
-      const double r = distance(delta);
-      const Tensor t(r, damping);
-      forDipoleImages(box, delta, [&](double3 dr, double weight)
+      std::optional<Tensor> t;
+      forDipoleImages(box, sites[i].position - sites[j].position, false, [&](double3 dr, double r, double weight)
       {
+        if (!t) t.emplace(r, damping);
         double trace = 0.0, quadratic = 0.0;
         double3 grad{};
         for (std::size_t k = 0; k < 3; ++k)
@@ -218,10 +233,10 @@ void dispersionStrain(const SimulationBox& box, const Sites& sites, double dampi
             const double m = root[row + n * col] - (i < nh ? hostRoot[row + h * col] : 0.0);
             if (k == l) trace += m;
             quadratic += m * dr[k] * dr[l];
-            grad[k] += t.b * m * dr[l];
-            grad[l] += t.b * m * dr[k];
+            grad[k] += t->b * m * dr[l];
+            grad[l] += t->b * m * dr[k];
           }
-        grad += ((t.da * trace + t.db * quadratic) / r) * dr;
+        grad += ((t->da * trace + t->db * quadratic) / r) * dr;
         const double factor = zeroPointUnit() * weight * sites[i].scale * sites[j].scale;
         Interactions::accumulateStrainDerivative(strain, factor * grad, dr);
       });
@@ -295,8 +310,11 @@ struct Response
       throw std::invalid_argument("PHAST-MBD: invalid damping");
     if (ff.phastGPU) Interactions::requirePHASTGPU();
     const BlasInt h = dim(sites.size());
+    Matrix hostMatrix;
+    if (!oscillatorMatrix(box, sites, ff.phastMBDDamping, false, hostMatrix))
+      throw std::runtime_error("PHAST-MBD: nonfinite host oscillator matrix");
     Spectrum fresh;
-    if (!fresh.evaluate(oscillatorMatrix(box, sites, ff.phastMBDDamping), h, ff.phastGPU, true))
+    if (!fresh.evaluate(std::move(hostMatrix), h, ff.phastGPU, true, false))
       throw std::runtime_error("PHAST-MBD: unstable host spectrum, check polarizabilities and damping");
     Matrix w;
     if (h && fresh.lambda.front() > minSquared && fresh.lambda.back() < 196.0)
@@ -324,10 +342,12 @@ struct Response
 
   // A full diagonalization is independent of the trial cache. Use this path
   // for recomputed energies, strain, bulk systems and soft-mode fallbacks.
-  std::optional<double> exact(const SimulationBox& box, const Sites& sites, double3x3* strain) const
+  std::optional<double> exact(const SimulationBox& box, const Sites& sites, bool isTrial, double3x3* strain) const
   {
+    Matrix fullMatrix;
+    if (!oscillatorMatrix(box, sites, damping, isTrial, fullMatrix)) return std::nullopt;
     Spectrum full;
-    if (!full.evaluate(oscillatorMatrix(box, sites, damping), dim(sites.size()), gpu, strain != nullptr))
+    if (!full.evaluate(std::move(fullMatrix), dim(sites.size()), gpu, strain != nullptr, isTrial))
       return std::nullopt;
     long double delta = full.traceRoot() - spectrum.traceRoot();
     for (std::size_t i = host.size(); i < sites.size(); ++i) delta -= 3.0L * static_cast<long double>(sites[i].omega);
@@ -336,12 +356,18 @@ struct Response
     return zeroPointUnit() * static_cast<double>(delta);
   }
 
-  void append(const SimulationBox& box, const Oscillator& site)
+  bool append(const SimulationBox& box, const Oscillator& site, bool isTrial)
   {
     const BlasInt h = dim(host.size()), n = dim(rows.size() + 1), three = 3, cols = 3 * nq;
     const std::size_t ld = static_cast<std::size_t>(h);
     Matrix b(3 * ld);
-    for (std::size_t i = 0; i < host.size(); ++i) coupling(b.data() + 3 * i, ld, box, host[i], site, damping);
+    for (std::size_t i = 0; i < host.size(); ++i)
+      if (!coupling(b.data() + 3 * i, ld, box, host[i], site, damping, isTrial)) return false;
+    if (!std::ranges::all_of(b, isFiniteValue))
+    {
+      if (isTrial) return false;
+      throw std::runtime_error("PHAST-MBD: nonfinite guest-host coupling");
+    }
     Row row{site, Matrix(b.size()), std::vector<Block>(rows.size() + 1)};
     Matrix p;
     const auto count = static_cast<std::size_t>(n);
@@ -368,17 +394,23 @@ struct Response
             weighted[(k * nq + q) * ld + i] = weights[q * ld + i] * row.projection[k * ld + i];
       dgemm_("T", "N", &n, &cols, &h, &one, p.data(), &h, weighted.data(), &h, &zero, out.data(), &n);
     }
+    if (!std::ranges::all_of(row.projection, isFiniteValue) || !std::ranges::all_of(out, isFiniteValue))
+    {
+      if (isTrial) return false;
+      throw std::runtime_error("PHAST-MBD: nonfinite screened coupling");
+    }
     for (std::size_t j = 0; j < row.blocks.size(); ++j)
       for (std::size_t q = 0; q < nq; ++q)
         for (std::size_t k = 0; k < 3; ++k)
           for (std::size_t l = 0; l < 3; ++l)
             row.blocks[j][q * 9 + k + 3 * l] = out[3 * j + l + (k * nq + q) * count];
     rows.push_back(std::move(row));
+    return true;
   }
 
   // A rejected trial may have occupied the cache. Reconcile by complete site
   // identity, independent of molecule renumbering on deletion and swap moves.
-  void reconcile(const SimulationBox& box, const Sites& guests)
+  bool reconcile(const SimulationBox& box, const Sites& guests, bool isTrial)
   {
     for (std::size_t i = rows.size(); i-- > 0;)
     {
@@ -388,20 +420,27 @@ struct Response
         rows[j].blocks.erase(rows[j].blocks.begin() + static_cast<std::ptrdiff_t>(i));
     }
     for (const auto& g : guests)
-      if (std::ranges::find(rows, g, &Row::site) == rows.end()) append(box, g);
-    if (rows.size() != guests.size()) throw std::runtime_error("PHAST-MBD: coincident guest oscillators");
+      if (std::ranges::find(rows, g, &Row::site) == rows.end())
+        if (!append(box, g, isTrial)) return false;
+    if (rows.size() != guests.size())
+    {
+      if (isTrial) return false;
+      throw std::runtime_error("PHAST-MBD: coincident guest oscillators");
+    }
+    return true;
   }
 
   std::optional<double> trial(const SimulationBox& box, const Sites& guests, const Sites& all)
   {
     if (weights.empty() || std::ranges::any_of(guests, [](const auto& s) { return s.omega > 10.0; }))
-      return exact(box, all, nullptr);
-    reconcile(box, guests);
+      return exact(box, all, true, nullptr);
+    if (!reconcile(box, guests, true)) return std::nullopt;
     Sites ordered;
     for (const Row& row : rows) ordered.push_back(row.site);
     const BlasInt n = dim(ordered.size());
     const std::size_t ld = static_cast<std::size_t>(n);
-    const Matrix base = oscillatorMatrix(box, ordered, damping);
+    Matrix base;
+    if (!oscillatorMatrix(box, ordered, damping, true, base)) return std::nullopt;
     Matrix s(base.size()), diagonal(ld);
     double integral = 0.0;
     for (std::size_t q = 0; q < nq; ++q)
@@ -421,13 +460,14 @@ struct Response
         diagonal[i] = base[i * (ld + 1)] + grid.u2[q];
         s[i * (ld + 1)] += grid.u2[q];
       }
+      if (!std::ranges::all_of(s, isFiniteValue)) return std::nullopt;
       BlasInt info = 0;
       dpotrf_("L", &n, s.data(), &n, &info);
       if (info < 0) throw std::runtime_error("PHAST-MBD: invalid Schur factorization");
       if (info > 0)
       {
         if (q == 0) return std::nullopt;
-        return exact(box, all, nullptr);
+        return exact(box, all, true, nullptr);
       }
       if (q < 2) continue;
       double logdet = 0.0;
@@ -453,10 +493,16 @@ std::optional<double> correction(const ForceField& ff, const SimulationBox& box,
   Sites gas = oscillators(ff, guests);
   Sites all = response.host;
   all.insert(all.end(), gas.begin(), gas.end());
-  const auto energy = trial ? response.trial(box, gas, all) : response.exact(box, all, strain);
+  const auto energy = trial ? response.trial(box, gas, all) : response.exact(box, all, false, strain);
   if (!energy) return std::nullopt;
-  const double value = *energy + removeC6(ff, box, all, host.size(), strain);
-  if (!isFiniteValue(value)) throw std::runtime_error("PHAST-MBD: nonfinite dispersion correction");
+  double removed = 0.0;
+  if (!removeC6(ff, box, all, host.size(), trial, strain, removed)) return std::nullopt;
+  const double value = *energy + removed;
+  if (!isFiniteValue(value))
+  {
+    if (trial) return std::nullopt;
+    throw std::runtime_error("PHAST-MBD: nonfinite dispersion correction");
+  }
   return value;
 }
 }  // namespace

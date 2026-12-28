@@ -15,6 +15,10 @@ import potential_pair_derivatives;
 import interactions_phast;
 import running_energy;
 import energy_status;
+import component;
+import framework;
+import system;
+import mc_moves_move_types;
 
 namespace
 {
@@ -298,5 +302,142 @@ TEST(phast, dispersion_restart_and_energy_accounting)
   EXPECT_DOUBLE_EQ(loaded.VanDerWaalsEnergy(), -11.75);
   EXPECT_DOUBLE_EQ((loaded - e).phastMBD, 0.0);
   EXPECT_DOUBLE_EQ((averages + status).phastMBD.energy, -7.5);
+  auto cpuCopy = restored;
+  cpuCopy.phastGPU = false;
+  EXPECT_EQ(cpuCopy, restored);
+}
+
+TEST(phast, triclinic_wigner_seitz_minimum_image_symmetry_and_strain)
+{
+  ForceField ff = pairField();
+  ff.pseudoAtoms.push_back({"Cu", true, 63.5463, 0.6, 0.29252, 29, true});
+  ff.pseudoAtoms.push_back({"O", true, 15.999, -0.6, 1.68064, 8, true});
+  ff.data.clear();
+  ff = ForceField(
+      ff.pseudoAtoms,
+      {VDWParameters(VDWParameters::Type::PHAST, {3.52894, 4.03477, 130.1, 3981, 149225}),
+       VDWParameters(VDWParameters::Type::PHAST, {3.24691, 4.47518, 288.4, 11390, 551047}),
+       VDWParameters(VDWParameters::Type::PHAST, {8.82345, 2.73851, 6.96956, 262.82938, 13951.4974}),
+       VDWParameters(VDWParameters::Type::PHAST, {3.89544, 3.23867, 27.70093, 709.36452, 19820.89339})},
+      ForceField::MixingRule::Lorentz_Berthelot, 11.0, 11.0, 11.0, false, false, false);
+  ff.phastMutualPolarization = true;
+  ff.phastMBD = true;
+
+  const double angle = 60.0 * Units::DegreesToRadians;
+  const SimulationBox box(32.0, 32.0, 32.0, angle, angle, angle, SimulationBox::Type::Triclinic);
+  // Place sites at fractional deltas (0.49, 0.45, 0.0) and (0.49, 0.44, 0.0) inside the Wigner-Seitz cell
+  // where naive fractional rounding gives ~26.1 A instead of the true ~15.5 A periodic image (-1, 0, 0).
+  const std::vector<Atom> host{Atom(box.cell * double3(0.02, 0.03, 0.01), 0.6, 1.0, 0, 2, 0, 0, 0),
+                               Atom(box.cell * double3(0.51, 0.48, 0.01), -0.6, 1.0, 0, 3, 0, 0, 0)};
+  std::vector<Atom> gas{Atom(box.cell * double3(0.18, 0.21, 0.14), 0.0, 1.0, 0, 1, 0, 0, 0),
+                        Atom(box.cell * double3(0.67, 0.65, 0.14), 0.0, 1.0, 1, 0, 1, 0, 0)};
+
+  double3x3 indStrain{}, mbdStrain{};
+  const double indBase = Interactions::phastInduction(ff, box, host, gas, &indStrain);
+  const double mbdBase = Interactions::phastDispersion(ff, box, host, gas, &mbdStrain);
+
+  // Rewrapping by arbitrary Bravais lattice vectors (and at Wigner-Seitz boundary ties) must preserve energy.
+  auto shiftedGas = gas;
+  shiftedGas[0].position += box.cell * double3(1.0, -2.0, 1.0);
+  shiftedGas[1].position += box.cell * double3(-1.0, 1.0, 0.0);
+  EXPECT_NEAR(Interactions::phastInduction(ff, box, host, shiftedGas), indBase, 1e-11);
+  EXPECT_NEAR(Interactions::phastDispersion(ff, box, host, shiftedGas), mbdBase, 1e-9);
+
+  std::vector<Atom> tieHost{Atom(double3(0.0, 0.0, 0.0), 0.6, 1.0, 0, 2, 0, 0, 0),
+                            Atom(box.cell * double3(0.5, 0.0, 0.0), -0.6, 1.0, 0, 3, 0, 0, 0)};
+  const double tieInd1 = Interactions::phastInduction(ff, box, tieHost, gas);
+  const double tieMbd1 = Interactions::phastDispersion(ff, box, tieHost, gas);
+  tieHost[1].position = box.cell * double3(-0.5, 0.0, 0.0);
+  EXPECT_NEAR(Interactions::phastInduction(ff, box, tieHost, gas), tieInd1, 1e-11);
+  EXPECT_NEAR(Interactions::phastDispersion(ff, box, tieHost, gas), tieMbd1, 1e-9);
+
+  // Homogeneous cell + site deformation F = I + eps in a triclinic box with periodic image wraps.
+  const auto deform = [&](double exx, double exy, bool dispersion)
+  {
+    double3x3 F(double3(1.0 + exx, 0.0, 0.0), double3(exy, 1.0, 0.0), double3(0.0, 0.0, 1.0));
+    SimulationBox defBox(F * box.cell, SimulationBox::Type::Triclinic);
+    auto defHost = host, defGas = gas;
+    for (auto* list : {&defHost, &defGas})
+      for (auto& site : *list) site.position = F * site.position;
+    return dispersion ? Interactions::phastDispersion(ff, defBox, defHost, defGas)
+                      : Interactions::phastInduction(ff, defBox, defHost, defGas);
+  };
+  constexpr double h = 2e-5;
+  EXPECT_NEAR(indStrain.ax * Units::EnergyToKelvin,
+              (deform(h, 0.0, false) - deform(-h, 0.0, false)) / (2.0 * h) * Units::EnergyToKelvin, 1e-5);
+  EXPECT_NEAR(indStrain.ay * Units::EnergyToKelvin,
+              (deform(0.0, h, false) - deform(0.0, -h, false)) / (2.0 * h) * Units::EnergyToKelvin, 1e-5);
+  EXPECT_NEAR(mbdStrain.ax * Units::EnergyToKelvin,
+              (deform(h, 0.0, true) - deform(-h, 0.0, true)) / (2.0 * h) * Units::EnergyToKelvin, 5e-5);
+  EXPECT_NEAR(mbdStrain.ay * Units::EnergyToKelvin,
+              (deform(0.0, h, true) - deform(0.0, -h, true)) / (2.0 * h) * Units::EnergyToKelvin, 5e-5);
+}
+
+TEST(phast, trial_moves_reject_coincident_sites_and_system_guards_hold)
+{
+  ForceField ff = pairField();
+  ff.pseudoAtoms.push_back({"Cu", true, 63.5463, 0.6, 0.29252, 29, true});
+  ff.pseudoAtoms.push_back({"O", true, 15.999, -0.6, 1.68064, 8, true});
+  ff = ForceField(
+      ff.pseudoAtoms,
+      {VDWParameters(VDWParameters::Type::PHAST, {3.52894, 4.03477, 130.1, 3981, 149225}),
+       VDWParameters(VDWParameters::Type::PHAST, {3.24691, 4.47518, 288.4, 11390, 551047}),
+       VDWParameters(VDWParameters::Type::PHAST, {8.82345, 2.73851, 6.96956, 262.82938, 13951.4974}),
+       VDWParameters(VDWParameters::Type::PHAST, {3.89544, 3.23867, 27.70093, 709.36452, 19820.89339})},
+      ForceField::MixingRule::Lorentz_Berthelot, 10.0, 10.0, 14.0, false, false, false);
+  ff.phastMutualPolarization = true;
+  ff.phastMBD = true;
+
+  const SimulationBox box(32.0, 32.0, 32.0);
+  const std::vector<Atom> host{Atom(double3(0.0, 0.0, 0.0), 0.6, 1.0, 0, 2, 0, 0, 0),
+                               Atom(double3(3.8, 1.1, -0.5), -0.6, 1.0, 0, 3, 0, 0, 0)};
+  const std::vector<Atom> gas{noble(double3(4.5, -3.2, 1.4), 1), noble(double3(-3.9, 4.1, 2.0), 0)};
+  const double ind0 = Interactions::phastInduction(ff, box, host, gas);
+  const double mbd0 = Interactions::phastDispersion(ff, box, host, gas);
+
+  // Coincident trial insertions (on host, on existing guest, and on periodic image) reject cleanly with nullopt.
+  for (const double3 pos : {host[0].position, gas[0].position, gas[0].position + double3(32.0, 0.0, 0.0)})
+  {
+    const Atom overlap = noble(pos, 1);
+    EXPECT_FALSE(Interactions::phastInductionDifference(ff, box, host, gas, {&overlap, 1}, {}, ind0));
+    EXPECT_FALSE(Interactions::phastDispersionDifference(ff, box, host, gas, {&overlap, 1}, {}, mbd0));
+  }
+  // Cache must remain uncorrupted for subsequent valid trials.
+  const Atom valid = noble(double3(0.5, 4.8, -3.7), 1);
+  auto all = gas;
+  all.push_back(valid);
+  const auto dInd = Interactions::phastInductionDifference(ff, box, host, gas, {&valid, 1}, {}, ind0);
+  const auto dMbd = Interactions::phastDispersionDifference(ff, box, host, gas, {&valid, 1}, {}, mbd0);
+  ASSERT_TRUE(dInd && dMbd);
+  EXPECT_NEAR(ind0 + *dInd, Interactions::phastInduction(ff, box, host, all), 1e-10);
+  EXPECT_NEAR(mbd0 + *dMbd, Interactions::phastDispersion(ff, box, host, all), 1e-7);
+
+  // ChargeMethod None (useCharge=false) with PHASTMutualPolarization still enforces 2 * cutOffCoulomb <= width.
+  Component xe = Component::makeSphericalProbe(ff, 0, "Xe");
+  xe.mc_moves_probabilities.setProbability(Move::Types::Translation, 1.0);
+  System narrow(ff, SimulationBox(22.0, 22.0, 22.0), false, 298.15, 1e5, 1.0, std::nullopt, {xe}, {}, {0}, 5);
+  EXPECT_THROW(narrow.checkMinimumImageCutOffs(), std::runtime_error);
+
+  // Initial molecule creation under PHAST-MBD produces a stable positive-definite configuration.
+  auto bulkFF = pairField();
+  bulkFF.tailCorrections.assign(bulkFF.tailCorrections.size(), false);
+  bulkFF.preComputeTailCorrection();
+  bulkFF.phastMBD = true;
+  Component xeBulk = Component::makeSphericalProbe(bulkFF, 0, "Xe");
+  xeBulk.mc_moves_probabilities.setProbability(Move::Types::Translation, 1.0);
+  System created(bulkFF, SimulationBox(25.0, 25.0, 25.0), false, 298.15, 1e5, 1.0, std::nullopt, {xeBulk}, {}, {6}, 5);
+  EXPECT_NO_THROW(created.validatePHASTConfiguration(true));
+  EXPECT_TRUE(std::isfinite(created.computeTotalEnergies().potentialEnergy()));
+
+  auto badOmit = bulkFF;
+  badOmit.omitInterInteractions = true;
+  System omitSys(badOmit, SimulationBox(25.0, 25.0, 25.0), false, 298.15, 1e5, 1.0, std::nullopt, {xeBulk}, {}, {0}, 5);
+  EXPECT_THROW(omitSys.validatePHASTConfiguration(true), std::runtime_error);
+
+  Component badMoveComp = xeBulk;
+  badMoveComp.mc_moves_probabilities.setProbability(Move::Types::RandomTranslation, 0.2);
+  System badMoveSys(bulkFF, SimulationBox(25.0, 25.0, 25.0), false, 298.15, 1e5, 1.0, std::nullopt, {badMoveComp}, {},
+                    {0}, 5);
+  EXPECT_THROW(badMoveSys.validatePHASTConfiguration(true), std::runtime_error);
 }
 }  // namespace

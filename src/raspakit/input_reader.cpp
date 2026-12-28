@@ -2759,6 +2759,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   // or 'ChargeMethod' has to be known before the 'Components' section is read.
   if (parsed_data.contains("Systems"))
   {
+    phastGPUOverrides.assign(forceFields.size(), std::nullopt);
     for (std::size_t systemId = 0; auto& [key, value] : parsed_data["Systems"].items())
     {
       if (value.contains("ForceField") && value["ForceField"].is_string())
@@ -2850,8 +2851,12 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         for (const auto* key : {"PHASTMBD", "PHASTGPU"})
           if (value.contains(key) && !value[key].is_boolean())
             throw std::runtime_error(std::format("[Input reader]: {} requires a boolean", key));
-        ff.phastMBD = value.value("PHASTMBD", false);
-        ff.phastGPU = value.value("PHASTGPU", false);
+        if (value.contains("PHASTMBD")) ff.phastMBD = value["PHASTMBD"].get<bool>();
+        if (value.contains("PHASTGPU"))
+        {
+          ff.phastGPU = value["PHASTGPU"].get<bool>();
+          if (systemId < phastGPUOverrides.size()) phastGPUOverrides[systemId] = ff.phastGPU;
+        }
         if (value.contains("PHASTMBDDamping"))
         {
           if (!ff.phastMBD || !value["PHASTMBDDamping"].is_number())
@@ -2860,7 +2865,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           if (!isFiniteValue(ff.phastMBDDamping) || ff.phastMBDDamping <= 0.0)
             throw std::runtime_error("[Input reader]: PHASTMBDDamping must be finite and positive");
         }
-        if (ff.phastGPU && !(ff.phastMBD || ff.phastMutualPolarization))
+        if (ff.phastGPU && !restartFromBinary && !(ff.phastMBD || ff.phastMutualPolarization))
           throw std::runtime_error("[Input reader]: PHASTGPU requires PHASTMBD or PHASTMutualPolarization");
         if (ff.phastGPU) Interactions::requirePHASTGPU();
       }
@@ -5584,10 +5589,14 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             double cutOff =
                 std::max({forceField.cutOffFrameworkVDWAutomatic ? 0.0 : forceField.cutOffFrameworkVDW,
                           forceField.cutOffMoleculeVDWAutomatic ? 0.0 : forceField.cutOffMoleculeVDW,
-                          forceField.useCharge && !forceField.cutOffCoulombAutomatic ? forceField.cutOffCoulomb : 0.0,
+                          (forceField.useCharge || forceField.phastMutualPolarization) &&
+                                  !forceField.cutOffCoulombAutomatic
+                              ? forceField.cutOffCoulomb
+                              : 0.0,
                           mbxInput.minimumImageCutOff()});
             if (cutOff <= 0.0 && (forceField.cutOffFrameworkVDWAutomatic || forceField.cutOffMoleculeVDWAutomatic ||
-                                  (forceField.useCharge && forceField.cutOffCoulombAutomatic)))
+                                  ((forceField.useCharge || forceField.phastMutualPolarization) &&
+                                   forceField.cutOffCoulombAutomatic)))
             {
               cutOff = 12.0;
             }
@@ -8623,52 +8632,12 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     const auto& system = systems[i];
     if (system.forceField.phastMBD || system.forceField.phastMutualPolarization)
     {
-      const auto& ff = system.forceField;
       if (systems.size() != 1 ||
-          (simulationType != SimulationType::MonteCarlo && simulationType != SimulationType::EnergyEvaluation) ||
-          system.usesMBX() || (ff.phastMutualPolarization && !system.framework) ||
-          (system.framework && system.framework->hasMobileAtoms()) || system.hasExternalField ||
-          system.propertyRadialDistributionFunction || !system.crossLinks.empty() || !system.polymerLinks.empty() ||
-          !system.reactions.list.empty())
+          (simulationType != SimulationType::MonteCarlo && simulationType != SimulationType::EnergyEvaluation))
         throw std::runtime_error("[Input reader]: PHAST requires one fixed-cell MC or EnergyEvaluation system without "
-                                 "MBX, mobile framework, force RDF, external fields or reactions. Mutual induction needs a host");
-      if (ff.phastMBD)
-      {
-        if (ff.computePolarization || ff.omitInterInteractions ||
-            ff.truncationMethod != ForceField::TruncationMethod::Truncated ||
-            std::ranges::find(ff.tailCorrections, true) != ff.tailCorrections.end() ||
-            std::ranges::find(ff.shiftPotentials, true) != ff.shiftPotentials.end())
-          throw std::runtime_error("[Input reader]: PHASTMBD needs unshifted truncated PHAST pairs, no tails, "
-                                   "interactions enabled and mutual or no induction");
-        std::set<std::size_t> types;
-        for (const auto& atom : system.spanOfFrameworkAtoms()) types.insert(atom.type);
-        for (const auto& c : system.components)
-          for (const auto& atom : c.atoms) types.insert(atom.type);
-        for (auto i : types)
-          for (auto j : types)
-            if (ff(i, j).type != VDWParameters::Type::PHAST || !(ff(i, j).parameters.z > 0.0))
-              throw std::runtime_error("[Input reader]: PHASTMBD requires PHAST pairs with positive C6");
-      }
-      for (const auto& atom : system.spanOfFrameworkAtoms())
-        if (!(system.forceField.pseudoAtoms[atom.type].polarizability > 0.0))
-          throw std::runtime_error("[Input reader]: PHAST needs positive framework polarizabilities");
-      for (const Component& c : system.components)
-      {
-        if (c.atoms.size() != 1 || c.atoms[0].charge != 0.0 ||
-            !(system.forceField.pseudoAtoms[c.atoms[0].type].polarizability > 0.0))
-          throw std::runtime_error("[Input reader]: PHAST requires neutral polarizable atoms");
-        if (simulationType == SimulationType::EnergyEvaluation) continue;
-        for (std::size_t j = 0; j < Move::moveNames.size(); ++j)
-        {
-          const auto move = static_cast<Move::Types>(j);
-          if (move != Move::Types::Translation && move != Move::Types::Swap &&
-              (c.mc_moves_probabilities.getProbability(move) > 0.0 ||
-               system.mc_moves_probabilities.getProbability(move) > 0.0))
-            throw std::runtime_error(std::format("[Input reader]: PHAST does not support '{}'. "
-                                                 "Use TranslationProbability and SwapConventionalProbability",
-                                                 Move::moveNames[j]));
-        }
-      }
+                                 "MBX, mobile framework, direct polarization, force RDF, external fields or reactions. "
+                                 "Mutual induction needs a host");
+      system.validatePHASTConfiguration(simulationType != SimulationType::EnergyEvaluation, "[Input reader]");
     }
     if (!system.forceField.orientationRows.empty() &&
         (!system.usesMBX() ||
