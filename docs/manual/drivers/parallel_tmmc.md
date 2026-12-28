@@ -53,8 +53,13 @@ every link from \f$(N,0)\f$ to \f$(N+1,0)\f$.
 
 The combined text output gives the number of comparable increments and the
 largest absolute difference, including its molecule count and both estimates.
-A difference above 0.5 natural log units triggers a warning. This threshold
-serves as a practical check and has no statistical significance level.
+The output also counts the differences above 0.5 natural log units. This
+threshold is a practical check without a statistical significance level. Two
+correct windows often exceed it near full loading, where the molecules hardly
+rearrange, and this has almost no effect on the isotherm. The table therefore
+gives no warning. The report on the support of \f$\ln\Pi\f$ warns if these
+differences can change the loading by more than the accepted amount, and
+otherwise gives their effect.
 Missing measurements trigger a separate warning. The JSON array
 `output.tmmc.windowOverlap` lists both estimates for each shared increment,
 with `null` for missing values. The check leaves the pooled estimate unchanged.

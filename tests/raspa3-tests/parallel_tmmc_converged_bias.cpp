@@ -295,8 +295,19 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, window_overlap_uses_independent_production_ro
   EXPECT_EQ(pairs[1].at("temperature"), 320.0);
   EXPECT_EQ(pairs[1].at("compared"), pairs[1].at("shared"));
   EXPECT_EQ(pairs[1].at("disagreements"), 0);
-  EXPECT_TRUE(combinedOutput().contains("WARNING: window overlap disagreement"));
-  EXPECT_TRUE(combinedOutput().contains("WARNING: incomplete window overlap"));
+  // The table only counts the disagreement. The support of ln Pi warns about it at pressures where it matters.
+  const auto text = combinedOutput();
+  EXPECT_TRUE(text.contains(std::format("1 of {} shared increments differ by more than 0.5.",
+                                        pairs[0].at("compared").get<std::size_t>())));
+  EXPECT_TRUE(text.contains(std::format("without effect:   N = {}:", first + 1uz)));
+  EXPECT_FALSE(text.contains("WARNING: poorly converged"));
+  EXPECT_FALSE(text.contains("WARNING: window overlap"));
+  EXPECT_TRUE(text.contains("WARNING: incomplete window overlap"));
+  simulation.reweightingPressureRange = {1.0e3, 1.0e8};
+  simulation.performTransitionMatrixAnalysis();
+  simulation.stream.flush();
+  EXPECT_TRUE(combinedOutput().contains(
+      std::format("WARNING: poorly converged increments out of N = {}:", first + 1uz)));
 }
 
 TEST(PARALLEL_TMMC_CONVERGED_BIAS, overlap_requires_every_lambda_link_in_both_windows)
@@ -1683,6 +1694,8 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, only_increments_that_can_change_the_isotherm_
   };
   const auto low = report(2.0e4);
   EXPECT_FALSE(low.contains("WARNING: poorly converged")) << low;
+  EXPECT_TRUE(combinedOutput().contains("shared increments differ by more than 0.5."));
+  EXPECT_FALSE(combinedOutput().contains("WARNING: window overlap"));
   EXPECT_TRUE(low.contains(std::format("without effect:   N = {}, 6--7:", right.minMacrostate))) << low;
   const auto high = report(1.0e6);
   EXPECT_TRUE(high.contains(std::format("poorly converged increments out of N = {}, 6--7:", right.minMacrostate)))

@@ -732,8 +732,9 @@ reported separately at the end of the simulation.
     collection matrices with one block left out. Production starts with fresh
     statistics. Before pooling, the driver compares each shared increment
     between neighbouring windows at the same temperature. The combined
-    output flags missing estimates and differences above 0.5 natural log
-    units. See `output.tmmc.windowOverlap` in the combined JSON file for
+    output flags missing estimates and counts differences above 0.5 natural
+    log units, and warns about them if they can change the loading. See
+    `output.tmmc.windowOverlap` in the combined JSON file for
     the individual estimates.
 
     Outputs: per temperature, the macrostate distribution

@@ -7815,7 +7815,9 @@ void ParallelTMMC::output()
 
 // Compare neighboring walkers at the same temperature before pooling their production rows.
 // The absolute tolerance is a diagnostic on the same log scale as the block-error warning.
-// Returns the largest difference for every increment.
+// Near full loading the molecules hardly rearrange, and two correct windows often differ by more than that, without any
+// effect on the isotherm. This table only lists the differences. It returns the largest one for every increment, and
+// the report on the support of ln Pi warns about those that can change the loading.
 static std::vector<double> reportWindowOverlap(ParallelTMMC& driver, std::size_t temperatureIndex,
                                                std::span<const double> shifts, std::span<const double> directShifts,
                                                double logZeroThreshold)
@@ -7834,6 +7836,8 @@ static std::vector<double> reportWindowOverlap(ParallelTMMC& driver, std::size_t
                                 directShifts);
   };
 
+  std::size_t allCompared = 0uz;
+  std::size_t allDisagreements = 0uz;
   std::vector<double> left = increments(0uz);
   for (std::size_t w = 1; w < driver.walkersPerTemperature(); ++w)
   {
@@ -7877,8 +7881,8 @@ static std::vector<double> reportWindowOverlap(ParallelTMMC& driver, std::size_t
                  left[worst - a.minMacrostate], right[worst - b.minMacrostate]);
     }
     std::print(driver.stream, "\n");
-    if (disagreements > 0uz)
-      std::print(driver.stream, "    WARNING: window overlap disagreement. Check sampling in both windows.\n");
+    allCompared += compared;
+    allDisagreements += disagreements;
     if (compared == 0uz || compared < shared)
       std::print(driver.stream, "    WARNING: incomplete window overlap. Only jointly measured increments can be compared.\n");
 
@@ -7888,6 +7892,11 @@ static std::vector<double> reportWindowOverlap(ParallelTMMC& driver, std::size_t
          {"disagreements", disagreements}, {"increments", std::move(links)}});
     left = std::move(right);
   }
+  if (allDisagreements > 0uz)
+    std::print(driver.stream,
+               "    {} of {} shared increments differ by more than {}. The support of ln Pi below tells whether this\n"
+               "    can change the loading.\n",
+               allDisagreements, allCompared, poorlyConvergedIncrementError);
   std::print(driver.stream, "\n");
   return differences;
 }
