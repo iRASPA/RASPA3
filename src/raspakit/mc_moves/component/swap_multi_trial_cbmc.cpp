@@ -64,23 +64,24 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveMultiTri
   if (!growData) return {std::nullopt, double3(0.0, 1.0, 0.0)};
   component.mc_moves_statistics.addConstructed(move, 0);
 
-  const double fugacity = component.molFraction * component.fugacityCoefficient.value_or(1.0) * system.pressure;
   const double logIdealGasRosenbluthWeight = component.logIdealGasRosenbluthWeight();
   const std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
-  // (a reservoir of no fugacity gives no insertion: see 'logSwapPrefactor')
+  const std::size_t newN = oldN == std::numeric_limits<std::size_t>::max() ? oldN : oldN + 1;
   const double logPreFactor =
-      MC_Moves::logSwapPrefactor(system.beta * fugacity * system.simulationBox.volume, static_cast<double>(oldN + 1));
+      MC_Moves::logInsertionPrefactor(system.beta, component.molFraction, component.fugacityCoefficient.value_or(1.0),
+                                      system.pressure, system.simulationBox.volume, newN);
   // 'logProposalCorrection' is zero for the CPU grower; a device grower that proposes with its own (single
   // precision) potential adds the ratio of the target and proposal Boltzmann factors of the selected trial here.
-  const double Pacc = MC_Moves::boundedExp(logPreFactor + growData->logMeanWeight - logIdealGasRosenbluthWeight +
-                               growData->logProposalCorrection);
+  const double Pacc = logPreFactor <= -1.0e300
+                          ? 0.0
+                          : MC_Moves::boundedExp(logPreFactor + growData->logMeanWeight - logIdealGasRosenbluthWeight +
+                                                 growData->logProposalCorrection);
 
   if (!system.tmmc.joint && system.tmmcTracks(selectedComponent) && system.tmmc.rejectOutOfBound &&
       oldN >= system.tmmc.maxMacrostate)
   {
     return {std::nullopt, double3(0.0, 1.0 - Pacc, Pacc)};
   }
-  const std::size_t newN = oldN == std::numeric_limits<std::size_t>::max() ? oldN : oldN + 1;
   const double biasTransitionMatrix =
       system.tmmc.joint
           ? system.tmmc.exchangeBias(system.numberOfIntegerMoleculesPerComponent, selectedComponent, newN > oldN)
@@ -142,14 +143,16 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveMultiTria
             });
   component.mc_moves_statistics.addConstructed(move, 1);
 
-  const double fugacity = component.molFraction * component.fugacityCoefficient.value_or(1.0) * system.pressure;
   const double logIdealGasRosenbluthWeight = component.logIdealGasRosenbluthWeight();
   const std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
-  // (a reservoir of no fugacity takes every deletion: see 'logSwapPrefactor')
-  const double logPreFactor =
-      MC_Moves::logSwapPrefactor(static_cast<double>(oldN), system.beta * fugacity * system.simulationBox.volume);
-  const double Pacc = MC_Moves::boundedExp(logPreFactor + logIdealGasRosenbluthWeight - retraceData.logMeanWeight +
-                               retraceData.logProposalCorrection);
+  // (a reservoir of no fugacity takes every deletion: see 'logInsertionPrefactor')
+  const double logPreFactor = -MC_Moves::logInsertionPrefactor(
+      system.beta, component.molFraction, component.fugacityCoefficient.value_or(1.0), system.pressure,
+      system.simulationBox.volume, oldN);
+  const double Pacc = logPreFactor >= 1.0e300
+                          ? MC_Moves::boundedExp(1.0e300)
+                          : MC_Moves::boundedExp(logPreFactor + logIdealGasRosenbluthWeight -
+                                                 retraceData.logMeanWeight + retraceData.logProposalCorrection);
 
   if (!system.tmmc.joint && system.tmmcTracks(selectedComponent) && system.tmmc.rejectOutOfBound &&
       oldN <= system.tmmc.minMacrostate)

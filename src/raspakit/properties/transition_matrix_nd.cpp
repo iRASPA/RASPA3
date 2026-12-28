@@ -4,6 +4,7 @@ module transition_matrix_nd;
 
 import std;
 
+import finite_value;
 import archive;
 import double3;
 
@@ -47,6 +48,18 @@ std::size_t TransitionMatrixMultidimensional::getLocalIndex(const std::size_t se
 
 void TransitionMatrixMultidimensional::updateMatrix(double3 Pacc, std::size_t oldRow, std::size_t selectedComponent)
 {
+  auto finite = [](double value) { return isFiniteValue(value) && value > -1.0e300 && value < 1.0e300; };
+  if (!finite(Pacc.x) || !finite(Pacc.y) || !finite(Pacc.z))
+  {
+    auto overflowed = [](double value)
+    {
+      if (isFiniteValue(value)) return value >= 1.0e300;
+      volatile std::uint64_t stored = std::bit_cast<std::uint64_t>(value);
+      return stored == 0x7ff0000000000000ull;
+    };
+    if (!overflowed(Pacc.x) && !overflowed(Pacc.z)) return;
+    Pacc = double3(overflowed(Pacc.x) ? 1.0 : 0.0, 0.0, overflowed(Pacc.z) ? 1.0 : 0.0);
+  }
   numberOfUpdates++;
   Pacc.clamp(0.0, 1.0);
 
@@ -183,16 +196,21 @@ void normalizeLnPi(std::vector<double>& lnpi)
 }
 }  // namespace
 
-void TransitionMatrixMultidimensional::beginAxisLearning()
+void TransitionMatrixMultidimensional::beginAxisLearning(bool rezeroAll)
 {
-  if (!learningRounds) return;
-  // Initialization also calls updateHistogram(). These visits must not
-  // dominate the first adaptive interval.
+  // Initialization also calls updateHistogram(). Clear the interval histogram before
+  // equilibration so initialization visits never leak into the first bias update.
   std::fill(histogram.begin(), histogram.end(), 0);
+  if (!learningRounds && !rezeroAll) return;
   std::fill(overallHistogram.begin(), overallHistogram.end(), 0);
   std::fill(sumPotentialEnergy.begin(), sumPotentialEnergy.end(), 0.);
   std::fill(cmatrix.begin(), cmatrix.end(), 0.);
   numberOfUpdates = numberOfComputes = 0;
+  if (rezeroAll)
+  {
+    std::fill(bias.begin(), bias.end(), 0.);
+    std::fill(lnpi.begin(), lnpi.end(), 0.);
+  }
 }
 
 void TransitionMatrixMultidimensional::updateAxisBias(std::size_t round)

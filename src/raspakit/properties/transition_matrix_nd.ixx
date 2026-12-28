@@ -125,7 +125,7 @@ export struct TransitionMatrixMultidimensional
   std::array<double, 2> initialGain{}, finalGain{}, slopeLimit{};
   std::array<std::vector<double>, 2> axisBias;
   std::array<std::vector<std::size_t>, 2> axisCounts;
-  void beginAxisLearning();
+  void beginAxisLearning(bool rezeroAll = false);
   void updateAxisBias(std::size_t round);
   // One event for each actual count change, including its production step.
   std::vector<std::array<std::size_t, 3>> travel;

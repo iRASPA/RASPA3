@@ -35,7 +35,7 @@ void writeJointInput(const std::filesystem::path& dir, const nlohmann::basic_jso
     if (name == "simulation.json" || name == "walker.log" || !file.is_regular_file()) continue;
     const auto ext = name.extension();
     if (ext == ".json" || ext == ".cif" || ext == ".dat" || ext == ".def" || ext == ".nrg" || ext == ".pes" ||
-        ext == ".grid" || ext == ".cube")
+        ext == ".grid" || ext == ".cube" || ext == ".block")
       fs::copy_file(file.path(), dir / name);
   }
   auto copyLocalPath = [&](std::string_view raw)
@@ -62,8 +62,18 @@ void writeJointInput(const std::filesystem::path& dir, const nlohmann::basic_jso
     for (const auto& sys : input.at("Systems"))
     {
       if (!sys.is_object()) continue;
-      for (const char* key : {"ForceField", "MBXSettingsFile", "FrameworkDefinition", "ExternalFieldGridFileName"})
+      for (const char* key :
+           {"FileName", "ForceField", "MBXSettingsFile", "FrameworkDefinition", "ExternalFieldGridFileName"})
         if (sys.contains(key) && sys.at(key).is_string()) copyLocalPath(sys.at(key).get<std::string>());
+    }
+  }
+  if (input.contains("Components") && input.at("Components").is_array())
+  {
+    for (const auto& comp : input.at("Components"))
+    {
+      if (!comp.is_object()) continue;
+      for (const char* key : {"FileName", "BlockingPocketsFileName"})
+        if (comp.contains(key) && comp.at(key).is_string()) copyLocalPath(comp.at(key).get<std::string>());
     }
   }
   std::ofstream config(dir / "simulation.json");
@@ -237,6 +247,8 @@ void ParallelTMMC::runJoint([[maybe_unused]] InputReader& reader)
                                 reader.systems.front().numberOfIntegerMoleculesPerComponent.at(1)};
   const std::array<std::string, 2> componentNames{reader.systems.front().components[0].name,
                                                   reader.systems.front().components[1].name};
+  if (componentNames[0].empty() || componentNames[1].empty() || componentNames[0] == componentNames[1])
+    throw std::invalid_argument("Joint ParallelTMMC requires two distinct non-empty component names");
   // Free the coordinator's System (including any MBX/CUDA context) before spawning worker processes.
   reader.systems.clear();
   reader.systems.shrink_to_fit();

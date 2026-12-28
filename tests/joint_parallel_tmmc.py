@@ -208,6 +208,9 @@ def main():
         del centered_cfg["JointTMMCAxisBias"]
         del centered_cfg["JointTMMCCenterBias"]
         centered = run(binary, root, "default_center", centered_cfg)
+        centered_summary = read(centered / "summary.json")
+        check(centered_summary["equilibration_interval_visits"] == [2 * 51] * 80,
+              ("initialization visits leaked into equilibration", centered_summary["equilibration_interval_visits"][:3]))
         biases = [
             float(line.split()[8])
             for line in (centered / "tmmc_statistics.txt").read_text(encoding="utf-8").splitlines()

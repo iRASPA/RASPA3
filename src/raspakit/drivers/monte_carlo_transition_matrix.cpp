@@ -62,9 +62,46 @@ bool isTMMCCrossSystemMove(Move::Types moveType)
 // Programmatic systems and old checkpoints can bypass the input move checks.
 void requireIntegerJointState(const System& system)
 {
-  if (system.tmmc.joint && std::ranges::any_of(system.numberOfFractionalMoleculesPerComponent,
-                                               [](std::size_t count) { return count != 0; }))
+  if (!system.tmmc.joint) return;
+  if (std::ranges::any_of(system.numberOfFractionalMoleculesPerComponent,
+                          [](std::size_t count) { return count != 0; }))
     throw std::invalid_argument("TMMC: joint particle-number windows cannot include fractional molecules");
+  for (const auto move : {Move::Types::IdentityChangeCBMC,
+                          Move::Types::GibbsIdentityChangeCBMC,
+                          Move::Types::SwapCFCMC,
+                          Move::Types::SwapCBCFCMC,
+                          Move::Types::VolumeChange,
+                          Move::Types::AnisotropicVolumeChange,
+                          Move::Types::GibbsSwapMultiTrialCBMC,
+                          Move::Types::GibbsVolume,
+                          Move::Types::GibbsSwapCBMC,
+                          Move::Types::GibbsSwapCFCMC,
+                          Move::Types::GibbsSwapCBCFCMC,
+                          Move::Types::GibbsConventionalCFCMC,
+                          Move::Types::GibbsConventionalCBCFCMC,
+                          Move::Types::ParallelTempering,
+                          Move::Types::ReactionCBMC,
+                          Move::Types::ReactionConventionalCFCMC,
+                          Move::Types::ReactionConventionalCBCFCMC,
+                          Move::Types::ReactionCFCMC,
+                          Move::Types::ReactionCBCFCMC,
+                          Move::Types::PairSwap,
+                          Move::Types::PairSwapCBMC,
+                          Move::Types::PairSwapCFCMC,
+                          Move::Types::PairSwapCBCFCMC,
+                          Move::Types::GroupSwap,
+                          Move::Types::GroupSwapCBMC,
+                          Move::Types::GroupSwapCFCMC,
+                          Move::Types::GroupSwapCBCFCMC,
+                          Move::Types::WidomCFCMC,
+                          Move::Types::WidomCBCFCMC})
+  {
+    if (system.mc_moves_probabilities.getProbability(move) > 0.0 ||
+        std::ranges::any_of(system.components, [move](const Component& component)
+                            { return component.mc_moves_probabilities.getProbability(move) > 0.0; }))
+      throw std::invalid_argument(
+          std::format("TMMC: incompatible joint macrostate move {}", Move::moveNames[std::to_underlying(move)]));
+  }
 }
 
 void sampleTMMCState(System& system, std::size_t componentId, TransitionMatrix::BiasUpdate update)
@@ -178,6 +215,7 @@ void MonteCarloTransitionMatrix::run()
   Interactions::ElectrostaticScratchScope scratchScope;
   for (const System& system : systems)
   {
+    requireIntegerJointState(system);
     if (system.usesMBX() && systems.size() != 1) throw std::runtime_error("MBX TMMC requires one simulation box");
     system.validateMBXMonteCarloConfiguration(true);
   }
@@ -808,7 +846,7 @@ void MonteCarloTransitionMatrix::equilibrate()
     system.runningEnergies = system.computeTotalEnergies();
 
     system.tmmc.clearCMatrix();
-    if (system.tmmc.joint) system.tmmc.joint->beginAxisLearning();
+    if (system.tmmc.joint) system.tmmc.joint->beginAxisLearning(system.tmmc.rezeroAfterInitialization);
 
     for (Component& component : system.components)
     {

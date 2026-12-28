@@ -71,6 +71,13 @@ inline double logInsertionPrefactor(double beta, double molFraction, double fuga
       !(fugacityCoefficient > 0.0) || !(pressure > 0.0) || !(volume > 0.0))
     return -beyondRange;
   if (count == 0uz) return beyondRange;
+  const double fugacity = molFraction * fugacityCoefficient * pressure;
+  const double numerator = beta * fugacity * volume;
+  if (isFiniteValue(numerator) && fugacity >= 1.0e-250 && fugacity <= 1.0e250 && numerator >= 1.0e-250 &&
+      numerator <= 1.0e250)
+  {
+    return std::log(numerator) - std::log(static_cast<double>(count));
+  }
   int expBeta = 0, expMol = 0, expPhi = 0, expP = 0, expV = 0;
   const double mantissa = std::frexp(beta, &expBeta) * std::frexp(molFraction, &expMol) *
                           std::frexp(fugacityCoefficient, &expPhi) * std::frexp(pressure, &expP) *

@@ -165,8 +165,8 @@ System::System(ForceField forcefield, std::optional<SimulationBox> box, bool has
       averagePressure(numberOfBlocks),
       averageSimulationBox(numberOfBlocks),
       interpolationGrids(forceField.pseudoAtoms.size() + 1, std::nullopt),
-      componentEnergyBiasEnabled(c.size(), std::nullopt),
-      energyBiasGrids(c.size(), std::nullopt)
+      componentEnergyBiasEnabled(components.size(), std::nullopt),
+      energyBiasGrids(components.size(), std::nullopt)
 {
   // What a system built in code (the Python interface, the tests) can get wrong and the input reader checks for
   // a file. A temperature of zero made beta infinite; the molecule counts were indexed per component whatever

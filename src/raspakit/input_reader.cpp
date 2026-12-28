@@ -1655,7 +1655,6 @@ void configureComponentMacrostates(System& system, const SimulationInput& input,
 
   for (const auto move : {Move::Types::IdentityChangeCBMC,
                           Move::Types::GibbsIdentityChangeCBMC,
-                          Move::Types::SwapMultiTrialCBMC,
                           Move::Types::SwapCFCMC,
                           Move::Types::SwapCBCFCMC,
                           Move::Types::VolumeChange,

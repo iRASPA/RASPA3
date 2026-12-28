@@ -17,6 +17,9 @@ import mc_moves_deletion;
 import mc_moves_deletion_cbmc;
 import mc_moves_insertion;
 import mc_moves_insertion_cbmc;
+import mc_moves_swap_multi_trial_cbmc;
+import mc_moves_swap_cfcmc;
+import mc_moves_swap_cfcmc_cbmc;
 import cbmc;
 import mc_moves_acceptance;
 
@@ -120,17 +123,114 @@ TEST(MC_ACCEPTANCE_LOG_SPACE, trace_mole_fraction_and_conventional_swaps_avoid_i
   EXPECT_TRUE(isFiniteDouble(delConvAcc.x));
   EXPECT_NEAR(std::log(delConvAcc.x), expectedLogDeletion, 1e-6);
 
-  System empty(forceField, SimulationBox(20.0, 20.0, 20.0), false, 300.0, 1e4, 1.0, {}, {x}, {}, {0}, 5);
-  empty.components[0].molFraction = 1.0e-20;
-  empty.components[0].fugacityCoefficient = 1.0;
-  empty.pressure = occupied.pressure;
-  empty.runningEnergies = empty.computeTotalEnergies();
+  const auto [delMultiEnergy, delMultiAcc] = MC_Moves::deletionMoveMultiTrialCBMC(random, occupied, 0, 0);
+  EXPECT_FALSE(delMultiEnergy.has_value());
+  ASSERT_GT(delMultiAcc.x, 0.0);
+  EXPECT_TRUE(isFiniteDouble(delMultiAcc.x));
+  EXPECT_NEAR(std::log(delMultiAcc.x), expectedLogDeletion, 1e-6);
 
-  const auto [insConvEnergy, insConvAcc] = MC_Moves::insertionMove(random, empty, 0);
+  auto makeEmpty = [&]()
+  {
+    System sys(forceField, SimulationBox(20.0, 20.0, 20.0), false, 300.0, 1e4, 1.0, {}, {x}, {}, {0}, 5);
+    sys.components[0].molFraction = 1.0e-20;
+    sys.components[0].fugacityCoefficient = 1.0;
+    sys.pressure = occupied.pressure;
+    sys.runningEnergies = sys.computeTotalEnergies();
+    return sys;
+  };
+
+  System emptyMulti = makeEmpty();
+  const auto [insMultiEnergy, insMultiAcc] = MC_Moves::insertionMoveMultiTrialCBMC(random, emptyMulti, 0);
+  ASSERT_TRUE(insMultiEnergy.has_value());
+  ASSERT_GT(insMultiAcc.z, 0.0);
+  EXPECT_TRUE(isFiniteDouble(insMultiAcc.z));
+  EXPECT_NEAR(std::log(insMultiAcc.z), -expectedLogDeletion, 1e-6);
+
+  System emptyConv = makeEmpty();
+  const auto [insConvEnergy, insConvAcc] = MC_Moves::insertionMove(random, emptyConv, 0);
   ASSERT_TRUE(insConvEnergy.has_value());
   ASSERT_GT(insConvAcc.z, 0.0);
   EXPECT_TRUE(isFiniteDouble(insConvAcc.z));
   EXPECT_NEAR(std::log(insConvAcc.z), -expectedLogDeletion, 1e-6);
+
+  // 1-bin CFCMC and CBCFCMC swaps perform direct endpoint crossings and must preserve the same log prefactor.
+  MCMoveProbabilities cfcmcProbs;
+  cfcmcProbs.setProbability(Move::Types::SwapCFCMC, 1.0);
+  cfcmcProbs.setProbability(Move::Types::SwapCBCFCMC, 1.0);
+  Component xCfcmc(forceField, "X", 190.0, 4.5e6, 0.01, {Atom({0.0, 0.0, 0.0}, 0.0, 1.0, 0, 0, 0, false, false)}, {},
+                   {}, 5, 1, cfcmcProbs, 1.0, false);
+  xCfcmc.molFraction = 1.0e-20;
+  System cfcmcOccupied(forceField, SimulationBox(20.0, 20.0, 20.0), false, 300.0, 1e4, 1.0, {}, {xCfcmc}, {}, {1}, 5);
+  cfcmcOccupied.components[0].molFraction = 1.0e-20;
+  cfcmcOccupied.components[0].fugacityCoefficient = 1.0;
+  cfcmcOccupied.pressure = occupied.pressure;
+  cfcmcOccupied.runningEnergies = cfcmcOccupied.computeTotalEnergies();
+
+  bool sawCfcmcDel = false, sawCbCfcmcDel = false;
+  for (int attempt = 0; attempt < 40 && (!sawCfcmcDel || !sawCbCfcmcDel); ++attempt)
+  {
+    if (!sawCfcmcDel)
+    {
+      const auto [e, acc] = MC_Moves::swapMove_CFCMC(random, cfcmcOccupied, 0, true, false);
+      if (acc.x > 0.0)
+      {
+        EXPECT_FALSE(e.has_value());
+        EXPECT_NEAR(std::log(acc.x), expectedLogDeletion, 1e-6);
+        sawCfcmcDel = true;
+      }
+    }
+    if (!sawCbCfcmcDel)
+    {
+      const auto [e, acc] = MC_Moves::swapMove_CFCMC_CBMC(random, cfcmcOccupied, 0, true, false);
+      if (acc.x > 0.0)
+      {
+        EXPECT_FALSE(e.has_value());
+        EXPECT_NEAR(std::log(acc.x), expectedLogDeletion, 1e-6);
+        sawCbCfcmcDel = true;
+      }
+    }
+  }
+  EXPECT_TRUE(sawCfcmcDel);
+  EXPECT_TRUE(sawCbCfcmcDel);
+
+  auto makeCfcmcEmpty = [&]()
+  {
+    System sys(forceField, SimulationBox(20.0, 20.0, 20.0), false, 300.0, 1e4, 1.0, {}, {xCfcmc}, {}, {0}, 5);
+    sys.components[0].molFraction = 1.0e-20;
+    sys.components[0].fugacityCoefficient = 1.0;
+    sys.pressure = occupied.pressure;
+    sys.runningEnergies = sys.computeTotalEnergies();
+    return sys;
+  };
+
+  bool sawCfcmcIns = false, sawCbCfcmcIns = false;
+  for (int attempt = 0; attempt < 40 && (!sawCfcmcIns || !sawCbCfcmcIns); ++attempt)
+  {
+    if (!sawCfcmcIns)
+    {
+      System cfcmcEmpty = makeCfcmcEmpty();
+      const auto [e, acc] = MC_Moves::swapMove_CFCMC(random, cfcmcEmpty, 0, false, true);
+      if (acc.z > 0.0)
+      {
+        EXPECT_TRUE(e.has_value());
+        EXPECT_NEAR(std::log(acc.z), -expectedLogDeletion, 1e-6);
+        sawCfcmcIns = true;
+      }
+    }
+    if (!sawCbCfcmcIns)
+    {
+      System cfcmcEmpty = makeCfcmcEmpty();
+      const auto [e, acc] = MC_Moves::swapMove_CFCMC_CBMC(random, cfcmcEmpty, 0, false, true);
+      if (acc.z > 0.0)
+      {
+        EXPECT_TRUE(e.has_value());
+        EXPECT_NEAR(std::log(acc.z), -expectedLogDeletion, 1e-6);
+        sawCbCfcmcIns = true;
+      }
+    }
+  }
+  EXPECT_TRUE(sawCfcmcIns);
+  EXPECT_TRUE(sawCbCfcmcIns);
 }
 
 // A reservoir of no fugacity (an external pressure of zero, a desorption into vacuum, or a mole fraction of zero): an
