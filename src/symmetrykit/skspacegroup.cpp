@@ -115,6 +115,43 @@ bool settingHasQualifier(const SKSpaceGroupSetting& setting, const std::string& 
   return extQualifier == qualifier;
 }
 
+// A symbol as it is compared: without the quotes of a CIF value around it, without spaces at either end, and with
+// one space where there were several. The quotes were left on (the CIF reader hands the value over as written) and
+// only the spaces outside them removed, so the Hall symbols that start with a space, as the non-centrosymmetric
+// ones are tabulated (' P 3 2', ' P 6 2'), matched no symbol as written, and with the spaces removed they are the
+// symbols of other groups: ' P 3 2' of P 3 1 2 (149) was read as 'P 32' of P 3_2 (145), with half the operations,
+// and ' P 6 2' of P 6 2 2 (177) as P 6_2 (171). Two spaces in a row ("P 3  2") did the same.
+std::string normalizedSymbol(const std::string& symbol)
+{
+  std::string trimmed = simplified(symbol);
+  if (trimmed.size() >= 2 && (trimmed.front() == '\'' || trimmed.front() == '"') && trimmed.back() == trimmed.front())
+  {
+    trimmed = simplified(trimmed.substr(1, trimmed.size() - 2));
+  }
+  std::string result;
+  result.reserve(trimmed.size());
+  for (const char c : trimmed)
+  {
+    const bool space = std::isspace(static_cast<unsigned char>(c)) != 0;
+    if (space && !result.empty() && result.back() == ' ') continue;
+    result.push_back(space ? ' ' : c);
+  }
+  return result;
+}
+
+// The short Hermann-Mauguin symbol of a monoclinic setting with unique axis b, "P 21/c" for "P 1 21/c 1": the
+// table has the full symbols only, and the short one is what the International Tables and most CIF files give.
+// Empty for every other setting (those with unique axis a or c have no short symbol of their own).
+std::string monoclinicShortSymbol(const SKSpaceGroupSetting& setting)
+{
+  if (setting.number() < 3 || setting.number() > 15) return {};
+  std::vector<std::string> tokens;
+  std::istringstream stream(setting.HMString());
+  for (std::string token; stream >> token;) tokens.push_back(token);
+  if (tokens.size() != 4 || tokens[1] != "1" || tokens[3] != "1") return {};
+  return tokens[0] + " " + tokens[2];
+}
+
 // splits a trailing ":qualifier" off a (lower-case, simplified) symbol; a quoted symbol closes after the qualifier
 std::string splitQualifier(std::string& symbol)
 {
@@ -140,7 +177,7 @@ std::optional<std::size_t> SKSpaceGroup::HallNumber(std::string string)
   // Three pairs of origin-choice-1 settings of group 68 (C c c a / C c c b, A b a a / A c a a, B b c b / B b a b)
   // share a Hall symbol, their operations being identical; the bare symbol gives the first of a pair, and a
   // setting qualifier after a colon ("C 2 2 -1ac :ba-c") selects the other, as for the Hermann-Mauguin symbols.
-  std::string spaceSearchGroupString = toLower(simplified(string));
+  std::string spaceSearchGroupString = toLower(normalizedSymbol(string));
   const std::string qualifier = splitQualifier(spaceSearchGroupString);
   std::string spaceStrippedSearchString = spaceSearchGroupString;
   std::erase(spaceStrippedSearchString, ' ');
@@ -174,7 +211,7 @@ std::optional<std::size_t> SKSpaceGroup::HallNumberFromHMString(std::string stri
   // share a bare symbol (the two origin choices, the hexagonal and rhombohedral axes, the axis permutations), so
   // the qualifier selects among them and, without one, the standard setting is preferred. The qualifier used to be
   // ignored, which made such symbols unreadable and left the alternative settings unreachable.
-  std::string spaceSearchGroupString = toLower(simplified(string));
+  std::string spaceSearchGroupString = toLower(normalizedSymbol(string));
   const std::string qualifier = splitQualifier(spaceSearchGroupString);
   std::string spaceStrippedSearchString = spaceSearchGroupString;
   std::erase(spaceStrippedSearchString, ' ');
@@ -189,11 +226,16 @@ std::optional<std::size_t> SKSpaceGroup::HallNumberFromHMString(std::string stri
     {
       const SKSpaceGroupSetting& setting = SKSpaceGroupDataBase::spaceGroupData[i];
       std::string storedSpaceGroupString = toLower(simplified(setting.HMString()));
+      // The short symbol of a monoclinic setting, "P 21/c" or "P21/c": none of them was found, and a CIF file
+      // with such a symbol and no Hall symbol or list of operations was expanded with the first setting of its
+      // group number ("P 21/n" as P 1 21/c 1), or as P 1 without a number.
+      std::string shortSymbol = toLower(monoclinicShortSymbol(setting));
 
       bool matches = false;
       if (!stripped)
       {
-        matches = SKSpaceGroup::matchSpacegroup(spaceSearchGroupString, storedSpaceGroupString);
+        matches = SKSpaceGroup::matchSpacegroup(spaceSearchGroupString, storedSpaceGroupString) ||
+                  (!shortSymbol.empty() && SKSpaceGroup::matchSpacegroup(spaceSearchGroupString, shortSymbol));
         if (!matches && setting.qualifier() == "H")
         {
           matches = SKSpaceGroup::matchSpacegroup(spaceSearchGroupString, storedSpaceGroupString.replace(0, 1, "h"));
@@ -203,7 +245,9 @@ std::optional<std::size_t> SKSpaceGroup::HallNumberFromHMString(std::string stri
       {
         // the symbol with its spaces removed, as "Fm-3m" is written (see HallNumber)
         std::erase(storedSpaceGroupString, ' ');
-        matches = SKSpaceGroup::matchSpacegroup(spaceStrippedSearchString, storedSpaceGroupString);
+        std::erase(shortSymbol, ' ');
+        matches = SKSpaceGroup::matchSpacegroup(spaceStrippedSearchString, storedSpaceGroupString) ||
+                  (!shortSymbol.empty() && SKSpaceGroup::matchSpacegroup(spaceStrippedSearchString, shortSymbol));
         // the H-prefixed symbol of the hexagonal-axes setting, as in the pass above: "H-3m" was not read while
         // "H -3 m" was
         if (!matches && setting.qualifier() == "H")

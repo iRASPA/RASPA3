@@ -1753,7 +1753,7 @@ void DynamicallyCorrectedTSTFreeEnergy::sampleWindow(std::size_t replicaId, std:
     std::size_t mAhead = occupancy[ahead] - ((own == ahead) ? 1uz : 0uz);
     // Counted per fine bin of the slab, unweighted. The bias of a window depends on x only and is constant over
     // a fine bin, so inside one bin every window samples the unbiased P(n_A, n_B | x) and their counts can be
-    // added; the analysis weights the bins with the reweighted density ('analyzeOccupancies'). Each sample used
+    // added; the analysis adds the bins up, each with its number of samples ('analyzeOccupancies'). Each sample used
     // to carry exp(w_k(x) - w_k(0)) and the windows were summed as they came: one sample in the tail of a window
     // centered a few A away weighs e^20 and more, and outweighed everything the window on the barrier sampled.
     const std::size_t pairs = DcTSTWindowAccumulator::numberOfOccupancyPairs;
@@ -2471,7 +2471,7 @@ DynamicallyCorrectedTSTFreeEnergy::ProfileResult DynamicallyCorrectedTSTFreeEner
 }
 
 DynamicallyCorrectedTSTFreeEnergy::OccupancyDistribution DynamicallyCorrectedTSTFreeEnergy::analyzeOccupancies(
-    const ProfileResult& profile) const
+    [[maybe_unused]] const ProfileResult& profile) const
 {
   OccupancyDistribution result;
   result.size = DcTSTPilotAccumulator::maximumOccupancy + 1uz;
@@ -2523,49 +2523,31 @@ DynamicallyCorrectedTSTFreeEnergy::OccupancyDistribution DynamicallyCorrectedTST
     result.requestedProbabilityError = meanAndError(blockRequested).second;
   }
 
-  // P(n_A, n_B | q*) from the window stage: the counts of all windows pooled per fine bin of the slab (inside a
-  // bin every window samples the same P(n_A, n_B | x)), the bins then weighted with the reweighted density
-  // exp(-beta F) of the profile. Without a profile the bins are weighted by their counts, which is the
-  // distribution over the slab as the windows sampled it.
+  // P(n_A, n_B | q*) from the window stage: the counts of all windows over the fine bins of the slab |x| < 0.25 A
+  // about the dividing plane, added up. Inside a bin every window samples the same P(n_A, n_B | x), so the counts
+  // of a bin can be added, and with the distribution taken as the same over the slab, which is what a slab is
+  // for, the best weight of a bin is its number of samples. The bins were weighted with the density exp(-beta F)
+  // of the profile instead: that is lowest on the barrier itself and highest at the two edges of the slab, so the
+  // plane the distribution is asked for counted least, and since the weight did not know of the number of
+  // samples, a bin at the edge with one sample in it (a bin that the slab covers only in part, too) counted as
+  // much as or more than a bin with thousands, which made the estimate as noisy as that one sample.
   const std::size_t pairs = result.size * result.size;
   result.jointAtBarrier.assign(pairs, 0.0);
-  const std::size_t slabBegin = barrierSlabBegin();
-  const std::size_t slabBins = barrierSlabEnd() - slabBegin;
-  std::vector<double> pooled(slabBins * pairs, 0.0);
+  const std::size_t slabBins = barrierSlabEnd() - barrierSlabBegin();
+  double norm{0.0};
   for (const DcTSTWindowAccumulator& accumulator : windowData)
   {
-    if (accumulator.barrierOccupancyPairs.size() != pooled.size()) continue;
-    for (std::size_t i = 0; i < pooled.size(); ++i) pooled[i] += accumulator.barrierOccupancyPairs[i];
+    if (accumulator.barrierOccupancyPairs.size() != slabBins * pairs) continue;
+    for (std::size_t b = 0; b < slabBins; ++b)
+    {
+      for (std::size_t i = 0; i < pairs; ++i)
+      {
+        const double count = accumulator.barrierOccupancyPairs[b * pairs + i];
+        result.jointAtBarrier[i] += count;
+        norm += count;
+      }
+    }
     result.totalAtBarrier += accumulator.barrierOccupancySamples;
-  }
-  const bool useProfile = profile.available && profile.fineFreeEnergy.size() == grid.numberOfBins &&
-                          profile.fineDefined.size() == grid.numberOfBins;
-  double lowestFreeEnergy = std::numeric_limits<double>::max();
-  std::vector<double> binCount(slabBins, 0.0);
-  for (std::size_t b = 0; b < slabBins; ++b)
-  {
-    binCount[b] = std::accumulate(pooled.begin() + static_cast<std::ptrdiff_t>(b * pairs),
-                                  pooled.begin() + static_cast<std::ptrdiff_t>((b + 1uz) * pairs), 0.0);
-    if (useProfile && binCount[b] > 0.0 && profile.fineDefined[slabBegin + b])
-    {
-      lowestFreeEnergy = std::min(lowestFreeEnergy, profile.fineFreeEnergy[slabBegin + b]);
-    }
-  }
-  double norm{0.0};
-  for (std::size_t b = 0; b < slabBins; ++b)
-  {
-    if (!(binCount[b] > 0.0)) continue;
-    double weight = binCount[b];
-    if (useProfile)
-    {
-      if (!profile.fineDefined[slabBegin + b]) continue;
-      weight = std::exp(-(profile.fineFreeEnergy[slabBegin + b] - lowestFreeEnergy));
-    }
-    for (std::size_t i = 0; i < pairs; ++i)
-    {
-      result.jointAtBarrier[i] += weight * pooled[b * pairs + i] / binCount[b];
-    }
-    norm += weight;
   }
   if (norm > 0.0)
   {
@@ -2972,6 +2954,9 @@ void DynamicallyCorrectedTSTFreeEnergy::output()
   if (occupancies.available)
   {
     nlohmann::json& json = outputJson["results"]["cageOccupancies"];
+    // (how the occupancies at the barrier were counted: both directions, or the hop along the normal; the
+    // transmission run counts its classes the same way)
+    json["mirrorSymmetry"] = settings.mirrorSymmetry;
     json["meanA"] = occupancies.meanA;
     json["meanB"] = occupancies.meanB;
     json["samples"] = occupancies.total;

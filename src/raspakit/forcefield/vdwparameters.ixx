@@ -336,6 +336,27 @@ export inline void computeTangToenniesDampingCoefficients(double r, double b, do
   double val = std::exp(-b * r);
   double br = b * r;
 
+  // At short range f_n is of the order of (b r)^(n + 1) / (n + 1)!, and as one less a sum next to one it is the
+  // rounding of that difference, of either sign, which the division by r^n that follows makes large. There it is
+  // the rest of the series of the exponential, exp(-b r) sum_{k > n} (b r)^k / k!, whose terms are all positive.
+  if (br < 6.0)
+  {
+    double term = val;  // exp(-b r) (b r)^k / k!
+    double remainder6 = 0.0, remainder8 = 0.0, remainder10 = 0.0;
+    for (std::size_t k = 1; k <= 200; ++k)
+    {
+      term *= br / static_cast<double>(k);
+      if (k > 6) remainder6 += term;
+      if (k > 8) remainder8 += term;
+      if (k > 10) remainder10 += term;
+      if (k > 10 && term <= std::numeric_limits<double>::epsilon() * remainder10) break;
+    }
+    f6 = remainder6;
+    f8 = remainder8;
+    f10 = remainder10;
+    return;
+  }
+
   double power = 1.0;
   double factorial = 1.0;
   double sum = val;

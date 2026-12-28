@@ -37,6 +37,22 @@ void checkBuffer(cl_int err, const char *what)
     throw std::runtime_error(std::format("OpenCL {} failed (err {})\n", what, err));
   }
 }
+
+// A context on one device, with the platform of the device named in its properties. Without the properties the
+// platform is left to the implementation, and a loader with several installed drivers (the ICD loaders of Linux and
+// Windows) may refuse to choose (CL_INVALID_PLATFORM): no device then passed the probe, and OpenCL was not used.
+cl_context createContextOnDevice(cl_device_id device, cl_int *err)
+{
+  cl_platform_id platform = nullptr;
+  if (clGetDeviceInfo(device, CL_DEVICE_PLATFORM, sizeof(platform), &platform, nullptr) == CL_SUCCESS &&
+      platform != nullptr)
+  {
+    const cl_context_properties properties[] = {CL_CONTEXT_PLATFORM,
+                                                reinterpret_cast<cl_context_properties>(platform), 0};
+    return clCreateContext(properties, 1, &device, nullptr, nullptr, err);
+  }
+  return clCreateContext(nullptr, 1, &device, nullptr, nullptr, err);
+}
 }  // namespace
 
 cl_mem OpenCL::createBuffer(cl_mem_flags flags, std::size_t bytes)
@@ -106,7 +122,7 @@ void OpenCL::initialize()
 
     if (device_id.has_value())
     {
-      cl_context context = clCreateContext(nullptr, 1, &device_id.value(), nullptr, nullptr, &err);
+      cl_context context = createContextOnDevice(device_id.value(), &err);
       if (err == CL_SUCCESS)
       {
         cl_command_queue command_queue = clCreateCommandQueue(context, device_id.value(), 0, &err);
@@ -131,7 +147,7 @@ void OpenCL::initialize()
 
     if (device_id.has_value())
     {
-      cl_context context = clCreateContext(nullptr, 1, &device_id.value(), nullptr, nullptr, &err);
+      cl_context context = createContextOnDevice(device_id.value(), &err);
       if (err == CL_SUCCESS)
       {
         cl_command_queue command_queue = clCreateCommandQueue(context, device_id.value(), 0, &err);
@@ -370,7 +386,7 @@ std::optional<cl_device_id> OpenCL::bestOpenCLDevice(cl_device_type device_type)
         continue;
       }
 
-      cl_context context = clCreateContext(nullptr, 1, &devices[j], nullptr, nullptr, &err);
+      cl_context context = createContextOnDevice(devices[j], &err);
 
       if (err != CL_SUCCESS)
       {

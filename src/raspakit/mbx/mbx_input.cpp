@@ -925,6 +925,10 @@ void MBXSystemInput::configure(MBXInputJSON& value, System& current, const MBXRu
   if ((execution.gpuWaterDimerWarps || execution.gpuWaterConcurrentPIP) && !execution.gpuFusedDimerRows &&
       (!run.restartFromBinary || value.contains("MBXGPUFusedDimerRows")))
     throw std::invalid_argument("Water pair scheduling requires MBXGPUFusedDimerRows");
+  // (water ESP has only the isotropic pressure from strained energies, which is not there with an external field:
+  // refused here and not at the first pressure sample of the production, see System::validateMBX)
+  if (execution.gpuWaterESP && hasExternalField)
+    throw std::invalid_argument("MBXGPUWaterESP requires bulk water without an external field.");
   if ((execution.gpuWaterESP || execution.gpuWaterIncrementalField || execution.gpuWaterPMEFirst ||
        execution.gpuWaterPolarizableSitesOnly || execution.gpuWaterPCGFusion) &&
       !run.restartFromBinary)

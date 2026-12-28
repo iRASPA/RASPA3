@@ -326,6 +326,7 @@ void NLDFT::solve()
     std::print(out, "\n");
   }
 
+  result.writeReport = outputToFiles;
   result.run(backend, interactions, crystal, probe, gridSize, orientations, system.temperature, spheres,
              useElectrostatics, relativePrecision);
 }

@@ -247,6 +247,8 @@ export struct NLDFTIsotherm
   double seconds{0.0};
   bool molecular{false};
   std::size_t numberOfOrientations{1};
+  // whether 'run' writes its report, <framework>.<probe>.energy.nldft.txt, in the working directory
+  bool writeReport{true};
 
   NLDFTIsotherm();
   ~NLDFTIsotherm();

@@ -418,7 +418,11 @@ void HyperParallelTempering::performSwapSweep(SimulationStage stage, std::size_t
   // pressure) at every sweep: there the offset changes with every sweep, as in ParallelTempering. Halved as on the
   // grid, each pairing was used twice in a row, and a configuration moved along the ladder half as often.
   const bool grid = numberOfTemperatures >= 2uz && numberOfPressures >= 2uz;
-  const std::size_t offset = (grid ? swapSweeps / 2uz : swapSweeps) % 2uz;
+  // (two state points in the direction of this sweep are one pair, at offset zero: with the offset alternating
+  // every second visit of the direction paired nothing)
+  const std::size_t offset = (temperatureDirection ? numberOfTemperatures : numberOfPressures) > 2uz
+                                 ? (grid ? swapSweeps / 2uz : swapSweeps) % 2uz
+                                 : 0uz;
 
   if (temperatureDirection)
   {

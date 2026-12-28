@@ -8,6 +8,7 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -134,6 +135,10 @@ class NativeClusterLedger
   };
   using Tables = std::map<Family, FlatClusterTable>;
   Tables terms_;
+  // The families whose energies have been compared with the native calculation. Without a cache ('retain' off)
+  // there is no table of a family to tell a new one by, and only the very first sum was compared: a family of
+  // dimers or trimers that came up later was never checked.
+  std::set<Family> verified_;
   Coordinates cell_;
   double cutoff_{};
   std::size_t storage_{};
@@ -159,6 +164,7 @@ class NativeClusterLedger
     if (cell != cell_ || cutoff != cutoff_ || generated_ != generated)
     {
       terms_.clear();
+      verified_.clear();
       storage_ = 0;
       cell_ = cell;
       cutoff_ = cutoff;
@@ -250,7 +256,11 @@ class NativeClusterLedger
         }
       }
       if (retain && lastTable==terms_.end()) newFamily=true;
-      if (!lastBatch) lastBatch = &batches[family];
+      if (!lastBatch)
+      {
+        lastBatch = &batches[family];
+        if (!verified_.contains(family)) newFamily=true;
+      }
       auto& batch = *lastBatch;
       for (std::size_t j=0; j<order; ++j)
         batch.xyz[j].insert(batch.xyz[j].end(),r[j].begin(),r[j].end());
@@ -311,11 +321,13 @@ class NativeClusterLedger
       {
         disabled_ = true;
         terms_.clear();
+        verified_.clear();
         ++fallbacks;
         if (verify) throw std::runtime_error("MBX native cluster cache disagrees with the full scalar energy");
         return reference;
       }
       checked_ = true;
+      for (const auto& entry : batches) verified_.insert(entry.first);
     }
     return value;
   }

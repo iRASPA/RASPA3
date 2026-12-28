@@ -530,7 +530,9 @@ void ParallelTemperingMolecularDynamics::performSwapSweep(SimulationStage stage,
 
   // the replicas keep their temperatures; the configurations migrate through the ladder.
   // alternate the pairing offset between sweeps so configurations can traverse the whole ladder
-  const std::size_t offset = swapSweeps % 2uz;
+  // (a ladder of two has one pair, at offset zero: with the offset alternating every second sweep paired nothing,
+  // so that half the swaps were not attempted and a round trip took twice the sweeps)
+  const std::size_t offset = numberOfReplicas > 2uz ? swapSweeps % 2uz : 0uz;
   for (std::size_t replicaId = offset; replicaId + 1 < numberOfReplicas; replicaId += 2uz)
   {
     ++swapAttempts;

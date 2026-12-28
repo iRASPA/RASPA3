@@ -1561,3 +1561,64 @@ TEST(SYMMETRY_STRUCTURE_FIXES, a_buried_fourth_site_interrupts_the_free_space_tr
   }
   EXPECT_TRUE(std::ranges::any_of(diagram(0.204286, 0.15).edges, bridge));
 }
+
+// The short Hermann-Mauguin symbols of the monoclinic groups ("P 21/c", the most common space group of molecular
+// crystals) are those of the settings with unique axis b, which the table lists in full ("P 1 21/c 1"): they
+// matched nothing, and a structure given with one was read without symmetry.
+TEST(SYMMETRY_STRUCTURE_FIXES, short_monoclinic_symbols_are_those_of_the_unique_axis_b_settings)
+{
+  for (const auto& [shortSymbol, fullSymbol, number] :
+       {std::tuple{"P 21/c", "P 1 21/c 1", 14uz}, std::tuple{"P21/c", "P 1 21/c 1", 14uz},
+        std::tuple{"P21/n", "P 1 21/n 1", 14uz}, std::tuple{"P 21/n", "P 1 21/n 1", 14uz},
+        std::tuple{"C 2/c", "C 1 2/c 1", 15uz}, std::tuple{"C2/c", "C 1 2/c 1", 15uz},
+        std::tuple{"I 2/a", "I 1 2/a 1", 15uz}, std::tuple{"P 21", "P 1 21 1", 4uz},
+        std::tuple{"C 2/m", "C 1 2/m 1", 12uz}, std::tuple{"'P 21/c'", "P 1 21/c 1", 14uz},
+        std::tuple{"P 2", "P 1 2 1", 3uz}, std::tuple{"C c", "C 1 c 1", 9uz}})
+  {
+    const std::optional<std::size_t> full = SKSpaceGroup::HallNumberFromHMString(fullSymbol);
+    const std::optional<std::size_t> abbreviated = SKSpaceGroup::HallNumberFromHMString(shortSymbol);
+    ASSERT_TRUE(full.has_value()) << fullSymbol;
+    ASSERT_TRUE(abbreviated.has_value()) << shortSymbol;
+    EXPECT_EQ(*abbreviated, *full) << shortSymbol;
+    EXPECT_EQ(SKSpaceGroupDataBase::spaceGroupData[*abbreviated].number(), number) << shortSymbol;
+  }
+  // symbols that are complete as they are keep their own settings
+  EXPECT_EQ(SKSpaceGroupDataBase::spaceGroupData[*SKSpaceGroup::HallNumberFromHMString("P 2 2 2")].number(), 16uz);
+  EXPECT_EQ(SKSpaceGroupDataBase::spaceGroupData[*SKSpaceGroup::HallNumberFromHMString("P 1")].number(), 1uz);
+  EXPECT_EQ(SKSpaceGroupDataBase::spaceGroupData[*SKSpaceGroup::HallNumberFromHMString("P -1")].number(), 2uz);
+}
+
+// A Hall symbol in the quotes of a CIF file, with the leading space that the tabulated ones have, or with two
+// spaces in a row, matched no symbol as written; with its spaces removed " P 3 2" of P 3 1 2 is "P 32" of P 3_2,
+// a group with half the operations, and " P 6 2" of P 6 2 2 that of P 6_2.
+TEST(SYMMETRY_STRUCTURE_FIXES, quoted_and_doubly_spaced_hall_symbols_are_read_as_written)
+{
+  const auto numberOf = [](const std::string& symbol) -> std::size_t
+  {
+    const std::optional<std::size_t> hall = SKSpaceGroup::HallNumber(symbol);
+    return hall.has_value() ? SKSpaceGroupDataBase::spaceGroupData[*hall].number() : 0uz;
+  };
+  for (const std::size_t group : {149uz, 177uz, 150uz, 145uz, 171uz, 14uz, 227uz})
+  {
+    // the first setting of the group in the table, and its Hall symbol in the ways a file can have it
+    std::size_t hall = 1;
+    while (SKSpaceGroupDataBase::spaceGroupData[hall].number() != group) ++hall;
+    const std::string symbol = SKSpaceGroupDataBase::spaceGroupData[hall].HallString();
+    std::string doubled;
+    for (const char c : symbol) doubled += c == ' ' ? std::string("  ") : std::string(1, c);
+    for (const std::string& written : {symbol, "'" + symbol + "'", "' " + symbol + " '", "  " + symbol + "  ", doubled,
+                                      "'" + doubled + "'"})
+    {
+      EXPECT_EQ(numberOf(written), group) << "[" << written << "]";
+    }
+  }
+}
+
+// A set of operations has a centring from the start: the member had no initial value, and a copy of a set read it.
+TEST(SYMMETRY_STRUCTURE_FIXES, a_set_of_operations_starts_primitive)
+{
+  EXPECT_EQ(SKSymmetryOperationSet().centring, Centring::primitive);
+  EXPECT_EQ(SKIntegerSymmetryOperationSet().centring, Centring::primitive);
+  EXPECT_EQ(SKSymmetryOperationSet(std::vector<SKSeitzMatrix>{}).centring, Centring::primitive);
+  EXPECT_EQ(SKIntegerSymmetryOperationSet(std::vector<SKSeitzIntegerMatrix>{}).centring, Centring::primitive);
+}

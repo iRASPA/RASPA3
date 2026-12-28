@@ -1261,6 +1261,61 @@ TEST(TMMC_SHARED_BIAS, a_loading_that_cbmc_cannot_reach_closes_the_range)
   }
 }
 
+// The loading where the tail becomes negligible can be a measured one, with the step that integer CBMC cannot make
+// after it. The attempts and the expected counts that were asked for were those of the measured step: a handful of
+// attempts at the loading above it, none of them accepted, then closed the range, and the confirmation needed no
+// new attempt there.
+TEST(TMMC_SHARED_BIAS, an_unreachable_step_after_a_measured_one_needs_attempts_of_its_own)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 1;
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.sharedBias = p.hybridTM = true;
+  p.numberOfEquilibrationCycles = 1000000;
+  enum class Case { Closes, FewAttempts, NoNewAttempts };
+  for (const auto type : {Case::Closes, Case::FewAttempts, Case::NoNewAttempts})
+  {
+    ParallelTMMC d(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
+    d.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    d.nitrogenBETPressurePlan = makePlan();
+    auto& scout = d.nitrogenBETFillingCeiling.emplace();
+    scout.meanOccupancy = 7.5;
+    scout.peakOccupancy = 8;
+    scout.saturationPressure = d.referencePressure;
+    d.adaptiveCeiling = d.ceilingFinalized = d.denseScoutDone = true;
+    d.ceilingFloor = 18;
+    d.ceilingLimit = 25;
+    d.windowTravelTests.resize(1);
+    d.walkerJsons.resize(1);
+    d.windowTravelTests.front().refining = true;
+    auto& stats = d.outputJson["output"]["tmmc"];
+    stats["denseCeilingScout"] = {{"agreement", true}, {"mean", 7.6}};
+    auto& rows = d.systems.front().tmmc.cmatrix;
+    std::ranges::fill(rows, double3{});
+    for (std::size_t n = 0; n < 8; ++n) rows[n] = double3(20, 1e6, 1000);
+    // two measured steps of 1e-4 and 5e-4, after which the tail is negligible, and a loading that was hardly visited
+    rows[8] = double3(20, 1e6, 20);
+    rows[9] = double3(200000, 1e6, 16);
+    rows[10] = double3(32000, type == Case::FewAttempts ? 0.0 : 4e6, 1e-9);
+    d.refineCeiling(200000);
+    EXPECT_EQ(d.maxMacrostate, 20uz);
+    for (auto& row : rows) row = row * 2.0;
+    // (the attempts at the measured loading are new, those at the loading above it are not)
+    if (type == Case::NoNewAttempts) rows[10] = double3(32000, 4e6, 1e-9);
+    d.refineCeiling(205000);
+    if (type == Case::Closes)
+    {
+      EXPECT_EQ(d.maxMacrostate, 9uz);
+      EXPECT_TRUE(stats.contains("closedCeiling"));
+    }
+    else
+    {
+      EXPECT_EQ(d.maxMacrostate, 20uz) << static_cast<int>(type);
+      EXPECT_FALSE(stats.contains("closedCeiling")) << static_cast<int>(type);
+    }
+  }
+}
+
 // A dense start can end in a packing a few molecules above the equilibrium loading. Any disagreement used to lock the
 // current maximum, far above both plateaus, for the rest of the run.
 TEST(TMMC_SHARED_BIAS, a_disagreeing_dense_plateau_sets_the_floor_with_its_own_margin)

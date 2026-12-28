@@ -3,6 +3,7 @@
 import std;
 
 import double4;
+import finite_value;
 import units;
 import pseudo_atom;
 import vdwparameters;
@@ -497,4 +498,86 @@ TEST(vdw_potentials, mie_tail_correction_refuses_exponents_of_three_or_less)
   const VDWParameters repulsiveOnly(VDWParameters::Type::Mie, {6.0e7, 12.0, 0.0, 3.0});
   EXPECT_NO_THROW(static_cast<void>(ForceField({pseudoAtom}, {repulsiveOnly}, ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0,
                              12.0, false, true, false)));
+}
+
+// The damped dispersion of Pellenq and Nicholson at short range. The damping factor f_n = 1 - exp(-b r) sum_{k <= n}
+// (b r)^k / k! is of the order of (b r)^(n + 1) there, and as a difference of numbers next to one it was its
+// rounding, which the division by r^n made as large as the repulsion and of either sign: an overlap of two atoms
+// had an energy of -1e30 K. It is the rest of the series, of positive terms, in which f_n / r^n has no small
+// numbers.
+TEST(vdw_potentials, pellenq_nicholson_dispersion_stays_damped_at_overlap)
+{
+  const std::vector<double> p{1.0e7, 3.5, 1.0e6, 1.0e7, 1.0e8};
+  PseudoAtom pseudoAtom("A", false, 12.0, 0.0, 0.0, 6, false);
+  ForceField forceField({pseudoAtom}, {VDWParameters(VDWParameters::Type::PellenqNicholson, p)},
+                        ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, false, false, false);
+  // f_n(b r) / r^n = b^n exp(-b r) sum_{m >= 1} (b r)^m / (n + m)!
+  const auto damped = [&](int n, double r)
+  {
+    const long double x = static_cast<long double>(p[1]) * r;
+    long double factorial = 1.0L;
+    for (int k = 2; k <= n; ++k) factorial *= k;
+    long double sum = 0.0L, power = 1.0L;
+    for (int m = 1; m < 200; ++m)
+    {
+      power *= x;
+      factorial *= n + m;
+      sum += power / factorial;
+    }
+    return static_cast<double>(std::pow(static_cast<long double>(p[1]), n) * std::exp(-x) * sum);
+  };
+  double previous = std::numeric_limits<double>::max();
+  for (const double r : {1.0e-6, 6.0e-4, 0.01, 0.1, 0.5, 1.0, 1.5, 1.7, 1.72, 2.0, 3.0})
+  {
+    const double reference =
+        p[0] * std::exp(-p[1] * r) - p[2] * damped(6, r) - p[3] * damped(8, r) - p[4] * damped(10, r);
+    const double energy = Potentials::potentialVDW<0>(forceField, 1.0, 1.0, r * r, 0, 0).energy * Units::EnergyToKelvin;
+    EXPECT_NEAR(energy, reference, 1.0e-9 * std::max(1.0, std::abs(reference))) << r;
+    // the repulsion decays without a turn up to the well (the minimum is at 1.6 Angstrom)
+    if (r <= 1.5)
+    {
+      EXPECT_LT(energy, previous) << r;
+    }
+    previous = energy;
+  }
+  // (the values of the report: 9.599e6 K at 0.01 and 9.976e6 K at 0.0006 Angstrom)
+  EXPECT_NEAR(Potentials::potentialVDW<0>(forceField, 1.0, 1.0, 1.0e-4, 0, 0).energy * Units::EnergyToKelvin, 9.599e6,
+              2.0e3);
+  EXPECT_NEAR(Potentials::potentialVDW<0>(forceField, 1.0, 1.0, 3.6e-7, 0, 0).energy * Units::EnergyToKelvin, 9.976e6,
+              2.0e3);
+}
+
+// A steep Mie potential at an overlap: r^-n is beyond the range of a double below a distance that a trial position
+// can have (1e-10 Angstrom for n = 31), and the infinity times a zero of the scaling was not a number, in the
+// energy for a molecule that is being inserted and in dU/dlambda at full coupling. The energy of an overlap is
+// large and has a sign.
+TEST(vdw_potentials, steep_mie_potentials_have_an_energy_at_an_overlap)
+{
+  PseudoAtom pseudoAtom("A", false, 12.0, 0.0, 0.0, 6, false);
+  for (const double exponent : {12.0, 16.0, 24.0, 31.0, 48.0})
+  {
+    ForceField forceField({pseudoAtom}, {VDWParameters(VDWParameters::Type::Mie, {6.0e7, exponent, 2.5e4, 6.0})},
+                          ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, false);
+    for (const double scaling : {0.0, 1.0e-3, 0.2, 0.5, 0.95, 1.0})
+    {
+      for (const double rr : {0.0, 1.0e-300, 1.0e-40, 1.0e-20, 1.0e-10, 1.0e-4, 0.01, 1.0})
+      {
+        const Potentials::PairDerivatives<0> value = Potentials::potentialVDW<0>(forceField, scaling, 1.0, rr, 0, 0);
+        // (the bits are looked at: the tests are compiled with -ffast-math, under which a comparison with a value
+        // that is not a number has no meaning)
+        const auto isNotANumber = [](double x)
+        {
+          const std::uint64_t bits = std::bit_cast<std::uint64_t>(x);
+          return (bits & 0x7ff0000000000000ull) == 0x7ff0000000000000ull && (bits & 0x000fffffffffffffull) != 0;
+        };
+        EXPECT_FALSE(isNotANumber(value.energy)) << exponent << " at rr = " << rr << ", lambda = " << scaling;
+        EXPECT_FALSE(isNotANumber(value.dUdlambda)) << exponent << " at rr = " << rr << ", lambda = " << scaling;
+        if (scaling == 1.0 && rr <= 1.0e-4)
+        {
+          EXPECT_TRUE(isFiniteValue(value.energy)) << exponent << " at rr = " << rr;
+          EXPECT_GT(value.energy * Units::EnergyToKelvin, 1.0e9) << exponent << " at rr = " << rr;
+        }
+      }
+    }
+  }
 }

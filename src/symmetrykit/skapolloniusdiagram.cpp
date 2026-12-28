@@ -479,6 +479,11 @@ std::vector<std::size_t> coincidentGroups(const double3x3& unitCell, const doubl
             const std::size_t left = find(p);
             const std::size_t right = find(cluster.front());
             if (left == right) continue;
+            // (The nearest image by rounding the fractional difference: for two points within the tolerance of
+            // each other after some lattice translation, the fractional difference is that translation plus at
+            // most tolerance / width along each axis, which rounds to the translation as long as every
+            // perpendicular width is above twice the tolerance. That holds for any cell of atoms, however
+            // sheared: a width of 2e-6 Angstrom is not one. No search over further images is therefore made.)
             const bool matches = std::ranges::any_of(cluster, [&](std::size_t other)
             {
               double3 delta = inverseCell * (positions[p] - positions[other]);
@@ -2762,6 +2767,45 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
           }
         }
         if (intruded) continue;
+
+        // The part of the ring inside the spheres, over the free region, once more and exactly. A site that
+        // intrudes there leaves no vertex (those of negative clearance are not kept), so the samples above are
+        // all that tell of it, and they are even in the clearance: next to the pinch, where the clearance is at
+        // its lowest and changes least along the curve, two of them are 12 degrees of the ring apart, and a site
+        // that reached the curve only between them left a ring that is not there. Where a fourth site begins or
+        // ends to intrude, the sphere of the curve touches all four: the tangent spheres of the four, as for the
+        // arcs between two vertices above. (A site that intrudes without such a point does so all the way
+        // round, which the samples do see.)
+        if (!allowNegativeRadius && minimumClearance < 0.0)
+        {
+          // every centre of the buried part lies within site 0: a site that intrudes there overlaps it
+          const double3 home = grid.positions[indices[0]];
+          bool interrupted = false;
+          grid.forEachNear(home, tripleRadii[0] + maximumRadius,
+                           [&](std::size_t j, const double3& image, const int3&)
+          {
+            if (interrupted || (image - home).length() >= tripleRadii[0] + radii[j]) return;
+            const double3 site = centres[0] + (image - home);
+            for (std::size_t i = 0; i < 3; ++i)
+              if (j == indices[i] && (site - centres[i]).length() < emptinessTolerance) return;
+
+            const double radius = radii[j] - emptinessTolerance;
+            if (radius <= 0.0) return;
+            for (const auto& contact : tangentSpheresOf({centres[0], centres[1], centres[2], site},
+                                                        {tripleRadii[0], tripleRadii[1], tripleRadii[2], radius}, true))
+            {
+              // (on the ring and inside the spheres: not below what the curve reaches, where the distances
+              // to the sites would be negative)
+              if (contact.radius < 0.0 && contact.radius >= minimumClearance - 1.0e-9 &&
+                  contact.radius + radius > 0.0)
+              {
+                interrupted = true;
+                return;
+              }
+            }
+          });
+          if (interrupted) continue;
+        }
 
         // The two branches meet at both ends, so closing the ring joins their far ends to each other.
         if (previousOnBranch[0].has_value() && previousOnBranch[1].has_value())

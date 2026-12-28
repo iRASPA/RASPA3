@@ -391,6 +391,9 @@ export struct DynamicallyCorrectedTST
   /// P(n_A, n_B) and P(n_A, n_B | q*) of the free-energy input (keys "nA,nB"); their ratio is k^TST(n_A -> n_B)/k^TST.
   std::map<std::pair<std::size_t, std::size_t>, double> occupancyWeights{};
   std::map<std::pair<std::size_t, std::size_t>, double> barrierOccupancyWeights{};
+  /// whether the two directions over the barrier are equivalent ('MirrorSymmetry' of the free-energy run): the
+  /// occupancy classes then take the hop of the time-reversed member too
+  bool mirroredOccupancyClasses{false};
   /// Minimum number of trajectory members for an occupancy class to supply a rate.
   static constexpr std::size_t minimumClassMembers = 20;
 

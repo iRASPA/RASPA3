@@ -4506,6 +4506,12 @@ static bool closeCeiling(ParallelTMMC& driver, std::span<const PooledLink> links
   std::optional<Candidate> candidate;
   bool steep = false;
   double relative = 1.0;
+  // The attempts and the expected counts of the step that was found steep, which need not be the step the range
+  // closes at: the candidate can be a lower loading with a measured step, where the tail became negligible, and
+  // the steep step the unreachable one after it. Only those of the candidate were checked below, so that one
+  // attempt at the next loading, with no acceptance, closed the range, and no further attempt was needed to
+  // confirm it.
+  double steepTrials = 0.0, steepExpected = 0.0;
   for (std::size_t n = anchor; n < upper && !steep; ++n)
   {
     // The step to the next loading at f0, measured or bounded by the attempts.
@@ -4524,7 +4530,13 @@ static bool closeCeiling(ParallelTMMC& driver, std::span<const PooledLink> links
       const auto& reverse = step.front().supported() ? step.front() : last;
       // With the acceptance of the last insertion these attempts would have given ample counts.
       expected = trials * last.up / last.forwardTotal;
-      ratio = step.front().up / trials * std::exp(delta) / (reverse.down / reverse.reverseTotal);
+      // 'up' is the sum of the acceptance probabilities of the attempts and not a number of accepted moves: it is
+      // zero only if every attempt found an overlap for each of its trial positions, and the quotient is the mean
+      // acceptance as measured, which is what the transition matrix would use for this step. It is no upper
+      // limit of confidence, (up + 3) / trials, on purpose: with that a step of 1e-6 needs millions of attempts
+      // at the last loading and a range with full pores would never close (see the manual: the bound counts only
+      // with ample expected counts, the agreement of the dense scout and a confirmation with new attempts).
+      ratio = step.front().up / trials * std::exp(std::min(700.0, delta)) / (reverse.down / reverse.reverseTotal);
     }
     // A step up can lead to a second peak. Compare with the highest of all loadings so far.
     relative = connected(n) ? std::min(1.0, relative * std::exp(std::min(700.0, increments[n] + delta)))
@@ -4536,8 +4548,11 @@ static bool closeCeiling(ParallelTMMC& driver, std::span<const PooledLink> links
     // Without a steep step the tail is that of a soft distribution, which has its own limits.
     steep = candidate && (ratio <= negligible || closed);
     if (!steep && !connected(n)) return false;
+    steepTrials = trials;
+    steepExpected = expected;
   }
   if (!steep) return false;
+  if (steepExpected < reliableMass) return false;
   const auto n = candidate->loading;
   // A closed range only shrinks if that removes a window that still has to pass.
   if (closed &&
@@ -4563,8 +4578,10 @@ static bool closeCeiling(ParallelTMMC& driver, std::span<const PooledLink> links
   auto& checks = stats["closedCeilingChecks"];
   const bool confirmed = !checks.empty() && checks.back().at("proposal") == n &&
                          checks.back().at("maximum") == upper &&
-                         candidate->trials > checks.back().at("trials").get<double>();
+                         candidate->trials > checks.back().at("trials").get<double>() &&
+                         steepTrials > checks.back().value("steepTrials", 0.0);
   checks.push_back({{"cycle", completedCycles}, {"maximum", upper}, {"proposal", n}, {"trials", candidate->trials},
+                    {"steepTrials", steepTrials},
                     {"measured", connected(n)}, {"expectedCounts", candidate->expected},
                     {"nextLoadingRatio", candidate->relative}, {"confirmed", confirmed}});
   if (!confirmed) return false;
@@ -4600,7 +4617,7 @@ static bool staysClosed(ParallelTMMC& driver, std::span<const PooledLink> links,
   }
   const auto& last = links.back();
   if (up < 2.0 || !last.supported() ||
-      relative * up / trials * std::exp(delta) <= 1.e-6 * last.down / last.reverseTotal)
+      relative * up / trials * std::exp(std::min(700.0, delta)) <= 1.e-6 * last.down / last.reverseTotal)
     return true;
   driver.outputJson["output"]["tmmc"].erase("closedCeiling");
   return false;

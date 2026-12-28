@@ -209,26 +209,61 @@ bool isNonPositiveInteger(double x) { return x <= 0.0 && x == std::floor(x); }
 // 1 / Gamma(x), zero at the poles of Gamma
 double reciprocalGamma(double x) { return isNonPositiveInteger(x) ? 0.0 : 1.0 / std::tgamma(x); }
 
-// Gamma(n1) Gamma(n2) / (Gamma(d1) Gamma(d2) Gamma(d3)), zero at a denominator pole.
+// Gamma(n1) Gamma(n2) / (Gamma(d1) Gamma(d2) Gamma(d3)) * exp(logScale), zero at a denominator pole.
 // Switch to logs well before the individual factors overflow. Even Gamma(100)^2 exceeds double range.
-double gammaRatio(double n1, double n2, double d1, double d2, double d3 = 1.0)
+// 'logScale' is the logarithm of a power that multiplies the ratio, m ln w for w^m: taken into the exponent,
+// because the two are of opposite extremes where the parameters are large (for 2F1(300, 300; 1000.5; 0.99999) the
+// ratio of the second term of the connection formula is beyond the range of a double and w^m below it, an infinity
+// times zero for a term that is itself 1e-1500 of the first).
+double gammaRatio(double n1, double n2, double d1, double d2, double d3 = 1.0, double logScale = 0.0)
 {
   if (isNonPositiveInteger(d1) || isNonPositiveInteger(d2) || isNonPositiveInteger(d3)) return 0.0;
   const double largest = std::max({std::fabs(n1), std::fabs(n2), std::fabs(d1), std::fabs(d2), std::fabs(d3)});
   if (largest < 80.0)
   {
-    return std::tgamma(n1) * std::tgamma(n2) * reciprocalGamma(d1) * reciprocalGamma(d2) * reciprocalGamma(d3);
+    const double ratio =
+        std::tgamma(n1) * std::tgamma(n2) * reciprocalGamma(d1) * reciprocalGamma(d2) * reciprocalGamma(d3);
+    // (a pole in the numerator: the infinity, or what the library makes of it, as it is)
+    if (isNonPositiveInteger(n1) || isNonPositiveInteger(n2)) return ratio;
+    // The product as it is where it is an ordinary number, times the scale where that is one too. A product out
+    // of range goes through the logarithms, with or without a scale: one of the two may bring the other back,
+    // and so may a factor of the product itself (1 / Gamma(-79.5) is 1e117: with Gamma(79)^2 before it and a
+    // small scale after it the value 2e130 came out as an infinity, which was taken for that of a pole).
+    if (isFiniteValue(ratio) && std::fabs(ratio) >= std::numeric_limits<double>::min())
+    {
+      if (logScale == 0.0) return ratio;
+      const double scale = std::exp(logScale);
+      if (isFiniteValue(scale) && scale >= std::numeric_limits<double>::min()) return ratio * scale;
+    }
   }
   // (the sign of Gamma(x): negative for x in (-1, 0), (-3, -2), ...)
   const auto sign = [](double x) { return (x < 0.0 && std::fmod(std::floor(x), 2.0) != 0.0) ? -1.0 : 1.0; };
   return sign(n1) * sign(n2) * sign(d1) * sign(d2) * sign(d3) *
-         std::exp(std::lgamma(n1) + std::lgamma(n2) - std::lgamma(d1) - std::lgamma(d2) - std::lgamma(d3));
+         std::exp(std::lgamma(n1) + std::lgamma(n2) - std::lgamma(d1) - std::lgamma(d2) - std::lgamma(d3) + logScale);
 }
 
 // psi(x) = Gamma'(x) / Gamma(x): reflection for x <= 0, the recurrence up to x >= 10 and the asymptotic series
 double digamma(double x)
 {
-  if (x <= 0.0) return digamma(1.0 - x) - std::numbers::pi / std::tan(std::numbers::pi * x);
+  if (x <= 0.0)
+  {
+    // pi cot(pi x) from the distance of x to the nearest integer, which the subtraction gives exactly, and not from
+    // pi x itself: the rounding of that product is an error in the phase of |x| rounding units, and next to a pole
+    // the cotangent multiplies it by the square of the distance to the pole (at x = -1 + 1e-12 the difference
+    // psi(x + 1) - psi(x) = 1 / x came out as -2.7e7).
+    const double fraction = x - std::round(x);
+    const double distance = std::fabs(fraction);
+    double cotangent = 0.0;  // at the half-integers
+    if (distance <= 0.25)
+    {
+      cotangent = 1.0 / std::tan(std::numbers::pi * fraction);
+    }
+    else if (distance < 0.5)
+    {
+      cotangent = std::copysign(std::tan(std::numbers::pi * (0.5 - distance)), fraction);
+    }
+    return digamma(1.0 - x) - std::numbers::pi * cotangent;
+  }
   double result = 0.0;
   while (x < 10.0)
   {
@@ -320,7 +355,8 @@ Estimate seriesEstimate(double prefactor, double a, double b, double c, double z
 // 'prefactor' multiplies the sum and is taken into its terms: with 1 / m! it is their first coefficient, and where
 // the gamma functions of the prefactor are beyond the range of a double (c above 171) the two are of opposite
 // extremes while their product is not.
-SeriesSum logarithmicSum(double a, double b, int m, double w, double prefactor)
+// (m as a double, as in the sum below: n + m as integers is beyond their range for a large m)
+SeriesSum logarithmicSum(double a, double b, double m, double w, double prefactor)
 {
   const double logW = std::log(w);
   double term = prefactor;
@@ -328,7 +364,7 @@ SeriesSum logarithmicSum(double a, double b, int m, double w, double prefactor)
   double magnitude{};
   for (int n = 0; n < 100000; ++n)
   {
-    if (n > 0) term *= (a + n - 1) * (b + n - 1) / (static_cast<double>(n) * static_cast<double>(n + m)) * w;
+    if (n > 0) term *= (a + n - 1) * (b + n - 1) / (static_cast<double>(n) * (static_cast<double>(n) + m)) * w;
     const double psi = digamma(a + n) + digamma(b + n);
     const double value = term * (logW - digamma(n + 1.0) - digamma(n + m + 1.0) + psi);
     sum += value;
@@ -347,14 +383,15 @@ SeriesSum logarithmicSum(double a, double b, int m, double w, double prefactor)
 }
 
 // the finite sum sum_{n < m} (a)_n (b)_n / (n! (1 - m)_n) w^n of A&S 15.3.11-12
-SeriesSum finiteSum(double a, double b, int m, double w)
+// 'scale' multiplies the sum and is taken into its terms, as the prefactor of the logarithmic sum is
+SeriesSum finiteSum(double a, double b, double m, double w, double scale = 1.0)
 {
-  double term = 1.0;
+  double term = scale;
   double sum{};
   double magnitude{};
-  for (int n = 0; n < m; ++n)
+  for (double n = 0.0; n < m; n += 1.0)
   {
-    if (n > 0) term *= (a + n - 1) * (b + n - 1) / (static_cast<double>(n) * (1.0 - m + n - 1)) * w;
+    if (n > 0.0) term *= (a + n - 1.0) * (b + n - 1.0) / (n * (n - m)) * w;
     sum += term;
     magnitude += std::fabs(term);
   }
@@ -367,7 +404,7 @@ Estimate connectionFormula(double a, double b, double c, double w)
   const double m = c - a - b;
   // (a term whose prefactor is zero is left out: its series can be an infinity times that zero)
   const double first = gammaRatio(c, m, c - a, c - b);
-  const double second = gammaRatio(c, -m, a, b) * std::pow(w, m);
+  const double second = gammaRatio(c, -m, a, b, 1.0, m * std::log(w));
   double value{};
   double error{};
   if (first != 0.0)
@@ -395,42 +432,56 @@ Estimate logarithmicFormula(double a, double b, double c, double w, double integ
   // one, Gamma(c) is an infinity from c = 172 on and the reciprocals of the others zero)
   double value{};
   double error{};
+  // (c - a - b was converted to an int whatever its size, which is not defined beyond the range of one, and the
+  // finite sum has that many terms: for more than a million of them this form is not taken, and the others are)
+  if (!(std::fabs(integerM) <= 1.0e6)) return {};
+  const double logW = std::log(w);
+  const double k = std::fabs(integerM);
+  const double signOfPower = std::fmod(k, 2.0) == 0.0 ? 1.0 : -1.0;  // (-1)^k
   if (integerM >= 0.0)
   {
-    const int k = static_cast<int>(integerM);
-    if (k > 0)
+    if (k > 0.0)
     {
-      const double factor = gammaRatio(static_cast<double>(k), c, a + k, b + k);
-      const SeriesSum finite = finiteSum(a, b, k, w);
-      value += factor * finite.value;
-      error += std::fabs(factor) * finite.magnitude;
+      // (without the factor, at a pole of its denominator, there is nothing to sum: up to a million terms of
+      // zero were)
+      const double factor = gammaRatio(k, c, a + k, b + k);
+      if (factor != 0.0)
+      {
+        const SeriesSum finite = finiteSum(a, b, k, w, factor);
+        value += finite.value;
+        error += finite.magnitude;
+      }
     }
-    const double prefactor = gammaRatio(c, 1.0, a, b, static_cast<double>(k) + 1.0);
+    // (-w)^k is taken into the prefactor, as w^m is in the connection formula: for 2F1(250, 250; 1000; 0.99999)
+    // the prefactor alone is beyond the range of a double and w^500 below it
+    const double prefactor = gammaRatio(c, 1.0, a, b, k + 1.0, k * logW);
     if (prefactor != 0.0)
     {
       const SeriesSum logarithmic = logarithmicSum(a + k, b + k, k, w, prefactor);
       if (!logarithmic.converged) return {};
-      const double power = std::pow(-w, k);
-      value -= power * logarithmic.value;
-      error += std::fabs(power) * logarithmic.magnitude;
+      value -= signOfPower * logarithmic.value;
+      error += logarithmic.magnitude;
     }
   }
   else
   {
-    const int k = static_cast<int>(-integerM);
-    const double factor = gammaRatio(static_cast<double>(k), c, a, b) * std::pow(w, -k);
-    const SeriesSum finite = finiteSum(a - k, b - k, k, w);
-    value += factor * finite.value;
-    error += std::fabs(factor) * finite.magnitude;
-    const double prefactor = gammaRatio(c, 1.0, a - k, b - k, static_cast<double>(k) + 1.0);
+    const double factor = gammaRatio(k, c, a, b, 1.0, -k * logW);
+    if (factor != 0.0)
+    {
+      const SeriesSum finite = finiteSum(a - k, b - k, k, w, factor);
+      value += finite.value;
+      error += finite.magnitude;
+    }
+    const double prefactor = gammaRatio(c, 1.0, a - k, b - k, k + 1.0);
     if (prefactor != 0.0)
     {
       const SeriesSum logarithmic = logarithmicSum(a, b, k, w, prefactor);
       if (!logarithmic.converged) return {};
-      value -= (k % 2 == 0 ? 1.0 : -1.0) * logarithmic.value;
+      value -= signOfPower * logarithmic.value;
       error += logarithmic.magnitude;
     }
   }
+  if (!isFiniteValue(value) || !isFiniteValue(error)) return {};
   return {value, 4.0 * roundingUnit * error};
 }
 

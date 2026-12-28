@@ -68,10 +68,13 @@ void MarchingCubes::run(real iso)
           cube[p] = get_data(int3{_i + ((p ^ (p >> 1)) & 1), _j + ((p >> 1) & 1), _k + ((p >> 2) & 1)}) - iso;
           // (a corner on the level is taken as above it, so that no edge ends on the surface. Only a corner that
           // is on it: every value within epsilon of the level was made positive, the negative ones among them,
-          // which for a field of small numbers, a probability density for one, is a change of sign of the field.)
+          // which for a field of small numbers, a probability density for one, is a change of sign of the field.
+          // And above it by the smallest number there is, not by epsilon: that is a value of the field, and with
+          // neighbours nearer the level than 2e-16 it put the vertex of an edge at its other end and turned
+          // the saddle of a face, so that the surface depended on the unit the field was given in.)
           if (cube[p] == 0.0)
           {
-            cube[p] = std::numeric_limits<double>::epsilon();
+            cube[p] = std::numeric_limits<double>::min();
           }
           if (cube[p] > 0) _lut_entry += 1 << p;
         }
@@ -98,9 +101,11 @@ void MarchingCubes::init_temps()
   _z_verts.resize(static_cast<std::size_t>(_size_x) * static_cast<std::size_t>(_size_y) *
                   static_cast<std::size_t>(_size_z));
 
-  std::memset(_x_verts.data(), -1, _x_verts.size() * sizeof(int));
-  std::memset(_y_verts.data(), -1, _y_verts.size() * sizeof(int));
-  std::memset(_z_verts.data(), -1, _z_verts.size() * sizeof(int));
+  // (as 'run' does: std::memset on the null pointer of an empty vector, for a grid with a dimension of zero, is
+  // not defined, whatever the count)
+  std::fill(_x_verts.begin(), _x_verts.end(), -1);
+  std::fill(_y_verts.begin(), _y_verts.end(), -1);
+  std::fill(_z_verts.begin(), _z_verts.end(), -1);
 }
 //_____________________________________________________________________________
 
@@ -146,10 +151,11 @@ void MarchingCubes::compute_intersection_points(real iso)
         else
           cube[4] = cube[0];
 
-        if (cube[0] == 0.0) cube[0] = std::numeric_limits<double>::epsilon();
-        if (cube[1] == 0.0) cube[1] = std::numeric_limits<double>::epsilon();
-        if (cube[3] == 0.0) cube[3] = std::numeric_limits<double>::epsilon();
-        if (cube[4] == 0.0) cube[4] = std::numeric_limits<double>::epsilon();
+        // (as in 'run': a corner on the level is above it by the smallest number there is)
+        if (cube[0] == 0.0) cube[0] = std::numeric_limits<double>::min();
+        if (cube[1] == 0.0) cube[1] = std::numeric_limits<double>::min();
+        if (cube[3] == 0.0) cube[3] = std::numeric_limits<double>::min();
+        if (cube[4] == 0.0) cube[4] = std::numeric_limits<double>::min();
 
         if (cube[0] < 0)
         {
@@ -202,7 +208,11 @@ bool MarchingCubes::test_face(schar face, double *cube)
   }
 
   // face and A invert signs
-  return face * A * (A * C - B * D) >= 0.0;
+  // (By their signs, and not as a product with A: a corner on the level is the smallest number there is, see
+  // 'run', and times a difference below one that product is a zero, of which ">= 0" is true whatever the sign of
+  // the difference. The ambiguous face of such a corner was then joined the wrong way.)
+  const double difference = A * C - B * D;
+  return ((face > 0) == (A > 0.0)) ? difference >= 0.0 : difference <= 0.0;
 }
 
 //_____________________________________________________________________________

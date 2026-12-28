@@ -13,7 +13,10 @@ namespace
 constexpr double amberChargeUnit = 18.2223;  ///< prmtop CHARGE = q [e] * 18.2223 (sqrt of 332.0522 kcal Å/mol)
 const double chamberChargeUnit = std::sqrt(332.0716);  ///< CHAMBER prmtop CHARGE = q [e] * sqrt(CCELEC)
 
-double kelvinPerKCal() { return Units::KCalPerMolToEnergy * Units::EnergyToKelvin; }
+// Kelvin per kcal/mol, of the units themselves: the parameters converted with it are written in K to files that
+// are read in physical units. (It was the product of two conversions of the unit system in use, which are both
+// one in reduced units: every energy read was then 503 times too small.)
+constexpr double kelvinPerKCal() { return 1000.0 * Units::CalToJoule / Units::MolarGasConstant; }
 
 std::string trim(std::string_view text)
 {

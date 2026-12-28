@@ -626,3 +626,119 @@ TEST(FOUNDATIONKIT_FIXES, hdf5_writer_writes_empty_vectors_and_empty_strings)
   EXPECT_NO_THROW(writer.createStringDataset("/g", "s", {1}, 0));
   EXPECT_NO_THROW(writer.writeVector<std::string>("/g", "s", std::vector<std::string>{""}));
 }
+
+namespace
+{
+// An object that fails half-way through its serialization.
+struct FailingPayload
+{
+};
+Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const FailingPayload&)
+{
+  archive << std::vector<double>(4096uz, 1.0);
+  throw std::runtime_error("the object cannot be written");
+}
+}  // namespace
+
+// A checkpoint that cannot be written leaves the two that are there and nothing else: a file that could not be
+// opened was serialized into a buffer without a file all the same, and a serialization that threw left the
+// temporary file behind, and the stream with the address of a buffer that was gone.
+TEST(FOUNDATIONKIT_FIXES, restart_checkpoint_that_cannot_be_written_leaves_the_previous_ones)
+{
+  TemporaryDirectory directory;
+  const std::string fileName = (directory.path() / "restart_data.bin").string();
+  auto contents = [](const std::string& name)
+  {
+    std::ifstream stream(name, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(stream), {});
+  };
+  writeBinaryRestartFile(std::vector<double>(64uz, 1.0), fileName);
+  writeBinaryRestartFile(std::vector<double>(64uz, 2.0), fileName);
+  const std::string latest = contents(fileName);
+  const std::string previous = contents(fileName + ".prev");
+  ASSERT_FALSE(latest.empty());
+  ASSERT_FALSE(previous.empty());
+
+  EXPECT_NO_THROW(writeBinaryRestartFile(FailingPayload{}, fileName));
+  EXPECT_FALSE(std::filesystem::exists(fileName + "_temp"));
+  EXPECT_TRUE(contents(fileName) == latest);
+  EXPECT_TRUE(contents(fileName + ".prev") == previous);
+
+  // a directory that does not exist: nothing is written, and nothing is made
+  const std::filesystem::path missing = directory.path() / "missing";
+  EXPECT_NO_THROW(writeBinaryRestartFile(std::vector<double>(64uz, 3.0), (missing / "restart_data.bin").string()));
+  EXPECT_FALSE(std::filesystem::exists(missing));
+
+  std::vector<double> restored;
+  readBinaryRestartFile(restored, fileName);
+  EXPECT_TRUE(restored == std::vector<double>(64uz, 2.0));
+}
+
+// The units of the status output are those of the unit system: in reduced units the keys named metres, Joule and
+// Kelvin for conversion factors that are all one. The polarizability has a unit in the SI, and the Boltzmann
+// constant takes a temperature to an energy, not the other way round.
+TEST(FOUNDATIONKIT_FIXES, the_status_of_the_units_names_the_units_of_the_unit_system)
+{
+  Units::setUnits(Units::System::ReducedUnits);
+  const nlohmann::json reduced = Units::jsonStatus();
+  const std::string reducedText = Units::printStatus();
+  Units::setUnits(Units::System::RASPA);
+  const nlohmann::json physical = Units::jsonStatus();
+  const std::string physicalText = Units::printStatus();
+
+  EXPECT_EQ(reduced["unit system"], "reduced");
+  EXPECT_EQ(reduced["temperature"], "reduced");
+  EXPECT_TRUE(reduced.contains("length [reduced]"));
+  EXPECT_TRUE(reduced.contains("energy [reduced]"));
+  EXPECT_TRUE(reduced.contains("pressure [reduced]"));
+  for (const auto& [key, value] : reduced.items())
+  {
+    for (const std::string_view unit : {"[m]", "[s]", "[kg]", "[J]", "[N]", "[Pa]", "[K]", "[V]", "[m/s]"})
+      EXPECT_FALSE(key.ends_with(unit)) << key;
+  }
+  EXPECT_FALSE(reducedText.contains("Kelvin")) << reducedText;
+
+  EXPECT_EQ(physical["unit system"], "RASPA");
+  EXPECT_EQ(physical["temperature"], "Kelvin");
+  // (the keys of a run in physical units are the ones they were, except for the polarizability)
+  for (const char* key : {"length [m]", "time [s]", "mass [kg]", "energy [J]", "pressure [Pa]", "electric field [V/m]",
+                          "Coulomb potential [K]", "Energy to Kelvin [-]", "Kelvin to energy [-]"})
+    EXPECT_TRUE(physical.contains(key)) << key;
+  EXPECT_FALSE(physical.contains("polarizability [-]"));
+  EXPECT_TRUE(physical.contains("polarizability [C².m²/J]"));
+  EXPECT_TRUE(physicalText.contains("conversion from temperature (in Kelvin) to energy")) << physicalText;
+  // (in the text as in the keys: the line of the polarizability ended in "[-]")
+  const auto polarizabilityLine = [](const std::string& text)
+  {
+    const std::size_t begin = text.find("Unit of polarizability");
+    return begin == std::string::npos ? std::string() : text.substr(begin, text.find('\n', begin) - begin);
+  };
+  EXPECT_TRUE(polarizabilityLine(physicalText).ends_with("[C².m².J⁻¹]")) << polarizabilityLine(physicalText);
+  EXPECT_TRUE(polarizabilityLine(reducedText).ends_with("[q².σ².ε⁻¹]")) << polarizabilityLine(reducedText);
+}
+
+// A task is called through std::invoke, which is what its constraint asks for: a pointer to a member function with
+// its object met the constraint and did not compile, and neither did a function whose call operator is not const
+// on a library without std::move_only_function.
+TEST(FOUNDATIONKIT_FIXES, the_pool_takes_member_functions_and_functions_that_change_their_state)
+{
+  auto& pool = ThreadPool::ThreadPool<ThreadPool::details::default_function_type, std::jthread>::instance();
+  pool.init(3, ThreadPool::ThreadingType::Serial);
+  struct Counter
+  {
+    int value{0};
+    int add(int amount)
+    {
+      value += amount;
+      return value;
+    }
+    void reset() { value = 0; }
+  };
+  Counter counter;
+  EXPECT_EQ(pool.enqueue(&Counter::add, &counter, 5).get(), 5);
+  EXPECT_EQ(pool.enqueue(&Counter::add, &counter, 2).get(), 7);
+  pool.enqueue(&Counter::reset, &counter).get();
+  EXPECT_EQ(counter.value, 0);
+  EXPECT_EQ(pool.enqueue([calls = 0]() mutable { return ++calls; }).get(), 1);
+  EXPECT_EQ(pool.enqueue([total = 1](int amount) mutable { return total += amount; }, 41).get(), 42);
+}

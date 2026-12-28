@@ -602,16 +602,24 @@ inline void syncParentDirectory(const std::string& fileName) noexcept
 export template <typename T>
 void writeBinaryRestartFile(const T& object, const std::string& fileName = "restart_data.bin")
 {
+  const std::string temporaryFileName = fileName + "_temp";
+  const auto removeTemporaryFile = [&]
+  {
+    std::error_code error;
+    std::filesystem::remove(temporaryFileName, error);
+  };
   try
   {
-    const std::string temporaryFileName = fileName + "_temp";
-
     // one pass: the header with placeholders, the payload summed as it is written, the header patched in place
     {
       std::vector<char> buffer(1uz << 20uz);
       std::ofstream ofile;
       ofile.rdbuf()->pubsetbuf(buffer.data(), static_cast<std::streamsize>(buffer.size()));
       ofile.open(temporaryFileName, std::ios::binary);
+      // A file that could not be opened (no directory, no permission) ends it here. The state was not looked at,
+      // and the change of buffer below clears it: the whole object was then serialized into a buffer without a
+      // file before the failure showed.
+      if (!ofile.is_open()) return;
 
       Archive<std::ofstream> archive(ofile);
       archive << restartFileByteOrderMarker;
@@ -622,6 +630,18 @@ void writeBinaryRestartFile(const T& object, const std::string& fileName = "rest
       std::filebuf* fileBuffer = ofile.rdbuf();
       RestartPayloadHash hash{};
       HashingStreambuf hashingBuffer(fileBuffer, hash);
+      // (the stream gets its own buffer back before the summing one goes, also when the serialization throws:
+      // it was left with a pointer to a buffer that no longer exists)
+      struct RestoreBuffer
+      {
+        std::ofstream& stream;
+        std::filebuf* buffer;
+        bool active{true};
+        ~RestoreBuffer()
+        {
+          if (active) stream.std::ios::rdbuf(buffer);
+        }
+      } restoreBuffer{ofile, fileBuffer};
       ofile.std::ios::rdbuf(&hashingBuffer);
       archive << object;
       ofile.flush();
@@ -629,12 +649,12 @@ void writeBinaryRestartFile(const T& object, const std::string& fileName = "rest
       // the header below would seal the truncated payload with a valid checksum
       const std::ios::iostate payloadState = ofile.rdstate();
       ofile.std::ios::rdbuf(fileBuffer);
+      restoreBuffer.active = false;
       ofile.setstate(payloadState);
       if (!ofile)
       {
         ofile.close();
-        std::error_code error;
-        std::filesystem::remove(temporaryFileName, error);
+        removeTemporaryFile();
         return;
       }
 
@@ -646,31 +666,47 @@ void writeBinaryRestartFile(const T& object, const std::string& fileName = "rest
       ofile.close();
       if (!ofile)
       {
-        std::error_code error;
-        std::filesystem::remove(temporaryFileName, error);
+        removeTemporaryFile();
         return;
       }
     }
 
     if (!syncFileToStableStorage(temporaryFileName))
     {
-      std::error_code error;
-      std::filesystem::remove(temporaryFileName, error);
+      removeTemporaryFile();
       return;
     }
 
     // keep the previous checkpoint as fallback, then atomically publish the new one
+    // (The results of the two renames were not looked at. If the new file cannot be put in place after the old
+    // one was moved aside, there is no restart file under its name: the old one is put back.)
+    const std::string previousFileName = fileName + ".prev";
     std::error_code error;
+    bool movedPrevious = false;
     if (std::filesystem::exists(fileName, error))
     {
-      std::filesystem::rename(fileName, fileName + ".prev", error);
+      std::filesystem::rename(fileName, previousFileName, error);
+      // (not moved: the new file replaces it below, and the fallback stays the checkpoint before it)
+      movedPrevious = !error;
     }
     std::filesystem::rename(temporaryFileName, fileName, error);
+    if (error)
+    {
+      if (movedPrevious)
+      {
+        std::error_code ignored;
+        std::filesystem::rename(previousFileName, fileName, ignored);
+      }
+      removeTemporaryFile();
+      return;
+    }
 
     syncParentDirectory(fileName);
   }
   catch (const std::exception&)
   {
+    // (what was written of the temporary file goes: it stayed behind)
+    removeTemporaryFile();
   }
 }
 

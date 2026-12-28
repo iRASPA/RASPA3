@@ -274,7 +274,8 @@ struct MBXPlan
     const bool pcg = flag(input, "MBXGPUInductionMolecularPCG", wantPCG);
     if ((solver != "Auto" && pcg != wantPCG) || (pcg && !(exactGPU && cap.molecularPCG)))
       throw std::invalid_argument("Requested molecular PCG is unavailable or conflicts with the explicit solver");
-    if (esp && (!exactGPU || !cap.supportsESP(pcg)))
+    // (water ESP with an external field too: its pressure estimator refuses the field, see System::validateMBX)
+    if (esp && (!exactGPU || !cap.supportsESP(pcg) || (cap.water && system.hasExternalField)))
       throw std::invalid_argument("Requested ESP is unsupported for the model, ensemble or solver");
     if (input.contains("MBXElectrostatics") || esp)
     {
@@ -411,8 +412,10 @@ struct MBXPlan
       return;
     }
     if (!flexible && flag(input,"MBXGPUAcceptedDimerCache")) enable({"MBXDimerModelCutoff"});
-    if (rigidBulkWater && !binaryRestart && esp && flag(input,"MBXGPULocalRealSpaceDispersion") &&
-        !input.contains("MBXGPURigidWaterDispersionRebuilds"))
+    // (not with an external field, as for the options above: the input refuses the rebuilds with one, and set here
+    // without the test a run with a field that asked for nothing of the kind stopped at its configuration)
+    if (rigidBulkWater && !binaryRestart && esp && !system.hasExternalField &&
+        flag(input,"MBXGPULocalRealSpaceDispersion") && !input.contains("MBXGPURigidWaterDispersionRebuilds"))
     {
       if (MBXEngine::supportsWaterDispersionBase(system.mbx.settings, system.mbxHost()))
         set(input, "MBXGPURigidWaterDispersionRebuilds", true);

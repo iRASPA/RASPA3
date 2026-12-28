@@ -64,7 +64,12 @@ struct Workspace
     std::size_t index;
   };
   std::vector<EdgeCut> edgeCuts;
-  std::vector<std::pair<double, std::size_t>> loop;  // (angle, vertex) for the closing face
+  // the edges of the faces that are left in the cutting plane, those of them without a twin (reversed), and
+  // which of the latter a closing face has taken
+  std::vector<std::pair<std::size_t, std::size_t>> planeEdges;
+  std::vector<std::pair<std::size_t, std::size_t>> openEdges;
+  std::vector<std::size_t> chain;
+  std::vector<std::uint8_t> edgeUsed;
   std::vector<std::size_t> remap;
   std::vector<double3> compactedVertices;
   std::vector<Candidate> shellCandidates;
@@ -155,8 +160,9 @@ bool cutByPlane(Polyhedron &poly, const double3 &n, double b, const PolyFace &so
     if (!touched) continue;  // face strictly inside; unchanged
 
     // A face without a vertex strictly inside lies in the cutting plane (or beyond it): the closing face below
-    // takes its place. Kept, its vertices on the plane (three or more for a nearly coplanar face) stayed as a
-    // second face under the closing one, and the volume of the cell counted that part twice.
+    // takes its place, as the edges of its neighbours along it are then open. (That holds for a face whose
+    // vertices are all within the tolerance on the inner side of the plane too: with a vertex of the cell beyond
+    // the plane such a face is of the size of the tolerance, and counts as in the plane.)
     bool inside = false;
     for (std::size_t k = 0; k < count && !inside; ++k) inside = (ws.side[face.vertexIndices[k]] < 0);
     if (!inside)
@@ -197,56 +203,75 @@ bool cutByPlane(Polyhedron &poly, const double3 &n, double b, const PolyFace &so
   }
   std::erase_if(poly.faces, [](const PolyFace &face) { return face.vertexIndices.size() < 3; });
 
-  // The cross-section consists of the interpolated vertices plus the original vertices lying on the plane that a
-  // face that is left still has. A vertex on the plane whose faces were all dropped above (a shallow bevel or
-  // cap, with no vertex strictly inside) is no corner of what remains: it lies inside the cross-section, or beyond
-  // it within the tolerance, and sorted by angle with the corners it made the closing face a zig-zag, of less
-  // than its area (a cube with such a bevel lost 12% of the face and 2% of its volume).
-  constexpr std::int8_t onPlaneAndKept = 2;
+  // The closing face is the border of the faces that are left: their edges in the cutting plane that no other
+  // face has in the opposite direction, chained in that opposite direction, which is right-handed around the
+  // outward normal as the faces are. A vertex within the tolerance of the plane counts as on it, and an edge can
+  // only be open if both its ends are: a new vertex of a cut edge, or such a vertex on the plane.
+  // (The vertices on the plane were sorted by their angle about the centroid of all of them. A face that the plane
+  // grazes, with a vertex on either side of it and three or more within the tolerance, keeps those vertices, and
+  // they all went into the closing face as well, which then lay over that face: its edges were there twice in the
+  // same direction, the cell was no closed surface, and its volume counted the pyramid of the face twice, 6% of a
+  // truncated octahedron for one of its hexagons. Sites displaced by 1e-10 from a cubic lattice, where the planes
+  // of the further neighbours pass through the edges and the corners of the cell, gave this for half the cells.)
+  const auto onPlane = [&](std::size_t index) { return index >= oldVertexCount || ws.side[index] == 0; };
+  ws.planeEdges.clear();
   for (const PolyFace &face : poly.faces)
   {
-    for (std::size_t index : face.vertexIndices)
+    const std::size_t count = face.vertexIndices.size();
+    for (std::size_t k = 0; k < count; ++k)
     {
-      if (index < oldVertexCount && ws.side[index] == 0) ws.side[index] = onPlaneAndKept;
+      const std::size_t from = face.vertexIndices[k];
+      const std::size_t to = face.vertexIndices[(k + 1) % count];
+      if (onPlane(from) && onPlane(to)) ws.planeEdges.push_back({from, to});
     }
   }
-  ws.loop.clear();
-  for (const Workspace::EdgeCut &cut : ws.edgeCuts) ws.loop.push_back({0.0, cut.index});
-  for (std::size_t i = 0; i < oldVertexCount; ++i)
+  ws.openEdges.clear();
+  for (const auto &[from, to] : ws.planeEdges)
   {
-    if (ws.side[i] == onPlaneAndKept) ws.loop.push_back({0.0, i});
-  }
-
-  if (ws.loop.size() >= 3)
-  {
-    // Order the cross-section right-handed around the outward normal n. The cross-section
-    // of a convex polyhedron is a convex polygon, so an angular sort around its centroid
-    // is sufficient. A monotone pseudo-angle (quadrant + normalized slope) replaces
-    // atan2; it induces the same ordering at a fraction of the cost.
-    double3 axis = double3::normalize(n);
-    double3 helper = std::fabs(axis.x) < 0.9 ? double3(1.0, 0.0, 0.0) : double3(0.0, 1.0, 0.0);
-    double3 u = double3::normalize(double3::cross(helper, axis));
-    double3 v = double3::cross(axis, u);  // u × v = axis
-
-    double3 center(0.0, 0.0, 0.0);
-    for (const auto &[angle, index] : ws.loop) center += poly.vertices[index];
-    center /= static_cast<double>(ws.loop.size());
-
-    for (auto &[angle, index] : ws.loop)
+    if (std::ranges::find(ws.planeEdges, std::pair{to, from}) == ws.planeEdges.end())
     {
-      double3 p = poly.vertices[index] - center;
-      double x = double3::dot(p, u);
-      double y = double3::dot(p, v);
-      double r = std::fabs(x) + std::fabs(y);
-      double q = (r > 0.0) ? y / r : 0.0;               // diamond angle in [-1,1]
-      angle = (x >= 0.0) ? q : ((q >= 0.0) ? 2.0 - q : -2.0 - q);  // monotone in [-2,2)
+      ws.openEdges.push_back({to, from});
     }
-    std::sort(ws.loop.begin(), ws.loop.end());
-
-    PolyFace closing = source;
-    closing.vertexIndices.reserve(ws.loop.size());
-    for (const auto &[angle, index] : ws.loop) closing.vertexIndices.push_back(index);
-    poly.faces.push_back(std::move(closing));
+  }
+  // One loop for a convex cell; vertices that the tolerance places on the plane against the geometry (a face of
+  // the size of the tolerance away from the cut) can give a second one, which is closed as well.
+  // A loop is closed where the chain comes back to a vertex that it has passed, whichever that is, and the chain
+  // goes on from there with what came before it. Two loops that touch in one vertex, which then has two open
+  // edges out of it, are two faces this way: followed to the start of the chain only, the first open edge out
+  // of that vertex could be the one of the other loop, and the two became one face that passes the vertex
+  // twice.
+  ws.edgeUsed.assign(ws.openEdges.size(), 0);
+  for (std::size_t start = 0; start < ws.openEdges.size(); ++start)
+  {
+    if (ws.edgeUsed[start]) continue;
+    ws.chain.clear();
+    for (std::size_t current = start;;)
+    {
+      ws.edgeUsed[current] = 1;
+      ws.chain.push_back(ws.openEdges[current].first);
+      const std::size_t end = ws.openEdges[current].second;
+      const auto passed = std::ranges::find(ws.chain, end);
+      if (passed != ws.chain.end())
+      {
+        if (ws.chain.end() - passed >= 3)
+        {
+          PolyFace closing = source;
+          closing.vertexIndices.assign(passed, ws.chain.end());
+          poly.faces.push_back(std::move(closing));
+        }
+        ws.chain.erase(passed, ws.chain.end());
+        // back at the start: what is left of the open edges there starts a chain of its own
+        if (ws.chain.empty()) break;
+      }
+      std::size_t next = ws.openEdges.size();
+      for (std::size_t j = 0; j < ws.openEdges.size() && next == ws.openEdges.size(); ++j)
+      {
+        if (!ws.edgeUsed[j] && ws.openEdges[j].first == end) next = j;
+      }
+      // a chain that does not close: not the border of a closed surface, and no face
+      if (next == ws.openEdges.size()) break;
+      current = next;
+    }
   }
 
   compactVertices(poly, ws);

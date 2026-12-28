@@ -13,7 +13,9 @@ import sksymmetrycell;
 export struct SKSymmetryOperationSet
 {
   std::vector<SKSeitzMatrix> operations;
-  Centring centring;
+  // (a set of operations as given has no centring of its own: primitive. No constructor set the member, and a
+  // copy of the set, as 'fullSeitzMatrices' returns, read it without a value.)
+  Centring centring{Centring::primitive};
 
   SKSymmetryOperationSet();
   SKSymmetryOperationSet(std::vector<SKSeitzMatrix> operations);

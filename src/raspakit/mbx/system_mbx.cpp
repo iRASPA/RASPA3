@@ -236,6 +236,11 @@ void System::validateMBX() const
        components.front().name != "h2o" || mbx.acceleration.genericElectrostatics ||
        mbx.acceleration.mixedMolecularPCG))
     throw std::invalid_argument("Rigid GPU pressure requires fixed-N bulk MB-pol water with full CUDA induction.");
+  // The same for water ESP, whose only pressure is the isotropic one from strained energies: that estimator is
+  // for a box without an external field ('waterIsotropicMBXVirial'). The run was started and equilibrated, and
+  // stopped at the first pressure sample of the production.
+  if (mbx.acceleration.gpuWaterESP && hasExternalField)
+    throw std::invalid_argument("MBXGPUWaterESP requires bulk water without an external field.");
   if (usesIsotropicMBXPressure())
   {
     const char* full = std::getenv("MBX_GPU_ELECTROSTATICS");

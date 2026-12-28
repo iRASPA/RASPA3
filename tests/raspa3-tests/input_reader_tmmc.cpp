@@ -2267,6 +2267,15 @@ TEST(INPUT_READER_MD, programmatic_polarization_uses_the_same_driver_and_move_ru
                             DynamicallyCorrectedTST, Polymerization})
     EXPECT_THROW(InputReader::validateElectrostatics(system, driver), std::runtime_error);
   EXPECT_NO_THROW(DcTSTMoves::validateSystem(system, 0, "DynamicallyCorrectedTSTFreeEnergy", false));
+  // (a reaction bead that the molecule does not have, in a system that did not come through the reader)
+  {
+    const std::size_t bead = system.components.front().startingBead;
+    system.components.front().startingBead = system.components.front().atoms.size();
+    EXPECT_THROW(DcTSTMoves::validateSystem(system, 0, "DynamicallyCorrectedTSTFreeEnergy", false),
+                 std::runtime_error);
+    system.components.front().startingBead = bead;
+    EXPECT_NO_THROW(DcTSTMoves::validateSystem(system, 0, "DynamicallyCorrectedTSTFreeEnergy", false));
+  }
   system.components.front().mc_moves_probabilities.setProbability(Move::Types::Pivot, 1.0);
   EXPECT_THROW(InputReader::validateElectrostatics(system, MonteCarlo), std::runtime_error);
   EXPECT_THROW(DcTSTMoves::validateSystem(system, 0, "DynamicallyCorrectedTSTFreeEnergy", false), std::runtime_error);

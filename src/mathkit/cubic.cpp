@@ -116,9 +116,20 @@ int cubic(double A[4], double X[3], int* L)
       shift = std::min(shift, 1000 - std::ilogb(A[3]));
       if (A[1] != 0.0) shift = std::min(shift, 1000 - std::ilogb(A[1]));
       shift = std::max(shift, -1000 - std::ilogb(A[3]));
-      const double constant = std::ldexp(A[0], shift);
-      double innerQuadratic[4] = {-constant / largest, 0.0, std::ldexp(A[3], shift), 0.0};
-      innerQuadratic[1] = (innerQuadratic[0] - std::ldexp(A[1], shift)) / largest;
+      // A coefficient times the power of two over the largest root, from the two mantissas and the sum of the
+      // exponents. The product was formed first: where the linear and the leading coefficient are more than
+      // 2^2023 apart no power keeps both within the range of a double, and the linear one, an infinity before it
+      // was divided by the root, left a quadratic that is not one: the two smaller roots were dropped.
+      const auto scaledOverLargest = [&](double coefficient)
+      {
+        if (coefficient == 0.0) return 0.0;
+        int exponentOfCoefficient = 0, exponentOfLargest = 0;
+        const double mantissa = std::frexp(coefficient, &exponentOfCoefficient);
+        const double divisor = std::frexp(largest, &exponentOfLargest);
+        return std::ldexp(mantissa / divisor, exponentOfCoefficient - exponentOfLargest + shift);
+      };
+      double innerQuadratic[4] = {-scaledOverLargest(A[0]), 0.0, std::ldexp(A[3], shift), 0.0};
+      innerQuadratic[1] = innerQuadratic[0] / largest - scaledOverLargest(A[1]);
       double inner[3]{};
       int numberOfInner = 0;
       cubic(innerQuadratic, inner, &numberOfInner);

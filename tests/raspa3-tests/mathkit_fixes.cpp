@@ -1125,3 +1125,75 @@ TEST(MATHKIT_FIXES, the_rotation_of_a_set_of_positions_refuses_another_size)
   for (double3& position : rotated) position = -position;
   EXPECT_NEAR(double3x3::computeRotationMatrix(origin, a, origin, rotated).determinant(), 1.0, 1.0e-14);
 }
+
+// A sum of positive terms for 2F1 inside the unit circle, as the reference of the tests below.
+namespace
+{
+long double hypergeometricSeries(long double a, long double b, long double c, long double z)
+{
+  long double sum = 1.0L;
+  long double term = 1.0L;
+  for (int n = 0; n < 20'000'000; ++n)
+  {
+    term *= (a + n) * (b + n) * z / ((c + n) * (n + 1.0L));
+    sum += term;
+    if (n > 64 && std::fabs(term) < 1.0e-22L * std::fabs(sum)) break;
+  }
+  return sum;
+}
+}  // namespace
+
+// Near z = 1 with c - a - b in the hundreds the two terms of the connection formula are a quotient of gamma
+// functions that overflows times a power of 1 - z that underflows: infinity times zero, where the value is an
+// ordinary number. The power goes into the exponent of the quotient now. (References from the series in 120
+// digits.)
+TEST(MATHKIT_FIXES, hypergeometric_near_one_with_a_large_difference_of_the_parameters)
+{
+  const double general = hypergeometric2F1(300.0, 300.0, 1000.5, 0.99999);
+  EXPECT_NEAR(general, 4.850097876900653e+57, 1.0e-8 * 4.850097876900653e+57);
+  const double integer = hypergeometric2F1(250.0, 250.0, 1000.0, 0.99999);
+  EXPECT_NEAR(integer, 8.282309448209760e+36, 1.0e-8 * 8.282309448209760e+36);
+}
+
+// A parameter 1e-12 from a negative integer with c - a - b an integer to rounding: the digamma function of the
+// logarithmic case is taken a distance of 1e-12 from its poles, where its reflection lost the phase of the
+// cotangent (pi x for x near -10 has an error of 1e-15, which is a part in a thousand of the distance to the pole).
+TEST(MATHKIT_FIXES, hypergeometric_next_to_a_pole_of_the_digamma_function)
+{
+  const double a = -10.0 + 1.0e-12;
+  const double c = 40.0 + 1.0e-12;
+  const double reference = -6.305619889685855e-09;
+  EXPECT_NEAR(hypergeometric2F1(a, 50.0, c, 0.75), reference, 1.0e-6 * std::fabs(reference));
+  EXPECT_NEAR(hypergeometric2F1(50.0, a, c, 0.75), reference, 1.0e-6 * std::fabs(reference));
+}
+
+// c - a - b an integer above the range of an int: the cast was undefined (it gave the smallest int, and with it a
+// sum without terms or one that never ended). Such a function is one to within 1e-9 near z = 1 and is summed
+// directly.
+TEST(MATHKIT_FIXES, hypergeometric_with_an_integer_difference_beyond_the_range_of_an_int)
+{
+  for (const double z : {0.9, 0.99, 0.999999})
+  {
+    for (const double c : {3.0e9 + 2.0, 1.0e7 + 5.0, 6.0e15})
+    {
+      const double expected = static_cast<double>(hypergeometricSeries(1.0L, 1.0L, c, z));
+      const double value = hypergeometric2F1(1.0, 1.0, c, z);
+      EXPECT_NEAR(value, expected, 1.0e-12 * expected) << c << " " << z;
+    }
+  }
+}
+
+// 1e-305 x^3 - 1e305 x + 1 has the roots -1e305, 1e-305 and 1e305. The linear and the leading coefficient are more
+// than 2^2023 apart: no power of two brings both into the range of a double, and the linear one overflowed where
+// the two smaller roots are divided out of the largest.
+TEST(MATHKIT_FIXES, cubic_with_coefficients_that_no_common_scale_keeps_in_range)
+{
+  double coefficients[4] = {1.0, -1.0e305, 0.0, 1.0e-305};
+  double roots[3]{};
+  int count = 0;
+  cubic(coefficients, roots, &count);
+  ASSERT_EQ(count, 3);
+  EXPECT_NEAR(roots[0], -1.0e305, 1.0e293);
+  EXPECT_NEAR(roots[1], 1.0e-305, 1.0e-317);
+  EXPECT_NEAR(roots[2], 1.0e305, 1.0e293);
+}
