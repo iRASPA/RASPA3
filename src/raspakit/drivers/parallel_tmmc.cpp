@@ -4574,6 +4574,10 @@ static bool closeCeiling(ParallelTMMC& driver, std::span<const PooledLink> links
                              return driver.systems[id].tmmc.maxMacrostate > n && !driver.windowTravelTests[id].passed;
                            }))
     return false;
+  // The first steps of a soft tail can be far too large instead, just after the range was extended. CFCMC of argon in
+  // FAU gave 131 atoms a relative probability of 6e-8, while the settled bias of an earlier, lower ceiling had shown a
+  // few percent. Such an earlier check decides, and the ordinary limits of the tail apply.
+  if (n < lowestMeasuredCeiling(stats["ceilingSafetyChecks"], boundaryProbabilityLimit(driver))) return false;
   // Keep every loading that a scout visited, and any denser state behind a barrier.
   if (n < scout.peakOccupancy || n < driver.numberOfWindows + 2uz || candidate->expected < reliableMass) return false;
   const auto last = bins > 1uz ? ceilingSupport(links.first(n * bins), bins) : links[n - 1uz].support();

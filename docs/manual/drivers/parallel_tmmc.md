@@ -1095,6 +1095,8 @@ range at the lowest loading for which all of these hold.
   measured step beyond the last retained loading goes down.
 - No scout visited a higher loading.
 - The dense scout agrees with the saturation scout.
+- No earlier check with a settled bias found a clear probability at this
+  loading or a higher one.
 - A second check with new attempts confirms the ratio.
 
 Integer CBMC cannot reach the next loading in CHA at all, so there are no

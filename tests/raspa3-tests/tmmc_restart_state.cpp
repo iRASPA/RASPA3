@@ -1147,10 +1147,13 @@ TEST(TMMC_SHARED_BIAS, a_closed_range_closes_again_at_a_lower_loading_once_the_s
   p.automaticWindows = p.automaticEquilibration = true;
   p.sharedBias = p.hybridTM = true;
   p.numberOfEquilibrationCycles = 1000000;
-  // A window that has passed would have to pass again on its new bounds, for nothing.
-  for (const bool passed : {false, true})
+  // A window that has passed would have to pass again on its new bounds, for nothing. An earlier check with a settled
+  // bias that found a clear probability at 12 molecules shows that these steps are wrong, as for FAU.
+  enum class Case { Waiting, Passed, Contradicted };
+  for (const auto type : {Case::Waiting, Case::Passed, Case::Contradicted})
   {
-    SCOPED_TRACE(passed);
+    SCOPED_TRACE(static_cast<int>(type));
+    const bool passed = type == Case::Passed;
     ParallelTMMC d(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
     d.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
     d.nitrogenBETPressurePlan = makePlan();
@@ -1166,6 +1169,9 @@ TEST(TMMC_SHARED_BIAS, a_closed_range_closes_again_at_a_lower_loading_once_the_s
     d.windowTravelTests.front().refining = true;
     auto& stats = d.outputJson["output"]["tmmc"];
     stats["denseCeilingScout"] = {{"agreement", true}, {"mean", 9.6}};
+    if (type == Case::Contradicted)
+      stats["ceilingSafetyChecks"].push_back({{"cycle", 150000}, {"maximum", 12}, {"pooledEdge", 0.01},
+                                              {"wallReady", true}, {"wallStable", true}, {"tailSupport", 1e4}});
     // The steps above 10 molecules cost this much, up to a wall above 13 molecules.
     auto check = [&](double cost, double wall, double attempts, std::size_t cycle)
     {
@@ -1182,6 +1188,12 @@ TEST(TMMC_SHARED_BIAS, a_closed_range_closes_again_at_a_lower_loading_once_the_s
     check(10.0, 19.0, 2e9, 205000);
     EXPECT_EQ(d.maxMacrostate, 20uz);
     check(10.0, 19.0, 3e9, 210000);
+    if (type == Case::Contradicted)
+    {
+      EXPECT_FALSE(stats.contains("closedCeiling"));
+      EXPECT_GE(d.maxMacrostate, 13uz);
+      continue;
+    }
     EXPECT_EQ(d.maxMacrostate, 11uz);
     ASSERT_TRUE(stats.contains("closedCeiling"));
     EXPECT_EQ(stats["closedCeiling"]["maximum"], 11uz);
