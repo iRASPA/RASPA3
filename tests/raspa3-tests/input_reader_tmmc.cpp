@@ -3047,6 +3047,46 @@ static nlohmann::json whamStoppingInput()
   return input;
 }
 
+// The Henry coefficient and the filling scouts place the pressures, the range and the first bias. They had fixed seeds:
+// runs that differed only in 'RandomSeed' all started from the same estimates. One test for each driver: the Widom
+// insertions take most of the time.
+template <typename Driver>
+static void expectScoutsToFollowTheSeed(nlohmann::json input, const std::filesystem::path& directory)
+{
+  input["ReweightingPressureRange"] = "auto";
+  input["Systems"][0]["MacroStateMaximumNumberOfMolecules"] = "auto";
+  input["BETScoutMaximumCycles"] = 1000;
+  const auto estimates = [&](std::size_t seed)
+  {
+    input["RandomSeed"] = seed;
+    TemporaryInput file(input, "scout_seed", directory);
+    InputReader reader(file.path().filename().string());
+    const Driver driver(reader);
+    return std::array{driver.nitrogenBETPressurePlan.value().henryCoefficientPerCell,
+                      driver.nitrogenBETFillingCeiling.value().meanOccupancy};
+  };
+  const auto first = estimates(12), other = estimates(13);
+  EXPECT_NE(first[0], other[0]);
+  EXPECT_NE(first[1], other[1]);
+  EXPECT_NEAR(other[0] / first[0], 1.0, 0.1);
+}
+
+TEST(INPUT_READER, the_seed_of_the_run_reaches_the_scouts_of_parallel_tmmc)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  expectScoutsToFollowTheSeed<ParallelTMMC>(betStoppingInput(), workspace.path());
+}
+
+TEST(INPUT_READER, the_seed_of_the_run_reaches_the_scouts_of_wham)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  auto input = whamStoppingInput();
+  input["Systems"][0]["ExternalPressures"] = "auto";
+  expectScoutsToFollowTheSeed<ReweightedHistogram>(input, workspace.path());
+}
+
 TEST(INPUT_READER, wham_sampling_pressure_count_requires_an_automatic_ladder)
 {
   TemporaryDirectory workspace = makeTmmcWorkspace();

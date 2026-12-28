@@ -408,7 +408,8 @@ ReweightedHistogram::ReweightedHistogram(InputReader& reader)
   if (autoExternalPressures || autoReweightingPressureRange || autoMacroStateMaximum)
   {
     NitrogenBETAutoSetupResult betSetup =
-        applyNitrogenBETAutoSetup(templateSystem, temperatures.front(), reader.numberOfThreads, betScoutMaximumCycles,
+        applyNitrogenBETAutoSetup(templateSystem, temperatures.front(), random.seed, reader.numberOfThreads,
+                                  betScoutMaximumCycles,
                                   autoExternalPressures || autoReweightingPressureRange, autoMacroStateMaximum, false,
                                   wham.vaporRoot, wham.optimizeLambda);
     nitrogenBETPressurePlan = std::move(betSetup.pressurePlan);
@@ -1314,8 +1315,9 @@ void ReweightedHistogram::setup()
       nitrogenBETPressurePlan.has_value())
   {
     placeNitrogenBETPressureLadderFromHenryAndSaturation(systems, temperatures, pressures, *nitrogenBETPressurePlan,
-                                                         nitrogenBETFillingCeiling, betScoutMaximumCycles, stream,
-                                                         outputJson, wham.vaporRoot, wham.optimizeLambda);
+                                                         nitrogenBETFillingCeiling, random.seed,
+                                                         betScoutMaximumCycles, stream, outputJson, wham.vaporRoot,
+                                                         wham.optimizeLambda);
     outputJson["initialization"]["pressures"] = pressures;
   }
 

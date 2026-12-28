@@ -20,8 +20,9 @@ export struct NitrogenBETAutoSetupResult
 
 /// Run Henry-based pressure planning and/or a P0 filling-ceiling scout on the template system.
 /// When a ceiling is computed, raises 'templateSystem.tmmc.maxMacrostate' to at least that ceiling.
+/// 'runSeed' is the seed of the run, from which the insertions and the scouts derive their streams.
 export NitrogenBETAutoSetupResult applyNitrogenBETAutoSetup(System& templateSystem, double temperature,
-                                                            std::size_t numberOfThreads,
+                                                            std::uint64_t runSeed, std::size_t numberOfThreads,
                                                             std::size_t scoutMaximumCycles, bool planPressures,
                                                             bool scoutFillingCeiling, bool useTMMCTail = false, bool vaporRoot = false,
                                                                 bool optimizeLambda = false);
@@ -35,5 +36,5 @@ export NitrogenBETAutoSetupResult applyNitrogenBETAutoSetup(System& templateSyst
 export void placeNitrogenBETPressureLadderFromHenryAndSaturation(
     std::span<System> systems, std::span<const double> temperatures, std::vector<double>& pressures,
     const NitrogenBETPressurePlan& plan, const std::optional<NitrogenBETFillingCeiling>& fillingCeiling,
-    std::size_t scoutMaximumCycles, std::ostream& stream, nlohmann::json& outputJson, bool vaporRoot = false,
-    bool optimizeLambda = false);
+    std::uint64_t runSeed, std::size_t scoutMaximumCycles, std::ostream& stream, nlohmann::json& outputJson,
+    bool vaporRoot = false, bool optimizeLambda = false);

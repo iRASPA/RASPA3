@@ -529,7 +529,7 @@ ParallelTMMC::ParallelTMMC(InputReader& reader)
                      reader.reweightingPressureRange->second <= probe.saturationPressure.value_or(0.0));
     }
     const NitrogenBETAutoSetupResult betSetup = applyNitrogenBETAutoSetup(
-        templateSystem, temperatures.front(), reader.numberOfThreads, betScoutMaximumCycles,
+        templateSystem, temperatures.front(), random.seed, reader.numberOfThreads, betScoutMaximumCycles,
         autoReweightingPressureRange, autoMacroStateMaximum, useTMMCTail, vaporRoot, optimizeLambda);
     nitrogenBETPressurePlan = std::move(betSetup.pressurePlan);
     nitrogenBETFillingCeiling = std::move(betSetup.fillingCeiling);
@@ -3031,8 +3031,10 @@ void ParallelTMMC::prepareCeiling(const System& system)
   // actually levels off. Never use a fitted Langmuir tail to discard states.
   if (!(plan.lowestPressure < 0.5 * p0)) return;
   const double knee = std::clamp(scout.meanOccupancy / henry, plan.lowestPressure, 0.5 * p0);
-  const auto middle = scoutNitrogenBETOccupancy(system, knee, std::min(betScoutMaximumCycles, 5000uz), false, vaporRoot, optimizeLambda);
-  const auto high = scoutNitrogenBETOccupancy(system, 0.8 * p0, betScoutMaximumCycles, false, vaporRoot, optimizeLambda);
+  const auto middle = scoutNitrogenBETOccupancy(system, knee, random.seed, std::min(betScoutMaximumCycles, 5000uz),
+                                                false, vaporRoot, optimizeLambda);
+  const auto high = scoutNitrogenBETOccupancy(system, 0.8 * p0, random.seed, betScoutMaximumCycles, false, vaporRoot,
+                                              optimizeLambda);
   // Fit only an exploration prior. The plateau and ceiling decisions below
   // continue to use the original, unmodified occupancy observations.
   if (hybridTM && knee < 0.8 * p0)
@@ -3051,8 +3053,8 @@ void ParallelTMMC::prepareCeiling(const System& system)
     };
     addProbe(knee, middle);
     const double bridge = std::sqrt(knee * (0.8 * p0));
-    addProbe(bridge, scoutNitrogenBETOccupancy(system, bridge, std::min(betScoutMaximumCycles, 5000uz), false,
-                                               vaporRoot, optimizeLambda));
+    addProbe(bridge, scoutNitrogenBETOccupancy(system, bridge, random.seed, std::min(betScoutMaximumCycles, 5000uz),
+                                               false, vaporRoot, optimizeLambda));
     addProbe(0.8 * p0, high);
   }
   applyCeilingScouts(middle, high);
@@ -4465,7 +4467,7 @@ static std::optional<NitrogenBETScoutPoint> runDenseCeilingScout(ParallelTMMC& d
     dense.invalidateCellList();
   }
   dense.tmmc = TransitionMatrix{};
-  const auto probe = scoutNitrogenBETOccupancy(std::move(dense), scout.saturationPressure,
+  const auto probe = scoutNitrogenBETOccupancy(std::move(dense), scout.saturationPressure, driver.random.seed,
                                                 driver.betScoutMaximumCycles, true, driver.vaporRoot,
                                                 driver.optimizeLambda);
   driver.applyDenseCeilingScout(probe, count(source), completedCycles);

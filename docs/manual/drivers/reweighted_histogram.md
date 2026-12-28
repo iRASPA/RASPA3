@@ -121,8 +121,9 @@ requested temperature activates the full \f$(N,U)\f$ calculation.
 ## Automatic BET ladders
 
 WHAM starts an automatic pressure ladder from the Henry and saturation
-scouts. Set `"WHAMNumberOfPressures": "auto"` to budget approximately
-one pressure interval per two units of estimated thermodynamic length.
+scouts, which derive their random streams from `RandomSeed`. Set
+`"WHAMNumberOfPressures": "auto"` to budget approximately one pressure
+interval per two units of estimated thermodynamic length.
 At constant temperature, integrating \f$\sqrt{\mathrm{Var}(N)}\f$ over
 log fugacity gives a length bounded by
 \f$\sqrt{\Delta\langle N\rangle\,\Delta\ln f}\f$. The sizing heuristic

@@ -101,6 +101,11 @@ the same list of walker seeds by one position. A production helper's seed
 also includes the cycle when it starts in that slot. Changing the thread
 count leaves primary seeds unchanged for a fixed walker layout.
 
+The Henry coefficient and the filling scouts of an automatic BET run also
+derive their random streams from `RandomSeed`. Runs with different seeds
+therefore start from different estimates of the range, the pressures and
+the bias. Earlier releases used fixed seeds for these.
+
 The per-walker output records the seed actually used. Fresh runs with the
 same input seed follow different trajectories from releases that added
 the walker index to the seed. Binary restarts preserve the saved random

@@ -13,7 +13,7 @@ import isotherm_bet;
 import json;
 
 NitrogenBETAutoSetupResult applyNitrogenBETAutoSetup(System& templateSystem, double temperature,
-                                                     std::size_t numberOfThreads,
+                                                     std::uint64_t runSeed, std::size_t numberOfThreads,
                                                      std::size_t scoutMaximumCycles, bool planPressures,
                                                      bool scoutFillingCeiling, bool useTMMCTail, bool vaporRoot, bool optimizeLambda)
 {
@@ -44,13 +44,13 @@ NitrogenBETAutoSetupResult applyNitrogenBETAutoSetup(System& templateSystem, dou
   }
   if (planPressures)
   {
-    result.pressurePlan = planNitrogenBETPressures(scoutSystem, temperature, numberOfThreads);
+    result.pressurePlan = planNitrogenBETPressures(scoutSystem, temperature, runSeed, numberOfThreads);
   }
 
   if (scoutFillingCeiling)
   {
-    result.fillingCeiling = scoutNitrogenBETFillingCeiling(std::move(scoutSystem), scoutMaximumCycles, useTMMCTail,
-                                                         vaporRoot, optimizeLambda);
+    result.fillingCeiling = scoutNitrogenBETFillingCeiling(std::move(scoutSystem), runSeed, scoutMaximumCycles,
+                                                         useTMMCTail, vaporRoot, optimizeLambda);
     templateSystem.tmmc.maxMacrostate =
         std::max(templateSystem.tmmc.minMacrostate + 1uz, result.fillingCeiling->maxMacrostate);
   }
@@ -61,8 +61,8 @@ NitrogenBETAutoSetupResult applyNitrogenBETAutoSetup(System& templateSystem, dou
 void placeNitrogenBETPressureLadderFromHenryAndSaturation(
     std::span<System> systems, std::span<const double> temperatures, std::vector<double>& pressures,
     const NitrogenBETPressurePlan& plan, const std::optional<NitrogenBETFillingCeiling>& fillingCeiling,
-    std::size_t scoutMaximumCycles, std::ostream& stream, nlohmann::json& outputJson, bool vaporRoot,
-    bool optimizeLambda)
+    std::uint64_t runSeed, std::size_t scoutMaximumCycles, std::ostream& stream, nlohmann::json& outputJson,
+    bool vaporRoot, bool optimizeLambda)
 {
   if (systems.empty() || pressures.size() < 3uz || temperatures.empty())
   {
@@ -108,8 +108,9 @@ void placeNitrogenBETPressureLadderFromHenryAndSaturation(
         std::cout << std::flush;
         continue;
       }
-      const NitrogenBETScoutPoint scout = scoutNitrogenBETOccupancy(systems.front(), probePressure, scoutMaximumCycles,
-                                                                    false, vaporRoot, optimizeLambda);
+      const NitrogenBETScoutPoint scout = scoutNitrogenBETOccupancy(systems.front(), probePressure, runSeed,
+                                                                    scoutMaximumCycles, false, vaporRoot,
+                                                                    optimizeLambda);
       SimulatedIsothermPoint point;
       point.pressure = probePressure;
       point.moleculesPerCell = (cells > 0.0) ? scout.meanOccupancy / cells : scout.meanOccupancy;

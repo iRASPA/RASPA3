@@ -298,7 +298,7 @@ TEST(WHAM_OVERLAP_AND_SHARED_SLOT_FIXES, bet_scout_starts_from_the_empty_host)
   const System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e5, 1.0, {}, {probe}, {}, {120}, 5);
   ASSERT_EQ(system.numberOfIntegerMoleculesPerComponent[0], 120uz);
 
-  const NitrogenBETScoutPoint point = scoutNitrogenBETOccupancy(system, 2.0e6, 1000);
+  const NitrogenBETScoutPoint point = scoutNitrogenBETOccupancy(system, 2.0e6, 12, 1000);
   EXPECT_GT(point.meanOccupancy, 6.0);
   EXPECT_LT(point.meanOccupancy, 40.0);
   // the peak is taken over every block: it saw the initial molecules
