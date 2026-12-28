@@ -1493,8 +1493,16 @@ std::string System::writeMCMoveStatistics() const
     for (const auto& [label, histogram] : sampledMoveLambdaHistograms(*this, componentId))
     {
       std::print(stream, "{} lambda statistics:\n", label);
-      std::print(stream, "{}", histogram->writeAveragesStatistics(beta, std::nullopt, std::nullopt));
-      std::print(stream, "{}", histogram->writeDUdLambdaStatistics(beta, std::nullopt, std::nullopt));
+      // (the lambda of the conventional Gibbs CFCMC moves is that of the pair of boxes: see
+      // 'PropertyLambdaProbabilityHistogram::writeAveragesStatistics')
+      const bool gibbs = histogram == &component.lambdaGibbs;
+      static const std::vector<double> unknownPartner{};
+      const std::vector<double>* partnerBias =
+          gibbs ? (gibbsConventionalPartnerBias(componentId) ? gibbsConventionalPartnerBias(componentId)
+                                                              : &unknownPartner)
+                : nullptr;
+      std::print(stream, "{}", histogram->writeAveragesStatistics(beta, std::nullopt, std::nullopt, partnerBias));
+      std::print(stream, "{}", histogram->writeDUdLambdaStatistics(beta, std::nullopt, std::nullopt, gibbs));
     }
 
     if (component.mc_moves_probabilities.getProbability(Move::Types::Widom) > 0.0)
@@ -1587,10 +1595,16 @@ nlohmann::json System::jsonMCMoveStatistics() const
 
     for (const auto& [label, histogram] : sampledMoveLambdaHistograms(*this, componentId))
     {
+      const bool gibbs = histogram == &component.lambdaGibbs;
+      static const std::vector<double> unknownPartner{};
+      const std::vector<double>* partnerBias =
+          gibbs ? (gibbsConventionalPartnerBias(componentId) ? gibbsConventionalPartnerBias(componentId)
+                                                              : &unknownPartner)
+                : nullptr;
       status[component.name]["lambdaStatistics"][label]["CFCMC"] =
-          histogram->jsonAveragesStatistics(beta, std::nullopt, std::nullopt);
+          histogram->jsonAveragesStatistics(beta, std::nullopt, std::nullopt, partnerBias);
       status[component.name]["lambdaStatistics"][label]["thermodynamicIntegration"] =
-          histogram->jsonDUdLambdaStatistics(beta, std::nullopt, std::nullopt);
+          histogram->jsonDUdLambdaStatistics(beta, std::nullopt, std::nullopt, gibbs);
     }
 
     if (component.mc_moves_probabilities.getProbability(Move::Types::Widom) > 0.0)

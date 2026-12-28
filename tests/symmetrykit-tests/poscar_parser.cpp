@@ -335,3 +335,23 @@ Direct
   SKPOSCARParser parser(poscar);
   EXPECT_THROW(parser.startParsing(), std::runtime_error);
 }
+
+// A number has one sign. The leading plus is taken off before the number is read, which accepts none: "+-1.0" was
+// then read as -1.0, and "++1.0" likewise went wrong, a typing error in a file taken for a number.
+TEST(POSCARParser, NumbersHaveOneSign)
+{
+  for (const auto& [scale, line] :
+       {std::pair{"+-1.0", "0 0 0"}, std::pair{"++1.0", "0 0 0"}, std::pair{"1.0", "+-0.5 0 0"},
+        std::pair{"1.0", "0 ++0.5 0"}, std::pair{"1.0", "0 0 +"}})
+  {
+    SKPOSCARParser refused(poscarWith(scale, line));
+    EXPECT_THROW(refused.startParsing(), std::runtime_error) << scale << " / " << line;
+  }
+  // one sign of either kind is a number, in the mantissa and in the exponent
+  SKPOSCARParser parser(poscarWith("+1.0", "+0.5 -0.25 +2.5e-1"));
+  parser.startParsing();
+  const auto atoms = parser.firstTestFrame();
+  ASSERT_EQ(atoms.size(), 2U);
+  EXPECT_DOUBLE_EQ(std::get<0>(atoms[0]).x, 0.5);
+  EXPECT_DOUBLE_EQ(std::get<0>(atoms[0]).z, 0.25);
+}

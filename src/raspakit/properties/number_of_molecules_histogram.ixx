@@ -24,6 +24,16 @@ export struct PropertyNumberOfMoleculesHistogram
     return range.second - range.first;
   }
 
+  /// The interval of the sampling, which is at least one cycle: the cycles are taken modulo it, so that with zero
+  /// nothing was sampled (or the division was by zero). The Python constructor without blocks checked it; the one
+  /// with blocks, the input and 'System::setNumberOfMoleculesHistogram' come through the constructors below.
+  static std::size_t checkedSampleEvery(std::size_t sampleEvery)
+  {
+    if (sampleEvery == 0uz)
+      throw std::invalid_argument("PropertyNumberOfMoleculesHistogram: sample_every must be positive");
+    return sampleEvery;
+  }
+
   PropertyNumberOfMoleculesHistogram() {};
 
 
@@ -32,7 +42,7 @@ export struct PropertyNumberOfMoleculesHistogram
         numberOfBlocks(numberOfBlocks),
         numberOfBins(checkedNumberOfBins(range)),
         range(range),
-        sampleEvery(sampleEvery),
+        sampleEvery(checkedSampleEvery(sampleEvery)),
         writeEvery(writeEvery),
         // no components yet (the Python constructor; 'System::setNumberOfMoleculesHistogram' resizes it for the
         // components of the system): the blocks exist, so a sample counts, and no channel is binned
@@ -46,7 +56,7 @@ export struct PropertyNumberOfMoleculesHistogram
       : numberOfBlocks(numberOfBlocks),
         numberOfBins(checkedNumberOfBins(range)),
         range(range),
-        sampleEvery(sampleEvery),
+        sampleEvery(checkedSampleEvery(sampleEvery)),
         writeEvery(writeEvery),
         histogram(numberOfBlocks, numberOfComponents, range.second - range.first)
   {

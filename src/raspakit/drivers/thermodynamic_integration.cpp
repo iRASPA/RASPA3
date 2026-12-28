@@ -652,11 +652,24 @@ std::string ThermodynamicIntegration::writeThermodynamicIntegrationPoint(const S
         // a run at lambda = 0 measures what the integral of dU/dlambda over all runs has to be completed with
         std::print(stream, "    fraction outside the blocking pockets: {: .6e} [-]\n",
                    lambda.endSamples(0uz).openFraction());
-        std::print(stream, "    add to the integral (blocking pockets): {: .6e} [{}]\n",
-                   Units::EnergyToKelvin * lambda.averagedPocketFreeEnergy(system.beta), energyLabel());
-        if (Units::unitSystem != Units::System::ReducedUnits)
-          std::print(stream, "    add to the integral (blocking pockets): {: .6e} [kJ/mol]\n",
-                     Units::EnergyToKJPerMol * lambda.averagedPocketFreeEnergy(system.beta));
+        // With every sample at an end of the path inside a pocket, the free energy of the pockets has no estimate
+        // from this run (-ln 0), and the average of dU/dlambda there is over no molecule outside them. It was
+        // written as a free energy of zero next to a fraction of zero, as if there were nothing to add.
+        if (!PropertyLambdaProbabilityHistogram::endsAreOpen(lambda.endSamples(0uz), lambda.endSamples(1uz)))
+        {
+          std::print(stream,
+                     "    WARNING: no sample at this end of the path is outside the blocking pockets: the free\n"
+                     "             energy of the pockets has no estimate, and <dU/dlambda> above is not that of\n"
+                     "             molecules outside them\n");
+        }
+        else
+        {
+          std::print(stream, "    add to the integral (blocking pockets): {: .6e} [{}]\n",
+                     Units::EnergyToKelvin * lambda.averagedPocketFreeEnergy(system.beta), energyLabel());
+          if (Units::unitSystem != Units::System::ReducedUnits)
+            std::print(stream, "    add to the integral (blocking pockets): {: .6e} [kJ/mol]\n",
+                       Units::EnergyToKJPerMol * lambda.averagedPocketFreeEnergy(system.beta));
+        }
       }
       if (const double isolated = isolatedPathEnergy(system, componentId); isolated != 0.0)
       {
@@ -706,10 +719,19 @@ nlohmann::json ThermodynamicIntegration::jsonThermodynamicIntegrationPoint(const
       if (lambda.pathIsRestricted())
       {
         status[component.name]["blockingPockets"]["fractionOutside"] = lambda.endSamples(0uz).openFraction();
-        status[component.name]["blockingPockets"]["freeEnergy[K]"] =
-            Units::EnergyToKelvin * lambda.averagedPocketFreeEnergy(system.beta);
-        status[component.name]["blockingPockets"]["freeEnergy[kJ/mol]"] =
-            Units::EnergyToKJPerMol * lambda.averagedPocketFreeEnergy(system.beta);
+        // (no estimate where no sample at an end is outside the pockets, see the text output: null, not zero)
+        if (!PropertyLambdaProbabilityHistogram::endsAreOpen(lambda.endSamples(0uz), lambda.endSamples(1uz)))
+        {
+          status[component.name]["blockingPockets"]["freeEnergy[K]"] = nullptr;
+          status[component.name]["blockingPockets"]["freeEnergy[kJ/mol]"] = nullptr;
+        }
+        else
+        {
+          status[component.name]["blockingPockets"]["freeEnergy[K]"] =
+              Units::EnergyToKelvin * lambda.averagedPocketFreeEnergy(system.beta);
+          status[component.name]["blockingPockets"]["freeEnergy[kJ/mol]"] =
+              Units::EnergyToKJPerMol * lambda.averagedPocketFreeEnergy(system.beta);
+        }
       }
       // (to subtract from the integral of dU/dlambda, see 'isolatedPathEnergy')
       if (const double isolated = isolatedPathEnergy(system, thisComponent); isolated != 0.0)

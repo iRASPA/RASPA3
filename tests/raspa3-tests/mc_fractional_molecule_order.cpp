@@ -251,3 +251,94 @@ TEST(MC_FRACTIONAL_MOLECULE_ORDER, degrees_of_freedom_count_every_fractional_mol
 }
 
 }  // namespace
+
+// The fractional molecules of a parallel reaction are whole molecules at the end of the path at which the
+// properties are sampled: the reactants at lambda = 0, the products at lambda = 1. The structural samplers leave
+// out every atom marked fractional, and with it these molecules: a radial distribution function, a density grid
+// and the histograms of the molecules were those of two molecules less than the loadings and the energies of the
+// same configurations. The samplers are given the atoms with those molecules marked whole.
+TEST(MC_FRACTIONAL_MOLECULE_ORDER, structural_samplers_see_the_whole_molecules_of_a_parallel_reaction)
+{
+  const ForceField forceField = makeAlkaneForceField();
+  SimulationBox box = SimulationBox(30.0, 30.0, 30.0);
+
+  MCMoveProbabilities componentProbabilities = MCMoveProbabilities();
+  componentProbabilities.setProbability(Move::Types::Translation, 1.0);
+  componentProbabilities.setProbability(Move::Types::SwapCFCMC, 1.0);
+
+  Component propane = makeAlkaneFromExample(forceField, 0, "propane", componentProbabilities);
+  Component butane = makeAlkaneFromExample(forceField, 1, "butane", componentProbabilities);
+  propane.lnPartitionFunction = 1.0;
+  butane.lnPartitionFunction = 1.0;
+
+  MCMoveProbabilities systemProbabilities = MCMoveProbabilities();
+  systemProbabilities.setProbability(Move::Types::ReactionConventionalCFCMC, 1.0);
+
+  System system = System(forceField, box, false, 500.0, 1e4, 1.0, {}, {propane, butane}, {},
+                         std::vector<std::size_t>{20, 10}, 5, systemProbabilities);
+
+  Reaction reaction(0, {2, 0}, {0, 2});
+  reaction.reactionMove = Move::Types::ReactionConventionalCFCMC;
+  system.reactions.list.push_back(reaction);
+  system.createReactionFractionalMolecules();
+  system.checkMoleculeIds();
+
+  const auto markedFractional = [&](std::span<const Atom> atoms, std::size_t component, std::size_t molecule)
+  {
+    const std::span<const Atom> live = system.spanOfMoleculeAtoms();
+    const std::span<const Atom> span = system.spanOfMolecule(component, molecule);
+    const std::size_t first = static_cast<std::size_t>(span.data() - live.data());
+    return std::ranges::all_of(atoms.subspan(first, span.size()),
+                               [](const Atom& atom) { return atom.isFractional != 0; });
+  };
+  const auto markedWhole = [&](std::span<const Atom> atoms, std::size_t component, std::size_t molecule)
+  {
+    const std::span<const Atom> live = system.spanOfMoleculeAtoms();
+    const std::span<const Atom> span = system.spanOfMolecule(component, molecule);
+    const std::size_t first = static_cast<std::size_t>(span.data() - live.data());
+    return std::ranges::all_of(atoms.subspan(first, span.size()),
+                               [](const Atom& atom) { return atom.isFractional == 0; });
+  };
+  Reaction& live = system.reactions.list[0];
+  const std::size_t lastBin = live.lambda.numberOfSamplePoints - 1;
+  const std::array<std::size_t, 2> reactants{live.reactantFractionalMoleculeIds[0][0],
+                                             live.reactantFractionalMoleculeIds[0][1]};
+  const std::array<std::size_t, 2> products{live.productFractionalMoleculeIds[1][0],
+                                            live.productFractionalMoleculeIds[1][1]};
+  const std::size_t swapPropane = system.indexOfFractionalMoleculeForMove(Move::Types::SwapCFCMC, 0);
+
+  // in the stored atoms all of them are marked fractional
+  for (const std::size_t molecule : reactants) ASSERT_TRUE(markedFractional(system.spanOfMoleculeAtoms(), 0, molecule));
+  for (const std::size_t molecule : products) ASSERT_TRUE(markedFractional(system.spanOfMoleculeAtoms(), 1, molecule));
+
+  {
+    // lambda = 0: the reactants are whole, the products are not there
+    live.lambda.setCurrentBin(0);
+    std::vector<Atom> storage;
+    const std::span<const Atom> atoms = system.sampledMoleculeAtoms(storage);
+    ASSERT_EQ(atoms.size(), system.spanOfMoleculeAtoms().size());
+    for (const std::size_t molecule : reactants) EXPECT_TRUE(markedWhole(atoms, 0, molecule));
+    for (const std::size_t molecule : products) EXPECT_TRUE(markedFractional(atoms, 1, molecule));
+    // the fractional molecule of the swap move is one at every lambda of the reaction
+    EXPECT_TRUE(markedFractional(atoms, 0, swapPropane));
+    // and the atoms of the system are as they were
+    for (const std::size_t molecule : reactants)
+      EXPECT_TRUE(markedFractional(system.spanOfMoleculeAtoms(), 0, molecule));
+  }
+  {
+    // lambda = 1: the products are whole
+    live.lambda.setCurrentBin(lastBin);
+    std::vector<Atom> storage;
+    const std::span<const Atom> atoms = system.sampledMoleculeAtoms(storage);
+    for (const std::size_t molecule : reactants) EXPECT_TRUE(markedFractional(atoms, 0, molecule));
+    for (const std::size_t molecule : products) EXPECT_TRUE(markedWhole(atoms, 1, molecule));
+  }
+  {
+    // in between nothing is whole, and nothing is copied
+    live.lambda.setCurrentBin(lastBin / 2);
+    std::vector<Atom> storage;
+    const std::span<const Atom> atoms = system.sampledMoleculeAtoms(storage);
+    EXPECT_TRUE(storage.empty());
+    EXPECT_EQ(atoms.data(), system.spanOfMoleculeAtoms().data());
+  }
+}

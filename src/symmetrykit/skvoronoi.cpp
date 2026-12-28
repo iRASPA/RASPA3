@@ -7,6 +7,7 @@ import std;
 import int3;
 import double3;
 import double3x3;
+import finite_value;
 
 // Implementation notes
 // --------------------
@@ -287,14 +288,33 @@ double maximumRadiusSquared(const Polyhedron &poly)
   }
   return maximum;
 }
+
+// The bin of a fractional coordinate of [0, 1) along an axis of 'extent' bins, on the grid whatever the rounding.
+int binOf(double fraction, int extent)
+{
+  return std::clamp(static_cast<int>(fraction * static_cast<double>(extent)), 0, extent - 1);
+}
 }  // namespace
 
 SKVoronoi::SKVoronoi(const double3x3 &unitCell, const std::vector<double3> &fractionalPositions,
                      const std::vector<double> &radii)
     : _unitCell(unitCell)
 {
+  // What is given is a set of numbers: the comparisons below are false of a NaN, which went through them all (an
+  // infinite determinant as well), and the conversion of a NaN to the index of a bin is anything at all, a bin
+  // outside the grid among them, while a shell search over bins of no width, or up to a search radius that is not
+  // a number, does not end. They are read off their bits ('isFiniteValue'), a comparison with a NaN being whatever
+  // the optimiser makes of it under -ffast-math.
+  for (std::size_t column = 0; column < 3; ++column)
+  {
+    if (!isFiniteValue(unitCell[column].x) || !isFiniteValue(unitCell[column].y) ||
+        !isFiniteValue(unitCell[column].z))
+    {
+      throw std::runtime_error("SKVoronoi: the unit cell is not finite");
+    }
+  }
   double determinant = unitCell.determinant();
-  if (std::fabs(determinant) < 1.0e-12)
+  if (!isFiniteValue(determinant) || std::fabs(determinant) < 1.0e-12)
   {
     throw std::runtime_error("SKVoronoi: singular unit cell");
   }
@@ -305,6 +325,21 @@ SKVoronoi::SKVoronoi(const double3x3 &unitCell, const std::vector<double3> &frac
   if (!radii.empty() && radii.size() != fractionalPositions.size())
   {
     throw std::runtime_error("SKVoronoi: radii size does not match positions size");
+  }
+  for (const double3 &position : fractionalPositions)
+  {
+    if (!isFiniteValue(position.x) || !isFiniteValue(position.y) || !isFiniteValue(position.z))
+    {
+      throw std::runtime_error("SKVoronoi: a position is not finite");
+    }
+  }
+  for (const double radius : radii)
+  {
+    // (the square as well, which is what the planes are placed by: that of a finite radius can be infinite)
+    if (!isFiniteValue(radius) || !isFiniteValue(radius * radius))
+    {
+      throw std::runtime_error("SKVoronoi: a radius is not finite");
+    }
   }
 
   // Squared radii; the unweighted diagram is the special case of all radii zero.
@@ -337,12 +372,27 @@ SKVoronoi::SKVoronoi(const double3x3 &unitCell, const std::vector<double3> &frac
   // Size the cell-list grid to roughly four sites per bin, with bin counts proportional
   // to the perpendicular widths so that the bins are approximately metrically cubic.
   double targetBinSize = std::cbrt(_cellVolume / std::max(1.0, static_cast<double>(_positions.size()) / 4.0));
-  _gridSize = int3(std::max(1, static_cast<int>(_perpendicularWidths.x / targetBinSize)),
-                   std::max(1, static_cast<int>(_perpendicularWidths.y / targetBinSize)),
-                   std::max(1, static_cast<int>(_perpendicularWidths.z / targetBinSize)));
+  // (no more bins along an axis than there are sites, which is as many as are of use: the number is converted
+  // within the range of an int, which that of a needle of a cell with a few sites in it is not, and is one where
+  // the width is not a number the bins can be counted by)
+  const double mostBins = std::max(1.0, std::min(static_cast<double>(_positions.size()), 1048576.0));
+  auto binsAlong = [&](double width)
+  {
+    const double bins = width / targetBinSize;
+    return isFiniteValue(bins) ? static_cast<int>(std::clamp(bins, 1.0, mostBins)) : 1;
+  };
+  _gridSize = int3(binsAlong(_perpendicularWidths.x), binsAlong(_perpendicularWidths.y),
+                   binsAlong(_perpendicularWidths.z));
   _minimumBinWidth = std::min({_perpendicularWidths.x / static_cast<double>(_gridSize.x),
                                _perpendicularWidths.y / static_cast<double>(_gridSize.y),
                                _perpendicularWidths.z / static_cast<double>(_gridSize.z)});
+  // (the shells of bins are walked until their distance, a number of bins times this width, is past the search
+  // radius: a width that is zero or not a number, of a cell whose volume or faces are out of the range of a
+  // double, is never past it)
+  if (!isFiniteValue(_minimumBinWidth) || !(_minimumBinWidth > 0.0))
+  {
+    throw std::runtime_error("SKVoronoi: the unit cell is too flat or too large to bin");
+  }
 
   _bins.assign(static_cast<std::size_t>(_gridSize.x) * static_cast<std::size_t>(_gridSize.y) *
                    static_cast<std::size_t>(_gridSize.z),
@@ -352,9 +402,9 @@ SKVoronoi::SKVoronoi(const double3x3 &unitCell, const std::vector<double3> &frac
   _layerOccupied[2].assign(static_cast<std::size_t>(_gridSize.z), 0);
   for (std::size_t i = 0; i < _positions.size(); ++i)
   {
-    int bx = std::min(_gridSize.x - 1, static_cast<int>(_positions[i].x * static_cast<double>(_gridSize.x)));
-    int by = std::min(_gridSize.y - 1, static_cast<int>(_positions[i].y * static_cast<double>(_gridSize.y)));
-    int bz = std::min(_gridSize.z - 1, static_cast<int>(_positions[i].z * static_cast<double>(_gridSize.z)));
+    int bx = binOf(_positions[i].x, _gridSize.x);
+    int by = binOf(_positions[i].y, _gridSize.y);
+    int bz = binOf(_positions[i].z, _gridSize.z);
     _bins[static_cast<std::size_t>((bz * _gridSize.y + by) * _gridSize.x + bx)].push_back(i);
     _layerOccupied[0][static_cast<std::size_t>(bx)] = 1;
     _layerOccupied[1][static_cast<std::size_t>(by)] = 1;
@@ -382,9 +432,7 @@ SKVoronoiCell SKVoronoi::computeCell(std::size_t siteIndex) const
   const double3 site = _positions[siteIndex];
   const double3 siteCartesian = _cartesianPositions[siteIndex];
 
-  const int3 siteBin(std::min(_gridSize.x - 1, static_cast<int>(site.x * static_cast<double>(_gridSize.x))),
-                     std::min(_gridSize.y - 1, static_cast<int>(site.y * static_cast<double>(_gridSize.y))),
-                     std::min(_gridSize.z - 1, static_cast<int>(site.z * static_cast<double>(_gridSize.z))));
+  const int3 siteBin(binOf(site.x, _gridSize.x), binOf(site.y, _gridSize.y), binOf(site.z, _gridSize.z));
 
   // Reused across calls (per thread) so that steady-state construction does not allocate.
   static thread_local Workspace ws;

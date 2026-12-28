@@ -187,7 +187,11 @@ StepWeight stepWeight(RandomNumber &random, double beta, std::size_t numberOfTri
                       const std::vector<EvaluatedTrial> &trials, bool retrace)
 {
   Raspa27Scope p27_cbmc_trial_weight("cbmc_trial_weight");
-  const bool coupled = step.kind == CBMC::GrowStep::Kind::CloseBridge;
+  // (An anchored ring closure as well: its conformations carry the weight of the terms that reach a placed atom
+  // outside the unit the ring closes onto, see 'GrowStep::RingSamplerData::outsidePotentials'. Selected on the
+  // external energy alone, a conformation those terms forbid was drawn as often as one they favour.)
+  const bool coupled = step.kind == CBMC::GrowStep::Kind::CloseBridge ||
+                       (step.kind == CBMC::GrowStep::Kind::CloseRing && step.ring.anchored());
 
   thread_local std::vector<double> logBoltzmannFactors{};
   logBoltzmannFactors.clear();

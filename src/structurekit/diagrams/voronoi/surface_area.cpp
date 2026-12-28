@@ -173,7 +173,8 @@ void VoronoiSurfaceArea::run(const PairInteractions& interactions, const Crystal
     inaccessibleSurfaceArea = measured.inaccessible;
     undecidedSurfaceArea = measured.undecided;
 
-    excludedSurface = solventExcludedGeometry(accessibility, probeRadius, components, verdicts, measured, panels);
+    excludedSurface =
+        solventExcludedGeometry(accessibility, probeRadius, components, verdicts, measured, panels, reachPtr);
   }
   else
   {

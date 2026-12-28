@@ -72,10 +72,15 @@ class DualTMMCTrial
            transitionIsInBounds(systemB_, selectedComponent_, oldNB_, deltaB);
   }
 
-  double biasFactor(int deltaA, int deltaB) const
+  // The logarithm of the bias of the two boxes together, none where a box gives no weight to its new macrostate
+  // (out of the window). As a sum of logarithms: the product of the two factors can leave the range of a double
+  // where each of them is in it.
+  std::optional<double> logBiasFactor(int deltaA, int deltaB) const
   {
-    return transitionBias(systemA_, selectedComponent_, oldNA_, deltaA) *
-           transitionBias(systemB_, selectedComponent_, oldNB_, deltaB);
+    const double biasA = transitionBias(systemA_, selectedComponent_, oldNA_, deltaA);
+    const double biasB = transitionBias(systemB_, selectedComponent_, oldNB_, deltaB);
+    if (!(biasA > 0.0) || !(biasB > 0.0)) return std::nullopt;
+    return std::log(biasA) + std::log(biasB);
   }
 
   void record(double physicalAcceptance, int deltaA, int deltaB)
@@ -761,7 +766,10 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
       firstStepFactor(systemA, moveKindA, energyFirstStepA.value(), deletionA) +
       firstStepFactor(systemB, moveKindB, energyFirstStepB.value(), deletionB) +
       boundaryA.logAcceptanceFactor + boundaryB.logAcceptanceFactor;
-  const double physicalAcceptance = MC_Moves::boundedExp(std::min(0.0, logPhysicalAcceptance));
+  // (Capped at one after 'boundedExp', which rejects an exponent that is not a number: 'std::min(0.0, NaN)' is 0.0,
+  // and with the cap on the exponent a move without an acceptance probability, opposite infinities of the two boxes,
+  // was recorded and accepted with a probability of one.)
+  const double physicalAcceptance = std::min(1.0, MC_Moves::boundedExp(logPhysicalAcceptance));
   const double logLambdaBias = (biasNewA - biasOldA) + (biasNewB - biasOldB);
   if (!tmmcTrial.transitionsAreInBounds(deltaA, deltaB))
   {
@@ -769,13 +777,13 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
     restoreFractionals();
     return std::nullopt;
   }
-  const double tmmcBias = tmmcTrial.biasFactor(deltaA, deltaB);
+  const std::optional<double> logTmmcBias = tmmcTrial.logBiasFactor(deltaA, deltaB);
   tmmcTrial.record(physicalAcceptance, deltaA, deltaB);
 
-  // the total in log space, exponentiated only once it is capped at 0 (no overflow, no inf * 0); a zero TMMC bias
-  // (out of the window) rejects
-  if (!(tmmcBias > 0.0) ||
-      !(random.uniform() < MC_Moves::boundedExp(std::min(0.0, logPhysicalAcceptance + logLambdaBias + std::log(tmmcBias)))))
+  // the total in log space, exponentiated once and held to the range of a double by 'boundedExp' (no overflow, no
+  // inf * 0, and a sum that is not a number rejects); a zero TMMC bias (out of the window) rejects
+  if (!logTmmcBias.has_value() ||
+      !(random.uniform() < MC_Moves::boundedExp(logPhysicalAcceptance + logLambdaBias + *logTmmcBias)))
   {
     restoreFractionals();
     return std::nullopt;

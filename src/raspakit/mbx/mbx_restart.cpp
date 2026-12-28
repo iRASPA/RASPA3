@@ -350,7 +350,11 @@ void MBXRestart::merge(System& system, const InputOptions& options, std::size_t 
              stored.gpuReciprocalDispersion || stored.gpuCO2Trimers || stored.gpuFrameworkPairDifference ||
              stored.gpuCBMCReusePacking || stored.mbxGPUCBMCTrialGeometry || stored.gpuPackedTermResults ||
              // (the native co2cm590 CG graph has no PCG flag; the cell list is a CUDA kernel option)
-             stored.gpuInductionGraph || stored.gpuInductionPollInterval || stored.gpuRealSpaceCellList))
+             stored.gpuInductionGraph || stored.gpuInductionPollInterval || stored.gpuRealSpaceCellList ||
+             // (the batched convergence checks stand on their own with the native CG of co2cm590 in a framework
+             // and with rigid bulk water: left out of this list, a checkpoint with only that option of the device
+             // was continued on the CPU when the input did not name the device)
+             stored.gpuInductionBatchedChecks))
     system.mbx.useGPUPME = options.useGPUPME;
   if (storedPCG && !system.mbx.useGPUPME)
     throw std::runtime_error("The binary restart uses molecular PCG and requires MBXUseGPUPME.");
@@ -498,6 +502,9 @@ void MBXRestart::merge(System& system, const InputOptions& options, std::size_t 
     throw std::runtime_error("Inline CO2 rotations on restart require GPU CBMC trial geometry and trial energies.");
   if (system.forceField.mbxCBMC.gpuBufferedTransfers && !system.forceField.mbxCBMC.gpuTrialEnergies)
     throw std::runtime_error("Buffered GPU CBMC transfers require MBXGPUCBMCTrialEnergies on restart.");
+  // (checked here for a continuation that does not name the trial energies, which the input leaves to this place)
+  if (system.forceField.mbxCBMC.gpuResidentGuests && !system.forceField.mbxCBMC.gpuTrialEnergies)
+    throw std::runtime_error("Resident GPU CBMC guests require MBXGPUCBMCTrialEnergies on restart.");
   if (system.usesMBX())
   {
     // The binary restart contains the MBX settings of the first run. A different PME setting changes the

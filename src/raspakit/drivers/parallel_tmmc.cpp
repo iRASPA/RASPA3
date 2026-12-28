@@ -8063,7 +8063,15 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
   };
 
   std::ofstream coexistence;
-  const bool doVLE = !front.framework.has_value();
+  // (a bulk box of the counted component alone: see 'System::isBulkFluidOfComponent'. Every box without a framework
+  // was taken, one with ions or a solvent of a fixed number, or in an external field, among them.)
+  const bool doVLE = front.isBulkFluidOfComponent(front.tmmcComponent());
+  if (!front.framework.has_value() && !doVLE)
+  {
+    std::print(stream, "Vapor-liquid equilibrium skipped: the box holds molecules of another component or lies in "
+                       "an external field (no bulk fluid of '{}' alone)\n\n",
+               frontComponent.name);
+  }
   if (doVLE)
   {
     coexistence.open("output/vle_coexistence.parallel_tmmc.txt", std::ios::trunc);

@@ -395,6 +395,39 @@ std::pair<double, double> meanAndError(std::span<const double> values, std::span
   }
   return {mean, 2.0 * std::sqrt(n / (n - 1.0) * sumSquares) / total};
 }
+
+/// The error (two sigma) of a ratio of two sums over the blocks, R = sum_b A_b / sum_b S_b, with the numerators
+/// given as block values A_b / W_b and their weights W_b: from the residuals u_b = A_b - R S_b of the ratio itself,
+/// 2 sqrt(n / (n - 1) sum u_b^2) / |sum S_b|.
+///
+/// The quantities relative to the committed kappa_S are such ratios: the flux W cancels, and the denominator is as
+/// much a block average as the numerator. Their errors were those of A / W divided by the value of S / W, the
+/// residuals A_b - (W_b / W) A: a denominator without scatter and without correlation with the numerator. Blocks
+/// in which numerator and denominator move together (the same trajectories: a ratio that is the same in every
+/// block) had an error bar where there is none, and blocks whose numerator follows the flux while the denominator
+/// does not had none where there is one.
+double ratioError(std::span<const double> values, std::span<const double> weights,
+                  std::span<const double> denominators)
+{
+  const std::size_t numberOfBlocks = values.size();
+  if (numberOfBlocks < 2 || weights.size() != numberOfBlocks || denominators.size() != numberOfBlocks) return 0.0;
+  double numerator{0.0}, denominator{0.0};
+  for (std::size_t b = 0; b < numberOfBlocks; ++b)
+  {
+    numerator += values[b] * weights[b];
+    denominator += denominators[b];
+  }
+  if (!(std::abs(denominator) > 0.0)) return 0.0;
+  const double ratio = numerator / denominator;
+  double sumSquares{0.0};
+  for (std::size_t b = 0; b < numberOfBlocks; ++b)
+  {
+    const double residual = values[b] * weights[b] - ratio * denominators[b];
+    sumSquares += residual * residual;
+  }
+  const double n = static_cast<double>(numberOfBlocks);
+  return 2.0 * std::sqrt(n / (n - 1.0) * sumSquares) / std::abs(denominator);
+}
 }  // namespace
 
 // =================================================================================================
@@ -3682,6 +3715,9 @@ DynamicallyCorrectedTST::TransmissionResult DynamicallyCorrectedTST::analyzeTran
   // (in the order of the block values, which are those of the blocks with pairs)
   std::vector<double> blockWeights;
   std::vector<double> blockPairs;
+  // (the committed kappa_S of a block at the end of its trajectories, as its sum: the denominator of the ratios
+  // relative to it, see 'ratioError')
+  std::vector<double> blockCommittedSums;
   using ChannelArray = std::array<double, static_cast<std::size_t>(DcTSTTransmissionAccumulator::EventChannel::Count)>;
   ChannelArray localQChannelBefore{};
   ChannelArray channelTimeSumBefore{};
@@ -3726,6 +3762,7 @@ DynamicallyCorrectedTST::TransmissionResult DynamicallyCorrectedTST::analyzeTran
       if (accumulator.numberOfTrajectoryPairs[b] == 0uz || accumulator.speed[b] <= 0.0) continue;
       blockSpeeds.push_back(accumulator.speed[b] / static_cast<double>(accumulator.numberOfTrajectoryPairs[b]));
       blockWeights.push_back(accumulator.speed[b]);
+      blockCommittedSums.push_back(accumulator.selfCommitted[b].empty() ? 0.0 : accumulator.selfCommitted[b].back());
       blockPairs.push_back(static_cast<double>(accumulator.numberOfTrajectoryPairs[b]));
       std::vector<double> kappaSelf(numberOfTimes);
       std::vector<double> kappaCommitted(numberOfTimes);
@@ -3784,6 +3821,7 @@ DynamicallyCorrectedTST::TransmissionResult DynamicallyCorrectedTST::analyzeTran
   std::vector<std::vector<double>> blockEventBackCorrelation(numberOfEventOrders);
   std::vector<std::vector<double>> blockCollectiveEventAfter(numberOfEventOrders);
   std::vector<std::vector<double>> blockEventWeights(numberOfEventOrders);
+  std::vector<std::vector<double>> blockEventCommittedSums(numberOfEventOrders);
   std::vector<double> collectiveEventAfter(numberOfEventOrders, 0.0);
   std::vector<ChannelArray> localQChannelAfter(numberOfEventOrders);
   std::vector<ChannelArray> channelTimeSumAfter(numberOfEventOrders);
@@ -3833,6 +3871,7 @@ DynamicallyCorrectedTST::TransmissionResult DynamicallyCorrectedTST::analyzeTran
                                                  accumulator.speed[b]);
           blockCollectiveEventAfter[o].push_back(sums.collectiveAfterCommitment[b] / accumulator.speed[b]);
           blockEventWeights[o].push_back(accumulator.speed[b]);
+          blockEventCommittedSums[o].push_back(accumulator.selfCommitted[b].back());
         }
         speedEventTerminated += sums.speedTerminated[b];
         selfEventConditioned += sums.selfConditioned[b];
@@ -4071,8 +4110,9 @@ DynamicallyCorrectedTST::TransmissionResult DynamicallyCorrectedTST::analyzeTran
       order.backCorrelationFactor = order.selfEvent / selfCommittedFinal;
       order.collectiveExcess = order.collectiveEvent / selfCommittedFinal - 1.0;
       // block errors of the differences; epsilon = (kappa_C^event - kappa_S^event)/kappa_S^committed + (f - 1)
-      const double backCorrelationError = meanAndError(blockEventBackCorrelation[o], blockEventWeights[o]).second;
-      order.backCorrelationFactorError = backCorrelationError / std::abs(selfCommittedFinal);
+      // (ratios to the committed kappa_S of the same blocks: see 'ratioError')
+      order.backCorrelationFactorError =
+          ratioError(blockEventBackCorrelation[o], blockEventWeights[o], blockEventCommittedSums[o]);
       // the two differences are strongly anti-correlated (the same kappa_S^event enters both with opposite signs):
       // the error of their sum, kappa_C^event - kappa_S^committed, from the block values of the sum itself
       std::vector<double> blockSum(blockEventExcess[o].size());
@@ -4080,7 +4120,7 @@ DynamicallyCorrectedTST::TransmissionResult DynamicallyCorrectedTST::analyzeTran
       {
         blockSum[b] = blockEventExcess[o][b] + blockEventBackCorrelation[o][b];
       }
-      order.collectiveExcessError = meanAndError(blockSum, blockEventWeights[o]).second / std::abs(selfCommittedFinal);
+      order.collectiveExcessError = ratioError(blockSum, blockEventWeights[o], blockEventCommittedSums[o]);
       order.backCorrelationFactorConditioned = order.selfEventConditioned / selfCommittedFinal;
       order.collectiveExcessConditioned = order.collectiveEventConditioned / selfCommittedFinal - 1.0;
       // A member that reached the cap without any event contributes Delta = +-1 and no crossing after its
@@ -4099,7 +4139,7 @@ DynamicallyCorrectedTST::TransmissionResult DynamicallyCorrectedTST::analyzeTran
       {
         order.collectiveExcessAfterCommitment = collectiveEventAfter[o] / speed / selfCommittedFinal;
         order.collectiveExcessAfterCommitmentError =
-            meanAndError(blockCollectiveEventAfter[o], blockEventWeights[o]).second / std::abs(selfCommittedFinal);
+            ratioError(blockCollectiveEventAfter[o], blockEventWeights[o], blockEventCommittedSums[o]);
         for (std::size_t c = 0; c < static_cast<std::size_t>(DcTSTTransmissionAccumulator::EventChannel::Count); ++c)
         {
           order.collectiveExcessChannelAfter[c] = localQChannelAfter[o][c] / speed / selfCommittedFinal;
@@ -4115,7 +4155,7 @@ DynamicallyCorrectedTST::TransmissionResult DynamicallyCorrectedTST::analyzeTran
     {
       result.collectiveExcessBeforeCommitment = collectiveEventBefore / speed / selfCommittedFinal;
       result.collectiveExcessBeforeCommitmentError =
-          meanAndError(blockCollectiveEventBefore, blockWeights).second / std::abs(selfCommittedFinal);
+          ratioError(blockCollectiveEventBefore, blockWeights, blockCommittedSums);
       for (std::size_t c = 0; c < static_cast<std::size_t>(DcTSTTransmissionAccumulator::EventChannel::Count); ++c)
       {
         result.collectiveExcessChannelBefore[c] = localQChannelBefore[c] / speed / selfCommittedFinal;
@@ -4205,6 +4245,7 @@ DynamicallyCorrectedTST::TransmissionResult DynamicallyCorrectedTST::analyzeTran
         double taggedSum{0.0}, othersSum{0.0};
         std::vector<double> blockExcess;
         std::vector<double> blockExcessWeights;
+        std::vector<double> blockExcessCommittedSums;
         std::size_t eventBefore{0}, truncated{0};
         std::map<ColumnState, std::pair<double, std::size_t>> occupancy;
         std::map<NeighbourhoodState, std::pair<double, std::size_t>> neighbourhood;
@@ -4235,6 +4276,7 @@ DynamicallyCorrectedTST::TransmissionResult DynamicallyCorrectedTST::analyzeTran
                                      accumulator.selfCommitted[b].back()) /
                                     accumulator.speed[b]);
               blockExcessWeights.push_back(accumulator.speed[b]);
+              blockExcessCommittedSums.push_back(accumulator.selfCommitted[b].back());
             }
           }
           eventBefore += accumulator.hybridEventBefore[k];
@@ -4258,7 +4300,7 @@ DynamicallyCorrectedTST::TransmissionResult DynamicallyCorrectedTST::analyzeTran
         hybrid.concertedTagged = taggedSum / speed / selfCommittedFinal;
         hybrid.concertedOthers = othersSum / speed / selfCommittedFinal;
         hybrid.concerted = (taggedSum + othersSum) / speed / selfCommittedFinal - 1.0;
-        hybrid.concertedError = meanAndError(blockExcess, blockExcessWeights).second / std::abs(selfCommittedFinal);
+        hybrid.concertedError = ratioError(blockExcess, blockExcessWeights, blockExcessCommittedSums);
         hybrid.fractionEventBefore = static_cast<double>(eventBefore) / static_cast<double>(std::max(1uz, numberOfMembers));
         hybrid.fractionTruncated = static_cast<double>(truncated) / static_cast<double>(std::max(1uz, numberOfMembers));
         hybrid.numberOfStates = occupancy.size();

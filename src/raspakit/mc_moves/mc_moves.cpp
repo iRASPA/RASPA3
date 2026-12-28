@@ -238,9 +238,10 @@ Move::Types MC_Moves::performRandomMovePreInitialization(RandomNumber& random, S
 
   // save old number of molecules for reference
   std::size_t oldN = selectedSystem.numberOfIntegerMoleculesPerComponent[selectedComponent];
-  const auto& joint = selectedSystem.tmmc.joint;
-  const std::size_t jointRow = joint ? joint->collectionRow(selectedSystem.numberOfIntegerMoleculesPerComponent) : 0;
-  double3 jointWeights(0.0, 1.0, 0.0);
+  // (the joint transition matrix is not recorded here, as the matrix of one component is not: the moves that
+  // change a number of molecules are skipped in this stage, so that every move was entered as a stay in the row of
+  // the starting numbers, which held the transitions out of that row down in the statistics written before the
+  // production, and counted towards the next update of the bias)
   // a pair swap moves the TMMC macrostate through whichever member of the pair is tracked
   const std::optional<std::size_t> pairTMMCMember = selectedSystem.pairSwapTMMCMember(selectedComponent);
   // and of a group swap: the tracked member of the group of this central component
@@ -518,7 +519,6 @@ Move::Types MC_Moves::performRandomMovePreInitialization(RandomNumber& random, S
       break;
     }
   }
-  if (joint) selectedSystem.tmmc.recordMove(jointWeights, jointRow, selectedComponent);
   settleCellLists(moveType, selectedSystem, selectedSecondSystem);
   return moveType;
 }

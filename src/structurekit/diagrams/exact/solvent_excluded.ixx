@@ -136,7 +136,8 @@ export struct SolventExcludedGeometry
   // Of the inaccessible volume, the balls of probes held on every side: rooms at the radius they close at, which
   // have no surface of their own to be entered under, and so are in no entry of the per-surface accounts below.
   // Sealed to this probe, which cannot move from there; a caller dividing the void by another probe asks that
-  // probe's network about each (the largest sphere of an open void is one of them).
+  // probe's network about each (the largest sphere of an open void is one of them). One that the network of a
+  // reachability probe handed in has placed on the reachable side, or could not place, is not among them.
   struct HeldProbe
   {
     double3 position;          // Cartesian, of the probe's centre
@@ -210,11 +211,16 @@ export SolventExcludedGeometry solventExcludedGeometry(const PoreAccessibility& 
 // The same again, for a caller that has already swept the spheres. The sweep is the cost of the whole
 // calculation, and a caller reporting the accessible surface area alongside the excluded one has done it
 // already: `patches` has to be the one that sweep returned, against these components and verdicts.
+//
+// `reachability`, where it is given and the patches were divided by the network (`SurfaceSidePolicy::network`), is
+// the network of the smaller probe that says which side a surface is on: the one the verdicts were read from. A
+// probe held on every side has no surface to be asked about, and is put to that network by where it stands.
 export SolventExcludedGeometry solventExcludedGeometry(const PoreAccessibility& accessibility,
                                                        double probeRadius, const BoundaryComponents& components,
                                                        const std::vector<ComponentVerdict>& verdicts,
                                                        const MeasuredPatches& patches,
-                                                       std::size_t subdivisions = 1);
+                                                       std::size_t subdivisions = 1,
+                                                       const PoreAccessibility* reachability = nullptr);
 
 // The same, decomposing the boundary and judging it itself.
 export SolventExcludedGeometry solventExcludedGeometry(const PoreAccessibility& accessibility,

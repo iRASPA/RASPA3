@@ -92,7 +92,8 @@ void ApolloniusSurfaceArea::run(const PairInteractions& interactions, const Crys
     undecidedSurfaceArea = measured.undecided;
 
     excludedSurface =
-        solventExcludedGeometry(classifier.accessibility, probeRadius, components, verdicts, measured, panels);
+        solventExcludedGeometry(classifier.accessibility, probeRadius, components, verdicts, measured, panels,
+                                reachPtr);
   }
   else
   {

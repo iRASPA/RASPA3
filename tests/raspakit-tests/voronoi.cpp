@@ -322,3 +322,34 @@ TEST(voronoi, cells_with_vertices_of_many_planes_and_radical_cells_are_closed)
   }
   EXPECT_NEAR(total, 1000.0, 1.0e-7);
 }
+
+// A cell, a position or a radius that is not a finite number is refused. The checks were comparisons, which are
+// false of a NaN: it went through them, and its conversion to the index of a bin is anything at all (a bin outside
+// the grid among them), while the shells of bins of a cell without a width are walked without end. (The values are
+// made from their bits: the tests are compiled with -ffast-math as the kits are.)
+TEST(voronoi, inputs_that_are_not_finite_are_refused)
+{
+  const double notANumber = std::bit_cast<double>(std::uint64_t{0x7FF8000000000000ull});
+  const double infinite = std::bit_cast<double>(std::uint64_t{0x7FF0000000000000ull});
+  const double3x3 cubic(double3(4.0, 0.0, 0.0), double3(0.0, 4.0, 0.0), double3(0.0, 0.0, 4.0));
+  const std::vector<double3> sites{double3(0.1, 0.2, 0.3), double3(0.6, 0.7, 0.8)};
+
+  for (const double value : {notANumber, infinite, -infinite})
+  {
+    double3x3 cell = cubic;
+    cell.by = value;
+    EXPECT_THROW(SKVoronoi(cell, sites, {}), std::runtime_error);
+
+    std::vector<double3> moved = sites;
+    moved[1].z = value;
+    EXPECT_THROW(SKVoronoi(cubic, moved, {}), std::runtime_error);
+
+    EXPECT_THROW(SKVoronoi(cubic, sites, {1.0, value}), std::runtime_error);
+  }
+  // a radius whose square is out of the range of a double
+  EXPECT_THROW(SKVoronoi(cubic, sites, {1.0, 1.0e200}), std::runtime_error);
+
+  // and what is finite is taken as before: the two cells fill the cell
+  SKVoronoi voronoi(cubic, sites, {});
+  EXPECT_NEAR(voronoi.computeCell(0).volume + voronoi.computeCell(1).volume, 64.0, 1.0e-9);
+}

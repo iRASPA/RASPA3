@@ -84,22 +84,24 @@ export struct MonteCarlo
   bool outputToFiles{true};
   RandomNumber random;  ///< Random number generator.
 
-  std::size_t numberOfProductionCycles;         ///< Number of production cycles.
-  std::size_t numberOfPreInitializationCycles;  ///< Number of pre-initialization cycles.
-  std::size_t numberOfInitializationCycles;     ///< Number of initialization cycles.
-  std::size_t numberOfEquilibrationCycles;      ///< Number of equilibration cycles.
+  // The defaults are those of 'SimulationSchedule'. The eight members of the schedule had none: the default
+  // constructor, which a driver read back from a binary restart starts from, left them indeterminate.
+  std::size_t numberOfProductionCycles{0};         ///< Number of production cycles.
+  std::size_t numberOfPreInitializationCycles{0};  ///< Number of pre-initialization cycles.
+  std::size_t numberOfInitializationCycles{0};     ///< Number of initialization cycles.
+  std::size_t numberOfEquilibrationCycles{0};      ///< Number of equilibration cycles.
   /// The equilibration ends when the bias has converged. 'numberOfEquilibrationCycles' is the limit until then,
   /// and becomes the number of cycles that were done.
   bool automaticEquilibration{false};
   std::size_t numberOfSteps{0};                 ///< Total number of steps performed.
 
-  std::size_t printEvery;               ///< Frequency of printing status reports.
+  std::size_t printEvery{5000};               ///< Frequency of printing status reports.
   /// Frequency of writing restart files. Not part of the binary restart: a driver read back from one has this
   /// value, where it was left unset (and a zero is a division by zero in the cycle loop).
   std::size_t writeRestartEvery{5000};
-  std::size_t writeBinaryRestartEvery;  ///< Frequency of writing binary restart files.
-  std::size_t rescaleWangLandauEvery;   ///< Frequency of rescaling Wang-Landau factors.
-  std::size_t optimizeMCMovesEvery;     ///< Frequency of optimizing MC moves.
+  std::size_t writeBinaryRestartEvery{5000};  ///< Frequency of writing binary restart files.
+  std::size_t rescaleWangLandauEvery{5000};   ///< Frequency of rescaling Wang-Landau factors.
+  std::size_t optimizeMCMovesEvery{5000};     ///< Frequency of optimizing MC moves.
 
   std::size_t currentCycle{0};                                      ///< Current cycle number.
   std::size_t absoluteCurrentCycle{0};                              ///< Current overall cycle number.

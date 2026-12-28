@@ -735,6 +735,26 @@ void CommandLine::run(int argc, char *argv[])
     std::exit(-1);
   }
 
+  // A void fraction has no sliced route: --integration alone holds back the exact route it would otherwise take, so
+  // that the header was printed, nothing was computed and the program exited as if it had succeeded.
+  if (state.test(State::VoidFraction) && use_integration_methods && !(use_gridbased_methods && use_gpu) &&
+      !use_apollonius && !use_voronoi && !use_monte_carlo_methods && !use_energy_methods)
+  {
+    std::cerr << "\u001b[31;1mERROR: --void-fraction has no --integration route: leave it out for the exact void "
+                 "fraction, or choose --monte-carlo, --energy, --voronoi or --grids --gpu\u001b[0m\n";
+    std::exit(-1);
+  }
+  // The Widom insertions of the energy void fraction are those of a single spherical probe (the one of --probe,
+  // helium where none is given). --molecule was read and not used there: the insertions of the probe were
+  // reported, without a name, for the molecule that was asked for.
+  if (state.test(State::VoidFraction) && use_energy_methods && use_monte_carlo_methods && molecule_name.has_value())
+  {
+    std::cerr << "\u001b[31;1mERROR: --void-fraction --energy --monte-carlo inserts a single spherical probe (the "
+                 "one of --probe, helium by default): leave out --molecule, or leave out --monte-carlo for the void "
+                 "fraction of the molecule from the energy grid\u001b[0m\n";
+    std::exit(-1);
+  }
+
   // No analysis asked for: the structure was read and the program exited as if something had been computed.
   if (state.none())
   {
@@ -1186,11 +1206,16 @@ void CommandLine::run(int argc, char *argv[])
       }
 
       // the sampled and the sliced areas, also when asked for by name without --geometric (they ran only with it)
-      if (use_geometric_methods || ((use_monte_carlo_methods || use_integration_methods) && !use_energy_methods))
+      // (not next to a diagram: --apollonius --monte-carlo and --voronoi --monte-carlo are the sampled estimates
+      // on the diagram, done above, and this one ran after them as a second calculation with files of its own. The
+      // structure of the sampled routes is then not made either: it was, and was thrown away.)
+      const bool standaloneMonteCarloArea = use_monte_carlo_methods && !use_apollonius && !use_voronoi;
+      if ((use_geometric_methods || ((use_monte_carlo_methods || use_integration_methods) && !use_energy_methods)) &&
+          (standaloneMonteCarloArea || use_integration_methods))
       {
         auto [structure, probe] = sampledSurface(geometricProbe("probe-N2"));
 
-        if (use_monte_carlo_methods)
+        if (standaloneMonteCarloArea)
         {
           if (use_cpu)
           {
@@ -1348,7 +1373,9 @@ void CommandLine::run(int argc, char *argv[])
                number_of_iterations, number_of_slices);
       }
 
-      if (use_monte_carlo_methods && !use_energy_methods)
+      // (not next to a diagram: --apollonius --monte-carlo and --voronoi --monte-carlo are the sampled estimates on
+      // the diagram, done above, and this one ran after them as a second calculation with files of its own)
+      if (use_monte_carlo_methods && !use_energy_methods && !use_apollonius && !use_voronoi)
       {
         // Throwing points at the cell and counting the ones that land clear of every atom. The fraction
         // needs nothing else and is unbiased; splitting it into the part a probe can reach and the part
@@ -1375,11 +1402,14 @@ void CommandLine::run(int argc, char *argv[])
         // lattice, and --monte-carlo asks for the sampled estimate here as it does for the geometric
         // properties. It shares no arithmetic with the field routes, so its agreeing with them is worth
         // something.
+        // (The probe is the one asked for with --probe, helium where none is: the line names it. It said 'helium'
+        // for the insertions of every probe.)
+        const std::string widomProbe = geometricProbe("probe-He");
         EnergyVoidFraction vf;
-        vf.run(interactions, crystal, geometricProbe("probe-He"), number_of_iterations, number_of_inner_steps,
-               temperature, blockedPockets(), blocking_ramp, blocking_ceiling);
-        std::cout << "average of exp(-U/kT): " << vf.boltzmannAverage << " at " << temperature << " K, over "
-                  << vf.numberOfInsertions << " insertions" << std::endl;
+        vf.run(interactions, crystal, widomProbe, number_of_iterations, number_of_inner_steps, temperature,
+               blockedPockets(), blocking_ramp, blocking_ceiling);
+        std::cout << "average of exp(-U/kT) of " << widomProbe << ": " << vf.boltzmannAverage << " at " << temperature
+                  << " K, over " << vf.numberOfInsertions << " insertions" << std::endl;
       }
       else if (use_energy_methods)
       {

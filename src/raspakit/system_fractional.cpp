@@ -796,6 +796,33 @@ void System::initializeGibbsSwapFractionalMoleculeGroupIds() noexcept
   moleculeCellList.invalidate();
 }
 
+void System::shareGibbsConventionalState(System& first, System& second)
+{
+  if (&first == &second) return;
+  const auto share = [](System& box, const System& other)
+  {
+    GibbsConventionalPartner& partner = box.gibbsConventionalPartner;
+    if (!box.usesGibbsConventionalCFCMC() || !other.usesGibbsConventionalCFCMC() ||
+        box.components.size() != other.components.size())
+    {
+      partner.integerMolecules.clear();
+      partner.complementaryBias.clear();
+      partner.volume = 0.0;
+      return;
+    }
+    partner.integerMolecules = other.numberOfIntegerMoleculesPerComponent;
+    partner.volume = other.simulationBox.volume;
+    partner.complementaryBias.resize(other.components.size());
+    for (std::size_t i = 0; i < other.components.size(); ++i)
+    {
+      const std::vector<double>& bias = other.components[i].lambdaGibbs.biasFactor;
+      partner.complementaryBias[i].assign(bias.rbegin(), bias.rend());
+    }
+  };
+  share(first, second);
+  share(second, first);
+}
+
 std::vector<std::size_t> System::coupledReactionFractionalMoleculesPerComponent(
     const PropertyLambdaProbabilityHistogram* excluded) const
 {
@@ -821,7 +848,60 @@ std::vector<std::size_t> System::numberOfSampledMoleculesPerComponent() const
   std::vector<std::size_t> molecules = numberOfIntegerMoleculesPerComponent;
   const std::vector<std::size_t> coupled = coupledReactionFractionalMoleculesPerComponent();
   for (std::size_t i = 0; i < std::min(molecules.size(), coupled.size()); ++i) molecules[i] += coupled[i];
+  for (std::size_t i = 0; i < std::min(molecules.size(), components.size()); ++i)
+  {
+    if (gibbsConventionalFractionalMoleculeIsWhole(i)) ++molecules[i];
+  }
   return molecules;
+}
+
+std::span<const Atom> System::sampledMoleculeAtoms(std::vector<Atom>& storage) const
+{
+  const std::span<const Atom> atoms = spanOfMoleculeAtoms();
+  bool copied = false;
+  // (the fractional molecule of the conventional Gibbs CFCMC moves at the end of its lambda where it is whole)
+  for (std::size_t componentId = 0; componentId < components.size(); ++componentId)
+  {
+    if (!gibbsConventionalFractionalMoleculeIsWhole(componentId)) continue;
+    const std::span<const Atom> molecule = spanOfMolecule(
+        componentId, indexOfFractionalMoleculeForMove(Move::Types::GibbsConventionalCFCMC, componentId));
+    if (molecule.empty()) continue;
+    if (!copied)
+    {
+      storage.assign(atoms.begin(), atoms.end());
+      copied = true;
+    }
+    const std::size_t first = static_cast<std::size_t>(molecule.data() - atoms.data());
+    for (std::size_t i = 0; i < molecule.size() && first + i < storage.size(); ++i) storage[first + i].isFractional = 0;
+  }
+  if (!usesParallelReactionCFCMC()) return copied ? std::span<const Atom>(storage) : atoms;
+  for (const Reaction& reaction : reactions.list)
+  {
+    if (!reaction.isParallelRxCFC()) continue;
+    const std::size_t bin = reaction.lambda.currentBin;
+    const std::vector<std::vector<std::size_t>>* side =
+        bin == 0uz ? &reaction.reactantFractionalMoleculeIds
+                   : (bin + 1uz == reaction.lambda.numberOfSamplePoints ? &reaction.productFractionalMoleculeIds
+                                                                        : nullptr);
+    if (side == nullptr) continue;
+    for (std::size_t componentId = 0; componentId < std::min(components.size(), side->size()); ++componentId)
+    {
+      for (const std::size_t moleculeId : (*side)[componentId])
+      {
+        const std::span<const Atom> molecule = spanOfMolecule(componentId, moleculeId);
+        if (molecule.empty()) continue;
+        if (!copied)
+        {
+          storage.assign(atoms.begin(), atoms.end());
+          copied = true;
+        }
+        const std::size_t first = static_cast<std::size_t>(molecule.data() - atoms.data());
+        for (std::size_t i = 0; i < molecule.size() && first + i < storage.size(); ++i)
+          storage[first + i].isFractional = 0;
+      }
+    }
+  }
+  return copied ? std::span<const Atom>(storage) : atoms;
 }
 
 double System::parallelReactionEndpointWeight(const PropertyLambdaProbabilityHistogram* excluded) const

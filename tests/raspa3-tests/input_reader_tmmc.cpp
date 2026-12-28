@@ -4093,3 +4093,82 @@ TEST(INPUT_READER, lists_of_integer_valued_floats_are_read)
   fractional["PhononDOSMesh"] = nlohmann::json::array({4.0, 3.5, 2.0});
   EXPECT_NE(refusalOf(std::move(fractional), "integer_lists_fraction", workspace.path()), "");
 }
+
+// A binary interaction of a zero epsilon or sigma is no interaction for every form written with an epsilon and a
+// sigma, as a pseudo-atom of one is. Only the Lennard-Jones forms were taken: an MM3 or class-2 pair switched off
+// with [0.0, 0.0] kept its type and its sigma of zero, which the kernels divide by.
+TEST(INPUT_READER, a_binary_interaction_of_zero_parameters_is_no_interaction_whatever_the_form)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  auto json = nlohmann::json::parse(input_reader_fixtures::kBoxForceFieldJson);
+  json["PseudoAtoms"].push_back(json["PseudoAtoms"][0]);
+  json["PseudoAtoms"][1]["name"] = "other";
+  json["SelfInteractions"].push_back(json["SelfInteractions"][0]);
+  json["SelfInteractions"][1]["name"] = "other";
+  const auto path = (workspace.path() / "force_field.json").string();
+  for (const std::string type : {"lennard-jones", "mm3", "cff-eps-sigma"})
+  {
+    SCOPED_TRACE(type);
+    json["SelfInteractions"][0]["type"] = type;
+    json["SelfInteractions"][1]["type"] = type;
+    for (const std::vector<double>& parameters :
+         {std::vector<double>{0.0, 0.0}, std::vector<double>{0.0, 3.5}, std::vector<double>{120.0, 0.0}})
+    {
+      json["BinaryInteractions"] = {{{"names", {"CH4", "other"}}, {"type", type}, {"parameters", parameters}}};
+      workspace.write("force_field.json", json.dump());
+      const ForceField ff(path);
+      EXPECT_NE(ff(0, 0).type, VDWParameters::Type::None);
+      EXPECT_EQ(ff(0, 1).type, VDWParameters::Type::None);
+      EXPECT_EQ(ff(1, 0).type, VDWParameters::Type::None);
+      EXPECT_EQ(ff(0, 1).parameters.x, 0.0);
+      EXPECT_EQ(ff(0, 1).parameters.y, 1.0);
+    }
+    // and a pair with parameters is the pair of that form
+    json["BinaryInteractions"] = {{{"names", {"CH4", "other"}}, {"type", type}, {"parameters", {120.0, 3.5}}}};
+    workspace.write("force_field.json", json.dump());
+    const ForceField ff(path);
+    EXPECT_EQ(ff(0, 1).type, ff(0, 0).type);
+    EXPECT_EQ(ff(0, 1).parameters.y, 3.5);
+  }
+}
+
+// A binary interaction without 'parameters14' is the 1-4 pair as well, unless the mixing of explicit 1-4 parameters
+// gave the 1-4 pair an interaction of its own. With 1-4 parameters for A and a B of no interaction, the mixed 1-4
+// pair is none: it was kept, and the 1-4 pairs of A and B had no van der Waals interaction although the item gives
+// one.
+TEST(INPUT_READER, a_binary_interaction_is_the_one_four_pair_where_the_mixing_gave_none)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  auto json = nlohmann::json::parse(input_reader_fixtures::kBoxForceFieldJson);
+  json["PseudoAtoms"].push_back(json["PseudoAtoms"][0]);
+  json["PseudoAtoms"][1]["name"] = "other";
+  json["SelfInteractions"].push_back(json["SelfInteractions"][0]);
+  json["SelfInteractions"][1]["name"] = "other";
+  json["SelfInteractions"][0]["parameters14"] = {79.0, 3.72};
+  json["BinaryInteractions"] = {{{"names", {"CH4", "other"}}, {"type", "lennard-jones"}, {"parameters", {120.0, 3.5}}}};
+  const auto path = (workspace.path() / "force_field.json").string();
+
+  // B without an interaction: the item is the 1-4 pair
+  json["SelfInteractions"][1]["parameters"] = {0.0, 0.0};
+  workspace.write("force_field.json", json.dump());
+  {
+    const ForceField ff(path);
+    ASSERT_TRUE(ff.hasPair14Parameters());
+    EXPECT_EQ(ff(0, 1).type, VDWParameters::Type::LennardJones);
+    EXPECT_EQ(ff.pair14(0, 1).type, VDWParameters::Type::LennardJones);
+    EXPECT_EQ(ff.pair14(0, 1).parameters.x, ff(0, 1).parameters.x);
+    EXPECT_EQ(ff.pair14(0, 1).parameters.y, 3.5);
+    EXPECT_EQ(ff.pair14(1, 0).parameters.y, 3.5);
+  }
+
+  // B with an interaction: the 1-4 pair mixed from the 1-4 parameters of A is kept, as it was
+  json["SelfInteractions"][1]["parameters"] = {50.0, 3.0};
+  workspace.write("force_field.json", json.dump());
+  {
+    const ForceField ff(path);
+    ASSERT_TRUE(ff.hasPair14Parameters());
+    EXPECT_EQ(ff(0, 1).parameters.y, 3.5);
+    EXPECT_EQ(ff.pair14(0, 1).type, VDWParameters::Type::LennardJones);
+    EXPECT_NEAR(ff.pair14(0, 1).parameters.y, 0.5 * (3.72 + 3.0), 1.0e-12);
+  }
+}

@@ -249,11 +249,12 @@ BruteForceDiameters BruteForceDiameters::compute(const BruteForceStructure &stru
 
             std::size_t there = voxels.indexOf(ni, nj, nk);
             if (voxels.regionOf[there] < 0) continue;
-            // The pieces of the void are those the voxels found (face neighbours, and a diagonal only where the
-            // way between the two is free). A diagonal between voxels of two pieces runs through the wall that
-            // parts them: taken as a hop it joined a shut cage to the channel, and a void that does not run
-            // through the crystal was reported to.
-            if (voxels.regionOf[there] != voxels.regionOf[here]) continue;
+            // A diagonal between voxels of two pieces of the void is a hop as any other: it is as wide as the room
+            // along it, which is measured before it joins anything ('roomAlong' below), and is no hop where that
+            // is negative, so that one through the wall between a shut cage and a channel joins nothing. Such
+            // diagonals were left out by the pieces of the voxels, from the time a diagonal was taken by the room
+            // at its ends; the pieces are found with a limited number of lines to a pair, so that a free diagonal
+            // between two of them was no hop here either.
 
             hops.push_back(Hop{.from = here,
                                .to = there,

@@ -498,6 +498,9 @@ void MonteCarloTransitionMatrix::performCycle()
     System& selectedSecondSystem = systems[selectedSystemPair.second];
     // with a single system both references alias the same system: sample it once, not twice
     const bool hasSecondSystem = &selectedSecondSystem != &selectedSystem;
+    // (the weight of a box of the conventional Gibbs CFCMC moves depends on the other box, and a Widom move
+    // samples with it)
+    System::shareGibbsConventionalState(selectedSystem, selectedSecondSystem);
 
     std::size_t selectedComponent = selectedSystem.randomComponent(random);
     Move::Types performedMove = Move::Types::Count;
@@ -957,6 +960,8 @@ void MonteCarloTransitionMatrix::production()
 
     performCycle();
 
+    // the weight of a box of the conventional Gibbs CFCMC moves depends on the molecules of the other box
+    if (systems.size() == 2uz) System::shareGibbsConventionalState(systems[0], systems[1]);
     for (std::size_t system_id{0}; System& system : systems)
     {
       // the virial of this configuration before it is sampled: sampleProperties adds the current excess pressure to
@@ -1048,6 +1053,9 @@ void MonteCarloTransitionMatrix::production()
 
 void MonteCarloTransitionMatrix::output()
 {
+  // (What a box of the conventional Gibbs CFCMC moves knows of the other one is no part of a restart file: a run
+  // that is read back with no cycles left wrote its lambda statistics without the bias of the other box.)
+  if (systems.size() == 2uz) System::shareGibbsConventionalState(systems[0], systems[1]);
   MCMoveCpuTime total;
   MCMoveStatistics countTotal;
   for (const System& system : systems)

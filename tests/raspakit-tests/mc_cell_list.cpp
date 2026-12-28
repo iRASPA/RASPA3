@@ -2384,3 +2384,31 @@ TEST(mc_cell_list, swap_cfcmc_with_a_single_lambda_point_inserts_and_deletes)
   const RunningEnergy drift = system.runningEnergies - system.computeTotalEnergies();
   EXPECT_NEAR(drift.potentialEnergy(), 0.0, 1e-6 * std::max(1.0, std::abs(system.runningEnergies.potentialEnergy())));
 }
+
+// An orthogonal cell turned by 180 degrees about an axis, diag(L, -L, -L), has no off-diagonal element and is a
+// cell the box takes. It was folded as an orthorhombic one, into [0, length) of a negative length: two coordinates
+// of every atom came out as zero and the gathers missed the atoms. It is folded through its fractional coordinates.
+TEST(mc_cell_list, a_diagonal_cell_with_negative_lengths_is_not_folded_as_an_orthorhombic_one)
+{
+  const SimulationBox box(double3x3(double3(48.0, 0.0, 0.0), double3(0.0, -48.0, 0.0), double3(0.0, 0.0, -48.0)));
+  ASSERT_GT(box.volume, 0.0);
+  std::vector<Atom> atoms(3000);
+  RandomNumber random(17);
+  for (Atom& atom : atoms)
+  {
+    atom.position = box.cell * double3(random.uniform(), random.uniform(), random.uniform());
+  }
+  MCCellList list;
+  list.build(atoms, box, 12.0);
+  ASSERT_TRUE(list.enabled);
+  EXPECT_FALSE(list.orthorhombic);
+  // the atoms are spread over the cells
+  std::set<std::uint32_t> cells(list.cellOfAtom.begin(), list.cellOfAtom.end());
+  EXPECT_GT(cells.size(), list.totalNumberOfCells / 2);
+  for (int i = 0; i < 20; ++i)
+  {
+    const double3 centre = box.cell * double3(random.uniform(), random.uniform(), random.uniform());
+    expectCompleteGather(list, box, atoms, centre, 12.0);
+    expectCompleteGather(list, box, atoms, centre, 5.0);
+  }
+}

@@ -278,6 +278,23 @@ struct GrowStep
     /// for a ring hinged on its anchor alone.
     std::vector<std::size_t> placedFrame{};
     [[nodiscard]] bool anchored() const noexcept { return !placedFrame.empty(); }
+    /// Anchored ring: the bends and torsions of the step that reach a placed atom outside the frame (a substituent
+    /// of the unit, the tail the unit was grown from), and the declared chiral centres with such an atom.
+    ///
+    /// The internal Monte-Carlo draws a conformation with exp(-beta U) / Z of the terms it samples. Z has to be
+    /// the same for the new and for the old chain: the Rosenbluth weights of growth and retrace are divided as if
+    /// it were. Of the terms among the frame and the grown beads it is (the frame is rigid). A term that reaches
+    /// another placed atom makes it a function of where that atom is with respect to the frame, which differs
+    /// between the new and the old chain wherever that atom was regrown before the ring; so does the share of the
+    /// seeds and of the walk that a parity with such an atom lets through. Sampled with the others, those terms
+    /// left Z_new / Z_old in the acceptance. They are kept out of the Monte-Carlo and weigh the conformation it
+    /// drew instead (the torsion weight of the trial, exp(-beta U_outside), on growth and retrace alike), and the
+    /// centres are tested on that conformation: one of the wrong parity is a dead trial.
+    ///
+    /// (A constraint to such an atom, a FIXED or RIGID bend, is no weight and stays with the Monte-Carlo, as the
+    /// bonds do: without them the ring is not the molecule.)
+    Potentials::IntraMolecularPotentials outsidePotentials{};
+    std::vector<ChiralCenter> outsideChiralCenters{};
   };
   RingSamplerData ring{};
 };

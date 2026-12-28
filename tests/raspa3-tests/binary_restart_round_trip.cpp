@@ -110,6 +110,38 @@ TEST(BINARY_RESTART_ROUND_TRIP, co2_spline_reuse_follows_the_restart_device)
   EXPECT_THROW(resume(), std::runtime_error);
 }
 
+// A continuation that does not name the device stays on the device of the checkpoint where an option of the device
+// was active. The batched convergence checks stand on their own (the native CG of co2cm590 in a framework, rigid
+// bulk water) and were not in the list: a checkpoint with only that option was continued on the CPU.
+TEST(BINARY_RESTART_ROUND_TRIP, batched_convergence_checks_keep_the_continuation_on_the_device)
+{
+  System input{};
+  System checkpoint{};
+  input.mbx.settings = checkpoint.mbx.settings = "{}";
+  checkpoint.mbx.useGPUPME = true;
+  checkpoint.mbx.acceleration.gpuInductionBatchedChecks = true;
+  MBXRestart(std::span(&input, 1), true).apply(std::span(&checkpoint, 1));
+  EXPECT_TRUE(checkpoint.mbx.useGPUPME);
+
+  // without an option of the device the continuation follows the input, which names none
+  System plain{};
+  plain.mbx.settings = "{}";
+  plain.mbx.useGPUPME = true;
+  MBXRestart(std::span(&input, 1), true).apply(std::span(&plain, 1));
+  EXPECT_FALSE(plain.mbx.useGPUPME);
+}
+
+// Resident guests of the GPU CBMC need the trial energies on the device. The input checks that where it names both;
+// a continuation that leaves the trial energies to the checkpoint is checked once they are known.
+TEST(BINARY_RESTART_ROUND_TRIP, resident_gpu_cbmc_guests_of_a_continuation_need_the_trial_energies)
+{
+  System input{};
+  System checkpoint{};
+  input.mbx.settings = checkpoint.mbx.settings = "{}";
+  input.forceField.mbxCBMC.gpuResidentGuests = true;
+  EXPECT_THROW(MBXRestart(std::span(&input, 1), true).apply(std::span(&checkpoint, 1)), std::runtime_error);
+}
+
 // 'MBXUseGPUPME' false in the input of a continuation takes the run to the CPU. What the restart had the device do goes
 // with it: the options that need the device ended the continuation, one after the other.
 TEST(BINARY_RESTART_ROUND_TRIP, a_cpu_continuation_drops_the_device_options_of_the_restart)

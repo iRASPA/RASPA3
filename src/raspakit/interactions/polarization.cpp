@@ -145,24 +145,54 @@ void visitMolecularField(const System& system, std::span<const Atom> source, dou
 
 // Energy-only probes and dU/dlambda never commit these fields. A site with
 // zero target coupling can still be a source, so retain the entire spectrum.
+//
+// 'rescaled' are the atoms of the molecules of 'atoms' whose coupling a trial changes at fixed positions, with the
+// coupling of the trial. A site that the trial couples has no polarizability in 'atoms' while these hold the old
+// coupling, and its field was not gathered: the energy of the trial was then taken with the new polarizability and
+// a field that had the real-space change of the sources and not the reciprocal one. (No caller has such a trial
+// with these fields at present: the energy-only trials are the Widom insertions.)
 void gatherPolarizable(const System& system, std::span<const Atom> atoms, std::span<double3> field,
-                       const EwaldStructureFactor& total, const EwaldStructureFactor& subtract, std::size_t group = 0)
+                       const EwaldStructureFactor& total, const EwaldStructureFactor& subtract, std::size_t group = 0,
+                       std::span<const Atom> rescaled = {})
 {
   const auto& ff = system.forceField;
-  const auto active = [&](const Atom& atom) { return Interactions::scaledPolarizability(ff, atom) != 0.0; };
-  if (std::ranges::all_of(atoms, active))
+  thread_local std::vector<std::uint8_t> coupledByTrial;
+  coupledByTrial.clear();
+  if (!rescaled.empty())
+  {
+    coupledByTrial.assign(atoms.size(), 0);
+    for (std::size_t i = 0; i < rescaled.size();)
+    {
+      const std::size_t count = system.components[rescaled[i].componentId].definedAtoms.size();
+      const std::size_t first = system.moleculeData[rescaled[i].moleculeId].atomIndex;
+      for (std::size_t k = 0; k < count && i + k < rescaled.size() && first + k < atoms.size(); ++k)
+      {
+        if (Interactions::scaledPolarizability(ff, rescaled[i + k]) != 0.0) coupledByTrial[first + k] = 1;
+      }
+      i += count;
+    }
+  }
+  const auto active = [&](std::size_t i)
+  {
+    return Interactions::scaledPolarizability(ff, atoms[i]) != 0.0 ||
+           (!coupledByTrial.empty() && coupledByTrial[i] != 0);
+  };
+  if (std::ranges::all_of(std::views::iota(0uz, atoms.size()), active))
     return Interactions::addEwaldFieldFromSums(ff, system.simulationBox, atoms, field, total, subtract, group);
 
   auto& probes = Interactions::BondDipoles::realScratch().probes;
   probes.clear();
-  std::ranges::copy_if(atoms, std::back_inserter(probes), active);
+  for (std::size_t i = 0; i < atoms.size(); ++i)
+  {
+    if (active(i)) probes.push_back(atoms[i]);
+  }
   if (probes.empty()) return;
   auto compact = field.first(probes.size());
   Interactions::addEwaldFieldFromSums(ff, system.simulationBox, probes, compact, total, subtract, group);
   // Expand in reverse so a destination cannot overwrite an unread entry.
   auto n = probes.size();
   for (std::size_t i = atoms.size(); i-- > 0;)
-    field[i] = active(atoms[i]) ? compact[--n] : double3{};
+    field[i] = active(i) ? compact[--n] : double3{};
 }
 }  // namespace
 
@@ -186,6 +216,11 @@ double Interactions::PolarizationTrial::evaluate(System& system, std::span<const
   const bool inter = ff.useCharge && !ff.omitInterInteractions && !ff.omitInterPolarization;
   double difference{};
   if (inter) std::ranges::fill(scratch, double3{});
+  // A lambda step changes only source strengths (see below).
+  const bool sourceStrengthsOnly =
+      std::ranges::equal(added, removed, [](const Atom& a, const Atom& b)
+                         { return a.moleculeId == b.moleculeId && a.componentId == b.componentId &&
+                                  a.type == b.type && a.charge == b.charge && a.position == b.position; });
   if (ff.useEwaldGuestPolarization)
   {
     const auto& reference = original ? *original : system.storedEik;
@@ -193,7 +228,8 @@ double Interactions::PolarizationTrial::evaluate(System& system, std::span<const
       addRescaledGroupField(ff, box, atoms, scratch, reference, rescaledGroup,
                             added.front().scalingCoulomb - removed.front().scalingCoulomb);
     else if (energyOnly)
-      gatherPolarizable(system, atoms, scratch, system.trialEik, reference);
+      gatherPolarizable(system, atoms, scratch, system.trialEik, reference, 0,
+                        sourceStrengthsOnly ? added : std::span<const Atom>{});
     else
       addEwaldFieldFromSums(ff, box, atoms, scratch, system.trialEik, reference);
   }
@@ -211,9 +247,7 @@ double Interactions::PolarizationTrial::evaluate(System& system, std::span<const
   };
   // A lambda step changes only source strengths. Reuse the old fields and visit
   // nearby targets once per changed source, with one reciprocal gather for the batch.
-  if (std::ranges::equal(added, removed, [](const Atom& a, const Atom& b)
-                         { return a.moleculeId == b.moleculeId && a.componentId == b.componentId &&
-                                  a.type == b.type && a.charge == b.charge && a.position == b.position; }))
+  if (sourceStrengthsOnly)
   {
     eachMolecule(added, [&](auto molecule, std::size_t offset)
     {

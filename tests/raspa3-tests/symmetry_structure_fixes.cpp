@@ -1622,3 +1622,49 @@ TEST(SYMMETRY_STRUCTURE_FIXES, a_set_of_operations_starts_primitive)
   EXPECT_EQ(SKSymmetryOperationSet(std::vector<SKSeitzMatrix>{}).centring, Centring::primitive);
   EXPECT_EQ(SKIntegerSymmetryOperationSet(std::vector<SKSeitzIntegerMatrix>{}).centring, Centring::primitive);
 }
+
+// A cell sheared by 1e16 of its edge. A step of the reduction adds one vector to another, and with vectors sixteen
+// orders apart the sum is the larger one again: the scalar product that asked for the step stayed positive, the
+// vectors did not change, and the reduction did not end. A step that does not shorten the vectors now ends it,
+// with no reduced cell where there is none to be had in double precision.
+TEST(SYMMETRY_STRUCTURE_FIXES, delaunay_reductions_of_a_cell_sheared_out_of_precision_end)
+{
+  const double3x3 sheared(double3(1.0, 0.0, 0.0), double3(1.0e16, 1.0, 0.0), double3(0.0, 0.0, 1.0));
+  const std::optional<double3x3> reduced = SKSymmetryCell::computeDelaunayReducedCell(sheared, 1.0e-5);
+  if (reduced.has_value())
+  {
+    EXPECT_NEAR(std::fabs(reduced->determinant()), 1.0, 1.0e-6);
+  }
+
+  const double3x3 sheared2D(double3(1.0, 0.0, 0.0), double3(0.0, 1.0, 0.0), double3(2.0e16, 0.0, 1.0));
+  const std::optional<double3x3> reduced2D = SKSymmetryCell::computeDelaunayReducedCell2D(sheared2D, 1.0e-5);
+  if (reduced2D.has_value())
+  {
+    EXPECT_NEAR(std::fabs(reduced2D->determinant()), 1.0, 1.0e-6);
+  }
+
+  // a shear within the precision is reduced as before
+  const double3x3 mild(double3(1.0, 0.0, 0.0), double3(1.0e3, 1.0, 0.0), double3(0.0, 0.0, 1.0));
+  const std::optional<double3x3> reducedMild = SKSymmetryCell::computeDelaunayReducedCell(mild, 1.0e-5);
+  ASSERT_TRUE(reducedMild.has_value());
+  EXPECT_NEAR(std::fabs(reducedMild->determinant()), 1.0, 1.0e-6);
+  for (std::size_t i = 0; i < 3; ++i) EXPECT_NEAR((*reducedMild)[i].length(), 1.0, 1.0e-6) << i;
+
+  // A cell with one long axis reduces in a step or two. Whether a step lowers the sum of the squared lengths was
+  // read off the sum itself, where the change of the short vectors is lost in the square of the long one: the cell
+  // was given up.
+  const double3x3 slab(double3(1.0, 0.0, 0.0), double3(1.0, 1.0, 0.0), double3(0.0, 0.0, 1.0e9));
+  const std::optional<double3x3> reducedSlab = SKSymmetryCell::computeDelaunayReducedCell(slab, 1.0e-5);
+  ASSERT_TRUE(reducedSlab.has_value());
+  EXPECT_NEAR(std::fabs(reducedSlab->determinant()), 1.0e9, 1.0e3);
+  std::array<double, 3> lengths{(*reducedSlab)[0].length(), (*reducedSlab)[1].length(), (*reducedSlab)[2].length()};
+  std::ranges::sort(lengths);
+  EXPECT_NEAR(lengths[0], 1.0, 1.0e-6);
+  EXPECT_NEAR(lengths[1], 1.0, 1.0e-6);
+  EXPECT_NEAR(lengths[2], 1.0e9, 1.0);
+
+  const double3x3 slab2D(double3(1.0, 0.0, 0.0), double3(0.0, 1.0, 0.0), double3(1.0, 0.0, 2.0e8));
+  const std::optional<double3x3> reducedSlab2D = SKSymmetryCell::computeDelaunayReducedCell2D(slab2D, 1.0e-5);
+  ASSERT_TRUE(reducedSlab2D.has_value());
+  EXPECT_NEAR(std::fabs(reducedSlab2D->determinant()), 2.0e8, 1.0e2);
+}

@@ -297,6 +297,11 @@ double VDWParameters::potentialEnergyAtFullCoupling(double rr) const
       double rri3 = 1.0 / (temp * temp * temp);
       double rri3_c = parameters2.x;
       double cutOff = parameters2.y;
+      // Zero from the cut-off on, as the two switched forms below. The pair loops do not come here past the
+      // cut-off, but a caller with a distance of its own does ('VanDerWaalsPotential::calculateEnergy', the guide
+      // table of the CBMC look-ahead): the term linear in r - rc that brings the force to zero at the cut-off goes
+      // on beyond it, and the energy went to minus infinity with the distance.
+      if (rr >= cutOff * cutOff) return 0.0;
       return 4.0 * arg1 *
              (rri3 * (rri3 - 1.0) - rri3_c * (rri3_c - 1.0) +
               (12.0 * rri3_c * rri3_c - 6.0 * rri3_c) * (r - cutOff) / cutOff);
@@ -310,6 +315,8 @@ double VDWParameters::potentialEnergyAtFullCoupling(double rr) const
       double u6 = 1.0 / (temp * temp * temp);
       double c6 = parameters2.x;
       double cutOff = parameters2.y;
+      // (zero from the cut-off on, as the shifted-force form above: the quadratic term goes to plus infinity)
+      if (rr >= cutOff * cutOff) return 0.0;
       double displacement = (r - cutOff) / cutOff;
       double linearCoefficient = 12.0 * c6 * c6 - 6.0 * c6;
       double quadraticCoefficient = 156.0 * c6 * c6 - 42.0 * c6;

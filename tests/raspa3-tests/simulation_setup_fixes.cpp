@@ -70,6 +70,10 @@ import bend_bend_potential;
 import potential_correction_vdw;
 import potential_correction_pressure;
 import double4;
+import property_energy_histogram;
+import property_number_of_molecules_histogram;
+import mc_void_fraction;
+import double2;
 
 // A light rigid body whose moments lie between the zero thresholds of the two counts: the inverse inertia zeroes an
 // axis below max(1e-2, S) * 1e-5, and the degrees of freedom were counted against S * 1e-5, or against 1e-5 when the
@@ -1237,4 +1241,190 @@ TEST(SIMULATION_SETUP_FIXES, a_twelve_six_pair_has_the_size_and_strength_of_its_
   EXPECT_FALSE(nineSix.isLennardJonesTwelveSix());
   const VDWParameters buckingham(double4(1.0e5, 3.0, 500.0, 0.0), 0.0, 0.0, 0.0, VDWParameters::Type::BuckingHam);
   EXPECT_FALSE(buckingham.isLennardJonesTwelveSix());
+}
+
+// The bulk vapour-liquid analysis of the reweighting drivers is that of a box of one component: no framework, no
+// external field, no molecule of another component. It was run for every box without a framework.
+TEST(SIMULATION_SETUP_FIXES, the_bulk_fluid_of_a_component_is_a_box_with_nothing_else_in_it)
+{
+  const ForceField forceField({{"A", false, 16.0, 0.0, 0.0, 8, false}, {"B", false, 16.0, 0.0, 0.0, 8, false}},
+                              {{50.0, 3.0}, {50.0, 3.0}}, ForceField::MixingRule::Lorentz_Berthelot, 9.0, 9.0, 9.0,
+                              true, false, false);
+  MCMoveProbabilities probabilities{};
+  probabilities.setProbability(Move::Types::Translation, 1.0);
+  const Component a(forceField, "A", 64.0, 1.0e6, 0.02, {Atom({0.0, 0.0, 0.0}, 0.0, 1.0, 0, 0, 0, false, false)}, {},
+                    {}, 5, 21, probabilities, std::nullopt, false);
+  const Component b(forceField, "B", 64.0, 1.0e6, 0.02, {Atom({0.0, 0.0, 0.0}, 0.0, 1.0, 0, 1, 0, false, false)}, {},
+                    {}, 5, 21, probabilities, std::nullopt, false);
+  {
+    System system(forceField, SimulationBox(25.0, 25.0, 25.0), false, 300.0, 1e4, 1.0, {}, {a, b}, {}, {4, 0}, 5);
+    EXPECT_TRUE(system.isBulkFluidOfComponent(0));
+    // seen from B, the box holds molecules of A
+    EXPECT_FALSE(system.isBulkFluidOfComponent(1));
+  }
+  {
+    System system(forceField, SimulationBox(25.0, 25.0, 25.0), false, 300.0, 1e4, 1.0, {}, {a, b}, {}, {4, 2}, 5);
+    EXPECT_FALSE(system.isBulkFluidOfComponent(0));
+    EXPECT_FALSE(system.isBulkFluidOfComponent(1));
+  }
+  {
+    System system(forceField, SimulationBox(25.0, 25.0, 25.0), false, 300.0, 1e4, 1.0, {}, {a}, {}, {4}, 5);
+    EXPECT_TRUE(system.isBulkFluidOfComponent(0));
+    system.hasExternalField = true;
+    EXPECT_FALSE(system.isBulkFluidOfComponent(0));
+  }
+}
+
+// The size and the strength of the framework atoms that the geometric analyses read are the zero crossing and the
+// well depth of the pair, whatever form it is written in. The two parameters as stored were returned: for a 12-6
+// pair of A / r^12 - B / r^6 those are A and B, and the diameter of the atom was B.
+TEST(SIMULATION_SETUP_FIXES, the_size_of_a_framework_atom_is_the_zero_crossing_of_its_pair)
+{
+  const double epsilon = 60.0;
+  const double sigma = 3.3;
+  const double A = 4.0 * epsilon * std::pow(sigma, 12);
+  const double B = 4.0 * epsilon * std::pow(sigma, 6);
+  const ForceField forceField({{"X", true, 28.0, 0.0, 0.0, 14, false}, {"Y", true, 16.0, 0.0, 0.0, 8, false}},
+                              {VDWParameters(VDWParameters::Type::Potential12_6, {A, B}), VDWParameters(40.0, 3.1)},
+                              ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, false);
+  const Framework framework(forceField, "two-forms", SimulationBox(20.0, 20.0, 20.0), 1,
+                            {Atom(double3(0.25, 0.25, 0.25), 0.0, 1.0, 0, 0, 0, false, false),
+                             Atom(double3(0.75, 0.75, 0.75), 0.0, 1.0, 0, 1, 0, false, false)},
+                            int3(1, 1, 1));
+  const std::vector<double2> parameters = framework.atomUnitCellLennardJonesPotentialParameters(forceField);
+  ASSERT_EQ(parameters.size(), 2uz);
+  EXPECT_NEAR(parameters[0].y, sigma, 1.0e-12 * sigma);
+  EXPECT_NEAR(parameters[0].x, forceField(0, 0).strengthParameter(), 1.0e-12 * epsilon);
+  EXPECT_NEAR(parameters[1].y, 3.1, 1.0e-12);
+  EXPECT_NEAR(parameters[1].x, forceField(1, 1).parameters.x, 1.0e-12);
+}
+
+// The shifted-force and the Taylor-shifted Lennard-Jones forms are zero from the cut-off on. Their expressions
+// are not: beyond the cut-off the terms that take the force (and its derivative) to zero at the cut-off grow, and
+// the energy at full coupling of a pair past the cut-off (what the grids and the overlap tests ask for) was that.
+TEST(SIMULATION_SETUP_FIXES, shifted_force_lennard_jones_is_zero_beyond_its_cut_off)
+{
+  const double cutOff = 12.0;
+  for (const VDWParameters::Type type :
+       {VDWParameters::Type::LennardJonesShiftedForce, VDWParameters::Type::LennardJonesSecondOrderTaylorShifted})
+  {
+    VDWParameters pair(type, {120.0, 3.4});
+    pair.computeDerivedParameters(cutOff, 300.0);
+    // inside the cut-off the pair has an energy that goes to zero at it
+    EXPECT_LT(pair.potentialEnergyAtFullCoupling(4.0 * 4.0), 0.0);
+    EXPECT_NEAR(pair.potentialEnergyAtFullCoupling((cutOff - 1.0e-6) * (cutOff - 1.0e-6)), 0.0, 1.0e-6);
+    for (const double r : {cutOff, cutOff + 1.0e-9, 13.0, 20.0, 100.0})
+    {
+      EXPECT_EQ(pair.potentialEnergyAtFullCoupling(r * r), 0.0) << "r " << r;
+    }
+  }
+}
+
+// A driver made without a schedule has one: no cycles, and the reporting every 5000 cycles of the input reader.
+// The eight members had no initial value, so that a default driver that was given systems and run read
+// indeterminate counts.
+TEST(SIMULATION_SETUP_FIXES, a_default_monte_carlo_driver_has_a_schedule)
+{
+  // (in storage filled with something else than zeros)
+  alignas(MonteCarlo) static std::array<std::byte, sizeof(MonteCarlo)> storage;
+  storage.fill(std::byte{0xA5});
+  MonteCarlo* mc = new (storage.data()) MonteCarlo;
+  EXPECT_EQ(mc->numberOfProductionCycles, 0uz);
+  EXPECT_EQ(mc->numberOfPreInitializationCycles, 0uz);
+  EXPECT_EQ(mc->numberOfInitializationCycles, 0uz);
+  EXPECT_EQ(mc->numberOfEquilibrationCycles, 0uz);
+  EXPECT_EQ(mc->printEvery, 5000uz);
+  EXPECT_EQ(mc->writeBinaryRestartEvery, 5000uz);
+  EXPECT_EQ(mc->rescaleWangLandauEvery, 5000uz);
+  EXPECT_EQ(mc->optimizeMCMovesEvery, 5000uz);
+  mc->~MonteCarlo();
+}
+
+// A void fraction of no insertions is no number: the sum over no points was divided by zero and written as the
+// void fraction.
+TEST(SIMULATION_SETUP_FIXES, a_void_fraction_of_no_insertions_is_refused)
+{
+  const ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  const std::size_t typeSi = forceField.findPseudoAtom("Si").value();
+  const Framework framework(forceField, "one-atom", SimulationBox(25.0, 25.0, 25.0), 1,
+                            {Atom(double3(0.5, 0.5, 0.5), 0.0, 1.0, 0, static_cast<std::uint16_t>(typeSi), 0, false,
+                                  false)},
+                            int3(1, 1, 1));
+  MC_VoidFraction voidFraction;
+  EXPECT_THROW(voidFraction.run(forceField, framework, 1.0, "probe-He", 0uz), std::runtime_error);
+}
+
+// A histogram of the number of molecules sampled every zero cycles is asked for a remainder by zero at the first
+// cycle. The constructors refuse it, as the input reader does for the file.
+TEST(SIMULATION_SETUP_FIXES, a_number_of_molecules_histogram_sampled_every_zero_cycles_is_refused)
+{
+  const std::pair<std::size_t, std::size_t> range{0uz, 10uz};
+  EXPECT_THROW(PropertyNumberOfMoleculesHistogram(5uz, range, 0uz, std::nullopt), std::invalid_argument);
+  EXPECT_THROW(PropertyNumberOfMoleculesHistogram(5uz, 2uz, range, 0uz, std::nullopt), std::invalid_argument);
+  EXPECT_NO_THROW(PropertyNumberOfMoleculesHistogram(5uz, range, 1uz, std::nullopt));
+  EXPECT_NO_THROW(PropertyNumberOfMoleculesHistogram(5uz, 2uz, range, 1uz, std::nullopt));
+}
+
+// A box that holds no molecule of another component at the moment is still the box of a mixture where that
+// component is exchanged with a reservoir: it is no bulk fluid of the one component.
+TEST(SIMULATION_SETUP_FIXES, a_box_with_another_swappable_component_is_no_bulk_fluid_of_one)
+{
+  const ForceField forceField({{"A", false, 16.0, 0.0, 0.0, 8, false}, {"B", false, 16.0, 0.0, 0.0, 8, false}},
+                              {{50.0, 3.0}, {50.0, 3.0}}, ForceField::MixingRule::Lorentz_Berthelot, 9.0, 9.0, 9.0,
+                              true, false, false);
+  MCMoveProbabilities fixed{};
+  fixed.setProbability(Move::Types::Translation, 1.0);
+  MCMoveProbabilities swapped{};
+  swapped.setProbability(Move::Types::Translation, 1.0);
+  swapped.setProbability(Move::Types::Swap, 1.0);
+  const auto component = [&](const std::string& name, std::uint16_t type, const MCMoveProbabilities& probabilities)
+  {
+    return Component(forceField, name, 64.0, 1.0e6, 0.02, {Atom({0.0, 0.0, 0.0}, 0.0, 1.0, 0, type, 0, false, false)},
+                     {}, {}, 5, 21, probabilities, std::nullopt, false);
+  };
+  {
+    System system(forceField, SimulationBox(25.0, 25.0, 25.0), false, 300.0, 1e4, 1.0, {},
+                  {component("A", 0, swapped), component("B", 1, fixed)}, {}, {4, 0}, 5);
+    ASSERT_FALSE(system.components[1].swappable);
+    EXPECT_TRUE(system.isBulkFluidOfComponent(0));
+  }
+  {
+    System system(forceField, SimulationBox(25.0, 25.0, 25.0), false, 300.0, 1e4, 1.0, {},
+                  {component("A", 0, swapped), component("B", 1, swapped)}, {}, {4, 0}, 5);
+    ASSERT_TRUE(system.components[1].swappable);
+    EXPECT_FALSE(system.isBulkFluidOfComponent(0));
+  }
+}
+
+// The other drivers have a schedule without one being given as well (see 'a_default_monte_carlo_driver_has_a_schedule').
+TEST(SIMULATION_SETUP_FIXES, default_drivers_have_a_schedule)
+{
+  const auto filled = []<typename Driver>(auto&& check)
+  {
+    alignas(Driver) static std::array<std::byte, sizeof(Driver)> storage;
+    storage.fill(std::byte{0xA5});
+    Driver* driver = new (storage.data()) Driver;
+    check(*driver);
+    driver->~Driver();
+  };
+  const auto check = [](const auto& driver)
+  {
+    EXPECT_EQ(driver.numberOfProductionCycles, 0uz);
+    EXPECT_EQ(driver.numberOfPreInitializationCycles, 0uz);
+    EXPECT_EQ(driver.numberOfInitializationCycles, 0uz);
+    EXPECT_EQ(driver.numberOfEquilibrationCycles, 0uz);
+    EXPECT_EQ(driver.printEvery, 5000uz);
+    EXPECT_EQ(driver.writeBinaryRestartEvery, 5000uz);
+    EXPECT_EQ(driver.rescaleWangLandauEvery, 5000uz);
+    EXPECT_EQ(driver.optimizeMCMovesEvery, 5000uz);
+  };
+  filled.operator()<MonteCarloTransitionMatrix>(check);
+  filled.operator()<MolecularDynamics>(check);
+}
+
+// An energy histogram sampled every zero cycles is never sampled: refused, as that of the number of molecules.
+TEST(SIMULATION_SETUP_FIXES, an_energy_histogram_sampled_every_zero_cycles_is_refused)
+{
+  EXPECT_THROW(PropertyEnergyHistogram(5, 128, {-5000.0, -1000.0}, 0, std::nullopt), std::invalid_argument);
+  EXPECT_NO_THROW(PropertyEnergyHistogram(5, 128, {-5000.0, -1000.0}, 1, std::nullopt));
 }

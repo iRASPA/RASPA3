@@ -108,6 +108,15 @@ ForceField::ForceField(std::vector<PseudoAtom> pseudoAtoms, std::vector<VDWParam
   updateEwaldRealSpaceTable();
 }
 
+// The potentials with an epsilon (p0) and a sigma (p1): those the mixing rule mixes, and those of which a zero
+// epsilon or sigma means no interaction ('mixTable', the binary interactions).
+static bool isEpsilonSigmaForm(VDWParameters::Type type)
+{
+  return VDWParameters::isLennardJonesForm(type) || type == VDWParameters::Type::WeeksChandlerAndersen ||
+         type == VDWParameters::Type::MM3 || type == VDWParameters::Type::FeynmannHibbs ||
+         type == VDWParameters::Type::CFFEpsilonSigma;
+}
+
 ForceField::ForceField(std::string filePath)
 {
   // Construct the path to the force field file
@@ -376,7 +385,26 @@ ForceField::ForceField(std::string filePath)
     }
 
   // Read binary interactions
-  const std::vector<bool> mixedVDW = declaredVDW;
+  // The 1-4 pairs that the mixing gave an interaction (see 'explicit14' below). The pairs that were mixed at all
+  // were taken, the pairs with a pseudo-atom of no interaction among them: with 1-4 parameters for A and a B of
+  // type "none" (or of a zero epsilon), a binary interaction A-B kept the mixed 1-4 pair, which is none, and the
+  // 1-4 pairs of A and B had no van der Waals interaction although the item gives one.
+  std::vector<bool> mixedVDW14(numberOfPseudoAtoms * numberOfPseudoAtoms, false);
+  for (std::size_t k = 0; k < std::min(mixedVDW14.size(), data14.size()); ++k)
+    mixedVDW14[k] = data14[k].type != VDWParameters::Type::None;
+  // A pair of a zero epsilon or sigma has no interaction, as a pseudo-atom of one has ('mixTable'), for every form
+  // with an epsilon and a sigma: the whole entry of no interaction, with a sigma of one. Only the Lennard-Jones
+  // forms were taken, and only their type was changed: an MM3 or Feynman-Hibbs pair switched off with [0.0, 0.0]
+  // kept its type and its sigma of zero, which the kernels, the tail corrections and the soft-core form divide by
+  // (NaN forces and Hessians at every distance).
+  const auto withoutInteractionIfZero = [](VDWParameters interaction)
+  {
+    if (isEpsilonSigmaForm(interaction.type) && (interaction.parameters.x == 0.0 || interaction.parameters.y == 0.0))
+    {
+      return VDWParameters(double4(0.0, 1.0, 0.0, 0.0), 0.0, 0.0, 0.0, VDWParameters::Type::None);
+    }
+    return interaction;
+  };
   for (const auto& [_, item] : parsed_data["BinaryInteractions"].items())
   {
     std::string jsonType = item.value("type", "lennard-jones");
@@ -435,25 +463,21 @@ ForceField::ForceField(std::string filePath)
         throw std::runtime_error("BinaryInteractions requires parameters or parameters14");
       if (item.contains("parameters") || (type == VDWParameters::Type::None && !item.contains("parameters14")))
       {
-        VDWParameters binaryInteraction = VDWParameters(type, scannedJsonParameters);
         // a pair of a zero epsilon or sigma has no interaction, as a pseudo-atom of one has (mixTable): an override
         // [0.0, 0.0] between two interacting atoms stayed Lennard-Jones with a sigma of zero (1 / sigma^2 in the
         // kernels)
-        if (VDWParameters::isLennardJonesForm(binaryInteraction.type) &&
-            (binaryInteraction.parameters.x == 0.0 || binaryInteraction.parameters.y == 0.0))
-        {
-          binaryInteraction.type = VDWParameters::Type::None;
-        }
+        const VDWParameters binaryInteraction = withoutInteractionIfZero(VDWParameters(type, scannedJsonParameters));
         declaredVDW[*indexA * numberOfPseudoAtoms + *indexB] = true;
         declaredVDW[*indexB * numberOfPseudoAtoms + *indexA] = true;
         data[indexA.value() * numberOfPseudoAtoms + indexB.value()] = binaryInteraction;
         data[indexB.value() * numberOfPseudoAtoms + indexA.value()] = binaryInteraction;
         // the 1-4 table was mixed from the regular pairs: an override of the regular pair is also the 1-4 pair,
         // unless the item gives 'parameters14' of its own or one of the pseudo-atoms has explicit 1-4 parameters
-        // (then the mixed 1-4 pair was meant). A pair with a pseudo-atom without a self interaction was not mixed:
-        // its 1-4 pair would be left without an interaction.
+        // (then the mixed 1-4 pair was meant). A pair with a pseudo-atom without a self interaction was not mixed,
+        // and one with a pseudo-atom of no interaction was mixed to none: its 1-4 pair would be left without an
+        // interaction.
         const bool explicit14 =
-            mixedVDW[*indexA * numberOfPseudoAtoms + *indexB] &&
+            mixedVDW14[*indexA * numberOfPseudoAtoms + *indexB] &&
             std::ranges::any_of(selfInteractions14, [&](const auto& self)
                                 { return self.first == indexA.value() || self.first == indexB.value(); });
         if (!data14.empty() && !item.contains("parameters14") && !explicit14)
@@ -474,13 +498,9 @@ ForceField::ForceField(std::string filePath)
     {
       try
       {
-        VDWParameters binaryInteraction14 = VDWParameters(type, item["parameters14"].get<std::vector<double>>());
         // (as for 'parameters': a 1-4 pair of a zero epsilon or sigma has no interaction)
-        if (VDWParameters::isLennardJonesForm(binaryInteraction14.type) &&
-            (binaryInteraction14.parameters.x == 0.0 || binaryInteraction14.parameters.y == 0.0))
-        {
-          binaryInteraction14.type = VDWParameters::Type::None;
-        }
+        const VDWParameters binaryInteraction14 =
+            withoutInteractionIfZero(VDWParameters(type, item["parameters14"].get<std::vector<double>>()));
         ensurePair14Table();
         data14[indexA.value() * numberOfPseudoAtoms + indexB.value()] = binaryInteraction14;
         data14[indexB.value() * numberOfPseudoAtoms + indexA.value()] = binaryInteraction14;
@@ -986,12 +1006,6 @@ void ForceField::mixTable(std::vector<VDWParameters>& table) const
   // mu_ij = 2 mu_ii mu_jj / (mu_ii + mu_jj) (mu_ii = m_i / 2). Every other combination (different forms, or a form
   // without a mixing rule such as Buckingham, Morse or Mie) keeps its entry: no interaction unless the
   // 'BinaryInteractions' (read after mixing) give one.
-  auto isEpsilonSigmaForm = [](VDWParameters::Type type)
-  {
-    return VDWParameters::isLennardJonesForm(type) || type == VDWParameters::Type::WeeksChandlerAndersen ||
-           type == VDWParameters::Type::MM3 || type == VDWParameters::Type::FeynmannHibbs ||
-           type == VDWParameters::Type::CFFEpsilonSigma;
-  };
 
   for (std::size_t i = 0; i < numberOfPseudoAtoms; ++i)
   {

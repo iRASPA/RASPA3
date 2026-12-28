@@ -27,6 +27,8 @@ export struct MoleculePropertiesSettings
   /// number of bins is ceil(range / width) rather than a fixed count.
   double endToEndBinWidth{0.25};
 
+  bool operator==(const MoleculePropertiesSettings&) const = default;
+
   friend Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const MoleculePropertiesSettings& s);
   friend Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MoleculePropertiesSettings& s);
 };
@@ -45,6 +47,8 @@ export struct MoleculeShapeSettings
   /// Bin width of the Rg histogram [Angstrom]; the number of bins is ceil(range / width).
   double radiusOfGyrationBinWidth{0.1};
 
+  bool operator==(const MoleculeShapeSettings&) const = default;
+
   friend Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const MoleculeShapeSettings& s);
   friend Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MoleculeShapeSettings& s);
 };
@@ -60,6 +64,8 @@ export struct MoleculeBackboneSettings
   double waveVectorLowerLimit{0.01};  ///< [1/Angstrom]
   double waveVectorUpperLimit{5.0};   ///< [1/Angstrom]
 
+  bool operator==(const MoleculeBackboneSettings&) const = default;
+
   friend Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const MoleculeBackboneSettings& s);
   friend Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MoleculeBackboneSettings& s);
 };
@@ -72,6 +78,8 @@ export struct EndToEndACFSettings
   std::size_t sampleEvery{10};
   std::optional<std::size_t> writeEvery{5000};
   std::size_t numberOfBlockElements{25};  ///< Elements n per block of the order-N scheme.
+
+  bool operator==(const EndToEndACFSettings&) const = default;
 
   friend Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const EndToEndACFSettings& s);
   friend Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, EndToEndACFSettings& s);

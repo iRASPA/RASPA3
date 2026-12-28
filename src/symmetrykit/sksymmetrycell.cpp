@@ -655,23 +655,45 @@ std::optional<double3x3> SKSymmetryCell::computeDelaunayReducedCell(double3x3 un
   double3 additionalBasisVector = -(unitCell[0] + unitCell[1] + unitCell[2]);
   double4x3 extendedBasis = double4x3(unitCell[0], unitCell[1], unitCell[2], additionalBasisVector);
 
+  // A step of the reduction lowers the sum of the squared lengths of the four vectors by 2 b_i . b_j, and the
+  // reduction ends because that sum can not fall for ever. In floating point it can stop falling while a product is
+  // still found positive: in a cell sheared by 1e16 a step adds a vector of length one to one of length 1e16, which
+  // does not change it, and the loop went back and forth between two bases without end. A step that does not lower
+  // the sum is the end of what the numbers can tell: there is no reduced cell to give. The products are compared
+  // with the rounding of their own terms as well (a product of 1 between vectors of lengths 1e16 and 1 is noise),
+  // and the number of steps, which grows with the shear, has a bound.
+  //
+  // The change of the sum is taken from the two vectors the step changes, as (new - old) . (new + old) of each: the
+  // sum itself holds the squares of all four, and for a cell with one long axis, ((1,0,0), (1,1,0), (0,0,1e9)), a
+  // step that lowers it by 2 is lost in its rounding (2e18, a spacing of 256), so that a cell that reduces in one
+  // step was given up. The difference of the squares has no such term: where the long vector takes up the short one
+  // the change is that of the short one, and where it does not (the sheared cell above) it is zero or positive.
+  // (i,j) in (0,1), (0,2), (0,3), (1,2), (1,3), (2,3); k,l denote the other two vectors
+  static constexpr std::array<std::array<std::size_t, 4>, 6> basisIndices{
+      {{0, 1, 2, 3}, {0, 2, 1, 3}, {0, 3, 1, 2}, {1, 2, 0, 3}, {1, 3, 0, 2}, {2, 3, 0, 1}}};
+  constexpr std::size_t maximumNumberOfSteps = 1000000;
+  constexpr double rounding = 16.0 * std::numeric_limits<double>::epsilon();
+
   bool somePositive = false;
+  std::size_t numberOfSteps = 0;
+  double changeOfSum = 0.0;
   do
   {
     somePositive = false;
-    // (i,j) in (0,1), (0,2), (0,3), (1,2), (1,3), (2,3); k,l denote the other two vectors
-    std::vector<std::tuple<std::size_t, std::size_t, std::size_t, std::size_t>> basisIndices = {
-        std::make_tuple(0, 1, 2, 3), std::make_tuple(0, 2, 1, 3), std::make_tuple(0, 3, 1, 2),
-        std::make_tuple(1, 2, 0, 3), std::make_tuple(1, 3, 0, 2), std::make_tuple(2, 3, 0, 1)};
     for (const auto& [i, j, k, l] : basisIndices)
     {
       // (the precision is a length: for vectors shorter than the unit length the product of two is compared with
       // the precision scaled by their lengths, so that a small cell is reduced like a large one)
+      const double lengths = extendedBasis[i].length() * extendedBasis[j].length();
       if (double3::dot(extendedBasis[i], extendedBasis[j]) >
-          symmetryPrecision * std::min(1.0, extendedBasis[i].length() * extendedBasis[j].length()))
+          std::max(symmetryPrecision * std::min(1.0, lengths), rounding * lengths))
       {
+        const double3 oldK = extendedBasis[k];
+        const double3 oldL = extendedBasis[l];
         extendedBasis[k] += extendedBasis[i];
         extendedBasis[l] += extendedBasis[i];
+        changeOfSum = double3::dot(extendedBasis[k] - oldK, extendedBasis[k] + oldK) +
+                      double3::dot(extendedBasis[l] - oldL, extendedBasis[l] + oldL);
 
         extendedBasis[i] = -extendedBasis[i];
 
@@ -680,6 +702,7 @@ std::optional<double3x3> SKSymmetryCell::computeDelaunayReducedCell(double3x3 un
         break;
       }
     }
+    if (somePositive && (!(changeOfSum < 0.0) || ++numberOfSteps > maximumNumberOfSteps)) return std::nullopt;
   } while (somePositive);
 
   // Search in the array {b1, b2, b3, b4, b1+b2, b2+b3, b3+b1}, sorted by length
@@ -719,21 +742,31 @@ std::optional<double3x3> SKSymmetryCell::computeDelaunayReducedCell2D(double3x3 
 
   double3x3 extendedBasis = double3x3(lattice2D[0], lattice2D[1], -(lattice2D[0] + lattice2D[1]));
 
+  // (as in three dimensions, see 'computeDelaunayReducedCell': a step lowers the sum of the squared lengths of the
+  // three vectors by 4 b_i . b_j, and one that does not is the end of what the numbers can tell; the change is
+  // taken from the vector the step changes, so that it is not lost in the square of a long third axis)
+  // (i,j) in (0,1), (0,2), (1,2); k denotes the other vector
+  static constexpr std::array<std::array<std::size_t, 3>, 3> basisIndices{{{0, 1, 2}, {0, 2, 1}, {1, 2, 0}}};
+  constexpr std::size_t maximumNumberOfSteps = 1000000;
+  constexpr double rounding = 16.0 * std::numeric_limits<double>::epsilon();
+
   bool somePositive = false;
+  std::size_t numberOfSteps = 0;
+  double changeOfSum = 0.0;
   do
   {
     somePositive = false;
-    // (i,j) in (0,1), (0,2), (1,2); k denote the other two vectors
-    std::vector<std::tuple<std::size_t, std::size_t, std::size_t>> basisIndices = {
-        std::make_tuple(0, 1, 2), std::make_tuple(0, 2, 1), std::make_tuple(1, 2, 0)};
-    for (auto& [i, j, k] : basisIndices)
+    for (const auto& [i, j, k] : basisIndices)
     {
       // (the precision is a length: for vectors shorter than the unit length the product of two is compared with
       // the precision scaled by their lengths, so that a small cell is reduced like a large one)
+      const double lengths = extendedBasis[i].length() * extendedBasis[j].length();
       if (double3::dot(extendedBasis[i], extendedBasis[j]) >
-          symmetryPrecision * std::min(1.0, extendedBasis[i].length() * extendedBasis[j].length()))
+          std::max(symmetryPrecision * std::min(1.0, lengths), rounding * lengths))
       {
+        const double3 oldK = extendedBasis[k];
         extendedBasis[k] += 2.0 * extendedBasis[i];
+        changeOfSum = double3::dot(extendedBasis[k] - oldK, extendedBasis[k] + oldK);
         extendedBasis[i] = -extendedBasis[i];
 
         // start over (until all dotproducts are negative or zero)
@@ -741,6 +774,7 @@ std::optional<double3x3> SKSymmetryCell::computeDelaunayReducedCell2D(double3x3 
         break;
       }
     }
+    if (somePositive && (!(changeOfSum < 0.0) || ++numberOfSteps > maximumNumberOfSteps)) return std::nullopt;
   } while (somePositive);
 
   // Search in the set {b1, b2, b3, b1+b2}

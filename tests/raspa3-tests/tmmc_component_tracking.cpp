@@ -12,6 +12,7 @@ import property_lambda_probability_histogram;
 import simulationbox;
 import monte_carlo_transition_matrix;
 import simulation_schedule;
+import mc_moves;
 import mc_moves_move_types;
 import mc_moves_probabilities;
 import mc_moves_swap_multi_trial_cbmc;
@@ -460,4 +461,36 @@ TEST(TMMC_COMPONENT_TRACKING, programmatic_joint_windows_refuse_fractional_molec
   MonteCarloTransitionMatrix driver;
   driver.systems = std::move(systems);
   EXPECT_THROW(driver.setup(), std::invalid_argument);
+}
+
+// The moves of the pre-initialization relax the starting configuration, and are no part of the walk whose
+// transitions the collection matrix holds: the matrix of a single component is not updated there. That of a joint
+// window was: the moves that change a number of molecules are skipped in this stage, so every move was entered as
+// a stay in the row of the starting numbers, and counted towards the next update of the bias.
+TEST(TMMC_COMPONENT_TRACKING, the_pre_initialization_records_no_joint_transitions)
+{
+  auto moves = translating();
+  moves.setProbability(Move::Types::Swap, 1.0);
+  System system = makeCationAdsorbateSystem(translating(), moves, 1, 1, 1.e5);
+  system.tmmc.doTMMC = true;
+  system.tmmc.joint.emplace(std::vector<std::size_t>{1, 0}, std::vector<std::size_t>{1, 6},
+                            std::vector<std::size_t>{0, 1}, 1, 1, true);
+  system.tmmc.initialize();
+  ASSERT_TRUE(system.tmmc.joint.has_value());
+  const std::vector<double> before = system.tmmc.joint->cmatrix;
+  ASSERT_FALSE(before.empty());
+
+  RandomNumber random(79);
+  std::size_t fractionalMoleculeSystem = 0;
+  std::size_t translations = 0;
+  for (std::size_t step = 0; step != 400; ++step)
+  {
+    const Move::Types move =
+        MC_Moves::performRandomMovePreInitialization(random, system, system, 1, fractionalMoleculeSystem);
+    if (move == Move::Types::Translation) ++translations;
+  }
+  EXPECT_GT(translations, 0uz);
+  EXPECT_EQ(system.numberOfIntegerMoleculesPerComponent[1], 1uz);
+  EXPECT_EQ(system.tmmc.joint->numberOfUpdates, 0uz);
+  EXPECT_EQ(system.tmmc.joint->cmatrix, before);
 }

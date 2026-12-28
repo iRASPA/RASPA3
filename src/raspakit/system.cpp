@@ -1165,9 +1165,13 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
                             numberOfIntegerMoleculesPerComponent, framework, &polymerLinks);
   }
 
+  // (with the fractional molecules of a parallel reaction that are whole in the sampled state)
+  std::vector<Atom> structureAtomStorage;
+  const std::span<const Atom> structureAtoms = sampledMoleculeAtoms(structureAtomStorage);
+
   if (propertyConventionalRadialDistributionFunction.has_value())
   {
-    propertyConventionalRadialDistributionFunction->sample(simulationBox, spanOfFrameworkAtoms(), spanOfMoleculeAtoms(),
+    propertyConventionalRadialDistributionFunction->sample(simulationBox, spanOfFrameworkAtoms(), structureAtoms,
                                                            currentCycle, currentBlock, w);
   }
 
@@ -1177,19 +1181,19 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
 
   if (propertyMoleculeProperties.has_value())
   {
-    propertyMoleculeProperties->sample(components, numberOfMoleculesPerComponent, spanOfMoleculeAtoms(), currentCycle,
+    propertyMoleculeProperties->sample(components, numberOfMoleculesPerComponent, structureAtoms, currentCycle,
                                        currentBlock, w);
   }
 
   if (propertyMoleculeShape.has_value())
   {
-    propertyMoleculeShape->sample(components, numberOfMoleculesPerComponent, spanOfMoleculeAtoms(), currentCycle,
+    propertyMoleculeShape->sample(components, numberOfMoleculesPerComponent, structureAtoms, currentCycle,
                                  currentBlock, w);
   }
 
   if (propertyMoleculeBackbone.has_value())
   {
-    propertyMoleculeBackbone->sample(components, numberOfMoleculesPerComponent, spanOfMoleculeAtoms(), currentCycle,
+    propertyMoleculeBackbone->sample(components, numberOfMoleculesPerComponent, structureAtoms, currentCycle,
                                     currentBlock, w);
   }
 
@@ -1224,7 +1228,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
 
   if (propertyDensityGrid.has_value())
   {
-    propertyDensityGrid->sample(framework, simulationBox, spanOfMoleculeAtoms(), currentCycle, w);
+    propertyDensityGrid->sample(framework, simulationBox, structureAtoms, currentCycle, w);
   }
 
   std::chrono::steady_clock::time_point t2 = std::chrono::steady_clock::now();
@@ -3015,7 +3019,9 @@ void System::sampleForceBasedRDFFromCurrentGradients(std::size_t currentCycle, s
   // the force-based estimator needs the force along the free displacement of each site: a site of a rigid molecule,
   // fragment or framework group moves with its body and carries the total force of the body (the constraint forces
   // cancel in the sum), and a fixed framework site does not move at all
-  std::span<const Atom> moleculeAtoms = spanOfMoleculeAtoms();
+  // (with the fractional molecules of a parallel reaction that are whole in the sampled state)
+  std::vector<Atom> structureAtomStorage;
+  std::span<const Atom> moleculeAtoms = sampledMoleculeAtoms(structureAtomStorage);
   std::span<const AtomDynamics> moleculeDynamics = spanOfMoleculeDynamics();
   std::vector<double3> moleculeGradients(moleculeAtoms.size());
   for (const Molecule& molecule : moleculeData)
@@ -3161,6 +3167,52 @@ void System::initializeMoleculeProperties(std::size_t numberOfBlocks, bool timeA
                                                                   moleculeData.size(),
                                                                   timeAxisInPicoseconds ? timeStep : 0.0);
   }
+}
+
+void System::completeMoleculeProperties(std::size_t numberOfBlocks, bool timeAxisInPicoseconds)
+{
+  const auto asked = [&](const auto& settingsOf)
+  { return std::ranges::any_of(components, [&](const Component& c) { return settingsOf(c).has_value(); }); };
+
+  // An analysis is made for the components as they are now, and what is held is kept where it is the same analysis:
+  // the settings of every component as the analysis took them (it bounds some of them, and leaves out a component
+  // it has nothing to sample of), and the number of blocks. Only whether a component had settings was looked at: a
+  // bin count, a range, a sampling interval or the mass weighting changed between two drivers was not taken up, and
+  // the analysis went on with the settings of the first driver. An analysis that no component asks for any more is
+  // dropped: it was kept, and sampled by the next driver as well.
+  const auto bring = [&](auto& held, bool isAsked, auto&& make, auto&& same)
+  {
+    if (!isAsked)
+    {
+      held.reset();
+      return;
+    }
+    auto candidate = make();
+    if (!held.has_value() || !same(*held, candidate)) held = std::move(candidate);
+  };
+  const auto sameHistograms = [](const auto& a, const auto& b)
+  { return a.numberOfBlocks == b.numberOfBlocks && a.settingsPerComponent == b.settingsPerComponent; };
+
+  bring(propertyMoleculeProperties, asked([](const Component& c) -> const auto& { return c.moleculePropertiesSettings; }),
+        [&] { return PropertyMoleculeProperties(numberOfBlocks, components); }, sameHistograms);
+  bring(propertyMoleculeShape, asked([](const Component& c) -> const auto& { return c.moleculeShapeSettings; }),
+        [&] { return PropertyMoleculeShape(numberOfBlocks, forceField, components); }, sameHistograms);
+  bring(propertyMoleculeBackbone, asked([](const Component& c) -> const auto& { return c.moleculeBackboneSettings; }),
+        [&] { return PropertyMoleculeBackbone(numberOfBlocks, components); }, sameHistograms);
+  // (the correlation function has its lags in picoseconds for molecular dynamics and in cycles for Monte Carlo, and
+  // holds a history per molecule: one of another time axis or of other numbers of molecules is made again)
+  bring(propertyEndToEndACF, asked([](const Component& c) -> const auto& { return c.endToEndACFSettings; }),
+        [&]
+        {
+          return PropertyEndToEndAutoCorrelationFunction(components, numberOfMoleculesPerComponent,
+                                                         moleculeData.size(), timeAxisInPicoseconds ? timeStep : 0.0);
+        },
+        [](const auto& a, const auto& b)
+        {
+          return a.settingsPerComponent == b.settingsPerComponent && a.timeStep == b.timeStep &&
+                 a.numberOfMoleculesPerComponent == b.numberOfMoleculesPerComponent &&
+                 a.numberOfParticles == b.numberOfParticles;
+        });
 }
 
 namespace

@@ -611,8 +611,11 @@ void SpatialDecompositionForceEngine::prepareMobileLayout(const System& physical
   host.bondDipoles = fw.mobileBondDipoles;
   for (const auto& site : fw.bondDipoles)
   {
-    const auto arm =
-        physical.simulationBox.applyPeriodicBoundaryConditions(atoms[site.b].position - atoms[site.a].position);
+    // (The arm of the bond by the shortest image, as the moment of the site was made with: the rounded image of a
+    // skewed cell is another one for a bond longer than half the smallest perpendicular width, which gave the
+    // projected dipole another magnitude, or the other sign.)
+    const auto arm = physical.simulationBox.shortestImage(atoms[site.b].position - atoms[site.a].position,
+                                                          physical.simulationBox.minimumImageRangeSquared());
     host.bondDipoles.push_back({site.a, site.b, double3::dot(site.moment, arm) / arm.length()});
   }
   auto& terms = host.intraMolecularPotentials;

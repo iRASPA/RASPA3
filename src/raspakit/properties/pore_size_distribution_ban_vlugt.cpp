@@ -96,6 +96,8 @@ void BanVlugtPoreSizeDistribution::run(const ForceField &forceField, const Frame
 
       // An atom is a hard sphere of its Lennard-Jones size across, so what is taken off a distance to its centre
       // is half of that. Taking the whole of it off left every pore the size of an atom too narrow.
+      // (the size of the pair, 'VDWParameters::sizeParameter', which the accessor gives for every form: read as the
+      // second parameter of the potential, a framework of A / r^12 - B / r^6 pairs had atoms of a radius B / 2)
       radius[i] = cl_float(0.5 * potentialParameters[i].y);
     }
 

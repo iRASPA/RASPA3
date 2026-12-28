@@ -31,6 +31,12 @@ void MC_VoidFraction::run(const ForceField &forceField, const Framework &framewo
   }
 
   std::size_t number_of_iterations = numberOfIterations.value_or(100000);
+  // (without a point thrown the fraction is 0 / 0: it was written to the file as 'nan', or as whatever the
+  // division gives under -ffast-math)
+  if (number_of_iterations == 0uz)
+  {
+    throw std::runtime_error("MC_VoidFraction: the number of iterations must be at least one\n");
+  }
 
   double no_overlap{};
   double count{};

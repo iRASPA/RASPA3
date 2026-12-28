@@ -1197,3 +1197,29 @@ TEST(MATHKIT_FIXES, cubic_with_coefficients_that_no_common_scale_keeps_in_range)
   EXPECT_NEAR(roots[1], 1.0e-305, 1.0e-317);
   EXPECT_NEAR(roots[2], 1.0e305, 1.0e293);
 }
+
+// c - a - b a negative integer -m and a parameter next to a negative integer: 2F1(a, b; c; z) near z = 1 has the
+// prefactor Gamma(c) Gamma(m) / (Gamma(a) Gamma(b)), which was taken with a - m and b - m brought back up by m
+// steps of the recurrence. With a = -5 + delta the difference a - m is -25 + delta', and delta' is delta rounded to
+// the spacing of the doubles near 25: the product of the steps then had the factor (a - m + 20) = delta' in place of
+// delta, an error of the size of the function itself for delta near 1e-15. The references are sums of the
+// terminating-like series in exact rational arithmetic.
+TEST(MATHKIT_FIXES, hypergeometric_with_a_negative_integer_difference_next_to_a_pole)
+{
+  {
+    const double delta = std::ldexp(1.0, -50);
+    const double reference = -186.11042000000512;
+    EXPECT_NEAR(hypergeometric2F1(-5.0 + delta, 28.0, 3.0 + delta, 0.7), reference, 1.0e-7 * std::fabs(reference));
+    EXPECT_NEAR(hypergeometric2F1(28.0, -5.0 + delta, 3.0 + delta, 0.7), reference, 1.0e-7 * std::fabs(reference));
+  }
+  for (const auto& [delta, reference] : {std::pair{1.0e-14, -186.11042000005608},
+                                         std::pair{1.0e-13, -186.11042000057762},
+                                         std::pair{1.0e-12, -186.1104200057546}})
+  {
+    const double a = -5.0 + delta;
+    const double c = 3.0 + delta;
+    // (the difference is the integer -20 exactly: the two deltas are rounded alike)
+    ASSERT_EQ(c - a - 28.0, -20.0);
+    EXPECT_NEAR(hypergeometric2F1(a, 28.0, c, 0.7), reference, 1.0e-7 * std::fabs(reference)) << delta;
+  }
+}

@@ -417,7 +417,7 @@ bool isGridLocalMaximum(const BruteForceVoxels &voxels, std::size_t voxel)
 
 BruteForcePoreSpikes BruteForcePoreSpikes::compute(const BruteForceStructure &structure,
                                                    const BruteForceVoxels &voxels, std::size_t volumePoints,
-                                                   std::size_t maxFamilies)
+                                                   std::size_t maxFamilies, bool openNetwork)
 {
   std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
   BruteForcePoreSpikes self;
@@ -605,6 +605,13 @@ BruteForcePoreSpikes BruteForcePoreSpikes::compute(const BruteForceStructure &st
                      double3 position = structure.unitCell.cell * fractional;
                      const double room = structure.clearance(position);
                      if (room < 0.0) continue;
+                     // (the open network alone: a point of a piece of the void that does not run away is no
+                     // part of the void the weights are fractions of, nor of any family)
+                     if (openNetwork)
+                     {
+                       const std::int32_t region = voxels.regionNear(structure, position);
+                       if (region < 0 || !voxels.regions[static_cast<std::size_t>(region)].percolates) continue;
+                     }
                      ++inVoid[lane];
 
                      // Whether a sphere as wide as the family's holds the point: as wide to within what the

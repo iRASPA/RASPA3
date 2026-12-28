@@ -291,9 +291,11 @@ export struct DynamicallyCorrectedTST
   /// occupancy statistics are not collected.
   std::optional<std::string> cageLatticeInconsistency;
 
-  std::size_t numberOfInitializationCycles;
-  std::size_t printEvery;
-  std::size_t optimizeMCMovesEvery;
+  // (The defaults are those of 'SimulationSchedule'. The members of the schedule had none: a driver made by the
+  // default constructor, as one read back from a binary restart is, held indeterminate counts.)
+  std::size_t numberOfInitializationCycles{0};
+  std::size_t printEvery{5000};
+  std::size_t optimizeMCMovesEvery{5000};
   std::size_t numberOfBlocks;
 
   std::size_t numberOfReplicas;

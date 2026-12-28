@@ -27,6 +27,7 @@ import skspacegroupdatabase;
 import skspacegroup;
 import property_lambda_probability_histogram;
 import archive;
+import json;
 import reaction;
 
 namespace
@@ -229,4 +230,161 @@ TEST(BUG_REPORT_FIXES, a_default_reaction_has_an_identifier)
   Reaction* reaction = new (storage.data()) Reaction();
   EXPECT_EQ(reaction->id, 0uz);
   reaction->~Reaction();
+}
+
+// The lambda of the conventional Gibbs CFCMC moves is walked under the biases of both boxes, eta_A(k) +
+// eta_B(M - 1 - k), and the free-energy profile along it takes that sum out. With the bias of the one box taken
+// out, the bias of the other stayed in the profile and in the difference of its ends.
+TEST(BUG_REPORT_FIXES, the_lambda_profile_of_a_conventional_gibbs_move_takes_out_the_bias_of_both_boxes)
+{
+  const double beta = 1.0 / 300.0;
+  const std::size_t bins = 11;
+  PropertyLambdaProbabilityHistogram lambda(5, bins);
+  std::vector<double> partner(bins);
+  for (std::size_t k = 0; k < bins; ++k)
+  {
+    lambda.biasFactor[k] = 0.3 * static_cast<double>(k);
+    partner[k] = 0.05 * static_cast<double>(k * k);
+  }
+  for (std::size_t block = 0; block < 5; ++block)
+  {
+    for (std::size_t k = 0; k < bins; ++k)
+    {
+      lambda.setCurrentBin(k);
+      for (std::size_t sample = 0; sample <= k + block; ++sample)
+      {
+        lambda.sampleHistogram(block, 1.0e-3, 0.0, true, 1.0, 1.0);
+      }
+    }
+  }
+
+  const std::vector<double> sampled = lambda.sampledBias(&partner);
+  ASSERT_EQ(sampled.size(), bins);
+  for (std::size_t k = 0; k < bins; ++k) EXPECT_DOUBLE_EQ(sampled[k], lambda.biasFactor[k] + partner[k]);
+  EXPECT_EQ(lambda.sampledBias(), lambda.biasFactor);
+  // a bias of another length is not that of the other box of the pair
+  const std::vector<double> other(bins + 1, 1.0);
+  EXPECT_EQ(lambda.sampledBias(&other), lambda.biasFactor);
+
+  const std::vector<double> alone = lambda.averageLandauFreeEnergyHistogram(beta).first;
+  const std::vector<double> both = lambda.averageLandauFreeEnergyHistogram(beta, &partner).first;
+  ASSERT_EQ(alone.size(), bins);
+  ASSERT_EQ(both.size(), bins);
+  // the profile with both biases is the profile of a histogram that holds their sum
+  PropertyLambdaProbabilityHistogram summed = lambda;
+  summed.biasFactor = sampled;
+  const std::vector<double> reference = summed.averageLandauFreeEnergyHistogram(beta).first;
+  for (std::size_t k = 0; k < bins; ++k)
+  {
+    EXPECT_NEAR(both[k], reference[k], 1.0e-9 * std::max(1.0, std::abs(reference[k]))) << "bin " << k;
+  }
+  // and differs from the profile with the one bias by the bias of the other box
+  EXPECT_NEAR(std::abs((both[bins - 1] - both[0]) - (alone[bins - 1] - alone[0])),
+              (partner[bins - 1] - partner[0]) / beta, 1.0e-6 * (partner[bins - 1] - partner[0]) / beta);
+}
+
+// The dU/dlambda statistics of a lambda path whose samples at an end all lie inside the blocking pockets: the free
+// energy of the pockets has no estimate (-ln 0). It was written as zero, in the text and in the JSON.
+TEST(BUG_REPORT_FIXES, the_pocket_free_energy_of_a_fully_blocked_end_has_no_estimate)
+{
+  const double beta = 1.0 / 300.0;
+  const auto sampled = [&](bool endIsOpen)
+  {
+    PropertyLambdaProbabilityHistogram lambda(5, 11);
+    lambda.computeDUdlambda = true;
+    for (std::size_t block = 0; block < 5; ++block)
+    {
+      for (std::size_t bin = 0; bin < 11; ++bin)
+      {
+        lambda.setCurrentBin(bin);
+        // every decoupled molecule inside a pocket, or half of them
+        lambda.sampleHistogram(block, 1.0e-3, -10.0, true, 1.0, 1.0, bin != 0uz);
+        lambda.sampleHistogram(block, 1.0e-3, -10.0, true, 1.0, 1.0, bin != 0uz || endIsOpen);
+      }
+    }
+    return lambda;
+  };
+  {
+    const PropertyLambdaProbabilityHistogram lambda = sampled(false);
+    ASSERT_TRUE(lambda.pathIsRestricted());
+    const nlohmann::json status = lambda.jsonDUdLambdaStatistics(beta, std::nullopt, std::nullopt);
+    ASSERT_TRUE(status.contains("blockingPockets"));
+    EXPECT_EQ(status["blockingPockets"]["fractionOutside"].get<double>(), 0.0);
+    bool found = false;
+    for (const auto& [key, value] : status["blockingPockets"].items())
+    {
+      if (!key.starts_with("freeEnergy")) continue;
+      found = true;
+      EXPECT_TRUE(value.is_null()) << key;
+    }
+    EXPECT_TRUE(found);
+    const std::string text = lambda.writeDUdLambdaStatistics(beta, std::nullopt, std::nullopt);
+    EXPECT_NE(text.find("WARNING: no sample at this end of the path is outside the blocking pockets"),
+              std::string::npos);
+    EXPECT_EQ(text.find("Free energy of the blocking pockets"), std::string::npos);
+  }
+  {
+    const PropertyLambdaProbabilityHistogram lambda = sampled(true);
+    ASSERT_TRUE(lambda.pathIsRestricted());
+    const nlohmann::json status = lambda.jsonDUdLambdaStatistics(beta, std::nullopt, std::nullopt);
+    EXPECT_DOUBLE_EQ(status["blockingPockets"]["fractionOutside"].get<double>(), 0.5);
+    for (const auto& [key, value] : status["blockingPockets"].items())
+    {
+      if (!key.starts_with("freeEnergy")) continue;
+      ASSERT_TRUE(value.is_number()) << key;
+      // -ln(1/2) / beta
+      const double expected = Units::EnergyToKelvin * std::log(2.0) / beta;
+      EXPECT_NEAR(value.get<double>(), expected, 1.0e-6 * expected) << key;
+    }
+    const std::string text = lambda.writeDUdLambdaStatistics(beta, std::nullopt, std::nullopt);
+    EXPECT_NE(text.find("Free energy of the blocking pockets"), std::string::npos);
+  }
+}
+
+// The lambda that the two boxes of the conventional Gibbs CFCMC moves share: the integral of dU/dlambda of a box is
+// its part of the free-energy difference of the pair, and was written as the total chemical potential and the
+// fugacity of the box. And where the bias of the other box is not known, the profile does not say that the biases
+// of both boxes were taken out.
+TEST(BUG_REPORT_FIXES, the_statistics_of_a_shared_gibbs_lambda_give_no_chemical_potential_of_one_box)
+{
+  const double beta = 1.0 / 300.0;
+  PropertyLambdaProbabilityHistogram lambda(5, 11);
+  lambda.computeDUdlambda = true;
+  for (std::size_t block = 0; block < 5; ++block)
+  {
+    for (std::size_t bin = 0; bin < 11; ++bin)
+    {
+      lambda.setCurrentBin(bin);
+      lambda.sampleHistogram(block, 1.0e-3, -10.0 * static_cast<double>(bin), true, 1.0, 1.0);
+    }
+  }
+  const nlohmann::json one = lambda.jsonDUdLambdaStatistics(beta, std::nullopt, std::nullopt);
+  EXPECT_TRUE(one.contains("totalChemicalPotential"));
+  EXPECT_TRUE(one.contains("measuredFugacity"));
+  const nlohmann::json shared = lambda.jsonDUdLambdaStatistics(beta, std::nullopt, std::nullopt, true);
+  EXPECT_TRUE(shared.contains("integralOfDUdlambdaOfThisBox"));
+  EXPECT_FALSE(shared.contains("totalChemicalPotential"));
+  EXPECT_FALSE(shared.contains("idealChemicalPotential"));
+  EXPECT_FALSE(shared.contains("measuredFugacity"));
+  EXPECT_EQ(shared["integralOfDUdlambdaOfThisBox"]["blocks"], one["excessChemicalPotential"]["blocks"]);
+  const std::string text = lambda.writeDUdLambdaStatistics(beta, std::nullopt, std::nullopt, true);
+  EXPECT_NE(text.find("Integral of du/dlambda of this box"), std::string::npos);
+  EXPECT_EQ(text.find("fugacity"), std::string::npos);
+  EXPECT_EQ(text.find("Total chemical potential"), std::string::npos);
+
+  // the bias of the other box known, and not known
+  const std::vector<double> partner(11, 0.25);
+  const std::vector<double> unknown{};
+  const std::string both = lambda.writeAveragesStatistics(beta, std::nullopt, std::nullopt, &partner);
+  EXPECT_NE(both.find("with the biases of both boxes taken out"), std::string::npos);
+  EXPECT_EQ(both.find("WARNING: the bias of the other box is not known"), std::string::npos);
+  // (the sign of what is printed: -ln(P(1) / P(0)) / beta)
+  EXPECT_NE(both.find("-(ln(P(lambda=1))-ln(P(lambda=0)))"), std::string::npos);
+  const std::string alone = lambda.writeAveragesStatistics(beta, std::nullopt, std::nullopt, &unknown);
+  EXPECT_EQ(alone.find("with the biases of both boxes taken out"), std::string::npos);
+  EXPECT_NE(alone.find("WARNING: the bias of the other box is not known"), std::string::npos);
+  EXPECT_TRUE(lambda.jsonAveragesStatistics(beta, std::nullopt, std::nullopt, &partner)["biasOfBothBoxesTakenOut"]
+                  .get<bool>());
+  EXPECT_FALSE(lambda.jsonAveragesStatistics(beta, std::nullopt, std::nullopt, &unknown)["biasOfBothBoxesTakenOut"]
+                   .get<bool>());
 }

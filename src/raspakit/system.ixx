@@ -1681,6 +1681,27 @@ export struct System
                            [](const std::size_t& acc, const std::size_t& b) { return acc + b; });
   }
 
+  /// Whether the box is a bulk fluid of the molecules of component 'componentId' alone: no framework, no external
+  /// field and no molecule of another component. The bulk vapour-liquid analysis of the reweighting drivers takes
+  /// the box without molecules of that component for an empty one (a partition function of one), the ideal gas of
+  /// the component in the whole volume for its dilute limit, and the mass of the component over the volume for
+  /// the density. A box without a framework can still hold molecules whose number is fixed (ions, a solvent) or
+  /// lie in an external field: none of the three holds then, and the coexistence it reported was that of another
+  /// system.
+  bool isBulkFluidOfComponent(std::size_t componentId) const
+  {
+    if (framework.has_value() || hasExternalField) return false;
+    for (std::size_t i = 0; i < numberOfMoleculesPerComponent.size(); ++i)
+    {
+      if (i == componentId) continue;
+      if (numberOfMoleculesPerComponent[i] != 0uz) return false;
+      // (nor a component that is exchanged with a reservoir: the box is that of a mixture, also where it holds no
+      // molecule of it at the moment it is asked, the last cycle of the run)
+      if (i < components.size() && components[i].swappable) return false;
+    }
+    return true;
+  }
+
   std::size_t numberOfIntegerMolecules() const
   {
     return std::accumulate(numberOfIntegerMoleculesPerComponent.begin(), numberOfIntegerMoleculesPerComponent.end(),
@@ -1703,6 +1724,10 @@ export struct System
   // identity of the isobaric ensemble). The configurations at lambda = 0 then carry one V too many per slot for the
   // system of the integer molecules, which the factor 1 / V takes off where the volume changes.
   //
+  // The fractional molecules of the two boxes of the conventional Gibbs CFCMC moves walk together, the one whole
+  // where the other is decoupled: both ends of their lambda are states of the pair of boxes, and both count
+  // ('gibbsConventionalEndpointWeight').
+  //
   // A lambda that is pinned (thermodynamic integration at one lambda) is the state point asked for and has no
   // decoupled state to wait for: it counts with one. So does the lambda of an (N, lambda) transition-matrix chain,
   // which keeps its own statistics. The parallel reaction move has fractional molecules of both sides, and no
@@ -1715,6 +1740,102 @@ export struct System
   // A. Rahbari, R. Hens, D. Dubbeldam, and T.J.H Vlugt
   // Mol. Phys.  117(23-24), 3493-3508, 2019
   double weight() const { return decoupledWeight(nullptr) * fractionalSlotVolumeWeight(); }
+
+  /// What a box of the conventional Gibbs CFCMC moves knows of the other box of its pair: its whole molecules per
+  /// component, its volume, and for every component the bias of its Gibbs lambda in the bins of this box (the
+  /// fractional molecules of the two boxes walk together, bin_A + bin_B = M - 1). Empty where the pair was never
+  /// brought together. It is no state of the box: the drivers bring it up to date before a move, before the
+  /// properties are sampled and before the output is written ('shareGibbsConventionalState'), and it is not
+  /// written to a restart file.
+  struct GibbsConventionalPartner
+  {
+    std::vector<std::size_t> integerMolecules;
+    std::vector<std::vector<double>> complementaryBias;
+    double volume{0.0};
+  };
+  GibbsConventionalPartner gibbsConventionalPartner;
+
+  /// Brings 'gibbsConventionalPartner' of the two boxes of a pair up to date (nothing where neither has the moves).
+  static void shareGibbsConventionalState(System& first, System& second);
+
+  /// The bias of the Gibbs lambda of the other box in the bins of this one, where it is known ('nullptr'
+  /// otherwise): what the output of the lambda histogram of the pair takes out next to the bias of this box.
+  const std::vector<double>* gibbsConventionalPartnerBias(std::size_t componentId) const
+  {
+    if (componentId >= gibbsConventionalPartner.complementaryBias.size()) return nullptr;
+    const std::vector<double>& bias = gibbsConventionalPartner.complementaryBias[componentId];
+    return bias.size() == components[componentId].lambdaGibbs.biasFactor.size() && !bias.empty() ? &bias : nullptr;
+  }
+
+  /// Whether the fractional molecule of the conventional Gibbs CFCMC moves of a component is a whole molecule of
+  /// the sampled state of this box: at the last bin of its lambda, where that of the other box is decoupled
+  /// ('gibbsConventionalEndpointWeight'). It is then in the energies and in the virial with its full interactions,
+  /// and counted with the whole molecules ('numberOfSampledMoleculesPerComponent', 'sampledIdealPressure',
+  /// 'sampledMoleculeAtoms'). Not where the lambda is pinned (the molecule is then counted as a pinned one), and
+  /// not where the other box is not known (only the decoupled end is sampled then).
+  bool gibbsConventionalFractionalMoleculeIsWhole(std::size_t componentId) const
+  {
+    const Component& component = components[componentId];
+    if (!component.hasFractionalMolecule || !component.usesGibbsConventionalCFCMC()) return false;
+    if (component.fixedLambdaBin.has_value() && &component.fixedLambdaHistogram() == &component.lambdaGibbs)
+      return false;
+    if (componentId >= gibbsConventionalPartner.integerMolecules.size()) return false;
+    const PropertyLambdaProbabilityHistogram& lambda = component.lambdaGibbs;
+    return lambda.numberOfSamplePoints > 1uz && lambda.currentBin + 1uz == lambda.numberOfSamplePoints;
+  }
+
+  /// The factor of 'decoupledWeight' for a component of the conventional Gibbs CFCMC moves.
+  ///
+  /// The two boxes hold N and N' whole molecules and a fractional molecule each, whose lambdas add up to one, and
+  /// the moves sample V^(N+1) V'^(N'+1) / (N! N'!) exp(eta(lambda)) times the Boltzmann factors, with eta the sum
+  /// of the biases of the two boxes. Both ends of the lambda are states of the Gibbs ensemble of the N + N' + 1
+  /// molecules:
+  ///
+  ///  - at lambda = 0 the fractional molecule of this box is decoupled and that of the other box is whole: this
+  ///    box holds M = N and the other M' = N' + 1 molecules. The Gibbs ensemble has V^M V'^M' / (M! M'!): the
+  ///    configurations carry a factor V too many, and a factor M' = N' + 1 (the fractional molecule of the other
+  ///    box can be any of its M' molecules);
+  ///  - at lambda = 1 it is the other way round, M = N + 1 and M' = N', with a factor V' and a factor N + 1.
+  ///
+  /// The weight is exp(-eta) / (V_d (N_c + 1)), with V_d the volume of the box whose fractional molecule is
+  /// decoupled and N_c the whole molecules of the other one, and zero between the ends. (The factor 1 / V of this
+  /// box is taken off by 'fractionalSlotVolumeWeight' where the volume changes: V / V' is left for the end at
+  /// lambda = 1, at a fixed volume too, where it is the ratio of the two ends.) A distribution that both ends
+  /// reach, 1 <= M <= N + N', is then counted twice, and the two that only one end reaches (this box empty, the
+  /// other box empty) once: the weight is halved where the box of the decoupled molecule holds a whole molecule.
+  ///
+  /// With the end at lambda = 0 alone, and no factor 1 / (N' + 1), a box was sampled more often the more molecules
+  /// the other box held: two boxes of an ideal gas of N_total molecules reported (N_total - 1) / 2 molecules each,
+  /// one molecule lost. With that factor and still one end, the state in which the other box is empty was never
+  /// sampled (its fractional molecule is whole at that end): seven molecules of an ideal gas in two equal boxes
+  /// gave 441 / 127 = 3.47 molecules per box where there are 7 / 2, a single molecule was never seen in either
+  /// box, and with volume exchange the two volumes added up to (n + 1) / (n + 2) of the total.
+  ///
+  /// (Where the other box is not known the decoupled end is sampled alone, with one.)
+  double gibbsConventionalEndpointWeight(std::size_t componentId) const
+  {
+    const PropertyLambdaProbabilityHistogram& lambda = components[componentId].lambdaGibbs;
+    const std::size_t bin = lambda.currentBin;
+    const GibbsConventionalPartner& partner = gibbsConventionalPartner;
+    if (componentId >= partner.integerMolecules.size()) return bin == 0uz ? 1.0 : 0.0;
+    const std::size_t last = lambda.numberOfSamplePoints - std::min(lambda.numberOfSamplePoints, 1uz);
+    if (bin != 0uz && bin != last) return 0.0;
+    const bool wholeHere = bin != 0uz;
+    const std::size_t here = numberOfIntegerMoleculesPerComponent[componentId];
+    const std::size_t there = partner.integerMolecules[componentId];
+    double w = wholeHere ? 1.0 / static_cast<double>(here + 1uz) : 1.0 / static_cast<double>(there + 1uz);
+    if (wholeHere && partner.volume > 0.0) w *= simulationBox.volume / partner.volume;
+    if ((wholeHere ? there : here) >= 1uz) w *= 0.5;
+    // (the bias of the pair at this end, against the mean of the two ends: a constant of the production run that
+    // keeps the weights of the size of one)
+    if (const std::vector<double>* other = gibbsConventionalPartnerBias(componentId); other != nullptr && last != 0uz)
+    {
+      const double atFirst = lambda.biasFactor[0uz] + (*other)[0uz];
+      const double atLast = lambda.biasFactor[last] + (*other)[last];
+      w *= std::exp((wholeHere ? -0.5 : 0.5) * (atLast - atFirst));
+    }
+    return w;
+  }
 
   /// The first factor of 'weight': whether every fractional molecule is decoupled, that of the lambda histogram
   /// 'excluded' left aside (the lambda histogram of a fractional molecule and its dU/dlambda are sampled at every
@@ -1747,7 +1868,11 @@ export struct System
       // molecule)
       if (component.usesGibbsConventionalCFCMC())
       {
-        w *= factor(component.lambdaGibbs);
+        // (no part of the identities of this lambda itself, which are those of the pair of boxes at every lambda,
+        // and one for a pinned lambda: 'factor')
+        const bool pinned =
+            component.fixedLambdaBin.has_value() && &component.fixedLambdaHistogram() == &component.lambdaGibbs;
+        if (&component.lambdaGibbs != excluded && !pinned) w *= gibbsConventionalEndpointWeight(componentId);
       }
       if (componentDrivesPairSwapLambda(componentId, Move::Types::PairSwapCFCMC))
       {
@@ -1821,9 +1946,20 @@ export struct System
   [[nodiscard]] std::vector<std::size_t> coupledReactionFractionalMoleculesPerComponent(
       const PropertyLambdaProbabilityHistogram* excluded = nullptr) const;
 
-  /// The molecules of the sampled state per component: the integer molecules and the coupled fractional molecules
-  /// of the parallel reaction moves.
+  /// The molecules of the sampled state per component: the integer molecules, the coupled fractional molecules
+  /// of the parallel reaction moves, and the fractional molecule of the conventional Gibbs CFCMC moves where it is
+  /// whole ('gibbsConventionalFractionalMoleculeIsWhole').
   [[nodiscard]] std::vector<std::size_t> numberOfSampledMoleculesPerComponent() const;
+
+  /// The atoms of the molecules as the samplers of the structure take them (the radial distribution functions, the
+  /// density grids and the properties, shapes and backbones of the molecules): those samplers leave out the atoms
+  /// that are marked fractional. The fractional molecules of a parallel reaction that are whole at the sampled end
+  /// of its path are molecules of the sampled state, counted in the loadings and in the energies, and are handed
+  /// over as whole ones (in 'storage'; the atoms of the system themselves where there are none). Left out, the
+  /// density grids held nu molecules fewer than the loading they are compared with, the histograms of a box of one
+  /// molecule A <-> B stayed empty, and the pairs of the coupled molecules were missing from the distribution
+  /// functions.
+  [[nodiscard]] std::span<const Atom> sampledMoleculeAtoms(std::vector<Atom>& storage) const;
 
   /// Whether the volume of the box changes during the run (a barostat or a volume move).
   bool volumeFluctuates() const
@@ -2056,9 +2192,16 @@ export struct System
     // (the fractional molecules of a parallel reaction that are whole at the sampled end of its lambda path are
     // molecules of the state as well, with their virial in the excess pressure: left out, the pressure was
     // k_B T / V per such molecule too low)
+    // (and so is the fractional molecule of the conventional Gibbs CFCMC moves at the end of its lambda where it
+    // is whole)
     const std::vector<std::size_t> coupled = coupledReactionFractionalMoleculesPerComponent();
+    std::size_t wholeGibbsMolecules = 0;
+    for (std::size_t componentId = 0; componentId < components.size(); ++componentId)
+    {
+      if (gibbsConventionalFractionalMoleculeIsWhole(componentId)) ++wholeGibbsMolecules;
+    }
     return static_cast<double>(numberOfIdealGasPressurePoints() + numberOfPinnedFractionalMolecules() +
-                               std::accumulate(coupled.begin(), coupled.end(), 0uz)) /
+                               std::accumulate(coupled.begin(), coupled.end(), 0uz) + wholeGibbsMolecules) /
            (beta * simulationBox.volume);
   }
 
@@ -2547,6 +2690,14 @@ export struct System
   /// 'timeAxisInPicoseconds' selects the lag axis of the autocorrelation function: the MD time step for the
   /// molecular-dynamics drivers, cycles for the Monte Carlo drivers (where 'timeStep' is meaningless).
   void initializeMoleculeProperties(std::size_t numberOfBlocks, bool timeAxisInPicoseconds);
+
+  /// The same for a system that an earlier driver has run: each of the four analyses is kept, with what it has
+  /// sampled, when the system holds it with the settings the components have now, is made again when a setting of
+  /// a component was changed, added or taken away, and is dropped when no component asks for it any more. The
+  /// autocorrelation function is made again as well when its lag axis is of the other kind of driver (cycles
+  /// against picoseconds: lags of Monte Carlo cycles and of time are not one function) or the numbers of molecules
+  /// have changed.
+  void completeMoleculeProperties(std::size_t numberOfBlocks, bool timeAxisInPicoseconds);
 
   friend Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System& s);
   friend Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s);

@@ -426,6 +426,19 @@ Estimate connectionFormula(double a, double b, double c, double w)
 }
 
 // the logarithmic forms (A&S 15.3.10-12) of the connection formula, for c - a - b the integer 'integerM'
+// Whether x - k, for an integer k, is the number the subtraction gives: x is an integer and a fraction, the integer
+// less k is exact, and the fraction has to be a multiple of the spacing of the doubles at x - k. (Not as
+// '(x - k) + k == x': the tests and the library are compiled with -ffast-math, which takes that for true.)
+bool shiftIsExact(double x, double k)
+{
+  const double nearest = std::round(x);
+  const double fraction = x - nearest;
+  if (fraction == 0.0) return true;
+  const double shifted = (nearest - k) + fraction;
+  if (shifted == 0.0 || !isFiniteValue(shifted)) return false;
+  return std::fmod(fraction, std::ldexp(1.0, std::ilogb(shifted) - 52)) == 0.0;
+}
+
 Estimate logarithmicFormula(double a, double b, double c, double w, double integerM)
 {
   // (the gamma functions through 'gammaRatio', with the 1 / k! of the logarithmic sum among them: taken one by
@@ -472,7 +485,39 @@ Estimate logarithmicFormula(double a, double b, double c, double w, double integ
       value += finite.value;
       error += finite.magnitude;
     }
-    const double prefactor = gammaRatio(c, 1.0, a - k, b - k, k + 1.0);
+    // Gamma(c) / (Gamma(a - k) Gamma(b - k) k!). Where a - k or b - k is not the number the subtraction gives (the
+    // low bits of a parameter next to a non-positive integer, a = -5 + 2^-50, are lost at -25) the gamma function
+    // is taken at the parameter itself, 1 / Gamma(x - k) = (x - 1) (x - 2) ... (x - k) / Gamma(x): the distance to
+    // the pole is all of 1 / Gamma there, and at the rounded argument it was a pole, a prefactor of zero, and the
+    // whole logarithmic series left out (2F1(-5 + 2^-50, 28; 3 + 2^-50; 0.7) = -186.11 came out as -6.9e-12 with
+    // an error estimate of a few rounding units). The product as a sum of logarithms: (k!)^2 leaves the range of a
+    // double from k = 86 on.
+    double prefactor{};
+    if (shiftIsExact(a, k) && shiftIsExact(b, k))
+    {
+      prefactor = gammaRatio(c, 1.0, a - k, b - k, k + 1.0);
+    }
+    else
+    {
+      double logProduct = 0.0;
+      double signOfProduct = 1.0;
+      bool pole = false;
+      for (double j = 1.0; j <= k && !pole; j += 1.0)
+      {
+        for (const double factor : {a - j, b - j})
+        {
+          // (the logarithm of zero is not taken: the infinity it gives is no number the compiler has to keep)
+          if (factor == 0.0)
+          {
+            pole = true;
+            break;
+          }
+          if (factor < 0.0) signOfProduct = -signOfProduct;
+          logProduct += std::log(std::fabs(factor));
+        }
+      }
+      prefactor = pole ? 0.0 : signOfProduct * gammaRatio(c, 1.0, a, b, k + 1.0, logProduct);
+    }
     if (prefactor != 0.0)
     {
       const SeriesSum logarithmic = logarithmicSum(a, b, k, w, prefactor);

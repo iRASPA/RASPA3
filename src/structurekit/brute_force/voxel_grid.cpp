@@ -300,7 +300,12 @@ BruteForceVoxels BruteForceVoxels::build(const BruteForceStructure &structure, d
     // How many lines one pair of pieces is worth trying. Two pieces separated by a wall thinner than the
     // reach offer a great many pairs and none of them will do, so the search is not allowed to spend the
     // run on a wall it has already failed to get through.
-    const std::size_t mostTriesPerPair = 512;
+    //
+    // The tries are counted by the voxel they start from as well, for two pieces as for a piece and its own image.
+    // Across a thin wall one voxel has more voxels of the other piece within its reach than the 512 lines a pair
+    // was allowed in all, so the first voxel against the wall spent them, wherever along the wall the window was,
+    // and two pieces joined by a window narrower than a voxel stayed apart.
+    const std::size_t mostTriesPerPair = 65536;
     const std::size_t mostTriesPerVoxel = 32;
     const std::size_t mostTriesPerCycle = 65536;
     std::map<std::pair<std::size_t, std::size_t>, std::size_t> tried;
@@ -350,6 +355,7 @@ BruteForceVoxels BruteForceVoxels::build(const BruteForceStructure &structure, d
       int3 crossing;
     };
     std::vector<Candidate> candidates;
+    std::vector<std::pair<std::size_t, std::size_t>> triesFromHereTo;  // the other piece, and the lines tried to it
 
     const double3x3 &cell = structure.unitCell.cell;
 
@@ -423,6 +429,7 @@ BruteForceVoxels BruteForceVoxels::build(const BruteForceStructure &structure, d
       std::ranges::sort(candidates, {}, &Candidate::distanceSquared);
 
       std::size_t triesFromHere = 0;
+      triesFromHereTo.clear();
       for (const Candidate &candidate : candidates)
       {
         std::size_t rootThere = pieces.find(candidate.voxel).first;
@@ -443,6 +450,15 @@ BruteForceVoxels BruteForceVoxels::build(const BruteForceStructure &structure, d
         {
           if (triesFromHere >= mostTriesPerVoxel) continue;
           ++triesFromHere;
+        }
+        else
+        {
+          // (and to each other piece its own count, so that a piece that is near does not use up the lines to one
+          // that is further off)
+          auto to = std::ranges::find(triesFromHereTo, rootThere, &std::pair<std::size_t, std::size_t>::first);
+          if (to == triesFromHereTo.end()) to = triesFromHereTo.insert(to, {rootThere, 0uz});
+          if (to->second >= mostTriesPerVoxel) continue;
+          ++to->second;
         }
         std::size_t &spent =
             cycle.has_value() ? triedCycles[{rootHere, cycle->x, cycle->y, cycle->z}] : tried[pair];

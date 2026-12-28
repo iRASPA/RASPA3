@@ -123,6 +123,17 @@ void BruteForceValidation::run(const PairInteractions &interactions, const Cryst
   double surfaceProbeRadius = probeRadiusOf(interactions, surfaceProbe);
   double voidProbeRadius = probeRadiusOf(interactions, voidProbe);
 
+  // The division of the surface by the void probe is that of a probe no larger than the one the surface is of:
+  // the walk that asks which pore a surface faces is clear of the atoms inflated by the surface probe only
+  // ('boundaryComponentVerdicts'), and a larger void probe was put to its network at points inside its own atoms.
+  // The command line chooses the two probes so ('reachabilityProbe'); a caller of the library was not held to it.
+  if (voidProbeRadius > surfaceProbeRadius + 1.0e-12)
+  {
+    throw std::runtime_error(std::format(
+        "BruteForceValidation: the void probe (radius {} Å) must not be larger than the surface probe (radius {} Å)\n",
+        voidProbeRadius, surfaceProbeRadius));
+  }
+
   // ---- the pore diameters, against the Apollonius network -------------------------------------------
   {
     ApolloniusPoreNetwork pores =
@@ -199,6 +210,11 @@ void BruteForceValidation::run(const PairInteractions &interactions, const Cryst
       exactPsd.run(interactions, framework, voidProbe, maxDiameter, 100, panels, /*floorRadius*/ 0.0);
       const PoreSizeDistributionCurve& curve = exactPsd.curve;
 
+      // The hybrid route of the exact curve (a void probe above the floor, which leaves its swept spheres) is
+      // measured on the open network of those spheres: the brute force weighs its spikes over the same part of
+      // the void (see 'BruteForcePoreSpikes::compute').
+      const bool openNetwork = !exactPsd.sweptSpheres.empty();
+
       if (exactPsd.pocketsFilled)
       {
         std::vector<double3> centres;
@@ -213,12 +229,13 @@ void BruteForceValidation::run(const PairInteractions &interactions, const Cryst
         BruteForceStructure filled =
             BruteForceStructure::create(framework.name, framework.unitCell, std::move(centres), std::move(radii));
         BruteForceVoxels filledVoxels = BruteForceVoxels::build(filled, settings.spacing);
-        this->poreSpikes = BruteForcePoreSpikes::compute(filled, filledVoxels, spikePoints, familiesWeighed);
+        this->poreSpikes =
+            BruteForcePoreSpikes::compute(filled, filledVoxels, spikePoints, familiesWeighed, openNetwork);
       }
       else
       {
         // no pocket to fill, so the spheres are the atoms and the grid already built for them serves
-        this->poreSpikes = BruteForcePoreSpikes::compute(bare, voxels, spikePoints, familiesWeighed);
+        this->poreSpikes = BruteForcePoreSpikes::compute(bare, voxels, spikePoints, familiesWeighed, openNetwork);
       }
 
       // The last three spikes of the exact curve, each against the family nearest it in diameter. Taken in

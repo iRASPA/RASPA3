@@ -3722,7 +3722,16 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
   // molecule-number distribution P(N) is bimodal, and the fugacity is bisected until the vapor
   // peak (N < N_cut) and the liquid peak (N >= N_cut) carry equal probability weight. The cut is
   // placed at the deepest valley of ln P(N) between the two peaks.
-  if (!front.framework.has_value())
+  // (A bulk box of the counted component alone: see 'System::isBulkFluidOfComponent'. Every box without a framework
+  // was taken, one with ions or a solvent of a fixed number, or in an external field, among them.)
+  if (!front.framework.has_value() && !front.isBulkFluidOfComponent(front.tmmcComponent()))
+  {
+    std::print(stream,
+               "Vapor-liquid equilibrium\n    skipped: the box holds molecules of another component or lies in an "
+               "external field (no bulk fluid of '{}' alone)\n\n",
+               front.components[front.tmmcComponent()].name);
+  }
+  if (front.isBulkFluidOfComponent(front.tmmcComponent()))
   {
     const double volume = front.simulationBox.volume;
     const std::uint32_t maximumMoleculeCount = *std::ranges::max_element(binMoleculeCount);
