@@ -106,10 +106,14 @@ DEVICE_FUNCTION float3 polymerMinimumImage(float3 dr, CONSTANT const PolymerPara
 //   2 excluded: the long-range part the Fourier sum counted is removed, -C qq erf(alpha r) / r (no cutoff)
 // The Lennard-Jones of a pair with P = (4 eps, sigma^6, shift) inside the VDW cutoff: plain and shifted below the
 // switching distance, the force field's potential or force switch beyond it (as the pair kernel).
-DEVICE_FUNCTION void polymerLennardJones(PRIVATE const float* P, float rr, float r, float invR, float invRR,
+// Two sites within 0.01 A of each other are taken at 0.01 A, as the pair kernel ('minimumRR') and the 1-4 pairs
+// of the bonded kernel take them: this kernel replaces what the pair kernel counted, so both have to count the
+// same. Without it 1 / r^6 was beyond a float below ~1e-6 A, and the energy infinity minus infinity.
+DEVICE_FUNCTION void polymerLennardJones(PRIVATE const float* P, float rr, float r, float invR, float invRRExact,
                                          CONSTANT const PolymerParameters* p, PRIVATE float* uVDW,
                                          PRIVATE float* factor)
 {
+  const float invRR = fmin(invRRExact, 1.0e4f);
   const float invRR3 = invRR * invRR * invRR;
   const float rri3 = P[1] * invRR3;
   const float rri6 = rri3 * rri3;

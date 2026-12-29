@@ -145,9 +145,19 @@ std::string InversionBendPotential::print() const
 // every gradient and strain entry, or, clamped away, a centre reported at 90 degrees).
 static bool planeIsDefined(double c) { return c > 1.0e-20; }
 
+// The apex A on the centre B (r_AB = 0, and e = 0 with it) has no direction to measure an angle from either. The
+// plane test above does not see it: the cosine was 0 / 0 for the forms in cos(chi), and the gradient had e / r_AB^2
+// = 0 / 0 in the part of atom A, a NaN in every entry. The angle is taken as nought and without a gradient, as for
+// a plane that is not defined.
+static bool apexIsDefined(double rab2) { return rab2 > 1.0e-20; }
+
+// (The angle itself goes by the same two tests. It went by the plane alone, and was right for an apex exactly on the
+// centre only because the arctangent of 0 / 0 is nought: with the apex within 1e-10 of the centre, where the cosine
+// and the gradient already take the angle as nought, the forms in chi still had the energy of the angle the two
+// atoms happen to make, an energy without the gradient that belongs to it.)
 static double accurateChi(double e, double c, double rrab)
 {
-  if (!planeIsDefined(c)) return 0.0;
+  if (!planeIsDefined(c) || !apexIsDefined(rrab * rrab)) return 0.0;
   const double height = std::fabs(e) / std::sqrt(c);
   return std::atan2(height, std::sqrt(std::max(0.0, rrab * rrab - height * height)));
 }
@@ -193,7 +203,9 @@ double InversionBendPotential::calculateEnergy(const double3 &posA, const double
   double e = double3::dot(Rab, double3::cross(Rbd, Rbc));
   // (clamped as in the gradient: at chi = 90 degrees the difference is a roundoff away from zero, either side, and its
   // root was NaN, which the clamp below does not catch)
-  double cos_chi = planeIsDefined(c) ? std::sqrt(std::max(0.0, double3::dot(Rab, Rab) - e * e / c)) / rrab : 1.0;
+  double cos_chi = planeIsDefined(c) && apexIsDefined(rab2)
+                       ? std::sqrt(std::max(0.0, double3::dot(Rab, Rab) - e * e / c)) / rrab
+                       : 1.0;
   cos_chi = std::clamp(cos_chi, -1.0, 1.0);
 
   switch (type)
@@ -276,7 +288,9 @@ std::tuple<double, std::array<double3, 4>, double3x3> InversionBendPotential::po
   }
 
   e = double3::dot(Rab, double3::cross(Rbd, Rbc));
-  const bool planeDefined = planeIsDefined(c);
+  // (the apex on the centre counts as no plane: see 'apexIsDefined')
+  const bool apexDefined = apexIsDefined(rab2);
+  const bool planeDefined = planeIsDefined(c) && apexDefined;
   double cos_chi = planeDefined ? std::sqrt(std::max(0.0, rab2 - e * e / c)) / rrab : 1.0;
   cos_chi = std::clamp(cos_chi, -1.0, 1.0);
   // The factors below are per sqrt(c) |r_AB| cos(chi). At chi = 90 degrees (A on the normal of the plane) that is zero:
@@ -345,7 +359,7 @@ std::tuple<double, std::array<double3, 4>, double3x3> InversionBendPotential::po
   // Combined e- and rab-dependent parts of dcos(chi)/datom (validated against finite differences
   // of the energy; the cross-product operand order fixes a sign error in the original RASPA2
   // transcription that produced gradients inconsistent with calculateEnergy).
-  term = e / rab2;
+  term = apexDefined ? e / rab2 : 0.0;
   deed_a = {Rbc.y * Rbd.z - Rbc.z * Rbd.y + Rab.x * term, Rbc.z * Rbd.x - Rbc.x * Rbd.z + Rab.y * term,
             Rbc.x * Rbd.y - Rbc.y * Rbd.x + Rab.z * term};
   deed_c = {Rbd.y * Rab.z - Rbd.z * Rab.y, Rbd.z * Rab.x - Rbd.x * Rab.z, Rbd.x * Rab.y - Rbd.y * Rab.x};

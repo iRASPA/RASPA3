@@ -29,6 +29,16 @@ using namespace Interactions::HyperDual;
 
 namespace
 {
+// Two atoms of a term on one point: the bond between them has no length and no direction, and an angle with that
+// bond as an arm is not defined. The potentials take such a term as having no energy and no gradient, and the
+// Hessians below leave it out with them (their internal coordinates divided by the length, and the NaN went into
+// every block the term touches).
+bool onOnePoint(const double3& first, const double3& second)
+{
+  const double3 difference = first - second;
+  return !(double3::dot(difference, difference) > 0.0);
+}
+
 // Group-aware scatter of a dense Cartesian per-term Hessian (M-body, M = 3 or 4) for a
 // semi-flexible molecule: flexible atoms keep their Cartesian degrees of freedom, atoms driven by
 // a rigid group couple through the group's center of mass and orientation. The dense 4x4 block of
@@ -141,6 +151,7 @@ void straightAngleInCosine(std::vector<InternalCoordinate>& coordinates, const s
 {
   constexpr double linearWindow = 1.0e-3;
 
+  if (onOnePoint(posA, posB) || onOnePoint(posC, posB)) return;  // no angle: nothing to rewrite
   const double3 abVector = posA - posB;
   const double3 cbVector = posC - posB;
   const double3 ab = abVector / std::sqrt(double3::dot(abVector, abVector));
@@ -303,6 +314,13 @@ RunningEnergy Interactions::computeIntraMolecularBondBendHessian(
       dynamics_span[C].gradient += gradient[2];
       hessian.strainGradient() += strain;
 
+      // an arm of no length: the term has no energy and no gradient, and no Hessian ('onOnePoint')
+      if (onOnePoint(atom_span[A].position, atom_span[B].position) ||
+          onOnePoint(atom_span[C].position, atom_span[B].position))
+      {
+        continue;
+      }
+
       const InternalCoordinate rab =
           Minimization::distanceInternalCoordinate(atom_span[A].position, atom_span[B].position);
       const InternalCoordinate rbc =
@@ -440,6 +458,14 @@ RunningEnergy Interactions::computeIntraMolecularBendBendHessian(
       dynamics_span[C].gradient += gradient[2];
       dynamics_span[D].gradient += gradient[3];
       hessian.strainGradient() += strain;
+
+      // an arm of no length: the term has no energy and no gradient, and no Hessian ('onOnePoint')
+      if (onOnePoint(atom_span[A].position, atom_span[B].position) ||
+          onOnePoint(atom_span[C].position, atom_span[B].position) ||
+          onOnePoint(atom_span[D].position, atom_span[B].position))
+      {
+        continue;
+      }
 
       const InternalCoordinate theta1 =
           Minimization::angleInternalCoordinate(atom_span[A].position, atom_span[B].position, atom_span[C].position);
@@ -606,6 +632,14 @@ RunningEnergy Interactions::computeIntraMolecularBendTorsionHessian(
       dynamics_span[C].gradient += gradient[2];
       dynamics_span[D].gradient += gradient[3];
       hessian.strainGradient() += strain;
+
+      // a bond of no length: the term has no energy and no gradient, and no Hessian ('onOnePoint')
+      if (onOnePoint(atom_span[A].position, atom_span[B].position) ||
+          onOnePoint(atom_span[B].position, atom_span[C].position) ||
+          onOnePoint(atom_span[C].position, atom_span[D].position))
+      {
+        continue;
+      }
 
       const InternalCoordinate theta1 =
           Minimization::angleInternalCoordinate(atom_span[A].position, atom_span[B].position, atom_span[C].position);
@@ -833,7 +867,12 @@ RunningEnergy Interactions::computeIntraMolecularInversionBendHessian(
       // for the forms in cos(chi) as well. No derivative, as the gradient routine takes it
       // ('InversionBendPotential::potentialEnergyGradientStrain').
       // (nor for a reference plane whose three atoms are on one line, c = 0: no plane, no angle)
-      if (!(c.v > 1.0e-20) || !(rab2.v - e.v * e.v / c.v > 0.0))
+      // (the apex A on the centre B, r_AB = 0 and e = 0, is caught by the last test: its difference is zero, so
+      // that the NaN of the 0 / 0 above is thrown away here as well, as the gradient routine does)
+      // (and the apex within 1e-10 of the centre by the test on r_AB itself, the one of the gradient routine: the
+      // last test let it through, its difference being positive, with second derivatives of the order of
+      // 1 / r_AB^2, 1e22 and more, next to an energy and a gradient that take the angle as nought there)
+      if (!(c.v > 1.0e-20) || !(rab2.v > 1.0e-20) || !(rab2.v - e.v * e.v / c.v > 0.0))
       {
         analyticGradient = {};
         analyticHessian = {};

@@ -95,6 +95,10 @@ add_executable(unit_tests_raspa3
   forcefield_mixing.cpp
   component_reader_fixes.cpp
   system_property_setters.cpp
+  serial_gibbs_and_reaction_weight_fixes.cpp
+  input_component_and_binding_fixes.cpp
+  dctst_nldft_and_driver_fixes.cpp
+  potential_minimizer_and_phonon_fixes.cpp
   main.cpp)
 
 raspa_target_link_libraries(unit_tests_raspa3)

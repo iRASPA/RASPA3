@@ -1390,3 +1390,37 @@ TEST(BondDipoles, PolarizationPhononSupercellFiniteDifferences) { checkDipoleSup
 TEST(BondDipoles, MobileFrameworkPhononSupercellFiniteDifferences) { checkDipoleSupercell(false, true); }
 
 TEST(BondDipoles, PolarizedMobileFrameworkPhononSupercellFiniteDifferences) { checkDipoleSupercell(true, true); }
+
+// Each mode enters the density of states as a Gaussian of unit area. Its value at the centre of a bin stood in for
+// its mean over the bin, which holds only for a broadening well above the bin width: below it a mode on a centre
+// counted for the bin width over sqrt(2 pi) sigma, many times one, and a mode between two centres for nothing. The
+// bins now take the integral of the Gaussian between their edges, and the density integrates to the number of
+// branches whatever the broadening (but for the tails beyond the padded range, 0.1 percent of the outermost modes).
+TEST(phonon_dispersion, density_of_states_keeps_its_norm_for_a_broadening_below_the_bin_width)
+{
+  const System system = makeFlexibleChainSystem();
+  const std::vector<PhononModes> gamma =
+      computePhononDispersion(system, std::array<double3, 1>{double3(0, 0, 0)}, /*withoutDiscardedRotations=*/true);
+  ASSERT_EQ(gamma.size(), 1u);
+  const double branches = static_cast<double>(gamma.front().eigenvalues.size());
+  ASSERT_GT(branches, 0.0);
+
+  for (const double broadening : {1.0e-4, 1.0e-2, 0.3, 5.0})
+  {
+    const PhononDensityOfStates dos = computePhononDensityOfStates(system, int3(3, 1, 1), 60, broadening);
+    ASSERT_EQ(dos.frequency.size(), 60u);
+    const double binWidth = dos.frequency[1] - dos.frequency[0];
+    double integral = 0.0;
+    for (const double value : dos.dos)
+    {
+      EXPECT_GE(value, 0.0);
+      integral += value * binWidth;
+    }
+    EXPECT_NEAR(integral, branches, 0.02) << "broadening " << broadening << ", bin width " << binWidth;
+  }
+
+  // (from its bits: the build may assume that there are no infinities, and hands on whatever it likes for one
+  // written as such)
+  const double infinite = std::bit_cast<double>(std::uint64_t{0x7FF0000000000000ull});
+  EXPECT_THROW(computePhononDensityOfStates(system, int3(1, 1, 1), 60, infinite), std::invalid_argument);
+}

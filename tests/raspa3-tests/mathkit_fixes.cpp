@@ -23,6 +23,7 @@ import polint;
 import randomnumbers;
 import marching_cubes;
 import special_functions;
+import finite_value;
 import entity_hessian_layout;
 import symmetric_matrix_layout;
 
@@ -1221,5 +1222,131 @@ TEST(MATHKIT_FIXES, hypergeometric_with_a_negative_integer_difference_next_to_a_
     // (the difference is the integer -20 exactly: the two deltas are rounded alike)
     ASSERT_EQ(c - a - 28.0, -20.0);
     EXPECT_NEAR(hypergeometric2F1(a, 28.0, c, 0.7), reference, 1.0e-7 * std::fabs(reference)) << delta;
+  }
+}
+
+// The power of 1 - z of Pfaff's and Euler's transformations was worked out on its own. Below the range of a double
+// it is zero, and so were the value and its error estimate, whatever the series it multiplies comes to: an
+// estimate that looked exact and was returned. 2F1(-100, 399; 400; 0.9999) = 6.37e-108 is (1e-4)^100 = 1e-400 times
+// a sum of 6e292, and came out as 0. (The reference is the polynomial in exact rational arithmetic.)
+TEST(MATHKIT_FIXES, hypergeometric_with_a_power_below_the_range_of_a_double)
+{
+  const double reference = 6.3716003377878214e-108;
+  EXPECT_NEAR(hypergeometric2F1(-100.0, 399.0, 400.0, 0.9999), reference, 1.0e-9 * reference);
+  EXPECT_NEAR(hypergeometric2F1(399.0, -100.0, 400.0, 0.9999), reference, 1.0e-9 * reference);
+  // (and where the power is an ordinary number, as before)
+  const double ordinary = 9.1261900410229473e-108;
+  EXPECT_NEAR(hypergeometric2F1(-100.0, 399.0, 400.0, 0.999), ordinary, 1.0e-9 * ordinary);
+}
+
+// Far below -1 Pfaff's transformation is the function next to one times a power of 1 - z, and for large parameters
+// the two are of opposite extremes: the gamma functions of the connection formula below the range of a double and
+// the power beyond it, or the other way round. Zero times an infinity was taken for an exact zero (the first two,
+// which came out as 0), and an infinity times zero was not a number (the others). The power now goes into the
+// exponents of the gamma functions. (The references are from a multiprecision library at 80 digits; the gamma
+// functions of arguments of 1e5 leave ten digits.)
+TEST(MATHKIT_FIXES, hypergeometric_with_gamma_functions_and_a_power_of_opposite_extremes)
+{
+  const std::array<std::array<double, 5>, 7> cases{{
+      {-100.5, -0.25, 100000.5, -1.0e5, -1.5760045657347365808e+156},
+      {-100.5, -0.5, 100000.5, -1.0e6, -8.762046001318313591e+255},
+      {2.25, -69.25, 70264.5, -4.5e7, 1.9213436112892513959e+295},
+      {-45.25, 9.5, 697.5, -2.5e7, 2.1322074841963747316e+271},
+      {0.625, -45.5, 15.25, -9.9e6, 1.5366655275756926269e+304},
+      {183.25, -66.25, 97009.5, -92885.75, 2.4464838410363774717e+153},
+      {-120.5, -149.5, 17008.25, -21601.75, -1.2189525358445120998e+246},
+  }};
+  for (const auto& [a, b, c, z, reference] : cases)
+  {
+    // (relative to the reference: the values are beyond the range in which a difference is a number)
+    EXPECT_NEAR(hypergeometric2F1(a, b, c, z) / reference, 1.0, 1.0e-8) << a << " " << b << " " << c << " " << z;
+    EXPECT_NEAR(hypergeometric2F1(b, a, c, z) / reference, 1.0, 1.0e-8) << b << " " << a << " " << c << " " << z;
+  }
+}
+
+// The same where only one of the two terms of the connection formula is below the range of a double: the other
+// one alone, an ordinary number, was put together with a power beyond the range, and what came out was a finite
+// number with a small error estimate (-9.7e32 and -2.6e76 for these two). (References from the series of Pfaff's
+// transformation, whose terms are of one sign here, summed in decimal arithmetic of 60 digits.)
+TEST(MATHKIT_FIXES, hypergeometric_with_one_term_of_the_connection_formula_below_the_range)
+{
+  const std::array<std::array<double, 5>, 2> cases{{
+      {-130.5, -0.25, 100000.5, -300.0, 8.83473593001043556e-01},
+      {-140.5, -0.25, 100000.5, -200.0, 9.20929861730652610e-01},
+  }};
+  for (const auto& [a, b, c, z, reference] : cases)
+  {
+    EXPECT_NEAR(hypergeometric2F1(a, b, c, z) / reference, 1.0, 1.0e-8) << a << " " << b << " " << c << " " << z;
+    EXPECT_NEAR(hypergeometric2F1(b, a, c, z) / reference, 1.0, 1.0e-8) << b << " " << a << " " << c << " " << z;
+  }
+}
+
+// And where the power is an ordinary number while a gamma ratio of the connection formula is below the range: the
+// ratio was nought and its term left out, as the term of a pole of a gamma function in the denominator is, while
+// its series is as large as the ratio is small and the term cancels the other one. What came out was the other
+// term alone, with the error of that term (-3.8e46, -5.7e81 and, next to one without a transformation, -3.0e-203
+// for these). The two terms are put together in the exponent, which gives their difference with the error of
+// both, and the value is that of a representation that does not cancel. (References as above, the last two from
+// Euler's transformation.)
+TEST(MATHKIT_FIXES, hypergeometric_with_a_gamma_ratio_below_the_range_that_is_no_pole)
+{
+  const std::array<std::array<double, 5>, 6> cases{{
+      {-100.5, -0.25, 100000.5, -300.0, 9.14359210814513323e-01},
+      {-130.5, -0.25, 100000.5, -200.0, 9.27256954937597411e-01},
+      {-120.5, -0.25, 50000.5, -250.0, 7.95401057895048225e-01},
+      {-60.5, -0.25, 100000.5, -3000.0, -5.09463101786119068e+02},
+      {-100.5, 100000.75, 100000.5, 1.0 - 1.0 / 301.0, 7.33135141195893568e-250},
+      {-80.5, 50000.75, 50000.5, 1.0 - 1.0 / 201.0, 3.55335345715943415e-186},
+  }};
+  for (const auto& [a, b, c, z, reference] : cases)
+  {
+    EXPECT_NEAR(hypergeometric2F1(a, b, c, z) / reference, 1.0, 1.0e-8) << a << " " << b << " " << c << " " << z;
+    EXPECT_NEAR(hypergeometric2F1(b, a, c, z) / reference, 1.0, 1.0e-8) << b << " " << a << " " << c << " " << z;
+  }
+}
+
+// Far below -1 with a third parameter far above the others the forms next to one cancel: their terms are of the
+// size of the gamma function of that parameter, and what came out was what was left of them, 4.5e65 for 1.5e29 and
+// -1.1e12 for 1.24, or not a number where they left the range. The series of Pfaff's transformation does not
+// cancel there (its terms are of one sign), but takes of the order of 40 (1 - z) terms and sums to more than a
+// double holds before its power brings it back: it is given those terms, and its sum is kept with a power of two.
+// (References as above.)
+TEST(MATHKIT_FIXES, hypergeometric_far_below_minus_one_where_the_forms_next_to_one_cancel)
+{
+  const std::array<std::array<double, 5>, 10> cases{{
+      {100.5, 101.5, 100000.5, -1.0e4, 1.0903345691154484089e-83},
+      {0.875, -23.75, 694539.5, -6509.0, 1.2430310492065022997},
+      {-24.5, 42.25, 375319.5, -2362.75, 443.44984646827154987},
+      {62.0, 5.5, 528211.5, -11049.5, 0.011302584080602228724},
+      {145.75, 127.25, 133479.5, -2812.5, 2.9148918944633957766e-64},
+      {110.5, 76.5, 136707.25, -2.5e6, 1.3813836192678563953e-237},
+      {100.25, 286.5, 67297.5, -11325.5, 4.6171278754820807839e-162},
+      {-3.75, 285.5, 10.5, -2.5e6, 1.5313034648930441549e+29},
+      {300.5, 2.25, 10.5, -1.0e6, 1.1519234680660949046e-17},
+      {113.5, 1.75, 9.5, -856.5, 7.4455987628043034181e-8},
+  }};
+  for (const auto& [a, b, c, z, reference] : cases)
+  {
+    EXPECT_NEAR(hypergeometric2F1(a, b, c, z) / reference, 1.0, 1.0e-8) << a << " " << b << " " << c << " " << z;
+    EXPECT_NEAR(hypergeometric2F1(b, a, c, z) / reference, 1.0, 1.0e-8) << b << " " << a << " " << c << " " << z;
+  }
+  // beyond the range of a double there is no value, and none is made up
+  EXPECT_FALSE(isFiniteValue(hypergeometric2F1(-300.5, 2.25, 10.5, -1.0e6)));
+}
+
+// A polynomial of high degree next to z = 1: Pfaff's form of it is (1 - z)^m times a series in z / (z - 1), a power
+// below the range of a double times terms beyond it, and what was left was the polynomial itself, whose terms
+// alternate there and are far larger than their sum. It is now also summed term by term from its last term down,
+// where nothing is out of range. (The references are the polynomials in exact rational arithmetic.)
+TEST(MATHKIT_FIXES, hypergeometric_polynomial_of_high_degree_next_to_one)
+{
+  for (const auto& [m, q, c, z, reference] :
+       {std::tuple{60.0, 0.5, 2.5, 1.0 - 1.0e-10, 0.16916711359107339},
+        std::tuple{200.0, 0.5, 2.5, 0.999, 0.093636556872980128},
+        std::tuple{55.0, 3.0, 50.0, 1.0 - 1.0e-6, 0.10117312139572096},
+        std::tuple{300.0, 2.0, 900.5, 0.99, 0.56501460488528754}})
+  {
+    EXPECT_NEAR(hypergeometric2F1(-m, q, c, z), reference, 1.0e-9 * reference) << m << " " << z;
+    EXPECT_NEAR(hypergeometric2F1(q, -m, c, z), reference, 1.0e-9 * reference) << m << " " << z;
   }
 }

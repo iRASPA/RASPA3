@@ -768,3 +768,49 @@ TEST(minimization_hessian_cross, bond_bend_at_a_straight_angle)
   potentials.bondBends = {BondBendPotential({0, 1, 2}, BondBendType::ScreenedVessal, {60000.0, 109.5, 1.2, 1.2})};
   expectFiniteHessian(potentials, &Interactions::computeIntraMolecularBondBendHessian, straight);
 }
+
+// Two bonded atoms of a cross term on one point: the bond between them has no direction and an angle with it as an
+// arm is not defined. The internal coordinates divided by the length of the bond, and the NaN went into every block
+// of the Hessian the term touches (and into the gradient of the bend, the cross terms and the inversion bend). Such
+// a term now has no derivative; the product of two bond lengths keeps those of the bond that has a length.
+TEST(minimization_hessian_cross, terms_with_a_bond_of_no_length_have_finite_hessians)
+{
+  // the first atom on the second, and the second on the third
+  const std::array<std::array<double3, 4>, 2> geometries{
+      std::array<double3, 4>{double3(0.0, 0.0, 0.0), double3(0.0, 0.0, 0.0), double3(1.54, 0.0, 0.0),
+                             double3(2.1, 1.2, 1.0)},
+      std::array<double3, 4>{double3(-0.5, 1.4, 0.3), double3(0.0, 0.0, 0.0), double3(0.0, 0.0, 0.0),
+                             double3(0.6, 1.2, 1.0)}};
+  for (const std::array<double3, 4>& positions : geometries)
+  {
+    {
+      Potentials::IntraMolecularPotentials potentials{};
+      potentials.bondBonds = {BondBondPotential({0, 1, 2}, BondBondType::CVFF, {50000.0, 1.5, 1.5})};
+      expectFiniteHessian(potentials, &Interactions::computeIntraMolecularBondBondHessian, positions);
+    }
+    {
+      Potentials::IntraMolecularPotentials potentials{};
+      potentials.bondBends = {BondBendPotential({0, 1, 2}, BondBendType::CVFF, {109.5, 40000.0, 1.5, 40000.0, 1.5})};
+      expectFiniteHessian(potentials, &Interactions::computeIntraMolecularBondBendHessian, positions);
+    }
+    {
+      Potentials::IntraMolecularPotentials potentials{};
+      potentials.bendBends = {BendBendPotential({0, 1, 2, 3}, BendBendType::CVFF, {50000.0, 109.5, 109.5})};
+      expectFiniteHessian(potentials, &Interactions::computeIntraMolecularBendBendHessian, positions);
+    }
+    {
+      Potentials::IntraMolecularPotentials potentials{};
+      potentials.bendTorsions = {BendTorsionPotential({0, 1, 2, 3}, BendTorsionType::CVFF, {5000.0, 109.5, 109.5})};
+      expectFiniteHessian(potentials, &Interactions::computeIntraMolecularBendTorsionHessian, positions);
+    }
+    for (const InversionBendType type : {InversionBendType::Harmonic, InversionBendType::HarmonicCosine,
+                                         InversionBendType::Planar, InversionBendType::MM3})
+    {
+      Potentials::IntraMolecularPotentials potentials{};
+      potentials.inversionBends = {InversionBendPotential(
+          {0, 1, 2, 3}, type, type == InversionBendType::MM3 ? std::vector<double>{0.5, 25.0}
+                                                             : std::vector<double>{60000.0, 25.0})};
+      expectFiniteHessian(potentials, &Interactions::computeIntraMolecularInversionBendHessian, positions);
+    }
+  }
+}

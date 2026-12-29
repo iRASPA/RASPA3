@@ -114,8 +114,11 @@ std::tuple<double, std::array<double3, 3>, double3x3> BondBondPotential::potenti
     case BondBondType::CFF:
       U = parameters[0] * (rab - parameters[1]) * (rbc - parameters[2]);
       {
-        const double gamma = -parameters[0] * (rbc - parameters[2]) / rab;
-        const double gammc = -parameters[0] * (rab - parameters[1]) / rbc;
+        // A bond of no length has no direction to pull along: the factor was a division by zero, and times the
+        // zero vector a NaN in the gradient and the strain derivative. No gradient along that bond, as the bond
+        // term of the device kernel takes it; the energy, which is in the lengths alone, stays.
+        const double gamma = rab > 0.0 ? -parameters[0] * (rbc - parameters[2]) / rab : 0.0;
+        const double gammc = rbc > 0.0 ? -parameters[0] * (rab - parameters[1]) / rbc : 0.0;
         du_da = {-gamma * Rab.x, -gamma * Rab.y, -gamma * Rab.z};
         du_dc = {-gammc * Rbc.x, -gammc * Rbc.y, -gammc * Rbc.z};
         du_db = -(du_da + du_dc);

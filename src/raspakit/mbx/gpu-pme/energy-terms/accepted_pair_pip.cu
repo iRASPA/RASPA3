@@ -500,6 +500,10 @@ extern "C" int raspa_pair_pip_evaluate(void* opaque, int water, int slot, int ba
       size_t off = 0;
       if (updateCell)
       {
+        // The cell on the device is not the saved one from here until both of its halves are up: were the upload
+        // of the inverse to fail after that of the cell, the saved cell still named the old one, and a later call
+        // with the old cell found it 'unchanged' and evaluated with the new cell and the old inverse.
+        w.geometry = false;
         std::memcpy(staged, box, 9 * sizeof(double));
         std::memcpy(staged + 9, inv, 9 * sizeof(double));
         pp::checkCuda(cudaMemcpyAsync(w.box.p, staged, 9 * sizeof(double), cudaMemcpyHostToDevice, stream),
@@ -538,6 +542,7 @@ extern "C" int raspa_pair_pip_evaluate(void* opaque, int water, int slot, int ba
   {
     if (updateCell)
     {
+      w.geometry = false;  // (not the saved cell until both halves are up, see raspa_pair_pip_evaluate)
       w.box.upload(box, 9);
       w.inv.upload(inv, 9);
       std::copy_n(box, 9, w.savedBox.begin());
@@ -643,6 +648,7 @@ extern "C" int raspa_pair_pip_evaluate_v2(void* opaque, int water, int slot, int
         size_t off = 0;
         if (updateCell)
         {
+          w.geometry = false;  // (not the saved cell until both halves are up, see raspa_pair_pip_evaluate)
           std::memcpy(staged, box, 9 * sizeof(double));
           std::memcpy(staged + 9, inv, 9 * sizeof(double));
           pp::checkCuda(cudaMemcpyAsync(w.box.p, staged, 9 * sizeof(double), cudaMemcpyHostToDevice, stream),
@@ -667,6 +673,7 @@ extern "C" int raspa_pair_pip_evaluate_v2(void* opaque, int water, int slot, int
     {
       if (updateCell)
       {
+        w.geometry = false;  // (not the saved cell until both halves are up, see raspa_pair_pip_evaluate)
         w.box.upload(box, 9);
         w.inv.upload(inv, 9);
         std::copy_n(box, 9, w.savedBox.begin());
@@ -730,6 +737,7 @@ extern "C" int raspa_pair_pip_evaluate_v2(void* opaque, int water, int slot, int
         size_t off = 0;
         if (updateCell)
         {
+          w.geometry = false;  // (not the saved cell until both halves are up, see raspa_pair_pip_evaluate)
           std::memcpy(staged, box, 9 * sizeof(double));
           std::memcpy(staged + 9, inv, 9 * sizeof(double));
           pp::checkCuda(cudaMemcpyAsync(w.box.p, staged, 9 * sizeof(double), cudaMemcpyHostToDevice, baseStream),
@@ -769,6 +777,7 @@ extern "C" int raspa_pair_pip_evaluate_v2(void* opaque, int water, int slot, int
   {
     if (updateCell)
     {
+      w.geometry = false;  // (not the saved cell until both halves are up, see raspa_pair_pip_evaluate)
       w.box.upload(box, 9);
       w.inv.upload(inv, 9);
       std::copy_n(box, 9, w.savedBox.begin());

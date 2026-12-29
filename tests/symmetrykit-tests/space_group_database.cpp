@@ -246,3 +246,96 @@ TEST(space_group_database, bounding_box_follows_the_translation_and_a_point_has_
   EXPECT_EQ(std::to_string(ratio.x), std::to_string(1.0));
   EXPECT_EQ(std::to_string(ratio.z), std::to_string(1.0));
 }
+
+// The transformation of a setting, (M, t), takes the standard setting of its space group to it: a point at x in the
+// standard setting is at M x + t here (t in 24ths), so that an operation (W, w) of the standard setting is
+// (M W M^-1, M w + (1 - M W M^-1) t) in this one. The table did not hold that for 103 settings: the monoclinic cell
+// choices whose matrix is not a permutation had the transposed inverse, the groups with two origin choices had
+// their shift on the standard setting and none on the others, and six centred settings that differ from the
+// standard one by a quarter of the cell had the identity. The operations of the standard setting, carried over,
+// have to be the operations of the setting, for every setting.
+TEST(SpaceGroupDatabase, EveryTransformationCarriesTheStandardSettingToItsOwn)
+{
+  using Matrix = std::array<std::array<long long, 3>, 3>;
+  const auto matrixOf = [](const int3x3& m)
+  {
+    return Matrix{{{m.m11, m.m12, m.m13}, {m.m21, m.m22, m.m23}, {m.m31, m.m32, m.m33}}};
+  };
+  const auto product = [](const Matrix& a, const Matrix& b)
+  {
+    Matrix c{};
+    for (std::size_t i = 0; i < 3; ++i)
+      for (std::size_t j = 0; j < 3; ++j)
+        for (std::size_t k = 0; k < 3; ++k) c[i][j] += a[i][k] * b[k][j];
+    return c;
+  };
+
+  // the standard setting of every space group: exactly one
+  std::map<std::size_t, std::size_t> standardOfGroup;
+  for (std::size_t hallNumber = firstHallNumber; hallNumber <= lastHallNumber; ++hallNumber)
+  {
+    const SKSpaceGroupSetting& setting = SKSpaceGroupDataBase::spaceGroupData[hallNumber];
+    if (!setting.standardSetting()) continue;
+    EXPECT_TRUE(standardOfGroup.emplace(setting.number(), hallNumber).second) << describe(hallNumber);
+  }
+  ASSERT_EQ(standardOfGroup.size(), 230uz);
+
+  for (std::size_t hallNumber = firstHallNumber; hallNumber <= lastHallNumber; ++hallNumber)
+  {
+    const SKSpaceGroupSetting& setting = SKSpaceGroupDataBase::spaceGroupData[hallNumber];
+    const SKSpaceGroupSetting& standard = SKSpaceGroupDataBase::spaceGroupData[standardOfGroup.at(setting.number())];
+    const std::string where = describe(hallNumber);
+
+    const SKTransformationMatrix transformation = setting.transformationMatrix();
+    const Matrix M = matrixOf(transformation.transformation);
+    const std::array<long long, 3> t{transformation.translation.x, transformation.translation.y,
+                                     transformation.translation.z};
+    if (setting.standardSetting())
+    {
+      EXPECT_EQ(M, (Matrix{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}})) << where;
+      EXPECT_EQ(t, (std::array<long long, 3>{0, 0, 0})) << where;
+    }
+
+    // det(M) M^-1, the transposed matrix of cofactors
+    Matrix adjugate{};
+    for (std::size_t i = 0; i < 3; ++i)
+      for (std::size_t j = 0; j < 3; ++j)
+      {
+        const std::size_t r0 = (j + 1) % 3, r1 = (j + 2) % 3, c0 = (i + 1) % 3, c1 = (i + 2) % 3;
+        adjugate[i][j] = M[r0][c0] * M[r1][c1] - M[r0][c1] * M[r1][c0];
+      }
+    const long long determinant = M[0][0] * adjugate[0][0] + M[0][1] * adjugate[1][0] + M[0][2] * adjugate[2][0];
+    ASSERT_NE(determinant, 0) << where;
+
+    const auto ownOperations = setting.fullSeitzMatrices().operations;
+    std::set<OperationKey> own;
+    for (const SKSeitzIntegerMatrix& operation : ownOperations) own.insert(keyOf(operation));
+
+    const auto standardOperations = standard.fullSeitzMatrices().operations;
+    std::set<OperationKey> carried;
+    bool integral = true;
+    for (const SKSeitzIntegerMatrix& operation : standardOperations)
+    {
+      const Matrix W = matrixOf(operation.rotation.int3x3_m);
+      const std::array<long long, 3> w{operation.translation.x, operation.translation.y, operation.translation.z};
+      Matrix rotation = product(product(M, W), adjugate);
+      OperationKey key{};
+      for (std::size_t i = 0; i < 3; ++i)
+        for (std::size_t j = 0; j < 3; ++j)
+        {
+          integral = integral && rotation[i][j] % determinant == 0;
+          rotation[i][j] /= determinant;
+          key[3 * i + j] = static_cast<int>(rotation[i][j]);
+        }
+      for (std::size_t i = 0; i < 3; ++i)
+      {
+        long long translation = t[i];
+        for (std::size_t j = 0; j < 3; ++j) translation += M[i][j] * w[j] - rotation[i][j] * t[j];
+        key[9 + i] = static_cast<int>(((translation % 24) + 24) % 24);
+      }
+      carried.insert(key);
+    }
+    EXPECT_TRUE(integral) << where << ": the carried rotations are not matrices of integers";
+    EXPECT_EQ(carried, own) << where;
+  }
+}

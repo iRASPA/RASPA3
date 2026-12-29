@@ -841,3 +841,29 @@ TEST(exact_pore_size_distribution, a_room_the_probe_cannot_touch_is_filled_and_t
     EXPECT_GT(std::abs(spike.diameter - 2.0 * cageRadius), 0.05) << "no room of the cage's size is left";
   }
 }
+
+
+// The largest pore of the open network is read off the network at a vanishing probe when the range of the curve
+// ends before it. It was read off the network of the blocking probe, which is the primary curve's: in a simple
+// cubic lattice whose windows a point passes and the probe does not, the rooms are the open network's, the probe
+// runs nowhere, and the largest pore of a void with most of its volume left at the end of the range was nothing.
+TEST(exact_pore_size_distribution, the_largest_pore_of_the_open_network_is_the_bare_networks)
+{
+  // rooms 5.39 Å across at the middle of the cube, joined through windows 3.49 Å across in its faces
+  const Lattice lattice = simpleCubic(6.0, 2.5);
+  const double room = std::sqrt(3.0) * 6.0 - 5.0;
+  const double probe = 2.0;
+
+  auto build = [&](double probeRadius)
+  { return PoreAccessibility::create(lattice.box, lattice.fractionalPositions, lattice.radii, probeRadius); };
+
+  // a range that stops short of the rooms
+  const PoreSizeDistributionCurve curve =
+      exactPoreSizeDistribution(build, lattice.box.volume, 4.5, 45, 1, probe, probe, 12, true);
+
+  EXPECT_GT(curve.voidVolume, 1.0);
+  EXPECT_GT(curve.truncatedWeight, 0.01);
+  EXPECT_NEAR(curve.largestDiameter, room, 1.0e-6);
+  // and the probe, which fits in a room and passes no window, has no curve of its own to end anywhere
+  EXPECT_EQ(curve.probeAccessibleVolume, 0.0);
+}

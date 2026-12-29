@@ -625,8 +625,19 @@ void Preparation::prepareIdealGasEnergies(std::span<System> systems, std::span<c
   if (systems.empty()) return;
 
   // the energy of each replica, from the list that was given for the ladder
-  for (System& system : systems)
+  // The entry of a replica was looked up by its temperature. On a ladder that holds one temperature more than once
+  // (the replicas of solute tempering are all at one, with a Hamiltonian each) that is the first entry for every
+  // replica. Where there is one replica per entry, in the order of the ladder, a replica takes the entry of its own
+  // place; a ladder of temperatures that is run at several pressures has several replicas per entry and is looked
+  // up as before.
+  bool onePerReplica = systems.size() == ladderTemperatures.size();
+  for (std::size_t replicaId = 0; onePerReplica && replicaId < systems.size(); ++replicaId)
   {
+    onePerReplica = systems[replicaId].temperature == ladderTemperatures[replicaId];
+  }
+  for (std::size_t replicaId = 0; replicaId < systems.size(); ++replicaId)
+  {
+    System& system = systems[replicaId];
     for (Component& component : system.components)
     {
       if (component.idealGasEnergyLadder.empty()) continue;
@@ -637,30 +648,53 @@ void Preparation::prepareIdealGasEnergies(std::span<System> systems, std::span<c
             "temperatures; give one per temperature (or a single number for a rigid molecule)\n",
             component.name, component.idealGasEnergyLadder.size(), ladderTemperatures.size()));
       }
-      const auto it = std::ranges::find(ladderTemperatures, system.temperature);
-      if (it == ladderTemperatures.end()) continue;
-      component.idealGasEnergy =
-          component.idealGasEnergyLadder[static_cast<std::size_t>(std::distance(ladderTemperatures.begin(), it))];
+      std::size_t entry = replicaId;
+      if (!onePerReplica)
+      {
+        const auto it = std::ranges::find(ladderTemperatures, system.temperature);
+        if (it == ladderTemperatures.end()) continue;
+        entry = static_cast<std::size_t>(std::distance(ladderTemperatures.begin(), it));
+      }
+      component.idealGasEnergy = component.idealGasEnergyLadder[entry];
     }
   }
 
-  // One number, copied to every replica, is the energy of one temperature: the mean intramolecular energy of a
-  // flexible molecule in the ideal gas grows with the temperature (that of a rigid one is a constant).
+  // One number, copied to every replica, is the energy of one temperature and one Hamiltonian: the mean
+  // intramolecular energy of a flexible molecule in the ideal gas grows with the temperature (that of a rigid one
+  // is a constant), and that of the molecule whose own Hamiltonian is scaled by solute tempering follows the
+  // scaling. (Replicas of one temperature were passed without a look at their scalings.)
   if (ladderTemperatures.empty()) return;
-  const double firstTemperature = systems.front().temperature;
-  if (std::ranges::all_of(systems, [&](const System& system) { return system.temperature == firstTemperature; }))
+  const System& first = systems.front();
+  const bool severalTemperatures =
+      std::ranges::any_of(systems, [&](const System& system) { return system.temperature != first.temperature; });
+  for (std::size_t componentId = 0; componentId < first.components.size(); ++componentId)
   {
-    return;
-  }
-  for (const Component& reference : systems.front().components)
-  {
+    const Component& reference = first.components[componentId];
     if (reference.rigid || reference.atoms.size() <= 1uz) continue;
     if (!reference.idealGasEnergy.has_value() || !reference.idealGasEnergyLadder.empty()) continue;
-    throw std::runtime_error(std::format(
-        "[Ideal-gas reference]: the 'IdealGasEnergy' of the flexible component '{}' is one number for a ladder of "
-        "temperatures; the mean intramolecular energy of the ideal-gas molecule depends on the temperature: give a "
-        "list with one value per temperature of the ladder\n",
-        reference.name));
+    const bool severalScalings = std::ranges::any_of(
+        systems,
+        [&](const System& system)
+        {
+          return (system.soluteTemperingComponent == componentId || first.soluteTemperingComponent == componentId) &&
+                 system.soluteTemperingLambda != first.soluteTemperingLambda;
+        });
+    if (severalTemperatures)
+    {
+      throw std::runtime_error(std::format(
+          "[Ideal-gas reference]: the 'IdealGasEnergy' of the flexible component '{}' is one number for a ladder of "
+          "temperatures; the mean intramolecular energy of the ideal-gas molecule depends on the temperature: give a "
+          "list with one value per temperature of the ladder\n",
+          reference.name));
+    }
+    if (severalScalings)
+    {
+      throw std::runtime_error(std::format(
+          "[Ideal-gas reference]: the 'IdealGasEnergy' of the flexible component '{}' is one number for replicas "
+          "at several solute-tempering scalings of its Hamiltonian; the mean intramolecular energy of the ideal-gas "
+          "molecule depends on the scaling: give a list with one value per replica\n",
+          reference.name));
+    }
   }
 }
 

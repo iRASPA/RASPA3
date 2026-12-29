@@ -25,8 +25,11 @@ export struct ElasticDerivedProperties
 export double& elasticAt(std::array<double, 36>& matrix, std::size_t row, std::size_t column);
 export double elasticAt(const std::array<double, 36>& matrix, std::size_t row, std::size_t column);
 export void symmetrizeElasticTensor(std::span<double> matrix, std::size_t size = elasticVoigtSize);
+// 'referenceScale' is the size of the terms the stiffness is a difference of, where the caller knows them (zero:
+// the eigenvalues are judged against the largest of them alone).
 export ElasticDerivedProperties deriveElasticProperties(const std::array<double, 36>& stiffness,
-                                                        double relativeTolerance = 1.0e-8);
+                                                        double relativeTolerance = 1.0e-8,
+                                                        double referenceScale = 0.0);
 export std::string elasticMatrixString(const std::array<double, 36>& matrix, double conversion);
 
 // What the stress of the reference state adds to a second derivative of the energy to give the stress-strain

@@ -53,6 +53,14 @@ export struct BruteForceStructure
 
   std::size_t size() const { return this->positions.size(); }
 
+  // Which atoms are a second copy of an earlier one: the same centre, in whichever image, and the same radius, to
+  // within what a point on a sphere is told from a point inside it. The two spheres are one surface, and a point
+  // of it is on both and inside neither, so what is summed atom by atom (the exposed area, the patches of the
+  // excluded surface) counted it once for each copy: a structure listing an atom twice, as a file with a site on
+  // a symmetry element sometimes does, had twice that atom's area. The copies are left out of such sums, and
+  // stay in the structure, where a point is no less in the void for being clear of an atom twice.
+  std::vector<std::uint8_t> repeatedAtoms() const;
+
   static BruteForceStructure create(std::string name, const UnitCell &unitCell,
                                     std::vector<double3> positions, std::vector<double> radii);
 

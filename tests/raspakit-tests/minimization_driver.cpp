@@ -76,8 +76,9 @@ TEST(minimization_driver, baker_step_filters_zero_modes_and_clips)
   options.convergenceFactor = 0.0;
   options.minimumEigenvalue = 1e-3;
 
+  // (a mode without curvature and without a gradient along it: one with a gradient is a soft mode to follow)
   const std::array<double, 4> hessian = {0.0, 0.0, 0.0, 2.0};
-  const std::array<double, 2> gradient = {1.0, 2.0};
+  const std::array<double, 2> gradient = {1.0e-9, 2.0};
   const BakerStep step = computeBakerStep(hessian, gradient, options);
 
   EXPECT_EQ(step.zeroModes, 1u);
@@ -681,10 +682,11 @@ TEST(minimization_driver, baker_step_near_a_saddle_moves_along_the_unstable_mode
   EXPECT_GT(std::abs(step.displacement[0]), std::abs(step.displacement[1]));
 }
 
-// With the default 'MinimizationConvergenceFactor' of one the step is held to the rms gradient. At a symmetric
-// saddle the gradient along the unstable mode is rounding, and so is the rms gradient: the hold left a step below
-// the last digit of a coordinate, while the step before the hold was too long for the escape along the mode to take
-// over. With a negative mode left the step is held to the maximum step length only.
+// With the default 'MinimizationConvergenceFactor' of one the step is held to the rms gradient. Near a saddle the
+// gradient along the unstable mode is small, and so is the rms gradient: the hold left a step far below the one the
+// rational function gives, while the step before the hold was too long for the escape along the mode to take over.
+// With a negative mode left the step is held to the maximum step length only. Where the gradient along the mode is
+// rounding (a symmetric saddle) there is no step along it at all, and the escape of the driver takes over.
 TEST(minimization_driver, baker_step_at_a_saddle_is_not_held_to_the_rms_gradient)
 {
   const MinimizationOptions options{};
@@ -693,14 +695,22 @@ TEST(minimization_driver, baker_step_at_a_saddle_is_not_held_to_the_rms_gradient
   std::vector<double> hessian(size * size, 0.0);
   for (std::size_t i = 0; i < size; ++i) hessian[i * size + i] = i == 0 ? -1.0 : 1.0;
   std::vector<double> gradient(size, 0.0);
-  gradient[0] = 2.0e-14;
+  gradient[0] = 5.0e-7;
   const BakerStep saddle = computeBakerStep(hessian, gradient, options);
   ASSERT_EQ(saddle.negativeModes, 1u);
   EXPECT_FALSE(saddle.converged);
-  EXPECT_LT(saddle.rmsGradient, 1.0e-14);
+  EXPECT_LT(saddle.rmsGradient, 1.0e-7);
   EXPECT_GT(saddle.unclampedStepNorm, 1.0e-2);
   EXPECT_EQ(saddle.stepNorm, std::min(saddle.unclampedStepNorm, options.maximumStepLength));
   EXPECT_LT(saddle.displacement[0], 0.0);
+
+  // a gradient that is rounding gives no direction: no step, which is what lets the escape of the driver in
+  gradient[0] = 2.0e-14;
+  const BakerStep symmetric = computeBakerStep(hessian, gradient, options);
+  ASSERT_EQ(symmetric.negativeModes, 1u);
+  EXPECT_FALSE(symmetric.converged);
+  EXPECT_EQ(symmetric.unclampedStepNorm, 0.0);
+  EXPECT_EQ(symmetric.displacement[0], 0.0);
 
   // without a negative mode the hold stands
   hessian[0] = 1.0;
@@ -746,4 +756,30 @@ TEST(minimization_driver, phonons_keep_the_full_basis_for_framework_bond_dipoles
   ASSERT_TRUE(dispersion);
   ASSERT_FALSE(dispersion->modes.empty());
   for (const PhononModes& modes : dispersion->modes) EXPECT_EQ(modes.eigenvalues.size(), 6uz);
+}
+
+// The Monte Carlo stages before a minimization print the loadings of the system in their status reports, and never
+// set them: every report showed the loadings the system was made with, none. They are set at each report now, as
+// MonteCarlo does, whether or not the run writes files.
+TEST(minimization_driver, the_monte_carlo_stages_set_the_loadings_of_their_reports)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  Component methane = Component::makeMethane(forceField, 0);
+  System system =
+      System(forceField, SimulationBox(25.0, 25.0, 25.0), false, 300.0, 1e4, 1.0, {}, {methane}, {}, {3}, 5);
+
+  MinimizationOptions options{};
+  Minimization minimization(options, {system}, false);
+  minimization.numberOfPreInitializationCycles = 1;
+  minimization.printEvery = 1;
+  ASSERT_EQ(minimization.systems.size(), 1uz);
+  ASSERT_DOUBLE_EQ(minimization.systems[0].loadings.totalNumberOfMolecules, 0.0);
+
+  minimization.setup();
+  minimization.preInitialize();
+
+  ASSERT_EQ(minimization.systems[0].loadings.numberOfMolecules.size(), 1uz);
+  EXPECT_DOUBLE_EQ(minimization.systems[0].loadings.numberOfMolecules[0], 3.0);
+  EXPECT_DOUBLE_EQ(minimization.systems[0].loadings.totalNumberOfMolecules, 3.0);
+  EXPECT_EQ(minimization.absoluteCurrentCycle, 1uz);
 }

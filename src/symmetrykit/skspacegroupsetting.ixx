@@ -76,6 +76,9 @@ export class SKSpaceGroupSetting
   std::string _schoenflies;
   std::size_t _pointGroupNumber;
   SKAsymmetricUnit _asymmetricUnit;              // = {{10,0}, {20,1}, {30,2}};
-  SKTransformationMatrix _transformationMatrix;  // the inverse of the transformation to "standard" setting (so:
-                                                 // standard to unconventional setting)
+  // The standard setting of the space group to this setting: a point at x in the standard setting is at M x + t
+  // here (M the 'transformation', t the 'translation' in 24ths of the cell), and M holds the lattice vectors of
+  // the standard setting written in those of this one. The identity for the standard setting itself. See the
+  // table in skspacegroupdatabase.cpp.
+  SKTransformationMatrix _transformationMatrix;
 };

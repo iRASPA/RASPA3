@@ -514,11 +514,12 @@ bool gatherTangents(const PoreAccessibility& accessibility, const BoundaryCompon
 // that, and the side of a plane a contact lies on is decided no finer ('sideTolerance'). It was decided at 1e-9, a
 // hundredth of what the contacts are gathered at: four contacts within 1e-7 of one plane, alternately above and
 // below it, left every pair with a contact on either side, no edge at all, and no patch. Contacts all within the
-// tolerance of one plane are taken in order round it, each plane facing the way the contacts lean as a whole, as
-// three contacts are taken round their cycle: the patch is the hemisphere where they go all the way round and
-// nothing where they leave more than half the circle open; contacts that are on both sides of the plane all the
-// same, and all the way round, are in no hemisphere, and are asked for first. The plane through two directions all
-// but parallel or opposite turns with the last digits of them, and is left out.
+// tolerance of one plane are taken in order round it, each plane facing the way the contacts lean as a whole (by
+// the triples of them that go all the way round, or by all of them against all the planes where none do, see
+// below), as three contacts are taken round their cycle: the patch is the hemisphere where they go all the way
+// round and a sliver where they leave more than half the circle open; contacts that are on both sides of the
+// plane all the same, and all the way round, are in no hemisphere, and are asked for first. The plane through two
+// directions all but parallel or opposite turns with the last digits of them, and is left out.
 bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, std::vector<double3>& normals,
                         std::vector<std::pair<std::size_t, std::size_t>>& pairs)
 {
@@ -554,12 +555,10 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
   }
   if (longest < pairTolerance) return false;
 
-  double lean = 0.0;
   bool coplanar = true;
   for (const double3& direction : t)
   {
     const double side = double3::dot(pole, direction);
-    lean += side;
     if (std::abs(side) > sideTolerance) coplanar = false;
   }
   // Contacts on both sides of every plane through two of them, and all the way round, lie in no hemisphere: four
@@ -598,7 +597,6 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
 
   if (coplanar)
   {
-    if (lean < 0.0) pole = -pole;
     const double3 u = t[first];
     const double3 v = double3::cross(pole, u);
     std::vector<std::size_t> order(touching);
@@ -606,6 +604,60 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
     std::vector<double> angle(touching);
     for (std::size_t i = 0; i < touching; ++i) angle[i] = std::atan2(double3::dot(t[i], v), double3::dot(t[i], u));
     std::ranges::sort(order, [&](std::size_t a, std::size_t b) { return angle[a] < angle[b]; });
+
+    // The way round. The pole was turned to the side the contacts lean to, by the sum of their heights over the
+    // plane; but that plane is the one through two of the contacts and not the one they are nearest to, so it is
+    // tilted, and the heights of contacts crowded on one side of the circle are all of the sign of the tilt. Four
+    // contacts at 0, 45, 90 and 190 degrees, 6e-8 below the plane of the first and third at 45 and 3e-8 above it at
+    // 190, are all on the upper side of a plane tilted by 1e-7, and their heights sum to less than nothing: the
+    // planes then faced the lower hemisphere, the patch was the wrong half of the probe's sphere, and with it the
+    // sign of everything the vertex carries. Three contacts in order that go all the way round (each less than
+    // half a turn from the next) have a triple product of the sign of the side they lean to whatever the tilt,
+    // since a tilt adds to the heights a combination of the two other coordinates, which a determinant does not
+    // see, so those triples decide, all of one sign where the contacts are in a hemisphere at all.
+    //
+    // Contacts that leave half the circle open have no such triple, and were still taken by the sum of the heights.
+    // They bound a sliver, the thin polygon they are the corners of, and which way round decides whether the
+    // planes face that sliver or the one opposite it on the sphere: for contacts on a circle a little off the
+    // great one (all at one small height, the plain case) the heights over the tilted plane are below it between
+    // the two contacts it goes through and above it outside them, and their sum had the wrong sign more often
+    // than not. Their planes are now turned to face the contacts as a whole: the sum over the planes of the
+    // heights of all the contacts over each, sum_i (t_i x t_i+1) . sum_k t_k, the closing plane among them. That
+    // is a sum of triple products as well, which the tilt does not enter, every one of them of the sign of the
+    // height where the contacts are the corners of their sliver in the order they are taken in.
+    {
+      double sense = 0.0;
+      bool goesRound = false;
+      for (std::size_t i = 0; i + 2 < touching; ++i)
+      {
+        for (std::size_t j = i + 1; j + 1 < touching; ++j)
+        {
+          for (std::size_t k = j + 1; k < touching; ++k)
+          {
+            const double toSecond = angle[order[j]] - angle[order[i]];
+            const double toThird = angle[order[k]] - angle[order[j]];
+            if (toSecond < std::numbers::pi && toThird < std::numbers::pi && toSecond + toThird > std::numbers::pi)
+            {
+              goesRound = true;
+              sense += double3::dot(t[order[i]], double3::cross(t[order[j]], t[order[k]]));
+            }
+          }
+        }
+      }
+      if (!goesRound)
+      {
+        double3 planes(0.0, 0.0, 0.0);
+        double3 contacts(0.0, 0.0, 0.0);
+        for (std::size_t i = 0; i < touching; ++i)
+        {
+          planes = planes + double3::cross(t[order[i]], t[order[(i + 1) % touching]]);
+          contacts = contacts + t[order[i]];
+        }
+        sense = double3::dot(planes, contacts);
+      }
+      if (sense < 0.0) std::ranges::reverse(order);
+    }
+
     for (std::size_t i = 0; i < touching; ++i)
     {
       const std::size_t a = order[i];

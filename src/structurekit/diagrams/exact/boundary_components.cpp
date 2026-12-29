@@ -220,6 +220,11 @@ std::optional<double3> firstCrossingToward(const std::vector<SphereCircle>& circ
     double a = double3::dot(direction, circle.axis);
     double b = double3::dot(tangent, circle.axis);
     double amplitude = std::hypot(a, b);
+    // The axis of this circle is the pole of the path's own great circle: the height above it is nothing all along
+    // the path, which crosses the circle nowhere, or, where the circle is a great circle too (a height of nothing),
+    // runs along it. That last case passed the test below, nothing not being less than nothing, and the quotient
+    // further down was 0/0: a root that is no number, compared with the others under a compiler told there are none.
+    if (amplitude <= 0.0) continue;
     // This sinusoid never reaches that height: from below, or, for a cap wider than a hemisphere (a negative
     // height), from above, the whole path inside the cap. Without the absolute value the second case went on, and
     // the clamp below made two roots of it half a turn from the phase. A direction that is exposed is outside

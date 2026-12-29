@@ -58,7 +58,8 @@ struct Specification
  * \param item The JSON value of the 'BlockingPockets' key.
  * \return The spheres it names and whether it also asked for the framework to be measured.
  *
- * \throws std::runtime_error If the value is neither a list of four-element arrays nor a string.
+ * \throws std::runtime_error If the value is neither a list of four-element arrays of numbers nor a string, or
+ *         if a sphere has a position that is not finite or a radius that is negative or not finite.
  */
 Specification parse(const nlohmann::basic_json<nlohmann::raspa_map> &item);
 
@@ -72,7 +73,8 @@ Specification parse(const nlohmann::basic_json<nlohmann::raspa_map> &item);
  *        in the working directory and then in RASPA_DIR.
  * \return The spheres as (s_x, s_y, s_z, radius).
  *
- * \throws std::runtime_error If the file is not found, or holds fewer spheres than it says it does.
+ * \throws std::runtime_error If the file is not found, holds fewer spheres than it says it does, or holds a
+ *         sphere with a position that is not finite or a radius that is negative or not finite.
  */
 std::vector<double4> readBlockingPocketFile(const std::string &fileName);
 

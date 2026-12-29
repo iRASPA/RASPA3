@@ -199,7 +199,8 @@ BruteForceDiameters BruteForceDiameters::compute(const BruteForceStructure &stru
   // The width of a hop between face neighbours is the room at its narrower end. The room along the hop can be
   // less than that, but by no more than half its length, the clearance changing by no more than the distance
   // moved; so the same pass run with that subtracted gives a width every sphere is shown to manage, and the two
-  // together bracket the answer.
+  // together bracket the answer. (That holds of a hop with room all along it; one whose ends do not show as much
+  // is measured first, as a diagonal is: see where the hops are made.)
   //
   // A diagonal hop passes between voxels it does not visit, and those can be in the wall. Two voxels of one piece
   // are not joined by just any line between them: across the corner of a wall, or from a shut cage to its own image,
@@ -213,6 +214,12 @@ BruteForceDiameters BruteForceDiameters::compute(const BruteForceStructure &stru
                                      int3(1, -1, 0),  int3(1, 0, 1),   int3(1, 0, -1), int3(0, 1, 1),
                                      int3(0, 1, -1),  int3(1, 1, 1),   int3(1, 1, -1), int3(1, -1, 1),
                                      int3(1, -1, -1)};
+
+    // (the length of a hop between face neighbours along each of the three axes)
+    const std::array<double, 3> faceHopLength{
+        (structure.unitCell.cell * double3(1.0 / static_cast<double>(voxels.counts.x), 0.0, 0.0)).length(),
+        (structure.unitCell.cell * double3(0.0, 1.0 / static_cast<double>(voxels.counts.y), 0.0)).length(),
+        (structure.unitCell.cell * double3(0.0, 0.0, 1.0 / static_cast<double>(voxels.counts.z))).length()};
 
     for (std::int32_t k = 0; k < voxels.counts.z; ++k)
     {
@@ -256,11 +263,24 @@ BruteForceDiameters BruteForceDiameters::compute(const BruteForceStructure &stru
             // at its ends; the pieces are found with a limited number of lines to a pair, so that a free diagonal
             // between two of them was no hop here either.
 
+
+            // A hop between face neighbours is taken by the room at its ends where that shows there is room all
+            // along it: the room changes by no more than the distance moved, so along a hop of length L it is
+            // nowhere less than half of (the room at one end + the room at the other - L). Every such hop was
+            // taken so, and a wall thinner than the step stands between two voxels with room at their centres: a
+            // shut cage then ran through the crystal by the hops through its own wall, with a free sphere of the
+            // room next to the wall. Where the ends do not show it, the hop is measured as a diagonal is.
+            const bool faceNeighbours = std::abs(step.x) + std::abs(step.y) + std::abs(step.z) == 1;
+            const bool roomAllAlong =
+                faceNeighbours &&
+                static_cast<double>(voxels.clearance[here]) + static_cast<double>(voxels.clearance[there]) >=
+                    faceHopLength[step.x != 0 ? 0uz : (step.y != 0 ? 1uz : 2uz)] + 1.0e-5;
+
             hops.push_back(Hop{.from = here,
                                .to = there,
                                .crossing = crossing,
                                .width = std::min(voxels.clearance[here], voxels.clearance[there]),
-                               .measured = std::abs(step.x) + std::abs(step.y) + std::abs(step.z) == 1});
+                               .measured = roomAllAlong});
           }
         }
       }

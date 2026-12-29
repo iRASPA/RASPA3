@@ -11,6 +11,8 @@ import component;
 import molecule_property_settings;
 import mc_moves_probabilities;
 import property_molecule_backbone;
+import property_molecule_properties;
+import bond_potential;
 
 // Tests for the backbone chain statistics: internal distances, bond-vector correlation, form
 // factor and the derived chain descriptors on analytic conformations, plus the sampling and
@@ -283,8 +285,8 @@ TEST(MOLECULE_BACKBONE, sampling_through_component)
   EXPECT_EQ(property.numberOfBackboneBeads(0), 6);
   EXPECT_EQ(property.backbonePerComponent[0].front(), 0);
   EXPECT_EQ(property.backbonePerComponent[0].back(), 5);
-  // Contour length: five harmonic bonds located on the 5 Angstrom / 1024-point grid.
-  EXPECT_NEAR(property.contourLengthPerComponent[0], 5.0 * 1.54, 5.0 * 0.005);
+  // Contour length: five harmonic bonds at their reference distance.
+  EXPECT_NEAR(property.contourLengthPerComponent[0], 5.0 * 1.54, 1.0e-9);
 
   // Log-spaced wave vectors from 0.1 to 10 in five points: 0.1, 0.316, 1, 3.16, 10.
   ASSERT_EQ(waveVectors.size(), 5);
@@ -382,4 +384,48 @@ TEST(MOLECULE_BACKBONE, a_chain_stretched_beyond_the_initial_range_grows_the_sto
   EXPECT_DOUBLE_EQ(histogram[lastBin], 1.0);
   // all fifteen pairs are in it
   EXPECT_DOUBLE_EQ(std::accumulate(histogram.begin(), histogram.end(), 0.0), 15.0);
+}
+
+// The equilibrium length of a bond was the lowest point of its energy on a grid from 0.005 to 5 Angstrom: the
+// first point of that grid for a bond without a potential (zero everywhere) and for a Buckingham bond (which falls
+// without bound towards zero, below its well), and the last for a bond longer than 5 Angstrom. The contour length,
+// which the Kuhn length and the default histogram ranges are built from, was then short by all of those bonds.
+TEST(MOLECULE_BACKBONE, the_contour_length_takes_the_equilibrium_length_of_every_bond_type)
+{
+  ForceField forceField = makeZeroForceField();
+  Component component = makeComponent(forceField, "linear-contour", kLinearChainJson);
+  std::vector<BondPotential> &bonds = component.intraMolecularPotentials.bonds;
+  ASSERT_EQ(bonds.size(), 5uz);
+
+  const auto set = [&](std::size_t index, BondType type, std::initializer_list<double> values)
+  {
+    bonds[index].type = type;
+    bonds[index].parameters = {};
+    std::copy(values.begin(), values.end(), bonds[index].parameters.begin());
+  };
+  // no potential: the length of the reference geometry
+  set(0, BondType::None, {});
+  const double referenceLength = (component.atoms[bonds[0].identifiers[0]].position -
+                                  component.atoms[bonds[0].identifiers[1]].position)
+                                     .length();
+  EXPECT_NEAR(referenceLength, 1.54, 0.01);
+  // A exp(-B r) - C / r^6 with its well at 3 Angstrom: C = A B exp(-3 B) 3^7 / 6
+  const double A = 1.0e5;
+  const double B = 3.6;
+  const double C = A * B * std::exp(-3.0 * B) * std::pow(3.0, 7) / 6.0;
+  set(1, BondType::Buckingham, {A, B, C});
+  // a coarse-grained bond beyond the 5 Angstrom the grid ended at
+  set(2, BondType::Harmonic, {1000.0, 7.5});
+  set(3, BondType::Morse, {1000.0, 2.0, 1.3});
+  set(4, BondType::LennardJones, {100.0, 3.0});
+
+  const double expected = referenceLength + 3.0 + 7.5 + 1.3 + std::pow(2.0, 1.0 / 6.0) * 3.0;
+  EXPECT_NEAR(contourLength(component, {0uz, 5uz}), expected, 1.0e-3);
+
+  // a Buckingham bond without a well (no attraction) has no equilibrium length: the reference geometry again
+  set(1, BondType::Buckingham, {A, B, 0.0});
+  const double referenceLengthOfSecond = (component.atoms[bonds[1].identifiers[0]].position -
+                                          component.atoms[bonds[1].identifiers[1]].position)
+                                             .length();
+  EXPECT_NEAR(contourLength(component, {0uz, 5uz}), expected - 3.0 + referenceLengthOfSecond, 1.0e-3);
 }

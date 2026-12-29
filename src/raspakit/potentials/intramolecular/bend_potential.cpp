@@ -446,6 +446,9 @@ double BendPotential::calculateEnergy(const double3 &posA, const double3 &posB, 
 
     double3 t = double3::cross(dr_ad, dr_cd);
     double rt2 = double3::dot(t, t);
+    // A, C and D on one line span no plane to project B onto, and an arm of no length has no angle (below): the
+    // quotients were 0 / 0, a NaN for the energy. No angle, no energy, as the device kernel takes it ('bendTerm').
+    if (!(rt2 > 0.0)) return 0.0;
     double delta = -double3::dot(t, dr_bd) / rt2;
 
     double3 ip = posB + delta * t;
@@ -455,6 +458,7 @@ double BendPotential::calculateEnergy(const double3 &posA, const double3 &posB, 
 
     double3 cp = posC - ip;
     double rcp2 = double3::dot(cp, cp);
+    if (!(rap2 > 0.0) || !(rcp2 > 0.0)) return 0.0;
 
     cos_theta = double3::dot(ap, cp) / std::sqrt(rap2 * rcp2);
     cos_theta = std::clamp(cos_theta, -1.0, 1.0);
@@ -463,10 +467,14 @@ double BendPotential::calculateEnergy(const double3 &posA, const double3 &posB, 
   {
     double3 dr_ab = posA - posB;
     double r_ab = std::sqrt(double3::dot(dr_ab, dr_ab));
-    dr_ab /= r_ab;
 
     double3 dr_cb = posC - posB;
     double r_cb = std::sqrt(double3::dot(dr_cb, dr_cb));
+    // An arm of no length (two of the three atoms on one point) has no direction, and the bend no angle: the unit
+    // vectors were 0 / 0 and the energy a NaN. No angle, no energy, as the device kernel takes it ('bendTerm') and
+    // as the gradient does ('bendPotentialEnergyGradientHessianStrain').
+    if (!(r_ab > 0.0) || !(r_cb > 0.0)) return 0.0;
+    dr_ab /= r_ab;
     dr_cb /= r_cb;
 
     cos_theta = double3::dot(dr_ab, dr_cb);

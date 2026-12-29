@@ -148,6 +148,12 @@ struct Sampler
   // that is. It is what the curve's largest pore is reported as when the range ends before it.
   double largestReachableDiameter{0.0};
 
+  // The largest sphere of the open network, where that is the void: among the pores that run away through the
+  // crystal at a vanishing probe. It is what the largest pore of the whole curve is reported as when the range
+  // ends before it; the reachable one above is of the probe's network, which is the primary curve's and leaves
+  // out the rooms a point gets into and the probe does not.
+  double largestOpenDiameter{0.0};
+
   // Distinct maximal-sphere diameters from that same vanishing-probe network (peaks-only route).
   std::vector<double> candidateDiameters;
   // The smallest diameter merged into each candidate, which is the largest of its family.
@@ -345,6 +351,17 @@ double Sampler::measureVoidVolume(double cellVolume)
   // found by the first zero of the sweep: that zero is the same number to a bin width, and costs a hundred
   // analyses to reach.
   largestIncludedDiameter = bare.network.largestIncludedSphereDiameter();
+
+  largestOpenDiameter = 0.0;
+  if (openNetwork)
+  {
+    for (std::size_t node = 0; node < bare.network.nodes.size(); ++node)
+    {
+      if (bare.nodeAccessible[node] == 0) continue;
+      largestOpenDiameter =
+          std::max(largestOpenDiameter, 2.0 * (bare.network.nodes[node].maximalRadius + bare.probeRadius));
+    }
+  }
 
   candidateDiameters.clear();
   candidateDiameters.reserve(bare.network.nodes.size());
@@ -823,7 +840,11 @@ PoreSizeDistributionCurve exactPoreSizeDistribution(const std::function<PoreAcce
   curve.largestDiameter = curve.spikes.empty() ? 0.0 : curve.spikes.back().diameter;
   if (curve.truncatedWeight > spikeFloor)
   {
-    curve.largestDiameter = openNetwork ? sampler.largestReachableDiameter : sampler.largestIncludedDiameter;
+    // (of the open network where that is the void, and by the bare network: this was the largest sphere the
+    // blocking probe's network reaches, which is the primary curve's below, and with a probe above nothing it
+    // left out the rooms of the open network that the probe does not get into, or was nothing at all where the
+    // probe runs nowhere)
+    curve.largestDiameter = openNetwork ? sampler.largestOpenDiameter : sampler.largestIncludedDiameter;
   }
   curve.probeAccessibleTruncatedWeight = std::max(0.0, grid.back().reachable.cumulative);
   curve.probeAccessibleLargestDiameter =

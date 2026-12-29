@@ -103,7 +103,13 @@ NormalModesResult computeNormalModes(const System& system, double relativeZeroTo
 
   const double spectralScale = std::ranges::fold_left(result.eigenvalues, 0.0, [](double value, double eigenvalue)
                                                       { return std::max(value, std::abs(eigenvalue)); });
-  const double threshold = relativeZeroTolerance * spectralScale;
+  // A threshold relative to the largest eigenvalue alone fails where every mode is a zero mode (one atom in the
+  // cell, molecules that do not interact): the largest eigenvalue is then rounding itself, and the modes were
+  // counted as negative or as vibrations by the sign of their rounding. The floor is a squared angular frequency of
+  // 1e-9 in internal units (1.7e-4 cm^-1; in reduced units as far below a vibration), above the rounding of the
+  // Hessian sums over the mass and far below a mode of a force field.
+  constexpr double absoluteZeroTolerance = 1.0e-9;
+  const double threshold = std::max(relativeZeroTolerance * spectralScale, absoluteZeroTolerance);
   for (const double eigenvalue : result.eigenvalues)
   {
     if (eigenvalue < -threshold)

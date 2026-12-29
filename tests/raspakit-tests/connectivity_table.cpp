@@ -69,3 +69,52 @@ TEST(bend_potential, print_reports_the_equilibrium_angle_in_degrees)
     EXPECT_NE(text.find("p_1=112 [degrees]"), std::string::npos) << text;
   }
 }
+
+// Whether a set of beads hangs together is found by walking the bonds. It was read from the second-smallest
+// eigenvalue of the Laplacian of the set against 1e-8: for a chain that eigenvalue is about (pi / N)^2, so that a
+// chain of 31416 beads or more was called disconnected (and the dense eigenvalue problem was cubic in N).
+TEST(connectivity_table, a_long_chain_is_a_connected_set)
+{
+  const std::size_t n = 40000;
+  ConnectivityTable chain;
+  chain.numberOfBeads = n;
+  chain.adjacency.resize(n);
+  for (std::size_t i = 0; i + 1 < n; ++i)
+  {
+    chain.adjacency[i].push_back(i + 1);
+    chain.adjacency[i + 1].push_back(i);
+  }
+  for (std::vector<std::size_t>& row : chain.adjacency) std::ranges::sort(row);
+
+  std::vector<std::size_t> all(n);
+  std::iota(all.begin(), all.end(), 0uz);
+  EXPECT_TRUE(chain.checkIsConnectedSubgraph(all));
+
+  // without one bead in the middle the set is two pieces
+  std::vector<std::size_t> broken = all;
+  broken.erase(broken.begin() + static_cast<std::ptrdiff_t>(n / 2));
+  EXPECT_FALSE(chain.checkIsConnectedSubgraph(broken));
+}
+
+TEST(connectivity_table, connected_sets_of_a_small_molecule)
+{
+  // 0 - 1 - 2 - 3 and a separate 4 - 5
+  ConnectivityTable table(6);
+  for (const auto& [a, b] : {std::pair{0uz, 1uz}, std::pair{1uz, 2uz}, std::pair{2uz, 3uz}, std::pair{4uz, 5uz}})
+  {
+    table[a, b] = true;
+    table[b, a] = true;
+  }
+  EXPECT_TRUE(table.checkIsConnectedSubgraph({}));
+  EXPECT_TRUE(table.checkIsConnectedSubgraph({3}));
+  EXPECT_TRUE(table.checkIsConnectedSubgraph({2, 0, 1}));
+  EXPECT_TRUE(table.checkIsConnectedSubgraph({4, 5}));
+  // joined only through a bead that is not in the set
+  EXPECT_FALSE(table.checkIsConnectedSubgraph({0, 2}));
+  EXPECT_FALSE(table.checkIsConnectedSubgraph({0, 1, 2, 3, 4, 5}));
+  // a bead listed twice hangs together through its neighbour, and not by itself
+  EXPECT_TRUE(table.checkIsConnectedSubgraph({0, 0, 1}));
+  EXPECT_FALSE(table.checkIsConnectedSubgraph({0, 0}));
+  // a bead the molecule does not have is bonded to nothing
+  EXPECT_FALSE(table.checkIsConnectedSubgraph({0, 1, 7}));
+}

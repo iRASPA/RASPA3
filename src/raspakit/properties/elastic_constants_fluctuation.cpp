@@ -7,6 +7,7 @@ import archive;
 import units;
 import averages;
 import elastic_tensor;
+import finite_value;
 
 namespace
 {
@@ -234,13 +235,27 @@ PropertyElasticConstantsFluctuation::jackknifeEstimates() const
   return {mean, std::move(omitted)};
 }
 
+// The size of the terms the tangent stiffness is the sum of. The stiffness of a fluid, or of molecules that do not
+// interact, is a difference of terms that cancel: its eigenvalues are rounding of these, and are judged against
+// them ('deriveElasticProperties'), not against the largest of themselves.
+static double elasticReferenceScale(const ElasticFluctuationData& mean)
+{
+  double scale = 0.0;
+  for (const std::array<double, 36>* term : {&mean.born, &mean.kinetic, &mean.fluctuation, &mean.pressureCorrection})
+  {
+    for (const double value : *term) scale = std::max(scale, std::abs(value));
+  }
+  return isFiniteValue(scale) ? scale : 0.0;
+}
+
 std::string PropertyElasticConstantsFluctuation::writeAveragesStatistics(double eigenvalueTolerance) const
 {
   const auto [mean, confidence] = average();
   const bool reduced = Units::unitSystem == Units::System::ReducedUnits;
   const double conversion = reduced ? 1.0 : 1.0e-9 * Units::PressureConversionFactor;
   const std::string_view unit = reduced ? "reduced pressure" : "GPa";
-  const ElasticDerivedProperties derived = deriveElasticProperties(mean.tangentStiffness, eigenvalueTolerance);
+  const ElasticDerivedProperties derived =
+      deriveElasticProperties(mean.tangentStiffness, eigenvalueTolerance, elasticReferenceScale(mean));
   double sampleCount = 0.0;
   std::size_t filledBlocks = 0;
   for (std::size_t block = 0; block < bookKeeping.size(); ++block)
@@ -300,7 +315,8 @@ nlohmann::json PropertyElasticConstantsFluctuation::jsonAveragesStatistics(doubl
   const auto [mean, confidence] = average();
   const double conversion =
       Units::unitSystem == Units::System::ReducedUnits ? 1.0 : 1.0e-9 * Units::PressureConversionFactor;
-  const ElasticDerivedProperties derived = deriveElasticProperties(mean.tangentStiffness, eigenvalueTolerance);
+  const ElasticDerivedProperties derived =
+      deriveElasticProperties(mean.tangentStiffness, eigenvalueTolerance, elasticReferenceScale(mean));
   nlohmann::json status;
   status["voigtOrder"] = {"xx", "yy", "zz", "yz", "xz", "xy"};
   status["configurationalStress"] = convertedArray(mean.configurationalStress, conversion);

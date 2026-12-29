@@ -1074,7 +1074,11 @@ void setReactions(System& system, std::vector<Reaction> reactions)
     }
   }
 
-  // a lambda coordinate that is followed takes a dU/dlambda group: those of the components and those of the reactions
+  // A lambda coordinate that is followed takes a dU/dlambda group: those of the components and those of the reactions.
+  // Of the components only the histograms that drive a fractional molecule take one, the ones the system gave a
+  // group to ('System::assignDUdlambdaGroups'). Every histogram that asks for dU/dlambda used to be counted: a
+  // component with 'thermodynamic_integration' but without a fractional-molecule move took a group here that the
+  // system never hands out, and a set of reactions that fits was refused.
   std::size_t numberOfDUDlambda{0};
   for (const Component& component : system.components)
   {
@@ -1082,7 +1086,7 @@ void setReactions(System& system, std::vector<Reaction> reactions)
          {&component.lambdaGC, &component.lambdaGibbs, &component.lambdaPairSwap, &component.lambdaPairSwapCB,
           &component.lambdaGroupSwap, &component.lambdaGroupSwapCB})
     {
-      if (histogram->computeDUdlambda) ++numberOfDUDlambda;
+      if (histogram->computeDUdlambda && histogram->dUdlambdaGroupId != 0) ++numberOfDUDlambda;
     }
   }
   for (const Reaction& reaction : reactions)
@@ -2872,6 +2876,14 @@ EXPAND_MODULE(MODULE_NAME)
               // (a lambda grid of no points has no first bin, and one of a single point no spacing)
               if (number_of_lambda_bins < 2)
                 throw std::invalid_argument("Component: number_of_lambda_bins must be at least 2");
+              // The coefficient was checked where a component is built from its atoms, but not here: a negative
+              // one, zero or a value that is not finite went into the fugacity of the reservoir as it was.
+              if (fugacity_coefficient.has_value() &&
+                  (!isFiniteValue(*fugacity_coefficient) || !(*fugacity_coefficient > 0.0)))
+              {
+                throw std::invalid_argument(
+                    "Component: fugacity_coefficient must be positive (None for the equation of state)");
+              }
               const std::string name = component_name.value_or(std::filesystem::path(file_name).stem().string());
               try
               {
@@ -3050,7 +3062,9 @@ EXPAND_MODULE(MODULE_NAME)
             "fugacity_coefficient", [](const Component& c) { return c.fugacityCoefficient; },
             [](Component& c, std::optional<double> coefficient)
             {
-              if (coefficient.has_value() && !(*coefficient > 0.0))
+              // (not finite is refused as well: infinity is positive, and a comparison with a value that is
+              // no number is not to be relied on in a build with fast floating-point arithmetic)
+              if (coefficient.has_value() && (!isFiniteValue(*coefficient) || !(*coefficient > 0.0)))
               {
                 throw std::invalid_argument("fugacity_coefficient must be positive (None for the equation of state)");
               }
@@ -4277,6 +4291,16 @@ EXPAND_MODULE(MODULE_NAME)
             if (!isFiniteValue(pressure.x) || !isFiniteValue(pressure.y) || !isFiniteValue(pressure.z))
             {
               throw std::invalid_argument("System.external_pressure_diagonal: the pressures must be finite");
+            }
+            // A negative hydrostatic pressure has no reservoir: the fugacities of the components that are
+            // exchanged with one would be negative. The input reader refuses it; here it went through, and the
+            // coefficients of the old pressure stayed with it.
+            if (pressure.x == pressure.y && pressure.y == pressure.z && pressure.x < 0.0 &&
+                std::ranges::any_of(s.components, [](const Component& component) { return component.swappable; }))
+            {
+              throw std::invalid_argument(
+                  "System.external_pressure_diagonal: the hydrostatic pressure must not be negative with "
+                  "components that are exchanged with a reservoir");
             }
             s.input_pressureTensorDiagonal = pressure;
             s.pressureTensorDiagonal = pressure / Units::PressureConversionFactor;

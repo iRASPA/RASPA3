@@ -202,10 +202,13 @@ double BondBendPotential::calculateEnergy(const double3& posA, const double3& po
 
   double3 dr_ab = posA - posB;
   double r_ab = std::sqrt(double3::dot(dr_ab, dr_ab));
-  dr_ab /= r_ab;
 
   double3 dr_cb = posC - posB;
   double r_cb = std::sqrt(double3::dot(dr_cb, dr_cb));
+  // An arm of no length has no direction and the term no angle: the unit vectors were 0 / 0 and the energy a NaN.
+  // No angle, no energy, as for the bend ('BendPotential::calculateEnergy').
+  if (!(r_ab > 0.0) || !(r_cb > 0.0)) return 0.0;
+  dr_ab /= r_ab;
   dr_cb /= r_cb;
 
   double cos_theta = std::clamp(double3::dot(dr_ab, dr_cb), -1.0, 1.0);
@@ -307,10 +310,12 @@ std::tuple<double, std::array<double3, 3>, double3x3> BondBendPotential::potenti
 
   double3 Rab_vec = posA - posB;
   double rab = std::sqrt(double3::dot(Rab_vec, Rab_vec));
-  double3 Rab = Rab_vec / rab;
 
   double3 Rbc_vec = posC - posB;
   double rbc = std::sqrt(double3::dot(Rbc_vec, Rbc_vec));
+  // an arm of no length: no angle, no energy and no gradient (it was a NaN in each), as 'calculateEnergy' takes it
+  if (!(rab > 0.0) || !(rbc > 0.0)) return {0.0, std::array<double3, 3>{}, double3x3{}};
+  double3 Rab = Rab_vec / rab;
   double3 Rbc = Rbc_vec / rbc;
 
   double cos_theta = std::clamp(double3::dot(Rab, Rbc), -1.0, 1.0);

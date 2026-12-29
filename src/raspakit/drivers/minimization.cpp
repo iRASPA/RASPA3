@@ -15,6 +15,7 @@ import system;
 import randomnumbers;
 import mc_moves;
 import property_lambda_probability_histogram;
+import property_loading;
 import component;
 import intra_molecular_potentials;
 import bond_potential;
@@ -611,13 +612,20 @@ void Minimization::preInitialize()
       system.samplePropertiesEvolution(absoluteCurrentCycle);
     }
 
-    if (currentCycle % printEvery == 0uz && outputToFiles)
+    if (currentCycle % printEvery == 0uz)
     {
       for (std::size_t system_id{0}; System& system : systems)
       {
-        std::print(streams[system_id], "{}",
-                   system.writePreInitializationStatusReport(currentCycle, numberOfPreInitializationCycles));
-        std::flush(streams[system_id]);
+        // (the loadings the report prints, as MonteCarlo sets them: they were never set in these stages, and
+        // every report showed those the system was made with)
+        system.loadings =
+            LoadingData(system.components.size(), system.numberOfIntegerMoleculesPerComponent, system.simulationBox);
+        if (outputToFiles)
+        {
+          std::print(streams[system_id], "{}",
+                     system.writePreInitializationStatusReport(currentCycle, numberOfPreInitializationCycles));
+          std::flush(streams[system_id]);
+        }
         ++system_id;
       }
     }
@@ -631,6 +639,17 @@ void Minimization::preInitialize()
     }
 
     checkpointIfDue(currentCycle);
+
+    // (the evolution of the number of molecules, the volume and the conserved energy was sampled every cycle of
+    // these stages and written nowhere)
+    if (outputToFiles)
+    {
+      for (std::size_t system_id{0}; System& system : systems)
+      {
+        system.writePropertiesEvolution(system_id, absoluteCurrentCycle);
+        ++system_id;
+      }
+    }
 
   continuePreInitializationStage:;
   }
@@ -650,13 +669,20 @@ void Minimization::initialize()
       system.samplePropertiesEvolution(absoluteCurrentCycle);
     }
 
-    if (currentCycle % printEvery == 0uz && outputToFiles)
+    if (currentCycle % printEvery == 0uz)
     {
       for (std::size_t system_id{0}; System& system : systems)
       {
-        std::print(streams[system_id], "{}",
-                   system.writeInitializationStatusReport(currentCycle, numberOfInitializationCycles));
-        std::flush(streams[system_id]);
+        // (the loadings the report prints, as MonteCarlo sets them: they were never set in these stages, and
+        // every report showed those the system was made with)
+        system.loadings =
+            LoadingData(system.components.size(), system.numberOfIntegerMoleculesPerComponent, system.simulationBox);
+        if (outputToFiles)
+        {
+          std::print(streams[system_id], "{}",
+                     system.writeInitializationStatusReport(currentCycle, numberOfInitializationCycles));
+          std::flush(streams[system_id]);
+        }
         ++system_id;
       }
     }
@@ -670,6 +696,17 @@ void Minimization::initialize()
     }
 
     checkpointIfDue(currentCycle);
+
+    // (the evolution of the number of molecules, the volume and the conserved energy was sampled every cycle of
+    // these stages and written nowhere)
+    if (outputToFiles)
+    {
+      for (std::size_t system_id{0}; System& system : systems)
+      {
+        system.writePropertiesEvolution(system_id, absoluteCurrentCycle);
+        ++system_id;
+      }
+    }
 
   continueInitializationStage:;
   }
@@ -710,13 +747,20 @@ void Minimization::equilibrate()
       system.samplePropertiesEvolution(absoluteCurrentCycle);
     }
 
-    if (currentCycle % printEvery == 0uz && outputToFiles)
+    if (currentCycle % printEvery == 0uz)
     {
       for (std::size_t system_id{0}; System& system : systems)
       {
-        std::print(streams[system_id], "{}",
-                   system.writeEquilibrationStatusReportMC(currentCycle, numberOfEquilibrationCycles));
-        std::flush(streams[system_id]);
+        // (the loadings the report prints, as MonteCarlo sets them: they were never set in these stages, and
+        // every report showed those the system was made with)
+        system.loadings =
+            LoadingData(system.components.size(), system.numberOfIntegerMoleculesPerComponent, system.simulationBox);
+        if (outputToFiles)
+        {
+          std::print(streams[system_id], "{}",
+                     system.writeEquilibrationStatusReportMC(currentCycle, numberOfEquilibrationCycles));
+          std::flush(streams[system_id]);
+        }
         ++system_id;
       }
     }
@@ -752,7 +796,28 @@ void Minimization::equilibrate()
 
     checkpointIfDue(currentCycle);
 
+    // (the evolution of the number of molecules, the volume and the conserved energy was sampled every cycle of
+    // these stages and written nowhere)
+    if (outputToFiles)
+    {
+      for (std::size_t system_id{0}; System& system : systems)
+      {
+        system.writePropertiesEvolution(system_id, absoluteCurrentCycle);
+        ++system_id;
+      }
+    }
+
   continueEquilibrationStage:;
+  }
+
+  // the Monte Carlo stages end here: what was sampled since the last write
+  if (outputToFiles && absoluteCurrentCycle > 0uz)
+  {
+    for (std::size_t system_id{0}; System& system : systems)
+    {
+      system.writePropertiesEvolution(system_id, absoluteCurrentCycle, true);
+      ++system_id;
+    }
   }
 }
 

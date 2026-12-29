@@ -219,6 +219,9 @@ std::string System::writeInitializationStatusReport(std::size_t currentCycle, st
   {
     for (const Reaction& reaction : reactions.list)
     {
+      // (a reaction of the ReactionCBMC move among them has no fractional molecules and no lambda: it was
+      // listed with the lambda statistics of a path that it does not have)
+      if (!reaction.isSerialRxCFC() && !reaction.isParallelRxCFC()) continue;
       const double lambda = reaction.currentLambda;
       if (reaction.isSerialRxCFC())
       {
@@ -306,6 +309,8 @@ std::string System::writeEquilibrationStatusReportMC(std::size_t currentCycle,
   {
     for (const Reaction& reaction : reactions.list)
     {
+      // (a reaction of the ReactionCBMC move has no lambda)
+      if (!reaction.isSerialRxCFC() && !reaction.isParallelRxCFC()) continue;
       const double lambda = reaction.currentLambda;
       if (reaction.isSerialRxCFC())
       {
@@ -497,6 +502,8 @@ std::string System::writeEquilibrationStatusReportMD(std::size_t currentCycle, s
   {
     for (const Reaction& reaction : reactions.list)
     {
+      // (a reaction of the ReactionCBMC move has no lambda)
+      if (!reaction.isSerialRxCFC() && !reaction.isParallelRxCFC()) continue;
       const double lambda = reaction.currentLambda;
       if (reaction.isSerialRxCFC())
       {
@@ -845,6 +852,8 @@ std::string System::writeProductionStatusReportMC(const std::string& statusLine,
   {
     for (const Reaction& reaction : reactions.list)
     {
+      // (a reaction of the ReactionCBMC move has no lambda)
+      if (!reaction.isSerialRxCFC() && !reaction.isParallelRxCFC()) continue;
       const double lambda = reaction.currentLambda;
       if (reaction.isSerialRxCFC())
       {
@@ -1550,6 +1559,8 @@ std::string System::writeMCMoveStatistics() const
   {
     for (const Reaction& reaction : reactions.list)
     {
+      // (a reaction of the ReactionCBMC move has no lambda)
+      if (!reaction.isSerialRxCFC() && !reaction.isParallelRxCFC()) continue;
       if (reaction.isSerialRxCFC())
       {
         std::print(stream, "reaction {} lambda statistics (reactant side, occupancy {:.6f}):\n", reaction.id,
@@ -1651,6 +1662,8 @@ nlohmann::json System::jsonMCMoveStatistics() const
   {
     for (const Reaction& reaction : reactions.list)
     {
+      // (a reaction of the ReactionCBMC move has no lambda)
+      if (!reaction.isSerialRxCFC() && !reaction.isParallelRxCFC()) continue;
       nlohmann::json reactionStatus;
       if (reaction.isSerialRxCFC())
       {

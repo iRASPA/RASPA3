@@ -4201,3 +4201,93 @@ TEST(INPUT_READER, a_binary_interaction_is_the_one_four_pair_where_the_mixing_ga
     EXPECT_NEAR(ff.pair14(0, 1).parameters.y, 0.5 * (3.72 + 3.0), 1.0e-12);
   }
 }
+
+// With 'ComputeBET' the ceiling of the range may be "auto", on the system or on the adsorbate that is counted. The
+// key of the system was skipped for the automatic maximum, the one of the adsorbate was still read as a number:
+// '"MaxMacrostate" : "auto"' on the component, which is what asks for the automatic maximum, was refused.
+TEST(INPUT_READER, compute_bet_takes_an_automatic_maximum_given_on_the_adsorbate)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+
+  for (const bool onComponent : {false, true})
+  {
+    nlohmann::json input = readParallelTMMCExample();
+    input["ComputeBET"] = true;
+    setBETProbeProperties(input["Components"][0]);
+    input["Systems"][0].erase("MacroStateMaximumNumberOfMolecules");
+    (onComponent ? input["Components"][0] : input["Systems"][0])["MaxMacrostate"] = "auto";
+    TemporaryInput temporary(std::move(input), "bet_automatic_ceiling", workspace.path());
+
+    InputReader reader(temporary.path().filename().string());
+    EXPECT_TRUE(reader.autoMacroStateMaximum) << onComponent;
+  }
+
+  // without 'ComputeBET' there is no automatic maximum, and "auto" is no number
+  nlohmann::json input = readParallelTMMCExample();
+  input["Systems"][0].erase("MacroStateMaximumNumberOfMolecules");
+  input["Components"][0]["MaxMacrostate"] = "auto";
+  EXPECT_FALSE(refusalOf(std::move(input), "automatic_ceiling_without_bet", workspace.path()).empty());
+}
+
+// A fugacity coefficient is positive (0 or left out for the equation of state) and an ideal-gas Rosenbluth weight
+// is positive: a negative value or one that is no number went into the acceptance rules as it was.
+TEST(INPUT_READER, fugacity_coefficients_and_rosenbluth_weights_have_to_be_positive)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+
+  const auto refusal = [&](const char* key, nlohmann::json value)
+  {
+    nlohmann::json input = readNVTExample();
+    input["Components"][0][key] = std::move(value);
+    return refusalOf(std::move(input), "positive_values", workspace.path());
+  };
+
+  EXPECT_NE(refusal("FugacityCoefficient", -1.0).find("FugacityCoefficient"), std::string::npos);
+  EXPECT_NE(refusal("FugacityCoefficient", nlohmann::json::array({-0.5})).find("FugacityCoefficient"),
+            std::string::npos);
+  EXPECT_NE(refusal("IdealGasRosenbluthWeight", 0.0).find("IdealGasRosenbluthWeight"), std::string::npos);
+  EXPECT_NE(refusal("IdealGasRosenbluthWeight", -2.0).find("IdealGasRosenbluthWeight"), std::string::npos);
+  EXPECT_NE(refusal("IdealGasRosenbluthWeight", nlohmann::json::array({0.0})).find("IdealGasRosenbluthWeight"),
+            std::string::npos);
+
+  // what is right is still read
+  EXPECT_TRUE(refusal("FugacityCoefficient", 0.9).empty());
+  EXPECT_TRUE(refusal("FugacityCoefficient", nlohmann::json::array({0.0})).empty());
+  EXPECT_TRUE(refusal("IdealGasRosenbluthWeight", 1.0).empty());
+  EXPECT_TRUE(refusal("IdealGasRosenbluthWeight", nlohmann::json::array({0.5})).empty());
+}
+
+// Only a lambda histogram that drives a fractional molecule takes a dU/dlambda group. The count that guards the
+// number of groups took every component with 'ThermodynamicIntegration': five of them without a
+// fractional-molecule move were refused as too many, although none of them takes a group.
+TEST(INPUT_READER, thermodynamic_integration_without_a_fractional_molecule_takes_no_group)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+
+  nlohmann::json input = readNVTExample();
+  input["SimulationType"] = "MonteCarlo";
+  input["Systems"][0].erase("Ensemble");
+  input["Systems"][0].erase("ComputeMSD");
+  nlohmann::json component = input["Components"][0];
+  component["FileName"] = "methane.json";
+  component["CreateNumberOfMolecules"] = 1;
+  component["ThermodynamicIntegration"] = true;
+  input["Components"] = nlohmann::json::array();
+  for (std::size_t i = 0; i < 5; ++i)
+  {
+    component["Name"] = std::format("methane-{}", i);
+    input["Components"].push_back(component);
+  }
+  TemporaryInput temporary(std::move(input), "integration_without_groups", workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  ASSERT_EQ(reader.systems.size(), 1uz);
+  ASSERT_EQ(reader.systems[0].components.size(), 5uz);
+  for (const Component& methane : reader.systems[0].components)
+  {
+    EXPECT_EQ(methane.lambdaGC.dUdlambdaGroupId, 0);
+  }
+}

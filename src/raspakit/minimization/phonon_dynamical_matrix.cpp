@@ -991,6 +991,13 @@ std::string writePhononDispersion(const PhononDispersionResult& result)
 PhononDensityOfStates computePhononDensityOfStates(const System& system, int3 mesh, std::size_t numberOfBins,
                                                    double broadening)
 {
+  // (a broadening that is not a number or infinite gave a frequency axis of NaN without a word; nought or a negative
+  // one stands for the width of a bin, as before)
+  if (!isFiniteValue(broadening))
+  {
+    throw std::invalid_argument("computePhononDensityOfStates: the broadening must be finite");
+  }
+
   PhononDensityOfStates result;
   const int n1 = std::max(1, mesh.x);
   const int n2 = std::max(1, mesh.y);
@@ -1026,6 +1033,11 @@ PhononDensityOfStates computePhononDensityOfStates(const System& system, int3 me
     frequencies.insert(frequencies.end(), wavenumbers.begin(), wavenumbers.end());
   }
   if (frequencies.empty() || result.numberOfQPoints == 0) return result;
+  // (a frequency that is not finite, from a dynamical matrix that is not, would set the range of the histogram)
+  if (!std::ranges::all_of(frequencies, [](double frequency) { return isFiniteValue(frequency); }))
+  {
+    throw std::runtime_error("computePhononDensityOfStates: a phonon frequency is not finite");
+  }
 
   const std::size_t bins = std::max<std::size_t>(1, numberOfBins);
   double minimumFrequency = *std::ranges::min_element(frequencies);
@@ -1047,7 +1059,7 @@ PhononDensityOfStates computePhononDensityOfStates(const System& system, int3 me
 
   const double binWidth = (maximumFrequency - minimumFrequency) / static_cast<double>(bins);
   const double sigma = broadening > 0.0 ? broadening : binWidth;
-  const double gaussianPrefactor = 1.0 / (sigma * std::sqrt(2.0 * std::numbers::pi));
+  const double rootTwoSigma = sigma * std::numbers::sqrt2;
   const double inverseNumberOfQPoints = 1.0 / static_cast<double>(result.numberOfQPoints);
   const double tailCutoff = 5.0 * sigma;
 
@@ -1061,6 +1073,11 @@ PhononDensityOfStates computePhononDensityOfStates(const System& system, int3 me
   // Accumulate each mode frequency as a normalized Gaussian; dividing by the number of q-points makes the
   // integral of the DOS equal to the number of branches (the degrees of freedom, less the rotations a linear
   // rigid molecule does not have).
+  // Each bin takes the mean of the Gaussian over its width, from the error function at its two edges. The value at
+  // the centre of the bin stood in for it, which is the mean only for a Gaussian much wider than a bin: with a
+  // broadening below the bin width a mode at a centre counted for more than one (1 / (sqrt(2 pi) sigma) times the
+  // width) and a mode between two centres for less, down to nothing, so that the density no longer integrated to
+  // the number of branches.
   for (const double frequency : frequencies)
   {
     const int firstBin =
@@ -1069,9 +1086,12 @@ PhononDensityOfStates computePhononDensityOfStates(const System& system, int3 me
                                       static_cast<int>(std::ceil((frequency + tailCutoff - minimumFrequency) / binWidth)));
     for (int bin = firstBin; bin <= lastBin; ++bin)
     {
-      const double delta = result.frequency[static_cast<std::size_t>(bin)] - frequency;
-      result.dos[static_cast<std::size_t>(bin)] +=
-          inverseNumberOfQPoints * gaussianPrefactor * std::exp(-0.5 * delta * delta / (sigma * sigma));
+      const double lowerEdge = minimumFrequency + static_cast<double>(bin) * binWidth;
+      const double upperEdge = lowerEdge + binWidth;
+      // (divided, not multiplied by an inverse: a mode on the edge of a bin stays at erf(0) for any broadening)
+      const double mass = 0.5 * (std::erf((upperEdge - frequency) / rootTwoSigma) -
+                                 std::erf((lowerEdge - frequency) / rootTwoSigma));
+      result.dos[static_cast<std::size_t>(bin)] += inverseNumberOfQPoints * mass / binWidth;
     }
   }
   return result;

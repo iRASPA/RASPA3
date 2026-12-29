@@ -292,3 +292,101 @@ TEST(brute_force_diameters, a_diagonal_step_does_not_cut_through_a_thin_wall)
   EXPECT_EQ(diameters.dimensionality, 0uz);
   EXPECT_EQ(diameters.freeSphereDiameter, 0.0);
 }
+
+
+// A shut cage with walls thinner than a voxel: three sheets of small atoms, each midway between two planes of voxel
+// centres, so that the voxels on either side of a sheet both have room and the step between them, a step between
+// face neighbours, goes through the sheet. Such a step was taken with nothing asked about the line between its
+// ends, by the flood of the voxels and by the widest way through alike, and the cage ran through the crystal by way
+// of its own images.
+TEST(brute_force_diameters, a_step_between_face_neighbours_does_not_cut_through_a_thin_wall)
+{
+  constexpr double side = 4.0;
+  constexpr double wall = 0.15;  // the atoms of a sheet are 0.2 apart: 0.141 from the middle of four to each
+  std::vector<double3> positions;
+  for (std::size_t a = 0; a < 20; ++a)
+  {
+    for (std::size_t b = 0; b < 20; ++b)
+    {
+      const double u = 0.2 * static_cast<double>(a);
+      const double v = 0.2 * static_cast<double>(b);
+      positions.push_back(double3(2.0, u, v));
+      positions.push_back(double3(u, 2.0, v));
+      positions.push_back(double3(u, v, 2.0));
+    }
+  }
+  const std::vector<double> radii(positions.size(), wall);
+  const BruteForceStructure structure =
+      BruteForceStructure::create("thin walls", UnitCell(side, side, side), positions, radii);
+  const BruteForceVoxels voxels = BruteForceVoxels::build(structure, 1.0);
+  ASSERT_EQ(voxels.counts.x, 4);
+
+  // the two voxels beside a sheet are void, and what lies between them is not
+  const double3 before(1.5, 0.5, 0.5), after(2.5, 0.5, 0.5);
+  ASSERT_GT(structure.clearance(before), 0.3);
+  ASSERT_GT(structure.clearance(after), 0.3);
+  ASSERT_LT(structure.segmentClearance(before, after - before), 0.0);
+
+  // one cage to the cell, every voxel of it void, and no way out of it
+  EXPECT_EQ(voxels.numberOfVoidVoxels, 64uz);
+  ASSERT_EQ(voxels.regions.size(), 1uz);
+  EXPECT_FALSE(voxels.regions.front().percolates);
+  EXPECT_EQ(voxels.numberOfChannels, 0uz);
+  EXPECT_EQ(voxels.numberOfPockets, 1uz);
+
+  const BruteForceDiameters diameters = BruteForceDiameters::compute(structure, voxels);
+  EXPECT_FALSE(diameters.percolates);
+  EXPECT_EQ(diameters.dimensionality, 0uz);
+  EXPECT_EQ(diameters.freeSphereDiameter, 0.0);
+}
+
+
+// The same shut cage with a hole in one of its sheets, half a voxel away from every line between face neighbours:
+// those lines all meet the sheet, so the flood crosses it nowhere, and the way through is along the diagonal from a
+// voxel on one side to one on the other. Lines between voxels of different pieces, or of a piece and its own image,
+// are tried from the voxels against a wall, and a voxel was against a wall where one of its six neighbours has no
+// room. Beside a sheet that stands between two planes of voxel centres every neighbour has room: no voxel was
+// against it, no line was tried, and the cage stayed shut. A step the flood did not take is a wall as well.
+TEST(brute_force_diameters, a_hole_in_a_thin_wall_between_face_neighbours_is_found_along_a_diagonal)
+{
+  constexpr double side = 4.0;
+  constexpr double wall = 0.15;
+  std::vector<double3> positions;
+  for (std::size_t a = 0; a < 20; ++a)
+  {
+    for (std::size_t b = 0; b < 20; ++b)
+    {
+      const double u = 0.2 * static_cast<double>(a);
+      const double v = 0.2 * static_cast<double>(b);
+      // (the hole: the nine atoms of the sheet across x about y = z = 1, midway between four lines of the grid)
+      if (!(a >= 4 && a <= 6 && b >= 4 && b <= 6)) positions.push_back(double3(2.0, u, v));
+      positions.push_back(double3(u, 2.0, v));
+      positions.push_back(double3(u, v, 2.0));
+    }
+  }
+  const std::vector<double> radii(positions.size(), wall);
+  const BruteForceStructure structure =
+      BruteForceStructure::create("thin walls, one hole", UnitCell(side, side, side), positions, radii);
+  const BruteForceVoxels voxels = BruteForceVoxels::build(structure, 1.0);
+  ASSERT_EQ(voxels.counts.x, 4);
+  ASSERT_EQ(voxels.numberOfVoidVoxels, 64uz);
+
+  // every line between face neighbours across the sheet meets it, the four round the hole as well, and the
+  // diagonal through the hole does not
+  for (double y : {0.5, 1.5})
+  {
+    for (double z : {0.5, 1.5})
+    {
+      ASSERT_LT(structure.segmentClearance(double3(1.5, y, z), double3(1.0, 0.0, 0.0)), 0.0);
+    }
+  }
+  ASSERT_GT(structure.segmentClearance(double3(1.5, 0.5, 0.5), double3(1.0, 1.0, 1.0)), 0.1);
+
+  // one cage to the cell, which runs on into its own image through the hole: a channel along x
+  EXPECT_GT(voxels.necksTried, 0uz);
+  EXPECT_GT(voxels.necksProved, 0uz);
+  ASSERT_EQ(voxels.regions.size(), 1uz);
+  EXPECT_TRUE(voxels.regions.front().percolates);
+  EXPECT_EQ(voxels.numberOfChannels, 1uz);
+  EXPECT_EQ(voxels.numberOfPockets, 0uz);
+}

@@ -61,6 +61,9 @@ Minimization::InternalCoordinate Minimization::distanceInternalCoordinate(const 
 
   const double3 difference = posI - posJ;
   const double r = std::sqrt(double3::dot(difference, difference));
+  // Two atoms on one point: the distance is zero and has no direction, so no derivative either (the unit vector was
+  // 0 / 0, and the NaN went through the chain rule into every block of the Hessian of the cross term).
+  if (!(r > 0.0)) return coordinate;
   const double3 unitVector = difference / r;
 
   coordinate.value = r;
@@ -92,10 +95,15 @@ Minimization::InternalCoordinate Minimization::cosineAngleInternalCoordinate(con
 
   const double3 RabVector = posA - posB;
   const double rab = std::sqrt(double3::dot(RabVector, RabVector));
-  const double3 Rab = RabVector / rab;
 
   const double3 RbcVector = posC - posB;
   const double rbc = std::sqrt(double3::dot(RbcVector, RbcVector));
+
+  // An arm of no length has no direction and the bend no angle: the coordinate of a right angle (cos = 0) without
+  // derivatives, as the dihedral takes its own degenerate case below. The divisions by the lengths filled the
+  // gradient and the Hessian with NaN.
+  if (!(rab > 0.0) || !(rbc > 0.0)) return coordinate;
+  const double3 Rab = RabVector / rab;
   const double3 Rbc = RbcVector / rbc;
 
   const double cosTheta = std::clamp(double3::dot(Rab, Rbc), -1.0, 1.0);
@@ -164,16 +172,31 @@ Minimization::InternalCoordinate Minimization::angleInternalCoordinate(const dou
   // better.
   const double3 RabVector = posA - posB;
   const double3 RbcVector = posC - posB;
-  const double3 Rab = RabVector / std::sqrt(double3::dot(RabVector, RabVector));
-  const double3 Rbc = RbcVector / std::sqrt(double3::dot(RbcVector, RbcVector));
+  const double rabLength = std::sqrt(double3::dot(RabVector, RabVector));
+  const double rbcLength = std::sqrt(double3::dot(RbcVector, RbcVector));
+  // an arm of no length: a right angle without derivatives, as 'cosineAngleInternalCoordinate' takes it (the unit
+  // vectors were 0 / 0 here as well)
+  if (!(rabLength > 0.0) || !(rbcLength > 0.0))
+  {
+    coordinate.value = 0.5 * std::numbers::pi;
+    return coordinate;
+  }
+  const double3 Rab = RabVector / rabLength;
+  const double3 Rbc = RbcVector / rbcLength;
   const double3 normal = double3::cross(Rab, Rbc);
   const double sinTrue = std::sqrt(double3::dot(normal, normal));
-  const double sinTheta = std::max(1.0e-8, sinTrue);
+  constexpr double smallestSine = 1.0e-8;
+  const double sinTheta = std::max(smallestSine, sinTrue);
   coordinate.value = std::atan2(sinTrue, cosTheta);
 
   // Chain rule from cos(theta) to theta: dtheta/dc = -1/sin, d²theta/dc² = -cos/sin³.
+  // Within 1e-8 rad of a straight (or closed) angle the sine is held, so that the first factor is a constant there
+  // and its derivative is nought. The second factor was still taken as -cos/sin³ of the held sine, 1e24, times the
+  // product of two gradients of the cosine, which are of the true sine: a term of up to 1e8 in the plane of the
+  // bend that belongs neither to the held factor nor to the angle, and the Hessian was not the derivative of the
+  // gradient returned with it.
   const double firstFactor = -1.0 / sinTheta;
-  const double secondFactor = -cosTheta / (sinTheta * sinTheta * sinTheta);
+  const double secondFactor = sinTrue < smallestSine ? 0.0 : -cosTheta / (sinTheta * sinTheta * sinTheta);
   for (std::size_t i = 0; i < 3; ++i)
   {
     coordinate.gradient[i] = firstFactor * cosine.gradient[i];

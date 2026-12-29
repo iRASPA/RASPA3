@@ -399,8 +399,13 @@ void CIFReader::parseSymmetry(std::string& string)
 
     if (possibleString)
     {
-      spaceGroupHallNumber = SKSpaceGroup::HallNumber(*possibleString);
-      spaceGroupHallNumberFromHallSymbol = spaceGroupHallNumber.has_value();
+      // Only a symbol that names a setting counts. The result of the look-up was assigned as it came, so a
+      // placeholder ('?', '.', '') or a symbol that is not tabulated erased the setting an earlier
+      // Hermann-Mauguin symbol or group number had given, and the crystal was expanded in P 1.
+      if (const std::optional<std::size_t> hallNumber = SKSpaceGroup::HallNumber(*possibleString))
+      {
+        hallNumberOfHallSymbol = hallNumber;
+      }
     }
   }
 
@@ -411,10 +416,15 @@ void CIFReader::parseSymmetry(std::string& string)
     std::optional<std::string> possibleString = scanString();
     if (possibleString)
     {
-      hmSymbol = *possibleString;
-      if (!spaceGroupHallNumber)
+      // (a symbol that names no setting, a placeholder say, leaves the one of an earlier tag of this kind)
+      if (const std::optional<std::size_t> hallNumber = SKSpaceGroup::HallNumberFromHMString(*possibleString))
       {
-        spaceGroupHallNumber = SKSpaceGroup::HallNumberFromHMString(*possibleString);
+        hmSymbol = *possibleString;
+        hallNumberOfHermannMauguinSymbol = hallNumber;
+      }
+      else if (hmSymbol.empty())
+      {
+        hmSymbol = *possibleString;
       }
     }
   }
@@ -424,11 +434,18 @@ void CIFReader::parseSymmetry(std::string& string)
       (string == std::string("_symmetry_int_tables_number")) || (string == std::string("_symmetry.int_tables_number")))
   {
     spaceGroupInternationalNumber = scanInt();
-    if (!spaceGroupHallNumber)
-    {
-      spaceGroupHallNumber = SKSpaceGroup::HallNumberFromSpaceGroupNumber(*spaceGroupInternationalNumber);
-    }
+    hallNumberOfInternationalNumber = SKSpaceGroup::HallNumberFromSpaceGroupNumber(*spaceGroupInternationalNumber);
   }
+
+  // The setting is taken from the most specific tag the block gives, whatever the order of the tags: the Hall
+  // symbol, then the Hermann-Mauguin symbol, then the number of the International Tables, which names a group
+  // and no setting. The first tag read used to win over a later Hermann-Mauguin symbol or number, so a file
+  // that wrote _space_group_IT_number before _space_group_name_H-M_alt got the first setting of the group:
+  // an axis permutation, an origin choice ('F d -3 m :1') or rhombohedral axes (':R') were not seen.
+  spaceGroupHallNumberFromHallSymbol = hallNumberOfHallSymbol.has_value();
+  spaceGroupHallNumber = hallNumberOfHallSymbol              ? hallNumberOfHallSymbol
+                         : hallNumberOfHermannMauguinSymbol ? hallNumberOfHermannMauguinSymbol
+                                                            : hallNumberOfInternationalNumber;
 }
 
 namespace
@@ -564,6 +581,9 @@ void CIFReader::resetBlock()
 {
   spaceGroupHallNumber.reset();
   spaceGroupHallNumberFromHallSymbol = false;
+  hallNumberOfHallSymbol.reset();
+  hallNumberOfHermannMauguinSymbol.reset();
+  hallNumberOfInternationalNumber.reset();
   spaceGroupInternationalNumber.reset();
   hmSymbol.clear();
   symmetryOperationStrings.clear();

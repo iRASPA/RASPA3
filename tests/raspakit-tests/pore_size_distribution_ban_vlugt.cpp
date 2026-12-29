@@ -6,8 +6,10 @@ import int3;
 import uint3;
 import double3;
 import double2;
+import double4;
 import atom;
 import forcefield;
+import vdwparameters;
 import framework;
 import double3x3;
 import simulationbox;
@@ -203,4 +205,100 @@ TEST(pore_size_distribution_ban_vlugt, a_skewed_cell_is_measured_in_angstrom_and
         << "voxel " << v;
   }
   EXPECT_GT(*std::ranges::max_element(expected), 3.0) << "the cell has to have room in it";
+}
+
+// A site without a van der Waals interaction has no size. It was kept as a sphere of radius zero: a point that no
+// pore sphere may hold, at which every sphere was cut off. With such a site in the widest part of the cell the pore
+// sizes are those of the one atom that has a size; and a framework of nothing but such sites, whose "pore sizes"
+// were those of a set of points, is refused.
+TEST(pore_size_distribution_ban_vlugt, a_site_without_a_van_der_waals_interaction_is_no_atom)
+{
+  if (noDevice()) GTEST_SKIP() << "no OpenCL device";
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  const std::size_t typeO = forceField.findPseudoAtom("O").value();
+  const std::size_t typeSi = forceField.findPseudoAtom("Si").value();
+  forceField.data[typeSi * forceField.numberOfPseudoAtoms + typeSi].type = VDWParameters::Type::None;
+
+  const Atom oxygen(atomFractional, 0.0, 1.0, 0, static_cast<std::uint16_t>(typeO), 0, false, false);
+  const Atom dummy(double3(0.6, 0.55, 0.5), 0.0, 1.0, 0, static_cast<std::uint16_t>(typeSi), 0, false, false);
+  Framework framework(forceField, "oxygen-and-dummy", SimulationBox(edge, edge, edge), 1, {oxygen, dummy},
+                      int3(1, 1, 1));
+  const double sigma = framework.atomUnitCellLennardJonesPotentialParameters(forceField)[0].y;
+  ASSERT_GT(sigma, 0.0);
+
+  BanVlugtPoreSizeDistribution psd(gridSize);
+  psd.run(forceField, framework);
+  std::filesystem::remove(framework.name + ".PSD_ban_vlugt.gpu.txt");
+
+  const std::vector<double> expected = reference(0.5 * sigma);
+  ASSERT_EQ(psd.poreSizes.size(), expected.size());
+  for (std::size_t v = 0; v < expected.size(); ++v)
+  {
+    EXPECT_NEAR(static_cast<double>(psd.poreSizes[v]), expected[v], 1.0e-4 * std::max(1.0, expected[v]))
+        << "voxel " << v;
+  }
+
+  Framework dummies(forceField, "dummy-alone", SimulationBox(edge, edge, edge), 1, {dummy}, int3(1, 1, 1));
+  EXPECT_THROW(psd.run(forceField, dummies), std::runtime_error);
+}
+
+// Which sites are atoms is told by the pair as it was given. A site whose pair interacts but has no size (a
+// Buckingham pair, which has no length to take for one, or A / r^12 on its own, whose derived strength and size are
+// both nought) is refused wherever it stands: next to an atom that has a size the first was kept as a point that
+// cut every sphere off, and the second was dropped as if it did not interact. A Lennard-Jones pair of a sigma of
+// nought is zero at every distance whatever its epsilon, and is a dummy like a site of the type 'None'.
+TEST(pore_size_distribution_ban_vlugt, a_site_that_interacts_has_a_size_or_is_refused)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  const std::size_t typeO = forceField.findPseudoAtom("O").value();
+  const std::size_t typeSi = forceField.findPseudoAtom("Si").value();
+  VDWParameters &silicon = forceField.data[typeSi * forceField.numberOfPseudoAtoms + typeSi];
+  const double sigma = forceField[typeO].sizeParameter();
+  ASSERT_GT(sigma, 0.0);
+
+  const Atom oxygen(atomFractional, 0.0, 1.0, 0, static_cast<std::uint16_t>(typeO), 0, false, false);
+  const Atom other(double3(0.6, 0.55, 0.5), 0.0, 1.0, 0, static_cast<std::uint16_t>(typeSi), 0, false, false);
+  const auto mixed = [&](const std::string &name)
+  { return Framework(forceField, name, SimulationBox(edge, edge, edge), 1, {oxygen, other}, int3(1, 1, 1)); };
+  BanVlugtPoreSizeDistribution psd(gridSize);
+  const auto run = [&](const Framework &framework)
+  {
+    psd.run(forceField, framework);
+    std::filesystem::remove(framework.name + ".PSD_ban_vlugt.gpu.txt");
+  };
+
+  // (the checks come before anything is done on a device: these hold without one)
+  silicon.type = VDWParameters::Type::BuckingHam;
+  silicon.parameters = double4(1.0e6, 3.0, 500.0, 0.0);
+  EXPECT_THROW(run(mixed("oxygen-and-buckingham")), std::runtime_error);
+
+  silicon.type = VDWParameters::Type::Potential12_6;
+  silicon.parameters = double4(1.0e7, 0.0, 0.0, 0.0);
+  ASSERT_EQ(silicon.sizeParameter(), 0.0);
+  ASSERT_EQ(silicon.strengthParameter(), 0.0);
+  EXPECT_THROW(run(mixed("oxygen-and-repulsion")), std::runtime_error);
+
+  silicon.type = VDWParameters::Type::LennardJones;
+  silicon.parameters = double4(50.0, -1.0, 0.0, 0.0);
+  EXPECT_THROW(run(mixed("oxygen-and-negative-size")), std::runtime_error);
+
+  // A / r^12 - B / r^6 with both terms has the size (A / B)^(1/6)
+  silicon.type = VDWParameters::Type::Potential12_6;
+  silicon.parameters = double4(4.0 * 50.0 * std::pow(3.0, 12), 4.0 * 50.0 * std::pow(3.0, 6), 0.0, 0.0);
+  ASSERT_NEAR(silicon.sizeParameter(), 3.0, 1.0e-12);
+  EXPECT_NO_THROW(run(mixed("oxygen-and-twelve-six")));
+
+  // a sigma of nought: no interaction, whatever the epsilon; the pore sizes are those of the oxygen alone
+  silicon.type = VDWParameters::Type::LennardJones;
+  silicon.parameters = double4(50.0, 0.0, 0.0, 0.0);
+  const Framework withDummy = mixed("oxygen-and-sizeless");
+  EXPECT_NO_THROW(run(withDummy));
+  if (noDevice()) return;
+  const std::vector<double> expected = reference(0.5 * sigma);
+  ASSERT_EQ(psd.poreSizes.size(), expected.size());
+  for (std::size_t v = 0; v < expected.size(); ++v)
+  {
+    EXPECT_NEAR(static_cast<double>(psd.poreSizes[v]), expected[v], 1.0e-4 * std::max(1.0, expected[v]))
+        << "voxel " << v;
+  }
 }

@@ -54,7 +54,7 @@ export struct BruteForceRegion
 export struct BruteForceVoxels
 {
   int3 counts{0, 0, 0};
-  double3 spacing{0.0, 0.0, 0.0};  // Å, along each cell axis
+  double3 spacing{0.0, 0.0, 0.0};  // Å, the step between neighbouring voxel centres along each cell axis
   double voxelVolume{0.0};         // Å³
 
   std::vector<float> clearance;       // Å, at the centre of each voxel

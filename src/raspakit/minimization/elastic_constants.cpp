@@ -33,14 +33,21 @@ std::array<double, 6> regularCoordinates(const double3x3& matrix)
   return {matrix.ax, matrix.ay + matrix.bx, matrix.az + matrix.cx, matrix.by, matrix.bz + matrix.cy, matrix.cz};
 }
 
+// 'referenceScale' is the largest element of the whole Hessian, cell rows included. The zero modes were told apart
+// by a threshold relative to the largest eigenvalue of the internal block alone. Where that block has nothing but
+// zero modes (one atom in the cell: three translations), its eigenvalues are all rounding of a size of 1e-15 and so
+// is the largest of them: a mode of -1e-15 was then reported as a negative mode of the crystal, and one of +1e-15
+// was inverted into a relaxation term of 1e15. The threshold now also has a floor from the scale of the Hessian the
+// block is cut from, a hundredth of the relative tolerance (1e-10 by default) of its largest element: far above the
+// rounding of the sums, far below a mode of a force field.
 std::vector<double> pseudoInverse(const std::vector<double>& matrix, std::size_t size, double relativeTolerance,
-                                  std::size_t& discardedModes)
+                                  double referenceScale, std::size_t& discardedModes)
 {
   if (size == 0) return {};
   SymmetricEigenSystem eigensystem = diagonalizeSymmetric(matrix, size);
   const double spectralScale = std::ranges::fold_left(eigensystem.eigenvalues, 0.0, [](double value, double eigenvalue)
                                                       { return std::max(value, std::abs(eigenvalue)); });
-  const double threshold = relativeTolerance * spectralScale;
+  const double threshold = relativeTolerance * std::max(spectralScale, 1.0e-2 * referenceScale);
   if (eigensystem.eigenvalues.front() < -threshold)
   {
     throw std::runtime_error(
@@ -543,9 +550,14 @@ ElasticConstantsResult computeElasticConstants(const System& system, double rela
   }
   symmetrizeElasticTensor(internalHessian, numberOfPositionDofs);
 
+  // the scale the zero modes of the internal block are judged against: see 'pseudoInverse'
+  const double hessianScale = std::ranges::fold_left(hessian.positionPosition(), 0.0, [](double value, double element)
+                                                     { return std::max(value, std::abs(element)); });
+
   ElasticConstantsResult result{};
-  std::vector<double> inverseInternal =
-      pseudoInverse(internalHessian, numberOfPositionDofs, relativeEigenvalueTolerance, result.discardedInternalModes);
+  std::vector<double> inverseInternal = pseudoInverse(internalHessian, numberOfPositionDofs,
+                                                      relativeEigenvalueTolerance, hessianScale,
+                                                      result.discardedInternalModes);
 
   const double inverseVolume = 1.0 / derivativeSystem.simulationBox.volume;
   for (std::size_t row = 0; row < elasticVoigtSize; ++row)
@@ -601,7 +613,16 @@ ElasticConstantsResult computeElasticConstants(const System& system, double rela
   }
   symmetrizeElasticTensor(result.stiffness);
 
-  const ElasticDerivedProperties derived = deriveElasticProperties(result.stiffness, relativeEigenvalueTolerance);
+  // The stiffness is a difference of the terms above: where they cancel (molecules that do not interact, whose
+  // relaxation takes all of the Born term), what is left is their rounding, and it is judged against their size.
+  double termScale = 0.0;
+  for (std::size_t index = 0; index < result.stiffness.size(); ++index)
+  {
+    termScale = std::max({termScale, std::abs(result.born[index]), std::abs(result.relaxation[index]),
+                          std::abs(result.pressureCorrection[index])});
+  }
+  const ElasticDerivedProperties derived =
+      deriveElasticProperties(result.stiffness, relativeEigenvalueTolerance, termScale);
   result.compliance = derived.compliance;
   result.stabilityEigenvalues = derived.stabilityEigenvalues;
   result.youngModuli = derived.youngModuli;

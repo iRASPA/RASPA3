@@ -3963,7 +3963,10 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
     std::print(coexistence, "# column 10, 11: vapor, liquid peak [molecules]\n");
     std::print(coexistence, "# column 12: ln P(N) valley depth [-] (vanishes towards the critical point)\n");
     std::print(coexistence,
-               "# column 13: saturation-pressure normalization (0 exact, 1 ideal-gas reference, 2 none)\n\n");
+               "# column 13: saturation-pressure normalization (0 exact, 1 ideal-gas reference, 2 none)\n");
+    std::print(coexistence,
+               "# an error is 'nan' without three solutions with one block left out (for the saturation pressure,\n"
+               "# three with the normalization of column 13)\n\n");
 
     bool anyUnavailableSaturationPressure = false;
 
@@ -3998,38 +4001,54 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
         blockFugacities.push_back(blockPoint->fugacityPa);
         blockVaporDensities.push_back(blockPoint->vaporDensity);
         blockLiquidDensities.push_back(blockPoint->liquidDensity);
-        if (blockPoint->saturationPressurePa.has_value())
+        // (a saturation pressure that is normalized as that of the full estimate: one from the empty box and
+        // one from the ideal-gas reference are two estimators, and their difference is no scatter of either)
+        if (blockPoint->saturationPressurePa.has_value() &&
+            blockPoint->saturationPressureFromEmptyBox == point->saturationPressureFromEmptyBox)
         {
           blockPressures.push_back(blockPoint->saturationPressurePa.value());
         }
       }
+      // An error takes three solutions with a block left out. With fewer the jackknife returns zero, which was
+      // printed as the error of an exact point: it is 'nan' in the text and null in the JSON. (The text is
+      // written out: a not-a-number is not formatted reliably under -ffast-math.)
+      const bool hasErrors = blockFugacities.size() >= 3uz;
       const double fugacityError = jackknifeErrorEstimate(blockFugacities, point->fugacityPa, numberOfFilledBlocks);
       const bool hasSaturationPressure = point->saturationPressurePa.has_value();
+      const bool hasPressureError = hasSaturationPressure && blockPressures.size() >= 3uz;
       const double pressureError =
           hasSaturationPressure ? jackknifeErrorEstimate(blockPressures, point->saturationPressurePa.value(), numberOfFilledBlocks) : 0.0;
+      const auto errorText = [](bool available, double value)
+      { return available ? std::format("{: .6e}", value) : std::string(" nan"); };
       const std::string saturationPressureText =
-          hasSaturationPressure ? std::format("{: .6e} {: .6e}", point->saturationPressurePa.value(), pressureError)
+          hasSaturationPressure ? std::format("{: .6e} {}", point->saturationPressurePa.value(),
+                                              errorText(hasPressureError, pressureError))
                                 : std::string(" nan nan");
       anyUnavailableSaturationPressure = anyUnavailableSaturationPressure || !hasSaturationPressure;
       const double vaporDensityError = jackknifeErrorEstimate(blockVaporDensities, point->vaporDensity, numberOfFilledBlocks);
       const double liquidDensityError = jackknifeErrorEstimate(blockLiquidDensities, point->liquidDensity, numberOfFilledBlocks);
 
       std::print(coexistence,
-                 "{:10.4f}   {: .6e} {: .6e}   {}   {: .6e} {: .6e}   {: .6e} {: .6e}   "
+                 "{:10.4f}   {: .6e} {}   {}   {: .6e} {}   {: .6e} {}   "
                  "{: .6e} {: .6e}   {: .6e}   {}\n",
-                 targetTemperature, point->fugacityPa, fugacityError, saturationPressureText,
-                 point->vaporDensity, vaporDensityError, point->liquidDensity, liquidDensityError,
+                 targetTemperature, point->fugacityPa, errorText(hasErrors, fugacityError), saturationPressureText,
+                 point->vaporDensity, errorText(hasErrors, vaporDensityError), point->liquidDensity,
+                 errorText(hasErrors, liquidDensityError),
                  point->vaporMolecules, point->liquidMolecules, point->valleyDepth,
                  point->saturationPressureFromEmptyBox ? 0 : (hasSaturationPressure ? 1 : 2));
 
-      std::print(stream, "    {:15.4f}    {: .6e} ± {:.2e}   {}{}  {:9.4f} ± {:7.4f}   "
-                         "{:9.4f} ± {:7.4f}\n",
-                 targetTemperature, point->fugacityPa, fugacityError,
+      std::print(stream, "    {:15.4f}    {: .6e} ± {}   {}{}  {:9.4f} ± {}   "
+                         "{:9.4f} ± {}\n",
+                 targetTemperature, point->fugacityPa,
+                 hasErrors ? std::format("{:.2e}", fugacityError) : std::format("{:>8}", "nan"),
                  hasSaturationPressure
-                     ? std::format("{: .6e} ± {:.2e}", point->saturationPressurePa.value(), pressureError)
+                     ? std::format("{: .6e} ± {}", point->saturationPressurePa.value(),
+                                   hasPressureError ? std::format("{:.2e}", pressureError) : std::format("{:>8}", "nan"))
                      : std::format("{:>24}", "not available"),
                  point->saturationPressureFromEmptyBox ? ' ' : (hasSaturationPressure ? '*' : '#'),
-                 point->vaporDensity, vaporDensityError, point->liquidDensity, liquidDensityError);
+                 point->vaporDensity, hasErrors ? std::format("{:7.4f}", vaporDensityError) : std::format("{:>7}", "nan"),
+                 point->liquidDensity,
+                 hasErrors ? std::format("{:7.4f}", liquidDensityError) : std::format("{:>7}", "nan"));
 
       // the coexistence molecule-number distribution (for inspection and finite-size scaling)
       std::ofstream distribution(std::format("output/vle_distribution_{}.reweighted_histogram.txt",
@@ -4054,11 +4073,16 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
       nlohmann::json vleEntry;
       vleEntry["temperature"] = targetTemperature;
       vleEntry["fugacity"] = point->fugacityPa;
-      vleEntry["fugacityError"] = fugacityError;
+      const auto errorValue = [](bool available, double value) -> nlohmann::json
+      {
+        if (!available) return nullptr;
+        return value;
+      };
+      vleEntry["fugacityError"] = errorValue(hasErrors, fugacityError);
       if (hasSaturationPressure)
       {
         vleEntry["saturationPressure"] = point->saturationPressurePa.value();
-        vleEntry["saturationPressureError"] = pressureError;
+        vleEntry["saturationPressureError"] = errorValue(hasPressureError, pressureError);
       }
       else
       {
@@ -4066,9 +4090,9 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
         vleEntry["saturationPressureError"] = nullptr;
       }
       vleEntry["vaporDensity"] = point->vaporDensity;
-      vleEntry["vaporDensityError"] = vaporDensityError;
+      vleEntry["vaporDensityError"] = errorValue(hasErrors, vaporDensityError);
       vleEntry["liquidDensity"] = point->liquidDensity;
-      vleEntry["liquidDensityError"] = liquidDensityError;
+      vleEntry["liquidDensityError"] = errorValue(hasErrors, liquidDensityError);
       vleEntry["valleyDepth"] = point->valleyDepth;
       vleEntry["saturationPressureNormalization"] =
           point->saturationPressureFromEmptyBox ? "empty-box"

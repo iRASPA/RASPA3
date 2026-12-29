@@ -1034,18 +1034,46 @@ void CommandLine::run(int argc, char *argv[])
         return probe.value();
       }
 
-      std::string name = molecule_name.value_or(geometricProbe(preferred));
-      std::optional<LinearProbe> molecule = LinearProbe::named(interactions, name);
-      if (!molecule.has_value()) molecule = LinearProbe::singleSite(interactions, name);
-      if (!molecule.has_value())
+      // Only a name given with --molecule is looked for among the molecules with a shape. The name of the probe
+      // was looked for there as well: '--probe N2' (or CO2, O2, H2, NO) with a force field that has both the
+      // single pseudo-atom of that name and the atoms of the molecule was answered with the charged molecule of
+      // several sites, evaluated in one fixed orientation, where the one site was asked for.
+      if (molecule_name.has_value())
       {
-        throw std::runtime_error(std::format("Unknown molecule '{}' for the {}\n", name, what));
+        std::optional<LinearProbe> molecule = LinearProbe::named(interactions, molecule_name.value());
+        if (!molecule.has_value()) molecule = LinearProbe::singleSite(interactions, molecule_name.value());
+        if (!molecule.has_value())
+        {
+          throw std::runtime_error(std::format("Unknown molecule '{}' for the {}\n", molecule_name.value(), what));
+        }
+        return molecule.value();
       }
-      return molecule.value();
+
+      const std::string name = geometricProbe(preferred);
+      std::optional<LinearProbe> probe = LinearProbe::singleSite(interactions, name);
+      if (!probe.has_value())
+      {
+        throw std::runtime_error(std::format("Unknown probe atom '{}' for the {}\n", name, what));
+      }
+      return probe.value();
     };
 
-    // A molecule with a shape has to be averaged over its orientations; a single site has only the one.
-    auto energyOrientations = [&] { return molecule_name.has_value() ? number_of_orientations : std::size_t{1}; };
+    // A molecule with a shape has to be averaged over its orientations; a single site has only the one. It is
+    // the molecule in hand that says which it is, not whether it was named with --molecule: the two differed
+    // for a probe that was answered with a molecule of several sites, which then had the single orientation.
+    auto energyOrientations = [&](const LinearProbe &molecule)
+    { return molecule.sites.size() > 1 ? number_of_orientations : std::size_t{1}; };
+
+    // Whether the single site a route is about to probe with carries a charge. The routes that take the probe
+    // by its name build a field of the van der Waals interaction alone: for an ion (Na+, Cl-) they left the
+    // electrostatics out without a word, where the routes that take it as a molecule of one site include it
+    // on the processor and on the device alike. A charged probe is therefore sent round as that molecule.
+    auto probeIsCharged = [&](const std::string &probe) -> bool
+    {
+      const std::optional<std::size_t> type = interactions.findType(probe);
+      return type.has_value() && type.value() < interactions.charges.size() &&
+             interactions.charges[type.value()] != 0.0;
+    };
 
     // What the geometric routes read their sizes from. With --use-well-depth-as-size an atom is as large as the
     // distance at which its well is deepest, 2^(1/6) σ, and that holds for every route that measures the
@@ -1195,11 +1223,12 @@ void CommandLine::run(int argc, char *argv[])
         // in a way the geometric one does not, so which probe was used is part of the answer and goes in the
         // name of the file.
         EnergyTessellation tessellation;
-        if (molecule_name.has_value())
+        // (a probe with a charge goes the way of a molecule, of one site: see 'probeIsCharged')
+        if (molecule_name.has_value() || probeIsCharged(geometricProbe("probe-He")))
         {
-          tessellation.run(energyBackend(true), interactions, crystal,
-                           energyMolecule("tessellation", "probe-He"), iso_value, gridSize, energyOrientations(),
-                           temperature);
+          const LinearProbe molecule = energyMolecule("tessellation", "probe-He");
+          tessellation.run(energyBackend(true), interactions, crystal, molecule, iso_value, gridSize,
+                           energyOrientations(molecule), temperature);
         }
         else
         {
@@ -1326,10 +1355,12 @@ void CommandLine::run(int argc, char *argv[])
                     << sa.minimumEnergyGravimetricArea << " m^2/g (orientational excess "
                     << sa.orientationalExcess() << ")" << std::endl;
         }
-        else if (use_gpu)
+        else if (use_gpu && !probeIsCharged(geometricProbe("probe-N2")))
         {
           // This route builds its field itself and not through the backend, so the blocked pockets the
           // backend would have written onto the field are handed to it to write.
+          // (Its field is that of the van der Waals interaction: a probe with a charge takes the route below,
+          // as it does on the processor, which runs on the device as well.)
           EnergyOpenCLSurfaceArea sa;
           sa.run(interactions, crystal, iso_value, geometricProbe("probe-N2"), gridSize, blockedPockets(),
                  blocking_ramp, blocking_ceiling);
@@ -1358,7 +1389,7 @@ void CommandLine::run(int argc, char *argv[])
       std::cout << "Compute the adsorption surface, the well-floor contact sheet, for " << molecule.name << std::endl;
 
       MolecularWellSurface wells;
-      wells.run(energyBackend(), interactions, crystal, molecule, iso_value, gridSize, energyOrientations(),
+      wells.run(energyBackend(), interactions, crystal, molecule, iso_value, gridSize, energyOrientations(molecule),
                 temperature, analysis_blocking);
 
       std::cout << "well surface " << wells.surface.gravimetricArea << " m^2/g, mean well depth "
@@ -1378,7 +1409,7 @@ void CommandLine::run(int argc, char *argv[])
                 << " K" << std::endl;
 
       BETSurfaceArea bet;
-      bet.run(energyBackend(), interactions, crystal, molecule, iso_value, gridSize, energyOrientations(),
+      bet.run(energyBackend(), interactions, crystal, molecule, iso_value, gridSize, energyOrientations(molecule),
               temperature, analysis_blocking);
 
       std::cout << "BET " << bet.gravimetricArea << " m^2/g (C = " << bet.cConstant << ", n_m = "
@@ -1456,6 +1487,16 @@ void CommandLine::run(int argc, char *argv[])
         // (The probe is the one asked for with --probe, helium where none is: the line names it. It said 'helium'
         // for the insertions of every probe.)
         const std::string widomProbe = geometricProbe("probe-He");
+        // The insertions are of the van der Waals interaction alone. Those of a probe with a charge were
+        // reported as if they were of the ion; the field routes include its electrostatics.
+        if (probeIsCharged(widomProbe))
+        {
+          throw std::runtime_error(std::format(
+              "--void-fraction --energy --monte-carlo: the probe '{}' carries a charge, and the insertions leave "
+              "the electrostatic energy out; leave out --monte-carlo for the void fraction from the energy grid, "
+              "which includes it\n",
+              widomProbe));
+        }
         EnergyVoidFraction vf;
         vf.run(interactions, crystal, widomProbe, number_of_iterations, number_of_inner_steps, temperature,
                blockedPockets(), blocking_ramp, blocking_ceiling);
@@ -1488,9 +1529,11 @@ void CommandLine::run(int argc, char *argv[])
                                            : " (above one, so a Henry coefficient rather than a fraction)")
                     << ", K_H = " << vf.henryCoefficient << " mol/kg/Pa" << std::endl;
         }
-        else if (use_gpu)
+        else if (use_gpu && !probeIsCharged(geometricProbe("probe-He")))
         {
           // As with the surface area: the field is this route's own, so the blocked pockets go with it.
+          // (And as there a probe with a charge takes the route below: this field has no electrostatics, and
+          // the pore volume that follows it is of the field that has.)
           EnergyOpenCLVoidFraction vf;
           vf.run(interactions, crystal, geometricProbe("probe-He"), gridSize, temperature, blockedPockets(),
                  blocking_ramp, blocking_ceiling);
@@ -1518,8 +1561,9 @@ void CommandLine::run(int argc, char *argv[])
         // region the molecule can occupy is the other, and it is the one that comes out in Å³ and cm³/g and
         // can be set beside a geometric table. Both are read off the same landscape, which is built once.
         EnergyPoreVolume pv;
-        pv.run(energyBackend(), interactions, crystal, energyMolecule("pore volume", "probe-He"), iso_value,
-               gridSize, energyOrientations(), temperature, blocking_threshold);
+        const LinearProbe poreVolumeMolecule = energyMolecule("pore volume", "probe-He");
+        pv.run(energyBackend(), interactions, crystal, poreVolumeMolecule, iso_value, gridSize,
+               energyOrientations(poreVolumeMolecule), temperature, blocking_threshold);
         std::cout << "pore volume " << pv.gravimetricVoidVolume << " cm^3/g, of which "
                   << pv.gravimetricReachableVolume << " cm^3/g the molecule can reach; by Boltzmann weight "
                   << pv.gravimetricBoltzmannVolume << " cm^3/g" << std::endl;
@@ -1636,7 +1680,7 @@ void CommandLine::run(int argc, char *argv[])
           // landscape, and anything else is sent round as a molecule of one site, which the landscape
           // reproduces exactly.
           LinearProbe molecule = energyMolecule("pore-size distribution", "probe-N2");
-          std::size_t orientations = molecule_name.has_value() ? number_of_orientations : 1;
+          std::size_t orientations = energyOrientations(molecule);
 
           EnergyPoreSizeDistribution psd;
           psd.run(energyBackend(), interactions, crystal, molecule, iso_value, gridSize, orientations,
@@ -1677,7 +1721,7 @@ void CommandLine::run(int argc, char *argv[])
 
         EnergyPoreAnalysis analysis;
         analysis.run(energyBackend(), interactions, crystal, molecule, iso_value, gridSize,
-                     energyOrientations(), temperature);
+                     energyOrientations(molecule), temperature);
 
         // The levels are the answers with no parameter in them, so they are the ones worth putting on the
         // screen; the lengths need the iso-value and are left to the file.
@@ -1810,7 +1854,7 @@ void CommandLine::run(int argc, char *argv[])
 
         EnergyBlockingSpheres blocks;
         blocks.run(unblockedEnergyBackend(), interactions, crystal, molecule, iso_value, gridSize,
-                   energyOrientations(), temperature, blocking_threshold);
+                   energyOrientations(molecule), temperature, blocking_threshold);
 
         std::cout << blocks.spheres.size() << " spheres over " << blocks.numberOfBlockedCavities
                   << " pieces too deep to leave, at " << blocking_threshold << " kT" << std::endl;
@@ -1907,6 +1951,16 @@ void CommandLine::run(int argc, char *argv[])
         if (!molecule.has_value()) molecule = LinearProbe::singleSite(interactions, molecule_name.value());
       }
 
+      // A probe with a charge is carried through the same route, as a molecule of one site in its one
+      // orientation: the direct route below reads a field of the van der Waals interaction alone, and gave the
+      // barrier of an ion without its electrostatics.
+      std::size_t barrierOrientations = number_of_orientations;
+      if (!molecule_name.has_value() && probeIsCharged(geometricProbe("probe-N2")))
+      {
+        molecule = LinearProbe::singleSite(interactions, geometricProbe("probe-N2"));
+        barrierOrientations = 1;
+      }
+
       if (molecule_name.has_value() && !molecule.has_value())
       {
         throw std::runtime_error(
@@ -1922,12 +1976,12 @@ void CommandLine::run(int argc, char *argv[])
 
       if (molecule.has_value())
       {
-        std::cout << "Compute the percolation barrier for " << molecule->name << " over " << number_of_orientations
-                  << " orientations" << std::endl;
+        std::cout << "Compute the percolation barrier for " << molecule->name << " over " << barrierOrientations
+                  << " orientation" << (barrierOrientations == 1 ? "" : "s") << std::endl;
 
         MolecularEnergyBarrier barrier;
-        barrier.run(energyBackend(), interactions, crystal, molecule.value(), gridSize,
-                    number_of_orientations, temperature);
+        barrier.run(energyBackend(), interactions, crystal, molecule.value(), gridSize, barrierOrientations,
+                    temperature);
 
         if (barrier.fromFreeEnergy.percolates)
         {

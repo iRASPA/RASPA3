@@ -595,7 +595,8 @@ export struct ParallelTMMC
                                   std::vector<double>* chainIncrements = nullptr,
                                   std::span<const double> directLogRatios = {},
                                   std::vector<double>* fullDirectWeights = nullptr,
-                                  std::vector<std::size_t>* unsupportedIncrements = nullptr);
+                                  std::vector<std::size_t>* unsupportedIncrements = nullptr,
+                                  std::vector<double>* macrostateIncrements = nullptr);
 
   /**
    * \brief Runs the simulation and the transition-matrix analysis.

@@ -91,4 +91,14 @@ export struct BruteForceSolventExcluded
                                            const BruteForceSurfaceArea &surface, double probeRadius,
                                            std::size_t samplesPerAtom, std::size_t creaseSteps = 256,
                                            std::size_t cornerSamples = 4096);
+
+  // The planes through the centre of a probe that bound its patch where it rests on four atoms or more:
+  // `contacts` are the unit directions from the probe to the atoms, known to `contactTolerance`. Each plane is
+  // given by its normal, which faces the patch, and by the pair of contacts it goes through. False where the
+  // contacts give no patch. It is what `compute` bounds such a patch with, and is here for the tests: which way
+  // the planes of contacts all but in one plane face has no measure of its own in the areas, the patch being a
+  // sliver far below what the samples resolve.
+  static bool planesOfManyContacts(const std::vector<double3> &contacts, double contactTolerance,
+                                   std::vector<double3> &normals,
+                                   std::vector<std::pair<std::size_t, std::size_t>> &pairs);
 };

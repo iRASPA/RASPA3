@@ -208,6 +208,11 @@ export struct CIFReader
   /// Whether the Hall number came from a Hall symbol. A Hall symbol fixes the setting; a
   /// Hermann-Mauguin symbol does not, since forty of them name more than one setting.
   bool spaceGroupHallNumberFromHallSymbol{false};
+  /// The setting each of the three tags names, kept apart: the Hall number above is taken from them in the order
+  /// Hall symbol, Hermann-Mauguin symbol, number of the International Tables, whatever their order in the file.
+  std::optional<std::size_t> hallNumberOfHallSymbol;
+  std::optional<std::size_t> hallNumberOfHermannMauguinSymbol;
+  std::optional<std::size_t> hallNumberOfInternationalNumber;
   std::optional<std::size_t> spaceGroupInternationalNumber;
   std::string hmSymbol;
   std::vector<std::string> symmetryOperationStrings;

@@ -1925,3 +1925,17 @@ TEST(energy_well_surface, the_exact_potential_at_an_atom_is_that_of_the_others_a
         << "alpha = " << grid.alpha;
   }
 }
+
+
+// The scale that sets an energy against a distance, for the sheet to be trimmed by whichever of the two is larger,
+// is a distance per energy. The report had the unit the other way up.
+TEST(energy_well_surface, the_energy_scale_is_reported_as_a_distance_per_energy)
+{
+  WellSurface surface;
+  surface.energyScale = 0.25;
+  std::ostringstream stream;
+  writeWellSurface(stream, surface);
+  const std::string text = stream.str();
+  EXPECT_NE(text.find("energy scale 0.25 [Å / internal]"), std::string::npos);
+  EXPECT_EQ(text.find("[internal / Å]"), std::string::npos);
+}

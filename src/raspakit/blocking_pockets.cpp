@@ -4,6 +4,7 @@ module blocking_pockets;
 
 import std;
 
+import finite_value;
 import stringutils;
 import double3;
 import double4;
@@ -18,6 +19,27 @@ import voronoi_blocking_spheres;
 namespace BlockingPockets
 {
 
+namespace
+{
+// A blocking sphere needs a centre that is somewhere and a radius that is a length. The radius is squared where
+// the spheres are tested, so that a negative one blocked as its absolute value did, and a value that is not
+// finite made a sphere that blocks everything or nothing; both were taken as they came.
+void requireSphere(const double4 &sphere, const std::string &where)
+{
+  if (!isFiniteValue(sphere.x) || !isFiniteValue(sphere.y) || !isFiniteValue(sphere.z))
+  {
+    throw std::runtime_error(
+        std::format("[Blocking pockets]: {}: the fractional position of a sphere must be finite\n", where));
+  }
+  if (!isFiniteValue(sphere.w) || !(sphere.w >= 0.0))
+  {
+    throw std::runtime_error(std::format(
+        "[Blocking pockets]: {}: the radius of a sphere must be finite and not negative, got {}\n", where,
+        sphere.w));
+  }
+}
+}  // namespace
+
 Specification parse(const nlohmann::basic_json<nlohmann::raspa_map> &item)
 {
   if (item.is_string())
@@ -30,10 +52,22 @@ Specification parse(const nlohmann::basic_json<nlohmann::raspa_map> &item)
     return Specification{.pockets = readBlockingPocketFile(value), .automatic = false};
   }
 
+  // A list is the only other form. An object was walked through value by value as if it were one, and a number,
+  // a boolean or null has no items, so that it gave no spheres and no error.
+  if (!item.is_array())
+  {
+    throw std::runtime_error(
+        std::format("[Blocking pockets]: 'BlockingPockets' must be a list of spheres (each the fractional "
+                    "positions s_x, s_y, s_z and a radius in Angstrom), or the string 'auto', or the name of a "
+                    "'.block' file; got {}\n",
+                    item.dump()));
+  }
+
   Specification specification{};
   for (const auto &[_, sphere] : item.items())
   {
-    if (!sphere.is_array() || sphere.size() != 4)
+    if (!sphere.is_array() || sphere.size() != 4 ||
+        !std::all_of(sphere.begin(), sphere.end(), [](const auto &value) { return value.is_number(); }))
     {
       throw std::runtime_error(
           std::format("[Blocking pockets]: item {} must be an array with four elements, the fractional positions "
@@ -43,7 +77,9 @@ Specification parse(const nlohmann::basic_json<nlohmann::raspa_map> &item)
     }
 
     const std::vector<double> data = sphere.get<std::vector<double>>();
-    specification.pockets.push_back(double4(data[0], data[1], data[2], data[3]));
+    const double4 pocket(data[0], data[1], data[2], data[3]);
+    requireSphere(pocket, std::format("item {}", sphere.dump()));
+    specification.pockets.push_back(pocket);
   }
 
   return specification;
@@ -73,7 +109,9 @@ std::vector<double4> readBlockingPocketFile(const std::string &fileName)
                       "sphere is a line of the fractional positions s_x, s_y, s_z and a radius in Angstrom\n",
                       fileName, numberOfSpheres, i));
     }
-    pockets.push_back(double4(center.x, center.y, center.z, radius));
+    const double4 pocket(center.x, center.y, center.z, radius);
+    requireSphere(pocket, std::format("file '{}', sphere {}", fileName, i));
+    pockets.push_back(pocket);
   }
 
   return pockets;

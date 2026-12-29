@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <cstdint>
+#include <stdexcept>
 #include <format>
 #include <functional>
 #include <limits>
@@ -2298,4 +2301,38 @@ TEST(apollonius, an_island_in_a_hole_of_a_face_hump_is_a_face_of_its_own)
     EXPECT_EQ(facesOfVerticesAlone, 1uz) << "region " << static_cast<int>(region);
     EXPECT_EQ(diagram.verification.ringsOfUncertainFace, 0uz);
   }
+}
+
+// The grid of the sites was built from the input before anything looked at whether it is finite (SKVoronoi does
+// refuse such input, but it is made after the grid): the conversion of a position, a radius or a cell that is not
+// a number to the index of a bin is anything at all, a bin before the first among them, and was written to. (The
+// values are made from their bits: the tests are compiled with -ffast-math as the kits are.)
+TEST(apollonius, inputs_that_are_not_finite_are_refused)
+{
+  const double notANumber = std::bit_cast<double>(std::uint64_t{0x7FF8000000000000ull});
+  const double infinite = std::bit_cast<double>(std::uint64_t{0x7FF0000000000000ull});
+  const double3x3 cubic(double3(6.0, 0.0, 0.0), double3(0.0, 6.0, 0.0), double3(0.0, 0.0, 6.0));
+  const std::vector<double3> sites{double3(0.1, 0.2, 0.3), double3(0.6, 0.7, 0.8)};
+  const std::vector<double> radii{1.0, 1.2};
+
+  for (const double value : {notANumber, infinite, -infinite})
+  {
+    double3x3 cell = cubic;
+    cell.by = value;
+    EXPECT_THROW(SKApolloniusDiagram::create(cell, sites, radii), std::invalid_argument);
+
+    std::vector<double3> moved = sites;
+    moved[1].z = value;
+    EXPECT_THROW(SKApolloniusDiagram::create(cubic, moved, radii), std::invalid_argument);
+
+    EXPECT_THROW(SKApolloniusDiagram::create(cubic, sites, {1.0, value}), std::invalid_argument);
+  }
+  // a radius whose square is out of the range of a double, and a cell whose faces are
+  EXPECT_THROW(SKApolloniusDiagram::create(cubic, sites, {1.0, 1.0e200}), std::invalid_argument);
+  const double3x3 vast(double3(1.0e-150, 0.0, 0.0), double3(0.0, 1.0e200, 0.0), double3(0.0, 0.0, 1.0e200));
+  EXPECT_THROW(SKApolloniusDiagram::create(vast, sites, radii), std::invalid_argument);
+
+  // and what is finite is taken as before
+  const SKApolloniusDiagram diagram = SKApolloniusDiagram::create(cubic, sites, radii);
+  EXPECT_GT(diagram.largestEmptySphereRadius(), 0.0);
 }

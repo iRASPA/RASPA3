@@ -926,11 +926,18 @@ void ParallelTMMC::initializeWalkers(System templateSystem)
       // (an explicitly given 'FugacityCoefficient' would only be valid at one temperature)
       for (Component& component : system.components)
       {
-        // A component without critical constants has no Peng-Robinson to take a coefficient from:
-        // the one it was given (or the ideal gas's one) is kept, the same at every state point.
-        // A given coefficient is kept on a single temperature, where it is unambiguous.
-        if ((component.fugacityCoefficientGiven && numberOfTemperatures == 1uz) ||
-            !EquationOfState::hasCriticalConstants(component.criticalTemperature, component.criticalPressure))
+        // A given coefficient is kept on a single temperature, where it is unambiguous, and for a
+        // component without critical constants, which has no Peng-Robinson of its own to replace it.
+        // A coefficient that was not given is always taken anew. Every component without critical
+        // constants used to keep its value here, also one the equation of state had computed when
+        // the system was made. That was not wrong in this driver: the counted adsorbate is the only
+        // swappable component (see initializeWalkers), so without critical constants the fluid of
+        // the equation of state is an ideal gas and the coefficient is one at every state point,
+        // kept or computed. The test is on what was given all the same, as in the tempering
+        // drivers, where a mixture makes such a coefficient follow the state point.
+        if (component.fugacityCoefficientGiven &&
+            (numberOfTemperatures == 1uz ||
+             !EquationOfState::hasCriticalConstants(component.criticalTemperature, component.criticalPressure)))
         {
           continue;
         }
@@ -2084,7 +2091,8 @@ std::vector<double> ParallelTMMC::pooledLogPi(std::size_t temperature, std::opti
                                               std::vector<double>* chainIncrements,
                                               std::span<const double> directLogRatios,
                                               std::vector<double>* fullDirectWeights,
-                                              std::vector<std::size_t>* unsupportedIncrements)
+                                              std::vector<std::size_t>* unsupportedIncrements,
+                                              std::vector<double>* macrostateIncrements)
 {
   const std::size_t n = maxMacrostate - minMacrostate + 1uz;
   const std::size_t bins = systems.front().tmmc.lambdaBinCount();
@@ -2152,6 +2160,13 @@ std::vector<double> ParallelTMMC::pooledLogPi(std::size_t temperature, std::opti
     if (unsupportedIncrements)
       for (std::size_t i = 0; i < chain.size(); ++i)
         if (chain[i] <= -1e299) unsupportedIncrements->push_back(minMacrostate + i);
+    // The increments ln Pi(N+1) - ln Pi(N) as they go into the integration, one per macrostate but
+    // the last and the 'log of zero' sentinel where there is none. What is asked of a single
+    // increment (which blocks measured it, its error, the comparison of two estimators) is read
+    // from these: the differences of the integrated ln Pi only exist inside the longest connected
+    // run, so an increment outside the run of a block or of a leave-one-out replicate looked
+    // unmeasured, although its own transitions were all there.
+    if (macrostateIncrements) *macrostateIncrements = chain;
     return integrateIncrements(pooled, chain, bins, -1e300, -1e299);
   };
   if (direct.empty()) return integrate();
@@ -2332,6 +2347,17 @@ void ParallelTMMC::refineWindows(std::size_t completedCycles)
       return systems[a].tmmc.minMacrostate == systems[b].tmmc.minMacrostate &&
              systems[a].tmmc.maxMacrostate == systems[b].tmmc.maxMacrostate;
     };
+    // Until the ceiling is settled, refineCeiling estimates it twice: from the walkers with an even
+    // and from those with an odd index, and it needs every link of the tail in both. A window with
+    // several walkers per group always has both. With one walker per group a tail window needs two
+    // groups for that, whether the bias is shared or not: only the shared-bias branch kept the
+    // pairs, so that without a shared bias the first split or transfer of the tail left one of the
+    // two estimates without its links and no ceiling check gave a proposal from then on.
+    auto needsBothCeilingLanes = [&](std::size_t upper)
+    {
+      return replicas == 1uz && adaptiveCeiling && !ceilingFinalized &&
+             upper > ceilingAnchor(*nitrogenBETFillingCeiling) && completedCycles < ceilingPairDeadline(*this);
+    };
     // A passed window can donate an entire boundary replica group to its
     // struggling neighbour while retaining the configured minimum. Keeping
     // slots in window order preserves the exchange lanes and checkpoint IDs.
@@ -2353,10 +2379,19 @@ void ParallelTMMC::refineWindows(std::size_t completedCycles)
                  std::ranges::all_of(std::span(windowTravelTests).subspan(std::min(group, neighbour), 2uz * replicas),
                                      &WindowTravelTest::passed);
         };
+        // (a tail window that still needs both of its ceiling estimates gives a group away only
+        // when two stay behind)
+        auto keepsItsLanes = [&](std::size_t group, std::size_t neighbour, bool third)
+        {
+          return !needsBothCeilingLanes(systems[group].tmmc.maxMacrostate) ||
+                 (third && sameWindow(neighbour, group < neighbour ? neighbour + replicas : neighbour - replicas));
+        };
         std::size_t donor;
-        if (target >= start + 2uz * replicas && canDonate(target - replicas, target - 2uz * replicas))
+        if (target >= start + 2uz * replicas && canDonate(target - replicas, target - 2uz * replicas) &&
+            keepsItsLanes(target - replicas, target - 2uz * replicas, target >= start + 3uz * replicas))
           donor = target - replicas;
-        else if (target + 2uz * replicas < end && canDonate(target + replicas, target + 2uz * replicas))
+        else if (target + 2uz * replicas < end && canDonate(target + replicas, target + 2uz * replicas) &&
+                 keepsItsLanes(target + replicas, target + 2uz * replicas, target + 3uz * replicas < end))
           donor = target + replicas;
         else
           continue;
@@ -2450,9 +2485,10 @@ void ParallelTMMC::refineWindows(std::size_t completedCycles)
         double work{std::numeric_limits<double>::max()};
       };
       Split feasible, planned;
-      const bool keepPairs = sharedBias && adaptiveCeiling && !ceilingFinalized &&
-                             hi > ceilingAnchor(*nitrogenBETFillingCeiling) &&
-                             completedCycles < ceilingPairDeadline(*this);
+      const bool keepPairs = (sharedBias && adaptiveCeiling && !ceilingFinalized &&
+                              hi > ceilingAnchor(*nitrogenBETFillingCeiling) &&
+                              completedCycles < ceilingPairDeadline(*this)) ||
+                             needsBothCeilingLanes(hi);
       for (std::size_t left = 1; left < groups; ++left)
       {
         if (!adaptiveWalkers && left != groups / 2uz) continue;
@@ -2838,8 +2874,16 @@ double tmmcFugacity(const System& system, std::size_t temperatureCount, double p
   const auto id = system.tmmcComponent();
   const auto& component = system.components[id];
   double coefficient = component.fugacityCoefficient.value_or(1.0);
-  if (!(component.fugacityCoefficientGiven && temperatureCount == 1uz) &&
-      EquationOfState::hasCriticalConstants(component.criticalTemperature, component.criticalPressure))
+  // A given coefficient is kept on a single temperature and for a component without critical
+  // constants; every other one is computed at this pressure. (A component without critical
+  // constants used to keep its coefficient whether it was given or not. With the single swappable
+  // component of this driver that is the ideal gas's one at every pressure, so the two agree; the
+  // test is on what was given so that it stays right if a second fluid component is ever let in.)
+  const bool keepsGivenCoefficient =
+      component.fugacityCoefficientGiven &&
+      (temperatureCount == 1uz ||
+       !EquationOfState::hasCriticalConstants(component.criticalTemperature, component.criticalPressure));
+  if (!keepsGivenCoefficient)
   {
     std::vector<EquationOfState::FluidInput> fluid;
     for (const auto& c : system.components)
@@ -8095,6 +8139,9 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
     std::print(coexistence, "# box volume {:.4f} [A^3]; jackknife errors over the blocks of production\n",
                volume);
     std::print(coexistence,
+               "# an error is 'nan' without three leave-one-block-out solutions: those need every macrostate\n"
+               "# in every replicate and, for the saturation pressure, the normalization of column 13\n");
+    std::print(coexistence,
                "# the saturation pressure follows from beta p V = ln Xi, normalized by the empty-box\n"
                "# state when sampled (column 13 = 0), otherwise approximately by an ideal-gas reference\n"
                "# at the dilute end of the scanned pressure range (column 13 = 1)\n");
@@ -8112,6 +8159,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
 
   bool anyApproximateNormalization = false;
   bool anyUnavailableSaturationPressure = false;
+  bool anyUnavailableCoexistenceError = false;
 
   if (computeBET)
   {
@@ -8151,40 +8199,52 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
     std::vector<double> chain;
     std::vector<std::vector<double>> jackknifeChain;
     std::vector<double> fullWeights;
+    // (the increments of the full estimate, of every block and of every leave-one-out replicate
+    // are taken as they are before the integration; see below)
+    std::vector<double> increments;
     const auto logPi = pooledLogPi(temperatureIndex, std::nullopt, false, true, nullptr, shifts,
-                                   compareChain ? &chain : nullptr, directShifts, &fullWeights);
-    std::vector<std::vector<double>> blockLogPi;
+                                   compareChain ? &chain : nullptr, directShifts, &fullWeights, nullptr, &increments);
     std::vector<std::vector<double>> jackknifeLogPi;
+    std::vector<std::vector<double>> blockIncrements(availableBlocks);
+    std::vector<std::vector<double>> jackknifeIncrements(availableBlocks);
     for (std::size_t block = 0; block < availableBlocks; ++block)
     {
-      blockLogPi.push_back(pooledLogPi(temperatureIndex, block, false, false, nullptr, shifts, nullptr, directShifts));
+      (void)pooledLogPi(temperatureIndex, block, false, false, nullptr, shifts, nullptr, directShifts, nullptr, nullptr,
+                        &blockIncrements[block]);
       jackknifeLogPi.push_back(pooledLogPi(temperatureIndex, block, true, false, nullptr, shifts,
                                            compareChain ? &jackknifeChain.emplace_back() : nullptr, directShifts,
-                                           &fullWeights));
+                                           &fullWeights, nullptr, &jackknifeIncrements[block]));
     }
 
     // How well the collection matrix supports every increment ln Pi(N+1) - ln Pi(N): the number of blocks that
     // have it and its jackknife error. Nothing stands in for an increment the matrix does not have or has badly, so
     // both are reported. (The error comes from the scatter between blocks: it does not see an error they share.)
+    // 'hasIncrement' is for the integrated ln Pi: whether both ends of an increment are in its connected run.
     auto hasIncrement = [&](const std::vector<double>& values, std::size_t index) -> bool
     {
       return index + 1uz < values.size() && values[index] > logZeroThreshold && values[index + 1uz] > logZeroThreshold;
     };
+    // 'measured' is for the increments themselves. The blocks and the replicates were counted with
+    // 'hasIncrement' on their integrated ln Pi, which holds only the longest connected run: a block
+    // with a gap anywhere lost every increment on the short side of it, so that well-measured
+    // increments were reported as measured in a few blocks only, and a replicate that had lost one
+    // link dropped out of the error of all the increments beyond it.
+    auto measured = [&](const std::vector<double>& values, std::size_t index) -> bool
+    { return index < values.size() && values[index] > logZeroThreshold; };
     std::vector<std::size_t> incrementBlocks(numberOfMacrostates, 0uz);
     std::vector<double> incrementError(numberOfMacrostates, 0.0);
     for (std::size_t index = 0; index + 1uz < numberOfMacrostates; ++index)
     {
       incrementBlocks[index] = static_cast<std::size_t>(std::ranges::count_if(
-          blockLogPi, [&](const std::vector<double>& values) { return hasIncrement(values, index); }));
+          blockIncrements, [&](const std::vector<double>& values) { return measured(values, index); }));
       std::vector<double> leaveOneOutValues;
-      for (const std::vector<double>& values : jackknifeLogPi)
+      for (const std::vector<double>& values : jackknifeIncrements)
       {
-        if (hasIncrement(values, index)) leaveOneOutValues.push_back(values[index + 1uz] - values[index]);
+        if (measured(values, index)) leaveOneOutValues.push_back(values[index]);
       }
-      if (hasIncrement(logPi, index))
+      if (measured(increments, index))
       {
-        incrementError[index] =
-            jackknifeErrorEstimate(leaveOneOutValues, logPi[index + 1uz] - logPi[index], availableBlocks);
+        incrementError[index] = jackknifeErrorEstimate(leaveOneOutValues, increments[index], availableBlocks);
       }
     }
     {
@@ -8205,7 +8265,10 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
       };
       std::vector<std::size_t> missing;
       std::vector<std::size_t> poor;
-      std::size_t worst = 0uz;
+      // The largest error among the increments that ln Pi is made of. The search started at the first increment
+      // whether ln Pi has it or not: its error is set wherever it is measured, also on a stretch that is not
+      // connected to the reported one, and such an error was reported as the largest when it was.
+      std::optional<std::size_t> worst;
       for (std::size_t index = 0; index + 1uz < numberOfMacrostates; ++index)
       {
         if (!hasIncrement(logPi, index))
@@ -8218,13 +8281,16 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
         {
           poor.push_back(index);
         }
-        if (incrementError[index] > incrementError[worst]) worst = index;
+        if (!worst.has_value() || incrementError[index] > incrementError[*worst]) worst = index;
       }
       std::print(stream, "Collection-matrix support of ln Pi at {} K\n", temperature);
       std::print(stream, "    increments ln Pi(N+1) - ln Pi(N):      {} of {} measured\n",
                  numberOfMacrostates - 1uz - missing.size(), numberOfMacrostates - 1uz);
-      std::print(stream, "    largest error of an increment:         {:.3f} (out of N = {})\n", incrementError[worst],
-                 minMacrostate + worst);
+      if (worst.has_value())
+      {
+        std::print(stream, "    largest error of an increment:         {:.3f} (out of N = {})\n",
+                   incrementError[*worst], minMacrostate + *worst);
+      }
       if (!missing.empty())
       {
         std::print(stream,
@@ -8336,7 +8402,8 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
       }
       std::print(lnpiFile, "# reweight exactly with ln Pi(N; f) = ln Pi(N) + N ln(f / f_ref)\n");
       std::print(lnpiFile, "# column 1: N [molecules]\n");
-      std::print(lnpiFile, "# column 2, 3: ln Pi(N), error (normalized to unit total probability)\n");
+      std::print(lnpiFile, "# column 2, 3: ln Pi(N), error (normalized to unit total probability; the error is\n"
+                           "#              'nan' without three leave-one-block-out solutions over the same N)\n");
       std::print(lnpiFile, "# column 4: visits (summed over the windows)\n");
       std::print(lnpiFile, "# column 5: error of the increment ln Pi(N+1) - ln Pi(N)\n");
       std::print(lnpiFile, "# column 6: number of blocks that measured the increment\n\n");
@@ -8347,6 +8414,22 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
       {
         blockLogNormalization[block] = logSumExpRange(jackknifeLogPi[block], 0uz, numberOfMacrostates);
       }
+      // A replicate is normalized over the macrostates it has. One that has lost a link holds only
+      // its longest connected run, so its unit total probability is that of fewer states and all
+      // its values are shifted by the weight that is missing: that shift went into the error bar of
+      // every macrostate of the run. Only the replicates over the same macrostates as the full
+      // estimate are compared with it, and without three of those there is no error ('nan').
+      std::vector<std::size_t> comparableReplicates;
+      for (std::size_t block = 0; block < availableBlocks; ++block)
+      {
+        bool sameSupport =
+            blockLogNormalization[block] > logZeroThreshold && jackknifeLogPi[block].size() == logPi.size();
+        for (std::size_t index = 0; sameSupport && index < numberOfMacrostates; ++index)
+        {
+          sameSupport = (jackknifeLogPi[block][index] > logZeroThreshold) == (logPi[index] > logZeroThreshold);
+        }
+        if (sameSupport) comparableReplicates.push_back(block);
+      }
 
       for (std::size_t index = 0; index < numberOfMacrostates; ++index)
       {
@@ -8354,17 +8437,18 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
         const double normalized = logPi[index] - logNormalization;
 
         std::vector<double> blockValues;
-        blockValues.reserve(availableBlocks);
-        for (std::size_t block = 0; block < availableBlocks; ++block)
+        blockValues.reserve(comparableReplicates.size());
+        for (const std::size_t block : comparableReplicates)
         {
-          if (jackknifeLogPi[block][index] > logZeroThreshold && blockLogNormalization[block] > logZeroThreshold)
-          {
-            blockValues.push_back(jackknifeLogPi[block][index] - blockLogNormalization[block]);
-          }
+          blockValues.push_back(jackknifeLogPi[block][index] - blockLogNormalization[block]);
         }
-        const double error = jackknifeErrorEstimate(blockValues, normalized, availableBlocks);
+        // (the text 'nan' is written out: a not-a-number is not formatted reliably under -ffast-math)
+        const std::string error =
+            comparableReplicates.size() >= 3uz
+                ? std::format("{: .6e}", jackknifeErrorEstimate(blockValues, normalized, availableBlocks))
+                : std::string(" nan");
 
-        std::print(lnpiFile, "{:6d}   {: .10e} {: .6e}   {}   {: .4e} {}\n", minMacrostate + index, normalized, error,
+        std::print(lnpiFile, "{:6d}   {: .10e} {}   {}   {: .4e} {}\n", minMacrostate + index, normalized, error,
                    totalHistogram[index], incrementError[index], incrementBlocks[index]);
       }
     }
@@ -8396,18 +8480,23 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
     const bool errorsAvailable =
         fullSupport && availableBlocks >= 3uz && std::ranges::all_of(jackknifeLogPi, connected);
     auto& validity = outputJson["output"]["tmmc"]["isothermSupport"][temperatureIndex];
-    PairedEstimate pairedPi, hops;
+    // (pairedIncrements: the increments of the global estimate before the integration, for the
+    // comparison per increment below)
+    PairedEstimate pairedPi, hops, pairedIncrements;
     if (localFugacity)
     {
       // Reconstruct the global control separately, without overwriting
       // primary support diagnostics or the selected isotherm.
       std::vector<double> controlWeights;
       pairedPi.global = pooledLogPi(temperatureIndex, std::nullopt, false, false, nullptr, {},
-                                    compareChain ? &hops.global : nullptr, {}, &controlWeights);
+                                    compareChain ? &hops.global : nullptr, {}, &controlWeights, nullptr,
+                                    &pairedIncrements.global);
+      pairedIncrements.globalJackknife.resize(availableBlocks);
       for (std::size_t b = 0; b < availableBlocks; ++b)
         pairedPi.globalJackknife.push_back(pooledLogPi(temperatureIndex, b, true, false, nullptr, {},
                                                        compareChain ? &hops.globalJackknife.emplace_back() : nullptr,
-                                                       {}, &controlWeights));
+                                                       {}, &controlWeights, nullptr,
+                                                       &pairedIncrements.globalJackknife[b]));
       auto& report = outputJson["output"]["tmmc"]["localFugacity"][temperatureIndex];
       report = {{"temperature", temperature},
                 {"connected", fullSupport},
@@ -8429,14 +8518,18 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
         hop["logReferenceRatio"] = shifts[k];
         report["lambdaIncrements"].push_back(std::move(hop));
       }
+      // The two estimates of an increment are compared as they are measured. They were taken as
+      // differences of the two integrated ln Pi, each cut to its own longest connected run: where
+      // either estimate, or one of its replicates, had a gap elsewhere, a measured increment was
+      // reported as missing or its error was left out.
       for (std::size_t i = 0; i + 1uz < logPi.size(); ++i)
       {
-        auto link = pairedPi.compare(logPi, jackknifeLogPi,
-                                     [&](const auto& pi) -> std::optional<double>
-                                     {
-                                       if (!hasIncrement(pi, i)) return std::nullopt;
-                                       return pi[i + 1uz] - pi[i];
-                                     });
+        auto link = pairedIncrements.compare(increments, jackknifeIncrements,
+                                             [&](const auto& values) -> std::optional<double>
+                                             {
+                                               if (!measured(values, i)) return std::nullopt;
+                                               return values[i];
+                                             });
         link["N"] = minMacrostate + i;
         const auto path = std::span(shifts).subspan(i * nLambda, nLambda);
         link["logFugacityRatio"] = std::accumulate(path.begin(), path.end(), 0.0);
@@ -9061,51 +9154,80 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
       continue;
     }
 
-    // coexistence solves with one block left out, for the (jackknife) error bars
+    // Coexistence solves with one block left out, for the (jackknife) error bars. They are made
+    // only where the isotherm errors are: at least three blocks, and the full estimate and every
+    // replicate over all the macrostates. A replicate that has lost a link holds only its longest
+    // connected run: it was solved all the same, and gave either no coexistence (dropped from the
+    // error without a word) or that of a cut distribution. With fewer than three solutions the
+    // error was printed as 0.0, as if the point were exact; it is 'nan' (null in the JSON) now.
+    // The saturation pressure of a replicate is compared only when it is normalized as that of the
+    // full estimate is: the empty-box and the ideal-gas reference differ by more than the scatter.
     std::vector<double> blockFugacities, blockPressures, blockVaporDensities, blockLiquidDensities;
-    for (std::size_t block = 0; block < availableBlocks; ++block)
+    const bool hasSaturationPressure = point->saturationPressurePa.has_value();
+    if (errorsAvailable)
     {
-      const std::optional<CoexistencePoint> blockPoint = solveCoexistence(jackknifeLogPi[block]);
-      if (!blockPoint.has_value()) continue;
-      blockFugacities.push_back(blockPoint->fugacityPa);
-      blockVaporDensities.push_back(blockPoint->vaporDensity);
-      blockLiquidDensities.push_back(blockPoint->liquidDensity);
-      if (blockPoint->saturationPressurePa.has_value())
+      for (std::size_t block = 0; block < availableBlocks; ++block)
       {
-        blockPressures.push_back(blockPoint->saturationPressurePa.value());
+        const std::optional<CoexistencePoint> blockPoint = solveCoexistence(jackknifeLogPi[block]);
+        if (!blockPoint.has_value()) continue;
+        blockFugacities.push_back(blockPoint->fugacityPa);
+        blockVaporDensities.push_back(blockPoint->vaporDensity);
+        blockLiquidDensities.push_back(blockPoint->liquidDensity);
+        if (hasSaturationPressure && blockPoint->saturationPressurePa.has_value() &&
+            blockPoint->saturationPressureFromEmptyBox == point->saturationPressureFromEmptyBox)
+        {
+          blockPressures.push_back(blockPoint->saturationPressurePa.value());
+        }
       }
     }
-    const double fugacityError = jackknifeErrorEstimate(blockFugacities, point->fugacityPa, availableBlocks);
-    const bool hasSaturationPressure = point->saturationPressurePa.has_value();
+    const bool hasErrors = blockFugacities.size() >= 3uz;
+    const bool hasPressureError = hasSaturationPressure && blockPressures.size() >= 3uz;
+    const double fugacityError =
+        hasErrors ? jackknifeErrorEstimate(blockFugacities, point->fugacityPa, availableBlocks) : 0.0;
     const double pressureError =
-        hasSaturationPressure ? jackknifeErrorEstimate(blockPressures, point->saturationPressurePa.value(), availableBlocks) : 0.0;
+        hasPressureError ? jackknifeErrorEstimate(blockPressures, point->saturationPressurePa.value(), availableBlocks)
+                         : 0.0;
+    const double vaporDensityError =
+        hasErrors ? jackknifeErrorEstimate(blockVaporDensities, point->vaporDensity, availableBlocks) : 0.0;
+    const double liquidDensityError =
+        hasErrors ? jackknifeErrorEstimate(blockLiquidDensities, point->liquidDensity, availableBlocks) : 0.0;
+    // (the text 'nan' is written out: a not-a-number is not formatted reliably under -ffast-math)
+    auto errorColumn = [](bool available, double value)
+    { return available ? std::format("{: .6e}", value) : std::string(" nan"); };
     const std::string saturationPressureText =
-        hasSaturationPressure ? std::format("{: .6e} {: .6e}", point->saturationPressurePa.value(), pressureError)
+        hasSaturationPressure ? std::format("{: .6e} {}", point->saturationPressurePa.value(),
+                                            errorColumn(hasPressureError, pressureError))
                               : std::string(" nan nan");
     anyUnavailableSaturationPressure = anyUnavailableSaturationPressure || !hasSaturationPressure;
-    const double vaporDensityError = jackknifeErrorEstimate(blockVaporDensities, point->vaporDensity, availableBlocks);
-    const double liquidDensityError = jackknifeErrorEstimate(blockLiquidDensities, point->liquidDensity, availableBlocks);
+    anyUnavailableCoexistenceError =
+        anyUnavailableCoexistenceError || !hasErrors || (hasSaturationPressure && !hasPressureError);
 
     anyApproximateNormalization =
         anyApproximateNormalization || (hasSaturationPressure && !point->saturationPressureFromEmptyBox);
 
     std::print(coexistence,
-               "{:10.4f}   {: .6e} {: .6e}   {}   {: .6e} {: .6e}   {: .6e} {: .6e}   "
+               "{:10.4f}   {: .6e} {}   {}   {: .6e} {}   {: .6e} {}   "
                "{: .6e} {: .6e}   {: .6e}   {}\n",
-               temperature, point->fugacityPa, fugacityError, saturationPressureText,
-               point->vaporDensity, vaporDensityError, point->liquidDensity, liquidDensityError, point->vaporMolecules,
+               temperature, point->fugacityPa, errorColumn(hasErrors, fugacityError), saturationPressureText,
+               point->vaporDensity, errorColumn(hasErrors, vaporDensityError), point->liquidDensity,
+               errorColumn(hasErrors, liquidDensityError), point->vaporMolecules,
                point->liquidMolecules, point->valleyDepth,
                point->saturationPressureFromEmptyBox ? 0 : (hasSaturationPressure ? 1 : 2));
 
     std::print(stream,
-               "    {:15.4f}    {: .6e} ± {:.2e}   {}{}  {:9.4f} ± {:7.4f}   "
-               "{:9.4f} ± {:7.4f}\n",
-               temperature, point->fugacityPa, fugacityError,
+               "    {:15.4f}    {: .6e} ± {}   {}{}  {:9.4f} ± {}   "
+               "{:9.4f} ± {}\n",
+               temperature, point->fugacityPa,
+               hasErrors ? std::format("{:.2e}", fugacityError) : std::format("{:>8}", "nan"),
                hasSaturationPressure
-                   ? std::format("{: .6e} ± {:.2e}", point->saturationPressurePa.value(), pressureError)
+                   ? std::format("{: .6e} ± {}", point->saturationPressurePa.value(),
+                                 hasPressureError ? std::format("{:.2e}", pressureError) : std::format("{:>8}", "nan"))
                    : std::format("{:>24}", "not available"),
                point->saturationPressureFromEmptyBox ? ' ' : (hasSaturationPressure ? '*' : '#'),
-               point->vaporDensity, vaporDensityError, point->liquidDensity, liquidDensityError);
+               point->vaporDensity,
+               hasErrors ? std::format("{:7.4f}", vaporDensityError) : std::format("{:>7}", "nan"),
+               point->liquidDensity,
+               hasErrors ? std::format("{:7.4f}", liquidDensityError) : std::format("{:>7}", "nan"));
 
     // the coexistence molecule-number distribution (for inspection and finite-size scaling)
     std::ofstream distribution(std::format("output/vle_distribution_{}.parallel_tmmc.txt", temperature),
@@ -9127,12 +9249,18 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
 
     nlohmann::json vleEntry;
     vleEntry["temperature"] = temperature;
+    // (an error that is not available is null, as the saturation pressure without a normalization is)
+    auto errorValue = [](bool available, double value) -> nlohmann::json
+    {
+      if (available) return value;
+      return nullptr;
+    };
     vleEntry["fugacity"] = point->fugacityPa;
-    vleEntry["fugacityError"] = fugacityError;
+    vleEntry["fugacityError"] = errorValue(hasErrors, fugacityError);
     if (hasSaturationPressure)
     {
       vleEntry["saturationPressure"] = point->saturationPressurePa.value();
-      vleEntry["saturationPressureError"] = pressureError;
+      vleEntry["saturationPressureError"] = errorValue(hasPressureError, pressureError);
     }
     else
     {
@@ -9140,9 +9268,9 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
       vleEntry["saturationPressureError"] = nullptr;
     }
     vleEntry["vaporDensity"] = point->vaporDensity;
-    vleEntry["vaporDensityError"] = vaporDensityError;
+    vleEntry["vaporDensityError"] = errorValue(hasErrors, vaporDensityError);
     vleEntry["liquidDensity"] = point->liquidDensity;
-    vleEntry["liquidDensityError"] = liquidDensityError;
+    vleEntry["liquidDensityError"] = errorValue(hasErrors, liquidDensityError);
     vleEntry["valleyDepth"] = point->valleyDepth;
     vleEntry["saturationPressureNormalization"] =
         point->saturationPressureFromEmptyBox ? "empty-box"
@@ -9165,6 +9293,12 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
       std::print(stream, "       loading at the dilute end of the pressure range, so no state of known pressure is in\n");
       std::print(stream, "       reach; set 'MacroStateMinimumNumberOfMolecules' to 0. The coexistence fugacity and\n");
       std::print(stream, "       densities do not depend on it)\n");
+    }
+    if (anyUnavailableCoexistenceError)
+    {
+      std::print(stream, "    (nan: no error estimate. It takes three solutions with one block of the production left\n");
+      std::print(stream, "       out, each over all the macrostates and, for the saturation pressure, normalized as\n");
+      std::print(stream, "       the full estimate is)\n");
     }
     std::print(stream, "    coexistence written to output/vle_coexistence.parallel_tmmc.txt\n");
     std::print(stream, "    coexistence P(N) written to output/vle_distribution_{{T}}.parallel_tmmc.txt\n\n");

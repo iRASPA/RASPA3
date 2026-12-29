@@ -1132,6 +1132,89 @@ TEST(energy_nldft, a_state_past_what_an_exponential_holds_is_still_a_site_for_on
   }
 }
 
+// The descent goes down the grand potential by its own gradient, rho dV (ln rho - x) with the exponent x of the
+// update as it stands. It was given the gradient of the update held to what an exponential holds, which is another
+// wherever the field of a filling site has come up past 690 kT or a state lies more than 80 kT below where it
+// will end: the history of the descent then held none of the hard-sphere curvature of the states round such a
+// site, and its directions were ones the grand potential rises along. Every step was then cut back to nothing,
+// and a pressure ended on a grand potential that had stopped moving short of the solution, given out as one, or,
+// with sites a few voxels apart that have their molecules to share out, without a solution.
+TEST(energy_nldft, sites_past_what_an_exponential_holds_are_solved_where_they_are_close_together)
+{
+  const std::size_t n = 32;
+  const uint3 gridSize{32, 32, 32};
+  const UnitCell cell(20.0, 20.0, 20.0);
+  const std::size_t N = n * n * n;
+  const std::size_t M = 4;
+
+  // 'side' deep states along each axis, 'stride' voxels apart, from the voxel a block of the coarser grid starts at
+  auto isothermWith = [&](std::size_t side, std::size_t stride)
+  {
+    NLDFTOptions options;
+    options.pressurePoints = 4;
+    options.xLow = 1.0e-5;
+    options.xHigh = 1.0;
+    options.targetSpacing = 1.3;  // two voxels to a block along every axis
+
+    std::vector<float> energy(N, 0.0f);
+    std::vector<float> orientations(N * M, 0.0f);
+    for (std::size_t a = 0; a < side; ++a)
+    {
+      for (std::size_t b = 0; b < side; ++b)
+      {
+        for (std::size_t c = 0; c < side; ++c)
+        {
+          const std::size_t voxel = ((16 + stride * a) * n + 16 + stride * b) * n + 16 + stride * c;
+          orientations[voxel * M + 0] = static_cast<float>(-5000.0 * options.temperature);
+        }
+      }
+    }
+    return nldftIsothermOnGrid(energy, gridSize, cell, options, orientations, M);
+  };
+  auto loadingsOf = [](const NLDFTGridIsotherm &result)
+  {
+    std::vector<double> loadings;
+    for (const IsothermPoint &point : result.isotherm) loadings.push_back(point.moleculesPerCell);
+    return loadings;
+  };
+
+  // A site holds its one molecule, and at saturation the box round it holds the saturated gas besides, most of
+  // a molecule more. Coming to saturation in a few large steps of the pressure, the descent stopped at the one
+  // molecule and gave that out as the solution. Eight such states in one block of the coarser grid are one site
+  // and hold what the single state does.
+  const NLDFTGridIsotherm single = isothermWith(1, 1);
+  const NLDFTGridIsotherm sharedBlock = isothermWith(2, 1);
+  EXPECT_EQ(single.unconverged, 0u);
+  EXPECT_EQ(sharedBlock.unconverged, 0u);
+  EXPECT_EQ(sharedBlock.pointsWithoutASolution, 0u);
+  const std::vector<double> one = loadingsOf(single);
+  const std::vector<double> eight = loadingsOf(sharedBlock);
+  ASSERT_EQ(one.size(), 4u);
+  ASSERT_EQ(eight.size(), 4u);
+  EXPECT_NEAR(one.front(), 1.0, 0.01);
+  EXPECT_GT(one.back(), 1.5);
+  for (std::size_t point = 0; point < 4; ++point)
+  {
+    EXPECT_NEAR(eight[point], one[point], 1.0e-3 * one[point]) << "point " << point;
+  }
+
+  // Eight sites in neighbouring blocks, 1.25 Å apart: too close for a molecule each. Every pressure has a
+  // solution, with more than one molecule and fewer than eight, and the loading does not fall with the pressure.
+  // The last pressure used to end without one.
+  const NLDFTGridIsotherm neighbours = isothermWith(2, 2);
+  EXPECT_EQ(neighbours.unconverged, 0u);
+  EXPECT_EQ(neighbours.pointsWithoutASolution, 0u);
+  const std::vector<double> crowded = loadingsOf(neighbours);
+  ASSERT_EQ(crowded.size(), 4u);
+  for (std::size_t point = 0; point < 4; ++point)
+  {
+    EXPECT_GT(crowded[point], 1.2) << "point " << point;
+    EXPECT_LT(crowded[point], 8.0) << "point " << point;
+    if (point > 0) EXPECT_GE(crowded[point], crowded[point - 1] - 1.0e-6) << "point " << point;
+  }
+  EXPECT_GT(crowded.back(), crowded.front() + 0.5);
+}
+
 // The spherical solver (one orientation) holds its pore against the spherical bulk, whatever site offsets the
 // options carry: the bulk used to be the multi-site fluid while the pore solved the one-site functional.
 TEST(energy_nldft, the_spherical_solver_ignores_site_offsets)

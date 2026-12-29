@@ -385,6 +385,19 @@ DynamicallyCorrectedTSTFreeEnergy::DynamicallyCorrectedTSTFreeEnergy(System temp
     }
   };
   requireProbability(settings.reinsertionTaggedProbability, "ReinsertionTaggedProbability");
+  // The reinsertion of the tagged molecule draws its bead from the support of the window (four standard
+  // deviations about its center, clipped to the grid) and is refused for a bead that is outside it, which the
+  // reverse move could not put back. The translation is what brings such a bead in: a window that starts with
+  // the bead outside its support, as after the layout of the windows, would with reinsertions alone never
+  // move the tagged molecule again, and one that starts inside would sample the cut-off distribution where
+  // the reweighting takes the whole of it. A probability of one was allowed.
+  if (!(settings.reinsertionTaggedProbability < 1.0))
+  {
+    throw std::runtime_error(std::format(
+        "dcTST: 'ReinsertionTaggedProbability' must be below 1 (got {}): the tagged molecule needs its "
+        "translation move too, the reinsertion alone cannot bring its bead into the support of a window\n",
+        settings.reinsertionTaggedProbability));
+  }
   requireProbability(settings.taggedMoveFraction, "TaggedMoveFraction");
   if (settings.mirrorSymmetry && occupancyMode)
   {
@@ -953,8 +966,15 @@ void DynamicallyCorrectedTSTFreeEnergy::buildWindows()
   const double stiffness = (settings.windowStiffness > 0.0) ? settings.windowStiffness : 4.0 / (spacing * spacing);
 
   // the centers of the plain coordinate in the period [-lambda/2, lambda/2), and whether they go around it: the
-  // gap across +-lambda/2 is then one between neighbours like the others (within a factor of the widest of them)
+  // widest gap between neighbours on the circle is then one like the others (within a factor of the widest of
+  // them). Otherwise that gap is the part of the period the windows leave open, and the windows are an arc with
+  // two ends.
+  // (The gap across +-lambda/2 was taken for the open part whatever its width, and compared with the widest of
+  // the others: an arc of windows that straddles +-lambda/2, a 'WindowRange' about the cage center, has its
+  // open part in the middle of the sorted centers and a gap like the others across +-lambda/2. It was said to
+  // go around the period, and its two ends were neighbours whose overlap, none, was the minimum reported.)
   windowsClosePeriod = false;
+  windowsOpenAfterCenter.reset();
   if (plain)
   {
     for (double& center : centers) center = barrier.reducedCoordinate(center);
@@ -964,9 +984,19 @@ void DynamicallyCorrectedTSTFreeEnergy::buildWindows()
                  sorted.end());
     if (sorted.size() > 1uz)
     {
-      double widestGap{0.0};
-      for (std::size_t k = 0; k + 1 < sorted.size(); ++k) widestGap = std::max(widestGap, sorted[k + 1] - sorted[k]);
-      windowsClosePeriod = (lambda - (sorted.back() - sorted.front())) <= 1.5 * widestGap;
+      // gap k follows center k; the last one crosses +-lambda/2
+      std::vector<double> gaps(sorted.size());
+      for (std::size_t k = 0; k + 1 < sorted.size(); ++k) gaps[k] = sorted[k + 1] - sorted[k];
+      gaps.back() = lambda - (sorted.back() - sorted.front());
+      const std::size_t widest =
+          static_cast<std::size_t>(std::distance(gaps.begin(), std::max_element(gaps.begin(), gaps.end())));
+      double widestOfTheOthers{0.0};
+      for (std::size_t k = 0; k < gaps.size(); ++k)
+      {
+        if (k != widest) widestOfTheOthers = std::max(widestOfTheOthers, gaps[k]);
+      }
+      windowsClosePeriod = gaps[widest] <= 1.5 * widestOfTheOthers;
+      if (!windowsClosePeriod) windowsOpenAfterCenter = sorted[widest];
     }
   }
 
@@ -2422,15 +2452,23 @@ DynamicallyCorrectedTSTFreeEnergy::ProfileResult DynamicallyCorrectedTSTFreeEner
     // overlap with the next distinct center (repeated windows share a center and are skipped)
     // (where the windows go around the period, the next center of the last one is the first, across +-lambda/2:
     // that pair was left out, and a gap in the coverage at the cage center went unreported)
+    // (and where the windows are an arc of the period, its two ends are not neighbours, wherever on the period
+    // the open part is: see 'windowsOpenAfterCenter')
     result.overlap.assign(windows.size(), 0.0);
     result.overlapDefined.assign(windows.size(), 0);
+    const bool onCircle = windowsClosePeriod || windowsOpenAfterCenter.has_value();
     for (std::size_t i = 0; i < order.size(); ++i)
     {
+      if (windowsOpenAfterCenter.has_value() &&
+          std::abs(windows[order[i]].center - windowsOpenAfterCenter.value()) <= 1e-9)
+      {
+        continue;
+      }
       std::size_t j = i + 1;
       while (j < order.size() && windows[order[j]].center <= windows[order[i]].center) ++j;
       if (j == order.size())
       {
-        if (!windowsClosePeriod || !(windows[order.front()].center < windows[order[i]].center)) continue;
+        if (!onCircle || !(windows[order.front()].center < windows[order[i]].center)) continue;
         j = 0;
       }
       result.overlap[order[i]] = result.overlapMatrix[(order[i] + 1uz) * numberOfStates + (order[j] + 1uz)];
@@ -2689,9 +2727,19 @@ void DynamicallyCorrectedTSTFreeEnergy::output()
       std::print(file, "# pilot forbidden above [A]: {}\n",
                  occupancyMode ? std::format("{:.6f}", grid.barrier) : std::string("none"));
       std::print(file, "# column 1: x [A]\n# column 2: pilot histogram (all molecules)\n");
-      std::print(file, "# columns 3..{}: counts of window 0..{}\n# columns {}..{}: bias of window 0..{}\n",
-                 2 + windows.size(), windows.size() - 1, 3 + windows.size(), 2 + 2 * windows.size(),
-                 windows.size() - 1);
+      // (a run without windows, the pilot alone or one stopped before the windows were laid out, has the two
+      // columns above only: the index of the last window, the number of windows minus one of an unsigned count,
+      // was printed as 18446744073709551615)
+      if (windows.empty())
+      {
+        std::print(file, "# no windows: the pilot histogram only\n");
+      }
+      else
+      {
+        std::print(file, "# columns 3..{}: counts of window 0..{}\n# columns {}..{}: bias of window 0..{}\n",
+                   2 + windows.size(), windows.size() - 1, 3 + windows.size(), 2 + 2 * windows.size(),
+                   windows.size() - 1);
+      }
       const std::vector<double> pilotHistogram = pooledPilotHistogram();
       for (std::size_t b = 0; b < grid.numberOfBins; ++b)
       {

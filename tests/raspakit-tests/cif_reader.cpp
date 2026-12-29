@@ -502,3 +502,96 @@ O1  Q    0.5 0.0 0.0
         << "site " << i << " should be " << expected[i];
   }
 }
+
+namespace
+{
+// the Hall number a file with the given space-group lines is read with (a general site in a cubic cell)
+std::size_t hallNumberOfSpaceGroupLines(const ForceField& forceField, const std::string& lines)
+{
+  const std::string cif = std::format(R"(
+data_test
+_cell_length_a 10.0
+_cell_length_b 10.0
+_cell_length_c 10.0
+_cell_angle_alpha 90.0
+_cell_angle_beta 90.0
+_cell_angle_gamma 90.0
+{}
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+Si1 Si 0.1 0.2 0.3
+)",
+                                      lines);
+  const auto parsed = CIFReader::readCIFString(cif, forceField, CIFReader::UseChargesFrom::CIF_File);
+  EXPECT_TRUE(parsed.has_value()) << lines;
+  return parsed.has_value() ? std::get<1>(parsed.value()) : 0uz;
+}
+}  // namespace
+
+// A Hall symbol that names no setting (a placeholder, or a symbol that is not tabulated) after a Hermann-Mauguin
+// symbol or a group number: it erased the setting those had given, and the crystal was expanded in P 1.
+TEST(cif_reader, a_hall_symbol_that_names_no_setting_keeps_the_space_group_of_the_other_tags)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, false);
+  const std::size_t reference = hallNumberOfSpaceGroupLines(forceField, "_space_group_name_H-M_alt 'P m -3 m'");
+  ASSERT_NE(reference, 1uz);
+  for (const std::string placeholder : {"?", ".", "''", "'no such symbol'"})
+  {
+    EXPECT_EQ(hallNumberOfSpaceGroupLines(
+                  forceField,
+                  std::format("_space_group_name_H-M_alt 'P m -3 m'\n_space_group_name_Hall {}", placeholder)),
+              reference)
+        << placeholder;
+    EXPECT_EQ(hallNumberOfSpaceGroupLines(
+                  forceField, std::format("_space_group_IT_number 221\n_space_group_name_Hall {}", placeholder)),
+              reference)
+        << placeholder;
+    // (and before them, where it was harmless)
+    EXPECT_EQ(hallNumberOfSpaceGroupLines(
+                  forceField,
+                  std::format("_space_group_name_Hall {}\n_space_group_name_H-M_alt 'P m -3 m'", placeholder)),
+              reference)
+        << placeholder;
+  }
+}
+
+// The Hermann-Mauguin symbol names a setting, the number of the International Tables only a group: the symbol is
+// taken whatever the order of the two tags. With the number first the first setting of the group was used, and the
+// origin choice or the axes of the symbol were not seen.
+TEST(cif_reader, the_hermann_mauguin_symbol_goes_before_the_group_number_in_either_order)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, false);
+  std::map<std::string, std::size_t> settings;
+  for (const auto& [symbol, number] : {std::pair<std::string, int>{"F d -3 m :1", 227},
+                                      std::pair<std::string, int>{"F d -3 m :2", 227},
+                                      std::pair<std::string, int>{"R -3 m :H", 166},
+                                      std::pair<std::string, int>{"R -3 m :R", 166}})
+  {
+    const std::string symbolLine = std::format("_space_group_name_H-M_alt '{}'", symbol);
+    const std::string numberLine = std::format("_space_group_IT_number {}", number);
+    const std::size_t symbolOnly = hallNumberOfSpaceGroupLines(forceField, symbolLine);
+    ASSERT_NE(symbolOnly, 1uz) << symbol;
+    EXPECT_EQ(hallNumberOfSpaceGroupLines(forceField, symbolLine + "\n" + numberLine), symbolOnly) << symbol;
+    EXPECT_EQ(hallNumberOfSpaceGroupLines(forceField, numberLine + "\n" + symbolLine), symbolOnly) << symbol;
+    settings[symbol] = symbolOnly;
+  }
+  // (the two origin choices and the two sets of axes are different settings, so one of each pair is not the first
+  // setting of its group)
+  EXPECT_NE(settings["F d -3 m :1"], settings["F d -3 m :2"]);
+  EXPECT_NE(settings["R -3 m :H"], settings["R -3 m :R"]);
+
+  // a Hall symbol goes before both, wherever it stands
+  const std::size_t hall = hallNumberOfSpaceGroupLines(forceField, "_space_group_name_Hall '-P 4 2 3'");
+  ASSERT_NE(hall, 1uz);
+  EXPECT_EQ(hallNumberOfSpaceGroupLines(forceField, "_space_group_name_Hall '-P 4 2 3'\n_space_group_IT_number 227\n"
+                                                    "_space_group_name_H-M_alt 'F d -3 m :2'"),
+            hall);
+  EXPECT_EQ(hallNumberOfSpaceGroupLines(forceField, "_space_group_IT_number 227\n"
+                                                    "_space_group_name_H-M_alt 'F d -3 m :2'\n"
+                                                    "_space_group_name_Hall '-P 4 2 3'"),
+            hall);
+}

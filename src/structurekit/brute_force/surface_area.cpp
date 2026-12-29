@@ -51,12 +51,18 @@ BruteForceSurfaceArea BruteForceSurfaceArea::compute(const BruteForceStructure &
   // short of anywhere it could be mistaken for a different pore.
   double stepOff = 0.5 * std::max({voxels.spacing.x, voxels.spacing.y, voxels.spacing.z});
 
+  // An atom listed twice is one sphere, and its second copy has no area of its own ('repeatedAtoms'): a point of
+  // the sphere is clear of the other copy by exactly nothing, so each copy took the whole of it for exposed.
+  const std::vector<std::uint8_t> repeated = structure.repeatedAtoms();
+
   // One atom's exposed area is settled by that atom and its neighbours, and lands in that atom's own entry of
   // every array here, so the atoms are independent work and the totals below are the same on any number of
   // threads.
   forEachIndex(numberOfAtoms, workersAvailable(),
                [&](std::size_t, std::size_t atom)
                {
+                 if (repeated[atom] != 0) return;
+
                  double radius = structure.radii[atom];
                  double sphereArea = 4.0 * std::numbers::pi * radius * radius;
 

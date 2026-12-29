@@ -156,12 +156,16 @@ HyperParallelTempering::HyperParallelTempering(InputReader& reader)
       // (an explicitly given 'FugacityCoefficient' would only be valid at one state point)
       for (Component& component : system.components)
       {
-        // A component without critical constants has no Peng-Robinson to take a coefficient from:
-        // the one it was given (or the ideal gas's one) is kept, the same at every state point.
         // A given coefficient is kept on a single state point, where it is unambiguous (as ParallelTMMC does on
-        // a single temperature).
-        if ((component.fugacityCoefficientGiven && numberOfReplicas == 1uz) ||
-            !EquationOfState::hasCriticalConstants(component.criticalTemperature, component.criticalPressure))
+        // a single temperature), and for a component without critical constants, which has no Peng-Robinson
+        // of its own to take another one from: the given one is then the same at every state point.
+        // A coefficient that was not given is always computed again. A component without critical constants
+        // used to keep the one it had, which is not the ideal gas's one when another component of the mixture
+        // has critical constants: the mixture rule gives it a coefficient that depends on the temperature and
+        // the pressure, and the one of the state point of the input was used on the whole grid.
+        const bool hasCriticalConstants =
+            EquationOfState::hasCriticalConstants(component.criticalTemperature, component.criticalPressure);
+        if (component.fugacityCoefficientGiven && (numberOfReplicas == 1uz || !hasCriticalConstants))
         {
           continue;
         }

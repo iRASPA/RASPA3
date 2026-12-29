@@ -9,6 +9,24 @@ import urey_bradley_potential;
 import bond_bond_potential;
 import bend_torsion_potential;
 import bond_bend_potential;
+import bend_potential;
+import bend_bend_potential;
+import inversion_bend_potential;
+import double3x3;
+import finite_value;
+import minimization_internal_coordinate_hessian;
+import atom;
+import atom_dynamics;
+import molecule;
+import forcefield;
+import component;
+import system;
+import simulationbox;
+import connectivity_table;
+import intra_molecular_potentials;
+import generalized_hessian;
+import minimization_dof_layout;
+import interactions_hessian_intramolecular;
 
 TEST(INTRAMOLECULAR_POTENTIAL_FIXES, urey_bradley_lengths_follow_the_boltzmann_distribution)
 {
@@ -151,5 +169,235 @@ TEST(INTRAMOLECULAR_POTENTIAL_FIXES, smoothed_bend_torsion_gradient_is_linear_cl
   {
     EXPECT_NEAR(gradientAt(angle, other)[0].y / angle, slopeFirst, 1.0e-4 * std::abs(slopeFirst)) << angle;
     EXPECT_NEAR(gradientAt(other, angle)[3].z / angle, slopeSecond, 1.0e-4 * std::abs(slopeSecond)) << angle;
+  }
+}
+
+namespace
+{
+// (std::isnan is folded away by the finite-math build of the tests: the bits are read instead)
+bool everyEntryIsFinite(double energy, std::span<const double3> gradient, const double3x3& strain)
+{
+  bool finite = isFiniteValue(energy);
+  for (const double3& g : gradient) finite = finite && isFiniteValue(g.x) && isFiniteValue(g.y) && isFiniteValue(g.z);
+  for (const double value :
+       {strain.ax, strain.ay, strain.az, strain.bx, strain.by, strain.bz, strain.cx, strain.cy, strain.cz})
+  {
+    finite = finite && isFiniteValue(value);
+  }
+  return finite;
+}
+
+bool everyEntryIsZero(std::span<const double3> gradient)
+{
+  return std::ranges::all_of(gradient, [](const double3& g) { return g.x == 0.0 && g.y == 0.0 && g.z == 0.0; });
+}
+}  // namespace
+
+// Two bonded atoms on one point leave a bend without an angle: the unit vector of the arm was 0 / 0, and the energy,
+// every gradient and the strain derivative a NaN. Such a term has no energy and no gradient, as on the device.
+TEST(INTRAMOLECULAR_POTENTIAL_FIXES, bends_with_an_arm_of_no_length_have_no_energy_and_no_gradient)
+{
+  const double3 b(0.0, 0.0, 0.0), c(1.5, 0.0, 0.0), d(2.0, 1.2, 0.4);
+
+  for (const BendPotential& bend : {BendPotential({0, 1, 2}, BendType::Harmonic, {500.0, 109.5}),
+                                    BendPotential({0, 1, 2}, BendType::HarmonicCosine, {500.0, 109.5}),
+                                    BendPotential({0, 1, 2}, BendType::Tafipolsky, {500.0})})
+  {
+    for (const auto& [first, last] : {std::pair{b, c}, std::pair{c, b}})
+    {
+      EXPECT_TRUE(isFiniteValue(bend.calculateEnergy(first, b, last, std::nullopt)));
+      EXPECT_EQ(bend.calculateEnergy(first, b, last, std::nullopt), 0.0);
+      const auto [energy, gradient, strain] = bend.potentialEnergyGradientStrain(first, b, last);
+      EXPECT_TRUE(everyEntryIsFinite(energy, gradient, strain));
+      EXPECT_EQ(energy, 0.0);
+      EXPECT_TRUE(everyEntryIsZero(gradient));
+    }
+    // the in-plane angle with the three atoms of its plane on one line
+    EXPECT_TRUE(isFiniteValue(bend.calculateEnergy(c, b, 2.0 * c, std::optional<const double3>(3.0 * c))));
+  }
+
+  {
+    const BondBendPotential term({0, 1, 2}, BondBendType::CVFF, {109.5, 400.0, 1.5, 400.0, 1.5});
+    EXPECT_EQ(term.calculateEnergy(b, b, c), 0.0);
+    const auto [energy, gradient, strain] = term.potentialEnergyGradientStrain(b, b, c);
+    EXPECT_TRUE(everyEntryIsFinite(energy, gradient, strain));
+    EXPECT_TRUE(everyEntryIsZero(gradient));
+  }
+  {
+    const BendBendPotential term({0, 1, 2, 3}, BendBendType::CVFF, {500.0, 109.5, 109.5});
+    EXPECT_EQ(term.calculateEnergy(b, b, c, d), 0.0);
+    EXPECT_EQ(term.calculateEnergy(d, b, c, b), 0.0);
+    const auto [energy, gradient, strain] = term.potentialEnergyGradientStrain(d, b, b, c);
+    EXPECT_TRUE(everyEntryIsFinite(energy, gradient, strain));
+    EXPECT_TRUE(everyEntryIsZero(gradient));
+  }
+  for (const BendTorsionPotential& term :
+       {BendTorsionPotential({0, 1, 2, 3}, BendTorsionType::CVFF, {500.0, 109.5, 109.5}),
+        BendTorsionPotential({0, 1, 2, 3}, BendTorsionType::Smoothed, {1500.0, 3.0, 0.0})})
+  {
+    // the first bond, the central bond and the last bond without a length
+    for (const std::array<double3, 4>& positions :
+         {std::array<double3, 4>{b, b, c, d}, std::array<double3, 4>{d, b, b, c}, std::array<double3, 4>{d, b, c, c}})
+    {
+      EXPECT_EQ(term.calculateEnergy(positions[0], positions[1], positions[2], positions[3]), 0.0);
+      const auto [energy, gradient, strain] =
+          term.potentialEnergyGradientStrain(positions[0], positions[1], positions[2], positions[3]);
+      EXPECT_TRUE(everyEntryIsFinite(energy, gradient, strain));
+      EXPECT_TRUE(everyEntryIsZero(gradient));
+    }
+  }
+  {
+    // a product of two bond lengths: the energy stays, and the bond of no length pulls in no direction
+    const BondBondPotential term({0, 1, 2}, BondBondType::CVFF, {500.0, 1.2, 1.4});
+    const auto [energy, gradient, strain] = term.potentialEnergyGradientStrain(b, b, c);
+    EXPECT_TRUE(everyEntryIsFinite(energy, gradient, strain));
+    EXPECT_NEAR(energy, 500.0 * Units::KelvinToEnergy * (0.0 - 1.2) * (1.5 - 1.4), 1.0e-9);
+    EXPECT_EQ(gradient[0].x, 0.0);
+    EXPECT_NEAR(gradient[2].x, 500.0 * Units::KelvinToEnergy * (0.0 - 1.2), 1.0e-9);
+  }
+}
+
+// The apex of an inversion bend on its centre: e / r_AB^2 was 0 / 0 in the gradient of every form, and the cosine
+// 0 / 0 in the energy of the forms in cos(chi).
+TEST(INTRAMOLECULAR_POTENTIAL_FIXES, an_inversion_bend_with_its_apex_on_the_centre_is_finite)
+{
+  const double3 b(0.0, 0.0, 0.0), c(1.5, 0.0, 0.0), d(-0.6, 1.2, 0.0);
+  for (const auto& [type, parameters] : std::vector<std::pair<InversionBendType, std::vector<double>>>{
+           {InversionBendType::Harmonic, {600.0, 0.0}},
+           {InversionBendType::HarmonicCosine, {600.0, 0.0}},
+           {InversionBendType::Planar, {600.0}},
+           {InversionBendType::Harmonic2, {600.0, 0.0}},
+           {InversionBendType::HarmonicCosine2, {600.0, 0.0}},
+           {InversionBendType::Planar2, {600.0}},
+           {InversionBendType::MM3, {0.5, 0.0}}})
+  {
+    const InversionBendPotential term({0, 1, 2, 3}, type, parameters);
+    EXPECT_TRUE(isFiniteValue(term.calculateEnergy(b, b, c, d))) << static_cast<std::size_t>(type);
+    const auto [energy, gradient, strain] = term.potentialEnergyGradientStrain(b, b, c, d);
+    EXPECT_TRUE(everyEntryIsFinite(energy, gradient, strain)) << static_cast<std::size_t>(type);
+    EXPECT_TRUE(everyEntryIsZero(gradient)) << static_cast<std::size_t>(type);
+  }
+  // no angle is the planar angle: the planar forms have no energy there
+  EXPECT_EQ(InversionBendPotential({0, 1, 2, 3}, InversionBendType::Planar, {600.0}).calculateEnergy(b, b, c, d), 0.0);
+}
+
+// The apex next to the centre, but not on it. The cosine and the gradient take the angle as nought within 1e-10 of
+// the centre; the angle of the forms in chi did so only for an apex exactly on it, and the Hessian not at all:
+// within that distance the energy was that of an angle of 40 degrees with a gradient of nought, and the second
+// derivatives, of the order of 1 / r_AB^2, were 1e22 and more.
+TEST(INTRAMOLECULAR_POTENTIAL_FIXES, an_inversion_bend_with_its_apex_next_to_the_centre_has_no_angle)
+{
+  const double3 b(0.0, 0.0, 0.0), c(1.5, 0.0, 0.0), d(-0.6, 1.2, 0.0);
+  // 40 degrees out of the plane of B, C and D (the xy-plane), at 3e-11 from the centre
+  const double3 a(1.0e-11, 2.0e-11, std::sqrt(5.0) * 1.0e-11 * std::tan(40.0 * std::numbers::pi / 180.0));
+  const std::vector<std::pair<InversionBendType, std::vector<double>>> forms{
+      {InversionBendType::Harmonic, {600.0, 0.0}},        {InversionBendType::HarmonicCosine, {600.0, 0.0}},
+      {InversionBendType::Planar, {600.0}},               {InversionBendType::Harmonic2, {600.0, 0.0}},
+      {InversionBendType::HarmonicCosine2, {600.0, 0.0}}, {InversionBendType::Planar2, {600.0}},
+      {InversionBendType::MM3, {0.5, 0.0}}};
+  for (const auto& [type, parameters] : forms)
+  {
+    const InversionBendPotential term({0, 1, 2, 3}, type, parameters);
+    // no angle is the planar angle, the minimum of each of these: no energy and no gradient, in both routines
+    EXPECT_EQ(term.calculateEnergy(a, b, c, d), 0.0) << static_cast<std::size_t>(type);
+    const auto [energy, gradient, strain] = term.potentialEnergyGradientStrain(a, b, c, d);
+    EXPECT_EQ(energy, 0.0) << static_cast<std::size_t>(type);
+    EXPECT_TRUE(everyEntryIsZero(gradient)) << static_cast<std::size_t>(type);
+
+    // and no second derivatives
+    const ForceField forceField({{"C", false, 12.0, 0.0, 0.0, 6, false}}, {{50.0, 3.5}},
+                                ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, false);
+    ConnectivityTable connectivityTable(4);
+    for (const auto& [i, j] : {std::pair{0uz, 1uz}, std::pair{1uz, 2uz}, std::pair{1uz, 3uz}})
+    {
+      connectivityTable[i, j] = true;
+      connectivityTable[j, i] = true;
+    }
+    Potentials::IntraMolecularPotentials potentials{};
+    potentials.inversionBends = {term};
+    // (built on a geometry that is not degenerate, and moved afterwards)
+    Component component(forceField, "centre", 425.0, 3.8e6, 0.2,
+                        {Atom(double3(0.3, 0.2, 1.0), 0.0, 1.0, 0, 0, 0, false, false),
+                         Atom(b, 0.0, 1.0, 0, 0, 0, false, false), Atom(c, 0.0, 1.0, 0, 0, 0, false, false),
+                         Atom(d, 0.0, 1.0, 0, 0, 0, false, false)},
+                        connectivityTable, potentials, 5, 21);
+    component.rigid = false;
+    System system(forceField, SimulationBox(25.0, 25.0, 25.0), false, 300.0, 1e4, 1.0, {}, {component}, {}, {1}, 5);
+    const std::array<double3, 4> positions{a, b, c, d};
+    std::span<Atom> atoms = system.spanOfMoleculeAtoms();
+    for (std::size_t i = 0; i < 4; ++i) atoms[i].position = positions[i];
+    for (AtomDynamics& dynamics : system.spanOfMoleculeDynamics()) dynamics.gradient = double3(0.0, 0.0, 0.0);
+
+    const MinimizationDofLayout layout = buildMinimizationDofLayout(system.moleculeData, system.components);
+    ASSERT_EQ(layout.numDofs(), 12uz);
+    GeneralizedHessian hessian(layout.numDofs(), 1);
+    Interactions::computeIntraMolecularInversionBendHessian(system.moleculeData, system.spanOfMoleculeAtoms(),
+                                                            system.components, layout, hessian,
+                                                            system.spanOfMoleculeDynamics());
+    for (std::size_t row = 0; row < layout.numDofs(); ++row)
+    {
+      for (std::size_t column = 0; column < layout.numDofs(); ++column)
+      {
+        EXPECT_EQ(hessian(row, column), 0.0)
+            << static_cast<std::size_t>(type) << " row " << row << " column " << column;
+      }
+    }
+    for (const AtomDynamics& dynamics : system.spanOfMoleculeDynamics())
+    {
+      EXPECT_TRUE(dynamics.gradient.x == 0.0 && dynamics.gradient.y == 0.0 && dynamics.gradient.z == 0.0);
+    }
+  }
+}
+
+// The internal coordinates of the cross-term Hessians: a distance of zero and an angle with an arm of no length have
+// no derivatives (they were NaN), and within the window in which the sine of a nearly straight angle is held the
+// Hessian of the angle is the derivative of the gradient returned with it, the held factor times that of the cosine.
+TEST(INTRAMOLECULAR_POTENTIAL_FIXES, degenerate_internal_coordinates_have_no_derivatives)
+{
+  const double3 b(0.0, 0.0, 0.0), c(1.5, 0.0, 0.0);
+  const auto everyDerivativeIsZero = [](const Minimization::InternalCoordinate& coordinate)
+  {
+    bool zero = true;
+    for (std::size_t i = 0; i < 4; ++i)
+    {
+      zero = zero && coordinate.gradient[i].x == 0.0 && coordinate.gradient[i].y == 0.0 &&
+             coordinate.gradient[i].z == 0.0;
+      for (std::size_t j = 0; j < 4; ++j)
+        for (std::size_t a = 0; a < 3; ++a)
+          for (std::size_t k = 0; k < 3; ++k) zero = zero && coordinate.hessian[i][j][a][k] == 0.0;
+    }
+    return zero;
+  };
+
+  const Minimization::InternalCoordinate distance = Minimization::distanceInternalCoordinate(b, b);
+  EXPECT_EQ(distance.value, 0.0);
+  EXPECT_TRUE(everyDerivativeIsZero(distance));
+
+  const Minimization::InternalCoordinate cosine = Minimization::cosineAngleInternalCoordinate(b, b, c);
+  EXPECT_EQ(cosine.value, 0.0);
+  EXPECT_TRUE(everyDerivativeIsZero(cosine));
+
+  const Minimization::InternalCoordinate angle = Minimization::angleInternalCoordinate(c, b, b);
+  EXPECT_NEAR(angle.value, 0.5 * std::numbers::pi, 1.0e-15);
+  EXPECT_TRUE(everyDerivativeIsZero(angle));
+
+  // 1e-9 rad from the straight angle, within the window of 1e-8
+  const double3 a(-1.4, 0.0, 0.0), bent(1.5, 1.5e-9, 0.0);
+  const Minimization::InternalCoordinate heldAngle = Minimization::angleInternalCoordinate(a, b, bent);
+  const Minimization::InternalCoordinate heldCosine = Minimization::cosineAngleInternalCoordinate(a, b, bent);
+  for (std::size_t i = 0; i < 3; ++i)
+  {
+    for (std::size_t j = 0; j < 3; ++j)
+    {
+      for (std::size_t row = 0; row < 3; ++row)
+      {
+        for (std::size_t column = 0; column < 3; ++column)
+        {
+          const double expected = -1.0e8 * heldCosine.hessian[i][j][row][column];
+          EXPECT_NEAR(heldAngle.hessian[i][j][row][column], expected, 1.0e-9 * std::abs(expected) + 1.0e-6)
+              << i << j << row << column;
+        }
+      }
+    }
   }
 }

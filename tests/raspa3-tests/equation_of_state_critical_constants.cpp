@@ -121,10 +121,10 @@ TEST(EQUATION_OF_STATE, a_system_without_critical_constants_has_a_coefficient_th
 }
 
 // The drivers that run one system at many state points take the coefficient from Peng-Robinson at each of
-// them, and put aside one the input gives: it would be right at one state point only. That holds where
-// there is a Peng-Robinson to take it from. A component without critical constants has none, and the
-// coefficient it was given, or the ideal gas's one, is all there is: it is kept, the same at every state
-// point, where it used to be thrown away and replaced by something that was not a number.
+// them. One that was given, in the input or to the constructor of the component, is kept at all of them, as
+// the parallel-tempering driver keeps it; a component without critical constants and without a given one is
+// an ideal gas on its own, with a coefficient of one at every state point, where it used to be thrown away
+// and replaced by something that was not a number.
 TEST(EQUATION_OF_STATE, a_driver_keeps_the_coefficient_of_a_component_it_cannot_recompute)
 {
   for (std::optional<double> givenCoefficient : {std::optional<double>{}, std::optional<double>{0.9}})
@@ -154,10 +154,19 @@ TEST(EQUATION_OF_STATE, a_driver_keeps_the_coefficient_of_a_component_it_cannot_
     }
   }
 
-  // With critical constants the coefficient is recomputed, whatever was given: 0.9 is not what methane has
-  // at a bar, and a megapascal gives another than a kilopascal does.
-  System real = makeSystem(methaneCriticalTemperature, methaneCriticalPressure, 0.9);
-  EXPECT_DOUBLE_EQ(real.components.front().fugacityCoefficient.value(), 0.9);
+  // With critical constants a given coefficient is kept all the same (the constructor used to leave it
+  // unmarked, and the first state point of a driver replaced it)
+  System given = makeSystem(methaneCriticalTemperature, methaneCriticalPressure, 0.9);
+  EXPECT_TRUE(given.components.front().fugacityCoefficientGiven);
+  for (double pressure : {1.0e3, 1.0e6})
+  {
+    pinSystemPengRobinsonPressure(given, pressure);
+    EXPECT_DOUBLE_EQ(given.components.front().fugacityCoefficient.value(), 0.9);
+  }
+
+  // Without a given one it is computed at each state point: a megapascal gives another than a kilopascal does.
+  System real = makeSystem(methaneCriticalTemperature, methaneCriticalPressure, std::nullopt);
+  EXPECT_FALSE(real.components.front().fugacityCoefficientGiven);
   pinSystemPengRobinsonPressure(real, 1.0e3);
   const double dilute = real.components.front().fugacityCoefficient.value();
   pinSystemPengRobinsonPressure(real, 1.0e6);

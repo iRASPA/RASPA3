@@ -308,5 +308,37 @@ class PartitionFunctions(unittest.TestCase):
             component.set_ln_partition_function_species("unobtainium")
 
 
+class DUdLambdaGroups(unittest.TestCase):
+    def test_components_without_a_fractional_molecule_take_no_group(self):
+        # a component that asks for thermodynamic integration takes a dU/dlambda group only when a move gives it a
+        # fractional molecule; five such components without one were counted as five groups, and a reaction that
+        # needs a single group was refused as one too many
+        force_field = methane_force_field()
+        components = [
+            raspalib.Component(
+                force_field=force_field,
+                component_name=name,
+                critical_temperature=190.564,
+                critical_pressure=4599200.0,
+                acentric_factor=0.01142,
+                defined_atoms=[raspalib.Atom(position=(0.0, 0.0, 0.0), charge=0.0, type=0)],
+                number_of_blocks=5,
+                number_of_lambda_bins=21,
+                particle_probabilities=raspalib.MCMoveProbabilities(translation_probability=1.0),
+                fugacity_coefficient=1.0,
+                thermodynamic_integration=True,
+            )
+            for name in "ABCDE"
+        ]
+        system = reacting_system(
+            components,
+            [20, 0, 5, 5, 5],
+            [raspalib.Reaction(reactants=[1, 0, 0, 0, 0], products=[0, 1, 0, 0, 0])],
+            reaction_cfcmc_probability=1.0,
+        )
+        self.assertEqual(len(system.reactions), 1)
+        self.assertEqual(system.reactions[0].move, raspalib.Move.Types.REACTION_CFCMC)
+
+
 if __name__ == "__main__":
     unittest.main()

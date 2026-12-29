@@ -475,6 +475,60 @@ class SystemSettings(unittest.TestCase):
             system.number_of_hybrid_mc_steps = 0
 
 
+class FugacityCoefficients(unittest.TestCase):
+    def test_a_coefficient_given_to_a_component_is_kept(self):
+        # a coefficient handed to the constructor is one that was given: the equation of state leaves it, and so
+        # does a pressure set afterwards (both replaced it by the Peng-Robinson value)
+        moves = raspalib.MCMoveProbabilities(translation_probability=0.5, swap_probability=0.5)
+        force_field = methane_force_field()
+        given = methane(force_field, "CH4", moves)
+        self.assertEqual(given.fugacity_coefficient, 1.0)
+        eos = raspalib.EquationOfState
+        eos(
+            eos.EquationOfStateType.PENG_ROBINSON,
+            eos.MixingRules.VAN_DER_WAALS,
+            200.0,
+            3.0e6,
+            raspalib.SimulationBox(a=30.0, b=30.0, c=30.0),
+            1.0,
+            [given],
+        )
+        self.assertEqual(given.fugacity_coefficient, 1.0)
+
+        system = methane_box([methane(force_field, "CH4", moves)], [0], pressure=1.0e5)
+        system.external_pressure_diagonal = (3.0e6, 3.0e6, 3.0e6)
+        self.assertEqual(system.components[0].fugacity_coefficient, 1.0)
+
+        # one that is left to the equation of state is computed, and computed again for the new pressure
+        system.components[0].fugacity_coefficient = None
+        system.external_pressure_diagonal = (3.0e6, 3.0e6, 3.0e6)
+        at_high_pressure = system.components[0].fugacity_coefficient
+        self.assertIsNotNone(at_high_pressure)
+        self.assertLess(at_high_pressure, 1.0)
+        system.external_pressure_diagonal = (1.0e5, 1.0e5, 1.0e5)
+        self.assertGreater(system.components[0].fugacity_coefficient, at_high_pressure)
+
+    def test_what_is_refused(self):
+        moves = raspalib.MCMoveProbabilities(translation_probability=0.5, swap_probability=0.5)
+        force_field = methane_force_field()
+        component = methane(force_field, "CH4", moves)
+        for value in (-1.0, 0.0, math.inf, math.nan):
+            with self.assertRaises(ValueError, msg=str(value)):
+                component.fugacity_coefficient = value
+
+        # a negative hydrostatic pressure has no reservoir to exchange molecules with
+        system = methane_box([methane(force_field, "CH4", moves)], [0], pressure=1.0e5)
+        with self.assertRaises(ValueError):
+            system.external_pressure_diagonal = (-1.0e5, -1.0e5, -1.0e5)
+        self.assertEqual(system.external_pressure_diagonal, (1.0e5, 1.0e5, 1.0e5))
+        # without such a component it is the tension of the box, and is taken
+        closed = methane_box(
+            [methane(force_field, "CH4", raspalib.MCMoveProbabilities(translation_probability=1.0))], [10]
+        )
+        closed.external_pressure_diagonal = (-1.0e5, -1.0e5, -1.0e5)
+        self.assertEqual(closed.external_pressure_diagonal, (-1.0e5, -1.0e5, -1.0e5))
+
+
 class SimulationBoxCells(unittest.TestCase):
     """A box made from a cell is checked as one made from lengths and angles is."""
 

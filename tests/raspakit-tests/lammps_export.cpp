@@ -1,8 +1,12 @@
 #include <gtest/gtest.h>
 
+#include "irmof_fixtures.hpp"
+
 import std;
 
 import atom;
+import atom_dynamics;
+import int3;
 import bend_potential;
 import bond_potential;
 import bond_bend_potential;
@@ -1090,7 +1094,9 @@ namespace
 /// Two five-bead vinyl monomers (head 0, tail 1 with the side group 4) with a polymer-bond template for every
 /// type combination (parameters depending on the number of backbone types in the term), the first propagated
 /// into the second: one polymer bond, the heads and tails of both retyped to CH2_bb / CH_bb.
-System polymerSystem()
+/// The two 1-4 pairs of a monomer are listed with a scaling of a half; 'scaling14' is the 1-4 scaling of the
+/// component, which is that of the 1-4 pairs across a polymer bond.
+System polymerSystem(double scaling14 = 0.5)
 {
   ForceField forceField = ForceField(
       {{"CH3", false, 15.03452, 0.25, 0.0, 6, false},
@@ -1126,8 +1132,8 @@ System polymerSystem()
                                 Atom({0.0, 0.77, 1.33}, 0.0, 1.0, 0, 0, 0, false, false)};
   Component monomer =
       Component(forceField, "vinyl", 425.0, 3796000.0, 0.199, beads, connectivityTable, potentials, 5, 21);
-  monomer.intra14VanDerWaalsScaling = 0.5;
-  monomer.intra14ChargeChargeScaling = 0.5;
+  monomer.intra14VanDerWaalsScaling = scaling14;
+  monomer.intra14ChargeChargeScaling = scaling14;
   monomer.reactiveGroups.push_back(
       ReactiveGroup{.type = "vinyl", .atoms = {{"head", 0}, {"tail", 1}, {"side", 4}}, .initialState = "monomer"});
 
@@ -1219,7 +1225,7 @@ System polymerSystem()
 /// Two epoxy-amine monomers (a three-membered ring C_ep 0, CH2_ep 1, O_ep 2, a linker CH2 3 and an amine N 4) with
 /// a product template for every type combination; the amine of the second opens the ring of the first: the bond
 /// C1-N forms, the ring bond C1-O breaks, C1, O and N are retyped.
-System ringOpeningSystem()
+System ringOpeningSystem(double scaling14 = 0.5)
 {
   const std::array<std::string, 8> names{"C_ep", "CH2_ep", "O_ep", "CH2", "N", "C_op", "O_op", "NH"};
   ForceField forceField = ForceField(
@@ -1264,8 +1270,8 @@ System ringOpeningSystem()
                                 Atom(amine, -0.30, 1.0, 0, 4, 0, false, false)};
   Component monomer =
       Component(forceField, "epoxyamine", 400.0, 3000000.0, 0.2, beads, connectivityTable, potentials, 5, 21);
-  monomer.intra14VanDerWaalsScaling = 0.5;
-  monomer.intra14ChargeChargeScaling = 0.5;
+  monomer.intra14VanDerWaalsScaling = scaling14;
+  monomer.intra14ChargeChargeScaling = scaling14;
   monomer.reactiveGroups.push_back(
       ReactiveGroup{.type = "epoxide", .atoms = {{"C1", 0}, {"C2", 1}, {"O", 2}}, .initialState = "closed"});
   monomer.reactiveGroups.push_back(ReactiveGroup{.type = "amine", .atoms = {{"N", 4}}, .initialState = "primary"});
@@ -2393,4 +2399,712 @@ TEST(lammps_export, harmonic_dihedrals_of_every_multiplicity_are_read)
   std::optional<LAMMPS::RaspaTerm> two = LAMMPS::torsionFromLammps("harmonic", std::array{1.5, -1.0, 2.0});
   ASSERT_TRUE(two.has_value());
   EXPECT_EQ(two->type, "TRAPPE_EXTENDED");
+}
+
+// 'dihedral_style charmmfsw' and 'charmmfsh' (CHARMM36 decks) are the dihedral term of 'charmm', K [1 + cos(n phi - d)]
+// with a 1-4 weight: they had no conversion, and every dihedral of such a deck became a term without energy.
+TEST(lammps_export, force_switched_charmm_dihedrals_are_the_charmm_dihedral)
+{
+  const std::array<double, 4> coefficients{1.25, 3.0, 180.0, 1.0};
+  const std::optional<LAMMPS::RaspaTerm> plain = LAMMPS::torsionFromLammps("charmm", coefficients);
+  ASSERT_TRUE(plain.has_value());
+  EXPECT_EQ(plain->type, "CVFF");
+  for (const std::string_view style : {"charmmfsw", "charmmfsh"})
+  {
+    const std::optional<LAMMPS::RaspaTerm> term = LAMMPS::torsionFromLammps(style, coefficients);
+    ASSERT_TRUE(term.has_value()) << style;
+    EXPECT_EQ(term->type, plain->type) << style;
+    EXPECT_EQ(term->parameters, plain->parameters) << style;
+  }
+}
+
+namespace
+{
+// two atoms of two types, each a molecule of its own, read with the given script (which reads 'pair.data')
+LAMMPS::ReadResult readTwoTypes(const std::string& script, double chargeOfFirst = 0.0)
+{
+  const std::string data = std::format(R"(LAMMPS data
+
+2 atoms
+2 atom types
+
+0.0 30.0 xlo xhi
+0.0 30.0 ylo yhi
+0.0 30.0 zlo zhi
+
+Masses
+
+1 12.0
+2 16.0
+
+Atoms # full
+
+1 1 1 {} 5.0 5.0 5.0 0 0 0
+2 2 2 {} 9.0 5.0 5.0 0 0 0
+)",
+                                       chargeOfFirst, -chargeOfFirst);
+  TemporaryDirectory directory;
+  const std::filesystem::path dataPath = directory.path / "pair.data";
+  const std::filesystem::path inputPath = directory.path / "pair.in";
+  std::ofstream(dataPath) << data;
+  std::ofstream(inputPath) << script;
+  return LAMMPS::readDataFile(dataPath, inputPath);
+}
+
+bool warnedOf(const LAMMPS::ReadResult& result, std::string_view text)
+{
+  return std::ranges::any_of(result.warnings, [&](const std::string& warning) { return warning.contains(text); });
+}
+}  // namespace
+
+// A pair the deck sets to no interaction ('pair_coeff i j zero', which is also how RASPA exports such a pair) or to
+// a style that is not converted was left out of the binary interactions, and the mixing rule gave it the mixed
+// Lennard-Jones interaction of its two types. It is a binary interaction of type "none".
+TEST(lammps_export, reader_keeps_a_pair_without_interaction_out_of_the_mixing_rule)
+{
+  // the 'zero' style: no interaction, and nothing to warn of
+  {
+    const LAMMPS::ReadResult read = readTwoTypes(R"(units real
+atom_style full
+pair_style hybrid lj/cut 10.0 zero 10.0
+pair_coeff 1 1 lj/cut 0.1 3.0
+pair_coeff 2 2 lj/cut 0.2 3.2
+pair_coeff 1 2 zero
+pair_modify mix arithmetic
+read_data pair.data
+)");
+    ASSERT_TRUE(read.forceField.contains("BinaryInteractions"));
+    ASSERT_EQ(read.forceField["BinaryInteractions"].size(), 1uz);
+    const nlohmann::json& entry = read.forceField["BinaryInteractions"][0];
+    EXPECT_EQ(entry["type"], "none");
+    EXPECT_FALSE(entry.contains("parameters"));
+    EXPECT_FALSE(warnedOf(read, "types 1 and 2"));
+
+    // the force field that is read from it has no interaction between the two types, and keeps those of each
+    TemporaryDirectory directory;
+    std::ofstream(directory.path / "force_field.json") << read.forceField.dump(2);
+    const ForceField forceField((directory.path / "force_field.json").string());
+    const std::size_t a = forceField.findPseudoAtom(entry["names"][0].get<std::string>()).value();
+    const std::size_t b = forceField.findPseudoAtom(entry["names"][1].get<std::string>()).value();
+    ASSERT_NE(a, b);
+    EXPECT_EQ(forceField(a, b).type, VDWParameters::Type::None);
+    EXPECT_EQ(forceField(b, a).type, VDWParameters::Type::None);
+    EXPECT_EQ(forceField(a, a).type, VDWParameters::Type::LennardJones);
+    EXPECT_EQ(forceField(b, b).type, VDWParameters::Type::LennardJones);
+  }
+  // a style that is not converted: no interaction as well, with a warning
+  {
+    const LAMMPS::ReadResult read = readTwoTypes(R"(units real
+atom_style full
+pair_style hybrid lj/cut 10.0 morse 10.0
+pair_coeff 1 1 lj/cut 0.1 3.0
+pair_coeff 2 2 lj/cut 0.2 3.2
+pair_coeff 1 2 morse 0.5 2.0 3.0
+read_data pair.data
+)");
+    ASSERT_TRUE(read.forceField.contains("BinaryInteractions"));
+    ASSERT_EQ(read.forceField["BinaryInteractions"].size(), 1uz);
+    EXPECT_EQ(read.forceField["BinaryInteractions"][0]["type"], "none");
+    EXPECT_TRUE(warnedOf(read, "pair style 'morse' for types 1 and 2"));
+  }
+  // an explicit Lennard-Jones pair is read as before
+  {
+    const LAMMPS::ReadResult read = readTwoTypes(R"(units real
+atom_style full
+pair_style lj/cut 10.0
+pair_coeff 1 1 0.1 3.0
+pair_coeff 2 2 0.2 3.2
+pair_coeff 1 2 0.3 3.4
+read_data pair.data
+)");
+    ASSERT_EQ(read.forceField["BinaryInteractions"].size(), 1uz);
+    EXPECT_EQ(read.forceField["BinaryInteractions"][0]["type"], "lennard-jones");
+    EXPECT_NEAR(read.forceField["BinaryInteractions"][0]["parameters"][1].get<double>(), 3.4, 1e-12);
+  }
+}
+
+// Under 'hybrid/overlay' with the Coulomb sub-style set for every pair ('pair_coeff * * coul/cut', as RASPA exports
+// a charged system with a pair without interaction), LAMMPS mixes no pair: one without a Van der Waals line of its
+// own has none. Without that line the pair is mixed, as before.
+TEST(lammps_export, reader_mixes_no_pair_when_the_coulomb_style_is_set_for_every_pair)
+{
+  const std::string styles = R"(units real
+atom_style full
+pair_style hybrid/overlay coul/cut 10.0 lj/cut 10.0
+)";
+  const std::string selfPairs = R"(pair_coeff 1 1 lj/cut 0.1 3.0
+pair_coeff 2 2 lj/cut 0.2 3.2
+read_data pair.data
+)";
+  {
+    const LAMMPS::ReadResult read = readTwoTypes(styles + "pair_coeff * * coul/cut\n" + selfPairs, 0.4);
+    ASSERT_TRUE(read.forceField.contains("BinaryInteractions"));
+    ASSERT_EQ(read.forceField["BinaryInteractions"].size(), 1uz);
+    EXPECT_EQ(read.forceField["BinaryInteractions"][0]["type"], "none");
+    EXPECT_FALSE(warnedOf(read, "wildcard"));
+  }
+  {
+    const LAMMPS::ReadResult read = readTwoTypes(styles + selfPairs, 0.4);
+    EXPECT_FALSE(read.forceField.contains("BinaryInteractions"));
+  }
+  // a pair with a line of its own keeps it
+  {
+    const LAMMPS::ReadResult read =
+        readTwoTypes(styles + "pair_coeff * * coul/cut\npair_coeff 1 2 lj/cut 0.3 3.4\n" + selfPairs, 0.4);
+    ASSERT_EQ(read.forceField["BinaryInteractions"].size(), 1uz);
+    EXPECT_EQ(read.forceField["BinaryInteractions"][0]["type"], "lennard-jones");
+  }
+}
+
+// A line of a data section with fewer columns than the section has was read past its end. It is refused.
+TEST(lammps_export, reader_refuses_a_data_line_with_too_few_columns)
+{
+  const auto read = [](std::string_view masses, std::string_view atoms, std::string_view extraSection)
+  {
+    const std::string data = std::format(R"(LAMMPS data
+
+2 atoms
+2 atom types
+
+0.0 30.0 xlo xhi
+0.0 30.0 ylo yhi
+0.0 30.0 zlo zhi
+
+Masses
+
+1 12.0
+{}
+{}
+Atoms # full
+
+1 1 1 0.0 5.0 5.0 5.0 0 0 0
+{}
+)",
+                                         masses, extraSection, atoms);
+    TemporaryDirectory directory;
+    const std::filesystem::path dataPath = directory.path / "short.data";
+    const std::filesystem::path inputPath = directory.path / "short.in";
+    std::ofstream(dataPath) << data;
+    std::ofstream(inputPath) << "units real\natom_style full\npair_style lj/cut 10.0\npair_coeff 1 1 0.1 3.0\n"
+                                "pair_coeff 2 2 0.2 3.2\nread_data short.data\n";
+    return LAMMPS::readDataFile(dataPath, inputPath);
+  };
+  const std::string_view completeAtom = "2 2 2 0.0 9.0 5.0 5.0 0 0 0";
+  EXPECT_NO_THROW(static_cast<void>(read("2 16.0", completeAtom, "")));
+  EXPECT_THROW(static_cast<void>(read("2", completeAtom, "")), std::runtime_error);
+  EXPECT_THROW(static_cast<void>(read("2 16.0", "2 2", "")), std::runtime_error);
+  EXPECT_THROW(static_cast<void>(read("2 16.0", "2 2 2 0.0 9.0 5.0", "")), std::runtime_error);
+  EXPECT_THROW(static_cast<void>(read("2 16.0", completeAtom, "\nPairIJ Coeffs\n\n1\n")), std::runtime_error);
+}
+
+// 'fix shake' holds a bond at the r0 and an angle at the theta0 of its coefficients, whatever the style: only a
+// harmonic term gave its equilibrium value, and a Morse bond or a cosine/squared angle was held at the value the
+// configuration of the data file happened to have. A charmm angle with K = 0 has no bend, and its constraint went
+// with it.
+TEST(lammps_export, reader_constrains_at_the_equilibrium_values_of_every_style)
+{
+  // a bent triatomic that is not at its equilibrium geometry: bonds of 1.0 A at a right angle
+  const auto read = [](std::string_view bondStyle, std::string_view bondCoefficients, std::string_view angleStyle,
+                       std::string_view angleCoefficients)
+  {
+    const std::string data = std::format(R"(LAMMPS data file
+
+3 atoms
+2 bonds
+1 angles
+2 atom types
+1 bond types
+1 angle types
+
+0.0 20.0 xlo xhi
+0.0 20.0 ylo yhi
+0.0 20.0 zlo zhi
+
+Masses
+
+1 15.9994
+2 1.008
+
+Pair Coeffs # lj/cut
+
+1 0.15 3.15
+2 0.0 1.0
+
+Bond Coeffs
+
+1 {}
+
+Angle Coeffs
+
+1 {}
+
+Atoms # molecular
+
+1 1 1 5.0 5.0 5.0
+2 1 2 6.0 5.0 5.0
+3 1 2 5.0 6.0 5.0
+
+Bonds
+
+1 1 1 2
+2 1 1 3
+
+Angles
+
+1 1 2 1 3
+)",
+                                         bondCoefficients, angleCoefficients);
+    TemporaryDirectory directory;
+    const std::filesystem::path dataPath = directory.path / "shake.data";
+    const std::filesystem::path inputPath = directory.path / "shake.in";
+    std::ofstream(dataPath) << data;
+    std::ofstream(inputPath) << "units real\natom_style molecular\npair_style lj/cut 9.0\nbond_style " << bondStyle
+                             << "\nangle_style " << angleStyle
+                             << "\nread_data shake.data\nfix constraints all shake 1.0e-6 50 0 b 1 a 1\n";
+    return LAMMPS::readDataFile(dataPath, inputPath);
+  };
+  const auto expectHeld = [](const LAMMPS::ReadResult& result, double length, double angle, std::string_view what)
+  {
+    ASSERT_EQ(result.components.size(), 1u) << what;
+    const nlohmann::json& definition = result.components[0].definition;
+    ASSERT_EQ(definition["Bonds"].size(), 2u) << what;
+    for (const nlohmann::json& bond : definition["Bonds"])
+    {
+      EXPECT_EQ(bond[1], "FIXED") << what;
+      EXPECT_NEAR(bond[2][0].get<double>(), length, 1e-12) << what;
+    }
+    std::size_t fixedBends{};
+    for (const nlohmann::json& bend : definition["Bends"])
+    {
+      if (bend[1] != "FIXED") continue;
+      ++fixedBends;
+      EXPECT_NEAR(bend[2][0].get<double>(), angle, 1e-12) << what;
+    }
+    EXPECT_EQ(fixedBends, 1u) << what;
+  };
+
+  expectHeld(read("harmonic", "450.0 0.9572", "harmonic", "55.0 104.52"), 0.9572, 104.52, "harmonic");
+  expectHeld(read("morse", "100.0 2.0 0.9572", "cosine/squared", "55.0 104.52"), 0.9572, 104.52, "morse");
+  expectHeld(read("class2", "0.9572 300.0 -500.0 600.0", "quartic", "104.52 50.0 -10.0 5.0"), 0.9572, 104.52,
+             "class2");
+  // a charmm angle without a bend (K = 0) that carries a Urey-Bradley term
+  {
+    const LAMMPS::ReadResult result = read("harmonic", "450.0 0.9572", "charmm", "0.0 104.52 20.0 1.5139");
+    expectHeld(result, 0.9572, 104.52, "charmm");
+    EXPECT_TRUE(result.components[0].definition.contains("UreyBradleys"));
+  }
+}
+
+// 'coul/wolf 0.0' and 'coul/dsf 0.0' (no damping) are values of LAMMPS, and 'pchain 0' is a barostat without a
+// thermostat of its own: the force field and the simulation they were converted to could not be read (an Ewald alpha
+// of zero, a barostat chain of no length). A chain length that is no count is not converted.
+TEST(lammps_export, reader_writes_readable_input_for_undamped_wolf_and_a_barostat_without_chain)
+{
+  for (const auto& [style, method] : {std::pair<std::string, std::string>{"lj/cut/coul/wolf", "Wolf"},
+                                      std::pair<std::string, std::string>{"lj/cut/coul/dsf", "DampedShiftedForce"}})
+  {
+    const LAMMPS::ReadResult read = readTwoTypes(std::format(R"(units real
+atom_style full
+pair_style {} 0.0 10.0 12.0
+pair_coeff 1 1 0.1 3.0
+pair_coeff 2 2 0.2 3.2
+read_data pair.data
+)",
+                                                              style),
+                                                 0.4);
+    EXPECT_EQ(read.simulation["Systems"][0]["ChargeMethod"], method);
+    EXPECT_EQ(read.forceField["ChargeMethod"], method);
+    EXPECT_DOUBLE_EQ(read.forceField["EwaldParameters"][0].get<double>(), 0.0);
+
+    TemporaryDirectory directory;
+    std::ofstream(directory.path / "force_field.json") << read.forceField.dump(2);
+    std::optional<ForceField> forceField{};
+    ASSERT_NO_THROW(forceField.emplace((directory.path / "force_field.json").string())) << style;
+    EXPECT_DOUBLE_EQ(forceField->EwaldAlpha, 0.0);
+    EXPECT_TRUE(forceField->useCharge);
+    // (the same alpha is no Ewald summation)
+    forceField->chargeMethod = ForceField::ChargeMethod::Ewald;
+    EXPECT_THROW(forceField->initializeEwaldParameters(SimulationBox(30.0, 30.0, 30.0)), std::runtime_error);
+  }
+
+  const auto dynamics = [](const std::string& fix)
+  {
+    return readTwoTypes("units real\natom_style full\npair_style lj/cut 10.0\npair_coeff 1 1 0.1 3.0\n"
+                        "pair_coeff 2 2 0.2 3.2\nread_data pair.data\n" +
+                        fix + "\nrun 100\n");
+  };
+  {
+    const LAMMPS::ReadResult read = dynamics("fix 1 all npt temp 300 300 100 iso 1.0 1.0 1000 pchain 0");
+    EXPECT_EQ(read.simulation["Systems"][0]["BarostatChainLength"].get<std::size_t>(), 1u);
+    EXPECT_TRUE(warnedOf(read, "pchain 0"));
+  }
+  {
+    const LAMMPS::ReadResult read = dynamics("fix 1 all npt temp 300 300 100 iso 1.0 1.0 1000 tchain -2 pchain 1e30");
+    EXPECT_FALSE(read.simulation["Systems"][0].contains("ThermostatChainLength"));
+    EXPECT_FALSE(read.simulation["Systems"][0].contains("BarostatChainLength"));
+    EXPECT_TRUE(warnedOf(read, "tchain -2"));
+    EXPECT_TRUE(warnedOf(read, "pchain 1e30"));
+  }
+}
+
+// A flexible framework with bonds has 1-4 pairs with the 1-4 scalings of its definition. The export looked at the
+// components only: a framework alone got no special_bonds line (the 'lj/coul 0 0 0' of LAMMPS, which switches its
+// 1-4 interactions off).
+TEST(lammps_export, a_flexible_framework_brings_its_own_14_scalings_to_special_bonds)
+{
+  TemporaryDirectory directory;
+  std::ofstream(directory.path / "force_field.json") << irmof_fixtures::kFlexibleIrmofForceFieldJson;
+  ForceField forceField = ForceField::readForceField(directory.path.string(), "force_field.json").value();
+  const std::size_t carbon = forceField.findPseudoAtom("C3").value();
+  const std::size_t hydrogen = forceField.findPseudoAtom("H1").value();
+  const auto site = [](double x, std::size_t type)
+  { return Atom(double3(x, 0.5, 0.5), 0.0, 1.0, 0, static_cast<std::uint16_t>(type), 0, 0, true); };
+  std::vector<Atom> atoms{site(0.100, carbon), site(0.165, hydrogen), site(0.230, carbon), site(0.295, hydrogen)};
+  const SimulationBox box(20.0, 20.0, 20.0);
+  Framework framework(forceField, "scaled-chain", box, 1, atoms, atoms, int3(1, 1, 1));
+  std::ofstream(directory.path / "chain.json") << R"({"Type": "Flexible",
+          "Intra14VanDerWaalsScalingValue": 0.5,
+          "Intra14ChargeChargeScalingValue": 0.75,
+          "Bonds": [[["C3", "H1"], "HARMONIC", [100.0, 1.3]]]})";
+  framework.readFrameworkDefinition(forceField, (directory.path / "chain.json").string());
+  ASSERT_FALSE(framework.rigid);
+  ASSERT_EQ(framework.connectivityTable.findAllTorsions().size(), 1uz);
+
+  std::vector<std::uint32_t> tags(framework.atoms.size());
+  std::iota(tags.begin(), tags.end(), 0u);
+  const std::optional<Framework> host{framework};
+  const LAMMPS::Topology topology = LAMMPS::buildTopology(
+      std::span<const Component>{}, framework.atoms, tags, std::span<const AtomDynamics>{}, std::span<const Molecule>{},
+      box, forceField, std::span<const std::size_t>{}, host);
+  EXPECT_TRUE(topology.special.present);
+  EXPECT_TRUE(topology.special.uniform);
+  EXPECT_DOUBLE_EQ(topology.special.vdw14, 0.5);
+  EXPECT_DOUBLE_EQ(topology.special.coul14, 0.75);
+  EXPECT_TRUE(topology.pairList.empty());
+
+  const LAMMPS::ExportFiles files = LAMMPS::exportSystem(
+      std::span<const Component>{}, framework.atoms, tags, std::span<const AtomDynamics>{}, std::span<const Molecule>{},
+      box, forceField, std::span<const std::size_t>{}, host);
+  EXPECT_NE(files.input.find("special_bonds lj 0.0 0.0 0.5 coul 0.0 0.0 0.75"), std::string::npos) << files.input;
+}
+
+// The 1-4 pairs that are listed (components of different 1-4 scalings) take the pair parameters of the types the
+// atoms have now. The types of the definition of the component were used, which are not those of an atom that a
+// polymerization has retyped.
+TEST(lammps_export, listed_14_pairs_take_the_types_the_atoms_have_now)
+{
+  ForceField forceField = chainForceField();
+  nlohmann::json halfScaled = chainDefinition();
+  halfScaled["Intra14VanDerWaalsScalingValue"] = 0.5;
+  nlohmann::json fullScaled = chainDefinition();
+  fullScaled["Intra14VanDerWaalsScalingValue"] = 1.0;
+  Component half = readComponent(forceField, halfScaled, "half-chain");
+  Component full = readComponent(forceField, fullScaled, "full-chain");
+
+  const SimulationBox box(30.0, 30.0, 30.0);
+  System system(forceField, box, false, 300.0, 1e5, 1.0, {}, {half, full}, {}, {1, 1}, 5);
+  std::span<Atom> atoms = system.spanOfMoleculeAtoms();
+  for (std::size_t m = 0; m < 2; ++m)
+  {
+    const double3 offset = m == 0 ? double3(5.0, 5.0, 5.0) : double3(15.0, 15.0, 15.0);
+    for (std::size_t i = 0; i < 5; ++i) atoms[m * 5 + i].position = offset + half.atoms[i].position;
+  }
+  // the first bead of the first chain, a 'C' in the definition, is an 'O' now
+  atoms[0].type = static_cast<std::uint16_t>(forceField.findPseudoAtom("O").value());
+
+  LAMMPS::ExportOptions options{};
+  options.dataFile = "retyped.data";
+  LAMMPS::ExportFiles files = LAMMPS::exportSystem(
+      system.components, system.atomData, system.atomTags, system.atomDynamics, system.moleculeData,
+      system.simulationBox, system.forceField, system.numberOfIntegerMoleculesPerComponent, system.framework, options);
+
+  bool found = false;
+  std::istringstream stream(files.pairList);
+  for (std::string line; std::getline(stream, line);)
+  {
+    if (!line.starts_with("1 4 ")) continue;
+    found = true;
+    // id id lj126 epsilon sigma cut-off: the Lorentz-Berthelot pair of 'O' (80 K, 3.0 A) and 'C' (120 K, 3.4 A)
+    const std::vector<double> values = numbers(line);
+    ASSERT_EQ(values.size(), 5uz) << line;
+    EXPECT_NEAR(values[3], 3.2, 1e-9) << line;
+    EXPECT_NEAR(values[2], 0.5 * std::sqrt(80.0 * 120.0) * Units::KelvinToEnergy * Units::EnergyToKCalPerMol,
+                1e-9)
+        << line;
+  }
+  EXPECT_TRUE(found) << files.pairList;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// 1-4 pairs that special_bonds cannot scale: the 1-4 table of a framework, the pairs across polymer bonds
+// ---------------------------------------------------------------------------------------------------
+
+namespace
+{
+/// The lines of the pair list by the two atom ids (the lower first): epsilon [kcal/mol], sigma and cut-off.
+std::map<std::array<std::size_t, 2>, std::array<double, 3>> listedPairs(const LAMMPS::Topology& topology)
+{
+  std::map<std::array<std::size_t, 2>, std::array<double, 3>> listed{};
+  for (const std::string& line : topology.pairList)
+  {
+    // id id lj126 epsilon sigma cut-off
+    const std::vector<double> values = numbers(line);
+    EXPECT_EQ(values.size(), 5uz) << line;
+    if (values.size() != 5uz) continue;
+    const std::size_t a = static_cast<std::size_t>(values[0]);
+    const std::size_t b = static_cast<std::size_t>(values[1]);
+    EXPECT_TRUE(listed.emplace(std::array{std::min(a, b), std::max(a, b)}, std::array{values[2], values[3], values[4]})
+                    .second)
+        << "listed twice: " << line;
+  }
+  return listed;
+}
+
+/// The pairs of atom ids within three bonds of the exported bond list, with their number of bonds.
+std::map<std::array<std::size_t, 2>, std::size_t> pairsWithinThreeBonds(const LAMMPS::Topology& topology)
+{
+  std::map<std::size_t, std::vector<std::size_t>> bondedTo{};
+  for (const LAMMPS::BondedEntry& bond : topology.bondList)
+  {
+    bondedTo[bond.atoms[0]].push_back(bond.atoms[1]);
+    bondedTo[bond.atoms[1]].push_back(bond.atoms[0]);
+  }
+  std::map<std::array<std::size_t, 2>, std::size_t> result{};
+  for (const auto& [start, _] : bondedTo)
+  {
+    std::map<std::size_t, std::size_t> bonds{{start, 0uz}};
+    std::vector<std::size_t> frontier{start};
+    for (std::size_t depth = 1; depth <= 3; ++depth)
+    {
+      std::vector<std::size_t> next{};
+      for (std::size_t atom : frontier)
+      {
+        for (std::size_t neighbour : bondedTo[atom])
+        {
+          if (bonds.try_emplace(neighbour, depth).second) next.push_back(neighbour);
+        }
+      }
+      frontier = std::move(next);
+    }
+    for (const auto& [other, depth] : bonds)
+    {
+      if (other > start) result[{start, other}] = depth;
+    }
+  }
+  return result;
+}
+
+LAMMPS::Topology reactedTopology(const System& system)
+{
+  return LAMMPS::buildTopology(system.components, system.atomData, system.atomTags, system.atomDynamics,
+                               system.moleculeData, system.simulationBox, system.forceField,
+                               system.numberOfIntegerMoleculesPerComponent, system.framework, {},
+                               &system.polymerLinks);
+}
+}  // namespace
+
+// When the 1-4 pairs are listed, special_bonds lj is zero and LAMMPS computes no pair within three bonds of the
+// bond list it reads: each of them has to be in the list with what RASPA computes for it. The 1-4 pairs across a
+// polymer bond, between atoms of two molecules, are ordinary pairs in full when the 1-4 scaling is one: the polymer
+// table has no entry for them, since the bond changed nothing about them, and only the 1-4 pairs of the monomers
+// and the pairs the table scales were listed. Those pairs had no Van der Waals interaction in LAMMPS.
+TEST(lammps_export, pairs_across_a_polymer_bond_are_listed_in_full_when_their_scaling_is_one)
+{
+  // with one 1-4 scaling for all there is nothing to list
+  {
+    const System uniform = polymerSystem();
+    const LAMMPS::Topology topology = reactedTopology(uniform);
+    EXPECT_TRUE(topology.special.uniform);
+    EXPECT_TRUE(topology.pairList.empty());
+  }
+
+  // a 1-4 scaling of one for the component, next to the two 1-4 pairs each monomer lists at a half
+  const System system = polymerSystem(1.0);
+  ASSERT_EQ(system.polymerLinks.numberOfBonds(), 1u);
+  const LAMMPS::Topology topology = reactedTopology(system);
+  ASSERT_TRUE(topology.special.present);
+  ASSERT_FALSE(topology.special.uniform);
+  EXPECT_DOUBLE_EQ(topology.special.vdw14, 0.0);
+  ASSERT_EQ(topology.polymerBonds, 1u);
+
+  const std::map<std::array<std::size_t, 2>, std::array<double, 3>> listed = listedPairs(topology);
+  const std::span<const Atom> atoms = system.spanOfMoleculeAtoms();
+  const auto expectListed = [&](std::size_t a, std::size_t b, double scaling)
+  {
+    const std::array<std::size_t, 2> ids{static_cast<std::size_t>(system.atomTags[a]) + 1,
+                                         static_cast<std::size_t>(system.atomTags[b]) + 1};
+    const auto found = listed.find({std::min(ids[0], ids[1]), std::max(ids[0], ids[1])});
+    ASSERT_NE(found, listed.end()) << "atoms " << a << " and " << b << " are not listed";
+    // (the types the atoms have now: the heads and tails are retyped)
+    const VDWParameters& vdw = system.forceField(static_cast<std::size_t>(atoms[a].type),
+                                                 static_cast<std::size_t>(atoms[b].type));
+    EXPECT_NEAR(found->second[0], scaling * vdw.parameters.x * Units::EnergyToKCalPerMol, 1e-9) << a << " " << b;
+    EXPECT_NEAR(found->second[1], vdw.parameters.y, 1e-9) << a << " " << b;
+    EXPECT_NEAR(found->second[2], system.forceField.cutOffMoleculeVDW, 1e-9) << a << " " << b;
+  };
+  // the 1-4 pairs of the two monomers (head 0, tail 1, 2, 3 and the side group 4; the second from 5 on)
+  expectListed(0, 3, 0.5);
+  expectListed(4, 3, 0.5);
+  expectListed(5, 8, 0.5);
+  expectListed(9, 8, 0.5);
+  // the pairs three bonds apart through the polymer bond, tail 1 of the first to head 5 of the second
+  for (const auto [a, b] : {std::pair{0uz, 6uz}, std::pair{2uz, 6uz}, std::pair{4uz, 6uz}, std::pair{3uz, 5uz},
+                            std::pair{1uz, 7uz}, std::pair{1uz, 9uz}})
+  {
+    expectListed(a, b, 1.0);
+  }
+  EXPECT_EQ(listed.size(), 10uz);
+}
+
+// No pair is listed that is not within three bonds of the exported bond list: LAMMPS computes such a pair itself,
+// and a line of the list would be added to it. This holds with a broken bond as well (the ring opening moves a 1-4
+// pair of the monomer to four bonds), and the pairs of two molecules three bonds apart are all there.
+TEST(lammps_export, listed_pairs_of_a_reacted_system_are_three_exported_bonds_apart)
+{
+  for (const System& system : {polymerSystem(1.0), ringOpeningSystem(1.0)})
+  {
+    const LAMMPS::Topology topology = reactedTopology(system);
+    ASSERT_FALSE(topology.special.uniform);
+    const std::map<std::array<std::size_t, 2>, std::array<double, 3>> listed = listedPairs(topology);
+    const std::map<std::array<std::size_t, 2>, std::size_t> near = pairsWithinThreeBonds(topology);
+    ASSERT_FALSE(listed.empty());
+    for (const auto& [pair, values] : listed)
+    {
+      const auto found = near.find(pair);
+      ASSERT_NE(found, near.end()) << pair[0] << " " << pair[1] << " is beyond three exported bonds";
+      EXPECT_EQ(found->second, 3uz) << pair[0] << " " << pair[1];
+    }
+    // five atoms a molecule, the ids in the order of the atoms: a pair of two molecules three bonds apart
+    std::size_t acrossTheBond = 0;
+    for (const auto& [pair, bonds] : near)
+    {
+      if (bonds != 3uz || (pair[0] - 1) / 5 == (pair[1] - 1) / 5) continue;
+      ++acrossTheBond;
+      EXPECT_TRUE(listed.contains(pair)) << pair[0] << " " << pair[1];
+    }
+    EXPECT_GT(acrossTheBond, 0uz);
+  }
+}
+
+// The 1-4 pairs of a flexible framework that keeps its pairs implicitly take the 1-4 table of the force field when
+// it has one. That is no scaling of the regular pair, which is all special_bonds can do: the framework was exported
+// with 'special_bonds lj 0 0 <its 1-4 factor>', the regular Lennard-Jones pair times the factor. Its 1-4 pairs are
+// listed with the pair of the 1-4 table.
+TEST(lammps_export, a_flexible_framework_with_a_14_table_has_its_14_pairs_listed)
+{
+  TemporaryDirectory directory;
+  std::ofstream(directory.path / "force_field.json") << irmof_fixtures::kFlexibleIrmofForceFieldJson;
+  std::ofstream(directory.path / "chain.json") << R"({"Type": "Flexible",
+          "Intra14VanDerWaalsScalingValue": 0.5,
+          "Intra14ChargeChargeScalingValue": 0.75,
+          "Bonds": [[["C3", "H1"], "HARMONIC", [100.0, 1.3]]]})";
+  // a chain of atoms along x, carbon and hydrogen in turn, 1.3 Angstrom apart: of 130 atoms (from 128 atoms on
+  // the pairs of a framework are implicit) and of 20, whose explicit pairs are evaluated with the 1-4 table too
+  const SimulationBox box(200.0, 20.0, 20.0);
+
+  for (const auto& [numberOfAtoms, with14Table] :
+       std::vector<std::pair<std::size_t, bool>>{{130uz, false}, {130uz, true}, {20uz, true}})
+  {
+    ForceField forceField = ForceField::readForceField(directory.path.string(), "force_field.json").value();
+    const std::size_t carbon = forceField.findPseudoAtom("C3").value();
+    const std::size_t hydrogen = forceField.findPseudoAtom("H1").value();
+    if (with14Table)
+    {
+      forceField.setPair14SelfInteraction(carbon, VDWParameters(40.0, 3.0));
+      forceField.setPair14SelfInteraction(hydrogen, VDWParameters(10.0, 2.0));
+      forceField.applyMixingRule();
+      forceField.preComputeDerivedParameters();
+      forceField.preComputePotentialShift();
+      forceField.preComputeTailCorrection();
+    }
+    std::vector<Atom> atoms{};
+    for (std::size_t i = 0; i < numberOfAtoms; ++i)
+    {
+      atoms.push_back(Atom(double3((1.0 + 1.3 * static_cast<double>(i)) / 200.0, 0.5, 0.5), 0.0, 1.0, 0,
+                           static_cast<std::uint16_t>(i % 2 == 0 ? carbon : hydrogen), 0, 0, true));
+    }
+    Framework framework(forceField, "long-chain", box, 1, atoms, atoms, int3(1, 1, 1));
+    framework.readFrameworkDefinition(forceField, (directory.path / "chain.json").string());
+    ASSERT_FALSE(framework.rigid);
+    ASSERT_EQ(framework.usesImplicitPairs(), numberOfAtoms >= 128uz);
+    ASSERT_EQ(framework.connectivityTable.findAllTorsions().size(), numberOfAtoms - 3);
+
+    std::vector<std::uint32_t> tags(framework.atoms.size());
+    std::iota(tags.begin(), tags.end(), 0u);
+    const std::optional<Framework> host{framework};
+    const LAMMPS::Topology topology = LAMMPS::buildTopology(
+        std::span<const Component>{}, framework.atoms, tags, std::span<const AtomDynamics>{},
+        std::span<const Molecule>{}, box, forceField, std::span<const std::size_t>{}, host);
+    ASSERT_TRUE(topology.special.present);
+    EXPECT_DOUBLE_EQ(topology.special.coul14, 0.75);
+    if (!with14Table)
+    {
+      EXPECT_TRUE(topology.special.uniform);
+      EXPECT_DOUBLE_EQ(topology.special.vdw14, 0.5);
+      EXPECT_TRUE(topology.pairList.empty());
+      continue;
+    }
+
+    EXPECT_FALSE(topology.special.uniform);
+    EXPECT_DOUBLE_EQ(topology.special.vdw14, 0.0);
+    // every 1-4 pair is a carbon and a hydrogen: half the pair of the 1-4 table, which is not the regular one
+    const VDWParameters& pair14 = forceField.pair14(carbon, hydrogen);
+    ASSERT_GT(std::abs(pair14.parameters.y - forceField(carbon, hydrogen).parameters.y), 0.01);
+    const std::map<std::array<std::size_t, 2>, std::array<double, 3>> listed = listedPairs(topology);
+    ASSERT_EQ(listed.size(), numberOfAtoms - 3);
+    for (std::size_t i = 0; i + 3 < numberOfAtoms; ++i)
+    {
+      const auto found = listed.find({i + 1, i + 4});
+      ASSERT_NE(found, listed.end()) << i;
+      EXPECT_NEAR(found->second[0], 0.5 * pair14.parameters.x * Units::EnergyToKCalPerMol, 1e-9) << i;
+      EXPECT_NEAR(found->second[1], pair14.parameters.y, 1e-9) << i;
+      EXPECT_NEAR(found->second[2], forceField.cutOffFrameworkVDW, 1e-9) << i;
+    }
+
+    const LAMMPS::ExportFiles files = LAMMPS::exportSystem(
+        std::span<const Component>{}, framework.atoms, tags, std::span<const AtomDynamics>{},
+        std::span<const Molecule>{}, box, forceField, std::span<const std::size_t>{}, host);
+    EXPECT_NE(files.input.find("special_bonds lj 0.0 0.0 0 coul 0.0 0.0 0.75"), std::string::npos) << files.input;
+    EXPECT_FALSE(files.pairList.empty());
+  }
+}
+
+// The pairs inside a rigid group of a framework have no interaction in RASPA. The group is exported as a rigid
+// body, which excludes nothing in LAMMPS: that was said of the rigid fragments of a component only.
+TEST(lammps_export, the_pairs_inside_a_rigid_group_of_a_framework_are_reported)
+{
+  TemporaryDirectory directory;
+  std::ofstream(directory.path / "force_field.json") << irmof_fixtures::kFlexibleIrmofForceFieldJson;
+  ForceField forceField = ForceField::readForceField(directory.path.string(), "force_field.json").value();
+  const std::size_t carbon = forceField.findPseudoAtom("C3").value();
+  const std::size_t hydrogen = forceField.findPseudoAtom("H1").value();
+  const auto site = [](double x, std::size_t type)
+  { return Atom(double3(x, 0.5, 0.5), 0.0, 1.0, 0, static_cast<std::uint16_t>(type), 0, 0, true); };
+  const std::vector<Atom> atoms{site(0.100, carbon), site(0.165, hydrogen), site(0.230, carbon),
+                                site(0.295, hydrogen)};
+  const SimulationBox box(20.0, 20.0, 20.0);
+  const auto warningsOf = [&](const std::string& groups)
+  {
+    Framework framework(forceField, "grouped-chain", box, 1, atoms, atoms, int3(1, 1, 1));
+    std::ofstream(directory.path / "chain.json")
+        << R"({"Type": "Flexible", "Bonds": [[["C3", "H1"], "HARMONIC", [100.0, 1.3]]])" << groups << "}";
+    framework.readFrameworkDefinition(forceField, (directory.path / "chain.json").string());
+    std::vector<std::uint32_t> tags(framework.atoms.size());
+    std::iota(tags.begin(), tags.end(), 0u);
+    const std::optional<Framework> host{framework};
+    return LAMMPS::buildTopology(std::span<const Component>{}, framework.atoms, tags,
+                                 std::span<const AtomDynamics>{}, std::span<const Molecule>{}, box, forceField,
+                                 std::span<const std::size_t>{}, host)
+        .warnings;
+  };
+  const auto reports = [](const std::vector<std::string>& warnings, std::string_view text)
+  { return std::ranges::any_of(warnings, [&](const std::string& warning) { return warning.contains(text); }); };
+
+  // the first three atoms are one rigid group: three pairs, none of them within two of the bonds that are left
+  // (the one of the last atom to the group)
+  const std::vector<std::string> grouped =
+      warningsOf(R"(, "Groups": [{"Type": "Rigid", "Atoms": [0, 1, 2]}, {"Type": "Flexible", "Atoms": [3]}])");
+  EXPECT_TRUE(reports(grouped, "framework: 3 pairs inside the rigid groups")) << grouped.size();
+  // without a rigid group there is nothing to say
+  EXPECT_FALSE(reports(warningsOf(""), "rigid groups"));
 }

@@ -3609,3 +3609,279 @@ TEST(TMMC_HYBRID, exploration_cannot_deepen_an_open_edge_across_intervals)
   EXPECT_NEAR(bias[0] - bias[1], 100.0, 1.e-10);
   EXPECT_NEAR(bias[0], -0.01, 1.e-10);
 }
+
+namespace
+{
+// The data rows of the ln Pi table, kept as text: an error that is not available is written as 'nan'.
+std::vector<std::array<std::string, 6>> readLnPiRows(const std::string& fileName)
+{
+  std::ifstream file(fileName);
+  std::vector<std::array<std::string, 6>> rows;
+  for (std::string line; std::getline(file, line);)
+  {
+    if (line.empty() || line.front() == '#') continue;
+    std::istringstream stream(line);
+    std::array<std::string, 6> row{};
+    for (std::string& value : row) stream >> value;
+    rows.push_back(row);
+  }
+  return rows;
+}
+
+// Four macrostates; the increment out of N = 1 is measured in the first block only, the two others in
+// every block. Every row has a hundred trials in every block, so that an increment is the logarithm of
+// the ratio of the summed counts.
+struct SparseIncrementBlocks
+{
+  std::vector<double> up0, down1, up1, down2, up2, down3;
+
+  explicit SparseIncrementBlocks(std::size_t blocks)
+  {
+    const std::array<double, 5> a{50.0, 40.0, 45.0, 55.0, 60.0}, b{30.0, 28.0, 33.0, 31.0, 29.0};
+    const std::array<double, 5> c{10.0, 14.0, 9.0, 12.0, 11.0}, d{20.0, 24.0, 18.0, 16.0, 22.0};
+    for (std::size_t block = 0; block < blocks; ++block)
+    {
+      up0.push_back(a[block]);
+      down1.push_back(b[block]);
+      up1.push_back(block == 0uz ? 10.0 : 0.0);
+      down2.push_back(block == 0uz ? 20.0 : 0.0);
+      up2.push_back(c[block]);
+      down3.push_back(d[block]);
+    }
+  }
+
+  void fill(ParallelTMMC& simulation) const
+  {
+    std::vector<double3> total(4, double3(0.0, 0.0, 0.0));
+    simulation.productionStartCollectionMatrices.assign(1, total);
+    simulation.blockCollectionMatrices.assign(1, {});
+    for (std::size_t block = 0; block < up0.size(); ++block)
+    {
+      total[0] += double3(0.0, 100.0 - up0[block], up0[block]);
+      total[1] += double3(down1[block], 100.0 - down1[block] - up1[block], up1[block]);
+      total[2] += double3(down2[block], 100.0 - down2[block] - up2[block], up2[block]);
+      total[3] += double3(down3[block], 100.0 - down3[block], 0.0);
+      simulation.blockCollectionMatrices[0].push_back(total);
+    }
+    simulation.systems[0].tmmc.cmatrix = total;
+  }
+
+  // The three increments and the normalized ln Pi with one block left out ('without' past the last
+  // block: none). An increment without counts is left at zero and must not be used.
+  std::pair<std::array<double, 3>, std::array<double, 4>> estimate(std::size_t without) const
+  {
+    std::array<double, 6> sum{};
+    for (std::size_t block = 0; block < up0.size(); ++block)
+    {
+      if (block == without) continue;
+      sum[0] += up0[block];
+      sum[1] += down1[block];
+      sum[2] += up1[block];
+      sum[3] += down2[block];
+      sum[4] += up2[block];
+      sum[5] += down3[block];
+    }
+    std::array<double, 3> increment{};
+    for (std::size_t i = 0; i < 3uz; ++i)
+      if (sum[2uz * i] > 0.0 && sum[2uz * i + 1uz] > 0.0) increment[i] = std::log(sum[2uz * i] / sum[2uz * i + 1uz]);
+    std::array<double, 4> logPi{0.0, increment[0], increment[0] + increment[1],
+                                increment[0] + increment[1] + increment[2]};
+    double total = 0.0;
+    for (const double value : logPi) total += std::exp(value);
+    for (double& value : logPi) value -= std::log(total);
+    return {increment, logPi};
+  }
+};
+}  // namespace
+
+// An increment is measured by a block, or by the blocks that are left of a replicate, when its own
+// transitions are there. The blocks and the replicates were asked through their integrated ln Pi, which
+// holds the longest connected run only: the four blocks without the increment out of N = 1 then did not
+// count for the increment out of N = 2 either, and the replicate without the first block dropped out of
+// its error. The same replicate, normalized over the two macrostates it kept, went into the error of
+// ln Pi of those two.
+TEST(PARALLEL_TMMC_CONVERGED_BIAS, an_increment_counts_where_it_is_measured_and_ln_pi_errors_need_the_same_macrostates)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_increment_support"));
+  System system = makeSwappingSystem();
+  system.tmmc.maxMacrostate = 3;
+  ParallelTMMCParameters parameters = makeParameters();
+  parameters.numberOfWindows = 1;
+  parameters.numberOfBlocks = 5;
+  ParallelTMMC simulation(system, {300.0}, parameters);
+  simulation.setup();
+  const SparseIncrementBlocks blocks(5);
+  blocks.fill(simulation);
+  simulation.performTransitionMatrixAnalysis();
+
+  const auto full = blocks.estimate(5);
+  std::array<std::vector<double>, 3> leaveOneOutIncrements;
+  std::array<std::vector<double>, 4> comparableLogPi;
+  for (std::size_t block = 0; block < 5uz; ++block)
+  {
+    const auto [increment, logPi] = blocks.estimate(block);
+    leaveOneOutIncrements[0].push_back(increment[0]);
+    leaveOneOutIncrements[2].push_back(increment[2]);
+    // (the replicate without the first block has no increment out of N = 1: it does not span the
+    // macrostates of the full estimate)
+    if (block == 0uz) continue;
+    for (std::size_t n = 0; n < 4uz; ++n) comparableLogPi[n].push_back(logPi[n]);
+  }
+
+  const auto rows = readLnPiRows("tmmc/lnpi_300.parallel_tmmc.txt");
+  ASSERT_EQ(rows.size(), 4uz);
+  EXPECT_EQ(rows[0][5], "5");
+  EXPECT_EQ(rows[1][5], "1");
+  EXPECT_EQ(rows[2][5], "5");
+  for (const std::size_t i : {0uz, 2uz})
+  {
+    const double expected = jackknifeErrorEstimate(leaveOneOutIncrements[i], full.first[i], 5uz);
+    ASSERT_GT(expected, 0.0);
+    EXPECT_NEAR(std::stod(rows[i][4]), expected, 1.0e-4 * expected) << "increment out of N = " << i;
+  }
+  for (std::size_t n = 0; n < 4uz; ++n)
+  {
+    const double expected = jackknifeErrorEstimate(comparableLogPi[n], full.second[n], 5uz);
+    ASSERT_GT(expected, 0.0);
+    EXPECT_NEAR(std::stod(rows[n][1]), full.second[n], 1.0e-8);
+    ASSERT_NE(rows[n][2], "nan");
+    EXPECT_NEAR(std::stod(rows[n][2]), expected, 1.0e-4 * expected) << "ln Pi of N = " << n;
+  }
+}
+
+// With three blocks two replicates are left that span the macrostates of the full estimate: no error of
+// ln Pi can be made of those, and none is given. (It was a number, from the two and the cut replicate.)
+TEST(PARALLEL_TMMC_CONVERGED_BIAS, ln_pi_has_no_error_without_three_replicates_over_the_same_macrostates)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_lnpi_no_error"));
+  System system = makeSwappingSystem();
+  system.tmmc.maxMacrostate = 3;
+  ParallelTMMCParameters parameters = makeParameters();
+  parameters.numberOfWindows = 1;
+  parameters.numberOfBlocks = 3;
+  ParallelTMMC simulation(system, {300.0}, parameters);
+  simulation.setup();
+  const SparseIncrementBlocks blocks(3);
+  blocks.fill(simulation);
+  simulation.performTransitionMatrixAnalysis();
+
+  const auto rows = readLnPiRows("tmmc/lnpi_300.parallel_tmmc.txt");
+  ASSERT_EQ(rows.size(), 4uz);
+  const auto full = blocks.estimate(3);
+  for (std::size_t n = 0; n < 4uz; ++n)
+  {
+    EXPECT_NEAR(std::stod(rows[n][1]), full.second[n], 1.0e-8);
+    EXPECT_EQ(rows[n][2], "nan");
+  }
+  EXPECT_EQ(rows[0][5], "3");
+  EXPECT_EQ(rows[1][5], "1");
+  EXPECT_EQ(rows[2][5], "3");
+}
+
+// The coexistence of a bulk box: two peaks of ln Pi, at two and at eight molecules. Its errors are those
+// of the jackknife over the blocks, and there is none with two blocks, nor when a replicate has lost a
+// link and holds one of the peaks only. Zero was printed in the first case; in the second the replicates
+// that still found a coexistence were used, without the one that says most about the error.
+TEST(PARALLEL_TMMC_CONVERGED_BIAS, coexistence_errors_need_three_complete_leave_one_out_solutions)
+{
+  enum class Mode { TwoBlocks, FiveBlocks, LinkInOneBlock };
+  for (const Mode mode : {Mode::TwoBlocks, Mode::FiveBlocks, Mode::LinkInOneBlock})
+  {
+    ScopedCurrentPath scratch(scratchDirectory("tmmc_coexistence_errors"));
+    System system = makeSwappingSystem();
+    system.tmmc.maxMacrostate = 10;
+    ParallelTMMCParameters parameters = makeParameters();
+    parameters.numberOfWindows = 1;
+    parameters.numberOfBlocks = mode == Mode::TwoBlocks ? 2uz : 5uz;
+    parameters.reweightingPressureRange = {1.0e5, 1.0e7};
+    ParallelTMMC simulation(system, {300.0}, parameters);
+    simulation.setup();
+
+    // ln Pi rises by one per molecule up to two, falls to five, rises to eight and falls again; a
+    // few percent of scatter between the blocks
+    const std::array<double, 10> slope{1.0, 1.0, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0, -1.0, -1.0};
+    std::vector<double3> total(11, double3(0.0, 0.0, 0.0));
+    simulation.productionStartCollectionMatrices.assign(1, total);
+    simulation.blockCollectionMatrices.assign(1, {});
+    for (std::size_t block = 0; block < parameters.numberOfBlocks; ++block)
+    {
+      std::array<double, 11> up{}, down{};
+      for (std::size_t n = 0; n < 10uz; ++n)
+      {
+        if (mode == Mode::LinkInOneBlock && n == 4uz && block != 0uz) continue;
+        const double scatter = 1.0 + 0.02 * (static_cast<double>((7uz * block + 3uz * n) % 5uz) - 2.0);
+        up[n] = (slope[n] > 0.0 ? 20.0 : 20.0 * std::exp(-1.0)) * scatter;
+        down[n + 1uz] = slope[n] > 0.0 ? 20.0 * std::exp(-1.0) : 20.0;
+      }
+      for (std::size_t n = 0; n < 11uz; ++n) total[n] += double3(down[n], 100.0 - down[n] - up[n], up[n]);
+      simulation.blockCollectionMatrices[0].push_back(total);
+    }
+    simulation.systems[0].tmmc.cmatrix = total;
+    simulation.performTransitionMatrixAnalysis();
+
+    const auto& tmmc = simulation.outputJson.at("output").at("tmmc");
+    ASSERT_TRUE(tmmc.contains("vaporLiquidEquilibrium"));
+    const auto& point = tmmc.at("vaporLiquidEquilibrium").at(0);
+    EXPECT_TRUE(point.at("fugacity").is_number());
+    EXPECT_TRUE(point.at("saturationPressure").is_number());
+    for (const char* key : {"fugacityError", "saturationPressureError", "vaporDensityError", "liquidDensityError"})
+    {
+      if (mode == Mode::FiveBlocks)
+      {
+        ASSERT_TRUE(point.at(key).is_number()) << key;
+        EXPECT_GT(point.at(key).get<double>(), 0.0) << key;
+      }
+      else
+      {
+        EXPECT_TRUE(point.at(key).is_null()) << key;
+      }
+    }
+    std::ifstream file("output/vle_coexistence.parallel_tmmc.txt");
+    bool withoutError = false;
+    for (std::string line; std::getline(file, line);)
+      if (!line.empty() && line.front() != '#') withoutError = withoutError || line.contains(" nan");
+    EXPECT_EQ(withoutError, mode != Mode::FiveBlocks);
+  }
+}
+
+// Until the ceiling is settled it is estimated from the walkers with an even and with an odd index
+// apart. With one walker per group a tail window of one group has only one of the two, and the
+// estimate has no proposal from then on. A shared bias kept the pairs together; without one the
+// first slow window was split at once.
+TEST(TMMC_ADAPTIVE_CEILING, a_tail_window_of_single_walkers_keeps_both_ceiling_lanes_without_a_shared_bias)
+{
+  for (const bool adaptiveCeiling : {false, true})
+  {
+    ScopedCurrentPath scratch(scratchDirectory("tmmc_unshared_ceiling_lanes"));
+    auto p = makeParameters();
+    p.automaticWindows = p.automaticEquilibration = true;
+    p.sharedBias = false;
+    p.hybridTM = false;
+    p.numberOfWindows = 2;
+    p.minimumWalkersPerWindow = 1;
+    p.numberOfEquilibrationCycles = 40000;
+    ParallelTMMC driver(makeSwappingSystem(), {300.0}, p);
+    driver.setup();
+    ASSERT_FALSE(driver.sharedBias);
+    ASSERT_EQ(driver.systems.size(), 2uz);
+    if (adaptiveCeiling)
+    {
+      driver.adaptiveCeiling = true;
+      driver.nitrogenBETFillingCeiling.emplace().meanOccupancy = 5.0;
+    }
+    driver.windowTravelTests.resize(2);
+    driver.windowTravelTests[0].failedTests = 2;
+    driver.systems[1].numberOfIntegerMoleculesPerComponent[0] = 6;
+    driver.refineWindows(20000);
+    if (adaptiveCeiling)
+    {
+      // (both walkers stay on the whole range until the last ceiling check, at three quarters of
+      // the equilibration)
+      EXPECT_EQ(driver.systems[0].tmmc.maxMacrostate, 8uz);
+      EXPECT_EQ(driver.systems[1].tmmc.minMacrostate, 0uz);
+      driver.refineWindows(30000);
+    }
+    EXPECT_LT(driver.systems[0].tmmc.maxMacrostate, 8uz);
+    EXPECT_GT(driver.systems[1].tmmc.minMacrostate, 0uz);
+  }
+}

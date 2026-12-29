@@ -771,7 +771,10 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
     // molecule (lambda is unchanged); the conformation leaving A has that scaling, and the reverse move draws it at
     // full coupling. The change of the intramolecular Coulomb kernel with the scaling is not part of the generation
     // probabilities (see 'System::intraCoulombScalingEnergy').
-    std::vector<Atom> arrivingB(trialMolecule.second.begin(), trialMolecule.second.end());
+    // (The atoms as they are in the slot of B, with the trial positions: those of the trial molecule itself carry
+    // the component id the reference atoms of the component were made with and no molecule id, which the kernel
+    // of the excluded pairs reads; they were right only where that id was the index of the component in B.)
+    std::vector<Atom> arrivingB(fractionalMoleculeB.begin(), fractionalMoleculeB.end());
     for (std::size_t k = 0; k < arrivingB.size(); ++k)
       arrivingB[k].scalingCoulomb = oldFractionalMoleculeA[k].scalingCoulomb;
     const double intraCoulombScaling =

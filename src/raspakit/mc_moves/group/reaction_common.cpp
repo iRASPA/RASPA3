@@ -1352,6 +1352,11 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
     {
       std::span<Atom> molecule = system.spanOfMolecule(componentId, moleculeId);
       std::copy_n(source.begin() + static_cast<std::ptrdiff_t>(offset), molecule.size(), molecule.begin());
+      // The cell list holds copies of the atoms with their scalings, and follows every write. Without this a list
+      // that was current kept the old scalings under the growth of the new molecules, and one that was built
+      // during the trial (by the growth, or by the induced dipoles of a polarizable force field) kept the trial
+      // scalings after a rejection: the moves that followed took the energies of molecules that were not there.
+      system.cellListAtomsMoved(molecule);
       offset += molecule.size();
     }
   };

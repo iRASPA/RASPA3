@@ -169,10 +169,14 @@ double BendTorsionPotential::calculateEnergy(const double3 &posA, const double3 
 
   double3 Dbc = posC - posB;
   double r_bc = std::sqrt(double3::dot(Dbc, Dbc));
-  Dbc /= r_bc;
 
   double3 Dcd = posD - posC;
   double r_cd = std::sqrt(double3::dot(Dcd, Dcd));
+  // A bond of no length has no direction: neither of the bends nor the dihedral is defined, and the unit vector of
+  // the central bond was 0 / 0, a NaN for the energy of every form. No angle, no energy, as for the bend
+  // ('BendPotential::calculateEnergy').
+  if (!(r_ab > 0.0) || !(r_bc > 0.0) || !(r_cd > 0.0)) return 0.0;
+  Dbc /= r_bc;
 
   double dot_ab = double3::dot(Dab, Dbc);
   // the angles from atan2 of the sine and the cosine, as the Hessian takes them: acos loses the angle within
@@ -287,10 +291,12 @@ std::tuple<double, std::array<double3, 4>, double3x3> BendTorsionPotential::pote
 
   double3 Dbc_vec = posC - posB;
   double rbc = std::sqrt(double3::dot(Dbc_vec, Dbc_vec));
-  double3 Dbc = Dbc_vec / rbc;
 
   double3 Dcd_vec = posD - posC;
   double rcd = std::sqrt(double3::dot(Dcd_vec, Dcd_vec));
+  // a bond of no length: no angle, no energy and no gradient (it was a NaN in each), as 'calculateEnergy' takes it
+  if (!(rab > 0.0) || !(rbc > 0.0) || !(rcd > 0.0)) return {0.0, std::array<double3, 4>{}, double3x3{}};
+  double3 Dbc = Dbc_vec / rbc;
 
   double dot_ab = double3::dot(Dab_vec, Dbc);
   double cos_theta1 = std::clamp(dot_ab / rab, -1.0, 1.0);

@@ -822,10 +822,14 @@ void SpatialDecompositionForceEngine::initialize(System& physical, const Simulat
   {
     const auto fixed = physical.spanOfFrameworkAtoms().first(physical.framework->numberOfFixedAtoms());
     const auto& bonds = physical.framework->bondDipoles;
+    // Whether the cell deforms isotropically is asked of the barostat that deforms it, as everywhere else in this
+    // engine ('barostat.ensemble'). It was asked of the ensemble of the system, which the drivers keep equal to it
+    // but a barostat set on a system by hand need not be: an isotropic system ensemble over a flexible barostat
+    // cached the fixed bond spectra as one isotropic tensor and scaled them wrongly once the cell changed shape.
     if (!bonds.empty() || std::ranges::any_of(fixed, [](const Atom& atom) { return atom.charge != 0.0; }))
       devicePairs.particleMesh().setFixedSites(physical.spanOfMoleculeAtoms().size(), fixed.size(),
                                               physical.simulationBox, bonds,
-                                              molecularDynamicsUsesIsotropicBarostat(physical.molecularDynamicsEnsemble));
+                                              molecularDynamicsUsesIsotropicBarostat(physical.thermobarostat->ensemble));
   }
   // the polymer-bond overlay of the Polymerization driver: on the device with the bonded terms, else on the host
   devicePolymer = false;
@@ -2301,8 +2305,12 @@ void SpatialDecompositionForceEngine::prepareKernel(const System& system)
       if (mode < 3u)
       {
         // (a pair of no sigma is no interaction: the entry of 'None', zero strength at unit sigma. A zero
-        // inverse sigma would make the kernels evaluate 0 * (inf - inf), and 1 / 0 in the sigma^6 tables)
-        const bool interacts = parameters.parameters.y > 0.0;
+        // inverse sigma would make the kernels evaluate 0 * (inf - inf), and 1 / 0 in the sigma^6 tables.
+        // A pair of no strength is the same entry: the single-precision kernels have no test on the strength and
+        // multiply it with (sigma^2 / r^2)^6 at the clamp distance of an overlap, which is beyond a float for a
+        // large sigma, and nought times infinity is not a number. Nothing repels the sites of such a pair, so
+        // they do come that close.)
+        const bool interacts = parameters.parameters.y > 0.0 && parameters.parameters.x != 0.0;
         pair.epsilon4 = interacts ? 4.0 * parameters.parameters.x : 0.0;
         pair.inverseSigma2 = interacts ? 1.0 / (parameters.parameters.y * parameters.parameters.y) : 1.0;
         pair.shift = interacts ? parameters.shift : 0.0;

@@ -1158,7 +1158,12 @@ ReadResult readPrmtop(const std::filesystem::path& prmtopFile,
       nlohmann::json entry = {{"names", {pseudoAtoms[i].name, pseudoAtoms[j].name}},
                               {"type", direct ? "12-6" : "lennard-jones"}};
       if (!pairMixes) entry["parameters"] = pair.parameters(energyFactor, direct);
-      if (!pair14Mixes) entry["parameters14"] = pair14.parameters(energyFactor, direct);
+      // With a 1-4 table the entry always carries the 1-4 pair of the file. It was left out when it is what the
+      // 1-4 self pairs mix to, but the force field takes an override of the regular pair for the 1-4 pair as well
+      // unless the entry gives one or the mixed 1-4 pair has an interaction: a pair with an NBFIX override whose
+      // 1-4 self pairs are zero (the mixed 1-4 pair is none) got the NBFIX parameters for its 1-4 pairs, where
+      // the file has no 1-4 interaction.
+      if (has14Table) entry["parameters14"] = pair14.parameters(energyFactor, direct);
       binary.push_back(entry);
     }
   }

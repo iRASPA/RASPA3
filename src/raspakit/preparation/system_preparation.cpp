@@ -40,6 +40,41 @@ std::vector<std::vector<double>> Preparation::prepareReplicas(std::span<System> 
 
   // each replica has a Hamiltonian of its own: its weight is that of its own molecules
   prepareIdealGasEnergies(systems, settings.ladderTemperatures);
+  // The list of weights that was given for the ladder, one value per replica. Only the replicas that are compared
+  // across temperatures took it ('prepareIdealGasReferences'): here, for the scaled Hamiltonians of solute
+  // tempering, the list was not looked at, neither its length nor its values, and every replica ran with a weight
+  // that was computed instead (which for a rigid molecule that is exchanged or probed is none, a shift of its
+  // chemical potential by the logarithm of the weight that was given). The replicas are in the order of the
+  // ladder, and take the value of their own place: by the temperature, as across temperatures, would give the
+  // replicas of one temperature and several scalings all the first.
+  if (!settings.ladderTemperatures.empty())
+  {
+    for (std::size_t replicaId = 0; replicaId < systems.size(); ++replicaId)
+    {
+      for (Component& component : systems[replicaId].components)
+      {
+        const std::vector<double>& ladder = component.idealGasRosenbluthWeightLadder;
+        if (ladder.empty()) continue;
+        if (ladder.size() != settings.ladderTemperatures.size() || ladder.size() != systems.size())
+        {
+          throw std::runtime_error(std::format(
+              "[Ideal-gas reference]: component '{}' has {} values of 'IdealGasRosenbluthWeight' for {} replicas; "
+              "give one per replica (or a single number for a rigid molecule)\n",
+              component.name, ladder.size(), systems.size()));
+        }
+        const double weight = ladder[replicaId];
+        if (!(weight > 0.0))
+        {
+          throw std::runtime_error(std::format(
+              "[Ideal-gas reference]: the 'IdealGasRosenbluthWeight' of component '{}' of replica {} must be "
+              "positive\n",
+              component.name, replicaId));
+        }
+        component.idealGasRosenbluthWeight = weight;
+        component.idealGasRosenbluthWeightEstimate.reset();
+      }
+    }
+  }
   // One weight that was given for the one declared system is that of one temperature and one Hamiltonian: a
   // flexible molecule that is grown or probed against its ideal gas on replicas at several temperatures, or whose
   // own Hamiltonian is scaled differently by solute tempering, has another weight on each (it was used on all).
@@ -53,6 +88,8 @@ std::vector<std::vector<double>> Preparation::prepareReplicas(std::span<System> 
       {
         continue;
       }
+      // (a list has a value for each replica, set above)
+      if (!reference.idealGasRosenbluthWeightLadder.empty()) continue;
       if (!needsIdealGasRosenbluthWeight(first, componentId)) continue;
       const bool severalStates = std::ranges::any_of(
           systems,

@@ -250,6 +250,10 @@ export struct DynamicallyCorrectedTSTFreeEnergy
   std::vector<DcTSTWindow> windows;                ///< All windows.
   /// The windows go around the period of the plain coordinate (the last one neighbours the first across +-lambda/2).
   bool windowsClosePeriod{false};
+  /// The windows of the plain coordinate are an arc of the period: the center of the window at the end of the arc,
+  /// the one that is followed (towards larger coordinates, around +-lambda/2) by the part of the period without
+  /// windows. Empty when the windows go around the period and when the coordinate is not periodic.
+  std::optional<double> windowsOpenAfterCenter{};
   std::vector<DcTSTWindowAccumulator> windowData;  ///< Per window.
   std::vector<DcTSTWindowState> windowStates;      ///< Per replica.
   std::vector<double> flatteningBias;              ///< w_0 per fine bin [kT] (zero when disabled).

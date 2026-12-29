@@ -98,8 +98,11 @@ void BruteForceValidation::run(const PairInteractions &interactions, const Cryst
 {
   std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
 
-  // of this run alone (a second run added its checks to those of the first)
-  this->checks.clear();
+  // Of this run alone. A second run added its checks to those of the first, and the checks were cleared for that;
+  // but everything else was left as the first run had it, and a part this run skips (the pore spikes, the excluded
+  // surface, the audit of the blocking spheres) is read off the object afterwards and written into the report as
+  // if it were this run's.
+  *this = BruteForceValidation{};
 
   // A cell without atoms has no surface to compare and pores without a diameter: the clearance of its points is
   // unbounded, and the largest diameter and the bins made from it were infinite and NaN.

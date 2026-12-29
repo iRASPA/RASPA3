@@ -820,3 +820,24 @@ TEST(brute_force_voxels, a_hole_narrower_than_a_voxel_in_a_thin_wall_is_found_wh
     EXPECT_EQ(voxels.regions.size(), 1uz);
   }
 }
+
+
+// A ray of no length is its origin: out where the origin is outside every atom, and not out where it is inside
+// one. No stretch of such a ray is read, so no atom was found in its way, and the origin in the middle of an atom
+// was out at a distance of nought. A length below nought is no ray at all.
+TEST(brute_force_structure, a_ray_of_no_length_is_out_only_where_its_origin_is)
+{
+  const UnitCell cell(20.0, 20.0, 20.0);
+  const double3 centre(5.0, 5.0, 5.0);
+  BruteForceStructure structure = BruteForceStructure::create("one sphere", cell, {centre}, {2.0});
+  const double3 direction(1.0, 0.0, 0.0);
+
+  EXPECT_FALSE(structure.firstExit(centre, direction, 0.0).has_value());
+  EXPECT_FALSE(structure.firstExit(centre + double3(1.0, 0.0, 0.0), direction, 0.0).has_value());
+
+  const std::optional<double> outside = structure.firstExit(centre + double3(3.0, 0.0, 0.0), direction, 0.0);
+  ASSERT_TRUE(outside.has_value());
+  EXPECT_EQ(outside.value(), 0.0);
+
+  EXPECT_FALSE(structure.firstExit(centre + double3(3.0, 0.0, 0.0), direction, -1.0).has_value());
+}

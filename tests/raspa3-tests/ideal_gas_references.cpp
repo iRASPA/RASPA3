@@ -971,3 +971,104 @@ TEST(IDEAL_GAS_REFERENCES, a_flexible_charged_molecule_has_the_free_energy_of_it
     EXPECT_EQ(systems[0].isolatedChargeFreeEnergy(0), 0.0);
   }
 }
+
+// The replicas of solute tempering are at one temperature, each with a Hamiltonian of its own. The list of weights
+// that is given for a ladder, one value per replica, was only taken by the replicas that are compared across
+// temperatures: here it was not looked at (neither its length nor its values), and every replica ran with a weight
+// that was computed instead.
+TEST(IDEAL_GAS_REFERENCES, weights_of_a_ladder_of_scaled_hamiltonians_are_given_per_replica)
+{
+  const ForceField forceField = makeForceField();
+  const std::vector<double> temperatures{300.0, 300.0};
+  auto makeLadder = [&]()
+  {
+    std::vector<System> systems;
+    systems.push_back(makeSystem(forceField, "butane", molecule_fixtures::kButaneJson, 300.0));
+    systems.push_back(makeSystem(forceField, "butane", molecule_fixtures::kButaneJson, 300.0));
+    return systems;
+  };
+  {
+    std::vector<System> systems = makeLadder();
+    for (System& system : systems) system.components[0].idealGasRosenbluthWeightLadder = {0.11, 0.22};
+    Preparation::prepareReplicas(systems, {.ladderTemperatures = temperatures, .acrossTemperatures = false});
+    ASSERT_TRUE(systems[0].components[0].idealGasRosenbluthWeight.has_value());
+    ASSERT_TRUE(systems[1].components[0].idealGasRosenbluthWeight.has_value());
+    EXPECT_EQ(systems[0].components[0].idealGasRosenbluthWeight.value(), 0.11);
+    EXPECT_EQ(systems[1].components[0].idealGasRosenbluthWeight.value(), 0.22);
+    // (given, not computed)
+    EXPECT_FALSE(systems[0].components[0].idealGasRosenbluthWeightEstimate.has_value());
+    EXPECT_FALSE(systems[1].components[0].idealGasRosenbluthWeightEstimate.has_value());
+  }
+  {
+    // a list of another length than the ladder, and a value that is no weight
+    std::vector<System> systems = makeLadder();
+    for (System& system : systems) system.components[0].idealGasRosenbluthWeightLadder = {0.11, 0.22, 0.33};
+    EXPECT_THROW(
+        Preparation::prepareReplicas(systems, {.ladderTemperatures = temperatures, .acrossTemperatures = false}),
+        std::runtime_error);
+    for (System& system : systems) system.components[0].idealGasRosenbluthWeightLadder = {0.11, 0.0};
+    EXPECT_THROW(
+        Preparation::prepareReplicas(systems, {.ladderTemperatures = temperatures, .acrossTemperatures = false}),
+        std::runtime_error);
+  }
+}
+
+// The ideal-gas energy of a replica was looked up in the list by its temperature: the replicas of solute tempering
+// are all at one temperature, and all took the first entry. And one number for the molecule whose own Hamiltonian
+// is scaled differently on the replicas, which is the energy of one of them, was passed because the temperatures
+// are the same.
+TEST(IDEAL_GAS_REFERENCES, energies_of_a_ladder_of_one_temperature_are_given_per_replica)
+{
+  const ForceField forceField = makeForceField();
+  const std::vector<double> temperatures{300.0, 300.0, 300.0};
+  auto makeLadder = [&]()
+  {
+    std::vector<System> systems;
+    for (std::size_t i = 0; i < 3; ++i)
+    {
+      systems.push_back(makeSystem(forceField, "butane", molecule_fixtures::kButaneJson, 300.0));
+    }
+    return systems;
+  };
+  {
+    std::vector<System> systems = makeLadder();
+    for (System& system : systems) system.components[0].idealGasEnergyLadder = {1.0, 2.0, 3.0};
+    Preparation::prepareIdealGasEnergies(systems, temperatures);
+    for (std::size_t i = 0; i < 3; ++i)
+    {
+      ASSERT_TRUE(systems[i].components[0].idealGasEnergy.has_value());
+      EXPECT_EQ(systems[i].components[0].idealGasEnergy.value(), static_cast<double>(i + 1));
+    }
+  }
+  {
+    // a ladder of temperatures that is run at several pressures has several replicas per entry: by the temperature
+    std::vector<System> systems = makeLadder();
+    systems[2].temperature = 400.0;
+    const std::vector<double> two{300.0, 400.0};
+    for (System& system : systems) system.components[0].idealGasEnergyLadder = {1.0, 2.0};
+    Preparation::prepareIdealGasEnergies(systems, two);
+    EXPECT_EQ(systems[0].components[0].idealGasEnergy.value(), 1.0);
+    EXPECT_EQ(systems[1].components[0].idealGasEnergy.value(), 1.0);
+    EXPECT_EQ(systems[2].components[0].idealGasEnergy.value(), 2.0);
+  }
+  {
+    // one number: fine for replicas of one temperature and one Hamiltonian, refused where that of the molecule
+    // itself is scaled differently on them
+    std::vector<System> systems = makeLadder();
+    for (System& system : systems) system.components[0].idealGasEnergy = 1.0;
+    EXPECT_NO_THROW(Preparation::prepareIdealGasEnergies(systems, temperatures));
+    for (std::size_t i = 0; i < 3; ++i)
+    {
+      systems[i].soluteTemperingComponent = 0uz;
+      systems[i].soluteTemperingLambda = 1.0 - 0.25 * static_cast<double>(i);
+    }
+    EXPECT_THROW(Preparation::prepareIdealGasEnergies(systems, temperatures), std::runtime_error);
+    // (a list has an entry for each)
+    for (System& system : systems)
+    {
+      system.components[0].idealGasEnergy.reset();
+      system.components[0].idealGasEnergyLadder = {1.0, 2.0, 3.0};
+    }
+    EXPECT_NO_THROW(Preparation::prepareIdealGasEnergies(systems, temperatures));
+  }
+}

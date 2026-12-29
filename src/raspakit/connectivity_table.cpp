@@ -10,19 +10,6 @@ import stringutils;
 import mdspan;
 #endif
 
-#ifdef BLAS_ILP64
-typedef long long blas_int;
-#else
-typedef int blas_int;
-#endif
-
-/* DSYEV prototype */
-extern "C"
-{
-  void dsyev_(char *jobz, char *uplo, blas_int *n, double *a, blas_int *lda, double *w, double *work, blas_int *lwork,
-              blas_int *info);
-}
-
 std::string ConnectivityTable::print(const std::string &prestring) const
 {
   std::ostringstream stream;
@@ -210,12 +197,18 @@ std::vector<std::size_t> ConnectivityTable::findAllNeighbors(std::size_t current
   return neighbors;
 }
 
-// https://en.wikipedia.org/wiki/Algebraic_connectivity
-// https://en.wikipedia.org/wiki/Laplacian_matrix
-// The algebraic connectivity (also known as Fiedler value or Fiedler eigenvalue after Miroslav Fiedler)
-// of a graph G is the second-smallest eigenvalue (counting multiple eigenvalues separately) of the
-// Laplacian matrix of G.[1] This eigenvalue is greater than 0 if and only if G is a connected graph.
-// the number of times 0 appears as an eigenvalue in the Laplacian is the number of connected components in the graph
+// Whether the beads of 'set' hang together through bonds between beads of the set, by a breadth-first walk over
+// the set: linear in the beads and the bonds, and exact.
+//
+// This used to be read from the second-smallest eigenvalue of the Laplacian of the subgraph (the algebraic
+// connectivity, which is zero if and only if the graph falls apart), compared with 1e-8. For a chain of N beads
+// that eigenvalue is 2 (1 - cos(pi / N)), about (pi / N)^2: below the threshold from 31416 beads on, and earlier
+// for a graph with a narrow neck, so that a connected rigid body or grown set of a long polymer was called
+// disconnected. The dense eigenvalue problem was also cubic in the size of the set, and its error code was not
+// looked at.
+//
+// A bead that is listed twice counts twice, as it did as two rows of the Laplacian: the two are joined only
+// through another bead of the set that is bonded to it.
 bool ConnectivityTable::checkIsConnectedSubgraph(const std::vector<std::size_t> &set)
 {
   if (set.empty() || (set.size() == 1))
@@ -223,43 +216,36 @@ bool ConnectivityTable::checkIsConnectedSubgraph(const std::vector<std::size_t> 
     return true;
   }
 
-  std::vector<double> laplacian_matrix(set.size() * set.size());
-  std::mdspan<double, std::dextents<std::size_t, 2>, std::layout_left> data_laplacian_matrix(laplacian_matrix.data(),
-                                                                                             set.size(), set.size());
-
-  for (std::size_t i = 0; i < set.size(); ++i)
+  // the places of the set that hold each bead; a bead the table does not have is bonded to nothing
+  std::vector<std::vector<std::size_t>> placesOfBead(numberOfBeads);
+  for (std::size_t place = 0; place < set.size(); ++place)
   {
-    for (std::size_t j = 0; j < set.size(); ++j)
+    if (set[place] >= numberOfBeads) return false;
+    placesOfBead[set[place]].push_back(place);
+  }
+
+  std::vector<char> reached(set.size(), 0);
+  std::vector<std::size_t> stack{0uz};
+  reached[0] = 1;
+  std::size_t numberReached = 1;
+  while (!stack.empty())
+  {
+    const std::size_t bead = set[stack.back()];
+    stack.pop_back();
+    for (const std::size_t neighbor : findAllNeighbors(bead))
     {
-      if (i == j)
+      if (neighbor >= numberOfBeads) continue;
+      for (const std::size_t place : placesOfBead[neighbor])
       {
-        for (std::size_t k = 0; k < set.size(); ++k)
-        {
-          if ((*this)[set[i], set[k]])
-          {
-            data_laplacian_matrix[i, i] += 1.0;
-          }
-        }
-      }
-      else
-      {
-        data_laplacian_matrix[i, j] = (*this)[set[i], set[j]] ? -1.0 : 0.0;
+        if (reached[place]) continue;
+        reached[place] = 1;
+        ++numberReached;
+        stack.push_back(place);
       }
     }
   }
 
-  char decompositionJobV = 'N';
-  char upload = 'U';
-  std::vector<double> work(9 * set.size());
-  blas_int lwork = 9 * static_cast<blas_int>(set.size());
-  std::vector<double> e = std::vector<double>(set.size());
-  blas_int error = 0;
-  blas_int N = static_cast<blas_int>(set.size());
-  blas_int M = static_cast<blas_int>(set.size());
-
-  dsyev_(&decompositionJobV, &upload, &M, laplacian_matrix.data(), &N, e.data(), work.data(), &lwork, &error);
-
-  return std::fabs(e[1]) > 1e-8;
+  return numberReached == set.size();
 }
 
 std::optional<std::vector<std::size_t>> ConnectivityTable::checkValidityNextBeads(

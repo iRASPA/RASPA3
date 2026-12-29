@@ -103,14 +103,17 @@ double BendBendPotential::calculateEnergy(const double3 &posA, const double3 &po
   // Theta1 is the angle A-B-C, Theta2 is the angle A-B-D (atom B is the central atom)
   double3 dr_ab = posA - posB;
   double r_ab = std::sqrt(double3::dot(dr_ab, dr_ab));
-  dr_ab /= r_ab;
 
   double3 dr_bc = posC - posB;
   double r_bc = std::sqrt(double3::dot(dr_bc, dr_bc));
-  dr_bc /= r_bc;
 
   double3 dr_bd = posD - posB;
   double r_bd = std::sqrt(double3::dot(dr_bd, dr_bd));
+  // An arm of no length has no direction and its angle is not defined: the unit vectors were 0 / 0 and the energy a
+  // NaN. No angle, no energy, as for the bend ('BendPotential::calculateEnergy').
+  if (!(r_ab > 0.0) || !(r_bc > 0.0) || !(r_bd > 0.0)) return 0.0;
+  dr_ab /= r_ab;
+  dr_bc /= r_bc;
   dr_bd /= r_bd;
 
   // the angles from atan2 of the sine and the cosine, as the Hessian takes them: acos loses the angle within
@@ -150,14 +153,16 @@ std::tuple<double, std::array<double3, 4>, double3x3> BendBendPotential::potenti
 
   double3 Dab_vec = posA - posB;
   double rab = std::sqrt(double3::dot(Dab_vec, Dab_vec));
-  double3 Dab = Dab_vec / rab;
 
   double3 Dbc_vec = posC - posB;
   double rbc = std::sqrt(double3::dot(Dbc_vec, Dbc_vec));
-  double3 Dbc = Dbc_vec / rbc;
 
   double3 Dbd_vec = posD - posB;
   double rbd = std::sqrt(double3::dot(Dbd_vec, Dbd_vec));
+  // an arm of no length: no angle, no energy and no gradient (it was a NaN in each), as 'calculateEnergy' takes it
+  if (!(rab > 0.0) || !(rbc > 0.0) || !(rbd > 0.0)) return {0.0, std::array<double3, 4>{}, double3x3{}};
+  double3 Dab = Dab_vec / rab;
+  double3 Dbc = Dbc_vec / rbc;
   double3 Dbd = Dbd_vec / rbd;
 
   double cos_theta1 = std::clamp(double3::dot(Dab, Dbc), -1.0, 1.0);

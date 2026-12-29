@@ -376,9 +376,44 @@ double BruteForceStructure::segmentClearance(const double3 &origin, const double
   return smallest;
 }
 
+std::vector<std::uint8_t> BruteForceStructure::repeatedAtoms() const
+{
+  constexpr double same = 1.0e-9;  // Å, the tolerance a point on its own sphere is taken as not inside another by
+
+  std::vector<std::uint8_t> repeated(this->positions.size(), 0);
+  for (std::size_t atom = 1; atom < this->positions.size(); ++atom)
+  {
+    for (std::size_t earlier = 0; earlier < atom; ++earlier)
+    {
+      if (std::abs(this->radii[atom] - this->radii[earlier]) > same) continue;
+
+      // (by the fractions first, which tell all but a few pairs apart without a product)
+      double3 apart = this->fractionalPositions[atom] - this->fractionalPositions[earlier];
+      apart = apart - double3(std::round(apart.x), std::round(apart.y), std::round(apart.z));
+      if (std::abs(apart.x) > 1.0e-6 || std::abs(apart.y) > 1.0e-6 || std::abs(apart.z) > 1.0e-6) continue;
+
+      if ((this->unitCell.cell * apart).length() <= same)
+      {
+        repeated[atom] = 1;
+        break;
+      }
+    }
+  }
+  return repeated;
+}
+
 std::optional<double> BruteForceStructure::firstExit(const double3 &origin, const double3 &direction,
                                                      double limit) const
 {
+  // A ray of no length is its origin, outside every atom or not, and one of less than none is nothing to be
+  // outside of anything: with no stretch of it read below, no atom was found in the way, and the answer was a
+  // distance of nought for an origin in the middle of an atom as for one in the void.
+  if (!(limit > 0.0))
+  {
+    if (limit == 0.0 && !this->insideAnAtom(origin)) return 0.0;
+    return std::nullopt;
+  }
+
   // Every atom the ray passes through gives the interval of the ray that is inside it. Sorted and merged,
   // the first gap is the first place the ray is outside everything.
   std::vector<std::pair<double, double>> intervals;

@@ -801,15 +801,12 @@ void pinSystemPengRobinsonPressure(System& system, double pressurePa, bool vapor
   system.pressureTensorDiagonal = double3(system.pressure, system.pressure, system.pressure);
   for (Component& component : system.components)
   {
-    // A component without critical constants has no Peng-Robinson to take a coefficient from:
-    // the one it was given (or the ideal gas's one) is kept, the same at every state point. A
-    // 'FugacityCoefficient' given in the input is kept as well (an explicit ideal gas, say), as
-    // the parallel-tempering driver keeps it.
-    if (component.fugacityCoefficientGiven ||
-        !EquationOfState::hasCriticalConstants(component.criticalTemperature, component.criticalPressure))
-    {
-      continue;
-    }
+    // A 'FugacityCoefficient' given in the input is kept (an explicit ideal gas, say), as the
+    // parallel-tempering driver keeps it. Every other one is computed again at this state point, that of a
+    // component without critical constants included: on its own it is an ideal gas with a coefficient of one
+    // whatever the pressure, but next to a component that has the constants the equation of state gives it the
+    // coefficient of the mixture, and kept, that was the one of the pressure the system was made with.
+    if (component.fugacityCoefficientGiven) continue;
     component.fugacityCoefficient = std::nullopt;
   }
   system.equationOfState =

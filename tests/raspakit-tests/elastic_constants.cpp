@@ -627,3 +627,50 @@ TEST(elastic_constants, green_lagrange_born_tail_matches_the_virial_tail)
     for (std::size_t column = 0; column < 3; ++column) trace += tail[row * 6 + column];
   EXPECT_NEAR(second, trace, 1.0e-4 * std::abs(trace));
 }
+
+// The zero modes of the internal Hessian and the invertibility of the stiffness were judged against the largest
+// eigenvalue of the matrix alone. A matrix that is zero but for rounding has a largest eigenvalue of rounding as
+// well, so that it passed as a proper one: the relaxed stiffness of a free cluster, a difference of a Born and a
+// relaxation term that are equal, was inverted into a compliance of 1e13 and moduli made of noise. Both are now
+// judged against the size of the terms they come from as well.
+TEST(elastic_constants, a_stiffness_of_rounding_is_not_inverted)
+{
+  std::array<double, 36> rounding{};
+  for (std::size_t i = 0; i < 6; ++i)
+  {
+    rounding[i * 6 + i] = (i % 2 == 0 ? 1.0 : -1.0) * 1.0e-13 * static_cast<double>(i + 1);
+  }
+  const ElasticDerivedProperties judged = deriveElasticProperties(rounding, 1.0e-8, 100.0);
+  EXPECT_FALSE(judged.complianceAvailable);
+  for (const double value : judged.compliance) EXPECT_EQ(value, 0.0);
+  EXPECT_EQ(judged.bulkModulusReuss, 0.0);
+  EXPECT_EQ(judged.shearModulusReuss, 0.0);
+
+  // a proper stiffness of the size of its terms stays invertible: cubic, C11 = 100, C12 = 40, C44 = 30
+  std::array<double, 36> cubic{};
+  for (std::size_t i = 0; i < 3; ++i)
+  {
+    for (std::size_t j = 0; j < 3; ++j) cubic[i * 6 + j] = i == j ? 100.0 : 40.0;
+    cubic[(i + 3) * 6 + i + 3] = 30.0;
+  }
+  const ElasticDerivedProperties proper = deriveElasticProperties(cubic, 1.0e-8, 100.0);
+  EXPECT_TRUE(proper.complianceAvailable);
+  EXPECT_NEAR(proper.bulkModulusReuss, 60.0, 1.0e-9);
+
+  EXPECT_THROW(deriveElasticProperties(cubic, 1.0e-8, -1.0), std::invalid_argument);
+}
+
+TEST(elastic_constants, a_free_cluster_has_no_stiffness_and_no_compliance)
+{
+  const ElasticConstantsResult result = computeElasticConstants(makeHarmonicTetrahedron());
+  const double bornScale =
+      std::ranges::fold_left(result.born, 0.0, [](double value, double element) { return std::max(value, std::abs(element)); });
+  ASSERT_GT(bornScale, 0.0);
+  // a cluster that is free in its cell gives way to every strain: the relaxation takes all of the Born term
+  for (const double element : result.stiffness) EXPECT_NEAR(element, 0.0, 1.0e-8 * bornScale);
+  // three translations and three rotations
+  EXPECT_EQ(result.discardedInternalModes, 6u);
+  EXPECT_FALSE(result.complianceAvailable);
+  for (const double element : result.compliance) EXPECT_EQ(element, 0.0);
+  EXPECT_EQ(result.bulkModulusReuss, 0.0);
+}

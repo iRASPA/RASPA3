@@ -415,3 +415,48 @@ TEST(forcefield_options, values_of_the_wrong_type_are_refused)
   EXPECT_NO_THROW(parse(R"("CutOffCoulomb": "auto")"));
   EXPECT_NO_THROW(parse(R"("CutOffMoleculeVDW": "auto", "CutOffFrameworkVDW": 11.0)"));
 }
+
+// Two force fields that differ only in whether a cut-off is automatic (half the box at run time) are not the same
+// force field: the cut-off of one follows the box and that of the other does not, although the stored values agree
+// at the moment. The flags were not compared.
+TEST(forcefield_options, equality_compares_the_automatic_cutoff_flags)
+{
+  const ForceField a({{"CH4", false, 16.04, 0.0, 0.0, 6, false}}, {{158.5, 3.72}},
+                     ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, false);
+  for (bool ForceField::* flag : {&ForceField::cutOffFrameworkVDWAutomatic, &ForceField::cutOffMoleculeVDWAutomatic,
+                                  &ForceField::cutOffCoulombAutomatic})
+  {
+    ForceField b = a;
+    EXPECT_TRUE(a == b);
+    b.*flag = !(b.*flag);
+    EXPECT_FALSE(a == b);
+    EXPECT_FALSE(b == a);
+  }
+}
+
+// An alpha of zero in 'EwaldParameters' is the Wolf or the damped shifted-force method without damping, and is read
+// when the force field names one of these methods. It is no Ewald summation: there it is refused, also when the
+// method is chosen after the force field was read.
+TEST(forcefield_options, an_alpha_of_zero_is_read_for_the_damped_cutoff_methods_only)
+{
+  for (const std::string_view method : {"Wolf", "DampedShiftedForce"})
+  {
+    std::optional<ForceField> forceField{};
+    ASSERT_NO_THROW(forceField = parse(std::format(R"("ChargeMethod": "{}", "EwaldParameters": [0.0, 1, 1, 1])",
+                                                   method)))
+        << method;
+    ASSERT_TRUE(forceField.has_value()) << method;
+    EXPECT_EQ(forceField->EwaldAlpha, 0.0);
+    EXPECT_NO_THROW(forceField->initializeEwaldParameters(SimulationBox(30.0, 30.0, 30.0))) << method;
+
+    forceField->chargeMethod = ForceField::ChargeMethod::Ewald;
+    EXPECT_THROW(forceField->initializeEwaldParameters(SimulationBox(30.0, 30.0, 30.0)), std::runtime_error) << method;
+  }
+  EXPECT_THROW(parse(R"("EwaldParameters": [0.0, 1, 1, 1])"), std::runtime_error);
+  EXPECT_THROW(parse(R"("ChargeMethod": "Ewald", "EwaldParameters": [0.0, 1, 1, 1])"), std::runtime_error);
+  EXPECT_THROW(parse(R"("ChargeMethod": "None", "EwaldParameters": [0.0, 1, 1, 1])"), std::runtime_error);
+  EXPECT_THROW(parse(R"("ChargeMethod": "Wolf", "EwaldParameters": [-0.1, 1, 1, 1])"), std::runtime_error);
+  // a positive alpha is read for every method, as before
+  EXPECT_NO_THROW(parse(R"("EwaldParameters": [0.25, 6, 6, 6])"));
+  EXPECT_NO_THROW(parse(R"("ChargeMethod": "Wolf", "EwaldParameters": [0.25, 1, 1, 1])"));
+}

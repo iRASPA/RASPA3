@@ -105,9 +105,11 @@ void prepareIdealGasRosenbluthWeights(std::span<System> systems, const IdealGasS
 
 /// Gives the replicas of a ladder their ideal-gas energy ('Component::idealGasEnergy', the mean intramolecular
 /// energy of the molecule in the ideal gas, which depends on the temperature for a flexible molecule): the entry of
-/// 'Component::idealGasEnergyLadder' for the temperature of the replica in 'ladderTemperatures'. One number for a
-/// flexible molecule on replicas at several temperatures is the energy of one of them and is refused. Nothing is
-/// checked for systems declared one by one (an empty ladder), each with its own energy.
+/// 'Component::idealGasEnergyLadder' for the temperature of the replica in 'ladderTemperatures' (the entry of its
+/// own place where there is one replica per entry in the order of the ladder, as for the replicas of solute
+/// tempering, which are at one temperature). One number for a flexible molecule on replicas at several
+/// temperatures, or at several solute-tempering scalings of its own Hamiltonian, is the energy of one of them and
+/// is refused. Nothing is checked for systems declared one by one (an empty ladder), each with its own energy.
 void prepareIdealGasEnergies(std::span<System> systems, std::span<const double> ladderTemperatures);
 
 /// Gives the swappable flexible components of the replicas of a ladder what belongs to the temperature of each:

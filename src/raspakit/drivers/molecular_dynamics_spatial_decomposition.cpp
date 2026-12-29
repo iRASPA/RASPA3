@@ -1747,7 +1747,13 @@ void MolecularDynamicsSpatialDecomposition::output()
     std::print(stream, "{}", system.averageTranslationalTemperature.writeAveragesStatistics("Translational"));
     std::print(stream, "{}", system.averageRotationalTemperature.writeAveragesStatistics("Rotational"));
 
-    std::print(stream, "{}", system.averagePressure.writeAveragesStatistics());
+    // As MolecularDynamics: with a framework whose atoms are all held in place the virial of the forces on the
+    // framework is not a pressure of the system (the framework takes up momentum without moving), and the
+    // average is left out of the report. It was printed here whatever the framework.
+    if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
+    {
+      std::print(stream, "{}", system.averagePressure.writeAveragesStatistics());
+    }
 
     std::print(
         stream, "{}",

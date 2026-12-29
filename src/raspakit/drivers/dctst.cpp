@@ -88,6 +88,7 @@ DcTSTTransmissionAccumulator::DcTSTTransmissionAccumulator(std::size_t numberOfB
     sums.speedTerminated.assign(numberOfBlocks, 0.0);
     sums.selfConditioned.assign(numberOfBlocks, 0.0);
     sums.collectiveConditioned.assign(numberOfBlocks, 0.0);
+    sums.selfCommittedConditioned.assign(numberOfBlocks, 0.0);
     sums.collectiveAfterCommitment.assign(numberOfBlocks, 0.0);
   }
 }
@@ -1243,6 +1244,19 @@ void DynamicallyCorrectedTST::buildCommittorTable(const std::vector<double>& qGr
   for (double& p : committorTable) p /= cumulative;
 }
 
+// The commit distance is a length along the normal of the barrier, at most half the lattice distance there. On a
+// lattice axis whose cage planes are closer together than twice that length (a lateral axis of a framework that
+// is not cubic) half a cell plus the commit distance was more than a whole cell: the bead had passed the center
+// of the next cage, and with a spacing below the commit distance the whole of that cage, before its lateral hop
+// was registered. Until then the molecule was still counted in the column it had left, and its
+// axial hops there were events of the column. The hysteresis is now at most half the spacing of the axis, so
+// that a hop is registered at the center of the next cage at the latest, as along the normal.
+double DynamicallyCorrectedTST::hopThresholdAlongAxis(double commitDistance, double planeSpacing)
+{
+  if (!(planeSpacing > 0.0)) return 1.0;
+  return 0.5 + std::min(commitDistance, 0.5 * planeSpacing) / planeSpacing;
+}
+
 double DynamicallyCorrectedTST::smoothColumnDisplacement(std::optional<int> indexBefore, double smoothBefore,
                                                          std::optional<int> indexNow, double smoothNow,
                                                          std::optional<int> indexAfterAxialHop)
@@ -1419,7 +1433,11 @@ void DynamicallyCorrectedTST::loadOccupancyRates()
     }
     OccupancyRates::Entry entry;
     entry.rate = k.value();
-    entry.weight = 2.0 * static_cast<double>(json["results"].value("numberOfTrajectoryPairs", 500uz));
+    // One pair of trajectories is one pair difference behind the rate, as a pair is one member of a class of this
+    // run (also of a class between equally filled cages, which used to count it twice). The weight was twice the
+    // number of pairs, so that in the fit of the rates a conditioned run stood for twice the trajectories it had
+    // against the classes measured here.
+    entry.weight = static_cast<double>(json["results"].value("numberOfTrajectoryPairs", 500uz));
     entry.source = path;
     if (externalRates.contains({n, nPrime}))
     {
@@ -2524,7 +2542,7 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
     // hysteresis keeps a bead oscillating about a window from generating spurious events.
     for (std::size_t i = 0; i < 3; ++i)
     {
-      hopThreshold[i] = 0.5 + commitDistance / cageLattice.planeSpacing(static_cast<int>(i));
+      hopThreshold[i] = hopThresholdAlongAxis(commitDistance, cageLattice.planeSpacing(static_cast<int>(i)));
     }
     for (std::size_t j = 0; j < numberOfMolecules; ++j)
     {
@@ -3205,7 +3223,7 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
       const double pairSelf = plateau(forwardSelf, deltaSelf);
       const double pairSmooth = smoothMode ? plateau(forwardSelfSmooth, deltaSelfSmooth) : 0.0;
       const double pairCommitted = plateau(forwardSelfCommitted, deltaSelfCommitted);
-      auto addClass = [&](std::size_t nFrom, std::size_t nTo)
+      auto addClass = [&](std::size_t nFrom, std::size_t nTo, bool countsAsMember)
       {
         DcTSTTransmissionAccumulator::ClassSums& sums = accumulator.classes[{nFrom, nTo}];
         if (sums.speed.empty())
@@ -3219,7 +3237,7 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
         sums.self[block] += qdot * pairSelf;
         if (smoothMode) sums.selfSmooth[block] += qdot * pairSmooth;
         sums.selfCommitted[block] += qdot * pairCommitted;
-        ++sums.members;
+        if (countsAsMember) ++sums.members;
       };
       // The class of the time-reversed member is one of the hops against the normal, from B to A. It is a class
       // of this table only if the two directions are equivalent, which is what 'MirrorSymmetry' of the
@@ -3227,10 +3245,15 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
       // symmetric barrier, the hop along the normal otherwise. Both were added whatever the barrier, so that for
       // one without the symmetry the class (n, n') held the hops from n to n' of either direction, which differ,
       // and was compared with the weights of one direction.
+      // With as many other molecules in A as in B the two classes are one, (m + 1, m). The pair is then entered
+      // twice there, which is right for the flux of the class (both of its members hop from m + 1 to m, and the
+      // weights of the classes add up to one) and leaves its kappa as it is, but it is one pair difference and
+      // was counted as two: the classes on the diagonal reached the minimum number of members with half the
+      // pairs the others need, and had twice their weight in the fit of the rates.
       if (!cageLatticeInconsistency.has_value())
       {
-        addClass(othersInA + 1uz, othersInB);
-        if (mirroredOccupancyClasses) addClass(othersInB + 1uz, othersInA);
+        addClass(othersInA + 1uz, othersInB, true);
+        if (mirroredOccupancyClasses) addClass(othersInB + 1uz, othersInA, othersInA != othersInB);
       }
     }
 
@@ -3261,6 +3284,11 @@ void DynamicallyCorrectedTST::launchTrajectories(std::size_t replicaId, std::siz
           sums.speedTerminated[block] += qdot;
           sums.selfConditioned[block] += qdot * sign * view.self;
           sums.collectiveConditioned[block] += qdot * sign * (view.self + view.localQ);
+          // the cage this member committed to (an event comes after the commitment, so that it has one): the
+          // committed value held to the end of its trajectory, the forward member's being set aside and the
+          // time-reversed member's still in the working array
+          sums.selfCommittedConditioned[block] +=
+              qdot * sign * ((d == 0uz) ? forwardSelfCommitted.back() : deltaSelfCommitted.back());
         }
         else if (outcome->committed)
         {
@@ -3568,6 +3596,7 @@ void DynamicallyCorrectedTST::writeAccumulatorSnapshot(std::size_t replicaId, bo
     target["speedEventTerminated"] = sums.speedTerminated;
     target["selfEventConditioned"] = sums.selfConditioned;
     target["collectiveEventConditioned"] = sums.collectiveConditioned;
+    target["selfCommittedEventConditioned"] = sums.selfCommittedConditioned;
     target["collectiveEventAfterCommitment"] = sums.collectiveAfterCommitment;
     target["localQChannelAfter"] = sums.localQChannelAfter;
     target["channelTimeSumAfter"] = sums.channelTimeSumAfter;
@@ -3833,6 +3862,7 @@ DynamicallyCorrectedTST::TransmissionResult DynamicallyCorrectedTST::analyzeTran
     channelTimeSumAfter[o].fill(0.0);
     double selfEvent{0.0}, collectiveEvent{0.0};
     double speedEventTerminated{0.0}, selfEventConditioned{0.0}, collectiveEventConditioned{0.0};
+    double selfCommittedEventConditioned{0.0};
     double terminationTimeSum{0.0};
     std::vector<double> blockSelfEvent, blockCollectiveEvent;
     std::vector<double> blockSelfEventConditioned, blockCollectiveEventConditioned;
@@ -3876,6 +3906,7 @@ DynamicallyCorrectedTST::TransmissionResult DynamicallyCorrectedTST::analyzeTran
         speedEventTerminated += sums.speedTerminated[b];
         selfEventConditioned += sums.selfConditioned[b];
         collectiveEventConditioned += sums.collectiveConditioned[b];
+        if (b < sums.selfCommittedConditioned.size()) selfCommittedEventConditioned += sums.selfCommittedConditioned[b];
         if (sums.speedTerminated[b] > 0.0)
         {
           // per trajectory member: kappa = 2 sum |qdot| s Delta / sum |qdot| (see the accumulator)
@@ -3900,6 +3931,7 @@ DynamicallyCorrectedTST::TransmissionResult DynamicallyCorrectedTST::analyzeTran
     {
       order.selfEventConditioned = 2.0 * selfEventConditioned / speedEventTerminated;
       order.collectiveEventConditioned = 2.0 * collectiveEventConditioned / speedEventTerminated;
+      order.selfCommittedConditioned = 2.0 * selfCommittedEventConditioned / speedEventTerminated;
       order.selfEventConditionedError = meanAndError(blockSelfEventConditioned, blockConditionedWeights).second;
       order.collectiveEventConditionedError =
           meanAndError(blockCollectiveEventConditioned, blockConditionedWeights).second;
@@ -4121,8 +4153,17 @@ DynamicallyCorrectedTST::TransmissionResult DynamicallyCorrectedTST::analyzeTran
         blockSum[b] = blockEventExcess[o][b] + blockEventBackCorrelation[o][b];
       }
       order.collectiveExcessError = ratioError(blockSum, blockEventWeights[o], blockEventCommittedSums[o]);
-      order.backCorrelationFactorConditioned = order.selfEventConditioned / selfCommittedFinal;
-      order.collectiveExcessConditioned = order.collectiveEventConditioned / selfCommittedFinal - 1.0;
+      // The conditioned kappas are those of the members that reached the k-th event, and they are compared with
+      // the committed kappa_S of those same members. They were divided by the committed kappa_S of all the
+      // pairs: with members capped before the k-th event, or never committed, that is the kappa of another set
+      // of trajectories, and f_cond was not one where every member that had an event kept the cage it
+      // committed to.
+      if (std::abs(order.selfCommittedConditioned) > 1e-12)
+      {
+        order.backCorrelationFactorConditioned = order.selfEventConditioned / order.selfCommittedConditioned;
+        order.collectiveExcessConditioned =
+            order.collectiveEventConditioned / order.selfCommittedConditioned - 1.0;
+      }
       // A member that reached the cap without any event contributes Delta = +-1 and no crossing after its
       // commitment, i.e. exactly kappa_S^committed: the deviation f - 1 scales with the flux fraction 1 - p_0 of
       // the members that had an event. The divisor was the fraction that reached the k-th event, counted per
@@ -4638,9 +4679,10 @@ void DynamicallyCorrectedTST::output()
                  last.selfEventConditionedError);
       std::print(stream, "    kappa_C^event|cond:                  {:.5f} +/- {:.5f}\n",
                  last.collectiveEventConditioned, last.collectiveEventConditionedError);
-      std::print(stream, "    f_cond = kappa_S^event|cond / kappa_S^committed:        {:.5f}\n",
+      std::print(stream, "    kappa_S^committed|cond:              {:.5f}\n", last.selfCommittedConditioned);
+      std::print(stream, "    f_cond = kappa_S^event|cond / kappa_S^committed|cond:        {:.5f}\n",
                  last.backCorrelationFactorConditioned);
-      std::print(stream, "    epsilon_cond = kappa_C^event|cond / kappa_S^committed - 1: {:.5f}\n",
+      std::print(stream, "    epsilon_cond = kappa_C^event|cond / kappa_S^committed|cond - 1: {:.5f}\n",
                  last.collectiveExcessConditioned);
       std::print(stream,
                  "    (f_corr/epsilon_corr and f_cond/epsilon_cond agree when the capped trajectories are an "
@@ -5057,6 +5099,7 @@ void DynamicallyCorrectedTST::output()
       target["kappaSelfEventConditionedError"] = order.selfEventConditionedError;
       target["kappaCollectiveEventConditioned"] = order.collectiveEventConditioned;
       target["kappaCollectiveEventConditionedError"] = order.collectiveEventConditionedError;
+      target["kappaSelfCommittedConditioned"] = order.selfCommittedConditioned;
       target["backCorrelationFactorConditioned"] = order.backCorrelationFactorConditioned;
       target["collectiveExcessConditioned"] = order.collectiveExcessConditioned;
       target["numberOfEventTerminatedTrajectories"] = order.numberOfEventTerminatedTrajectories;

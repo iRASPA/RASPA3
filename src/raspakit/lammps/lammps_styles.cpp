@@ -871,7 +871,11 @@ std::optional<RaspaTerm> torsionFromLammps(std::string_view style, std::span<con
     parameters[static_cast<std::size_t>(n)] = c[1] * c[0] * K;
     return RaspaTerm{"TRAPPE_EXTENDED", parameters};
   }
-  if (style == "charmm" && c.size() >= 3)
+  // 'charmmfsw' and 'charmmfsh' are the same dihedral term as 'charmm' (K n d w): they differ only in how the 1-4
+  // Coulomb pairs they compute are switched off at the cut-off. A CHARMM36 deck uses 'charmmfsw'; read for 'charmm'
+  // alone, every dihedral of such a deck had no conversion and became a term without energy, while its 1-4 weights
+  // were still taken.
+  if ((style == "charmm" || style == "charmmfsw" || style == "charmmfsh") && c.size() >= 3)
   {
     // K [1 + cos(n phi - d)]  ->  CVFF: p0 = K, p1 = n, p2 = d
     return RaspaTerm{"CVFF", {c[0] * K, c[1], c[2]}};

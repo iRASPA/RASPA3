@@ -84,6 +84,15 @@ DEVICE_FUNCTION float2 dfMulF(float2 a, float b)
 
 DEVICE_FUNCTION float2 dfHalf(float2 a) { return FLOAT2(0.5f * a.x, 0.5f * a.y); }
 
+// 1 / n of a count as a double-float number: the float quotient and its correction from the exact residual
+// 1 - n r (for the geometric centre of a molecule without mass)
+DEVICE_FUNCTION float2 dfInverseCount(uint n)
+{
+  const float x = (float)n;
+  const float r = 1.0f / x;
+  return dfQuickTwoSum(r, fma(-x, r, 1.0f) * r);
+}
+
 DEVICE_FUNCTION float2 dfOf(float a) { return FLOAT2(a, 0.0f); }
 
 DEVICE_FUNCTION float dfValue(float2 a) { return a.x + a.y; }
@@ -474,20 +483,28 @@ void residentCoupleA(GLOBAL const float4* RESTRICT positionHi, GLOBAL const floa
   if (m >= numberOfMolecules) return;
   const uint4 info = moleculeInfo[m];
   if (info.w != 0u) return;
-  DF3 weighted, momentum;
+  DF3 weighted, momentum, centroid;
   weighted.x = weighted.y = weighted.z = dfOf(0.0f);
   momentum.x = momentum.y = momentum.z = dfOf(0.0f);
+  centroid.x = centroid.y = centroid.z = dfOf(0.0f);
   for (uint b = 0; b < info.y; ++b)
   {
     const uint atom = info.x + b;
     const float4 am = atomMass[atom];
     const float2 atomMassValue = FLOAT2(am.x, am.y);
-    weighted = df3Add(weighted, df3Scale(df3Load(positionHi, positionLo, atom), atomMassValue));
+    const DF3 position = df3Load(positionHi, positionLo, atom);
+    weighted = df3Add(weighted, df3Scale(position, atomMassValue));
+    centroid = df3Add(centroid, position);
     momentum = df3Add(momentum, df3Scale(df3Load(velocityHi, velocityLo, atom), atomMassValue));
   }
   const float4 mass = moleculeMass[m];
   const float2 invMass = FLOAT2(mass.z, mass.w);
-  const DF3 com = df3Scale(weighted, invMass);
+  DF3 com = df3Scale(weighted, invMass);
+  // A molecule without mass (every site virtual) has no centre of mass: its geometric centre, as the host takes it
+  // ('centersOfMass' of the integrator). With the inverse mass of nought the centre was the origin, whose cell
+  // propagation is the origin again: the shift was nought, and the molecule stayed where it was while the cell
+  // and everything else in it were scaled.
+  if (!(mass.x > 0.0f) && info.y != 0u) com = df3Scale(centroid, dfInverseCount(info.y));
   const DF3 scaledVelocity = df3Scale(df3Scale(momentum, invMass), scaleT);
   const DF3 increment = dfMap(scaledVelocity, propagatorMinusOne);
   const DF3 kicked = df3KickScaled(dfMap(scaledVelocity, propagator), dfOf(1.0f), dfMul(halfDt, invMass), moleculeGradient[m].xyz);
@@ -606,17 +623,22 @@ void residentMoleculesA(GLOBAL float4* RESTRICT positionHi, GLOBAL float4* RESTR
   }
   else
   {
-    DF3 weighted;
+    DF3 weighted, centroid;
     weighted.x = dfOf(0.0f);
     weighted.y = dfOf(0.0f);
     weighted.z = dfOf(0.0f);
+    centroid.x = centroid.y = centroid.z = dfOf(0.0f);
     for (uint b = 0; b < info.y; ++b)
     {
       const uint atom = info.x + b;
       const float4 am = atomMass[atom];
-      weighted = df3Add(weighted, df3Scale(df3Load(positionHi, positionLo, atom), FLOAT2(am.x, am.y)));
+      const DF3 position = df3Load(positionHi, positionLo, atom);
+      weighted = df3Add(weighted, df3Scale(position, FLOAT2(am.x, am.y)));
+      centroid = df3Add(centroid, position);
     }
     com = df3Scale(weighted, invMass);
+    // a molecule without mass: its geometric centre, as in residentCoupleA (the record was the origin)
+    if (!(mass.x > 0.0f) && info.y != 0u) com = df3Scale(centroid, dfInverseCount(info.y));
   }
   df3Store(comHi, comLo, m, com, 0.0f);
 }

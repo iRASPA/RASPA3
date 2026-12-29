@@ -720,7 +720,15 @@ ForceField::ForceField(std::string filePath)
 
       // (a negative number of wave vectors wrapped to a huge loop count, and an alpha of zero made the
       // reciprocal-space prefactor infinite)
-      if (!isFiniteValue(alpha) || !(alpha > 0.0) || value.x < 0 || value.y < 0 || value.z < 0)
+      // An alpha of zero is a value of the Wolf and the damped shifted-force method, which have no reciprocal part:
+      // the shifted (or shifted-force) Coulomb interaction without damping, 'coul/wolf 0.0' and 'coul/dsf 0.0' of
+      // LAMMPS. It was refused for every method, so a deck with one of these was converted to a force field that
+      // could not be read. It is taken when the force field itself names one of the two methods ('ChargeMethod',
+      // read above); 'initializeEwaldParameters' refuses it for an Ewald summation chosen afterwards.
+      const bool dampingOfCutOffMethod = useCharge && (chargeMethod == ChargeMethod::Wolf ||
+                                                       chargeMethod == ChargeMethod::DampedShiftedForce);
+      if (!isFiniteValue(alpha) || !(alpha > 0.0 || (alpha == 0.0 && dampingOfCutOffMethod)) || value.x < 0 ||
+          value.y < 0 || value.z < 0)
       {
         throw std::runtime_error(
             std::format("[ForceField reader]: key '{}', value {}: alpha should be positive and finite and the "
@@ -1922,6 +1930,15 @@ bool ForceField::automaticCutOffIsUsable(double cutOff) const
 
 void ForceField::initializeEwaldParameters(const SimulationBox& simulationBox)
 {
+  // (an alpha of zero is read for the Wolf and damped shifted-force methods only; a system that then chooses the
+  // Ewald summation with it would have an infinite reciprocal-space prefactor)
+  if (!automaticEwald && useCharge && chargeMethod == ChargeMethod::Ewald && !(EwaldAlpha > 0.0))
+  {
+    throw std::runtime_error(std::format(
+        "[ForceField]: an Ewald alpha of {} cannot be used for the Ewald summation; give a positive alpha in "
+        "'EwaldParameters' or use 'EwaldPrecision'\n",
+        EwaldAlpha));
+  }
   if (automaticEwald)
   {
     // compute the alpha-parameter and max k-vectors from the relative precision
@@ -2369,7 +2386,14 @@ bool ForceField::operator==(const ForceField& other) const
       potentialEnergySurfaceType != other.potentialEnergySurfaceType ||
       potentialEnergySurfaceOrigin != other.potentialEnergySurfaceOrigin ||
       externalFieldGridFileName != other.externalFieldGridFileName ||
-      externalFieldGeometryParameters != other.externalFieldGeometryParameters || temperature != other.temperature)
+      externalFieldGeometryParameters != other.externalFieldGeometryParameters || temperature != other.temperature ||
+      // Whether a cut-off follows the box is part of the Hamiltonian: an automatic cut-off and an explicit one of
+      // the value it has at this moment are the same interaction in this box only, and differ after the next
+      // volume move. The flags were not compared, so the replica exchange of an NPT run took two such force
+      // fields for one Hamiltonian ('sameHamiltonian' sets the cut-offs equal only where both are automatic).
+      cutOffFrameworkVDWAutomatic != other.cutOffFrameworkVDWAutomatic ||
+      cutOffMoleculeVDWAutomatic != other.cutOffMoleculeVDWAutomatic ||
+      cutOffCoulombAutomatic != other.cutOffCoulombAutomatic)
   {
     return false;
   }

@@ -16,28 +16,84 @@ import averages;
 namespace
 {
 
-// Equilibrium length of a bond potential: the declared length for a Fixed bond, otherwise the
-// grid minimum of the potential (analytic equilibria are type-specific; a fine grid is exact
-// enough for a histogram range).
-double bondEquilibriumLength(const BondPotential &bond)
+// Equilibrium length of a bond potential, or nothing where the potential does not say one (the caller then takes
+// the length of the bond in the reference geometry of the molecule).
+// It was the lowest point of the energy on a grid of 1024 points from 5/1024 to 5 Angstrom, for every type but a
+// Fixed bond. That is the first point of the grid, 0.005 Angstrom, for a bond without a potential (its energy is
+// zero everywhere) and for a Buckingham bond (which falls to minus infinity towards zero, below its well); it is
+// 5 Angstrom for the bond of a coarse-grained chain that is longer than that; and for every other bond it is the
+// reference distance rounded to the grid. The contour length built from these is the R_max of the Kuhn length and
+// of the number of Kuhn segments, and the default range of the end-to-end and radius-of-gyration histograms: one
+// bond of 0.005 Angstrom in place of 1.5 in each of them made the first 300 times too large and the second 90000
+// times too small.
+// The types that carry their equilibrium distance give it as it is: the reference distance of the harmonic,
+// restrained harmonic, quartic and MM3 forms and of Morse, the minimum 2^(1/6) sigma and (2A/B)^(1/6) of the two
+// Lennard-Jones forms. A Buckingham bond has no closed form: its well is looked for as the lowest minimum that
+// has higher energy on both sides (which the fall towards zero has not), and refined through its neighbours.
+// A core-shell spring has its minimum at zero, which is its length.
+std::optional<double> bondEquilibriumLength(const BondPotential &bond)
 {
-  if (bond.type == BondType::Fixed) return bond.parameters[0];
-
-  constexpr std::size_t numberOfGridPoints = 1024;
-  constexpr double maximumLength = 5.0;
-  double bestLength = 1.54;
-  double bestEnergy = std::numeric_limits<double>::max();
-  for (std::size_t i = 1; i <= numberOfGridPoints; ++i)
+  const auto positive = [](double length) -> std::optional<double>
   {
-    double r = maximumLength * static_cast<double>(i) / static_cast<double>(numberOfGridPoints);
-    double energy = bond.calculateEnergy(double3(0.0, 0.0, 0.0), double3(r, 0.0, 0.0));
-    if (energy < bestEnergy)
+    if (!isFiniteValue(length) || !(length > 0.0)) return std::nullopt;
+    return length;
+  };
+
+  switch (bond.type)
+  {
+    case BondType::None:
+      return std::nullopt;
+    case BondType::Fixed:
+      return positive(bond.parameters[0]);
+    case BondType::CoreShellSpring:
+      return 0.0;
+    case BondType::Harmonic:
+    case BondType::RestrainedHarmonic:
+    case BondType::Quartic:
+    case BondType::CFF_Quartic:
+    case BondType::MM3:
+      return positive(bond.parameters[1]);
+    case BondType::Morse:
+      return positive(bond.parameters[2]);
+    case BondType::LennardJones:
+      return positive(std::pow(2.0, 1.0 / 6.0) * bond.parameters[1]);
+    case BondType::LJ_12_6:
+      if (!(bond.parameters[0] > 0.0) || !(bond.parameters[1] > 0.0)) return std::nullopt;
+      return positive(std::pow(2.0 * bond.parameters[0] / bond.parameters[1], 1.0 / 6.0));
+    case BondType::Buckingham:
     {
-      bestEnergy = energy;
-      bestLength = r;
+      constexpr double firstLength = 0.5;
+      constexpr double spacing = 0.005;
+      constexpr std::size_t numberOfGridPoints = 3900;  // up to 20 Angstrom
+      const auto energyAt = [&](std::size_t i)
+      {
+        const double r = firstLength + spacing * static_cast<double>(i);
+        return bond.calculateEnergy(double3(0.0, 0.0, 0.0), double3(r, 0.0, 0.0));
+      };
+      std::optional<double> bestLength{};
+      double bestEnergy = std::numeric_limits<double>::max();
+      double previous = energyAt(0);
+      double current = energyAt(1);
+      for (std::size_t i = 1; i + 1 < numberOfGridPoints; ++i)
+      {
+        const double next = energyAt(i + 1);
+        if (isFiniteValue(previous) && isFiniteValue(current) && isFiniteValue(next) && current <= previous &&
+            current <= next && (current < previous || current < next) && current < bestEnergy)
+        {
+          bestEnergy = current;
+          // the lowest point of the parabola through the three
+          const double curvature = previous - 2.0 * current + next;
+          const double offset = curvature > 0.0 ? 0.5 * (previous - next) / curvature : 0.0;
+          bestLength = firstLength + spacing * (static_cast<double>(i) + std::clamp(offset, -1.0, 1.0));
+        }
+        previous = current;
+        current = next;
+      }
+      return bestLength;
     }
+    default:
+      return std::nullopt;
   }
-  return bestLength;
 }
 
 }  // namespace
@@ -57,9 +113,13 @@ double contourLength(const Component &component, const std::array<std::size_t, 2
                                 return (bond.identifiers[0] == atomA && bond.identifiers[1] == atomB) ||
                                        (bond.identifiers[0] == atomB && bond.identifiers[1] == atomA);
                               });
-    if (match != component.intraMolecularPotentials.bonds.end())
+    // (the length of the reference geometry for a bond without a potential in the list, and for one whose
+    // potential has no equilibrium length to give)
+    const std::optional<double> equilibriumLength =
+        match != component.intraMolecularPotentials.bonds.end() ? bondEquilibriumLength(*match) : std::nullopt;
+    if (equilibriumLength.has_value())
     {
-      length += bondEquilibriumLength(*match);
+      length += equilibriumLength.value();
     }
     else
     {

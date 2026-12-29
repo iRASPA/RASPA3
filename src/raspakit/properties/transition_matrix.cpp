@@ -429,7 +429,26 @@ void TransitionMatrix::clearStatisticsKeepBias()
 // Clear Collection matrix stats (used after initialization cycles)
 void TransitionMatrix::clearCMatrix()
 {
-  if (!doTMMC || joint || !rezeroAfterInitialization) return;
+  if (!doTMMC || !rezeroAfterInitialization) return;
+
+  // The joint matrix of several particle numbers keeps its own statistics. It was skipped here, so
+  // that 'MacroStateRezeroAfterInitialization' was accepted and did nothing: the visits and the
+  // collection matrix of the initialization went into the first bias of the equilibration. The same
+  // is cleared as for one particle number: the statistics, ln Pi and the bias.
+  if (joint)
+  {
+    numberOfSteps = 0;
+    numberOfUpdates = 0;
+    std::ranges::fill(joint->cmatrix, 0.0);
+    std::ranges::fill(joint->bias, 0.0);
+    std::ranges::fill(joint->lnpi, 0.0);
+    std::ranges::fill(joint->histogram, 0uz);
+    std::ranges::fill(joint->overallHistogram, 0uz);
+    std::ranges::fill(joint->sumPotentialEnergy, 0.0);
+    joint->numberOfUpdates = 0uz;
+    joint->numberOfComputes = 0uz;
+    return;
+  }
 
   numberOfSteps = 0;
   numberOfUpdates = 0;

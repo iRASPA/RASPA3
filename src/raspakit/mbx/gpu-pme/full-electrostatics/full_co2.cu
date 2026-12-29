@@ -633,7 +633,10 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
         exact = 0;
         mbx_gpu::lastTrialPCG = {};
     }
-    if(!permanentOnly && !mbx_gpu::molecularPCG && !useNativeCgStart && (useESP || pcg_graph::requested()))
+    // Only the exact solve runs a conjugate gradient, so only it can lack its native start. Asked of every call
+    // with dipoles, this also refused the estimate without a solve (exact = 0), which has no iteration at all.
+    // (the permanent-only evaluation has set exact to 0 above)
+    if(exact && !mbx_gpu::molecularPCG && !useNativeCgStart && (useESP || pcg_graph::requested()))
         throw std::invalid_argument("CO2 ESP/Graph with unpreconditioned CG requires the native MBX CG start");
     int capacity=n;
     w.pcg.graphCount=nullptr;

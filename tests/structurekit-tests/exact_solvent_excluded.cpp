@@ -1064,3 +1064,71 @@ TEST(exact_solvent_excluded, a_held_probe_is_put_to_the_network_of_the_reachabil
       solventExcludedGeometry(accessibility, probe, components, verdicts, geometric, 1, &reachability);
   EXPECT_EQ(same.heldProbes.size(), 1uz);
 }
+
+
+// Ten atoms on a ring about an axis, seven of them crowded within thirty degrees on one side, and a probe on the
+// axis a hair above the plane of the ring and its mirror image a hair below: each touches all ten, in directions
+// all but in one plane, and the patch of each is on the side of that plane the contacts lean to, facing the other
+// probe. The side was taken from the heights of the contacts over the plane through two of them, a quarter turn
+// apart, which is tilted, and the crowd is on the low side of the tilt: the patch then faced away from the ring. A
+// patch on the right side is within the cone of its contacts, where every direction w has v.w <= -1 for the
+// velocity v of the vertex, so its part of the derivative, -r^2 (v.m + omega) over the patch, is never below
+// nothing; on the wrong side it is.
+TEST(exact_solvent_excluded, contacts_crowded_on_one_side_of_a_ring_face_the_side_they_lean_to)
+{
+  const double a = 60.0;
+  UnitCell box(a, a, a);
+  const double bare = 3.0;
+  const double probe = 1.0;
+  const double reach = bare + probe;
+  const double3 centre(30.0, 30.0, 30.0);
+  const double degree = std::numbers::pi / 180.0;
+
+  for (double height : {3.0e-7, 6.0e-7, 1.0e-6})
+  {
+    const double ring = std::sqrt(reach * reach - height * height);
+    std::vector<double3> positions;
+    std::vector<double> radii;
+    for (double angle : {0.0, 90.0, 181.0, 30.0, 35.0, 40.0, 45.0, 50.0, 55.0, 60.0})
+    {
+      positions.push_back(centre + double3(ring * std::cos(angle * degree), ring * std::sin(angle * degree), 0.0));
+      radii.push_back(bare);
+    }
+    SolventExcludedGeometry geometry = solventExcludedGeometry(inflatedGeometry(box, positions, radii, probe), probe);
+    EXPECT_GT(geometry.diagnostics.degenerateVertices, 0uz) << "height " << height;
+    EXPECT_GE(geometry.concaveDistribution, -1.0e-9) << "height " << height;
+  }
+}
+
+
+// The same ten atoms with the one opposite the crowd moved from 181 to 170 degrees, so that the contacts leave more
+// than half the circle open: no three of them go all the way round, and the patch of each probe is the sliver the
+// contacts are the corners of, on the side of the plane they lean to. Which way round was still taken from the
+// heights over the plane through the contacts at 0 and 90 degrees: the seven between those two are below that
+// plane and the one at 170 above it, the sum was below nothing, and the planes faced the sliver opposite. The
+// planes face the contacts as a whole.
+TEST(exact_solvent_excluded, contacts_on_less_than_half_a_ring_face_the_side_they_lean_to)
+{
+  const double a = 60.0;
+  UnitCell box(a, a, a);
+  const double bare = 3.0;
+  const double probe = 1.0;
+  const double reach = bare + probe;
+  const double3 centre(30.0, 30.0, 30.0);
+  const double degree = std::numbers::pi / 180.0;
+
+  for (double height : {3.0e-7, 6.0e-7, 1.0e-6})
+  {
+    const double ring = std::sqrt(reach * reach - height * height);
+    std::vector<double3> positions;
+    std::vector<double> radii;
+    for (double angle : {0.0, 90.0, 170.0, 30.0, 35.0, 40.0, 45.0, 50.0, 55.0, 60.0})
+    {
+      positions.push_back(centre + double3(ring * std::cos(angle * degree), ring * std::sin(angle * degree), 0.0));
+      radii.push_back(bare);
+    }
+    SolventExcludedGeometry geometry = solventExcludedGeometry(inflatedGeometry(box, positions, radii, probe), probe);
+    EXPECT_GT(geometry.diagnostics.degenerateVertices, 0uz) << "height " << height;
+    EXPECT_GE(geometry.concaveDistribution, -1.0e-9) << "height " << height;
+  }
+}

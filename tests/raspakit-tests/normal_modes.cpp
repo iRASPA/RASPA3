@@ -209,3 +209,29 @@ TEST(normal_modes, phonons_omit_the_intermolecular_blocks_as_the_hessian_does)
     EXPECT_NEAR(dispersion[0].eigenvalues[mode], 0.0, 1e-9) << "mode=" << mode;
   }
 }
+
+// The zero modes were counted against the largest eigenvalue alone. Where no mode is a vibration (here two atoms
+// held by a bond of next to no stiffness, as molecules that do not interact are), the largest eigenvalue is as
+// small as the others and the modes were told apart by their rounding: some negative, some vibrations. Below a
+// squared frequency of 1e-9 in internal units a mode is now a zero mode whatever the others are.
+TEST(normal_modes, modes_without_a_frequency_are_zero_modes_also_where_there_is_no_vibration)
+{
+  ForceField forceField({{"C", false, 12.0, 0.0, 0.0, 6, false}}, {{1.0, 3.0}},
+                        ForceField::MixingRule::Lorentz_Berthelot, 10.0, 10.0, 10.0, false, false, false);
+  const SimulationBox box(10.0, 10.0, 10.0);
+  const Atom atomA({0.20, 0.5, 0.5}, 0.0, 1.0, 0, 0, 0, 0, true);
+  const Atom atomB({0.40, 0.5, 0.5}, 0.0, 1.0, 0, 0, 0, 0, true);
+  Framework framework(forceField, "loose-dimer", box, 1, {atomA, atomB}, {atomA, atomB}, int3(1, 1, 1));
+  framework.rigid = false;
+  framework.intraMolecularPotentials.bonds.emplace_back(std::array<std::size_t, 2>{0, 1}, BondType::Harmonic,
+                                                        std::vector<double>{1.0e-12, 1.5});
+  framework.intraMolecularImageShifts.bonds.push_back({int3{}, int3{}});
+  System system(forceField, box, false, 300.0, 1.0e4, 1.0, {framework}, {}, {}, {}, 5);
+  system.spanOfFrameworkAtoms()[0].position = {2.0, 5.0, 5.0};
+  system.spanOfFrameworkAtoms()[1].position = {4.0, 5.0, 5.0};
+
+  const NormalModesResult modes = computeNormalModes(system);
+  ASSERT_EQ(modes.numberOfModes, 6u);
+  EXPECT_EQ(modes.negativeModes, 0u);
+  EXPECT_EQ(modes.zeroModes, 6u);
+}

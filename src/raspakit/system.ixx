@@ -1813,6 +1813,10 @@ export struct System
   // where the other is decoupled: both ends of their lambda are states of the pair of boxes, and both count
   // ('gibbsConventionalEndpointWeight').
   //
+  // The fractional molecule of the serial Gibbs CFCMC swaps is in one box of the pair at a time. The state of the
+  // pair is the one asked for where that molecule is decoupled, whichever box holds it, and the weight is that of
+  // the pair in both boxes ('gibbsPair').
+  //
   // A lambda that is pinned (thermodynamic integration at one lambda) is the state point asked for and has no
   // decoupled state to wait for: it counts with one. So does the lambda of an (N, lambda) transition-matrix chain,
   // which keeps its own statistics. The parallel reaction move has fractional molecules of both sides, and no
@@ -1842,6 +1846,49 @@ export struct System
 
   /// Brings 'gibbsConventionalPartner' of the two boxes of a pair up to date (nothing where neither has the moves).
   static void shareGibbsConventionalState(System& first, System& second);
+
+  /// What a box knows of the other boxes of a Gibbs ensemble for the weight of its averages, next to the state of
+  /// the conventional Gibbs CFCMC moves above. Like that state it is no state of the box: the drivers bring it up to
+  /// date ('shareGibbsState'), and it is not written to a restart file.
+  ///
+  /// The serial Gibbs CFCMC swaps have one fractional molecule of a component for the two boxes, in box chi with
+  /// its lambda, and sample V_chi^(N_chi + 1) V'^N' / (N! N'!) times the Boltzmann factors and the bias. The Gibbs
+  /// ensemble of the whole molecules is where that molecule is decoupled, with a factor V_chi too many: the weight
+  /// of the pair is one at lambda = 0 and zero elsewhere, times 1 / V_chi where the volumes change. It is the
+  /// weight of both boxes. The box without the fractional molecule took one at every lambda of the other box, and
+  /// no 1 / V_chi: its averages were those of the states with a coupled molecule in the other box as well, and
+  /// mixed weights of one with weights of 1 / V of the configurations in which it held the molecule itself. Two
+  /// boxes of an ideal gas with volume exchange then reported a third of the total volume each.
+  ///
+  /// The swaps run among three boxes or more as well, with the one fractional molecule in any of them: 'the other
+  /// box' is every other box of the list, and the volume move reaches a box from its neighbours in the list (the
+  /// moves pair a box with a neighbour).
+  struct GibbsPair
+  {
+    /// a fractional molecule of the serial Gibbs CFCMC swaps in another box is coupled (not at lambda = 0)
+    bool coupledInPartner{false};
+    /// the product of V'^-k over the other boxes, for the k fractional molecules of the serial Gibbs CFCMC swaps
+    /// such a box holds, where its volume changes (one otherwise)
+    double partnerSlotVolumeWeight{1.0};
+    /// the Gibbs volume move of a neighbouring box changes the volume of this one (the move is selected through
+    /// the table of either box, and a box that did not enable it itself is scaled all the same)
+    bool volumeExchange{false};
+  };
+  GibbsPair gibbsPair;
+
+  /// Brings 'gibbsPair' and 'gibbsConventionalPartner' of two boxes that stand on their own up to date.
+  static void shareGibbsState(System& first, System& second);
+  /// The same for the boxes of a driver, however many: every box takes the fractional molecules of all the others,
+  /// and the volume exchange of its neighbours in the list. Among three boxes, taken pair by pair as the moves
+  /// draw them, a box forgot the fractional molecule that the third one held (its averages took the states with
+  /// that molecule coupled again), and the volume exchange that the other neighbour had enabled.
+  static void shareGibbsState(std::span<System> systems);
+  /// The part of it that follows from the moves alone: which boxes the Gibbs volume move of a neighbour scales
+  /// ('volumeFluctuates' reads it). The input reader sets it, and the drivers that pair boxes without a
+  /// fractional molecule to share (thermodynamic integration, where every box has its own pinned one).
+  static void shareGibbsVolumeExchange(std::span<System> systems);
+  /// Adds what 'other' holds to 'gibbsPair' of this box (the fractional molecules of the serial swaps in it).
+  void addGibbsPartner(const System& other);
 
   /// The bias of the Gibbs lambda of the other box in the bins of this one, where it is known ('nullptr'
   /// otherwise): what the output of the lambda histogram of the pair takes out next to the bias of this box.
@@ -1903,6 +1950,15 @@ export struct System
     const std::size_t bin = lambda.currentBin;
     const GibbsConventionalPartner& partner = gibbsConventionalPartner;
     if (componentId >= partner.integerMolecules.size()) return bin == 0uz ? 1.0 : 0.0;
+    // A lambda of one bin has one state: the fractional molecules of both boxes are decoupled, and the pair is
+    // the Gibbs ensemble of the whole molecules with a factor V and a factor V' too many (that of this box is
+    // taken off by 'fractionalSlotVolumeWeight'). Its single bin is the first and the last one at once: read as
+    // an end at which the molecule of the other box is whole, it was weighed with 1 / (N' + 1) and a half, for a
+    // molecule that is not there.
+    if (lambda.numberOfSamplePoints <= 1uz)
+    {
+      return volumeFluctuates() && partner.volume > 0.0 ? 1.0 / partner.volume : 1.0;
+    }
     const std::size_t last = lambda.numberOfSamplePoints - std::min(lambda.numberOfSamplePoints, 1uz);
     if (bin != 0uz && bin != last) return 0.0;
     const bool wholeHere = bin != 0uz;
@@ -1927,6 +1983,8 @@ export struct System
   /// lambda of their own, in the configurations where the others are decoupled).
   double decoupledWeight(const PropertyLambdaProbabilityHistogram* excluded) const
   {
+    // (the fractional molecule of the serial Gibbs CFCMC swaps that the other box of the pair holds: 'gibbsPair')
+    if (gibbsPair.coupledInPartner) return 0.0;
     double w = 1.0;
     for (std::size_t componentId = 0; componentId < components.size(); ++componentId)
     {
@@ -2046,12 +2104,14 @@ export struct System
   /// functions.
   [[nodiscard]] std::span<const Atom> sampledMoleculeAtoms(std::vector<Atom>& storage) const;
 
-  /// Whether the volume of the box changes during the run (a barostat or a volume move).
+  /// Whether the volume of the box changes during the run (a barostat or a volume move). The Gibbs volume move
+  /// scales both boxes of the pair whichever of them enabled it: read from the table of this box alone, the box
+  /// that left the move to the other one kept the factor V of its fractional slots in its averages.
   bool volumeFluctuates() const
   {
     return thermobarostat.has_value() || mc_moves_probabilities.getProbability(Move::Types::VolumeChange) > 0.0 ||
            mc_moves_probabilities.getProbability(Move::Types::AnisotropicVolumeChange) > 0.0 ||
-           mc_moves_probabilities.getProbability(Move::Types::GibbsVolume) > 0.0;
+           mc_moves_probabilities.getProbability(Move::Types::GibbsVolume) > 0.0 || gibbsPair.volumeExchange;
   }
 
   /// The pressure term of the enthalpy of this box: the function of the box that its volume changes are weighed
@@ -2081,9 +2141,12 @@ export struct System
   /// 'ownSlots' of them are left out of k. The identities of a lambda histogram are those of the ensemble with a
   /// factor V for each fractional molecule on that lambda; the slots of the other lambdas are no part of it, and a
   /// decoupled molecule still favours a large box.
+  ///
+  /// The fractional molecules of the serial Gibbs CFCMC swaps that the other box of the pair holds are slots of
+  /// the pair, with the volume of that box ('gibbsPair').
   double fractionalSlotVolumeWeight(std::size_t ownSlots = 0uz) const
   {
-    if (!volumeFluctuates()) return 1.0;
+    if (!volumeFluctuates()) return gibbsPair.partnerSlotVolumeWeight;
     const std::size_t integerMolecules = std::accumulate(numberOfIntegerMoleculesPerComponent.begin(),
                                                          numberOfIntegerMoleculesPerComponent.end(), std::size_t{0});
     std::size_t slots = moleculeData.size() - std::min(moleculeData.size(), integerMolecules);
@@ -2097,7 +2160,7 @@ export struct System
     }
     slots -= std::min(slots, numberOfPinnedFractionalMolecules());
     slots -= std::min(slots, ownSlots);
-    return std::pow(simulationBox.volume, -static_cast<double>(slots));
+    return std::pow(simulationBox.volume, -static_cast<double>(slots)) * gibbsPair.partnerSlotVolumeWeight;
   }
 
   /// Whether the number of molecules of a component is fixed: no move exchanges it with a reservoir, another box

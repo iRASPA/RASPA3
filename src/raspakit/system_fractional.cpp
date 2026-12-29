@@ -823,6 +823,84 @@ void System::shareGibbsConventionalState(System& first, System& second)
   share(second, first);
 }
 
+void System::shareGibbsState(System& first, System& second)
+{
+  if (&first == &second) return;
+  shareGibbsConventionalState(first, second);
+  // (first the volume exchange of both, which 'volumeFluctuates' of the other box reads below)
+  const bool volumeExchange = first.mc_moves_probabilities.getProbability(Move::Types::GibbsVolume) > 0.0 ||
+                              second.mc_moves_probabilities.getProbability(Move::Types::GibbsVolume) > 0.0;
+  first.gibbsPair.volumeExchange = volumeExchange;
+  second.gibbsPair.volumeExchange = volumeExchange;
+  for (const auto& [box, other] : {std::pair{&first, &second}, std::pair{&second, &first}})
+  {
+    box->gibbsPair.coupledInPartner = false;
+    box->gibbsPair.partnerSlotVolumeWeight = 1.0;
+    box->addGibbsPartner(*other);
+  }
+}
+
+void System::shareGibbsState(std::span<System> systems)
+{
+  // (one shared lambda of the conventional moves pairs two boxes only, see the drivers)
+  if (systems.size() == 2uz) shareGibbsConventionalState(systems[0], systems[1]);
+  // first the volume exchange of all, which 'volumeFluctuates' of the other boxes reads below
+  shareGibbsVolumeExchange(systems);
+  for (std::size_t i = 0; i < systems.size(); ++i)
+  {
+    systems[i].gibbsPair.coupledInPartner = false;
+    systems[i].gibbsPair.partnerSlotVolumeWeight = 1.0;
+    for (std::size_t j = 0; j < systems.size(); ++j)
+    {
+      if (j != i) systems[i].addGibbsPartner(systems[j]);
+    }
+  }
+}
+
+void System::shareGibbsVolumeExchange(std::span<System> systems)
+{
+  // the volume move of a box scales that box and the neighbour it is paired with (as 'scaledByGibbsVolume' of the
+  // input reader)
+  for (std::size_t i = 0; i < systems.size(); ++i)
+  {
+    bool volumeExchange = false;
+    for (std::size_t j : {i - 1uz, i, i + 1uz})
+    {
+      if (j < systems.size() && systems[j].mc_moves_probabilities.getProbability(Move::Types::GibbsVolume) > 0.0)
+      {
+        volumeExchange = true;
+      }
+    }
+    systems[i].gibbsPair.volumeExchange = volumeExchange;
+  }
+}
+
+void System::addGibbsPartner(const System& other)
+{
+  std::size_t slots = 0;
+  for (std::size_t componentId = 0;
+       componentId <
+       std::min(other.components.size(), other.numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC.size());
+       ++componentId)
+  {
+    const std::size_t count = other.numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC[componentId];
+    const Component& component = other.components[componentId];
+    // the fractional molecules of the swaps that are in the other box (those of this box are its own slots)
+    if (count == 0uz || !component.hasFractionalMolecule || !other.containsTheFractionalMolecule(componentId))
+    {
+      continue;
+    }
+    // (a pinned lambda is the state asked for, and its molecule no slot: as in the box that holds it)
+    if (component.fixedLambdaBin.has_value() && &component.fixedLambdaHistogram() == &component.lambdaGC) continue;
+    slots += count;
+    if (component.lambdaGC.currentBin != 0uz) gibbsPair.coupledInPartner = true;
+  }
+  if (slots > 0uz && other.volumeFluctuates())
+  {
+    gibbsPair.partnerSlotVolumeWeight *= std::pow(other.simulationBox.volume, -static_cast<double>(slots));
+  }
+}
+
 std::vector<std::size_t> System::coupledReactionFractionalMoleculesPerComponent(
     const PropertyLambdaProbabilityHistogram* excluded) const
 {
@@ -912,9 +990,28 @@ double System::parallelReactionEndpointWeight(const PropertyLambdaProbabilityHis
   struct Sides
   {
     std::array<std::vector<std::size_t>, 2> molecules;
+    /// whether the lambda has two ends (one bin is the end of the reactants only)
+    bool twoEnds{true};
   };
   std::vector<Sides> reactionsAtAnEnd;
   double logWeight = 0.0;
+  // The ideal-gas partition function of a molecule as the moves sample it. A finite-cutoff charge method gives
+  // every coupled molecule an energy of its own in the box (its self term and its excluded pairs), which the
+  // ideal-gas molecule of q_i does not have: the boundary move takes it off (with the ideal-gas Rosenbluth weights
+  // of the molecules it grows and deletes, or with their energy in isolation where it places them:
+  // 'intraCoulombScalingEnergy'), so that the whole molecules are sampled with q_i exp(beta F_i) and the
+  // equilibrium is that of q_i. The coupled fractional molecules carry the same energy and were weighed with q_i
+  // alone: the two ends of the path were then weighed against each other with exp(-beta (F_products -
+  // F_reactants)), and the compositions that one end only reaches with it.
+  std::vector<std::optional<double>> logPartitionFunctions(components.size());
+  const auto logPartitionFunction = [&](std::size_t i)
+  {
+    if (!logPartitionFunctions[i])
+    {
+      logPartitionFunctions[i] = components[i].lnPartitionFunction + beta * isolatedChargeFreeEnergy(i);
+    }
+    return *logPartitionFunctions[i];
+  };
   for (const Reaction& reaction : reactions.list)
   {
     if (!reaction.isParallelRxCFC() || &reaction.lambda == excluded) continue;
@@ -937,9 +1034,11 @@ double System::parallelReactionEndpointWeight(const PropertyLambdaProbabilityHis
     // partition functions are not: half of what the two ends have of them together.
     for (std::size_t i = 0; i < components.size(); ++i)
     {
-      logWeight -= 0.5 * static_cast<double>(sides.molecules[0][i] + sides.molecules[1][i]) *
-                   components[i].lnPartitionFunction;
+      if (sides.molecules[0][i] + sides.molecules[1][i] == 0uz) continue;
+      logWeight -=
+          0.5 * static_cast<double>(sides.molecules[0][i] + sides.molecules[1][i]) * logPartitionFunction(i);
     }
+    sides.twoEnds = reaction.lambda.numberOfSamplePoints > 1uz;
     reactionsAtAnEnd.push_back(std::move(sides));
   }
   if (reactionsAtAnEnd.empty()) return 1.0;
@@ -951,13 +1050,16 @@ double System::parallelReactionEndpointWeight(const PropertyLambdaProbabilityHis
   {
     const std::size_t whole = numberOfIntegerMoleculesPerComponent[i];
     molecules[i] = whole + coupled[i];
-    logWeight += static_cast<double>(coupled[i]) * (components[i].lnPartitionFunction + logVolume);
+    if (coupled[i] == 0uz) continue;
+    logWeight += static_cast<double>(coupled[i]) * (logPartitionFunction(i) + logVolume);
     for (std::size_t j = 1; j <= coupled[i]; ++j) logWeight -= std::log(static_cast<double>(whole + j));
   }
 
   // The ends that reach this composition: every choice of a side per reaction whose coupled molecules are no more
   // than the molecules there are. (The present one is among them. Beyond a number of reactions that is not met,
-  // all are taken to.)
+  // all are taken to.) A lambda of one bin has one end, at which the reactants are coupled
+  // ('coupledReactionFractionalMoleculesPerComponent'): its other side is never a state of the box, and counted
+  // as an end it halved the weight of the compositions that have the molecules of the products.
   double reaching = 1.0;
   if (reactionsAtAnEnd.size() <= 16uz)
   {
@@ -966,12 +1068,14 @@ double System::parallelReactionEndpointWeight(const PropertyLambdaProbabilityHis
     for (std::size_t choice = 0; choice < (1uz << reactionsAtAnEnd.size()); ++choice)
     {
       std::ranges::fill(needed, 0uz);
+      bool reached = true;
       for (std::size_t r = 0; r < reactionsAtAnEnd.size(); ++r)
       {
-        const std::vector<std::size_t>& side = reactionsAtAnEnd[r].molecules[(choice >> r) & 1uz];
+        const std::size_t end = (choice >> r) & 1uz;
+        if (end == 1uz && !reactionsAtAnEnd[r].twoEnds) reached = false;
+        const std::vector<std::size_t>& side = reactionsAtAnEnd[r].molecules[end];
         for (std::size_t i = 0; i < components.size(); ++i) needed[i] += side[i];
       }
-      bool reached = true;
       for (std::size_t i = 0; i < components.size() && reached; ++i) reached = needed[i] <= molecules[i];
       if (reached) ++count;
     }
@@ -979,7 +1083,8 @@ double System::parallelReactionEndpointWeight(const PropertyLambdaProbabilityHis
   }
   else
   {
-    reaching = std::ldexp(1.0, static_cast<int>(reactionsAtAnEnd.size()));
+    reaching = std::ldexp(1.0, static_cast<int>(std::ranges::count_if(
+                                   reactionsAtAnEnd, [](const Sides& sides) { return sides.twoEnds; })));
   }
 
   return std::exp(logWeight) / reaching;
@@ -1109,6 +1214,23 @@ void System::reactionLambdaWangLandauIteration(PropertyLambdaProbabilityHistogra
     {
       syncReactionLambdaBin(reaction);
       activeReactionLambdaHistogram(reaction).WangLandauIteration(phase, hasFractionals);
+      continue;
+    }
+
+    // The fractional molecules of a serial reaction are on the lambda of one side at a time, and walk the bins of
+    // both: flat is the histogram of the two together, and the scaling factor is halved for both at once
+    // ('wangLandauHistogramsAreFlat').
+    if (reaction.isSerialRxCFC() &&
+        phase == PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactorsWhenFlat)
+    {
+      if (!PropertyLambdaProbabilityHistogram::wangLandauHistogramsAreFlat(reaction.lambda, reaction.lambdaProductSide))
+      {
+        continue;
+      }
+      reaction.lambda.WangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors,
+                                          hasFractionals);
+      reaction.lambdaProductSide.WangLandauIteration(
+          PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors, hasFractionals);
       continue;
     }
 

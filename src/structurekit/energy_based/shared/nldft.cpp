@@ -1164,6 +1164,33 @@ NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3
     }
   };
 
+  // The logarithm of an update is held to [logDensityFloor, 80]: its exponential is what the residual is measured
+  // with, and the held update is where a state that holds next to nothing, and the first direction of a descent,
+  // are sent. The gradient is not taken with it. The derivative of the grand potential by ln rho is
+  // rho dV (ln rho - x), x being the exponent of the Euler-Lagrange equation as it stands, and that is what the
+  // descent is given. Only a state that is at the floor and is asked to go below it has none: the gradient
+  // projected on the bound.
+  //
+  // The gradient used to be taken with the held logarithm, on the grounds that it has the sign of the true one in
+  // every component and moves no minimum. Both hold, and it was not enough:
+  //  - Below the floor. A state that holds something where the hard-sphere field has come up past 690 kT, a
+  //    packing fraction beyond 0.85, which is what the surroundings of a site that is being filled go through, had
+  //    the gradient rho dV (ln rho + 690) whatever the field. The differences of gradients the history is made of
+  //    then carried none of the hard-sphere curvature just where the functional is stiffest, and the slope a step
+  //    is judged by was not that of the grand potential the step is measured on.
+  //  - Above 80, the same the other way round, for the steps in which a state far deeper than an exponential
+  //    holds is filled.
+  // The directions that came of it were ones the grand potential rises along at any length worth taking. With
+  // sites 5000 kT down a few voxels apart every step was cut back to nothing: the pressure points ended without
+  // a solution (all of them for 27 such sites), or on a grand potential that had stopped moving short of the
+  // fill, given out as the solution (one molecule where there are 1.86 at saturation).
+  //
+  // What the hold was there for is kept where it does no harm. The step length of a descent is set by the largest
+  // change asked of any state that counts, so that the steepest descent of one state 5000 kT down would hold every
+  // other to steps of a few parts in ten thousand. The first direction of a descent, and the one a direction
+  // without a downward slope is replaced by, is therefore the step to the held update: the steepest descent in the
+  // metric of the ideal term, component by component, with what is asked of such a state capped. It is a descent
+  // direction of the true gradient, each of its components having the sign of minus that of the gradient.
   constexpr double logDensityFloor = -690.0;
 
   // What the Euler-Lagrange equation makes of a spherical density, and how far from it the density is.
@@ -1211,12 +1238,16 @@ NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3
         {
           const double field =
               atTheCentre + (needDeposit ? sampleSites(siteField.get(), liveOrient[k], f.x, f.y, f.z) : 0.0);
-          const double logValue = std::clamp(muOverT - logM + liveLogWeight[k] - field, logDensityFloor, 80.0);
+          const double exponent = muOverT - logM + liveLogWeight[k] - field;
+          const double logValue = std::clamp(exponent, logDensityFloor, 80.0);
           const double difference = std::exp(logValue) - rhoState[k];
           sumApart += difference * difference;
           sumHeld += rhoState[k] * rhoState[k];
           logUpdate[k] = logValue;
-          out[k] = rhoState[k] * dV * (logValues[k] - logValue);
+          // the gradient is that of the exponent as it stands, and nought for a state at the floor that is asked
+          // further down (see 'logDensityFloor')
+          const bool atTheFloor = !(logValues[k] > logDensityFloor) && exponent < logDensityFloor;
+          out[k] = atTheFloor ? 0.0 : rhoState[k] * dV * (logValues[k] - exponent);
         }
       }
       apart[workerOf(begin, N)] = sumApart;
@@ -1405,8 +1436,11 @@ NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3
     const double residual = eulerLagrange(muOverT, updated);
     eachVoxel([&](std::size_t i)
     {
+      // (the exponent of the update, of the fields 'eulerLagrange' has just worked out)
+      const double exponent = muOverT - beta * phiAtt[i] - muHS[i] - betaU[i];
       logUpdate[i] = std::max(std::log(std::max(updated[i], 1.0e-300)), logDensityFloor);
-      out[i] = rho[i] * dV * (logValues[i] - logUpdate[i]);
+      const bool atTheFloor = !(logValues[i] > logDensityFloor) && exponent < logDensityFloor;
+      out[i] = atTheFloor ? 0.0 : rho[i] * dV * (logValues[i] - exponent);
     });
     const double scale = std::sqrt(sumOver([&](std::size_t i) { return rho[i] * rho[i]; }) / static_cast<double>(N));
     return residual / std::max(scale, 1.0e-300);
@@ -1507,6 +1541,14 @@ NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3
         eachOf(unknowns, [&](std::size_t v) { direction[v] += (projection[j] - back) * step[v]; });
       }
       eachOf(unknowns, [&](std::size_t v) { direction[v] = -direction[v]; });
+      // Without a history the direction above is the steepest descent in the metric of the ideal term,
+      // x - ln rho with the exponent x as it stands: the step to the update, but for a state whose exponent is past
+      // what the update is held to, which would ask for all of it (see 'logDensityFloor'). The step to the held
+      // update is taken in its place.
+      if (stored == 0)
+      {
+        eachOf(unknowns, [&](std::size_t v) { direction[v] = logUpdate[v] - logRho[v]; });
+      }
       toTheUpdateWhereNothingIsHeld();
 
       double slope = sumOf(unknowns, [&](std::size_t v) { return gradient[v] * direction[v]; });

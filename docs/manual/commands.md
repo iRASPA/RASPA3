@@ -673,7 +673,10 @@ reported separately at the end of the simulation.
     range; where the sampled molecule counts reach neither the vapor nor the
     loading at that dilute end, no saturation pressure is given and the column
     reads `nan`), and the saturated vapor and liquid densities in kg/m³, all with
-    jackknife error bars; the distribution at coexistence is written to
+    jackknife error bars. An error bar needs three leave-one-out solutions
+    that find the coexistence (and, for the pressure, with the normalization
+    of the full estimate); with fewer it reads `nan` (`null` in the JSON
+    output) rather than zero. The distribution at coexistence is written to
     `output/vle_distribution_{T}.reweighted_histogram.txt` (for inspection and
     finite-size scaling). Temperatures where no bimodal distribution is found
     in the scanned pressure range (supercritical, or the sampling does not
@@ -740,7 +743,8 @@ reported separately at the end of the simulation.
     Outputs: per temperature, the macrostate distribution
     `output/lnpi_{T}.parallel_tmmc.txt` (ln Π(N) with jackknife errors, the
     visit histogram, and the error and block count of every
-    increment) and the reweighted isotherms on a log-spaced
+    increment; the error of ln Π reads `nan` where fewer than three
+    replicates cover the same macrostates) and the reweighted isotherms on a log-spaced
     pressure grid spanning `"ReweightingPressureRange"` (default: four
     decades around the reference pressure) with
     `"ReweightingNumberOfPressures"` points (fugacity coefficients from the
@@ -778,7 +782,9 @@ reported separately at the end of the simulation.
     macrostate minimum to `0` for this; with a higher minimum it is `nan`
     unless the range reaches down to the vapor and to the loading at the
     dilute end of the pressure range), and the saturated vapor and liquid
-    densities in kg/m³, all with jackknife error bars; the distribution at
+    densities in kg/m³, all with jackknife error bars (`nan`, and `null` in
+    the JSON output, with fewer than three leave-one-out solutions that find
+    the coexistence); the distribution at
     coexistence is written to `output/vle_distribution_{T}.parallel_tmmc.txt`.
     Practical setup: the macrostate maximum must comfortably exceed the
     liquid peak (ρ_liq V), and the scanned pressure range must bracket the
@@ -1108,7 +1114,8 @@ reported separately at the end of the simulation.
     (default `0.3` Å), not a bin average. The tagged molecule is moved by a
     biased translation (`"MaximumTranslationTagged"`) and a biased CBMC
     reinsertion within the window support
-    (`"ReinsertionTaggedProbability"`). In the unconditioned (periodic)
+    (`"ReinsertionTaggedProbability"`, at least 0 and below 1: the
+    translation is what brings a tagged molecule into the support). In the unconditioned (periodic)
     mode that support is the circle-arc of radius four standard deviations
     about the window centre, so a window that straddles \(\pm\lambda/2\)
     wraps; occupancy and mirror windows are clipped to the grid. A fixed fraction

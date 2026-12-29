@@ -93,16 +93,26 @@ void Fragment::computeRigidProperties(std::span<const double3> referencePosition
     inertiaVector.z += masses[atom] * (pos.x * pos.x + pos.y * pos.y);
   }
 
-  double rotlim = std::max(1.0e-2, inertiaVector.x + inertiaVector.y + inertiaVector.z) * 1.0e-5;
-  inverseInertiaVector.x = (inertiaVector.x < rotlim) ? 0.0 : 1.0 / inertiaVector.x;
-  inverseInertiaVector.y = (inertiaVector.y < rotlim) ? 0.0 : 1.0 / inertiaVector.y;
-  inverseInertiaVector.z = (inertiaVector.z < rotlim) ? 0.0 : 1.0 / inertiaVector.z;
+  // A principal moment is taken as zero when it is small against the sum of the three, and a body whose moments
+  // sum to (next to) nothing is a point, as in 'Component::computeRigidProperties'. The threshold used to have an
+  // absolute floor (1e-5 times at least 1e-2), which for a small body could lie above two of the moments and
+  // below the third: a rigid body with one rotational degree of freedom, which does not exist (the largest
+  // moment is at most the sum of the other two).
+  const double sumOfMoments = inertiaVector.x + inertiaVector.y + inertiaVector.z;
+  const bool pointMass = !(sumOfMoments > 1.0e-12);
+  const double rotlim = 1.0e-5 * sumOfMoments;
+  const bool zeroX = pointMass || inertiaVector.x < rotlim;
+  const bool zeroY = pointMass || inertiaVector.y < rotlim;
+  const bool zeroZ = pointMass || inertiaVector.z < rotlim;
+  inverseInertiaVector.x = zeroX ? 0.0 : 1.0 / inertiaVector.x;
+  inverseInertiaVector.y = zeroY ? 0.0 : 1.0 / inertiaVector.y;
+  inverseInertiaVector.z = zeroZ ? 0.0 : 1.0 / inertiaVector.z;
 
   // an axis without rotational degree of freedom is exactly one that the integrator does not rotate about
   std::size_t zeroModes = 0;
-  if (inertiaVector.x < rotlim) ++zeroModes;
-  if (inertiaVector.y < rotlim) ++zeroModes;
-  if (inertiaVector.z < rotlim) ++zeroModes;
+  if (zeroX) ++zeroModes;
+  if (zeroY) ++zeroModes;
+  if (zeroZ) ++zeroModes;
 
   // zeroModes: 0 -> nonlinear (3 rot DOF), 1 -> linear (2 rot DOF), 3 -> single point (0 rot DOF).
   rotationalDegreesOfFreedom = 3 - std::min<std::size_t>(zeroModes, 3);

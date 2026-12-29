@@ -70,7 +70,9 @@ void writeWellSurface(std::ostream &stream, const WellSurface &surface)
   std::print(stream, "# Blocking pockets close the surface off around themselves, which takes an inaccessible\n");
   std::print(stream, "# cage's own internal sheet out of the total.\n");
   std::print(stream, "#\n");
-  std::print(stream, "# Trim isovalue: {:.4f} [K] (internal {:.6g}), energy scale {:.6g} [internal / Å]\n",
+  // (the scale turns an energy into a distance, for the sheet to be trimmed by whichever is larger: Å per unit of
+  // energy, which was labelled the other way up)
+  std::print(stream, "# Trim isovalue: {:.4f} [K] (internal {:.6g}), energy scale {:.6g} [Å / internal]\n",
              surface.isoValue * toKelvin, surface.isoValue, surface.energyScale);
   std::print(stream, "# Triangles: {} on the sheet ({} discarded as implausibly large), {} vertices left on the\n",
              surface.numberOfTriangles, surface.numberOfRejectedTriangles, surface.numberOfTrimmedVertices);

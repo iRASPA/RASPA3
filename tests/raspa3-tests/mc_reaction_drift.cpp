@@ -1854,3 +1854,127 @@ TEST(MC_REACTION_DRIFT, reaction_cfcmc_lambda_stays_on_the_histogram_grid)
     checkEnergyDrift(mc.systems[0]);
   }
 }
+
+// A lambda of one bin has one state, in which the fractional molecules of the reactants are coupled: the side of
+// the products is never a state of the box. Counted as a second end that reaches the composition, it halved the
+// weight of every composition that holds the molecules of the products, and of those only.
+TEST(MC_REACTION_DRIFT, a_parallel_reaction_of_one_lambda_bin_has_one_end)
+{
+  MCMoveProbabilities systemProbabilities = MCMoveProbabilities();
+  systemProbabilities.setProbability(Move::Types::ReactionConventionalCFCMC, 1.0);
+
+  // 2 propane <-> 2 butane, 40 and 20 molecules, ln q = 1 for both
+  System system = makePropaneButaneReactionSystem(systemProbabilities);
+  system.createReactionFractionalMolecules();
+  Reaction& reaction = system.reactions.list[0];
+  ASSERT_TRUE(reaction.isParallelRxCFC());
+  const double volume = system.simulationBox.volume;
+
+  reaction.lambda.currentBin = 0uz;
+  const double oneOfTwoEnds = system.parallelReactionEndpointWeight(nullptr);
+  reaction.lambda.numberOfSamplePoints = 1uz;
+  EXPECT_EQ(system.numberOfSampledMoleculesPerComponent(), (std::vector<std::size_t>{42uz, 20uz}));
+  const double theOnlyEnd = system.parallelReactionEndpointWeight(nullptr);
+  EXPECT_NEAR(theOnlyEnd / (volume * volume / (41.0 * 42.0)), 1.0, 1.0e-12);
+  EXPECT_NEAR(theOnlyEnd / oneOfTwoEnds, 2.0, 1.0e-12);
+}
+
+// A finite-cutoff charge method gives every coupled molecule an energy of its own in the box, which the ideal-gas
+// molecule of the partition function q_i does not have, and the moves sample the whole molecules with
+// q_i exp(beta F_i). The fractional molecules that are whole at an end of the path carry that energy too: the
+// weight of the end has q_i exp(beta F_i) for them. With q_i alone the two ends were weighed against each other
+// with exp(-beta (F_products - F_reactants)).
+TEST(MC_REACTION_DRIFT, parallel_reaction_ends_take_off_the_energy_of_the_isolated_charges)
+{
+  MCMoveProbabilities systemProbabilities = MCMoveProbabilities();
+  systemProbabilities.setProbability(Move::Types::ReactionConventionalCFCMC, 1.0);
+
+  // CO2 <-> N2, 10 and 6 molecules, ln q = 55 and 53
+  System system = makeCO2N2SerialReactionSystem(systemProbabilities, {1, 0}, {0, 1}, {10, 6});
+  system.forceField.chargeMethod = ForceField::ChargeMethod::Wolf;
+  system.createReactionFractionalMolecules();
+  Reaction& reaction = system.reactions.list[0];
+  ASSERT_TRUE(reaction.isParallelRxCFC());
+  const double isolatedCO2 = system.isolatedChargeFreeEnergy(0);
+  const double isolatedN2 = system.isolatedChargeFreeEnergy(1);
+  ASSERT_NE(isolatedCO2, 0.0);
+  ASSERT_NE(isolatedN2, 0.0);
+  ASSERT_GT(std::abs(system.beta * (isolatedN2 - isolatedCO2)), 1.0e-3);
+
+  const std::size_t last = reaction.lambda.numberOfSamplePoints - 1uz;
+  reaction.lambda.currentBin = 0uz;
+  const double reactantEnd = system.parallelReactionEndpointWeight(nullptr);
+  reaction.lambda.currentBin = last;
+  const double productEnd = system.parallelReactionEndpointWeight(nullptr);
+  ASSERT_GT(reactantEnd, 0.0);
+  ASSERT_GT(productEnd, 0.0);
+  // q V exp(beta F) / (N + 1) at each end
+  EXPECT_NEAR(std::log(productEnd / reactantEnd),
+              std::log(11.0 / 7.0) + (53.0 - 55.0) + system.beta * (isolatedN2 - isolatedCO2), 1.0e-8);
+}
+
+// A reaction of the ReactionCBMC move has no fractional molecules and no lambda. Next to a reaction of a CFCMC
+// move it was listed with the lambda statistics of a path it does not have.
+TEST(MC_REACTION_DRIFT, a_reaction_without_a_lambda_has_no_lambda_statistics)
+{
+  MCMoveProbabilities systemProbabilities = MCMoveProbabilities();
+  systemProbabilities.setProbability(Move::Types::ReactionCFCMC, 0.5);
+  systemProbabilities.setProbability(Move::Types::ReactionCBMC, 0.5);
+
+  System system = makeCO2N2TwoSerialReactionSystem(systemProbabilities, {20, 20});
+  system.reactions.list[0].reactionMove = Move::Types::ReactionCFCMC;
+  system.reactions.list[1].reactionMove = Move::Types::ReactionCBMC;
+  system.createReactionFractionalMolecules();
+  ASSERT_TRUE(system.usesReactionConventionalCFCMC());
+  ASSERT_TRUE(system.reactions.list[0].isSerialRxCFC());
+  ASSERT_FALSE(system.reactions.list[1].isSerialRxCFC() || system.reactions.list[1].isParallelRxCFC());
+
+  const std::string text = system.writeMCMoveStatistics();
+  EXPECT_NE(text.find("reaction 0 lambda statistics"), std::string::npos);
+  EXPECT_EQ(text.find("reaction 1 lambda statistics"), std::string::npos);
+
+  const nlohmann::json status = system.jsonMCMoveStatistics();
+  ASSERT_TRUE(status.contains("reactions"));
+  EXPECT_TRUE(status["reactions"].contains("0"));
+  EXPECT_FALSE(status["reactions"].contains("1") && status["reactions"]["1"].contains("lambdaStatistics"));
+}
+
+// The boundary move of a parallel reaction writes the trial scalings of the promoted and the demoted molecules
+// into the box before it grows the new fractional molecules, and writes the old ones back when it is rejected.
+// The cell list holds copies of the atoms with their scalings: a list that was built during the trial kept the
+// trial scalings after a rejection, and one that was current kept the old ones under the growth.
+TEST(MC_REACTION_DRIFT, the_cell_list_follows_the_scalings_of_a_parallel_boundary_move)
+{
+  for (const bool useCBMC : {false, true})
+  {
+    MCMoveProbabilities systemProbabilities = MCMoveProbabilities();
+    systemProbabilities.setProbability(
+        useCBMC ? Move::Types::ReactionConventionalCBCFCMC : Move::Types::ReactionConventionalCFCMC, 1.0);
+
+    System system = makePropaneButaneReactionSystem(systemProbabilities);
+    system.reactions.list[0].currentLambda = 0.85;
+    system.createReactionFractionalMolecules();
+    setupBoundaryCrossingReaction(system);
+
+    RandomNumber random(42);
+    std::size_t rejected = 0;
+    for (std::size_t attempt = 0; attempt != 300uz; ++attempt)
+    {
+      // (every other move starts without a list: the trial then builds it, at the trial scalings)
+      if (attempt % 2uz == 0uz) system.invalidateCellList();
+      const std::optional<RunningEnergy> delta = useCBMC ? MC_Moves::reactionMove_ConventionalCBCFCMC(random, system)
+                                                         : MC_Moves::reactionMove_ConventionalCFCMC(random, system);
+      if (delta)
+      {
+        system.runningEnergies += delta.value();
+      }
+      else
+      {
+        ++rejected;
+      }
+      ASSERT_TRUE(system.verifyCellList()) << "attempt " << attempt << (useCBMC ? " (CBMC)" : "");
+    }
+    EXPECT_GT(rejected, 0uz);
+    checkEnergyDrift(system);
+  }
+}

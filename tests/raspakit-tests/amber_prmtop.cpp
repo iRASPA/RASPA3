@@ -12,6 +12,7 @@ import running_energy;
 import simulationbox;
 import system;
 import units;
+import vdwparameters;
 
 // A hand-built AMBER topology: N-methylacetamide with ff14SB-like parameters (plus a periodicity-4 term, an
 // off-phase term and two impropers), three TIP3P waters with the SETTLE-style O-H/O-H/H-H bond topology, Na+
@@ -805,4 +806,65 @@ TEST(amber_prmtop, an_improper_that_ends_on_the_first_atom_is_kept)
     EXPECT_EQ(definition["Torsions"].size(), 16uz) << replacement;
     EXPECT_NEAR(definition["Intra14ChargeChargeScalingValue"].get<double>(), 1.0 / 1.2, 1e-12) << replacement;
   }
+}
+
+// A CHAMBER pair with an override of its regular interaction (NBFIX) whose 1-4 self pairs are zero: the 1-4 pair of
+// the file is zero as well, which is what the 1-4 self pairs mix to, and so it was left out of the binary
+// interaction. The force field then took the override for the 1-4 pair too. The entry carries the 1-4 pair of the
+// file whenever the file has a 1-4 table.
+TEST(amber_prmtop, a_chamber_override_keeps_the_14_pair_of_the_file_when_the_14_self_pairs_are_zero)
+{
+  TestFiles files;
+  std::string text = prmtopText;
+  auto section = [&](const std::string &flag)
+  {
+    const std::size_t begin = text.find("%FLAG " + flag + "\n");
+    const std::size_t end = text.find("%FLAG", begin + 1);
+    return std::pair{begin, end};
+  };
+  for (const std::string flag : {"LENNARD_JONES_ACOEF", "LENNARD_JONES_BCOEF"})
+  {
+    const auto [begin, end] = section(flag);
+    ASSERT_NE(begin, std::string::npos);
+    std::string copy = text.substr(begin, end - begin);
+    copy.replace(copy.find(flag), flag.size(), flag.substr(0, 14) + "14_" + flag.substr(14));
+    // the 1-4 pairs among the two ions (the last two of the eleven types: entries 55, 65 and 66 of the triangle)
+    // are zero; five values of sixteen characters on a line
+    const std::size_t values = copy.find('\n', copy.find("%FORMAT")) + 1;
+    for (const std::size_t entry : {55uz, 65uz, 66uz})
+    {
+      const std::size_t at = values + ((entry - 1) / 5) * 81 + ((entry - 1) % 5) * 16;
+      ASSERT_LE(at + 16, copy.size());
+      copy.replace(at, 16, "  0.00000000E+00");
+    }
+    text.insert(end, copy);
+  }
+  writeText(files.prmtop, text.c_str());
+
+  AMBER::ReadResult result = AMBER::readPrmtop(files.prmtop, files.inpcrd);
+  ASSERT_TRUE(result.forceField.contains("BinaryInteractions"));
+  TemporaryDirectory output;
+  AMBER::writeRaspaInput(result, output.path);
+  const ForceField forceField((output.path / "force_field.json").string());
+
+  std::size_t overridesWithoutA14Pair = 0;
+  for (const nlohmann::json &entry : result.forceField["BinaryInteractions"])
+  {
+    // every entry says what the 1-4 pair is
+    EXPECT_TRUE(entry.contains("parameters14")) << entry.dump();
+    if (!entry.contains("parameters") || !entry.contains("parameters14")) continue;
+    if (entry["type"] != "lennard-jones" || entry["parameters14"][0].get<double>() != 0.0 ||
+        !(entry["parameters"][0].get<double>() > 0.0))
+    {
+      continue;
+    }
+    ++overridesWithoutA14Pair;
+    const std::size_t a = forceField.findPseudoAtom(entry["names"][0].get<std::string>()).value();
+    const std::size_t b = forceField.findPseudoAtom(entry["names"][1].get<std::string>()).value();
+    EXPECT_EQ(forceField(a, b).type, VDWParameters::Type::LennardJones) << entry.dump();
+    EXPECT_EQ(forceField.pair14(a, b).type, VDWParameters::Type::None) << entry.dump();
+    EXPECT_EQ(forceField.pair14(b, a).type, VDWParameters::Type::None) << entry.dump();
+  }
+  // (the sodium-chloride pair of the file does not follow the mixing rule)
+  EXPECT_GE(overridesWithoutA14Pair, 1uz);
 }

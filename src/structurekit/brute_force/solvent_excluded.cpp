@@ -26,8 +26,14 @@ class ProbeCentreCloud
   {
     double3 widths = this->unitCell.perpendicularWidths();
 
+    // (with no reach nothing is ever looked for, and one bin holds it: no probe is a reach of nothing, which over
+    // the guard against dividing by it made 256 bins a side, sixteen million of them and three arrays as long,
+    // some 400 MiB filled and thrown away for a cloud that is not asked a single question)
     auto along = [&](double width)
-    { return static_cast<std::int32_t>(std::clamp(std::floor(width / std::max(reach, 1.0e-6)), 1.0, 256.0)); };
+    {
+      if (!(reach > 0.0)) return std::int32_t{1};
+      return static_cast<std::int32_t>(std::clamp(std::floor(width / std::max(reach, 1.0e-6)), 1.0, 256.0));
+    };
     this->counts = int3(along(widths.x), along(widths.y), along(widths.z));
 
     std::size_t numberOfBins = static_cast<std::size_t>(this->counts.x) * static_cast<std::size_t>(this->counts.y) *
@@ -151,8 +157,11 @@ class CornerBins
                           static_cast<std::size_t>(this->counts.z));
   }
 
-  // Whether `centre` is a corner not seen before, remembering it when it is.
-  bool addIfNew(const BruteForceStructure &structure, const double3 &centre, double tolerance)
+  // Whether `centre` is a corner not kept before. Asking and keeping are two steps ('keep' below): a position was
+  // remembered as soon as it was asked about, before it was known to be a corner at all, and one placed by three
+  // spheres all but in a line with it, out by more than the contacts are gathered at and so dropped for touching
+  // fewer than three, then stood in the way of the same corner reached by a better conditioned triple.
+  bool isNew(const BruteForceStructure &structure, const double3 &centre, double tolerance) const
   {
     double3 s = structure.wrappedFractional(centre);
     int3 home = this->cellOf(s);
@@ -172,8 +181,14 @@ class CornerBins
       }
     }
 
-    this->contents[this->indexOf(home.x, home.y, home.z)].push_back(centre);
     return true;
+  }
+
+  // Remembers a corner that was kept.
+  void keep(const BruteForceStructure &structure, const double3 &centre)
+  {
+    int3 home = this->cellOf(structure.wrappedFractional(centre));
+    this->contents[this->indexOf(home.x, home.y, home.z)].push_back(centre);
   }
 
  private:
@@ -281,11 +296,12 @@ double lowestAlongArc(const double3 &m, const double3 &p, const double3 &q)
 // that, and the side of a plane a contact lies on is decided no finer ('sideTolerance'). It was decided at 1e-9, a
 // hundredth of what the contacts are gathered at: four contacts within 1e-7 of one plane, alternately above and
 // below it, left every pair with a contact on either side, no edge at all, and no patch. Contacts all within the
-// tolerance of one plane are taken in order round it, each plane facing the way the contacts lean as a whole, as
-// three contacts are taken round their cycle: the patch is the hemisphere where they go all the way round and
-// nothing where they leave more than half the circle open; contacts that are on both sides of the plane all the
-// same, and all the way round, are in no hemisphere, and are asked for first. The plane through two directions all
-// but parallel or opposite turns with the last digits of them, and is left out.
+// tolerance of one plane are taken in order round it, each plane facing the way the contacts lean as a whole (by
+// the triples of them that go all the way round, or by all of them against all the planes where none do, see
+// below), as three contacts are taken round their cycle: the patch is the hemisphere where they go all the way
+// round and a sliver where they leave more than half the circle open; contacts that are on both sides of the
+// plane all the same, and all the way round, are in no hemisphere, and are asked for first. The plane through two
+// directions all but parallel or opposite turns with the last digits of them, and is left out.
 bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, std::vector<double3>& normals,
                         std::vector<std::pair<std::size_t, std::size_t>>& pairs)
 {
@@ -321,12 +337,10 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
   }
   if (longest < pairTolerance) return false;
 
-  double lean = 0.0;
   bool coplanar = true;
   for (const double3& direction : t)
   {
     const double side = double3::dot(pole, direction);
-    lean += side;
     if (std::abs(side) > sideTolerance) coplanar = false;
   }
   // Contacts on both sides of every plane through two of them, and all the way round, lie in no hemisphere: four
@@ -365,7 +379,6 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
 
   if (coplanar)
   {
-    if (lean < 0.0) pole = -pole;
     const double3 u = t[first];
     const double3 v = double3::cross(pole, u);
     std::vector<std::size_t> order(touching);
@@ -373,6 +386,60 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
     std::vector<double> angle(touching);
     for (std::size_t i = 0; i < touching; ++i) angle[i] = std::atan2(double3::dot(t[i], v), double3::dot(t[i], u));
     std::ranges::sort(order, [&](std::size_t a, std::size_t b) { return angle[a] < angle[b]; });
+
+    // The way round. The pole was turned to the side the contacts lean to, by the sum of their heights over the
+    // plane; but that plane is the one through two of the contacts and not the one they are nearest to, so it is
+    // tilted, and the heights of contacts crowded on one side of the circle are all of the sign of the tilt. Four
+    // contacts at 0, 45, 90 and 190 degrees, 6e-8 below the plane of the first and third at 45 and 3e-8 above it at
+    // 190, are all on the upper side of a plane tilted by 1e-7, and their heights sum to less than nothing: the
+    // planes then faced the lower hemisphere, the patch was the wrong half of the probe's sphere, and with it the
+    // sign of everything the vertex carries. Three contacts in order that go all the way round (each less than
+    // half a turn from the next) have a triple product of the sign of the side they lean to whatever the tilt,
+    // since a tilt adds to the heights a combination of the two other coordinates, which a determinant does not
+    // see, so those triples decide, all of one sign where the contacts are in a hemisphere at all.
+    //
+    // Contacts that leave half the circle open have no such triple, and were still taken by the sum of the heights.
+    // They bound a sliver, the thin polygon they are the corners of, and which way round decides whether the
+    // planes face that sliver or the one opposite it on the sphere: for contacts on a circle a little off the
+    // great one (all at one small height, the plain case) the heights over the tilted plane are below it between
+    // the two contacts it goes through and above it outside them, and their sum had the wrong sign more often
+    // than not. Their planes are now turned to face the contacts as a whole: the sum over the planes of the
+    // heights of all the contacts over each, sum_i (t_i x t_i+1) . sum_k t_k, the closing plane among them. That
+    // is a sum of triple products as well, which the tilt does not enter, every one of them of the sign of the
+    // height where the contacts are the corners of their sliver in the order they are taken in.
+    {
+      double sense = 0.0;
+      bool goesRound = false;
+      for (std::size_t i = 0; i + 2 < touching; ++i)
+      {
+        for (std::size_t j = i + 1; j + 1 < touching; ++j)
+        {
+          for (std::size_t k = j + 1; k < touching; ++k)
+          {
+            const double toSecond = angle[order[j]] - angle[order[i]];
+            const double toThird = angle[order[k]] - angle[order[j]];
+            if (toSecond < std::numbers::pi && toThird < std::numbers::pi && toSecond + toThird > std::numbers::pi)
+            {
+              goesRound = true;
+              sense += double3::dot(t[order[i]], double3::cross(t[order[j]], t[order[k]]));
+            }
+          }
+        }
+      }
+      if (!goesRound)
+      {
+        double3 planes(0.0, 0.0, 0.0);
+        double3 contacts(0.0, 0.0, 0.0);
+        for (std::size_t i = 0; i < touching; ++i)
+        {
+          planes = planes + double3::cross(t[order[i]], t[order[(i + 1) % touching]]);
+          contacts = contacts + t[order[i]];
+        }
+        sense = double3::dot(planes, contacts);
+      }
+      if (sense < 0.0) std::ranges::reverse(order);
+    }
+
     for (std::size_t i = 0; i < touching; ++i)
     {
       const std::size_t a = order[i];
@@ -419,6 +486,13 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
 
 }  // namespace
 
+bool BruteForceSolventExcluded::planesOfManyContacts(const std::vector<double3> &contacts, double contactTolerance,
+                                                     std::vector<double3> &normals,
+                                                     std::vector<std::pair<std::size_t, std::size_t>> &pairs)
+{
+  return hullOfManyContacts(contacts, contactTolerance, normals, pairs);
+}
+
 BruteForceSolventExcluded BruteForceSolventExcluded::compute(const BruteForceStructure &structure,
                                                              const BruteForceStructure &inflated,
                                                              const BruteForceSurfaceArea &surface,
@@ -448,15 +522,23 @@ BruteForceSolventExcluded BruteForceSolventExcluded::compute(const BruteForceStr
   // Who is near enough to whom for a probe to touch both, and for three of them to meet. Everything that
   // follows is local, so this is what keeps the sweeps below from being over every pair and triple there
   // is.
+  //
+  // An atom listed twice is one sphere ('repeatedAtoms'), and its second copy is no atom here: it has no convex
+  // patch of its own, is no neighbour and has none, so that a crease or a corner is found from the one copy. With
+  // both in, the atom's own surface and every crease it is on were laid down twice.
+  const std::vector<std::uint8_t> repeated = structure.repeatedAtoms();
+
   std::vector<std::vector<Neighbour>> neighboursOf(numberOfAtoms);
   if (probeRadius > 0.0)
   {
     for (std::size_t atom = 0; atom < numberOfAtoms; ++atom)
     {
+      if (repeated[atom] != 0) continue;
       double3 home = cell * structure.fractional()[atom];
 
       for (std::size_t other = 0; other < numberOfAtoms; ++other)
       {
+        if (repeated[other] != 0) continue;
         double3 elsewhere = cell * structure.fractional()[other];
 
         // Every image of the other atom is its nearest one plus a lattice translation, and the nearest is
@@ -550,7 +632,7 @@ BruteForceSolventExcluded BruteForceSolventExcluded::compute(const BruteForceStr
 
             // The same corner is reached from each of its atoms and from each triple of them, so it is kept
             // once, by where it is rather than by any rounding of where it is.
-            if (!seen.addIfNew(structure, centre, 1.0e-5)) continue;
+            if (!seen.isNew(structure, centre, 1.0e-5)) continue;
 
             // Everything the probe is touching there, not only the three that placed it. Missing a fourth
             // would leave the patch bounded by too few great circles and so too large.
@@ -572,6 +654,7 @@ BruteForceSolventExcluded BruteForceSolventExcluded::compute(const BruteForceStr
             }
 
             if (corner.contact.size() < 3) continue;
+            seen.keep(structure, centre);
             corners.push_back(std::move(corner));
           }
         }
@@ -653,6 +736,8 @@ BruteForceSolventExcluded BruteForceSolventExcluded::compute(const BruteForceStr
     forEachIndex(numberOfAtoms, workersAvailable(),
                  [&](std::size_t, std::size_t atom)
                  {
+                   if (repeated[atom] != 0) return;
+
                    double radius = structure.radii[atom];
                    double sphereArea = 4.0 * std::numbers::pi * radius * radius;
                    double perSample = sphereArea / static_cast<double>(samplesPerAtom);
@@ -793,6 +878,8 @@ BruteForceSolventExcluded BruteForceSolventExcluded::compute(const BruteForceStr
                      // wrap past itself or count a stretch twice. Each step contributes all of itself, none of itself,
                      // or the part of itself on the free side of the crossing found within it.
                      double turned = 0.0;
+                     // (the free part of each step, kept for the burial below)
+                     std::vector<std::pair<double, double>> freeStretches;
 
                      bool freeHere = freeProbeCentre(centreAt(0.0));
                      bool freeAtStart = freeHere;
@@ -807,11 +894,16 @@ BruteForceSolventExcluded BruteForceSolventExcluded::compute(const BruteForceStr
                        if (freeHere && freeThere)
                        {
                          turned += stepPhi;
+                         freeStretches.emplace_back(from, to);
                        }
                        else if (freeHere != freeThere)
                        {
                          double crossing = boundaryBetween(freeHere ? from : to, freeHere ? to : from);
                          turned += freeHere ? crossing - from : to - crossing;
+                         if (freeHere)
+                           freeStretches.emplace_back(from, crossing);
+                         else
+                           freeStretches.emplace_back(crossing, to);
                        }
 
                        freeHere = freeThere;
@@ -826,30 +918,60 @@ BruteForceSolventExcluded BruteForceSolventExcluded::compute(const BruteForceStr
                      // probe that can reach it from elsewhere, which is a fraction and needs far fewer points than the
                      // area itself would. The points are weighted by how much surface each stands for, the area element
                      // varying across the arc, so that the fraction is of area and not of points.
+                     //
+                     // The points are laid where the surface is: at the middle of the free part of each step round the
+                     // circle, and across the arc over the stretches the cusp leaves, each with at least one point.
+                     // They were the middles of the whole steps, wherever the probe is free there, and of the whole arc
+                     // cut into equal parts, wherever that is clear of the cusp: a free stretch narrower than a step with
+                     // no middle in it, and a strip beside the cusp narrower than a part of the arc, had no point at
+                     // all, and a crease with nothing but those was taken for not buried anywhere; a step free in part
+                     // counted for a whole one or for none.
                      double weighed = 0.0;
                      double lost = 0.0;
 
-                     for (std::size_t step = 0; step < aroundTheCircle; ++step)
+                     std::array<std::pair<double, double>, 2> strips;
+                     std::size_t numberOfStrips = 0;
+                     if (cusp > 0.0)
                      {
-                       double phi = (static_cast<double>(step) + 0.5) * stepPhi;
+                       if (std::min(toSecond, -cusp) > toFirst) strips[numberOfStrips++] = {toFirst, std::min(toSecond, -cusp)};
+                       if (toSecond > std::max(toFirst, cusp)) strips[numberOfStrips++] = {std::max(toFirst, cusp), toSecond};
+                     }
+                     else if (toSecond > toFirst)
+                     {
+                       strips[numberOfStrips++] = {toFirst, toSecond};
+                     }
+
+                     for (const auto &[fromPhi, toPhi] : freeStretches)
+                     {
+                       if (!(toPhi > fromPhi)) continue;
+                       double phi = 0.5 * (fromPhi + toPhi);
                        double3 radial = std::cos(phi) * u + std::sin(phi) * v;
                        double3 centre = circleCentre + circleRadius * radial;
 
                        if (!freeProbeCentre(centre)) continue;
 
-                       for (std::size_t across = 0; across < acrossTheArc; ++across)
+                       for (std::size_t strip = 0; strip < numberOfStrips; ++strip)
                        {
-                         double theta = toFirst + (static_cast<double>(across) + 0.5) * (toSecond - toFirst) /
-                                                      static_cast<double>(acrossTheArc);
-                         if (cusp > 0.0 && std::abs(theta) < cusp) continue;
+                         const auto &[fromTheta, toTheta] = strips[strip];
+                         const std::size_t parts = std::max<std::size_t>(
+                             1, static_cast<std::size_t>(std::llround(static_cast<double>(acrossTheArc) *
+                                                                     (toTheta - fromTheta) / (toSecond - toFirst))));
+                         const double part = (toTheta - fromTheta) / static_cast<double>(parts);
 
-                         double standOff = circleRadius - probeRadius * std::cos(theta);
-                         if (standOff <= 0.0) continue;
-
-                         weighed += standOff;
-                         if (buried(centre + probeRadius * (-std::cos(theta) * radial + std::sin(theta) * axis)))
+                         for (std::size_t across = 0; across < parts; ++across)
                          {
-                           lost += standOff;
+                           double theta = fromTheta + (static_cast<double>(across) + 0.5) * part;
+
+                           double standOff = circleRadius - probeRadius * std::cos(theta);
+                           if (standOff <= 0.0) continue;
+
+                           // (the surface this point stands for: its part of the arc, round its part of the turn)
+                           const double weight = standOff * part * (toPhi - fromPhi);
+                           weighed += weight;
+                           if (buried(centre + probeRadius * (-std::cos(theta) * radial + std::sin(theta) * axis)))
+                           {
+                             lost += weight;
+                           }
                          }
                        }
                      }

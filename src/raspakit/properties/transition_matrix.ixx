@@ -259,7 +259,8 @@ export struct TransitionMatrix
    *
    * Resets the collection matrix, histogram, bias factors, and related counters to
    * their initial values. Typically used after initialization cycles to reset statistics.
-   * Only has an effect when rezeroAfterInitialization is set.
+   * Only has an effect when rezeroAfterInitialization is set. A joint matrix of several particle
+   * numbers is cleared in the same way.
    */
   void clearCMatrix();
 

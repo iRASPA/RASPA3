@@ -138,6 +138,23 @@ export struct PropertyLambdaProbabilityHistogram
     return mean > 0.0 && *std::min_element(histogram.begin(), histogram.end()) >= 0.8 * mean;
   }
 
+  /// The same for two histograms of one walk. A fractional molecule that is on one of two lambda coordinates at a
+  /// time (the two sides of a serial reaction, the two boxes of the serial Gibbs swaps) visits the bins of both,
+  /// and the walk is flat where the visits of all its bins are. Tested one histogram at a time, a side that was
+  /// flat within itself halved its scaling factor while the other kept its own, whatever the share of the visits
+  /// between the two: the walk was then pushed with two strengths.
+  static bool wangLandauHistogramsAreFlat(const PropertyLambdaProbabilityHistogram& first,
+                                          const PropertyLambdaProbabilityHistogram& second)
+  {
+    if (first.histogram.empty() || second.histogram.empty()) return false;
+    const double mean = (std::accumulate(first.histogram.begin(), first.histogram.end(), 0.0) +
+                         std::accumulate(second.histogram.begin(), second.histogram.end(), 0.0)) /
+                        static_cast<double>(first.histogram.size() + second.histogram.size());
+    const double lowest = std::min(*std::min_element(first.histogram.begin(), first.histogram.end()),
+                                   *std::min_element(second.histogram.begin(), second.histogram.end()));
+    return mean > 0.0 && lowest >= 0.8 * mean;
+  }
+
   void clear()
   {
     std::fill(histogram.begin(), histogram.end(), 0.0);
@@ -229,7 +246,10 @@ export struct PropertyLambdaProbabilityHistogram
   /// 'densityWeight' is the weight of the density sample, that of the configurations in which every fractional
   /// molecule is decoupled, this one included. The fugacity identity beta f = <rho>_(lambda = 0) P(0) / P(1) takes
   /// the density there: sampled at every lambda, weighted by exp(-bias), it was the density next to a fractional
-  /// molecule that is nearly whole wherever the excess chemical potential is well below zero.
+  /// molecule that is nearly whole wherever the excess chemical potential is well below zero. It is a sample of
+  /// the box that holds the fractional molecule, like the histogram it is divided by: the box of a serial Gibbs
+  /// swap that does not hold it took a sample all the same, with the weight 1 / V of the other box where the
+  /// volumes change against a weight of one while it held the molecule itself, two measures in one average.
   ///
   /// 'outsidePockets' tells whether the decoupled molecules of this path lie outside the blocking pockets
   /// ('System::decoupledMoleculesOutsidePockets'). It matters at the ends of the path only.
@@ -254,9 +274,9 @@ export struct PropertyLambdaProbabilityHistogram
           bookKeepingOpenEnds[blockIndex][end].second += weightOfTheOthers;
         }
       }
-    }
 
-    density.addSample(blockIndex, fluidDensity, densityWeight);
+      density.addSample(blockIndex, fluidDensity, densityWeight);
+    }
   }
 
   inline double weight() const { return std::exp(-biasFactor[currentBin]); }
@@ -685,6 +705,26 @@ export struct PropertyLambdaProbabilityHistogram
                         endSamples(blockIndex, 1uz));
   }
 
+  /// Whether a block has an average of dU/dlambda in a bin: a sample there, and at an end of the path one outside
+  /// the blocking pockets. The average of an end is that of its samples outside the pockets ('withOpenEnds'); a
+  /// block whose samples at an end all lay inside a pocket has none, and what 'averagedDUdlambda' holds for it is
+  /// the average inside the pockets (a molecule in the framework, where dU/dlambda at lambda = 0 is large). Taken
+  /// for an estimate by its number of samples alone, that value was in the error of the bin and in the averages
+  /// per block of the thermodynamic integration.
+  bool blockHasDUdlambdaEstimate(std::size_t blockIndex, std::size_t binIndex) const
+  {
+    const std::vector<std::pair<double, double>>& bins = bookKeepingDUdlambda[blockIndex];
+    if (binIndex >= bins.size() || !(bins[binIndex].second > 0.0)) return false;
+    const auto open = [&](std::size_t end)
+    {
+      const EndSamples samples = endSamples(blockIndex, end);
+      return !samples.restricted() || samples.open.second > 0.0;
+    };
+    if (binIndex == 0uz && !open(0uz)) return false;
+    if (binIndex + 1uz == bins.size() && !open(1uz)) return false;
+    return true;
+  }
+
   std::vector<double> averagedDUdlambda() const
   {
     return withOpenEnds(binAverages(summedDUdlambdaBins()), endSamples(0uz), endSamples(1uz));
@@ -698,8 +738,7 @@ export struct PropertyLambdaProbabilityHistogram
     // error)
     std::vector<double> confidenceIntervalError = binErrorEstimate(
         average, [&](std::size_t blockIndex) { return averagedDUdlambda(blockIndex); },
-        [&](std::size_t blockIndex, std::size_t binIndex)
-        { return bookKeepingDUdlambda[blockIndex][binIndex].second > 0.0; });
+        [&](std::size_t blockIndex, std::size_t binIndex) { return blockHasDUdlambdaEstimate(blockIndex, binIndex); });
 
     return std::make_pair(average, confidenceIntervalError);
   }

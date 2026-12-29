@@ -5,6 +5,7 @@ module lammps_reader;
 import std;
 
 import json;
+import finite_value;
 import lammps_styles;
 
 namespace LAMMPS
@@ -73,6 +74,15 @@ bool isNumber(const std::string &s)
   char *end{};
   std::strtod(s.c_str(), &end);
   return end != s.c_str() && *end == '\0';
+}
+
+// A count that a deck writes as a number ('tchain 3', 'run 1000'): nothing for a value that is not finite, negative,
+// or too large for a count. Such a value was converted to an unsigned integer as it stood, which is not defined
+// for a number outside the range of the integer ('tchain -1', 'run 1e30', 'pchain nan').
+std::optional<std::size_t> toCount(double value)
+{
+  if (!isFiniteValue(value) || value < 0.0 || value > 9.0e15) return std::nullopt;
+  return static_cast<std::size_t>(value);
 }
 
 std::string elementForMass(double mass)
@@ -174,6 +184,9 @@ struct InputScript
   std::optional<std::string> kspace{};
   std::optional<double> kspaceAccuracy{};
   std::map<std::pair<std::size_t, std::size_t>, CoefficientLine> pairCoefficients{};
+  /// 'pair_coeff * * coul/...': the Coulomb sub-style of 'hybrid/overlay' set for every pair. LAMMPS then mixes no
+  /// pair: one without a line of its own has the Coulomb sub-style and no Van der Waals interaction.
+  bool coulombSetForEveryPair{false};
   std::map<std::size_t, CoefficientLine> bondCoefficients{}, angleCoefficients{}, dihedralCoefficients{},
       improperCoefficients{};
 
@@ -326,11 +339,41 @@ bool readDynamicsFix(const std::vector<std::string> &words, InputScript::Dynamic
     }
     else if (words[i] == "tchain" && number(i + 1))
     {
-      dynamics.thermostatChain = static_cast<std::size_t>(*number(i + 1));
+      // (a chain has at least one thermostat, in LAMMPS as in RASPA: another value is left to the default)
+      const std::optional<std::size_t> length = toCount(*number(i + 1));
+      if (length.has_value() && *length >= 1)
+      {
+        dynamics.thermostatChain = *length;
+      }
+      else
+      {
+        warnings.push_back(std::format("[LAMMPS reader] fix {}: 'tchain {}' is no chain length and is not converted",
+                                       style, words[i + 1]));
+      }
     }
     else if (words[i] == "pchain" && number(i + 1))
     {
-      dynamics.barostatChain = static_cast<std::size_t>(*number(i + 1));
+      // 'pchain 0' is a barostat without a thermostat of its own, which LAMMPS has and RASPA has not: written as
+      // a 'BarostatChainLength' of zero, the simulation that was read could not be run ("must be positive"). The
+      // shortest chain is the nearest to it.
+      const std::optional<std::size_t> length = toCount(*number(i + 1));
+      if (length.has_value() && *length >= 1)
+      {
+        dynamics.barostatChain = *length;
+      }
+      else if (length.has_value())
+      {
+        dynamics.barostatChain = 1;
+        warnings.push_back(std::format(
+            "[LAMMPS reader] fix {}: 'pchain 0' (a barostat without a thermostat of its own) is read as a barostat "
+            "chain of one thermostat, the shortest RASPA has",
+            style));
+      }
+      else
+      {
+        warnings.push_back(std::format("[LAMMPS reader] fix {}: 'pchain {}' is no chain length and is not converted",
+                                       style, words[i + 1]));
+      }
     }
   }
   return true;
@@ -397,7 +440,10 @@ InputScript readInputScript(const std::filesystem::path &path, std::vector<std::
     if (command == "run" && words.size() > 1 && isNumber(words[1]))
     {
       // 'run 0' evaluates the energy of the configuration: no step of a run
-      if (toDouble(words[1]) >= 1.0) script.dynamics.runs.push_back(static_cast<std::size_t>(toDouble(words[1])));
+      if (const std::optional<std::size_t> steps = toCount(toDouble(words[1])); steps.has_value() && *steps >= 1)
+      {
+        script.dynamics.runs.push_back(*steps);
+      }
       continue;
     }
     if (command == "fix" && words.size() > 3 && readDynamicsFix(words, script.dynamics, warnings)) continue;
@@ -547,6 +593,12 @@ InputScript readInputScript(const std::filesystem::path &path, std::vector<std::
     }
     else if (command == "pair_coeff" && words.size() >= 3)
     {
+      if (words[1] == "*" && words[2] == "*" && words.size() >= 4 && words[3].starts_with("coul"))
+      {
+        // (the Coulomb sub-style itself is taken from the pair style; what the line says is that no pair is mixed)
+        script.coulombSetForEveryPair = true;
+        continue;
+      }
       if (words[1] == "*" || words[2] == "*" || words[1].contains('*') || words[2].contains('*'))
       {
         warnings.push_back(std::format("[LAMMPS reader] pair_coeff with wildcard '{}' is not expanded", raw));
@@ -681,9 +733,25 @@ DataFile readData(const std::filesystem::path &path, std::vector<std::string> &w
       {
         return std::make_pair(line, trailingComment(next));
       }
-      onLine(tokens(line), next);
+      const std::vector<std::string> words = tokens(line);
+      if (words.empty()) continue;
+      onLine(words, next);
     }
     return std::make_pair(std::string{}, std::string{});
+  };
+
+  // A line of a section with fewer columns than the section has: the columns were read without a look at their
+  // number ('1' alone under Masses, a truncated Atoms line), past the end of the words of the line. Such a file is
+  // refused with the section and the line.
+  const auto requireColumns = [](const std::vector<std::string> &words, std::size_t required,
+                                 std::string_view sectionName, const std::string &original)
+  {
+    if (words.size() < required)
+    {
+      throw std::runtime_error(std::format("[LAMMPS reader] the line '{}' of section '{}' has {} columns where {} "
+                                           "are needed\n",
+                                           original, sectionName, words.size(), required));
+    }
   };
 
   while (!section.empty())
@@ -694,6 +762,7 @@ DataFile readData(const std::filesystem::path &path, std::vector<std::string> &w
       nextSection = readSection(section, sectionComment,
                                 [&](const std::vector<std::string> &words, const std::string &original)
                                 {
+                                  requireColumns(words, 2, "Masses", original);
                                   std::size_t type = toIndex(words[0]);
                                   data.masses[type] = toDouble(words[1]);
                                   std::string name = trailingComment(original);
@@ -712,8 +781,9 @@ DataFile readData(const std::filesystem::path &path, std::vector<std::string> &w
     else if (section == "PairIJ Coeffs")
     {
       nextSection = readSection(section, sectionComment,
-                                [&](const std::vector<std::string> &words, const std::string &)
+                                [&](const std::vector<std::string> &words, const std::string &original)
                                 {
+                                  requireColumns(words, 2, "PairIJ Coeffs", original);
                                   std::size_t i = toIndex(words[0]);
                                   std::size_t j = toIndex(words[1]);
                                   data.pairIJCoefficients[{std::min(i, j), std::max(i, j)}] =
@@ -740,8 +810,14 @@ DataFile readData(const std::filesystem::path &path, std::vector<std::string> &w
       if (!sectionComment.empty()) data.atomStyle = tokens(sectionComment)[0];
       nextSection = readSection(
           section, sectionComment,
-          [&](const std::vector<std::string> &words, const std::string &)
+          [&](const std::vector<std::string> &words, const std::string &original)
           {
+            // id, the molecule and the charge of the styles that have them, the type and three coordinates: counted
+            // before the columns are read (the check below came after the molecule, type and charge were taken)
+            const bool hasMolecule = data.atomStyle == "full" || data.atomStyle == "molecular" ||
+                                     data.atomStyle == "bond" || data.atomStyle == "angle";
+            const bool hasCharge = data.atomStyle == "full" || data.atomStyle == "charge";
+            requireColumns(words, 5uz + (hasMolecule ? 1uz : 0uz) + (hasCharge ? 1uz : 0uz), "Atoms", original);
             DataAtom atom;
             atom.id = toIndex(words[0]);
             std::size_t k = 1;
@@ -1246,25 +1322,87 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
   for (std::size_t type : missingSelf)
     result.warnings.push_back(std::format("[LAMMPS reader] no pair coefficients for atom type {}", type));
 
-  if (!data.pairIJCoefficients.empty())
   {
-    forceField["BinaryInteractions"] = nlohmann::json::array();
+    nlohmann::json binaryInteractions = nlohmann::json::array();
+    // one binary interaction for every pair of pseudo-atoms of the two atom types; without parameters: no interaction
+    const auto addBinaryInteraction = [&](std::size_t typeI, std::size_t typeJ, const std::string &interactionType,
+                                          const std::optional<std::array<double, 2>> &parameters)
+    {
+      for (const PseudoAtomDefinition &a : pseudoAtoms)
+      {
+        if (a.type != typeI) continue;
+        for (const PseudoAtomDefinition &b : pseudoAtoms)
+        {
+          if (b.type != typeJ) continue;
+          nlohmann::json entry = nlohmann::json::object();
+          entry["names"] = nlohmann::json::array({a.name, b.name});
+          entry["type"] = interactionType;
+          if (parameters.has_value())
+          {
+            entry["parameters"] = nlohmann::json::array({(*parameters)[0], (*parameters)[1]});
+          }
+          binaryInteractions.push_back(entry);
+        }
+      }
+    };
+
+    static constexpr std::array<double, 2> twoCoefficients{0.0, 1.0};
     for (const auto &[ij, line] : data.pairIJCoefficients)
     {
       if (ij.first == ij.second) continue;
-      std::optional<std::array<double, 2>> lj = lennardJonesFromLammps(pairStyleOf(line), line.values);
-      if (!lj) continue;
-      for (const PseudoAtomDefinition &a : pseudoAtoms)
+      const std::string style = pairStyleOf(line);
+      std::optional<std::array<double, 2>> lj = lennardJonesFromLammps(style, line.values);
+      if (lj.has_value())
       {
-        if (a.type != ij.first) continue;
-        for (const PseudoAtomDefinition &b : pseudoAtoms)
+        addBinaryInteraction(ij.first, ij.second,
+                             style == "lj/smooth/linear" ? "lennard-jones-shifted-force" : "lennard-jones",
+                             std::array<double, 2>{(*lj)[0] * unitFactor, (*lj)[1]});
+        continue;
+      }
+      // A pair that the deck sets to something other than a Lennard-Jones interaction was left out, and the
+      // mixing rule of the force field then gave it the mixed Lennard-Jones interaction of its two atom types: a
+      // 'pair_coeff i j zero', which is how RASPA itself exports a pair without interaction, came back as an
+      // interacting pair. Such a pair is now a binary interaction of type "none": the 'zero' style because that
+      // is what it says, another style that is not converted because, as for the self interactions, an
+      // interaction that cannot be read is set to zero (with a warning) and not replaced by an invented one.
+      // The Coulomb line of 'hybrid/overlay' says nothing about the Van der Waals part, and a Lennard-Jones line
+      // without its two coefficients is not a line LAMMPS accepts: both are left as they were.
+      if (style.starts_with("coul")) continue;
+      if (lennardJonesFromLammps(style, twoCoefficients).has_value()) continue;
+      if (style != "zero")
+      {
+        result.warnings.push_back(std::format(
+            "[LAMMPS reader] pair style '{}' for types {} and {} is not converted (set to zero)", style, ij.first,
+            ij.second));
+      }
+      addBinaryInteraction(ij.first, ij.second, "none", std::nullopt);
+    }
+
+    // Under 'hybrid/overlay' with the Coulomb sub-style set for every pair ('pair_coeff * * coul/long', as RASPA
+    // writes it), LAMMPS mixes nothing: a pair of two types without a Van der Waals line of its own has none.
+    // That is also how RASPA exports a pair without interaction under this style, so these pairs were mixed too.
+    if (script.pair.name == "hybrid/overlay" && script.coulombSetForEveryPair)
+    {
+      std::set<std::size_t> types{};
+      for (const PseudoAtomDefinition &definition : pseudoAtoms) types.insert(definition.type);
+      for (const std::size_t typeI : types)
+      {
+        for (const std::size_t typeJ : types)
         {
-          if (b.type != ij.second) continue;
-          forceField["BinaryInteractions"].push_back({{"names", {a.name, b.name}},
-                                                      {"type", pairStyleOf(line) == "lj/smooth/linear" ? "lennard-jones-shifted-force" : "lennard-jones"},
-                                                      {"parameters", {(*lj)[0] * unitFactor, (*lj)[1]}}});
+          if (typeI >= typeJ) continue;
+          const auto explicitPair = data.pairIJCoefficients.find({typeI, typeJ});
+          if (explicitPair != data.pairIJCoefficients.end() && !pairStyleOf(explicitPair->second).starts_with("coul"))
+          {
+            continue;
+          }
+          addBinaryInteraction(typeI, typeJ, "none", std::nullopt);
         }
       }
+    }
+
+    if (!data.pairIJCoefficients.empty() || !binaryInteractions.empty())
+    {
+      forceField["BinaryInteractions"] = binaryInteractions;
     }
   }
   result.forceField = forceField;
@@ -1549,7 +1687,21 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
 
     // 'fix shake' constrains a bond by its type, or by the type or the mass of either of its atoms (LAMMPS matches
     // a mass to within 0.1), and an angle by its type when its two bonds are constrained. The constrained length
-    // and angle are the equilibrium values of the harmonic term, as in LAMMPS, or else those of the geometry.
+    // and angle are the equilibrium values of the term, as in LAMMPS, or else those of the geometry.
+    // The equilibrium value was taken from a harmonic or fixed term only, so a constrained Morse or class2 bond, or
+    // a cosine/squared or quartic angle, was held at whatever the configuration of the data file happened to have
+    // and not at the r0 or theta0 of its coefficients, which is what LAMMPS constrains it to.
+    const auto equilibriumValue = [](const RaspaTerm &term) -> std::optional<double>
+    {
+      if (term.type == "FIXED" && !term.parameters.empty()) return term.parameters[0];
+      if ((term.type == "HARMONIC" || term.type == "HARMONIC_COSINE" || term.type == "CFF_QUARTIC") &&
+          term.parameters.size() > 1)
+      {
+        return term.parameters[1];
+      }
+      if (term.type == "MORSE" && term.parameters.size() > 2) return term.parameters[2];
+      return std::nullopt;
+    };
     std::set<std::pair<std::size_t, std::size_t>> shakenBonds;
     const auto shakenAtom = [&](std::size_t local)
     {
@@ -1571,10 +1723,9 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
         if (script.shake &&
             (script.shake->bondTypes.contains(bond[2]) || shakenAtom(bond[0]) || shakenAtom(bond[1])))
         {
-          const bool harmonic = it != bondTerms.end() && it->second.type == "HARMONIC" && it->second.parameters.size() > 1;
-          const bool fixed = it != bondTerms.end() && it->second.type == "FIXED" && !it->second.parameters.empty();
-          const double length =
-              harmonic ? it->second.parameters[1] : fixed ? it->second.parameters[0] : std::sqrt(dot(r, r));
+          const std::optional<double> minimum =
+              it != bondTerms.end() ? equilibriumValue(it->second) : std::optional<double>{};
+          const double length = minimum.value_or(std::sqrt(dot(r, r)));
           definition["Bonds"].push_back({{bond[0], bond[1]}, "FIXED", {length}});
           shakenBonds.insert(std::minmax(bond[0], bond[1]));
           continue;
@@ -1598,7 +1749,28 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
           definition["UreyBradleys"].push_back({{angle[0], angle[2]}, it->second.type, it->second.parameters});
         }
         auto it = bendTerms.find(angle[3]);
-        if (it == bendTerms.end()) continue;
+        if (it == bendTerms.end())
+        {
+          // A charmm angle with K = 0 has no bend (only its Urey-Bradley term is kept, above), but 'fix shake'
+          // still holds an angle of that type at the theta0 of its coefficients: the constraint went with the
+          // bend. (A theta0 of zero, as in a pure Urey-Bradley angle, is no angle to hold: the geometry is taken.)
+          const auto coefficients = data.angleCoefficients.find(angle[3]);
+          if (script.shake && script.shake->angleTypes.contains(angle[3]) &&
+              coefficients != data.angleCoefficients.end() &&
+              styleFor(script.angle, coefficients->second) == "charmm" && coefficients->second.values.size() >= 2 &&
+              shakenBonds.contains(std::minmax(angle[0], angle[1])) &&
+              shakenBonds.contains(std::minmax(angle[1], angle[2])) &&
+              bentTriples.insert({angle[0], angle[1], angle[2]}).second)
+          {
+            const std::array<double, 3> p = separation(angle[1], angle[0]), q = separation(angle[1], angle[2]);
+            const double theta0 = coefficients->second.values[1];
+            const double theta =
+                theta0 > 0.0 ? theta0
+                             : degrees * std::acos(std::clamp(dot(p, q) / std::sqrt(dot(p, p) * dot(q, q)), -1.0, 1.0));
+            definition["Bends"].push_back({{angle[0], angle[1], angle[2]}, "FIXED", {theta}});
+          }
+          continue;
+        }
         if (!bentTriples.insert({angle[0], angle[1], angle[2]}).second)
         {
           result.warnings.push_back(std::format("[LAMMPS reader] angle {}-{}-{}: more than one bend; the first is kept",
@@ -1611,12 +1783,8 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
           if (shakenBonds.contains(std::minmax(angle[0], angle[1])) &&
               shakenBonds.contains(std::minmax(angle[1], angle[2])))
           {
-            const bool harmonic = it->second.type == "HARMONIC" && it->second.parameters.size() > 1;
-            const bool fixed = it->second.type == "FIXED" && !it->second.parameters.empty();
-            const double theta =
-                harmonic ? it->second.parameters[1]
-                         : fixed ? it->second.parameters[0]
-                                 : degrees * std::acos(std::clamp(dot(u, v) / std::sqrt(dot(u, u) * dot(v, v)), -1.0, 1.0));
+            const double theta = equilibriumValue(it->second).value_or(
+                degrees * std::acos(std::clamp(dot(u, v) / std::sqrt(dot(u, u) * dot(v, v)), -1.0, 1.0)));
             definition["Bends"].push_back({{angle[0], angle[1], angle[2]}, "FIXED", {theta}});
             continue;
           }
@@ -1903,6 +2071,13 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
   {
     // the damping parameter of Wolf and DSF is the Ewald alpha of the force field
     result.forceField["EwaldParameters"] = nlohmann::json::array({*dampingAlpha, 1, 1, 1});
+    // The method is also named in the force field, which reads the damping before a system names its method: an
+    // alpha of zero ('coul/wolf 0.0', 'coul/dsf 0.0': the shifted and the shifted-force Coulomb interaction without
+    // damping) is a value of these two methods and not of the Ewald summation, for which it is refused.
+    if (wolf || dampedShiftedForce)
+    {
+      result.forceField["ChargeMethod"] = wolf ? "Wolf" : "DampedShiftedForce";
+    }
   }
   if (script.kspaceAccuracy && coulomb && anyCharge && !wolf && !dampedShiftedForce &&
       (longRangeCoulomb || kspaceSolver))

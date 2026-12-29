@@ -1622,7 +1622,13 @@ void configureComponentMacrostates(System& system, const SimulationInput& input,
     }
     if (!allAdsorbates && !hasLimits(item)) continue;
     const auto lo = unsignedSetting(item, "MinMacrostate", defaultMin);
-    const auto hi = unsignedSetting(item, "MaxMacrostate", defaultMax);
+    // With an automatic maximum the key of the component may hold "auto", as that of the system may: the range
+    // is placed afterwards. The key of the system was skipped for it, the one of the component was still read as
+    // a number, so that '"MaxMacrostate": "auto"' on the adsorbate was refused although it is what asks for the
+    // automatic maximum.
+    const bool automaticForComponent =
+        automaticMaximum && item.contains("MaxMacrostate") && jsonIsAuto(item.at("MaxMacrostate"));
+    const auto hi = automaticForComponent ? defaultMax : unsignedSetting(item, "MaxMacrostate", defaultMax);
     const auto n = system.numberOfIntegerMoleculesPerComponent[id];
     const bool emptyRange = lo > hi || hi - lo == std::numeric_limits<std::size_t>::max();
     const bool outsideRange = !restartFromBinary && ((!fillFromBelow && n < lo) || (!automaticMaximum && n > hi));
@@ -2429,6 +2435,11 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       throw std::runtime_error("[Input reader]: PhononDOSBroadening must be a number");
     }
     minimizationOptions.phononDOSBroadening = parsed_data["PhononDOSBroadening"].get<double>();
+    // (zero or below stands for one bin width; a value that is not finite is none)
+    if (!isFiniteValue(minimizationOptions.phononDOSBroadening))
+    {
+      throw std::runtime_error("[Input reader]: PhononDOSBroadening must be finite");
+    }
   }
 
   if (parsed_data.contains("PhononDispersionPath"))
@@ -3635,6 +3646,15 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       {
         // 0 asks for the Peng-Robinson fugacity coefficient, as an omitted value does
         double fugacity_coefficient = item["FugacityCoefficient"].get<double>();
+        // A negative coefficient, or one that is not finite, used to go into the fugacity of the reservoir as it
+        // was: a negative fugacity makes every insertion probability negative and the run goes on without one.
+        if (!isFiniteValue(fugacity_coefficient) || !(fugacity_coefficient >= 0.0))
+        {
+          throw std::runtime_error(std::format(
+              "[Input reader]: component '{}': 'FugacityCoefficient' must be positive and finite (0 or left out "
+              "for the equation of state), got {}\n",
+              jsonComponentName, fugacity_coefficient));
+        }
         for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
         {
           if (fugacity_coefficient == 0.0) continue;
@@ -3646,6 +3666,15 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       if (item.contains("IdealGasRosenbluthWeight") && item["IdealGasRosenbluthWeight"].is_number())
       {
         double ideal_gas_rosenbluth_weight = item["IdealGasRosenbluthWeight"].get<double>();
+        // The weight divides the Rosenbluth weight of every insertion and deletion: zero, a negative value or
+        // one that is not finite gave acceptance rules that divide by zero or have the wrong sign, and was taken
+        // as it came.
+        if (!isFiniteValue(ideal_gas_rosenbluth_weight) || !(ideal_gas_rosenbluth_weight > 0.0))
+        {
+          throw std::runtime_error(std::format(
+              "[Input reader]: component '{}': 'IdealGasRosenbluthWeight' must be positive and finite, got {}\n",
+              jsonComponentName, ideal_gas_rosenbluth_weight));
+        }
         for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
         {
           jsonComponents[i][componentId].idealGasRosenbluthWeight = ideal_gas_rosenbluth_weight;
@@ -4213,6 +4242,17 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       {
         std::vector<double> fugacity_coefficients =
             parseList<double>(jsonNumberOfSystems, "FugacityCoefficient", item["FugacityCoefficient"]);
+        // (checked as the single value is: not negative and finite, 0 for the equation of state)
+        for (const double coefficient : fugacity_coefficients)
+        {
+          if (!isFiniteValue(coefficient) || !(coefficient >= 0.0))
+          {
+            throw std::runtime_error(std::format(
+                "[Input reader]: component '{}': the values of 'FugacityCoefficient' must be positive and finite "
+                "(0 for the equation of state), got {}\n",
+                jsonComponentName, coefficient));
+          }
+        }
         for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
         {
           if (fugacity_coefficients[i] == 0.0) continue;
@@ -4232,11 +4272,26 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                                            simulationType == SimulationType::HyperParallelTempering ||
                                            simulationType == SimulationType::ReweightedHistogram ||
                                            simulationType == SimulationType::ParallelTMMC;
+        // (checked as the single value is: positive and finite)
+        const auto requirePositiveWeights = [&jsonComponentName](const std::vector<double>& weights)
+        {
+          for (const double weight : weights)
+          {
+            if (!isFiniteValue(weight) || !(weight > 0.0))
+            {
+              throw std::runtime_error(std::format(
+                  "[Input reader]: component '{}': the values of 'IdealGasRosenbluthWeight' must be positive and "
+                  "finite, got {}\n",
+                  jsonComponentName, weight));
+            }
+          }
+        };
         if (replicatedOverALadder)
         {
           const std::vector<double> ladder =
               parseList<double>(item["IdealGasRosenbluthWeight"].size(), "IdealGasRosenbluthWeight",
                                 item["IdealGasRosenbluthWeight"]);
+          requirePositiveWeights(ladder);
           for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
           {
             jsonComponents[i][componentId].idealGasRosenbluthWeightLadder = ladder;
@@ -4246,6 +4301,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         {
           std::vector<double> ideal_gas_rosenbluth_weight =
               parseList<double>(jsonNumberOfSystems, "IdealGasRosenbluthWeight", item["IdealGasRosenbluthWeight"]);
+          requirePositiveWeights(ideal_gas_rosenbluth_weight);
           for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
           {
             jsonComponents[i][componentId].idealGasRosenbluthWeight = ideal_gas_rosenbluth_weight[i];
@@ -6668,9 +6724,12 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           {
             throw std::runtime_error("[Input reader]: 'dcTST' 'BarrierFitRange' must be positive [Angstrom]\n");
           }
-          if (s.reinsertionTaggedProbability < 0.0 || s.reinsertionTaggedProbability > 1.0)
+          // (below one: the reinsertion places the tagged molecule within the support of its window only, and
+          // it is the translation that brings a molecule that starts outside the support into it)
+          if (s.reinsertionTaggedProbability < 0.0 || !(s.reinsertionTaggedProbability < 1.0))
           {
-            throw std::runtime_error("[Input reader]: 'dcTST' 'ReinsertionTaggedProbability' must be in [0, 1]\n");
+            throw std::runtime_error(
+                "[Input reader]: 'dcTST' 'ReinsertionTaggedProbability' must be at least 0 and below 1\n");
           }
           if (s.mirrorSymmetry && s.cageOccupancies.has_value())
           {
@@ -7317,7 +7376,9 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   }
 
   // The Gibbs volume move of a system scales its own box and that of the neighbour it is paired with (see
-  // randomPairAdjacentIntegers): a box is scaled by it when either of the two enables it.
+  // randomPairAdjacentIntegers): a box is scaled by it when either of the two enables it. The boxes are told, for
+  // 'System::volumeFluctuates' of whatever reads it before a driver brings the rest of the Gibbs state up to date.
+  System::shareGibbsVolumeExchange(systems);
   const auto scaledByGibbsVolume = [&](std::size_t i)
   {
     for (std::size_t j : {i - 1uz, i, i + 1uz})
@@ -7578,34 +7639,22 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     }
   }
 
+  // Of the components only the histograms that drive a fractional molecule take a dU/dlambda group, the ones the
+  // system gave a group to when it was made ('System::assignDUdlambdaGroups'). Every histogram that asks for
+  // dU/dlambda used to be counted here: a component with 'ThermodynamicIntegration' but without a
+  // fractional-molecule move took a group in this count that the system never hands out, and a set of reactions
+  // that fits was refused.
   for (std::size_t i = 0uz; i < systems.size(); ++i)
   {
     std::size_t numberOfDUDlambda{0uz};
     for (std::size_t j = 0uz; j < systems[i].components.size(); ++j)
     {
-      if (systems[i].components[j].lambdaGC.computeDUdlambda)
+      const Component& component = systems[i].components[j];
+      for (const PropertyLambdaProbabilityHistogram* histogram :
+           {&component.lambdaGC, &component.lambdaGibbs, &component.lambdaPairSwap, &component.lambdaPairSwapCB,
+            &component.lambdaGroupSwap, &component.lambdaGroupSwapCB})
       {
-        ++numberOfDUDlambda;
-      }
-      if (systems[i].components[j].lambdaGibbs.computeDUdlambda)
-      {
-        ++numberOfDUDlambda;
-      }
-      if (systems[i].components[j].lambdaPairSwap.computeDUdlambda)
-      {
-        ++numberOfDUDlambda;
-      }
-      if (systems[i].components[j].lambdaPairSwapCB.computeDUdlambda)
-      {
-        ++numberOfDUDlambda;
-      }
-      if (systems[i].components[j].lambdaGroupSwap.computeDUdlambda)
-      {
-        ++numberOfDUDlambda;
-      }
-      if (systems[i].components[j].lambdaGroupSwapCB.computeDUdlambda)
-      {
-        ++numberOfDUDlambda;
+        if (histogram->computeDUdlambda && histogram->dUdlambdaGroupId != 0) ++numberOfDUDlambda;
       }
     }
     // serial Rx/CFC reactions consume one dU/dlambda group; parallel Rx/CFC reactions consume two

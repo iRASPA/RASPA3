@@ -23,6 +23,7 @@ import double3x3;
 import atom;
 import framework;
 import forcefield;
+import vdwparameters;
 
 BanVlugtPoreSizeDistribution::BanVlugtPoreSizeDistribution(uint3 grid_size):
   grid_size(grid_size)
@@ -82,23 +83,64 @@ void BanVlugtPoreSizeDistribution::run(const ForceField &forceField, const Frame
   const std::size_t nGrid = static_cast<std::size_t>(grid_size.x) * grid_size.y * grid_size.z;
   poreSizes.assign(nGrid, 0.0f);
 
+  // A site without a van der Waals interaction (a dummy site that carries a charge only) has no size. It was kept
+  // as a sphere of radius zero, a point that no pore sphere may hold: every sphere was cut off at it, and the grid
+  // point on it counted as inside an atom. Such sites are left out. They are told by the parameters of the pair as
+  // they were given, the type 'None', a Lennard-Jones pair of a sigma of nought (zero at every distance, whatever
+  // its epsilon) and A / r^12 - B / r^6 with neither term, and not by the strength and the size derived from them:
+  // those are both nought as well for a pair with one of the two terms only (the purely repulsive A / r^12), which
+  // does interact and was dropped as if it were a dummy.
+  // Every other atom has to have a size. One without (a Buckingham or Morse pair, which has no length to take for
+  // one, see 'Framework::atomUnitCellLennardJonesPotentialParameters', or the one-term pair above) was refused only
+  // when no atom of the framework had a size; next to a single atom that had one it was the point of radius zero
+  // again. The pore sizes around an atom of unknown size are not known, so that is refused for any such atom.
+  std::vector<std::size_t> sizedAtoms;
+  sizedAtoms.reserve(positions.size());
+  for (std::size_t i = 0; i < positions.size(); ++i)
+  {
+    const std::size_t type = static_cast<std::size_t>(framework.unitCellAtoms[i].type);
+    const VDWParameters &self = forceField[type];
+    const bool noInteraction =
+        self.type == VDWParameters::Type::None ||
+        (VDWParameters::isLennardJonesForm(self.type) && self.parameters.y == 0.0) ||
+        (self.type == VDWParameters::Type::Potential12_6 && self.parameters.x == 0.0 && self.parameters.y == 0.0);
+    if (noInteraction) continue;
+    if (!(potentialParameters[i].y > 0.0))
+    {
+      throw std::runtime_error(std::format(
+          "[Ban-Vlugt pore-size distribution]: atom {} of framework '{}' (pseudo-atom '{}') has a van der Waals "
+          "interaction without a size: its form has no distance at which it crosses zero, or its size parameter is "
+          "not positive. The pore sizes are those of spheres between hard atoms of half their Lennard-Jones size\n",
+          i, framework.name, type < forceField.pseudoAtoms.size() ? forceField.pseudoAtoms[type].name : "?"));
+    }
+    sizedAtoms.push_back(i);
+  }
+  if (!positions.empty() && sizedAtoms.empty())
+  {
+    throw std::runtime_error(std::format(
+        "[Ban-Vlugt pore-size distribution]: no atom of framework '{}' has a van der Waals size; the pore sizes are "
+        "those of spheres between hard atoms of half their Lennard-Jones size\n",
+        framework.name));
+  }
+
   if(!OpenCL::clContext.has_value()) return;
 
   time_begin = std::chrono::steady_clock::now();
 
-  if (positions.size() > 0 && nGrid > 0)
+  if (sizedAtoms.size() > 0 && nGrid > 0)
   {
-    std::vector<cl_float4> pos(positions.size());
-    std::vector<cl_float> radius(positions.size());
-    for(size_t i = 0 ; i < positions.size(); ++i)
+    std::vector<cl_float4> pos(sizedAtoms.size());
+    std::vector<cl_float> radius(sizedAtoms.size());
+    for(size_t i = 0 ; i < sizedAtoms.size(); ++i)
     {
-      pos[i] = {{cl_float(positions[i].x), cl_float(positions[i].y), cl_float(positions[i].z), 0.0f}};
+      const double3 &position = positions[sizedAtoms[i]];
+      pos[i] = {{cl_float(position.x), cl_float(position.y), cl_float(position.z), 0.0f}};
 
       // An atom is a hard sphere of its Lennard-Jones size across, so what is taken off a distance to its centre
       // is half of that. Taking the whole of it off left every pore the size of an atom too narrow.
       // (the size of the pair, 'VDWParameters::sizeParameter', which the accessor gives for every form: read as the
       // second parameter of the potential, a framework of A / r^12 - B / r^6 pairs had atoms of a radius B / 2)
-      radius[i] = cl_float(0.5 * potentialParameters[i].y);
+      radius[i] = cl_float(0.5 * potentialParameters[sizedAtoms[i]].y);
     }
 
     // The sizes are floats kept as their bits, which is what lets the device swap a wider one in atomically.
@@ -136,7 +178,7 @@ void BanVlugtPoreSizeDistribution::run(const ForceField &forceField, const Frame
                            cl_float(0.5 * std::min({widths.x, widths.y, widths.z}))}};
     cl_int4 clGridSize = {{cl_int(grid_size.x), cl_int(grid_size.y), cl_int(grid_size.z), 0}};
 
-    cl_int numberOfAtoms = static_cast<cl_int>(positions.size());
+    cl_int numberOfAtoms = static_cast<cl_int>(sizedAtoms.size());
     err  = clSetKernelArg(PSDKernel, 0, sizeof(cl_mem), &inputPos);
     err |= clSetKernelArg(PSDKernel, 1, sizeof(cl_mem), &inputRadius);
     err |= clSetKernelArg(PSDKernel, 2, sizeof(cl_mem), &pore_sizes);

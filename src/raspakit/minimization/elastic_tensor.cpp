@@ -30,16 +30,25 @@ void symmetrizeElasticTensor(std::span<double> matrix, std::size_t size)
   }
 }
 
-ElasticDerivedProperties deriveElasticProperties(const std::array<double, 36>& stiffness, double relativeTolerance)
+ElasticDerivedProperties deriveElasticProperties(const std::array<double, 36>& stiffness, double relativeTolerance,
+                                                 double referenceScale)
 {
   if (!(relativeTolerance > 0.0) || !isFiniteValue(relativeTolerance))
     throw std::invalid_argument("Elastic eigenvalue tolerance must be finite and positive");
+  if (!(referenceScale >= 0.0) || !isFiniteValue(referenceScale))
+    throw std::invalid_argument("Elastic reference scale must be finite and not negative");
 
   ElasticDerivedProperties result{};
   SymmetricEigenSystem eigensystem = diagonalizeSymmetric(stiffness, elasticVoigtSize);
   std::ranges::copy(eigensystem.eigenvalues, result.stabilityEigenvalues.begin());
-  const double spectralScale = std::ranges::fold_left(eigensystem.eigenvalues, 0.0, [](double value, double eigenvalue)
-                                                      { return std::max(value, std::abs(eigenvalue)); });
+  // The eigenvalues were judged against the largest of them alone. A stiffness that is zero but for rounding (the
+  // relaxed tensor of molecules that do not interact, a difference of two equal terms) has a largest eigenvalue of
+  // 1e-15 as well, so that it passed as invertible and gave a compliance of 1e15 and moduli made of noise. The
+  // caller that knows the size of the terms the stiffness is a difference of passes it as 'referenceScale', and the
+  // eigenvalues are judged against the larger of the two.
+  const double spectralScale =
+      std::max(referenceScale, std::ranges::fold_left(eigensystem.eigenvalues, 0.0, [](double value, double eigenvalue)
+                                                      { return std::max(value, std::abs(eigenvalue)); }));
   const double threshold = relativeTolerance * spectralScale;
   result.complianceAvailable = std::ranges::none_of(
       eigensystem.eigenvalues, [threshold](double eigenvalue) { return std::abs(eigenvalue) <= threshold; });

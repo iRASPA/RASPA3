@@ -371,6 +371,11 @@ void MonteCarloTransitionMatrix::setup()
     ++system_id;
   }
 
+  // What the boxes of a Gibbs ensemble know of each other, before anything reads a weight of them and after the
+  // loop above has said which box holds the fractional molecule of the serial swaps: taken before it, every box
+  // still held one, and each had the factor 1 / V of the other on top of its own.
+  System::shareGibbsState(systems);
+
   // what the moves need worked out before the first cycle: the ideal-gas Rosenbluth weight of the flexible molecules
   // that are inserted, deleted or probed with configurational bias and were given none
   Preparation::prepareSystems(systems);
@@ -601,9 +606,9 @@ void MonteCarloTransitionMatrix::performCycle()
     System& selectedSecondSystem = systems[selectedSystemPair.second];
     // with a single system both references alias the same system: sample it once, not twice
     const bool hasSecondSystem = &selectedSecondSystem != &selectedSystem;
-    // (the weight of a box of the conventional Gibbs CFCMC moves depends on the other box, and a Widom move
-    // samples with it)
-    System::shareGibbsConventionalState(selectedSystem, selectedSecondSystem);
+    // (the weight of a box of the Gibbs CFCMC moves depends on the other box, and a Widom move samples with it)
+    // (of all the boxes: among three the fractional molecule of the swaps may be in the one that was not drawn)
+    System::shareGibbsState(systems);
 
     std::size_t selectedComponent = selectedSystem.randomComponent(random);
     Move::Types performedMove = Move::Types::Count;
@@ -1082,8 +1087,9 @@ void MonteCarloTransitionMatrix::production()
 
     performCycle();
 
-    // the weight of a box of the conventional Gibbs CFCMC moves depends on the molecules of the other box
-    if (systems.size() == 2uz) System::shareGibbsConventionalState(systems[0], systems[1]);
+    // the weight of a box of the Gibbs CFCMC moves depends on the other box: on its molecules for the
+    // conventional moves, and on the fractional molecule it holds for the serial swaps
+    System::shareGibbsState(systems);
     for (std::size_t system_id{0}; System& system : systems)
     {
       // the virial of this configuration before it is sampled: sampleProperties adds the current excess pressure to
@@ -1181,7 +1187,7 @@ void MonteCarloTransitionMatrix::output()
 {
   // (What a box of the conventional Gibbs CFCMC moves knows of the other one is no part of a restart file: a run
   // that is read back with no cycles left wrote its lambda statistics without the bias of the other box.)
-  if (systems.size() == 2uz) System::shareGibbsConventionalState(systems[0], systems[1]);
+  System::shareGibbsState(systems);
   MCMoveCpuTime total;
   MCMoveStatistics countTotal;
   for (const System& system : systems)

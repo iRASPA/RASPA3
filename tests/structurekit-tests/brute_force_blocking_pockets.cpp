@@ -46,11 +46,14 @@ TEST(brute_force_blocking_pockets, the_radii_are_measured_to_the_corners_of_slan
   const double spacing = 0.5;
   UnitCell box(16.0, 16.0, 16.0, right, right, 2.0 * std::numbers::pi / 3.0);
 
-  // The grid the voxels will be built on, so that the cage can be centred on one of its voxels.
-  double3 widths = box.perpendicularWidths();
-  int3 counts(static_cast<std::int32_t>(std::round(widths.x / spacing)),
-              static_cast<std::int32_t>(std::round(widths.y / spacing)),
-              static_cast<std::int32_t>(std::round(widths.z / spacing)));
+  // The grid the voxels will be built on, so that the cage can be centred on one of its voxels: the length of
+  // each cell vector over the spacing (and not the width between the faces, which along the two axes that lean
+  // is shorter by the sine of the angle, and gave steps of 0.57 Å for the 0.5 Å asked for).
+  double3 lengths((box.cell * double3(1.0, 0.0, 0.0)).length(), (box.cell * double3(0.0, 1.0, 0.0)).length(),
+                  (box.cell * double3(0.0, 0.0, 1.0)).length());
+  int3 counts(static_cast<std::int32_t>(std::round(lengths.x / spacing)),
+              static_cast<std::int32_t>(std::round(lengths.y / spacing)),
+              static_cast<std::int32_t>(std::round(lengths.z / spacing)));
   double3 middleVoxel = box.cell * double3((0.5 * counts.x + 0.5) / counts.x, (0.5 * counts.y + 0.5) / counts.y,
                                            (0.5 * counts.z + 0.5) / counts.z);
 

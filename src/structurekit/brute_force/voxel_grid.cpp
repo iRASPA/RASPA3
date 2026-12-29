@@ -184,17 +184,29 @@ BruteForceVoxels BruteForceVoxels::build(const BruteForceStructure &structure, d
   BruteForceVoxels self;
 
   const UnitCell &box = structure.unitCell;
-  double3 widths = box.perpendicularWidths();
 
-  auto along = [&](double width)
+  // The number of voxels along an axis is the length of the cell vector over the spacing asked for, and the spacing
+  // kept is the step between neighbouring centres along that axis. Both were taken from the perpendicular widths
+  // of the cell, the distances between its faces: along an axis that leans, the width is shorter than the vector by
+  // the sine of the lean, so a cell with an angle of thirty degrees had half the voxels asked for along two of its
+  // axes, steps of twice the spacing, and a spacing on record of half the step. What is compared with the grid in
+  // mind (the validation's two grid steps, the first step of a walk uphill) was held to the smaller number.
+  const double3 lengths((box.cell * double3(1.0, 0.0, 0.0)).length(), (box.cell * double3(0.0, 1.0, 0.0)).length(),
+                        (box.cell * double3(0.0, 0.0, 1.0)).length());
+  // (the distance between neighbouring planes of voxels, which is what a reach in Å is counted in below)
+  const double3 widths = box.perpendicularWidths();
+
+  auto along = [&](double length)
   {
     return static_cast<std::int32_t>(
-        std::clamp(std::round(width / std::max(targetSpacing, 1.0e-6)), 4.0, 1024.0));
+        std::clamp(std::round(length / std::max(targetSpacing, 1.0e-6)), 4.0, 1024.0));
   };
-  self.counts = int3(along(widths.x), along(widths.y), along(widths.z));
+  self.counts = int3(along(lengths.x), along(lengths.y), along(lengths.z));
 
-  self.spacing = double3(widths.x / static_cast<double>(self.counts.x), widths.y / static_cast<double>(self.counts.y),
-                         widths.z / static_cast<double>(self.counts.z));
+  self.spacing = double3(lengths.x / static_cast<double>(self.counts.x), lengths.y / static_cast<double>(self.counts.y),
+                         lengths.z / static_cast<double>(self.counts.z));
+  const double3 planeSpacing(widths.x / static_cast<double>(self.counts.x), widths.y / static_cast<double>(self.counts.y),
+                             widths.z / static_cast<double>(self.counts.z));
 
   std::size_t numberOfVoxels = static_cast<std::size_t>(self.counts.x) * static_cast<std::size_t>(self.counts.y) *
                                static_cast<std::size_t>(self.counts.z);
@@ -232,6 +244,49 @@ BruteForceVoxels BruteForceVoxels::build(const BruteForceStructure &structure, d
 
   const std::array<int3, 3> steps{int3(1, 0, 0), int3(0, 1, 0), int3(0, 0, 1)};
 
+  // Which of the three steps ahead of a voxel a sphere of the threshold's size is shown to manage. Two neighbouring
+  // voxels with room at their centres were joined with nothing asked about the line between them, and a wall
+  // thinner than the step stands between two such centres: a cage shut by it was flooded into its neighbour, or
+  // into its own image and so made a channel, which is the one mistake the pieces are said not to make (they may
+  // be finer than the truth and never coarser). The room changes by no more than the distance moved, so along a
+  // step of length L it is nowhere less than half of (the room at one end + the room at the other - L); where
+  // that is not enough the room along the step is worked out as it is for a neck.
+  const std::array<double3, 3> stepVectors{box.cell * double3(1.0 / static_cast<double>(self.counts.x), 0.0, 0.0),
+                                           box.cell * double3(0.0, 1.0 / static_cast<double>(self.counts.y), 0.0),
+                                           box.cell * double3(0.0, 0.0, 1.0 / static_cast<double>(self.counts.z))};
+  std::vector<std::uint8_t> stepIsFree(numberOfVoxels, 0);
+  forEachBlock(numberOfVoxels, workersAvailable(),
+               [&](std::size_t, std::size_t firstVoxel, std::size_t lastVoxel)
+               {
+                 for (std::size_t voxel = firstVoxel; voxel < lastVoxel; ++voxel)
+                 {
+                   if (self.clearance[voxel] < static_cast<float>(threshold)) continue;
+
+                   const std::array<std::int32_t, 3> at{
+                       static_cast<std::int32_t>(voxel % static_cast<std::size_t>(self.counts.x)),
+                       static_cast<std::int32_t>((voxel / static_cast<std::size_t>(self.counts.x)) %
+                                                 static_cast<std::size_t>(self.counts.y)),
+                       static_cast<std::int32_t>(voxel / (static_cast<std::size_t>(self.counts.x) *
+                                                          static_cast<std::size_t>(self.counts.y)))};
+                   for (std::size_t s = 0; s < steps.size(); ++s)
+                   {
+                     const std::size_t there = self.indexOf((at[0] + steps[s].x) % self.counts.x,
+                                                            (at[1] + steps[s].y) % self.counts.y,
+                                                            (at[2] + steps[s].z) % self.counts.z);
+                     if (self.clearance[there] < static_cast<float>(threshold)) continue;
+
+                     // (the rooms are kept as floats: a hair is allowed for what that rounds away)
+                     const double atLeast = 0.5 * (static_cast<double>(self.clearance[voxel]) +
+                                                   static_cast<double>(self.clearance[there]) - stepVectors[s].length());
+                     if (atLeast - 1.0e-5 >= threshold ||
+                         structure.segmentClearance(self.centre(structure, voxel), stepVectors[s]) >= threshold)
+                     {
+                       stepIsFree[voxel] |= static_cast<std::uint8_t>(1u << s);
+                     }
+                   }
+                 }
+               });
+
   for (std::int32_t k = 0; k < self.counts.z; ++k)
   {
     for (std::int32_t j = 0; j < self.counts.y; ++j)
@@ -241,8 +296,11 @@ BruteForceVoxels BruteForceVoxels::build(const BruteForceStructure &structure, d
         std::size_t here = self.indexOf(i, j, k);
         if (self.clearance[here] < static_cast<float>(threshold)) continue;
 
-        for (const int3 &step : steps)
+        for (std::size_t s = 0; s < steps.size(); ++s)
         {
+          if ((stepIsFree[here] & static_cast<std::uint8_t>(1u << s)) == 0) continue;
+
+          const int3 &step = steps[s];
           std::int32_t ni = i + step.x;
           std::int32_t nj = j + step.y;
           std::int32_t nk = k + step.z;
@@ -282,20 +340,27 @@ BruteForceVoxels BruteForceVoxels::build(const BruteForceStructure &structure, d
   // refining anything: the room a sphere has along a straight segment is the distance from the nearest atom
   // to that segment less its radius, so one call says whether the whole line is passable.
   //
-  // Only voxels against a wall start a search, since a voxel with void on all six sides is not next to
-  // anything the flood failed to cross. Candidates are tried nearest first, because the nearest is the most
+  // Only voxels against a wall start a search, since a voxel the flood stepped out of on all six sides is not
+  // next to anything it failed to cross. Candidates are tried nearest first, because the nearest is the most
   // likely to be a passage and one success spares the rest.
   {
     double coarsest = std::max({self.spacing.x, self.spacing.y, self.spacing.z});
     double reach = std::max(1.0, 6.0 * coarsest);
 
-    auto ringsAlong = [&](double step, std::int32_t count)
+    // The rings of voxels round one that hold everything within the reach: the reach over the distance between
+    // neighbouring planes of voxels, which along an axis that leans is less than the step along it. They were held
+    // to half the cell, on the thought that the rest is the same voxels again; but those are other images of
+    // them, at other distances and with other translations to carry. In a cell that leans the image nearest in
+    // space is often not the one fewest voxels away, and in a cell a few voxels across a line to the next image of
+    // a voxel is the shortest proof there is that its piece runs away: both were never offered. The box of
+    // voxels this makes leans with the cell and reaches far along its long diagonal, so what is offered is
+    // held to the distance the corner of the box is at in a cell that does not lean.
+    auto ringsAlong = [&](double step)
     {
-      std::int32_t rings = static_cast<std::int32_t>(std::ceil(reach / std::max(step, 1.0e-9)));
-      return std::max(1, std::min(rings, count / 2));
+      return std::max(1, static_cast<std::int32_t>(std::min(std::ceil(reach / std::max(step, 1.0e-9)), 4096.0)));
     };
-    int3 rings(ringsAlong(self.spacing.x, self.counts.x), ringsAlong(self.spacing.y, self.counts.y),
-               ringsAlong(self.spacing.z, self.counts.z));
+    int3 rings(ringsAlong(planeSpacing.x), ringsAlong(planeSpacing.y), ringsAlong(planeSpacing.z));
+    const double furthestSquared = 3.0 * reach * reach;
 
     // How many lines one pair of pieces is worth trying. Two pieces separated by a wall thinner than the
     // reach offer a great many pairs and none of them will do, so the search is not allowed to spend the
@@ -374,11 +439,19 @@ BruteForceVoxels BruteForceVoxels::build(const BruteForceStructure &structure, d
                             (k % self.counts.z + self.counts.z) % self.counts.z);
       };
 
+      // Against a wall is where the flood did not take one of the six steps: to a neighbour without room, or to
+      // one with room across something the step does not clear ('stepIsFree', which has no bit for either). It
+      // was asked of the room of the neighbours alone. A wall thinner than a voxel that stands between two planes
+      // of voxel centres leaves every voxel with room on all six sides, so that no voxel was against it and no
+      // line was tried: a hole in such a wall that no step between face neighbours goes through, but a line
+      // between two other voxels does, was never found, and the two sides stayed apart.
       bool againstAWall = false;
-      for (const int3 &step : steps)
+      for (std::size_t s = 0; s < steps.size(); ++s)
       {
-        if (self.clearance[wrapped(i0 + step.x, j0 + step.y, k0 + step.z)] < static_cast<float>(threshold) ||
-            self.clearance[wrapped(i0 - step.x, j0 - step.y, k0 - step.z)] < static_cast<float>(threshold))
+        const int3 &step = steps[s];
+        const std::uint8_t bit = static_cast<std::uint8_t>(1u << s);
+        if ((stepIsFree[here] & bit) == 0 ||
+            (stepIsFree[wrapped(i0 - step.x, j0 - step.y, k0 - step.z)] & bit) == 0)
         {
           againstAWall = true;
           break;
@@ -399,6 +472,12 @@ BruteForceVoxels BruteForceVoxels::build(const BruteForceStructure &structure, d
           {
             if (di == 0 && dj == 0 && dk == 0) continue;
 
+            // (the line from here to there, which is the same for every voxel: the steps along the cell vectors)
+            const double3 gap = static_cast<double>(di) * stepVectors[0] + static_cast<double>(dj) * stepVectors[1] +
+                                static_cast<double>(dk) * stepVectors[2];
+            const double gapSquared = double3::dot(gap, gap);
+            if (gapSquared > furthestSquared) continue;
+
             std::size_t there = wrapped(i0 + di, j0 + dj, k0 + dk);
             if (self.clearance[there] < static_cast<float>(threshold)) continue;
 
@@ -415,13 +494,7 @@ BruteForceVoxels BruteForceVoxels::build(const BruteForceStructure &structure, d
             // is not yet known to: see 'closesNewCycle'.
             if (pieces.find(there).first == rootHere && !closesNewCycle(here, there, crossing).has_value()) continue;
 
-            double3 to = cell * (self.fractionalCentre(there) +
-                                 double3(static_cast<double>(crossing.x), static_cast<double>(crossing.y),
-                                         static_cast<double>(crossing.z)));
-
-            double3 gap = to - from;
-            candidates.push_back(
-                Candidate{.distanceSquared = double3::dot(gap, gap), .voxel = there, .crossing = crossing});
+            candidates.push_back(Candidate{.distanceSquared = gapSquared, .voxel = there, .crossing = crossing});
           }
         }
       }

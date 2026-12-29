@@ -218,8 +218,11 @@ void buildList(GLOBAL const float4* RESTRICT buildPosition,
   const uint I = GROUP_ID();
   const uint id = LOCAL_ID();
   const uint capacity = bp->blocksPerCluster;
-  GLOBAL uint* RESTRICT rowCluster = outerCluster + I * capacity;
-  GLOBAL uint* RESTRICT rowMask = outerMask + I * capacity;
+  // (the row offset in the width of a pointer, as the lane offset of compactList: the product of two 32-bit
+  // numbers wraps at 2^32 words, 16 GiB a list, which the host, counting in std::size_t, does allocate for a
+  // system that large; the rows past it were then written over the first ones)
+  GLOBAL uint* RESTRICT rowCluster = outerCluster + (size_t)I * capacity;
+  GLOBAL uint* RESTRICT rowMask = outerMask + (size_t)I * capacity;
 
   LOCAL_DECL(float4 pi[CLUSTER_I]);
   LOCAL_DECL(uint atomI[CLUSTER_I]);
@@ -380,8 +383,8 @@ void compactList(GLOBAL const float4* RESTRICT position,
   const uint b = id & 3u;
   const uint capacity = p->blocksPerCluster;
   const uint laneCapacity = p->pairsPerLane;
-  GLOBAL const uint* RESTRICT rowCluster = outerCluster + I * capacity;
-  GLOBAL const uint* RESTRICT rowMask = outerMask + I * capacity;
+  GLOBAL const uint* RESTRICT rowCluster = outerCluster + (size_t)I * capacity;  // (as in buildList)
+  GLOBAL const uint* RESTRICT rowMask = outerMask + (size_t)I * capacity;
   GLOBAL uint* RESTRICT lane = pairList + (size_t)I * laneCapacity * GROUP_SIZE + id;
   const float3 pi = position[I * CLUSTER_I + a].xyz;
   const uint laneBit = 1u << id;

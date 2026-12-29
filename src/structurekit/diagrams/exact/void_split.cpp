@@ -374,6 +374,7 @@ ExactVoidSplit exactVoidSplitByComponents(const PoreAccessibility& accessibility
   std::vector<std::int32_t> pocketPoreId;
 
   std::size_t openBoundaries = 0;
+  std::size_t undecidedVoids = 0;  // sealed voids that the network asked about them could not place
   double worstArea = 0.0;
   for (std::size_t component = 0; component < patches.components.size(); ++component)
   {
@@ -408,7 +409,20 @@ ExactVoidSplit exactVoidSplitByComponents(const PoreAccessibility& accessibility
     // it a pocket, whatever the network makes of it. Under the network policy the network answers for another, smaller
     // probe, and where that one gets in the void is reachable: the area and the excluded volume of the same surface
     // are then the channel's, and so is its volume.
-    if (enclosed > 0.0 && sides[component].side > 0) continue;
+    //
+    // And where that network could not say, the void is neither: it was made a pocket all the same, its volume
+    // inaccessible here and undecided in the excluded volume of the same surfaces ('solventExcludedGeometry'), and a
+    // sphere offered to block it on the word of nobody. Its area is in the undecided area, which rejects the split
+    // below, and it is left out of the pockets as it is there.
+    if (enclosed > 0.0 && sides[component].side >= 0)
+    {
+      if (sides[component].side == 0) ++undecidedVoids;
+      continue;
+    }
+
+    // A surface that encloses no volume at all is neither a pocket nor a cluster of atoms, and has no centre: the
+    // first moment over the volume, which is where a cluster is, was a division by nothing.
+    if (!(std::abs(enclosed) > 0.0)) continue;
 
     if (enclosed > 0.0)
     {
@@ -507,8 +521,12 @@ ExactVoidSplit exactVoidSplitByComponents(const PoreAccessibility& accessibility
   if (split.undecidedArea > 0.0)
   {
     // Only a cluster of atoms standing in the void leaves the question to the network, so this is a cluster
-    // the network could not place rather than an arc it could not place.
-    reason = std::format("{} Å² of surface stands round a cluster the network cannot place", split.undecidedArea);
+    // the network could not place rather than an arc it could not place; or, where the sides are the network's
+    // to say (the network policy), a sealed void it could not place.
+    reason = undecidedVoids > 0
+                 ? std::format("{} Å² of surface is round a sealed void or a cluster the network cannot place",
+                               split.undecidedArea)
+                 : std::format("{} Å² of surface stands round a cluster the network cannot place", split.undecidedArea);
   }
   else if (openBoundaries > 0)
   {

@@ -62,19 +62,25 @@ PIP_DEVICE void evaluate(const Instruction* code, const double* constants, const
   {
     const Instruction op = code[i - nxyz];
     const double x = operand(op.a, scratch, constants);
-    const double y = operand(op.b, scratch, constants);
+    // The second operand is read by the instructions that have one. It was read for every instruction, also for
+    // the unary ones and for an Exp that takes its value from the host, whose field holds no operand but the
+    // index of a radial variable. With the programs of the generator (prepare.py) that read stayed inside its
+    // array and its value was not used (a unary instruction carries 0, the first coordinate, and the Exp of the
+    // host -1 - j with j below the fifteen radial variables, one of the first constants of a program that has two
+    // for each of them), but nothing here held it there for another program.
     double value = 0.0;
     switch (op.code)
     {
-      case Add: value = x + y; break;
+      case Add: value = x + operand(op.b, scratch, constants); break;
       case Mac:
       {
         const Instruction mul = code[op.a - nxyz];
-        value = fma(operand(mul.a, scratch, constants), operand(mul.b, scratch, constants), y);
+        value = fma(operand(mul.a, scratch, constants), operand(mul.b, scratch, constants),
+                    operand(op.b, scratch, constants));
         break;
       }
-      case Sub: value = x - y; break;
-      case Mul: value = x * y; break;
+      case Sub: value = x - operand(op.b, scratch, constants); break;
+      case Mul: value = x * operand(op.b, scratch, constants); break;
       case Inv: value = 1.0 / x; break;
       case Sqrt: value = sqrt(x); break;
       case Exp:
@@ -88,6 +94,8 @@ PIP_DEVICE void evaluate(const Instruction* code, const double* constants, const
       }
       case Switch:
       {
+        // (the inner distance, a constant, with the outer one next to it)
+        const double y = operand(op.b, scratch, constants);
         const double outer = constants[-op.b];
         value = x > outer ? 0.0 : x <= y ? 1.0 : 0.5 * (1.0 + cos((x - y) * (pi / (outer - y))));
         break;
@@ -110,7 +118,6 @@ PIP_DEVICE void evaluate(const Instruction* code, const double* constants, const
     {
       const Instruction op = code[i - nxyz];
       const double x = operand(op.a, scratch, constants);
-      const double y = operand(op.b, scratch, constants);
       const double value = scratch[i * stride];
       const double u = g[i * stride];
       double dx = 0.0;
@@ -120,7 +127,7 @@ PIP_DEVICE void evaluate(const Instruction* code, const double* constants, const
         case Mac:
         case Add: dx = u; dy = u; break;
         case Sub: dx = u; dy = -u; break;
-        case Mul: dx = u * y; dy = u * x; break;
+        case Mul: dx = u * operand(op.b, scratch, constants); dy = u * x; break;
         case Inv: dx = -u * value * value; break;
         case Sqrt: dx = (0.5 * u) / value; break;
         case Exp: dx = u * value; break;
@@ -129,6 +136,7 @@ PIP_DEVICE void evaluate(const Instruction* code, const double* constants, const
           break;
         case Switch:
         {
+          const double y = operand(op.b, scratch, constants);
           const double outer = constants[-op.b];
           const double scale = pi / (outer - y);
           if (x > y && x <= outer) dx = -0.5 * u * scale * sin((x - y) * scale);

@@ -20,10 +20,21 @@ Potentials::Internal::bendPotentialEnergyGradientHessianStrain(
 
   double3 dr_ab = posA - posB;
   const double r_ab = std::sqrt(double3::dot(dr_ab, dr_ab));
-  dr_ab /= r_ab;
 
   double3 dr_cb = posC - posB;
   const double r_cb = std::sqrt(double3::dot(dr_cb, dr_cb));
+
+  // An arm of no length (two of the three atoms on one point) has no direction, and the bend no angle: the unit
+  // vectors were 0 / 0, a NaN in the energy and in every entry of the gradient, the strain derivative and the
+  // Hessian. No energy and no derivative, as the device kernel takes it ('bendTerm'). The lengths of the geometry
+  // are left at one, so that the Hessian, which divides by them, adds zeros.
+  if (!(r_ab > 0.0) || !(r_cb > 0.0))
+  {
+    geometry.rab = 1.0;
+    geometry.rbc = 1.0;
+    return {0.0, std::array<double3, 3>{}, double3x3{}, geometry};
+  }
+  dr_ab /= r_ab;
   dr_cb /= r_cb;
 
   double cos_theta = double3::dot(dr_ab, dr_cb);

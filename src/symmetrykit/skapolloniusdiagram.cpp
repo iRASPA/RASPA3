@@ -9,6 +9,7 @@ import double2;
 import double3;
 import double3x3;
 import skvoronoi;
+import finite_value;
 
 // Implementation notes
 // --------------------
@@ -431,9 +432,10 @@ std::vector<std::size_t> coincidentGroups(const double3x3& unitCell, const doubl
   auto cellOf = [&](const double3& position)
   {
     double3 fractional = double3::fract(inverseCell * position);
-    return int3(std::min(divisions.x - 1, static_cast<std::int32_t>(fractional.x * divisions.x)),
-                std::min(divisions.y - 1, static_cast<std::int32_t>(fractional.y * divisions.y)),
-                std::min(divisions.z - 1, static_cast<std::int32_t>(fractional.z * divisions.z)));
+    // (held from below as well: only the top was, and a position that is not a number has no fraction)
+    return int3(std::clamp(static_cast<std::int32_t>(fractional.x * divisions.x), 0, divisions.x - 1),
+                std::clamp(static_cast<std::int32_t>(fractional.y * divisions.y), 0, divisions.y - 1),
+                std::clamp(static_cast<std::int32_t>(fractional.z * divisions.z), 0, divisions.z - 1));
   };
 
   struct CellHash
@@ -784,9 +786,32 @@ struct SiteGrid
     inverseCell = unitCellInverse;
     std::size_t count = fractionalPositions.size();
     double target = std::cbrt(volume / std::max(1.0, static_cast<double>(count) / 4.0));
-    binCount = int3(std::max(1, static_cast<std::int32_t>(perpendicularWidths.x / target)),
-                    std::max(1, static_cast<std::int32_t>(perpendicularWidths.y / target)),
-                    std::max(1, static_cast<std::int32_t>(perpendicularWidths.z / target)));
+    // The count along an axis was the bare conversion of width / target, with nothing above it: a needle or a
+    // plate of a cell (one width far below the target, the others far above it) asked for more bins than an
+    // integer counts, or for gigabytes of empty ones. The count along an axis is held in the double before it is
+    // converted, and the bins together at 65536 or a few per site (the number the target aims at is a quarter of
+    // the sites, which only a cell much thinner along an axis than its sites are apart goes beyond; the cap is
+    // left wide, and not at the number of sites along each axis as in SKVoronoi, so that the slabs and layers
+    // this is run on keep the bins they had). A coarser grid is as right as a finer one, the searches being sized
+    // by the width of a bin.
+    constexpr double mostBinsAlongAnAxis = 1048576.0;
+    const auto binsAlong = [&](double width)
+    {
+      const double bins = width / target;
+      return isFiniteValue(bins) ? static_cast<std::int32_t>(std::clamp(bins, 1.0, mostBinsAlongAnAxis)) : 1;
+    };
+    binCount = int3(binsAlong(perpendicularWidths.x), binsAlong(perpendicularWidths.y),
+                    binsAlong(perpendicularWidths.z));
+    const std::size_t mostBins = std::max(65536uz, 8uz * count);
+    while (static_cast<std::size_t>(binCount.x) * static_cast<std::size_t>(binCount.y) *
+               static_cast<std::size_t>(binCount.z) >
+           mostBins)
+    {
+      std::int32_t& largest = (binCount.x >= binCount.y && binCount.x >= binCount.z)
+                                  ? binCount.x
+                                  : ((binCount.y >= binCount.z) ? binCount.y : binCount.z);
+      largest = std::max(1, largest / 2);
+    }
     binWidth = double3(perpendicularWidths.x / binCount.x, perpendicularWidths.y / binCount.y,
                        perpendicularWidths.z / binCount.z);
 
@@ -814,10 +839,15 @@ struct SiteGrid
     {
       double3 fractional = double3::fract(fractionalPositions[i]);
       positions[i] = cell * fractional;
-      std::int32_t bx = std::min(binCount.x - 1, static_cast<std::int32_t>(fractional.x * binCount.x));
-      std::int32_t by = std::min(binCount.y - 1, static_cast<std::int32_t>(fractional.y * binCount.y));
-      std::int32_t bz = std::min(binCount.z - 1, static_cast<std::int32_t>(fractional.z * binCount.z));
-      bins[static_cast<std::size_t>((bz * binCount.y + by) * binCount.x + bx)].push_back(i);
+      // The index of a bin was held from above only, so that a fraction that came out below zero (or was not a
+      // number, whose conversion is anything at all) wrote before the first bin.
+      std::int32_t bx = binOf(fractional.x, binCount.x);
+      std::int32_t by = binOf(fractional.y, binCount.y);
+      std::int32_t bz = binOf(fractional.z, binCount.z);
+      bins[(static_cast<std::size_t>(bz) * static_cast<std::size_t>(binCount.y) + static_cast<std::size_t>(by)) *
+               static_cast<std::size_t>(binCount.x) +
+           static_cast<std::size_t>(bx)]
+          .push_back(i);
       rowOccupied[static_cast<std::size_t>(bz * binCount.y + by)] = 1;
       const std::array<std::int32_t, 3> bin{bx, by, bz};
       const std::array<double, 3> scaled{fractional.x * binCount.x, fractional.y * binCount.y,
@@ -831,6 +861,15 @@ struct SiteGrid
         layerHigh[axis][layer] = std::max(layerHigh[axis][layer], within);
       }
     }
+  }
+
+  // The bin of a fraction of the cell along an axis of `count` bins, held to the bins there are at both ends:
+  // in the double first, so that nothing out of range is converted, and once more as an integer, which also
+  // catches what the conversion makes of a value that is not a number.
+  static std::int32_t binOf(double fractional, std::int32_t count)
+  {
+    const double scaled = std::clamp(fractional * static_cast<double>(count), 0.0, static_cast<double>(count - 1));
+    return std::clamp(static_cast<std::int32_t>(scaled), 0, count - 1);
   }
 
   static std::pair<std::int32_t, std::int32_t> split(std::int32_t coordinate, std::int32_t extent)
@@ -848,7 +887,10 @@ struct SiteGrid
                                        fractional.z * binCount.z};
     for (std::size_t axis = 0; axis < 3; ++axis)
     {
-      bin[axis] = std::min(counts[axis] - 1, static_cast<std::int32_t>(scaled[axis]));
+      // (held from below as well: a centre a rounding outside the cell, or one that is not a number)
+      bin[axis] = std::clamp(
+          static_cast<std::int32_t>(std::clamp(scaled[axis], 0.0, static_cast<double>(counts[axis] - 1))), 0,
+          counts[axis] - 1);
       within[axis] = scaled[axis] - static_cast<double>(bin[axis]);
     }
   }
@@ -987,9 +1029,9 @@ struct SiteGrid
 
     double searchRadius = std::max(0.0, radius + maximumRadius);
     double3 fractional = inverseCell * wrappedCentre;
-    std::int32_t cx = std::min(binCount.x - 1, static_cast<std::int32_t>(fractional.x * binCount.x));
-    std::int32_t cy = std::min(binCount.y - 1, static_cast<std::int32_t>(fractional.y * binCount.y));
-    std::int32_t cz = std::min(binCount.z - 1, static_cast<std::int32_t>(fractional.z * binCount.z));
+    std::int32_t cx = binOf(fractional.x, binCount.x);
+    std::int32_t cy = binOf(fractional.y, binCount.y);
+    std::int32_t cz = binOf(fractional.z, binCount.z);
 
     int3 span(static_cast<std::int32_t>(std::ceil(searchRadius / binWidth.x)) + 1,
               static_cast<std::int32_t>(std::ceil(searchRadius / binWidth.y)) + 1,
@@ -1183,9 +1225,37 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
   // be four images of it, so what has to be non-empty is the cell and not the count of sites in it.
   if (siteCount == 0 || radii.size() != siteCount) return diagram;
 
+  // Nothing looked at whether the input is finite before the grid of the sites was built from it: SKVoronoi does
+  // refuse such input, but it is made further down, after the conversion of a position, a radius or a cell that
+  // is not a number to the index of a bin had written outside the bins. They are read off their bits
+  // ('isFiniteValue'), a comparison with a NaN being whatever the optimiser makes of it here.
+  for (std::size_t column = 0; column < 3; ++column)
+  {
+    if (!isFiniteValue(unitCell[column].x) || !isFiniteValue(unitCell[column].y) ||
+        !isFiniteValue(unitCell[column].z))
+    {
+      throw std::invalid_argument("SKApolloniusDiagram: the unit cell is not finite");
+    }
+  }
+  for (const double3& position : fractionalPositions)
+  {
+    if (!isFiniteValue(position.x) || !isFiniteValue(position.y) || !isFiniteValue(position.z))
+    {
+      throw std::invalid_argument("SKApolloniusDiagram: a position is not finite");
+    }
+  }
+  for (double radius : radii)
+  {
+    // (the square as well, which the radical planes are placed by: that of a finite radius can be infinite)
+    if (!isFiniteValue(radius) || !isFiniteValue(radius * radius))
+    {
+      throw std::invalid_argument("SKApolloniusDiagram: a radius is not finite");
+    }
+  }
+
   // A cell without volume has no inverse: its 0 / 0 went on into the bin counts, the conversion of a NaN to an
-  // integer, before anything refused the cell.
-  if (!(std::abs(unitCell.determinant()) > 1.0e-12))
+  // integer, before anything refused the cell. (Nor has one whose determinant overflows.)
+  if (!isFiniteValue(unitCell.determinant()) || !(std::abs(unitCell.determinant()) > 1.0e-12))
   {
     throw std::invalid_argument("SKApolloniusDiagram: the unit cell has no volume");
   }
@@ -1200,6 +1270,16 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
   double3 c = unitCell[2];
   double3 perpendicularWidths(volume / double3::cross(b, c).length(), volume / double3::cross(c, a).length(),
                               volume / double3::cross(a, b).length());
+  // The widths of a finite cell with a volume can still fail: the area of a face overflows before the volume
+  // does, and the width over it is then zero, or 0 / 0 over an inverse that overflowed as well.
+  const auto isWidth = [](double width) { return isFiniteValue(width) && width > 0.0; };
+  if (!isWidth(perpendicularWidths.x) || !isWidth(perpendicularWidths.y) || !isWidth(perpendicularWidths.z) ||
+      !isFiniteValue(inverseCell.ax) || !isFiniteValue(inverseCell.ay) || !isFiniteValue(inverseCell.az) ||
+      !isFiniteValue(inverseCell.bx) || !isFiniteValue(inverseCell.by) || !isFiniteValue(inverseCell.bz) ||
+      !isFiniteValue(inverseCell.cx) || !isFiniteValue(inverseCell.cy) || !isFiniteValue(inverseCell.cz))
+  {
+    throw std::invalid_argument("SKApolloniusDiagram: the unit cell has no finite widths");
+  }
 
   double maximumRadius = 0.0;
   for (double radius : radii) maximumRadius = std::max(maximumRadius, radius);
@@ -1607,9 +1687,33 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
     // Dividing the cell a fixed number of times would grow that list with the cell, which is the one way
     // this sweep could fail to be linear in the number of sites.
     constexpr double initialBoxEdge = 3.0;
-    int3 initialDivisions(std::max(1, static_cast<std::int32_t>(std::llround(perpendicularWidths.x / initialBoxEdge))),
-                          std::max(1, static_cast<std::int32_t>(std::llround(perpendicularWidths.y / initialBoxEdge))),
-                          std::max(1, static_cast<std::int32_t>(std::llround(perpendicularWidths.z / initialBoxEdge))));
+    // The divisions were the bare conversion of width / edge: a needle of a cell with a handful of sites asked
+    // for one box per three Angstrom of its length, hundreds of millions of them on the stack, and past 2^31 of
+    // them for a number that an integer does not hold. The boxes exist to keep the list of a box short, which
+    // is a matter of the number of sites; more boxes than a multiple of that serve nothing, and the sweep
+    // refines a coarser box where it has to, so the longest axis is halved until the boxes are that few, or a
+    // million. (Structures of ordinary density have about one box per two sites, far below the cap, and a cell of
+    // a hundred Angstrom with a single site in it is below the million.)
+    constexpr double mostDivisionsAlongAnAxis = 1048576.0;
+    const auto divisionsAlong = [&](double width)
+    {
+      const double divisions = std::round(width / initialBoxEdge);
+      return isFiniteValue(divisions) ? static_cast<std::int32_t>(std::clamp(divisions, 1.0, mostDivisionsAlongAnAxis))
+                                      : 1;
+    };
+    int3 initialDivisions(divisionsAlong(perpendicularWidths.x), divisionsAlong(perpendicularWidths.y),
+                          divisionsAlong(perpendicularWidths.z));
+    const std::size_t mostInitialBoxes = std::max(1048576uz, 64uz * siteCount);
+    while (static_cast<std::size_t>(initialDivisions.x) * static_cast<std::size_t>(initialDivisions.y) *
+               static_cast<std::size_t>(initialDivisions.z) >
+           mostInitialBoxes)
+    {
+      std::int32_t& largest = (initialDivisions.x >= initialDivisions.y && initialDivisions.x >= initialDivisions.z)
+                                  ? initialDivisions.x
+                                  : ((initialDivisions.y >= initialDivisions.z) ? initialDivisions.y
+                                                                                : initialDivisions.z);
+      largest = std::max(1, largest / 2);
+    }
     double3 initialSize(1.0 / initialDivisions.x, 1.0 / initialDivisions.y, 1.0 / initialDivisions.z);
 
     std::vector<Cube> stack;

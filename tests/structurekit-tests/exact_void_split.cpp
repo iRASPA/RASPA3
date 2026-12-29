@@ -1015,3 +1015,40 @@ TEST(exact_void_split, by_components_a_cavity_the_network_reaches_is_no_pocket)
   // by the geometry a closed surface is sealed whatever the network says
   EXPECT_EQ(splitBy(SurfaceSidePolicy::geometric).numberOfPockets, 1uz);
 }
+
+
+// The same cavity where the network of the smaller probe cannot say whether that probe gets in. The excluded volume
+// of the surface is then undecided, neither the channel's nor a pocket's; the void split made a pocket of it all the
+// same, with a centre and a sphere to block it by. It is no pocket here either, and the split says it is not to be
+// relied on.
+TEST(exact_void_split, by_components_a_cavity_the_network_cannot_place_is_no_pocket)
+{
+  const double a = 14.0;
+  const UnitCell box(a, a, a);
+  const double3 centre(0.5 * a, 0.5 * a, 0.5 * a);
+  const PoreAccessibility geometry = cageGeometry(box, cageCentres(centre, 3.0, 32), 1.8);
+  const BoundaryComponents components = boundaryComponents(geometry);
+  std::vector<ComponentVerdict> verdicts = boundaryComponentVerdicts(geometry, components);
+
+  const auto splitBy = [&](SurfaceSidePolicy policy)
+  {
+    const MeasuredPatches patches = exactAccessibleSurfaceAreaByComponent(geometry, components, verdicts, 1,
+                                                                          SurfaceMoments::andCentre, policy);
+    return exactVoidSplitByComponents(geometry, components, verdicts, patches, box.volume);
+  };
+  ASSERT_EQ(splitBy(SurfaceSidePolicy::network).numberOfPockets, 1uz);
+
+  for (ComponentVerdict& verdict : verdicts) verdict.decided = false;
+
+  const ExactVoidSplit unplaced = splitBy(SurfaceSidePolicy::network);
+  EXPECT_EQ(unplaced.numberOfPockets, 0uz);
+  EXPECT_TRUE(unplaced.pockets.empty());
+  EXPECT_EQ(unplaced.inaccessibleVolume, 0.0);
+  EXPECT_GT(unplaced.undecidedArea, 1.0);
+  EXPECT_FALSE(unplaced.reliable);
+
+  // by the geometry a closed surface is sealed whatever the network says, or does not say
+  const ExactVoidSplit sealed = splitBy(SurfaceSidePolicy::geometric);
+  EXPECT_EQ(sealed.numberOfPockets, 1uz);
+  EXPECT_GT(sealed.inaccessibleVolume, 1.0);
+}

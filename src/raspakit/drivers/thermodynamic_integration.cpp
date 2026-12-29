@@ -64,6 +64,10 @@ void ThermodynamicIntegration::setup()
     // every system carries its own fractional molecule, pinned at the fixed lambda
     system.setContainsTheFractionalMolecules(true);
   }
+  // (so that there is no fractional molecule to share between boxes; what a box does have to know of its neighbours
+  // is whether their Gibbs volume move scales it: without it the box that had not enabled the move itself kept the
+  // weights of a fixed volume. It is no part of a restart file, hence also at every cycle and before the output.)
+  System::shareGibbsVolumeExchange(systems);
 
   // what the moves need worked out before the first cycle: the ideal-gas Rosenbluth weight of the flexible molecules
   // that are inserted, deleted or probed with configurational bias and were given none
@@ -156,6 +160,7 @@ void ThermodynamicIntegration::performCycle()
     numberOfStepsPerCycle = productionCycleLength.stepsPerCycle;
   }
 
+  System::shareGibbsVolumeExchange(systems);
   for (std::size_t j = 0uz; j != numberOfStepsPerCycle; j++)
   {
     std::pair<std::size_t, std::size_t> selectedSystemPair = random.randomPairAdjacentIntegers(systems.size());
@@ -472,6 +477,7 @@ void ThermodynamicIntegration::production()
 
 void ThermodynamicIntegration::output()
 {
+  System::shareGibbsVolumeExchange(systems);
   MCMoveCpuTime total;
   MCMoveStatistics countTotal;
   for (const System& system : systems)
@@ -637,6 +643,13 @@ std::string ThermodynamicIntegration::writeThermodynamicIntegrationPoint(const S
       std::print(stream, "    lambda:           {:.6f}\n", lambdaValue);
       for (std::size_t blockIndex = 0; blockIndex < lambda.numberOfBlocks; ++blockIndex)
       {
+        // (a block without a sample, or at an end of the path without one outside the blocking pockets, has no
+        // average: what the histogram holds for it then is zero, or the average inside the pockets)
+        if (!lambda.blockHasDUdlambdaEstimate(blockIndex, binIndex))
+        {
+          std::print(stream, "        Block[ {:2d}] <dU/dlambda>: no estimate\n", blockIndex);
+          continue;
+        }
         std::print(stream, "        Block[ {:2d}] <dU/dlambda>: {: .6e} [{}]\n", blockIndex,
                    Units::EnergyToKelvin * lambda.averagedDUdlambda(blockIndex)[binIndex], energyLabel());
       }
@@ -702,10 +715,18 @@ nlohmann::json ThermodynamicIntegration::jsonThermodynamicIntegrationPoint(const
 
       std::pair<std::vector<double>, std::vector<double>> dudlambda = lambda.averageDuDlambda();
 
-      std::vector<double> blockAverages(lambda.numberOfBlocks);
+      // (null for a block that has no average: see the text output)
+      nlohmann::json blockAverages = nlohmann::json::array();
       for (std::size_t blockIndex = 0; blockIndex < lambda.numberOfBlocks; ++blockIndex)
       {
-        blockAverages[blockIndex] = Units::EnergyToKelvin * lambda.averagedDUdlambda(blockIndex)[binIndex];
+        if (lambda.blockHasDUdlambdaEstimate(blockIndex, binIndex))
+        {
+          blockAverages.push_back(Units::EnergyToKelvin * lambda.averagedDUdlambda(blockIndex)[binIndex]);
+        }
+        else
+        {
+          blockAverages.push_back(nullptr);
+        }
       }
 
       status[component.name]["lambdaBinIndex"] = binIndex;

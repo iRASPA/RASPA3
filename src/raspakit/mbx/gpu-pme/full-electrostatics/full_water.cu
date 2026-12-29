@@ -123,8 +123,11 @@ struct DampingTable {
     double classes[4]{};
     bool valid = false;
     unsigned long long uses = 0, builds = 0, fallback = 0;
+    // (the counts are a diagnostic, asked for with RASPA_MBX_CACHE_STATS=1 as the other counters of this file and
+    // the table of CO2 are: every run that had used the table ended with this line on its standard error)
     ~DampingTable() {
-        if (uses || fallback)
+        const char* flag = std::getenv("RASPA_MBX_CACHE_STATS");
+        if (flag && !std::strcmp(flag, "1") && (uses || fallback))
             std::fprintf(stderr, "MBX_WATER_DAMPING_TABLE uses=%llu builds=%llu fallbacks=%llu\n", uses, builds, fallback);
     }
 };

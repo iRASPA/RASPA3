@@ -302,6 +302,10 @@ TEST(DCTST_FREE_ENERGY_CHECKS, programmatic_settings_are_held_to_the_rules_of_th
   EXPECT_THROW(build([](DcTSTFreeEnergySettings& s) { s.whamTolerance = 0.0; }), std::runtime_error);
   EXPECT_THROW(build([](DcTSTFreeEnergySettings& s) { s.whamMaximumIterations = 0; }), std::runtime_error);
   EXPECT_THROW(build([](DcTSTFreeEnergySettings& s) { s.reinsertionTaggedProbability = 1.5; }), std::runtime_error);
+  // (with reinsertions alone a bead outside the support of its window is never moved again: the translation is
+  // what brings it in)
+  EXPECT_THROW(build([](DcTSTFreeEnergySettings& s) { s.reinsertionTaggedProbability = 1.0; }), std::runtime_error);
+  EXPECT_NO_THROW(build([](DcTSTFreeEnergySettings& s) { s.reinsertionTaggedProbability = 0.99; }));
   EXPECT_THROW(build([](DcTSTFreeEnergySettings& s) { s.taggedMoveFraction = -0.1; }), std::runtime_error);
   EXPECT_THROW(build([](DcTSTFreeEnergySettings& s)
                      {
@@ -387,7 +391,25 @@ TEST(DCTST_FREE_ENERGY_CHECKS, windows_of_the_plain_coordinate_are_laid_out_on_t
     const double gap = driver.barrier.lambda - 11.0;
     ASSERT_EQ(driver.windows.size(), 2uz);
     EXPECT_NEAR(driver.windows[0].stiffness, 4.0 / (gap * gap), 1e-9);
-    EXPECT_TRUE(driver.windowsClosePeriod);
+    // two windows next to each other across +-lambda/2, and 11 A of the period without one: an arc that ends at
+    // the window at -5.5, not windows that go around the period
+    EXPECT_FALSE(driver.windowsClosePeriod);
+    ASSERT_TRUE(driver.windowsOpenAfterCenter.has_value());
+    EXPECT_NEAR(driver.windowsOpenAfterCenter.value(), -5.5, 1e-9);
+  }
+  {
+    // an arc of windows about the cage center, across +-lambda/2: the part of the period it leaves open is in the
+    // middle of the sorted centers
+    DcTSTFreeEnergySettings settings = makeFreeEnergySettings();
+    settings.windowCenters = {4.9, 5.4, 5.9, 6.4, 6.9};
+    DynamicallyCorrectedTSTFreeEnergy driver(makeCO2System(8), settings, parameters);
+    driver.setup();
+    driver.buildWindows();
+    const double lambda = driver.barrier.lambda;
+    ASSERT_EQ(driver.windows.size(), 5uz);
+    EXPECT_FALSE(driver.windowsClosePeriod);
+    ASSERT_TRUE(driver.windowsOpenAfterCenter.has_value());
+    EXPECT_NEAR(driver.windowsOpenAfterCenter.value(), 6.9 - lambda, 1e-9);
   }
   {
     // centers outside the period are folded into it
@@ -433,6 +455,9 @@ TEST(DCTST_FREE_ENERGY_CHECKS, windows_of_the_plain_coordinate_are_laid_out_on_t
     driver.buildWindows();
     ASSERT_EQ(driver.windows.size(), 5uz);
     EXPECT_FALSE(driver.windowsClosePeriod);
+    // (the open part is the one across +-lambda/2: the arc ends at its last window)
+    ASSERT_TRUE(driver.windowsOpenAfterCenter.has_value());
+    EXPECT_NEAR(driver.windowsOpenAfterCenter.value(), 1.0, 1e-9);
   }
 }
 
@@ -546,6 +571,29 @@ TEST(DCTST_SEAM_AND_COMMITTOR, the_smoothed_column_displacement_counts_what_Q_lo
   EXPECT_DOUBLE_EQ(step(1, 1.5, std::nullopt, 0.0), 0.0);
 }
 
+// The rate of a conditioned run goes into the fit with the number of its trajectory pairs, as a class of the run
+// itself does with one member per pair. It had twice that.
+TEST(DCTST_SEAM_AND_COMMITTOR, a_conditioned_run_weighs_as_its_trajectory_pairs)
+{
+  TemporaryDirectory workspace;
+  workspace.write("force_field.json", input_reader_fixtures::kTmmcForceFieldJson);
+  workspace.write("tobacco-667.cif", input_reader_fixtures::kTobacco667Cif);
+  workspace.write("methane.json", molecule_fixtures::kMethaneJson);
+  ScopedCurrentPath currentPath(workspace.path());
+  writeInput(transmissionInput());
+  InputReader reader("simulation.json");
+  DynamicallyCorrectedTST driver(reader);
+  const nlohmann::json conditioned = {{"dcTST", {{"cageOccupancies", {2, 1}}}},
+                                      {"results", {{"numberOfTrajectoryPairs", 300}, {"umbrella", {{"kSelf", 0.5}}}}}};
+  workspace.write("conditioned.json", conditioned.dump());
+  driver.settings.occupancyRateInputs = {"conditioned.json"};
+  driver.loadOccupancyRates();
+  const std::pair<std::size_t, std::size_t> occupancies{2uz, 1uz};
+  ASSERT_TRUE(driver.externalRates.contains(occupancies));
+  EXPECT_DOUBLE_EQ(driver.externalRates[occupancies].rate, 0.5);
+  EXPECT_DOUBLE_EQ(driver.externalRates[occupancies].weight, 300.0);
+}
+
 TEST(DCTST_SEAM_AND_COMMITTOR, opposite_commitments_cancel_in_the_markov_tail_but_both_use_the_fit)
 {
   TemporaryDirectory workspace;
@@ -584,4 +632,117 @@ TEST(DCTST_SEAM_AND_COMMITTOR, opposite_commitments_cancel_in_the_markov_tail_bu
     EXPECT_DOUBLE_EQ(result.hybrid[0].unmeasuredWeight, 0.5);
     EXPECT_DOUBLE_EQ(result.hybrid[0].markovTable, 0.0);
   }
+}
+
+// A hop to the next cage along a lattice axis is registered half a cell plus the commit distance from the center of
+// the cage the molecule is committed to. The commit distance is a length along the normal: on a lateral axis whose
+// cage planes are closer than twice that length the threshold was beyond the center of the next cage (1.75 cells for
+// planes 4 A apart and a commit distance of 5 A), and the molecule was counted in the column it had left.
+TEST(DCTST_SEAM_AND_COMMITTOR, a_hop_is_registered_at_the_center_of_the_next_cage_at_the_latest)
+{
+  // along the normal, the default commit distance of half the lattice distance: the center of the next cage
+  EXPECT_DOUBLE_EQ(DynamicallyCorrectedTST::hopThresholdAlongAxis(6.0, 12.0), 1.0);
+  // a commit distance well inside the cage: half a cell and that distance
+  EXPECT_DOUBLE_EQ(DynamicallyCorrectedTST::hopThresholdAlongAxis(1.0, 8.0), 0.625);
+  // lateral axes with planes closer than twice the commit distance
+  EXPECT_DOUBLE_EQ(DynamicallyCorrectedTST::hopThresholdAlongAxis(5.0, 4.0), 1.0);
+  EXPECT_DOUBLE_EQ(DynamicallyCorrectedTST::hopThresholdAlongAxis(5.0, 9.0), 1.0);
+  for (const double spacing : {0.5, 3.0, 7.5, 12.0, 40.0})
+  {
+    const double threshold = DynamicallyCorrectedTST::hopThresholdAlongAxis(6.0, spacing);
+    EXPECT_GT(threshold, 0.5);
+    EXPECT_LE(threshold, 1.0);
+  }
+}
+
+// The conditioned kappas of the event-terminated estimator are those of the members that ended by an event, and
+// f_cond and epsilon_cond compare them with the committed kappa_S of those same members. They were divided by the
+// committed kappa_S of all the pairs.
+TEST(DCTST_SEAM_AND_COMMITTOR, the_conditioned_event_ratios_are_those_of_the_event_ended_members)
+{
+  TemporaryDirectory workspace;
+  workspace.write("force_field.json", input_reader_fixtures::kTmmcForceFieldJson);
+  workspace.write("tobacco-667.cif", input_reader_fixtures::kTobacco667Cif);
+  workspace.write("methane.json", molecule_fixtures::kMethaneJson);
+  ScopedCurrentPath currentPath(workspace.path());
+  writeInput(transmissionInput());
+  InputReader reader("simulation.json");
+  DynamicallyCorrectedTST driver(reader);
+  driver.plateauIndices = {driver.numberOfTimes - 1};
+  driver.handoverSteps.clear();
+  driver.transmission.assign(1, DcTSTTransmissionAccumulator(1, 2, 1, driver.numberOfTimes, 0, 1));
+  auto& accumulator = driver.transmission.front();
+  // four pairs with |qdot| = 1: the committed kappa_S of all of them is 0.5
+  accumulator.numberOfTrajectoryPairs[0] = 4;
+  accumulator.numberOfTrajectories = 8;
+  accumulator.speed[0] = 4.0;
+  accumulator.selfCommitted[0].back() = 2.0;
+  // four of the eight members ended by an event: their kappa_S^event is 0.6, their kappa_C^event 0.75 and their
+  // committed kappa_S 0.8
+  ASSERT_EQ(accumulator.byEvent.size(), 1uz);
+  DcTSTTransmissionAccumulator::EventOrderSums& sums = accumulator.byEvent.front();
+  sums.numberOfEventTerminatedTrajectories = 4;
+  sums.speedTerminated[0] = 4.0;
+  sums.selfConditioned[0] = 1.2;
+  sums.collectiveConditioned[0] = 1.5;
+  ASSERT_EQ(sums.selfCommittedConditioned.size(), 1uz);
+  sums.selfCommittedConditioned[0] = 1.6;
+
+  const auto result = driver.analyzeTransmission();
+  ASSERT_EQ(result.eventOrders.size(), 1uz);
+  const auto& order = result.eventOrders.front();
+  EXPECT_NEAR(result.selfCommitted.back(), 0.5, 1e-12);
+  EXPECT_NEAR(order.selfEventConditioned, 0.6, 1e-12);
+  EXPECT_NEAR(order.collectiveEventConditioned, 0.75, 1e-12);
+  EXPECT_NEAR(order.selfCommittedConditioned, 0.8, 1e-12);
+  // (0.6 / 0.5 = 1.2 and 0.75 / 0.5 - 1 = 0.5 against the kappa of all the pairs)
+  EXPECT_NEAR(order.backCorrelationFactorConditioned, 0.75, 1e-12);
+  EXPECT_NEAR(order.collectiveExcessConditioned, 0.75 / 0.8 - 1.0, 1e-12);
+}
+
+// With the mirror symmetry a pair is in the class of its forward member and in that of its time-reversed member.
+// With as many other molecules in cage A as in cage B the two are one class: the pair enters its sums twice, as the
+// flux of both of its members, and is one pair. It was counted as two members.
+TEST(DCTST_SEAM_AND_COMMITTOR, a_pair_between_equally_filled_cages_is_one_member_of_its_class)
+{
+  TemporaryDirectory workspace;
+  workspace.write("force_field.json", input_reader_fixtures::kTmmcForceFieldJson);
+  workspace.write("tobacco-667.cif", input_reader_fixtures::kTobacco667Cif);
+  workspace.write("methane.json", molecule_fixtures::kMethaneJson);
+  ScopedCurrentPath currentPath(workspace.path());
+  writeInput(transmissionInput());
+  InputReader reader("simulation.json");
+  DynamicallyCorrectedTST driver(reader);
+
+  // the tagged molecule alone: no other molecule in either cage
+  const ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  const Framework framework = Framework::makeITQ29(forceField, int3(2, 2, 2));
+  const Component methane = Component::makeMethane(forceField, 0);
+  driver.systems[0] = System(forceField, std::nullopt, false, 300.0, 1e4, 1.0, {framework}, {methane}, {}, {1}, 5);
+  driver.settings.taggedComponent = 0;
+  driver.barrier =
+      DcTSTBarrier(driver.systems[0].simulationBox, double3(0.25, 0.0, 0.0), double3(1.0, 0.0, 0.0), 11.8671);
+  driver.cageLattice =
+      DcTSTCageLattice(driver.systems[0].framework->simulationBox, driver.systems[0].framework->numberOfUnitCells,
+                       driver.barrier.point + 0.5 * driver.barrier.lambda * driver.barrier.normal);
+  driver.setup();
+  driver.cageLatticeInconsistency.reset();
+  driver.mirroredOccupancyClasses = true;
+  driver.createConstrainedConfiguration(0);
+
+  System& system = driver.systems[0];
+  system.precomputeTotalRigidEnergy();
+  system.runningEnergies = system.computeTotalEnergies();
+  driver.launchTrajectories(0, 0, 0);
+  driver.launchTrajectories(0, 0, 1);
+
+  const DcTSTTransmissionAccumulator& accumulator = driver.transmission[0];
+  ASSERT_GT(accumulator.numberOfTrajectoryPairs[0], 0uz);
+  ASSERT_EQ(accumulator.classes.size(), 1uz);
+  const auto& [occupancies, sums] = *accumulator.classes.begin();
+  EXPECT_EQ(occupancies.first, 1uz);
+  EXPECT_EQ(occupancies.second, 0uz);
+  EXPECT_EQ(sums.members, accumulator.numberOfTrajectoryPairs[0]);
+  // (both members of every pair hop from the cage with the tagged molecule to the empty one)
+  EXPECT_NEAR(sums.speed[0], 2.0 * accumulator.speed[0], 1e-9 * accumulator.speed[0]);
 }

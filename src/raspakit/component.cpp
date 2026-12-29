@@ -100,6 +100,12 @@ Component::Component(Component::Type type, std::size_t componentId, const ForceF
       averageRosenbluthWeights(numberOfBlocks),
       averageGibbsRosenbluthWeights(numberOfBlocks)
 {
+  // A coefficient handed to the constructor is one that was given. The flag used to stay false here, so that
+  // every place that recomputes the coefficients of the components that were not given one (a pressure set
+  // afterwards, the replicas of the ladder drivers, the equation of state of the Python interface) replaced
+  // the given value, a coefficient of 1 for an ideal gas for instance, by the one of the equation of state.
+  fugacityCoefficientGiven = this->fugacityCoefficient.has_value();
+
   if (filenameData.has_value())
   {
     readComponent(componentId, forceField, filenameData.value());
@@ -139,6 +145,9 @@ Component::Component(const ForceField &forceField, std::string componentName, do
       averageGibbsRosenbluthWeights(numberOfBlocks),
       blockingPockets(blockingPockets)
 {
+  // (a coefficient handed in is one that was given, see the constructor above)
+  fugacityCoefficientGiven = this->fugacityCoefficient.has_value();
+
   totalMass = 0.0;
   netCharge = 0.0;
   for (const Atom &atom : atomList)
@@ -184,6 +193,12 @@ Component::Component(const ForceField &forceField, std::string componentName, do
   // The non-bonded pairs: the supplied pair lists fix the scaling of the pairs they name (a 1-4 pair they omit is
   // excluded by scaling zero, every other omitted pair interacts fully); the exclusions follow from the bond graph.
   buildIntraMolecularNonBondedPairs(forceField);
+
+  // The two ends of a flexible molecule, as a molecule file without 'EndToEndAtoms' and 'RepeatUnits' gets them:
+  // the end points of the longest path through the bonds. They were left unset here, so that a flexible molecule
+  // built in code had no backbone: its end-to-end distance, backbone and shape analyses and the double-bridging
+  // move found nothing to work on, where the same molecule read from a file has them.
+  if (!rigid) endToEndAtoms = this->connectivityTable.graphDiameterEndpoints();
 }
 
 // read the component from the molecule-file
@@ -2322,17 +2337,28 @@ void Component::computeRigidProperties()
     inertiaVector.y = temp;
   }
 
-  double rotlim = std::max(1.0e-2, inertiaVector.x + inertiaVector.y + inertiaVector.z) * 1.0e-5;
+  // A principal moment is taken as zero when it is small against the sum of the three; a body whose moments sum
+  // to (next to) nothing is a point. The threshold used to have an absolute floor, 1e-5 times at least 1e-2: for a
+  // small body (a sum of the moments below 1e-2, in reduced units or with atoms close together) the floor could lie
+  // above two of the moments and below the third, which gave a rigid body with one rotational degree of freedom.
+  // There is none: the largest moment is at most the sum of the other two, so that with a threshold relative to
+  // the sum the moments below it number none (non-linear), one (linear) or three (a point).
+  const double sumOfMoments = inertiaVector.x + inertiaVector.y + inertiaVector.z;
+  const bool pointMass = !(sumOfMoments > 1.0e-12);
+  const double rotlim = 1.0e-5 * sumOfMoments;
+  const bool zeroX = pointMass || inertiaVector.x < rotlim;
+  const bool zeroY = pointMass || inertiaVector.y < rotlim;
+  const bool zeroZ = pointMass || inertiaVector.z < rotlim;
 
-  inverseInertiaVector.x = (inertiaVector.x < rotlim) ? 0.0 : 1.0 / inertiaVector.x;
-  inverseInertiaVector.y = (inertiaVector.y < rotlim) ? 0.0 : 1.0 / inertiaVector.y;
-  inverseInertiaVector.z = (inertiaVector.z < rotlim) ? 0.0 : 1.0 / inertiaVector.z;
+  inverseInertiaVector.x = zeroX ? 0.0 : 1.0 / inertiaVector.x;
+  inverseInertiaVector.y = zeroY ? 0.0 : 1.0 / inertiaVector.y;
+  inverseInertiaVector.z = zeroZ ? 0.0 : 1.0 / inertiaVector.z;
 
   // an axis without rotational degree of freedom is exactly one that the integrator does not rotate about
   std::size_t index = 0;
-  if (inertiaVector.x < rotlim) ++index;
-  if (inertiaVector.y < rotlim) ++index;
-  if (inertiaVector.z < rotlim) ++index;
+  if (zeroX) ++index;
+  if (zeroY) ++index;
+  if (zeroZ) ++index;
 
   if(rigid)
   {
@@ -3079,6 +3105,88 @@ ConnectivityTable Component::readConnectivityTable(std::size_t size,
   return table;
 }
 
+// The checks of an entry '[[identifiers], "TYPE", [parameters]]' of the bonded terms of a molecule file, made before
+// anything in it is indexed.
+//
+// The identifiers were indexed as they came: a list shorter than the term needs was read past its end, and a list
+// of neither names nor atom indices (a negative or fractional index) made the entry match nothing without a word.
+// The parameters were taken from whatever was there: something that is no list gave no parameters, and a list
+// shorter than the potential needs was filled up with zeros (a spring without its length, say) while a longer one
+// was cut off, since the potentials copy what fits. The number of parameters is now the one of the potential, as
+// the reader of the framework terms and the Python interface already ask.
+static void requireIdentifierList(const nlohmann::basic_json<nlohmann::raspa_map> &identifiers, std::size_t count)
+{
+  if (!identifiers.is_array() || identifiers.size() != count)
+  {
+    throw std::runtime_error(std::format(
+        "the first element must be a list of {} identifiers (pseudo-atom names, or atom indices counted from 0), "
+        "got {}",
+        count, identifiers.dump()));
+  }
+  const bool names =
+      std::all_of(identifiers.begin(), identifiers.end(), [](const auto &value) { return value.is_string(); });
+  const bool indices = std::all_of(identifiers.begin(), identifiers.end(),
+                                   [](const auto &value) { return value.is_number_unsigned(); });
+  if (!names && !indices)
+  {
+    throw std::runtime_error(std::format(
+        "the identifiers must be all pseudo-atom names or all atom indices (integers counted from 0), got {}",
+        identifiers.dump()));
+  }
+}
+
+// (the number of parameters of the potential named 'name'; nothing for a name that is no potential, which is
+// refused where the potential is made)
+template <typename TypeEnum, std::size_t M>
+static std::optional<std::size_t> numberOfParametersOfPotential(
+    const std::map<std::string, TypeEnum, caseInsensitiveComparator> &definitionForString,
+    const std::array<std::size_t, M> &numberOfParameters, const std::string &name)
+{
+  const auto definition = definitionForString.find(name);
+  if (definition == definitionForString.end()) return std::nullopt;
+  const std::size_t index = static_cast<std::size_t>(std::to_underlying(definition->second));
+  if (index >= M) return std::nullopt;
+  return numberOfParameters[index];
+}
+
+// Whether a list shorter than the potential takes is a complete one. It is for the polynomial in cos(phi) of a
+// torsion: the coefficients that are left out are those of the higher powers, and zero (a polynomial of lower
+// degree). The LAMMPS styles 'nharmonic' and 'multi/harmonic' are handed over that way.
+template <typename TypeEnum>
+static bool trailingParametersMayBeLeftOut(
+    [[maybe_unused]] const std::map<std::string, TypeEnum, caseInsensitiveComparator> &definitionForString,
+    [[maybe_unused]] const std::string &name)
+{
+  if constexpr (std::is_same_v<TypeEnum, TorsionType>)
+  {
+    const auto definition = definitionForString.find(name);
+    return definition != definitionForString.end() && definition->second == TorsionType::Polynomial;
+  }
+  else
+  {
+    return false;
+  }
+}
+
+static std::vector<double> readPotentialParameterList(const nlohmann::basic_json<nlohmann::raspa_map> &parameters,
+                                                      std::optional<std::size_t> expected,
+                                                      bool trailingMayBeLeftOut = false)
+{
+  if (!parameters.is_array() ||
+      !std::all_of(parameters.begin(), parameters.end(), [](const auto &value) { return value.is_number(); }))
+  {
+    throw std::runtime_error(
+        std::format("the third element must be the list of the parameters (numbers), got {}", parameters.dump()));
+  }
+  if (expected.has_value() &&
+      (parameters.size() > *expected || (parameters.size() < *expected && !trailingMayBeLeftOut)))
+  {
+    throw std::runtime_error(
+        std::format("the potential takes {} parameters, {} were given", *expected, parameters.size()));
+  }
+  return parameters.get<std::vector<double>>();
+}
+
 std::vector<BondPotential> Component::readBondPotentials(const ForceField &forceField,
                                                          const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data)
 {
@@ -3123,8 +3231,12 @@ std::vector<BondPotential> Component::readBondPotentials(const ForceField &force
           std::string potential_name = item[1].get<std::string>();
 
           // parse [2]: the parameters
-          std::vector<double> potential_parameters =
-              item[2].is_array() ? item[2].get<std::vector<double>>() : std::vector<double>{};
+          std::vector<double> potential_parameters = readPotentialParameterList(
+              item[2], numberOfParametersOfPotential(BondPotential::definitionForString,
+                                                     BondPotential::numberOfBondParameters, potential_name));
+
+          // (a list of 2 names or of 2 atom indices, checked before its elements are looked at)
+          requireIdentifierList(item[0], 2);
 
           if (item[0][0].is_string() && item[0][1].is_string())
           {
@@ -3244,8 +3356,12 @@ std::vector<BendPotential> Component::readBendPotentials(const ForceField &force
           std::string potential_name = item[1].get<std::string>();
 
           // parse [2]: the parameters
-          std::vector<double> potential_parameters =
-              item[2].is_array() ? item[2].get<std::vector<double>>() : std::vector<double>{};
+          std::vector<double> potential_parameters = readPotentialParameterList(
+              item[2], numberOfParametersOfPotential(BendPotential::definitionForString,
+                                                     BendPotential::numberOfBendParameters, potential_name));
+
+          // (a list of 3 names or of 3 atom indices, checked before its elements are looked at)
+          requireIdentifierList(item[0], 3);
 
           if (item[0][0].is_string() && item[0][1].is_string() && item[0][2].is_string())
           {
@@ -3367,8 +3483,14 @@ std::vector<TorsionPotential> Component::readTorsionPotentials(
           std::string potential_name = item[1].get<std::string>();
 
           // parse [2]: the parameters
-          std::vector<double> potential_parameters =
-              item[2].is_array() ? item[2].get<std::vector<double>>() : std::vector<double>{};
+          std::vector<double> potential_parameters = readPotentialParameterList(
+              item[2],
+              numberOfParametersOfPotential(TorsionPotential::definitionForString,
+                                            TorsionPotential::numberOfTorsionParameters, potential_name),
+              trailingParametersMayBeLeftOut(TorsionPotential::definitionForString, potential_name));
+
+          // (a list of 4 names or of 4 atom indices, checked before its elements are looked at)
+          requireIdentifierList(item[0], 4);
 
           if (item[0][0].is_string() && item[0][1].is_string() && item[0][2].is_string() && item[0][3].is_string())
           {
@@ -3454,10 +3576,11 @@ std::vector<TorsionPotential> Component::readTorsionPotentials(
 // Generic reader for the internal potentials that are explicitly listed in the molecule-file with
 // atom indices (Urey-Bradley, inversion bends, improper torsions, and the cross terms). Each JSON
 // entry has the form [[id_0, ..., id_{N-1}], "TYPE", [p_0, p_1, ...]].
-template <typename PotentialType, std::size_t N, typename TypeEnum>
+template <typename PotentialType, std::size_t N, typename TypeEnum, std::size_t M>
 static std::vector<PotentialType> readExplicitInternalPotentials(
     const nlohmann::basic_json<nlohmann::raspa_map>& parsed_data, const std::string& key,
-    const std::map<std::string, TypeEnum, caseInsensitiveComparator>& definitionForString, std::size_t numberOfAtoms)
+    const std::map<std::string, TypeEnum, caseInsensitiveComparator>& definitionForString,
+    const std::array<std::size_t, M>& numberOfParameters, std::size_t numberOfAtoms)
 {
   std::vector<PotentialType> potentials{};
 
@@ -3481,6 +3604,14 @@ static std::vector<PotentialType> readExplicitInternalPotentials(
 
     try
     {
+      // Atom indices only, and whole ones: a fractional index was cut down to the atom before it, and a list that
+      // is no list was reported as an error of the JSON library.
+      if (!item[0].is_array() || item[0].size() != N ||
+          !std::all_of(item[0].begin(), item[0].end(), [](const auto& value) { return value.is_number_unsigned(); }))
+      {
+        throw std::runtime_error(
+            std::format("expected a list of {} atom indices (integers counted from 0), got {}", N, item[0].dump()));
+      }
       std::vector<std::size_t> identifiers = item[0].get<std::vector<std::size_t>>();
       if (identifiers.size() != N)
       {
@@ -3503,8 +3634,10 @@ static std::vector<PotentialType> readExplicitInternalPotentials(
         throw std::runtime_error(std::format("unknown potential type '{}'", potential_name));
       }
 
-      std::vector<double> potential_parameters =
-          item[2].is_array() ? item[2].get<std::vector<double>>() : std::vector<double>{};
+      // (a list of numbers, as many as the potential takes: see 'readPotentialParameterList')
+      std::vector<double> potential_parameters = readPotentialParameterList(
+          item[2], numberOfParametersOfPotential(definitionForString, numberOfParameters, potential_name),
+          trailingParametersMayBeLeftOut(definitionForString, potential_name));
 
       std::array<std::size_t, N> ids{};
       std::copy(identifiers.begin(), identifiers.end(), ids.begin());
@@ -3524,14 +3657,16 @@ std::vector<UreyBradleyPotential> Component::readUreyBradleyPotentials(
     const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data)
 {
   return readExplicitInternalPotentials<UreyBradleyPotential, 2>(
-      parsed_data, "UreyBradleys", UreyBradleyPotential::definitionForString, definedAtoms.size());
+      parsed_data, "UreyBradleys", UreyBradleyPotential::definitionForString,
+      UreyBradleyPotential::numberOfUreyBradleyParameters, definedAtoms.size());
 }
 
 std::vector<InversionBendPotential> Component::readInversionBendPotentials(
     const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data)
 {
   return readExplicitInternalPotentials<InversionBendPotential, 4>(
-      parsed_data, "InversionBends", InversionBendPotential::definitionForString, definedAtoms.size());
+      parsed_data, "InversionBends", InversionBendPotential::definitionForString,
+      InversionBendPotential::numberOfInversionBendParameters, definedAtoms.size());
 }
 
 std::vector<OutOfPlaneBendPotential> Component::readOutOfPlaneBendPotentials(
@@ -3551,42 +3686,48 @@ std::vector<TorsionPotential> Component::readImproperTorsionPotentials(
     const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data)
 {
   return readExplicitInternalPotentials<TorsionPotential, 4>(
-      parsed_data, "ImproperTorsions", TorsionPotential::definitionForString, definedAtoms.size());
+      parsed_data, "ImproperTorsions", TorsionPotential::definitionForString,
+      TorsionPotential::numberOfTorsionParameters, definedAtoms.size());
 }
 
 std::vector<BondBondPotential> Component::readBondBondPotentials(
     const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data)
 {
   return readExplicitInternalPotentials<BondBondPotential, 3>(
-      parsed_data, "BondBonds", BondBondPotential::definitionForString, definedAtoms.size());
+      parsed_data, "BondBonds", BondBondPotential::definitionForString, BondBondPotential::numberOfBondBondParameters,
+      definedAtoms.size());
 }
 
 std::vector<BondBendPotential> Component::readBondBendPotentials(
     const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data)
 {
   return readExplicitInternalPotentials<BondBendPotential, 3>(
-      parsed_data, "BondBends", BondBendPotential::definitionForString, definedAtoms.size());
+      parsed_data, "BondBends", BondBendPotential::definitionForString, BondBendPotential::numberOfBondBendParameters,
+      definedAtoms.size());
 }
 
 std::vector<BondTorsionPotential> Component::readBondTorsionPotentials(
     const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data)
 {
   return readExplicitInternalPotentials<BondTorsionPotential, 4>(
-      parsed_data, "BondTorsions", BondTorsionPotential::definitionForString, definedAtoms.size());
+      parsed_data, "BondTorsions", BondTorsionPotential::definitionForString,
+      BondTorsionPotential::numberOfBondTorsionParameters, definedAtoms.size());
 }
 
 std::vector<BendBendPotential> Component::readBendBendPotentials(
     const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data)
 {
   return readExplicitInternalPotentials<BendBendPotential, 4>(
-      parsed_data, "BendBends", BendBendPotential::definitionForString, definedAtoms.size());
+      parsed_data, "BendBends", BendBendPotential::definitionForString, BendBendPotential::numberOfBendBendParameters,
+      definedAtoms.size());
 }
 
 std::vector<BendTorsionPotential> Component::readBendTorsionPotentials(
     const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data)
 {
   return readExplicitInternalPotentials<BendTorsionPotential, 4>(
-      parsed_data, "BendTorsions", BendTorsionPotential::definitionForString, definedAtoms.size());
+      parsed_data, "BendTorsions", BendTorsionPotential::definitionForString,
+      BendTorsionPotential::numberOfBendTorsionParameters, definedAtoms.size());
 }
 
 void Component::readCMAPPotentials(const ForceField &forceField,

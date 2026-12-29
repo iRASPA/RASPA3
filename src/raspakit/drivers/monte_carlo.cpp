@@ -317,6 +317,11 @@ void MonteCarlo::setup()
     ++system_id;
   }
 
+  // What the boxes of a Gibbs ensemble know of each other, before anything reads a weight of them and after the
+  // loop above has said which box holds the fractional molecule of the serial swaps: taken before it, every box
+  // still held one, and each had the factor 1 / V of the other on top of its own.
+  System::shareGibbsState(systems);
+
   // what the moves need worked out before the first cycle: the ideal-gas Rosenbluth weight of the flexible molecules
   // that are inserted, deleted or probed with configurational bias and were given none
   // Systems that exchange their configurations by the parallel-tempering move are replicas of one system: across
@@ -561,9 +566,9 @@ void MonteCarlo::performCycle()
     System& selectedSecondSystem = systems[selectedSystemPair.second];
     // with a single system both references alias the same system: sample it once, not twice
     const bool hasSecondSystem = &selectedSecondSystem != &selectedSystem;
-    // (the weight of a box of the conventional Gibbs CFCMC moves depends on the other box, and a Widom move
-    // samples with it)
-    System::shareGibbsConventionalState(selectedSystem, selectedSecondSystem);
+    // (the weight of a box of the Gibbs CFCMC moves depends on the other box, and a Widom move samples with it)
+    // (of all the boxes: among three the fractional molecule of the swaps may be in the one that was not drawn)
+    System::shareGibbsState(systems);
 
     std::size_t selectedComponent = selectedSystem.randomComponent(random);
     if (auto& sink = selectedSystem.energyTermsLogSink; sink.numerical)
@@ -985,11 +990,47 @@ void MonteCarlo::equilibrate(std::function<void()> call_back_function, std::size
       const PropertyLambdaProbabilityHistogram::WangLandauPhase adjust =
           automaticEquilibration ? PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactorsWhenFlat
                                  : PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors;
+      // The fractional molecule of the serial Gibbs CFCMC swaps is in one of the two boxes at a time and walks the
+      // GC lambda of both: flat is the histogram of the two together, and the scaling factor is halved for both
+      // at once ('wangLandauHistogramsAreFlat'). Decided here, before a histogram of the pair is reset.
+      const auto walksBothBoxes = [&](std::size_t componentId)
+      {
+        return systems.size() == 2uz &&
+               std::ranges::all_of(
+                   systems, [&](const System& system)
+                   {
+                     return componentId < system.components.size() &&
+                            componentId < system.numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC.size() &&
+                            system.numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC[componentId] > 0uz;
+                   });
+      };
+      std::vector<std::uint8_t> flatInBothBoxes(systems.front().components.size(), std::uint8_t{0});
+      for (std::size_t componentId = 0; automaticEquilibration && componentId < flatInBothBoxes.size(); ++componentId)
+      {
+        if (!walksBothBoxes(componentId)) continue;
+        flatInBothBoxes[componentId] = PropertyLambdaProbabilityHistogram::wangLandauHistogramsAreFlat(
+                                           systems[0].components[componentId].lambdaGC,
+                                           systems[1].components[componentId].lambdaGC)
+                                           ? std::uint8_t{1}
+                                           : std::uint8_t{0};
+      }
       for (std::size_t system_id{0}; System& system : systems)
       {
-        for (Component& component : system.components)
+        for (std::size_t componentId = 0; Component& component : system.components)
         {
-          component.lambdaGC.WangLandauIteration(adjust);
+          const std::size_t id = componentId++;
+          if (automaticEquilibration && walksBothBoxes(id))
+          {
+            if (flatInBothBoxes[id])
+            {
+              component.lambdaGC.WangLandauIteration(
+                  PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors);
+            }
+          }
+          else
+          {
+            component.lambdaGC.WangLandauIteration(adjust);
+          }
           if (component.usesGibbsConventionalCFCMC())
           {
             component.lambdaGibbs.WangLandauIteration(adjust, true);
@@ -1083,8 +1124,9 @@ void MonteCarlo::equilibrate(std::function<void()> call_back_function, std::size
 void MonteCarlo::sampleProductionProperties(std::size_t sampleIndex)
 {
   Raspa27Scope p27_sampling("sampling");
-  // the weight of a box of the conventional Gibbs CFCMC moves depends on the molecules of the other box
-  if (systems.size() == 2uz) System::shareGibbsConventionalState(systems[0], systems[1]);
+  // the weight of a box of the Gibbs CFCMC moves depends on the other box: on its molecules for the conventional
+  // moves, and on the fractional molecule it holds for the serial swaps
+  System::shareGibbsState(systems);
   for (std::size_t system_id{0}; System& system : systems)
   {
     // the virial of this configuration before it is sampled: sampleProperties adds the current excess pressure to
@@ -1392,7 +1434,7 @@ void MonteCarlo::output()
 {
   // (What a box of the conventional Gibbs CFCMC moves knows of the other one is no part of a restart file: a run
   // that is read back with no cycles left wrote its lambda statistics without the bias of the other box.)
-  if (systems.size() == 2uz) System::shareGibbsConventionalState(systems[0], systems[1]);
+  System::shareGibbsState(systems);
   MCMoveCpuTime total;
   MCMoveStatistics countTotal;
   for (const System& system : systems)

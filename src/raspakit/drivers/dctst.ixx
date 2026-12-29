@@ -108,6 +108,9 @@ export struct DcTSTTransmissionAccumulator
    * pair): the forward (s = +1) and time-reversed (s = -1) members contribute |qdot| s Delta separately, and
    * speedTerminated[block] sums |qdot| over the contributing members, so that
    * kappa^cond = 2 selfConditioned / speedTerminated (identical to kappa^event when no trajectory is capped).
+   * selfCommittedConditioned[block] sums |qdot| s c over the same members, c being the cage the member
+   * committed to (+-1/2): the committed kappa_S of the members that ended by an event, which is what the
+   * conditioned kappas are compared with (f_cond and epsilon_cond).
    * Only the identity of the channels enters the estimate, not their timing, so the restriction removes the
    * bias of the capped trajectories (which carry no event) without introducing a new one.
    *
@@ -126,6 +129,7 @@ export struct DcTSTTransmissionAccumulator
     std::vector<double> speedTerminated;            ///< [block]
     std::vector<double> selfConditioned;            ///< [block]
     std::vector<double> collectiveConditioned;      ///< [block]
+    std::vector<double> selfCommittedConditioned;   ///< [block]
     std::vector<double> collectiveAfterCommitment;  ///< [block]
     std::array<double, static_cast<std::size_t>(EventChannel::Count)> localQChannelAfter{};
     std::array<double, static_cast<std::size_t>(EventChannel::Count)> channelTimeSumAfter{};
@@ -208,6 +212,8 @@ export struct DcTSTTransmissionAccumulator
     std::vector<double> self;           ///< [block] sum |qdot| (Delta^+ - Delta^-) (pair, plateau)
     std::vector<double> selfSmooth;     ///< [block] committor-smoothed
     std::vector<double> selfCommitted;  ///< [block]
+    /// The pairs whose difference is in the sums (a pair with as many other molecules in A as in B enters the
+    /// sums of its one class with both of its members, and counts once here).
     std::size_t members{0};
   };
   std::map<std::pair<std::size_t, std::size_t>, ClassSums> classes;
@@ -358,6 +364,11 @@ export struct DynamicallyCorrectedTST
   [[nodiscard]] static double smoothColumnDisplacement(std::optional<int> indexBefore, double smoothBefore,
                                                        std::optional<int> indexNow, double smoothNow,
                                                        std::optional<int> indexAfterAxialHop);
+  /// Event mode: the fractional distance from the center of the cage a molecule is committed to at which its hop
+  /// to the next cage along a lattice axis is registered, for cage planes 'planeSpacing' apart along that axis:
+  /// half a cell (the window) plus the commit distance, and never more than one cell (the center of the next
+  /// cage).
+  [[nodiscard]] static double hopThresholdAlongAxis(double commitDistance, double planeSpacing);
   /// Builds 'committorTable' from the free-energy profile (q grid and beta F) of the free-energy driver's JSON,
   /// 'barrierOffset' being the q of the barrier on that grid (lambda/2 for a conditioned profile over cage A).
   void buildCommittorTable(const std::vector<double>& q, const std::vector<double>& betaF, double barrierOffset);
@@ -372,7 +383,7 @@ export struct DynamicallyCorrectedTST
     struct Entry
     {
       double rate{0.0};
-      double weight{1.0};  ///< Fit weight (number of trajectory members behind the value).
+      double weight{1.0};  ///< Fit weight (number of trajectory pairs behind the value).
       double kappa{0.0};   ///< The recrossing factor of the class (post-stratified entries).
       double tstRatio{0.0};  ///< k^TST(n -> n') / k^TST (post-stratified entries).
       std::string source;  ///< "classes" or the file of a conditioned run.
@@ -516,6 +527,8 @@ export struct DynamicallyCorrectedTST
       double selfEventConditionedError{0.0};
       double collectiveEventConditioned{0.0};
       double collectiveEventConditionedError{0.0};
+      /// kappa_S^committed of the same trajectories, the divisor of the two conditioned ratios
+      double selfCommittedConditioned{0.0};
       double backCorrelationFactorConditioned{0.0};
       double collectiveExcessConditioned{0.0};
       /// Cap-corrected: the deviations from kappa_S^committed divided by 1 - p_0, with p_0 the flux-weighted
