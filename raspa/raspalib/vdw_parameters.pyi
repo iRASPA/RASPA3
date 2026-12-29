@@ -34,6 +34,7 @@ class VDWParameters:
         LENNARD_JONES_SECOND_ORDER_TAYLOR_SHIFTED: int = 18
         LENNARD_JONES_SWITCHED: int = 19
         LENNARD_JONES_FORCE_SWITCHED: int = 20
+        PHAST: int = 21
         REPULSIVE_HARMONIC: int = 100
 
     @typing.overload

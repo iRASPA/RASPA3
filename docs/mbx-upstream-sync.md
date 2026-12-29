@@ -55,9 +55,10 @@ The fork stores fields that upstream does not have in archives whose version num
 
 | Archive | Upstream | Fork | How the fork tells them apart |
 | :--- | :--- | :--- | :--- |
-| `ForceField` | 1, 2 (guest-field flag) | plain 1; tag `0x4D42…` \| layout 1 (guest-field flag, orientation rows, switch radius); older fork files plain 2..5 | Tagged versions cannot collide. A plain 2 is read in the upstream layout unless its bytes show the fork layout; for the external-field types `None`/`GridFile` the enclosing `System` version (≥ 5 = fork) decides. Upstream moving `ForceField` to 3 or more collides with the old fork files 3..5. |
+| `ForceField` | 1, 2 (guest-field flag) | plain 1; tag `0x4D42…` \| layout 1 (guest-field flag, orientation rows, switch radius) or layout 2 (+ PHAST settings); older fork files plain 2..6 | Tagged versions cannot collide. A plain 2 is read in the upstream layout unless its bytes show the fork layout; for the external-field types `None`/`GridFile` the enclosing `System` version (≥ 5 = fork) decides. Upstream moving `ForceField` to 3 or more collides with the old fork files 3..6. |
 | `System` | 4 | 5 (energy-bias settings) | Not yet: upstream moving to 5 collides. Move the fork fields under a tag then, and revisit the `ForceField` plain-2 hint. |
-| `RunningEnergy` | 2 | 3 (`frameworkInternal`) | Not yet: upstream moving to 3 collides. |
+| `RunningEnergy` | 2 | 3 (`frameworkInternal`), 4 (`phastMBD`) | Written as 1 or 2 unless `frameworkInternal` or `phastMBD` is non-zero; upstream moving to 3 collides with files that carry those terms. |
+| `EnergyStatus` | 2 | 3 (`phastMBD`) | Written as 2 unless `phastMBD` is non-zero; upstream moving to 3 collides with PHAST-MBD checkpoints. |
 
 Energy-bias maps are not stored in the binary restart. They are rebuilt from the restored host when the run continues, so on a flexible or UFF host a restart in production continues with a map of the host at the restart, not the map fixed at the start of production. Each map gives an exact kernel; the change is one state-dependent switch per restart.
 
