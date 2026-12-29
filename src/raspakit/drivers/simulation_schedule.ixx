@@ -7,6 +7,10 @@ import std;
 /// 'NumberOfEquilibrationCycles' : 'auto' ends the equilibration when the bias has converged, and at the latest
 /// after this number of cycles.
 export constexpr std::size_t automaticEquilibrationLimit{1000000};
+/// The same limit for 'ParallelTMMC', where 'TMMCMaximumEquilibrationCycles' replaces it. It is larger because the
+/// windows at the densest loadings take longest: CBMC of argon in FAU passed its tests after 200,000 to 500,000 cycles
+/// in 13 of 16 runs, and the slowest were still equilibrating at 600,000.
+export constexpr std::size_t tmmcAutomaticEquilibrationLimit{2000000};
 /// The Wang-Landau scaling factor at or below which a lambda bias counts as converged in an automatic
 /// equilibration (it starts at 0.01 and is halved on a flat histogram only).
 export constexpr double lambdaWangLandauTarget{1.0e-5};

@@ -1204,6 +1204,7 @@ const std::set<std::string_view, KeyLessWithoutCase> integerValuedKeys = {
       "SampleMovieEvery", "SampleNumberOfMoleculesEvolutionEvery", "SampleNumberOfMoleculesHistogramEvery",
       "SamplePolymerChainsEvery", "SampleRDFEvery", "SampleReweightingEvery", "SampleTrajectoryEvery",
       "SampleVACFEvery", "SampleVolumeEvolutionEvery", "StartingBead", "TMMCUpdateEvery", "TMMCMinimumWalkersPerWindow", "TMMCMaximumProductionCycles", "TMMCNumberOfWalkers", "TerminationEvents",
+      "TMMCMaximumEquilibrationCycles",
       "ThermostatChainLength", "TrajectoriesPerConfiguration", "UpperLimitNumberOfMoleculesHistogram",
       "WHAMIterations", "WHAMNumberOfPressures", "WhamMaximumIterations", "WriteBinaryRestartEvery",
       "WriteConventionalRDFEvery",
@@ -1912,7 +1913,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   }
   for (const char* key :
        {"TMMCMinimumWalkersPerWindow", "TMMCTargetRelativeLoadingError", "TMMCTargetRelativeBETAreaError",
-        "TMMCMaximumProductionCycles", "TMMCOptimizeLambda", "TMMCAdaptiveCeiling", "TMMCSharedBias", "TMMCBiasMethod",
+        "TMMCMaximumProductionCycles", "TMMCMaximumEquilibrationCycles", "TMMCOptimizeLambda", "TMMCAdaptiveCeiling",
+        "TMMCSharedBias", "TMMCBiasMethod",
         "TMMCEOSRoot", "TMMCCombinePathways", "TMMCLocalFugacity", "TMMCLocalFugacityRefinement",
         "TMMCEquilibrationLinkDrift", "TMMCEquilibrationWindowDrift", "TMMCEquilibrationBiasChange",
         "TMMCNumberOfWalkers", "TMMCAdaptiveWalkers", "TMMCTraceFractionalMolecule",
@@ -2058,6 +2060,12 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       }
       automaticEquilibration = true;
       numberOfEquilibrationCycles = automaticEquilibrationLimit;
+      // The limit of ParallelTMMC is an input option, as the one of its production is. With a restart file a larger
+      // limit continues an equilibration that ended at its limit ('extendEquilibration').
+      if (simulationType == SimulationType::ParallelTMMC)
+        numberOfEquilibrationCycles = parsed_data.contains("TMMCMaximumEquilibrationCycles")
+                                          ? positiveCount("TMMCMaximumEquilibrationCycles")
+                                          : tmmcAutomaticEquilibrationLimit;
     }
     else
     {
@@ -2065,6 +2073,11 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           "[Input reader]: 'NumberOfEquilibrationCycles' must be a non-negative integer or 'auto'\n");
     }
   }
+  // A number of cycles is itself the limit, also the number that replaces the limit of a restart file.
+  if (parsed_data.contains("TMMCMaximumEquilibrationCycles") &&
+      !(parsed_data.contains("NumberOfEquilibrationCycles") && jsonIsAuto(parsed_data["NumberOfEquilibrationCycles"])))
+    throw std::runtime_error(
+        "[Input reader]: 'TMMCMaximumEquilibrationCycles' requires 'NumberOfEquilibrationCycles' : 'auto'\n");
 
   std::optional<bool> hybridTM;
   if (parsed_data.contains("TMMCBiasMethod"))
@@ -8859,6 +8872,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::genera
     "TMMCTargetRelativeLoadingError",
     "TMMCTargetRelativeBETAreaError",
     "TMMCMaximumProductionCycles",
+    "TMMCMaximumEquilibrationCycles",
     "TMMCOptimizeLambda",
     "TMMCAdaptiveCeiling",
     "TMMCSharedBias",

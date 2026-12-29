@@ -2845,6 +2845,56 @@ TEST(PARALLEL_TMMC_BET, combined_targets_keep_sampling_for_dilute_loading)
   EXPECT_GT(priority[0], 0.0);
 }
 
+// An automatic equilibration ends at the latest after 2,000,000 cycles, or after 'TMMCMaximumEquilibrationCycles'.
+// The limit was a constant of 1,000,000 cycles, which the slowest runs of CBMC of argon in FAU came close to.
+TEST(INPUT_READER_TMMC, the_limit_of_an_automatic_equilibration_is_an_input_option)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  auto input = readParallelTMMCExample();
+  input["NumberOfWindows"] = "auto";
+  input["NumberOfThreads"] = 2;
+  input["NumberOfEquilibrationCycles"] = "auto";
+  input["TMMCNumberOfWalkers"] = "auto";
+  input["Components"][0]["CFCMC_CBMC_SwapProbability"] = 2.0;
+  input["Systems"][0]["MacroStateMaximumNumberOfMolecules"] = 150;
+  {
+    TemporaryInput file(input, "default_limit", workspace.path());
+    InputReader reader(file.path().filename().string());
+    EXPECT_TRUE(reader.automaticEquilibration);
+    EXPECT_EQ(reader.numberOfEquilibrationCycles, 2000000uz);
+  }
+  input["TMMCMaximumEquilibrationCycles"] = 350000;
+  {
+    TemporaryInput file(input, "given_limit", workspace.path());
+    InputReader reader(file.path().filename().string());
+    EXPECT_TRUE(reader.automaticEquilibration);
+    EXPECT_EQ(reader.numberOfEquilibrationCycles, 350000uz);
+    ParallelTMMC driver(reader);
+    EXPECT_TRUE(driver.automaticEquilibration);
+    EXPECT_EQ(driver.numberOfEquilibrationCycles, 350000uz);
+  }
+  for (const nlohmann::json& value : {nlohmann::json(0), nlohmann::json(-5), nlohmann::json("auto")})
+  {
+    auto bad = input;
+    bad["TMMCMaximumEquilibrationCycles"] = value;
+    EXPECT_FALSE(refusalOf(bad, "bad_limit", workspace.path()).empty()) << value.dump();
+  }
+  // A number of cycles is the limit itself, and a run without equilibration has none.
+  auto fixed = input;
+  fixed["TMMCNumberOfWalkers"] = 2;
+  fixed["NumberOfEquilibrationCycles"] = 20000;
+  EXPECT_NE(refusalOf(fixed, "fixed_length", workspace.path()).find("'TMMCMaximumEquilibrationCycles' requires"),
+            std::string::npos);
+  fixed.erase("TMMCMaximumEquilibrationCycles");
+  EXPECT_EQ(refusalOf(fixed, "fixed_length_alone", workspace.path()).find("TMMCMaximumEquilibrationCycles"),
+            std::string::npos);
+  // Only ParallelTMMC has this limit.
+  auto other = input;
+  other["SimulationType"] = "MonteCarlo";
+  EXPECT_FALSE(refusalOf(other, "other_driver", workspace.path()).empty());
+}
+
 TEST(INPUT_READER_TMMC, automatic_walker_and_lambda_sizes_respect_overrides)
 {
   TemporaryDirectory workspace = makeTmmcWorkspace();

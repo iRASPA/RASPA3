@@ -1613,7 +1613,9 @@ reported separately at the end of the simulation.
 
     With `"auto"` the equilibration ends when the bias has converged, checked
     every `"RescaleWangLandauEvery"` cycles, and at the latest after 1,000,000
-    cycles. At the limit the driver warns and continues to production by
+    cycles (2,000,000 for `"ParallelTMMC"`, where
+    `"TMMCMaximumEquilibrationCycles"` sets the limit). At the limit the driver
+    warns and continues to production by
     default. With `"TMMCSharedBias"` enabled, it stops if any test is outstanding.
     For `"MonteCarlo"` and for `"ReweightedHistogram"` with
     `"WHAMLambdaBiasMethod" : "WangLandau"`, the Wang-Landau factor
@@ -1923,6 +1925,12 @@ reported separately at the end of the simulation.
     `ComputeBET`, a framework and two successive precise, stable fits
     at the first temperature. Multiple temperatures require a loading
     target. See [Parallel TMMC](\ref driver_parallel_tmmc).
+
+-   `"TMMCMaximumEquilibrationCycles" : integer`\
+    The number of cycles after which an automatic `ParallelTMMC` equilibration
+    ends at the latest. Default: `2000000`. It requires
+    `"NumberOfEquilibrationCycles" : "auto"`. With a restart file, a larger
+    limit continues an equilibration that ended at its limit.
 
 -   `"TMMCNumberOfWalkers" : integer`\
     Total primary walker budget for automatic windows. Supply a positive

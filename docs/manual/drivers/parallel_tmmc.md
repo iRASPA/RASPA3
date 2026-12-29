@@ -1576,7 +1576,13 @@ also reports `frozenDirectWeight`, the applied `directWeight` and
 
 Wang-Landau halves its step when a window's histogram is flat.
 `"NumberOfEquilibrationCycles" : "auto"` ends equilibration once every
-window qualifies and passes an end-to-end test, or after 1,000,000 cycles.
+window qualifies and passes an end-to-end test, or at its limit of 2,000,000
+cycles. `"TMMCMaximumEquilibrationCycles"` sets another limit. A few rules
+follow the limit. After 70% of it a boundary between windows moves only
+for a larger gain, the reference of an integer window is no longer
+corrected on weak evidence, and a finalized range with a window that has
+not been crossed no longer grows. A range grows only while 10% of the
+limit remains. Before 70% of the limit a run does not depend on it.
 HybridTM uses the pooled stability checks described above. Wang–Landau
 checks `"TMMCWangLandauTarget"` (default `1e-4`). With sharing enabled,
 a complete, stable pooled estimate can also qualify a Wang–Landau window. In the test the bias of the window
@@ -1979,9 +1985,9 @@ one state point.
   helper trajectories, block data and travel tests. Use `WriteBinaryRestartEvery` to save them
   and `RestartFromBinaryFile` to resume. A HybridTM equilibration that reaches its cycle limit
   before every window has passed stops the run and always leaves a restart file. To continue it, set
-  `RestartFromBinaryFile` to `true` and `NumberOfEquilibrationCycles` to a number above the old
-  limit (1,000,000 for `"auto"`). The equilibration stays automatic. The new limit does not affect
-  an equilibration that has already converged.
+  `RestartFromBinaryFile` to `true` and `TMMCMaximumEquilibrationCycles`, or `NumberOfEquilibrationCycles`
+  itself, to a number above the old limit (2,000,000 for `"auto"`). The equilibration stays automatic.
+  The new limit does not affect an equilibration that has already converged.
 
 ## References
 
