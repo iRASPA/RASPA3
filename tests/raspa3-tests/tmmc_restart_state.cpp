@@ -1398,7 +1398,8 @@ TEST(TMMC_SHARED_BIAS, the_measured_part_of_a_too_wide_range_shortens_it)
 // less than a millionth. Their probability of 1e-7 was above the 1e-8 that allowed a shorter range, and the floor of
 // the scouts held the range as well. The reliable steps below such a top decide: the range ends at the lowest loading
 // that keeps the loading, also below the floor, but never below a loading that a scout reached from the empty pores.
-// A top with reliable steps is left alone, and so is a range whose lower steps are not reliable themselves.
+// A top with reliable steps is left alone while its window is on its way to a test, here in a refinement that began
+// 10,000 cycles ago, and so is a range whose lower steps are not reliable themselves.
 TEST(TMMC_SHARED_BIAS, a_top_without_reliable_steps_ends_at_the_loading_that_is_needed)
 {
   ParallelTMMCParameters p;
@@ -1433,6 +1434,7 @@ TEST(TMMC_SHARED_BIAS, a_top_without_reliable_steps_ends_at_the_loading_that_is_
     d.windowTravelTests.resize(1);
     d.walkerJsons.resize(1);
     d.windowTravelTests.front().refining = true;
+    d.windowTravelTests.front().refinementStart = d.windowTravelTests.front().batchCycle = 190000;
     auto& stats = d.outputJson["output"]["tmmc"];
     stats["denseCeilingScout"] = {{"agreement", true}};
     if (record) d.outputJson["initialization"]["ceilingScouts"] = {{"highestScoutPeak", visited}};
@@ -1483,6 +1485,85 @@ TEST(TMMC_SHARED_BIAS, a_top_without_reliable_steps_ends_at_the_loading_that_is_
     EXPECT_EQ(last.at("needed"), std::max(visited, 8uz));
     EXPECT_EQ(last.at("retainedReliable"), weak > 6uz);
     EXPECT_EQ(last.at("aboveReliable"), weak > 10uz);
+  }
+}
+
+// A top with reliable steps was left alone for as long as its steps stayed reliable, because its window can pass. The
+// counts do not tell whether it does. For CBMC of argon in FAU a range of 134 atoms, of which 132 were needed, had
+// reliable steps at every check from cycle 235,000 on, while its last window refined without a test until cycle
+// 294,000 and failed the test that followed: the range was shortened at cycle 365,000 and the run passed at 442,575,
+// where runs that were shortened before cycle 200,000 passed before 280,000. Such a top is left alone only while its
+// window is on its way to a test: during the test, and during a refinement that is not longer than its longest batch.
+TEST(TMMC_SHARED_BIAS, a_top_with_reliable_steps_is_left_alone_only_on_its_way_to_a_test)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 1;
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.sharedBias = p.hybridTM = true;
+  p.numberOfEquilibrationCycles = 1000000;
+  // The probability falls by exp(-3) per molecule above 5 molecules, and every step has reliable counts: 8 molecules
+  // are enough. The refinement of the window began at cycle 'start', and the checks are at cycles 200,000 and 205,000.
+  // The longest batch of a refinement takes 40,000 cycles.
+  struct Case
+  {
+    std::size_t start;
+    bool held, passed;
+    std::size_t failedTests, maximum;
+  };
+  for (const auto& [start, held, passed, failedTests, maximum] :
+       {Case{190000uz, false, false, 0uz, 10uz}, Case{165000uz, false, false, 0uz, 10uz},
+        Case{159999uz, false, false, 0uz, 8uz}, Case{0uz, false, false, 0uz, 8uz}, Case{0uz, true, false, 0uz, 10uz},
+        Case{0uz, true, true, 0uz, 10uz}, Case{190000uz, false, false, 1uz, 8uz},
+        Case{190000uz, true, false, 1uz, 10uz}})
+  {
+    SCOPED_TRACE(std::format("refinement from cycle {}, held {}, passed {}, {} failed tests", start, held, passed,
+                             failedTests));
+    auto system = makeSystem(Move::Types::SwapCBMC);
+    system.tmmc.maxMacrostate = 10;
+    ParallelTMMC d(std::move(system), {300.0}, p);
+    d.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    d.nitrogenBETPressurePlan = makePlan();
+    auto& scout = d.nitrogenBETFillingCeiling.emplace();
+    scout.meanOccupancy = 5.0;
+    scout.peakOccupancy = 6;
+    scout.saturationPressure = d.referencePressure;
+    d.adaptiveCeiling = d.ceilingFinalized = d.denseScoutDone = true;
+    d.ceilingFloor = 9;
+    d.ceilingLimit = 25;
+    d.windowTravelTests.resize(1);
+    d.walkerJsons.resize(1);
+    auto& test = d.windowTravelTests.front();
+    test.refining = true;
+    test.refinementStart = test.batchCycle = start;
+    test.biasHeld = held;
+    test.passed = passed;
+    test.failedTests = failedTests;
+    auto& stats = d.outputJson["output"]["tmmc"];
+    stats["denseCeilingScout"] = {{"agreement", true}};
+    d.outputJson["initialization"]["ceilingScouts"] = {{"highestScoutPeak", 6uz}};
+    auto& rows = d.systems.front().tmmc.cmatrix;
+    std::ranges::fill(rows, double3{});
+    for (std::size_t n = 0; n <= 10; ++n)
+    {
+      const double up = 1.0e5 * std::exp(n < 5 ? 1.0 : -3.0);
+      rows[n] = double3(1.0e5, 1.0e6 - 1.0e5 - up, up);
+    }
+    d.refineCeiling(200000);
+    EXPECT_EQ(d.maxMacrostate, 10uz);
+    for (auto& row : rows) row = row * 1.5;
+    d.refineCeiling(205000);
+    EXPECT_EQ(d.maxMacrostate, maximum);
+    // (a range that was shortened to what the loading needs is final)
+    EXPECT_EQ(d.ceilingLimit, maximum < 10uz ? maximum : 25uz);
+    ASSERT_TRUE(stats.contains("neededCeiling"));
+    const auto& last = stats.at("neededCeiling");
+    EXPECT_EQ(last.at("needed"), 8uz);
+    EXPECT_EQ(last.at("retainedReliable"), true);
+    EXPECT_EQ(last.at("aboveReliable"), true);
+    EXPECT_EQ(last.contains("overdue"), maximum < 10uz);
+    EXPECT_EQ(last.at("proposal"), maximum);
+    EXPECT_EQ(stats.contains("neededCeilingChecks") ? stats["neededCeilingChecks"].size() : 0uz,
+              maximum < 10uz ? 2uz : 0uz);
   }
 }
 
@@ -1592,7 +1673,7 @@ TEST(TMMC_SHARED_BIAS, a_top_that_its_refinement_waits_for_ends_at_the_loading_t
   for (const auto& [waited, burst, maximum, measured, start, fresh] :
        {Case{9uz, true, 8uz, 9uz}, Case{11uz, true, 10uz, 0uz}, Case{7uz, true, 10uz, 0uz},
         Case{9uz, false, 8uz, 10uz}, Case{11uz, false, 10uz, 10uz}, Case{0uz, false, 10uz, 10uz},
-        Case{0uz, false, 8uz, 10uz, 0uz}, Case{11uz, false, 10uz, 10uz, 0uz}, Case{7uz, true, 10uz, 0uz, 0uz},
+        Case{0uz, false, 8uz, 10uz, 0uz}, Case{11uz, false, 8uz, 10uz, 0uz}, Case{7uz, true, 10uz, 0uz, 0uz},
         Case{9uz, false, 8uz, 10uz, 190000uz, false}, Case{0uz, false, 8uz, 10uz, 0uz, false},
         Case{0uz, false, 10uz, 10uz, 190000uz, false}})
   {
@@ -1656,7 +1737,11 @@ TEST(TMMC_SHARED_BIAS, a_top_that_its_refinement_waits_for_ends_at_the_loading_t
     // The range is cut for a step that is waited for alone. A refinement that waits for every step has just begun,
     // unless it began five of its longest batches ago: the steps above 8 molecules are then stalled, with a support of
     // 3 where 16 are needed, and the steps below them are measured well enough in the counts of the run.
-    EXPECT_EQ(last.at("aboveReliable"), maximum == 10uz);
+    // A refinement of that length that waits for no step at all has reliable counts and a bias that does not settle:
+    // its range is cut as well (see 'a_top_with_reliable_steps_is_left_alone_only_on_its_way_to_a_test').
+    const bool overdue = waited > 10uz && start == 0uz;
+    EXPECT_EQ(last.at("aboveReliable"), maximum == 10uz || overdue);
+    EXPECT_EQ(last.contains("overdue"), overdue);
     EXPECT_EQ(last.contains("awaited"), waited < 10uz);
     EXPECT_EQ(last.contains("stalled"), start == 0uz && waited < 10uz);
     if (waited == 9uz) EXPECT_EQ(last.at("awaited"), 9uz);

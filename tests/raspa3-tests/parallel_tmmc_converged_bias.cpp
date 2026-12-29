@@ -958,6 +958,90 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, production_uses_the_boundary_limit_of_equilib
   EXPECT_FALSE(simulation.checkProduction(cycles += 1000));
 }
 
+// Production finishes on a range of which the missing loading exceeds the limit by less than its own error: more
+// samples cannot make the range larger. The report of the isotherm has to judge the range in the same way. It compared
+// without the error, and warned to increase the upper bound for a run that had just converged: CBMC of argon in FAU
+// with 131 atoms, where the estimate was 0.015 +/- 0.084 % against the limit of 0.01 %.
+TEST(PARALLEL_TMMC_CONVERGED_BIAS, the_report_judges_the_range_as_production_does)
+{
+  ScopedCurrentPath scratch(scratchDirectory("tmmc_report_range"));
+  auto parameters = makeParameters();
+  parameters.automaticProduction = parameters.automaticWindows = true;
+  parameters.numberOfBlocks = 5;
+  parameters.reweightingPressureRange = {10.0, 100.0};
+  ParallelTMMC simulation(makeSwappingSystem(), {300.0}, parameters);
+  simulation.setup();
+  simulation.productionTravel.resize(2);
+  for (std::size_t id = 0; id < 2; ++id)
+  {
+    simulation.productionTravel[id].crossings = parameters.requiredWindowCrossings;
+    auto& m = simulation.systems[id].tmmc;
+    simulation.productionStartCollectionMatrices.push_back(m.cmatrix);
+    for (std::size_t b = 0; b < parameters.numberOfBlocks; ++b)
+    {
+      for (auto& row : m.cmatrix) row += double3(100, 800, 100);
+      // One block has most of the insertions into the last loading, so that the tail beyond it is poorly known.
+      if (id == 1 && b == 2) m.cmatrix[m.maxMacrostate - 1uz - m.minMacrostate] += double3(0, 0, 100);
+      simulation.blockCollectionMatrices[id].push_back(m.cmatrix);
+    }
+  }
+  const double limit = 1.e-4;
+  std::size_t cycles = 10000;
+  struct Check
+  {
+    bool converged;
+    double missing, error;
+  };
+  auto production = [&](double pressure)
+  {
+    simulation.reweightingPressureRange = {10.0, pressure};
+    const bool converged = simulation.checkProduction(cycles += 1000);
+    const auto& check = simulation.outputJson["output"]["tmmc"]["productionChecks"][0];
+    EXPECT_EQ(check.at("missingLoadingLimit"), limit);
+    return Check{converged, check.at("maxMissingLoading").get<double>(), check.at("missingLoadingError").get<double>()};
+  };
+  auto report = [&]
+  {
+    simulation.performTransitionMatrixAnalysis();
+    simulation.stream.flush();
+    const auto text = combinedOutput();
+    return std::pair{simulation.outputJson["output"]["tmmc"]["isothermSupport"][0],
+                     text.substr(text.rfind("Collection-matrix support"))};
+  };
+
+  // Raise the pressure until the estimate exceeds the limit, by less than its error.
+  double pressure = 100.0;
+  auto check = production(pressure);
+  while (check.missing <= limit && pressure < 1.e8) check = production(pressure *= 1.02);
+  ASSERT_GT(check.missing, limit);
+  ASSERT_LT(check.missing - check.error, limit);
+  EXPECT_TRUE(check.converged);
+  {
+    const auto [support, text] = report();
+    EXPECT_NEAR(support.at("maxMissingLoading").get<double>(), check.missing, 1.e-12);
+    EXPECT_NEAR(support.at("missingLoadingError").get<double>(), check.error, 1.e-12);
+    EXPECT_FALSE(support.contains("ceilingPressuresPa")) << support.dump();
+    EXPECT_FALSE(text.contains("Increase the upper bound")) << text;
+  }
+
+  // Raise it further, until the error no longer explains the excess.
+  while (check.missing - check.error <= limit && pressure < 1.e8) check = production(pressure *= 1.02);
+  ASSERT_GT(check.missing - check.error, limit);
+  EXPECT_FALSE(check.converged);
+  {
+    const auto [support, text] = report();
+    ASSERT_TRUE(support.contains("ceilingPressuresPa")) << support.dump();
+    // (the pressures are listed from the lowest: the last one is the highest pressure of the isotherm)
+    EXPECT_NEAR(support.at("ceilingPressuresPa").back().get<double>(), pressure, 1.e-9 * pressure);
+    EXPECT_TRUE(text.contains(std::format("WARNING: the loadings above N = {} would change the loading by more than "
+                                          "0.01 % at {} pressures, by {:.2g} +/- {:.2g} % at most. Increase the upper "
+                                          "bound.",
+                                          simulation.maxMacrostate, support.at("ceilingPressuresPa").size(),
+                                          100.0 * check.missing, 100.0 * check.error)))
+        << text;
+  }
+}
+
 TEST(PARALLEL_TMMC_CONVERGED_BIAS, loading_error_resumes_low_window_despite_unrelated_crossing_failure)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_loading_error"));

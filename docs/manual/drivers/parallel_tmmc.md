@@ -1132,7 +1132,8 @@ such a top decide. The range ends at the lowest loading for which
 - each of the last three increments below it has reliable statistics, that
   is 16 units of accumulated acceptance probability in each direction;
 - an increment above it does not, or the refinement of its window still
-  waits for it;
+  waits for it, or a window that holds loadings above it is no longer on
+  its way to a test (see below);
 - the loadings above it change the mean loading at the highest pressure by
   less than half of the limit for growth. This is tested for the loadings
   that were measured above it, and for four extrapolated loadings beyond it,
@@ -1149,7 +1150,17 @@ the increments below the first one that is waited for decide alone, with
 the extrapolation that would make a range grow from there. `awaited` in
 `neededCeiling` is the loading below that increment.
 
-A top with reliable increments is left alone, because its window can pass.
+A top with reliable increments is left alone, because its window can pass,
+as long as that window is on its way to a test: while it is tested, and
+while its refinement has not lasted longer than its longest batch of 40,000
+cycles, after which a bias that has settled is tested anyway. A refinement
+beyond that has a bias that does not settle, and a failed test tells the
+same about the travel. The range then ends at the needed loading, and
+`overdue` in `neededCeiling` marks the estimate. For CBMC of argon in FAU a
+range of 134 atoms, of which 132 were needed, had reliable increments from
+cycle 235,000 on, while its last window refined without a test until cycle
+294,000 and failed the test that followed. The run passed at cycle 442,575,
+where runs that were shortened before cycle 200,000 passed before 280,000.
 A refinement that still waits for the increments below the new end as well
 has only just begun, and does not count, unless an increment above that end
 is stalled: the refinement has waited for longer than its longest batch and
@@ -1876,7 +1887,12 @@ production lengths.
 
 Increase the
 upper bound if `isothermSupport.ceilingPressuresPa` lists pressures.
-Longer sampling alone cannot correct a truncated range. For a disconnected
+These are the pressures at which the loadings beyond the range would change
+the loading by more than the limit, by the same test as in production: an
+estimate that exceeds the limit by less than its own error is not listed.
+`isothermSupport.maxMissingLoading` and `missingLoadingError` give the
+largest estimate over the pressures and its error, as fractions of the
+loading. Longer sampling alone cannot correct a truncated range. For a disconnected
 distribution the isotherm files give `nan` for loadings and errors and the
 driver skips BET and coexistence calculations. If only uncertainty is
 unavailable, the files retain the loadings and give `nan` for errors.

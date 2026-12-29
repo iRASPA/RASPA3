@@ -3025,6 +3025,14 @@ static double missingLoading(const std::vector<double>& logPi, double delta, std
   return missingLoading(edge, slope + delta, static_cast<double>(lowest + size - 1uz), mean);
 }
 
+// Whether a range misses too much of the loading, given the estimate of what it misses and the error of that estimate.
+// More samples do not make a range larger, they only tell better what it misses, so that an estimate within its own
+// error of the limit is no finding: for CBMC of argon in FAU that error is larger than the limit itself after 590,000
+// cycles. Production and the report of the isotherm share the test. The report compared without the error, and warned
+// about a range on which production had just finished without objection: 0.015 +/- 0.084 % against a limit of 0.01 %
+// for argon in FAU with 131 atoms.
+static bool missesLoading(double missing, double error, double limit) { return missing - error > limit; }
+
 // The number of loadings to add to a range that misses too much of the loading: the smallest number after which a
 // further extension would change the loading by less than the limit, with the same tail. Always adding the most is
 // too much for a full pore, where each loading costs a factor of ten and its insertions are accepted a few times in a
@@ -4780,7 +4788,14 @@ static AwaitedLinks awaitedLinks(const ParallelTMMC& driver, std::span<const Win
 // at the top then waits for loadings that do not change the isotherm. Sampling does not settle them, but the steps
 // below them do: when these are reliable and show that everything above a lower loading changes the loading at the
 // highest pressure by less than half of what makes a range grow, the range ends there. The half keeps the shortened
-// range from growing at the next check. A top with reliable steps is left alone, because its window can pass.
+// range from growing at the next check. A top with reliable steps is left alone, because its window can pass: as long
+// as that window is on its way to a test. It is while it is tested, and while its refinement has not lasted longer
+// than its longest batch, after which a bias that has settled is tested anyway. A refinement beyond that has a bias
+// that does not settle, and a failed test tells the same about the travel. Reliable counts do not make such a window
+// pass: for CBMC of argon in FAU a range of 134 atoms, of which 132 were needed, had reliable steps at every check
+// from cycle 235,000 on, while its last window refined without a test until cycle 294,000 and then failed one. The
+// range was shortened at cycle 365,000, when a step had lost its support, and the run passed at 442,575. Runs of the
+// same system that were shortened before cycle 200,000 passed before 280,000.
 // A step for which a refinement waits is such a step without reliable statistics, whatever the counts of the run say
 // about it. These counts then do not tell what lies above it either: the steps below the first of them decide alone,
 // with the same extrapolation that would make a range grow from there.
@@ -4808,6 +4823,20 @@ static std::optional<std::size_t> neededCeilingProposal(const ParallelTMMC& driv
   const auto waiting = [&](std::size_t k) { return k < awaited.size() && awaited[k]; };
   const auto stalls = [&](std::size_t k) { return k < stalled.size() && stalled[k]; };
   const auto reliable = [&](std::size_t k) { return reliableLink(links[k], bins); };
+  // Whether a window that holds loadings above an end is no longer on its way to a test (see above).
+  const auto overdueAbove = [&](std::size_t end)
+  {
+    const auto& walkers = driver.systems;
+    if (tests.size() != walkers.size()) return false;
+    for (std::size_t id = 0; id < walkers.size(); ++id)
+    {
+      const auto& test = tests[id];
+      if (walkers[id].tmmc.maxMacrostate <= end || test.biasHeld || test.passed) continue;
+      if (test.failedTests > 0uz) return true;
+      if (test.refining && cycle > test.refinementStart + maximumRefinementBatchCycles) return true;
+    }
+    return false;
+  };
   // A stalled step does not get the statistics that its window needs, and what it took to stall tells that its
   // loading is improbable. When the counts of the run are reliable for it and for the steps above it, they tell how
   // improbable, and the loadings above an end are counted as they were measured. In FAU the steps to 131 and to 132
@@ -4855,12 +4884,14 @@ static std::optional<std::size_t> neededCeilingProposal(const ParallelTMMC& driv
       stalledAbove = stalledAbove || stalls(k);
     }
     if ((waitedAbove && !waitedBelow) || stalledAbove) sampled = false;
-    const bool accepted = settled && !sampled;
+    const bool overdue = sampled && overdueAbove(*needed);
+    const bool accepted = settled && (!sampled || overdue);
     nlohmann::json check = {{"cycle", cycle}, {"maximum", upper}, {"measured", anchor + steps}, {"floor", floor},
                             {"needed", *needed}, {"retainedReliable", settled}, {"aboveReliable", sampled},
                             {"proposal", accepted ? *needed : upper}};
     if (reached < measured) check["awaited"] = anchor + reached;
     if (stalledAbove) check["stalled"] = true;
+    if (overdue) check["overdue"] = true;
     if (counted) check["countedSteps"] = counted;
     stats["neededCeiling"] = check;
     if (!accepted) return;
@@ -7215,10 +7246,8 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
     productionRangeInsufficient |= insufficient;
     // Keep every physical safeguard and requested loading target independent
     // of the extra confirmation samples requested by BET alone.
-    // More samples do not make a range larger, they only tell better what it misses. An estimate within its own error
-    // of the limit does not hold production: for CBMC of argon in FAU that error is larger than the limit itself after
-    // 590,000 cycles.
-    const bool missed = missing - missingError > loadingLimit;
+    // (an estimate within its own error of the limit does not hold production, see missesLoading)
+    const bool missed = missesLoading(missing, missingError, loadingLimit);
     readyExceptBET &= supported && !extendAll && !missed &&
                       (!targetRelativeLoadingError || worstError <= *targetRelativeLoadingError) &&
                       std::ranges::all_of(flags, [](auto flag) { return !flag; });
@@ -9068,9 +9097,26 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
           if (fullSupport) point["localCeilingProbability"] = meanAndCeiling(logPi, delta, minMacrostate).second;
           outputJson["output"]["tmmc"]["localFugacity"][temperatureIndex]["equilibrium"].push_back(std::move(point));
         }
-        if (fullSupport && !closedCeiling(*this) &&
-            missingLoading(logPi, delta, minMacrostate) > missingLoadingLimit(*this))
-          validity["ceilingPressuresPa"].push_back(targetPressure);
+        if (fullSupport && !closedCeiling(*this))
+        {
+          // The same test as in production, with the error of the estimate where the blocks give one.
+          const double gap = missingLoading(logPi, delta, minMacrostate);
+          double gapError = 0.0;
+          if (errorsAvailable)
+          {
+            std::vector<double> gaps(availableBlocks);
+            for (std::size_t block = 0; block < availableBlocks; ++block)
+              gaps[block] = missingLoading(jackknifeLogPi[block], delta, minMacrostate);
+            gapError = jackknifeErrorEstimate(gaps, gap, availableBlocks);
+          }
+          if (!validity.contains("maxMissingLoading") || gap > validity["maxMissingLoading"].get<double>())
+          {
+            validity["maxMissingLoading"] = gap;
+            validity["missingLoadingError"] = gapError;
+          }
+          if (missesLoading(gap, gapError, missingLoadingLimit(*this)))
+            validity["ceilingPressuresPa"].push_back(targetPressure);
+        }
 
         std::array<std::vector<double>, 3> blockValues;
         for (std::size_t branch = 0; branch < 3uz; ++branch)
@@ -9132,8 +9178,10 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
     }
     if (validity.contains("ceilingPressuresPa"))
       std::print(stream, "WARNING: the loadings above N = {} would change the loading by more than {:g} % at {} "
-                         "pressures. Increase the upper bound.\n",
-                 maxMacrostate, 100.0 * missingLoadingLimit(*this), validity["ceilingPressuresPa"].size());
+                         "pressures, by {:.2g} +/- {:.2g} % at most. Increase the upper bound.\n",
+                 maxMacrostate, 100.0 * missingLoadingLimit(*this), validity["ceilingPressuresPa"].size(),
+                 100.0 * validity["maxMissingLoading"].get<double>(),
+                 100.0 * validity["missingLoadingError"].get<double>());
     if (!fullSupport)
     {
       outputJson["output"]["tmmc"]["temperatures"].push_back(temperature);
