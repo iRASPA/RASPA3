@@ -1,167 +1,178 @@
-# RASPA 3 - Installation Guide
+# RASPA 3 – Installation Guide
 
-RASPA 3 is a modern Monte Carlo simulation package built with C++ modules (C++23 on Windows, C++26 on Linux and macOS).
-Pre-built binaries are **statically linked** and do not require external runtime libraries.
-If you only want to *use* classical RASPA 3, download a pre-built package.
-To use **MBX many-body potentials** or develop from source, follow Section 2 below.
+RASPA 3 is a modern Monte‑Carlo simulation package that uses C++ modules. The source build selects C++23 on Windows and C++26 on Linux and macOS.
+Pre‑built binaries are **statically linked** and therefore do not require any external runtime libraries.
+If you only want to *use* RASPA 3, download a pre‑built package.
+If you want to *develop* or *debug* RASPA 3, follow the build‑from‑source instructions.
 
----
-
-## 1. Quick Start (Pre-built Classical RASPA 3 Packages)
-
-Official classical releases are published on the upstream GitHub Releases tab:
-
-| Platform        | File suffix | Example                                      |
-| --------------- | ----------- | -------------------------------------------- |
-| Conda           | -           | `conda install -c conda-forge raspa3 raspalib` |
-| Debian / Ubuntu | `.deb`      | `raspa-{VERSION}-{OS}-{ARCH}-{AVX}.deb`      |
-| RPM-based Linux | `.rpm`      | `raspa-{VERSION}-{OS}-{ARCH}-{AVX}.rpm`      |
-| macOS           | `.pkg`      | `raspa-{VERSION}-mac-{ARCH}.pkg`             |
-| Windows         | `.exe`      | `raspa-{VERSION}-windows-{ARCH}-{AVX}.exe`   |
+Use a compiler and standard-library combination that provides the C++ `std` module.
 
 ---
 
-## 2. Building from Source (RASPA3-MBX & Classical)
+## 1. Quick Start (Pre‑built Packages)
+
+All official releases are published on the **GitHub “Releases” tab**.
+Choose the file that matches your operating system, CPU architecture and AVX capability.
+
+| Platform        | File suffix | Example                                           |
+| --------------- | ----------- | ------------------------------------------------- |
+| Conda           | –           | install with `conda install raspa3 raspalib`      |
+| Debian / Ubuntu | `.deb`      | `raspa‑{VERSION}‑{OS}‑{ARCH}‑{AVX}.deb`      |
+| RPM‑based Linux | `.rpm`      | `raspa‑{VERSION}‑{OS}‑{ARCH}‑{AVX}.rpm` |
+| macOS           | `.pkg`      | `raspa‑{VERSION}‑mac‑{ARCH}.pkg`                      |
+| Windows         | `.exe`      | `raspa‑{VERSION}‑windows‑{ARCH}‑{AVX}.exe`       |
+
+### 1.1 Conda (all platforms)
+
+```bash
+conda install -c conda-forge raspa3 raspalib
+```
+
+### 1.2 Debian / Ubuntu (.deb)
+
+```bash
+apt install ./raspa3-<VERSION>-ubuntu<20|22|24>-<ARCH>-<AVX>.deb
+```
+
+### 1.3 RPM‑based Linux (.rpm)
+
+```bash
+rpm -i raspa3-<VERSION>-<OS>-<ARCH>-<AVX>.rpm
+```
+
+*To unpack without installing:* `rpm2cpio raspa3-*.rpm | cpio -idmv`
+
+### 1.4 macOS (.pkg)
+
+Pick either the arm64 version (Apple silicon) or the x86_64 version (intel chips). Double‑click the `.pkg` and follow the wizard.
+
+### 1.5 Windows (.exe)
+
+Run the `.exe`; the wizard adds `%RASPA3_HOME%\bin` to your `%PATH%`.
+
+### 1.6 Choosing AVX2 vs AVX‑512
+
+| Binary         | Use when                                             |
+| -------------- | ---------------------------------------------------- |
+| core‑avx2      | Intel ≥ Haswell (2013) or any AMD ≥ Excavator (2015) |
+| skylake‑avx512 | Intel CPUs with AVX‑512 (≈ 25 % faster)              |
+
+---
+
+## 2. Building from Source
 
 ### 2.1 Prerequisites
 
-| Package                | Min. version |
+| Package                | Min. version |
 | ---------------------- | ------------ |
-| clang / clang++        | 18 (20+ recommended) |
+| clang/clang++          | 18           |
 | cmake                  | 4.3.0        |
 | ninja                  | 1.11         |
 | python                 | 3.11         |
-| BLAS + LAPACK + FFTW3  | double precision |
+| BLAS + LAPACK          | 64‑bit ints  |
 | HDF5                   | 1.12         |
-| OpenMP                 | latest       |
+| OpenMP · OpenCL        | latest       |
+
+### 2.2 Build with Conda (recommended)
+
+```bash
+git clone https://github.com/iRASPA/RASPA3.git
+cd RASPA3
+conda env create -f env.yml
+conda activate raspa3
+cmake --preset=linux_conda  # or mac_conda / windows_conda_raspa3
+ninja -C build
+ninja -C build install      # optional
+```
+
+**Note**: remove the package ocl-icd from env.yml for Mac and Windows installations, as OpenCL is only available for Linux. For MacOS using the system OpenCL is recommended.
+
+**Note**: it is often necessary to add the conda installed libraries raspa3 links against to your dynamic library path using `export LD_LIBRARY_PATH=${CONDA_PREFIX}/lib:$LD_LIBRARY_PATH`.
 
 <a id="build-public-mbx-for-the-rigid-guest-model"></a>
-<a id="optional-mbx-support"></a>
 
-### 2.2 Optional MBX Support (Recommended Conda Builds)
+### Optional MBX support
 
-The `raspa-mbx-macos` (macOS) and `raspa-mbx` (Linux) presets enable `-DBUILD_MBX=ON`. By default, CMake automatically fetches MBX v1.4.0, patches out its `fftw_cleanup()` call (which otherwise invalidates process-wide FFTW plans), enables RASPA's direct-polarization derivative hooks, and compiles MBX with the same compiler and C++ runtime—no separate MBX build step is needed.
+`-DBUILD_MBX=ON` adds the MBX potentials. It needs double-precision FFTW and OpenMP. CMake fetches MBX v1.4.0 and compiles it as part of RASPA3, with the same compiler and C++ runtime, so there is nothing to install first. This in-tree build takes out the `fftw_cleanup()` call in the particle-mesh Ewald of MBX: the call invalidates every FFTW plan of the process and crashes with FFTW 3.3.11.
 
-#### macOS (Apple Silicon & Intel, Conda)
-
-```bash
-git clone https://github.com/Chung-Research-Group/RASPA3-MBX.git
-cd RASPA3-MBX
-conda env create -f env-mbx-macos.yml
-conda activate raspa3-mbx
-cmake --preset raspa-mbx-macos
-cmake --build build-mbx-app --target raspa3 --parallel 4
-```
-
-#### Linux (x86-64, Conda)
+An installed MBX is used instead when `MBX_ROOT` (a CMake or an environment variable) names its prefix or when `RASPA_USE_SYSTEM_MBX=ON`. It has to be built with the same compiler and C++ ABI as RASPA3, and it keeps the `fftw_cleanup()` call. The Linux x86-64 `raspa-mbx` preset works this way. From the [integration checkout with its Conda environment active](README.md#building), install MBX:
 
 ```bash
-git clone https://github.com/Chung-Research-Group/RASPA3-MBX.git
-cd RASPA3-MBX
-conda env create -f env-mbx.yml
-conda activate raspa3-mbx
-cmake --preset raspa-mbx
-cmake --build build-mbx-app --target raspa3 --parallel 4
+(
+  set -e
+  mbx_src=$(mktemp -d)
+  git clone --depth 1 --branch v1.4.0 https://github.com/paesanilab/MBX.git "$mbx_src"
+  cd "$mbx_src"
+  autoreconf -fi
+  FFTW_HOME="$CONDA_PREFIX" CC="$CONDA_PREFIX/bin/clang" CXX="$CONDA_PREFIX/bin/clang++" \
+    LDFLAGS="-L$CONDA_PREFIX/lib" ./configure --prefix="$CONDA_PREFIX"
+  make -j4
+  make install
+)
 ```
 
-> **Using an external MBX installation (optional):** If you prefer to link against a separately installed MBX prefix, pass `-DMBX_ROOT=/path/to/mbx` (or export `MBX_ROOT`) when running `cmake`. It must be compiled with the same compiler and C++ standard library (`libc++` on macOS, `libstdc++` on Linux) as RASPA3:
->
-> ```bash
-> (
->   set -e
->   raspa_src="$PWD"
->   mbx_src=$(mktemp -d)
->   git clone --depth 1 --branch v1.4.0 https://github.com/paesanilab/MBX.git "$mbx_src"
->   python3 "$raspa_src/src/raspakit/mbx/gpu-pme/prepare.py" --without-device-hooks "$mbx_src"
->   cd "$mbx_src"
->   autoreconf -fi
->   FFTW_HOME="$CONDA_PREFIX" CC="$CONDA_PREFIX/bin/clang" CXX="$CONDA_PREFIX/bin/clang++" \
->     CPPFLAGS="-I$CONDA_PREFIX/include -Dfftw_cleanup=raspa_mbx_fftw_cleanup" \
->     CXXFLAGS="-O2 -include algorithm" \
->     LDFLAGS="-L$CONDA_PREFIX/lib" ./configure --prefix="$CONDA_PREFIX"
->   make -j4
->   make install
-> )
-> ```
->
-> For air-gapped (offline) in-tree builds, pass `-DFETCHCONTENT_SOURCE_DIR_MBX=/path/to/MBX-1.4.0`. For a classical-only build without MBX, use `--preset raspa-classical-macos` (macOS) or `--preset raspa-classical` (Linux).
+Continue with the [RASPA3 build and example](README.md#building). If MBX is already installed in another compatible prefix, pass that directory as `-DMBX_ROOT` when configuring RASPA3. Set `BUILD_MBX=OFF` for a classical build. Set `FETCHCONTENT_SOURCE_DIR_MBX` to a checkout of MBX v1.4.0 to build in tree without network access.
 
-### 2.3 macOS (Homebrew, without Conda)
+### 2.3 Linux examples
 
-Install Homebrew's LLVM toolchain (which includes C++ module metadata), `lld`, `libomp`, `fftw`, `ninja`, and `cmake` (Ensure Xcode Command Line Tools are installed via `xcode-select --install`):
-
-**With MBX enabled (`raspa-mbx-homebrew`):**
-
-```zsh
-brew install llvm lld libomp fftw ninja cmake
-export PATH="$(brew --prefix llvm)/bin:$PATH"
-git clone https://github.com/Chung-Research-Group/RASPA3-MBX.git
-cd RASPA3-MBX
-cmake --preset raspa-mbx-homebrew
-cmake --build build-mbx-app --target raspa3 --parallel 4
-```
-
-**Classical RASPA 3 + Python bindings & unit tests (`macos-apple-silicon`):**
-
-```zsh
-brew install llvm lld libomp fftw hdf5 libaec ninja cmake lapack
-export PATH="$(brew --prefix llvm)/bin:$PATH"
-git clone https://github.com/Chung-Research-Group/RASPA3-MBX.git
-cd RASPA3-MBX
-cmake -B build --preset=macos-apple-silicon
-ninja -C build
-```
-
-### 2.4 Linux System Package Builds (Classical)
-
-> **Toolchain requirement:** These upstream Linux distribution presets require **CMake >= 4.3** and **Clang >= 20** with `libc++.modules.json` installed under `/usr/lib/x86_64-unknown-linux-gnu/libc++.modules.json` (for example from an upstream LLVM release archive and Kitware CMake). On standard Ubuntu 24.04 or Fedora 40 workstations without those upgrades, use the Conda recipe in Section 2.2 with `--preset raspa-classical` (or `--preset raspa-mbx`).
-
-#### Ubuntu 24.04
+#### Ubuntu 24.04
 
 ```bash
 sudo apt install -y git ca-certificates cmake ninja-build \
   llvm lld clang clang-tidy libc++-dev libc++abi-dev \
-  libomp-dev libclang-rt-dev libunwind-dev zlib1g-dev \
-  ocl-icd-opencl-dev opencl-headers libfftw3-dev \
-  python3 python3-dev liblapack64-dev libblas64-dev
+  libomp-dev libclang-rt-dev python3 python3-dev \
+  liblapack64-dev libblas64-dev
 
-git clone https://github.com/Chung-Research-Group/RASPA3-MBX.git
-cd RASPA3-MBX
+git clone https://github.com/iRASPA/RASPA3.git
+cd RASPA3
 cmake -B build --preset=linux-x86_64-core-avx2-ubuntu-24
 ninja -C build
+ninja -C build install
 ```
 
-#### Fedora 40
+#### Fedora 40
 
 ```bash
 sudo dnf install -y git llvm lld cmake clang clang-tools-extra ninja-build \
-  libomp-devel libcxx libcxx-devel libcxx-static libcxxabi libcxxabi-devel libcxxabi-static \
-  llvm-libunwind-static zlib-devel ocl-icd-devel opencl-headers \
-  fftw-devel lapack-devel blas-devel python3 python3-devel
+  libomp-devel libcxx libcxx-devel libcxxabi libcxxabi-devel \
+  lapack64 blas64 python3 python3-devel
 
-git clone https://github.com/Chung-Research-Group/RASPA3-MBX.git
-cd RASPA3-MBX
+git clone https://github.com/iRASPA/RASPA3.git
+cd RASPA3
 cmake -B build --preset=linux-x86_64-core-avx2-fedora-40
 ninja -C build
+ninja -C build install
+```
+
+### 2.4 macOS (Homebrew)
+
+```zsh
+brew install llvm lld libomp hdf5 libaec ninja cmake doxygen graphviz lapack
+export PATH="$(brew --prefix llvm)/bin:$PATH"  # clang‑18
+export HDF5_ROOT="$(brew --prefix hdf5)"
+git clone https://github.com/iRASPA/RASPA3.git
+cd RASPA3
+cmake -B build --preset=macos-apple-silicon  # or macos-x64-core-avx2
+ninja -C build
+ninja -C build install
 ```
 
 ---
 
 ## 3. CMake Presets
 
-Run `cmake --list-presets` to inspect all available presets. Common shortcuts:
+Run `cmake --list-presets` to see every preset.
+Common shortcuts:
 
-| Preset                                 | Target                                       |
-| -------------------------------------- | -------------------------------------------- |
-| `raspa-mbx-macos`                      | macOS + Conda (`env-mbx-macos.yml`), MBX ON  |
-| `raspa-mbx-homebrew`                   | macOS + Homebrew, MBX ON                     |
-| `raspa-classical-macos`                | macOS + Conda, Classical (`BUILD_MBX=OFF`)   |
-| `raspa-mbx`                            | Linux + Conda (`env-mbx.yml`), MBX ON        |
-| `raspa-classical`                      | Linux + Conda, Classical (`BUILD_MBX=OFF`)   |
-| `macos-apple-silicon`                  | macOS Apple Silicon + Homebrew (full suite)  |
-| `linux-x86_64-core-avx2-ubuntu-24`     | Ubuntu 24.04, AVX2                           |
-| `windows_conda_raspa3`                 | Windows + Conda                              |
+| Preset                                 | Target                |
+| -------------------------------------- | --------------------- |
+| linux\_conda                           | Generic Linux + Conda |
+| linux-x86\_64-core-avx2-ubuntu-24      | Ubuntu 24, AVX2       |
+| linux-x86\_64-skylake-avx512-fedora-40 | Fedora 40, AVX‑512    |
+| mac\_conda                             | macOS + Conda         |
+| macos-apple-silicon                    | macOS Apple Silicon   |
+| windows\_conda\_raspa3                 | Windows + Conda       |
 
 ---
 
-Need help? Open an issue on [GitHub](https://github.com/Chung-Research-Group/RASPA3-MBX/issues).
+Need help?  Open an issue on [GitHub](https://www.github.com/iRASPA/RASPA3/issues) or ask on the discussion forum.
