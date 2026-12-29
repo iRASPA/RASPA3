@@ -8598,6 +8598,8 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::genera
     "JointTMMCWalkers",
     "JointTMMCOverlap",
     "JointTMMCMaxWorkers",
+    "JointTMMCAdaptiveWalkers",
+    "JointTMMCReplicaExchange",
     "JointTMMCFugacityScales",
     "JointTMMCAxisBias",
     "JointTMMCCenterBias",

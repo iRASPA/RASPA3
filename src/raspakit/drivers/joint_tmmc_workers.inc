@@ -57,14 +57,26 @@ void writeJointInput(const std::filesystem::path& dir, const nlohmann::basic_jso
   };
   if (input.contains("ForceField") && input.at("ForceField").is_string())
     copyLocalPath(input.at("ForceField").get<std::string>());
+  auto copyFieldPaths = [&](const auto& obj, std::initializer_list<const char*> keys)
+  {
+    for (const char* key : keys)
+    {
+      if (!obj.contains(key)) continue;
+      const auto& val = obj.at(key);
+      if (val.is_string())
+        copyLocalPath(val.template get<std::string>());
+      else if (val.is_array())
+        for (const auto& entry : val)
+          if (entry.is_string()) copyLocalPath(entry.template get<std::string>());
+    }
+  };
   if (input.contains("Systems") && input.at("Systems").is_array())
   {
     for (const auto& sys : input.at("Systems"))
     {
       if (!sys.is_object()) continue;
-      for (const char* key :
-           {"FileName", "ForceField", "MBXSettingsFile", "FrameworkDefinition", "ExternalFieldGridFileName"})
-        if (sys.contains(key) && sys.at(key).is_string()) copyLocalPath(sys.at(key).get<std::string>());
+      copyFieldPaths(sys, {"ForceField", "FileName", "MBXSettingsFile", "FrameworkDefinition",
+                           "ExternalFieldGridFileName", "BlockingPocketsFileName"});
     }
   }
   if (input.contains("Components") && input.at("Components").is_array())
@@ -72,8 +84,7 @@ void writeJointInput(const std::filesystem::path& dir, const nlohmann::basic_jso
     for (const auto& comp : input.at("Components"))
     {
       if (!comp.is_object()) continue;
-      for (const char* key : {"FileName", "BlockingPocketsFileName"})
-        if (comp.contains(key) && comp.at(key).is_string()) copyLocalPath(comp.at(key).get<std::string>());
+      copyFieldPaths(comp, {"FileName", "BlockingPocketsFileName"});
     }
   }
   std::ofstream config(dir / "simulation.json");
@@ -103,7 +114,7 @@ struct JointWorker
     }
   }
   void start(const std::filesystem::path& dir, const std::string& device, bool useChannel = true,
-             bool createProcessGroup = false)
+             bool createProcessGroup = false, bool capture = false)
   {
     int fds[2]{-1, -1};
     if (useChannel && ::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds))
@@ -152,6 +163,7 @@ struct JointWorker
       }
     }
     std::string workerMarker = "RASPA_JOINT_TMMC_WORKER=1";
+    std::string captureMarker = "RASPA_JOINT_TMMC_CAPTURE=1";
     std::string signal = std::format("RASPA_JOINT_TMMC_SOCKET={}", channel);
     std::string cuda = "CUDA_VISIBLE_DEVICES=" + device;
     std::vector<char*> env;
@@ -159,12 +171,14 @@ struct JointWorker
     {
       std::string_view variable(*p);
       if (variable.starts_with("RASPA_JOINT_TMMC_WORKER=") || variable.starts_with("RASPA_JOINT_TMMC_SOCKET=") ||
+          variable.starts_with("RASPA_JOINT_TMMC_CAPTURE=") ||
           (!device.empty() && variable.starts_with("CUDA_VISIBLE_DEVICES=")) ||
           (!raspaDirEnv.empty() && variable.starts_with("RASPA_DIR=")))
         continue;
       env.push_back(*p);
     }
     env.push_back(workerMarker.data());
+    if (capture) env.push_back(captureMarker.data());
     if (useChannel) env.push_back(signal.data());
     if (!device.empty()) env.push_back(cuda.data());
     if (!raspaDirEnv.empty()) env.push_back(raspaDirEnv.data());
@@ -249,6 +263,14 @@ void ParallelTMMC::runJoint([[maybe_unused]] InputReader& reader)
                                                   reader.systems.front().components[1].name};
   if (componentNames[0].empty() || componentNames[1].empty() || componentNames[0] == componentNames[1])
     throw std::invalid_argument("Joint ParallelTMMC requires two distinct non-empty component names");
+  for (const auto& name : componentNames)
+    if (caseInSensStringCompare(name, "SimulationBox") || caseInSensStringCompare(name, "Velocities"))
+      throw std::invalid_argument("Joint ParallelTMMC component names cannot use reserved restart keys");
+  const bool mobileHost =
+      (reader.systems.front().framework.has_value() && reader.systems.front().framework->hasMobileAtoms()) ||
+      static_cast<bool>(reader.systems.front().uffHost);
+  const bool tetheredProtons = std::ranges::any_of(
+      reader.systems.front().components, [](const Component& c) { return !c.tetheredProtonHopSiteGroups.empty(); });
   // Free the coordinator's System (including any MBX/CUDA context) before spawning worker processes.
   reader.systems.clear();
   reader.systems.shrink_to_fit();
@@ -258,7 +280,7 @@ void ParallelTMMC::runJoint([[maybe_unused]] InputReader& reader)
   std::ifstream source("simulation.json");
   nlohmann::basic_json<nlohmann::raspa_map> input = nlohmann::json::parse(source);
   if (!input.contains("JointTMMCCenterBias")) input["JointTMMCCenterBias"] = true;
-  if (dispatchJointGrid(reader, matrix, initialCounts, input, root, seed)) return;
+  if (dispatchJointGrid(reader, matrix, initialCounts, mobileHost, tetheredProtons, input, root, seed)) return;
   if (!fs::create_directory(root)) throw std::runtime_error("Joint ParallelTMMC requires a fresh joint-tmmc directory");
   input.erase("JointTMMCWalkers");
   input["SimulationType"] = "MonteCarloTransitionMatrix";
@@ -287,7 +309,7 @@ void ParallelTMMC::runJoint([[maybe_unused]] InputReader& reader)
     input["RandomSeed"] = streamSeed;
     writeJointInput(dir, input);
     const std::string device = devices.empty() ? "" : devices[i % devices.size()];
-    workers[i].start(dir, device, true, topCoordinator);
+    workers[i].start(dir, device, true, topCoordinator, !topCoordinator && std::getenv("RASPA_JOINT_TMMC_CAPTURE"));
     report["walkers"].push_back({{"index", i}, {"pid", workers[i].pid}, {"seed", streamSeed}, {"device", device}});
     std::cout << std::format("Joint ParallelTMMC walker {} pid {} seed {}\n", i, workers[i].pid, streamSeed)
               << std::flush;

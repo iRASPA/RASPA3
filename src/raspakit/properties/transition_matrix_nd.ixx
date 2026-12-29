@@ -132,6 +132,9 @@ export struct TransitionMatrixMultidimensional
   std::vector<std::array<std::size_t, 4>> departed;
   std::vector<std::size_t> earlyVisits;
   std::array<double, 2> halfEnergy{};
+  // Production-only edge-to-edge traversals, counted separately on each walker.
+  std::array<std::size_t, 2> lastEndpoint{}, traversals{};
+  void recordEndpoint(std::size_t axis, std::size_t coordinate);
   std::size_t startRow{}, lastRow{}, pathSteps{}, plannedSteps{}, dwell{}, maxDwell{};
   void beginCrossings(const std::vector<std::size_t> &population, std::size_t cycles, std::size_t steps);
   void flushTravel();
