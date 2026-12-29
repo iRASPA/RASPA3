@@ -923,13 +923,19 @@ TEST(energy_bet_area, njw_finds_the_short_post_step_window_despite_a_flat_peak)
     // The negative tilt moves the maximum to 0.0701. Two more points on
     // the flat peak suffice to recover a consistent post-step window.
     EXPECT_TRUE(fit.monolayerPressureConsistent);
-    EXPECT_NEAR(fit.gravimetricArea, 996.0, 7.0);
+    // The line through that window gives 990 to 1003 m²/g with the tilt. The area is read at the monolayer point,
+    // which the window contains: 985.4 to 985.9 m²/g.
+    ASSERT_TRUE(fit.monolayerPoint);
+    EXPECT_LE(fit.windowLow, fit.monolayerPoint->relativePressure);
+    EXPECT_GE(fit.windowHigh, fit.monolayerPoint->relativePressure);
+    EXPECT_NEAR(fit.gravimetricAreaOf(fit.monolayerPoint->windowCapacity), 996.0, 7.0);
+    EXPECT_NEAR(fit.gravimetricArea, 985.65, 0.35);
     if (tilt < 0.0) EXPECT_DOUBLE_EQ(fit.windowHigh, points[309 - 126].relativePressure);
     if (tilt == 0.0)
     {
       EXPECT_DOUBLE_EQ(fit.windowLow, points[289 - 126].relativePressure);
       EXPECT_DOUBLE_EQ(fit.windowHigh, points[310 - 126].relativePressure);
-      EXPECT_NEAR(fit.cConstant, 209.85, 0.02);
+      EXPECT_NEAR(fit.monolayerPoint->windowCConstant, 209.85, 0.02);
       EXPECT_NEAR(fit.rSquared, 0.99906451, 1.e-7);
 
       // Sample every fourth pressure with each possible grid offset.
@@ -948,7 +954,7 @@ TEST(energy_bet_area, njw_finds_the_short_post_step_window_despite_a_flat_peak)
     }
     const auto fixed = BETSurfaceArea::fromIsothermFixedWindow(points, mass, 9059.4, fit.windowLow, fit.windowHigh,
                                                                crossSection, 47.5, 91.89);
-    EXPECT_NEAR(fixed.monolayerCapacity, fit.monolayerCapacity, 1.e-9);
+    EXPECT_NEAR(fixed.monolayerCapacity, fit.monolayerPoint->windowCapacity, 1.e-9);
   }
 }
 
@@ -975,6 +981,10 @@ TEST(energy_bet_area, sampled_window_requires_five_distinct_pressures_and_a_suff
 
 // Both pockets give exact BET lines. The second has fewer points, but
 // wins when it spans a wider pressure ratio. Equal ratios favor the first.
+// That decided the area: 10 or 40 molecules, by the last digit of a pressure. Both pockets hold a maximum of
+// n (1 - x)² inside their window, and the larger one is the monolayer point in all four cases: the monolayer of the
+// whole surface. The window that is reported is the one around it. (The choice among the windows still decides
+// which line an isotherm without a monolayer point is estimated from.)
 TEST(energy_bet_area, sampled_window_breaks_ties_by_pressure_ratio_then_distinct_count)
 {
   for (const auto &[high, wider] : {std::pair{0.125, false}, std::pair{std::nextafter(0.125, 1.0), false},
@@ -993,8 +1003,12 @@ TEST(energy_bet_area, sampled_window_breaks_ties_by_pressure_ratio_then_distinct
     addLine(0.0625, high, 5, 40.0, 81.0);
     const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
     EXPECT_TRUE(fit.monolayerPressureConsistent);
-    EXPECT_DOUBLE_EQ(fit.windowLow, wider ? 0.0625 : 0.015625);
-    EXPECT_DOUBLE_EQ(fit.windowHigh, wider ? high : 0.03125);
+    ASSERT_TRUE(fit.monolayerPoint) << wider;
+    EXPECT_NEAR(fit.monolayerPoint->relativePressure, 0.1, 1.e-9);
+    EXPECT_NEAR(fit.monolayerCapacity, 40.0, 1.e-7);
+    EXPECT_DOUBLE_EQ(fit.windowLow, 0.0625);
+    EXPECT_DOUBLE_EQ(fit.windowHigh, high);
+    EXPECT_NEAR(fit.monolayerPoint->windowCapacity, 40.0, 1.e-7);
   }
 }
 
@@ -1021,9 +1035,22 @@ TEST(energy_bet_area, sampled_window_takes_the_most_precise_of_equally_straight_
     addLine(0.0235, 0.05, 12, 8.4, 1650.0, 1.2e-4);
     const auto fit = BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
     EXPECT_TRUE(fit.monolayerPressureConsistent);
-    EXPECT_NEAR(fit.monolayerCapacity, wide ? 8.0 : 8.4, 0.02) << error;
-    if (wide) EXPECT_LT(fit.windowHigh, 0.01);
-    else EXPECT_GT(fit.windowLow, 0.01);
+    // The area no longer follows that choice. n (1 - x)² is 0.6% larger on the shoulder than on the plateau, so the
+    // monolayer point is on the shoulder whichever line the search prefers, and the window around it is reported.
+    // (With 1% of scatter the largest value is a point of the plateau: no rule reads a monolayer to better than the
+    // scatter of the loadings that it is read from.)
+    ASSERT_TRUE(fit.monolayerPoint) << error << " " << wide;
+    if (error < 5.e-3)
+    {
+      EXPECT_NEAR(fit.monolayerCapacity, 8.4, 0.03) << error;
+      EXPECT_GT(fit.windowLow, 0.01);
+      EXPECT_NEAR(fit.monolayerPoint->windowCapacity, 8.4, 0.02) << error;
+    }
+    else
+    {
+      EXPECT_GT(fit.monolayerCapacity, 8.0);
+      EXPECT_LT(fit.monolayerCapacity, 8.45);
+    }
   }
 }
 
@@ -1050,13 +1077,17 @@ TEST(energy_bet_area, the_valid_windows_contain_the_area_on_either_side_of_a_jum
     const auto &valid = *fit.validWindows;
     EXPECT_LE(valid.lowestCapacity, 8.0 + 1.e-3);
     EXPECT_GE(valid.highestCapacity, 8.4 - 1.e-3);
-    EXPECT_LE(valid.lowestCapacity, fit.monolayerCapacity);
-    EXPECT_GE(valid.highestCapacity, fit.monolayerCapacity);
+    ASSERT_TRUE(fit.monolayerPoint);
+    EXPECT_LE(valid.lowestCapacity, fit.monolayerPoint->windowCapacity);
+    EXPECT_GE(valid.highestCapacity, fit.monolayerPoint->windowCapacity);
     EXPECT_NEAR(fit.gravimetricAreaOf(fit.monolayerCapacity), fit.gravimetricArea, 1.e-9 * fit.gravimetricArea);
     fitted.push_back(fit.monolayerCapacity);
     means.push_back(valid.meanCapacity);
   }
-  EXPECT_GT(fitted[1] - fitted[0], 0.35);
+  // The line that the search prefers jumps from the plateau (8.0) to the shoulder (8.4) between these two. The area
+  // is read at the monolayer point, on the shoulder in both, and does not jump with it.
+  EXPECT_NEAR(fitted[0], 8.4, 0.03);
+  EXPECT_DOUBLE_EQ(fitted[1], fitted[0]);
   EXPECT_NEAR(means[0], means[1], 0.01);
 }
 
@@ -1430,4 +1461,320 @@ TEST(energy_bet_area, the_window_of_a_sparse_isotherm_does_not_begin_at_the_orig
   EXPECT_EQ(with.windowLow, without.windowLow);
   EXPECT_EQ(with.windowHigh, without.windowHigh);
   EXPECT_NEAR(with.monolayerCapacity, without.monolayerCapacity, 1.0e-9 * std::max(1.0, without.monolayerCapacity));
+}
+
+namespace
+{
+double classicalLoading(double x, double capacity, double c)
+{
+  return capacity * c * x / ((1.0 - x) * (1.0 + (c - 1.0) * x));
+}
+
+BETSurfaceArea readOffPoints(const std::vector<IsothermPoint> &points)
+{
+  return BETSurfaceArea::fromIsotherm(points, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
+}
+}  // namespace
+
+// The capacity of an isotherm that is read off its points is its loading where n (1 - x)² is largest. For a BET
+// isotherm that is its monolayer, at the pressure 1 / (sqrt(C) + 1), whatever C is and however few pressures there
+// are: between them the isotherm is read in the coordinates of BET.
+TEST(energy_bet_area, the_monolayer_point_of_a_bet_isotherm_holds_its_monolayer)
+{
+  for (const double c : {12.0, 80.0, 1500.0, 60000.0})
+  {
+    for (const int perDecade : {5, 10, 25})
+    {
+      std::vector<IsothermPoint> points;
+      for (int i = 0;; ++i)
+      {
+        const double x = 1.e-6 * std::pow(10.0, static_cast<double>(i) / perDecade);
+        if (x > 0.5) break;
+        points.push_back({x, classicalLoading(x, 7.0, c)});
+      }
+      const auto fit = readOffPoints(points);
+      ASSERT_TRUE(fit.monolayerPoint) << "C = " << c << ", " << perDecade << " pressures per decade";
+      const auto &point = *fit.monolayerPoint;
+      EXPECT_EQ(fit.betStatus(), "Valid");
+      EXPECT_TRUE(fit.monolayerPressureConsistent);
+      EXPECT_FALSE(fit.monolayerPointMissing);
+      const double pressure = 1.0 / (std::sqrt(c) + 1.0);
+      EXPECT_NEAR(point.relativePressure, pressure, 1.e-8 * pressure);
+      EXPECT_NEAR(fit.monolayerCapacity, 7.0, 1.e-8);
+      EXPECT_NEAR(fit.cConstant, c, 1.e-7 * c);
+      EXPECT_NEAR(fit.gravimetricArea, fit.gravimetricAreaOf(7.0), 1.e-8 * fit.gravimetricArea);
+      // The window that is reported is one that contains the point, and its line gives the same monolayer here.
+      EXPECT_GT(point.windows, 0uz);
+      EXPECT_LE(fit.windowLow, point.relativePressure);
+      EXPECT_GE(fit.windowHigh, point.relativePressure);
+      EXPECT_NEAR(point.windowCapacity, 7.0, 1.e-7);
+      EXPECT_NEAR(point.windowCConstant, c, 1.e-5 * c);
+    }
+  }
+}
+
+// On two kinds of sites no line is the isotherm, and the capacity of a line follows its window: by more than 2% over
+// the windows that pass here. The monolayer point is a property of the isotherm. It is the maximum of the function
+// itself, to 1 in 10,000 on either grid, and it does not move when the pressures above 0.02 are tabulated five times
+// as densely.
+TEST(energy_bet_area, the_monolayer_point_follows_neither_the_window_nor_the_grid)
+{
+  const auto loading = [](double x) { return classicalLoading(x, 10.0, 200.0) + classicalLoading(x, 3.0, 5.0); };
+  const auto tabulate = [&](bool dense)
+  {
+    std::vector<IsothermPoint> points;
+    for (int i = 0; i <= 600; ++i)
+    {
+      const double x = 1.e-4 * std::pow(3000.0, i / 600.0);
+      if (i % 5 && !(dense && x > 0.02)) continue;
+      points.push_back({x, loading(x)});
+    }
+    return readOffPoints(points);
+  };
+  // The maximum of n (1 - x)² by a search in three parts.
+  double low = 1.e-3, high = 0.3;
+  const auto product = [&](double x) { return loading(x) * (1.0 - x) * (1.0 - x); };
+  for (int step = 0; step < 200; ++step)
+  {
+    const double first = low + (high - low) / 3.0, second = high - (high - low) / 3.0;
+    (product(first) < product(second) ? low : high) = product(first) < product(second) ? first : second;
+  }
+  const double pressure = 0.5 * (low + high);
+  const double capacity = loading(pressure);
+  ASSERT_GT(pressure, 0.02);
+  ASSERT_LT(pressure, 0.25);
+
+  const auto coarse = tabulate(false), dense = tabulate(true);
+  ASSERT_TRUE(coarse.monolayerPoint && dense.monolayerPoint);
+  EXPECT_EQ(coarse.betStatus(), "Valid");
+  EXPECT_EQ(dense.betStatus(), "Valid");
+  EXPECT_NEAR(coarse.monolayerCapacity, capacity, 1.e-4 * capacity);
+  EXPECT_NEAR(dense.monolayerCapacity, capacity, 1.e-4 * capacity);
+  EXPECT_NEAR(coarse.monolayerPoint->relativePressure, pressure, 2.e-3 * pressure);
+  EXPECT_NEAR(dense.monolayerPoint->relativePressure, pressure, 2.e-3 * pressure);
+  EXPECT_GT(dense.monolayerPoint->windows, coarse.monolayerPoint->windows);
+  ASSERT_TRUE(coarse.validWindows);
+  EXPECT_GT(coarse.validWindows->highestCapacity - coarse.validWindows->lowestCapacity, 0.02 * capacity);
+}
+
+// Pores that fill while the monolayer on their walls completes. Lines through the pressures below the filling pass
+// all four criteria, and the isotherm holds no monolayer there: n (1 - x)² rises all the way into the filling, and it
+// turns after it, where no line is a BET line. The area of such a window is an estimate and says so. (IRMOF-16 with
+// argon at 87 K: 3580 m²/g from a window below the filling of the pores.)
+TEST(energy_bet_area, pores_that_fill_before_the_monolayer_leave_no_monolayer_point)
+{
+  std::vector<IsothermPoint> points;
+  for (int i = 0; i <= 160; ++i)
+  {
+    const double x = 1.e-5 * std::pow(0.4e5, i / 160.0);
+    points.push_back({x, classicalLoading(x, 10.0, 100.0) + 100.0 / (1.0 + std::pow(0.15 / x, 12.0))});
+  }
+  const auto fit = readOffPoints(points);
+  ASSERT_TRUE(fit.validWindows);
+  EXPECT_GT(fit.validWindows->count, 0uz);
+  EXPECT_FALSE(fit.monolayerPoint);
+  EXPECT_TRUE(fit.monolayerPointMissing);
+  EXPECT_FALSE(fit.monolayerPressureConsistent);
+  EXPECT_EQ(fit.betStatus(), "NoMonolayerPoint");
+  // The line through the window that was chosen stays as the estimate.
+  EXPECT_NEAR(fit.monolayerCapacity, 10.0, 1.0);
+  EXPECT_LT(fit.windowHigh, 0.15);
+  EXPECT_GT(fit.gravimetricArea, 0.0);
+
+  // Without the filling the same sites have their monolayer point.
+  for (std::size_t i = 0; i < points.size(); ++i)
+    points[i].moleculesPerCell = classicalLoading(points[i].relativePressure, 10.0, 100.0);
+  const auto open = readOffPoints(points);
+  ASSERT_TRUE(open.monolayerPoint);
+  EXPECT_EQ(open.betStatus(), "Valid");
+  EXPECT_NEAR(open.monolayerCapacity, 10.0, 1.e-7);
+}
+
+// A monolayer that completes long before the pores fill is read where it completes, as on a mesoporous solid with
+// capillary condensation in the BET range. n (1 - x)² is larger after the filling, and no window contains that
+// maximum: of the maxima the largest one inside a window that passes is the point.
+TEST(energy_bet_area, a_monolayer_that_completes_before_the_pores_fill_is_read_below_the_filling)
+{
+  std::vector<IsothermPoint> points;
+  for (int i = 0; i <= 160; ++i)
+  {
+    const double x = 1.e-5 * std::pow(0.4e5, i / 160.0);
+    points.push_back({x, classicalLoading(x, 10.0, 3.0e4) + 100.0 / (1.0 + std::pow(0.15 / x, 12.0))});
+  }
+  const auto fit = readOffPoints(points);
+  ASSERT_TRUE(fit.monolayerPoint);
+  EXPECT_EQ(fit.betStatus(), "Valid");
+  EXPECT_NEAR(fit.monolayerPoint->relativePressure, 1.0 / (std::sqrt(3.0e4) + 1.0), 1.e-5);
+  EXPECT_NEAR(fit.monolayerCapacity, 10.0, 1.e-3);
+  EXPECT_LT(fit.monolayerPoint->searchHigh, 0.15);
+  // (the product after the filling is seven times that at the point)
+  double largest = 0.0;
+  for (const auto &point : points)
+    largest = std::max(largest, point.moleculesPerCell * std::pow(1.0 - point.relativePressure, 2));
+  EXPECT_GT(largest, 6.5 * fit.monolayerCapacity);
+  EXPECT_LT(largest, 7.5 * fit.monolayerCapacity);
+}
+
+// A monolayer that completes beyond the BET range (C below 5.4) is not read: no window reaches beyond 0.30.
+TEST(energy_bet_area, a_monolayer_beyond_the_bet_range_is_no_monolayer_point)
+{
+  std::vector<IsothermPoint> points;
+  for (int i = 0; i <= 100; ++i)
+  {
+    const double x = 1.e-4 * std::pow(0.6e4, i / 100.0);
+    points.push_back({x, classicalLoading(x, 10.0, 3.0)});
+  }
+  const auto fit = readOffPoints(points);
+  EXPECT_FALSE(fit.monolayerPoint);
+  EXPECT_FALSE(fit.monolayerPressureConsistent);
+  EXPECT_NE(fit.betStatus(), "Valid");
+}
+
+// The points of an isotherm from separate simulations scatter. Where the isotherm is nearly flat that makes a maximum
+// of n (1 - x)² at every other pressure, from 3% below the monolayer on in this isotherm. The largest value in the
+// range is taken, and not the first maximum on the way up.
+TEST(energy_bet_area, scatter_does_not_move_the_monolayer_point_to_an_earlier_maximum)
+{
+  const double c = 20000.0;
+  std::vector<IsothermPoint> points;
+  for (int i = 0; i <= 150; ++i)
+  {
+    const double x = 1.e-5 * std::pow(3.0e4, i / 150.0);
+    points.push_back({x, classicalLoading(x, 9.0, c) * (1.0 + (i % 2 ? 1.e-3 : -1.e-3))});
+  }
+  // (the first maximum on the way up, for comparison)
+  double first = 0.0;
+  for (std::size_t i = 1; i + 1 < points.size() && first == 0.0; ++i)
+  {
+    const auto product = [&](std::size_t k)
+    { return points[k].moleculesPerCell * std::pow(1.0 - points[k].relativePressure, 2); };
+    if (product(i) > product(i - 1) && product(i) >= product(i + 1)) first = points[i].moleculesPerCell;
+  }
+  ASSERT_GT(first, 0.0);
+  EXPECT_LT(first, 0.975 * 9.0);
+
+  const auto fit = readOffPoints(points);
+  ASSERT_TRUE(fit.monolayerPoint);
+  EXPECT_NEAR(fit.monolayerCapacity, 9.0, 0.012 * 9.0);
+}
+
+// Maxima are compared by the product that was measured, not by that of the curve through three points. Here the
+// isotherm is that of BET (n_m = 10, C = 81, monolayer at P/P0 = 0.1) up to 0.14, and beyond it rises 2.5% above it
+// and falls back. That makes a second maximum at 0.16, where the measured product (8.086) is below that of the
+// monolayer (8.1), and where the curve through the three kinked points reaches 8.12 at a capacity of 11.3.
+TEST(energy_bet_area, the_curve_through_three_points_does_not_choose_between_maxima)
+{
+  std::vector<IsothermPoint> points;
+  for (double x : {0.06, 0.08, 0.10, 0.12, 0.14}) points.push_back({x, classicalLoading(x, 10.0, 81.0)});
+  points.push_back({0.16, 1.025 * classicalLoading(0.16, 10.0, 81.0)});
+  points.push_back({0.18, 0.99 * classicalLoading(0.18, 10.0, 81.0)});
+  points.push_back({0.20, 1.08 * classicalLoading(0.20, 10.0, 81.0)});
+  points.push_back({0.22, 1.16 * classicalLoading(0.22, 10.0, 81.0)});
+
+  const auto kinked = BETSurfaceArea::monolayerPointThrough(points[4], points[5], points[6]);
+  ASSERT_TRUE(kinked);
+  EXPECT_GT(kinked->capacity * std::pow(1.0 - kinked->relativePressure, 2), 8.1);
+
+  const auto fit = readOffPoints(points);
+  ASSERT_TRUE(fit.monolayerPoint);
+  EXPECT_NEAR(fit.monolayerPoint->relativePressure, 0.1, 1.e-9);
+  EXPECT_NEAR(fit.monolayerCapacity, 10.0, 1.e-8);
+  EXPECT_NEAR(fit.cConstant, 81.0, 1.e-5);
+
+  // The same choice where the point of another isotherm is looked for.
+  const auto index = BETSurfaceArea::monolayerPointIndex(points, 0.06, 0.22);
+  ASSERT_TRUE(index);
+  EXPECT_EQ(*index, 2uz);
+}
+
+// The point of another isotherm is found without a search for windows: a loading that is 2% higher everywhere has
+// its point at the same pressure, with 2% more in it. An isotherm without a maximum of n (1 - x)² gives no area.
+TEST(energy_bet_area, the_monolayer_point_is_found_again_without_a_search_for_windows)
+{
+  const auto loading = [](double x) { return classicalLoading(x, 10.0, 200.0) + classicalLoading(x, 3.0, 5.0); };
+  std::vector<IsothermPoint> points;
+  for (int i = 0; i <= 120; ++i)
+  {
+    const double x = 1.e-4 * std::pow(3000.0, i / 120.0);
+    points.push_back({x, loading(x)});
+  }
+  const auto full = readOffPoints(points);
+  ASSERT_TRUE(full.monolayerPoint);
+  const auto again = BETSurfaceArea::fromIsothermMonolayerPoint(points, 100.0, 1000.0, *full.monolayerPoint,
+                                                                nitrogenCrossSection, nitrogenLiquidVolume);
+  ASSERT_TRUE(again.monolayerPoint);
+  EXPECT_FALSE(again.validWindows);
+  EXPECT_DOUBLE_EQ(again.monolayerPoint->relativePressure, full.monolayerPoint->relativePressure);
+  EXPECT_DOUBLE_EQ(again.monolayerCapacity, full.monolayerCapacity);
+  EXPECT_DOUBLE_EQ(again.gravimetricArea, full.gravimetricArea);
+  EXPECT_DOUBLE_EQ(again.volumetricArea, full.volumetricArea);
+  EXPECT_DOUBLE_EQ(again.cConstant, full.cConstant);
+
+  auto higher = points;
+  for (auto &point : higher) point.moleculesPerCell *= 1.02;
+  const auto shifted = BETSurfaceArea::fromIsothermMonolayerPoint(higher, 100.0, 1000.0, *full.monolayerPoint,
+                                                                  nitrogenCrossSection, nitrogenLiquidVolume);
+  ASSERT_TRUE(shifted.monolayerPoint);
+  EXPECT_NEAR(shifted.monolayerPoint->relativePressure, full.monolayerPoint->relativePressure,
+              1.e-12 * full.monolayerPoint->relativePressure);
+  EXPECT_NEAR(shifted.gravimetricArea, 1.02 * full.gravimetricArea, 1.e-12 * full.gravimetricArea);
+
+  // Henry's law: n (1 - x)² rises up to 1/3, beyond the pressures of the windows.
+  std::vector<IsothermPoint> linear;
+  for (int i = 1; i <= 50; ++i) linear.push_back({0.01 * i, 0.4 * i});
+  const auto none = BETSurfaceArea::fromIsothermMonolayerPoint(linear, 100.0, 1000.0, *full.monolayerPoint,
+                                                               nitrogenCrossSection, nitrogenLiquidVolume);
+  EXPECT_FALSE(none.monolayerPoint);
+  EXPECT_EQ(none.monolayerCapacity, 0.0);
+  EXPECT_EQ(none.gravimetricArea, 0.0);
+}
+
+// Between three pressures the point is that of the BET line through them, when they lie on one, and the middle
+// pressure itself when the three loadings give no such point.
+TEST(energy_bet_area, the_monolayer_point_between_three_pressures)
+{
+  const double c = 50.0, pressure = 1.0 / (std::sqrt(c) + 1.0);
+  const auto at = [&](double x) { return IsothermPoint{x, classicalLoading(x, 4.0, c)}; };
+  for (const auto &[low, middle, high] : {std::array{0.6, 1.0, 1.9}, std::array{0.3, 0.95, 1.05}})
+  {
+    const auto point =
+        BETSurfaceArea::monolayerPointThrough(at(low * pressure), at(middle * pressure), at(high * pressure));
+    ASSERT_TRUE(point);
+    EXPECT_NEAR(point->relativePressure, pressure, 1.e-10);
+    EXPECT_NEAR(point->capacity, 4.0, 1.e-9);
+    EXPECT_NEAR(point->weights[0] + point->weights[1] + point->weights[2], 1.0, 1.e-10);
+  }
+
+  // The weights are the derivatives of the logarithm of the capacity to the logarithms of the loadings, the shift of
+  // the point included. Here the three loadings lie on no BET line.
+  const std::array<IsothermPoint, 3> three{IsothermPoint{0.08, 3.80}, IsothermPoint{0.11, 4.05},
+                                           IsothermPoint{0.16, 4.38}};
+  const auto reference = BETSurfaceArea::monolayerPointThrough(three[0], three[1], three[2]);
+  ASSERT_TRUE(reference);
+  ASSERT_GT(reference->relativePressure, 0.08);
+  ASSERT_LT(reference->relativePressure, 0.16);
+  ASSERT_NE(reference->relativePressure, 0.11);
+  EXPECT_NEAR(reference->weights[0] + reference->weights[1] + reference->weights[2], 1.0, 1.e-10);
+  for (std::size_t j = 0; j < 3; ++j)
+  {
+    constexpr double step = 1.e-5;
+    auto higher = three, lower = three;
+    higher[j].moleculesPerCell *= std::exp(step);
+    lower[j].moleculesPerCell *= std::exp(-step);
+    const auto up = BETSurfaceArea::monolayerPointThrough(higher[0], higher[1], higher[2]);
+    const auto down = BETSurfaceArea::monolayerPointThrough(lower[0], lower[1], lower[2]);
+    ASSERT_TRUE(up && down);
+    EXPECT_NE(up->relativePressure, down->relativePressure);
+    // (the capacity bends with a loading: the difference quotient is good to 1e-6)
+    EXPECT_NEAR(reference->weights[j], std::log(up->capacity / down->capacity) / (2.0 * step), 5.e-6) << j;
+  }
+  // The same loading at three pressures: the BET transform bends upwards and its parabola has no BET point between
+  // them, so the middle pressure is the point.
+  const auto flat = BETSurfaceArea::monolayerPointThrough({0.05, 4.0}, {0.10, 4.0}, {0.15, 4.0});
+  ASSERT_TRUE(flat);
+  EXPECT_DOUBLE_EQ(flat->relativePressure, 0.10);
+  EXPECT_DOUBLE_EQ(flat->capacity, 4.0);
+  EXPECT_EQ(flat->weights, (std::array{0.0, 1.0, 0.0}));
+  // Pressures out of order give nothing.
+  EXPECT_FALSE(BETSurfaceArea::monolayerPointThrough(at(0.2), at(0.1), at(0.3)));
 }

@@ -1875,6 +1875,18 @@ reported separately at the end of the simulation.
     \((1-R^2)/(R^2(n-2))\) for \(n\) points. Ties favor a wider pressure
     ratio and then more distinct pressures.
 
+    The windows decide whether the isotherm has a BET area. The area itself
+    is read at the monolayer point, the relative pressure \(x_m\) at which
+    \(n(1-x)^2\) has its maximum: a BET isotherm holds exactly its
+    monolayer there, so \(n_m=n(x_m)\) and \(C=(1/x_m-1)^2\), without a
+    line or a tolerance. The maximum has to lie inside a qualifying window,
+    and of several such maxima the one with the largest \(n(1-x)^2\) is
+    taken. The reported window is the selected one if it contains \(x_m\)
+    and otherwise the straightest qualifying window that does; the area of
+    its line is printed for comparison. If windows qualify and none
+    contains a maximum of \(n(1-x)^2\), `betStatus` is `NoMonolayerPoint`
+    and the area of the selected window is an estimate.
+
     If no window qualifies, the fallback maximizes \(R^2-g^2-e^2\).
     Here \(g\) is the distance from \(n_m\) to the interval's loading
     range divided by \(n_m\) (zero inside the range). The pressure error
@@ -1895,8 +1907,9 @@ reported separately at the end of the simulation.
     and places rungs at equal Fisher overlap on a log-spaced skeleton (a point
     at least every two equal-log steps, at most two extras per interval). For WHAM,
     the isotherm is also rebuilt from the density of states with one production block
-    left out, for each block in turn, and slope/intercept are refitted inside the
-    full-data Rouquerol window; the jackknife error of those areas is reported as the
+    left out, for each block in turn, and the monolayer point is found again in each
+    (for an estimate without such a point, slope/intercept are refitted inside the
+    full-data Rouquerol window); the jackknife error of those areas is reported as the
     confidence-interval error on the BET
     area (and on \(n_m\) and \(C\)) when at least three solutions succeed. The
     finite-layer fit is jackknifed the same way with frozen \(n\) and window.

@@ -380,6 +380,63 @@ constexpr std::size_t minimumPoints = 5;
 constexpr double minimumRatio = 1.8;
 constexpr double monolayerPressureTolerance = 0.2;
 
+// The maxima of n (1 - x)² along the points of an isotherm in order of pressure, see BETSurfaceArea::MonolayerPoint.
+// For a BET isotherm n = n_m C x / ((1 - x) (1 + (C - 1) x)) this product is n_m C x (1 - x) / (1 + (C - 1) x), which
+// is largest at x = 1 / (sqrt(C) + 1), where n = n_m: the monolayer capacity is read off the isotherm, without a line,
+// a window or a tolerance. A pressure with a larger product than the pressures next below and above it gives a
+// maximum between those three, see 'monolayerPointThrough'. The first and the last pressure give none: the product
+// still falls or rises there.
+struct MonolayerMaximum
+{
+  std::size_t index{};  // of the middle one of the three points
+  // The product that was measured at that point. Maxima are compared by it, and not by the product of the pressure
+  // and the capacity below: a curve through three points that are no BET isotherm can rise above all three of them,
+  // and a later, lower maximum would then be taken for the monolayer.
+  double product{};
+  double pressure{};
+  double capacity{};
+  // The windows that contain it, filled in by 'findValidWindows': their number, the pressures that they span and the
+  // straightest of them.
+  std::size_t windows{};
+  double low{};
+  double high{};
+  WindowFit straightest{};
+};
+
+// One loading per pressure, the mean of those that were given for it.
+std::vector<IsothermPoint> onePerPressure(std::span<const IsothermPoint> points)
+{
+  std::vector<IsothermPoint> means;
+  for (std::size_t index = 0; index < points.size();)
+  {
+    const double x = points[index].relativePressure;
+    double loading = 0.0;
+    std::size_t count = 0;
+    do
+    {
+      loading += (points[index].moleculesPerCell - loading) / static_cast<double>(++count);
+      ++index;
+    } while (index < points.size() && points[index].relativePressure == x);
+    if (!(x > 0.0) || !(x < 1.0) || !(loading > 0.0) || !isBoundedValue(loading)) continue;
+    means.push_back({x, loading});
+  }
+  return means;
+}
+
+std::vector<MonolayerMaximum> monolayerMaxima(std::span<const IsothermPoint> means)
+{
+  const auto product = [](const IsothermPoint &point)
+  { return point.moleculesPerCell * (1.0 - point.relativePressure) * (1.0 - point.relativePressure); };
+  std::vector<MonolayerMaximum> maxima;
+  for (std::size_t i = 1; i + 1 < means.size(); ++i)
+  {
+    if (!(product(means[i]) > product(means[i - 1])) || !(product(means[i]) >= product(means[i + 1]))) continue;
+    const auto point = BETSurfaceArea::monolayerPointThrough(means[i - 1], means[i], means[i + 1]);
+    if (point) maxima.push_back({i, product(means[i]), point->relativePressure, point->capacity});
+  }
+  return maxima;
+}
+
 // A nearly level maximum can move by a sample under very small changes
 // in loading. Permit a contiguous extension past the peak, stopping at
 // the first real fall. Never cross a valley to a later filling step.
@@ -524,8 +581,10 @@ WindowFit sampledWindow(std::span<const IsothermPoint> points, std::size_t count
 // peak and then the most precise of the straightest lines. That gives one number, but neither rule says that the
 // others are wrong: which window ends up first can turn on a single pressure at a flat maximum, or on the last digits
 // of R². Hence all of them count here, and with equal rights.
+// Each of the 'maxima' of n (1 - x)² learns which of these windows contain it.
 std::optional<BETSurfaceArea::ValidWindows> findValidWindows(std::span<const IsothermPoint> points, std::size_t count,
-                                                             double saturationLoading)
+                                                             double saturationLoading,
+                                                             std::span<MonolayerMaximum> maxima = {})
 {
   const auto rising = risingWithPlateau(points, count);
   const MonolayerPressure monolayer(points);
@@ -587,6 +646,15 @@ std::optional<BETSurfaceArea::ValidWindows> findValidWindows(std::span<const Iso
       result.lowestCapacity = result.count ? std::min(result.lowestCapacity, capacity) : capacity;
       result.highestCapacity = std::max(result.highestCapacity, capacity);
       ++result.count;
+      for (auto &maximum : maxima)
+      {
+        if (maximum.pressure < low || maximum.pressure > high) continue;
+        maximum.low = maximum.windows ? std::min(maximum.low, low) : low;
+        maximum.high = maximum.windows ? std::max(maximum.high, high) : high;
+        if (!maximum.windows || fit.rSquared > maximum.straightest.fit.rSquared)
+          maximum.straightest = {fit, low, high, true};
+        ++maximum.windows;
+      }
       const double weight = width[first] * width[last];
       sum += weight * capacity;
       weights += weight;
@@ -841,8 +909,46 @@ void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, doub
     result.monolayerPressureConsistent = consistent;
     if (consistent && reading == WindowReading::Points)
     {
+      // The capacity of an isotherm that is read off its points is the loading at its monolayer point: the largest
+      // maximum of n (1 - x)² that a window with all four criteria contains. The line through a window gave a
+      // capacity that follows the choice of the window, by 5 to 13% over the windows that pass in most argon
+      // isotherms of zeolites and metal-organic frameworks, and which window came first could turn on the noise:
+      // MRT gave 497 and 476 m²/g with two methods of sampling the same isotherm, and 493 and 491 m²/g at this point.
+      const auto means = onePerPressure(points);
+      auto maxima = monolayerMaxima(means);
+      result.validWindows = findValidWindows(points, count, result.saturationLoading, maxima);
+      std::erase_if(maxima, [](const MonolayerMaximum &maximum) { return !maximum.windows; });
+      const auto point = std::ranges::max_element(maxima, {}, &MonolayerMaximum::product);
+      if (point != maxima.end())
+      {
+        // The window that is reported contains the point: the one that was chosen above, and if that one does not,
+        // the straightest of those that do.
+        if (point->pressure < xLow || point->pressure > xHigh)
+        {
+          chosen = point->straightest.fit;
+          xLow = point->straightest.low;
+          xHigh = point->straightest.high;
+        }
+        result.monolayerPoint = BETSurfaceArea::MonolayerPoint{
+            .relativePressure = point->pressure,
+            .windows = point->windows,
+            .searchLow = point->low,
+            .searchHigh = point->high,
+            .windowCapacity = 1.0 / (chosen.slope + chosen.intercept),
+            .windowCConstant = 1.0 + chosen.slope / chosen.intercept};
+        result.monolayerCapacity = point->capacity;
+        const double ratio = 1.0 / point->pressure - 1.0;
+        result.cConstant = ratio * ratio;
+      }
+      else
+      {
+        // Windows pass, and the isotherm does not hold a monolayer in the sense of BET in any of them: n (1 - x)²
+        // turns elsewhere (after the pores have filled), or not at all. The line through the window that was chosen
+        // stays as an estimate.
+        result.monolayerPressureConsistent = false;
+        result.monolayerPointMissing = true;
+      }
       result.postWindow = inspectPostWindow(points, xHigh, xCap, chosen);
-      result.validWindows = findValidWindows(points, count, result.saturationLoading);
     }
   }
 
@@ -1426,6 +1532,125 @@ BETSurfaceArea BETSurfaceArea::fromIsothermFixedWindow(std::vector<IsothermPoint
 
   result.monolayerCapacity = 1.0 / (fit.slope + fit.intercept);
   result.cConstant = 1.0 + fit.slope / fit.intercept;
+  const double betArea = result.monolayerCapacity * crossSection;
+  if (mass > 0.0)
+  {
+    result.gravimetricArea = betArea * angstromSquaredToSquareMetrePerMol / mass;
+  }
+  if (cellVolume > 0.0)
+  {
+    result.volumetricArea = 1.0e4 * betArea / cellVolume;
+  }
+  return result;
+}
+
+// Between the three pressures the isotherm is read in the coordinates of BET: the parabola h(x) through the three
+// values of y = x / (n (1 - x)). There n (1 - x)² = x (1 - x) / h(x), which is largest where
+// (1 - 2 x) h = x (1 - x) h', and with h = h0 + h1 x + h2 x² that is (h1 + h2) x² + 2 h0 x - h0 = 0: at
+//   x_m = 1 / (1 + sqrt(h(1) / h(0))),
+// the BET expression with C = h(1) / h(0). For a BET isotherm h is its line and the point is exact, wherever the three
+// pressures lie. (A parabola in logarithms through the same points gives the monolayer of a BET isotherm with C = 12
+// that is tabulated at five pressures per decade 0.1% to 1.8% too low, depending on where the pressures fall.)
+//
+// A loading that changes by d ln n changes its y by -y d ln n, and h by that times its Lagrange polynomial L. With
+// d x_m = -x_m (1 - x_m) / 2 (dh(1) / h(1) - dh(0) / h(0)) and the condition of the maximum,
+//   d ln n_m = sum over the three of y [x_m (L(1) / h(1) - L(0) / h(0)) + L(x_m) / h(x_m)] d ln n.
+std::optional<BETSurfaceArea::ThreePointMonolayer> BETSurfaceArea::monolayerPointThrough(const IsothermPoint &below,
+                                                                                         const IsothermPoint &at,
+                                                                                         const IsothermPoint &above)
+{
+  const std::array<double, 3> x{below.relativePressure, at.relativePressure, above.relativePressure};
+  const std::array<double, 3> loading{below.moleculesPerCell, at.moleculesPerCell, above.moleculesPerCell};
+  if (!(x[0] > 0.0) || !(x[2] < 1.0) || !(x[1] > x[0]) || !(x[2] > x[1])) return std::nullopt;
+  std::array<double, 3> y{};
+  for (std::size_t j = 0; j < 3; ++j) y[j] = x[j] / (loading[j] * (1.0 - x[j]));
+  const auto lagrange = [&](double pressure)
+  {
+    return std::array<double, 3>{(pressure - x[1]) * (pressure - x[2]) / ((x[0] - x[1]) * (x[0] - x[2])),
+                                 (pressure - x[0]) * (pressure - x[2]) / ((x[1] - x[0]) * (x[1] - x[2])),
+                                 (pressure - x[0]) * (pressure - x[1]) / ((x[2] - x[0]) * (x[2] - x[1]))};
+  };
+  const auto h = [&](const std::array<double, 3> &basis)
+  { return basis[0] * y[0] + basis[1] * y[1] + basis[2] * y[2]; };
+  const auto atZero = lagrange(0.0), atOne = lagrange(1.0);
+  const double ratio = h(atOne) / h(atZero);
+
+  // The point lies between the three pressures when the middle one holds the largest of the three products and h
+  // stays positive there, and its loading lies between theirs. Otherwise the middle one is the point: three loadings
+  // that scatter bend the parabola, and its point held up to 7% more than any of them.
+  ThreePointMonolayer middle{x[1], loading[1], {0.0, 1.0, 0.0}};
+  if (!(middle.capacity > 0.0) || !isBoundedValue(middle.capacity)) return std::nullopt;
+  if (!(ratio > 0.0) || !isBoundedValue(ratio)) return middle;
+  const double pressure = 1.0 / (1.0 + std::sqrt(ratio));
+  if (!(pressure >= x[0]) || !(pressure <= x[2])) return middle;
+  const auto atPoint = lagrange(pressure);
+  const double value = h(atPoint);
+  if (!(value > 0.0)) return middle;
+  const double capacity = pressure / ((1.0 - pressure) * value);
+  const auto [lowest, highest] = std::minmax({loading[0], loading[1], loading[2]});
+  if (!(capacity >= lowest) || !(capacity <= highest)) return middle;
+
+  ThreePointMonolayer point{pressure, capacity, {}};
+  for (std::size_t j = 0; j < 3; ++j)
+    point.weights[j] = y[j] * (pressure * (atOne[j] / h(atOne) - atZero[j] / h(atZero)) + atPoint[j] / value);
+  return point;
+}
+
+std::optional<std::size_t> BETSurfaceArea::monolayerPointIndex(std::span<const IsothermPoint> points, double low,
+                                                               double high)
+{
+  auto maxima = monolayerMaxima(points);
+  std::erase_if(maxima, [&](const MonolayerMaximum &maximum)
+                { return maximum.pressure < low || maximum.pressure > high; });
+  const auto point = std::ranges::max_element(maxima, {}, &MonolayerMaximum::product);
+  if (point == maxima.end()) return std::nullopt;
+  return point->index;
+}
+
+BETSurfaceArea BETSurfaceArea::fromIsothermMonolayerPoint(std::vector<IsothermPoint> isotherm, double mass,
+                                                          double cellVolume, const MonolayerPoint &reference,
+                                                          double crossSection, double liquidVolume,
+                                                          double loadingAtP0)
+{
+  BETSurfaceArea result;
+  result.isotherm = std::move(isotherm);
+  if (result.isotherm.empty() || !(reference.searchHigh > reference.searchLow)) return result;
+  // (in order of pressure, as 'applyWindowFit' reads an isotherm)
+  const auto byPressure = [](const IsothermPoint &a, const IsothermPoint &b)
+  { return a.relativePressure < b.relativePressure; };
+  if (std::ranges::all_of(result.isotherm,
+                          [](const IsothermPoint &point) { return isFiniteValue(point.relativePressure); }) &&
+      !std::ranges::is_sorted(result.isotherm, byPressure))
+  {
+    std::ranges::stable_sort(result.isotherm, byPressure);
+  }
+
+  result.saturationLoading = 0.0;
+  for (const IsothermPoint &point : result.isotherm)
+  {
+    result.saturationLoading = std::max(result.saturationLoading, point.moleculesPerCell);
+  }
+  if (loadingAtP0 >= 0.0) result.saturationLoading = loadingAtP0;
+  if (mass > 0.0 && liquidVolume > 0.0)
+  {
+    result.microporeVolume =
+        result.saturationLoading * liquidVolume * cellVolumeToMillilitrePerGram / mass;
+  }
+
+  result.windowLow = reference.searchLow;
+  result.windowHigh = reference.searchHigh;
+  result.plateauReading = false;
+  const auto means = onePerPressure(result.isotherm);
+  const auto index = monolayerPointIndex(means, reference.searchLow, reference.searchHigh);
+  if (!index) return result;
+  const auto point = monolayerPointThrough(means[*index - 1], means[*index], means[*index + 1]);
+  if (!point) return result;
+
+  result.monolayerPoint = reference;
+  result.monolayerPoint->relativePressure = point->relativePressure;
+  result.monolayerCapacity = point->capacity;
+  const double ratio = 1.0 / point->relativePressure - 1.0;
+  result.cConstant = ratio * ratio;
   const double betArea = result.monolayerCapacity * crossSection;
   if (mass > 0.0)
   {

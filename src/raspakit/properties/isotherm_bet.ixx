@@ -59,6 +59,12 @@ export BETSurfaceArea fitNitrogenBETFixedWindow(std::span<const SimulatedIsother
                                                 double cellVolume, double windowLow, double windowHigh,
                                                 const BETProbeProperties& probe);
 
+/// The capacity of an isotherm near the one that gave \p fit, by the rule that gave it: its own monolayer point within
+/// the pressures that the windows of \p fit span if \p fit has one, and the line through the window of \p fit
+/// otherwise. No window is searched for. Used for the block jackknife of the area. Returns zero area on failure.
+export BETSurfaceArea refitNitrogenBET(std::span<const SimulatedIsothermPoint> points, double mass, double cellVolume,
+                                       const BETSurfaceArea& fit, const BETProbeProperties& probe);
+
 /// Jackknife error of the mean capacity over all valid windows of \p bet. The windows are searched again in every
 /// leave-one-out isotherm, so that the error contains windows that become valid or invalid. Nothing if there are fewer
 /// than three of these isotherms, or if one has no valid window: leaving that one out would understate the error.

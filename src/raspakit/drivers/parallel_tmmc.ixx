@@ -119,7 +119,8 @@ export struct TMMCCeilingEstimate
   std::string_view contractionStop{"minimumLinks"};
 };
 
-/// Derivatives of log(BET area) with respect to the log Pi increments, for a fixed fit window.
+/// Derivatives of log(BET area) with respect to the log Pi increments: of the loading at the monolayer point of
+/// \p fit if it has one, and of the line through its window otherwise.
 export std::vector<double> tmmcBETLogAreaGradient(const std::vector<double>& logPi, std::size_t lowest,
                                                   std::span<const SimulatedIsothermPoint> points,
                                                   std::span<const double> logFugacityShifts, double saturationPressure,

@@ -194,8 +194,39 @@ export struct BETSurfaceArea
   // Set when the window meets all four of Rouquerol's criteria: besides a rising n(1-x) and a positive C, the
   // pressure at which the isotherm holds the monolayer lies in the window and agrees with 1 / (sqrt(C) + 1) to
   // within 20%. Sampled windows also need R² >= 0.99. Whole-rise and plateau estimates leave this flag unset.
+  // For an isotherm that is read off its points the flag asks more: such a window has to contain the monolayer
+  // point (see 'monolayerPoint'), which then gives the capacity.
   bool monolayerPressureConsistent{false};
   bool condensationLimited{false};
+
+  // The monolayer point of an isotherm that is read off its points: the pressure x_m of a maximum of n (1 - x)².
+  // For a BET isotherm that is the pressure 1 / (sqrt(C) + 1) at which it holds exactly its monolayer n_m, so that the
+  // loading there is the monolayer capacity and C = (1 / x_m - 1)². It is where the BET line that touches the isotherm
+  // meets Rouquerol's third and fourth criterion exactly: the line through a window meets them within a tolerance,
+  // at a capacity that follows the choice of the window. The windows keep one task: a maximum counts only when a
+  // window that meets all four criteria contains it. An isotherm whose pores fill before n (1 - x)² turns has its
+  // maximum after the filling, where no line is a BET line, however many of its windows pass at lower pressures.
+  //
+  // Of several maxima inside such windows the one with the largest n (1 - x)² is taken: the monolayer of the whole
+  // surface and not of its strongest sites, and of the maxima that scatter in the points makes wherever the isotherm
+  // is nearly flat, the one that moves the least.
+  struct MonolayerPoint
+  {
+    double relativePressure{};  // x_m
+    // The windows that meet all four criteria and contain x_m: their number and the pressures that they span
+    // together. The point of a leave-one-out isotherm is looked for there.
+    std::size_t windows{};
+    double searchLow{};
+    double searchHigh{};
+    // The line through the window that is reported, for comparison with the point: its capacity [molecules / unit
+    // cell] and its C. That window is the one that the search chose if it contains the point (its line is then the
+    // area that was reported before the point was used), and otherwise the straightest of the windows that do.
+    double windowCapacity{};
+    double windowCConstant{};
+  };
+  std::optional<MonolayerPoint> monolayerPoint;
+  // Set when windows meet all four criteria and none of them contains a maximum of n (1 - x)².
+  bool monolayerPointMissing{false};
 
   // Extrapolation beyond a valid sampled fit. Count the upper endpoint
   // once. These observations never participate in window selection.
@@ -237,6 +268,7 @@ export struct BETSurfaceArea
   std::string_view betStatus() const
   {
     if (monolayerPressureConsistent) return "Valid";
+    if (monolayerPointMissing) return "NoMonolayerPoint";
     if (condensationLimited) return "CondensationLimited";
     if (plateauReading) return "PlateauFallback";
     return monolayerCapacity > 0.0 ? "Inconsistent" : "Unavailable";
@@ -274,6 +306,34 @@ export struct BETSurfaceArea
   static BETSurfaceArea fromIsothermFixedWindow(std::vector<IsothermPoint> isotherm, double mass, double cellVolume,
                                                 double windowLow, double windowHigh, double crossSection,
                                                 double liquidVolume, double loadingAtP0 = -1.0);
+
+  // The monolayer point between three points of an isotherm in order of pressure, of which the middle one has the
+  // largest n (1 - x)²: its pressure and the loading there. Nothing if the three do not give a loading.
+  struct ThreePointMonolayer
+  {
+    double relativePressure{};
+    double capacity{};
+    // The derivatives of the logarithm of the capacity to the logarithms of the three loadings. They add up to one.
+    std::array<double, 3> weights{};
+  };
+  static std::optional<ThreePointMonolayer> monolayerPointThrough(const IsothermPoint &below,
+                                                                  const IsothermPoint &at,
+                                                                  const IsothermPoint &above);
+
+  // Which of the points of an isotherm (in order of pressure, one loading per pressure) is the middle one of the
+  // three that give its monolayer point between the pressures 'low' and 'high': of the maxima of n (1 - x)² there,
+  // the largest. Nothing if there is none.
+  static std::optional<std::size_t> monolayerPointIndex(std::span<const IsothermPoint> points, double low,
+                                                        double high);
+
+  // The capacity at the monolayer point of an isotherm near the one that gave 'reference', without a search for
+  // windows: the point is looked for within the pressures that the windows of the reference span. Used for the block
+  // jackknife of a fit that has a monolayer point: it is found again in every leave-one-out isotherm, so that the
+  // error contains how far it moves. On failure (n (1 - x)² has no maximum there) monolayerCapacity and the areas
+  // stay zero, and monolayerPoint stays empty.
+  static BETSurfaceArea fromIsothermMonolayerPoint(std::vector<IsothermPoint> isotherm, double mass, double cellVolume,
+                                                   const MonolayerPoint &reference, double crossSection,
+                                                   double liquidVolume, double loadingAtP0 = -1.0);
 
   void run(const EnergyBackend &backend, const PairInteractions &interactions, const Crystal &framework,
            const LinearProbe &probe, double level, uint3 gridSize, std::size_t numberOfOrientations,

@@ -3579,8 +3579,33 @@ void checkDipoleBET(const nlohmann::json& fit, const auto& points)
   }
   ASSERT_GE(count, 5.0);
   const double slope = (count * sxy - sx * sy) / (count * sxx - sx * sx);
-  const double capacity = 1.0 / (slope + (sy - slope * sx) / count);
-  ASSERT_GT(capacity, 0.0);
+  const double line = 1.0 / (slope + (sy - slope * sx) / count);
+  ASSERT_GT(line, 0.0);
+  // The capacity is the loading at the monolayer point, where n (1-x)² is largest, and the line through the window
+  // is reported next to it. Without such a point the line is all there is.
+  double capacity = line;
+  if (const auto& monolayer = fit.at("monolayerPoint"); !monolayer.is_null())
+  {
+    EXPECT_NEAR(monolayer.at("windowLineCapacity").get<double>(), line, 1.e-9);
+    const auto at = monolayer.at("relativePressure").get<double>();
+    EXPECT_GE(at, low);
+    EXPECT_LE(at, high);
+    const double ratio = 1.0 / at - 1.0;
+    EXPECT_NEAR(fit.at("cConstant").get<double>(), ratio * ratio, 1.e-9 * ratio * ratio);
+    // It lies between three pressures of the isotherm, and its loading between theirs.
+    double lowest = std::numeric_limits<double>::infinity(), highest = 0.0;
+    for (std::size_t i = 0; i < points.size(); ++i)
+    {
+      const bool below = i + 1 < points.size() && points[i + 1].pressure / 4.e7 >= at - 1.e-12;
+      const bool above = i > 0 && points[i - 1].pressure / 4.e7 <= at + 1.e-12;
+      if (!below || !above) continue;
+      lowest = std::min(lowest, points[i].moleculesPerCell);
+      highest = std::max(highest, points[i].moleculesPerCell);
+    }
+    capacity = fit.at("monolayerCapacity").get<double>();
+    EXPECT_GE(capacity, lowest - 1.e-9);
+    EXPECT_LE(capacity, highest + 1.e-9);
+  }
   EXPECT_NEAR(fit.at("monolayerCapacity").get<double>(), capacity, 1.e-9);
   // One unit cell contains two carbon atoms of mass 12 each.
   EXPECT_NEAR(fit.at("gravimetricArea").get<double>(), capacity * 16.2 * 6.0221419947e3 / 24.0, 1.e-6);

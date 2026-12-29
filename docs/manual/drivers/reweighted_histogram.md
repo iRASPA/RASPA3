@@ -279,9 +279,10 @@ Both targets must be finite fractions strictly between zero and one.
 - Loading precision uses the jackknife error divided by the mean at
   every requested temperature and pressure, including mean loadings below
   one molecule per box. BET-only runs still report the largest loading error.
-- BET precision uses the relative jackknife error of the fitted area.
-  Each check selects a window on the pooled isotherm, then holds it fixed
-  for all leave-one-block-out fits. All fits must give positive areas.
+- BET precision uses the relative jackknife error of the area. Each check
+  reads the area of the pooled isotherm at its monolayer point (see below)
+  and finds that point again in all leave-one-block-out isotherms. All of
+  them must give positive areas.
   A plateau reading cannot satisfy this target. The framework and probe
   properties are required. The first sampled temperature defines the
   saturation pressure and must be included in the reweighting grid.
@@ -290,7 +291,7 @@ Both targets must be finite fractions strictly between zero and one.
 All enabled targets must pass at two consecutive checks. With BET stopping,
 the absolute change in area divided by the previous area must also meet the
 BET target. A precise fit after a larger shift starts a new pair of checks.
-The window may move between checks. `output.productionChecks` records
+The monolayer point and the reported window may move between checks. `output.productionChecks` records
 `maxRelativeLoadingError`, `betArea` and `betAreaError` (m²/g),
 `betRelativeAreaError`, `betRelativeChange`, `betWindow` and the pass counts
 when available. If any requested temperature fails the sampling checks,
@@ -304,13 +305,43 @@ fit on either side of a filling step takes precedence. If none qualifies,
 a drop in the rising region through the maximum of $n(1-x)$ gives
 `CondensationLimited`. This flag identifies a feature of the isotherm
 and does not establish a phase transition. Other outcomes are
-`Inconsistent`, `PlateauFallback` and `Unavailable`. Fallback areas
-are diagnostic only and carry no BET precision estimate.
+`NoMonolayerPoint`, `Inconsistent`, `PlateauFallback` and `Unavailable`.
+Fallback areas are diagnostic only and carry no BET precision estimate.
 
-More than one window can be valid, and the area depends on which one is
-fitted. The choice is a convention: a small change of the isotherm can move
-the fit to another valid window. The final report therefore also gives the
-lowest, highest and mean area over all valid windows. These are the windows
+The area is not taken from the line through that window. It is read at the
+**monolayer point**: the relative pressure $x_m$ at which $n(1-x)^2$ has its
+maximum. A BET isotherm holds exactly its monolayer there,
+$n(x_m)=n_m$ at $x_m=1/(\sqrt C+1)$, so the monolayer capacity is the loading
+at that pressure and $C=(1/x_m-1)^2$. This is Rouquerol's third and fourth
+criterion without their tolerance: the BET line that touches the isotherm at
+$x_m$ reaches its monolayer at the pressure where the isotherm holds it. No
+window, line or threshold enters the capacity. The windows keep one task. A
+maximum counts only if a window that meets all four criteria contains it, and
+of several such maxima the one with the largest $n(1-x)^2$ is taken, which is
+the monolayer of the whole surface and not of its strongest sites. Between two
+pressures of the grid the isotherm is read through the three points around the
+maximum in the coordinates of BET, $x/[n(1-x)]$ against $x$, which is exact
+for a BET isotherm at any spacing of the pressures.
+
+If windows pass and none of them contains a maximum of $n(1-x)^2$, the status
+is `NoMonolayerPoint`: the pores fill before the monolayer on their walls is
+complete, and $n(1-x)^2$ turns only after the filling, where no line is a BET
+line. The area of the selected window is then an estimate, as for the other
+statuses that are not `Valid`. The window that is reported is the selected one
+if it contains the monolayer point and otherwise the straightest valid window
+that does. The area of its line is printed next to the area for comparison, and
+the JSON field `monolayerPoint` contains `relativePressure`, the number of
+`validWindows` that contain the point, the pressures `searchLow` and
+`searchHigh` that these span, and `windowLineArea` (m²/g),
+`windowLineCapacity` and `windowLineCConstant` of that line. Each production
+check has them in `betMonolayerPoint`.
+
+
+More than one window can be valid, and the area of a line depends on which
+one is fitted. The choice is a convention: a small change of the isotherm can
+move the fit to another valid window, which is why the area is read at the
+monolayer point. The final report also gives the lowest, highest and mean
+area of the lines over all valid windows. These are the windows
 of at least five pressures and a pressure ratio of at least 1.8 that meet the
 criteria of a `Valid` fit. They may extend past the maximum of $n(1-x)$ until
 it has fallen by 1%, as the fitted window may. The mean weights a window by
@@ -332,10 +363,12 @@ The mean and the range answer different questions.
   stopping the production. Quote it with an area that is compared with
   experiment or with another analysis.
 
-The error of the fitted area is the sampling error in the fitted window only.
-Two runs can differ by more than that error if they are fitted in different
-windows. The areas need not be spread evenly over the range: with two groups
-of valid windows the mean can lie between them.
+The error of the area is its sampling error: the monolayer point is found
+again in each isotherm with one block left out, so the error contains how far
+the point moves. Two runs of the same material agree within it. The areas of
+the lines need not be spread evenly over their range: with two groups of valid
+windows their mean can lie between them, and the area at the monolayer point
+need not lie at their mean.
 
 For a valid sampled fit with positive slope, the final BET report checks
 how well the line extrapolates above its upper endpoint. Starting at that
@@ -451,9 +484,9 @@ solve uses most of the samples, so neighbouring state points that overlap in
 the run, but not within each block, do not spoil the error.
 
 The output notes in how many blocks the state points do not overlap within the
-block: the run is then short. The BET fits are repeated in the pressure window of
-the full fit, so the error of the area leaves out the choice of the window; the
-range of the area over all valid windows is given next to it. No
+block: the run is then short. The BET area is read again at the monolayer point of
+each of these isotherms, so its error contains how far that point moves; the
+range of the areas of the lines over all valid windows is given next to it. No
 estimate from one run sees fluctuations slower than a block; compare independent
 runs when in doubt.
 

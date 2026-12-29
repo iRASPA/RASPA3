@@ -379,12 +379,15 @@ into derived properties:
 - **vapour-liquid coexistence** of a fluid in a box: the saturation pressure
   and the saturated vapour and liquid densities, from the equal-area
   criterion;
-- the **BET surface area** (`"ComputeBET"`): the BET equation fitted to the
-  isotherm over the pressure range selected by the Rouquerol consistency
-  criteria, which gives the monolayer capacity \f$n_m\f$ and the constant
-  \f$C\f$; the area is \f$n_m\f$ times the cross-section of the adsorbate
-  molecule. Often several pressure ranges meet the criteria: the output gives
-  the lowest, highest and mean area over all of them.
+- the **BET surface area** (`"ComputeBET"`): the monolayer capacity
+  \f$n_m\f$ is the loading at the monolayer point, the relative pressure
+  \f$x_m\f$ at which \f$n(1-x)^2\f$ is largest, where a BET isotherm holds
+  exactly its monolayer; \f$C=(1/x_m-1)^2\f$, and the area is \f$n_m\f$
+  times the cross-section of the adsorbate molecule. The point has to lie in
+  a pressure range that meets the Rouquerol consistency criteria. Often
+  several ranges meet them, and the BET line through each gives another
+  area: the output gives the lowest, highest and mean of those next to the
+  area at the monolayer point, which does not depend on that choice.
 
 The [NLDFT driver](\ref driver_nldft) reports an isotherm and a BET area from
 density functional theory.

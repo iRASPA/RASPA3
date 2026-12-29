@@ -6828,6 +6828,52 @@ static std::vector<double> productionIncrements(const ParallelTMMC& driver, std:
   return chain;
 }
 
+// The same derivatives for an area that is read at the monolayer point (see BETSurfaceArea::MonolayerPoint). The
+// capacity is a function of the loadings at three pressures: the one with the largest n (1 - x)² and the two next to
+// it. An increment that grows by d raises ln Pi of all loadings above it by d, and the logarithm of the mean loading
+// at a pressure by d times the centred moment of those loadings over the mean. The capacity follows the logarithms of
+// the three loadings with weights that add up to one, the shift of the point included.
+static std::vector<double> monolayerPointLogAreaGradient(const std::vector<double>& logPi, std::size_t lowest,
+                                                         std::span<const SimulatedIsothermPoint> points,
+                                                         std::span<const double> logFugacityShifts,
+                                                         double saturationPressure,
+                                                         const BETSurfaceArea::MonolayerPoint& reference)
+{
+  std::vector<double> gradient(logPi.size() - 1uz), probabilities(logPi.size());
+  // The pressures in order, as the fit read them.
+  std::vector<std::size_t> order;
+  for (std::size_t i = 0; i < points.size(); ++i)
+  {
+    const double x = points[i].pressure / saturationPressure;
+    if (x > 0.0 && x < 1.0 && points[i].moleculesPerCell > 0.0) order.push_back(i);
+  }
+  std::ranges::stable_sort(order, {}, [&](std::size_t i) { return points[i].pressure; });
+  std::vector<IsothermPoint> sorted;
+  for (const auto index : order)
+    sorted.push_back({points[index].pressure / saturationPressure, points[index].moleculesPerCell});
+  // The maximum that a refit takes.
+  const auto centre = BETSurfaceArea::monolayerPointIndex(sorted, reference.searchLow, reference.searchHigh);
+  if (!centre) return gradient;
+  const std::size_t i = *centre;
+
+  const auto point = BETSurfaceArea::monolayerPointThrough(sorted[i - 1uz], sorted[i], sorted[i + 1uz]);
+  if (!point) return gradient;
+  const auto& weights = point->weights;
+  for (std::size_t j = 0; j < 3uz; ++j)
+  {
+    const std::size_t index = order[i + j - 1uz];
+    const double mean = meanAndCeiling(logPi, logFugacityShifts[index], lowest, probabilities).first;
+    if (!(mean > 0.0)) continue;
+    double tail = 0.0;
+    for (auto k = logPi.size() - 1uz; k > 0uz; --k)
+    {
+      tail += (static_cast<double>(lowest + k) - mean) * probabilities[k];
+      gradient[k - 1uz] += weights[j] * tail / mean;
+    }
+  }
+  return gradient;
+}
+
 std::vector<double> tmmcBETLogAreaGradient(const std::vector<double>& logPi, std::size_t lowest,
                                            std::span<const SimulatedIsothermPoint> points,
                                            std::span<const double> logFugacityShifts, double saturationPressure,
@@ -6835,6 +6881,9 @@ std::vector<double> tmmcBETLogAreaGradient(const std::vector<double>& logPi, std
 {
   if (logPi.size() < 2uz || points.size() != logFugacityShifts.size())
     throw std::invalid_argument("TMMC BET sensitivity requires a connected chain and one shift per pressure");
+  if (fit.monolayerPoint)
+    return monolayerPointLogAreaGradient(logPi, lowest, points, logFugacityShifts, saturationPressure,
+                                         *fit.monolayerPoint);
   // For a fixed OLS window, slope + intercept is the predicted ordinate at x = 1.
   std::vector<std::size_t> window;
   double meanX = 0.0, sxx = 0.0;
@@ -6904,7 +6953,8 @@ struct BETPrecision
     std::vector<double> areas;
     for (const auto& omitted : jack)
     {
-      const auto refit = fitNitrogenBETFixedWindow(omitted, mass, volume, fit.windowLow, fit.windowHigh, probe);
+      // (by the rule that gave the area: the monolayer point of each, or the line through the same window)
+      const auto refit = refitNitrogenBET(omitted, mass, volume, fit, probe);
       if (!validBETArea(refit)) return false;
       areas.push_back(refit.gravimetricArea);
     }
@@ -7327,7 +7377,7 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
       }
       else
         std::print(stream, "BET at cycle {}: {} ({} consecutive stable checks without a valid window). "
-                           "Precision requires connected samples and valid full and fixed-window fits.\n",
+                           "Precision requires connected samples and a monolayer point in every block.\n",
                    completedCycles, status.value("betStatus", "Incomplete"), status.at("invalidBETChecks").get<std::size_t>());
     }
     for (std::size_t id = first; id < end; ++id)
@@ -9269,7 +9319,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
                              supportsNitrogenTPlot(frontComponent, temperature));
           if (localFugacity && branchIndex == 0uz && bet.monolayerPressureConsistent)
           {
-            // Use the primary fit window for both estimates.
+            // Use the rule of the primary fit for both estimates.
             auto area = pairedPi.compare(
                 logPi, jackknifeLogPi,
                 [&](const auto& pi) -> std::optional<double>
@@ -9282,8 +9332,7 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
                     points.push_back(
                         {point.pressure, toMoleculesPerUnitCell * meanAndCeiling(pi, delta, minMacrostate).first});
                   }
-                  const auto fit = fitNitrogenBETFixedWindow(points, unitCellMass, unitCellVolume, bet.windowLow,
-                                                             bet.windowHigh, probe);
+                  const auto fit = refitNitrogenBET(points, unitCellMass, unitCellVolume, bet, probe);
                   if (!(fit.gravimetricArea > 0.0)) return std::nullopt;
                   return fit.gravimetricArea;
                 });
@@ -9345,8 +9394,8 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
 
               if (bet.monolayerPressureConsistent)
               {
-                const BETSurfaceArea blockBet = fitNitrogenBETFixedWindow(
-                    blockPoints, unitCellMass, unitCellVolume, bet.windowLow, bet.windowHigh, probe);
+                const BETSurfaceArea blockBet =
+                    refitNitrogenBET(blockPoints, unitCellMass, unitCellVolume, bet, probe);
                 if (!(blockBet.monolayerCapacity > 0.0) || !(blockBet.gravimetricArea > 0.0))
                 {
                   ++betBlocksFailed;
@@ -9410,9 +9459,11 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
             if (betBlocksUsed > 0uz || betBlocksFailed > 0uz)
             {
               std::print(stream,
-                         "    BET jackknife errors:   {} solutions with one block left out (fixed Rouquerol window); {} "
+                         "    BET jackknife errors:   {} solutions with one block left out ({}); {} "
                          "refits failed{}\n",
-                         betBlocksUsed, betBlocksFailed,
+                         betBlocksUsed,
+                         bet.monolayerPoint ? "the monolayer point of each" : "fixed Rouquerol window",
+                         betBlocksFailed,
                          areaError.has_value() ? "" : " — need ≥ 3 successful solutions for a CI");
             }
             std::print(stream, "\n");

@@ -856,6 +856,67 @@ TEST(PARALLEL_TMMC_BET, analytical_gradient_matches_fixed_window_refits_at_both_
   }
 }
 
+// An area that is read at the monolayer point follows the loadings at three pressures, and the point moves with them.
+// The derivatives contain that: they are those of the area of an isotherm whose point is found again.
+TEST(PARALLEL_TMMC_BET, analytical_gradient_matches_refits_at_the_monolayer_point)
+{
+  const BETProbeProperties probe{16.2, 57.7, 101325.0};
+  // Two kinds of sites, so that the isotherm is no BET isotherm: ln Pi of a BET isotherm with C = 80 and a term
+  // that fills the first loadings sooner.
+  std::vector<double> pi(21uz, std::log(80.0));
+  pi.front() = 0.0;
+  for (std::size_t n = 1; n < pi.size(); ++n) pi[n] += 0.4 * std::exp(-0.3 * static_cast<double>(n));
+  std::vector<double> shifts;
+  for (int j = 1; j <= 30; ++j) shifts.push_back(std::log(0.01 * j));
+  auto points = [&](const std::vector<double>& weights, double cells)
+  {
+    std::vector<SimulatedIsothermPoint> result;
+    for (double delta : shifts)
+    {
+      double sum = 0.0, moment = 0.0;
+      for (std::size_t n = 0; n < weights.size(); ++n)
+      {
+        const double w = std::exp(weights[n] + static_cast<double>(n) * delta);
+        sum += w;
+        moment += static_cast<double>(n) * w;
+      }
+      result.push_back({probe.saturationPressure * std::exp(delta), moment / sum / cells});
+    }
+    return result;
+  };
+  const auto full = fitNitrogenBET(points(pi, 8.0), 1000.0, 1000.0, probe);
+  ASSERT_TRUE(full.monolayerPoint);
+  ASSERT_EQ(full.betStatus(), "Valid");
+  // (between two of the pressures, so that the point can move)
+  const double position = full.monolayerPoint->relativePressure / 0.01;
+  ASSERT_GT(std::abs(position - std::round(position)), 0.05);
+  auto fit = [&](const std::vector<double>& weights, double cells)
+  { return refitNitrogenBET(points(weights, cells), 1000.0, 1000.0, full, probe); };
+  EXPECT_DOUBLE_EQ(fit(pi, 8.0).gravimetricArea, full.gravimetricArea);
+
+  const auto gradient = tmmcBETLogAreaGradient(pi, 0, points(pi, 1.0), shifts, probe.saturationPressure, full);
+  const auto replicated = tmmcBETLogAreaGradient(pi, 0, points(pi, 8.0), shifts, probe.saturationPressure, full);
+  ASSERT_EQ(gradient.size(), pi.size() - 1uz);
+  ASSERT_GT(std::abs(gradient[1]), 0.01);
+  // (the point moves with a loading by many times the change of that loading, which makes the area bend: the
+  // difference quotient is good to 1e-6 at best)
+  constexpr double step = 3.0e-6;
+  double moving = 0.0;
+  for (std::size_t i = 0; i < gradient.size(); ++i)
+  {
+    auto shifted = pi;
+    for (auto k = i + 1uz; k < pi.size(); ++k) shifted[k] += step;
+    const auto plus = fit(shifted, 8.0);
+    for (auto k = i + 1uz; k < pi.size(); ++k) shifted[k] -= 2.0 * step;
+    const auto minus = fit(shifted, 8.0);
+    ASSERT_TRUE(plus.monolayerPoint && minus.monolayerPoint);
+    moving = std::max(moving, std::abs(plus.monolayerPoint->relativePressure - minus.monolayerPoint->relativePressure));
+    EXPECT_NEAR(gradient[i], replicated[i], 1.0e-10);
+    EXPECT_NEAR(gradient[i], std::log(plus.gravimetricArea / minus.gravimetricArea) / (2.0 * step), 1.0e-6);
+  }
+  EXPECT_GT(moving, 1.0e-9);
+}
+
 TEST(PARALLEL_TMMC_CONVERGED_BIAS, automatic_production_extends_only_failing_walkers_until_all_pass)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_selective"));

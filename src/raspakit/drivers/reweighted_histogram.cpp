@@ -3312,7 +3312,7 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
       {
         for (std::size_t i = 0; i < points.size(); ++i)
           points[i].moleculesPerCell = reweight(density, beta, activities[i]).first * toMoleculesPerUnitCell;
-        const auto fit = fitNitrogenBETFixedWindow(points, mass, volume, bet.windowLow, bet.windowHigh, probe);
+        const auto fit = refitNitrogenBET(points, mass, volume, bet, probe);
         if (fit.plateauReading || !isFiniteValue(fit.gravimetricArea) || !(fit.gravimetricArea > 0.0)) break;
         areas.push_back(fit.gravimetricArea);
       }
@@ -3554,8 +3554,8 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
         std::size_t finiteLayerBlocksUsed = 0uz;
         std::size_t finiteLayerBlocksFailed = 0uz;
 
-        // Jackknife errors: the classical BET fit (fixed Rouquerol window) and the finite-layer fit (frozen n and
-        // window) repeated with one block left out.
+        // Jackknife errors: the classical BET fit (its monolayer point, or its window) and the finite-layer fit
+        // (frozen n and window) repeated with one block left out.
         if (bet.monolayerPressureConsistent || finiteLayer.ok)
         {
           const double targetBeta = 1.0 / (Units::KB * isotherm.temperature);
@@ -3591,8 +3591,8 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
 
             if (bet.monolayerPressureConsistent)
             {
-              const BETSurfaceArea blockBet = fitNitrogenBETFixedWindow(
-                  blockPoints, unitCellMass, unitCellVolume, bet.windowLow, bet.windowHigh, probe);
+              const BETSurfaceArea blockBet =
+                  refitNitrogenBET(blockPoints, unitCellMass, unitCellVolume, bet, probe);
               if (!(blockBet.monolayerCapacity > 0.0) || !(blockBet.gravimetricArea > 0.0))
               {
                 ++betBlocksFailed;
@@ -3654,9 +3654,10 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
         if (betBlocksUsed > 0uz || betBlocksFailed > 0uz)
         {
           std::print(stream,
-                     "    BET jackknife errors:   {} solutions with one block left out (fixed Rouquerol window); {} "
+                     "    BET jackknife errors:   {} solutions with one block left out ({}); {} "
                      "refits failed{}\n",
-                     betBlocksUsed, betBlocksFailed,
+                     betBlocksUsed, bet.monolayerPoint ? "the monolayer point of each" : "fixed Rouquerol window",
+                     betBlocksFailed,
                      areaError.has_value() ? "" : " — need ≥ 3 successful solutions for a CI");
         }
         std::print(stream, "\n");
