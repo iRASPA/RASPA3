@@ -162,7 +162,6 @@ class ForceField:
     def use_ewald_guest_polarization(self) -> bool: ...
     @use_ewald_guest_polarization.setter
     def use_ewald_guest_polarization(self, value: bool) -> None: ...
-
     @property
     def compute_polarization(self) -> bool:
         """Whether the polarization energy is computed."""
