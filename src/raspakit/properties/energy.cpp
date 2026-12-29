@@ -785,9 +785,8 @@ std::string PropertyEnergy::writeAveragesStatistics(bool externalField, std::opt
       std::print(stream, "        Block[ {:2d}] {: .6e}\n", i, prefactor * blockAverage.phastMBD.energy);
     }
     std::print(stream, "        -----------------------------------------------------------------------\n");
-    std::print(stream, "        Average  {: .6e} +/- {: .6e} [{}]\n",
-               prefactor * computedAverage.first.phastMBD.energy, prefactor * computedAverage.second.phastMBD.energy,
-               Units::displayedUnitOfEnergyString);
+    std::print(stream, "        Average  {: .6e} +/- {: .6e} [{}]\n", prefactor * computedAverage.first.phastMBD.energy,
+               prefactor * computedAverage.second.phastMBD.energy, Units::displayedUnitOfEnergyString);
     std::print(stream, "\n");
   }
 
@@ -1105,9 +1104,9 @@ nlohmann::json PropertyEnergy::jsonAveragesStatistics(bool externalField, std::o
       put(status["mbxEnergy"], toKelvin, [](EnergyStatus& e) { return e.mbxEnergy.energy; });
     }
     if (computedAverage.first.phastMBD.energy != 0.0 ||
-        std::ranges::any_of(blockEnergies, [](const EnergyStatus& e) { return e.phastMBD.energy != 0.0; }))
+        std::ranges::any_of(blockEnergies, [](const EnergyStatus &e) { return e.phastMBD.energy != 0.0; }))
     {
-      put(status["phastMBD"], toKelvin, [](EnergyStatus& e) { return e.phastMBD.energy; });
+      put(status["phastMBD"], toKelvin, [](EnergyStatus &e) { return e.phastMBD.energy; });
     }
   }
 

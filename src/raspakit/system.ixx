@@ -117,7 +117,8 @@ export struct System
          const MCMoveProbabilities& systemProbabilities = MCMoveProbabilities(), bool writeEnergyLog = false,
          bool computeZeroLoadingHeatOfAdsorption = false, const MBXSystemOptions& mbxOptions = {});
 
-  std::uint64_t versionNumber{5};  ///< (2: RASPA 3.1.0, 3: energy log, zero-loading heat and MBX, 4: MBX schedules, 5: energy-biased insertion)
+  std::uint64_t versionNumber{
+      5};  ///< (2: RASPA 3.1.0, 3: energy log, zero-loading heat and MBX, 4: MBX schedules, 5: energy-biased insertion)
 
   /// The MBX settings, options and caches of the system (mbx/mbx_state.ixx). Without MBX they are unused.
   MBXState mbx{};

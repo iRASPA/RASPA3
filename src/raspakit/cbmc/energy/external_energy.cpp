@@ -214,8 +214,8 @@ bool accumulateFrameworkPair(const ForceField &forceField, const SimulationBox &
         }
         energySum.frameworkMoleculeVDW += factors.energy;
         if (!forceField.logMorseSite.empty())
-          Interactions::recordFrameworkPair(energySum, forceField, frameworkAtom.type, atom.type,
-                                            double3::dot(dr, dr), factors.energy);
+          Interactions::recordFrameworkPair(energySum, forceField, frameworkAtom.type, atom.type, double3::dot(dr, dr),
+                                            factors.energy);
         energySum.addDudlambdaVDW(frameworkAtom.groupId, atom.groupId, frameworkAtom.scalingVDW, atom.scalingVDW,
                                   factors.dUdlambda);
       },

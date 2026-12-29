@@ -1432,10 +1432,10 @@ void System::validatePHASTConfiguration(bool requireMonteCarloMoves, std::string
   if (usesMBX() || uffHost || ff.computePolarization || (ff.phastMutualPolarization && !framework) ||
       (framework && framework->hasMobileAtoms()) || hasExternalField || propertyRadialDistributionFunction ||
       !crossLinks.empty() || !polymerLinks.empty() || !reactions.list.empty())
-    throw std::runtime_error(std::format(
-        "{}: PHAST requires one fixed-cell MC or EnergyEvaluation system without MBX, mobile framework, "
-        "direct polarization, force RDF, external fields or reactions. Mutual induction needs a host",
-        prefix));
+    throw std::runtime_error(
+        std::format("{}: PHAST requires one fixed-cell MC or EnergyEvaluation system without MBX, mobile framework, "
+                    "direct polarization, force RDF, external fields or reactions. Mutual induction needs a host",
+                    prefix));
   if (ff.omitInterInteractions)
     throw std::runtime_error(std::format("{}: PHAST does not support OmitInterInteractions", prefix));
   if (ff.phastGPU) Interactions::requirePHASTGPU();
@@ -1446,9 +1446,10 @@ void System::validatePHASTConfiguration(bool requireMonteCarloMoves, std::string
     if (ff.truncationMethod != ForceField::TruncationMethod::Truncated ||
         std::ranges::find(ff.tailCorrections, true) != ff.tailCorrections.end() ||
         std::ranges::find(ff.shiftPotentials, true) != ff.shiftPotentials.end())
-      throw std::runtime_error(std::format(
-          "{}: PHASTMBD needs unshifted truncated PHAST pairs, no tails, interactions enabled and mutual or no induction",
-          prefix));
+      throw std::runtime_error(
+          std::format("{}: PHASTMBD needs unshifted truncated PHAST pairs, no tails, interactions enabled and mutual "
+                      "or no induction",
+                      prefix));
     std::set<std::size_t> types;
     for (const auto& atom : spanOfFrameworkAtoms()) types.insert(atom.type);
     for (const auto& c : components)
@@ -1456,8 +1457,8 @@ void System::validatePHASTConfiguration(bool requireMonteCarloMoves, std::string
     for (const auto& atom : spanOfMoleculeAtoms()) types.insert(atom.type);
     for (auto i : types)
       for (auto j : types)
-        if (i >= ff.numberOfPseudoAtoms || j >= ff.numberOfPseudoAtoms ||
-            ff(i, j).type != VDWParameters::Type::PHAST || !(ff(i, j).parameters.z > 0.0))
+        if (i >= ff.numberOfPseudoAtoms || j >= ff.numberOfPseudoAtoms || ff(i, j).type != VDWParameters::Type::PHAST ||
+            !(ff(i, j).parameters.z > 0.0))
           throw std::runtime_error(std::format("{}: PHASTMBD requires PHAST pairs with positive C6", prefix));
   }
   for (const auto& atom : spanOfFrameworkAtoms())
@@ -1479,9 +1480,10 @@ void System::validatePHASTConfiguration(bool requireMonteCarloMoves, std::string
     const bool enabledOnComponent = std::ranges::any_of(
         components, [move](const Component& c) { return c.mc_moves_probabilities.getProbability(move) > 0.0; });
     if (mc_moves_probabilities.getProbability(move) > 0.0 || enabledOnComponent)
-      throw std::runtime_error(std::format("{}: PHAST does not support '{}'. "
-                                           "Use TranslationProbability and SwapConventionalProbability",
-                                           prefix, Move::moveNames[j]));
+      throw std::runtime_error(
+          std::format("{}: PHAST does not support '{}'. "
+                      "Use TranslationProbability and SwapConventionalProbability",
+                      prefix, Move::moveNames[j]));
   }
 }
 
@@ -2080,11 +2082,11 @@ RunningEnergy System::computeClassicalEnergies(bool* overlap)
     RunningEnergy total = frameworkMoleculeEnergy + intermolecularEnergy + tailEnergy + ewaldEnergy +
                           runningIntraEnergy + externalFieldEnergy;
     if (forceField.phastMutualPolarization)
-      total.polarization = Interactions::phastInduction(forceField, simulationBox, frameworkAtomPositions,
-                                                       moleculeAtomPositions);
+      total.polarization =
+          Interactions::phastInduction(forceField, simulationBox, frameworkAtomPositions, moleculeAtomPositions);
     if (forceField.phastMBD)
-      total.phastMBD = Interactions::phastDispersion(forceField, simulationBox, frameworkAtomPositions,
-                                                     moleculeAtomPositions);
+      total.phastMBD =
+          Interactions::phastDispersion(forceField, simulationBox, frameworkAtomPositions, moleculeAtomPositions);
     return total;
   }
 }
@@ -2619,13 +2621,13 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressureImpl(bool sym
   if (forceField.phastMutualPolarization)
   {
     const double energy = Interactions::phastInduction(forceField, simulationBox, spanOfFrameworkAtoms(),
-                                                        spanOfMoleculeAtoms(), &pressureInfo.second);
+                                                       spanOfMoleculeAtoms(), &pressureInfo.second);
     pressureInfo.first.polarizationEnergy = EnergyDuDlambda(energy, 0.0);
   }
   if (forceField.phastMBD)
   {
     const double energy = Interactions::phastDispersion(forceField, simulationBox, spanOfFrameworkAtoms(),
-                                                         spanOfMoleculeAtoms(), &pressureInfo.second);
+                                                        spanOfMoleculeAtoms(), &pressureInfo.second);
     pressureInfo.first.phastMBD = EnergyDuDlambda(energy, 0.0);
   }
   if (usesMBX()) addMBXMolecularPressure(pressureInfo, pressureDynamics, separateMBXVirial);

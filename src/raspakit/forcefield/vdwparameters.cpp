@@ -218,8 +218,7 @@ VDWParameters VDWParameters::mixPHAST(const VDWParameters &a, const VDWParameter
     throw std::invalid_argument("PHAST mixing requires two PHAST sites");
   VDWParameters p;
   p.type = Type::PHAST;
-  setPHASTRepulsion(p, 2.0 / (1.0 / a.parameters.y + 1.0 / b.parameters.y),
-                    0.5 * (a.parameters2.y + b.parameters2.y));
+  setPHASTRepulsion(p, 2.0 / (1.0 / a.parameters.y + 1.0 / b.parameters.y), 0.5 * (a.parameters2.y + b.parameters2.y));
   p.parameters.z = std::sqrt(a.parameters.z) * std::sqrt(b.parameters.z);
   p.parameters.w = std::sqrt(a.parameters.w) * std::sqrt(b.parameters.w);
   p.parameters2.x = std::sqrt(a.parameters2.x) * std::sqrt(b.parameters2.x);

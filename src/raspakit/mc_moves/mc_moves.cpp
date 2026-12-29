@@ -535,10 +535,10 @@ Move::Types MC_Moves::performRandomMoveInitialization(RandomNumber& random, Syst
   {
     // (a joint macrostate counts one sample per step: the step stays where it is, a diagonal entry)
     if (selectedSystem.tmmc.joint)
-      selectedSystem.tmmc.recordMove(double3(0.0, 1.0, 0.0),
-                                     selectedSystem.tmmc.joint->collectionRow(
-                                         selectedSystem.numberOfIntegerMoleculesPerComponent),
-                                     selectedComponent);
+      selectedSystem.tmmc.recordMove(
+          double3(0.0, 1.0, 0.0),
+          selectedSystem.tmmc.joint->collectionRow(selectedSystem.numberOfIntegerMoleculesPerComponent),
+          selectedComponent);
     return moveType;
   }
 
@@ -1591,10 +1591,10 @@ Move::Types MC_Moves::performRandomMoveEquilibration(RandomNumber& random, Syste
   {
     // (a joint macrostate counts one sample per step: the step stays where it is, a diagonal entry)
     if (selectedSystem.tmmc.joint)
-      selectedSystem.tmmc.recordMove(double3(0.0, 1.0, 0.0),
-                                     selectedSystem.tmmc.joint->collectionRow(
-                                         selectedSystem.numberOfIntegerMoleculesPerComponent),
-                                     selectedComponent);
+      selectedSystem.tmmc.recordMove(
+          double3(0.0, 1.0, 0.0),
+          selectedSystem.tmmc.joint->collectionRow(selectedSystem.numberOfIntegerMoleculesPerComponent),
+          selectedComponent);
     return moveType;
   }
 
@@ -2641,10 +2641,10 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
   {
     // (a joint macrostate counts one sample per step: the step stays where it is, a diagonal entry)
     if (selectedSystem.tmmc.joint)
-      selectedSystem.tmmc.recordMove(double3(0.0, 1.0, 0.0),
-                                     selectedSystem.tmmc.joint->collectionRow(
-                                         selectedSystem.numberOfIntegerMoleculesPerComponent),
-                                     selectedComponent);
+      selectedSystem.tmmc.recordMove(
+          double3(0.0, 1.0, 0.0),
+          selectedSystem.tmmc.joint->collectionRow(selectedSystem.numberOfIntegerMoleculesPerComponent),
+          selectedComponent);
     return moveType;
   }
   Raspa27Move p27_attempt(Move::moveNames[std::to_underlying(moveType)].c_str());

@@ -713,8 +713,7 @@ std::string RunningEnergy::repr() const
 Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const RunningEnergy &e)
 {
   // Keep the previous layouts for runs without a separately evaluated host potential.
-  const std::uint64_t version =
-      e.phastMBD != 0.0 ? 4 : (e.frameworkInternal != 0.0 ? 3 : (e.mbxEnergy != 0.0 ? 2 : 1));
+  const std::uint64_t version = e.phastMBD != 0.0 ? 4 : (e.frameworkInternal != 0.0 ? 3 : (e.mbxEnergy != 0.0 ? 2 : 1));
   archive << version;
 
   archive << e.externalFieldVDW;

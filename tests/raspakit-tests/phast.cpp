@@ -168,10 +168,7 @@ TEST(phast, full_dipole_solve_and_mc_differences)
   ff.pseudoAtoms[1].polarizability = 0;
   EXPECT_THROW(Interactions::phastInduction(ff, box, host, gas), std::invalid_argument);
 }
-Atom noble(double3 position, std::uint16_t type)
-{
-  return Atom(position, 0.0, 1.0, 0, type, 0, 0, 0);
-}
+Atom noble(double3 position, std::uint16_t type) { return Atom(position, 0.0, 1.0, 0, type, 0, 0, 0); }
 
 TEST(phast, cdm_replaces_c6_and_preserves_the_empty_host_reference)
 {
@@ -313,13 +310,12 @@ TEST(phast, triclinic_wigner_seitz_minimum_image_symmetry_and_strain)
   ff.pseudoAtoms.push_back({"Cu", true, 63.5463, 0.6, 0.29252, 29, true});
   ff.pseudoAtoms.push_back({"O", true, 15.999, -0.6, 1.68064, 8, true});
   ff.data.clear();
-  ff = ForceField(
-      ff.pseudoAtoms,
-      {VDWParameters(VDWParameters::Type::PHAST, {3.52894, 4.03477, 130.1, 3981, 149225}),
-       VDWParameters(VDWParameters::Type::PHAST, {3.24691, 4.47518, 288.4, 11390, 551047}),
-       VDWParameters(VDWParameters::Type::PHAST, {8.82345, 2.73851, 6.96956, 262.82938, 13951.4974}),
-       VDWParameters(VDWParameters::Type::PHAST, {3.89544, 3.23867, 27.70093, 709.36452, 19820.89339})},
-      ForceField::MixingRule::Lorentz_Berthelot, 11.0, 11.0, 11.0, false, false, false);
+  ff = ForceField(ff.pseudoAtoms,
+                  {VDWParameters(VDWParameters::Type::PHAST, {3.52894, 4.03477, 130.1, 3981, 149225}),
+                   VDWParameters(VDWParameters::Type::PHAST, {3.24691, 4.47518, 288.4, 11390, 551047}),
+                   VDWParameters(VDWParameters::Type::PHAST, {8.82345, 2.73851, 6.96956, 262.82938, 13951.4974}),
+                   VDWParameters(VDWParameters::Type::PHAST, {3.89544, 3.23867, 27.70093, 709.36452, 19820.89339})},
+                  ForceField::MixingRule::Lorentz_Berthelot, 11.0, 11.0, 11.0, false, false, false);
   ff.phastMutualPolarization = true;
   ff.phastMBD = true;
 
@@ -378,13 +374,12 @@ TEST(phast, trial_moves_reject_coincident_sites_and_system_guards_hold)
   ForceField ff = pairField();
   ff.pseudoAtoms.push_back({"Cu", true, 63.5463, 0.6, 0.29252, 29, true});
   ff.pseudoAtoms.push_back({"O", true, 15.999, -0.6, 1.68064, 8, true});
-  ff = ForceField(
-      ff.pseudoAtoms,
-      {VDWParameters(VDWParameters::Type::PHAST, {3.52894, 4.03477, 130.1, 3981, 149225}),
-       VDWParameters(VDWParameters::Type::PHAST, {3.24691, 4.47518, 288.4, 11390, 551047}),
-       VDWParameters(VDWParameters::Type::PHAST, {8.82345, 2.73851, 6.96956, 262.82938, 13951.4974}),
-       VDWParameters(VDWParameters::Type::PHAST, {3.89544, 3.23867, 27.70093, 709.36452, 19820.89339})},
-      ForceField::MixingRule::Lorentz_Berthelot, 10.0, 10.0, 14.0, false, false, false);
+  ff = ForceField(ff.pseudoAtoms,
+                  {VDWParameters(VDWParameters::Type::PHAST, {3.52894, 4.03477, 130.1, 3981, 149225}),
+                   VDWParameters(VDWParameters::Type::PHAST, {3.24691, 4.47518, 288.4, 11390, 551047}),
+                   VDWParameters(VDWParameters::Type::PHAST, {8.82345, 2.73851, 6.96956, 262.82938, 13951.4974}),
+                   VDWParameters(VDWParameters::Type::PHAST, {3.89544, 3.23867, 27.70093, 709.36452, 19820.89339})},
+                  ForceField::MixingRule::Lorentz_Berthelot, 10.0, 10.0, 14.0, false, false, false);
   ff.phastMutualPolarization = true;
   ff.phastMBD = true;
 

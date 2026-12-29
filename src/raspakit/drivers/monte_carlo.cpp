@@ -282,8 +282,7 @@ void MonteCarlo::setup()
     InputReader::validateElectrostatics(system, InputReader::SimulationType::MonteCarlo);
     if (system.forceField.phastMBD || system.forceField.phastMutualPolarization)
     {
-      if (systems.size() != 1uz)
-        throw std::runtime_error("[Monte Carlo]: PHAST requires one fixed-cell system");
+      if (systems.size() != 1uz) throw std::runtime_error("[Monte Carlo]: PHAST requires one fixed-cell system");
       system.validatePHASTConfiguration(true, "[Monte Carlo]");
       system.checkMinimumImageCutOffs();
     }

@@ -313,7 +313,8 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
         logPreFactor <= -1.0e300
             ? MC_Moves::BiasedAcceptance{0.0, 0.0}
             : MC_Moves::biasedAcceptance(logPreFactor + logCorrectionFactorEwald + growData->logRosenbluthWeight -
-                                             logIdealGasRosenbluthWeight - system.beta * energyDifference.potentialEnergy(),
+                                             logIdealGasRosenbluthWeight -
+                                             system.beta * energyDifference.potentialEnergy(),
                                          biasTerm);
     const double physicalPacc = acceptance.physical;
     if (trial) trial->probability = std::min(1.0, physicalPacc);

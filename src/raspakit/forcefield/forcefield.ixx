@@ -97,7 +97,7 @@ export struct ForceField
     bool angular{};
     std::array<double, 13> p{};  // [10..12] optional dr0, cos(theta_c), width in cosine
     double switchOn{};  // Optional start of the angular taper, independent of the three distance-shift parameters.
-    bool operator==(const OrientationRow&) const = default;
+    bool operator==(const OrientationRow &) const = default;
   };
   std::vector<OrientationRow> orientationRows{};
 
@@ -205,9 +205,9 @@ export struct ForceField
 
   bool computePolarization{false};   ///< Indicates if polarization effects are computed.
   bool useEwaldGuestPolarization{false};  ///< Include the reciprocal guest field and primary-cell exclusions.
-  bool phastMBD{false};  ///< Replace pair C6 by collective Drude dispersion.
-  double phastMBDDamping{3.042};  ///< Exponential tensor damping in inverse Angstrom.
-  bool phastGPU{false};  ///< CUDA linear algebra for PHAST, independent of MBX.
+  bool phastMBD{false};                   ///< Replace pair C6 by collective Drude dispersion.
+  double phastMBDDamping{3.042};          ///< Exponential tensor damping in inverse Angstrom.
+  bool phastGPU{false};                   ///< CUDA linear algebra for PHAST, independent of MBX.
   bool phastMutualPolarization{false};  ///< Rigid host / neutral adsorbate Thole model, exclusive of direct induction.
   bool omitInterPolarization{true};  ///< If true, omits polarization between molecules.
 

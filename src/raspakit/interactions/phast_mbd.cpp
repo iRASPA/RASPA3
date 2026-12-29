@@ -75,8 +75,7 @@ Sites oscillators(const ForceField& ff, std::span<const Atom> atoms)
       throw std::invalid_argument("PHAST-MBD needs positive PHAST C6 and polarizability");
     // London single-pole relation. The Angstrom^6 in C6 cancels alpha^2.
     const double omega = (4.0 / 3.0) * p.parameters.z / (pairHartree() * alpha * alpha);
-    if (!(omega > 0.0) || !isFiniteValue(omega))
-      throw std::invalid_argument("PHAST-MBD: invalid oscillator frequency");
+    if (!(omega > 0.0) || !isFiniteValue(omega)) throw std::invalid_argument("PHAST-MBD: invalid oscillator frequency");
     sites.push_back({a.position, i, omega, omega * std::sqrt(alpha)});
   }
   return sites;
@@ -189,8 +188,9 @@ bool removeC6(const ForceField& ff, const SimulationBox& box, const Sites& sites
       const auto& p = ff(sites[i].type, sites[j].type);
       const double x = p.parameters.y * r;
       const double x2 = x * x, x6 = x2 * x2 * x2, ex = std::exp(-x);
-      double f6 = 1.0 - ex * (1.0 + x * (1.0 + x / 2.0 * (1.0 + x / 3.0 * (1.0 + x / 4.0 *
-                                 (1.0 + x / 5.0 * (1.0 + x / 6.0))))));
+      double f6 =
+          1.0 -
+          ex * (1.0 + x * (1.0 + x / 2.0 * (1.0 + x / 3.0 * (1.0 + x / 4.0 * (1.0 + x / 5.0 * (1.0 + x / 6.0))))));
       if (x < 2.0)
       {
         double term = x6 * x / 5040.0;
@@ -221,25 +221,26 @@ void dispersionStrain(const SimulationBox& box, const Sites& sites, double dampi
     for (std::size_t j = 0; j < i; ++j)
     {
       std::optional<Tensor> t;
-      forDipoleImages(box, sites[i].position - sites[j].position, false, [&](double3 dr, double r, double weight)
-      {
-        if (!t) t.emplace(r, damping);
-        double trace = 0.0, quadratic = 0.0;
-        double3 grad{};
-        for (std::size_t k = 0; k < 3; ++k)
-          for (std::size_t l = 0; l < 3; ++l)
-          {
-            const std::size_t row = 3 * i + k, col = 3 * j + l;
-            const double m = root[row + n * col] - (i < nh ? hostRoot[row + h * col] : 0.0);
-            if (k == l) trace += m;
-            quadratic += m * dr[k] * dr[l];
-            grad[k] += t->b * m * dr[l];
-            grad[l] += t->b * m * dr[k];
-          }
-        grad += ((t->da * trace + t->db * quadratic) / r) * dr;
-        const double factor = zeroPointUnit() * weight * sites[i].scale * sites[j].scale;
-        Interactions::accumulateStrainDerivative(strain, factor * grad, dr);
-      });
+      forDipoleImages(box, sites[i].position - sites[j].position, false,
+                      [&](double3 dr, double r, double weight)
+                      {
+                        if (!t) t.emplace(r, damping);
+                        double trace = 0.0, quadratic = 0.0;
+                        double3 grad{};
+                        for (std::size_t k = 0; k < 3; ++k)
+                          for (std::size_t l = 0; l < 3; ++l)
+                          {
+                            const std::size_t row = 3 * i + k, col = 3 * j + l;
+                            const double m = root[row + n * col] - (i < nh ? hostRoot[row + h * col] : 0.0);
+                            if (k == l) trace += m;
+                            quadratic += m * dr[k] * dr[l];
+                            grad[k] += t->b * m * dr[l];
+                            grad[l] += t->b * m * dr[k];
+                          }
+                        grad += ((t->da * trace + t->db * quadratic) / r) * dr;
+                        const double factor = zeroPointUnit() * weight * sites[i].scale * sites[j].scale;
+                        Interactions::accumulateStrainDerivative(strain, factor * grad, dr);
+                      });
     }
 }
 
@@ -347,12 +348,10 @@ struct Response
     Matrix fullMatrix;
     if (!oscillatorMatrix(box, sites, damping, isTrial, fullMatrix)) return std::nullopt;
     Spectrum full;
-    if (!full.evaluate(std::move(fullMatrix), dim(sites.size()), gpu, strain != nullptr, isTrial))
-      return std::nullopt;
+    if (!full.evaluate(std::move(fullMatrix), dim(sites.size()), gpu, strain != nullptr, isTrial)) return std::nullopt;
     long double delta = full.traceRoot() - spectrum.traceRoot();
     for (std::size_t i = host.size(); i < sites.size(); ++i) delta -= 3.0L * static_cast<long double>(sites[i].omega);
-    if (strain)
-      dispersionStrain(box, sites, damping, full.inverseRoot, spectrum.inverseRoot, host.size(), *strain);
+    if (strain) dispersionStrain(box, sites, damping, full.inverseRoot, spectrum.inverseRoot, host.size(), *strain);
     return zeroPointUnit() * static_cast<double>(delta);
   }
 
@@ -384,8 +383,8 @@ struct Response
     }
     else
     {
-      dgemm_("T", "N", &h, &three, &h, &one, spectrum.vectors.data(), &h, b.data(), &h, &zero,
-             row.projection.data(), &h);
+      dgemm_("T", "N", &h, &three, &h, &one, spectrum.vectors.data(), &h, b.data(), &h, &zero, row.projection.data(),
+             &h);
       p.insert(p.end(), row.projection.begin(), row.projection.end());
       Matrix weighted(3 * nq * ld);
       for (std::size_t k = 0; k < 3; ++k)
@@ -402,8 +401,7 @@ struct Response
     for (std::size_t j = 0; j < row.blocks.size(); ++j)
       for (std::size_t q = 0; q < nq; ++q)
         for (std::size_t k = 0; k < 3; ++k)
-          for (std::size_t l = 0; l < 3; ++l)
-            row.blocks[j][q * 9 + k + 3 * l] = out[3 * j + l + (k * nq + q) * count];
+          for (std::size_t l = 0; l < 3; ++l) row.blocks[j][q * 9 + k + 3 * l] = out[3 * j + l + (k * nq + q) * count];
     rows.push_back(std::move(row));
     return true;
   }
@@ -452,8 +450,7 @@ struct Response
         {
           const auto& block = rows[i].blocks[j];
           for (std::size_t l = 0; l < 3; ++l)
-            for (std::size_t k = 0; k < 3; ++k)
-              s[3 * i + k + (3 * j + l) * ld] -= block[q * 9 + k + 3 * l];
+            for (std::size_t k = 0; k < 3; ++k) s[3 * i + k + (3 * j + l) * ld] -= block[q * 9 + k + 3 * l];
         }
       for (std::size_t i = 0; i < ld; ++i)
       {

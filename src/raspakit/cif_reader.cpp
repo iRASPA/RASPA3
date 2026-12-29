@@ -342,7 +342,6 @@ auto CIFReader::readCIFString(const std::string& content, const ForceField& forc
     assignSymmetrizedChargesFromUnitCell(unit_cell_atoms_fractional);
   }
 
-
   return std::tuple<SimulationBox, std::size_t, std::vector<Atom>, std::vector<Atom>>{simulation_box, cif_reader.spaceGroupHallNumber.value_or(1), cif_reader.fractionalAtoms, atoms};
 }
 

@@ -148,8 +148,8 @@ struct HostResponse
       {
         auto& entry = next.emplace_back(g.position, std::vector<double>(9 * sites.size()));
         for (std::size_t i = 0; i < sites.size(); ++i)
-          if (!tensorBlock(entry.values.data() + 3 * i, 3 * sites.size(), box, sites[i].position - g.position,
-                           damping, trial))
+          if (!tensorBlock(entry.values.data() + 3 * i, 3 * sites.size(), box, sites[i].position - g.position, damping,
+                           trial))
             return false;
         if (!std::ranges::all_of(entry.values, isFiniteValue)) return false;
 #ifdef RASPA_PHAST_CUDA

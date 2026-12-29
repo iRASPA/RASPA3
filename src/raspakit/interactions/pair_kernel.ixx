@@ -22,8 +22,8 @@ export namespace Interactions
 /// Project a pair already in the radial kernel, never walk the coordinates a second time.
 /// The host role comes from the angular-Morse table. Only full-coupling, unshifted
 /// linker potentials validated by System::beginHostGuestLog reach this routine.
-inline void recordFrameworkPair(RunningEnergy& sum, const ForceField& ff, std::size_t host,
-                                std::size_t guest, double rr, double energy, double sign = 1.0) noexcept
+inline void recordFrameworkPair(RunningEnergy& sum, const ForceField& ff, std::size_t host, std::size_t guest,
+                                double rr, double energy, double sign = 1.0) noexcept
 {
   if (ff.logMorseSite.empty()) return;
   using E = RunningEnergy;

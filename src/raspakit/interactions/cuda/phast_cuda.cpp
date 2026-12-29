@@ -110,9 +110,11 @@ void phast_cuda_spectrum(int n, double* a, double* lambda, double* inverseRoot)
   s.values.reserve(n);
   int count = 0;
   check(cusolverDnDsyevd_bufferSize(s.solver, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_LOWER, n, s.a.data, n,
-                                   s.values.data, &count), "Dsyevd workspace");
-  check(cusolverDnDsyevd(s.solver, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_LOWER, n, s.a.data, n,
-                         s.values.data, s.work.reserve(count), count, s.info.reserve(1)), "Dsyevd");
+                                    s.values.data, &count),
+        "Dsyevd workspace");
+  check(cusolverDnDsyevd(s.solver, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_LOWER, n, s.a.data, n, s.values.data,
+                         s.work.reserve(count), count, s.info.reserve(1)),
+        "Dsyevd");
   int info;
   s.info.download(&info, 1);
   check(info, "Dsyevd info");
@@ -122,10 +124,11 @@ void phast_cuda_spectrum(int n, double* a, double* lambda, double* inverseRoot)
   std::vector<double> scale(n);
   for (int i = 0; i < n; ++i) scale[i] = 1.0 / std::sqrt(std::sqrt(lambda[i]));
   s.values.upload(scale.data(), n);
-  check(cublasDdgmm(s.blas, CUBLAS_SIDE_RIGHT, n, n, s.a.data, n, s.values.data, 1,
-                    s.scratch.reserve(nn), n), "Dsyevd column scaling");
-  check(cublasDsyrk(s.blas, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_N, n, n, &one, s.scratch.data, n,
-                    &zero, s.result.reserve(nn), n), "Dsyrk inverse root");
+  check(cublasDdgmm(s.blas, CUBLAS_SIDE_RIGHT, n, n, s.a.data, n, s.values.data, 1, s.scratch.reserve(nn), n),
+        "Dsyevd column scaling");
+  check(cublasDsyrk(s.blas, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_N, n, n, &one, s.scratch.data, n, &zero,
+                    s.result.reserve(nn), n),
+        "Dsyrk inverse root");
   s.result.download(inverseRoot, nn);
 }
 
@@ -143,8 +146,8 @@ void phast_cuda_project(int n, const double* b, double* out, bool induction)
   auto& s = context();
   if (n != s.dimension[induction]) throw std::runtime_error("PHAST CUDA: stale host projection");
   s.scratch.upload(b, 3ULL * n);
-  check(cublasDgemm(s.blas, induction ? CUBLAS_OP_N : CUBLAS_OP_T, CUBLAS_OP_N, n, 3, n,
-                    &one, s.host[induction].data, n, s.scratch.data, n, &zero, s.result.reserve(3ULL * n), n),
+  check(cublasDgemm(s.blas, induction ? CUBLAS_OP_N : CUBLAS_OP_T, CUBLAS_OP_N, n, 3, n, &one, s.host[induction].data,
+                    n, s.scratch.data, n, &zero, s.result.reserve(3ULL * n), n),
         "Dgemm host projection");
   s.result.download(out, 3ULL * n);
 }
@@ -170,7 +173,8 @@ void phast_cuda_screen(int h, int n, int nq, const double* projected, double* ou
     check(cublasDdgmm(s.blas, CUBLAS_SIDE_LEFT, h, nq, s.weights.data, h,
                       s.a.data + hn - (3 - k) * static_cast<std::size_t>(h), 1, s.scratch.data + k * hq, h),
           "Ddgmm frequency weights");
-  check(cublasDgemm(s.blas, CUBLAS_OP_T, CUBLAS_OP_N, n, 3 * nq, h, &one, s.a.data, h, s.scratch.data,
-                    h, &zero, s.result.reserve(size), n), "Dgemm screened coupling");
+  check(cublasDgemm(s.blas, CUBLAS_OP_T, CUBLAS_OP_N, n, 3 * nq, h, &one, s.a.data, h, s.scratch.data, h, &zero,
+                    s.result.reserve(size), n),
+        "Dgemm screened coupling");
   s.result.download(out, size);
 }

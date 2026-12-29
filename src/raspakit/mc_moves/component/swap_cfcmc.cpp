@@ -347,10 +347,9 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC(Random
             ? MC_Moves::BiasedAcceptance{0.0, 0.0}
             : MC_Moves::biasedAcceptance(
                   logPreFactor -
-                      system.beta *
-                          (energyDifferenceStep1.potentialEnergy() + energyDifferenceStep2.potentialEnergy() +
-                           polarizationDifference.potentialEnergy() +
-                           system.intraCoulombScalingEnergy(trialMolecule.second)),
+                      system.beta * (energyDifferenceStep1.potentialEnergy() + energyDifferenceStep2.potentialEnergy() +
+                                     polarizationDifference.potentialEnergy() +
+                                     system.intraCoulombScalingEnergy(trialMolecule.second)),
                   biasTerm);
     const double physicalPacc = acceptance.physical;
     if (trial) trial->probability = std::min(1.0, physicalPacc);
@@ -628,9 +627,9 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC(Random
 
       // Calculate acceptance probability
       // (a reservoir of no fugacity takes every deletion: see 'logInsertionPrefactor')
-      const double logPreFactor = -MC_Moves::logInsertionPrefactor(
-          system.beta, component.molFraction, component.fugacityCoefficient.value_or(1.0), system.pressure,
-          system.simulationBox.volume, oldN);
+      const double logPreFactor = -MC_Moves::logInsertionPrefactor(system.beta, component.molFraction,
+                                                                   component.fugacityCoefficient.value_or(1.0),
+                                                                   system.pressure, system.simulationBox.volume, oldN);
       // On a TMMC (N, lambda) chain the transition matrix biases the whole chain, the endpoint jumps
       // included, and the lambda Wang-Landau bias is off, as it is for the lambda hops.
       double biasTerm = (system.tmmcTracks(selectedComponent) && system.tmmc.lambdaChain())
@@ -642,11 +641,10 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC(Random
           logPreFactor >= 1.0e300
               ? MC_Moves::BiasedAcceptance{MC_Moves::boundedExp(1.0e300), MC_Moves::boundedExp(1.0e300)}
               : MC_Moves::biasedAcceptance(
-                    logPreFactor +
-                        (-system.beta *
-                         (energyDifferenceStep1.potentialEnergy() + energyDifferenceStep2.potentialEnergy() +
-                          polarizationDifference.potentialEnergy() -
-                          system.intraCoulombScalingEnergy(oldFractionalMolecule))),
+                    logPreFactor + (-system.beta *
+                                    (energyDifferenceStep1.potentialEnergy() + energyDifferenceStep2.potentialEnergy() +
+                                     polarizationDifference.potentialEnergy() -
+                                     system.intraCoulombScalingEnergy(oldFractionalMolecule))),
                     biasTerm);
       const double physicalPacc = acceptance.physical;
       if (trial) trial->probability = std::min(1.0, physicalPacc);

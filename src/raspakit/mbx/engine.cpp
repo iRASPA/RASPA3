@@ -65,8 +65,8 @@ extern "C" unsigned long long raspa_generated_pip_gradient_calls() noexcept __at
 #include "local_monomer_energy.hpp"
 #include "local_water_clusters.hpp"
 #include "potential/electrostatics/helpme.h"
-#include "tools/math_tools.h"
 #include "tools/constants.h"
+#include "tools/math_tools.h"
 #ifdef BUILD_MBX_GPU_PME
 #include "gpu-pme/batched_induction_checks.h"
 #include "gpu-pme/co2_spline_reuse.h"
@@ -1067,7 +1067,10 @@ struct FieldSplitScope
   }
   FieldSplitScope(const FieldSplitScope&) = delete;
   FieldSplitScope& operator=(const FieldSplitScope&) = delete;
-  ~FieldSplitScope() { if (exchange) exchange(previous); }
+  ~FieldSplitScope()
+  {
+    if (exchange) exchange(previous);
+  }
 };
 
 /// The terms of the system of 'slot'; MBX starts every term from zeroed gradients and virial, so these are added

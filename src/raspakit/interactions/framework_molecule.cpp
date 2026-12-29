@@ -132,8 +132,8 @@ RunningEnergy Interactions::computeFrameworkMoleculeEnergy(
             if (overlap != nullptr && factors.energy > overlapCriteria) *overlap = true;
             energySum.frameworkMoleculeVDW += factors.energy;
             if (!forceField.logMorseSite.empty())
-              recordFrameworkPair(energySum, forceField, frameworkAtom.type, moleculeAtom.type,
-                                  double3::dot(dr, dr), factors.energy);
+              recordFrameworkPair(energySum, forceField, frameworkAtom.type, moleculeAtom.type, double3::dot(dr, dr),
+                                  factors.energy);
             energySum.addDudlambdaVDW(moleculeAtom.groupId, frameworkAtom.groupId, moleculeAtom.scalingVDW,
                                       frameworkAtom.scalingVDW, factors.dUdlambda);
           },

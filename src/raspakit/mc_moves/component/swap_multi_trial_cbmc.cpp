@@ -146,9 +146,9 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveMultiTria
   const double logIdealGasRosenbluthWeight = component.logIdealGasRosenbluthWeight();
   const std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
   // (a reservoir of no fugacity takes every deletion: see 'logInsertionPrefactor')
-  const double logPreFactor = -MC_Moves::logInsertionPrefactor(
-      system.beta, component.molFraction, component.fugacityCoefficient.value_or(1.0), system.pressure,
-      system.simulationBox.volume, oldN);
+  const double logPreFactor =
+      -MC_Moves::logInsertionPrefactor(system.beta, component.molFraction, component.fugacityCoefficient.value_or(1.0),
+                                       system.pressure, system.simulationBox.volume, oldN);
   const double Pacc = logPreFactor >= 1.0e300
                           ? MC_Moves::boundedExp(1.0e300)
                           : MC_Moves::boundedExp(logPreFactor + logIdealGasRosenbluthWeight -

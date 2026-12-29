@@ -103,17 +103,17 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
     RunningEnergy polarizationDifference;
     if (system.forceField.phastMBD)
     {
-      auto delta = Interactions::phastDispersionDifference(
-          system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), system.spanOfMoleculeAtoms(),
-          {}, molecule, system.runningEnergies.phastMBD);
+      auto delta = Interactions::phastDispersionDifference(system.forceField, system.simulationBox,
+                                                           system.spanOfFrameworkAtoms(), system.spanOfMoleculeAtoms(),
+                                                           {}, molecule, system.runningEnergies.phastMBD);
       if (!delta) return {std::nullopt, double3(0.0, 1.0, 0.0)};
       polarizationDifference.phastMBD = *delta;
     }
     if (system.forceField.phastMutualPolarization)
     {
-      auto delta = Interactions::phastInductionDifference(
-          system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), system.spanOfMoleculeAtoms(),
-          {}, molecule, system.runningEnergies.polarization);
+      auto delta = Interactions::phastInductionDifference(system.forceField, system.simulationBox,
+                                                          system.spanOfFrameworkAtoms(), system.spanOfMoleculeAtoms(),
+                                                          {}, molecule, system.runningEnergies.polarization);
       if (!delta) return {std::nullopt, double3(0.0, 1.0, 0.0)};
       polarizationDifference.polarization = *delta;
     }

@@ -612,10 +612,10 @@ ForceField::ForceField(std::string filePath)
           throw std::runtime_error("Invalid angular Morse shift, cosine center or width");
         if (!useShift || p[10] == 0) p[10] = p[11] = p[12] = 0.0;
       }
-      if (row.center == row.terminal || (angular ?
-          !(p[0]>=0 && p[1]>0 && p[2]>0 && p[3]>=0 && std::abs(p[4])<=1 &&
-            p[6]>=0 && p[7]>=0 && p[8]>=0 && p[9]>0) :
-          !(p[0]>0 && p[1]>0 && p[4]>0)))
+      if (row.center == row.terminal ||
+          (angular ? !(p[0] >= 0 && p[1] > 0 && p[2] > 0 && p[3] >= 0 && std::abs(p[4]) <= 1 && p[6] >= 0 &&
+                       p[7] >= 0 && p[8] >= 0 && p[9] > 0)
+                   : !(p[0] > 0 && p[1] > 0 && p[4] > 0)))
         throw std::runtime_error(std::format("{} invalid type, length or shape", key));
       p[angular ? 0 : 2] *= Units::KelvinToEnergy;
       p[angular ? 5 : 3] *= Units::KelvinToEnergy;
@@ -1582,12 +1582,12 @@ std::string ForceField::printForceFieldStatus() const
       std::unreachable();
   }
   if (std::ranges::any_of(data, [](const VDWParameters& p) { return p.type == VDWParameters::Type::PHAST; }))
-    std::print(stream, "PHAST pairs use Smith repulsion and geometric C6, C8, C10 mixing. "
-                       "Stored coefficients are A [K], beta [1/A], C6, C8, C10 [K A^n].\n");
+    std::print(stream,
+               "PHAST pairs use Smith repulsion and geometric C6, C8, C10 mixing. "
+               "Stored coefficients are A [K], beta [1/A], C6, C8, C10 [K A^n].\n");
   if (phastMBD)
     std::print(stream, "PHAST-MBD: CDM replaces damped pair C6, damping {} / A, minimum images\n", phastMBDDamping);
-  if (phastMBD || phastMutualPolarization)
-    std::print(stream, "PHAST linear algebra: {}\n", phastGPU ? "CUDA" : "CPU");
+  if (phastMBD || phastMutualPolarization) std::print(stream, "PHAST linear algebra: {}\n", phastGPU ? "CUDA" : "CPU");
   if (phastMutualPolarization)
     std::print(stream, "PHAST mutual induction: exponential Thole (2.1304 / A), Wolf field (0.13 / A)\n");
   std::print(stream, "Truncation method: {}\n", truncationMethodName(truncationMethod));
@@ -1735,8 +1735,11 @@ nlohmann::json ForceField::jsonForceFieldStatus() const
         case VDWParameters::Type::PHAST:
         {
           const auto& p = data[i * numberOfPseudoAtoms + j];
-          interactions[count] = {{"typeA", pseudoAtoms[i].name}, {"typeB", pseudoAtoms[j].name},
-                                 {"potential", "PHAST"}, {"beta [1/A]", p.parameters.y}, {"rho [A]", p.parameters2.y},
+          interactions[count] = {{"typeA", pseudoAtoms[i].name},
+                                 {"typeB", pseudoAtoms[j].name},
+                                 {"potential", "PHAST"},
+                                 {"beta [1/A]", p.parameters.y},
+                                 {"rho [A]", p.parameters2.y},
                                  {"A [K]", p.parameters.x * Units::EnergyToKelvin},
                                  {"C6 [K A^6]", p.parameters.z * Units::EnergyToKelvin},
                                  {"C8 [K A^8]", p.parameters.w * Units::EnergyToKelvin},
@@ -1801,8 +1804,7 @@ nlohmann::json ForceField::jsonForceFieldStatus() const
     status["polarizationDamping"] = dampPermanentField() ? "TholeFull" : thole ? "Thole" : "None";
     if (thole) status["tholeDamping"] = p.thole;
   }
-  if (phastMutualPolarization)
-    status["PHASTMutualPolarization"] = true;
+  if (phastMutualPolarization) status["PHASTMutualPolarization"] = true;
   if (phastMBD || phastMutualPolarization) status["PHASTGPU"] = phastGPU;
   if (phastMBD)
   {
@@ -2300,10 +2302,10 @@ Archive<std::ifstream>& ForceField::readArchive(Archive<std::ifstream>& archive,
       const auto& p = row.p;
       if (row.switchOn != 0.0 && !(row.angular && row.switchOn > 0.0 && row.switchOn < p[9] && isFiniteValue(p[9])))
         throw std::runtime_error("Invalid angular Morse switch radius in restart");
-      if (p[10] != 0.0 && !(row.angular && std::abs(p[11])<=1.0 &&
-          p[12]>0 && p[12]<=std::numeric_limits<double>::max() &&
-          1.0/p[12]<=std::numeric_limits<double>::max() && p[2]+p[10]>0 &&
-          p[2]+p[10]<p[9] && p[2]<p[9]))
+      if (p[10] != 0.0 &&
+          !(row.angular && std::abs(p[11]) <= 1.0 && p[12] > 0 && p[12] <= std::numeric_limits<double>::max() &&
+            1.0 / p[12] <= std::numeric_limits<double>::max() && p[2] + p[10] > 0 && p[2] + p[10] < p[9] &&
+            p[2] < p[9]))
         throw std::runtime_error("Invalid angular Morse shift in restart");
     }
   }
@@ -2363,8 +2365,7 @@ bool ForceField::operator==(const ForceField& other) const
       computePolarization != other.computePolarization || omitInterPolarization != other.omitInterPolarization ||
       useEwaldGuestPolarization != other.useEwaldGuestPolarization ||
       phastMutualPolarization != other.phastMutualPolarization || phastMBD != other.phastMBD ||
-      phastMBDDamping != other.phastMBDDamping ||
-      omitInterInteractions != other.omitInterInteractions ||
+      phastMBDDamping != other.phastMBDDamping || omitInterInteractions != other.omitInterInteractions ||
       potentialEnergySurfaceType != other.potentialEnergySurfaceType ||
       potentialEnergySurfaceOrigin != other.potentialEnergySurfaceOrigin ||
       externalFieldGridFileName != other.externalFieldGridFileName ||

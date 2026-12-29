@@ -125,9 +125,8 @@ export struct EnergyStatus
       interComponentEnergies[i].sumTotal();
       interEnergy += interComponentEnergies[i];
     }
-    totalEnergy =
-        intraEnergy.total() + externalFieldMoleculeEnergy.total() + frameworkMoleculeEnergy.total() +
-        interEnergy.total() + mbxEnergy + phastMBD + polarizationEnergy + crossLinkEnergy + frameworkEnergy;
+    totalEnergy = intraEnergy.total() + externalFieldMoleculeEnergy.total() + frameworkMoleculeEnergy.total() +
+                  interEnergy.total() + mbxEnergy + phastMBD + polarizationEnergy + crossLinkEnergy + frameworkEnergy;
   }
 
   std::string printEnergyStatus(const std::vector<Component>& components, const std::string& label);

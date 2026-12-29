@@ -544,7 +544,8 @@ template <bool ResolvedImages>
             forceField, scalingsVDW[j], scalingVDWB, rr, static_cast<std::size_t>(types[j]), typeB);
         if (checkOverlap && factors.energy > overlapCriteria) return std::nullopt;
         energyVDW += factors.energy;
-        if (!forceField.logMorseSite.empty() && neighbourhood.background == Interactions::Neighbourhood::Background::Framework)
+        if (!forceField.logMorseSite.empty() &&
+            neighbourhood.background == Interactions::Neighbourhood::Background::Framework)
           Interactions::recordFrameworkPair(energySum, forceField, types[j], typeB, rr, factors.energy, sign);
         energySum.addDudlambdaVDW(groupIds[j], groupIdB, scalingsVDW[j], scalingVDWB, sign * factors.dUdlambda);
       }

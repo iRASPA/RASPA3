@@ -45,7 +45,9 @@ constexpr std::size_t kMaxNeighbors = 200;
 constexpr double kCutoffRadius = 6.0;
 constexpr float kLeakyReluSlope = 0.2f;
 constexpr std::size_t kMaxStructureCacheEntries = 32;
+constexpr std::size_t kMaxCachedStructureAtoms = 65536;
 constexpr std::size_t kConvAtomChunkSize = 256;
+constexpr std::size_t kEdgeMlpChunkTarget = 65536;
 
 struct LinearLayer
 {
@@ -892,10 +894,11 @@ void PACMANCharge::computePACMANChargesFractional(const ForceField &forceField, 
   if (numAtoms == 0) return;
 
   const double3 widths = simulationBox.perpendicularWidths();
-  if (!isFiniteValue(widths.x) || !isFiniteValue(widths.y) || !isFiniteValue(widths.z) || !(widths.x > 0.0) ||
-      !(widths.y > 0.0) || !(widths.z > 0.0))
+  if (!isFiniteValue(widths.x) || !isFiniteValue(widths.y) || !isFiniteValue(widths.z) || !(widths.x >= 1.0e-3) ||
+      !(widths.y >= 1.0e-3) || !(widths.z >= 1.0e-3))
   {
-    throw std::runtime_error("[PACMAN]: simulation box must have finite positive perpendicular widths\n");
+    throw std::runtime_error(
+        "[PACMAN]: simulation box perpendicular widths must be finite and at least 0.001 A (non-degenerate cell)\n");
   }
 
   std::vector<std::uint8_t> atomicNumbers(numAtoms);
@@ -950,6 +953,7 @@ void PACMANCharge::computePACMANChargesFractional(const ForceField &forceField, 
   }
 
   // Multi-system / replica cache lookup (exact bitwise comparison on cell matrix, atomic numbers, and coordinates).
+  if (numAtoms <= kMaxCachedStructureAtoms)
   {
     std::scoped_lock lock(structureCacheMutex());
     auto &cache = structureCacheDeque();
@@ -980,13 +984,13 @@ void PACMANCharge::computePACMANChargesFractional(const ForceField &forceField, 
   const std::size_t desiredThreads = (numAtoms >= 96 && availCores > 1) ? std::min(availCores, numAtoms / 48) : 1;
   ScopedParallelTeam team(desiredThreads);
 
-  // Fractional 3D cell list (~3.0 A target perpendicular subcell thickness, up to 64^3 subcells) with exact
+  // Fractional 3D cell list (~3.0 A target perpendicular subcell thickness, up to 128^3 subcells) with exact
   // triclinic Cauchy-Schwarz stencil bounds K_d = 1 + floor(M_d * (r_cut + 1e-6) / width_d).
   const auto chooseGridDim = [](double width) -> int
   {
     const double raw = std::floor(width / 3.0);
     if (!(raw >= 1.0)) return 1;
-    if (raw > 64.0) return 64;
+    if (raw > 128.0) return 128;
     return static_cast<int>(raw);
   };
   const int mx = chooseGridDim(widths.x);
@@ -1081,8 +1085,8 @@ void PACMANCharge::computePACMANChargesFractional(const ForceField &forceField, 
 
   struct ThreadEdgeChunk
   {
-    std::vector<std::size_t> dst{};
-    std::vector<float> nbrFea{};
+    std::vector<std::uint32_t> dst{};
+    std::vector<double> dist{};
   };
 
   const std::size_t nt = team.size();
@@ -1097,7 +1101,7 @@ void PACMANCharge::computePACMANChargesFractional(const ForceField &forceField, 
   const double3 colB = simulationBox.cell.v[1];
   const double3 colC = simulationBox.cell.v[2];
 
-  // Lock-free atom-partitioned neighbor search + squared-distance partial sort + fused 2-exp Gaussian edgeEmbedding.
+  // Lock-free atom-partitioned neighbor search + squared-distance partial sort.
   team.run(
       [&](std::size_t tid, std::size_t numWorkers)
       {
@@ -1107,7 +1111,7 @@ void PACMANCharge::computePACMANChargesFractional(const ForceField &forceField, 
 
         ThreadEdgeChunk &chunk = threadChunks[tid];
         chunk.dst.reserve((iEnd - iBegin) * 40);
-        chunk.nbrFea.reserve((iEnd - iBegin) * 40 * kHiddenDim);
+        chunk.dist.reserve((iEnd - iBegin) * 40);
         std::vector<NeighborCandidate> candidates;
         candidates.reserve(128);
 
@@ -1194,24 +1198,33 @@ void PACMANCharge::computePACMANChargesFractional(const ForceField &forceField, 
 
           const std::size_t oldEdgeCount = chunk.dst.size();
           chunk.dst.resize(oldEdgeCount + kept);
-          chunk.nbrFea.resize((oldEdgeCount + kept) * kHiddenDim);
+          chunk.dist.resize(oldEdgeCount + kept);
           for (std::size_t k = 0; k < kept; ++k)
           {
-            chunk.dst[oldEdgeCount + k] = candidates[k].neighborIndex;
-            computeEdgeEmbeddingRow(std::sqrt(candidates[k].d2), w.edgeEmbedding,
-                                    chunk.nbrFea.data() + (oldEdgeCount + k) * kHiddenDim);
+            chunk.dst[oldEdgeCount + k] = static_cast<std::uint32_t>(candidates[k].neighborIndex);
+            chunk.dist[oldEdgeCount + k] = std::sqrt(candidates[k].d2);
           }
         }
       });
+
+  // Release cell-list index buffers before allocating full edge feature matrix on million-atom supercells.
+  atomCellX = {};
+  atomCellY = {};
+  atomCellZ = {};
+  cellHead = {};
+  cellWritePos = {};
+  cellAtoms = {};
+  cartCoords = {};
 
   std::vector<std::size_t> edgeRowPtr(numAtoms + 1, 0);
   for (std::size_t i = 0; i < numAtoms; ++i)
   {
     edgeRowPtr[i + 1] = edgeRowPtr[i] + degree[i];
   }
+  degree = {};
   const std::size_t numEdges = edgeRowPtr[numAtoms];
 
-  std::vector<std::size_t> edgeDst(numEdges);
+  std::vector<std::uint32_t> edgeDst(numEdges);
   std::vector<float> nbrFea(numEdges * kHiddenDim);
   if (numEdges > 0)
   {
@@ -1224,13 +1237,17 @@ void PACMANCharge::computePACMANChargesFractional(const ForceField &forceField, 
           const std::size_t eOffset = edgeRowPtr[iBegin];
           const std::size_t eCount = edgeRowPtr[iEnd] - eOffset;
           if (eCount == 0) return;
-          const ThreadEdgeChunk &chunk = threadChunks[tid];
+          ThreadEdgeChunk &chunk = threadChunks[tid];
           std::copy_n(chunk.dst.data(), eCount, edgeDst.data() + eOffset);
-          std::copy_n(chunk.nbrFea.data(), eCount * kHiddenDim, nbrFea.data() + eOffset * kHiddenDim);
+          for (std::size_t k = 0; k < eCount; ++k)
+          {
+            computeEdgeEmbeddingRow(chunk.dist[k], w.edgeEmbedding, nbrFea.data() + (eOffset + k) * kHiddenDim);
+          }
+          chunk.dst = {};
+          chunk.dist = {};
         });
   }
-  threadChunks.clear();
-  threadChunks.shrink_to_fit();
+  threadChunks = {};
 
   // Direct sparse nodeEmbedding (104 -> 128): 1 non-zero one-hot element row + 3 fractional coordinates.
   std::vector<float> atomFea(numAtoms * kHiddenDim);
@@ -1254,14 +1271,32 @@ void PACMANCharge::computePACMANChargesFractional(const ForceField &forceField, 
     }
   }
 
+  // Partition atoms into contiguous CSR edge chunks (~65k edges / ~32 MB per buffer) so ekBufA and ekBufB stay
+  // inside L3 cache and require < 70 MB of scratch RAM even on 1,000,000+ atom supercells (~35M+ edges).
+  std::vector<std::size_t> chunkAtomBounds;
+  chunkAtomBounds.push_back(0);
+  std::size_t maxChunkEdges = 0;
+  if (numEdges > 0)
+  {
+    std::size_t chunkStartAtom = 0;
+    for (std::size_t i = 0; i < numAtoms; ++i)
+    {
+      const std::size_t spanEdges = edgeRowPtr[i + 1] - edgeRowPtr[chunkStartAtom];
+      if (spanEdges >= kEdgeMlpChunkTarget || i + 1 == numAtoms)
+      {
+        chunkAtomBounds.push_back(i + 1);
+        maxChunkEdges = std::max(maxChunkEdges, spanEdges);
+        chunkStartAtom = i + 1;
+      }
+    }
+  }
+
   std::vector<float> nodeProj(numAtoms * 2 * kHiddenDim);
-  std::vector<float> ekBufA(numEdges * kHiddenDim);
-  std::vector<float> ekBufB(numEdges * kHiddenDim);
+  std::vector<float> ekBufA(maxChunkEdges * kHiddenDim);
+  std::vector<float> ekBufB(maxChunkEdges * kHiddenDim);
   std::vector<float> rhoEV(numAtoms * kHiddenDim);
   std::vector<float> viBufA(numAtoms * kHiddenDim);
   std::vector<float> viBufB(numAtoms * kHiddenDim);
-
-  const bool parallelEdgeOps = (team.size() > 1 && numEdges >= 8192);
 
   for (std::size_t l = 0; l < kNumGraphConvLayers; ++l)
   {
@@ -1273,79 +1308,98 @@ void PACMANCharge::computePACMANChargesFractional(const ForceField &forceField, 
       // 1) Project all unit-cell atoms once: nodeProj[i] = [W_src * a_i + b_phiE0 | W_dst * a_i] (N x 256).
       applyLinear(atomFea.data(), numAtoms, conv.phiE0Node, nodeProj.data(), false, false, &team);
 
-      // 2) Gather uSrc[i] + uDst[dst(e)] into ekBufA[e] across CSR rows without materializing E x 384 totalNbrFea.
-      const auto gatherNodePairs = [&](std::size_t iBegin, std::size_t iEnd)
+      // 2) Stream CSR edge chunks through L3-resident ekBufA / ekBufB buffers.
+      for (std::size_t cIdx = 0; cIdx + 1 < chunkAtomBounds.size(); ++cIdx)
       {
-        for (std::size_t i = iBegin; i < iEnd; ++i)
+        const std::size_t aBegin = chunkAtomBounds[cIdx];
+        const std::size_t aEnd = chunkAtomBounds[cIdx + 1];
+        const std::size_t aCount = aEnd - aBegin;
+        const std::size_t eOffset = edgeRowPtr[aBegin];
+        const std::size_t eCount = edgeRowPtr[aEnd] - eOffset;
+
+        if (eCount == 0)
         {
-          const float *srcVec = nodeProj.data() + i * (2 * kHiddenDim);
-          const std::size_t eBegin = edgeRowPtr[i];
-          const std::size_t eEnd = edgeRowPtr[i + 1];
-          for (std::size_t e = eBegin; e < eEnd; ++e)
+          std::fill_n(rhoEV.data() + aBegin * kHiddenDim, aCount * kHiddenDim, 0.0f);
+          continue;
+        }
+
+        const bool parallelChunk = (team.size() > 1 && eCount >= 8192);
+
+        const auto gatherNodePairs = [&](std::size_t iBegin, std::size_t iEnd)
+        {
+          for (std::size_t i = iBegin; i < iEnd; ++i)
           {
-            const float *dstVec = nodeProj.data() + edgeDst[e] * (2 * kHiddenDim) + kHiddenDim;
-            float *outVec = ekBufA.data() + e * kHiddenDim;
-            for (std::size_t c = 0; c < kHiddenDim; ++c)
+            const float *srcVec = nodeProj.data() + i * (2 * kHiddenDim);
+            const std::size_t eBegin = edgeRowPtr[i];
+            const std::size_t eEnd = edgeRowPtr[i + 1];
+            for (std::size_t e = eBegin; e < eEnd; ++e)
             {
-              outVec[c] = srcVec[c] + dstVec[c];
+              const float *dstVec =
+                  nodeProj.data() + static_cast<std::size_t>(edgeDst[e]) * (2 * kHiddenDim) + kHiddenDim;
+              float *outVec = ekBufA.data() + (e - eOffset) * kHiddenDim;
+              for (std::size_t c = 0; c < kHiddenDim; ++c)
+              {
+                outVec[c] = srcVec[c] + dstVec[c];
+              }
             }
           }
-        }
-      };
+        };
 
-      if (parallelEdgeOps)
-      {
-        team.run([&](std::size_t tid, std::size_t numWorkers)
-                 { gatherNodePairs((numAtoms * tid) / numWorkers, (numAtoms * (tid + 1)) / numWorkers); });
-      }
-      else
-      {
-        gatherNodePairs(0, numAtoms);
-      }
-
-      // 3) Accumulate W_edge * nbrFea directly onto ekBufA (beta = 1.0) + LeakyReLU, then phiE2 and phiE4.
-      applyLinear(nbrFea.data(), numEdges, conv.phiE0Edge, ekBufA.data(), true, true, &team);
-      applyLinear(ekBufA.data(), numEdges, conv.phiE2, ekBufB.data(), false, true, &team);
-      applyLinear(ekBufB.data(), numEdges, conv.phiE4, ekBufA.data(), false, false, &team);
-
-      // 4) Fused CSR row mean into rhoEV[i] and residual update nbrFea[e] += ekBufA[e] in a single cache pass.
-      const auto poolAndUpdateEdges = [&](std::size_t iBegin, std::size_t iEnd)
-      {
-        for (std::size_t i = iBegin; i < iEnd; ++i)
+        if (parallelChunk)
         {
-          float *rhoRow = rhoEV.data() + i * kHiddenDim;
-          std::fill_n(rhoRow, kHiddenDim, 0.0f);
-          const std::size_t eBegin = edgeRowPtr[i];
-          const std::size_t eEnd = edgeRowPtr[i + 1];
-          if (eBegin == eEnd) continue;
+          team.run(
+              [&](std::size_t tid, std::size_t numWorkers)
+              { gatherNodePairs(aBegin + (aCount * tid) / numWorkers, aBegin + (aCount * (tid + 1)) / numWorkers); });
+        }
+        else
+        {
+          gatherNodePairs(aBegin, aEnd);
+        }
 
-          for (std::size_t e = eBegin; e < eEnd; ++e)
+        applyLinear(nbrFea.data() + eOffset * kHiddenDim, eCount, conv.phiE0Edge, ekBufA.data(), true, true, &team);
+        applyLinear(ekBufA.data(), eCount, conv.phiE2, ekBufB.data(), false, true, &team);
+        applyLinear(ekBufB.data(), eCount, conv.phiE4, ekBufA.data(), false, false, &team);
+
+        const auto poolAndUpdateEdges = [&](std::size_t iBegin, std::size_t iEnd)
+        {
+          for (std::size_t i = iBegin; i < iEnd; ++i)
           {
-            const float *ekRow = ekBufA.data() + e * kHiddenDim;
-            float *nfRow = nbrFea.data() + e * kHiddenDim;
+            float *rhoRow = rhoEV.data() + i * kHiddenDim;
+            std::fill_n(rhoRow, kHiddenDim, 0.0f);
+            const std::size_t eBegin = edgeRowPtr[i];
+            const std::size_t eEnd = edgeRowPtr[i + 1];
+            if (eBegin == eEnd) continue;
+
+            for (std::size_t e = eBegin; e < eEnd; ++e)
+            {
+              const float *ekRow = ekBufA.data() + (e - eOffset) * kHiddenDim;
+              float *nfRow = nbrFea.data() + e * kHiddenDim;
+              for (std::size_t c = 0; c < kHiddenDim; ++c)
+              {
+                const float v = ekRow[c];
+                rhoRow[c] += v;
+                nfRow[c] += v;
+              }
+            }
+            const float scale = invDegree[i];
             for (std::size_t c = 0; c < kHiddenDim; ++c)
             {
-              const float v = ekRow[c];
-              rhoRow[c] += v;
-              nfRow[c] += v;
+              rhoRow[c] *= scale;
             }
           }
-          const float scale = invDegree[i];
-          for (std::size_t c = 0; c < kHiddenDim; ++c)
-          {
-            rhoRow[c] *= scale;
-          }
-        }
-      };
+        };
 
-      if (parallelEdgeOps)
-      {
-        team.run([&](std::size_t tid, std::size_t numWorkers)
-                 { poolAndUpdateEdges((numAtoms * tid) / numWorkers, (numAtoms * (tid + 1)) / numWorkers); });
-      }
-      else
-      {
-        poolAndUpdateEdges(0, numAtoms);
+        if (parallelChunk)
+        {
+          team.run(
+              [&](std::size_t tid, std::size_t numWorkers) {
+                poolAndUpdateEdges(aBegin + (aCount * tid) / numWorkers, aBegin + (aCount * (tid + 1)) / numWorkers);
+              });
+        }
+        else
+        {
+          poolAndUpdateEdges(aBegin, aEnd);
+        }
       }
     }
     else
@@ -1370,28 +1424,46 @@ void PACMANCharge::computePACMANChargesFractional(const ForceField &forceField, 
     applyLinear(viBufB.data(), numAtoms, conv.phiV4, atomFea.data(), true, false, &team);
   }
 
-  // Final layer CSR edge pooling: rhoEV[i] = mean_{e in row i} nbrFea[e]
-  for (std::size_t i = 0; i < numAtoms; ++i)
+  // Final layer CSR edge pooling: rhoEV[i] = mean_{e in row i} nbrFea[e], then release huge edge tensors early.
+  const auto finalPoolSlice = [&](std::size_t iBegin, std::size_t iEnd)
   {
-    float *sumRow = rhoEV.data() + i * kHiddenDim;
-    std::fill_n(sumRow, kHiddenDim, 0.0f);
-    const std::size_t eBegin = edgeRowPtr[i];
-    const std::size_t eEnd = edgeRowPtr[i + 1];
-    if (eBegin == eEnd) continue;
-    for (std::size_t e = eBegin; e < eEnd; ++e)
+    for (std::size_t i = iBegin; i < iEnd; ++i)
     {
-      const float *nfRow = nbrFea.data() + e * kHiddenDim;
+      float *sumRow = rhoEV.data() + i * kHiddenDim;
+      std::fill_n(sumRow, kHiddenDim, 0.0f);
+      const std::size_t eBegin = edgeRowPtr[i];
+      const std::size_t eEnd = edgeRowPtr[i + 1];
+      if (eBegin == eEnd) continue;
+      for (std::size_t e = eBegin; e < eEnd; ++e)
+      {
+        const float *nfRow = nbrFea.data() + e * kHiddenDim;
+        for (std::size_t c = 0; c < kHiddenDim; ++c)
+        {
+          sumRow[c] += nfRow[c];
+        }
+      }
+      const float scale = invDegree[i];
       for (std::size_t c = 0; c < kHiddenDim; ++c)
       {
-        sumRow[c] += nfRow[c];
+        sumRow[c] *= scale;
       }
     }
-    const float scale = invDegree[i];
-    for (std::size_t c = 0; c < kHiddenDim; ++c)
-    {
-      sumRow[c] *= scale;
-    }
+  };
+  if (team.size() > 1 && numEdges >= 8192)
+  {
+    team.run([&](std::size_t tid, std::size_t numWorkers)
+             { finalPoolSlice((numAtoms * tid) / numWorkers, (numAtoms * (tid + 1)) / numWorkers); });
   }
+  else
+  {
+    finalPoolSlice(0, numAtoms);
+  }
+  nbrFea = {};
+  edgeDst = {};
+  edgeRowPtr = {};
+  ekBufA = {};
+  ekBufB = {};
+  nodeProj = {};
 
   // Decomposed atomNbrFeaEmbedding (256 -> 128) into viBufA
   applyLinear(atomFea.data(), numAtoms, w.nbrEmbAtom, viBufA.data(), false, false, &team);
@@ -1453,6 +1525,7 @@ void PACMANCharge::computePACMANChargesFractional(const ForceField &forceField, 
     fractionalFrameworkAtoms[i].charge = charges[i];
   }
 
+  if (numAtoms <= kMaxCachedStructureAtoms)
   {
     std::scoped_lock lock(structureCacheMutex());
     auto &cache = structureCacheDeque();

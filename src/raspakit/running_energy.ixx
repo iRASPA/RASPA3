@@ -177,8 +177,8 @@ export struct RunningEnergy
     return externalFieldVDW + frameworkMoleculeVDW + moleculeMoleculeVDW + externalFieldCharge +
            frameworkMoleculeCharge + moleculeMoleculeCharge + ewald_fourier + ewald_self + ewald_exclusion + bond +
            ureyBradley + bend + inversionBend + outOfPlaneBend + torsion + improperTorsion + bondBond + bondBend +
-           bondTorsion + bendBend + bendTorsion + cmap + intraVDW + intraCoul + crossLink + tail + mbxEnergy + phastMBD +
-           polarization + frameworkInternal;
+           bondTorsion + bendBend + bendTorsion + cmap + intraVDW + intraCoul + crossLink + tail + mbxEnergy +
+           phastMBD + polarization + frameworkInternal;
   }
 
   /**
@@ -525,7 +525,8 @@ export struct RunningEnergy
     mbxEnergy *= b;
     phastMBD *= b;
     frameworkInternal *= b;
-    if (hostGuest) for (double& value : *hostGuest) value *= b;
+    if (hostGuest)
+      for (double& value : *hostGuest) value *= b;
     for (std::size_t i = 0; i < maximumNumberOfDUDlambdaGroups; ++i)
     {
       dudlambdaVDW[i] *= b;
@@ -539,7 +540,6 @@ export struct RunningEnergy
 
     return *this;
   }
-
 
   std::uint64_t versionNumber{4};  ///< Version number for serialization.
 
@@ -573,10 +573,27 @@ export struct RunningEnergy
   // The disengaged case allocates no heap storage and performs no component arithmetic.
   enum HGIndex : std::size_t
   {
-    XWall, XCore, LinkR12, LinkR6, LinkExp, XMorse, XLocal, LinkRadial, LinkP2,
-    MBX2, MBX3, MBX4, MBXDisp, MBXPerm, MBXInd,
+    XWall,
+    XCore,
+    LinkR12,
+    LinkR6,
+    LinkExp,
+    XMorse,
+    XLocal,
+    LinkRadial,
+    LinkP2,
+    MBX2,
+    MBX3,
+    MBX4,
+    MBXDisp,
+    MBXPerm,
+    MBXInd,
     // Projections of the two MBX terms above. Never add them to either energy sum.
-    HGPerm, IndHostField, IndSolver, MissingFields, HGCount
+    HGPerm,
+    IndHostField,
+    IndSolver,
+    MissingFields,
+    HGCount
   };
   using HGValues = std::array<double, HGCount>;
   std::optional<HGValues> hostGuest{};

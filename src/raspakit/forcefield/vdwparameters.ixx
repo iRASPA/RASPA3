@@ -54,7 +54,7 @@ export struct VDWParameters
     LennardJonesSecondOrderTaylorShifted = 18,
     LennardJonesSwitched = 19,       ///< Lennard-Jones times the quintic switch S(r) of OpenMM/GROMACS on [r_s, r_c].
     LennardJonesForceSwitched = 20,  ///< CHARMM force-switched Lennard-Jones (Steinbach and Brooks 1994).
-    PHAST = 21,                       ///< PHAST 2.0 / PHAHST damped pair term with Smith mixing.
+    PHAST = 21,                      ///< PHAST 2.0 / PHAHST damped pair term with Smith mixing.
     RepulsiveHarmonic = 100
   };
 

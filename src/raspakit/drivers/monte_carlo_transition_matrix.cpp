@@ -64,8 +64,7 @@ bool isTMMCCrossSystemMove(Move::Types moveType)
 void requireIntegerJointState(const System& system)
 {
   if (!system.tmmc.joint) return;
-  if (std::ranges::any_of(system.numberOfFractionalMoleculesPerComponent,
-                          [](std::size_t count) { return count != 0; }))
+  if (std::ranges::any_of(system.numberOfFractionalMoleculesPerComponent, [](std::size_t count) { return count != 0; }))
     throw std::invalid_argument("TMMC: joint particle-number windows cannot include fractional molecules");
   for (const auto move : {Move::Types::IdentityChangeCBMC,
                           Move::Types::GibbsIdentityChangeCBMC,

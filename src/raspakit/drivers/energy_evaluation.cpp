@@ -104,8 +104,7 @@ void EnergyEvaluation::run()
     system.forceField.initializeEwaldParameters(system.simulationBox);
     if (system.forceField.phastMBD || system.forceField.phastMutualPolarization)
     {
-      if (systems.size() != 1uz)
-        throw std::runtime_error("[EnergyEvaluation]: PHAST requires one fixed-cell system");
+      if (systems.size() != 1uz) throw std::runtime_error("[EnergyEvaluation]: PHAST requires one fixed-cell system");
       system.validatePHASTConfiguration(false, "[EnergyEvaluation]");
       system.checkMinimumImageCutOffs();
     }

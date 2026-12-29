@@ -295,8 +295,8 @@ TEST(MC_ACCEPTANCE_LOG_SPACE, empty_occupied_side_and_states_that_are_no_state)
   EXPECT_GE(MC_Moves::logInsertionPrefactor(1.0, 1.0, 1.0, 0.0, 100.0, 0), 1.0e299);
   EXPECT_LE(MC_Moves::logInsertionPrefactor(1.0, 1.0, 1.0, 0.0, 100.0, 3), -1.0e299);
   EXPECT_LE(MC_Moves::logInsertionPrefactor(1.0, 0.0, 1.0, 1.0e4, 100.0, 3), -1.0e299);
-  EXPECT_NEAR(MC_Moves::logInsertionPrefactor(0.5, 0.25, 2.0, 8.0, 3.0, 2), std::log(0.5 * 0.25 * 2.0 * 8.0 * 3.0 / 2.0),
-              1.0e-14);
+  EXPECT_NEAR(MC_Moves::logInsertionPrefactor(0.5, 0.25, 2.0, 8.0, 3.0, 2),
+              std::log(0.5 * 0.25 * 2.0 * 8.0 * 3.0 / 2.0), 1.0e-14);
 
   volatile std::uint64_t bits = 0x7FF8'0000'0000'0000u;
   const double notANumber = std::bit_cast<double>(static_cast<std::uint64_t>(bits));

@@ -120,11 +120,10 @@ bool forDipoleImages(const SimulationBox& box, double3 rawDelta, bool trial, con
     for (int iy = -ny; iy <= ny; ++iy)
       for (int iz = -nz; iz <= nz; ++iz)
       {
-        const double3 image =
-            (ix == 0 && iy == 0 && iz == 0)
-                ? wrapped
-                : wrapped +
-                      box.cell * double3(static_cast<double>(ix), static_cast<double>(iy), static_cast<double>(iz));
+        const double3 image = (ix == 0 && iy == 0 && iz == 0)
+                                  ? wrapped
+                                  : wrapped + box.cell * double3(static_cast<double>(ix), static_cast<double>(iy),
+                                                                 static_cast<double>(iz));
         if (std::abs(std::sqrt(double3::dot(image, image)) - minR) <= tol)
         {
           if (count < stackTies.size())
@@ -188,10 +187,10 @@ inline bool tensorBlock(double* block, std::size_t ld, const SimulationBox& box,
                          });
 }
 
-inline std::vector<Atom> trialGuests(std::span<const Atom> guests, std::span<const Atom> added, std::span<const Atom> old)
+inline std::vector<Atom> trialGuests(std::span<const Atom> guests, std::span<const Atom> added,
+                                     std::span<const Atom> old)
 {
-  if (added.size() > 1 || old.size() > 1)
-    throw std::invalid_argument("PHAST: expected a single changed guest");
+  if (added.size() > 1 || old.size() > 1) throw std::invalid_argument("PHAST: expected a single changed guest");
   std::vector<Atom> trial;
   trial.reserve(guests.size() + added.size());
   for (const Atom& a : guests)
