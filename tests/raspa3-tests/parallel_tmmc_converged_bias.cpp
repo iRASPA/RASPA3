@@ -899,8 +899,9 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, automatic_production_extends_only_failing_wal
   EXPECT_TRUE(simulation.productionRangeInsufficient);
 }
 
-// Equilibration accepts a settled ceiling up to a boundary probability of 1e-3. Production has to accept the same
-// range, or it would run to its limit. A fixed range keeps the limit of 1e-4.
+// Equilibration accepts a range that misses less than 1e-4 of the loading, whatever the probability of its last
+// loading. Production has to accept the same range, or it would run to its limit, and has to refuse one that misses
+// more. A fixed range is judged in the same way.
 TEST(PARALLEL_TMMC_CONVERGED_BIAS, production_uses_the_boundary_limit_of_equilibration)
 {
   ScopedCurrentPath scratch(scratchDirectory("tmmc_boundary_limit"));
@@ -922,28 +923,39 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, production_uses_the_boundary_limit_of_equilib
       simulation.blockCollectionMatrices[id].push_back(rows);
     }
   }
-  auto edge = [&](std::size_t cycles)
+  auto missing = [&](std::size_t cycles)
   {
     simulation.checkProduction(cycles);
-    return simulation.outputJson["output"]["tmmc"]["productionChecks"][0].at("maxCeilingProbability").get<double>();
+    const auto& check = simulation.outputJson["output"]["tmmc"]["productionChecks"][0];
+    EXPECT_EQ(check.at("missingLoadingLimit"), 1.e-4);
+    return check.at("maxMissingLoading").get<double>();
   };
-  // Raise the pressure until the edge lies between the two limits.
+  // Raise the pressure until the range misses a part of the loading just below the limit.
   double pressure = 100.0;
   std::size_t cycles = 10000;
-  while (edge(cycles) < 3.e-4 && pressure < 1.e8)
+  auto raise = [&](double target)
   {
-    pressure *= 1.05;
-    cycles += 1000;
-    simulation.reweightingPressureRange = {10.0, pressure};
-  }
-  const double probability = edge(cycles += 1000);
-  ASSERT_GT(probability, 1.e-4);
-  ASSERT_LT(probability, 1.e-3);
-  EXPECT_FALSE(simulation.checkProduction(cycles += 1000));
-  simulation.adaptiveCeiling = true;
-  EXPECT_FALSE(simulation.checkProduction(cycles += 1000));
-  simulation.ceilingFinalized = true;
+    while (missing(cycles) < target && pressure < 1.e8)
+    {
+      pressure *= 1.02;
+      cycles += 1000;
+      simulation.reweightingPressureRange = {10.0, pressure};
+    }
+    return missing(cycles += 1000);
+  };
+  const double below = raise(5.e-5);
+  ASSERT_GT(below, 5.e-5);
+  ASSERT_LT(below, 1.e-4);
   EXPECT_TRUE(simulation.checkProduction(cycles += 1000));
+  simulation.adaptiveCeiling = simulation.ceilingFinalized = true;
+  EXPECT_TRUE(simulation.checkProduction(cycles += 1000));
+  simulation.adaptiveCeiling = simulation.ceilingFinalized = false;
+
+  const double above = raise(1.1e-4);
+  ASSERT_GT(above, 1.e-4);
+  EXPECT_FALSE(simulation.checkProduction(cycles += 1000));
+  simulation.adaptiveCeiling = simulation.ceilingFinalized = true;
+  EXPECT_FALSE(simulation.checkProduction(cycles += 1000));
 }
 
 TEST(PARALLEL_TMMC_CONVERGED_BIAS, loading_error_resumes_low_window_despite_unrelated_crossing_failure)

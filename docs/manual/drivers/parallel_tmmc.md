@@ -490,7 +490,10 @@ link at that temperature. It uses the negative pooled log probability
 increment for reliable links and the current bias increment for weaker
 links. The weaker links use a provisional limit of ±16 log units.
 The limit on reliable log ratios is ±60 before exponentiation. Walkers
-joining later inherit the same ratio on shared links.
+joining later inherit the same ratio on shared links. For every link that
+starts without reliable counts, `weakLinksAtRefinementStart` in the JSON
+of the walker records its support, its estimate, its bias increment and the
+logarithm of its first ratio.
 
 An inaccurate provisional reference can keep the effective support
 below 16 despite many trials. Before the first batch, the driver can
@@ -506,6 +509,18 @@ recenter a weak link once per refinement phase when all of the following hold.
 The affected windows reset their local counts and record
 `refinement.weakLinkAdjustmentCycle`. They still need the full support,
 batch comparison and crossing checks. The usual adjustment remains available.
+
+On an integer chain a reference moves only on a measurement: the link needs
+an effective support of at least 4, for this correction and for the
+emergency repair below. This is the least support that moves a stalled
+reference as well. A thousand trials on a link of a dense window hold one
+accepted insertion or none, and the estimate of one event is many log units
+off. For CBMC of argon in FAU the three links at the top of the range
+started a refinement at 2.8, 2.7 and 1.0 log units, near their balance, and
+were sent to 11, 16 and 16 within 1,400 cycles, each time by a single
+event. It took 60,000 cycles and three more changes to get them back, and
+every change in an integer window discards the local counts of all its
+links.
 
 A log-reference discrepancy exceeding eight can trigger an emergency
 repair before all links are covered. The affected link needs both
@@ -534,9 +549,10 @@ spite of these locks when all of the following hold.
   until such a test ends.
 
 All windows with the link adopt the new reference and collect local
-counts again: an integer window on all its links, with a reduced record
-of the counts on the other ones, a fractional window on this link only.
-A window that has passed keeps its bias and stays passed. The output
+counts again: an integer window on all its links, a fractional window on
+this link only. An integer window keeps a reduced record of the counts on
+its other links at every change of a reference, as after a test that
+failed. A window that has passed keeps its bias and stays passed. The output
 reports the old and new reference, and `refinement.stalledReferenceCycle`
 gives the cycle.
 
@@ -549,6 +565,24 @@ link. All windows sharing an adjusted link adopt the same ratio and
 start fresh local counts. They retain the learned bias and global counts.
 On a fractional chain the driver also saves the current directional
 trial counts. Only subsequent trials enter the new local averages.
+
+This adjustment discards the local counts of the window. Balanced
+references make the batches that follow faster by the factor that a
+reference was off, which does not pay for counts that took longer to
+collect than the longest of these batches. In a dense window they also do
+not come back at the rate at which they came: for CBMC of argon in FAU the
+last step of the range had its support after 236,000 cycles, a reference
+moved by 1.03 log units, and the step collected 2 of the 16 units in the
+327,000 cycles that were left. A window that needed more than 40,000 cycles
+for its support therefore keeps its references, also against a neighbour,
+and goes on to its tests. An emergency repair remains possible.
+`refinement.referencesKeptCycle` records the last such decision.
+
+`referenceChanges` in the JSON of the walker lists every change of a local
+reference: the cycle, the lower loading of the link, the logarithm of the
+old and the new ratio, the support of the link in the counts of the
+refinement, and whether the change was an emergency repair or that of a
+stalled link.
 
 A window joining at the same barrier or still missing reliable
 measurements can inherit a shared ratio and later adjust its own
@@ -706,26 +740,44 @@ The deadline is three quarters of the equilibration budget, capped at
 supported checks. The earliest release is at one quarter of the budget
 and the checks must span at least 5% of the budget. HybridTM caps these
 waiting periods at 25,000 and 10,000 cycles respectively. Each check must recommend
-the current ceiling and both pools must place at most \f$5\times10^{-5}\f$
-probability at its upper edge. A missing estimate, a proposed change, a
-larger edge probability, a tail split or a change to the λ grid restarts
-the series. `output.tmmc.stableCeiling` records an early decision.
+the current ceiling, and the pool with the larger edge probability must
+miss at most half of the loading that makes the range grow (see below).
+A missing estimate, a proposed change, a larger missing loading, a tail
+split or a change to the λ grid restarts the series.
+`output.tmmc.stableCeiling` records an early decision.
 
-Checks need fresh evidence at the wall. A rise exceeding 20% to more
-than `1e-10` restarts the series. After the pairs split the driver can
-still grow the range if three fresh pooled estimates exceed `1e-3`.
-This limit is ten times the one before the split. Independent estimates
-of an edge probability near `1e-4` can differ by several times, and growth
-restarts the uppermost windows. For argon in FAU and MFI, cutting the
-range where the edge probability is `1e-3` changes the mean loading by
-about 0.001 molecules.
-The same limit then applies to the start and the convergence of production,
-and to `ceilingProbabilityLimit` in the output. Fixed ranges keep `1e-4`.
+The range is too small when extending it would change the mean loading
+at the highest pressure by more than a hundredth of the loading
+precision: `0.01` times `TMMCTargetRelativeLoadingError`, and at most
+`1e-4`. The isotherm and the BET area use nothing but the mean loading,
+so this change, and not the probability of the last loading by itself,
+tells what a longer range is worth. The driver estimates it as the effect
+of the four loadings that one extension adds. Each of them is taken to be
+less probable than the one before by the factor of the flatter of the
+last two measured steps. For argon in FAU a last loading with a
+probability of 0.4 % misses 0.004 % of the loading, because every further
+atom is five to forty times less probable there. Every loading added at
+that end restarts the tests of the last windows, and its insertions are
+accepted a few times in a million attempts. A flat tail with the same
+edge probability misses several times more, and grows.
+
+Checks need fresh evidence at the wall. A rise of the edge probability
+exceeding 20% to more than `1e-10` restarts the series. After the pairs
+split the driver can still grow the range if three fresh pooled estimates
+miss more than the limit. The same limit applies to the start and the
+convergence of production, and to fixed ranges. Production cannot change
+the range, so more samples only tell better what it misses: an estimate
+that exceeds the limit by less than its own error does not keep production
+going, and one that exceeds it by three errors at three checks in a row
+ends production with a message. The output gives the limit as
+`missingLoadingLimit`, each estimate as `missingLoading`, and the latest
+one with its cycle and range as `output.tmmc.missingLoading`.
 HybridTM requires effective support of at least 16 in both directions
 on every link in the final three integer increments, in each pool used
 for growth. After release the wall walkers must also have left exploration.
 A change by more than a factor of two in pooled edge probability restarts
-the growth streak. The JSON reports `tailSupport`, `wallReady` and `edgeJump`.
+the growth streak. The JSON reports `tailSupport`, `wallReady`, `edgeJump`
+and `missingLoading`.
 It can also trim a negligible, declining tail under the stricter
 conditions described below. `ceilingSafetyChecks` records these estimates.
 Resizing reopens the affected windows for equilibration and crossing
@@ -894,8 +946,9 @@ blocks for both estimators.
   increment at the global reference. The reported `logFugacityRatio`
   sums the shifts along that path.
 - `equilibrium` contains the loading in molecules per simulation cell at
-  each `pressurePa`. Check each estimate's ceiling probability against
-  `ceilingProbabilityLimit` before interpreting the high-pressure points.
+  each `pressurePa`. Each estimate's ceiling probability is the part of the
+  distribution at the last loading. `missingLoadingLimit` is the limit of
+  the range check.
 - `betArea` gives the equilibrium BET area in m²/g when the conventional
   analysis selects a fit window. Both estimates and their jackknife
   samples use that same window. A plateau reading has no fitted window.
@@ -1014,8 +1067,15 @@ extends farther down, stopping at zero. Insufficient support for any
 link in this segment in either pool suspends the decision.
 
 Both pools must support the same direction of change at two successive
-checks. If each assigns more than \f$10^{-4}\f$ probability to the edge,
-the window grows by up to four molecules within the Gurvich cap.
+checks. If each misses more of the loading than the limit above,
+the window grows within the Gurvich cap. The measured tail tells by how
+many molecules: with the flatter of its last two steps, as few as leave
+less than the limit to a further extension, and at most four. A tail that
+does not decline adds four. In a full pore each further molecule can be ten
+times less probable than the one before, and its insertions are accepted a
+few times in a million attempts. A molecule that is added without need
+lengthens equilibration there, and removing it again restarts the tests of
+the last windows.
 A contraction requires a declining tail in both pools. At a candidate
 ceiling \f$C\f$, the edge probability \f$p_C\f$ after truncation and the
 estimated omitted mass \f$p_C r/(1-r)\f$ must each be at most
@@ -1047,6 +1107,92 @@ probability below \f$10^{-8}\f$ before a contraction. Every increment
 from the anchor to the current ceiling must have support. The same
 declining-tail calculation uses a tighter limit of \f$10^{-6}\f$ on both
 the proposed edge probability and the extrapolated omitted mass.
+
+A range that starts too wide keeps loadings that no walker reaches for a
+long time, and a single increment without support near its top would leave
+the whole tail without an estimate. With HybridTM the measured part then
+shortens the range: the increments from the anchor up to the first one
+without support are taken as a range of their own. Its last loading must
+have a probability below \f$10^{-8}\f$, because nothing is known about
+the loadings above it, and the same calculation with the same limits gives
+the new ceiling. The scout floor, the dense scout and the two successive
+checks apply as for a fully measured range. The measured part never adds
+loadings. `measuredCeilingChecks` records these estimates, with `measured`
+the last loading of the measured part. A blocked link, described below,
+keeps its own test for as long as new attempts at it arrive.
+
+The last loadings of a range can also be too hard to sample. In pores that
+are nearly full an insertion is accepted once in about a hundred thousand
+attempts, and less often at each further loading: CBMC of argon in FAU
+passed its tests in 400,000 cycles with a range of 132 atoms, and not within
+a million cycles with 133, 134 or 136. The window at the top then waits for
+loadings that do not change the isotherm. With HybridTM the increments below
+such a top decide. The range ends at the lowest loading for which
+
+- each of the last three increments below it has reliable statistics, that
+  is 16 units of accumulated acceptance probability in each direction;
+- an increment above it does not, or the refinement of its window still
+  waits for it;
+- the loadings above it change the mean loading at the highest pressure by
+  less than half of the limit for growth. This is tested for the loadings
+  that were measured above it, and for four extrapolated loadings beyond it,
+  as for growth.
+
+The refinement tests a window only when each of its increments has reliable
+support in the counts of the refinement. The counts of the whole run can
+hide that an increment does not get there: a correction of the bias can
+send the walkers through it once, after which hardly any transition
+follows. Such an increment has no reliable statistics, whatever the counts
+of the run say, and these counts then do not tell what lies above it
+either. If all measured increments together do not give a shorter range,
+the increments below the first one that is waited for decide alone, with
+the extrapolation that would make a range grow from there. `awaited` in
+`neededCeiling` is the loading below that increment.
+
+A top with reliable increments is left alone, because its window can pass.
+A refinement that still waits for the increments below the new end as well
+has only just begun, and does not count, unless an increment above that end
+is stalled: the refinement has waited for longer than its longest batch and
+would wait for this increment at least as long again at its rate so far.
+This is the measure that also moves the reference of a stalled link.
+`stalled` in `neededCeiling` marks such an estimate. In FAU the step from
+131 to 132 atoms is three times as slow as the ones below it and the step to
+133 ten times. The refinement waited for both, and a range of 133 atoms was
+shortened only at cycle 955,000 of a million. The rule is also evaluated at
+a check without new counts at the end of the range, which is what a top that
+cannot be sampled looks like.
+
+The extrapolation beyond an end takes the flatter of the two increments
+below it, also where the loadings above that end were measured. Below a
+kink in the distribution it overrules these counts: in FAU the loadings up
+to 130 atoms cost a factor of two each and the ones above a factor of
+twenty. When an increment of the top is stalled, the loadings above an end
+therefore count as they were measured, as far down as the counts of the run
+are reliable: such an end also passes when these loadings, together with
+the four extrapolated ones beyond the last of them, change the mean loading
+by less than half of the limit. `countedSteps` in `neededCeiling` is the
+number of increments that were used in this way. In one run of FAU a burst
+of insertions made the steps to 131 and 132 atoms look two and seven times
+too probable. The extrapolation from 132 atoms then asked for 133, whose
+last step was stalled, and the range was shortened at cycle 950,000 of a
+million, where its counts gave 132 atoms from cycle 520,000 on.
+
+A range that was shortened in this way is final. The walkers at the new end
+come from the loadings above it, in packings that take hundreds of
+thousands of cycles to relax, and their first counts make that end look
+far too probable: for CBMC of argon in FAU a range shortened from 133 to
+132 atoms would have grown to 135 atoms 55,000 cycles later, where no
+window passes. `final` in `neededCeiling` gives that range. Production
+still measures what the range misses.
+
+This is the only contraction that goes below the scout floor. It stays at or
+above the highest loading that a scout reached from the empty pores, and
+above an earlier range with a stable, well-supported wall. The dense scout
+and the two successive checks apply. A dense scout that has not run yet runs
+at the second check, before the range changes: if it agrees with the first
+scouts the range goes to the needed loading at once, and otherwise two new
+checks follow. `neededCeiling` records the latest
+estimate, and `neededCeilingChecks` those that proposed a new ceiling.
 The driver leaves at least one crossing-test interval for re-equilibration.
 The first counts of a new wall can put the dense states many orders of
 magnitude too low. With HybridTM they do not overrule earlier checks with
@@ -1642,8 +1788,8 @@ Set `TMMCAdaptiveWalkers` to `false` for a control with balanced splits,
 no group transfers, no early equilibration pauses and no production helpers.
 The thread limit, automatic production checks and primary pauses still apply.
 
-All walkers at that temperature resume if the upper boundary probability
-is too high or if a failed check cannot be traced to specific increments.
+All walkers at that temperature resume if the range misses too much of
+the loading or if a failed check cannot be traced to specific increments.
 This includes a BET fit that needs a confirmation batch but has no
 dominant error contribution. It also includes a chain with a missing
 increment, for which no BET area exists. If an increment is missing at two
@@ -1700,8 +1846,8 @@ gaps. The driver extends their owning windows, subject to the usual
 exchange-neighbour and independent precision checks.
 
 Three successive checks with connected full and jackknife estimates
-stop production early if the upper-edge probability exceeds the
-threshold by more than three jackknife errors at each check.
+stop production early if the missing loading exceeds its limit by more
+than three jackknife errors at each check.
 `productionRangeInsufficient` then signals that the run needs a larger
 ceiling and a new equilibration. Convergence remains false.
 

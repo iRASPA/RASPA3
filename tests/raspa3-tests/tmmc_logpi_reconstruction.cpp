@@ -193,6 +193,49 @@ TEST(TMMC_CEILING, significant_boundary_grows_only_with_agreement_and_within_pac
   EXPECT_EQ(tmmcEstimateCeiling(0, 0, 30, flat, falling)->proposal, 12uz);
 }
 
+// The range grows when an extension would change the mean loading by more than 1e-4 of it, and by as few loadings as
+// leave less than that to the next extension. Where each loading is ten times less probable than the one before, an
+// edge of 6e-3 misses 2.5e-4 of the loading and one more loading is enough. Four at once is right for a tail that
+// hardly declines. The flatter of the last two steps counts: a single step that came out too steep must not leave the
+// range too short.
+TEST(TMMC_CEILING, a_declining_tail_tells_how_many_loadings_to_add)
+{
+  std::vector<double> slopes(12, 1.0);
+  slopes[10] = slopes[11] = -std::log(10.0);
+  auto estimate = tmmcEstimateCeiling(0, 0, 30, slopes, slopes);
+  ASSERT_TRUE(estimate);
+  EXPECT_EQ(estimate->contractionStop, "growth");
+  EXPECT_NEAR(estimate->boundaryProbability, 5.9e-3, 1.e-4);
+  EXPECT_NEAR(estimate->missingLoading, 2.47e-4, 1.e-6);
+  EXPECT_EQ(estimate->proposal, 13uz);
+  EXPECT_EQ(tmmcEstimateCeiling(0, 0, 12, slopes, slopes)->proposal, 12uz);
+  // (a stricter precision of the loading asks for one more)
+  EXPECT_EQ(tmmcEstimateCeiling(0, 0, 30, slopes, slopes, 1.e-5)->proposal, 14uz);
+
+  // An edge that is ten times less probable misses too little of the loading with the same tail: the range stays.
+  slopes[11] = -std::log(100.0);
+  estimate = tmmcEstimateCeiling(0, 0, 30, slopes, slopes);
+  EXPECT_NEAR(estimate->boundaryProbability, 5.9e-4, 1.e-5);
+  EXPECT_NEAR(estimate->missingLoading, 2.5e-5, 1.e-6);
+  EXPECT_NE(estimate->contractionStop, "growth");
+  EXPECT_EQ(estimate->proposal, 12uz);
+
+  slopes[10] = -0.5;
+  estimate = tmmcEstimateCeiling(0, 0, 30, slopes, slopes);
+  EXPECT_NEAR(estimate->boundaryProbability, 2.8e-3, 1.e-4);
+  EXPECT_NEAR(estimate->missingLoading, 1.5e-3, 1.e-4);
+  EXPECT_EQ(estimate->proposal, 16uz);
+  // (the two lanes can differ: the flattest step of either counts)
+  auto other = slopes;
+  other[10] = -std::log(10.0);
+  EXPECT_EQ(tmmcEstimateCeiling(0, 0, 30, other, slopes)->proposal, 16uz);
+  EXPECT_EQ(tmmcEstimateCeiling(0, 0, 30, other, other)->proposal, 12uz);
+
+  // Three loadings where each is 4.5 times less probable than the one before.
+  slopes[10] = slopes[11] = -1.5;
+  EXPECT_EQ(tmmcEstimateCeiling(0, 0, 30, slopes, slopes)->proposal, 15uz);
+}
+
 // In optimized builds an infinity used as the initial running maximum
 // could suppress every contraction on a steep but well-supported tail.
 TEST(TMMC_CEILING, steep_nonuniform_tail_reaches_the_scout_floor)

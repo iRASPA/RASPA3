@@ -114,6 +114,8 @@ export struct TMMCCeilingEstimate
   double boundaryProbability;
   double tailEstimate;
   double mean;
+  /// The relative change of the mean loading that the loadings beyond the range would bring.
+  double missingLoading{};
   std::string_view contractionStop{"minimumLinks"};
 };
 
@@ -123,8 +125,9 @@ export std::vector<double> tmmcBETLogAreaGradient(const std::vector<double>& log
                                                   std::span<const double> logFugacityShifts, double saturationPressure,
                                                   const BETSurfaceArea& fit);
 
+/// The range grows when the loadings beyond it would change the mean loading by more than loadingLimit.
 export std::optional<TMMCCeilingEstimate> tmmcEstimateCeiling(std::size_t lower, std::size_t floor,
-    std::size_t limit, std::span<const double> first, std::span<const double> second);
+    std::size_t limit, std::span<const double> first, std::span<const double> second, double loadingLimit = 1.0e-4);
 
 /// The pooled transitions of one link of the chain, in both directions.
 export struct PooledLink
