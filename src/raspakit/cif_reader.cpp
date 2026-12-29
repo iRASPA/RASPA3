@@ -15,7 +15,55 @@ import characterset;
 import atom;
 import forcefield;
 import simulationbox;
+import stringutils;
 import charge_equilibration_wilmer_snurr;
+import pacman_charge;
+
+std::optional<CIFReader::UseChargesFrom> CIFReader::pacmanModelFromString(std::string_view value)
+{
+  const std::string text(value);
+  if (caseInSensStringCompare(text, "DDEC6") || caseInSensStringCompare(text, "DDEC"))
+  {
+    return UseChargesFrom::PACMAN_DDEC6;
+  }
+  if (caseInSensStringCompare(text, "Bader"))
+  {
+    return UseChargesFrom::PACMAN_Bader;
+  }
+  if (caseInSensStringCompare(text, "CM5"))
+  {
+    return UseChargesFrom::PACMAN_CM5;
+  }
+  if (caseInSensStringCompare(text, "REPEAT"))
+  {
+    return UseChargesFrom::PACMAN_REPEAT;
+  }
+  return std::nullopt;
+}
+
+std::string_view CIFReader::useChargesFromName(UseChargesFrom source) noexcept
+{
+  switch (source)
+  {
+    case UseChargesFrom::PseudoAtoms:
+      return "PseudoAtoms";
+    case UseChargesFrom::CIF_File:
+      return "CIF_File";
+    case UseChargesFrom::ChargeEquilibration:
+      return "ChargeEquilibration";
+    case UseChargesFrom::PACMAN:
+      return "PACMAN";
+    case UseChargesFrom::PACMAN_DDEC6:
+      return "PACMAN_DDEC6";
+    case UseChargesFrom::PACMAN_Bader:
+      return "PACMAN_Bader";
+    case UseChargesFrom::PACMAN_CM5:
+      return "PACMAN_CM5";
+    case UseChargesFrom::PACMAN_REPEAT:
+      return "PACMAN_REPEAT";
+  }
+  return "PseudoAtoms";
+}
 
 CIFReader::CIFReader(const std::string& content)
     :scanner(content, CharacterSet::whitespaceAndNewlineCharacterSet())
@@ -212,17 +260,8 @@ auto CIFReader::readCIFString(const std::string& content, const ForceField& forc
 
   std::vector<Atom> atoms = CIFReader::expandDefinedAtomsToUnitCell(simulation_box, cif_reader.spaceGroupHallNumber.value_or(1), cif_reader.fractionalAtoms, cif_reader.symmetryOperationStrings);
 
-  if (useChargesFrom == UseChargesFrom::ChargeEquilibration)
+  auto assignSymmetrizedChargesFromUnitCell = [&](const std::vector<Atom>& unit_cell_atoms_cartesian)
   {
-    std::vector<Atom> unit_cell_atoms_cartesian = atoms;
-    for (Atom& atom : unit_cell_atoms_cartesian)
-    {
-      atom.position = simulation_box.cell * atom.position;
-    }
-
-    ChargeEquilibration::computeChargeEquilibration(forceField, simulation_box, unit_cell_atoms_cartesian,
-                                                      ChargeEquilibration::Type::PeriodicEwaldSum);
-
     std::vector<std::size_t> count_charge(cif_reader.fractionalAtoms.size());
     std::vector<double> sum_charge(cif_reader.fractionalAtoms.size());
     for (const Atom& atom : unit_cell_atoms_cartesian)
@@ -258,6 +297,49 @@ auto CIFReader::readCIFString(const std::string& content, const ForceField& forc
     {
       atom.charge = cif_reader.fractionalAtoms[atom.moleculeId].charge;
     }
+  };
+
+  if (useChargesFrom == UseChargesFrom::ChargeEquilibration)
+  {
+    std::vector<Atom> unit_cell_atoms_cartesian = atoms;
+    for (Atom& atom : unit_cell_atoms_cartesian)
+    {
+      atom.position = simulation_box.cell * atom.position;
+    }
+
+    ChargeEquilibration::computeChargeEquilibration(forceField, simulation_box, unit_cell_atoms_cartesian,
+                                                    ChargeEquilibration::Type::PeriodicEwaldSum);
+    assignSymmetrizedChargesFromUnitCell(unit_cell_atoms_cartesian);
+  }
+  else if (CIFReader::isPACMAN(useChargesFrom))
+  {
+    PACMANCharge::Model pacmanModel = PACMANCharge::Model::DDEC6;
+    switch (useChargesFrom)
+    {
+      case UseChargesFrom::PACMAN:
+      case UseChargesFrom::PACMAN_DDEC6:
+        pacmanModel = PACMANCharge::Model::DDEC6;
+        break;
+      case UseChargesFrom::PACMAN_Bader:
+        pacmanModel = PACMANCharge::Model::Bader;
+        break;
+      case UseChargesFrom::PACMAN_CM5:
+        pacmanModel = PACMANCharge::Model::CM5;
+        break;
+      case UseChargesFrom::PACMAN_REPEAT:
+        pacmanModel = PACMANCharge::Model::REPEAT;
+        break;
+      default:
+        break;
+    }
+
+    std::vector<Atom> unit_cell_atoms_fractional = atoms;
+    PACMANCharge::computePACMANChargesFractional(forceField, simulation_box, unit_cell_atoms_fractional, pacmanModel);
+    for (Atom& atom : unit_cell_atoms_fractional)
+    {
+      atom.position = simulation_box.cell * atom.position;
+    }
+    assignSymmetrizedChargesFromUnitCell(unit_cell_atoms_fractional);
   }
 
 

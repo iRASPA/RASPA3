@@ -278,6 +278,88 @@ class Charges(unittest.TestCase):
         self.assertAlmostEqual(charges[0], charges[3], places=6)
         self.assertNotIn(1.0, charges)
 
+    def test_pacman_all_models(self):
+        default_fw = self.framework(raspalib.Framework.UseChargesFrom.PACMAN)
+        ddec_fw = self.framework(raspalib.Framework.UseChargesFrom.PACMAN_DDEC6)
+        self.assertEqual([a.charge for a in default_fw.atoms], [a.charge for a in ddec_fw.atoms])
+
+        model_charges = {}
+        for label, source in [
+            ("DDEC6", raspalib.Framework.UseChargesFrom.PACMAN_DDEC6),
+            ("Bader", raspalib.Framework.UseChargesFrom.PACMAN_BADER),
+            ("CM5", raspalib.Framework.UseChargesFrom.PACMAN_CM5),
+            ("REPEAT", raspalib.Framework.UseChargesFrom.PACMAN_REPEAT),
+        ]:
+            fw = self.framework(source)
+            charges = sorted(atom.charge for atom in fw.atoms)
+            self.assertAlmostEqual(sum(charges), 0.0, places=9)
+            self.assertTrue(all(charge < -0.3 for charge in charges[:4]), (label, charges))
+            self.assertTrue(all(charge > 0.3 for charge in charges[4:]), (label, charges))
+            # SALT_CIF is written in P1 without space-group symmetry; SemiFullGN includes fractional coordinates in its
+            # node features, so before space-group symmetrization REPEAT spans ~0.034 e across the 0.01 e grouping bins.
+            if label != "REPEAT":
+                self.assertAlmostEqual(charges[0], charges[3], places=9)
+            else:
+                self.assertAlmostEqual(charges[0], charges[3], delta=0.05)
+            model_charges[label] = [a.charge for a in fw.atoms]
+
+            via_kw = raspalib.Framework.from_cif_string(
+                force_field=salt_force_field(),
+                cif=SALT_CIF,
+                component_name="salt",
+                number_of_unit_cells=(1, 1, 1),
+                use_charges_from=raspalib.Framework.UseChargesFrom.PACMAN,
+                pacman_charge_type=label,
+            )
+            self.assertEqual([a.charge for a in via_kw.atoms], model_charges[label])
+
+        # With explicit Fm-3m crystallographic symmetry, orbit symmetrization makes all four Cl and Na sites identical
+        # even for REPEAT.
+        symmetric_salt_cif = """data_salt_sym
+_cell_length_a    5.6400
+_cell_length_b    5.6400
+_cell_length_c    5.6400
+_cell_angle_alpha 90.0000
+_cell_angle_beta  90.0000
+_cell_angle_gamma 90.0000
+_symmetry_space_group_name_H-M 'F m -3 m'
+_symmetry_Int_Tables_number 225
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+Na Na 0.00000 0.00000 0.00000
+Cl Cl 0.50000 0.50000 0.50000
+"""
+        sym_repeat = raspalib.Framework.from_cif_string(
+            force_field=salt_force_field(),
+            cif=symmetric_salt_cif,
+            component_name="salt_sym",
+            number_of_unit_cells=(1, 1, 1),
+            use_charges_from=raspalib.Framework.UseChargesFrom.PACMAN_REPEAT,
+        )
+        sym_charges = sorted(atom.charge for atom in sym_repeat.atoms)
+        self.assertEqual(len(sym_charges), 8)
+        self.assertAlmostEqual(sum(sym_charges), 0.0, places=9)
+        self.assertAlmostEqual(sym_charges[0], sym_charges[3], places=9)
+        self.assertAlmostEqual(sym_charges[4], sym_charges[7], places=9)
+
+        self.assertNotEqual(model_charges["DDEC6"], model_charges["Bader"])
+        self.assertNotEqual(model_charges["DDEC6"], model_charges["CM5"])
+        self.assertNotEqual(model_charges["DDEC6"], model_charges["REPEAT"])
+
+        with self.assertRaises(ValueError):
+            raspalib.Framework.from_cif_string(
+                force_field=salt_force_field(),
+                cif=SALT_CIF,
+                component_name="salt",
+                number_of_unit_cells=(1, 1, 1),
+                use_charges_from=raspalib.Framework.UseChargesFrom.CIF_FILE,
+                pacman_charge_type="DDEC6",
+            )
+
 
 class FlexibleFrameworks(unittest.TestCase):
     def framework(self, **keywords) -> raspalib.Framework:

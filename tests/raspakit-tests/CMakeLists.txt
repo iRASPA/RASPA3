@@ -96,6 +96,7 @@ add_executable(unit_tests_raspakit
   apollonius_pore_analysis.cpp
   exact_regression.cpp
   cif_reader.cpp
+  pacman_charge.cpp
   solute_tempering.cpp
   polymer_tacticity.cpp
   polymer_network_statistics.cpp

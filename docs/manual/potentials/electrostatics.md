@@ -36,8 +36,9 @@ the other methods that are implemented.
 The charge of a site is the `"charge"` of its pseudo-atom in
 `force_field.json`. An atom of a molecule file can override it with its own
 charge, so that atoms of one type carry different charges, as in protein
-force fields. The charges of a framework can also be taken from its CIF file
-or computed by charge equilibration (`"UseChargesFrom"`).
+force fields. The charges of a framework can also be taken from its CIF file, computed by
+charge equilibration, or predicted with the PACMAN neural-network models
+(`"DDEC6"`, `"Bader"`, `"CM5"`, `"REPEAT"`) via `"UseChargesFrom"`.
 
 | Key | Where | Meaning |
 |---|---|---|

@@ -149,6 +149,28 @@ if(NOT APPLE AND RASPA_DEVICE_CUDA)
   target_link_libraries(${PROJECT_NAME} PUBLIC ${CMAKE_DL_LIBS})
 endif()
 
+# Embedded PACMAN neural-network model weights (DDEC6, Bader, CM5, REPEAT), converted from binary weight files
+# into plain C data translation units at build time so the library requires no external runtime weight files.
+set(PACMAN_EMBEDDED_C_FILES "")
+foreach(pacman_model IN ITEMS ddec6 bader cm5 repeat)
+  set(pacman_bin "${CMAKE_CURRENT_SOURCE_DIR}/utilities/pacman_${pacman_model}.bin")
+  set(pacman_c "${CMAKE_CURRENT_BINARY_DIR}/pacman_${pacman_model}_data.c")
+  add_custom_command(OUTPUT "${pacman_c}"
+          COMMAND ${CMAKE_COMMAND}
+                  -DINPUT=${pacman_bin}
+                  -DOUTPUT=${pacman_c}
+                  -DSYMBOL=raspa_pacman_${pacman_model}_blob
+                  -P "${CMAKE_CURRENT_SOURCE_DIR}/utilities/embed_binary.cmake"
+          DEPENDS "${pacman_bin}" "${CMAKE_CURRENT_SOURCE_DIR}/utilities/embed_binary.cmake"
+          COMMENT "Embedding PACMAN ${pacman_model} model weights"
+          VERBATIM)
+  list(APPEND PACMAN_EMBEDDED_C_FILES "${pacman_c}")
+endforeach()
+if(NOT CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+  set_source_files_properties(${PACMAN_EMBEDDED_C_FILES} PROPERTIES COMPILE_OPTIONS "-O0")
+endif()
+target_sources(${PROJECT_NAME} PRIVATE ${PACMAN_EMBEDDED_C_FILES})
+
 # The commit and compile date behind the 'build_info' module, shown by --help / --version and written at the
 # top of every output file. The script runs on every build (a git call) and rewrites the file only when the
 # commit or the dirty state changes, so it costs a recompile of this one file and a relink only then.

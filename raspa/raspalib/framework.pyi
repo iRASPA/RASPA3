@@ -91,6 +91,11 @@ class Framework:
         PSEUDO_ATOMS: int = 0
         CIF_FILE: int = 1
         CHARGE_EQUILIBRATION: int = 2
+        PACMAN: int = 3
+        PACMAN_DDEC6: int = 4
+        PACMAN_BADER: int = 5
+        PACMAN_CM5: int = 6
+        PACMAN_REPEAT: int = 7
 
     def __init__(
         self,
@@ -131,6 +136,7 @@ class Framework:
         component_name: str | None = None,
         definition: FrameworkDefinition | None = None,
         definition_file: str | None = None,
+        pacman_charge_type: str | None = None,
     ) -> "Framework":
         """
         Make a framework from a CIF file.
@@ -143,12 +149,17 @@ class Framework:
                 direction; ``None`` takes the smallest supercell in which the
                 cutoffs of the force field fit.
             use_charges_from: The charges of the pseudo-atoms (the default),
-                those of the file, or charge equilibration.
+                those of the file, charge equilibration, or PACMAN
+                (``PACMAN``, ``PACMAN_DDEC6``, ``PACMAN_BADER``,
+                ``PACMAN_CM5``, ``PACMAN_REPEAT``).
             component_name: The name of the framework; that of the file unless
                 given.
             definition: The definition of a flexible framework.
             definition_file: The name of a framework-definition file, instead
                 of a definition.
+            pacman_charge_type: Optional PACMAN model name (``"DDEC6"``,
+                ``"Bader"``, ``"CM5"``, or ``"REPEAT"``) when
+                ``use_charges_from`` selects ``PACMAN``.
         """
         ...
 
@@ -161,6 +172,7 @@ class Framework:
         use_charges_from: "Framework.UseChargesFrom" = ...,
         definition: FrameworkDefinition | None = None,
         definition_file: str | None = None,
+        pacman_charge_type: str | None = None,
     ) -> "Framework":
         """Make a framework from the content of a CIF file, as ``from_cif``
         makes it from a file."""

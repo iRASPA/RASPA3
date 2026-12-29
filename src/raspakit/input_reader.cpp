@@ -4404,13 +4404,14 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       CIFReader::UseChargesFrom useChargesFrom{CIFReader::UseChargesFrom::PseudoAtoms};
       if (value.contains("UseChargesFrom"))
       {
-        // a value that is not one of the three used to fall back to the pseudo-atom charges without a word (as did
-        // a value that was not a string), which in a charge-equilibration set-up are all zero
+        // a value that is not one of the known sources used to fall back to the pseudo-atom charges without a word (as
+        // did a value that was not a string), which in a charge-equilibration set-up are all zero
         if (!value["UseChargesFrom"].is_string())
         {
           throw std::runtime_error(
-              std::format("[Input reader]: 'UseChargesFrom' must be a string; expected 'PseudoAtoms', 'CIF_File' or "
-                          "'ChargeEquilibration'\n"));
+              std::format("[Input reader]: 'UseChargesFrom' must be a string; expected 'PseudoAtoms', 'CIF_File', "
+                          "'ChargeEquilibration', 'PACMAN', 'PACMAN_DDEC6', 'PACMAN_Bader', 'PACMAN_CM5' or "
+                          "'PACMAN_REPEAT'\n"));
         }
         std::string useChargesFromString = value["UseChargesFrom"].get<std::string>();
 
@@ -4428,12 +4429,85 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         {
           useChargesFrom = CIFReader::UseChargesFrom::ChargeEquilibration;
         }
+        else if (caseInSensStringCompare(useChargesFromString, "PACMAN"))
+        {
+          useChargesFrom = CIFReader::UseChargesFrom::PACMAN;
+        }
+        else if (caseInSensStringCompare(useChargesFromString, "PACMAN_DDEC6") ||
+                 caseInSensStringCompare(useChargesFromString, "PACMAN-DDEC6") ||
+                 caseInSensStringCompare(useChargesFromString, "PACMAN_DDEC") ||
+                 caseInSensStringCompare(useChargesFromString, "PACMAN-DDEC"))
+        {
+          useChargesFrom = CIFReader::UseChargesFrom::PACMAN_DDEC6;
+        }
+        else if (caseInSensStringCompare(useChargesFromString, "PACMAN_Bader") ||
+                 caseInSensStringCompare(useChargesFromString, "PACMAN-Bader"))
+        {
+          useChargesFrom = CIFReader::UseChargesFrom::PACMAN_Bader;
+        }
+        else if (caseInSensStringCompare(useChargesFromString, "PACMAN_CM5") ||
+                 caseInSensStringCompare(useChargesFromString, "PACMAN-CM5"))
+        {
+          useChargesFrom = CIFReader::UseChargesFrom::PACMAN_CM5;
+        }
+        else if (caseInSensStringCompare(useChargesFromString, "PACMAN_REPEAT") ||
+                 caseInSensStringCompare(useChargesFromString, "PACMAN-REPEAT"))
+        {
+          useChargesFrom = CIFReader::UseChargesFrom::PACMAN_REPEAT;
+        }
         else
         {
           throw std::runtime_error(
-              std::format("[Input reader]: unknown 'UseChargesFrom' '{}'; expected 'PseudoAtoms', 'CIF_File' or "
-                          "'ChargeEquilibration'\n",
+              std::format("[Input reader]: unknown 'UseChargesFrom' '{}'; expected 'PseudoAtoms', 'CIF_File', "
+                          "'ChargeEquilibration', 'PACMAN', 'PACMAN_DDEC6', 'PACMAN_Bader', 'PACMAN_CM5' or "
+                          "'PACMAN_REPEAT'\n",
                           useChargesFromString));
+        }
+      }
+
+      auto parsePACMANModelKey = [&](const char* keyName) -> std::optional<CIFReader::UseChargesFrom>
+      {
+        if (!value.contains(keyName)) return std::nullopt;
+        if (!value[keyName].is_string())
+        {
+          throw std::runtime_error(
+              std::format("[Input reader]: '{}' must be a string; expected 'DDEC6', 'Bader', 'CM5' or 'REPEAT'\n",
+                          keyName));
+        }
+        const std::string modelString = value[keyName].get<std::string>();
+        const auto parsedModel = CIFReader::pacmanModelFromString(modelString);
+        if (!parsedModel.has_value())
+        {
+          throw std::runtime_error(
+              std::format("[Input reader]: unknown '{}' '{}'; expected 'DDEC6', 'Bader', 'CM5' or 'REPEAT'\n", keyName,
+                          modelString));
+        }
+        return parsedModel;
+      };
+
+      const auto pacmanChargeType = parsePACMANModelKey("PACMANChargeType");
+      const auto pacmanModelAlias = parsePACMANModelKey("PACMANModel");
+      if (pacmanChargeType.has_value() && pacmanModelAlias.has_value() && *pacmanChargeType != *pacmanModelAlias)
+      {
+        throw std::runtime_error("[Input reader]: conflicting 'PACMANChargeType' and 'PACMANModel'\n");
+      }
+      if (const auto requestedPACMAN = pacmanChargeType.has_value() ? pacmanChargeType : pacmanModelAlias;
+          requestedPACMAN.has_value())
+      {
+        const char* usedKey = pacmanChargeType.has_value() ? "PACMANChargeType" : "PACMANModel";
+        if (!CIFReader::isPACMAN(useChargesFrom))
+        {
+          throw std::runtime_error(
+              std::format("[Input reader]: '{}' requires 'UseChargesFrom' to select PACMAN\n", usedKey));
+        }
+        if (useChargesFrom == CIFReader::UseChargesFrom::PACMAN)
+        {
+          useChargesFrom = *requestedPACMAN;
+        }
+        else if (useChargesFrom != *requestedPACMAN)
+        {
+          throw std::runtime_error(std::format("[Input reader]: conflicting 'UseChargesFrom' ('{}') and '{}'\n",
+                                               CIFReader::useChargesFromName(useChargesFrom), usedKey));
         }
       }
 
@@ -8764,6 +8838,8 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
       "ExternalPressureY",
       "ExternalPressureZ",
       "UseChargesFrom",
+      "PACMANChargeType",
+      "PACMANModel",
       "Framework",
       "FrameworkDefinition",
       "FrameworkType",
