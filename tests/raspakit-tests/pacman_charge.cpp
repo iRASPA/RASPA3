@@ -249,8 +249,8 @@ TEST(pacman_charge, rejects_unsupported_atomic_number_and_coincident_atoms)
 
   // Elemental crystal (all identical C atoms on a simple cubic sublattice): raw predictions are ~0 with tiny
   // numerical scatter of either sign, which must share the zero group key and neutralize to 0.0 exactly.
-  ForceField carbonFF({{"C", true, 12.011, 0.0, 0.0, 6, false}}, {{10.0, 3.0}}, ForceField::MixingRule::Lorentz_Berthelot,
-                      12.0, 12.0, 12.0, true, false, false);
+  ForceField carbonFF({{"C", true, 12.011, 0.0, 0.0, 6, false}}, {{10.0, 3.0}},
+                      ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, false);
   std::vector<Atom> diamondLike{
       Atom(double3(0.0, 0.0, 0.0), 0.0, 1.0, 0, 0, 0, 0, 0),
       Atom(double3(0.5, 0.5, 0.0), 0.0, 1.0, 1, 0, 0, 0, 0),
@@ -263,4 +263,41 @@ TEST(pacman_charge, rejects_unsupported_atomic_number_and_coincident_atoms)
   {
     EXPECT_NEAR(atom.charge, 0.0, 1.0e-12);
   }
+}
+
+TEST(pacman_charge, multi_system_cache_reuses_identical_structures_and_distinguishes_perturbations)
+{
+  const ForceField forceField = ForceField::makeMetalOrganicFrameworkForceField(12.0, true, false, false);
+
+  const auto firstRead =
+      CIFReader::readCIFString(std::string(kCalf20P1Cif), forceField, CIFReader::UseChargesFrom::PACMAN_DDEC6);
+  ASSERT_TRUE(firstRead.has_value());
+  const auto &[box1, hall1, defined1, unitCell1] = firstRead.value();
+
+  // Repeated identical CIF / structure reads (as in ParallelTMMC or multi-pressure Systems) must be bit-identical.
+  const auto secondRead =
+      CIFReader::readCIFString(std::string(kCalf20P1Cif), forceField, CIFReader::UseChargesFrom::PACMAN_DDEC6);
+  ASSERT_TRUE(secondRead.has_value());
+  const auto &[box2, hall2, defined2, unitCell2] = secondRead.value();
+  ASSERT_EQ(unitCell1.size(), unitCell2.size());
+  for (std::size_t i = 0; i < unitCell1.size(); ++i)
+  {
+    EXPECT_DOUBLE_EQ(unitCell1[i].charge, unitCell2[i].charge);
+  }
+
+  // Perturbing a coordinate must bypass the cache entry and recompute fresh neutral charges.
+  std::vector<Atom> perturbed = unitCell1;
+  for (Atom &atom : perturbed) atom.charge = 0.0;
+  perturbed[0].position.x += 0.03;
+  PACMANCharge::computePACMANChargesFractional(forceField, box1, perturbed, PACMANCharge::Model::DDEC6);
+
+  bool differs = false;
+  double netCharge = 0.0;
+  for (std::size_t i = 0; i < perturbed.size(); ++i)
+  {
+    netCharge += perturbed[i].charge;
+    if (std::abs(perturbed[i].charge - unitCell1[i].charge) > 1.0e-5) differs = true;
+  }
+  EXPECT_TRUE(differs);
+  EXPECT_NEAR(netCharge, 0.0, 1.0e-12);
 }

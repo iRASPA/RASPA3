@@ -4,6 +4,7 @@ module pacman_charge;
 
 import std;
 
+import available_cores;
 import double3;
 import double3x3;
 import finite_value;
@@ -12,8 +13,18 @@ import atom;
 import forcefield;
 import simulationbox;
 
+#ifdef BLAS_ILP64
+using BlasInt = long long;
+#else
+using BlasInt = int;
+#endif
+
 extern "C"
 {
+  void sgemm_(const char *transa, const char *transb, const BlasInt *m, const BlasInt *n, const BlasInt *k,
+              const float *alpha, const float *a, const BlasInt *lda, const float *b, const BlasInt *ldb,
+              const float *beta, float *c, const BlasInt *ldc);
+
   extern const unsigned char raspa_pacman_ddec6_blob[];
   extern const std::size_t raspa_pacman_ddec6_blob_size;
   extern const unsigned char raspa_pacman_bader_blob[];
@@ -33,12 +44,14 @@ constexpr std::size_t kNumGraphConvLayers = 8;
 constexpr std::size_t kMaxNeighbors = 200;
 constexpr double kCutoffRadius = 6.0;
 constexpr float kLeakyReluSlope = 0.2f;
+constexpr std::size_t kMaxStructureCacheEntries = 32;
+constexpr std::size_t kConvAtomChunkSize = 256;
 
 struct LinearLayer
 {
   std::size_t inFeatures{};
   std::size_t outFeatures{};
-  std::vector<float> weightT{};  // stored row-major as [inFeatures, outFeatures] for contiguous SIMD FMA
+  std::vector<float> weightT{};  // stored row-major as [inFeatures, outFeatures]
   std::vector<float> bias{};
 };
 
@@ -51,13 +64,14 @@ struct BatchNormLayer
 
 struct GraphConvWeights
 {
-  LinearLayer phiE0;  // 384 -> 128
-  LinearLayer phiE2;  // 128 -> 128
-  LinearLayer phiE4;  // 128 -> 128
-  LinearLayer phiV0;  // 256 -> 128
-  LinearLayer phiV2;  // 128 -> 128
-  LinearLayer phiV4;  // 128 -> 128
-  BatchNormLayer bnV;
+  LinearLayer phiE0Node;  // 128 -> 256 ([W_src | W_dst] packed, bias = [b_phiE0 | 0])
+  LinearLayer phiE0Edge;  // 128 -> 128 (W_edge, zero bias)
+  LinearLayer phiE2;      // 128 -> 128
+  LinearLayer phiE4;      // 128 -> 128
+  LinearLayer phiV0Atom;  // 128 -> 128 (W_atom, bias = b_phiV0)
+  LinearLayer phiV0Rho;   // 128 -> 128 (W_rho, zero bias)
+  LinearLayer phiV2;      // 128 -> 128
+  LinearLayer phiV4;      // 128 -> 128 (with bnV folded in)
 };
 
 struct SemiFullGNWeights
@@ -67,17 +81,74 @@ struct SemiFullGNWeights
   LinearLayer nodeEmbedding;  // 104 -> 128
   LinearLayer edgeEmbedding;  // 31 -> 128
   std::array<GraphConvWeights, kNumGraphConvLayers> convs{};
-  LinearLayer atomNbrFeaEmbedding;  // 256 -> 128
-  LinearLayer phiPosLinear;         // 128 -> 512 (with fixed z=0 feature_embedding bias folded in)
-  BatchNormLayer phiPosBn;          // 512
-  LinearLayer conv0;                // (64 * 3) -> 512
-  BatchNormLayer conv1Bn;           // 512
-  LinearLayer conv3;                // (512 * 3) -> 512
-  BatchNormLayer conv4Bn;           // 512
-  LinearLayer conv6;                // (512 * 3) -> 256
-  LinearLayer conv8;                // (256 * 3) -> 256
-  LinearLayer conv10;               // (256 * 4) -> 1
+  LinearLayer nbrEmbAtom;    // 128 -> 128 (first half of atomNbrFeaEmbedding, with bias)
+  LinearLayer nbrEmbRho;     // 128 -> 128 (second half of atomNbrFeaEmbedding, zero bias)
+  LinearLayer phiPosLinear;  // 128 -> 512 (with z=0 feature_embedding bias and phiPosBn folded in)
+  LinearLayer conv0;         // (64 * 3) -> 512 (with conv1Bn folded in)
+  LinearLayer conv3;         // (512 * 3) -> 512 (with conv4Bn folded in)
+  LinearLayer conv6;         // (512 * 3) -> 256
+  LinearLayer conv8;         // (256 * 3) -> 256
+  LinearLayer conv10;        // (256 * 4) -> 1
 };
+
+void foldBatchNormIntoLinear(LinearLayer &linear, const BatchNormLayer &bn)
+{
+  const std::size_t inDim = linear.inFeatures;
+  const std::size_t outDim = linear.outFeatures;
+  for (std::size_t i = 0; i < inDim; ++i)
+  {
+    float *row = linear.weightT.data() + i * outDim;
+    for (std::size_t o = 0; o < outDim; ++o)
+    {
+      row[o] *= bn.scale[o];
+    }
+  }
+  for (std::size_t o = 0; o < outDim; ++o)
+  {
+    linear.bias[o] = linear.bias[o] * bn.scale[o] + bn.shift[o];
+  }
+}
+
+void splitTwoWayLinear(const LinearLayer &full, LinearLayer &first, LinearLayer &second)
+{
+  const std::size_t halfIn = full.inFeatures / 2;
+  const std::size_t outDim = full.outFeatures;
+
+  first.inFeatures = halfIn;
+  first.outFeatures = outDim;
+  first.weightT.assign(full.weightT.begin(), full.weightT.begin() + static_cast<std::ptrdiff_t>(halfIn * outDim));
+  first.bias = full.bias;
+
+  second.inFeatures = halfIn;
+  second.outFeatures = outDim;
+  second.weightT.assign(full.weightT.begin() + static_cast<std::ptrdiff_t>(halfIn * outDim), full.weightT.end());
+  second.bias.assign(outDim, 0.0f);
+}
+
+void splitPhiE0Linear(const LinearLayer &phiE0, LinearLayer &nodePacked, LinearLayer &edgePart)
+{
+  // Pack W_src (rows 0..127) and W_dst (rows 128..255) horizontally into [128, 256] so a single N x 128 x 256
+  // GEMM computes [W_src * a_i + b | W_dst * a_i] for all unit-cell atoms at once.
+  nodePacked.inFeatures = kHiddenDim;
+  nodePacked.outFeatures = 2 * kHiddenDim;
+  nodePacked.weightT.resize(kHiddenDim * 2 * kHiddenDim);
+  for (std::size_t r = 0; r < kHiddenDim; ++r)
+  {
+    const float *srcRow = phiE0.weightT.data() + r * kHiddenDim;
+    const float *dstRow = phiE0.weightT.data() + (kHiddenDim + r) * kHiddenDim;
+    float *packedRow = nodePacked.weightT.data() + r * (2 * kHiddenDim);
+    std::copy_n(srcRow, kHiddenDim, packedRow);
+    std::copy_n(dstRow, kHiddenDim, packedRow + kHiddenDim);
+  }
+  nodePacked.bias.assign(2 * kHiddenDim, 0.0f);
+  std::copy_n(phiE0.bias.data(), kHiddenDim, nodePacked.bias.data());
+
+  edgePart.inFeatures = kHiddenDim;
+  edgePart.outFeatures = kHiddenDim;
+  edgePart.weightT.assign(phiE0.weightT.begin() + static_cast<std::ptrdiff_t>(2 * kHiddenDim * kHiddenDim),
+                          phiE0.weightT.end());
+  edgePart.bias.assign(kHiddenDim, 0.0f);
+}
 
 class BinaryReader
 {
@@ -230,23 +301,34 @@ SemiFullGNWeights loadWeights(PACMANCharge::Model model)
 
   for (std::size_t l = 0; l < kNumGraphConvLayers; ++l)
   {
-    w.convs[l].phiE0 = reader.readQuantLinear(3 * kHiddenDim, kHiddenDim);
+    const LinearLayer phiE0 = reader.readQuantLinear(3 * kHiddenDim, kHiddenDim);
+    splitPhiE0Linear(phiE0, w.convs[l].phiE0Node, w.convs[l].phiE0Edge);
     w.convs[l].phiE2 = reader.readQuantLinear(kHiddenDim, kHiddenDim);
     w.convs[l].phiE4 = reader.readQuantLinear(kHiddenDim, kHiddenDim);
-    w.convs[l].phiV0 = reader.readQuantLinear(2 * kHiddenDim, kHiddenDim);
+
+    const LinearLayer phiV0 = reader.readQuantLinear(2 * kHiddenDim, kHiddenDim);
+    splitTwoWayLinear(phiV0, w.convs[l].phiV0Atom, w.convs[l].phiV0Rho);
     w.convs[l].phiV2 = reader.readQuantLinear(kHiddenDim, kHiddenDim);
     w.convs[l].phiV4 = reader.readQuantLinear(kHiddenDim, kHiddenDim);
-    w.convs[l].bnV = reader.readBatchNorm(kHiddenDim);
+    const BatchNormLayer bnV = reader.readBatchNorm(kHiddenDim);
+    foldBatchNormIntoLinear(w.convs[l].phiV4, bnV);
   }
 
-  w.atomNbrFeaEmbedding = reader.readQuantLinear(2 * kHiddenDim, kHiddenDim);
+  const LinearLayer atomNbrFeaEmbedding = reader.readQuantLinear(2 * kHiddenDim, kHiddenDim);
+  splitTwoWayLinear(atomNbrFeaEmbedding, w.nbrEmbAtom, w.nbrEmbRho);
+
   w.phiPosLinear = reader.readQuantLinear(kHiddenDim, 512);
-  w.phiPosBn = reader.readBatchNorm(512);
+  const BatchNormLayer phiPosBn = reader.readBatchNorm(512);
+  foldBatchNormIntoLinear(w.phiPosLinear, phiPosBn);
 
   w.conv0 = reader.readQuantLinear(64 * 3, 512);
-  w.conv1Bn = reader.readBatchNorm(512);
+  const BatchNormLayer conv1Bn = reader.readBatchNorm(512);
+  foldBatchNormIntoLinear(w.conv0, conv1Bn);
+
   w.conv3 = reader.readQuantLinear(512 * 3, 512);
-  w.conv4Bn = reader.readBatchNorm(512);
+  const BatchNormLayer conv4Bn = reader.readBatchNorm(512);
+  foldBatchNormIntoLinear(w.conv3, conv4Bn);
+
   w.conv6 = reader.readQuantLinear(512 * 3, 256);
   w.conv8 = reader.readQuantLinear(256 * 3, 256);
   w.conv10 = reader.readQuantLinear(256 * 4, 1);
@@ -260,7 +342,7 @@ SemiFullGNWeights loadWeights(PACMANCharge::Model model)
 
 const SemiFullGNWeights &cachedWeights(PACMANCharge::Model model)
 {
-  // Unpacked once per requested model and reused across subsequent CIF reads in the same process.
+  // Unpacked and BatchNorm-folded once per requested model and reused across subsequent CIF reads.
   switch (model)
   {
     case PACMANCharge::Model::DDEC6:
@@ -287,130 +369,302 @@ const SemiFullGNWeights &cachedWeights(PACMANCharge::Model model)
   throw std::runtime_error("[PACMAN]: unknown model\n");
 }
 
-void applyLinear(const float *input, std::size_t rows, const LinearLayer &layer, float *output, bool applyLeakyRelu)
+// Lightweight scoped worker team spawned at most once per PACMAN inference call and reused across stages.
+class ScopedParallelTeam
 {
-  const std::size_t inDim = layer.inFeatures;
+ public:
+  explicit ScopedParallelTeam(std::size_t requestedThreads)
+      : numThreads_(std::max<std::size_t>(1, requestedThreads)), startSignals_(numThreads_ > 1 ? numThreads_ - 1 : 0)
+  {
+    if (numThreads_ <= 1) return;
+    workers_.reserve(numThreads_ - 1);
+    try
+    {
+      for (std::size_t wIdx = 0; wIdx < numThreads_ - 1; ++wIdx)
+      {
+        workers_.emplace_back(
+            [this, wIdx]()
+            {
+              const std::size_t tid = wIdx + 1;
+              while (true)
+              {
+                startSignals_[wIdx].sem.acquire();
+                if (stop_.load(std::memory_order_acquire)) break;
+                try
+                {
+                  (*currentTask_)(tid, numThreads_);
+                }
+                catch (...)
+                {
+                  std::scoped_lock lock(errorMutex_);
+                  if (!firstError_) firstError_ = std::current_exception();
+                }
+                if (pendingWorkers_.fetch_sub(1, std::memory_order_acq_rel) == 1)
+                {
+                  doneSignal_.release();
+                }
+              }
+            });
+      }
+    }
+    catch (...)
+    {
+      stopWorkers();
+      numThreads_ = 1;
+    }
+  }
+
+  ~ScopedParallelTeam() { stopWorkers(); }
+
+  ScopedParallelTeam(const ScopedParallelTeam &) = delete;
+  ScopedParallelTeam &operator=(const ScopedParallelTeam &) = delete;
+
+  [[nodiscard]] std::size_t size() const noexcept { return numThreads_; }
+
+  template <typename Fn>
+  void run(Fn &&fn)
+  {
+    if (numThreads_ <= 1)
+    {
+      fn(std::size_t{0}, std::size_t{1});
+      return;
+    }
+    std::function<void(std::size_t, std::size_t)> wrapped(std::forward<Fn>(fn));
+    currentTask_ = &wrapped;
+    firstError_ = nullptr;
+    pendingWorkers_.store(workers_.size(), std::memory_order_release);
+    for (std::size_t wIdx = 0; wIdx < workers_.size(); ++wIdx)
+    {
+      startSignals_[wIdx].sem.release();
+    }
+
+    std::exception_ptr mainError{};
+    try
+    {
+      wrapped(std::size_t{0}, numThreads_);
+    }
+    catch (...)
+    {
+      mainError = std::current_exception();
+    }
+
+    doneSignal_.acquire();
+    currentTask_ = nullptr;
+    if (mainError) std::rethrow_exception(mainError);
+    if (firstError_) std::rethrow_exception(firstError_);
+  }
+
+ private:
+  struct SemaphoreSlot
+  {
+    std::binary_semaphore sem{0};
+  };
+
+  void stopWorkers() noexcept
+  {
+    if (workers_.empty()) return;
+    stop_.store(true, std::memory_order_release);
+    for (std::size_t wIdx = 0; wIdx < workers_.size(); ++wIdx)
+    {
+      startSignals_[wIdx].sem.release();
+    }
+    for (auto &worker : workers_)
+    {
+      if (worker.joinable()) worker.join();
+    }
+    workers_.clear();
+  }
+
+  std::size_t numThreads_{1};
+  std::deque<SemaphoreSlot> startSignals_{};
+  std::binary_semaphore doneSignal_{0};
+  std::atomic<bool> stop_{false};
+  std::atomic<std::size_t> pendingWorkers_{0};
+  const std::function<void(std::size_t, std::size_t)> *currentTask_{nullptr};
+  std::mutex errorMutex_{};
+  std::exception_ptr firstError_{};
+  std::vector<std::jthread> workers_{};
+};
+
+void applyLeakyReluInPlace(float *data, std::size_t count)
+{
+  for (std::size_t i = 0; i < count; ++i)
+  {
+    const float v = data[i];
+    data[i] = v < 0.0f ? v * kLeakyReluSlope : v;
+  }
+}
+
+// Row-major C[M, N] = A[M, K] * B[K, N] + beta * C[M, N] mapped without transposes to Fortran column-major sgemm_:
+// C^T (N x M) = B^T (N x K) * A^T (K x M) + beta * C^T (N x M).
+void gemmRowMajor(const float *a, std::size_t mRows, std::size_t kInner, const float *b, std::size_t nCols, float beta,
+                  float *c)
+{
+  if (mRows == 0 || nCols == 0 || kInner == 0) return;
+
+  constexpr std::size_t kMaxBlasChunk = std::size_t{1} << 20;
+  const BlasInt nF = static_cast<BlasInt>(nCols);
+  const BlasInt kF = static_cast<BlasInt>(kInner);
+  const float alpha = 1.0f;
+
+  for (std::size_t m0 = 0; m0 < mRows; m0 += kMaxBlasChunk)
+  {
+    const std::size_t chunk = std::min(kMaxBlasChunk, mRows - m0);
+    const BlasInt mF = static_cast<BlasInt>(chunk);
+    sgemm_("N", "N", &nF, &mF, &kF, &alpha, b, &nF, a + m0 * kInner, &kF, &beta, c + m0 * nCols, &nF);
+  }
+}
+
+void applyLinear(const float *input, std::size_t rows, const LinearLayer &layer, float *output, bool accumulate,
+                 bool applyLeakyRelu, ScopedParallelTeam *team = nullptr)
+{
+  if (rows == 0) return;
   const std::size_t outDim = layer.outFeatures;
-  const float *wT = layer.weightT.data();
   const float *bias = layer.bias.data();
 
-  for (std::size_t r = 0; r < rows; ++r)
+  if (!accumulate)
   {
-    float *outRow = output + r * outDim;
-    std::copy_n(bias, outDim, outRow);
-    const float *inRow = input + r * inDim;
-    for (std::size_t k = 0; k < inDim; ++k)
+    if (team != nullptr && team->size() > 1 && rows * outDim >= 65536)
     {
-      const float x = inRow[k];
-      if (x == 0.0f) continue;
-      const float *wRow = wT + k * outDim;
-      for (std::size_t o = 0; o < outDim; ++o)
+      team->run(
+          [&](std::size_t tid, std::size_t nt)
+          {
+            const std::size_t r0 = (rows * tid) / nt;
+            const std::size_t r1 = (rows * (tid + 1)) / nt;
+            for (std::size_t r = r0; r < r1; ++r)
+            {
+              std::copy_n(bias, outDim, output + r * outDim);
+            }
+          });
+    }
+    else
+    {
+      for (std::size_t r = 0; r < rows; ++r)
       {
-        outRow[o] += x * wRow[o];
+        std::copy_n(bias, outDim, output + r * outDim);
       }
     }
-    if (applyLeakyRelu)
+  }
+
+  // Single main-thread BLAS sgemm_ dispatch avoids nested OpenMP/GCD oversubscription in OpenBLAS, MKL, and Accelerate.
+  gemmRowMajor(input, rows, layer.inFeatures, layer.weightT.data(), outDim, 1.0f, output);
+
+  if (applyLeakyRelu)
+  {
+    const std::size_t total = rows * outDim;
+    if (team != nullptr && team->size() > 1 && total >= 65536)
     {
-      for (std::size_t o = 0; o < outDim; ++o)
-      {
-        if (outRow[o] < 0.0f) outRow[o] *= kLeakyReluSlope;
-      }
+      team->run(
+          [&](std::size_t tid, std::size_t nt)
+          {
+            const std::size_t i0 = (total * tid) / nt;
+            const std::size_t i1 = (total * (tid + 1)) / nt;
+            applyLeakyReluInPlace(output + i0, i1 - i0);
+          });
+    }
+    else
+    {
+      applyLeakyReluInPlace(output, total);
     }
   }
 }
 
-void applyBatchNorm2D(float *data, std::size_t rows, const BatchNormLayer &bn, bool applyLeakyRelu)
-{
-  const std::size_t channels = bn.channels;
-  const float *scale = bn.scale.data();
-  const float *shift = bn.shift.data();
-  for (std::size_t r = 0; r < rows; ++r)
-  {
-    float *row = data + r * channels;
-    for (std::size_t c = 0; c < channels; ++c)
-    {
-      float v = row[c] * scale[c] + shift[c];
-      if (applyLeakyRelu && v < 0.0f) v *= kLeakyReluSlope;
-      row[c] = v;
-    }
-  }
-}
-
-// Applies Conv1d(inCh -> outCh, kernelSize=K, stride=1, padding=pad) on input [N, inCh, L] -> output [N, outCh, L_out],
-// optionally followed by BatchNorm1d(outCh) and LeakyReLU(0.2).
-std::vector<float> applyConv1d(const std::vector<float> &input, std::size_t numAtoms, std::size_t inCh,
-                               std::size_t lengthIn, std::size_t kernelSize, std::size_t pad,
-                               const LinearLayer &convLinear, const BatchNormLayer *bn, bool applyLeakyRelu)
+// Batched im2col + BLAS sgemm_ for Conv1d(inCh -> outCh, kernelSize=K, stride=1, padding=pad)
+// on input [N, inCh, lengthIn] -> output [N, outCh, lengthOut].
+void applyConv1dBatched(const std::vector<float> &input, std::size_t numAtoms, std::size_t inCh, std::size_t lengthIn,
+                        std::size_t kernelSize, std::size_t pad, const LinearLayer &convLinear, bool applyLeakyRelu,
+                        std::vector<float> &output, std::vector<float> &im2colScratch,
+                        std::vector<float> &gemmOutScratch, ScopedParallelTeam &team)
 {
   const std::size_t paddedLen = lengthIn + 2 * pad;
   const std::size_t lengthOut = paddedLen - kernelSize + 1;
   const std::size_t outCh = convLinear.outFeatures;
-  std::vector<float> output(numAtoms * outCh * lengthOut);
-  std::vector<float> patch(inCh * kernelSize);
-  std::vector<float> convOut(outCh);
+  const std::size_t patchDim = inCh * kernelSize;
+  output.resize(numAtoms * outCh * lengthOut);
 
-  const float *wT = convLinear.weightT.data();
+  // Fast zero-copy path when lengthOut == 1 and pad == 0 (e.g., final readout conv10: [N, 256, 4] -> [N, 1, 1]),
+  // where [N, inCh, kernelSize] is already laid out identically to [N, inCh * kernelSize].
+  if (lengthOut == 1 && pad == 0 && kernelSize == lengthIn)
+  {
+    applyLinear(input.data(), numAtoms, convLinear, output.data(), false, applyLeakyRelu, &team);
+    return;
+  }
+
+  const std::size_t maxBatchAtoms = std::min(numAtoms, std::max(kConvAtomChunkSize, team.size() * 64));
+  im2colScratch.resize(maxBatchAtoms * lengthOut * patchDim);
+  gemmOutScratch.resize(maxBatchAtoms * lengthOut * outCh);
   const float *bias = convLinear.bias.data();
 
-  for (std::size_t n = 0; n < numAtoms; ++n)
+  for (std::size_t atomStart = 0; atomStart < numAtoms; atomStart += maxBatchAtoms)
   {
-    const float *inSample = input.data() + n * inCh * lengthIn;
-    float *outSample = output.data() + n * outCh * lengthOut;
+    const std::size_t batchAtoms = std::min(maxBatchAtoms, numAtoms - atomStart);
+    const std::size_t totalRows = batchAtoms * lengthOut;
 
-    for (std::size_t t = 0; t < lengthOut; ++t)
+    const auto packSlice = [&](std::size_t bBegin, std::size_t bEnd)
     {
-      for (std::size_t c = 0; c < inCh; ++c)
+      for (std::size_t b = bBegin; b < bEnd; ++b)
       {
-        const float *inChannel = inSample + c * lengthIn;
-        float *patchRow = patch.data() + c * kernelSize;
-        for (std::size_t k = 0; k < kernelSize; ++k)
+        const float *inSample = input.data() + (atomStart + b) * inCh * lengthIn;
+        for (std::size_t t = 0; t < lengthOut; ++t)
         {
-          const std::size_t pos = t + k;
-          if (pos < pad || pos >= pad + lengthIn)
+          float *patch = im2colScratch.data() + (b * lengthOut + t) * patchDim;
+          for (std::size_t c = 0; c < inCh; ++c)
           {
-            patchRow[k] = 0.0f;
+            const float *inChannel = inSample + c * lengthIn;
+            float *patchRow = patch + c * kernelSize;
+            for (std::size_t k = 0; k < kernelSize; ++k)
+            {
+              const std::size_t pos = t + k;
+              patchRow[k] = (pos < pad || pos >= pad + lengthIn) ? 0.0f : inChannel[pos - pad];
+            }
           }
-          else
+          std::copy_n(bias, outCh, gemmOutScratch.data() + (b * lengthOut + t) * outCh);
+        }
+      }
+    };
+
+    if (team.size() > 1 && batchAtoms >= 64)
+    {
+      team.run([&](std::size_t tid, std::size_t nt)
+               { packSlice((batchAtoms * tid) / nt, (batchAtoms * (tid + 1)) / nt); });
+    }
+    else
+    {
+      packSlice(0, batchAtoms);
+    }
+
+    gemmRowMajor(im2colScratch.data(), totalRows, patchDim, convLinear.weightT.data(), outCh, 1.0f,
+                 gemmOutScratch.data());
+
+    const auto unpackSlice = [&](std::size_t bBegin, std::size_t bEnd)
+    {
+      for (std::size_t b = bBegin; b < bEnd; ++b)
+      {
+        const float *srcAtom = gemmOutScratch.data() + b * lengthOut * outCh;
+        float *dstAtom = output.data() + (atomStart + b) * outCh * lengthOut;
+        for (std::size_t t = 0; t < lengthOut; ++t)
+        {
+          const float *srcRow = srcAtom + t * outCh;
+          for (std::size_t o = 0; o < outCh; ++o)
           {
-            patchRow[k] = inChannel[pos - pad];
+            float v = srcRow[o];
+            if (applyLeakyRelu && v < 0.0f) v *= kLeakyReluSlope;
+            dstAtom[o * lengthOut + t] = v;
           }
         }
       }
+    };
 
-      std::copy_n(bias, outCh, convOut.data());
-      const std::size_t patchDim = inCh * kernelSize;
-      for (std::size_t p = 0; p < patchDim; ++p)
-      {
-        const float x = patch[p];
-        if (x == 0.0f) continue;
-        const float *wRow = wT + p * outCh;
-        for (std::size_t o = 0; o < outCh; ++o)
-        {
-          convOut[o] += x * wRow[o];
-        }
-      }
-
-      if (bn != nullptr)
-      {
-        for (std::size_t o = 0; o < outCh; ++o)
-        {
-          convOut[o] = convOut[o] * bn->scale[o] + bn->shift[o];
-        }
-      }
-      if (applyLeakyRelu)
-      {
-        for (std::size_t o = 0; o < outCh; ++o)
-        {
-          if (convOut[o] < 0.0f) convOut[o] *= kLeakyReluSlope;
-        }
-      }
-      for (std::size_t o = 0; o < outCh; ++o)
-      {
-        outSample[o * lengthOut + t] = convOut[o];
-      }
+    if (team.size() > 1 && batchAtoms >= 64)
+    {
+      team.run([&](std::size_t tid, std::size_t nt)
+               { unpackSlice((batchAtoms * tid) / nt, (batchAtoms * (tid + 1)) / nt); });
+    }
+    else
+    {
+      unpackSlice(0, batchAtoms);
     }
   }
-  return output;
 }
 
 double3 wrapFractionalClean(const double3 &raw)
@@ -422,29 +676,173 @@ double3 wrapFractionalClean(const double3 &raw)
   return s;
 }
 
+std::uint64_t canonicalDoubleBits(double value) noexcept
+{
+  return value == 0.0 ? std::uint64_t{0} : std::bit_cast<std::uint64_t>(value);
+}
+
+std::uint64_t mixHash64(std::uint64_t seed, std::uint64_t value) noexcept
+{
+  value += 0x9E3779B97F4A7C15ull;
+  value = (value ^ (value >> 30u)) * 0xBF58476D1CE4E5B9ull;
+  value = (value ^ (value >> 27u)) * 0x94D049BB133111EBull;
+  value ^= (value >> 31u);
+  return seed ^ (value + 0x9E3779B97F4A7C15ull + (seed << 6u) + (seed >> 2u));
+}
+
+struct CachedStructureCharges
+{
+  PACMANCharge::Model model{};
+  std::array<std::uint64_t, 9> cellBits{};
+  std::vector<std::uint8_t> atomicNumbers{};
+  std::vector<std::array<std::uint64_t, 3>> fracBits{};
+  std::uint64_t hash{};
+  std::vector<double> charges{};
+};
+
+std::mutex &structureCacheMutex()
+{
+  static std::mutex m;
+  return m;
+}
+
+std::deque<CachedStructureCharges> &structureCacheDeque()
+{
+  static std::deque<CachedStructureCharges> cache;
+  return cache;
+}
+
 void averageAndReplaceByRoundedKey(std::vector<double> &values, int decimals)
 {
-  std::unordered_map<std::string, std::pair<double, std::size_t>> groups;
-  groups.reserve(values.size());
-  std::vector<std::string> keys(values.size());
+  if (values.empty()) return;
 
+  const double scale = (decimals == 3) ? 1000.0 : 100.0;
+  constexpr std::int64_t kDirectHalfRange = 16384;
+  constexpr std::size_t kDirectTableSize = static_cast<std::size_t>(2 * kDirectHalfRange + 1);
+
+  std::vector<std::int64_t> keys(values.size());
+  bool allInDirectRange = true;
   for (std::size_t i = 0; i < values.size(); ++i)
   {
-    // Normalize -0.000 / -0.00 so values rounding to zero of either sign share one group key, as in Python (-0.0 == 0.0)
-    keys[i] = (decimals == 3) ? std::format("{:.3f}", values[i]) : std::format("{:.2f}", values[i]);
-    if (keys[i] == "-0.000")
-      keys[i] = "0.000";
-    else if (keys[i] == "-0.00")
-      keys[i] = "0.00";
+    // std::rint rounds ties-to-even and maps both -0.0004 and +0.0004 to integer 0 (matching Python -0.0 == 0.0).
+    const std::int64_t key = static_cast<std::int64_t>(std::rint(values[i] * scale));
+    keys[i] = key;
+    if (key < -kDirectHalfRange || key > kDirectHalfRange)
+    {
+      allInDirectRange = false;
+    }
+  }
+
+  if (allInDirectRange)
+  {
+    struct Bucket
+    {
+      double sum{0.0};
+      std::size_t count{0};
+    };
+    std::vector<Bucket> table(kDirectTableSize);
+    for (std::size_t i = 0; i < values.size(); ++i)
+    {
+      const std::size_t idx = static_cast<std::size_t>(keys[i] + kDirectHalfRange);
+      table[idx].sum += values[i];
+      ++table[idx].count;
+    }
+    for (std::size_t i = 0; i < values.size(); ++i)
+    {
+      const Bucket &b = table[static_cast<std::size_t>(keys[i] + kDirectHalfRange)];
+      values[i] = b.sum / static_cast<double>(b.count);
+    }
+    return;
+  }
+
+  std::unordered_map<std::int64_t, std::pair<double, std::size_t>> groups;
+  groups.reserve(values.size());
+  for (std::size_t i = 0; i < values.size(); ++i)
+  {
     auto &[sum, count] = groups[keys[i]];
     sum += values[i];
     ++count;
   }
-
   for (std::size_t i = 0; i < values.size(); ++i)
   {
     const auto &[sum, count] = groups[keys[i]];
     values[i] = sum / static_cast<double>(count);
+  }
+}
+
+// Evaluates Gaussian distance basis exp(-(5*d - k)^2) around peak k0 = clamp(round(5*d), 0, 30) using outward
+// 2-exp recurrence over |k - k0| <= 5 (terms with |k - k0| >= 6 are <= exp(-30.25) = 7.3e-14 << fp32 ULP)
+// and projects directly through edgeEmbedding (31 -> 128) without materializing the E x 31 basis matrix.
+void computeEdgeEmbeddingRow(double distance, const LinearLayer &edgeEmbedding, float *outRow)
+{
+  // Precomputed exp(-m^2) for m = 1..5.
+  static constexpr std::array<double, 6> kExpNegM2{
+      1.0,
+      0.3678794411714423215955,
+      0.0183156388887341802937,
+      1.234098040866795494976e-4,
+      1.125351747192591145143e-7,
+      1.388794386496402089635e-11,
+  };
+
+  const double s = 5.0 * distance;
+  const int k0 = std::clamp(static_cast<int>(std::rint(s)), 0, static_cast<int>(kEdgeFeatureInputDim) - 1);
+  const double u = s - static_cast<double>(k0);
+
+  const double g0 = std::exp(-u * u);
+  const double expPos2u = std::exp(2.0 * u);
+  const double expNeg2u = 1.0 / expPos2u;
+
+  std::array<float, 11> weights{};
+  std::array<std::size_t, 11> indices{};
+
+  double powNeg = 1.0;
+  std::array<float, 5> leftVals{};
+  for (std::size_t m = 1; m <= 5; ++m)
+  {
+    powNeg *= expNeg2u;
+    leftVals[m - 1] = static_cast<float>(g0 * kExpNegM2[m] * powNeg);
+  }
+
+  std::size_t count = 0;
+  for (int m = 5; m >= 1; --m)
+  {
+    const int k = k0 - m;
+    if (k >= 0)
+    {
+      indices[count] = static_cast<std::size_t>(k);
+      weights[count] = leftVals[static_cast<std::size_t>(m - 1)];
+      ++count;
+    }
+  }
+
+  indices[count] = static_cast<std::size_t>(k0);
+  weights[count] = static_cast<float>(g0);
+  ++count;
+
+  double powPos = 1.0;
+  for (int m = 1; m <= 5; ++m)
+  {
+    powPos *= expPos2u;
+    const int k = k0 + m;
+    if (k < static_cast<int>(kEdgeFeatureInputDim))
+    {
+      indices[count] = static_cast<std::size_t>(k);
+      weights[count] = static_cast<float>(g0 * kExpNegM2[static_cast<std::size_t>(m)] * powPos);
+      ++count;
+    }
+  }
+
+  std::copy_n(edgeEmbedding.bias.data(), kHiddenDim, outRow);
+  const float *wT = edgeEmbedding.weightT.data();
+  for (std::size_t idx = 0; idx < count; ++idx)
+  {
+    const float g = weights[idx];
+    const float *wRow = wT + indices[idx] * kHiddenDim;
+    for (std::size_t o = 0; o < kHiddenDim; ++o)
+    {
+      outRow[o] += g * wRow[o];
+    }
   }
 }
 }  // namespace
@@ -500,9 +898,24 @@ void PACMANCharge::computePACMANChargesFractional(const ForceField &forceField, 
     throw std::runtime_error("[PACMAN]: simulation box must have finite positive perpendicular widths\n");
   }
 
-  std::vector<std::size_t> atomicNumbers(numAtoms);
+  std::vector<std::uint8_t> atomicNumbers(numAtoms);
   std::vector<double3> fracCoords(numAtoms);
   std::vector<double3> cartCoords(numAtoms);
+  std::vector<std::array<std::uint64_t, 3>> fracBits(numAtoms);
+
+  const std::array<std::uint64_t, 9> cellBits{
+      canonicalDoubleBits(simulationBox.cell.ax), canonicalDoubleBits(simulationBox.cell.ay),
+      canonicalDoubleBits(simulationBox.cell.az), canonicalDoubleBits(simulationBox.cell.bx),
+      canonicalDoubleBits(simulationBox.cell.by), canonicalDoubleBits(simulationBox.cell.bz),
+      canonicalDoubleBits(simulationBox.cell.cx), canonicalDoubleBits(simulationBox.cell.cy),
+      canonicalDoubleBits(simulationBox.cell.cz),
+  };
+
+  std::uint64_t structureHash = mixHash64(static_cast<std::uint64_t>(model), numAtoms);
+  for (std::uint64_t cb : cellBits)
+  {
+    structureHash = mixHash64(structureHash, cb);
+  }
 
   for (std::size_t i = 0; i < numAtoms; ++i)
   {
@@ -524,266 +937,485 @@ void PACMANCharge::computePACMANChargesFractional(const ForceField &forceField, 
     {
       throw std::runtime_error(std::format("[PACMAN]: atom {} has a non-finite position\n", i));
     }
-    atomicNumbers[i] = atomicNumber;
+    atomicNumbers[i] = static_cast<std::uint8_t>(atomicNumber);
     fracCoords[i] = wrapFractionalClean(rawPos);
     cartCoords[i] = simulationBox.cell * fracCoords[i];
+
+    fracBits[i] = {canonicalDoubleBits(fracCoords[i].x), canonicalDoubleBits(fracCoords[i].y),
+                   canonicalDoubleBits(fracCoords[i].z)};
+    structureHash = mixHash64(structureHash, atomicNumber);
+    structureHash = mixHash64(structureHash, fracBits[i][0]);
+    structureHash = mixHash64(structureHash, fracBits[i][1]);
+    structureHash = mixHash64(structureHash, fracBits[i][2]);
   }
 
-  for (std::size_t i = 0; i < numAtoms; ++i)
+  // Multi-system / replica cache lookup (exact bitwise comparison on cell matrix, atomic numbers, and coordinates).
   {
-    for (std::size_t j = i + 1; j < numAtoms; ++j)
+    std::scoped_lock lock(structureCacheMutex());
+    auto &cache = structureCacheDeque();
+    for (auto it = cache.begin(); it != cache.end(); ++it)
     {
-      const double3 dr = simulationBox.applyPeriodicBoundaryConditions(cartCoords[i] - cartCoords[j]);
-      if (double3::dot(dr, dr) < 1.0e-3 * 1.0e-3)
+      if (it->hash == structureHash && it->model == model && it->cellBits == cellBits &&
+          it->atomicNumbers == atomicNumbers && it->fracBits == fracBits)
       {
-        throw std::runtime_error(
-            std::format("[PACMAN]: atoms {} ('{}') and {} ('{}') are less than 0.001 A apart; coincident atoms are not "
-                        "supported\n",
-                        i, forceField.pseudoAtoms[static_cast<std::size_t>(fractionalFrameworkAtoms[i].type)].name, j,
-                        forceField.pseudoAtoms[static_cast<std::size_t>(fractionalFrameworkAtoms[j].type)].name));
-      }
-    }
-  }
-
-  // Exact triclinic lattice-shift bound via Cauchy-Schwarz on reciprocal basis vectors:
-  // |(df_x + u)| <= r_cut / width_x, and |df_x| < 1 => |u| <= ceil(r_cut / width_x) + 1.
-  const long long nu = static_cast<long long>(std::ceil(kCutoffRadius / widths.x)) + 1;
-  const long long nv = static_cast<long long>(std::ceil(kCutoffRadius / widths.y)) + 1;
-  const long long nw = static_cast<long long>(std::ceil(kCutoffRadius / widths.z)) + 1;
-
-  struct ShiftEntry
-  {
-    double3 shiftCart;
-    bool isOrigin;
-  };
-  std::vector<ShiftEntry> shifts;
-  shifts.reserve(static_cast<std::size_t>((2 * nu + 1) * (2 * nv + 1) * (2 * nw + 1)));
-  for (long long u = -nu; u <= nu; ++u)
-  {
-    for (long long v = -nv; v <= nv; ++v)
-    {
-      for (long long w = -nw; w <= nw; ++w)
-      {
-        shifts.push_back(
-            {simulationBox.cell * double3(static_cast<double>(u), static_cast<double>(v), static_cast<double>(w)),
-             (u == 0 && v == 0 && w == 0)});
-      }
-    }
-  }
-
-  struct NeighborCandidate
-  {
-    double distance;
-    std::size_t neighborIndex;
-  };
-
-  std::vector<std::size_t> edgeSrc;
-  std::vector<std::size_t> edgeDst;
-  std::vector<double> edgeDist;
-  std::vector<float> invDegree(numAtoms, 0.0f);
-  edgeSrc.reserve(numAtoms * 48);
-  edgeDst.reserve(numAtoms * 48);
-  edgeDist.reserve(numAtoms * 48);
-
-  std::vector<NeighborCandidate> candidates;
-  const double cutoffSq = kCutoffRadius * kCutoffRadius;
-
-  for (std::size_t i = 0; i < numAtoms; ++i)
-  {
-    candidates.clear();
-    const double3 &ri = cartCoords[i];
-    for (const ShiftEntry &shift : shifts)
-    {
-      for (std::size_t j = 0; j < numAtoms; ++j)
-      {
-        if (shift.isOrigin && j == i) continue;
-        const double3 dr = (cartCoords[j] + shift.shiftCart) - ri;
-        const double d2 = double3::dot(dr, dr);
-        if (d2 < 1.0e-3 * 1.0e-3)
+        const std::vector<double> cached = it->charges;
+        if (std::next(it) != cache.end())
         {
-          throw std::runtime_error(
-              std::format("[PACMAN]: atoms {} ('{}') and {} ('{}') are less than 0.001 A apart; coincident atoms are "
-                          "not supported\n",
-                          i, forceField.pseudoAtoms[static_cast<std::size_t>(fractionalFrameworkAtoms[i].type)].name, j,
-                          forceField.pseudoAtoms[static_cast<std::size_t>(fractionalFrameworkAtoms[j].type)].name));
+          CachedStructureCharges promoted = std::move(*it);
+          cache.erase(it);
+          cache.push_back(std::move(promoted));
         }
-        if (d2 <= cutoffSq)
+        for (std::size_t i = 0; i < numAtoms; ++i)
         {
-          candidates.push_back({std::sqrt(d2), j});
+          fractionalFrameworkAtoms[i].charge = cached[i];
         }
+        return;
       }
-    }
-
-    std::stable_sort(candidates.begin(), candidates.end(),
-                     [](const NeighborCandidate &a, const NeighborCandidate &b)
-                     {
-                       if (a.distance != b.distance) return a.distance < b.distance;
-                       return a.neighborIndex < b.neighborIndex;
-                     });
-
-    const std::size_t kept = std::min(candidates.size(), kMaxNeighbors);
-    if (kept > 0)
-    {
-      invDegree[i] = 1.0f / static_cast<float>(kept);
-    }
-    for (std::size_t k = 0; k < kept; ++k)
-    {
-      edgeSrc.push_back(i);
-      edgeDst.push_back(candidates[k].neighborIndex);
-      edgeDist.push_back(candidates[k].distance);
-    }
-  }
-
-  const std::size_t numEdges = edgeSrc.size();
-
-  // Node input features: [101 one-hot element vector, 3 fractional coordinates]
-  std::vector<float> atomFeaIn(numAtoms * kAtomFeatureInputDim, 0.0f);
-  for (std::size_t i = 0; i < numAtoms; ++i)
-  {
-    float *row = atomFeaIn.data() + i * kAtomFeatureInputDim;
-    row[atomicNumbers[i]] = 1.0f;
-    row[101] = static_cast<float>(fracCoords[i].x);
-    row[102] = static_cast<float>(fracCoords[i].y);
-    row[103] = static_cast<float>(fracCoords[i].z);
-  }
-
-  // Edge input features: Gaussian distance expansion exp(-(d - mu_k)^2 / 0.2^2), mu_k = 0.2 * k, k = 0..30
-  std::vector<float> nbrFeaIn(numEdges * kEdgeFeatureInputDim, 0.0f);
-  for (std::size_t e = 0; e < numEdges; ++e)
-  {
-    float *row = nbrFeaIn.data() + e * kEdgeFeatureInputDim;
-    const double d = edgeDist[e];
-    for (std::size_t k = 0; k < kEdgeFeatureInputDim; ++k)
-    {
-      const double diff = d - 0.2 * static_cast<double>(k);
-      row[k] = static_cast<float>(std::exp(-(diff * diff) / 0.04));
     }
   }
 
   const SemiFullGNWeights &w = cachedWeights(model);
 
-  std::vector<float> atomFea(numAtoms * kHiddenDim);
-  applyLinear(atomFeaIn.data(), numAtoms, w.nodeEmbedding, atomFea.data(), false);
+  const std::size_t availCores = AvailableCores::count();
+  const std::size_t desiredThreads = (numAtoms >= 96 && availCores > 1) ? std::min(availCores, numAtoms / 48) : 1;
+  ScopedParallelTeam team(desiredThreads);
 
+  // Fractional 3D cell list (~3.0 A target perpendicular subcell thickness, up to 64^3 subcells) with exact
+  // triclinic Cauchy-Schwarz stencil bounds K_d = 1 + floor(M_d * (r_cut + 1e-6) / width_d).
+  const auto chooseGridDim = [](double width) -> int
+  {
+    const double raw = std::floor(width / 3.0);
+    if (!(raw >= 1.0)) return 1;
+    if (raw > 64.0) return 64;
+    return static_cast<int>(raw);
+  };
+  const int mx = chooseGridDim(widths.x);
+  const int my = chooseGridDim(widths.y);
+  const int mz = chooseGridDim(widths.z);
+  const std::size_t numCells =
+      static_cast<std::size_t>(mx) * static_cast<std::size_t>(my) * static_cast<std::size_t>(mz);
+
+  const auto fracToCell = [](double f, int m) -> int
+  {
+    int c = static_cast<int>(f * static_cast<double>(m));
+    if (c < 0) c = 0;
+    if (c >= m) c = m - 1;
+    return c;
+  };
+
+  std::vector<int> atomCellX(numAtoms);
+  std::vector<int> atomCellY(numAtoms);
+  std::vector<int> atomCellZ(numAtoms);
+  std::vector<std::size_t> cellHead(numCells + 1, 0);
+  for (std::size_t i = 0; i < numAtoms; ++i)
+  {
+    const int cx = fracToCell(fracCoords[i].x, mx);
+    const int cy = fracToCell(fracCoords[i].y, my);
+    const int cz = fracToCell(fracCoords[i].z, mz);
+    atomCellX[i] = cx;
+    atomCellY[i] = cy;
+    atomCellZ[i] = cz;
+    const std::size_t cellIdx =
+        (static_cast<std::size_t>(cx) * static_cast<std::size_t>(my) + static_cast<std::size_t>(cy)) *
+            static_cast<std::size_t>(mz) +
+        static_cast<std::size_t>(cz);
+    ++cellHead[cellIdx + 1];
+  }
+  for (std::size_t c = 0; c < numCells; ++c)
+  {
+    cellHead[c + 1] += cellHead[c];
+  }
+  std::vector<std::size_t> cellWritePos = cellHead;
+  std::vector<std::size_t> cellAtoms(numAtoms);
+  for (std::size_t i = 0; i < numAtoms; ++i)
+  {
+    const std::size_t cellIdx = (static_cast<std::size_t>(atomCellX[i]) * static_cast<std::size_t>(my) +
+                                 static_cast<std::size_t>(atomCellY[i])) *
+                                    static_cast<std::size_t>(mz) +
+                                static_cast<std::size_t>(atomCellZ[i]);
+    cellAtoms[cellWritePos[cellIdx]++] = i;
+  }
+
+  struct StencilStep
+  {
+    std::size_t wrappedCell{};
+    double latticeShift{};
+    bool zeroShift{};
+  };
+  const auto buildStencilTable = [](int m, double width, int &outLen) -> std::vector<StencilStep>
+  {
+    const int halfSpan = 1 + static_cast<int>(std::floor((static_cast<double>(m) * (kCutoffRadius + 1.0e-6)) / width));
+    outLen = 2 * halfSpan + 1;
+    std::vector<StencilStep> table(static_cast<std::size_t>(m * outLen));
+    for (int c = 0; c < m; ++c)
+    {
+      for (int d = -halfSpan; d <= halfSpan; ++d)
+      {
+        const int g = c + d;
+        int q = g / m;
+        int r = g % m;
+        if (r < 0)
+        {
+          r += m;
+          --q;
+        }
+        table[static_cast<std::size_t>(c * outLen + (d + halfSpan))] = {static_cast<std::size_t>(r),
+                                                                        static_cast<double>(q), (q == 0)};
+      }
+    }
+    return table;
+  };
+
+  int sxLen = 0;
+  int syLen = 0;
+  int szLen = 0;
+  const std::vector<StencilStep> stepsX = buildStencilTable(mx, widths.x, sxLen);
+  const std::vector<StencilStep> stepsY = buildStencilTable(my, widths.y, syLen);
+  const std::vector<StencilStep> stepsZ = buildStencilTable(mz, widths.z, szLen);
+
+  struct NeighborCandidate
+  {
+    double d2{};
+    std::size_t neighborIndex{};
+  };
+
+  struct ThreadEdgeChunk
+  {
+    std::vector<std::size_t> dst{};
+    std::vector<float> nbrFea{};
+  };
+
+  const std::size_t nt = team.size();
+  std::vector<ThreadEdgeChunk> threadChunks(nt);
+  std::vector<std::size_t> degree(numAtoms, 0);
+  std::vector<float> invDegree(numAtoms, 0.0f);
+  std::atomic<bool> abortSearch{false};
+
+  const double cutoffSq = kCutoffRadius * kCutoffRadius;
+  const double coincidenceSq = 1.0e-3 * 1.0e-3;
+  const double3 colA = simulationBox.cell.v[0];
+  const double3 colB = simulationBox.cell.v[1];
+  const double3 colC = simulationBox.cell.v[2];
+
+  // Lock-free atom-partitioned neighbor search + squared-distance partial sort + fused 2-exp Gaussian edgeEmbedding.
+  team.run(
+      [&](std::size_t tid, std::size_t numWorkers)
+      {
+        const std::size_t iBegin = (numAtoms * tid) / numWorkers;
+        const std::size_t iEnd = (numAtoms * (tid + 1)) / numWorkers;
+        if (iBegin >= iEnd) return;
+
+        ThreadEdgeChunk &chunk = threadChunks[tid];
+        chunk.dst.reserve((iEnd - iBegin) * 40);
+        chunk.nbrFea.reserve((iEnd - iBegin) * 40 * kHiddenDim);
+        std::vector<NeighborCandidate> candidates;
+        candidates.reserve(128);
+
+        const auto cmpCand = [](const NeighborCandidate &a, const NeighborCandidate &b) noexcept
+        {
+          if (a.d2 != b.d2) return a.d2 < b.d2;
+          return a.neighborIndex < b.neighborIndex;
+        };
+
+        for (std::size_t i = iBegin; i < iEnd; ++i)
+        {
+          if (abortSearch.load(std::memory_order_relaxed)) return;
+          candidates.clear();
+
+          const double3 ri = cartCoords[i];
+          const StencilStep *rowX = stepsX.data() + static_cast<std::size_t>(atomCellX[i] * sxLen);
+          const StencilStep *rowY = stepsY.data() + static_cast<std::size_t>(atomCellY[i] * syLen);
+          const StencilStep *rowZ = stepsZ.data() + static_cast<std::size_t>(atomCellZ[i] * szLen);
+
+          for (int ix = 0; ix < sxLen; ++ix)
+          {
+            const StencilStep &stX = rowX[ix];
+            const double3 shiftXMinusRi = colA * stX.latticeShift - ri;
+            const std::size_t baseX = stX.wrappedCell * static_cast<std::size_t>(my);
+
+            for (int iy = 0; iy < syLen; ++iy)
+            {
+              const StencilStep &stY = rowY[iy];
+              const double3 shiftXYMinusRi = shiftXMinusRi + colB * stY.latticeShift;
+              const std::size_t baseXY = (baseX + stY.wrappedCell) * static_cast<std::size_t>(mz);
+              const bool zeroXY = stX.zeroShift && stY.zeroShift;
+
+              for (int iz = 0; iz < szLen; ++iz)
+              {
+                const StencilStep &stZ = rowZ[iz];
+                const std::size_t cellIdx = baseXY + stZ.wrappedCell;
+                const std::size_t cBegin = cellHead[cellIdx];
+                const std::size_t cEnd = cellHead[cellIdx + 1];
+                if (cBegin == cEnd) continue;
+
+                const double3 shiftMinusRi = shiftXYMinusRi + colC * stZ.latticeShift;
+                const bool isOriginImage = zeroXY && stZ.zeroShift;
+
+                for (std::size_t p = cBegin; p < cEnd; ++p)
+                {
+                  const std::size_t j = cellAtoms[p];
+                  if (isOriginImage && j == i) continue;
+                  const double3 dr = cartCoords[j] + shiftMinusRi;
+                  const double d2 = double3::dot(dr, dr);
+                  if (d2 <= cutoffSq)
+                  {
+                    if (d2 < coincidenceSq)
+                    {
+                      abortSearch.store(true, std::memory_order_relaxed);
+                      throw std::runtime_error(std::format(
+                          "[PACMAN]: atoms {} ('{}') and {} ('{}') are less than 0.001 A apart; coincident atoms are "
+                          "not supported\n",
+                          i, forceField.pseudoAtoms[static_cast<std::size_t>(fractionalFrameworkAtoms[i].type)].name, j,
+                          forceField.pseudoAtoms[static_cast<std::size_t>(fractionalFrameworkAtoms[j].type)].name));
+                    }
+                    candidates.push_back({d2, j});
+                  }
+                }
+              }
+            }
+          }
+
+          const std::size_t kept = std::min(candidates.size(), kMaxNeighbors);
+          if (candidates.size() > kMaxNeighbors)
+          {
+            std::partial_sort(candidates.begin(), candidates.begin() + static_cast<std::ptrdiff_t>(kMaxNeighbors),
+                              candidates.end(), cmpCand);
+          }
+          else
+          {
+            std::sort(candidates.begin(), candidates.end(), cmpCand);
+          }
+
+          degree[i] = kept;
+          if (kept > 0)
+          {
+            invDegree[i] = 1.0f / static_cast<float>(kept);
+          }
+
+          const std::size_t oldEdgeCount = chunk.dst.size();
+          chunk.dst.resize(oldEdgeCount + kept);
+          chunk.nbrFea.resize((oldEdgeCount + kept) * kHiddenDim);
+          for (std::size_t k = 0; k < kept; ++k)
+          {
+            chunk.dst[oldEdgeCount + k] = candidates[k].neighborIndex;
+            computeEdgeEmbeddingRow(std::sqrt(candidates[k].d2), w.edgeEmbedding,
+                                    chunk.nbrFea.data() + (oldEdgeCount + k) * kHiddenDim);
+          }
+        }
+      });
+
+  std::vector<std::size_t> edgeRowPtr(numAtoms + 1, 0);
+  for (std::size_t i = 0; i < numAtoms; ++i)
+  {
+    edgeRowPtr[i + 1] = edgeRowPtr[i] + degree[i];
+  }
+  const std::size_t numEdges = edgeRowPtr[numAtoms];
+
+  std::vector<std::size_t> edgeDst(numEdges);
   std::vector<float> nbrFea(numEdges * kHiddenDim);
   if (numEdges > 0)
   {
-    applyLinear(nbrFeaIn.data(), numEdges, w.edgeEmbedding, nbrFea.data(), false);
+    team.run(
+        [&](std::size_t tid, std::size_t numWorkers)
+        {
+          const std::size_t iBegin = (numAtoms * tid) / numWorkers;
+          const std::size_t iEnd = (numAtoms * (tid + 1)) / numWorkers;
+          if (iBegin >= iEnd) return;
+          const std::size_t eOffset = edgeRowPtr[iBegin];
+          const std::size_t eCount = edgeRowPtr[iEnd] - eOffset;
+          if (eCount == 0) return;
+          const ThreadEdgeChunk &chunk = threadChunks[tid];
+          std::copy_n(chunk.dst.data(), eCount, edgeDst.data() + eOffset);
+          std::copy_n(chunk.nbrFea.data(), eCount * kHiddenDim, nbrFea.data() + eOffset * kHiddenDim);
+        });
+  }
+  threadChunks.clear();
+  threadChunks.shrink_to_fit();
+
+  // Direct sparse nodeEmbedding (104 -> 128): 1 non-zero one-hot element row + 3 fractional coordinates.
+  std::vector<float> atomFea(numAtoms * kHiddenDim);
+  {
+    const float *nodeWT = w.nodeEmbedding.weightT.data();
+    const float *nodeBias = w.nodeEmbedding.bias.data();
+    const float *wFx = nodeWT + 101 * kHiddenDim;
+    const float *wFy = nodeWT + 102 * kHiddenDim;
+    const float *wFz = nodeWT + 103 * kHiddenDim;
+    for (std::size_t i = 0; i < numAtoms; ++i)
+    {
+      float *outRow = atomFea.data() + i * kHiddenDim;
+      const float *wElem = nodeWT + static_cast<std::size_t>(atomicNumbers[i]) * kHiddenDim;
+      const float fx = static_cast<float>(fracCoords[i].x);
+      const float fy = static_cast<float>(fracCoords[i].y);
+      const float fz = static_cast<float>(fracCoords[i].z);
+      for (std::size_t c = 0; c < kHiddenDim; ++c)
+      {
+        outRow[c] = nodeBias[c] + wElem[c] + fx * wFx[c] + fy * wFy[c] + fz * wFz[c];
+      }
+    }
   }
 
-  std::vector<float> totalNbrFea(numEdges * 3 * kHiddenDim);
+  std::vector<float> nodeProj(numAtoms * 2 * kHiddenDim);
   std::vector<float> ekBufA(numEdges * kHiddenDim);
   std::vector<float> ekBufB(numEdges * kHiddenDim);
   std::vector<float> rhoEV(numAtoms * kHiddenDim);
-  std::vector<float> totalNodeFea(numAtoms * 2 * kHiddenDim);
   std::vector<float> viBufA(numAtoms * kHiddenDim);
   std::vector<float> viBufB(numAtoms * kHiddenDim);
+
+  const bool parallelEdgeOps = (team.size() > 1 && numEdges >= 8192);
 
   for (std::size_t l = 0; l < kNumGraphConvLayers; ++l)
   {
     const GraphConvWeights &conv = w.convs[l];
-    std::fill(rhoEV.begin(), rhoEV.end(), 0.0f);
 
     if (numEdges > 0)
     {
-      for (std::size_t e = 0; e < numEdges; ++e)
-      {
-        float *dst = totalNbrFea.data() + e * 3 * kHiddenDim;
-        std::copy_n(atomFea.data() + edgeSrc[e] * kHiddenDim, kHiddenDim, dst);
-        std::copy_n(atomFea.data() + edgeDst[e] * kHiddenDim, kHiddenDim, dst + kHiddenDim);
-        std::copy_n(nbrFea.data() + e * kHiddenDim, kHiddenDim, dst + 2 * kHiddenDim);
-      }
+      // Algebraic decomposition of phiE0 (384 -> 128):
+      // 1) Project all unit-cell atoms once: nodeProj[i] = [W_src * a_i + b_phiE0 | W_dst * a_i] (N x 256).
+      applyLinear(atomFea.data(), numAtoms, conv.phiE0Node, nodeProj.data(), false, false, &team);
 
-      applyLinear(totalNbrFea.data(), numEdges, conv.phiE0, ekBufA.data(), true);
-      applyLinear(ekBufA.data(), numEdges, conv.phiE2, ekBufB.data(), true);
-      applyLinear(ekBufB.data(), numEdges, conv.phiE4, ekBufA.data(), false);
-
-      for (std::size_t e = 0; e < numEdges; ++e)
+      // 2) Gather uSrc[i] + uDst[dst(e)] into ekBufA[e] across CSR rows without materializing E x 384 totalNbrFea.
+      const auto gatherNodePairs = [&](std::size_t iBegin, std::size_t iEnd)
       {
-        const std::size_t src = edgeSrc[e];
-        const float scale = invDegree[src];
-        float *rhoRow = rhoEV.data() + src * kHiddenDim;
-        const float *ekRow = ekBufA.data() + e * kHiddenDim;
-        for (std::size_t c = 0; c < kHiddenDim; ++c)
+        for (std::size_t i = iBegin; i < iEnd; ++i)
         {
-          rhoRow[c] += ekRow[c] * scale;
+          const float *srcVec = nodeProj.data() + i * (2 * kHiddenDim);
+          const std::size_t eBegin = edgeRowPtr[i];
+          const std::size_t eEnd = edgeRowPtr[i + 1];
+          for (std::size_t e = eBegin; e < eEnd; ++e)
+          {
+            const float *dstVec = nodeProj.data() + edgeDst[e] * (2 * kHiddenDim) + kHiddenDim;
+            float *outVec = ekBufA.data() + e * kHiddenDim;
+            for (std::size_t c = 0; c < kHiddenDim; ++c)
+            {
+              outVec[c] = srcVec[c] + dstVec[c];
+            }
+          }
         }
-      }
-    }
+      };
 
-    for (std::size_t i = 0; i < numAtoms; ++i)
-    {
-      float *dst = totalNodeFea.data() + i * 2 * kHiddenDim;
-      std::copy_n(atomFea.data() + i * kHiddenDim, kHiddenDim, dst);
-      std::copy_n(rhoEV.data() + i * kHiddenDim, kHiddenDim, dst + kHiddenDim);
-    }
-
-    applyLinear(totalNodeFea.data(), numAtoms, conv.phiV0, viBufA.data(), true);
-    applyLinear(viBufA.data(), numAtoms, conv.phiV2, viBufB.data(), true);
-    applyLinear(viBufB.data(), numAtoms, conv.phiV4, viBufA.data(), false);
-    applyBatchNorm2D(viBufA.data(), numAtoms, conv.bnV, false);
-
-    for (std::size_t e = 0; e < numEdges; ++e)
-    {
-      float *nfRow = nbrFea.data() + e * kHiddenDim;
-      const float *ekRow = ekBufA.data() + e * kHiddenDim;
-      for (std::size_t c = 0; c < kHiddenDim; ++c)
+      if (parallelEdgeOps)
       {
-        nfRow[c] += ekRow[c];
+        team.run([&](std::size_t tid, std::size_t numWorkers)
+                 { gatherNodePairs((numAtoms * tid) / numWorkers, (numAtoms * (tid + 1)) / numWorkers); });
+      }
+      else
+      {
+        gatherNodePairs(0, numAtoms);
+      }
+
+      // 3) Accumulate W_edge * nbrFea directly onto ekBufA (beta = 1.0) + LeakyReLU, then phiE2 and phiE4.
+      applyLinear(nbrFea.data(), numEdges, conv.phiE0Edge, ekBufA.data(), true, true, &team);
+      applyLinear(ekBufA.data(), numEdges, conv.phiE2, ekBufB.data(), false, true, &team);
+      applyLinear(ekBufB.data(), numEdges, conv.phiE4, ekBufA.data(), false, false, &team);
+
+      // 4) Fused CSR row mean into rhoEV[i] and residual update nbrFea[e] += ekBufA[e] in a single cache pass.
+      const auto poolAndUpdateEdges = [&](std::size_t iBegin, std::size_t iEnd)
+      {
+        for (std::size_t i = iBegin; i < iEnd; ++i)
+        {
+          float *rhoRow = rhoEV.data() + i * kHiddenDim;
+          std::fill_n(rhoRow, kHiddenDim, 0.0f);
+          const std::size_t eBegin = edgeRowPtr[i];
+          const std::size_t eEnd = edgeRowPtr[i + 1];
+          if (eBegin == eEnd) continue;
+
+          for (std::size_t e = eBegin; e < eEnd; ++e)
+          {
+            const float *ekRow = ekBufA.data() + e * kHiddenDim;
+            float *nfRow = nbrFea.data() + e * kHiddenDim;
+            for (std::size_t c = 0; c < kHiddenDim; ++c)
+            {
+              const float v = ekRow[c];
+              rhoRow[c] += v;
+              nfRow[c] += v;
+            }
+          }
+          const float scale = invDegree[i];
+          for (std::size_t c = 0; c < kHiddenDim; ++c)
+          {
+            rhoRow[c] *= scale;
+          }
+        }
+      };
+
+      if (parallelEdgeOps)
+      {
+        team.run([&](std::size_t tid, std::size_t numWorkers)
+                 { poolAndUpdateEdges((numAtoms * tid) / numWorkers, (numAtoms * (tid + 1)) / numWorkers); });
+      }
+      else
+      {
+        poolAndUpdateEdges(0, numAtoms);
       }
     }
+    else
+    {
+      std::fill(rhoEV.begin(), rhoEV.end(), 0.0f);
+    }
 
+    // Decomposed phiV0 (256 -> 128) + phiV2 + bnV-folded phiV4 accumulated directly into atomFea.
+    applyLinear(atomFea.data(), numAtoms, conv.phiV0Atom, viBufA.data(), false, false, &team);
+    applyLinear(rhoEV.data(), numAtoms, conv.phiV0Rho, viBufA.data(), true, true, &team);
+    applyLinear(viBufA.data(), numAtoms, conv.phiV2, viBufB.data(), false, true, &team);
+
+    const float *v4Bias = conv.phiV4.bias.data();
     for (std::size_t i = 0; i < numAtoms; ++i)
     {
       float *afRow = atomFea.data() + i * kHiddenDim;
-      const float *viRow = viBufA.data() + i * kHiddenDim;
       for (std::size_t c = 0; c < kHiddenDim; ++c)
       {
-        afRow[c] += viRow[c];
+        afRow[c] += v4Bias[c];
       }
     }
+    applyLinear(viBufB.data(), numAtoms, conv.phiV4, atomFea.data(), true, false, &team);
   }
 
-  // Final layer edge pooling: ek_sum[i] = sum_{e: src(e)==i} nbrFea[e] / num_nbrs[i]
-  std::fill(rhoEV.begin(), rhoEV.end(), 0.0f);
-  for (std::size_t e = 0; e < numEdges; ++e)
+  // Final layer CSR edge pooling: rhoEV[i] = mean_{e in row i} nbrFea[e]
+  for (std::size_t i = 0; i < numAtoms; ++i)
   {
-    const std::size_t src = edgeSrc[e];
-    const float scale = invDegree[src];
-    float *sumRow = rhoEV.data() + src * kHiddenDim;
-    const float *nfRow = nbrFea.data() + e * kHiddenDim;
+    float *sumRow = rhoEV.data() + i * kHiddenDim;
+    std::fill_n(sumRow, kHiddenDim, 0.0f);
+    const std::size_t eBegin = edgeRowPtr[i];
+    const std::size_t eEnd = edgeRowPtr[i + 1];
+    if (eBegin == eEnd) continue;
+    for (std::size_t e = eBegin; e < eEnd; ++e)
+    {
+      const float *nfRow = nbrFea.data() + e * kHiddenDim;
+      for (std::size_t c = 0; c < kHiddenDim; ++c)
+      {
+        sumRow[c] += nfRow[c];
+      }
+    }
+    const float scale = invDegree[i];
     for (std::size_t c = 0; c < kHiddenDim; ++c)
     {
-      sumRow[c] += nfRow[c] * scale;
+      sumRow[c] *= scale;
     }
   }
 
-  for (std::size_t i = 0; i < numAtoms; ++i)
-  {
-    float *dst = totalNodeFea.data() + i * 2 * kHiddenDim;
-    std::copy_n(atomFea.data() + i * kHiddenDim, kHiddenDim, dst);
-    std::copy_n(rhoEV.data() + i * kHiddenDim, kHiddenDim, dst + kHiddenDim);
-  }
+  // Decomposed atomNbrFeaEmbedding (256 -> 128) into viBufA
+  applyLinear(atomFea.data(), numAtoms, w.nbrEmbAtom, viBufA.data(), false, false, &team);
+  applyLinear(rhoEV.data(), numAtoms, w.nbrEmbRho, viBufA.data(), true, false, &team);
 
-  std::vector<float> atomNbrEmb(numAtoms * kHiddenDim);
-  applyLinear(totalNodeFea.data(), numAtoms, w.atomNbrFeaEmbedding, atomNbrEmb.data(), false);
+  // phi_pos: BatchNorm-folded Linear(128 -> 512) + LeakyReLU(0.2), viewed as [N, 64, 8]
+  std::vector<float> convBufA(numAtoms * 512);
+  std::vector<float> convBufB;
+  std::vector<float> im2colScratch;
+  std::vector<float> gemmOutScratch;
+  applyLinear(viBufA.data(), numAtoms, w.phiPosLinear, convBufA.data(), false, true, &team);
 
-  // phi_pos: Linear(128 -> 512) + BatchNorm1d(512) + LeakyReLU(0.2), viewed as [N, 64, 8]
-  std::vector<float> convTensor(numAtoms * 512);
-  applyLinear(atomNbrEmb.data(), numAtoms, w.phiPosLinear, convTensor.data(), false);
-  applyBatchNorm2D(convTensor.data(), numAtoms, w.phiPosBn, true);
-
-  // 1D convolution readout head: [N,64,8] -> [N,512,6] -> [N,512,4] -> [N,256,4] -> [N,256,4] -> [N,1,1]
-  convTensor = applyConv1d(convTensor, numAtoms, 64, 8, 3, 0, w.conv0, &w.conv1Bn, true);
-  convTensor = applyConv1d(convTensor, numAtoms, 512, 6, 3, 0, w.conv3, &w.conv4Bn, true);
-  convTensor = applyConv1d(convTensor, numAtoms, 512, 4, 3, 1, w.conv6, nullptr, true);
-  convTensor = applyConv1d(convTensor, numAtoms, 256, 4, 3, 1, w.conv8, nullptr, true);
-  convTensor = applyConv1d(convTensor, numAtoms, 256, 4, 4, 0, w.conv10, nullptr, false);
+  // Batched im2col + BLAS sgemm_ 1D convolution readout head:
+  // [N,64,8] -> [N,512,6] -> [N,512,4] -> [N,256,4] -> [N,256,4] -> [N,1,1]
+  applyConv1dBatched(convBufA, numAtoms, 64, 8, 3, 0, w.conv0, true, convBufB, im2colScratch, gemmOutScratch, team);
+  applyConv1dBatched(convBufB, numAtoms, 512, 6, 3, 0, w.conv3, true, convBufA, im2colScratch, gemmOutScratch, team);
+  applyConv1dBatched(convBufA, numAtoms, 512, 4, 3, 1, w.conv6, true, convBufB, im2colScratch, gemmOutScratch, team);
+  applyConv1dBatched(convBufB, numAtoms, 256, 4, 3, 1, w.conv8, true, convBufA, im2colScratch, gemmOutScratch, team);
+  applyConv1dBatched(convBufA, numAtoms, 256, 4, 4, 0, w.conv10, false, convBufB, im2colScratch, gemmOutScratch, team);
 
   std::vector<double> charges(numAtoms);
   for (std::size_t i = 0; i < numAtoms; ++i)
   {
-    charges[i] = static_cast<double>(convTensor[i]) * w.normalizerStd + w.normalizerMean;
+    charges[i] = static_cast<double>(convBufB[i]) * w.normalizerStd + w.normalizerMean;
   }
 
   // PACMAN post-processing (atom_type=true, neutral=true):
@@ -819,6 +1451,28 @@ void PACMANCharge::computePACMANChargesFractional(const ForceField &forceField, 
   for (std::size_t i = 0; i < numAtoms; ++i)
   {
     fractionalFrameworkAtoms[i].charge = charges[i];
+  }
+
+  {
+    std::scoped_lock lock(structureCacheMutex());
+    auto &cache = structureCacheDeque();
+    const bool alreadyCached = std::ranges::any_of(cache,
+                                                   [&](const CachedStructureCharges &entry)
+                                                   {
+                                                     return entry.hash == structureHash && entry.model == model &&
+                                                            entry.cellBits == cellBits &&
+                                                            entry.atomicNumbers == atomicNumbers &&
+                                                            entry.fracBits == fracBits;
+                                                   });
+    if (!alreadyCached)
+    {
+      if (cache.size() >= kMaxStructureCacheEntries)
+      {
+        cache.pop_front();
+      }
+      cache.push_back(CachedStructureCharges{model, cellBits, std::move(atomicNumbers), std::move(fracBits),
+                                             structureHash, std::move(charges)});
+    }
   }
 }
 
