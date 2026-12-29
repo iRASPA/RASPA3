@@ -99,6 +99,14 @@ add_executable(unit_tests_raspa3
   input_component_and_binding_fixes.cpp
   dctst_nldft_and_driver_fixes.cpp
   potential_minimizer_and_phonon_fixes.cpp
+  bond_sampling_and_soft_core_fixes.cpp
+  pair_and_group_swap_electrostatics_fixes.cpp
+  unheld_constraints_and_cbmc_fixes.cpp
+  lammps_special_bonds_and_reader_fixes.cpp
+  energy_bias_input_and_binding_fixes.cpp
+  energy_bias_grids_and_bias_range_fixes.cpp
+  device_image_and_strain_fixes.cpp
+  math_and_database_fixes.cpp
   main.cpp)
 
 raspa_target_link_libraries(unit_tests_raspa3)

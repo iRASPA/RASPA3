@@ -143,8 +143,13 @@ std::optional<std::vector<double>> torsionFourierCoefficients(const TorsionPoten
     case TorsionType::CVFF:
     {
       // p0 (1 + cos(p1 phi - p2)) is a cosine series only for integer p1 and p2 in {0, pi}
-      const long n = std::lround(p[1]);
-      if (n < 0 || n > 6 || std::abs(p[1] - static_cast<double>(n)) > 1e-9) return std::nullopt;
+      // (A negative multiplicity is the term of the positive one: the cosine is even, cos(n phi - d) is
+      // cos(-n phi + d), and the phase enters through its cosine alone. It was no cosine series here, so that an
+      // improper torsion with one had no LAMMPS term, while the torsion of the same form is written.)
+      const long rounded = std::lround(p[1]);
+      if (std::abs(p[1] - static_cast<double>(rounded)) > 1e-9) return std::nullopt;
+      const long n = std::labs(rounded);
+      if (n > 6) return std::nullopt;
       const double c = std::cos(p[2]);
       if (std::abs(std::abs(c) - 1.0) > 1e-9) return std::nullopt;
       std::vector<double> a(static_cast<std::size_t>(n) + 1, 0.0);
@@ -362,16 +367,26 @@ Term torsionTerm(const TorsionPotential &torsion)
     }
     case TorsionType::CVFF:
     {
-      // p0 (1 + cos(p1 phi - p2))  ->  charmm: K n d w  (integer n, integer d in degrees)
-      const long n = std::lround(p[1]);
-      const long d = std::lround(p[2] * toDeg);
-      term.style = "charmm";
-      term.coefficients = std::format("{} {} {} 0.0", formatValue(p[0] * toKCal), n, d);
+      // p0 (1 + cos(p1 phi - p2))  ->  charmm: K n d w  (integer n that is not negative, integer d in degrees)
+      // A multiplicity or a phase that is no integer was rounded to one, with a note in the comment of the
+      // coefficient line and nowhere else: another function than the one of RASPA. Such a term is tabulated, like
+      // every other form without a style of its own. And a negative multiplicity was written as it is, which
+      // LAMMPS refuses ("Incorrect multiplicity arg for dihedral coefficients"): the cosine is even, so that
+      // cos(n phi - d) is cos(-n phi + d), the term with both signs turned.
+      long n = std::lround(p[1]);
+      long d = std::lround(p[2] * toDeg);
       if (std::abs(p[1] - static_cast<double>(n)) > 1e-9 || std::abs(p[2] * toDeg - static_cast<double>(d)) > 1e-6)
       {
-        term.exact = false;
-        term.note = "charmm needs integer n and d (degrees); values were rounded";
+        return table("D", "CVFF torsion with a multiplicity or a phase in degrees that is no integer: tabulated "
+                          "(dihedral_style charmm takes integers)");
       }
+      if (n < 0)
+      {
+        n = -n;
+        d = -d;
+      }
+      term.style = "charmm";
+      term.coefficients = std::format("{} {} {} 0.0", formatValue(p[0] * toKCal), n, d);
       return term;
     }
     case TorsionType::Fixed:

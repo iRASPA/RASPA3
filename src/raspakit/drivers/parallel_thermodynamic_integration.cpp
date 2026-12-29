@@ -239,8 +239,11 @@ void ParallelThermodynamicIntegration::setup()
   systems.front().createFrameworkInterpolationGrids(stream);
   for (std::size_t replicaId = 1; replicaId < systems.size(); ++replicaId)
   {
-    systems[replicaId].externalFieldInterpolationGrid = systems.front().externalFieldInterpolationGrid;
-    systems[replicaId].interpolationGrids = systems.front().interpolationGrids;
+    // The two kinds of interpolation grid were copied here by hand, and the maps of the energy-biased insertion,
+    // which the first replica builds with its framework grids, were not: the other replicas proposed their
+    // insertions uniformly, without a word, where 'UseEnergyBias' was asked for. (The replicas are one system at
+    // one temperature, at different coupling strengths of a component: everything is shared.)
+    systems[replicaId].shareOrCreateInterpolationGrids(systems.front(), stream);
   }
 }
 

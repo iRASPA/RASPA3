@@ -810,6 +810,10 @@ export struct System
   /// 'Component::distanceConstraints'), or when constrained molecules meet something that needs the atomic virial,
   /// which leaves the constraint forces out: atomic barostat coupling, the stress-fluctuation elastic constants.
   void requireSupportedDynamicsConstraints() const;
+  /// Throws when a component or a framework that is not rigid has a FIXED or RIGID term outside a fixed or rigid
+  /// group. Such a term has no energy, gradient or Hessian and is held by nothing where every flexible atom moves
+  /// freely: in the minimization, the normal modes, the elastic constants and the force constants of the phonons.
+  void requireSupportedMinimizationConstraints() const;
   /// The framework part of 'requireSupportedDynamicsConstraints' (also the limits of a hybrid MC trajectory).
   void requireSupportedFrameworkDynamicsConstraints() const;
   /// Sets the translational centre-of-mass constraint of the system and its thermostat accordingly.

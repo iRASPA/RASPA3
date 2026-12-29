@@ -216,8 +216,14 @@ double UreyBradleyPotential::generateUreyBradleyLength(RandomNumber& random, dou
       // p_0/k_B [K]
       // p_1     [Å^-1]
       // p_2/k_B [K Å^6]
-      return sampleBondLengthRejection(tag, random, 0.8, 3.8, beta, [&](double r)
-          { return parameters[0] * std::exp(-parameters[1] * r) - parameters[2] * std::pow(1.0 / (r * r), 3); });
+      // (between the barrier and past the well, as the bond: 'buckinghamSamplingInterval'. The fixed 0.8 to 3.8
+      // Angstrom also ended below the well of a term between atoms two bonds apart.)
+      {
+        const std::pair<double, double> interval =
+            buckinghamSamplingInterval(parameters[0], parameters[1], parameters[2]);
+        return sampleBondLengthRejection(tag, random, interval.first, interval.second, beta, [&](double r)
+            { return parameters[0] * std::exp(-parameters[1] * r) - parameters[2] * std::pow(1.0 / (r * r), 3); });
+      }
     case UreyBradleyType::RestrainedHarmonic:
       // 0.5*p_0*(r-p_1)^2                   |r-p_1|<=p_2
       // 0.5*p_0*p_2^2+p_0*p_2*(|r-p_1|-p_2) |r-p_1|>p_2

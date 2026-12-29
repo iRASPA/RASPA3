@@ -565,8 +565,10 @@ void permanentFieldDerivatives(const System& system, std::span<const std::uint8_
             double3 ky{};
             if (y.index >= n)
             {
+              // (the wave vector goes with the inverse transpose of the deformation: see the note at the strain
+              // derivatives below)
               const auto& basis = bases[y.index - n];
-              ky = -(basis * k);
+              ky = -(basis.transpose() * k);
               const double phi = 0.25 / (ff.EwaldAlpha * ff.EwaldAlpha) + 1.0 / k.length_squared();
               zxy += Complex(-basis.trace() - 2 * phi * double3::dot(k, ky), double3::dot(ky, offsets[a])) * zx;
             }
@@ -580,9 +582,15 @@ void permanentFieldDerivatives(const System& system, std::span<const std::uint8_
       const double phi = 0.25 / (ff.EwaldAlpha * ff.EwaldAlpha) + 1.0 / kk;
       const Complex I{0, 1};
       const auto sigma = offsets[a];
+      // The wave vector goes with the inverse transpose of the deformation, k -> F^-T k: its derivatives to the
+      // strain are -B^T k and C^T k, as 'StrainResponse::contract' takes them. They were -B k and C k here, the
+      // same for the symmetric generators of a cell minimization, which are the only ones that reach these
+      // branches (the one-sided generators of the molecular pressure take the branch of the strain alone); for a
+      // generator that is not symmetric the phase k . sigma and the direction of the field would have been those
+      // of the transposed strain. (k . B k, in the weights, is the same either way.)
       for (std::size_t i = 0; i < nb; ++i)
       {
-        const auto ki = -(bases[i] * k);
+        const auto ki = -(bases[i].transpose() * k);
         const double pi = double3::dot(ki, sigma);
         const auto si = phase * std::conj(response.first[i]);
         const auto zi = si + I * pi * z;
@@ -596,16 +604,20 @@ void permanentFieldDerivatives(const System& system, std::span<const std::uint8_
                 -weight * double3::dot(point.mu, ti.real() * k[x] * k + z.real() * (ki[x] * k + k[x] * ki)));
         for (std::size_t j = 0; j < nb; ++j)
         {
-          const auto kj = -(bases[j] * k);
-          const auto kij = cellStrainSecondDerivative(cell, i, j) * k;
+          const auto kj = -(bases[j].transpose() * k);
+          const auto kij = cellStrainSecondDerivative(cell, i, j).transpose() * k;
           const double pj = double3::dot(kj, sigma);
           const auto sj = phase * std::conj(response.first[j]);
           const auto zj = sj + I * pj * z;
           const auto zij = phase * std::conj(response.second[i * nb + j]) + I * (pi * sj + pj * si) +
                            (I * double3::dot(kij, sigma) - pi * pj) * z;
           const double bj = -bases[j].trace() - 2 * phi * double3::dot(k, kj);
-          const double bij =
-              bi * bj + 4 * double3::dot(k, ki) * double3::dot(k, kj) / (kk * kk) - 4 * phi * double3::dot(k, kij);
+          // The derivative of b_i to the strain j is that of -2 phi k . k_i: next to the derivative of phi it is
+          // -2 phi (k_i . k_j + k . k_ij). It was -4 phi k . k_ij, which is the same number for symmetric
+          // generators only (k^T B_i B_j k either way); for a rotation, k_i . k_j = -k . k_ij and the term is
+          // nought, where it was counted twice.
+          const double bij = bi * bj + 4 * double3::dot(k, ki) * double3::dot(k, kj) / (kk * kk) -
+                             2 * phi * (double3::dot(ki, kj) + double3::dot(k, kij));
           const auto tij = zij + bi * zj + bj * zi + bij * z;
           const auto d2 = tij.imag() * k + ti.imag() * kj + (zj + bj * z).imag() * ki + z.imag() * kij;
           add(n + i, n + j, {}, -weight * double3::dot(point.mu, d2));
@@ -1086,7 +1098,11 @@ Interactions::PolarizationDerivatives Interactions::computePolarizationDerivativ
     //   dd/ds_a = B_a delta,   d^2 d/ds_a ds_b = C_ab delta   with C_ab = 1/2 (B_a B_b + B_b B_a).
     // Reciprocal k -> F^{-T} k and volume -> det F as usual, but for a rigid field point the phase
     // arg_A = k.r_A is no longer strain invariant: only the COM part deforms, giving
-    //   d(arg_A)/ds_a = -(B_a k).sigma_A,   d^2(arg_A)/ds_a ds_b = (C_ab k).sigma_A.
+    //   d(arg_A)/ds_a = -(B_a^T k).sigma_A,   d^2(arg_A)/ds_a ds_b = (C_ab^T k).sigma_A.
+    // (The transposes were left out, here and in the code below: B_a k and C_ab k, which are the same for the
+    // symmetric generators that the cell minimization passes, the only ones in use with this branch. With a
+    // generator that is not symmetric they are the derivatives of F^-1 k, the wave vector of the transposed
+    // strain. 'Bk' and 'Cabk' below stand for the transposed products.)
     //
     // The position-strain block below is the *pure* force change d(grad_j)/ds_a (atoms move via their COM
     // under strain). The kinematic term Sum_j grad_j . d^2 y_j/dq ds_a (nonzero only for translational
@@ -1122,7 +1138,7 @@ Interactions::PolarizationDerivatives Interactions::computePolarizationDerivativ
       for (const ReciprocalTerm& term : reciprocalTerms)
       {
         const double kSquared = double3::dot(term.k, term.k);
-        const double3 Bk = strainGenerator[a] * term.k;
+        const double3 Bk = strainGenerator[a].transpose() * term.k;
         const double kBk = double3::dot(term.k, Bk);
         const double beta = -strainTrace[a] + (0.25 / alphaSquared + 1.0 / kSquared) * (2.0 * kBk);
         const double phaseVel = -double3::dot(Bk, sigmaA);  // d(arg_A)/ds_a
@@ -1154,15 +1170,18 @@ Interactions::PolarizationDerivatives Interactions::computePolarizationDerivativ
         {
           const double kSquared = double3::dot(term.k, term.k);
           const double phi = 0.25 / alphaSquared + 1.0 / kSquared;
-          const double3 Bak = strainGenerator[a] * term.k;
-          const double3 Bbk = strainGenerator[b] * term.k;
-          const double3 Cabk = secondGenerator * term.k;
+          const double3 Bak = strainGenerator[a].transpose() * term.k;
+          const double3 Bbk = strainGenerator[b].transpose() * term.k;
+          const double3 Cabk = secondGenerator.transpose() * term.k;
           const double kBak = double3::dot(term.k, Bak);
           const double kBbk = double3::dot(term.k, Bbk);
           const double kCabk = double3::dot(term.k, Cabk);
           const double betaA = -strainTrace[a] + 2.0 * phi * kBak;
           const double betaB = -strainTrace[b] + 2.0 * phi * kBbk;
-          const double dBetaAB = 4.0 * kBak * kBbk / (kSquared * kSquared) - 4.0 * phi * kCabk;
+          // (the derivative of beta_a to the strain b: -2 phi (B_a^T k . B_b^T k + k . C_ab^T k) next to the
+          // derivative of phi. It was -4 phi k . C_ab^T k, the same for symmetric generators only.)
+          const double dBetaAB =
+              4.0 * kBak * kBbk / (kSquared * kSquared) - 2.0 * phi * (double3::dot(Bak, Bbk) + kCabk);
           const double weightSecond = betaA * betaB + dBetaAB;  // d^2 weight / ds_a ds_b / weight
           // Phase (rigid field point only; sigma_A = 0 otherwise). f'' = -f, so f_ab picks up -f phaseVel^2.
           const double phaseVelA = -double3::dot(Bak, sigmaA);
@@ -1202,7 +1221,7 @@ Interactions::PolarizationDerivatives Interactions::computePolarizationDerivativ
         for (const ReciprocalTerm& term : reciprocalTerms)
         {
           const double kSquared = double3::dot(term.k, term.k);
-          const double3 Bak = strainGenerator[a] * term.k;
+          const double3 Bak = strainGenerator[a].transpose() * term.k;
           const double kBak = double3::dot(term.k, Bak);
           const double betaA = -strainTrace[a] + (0.25 / alphaSquared + 1.0 / kSquared) * 2.0 * kBak;
           const double phaseVelA = -double3::dot(Bak, sigmaA);

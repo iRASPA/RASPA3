@@ -31,6 +31,31 @@ import dctst;
 import dctst_free_energy;
 import polymerization;
 
+void applyEnergyBiasRestartOverrides(std::span<System> systems, std::span<const EnergyBiasRestartOverride> overrides,
+                                     bool replicasOfOneInput)
+{
+  for (std::size_t idx = 0; idx < systems.size(); ++idx)
+  {
+    System& system = systems[idx];
+    const std::size_t inputId = (replicasOfOneInput && overrides.size() == 1uz) ? 0uz : idx;
+    if (inputId >= overrides.size()) continue;
+    const EnergyBiasRestartOverride& eb = overrides[inputId];
+    if (eb.specified)
+    {
+      system.energyBiasSettings = eb.settings;
+      system.energyBiasInputSpecified = true;
+    }
+    for (std::size_t compIdx = 0;
+         compIdx < std::min(system.componentEnergyBiasEnabled.size(), eb.componentEnabled.size()); ++compIdx)
+    {
+      if (eb.componentEnabled[compIdx].has_value())
+      {
+        system.componentEnergyBiasEnabled[compIdx] = eb.componentEnabled[compIdx];
+      }
+    }
+  }
+}
+
 void runSimulation(InputReader& inputReader)
 {
   if (inputReader.simulationType == InputReader::SimulationType::ParallelTMMC && inputReader.jointTMMCWalkers)
@@ -44,12 +69,6 @@ void runSimulation(InputReader& inputReader)
   // with the default. The choice of the input the run was started with is put back after reading.
   const std::span<const System> inputSystems =
       inputReader.restartFromBinary ? std::span<const System>(inputReader.systems) : std::span<const System>{};
-  struct EnergyBiasRestartOverride
-  {
-    EnergyBiasSettings settings{};
-    bool specified{false};
-    std::vector<std::optional<bool>> componentEnabled{};
-  };
   std::vector<EnergyBiasRestartOverride> energyBiasOverrides;
   energyBiasOverrides.reserve(inputSystems.size());
   for (const System& system : inputSystems)
@@ -59,28 +78,17 @@ void runSimulation(InputReader& inputReader)
   }
   const MBXRestart mbxRestart(inputSystems, inputReader.simulationType == InputReader::SimulationType::MonteCarlo,
                               inputReader.simulationType == InputReader::SimulationType::MonteCarloTransitionMatrix);
-  auto applyInputDevice = [&](std::vector<System>& systems)
+  // 'replicasOfOneInput': the systems of the driver are the replicas (walkers, windows) that it made of the one
+  // system of the input. The settings of the energy bias in the input of the continued run were given to the system
+  // of the same index only, which for these drivers is the first replica: the others went on with the settings of
+  // the checkpoint, and where the input turned the bias on or changed its map, the replicas of one run proposed
+  // their insertions in different ways. The one system of the input stands for all of them.
+  auto applyInputDevice = [&](std::vector<System>& systems, bool replicasOfOneInput = false)
   {
+    applyEnergyBiasRestartOverrides(systems, energyBiasOverrides, replicasOfOneInput);
     for (std::size_t idx = 0; idx < systems.size(); ++idx)
     {
       System& system = systems[idx];
-      if (idx < energyBiasOverrides.size())
-      {
-        const auto& eb = energyBiasOverrides[idx];
-        if (eb.specified)
-        {
-          system.energyBiasSettings = eb.settings;
-          system.energyBiasInputSpecified = true;
-        }
-        for (std::size_t compIdx = 0;
-             compIdx < std::min(system.componentEnergyBiasEnabled.size(), eb.componentEnabled.size()); ++compIdx)
-        {
-          if (eb.componentEnabled[compIdx].has_value())
-          {
-            system.componentEnergyBiasEnabled[compIdx] = eb.componentEnabled[compIdx];
-          }
-        }
-      }
       system.cbmcDevice = inputReader.cbmcDevice;
       if (idx < inputReader.phastGPUOverrides.size() && inputReader.phastGPUOverrides[idx].has_value())
       {
@@ -97,10 +105,10 @@ void runSimulation(InputReader& inputReader)
       }
     }
   };
-  auto applyInputDevices = [&](std::vector<System>& systems)
+  auto applyInputDevices = [&](std::vector<System>& systems, bool replicasOfOneInput = false)
   {
     mbxRestart.apply(systems);
-    applyInputDevice(systems);
+    applyInputDevice(systems, replicasOfOneInput);
   };
 
   switch (inputReader.simulationType)
@@ -193,7 +201,7 @@ void runSimulation(InputReader& inputReader)
       if (inputReader.restartFromBinary)
       {
         readBinaryRestartFile(parallel_ti, inputReader.restartFromBinaryFileName);
-        applyInputDevices(parallel_ti.systems);
+        applyInputDevices(parallel_ti.systems, true);
       }
       parallel_ti.run();
       break;
@@ -204,7 +212,7 @@ void runSimulation(InputReader& inputReader)
       if (inputReader.restartFromBinary)
       {
         readBinaryRestartFile(parallel_tempering, inputReader.restartFromBinaryFileName);
-        applyInputDevices(parallel_tempering.systems);
+        applyInputDevices(parallel_tempering.systems, true);
       }
       parallel_tempering.run();
       break;
@@ -215,7 +223,7 @@ void runSimulation(InputReader& inputReader)
       if (inputReader.restartFromBinary)
       {
         readBinaryRestartFile(parallel_tempering_md, inputReader.restartFromBinaryFileName);
-        applyInputDevices(parallel_tempering_md.systems);
+        applyInputDevices(parallel_tempering_md.systems, true);
       }
       parallel_tempering_md.run();
       break;
@@ -239,7 +247,7 @@ void runSimulation(InputReader& inputReader)
       if (inputReader.restartFromBinary)
       {
         readBinaryRestartFile(hyper_parallel_tempering, inputReader.restartFromBinaryFileName);
-        applyInputDevices(hyper_parallel_tempering.systems);
+        applyInputDevices(hyper_parallel_tempering.systems, true);
       }
       hyper_parallel_tempering.run();
       break;
@@ -253,7 +261,7 @@ void runSimulation(InputReader& inputReader)
         // The archive restores the original schedule. An explicit NumberOfThreads
         // in the restart input overrides only the worker count.
         if (inputReader.wham.threads) reweighted_histogram.wham.threads = inputReader.wham.threads;
-        applyInputDevices(reweighted_histogram.systems);
+        applyInputDevices(reweighted_histogram.systems, true);
       }
       reweighted_histogram.run();
       break;
@@ -267,7 +275,7 @@ void runSimulation(InputReader& inputReader)
         const std::size_t limit = parallel_tmmc.numberOfEquilibrationCycles;
         readBinaryRestartFile(parallel_tmmc, inputReader.restartFromBinaryFileName);
         parallel_tmmc.extendEquilibration(limit);
-        applyInputDevices(parallel_tmmc.systems);
+        applyInputDevices(parallel_tmmc.systems, true);
       }
       // Preparation can use the general pool. During sampling the walker
       // scheduler owns the thread budget, including for framework CBMC.

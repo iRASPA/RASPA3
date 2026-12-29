@@ -227,12 +227,18 @@ double BondPotential::generateBondLength(RandomNumber &random, double beta) cons
       // p_0/k_B [K]
       // p_1     [A^-1]
       // p_2/k_B [K A^6]
-      return sampleBondLengthRejection(tag, random, 0.8, 3.8, beta,
-                                       [&](double r)
-                                       {
-                                         return parameters[0] * std::exp(-parameters[1] * r) -
-                                                parameters[2] * std::pow(1.0 / (r * r), 3);
-                                       });
+      // (between the barrier and past the well, and not over a fixed 0.8 to 3.8 Angstrom, which for the parameters
+      // of an oxide reaches behind the barrier: see 'buckinghamSamplingInterval')
+      {
+        const std::pair<double, double> interval =
+            buckinghamSamplingInterval(parameters[0], parameters[1], parameters[2]);
+        return sampleBondLengthRejection(tag, random, interval.first, interval.second, beta,
+                                         [&](double r)
+                                         {
+                                           return parameters[0] * std::exp(-parameters[1] * r) -
+                                                  parameters[2] * std::pow(1.0 / (r * r), 3);
+                                         });
+      }
     case BondType::RestrainedHarmonic:
       // 0.5*p_0*(r-p_1)^2                   |r-p_1|<=p_2
       // 0.5*p_0*p_2^2+p_0*p_2*(|r-p_1|-p_2) |r-p_1|>p_2
@@ -343,8 +349,8 @@ double BondPotential::logBoltzmannVolumeNormalization(double beta) const
       hi = 6.0 * ((parameters[0] > 0.0) ? std::sqrt(1.0 / (beta * parameters[0])) : 0.5);
       break;
     case BondType::Buckingham:
-      lo = 0.8;
-      hi = 3.8;
+      // (the interval of the sampler, which depends on the parameters)
+      std::tie(lo, hi) = buckinghamSamplingInterval(parameters[0], parameters[1], parameters[2]);
       break;
     default:
       break;

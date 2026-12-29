@@ -103,6 +103,14 @@ class ForceField:
     def vdw_parameters(self) -> collections.abc.Sequence[VDWParameters]:
         """Return the configured Van der Waals interaction parameters."""
         ...
+
+    @property
+    def vdw_parameters_14(self) -> collections.abc.Sequence[VDWParameters]:
+        """
+        The pair parameters of the intramolecular 1-4 pairs, laid out as 'vdw_parameters'; empty when the 1-4
+        pairs use the regular pair parameters.
+        """
+        ...
     # settings that are properties: a setting is made before the force field is given to a component or a system
 
     @property
@@ -213,5 +221,7 @@ class ForceField:
 
     def set_ewald_parameters(self, alpha: float, number_of_wave_vectors: collections.abc.Sequence[int]) -> None:
         """Fix the Ewald damping parameter alpha [1/Angstrom] and the number
-        of wave vectors, instead of choosing them from ``ewald_precision``."""
+        of wave vectors, instead of choosing them from ``ewald_precision``.
+        Alpha must be positive; for a charge method with a cut-off (Wolf,
+        damped or modified shifted force, zero dipole) it may be zero."""
         ...

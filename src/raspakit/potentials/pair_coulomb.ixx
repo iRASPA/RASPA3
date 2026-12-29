@@ -123,8 +123,11 @@ export template <std::size_t Order>
         // is an infinity and the gradient factor * dr, with dr = 0, not a number. The gradient of a pair at zero
         // separation has no direction and is taken as zero, also for a fully coupled pair (the unit-scaled field
         // kernels of the polarization), whose phi'(0) is infinite: infinity * 0 is not a number either.
+        // (The factors per r are taken at a separation no smaller than the one the potential itself is held at,
+        // 1e-10 Angstrom: the derivatives of that separation over a smaller one and its powers, up to the fifth,
+        // leave the range of a double, as the van der Waals factors did: 'vdwFromRareDerivatives'.)
         const bool separated = r > 0.0;
-        double inverseR = separated ? 1.0 / r : 0.0;
+        double inverseR = separated ? 1.0 / std::max(r, 1.0e-10) : 0.0;
         double firstDerivativeFactor = separated ? scaling * prefactor * phiPrime * inverseR : 0.0;
 
         if constexpr (Order == 1)

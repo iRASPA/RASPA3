@@ -576,6 +576,15 @@ double signOfGamma(double x);
 // in units of that term, with the error of both, and is scaled back at the end. A term that is still nought then
 // is below the last digit of the other. ('firstIsAPole' and 'secondIsAPole': a pole of a gamma function in the
 // denominator, the term that is truly not there.)
+// The series are summed with a power of two for a sum beyond the range of a double ('powerSeries' with 'scaled'),
+// which goes into the exponent with the rest. The logarithm of that power was added to the exponent from the
+// start, but the series were summed without it, so that it was always nought and a sum beyond the range a series
+// that had not converged: the case this form is for as much as a ratio below the range, the two being of opposite
+// extremes. 2F1(5.3, 1e9 + 500; 1e9; 0.99999) = 4.15e26 is a ratio of 1e-830 times a polynomial of 1e856, and was
+// not a number.
+// The rounding of the logarithms of the gamma functions, each a rounding unit of its own size, is part of the
+// error: for a third parameter of 1e9 they are 2e10, and the sixth digit of the result is the last one they hold
+// (as it is the last one that c - a and c - a - b, rounded where they were formed, leave of it).
 Estimate connectionFormulaInLogarithms(double a, double b, double c, double w, double logPrefactor, bool firstIsAPole,
                                        bool secondIsAPole)
 {
@@ -585,14 +594,16 @@ Estimate connectionFormulaInLogarithms(double a, double b, double c, double w, d
     double sign{};
     double logValue{};      // of the magnitude of the ratio, the power and the sum of the series
     double logMagnitude{};  // the same with the sum of the magnitudes of the terms of the series
+    double largestLogGamma{};  // the largest of the logarithms of the gamma functions of the ratio
     bool present{false};
   };
   const auto termOf = [](double n1, double n2, double d1, double d2, double logScale, const SeriesSum& sum)
   {
     Term term;
     if (sum.value == 0.0 && sum.magnitude == 0.0) return term;
-    const double logRatio =
-        std::lgamma(n1) + std::lgamma(n2) - std::lgamma(d1) - std::lgamma(d2) + logScale + sum.logScale;
+    const std::array<double, 4> logGammas{std::lgamma(n1), std::lgamma(n2), std::lgamma(d1), std::lgamma(d2)};
+    const double logRatio = logGammas[0] + logGammas[1] - logGammas[2] - logGammas[3] + logScale + sum.logScale;
+    for (const double logGamma : logGammas) term.largestLogGamma = std::max(term.largestLogGamma, std::fabs(logGamma));
     term.sign = signOfGamma(n1) * signOfGamma(n2) * signOfGamma(d1) * signOfGamma(d2) * (sum.value < 0.0 ? -1.0 : 1.0);
     term.logValue = sum.value == 0.0 ? 0.0 : logRatio + std::log(std::fabs(sum.value));
     if (sum.value == 0.0) term.sign = 0.0;
@@ -603,13 +614,13 @@ Estimate connectionFormulaInLogarithms(double a, double b, double c, double w, d
   std::array<Term, 2> terms{};
   if (!firstIsAPole)
   {
-    const SeriesSum sum = powerSeries(a, b, 1.0 - m, w);
+    const SeriesSum sum = powerSeries(a, b, 1.0 - m, w, true);
     if (!sum.converged) return {};
     terms[0] = termOf(c, m, c - a, c - b, logPrefactor, sum);
   }
   if (!secondIsAPole)
   {
-    const SeriesSum sum = powerSeries(c - a, c - b, m + 1.0, w);
+    const SeriesSum sum = powerSeries(c - a, c - b, m + 1.0, w, true);
     if (!sum.converged) return {};
     terms[1] = termOf(c, -m, a, b, m * std::log(w) + logPrefactor, sum);
   }
@@ -623,11 +634,12 @@ Estimate connectionFormulaInLogarithms(double a, double b, double c, double w, d
   {
     if (!term.present) continue;
     if (term.sign != 0.0) value += term.sign * std::exp(term.logValue - unit);
-    error += std::exp(term.logMagnitude - unit);
+    // (the gamma functions are a few rounding units off themselves, and the exponent carries the rounding of its
+    // size and of the logarithms it was added up from)
+    error += std::exp(term.logMagnitude - unit) *
+             (4.0 * roundingUnit + (std::fabs(logPrefactor) + std::fabs(unit) + term.largestLogGamma) *
+                                       std::numeric_limits<double>::epsilon());
   }
-  // (the gamma functions are a few rounding units off themselves, and the exponents carry the rounding of their
-  // size)
-  error *= 4.0 * roundingUnit + (std::fabs(logPrefactor) + std::fabs(unit)) * std::numeric_limits<double>::epsilon();
   const double scale = std::exp(unit);
   const double scaledValue = value * scale;
   const double scaledError = error * scale;
@@ -655,30 +667,40 @@ Estimate connectionFormula(double a, double b, double c, double w, double logPre
     const bool firstIsAPole = isNonPositiveInteger(c - a) || isNonPositiveInteger(c - b);
     const bool secondIsAPole = isNonPositiveInteger(a) || isNonPositiveInteger(b);
     const bool numeratorPole = isNonPositiveInteger(c) || isNonPositiveInteger(m) || isNonPositiveInteger(-m);
+    // The same holds the other way round: a ratio beyond the range of a double with a series that brings it back,
+    // and a ratio that is an ordinary number with a series beyond the range, which the ratio brings back. The
+    // first was an infinity and the second a series that had not converged, and either way there was no estimate:
+    // 2F1(5.3, 1e8 + 400; 1e8; 0.99999) = 4.65e27 is a ratio of 1e-303, an ordinary number, times a polynomial of
+    // 1e330, and was not a number. (A series beyond the range is one that 'powerSeries' kept with a power of two.)
     const auto belowTheRange = [](double ratio) { return std::fabs(ratio) < std::numeric_limits<double>::min(); };
-    if (!numeratorPole && ((!firstIsAPole && belowTheRange(first)) || (!secondIsAPole && belowTheRange(second))))
+    const auto outOfRange = [&](double ratio) { return belowTheRange(ratio) || !isFiniteValue(ratio); };
+    if (!numeratorPole && ((!firstIsAPole && outOfRange(first)) || (!secondIsAPole && outOfRange(second))))
     {
       return connectionFormulaInLogarithms(a, b, c, w, logPrefactor, firstIsAPole, secondIsAPole);
     }
+    SeriesSum firstSum{};
+    SeriesSum secondSum{};
+    if (first != 0.0)
+    {
+      firstSum = powerSeries(a, b, 1.0 - m, w, true);
+      if (!firstSum.converged) return {};
+    }
+    if (second != 0.0)
+    {
+      secondSum = powerSeries(c - a, c - b, m + 1.0, w, true);
+      if (!secondSum.converged) return {};
+    }
+    if (firstSum.logScale != 0.0 || secondSum.logScale != 0.0)
+    {
+      // (with a pole in the numerator there is no logarithm to take, and no estimate as before)
+      if (numeratorPole) return {};
+      return connectionFormulaInLogarithms(a, b, c, w, logPrefactor, firstIsAPole, secondIsAPole);
+    }
+    // (the gamma functions are a few rounding units off themselves)
+    const double value = first * firstSum.value + second * secondSum.value;
+    const double error = std::fabs(first) * firstSum.magnitude + std::fabs(second) * secondSum.magnitude;
+    return {value, (4.0 * roundingUnit + std::fabs(logPrefactor) * std::numeric_limits<double>::epsilon()) * error};
   }
-  double value{};
-  double error{};
-  if (first != 0.0)
-  {
-    const SeriesSum sum = powerSeries(a, b, 1.0 - m, w);
-    if (!sum.converged) return {};
-    value += first * sum.value;
-    error += std::fabs(first) * sum.magnitude;
-  }
-  if (second != 0.0)
-  {
-    const SeriesSum sum = powerSeries(c - a, c - b, m + 1.0, w);
-    if (!sum.converged) return {};
-    value += second * sum.value;
-    error += std::fabs(second) * sum.magnitude;
-  }
-  // (the gamma functions are a few rounding units off themselves)
-  return {value, (4.0 * roundingUnit + std::fabs(logPrefactor) * std::numeric_limits<double>::epsilon()) * error};
 }
 
 // the logarithmic forms (A&S 15.3.10-12) of the connection formula, for c - a - b the integer 'integerM'
@@ -822,6 +844,142 @@ Estimate hypergeometric2F1NearOne(double a, double b, double c, double w, double
 
 // the sign of Gamma(x): negative for x in (-1, 0), (-3, -2), ...
 double signOfGamma(double x) { return (x < 0.0 && std::fmod(std::floor(x), 2.0) != 0.0) ? -1.0 : 1.0; }
+
+// ln Gamma(y + d) - ln Gamma(y) for y and y + d above a thousand, from Stirling's series with the part that
+// cancels taken out of it: (y - 1/2) ln(1 + d / y) + d ln(y + d) - d and the difference of the corrections. The
+// two logarithms of the gamma functions themselves are of the size of y ln y, and their difference of d ln y: for
+// a y beyond 2^53 the two arguments are one number, and the difference was nought.
+// It holds for a d of at most half of y in size ('gammaArgumentsAreClose'), which keeps y + d large as well; for
+// a d near -y the sum is nought or negative and the logarithms have no value. (The reciprocals are cubed, not the
+// arguments, whose cube is beyond the range of a double from 1e103 on.)
+double logGammaDifferenceOfLargeArguments(double y, double d)
+{
+  const double shifted = y + d;
+  const double inverse = 1.0 / y;
+  const double inverseShifted = 1.0 / shifted;
+  const double corrections = (inverseShifted - inverse) / 12.0 -
+                             (inverseShifted * inverseShifted * inverseShifted - inverse * inverse * inverse) / 360.0;
+  return ((y - 0.5) * std::log1p(d / y) - d) + d * std::log(shifted) + corrections;
+}
+
+// whether ln Gamma(y + d) - ln Gamma(y) is taken as one, by 'logGammaDifferenceOfLargeArguments'
+bool gammaArgumentsAreClose(double y, double d) { return y > 1.0e3 && std::fabs(d) <= 0.5 * y; }
+
+// Chu-Vandermonde: 2F1(-m, q; c; 1) = (c - q)_m / (c)_m for a degree m, with c no non-positive integer above -m.
+// It was the product of the m quotients (c - q + k) / (c + k) as they come. The product leaves the range of a
+// double on its way where the quotients are first above one in size and then below it, or the other way round,
+// while the value is an ordinary number (2F1(-1600, 1500.25; 1/2; 1) = 6.9e-163 passes 1e451 after 750 factors,
+// and 2F1(-1200, -800.25; -1000.5; 1) = 0.042 passes 1e-458), and from a degree of 2^53 on k + 1 is k and the loop
+// did not end.
+// The product is now kept as a mantissa and an exponent, and is taken up to a degree of a million. Beyond that the
+// two Pochhammer symbols are written with gamma functions, each as its sign, the gamma function of the size of
+// the degree and the rest: where c - q + m and c + m are both positive the two large ones are Gamma(c - q + m)
+// and Gamma(c + m), whose quotient is taken as one ('logGammaDifferenceOfLargeArguments', they differ by -q), and
+// likewise where both symbols are of negative factors only. (Where the two are of different kinds, c or q of the
+// size of such a degree, the gamma functions are taken one by one, and the digits that the logarithm of the gamma
+// function of the degree has are lost: a degree beyond 1e15 leaves none.)
+// The rest of two symbols of positive factors only, Gamma(c) / Gamma(c - q), is taken as one in the same way where
+// c is large: it was the difference of two logarithms of gamma functions, which for a c of 1e18 are one number,
+// so that the q ln c of the rest was missing next to the -q ln(c + m) of the large part, and
+// 2F1(-2e6, 1; 1e18; 1) = 1 - 2e-12 came out as 1e-18.
+double chuVandermonde(double m, double q, double c)
+{
+  constexpr double longestProduct = 1.0e6;
+  if (m <= longestProduct)
+  {
+    double mantissa = 1.0;
+    long long exponent = 0;
+    for (double k = 0.0; k < m; k += 1.0)
+    {
+      const double factor = c - q + k;
+      if (factor == 0.0) return 0.0;
+      mantissa *= factor / (c + k);
+      if (!isFiniteValue(mantissa)) return mantissa;
+      const double size = std::fabs(mantissa);
+      if (size > 0x1p+500 || size < 0x1p-500)
+      {
+        int shift = 0;
+        mantissa = std::frexp(mantissa, &shift);
+        exponent += shift;
+      }
+    }
+    return std::ldexp(mantissa, static_cast<int>(std::clamp(exponent, -100000LL, 100000LL)));
+  }
+
+  // (x)_m as its sign, the argument of its large gamma function (in the numerator) and the logarithm of the rest;
+  // for a symbol of factors of one sign, the rest is one gamma function in the denominator, of argument 'below'
+  struct Pochhammer
+  {
+    double sign{1.0};
+    double large{};
+    double rest{};
+    double below{};
+    bool zero{false};
+    bool reflected{false};
+    bool single{false};
+  };
+  const auto pochhammer = [m](double x)
+  {
+    Pochhammer symbol;
+    if (x > 0.0)
+    {
+      symbol.large = x + m;
+      symbol.below = x;
+      symbol.rest = -std::lgamma(x);
+      symbol.single = true;
+    }
+    else if (x + m <= 0.0)
+    {
+      // every factor is negative: (x)_m = (-1)^m (1 - x - m)_m = (-1)^m Gamma(1 - x) / Gamma(1 - x - m)
+      symbol.sign = std::fmod(m, 2.0) != 0.0 ? -1.0 : 1.0;
+      symbol.large = 1.0 - x;
+      symbol.below = (1.0 - m) - x;
+      symbol.rest = -std::lgamma(symbol.below);
+      symbol.reflected = true;
+      symbol.single = true;
+    }
+    else if (x == std::floor(x))
+    {
+      symbol.zero = true;  // (one of the factors is nought)
+    }
+    else
+    {
+      // j negative factors, then m - j positive ones: (x)_j = (-1)^j Gamma(1 - x) / Gamma(1 - x - j), and
+      // (x + j)_(m - j) = Gamma(x + m) / Gamma(x + j)
+      const double j = std::floor(-x) + 1.0;
+      symbol.sign = std::fmod(j, 2.0) != 0.0 ? -1.0 : 1.0;
+      symbol.large = x + m;
+      // (1 - x - j is in (0, 1): the fraction of -x. As (1 - x) - j it is nought for an x between -2^-53 and 0,
+      // where 1 - x is one: the logarithm of the gamma function is an infinity there, and the symbol nought. It
+      // is taken as -x less its floor, one subtraction, which a build that is free to regroup a sum cannot turn
+      // back into that.)
+      const double fraction = -x - std::floor(-x);
+      symbol.rest = std::lgamma(1.0 - x) - std::lgamma(fraction) - std::lgamma(x + j);
+    }
+    return symbol;
+  };
+  const Pochhammer numerator = pochhammer(c - q);
+  const Pochhammer denominator = pochhammer(c);
+  if (numerator.zero) return 0.0;
+  // (the arguments of the two symbols differ by -q, and by q where both are of negative factors only)
+  const bool together = numerator.reflected == denominator.reflected;
+  const double difference = numerator.reflected ? q : -q;
+  double logLarge{};
+  if (together && gammaArgumentsAreClose(denominator.large, difference))
+  {
+    logLarge = logGammaDifferenceOfLargeArguments(denominator.large, difference);
+  }
+  else
+  {
+    logLarge = std::lgamma(numerator.large) - std::lgamma(denominator.large);
+  }
+  double logRest = numerator.rest - denominator.rest;
+  if (together && numerator.single && denominator.single && gammaArgumentsAreClose(denominator.below, difference))
+  {
+    logRest = -logGammaDifferenceOfLargeArguments(denominator.below, difference);
+  }
+  return numerator.sign * denominator.sign * std::exp(logLarge + logRest);
+}
 }  // namespace
 
 // 2F1(a, b; c; z) for real z <= 1: the power series for |z| <= 1/2 (and for a terminating series), Pfaff's
@@ -860,9 +1018,7 @@ double hypergeometric2F1(double a, double b, double c, double z)
     if (z == 1.0)
     {
       // Chu-Vandermonde: 2F1(-m, q; c; 1) = (c - q)_m / (c)_m, a product without a sum
-      double value = 1.0;
-      for (double k = 0.0; k < m; k += 1.0) value *= (c - q + k) / (c + k);
-      return value;
+      return chuVandermonde(m, q, c);
     }
     Estimate best = seriesEstimate(1.0, p, q, c, z);
     if (best.relativeError() <= 1.0e3 * std::numeric_limits<double>::epsilon()) return best.value;

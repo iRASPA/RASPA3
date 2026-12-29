@@ -3447,20 +3447,6 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         }
       }
 
-      if (item.contains("UseEnergyBias"))
-      {
-        if (!item["UseEnergyBias"].is_boolean())
-        {
-          throw std::runtime_error(std::format("[Input reader]: 'UseEnergyBias' of component '{}' must be a boolean\n",
-                                               jsonComponents[0][componentId].name));
-        }
-        const bool compEnergyBias = item["UseEnergyBias"].get<bool>();
-        for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
-        {
-          jsonComponents[i][componentId].useEnergyBias = compEnergyBias;
-        }
-      }
-
       if (item.contains("GibbsIdentityChangeProbability") && item["GibbsIdentityChangeProbability"].is_number())
       {
         double gibbsIdentityChangeCBMCProbability = item["GibbsIdentityChangeProbability"].get<double>();
@@ -3535,6 +3521,25 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           for (auto* grid : {&probe.lambdaGC, &probe.lambdaGibbs, &probe.lambdaPairSwap, &probe.lambdaPairSwapCB,
                              &probe.lambdaGroupSwap, &probe.lambdaGroupSwapCB})
             *grid = PropertyLambdaProbabilityHistogram(jsonNumberOfBlocks, bins);
+        }
+      }
+
+      // The choice of a component for the energy-biased insertion, which overrides that of its system. It was put
+      // in the component before the component was constructed, above: the construction then replaced it with a
+      // component that has no choice of its own, so that "UseEnergyBias" of a component was read, checked and never
+      // used, every component following its system. (The name in the message was that of the same component before
+      // its construction, an empty one.)
+      if (item.contains("UseEnergyBias"))
+      {
+        if (!item["UseEnergyBias"].is_boolean())
+        {
+          throw std::runtime_error(std::format("[Input reader]: 'UseEnergyBias' of component '{}' must be a boolean\n",
+                                               jsonComponentName));
+        }
+        const bool compEnergyBias = item["UseEnergyBias"].get<bool>();
+        for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
+        {
+          jsonComponents[i][componentId].useEnergyBias = compEnergyBias;
         }
       }
 

@@ -13,6 +13,24 @@ import skboundingbox;
 
 namespace
 {
+// The number of replicas along each axis: none where the maximum is below the minimum. The setters take any pair,
+// and the count as 'maximum - minimum + 1' was then zero or negative: a full cell without volume or turned inside
+// out, with an inverse that is not a number, and a total, the product of the three, that was negative or, with two
+// such axes, a positive number of replicas that are not there. 'setBox' and 'replicaFromIndex' took such a range
+// for no replica already; the others do so now.
+int3 replicaCounts(const int3& minimum, const int3& maximum)
+{
+  return int3(std::max(maximum.x - minimum.x + 1, 0), std::max(maximum.y - minimum.y + 1, 0),
+              std::max(maximum.z - minimum.z + 1, 0));
+}
+
+// (a cell spans at least itself: an axis without replicas is that of the unit cell, as in 'setBox')
+double3 cellMultiples(const int3& minimum, const int3& maximum)
+{
+  const int3 counts = replicaCounts(minimum, maximum);
+  return double3(double(std::max(counts.x, 1)), double(std::max(counts.y, 1)), double(std::max(counts.z, 1)));
+}
+
 // exact 0 and 1 for right angles (see 'double3x3::cosCellAngle')
 // The transformation that takes the canonical frame of double3x3::fromCellParameters (a along x, b in the xy-plane)
 // to the frame the cell is actually in: the identity for a cell in the canonical frame (kept exactly, so that its
@@ -147,9 +165,10 @@ SKCell::SKCell(SKBoundingBox boundingBox)
 
 SKCell::SKCell(SKCell superCell, int3 minimumReplica, int3 maximumReplica)
 {
-  double3 v1 = double(maximumReplica.x - minimumReplica.x + 1) * superCell._unitCell[0];
-  double3 v2 = double(maximumReplica.y - minimumReplica.y + 1) * superCell._unitCell[1];
-  double3 v3 = double(maximumReplica.z - minimumReplica.z + 1) * superCell._unitCell[2];
+  const double3 multiples = cellMultiples(minimumReplica, maximumReplica);
+  double3 v1 = multiples.x * superCell._unitCell[0];
+  double3 v2 = multiples.y * superCell._unitCell[1];
+  double3 v3 = multiples.z * superCell._unitCell[2];
   _unitCell = double3x3(v1, v2, v3);
   _inverseUnitCell = _unitCell.inverse();
   _fullCell = _unitCell;
@@ -162,9 +181,10 @@ SKCell::SKCell(SKCell superCell, int3 minimumReplica, int3 maximumReplica)
 
 std::shared_ptr<SKCell> SKCell::superCell() const
 {
-  double3 v1 = double(_maximumReplica.x - _minimumReplica.x + 1) * _unitCell[0];
-  double3 v2 = double(_maximumReplica.y - _minimumReplica.y + 1) * _unitCell[1];
-  double3 v3 = double(_maximumReplica.z - _minimumReplica.z + 1) * _unitCell[2];
+  const double3 multiples = cellMultiples(_minimumReplica, _maximumReplica);
+  double3 v1 = multiples.x * _unitCell[0];
+  double3 v2 = multiples.y * _unitCell[1];
+  double3 v3 = multiples.z * _unitCell[2];
   return std::make_shared<SKCell>(v1, v2, v3);
 }
 
@@ -194,18 +214,18 @@ void SKCell::setMaximumReplicas(const int3& maximumReplicas)
 
 SKBoundingBox SKCell::enclosingBoundingBox()
 {
-  double3 c0 = _unitCell * double3(double(_minimumReplica.x), double(_minimumReplica.y), double(_minimumReplica.z));
-  double3 c1 = _unitCell * double3(double(_maximumReplica.x + 1), double(_minimumReplica.y), double(_minimumReplica.z));
-  double3 c2 =
-      _unitCell * double3(double(_maximumReplica.x + 1), double(_maximumReplica.y + 1), double(_minimumReplica.z));
-  double3 c3 = _unitCell * double3(double(_minimumReplica.x), double(_maximumReplica.y + 1), double(_minimumReplica.z));
-  double3 c4 = _unitCell * double3(double(_minimumReplica.x), double(_minimumReplica.y), double(_maximumReplica.z + 1));
-  double3 c5 =
-      _unitCell * double3(double(_maximumReplica.x + 1), double(_minimumReplica.y), double(_maximumReplica.z + 1));
-  double3 c6 =
-      _unitCell * double3(double(_maximumReplica.x + 1), double(_maximumReplica.y + 1), double(_maximumReplica.z + 1));
-  double3 c7 =
-      _unitCell * double3(double(_minimumReplica.x), double(_maximumReplica.y + 1), double(_maximumReplica.z + 1));
+  // (the far corner is that of the full cell: the minimum plus the number of cells along each axis, which is
+  // 'maximum + 1' for a range that is not inverted)
+  const double3 lower(double(_minimumReplica.x), double(_minimumReplica.y), double(_minimumReplica.z));
+  const double3 upper = lower + cellMultiples(_minimumReplica, _maximumReplica);
+  double3 c0 = _unitCell * double3(lower.x, lower.y, lower.z);
+  double3 c1 = _unitCell * double3(upper.x, lower.y, lower.z);
+  double3 c2 = _unitCell * double3(upper.x, upper.y, lower.z);
+  double3 c3 = _unitCell * double3(lower.x, upper.y, lower.z);
+  double3 c4 = _unitCell * double3(lower.x, lower.y, upper.z);
+  double3 c5 = _unitCell * double3(upper.x, lower.y, upper.z);
+  double3 c6 = _unitCell * double3(upper.x, upper.y, upper.z);
+  double3 c7 = _unitCell * double3(lower.x, upper.y, upper.z);
 
   double listx[] = {c0.x, c1.x, c2.x, c3.x, c4.x, c5.x, c6.x, c7.x};
   double listy[] = {c0.y, c1.y, c2.y, c3.y, c4.y, c5.y, c6.y, c7.y};
@@ -277,11 +297,8 @@ void SKCell::setBox(const double3x3& fullCell)
 
 int SKCell::totalNumberOfReplicas() const
 {
-  int dx = _maximumReplica.x - _minimumReplica.x + 1;
-  int dy = _maximumReplica.y - _minimumReplica.y + 1;
-  int dz = _maximumReplica.z - _minimumReplica.z + 1;
-
-  return dx * dy * dz;
+  const int3 counts = replicaCounts(_minimumReplica, _maximumReplica);
+  return counts.x * counts.y * counts.z;
 }
 
 int SKCell::minimumReplicaX() const { return _minimumReplica.x; }
@@ -332,13 +349,7 @@ void SKCell::setMaximumReplicaZ(const int newValue)
   updateFullCell();
 }
 
-int3 SKCell::numberOfReplicas()
-{
-  int dx = _maximumReplica.x - _minimumReplica.x + 1;
-  int dy = _maximumReplica.y - _minimumReplica.y + 1;
-  int dz = _maximumReplica.z - _minimumReplica.z + 1;
-  return int3(dx, dy, dz);
-}
+int3 SKCell::numberOfReplicas() { return replicaCounts(_minimumReplica, _maximumReplica); }
 
 double SKCell::a() const { return _unitCell[0].length(); }
 
@@ -347,10 +358,8 @@ double SKCell::a() const { return _unitCell[0].length(); }
 // the full cell, and no setter did for the bounding box).
 void SKCell::updateFullCell()
 {
-  int dx = _maximumReplica.x - _minimumReplica.x + 1;
-  int dy = _maximumReplica.y - _minimumReplica.y + 1;
-  int dz = _maximumReplica.z - _minimumReplica.z + 1;
-  _fullCell = double3x3(double(dx) * _unitCell[0], double(dy) * _unitCell[1], double(dz) * _unitCell[2]);
+  const double3 multiples = cellMultiples(_minimumReplica, _maximumReplica);
+  _fullCell = double3x3(multiples.x * _unitCell[0], multiples.y * _unitCell[1], multiples.z * _unitCell[2]);
   _inverseFullCell = _fullCell.inverse();
   _boundingBox = enclosingBoundingBox();
 }

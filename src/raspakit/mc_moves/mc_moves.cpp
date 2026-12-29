@@ -3578,10 +3578,14 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
     }
     case Move::Types::GibbsIdentityChangeCBMC:
     {
+      // The call is counted, and timed, whether or not the component has another one to change into: a component
+      // that takes the probability of the move from the system without a list of its own was drawn for the move,
+      // which then does nothing. Uncounted, such a step was missing from the counts that are summed against the
+      // number of production steps, as it was for the Gibbs swap of a fractional molecule that is in neither box
+      // (above).
+      selectedSystem.components[selectedComponent].mc_moves_statistics.addAllCounts(moveType);
       if (!selectedSystem.components[selectedComponent].gibbsIdentityChanges.empty())
       {
-        selectedSystem.components[selectedComponent].mc_moves_statistics.addAllCounts(moveType);
-
         std::optional<std::pair<RunningEnergy, RunningEnergy>> energy =
             MC_Moves::GibbsIdentityChangeMove_CBMC(random, selectedSystem, selectedSecondSystem, selectedComponent);
         if (energy)
@@ -3589,13 +3593,15 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
           selectedSystem.runningEnergies += energy.value().first;
           selectedSecondSystem.runningEnergies += energy.value().second;
         }
-
-        // Like the other cross-system moves, the time is attributed to the system the move was drawn for only;
-        // adding it to both systems would count it twice in the summed totals.
-        std::chrono::steady_clock::time_point t2 = std::chrono::steady_clock::now();
-        selectedSystem.components[selectedComponent].mc_moves_cputime[moveType][Move::Timing::Total] += (t2 - t1);
-        selectedSystem.mc_moves_cputime[moveType][Move::Timing::Total] += (t2 - t1);
       }
+      // Like the other cross-system moves, the time is attributed to the system the move was drawn for only;
+      // adding it to both systems would count it twice in the summed totals. So is the call: it is counted once,
+      // for the component and the system it was drawn for, while the trials are kept where the change is tried
+      // (this component in the box that is drawn for it, the other component in the other box). The statistics of
+      // those are listed by their trials (see 'MCMoveStatistics::writeMCMoveStatistics').
+      std::chrono::steady_clock::time_point t2 = std::chrono::steady_clock::now();
+      selectedSystem.components[selectedComponent].mc_moves_cputime[moveType][Move::Timing::Total] += (t2 - t1);
+      selectedSystem.mc_moves_cputime[moveType][Move::Timing::Total] += (t2 - t1);
       break;
     }
     case Move::Types::Widom:

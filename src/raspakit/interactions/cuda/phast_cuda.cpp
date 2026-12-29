@@ -100,27 +100,34 @@ constexpr double one = 1.0, zero = 0.0;
 
 void phast_cuda_initialize() { (void)context(); }
 
-// Return eigenvectors and eigenvalues. For strain, also return the lower triangle
+// Return the eigenvalues, and with 'wantVectors' the eigenvectors. For strain, also return the lower triangle
 // of A^(-1/2) = (U lambda^(-1/4)) (U lambda^(-1/4))^T.
-void phast_cuda_spectrum(int n, double* a, double* lambda, double* inverseRoot)
+// An eigensolver that does not converge reports a positive 'info'. That was thrown like a failure of the device,
+// while the LAPACK path hands it to its caller, which rejects a trial move with such a matrix and stops only for
+// a state that has to be evaluated: a run that went on with the CPU stopped on the GPU. It is returned now, and
+// what throws is a failure of the library or an argument that it refuses (a negative 'info'). The eigenvectors
+// were also computed and copied back for every matrix, n^2 numbers that only the host spectrum and the strain use.
+int phast_cuda_spectrum(int n, double* a, double* lambda, double* inverseRoot, bool wantVectors)
 {
   auto& s = context();
   const std::size_t nn = static_cast<std::size_t>(n) * n;
+  const bool vectors = wantVectors || inverseRoot;
+  const cusolverEigMode_t mode = vectors ? CUSOLVER_EIG_MODE_VECTOR : CUSOLVER_EIG_MODE_NOVECTOR;
   s.a.upload(a, nn);
   s.values.reserve(n);
   int count = 0;
-  check(cusolverDnDsyevd_bufferSize(s.solver, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_LOWER, n, s.a.data, n,
-                                    s.values.data, &count),
+  check(cusolverDnDsyevd_bufferSize(s.solver, mode, CUBLAS_FILL_MODE_LOWER, n, s.a.data, n, s.values.data, &count),
         "Dsyevd workspace");
-  check(cusolverDnDsyevd(s.solver, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_LOWER, n, s.a.data, n, s.values.data,
+  check(cusolverDnDsyevd(s.solver, mode, CUBLAS_FILL_MODE_LOWER, n, s.a.data, n, s.values.data,
                          s.work.reserve(count), count, s.info.reserve(1)),
         "Dsyevd");
   int info;
   s.info.download(&info, 1);
-  check(info, "Dsyevd info");
+  if (info < 0) check(info, "Dsyevd info");
+  if (info > 0) return info;
   s.values.download(lambda, n);
-  s.a.download(a, nn);
-  if (!inverseRoot || !(lambda[0] > 0.0)) return;
+  if (vectors) s.a.download(a, nn);
+  if (!inverseRoot || !(lambda[0] > 0.0)) return 0;
   std::vector<double> scale(n);
   for (int i = 0; i < n; ++i) scale[i] = 1.0 / std::sqrt(std::sqrt(lambda[i]));
   s.values.upload(scale.data(), n);
@@ -130,6 +137,7 @@ void phast_cuda_spectrum(int n, double* a, double* lambda, double* inverseRoot)
                     s.result.reserve(nn), n),
         "Dsyrk inverse root");
   s.result.download(inverseRoot, nn);
+  return 0;
 }
 
 void phast_cuda_set_host(int n, const double* projection, bool induction)

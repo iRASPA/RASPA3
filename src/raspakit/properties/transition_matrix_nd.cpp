@@ -301,19 +301,25 @@ void TransitionMatrixMultidimensional::adjustBias(std::size_t currentCycle)
   }
 
   normalizeLnPi(lnpi);
+  for (std::size_t i = 0; i < totalNumberOfStates; ++i) bias[i] = (1.0 - gamma) * bias[i] - gamma * lnpi[i];
+  // Only differences of the bias affect an exchange, and the cap is on those: on how far a state may be lifted
+  // above the least lifted one. The normalized ln pi is below nought everywhere, by the logarithm of the sum over
+  // the states at its largest, so that the bias of every state carries a common offset above nought (up to the
+  // logarithm of the number of states for a flat histogram, and more for a bias that came from elsewhere).
+  // Without 'centerBias' the cap was held against the bias with that offset still in it: the range between the
+  // least and the most lifted state was 'maxBias' less the offset, and the rare states met the ceiling that much
+  // too early. The cap is now counted from the lowest bias in both cases.
+  const double floor = *std::min_element(bias.begin(), bias.end());
   if (centerBias)
   {
-    // Only differences affect exchange. Remove the common offset before the cap
-    // so repeated normalizations do not push every state onto the same ceiling.
-    for (std::size_t i = 0; i < totalNumberOfStates; ++i) bias[i] = (1.0 - gamma) * bias[i] - gamma * lnpi[i];
-    const double floor = *std::min_element(bias.begin(), bias.end());
+    // Remove the common offset as well, so that repeated normalizations do not carry it along.
     for (auto &b : bias) b = std::min(maxBias, b - floor);
-    std::fill(histogram.begin(), histogram.end(), 0);
-    return;
   }
-  for (std::size_t state = 0; state < totalNumberOfStates; ++state)
+  else
   {
-    bias[state] = std::min(maxBias, (1.0 - gamma) * bias[state] - gamma * lnpi[state]);
+    // (the offset stays in the numbers, which are those of before wherever nothing is capped: the files and the
+    // restart of a run keep their gauge)
+    for (auto &b : bias) b = std::min(floor + maxBias, b);
   }
 
   std::fill(histogram.begin(), histogram.end(), 0);

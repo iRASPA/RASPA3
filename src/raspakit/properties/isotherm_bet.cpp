@@ -1018,7 +1018,10 @@ std::vector<double> logSpacedPressures(double lo, double hi, std::size_t count)
 
 double sipsCoverage(double pressure, double affinity, double exponent)
 {
-  if (!(pressure > 0.0) || !(affinity > 0.0) || !(exponent > 0.0))
+  // (an argument that is no number is read off its bits: under -ffast-math it is not known to fail 'x > 0', and
+  // went on to the finite test below, which gave a coverage of one for it)
+  if (isNotANumber(pressure) || isNotANumber(affinity) || isNotANumber(exponent) || !(pressure > 0.0) ||
+      !(affinity > 0.0) || !(exponent > 0.0))
   {
     return 0.0;
   }
@@ -1033,17 +1036,42 @@ double sipsCoverage(double pressure, double affinity, double exponent)
 
 double tothCoverage(double pressure, double affinity, double exponent)
 {
-  if (!(pressure > 0.0) || !(affinity > 0.0) || !(exponent > 0.0))
+  // (an argument that is no number is read off its bits, as in 'sipsCoverage')
+  if (isNotANumber(pressure) || isNotANumber(affinity) || isNotANumber(exponent) || !(pressure > 0.0) ||
+      !(affinity > 0.0) || !(exponent > 0.0))
   {
     return 0.0;
   }
+  // (the finite tests read the bits, as in 'sipsCoverage': under -ffast-math a NaN or an infinity is not known to
+  // fail a bound, and the product of an affinity and a pressure beyond the range of a double is an infinity)
   const double x = affinity * pressure;
-  const double xt = std::pow(x, exponent);
-  if (!(xt < 1.0e300))
+  if (!isFiniteValue(x))
   {
     return 1.0;
   }
-  return x / std::pow(1.0 + xt, 1.0 / exponent);
+  const double xt = std::pow(x, exponent);
+  if (!isFiniteValue(xt) || !(xt < 1.0e300))
+  {
+    return 1.0;
+  }
+  const double denominator = std::pow(1.0 + xt, 1.0 / exponent);
+  if (isFiniteValue(denominator))
+  {
+    return x / denominator;
+  }
+  // The denominator is x (1 + x^-t)^(1/t): for a small exponent it is beyond the range of a double while x is
+  // not, and the quotient, x over an infinity, was nought. Next to the largest numbers that is a coverage near
+  // one given as none (t = 0.01 and x = 1.7e308: 0.92). (A build that is free to multiply by the reciprocal of
+  // the power instead gave that one, and nought once the reciprocal was below the range: 2e-49 for t = 0.002
+  // and x = 1e300. The quotient is therefore taken of a denominator that was looked at.) With x taken out of
+  // both, the denominator is beyond the range only where the coverage is nought to every digit; below x = 1 it
+  // is at most 2^(1/t), where the quotient is nought as well.
+  if (x >= 1.0)
+  {
+    const double reduced = std::pow(1.0 + std::pow(x, -exponent), 1.0 / exponent);
+    return isFiniteValue(reduced) ? 1.0 / reduced : 0.0;
+  }
+  return 0.0;
 }
 
 double modelCoverage(const NitrogenBETPreIsothermFit& fit, double pressure)

@@ -152,9 +152,25 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairSwapMove_CFCMC_CB
   const std::size_t indexFractionalA = system.indexOfFractionalMoleculeForMove(move, selectedComponent);
   const std::size_t indexFractionalB = system.indexOfFractionalMoleculeForMove(move, componentB);
 
-  const double fugacityA = componentA.molFraction * componentA.fugacityCoefficient.value_or(1.0) * system.pressure;
-  const double fugacityB =
-      componentBRef.molFraction * componentBRef.fugacityCoefficient.value_or(1.0) * system.pressure;
+  // The logarithm of beta f V / N of each member of the pair: of A in the volume of the box, of B in that of the
+  // pair sphere. The factors of the fugacity, of beta and of the volume are taken apart by the function the swap
+  // of a single molecule uses, and the radial bias of B is added as a logarithm. They were multiplied first: the
+  // product beta * f * V (times the bias 3 r^2 / R_max^2, small for a partner close by) of an ion of very small
+  // fugacity is below the range of a double, nought in a build that flushes such numbers, which was read as a
+  // reservoir of no fugacity (no insertion, and every deletion taken) while the sum of the logarithms of the pair
+  // is an ordinary number.
+  const auto logInsertionA = [&](std::size_t count)
+  {
+    return MC_Moves::logInsertionPrefactor(system.beta, componentA.molFraction,
+                                           componentA.fugacityCoefficient.value_or(1.0), system.pressure,
+                                           system.simulationBox.volume, count);
+  };
+  const auto logInsertionB = [&](std::size_t count)
+  {
+    return MC_Moves::logInsertionPrefactor(system.beta, componentBRef.molFraction,
+                                           componentBRef.fugacityCoefficient.value_or(1.0), system.pressure,
+                                           sphereVolume, count);
+  };
   const double logIdealGasA = componentA.logIdealGasRosenbluthWeight();
   const double logIdealGasB = componentBRef.logIdealGasRosenbluthWeight();
 
@@ -319,7 +335,9 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairSwapMove_CFCMC_CB
     const double r_new = R_max * random.uniform();
     const double3 fixedFirstBeadPositionB =
         growDataA->atoms[componentA.startingBead].position + r_new * random.UnitSphere();
-    const double distanceBias = 3.0 * r_new * r_new / (R_max * R_max);
+    // (a partner on top of A, r = 0, is a proposal of no density: far beyond the range of the exponential, as the
+    // logarithm of a reservoir of no fugacity is held)
+    const double logDistanceBias = r_new > 0.0 ? std::log(3.0) + 2.0 * std::log(r_new / R_max) : -1.0e300;
 
     std::vector<Atom> moleculeAtomDataWithTrialA(system.spanOfMoleculeAtoms().begin(),
                                                  system.spanOfMoleculeAtoms().end());
@@ -412,11 +430,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairSwapMove_CFCMC_CB
     // molecules.
     // (as a sum of logarithms: the factors beta f V of dissociated ions are of the order of 1e-150, their product
     // underflowed to zero and refused every insertion, while the deletion, in logarithms, went on taking them)
-    const double logPreFactor =
-        MC_Moves::logSwapPrefactor(system.beta * fugacityA * system.simulationBox.volume,
-                                   static_cast<double>(1 + oldN_A)) +
-        MC_Moves::logSwapPrefactor(system.beta * fugacityB * sphereVolume * distanceBias,
-                                   static_cast<double>(1 + oldN_B));
+    const double logPreFactor = logInsertionA(1uz + oldN_A) + logInsertionB(1uz + oldN_B) + logDistanceBias;
     const double biasTerm = lambda.biasFactor[newBin] - lambda.biasFactor[oldBin];
     // Rosenbluth weights through their exact logarithms (raw weights of long chains underflow to zero).
     // ln P and the bias are added before the exponential is taken (see 'biasedAcceptance')
@@ -513,7 +527,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairSwapMove_CFCMC_CB
     {
       return {std::nullopt, double3(0.0, 1.0, 0.0)};
     }
-    const double distanceBias = (R_max * R_max) / (3.0 * r_fractional * r_fractional);
+    const double logDistanceBias = -(std::log(3.0) + 2.0 * std::log(r_fractional / R_max));
 
     // Select the new fractional pair uniformly and independently among the integer molecules of each
     // component (the reverse of turning the fractional pair integer at insertion, which is
@@ -740,11 +754,8 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairSwapMove_CFCMC_CB
     // Calculate acceptance probability: exact reciprocal of the insertion prefactor, with the
     // reverse distance bias evaluated at the removed pair's separation.
     // (in logarithms, as the insertion; a reservoir of no fugacity takes every deletion, where the quotients
-    // divided by zero: see 'logSwapPrefactor')
-    const double logPreFactor =
-        MC_Moves::logSwapPrefactor(static_cast<double>(oldN_A), system.beta * fugacityA * system.simulationBox.volume) +
-        MC_Moves::logSwapPrefactor(static_cast<double>(oldN_B) * distanceBias,
-                                   system.beta * fugacityB * sphereVolume);
+    // divided by zero: see 'logInsertionPrefactor')
+    const double logPreFactor = -logInsertionA(oldN_A) - logInsertionB(oldN_B) + logDistanceBias;
     const double biasTerm = lambda.biasFactor[newBin] - lambda.biasFactor[oldBin];
     // Rosenbluth weights through their exact logarithms (raw weights of long chains underflow to zero,
     // which would turn these quotients into +inf).

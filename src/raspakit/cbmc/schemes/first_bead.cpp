@@ -116,9 +116,13 @@ std::optional<MultipleFirstBeadSelection> selectAmongRandomPositions(RandomNumbe
 
   const auto [selected, logRosenbluthSum] = selectTrialPosition(random, logBoltzmannFactors);
 
-  // compared as logarithms: the exponential of the log-sum of a strongly attractive site overflows
+  // (compared as logarithms: the exponential of the log-sum of a strongly attractive site overflows)
+  // The floor is one on the Rosenbluth factor of the step, the sum over the number of trial positions, which is
+  // the weight the callers make of the sum and what the steps of the chain hold to the same floor (see
+  // 'ChainAccumulator::addGrownStep'). The sum itself was compared, so that a first bead passed with a factor up
+  // to the number of positions below the floor that the next bead of the same grow was held to.
   if (context.settings.minimumRosenbluthFactor > 0.0 &&
-      logRosenbluthSum < std::log(context.settings.minimumRosenbluthFactor))
+      logRosenbluthSum - std::log(static_cast<double>(k1)) < std::log(context.settings.minimumRosenbluthFactor))
   {
     return std::nullopt;
   }

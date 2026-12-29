@@ -241,9 +241,10 @@ not establish equilibration.
 
 In binary `ParallelTMMC` (`JointTMMCWalkers`), `JointTMMCCenterBias` defaults to `true`, shifting
 the minimum bias to zero before capping each histogram update so repeated normalizations cannot
-saturate `maxBias`. Set `"JointTMMCCenterBias": false` explicitly only to reproduce uncentered
-standalone `MonteCarloTransitionMatrix` updates. CFCMC fractional swaps and volume moves are
-rejected because the 2D macrostate matrix tracks integer molecule counts at fixed box volume.
+saturate `maxBias`. Set `"JointTMMCCenterBias": false` explicitly only to keep the stored bias in
+the gauge of uncentered standalone `MonteCarloTransitionMatrix` updates: the cap is counted from
+the lowest bias there too, so that the offset of the normalization no longer uses up the range.
+CFCMC fractional swaps and volume moves are rejected because the 2D macrostate matrix tracks integer molecule counts at fixed box volume.
 To replace the default feedback, add the example's `JointTMMCAxisBias` object.
 
 ```json

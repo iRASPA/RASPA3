@@ -633,8 +633,10 @@ void DynamicallyCorrectedTSTFreeEnergy::setup()
   systems.front().createFrameworkInterpolationGrids(stream);
   for (std::size_t replicaId = 1; replicaId < systems.size(); ++replicaId)
   {
-    systems[replicaId].externalFieldInterpolationGrid = systems.front().externalFieldInterpolationGrid;
-    systems[replicaId].interpolationGrids = systems.front().interpolationGrids;
+    // The two kinds of interpolation grid were copied here by hand, and the maps of the energy-biased insertion,
+    // which the first replica builds with its framework grids, were not: a move of another replica that asks for
+    // the map found none and proposed uniformly. (The replicas are copies of one system.)
+    systems[replicaId].shareOrCreateInterpolationGrids(systems.front(), stream);
   }
 }
 

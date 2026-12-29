@@ -168,6 +168,19 @@ std::pair<std::optional<RunningEnergy>, double3> groupSwapMoveCFCMCImplementatio
   }
   const double sphereVolume = (4.0 / 3.0) * std::numbers::pi * R_max * R_max * R_max;
 
+  // The logarithm of beta f V / N of one member of the group, by the function the swap of a single molecule uses:
+  // the factors of the fugacity, beta and the volume are taken apart there, and the radial bias of a satellite is
+  // added as a logarithm. They were multiplied first: the product beta * f * V (times the bias 3 r^2 / R_max^2,
+  // small for a satellite close by) of an ion of very small fugacity is below the range of a double, nought in a
+  // build that flushes such numbers, which was read as a reservoir of no fugacity (no insertion, and every
+  // deletion taken) while the sum over the members of a neutral group is an ordinary number.
+  const auto logMemberInsertionPrefactor = [&system](const Component& component, double volume, std::size_t count)
+  {
+    return MC_Moves::logInsertionPrefactor(system.beta, component.molFraction,
+                                           component.fugacityCoefficient.value_or(1.0), system.pressure, volume,
+                                           count);
+  };
+
   const std::vector<GroupMember> members = buildGroupMembers(system, selectedComponent, move);
   const std::size_t groupSize = members.size();
 
@@ -294,7 +307,8 @@ std::pair<std::optional<RunningEnergy>, double3> groupSwapMoveCFCMCImplementatio
     std::vector<Molecule> trialMolecules(groupSize);
     std::vector<std::vector<Atom>> trialAtoms(groupSize);
     std::vector<RunningEnergy> trialGrowEnergies(groupSize);
-    std::vector<double> distanceBiasFactors(groupSize, 1.0);  // radial-proposal bias per satellite (CB variant)
+    // logarithm of the radial-proposal bias per satellite (CB variant; nought for the conventional one)
+    std::vector<double> logDistanceBiasFactors(groupSize, 0.0);
     // log of the product of W/W_ideal (CB variant only; 0 for conventional); kept in log space because
     // the raw Rosenbluth weights of long chains underflow to zero
     double logRosenbluthRatio = 0.0;
@@ -337,7 +351,9 @@ std::pair<std::optional<RunningEnergy>, double3> groupSwapMoveCFCMCImplementatio
           const double r = R_max * random.uniform();
           const double3 fixedFirstBeadPosition =
               trialAtoms[0][central.startingBead].position + r * random.UnitSphere();
-          distanceBiasFactors[i] = 3.0 * r * r / (R_max * R_max);
+          // (a satellite on top of the central bead, r = 0, is a proposal of no density: far beyond the range of
+          // the exponential, as the logarithm of a reservoir of no fugacity is held)
+          logDistanceBiasFactors[i] = r > 0.0 ? std::log(3.0) + 2.0 * std::log(r / R_max) : -1.0e300;
           growData = CBMC::growNewMolecule(
               random, growContext, memberComponent, identity,
               {.firstBead = CBMC::FirstBeadScheme::Fixed, .firstBeadPosition = fixedFirstBeadPosition});
@@ -475,11 +491,8 @@ std::pair<std::optional<RunningEnergy>, double3> groupSwapMoveCFCMCImplementatio
       std::vector<std::size_t> totalMembersOfComponent(system.components.size(), 0);
       for (const GroupMember& member : members) ++totalMembersOfComponent[member.componentId];
 
-      const double fugacityCentral =
-          central.molFraction * central.fugacityCoefficient.value_or(1.0) * system.pressure;
-      logPreFactor += MC_Moves::logSwapPrefactor(
-          system.beta * fugacityCentral * system.simulationBox.volume,
-          static_cast<double>(oldN + totalMembersOfComponent[selectedComponent]));
+      logPreFactor += logMemberInsertionPrefactor(central, system.simulationBox.volume,
+                                                  oldN + totalMembersOfComponent[selectedComponent]);
 
       std::vector<std::size_t> earlierSlotsOfComponent(system.components.size(), 0);
       for (std::size_t i = 1; i < groupSize; ++i)
@@ -492,10 +505,8 @@ std::pair<std::optional<RunningEnergy>, double3> groupSwapMoveCFCMCImplementatio
                                               earlierSlotsOfComponent[componentId];
         ++earlierSlotsOfComponent[componentId];
 
-        const double fugacity =
-            memberComponent.molFraction * memberComponent.fugacityCoefficient.value_or(1.0) * system.pressure;
-        logPreFactor += MC_Moves::logSwapPrefactor(system.beta * fugacity * sphereVolume * distanceBiasFactors[i],
-                                                   static_cast<double>(reverseCandidates));
+        logPreFactor += logMemberInsertionPrefactor(memberComponent, sphereVolume, reverseCandidates) +
+                        logDistanceBiasFactors[i];
       }
     }
 
@@ -593,7 +604,8 @@ std::pair<std::optional<RunningEnergy>, double3> groupSwapMoveCFCMCImplementatio
     // fractional central molecule, so it could not regenerate a removed fractional group whose
     // satellites are further away. The CB variant's radial proposal density gives the reverse
     // distance bias R_max^2 / (3 r^2) per satellite, evaluated at the removed group's geometry.
-    std::vector<double> removedDistanceBiasFactors(groupSize, 1.0);
+    // (as logarithms: nought for the conventional variant)
+    std::vector<double> logRemovedDistanceBiasFactors(groupSize, 0.0);
     {
       const double3 fractionalCentralPosition = fractionalMolecules[0][central.startingBead].position;
       for (std::size_t i = 1; i < groupSize; ++i)
@@ -606,7 +618,7 @@ std::pair<std::optional<RunningEnergy>, double3> groupSwapMoveCFCMCImplementatio
         {
           return {std::nullopt, double3(0.0, 1.0, 0.0)};
         }
-        if (useCBMC) removedDistanceBiasFactors[i] = (R_max * R_max) / (3.0 * r * r);
+        if (useCBMC) logRemovedDistanceBiasFactors[i] = -(std::log(3.0) + 2.0 * std::log(r / R_max));
       }
     }
 
@@ -910,19 +922,15 @@ std::pair<std::optional<RunningEnergy>, double3> groupSwapMoveCFCMCImplementatio
     // bias evaluated at the removed fractional group's geometry.
     double logPreFactor = 0.0;
     {
-      const double fugacityCentral =
-          central.molFraction * central.fugacityCoefficient.value_or(1.0) * system.pressure;
-      logPreFactor += MC_Moves::logSwapPrefactor(static_cast<double>(oldN),
-                                                 system.beta * fugacityCentral * system.simulationBox.volume);
+      // (minus the logarithm of beta f V / N of every member: a reservoir of no fugacity takes every deletion,
+      // see 'logInsertionPrefactor')
+      logPreFactor -= logMemberInsertionPrefactor(central, system.simulationBox.volume, oldN);
 
       for (std::size_t i = 1; i < groupSize; ++i)
       {
         const Component& memberComponent = system.components[members[i].componentId];
-        const double fugacity =
-            memberComponent.molFraction * memberComponent.fugacityCoefficient.value_or(1.0) * system.pressure;
-        logPreFactor +=
-            MC_Moves::logSwapPrefactor(static_cast<double>(slotCandidateCounts[i]) * removedDistanceBiasFactors[i],
-                                       system.beta * fugacity * sphereVolume);
+        logPreFactor += logRemovedDistanceBiasFactors[i] -
+                        logMemberInsertionPrefactor(memberComponent, sphereVolume, slotCandidateCounts[i]);
       }
     }
 

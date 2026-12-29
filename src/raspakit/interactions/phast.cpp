@@ -195,7 +195,9 @@ void addStrain(double3x3& strain, const SimulationBox& box, const std::vector<Si
               const double dg = -2.0 * rad / r - 2.0 * wolf * wolf * twoAlpha * std::exp(-wolf * wolf * r * r);
               grad -= sites[j].charge * (g * u + ((dg - g) * ur / (r * r)) * dr);
             }
-            Interactions::accumulateStrainDerivative(strain, (weight * Units::CoulombicConversionFactor) * grad, dr);
+            // (the displacement first: the gradient is not along it. The sum over the pairs is symmetric at the
+            // minimum of the dipoles, so that the order did not show.)
+            Interactions::accumulateStrainDerivative(strain, dr, (weight * Units::CoulombicConversionFactor) * grad);
           });
     }
   }

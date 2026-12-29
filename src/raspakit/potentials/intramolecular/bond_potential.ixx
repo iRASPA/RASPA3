@@ -35,6 +35,19 @@ double sampleBondLengthRejection(const Potentials::PotentialTag& tag, RandomNumb
                                                                              static_cast<double>(numberOfGridPoints);
                                                          maximum = std::max(maximum, 2.0 * std::log(r) - beta * energy(r));
                                                        }
+                                                       // (An interval that does not start at zero has its lower end
+                                                       // in the grid as well: a density that falls from there, the
+                                                       // Buckingham form without a barrier, has its maximum at that
+                                                       // end, half a grid step below the first midpoint and, for a
+                                                       // steep one, far above what the headroom covers.)
+                                                       if (lo > 0.0)
+                                                       {
+                                                         maximum = std::max(maximum, 2.0 * std::log(lo) - beta * energy(lo));
+                                                       }
+                                                       // (And the upper end, for a density that rises all the way:
+                                                       // a potential that only repels, the Buckingham form with a
+                                                       // dispersion coefficient that is not positive.)
+                                                       maximum = std::max(maximum, 2.0 * std::log(hi) - beta * energy(hi));
                                                        return std::log(1.1) + maximum;
                                                      });
 
@@ -82,6 +95,70 @@ double anharmonicUpperLength(Type type, const Parameters& parameters)
     default:
       return shortest;
   }
+}
+
+// The interval over which a Buckingham term A exp(-b r) - C / r^6 is sampled, and over which the normalization of
+// its density is integrated (the bond and the Urey-Bradley distance: one interval for all of them, or the
+// normalization is not that of what is sampled).
+// The form falls without bound towards r = 0, below a barrier at the smaller of the two distances where its
+// derivative, -A b exp(-b r) + 6 C / r^7, is zero; the well is at the larger one. The interval was 0.8 to 3.8
+// Angstrom whatever the parameters. For the oxygen-oxygen term of BKS silica (A = 1.6e7 K, b = 2.76 / A,
+// C = 2.0e6 K A^6) the barrier is at 1.50 and the well at 3.96: the interval reached 0.7 Angstrom into the region
+// behind the barrier, where the energy at 0.8 is -6e6 K, and ended below the well. Every length drawn was at 0.8,
+// the envelope of the rejection (a maximum over midpoints) was exceeded there by a factor of e^240, and the
+// normalization was that of the collapse. With a barrier the interval now starts at the barrier and ends an
+// Angstrom and a half past the well, as for the other types ('anharmonicUpperLength'), and no nearer than the 3.8
+// it used to end at.
+// Without a barrier there is no well to sample either: no attraction (C = 0), an attraction that wins everywhere
+// (A b (7 / b)^7 exp(-7) <= 6 C: the energy rises monotonically from minus infinity), or parameters that are not
+// positive. Those keep the fixed interval.
+export inline std::pair<double, double> buckinghamSamplingInterval(double A, double b, double C)
+{
+  constexpr std::pair<double, double> fixedInterval{0.8, 3.8};
+  if (!(A > 0.0) || !(b > 0.0) || !(C > 0.0)) return fixedInterval;
+
+  // (the bisections cost a hundred logarithms, and the sampler asks for every length it draws: the last answer of
+  // the thread is kept)
+  struct Entry
+  {
+    bool used{false};
+    double A{}, b{}, C{};
+    std::pair<double, double> interval{};
+  };
+  thread_local Entry last{};
+  if (last.used && last.A == A && last.b == b && last.C == C) return last.interval;
+
+  // The derivative is zero where f(r) = ln(A b) + 7 ln(r) - b r - ln(6 C) is: f rises up to r = 7 / b and falls
+  // from there, so that it has two zeros where it is positive at 7 / b, and none otherwise.
+  const double offset = std::log(A) + std::log(b) - std::log(6.0 * C);
+  const auto f = [offset, b](double r) { return offset + 7.0 * std::log(r) - b * r; };
+  const double top = 7.0 / b;
+  std::pair<double, double> interval = fixedInterval;
+  if (isFiniteValue(offset) && isFiniteValue(top) && top > 0.0 && f(top) > 0.0)
+  {
+    const auto bisect = [&f](double negative, double positive)
+    {
+      for (std::size_t iteration = 0; iteration < 200; ++iteration)
+      {
+        const double middle = 0.5 * (negative + positive);
+        if (middle == negative || middle == positive) break;
+        (f(middle) > 0.0 ? positive : negative) = middle;
+      }
+      return 0.5 * (negative + positive);
+    };
+    // the barrier, below 7 / b (f falls to minus infinity towards zero)
+    const double barrier = bisect(0.0, top);
+    // the well, beyond 7 / b
+    double beyond = 2.0 * top;
+    for (std::size_t doubling = 0; doubling < 64 && f(beyond) > 0.0; ++doubling) beyond *= 2.0;
+    if (barrier > 0.0 && isFiniteValue(beyond) && !(f(beyond) > 0.0))
+    {
+      const double well = bisect(beyond, top);
+      interval = {barrier, std::max(fixedInterval.second, well + 1.5)};
+    }
+  }
+  last = Entry{true, A, b, C, interval};
+  return interval;
 }
 
 /**

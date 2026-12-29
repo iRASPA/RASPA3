@@ -113,7 +113,7 @@ export struct TransitionMatrixMultidimensional
   bool useBias{true};             ///< Enables or disables the multiplicative bias factor.
   bool equilibration{true};       ///< Whether the object is still in equilibration mode.
 
-  double maxBias{30.0};  ///< Upper cap applied to the bias during equilibration.
+  double maxBias{30.0};  ///< Upper cap applied to the bias during equilibration, counted from the lowest bias.
   double gamma{0.5};     ///< Relaxation parameter used in histogram-based bias updates.
 
   // Optional settings for fresh two-component jobs only. No binary restart state.
@@ -213,7 +213,7 @@ export struct TransitionMatrixMultidimensional
    * The current histogram is converted into an estimate of \f$\ln \pi\f$, normalized,
    * and mixed into the existing bias with relaxation parameter \ref gamma. After each
    * update, the current histogram is reset to zero. During equilibration, the bias
-   * is capped by \ref maxBias.
+   * is capped at \ref maxBias above its lowest value.
    *
    * \param currentCycle Current simulation cycle.
    */

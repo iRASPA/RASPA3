@@ -89,6 +89,9 @@ void throwIfElasticConstantsUnsupported(const System& system)
         "Elastic constants do not support bonds between molecules (cross-links or polymer bonds): their terms are "
         "not part of the cell derivatives");
   }
+  // A FIXED or RIGID term that nothing holds has no energy and no cell derivative: the moduli and the Born tensors
+  // were those of a system without the term. (The minimization driver made this test; these functions are public.)
+  system.requireSupportedMinimizationConstraints();
 }
 
 namespace

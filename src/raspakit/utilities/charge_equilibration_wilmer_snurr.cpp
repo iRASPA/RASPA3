@@ -132,8 +132,13 @@ static double getJ(const SimulationBox& simulationBox, std::span<Atom> framework
       }
       else
       {
-        double3 dr = frameworkAtoms[i].position - frameworkAtoms[j].position;
-        dr = simulationBox.applyPeriodicBoundaryConditions(dr);
+        // The nearest image of the pair, over any distance: there is no cut-off here, and the image that rounding
+        // the fractional coordinates gives ('applyPeriodicBoundaryConditions') is the nearest one only within
+        // half the smallest perpendicular width of the cell. In a skewed cell a pair further apart than that was
+        // taken at a longer image (in a hexagonal cell a fractional difference of (0.45, -0.45, 0) is 0.78 a
+        // long as rounded and 0.51 a at its nearest image), so that the hardness matrix and the charges depended
+        // on which of the equivalent cells described the crystal.
+        double3 dr = simulationBox.shortestImage(frameworkAtoms[i].position - frameworkAtoms[j].position);
 
         double r2 = double3::dot(dr, dr);
         double r = std::sqrt(r2);

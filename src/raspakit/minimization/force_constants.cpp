@@ -507,6 +507,10 @@ ForceConstants computeRealSpaceForceConstants(const System& system)
         "carry generalized degrees of freedom; use computePhononDispersion, which projects a fully-flexible copy onto "
         "them");
   }
+  // (a FIXED or RIGID term that nothing holds has no force constants: the phonons were those of a system without
+  // it. The fully-flexible copy that 'computePhononDispersion' makes of rigid bodies comes through here as well:
+  // it keeps the constraint lists of its components, and its framework never listed the terms inside a group.)
+  system.requireSupportedMinimizationConstraints();
   const bool flexibleFramework = system.framework.has_value() && !system.framework->rigid;
   const std::span<const Atom> frameworkAtoms = system.spanOfFrameworkAtoms();
   const std::span<const Atom> moleculeAtoms = system.spanOfMoleculeAtoms();

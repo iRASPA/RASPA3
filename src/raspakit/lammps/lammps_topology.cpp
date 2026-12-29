@@ -103,6 +103,15 @@ std::size_t registerTorsionType(Topology &topology, TableRegistry &tables, const
         topology, parameterKey("D", static_cast<std::size_t>(torsion.type), torsion.parameters), "D",
         [&](std::string_view keyword) { return dihedralTableBody(torsion, keyword, topology.options.grid); });
   }
+  // A term that LAMMPS has only approximately is a warning of the export, not a comment at its coefficients alone
+  // (as for the impropers; a term written as 'zero', a FIXED or a blocked torsion, has no energy to leave out). No
+  // torsion form is written approximately at present: the one that was, a CVFF term with a multiplicity or phase
+  // that is no integer, is tabulated.
+  if (!term.exact && term.style != "zero" && !term.note.empty())
+  {
+    const std::string message = std::format("torsion: {}", term.note);
+    if (std::ranges::find(topology.warnings, message) == topology.warnings.end()) topology.warnings.push_back(message);
+  }
   return topology.dihedrals.add(term);
 }
 
@@ -296,6 +305,12 @@ void addBondedTerms(Topology &topology, TableRegistry &tables, const Potentials:
           topology, parameterKey("D", static_cast<std::size_t>(torsion.type), torsion.parameters), "D",
           [&](std::string_view keyword) { return dihedralTableBody(torsion, keyword, topology.options.grid); });
     }
+    // (a term that LAMMPS has only approximately is a warning of the export: see 'registerTorsionType')
+    if (!term.exact && term.style != "zero" && !term.note.empty())
+    {
+      warning(std::format("torsion {}-{}-{}-{}: {}", torsion.identifiers[0], torsion.identifiers[1],
+                          torsion.identifiers[2], torsion.identifiers[3], term.note));
+    }
     const std::size_t type = topology.dihedrals.add(term);
     topology.dihedralList.push_back({type, ids2(ids, order)});
   }
@@ -401,6 +416,9 @@ struct ComponentSpecial
   bool present{false};
   bool standard{true};
   double vdw14{0.0}, coul14{0.0};
+  /// Whether the factors say anything: 'vdw14' scales the 1-4 pairs that interact, and 'coul14' those of them with
+  /// a charge on either atom. A component without such pairs has a factor that nothing is multiplied by.
+  bool has14VDW{false}, has14Coulomb{false};
   std::vector<IntraMolecularExclusions::ScaledPair> pairs14{};  ///< every non-excluded 1-4 pair with its scaling
 };
 
@@ -410,7 +428,7 @@ struct ComponentSpecial
 /// (or a per-pair override) and computes every other pair at full strength. LAMMPS excludes 1-2 and 1-3 via
 /// special_bonds, scales 1-4 with a single global factor and computes everything else at full strength. The
 /// deviations are all in the scaled pairs of the exclusion topology.
-ComponentSpecial analyseSpecial(const Component &component, std::vector<std::string> &warnings)
+ComponentSpecial analyseSpecial(const Component &component, bool useCharge, std::vector<std::string> &warnings)
 {
   ComponentSpecial result{};
   const Potentials::IntraMolecularPotentials &intra = component.intraMolecularPotentials;
@@ -419,8 +437,14 @@ ComponentSpecial analyseSpecial(const Component &component, std::vector<std::str
 
   const std::size_t n = component.atoms.size();
   const std::vector<std::vector<std::size_t>> separation = bondSeparations(component.connectivityTable, n, 4);
-  const bool charged =
-      std::any_of(component.atoms.begin(), component.atoms.end(), [](const Atom &a) { return std::abs(a.charge) > 0.0; });
+  // (In a force field that does not use the charges no pair is one of two charges: the component then holds a
+  // Coulomb factor of one for every pair, whatever its 1-4 factor is, and the two were held against each other,
+  // "non-uniform 1-4 Coulomb scaling", which sent the Van der Waals pairs to the pair list.)
+  const bool charged = useCharge && std::any_of(component.atoms.begin(), component.atoms.end(),
+                                                [](const Atom &a) { return std::abs(a.charge) > 0.0; });
+  // (a Coulomb factor scales a pair of two charges: on a pair with an atom without charge it is no statement)
+  const auto chargedPair = [&](std::size_t a, std::size_t b)
+  { return useCharge && std::abs(component.atoms[a].charge) > 0.0 && std::abs(component.atoms[b].charge) > 0.0; };
 
   // every 1-4 pair carries the component's 1-4 scaling unless overridden (an override equal to (1, 1) is not a
   // scaled pair: then the 1-4 scaling is non-uniform as well)
@@ -439,7 +463,7 @@ ComponentSpecial analyseSpecial(const Component &component, std::vector<std::str
     if (s == 3)
     {
       if (std::abs(vdw14 - pair.scalingVDW) > 1e-12) result.standard = false;
-      if (charged && std::abs(coul14 - pair.scalingCoulomb) > 1e-12)
+      if (chargedPair(A, B) && std::abs(coul14 - pair.scalingCoulomb) > 1e-12)
       {
         inconsistent = true;
         warnings.push_back(std::format("{}: non-uniform 1-4 Coulomb scaling; special_bonds is global", component.name));
@@ -458,13 +482,25 @@ ComponentSpecial analyseSpecial(const Component &component, std::vector<std::str
   }
   // 1-4 pairs that are not scaled pairs interact at full strength: non-uniform unless the 1-4 scaling is one
   std::size_t unscaled14 = 0;
+  std::size_t unscaledCharged14 = 0;
   for (const std::array<std::size_t, 2> &pair : pairs14)
   {
     if (intra.exclusions.isExcluded(pair[0], pair[1])) continue;
+    // The factors of this component are those of its 1-4 pairs that interact, and the Coulomb factor that of the
+    // pairs of two charges. They were taken from every flexible component with a bond: the Coulomb factor of an
+    // alkane without charges, or both factors of a molecule of three atoms, which has no 1-4 pair, then stood for
+    // the factors of the system, and next to a charged molecule with other factors the export wrote
+    // 'special_bonds ... coul 0.0 0.0 0': no 1-4 Coulomb interaction in LAMMPS for the molecule that has them.
+    result.has14VDW = true;
+    if (chargedPair(pair[0], pair[1])) result.has14Coulomb = true;
     const IntraMolecularExclusions::ScaledPair scaling = intra.exclusions.scalingOf(pair[0], pair[1]);
-    if (scaling.scalingVDW == 1.0 && scaling.scalingCoulomb == 1.0 && !scaling.pair14) ++unscaled14;
+    if (scaling.scalingVDW == 1.0 && scaling.scalingCoulomb == 1.0 && !scaling.pair14)
+    {
+      ++unscaled14;
+      if (chargedPair(pair[0], pair[1])) ++unscaledCharged14;
+    }
   }
-  if (unscaled14 > 0 && (std::abs(vdw14 - 1.0) > 1e-12 || (charged && std::abs(coul14 - 1.0) > 1e-12)))
+  if ((unscaled14 > 0 && std::abs(vdw14 - 1.0) > 1e-12) || (unscaledCharged14 > 0 && std::abs(coul14 - 1.0) > 1e-12))
   {
     result.standard = false;
   }
@@ -722,6 +758,9 @@ std::vector<std::string> Topology::pairStyles() const
 
 bool Topology::pairCoefficientsInDataFile() const
 {
+  // (with listed 1-4 pairs the pair style is 'hybrid/overlay', under which every coefficient line names its
+  // sub-style: the lines of the data file cannot)
+  if (!pairList.empty()) return false;
   const std::vector<std::string> styles = pairStyles();
   const bool anyZero = std::any_of(pairs.begin(), pairs.end(), [](const PairEntry &p) { return p.term.style == "zero"; });
   return styles.size() == 1 && styles.front() != "table" && !anyZero;
@@ -1146,7 +1185,7 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
       topology.groups.push_back({sanitize(component.name), firstMolecule, moleculeId, component.rigid,
                                  !component.intraMolecularPotentials.bonds.empty()});
     }
-    specials.push_back(analyseSpecial(component, topology.warnings));
+    specials.push_back(analyseSpecial(component, topology.useCharge, topology.warnings));
   }
   if (cursor < atomData.size())
   {
@@ -1206,6 +1245,12 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
       {
         frameworkSpecial.standard = false;
       }
+      // (what its factors scale, as for a component: the 1-4 pairs that interact, and those of two charges)
+      frameworkSpecial.has14VDW = !frameworkPairs14.empty();
+      frameworkSpecial.has14Coulomb =
+          topology.useCharge &&
+          std::ranges::any_of(frameworkPairs14, [&](const std::array<std::size_t, 2> &pair)
+                              { return std::abs(atomData[pair[0]].charge) > 0.0 && std::abs(atomData[pair[1]].charge) > 0.0; });
       if (!framework->excludeIntra12Interactions || !framework->excludeIntra13Interactions)
       {
         topology.warnings.push_back(
@@ -1214,39 +1259,90 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
       }
     }
 
+    // The two factors are each those of the components that have pairs for them, and are compared among those
+    // only (see 'analyseSpecial'). Where no component has such a pair the factor of the first one is written, as
+    // before: it scales nothing.
     std::optional<double> vdw14{}, coul14{};
+    std::optional<double> unusedVDW14{}, unusedCoul14{};
+    // A Coulomb factor says something only where the charges are used at all. And two Coulomb factors that differ
+    // are no reason to list the Van der Waals pairs, which have one factor then: the list holds Van der Waals pairs
+    // only, so that it changes nothing about the Coulomb factor that cannot be written, and the pairs were taken
+    // out of 'special_bonds' for nothing. The difference is reported as before.
     bool uniform = true;
+    bool uniformVDW = true;
+    bool differenceReported = false;
     const auto merge = [&](const ComponentSpecial &s)
     {
       if (!s.present) return;
       topology.special.present = true;
-      if (!s.standard) uniform = false;
-      if (!vdw14.has_value())
-      {
-        vdw14 = s.vdw14;
-        coul14 = s.coul14;
-      }
-      else if (std::abs(*vdw14 - s.vdw14) > 1e-12 || std::abs(*coul14 - s.coul14) > 1e-12)
+      if (!s.standard)
       {
         uniform = false;
-        topology.warnings.push_back("components use different 1-4 scalings; special_bonds is global");
+        uniformVDW = false;
+      }
+      if (!unusedVDW14.has_value())
+      {
+        unusedVDW14 = s.vdw14;
+        unusedCoul14 = s.coul14;
+      }
+      bool different = false;
+      if (s.has14VDW)
+      {
+        if (!vdw14.has_value())
+          vdw14 = s.vdw14;
+        else if (std::abs(*vdw14 - s.vdw14) > 1e-12)
+        {
+          different = true;
+          uniformVDW = false;
+        }
+      }
+      if (s.has14Coulomb && topology.useCharge)
+      {
+        if (!coul14.has_value())
+          coul14 = s.coul14;
+        else if (std::abs(*coul14 - s.coul14) > 1e-12)
+          different = true;
+      }
+      if (different)
+      {
+        uniform = false;
+        if (!differenceReported)
+        {
+          topology.warnings.push_back("components use different 1-4 scalings; special_bonds is global");
+        }
+        differenceReported = true;
       }
     };
     for (const ComponentSpecial &s : specials) merge(s);
     merge(frameworkSpecial);
     topology.special.uniform = uniform;
-    topology.special.vdw14 = vdw14.value_or(0.0);
-    topology.special.coul14 = coul14.value_or(0.0);
+    topology.special.vdw14 = vdw14.has_value() ? *vdw14 : unusedVDW14.value_or(0.0);
+    topology.special.coul14 = coul14.has_value() ? *coul14 : unusedCoul14.value_or(0.0);
 
-    if (!uniform)
+    if (!uniformVDW)
     {
       // 1-4 VDW pairs go into a 'pair_style list' file with their own scaling; special_bonds lj becomes 0
       topology.special.vdw14 = 0.0;
       std::set<std::string> reported{};
+      // (the force-switched pairs that are listed: their number, the constant their energy in RASPA is above that
+      // of the line that is written, and the smallest distance their switching starts at)
+      std::size_t forceSwitchedPairs = 0;
+      double forceSwitchedConstant = 0.0;
+      double forceSwitchedOnset = std::numeric_limits<double>::max();
       // One line of the list for the 1-4 pair of the atoms at the storage indices 'atomA' and 'atomB'. The types
       // are those the atoms have now: they were read from the definition of the component, which is not the type
       // of an atom a polymerization has retyped. A pair of types without interaction has nothing to list (it was
       // reported as a pair that cannot be listed and dropped).
+      //
+      // 'pair_style list' has one form for a Van der Waals pair, 'lj126': 4 eps [(sigma/r)^12 - (sigma/r)^6]. Only
+      // the plain and the potential-switched Lennard-Jones form were written with it, and every other form was
+      // dropped with a warning: the 12-6 form A/r^12 - B/r^6, which is the same function (eps = B^2 / (4 A),
+      // sigma = (A/B)^(1/6), as for the regular pairs), and the force-switched form, which a CHARMM force field
+      // gives every pair and whose 1-4 pairs, with parameters of their own, are always listed. Below the distance
+      // where its switching starts that form is the Lennard-Jones pair plus a constant, so that its forces are those
+      // of 'lj126' and its energy differs by a constant, which is reported with the pairs. The shifted-force forms
+      // add a term linear (and quadratic) in the distance, a constant force that no form of the list has: those
+      // pairs are still left out, and the warning says of which form they are.
       const auto listPair = [&](std::size_t atomA, std::size_t atomB, double scalingVDW, bool pair14,
                                 const std::string &owner, double cutOff)
       {
@@ -1255,20 +1351,59 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
         const std::size_t typeB = static_cast<std::size_t>(atomData[atomB].type);
         const VDWParameters &vdw = forceField.pair(typeA, typeB, pair14);
         if (vdw.type == VDWParameters::Type::None) return;
-        // (the potential-switched form is plain Lennard-Jones at the 1-4 distances)
-        if (vdw.type != VDWParameters::Type::LennardJones && vdw.type != VDWParameters::Type::LennardJonesSwitched)
+        double epsilon = vdw.parameters.x;
+        double sigma = vdw.parameters.y;
+        bool listed = false;
+        switch (vdw.type)
         {
-          if (reported.insert(owner).second)
+          case VDWParameters::Type::LennardJones:
+          // (the potential-switched form is plain Lennard-Jones at the 1-4 distances)
+          case VDWParameters::Type::LennardJonesSwitched:
+            listed = true;
+            break;
+          case VDWParameters::Type::LennardJonesForceSwitched:
           {
-            topology.warnings.push_back(
-                std::format("{}: scaled 1-4 pair of non-LJ type cannot go into pair_style list; dropped", owner));
+            // C12 (r^-12 - rc^-6 r_s^-6) - C6 (r^-6 - rc^-3 r_s^-3) up to r_s, with C12 = 4 eps sigma^12 and
+            // C6 = 4 eps sigma^6
+            const double rc = vdw.parameters2.x;
+            const double rs = vdw.parameters2.y;
+            if (!(rs > 0.0) || !(rc > rs)) break;
+            const double sigma3 = sigma * sigma * sigma;
+            const double c6 = 4.0 * epsilon * sigma3 * sigma3;
+            const double c12 = c6 * sigma3 * sigma3;
+            const double rc3rs3 = 1.0 / (rc * rc * rc * rs * rs * rs);
+            forceSwitchedConstant += scalingVDW * (c6 * rc3rs3 - c12 * rc3rs3 * rc3rs3) * Units::EnergyToKCalPerMol;
+            forceSwitchedOnset = std::min(forceSwitchedOnset, rs);
+            ++forceSwitchedPairs;
+            listed = true;
+            break;
+          }
+          case VDWParameters::Type::Potential12_6:
+            // x / r^12 - y / r^6
+            if (!(vdw.parameters.x > 0.0) || !(vdw.parameters.y > 0.0)) break;
+            epsilon = vdw.parameters.y * vdw.parameters.y / (4.0 * vdw.parameters.x);
+            sigma = std::pow(vdw.parameters.x / vdw.parameters.y, 1.0 / 6.0);
+            listed = true;
+            break;
+          default:
+            break;
+        }
+        if (!listed)
+        {
+          const std::string form = VDWParameters::nameOfType(vdw.type);
+          if (reported.insert(owner + "\n" + form).second)
+          {
+            topology.warnings.push_back(std::format(
+                "{}: a 1-4 pair of the form '{}' has no form in pair_style list (lj126 only); these pairs are dropped "
+                "and have no Van der Waals interaction in LAMMPS",
+                owner, form));
           }
           return;
         }
         topology.pairList.push_back(
             std::format("{} {} lj126 {} {} {}", lammpsId(atomA), lammpsId(atomB),
-                        formatValue(scalingVDW * vdw.parameters.x * Units::EnergyToKCalPerMol),
-                        formatValue(vdw.parameters.y), formatValue(cutOff)));
+                        formatValue(scalingVDW * epsilon * Units::EnergyToKCalPerMol), formatValue(sigma),
+                        formatValue(cutOff)));
       };
 
       // The pairs whose treatment the polymer bonds changed, each with the treatment it has now (the entries of a
@@ -1427,6 +1562,15 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
           listPair(pair[0], pair[1], frameworkSpecial.vdw14, framework14Table, "framework",
                    forceField.cutOffFrameworkVDW);
         }
+      }
+      if (forceSwitchedPairs > 0)
+      {
+        topology.warnings.push_back(std::format(
+            "{} force-switched 1-4 pairs are listed as plain Lennard-Jones pairs (lj126): their forces are those of "
+            "RASPA while the pairs are closer than {} A, where the force switching starts, and the energy of RASPA "
+            "is {} kcal/mol above the Van der Waals energy LAMMPS reports for them (the constants of the force "
+            "switch, in total)",
+            forceSwitchedPairs, formatValue(forceSwitchedOnset), formatValue(forceSwitchedConstant)));
       }
     }
   }

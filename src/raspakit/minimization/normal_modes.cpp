@@ -60,6 +60,8 @@ NormalModesResult computeNormalModes(const System& system, double relativeZeroTo
   {
     throw std::invalid_argument("Normal-mode zero tolerance must be finite and positive");
   }
+  // (a FIXED or RIGID term that nothing holds has no Hessian, and was a mode of zero frequency)
+  system.requireSupportedMinimizationConstraints();
 
   System derivativeSystem = system;
   // Normal modes are evaluated at fixed cell; the layout below carries no cell DOFs.

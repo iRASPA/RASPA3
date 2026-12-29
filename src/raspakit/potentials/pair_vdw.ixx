@@ -31,7 +31,14 @@ template <std::size_t Order>
   }
   else
   {
-    double firstDerivativeFactor = rr > 0.0 ? derivatives.radialFirstDerivative / std::sqrt(rr) : 0.0;
+    // The radial derivatives are those at a separation held off zero (rr >= 1e-20, 'evaluateRareVDWDerivatives'),
+    // and are divided by that same separation. They were divided by the separation as it was given: two atoms
+    // that are on one point but for the rounding of their coordinates (rr of 1e-30) had the derivatives of 1e-10
+    // Angstrom over a distance of 1e-15 and its square, factors beyond the range of a double for a steep
+    // repulsion, and an infinity times a component of the separation that is zero is not a number. (At exactly
+    // zero the gradient has no direction and the factors stay zero.)
+    const double rrHeld = std::max(rr, 1.0e-20);
+    double firstDerivativeFactor = rr > 0.0 ? derivatives.radialFirstDerivative / std::sqrt(rrHeld) : 0.0;
     if constexpr (Order == 1)
     {
       return PairDerivatives<1>{derivatives.energy, derivatives.dUdlambda, firstDerivativeFactor};
@@ -39,7 +46,7 @@ template <std::size_t Order>
     else
     {
       double secondDerivativeFactor =
-          rr > 0.0 ? (derivatives.radialSecondDerivative - firstDerivativeFactor) / rr : 0.0;
+          rr > 0.0 ? (derivatives.radialSecondDerivative - firstDerivativeFactor) / rrHeld : 0.0;
       return PairDerivatives<2>{derivatives.energy, derivatives.dUdlambda, firstDerivativeFactor,
                                 secondDerivativeFactor};
     }
@@ -288,6 +295,13 @@ export template <std::size_t Order>
       double invScaling = 1.0 - scaling;
       double x6 = rrHeld * rrHeld * rrHeld + 0.5 * invScaling * invScaling * p.parameters2.w;
       double rs = std::sqrt(std::cbrt(x6));
+      // Zero from where the softened distance reaches the cut-off, as the energy at full coupling
+      // ('VDWParameters::potentialEnergyAtFullCoupling') and the switched forms are. A scaled pair has a softened
+      // distance beyond its own, so that it reached the cut-off inside the cut-off of the pair loops: the terms in
+      // rs - rc that bring the energy and the force to zero there went on past it, and the energy and the force of
+      // a fractional molecule jumped where the pair left the loop. (The energy and its first derivative are zero
+      // at rs = rc, so that nothing jumps where the pair is left out here.)
+      if (rs >= rc) return {};
       double displacement = (rs - rc) / rc;
       double u6 = sigma6 / x6;
       double u12 = u6 * u6;

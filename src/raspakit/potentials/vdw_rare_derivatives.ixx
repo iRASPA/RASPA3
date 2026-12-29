@@ -262,6 +262,10 @@ export [[clang::noinline]] [[clang::preserve_most]] inline RareVDWDerivatives ev
       double eps4 = 4.0 * p.parameters.x;
       double c6 = p.parameters2.x;
       double cutoff = p.parameters2.y;
+      // (zero from where the softened distance reaches the cut-off, as the two switched forms below and the
+      // gradient orders of 'potentialVDW': the term linear in r - rc goes on past it, and a scaled pair, whose
+      // softened distance is beyond its own, had an energy that jumped where it left the pair loop)
+      if (r.value >= cutoff) return RareVDWDerivatives{0.0, 0.0, 0.0, 0.0};
       double linearCoefficient = 12.0 * c6 * c6 - 6.0 * c6;
       RadialJet u6 = std::pow(p.parameters.y, 6) * power(r, -6.0);
       term = eps4 * (u6 * u6 - u6 - c6 * (c6 - 1.0) + linearCoefficient * (r - cutoff) / cutoff);
@@ -272,6 +276,8 @@ export [[clang::noinline]] [[clang::preserve_most]] inline RareVDWDerivatives ev
       double eps4 = 4.0 * p.parameters.x;
       double c6 = p.parameters2.x;
       double cutoff = p.parameters2.y;
+      // (zero from where the softened distance reaches the cut-off, as the shifted-force form above)
+      if (r.value >= cutoff) return RareVDWDerivatives{0.0, 0.0, 0.0, 0.0};
       double linearCoefficient = 12.0 * c6 * c6 - 6.0 * c6;
       double quadraticCoefficient = 156.0 * c6 * c6 - 42.0 * c6;
       RadialJet displacement = (r - cutoff) / cutoff;

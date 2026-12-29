@@ -121,6 +121,9 @@ double crossEnergy(const Potentials::IntraMolecularPotentials &terms, const std:
     const auto &ids = torsion.identifiers;
     energy += torsion.calculateEnergy(positions[ids[0]], positions[ids[1]], positions[ids[2]], positions[ids[3]]);
   }
+  // (Two beads of a grid point may be on one point. The pair energy is finite there for every form: the separation
+  // is held off zero by 'VanDerWaalsPotential::calculateEnergy', and the Mie form, whose r^-n is an infinity at
+  // that separation for the steep exponents, holds it further off in 'VDWParameters::potentialEnergyAtFullCoupling'.)
   for (const VanDerWaalsPotential &pair : terms.vanDerWaals)
   {
     energy += pair.calculateEnergy(positions[pair.identifiers[0]], positions[pair.identifiers[1]]);

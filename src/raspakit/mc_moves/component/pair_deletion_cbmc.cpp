@@ -27,6 +27,17 @@ import mc_moves_acceptance;
 // and inter-molecular contributions) and, when inter-molecular polarization is active, the field on all remaining
 // molecules changes because A and B disappear. The resulting field change on the remaining molecules is returned in
 // \p electricFieldNeighborDelta so the caller can commit it on acceptance.
+//
+// The fields worked out here are those of the fixed framework (in real space and from its own spectrum) and of the
+// molecules among each other in real space. The real-space part of bond dipoles, the reciprocal field of the guests
+// (UseEwaldGuestPolarization) and that of mobile framework atoms ('fixedFrameworkStoredEik' holds the fixed atoms
+// only) are not in them, as they are not in the Fourier steps of the two moves below, which do not go through
+// MC_Moves::ElectrostaticTrial. None of the three can be asked
+// of a pair deletion: System::validateBondDipoles (run by the constructor of a system and, through
+// InputReader::validateElectrostatics, by the input reader and the set-up of the drivers) refuses PairSwap and
+// PairSwapCBMC for a system with bond dipoles and for one whose polarization follows the live reciprocal field
+// ('usesLivePolarization': UseEwaldGuestPolarization, or a framework with mobile atoms). For the polarization by a
+// fixed framework that remains, 'frameworkFieldEik()' is 'fixedFrameworkStoredEik'.
 static RunningEnergy pairDeletionPolarizationDifference(System& system, std::size_t selectedComponent,
                                                         std::size_t selectedMolecule, std::size_t componentB,
                                                         std::size_t selectedMoleculeB, std::span<Atom> moleculeA,
@@ -223,6 +234,9 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairDeletionMoveCBMC(
   const std::span<const Atom> oldMoleculeA = std::span<const Atom>(moleculeA.data(), moleculeA.size());
   const std::span<const Atom> oldMoleculeB = std::span<const Atom>(moleculeB.data(), moleculeB.size());
 
+  // (the electrostatics of the pair is put together by hand, as in the pair insertion: see the note there, and at
+  // 'pairDeletionPolarizationDifference' above, for the terms it leaves out and why none of them can be asked of
+  // this move)
   const auto savedStoredEik = system.storedEik;
   const auto savedTrialEik = system.trialEik;
 
@@ -276,26 +290,33 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairDeletionMoveCBMC(
                       polarizationDifference.potentialEnergy());
 
   // Reverse of the insertion's radial proposal (r uniform in [0, R_max]): bias R_max^2 / (3 r^2)
-  // relative to the sphere-volume factor V_s.
-  const double distanceBias = (R_max * R_max) / (3.0 * r * r);
+  // relative to the sphere-volume factor V_s, as a logarithm (r is above nought here).
+  const double logDistanceBias = -(std::log(3.0) + 2.0 * std::log(r / R_max));
   const double sphereVolume = (4.0 / 3.0) * std::numbers::pi * R_max * R_max * R_max;
 
-  const double fugacityA = componentA.molFraction * componentA.fugacityCoefficient.value_or(1.0) * system.pressure;
-  const double fugacityB =
-      componentBRef.molFraction * componentBRef.fugacityCoefficient.value_or(1.0) * system.pressure;
   const double logIdealGasA = componentA.logIdealGasRosenbluthWeight();
   const double logIdealGasB = componentBRef.logIdealGasRosenbluthWeight();
 
-  const double N_A = double(system.numberOfIntegerMoleculesPerComponent[selectedComponent]);
-  const double k = double(numberOfPartners);
+  const std::size_t N_A = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
   // Rosenbluth weights through their exact logarithms (raw weights of long chains underflow to zero,
   // which would turn the quotient below into +inf).
   const double logRosenbluthWeight = retraceDataA.logRosenbluthWeight + retraceDataB.logRosenbluthWeight;
 
   // Exact reciprocal of the insertion prefactor: N_A/(beta*f_A*V) for A and k/(beta*f_B*V_s) for B.
-  // (a reservoir of no fugacity takes every deletion: see 'logSwapPrefactor')
-  const double logPreFactor = MC_Moves::logSwapPrefactor(N_A, system.beta * fugacityA * system.simulationBox.volume) +
-                              MC_Moves::logSwapPrefactor(k * distanceBias, system.beta * fugacityB * sphereVolume);
+  // (a reservoir of no fugacity takes every deletion: see 'logInsertionPrefactor')
+  // Each factor is taken as a logarithm of its own, by the function the swap of a single molecule uses, and the
+  // radial bias is added as a logarithm. The products beta * f_A * V and beta * f_B * V_s were formed first: for
+  // the fugacity of an ion far below that of its partner the product of the small one is below the range of a
+  // double, nought in a build that flushes such numbers, and read as a reservoir of no fugacity, which takes every
+  // deletion: the box was emptied of its pairs.
+  const double logPreFactor =
+      -MC_Moves::logInsertionPrefactor(system.beta, componentA.molFraction,
+                                       componentA.fugacityCoefficient.value_or(1.0), system.pressure,
+                                       system.simulationBox.volume, N_A) -
+      MC_Moves::logInsertionPrefactor(system.beta, componentBRef.molFraction,
+                                      componentBRef.fugacityCoefficient.value_or(1.0), system.pressure, sphereVolume,
+                                      numberOfPartners) +
+      logDistanceBias;
 
   const double Pacc = MC_Moves::boundedExp(logCorrectionFactorEwald + logPreFactor + logIdealGasA + logIdealGasB -
                                            logRosenbluthWeight);
@@ -477,6 +498,9 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairDeletionMove(Rand
   const std::span<const Atom> oldMoleculeA = std::span<const Atom>(moleculeA.data(), moleculeA.size());
   const std::span<const Atom> oldMoleculeB = std::span<const Atom>(moleculeB.data(), moleculeB.size());
 
+  // (the electrostatics of the pair is put together by hand, as in the pair insertion: see the note there, and at
+  // 'pairDeletionPolarizationDifference' above, for the terms it leaves out and why none of them can be asked of
+  // this move)
   const auto savedStoredEik = system.storedEik;
   const auto savedTrialEik = system.trialEik;
 
@@ -532,22 +556,25 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairDeletionMove(Rand
   // Reverse of the insertion's uniform-in-sphere proposal: no radial bias.
   const double sphereVolume = (4.0 / 3.0) * std::numbers::pi * R_max * R_max * R_max;
 
-  const double fugacityA = componentA.molFraction * componentA.fugacityCoefficient.value_or(1.0) * system.pressure;
-  const double fugacityB =
-      componentBRef.molFraction * componentBRef.fugacityCoefficient.value_or(1.0) * system.pressure;
   const double logIdealGasA = componentA.logIdealGasRosenbluthWeight();
   const double logIdealGasB = componentBRef.logIdealGasRosenbluthWeight();
 
-  const double N_A = double(system.numberOfIntegerMoleculesPerComponent[selectedComponent]);
-  const double k = double(numberOfPartners);
+  const std::size_t N_A = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
   // Rosenbluth weights through their exact logarithms (raw weights of long chains underflow to zero,
   // which would turn the quotient below into +inf).
   const double logRosenbluthWeight = retraceDataA.logRosenbluthWeight + retraceDataB.logRosenbluthWeight;
 
   // Exact reciprocal of the insertion prefactor: N_A/(beta*f_A*V) for A and k/(beta*f_B*V_s) for B.
-  // (a reservoir of no fugacity takes every deletion: see 'logSwapPrefactor')
-  const double logPreFactor = MC_Moves::logSwapPrefactor(N_A, system.beta * fugacityA * system.simulationBox.volume) +
-                              MC_Moves::logSwapPrefactor(k, system.beta * fugacityB * sphereVolume);
+  // (a reservoir of no fugacity takes every deletion: see 'logInsertionPrefactor'; each factor as a logarithm of
+  // its own and not of the product beta * f * V, which is below the range of a double for a small fugacity: see
+  // the CBMC move above)
+  const double logPreFactor =
+      -MC_Moves::logInsertionPrefactor(system.beta, componentA.molFraction,
+                                       componentA.fugacityCoefficient.value_or(1.0), system.pressure,
+                                       system.simulationBox.volume, N_A) -
+      MC_Moves::logInsertionPrefactor(system.beta, componentBRef.molFraction,
+                                      componentBRef.fugacityCoefficient.value_or(1.0), system.pressure, sphereVolume,
+                                      numberOfPartners);
 
   const double Pacc = MC_Moves::boundedExp(logCorrectionFactorEwald + logPreFactor + logIdealGasA + logIdealGasB -
                                            logRosenbluthWeight);

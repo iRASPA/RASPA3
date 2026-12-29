@@ -769,10 +769,25 @@ std::optional<double> MC_Moves::ParallelTemperingLogAcceptance(const System& sys
 
     const Component& componentA = systemA.components[componentId];
     const Component& componentB = systemB.components[componentId];
-    const double fugacityA = componentA.molFraction * componentA.fugacityCoefficient.value_or(1.0) *
-                             (withPressure ? systemA.pressure : 1.0);
-    const double fugacityB = componentB.molFraction * componentB.fugacityCoefficient.value_or(1.0) *
-                             (withPressure ? systemB.pressure : 1.0);
+    // The logarithm of beta f, as the sum of the logarithms of its factors. As the product of the mole fraction,
+    // the fugacity coefficient, the pressure and beta it was nought for a trace component with a small coefficient
+    // (1e-30 times 1e-295) whose every factor is an ordinary number, and the exchange was refused as one with a
+    // reservoir that has nothing of the component.
+    const auto logActivity = [withPressure](const System& system, const Component& component) -> std::optional<double>
+    {
+      const std::array<double, 4> factors = {system.beta, component.molFraction,
+                                             component.fugacityCoefficient.value_or(1.0),
+                                             withPressure ? system.pressure : 1.0};
+      double sum = 0.0;
+      for (const double factor : factors)
+      {
+        if (!(factor > 0.0) || !isFiniteValue(factor)) return std::nullopt;
+        sum += std::log(factor);
+      }
+      return sum;
+    };
+    const std::optional<double> logBetaFugacityA = logActivity(systemA, componentA);
+    const std::optional<double> logBetaFugacityB = logActivity(systemB, componentB);
     // the activity the insertions sample: beta f over the ideal-gas Rosenbluth weight <W_IG>(beta) of the
     // component, with which the insertions and deletions normalise, and for a flexible molecule on a temperature
     // ladder over the normalization of its growth as well ('Component::logInsertionNormalization' holds both).
@@ -798,15 +813,13 @@ std::optional<double> MC_Moves::ParallelTemperingLogAcceptance(const System& sys
       }
       return component.logIdealGasRosenbluthWeight();
     };
-    const double betaFugacityA = systemA.beta * fugacityA;
-    const double betaFugacityB = systemB.beta * fugacityB;
-    if (!(betaFugacityA > 0.0) || !(betaFugacityB > 0.0) || !isFiniteValue(componentA.logIdealGasRosenbluthWeight()) ||
+    if (!logBetaFugacityA || !logBetaFugacityB || !isFiniteValue(componentA.logIdealGasRosenbluthWeight()) ||
         !isFiniteValue(componentB.logIdealGasRosenbluthWeight()))
     {
       return std::nullopt;
     }
-    logR += static_cast<double>(moleculeDifference) * (std::log(betaFugacityA) - logNormalization(systemA) -
-                                                       std::log(betaFugacityB) + logNormalization(systemB));
+    logR += static_cast<double>(moleculeDifference) * (*logBetaFugacityA - logNormalization(systemA) -
+                                                       *logBetaFugacityB + logNormalization(systemB));
   }
   // (a change of the total count at a pressure of zero: the activity of the replica is zero)
   if (!withPressure && totalMoleculeDifference != 0) return std::nullopt;

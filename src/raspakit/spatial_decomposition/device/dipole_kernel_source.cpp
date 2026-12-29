@@ -103,7 +103,18 @@ KERNEL void binDipoleSites(GLOBAL const float4* position, GLOBAL const uint* slo
   {
     const DipoleBond d = bonds[i];
     float3 arm = dipoleFractional(position[slots[d.b]].xyz - r.xyz, cell->inverseCell);
-    if (d.framework) arm -= rint(arm);
+    if (d.framework)
+    {
+      // (The arm of a framework bond is its shortest image, as on the host, 'BondDipoles::appendMobile': the
+      // rounded one is another image for a bond longer than half the smallest width of a skewed cell, and the
+      // site was then binned half a cell vector away from where dipoleSites puts it. The rounded arm is kept as it
+      // is wherever it is the shortest one.)
+      arm -= rint(arm);
+      const float3 rounded = dipoleFractional(arm, cell->cell);
+      const float3 shortest = shortestImageOfCell(rounded, cell->cell, cell->inverseCell);
+      if (shortest.x != rounded.x || shortest.y != rounded.y || shortest.z != rounded.z)
+        arm = dipoleFractional(shortest, cell->inverseCell);
+    }
     else
     {
       // Only the parity of the endpoint images matters after halving their separation.
@@ -274,8 +285,9 @@ KERNEL void dipoleSites(GLOBAL const float4* RESTRICT position, GLOBAL const flo
   }
   if (i >= count) return;
   const DipoleBond d = bonds[i];
+  // (the arm of a framework bond: its shortest image, as the host takes it. See shortestImageOfCell.)
   const float3 raw = relative[d.b].xyz - relative[d.a].xyz;
-  const float3 arm = d.framework ? bondedMinimumImage(raw, p) : raw;
+  const float3 arm = d.framework ? bondedShortestImage(raw, p) : raw;
   const DF3 a = df3FromParts(position[slots[d.a]].xyz, relative[p->atoms+d.a].xyz);
   const DF3 b = df3FromParts(position[slots[d.b]].xyz, relative[p->atoms+d.b].xyz);
   const DF3 preciseArm = preciseImage(df3Sub(b, a), arm, p);
@@ -621,8 +633,12 @@ void dipolePairs(GLOBAL const float4* RESTRICT position, GLOBAL const float4* RE
       const bool exclusion = (tagged & 0x80000000u) != 0u;
       const bool otherDipole = j < count;
       const float4 rj = otherDipole ? sites[2*j] : position[slots[j-count]];
-      const float3 dr = siteDisplacement(ri.xyz, localR, rj.xyz, exclusion && a < guestAtoms,
-                                         j, count, relative, bonds, p);
+      // An excluded pair of the framework (a bond dipole with a charge at its own end, two that share an end) is
+      // taken at its shortest image, as the host takes it ('BondDipoles::hostInternal'): it has no cutoff, and the
+      // rounded image is another one beyond half the smallest width of a skewed cell.
+      const float3 rounded = siteDisplacement(ri.xyz, localR, rj.xyz, exclusion && a < guestAtoms,
+                                              j, count, relative, bonds, p);
+      const float3 dr = exclusion && a >= guestAtoms ? bondedShortestOfWrapped(rounded, p) : rounded;
       const float rr = dot(dr, dr);
       if (!exclusion && !insideDipoleCutoff(rr, ri.xyz, rj.xyz, i, j, count, relative, sites, p)) continue;
       const float3 f = dipoleFactors(rr, exclusion, p);
@@ -711,7 +727,7 @@ void dipolePairs(GLOBAL const float4* RESTRICT position, GLOBAL const float4* RE
     if (dipole)
     {
       const float3 raw = relative[bonds[i].b].xyz - relative[a].xyz;
-      const float3 arm = bonds[i].framework ? bondedMinimumImage(raw, p) : raw;
+      const float3 arm = bonds[i].framework ? bondedShortestImage(raw, p) : raw;
       const float rr = dot(arm, arm);
       if (!(rr > 0.0f)) acc[11] = 1.0f;
       const float3 rotation = sites[2*i+1].w * dipoleTransverse(arm, h, rr > 0.0f ? rr : 1.0f);

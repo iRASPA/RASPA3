@@ -1299,16 +1299,11 @@ void ReweightedHistogram::setup()
   for (std::size_t replicaId = 1; replicaId < systems.size(); ++replicaId)
   {
     // (a replica whose temperature-dependent potential differs from that of the first builds its own)
-    if (systems[replicaId].canShareInterpolationGridsWith(systems.front()))
-    {
-      systems[replicaId].externalFieldInterpolationGrid = systems.front().externalFieldInterpolationGrid;
-      systems[replicaId].interpolationGrids = systems.front().interpolationGrids;
-    }
-    else
-    {
-      systems[replicaId].externalFieldInterpolationGrid = systems.front().externalFieldInterpolationGrid;
-      systems[replicaId].createFrameworkInterpolationGrids(stream);
-    }
+    // The two kinds of interpolation grid were copied here by hand, and the maps of the energy-biased insertion,
+    // which the first replica builds with its framework grids, were not: the other replicas proposed their
+    // insertions uniformly, without a word, where 'UseEnergyBias' was asked for. A map is shared at the same
+    // temperature and with the same settings, and built for the replica otherwise.
+    systems[replicaId].shareOrCreateInterpolationGrids(systems.front(), stream);
   }
 
   if (!resumedFromBinaryRestart && autoExternalPressures && numberOfPressures >= 3uz &&

@@ -381,30 +381,9 @@ void Minimization::setup()
   for (std::size_t systemIndex = 0; systemIndex < systems.size(); ++systemIndex)
   {
     System& system = systems[systemIndex];
-    // A FIXED term between flexible atoms has no energy, gradient or Hessian: the dynamics holds it as a constraint
-    // (SHAKE/RATTLE), and the minimizer, the normal modes and the elastic constants, which move every flexible atom
-    // freely, would pull the bond apart and count it as a mode of zero frequency.
-    for (const Component& component : system.components)
-    {
-      if (!component.distanceConstraints.empty())
-      {
-        throw std::runtime_error(std::format(
-            "Minimization: component '{}' has FIXED bonds, Urey-Bradley distances or bends between flexible atoms, "
-            "which the minimization does not hold; use stiff potentials for these terms, or make the atoms one rigid "
-            "group\n",
-            component.name));
-      }
-    }
-    if (system.framework.has_value() && !system.framework->rigid &&
-        (std::ranges::any_of(system.framework->intraMolecularPotentials.bonds,
-                             [](const auto& bond) { return bond.type == BondType::Fixed; }) ||
-         std::ranges::any_of(system.framework->intraMolecularPotentials.bends, [](const auto& bend)
-                             { return bend.type == BendType::Fixed || bend.type == BendType::Rigid; })))
-    {
-      throw std::runtime_error(
-          "Minimization: the flexible framework has FIXED bonds or FIXED/RIGID bends, which the minimization does not "
-          "hold; use stiff potentials for these terms, or make the atoms a rigid group\n");
-    }
+    // The FIXED and RIGID terms that nothing holds here are refused by the system itself, so that the normal modes,
+    // the elastic constants and the force constants refuse them too where they are called without this driver.
+    system.requireSupportedMinimizationConstraints();
     if (system.usesMBX())
     {
       setupMBXMinimization(

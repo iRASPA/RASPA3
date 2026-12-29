@@ -117,6 +117,21 @@ static bool isEpsilonSigmaForm(VDWParameters::Type type)
          type == VDWParameters::Type::CFFEpsilonSigma;
 }
 
+// A pair of a zero epsilon or sigma has no interaction, as a pseudo-atom of one has ('mixTable'), for every form
+// with an epsilon and a sigma: the whole entry of no interaction, with a sigma of one. Only the Lennard-Jones
+// forms were taken, and only their type was changed: an MM3 or Feynman-Hibbs pair switched off with [0.0, 0.0]
+// kept its type and its sigma of zero, which the kernels, the tail corrections and the soft-core form divide by
+// (NaN forces and Hessians at every distance). One function for the binary interactions of a file and for those
+// handed to the constructor of the Python interface, which still had the first form of it.
+VDWParameters ForceField::withoutInteractionIfZero(VDWParameters interaction)
+{
+  if (isEpsilonSigmaForm(interaction.type) && (interaction.parameters.x == 0.0 || interaction.parameters.y == 0.0))
+  {
+    return VDWParameters(double4(0.0, 1.0, 0.0, 0.0), 0.0, 0.0, 0.0, VDWParameters::Type::None);
+  }
+  return interaction;
+}
+
 ForceField::ForceField(std::string filePath)
 {
   // Construct the path to the force field file
@@ -392,19 +407,7 @@ ForceField::ForceField(std::string filePath)
   std::vector<bool> mixedVDW14(numberOfPseudoAtoms * numberOfPseudoAtoms, false);
   for (std::size_t k = 0; k < std::min(mixedVDW14.size(), data14.size()); ++k)
     mixedVDW14[k] = data14[k].type != VDWParameters::Type::None;
-  // A pair of a zero epsilon or sigma has no interaction, as a pseudo-atom of one has ('mixTable'), for every form
-  // with an epsilon and a sigma: the whole entry of no interaction, with a sigma of one. Only the Lennard-Jones
-  // forms were taken, and only their type was changed: an MM3 or Feynman-Hibbs pair switched off with [0.0, 0.0]
-  // kept its type and its sigma of zero, which the kernels, the tail corrections and the soft-core form divide by
-  // (NaN forces and Hessians at every distance).
-  const auto withoutInteractionIfZero = [](VDWParameters interaction)
-  {
-    if (isEpsilonSigmaForm(interaction.type) && (interaction.parameters.x == 0.0 || interaction.parameters.y == 0.0))
-    {
-      return VDWParameters(double4(0.0, 1.0, 0.0, 0.0), 0.0, 0.0, 0.0, VDWParameters::Type::None);
-    }
-    return interaction;
-  };
+  // (a pair of a zero epsilon or sigma has no interaction: 'withoutInteractionIfZero')
   for (const auto& [_, item] : parsed_data["BinaryInteractions"].items())
   {
     std::string jsonType = item.value("type", "lennard-jones");
@@ -720,13 +723,16 @@ ForceField::ForceField(std::string filePath)
 
       // (a negative number of wave vectors wrapped to a huge loop count, and an alpha of zero made the
       // reciprocal-space prefactor infinite)
-      // An alpha of zero is a value of the Wolf and the damped shifted-force method, which have no reciprocal part:
-      // the shifted (or shifted-force) Coulomb interaction without damping, 'coul/wolf 0.0' and 'coul/dsf 0.0' of
-      // LAMMPS. It was refused for every method, so a deck with one of these was converted to a force field that
-      // could not be read. It is taken when the force field itself names one of the two methods ('ChargeMethod',
-      // read above); 'initializeEwaldParameters' refuses it for an Ewald summation chosen afterwards.
-      const bool dampingOfCutOffMethod = useCharge && (chargeMethod == ChargeMethod::Wolf ||
-                                                       chargeMethod == ChargeMethod::DampedShiftedForce);
+      // An alpha of zero is a value of the methods with a cut-off and no reciprocal part: the shifted (or
+      // shifted-force) Coulomb interaction without damping, 'coul/wolf 0.0' and 'coul/dsf 0.0' of LAMMPS. It was
+      // refused for every method, so a deck with one of these was converted to a force field that could not be
+      // read. It is taken when the force field itself names one of these methods ('ChargeMethod', read above);
+      // 'initializeEwaldParameters' refuses it for an Ewald summation chosen afterwards.
+      // The methods were the Wolf and the damped shifted-force method alone. The modified shifted force and the
+      // zero-dipole method have the same damped pair term erfc(alpha r) / r and are as regular without damping
+      // (1 / r with their own shift, a self term of -(1 / 2 r_c)(1 + ...) and of -3 / (4 r_c); 'alpha' is in no
+      // denominator of 'coulomb_real_space.ixx'), and were refused: all four are taken.
+      const bool dampingOfCutOffMethod = usesRealSpaceChargeCorrections();
       if (!isFiniteValue(alpha) || !(alpha > 0.0 || (alpha == 0.0 && dampingOfCutOffMethod)) || value.x < 0 ||
           value.y < 0 || value.z < 0)
       {
@@ -1930,8 +1936,8 @@ bool ForceField::automaticCutOffIsUsable(double cutOff) const
 
 void ForceField::initializeEwaldParameters(const SimulationBox& simulationBox)
 {
-  // (an alpha of zero is read for the Wolf and damped shifted-force methods only; a system that then chooses the
-  // Ewald summation with it would have an infinite reciprocal-space prefactor)
+  // (an alpha of zero is read for the methods with a cut-off and no reciprocal part only; a system that then
+  // chooses the Ewald summation with it would have an infinite reciprocal-space prefactor)
   if (!automaticEwald && useCharge && chargeMethod == ChargeMethod::Ewald && !(EwaldAlpha > 0.0))
   {
     throw std::runtime_error(std::format(

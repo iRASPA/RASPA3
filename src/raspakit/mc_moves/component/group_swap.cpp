@@ -61,6 +61,22 @@ import mc_moves_acceptance;
 // r = R_max u). W_i / W_i^IG are the Rosenbluth-weight ratios of the grown/retraced molecules and
 // dU_corr collects the Ewald, tail-correction, and polarization energies outside those weights.
 
+//
+// Electrostatics. The Fourier sum of the group is taken member by member and the fields of the polarization are
+// put together here (the fixed framework in real space and from its own spectrum, the molecules among each other
+// in real space); the move does not go through MC_Moves::ElectrostaticTrial. Three terms are therefore not in it:
+// the real-space part of bond dipoles ('bondDipoleRealDifference'), the reciprocal field of the guests of
+// UseEwaldGuestPolarization (the two spectra are put back to what they were before the polarization is worked
+// out) and the reciprocal field of mobile framework atoms ('fixedFrameworkStoredEik' holds the fixed atoms only).
+// None of the three can be asked of this move: System::validateBondDipoles, which the constructor of a system
+// runs and, through InputReader::validateElectrostatics, the input reader and the set-up of the drivers, refuses
+// GroupSwap and GroupSwapCBMC for a system with bond dipoles (of a guest or of the framework) and for one whose
+// polarization follows the live reciprocal field ('usesLivePolarization': UseEwaldGuestPolarization, or a
+// framework with mobile atoms). What remains is the polarization by a fixed framework without the guest field,
+// where 'frameworkFieldEik()' is 'fixedFrameworkStoredEik' and the terms below are all there are. The two moves
+// are to stay off the list of that function until they carry these terms (GroupSwapCFCMC and GroupSwapCBCFCMC,
+// which are on it, do: 'bondDipoleRealDifference' and Interactions::fractionalInsertionPolarization).
+
 struct GroupMemberView
 {
   std::size_t componentId;
@@ -89,6 +105,29 @@ static std::size_t countInRangeIntegerMolecules(const System& system, std::size_
     if (dr.length_squared() <= maximumDistanceSquared) ++count;
   }
   return count;
+}
+
+// The logarithm of the radial bias 3 r^2 / R_max^2 of a satellite that is proposed with r uniform in [0, R_max]
+// and not uniform in the volume of the sphere. A satellite on top of the central bead (r = 0) is a proposal of no
+// density: its logarithm is held far beyond the range of the exponential, as 'logInsertionPrefactor' holds that of
+// a reservoir of no fugacity.
+static double logRadialProposalBias(double r, double maximumDistance)
+{
+  if (!(r > 0.0)) return -1.0e300;
+  return std::log(3.0) + 2.0 * std::log(r / maximumDistance);
+}
+
+// The logarithm of beta f V / N of one member of a group, by the function the swap of a single molecule uses: the
+// factors of the fugacity, beta and the volume are taken apart there and not multiplied first. The group moves
+// formed the product beta * f * V (times the radial bias of a satellite) and took its logarithm after: for an ion
+// of very small fugacity the product is below the range of a double, nought in a build that flushes such numbers,
+// which was read as a reservoir of no fugacity (no insertion, and every deletion taken), while the sum over the
+// members of a neutral group is an ordinary number.
+static double logMemberInsertionPrefactor(const System& system, const Component& component, double volume,
+                                          std::size_t count)
+{
+  return MC_Moves::logInsertionPrefactor(system.beta, component.molFraction,
+                                         component.fugacityCoefficient.value_or(1.0), system.pressure, volume, count);
 }
 
 static bool validGroupDefinition(const System& system, const Component& centralComponent)
@@ -165,8 +204,9 @@ static std::pair<std::optional<RunningEnergy>, double3> groupInsertion(RandomNum
 
   std::vector<CBMC::GrowResult> satelliteGrowData;
   satelliteGrowData.reserve(numberOfSatellites);
-  std::vector<double> distanceBiasFactors;
-  distanceBiasFactors.reserve(numberOfSatellites);
+  // the radial bias of every satellite, as a logarithm (nought for the placement that is uniform in the sphere)
+  std::vector<double> logDistanceBiasFactors;
+  logDistanceBiasFactors.reserve(numberOfSatellites);
 
   for (std::size_t j = 0; j < numberOfSatellites; ++j)
   {
@@ -193,7 +233,7 @@ static std::pair<std::optional<RunningEnergy>, double3> groupInsertion(RandomNum
 
     if (!growData) return {std::nullopt, double3(0.0, 1.0, 0.0)};
 
-    distanceBiasFactors.push_back(distanceBiased ? 3.0 * r * r / (R_max * R_max) : 1.0);
+    logDistanceBiasFactors.push_back(distanceBiased ? logRadialProposalBias(r, R_max) : 0.0);
     background.insert(background.end(), growData->atoms.begin(), growData->atoms.end());
     satelliteGrowData.push_back(std::move(growData.value()));
   }
@@ -333,15 +373,14 @@ static std::pair<std::optional<RunningEnergy>, double3> groupInsertion(RandomNum
     if (satelliteComponentId == selectedComponent) ++insertedCentralComponentMolecules;
   }
 
-  const double fugacityCentral =
-      centralComponent.molFraction * centralComponent.fugacityCoefficient.value_or(1.0) * system.pressure;
   const double logIdealGasCentral = centralComponent.logIdealGasRosenbluthWeight();
-  const double N_central = double(system.numberOfIntegerMoleculesPerComponent[selectedComponent]);
+  const std::size_t N_central = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
 
   // Accumulated in log space: the raw Rosenbluth weights of long chains underflow to zero.
+  // (the factor beta f V / N of every member as a logarithm of its own: see 'logMemberInsertionPrefactor')
   double logPacc = logCorrectionFactorEwald +
-                   MC_Moves::logSwapPrefactor(system.beta * fugacityCentral * system.simulationBox.volume,
-                                              N_central + double(insertedCentralComponentMolecules)) +
+                   logMemberInsertionPrefactor(system, centralComponent, system.simulationBox.volume,
+                                               N_central + insertedCentralComponentMolecules) +
                    growDataCentral->logRosenbluthWeight - logIdealGasCentral;
 
   // Per-slot reverse-selection candidate counts in the inserted state: the in-range integer
@@ -369,13 +408,10 @@ static std::pair<std::optional<RunningEnergy>, double3> groupInsertion(RandomNum
                                           earlierSlotsOfComponent[satelliteComponentId];
     ++earlierSlotsOfComponent[satelliteComponentId];
 
-    const double fugacitySatellite =
-        satelliteComponent.molFraction * satelliteComponent.fugacityCoefficient.value_or(1.0) * system.pressure;
     const double logIdealGasSatellite = satelliteComponent.logIdealGasRosenbluthWeight();
 
-    logPacc += MC_Moves::logSwapPrefactor(system.beta * fugacitySatellite * sphereVolume * distanceBiasFactors[j],
-                                          double(reverseCandidates)) +
-               satelliteGrowData[j].logRosenbluthWeight - logIdealGasSatellite;
+    logPacc += logMemberInsertionPrefactor(system, satelliteComponent, sphereVolume, reverseCandidates) +
+               logDistanceBiasFactors[j] + satelliteGrowData[j].logRosenbluthWeight - logIdealGasSatellite;
   }
 
   const double Pacc = MC_Moves::boundedExp(logPacc);
@@ -486,8 +522,9 @@ static std::pair<std::optional<RunningEnergy>, double3> groupDeletion(RandomNumb
   selectedSatelliteMolecules.reserve(numberOfSatellites);
   std::vector<std::size_t> slotCandidateCounts;
   slotCandidateCounts.reserve(numberOfSatellites);
-  std::vector<double> distanceBiasFactors;
-  distanceBiasFactors.reserve(numberOfSatellites);
+  // the radial bias of the reverse insertion of every satellite, as a logarithm
+  std::vector<double> logDistanceBiasFactors;
+  logDistanceBiasFactors.reserve(numberOfSatellites);
 
   const double maximumDistanceSquared = R_max * R_max;
   for (std::size_t j = 0; j < numberOfSatellites; ++j)
@@ -543,7 +580,7 @@ static std::pair<std::optional<RunningEnergy>, double3> groupDeletion(RandomNumb
 
     selectedSatelliteMolecules.push_back(chosen);
     slotCandidateCounts.push_back(candidates.size());
-    distanceBiasFactors.push_back(distanceBiased ? 3.0 * r * r / (R_max * R_max) : 1.0);
+    logDistanceBiasFactors.push_back(distanceBiased ? logRadialProposalBias(r, R_max) : 0.0);
   }
 
   const std::size_t groupSize = 1 + numberOfSatellites;
@@ -721,27 +758,24 @@ static std::pair<std::optional<RunningEnergy>, double3> groupDeletion(RandomNumb
       -system.beta * (energyFourierDifference.potentialEnergy() + tailEnergyDifference.potentialEnergy() +
                       polarizationDifference.potentialEnergy());
 
-  const double fugacityCentral =
-      centralComponent.molFraction * centralComponent.fugacityCoefficient.value_or(1.0) * system.pressure;
   const double logIdealGasCentral = centralComponent.logIdealGasRosenbluthWeight();
-  const double N_central = double(system.numberOfIntegerMoleculesPerComponent[selectedComponent]);
+  const std::size_t N_central = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
 
   // Accumulated in log space: the raw Rosenbluth weights of long chains underflow to zero, which
   // would turn these quotients into +inf.
-  double logPacc = logCorrectionFactorEwald +
-                   MC_Moves::logSwapPrefactor(N_central, system.beta * fugacityCentral * system.simulationBox.volume) +
+  // (the exact reciprocal of the insertion: minus the logarithm of beta f V / N of every member, see
+  // 'logMemberInsertionPrefactor'; a reservoir of no fugacity takes every deletion)
+  double logPacc = logCorrectionFactorEwald -
+                   logMemberInsertionPrefactor(system, centralComponent, system.simulationBox.volume, N_central) +
                    logIdealGasCentral - retraceData[0].logRosenbluthWeight;
 
   for (std::size_t j = 0; j < numberOfSatellites; ++j)
   {
     const Component& satelliteComponent = system.components[satelliteComponentIds[j]];
-    const double fugacitySatellite =
-        satelliteComponent.molFraction * satelliteComponent.fugacityCoefficient.value_or(1.0) * system.pressure;
     const double logIdealGasSatellite = satelliteComponent.logIdealGasRosenbluthWeight();
 
-    logPacc += MC_Moves::logSwapPrefactor(double(slotCandidateCounts[j]),
-                                          system.beta * fugacitySatellite * sphereVolume * distanceBiasFactors[j]) +
-               logIdealGasSatellite - retraceData[1 + j].logRosenbluthWeight;
+    logPacc += -logMemberInsertionPrefactor(system, satelliteComponent, sphereVolume, slotCandidateCounts[j]) -
+               logDistanceBiasFactors[j] + logIdealGasSatellite - retraceData[1 + j].logRosenbluthWeight;
   }
 
   const double Pacc = MC_Moves::boundedExp(logPacc);

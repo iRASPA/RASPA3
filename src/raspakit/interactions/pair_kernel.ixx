@@ -294,23 +294,37 @@ inline void accumulatePolarizationFieldStrain(const PolarizationFieldStrain& gat
 }
 
 /**
- * \brief Accumulates the strain-derivative contribution gradient (x) displacement into the tensor.
+ * \brief Accumulates the strain derivative of one term into the tensor: the gradient of the energy to a vector,
+ *        times that vector (the displacement or arm that the strain deforms).
  *
- * Column layout matches the existing strain conventions: tensor.{a,b,c}{x,y,z} +=
- * gradient.{x,y,z} * displacement.{x,y,z}.
+ * The layout is that of the strain derivatives everywhere else (the molecular correction of the pressure in
+ * system.cpp, the torsions, the bond dipoles): the letter of an element goes with the displacement and the suffix
+ * with the gradient, tensor.{a,b,c}{x,y,z} += displacement.{x,y,z of the letter} * gradient.{x,y,z},
+ * so tensor.bx += displacement.y * gradient.x.
+ *
+ * The two parameters were named the other way round (gradient first, with a comment that followed the names), and
+ * the callers were divided: (arm, gradient) at the bond dipoles and the direct polarization, (gradient, arm) at the
+ * pairs. For a pair with a central force the two vectors are parallel and the order makes no difference, which is
+ * every caller that still gives the gradient first. Where the gradient is not along the displacement (the induced
+ * dipoles and the many-body dispersion of PHAST, the orientation terms of a host) the other order adds the
+ * transposed term; those now give the displacement first. Their sums did not come out wrong: the terms that belong
+ * together are invariant under a rotation of all of their vectors, so that the antisymmetric part cancels (within
+ * one orientation term, and over all pairs for the dipoles at their minimum and for the trace of the dispersion),
+ * and a sum that is symmetric is its own transpose. A term whose antisymmetric part does not cancel would have had
+ * its off-diagonal elements exchanged.
  */
-inline void accumulateStrainDerivative(double3x3& tensor, const double3& gradient, const double3& displacement)
+inline void accumulateStrainDerivative(double3x3& tensor, const double3& displacement, const double3& gradient)
 {
-  tensor.ax += gradient.x * displacement.x;
-  tensor.bx += gradient.y * displacement.x;
-  tensor.cx += gradient.z * displacement.x;
+  tensor.ax += displacement.x * gradient.x;
+  tensor.bx += displacement.y * gradient.x;
+  tensor.cx += displacement.z * gradient.x;
 
-  tensor.ay += gradient.x * displacement.y;
-  tensor.by += gradient.y * displacement.y;
-  tensor.cy += gradient.z * displacement.y;
+  tensor.ay += displacement.x * gradient.y;
+  tensor.by += displacement.y * gradient.y;
+  tensor.cy += displacement.z * gradient.y;
 
-  tensor.az += gradient.x * displacement.z;
-  tensor.bz += gradient.y * displacement.z;
-  tensor.cz += gradient.z * displacement.z;
+  tensor.az += displacement.x * gradient.z;
+  tensor.bz += displacement.y * gradient.z;
+  tensor.cz += displacement.z * gradient.z;
 }
 }  // namespace Interactions

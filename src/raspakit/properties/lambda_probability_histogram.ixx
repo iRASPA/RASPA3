@@ -173,7 +173,20 @@ export struct PropertyLambdaProbabilityHistogram
     occupancyTotal = 0;
   }
 
+  // The current bin on the uniform grid the moves step along: 'binOfLambda' is its inverse, and the moves that
+  // scale a molecule by it are those of a histogram without a grid of its own. It is not the coupling strength of
+  // the bin where the system has given the histogram a grid that is not uniform ('physicalLambda', the grid of
+  // the transition matrix): the moves along that grid take the strength from the system, and so must what is
+  // reported ('currentCoordinate').
   inline double lambdaValue() const { return static_cast<double>(currentBin) * delta; }
+
+  /// The coupling strength of the current bin: the point of 'physicalLambda' where there is one, 'lambdaValue'
+  /// otherwise. The status reports printed 'lambdaValue' for it, and dU/dlambda at that value: on a grid that is
+  /// not uniform both were those of another strength than the one the fractional molecule is at.
+  inline double currentCoordinate() const
+  {
+    return currentBin < physicalLambda.size() ? physicalLambda[currentBin] : lambdaValue();
+  }
 
   /// The grid point nearest to 'lambda': the inverse of 'lambdaValue' (exact for a lambda on the grid). The CFCMC
   /// moves step along the grid, so the lambda of a fractional molecule is always that of a bin.

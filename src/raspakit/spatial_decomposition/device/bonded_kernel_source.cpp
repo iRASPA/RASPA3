@@ -111,6 +111,67 @@ DEVICE_FUNCTION float3 bondedMinimumImage(float3 dr, CONSTANT const BondedParame
                 p->cell[2] * sx + p->cell[5] * sy + p->cell[8] * sz);
 }
 
+// The number of shells of images around the rounded one that can hold a shorter image, for a separation of 'ratio'
+// perpendicular widths: floor(ratio + 1/2), at least the nearest shell and at most a thousand, as
+// SimulationBox::shortestImage counts them (one shell for a cell without width, whose ratio is no number).
+DEVICE_FUNCTION int bondedImageShells(float ratio)
+{
+  if (!(ratio >= 1.5f) || !(ratio < 1.0e30f)) return 1;
+  return ratio < 999.5f ? (int)(ratio + 0.5f) : 1000;
+}
+
+// The shortest image of a separation, from the image that rounding the fractional coordinates gives ('wrapped'), as
+// SimulationBox::shortestImage: the rounded image is the shortest one up to half the smallest perpendicular width
+// of the cell, and beyond that a skewed cell can hold a shorter one among the images around it. The pairs of a
+// framework that are taken whatever their distance (the excluded charge pairs of its bonds and rigid groups, its
+// scaled 1-4 pairs, the arms and the excluded pairs of its bond dipoles) are taken at this image by the host, and
+// were taken at the rounded one here: a pair further apart than half the smallest width of a skewed cell (two
+// atoms of one rigid group, or the ends of a long bond, in a small cell) had its correction, its forces and its
+// strain derivative at another distance than on the host. The widths are those of the rows of the inverse
+// cell, 1 / |row|, so that nothing is needed that the kernels do not hold; a cell with right angles needs none of
+// this and is left out by the callers that know it.
+DEVICE_FUNCTION float3 shortestImageOfCell(float3 wrapped, CONSTANT const float* cell, CONSTANT const float* inv)
+{
+  const float bx = inv[0] * inv[0] + inv[3] * inv[3] + inv[6] * inv[6];
+  const float by = inv[1] * inv[1] + inv[4] * inv[4] + inv[7] * inv[7];
+  const float bz = inv[2] * inv[2] + inv[5] * inv[5] + inv[8] * inv[8];
+  float shortest = dot(wrapped, wrapped);
+  // (within half the smallest width, 4 r^2 <= w^2: nearly every pair, and no square root)
+  if (4.0f * shortest * fmax(bx, fmax(by, bz)) <= 1.0f) return wrapped;
+  const float length = sqrt(shortest);
+  const int nx = bondedImageShells(length * sqrt(bx));
+  const int ny = bondedImageShells(length * sqrt(by));
+  const int nz = bondedImageShells(length * sqrt(bz));
+  float3 best = wrapped;
+  for (int i = -nx; i <= nx; ++i)
+    for (int j = -ny; j <= ny; ++j)
+      for (int k = -nz; k <= nz; ++k)
+      {
+        const float fi = (float)i, fj = (float)j, fk = (float)k;
+        const float3 image = wrapped + FLOAT3(cell[0] * fi + cell[3] * fj + cell[6] * fk,
+                                              cell[1] * fi + cell[4] * fj + cell[7] * fk,
+                                              cell[2] * fi + cell[5] * fj + cell[8] * fk);
+        const float squared = dot(image, image);
+        if (squared < shortest)
+        {
+          shortest = squared;
+          best = image;
+        }
+      }
+  return best;
+}
+
+DEVICE_FUNCTION float3 bondedShortestOfWrapped(float3 wrapped, CONSTANT const BondedParameters* p)
+{
+  return p->orthorhombic != 0u ? wrapped : shortestImageOfCell(wrapped, p->cell, p->inverseCell);
+}
+
+// The shortest image of a separation within a framework (see shortestImageOfCell).
+DEVICE_FUNCTION float3 bondedShortestImage(float3 dr, CONSTANT const BondedParameters* p)
+{
+  return bondedShortestOfWrapped(bondedMinimumImage(dr, p), p);
+}
+
 typedef struct
 {
   uint firstAtom;      // index in the system of the first atom of the molecule
@@ -647,8 +708,10 @@ void bondedTerms(GLOBAL const float4* RESTRICT relative,            // per atom 
       // molecule reaching past half the box (a long chain, a macrocycle, the fragments of a broken bond) interacts
       // through another image of B. That image-shift part of the virial, (dr - (r_A - r_B)) (x) g_A, is not
       // cancelled by the centre-of-mass correction and goes to the strain partials.
+      // (A scaled pair of a framework at its shortest image, as the host: Interactions::forEachFrameworkPair. The
+      // rounded image is another one for a pair further apart than half the smallest width of a skewed cell.)
       const float3 stored = posA - posB;
-      const float3 dr = bondedMinimumImage(stored, p);
+      const float3 dr = info.framework ? bondedShortestImage(stored, p) : bondedMinimumImage(stored, p);
       const float3 arm = info.framework ? dr : dr - stored;
       const bool shifted = arm.x != 0.0f || arm.y != 0.0f || arm.z != 0.0f;
       const float4 pBImage = shifted ? FLOAT4(posA - dr, pB.w) : pB;
@@ -799,7 +862,9 @@ void bondedAtoms(GLOBAL const float4* RESTRICT relative,          // per atom (s
       {
         const uint b = exclusionPartners[e];
         const float4 pb = pos[b];
-        const float3 dr = info.framework ? bondedMinimumImage(ra - pb.xyz, p) : ra - pb.xyz;
+        // (An excluded pair of a framework at its shortest image, as the host: the pairs of a rigid group reach
+        // past half the smallest width of a skewed cell, where the rounded image is another one.)
+        const float3 dr = info.framework ? bondedShortestImage(ra - pb.xyz, p) : ra - pb.xyz;
         const float rr = dot(dr, dr);
         const float r = sqrt(rr);
         const float x = p->alpha * r;

@@ -5,6 +5,7 @@ module mc_moves_identity_change;
 import std;
 
 import mc_moves_acceptance;
+import finite_value;
 
 import component;
 import atom;
@@ -152,10 +153,20 @@ std::optional<RunningEnergy> MC_Moves::identityChangeMove(RandomNumber &random, 
   const double logIdealGasRosenbluthWeightOld = oldComponentData.logIdealGasRosenbluthWeight();
   // The ratio of the two fugacities: the pressure they share cancels and is left out. With it, a fixed-N
   // semi-grand run without an external pressure (pressure zero) formed 0/0.
-  const double fugacityNew = newComponentData.molFraction * newComponentData.fugacityCoefficient.value_or(1.0);
-  const double fugacityOld = oldComponentData.molFraction * oldComponentData.fugacityCoefficient.value_or(1.0);
+  // The ratio is the sum of the logarithms of its factors. As the product of a mole fraction and a fugacity
+  // coefficient it was nought for a trace component with a small coefficient (1e-30 times 1e-295), whose every
+  // factor is an ordinary number, and such a component was taken for one that is absent from the reservoir.
+  const double molFractionNew = newComponentData.molFraction;
+  const double molFractionOld = oldComponentData.molFraction;
+  const double fugacityCoefficientNew = newComponentData.fugacityCoefficient.value_or(1.0);
+  const double fugacityCoefficientOld = oldComponentData.fugacityCoefficient.value_or(1.0);
   // a component absent from the reservoir: nothing is changed into it, and nothing of it is there to change back
-  if (!(fugacityNew > 0.0) || !(fugacityOld > 0.0)) return std::nullopt;
+  if (!(molFractionNew > 0.0) || !(fugacityCoefficientNew > 0.0) || !(molFractionOld > 0.0) ||
+      !(fugacityCoefficientOld > 0.0) || !isFiniteValue(molFractionNew) || !isFiniteValue(fugacityCoefficientNew) ||
+      !isFiniteValue(molFractionOld) || !isFiniteValue(fugacityCoefficientOld))
+    return std::nullopt;
+  const double logFugacityRatio = std::log(molFractionNew) + std::log(fugacityCoefficientNew) -
+                                  std::log(molFractionOld) - std::log(fugacityCoefficientOld);
   const double numberOfMoleculesOld =
       static_cast<double>(system.numberOfIntegerMoleculesPerComponent[oldComponent]);
   const double numberOfMoleculesNew =
@@ -167,7 +178,7 @@ std::optional<RunningEnergy> MC_Moves::identityChangeMove(RandomNumber &random, 
       logCorrectionFactorEwald - system.beta * tailEnergyDifference.potentialEnergy() +
       growData->logRosenbluthWeight - logIdealGasRosenbluthWeightNew - retraceData.logRosenbluthWeight +
       logIdealGasRosenbluthWeightOld +
-      std::log(fugacityNew * numberOfMoleculesOld / (fugacityOld * (numberOfMoleculesNew + 1.0))));
+      logFugacityRatio + std::log(numberOfMoleculesOld) - std::log(numberOfMoleculesNew + 1.0));
 
   if (random.uniform() < acceptanceProbability)
   {

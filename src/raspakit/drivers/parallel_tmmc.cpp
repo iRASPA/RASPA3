@@ -1318,9 +1318,13 @@ void ParallelTMMC::setup()
   // potential (Feynman-Hibbs) makes the framework grids a function of the temperature: each temperature of the
   // ladder then builds its own, shared by the macrostate windows at that temperature (a grid of T_0 copied to a
   // walker at T_t sampled the host-guest energies of T_0 and failed the drift check at the end).
-  const bool temperatureDependentPotential =
-      std::ranges::any_of(systems.front().forceField.data, [](const VDWParameters& parameter)
-                          { return parameter.type == VDWParameters::Type::FeynmannHibbs; });
+  // The grids of the energy-biased insertion go with them. The two kinds of interpolation grid were copied here
+  // by hand, and the maps of the energy bias, which the first walker builds with its framework grids, were not:
+  // every other walker proposed its insertions uniformly, without a word, where 'UseEnergyBias' was asked for.
+  // A map holds Boltzmann weights, so the first walker of a temperature takes that of the first temperature only
+  // at the same temperature and builds its own otherwise, and the windows of a temperature share the map of their
+  // first walker (System::shareOrCreateInterpolationGrids, which also decides whether the framework grids can be
+  // shared).
   // (with gradients when a gradient-based move is on: the default polynomial scheme has none, and the hybrid
   // and smart Monte Carlo moves ran without the forces of the framework)
   for (System& system : systems) system.upgradeInterpolationSchemeForGradientMoves();
@@ -1329,28 +1333,28 @@ void ParallelTMMC::setup()
   for (std::size_t temperatureIndex = 0; temperatureIndex < numberOfTemperatures; ++temperatureIndex)
   {
     const std::size_t firstWalker = walkerIndex(temperatureIndex, 0uz);
-    if (temperatureIndex > 0uz && temperatureDependentPotential)
-    {
-      systems[firstWalker].createFrameworkInterpolationGrids(stream);
-    }
-    const System& source = temperatureDependentPotential ? systems[firstWalker] : systems.front();
-    for (std::size_t windowIndex = 0; windowIndex < walkersPerTemperature(); ++windowIndex)
+    if (firstWalker != 0uz) systems[firstWalker].shareOrCreateInterpolationGrids(systems.front(), stream);
+    for (std::size_t windowIndex = 1; windowIndex < walkersPerTemperature(); ++windowIndex)
     {
       const std::size_t walkerId = walkerIndex(temperatureIndex, windowIndex);
-      if (walkerId == 0uz) continue;
-      systems[walkerId].externalFieldInterpolationGrid = systems.front().externalFieldInterpolationGrid;
-      if (&systems[walkerId] != &source) systems[walkerId].interpolationGrids = source.interpolationGrids;
+      if (walkerId == 0uz || walkerId == firstWalker) continue;
+      systems[walkerId].shareOrCreateInterpolationGrids(systems[firstWalker], stream);
     }
   }
 
   // Checkpoints omit grids and device selection. A helper uses its target's
   // temperature and force field, including temperature-dependent grids.
+  // (And the maps of the energy bias of its target, which a helper read from a checkpoint was left without.)
   for (auto* group : {&helpers, &equilibrationHelpers})
     for (auto& helper : *group)
     {
       const auto& source = systems[helper.target];
-      helper.system.externalFieldInterpolationGrid = source.externalFieldInterpolationGrid;
-      helper.system.interpolationGrids = source.interpolationGrids;
+      // (the settings of the energy bias are those of the target too: the input of a continued run may have
+      // changed them, and it is given to the walkers only)
+      helper.system.energyBiasSettings = source.energyBiasSettings;
+      helper.system.energyBiasInputSpecified = source.energyBiasInputSpecified;
+      helper.system.componentEnergyBiasEnabled = source.componentEnergyBiasEnabled;
+      helper.system.shareOrCreateInterpolationGrids(source, stream);
       helper.system.cbmcDevice = source.cbmcDevice;
       helper.system.rebuildConfigurationDerivedState();
     }
@@ -6130,12 +6134,15 @@ void ParallelTMMC::recordOverlapStates(std::size_t cycle)
       if (neighbour && stateFits(systems[id].tmmc, systems[*neighbour]))
       {
         // Only the configuration is used. The energy grids are held by value: leave them out of the copy.
+        // (The maps of the energy bias as well, which every walker holds now.)
         auto& source = systems[*neighbour];
         auto grids = std::exchange(source.interpolationGrids, {});
         auto external = std::exchange(source.externalFieldInterpolationGrid, std::nullopt);
+        auto biasGrids = std::exchange(source.energyBiasGrids, {});
         state = source;
         source.interpolationGrids = std::move(grids);
         source.externalFieldInterpolationGrid = std::move(external);
+        source.energyBiasGrids = std::move(biasGrids);
       }
       else if (state && !stateFits(systems[id].tmmc, *state))
         state.reset();  // The window or its lambda grid has changed.

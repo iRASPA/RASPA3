@@ -103,7 +103,15 @@ int cubic(double A[4], double X[3], int* L)
         }
         return 0;
       }
+      // The largest root itself can be beyond the range of a double while the coefficients and the two other
+      // roots are within it (1e-220 x^3 - 1e100 x^2 + 1e-100 has the roots 1e320 and +-1e-100). It was an infinity
+      // then: std::ilogb of it is the largest int, from which the exponent of the constant term was subtracted
+      // (a signed overflow), and every coefficient over it nought, a quadratic of A[3] x^2 = 0 with two roots of
+      // zero next to the infinite one. The root is therefore kept as it was found, on the scale of 2^k, and what
+      // is divided by it is divided by that number with k taken off the exponent; a root beyond the range is not
+      // among the roots that are returned, which are the two that the quadratic gives.
       const double largest = std::ldexp(scaledLargest, k);
+      const int exponentOfLargestRoot = std::ilogb(scaledLargest) + k;
       // (With the coefficients times a power of two that brings the constant term to the size of one, which
       // leaves the roots as they are: the constant term over the largest root can itself be below the smallest
       // normal number, for (x + 1e165) (x + 1e-165)^2 or for coefficients that are all small, and the double
@@ -112,9 +120,14 @@ int cubic(double A[4], double X[3], int* L)
       // other coefficients allow: taken from the constant term alone it took a small leading coefficient next
       // to a large constant term to zero, and the two roots at -1e75 of 1e-250 (x + 1e250) (x + 1e75)^2 with
       // it.)
-      int shift = std::ilogb(largest) - std::ilogb(A[0]);
+      int shift = exponentOfLargestRoot - std::ilogb(A[0]);
       shift = std::min(shift, 1000 - std::ilogb(A[3]));
-      if (A[1] != 0.0) shift = std::min(shift, 1000 - std::ilogb(A[1]));
+      // (The linear coefficient enters the quadratic over the largest root, and it is that quotient which has to
+      // stay within the range. The bound was taken of the coefficient alone: with a root beyond the range of a
+      // double next to a large linear coefficient it held the power far below what the constant term needs, whose
+      // quotient then fell below the smallest number, and 1e-200 x^3 - 1e250 x^2 + 1e200 x + 1e-50 had a root of
+      // zero for -1e-250.)
+      if (A[1] != 0.0) shift = std::min(shift, 1000 - (std::ilogb(A[1]) - exponentOfLargestRoot));
       shift = std::max(shift, -1000 - std::ilogb(A[3]));
       // A coefficient times the power of two over the largest root, from the two mantissas and the sum of the
       // exponents. The product was formed first: where the linear and the leading coefficient are more than
@@ -125,16 +138,16 @@ int cubic(double A[4], double X[3], int* L)
         if (coefficient == 0.0) return 0.0;
         int exponentOfCoefficient = 0, exponentOfLargest = 0;
         const double mantissa = std::frexp(coefficient, &exponentOfCoefficient);
-        const double divisor = std::frexp(largest, &exponentOfLargest);
-        return std::ldexp(mantissa / divisor, exponentOfCoefficient - exponentOfLargest + shift);
+        const double divisor = std::frexp(scaledLargest, &exponentOfLargest);
+        return std::ldexp(mantissa / divisor, exponentOfCoefficient - (exponentOfLargest + k) + shift);
       };
       double innerQuadratic[4] = {-scaledOverLargest(A[0]), 0.0, std::ldexp(A[3], shift), 0.0};
-      innerQuadratic[1] = innerQuadratic[0] / largest - scaledOverLargest(A[1]);
+      innerQuadratic[1] = std::ldexp(innerQuadratic[0] / scaledLargest, -k) - scaledOverLargest(A[1]);
       double inner[3]{};
       int numberOfInner = 0;
       cubic(innerQuadratic, inner, &numberOfInner);
-      X[0] = largest;
-      *L = 1;
+      *L = 0;
+      if (isFiniteValue(largest)) X[(*L)++] = largest;
       for (int root = 0; root < numberOfInner; ++root) X[(*L)++] = inner[root];
       std::sort(X, X + *L);
       return 0;

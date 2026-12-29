@@ -171,6 +171,19 @@ std::optional<RunningEnergy> MC_Moves::tetheredProtonHopMove(RandomNumber& rando
   if (!interMolecule.has_value()) return std::nullopt;
 
   // Ewald reciprocal contribution.
+  // The hop is a translation by the site-to-site vector, with its electrostatics written out here and not taken
+  // from MC_Moves::PairFieldTrial as the translation move takes it. Three terms of that class are not in it: the
+  // real-space part of bond dipoles ('bondDipoleRealDifference'), the reciprocal field of the guests of
+  // UseEwaldGuestPolarization ('addTrialGuestField' and 'addReciprocalNeighborDelta') and the reciprocal field of
+  // mobile framework atoms ('fixedFrameworkStoredEik' below holds the fixed atoms only, where
+  // 'frameworkFieldEik()' follows the mobile ones). None of the three can be asked of this move:
+  // System::validateBondDipoles, which the constructor of a system runs and, through
+  // InputReader::validateElectrostatics, the input reader and the set-up of the drivers, refuses TetheredProtonHop
+  // for a system with bond dipoles (of a guest or of the framework) and for one whose polarization follows the
+  // live reciprocal field ('usesLivePolarization': UseEwaldGuestPolarization, or a framework with mobile atoms).
+  // What remains is the polarization by a fixed framework without the guest field: 'frameworkFieldEik()' is
+  // 'fixedFrameworkStoredEik' there and the terms below are all there are. The move is to stay off the list of
+  // that function until it goes through PairFieldTrial.
   RunningEnergy ewaldFourierEnergy =
       timed(system, component, move, Move::Timing::Ewald,
             [&]() -> RunningEnergy

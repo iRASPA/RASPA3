@@ -87,8 +87,10 @@ double frameworkOrientation(const ForceField& ff, const SimulationBox& box, std:
           {
             derivatives[idxC].gradient += term.second;
             derivatives[terms[k]].gradient -= term.first+term.second;
-            Interactions::accumulateStrainDerivative(*strain,term.first,d);
-            Interactions::accumulateStrainDerivative(*strain,term.second,b);
+            // (the vector first, then the gradient to it: neither gradient is along its vector. The two together
+            // are symmetric, the term being invariant under a rotation of both vectors, so the order did not show.)
+            Interactions::accumulateStrainDerivative(*strain,d,term.first);
+            Interactions::accumulateStrainDerivative(*strain,b,term.second);
           }
         }
       if (t.radial.empty()) continue;
@@ -104,8 +106,8 @@ double frameworkOrientation(const ForceField& ff, const SimulationBox& box, std:
           derivatives[idxC].gradient -= term.first;
           derivatives[terms[0]].gradient += term.second;
           derivatives[terms[1]].gradient -= term.second;
-          Interactions::accumulateStrainDerivative(*strain,term.first,r);
-          Interactions::accumulateStrainDerivative(*strain,term.second,axis);
+          Interactions::accumulateStrainDerivative(*strain,r,term.first);
+          Interactions::accumulateStrainDerivative(*strain,axis,term.second);
         }
       }
     }

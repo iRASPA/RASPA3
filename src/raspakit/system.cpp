@@ -59,7 +59,9 @@ import threadpool;
 // import multi_site_isotherm;
 // import pressure_range;
 import bond_potential;
+import urey_bradley_potential;
 import bend_potential;
+import torsion_potential;
 import move_statistics;
 import mc_moves_probabilities;
 import mc_moves_move_types;
@@ -1533,30 +1535,92 @@ void System::reconcileDegreesOfFreedom()
   updateCenterOfMassConstraint();
 }
 
+void System::requireSupportedMinimizationConstraints() const
+{
+  // A FIXED term between flexible atoms has no energy, gradient or Hessian: the dynamics holds it as a constraint
+  // (SHAKE/RATTLE), and the minimizer, the normal modes and the elastic constants, which move every flexible atom
+  // freely, would pull the bond apart and count it as a mode of zero frequency.
+  // Only the terms that the dynamics does hold were refused ('distanceConstraints': the FIXED bonds and
+  // Urey-Bradley distances, and the bends between two FIXED bonds). The terms the dynamics refuses itself
+  // ('unsupportedDynamicsConstraints': a FIXED torsion or improper torsion, a FIXED or RIGID bend with an arm that
+  // is no FIXED bond, a FIXED term between a rigid group and an atom outside it) have no energy either and are
+  // held by nothing here, and went through: the minimum, the modes and the moduli were those of a molecule
+  // without the term. Both lists leave out the terms inside one rigid group, which the rigid body holds.
+  // The test was made by the minimization driver alone. The normal modes, the elastic constants, the Born tensors
+  // and the force constants of the phonons can be called without it, and took such a system as it came: they make
+  // the test themselves now, through this function.
+  for (const Component& component : components)
+  {
+    if (!component.distanceConstraints.empty() || !component.unsupportedDynamicsConstraints.empty())
+    {
+      std::string list;
+      for (const std::string& item : component.unsupportedDynamicsConstraints) list += std::format("  - {}\n", item);
+      throw std::runtime_error(std::format(
+          "Minimization: component '{}' has FIXED bonds, Urey-Bradley distances, torsions or FIXED/RIGID bends "
+          "outside a rigid group, which the minimization does not hold; use stiff potentials for these terms, or "
+          "make the atoms one rigid group\n{}",
+          component.name, list));
+    }
+  }
+  // The same for a framework that is not rigid, for every kind of term that has a FIXED or RIGID type: the
+  // torsions, the improper torsions and the Urey-Bradley distances were not looked at. A term inside one fixed or
+  // rigid group is held by the frame or the body (the framework does not list such terms itself); one between two
+  // rigid groups, or between a rigid and a fixed group, is held by nothing.
+  if (framework.has_value() && !framework->rigid)
+  {
+    const auto& potentials = framework->intraMolecularPotentials;
+    const auto unheld = [&](const auto& terms, const auto& isConstraint)
+    {
+      return std::ranges::any_of(
+          terms, [&](const auto& term)
+          { return isConstraint(term.type) && !framework->isInsideFixedOrRigidGroup(term.identifiers); });
+    };
+    const auto fixedTorsion = [](TorsionType type) { return type == TorsionType::Fixed; };
+    if (unheld(potentials.bonds, [](BondType type) { return type == BondType::Fixed; }) ||
+        unheld(potentials.ureyBradleys, [](UreyBradleyType type) { return type == UreyBradleyType::Fixed; }) ||
+        unheld(potentials.bends, [](BendType type) { return type == BendType::Fixed || type == BendType::Rigid; }) ||
+        unheld(potentials.torsions, fixedTorsion) || unheld(potentials.improperTorsions, fixedTorsion))
+    {
+      throw std::runtime_error(
+          "Minimization: the flexible framework has FIXED bonds, Urey-Bradley distances, torsions or FIXED/RIGID "
+          "bends outside a fixed or rigid group, which the minimization does not hold; use stiff potentials for "
+          "these terms, or make the atoms a rigid group\n");
+    }
+  }
+}
+
 void System::requireSupportedFrameworkDynamicsConstraints() const
 {
   // A flexible framework is integrated atom by atom without SHAKE/RATTLE: a FIXED bond or a FIXED/RIGID bend that
   // moves one of its flexible atoms has no energy and no force, and its atoms drifted apart (inside a rigid group or
-  // between lab-fixed atoms such a term is held by the group or the frame, and is no concern)
+  // between lab-fixed atoms such a term is held by the group or the frame, and is no concern).
+  // Two things were missed. Only the bonds and the bends were looked at: a FIXED torsion, improper torsion or
+  // Urey-Bradley distance has no energy and no force either. And a term was taken to be held unless it touches a
+  // flexible atom: in a mixed framework a term between two rigid groups, or between a rigid and a fixed group, has
+  // no flexible atom and is held by neither body, each of which moves on its own. A term is held exactly where all
+  // of its atoms are in one rigid group or all of them are lab-fixed.
   if (framework.has_value() && framework->hasMobileAtoms())
   {
-    const auto touchesFlexibleAtom = [&](const auto& identifiers)
-    { return std::ranges::any_of(identifiers, [&](std::size_t atom) { return framework->isFlexibleAtom(atom); }); };
+    const auto& potentials = framework->intraMolecularPotentials;
+    const auto unheldTerm = [&](const auto& terms, const auto& isConstraint)
+    {
+      return std::ranges::any_of(
+          terms, [&](const auto& term)
+          { return isConstraint(term.type) && !framework->isInsideFixedOrRigidGroup(term.identifiers); });
+    };
+    const auto fixedTorsion = [](TorsionType type) { return type == TorsionType::Fixed; };
     const bool unheld =
-        std::ranges::any_of(framework->intraMolecularPotentials.bonds, [&](const auto& bond)
-                            { return bond.type == BondType::Fixed && touchesFlexibleAtom(bond.identifiers); }) ||
-        std::ranges::any_of(framework->intraMolecularPotentials.bends,
-                            [&](const auto& bend)
-                            {
-                              return (bend.type == BendType::Fixed || bend.type == BendType::Rigid) &&
-                                     touchesFlexibleAtom(bend.identifiers);
-                            });
+        unheldTerm(potentials.bonds, [](BondType type) { return type == BondType::Fixed; }) ||
+        unheldTerm(potentials.ureyBradleys, [](UreyBradleyType type) { return type == UreyBradleyType::Fixed; }) ||
+        unheldTerm(potentials.bends,
+                   [](BendType type) { return type == BendType::Fixed || type == BendType::Rigid; }) ||
+        unheldTerm(potentials.torsions, fixedTorsion) || unheldTerm(potentials.improperTorsions, fixedTorsion);
     if (unheld)
     {
       throw std::runtime_error(
-          "[Molecular dynamics]: the flexible framework has FIXED bonds or FIXED/RIGID bends between flexible atoms, "
-          "which the integrator does not hold; use stiff potentials for these terms, or make the atoms a rigid "
-          "group\n");
+          "[Molecular dynamics]: the flexible framework has FIXED bonds, Urey-Bradley distances, torsions or "
+          "FIXED/RIGID bends outside a fixed or rigid group, which the integrator does not hold; use stiff "
+          "potentials for these terms, or make the atoms a rigid group\n");
     }
     // In a cell narrower than twice the cutoff the framework pairs are listed at the periodic images inside the
     // cutoff at the starting positions, and the list is not rebuilt as the atoms move: a pair that comes inside the

@@ -496,6 +496,10 @@ export struct ForceField
   void updateEwaldRealSpaceTable();
 
   static ChargeMethod chargeMethodFromString(const std::string &value);
+  /// A pair of a form with an epsilon and a sigma (Lennard-Jones and its variants, Weeks-Chandler-Andersen, MM3,
+  /// Feynman-Hibbs, CFF epsilon-sigma) of which either is zero, as the entry of no interaction; any other pair as
+  /// it is. For binary interactions that are given pair by pair, in a file or in code.
+  static VDWParameters withoutInteractionIfZero(VDWParameters interaction);
   static std::string_view chargeMethodName(ChargeMethod method);
 
   friend Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const ForceField &f);

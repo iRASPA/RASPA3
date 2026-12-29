@@ -1936,16 +1936,13 @@ EXPAND_MODULE(MODULE_NAME)
               new (self) ForceField(std::move(built));
               return;
             }
-            // a pair of a zero epsilon or sigma has no interaction, as in the 'BinaryInteractions' of a file (a
-            // Lennard-Jones pair of a zero sigma is 1 / sigma^2 in the kernels)
-            auto normalized = [](VDWParameters pair)
-            {
-              if (VDWParameters::isLennardJonesForm(pair.type) && (pair.parameters.x == 0.0 || pair.parameters.y == 0.0))
-              {
-                pair.type = VDWParameters::Type::None;
-              }
-              return pair;
-            };
+            // A pair of a zero epsilon or sigma has no interaction, as in the 'BinaryInteractions' of a file (a
+            // Lennard-Jones pair of a zero sigma is 1 / sigma^2 in the kernels). The same function as for a file:
+            // this was a copy of its first form, which took the Lennard-Jones forms only and changed nothing but
+            // the type, so that an MM3, Feynman-Hibbs, Weeks-Chandler-Andersen or CFF pair switched off with a
+            // zero kept its type and a sigma of zero, which its kernel divides by (NaN derivatives at every
+            // distance), and a Lennard-Jones pair kept the sigma of zero in an entry of no interaction.
+            auto normalized = [](VDWParameters pair) { return ForceField::withoutInteractionIfZero(pair); };
 
             const std::size_t numberOfPseudoAtoms = forceField->numberOfPseudoAtoms;
             auto pairOf = [&](const std::string& nameA, const std::string& nameB)
@@ -2020,6 +2017,9 @@ EXPAND_MODULE(MODULE_NAME)
       .def("__repr__", &ForceField::repr)
       .def_ro("pseudo_atoms", &ForceField::pseudoAtoms)
       .def_ro("vdw_parameters", &ForceField::data)
+      .def_ro("vdw_parameters_14", &ForceField::data14,
+              "The pair parameters of the intramolecular 1-4 pairs, laid out as 'vdw_parameters'; empty when the "
+              "1-4 pairs use the regular pair parameters.")
       .def_rw("use_charge", &ForceField::useCharge)
       // The settings below are those of the force field a component or a system is constructed with: both keep
       // their own copy, so a setting is made before the force field is handed to them.
@@ -2042,7 +2042,16 @@ EXPAND_MODULE(MODULE_NAME)
           "set_ewald_parameters",
           [](ForceField& f, double alpha, int3 numberOfWaveVectors)
           {
-            if (!(alpha > 0.0)) throw std::invalid_argument("set_ewald_parameters: alpha must be positive");
+            // (an alpha of zero is the undamped form of the methods with a cut-off and no reciprocal part, as in
+            // 'EwaldParameters' of a force-field file; it was refused for every method)
+            // (and an alpha that is not finite is refused as the force-field file refuses it: an infinity is
+            // positive, and no number is not known to fail the comparison in this build)
+            if (!isFiniteValue(alpha) || !(alpha > 0.0 || (alpha == 0.0 && f.usesRealSpaceChargeCorrections())))
+            {
+              throw std::invalid_argument(
+                  "set_ewald_parameters: alpha must be positive (or zero for a charge method with a cut-off: Wolf, "
+                  "damped or modified shifted force, zero dipole)");
+            }
             if (numberOfWaveVectors.x < 0 || numberOfWaveVectors.y < 0 || numberOfWaveVectors.z < 0)
             {
               throw std::invalid_argument("set_ewald_parameters: the number of wave vectors can not be negative");
@@ -3035,7 +3044,25 @@ EXPAND_MODULE(MODULE_NAME)
               throw std::invalid_argument(std::format("lambda_histogram needs {} lambda bins and {} blocks, as the component",
                                                       c.lambdaGC.numberOfSamplePoints, c.lambdaGC.numberOfBlocks));
             }
+            // What the histogram that is handed over holds is its bias, its visits and its statistics. The rest of
+            // the struct is how this component is wired into its system, none of which Python can set on a
+            // histogram: whether dU/dlambda is sampled (the 'thermodynamic_integration' of the component) and under
+            // which group of the running energy, the bin the fractional molecule is at, and what the system derives
+            // for this path (the energy of the isolated molecule, the lambda of each bin and whether the grid is one
+            // of the Van der Waals coupling alone). The whole struct was assigned: a histogram made in Python
+            // switched the thermodynamic integration off and gave up its group, and put the bookkeeping at bin 0
+            // while the atoms of the fractional molecule stayed at their lambda, so that the bias and the acceptance
+            // of the next lambda move were those of another bin; a histogram taken from another component brought
+            // the wiring of that one. The number of bins is that of the component (checked above), so the bin and
+            // the grid that are kept fit the histogram that is taken.
+            const PropertyLambdaProbabilityHistogram wiring = c.lambdaGC;
             c.lambdaGC = value;
+            c.lambdaGC.computeDUdlambda = wiring.computeDUdlambda;
+            c.lambdaGC.dUdlambdaGroupId = wiring.dUdlambdaGroupId;
+            c.lambdaGC.currentBin = wiring.currentBin;
+            c.lambdaGC.isolatedMoleculeEnergy = wiring.isolatedMoleculeEnergy;
+            c.lambdaGC.physicalLambda = wiring.physicalLambda;
+            c.lambdaGC.vdwOnlyGrid = wiring.vdwOnlyGrid;
           },
           nanobind::rv_policy::reference_internal)
         .def_ro("mc_moves_probabilities", &Component::mc_moves_probabilities)

@@ -98,7 +98,10 @@ struct EwaldExclusionFactors
     // the offset form has a cusp at r = 0 (s = r + Q): no direction, no gradient, and the pair vector is zero
     return {potential, dUdlambda, 0.0, 0.0};
   }
-  const double inverseR = 1.0 / r;
+  // (The factors per r are taken at a separation no smaller than 1e-10 Angstrom, as the pair kernel holds its own
+  // ('pair_coulomb.ixx'): with the offset of a scaled pair the derivative is finite at a separation next to zero,
+  // and over that separation and its square it left the range of a double.)
+  const double inverseR = 1.0 / std::max(r, 1.0e-10);
   return {potential, dUdlambda, firstDerivative * inverseR,
           (secondDerivative - firstDerivative * inverseR) * inverseR * inverseR};
 }
@@ -268,6 +271,9 @@ inline double coulombSelfEnergyPrefactor(const ForceField& forceField)
                              2.0 * alpha * std::numbers::inv_sqrtpi_v<double> * cutoffExponential * inverseCutoff;
 
   // C(r) with f1 = C'/r and f2 = (C'' - C'/r)/r^2
+  // (the same separation as in 'ewaldExclusionFactors' in the divisions: the cube of a separation below 1e-108 is
+  // nought, and the factor an infinity)
+  const double heldR = std::max(r, 1.0e-10);
   switch (forceField.chargeMethod)
   {
     case ForceField::ChargeMethod::Wolf:
@@ -277,8 +283,8 @@ inline double coulombSelfEnergyPrefactor(const ForceField& forceField)
       potential -= cutoffBase + cutoffPrime * (r - cutoff);
       if (r > 0.0)
       {
-        firstDerivativeFactor -= cutoffPrime / r;
-        secondDerivativeFactor += cutoffPrime / (r * r * r);
+        firstDerivativeFactor -= cutoffPrime / heldR;
+        secondDerivativeFactor += cutoffPrime / (heldR * heldR * heldR);
       }
       break;
     case ForceField::ChargeMethod::ModifiedShiftedForce:
@@ -288,8 +294,8 @@ inline double coulombSelfEnergyPrefactor(const ForceField& forceField)
       potential -= cutoffBase + cutoffPrime * (switching - 1.0) / beta;
       if (r > 0.0)
       {
-        firstDerivativeFactor -= cutoffPrime * switching / r;
-        secondDerivativeFactor -= cutoffPrime * switching * (beta - 1.0 / r) / (r * r);
+        firstDerivativeFactor -= cutoffPrime * switching / heldR;
+        secondDerivativeFactor -= cutoffPrime * switching * (beta - 1.0 / heldR) / (heldR * heldR);
       }
       break;
     }

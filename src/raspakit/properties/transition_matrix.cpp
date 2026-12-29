@@ -77,29 +77,45 @@ void TransitionMatrix::initialize()
 //   rescale every row by the same move-mix factor, which cancels in the detailed-balance ratio.
 // 1D-N CFCMC lambda hop: double3(0.0, 0.0, 0.0) — skip (integer N is unchanged).
 // (N, λ) chain: a lambda hop is a real ±1 step and is recorded like insertion/deletion.
-static void addAcceptance(double3& row, double3 Pacc, double3* squares = nullptr)
+// Whether an acceptance is recorded at all, for the collection matrix and for the local one alike. False where the
+// record is dropped; 'saturated' where an acceptance that overflowed was replaced by an accepted proposal.
+static bool recordedAcceptance(double3& Pacc, bool& saturated)
 {
-  if (Pacc.x == 0.0 && Pacc.y == 0.0 && Pacc.z == 0.0) return;
-
+  saturated = false;
   // A non-finite entry (an acceptance that overflowed, or inf * 0) would poison the row for the rest of the run:
   // std::clamp passes a NaN through, and std::isnan is compiled away under -ffast-math. A finite entry is clamped
   // (an acceptance above one leaves a negative stay); an overflowed acceptance is an accepted proposal; anything
   // else (a NaN, which fails every comparison) drops the record.
   // (and a NaN is not known to fail a comparison under -ffast-math either: the finite test reads the bits)
-  auto finite = [](double value) { return isFiniteValue(value) && value > -1.0e300 && value < 1.0e300; };
-  if (!finite(Pacc.x) || !finite(Pacc.y) || !finite(Pacc.z))
+  // Finite is every number that is one: an entry of 1e300 or more was taken for an overflow here as well, which
+  // is right for the collection matrix, where it is clamped to one anyway, and wrong for the local matrix, which
+  // multiplies the ratio by the fugacity ratio of its window first. A Metropolis ratio can reach exp(700) = 1e304,
+  // and such a ratio times a small fugacity ratio is an ordinary acceptance below one: it was recorded as an
+  // accepted proposal. Only an infinity is an overflow now; what is finite is left to the caller.
+  auto finite = [](double value) { return isFiniteValue(value); };
+  if (finite(Pacc.x) && finite(Pacc.y) && finite(Pacc.z)) return true;
+
+  // (plus infinity read off the bits, so that a NaN is not taken for one; a record with an entry that is no
+  // number is dropped whatever the others are)
+  auto overflowed = [](double value)
   {
-    // (plus infinity read off the bits, so that a NaN is not taken for one)
-    auto overflowed = [](double value)
-    {
-      if (isFiniteValue(value)) return value >= 1.0e300;
-      volatile std::uint64_t stored = std::bit_cast<std::uint64_t>(value);
-      const std::uint64_t bits = stored;
-      return bits == 0x7ff0000000000000ull;
-    };
-    if (!overflowed(Pacc.x) && !overflowed(Pacc.z)) return;
-    Pacc = double3(overflowed(Pacc.x) ? 1.0 : 0.0, 0.0, overflowed(Pacc.z) ? 1.0 : 0.0);
-  }
+    volatile std::uint64_t stored = std::bit_cast<std::uint64_t>(value);
+    const std::uint64_t bits = stored;
+    return bits == 0x7ff0000000000000ull;
+  };
+  if (isNotANumber(Pacc.x) || isNotANumber(Pacc.y) || isNotANumber(Pacc.z)) return false;
+  if (!overflowed(Pacc.x) && !overflowed(Pacc.z)) return false;
+  Pacc = double3(overflowed(Pacc.x) ? 1.0 : 0.0, 0.0, overflowed(Pacc.z) ? 1.0 : 0.0);
+  saturated = true;
+  return true;
+}
+
+static void addAcceptance(double3& row, double3 Pacc, double3* squares = nullptr)
+{
+  if (Pacc.x == 0.0 && Pacc.y == 0.0 && Pacc.z == 0.0) return;
+
+  bool saturated{};
+  if (!recordedAcceptance(Pacc, saturated)) return;
 
   Pacc.clamp(0.0, 1.0);
 
@@ -126,6 +142,19 @@ static void addLocalAcceptance(double3& row, double3 Pacc, std::span<const doubl
   // Use the original Metropolis ratio, before clipping and before the
   // sampling bias. The reverse proposal on a link uses the reciprocal
   // multiplier. A failed trial still contributes a full stay.
+  // The acceptance is looked at before anything is done with it, as in 'addAcceptance'. It was compared and its
+  // stay written anew first, so that what reached the guard of 'addAcceptance' could be finite where what came
+  // in was not: an acceptance that was no number, whose comparisons mean nothing in this build, could be recorded
+  // here as an accepted proposal while the collection matrix dropped it, and a stay that was no number was
+  // replaced by one that is. The two matrices now take and drop the same records. (An acceptance that overflowed
+  // is an accepted proposal whatever the ratio.)
+  bool saturated{};
+  if (!recordedAcceptance(Pacc, saturated)) return;
+  if (saturated)
+  {
+    addAcceptance(row, Pacc);
+    return;
+  }
   if (Pacc.z > 0.0)
   {
     // The raw ratio can reach exp(700). Test for saturation before

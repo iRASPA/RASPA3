@@ -147,9 +147,23 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairSwapMove_CFCMC(Ra
   const std::size_t indexFractionalA = system.indexOfFractionalMoleculeForMove(move, selectedComponent);
   const std::size_t indexFractionalB = system.indexOfFractionalMoleculeForMove(move, componentB);
 
-  const double fugacityA = componentA.molFraction * componentA.fugacityCoefficient.value_or(1.0) * system.pressure;
-  const double fugacityB =
-      componentBRef.molFraction * componentBRef.fugacityCoefficient.value_or(1.0) * system.pressure;
+  // The logarithm of beta f V / N of each member of the pair: of A in the volume of the box, of B in that of the
+  // pair sphere. The factors of the fugacity, of beta and of the volume are taken apart by the function the swap
+  // of a single molecule uses, and not multiplied first: the product beta * f * V of an ion of very small fugacity
+  // is below the range of a double, nought in a build that flushes such numbers, which was read as a reservoir of
+  // no fugacity (no insertion, and every deletion taken) while the sum of the two logarithms is an ordinary number.
+  const auto logInsertionA = [&](std::size_t count)
+  {
+    return MC_Moves::logInsertionPrefactor(system.beta, componentA.molFraction,
+                                           componentA.fugacityCoefficient.value_or(1.0), system.pressure,
+                                           system.simulationBox.volume, count);
+  };
+  const auto logInsertionB = [&](std::size_t count)
+  {
+    return MC_Moves::logInsertionPrefactor(system.beta, componentBRef.molFraction,
+                                           componentBRef.fugacityCoefficient.value_or(1.0), system.pressure,
+                                           sphereVolume, count);
+  };
 
   // Snapshot the committed effective type counts; threaded across the sequential tail sub-steps of the move.
   std::vector<double> tailEffectiveCounts = system.effectiveNumberOfPseudoAtomsVDW;
@@ -409,10 +423,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairSwapMove_CFCMC(Ra
     // fractionalize uniformly: A among the N_A+1 and B among the N_B+1 integer molecules.
     // (as a sum of logarithms: the factors beta f V of dissociated ions are of the order of 1e-150, their product
     // underflowed to zero and refused every insertion, while the deletion, in logarithms, went on taking them)
-    const double logPreFactor =
-        MC_Moves::logSwapPrefactor(system.beta * fugacityA * system.simulationBox.volume,
-                                   static_cast<double>(1 + oldN_A)) +
-        MC_Moves::logSwapPrefactor(system.beta * fugacityB * sphereVolume, static_cast<double>(1 + oldN_B));
+    const double logPreFactor = logInsertionA(1uz + oldN_A) + logInsertionB(1uz + oldN_B);
     const double biasTerm = lambda.biasFactor[newBin] - lambda.biasFactor[oldBin];
     // the conformations were drawn at full coupling and are placed at the new lambda (see
     // 'System::intraCoulombScalingEnergy')
@@ -727,10 +738,8 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairSwapMove_CFCMC(Ra
     }
 
     // Calculate acceptance probability: exact reciprocal of the insertion prefactor.
-    // (a reservoir of no fugacity takes every deletion: see 'logSwapPrefactor')
-    const double logPreFactor =
-        MC_Moves::logSwapPrefactor(static_cast<double>(oldN_A), system.beta * fugacityA * system.simulationBox.volume) +
-        MC_Moves::logSwapPrefactor(static_cast<double>(oldN_B), system.beta * fugacityB * sphereVolume);
+    // (a reservoir of no fugacity takes every deletion: see 'logInsertionPrefactor')
+    const double logPreFactor = -logInsertionA(oldN_A) - logInsertionB(oldN_B);
     const double biasTerm = lambda.biasFactor[newBin] - lambda.biasFactor[oldBin];
     // the reverse insertion draws the removed conformations at full coupling and places them at the old lambda
     // ln P and the bias are added before the exponential is taken (see 'biasedAcceptance')

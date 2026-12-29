@@ -243,6 +243,7 @@ StyleSpec parseStyle(const std::vector<std::string> &words)
   spec.arguments.assign(words.begin() + 2, words.end());
   if (spec.hybrid())
   {
+    bool afterList = false;
     for (const std::string &word : spec.arguments)
     {
       if (isNumber(word)) continue;
@@ -252,6 +253,14 @@ StyleSpec parseStyle(const std::vector<std::string> &words)
       {
         continue;
       }
+      // (nor is the file of 'list', the sub-style RASPA exports the 1-4 pairs with that special_bonds cannot
+      // scale: 'hybrid/overlay ... list raspa.pairs 12.0')
+      if (afterList)
+      {
+        afterList = false;
+        continue;
+      }
+      afterList = word == "list";
       spec.hybridStyles.push_back(word);
     }
   }
@@ -493,6 +502,9 @@ InputScript readInputScript(const std::filesystem::path &path, std::vector<std::
     }
     else if (command == "pair_modify")
     {
+      // ('pair_modify pair list shift no', as RASPA exports it, is about the listed 1-4 pairs alone: it says nothing
+      // of the truncation of the other pairs)
+      if (words.size() > 2 && words[1] == "pair" && words[2] == "list") continue;
       for (std::size_t i = 1; i + 1 < words.size(); ++i)
       {
         if (words[i] == "mix") script.mixing = words[i + 1];
@@ -548,6 +560,16 @@ InputScript readInputScript(const std::filesystem::path &path, std::vector<std::
       // fix ID group shake|rattle tolerance iterations N keyword values ... (b: bond types, a: angle types,
       // t: atom types, m: masses)
       if (script.shake) warnings.push_back("[LAMMPS reader] more than one 'fix shake': their constraints are merged");
+      // The group of the fix was not looked at: its bond types, angle types, atom types and masses are held in
+      // every molecule that has them, also in those the group leaves out. The groups of a deck are not read, so the
+      // constraints cannot be kept to the group; it is said, as for the fixes of the dynamics ('readDynamicsFix').
+      if (words[2] != "all")
+      {
+        warnings.push_back(std::format(
+            "[LAMMPS reader] fix {} acts on group '{}': it is converted as acting on all atoms, and holds the bonds "
+            "and angles of the listed types in every molecule that has them",
+            words[3], words[2]));
+      }
       InputScript::Shake shake = script.shake.value_or(InputScript::Shake{});
       shake.tolerance = toDouble(words[4]);
       shake.iterations = toIndex(words[5]);
@@ -597,6 +619,15 @@ InputScript readInputScript(const std::filesystem::path &path, std::vector<std::
       {
         // (the Coulomb sub-style itself is taken from the pair style; what the line says is that no pair is mixed)
         script.coulombSetForEveryPair = true;
+        continue;
+      }
+      if (words[1] == "*" && words[2] == "*" && words.size() >= 4 && words[3] == "list")
+      {
+        // 'pair_style list' computes the pairs of its file (RASPA exports the 1-4 pairs with it that special_bonds
+        // cannot scale). The file is not read: said once, in place of the remark on a wildcard that is not expanded.
+        warnings.push_back(
+            "[LAMMPS reader] the pairs of 'pair_style list' are not read: the Van der Waals interaction of the "
+            "listed pairs (1-4 pairs with their own scaling) is not converted");
         continue;
       }
       if (words[1] == "*" || words[2] == "*" || words[1].contains('*') || words[2].contains('*'))
@@ -807,7 +838,58 @@ DataFile readData(const std::filesystem::path &path, std::vector<std::string> &w
     }
     else if (section == "Atoms")
     {
-      if (!sectionComment.empty()) data.atomStyle = tokens(sectionComment)[0];
+      // The columns of an atom line are those of its style. The styles read are the six below; every other one
+      // ('hybrid full sphere', 'sphere', 'dipole', 'ellipsoid', 'electron', ...) was read as 'atomic', an id, a type
+      // and three coordinates: the molecule and the charge of the atoms were lost, or a column that is no
+      // coordinate (a diameter, a density) was taken for one, without a word. Such a section is refused. The style
+      // is that of the comment after 'Atoms'; a comment that names none of the six (a list of the columns, say)
+      // leaves the style to the atom_style command of the script, as LAMMPS does, and that is said.
+      {
+        // the style without the suffix of an accelerator package, when it is one that is read
+        const auto readStyle = [](std::string style) -> std::optional<std::string>
+        {
+          for (const std::string_view suffix : {"/kk/host", "/kk/device", "/kk", "/omp", "/gpu", "/intel", "/opt"})
+          {
+            if (style.ends_with(suffix))
+            {
+              style.erase(style.size() - suffix.size());
+              break;
+            }
+          }
+          if (style != "full" && style != "molecular" && style != "bond" && style != "angle" && style != "charge" &&
+              style != "atomic")
+          {
+            return std::nullopt;
+          }
+          return style;
+        };
+        std::string named = data.atomStyle;
+        const std::vector<std::string> commentWords = tokens(sectionComment);
+        if (!commentWords.empty())
+        {
+          if (readStyle(commentWords[0]).has_value() || !atomStyle.has_value())
+          {
+            named = commentWords[0];
+          }
+          else
+          {
+            warnings.push_back(std::format(
+                "[LAMMPS reader] the comment '{}' after 'Atoms' names no atom style that is read: the atom_style "
+                "'{}' of the input script is used",
+                sectionComment, *atomStyle));
+          }
+        }
+        const std::optional<std::string> style = readStyle(named);
+        if (!style.has_value())
+        {
+          throw std::runtime_error(std::format(
+              "[LAMMPS reader] atom_style '{}' is not read: the Atoms section is read for the styles atomic, charge, "
+              "bond, angle, molecular and full (the style is taken from the comment after 'Atoms' in the data file, "
+              "or else from the atom_style command of the input script)",
+              named));
+        }
+        data.atomStyle = *style;
+      }
       nextSection = readSection(
           section, sectionComment,
           [&](const std::vector<std::string> &words, const std::string &original)
@@ -1162,6 +1244,7 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
   // fused lj/cut/coul/wolf, lj/cut/coul/dsf) take the damping alpha first and the cut-offs after it, a fused style
   // the VDW and then the Coulomb cut-off, a table style its interpolation keyword and table length.
   std::vector<std::pair<std::string, std::vector<double>>> pairStyleNumbers{};
+  bool listFileSeen = false;
   if (script.pair.hybrid())
   {
     for (const std::string &argument : script.pair.arguments)
@@ -1169,6 +1252,11 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
       if (isNumber(argument))
       {
         if (!pairStyleNumbers.empty()) pairStyleNumbers.back().second.push_back(toDouble(argument));
+      }
+      else if (!pairStyleNumbers.empty() && pairStyleNumbers.back().first == "list" &&
+               pairStyleNumbers.back().second.empty() && !listFileSeen)
+      {
+        listFileSeen = true;  // (the file of the listed pairs: an argument of 'list', no sub-style)
       }
       else if (pairStyleNumbers.empty() || pairStyleNumbers.back().first != "table" ||
                !(argument == "linear" || argument == "spline" || argument == "lookup" || argument == "bitmap"))
@@ -1192,7 +1280,8 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
   bool charmmForceSwitch = false;
   for (auto [style, numbers] : pairStyleNumbers)
   {
-    if (style == "table" || numbers.empty()) continue;
+    // (the cut-off of 'list' is the distance its listed pairs are looked for over, no cut-off of the other pairs)
+    if (style == "table" || style == "list" || numbers.empty()) continue;
     if (style.contains("coul/wolf") || style.contains("coul/dsf"))
     {
       (style.contains("coul/wolf") ? wolf : dampedShiftedForce) = true;

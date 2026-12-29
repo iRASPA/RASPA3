@@ -307,6 +307,12 @@ std::string writeInputScript(const Topology &topology)
   const std::vector<std::string> vdwStyles = topology.pairStyles();
   const bool anyZeroPair =
       std::any_of(topology.pairs.begin(), topology.pairs.end(), [](const PairEntry &p) { return p.term.style == "zero"; });
+  // The 1-4 pairs that special_bonds cannot scale are in the pair list file, with 'special_bonds lj' at zero. The
+  // script only said so in a note ("add 'list ...' to the pair_style"): run as it was written it computed no 1-4
+  // Van der Waals interaction at all. 'pair_style list' is now a sub-style of 'hybrid/overlay', next to the
+  // styles of the other pairs, with 'pair_coeff * * list' for it. (It works on the atom ids, for which the atom
+  // style 'full' keeps a map, and ignores special_bonds.)
+  const bool listed = !topology.pairList.empty();
   bool overlay = false;
   bool hybrid = false;
   std::string pairStyle{};
@@ -314,7 +320,7 @@ std::string writeInputScript(const Topology &topology)
   if (topology.useCharge)
   {
     coulomb = coulombStyle(topology, notes);
-    std::optional<std::string> fused = (vdwStyles.size() == 1 && !anyZeroPair)
+    std::optional<std::string> fused = (vdwStyles.size() == 1 && !anyZeroPair && !listed)
                                            ? fusedPairStyle(vdwStyles.front(), topology)
                                            : std::nullopt;
     if (fused.has_value())
@@ -327,6 +333,13 @@ std::string writeInputScript(const Topology &topology)
       pairStyle = "hybrid/overlay " + coulomb;
       for (const std::string &style : vdwStyles) pairStyle += " " + vdwStyleArguments(style, topology);
     }
+  }
+  else if (listed)
+  {
+    hybrid = true;
+    pairStyle = "hybrid/overlay";
+    for (const std::string &style : vdwStyles) pairStyle += " " + vdwStyleArguments(style, topology);
+    if (anyZeroPair || vdwStyles.empty()) pairStyle += std::format(" zero {}", formatValue(topology.cutOffVDW));
   }
   else
   {
@@ -346,17 +359,24 @@ std::string writeInputScript(const Topology &topology)
       if (anyZeroPair) pairStyle += std::format(" zero {}", formatValue(topology.cutOffVDW));
     }
   }
+  if (listed)
+  {
+    // (the cut-off of the style is the distance over which a listed pair is looked for, and what a line without a
+    // cut-off of its own takes: every line has one, the largest of them is given)
+    const double listCutOff =
+        topology.hasFramework ? std::max(topology.cutOffVDW, topology.cutOffFrameworkVDW) : topology.cutOffVDW;
+    pairStyle += std::format(" list {} {}", topology.options.pairListFile, formatValue(listCutOff));
+  }
   std::print(out, "pair_style {}\n", pairStyle);
   if (topology.special.present)
   {
     std::print(out, "special_bonds lj 0.0 0.0 {} coul 0.0 0.0 {}\n", formatValue(topology.special.vdw14),
                formatValue(topology.special.coul14));
   }
-  if (!topology.pairList.empty())
+  if (listed)
   {
-    notes.push_back("scaled 1-4 VDW pairs are supplied through pair_style list (see the .pairs file); add "
-                    "'list " + topology.options.pairListFile + " " + formatValue(topology.cutOffVDW) +
-                    "' to the hybrid/overlay pair_style and 'pair_coeff * * list'");
+    notes.push_back("the 1-4 VDW pairs that special_bonds cannot scale are computed by the sub-style 'list' of the "
+                    "pair_style, from the file " + topology.options.pairListFile + " (special_bonds lj is zero)");
   }
   if (topology.hasFramework && std::abs(topology.cutOffFrameworkVDW - topology.cutOffVDW) > 1e-10)
   {
@@ -411,6 +431,7 @@ std::string writeInputScript(const Topology &topology)
       if (!pair.term.note.empty()) line += "  # " + pair.term.note;
       std::print(out, "{}\n", line);
     }
+    if (listed) std::print(out, "pair_coeff * * list\n");
   }
   {
     // The mixing rule is informative only (every pair is written explicitly), but it lets a reader recover it.
@@ -419,6 +440,9 @@ std::string writeInputScript(const Topology &topology)
                                                                                        : "geometric";
     std::print(out, "pair_modify mix {}{}{}\n", mix, topology.anyTail ? " tail yes" : "",
                topology.anyShift ? " shift yes" : "");
+    // (an intramolecular pair of RASPA is not shifted, whatever the pairs between molecules are: the listed pairs
+    // would otherwise be shifted to zero at their cut-off with the others)
+    if (listed && topology.anyShift) std::print(out, "pair_modify pair list shift no\n");
   }
   if (topology.useCharge && topology.chargeMethod == ForceField::ChargeMethod::Ewald)
   {

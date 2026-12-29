@@ -67,7 +67,14 @@ struct SpeciesData
   std::array<double, 7> coefficientsHigh;   // a1..a7 for [temperatureMid, temperatureHigh]
 };
 
-const std::array<SpeciesData, 1938> speciesDatabase = {{
+// The species of the ideal gas only. Three records of the database that are of a solid were here as well ("beta
+// HMX 198-54", "TNT Solid Yin" and "Tetryl Solid Yin"): a single polynomial up to the melting point, written with
+// the cross-over at one end of its range and a second set of coefficients that is all zeros. A solid has no
+// ideal-gas partition function to begin with, and above the cross-over (for the first from 273 to 544 K, all of
+// its range) the zeros gave H = S = G = 0 as if that were the data. The gas of each of the three has its own record
+// ("C4H8N8O8 HMX", "C7H5(NO2)3 (TNT)" and "C7H5N5O8 Tetryl"); "Tetryl" by itself, which matched two records and
+// was refused for that, now finds the gas.
+const std::array<SpeciesData, 1935> speciesDatabase = {{
     SpeciesData{"AR REF ELEMENT"sv,
         {{{"AR"sv, 1}, {""sv, 0}, {""sv, 0}, {""sv, 0}, {""sv, 0}}},
         200, 1000, 6000,
@@ -4173,11 +4180,6 @@ const std::array<SpeciesData, 1938> speciesDatabase = {{
         200, 1000, 6000,
         {7.43521829E+00, 1.61310615E-02, 7.70227933E-05, -1.16433505E-07, 4.87658485E-11, -1.84131265E+04, 9.21100356E-01},
         {1.61928145E+01, 2.41315425E-02, -8.73508032E-06, 1.41727945E-09, -8.51392369E-14, -2.22775039E+04, -5.17666230E+01}},
-    SpeciesData{"beta HMX  198-54"sv,
-        {{{"C"sv, 4}, {"H"sv, 8}, {"N"sv, 8}, {"O"sv, 8}, {""sv, 0}}},
-        273, 273, 544,
-        {1.98869801E+01, -1.81294709E-01, 1.61616632E-03, -3.42368774E-06, 2.30310100E-09, 2.53647932E+03, -6.68953236E+01},
-        {0.00000000E+00, 0.00000000E+00, 0.00000000E+00, 0.00000000E+00, 0.00000000E+00, 0.00000000E+00, 0.00000000E+00}},
     SpeciesData{"C4H8N8O8 HMX"sv,
         {{{"C"sv, 4}, {"H"sv, 8}, {"N"sv, 8}, {"O"sv, 8}, {""sv, 0}}},
         200, 1000, 6000,
@@ -6113,11 +6115,6 @@ const std::array<SpeciesData, 1938> speciesDatabase = {{
         200, 1000, 6000,
         {1.98035161E+00, 8.65174528E-02, -5.09141763E-05, -4.86559044E-09, 1.10255797E-11, -5.99450541E+03, 2.10908986E+01},
         {2.68665120E+01, 2.47027504E-02, -9.26818384E-06, 1.53609119E-09, -9.35524042E-14, -1.32319061E+04, -1.09179012E+02}},
-    SpeciesData{"TNT    Solid Yin"sv,
-        {{{"C"sv, 7}, {"H"sv, 5}, {"N"sv, 3}, {"O"sv, 6}, {""sv, 0}}},
-        290, 353, 353.8,
-        {4.76323267E+03, -6.62925737E+01, 3.45483562E-01, -7.95964538E-04, 6.85394484E-07, -2.83973511E+05, -1.70172124E+04},
-        {0.00000000E+00, 0.00000000E+00, 0.00000000E+00, 0.00000000E+00, 0.00000000E+00, 0.00000000E+00, 0.00000000E+00}},
     SpeciesData{"C7H5(NO2)3 (TNT)"sv,
         {{{"C"sv, 7}, {"H"sv, 5}, {"N"sv, 3}, {"O"sv, 6}, {""sv, 0}}},
         200, 1000, 6000,
@@ -6128,11 +6125,6 @@ const std::array<SpeciesData, 1938> speciesDatabase = {{
         200, 1000, 6000,
         {5.96187207E+00, 7.78982455E-02, -2.52948944E-05, -2.93860983E-08, 1.91459185E-11, -1.00202070E+04, 6.20836119E+00},
         {2.96870690E+01, 2.72801050E-02, -1.02340602E-05, 1.69516526E-09, -1.03235724E-13, -1.73770968E+04, -1.20139902E+02}},
-    SpeciesData{"Tetryl Solid Yin"sv,
-        {{{"C"sv, 7}, {"H"sv, 5}, {"N"sv, 5}, {"O"sv, 8}, {""sv, 0}}},
-        290, 401.5, 401.5,
-        {-2.53679003E+03, 2.97271189E+01, -1.28541885E-01, 2.45677286E-04, -1.74152468E-07, 1.72331689E+05, 9.51707706E+03},
-        {0.00000000E+00, 0.00000000E+00, 0.00000000E+00, 0.00000000E+00, 0.00000000E+00, 0.00000000E+00, 0.00000000E+00}},
     SpeciesData{"C7H5N5O8 Tetryl"sv,
         {{{"C"sv, 7}, {"H"sv, 5}, {"N"sv, 5}, {"O"sv, 8}, {""sv, 0}}},
         200, 1000, 6000,

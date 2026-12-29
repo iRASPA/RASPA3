@@ -199,7 +199,8 @@ std::string System::writeInitializationStatusReport(std::size_t currentCycle, st
     const PropertyLambdaProbabilityHistogram& histogram =
         c.fixedLambdaBin.has_value() ? c.fixedLambdaHistogram() : c.lambdaGC;
     double averageOccupancy = histogram.occupancy();
-    double lambda = histogram.lambdaValue();
+    // (the strength of the coupling, which on the grid of a transition matrix is not the bin times its width)
+    double lambda = histogram.currentCoordinate();
 
     if (histogram.computeDUdlambda)
     {
@@ -289,7 +290,8 @@ std::string System::writeEquilibrationStatusReportMC(std::size_t currentCycle,
     const PropertyLambdaProbabilityHistogram& histogram =
         c.fixedLambdaBin.has_value() ? c.fixedLambdaHistogram() : c.lambdaGC;
     double averageOccupancy = histogram.occupancy();
-    double lambda = histogram.lambdaValue();
+    // (the strength of the coupling, which on the grid of a transition matrix is not the bin times its width)
+    double lambda = histogram.currentCoordinate();
 
     if (histogram.computeDUdlambda)
     {
@@ -482,7 +484,8 @@ std::string System::writeEquilibrationStatusReportMD(std::size_t currentCycle, s
     const PropertyLambdaProbabilityHistogram& histogram =
         c.fixedLambdaBin.has_value() ? c.fixedLambdaHistogram() : c.lambdaGC;
     double averageOccupancy = histogram.occupancy();
-    double lambda = histogram.lambdaValue();
+    // (the strength of the coupling, which on the grid of a transition matrix is not the bin times its width)
+    double lambda = histogram.currentCoordinate();
 
     if (histogram.computeDUdlambda)
     {
@@ -832,7 +835,8 @@ std::string System::writeProductionStatusReportMC(const std::string& statusLine,
     const PropertyLambdaProbabilityHistogram& histogram =
         c.fixedLambdaBin.has_value() ? c.fixedLambdaHistogram() : c.lambdaGC;
     double averageOccupancy = histogram.occupancy();
-    double lambda = histogram.lambdaValue();
+    // (the strength of the coupling, which on the grid of a transition matrix is not the bin times its width)
+    double lambda = histogram.currentCoordinate();
 
     if (histogram.computeDUdlambda)
     {
@@ -1215,7 +1219,8 @@ std::string System::writeProductionStatusReportMD(std::size_t currentCycle, std:
     const PropertyLambdaProbabilityHistogram& histogram =
         c.fixedLambdaBin.has_value() ? c.fixedLambdaHistogram() : c.lambdaGC;
     double averageOccupancy = histogram.occupancy();
-    double lambda = histogram.lambdaValue();
+    // (the strength of the coupling, which on the grid of a transition matrix is not the bin times its width)
+    double lambda = histogram.currentCoordinate();
 
     if (histogram.computeDUdlambda)
     {

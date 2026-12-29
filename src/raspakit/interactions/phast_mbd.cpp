@@ -124,7 +124,17 @@ struct Spectrum
     {
       Interactions::requirePHASTGPU();
 #ifdef RASPA_PHAST_CUDA
-      phast_cuda_spectrum(static_cast<int>(n), vectors.data(), lambda.data(), strain ? inverseRoot.data() : nullptr);
+      // An eigensolver that does not converge is the same on the device as with LAPACK below: a trial with such a
+      // matrix is rejected, and a state that has to be evaluated stops the run. (The device threw for both, so that
+      // a trial move ended a run on the GPU that the CPU went on with.) The eigenvectors are asked for where the
+      // LAPACK job asks for them.
+      const int info = phast_cuda_spectrum(static_cast<int>(n), vectors.data(), lambda.data(),
+                                           strain ? inverseRoot.data() : nullptr, strain);
+      if (info)
+      {
+        if (trial) return false;
+        throw std::runtime_error(std::format("PHAST-MBD: Dsyevd failed ({})", info));
+      }
 #endif
     }
     else
@@ -239,7 +249,9 @@ void dispersionStrain(const SimulationBox& box, const Sites& sites, double dampi
                           }
                         grad += ((t->da * trace + t->db * quadratic) / r) * dr;
                         const double factor = zeroPointUnit() * weight * sites[i].scale * sites[j].scale;
-                        Interactions::accumulateStrainDerivative(strain, factor * grad, dr);
+                        // (the displacement first: the gradient is not along it. The trace is invariant under
+                        // a rotation of all the sites, so that the sum over the pairs is symmetric either way.)
+                        Interactions::accumulateStrainDerivative(strain, dr, factor * grad);
                       });
     }
 }

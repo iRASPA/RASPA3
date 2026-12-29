@@ -184,13 +184,25 @@ static nlohmann::json jsonStatistics(const MoveStatistics<double3>& move)
   return status;
 }
 
+// A move is listed where it was called or tried. The calls alone decided, and a cross-system move counts its call
+// once, for the component and the box it was drawn for, while its trials are kept where the change is tried: the
+// Gibbs identity change tries the other component in the other box, which was never drawn for the move when only
+// the first lists the change, and whose trials and acceptances were then left out of the output. (The compact
+// table of the status report lists a move by its calls or its attempts already.)
+static bool calledOrTried(const MoveStatistics<double>& move) { return move.allCounts > 0 || move.totalCounts > 0.0; }
+
+static bool calledOrTried(const MoveStatistics<double3>& move)
+{
+  return move.allCounts > 0 || move.totalCounts.x > 0.0 || move.totalCounts.y > 0.0 || move.totalCounts.z > 0.0;
+}
+
 const std::string MCMoveStatistics::writeMCMoveStatistics() const
 {
   std::ostringstream stream;
   for(std::size_t i = 0; i != stats.size(); ++i)
   {
     std::visit([&stream, i](auto&& s){
-        if(s.allCounts > 0)
+        if(calledOrTried(s))
         {
           std::print(stream, "{}", formatStatistics(Move::moveNames[i], s)); 
         }
@@ -246,7 +258,7 @@ std::string MCMoveStatistics::repr() const
   for(std::size_t i = 0; i != stats.size(); ++i)
   {
     std::visit([&stream, i](auto&& s){
-        if(s.allCounts > 0)
+        if(calledOrTried(s))
         {
           std::print(stream, "{}", formatStatistics(Move::moveNames[i], s)); 
         }

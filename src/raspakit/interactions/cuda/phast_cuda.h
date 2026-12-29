@@ -5,7 +5,9 @@
 extern "C"
 {
   void phast_cuda_initialize();
-  void phast_cuda_spectrum(int n, double* a, double* lambda, double* inverseRoot);
+  // Returns nought, or the positive 'info' of an eigensolver that did not converge (nothing is written then); every
+  // other failure throws. The eigenvectors replace 'a' only with 'wantVectors' (or an 'inverseRoot').
+  int phast_cuda_spectrum(int n, double* a, double* lambda, double* inverseRoot, bool wantVectors);
   void phast_cuda_set_host(int n, const double* projection, bool induction);
   void phast_cuda_project(int n, const double* b, double* out, bool induction);
   void phast_cuda_set_weights(int h, int nq, const double* weights);
