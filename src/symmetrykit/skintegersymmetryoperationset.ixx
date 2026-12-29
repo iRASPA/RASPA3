@@ -15,7 +15,9 @@ import skasymmetricunit;
 export struct SKIntegerSymmetryOperationSet
 {
   std::unordered_set<SKSeitzIntegerMatrix, SKSeitzIntegerMatrix::hashFunction> operations;
-  Centring centring;
+  // (a set of operations as given has no centring of its own: primitive. No constructor set the member, and a
+  // copy of the set, as 'fullSeitzMatrices' returns, read it without a value.)
+  Centring centring{Centring::primitive};
 
   SKIntegerSymmetryOperationSet();
   // SKIntegerSymmetryOperationSet(std::unordered_set<SKSeitzIntegerMatrix> &operations);

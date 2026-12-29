@@ -294,3 +294,27 @@ TEST(forcefield_options, angular_morse_switch_energy_components_and_cartesian_de
     }
   }
 }
+
+// A value of the wrong type was passed over without a word, and the run went on with the default: a cut-off given
+// as the string "12.0" left the cut-off at 12 only because that is the default, and tail-correction pairs given as
+// an object were not applied.
+TEST(forcefield_options, values_of_the_wrong_type_are_refused)
+{
+  EXPECT_THROW(parse(R"("CutOffCoulomb": "14.0")"), std::runtime_error);
+  EXPECT_THROW(parse(R"("CutOffFrameworkVDW": true)"), std::runtime_error);
+  EXPECT_THROW(parse(R"("CutOffMoleculeVDW": [10.0])"), std::runtime_error);
+  EXPECT_THROW(parse(R"("CutOff": "automatic")"), std::runtime_error);
+  EXPECT_THROW(parse(R"("EwaldPrecision": true)"), std::runtime_error);
+  EXPECT_THROW(parse(R"("EwaldParameters": 0.3)"), std::runtime_error);
+  EXPECT_THROW(parse(R"("TailCorrectionPairs": {"CH4": "CH4"})"), std::runtime_error);
+  EXPECT_THROW(parse(R"("NoTailCorrectionPairs": "CH4")"), std::runtime_error);
+  EXPECT_THROW(parse(R"("ShiftedPotentialPairs": 1)"), std::runtime_error);
+  EXPECT_THROW(parse(R"("TruncatedPotentialPairs": "CH4")"), std::runtime_error);
+
+  // the forms that are read
+  std::optional<ForceField> forceField = parse(R"("CutOffCoulomb": 14.0, "EwaldPrecision": "High")");
+  ASSERT_TRUE(forceField.has_value());
+  EXPECT_DOUBLE_EQ(forceField->cutOffCoulomb, 14.0);
+  EXPECT_NO_THROW(parse(R"("CutOffCoulomb": "auto")"));
+  EXPECT_NO_THROW(parse(R"("CutOffMoleculeVDW": "auto", "CutOffFrameworkVDW": 11.0)"));
+}

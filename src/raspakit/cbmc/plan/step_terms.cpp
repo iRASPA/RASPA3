@@ -456,13 +456,27 @@ void prepareRingSampler(CBMC::GrowStep &step, const ConnectivityTable &connectiv
     {
       if (id == currentBead) return true;
       if (step.previousBead.has_value() && id == step.previousBead.value()) return true;
-      // an anchored ring has no orientation left to decide a parity with: every centre it completes is monitored
+      // an anchored ring has no orientation left to decide a parity with: every centre it completes is kept
       if (ring.anchored() && id < placed.size() && placed[id]) return true;
       return contains(nextBeads, id);
     };
+    // (of an anchored ring the Monte-Carlo keeps the centres among the frame and the grown beads; one with another
+    // placed atom is tested on the conformation it drew, see 'GrowStep::RingSamplerData::outsidePotentials')
+    auto isInside = [&](std::size_t id) { return contains(ring.placedFrame, id) || contains(nextBeads, id); };
     for (const ChiralCenter &center : chiralCenters)
     {
-      if (std::ranges::all_of(center.ids, isKnown)) ring.monitoredChiralCenters.push_back(center);
+      if (!std::ranges::all_of(center.ids, isKnown)) continue;
+      // (a centre without a bead of this step was settled by the steps that placed its atoms: nothing drawn here
+      // changes it)
+      if (!std::ranges::any_of(center.ids, [&](std::size_t id) { return contains(nextBeads, id); })) continue;
+      if (ring.anchored() && !std::ranges::all_of(center.ids, isInside))
+      {
+        ring.outsideChiralCenters.push_back(center);
+      }
+      else
+      {
+        ring.monitoredChiralCenters.push_back(center);
+      }
     }
   }
 }
@@ -597,8 +611,22 @@ void CBMC::prepareStep(GrowStep& step, const ConnectivityTable& connectivity, co
     {
       // Nothing is left to the spin: with the spin, the bond that closes the ring onto the second placed atom was
       // neither in the spin weight nor kept by the rotation, and the ring was torn from the unit at no cost.
-      step.ring.internalPotentials.bends = step.intra.bends;
-      step.ring.internalPotentials.torsions = step.intra.torsions;
+      // (but the terms that reach a placed atom outside the unit, which weigh the conformation instead: see
+      // 'GrowStep::RingSamplerData::outsidePotentials')
+      const auto inside = [&](std::size_t id) { return contains(step.ring.placedFrame, id) || contains(nextBeads, id); };
+      for (const BendPotential &bend : step.intra.bends)
+      {
+        const bool constraint = bend.type == BendType::Fixed || bend.type == BendType::Rigid;
+        (constraint || std::ranges::all_of(bend.identifiers, inside) ? step.ring.internalPotentials
+                                                                     : step.ring.outsidePotentials)
+            .bends.push_back(bend);
+      }
+      for (const TorsionPotential &torsion : step.intra.torsions)
+      {
+        (std::ranges::all_of(torsion.identifiers, inside) ? step.ring.internalPotentials
+                                                          : step.ring.outsidePotentials)
+            .torsions.push_back(torsion);
+      }
       return;
     }
     for (const TorsionPotential &torsion : step.intra.torsions)

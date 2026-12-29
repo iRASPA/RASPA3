@@ -25,7 +25,10 @@ namespace
 {
 // The unit system is a runtime setting of RASPA, so the energy conversions are read on use.
 const double &toKCal = Units::EnergyToKCalPerMol;
-double kelvinPerKCal() { return Units::KCalPerMolToEnergy * Units::EnergyToKelvin; }
+// Kelvin per kcal/mol, of the units themselves: the parameters converted with it are written in K to files that
+// are read in physical units. (It was the product of two conversions of the unit system in use, which are both
+// one in reduced units: every energy read was then 503 times too small.)
+constexpr double kelvinPerKCal() { return 1000.0 * Units::CalToJoule / Units::MolarGasConstant; }
 constexpr double toDeg = Units::RadiansToDegrees;
 
 LAMMPS::Term zero(std::string note, std::string coefficients = {})

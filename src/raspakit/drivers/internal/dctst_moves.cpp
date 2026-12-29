@@ -180,6 +180,15 @@ void DcTSTMoves::validateSystem(const System& system, std::size_t taggedComponen
   // Both stages need a reaction bead with a well-defined thermal speed.
   {
     const Component& tagged = system.components[taggedComponent];
+    // (a bead that the molecule does not have: the tests below passed over it, and the drivers then read the
+    // atom past the end of the molecule. The input reader refuses it; a driver that is built in code does not
+    // go through the reader.)
+    if (tagged.startingBead >= tagged.atoms.size())
+    {
+      throw std::runtime_error(std::format("dcTST: '{}': the reaction bead {} of the tagged component '{}' does "
+                                           "not exist (the component has {} atoms)\n",
+                                           driverName, tagged.startingBead, tagged.name, tagged.atoms.size()));
+    }
     if (!tagged.rigid && tagged.startingBead < tagged.atoms.size() &&
         !tagged.rigidFragmentContaining(tagged.startingBead).has_value() &&
         !(tagged.atomMass(tagged.startingBead, tagged.atoms[tagged.startingBead]) > 0.0))

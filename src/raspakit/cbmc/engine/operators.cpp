@@ -37,6 +37,7 @@ import chiral_center;
 import cbmc_util;
 import cbmc_constants;
 import cbmc_grow_step;
+import intra_molecular_potentials;
 import cbmc_torsion_selection;
 import cbmc_flexible_base;
 import cbmc_rigid_tilt;
@@ -114,6 +115,13 @@ bool oldStepParityHolds(const Component &component, const std::vector<Atom> &cha
   if (step.kind == CBMC::GrowStep::Kind::CloseRing)
   {
     for (const ChiralCenter &center : step.ring.monitoredChiralCenters)
+    {
+      if (CBMC::chiralSignedVolume(center.ids, chainAtoms) * CBMC::chiralSignedVolume(center.ids, component.atoms) <
+          0.0)
+        return false;
+    }
+    // (the centres of an anchored ring with a placed atom outside its frame, tested on the conformation drawn)
+    for (const ChiralCenter &center : step.ring.outsideChiralCenters)
     {
       if (CBMC::chiralSignedVolume(center.ids, chainAtoms) * CBMC::chiralSignedVolume(center.ids, component.atoms) <
           0.0)
@@ -334,27 +342,48 @@ std::vector<CBMC::StepTrial> seedTrials(RandomNumber &random, const CBMC::Growth
 
 // Anchored ring closure (a ring closed from a placed rigid unit it is bonded to at a second atom, see
 // 'GrowStep::RingSamplerData::placedFrame'): the ring has no orientation and no spin to choose, so the trial
-// directions are independent conformations of the ring, each drawn by the internal Monte-Carlo on all the bonded
-// terms of the step, each with a torsion weight of one. With 'pinOld' the old conformation is trial 0.
+// directions are independent conformations of the ring, each drawn by the internal Monte-Carlo on the bonded
+// terms of the step among the unit and the ring. The bends and torsions that reach another placed atom are the
+// torsion weight of the trial, exp(-beta U_outside), and a centre with such an atom of the wrong parity makes it a
+// dead one (see 'GrowStep::RingSamplerData::outsidePotentials'). With 'pinOld' the old conformation is trial 0, with
+// the weight of its own outside terms.
 std::vector<CBMC::StepTrial> anchoredRingTrials(RandomNumber &random, const CBMC::GrowthSettings &settings, double beta,
                                                 const Component &component, std::vector<Atom> &chainAtoms,
                                                 const CBMC::GrowStep &step, std::size_t numberOfTrialDirections,
                                                 bool pinOld)
 {
   std::vector<CBMC::StepTrial> trials(numberOfTrialDirections);
+  const Potentials::IntraMolecularPotentials &outside = step.ring.outsidePotentials;
+  const bool weighed = !outside.bends.empty() || !outside.torsions.empty();
+  // the weight of the conformation the chain holds
+  const auto logOutsideWeight = [&]()
+  {
+    if (!weighed) return 0.0;
+    return -beta * (outside.calculateBendSmallMCEnergies(chainAtoms) + outside.calculateTorsionEnergies(chainAtoms));
+  };
   std::size_t first = 0;
+  const std::vector<Atom> held = CBMC::stepBeadPositions(chainAtoms, step);
   if (pinOld)
   {
-    trials[0] = {CBMC::stepBeadPositions(chainAtoms, step), 0.0, !oldStepParityHolds(component, chainAtoms, step)};
+    trials[0] = {held, logOutsideWeight(), !oldStepParityHolds(component, chainAtoms, step)};
     first = 1;
   }
   for (std::size_t i = first; i != numberOfTrialDirections; ++i)
   {
     std::optional<std::vector<Atom>> ring =
         CBMC::generateRingConformation(random, settings, beta, component, chainAtoms, step);
-    trials[i] = ring.has_value() ? CBMC::StepTrial{std::move(ring.value()), 0.0}
-                                 : CBMC::StepTrial{CBMC::stepBeadPositions(chainAtoms, step), 0.0, true};
+    if (!ring.has_value())
+    {
+      trials[i] = CBMC::StepTrial{CBMC::stepBeadPositions(chainAtoms, step), 0.0, true};
+      continue;
+    }
+    CBMC::placeStepBeads(chainAtoms, step, ring.value());
+    const bool parity = step.ring.outsideChiralCenters.empty() || oldStepParityHolds(component, chainAtoms, step);
+    const double logWeight = logOutsideWeight();
+    trials[i] = CBMC::StepTrial{std::move(ring.value()), parity ? logWeight : 0.0, !parity};
   }
+  // (the chain as it was handed over: the old beads of a retrace)
+  CBMC::placeStepBeads(chainAtoms, step, held);
   return trials;
 }
 

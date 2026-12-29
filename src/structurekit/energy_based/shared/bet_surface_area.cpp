@@ -148,7 +148,9 @@ LinearFit fitLine(std::span<const IsothermPoint> points, double xLow, double xHi
   for (const IsothermPoint &point : points)
   {
     const double x = point.relativePressure;
-    if (x < xLow || x > xHigh || !(point.moleculesPerCell > 0.0) || !(x < 1.0)) continue;
+    // (a point at zero pressure is no point of the BET line: with a loading given there, x / (n (1 - x)) is zero,
+    // and the line was pulled through the origin by it)
+    if (x < xLow || x > xHigh || !(point.moleculesPerCell > 0.0) || !(x < 1.0) || !(x > 0.0)) continue;
     const double y = x / (point.moleculesPerCell * (1.0 - x));
     if (isBoundedValue(y)) sums.add(x, y);
   }
@@ -539,7 +541,11 @@ std::optional<BETSurfaceArea::ValidWindows> findValidWindows(std::span<const Iso
     std::size_t below = i, above = i;
     while (below > 0 && rising[below].relativePressure == here) --below;
     while (above + 1 < rising.size() && rising[above].relativePressure == here) ++above;
-    const double low = std::min(rising[below].relativePressure, here);
+    // (a neighbour below at zero pressure, the origin of an isotherm that is given with it, is no neighbour in
+    // ln x: the first positive pressure is then the lowest, as it is without that point. Taken as the neighbour,
+    // it left that pressure a width of zero, and every window that begins there a weight of zero.)
+    double low = std::min(rising[below].relativePressure, here);
+    if (!(low > 0.0)) low = here;
     const double high = std::max(rising[above].relativePressure, here);
     width[i] = low > 0.0 && high > low ? 0.5 * std::log(high / low) : 0.0;
   }
@@ -818,7 +824,12 @@ void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, doub
   if (!chosen.ok && !result.condensationLimited)
   {
     // Sparse measurements may resolve a line but no full search interval.
-    xLow = result.isotherm.front().relativePressure;
+    // (From the lowest pressure above zero: the origin of an isotherm given with it is no point of the line, and
+    // the window was reported as beginning at a pressure of zero.)
+    const auto lowestPositive = std::ranges::find_if(result.isotherm, [](const IsothermPoint &point)
+                                                     { return point.relativePressure > 0.0; });
+    xLow = lowestPositive != result.isotherm.end() ? lowestPositive->relativePressure
+                                                   : result.isotherm.front().relativePressure;
     xHigh = xCap;
     chosen = onCurve ? fitLineOnCurve(result.isotherm, xLow, xHigh) : fitLine(rising, xLow, xHigh);
   }
@@ -849,7 +860,11 @@ void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, doub
   // window would have been put.
   if (result.monolayerCapacity <= 0.0 && result.saturationLoading > 0.0)
   {
-    const IsothermPoint &lowest = result.isotherm.front();
+    // (the lowest pressure above zero: an isotherm given with its origin has no Henry slope at the origin, and C
+    // came out as zero)
+    const auto firstPositive = std::ranges::find_if(result.isotherm, [](const IsothermPoint &point)
+                                                    { return point.relativePressure > 0.0; });
+    const IsothermPoint &lowest = firstPositive != result.isotherm.end() ? *firstPositive : result.isotherm.front();
     result.monolayerCapacity = result.saturationLoading;
     result.cConstant = (lowest.relativePressure > 0.0)
                            ? lowest.moleculesPerCell / (lowest.relativePressure * result.saturationLoading)

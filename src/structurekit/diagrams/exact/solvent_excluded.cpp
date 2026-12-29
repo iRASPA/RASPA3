@@ -1103,7 +1103,8 @@ SolventExcludedGeometry solventExcludedGeometry(const PoreAccessibility& accessi
 SolventExcludedGeometry solventExcludedGeometry(const PoreAccessibility& accessibility, double probeRadius,
                                                 const BoundaryComponents& components,
                                                 const std::vector<ComponentVerdict>& verdicts,
-                                                const MeasuredPatches& patches, std::size_t subdivisions)
+                                                const MeasuredPatches& patches, std::size_t subdivisions,
+                                                const PoreAccessibility* reachability)
 {
   SolventExcludedGeometry result;
   result.probeRadius = probeRadius;
@@ -1191,14 +1192,45 @@ SolventExcludedGeometry solventExcludedGeometry(const PoreAccessibility& accessi
       // probe itself: a cage at the radius it closes at has no surface left to enclose it and be charged with it.
       // Entered under the surface of those atoms, which is the wall of the channel outside, the ball was open
       // void for the one radius, and the pore-size distribution read a room of the channels there.
+      //
+      // Sealed to this probe, that is. Where the surfaces are divided by what a smaller probe reaches (the
+      // network rule, with that probe's network handed in), a cage this probe cannot leave is on the reachable
+      // side when the smaller probe gets to it, and a held probe is such a cage closed down to one position:
+      // it is put to that network by where it stands, as 'Sampler::splitByReference' puts it for the pore-size
+      // distribution. Taken for sealed whatever the network said, its sphere was inaccessible area, and its ball
+      // inaccessible volume, in a room whose every other surface was reported reachable.
+      int side = -1;
+      if (reachability != nullptr && patches.sidePolicy == SurfaceSidePolicy::network)
+      {
+        const PointClassification classification = reachability->classify(vertex.position);
+        if (classification.resample)
+          side = 0;
+        else if (!classification.inside && classification.accessible)
+          side = 1;
+      }
       result.shellVolume += terms.shell;
-      result.inaccessiblePoreVolume += terms.shell;
-      result.heldProbes.push_back({vertex.position, terms.shell, terms.normalSpeed});
       result.concaveDistribution += terms.normalSpeed;
       result.distribution += terms.normalSpeed;
-      result.inaccessibleDistribution += terms.normalSpeed;
       result.area.concave += terms.area;
-      result.inaccessibleArea.concave += terms.area;
+      if (side > 0)
+      {
+        // (its ball stays in the accessible pore volume, which is what the sealed and the undecided leave)
+        result.accessibleDistribution += terms.normalSpeed;
+        result.accessibleArea.concave += terms.area;
+      }
+      else if (side == 0)
+      {
+        result.undecidedPoreVolume += terms.shell;
+        result.undecidedDistribution += terms.normalSpeed;
+        result.undecidedArea.concave += terms.area;
+      }
+      else
+      {
+        result.inaccessiblePoreVolume += terms.shell;
+        result.heldProbes.push_back({vertex.position, terms.shell, terms.normalSpeed});
+        result.inaccessibleDistribution += terms.normalSpeed;
+        result.inaccessibleArea.concave += terms.area;
+      }
       continue;
     }
 

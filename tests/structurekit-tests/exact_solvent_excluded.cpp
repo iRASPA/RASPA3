@@ -1006,3 +1006,61 @@ TEST(exact_solvent_excluded, a_probe_held_on_every_side_has_its_whole_sphere_for
   EXPECT_NEAR(geometry.area.concave, expected, 1.0e-6 * expected);
 }
 
+
+
+// A probe held on every side is a cage closed down to the one position, and where the surfaces are divided by what
+// a smaller probe reaches (the network rule of the hybrid surface area) it is put to that probe's network like a
+// cage: between four atoms at the corners of a tetrahedron a probe of 1 Å is held, and one of 0.5 Å passes the
+// windows of the faces (0.77 Å) and stands there coming from outside. The held probe was sealed whatever the
+// network said: its sphere was inaccessible area and its ball inaccessible volume.
+TEST(exact_solvent_excluded, a_held_probe_is_put_to_the_network_of_the_reachability_probe)
+{
+  const double a = 60.0;
+  UnitCell box(a, a, a);
+  const double bare = 3.0;
+  const double probe = 1.0;
+  const double reach = bare + probe;
+
+  const double3 centre(30.0, 30.0, 30.0);
+  std::vector<double3> positions;
+  for (const double3& corner :
+       {double3(1.0, 1.0, 1.0), double3(1.0, -1.0, -1.0), double3(-1.0, 1.0, -1.0), double3(-1.0, -1.0, 1.0)})
+  {
+    positions.push_back(centre + corner * (reach / std::sqrt(3.0)));
+  }
+  const std::vector<double> radii{bare, bare, bare, bare};
+  PoreAccessibility accessibility = inflatedGeometry(box, positions, radii, probe);
+  PoreAccessibility reachability = inflatedGeometry(box, positions, radii, 0.5);
+
+  BoundaryComponents components = boundaryComponents(accessibility);
+  std::vector<ComponentVerdict> verdicts = boundaryComponentVerdicts(accessibility, components, &reachability);
+  MeasuredPatches network = exactAccessibleSurfaceAreaByComponent(accessibility, components, verdicts, 1,
+                                                                  SurfaceMoments::volume, SurfaceSidePolicy::network);
+  const double sphere = 4.0 * std::numbers::pi * probe * probe;
+
+  // without the network of the smaller probe the held probe is sealed, as it is to its own probe
+  SolventExcludedGeometry sealed = solventExcludedGeometry(accessibility, probe, components, verdicts, network, 1);
+  ASSERT_EQ(sealed.heldProbes.size(), 1uz);
+  const double ball = sealed.heldProbes.front().volume;
+  EXPECT_GT(ball, 0.0);
+  EXPECT_GE(sealed.inaccessibleArea.concave, sphere * (1.0 - 1.0e-6));
+
+  // with it, the probe stands where the smaller probe comes from outside
+  SolventExcludedGeometry reached =
+      solventExcludedGeometry(accessibility, probe, components, verdicts, network, 1, &reachability);
+  EXPECT_TRUE(reached.heldProbes.empty());
+  EXPECT_NEAR(reached.area.concave, sealed.area.concave, 1.0e-9 * sealed.area.concave);
+  EXPECT_NEAR(reached.accessibleArea.concave, sealed.accessibleArea.concave + sphere, 1.0e-6 * sphere);
+  EXPECT_NEAR(reached.inaccessibleArea.concave, sealed.inaccessibleArea.concave - sphere, 1.0e-6 * sphere);
+  EXPECT_NEAR(reached.poreVolume, sealed.poreVolume, 1.0e-9 * sealed.poreVolume);
+  EXPECT_NEAR(reached.inaccessiblePoreVolume, sealed.inaccessiblePoreVolume - ball, 1.0e-9 * std::max(1.0, ball));
+  EXPECT_NEAR(reached.accessiblePoreVolume, sealed.accessiblePoreVolume + ball, 1.0e-9 * sealed.poreVolume);
+  EXPECT_NEAR(reached.distribution, sealed.distribution, 1.0e-9 * std::max(1.0, std::abs(sealed.distribution)));
+
+  // the geometric rule asks no network: the probe stays sealed with the network handed in
+  MeasuredPatches geometric = exactAccessibleSurfaceAreaByComponent(accessibility, components, verdicts, 1,
+                                                                    SurfaceMoments::volume, SurfaceSidePolicy::geometric);
+  SolventExcludedGeometry same =
+      solventExcludedGeometry(accessibility, probe, components, verdicts, geometric, 1, &reachability);
+  EXPECT_EQ(same.heldProbes.size(), 1uz);
+}

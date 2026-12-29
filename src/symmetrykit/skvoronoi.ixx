@@ -80,6 +80,8 @@ export class SKVoronoi
   // metric-tensor distance bounds, enumerating periodic images on the fly.
   int3 _gridSize;
   std::vector<std::vector<std::size_t>> _bins;
+  // which layers of bins along each axis hold a site at all (the walk passes over the others)
+  std::array<std::vector<std::uint8_t>, 3> _layerOccupied;
   double _minimumBinWidth;    // smallest Cartesian perpendicular width of a bin [Å]
   double _initialHalfWidth;   // Cartesian half-width of the initial bounding cube [Å]
 };

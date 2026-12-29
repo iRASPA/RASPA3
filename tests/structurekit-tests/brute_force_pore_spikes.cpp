@@ -693,3 +693,130 @@ TEST(brute_force_structure, a_long_segment_and_a_long_ray_meet_the_atoms_of_far_
     EXPECT_NEAR(across.value(), 6.0, 1.0e-9);
   }
 }
+
+
+// The weights of the spikes are fractions of the void, and with `openNetwork` of the part of it that runs away
+// through the crystal: what the exact hybrid curve is normalised by. A shut cage of twelve atoms at the corners
+// of an icosahedron stands in a cell: the room inside it is void that does not run away. Over all of the void the
+// weights came out low by the share of that room, against an exact curve that leaves it out.
+TEST(brute_force_pore_spikes, the_open_network_leaves_out_the_void_that_does_not_run_away)
+{
+  const double side = 12.0;
+  UnitCell box(side, side, side);
+  const double3 middle(0.5 * side, 0.5 * side, 0.5 * side);
+  // the twelve corners of an icosahedron of circumradius 3.2: neighbours 3.36 apart, faces of circumradius 1.94,
+  // so atoms of radius 2 shut every face and leave a room of 1.2 inside
+  const double golden = 0.5 * (1.0 + std::sqrt(5.0));
+  std::vector<double3> positions;
+  std::vector<double> radii;
+  for (const double s : {-1.0, 1.0})
+  {
+    for (const double t : {-1.0, 1.0})
+    {
+      for (const double3& corner : {double3(0.0, s, t * golden), double3(s, t * golden, 0.0), double3(t * golden, 0.0, s)})
+      {
+        positions.push_back(middle + (3.2 / corner.length()) * corner);
+        radii.push_back(2.0);
+      }
+    }
+  }
+  ASSERT_EQ(positions.size(), 12uz);
+  BruteForceStructure structure = BruteForceStructure::create("cage", box, positions, radii);
+  BruteForceVoxels voxels = BruteForceVoxels::build(structure, 0.2);
+  // the room in the cage is a pocket of the voxels, and the void round the cage runs away
+  ASSERT_GE(voxels.numberOfPockets, 1uz);
+  ASSERT_EQ(voxels.numberOfChannels, 1uz);
+  double shutIn = 0.0;
+  for (const BruteForceRegion& region : voxels.regions)
+  {
+    if (!region.percolates) shutIn += region.volume;
+  }
+  ASSERT_GT(shutIn, 1.0);
+
+  const std::size_t points = 400000;
+  BruteForcePoreSpikes all = BruteForcePoreSpikes::compute(structure, voxels, points, 3);
+  BruteForcePoreSpikes open = BruteForcePoreSpikes::compute(structure, voxels, points, 3, true);
+
+  // the same points are thrown: what differs is the room in the cage
+  EXPECT_LT(open.voidVolume, all.voidVolume);
+  EXPECT_NEAR(all.voidVolume - open.voidVolume, shutIn, 0.25 * shutIn + 0.5);
+
+  // the widest spheres are outside the cage: the same family, and a larger share of the smaller void
+  ASSERT_FALSE(all.families.empty());
+  ASSERT_FALSE(open.families.empty());
+  EXPECT_NEAR(open.families.front().diameter, all.families.front().diameter, 1.0e-9);
+  EXPECT_GT(all.families.front().diameter, 4.0);
+  EXPECT_NEAR(open.families.front().weight * open.voidVolume, all.families.front().weight * all.voidVolume,
+              1.0e-9 * all.voidVolume);
+  EXPECT_GT(open.families.front().weight, all.families.front().weight);
+  // and no family of the open network is the room in the cage (2.4 Å across)
+  for (const BruteForceSpikeFamily& family : open.families)
+  {
+    EXPECT_GT(std::abs(family.diameter - 2.4), 0.3);
+  }
+}
+
+// Two pieces of the void either side of a thin wall with one hole in it narrower than a voxel. The lines tried
+// between two pieces were 512 in all, and across a thin wall a single voxel has more voxels of the other piece
+// within reach than that: the first voxels against the wall spent them, wherever the hole was, and the pieces
+// stayed apart. The lines are counted by the voxel they start from as well, so that the voxels next to the hole
+// get theirs.
+//
+// The cell is 6 x 6 x 20 with 15 x 15 x 50 voxels of 0.4, their centres at 0.2 + 0.4 i. A wall too thick to be
+// tried across (atoms of radius 2 in the plane z = 5.2) and a thin one (radius 1, z = 15.2), both on a square
+// lattice of 1.2, part the void in two. In the thin wall the four atoms about the interstice at (3.2, 3.0) have a
+// radius of 0.79: the interstice is a hole of radius 0.06, its axis halfway between the columns of voxel centres
+// at x = 3.0 and x = 3.4. The voxels 0.2 above and below the plane in those columns are 0.75 from an atom and
+// have no room, so the flood does not go through; the line from the voxel 0.6 below the plane in the one column
+// to the voxel 0.6 above it in the other passes through the axis in the plane, 0.83 from the atoms, and is free.
+namespace
+{
+BruteForceStructure twoWalls(bool withHole)
+{
+  UnitCell box(6.0, 6.0, 20.0);
+  std::vector<double3> positions;
+  std::vector<double> radii;
+  for (int i = 0; i < 5; ++i)
+  {
+    for (int j = 0; j < 5; ++j)
+    {
+      const double x = 0.2 + 1.2 * static_cast<double>(i);
+      const double y = 1.2 * static_cast<double>(j);
+      positions.push_back(double3(x, y, 5.2));
+      radii.push_back(2.0);
+      const bool aboutTheHole = (i == 2 || i == 3) && (j == 2 || j == 3);
+      positions.push_back(double3(x, y, 15.2));
+      radii.push_back(withHole && aboutTheHole ? 0.79 : 1.0);
+    }
+  }
+  return BruteForceStructure::create("walls", box, positions, radii);
+}
+}  // namespace
+
+TEST(brute_force_voxels, a_hole_narrower_than_a_voxel_in_a_thin_wall_is_found_wherever_it_is)
+{
+  {
+    const BruteForceStructure shut = twoWalls(false);
+    const BruteForceVoxels voxels = BruteForceVoxels::build(shut, 0.4);
+    ASSERT_EQ(voxels.counts.x, 15);
+    ASSERT_EQ(voxels.counts.z, 50);
+    EXPECT_EQ(voxels.regions.size(), 2uz);
+    EXPECT_EQ(voxels.necksProved, 0uz);
+  }
+  {
+    const BruteForceStructure holed = twoWalls(true);
+    // the hole is one: the plane of the wall is shut everywhere else
+    EXPECT_GT(holed.clearance(double3(3.2, 3.0, 15.2)), 0.05);
+    EXPECT_LT(holed.clearance(double3(4.4, 3.0, 15.2)), 0.0);
+    EXPECT_LT(holed.clearance(double3(3.2, 4.2, 15.2)), 0.0);
+    // and the voxels next to the plane in the columns beside it have no room, so that the flood does not go through
+    EXPECT_LT(holed.clearance(double3(3.0, 3.0, 15.0)), 0.0);
+    EXPECT_LT(holed.clearance(double3(3.4, 3.0, 15.0)), 0.0);
+    EXPECT_LT(holed.clearance(double3(3.0, 3.0, 15.4)), 0.0);
+    EXPECT_LT(holed.clearance(double3(3.4, 3.0, 15.4)), 0.0);
+
+    const BruteForceVoxels voxels = BruteForceVoxels::build(holed, 0.4);
+    EXPECT_GE(voxels.necksProved, 1uz);
+    EXPECT_EQ(voxels.regions.size(), 1uz);
+  }
+}

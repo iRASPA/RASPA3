@@ -7,6 +7,7 @@ import std;
 import int3;
 import double3;
 import double3x3;
+import finite_value;
 
 // Implementation notes
 // --------------------
@@ -64,13 +65,20 @@ struct Workspace
     std::size_t index;
   };
   std::vector<EdgeCut> edgeCuts;
-  std::vector<std::pair<double, std::size_t>> loop;  // (angle, vertex) for the closing face
+  // the edges of the faces that are left in the cutting plane, those of them without a twin (reversed), and
+  // which of the latter a closing face has taken
+  std::vector<std::pair<std::size_t, std::size_t>> planeEdges;
+  std::vector<std::pair<std::size_t, std::size_t>> openEdges;
+  std::vector<std::size_t> chain;
+  std::vector<std::uint8_t> edgeUsed;
   std::vector<std::size_t> remap;
   std::vector<double3> compactedVertices;
   std::vector<Candidate> shellCandidates;
   // (distance, candidate) pairs, so that putting a shell in order of distance moves sixteen bytes per
   // candidate rather than the whole of one.
   std::vector<std::pair<double, std::uint32_t>> shellOrder;
+  // the offsets of a shell along each axis whose layer of bins holds a site
+  std::array<std::vector<int>, 3> shellOffsets;
 };
 
 Polyhedron makeInitialCube(double halfWidth)
@@ -153,8 +161,9 @@ bool cutByPlane(Polyhedron &poly, const double3 &n, double b, const PolyFace &so
     if (!touched) continue;  // face strictly inside; unchanged
 
     // A face without a vertex strictly inside lies in the cutting plane (or beyond it): the closing face below
-    // takes its place. Kept, its vertices on the plane (three or more for a nearly coplanar face) stayed as a
-    // second face under the closing one, and the volume of the cell counted that part twice.
+    // takes its place, as the edges of its neighbours along it are then open. (That holds for a face whose
+    // vertices are all within the tolerance on the inner side of the plane too: with a vertex of the cell beyond
+    // the plane such a face is of the size of the tolerance, and counts as in the plane.)
     bool inside = false;
     for (std::size_t k = 0; k < count && !inside; ++k) inside = (ws.side[face.vertexIndices[k]] < 0);
     if (!inside)
@@ -195,45 +204,75 @@ bool cutByPlane(Polyhedron &poly, const double3 &n, double b, const PolyFace &so
   }
   std::erase_if(poly.faces, [](const PolyFace &face) { return face.vertexIndices.size() < 3; });
 
-  // The cross-section consists of the interpolated vertices plus any original vertices
-  // lying exactly on the plane.
-  ws.loop.clear();
-  for (const Workspace::EdgeCut &cut : ws.edgeCuts) ws.loop.push_back({0.0, cut.index});
-  for (std::size_t i = 0; i < oldVertexCount; ++i)
+  // The closing face is the border of the faces that are left: their edges in the cutting plane that no other
+  // face has in the opposite direction, chained in that opposite direction, which is right-handed around the
+  // outward normal as the faces are. A vertex within the tolerance of the plane counts as on it, and an edge can
+  // only be open if both its ends are: a new vertex of a cut edge, or such a vertex on the plane.
+  // (The vertices on the plane were sorted by their angle about the centroid of all of them. A face that the plane
+  // grazes, with a vertex on either side of it and three or more within the tolerance, keeps those vertices, and
+  // they all went into the closing face as well, which then lay over that face: its edges were there twice in the
+  // same direction, the cell was no closed surface, and its volume counted the pyramid of the face twice, 6% of a
+  // truncated octahedron for one of its hexagons. Sites displaced by 1e-10 from a cubic lattice, where the planes
+  // of the further neighbours pass through the edges and the corners of the cell, gave this for half the cells.)
+  const auto onPlane = [&](std::size_t index) { return index >= oldVertexCount || ws.side[index] == 0; };
+  ws.planeEdges.clear();
+  for (const PolyFace &face : poly.faces)
   {
-    if (ws.side[i] == 0) ws.loop.push_back({0.0, i});
-  }
-
-  if (ws.loop.size() >= 3)
-  {
-    // Order the cross-section right-handed around the outward normal n. The cross-section
-    // of a convex polyhedron is a convex polygon, so an angular sort around its centroid
-    // is sufficient. A monotone pseudo-angle (quadrant + normalized slope) replaces
-    // atan2; it induces the same ordering at a fraction of the cost.
-    double3 axis = double3::normalize(n);
-    double3 helper = std::fabs(axis.x) < 0.9 ? double3(1.0, 0.0, 0.0) : double3(0.0, 1.0, 0.0);
-    double3 u = double3::normalize(double3::cross(helper, axis));
-    double3 v = double3::cross(axis, u);  // u × v = axis
-
-    double3 center(0.0, 0.0, 0.0);
-    for (const auto &[angle, index] : ws.loop) center += poly.vertices[index];
-    center /= static_cast<double>(ws.loop.size());
-
-    for (auto &[angle, index] : ws.loop)
+    const std::size_t count = face.vertexIndices.size();
+    for (std::size_t k = 0; k < count; ++k)
     {
-      double3 p = poly.vertices[index] - center;
-      double x = double3::dot(p, u);
-      double y = double3::dot(p, v);
-      double r = std::fabs(x) + std::fabs(y);
-      double q = (r > 0.0) ? y / r : 0.0;               // diamond angle in [-1,1]
-      angle = (x >= 0.0) ? q : ((q >= 0.0) ? 2.0 - q : -2.0 - q);  // monotone in [-2,2)
+      const std::size_t from = face.vertexIndices[k];
+      const std::size_t to = face.vertexIndices[(k + 1) % count];
+      if (onPlane(from) && onPlane(to)) ws.planeEdges.push_back({from, to});
     }
-    std::sort(ws.loop.begin(), ws.loop.end());
-
-    PolyFace closing = source;
-    closing.vertexIndices.reserve(ws.loop.size());
-    for (const auto &[angle, index] : ws.loop) closing.vertexIndices.push_back(index);
-    poly.faces.push_back(std::move(closing));
+  }
+  ws.openEdges.clear();
+  for (const auto &[from, to] : ws.planeEdges)
+  {
+    if (std::ranges::find(ws.planeEdges, std::pair{to, from}) == ws.planeEdges.end())
+    {
+      ws.openEdges.push_back({to, from});
+    }
+  }
+  // One loop for a convex cell; vertices that the tolerance places on the plane against the geometry (a face of
+  // the size of the tolerance away from the cut) can give a second one, which is closed as well.
+  // A loop is closed where the chain comes back to a vertex that it has passed, whichever that is, and the chain
+  // goes on from there with what came before it. Two loops that touch in one vertex, which then has two open
+  // edges out of it, are two faces this way: followed to the start of the chain only, the first open edge out
+  // of that vertex could be the one of the other loop, and the two became one face that passes the vertex
+  // twice.
+  ws.edgeUsed.assign(ws.openEdges.size(), 0);
+  for (std::size_t start = 0; start < ws.openEdges.size(); ++start)
+  {
+    if (ws.edgeUsed[start]) continue;
+    ws.chain.clear();
+    for (std::size_t current = start;;)
+    {
+      ws.edgeUsed[current] = 1;
+      ws.chain.push_back(ws.openEdges[current].first);
+      const std::size_t end = ws.openEdges[current].second;
+      const auto passed = std::ranges::find(ws.chain, end);
+      if (passed != ws.chain.end())
+      {
+        if (ws.chain.end() - passed >= 3)
+        {
+          PolyFace closing = source;
+          closing.vertexIndices.assign(passed, ws.chain.end());
+          poly.faces.push_back(std::move(closing));
+        }
+        ws.chain.erase(passed, ws.chain.end());
+        // back at the start: what is left of the open edges there starts a chain of its own
+        if (ws.chain.empty()) break;
+      }
+      std::size_t next = ws.openEdges.size();
+      for (std::size_t j = 0; j < ws.openEdges.size() && next == ws.openEdges.size(); ++j)
+      {
+        if (!ws.edgeUsed[j] && ws.openEdges[j].first == end) next = j;
+      }
+      // a chain that does not close: not the border of a closed surface, and no face
+      if (next == ws.openEdges.size()) break;
+      current = next;
+    }
   }
 
   compactVertices(poly, ws);
@@ -249,14 +288,33 @@ double maximumRadiusSquared(const Polyhedron &poly)
   }
   return maximum;
 }
+
+// The bin of a fractional coordinate of [0, 1) along an axis of 'extent' bins, on the grid whatever the rounding.
+int binOf(double fraction, int extent)
+{
+  return std::clamp(static_cast<int>(fraction * static_cast<double>(extent)), 0, extent - 1);
+}
 }  // namespace
 
 SKVoronoi::SKVoronoi(const double3x3 &unitCell, const std::vector<double3> &fractionalPositions,
                      const std::vector<double> &radii)
     : _unitCell(unitCell)
 {
+  // What is given is a set of numbers: the comparisons below are false of a NaN, which went through them all (an
+  // infinite determinant as well), and the conversion of a NaN to the index of a bin is anything at all, a bin
+  // outside the grid among them, while a shell search over bins of no width, or up to a search radius that is not
+  // a number, does not end. They are read off their bits ('isFiniteValue'), a comparison with a NaN being whatever
+  // the optimiser makes of it under -ffast-math.
+  for (std::size_t column = 0; column < 3; ++column)
+  {
+    if (!isFiniteValue(unitCell[column].x) || !isFiniteValue(unitCell[column].y) ||
+        !isFiniteValue(unitCell[column].z))
+    {
+      throw std::runtime_error("SKVoronoi: the unit cell is not finite");
+    }
+  }
   double determinant = unitCell.determinant();
-  if (std::fabs(determinant) < 1.0e-12)
+  if (!isFiniteValue(determinant) || std::fabs(determinant) < 1.0e-12)
   {
     throw std::runtime_error("SKVoronoi: singular unit cell");
   }
@@ -267,6 +325,21 @@ SKVoronoi::SKVoronoi(const double3x3 &unitCell, const std::vector<double3> &frac
   if (!radii.empty() && radii.size() != fractionalPositions.size())
   {
     throw std::runtime_error("SKVoronoi: radii size does not match positions size");
+  }
+  for (const double3 &position : fractionalPositions)
+  {
+    if (!isFiniteValue(position.x) || !isFiniteValue(position.y) || !isFiniteValue(position.z))
+    {
+      throw std::runtime_error("SKVoronoi: a position is not finite");
+    }
+  }
+  for (const double radius : radii)
+  {
+    // (the square as well, which is what the planes are placed by: that of a finite radius can be infinite)
+    if (!isFiniteValue(radius) || !isFiniteValue(radius * radius))
+    {
+      throw std::runtime_error("SKVoronoi: a radius is not finite");
+    }
   }
 
   // Squared radii; the unweighted diagram is the special case of all radii zero.
@@ -299,22 +372,43 @@ SKVoronoi::SKVoronoi(const double3x3 &unitCell, const std::vector<double3> &frac
   // Size the cell-list grid to roughly four sites per bin, with bin counts proportional
   // to the perpendicular widths so that the bins are approximately metrically cubic.
   double targetBinSize = std::cbrt(_cellVolume / std::max(1.0, static_cast<double>(_positions.size()) / 4.0));
-  _gridSize = int3(std::max(1, static_cast<int>(_perpendicularWidths.x / targetBinSize)),
-                   std::max(1, static_cast<int>(_perpendicularWidths.y / targetBinSize)),
-                   std::max(1, static_cast<int>(_perpendicularWidths.z / targetBinSize)));
+  // (no more bins along an axis than there are sites, which is as many as are of use: the number is converted
+  // within the range of an int, which that of a needle of a cell with a few sites in it is not, and is one where
+  // the width is not a number the bins can be counted by)
+  const double mostBins = std::max(1.0, std::min(static_cast<double>(_positions.size()), 1048576.0));
+  auto binsAlong = [&](double width)
+  {
+    const double bins = width / targetBinSize;
+    return isFiniteValue(bins) ? static_cast<int>(std::clamp(bins, 1.0, mostBins)) : 1;
+  };
+  _gridSize = int3(binsAlong(_perpendicularWidths.x), binsAlong(_perpendicularWidths.y),
+                   binsAlong(_perpendicularWidths.z));
   _minimumBinWidth = std::min({_perpendicularWidths.x / static_cast<double>(_gridSize.x),
                                _perpendicularWidths.y / static_cast<double>(_gridSize.y),
                                _perpendicularWidths.z / static_cast<double>(_gridSize.z)});
+  // (the shells of bins are walked until their distance, a number of bins times this width, is past the search
+  // radius: a width that is zero or not a number, of a cell whose volume or faces are out of the range of a
+  // double, is never past it)
+  if (!isFiniteValue(_minimumBinWidth) || !(_minimumBinWidth > 0.0))
+  {
+    throw std::runtime_error("SKVoronoi: the unit cell is too flat or too large to bin");
+  }
 
   _bins.assign(static_cast<std::size_t>(_gridSize.x) * static_cast<std::size_t>(_gridSize.y) *
                    static_cast<std::size_t>(_gridSize.z),
                {});
+  _layerOccupied[0].assign(static_cast<std::size_t>(_gridSize.x), 0);
+  _layerOccupied[1].assign(static_cast<std::size_t>(_gridSize.y), 0);
+  _layerOccupied[2].assign(static_cast<std::size_t>(_gridSize.z), 0);
   for (std::size_t i = 0; i < _positions.size(); ++i)
   {
-    int bx = std::min(_gridSize.x - 1, static_cast<int>(_positions[i].x * static_cast<double>(_gridSize.x)));
-    int by = std::min(_gridSize.y - 1, static_cast<int>(_positions[i].y * static_cast<double>(_gridSize.y)));
-    int bz = std::min(_gridSize.z - 1, static_cast<int>(_positions[i].z * static_cast<double>(_gridSize.z)));
+    int bx = binOf(_positions[i].x, _gridSize.x);
+    int by = binOf(_positions[i].y, _gridSize.y);
+    int bz = binOf(_positions[i].z, _gridSize.z);
     _bins[static_cast<std::size_t>((bz * _gridSize.y + by) * _gridSize.x + bx)].push_back(i);
+    _layerOccupied[0][static_cast<std::size_t>(bx)] = 1;
+    _layerOccupied[1][static_cast<std::size_t>(by)] = 1;
+    _layerOccupied[2][static_cast<std::size_t>(bz)] = 1;
   }
 
   // The Voronoi cell of any site is contained in the Voronoi cell of the lattice itself,
@@ -338,9 +432,7 @@ SKVoronoiCell SKVoronoi::computeCell(std::size_t siteIndex) const
   const double3 site = _positions[siteIndex];
   const double3 siteCartesian = _cartesianPositions[siteIndex];
 
-  const int3 siteBin(std::min(_gridSize.x - 1, static_cast<int>(site.x * static_cast<double>(_gridSize.x))),
-                     std::min(_gridSize.y - 1, static_cast<int>(site.y * static_cast<double>(_gridSize.y))),
-                     std::min(_gridSize.z - 1, static_cast<int>(site.z * static_cast<double>(_gridSize.z))));
+  const int3 siteBin(binOf(site.x, _gridSize.x), binOf(site.y, _gridSize.y), binOf(site.z, _gridSize.z));
 
   // Reused across calls (per thread) so that steady-state construction does not allocate.
   static thread_local Workspace ws;
@@ -383,14 +475,37 @@ SKVoronoiCell SKVoronoi::computeCell(std::size_t siteIndex) const
     if (k > 0 && lowerBound * lowerBound > searchRadiusSquared) break;
 
     shellCandidates.clear();
-    for (int ox = -k; ox <= k; ++ox)
+    // The bins of the shell, in the order of their offsets (x, then y, then z): those on the surface of the
+    // cube of half-width k, and of those the ones in a layer of bins that holds a site along every axis. Every
+    // bin of the whole cube was gone through for each shell, the surface picked out of it by its offsets: k^3
+    // bins a shell where k^2 are on it, and in a cell far longer than it is wide, a slab with a vacuum, where
+    // the walk goes on for hundreds of shells of bins without a site, that took minutes for one cell.
+    const std::array<int, 3> siteBins{siteBin.x, siteBin.y, siteBin.z};
+    const std::array<int, 3> extents{_gridSize.x, _gridSize.y, _gridSize.z};
+    for (std::size_t axis = 0; axis < 3; ++axis)
     {
-      for (int oy = -k; oy <= k; ++oy)
+      ws.shellOffsets[axis].clear();
+      for (int offset = -k; offset <= k; ++offset)
       {
-        for (int oz = -k; oz <= k; ++oz)
-        {
-          if (std::max({std::abs(ox), std::abs(oy), std::abs(oz)}) != k) continue;
-
+        const int layer = binAndImage(siteBins[axis] + offset, extents[axis]).first;
+        if (_layerOccupied[axis][static_cast<std::size_t>(layer)]) ws.shellOffsets[axis].push_back(offset);
+      }
+    }
+    // the offsets at the two faces of the shell along an axis, which are all a bin off the other faces has
+    const auto endsOf = [&](std::size_t axis)
+    {
+      const std::vector<int> &offsets = ws.shellOffsets[axis];
+      std::span<const int> all(offsets);
+      if (all.empty()) return std::pair{all, all};
+      const std::size_t atLow = (all.front() == -k) ? 1uz : 0uz;
+      const std::size_t atHigh = (k > 0 && all.back() == k) ? 1uz : 0uz;
+      return std::pair{all.first(atLow), all.last(atHigh)};
+    };
+    const auto [lowY, highY] = endsOf(1);
+    const auto [lowZ, highZ] = endsOf(2);
+    const bool facesOfZ = !lowZ.empty() || !highZ.empty();
+    const auto visitBin = [&](int ox, int oy, int oz)
+    {
           auto [bx, lx] = binAndImage(siteBin.x + ox, _gridSize.x);
           auto [by, ly] = binAndImage(siteBin.y + oy, _gridSize.y);
           auto [bz, lz] = binAndImage(siteBin.z + oz, _gridSize.z);
@@ -411,7 +526,30 @@ SKVoronoiCell SKVoronoi::computeCell(std::size_t siteIndex) const
             }
             shellCandidates.push_back({rsq, delta, j, int3(lx, ly, lz)});
           }
-        }
+    };
+    const auto visitRow = [&](int ox, int oy, bool onShell)
+    {
+      if (onShell)
+      {
+        for (int oz : ws.shellOffsets[2]) visitBin(ox, oy, oz);
+      }
+      else
+      {
+        for (int oz : lowZ) visitBin(ox, oy, oz);
+        for (int oz : highZ) visitBin(ox, oy, oz);
+      }
+    };
+    for (int ox : ws.shellOffsets[0])
+    {
+      const bool onShellX = std::abs(ox) == k;
+      if (onShellX || facesOfZ)
+      {
+        for (int oy : ws.shellOffsets[1]) visitRow(ox, oy, onShellX || std::abs(oy) == k);
+      }
+      else
+      {
+        for (int oy : lowY) visitRow(ox, oy, true);
+        for (int oy : highY) visitRow(ox, oy, true);
       }
     }
     // Nearest first, both so that the loop below can stop at the first candidate out of range and so

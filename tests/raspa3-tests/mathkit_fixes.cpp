@@ -214,6 +214,72 @@ TEST(MATHKIT_FIXES, cubic_returns_a_triple_root_three_times)
   for (std::size_t i = 0; i < 3; ++i) EXPECT_NEAR(roots[i], 1.0 / 3.0, 1e-15) << "root " << i;
 }
 
+// Roots more than a hundred orders of magnitude apart: on the scale of the largest one the constant term is below
+// the smallest normal number, and the smallest root was lost with it.
+TEST(MATHKIT_FIXES, cubic_keeps_the_small_roots_next_to_a_very_large_one)
+{
+  // (x + 1e120) (x + 1) (x + 1e-120), whose smallest root came out as zero
+  double separated[4] = {1.0, 1.0e120, 1.0e120, 1.0};
+  double roots[3] = {0.0, 0.0, 0.0};
+  int numberOfRoots = 0;
+  cubic(separated, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 3);
+  EXPECT_NEAR(roots[0] / -1.0e120, 1.0, 1.0e-12);
+  EXPECT_NEAR(roots[1], -1.0, 1.0e-12);
+  EXPECT_NEAR(roots[2] / -1.0e-120, 1.0, 1.0e-12);
+
+  // (x + 1e120) (x + 1e-120)^2, whose double root came out as zero and twice its value
+  double doubleRoot[4] = {1.0e-120, 2.0, 1.0e120, 1.0};
+  cubic(doubleRoot, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 3);
+  EXPECT_NEAR(roots[0] / -1.0e120, 1.0, 1.0e-12);
+  EXPECT_NEAR(roots[1] / -1.0e-120, 1.0, 1.0e-6);
+  EXPECT_NEAR(roots[2] / -1.0e-120, 1.0, 1.0e-6);
+
+  // (x + 1e165) (x + 1e-165)^2: the constant term over the largest root is below the smallest normal number too
+  double furtherApart[4] = {1.0e-165, 2.0, 1.0e165, 1.0};
+  cubic(furtherApart, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 3);
+  EXPECT_NEAR(roots[0] / -1.0e165, 1.0, 1.0e-12);
+  EXPECT_NEAR(roots[1] / -1.0e-165, 1.0, 1.0e-6);
+  EXPECT_NEAR(roots[2] / -1.0e-165, 1.0, 1.0e-6);
+
+  // 1e-200 (x + 1e120) (x + 1) (x + 1e-120): coefficients that are all small
+  double smallCoefficients[4] = {1.0e-200, 1.0e-80, 1.0e-80, 1.0e-200};
+  cubic(smallCoefficients, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 3);
+  EXPECT_NEAR(roots[0] / -1.0e120, 1.0, 1.0e-12);
+  EXPECT_NEAR(roots[1], -1.0, 1.0e-12);
+  EXPECT_NEAR(roots[2] / -1.0e-120, 1.0, 1.0e-12);
+
+  // 1e-250 (x + 1e250) (x + 1e75)^2: a large constant term and a small leading coefficient
+  double smallLeading[4] = {1.0e150, 2.0e75, 1.0, 1.0e-250};
+  cubic(smallLeading, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 3);
+  EXPECT_NEAR(roots[0] / -1.0e250, 1.0, 1.0e-12);
+  EXPECT_NEAR(roots[1] / -1.0e75, 1.0, 1.0e-6);
+  EXPECT_NEAR(roots[2] / -1.0e75, 1.0, 1.0e-6);
+
+  // (x - 1e120) (x^2 + x + 1): one real root, the pair is complex
+  double complexPair[4] = {-1.0e120, -1.0e120, -1.0e120, 1.0};
+  cubic(complexPair, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 1);
+  EXPECT_NEAR(roots[0] / 1.0e120, 1.0, 1.0e-12);
+
+  // (x^2 + 1e150 x + 1e300) (x + 1e-160): the real root is the small one
+  double smallReal[4] = {1.0e140, 1.0e300, 1.0e150, 1.0};
+  cubic(smallReal, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 1);
+  EXPECT_NEAR(roots[0] / -1.0e-160, 1.0, 1.0e-12);
+
+  // x^2 + 1e165 x + 1, whose smaller root came out as zero
+  double quadratic[4] = {1.0, 1.0e165, 1.0, 0.0};
+  cubic(quadratic, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 2);
+  EXPECT_NEAR(roots[0] / -1.0e165, 1.0, 1.0e-12);
+  EXPECT_NEAR(roots[1] / -1.0e-165, 1.0, 1.0e-12);
+}
+
 TEST(MATHKIT_FIXES, cubic_keeps_three_distinct_and_single_real_roots)
 {
   // (x + 2)(x - 1)(x - 4) = x^3 - 3x^2 - 6x + 8
@@ -1058,4 +1124,102 @@ TEST(MATHKIT_FIXES, the_rotation_of_a_set_of_positions_refuses_another_size)
   for (std::size_t i = 0; i != a.size(); ++i) EXPECT_LT((fitted * a[i] - rotated[i]).length(), 1.0e-14);
   for (double3& position : rotated) position = -position;
   EXPECT_NEAR(double3x3::computeRotationMatrix(origin, a, origin, rotated).determinant(), 1.0, 1.0e-14);
+}
+
+// A sum of positive terms for 2F1 inside the unit circle, as the reference of the tests below.
+namespace
+{
+long double hypergeometricSeries(long double a, long double b, long double c, long double z)
+{
+  long double sum = 1.0L;
+  long double term = 1.0L;
+  for (int n = 0; n < 20'000'000; ++n)
+  {
+    term *= (a + n) * (b + n) * z / ((c + n) * (n + 1.0L));
+    sum += term;
+    if (n > 64 && std::fabs(term) < 1.0e-22L * std::fabs(sum)) break;
+  }
+  return sum;
+}
+}  // namespace
+
+// Near z = 1 with c - a - b in the hundreds the two terms of the connection formula are a quotient of gamma
+// functions that overflows times a power of 1 - z that underflows: infinity times zero, where the value is an
+// ordinary number. The power goes into the exponent of the quotient now. (References from the series in 120
+// digits.)
+TEST(MATHKIT_FIXES, hypergeometric_near_one_with_a_large_difference_of_the_parameters)
+{
+  const double general = hypergeometric2F1(300.0, 300.0, 1000.5, 0.99999);
+  EXPECT_NEAR(general, 4.850097876900653e+57, 1.0e-8 * 4.850097876900653e+57);
+  const double integer = hypergeometric2F1(250.0, 250.0, 1000.0, 0.99999);
+  EXPECT_NEAR(integer, 8.282309448209760e+36, 1.0e-8 * 8.282309448209760e+36);
+}
+
+// A parameter 1e-12 from a negative integer with c - a - b an integer to rounding: the digamma function of the
+// logarithmic case is taken a distance of 1e-12 from its poles, where its reflection lost the phase of the
+// cotangent (pi x for x near -10 has an error of 1e-15, which is a part in a thousand of the distance to the pole).
+TEST(MATHKIT_FIXES, hypergeometric_next_to_a_pole_of_the_digamma_function)
+{
+  const double a = -10.0 + 1.0e-12;
+  const double c = 40.0 + 1.0e-12;
+  const double reference = -6.305619889685855e-09;
+  EXPECT_NEAR(hypergeometric2F1(a, 50.0, c, 0.75), reference, 1.0e-6 * std::fabs(reference));
+  EXPECT_NEAR(hypergeometric2F1(50.0, a, c, 0.75), reference, 1.0e-6 * std::fabs(reference));
+}
+
+// c - a - b an integer above the range of an int: the cast was undefined (it gave the smallest int, and with it a
+// sum without terms or one that never ended). Such a function is one to within 1e-9 near z = 1 and is summed
+// directly.
+TEST(MATHKIT_FIXES, hypergeometric_with_an_integer_difference_beyond_the_range_of_an_int)
+{
+  for (const double z : {0.9, 0.99, 0.999999})
+  {
+    for (const double c : {3.0e9 + 2.0, 1.0e7 + 5.0, 6.0e15})
+    {
+      const double expected = static_cast<double>(hypergeometricSeries(1.0L, 1.0L, c, z));
+      const double value = hypergeometric2F1(1.0, 1.0, c, z);
+      EXPECT_NEAR(value, expected, 1.0e-12 * expected) << c << " " << z;
+    }
+  }
+}
+
+// 1e-305 x^3 - 1e305 x + 1 has the roots -1e305, 1e-305 and 1e305. The linear and the leading coefficient are more
+// than 2^2023 apart: no power of two brings both into the range of a double, and the linear one overflowed where
+// the two smaller roots are divided out of the largest.
+TEST(MATHKIT_FIXES, cubic_with_coefficients_that_no_common_scale_keeps_in_range)
+{
+  double coefficients[4] = {1.0, -1.0e305, 0.0, 1.0e-305};
+  double roots[3]{};
+  int count = 0;
+  cubic(coefficients, roots, &count);
+  ASSERT_EQ(count, 3);
+  EXPECT_NEAR(roots[0], -1.0e305, 1.0e293);
+  EXPECT_NEAR(roots[1], 1.0e-305, 1.0e-317);
+  EXPECT_NEAR(roots[2], 1.0e305, 1.0e293);
+}
+
+// c - a - b a negative integer -m and a parameter next to a negative integer: 2F1(a, b; c; z) near z = 1 has the
+// prefactor Gamma(c) Gamma(m) / (Gamma(a) Gamma(b)), which was taken with a - m and b - m brought back up by m
+// steps of the recurrence. With a = -5 + delta the difference a - m is -25 + delta', and delta' is delta rounded to
+// the spacing of the doubles near 25: the product of the steps then had the factor (a - m + 20) = delta' in place of
+// delta, an error of the size of the function itself for delta near 1e-15. The references are sums of the
+// terminating-like series in exact rational arithmetic.
+TEST(MATHKIT_FIXES, hypergeometric_with_a_negative_integer_difference_next_to_a_pole)
+{
+  {
+    const double delta = std::ldexp(1.0, -50);
+    const double reference = -186.11042000000512;
+    EXPECT_NEAR(hypergeometric2F1(-5.0 + delta, 28.0, 3.0 + delta, 0.7), reference, 1.0e-7 * std::fabs(reference));
+    EXPECT_NEAR(hypergeometric2F1(28.0, -5.0 + delta, 3.0 + delta, 0.7), reference, 1.0e-7 * std::fabs(reference));
+  }
+  for (const auto& [delta, reference] : {std::pair{1.0e-14, -186.11042000005608},
+                                         std::pair{1.0e-13, -186.11042000057762},
+                                         std::pair{1.0e-12, -186.1104200057546}})
+  {
+    const double a = -5.0 + delta;
+    const double c = 3.0 + delta;
+    // (the difference is the integer -20 exactly: the two deltas are rounded alike)
+    ASSERT_EQ(c - a - 28.0, -20.0);
+    EXPECT_NEAR(hypergeometric2F1(a, 28.0, c, 0.7), reference, 1.0e-7 * std::fabs(reference)) << delta;
+  }
 }

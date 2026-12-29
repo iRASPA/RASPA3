@@ -493,7 +493,19 @@ constexpr std::size_t reweightingPressurePointsPerDecade = 12;
 constexpr std::size_t minimumNumberOfTMMCReweightingPressures = 100;
 constexpr std::size_t numberOfWHAMReweightingPressures = 400;
 
-double henryCoefficientPerCell(System& system, double temperature, double cells)
+// The scouts and the Widom insertions had fixed seeds. Every run of a framework then started from the same range,
+// pressures and bias, whatever its 'RandomSeed', and a run with another seed did not test these. Mix the seed of the
+// run with the purpose, as for the walkers: stream 0 is the Henry coefficient, the others are the scouts.
+std::size_t setupSeed(std::uint64_t runSeed, std::uint64_t stream, bool denseStart = false)
+{
+  // seed_seq consumes 32-bit words. Keep both halves of the seed.
+  std::seed_seq sequence{runSeed, runSeed >> 32, stream, std::uint64_t{denseStart}};
+  std::array<std::uint32_t, 2> words;
+  sequence.generate(words.begin(), words.end());
+  return static_cast<std::size_t>((std::uint64_t{words[1]} << 32) | words[0]);
+}
+
+double henryCoefficientPerCell(System& system, double temperature, double cells, std::uint64_t runSeed)
 {
   // The Widom insertions sample exp(-beta dU) at the system's own beta, and K_H is an infinite-dilution
   // property of the empty host: pin the system to the temperature K_H is asked at and remove the guests the
@@ -501,7 +513,7 @@ double henryCoefficientPerCell(System& system, double temperature, double cells)
   pinSystemTemperature(system, temperature);
   removeSwappableIntegerMolecules(system);
 
-  RandomNumber rng(std::size_t{1});
+  RandomNumber rng(setupSeed(runSeed, 0));
   system.forceField.initializeAutomaticCutOff(system.simulationBox);
   system.forceField.initializeEwaldParameters(system.simulationBox);
   std::ostringstream discard;
@@ -545,7 +557,8 @@ std::vector<double> pressureLadder(double lowestPressure, double highestPressure
 }
 }  // namespace
 
-NitrogenBETPressurePlan planNitrogenBETPressures(System system, double temperature, std::size_t numberOfThreads)
+NitrogenBETPressurePlan planNitrogenBETPressures(System system, double temperature, std::uint64_t runSeed,
+                                                 std::size_t numberOfThreads)
 {
   if (!system.framework.has_value())
   {
@@ -572,7 +585,7 @@ NitrogenBETPressurePlan planNitrogenBETPressures(System system, double temperatu
   NitrogenBETPressurePlan plan;
   plan.probe = probe;
   plan.packingCapacity = unitCellVolume / probe.liquidVolume;
-  plan.henryCoefficientPerCell = henryCoefficientPerCell(system, temperature, cells);
+  plan.henryCoefficientPerCell = henryCoefficientPerCell(system, temperature, cells, runSeed);
   plan.highestPressure = probe.saturationPressure;
   // The bottom of the ladder is at most 1 Pa, and always below P0: the ceiling of 1 Pa is that of nitrogen and
   // argon at their boiling points (a relative pressure of 1e-5). A probe with a P0 of that size or below (a
@@ -671,6 +684,11 @@ std::optional<double> locateEqualWeightPoint(double lower, double upper, std::si
   {
     const double midpoint = 0.5 * (lowerX + upperX);
     const MacrostateScanPoint point = evaluate(midpoint);
+    // The point of equal weights itself: returned as it is. The bracket was moved to it first and the middle of
+    // the new bracket returned, a quarter of the old bracket away from the point just found. With an even number
+    // of scan points on a range that is symmetric about the root, the first midpoint is the root, and what came
+    // back was a quarter of a scan step off it, which can lie outside a narrow window of two phases.
+    if (point.weightDifference.has_value() && std::abs(point.weightDifference.value()) < 1e-10) return midpoint;
     const bool liquidSide = point.weightDifference.has_value() ? point.weightDifference.value() >= 0.0
                                                                : point.meanMolecules >= middleMolecules;
     if (liquidSide)
@@ -681,7 +699,6 @@ std::optional<double> locateEqualWeightPoint(double lower, double upper, std::si
     {
       lowerX = midpoint;
     }
-    if (point.weightDifference.has_value() && std::abs(point.weightDifference.value()) < 1e-10) break;
     if (upperX - lowerX < 1e-13) break;
   }
   return 0.5 * (lowerX + upperX);
@@ -1718,8 +1735,9 @@ struct OccupancyTail
   }
 };
 
-NitrogenBETScoutPoint scoutOccupancy(System system, double pressurePa, std::size_t maximumCycles, OccupancyTail* tail,
-                                      bool startFromCurrent, bool vaporRoot, bool optimizeLambda)
+NitrogenBETScoutPoint scoutOccupancy(System system, double pressurePa, std::uint64_t runSeed,
+                                      std::size_t maximumCycles, OccupancyTail* tail, bool startFromCurrent,
+                                      bool vaporRoot, bool optimizeLambda)
 {
   if (system.components.empty())
   {
@@ -1758,10 +1776,9 @@ NitrogenBETScoutPoint scoutOccupancy(System system, double pressurePa, std::size
   // retains the adsorbate and uses a separate random stream.
   if (!startFromCurrent) removeSwappableIntegerMolecules(system);
 
-  const std::size_t seed =
-      1uz + static_cast<std::size_t>(std::llround(std::abs(std::log(std::max(pressurePa, 1.0e-30))) * 1000.0)) %
-                32768uz;
-  RandomNumber rng(seed + (startFromCurrent ? 32768uz : 0uz));
+  const std::uint64_t stream =
+      1uz + static_cast<std::uint64_t>(std::llround(std::abs(std::log(std::max(pressurePa, 1.0e-30))) * 1000.0));
+  RandomNumber rng(setupSeed(runSeed, stream, startFromCurrent));
   system.forceField.initializeAutomaticCutOff(system.simulationBox);
   system.forceField.initializeEwaldParameters(system.simulationBox);
   std::ostringstream discard;
@@ -1947,17 +1964,19 @@ NitrogenBETScoutPoint scoutOccupancy(System system, double pressurePa, std::size
 }
 }  // namespace
 
-NitrogenBETScoutPoint scoutNitrogenBETOccupancy(System system, double pressurePa, std::size_t maximumCycles,
-                                                bool startFromCurrent, bool vaporRoot, bool optimizeLambda)
+NitrogenBETScoutPoint scoutNitrogenBETOccupancy(System system, double pressurePa, std::uint64_t runSeed,
+                                                std::size_t maximumCycles, bool startFromCurrent, bool vaporRoot,
+                                                bool optimizeLambda)
 {
   if (!startFromCurrent)
-    return scoutOccupancy(std::move(system), pressurePa, maximumCycles, nullptr, false, vaporRoot, optimizeLambda);
+    return scoutOccupancy(std::move(system), pressurePa, runSeed, maximumCycles, nullptr, false, vaporRoot,
+                          optimizeLambda);
 
   // A dense start relaxes from above, by less than the tolerance per block near the end. Require a plateau over the
   // last four blocks, and average those: the blocks on the way down do not belong to it.
   OccupancyTail tail;
   NitrogenBETScoutPoint point =
-      scoutOccupancy(std::move(system), pressurePa, maximumCycles, &tail, true, vaporRoot, optimizeLambda);
+      scoutOccupancy(std::move(system), pressurePa, runSeed, maximumCycles, &tail, true, vaporRoot, optimizeLambda);
   if (point.converged)
   {
     const auto blocks = static_cast<double>(tail.means.size());
@@ -1987,7 +2006,9 @@ bool NitrogenBETFillingCeiling::applyStableTMMCTail(const std::array<double, 4>&
   return true;
 }
 
-NitrogenBETFillingCeiling scoutNitrogenBETFillingCeiling(System system, std::size_t maximumCycles, bool useTMMCTail, bool vaporRoot, bool optimizeLambda)
+NitrogenBETFillingCeiling scoutNitrogenBETFillingCeiling(System system, std::uint64_t runSeed,
+                                                         std::size_t maximumCycles, bool useTMMCTail, bool vaporRoot,
+                                                         bool optimizeLambda)
 {
   if (system.components.empty())
   {
@@ -2003,8 +2024,8 @@ NitrogenBETFillingCeiling scoutNitrogenBETFillingCeiling(System system, std::siz
 
   OccupancyTail tail;
   const NitrogenBETScoutPoint point =
-      scoutOccupancy(std::move(system), probe.saturationPressure, maximumCycles, useTMMCTail ? &tail : nullptr,
-                     false, vaporRoot, optimizeLambda);
+      scoutOccupancy(std::move(system), probe.saturationPressure, runSeed, maximumCycles,
+                     useTMMCTail ? &tail : nullptr, false, vaporRoot, optimizeLambda);
   NitrogenBETFillingCeiling ceiling;
   ceiling.meanOccupancy = point.meanOccupancy;
   ceiling.standardDeviation = point.standardDeviation;

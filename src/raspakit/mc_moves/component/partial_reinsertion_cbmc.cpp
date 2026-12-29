@@ -212,7 +212,9 @@ std::optional<RunningEnergy> regrowWaterHydrogen(RandomNumber& random, System& s
   if (direct) difference = mbxTrial.singleDifference(selectedMolecule, trial, noHost);
   const double logRatio = direct ? logProposal - system.beta * difference.potentialEnergy()
                                  : densityRatio + forward.logSum - reverse.logSum - system.beta * correction;
-  double probability = MC_Moves::boundedExp(std::min(0.0, logRatio));
+  // (capped after 'boundedExp', which rejects a ratio that is not a number: 'std::min(0.0, NaN)' is 0.0, a move
+  // accepted with a probability of one)
+  double probability = std::min(1.0, MC_Moves::boundedExp(logRatio));
   if (!mbxTrial.accept(random.uniform() < probability, random, selectedMolecule, trial, noHost, deltaClassical,
                        difference, probability))
     return std::nullopt;

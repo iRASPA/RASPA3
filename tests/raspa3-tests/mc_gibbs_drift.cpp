@@ -2492,3 +2492,194 @@ TEST(MC_GIBBS_DRIFT, a_system_is_not_tempered_against_itself)
     EXPECT_EQ(system.atomData[i].position, atoms[i].position);
   }
 }
+
+// Conventional Gibbs CFCMC of an ideal gas in two boxes: whole molecules and a fractional molecule in each box,
+// whose lambdas add up to one. At either end of the lambda the fractional molecule of one box is whole and that of
+// the other decoupled, so the two boxes hold the whole molecules and one more between them, n in all. Both ends are
+// states of the Gibbs ensemble of the n molecules, and both are sampled, with the weight that makes the two the
+// same ensemble ('System::gibbsConventionalEndpointWeight'):
+//
+//  - at fixed volumes a molecule is in box A with the probability V_A / (V_A + V_B): the molecules of A are
+//    binomially distributed, <M_A> = n V_A / (V_A + V_B);
+//  - with volume exchange every number of molecules of A from 0 to n is as likely as every other, <M_A> = n / 2,
+//    and <V_A> = V / 2.
+//
+// With the end at lambda = 0 alone and no weight, the chain visits a state in proportion to 1 / (N_A! N_B!) of its
+// whole molecules, and a box reported (n - 1) / 2 molecules. With the weight 1 / (N' + 1) and still one end, the
+// state in which the other box is empty was never sampled (its fractional molecule is whole at that end): seven
+// molecules in two equal boxes gave 441 / 127 = 3.47 per box, a single molecule was never seen in either box, and
+// with volume exchange the two volumes added up to (n + 1) / (n + 2) of the total.
+namespace
+{
+struct ConventionalGibbsAverages
+{
+  std::array<double, 2> molecules{};       // <M> per box
+  std::array<double, 2> volumeFraction{};  // <V> / (V_A + V_B) per box
+  std::vector<double> distribution;        // P(M_A = k), k = 0..n
+};
+
+ConventionalGibbsAverages runIdealGasConventionalGibbs(std::array<std::size_t, 2> wholeMolecules,
+                                                       std::array<double, 2> boxLengths, bool volumeExchange,
+                                                       std::size_t steps, std::size_t seed)
+{
+  const ForceField forceField({{"A", false, 16.0, 0.0, 0.0, 8, false}}, {{0.0, 3.0}},
+                              ForceField::MixingRule::Lorentz_Berthelot, 2.0, 2.0, 2.0, false, false, false);
+  MCMoveProbabilities probabilities{};
+  probabilities.setProbability(Move::Types::GibbsConventionalCFCMC, 1.0);
+  MCMoveProbabilities systemProbabilities{};
+  if (volumeExchange) systemProbabilities.setProbability(Move::Types::GibbsVolume, 1.0);
+  auto makeBox = [&](std::size_t box)
+  {
+    const Component component(forceField, "A", 64.0, 1.0e6, 0.02,
+                              {Atom({0.0, 0.0, 0.0}, 0.0, 1.0, 0, 0, 0, false, false)}, {}, {}, 5, 21, probabilities,
+                              std::nullopt, false);
+    return System(forceField, SimulationBox(boxLengths[box], boxLengths[box], boxLengths[box]), false, 300.0, 1e4,
+                  1.0, {}, {component}, {}, {wholeMolecules[box]}, 5, systemProbabilities);
+  };
+  std::vector<System> boxes{makeBox(0), makeBox(1)};
+  MonteCarlo mc({0, 0, 0, 0, 1000, 10000, 5000, 5000}, boxes, 42uz, 5, false);
+  mc.setup();
+  std::vector<System>& systems = mc.systems;
+  for (System& system : systems)
+  {
+    system.runningEnergies = system.computeTotalEnergies();
+    system.mc_moves_statistics.setMaxChange(Move::Types::GibbsVolume, 1.0);
+  }
+  EXPECT_TRUE(systems[0].usesGibbsConventionalCFCMC());
+  EXPECT_EQ(systems[0].volumeFluctuates(), volumeExchange);
+  const std::size_t n = wholeMolecules[0] + wholeMolecules[1] + 1uz;
+
+  RandomNumber random(seed);
+  ConventionalGibbsAverages averages;
+  averages.distribution.assign(n + 1uz, 0.0);
+  std::array<double, 2> sumOfWeights{};
+  for (std::size_t step = 0; step != steps; ++step)
+  {
+    if (volumeExchange && random.uniform() < 0.3)
+    {
+      if (const auto delta = MC_Moves::GibbsVolumeMove(random, systems[0], systems[1], 0))
+      {
+        systems[0].runningEnergies += delta->first;
+        systems[1].runningEnergies += delta->second;
+      }
+    }
+    else
+    {
+      const std::size_t i = random.uniform_integer(0, 1);
+      System& a = systems[i];
+      System& b = systems[1 - i];
+      System::shareGibbsConventionalState(a, b);
+      if (const auto delta = MC_Moves::GibbsConventionalCommon::gibbsConventionalMove(random, a, b, 0, false))
+      {
+        a.runningEnergies += delta->first;
+        b.runningEnergies += delta->second;
+      }
+    }
+    System::shareGibbsConventionalState(systems[0], systems[1]);
+    EXPECT_EQ(systems[0].numberOfIntegerMoleculesPerComponent[0] + systems[1].numberOfIntegerMoleculesPerComponent[0],
+              n - 1uz);
+    const double totalVolume = systems[0].simulationBox.volume + systems[1].simulationBox.volume;
+    const std::array<double, 2> weights{systems[0].weight(), systems[1].weight()};
+    // the two boxes are sampled in the same states, and with the same weight (at fixed volumes up to the ratio of
+    // the volumes, a constant of the run: the factor 1 / V of the box of the decoupled molecule is taken off where
+    // the volume changes only)
+    const double ratio = volumeExchange ? 1.0 : systems[0].simulationBox.volume / systems[1].simulationBox.volume;
+    EXPECT_NEAR(weights[0], ratio * weights[1], 1.0e-9 * std::max(weights[0], ratio * weights[1]));
+    if (!(weights[0] > 0.0)) continue;
+    const std::array<std::size_t, 2> molecules{systems[0].numberOfSampledMoleculesPerComponent()[0],
+                                               systems[1].numberOfSampledMoleculesPerComponent()[0]};
+    // in a sampled state the two boxes hold all of the molecules
+    EXPECT_EQ(molecules[0] + molecules[1], n);
+    for (std::size_t box = 0; box != 2; ++box)
+    {
+      sumOfWeights[box] += weights[box];
+      averages.molecules[box] += weights[box] * static_cast<double>(molecules[box]);
+      averages.volumeFraction[box] += weights[box] * systems[box].simulationBox.volume / totalVolume;
+    }
+    averages.distribution[molecules[0]] += weights[0];
+  }
+  for (std::size_t box = 0; box != 2; ++box)
+  {
+    EXPECT_GT(sumOfWeights[box], 0.0);
+    averages.molecules[box] /= sumOfWeights[box];
+    averages.volumeFraction[box] /= sumOfWeights[box];
+  }
+  for (double& p : averages.distribution) p /= sumOfWeights[0];
+  return averages;
+}
+}  // namespace
+
+TEST(MC_GIBBS_DRIFT, ideal_gas_conventional_gibbs_cfcmc_counts_the_molecules_of_both_boxes)
+{
+  // seven molecules in two equal boxes: 7 / 2 each, binomially distributed
+  const ConventionalGibbsAverages averages = runIdealGasConventionalGibbs({3, 3}, {30.0, 30.0}, false, 800000, 11);
+  EXPECT_NEAR(averages.molecules[0], 3.5, 0.06);
+  EXPECT_NEAR(averages.molecules[1], 3.5, 0.06);
+  EXPECT_NEAR(averages.molecules[0] + averages.molecules[1], 7.0, 1.0e-9);
+  const std::array<double, 8> binomial{1.0, 7.0, 21.0, 35.0, 35.0, 21.0, 7.0, 1.0};
+  for (std::size_t k = 0; k != 8; ++k)
+  {
+    EXPECT_NEAR(averages.distribution[k], binomial[k] / 128.0, 0.012) << "M_A = " << k;
+  }
+  // the states that one end of the lambda does not reach are there
+  EXPECT_GT(averages.distribution[0], 0.003);
+  EXPECT_GT(averages.distribution[7], 0.003);
+}
+
+TEST(MC_GIBBS_DRIFT, a_single_molecule_of_conventional_gibbs_cfcmc_is_in_either_box)
+{
+  // no whole molecules: the one molecule is the fractional molecule of the box where it is whole
+  const ConventionalGibbsAverages averages = runIdealGasConventionalGibbs({0, 0}, {30.0, 30.0}, false, 400000, 5);
+  EXPECT_NEAR(averages.molecules[0], 0.5, 0.03);
+  EXPECT_NEAR(averages.molecules[1], 0.5, 0.03);
+  EXPECT_NEAR(averages.distribution[0], 0.5, 0.03);
+  EXPECT_NEAR(averages.distribution[1], 0.5, 0.03);
+}
+
+TEST(MC_GIBBS_DRIFT, conventional_gibbs_cfcmc_in_boxes_of_unequal_volume_follows_the_volumes)
+{
+  // V_A = 8 V_B (the ratio of the two ends of the lambda, at fixed volumes too): three molecules, 8 / 9 of them
+  // in A
+  const ConventionalGibbsAverages averages = runIdealGasConventionalGibbs({1, 1}, {30.0, 15.0}, false, 800000, 23);
+  EXPECT_NEAR(averages.molecules[0], 3.0 * 8.0 / 9.0, 0.04);
+  EXPECT_NEAR(averages.molecules[1], 3.0 * 1.0 / 9.0, 0.04);
+  for (std::size_t k = 0; k != 4; ++k)
+  {
+    const double expected = std::array<double, 4>{1.0, 24.0, 192.0, 512.0}[k] / 729.0;
+    EXPECT_NEAR(averages.distribution[k], expected, 0.02) << "M_A = " << k;
+  }
+}
+
+TEST(MC_GIBBS_DRIFT, conventional_gibbs_cfcmc_with_volume_exchange_keeps_the_molecules_and_the_volume)
+{
+  // two molecules and volume exchange: 0, 1 and 2 molecules in A are equally likely, and each box has half of
+  // the volume
+  const ConventionalGibbsAverages averages = runIdealGasConventionalGibbs({1, 0}, {30.0, 30.0}, true, 1200000, 17);
+  EXPECT_NEAR(averages.molecules[0], 1.0, 0.04);
+  EXPECT_NEAR(averages.molecules[1], 1.0, 0.04);
+  for (std::size_t k = 0; k != 3; ++k) EXPECT_NEAR(averages.distribution[k], 1.0 / 3.0, 0.03) << "M_A = " << k;
+  EXPECT_NEAR(averages.volumeFraction[0], 0.5, 0.02);
+  EXPECT_NEAR(averages.volumeFraction[1], 0.5, 0.02);
+  EXPECT_NEAR(averages.volumeFraction[0] + averages.volumeFraction[1], 1.0, 1.0e-9);
+}
+
+// What a box knows of the other box of the pair is brought up to date by the drivers, and is nothing where the
+// boxes have no conventional Gibbs CFCMC move: the weight of a configuration is then as it was.
+TEST(MC_GIBBS_DRIFT, a_box_without_conventional_gibbs_moves_has_no_partner_weight)
+{
+  const ForceField forceField({{"A", false, 16.0, 0.0, 0.0, 8, false}}, {{0.0, 3.0}},
+                              ForceField::MixingRule::Lorentz_Berthelot, 2.0, 2.0, 2.0, false, false, false);
+  MCMoveProbabilities probabilities{};
+  probabilities.setProbability(Move::Types::Translation, 1.0);
+  const Component component(forceField, "A", 64.0, 1.0e6, 0.02,
+                            {Atom({0.0, 0.0, 0.0}, 0.0, 1.0, 0, 0, 0, false, false)}, {}, {}, 5, 21, probabilities,
+                            std::nullopt, false);
+  std::vector<System> systems{
+      System(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e4, 1.0, {}, {component}, {}, {3}, 5),
+      System(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e4, 1.0, {}, {component}, {}, {7}, 5)};
+  const double before = systems[0].weight();
+  System::shareGibbsConventionalState(systems[0], systems[1]);
+  EXPECT_FALSE(systems[0].gibbsConventionalFractionalMoleculeIsWhole(0));
+  EXPECT_EQ(systems[0].gibbsConventionalPartnerBias(0), nullptr);
+  EXPECT_EQ(systems[0].weight(), before);
+}

@@ -266,17 +266,29 @@ export struct PropertyLambdaProbabilityHistogram
 
   std::pair<std::vector<double>, std::vector<double>> result();
 
+  /// With 'partnerBias' the histogram is that of the lambda the two boxes of the conventional Gibbs CFCMC moves
+  /// share (see 'sampledBias'). The ends of that path are no molecule more or less in one box: at lambda = 1 the
+  /// fractional molecule of this box is whole and that of the other box is gone, at lambda = 0 the other way round,
+  /// and P(1) / P(0) = <M V'> / <M' V> is the ratio of the densities of the two boxes. Its free energy is the
+  /// excess chemical potential of this box less that of the other box (zero for two boxes of one phase), and it is
+  /// reported as that: there is no ideal-gas term to add to it, and no fugacity (reported as the excess chemical
+  /// potential of the box, two boxes of the same liquid had the fugacity of an ideal gas of their density).
   std::string writeAveragesStatistics(double beta, std::optional<double> imposedChemicalPotential,
-                                      std::optional<double> imposedFugacity) const;
+                                      std::optional<double> imposedFugacity,
+                                      const std::vector<double>* partnerBias = nullptr) const;
 
+  /// 'betweenBoxes' for the lambda that the two boxes of the conventional Gibbs CFCMC moves share: the integral of
+  /// dU/dlambda is then the part of this box in the free-energy difference of the pair, and no total chemical
+  /// potential or fugacity of the box is given.
   std::string writeDUdLambdaStatistics(double beta, std::optional<double> imposedChemicalPotential,
-                                       std::optional<double> imposedFugacity) const;
+                                       std::optional<double> imposedFugacity, bool betweenBoxes = false) const;
 
   nlohmann::json jsonAveragesStatistics(double beta, std::optional<double> imposedChemicalPotential,
-                                        std::optional<double> imposedFugacity) const;
+                                        std::optional<double> imposedFugacity,
+                                        const std::vector<double>* partnerBias = nullptr) const;
 
   nlohmann::json jsonDUdLambdaStatistics(double beta, std::optional<double> imposedChemicalPotential,
-                                         std::optional<double> imposedFugacity) const;
+                                         std::optional<double> imposedFugacity, bool betweenBoxes = false) const;
 
   //====================================================================================================================
   // density and ideal-gas chemical potential (scalar BlockAverage channel)
@@ -451,6 +463,22 @@ export struct PropertyLambdaProbabilityHistogram
     return freeEnergy;
   }
 
+  /// The bias the histogram was sampled under. That is the bias of the histogram itself, but for the lambda of the
+  /// conventional Gibbs CFCMC moves: the fractional molecules of the two boxes walk together (lambda_A + lambda_B
+  /// = 1), and the move weighs a state with the biases of both boxes, eta_A(k) + eta_B(M - 1 - k). 'partnerBias'
+  /// is then the bias of the other box in the bins of this one (eta_B(M - 1 - k) at k). With the bias of this box
+  /// alone taken out, half of the bias stayed in the profile and in the free-energy difference of the ends (the
+  /// Wang-Landau scheme lowers both biases alike, so each holds half of what flattens the walk).
+  std::vector<double> sampledBias(const std::vector<double>* partnerBias = nullptr) const
+  {
+    std::vector<double> bias = biasFactor;
+    if (partnerBias != nullptr && partnerBias->size() == bias.size())
+    {
+      for (std::size_t i = 0; i < bias.size(); ++i) bias[i] += (*partnerBias)[i];
+    }
+    return bias;
+  }
+
   std::vector<double> averagedLandauFreeEnergyHistogram(std::size_t blockIndex, double beta) const
   {
     return landauFreeEnergyTransform(averagedProbabilityHistogram(blockIndex), biasFactor, beta);
@@ -461,13 +489,17 @@ export struct PropertyLambdaProbabilityHistogram
     return landauFreeEnergyTransform(averagedProbabilityHistogram(), biasFactor, beta);
   }
 
-  std::pair<std::vector<double>, std::vector<double>> averageLandauFreeEnergyHistogram(double beta) const
+  std::pair<std::vector<double>, std::vector<double>> averageLandauFreeEnergyHistogram(
+      double beta, const std::vector<double>* partnerBias = nullptr) const
   {
-    std::vector<double> average = averagedLandauFreeEnergyHistogram(beta);
+    const std::vector<double> bias = sampledBias(partnerBias);
+    std::vector<double> average = landauFreeEnergyTransform(averagedProbabilityHistogram(), bias, beta);
 
     // (a bin a block did not visit has no estimate in that block: its stand-in zero is left out of the error)
     std::vector<double> confidenceIntervalError = binErrorEstimate(
-        average, [&](std::size_t blockIndex) { return averagedLandauFreeEnergyHistogram(blockIndex, beta); },
+        average,
+        [&](std::size_t blockIndex)
+        { return landauFreeEnergyTransform(averagedProbabilityHistogram(blockIndex), bias, beta); },
         [&](std::size_t blockIndex, std::size_t binIndex) { return bookKeepingLambda[blockIndex][binIndex] > 0.0; });
 
     return std::make_pair(average, confidenceIntervalError);

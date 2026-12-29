@@ -86,6 +86,9 @@ void GridPoreSizeDistribution::run(const PairInteractions &interactions, const C
 
   std::vector<float> poreRadius(numberOfVoxels, 0.0f);
 
+  // (no time on the device where there is no void: an object used a second time, on a structure without pores,
+  // kept and printed the time of the run before)
+  this->gpuSeconds = 0.0;
   if (voidVoxels > 0)
   {
     std::chrono::steady_clock::time_point gpu_begin = std::chrono::steady_clock::now();

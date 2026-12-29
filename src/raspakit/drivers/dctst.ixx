@@ -291,9 +291,11 @@ export struct DynamicallyCorrectedTST
   /// occupancy statistics are not collected.
   std::optional<std::string> cageLatticeInconsistency;
 
-  std::size_t numberOfInitializationCycles;
-  std::size_t printEvery;
-  std::size_t optimizeMCMovesEvery;
+  // (The defaults are those of 'SimulationSchedule'. The members of the schedule had none: a driver made by the
+  // default constructor, as one read back from a binary restart is, held indeterminate counts.)
+  std::size_t numberOfInitializationCycles{0};
+  std::size_t printEvery{5000};
+  std::size_t optimizeMCMovesEvery{5000};
   std::size_t numberOfBlocks;
 
   std::size_t numberOfReplicas;
@@ -391,6 +393,9 @@ export struct DynamicallyCorrectedTST
   /// P(n_A, n_B) and P(n_A, n_B | q*) of the free-energy input (keys "nA,nB"); their ratio is k^TST(n_A -> n_B)/k^TST.
   std::map<std::pair<std::size_t, std::size_t>, double> occupancyWeights{};
   std::map<std::pair<std::size_t, std::size_t>, double> barrierOccupancyWeights{};
+  /// whether the two directions over the barrier are equivalent ('MirrorSymmetry' of the free-energy run): the
+  /// occupancy classes then take the hop of the time-reversed member too
+  bool mirroredOccupancyClasses{false};
   /// Minimum number of trajectory members for an occupancy class to supply a rate.
   static constexpr std::size_t minimumClassMembers = 20;
 

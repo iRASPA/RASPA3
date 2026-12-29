@@ -385,10 +385,12 @@ export struct ParallelTMMC
 
   RandomNumber random;  ///< Random number generator (seeding).
 
-  std::size_t numberOfProductionCycles;         ///< Number of production cycles.
-  std::size_t numberOfPreInitializationCycles;  ///< Number of pre-initialization cycles.
-  std::size_t numberOfInitializationCycles;     ///< Number of initialization cycles.
-  std::size_t numberOfEquilibrationCycles;      ///< Number of equilibration cycles.
+  // (The defaults are those of 'SimulationSchedule'. The members of the schedule had none: a driver made by the
+  // default constructor, as one read back from a binary restart is, held indeterminate counts.)
+  std::size_t numberOfProductionCycles{0};         ///< Number of production cycles.
+  std::size_t numberOfPreInitializationCycles{0};  ///< Number of pre-initialization cycles.
+  std::size_t numberOfInitializationCycles{0};     ///< Number of initialization cycles.
+  std::size_t numberOfEquilibrationCycles{0};      ///< Number of equilibration cycles.
   /// The equilibration ends when the bias has converged. 'numberOfEquilibrationCycles' is the limit until then,
   /// and becomes the number of cycles that were done.
   bool automaticEquilibration{false};
@@ -462,10 +464,10 @@ export struct ParallelTMMC
   std::size_t exchangeAttempts{0};
   std::size_t exchangeAccepted{0};
 
-  std::size_t printEvery;               ///< Frequency of printing status reports.
-  std::size_t optimizeMCMovesEvery;     ///< Frequency of optimizing MC moves.
-  std::size_t rescaleWangLandauEvery;   ///< Frequency of adjusting the Wang-Landau biasing factors.
-  std::size_t writeBinaryRestartEvery;  ///< Frequency of writing the binary restart file (0 disables).
+  std::size_t printEvery{5000};               ///< Frequency of printing status reports.
+  std::size_t optimizeMCMovesEvery{5000};     ///< Frequency of optimizing MC moves.
+  std::size_t rescaleWangLandauEvery{5000};   ///< Frequency of adjusting the Wang-Landau biasing factors.
+  std::size_t writeBinaryRestartEvery{5000};  ///< Frequency of writing the binary restart file (0 disables).
 
   std::size_t numberOfBlocks;  ///< Number of blocks for the block-error estimation.
   /// Cap on unbiased GCMC occupancy scouts (BET auto N_max).

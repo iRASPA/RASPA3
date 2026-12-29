@@ -90,9 +90,12 @@ PropertyLambdaProbabilityHistogram::result()
 
 std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double beta,
                                                                         std::optional<double> imposedChemicalPotential,
-                                                                        std::optional<double> imposedFugacity) const
+                                                                        std::optional<double> imposedFugacity,
+                                                                        const std::vector<double>* partnerBias) const
 {
   std::ostringstream stream;
+  const bool betweenBoxes = partnerBias != nullptr;
+  const std::vector<double> bias = sampledBias(partnerBias);
 
   double conv = Units::EnergyToKelvin;
   // (a histogram without sample points has nothing to report, and no last bin)
@@ -115,17 +118,85 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
 
   std::pair<double, double> idealGasChemicalPotential = averageIdealGasChemicalPotential(beta);
 
-  std::pair<std::vector<double>, std::vector<double>> freeEnergy = averageLandauFreeEnergyHistogram(beta);
+  std::pair<std::vector<double>, std::vector<double>> freeEnergy = averageLandauFreeEnergyHistogram(beta, partnerBias);
   std::pair<double, double> excessChemicalPotential = averageExcessChemicalPotential(beta);
   // (without samples at both ends of the lambda path there is no estimate, and no bias to add to it: the bias
   // difference alone was reported as the excess chemical potential)
-  double excessChemicalPotentialBias = sampledAtBothEnds() ? (biasFactor[lastBin] - biasFactor[0]) / beta : 0.0;
+  // (between two boxes the energy of the isolated molecule is that of both ends and drops out: what
+  // 'averageExcessChemicalPotential' took off is put back)
+  double excessChemicalPotentialBias =
+      sampledAtBothEnds() ? (bias[lastBin] - bias[0]) / beta + (betweenBoxes ? isolatedMoleculeEnergy : 0.0) : 0.0;
   std::pair<double, double> totalChemicalPotential = averageTotalChemicalPotential(beta, excessChemicalPotentialBias);
 
   std::pair<double, double> measuredFugacity = averageFugacity(beta, excessChemicalPotentialBias);
 
   std::print(stream, "    Lambda statistics:\n");
   std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
+  if (betweenBoxes)
+  {
+    // the lambda of the two boxes of the conventional Gibbs CFCMC moves: see the declaration
+    // (The bias of the other box is not known where the two boxes were never brought together: the output of a run
+    // that is read back from a restart file and has no cycles left. The header said 'both boxes' there too, over
+    // free energies with the bias of this box taken out alone.)
+    if (partnerBias->size() == biasFactor.size())
+    {
+      std::print(stream, "    (the fractional molecules of the two boxes share this lambda: the free energies are those\n"
+                         "     of the pair of boxes, with the biases of both boxes taken out)\n");
+    }
+    else
+    {
+      std::print(stream, "    (the fractional molecules of the two boxes share this lambda: the free energies are those\n"
+                         "     of the pair of boxes)\n"
+                         "    WARNING: the bias of the other box is not known here: the bias of this box alone is taken\n"
+                         "             out, and the free energies below still hold that of the other box\n");
+    }
+    if (!sampledAtBothEnds())
+    {
+      std::print(stream, "    WARNING: lambda = 0 and lambda = 1 were not both sampled: the difference of the excess\n"
+                         "             chemical potentials below is not defined (zero)\n");
+    }
+    double minimum = 0.0;
+    bool found = false;
+    for (std::size_t bin = 0; bin < freeEnergy.first.size(); ++bin)
+    {
+      if (!(histogram_avg.first[bin] > 0.0)) continue;
+      if (!found || freeEnergy.first[bin] < minimum) minimum = freeEnergy.first[bin];
+      found = true;
+    }
+    const bool reduced = Units::unitSystem == Units::System::ReducedUnits;
+    const double factor = reduced ? beta : conv;
+    const std::string_view unit = reduced ? "-" : "K";
+    for (std::size_t i = 0; i < numberOfSamplePoints; ++i)
+    {
+      std::print(stream, "{}{:2d}-{:4f} (lambda) Free energy: {:.6e} +/- {:.6e} [{}]\n", "    ", i, coordinate(i),
+                 histogram_avg.first[i] > 0.0 ? factor * (freeEnergy.first[i] - minimum) : 0.0,
+                 factor * freeEnergy.second[i], unit);
+    }
+    std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
+    std::print(stream, "    {}Excess chemical potential of this box less that of the other box:\n"
+                       "    {}\n",
+               reduced ? "Beta * " : "", reduced ? "-(ln(P(lambda=1))-ln(P(lambda=0)))" : "-(ln(P(lambda=1))-ln(P(lambda=0)))/Beta");
+    for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
+    {
+      const double blockAverage =
+          blockSampledAtBothEnds(blockIndex)
+              ? averagedExcessChemicalPotential(blockIndex, beta) + excessChemicalPotentialBias
+              : 0.0;
+      std::print(stream, "        Block[ {:2d}] {}\n", blockIndex, factor * blockAverage);
+    }
+    std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
+    std::print(stream, "    Difference of the excess chemical potentials: {: .6e} +/- {: .6e} [{}]\n",
+               factor * (excessChemicalPotential.first + excessChemicalPotentialBias),
+               factor * excessChemicalPotential.second, unit);
+    if (!reduced)
+    {
+      std::print(stream, "    Difference of the excess chemical potentials: {: .6e} +/- {: .6e} [kJ/mol]\n",
+                 Units::EnergyToKJPerMol * (excessChemicalPotential.first + excessChemicalPotentialBias),
+                 Units::EnergyToKJPerMol * excessChemicalPotential.second);
+    }
+    std::print(stream, "\n\n");
+    return stream.str();
+  }
   // Without whole molecules (a single fractional molecule in an otherwise empty box) there is no density and no
   // ideal-gas term, and without samples at both ends of the lambda path no excess term: the total chemical potential
   // and the measured fugacity have no estimate and are printed as zero (the remaining terms alone were printed as if
@@ -170,7 +241,7 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
                    conv * freeEnergy.second[i]);
       }
       std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
-      std::print(stream, "    Excess chemical potential: (ln(P(lambda=1))-ln(P(lambda=0)))/Beta\n");
+      std::print(stream, "    Excess chemical potential: -(ln(P(lambda=1))-ln(P(lambda=0)))/Beta\n");
       for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
       {
         // (a block without samples at both ends has no estimate: zero, not the bias difference)
@@ -230,7 +301,7 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
                    beta * freeEnergy.second[i]);
       }
       std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
-      std::print(stream, "    Excess chemical potential: (ln(P(lambda=1))-ln(P(lambda=0)))\n");
+      std::print(stream, "    Excess chemical potential: -(ln(P(lambda=1))-ln(P(lambda=0)))\n");
       for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
       {
         // (a block without samples at both ends has no estimate: zero, not the bias difference)
@@ -285,7 +356,8 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
 
 std::string PropertyLambdaProbabilityHistogram::writeDUdLambdaStatistics(double beta,
                                                                          std::optional<double> imposedChemicalPotential,
-                                                                         std::optional<double> imposedFugacity) const
+                                                                         std::optional<double> imposedFugacity,
+                                                                         bool betweenBoxes) const
 {
   std::ostringstream stream;
 
@@ -308,9 +380,47 @@ std::string PropertyLambdaProbabilityHistogram::writeDUdLambdaStatistics(double 
       // (the jump next to lambda = 0 that no average of dU/dlambda contains: 'averagedPocketFreeEnergy')
       std::print(stream, "    Fraction of the decoupled molecules outside the blocking pockets: {: .6e} [-]\n",
                  endSamples(endSamples(0uz).restricted() ? 0uz : 1uz).openFraction());
-      std::print(stream, "    Free energy of the blocking pockets (in the values below):        {: .6e} [{}]\n",
-                 Units::EnergyToKelvin * averagedPocketFreeEnergy(beta), Units::displayedUnitOfEnergyString);
+      // (no estimate where no sample at an end of the path is outside the pockets, -ln 0: it was printed as a free
+      // energy of zero next to a fraction of zero, as if there were nothing to add)
+      if (!endsAreOpen(endSamples(0uz), endSamples(1uz)))
+      {
+        std::print(stream, "    WARNING: no sample at this end of the path is outside the blocking pockets: the free\n"
+                           "             energy of the pockets has no estimate, and the values below are not defined\n"
+                           "             (zero)\n");
+      }
+      else
+      {
+        std::print(stream, "    Free energy of the blocking pockets (in the values below):        {: .6e} [{}]\n",
+                   Units::EnergyToKelvin * averagedPocketFreeEnergy(beta), Units::displayedUnitOfEnergyString);
+      }
       std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
+    }
+    // The lambda the two boxes of the conventional Gibbs CFCMC moves share: dU/dlambda is that of the fractional
+    // molecule of this box, sampled where the other box holds a molecule coupled with 1 - lambda. Its integral is
+    // the part of this box in the free-energy difference of the pair, the excess chemical potential of this box
+    // less that of the other being the integral of this box less that of the other. With the density of this box
+    // it was printed as the total chemical potential and the fugacity of the box, which no single box of the pair
+    // has along this lambda.
+    if (betweenBoxes)
+    {
+      std::print(stream, "    (the fractional molecules of the two boxes share this lambda: the integral below is the\n"
+                         "     part of this box, and the integral of this box less that of the other box the\n"
+                         "     difference of their excess chemical potentials)\n");
+      std::print(stream, "    Integral of du/dlambda of this box over lambda (Simpson's rule)\n");
+      for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
+      {
+        std::print(stream, "        Block[ {:2d}] {}\n", blockIndex,
+                   Units::EnergyToKelvin * averagedExcessChemicalPotentialDUdlambda(blockIndex, beta));
+      }
+      std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
+      const std::pair<double, double> integral = averageExcessChemicalPotentialDUdlambda(beta);
+      for (const auto& [factor, unit] : Units::reportedEnergyUnits())
+      {
+        std::print(stream, "    Integral of du/dlambda of this box: {: .6e} +/- {: .6e} [{}]\n", factor * integral.first,
+                   factor * integral.second, unit);
+      }
+      std::print(stream, "\n\n");
+      return stream.str();
     }
     std::print(stream, "    Excess chemical potential: integral du/dlambda over lambda (Simpson's rule)\n");
     for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
@@ -406,9 +516,12 @@ void PropertyLambdaProbabilityHistogram::readBiasingFile(std::filesystem::path p
 }
 
 nlohmann::json PropertyLambdaProbabilityHistogram::jsonAveragesStatistics(
-    double beta, std::optional<double> imposedChemicalPotential, std::optional<double> imposedFugacity) const
+    double beta, std::optional<double> imposedChemicalPotential, std::optional<double> imposedFugacity,
+    const std::vector<double>* partnerBias) const
 {
   nlohmann::json status;
+  const bool betweenBoxes = partnerBias != nullptr;
+  const std::vector<double> bias = sampledBias(partnerBias);
 
   // (a histogram without sample points has nothing to report, and no last bin)
   if (numberOfSamplePoints == 0uz) return {};
@@ -426,14 +539,44 @@ nlohmann::json PropertyLambdaProbabilityHistogram::jsonAveragesStatistics(
 
   std::pair<double, double> idealGasChemicalPotential = averageIdealGasChemicalPotential(beta);
 
-  std::pair<std::vector<double>, std::vector<double>> freeEnergy = averageLandauFreeEnergyHistogram(beta);
+  std::pair<std::vector<double>, std::vector<double>> freeEnergy = averageLandauFreeEnergyHistogram(beta, partnerBias);
   std::pair<double, double> excessChemicalPotential = averageExcessChemicalPotential(beta);
   // (without samples at both ends of the lambda path there is no estimate, and no bias to add to it: the bias
   // difference alone was reported as the excess chemical potential)
-  double excessChemicalPotentialBias = sampledAtBothEnds() ? (biasFactor[lastBin] - biasFactor[0]) / beta : 0.0;
+  // (between two boxes: see 'writeAveragesStatistics')
+  double excessChemicalPotentialBias =
+      sampledAtBothEnds() ? (bias[lastBin] - bias[0]) / beta + (betweenBoxes ? isolatedMoleculeEnergy : 0.0) : 0.0;
   std::pair<double, double> totalChemicalPotential = averageTotalChemicalPotential(beta, excessChemicalPotentialBias);
 
   std::pair<double, double> measuredFugacity = averageFugacity(beta, excessChemicalPotentialBias);
+
+  if (betweenBoxes)
+  {
+    // The lambda the two boxes of the conventional Gibbs CFCMC moves share: the difference of the excess chemical
+    // potentials of the boxes, and no chemical potential or fugacity of one box (see the declaration).
+    std::vector<double> blocks(numberOfBlocks);
+    for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
+    {
+      blocks[blockIndex] = blockSampledAtBothEnds(blockIndex)
+                               ? Units::EnergyToKelvin * (averagedExcessChemicalPotential(blockIndex, beta) +
+                                                          excessChemicalPotentialBias)
+                               : 0.0;
+    }
+    const std::vector<std::pair<double, std::string>> units = Units::reportedEnergyUnits();
+    // (false where the bias of the other box is not known, see the text output)
+    status["biasOfBothBoxesTakenOut"] = partnerBias->size() == biasFactor.size();
+    status["excessChemicalPotentialDifferenceWithOtherBox"]["blocks"][std::format("[{}]", units.front().second)] =
+        blocks;
+    for (const auto& [factor, unit] : units)
+    {
+      const std::string key = std::format("[{}]", unit);
+      status["excessChemicalPotentialDifferenceWithOtherBox"]["mean"][key] =
+          factor * (excessChemicalPotential.first + excessChemicalPotentialBias);
+      status["excessChemicalPotentialDifferenceWithOtherBox"]["confidence"][key] =
+          factor * excessChemicalPotential.second;
+    }
+    return status;
+  }
 
   /*
   std::print(stream, "    Lambda statistics:\n");
@@ -481,7 +624,8 @@ nlohmann::json PropertyLambdaProbabilityHistogram::jsonAveragesStatistics(
 }
 
 nlohmann::json PropertyLambdaProbabilityHistogram::jsonDUdLambdaStatistics(
-    double beta, std::optional<double> imposedChemicalPotential, std::optional<double> imposedFugacity) const
+    double beta, std::optional<double> imposedChemicalPotential, std::optional<double> imposedFugacity,
+    bool betweenBoxes) const
 {
   nlohmann::json status;
 
@@ -510,8 +654,27 @@ nlohmann::json PropertyLambdaProbabilityHistogram::jsonDUdLambdaStatistics(
     {
       status["blockingPockets"]["fractionOutside"] =
           endSamples(endSamples(0uz).restricted() ? 0uz : 1uz).openFraction();
-      status["blockingPockets"][std::format("freeEnergy[{}]", Units::displayedUnitOfEnergyString)] =
-          Units::EnergyToKelvin * averagedPocketFreeEnergy(beta);
+      // (no estimate where no sample at an end is outside the pockets, see the text output: null, not zero)
+      const std::string key = std::format("freeEnergy[{}]", Units::displayedUnitOfEnergyString);
+      if (!endsAreOpen(endSamples(0uz), endSamples(1uz)))
+        status["blockingPockets"][key] = nullptr;
+      else
+        status["blockingPockets"][key] = Units::EnergyToKelvin * averagedPocketFreeEnergy(beta);
+    }
+    // (between the two boxes of the conventional Gibbs CFCMC moves: the part of this box, and no chemical potential
+    // or fugacity of one box, see 'writeDUdLambdaStatistics')
+    if (betweenBoxes)
+    {
+      status["sharedBetweenBoxes"] = true;
+      status["integralOfDUdlambdaOfThisBox"]["blocks"] = excessChemicalPotentialBlocks;
+      for (const auto& [factor, unit] : Units::reportedEnergyUnits())
+      {
+        const std::string key = std::format("[{}]", unit);
+        status["integralOfDUdlambdaOfThisBox"]["mean"][key] = factor * averageExcessChemicalPotentialDUDlambda.first;
+        status["integralOfDUdlambdaOfThisBox"]["confidence"][key] =
+            factor * averageExcessChemicalPotentialDUDlambda.second;
+      }
+      return status;
     }
     status["excessChemicalPotential"]["blocks"] = excessChemicalPotentialBlocks;
     for (const auto& [factor, unit] : Units::reportedEnergyUnits())

@@ -106,7 +106,7 @@ export struct PropertyConventionalRadialDistributionFunction
   double volumeCumulative{};
   double volumeSampleCount{};
 
-  void sample(const SimulationBox &simulationBox, std::span<Atom> frameworkAtoms, std::span<Atom> moleculeAtoms,
+  void sample(const SimulationBox &simulationBox, std::span<const Atom> frameworkAtoms, std::span<const Atom> moleculeAtoms,
               std::size_t currentCycle, std::size_t block, double weight = 1.0);
 
   void writeOutput(const ForceField &forceField, std::size_t systemId, double volume,

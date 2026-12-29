@@ -1661,7 +1661,67 @@ TEST(energy_well_surface, gpu_lewiner_joins_the_corners_of_a_random_field_as_the
   };
   ASSERT_GT(cpu.size() / 3, 100000uz);
   EXPECT_NEAR(static_cast<double>(gpu.size() / 3), static_cast<double>(cpu.size() / 3), 12.0);
+
+  // The surface of a field does not depend on the size of its numbers. The device took a face whose products
+  // differ by less than the rounding unit of a float as undecided, which for small values is every face, and made
+  // every value within 1e-7 of the level positive: of this field times 2^-24 nothing was left to draw.
+  {
+    std::vector<float> scaled(field);
+    for (float &value : scaled) value = std::ldexp(value, -24);
+    std::vector<double3> scaledGradients;
+    const std::vector<double3> gpuScaled = trianglesOfLewinerIsosurface(scaled, gridSize, 0.0, &scaledGradients);
+    EXPECT_EQ(gpuScaled.size(), gpu.size());
+  }
   EXPECT_NEAR(area(gpu), area(cpu), 1.0e-4 * area(cpu));
+}
+
+// Points on the level are taken as above it by the smallest number there is, and a sign that was read from a
+// product with that number is the sign of a zero: an ambiguous face next to such a point was joined whatever its
+// saddle, and inside a cube an edge between such a point and one above the level counted as one that the surface
+// crosses. The surface is the one of the field with those points a little above the level, from both extractors.
+TEST(energy_well_surface, points_on_the_level_give_the_surface_of_points_just_above_it)
+{
+  OpenCL::initialize();
+  if (!OpenCL::clContext.has_value())
+  {
+    GTEST_SKIP() << "no OpenCL device";
+  }
+
+  const uint3 gridSize{24, 24, 24};
+  // (the size of the values at which the product with the smallest float, and with the smallest double, is zero)
+  for (const auto &[exponent, onDevice] : {std::pair{-10, true}, std::pair{-30, false}})
+  {
+    std::mt19937_64 generator(11);
+    std::vector<float> onLevel(24uz * 24uz * 24uz);
+    std::vector<float> above(onLevel.size());
+    std::size_t points = 0;
+    for (std::size_t index = 0; index < onLevel.size(); ++index)
+    {
+      const std::uint64_t bits = generator();
+      const double magnitude = 0.1 + 0.9 * static_cast<double>(bits >> 11) / 9007199254740992.0;
+      const float value = std::ldexp(static_cast<float>((bits & 1) != 0 ? magnitude : -magnitude), exponent);
+      const bool level = (bits & 6) == 0;
+      onLevel[index] = level ? 0.0f : value;
+      above[index] = level ? std::ldexp(1.0f, -60) : value;
+      points += level ? 1 : 0;
+    }
+    ASSERT_GT(points, 1000uz);
+
+    const auto triangles = [&](const std::vector<float> &field)
+    {
+      std::vector<double3> gradients;
+      return onDevice ? trianglesOfLewinerIsosurface(field, gridSize, 0.0, &gradients)
+                      : EnergyIsosurface::trianglesOfIsosurface(field, gridSize, 0.0, &gradients);
+    };
+    const std::vector<double3> surface = triangles(onLevel);
+    const std::vector<double3> reference = triangles(above);
+    ASSERT_GT(reference.size() / 3, 10000uz);
+    ASSERT_EQ(surface.size(), reference.size()) << (onDevice ? "device" : "processor");
+    std::size_t different = 0;
+    for (std::size_t v = 0; v < surface.size(); ++v)
+      different += (surface[v] - reference[v]).length() > 1.0e-4 ? 1 : 0;
+    EXPECT_EQ(different, 0uz) << (onDevice ? "device" : "processor");
+  }
 }
 
 // Case 13.5 with the tunnel of its negative corner is read from the table of the complementary field. Where the saddle

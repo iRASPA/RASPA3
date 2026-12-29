@@ -54,12 +54,15 @@ constexpr RadialJet operator*(const RadialJet& a, const RadialJet& b)
                    a.second * b.value + 2.0 * a.first * b.first + a.value * b.second);
 }
 
+// (By the logarithmic derivative a' / a, and not by the square and the cube of 1 / a: for a = r^12 at the smallest
+// radius, 1e-10, the cube is 1e360 and beyond the range of a double, and the second derivative of r^-12, 1e142,
+// was an infinity less an infinity.)
 inline RadialJet inverse(const RadialJet& a)
 {
   double inverseValue = 1.0 / a.value;
-  double inverseSquared = inverseValue * inverseValue;
-  return RadialJet(inverseValue, -a.first * inverseSquared,
-                   2.0 * a.first * a.first * inverseSquared * inverseValue - a.second * inverseSquared);
+  double relativeFirst = a.first * inverseValue;
+  return RadialJet(inverseValue, -relativeFirst * inverseValue,
+                   (2.0 * relativeFirst * relativeFirst - a.second * inverseValue) * inverseValue);
 }
 
 inline RadialJet operator/(const RadialJet& a, const RadialJet& b)
@@ -97,8 +100,10 @@ inline RareVDWDerivatives softCoreResult(const RadialJet& radialTerm, const Radi
 {
   RadialJet spatialTerm = compose(radialTerm, softRadius);
   double softRadius5 = std::pow(softRadius.value, 5);
-  double dUdlambda =
-      radialTerm.value - scaling * inverseScaling * w6 * radialTerm.first / (6.0 * softRadius5);
+  // (the second term is not there at full coupling: formed all the same, it is zero times the derivative of the
+  // potential, which at an overlap can be beyond the range of a double, and not a number)
+  double dUdlambda = radialTerm.value;
+  if (inverseScaling != 0.0) dUdlambda -= scaling * inverseScaling * w6 * radialTerm.first / (6.0 * softRadius5);
   return RareVDWDerivatives{scaling * radialTerm.value, dUdlambda, scaling * spatialTerm.first,
                             scaling * spatialTerm.second};
 }
@@ -109,16 +114,55 @@ inline RareVDWDerivatives linearScalingResult(const RadialJet& radialTerm, doubl
                             scaling * radialTerm.second};
 }
 
-inline RadialJet tangToennies(std::size_t order, const RadialJet& br)
+// The damped dispersion term of Tang and Toennies, f_n(b r) / r^n with
+//   f_n(x) = 1 - exp(-x) sum_{k = 0}^{n} x^k / k!.
+// At short range f_n is of the order of x^(n + 1) / (n + 1)!, the difference of two numbers next to one: below
+// b r = 0.03 it is the rounding of that difference, 1e-16 of either sign, in the value and in the derivatives,
+// which the division by r^n makes 1e12 to 1e24. An overlap of two atoms then had an energy of -1e12 K and lower,
+// which no overlap test refuses and every move accepts. There it is taken from the rest of the series of the
+// exponential, whose terms are all positive and which has the division in it:
+//   f_n(x) / r^n = b^n exp(-x) sum_{m >= 1} x^m / (n + m)!
+inline RadialJet dampedDispersion(std::size_t order, double b, const RadialJet& r)
 {
-  RadialJet sum(1.0);
-  RadialJet term(1.0);
-  for (std::size_t k = 1; k <= order; ++k)
+  const RadialJet br = b * r;
+  if (br.value >= 6.0)
   {
-    term = term * br / static_cast<double>(k);
-    sum = sum + term;
+    RadialJet sum(1.0);
+    RadialJet term(1.0);
+    for (std::size_t k = 1; k <= order; ++k)
+    {
+      term = term * br * (1.0 / static_cast<double>(k));
+      sum = sum + term;
+    }
+    return (1.0 - exponential(-br) * sum) * power(r, -static_cast<double>(order));
   }
-  return 1.0 - exponential(-br) * sum;
+
+  // S(x) = sum_{m >= 1} x^m / (n + m)! with its first two derivatives
+  const double x = br.value;
+  double factorial = 1.0;
+  for (std::size_t k = 2; k <= order; ++k) factorial *= static_cast<double>(k);
+  double coefficient = 1.0 / factorial;  // 1 / (n + m)!
+  double xPower = 1.0;                   // x^(m - 2)
+  double value = 0.0, first = 0.0, second = 0.0;
+  for (std::size_t m = 1; m <= 200; ++m)
+  {
+    coefficient /= static_cast<double>(order + m);
+    const double dm = static_cast<double>(m);
+    // (x^(m - 2) for m = 1 is not formed: its coefficient is zero)
+    const double secondTerm = m >= 2 ? dm * (dm - 1.0) * coefficient * xPower : 0.0;
+    const double firstTerm = m >= 2 ? dm * coefficient * xPower * x : coefficient;
+    const double valueTerm = m >= 2 ? coefficient * xPower * x * x : coefficient * x;
+    value += valueTerm;
+    first += firstTerm;
+    second += secondTerm;
+    if (m >= 2)
+    {
+      xPower *= x;
+      if (secondTerm <= std::numeric_limits<double>::epsilon() * second) break;
+    }
+  }
+  const RadialJet series(value, first * br.first, second * br.first * br.first + first * br.second);
+  return std::pow(b, static_cast<double>(order)) * (exponential(-br) * series);
 }
 }  // namespace Internal
 
@@ -167,7 +211,7 @@ export [[clang::noinline]] [[clang::preserve_most]] inline RareVDWDerivatives ev
     double eps4 = 4.0 * p.parameters.x;
     RadialJet softRadius = softenedRadius(radius, inverseScaling, sigma6);
     RadialJet radial = RadialJet::variable(softRadius.value);
-    RadialJet u6 = sigma6 / power(radial, 6.0);
+    RadialJet u6 = sigma6 * power(radial, -6.0);
     double gcut = 1.0 / (2.0 + 0.5 * inverseScaling * inverseScaling);
     RadialJet term = eps4 * (u6 * u6 - u6) - eps4 * (gcut * gcut - gcut);
     RareVDWDerivatives result = softCoreResult(term, softRadius, scaling, inverseScaling, sigma6);
@@ -175,6 +219,7 @@ export [[clang::noinline]] [[clang::preserve_most]] inline RareVDWDerivatives ev
     return result;
   }
 
+  // (the powers of the radius below are negative powers, and not quotients by positive ones: see 'inverse')
   double w6 = p.parameters2.w;
   RadialJet softRadius = softenedRadius(radius, inverseScaling, w6);
   RadialJet r = RadialJet::variable(softRadius.value);
@@ -183,14 +228,14 @@ export [[clang::noinline]] [[clang::preserve_most]] inline RareVDWDerivatives ev
   switch (potentialType)
   {
     case VDWParameters::Type::BuckingHam:
-      term = p.parameters.x * exponential(-p.parameters.y * r) - p.parameters.z / power(r, 6.0) - p.shift;
+      term = p.parameters.x * exponential(-p.parameters.y * r) - p.parameters.z * power(r, -6.0) - p.shift;
       break;
     case VDWParameters::Type::FeynmannHibbs:
     {
       double eps4 = 4.0 * p.parameters.x;
-      RadialJet u6 = std::pow(p.parameters.y, 6) / power(r, 6.0);
+      RadialJet u6 = std::pow(p.parameters.y, 6) * power(r, -6.0);
       term = eps4 * (u6 * u6 - u6) +
-             eps4 * p.parameters2.x * (132.0 * u6 * u6 - 30.0 * u6) / power(r, 2.0) - p.shift;
+             eps4 * p.parameters2.x * (132.0 * u6 * u6 - 30.0 * u6) * power(r, -2.0) - p.shift;
       break;
     }
     case VDWParameters::Type::MM3:
@@ -210,7 +255,7 @@ export [[clang::noinline]] [[clang::preserve_most]] inline RareVDWDerivatives ev
     }
     case VDWParameters::Type::BornHugginsMeyer:
       term = p.parameters.x * exponential(p.parameters.y * (p.parameters.z - r)) -
-             p.parameters.w / power(r, 6.0) - p.parameters2.x / power(r, 8.0) - p.shift;
+             p.parameters.w * power(r, -6.0) - p.parameters2.x * power(r, -8.0) - p.shift;
       break;
     case VDWParameters::Type::LennardJonesShiftedForce:
     {
@@ -218,7 +263,7 @@ export [[clang::noinline]] [[clang::preserve_most]] inline RareVDWDerivatives ev
       double c6 = p.parameters2.x;
       double cutoff = p.parameters2.y;
       double linearCoefficient = 12.0 * c6 * c6 - 6.0 * c6;
-      RadialJet u6 = std::pow(p.parameters.y, 6) / power(r, 6.0);
+      RadialJet u6 = std::pow(p.parameters.y, 6) * power(r, -6.0);
       term = eps4 * (u6 * u6 - u6 - c6 * (c6 - 1.0) + linearCoefficient * (r - cutoff) / cutoff);
       break;
     }
@@ -230,7 +275,7 @@ export [[clang::noinline]] [[clang::preserve_most]] inline RareVDWDerivatives ev
       double linearCoefficient = 12.0 * c6 * c6 - 6.0 * c6;
       double quadraticCoefficient = 156.0 * c6 * c6 - 42.0 * c6;
       RadialJet displacement = (r - cutoff) / cutoff;
-      RadialJet u6 = std::pow(p.parameters.y, 6) / power(r, 6.0);
+      RadialJet u6 = std::pow(p.parameters.y, 6) * power(r, -6.0);
       term = eps4 * (u6 * u6 - u6 - c6 * (c6 - 1.0) + linearCoefficient * displacement -
                      0.5 * quadraticCoefficient * displacement * displacement);
       break;
@@ -241,7 +286,7 @@ export [[clang::noinline]] [[clang::preserve_most]] inline RareVDWDerivatives ev
       double rc = p.parameters2.x;
       double rs = p.parameters2.y;
       if (r.value >= rc) return RareVDWDerivatives{0.0, 0.0, 0.0, 0.0};
-      RadialJet u6 = std::pow(p.parameters.y, 6) / power(r, 6.0);
+      RadialJet u6 = std::pow(p.parameters.y, 6) * power(r, -6.0);
       term = eps4 * (u6 * u6 - u6);
       if (r.value > rs)
       {
@@ -265,8 +310,8 @@ export [[clang::noinline]] [[clang::preserve_most]] inline RareVDWDerivatives ev
       if (r.value <= rs)
       {
         double invRs3 = invRc3 / q;
-        term = c12 * (1.0 / power(r, 12.0) - invRc3 * invRc3 * invRs3 * invRs3) -
-               c6 * (1.0 / power(r, 6.0) - invRc3 * invRs3);
+        term = c12 * (1.0 * power(r, -12.0) - invRc3 * invRc3 * invRs3 * invRs3) -
+               c6 * (1.0 * power(r, -6.0) - invRc3 * invRs3);
       }
       else
       {
@@ -277,14 +322,14 @@ export [[clang::noinline]] [[clang::preserve_most]] inline RareVDWDerivatives ev
       break;
     }
     case VDWParameters::Type::Potential12_6:
-      term = p.parameters.x / power(r, 12.0) - p.parameters.y / power(r, 6.0) - p.shift;
+      term = p.parameters.x * power(r, -12.0) - p.parameters.y * power(r, -6.0) - p.shift;
       break;
     case VDWParameters::Type::Potential12_6_2_0:
-      term = p.parameters.x / power(r, 12.0) + p.parameters.y / power(r, 6.0) +
-             p.parameters.z / power(r, 2.0) + p.parameters.w - p.shift;
+      term = p.parameters.x * power(r, -12.0) + p.parameters.y * power(r, -6.0) +
+             p.parameters.z * power(r, -2.0) + p.parameters.w - p.shift;
       break;
     case VDWParameters::Type::CFF9_6:
-      term = p.parameters.x / power(r, 9.0) - p.parameters.y / power(r, 6.0) - p.shift;
+      term = p.parameters.x * power(r, -9.0) - p.parameters.y * power(r, -6.0) - p.shift;
       break;
     case VDWParameters::Type::CFFEpsilonSigma:
     {
@@ -293,26 +338,33 @@ export [[clang::noinline]] [[clang::preserve_most]] inline RareVDWDerivatives ev
       break;
     }
     case VDWParameters::Type::Generic:
-      term = p.parameters.x * exponential(-p.parameters.y * r) - p.parameters.z / power(r, 4.0) -
-             p.parameters.w / power(r, 6.0) - p.parameters2.x / power(r, 8.0) -
-             p.parameters2.y / power(r, 10.0) - p.shift;
+      term = p.parameters.x * exponential(-p.parameters.y * r) - p.parameters.z * power(r, -4.0) -
+             p.parameters.w * power(r, -6.0) - p.parameters2.x * power(r, -8.0) -
+             p.parameters2.y * power(r, -10.0) - p.shift;
       break;
     case VDWParameters::Type::PellenqNicholson:
     {
       RadialJet br = p.parameters.y * r;
-      term = p.parameters.x * exponential(-br) -
-             tangToennies(6, br) * p.parameters.z / power(r, 6.0) -
-             tangToennies(8, br) * p.parameters.w / power(r, 8.0) -
-             tangToennies(10, br) * p.parameters2.x / power(r, 10.0) - p.shift;
+      term = p.parameters.x * exponential(-br) - p.parameters.z * dampedDispersion(6, p.parameters.y, r) -
+             p.parameters.w * dampedDispersion(8, p.parameters.y, r) -
+             p.parameters2.x * dampedDispersion(10, p.parameters.y, r) - p.shift;
       break;
     }
     case VDWParameters::Type::HydratedIonWater:
-      term = p.parameters.x * exponential(-p.parameters.y * r) - p.parameters.z / power(r, 4.0) -
-             p.parameters.w / power(r, 6.0) - p.parameters2.x / power(r, 12.0) - p.shift;
+      term = p.parameters.x * exponential(-p.parameters.y * r) - p.parameters.z * power(r, -4.0) -
+             p.parameters.w * power(r, -6.0) - p.parameters2.x * power(r, -12.0) - p.shift;
       break;
     case VDWParameters::Type::Mie:
-      term = p.parameters.x / power(r, p.parameters.y) - p.parameters.z / power(r, p.parameters.w) - p.shift;
+    {
+      // (No nearer than where r^-(n + 2), of the second derivative, is still within the range of a double: the
+      // radius is held at 1e-10 and no lower, where r^-n is beyond it from n = 31 on and the second derivative
+      // from n = 29, for the repulsive exponents of 16 to 36 of the SAFT Mie force fields. An energy that is an
+      // infinity is not seen by an overlap test of a build with finite mathematics only.)
+      const double steepest = std::max({p.parameters.y, p.parameters.w, 1.0});
+      const RadialJet rMie = RadialJet::variable(std::max(r.value, std::pow(10.0, -260.0 / (steepest + 2.0))));
+      term = p.parameters.x * power(rMie, -p.parameters.y) - p.parameters.z * power(rMie, -p.parameters.w) - p.shift;
       break;
+    }
     default:
       return RareVDWDerivatives{0.0, 0.0, 0.0, 0.0};
   }

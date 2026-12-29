@@ -1537,6 +1537,9 @@ void MolecularDynamicsSpatialDecomposition::production()
       // the temperatures from the kinetic energies of the step: with the resident integrator the host velocities
       // are refreshed only when needed (refreshHostState), the step's kinetic energies are reduced on the device
       // every cycle; the host integrators store the same quantities for the velocities they leave behind
+      // (dU/dlambda of the polarization reads the field and the structure factors of the Monte Carlo moves, which
+      // the dynamics does not update)
+      system.refreshPolarizationCachesForDUdlambda();
       system.sampleProperties(system_id, estimation.currentBin, currentCycle, true);
       if (system.forceBasedRDFSampleDue(currentCycle))
       {

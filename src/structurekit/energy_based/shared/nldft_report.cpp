@@ -344,6 +344,9 @@ void NLDFTIsotherm::run(const EnergyBackend &backend, const PairInteractions &in
   double density = 1e-3 * framework.mass / (framework.unitCell.volume * Units::Angstrom * Units::Angstrom *
                                             Units::Angstrom * Units::AvogadroConstant);
 
+  // (not for a caller that asked for no files: the report was written whatever the driver was told)
+  if (!writeReport) return;
+
   std::ofstream myfile;
   myfile.open(framework.name + "." + probe.name + ".energy.nldft.txt");
   std::print(myfile, "# Predicted isotherm by classical density functional theory on the energy grid\n");

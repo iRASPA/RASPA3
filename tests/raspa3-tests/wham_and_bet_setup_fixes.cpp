@@ -257,11 +257,32 @@ TEST(WHAM_AND_BET_SETUP_FIXES, bet_scout_probes_the_adsorbate_behind_a_cation)
   ASSERT_EQ(system.tmmcComponent(), 1uz);
 
   NitrogenBETScoutPoint point;
-  ASSERT_NO_THROW(point = scoutNitrogenBETOccupancy(system, 2.0e6, 1000));
+  ASSERT_NO_THROW(point = scoutNitrogenBETOccupancy(system, 2.0e6, 12, 1000));
   // about 13 molecules of an ideal gas at this pressure, and not the three cations
   EXPECT_GT(point.meanOccupancy, 6.0);
   EXPECT_LT(point.meanOccupancy, 40.0);
   EXPECT_GT(point.peakOccupancy, 6uz);
+}
+
+// The scouts had a seed that depended on the pressure only. Every run then started from the same estimates, and a run
+// with another 'RandomSeed' did not test whether the drivers cope with a different start.
+TEST(WHAM_AND_BET_SETUP_FIXES, bet_scouts_follow_the_seed_of_the_run)
+{
+  System system = makeCO2InBox(300.0);
+  Component& probe = system.components.front();
+  probe.crossSection = 16.2;
+  probe.liquidVolume = 57.7;
+  probe.saturationPressure = 101325.0;
+  const auto scout = [&](std::uint64_t seed) { return scoutNitrogenBETOccupancy(system, 2.0e6, seed, 2000); };
+  const auto first = scout(12), repeated = scout(12), other = scout(13);
+  EXPECT_EQ(first.meanOccupancy, repeated.meanOccupancy);
+  EXPECT_EQ(first.peakOccupancy, repeated.peakOccupancy);
+  EXPECT_NE(first.meanOccupancy, other.meanOccupancy);
+  // another random stream for the same average, about 13 molecules of an ideal gas
+  EXPECT_NEAR(first.meanOccupancy, other.meanOccupancy, 1.5);
+  // both halves of a 64-bit seed count, and a dense start has a stream of its own
+  EXPECT_NE(first.meanOccupancy, scout(12 + (std::uint64_t{1} << 32)).meanOccupancy);
+  EXPECT_NE(first.meanOccupancy, scoutNitrogenBETOccupancy(system, 2.0e6, 12, 2000, true).meanOccupancy);
 }
 
 // A bin that holds samples but is forbidden (a reduced potential of 1e30) in every sampled state: its largest log
@@ -336,6 +357,13 @@ TEST(WHAM_AND_BET_SETUP_FIXES, equal_weight_point_is_found_inside_a_window_narro
   const std::optional<double> locatedWide = locateEqualWeightPoint(-5.0, 5.0, 200, wide);
   ASSERT_TRUE(locatedWide.has_value());
   EXPECT_NEAR(locatedWide.value(), transition, 1e-9);
+
+  // The point of equal weights itself is returned as it is: with an even number of scan points on a range that is
+  // symmetric about it, the first midpoint is that point, and what came back was a quarter of a scan step off it.
+  auto centred = [](double x) -> MacrostateScanPoint { return {500.0 * x, 205.0 + 390.0 * x}; };
+  const std::optional<double> locatedCentred = locateEqualWeightPoint(-1.0, 1.0, 4, centred);
+  ASSERT_TRUE(locatedCentred.has_value());
+  EXPECT_NEAR(locatedCentred.value(), 0.0, 1.0e-12);
 
   // a loading that does not rise anywhere has no transition, and neither has an empty range
   auto flat = [](double) -> MacrostateScanPoint { return {std::nullopt, 50.0}; };

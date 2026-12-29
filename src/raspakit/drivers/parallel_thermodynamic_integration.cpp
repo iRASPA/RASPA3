@@ -303,7 +303,8 @@ void ParallelThermodynamicIntegration::performLambdaExchangeSweep(SimulationStag
     replicaAtBin[systems[replicaId].components[tiComponentId].fixedLambdaBin.value()] = replicaId;
   }
 
-  const std::size_t offset = exchangeSweeps % 2uz;
+  // (two lambda-bins are one pair, at offset zero: with the offset alternating every second sweep paired nothing)
+  const std::size_t offset = numberOfLambdaBins > 2uz ? exchangeSweeps % 2uz : 0uz;
   for (std::size_t bin = offset; bin + 1 < numberOfLambdaBins; bin += 2uz)
   {
     ++exchangeAttempts;
@@ -615,6 +616,14 @@ void ParallelThermodynamicIntegration::runStage(SimulationStage stage, std::size
   accumulateStageTime();
 }
 
+// The unit that the energies of the text output are in: K, and in reduced units the unit of energy itself, where
+// "[K]" stood on values in units of epsilon and the lines in kJ/mol repeated them (those are left out there).
+// The keys of the JSON output keep their names for the programs that read them, in either unit system.
+static std::string energyLabel()
+{
+  return Units::unitSystem == Units::System::ReducedUnits ? Units::displayedUnitOfEnergyString : std::string("K");
+}
+
 // All slots on this path contribute the free energy of their isolated finite-cutoff charges to the integral.
 static double isolatedPathEnergy(const System& system, std::size_t driver)
 {
@@ -678,17 +687,18 @@ void ParallelThermodynamicIntegration::writeDUdlambdaSnapshot(std::size_t cycle,
   std::print(snapshot, "# production cycle {} of {}\n", cycle, numberOfCycles);
   std::print(snapshot, "# blocks filled: {} of {} (confidence intervals use the filled blocks only)\n",
              filledBlockAverages.size(), numberOfBlocks);
-  std::print(snapshot, "# excess chemical potential (spline):    {: .6e} +/- {: .6e} [K]\n",
-             Units::EnergyToKelvin * splineIntegral, Units::EnergyToKelvin * splineError);
-  std::print(snapshot, "# excess chemical potential (spline):    {: .6e} +/- {: .6e} [kJ/mol]\n",
-             Units::EnergyToKJPerMol * splineIntegral, Units::EnergyToKJPerMol * splineError);
-  std::print(snapshot, "# excess chemical potential (Simpson):   {: .6e} [K]\n",
-             Units::EnergyToKelvin * simpsonIntegral);
-  std::print(snapshot, "# excess chemical potential (trapezoid): {: .6e} [K]\n",
-             Units::EnergyToKelvin * trapezoidalIntegral);
+  std::print(snapshot, "# excess chemical potential (spline):    {: .6e} +/- {: .6e} [{}]\n",
+             Units::EnergyToKelvin * splineIntegral, Units::EnergyToKelvin * splineError, energyLabel());
+  if (Units::unitSystem != Units::System::ReducedUnits)
+    std::print(snapshot, "# excess chemical potential (spline):    {: .6e} +/- {: .6e} [kJ/mol]\n",
+               Units::EnergyToKJPerMol * splineIntegral, Units::EnergyToKJPerMol * splineError);
+  std::print(snapshot, "# excess chemical potential (Simpson):   {: .6e} [{}]\n",
+             Units::EnergyToKelvin * simpsonIntegral, energyLabel());
+  std::print(snapshot, "# excess chemical potential (trapezoid): {: .6e} [{}]\n",
+             Units::EnergyToKelvin * trapezoidalIntegral, energyLabel());
   std::print(snapshot, "# column 1: lambda\n");
-  std::print(snapshot, "# column 2: <dU/dlambda> [K]\n");
-  std::print(snapshot, "# column 3: confidence-interval error [K]\n");
+  std::print(snapshot, "# column 2: <dU/dlambda> [{}]\n", energyLabel());
+  std::print(snapshot, "# column 3: confidence-interval error [{}]\n", energyLabel());
   for (std::size_t bin = 0; bin < numberOfLambdaBins; ++bin)
   {
     std::print(snapshot, "{:.6f} {: .8e} {: .8e}\n", static_cast<double>(bin) * stitched.delta,
@@ -753,9 +763,9 @@ void ParallelThermodynamicIntegration::output()
   for (std::size_t replicaId = 0; replicaId < systems.size(); ++replicaId)
   {
     const RunningEnergy drift = systems[replicaId].runningEnergies - recomputed[replicaId];
-    std::print(stream, "    replica {:4d} (lambda-bin {:4d}): drift {: .6e} [K]\n", replicaId,
+    std::print(stream, "    replica {:4d} (lambda-bin {:4d}): drift {: .6e} [{}]\n", replicaId,
                systems[replicaId].components[tiComponentId].fixedLambdaBin.value(),
-               Units::EnergyToKelvin * drift.potentialEnergy());
+               Units::EnergyToKelvin * drift.potentialEnergy(), energyLabel());
   }
   std::print(stream, "\n\n");
 
@@ -947,7 +957,7 @@ std::string ParallelThermodynamicIntegration::writeReplicaThermodynamicIntegrati
   std::print(outStream, "========================================================================================================================\n\n");
   std::print(outStream, "component {} ({})\n", tiComponentId, component.name);
   std::print(outStream, "current lambda-bin: {}\n\n", component.fixedLambdaBin.value());
-  std::print(outStream, "    bin   lambda     samples        <dU/dlambda> [K]\n");
+  std::print(outStream, "    bin   lambda     samples        <dU/dlambda> [{}]\n", energyLabel());
   std::print(outStream, "    --------------------------------------------------------------------------------------------------------------------\n");
   for (std::size_t bin = 0; bin < numberOfLambdaBins; ++bin)
   {
@@ -1079,7 +1089,7 @@ std::string ParallelThermodynamicIntegration::writeStitchedThermodynamicIntegrat
 
   std::pair<std::vector<double>, std::vector<double>> dudlambda = stitched.averageDuDlambda();
 
-  std::print(outStream, "    bin   lambda     <dU/dlambda> [K]       +/-    [K]\n");
+  std::print(outStream, "    bin   lambda     <dU/dlambda> [{}]       +/-    [{}]\n", energyLabel(), energyLabel());
   std::print(outStream, "    --------------------------------------------------------------------------------------------------------------------\n");
   for (std::size_t bin = 0; bin < numberOfLambdaBins; ++bin)
   {
@@ -1105,8 +1115,8 @@ std::string ParallelThermodynamicIntegration::writeStitchedThermodynamicIntegrat
     blockSplineIntegrals[blockIndex] = cubicSplineIntegral(blockAverage, stitched.delta) + blockOffset(blockIndex);
     blockSimpsonIntegrals[blockIndex] = stitched.simpsonIntegral(blockAverage) + blockOffset(blockIndex);
     blockTrapezoidIntegrals[blockIndex] = trapezoidIntegral(blockAverage, stitched.delta) + blockOffset(blockIndex);
-    std::print(outStream, "        Block[ {:2d}] integral (spline): {: .6e} [K]\n", blockIndex,
-               Units::EnergyToKelvin * blockSplineIntegrals[blockIndex]);
+    std::print(outStream, "        Block[ {:2d}] integral (spline): {: .6e} [{}]\n", blockIndex,
+               Units::EnergyToKelvin * blockSplineIntegrals[blockIndex], energyLabel());
   }
   // (the blocks that hold samples: an empty one is an integral of zero, not an estimate, and a run shorter than
   // its number of blocks had them in the error of every rule, as 'writeDUdlambdaSnapshot' does not)
@@ -1131,22 +1141,25 @@ std::string ParallelThermodynamicIntegration::writeStitchedThermodynamicIntegrat
   {
     std::print(outStream, "    fraction of the decoupled molecules outside the blocking pockets: {: .6e} [-]\n",
                stitched.endSamples(0uz).openFraction());
-    std::print(outStream, "    free energy of the blocking pockets (in all values):              {: .6e} [K]\n",
-               Units::EnergyToKelvin * stitched.averagedPocketFreeEnergy(beta));
+    std::print(outStream, "    free energy of the blocking pockets (in all values):              {: .6e} [{}]\n",
+               Units::EnergyToKelvin * stitched.averagedPocketFreeEnergy(beta), energyLabel());
   }
   std::print(outStream, "    excess chemical potential\n");
-  std::print(outStream, "        spline:     {: .6e} +/- {: .6e} [K]\n", Units::EnergyToKelvin * splineIntegral,
-             Units::EnergyToKelvin * splineError);
-  std::print(outStream, "        Simpson:    {: .6e} +/- {: .6e} [K]\n", Units::EnergyToKelvin * simpsonIntegral,
-             Units::EnergyToKelvin * simpsonError);
-  std::print(outStream, "        trapezoid:  {: .6e} +/- {: .6e} [K]\n", Units::EnergyToKelvin * trapezoidalIntegral,
-             Units::EnergyToKelvin * trapezoidError);
-  std::print(outStream, "        spline:     {: .6e} +/- {: .6e} [kJ/mol]\n", Units::EnergyToKJPerMol * splineIntegral,
-             Units::EnergyToKJPerMol * splineError);
-  std::print(outStream, "        Simpson:    {: .6e} +/- {: .6e} [kJ/mol]\n",
-             Units::EnergyToKJPerMol * simpsonIntegral, Units::EnergyToKJPerMol * simpsonError);
-  std::print(outStream, "        trapezoid:  {: .6e} +/- {: .6e} [kJ/mol]\n",
-             Units::EnergyToKJPerMol * trapezoidalIntegral, Units::EnergyToKJPerMol * trapezoidError);
+  std::print(outStream, "        spline:     {: .6e} +/- {: .6e} [{}]\n", Units::EnergyToKelvin * splineIntegral,
+             Units::EnergyToKelvin * splineError, energyLabel());
+  std::print(outStream, "        Simpson:    {: .6e} +/- {: .6e} [{}]\n", Units::EnergyToKelvin * simpsonIntegral,
+             Units::EnergyToKelvin * simpsonError, energyLabel());
+  std::print(outStream, "        trapezoid:  {: .6e} +/- {: .6e} [{}]\n", Units::EnergyToKelvin * trapezoidalIntegral,
+             Units::EnergyToKelvin * trapezoidError, energyLabel());
+  if (Units::unitSystem != Units::System::ReducedUnits)
+    std::print(outStream, "        spline:     {: .6e} +/- {: .6e} [kJ/mol]\n", Units::EnergyToKJPerMol * splineIntegral,
+               Units::EnergyToKJPerMol * splineError);
+  if (Units::unitSystem != Units::System::ReducedUnits)
+    std::print(outStream, "        Simpson:    {: .6e} +/- {: .6e} [kJ/mol]\n",
+               Units::EnergyToKJPerMol * simpsonIntegral, Units::EnergyToKJPerMol * simpsonError);
+  if (Units::unitSystem != Units::System::ReducedUnits)
+    std::print(outStream, "        trapezoid:  {: .6e} +/- {: .6e} [kJ/mol]\n",
+               Units::EnergyToKJPerMol * trapezoidalIntegral, Units::EnergyToKJPerMol * trapezoidError);
   std::print(outStream,
              "    (quadrature spread far below the sampling error confirms the lambda-grid is fine enough)\n");
   std::print(outStream, "\n\n");

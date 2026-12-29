@@ -964,7 +964,12 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
                                   : 0.0;
   averageTemperature.addSample(currentBlock, overallTemperature, w);
 
-  loadings = LoadingData(components.size(), numberOfIntegerMoleculesPerComponent, simulationBox);
+  // The molecules of the sampled state: the integer molecules, and the fractional molecules of a parallel reaction
+  // that are whole at the end of its lambda path that is sampled ('parallelReactionEndpointWeight'). Their energy
+  // is in the running energies: counted by the integer molecules alone, the loadings, the enthalpies of adsorption
+  // and the partial molar properties were those of nu molecules fewer than the energy they were paired with.
+  const std::vector<std::size_t> sampledMoleculesPerComponent = numberOfSampledMoleculesPerComponent();
+  loadings = LoadingData(components.size(), sampledMoleculesPerComponent, simulationBox);
   averageLoadings.addSample(currentBlock, loadings, w);
 
   // in an isobaric open ensemble (muPT) the volume fluctuates with N: the enthalpy is U + P V
@@ -981,20 +986,20 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
   {
     for (std::size_t componentId = 0; componentId < components.size(); ++componentId)
     {
-      if (numberOfIntegerMoleculesPerComponent[componentId] == 0) continue;
-      adsorptionPotentialEnergy += static_cast<double>(numberOfIntegerMoleculesPerComponent[componentId]) *
+      if (sampledMoleculesPerComponent[componentId] == 0) continue;
+      adsorptionPotentialEnergy += static_cast<double>(sampledMoleculesPerComponent[componentId]) *
                                    logIsolatedChargeWeightOfRigidComponent(componentId) / beta;
     }
   }
   // (the pressure term of the weight the box is sampled with: see 'pressureEnthalpyTerm')
   const double enthalpy = adsorptionPotentialEnergy + (isobaric ? pressureEnthalpyTerm() : 0.0);
   EnthalpyOfAdsorptionTerms enthalpyTerms =
-      EnthalpyOfAdsorptionTerms(swappableComponents, numberOfIntegerMoleculesPerComponent, enthalpy, temperature);
+      EnthalpyOfAdsorptionTerms(swappableComponents, sampledMoleculesPerComponent, enthalpy, temperature);
   averageEnthalpiesOfAdsorption.addSample(currentBlock, enthalpyTerms, w);
 
   PartialMolarPropertiesTerms partialMolarTerms =
-      PartialMolarPropertiesTerms(swappableComponents, numberOfIntegerMoleculesPerComponent,
-                                  adsorptionPotentialEnergy, simulationBox.volume);
+      PartialMolarPropertiesTerms(swappableComponents, sampledMoleculesPerComponent, adsorptionPotentialEnergy,
+                                  simulationBox.volume);
   averagePartialMolarProperties.variableVolume = isobaric;
   averagePartialMolarProperties.addSample(currentBlock, partialMolarTerms, w);
 
@@ -1032,7 +1037,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
   for (std::size_t componentId{0}; Component& component : components)
   {
     double componentDensity =
-        static_cast<double>(numberOfIntegerMoleculesPerComponent[componentId]) / simulationBox.volume;
+        static_cast<double>(sampledMoleculesPerComponent[componentId]) / simulationBox.volume;
     // The density of the fugacity identity, taken where every fractional molecule is decoupled and without the
     // factor 1 / V of 'weight' (the identities are those of the ensemble the volume moves sample, with a factor V
     // for the fractional slot). Where the component is exchanged, beta f = <N / V> P(0) / P(1). Where its number
@@ -1040,7 +1045,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
     // N / V an ideal gas of one molecule at constant pressure reported half its pressure, and an empty box none.
     const double lambdaDensity =
         (usesGCLambda(componentId) && numberOfMoleculesIsFixed(componentId))
-            ? static_cast<double>(numberOfIntegerMoleculesPerComponent[componentId] + 1uz) / simulationBox.volume
+            ? static_cast<double>(sampledMoleculesPerComponent[componentId] + 1uz) / simulationBox.volume
             : componentDensity;
     // (zero for the Ewald summation; for a flexible molecule the average over its ideal-gas conformations, which
     // was left out: its excess chemical potential kept the self term and the excluded pairs of its charges)
@@ -1158,9 +1163,13 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
                             numberOfIntegerMoleculesPerComponent, framework, &polymerLinks);
   }
 
+  // (with the fractional molecules of a parallel reaction that are whole in the sampled state)
+  std::vector<Atom> structureAtomStorage;
+  const std::span<const Atom> structureAtoms = sampledMoleculeAtoms(structureAtomStorage);
+
   if (propertyConventionalRadialDistributionFunction.has_value())
   {
-    propertyConventionalRadialDistributionFunction->sample(simulationBox, spanOfFrameworkAtoms(), spanOfMoleculeAtoms(),
+    propertyConventionalRadialDistributionFunction->sample(simulationBox, spanOfFrameworkAtoms(), structureAtoms,
                                                            currentCycle, currentBlock, w);
   }
 
@@ -1170,19 +1179,19 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
 
   if (propertyMoleculeProperties.has_value())
   {
-    propertyMoleculeProperties->sample(components, numberOfMoleculesPerComponent, spanOfMoleculeAtoms(), currentCycle,
+    propertyMoleculeProperties->sample(components, numberOfMoleculesPerComponent, structureAtoms, currentCycle,
                                        currentBlock, w);
   }
 
   if (propertyMoleculeShape.has_value())
   {
-    propertyMoleculeShape->sample(components, numberOfMoleculesPerComponent, spanOfMoleculeAtoms(), currentCycle,
+    propertyMoleculeShape->sample(components, numberOfMoleculesPerComponent, structureAtoms, currentCycle,
                                  currentBlock, w);
   }
 
   if (propertyMoleculeBackbone.has_value())
   {
-    propertyMoleculeBackbone->sample(components, numberOfMoleculesPerComponent, spanOfMoleculeAtoms(), currentCycle,
+    propertyMoleculeBackbone->sample(components, numberOfMoleculesPerComponent, structureAtoms, currentCycle,
                                     currentBlock, w);
   }
 
@@ -1197,7 +1206,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
 
   if (averageNumberOfMoleculesHistogram.has_value())
   {
-    averageNumberOfMoleculesHistogram->addSample(currentBlock, currentCycle, numberOfIntegerMoleculesPerComponent, w);
+    averageNumberOfMoleculesHistogram->addSample(currentBlock, currentCycle, sampledMoleculesPerComponent, w);
   }
 
   if (propertyMSD.has_value())
@@ -1217,7 +1226,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
 
   if (propertyDensityGrid.has_value())
   {
-    propertyDensityGrid->sample(framework, simulationBox, spanOfMoleculeAtoms(), currentCycle, w);
+    propertyDensityGrid->sample(framework, simulationBox, structureAtoms, currentCycle, w);
   }
 
   std::chrono::steady_clock::time_point t2 = std::chrono::steady_clock::now();
@@ -3008,7 +3017,9 @@ void System::sampleForceBasedRDFFromCurrentGradients(std::size_t currentCycle, s
   // the force-based estimator needs the force along the free displacement of each site: a site of a rigid molecule,
   // fragment or framework group moves with its body and carries the total force of the body (the constraint forces
   // cancel in the sum), and a fixed framework site does not move at all
-  std::span<const Atom> moleculeAtoms = spanOfMoleculeAtoms();
+  // (with the fractional molecules of a parallel reaction that are whole in the sampled state)
+  std::vector<Atom> structureAtomStorage;
+  std::span<const Atom> moleculeAtoms = sampledMoleculeAtoms(structureAtomStorage);
   std::span<const AtomDynamics> moleculeDynamics = spanOfMoleculeDynamics();
   std::vector<double3> moleculeGradients(moleculeAtoms.size());
   for (const Molecule& molecule : moleculeData)
@@ -3154,6 +3165,52 @@ void System::initializeMoleculeProperties(std::size_t numberOfBlocks, bool timeA
                                                                   moleculeData.size(),
                                                                   timeAxisInPicoseconds ? timeStep : 0.0);
   }
+}
+
+void System::completeMoleculeProperties(std::size_t numberOfBlocks, bool timeAxisInPicoseconds)
+{
+  const auto asked = [&](const auto& settingsOf)
+  { return std::ranges::any_of(components, [&](const Component& c) { return settingsOf(c).has_value(); }); };
+
+  // An analysis is made for the components as they are now, and what is held is kept where it is the same analysis:
+  // the settings of every component as the analysis took them (it bounds some of them, and leaves out a component
+  // it has nothing to sample of), and the number of blocks. Only whether a component had settings was looked at: a
+  // bin count, a range, a sampling interval or the mass weighting changed between two drivers was not taken up, and
+  // the analysis went on with the settings of the first driver. An analysis that no component asks for any more is
+  // dropped: it was kept, and sampled by the next driver as well.
+  const auto bring = [&](auto& held, bool isAsked, auto&& make, auto&& same)
+  {
+    if (!isAsked)
+    {
+      held.reset();
+      return;
+    }
+    auto candidate = make();
+    if (!held.has_value() || !same(*held, candidate)) held = std::move(candidate);
+  };
+  const auto sameHistograms = [](const auto& a, const auto& b)
+  { return a.numberOfBlocks == b.numberOfBlocks && a.settingsPerComponent == b.settingsPerComponent; };
+
+  bring(propertyMoleculeProperties, asked([](const Component& c) -> const auto& { return c.moleculePropertiesSettings; }),
+        [&] { return PropertyMoleculeProperties(numberOfBlocks, components); }, sameHistograms);
+  bring(propertyMoleculeShape, asked([](const Component& c) -> const auto& { return c.moleculeShapeSettings; }),
+        [&] { return PropertyMoleculeShape(numberOfBlocks, forceField, components); }, sameHistograms);
+  bring(propertyMoleculeBackbone, asked([](const Component& c) -> const auto& { return c.moleculeBackboneSettings; }),
+        [&] { return PropertyMoleculeBackbone(numberOfBlocks, components); }, sameHistograms);
+  // (the correlation function has its lags in picoseconds for molecular dynamics and in cycles for Monte Carlo, and
+  // holds a history per molecule: one of another time axis or of other numbers of molecules is made again)
+  bring(propertyEndToEndACF, asked([](const Component& c) -> const auto& { return c.endToEndACFSettings; }),
+        [&]
+        {
+          return PropertyEndToEndAutoCorrelationFunction(components, numberOfMoleculesPerComponent,
+                                                         moleculeData.size(), timeAxisInPicoseconds ? timeStep : 0.0);
+        },
+        [](const auto& a, const auto& b)
+        {
+          return a.settingsPerComponent == b.settingsPerComponent && a.timeStep == b.timeStep &&
+                 a.numberOfMoleculesPerComponent == b.numberOfMoleculesPerComponent &&
+                 a.numberOfParticles == b.numberOfParticles;
+        });
 }
 
 namespace

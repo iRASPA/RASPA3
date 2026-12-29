@@ -1627,8 +1627,13 @@ NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3
       }
     }
 
+    // A step in the loading that is too large puts a pressure between this one and the last, and takes this one
+    // again. Only for a loading that is a state: an iteration that did not converge has none (without a
+    // converged profile to go back to, the first pressures of a sweep, its loading is where the iteration
+    // stopped), and its step said nothing of the isotherm, while the pressure, taken again, was counted as
+    // unconverged a second time.
     double fillStep = 0.2 * result.bulk.liquidDensity * cell.volume;
-    if (hasPrev && loading > nPrev + fillStep && extraPoints < maxExtra)
+    if (converged && hasPrev && loading > nPrev + fillStep && extraPoints < maxExtra)
     {
       double logStep = std::log(x) - std::log(xPrev);
       if (logStep > minLogStep && minLogStep > 0.0)

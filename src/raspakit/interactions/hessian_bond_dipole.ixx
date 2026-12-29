@@ -385,6 +385,7 @@ void forEachPair(const CellMinimizationLayout& cell, std::size_t n, RunningEnerg
   const auto frameworkCharges = !liveHosts.empty() || (includeReal && (!guests.empty() || !hosts.empty()))
                                     ? charges(framework, true)
                                     : std::vector<Site>{};
+  const double rangeSquared = box.minimumImageRangeSquared();
   const auto pair = [&](const Site& i, const Site& j)
   {
     if (i.fixed && j.fixed) return;
@@ -393,7 +394,16 @@ void forEachPair(const CellMinimizationLayout& cell, std::size_t n, RunningEnerg
     const bool exclusion = internal ? (j.dipole ? BondDipoles::sharesEndpoint(i, j) : BondDipoles::endpoint(i, j.a))
                                     : !host && i.molecule == j.molecule;
     auto r = i.r - j.r;
-    if (host || !exclusion) r = box.applyPeriodicBoundaryConditions(r);
+    // (an excluded pair of the framework at its shortest image, as 'BondDipoles::hostInternal' takes it: the
+    // second derivatives are those of the energy and the forces computed there)
+    if (internal && exclusion)
+    {
+      r = box.shortestImage(r, rangeSquared);
+    }
+    else if (host || !exclusion)
+    {
+      r = box.applyPeriodicBoundaryConditions(r);
+    }
     if (!exclusion && (!includeReal || r.length_squared() >= ff.cutOffCoulomb * ff.cutOffCoulomb)) return;
     const auto u = pairEnergy(i, j, r, radial(alpha, r.length_squared(), exclusion));
     if (exclusion)

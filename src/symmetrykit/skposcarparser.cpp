@@ -33,6 +33,9 @@ double parseNumber(const std::string& token, const std::string& context)
   }
   // from_chars takes no leading plus sign
   const std::size_t start = (wellFormed && text.front() == '+') ? 1 : 0;
+  // (one sign: with the plus taken off, "+-1.0" was read as -1.0, and a typing error in a file went through as a
+  // number)
+  if (start == 1 && text.size() > 1 && (text[1] == '+' || text[1] == '-')) wellFormed = false;
   double value{};
   if (wellFormed)
   {

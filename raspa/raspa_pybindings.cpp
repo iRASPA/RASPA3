@@ -844,9 +844,14 @@ struct FrameworkDefinition
 // A framework from the content of a CIF file, as the input reader makes it: the cell, the space group and the atoms
 // are read with the charges from the requested source; without a number of unit cells the smallest supercell is
 // taken in which the cutoffs fit (the minimum-image convention); then the definition is applied.
+// (The diagonal positive as well: the rectangular minimum image reads the diagonal alone and rounds with the sign of
+// the distance, as for cell vectors along the positive axes. An orthogonal cell turned by 180 degrees about an axis,
+// diag(-L, -L, L), has no off-diagonal element and a positive volume, and its images were not folded at all: a
+// distance of 6 in a box of 10 stayed 6. Such a cell is TRICLINIC, as 'SimulationBox(cell)' makes it.)
 bool cellIsDiagonal(const double3x3& cell)
 {
-  return cell.ay == 0.0 && cell.az == 0.0 && cell.bx == 0.0 && cell.bz == 0.0 && cell.cx == 0.0 && cell.cy == 0.0;
+  return cell.ay == 0.0 && cell.az == 0.0 && cell.bx == 0.0 && cell.bz == 0.0 && cell.cx == 0.0 && cell.cy == 0.0 &&
+         cell.ax > 0.0 && cell.by > 0.0 && cell.cz > 0.0;
 }
 
 // A box from lengths and angles (degrees) that make a cell: finite and positive lengths, angles that close a
@@ -1343,27 +1348,21 @@ void bindDriver(nanobind::module_& m, const char* name)
       {
         system.propertyMSD->timeStep = std::same_as<Driver, MolecularDynamics> ? system.timeStep : 0.0;
       }
-      const bool asked =std::ranges::any_of(system.components, [](const Component& component)
-                                             {
-                                               return component.moleculePropertiesSettings.has_value() ||
-                                                      component.moleculeShapeSettings.has_value() ||
-                                                      component.moleculeBackboneSettings.has_value() ||
-                                                      component.endToEndACFSettings.has_value();
-                                             });
       // a system that comes back from an earlier driver brings what that driver sampled: made again here, a
       // continuation started its histograms and correlation functions from nothing (the MSD above is kept likewise)
-      const bool sampled = system.propertyMoleculeProperties.has_value() || system.propertyMoleculeShape.has_value() ||
-                           system.propertyMoleculeBackbone.has_value() || system.propertyEndToEndACF.has_value();
-      if (asked && !sampled)
+      //
+      // Each of the four analyses on its own ('System::completeMoleculeProperties'). They were taken together: with
+      // one of them sampled by an earlier driver none was created, so that an analysis asked for between two
+      // drivers, or for another component, stayed None and was not sampled. And an autocorrelation function that
+      // came from a Monte Carlo driver kept its lags in cycles under molecular dynamics. Settings that were changed
+      // between two drivers are taken up, and an analysis that no component asks for any more is dropped.
+      try
       {
-        try
-        {
-          system.initializeMoleculeProperties(number_of_blocks, std::same_as<Driver, MolecularDynamics>);
-        }
-        catch (const std::runtime_error& error)
-        {
-          throw std::invalid_argument(error.what());
-        }
+        system.completeMoleculeProperties(number_of_blocks, std::same_as<Driver, MolecularDynamics>);
+      }
+      catch (const std::runtime_error& error)
+      {
+        throw std::invalid_argument(error.what());
       }
     }
     new (driver) Bound(
@@ -1741,23 +1740,30 @@ EXPAND_MODULE(MODULE_NAME)
           {
             if (type == SimulationBox::Type::Rectangular && !cellIsDiagonal(cell))
             {
-              throw std::invalid_argument("SimulationBox: a cell with off-diagonal elements is not RECTANGULAR");
+              throw std::invalid_argument(
+                  "SimulationBox: a cell with off-diagonal elements or a negative diagonal is not RECTANGULAR");
             }
             for (double element : {cell.ax, cell.ay, cell.az, cell.bx, cell.by, cell.bz, cell.cx, cell.cy, cell.cz})
             {
               if (!isFiniteValue(element)) throw std::invalid_argument("SimulationBox: the cell must be finite");
             }
-            if (!(std::abs(cell.determinant()) > 0.0))
-              throw std::invalid_argument("SimulationBox: the cell has no volume");
+            // (a left-handed cell has a negative determinant, which is the volume of the box: the densities, the
+            // pressure and the tail corrections of such a box had the wrong sign)
+            const double determinant = cell.determinant();
+            if (!isFiniteValue(determinant) || !(determinant > 0.0))
+              throw std::invalid_argument(
+                  "SimulationBox: the cell must be right-handed with a volume (a positive determinant)");
             new (box) SimulationBox(cell, type);
-          })
+          },
+          nanobind::arg("cell"), nanobind::arg("type"))
       .def_prop_rw(
           "type", [](const SimulationBox& box) { return box.type; },
           [](SimulationBox& box, SimulationBox::Type type)
           {
             if (type == SimulationBox::Type::Rectangular && !cellIsDiagonal(box.cell))
             {
-              throw std::invalid_argument("SimulationBox: a cell with off-diagonal elements is not RECTANGULAR");
+              throw std::invalid_argument(
+                  "SimulationBox: a cell with off-diagonal elements or a negative diagonal is not RECTANGULAR");
             }
             box.type = type;
           })

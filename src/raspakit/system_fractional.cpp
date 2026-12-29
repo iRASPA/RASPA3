@@ -796,6 +796,195 @@ void System::initializeGibbsSwapFractionalMoleculeGroupIds() noexcept
   moleculeCellList.invalidate();
 }
 
+void System::shareGibbsConventionalState(System& first, System& second)
+{
+  if (&first == &second) return;
+  const auto share = [](System& box, const System& other)
+  {
+    GibbsConventionalPartner& partner = box.gibbsConventionalPartner;
+    if (!box.usesGibbsConventionalCFCMC() || !other.usesGibbsConventionalCFCMC() ||
+        box.components.size() != other.components.size())
+    {
+      partner.integerMolecules.clear();
+      partner.complementaryBias.clear();
+      partner.volume = 0.0;
+      return;
+    }
+    partner.integerMolecules = other.numberOfIntegerMoleculesPerComponent;
+    partner.volume = other.simulationBox.volume;
+    partner.complementaryBias.resize(other.components.size());
+    for (std::size_t i = 0; i < other.components.size(); ++i)
+    {
+      const std::vector<double>& bias = other.components[i].lambdaGibbs.biasFactor;
+      partner.complementaryBias[i].assign(bias.rbegin(), bias.rend());
+    }
+  };
+  share(first, second);
+  share(second, first);
+}
+
+std::vector<std::size_t> System::coupledReactionFractionalMoleculesPerComponent(
+    const PropertyLambdaProbabilityHistogram* excluded) const
+{
+  std::vector<std::size_t> coupled(components.size(), 0uz);
+  if (!usesParallelReactionCFCMC()) return coupled;
+  for (const Reaction& reaction : reactions.list)
+  {
+    if (!reaction.isParallelRxCFC() || &reaction.lambda == excluded) continue;
+    const std::size_t bin = reaction.lambda.currentBin;
+    // (the molecules that are there: a reaction whose fractional molecules were not created has none)
+    const std::vector<std::vector<std::size_t>>* side =
+        bin == 0uz ? &reaction.reactantFractionalMoleculeIds
+                   : (bin + 1uz == reaction.lambda.numberOfSamplePoints ? &reaction.productFractionalMoleculeIds
+                                                                        : nullptr);
+    if (side == nullptr) continue;
+    for (std::size_t i = 0; i < std::min(coupled.size(), side->size()); ++i) coupled[i] += (*side)[i].size();
+  }
+  return coupled;
+}
+
+std::vector<std::size_t> System::numberOfSampledMoleculesPerComponent() const
+{
+  std::vector<std::size_t> molecules = numberOfIntegerMoleculesPerComponent;
+  const std::vector<std::size_t> coupled = coupledReactionFractionalMoleculesPerComponent();
+  for (std::size_t i = 0; i < std::min(molecules.size(), coupled.size()); ++i) molecules[i] += coupled[i];
+  for (std::size_t i = 0; i < std::min(molecules.size(), components.size()); ++i)
+  {
+    if (gibbsConventionalFractionalMoleculeIsWhole(i)) ++molecules[i];
+  }
+  return molecules;
+}
+
+std::span<const Atom> System::sampledMoleculeAtoms(std::vector<Atom>& storage) const
+{
+  const std::span<const Atom> atoms = spanOfMoleculeAtoms();
+  bool copied = false;
+  // (the fractional molecule of the conventional Gibbs CFCMC moves at the end of its lambda where it is whole)
+  for (std::size_t componentId = 0; componentId < components.size(); ++componentId)
+  {
+    if (!gibbsConventionalFractionalMoleculeIsWhole(componentId)) continue;
+    const std::span<const Atom> molecule = spanOfMolecule(
+        componentId, indexOfFractionalMoleculeForMove(Move::Types::GibbsConventionalCFCMC, componentId));
+    if (molecule.empty()) continue;
+    if (!copied)
+    {
+      storage.assign(atoms.begin(), atoms.end());
+      copied = true;
+    }
+    const std::size_t first = static_cast<std::size_t>(molecule.data() - atoms.data());
+    for (std::size_t i = 0; i < molecule.size() && first + i < storage.size(); ++i) storage[first + i].isFractional = 0;
+  }
+  if (!usesParallelReactionCFCMC()) return copied ? std::span<const Atom>(storage) : atoms;
+  for (const Reaction& reaction : reactions.list)
+  {
+    if (!reaction.isParallelRxCFC()) continue;
+    const std::size_t bin = reaction.lambda.currentBin;
+    const std::vector<std::vector<std::size_t>>* side =
+        bin == 0uz ? &reaction.reactantFractionalMoleculeIds
+                   : (bin + 1uz == reaction.lambda.numberOfSamplePoints ? &reaction.productFractionalMoleculeIds
+                                                                        : nullptr);
+    if (side == nullptr) continue;
+    for (std::size_t componentId = 0; componentId < std::min(components.size(), side->size()); ++componentId)
+    {
+      for (const std::size_t moleculeId : (*side)[componentId])
+      {
+        const std::span<const Atom> molecule = spanOfMolecule(componentId, moleculeId);
+        if (molecule.empty()) continue;
+        if (!copied)
+        {
+          storage.assign(atoms.begin(), atoms.end());
+          copied = true;
+        }
+        const std::size_t first = static_cast<std::size_t>(molecule.data() - atoms.data());
+        for (std::size_t i = 0; i < molecule.size() && first + i < storage.size(); ++i)
+          storage[first + i].isFractional = 0;
+      }
+    }
+  }
+  return copied ? std::span<const Atom>(storage) : atoms;
+}
+
+double System::parallelReactionEndpointWeight(const PropertyLambdaProbabilityHistogram* excluded) const
+{
+  if (!usesParallelReactionCFCMC()) return 1.0;
+
+  // the two sides of every parallel reaction that has fractional molecules, as molecules per component
+  struct Sides
+  {
+    std::array<std::vector<std::size_t>, 2> molecules;
+  };
+  std::vector<Sides> reactionsAtAnEnd;
+  double logWeight = 0.0;
+  for (const Reaction& reaction : reactions.list)
+  {
+    if (!reaction.isParallelRxCFC() || &reaction.lambda == excluded) continue;
+    Sides sides{{std::vector<std::size_t>(components.size(), 0uz), std::vector<std::size_t>(components.size(), 0uz)}};
+    std::size_t fractionalMolecules = 0;
+    for (std::size_t i = 0; i < components.size(); ++i)
+    {
+      if (i < reaction.reactantFractionalMoleculeIds.size())
+        sides.molecules[0][i] = reaction.reactantFractionalMoleculeIds[i].size();
+      if (i < reaction.productFractionalMoleculeIds.size())
+        sides.molecules[1][i] = reaction.productFractionalMoleculeIds[i].size();
+      fractionalMolecules += sides.molecules[0][i] + sides.molecules[1][i];
+    }
+    if (fractionalMolecules == 0uz) continue;
+
+    const std::size_t bin = reaction.lambda.currentBin;
+    if (bin != 0uz && bin + 1uz != reaction.lambda.numberOfSamplePoints) return 0.0;
+    logWeight -= reaction.lambda.biasFactor[bin];
+    // A constant of the run, taken off so that the weights of the two ends are of the size of one where the
+    // partition functions are not: half of what the two ends have of them together.
+    for (std::size_t i = 0; i < components.size(); ++i)
+    {
+      logWeight -= 0.5 * static_cast<double>(sides.molecules[0][i] + sides.molecules[1][i]) *
+                   components[i].lnPartitionFunction;
+    }
+    reactionsAtAnEnd.push_back(std::move(sides));
+  }
+  if (reactionsAtAnEnd.empty()) return 1.0;
+
+  const std::vector<std::size_t> coupled = coupledReactionFractionalMoleculesPerComponent(excluded);
+  const double logVolume = std::log(simulationBox.volume);
+  std::vector<std::size_t> molecules(components.size(), 0uz);
+  for (std::size_t i = 0; i < components.size(); ++i)
+  {
+    const std::size_t whole = numberOfIntegerMoleculesPerComponent[i];
+    molecules[i] = whole + coupled[i];
+    logWeight += static_cast<double>(coupled[i]) * (components[i].lnPartitionFunction + logVolume);
+    for (std::size_t j = 1; j <= coupled[i]; ++j) logWeight -= std::log(static_cast<double>(whole + j));
+  }
+
+  // The ends that reach this composition: every choice of a side per reaction whose coupled molecules are no more
+  // than the molecules there are. (The present one is among them. Beyond a number of reactions that is not met,
+  // all are taken to.)
+  double reaching = 1.0;
+  if (reactionsAtAnEnd.size() <= 16uz)
+  {
+    std::size_t count = 0;
+    std::vector<std::size_t> needed(components.size());
+    for (std::size_t choice = 0; choice < (1uz << reactionsAtAnEnd.size()); ++choice)
+    {
+      std::ranges::fill(needed, 0uz);
+      for (std::size_t r = 0; r < reactionsAtAnEnd.size(); ++r)
+      {
+        const std::vector<std::size_t>& side = reactionsAtAnEnd[r].molecules[(choice >> r) & 1uz];
+        for (std::size_t i = 0; i < components.size(); ++i) needed[i] += side[i];
+      }
+      bool reached = true;
+      for (std::size_t i = 0; i < components.size() && reached; ++i) reached = needed[i] <= molecules[i];
+      if (reached) ++count;
+    }
+    reaching = static_cast<double>(std::max(count, 1uz));
+  }
+  else
+  {
+    reaching = std::ldexp(1.0, static_cast<int>(reactionsAtAnEnd.size()));
+  }
+
+  return std::exp(logWeight) / reaching;
+}
+
 bool System::hasReactionFractionalMolecules() const noexcept
 {
   for (const std::vector<std::size_t>& perReaction : numberOfReactionFractionalMoleculesPerComponent_CFCMC)
@@ -854,6 +1043,19 @@ double System::currentDUdlambda(double lambda, std::size_t groupId) const noexce
     if (derivative != 0.0) value += derivative * Interactions::computePolarizationDUdlambda(*this, groupId);
   }
   return value;
+}
+
+void System::refreshPolarizationCachesForDUdlambda()
+{
+  if (!forceField.computePolarization) return;
+  // a scaling of the charges strictly between its ends is where its derivative with lambda is not zero
+  const std::span<const Atom> atoms = spanOfMoleculeAtoms();
+  const bool sampled = std::ranges::any_of(
+      atoms, [](const Atom& atom) { return atom.groupId != 0 && atom.scalingCoulomb > 0.0 && atom.scalingCoulomb < 1.0; });
+  if (!sampled) return;
+  // (the energies are not kept: those of the dynamics, with its kinetic and conserved terms, stay as they are)
+  invalidateCellList();
+  static_cast<void>(computeTotalEnergies());
 }
 
 void System::initializeReactionLambdaHistograms(std::size_t numberOfBlocks, std::size_t numberOfLambdaBins)

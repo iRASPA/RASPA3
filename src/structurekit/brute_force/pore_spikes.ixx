@@ -61,6 +61,14 @@ export struct BruteForcePoreSpikes
   // it. Keeping only the points at which that probe's centre could stand is not the same thing: it drops the
   // whole of the void within a probe radius of a wall, in the channels as much as in the pockets, and a
   // weight over what is left is a fraction of another volume.
+  //
+  // With `openNetwork` the void is the part of it that runs away through the crystal, as the voxels have it, and
+  // the weights are fractions of that part: the exact hybrid curve is measured that way (`openNetwork` of
+  // `exactPoreSizeDistribution`), leaving out the cavities shut in at a vanishing probe, which filling the
+  // pockets of a probe does not remove (a cavity narrower than the probe has no sphere) and can add to (a corner
+  // the spheres cut off from the channels). Weighed over all of the void, the spikes of the brute force came out
+  // low against the exact ones by the share of those cavities, and the two were reported to disagree.
   static BruteForcePoreSpikes compute(const BruteForceStructure &structure, const BruteForceVoxels &voxels,
-                                      std::size_t volumePoints, std::size_t maxFamilies = 3);
+                                      std::size_t volumePoints, std::size_t maxFamilies = 3,
+                                      bool openNetwork = false);
 };

@@ -81,15 +81,37 @@ double li2(double x)
   return r + s * y * p / q;
 }
 
+// A bound on the magnitude of the ratio of every pair of successive terms of the series from term n on,
+// |z (a + m) (b + m) / ((c + m) (m + 1))| for m >= n. Each of (a + m) / (m + 1) and (b + m) / (c + m) goes to
+// one from one side once its denominator is positive, so it stays below the larger of its present magnitude and
+// one (and likewise with a and b exchanged: the smaller of the two bounds is taken). There is none, the largest
+// double, while c + n is not positive.
+// The series was taken to have converged where one ratio was below one and one term below the rounding. With a
+// close to a negative integer the terms all but vanish there and come back: at the size of one where c + n comes
+// close to zero further on (2F1(-2 + 2^-45, 1; -5 + 2^-50; 1/2) = 0.425 stopped at 1.225, with an error estimate
+// of the rounding), or by ratios that are above one again for a large b.
+double laterRatiosBound(double a, double b, double c, double z, double n)
+{
+  if (!(c + n > 0.0)) return std::numeric_limits<double>::max();
+  const auto bounded = [](double numerator, double denominator)
+  { return std::max(std::fabs(numerator) / denominator, 1.0); };
+  return std::fabs(z) * std::min(bounded(a + n, n + 1.0) * bounded(b + n, c + n),
+                                 bounded(b + n, n + 1.0) * bounded(a + n, c + n));
+}
+
 // Note convergence restrictions: abs(x) < 1 and c not a negative integer or zero
 // the direct series sum_n (a)_n (b)_n / (c)_n x^n / n!, which converges for |x| < 1 (and for a terminating series)
 double hypergeometric(double a, double b, double c, double x)
 {
-  const int nMax = 2000;
+  // (a polynomial is summed to its end: stopped after 2000 terms, 2F1(-10000, 1; 5500; -1) was 34000 times too
+  // small)
+  const auto degree = [](double parameter)
+  { return parameter <= 0.0 && parameter == std::floor(parameter) ? -parameter : 0.0; };
+  const double terms = std::max({2000.0, degree(a) + 1.0, degree(b) + 1.0});
   double term = 1.0;
   double value = 1.0;
 
-  for (int n = 0; n < nMax; ++n)
+  for (double n = 0.0; n < terms; n += 1.0)
   {
     // a zero numerator ends the polynomial; checked first so that a = c = -m does not divide 0 by 0
     if (a + n == 0.0 || b + n == 0.0) break;
@@ -98,7 +120,11 @@ double hypergeometric(double a, double b, double c, double x)
     term *= ratio;
     if (term == 0.0) break;
     value += term;
-    if (std::fabs(ratio) < 1.0 && std::fabs(term) <= std::numeric_limits<double>::epsilon() * std::fabs(value)) break;
+    // (the rest of the series is below term * bound / (1 - bound), see 'laterRatiosBound')
+    const double bound = laterRatiosBound(a, b, c, x, n);
+    if (bound < 1.0 &&
+        std::fabs(term) * bound <= std::numeric_limits<double>::epsilon() * (1.0 - bound) * std::fabs(value))
+      break;
   }
 
   return value;
@@ -183,26 +209,61 @@ bool isNonPositiveInteger(double x) { return x <= 0.0 && x == std::floor(x); }
 // 1 / Gamma(x), zero at the poles of Gamma
 double reciprocalGamma(double x) { return isNonPositiveInteger(x) ? 0.0 : 1.0 / std::tgamma(x); }
 
-// Gamma(n1) Gamma(n2) / (Gamma(d1) Gamma(d2) Gamma(d3)), zero at a denominator pole.
+// Gamma(n1) Gamma(n2) / (Gamma(d1) Gamma(d2) Gamma(d3)) * exp(logScale), zero at a denominator pole.
 // Switch to logs well before the individual factors overflow. Even Gamma(100)^2 exceeds double range.
-double gammaRatio(double n1, double n2, double d1, double d2, double d3 = 1.0)
+// 'logScale' is the logarithm of a power that multiplies the ratio, m ln w for w^m: taken into the exponent,
+// because the two are of opposite extremes where the parameters are large (for 2F1(300, 300; 1000.5; 0.99999) the
+// ratio of the second term of the connection formula is beyond the range of a double and w^m below it, an infinity
+// times zero for a term that is itself 1e-1500 of the first).
+double gammaRatio(double n1, double n2, double d1, double d2, double d3 = 1.0, double logScale = 0.0)
 {
   if (isNonPositiveInteger(d1) || isNonPositiveInteger(d2) || isNonPositiveInteger(d3)) return 0.0;
   const double largest = std::max({std::fabs(n1), std::fabs(n2), std::fabs(d1), std::fabs(d2), std::fabs(d3)});
   if (largest < 80.0)
   {
-    return std::tgamma(n1) * std::tgamma(n2) * reciprocalGamma(d1) * reciprocalGamma(d2) * reciprocalGamma(d3);
+    const double ratio =
+        std::tgamma(n1) * std::tgamma(n2) * reciprocalGamma(d1) * reciprocalGamma(d2) * reciprocalGamma(d3);
+    // (a pole in the numerator: the infinity, or what the library makes of it, as it is)
+    if (isNonPositiveInteger(n1) || isNonPositiveInteger(n2)) return ratio;
+    // The product as it is where it is an ordinary number, times the scale where that is one too. A product out
+    // of range goes through the logarithms, with or without a scale: one of the two may bring the other back,
+    // and so may a factor of the product itself (1 / Gamma(-79.5) is 1e117: with Gamma(79)^2 before it and a
+    // small scale after it the value 2e130 came out as an infinity, which was taken for that of a pole).
+    if (isFiniteValue(ratio) && std::fabs(ratio) >= std::numeric_limits<double>::min())
+    {
+      if (logScale == 0.0) return ratio;
+      const double scale = std::exp(logScale);
+      if (isFiniteValue(scale) && scale >= std::numeric_limits<double>::min()) return ratio * scale;
+    }
   }
   // (the sign of Gamma(x): negative for x in (-1, 0), (-3, -2), ...)
   const auto sign = [](double x) { return (x < 0.0 && std::fmod(std::floor(x), 2.0) != 0.0) ? -1.0 : 1.0; };
   return sign(n1) * sign(n2) * sign(d1) * sign(d2) * sign(d3) *
-         std::exp(std::lgamma(n1) + std::lgamma(n2) - std::lgamma(d1) - std::lgamma(d2) - std::lgamma(d3));
+         std::exp(std::lgamma(n1) + std::lgamma(n2) - std::lgamma(d1) - std::lgamma(d2) - std::lgamma(d3) + logScale);
 }
 
 // psi(x) = Gamma'(x) / Gamma(x): reflection for x <= 0, the recurrence up to x >= 10 and the asymptotic series
 double digamma(double x)
 {
-  if (x <= 0.0) return digamma(1.0 - x) - std::numbers::pi / std::tan(std::numbers::pi * x);
+  if (x <= 0.0)
+  {
+    // pi cot(pi x) from the distance of x to the nearest integer, which the subtraction gives exactly, and not from
+    // pi x itself: the rounding of that product is an error in the phase of |x| rounding units, and next to a pole
+    // the cotangent multiplies it by the square of the distance to the pole (at x = -1 + 1e-12 the difference
+    // psi(x + 1) - psi(x) = 1 / x came out as -2.7e7).
+    const double fraction = x - std::round(x);
+    const double distance = std::fabs(fraction);
+    double cotangent = 0.0;  // at the half-integers
+    if (distance <= 0.25)
+    {
+      cotangent = 1.0 / std::tan(std::numbers::pi * fraction);
+    }
+    else if (distance < 0.5)
+    {
+      cotangent = std::copysign(std::tan(std::numbers::pi * (0.5 - distance)), fraction);
+    }
+    return digamma(1.0 - x) - std::numbers::pi * cotangent;
+  }
   double result = 0.0;
   while (x < 10.0)
   {
@@ -249,11 +310,13 @@ struct SeriesSum
 // the series sum_n (a)_n (b)_n / (c)_n z^n / n! for |z| < 1 (and a terminating one)
 SeriesSum powerSeries(double a, double b, double c, double z)
 {
-  const int maximumNumberOfTerms = 200000;
+  // (a polynomial is summed to its end, whatever its degree)
+  const double maximumNumberOfTerms =
+      std::max({200000.0, isNonPositiveInteger(a) ? 1.0 - a : 0.0, isNonPositiveInteger(b) ? 1.0 - b : 0.0});
   double term = 1.0;
   double value = 1.0;
   double magnitude = 1.0;
-  for (int n = 0; n < maximumNumberOfTerms; ++n)
+  for (double n = 0.0; n < maximumNumberOfTerms; n += 1.0)
   {
     // a zero numerator ends the polynomial; checked first so that a = c = -m does not divide 0 by 0
     if (a + n == 0.0 || b + n == 0.0) return {value, magnitude, true};
@@ -263,9 +326,11 @@ SeriesSum powerSeries(double a, double b, double c, double z)
     value += term;
     magnitude += std::fabs(term);
     if (!isFiniteValue(value)) return {value, magnitude, false};
-    // the ratio of successive terms tends to z: the rest of the series is about term * ratio / (1 - ratio)
-    if (std::fabs(ratio) < 1.0 &&
-        std::fabs(term) <= std::numeric_limits<double>::epsilon() * (1.0 - std::fabs(ratio)) *
+    // the ratio of successive terms tends to z: the rest of the series is below term * bound / (1 - bound), with
+    // the bound on every later ratio of 'laterRatiosBound' (the ratio of this term alone says nothing of them)
+    const double bound = laterRatiosBound(a, b, c, z, n);
+    if (bound < 1.0 &&
+        std::fabs(term) <= std::numeric_limits<double>::epsilon() * (1.0 - bound) *
                                std::max(std::fabs(value), std::numeric_limits<double>::epsilon() * magnitude))
     {
       return {value, magnitude, true};
@@ -290,7 +355,8 @@ Estimate seriesEstimate(double prefactor, double a, double b, double c, double z
 // 'prefactor' multiplies the sum and is taken into its terms: with 1 / m! it is their first coefficient, and where
 // the gamma functions of the prefactor are beyond the range of a double (c above 171) the two are of opposite
 // extremes while their product is not.
-SeriesSum logarithmicSum(double a, double b, int m, double w, double prefactor)
+// (m as a double, as in the sum below: n + m as integers is beyond their range for a large m)
+SeriesSum logarithmicSum(double a, double b, double m, double w, double prefactor)
 {
   const double logW = std::log(w);
   double term = prefactor;
@@ -298,7 +364,7 @@ SeriesSum logarithmicSum(double a, double b, int m, double w, double prefactor)
   double magnitude{};
   for (int n = 0; n < 100000; ++n)
   {
-    if (n > 0) term *= (a + n - 1) * (b + n - 1) / (static_cast<double>(n) * static_cast<double>(n + m)) * w;
+    if (n > 0) term *= (a + n - 1) * (b + n - 1) / (static_cast<double>(n) * (static_cast<double>(n) + m)) * w;
     const double psi = digamma(a + n) + digamma(b + n);
     const double value = term * (logW - digamma(n + 1.0) - digamma(n + m + 1.0) + psi);
     sum += value;
@@ -317,14 +383,15 @@ SeriesSum logarithmicSum(double a, double b, int m, double w, double prefactor)
 }
 
 // the finite sum sum_{n < m} (a)_n (b)_n / (n! (1 - m)_n) w^n of A&S 15.3.11-12
-SeriesSum finiteSum(double a, double b, int m, double w)
+// 'scale' multiplies the sum and is taken into its terms, as the prefactor of the logarithmic sum is
+SeriesSum finiteSum(double a, double b, double m, double w, double scale = 1.0)
 {
-  double term = 1.0;
+  double term = scale;
   double sum{};
   double magnitude{};
-  for (int n = 0; n < m; ++n)
+  for (double n = 0.0; n < m; n += 1.0)
   {
-    if (n > 0) term *= (a + n - 1) * (b + n - 1) / (static_cast<double>(n) * (1.0 - m + n - 1)) * w;
+    if (n > 0.0) term *= (a + n - 1.0) * (b + n - 1.0) / (n * (n - m)) * w;
     sum += term;
     magnitude += std::fabs(term);
   }
@@ -337,7 +404,7 @@ Estimate connectionFormula(double a, double b, double c, double w)
   const double m = c - a - b;
   // (a term whose prefactor is zero is left out: its series can be an infinity times that zero)
   const double first = gammaRatio(c, m, c - a, c - b);
-  const double second = gammaRatio(c, -m, a, b) * std::pow(w, m);
+  const double second = gammaRatio(c, -m, a, b, 1.0, m * std::log(w));
   double value{};
   double error{};
   if (first != 0.0)
@@ -359,48 +426,107 @@ Estimate connectionFormula(double a, double b, double c, double w)
 }
 
 // the logarithmic forms (A&S 15.3.10-12) of the connection formula, for c - a - b the integer 'integerM'
+// Whether x - k, for an integer k, is the number the subtraction gives: x is an integer and a fraction, the integer
+// less k is exact, and the fraction has to be a multiple of the spacing of the doubles at x - k. (Not as
+// '(x - k) + k == x': the tests and the library are compiled with -ffast-math, which takes that for true.)
+bool shiftIsExact(double x, double k)
+{
+  const double nearest = std::round(x);
+  const double fraction = x - nearest;
+  if (fraction == 0.0) return true;
+  const double shifted = (nearest - k) + fraction;
+  if (shifted == 0.0 || !isFiniteValue(shifted)) return false;
+  return std::fmod(fraction, std::ldexp(1.0, std::ilogb(shifted) - 52)) == 0.0;
+}
+
 Estimate logarithmicFormula(double a, double b, double c, double w, double integerM)
 {
   // (the gamma functions through 'gammaRatio', with the 1 / k! of the logarithmic sum among them: taken one by
   // one, Gamma(c) is an infinity from c = 172 on and the reciprocals of the others zero)
   double value{};
   double error{};
+  // (c - a - b was converted to an int whatever its size, which is not defined beyond the range of one, and the
+  // finite sum has that many terms: for more than a million of them this form is not taken, and the others are)
+  if (!(std::fabs(integerM) <= 1.0e6)) return {};
+  const double logW = std::log(w);
+  const double k = std::fabs(integerM);
+  const double signOfPower = std::fmod(k, 2.0) == 0.0 ? 1.0 : -1.0;  // (-1)^k
   if (integerM >= 0.0)
   {
-    const int k = static_cast<int>(integerM);
-    if (k > 0)
+    if (k > 0.0)
     {
-      const double factor = gammaRatio(static_cast<double>(k), c, a + k, b + k);
-      const SeriesSum finite = finiteSum(a, b, k, w);
-      value += factor * finite.value;
-      error += std::fabs(factor) * finite.magnitude;
+      // (without the factor, at a pole of its denominator, there is nothing to sum: up to a million terms of
+      // zero were)
+      const double factor = gammaRatio(k, c, a + k, b + k);
+      if (factor != 0.0)
+      {
+        const SeriesSum finite = finiteSum(a, b, k, w, factor);
+        value += finite.value;
+        error += finite.magnitude;
+      }
     }
-    const double prefactor = gammaRatio(c, 1.0, a, b, static_cast<double>(k) + 1.0);
+    // (-w)^k is taken into the prefactor, as w^m is in the connection formula: for 2F1(250, 250; 1000; 0.99999)
+    // the prefactor alone is beyond the range of a double and w^500 below it
+    const double prefactor = gammaRatio(c, 1.0, a, b, k + 1.0, k * logW);
     if (prefactor != 0.0)
     {
       const SeriesSum logarithmic = logarithmicSum(a + k, b + k, k, w, prefactor);
       if (!logarithmic.converged) return {};
-      const double power = std::pow(-w, k);
-      value -= power * logarithmic.value;
-      error += std::fabs(power) * logarithmic.magnitude;
+      value -= signOfPower * logarithmic.value;
+      error += logarithmic.magnitude;
     }
   }
   else
   {
-    const int k = static_cast<int>(-integerM);
-    const double factor = gammaRatio(static_cast<double>(k), c, a, b) * std::pow(w, -k);
-    const SeriesSum finite = finiteSum(a - k, b - k, k, w);
-    value += factor * finite.value;
-    error += std::fabs(factor) * finite.magnitude;
-    const double prefactor = gammaRatio(c, 1.0, a - k, b - k, static_cast<double>(k) + 1.0);
+    const double factor = gammaRatio(k, c, a, b, 1.0, -k * logW);
+    if (factor != 0.0)
+    {
+      const SeriesSum finite = finiteSum(a - k, b - k, k, w, factor);
+      value += finite.value;
+      error += finite.magnitude;
+    }
+    // Gamma(c) / (Gamma(a - k) Gamma(b - k) k!). Where a - k or b - k is not the number the subtraction gives (the
+    // low bits of a parameter next to a non-positive integer, a = -5 + 2^-50, are lost at -25) the gamma function
+    // is taken at the parameter itself, 1 / Gamma(x - k) = (x - 1) (x - 2) ... (x - k) / Gamma(x): the distance to
+    // the pole is all of 1 / Gamma there, and at the rounded argument it was a pole, a prefactor of zero, and the
+    // whole logarithmic series left out (2F1(-5 + 2^-50, 28; 3 + 2^-50; 0.7) = -186.11 came out as -6.9e-12 with
+    // an error estimate of a few rounding units). The product as a sum of logarithms: (k!)^2 leaves the range of a
+    // double from k = 86 on.
+    double prefactor{};
+    if (shiftIsExact(a, k) && shiftIsExact(b, k))
+    {
+      prefactor = gammaRatio(c, 1.0, a - k, b - k, k + 1.0);
+    }
+    else
+    {
+      double logProduct = 0.0;
+      double signOfProduct = 1.0;
+      bool pole = false;
+      for (double j = 1.0; j <= k && !pole; j += 1.0)
+      {
+        for (const double factor : {a - j, b - j})
+        {
+          // (the logarithm of zero is not taken: the infinity it gives is no number the compiler has to keep)
+          if (factor == 0.0)
+          {
+            pole = true;
+            break;
+          }
+          if (factor < 0.0) signOfProduct = -signOfProduct;
+          logProduct += std::log(std::fabs(factor));
+        }
+      }
+      prefactor = pole ? 0.0 : signOfProduct * gammaRatio(c, 1.0, a, b, k + 1.0, logProduct);
+    }
     if (prefactor != 0.0)
     {
       const SeriesSum logarithmic = logarithmicSum(a, b, k, w, prefactor);
       if (!logarithmic.converged) return {};
-      value -= (k % 2 == 0 ? 1.0 : -1.0) * logarithmic.value;
+      value -= signOfPower * logarithmic.value;
       error += logarithmic.magnitude;
     }
   }
+  if (!isFiniteValue(value) || !isFiniteValue(error)) return {};
   return {value, 4.0 * roundingUnit * error};
 }
 
@@ -455,7 +581,44 @@ double hypergeometric2F1(double a, double b, double c, double z)
   // series (taken first for |z| <= 1/2) divided 0 by 0, as for 2F1(-1, 2; -2; z)
   if (isNonPositiveInteger(a) || isNonPositiveInteger(b))
   {
-    return hypergeometric(a, b, c, z);
+    if (z == 0.0) return 1.0;
+    // 'p' = -m the parameter that ends the series first, 'q' the other
+    double p = a;
+    double q = b;
+    if (!isNonPositiveInteger(p) || (isNonPositiveInteger(q) && q > p)) std::swap(p, q);
+    const double m = -p;
+    // c a non-positive integer above -m: the function is not defined (the series is taken as it is, to the pole)
+    if (isNonPositiveInteger(c) && -c < m) return hypergeometric(a, b, c, z);
+
+    // The polynomial was summed as it stands, without a look at what it lost: its terms alternate for z > 0 and
+    // are far larger than their sum for a high degree (2F1(-60, 60; 60; 1/2) = 8.7e-19 came out as -4.4e-7, and
+    // 2F1(-60, 1; 1; 1) = 0 as 3.3). It is now one of the representations among which the one that lost the
+    // fewest digits is taken, as for the function that does not end.
+    if (z == 1.0)
+    {
+      // Chu-Vandermonde: 2F1(-m, q; c; 1) = (c - q)_m / (c)_m, a product without a sum
+      double value = 1.0;
+      for (double k = 0.0; k < m; k += 1.0) value *= (c - q + k) / (c + k);
+      return value;
+    }
+    Estimate best = seriesEstimate(1.0, p, q, c, z);
+    if (best.relativeError() <= 1.0e3 * std::numeric_limits<double>::epsilon()) return best.value;
+    // Pfaff: (1 - z)^m 2F1(-m, c - q; c; z / (z - 1)), a polynomial as well, of terms of one sign for z < 1
+    // where c - q and c are positive
+    best = better(best, seriesEstimate(std::pow(1.0 - z, m), p, c - q, c, z / (z - 1.0)));
+    if (best.relativeError() <= 1.0e3 * std::numeric_limits<double>::epsilon()) return best.value;
+    // Euler: (1 - z)^(c + m - q) 2F1(c + m, c - q; c; z), a series, for |z| < 1 (a polynomial too where c - q is
+    // a non-positive integer)
+    // Not for c a non-positive integer (at or below -m here). The polynomial and Pfaff's are finite sums of
+    // rational terms in c with (c)_m in the denominator, which is not zero; Euler's series is not: c + m is a
+    // non-positive integer too and ends it at -(c + m), before the pole of c, and what the terms beyond the pole
+    // add up to in the limit is left out. 2F1(-40, -45; -42; 1/2) = 2.44e-13 came out as half of that, with an
+    // error estimate of the rounding that took it over Pfaff's, which is right.
+    if (!isNonPositiveInteger(c) && (std::fabs(z) < 1.0 || (z < 1.0 && isNonPositiveInteger(c - q))))
+    {
+      best = better(best, seriesEstimate(std::pow(1.0 - z, c + m - q), c + m, c - q, c, z));
+    }
+    return best.valid ? best.value : hypergeometric(a, b, c, z);
   }
 
   const double mu = c - a - b;

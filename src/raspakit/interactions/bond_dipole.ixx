@@ -241,9 +241,14 @@ inline void appendMobile(std::vector<Site>& sites, const Framework& framework, c
                          std::span<const Atom> atoms)
 {
   sites.reserve(sites.size() + framework.mobileBondDipoles.size());
+  // The arm of a bond is its shortest image, as 'Framework::setBondDipoles' takes it for the fixed ones. The
+  // rounding of the fractional coordinates finds it within half the smallest perpendicular width of the cell only:
+  // in a skewed cell narrower than twice a bond it gave another image, and with it a dipole at another place and
+  // along another direction than the bond.
+  const double rangeSquared = box.minimumImageRangeSquared();
   for (const auto& d : framework.mobileBondDipoles)
   {
-    const auto arm = box.applyPeriodicBoundaryConditions(atoms[d.B].position - atoms[d.A].position);
+    const auto arm = box.shortestImage(atoms[d.B].position - atoms[d.A].position, rangeSquared);
     if (!(arm.length_squared() > 0.0)) throw std::runtime_error("Coincident mobile framework BondDipoles endpoints");
     sites.push_back({atoms[d.A].position + 0.5 * arm, (d.magnitude / arm.length()) * arm, d.A, d.B});
   }
@@ -280,6 +285,13 @@ inline void hostInternal(RunningEnergy& energy, const ForceField& ff, const Simu
   const auto fixed = framework.numberOfFixedAtoms();
   const double alpha = ff.EwaldAlpha;
   const double cutoff = ff.cutOffCoulomb * ff.cutOffCoulomb;
+  // An excluded pair (a dipole with a charge at its own endpoint, two dipoles that share an endpoint) is taken at
+  // its shortest image, the one in which the two are bonded, as the excluded charge pairs of the framework are
+  // ('Interactions::computeEwaldFourierEnergy'). The rounding of the fractional coordinates gives it within half
+  // the smallest perpendicular width only: in a skewed cell narrower than that -erf(alpha r) / r, its forces and
+  // strain derivative were taken at another image. (The other pairs are taken within the cut-off, where the
+  // rounded image is the shortest one.)
+  const double rangeSquared = box.minimumImageRangeSquared();
   const auto process = [&](const Site& d, bool live, std::span<const Site> others)
   {
     if (live) energy.ewald_self += selfEnergy(alpha, d.moment.length_squared());
@@ -287,8 +299,9 @@ inline void hostInternal(RunningEnergy& energy, const ForceField& ff, const Simu
     {
       const auto q = atoms[i].charge * atoms[i].scalingCoulomb;
       if (q == 0.0) continue;
-      const auto r = box.applyPeriodicBoundaryConditions(atoms[i].position - d.position);
       const bool excluded = endpoint(d, i);
+      const auto r = excluded ? box.shortestImage(atoms[i].position - d.position, rangeSquared)
+                              : box.applyPeriodicBoundaryConditions(atoms[i].position - d.position);
       if (!excluded && r.length_squared() >= cutoff) continue;
       const auto f = radial(alpha, r.length_squared(), excluded);
       (excluded ? energy.ewald_exclusion : energy.intraCoul) += chargeDipole(f[1], q, d.moment, r);
@@ -300,8 +313,9 @@ inline void hostInternal(RunningEnergy& energy, const ForceField& ff, const Simu
     }
     for (const auto& e : others)
     {
-      const auto r = box.applyPeriodicBoundaryConditions(d.position - e.position);
       const bool excluded = sharesEndpoint(d, e);
+      const auto r = excluded ? box.shortestImage(d.position - e.position, rangeSquared)
+                              : box.applyPeriodicBoundaryConditions(d.position - e.position);
       if (!excluded && r.length_squared() >= cutoff) continue;
       const auto f = radial(alpha, r.length_squared(), excluded);
       (excluded ? energy.ewald_exclusion : energy.intraCoul) += dipoleDipole(f[1], f[2], d.moment, e.moment, r);

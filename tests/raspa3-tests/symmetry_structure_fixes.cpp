@@ -677,6 +677,69 @@ TEST(SYMMETRY_STRUCTURE_FIXES, lattice_symmetry_counts_follow_the_metric)
   EXPECT_EQ(SKSymmetryCell::findLatticeSymmetry(triclinic, 1e-2).rotations().size(), 2uz);
 }
 
+// The angles of two cells were compared by the sine of their difference against the precision, a length: the same
+// for a cell of half an Angstrom and of a hundred, and back at zero for angles that add up to 180 degrees.
+TEST(SYMMETRY_STRUCTURE_FIXES, cell_angles_are_compared_as_distances)
+{
+  // a monoclinic cell of 100 x 110 x 120 whose beta is 0.0042 rad off 90 degrees, a corner half an Angstrom out
+  // of place: it passed as orthorhombic (8 operations) at a precision of 0.01
+  const double3x3 large(double3(100.0, 0.0, 0.0), double3(0.0, 110.0, 0.0), double3(0.5, 0.0, 120.0));
+  EXPECT_EQ(SKSymmetryCell::findLatticeSymmetry(large, 1e-2).rotations().size(), 4uz);
+
+  // a cube of half an Angstrom with a corner 0.004 out of place, within the precision: it was not cubic
+  const double3x3 small(double3(0.5, 0.0, 0.0), double3(0.0, 0.5, 0.0), double3(0.004, 0.0, 0.5));
+  EXPECT_EQ(SKSymmetryCell::findLatticeSymmetry(small, 1e-2).rotations().size(), 48uz);
+
+  // gamma of 0.2 and of 179.8 degrees, a difference whose sine is 0.007
+  const auto metric = [](double gammaDegrees)
+  {
+    const double gamma = gammaDegrees * std::numbers::pi / 180.0;
+    const double3x3 cell(double3(1.0, 0.0, 0.0), double3(std::cos(gamma), std::sin(gamma), 0.0),
+                         double3(0.0, 0.0, 1.0));
+    return cell.transpose() * cell;
+  };
+  EXPECT_FALSE(SKSymmetryCell::checkMetricSimilarity(metric(179.8), metric(0.2), 1e-2));
+  EXPECT_TRUE(SKSymmetryCell::checkMetricSimilarity(metric(60.0005), metric(60.0), 1e-2));
+}
+
+// The translations of the lattice are looked for with fractional differences taken to the nearest integer, which
+// is the nearest image only in a cell that is wider than twice the precision: a cell sheared beyond that is taken
+// on its reduced basis.
+TEST(SYMMETRY_STRUCTURE_FIXES, a_strongly_sheared_cell_keeps_the_symmetry_of_its_lattice)
+{
+  using Atom = std::tuple<double3, std::size_t, double>;
+  // a simple cubic lattice of 3 Angstrom as a 2 x 1 x 1 supercell, the second atom 0.002 off in x and y
+  const std::array<double3, 2> cartesian{double3(0.0, 0.0, 0.0), double3(3.002, 0.002, 0.0)};
+  const auto find = [&](const double3x3& cell)
+  {
+    const double3x3 inverse = cell.inverse();
+    std::vector<Atom> atoms;
+    for (const double3& position : cartesian) atoms.push_back(Atom{double3::fract(inverse * position), 1, 1.0});
+    return SKSpaceGroup::findSpaceGroup(cell, atoms, false, 1e-2);
+  };
+  const double3x3 plain(double3(6.0, 0.0, 0.0), double3(0.0, 3.0, 0.0), double3(0.0, 0.0, 3.0));
+  // the same lattice on a basis with b + 400 a for b: the planes of b and c are 0.0075 Angstrom apart
+  const double3x3 sheared(double3(6.0, 0.0, 0.0), double3(2400.0, 3.0, 0.0), double3(0.0, 0.0, 3.0));
+
+  const std::optional<SKSpaceGroup::FoundSpaceGroupInfo> foundPlain = find(plain);
+  const std::optional<SKSpaceGroup::FoundSpaceGroupInfo> foundSheared = find(sheared);
+  ASSERT_TRUE(foundPlain.has_value());
+  ASSERT_TRUE(foundSheared.has_value());
+  // P m -3 m
+  EXPECT_EQ(foundPlain->HallNumber, 517uz);
+  EXPECT_EQ(foundSheared->HallNumber, 517uz);
+
+  const std::optional<SKPointGroup> pointGroup = SKSpaceGroup::findPointGroup(sheared, [&]
+  {
+    const double3x3 inverse = sheared.inverse();
+    std::vector<Atom> atoms;
+    for (const double3& position : cartesian) atoms.push_back(Atom{double3::fract(inverse * position), 1, 1.0});
+    return atoms;
+  }(), false, 1e-2);
+  ASSERT_TRUE(pointGroup.has_value());
+  EXPECT_EQ(pointGroup->number(), 32uz);
+}
+
 TEST(SYMMETRY_STRUCTURE_FIXES, smallest_primitive_cell_of_left_handed_and_small_cells)
 {
   // a 2 x 1 x 1 supercell of a simple cubic lattice: two atoms, the primitive cell has half the volume
@@ -1497,4 +1560,111 @@ TEST(SYMMETRY_STRUCTURE_FIXES, a_buried_fourth_site_interrupts_the_free_space_tr
     EXPECT_FALSE(std::ranges::any_of(d.edges, bridge));
   }
   EXPECT_TRUE(std::ranges::any_of(diagram(0.204286, 0.15).edges, bridge));
+}
+
+// The short Hermann-Mauguin symbols of the monoclinic groups ("P 21/c", the most common space group of molecular
+// crystals) are those of the settings with unique axis b, which the table lists in full ("P 1 21/c 1"): they
+// matched nothing, and a structure given with one was read without symmetry.
+TEST(SYMMETRY_STRUCTURE_FIXES, short_monoclinic_symbols_are_those_of_the_unique_axis_b_settings)
+{
+  for (const auto& [shortSymbol, fullSymbol, number] :
+       {std::tuple{"P 21/c", "P 1 21/c 1", 14uz}, std::tuple{"P21/c", "P 1 21/c 1", 14uz},
+        std::tuple{"P21/n", "P 1 21/n 1", 14uz}, std::tuple{"P 21/n", "P 1 21/n 1", 14uz},
+        std::tuple{"C 2/c", "C 1 2/c 1", 15uz}, std::tuple{"C2/c", "C 1 2/c 1", 15uz},
+        std::tuple{"I 2/a", "I 1 2/a 1", 15uz}, std::tuple{"P 21", "P 1 21 1", 4uz},
+        std::tuple{"C 2/m", "C 1 2/m 1", 12uz}, std::tuple{"'P 21/c'", "P 1 21/c 1", 14uz},
+        std::tuple{"P 2", "P 1 2 1", 3uz}, std::tuple{"C c", "C 1 c 1", 9uz}})
+  {
+    const std::optional<std::size_t> full = SKSpaceGroup::HallNumberFromHMString(fullSymbol);
+    const std::optional<std::size_t> abbreviated = SKSpaceGroup::HallNumberFromHMString(shortSymbol);
+    ASSERT_TRUE(full.has_value()) << fullSymbol;
+    ASSERT_TRUE(abbreviated.has_value()) << shortSymbol;
+    EXPECT_EQ(*abbreviated, *full) << shortSymbol;
+    EXPECT_EQ(SKSpaceGroupDataBase::spaceGroupData[*abbreviated].number(), number) << shortSymbol;
+  }
+  // symbols that are complete as they are keep their own settings
+  EXPECT_EQ(SKSpaceGroupDataBase::spaceGroupData[*SKSpaceGroup::HallNumberFromHMString("P 2 2 2")].number(), 16uz);
+  EXPECT_EQ(SKSpaceGroupDataBase::spaceGroupData[*SKSpaceGroup::HallNumberFromHMString("P 1")].number(), 1uz);
+  EXPECT_EQ(SKSpaceGroupDataBase::spaceGroupData[*SKSpaceGroup::HallNumberFromHMString("P -1")].number(), 2uz);
+}
+
+// A Hall symbol in the quotes of a CIF file, with the leading space that the tabulated ones have, or with two
+// spaces in a row, matched no symbol as written; with its spaces removed " P 3 2" of P 3 1 2 is "P 32" of P 3_2,
+// a group with half the operations, and " P 6 2" of P 6 2 2 that of P 6_2.
+TEST(SYMMETRY_STRUCTURE_FIXES, quoted_and_doubly_spaced_hall_symbols_are_read_as_written)
+{
+  const auto numberOf = [](const std::string& symbol) -> std::size_t
+  {
+    const std::optional<std::size_t> hall = SKSpaceGroup::HallNumber(symbol);
+    return hall.has_value() ? SKSpaceGroupDataBase::spaceGroupData[*hall].number() : 0uz;
+  };
+  for (const std::size_t group : {149uz, 177uz, 150uz, 145uz, 171uz, 14uz, 227uz})
+  {
+    // the first setting of the group in the table, and its Hall symbol in the ways a file can have it
+    std::size_t hall = 1;
+    while (SKSpaceGroupDataBase::spaceGroupData[hall].number() != group) ++hall;
+    const std::string symbol = SKSpaceGroupDataBase::spaceGroupData[hall].HallString();
+    std::string doubled;
+    for (const char c : symbol) doubled += c == ' ' ? std::string("  ") : std::string(1, c);
+    for (const std::string& written : {symbol, "'" + symbol + "'", "' " + symbol + " '", "  " + symbol + "  ", doubled,
+                                      "'" + doubled + "'"})
+    {
+      EXPECT_EQ(numberOf(written), group) << "[" << written << "]";
+    }
+  }
+}
+
+// A set of operations has a centring from the start: the member had no initial value, and a copy of a set read it.
+TEST(SYMMETRY_STRUCTURE_FIXES, a_set_of_operations_starts_primitive)
+{
+  EXPECT_EQ(SKSymmetryOperationSet().centring, Centring::primitive);
+  EXPECT_EQ(SKIntegerSymmetryOperationSet().centring, Centring::primitive);
+  EXPECT_EQ(SKSymmetryOperationSet(std::vector<SKSeitzMatrix>{}).centring, Centring::primitive);
+  EXPECT_EQ(SKIntegerSymmetryOperationSet(std::vector<SKSeitzIntegerMatrix>{}).centring, Centring::primitive);
+}
+
+// A cell sheared by 1e16 of its edge. A step of the reduction adds one vector to another, and with vectors sixteen
+// orders apart the sum is the larger one again: the scalar product that asked for the step stayed positive, the
+// vectors did not change, and the reduction did not end. A step that does not shorten the vectors now ends it,
+// with no reduced cell where there is none to be had in double precision.
+TEST(SYMMETRY_STRUCTURE_FIXES, delaunay_reductions_of_a_cell_sheared_out_of_precision_end)
+{
+  const double3x3 sheared(double3(1.0, 0.0, 0.0), double3(1.0e16, 1.0, 0.0), double3(0.0, 0.0, 1.0));
+  const std::optional<double3x3> reduced = SKSymmetryCell::computeDelaunayReducedCell(sheared, 1.0e-5);
+  if (reduced.has_value())
+  {
+    EXPECT_NEAR(std::fabs(reduced->determinant()), 1.0, 1.0e-6);
+  }
+
+  const double3x3 sheared2D(double3(1.0, 0.0, 0.0), double3(0.0, 1.0, 0.0), double3(2.0e16, 0.0, 1.0));
+  const std::optional<double3x3> reduced2D = SKSymmetryCell::computeDelaunayReducedCell2D(sheared2D, 1.0e-5);
+  if (reduced2D.has_value())
+  {
+    EXPECT_NEAR(std::fabs(reduced2D->determinant()), 1.0, 1.0e-6);
+  }
+
+  // a shear within the precision is reduced as before
+  const double3x3 mild(double3(1.0, 0.0, 0.0), double3(1.0e3, 1.0, 0.0), double3(0.0, 0.0, 1.0));
+  const std::optional<double3x3> reducedMild = SKSymmetryCell::computeDelaunayReducedCell(mild, 1.0e-5);
+  ASSERT_TRUE(reducedMild.has_value());
+  EXPECT_NEAR(std::fabs(reducedMild->determinant()), 1.0, 1.0e-6);
+  for (std::size_t i = 0; i < 3; ++i) EXPECT_NEAR((*reducedMild)[i].length(), 1.0, 1.0e-6) << i;
+
+  // A cell with one long axis reduces in a step or two. Whether a step lowers the sum of the squared lengths was
+  // read off the sum itself, where the change of the short vectors is lost in the square of the long one: the cell
+  // was given up.
+  const double3x3 slab(double3(1.0, 0.0, 0.0), double3(1.0, 1.0, 0.0), double3(0.0, 0.0, 1.0e9));
+  const std::optional<double3x3> reducedSlab = SKSymmetryCell::computeDelaunayReducedCell(slab, 1.0e-5);
+  ASSERT_TRUE(reducedSlab.has_value());
+  EXPECT_NEAR(std::fabs(reducedSlab->determinant()), 1.0e9, 1.0e3);
+  std::array<double, 3> lengths{(*reducedSlab)[0].length(), (*reducedSlab)[1].length(), (*reducedSlab)[2].length()};
+  std::ranges::sort(lengths);
+  EXPECT_NEAR(lengths[0], 1.0, 1.0e-6);
+  EXPECT_NEAR(lengths[1], 1.0, 1.0e-6);
+  EXPECT_NEAR(lengths[2], 1.0e9, 1.0);
+
+  const double3x3 slab2D(double3(1.0, 0.0, 0.0), double3(0.0, 1.0, 0.0), double3(1.0, 0.0, 2.0e8));
+  const std::optional<double3x3> reducedSlab2D = SKSymmetryCell::computeDelaunayReducedCell2D(slab2D, 1.0e-5);
+  ASSERT_TRUE(reducedSlab2D.has_value());
+  EXPECT_NEAR(std::fabs(reducedSlab2D->determinant()), 2.0e8, 1.0e2);
 }

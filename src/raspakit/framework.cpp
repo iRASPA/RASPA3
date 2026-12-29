@@ -1586,8 +1586,12 @@ std::vector<double2> Framework::atomUnitCellLennardJonesPotentialParameters(cons
 
   for (const Atom& atom : unitCellAtoms)
   {
+    // The strength and the size of the pair: its well depth and the distance at which it crosses zero. The first
+    // two parameters of the potential were given, which are those only for the forms written with an epsilon and a
+    // sigma: of A / r^12 - B / r^6 the second is B, of the 9-6 and exp-6 forms the position of the minimum, and of
+    // a Buckingham or Morse pair no length at all.
     std::size_t type = atom.type;
-    double2 parameter = double2(forceField[type].parameters.x, forceField[type].parameters.y);
+    double2 parameter = double2(forceField[type].strengthParameter(), forceField[type].sizeParameter());
     parameters.push_back(parameter);
   }
 

@@ -131,8 +131,9 @@ export Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const
 export Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, NitrogenBETPressurePlan& plan);
 
 /// Place the nitrogen BET pressure span from a Widom Henry coefficient of the empty framework.
+/// \p runSeed is the seed of the run, from which the insertions derive their own stream.
 /// `numberOfThreads` sizes the WHAM sampling ladder (8–32 rungs), matching raspa3 `--threads`.
-export NitrogenBETPressurePlan planNitrogenBETPressures(System system, double temperature,
+export NitrogenBETPressurePlan planNitrogenBETPressures(System system, double temperature, std::uint64_t runSeed,
                                                         std::size_t numberOfThreads);
 
 /// Write the Henry coefficient and chosen pressure span to a report stream.
@@ -191,8 +192,9 @@ export struct NitrogenBETPreIsothermFit
 };
 
 /// Unbiased GCMC occupancy at a set pressure. The input system is copied.
+/// \p runSeed is the seed of the run: each pressure, and a dense start, get their own stream from it.
 /// \p maximumCycles caps the scout (default 15000); early exit still applies when the loading plateaus.
-export NitrogenBETScoutPoint scoutNitrogenBETOccupancy(System system, double pressurePa,
+export NitrogenBETScoutPoint scoutNitrogenBETOccupancy(System system, double pressurePa, std::uint64_t runSeed,
                                                        std::size_t maximumCycles = 15000,
                                                        bool startFromCurrent = false, bool vaporRoot = false,
                                                        bool optimizeLambda = false);
@@ -300,8 +302,8 @@ export Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, Nitro
 /// Scout occupancy at P0 with the system's own swap moves and return N_max.
 /// The input system is copied; TMMC window bounds on the original are not used (the scout must
 /// be free to fill past the default maxMacrostate of 100).
-/// \p maximumCycles is forwarded to the occupancy scout (default 15000).
-export NitrogenBETFillingCeiling scoutNitrogenBETFillingCeiling(System system,
+/// \p runSeed and \p maximumCycles (default 15000) are forwarded to the occupancy scout.
+export NitrogenBETFillingCeiling scoutNitrogenBETFillingCeiling(System system, std::uint64_t runSeed,
                                                                 std::size_t maximumCycles = 15000,
                                                                 bool useTMMCTail = false, bool vaporRoot = false,
                                                                 bool optimizeLambda = false);

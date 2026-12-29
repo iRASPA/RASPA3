@@ -223,15 +223,19 @@ void MBXRestart::apply(std::span<System> systems, MBXGrandBlockClock& clock,
   // (CPU or device) change the energies in their last digits. A block that is pending in the restart took
   // its first energies one way: it has to end the same way, or its acceptance compares two energy functions
   // (and its own check of the energies at the endpoint fails).
-  std::vector<std::pair<bool, decltype(MBXState::cacheFrameworkField)>> storedModes;
-  for (const System& system : systems) storedModes.emplace_back(system.mbx.useGPUPME, system.mbx.cacheFrameworkField);
+  // The mode of the field is the one in effect ('mbxBlockUsesHostField': the option, or without it the
+  // environment), as the block itself compares it. The options as given were compared: a run that left
+  // MBXCacheFrameworkField out and a continuation that gives the value that was in effect differ as options and
+  // not as modes, and the continuation was refused.
+  std::vector<std::pair<bool, bool>> storedModes;
+  for (const System& system : systems) storedModes.emplace_back(system.mbx.useGPUPME, system.mbxBlockUsesHostField());
   apply(systems);
   for (std::size_t i = 0; i < systems.size(); ++i)
   {
     System& system = systems[i];
     if (!system.usesMBX()) continue;
     const bool device = system.mbx.useGPUPME != storedModes[i].first;
-    const bool field = system.mbx.cacheFrameworkField != storedModes[i].second;
+    const bool field = system.mbxBlockUsesHostField() != storedModes[i].second;
     if (!device && !field) continue;
     // (a pending block of the guest Ewald reference that loses the field of the framework says so itself, with
     // the reason, when it continues)
@@ -346,7 +350,11 @@ void MBXRestart::merge(System& system, const InputOptions& options, std::size_t 
              stored.gpuReciprocalDispersion || stored.gpuCO2Trimers || stored.gpuFrameworkPairDifference ||
              stored.gpuCBMCReusePacking || stored.mbxGPUCBMCTrialGeometry || stored.gpuPackedTermResults ||
              // (the native co2cm590 CG graph has no PCG flag; the cell list is a CUDA kernel option)
-             stored.gpuInductionGraph || stored.gpuInductionPollInterval || stored.gpuRealSpaceCellList))
+             stored.gpuInductionGraph || stored.gpuInductionPollInterval || stored.gpuRealSpaceCellList ||
+             // (the batched convergence checks stand on their own with the native CG of co2cm590 in a framework
+             // and with rigid bulk water: left out of this list, a checkpoint with only that option of the device
+             // was continued on the CPU when the input did not name the device)
+             stored.gpuInductionBatchedChecks))
     system.mbx.useGPUPME = options.useGPUPME;
   if (storedPCG && !system.mbx.useGPUPME)
     throw std::runtime_error("The binary restart uses molecular PCG and requires MBXUseGPUPME.");
@@ -379,8 +387,10 @@ void MBXRestart::merge(System& system, const InputOptions& options, std::size_t 
   system.mbx.acceleration.generatedPIPs = stored.generatedPIPs;
   system.mbx.acceleration.generatedPIPGradients = stored.generatedPIPGradients;
   if (stored.genericElectrostatics || stored.mixedMolecularPCG) system.mbx.acceleration.genericElectrostatics = true;
-  if (!options.mc.requested.contains("MBXMixtureClusterCache") && stored.genericLocalClusters)
-    system.mbx.acceleration.genericLocalClusters = true;
+  // (the stored value either way: only a stored 'true' was taken over, and a run that had switched the cache off
+  // continued with the default of the plan, which is on for a guest that MBX does not know)
+  if (!options.mc.requested.contains("MBXMixtureClusterCache"))
+    system.mbx.acceleration.genericLocalClusters = stored.genericLocalClusters;
   auto& next = system.mbx.acceleration;
   if (!options.mc.requested.contains("MBXGPUWaterTwoBody")) next.gpuWaterTwoBody = stored.gpuWaterTwoBody;
   if (!options.mc.requested.contains("MBXGPUWaterTwoBodyRebuilds"))
@@ -492,6 +502,9 @@ void MBXRestart::merge(System& system, const InputOptions& options, std::size_t 
     throw std::runtime_error("Inline CO2 rotations on restart require GPU CBMC trial geometry and trial energies.");
   if (system.forceField.mbxCBMC.gpuBufferedTransfers && !system.forceField.mbxCBMC.gpuTrialEnergies)
     throw std::runtime_error("Buffered GPU CBMC transfers require MBXGPUCBMCTrialEnergies on restart.");
+  // (checked here for a continuation that does not name the trial energies, which the input leaves to this place)
+  if (system.forceField.mbxCBMC.gpuResidentGuests && !system.forceField.mbxCBMC.gpuTrialEnergies)
+    throw std::runtime_error("Resident GPU CBMC guests require MBXGPUCBMCTrialEnergies on restart.");
   if (system.usesMBX())
   {
     // The binary restart contains the MBX settings of the first run. A different PME setting changes the
@@ -510,6 +523,9 @@ void MBXRestart::merge(System& system, const InputOptions& options, std::size_t 
        (system.mbx.flexibleWater && (!system.mbx.gpuFlexibleWaterElectrostatics ||
                                      (accel.gpuWaterESP && !system.mbx.gpuFlexibleWaterPressureVirial)))))
     throw std::runtime_error("Archived water acceleration requires compatible solver and pressure settings.");
+  // (as at the start of a run, see System::validateMBX: the pressure of water ESP is not there with a field)
+  if (accel.gpuWaterESP && system.hasExternalField)
+    throw std::runtime_error("Archived MBXGPUWaterESP requires bulk water without an external field.");
   const bool waterPCGSchedules = accel.gpuInductionBlockCache || accel.gpuWaterElectrostaticNeighborList ||
                                  accel.gpuOptimizedPMEInterpolation || accel.gpuWaterConcurrentPIP ||
                                  accel.gpuWaterDimerWarps;
@@ -612,14 +628,16 @@ void MBXRestart::merge(System& system, const InputOptions& options, std::size_t 
     if (!system.mbx.cacheFrameworkField.value_or(hostCache && std::string_view(hostCache) == "1"))
       throw std::runtime_error("Continuing GPU induction for water in a framework requires MBXCacheFrameworkField");
   }
+  // (the field of the framework as it is in effect, 'mbxBlockUsesHostField': an option that is not given is the
+  // environment, off without it, and was taken as on here, so that the run stopped at its first energy instead)
   if (system.mbx.acceleration.gpuCO2ESP &&
       (!system.framework || !system.mbx.useGPUPME || !(storedPCG || nativeCM590CG) || !system.mbx.mutualInduction ||
-       system.mbx.cacheFrameworkField == false))
+       !system.mbxBlockUsesHostField()))
     throw std::runtime_error(
         "Archived MBXGPUCO2ESP requires the framework field and a compatible CUDA induction solver.");
   if (system.mbx.acceleration.gpuCO2PairTensorReuse &&
       !(system.framework && nativeCM590CG && system.mbx.useGPUPME && system.mbx.mutualInduction &&
-        system.mbx.cacheFrameworkField != false))
+        system.mbxBlockUsesHostField()))
     throw std::runtime_error("CO2 pair tensor reuse requires the framework field and GPU native co2cm590 CG.");
   if (system.mbx.acceleration.gpuCO2PermanentPairReuse && !system.mbx.acceleration.gpuCO2PairTensorReuse)
     throw std::runtime_error("Permanent CO2 pair reuse requires CO2 pair tensor reuse.");

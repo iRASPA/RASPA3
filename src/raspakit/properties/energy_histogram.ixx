@@ -32,12 +32,20 @@ export struct PropertyEnergyHistogram
     return numberOfBins;
   }
 
+  // (A histogram sampled every zero cycles is never sampled, 'sample' leaves it out: an empty histogram was written
+  // without a word. Refused, as the histogram of the number of molecules and the input reader do.)
+  static std::size_t checkedSampleEvery(std::size_t sampleEvery)
+  {
+    if (sampleEvery == 0uz) throw std::invalid_argument("PropertyEnergyHistogram: sample_every must be positive");
+    return sampleEvery;
+  }
+
   PropertyEnergyHistogram(std::size_t numberOfBlocks, std::size_t numberOfBins, std::pair<double, double> valueRange,
                           std::size_t sampleEvery, std::optional<std::size_t> writeEvery)
       : numberOfBins(checkedNumberOfBins(numberOfBins)),
         valueRange(Units::KelvinToEnergy * checkedValueRange(valueRange).first,
                    Units::KelvinToEnergy * valueRange.second),
-        sampleEvery(sampleEvery),
+        sampleEvery(checkedSampleEvery(sampleEvery)),
         writeEvery(writeEvery),
         histogram(numberOfBlocks, 1, numberOfBins)
   {

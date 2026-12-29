@@ -8,6 +8,7 @@ import double3;
 import atom;
 import forcefield;
 import component;
+import system;
 import molecule_property_settings;
 import mc_moves_probabilities;
 import property_molecule_shape;
@@ -539,4 +540,112 @@ TEST(MOLECULE_SHAPE, conventional_rdf_is_normalized_by_the_sampled_volume)
 
   std::filesystem::current_path(original);
   std::filesystem::remove_all(directory);
+}
+
+// The analyses of the molecules are created one by one for a system that an earlier driver has run (the staged
+// drivers of the Python interface). They were taken together: with one of them sampled, none was created, so that
+// an analysis asked for between two drivers, or for another component, was not sampled. What is held for the
+// components that ask for it is kept with what it sampled.
+TEST(MOLECULE_SHAPE, analyses_asked_for_between_two_drivers_are_created_and_the_others_kept)
+{
+  const ForceField forceField = makeZeroForceField();
+  std::vector<Component> components{makeComponent(forceField, "chain", kLinearChainJson),
+                                    makeComponent(forceField, "second", kLinearChainJson)};
+  components[0].moleculeShapeSettings = MoleculeShapeSettings{.sampleEvery = 1, .writeEvery = 1, .numberOfBins = 40};
+  System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1.0e4, 1.0, {}, components, {}, {2, 2}, 5);
+
+  system.completeMoleculeProperties(5, false);
+  ASSERT_TRUE(system.propertyMoleculeShape.has_value());
+  EXPECT_FALSE(system.propertyMoleculeProperties.has_value());
+  EXPECT_FALSE(system.propertyMoleculeBackbone.has_value());
+  EXPECT_TRUE(system.propertyMoleculeShape->isSampled(0));
+  EXPECT_FALSE(system.propertyMoleculeShape->isSampled(1));
+
+  // what the first driver sampled
+  system.propertyMoleculeShape->numberOfCounts[0][0] = 7.0;
+
+  // another analysis asked for before the second driver: created, and the first kept
+  system.components[0].moleculeBackboneSettings = MoleculeBackboneSettings{.sampleEvery = 1, .writeEvery = 1};
+  system.completeMoleculeProperties(5, false);
+  ASSERT_TRUE(system.propertyMoleculeBackbone.has_value());
+  ASSERT_TRUE(system.propertyMoleculeShape.has_value());
+  EXPECT_DOUBLE_EQ(system.propertyMoleculeShape->numberOfCounts[0][0], 7.0);
+
+  // the same analysis asked for another component: made for the components that ask for it now
+  system.components[1].moleculeShapeSettings = MoleculeShapeSettings{.sampleEvery = 1, .writeEvery = 1, .numberOfBins = 40};
+  system.completeMoleculeProperties(5, false);
+  ASSERT_TRUE(system.propertyMoleculeShape.has_value());
+  EXPECT_TRUE(system.propertyMoleculeShape->isSampled(0));
+  EXPECT_TRUE(system.propertyMoleculeShape->isSampled(1));
+}
+
+// The settings of an analysis are taken up as they are when a driver starts. Only whether a component had settings
+// was compared with what the system held: a bin count or the mass weighting changed between two drivers was not
+// taken up, and an analysis that no component asked for any more was kept and sampled on.
+TEST(MOLECULE_SHAPE, settings_changed_or_cleared_between_two_drivers_are_taken_up)
+{
+  const ForceField forceField = makeZeroForceField();
+  std::vector<Component> components{makeComponent(forceField, "chain", kLinearChainJson)};
+  components[0].moleculeShapeSettings = MoleculeShapeSettings{.sampleEvery = 1, .writeEvery = 1, .numberOfBins = 40};
+  System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1.0e4, 1.0, {}, components, {}, {2}, 5);
+
+  system.completeMoleculeProperties(5, false);
+  ASSERT_TRUE(system.propertyMoleculeShape.has_value());
+  EXPECT_EQ(system.propertyMoleculeShape->numberOfBins(0), 40uz);
+  EXPECT_FALSE(system.propertyMoleculeShape->massWeighted(0));
+  system.propertyMoleculeShape->numberOfCounts[0][0] = 7.0;
+
+  // nothing changed: kept, with what was sampled
+  system.completeMoleculeProperties(5, false);
+  EXPECT_DOUBLE_EQ(system.propertyMoleculeShape->numberOfCounts[0][0], 7.0);
+
+  // a setting changed: the analysis of the new settings
+  system.components[0].moleculeShapeSettings->numberOfBins = 64;
+  system.components[0].moleculeShapeSettings->massWeighted = true;
+  system.completeMoleculeProperties(5, false);
+  ASSERT_TRUE(system.propertyMoleculeShape.has_value());
+  EXPECT_EQ(system.propertyMoleculeShape->numberOfBins(0), 64uz);
+  EXPECT_TRUE(system.propertyMoleculeShape->massWeighted(0));
+  EXPECT_DOUBLE_EQ(system.propertyMoleculeShape->numberOfCounts[0][0], 0.0);
+
+  // no component asks for it any more: dropped
+  system.components[0].moleculeShapeSettings.reset();
+  system.completeMoleculeProperties(5, false);
+  EXPECT_FALSE(system.propertyMoleculeShape.has_value());
+}
+
+// The end-to-end autocorrelation function has its lags in cycles for a Monte Carlo driver and in picoseconds for
+// molecular dynamics: one that comes from the other kind of driver is made again, and one of the same kind is kept.
+TEST(MOLECULE_SHAPE, the_end_to_end_correlation_function_follows_the_time_axis_of_the_driver)
+{
+  const ForceField forceField = makeZeroForceField();
+  std::vector<Component> components{makeComponent(forceField, "chain", kLinearChainJson)};
+  components[0].endToEndACFSettings = EndToEndACFSettings{.sampleEvery = 1, .writeEvery = 1};
+  System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1.0e4, 1.0, {}, components, {}, {2}, 5);
+  system.timeStep = 0.0005;
+
+  system.completeMoleculeProperties(5, false);
+  ASSERT_TRUE(system.propertyEndToEndACF.has_value());
+  EXPECT_TRUE(system.propertyEndToEndACF->usesCycles());
+  ASSERT_TRUE(system.propertyEndToEndACF->isSampled(0));
+
+  // the same kind of driver again: lags in cycles still
+  system.completeMoleculeProperties(5, false);
+  ASSERT_TRUE(system.propertyEndToEndACF.has_value());
+  EXPECT_TRUE(system.propertyEndToEndACF->usesCycles());
+
+  // molecular dynamics: lags in picoseconds
+  system.completeMoleculeProperties(5, true);
+  ASSERT_TRUE(system.propertyEndToEndACF.has_value());
+  EXPECT_FALSE(system.propertyEndToEndACF->usesCycles());
+  EXPECT_DOUBLE_EQ(system.propertyEndToEndACF->timeStep, 0.0005);
+
+  // and back
+  system.completeMoleculeProperties(5, false);
+  EXPECT_TRUE(system.propertyEndToEndACF->usesCycles());
+
+  // cleared
+  system.components[0].endToEndACFSettings.reset();
+  system.completeMoleculeProperties(5, false);
+  EXPECT_FALSE(system.propertyEndToEndACF.has_value());
 }

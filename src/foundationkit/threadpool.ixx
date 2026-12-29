@@ -295,6 +295,8 @@ class ThreadPool
    * @param args The parameters that will be passed (copied) to the function.
    * @return A std::future<ReturnType> that can be used to retrieve the returned value.
    */
+  // (the function is called through std::invoke, which is what the constraint asks for: called as func(args...),
+  // a pointer to a member function with its object met the constraint and did not compile)
   template <typename Function, typename... Args, typename ReturnType = std::invoke_result_t<Function &&, Args &&...>>
     requires std::invocable<Function, Args...>
   [[nodiscard]] std::future<ReturnType> enqueue(Function f, Args... args)
@@ -309,12 +311,12 @@ class ThreadPool
       {
         if constexpr (std::is_same_v<ReturnType, void>)
         {
-          func(largs...);
+          std::invoke(func, largs...);
           promise.set_value();
         }
         else
         {
-          promise.set_value(func(largs...));
+          promise.set_value(std::invoke(func, largs...));
         }
       }
       catch (...)
@@ -335,19 +337,22 @@ class ThreadPool
      * auto task = [func = std::move(f), ...largs = std::move(args),
                       promise = std::move(promise)]() mutable {...};
      */
+    // (mutable, as the task of the other branch is: without it the function and its arguments are const inside,
+    // and a function whose call operator is not, a mutable lambda for one, did not compile on a library without
+    // std::move_only_function)
     auto shared_promise = std::make_shared<std::promise<ReturnType>>();
-    auto task = [func = std::move(f), ... largs = std::move(args), promise = shared_promise]()
+    auto task = [func = std::move(f), ... largs = std::move(args), promise = shared_promise]() mutable
     {
       try
       {
         if constexpr (std::is_same_v<ReturnType, void>)
         {
-          func(largs...);
+          std::invoke(func, largs...);
           promise->set_value();
         }
         else
         {
-          promise->set_value(func(largs...));
+          promise->set_value(std::invoke(func, largs...));
         }
       }
       catch (...)

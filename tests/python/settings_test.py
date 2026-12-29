@@ -12,6 +12,7 @@ Run with pytest, or with the standard library:
     python -m unittest discover -s tests/python -p "*_test.py"
 """
 
+import math
 import os
 import tempfile
 import unittest
@@ -472,6 +473,36 @@ class SystemSettings(unittest.TestCase):
         self.assertEqual(system.number_of_hybrid_mc_steps, 4)
         with self.assertRaises(ValueError):
             system.number_of_hybrid_mc_steps = 0
+
+
+class SimulationBoxCells(unittest.TestCase):
+    """A box made from a cell is checked as one made from lengths and angles is."""
+
+    def test_a_cell_without_a_positive_volume_is_refused(self):
+        triclinic = raspalib.SimulationBox.SimulationBoxType.TRICLINIC
+        rectangular = raspalib.SimulationBox.SimulationBoxType.RECTANGULAR
+        cell = ((30.0, 0.0, 0.0), (0.0, 30.0, 0.0), (0.0, 0.0, 30.0))
+        box = raspalib.SimulationBox(cell=cell, type=rectangular)
+        self.assertAlmostEqual(box.volume, 27000.0)
+
+        # a diagonal with a negative length is not the diagonal of a rectangular box, whose images are taken by
+        # the lengths: diag(30, -30, -30) has a positive volume, and is a triclinic cell
+        turned = ((30.0, 0.0, 0.0), (0.0, -30.0, 0.0), (0.0, 0.0, -30.0))
+        with self.assertRaises(ValueError):
+            raspalib.SimulationBox(cell=turned, type=rectangular)
+        self.assertAlmostEqual(raspalib.SimulationBox(cell=turned, type=triclinic).volume, 27000.0)
+
+        # left-handed, flat and not finite: no box
+        for bad in (
+            ((30.0, 0.0, 0.0), (0.0, 30.0, 0.0), (0.0, 0.0, -30.0)),
+            ((30.0, 0.0, 0.0), (0.0, 30.0, 0.0), (30.0, 30.0, 0.0)),
+            ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+            ((math.nan, 0.0, 0.0), (0.0, 30.0, 0.0), (0.0, 0.0, 30.0)),
+            ((math.inf, 0.0, 0.0), (0.0, 30.0, 0.0), (0.0, 0.0, 30.0)),
+        ):
+            with self.subTest(cell=bad):
+                with self.assertRaises(ValueError):
+                    raspalib.SimulationBox(cell=bad, type=triclinic)
 
 
 class Restart(unittest.TestCase):

@@ -168,8 +168,11 @@ export struct RandomNumber
     // An infinite weight (an overflowed Boltzmann factor) outweighs every finite one: the draw is among the infinite
     // weights, with equal chances (the draw used to be infinite itself, past every running sum, and took the last
     // category). Finite weights large enough for their sum to overflow are scaled by the largest.
+    // (By a power of two, and not by one over the largest: for a weight above 4.5e307, exp(709) for one, that is
+    // below the smallest normal number. A build that flushes such numbers to zero, as the -ffast-math builds of
+    // GCC do, then had a total of zero and refused weights that are finite and positive.)
     const double scale =
-        (largest > std::numeric_limits<double>::max() / static_cast<double>(n + 1)) ? 1.0 / largest : 1.0;
+        (largest > std::numeric_limits<double>::max() / static_cast<double>(n + 1)) ? 0x1p-512 : 1.0;
     double total = 0.0;
     for (std::size_t i = 0; i < n; ++i)
     {

@@ -89,8 +89,14 @@ void MCCellList::build(std::span<const Atom> atoms, const SimulationBox& simulat
   cellMatrix = simulationBox.cell;
   inverseCellMatrix = simulationBox.inverseCell;
   perpendicularWidths = simulationBox.perpendicularWidths();
+  // (With the cell vectors along the positive axes. An orthogonal cell turned by 180 degrees about an axis,
+  // diag(L, -L, -L), has no off-diagonal element either and is a cell the box takes (a positive volume, triclinic):
+  // 'foldOrthorhombic' folds into [0, length), which no coordinate is in for a negative length, so that two
+  // coordinates of every atom were set to zero and all atoms filed in one row of cells. Such a cell is folded
+  // through its fractional coordinates, as every other one.)
   orthorhombic = cellMatrix.ay == 0.0 && cellMatrix.az == 0.0 && cellMatrix.bx == 0.0 && cellMatrix.bz == 0.0 &&
-                 cellMatrix.cx == 0.0 && cellMatrix.cy == 0.0;
+                 cellMatrix.cx == 0.0 && cellMatrix.cy == 0.0 && cellMatrix.ax > 0.0 && cellMatrix.by > 0.0 &&
+                 cellMatrix.cz > 0.0;
   numberOfAtoms = atoms.size();
   std::tie(numberOfCells, subdivision) = gridFor(simulationBox, cutOff, numberOfAtoms);
   totalNumberOfCells = static_cast<std::size_t>(numberOfCells.x) * static_cast<std::size_t>(numberOfCells.y) *

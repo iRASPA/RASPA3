@@ -1349,3 +1349,85 @@ TEST(energy_bet_area, a_window_with_two_points_of_the_curve_is_no_fit)
   EXPECT_TRUE(bet.plateauReading);
   EXPECT_FALSE(bet.monolayerPressureConsistent);
 }
+
+
+// An isotherm given with its origin, the point of no pressure and no loading. It is no point of the BET plot and no
+// neighbour in ln x: the fit, the windows and the reading of a Type I isotherm are those of the isotherm without
+// it. Taken as the neighbour below, it left the lowest pressure a width of zero in ln x (and every window that
+// begins there a weight of zero), and as the lowest point of a Type I isotherm it gave a C of zero.
+TEST(energy_bet_area, the_origin_of_an_isotherm_is_no_point_of_it)
+{
+  {
+    const double nMono = 10.0;
+    const double C = 80.0;
+    std::vector<IsothermPoint> isotherm;
+    for (int i = 0; i < 80; ++i)
+    {
+      const double x = std::exp(std::log(1.0e-4) + (std::log(0.8) - std::log(1.0e-4)) * static_cast<double>(i) / 79.0);
+      isotherm.push_back(IsothermPoint{x, nMono * C * x / ((1.0 - x) * (1.0 - x + C * x))});
+    }
+    std::vector<IsothermPoint> withOrigin{IsothermPoint{0.0, 0.0}};
+    withOrigin.insert(withOrigin.end(), isotherm.begin(), isotherm.end());
+
+    const BETSurfaceArea without =
+        BETSurfaceArea::fromIsotherm(isotherm, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
+    const BETSurfaceArea with =
+        BETSurfaceArea::fromIsotherm(withOrigin, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
+    ASSERT_FALSE(with.plateauReading);
+    EXPECT_NEAR(with.monolayerCapacity, without.monolayerCapacity, 1.0e-9 * without.monolayerCapacity);
+    EXPECT_NEAR(with.cConstant, without.cConstant, 1.0e-9 * without.cConstant);
+    EXPECT_EQ(with.windowLow, without.windowLow);
+    EXPECT_EQ(with.windowHigh, without.windowHigh);
+    ASSERT_TRUE(without.validWindows.has_value());
+    ASSERT_TRUE(with.validWindows.has_value());
+    EXPECT_EQ(with.validWindows->count, without.validWindows->count);
+    EXPECT_NEAR(with.validWindows->meanCapacity, without.validWindows->meanCapacity,
+                1.0e-9 * without.validWindows->meanCapacity);
+  }
+  {
+    // a Type I isotherm: the pore fills within a decade and is flat from there (a Langmuir step far below the
+    // window), which is read off its plateau and its Henry slope
+    std::vector<IsothermPoint> isotherm;
+    for (int i = 0; i < 60; ++i)
+    {
+      const double x = std::exp(std::log(1.0e-9) + (std::log(0.9) - std::log(1.0e-9)) * static_cast<double>(i) / 59.0);
+      isotherm.push_back(IsothermPoint{x, 9.0 * 1.0e7 * x / (1.0 + 1.0e7 * x)});
+    }
+    std::vector<IsothermPoint> withOrigin{IsothermPoint{0.0, 0.0}};
+    withOrigin.insert(withOrigin.end(), isotherm.begin(), isotherm.end());
+
+    const BETSurfaceArea without =
+        BETSurfaceArea::fromIsotherm(isotherm, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
+    const BETSurfaceArea with =
+        BETSurfaceArea::fromIsotherm(withOrigin, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
+    EXPECT_EQ(with.plateauReading, without.plateauReading);
+    EXPECT_GT(without.cConstant, 0.0);
+    EXPECT_NEAR(with.cConstant, without.cConstant, 1.0e-9 * without.cConstant);
+    EXPECT_NEAR(with.monolayerCapacity, without.monolayerCapacity, 1.0e-9 * without.monolayerCapacity);
+  }
+}
+
+
+// A sparse isotherm that resolves a line but no full window is fitted from its lowest pressure, which is the lowest
+// pressure above zero where the isotherm is given with its origin: the window was reported as beginning at zero.
+TEST(energy_bet_area, the_window_of_a_sparse_isotherm_does_not_begin_at_the_origin)
+{
+  const double nMono = 10.0;
+  const double C = 80.0;
+  std::vector<IsothermPoint> isotherm;
+  for (const double x : {0.06, 0.12, 0.2, 0.28})
+  {
+    isotherm.push_back(IsothermPoint{x, nMono * C * x / ((1.0 - x) * (1.0 - x + C * x))});
+  }
+  std::vector<IsothermPoint> withOrigin{IsothermPoint{0.0, 0.0}};
+  withOrigin.insert(withOrigin.end(), isotherm.begin(), isotherm.end());
+
+  const BETSurfaceArea without =
+      BETSurfaceArea::fromIsotherm(isotherm, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
+  const BETSurfaceArea with =
+      BETSurfaceArea::fromIsotherm(withOrigin, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
+  EXPECT_GT(with.windowLow, 0.0);
+  EXPECT_EQ(with.windowLow, without.windowLow);
+  EXPECT_EQ(with.windowHigh, without.windowHigh);
+  EXPECT_NEAR(with.monolayerCapacity, without.monolayerCapacity, 1.0e-9 * std::max(1.0, without.monolayerCapacity));
+}

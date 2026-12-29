@@ -133,7 +133,8 @@ std::string Units::unitOfDensityString{"kg.m⁻³"};
 std::string Units::unitOfDynamicViscosityString{"N.s.m⁻²"};
 std::string Units::unitOfEnthalpyString{"J"};
 std::string Units::unitOfEnthalpyPerMolString{"J.mol⁻¹"};
-std::string Units::unitOfPolarizabilityString{"-"};
+// (charge squared times length squared over energy: it was "-", for a quantity that has a unit)
+std::string Units::unitOfPolarizabilityString{"C².m².J⁻¹"};
 std::string Units::unitOfCoulombPotentialString{"K"};
 std::string Units::unitOfDielectricConstantString{"s².C².kg⁻¹.m⁻³"};
 std::string Units::unitOfDipoleMomentString{"C.m"};
@@ -222,7 +223,7 @@ void Units::setUnits(Units::System unit_system)
       unitOfDynamicViscosityString = "N.s.m⁻²";
       unitOfEnthalpyString = "J";
       unitOfEnthalpyPerMolString = "J.mol⁻¹";
-      unitOfPolarizabilityString = "-";
+      unitOfPolarizabilityString = "C².m².J⁻¹";
       unitOfCoulombPotentialString = "K";
       unitOfDielectricConstantString = "s².C².kg⁻¹.m⁻³";
       unitOfDipoleMomentString = "C.m";
@@ -303,7 +304,7 @@ void Units::setUnits(Units::System unit_system)
       unitOfDynamicViscosityString = "ε.𝜏.σ⁻³";
       unitOfEnthalpyString = "ε";
       unitOfEnthalpyPerMolString = "";
-      unitOfPolarizabilityString = "-";
+      unitOfPolarizabilityString = "q².σ².ε⁻¹";
       unitOfCoulombPotentialString = "ε";
       unitOfDielectricConstantString = "q².ε⁻¹.σ⁻¹";
       unitOfDipoleMomentString = "√(4πε₀σ³ε)";
@@ -340,7 +341,8 @@ std::string Units::printStatus()
       std::print(stream, "\n\n");
 
       std::print(stream, "Boltzmann constant (internal units):          {} [-]\n", Units::KB);
-      std::print(stream, "represents conversion from energy (internal units) to temperature (in Kelvin)\n\n");
+      // (k_B times a temperature is an energy: the line had it the other way round)
+      std::print(stream, "represents conversion from temperature (in Kelvin) to energy (internal units)\n\n");
 
       std::print(stream, "Derived units and their conversion factors:\n");
       std::print(stream, "========================================================================================================================\n\n");
@@ -407,7 +409,7 @@ std::string Units::printStatus()
       std::print(stream, "\n\n");
 
       std::print(stream, "Boltzmann constant (internal units):          {} [-]\n", Units::KB);
-      std::print(stream, "represents conversion from energy (internal units) to temperature (in Kelvin)\n\n");
+      std::print(stream, "represents conversion from temperature to energy (both in reduced units)\n\n");
 
       std::print(stream, "Derived units and their conversion factors:\n");
       std::print(stream, "========================================================================================================================\n\n");
@@ -463,25 +465,34 @@ nlohmann::json Units::jsonStatus()
 {
   nlohmann::json units;
 
-  units["temperature"] = "Kelvin";
-  units["length [m]"] = Units::LengthUnit;
-  units["time [s]"] = Units::TimeUnit;
-  units["mass [kg]"] = Units::MassUnit;
-  units["charge [C/particle]"] = Units::ChargeUnit;
+  // The units in the keys are those of the SI, which the conversion factors lead to. In reduced units the factors
+  // are all one and lead nowhere: the keys then say so, where they named metres, seconds and Kelvin for numbers
+  // in units of sigma, tau and epsilon.
+  const bool reduced = unitSystem == System::ReducedUnits;
+  const auto key = [&](std::string_view quantity, std::string_view unit)
+  { return std::format("{} [{}]", quantity, reduced ? std::string_view("reduced") : unit); };
+
+  units["unit system"] = reduced ? "reduced" : "RASPA";
+  units["temperature"] = reduced ? "reduced" : "Kelvin";
+  units[key("length", "m")] = Units::LengthUnit;
+  units[key("time", "s")] = Units::TimeUnit;
+  units[key("mass", "kg")] = Units::MassUnit;
+  units[key("charge", "C/particle")] = Units::ChargeUnit;
   units["Boltzmann constant [-]"] = Units::KB;
-  units["energy [J]"] = Units::EnergyConversionFactor;
-  units["force [N]"] = Units::ForceConversionFactor;
-  units["pressure [Pa]"] = Units::PressureConversionFactor;
-  units["velocity [m/s]"] = Units::VelocityConversionFactor;
-  units["acceleration [m/s²]"] = Units::AccelerationConversionFactor;
-  units["diffusion [m²/s]"] = Units::DiffusionConversionFactor;
-  units["dipole moment [C.m]"] = Units::DipoleMomentConversionFactor;
-  units["electric potential [V]"] = Units::ElectricPotentialConversionFactor;
+  units[key("energy", "J")] = Units::EnergyConversionFactor;
+  units[key("force", "N")] = Units::ForceConversionFactor;
+  units[key("pressure", "Pa")] = Units::PressureConversionFactor;
+  units[key("velocity", "m/s")] = Units::VelocityConversionFactor;
+  units[key("acceleration", "m/s²")] = Units::AccelerationConversionFactor;
+  units[key("diffusion", "m²/s")] = Units::DiffusionConversionFactor;
+  units[key("dipole moment", "C.m")] = Units::DipoleMomentConversionFactor;
+  units[key("electric potential", "V")] = Units::ElectricPotentialConversionFactor;
   // (volts per meter: the key said volts)
-  units["electric field [V/m]"] = Units::ElectricFieldConversionFactor;
-  units["polarizability [-]"] = Units::PolarizabilityConversionFactor;
-  units["dielectric constant [s² C²/(kg m³)]"] = Units::DielectricConstantConversionFactor;
-  units["Coulomb potential [K]"] = Units::CoulombicConversionFactor * Units::EnergyToKelvin;
+  units[key("electric field", "V/m")] = Units::ElectricFieldConversionFactor;
+  // (C² m² / J, the polarizability of the SI: the key said it had no unit)
+  units[key("polarizability", "C².m²/J")] = Units::PolarizabilityConversionFactor;
+  units[key("dielectric constant", "s² C²/(kg m³)")] = Units::DielectricConstantConversionFactor;
+  units[key("Coulomb potential", "K")] = Units::CoulombicConversionFactor * Units::EnergyToKelvin;
   units["Energy to Kelvin [-]"] = Units::EnergyToKelvin;
   units["Kelvin to energy [-]"] = Units::KelvinToEnergy;
 

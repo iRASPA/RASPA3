@@ -479,6 +479,11 @@ std::vector<std::size_t> coincidentGroups(const double3x3& unitCell, const doubl
             const std::size_t left = find(p);
             const std::size_t right = find(cluster.front());
             if (left == right) continue;
+            // (The nearest image by rounding the fractional difference: for two points within the tolerance of
+            // each other after some lattice translation, the fractional difference is that translation plus at
+            // most tolerance / width along each axis, which rounds to the translation as long as every
+            // perpendicular width is above twice the tolerance. That holds for any cell of atoms, however
+            // sheared: a width of 2e-6 Angstrom is not one. No search over further images is therefore made.)
             const bool matches = std::ranges::any_of(cluster, [&](std::size_t other)
             {
               double3 delta = inverseCell * (positions[p] - positions[other]);
@@ -754,6 +759,23 @@ struct SiteGrid
   double3 binWidth;
   std::vector<double3> positions;
   std::vector<std::vector<std::size_t>> bins;
+  // The layers of bins along each axis that hold a site at all, with the part of the layer its sites are in (as
+  // fractions of its width), and the rows of bins along x that hold one. A query passes over the layers and rows
+  // without a site, and takes from a layer no more than the sphere reaches of it: the sites of a layer are at
+  // least its distance away along the normal of the layers, which leaves a cap of the sphere, and of the other
+  // two axes the bins that cap reaches ('reach').
+  // The query went through every bin of the box about the sphere. In a slab cell with a vacuum nearly every
+  // layer is empty, and a query from far into the vacuum, which has to reach the slab, went through all the
+  // bins of all of them, and in the one layer with sites through all its images in a square as wide as the
+  // sphere, where the cap is a fortieth of that across.
+  std::array<std::vector<std::uint8_t>, 3> layerOccupied;
+  std::array<std::vector<double>, 3> layerLow;
+  std::array<std::vector<double>, 3> layerHigh;
+  std::vector<std::uint8_t> rowOccupied;
+  // |n_j . n_k| of the unit normals of the layers of two axes (zero in an orthogonal cell)
+  double cosineYZ{0.0};
+  double cosineXZ{0.0};
+  double cosineXY{0.0};
 
   void build(const double3x3& unitCell, const double3x3& unitCellInverse, const double3& perpendicularWidths,
              const std::vector<double3>& fractionalPositions, double volume)
@@ -768,10 +790,26 @@ struct SiteGrid
     binWidth = double3(perpendicularWidths.x / binCount.x, perpendicularWidths.y / binCount.y,
                        perpendicularWidths.z / binCount.z);
 
+    // the normals of the layers are the rows of the inverse of the cell
+    const double3 normalX = double3::normalize(double3(inverseCell.ax, inverseCell.bx, inverseCell.cx));
+    const double3 normalY = double3::normalize(double3(inverseCell.ay, inverseCell.by, inverseCell.cy));
+    const double3 normalZ = double3::normalize(double3(inverseCell.az, inverseCell.bz, inverseCell.cz));
+    cosineYZ = std::min(1.0, std::abs(double3::dot(normalY, normalZ)));
+    cosineXZ = std::min(1.0, std::abs(double3::dot(normalX, normalZ)));
+    cosineXY = std::min(1.0, std::abs(double3::dot(normalX, normalY)));
+
     positions.resize(count);
     bins.assign(static_cast<std::size_t>(binCount.x) * static_cast<std::size_t>(binCount.y) *
                     static_cast<std::size_t>(binCount.z),
                 {});
+    const std::array<std::int32_t, 3> counts{binCount.x, binCount.y, binCount.z};
+    for (std::size_t axis = 0; axis < 3; ++axis)
+    {
+      layerOccupied[axis].assign(static_cast<std::size_t>(counts[axis]), 0);
+      layerLow[axis].assign(static_cast<std::size_t>(counts[axis]), 1.0);
+      layerHigh[axis].assign(static_cast<std::size_t>(counts[axis]), 0.0);
+    }
+    rowOccupied.assign(static_cast<std::size_t>(binCount.z) * static_cast<std::size_t>(binCount.y), 0);
     for (std::size_t i = 0; i < count; ++i)
     {
       double3 fractional = double3::fract(fractionalPositions[i]);
@@ -780,41 +818,155 @@ struct SiteGrid
       std::int32_t by = std::min(binCount.y - 1, static_cast<std::int32_t>(fractional.y * binCount.y));
       std::int32_t bz = std::min(binCount.z - 1, static_cast<std::int32_t>(fractional.z * binCount.z));
       bins[static_cast<std::size_t>((bz * binCount.y + by) * binCount.x + bx)].push_back(i);
+      rowOccupied[static_cast<std::size_t>(bz * binCount.y + by)] = 1;
+      const std::array<std::int32_t, 3> bin{bx, by, bz};
+      const std::array<double, 3> scaled{fractional.x * binCount.x, fractional.y * binCount.y,
+                                         fractional.z * binCount.z};
+      for (std::size_t axis = 0; axis < 3; ++axis)
+      {
+        const std::size_t layer = static_cast<std::size_t>(bin[axis]);
+        const double within = std::clamp(scaled[axis] - static_cast<double>(bin[axis]), 0.0, 1.0);
+        layerOccupied[axis][layer] = 1;
+        layerLow[axis][layer] = std::min(layerLow[axis][layer], within);
+        layerHigh[axis][layer] = std::max(layerHigh[axis][layer], within);
+      }
     }
   }
 
+  static std::pair<std::int32_t, std::int32_t> split(std::int32_t coordinate, std::int32_t extent)
+  {
+    std::int32_t image = (coordinate >= 0) ? coordinate / extent : -((-coordinate + extent - 1) / extent);
+    return {coordinate - image * extent, image};
+  }
+
+  // The bin a point is in, and where in it along each axis, in widths of a bin from its low face.
+  void locate(const double3& wrappedCentre, std::array<std::int32_t, 3>& bin, std::array<double, 3>& within) const
+  {
+    const double3 fractional = inverseCell * wrappedCentre;
+    const std::array<std::int32_t, 3> counts{binCount.x, binCount.y, binCount.z};
+    const std::array<double, 3> scaled{fractional.x * binCount.x, fractional.y * binCount.y,
+                                       fractional.z * binCount.z};
+    for (std::size_t axis = 0; axis < 3; ++axis)
+    {
+      bin[axis] = std::min(counts[axis] - 1, static_cast<std::int32_t>(scaled[axis]));
+      within[axis] = scaled[axis] - static_cast<double>(bin[axis]);
+    }
+  }
+
+  // How far the sites of the layer `layer` of an axis, met `offset` bins on from the bin of a point, are from that
+  // point at the least: along the normal of the layers, which no distance is shorter than. (Short of it by more
+  // than the rounding of the positions.)
+  double layerDistance(std::size_t axis, std::int32_t layer, std::int32_t offset, double within) const
+  {
+    const double low = static_cast<double>(offset) + layerLow[axis][static_cast<std::size_t>(layer)] - within;
+    const double high = static_cast<double>(offset) + layerHigh[axis][static_cast<std::size_t>(layer)] - within;
+    const double widths = low > 0.0 ? low : (high < 0.0 ? -high : 0.0);
+    return std::max(0.0, widths * binWidth[axis] * (1.0 - 1.0e-12) - 1.0e-9);
+  }
+
+  // How far along the normal of one axis the points of a sphere of radius `radius` reach that are `distance` or
+  // more from its centre along the normal of another, `cosine` the magnitude of the cosine of the angle between
+  // the two normals: the radius of the cap, sqrt(R^2 - d^2), where they are at right angles.
+  static double reach(double radius, double cosine, double distance)
+  {
+    if (distance >= radius) return 0.0;
+    if (distance <= radius * cosine) return radius;
+    const double sine = std::sqrt(std::max(0.0, 1.0 - cosine * cosine));
+    return std::min(radius, distance * cosine + sine * std::sqrt(radius * radius - distance * distance));
+  }
+
+  // No site is nearer to a point than this: the distance to the nearest layer of bins with a site in it, along
+  // the axis for which that is the furthest.
+  double siteDistanceLowerBound(const double3& wrappedCentre) const
+  {
+    std::array<std::int32_t, 3> centre;
+    std::array<double, 3> within;
+    locate(wrappedCentre, centre, within);
+    const std::array<std::int32_t, 3> counts{binCount.x, binCount.y, binCount.z};
+    double bound = 0.0;
+    for (std::size_t axis = 0; axis < 3; ++axis)
+    {
+      double nearest = std::numeric_limits<double>::max();
+      for (std::int32_t offset = -counts[axis]; offset <= counts[axis] && nearest > 0.0; ++offset)
+      {
+        const std::int32_t layer = split(centre[axis] + offset, counts[axis]).first;
+        if (!layerOccupied[axis][static_cast<std::size_t>(layer)]) continue;
+        nearest = std::min(nearest, layerDistance(axis, layer, offset, within[axis]));
+      }
+      if (nearest != std::numeric_limits<double>::max()) bound = std::max(bound, nearest);
+    }
+    return bound;
+  }
+
   // Visits every site image whose centre lies within `searchRadius` of `wrappedCentre`, reporting
-  // the site index, its image position, and the lattice image it came from.
+  // the site index, its image position, and the lattice image it came from. (And some of those beyond it, in
+  // the bins that are gone through; in the order of their bins, z outermost.)
   template <typename Visitor>
   void forEachNear(const double3& wrappedCentre, double searchRadius, Visitor&& visit) const
   {
-    auto split = [](std::int32_t coordinate, std::int32_t extent)
+    std::array<std::int32_t, 3> centre;
+    std::array<double, 3> within;
+    locate(wrappedCentre, centre, within);
+    const std::array<std::int32_t, 3> counts{binCount.x, binCount.y, binCount.z};
+
+    std::array<std::int32_t, 3> span;
+    for (std::size_t axis = 0; axis < 3; ++axis)
+      span[axis] = static_cast<std::int32_t>(std::ceil(searchRadius / binWidth[axis])) + 1;
+
+    // the nearest layer with a site along each axis: beyond the radius along one of them, there is none to visit
+    std::array<double, 3> nearest;
+    for (std::size_t axis = 0; axis < 3; ++axis)
     {
-      std::int32_t image = (coordinate >= 0) ? coordinate / extent : -((-coordinate + extent - 1) / extent);
-      return std::pair<std::int32_t, std::int32_t>{coordinate - image * extent, image};
-    };
+      nearest[axis] = std::numeric_limits<double>::max();
+      for (std::int32_t offset = -span[axis]; offset <= span[axis] && nearest[axis] > 0.0; ++offset)
+      {
+        const std::int32_t layer = split(centre[axis] + offset, counts[axis]).first;
+        if (!layerOccupied[axis][static_cast<std::size_t>(layer)]) continue;
+        nearest[axis] = std::min(nearest[axis], layerDistance(axis, layer, offset, within[axis]));
+      }
+      if (nearest[axis] > searchRadius) return;
+    }
 
-    double3 fractional = inverseCell * wrappedCentre;
-    std::int32_t cx = std::min(binCount.x - 1, static_cast<std::int32_t>(fractional.x * binCount.x));
-    std::int32_t cy = std::min(binCount.y - 1, static_cast<std::int32_t>(fractional.y * binCount.y));
-    std::int32_t cz = std::min(binCount.z - 1, static_cast<std::int32_t>(fractional.z * binCount.z));
+    // the bins to either side along an axis that a reach along its normal takes in
+    const auto binsWithin = [&](std::size_t axis, double length)
+    { return std::min(span[axis], static_cast<std::int32_t>(std::ceil(length / binWidth[axis])) + 1); };
 
-    int3 span(static_cast<std::int32_t>(std::ceil(searchRadius / binWidth.x)) + 1,
-              static_cast<std::int32_t>(std::ceil(searchRadius / binWidth.y)) + 1,
-              static_cast<std::int32_t>(std::ceil(searchRadius / binWidth.z)) + 1);
+    // what the nearest layers of the other two axes leave of each axis, whichever axis the vacuum is along
+    const double reachZ =
+        std::min(reach(searchRadius, cosineXZ, nearest[0]), reach(searchRadius, cosineYZ, nearest[1]));
+    const double reachY =
+        std::min(reach(searchRadius, cosineXY, nearest[0]), reach(searchRadius, cosineYZ, nearest[2]));
+    const double reachX =
+        std::min(reach(searchRadius, cosineXY, nearest[1]), reach(searchRadius, cosineXZ, nearest[2]));
 
-    for (std::int32_t oz = -span.z; oz <= span.z; ++oz)
-      for (std::int32_t oy = -span.y; oy <= span.y; ++oy)
-        for (std::int32_t ox = -span.x; ox <= span.x; ++ox)
+    const std::int32_t spanZ = binsWithin(2, reachZ);
+    for (std::int32_t oz = -spanZ; oz <= spanZ; ++oz)
+    {
+      const auto [bz, lz] = split(centre[2] + oz, binCount.z);
+      if (!layerOccupied[2][static_cast<std::size_t>(bz)]) continue;
+      const double distanceZ = layerDistance(2, bz, oz, within[2]);
+      if (distanceZ > searchRadius) continue;
+      const double reachYOfLayer = std::min(reachY, reach(searchRadius, cosineYZ, distanceZ));
+      const double reachXOfLayer = std::min(reachX, reach(searchRadius, cosineXZ, distanceZ));
+      const std::int32_t spanY = binsWithin(1, reachYOfLayer);
+      for (std::int32_t oy = -spanY; oy <= spanY; ++oy)
+      {
+        const auto [by, ly] = split(centre[1] + oy, binCount.y);
+        if (!rowOccupied[static_cast<std::size_t>(bz * binCount.y + by)]) continue;
+        const double distanceY = layerDistance(1, by, oy, within[1]);
+        if (distanceY > searchRadius) continue;
+        const std::int32_t spanX = binsWithin(0, std::min(reachXOfLayer, reach(searchRadius, cosineXY, distanceY)));
+        for (std::int32_t ox = -spanX; ox <= spanX; ++ox)
         {
-          auto [bx, lx] = split(cx + ox, binCount.x);
-          auto [by, ly] = split(cy + oy, binCount.y);
-          auto [bz, lz] = split(cz + oz, binCount.z);
+          const auto [bx, lx] = split(centre[0] + ox, binCount.x);
+          const std::vector<std::size_t>& bin = bins[static_cast<std::size_t>((bz * binCount.y + by) * binCount.x + bx)];
+          if (bin.empty()) continue;
           int3 image(lx, ly, lz);
           double3 shift = cell * double3(lx, ly, lz);
-          for (std::size_t j : bins[static_cast<std::size_t>((bz * binCount.y + by) * binCount.x + bx)])
-            visit(j, positions[j] + shift, image);
+          for (std::size_t j : bin) visit(j, positions[j] + shift, image);
         }
+      }
+    }
   }
 
   // Whether any site image overlaps the sphere of radius `radius` about `wrappedCentre`, which is to say
@@ -1347,12 +1499,21 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
     auto gatherFromGrid = [&](const double3& centre, double radius, std::vector<CandidateSite>& out)
     {
       out.clear();
-      double searchRadius = maximumRadius + 4.0 * radius + 1.0;
+      // (from no nearer than the nearest layer of bins with a site in it, where that is further than the largest
+      // site: far into a vacuum the first radii found nothing, and the one that did, twice the one before,
+      // took in the sites of a cap of the sphere far wider than the one that is wanted)
+      double searchRadius = std::max(maximumRadius, grid.siteDistanceLowerBound(centre)) + 4.0 * radius + 1.0;
       double smallest = 0.0;
       bool found = false;
-      // (one attempt more than the doublings: a site first found on the last doubling still has the nearest
-      // looked for again at the radius that follows from it, which used to be skipped)
-      for (std::size_t attempt = 0; attempt < 9; ++attempt)
+      // It widens up to the bound on the radius of an empty sphere, within which every point has a site. (It
+      // was doubled seven times at most, to 128 times the first radius: in a slab cell with more than some
+      // 1500 Angstrom of vacuum the boxes in the middle of it found no site, were left without a list and were
+      // skipped, with the vertices and the pore volume in them. A site first found on the last widening still
+      // has the nearest looked for again at the radius that follows from it. Such a cell is searched in full
+      // now, and that takes long: a box at a height H above a slab of lateral period a has all the images
+      // within H to go through, of the order of (H / a)^2 per site.)
+      const double furthest = emptyRadiusBound + 1.0e-6;
+      for (;;)
       {
         found = false;
         smallest = std::numeric_limits<double>::max();
@@ -1363,8 +1524,9 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
                            smallest = std::min(smallest, (centre - image).length() - radii[j]);
                          });
         if (found && searchRadius >= smallest + 4.0 * radius + maximumRadius) break;
-        if (!found && attempt >= 7) break;
-        searchRadius = found ? (smallest + 4.0 * radius + maximumRadius + 1.0e-6) : (2.0 * searchRadius);
+        if (!found && searchRadius >= furthest) break;
+        searchRadius =
+            found ? (smallest + 4.0 * radius + maximumRadius + 1.0e-6) : std::min(2.0 * searchRadius, furthest);
       }
       if (!found) return;
 
@@ -2606,6 +2768,45 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
         }
         if (intruded) continue;
 
+        // The part of the ring inside the spheres, over the free region, once more and exactly. A site that
+        // intrudes there leaves no vertex (those of negative clearance are not kept), so the samples above are
+        // all that tell of it, and they are even in the clearance: next to the pinch, where the clearance is at
+        // its lowest and changes least along the curve, two of them are 12 degrees of the ring apart, and a site
+        // that reached the curve only between them left a ring that is not there. Where a fourth site begins or
+        // ends to intrude, the sphere of the curve touches all four: the tangent spheres of the four, as for the
+        // arcs between two vertices above. (A site that intrudes without such a point does so all the way
+        // round, which the samples do see.)
+        if (!allowNegativeRadius && minimumClearance < 0.0)
+        {
+          // every centre of the buried part lies within site 0: a site that intrudes there overlaps it
+          const double3 home = grid.positions[indices[0]];
+          bool interrupted = false;
+          grid.forEachNear(home, tripleRadii[0] + maximumRadius,
+                           [&](std::size_t j, const double3& image, const int3&)
+          {
+            if (interrupted || (image - home).length() >= tripleRadii[0] + radii[j]) return;
+            const double3 site = centres[0] + (image - home);
+            for (std::size_t i = 0; i < 3; ++i)
+              if (j == indices[i] && (site - centres[i]).length() < emptinessTolerance) return;
+
+            const double radius = radii[j] - emptinessTolerance;
+            if (radius <= 0.0) return;
+            for (const auto& contact : tangentSpheresOf({centres[0], centres[1], centres[2], site},
+                                                        {tripleRadii[0], tripleRadii[1], tripleRadii[2], radius}, true))
+            {
+              // (on the ring and inside the spheres: not below what the curve reaches, where the distances
+              // to the sites would be negative)
+              if (contact.radius < 0.0 && contact.radius >= minimumClearance - 1.0e-9 &&
+                  contact.radius + radius > 0.0)
+              {
+                interrupted = true;
+                return;
+              }
+            }
+          });
+          if (interrupted) continue;
+        }
+
         // The two branches meet at both ends, so closing the ring joins their far ends to each other.
         if (previousOnBranch[0].has_value() && previousOnBranch[1].has_value())
         {
@@ -2762,10 +2963,16 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
   // and above that band each lie wholly on one side of the ring. The diagram keeps the side where the
   // third site is the farther one, so testing that site just outside the band settles which side that is. With
   // more sites on the curve every one of the others has to be the farther.
-  // If either part beyond the band is kept, the region next to the ring reaches past it and the ring is
-  // one boundary component of a larger region, a hole punched in it. If neither is, the region is the disc
-  // the ring encloses and the ring bounds a face on its own, which is the face hump of Wang et al.,
-  // Section 5.5.
+  // The part above the band is outside the ring, whether the ring goes round the apex of the sheet or lies off
+  // its axis: the sheet goes on to any clearance, and the disc the ring encloses does not. If that part is kept,
+  // the region next to the ring reaches past it and the ring is one boundary component of a larger region, a hole
+  // punched in it. If it is not, the region is the disc the ring encloses and the ring bounds a face on its own,
+  // which is the face hump of Wang et al., Section 5.5.
+  // The part below the band was asked as well, and a ring taken for a hole where either was kept. Below the band
+  // of a ring that goes round the apex is the middle of its own disc: of the two parts one is always kept there,
+  // and no such ring bounded a face of its own. Alone on its sheet it was given one all the same; with holes
+  // with vertices inside its disc these were left as faces of their own and the ring was put on the first of
+  // them, and with a face elsewhere on the sheet it was put on that one.
   auto ringBoundsOwnFace = [&](const PatchEdge& patchEdge)
   {
     const SKApolloniusEdge& ring = diagram.edges[patchEdge.edgeIndex];
@@ -2779,7 +2986,7 @@ SKApolloniusDiagram SKApolloniusDiagram::create(const double3x3& unitCell,
     };
 
     double margin = std::max(1.0e-6, 1.0e-3 * (found->second - ring.bottleneckRadius));
-    for (double clearance : {ring.bottleneckRadius - margin, found->second + margin})
+    for (double clearance : {found->second + margin})
     {
       std::optional<double3> point =
           bisectorSheetPoint(centreOf(patchEdge.ownerLocal), radii[ring.siteIndices[patchEdge.ownerLocal]],

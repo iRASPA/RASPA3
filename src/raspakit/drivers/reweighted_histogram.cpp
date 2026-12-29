@@ -408,7 +408,8 @@ ReweightedHistogram::ReweightedHistogram(InputReader& reader)
   if (autoExternalPressures || autoReweightingPressureRange || autoMacroStateMaximum)
   {
     NitrogenBETAutoSetupResult betSetup =
-        applyNitrogenBETAutoSetup(templateSystem, temperatures.front(), reader.numberOfThreads, betScoutMaximumCycles,
+        applyNitrogenBETAutoSetup(templateSystem, temperatures.front(), random.seed, reader.numberOfThreads,
+                                  betScoutMaximumCycles,
                                   autoExternalPressures || autoReweightingPressureRange, autoMacroStateMaximum, false,
                                   wham.vaporRoot, wham.optimizeLambda);
     nitrogenBETPressurePlan = std::move(betSetup.pressurePlan);
@@ -1314,8 +1315,9 @@ void ReweightedHistogram::setup()
       nitrogenBETPressurePlan.has_value())
   {
     placeNitrogenBETPressureLadderFromHenryAndSaturation(systems, temperatures, pressures, *nitrogenBETPressurePlan,
-                                                         nitrogenBETFillingCeiling, betScoutMaximumCycles, stream,
-                                                         outputJson, wham.vaporRoot, wham.optimizeLambda);
+                                                         nitrogenBETFillingCeiling, random.seed,
+                                                         betScoutMaximumCycles, stream, outputJson, wham.vaporRoot,
+                                                         wham.optimizeLambda);
     outputJson["initialization"]["pressures"] = pressures;
   }
 
@@ -1539,7 +1541,11 @@ void ReweightedHistogram::performSwapSweep(SimulationStage stage, std::size_t nu
   // pressure) at every sweep: there the offset changes with every sweep, as in ParallelTempering. Halved as on the
   // grid, each pairing was used twice in a row, and a configuration moved along the ladder half as often.
   const bool grid = numberOfTemperatures >= 2uz && numberOfPressures >= 2uz;
-  const std::size_t offset = (grid ? swapSweeps / 2uz : swapSweeps) % 2uz;
+  // (two state points in the direction of this sweep are one pair, at offset zero: with the offset alternating
+  // every second visit of the direction paired nothing)
+  const std::size_t offset = (temperatureDirection ? numberOfTemperatures : numberOfPressures) > 2uz
+                                 ? (grid ? swapSweeps / 2uz : swapSweeps) % 2uz
+                                 : 0uz;
 
   if (temperatureDirection)
   {
@@ -2921,24 +2927,36 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
     }
     const double logPartition = largest + std::log(partitionSum);
 
+    // The variance of N and its covariance with U about their means, with the weights divided by their sum as
+    // it comes out of this loop. They were <N^2> - <N>^2 and <N U> - <N><U> with weights that add up to one to
+    // rounding only: with a sum 1 + d the first is the variance less d <N>^2, and at a loading that does not
+    // fluctuate (the pore full, or one bin with all the weight) that remainder, of either sign, was above the
+    // limit below for some hundreds of molecules and gave a heat of adsorption where there is none.
+    double sumOfWeights = 0.0;
     double averageMolecules = 0.0;
     double averageEnergy = 0.0;
-    double averageMoleculesSquared = 0.0;
-    double averageMoleculesEnergy = 0.0;
     for (std::size_t binId = 0; binId < numberOfBins; ++binId)
     {
       if (logWeights[binId] <= logZeroThreshold) continue;
       const double weight = std::exp(logWeights[binId] - logPartition);
-      const double molecules = static_cast<double>(binMoleculeCount[binId]);
-      const double energy = binMeanEnergy[binId];
-      averageMolecules += weight * molecules;
-      averageEnergy += weight * energy;
-      averageMoleculesSquared += weight * molecules * molecules;
-      averageMoleculesEnergy += weight * molecules * energy;
+      sumOfWeights += weight;
+      averageMolecules += weight * static_cast<double>(binMoleculeCount[binId]);
+      averageEnergy += weight * binMeanEnergy[binId];
     }
+    if (!(sumOfWeights > 0.0)) return std::nullopt;
+    averageMolecules /= sumOfWeights;
+    averageEnergy /= sumOfWeights;
 
-    const double varianceOfMolecules = averageMoleculesSquared - averageMolecules * averageMolecules;
-    const double covariance = averageMoleculesEnergy - averageMolecules * averageEnergy;
+    double varianceOfMolecules = 0.0;
+    double covariance = 0.0;
+    for (std::size_t binId = 0; binId < numberOfBins; ++binId)
+    {
+      if (logWeights[binId] <= logZeroThreshold) continue;
+      const double weight = std::exp(logWeights[binId] - logPartition) / sumOfWeights;
+      const double molecules = static_cast<double>(binMoleculeCount[binId]) - averageMolecules;
+      varianceOfMolecules += weight * molecules * molecules;
+      covariance += weight * molecules * (binMeanEnergy[binId] - averageEnergy);
+    }
     if (!(varianceOfMolecules > 1e-8)) return std::nullopt;
 
     // q_st = -(Delta H) with the same ideal-gas reference as PropertyEnthalpy: kT + <U_IG> - cov(N, U) / var(N)
@@ -3704,7 +3722,16 @@ void ReweightedHistogram::performReweightingAnalysis(std::size_t checkCycle)
   // molecule-number distribution P(N) is bimodal, and the fugacity is bisected until the vapor
   // peak (N < N_cut) and the liquid peak (N >= N_cut) carry equal probability weight. The cut is
   // placed at the deepest valley of ln P(N) between the two peaks.
-  if (!front.framework.has_value())
+  // (A bulk box of the counted component alone: see 'System::isBulkFluidOfComponent'. Every box without a framework
+  // was taken, one with ions or a solvent of a fixed number, or in an external field, among them.)
+  if (!front.framework.has_value() && !front.isBulkFluidOfComponent(front.tmmcComponent()))
+  {
+    std::print(stream,
+               "Vapor-liquid equilibrium\n    skipped: the box holds molecules of another component or lies in an "
+               "external field (no bulk fluid of '{}' alone)\n\n",
+               front.components[front.tmmcComponent()].name);
+  }
+  if (front.isBulkFluidOfComponent(front.tmmcComponent()))
   {
     const double volume = front.simulationBox.volume;
     const std::uint32_t maximumMoleculeCount = *std::ranges::max_element(binMoleculeCount);

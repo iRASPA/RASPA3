@@ -101,6 +101,11 @@ the same list of walker seeds by one position. A production helper's seed
 also includes the cycle when it starts in that slot. Changing the thread
 count leaves primary seeds unchanged for a fixed walker layout.
 
+The Henry coefficient and the filling scouts of an automatic BET run also
+derive their random streams from `RandomSeed`. Runs with different seeds
+therefore start from different estimates of the range, the pressures and
+the bias. Earlier releases used fixed seeds for these.
+
 The per-walker output records the seed actually used. Fresh runs with the
 same input seed follow different trajectories from releases that added
 the walker index to the seed. Binary restarts preserve the saved random
@@ -1028,17 +1033,14 @@ search also respects the scout floor and requires three measured links.
 After the split, `tailProposal` records the estimate before the support
 and remaining-time checks.
 
-The scout floor assumes that the loading fluctuates to both sides of its
-mean. In full pores it does not. Argon in CHA at 87 K stops at 6 atoms per
-cage, 324 in the simulation cell. The scouts find \f$323.5\pm1\f$ and never
-more than 324, and the next atom costs 20 \f$k_BT\f$. Five standard
-deviations then keep loadings with a probability of \f$10^{-50}\f$ in the
-range. No pressure visits them, and their windows can fail their crossing
-tests for the rest of the run. After the pairs split, HybridTM therefore
-lowers the floor to one state above the highest loading that a scout
-visited, and the measured tail decides. The JSON field
-`measuredCeilingFloor` records this. The floor stays where it is if the
-dense scout found another plateau or if the range has been extended.
+The first counts can put the states just below the wall many orders of
+magnitude too low, because dense packings relax slowly. The driver therefore
+does not go below the scout floor on the strength of these counts. For CFCMC
+of argon in FAU at 87 K the first steps gave 131 atoms a relative probability
+below \f$10^{-6}\f$, and the settled bias 0.07. Full pores, as in CHA, are the
+exception: their loading does not fluctuate to both sides of its mean, and the
+scout floor lies above the last loading that fits. The range then closes at
+that loading, as described below.
 
 After the pairs split, two fresh pooled checks must each put the edge
 probability below \f$10^{-8}\f$ before a contraction. Every increment
@@ -1076,8 +1078,7 @@ requires convergence within 2% or one molecule of the empty-start mean,
 whichever is larger. The last four blocks must also show no drift, because
 a dense packing can relax by less than 1% per block for many blocks.
 A converged plateau within the tolerance raises the floor to five standard
-deviations above its mean, or only to its mean once the measured tail
-decides. A converged plateau outside the tolerance raises the floor to at least
+deviations above its mean. A converged plateau outside the tolerance raises the floor to at least
 three molecules or five standard deviations above its mean, whichever
 is larger, but not above the current ceiling. Contraction to that floor
 needs two new checks. A scout without a plateau keeps the current ceiling

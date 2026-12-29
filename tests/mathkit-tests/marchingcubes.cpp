@@ -18,6 +18,26 @@ TEST(marchingcubes, opposite_caps_stay_disconnected_for_both_polarities)
   }
 }
 
+// The surface of a field does not depend on the size of its numbers. The face test took a difference of products
+// below epsilon as a tie, which for values below 1.5e-8 is every face, and values within epsilon of the level were
+// made positive, the negative ones among them.
+TEST(marchingcubes, a_field_of_small_numbers_has_the_surface_of_the_field_scaled_to_one)
+{
+  constexpr std::array<double, 8> values{10, 1, 1, -1, 1, -0.5, 1, 2};
+  MarchingCubes cubes(2, 2, 2);
+  cubes.init_all();
+  for (double scale : {1.0, 1.0e-9, 1.0e-17, 1.0e-30})
+  {
+    for (double sign : {1.0, -1.0})
+    {
+      for (int p = 0; p < 8; ++p)
+        cubes.set_data(scale * sign * values[p], (p ^ (p >> 1)) & 1, (p >> 1) & 1, p >> 2);
+      cubes.run(0.0);
+      EXPECT_EQ(cubes.ntrigs(), 2uz) << scale << " " << sign;
+    }
+  }
+}
+
 TEST(marchingcubes, Test_a_second_run_does_not_append_to_the_first)
 {
   // the distance from the centre of a 12^3 grid, so isosurfaces are spheres
@@ -295,5 +315,64 @@ TEST(marchingcubes, the_complement_of_case_13_5_is_case_13_5)
       EXPECT_TRUE(other >= 23 && other <= 26) << "configuration " << config << ", faces " << faces;
     }
     EXPECT_EQ(found, 4);
+  }
+}
+
+// A corner exactly on the level counts as above it, by the smallest number there is. It was by epsilon, which is a
+// value of the field: next to corners 1e-20 below the level the vertices of its edges were put at the far ends, so
+// that the surface of a field depended on the unit it was given in.
+TEST(marchingcubes, a_corner_on_the_level_keeps_its_vertices_whatever_the_size_of_the_field)
+{
+  MarchingCubes cubes(2, 2, 2);
+  cubes.init_all();
+  for (double scale : {1.0, 1.0e-9, 1.0e-20, 1.0e-100})
+  {
+    for (int p = 0; p < 8; ++p) cubes.set_data(p == 0 ? 0.0 : -scale, p & 1, (p >> 1) & 1, p >> 2);
+    cubes.run(0.0);
+    ASSERT_EQ(cubes.ntrigs(), 1uz) << scale;
+    ASSERT_EQ(cubes.nverts(), 3uz) << scale;
+    for (std::ptrdiff_t v = 0; v < 3; ++v)
+    {
+      EXPECT_NEAR(cubes.vert(v)->x, 0.0, 1.0e-6) << scale;
+      EXPECT_NEAR(cubes.vert(v)->y, 0.0, 1.0e-6) << scale;
+      EXPECT_NEAR(cubes.vert(v)->z, 0.0, 1.0e-6) << scale;
+    }
+  }
+}
+
+// A grid with a dimension of zero has no edges to index: the tables are filled by their range, where a memset was
+// given the null pointer of an empty vector.
+TEST(marchingcubes, a_grid_without_points_is_initialised)
+{
+  MarchingCubes cubes(0, 2, 2);
+  cubes.init_all();
+  EXPECT_EQ(cubes.nverts(), 0uz);
+  EXPECT_EQ(cubes.ntrigs(), 0uz);
+}
+
+// A corner on the level next to an ambiguous face. The corner is above the level by the smallest number there is,
+// and the face was decided by the sign of that number times the difference of the two products of the face: a
+// zero for a difference below one, which reads as "joined" whatever the sign of the difference. The two positive
+// corners of this face are not joined, as they are not for a corner that is above the level by any other amount.
+TEST(marchingcubes, an_ambiguous_face_with_a_corner_on_the_level_is_decided_by_its_saddle)
+{
+  MarchingCubes cubes(2, 2, 2);
+  cubes.init_all();
+  for (const double size : {1.0, 1.0e-3, 1.0e-8, 1.0e-12})
+  {
+    // the corners 0 and 2 of the bottom face above the level, the saddle of that face below it
+    for (const auto &[first, third] : {std::pair{0.0, 1.0}, std::pair{1.0, 0.0}, std::pair{1.0e-30, 1.0},
+                                       std::pair{1.0, 1.0e-30}, std::pair{0.5, 1.0}})
+    {
+      const std::array<double, 8> values{first * size, -size, third * size, -size, -size, -size, -size, -size};
+      for (int p = 0; p < 8; ++p) cubes.set_data(values[p], (p ^ (p >> 1)) & 1, (p >> 1) & 1, p >> 2);
+      cubes.run(0.0);
+      EXPECT_EQ(cubes.ntrigs(), 2uz) << size << " " << first << " " << third;
+    }
+    // and joined where the saddle is above the level
+    const std::array<double, 8> joined{2.0 * size, -size, 2.0 * size, -size, -size, -size, -size, -size};
+    for (int p = 0; p < 8; ++p) cubes.set_data(joined[p], (p ^ (p >> 1)) & 1, (p >> 1) & 1, p >> 2);
+    cubes.run(0.0);
+    EXPECT_EQ(cubes.ntrigs(), 4uz) << size;
   }
 }

@@ -46,14 +46,16 @@ export struct ThermodynamicIntegration
 
   RandomNumber random;  ///< Random number generator.
 
-  std::size_t numberOfProductionCycles;      ///< Number of production cycles.
-  std::size_t numberOfInitializationCycles;  ///< Number of initialization cycles.
-  std::size_t numberOfEquilibrationCycles;   ///< Number of equilibration cycles.
+  // (The defaults are those of 'SimulationSchedule'. The members of the schedule had none: a driver made by the
+  // default constructor, as one read back from a binary restart is, held indeterminate counts.)
+  std::size_t numberOfProductionCycles{0};      ///< Number of production cycles.
+  std::size_t numberOfInitializationCycles{0};  ///< Number of initialization cycles.
+  std::size_t numberOfEquilibrationCycles{0};   ///< Number of equilibration cycles.
   std::size_t numberOfSteps{0};              ///< Total number of production steps performed.
 
-  std::size_t printEvery;               ///< Frequency of printing status reports.
+  std::size_t printEvery{5000};               ///< Frequency of printing status reports.
   std::size_t writeRestartEvery{5000};  ///< Frequency of writing restart files.
-  std::size_t optimizeMCMovesEvery;     ///< Frequency of optimizing MC moves.
+  std::size_t optimizeMCMovesEvery{5000};     ///< Frequency of optimizing MC moves.
 
   ProductionCycleLength productionCycleLength{};  ///< Fixed number of steps of a production cycle.
 
