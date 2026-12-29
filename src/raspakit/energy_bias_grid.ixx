@@ -41,7 +41,8 @@ export [[nodiscard]] constexpr std::string_view energyBiasModeName(EnergyBiasMod
 
 export struct EnergyBiasSettings
 {
-  std::uint64_t versionNumber{2};
+  /// (new since RASPA 3.1.0: one version, whatever is added before the next release)
+  std::uint64_t versionNumber{1};
 
   bool enabled{false};
   EnergyBiasMode mode{EnergyBiasMode::Auto};

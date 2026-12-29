@@ -240,7 +240,9 @@ export struct EnergyStatus
     return v;
   }
 
-  std::uint64_t versionNumber{3};  ///< v2 adds MBX, v3 adds PHAST-MBD.
+  /// The version of the binary restart: 1 is RASPA 3.1.0, 2 everything added since (the MBX energy and the PHAST
+  /// many-body dispersion). One number per release.
+  std::uint64_t versionNumber{2};
   std::size_t numberOfExternalFields{};
   std::size_t numberOfFrameworks{};
   std::size_t numberOfComponents{};

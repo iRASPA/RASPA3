@@ -712,9 +712,7 @@ std::string RunningEnergy::repr() const
 
 Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const RunningEnergy &e)
 {
-  // Keep the previous layouts for runs without a separately evaluated host potential.
-  const std::uint64_t version = e.phastMBD != 0.0 ? 4 : (e.frameworkInternal != 0.0 ? 3 : (e.mbxEnergy != 0.0 ? 2 : 1));
-  archive << version;
+  archive << e.versionNumber;
 
   archive << e.externalFieldVDW;
   archive << e.frameworkMoleculeVDW;
@@ -750,9 +748,10 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Runnin
   archive << e.NoseHooverEnergy;
   archive << e.thermobarostatEnergy;
   archive << e.cmap;
-  if (version >= 2) archive << e.mbxEnergy;
-  if (version >= 3) archive << e.frameworkInternal;
-  if (version >= 4) archive << e.phastMBD;
+  // (version 2, the one after RASPA 3.1.0)
+  archive << e.mbxEnergy;
+  archive << e.frameworkInternal;
+  archive << e.phastMBD;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -807,12 +806,17 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, RunningEnerg
   archive >> e.NoseHooverEnergy;
   archive >> e.thermobarostatEnergy;
   archive >> e.cmap;
+  // (version 2, the one after RASPA 3.1.0: the three were 2, 3 and 4 during the development, numbers that were
+  // never in a release)
   e.mbxEnergy = 0.0;
-  if (versionNumber >= 2) archive >> e.mbxEnergy;
   e.frameworkInternal = 0.0;
-  if (versionNumber >= 3) archive >> e.frameworkInternal;
   e.phastMBD = 0.0;
-  if (versionNumber >= 4) archive >> e.phastMBD;
+  if (versionNumber >= 2)
+  {
+    archive >> e.mbxEnergy;
+    archive >> e.frameworkInternal;
+    archive >> e.phastMBD;
+  }
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

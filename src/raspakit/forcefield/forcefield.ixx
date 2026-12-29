@@ -105,17 +105,10 @@ export struct ForceField
   // Immutable during trial evaluation, including parallel CBMC. No Hamiltonian or archive change.
   std::vector<bool> logMorseSite{};
   std::size_t logCenterType{};
-  /// Highest plain (untagged) version this reader accepts. Plain 1 and 2 are the upstream RASPA3 layouts (2 adds
-  /// useEwaldGuestPolarization); this fork wrote plain 2..6 before upstream used 2, so a plain 2 is told apart on
-  /// reading (see ForceField::readArchive). New fork files carry forkArchiveTag | layout instead.
-  std::uint64_t versionNumber{6};
-  /// Fork-owned version tag ('MB' in the top bytes): never collides with an upstream version number, and an upstream
-  /// reader refuses it as a version that is too new instead of misreading it.
-  static constexpr std::uint64_t forkArchiveTag = 0x4D42'0000'0000'0000;
-  static constexpr std::uint64_t forkArchiveTagMask = 0xFFFF'0000'0000'0000;
-  /// Highest fork layout. 1: useEwaldGuestPolarization after omitInterPolarization, orientation rows with 13
-  /// parameters and the switch radius after the mixing rule. 2: layout 1 followed by the PHAST settings.
-  static constexpr std::uint64_t forkArchiveLayout = 2;
+  /// The version of the binary restart: 1 is RASPA 3.1.0, 2 everything added since (useEwaldGuestPolarization after
+  /// omitInterPolarization; after the mixing rule the orientation rows, with 13 parameters and the switch radius,
+  /// and the PHAST settings). One number per release: what is added before the next release belongs to 2 as well.
+  std::uint64_t versionNumber{2};
 
   std::vector<VDWParameters>
       data{};  ///< Interaction parameters between pseudo-atoms; size is numberOfPseudoAtoms squared.
@@ -507,13 +500,6 @@ export struct ForceField
 
   friend Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const ForceField &f);
   friend Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, ForceField &f);
-  /**
-   * \brief Reads a force field, told whether the enclosing archive was written by this fork.
-   *
-   * Only an untagged version 2 with the external-field type None or GridFile cannot be told apart from its own bytes
-   * (upstream layout vs. this fork's pre-tag layout); the hint decides that case.
-   */
-  static Archive<std::ifstream> &readArchive(Archive<std::ifstream> &archive, ForceField &f, bool writtenByFork);
 
   /**
    * \brief Returns a string representation of the ForceField.

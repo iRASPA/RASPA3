@@ -117,8 +117,10 @@ export struct System
          const MCMoveProbabilities& systemProbabilities = MCMoveProbabilities(), bool writeEnergyLog = false,
          bool computeZeroLoadingHeatOfAdsorption = false, const MBXSystemOptions& mbxOptions = {});
 
-  std::uint64_t versionNumber{
-      5};  ///< (2: RASPA 3.1.0, 3: energy log, zero-loading heat and MBX, 4: MBX schedules, 5: energy-biased insertion)
+  /// The version of the binary restart: 2 is RASPA 3.1.0, 3 everything added since (the energy log, the heat of
+  /// adsorption at zero loading, the MBX state and the energy-biased insertion). One number per release: what is
+  /// added before the next release belongs to 3 as well.
+  std::uint64_t versionNumber{3};
 
   /// The MBX settings, options and caches of the system (mbx/mbx_state.ixx). Without MBX they are unused.
   MBXState mbx{};
@@ -2866,7 +2868,7 @@ export struct System
   /// The MBX part of the binary restart (mbx/system_mbx.cpp). Without 'stored' (a restart of RASPA 3.1.0) the MBX
   /// state is set to its defaults.
   void writeMBXArchive(Archive<std::ofstream>& archive) const;
-  void readMBXArchive(Archive<std::ifstream>& archive, std::uint64_t version, bool forMinimization);
+  void readMBXArchive(Archive<std::ifstream>& archive, bool inArchive, bool forMinimization);
   void releaseMBXCachesForCheckpoint() const;
 
   nlohmann::json moleculeCoordinatesJSON() const;

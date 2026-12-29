@@ -2412,7 +2412,7 @@ namespace
 // so that the reader cannot get out of step with the writer. Device handles, caches and the options that are read
 // from the input of every run are not part of it.
 template <typename SystemType, typename Visitor>
-void visitMBXArchive(SystemType& s, std::uint64_t version, Visitor&& visit)
+void visitMBXArchive(SystemType& s, Visitor&& visit)
 {
   visit(s.mbx.settings, s.mbx.frameworkPermanentEnergy, s.mbx.settingsFilePath, s.mbx.flexibleWater,
         s.mbx.mutualInduction, s.mbx.useGPUPME, s.mbx.gpuFlexibleWaterElectrostatics, s.mbx.minimizationCluster);
@@ -2448,11 +2448,11 @@ void visitMBXArchive(SystemType& s, std::uint64_t version, Visitor&& visit)
   // CBMC and the tuning
   visit(mc.profileCBMC, mc.gpuFrameworkPairDifference, mc.gpuCBMCReusePacking, mc.mbxGPUCBMCTrialGeometry,
         s.forceField.mbxCBMC.gpuBufferedTransfers, mc.autoTunePressure, mc.tuneSnapshot);
-  if (version >= 4)
-    visit(mc.gpuCO2PCGFusion, mc.gpuCO2DampingTable, mc.gpuCO2SplineReuse, mc.gpuWaterPairTensorReuse,
-          mc.gpuWaterPermanentPairReuse, mc.waterOneBodyDA, mc.waterCBMCSharedNeighbors, mc.gpuInductionBlockCache,
-          mc.gpuWaterElectrostaticNeighborList, mc.gpuOptimizedPMEInterpolation, mc.gpuWaterPMEFirst,
-          mc.gpuWaterPolarizableSitesOnly, mc.gpuWaterPCGFusion, mc.gpuWaterIncrementalField);
+  // the schedules
+  visit(mc.gpuCO2PCGFusion, mc.gpuCO2DampingTable, mc.gpuCO2SplineReuse, mc.gpuWaterPairTensorReuse,
+        mc.gpuWaterPermanentPairReuse, mc.waterOneBodyDA, mc.waterCBMCSharedNeighbors, mc.gpuInductionBlockCache,
+        mc.gpuWaterElectrostaticNeighborList, mc.gpuOptimizedPMEInterpolation, mc.gpuWaterPMEFirst,
+        mc.gpuWaterPolarizableSitesOnly, mc.gpuWaterPCGFusion, mc.gpuWaterIncrementalField);
 }
 }  // namespace
 
@@ -2468,10 +2468,12 @@ void System::releaseMBXCachesForCheckpoint() const
 
 void System::writeMBXArchive(Archive<std::ofstream>& archive) const
 {
-  visitMBXArchive(*this, versionNumber, [&archive](const auto&... fields) { ((archive << fields), ...); });
+  visitMBXArchive(*this, [&archive](const auto&... fields) { ((archive << fields), ...); });
 }
 
-void System::readMBXArchive(Archive<std::ifstream>& archive, std::uint64_t version, bool forMinimization)
+// 'inArchive': the file has the MBX state, which every version after RASPA 3.1.0 has (one layout: the system has one
+// version number per release).
+void System::readMBXArchive(Archive<std::ifstream>& archive, bool inArchive, bool forMinimization)
 {
   // Everything that is not in the file starts from its default, also in a system that was in use.
   mbx.acceleration = {};
@@ -2487,9 +2489,9 @@ void System::readMBXArchive(Archive<std::ifstream>& archive, std::uint64_t versi
   mbx.minimizationGPUWaterTrimerCalls.reset();
   retainedCacheCheckpointWrites = 0;
 
-  if (version >= 3)
+  if (inArchive)
   {
-    visitMBXArchive(*this, version, [&archive](auto&... fields) { ((archive >> fields), ...); });
+    visitMBXArchive(*this, [&archive](auto&... fields) { ((archive >> fields), ...); });
   }
   else
   {
@@ -2527,7 +2529,7 @@ void System::readMBXArchive(Archive<std::ifstream>& archive, std::uint64_t versi
   if (mbx.minimizationCluster && (!forMinimization || !usesMBX()))
     throw std::invalid_argument("An isolated MBX cluster checkpoint requires the minimization driver");
 
-  if (version >= 3)
+  if (inArchive)
   {
     if (forMinimization)
       validateMBXMinimization();

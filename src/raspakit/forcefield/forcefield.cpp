@@ -2095,16 +2095,8 @@ std::string_view ForceField::chargeMethodName(ChargeMethod method)
 
 Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const ForceField& f)
 {
-  // Without orientation rows, the guest-field flag or PHAST the file is the plain upstream version 1, which every
-  // reader understands. Anything else is written under the fork tag: a plain number here would collide with the
-  // upstream numbering (upstream version 2 has the guest-field flag but no rows). Layout 2 adds the PHAST settings,
-  // so that an older reader refuses an unknown pair type instead of reading it as no interaction.
-  const bool phastLayout =
-      f.phastMutualPolarization || f.phastMBD || f.phastGPU ||
-      std::ranges::any_of(f.data, [](const VDWParameters& p) { return p.type == VDWParameters::Type::PHAST; }) ||
-      std::ranges::any_of(f.data14, [](const VDWParameters& p) { return p.type == VDWParameters::Type::PHAST; });
-  const bool forkLayout = phastLayout || !f.orientationRows.empty() || f.useEwaldGuestPolarization;
-  archive << (forkLayout ? (ForceField::forkArchiveTag | (phastLayout ? 2u : 1u)) : std::uint64_t{1});
+  // (version 2, the one after RASPA 3.1.0: the guest-field flag, the orientation rows and the PHAST settings)
+  archive << f.versionNumber;
 
   archive << f.data;
   archive << f.data14;
@@ -2142,7 +2134,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const ForceF
 
   archive << f.computePolarization;
   archive << f.omitInterPolarization;
-  if (forkLayout) archive << f.useEwaldGuestPolarization;
+  archive << f.useEwaldGuestPolarization;
 
   archive << f.potentialEnergySurfaceType;
   archive << f.potentialEnergySurfaceOrigin;
@@ -2152,17 +2144,14 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const ForceF
   archive << f.settings;
   // the mixing rule, used again whenever the pair tables are re-mixed after a restart
   archive << f.mixingRule;
-  if (forkLayout)
+  archive << f.orientationRows.size();
+  for (const auto& row : f.orientationRows)
   {
-    archive << f.orientationRows.size();
-    for (const auto& row : f.orientationRows)
-    {
-      archive << row.host << row.center << row.terminal << row.angular;
-      for (std::size_t i = 0; i < 13u; ++i) archive << row.p[i];
-      archive << row.switchOn;
-    }
+    archive << row.host << row.center << row.terminal << row.angular;
+    for (std::size_t i = 0; i < 13u; ++i) archive << row.p[i];
+    archive << row.switchOn;
   }
-  if (phastLayout) archive << f.phastMutualPolarization << f.phastMBD << f.phastMBDDamping << f.phastGPU;
+  archive << f.phastMutualPolarization << f.phastMBD << f.phastMBDDamping << f.phastGPU;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -2173,54 +2162,19 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const ForceF
 
 Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ForceField& f)
 {
-  return ForceField::readArchive(archive, f, false);
-}
-
-Archive<std::ifstream>& ForceField::readArchive(Archive<std::ifstream>& archive, ForceField& f, bool writtenByFork)
-{
   std::uint64_t versionNumber;
   archive >> versionNumber;
-
-  // The layouts this reader knows:
-  //   plain 1            upstream and fork: no guest-field flag, no orientation rows
-  //   plain 2 (upstream) guest-field flag after omitInterPolarization, no orientation rows
-  //   plain 2 (fork)     no guest-field flag, orientation rows with 10 parameters
-  //   plain 3, 4         (fork) rows with 13 parameters; 4 adds the switch radius
-  //   plain 5            (fork) guest-field flag, rows with 13 parameters and the switch radius
-  //   tag | 1            (fork) as plain 5
-  //   plain 6, tag | 2   (fork) as plain 5, then the PHAST settings
-  bool guestFlag{false};
-  bool rows{false};
-  std::size_t rowParameters{13};
-  bool switchRadius{false};
-  bool phastFields{false};
-  bool ambiguousPlainTwo{false};
-  if ((versionNumber & ForceField::forkArchiveTagMask) == ForceField::forkArchiveTag)
-  {
-    const std::uint64_t layout = versionNumber & ~ForceField::forkArchiveTagMask;
-    if (layout < 1 || layout > ForceField::forkArchiveLayout)
-      throw std::runtime_error(std::format("Invalid fork layout {} reading 'ForceField' (this build reads 1..{})\n",
-                                           layout, ForceField::forkArchiveLayout));
-    guestFlag = rows = switchRadius = true;
-    phastFields = layout >= 2;
-  }
-  else if (versionNumber == 0 || versionNumber > f.versionNumber)
+  // The versions of a release, and no other: 1 is RASPA 3.1.0, 2 is everything that was added since. The versions
+  // that the development in between gave each addition (up to 6, and a tag in the upper bytes for the layouts of
+  // the MBX fork, of which a plain 2 had two meanings that were told apart by the bytes that followed and by the
+  // version of the system around it) were never in a release, and files written with them are not read.
+  if (versionNumber == 0 || versionNumber > f.versionNumber)
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'ForceField' at line {} in file {}\n",
                                          location.line(), location.file_name()));
   }
-  else if (versionNumber == 2)
-  {
-    ambiguousPlainTwo = true;
-  }
-  else if (versionNumber >= 3)
-  {
-    rows = true;
-    switchRadius = versionNumber >= 4;
-    guestFlag = versionNumber >= 5;
-    phastFields = versionNumber >= 6;
-  }
+  const bool sinceRelease = versionNumber >= 2;
 
   archive >> f.data;
   archive >> f.data14;
@@ -2259,43 +2213,8 @@ Archive<std::ifstream>& ForceField::readArchive(Archive<std::ifstream>& archive,
   archive >> f.computePolarization;
   archive >> f.omitInterPolarization;
   f.useEwaldGuestPolarization = false;
-  if (ambiguousPlainTwo)
-  {
-    // Read the next eight bytes as one word. In the fork layout they are the external-field type (0..16); in the
-    // upstream layout they are the guest-field flag (0 or 1) followed by the low seven bytes of that type.
-    std::uint64_t word{};
-    archive >> word;
-    constexpr std::uint64_t lastType = std::to_underlying(PotentialEnergySurfaceType::RectangleZ);
-    bool upstream{};
-    if (word >= 256)
-      upstream = true;  // a type above 255 does not exist: the low byte is the flag
-    else if (word >= 2)
-      upstream = false;  // neither 0 nor 1 can be the flag
-    else
-      upstream = !writtenByFork;  // type None/GridFile vs. flag with type None: the byte stream cannot tell
-    if (upstream)
-    {
-      if ((word & 0xFFu) > 1u) throw std::runtime_error("Invalid guest-field flag reading 'ForceField'\n");
-      std::uint8_t highByte{};
-      archive >> highByte;
-      const std::uint64_t type = (word >> 8) | (static_cast<std::uint64_t>(highByte) << 56);
-      if (type > lastType) throw std::runtime_error("Invalid external-field type reading 'ForceField'\n");
-      f.useEwaldGuestPolarization = (word & 0xFFu) != 0;
-      f.potentialEnergySurfaceType = static_cast<PotentialEnergySurfaceType>(type);
-    }
-    else
-    {
-      if (word > lastType) throw std::runtime_error("Invalid external-field type reading 'ForceField'\n");
-      f.potentialEnergySurfaceType = static_cast<PotentialEnergySurfaceType>(word);
-      rows = true;
-      rowParameters = 10;
-    }
-  }
-  else
-  {
-    if (guestFlag) archive >> f.useEwaldGuestPolarization;
-    archive >> f.potentialEnergySurfaceType;
-  }
+  if (sinceRelease) archive >> f.useEwaldGuestPolarization;
+  archive >> f.potentialEnergySurfaceType;
   archive >> f.potentialEnergySurfaceOrigin;
   archive >> f.externalFieldGridFileName;
   archive >> f.externalFieldGeometryParameters;
@@ -2303,7 +2222,7 @@ Archive<std::ifstream>& ForceField::readArchive(Archive<std::ifstream>& archive,
   archive >> f.settings;
   archive >> f.mixingRule;
   f.orientationRows.clear();
-  if (rows)
+  if (sinceRelease)
   {
     std::size_t n{};
     archive >> n;
@@ -2314,8 +2233,8 @@ Archive<std::ifstream>& ForceField::readArchive(Archive<std::ifstream>& archive,
       archive >> row.host >> row.center >> row.terminal >> row.angular;
       if (std::max({row.host, row.center, row.terminal}) >= f.pseudoAtoms.size())
         throw std::runtime_error("Invalid orientation type in restart");
-      for (std::size_t i = 0; i < rowParameters; ++i) archive >> row.p[i];
-      if (switchRadius) archive >> row.switchOn;
+      for (std::size_t i = 0; i < 13u; ++i) archive >> row.p[i];
+      archive >> row.switchOn;
       const auto& p = row.p;
       if (row.switchOn != 0.0 && !(row.angular && row.switchOn > 0.0 && row.switchOn < p[9] && isFiniteValue(p[9])))
         throw std::runtime_error("Invalid angular Morse switch radius in restart");
@@ -2328,7 +2247,7 @@ Archive<std::ifstream>& ForceField::readArchive(Archive<std::ifstream>& archive,
   }
   f.phastMutualPolarization = f.phastMBD = f.phastGPU = false;
   f.phastMBDDamping = 3.042;
-  if (phastFields) archive >> f.phastMutualPolarization >> f.phastMBD >> f.phastMBDDamping >> f.phastGPU;
+  if (sinceRelease) archive >> f.phastMutualPolarization >> f.phastMBD >> f.phastMBDDamping >> f.phastGPU;
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

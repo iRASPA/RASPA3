@@ -220,7 +220,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, EnergyBiasSe
 {
   std::uint64_t versionNumber{};
   archive >> versionNumber;
-  if (versionNumber > s.versionNumber)
+  if (versionNumber == 0 || versionNumber > s.versionNumber)
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'EnergyBiasSettings' at line {} in file {}\n",
@@ -240,15 +240,10 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, EnergyBiasSe
   archive >> s.tempering;
   archive >> s.floorFraction;
   archive >> s.boundaryEnvelope;
-  s.temperingSpecified = false;
-  s.rebuildEveryFrameworkMoves.reset();
-  s.rebuildRMSDrift = 0.35;
-  if (versionNumber >= 2)
-  {
-    archive >> s.temperingSpecified;
-    archive >> s.rebuildEveryFrameworkMoves;
-    archive >> s.rebuildRMSDrift;
-  }
+  // (the settings are new since RASPA 3.1.0 and have one version, with all of their fields)
+  archive >> s.temperingSpecified;
+  archive >> s.rebuildEveryFrameworkMoves;
+  archive >> s.rebuildRMSDrift;
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber{};

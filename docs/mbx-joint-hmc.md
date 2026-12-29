@@ -78,9 +78,9 @@ and `X_local`, including their separate log entries. The radial gradient
 includes the derivative of $S$. Radial pair and linker terms keep their own
 cutoffs.
 
-A force field with any switched row (11-value, 14-value, or `"SwitchOn"`) uses binary archive version 4. All other
-inputs retain their previous v1–v3 layouts. Restart from the same build when using
-an experimental binary that stored the switch radius in a custom v3 layout.
+The switch radius of every row is part of the force-field archive of the version after RASPA 3.1.0 (version 2,
+which has one layout whatever the rows hold). Checkpoints of development builds that gave the switched rows a
+version of their own are not read: start those runs again.
 
 ## Per-cycle energy components for angular Morse sites
 

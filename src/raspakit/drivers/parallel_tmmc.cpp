@@ -9986,10 +9986,9 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Parall
     archive << test.recenteredWeakLinks;
     archive << test.squares << test.localSquares << test.savedBias << test.stabilityTotals;
     archive << test.stabilityCycle << test.stableIntervals;
-    if (ptmmc.versionNumber >= 3) archive << test.coverageTrials;
-    if (ptmmc.versionNumber >= 4)
-      archive << test.failedSamples << test.failedCrossings << test.travelWait << test.testHelpers
-              << test.helperCrossings << test.helperWalkers;
+    archive << test.coverageTrials;
+    archive << test.failedSamples << test.failedCrossings << test.travelWait << test.testHelpers
+            << test.helperCrossings << test.helperWalkers;
   }
 
   archive << ptmmc.automaticWindows;
@@ -10064,26 +10063,22 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Parall
   for (const auto& helper : ptmmc.equilibrationHelpers)
   {
     archive << helper.slot << helper.target << helper.rng << helper.system;
-    if (ptmmc.versionNumber >= 4)
-      archive << helper.tested << helper.crossed << helper.travel.biasHeld << helper.travel.lastEnd;
+    archive << helper.tested << helper.crossed << helper.travel.biasHeld << helper.travel.lastEnd;
   }
-  if (ptmmc.versionNumber >= 4)
-  {
-    archive << ptmmc.overlapStates.size();
-    for (const auto& states : ptmmc.overlapStates)
-      for (const auto& state : states)
-      {
-        archive << state.has_value();
-        if (state) archive << *state;
-      }
-    archive << ptmmc.retainedLinks.size();
-    for (const auto& links : ptmmc.retainedLinks)
+  archive << ptmmc.overlapStates.size();
+  for (const auto& states : ptmmc.overlapStates)
+    for (const auto& state : states)
     {
-      archive << links.size();
-      for (const auto& [counts, supportPerTrial] : links)
-        archive << counts.up << counts.down << counts.forwardTotal << counts.reverseTotal << counts.maxUp
-                << counts.maxDown << counts.fugacityRatio << counts.upSquares << counts.downSquares << supportPerTrial;
+      archive << state.has_value();
+      if (state) archive << *state;
     }
+  archive << ptmmc.retainedLinks.size();
+  for (const auto& links : ptmmc.retainedLinks)
+  {
+    archive << links.size();
+    for (const auto& [counts, supportPerTrial] : links)
+      archive << counts.up << counts.down << counts.forwardTotal << counts.reverseTotal << counts.maxUp
+              << counts.maxDown << counts.fugacityRatio << counts.upSquares << counts.downSquares << supportPerTrial;
   }
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
 
@@ -10262,13 +10257,9 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
       archive >> test.recenteredWeakLinks;
       archive >> test.squares >> test.localSquares >> test.savedBias >> test.stabilityTotals;
       archive >> test.stabilityCycle >> test.stableIntervals;
-      test.coverageTrials.clear();
-      if (versionNumber >= 3) archive >> test.coverageTrials;
-      test.failedSamples = test.failedCrossings = test.travelWait = 0uz;
-      test.testHelpers = test.helperCrossings = test.helperWalkers = 0uz;
-      if (versionNumber >= 4)
-        archive >> test.failedSamples >> test.failedCrossings >> test.travelWait >> test.testHelpers >>
-            test.helperCrossings >> test.helperWalkers;
+      archive >> test.coverageTrials;
+      archive >> test.failedSamples >> test.failedCrossings >> test.travelWait >> test.testHelpers >>
+          test.helperCrossings >> test.helperWalkers;
     }
 
     archive >> ptmmc.automaticWindows;
@@ -10512,8 +10503,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
     for (auto& helper : ptmmc.equilibrationHelpers)
     {
       archive >> helper.slot >> helper.target >> helper.rng >> helper.system;
-      if (versionNumber >= 4)
-        archive >> helper.tested >> helper.crossed >> helper.travel.biasHeld >> helper.travel.lastEnd;
+      archive >> helper.tested >> helper.crossed >> helper.travel.biasHeld >> helper.travel.lastEnd;
       if (helper.slot >= equilibrationSlots.size() || helper.target >= equilibrationSlots.size() || equilibrationSlots[helper.slot] ||
           !qualifiedForParking(ptmmc, helper.slot) ||
           (ptmmc.windowTravelTests[helper.target].biasHeld && !helper.tested) ||
@@ -10536,40 +10526,37 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
     // Helper increments were already merged at the checkpoint barrier.
     std::erase_if(ptmmc.equilibrationHelpers, [&](const auto& helper) { return !parkedWalker(ptmmc, helper.slot); });
     ptmmc.overlapStates.clear();
-    if (versionNumber >= 4)
+    archive >> count;
+    if (count && (count != ptmmc.systems.size() || count != ptmmc.windowTravelTests.size()))
+      throw std::runtime_error("ParallelTMMC: invalid overlap state count");
+    ptmmc.overlapStates.resize(count);
+    for (auto& states : ptmmc.overlapStates)
+      for (auto& state : states)
+      {
+        bool present{};
+        archive >> present;
+        if (present) archive >> state.emplace();
+      }
+    archive >> count;
+    if (count && (!ptmmc.hybridTM || count != ptmmc.numberOfTemperatures))
+      throw std::runtime_error("ParallelTMMC: invalid retained link count");
+    ptmmc.retainedLinks.resize(count);
+    for (auto& links : ptmmc.retainedLinks)
     {
       archive >> count;
-      if (count && (count != ptmmc.systems.size() || count != ptmmc.windowTravelTests.size()))
-        throw std::runtime_error("ParallelTMMC: invalid overlap state count");
-      ptmmc.overlapStates.resize(count);
-      for (auto& states : ptmmc.overlapStates)
-        for (auto& state : states)
-        {
-          bool present{};
-          archive >> present;
-          if (present) archive >> state.emplace();
-        }
-      archive >> count;
-      if (count && (!ptmmc.hybridTM || count != ptmmc.numberOfTemperatures))
+      // (a contracted ceiling leaves the records above it)
+      if (count > (std::max(ptmmc.maxMacrostate, ptmmc.ceilingLimit) - ptmmc.minMacrostate) *
+                      ptmmc.systems.front().tmmc.lambdaBinCount())
         throw std::runtime_error("ParallelTMMC: invalid retained link count");
-      ptmmc.retainedLinks.resize(count);
-      for (auto& links : ptmmc.retainedLinks)
-      {
-        archive >> count;
-        // (a contracted ceiling leaves the records above it)
-        if (count > (std::max(ptmmc.maxMacrostate, ptmmc.ceilingLimit) - ptmmc.minMacrostate) *
-                        ptmmc.systems.front().tmmc.lambdaBinCount())
-          throw std::runtime_error("ParallelTMMC: invalid retained link count");
-        links.assign(count, {});
-        for (auto& [counts, supportPerTrial] : links)
-          for (double* x : {&counts.up, &counts.down, &counts.forwardTotal, &counts.reverseTotal, &counts.maxUp,
-                            &counts.maxDown, &counts.fugacityRatio, &counts.upSquares, &counts.downSquares,
-                            &supportPerTrial})
-          {
-            archive >> *x;
-            if (!isFiniteValue(*x) || *x < 0.0) throw std::runtime_error("ParallelTMMC: invalid retained link");
-          }
-      }
+      links.assign(count, {});
+      for (auto& [counts, supportPerTrial] : links)
+        for (double* x : {&counts.up, &counts.down, &counts.forwardTotal, &counts.reverseTotal, &counts.maxUp,
+                          &counts.maxDown, &counts.fugacityRatio, &counts.upSquares, &counts.downSquares,
+                          &supportPerTrial})
+        {
+          archive >> *x;
+          if (!isFiniteValue(*x) || *x < 0.0) throw std::runtime_error("ParallelTMMC: invalid retained link");
+        }
     }
   }
   std::uint64_t magicNumber;

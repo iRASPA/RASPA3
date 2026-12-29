@@ -22,7 +22,7 @@ Set the keys in the MBX-enabled `Systems` entry of `simulation.json`. On a fresh
 | `MBXBlockWasteRecycling` | Record optional waste-recycling estimates of mean loading and energy in production. |
 | `TrackMBXInductionFraction` | Record the signed induction fraction. Defaults to on for positive block length and off for per-move sampling. |
 
-An explicit JSON value overrides the corresponding environment variable or checkpoint setting, including `false` and `0`. On binary restart, an omitted option restores its saved value when available. A pending guest Ewald block finishes with its original reference. Subsequent blocks use the input value of `MBXBlockGuestEwald`, which defaults to false. Older upstream system archives through version 5 have no saved acceleration settings. Restore environment-only settings in the continuation process.
+An explicit JSON value overrides the corresponding environment variable or checkpoint setting, including `false` and `0`. On binary restart, an omitted option restores its saved value when available. A pending guest Ewald block finishes with its original reference. Subsequent blocks use the input value of `MBXBlockGuestEwald`, which defaults to false. System archives of RASPA 3.1.0 (version 2) have no saved acceleration settings. Restore environment-only settings in the continuation process.
 
 ### Using the polarization block during equilibration
 

@@ -3335,19 +3335,13 @@ TEST(TMMC_HYBRID, cumulative_bias_requires_two_fresh_intervals_across_restart)
   EXPECT_EQ(driver.windowTravelTests, restored.windowTravelTests);
   ASSERT_EQ(restored.seedProbes.size(), 1uz);
   EXPECT_DOUBLE_EQ(restored.seedProbes[0].moleculesPerCell, 7.0);
-  // A version 2 checkpoint uses the stability snapshot for both clocks.
-  driver.versionNumber = 2;
-  ParallelTMMC legacy(makeSystem(), {300.0}, p);
-  roundTrip(driver, legacy, "tmmc_stationarity_v2");
-  EXPECT_EQ(driver.windowTravelTests, legacy.windowTravelTests);
-  EXPECT_EQ(legacy.versionNumber, 4uz);
-  // A version 3 checkpoint knows the progress counts, but nothing of the shared tests. What the driver held before
-  // reading does not survive.
+  // The checkpoint has one version after RASPA 3.1.0, with all of the state of the tests: the progress counts, the
+  // totals of the failed tests, the wait before a test, the share of the helpers and the recorded overlap states.
+  // (They were versions 3 and 4 during the development, numbers that were never in a release.)
+  EXPECT_EQ(driver.versionNumber, 2uz);
   {
-    driver.versionNumber = 3;
     const auto saved = test;
     test.coverageTrials.assign(2uz * (driver.systems[0].tmmc.bias.size() - 1uz), 3.0);
-    const auto expected = driver.windowTravelTests;
     test.failedSamples = 100;
     test.failedCrossings = 1;
     test.travelWait = 5000;
@@ -3356,22 +3350,14 @@ TEST(TMMC_HYBRID, cumulative_bias_requires_two_fresh_intervals_across_restart)
     test.helperWalkers = 1;
     driver.overlapStates.resize(1);
     driver.overlapStates[0][1] = driver.systems[0];
-    ParallelTMMC third(makeSystem(), {300.0}, p);
-    third.windowTravelTests = driver.windowTravelTests;
-    third.overlapStates = driver.overlapStates;
-    roundTrip(driver, third, "tmmc_stationarity_v3");
-    EXPECT_EQ(expected, third.windowTravelTests);
-    EXPECT_TRUE(third.overlapStates.empty());
-    EXPECT_EQ(third.versionNumber, 4uz);
-    // Version 4 keeps all of it.
-    driver.versionNumber = 4;
-    ParallelTMMC fourth(makeSystem(), {300.0}, p);
-    roundTrip(driver, fourth, "tmmc_stationarity_v4");
-    EXPECT_EQ(driver.windowTravelTests, fourth.windowTravelTests);
-    ASSERT_EQ(fourth.overlapStates.size(), 1uz);
-    EXPECT_FALSE(fourth.overlapStates[0][0].has_value());
-    ASSERT_TRUE(fourth.overlapStates[0][1].has_value());
-    EXPECT_EQ(fourth.overlapStates[0][1]->numberOfIntegerMoleculesPerComponent,
+    ParallelTMMC complete(makeSystem(), {300.0}, p);
+    roundTrip(driver, complete, "tmmc_stationarity_complete");
+    EXPECT_EQ(driver.windowTravelTests, complete.windowTravelTests);
+    EXPECT_EQ(complete.versionNumber, 2uz);
+    ASSERT_EQ(complete.overlapStates.size(), 1uz);
+    EXPECT_FALSE(complete.overlapStates[0][0].has_value());
+    ASSERT_TRUE(complete.overlapStates[0][1].has_value());
+    EXPECT_EQ(complete.overlapStates[0][1]->numberOfIntegerMoleculesPerComponent,
               driver.systems[0].numberOfIntegerMoleculesPerComponent);
     driver.overlapStates.clear();
     test = saved;

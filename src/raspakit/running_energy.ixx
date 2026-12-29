@@ -541,7 +541,9 @@ export struct RunningEnergy
     return *this;
   }
 
-  std::uint64_t versionNumber{4};  ///< Version number for serialization.
+  /// The version of the binary restart: 1 is RASPA 3.1.0, 2 everything added since (the MBX energy, the internal
+  /// energy of the framework and the PHAST many-body dispersion). One number per release.
+  std::uint64_t versionNumber{2};
 
   double externalFieldVDW;         ///< Energy from van der Waals interactions with external field.
   double frameworkMoleculeVDW;     ///< Energy from van der Waals interactions between framework and molecules.

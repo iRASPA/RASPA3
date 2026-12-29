@@ -366,9 +366,9 @@ export struct ParallelTMMC
   ParallelTMMC(System templateSystem, std::vector<double> temperatures,
                ParallelTMMCParameters parameters = {});
 
-  /// Version 3 separates stall detection from cumulative bias snapshots. Version 4 adds the totals of the failed tests,
-  /// the wait before a test, the share of the helpers in it and the recorded overlap states.
-  std::uint64_t versionNumber{4};
+  /// The version of the binary restart: 1 is RASPA 3.1.0 (fixed windows and run lengths), 2 everything added since.
+  /// One number per release: what is added before the next release belongs to 2 as well.
+  std::uint64_t versionNumber{2};
   std::vector<std::vector<double>> previousSharedIncrements;
   std::vector<std::vector<double>> previousSharedMass;
   std::size_t stableCeilingSince{0};

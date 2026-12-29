@@ -49,16 +49,20 @@ For Mg-MOF-74 Morse comparisons, check the tail correction in both force fields.
 
 Use the [restart guide](manual/restart.md) for supported coordinate and binary restarts. A binary restart contains the text of the MBX settings of the first run. That text includes the PME values that `simulation.json` gave. The system archive has no new field for the six PME keys and for the default of the state-energy reuse. Checkpoints written by the RASPA3.0.21-MBX fork or by earlier development versions are not read: start those runs again.
 
-### Archive version numbers shared with upstream
+### Archive version numbers
 
-The fork stores fields that upstream does not have in archives whose version numbers upstream also increments. Check these at every upstream merge (`git diff upstream/main -- '*.cpp' | grep -n versionNumber`):
+An archived class has one version number per packaged RASPA release: the number of the last release, or one more for everything that was added since. Fields added before the next release join that one number, and the reader takes the numbers of releases only. The numbers that the development between two releases gave to single additions, and the tagged force-field layouts of the fork, were never in a release: checkpoints written with them are not read, start those runs again.
 
-| Archive | Upstream | Fork | How the fork tells them apart |
+| Archive | RASPA 3.1.0 | Now | What the new number adds |
 | :--- | :--- | :--- | :--- |
-| `ForceField` | 1, 2 (guest-field flag) | plain 1; tag `0x4D42…` \| layout 1 (guest-field flag, orientation rows, switch radius) or layout 2 (+ PHAST settings); older fork files plain 2..6 | Tagged versions cannot collide. A plain 2 is read in the upstream layout unless its bytes show the fork layout; for the external-field types `None`/`GridFile` the enclosing `System` version (≥ 5 = fork) decides. Upstream moving `ForceField` to 3 or more collides with the old fork files 3..6. |
-| `System` | 4 | 5 (energy-bias settings) | Not yet: upstream moving to 5 collides. Move the fork fields under a tag then, and revisit the `ForceField` plain-2 hint. |
-| `RunningEnergy` | 2 | 3 (`frameworkInternal`), 4 (`phastMBD`) | Written as 1 or 2 unless `frameworkInternal` or `phastMBD` is non-zero; upstream moving to 3 collides with files that carry those terms. |
-| `EnergyStatus` | 2 | 3 (`phastMBD`) | Written as 2 unless `phastMBD` is non-zero; upstream moving to 3 collides with PHAST-MBD checkpoints. |
+| `ForceField` | 1 | 2 | guest-field flag, orientation rows (13 parameters and the switch radius), PHAST settings |
+| `System` | 2 | 3 | energy log, zero-loading heat of adsorption, MBX state and schedules, energy-bias settings |
+| `RunningEnergy` | 1 | 2 | `mbxEnergy`, `frameworkInternal`, `phastMBD` |
+| `EnergyStatus` | 1 | 2 | `mbxEnergy`, `phastMBD` |
+| `ParallelTMMC` | 1 | 2 | automatic equilibration, windows and production, and the state of the window tests |
+| `EnergyBiasSettings` | (new) | 1 | all of its fields |
+
+Check at a merge that no number is more than one above the last release tag (`git show <tag>:<file> | grep versionNumber`).
 
 Energy-bias maps are not stored in the binary restart. They are rebuilt from the restored host when the run continues, so on a flexible or UFF host a restart in production continues with a map of the host at the restart, not the map fixed at the start of production. Each map gives an exact kernel; the change is one state-dependent switch per restart.
 

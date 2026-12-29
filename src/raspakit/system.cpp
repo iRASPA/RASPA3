@@ -3687,13 +3687,12 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   // they are derived data that can dominate the checkpoint size and are rebuilt deterministically
   // on restart (MonteCarlo/MolecularDynamics::createInterpolationGrids).
 
-  // (version 3 & 4: MBX state and schedules)
+  // (version 3, the one after RASPA 3.1.0: the energy log, the heat of adsorption at zero loading, the MBX state
+  // and the energy-biased insertion)
   archive << s.writeEnergyLog;
   archive << s.computeZeroLoadingHeatOfAdsorption;
   s.writeMBXArchive(archive);
-
-  // (version 5: energy-biased insertion)
-  if (s.versionNumber >= 5) archive << s.energyBiasSettings << s.componentEnergyBiasEnabled;
+  archive << s.energyBiasSettings << s.componentEnergyBiasEnabled;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -3773,10 +3772,7 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
 
   archive >> s.idealGasEnergiesPerComponent;
 
-  // System version 5 is this fork's (energy-biased insertion); it tells the force-field reader who wrote an untagged
-  // force-field version 2 in the one case its bytes cannot (see ForceField::readArchive). Re-check when upstream
-  // moves System past version 4 (docs/mbx-upstream-sync.md).
-  ForceField::readArchive(archive, s.forceField, versionNumber >= 5);
+  archive >> s.forceField;
   s.forceField.hasPermanentDipoles = s.hasBondDipoles();
   archive >> s.hasExternalField;
 
@@ -3948,7 +3944,9 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
     s.polymerLinks.rebuild(s.forceField, s.components, s.numberOfMoleculesPerComponent, s.spanOfMoleculeAtoms());
   }
 
-  // (version 3: the energy log, the heat of adsorption at zero loading and MBX)
+  // (version 3, the one after RASPA 3.1.0: the energy log, the heat of adsorption at zero loading, the MBX state
+  // and the energy-biased insertion. The numbers 4 and 5 that the last two had during the development were never in
+  // a release. A file of RASPA 3.1.0 has none of this.)
   s.writeEnergyLog = false;
   s.computeZeroLoadingHeatOfAdsorption = false;
   s.acceptedLogSnapshotFlushes = 0;
@@ -3957,8 +3955,8 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
     archive >> s.writeEnergyLog;
     archive >> s.computeZeroLoadingHeatOfAdsorption;
   }
-  s.readMBXArchive(archive, versionNumber, forMinimization);
-  if (versionNumber >= 5)
+  s.readMBXArchive(archive, versionNumber >= 3, forMinimization);
+  if (versionNumber >= 3)
   {
     archive >> s.energyBiasSettings >> s.componentEnergyBiasEnabled;
     if (s.componentEnergyBiasEnabled.size() != s.components.size())

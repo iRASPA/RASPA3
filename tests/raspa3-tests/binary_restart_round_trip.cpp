@@ -22,6 +22,8 @@ import mc_moves_move_types;
 import mc_moves_random_translation;
 import double3;
 import running_energy;
+import energy_status;
+import energy_dudlambda;
 import ewald_structure_factor;
 import mc_moves_probabilities;
 import json;
@@ -55,7 +57,7 @@ void roundTrip(const T& original, T& restored, std::string_view name)
 
 }  // namespace
 
-TEST(BINARY_RESTART_ROUND_TRIP, mbx_schedules_are_versioned_independently_of_device_availability)
+TEST(BINARY_RESTART_ROUND_TRIP, mbx_schedules_are_kept_independently_of_device_availability)
 {
   const auto ff = ForceField::makeZeoliteForceField(12.0, true, false, true);
   System original(ff, SimulationBox(26.0, 28.0, 30.0), false, 300.0, 1.e4, 1.0, {},
@@ -82,9 +84,118 @@ TEST(BINARY_RESTART_ROUND_TRIP, mbx_schedules_are_versioned_independently_of_dev
   roundTrip(original, restored, "mbx_schedules");
   for (auto flag : flags) EXPECT_TRUE(restored.mbx.acceleration.*flag);
 
-  original.versionNumber = 3;
-  roundTrip(original, restored, "mbx_before_schedules");
-  for (auto flag : flags) EXPECT_FALSE(restored.mbx.acceleration.*flag);
+  // (the system has one version after RASPA 3.1.0, and the schedules are part of it)
+  EXPECT_EQ(original.versionNumber, 3uz);
+  EXPECT_EQ(restored.versionNumber, 3uz);
+}
+
+// The energies have one version after RASPA 3.1.0, with every term that was added since at the end; a file of the
+// release is the same without those terms. (The writer used to choose the number by which of the terms were not
+// zero, 1 to 4, and the reader took each number of the development for a layout.)
+TEST(BINARY_RESTART_ROUND_TRIP, the_energies_have_the_version_of_the_release_and_one_more)
+{
+  const auto bytesOf = [](const auto& object)
+  {
+    TemporaryFile file("energies_written.bin", "");
+    {
+      std::ofstream stream(file.path(), std::ios::binary);
+      Archive<std::ofstream> archive(stream);
+      archive << object;
+    }
+    std::ifstream stream(file.path(), std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(stream), {});
+  };
+  // reads the bytes, which must be used up to the last one; false where the reader refuses them
+  const auto readInto = [](const std::string& bytes, auto& object)
+  {
+    TemporaryFile file("energies_read.bin", "");
+    {
+      std::ofstream stream(file.path(), std::ios::binary);
+      stream.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    }
+    std::ifstream stream(file.path(), std::ios::binary);
+    Archive<std::ifstream> archive(stream);
+    try
+    {
+      archive >> object;
+    }
+    catch (const std::runtime_error&)
+    {
+      return false;
+    }
+    EXPECT_TRUE(stream.good());
+    EXPECT_EQ(stream.peek(), std::char_traits<char>::eof());
+    return true;
+  };
+  const auto withVersion = [](std::string bytes, std::uint64_t version)
+  {
+    std::memcpy(bytes.data(), &version, sizeof(version));
+    return bytes;
+  };
+
+  {
+    RunningEnergy original{};
+    original.moleculeMoleculeVDW = -12.5;
+    original.cmap = 0.75;
+    original.mbxEnergy = 1.5;
+    original.frameworkInternal = 2.5;
+    original.phastMBD = 3.5;
+    ASSERT_EQ(original.versionNumber, 2u);
+    const std::string bytes = bytesOf(original);
+    std::uint64_t written{};
+    std::memcpy(&written, bytes.data(), sizeof(written));
+    EXPECT_EQ(written, 2u);
+    // (also with nothing in the terms that were added: the number is that of the build, not of the values)
+    std::memcpy(&written, bytesOf(RunningEnergy{}).data(), sizeof(written));
+    EXPECT_EQ(written, 2u);
+
+    RunningEnergy restored{};
+    ASSERT_TRUE(readInto(bytes, restored));
+    EXPECT_DOUBLE_EQ(restored.moleculeMoleculeVDW, -12.5);
+    EXPECT_DOUBLE_EQ(restored.mbxEnergy, 1.5);
+    EXPECT_DOUBLE_EQ(restored.frameworkInternal, 2.5);
+    EXPECT_DOUBLE_EQ(restored.phastMBD, 3.5);
+
+    // RASPA 3.1.0: the same without the three terms at the end
+    const std::string released = withVersion(bytes.substr(0, bytes.size() - 3 * sizeof(double)), 1);
+    ASSERT_TRUE(readInto(released, restored));
+    EXPECT_DOUBLE_EQ(restored.moleculeMoleculeVDW, -12.5);
+    EXPECT_DOUBLE_EQ(restored.cmap, 0.75);
+    EXPECT_DOUBLE_EQ(restored.mbxEnergy, 0.0);
+    EXPECT_DOUBLE_EQ(restored.frameworkInternal, 0.0);
+    EXPECT_DOUBLE_EQ(restored.phastMBD, 0.0);
+
+    for (const std::uint64_t version : {3u, 4u}) EXPECT_FALSE(readInto(withVersion(bytes, version), restored));
+  }
+  {
+    EnergyStatus original(1, 1, 2);
+    original.polarizationEnergy = EnergyDuDlambda(-4.0, 0.25);
+    original.mbxEnergy = EnergyDuDlambda(1.5, 0.5);
+    original.phastMBD = EnergyDuDlambda(3.5, 0.0);
+    ASSERT_EQ(original.versionNumber, 2u);
+    const std::string bytes = bytesOf(original);
+    std::uint64_t written{};
+    std::memcpy(&written, bytes.data(), sizeof(written));
+    EXPECT_EQ(written, 2u);
+    std::memcpy(&written, bytesOf(EnergyStatus(1, 1, 2)).data(), sizeof(written));
+    EXPECT_EQ(written, 2u);
+
+    EnergyStatus restored{};
+    ASSERT_TRUE(readInto(bytes, restored));
+    EXPECT_DOUBLE_EQ(restored.polarizationEnergy.energy, -4.0);
+    EXPECT_DOUBLE_EQ(restored.mbxEnergy.energy, 1.5);
+    EXPECT_DOUBLE_EQ(restored.mbxEnergy.dUdlambda, 0.5);
+    EXPECT_DOUBLE_EQ(restored.phastMBD.energy, 3.5);
+
+    const std::size_t term = bytesOf(EnergyDuDlambda(0.0, 0.0)).size();
+    const std::string released = withVersion(bytes.substr(0, bytes.size() - 2 * term), 1);
+    ASSERT_TRUE(readInto(released, restored));
+    EXPECT_DOUBLE_EQ(restored.polarizationEnergy.energy, -4.0);
+    EXPECT_DOUBLE_EQ(restored.mbxEnergy.energy, 0.0);
+    EXPECT_DOUBLE_EQ(restored.phastMBD.energy, 0.0);
+
+    EXPECT_FALSE(readInto(withVersion(bytes, 3), restored));
+  }
 }
 
 TEST(BINARY_RESTART_ROUND_TRIP, co2_spline_reuse_follows_the_restart_device)

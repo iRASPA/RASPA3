@@ -170,8 +170,7 @@ std::string EnergyStatus::repr() const
 
 Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const EnergyStatus &e)
 {
-  const std::uint64_t version = e.phastMBD.energy != 0.0 ? 3 : 2;
-  archive << version;
+  archive << e.versionNumber;
 
   archive << e.numberOfExternalFields;
   archive << e.numberOfFrameworks;
@@ -192,8 +191,9 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Energy
   archive << e.translationalKineticEnergy;
   archive << e.rotationalKineticEnergy;
   archive << e.noseHooverEnergy;
-  archive << e.mbxEnergy;  // (version 2)
-  if (version >= 3) archive << e.phastMBD;
+  // (version 2, the one after RASPA 3.1.0)
+  archive << e.mbxEnergy;
+  archive << e.phastMBD;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -232,10 +232,15 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, EnergyStatus
   archive >> e.translationalKineticEnergy;
   archive >> e.rotationalKineticEnergy;
   archive >> e.noseHooverEnergy;
+  // (version 2, the one after RASPA 3.1.0: the second was version 3 during the development, a number that was
+  // never in a release)
   e.mbxEnergy = EnergyDuDlambda(0.0, 0.0);
-  if (versionNumber >= 2) archive >> e.mbxEnergy;
   e.phastMBD = EnergyDuDlambda(0.0, 0.0);
-  if (versionNumber >= 3) archive >> e.phastMBD;
+  if (versionNumber >= 2)
+  {
+    archive >> e.mbxEnergy;
+    archive >> e.phastMBD;
+  }
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;
