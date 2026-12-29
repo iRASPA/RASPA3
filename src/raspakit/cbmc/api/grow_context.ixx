@@ -7,6 +7,7 @@ import forcefield;
 import framework;
 import simulationbox;
 import interpolation_energy_grid;
+import energy_bias_grid;
 import cross_links;
 export import mc_cell_list;
 export import interactions_neighbourhood;
@@ -197,6 +198,8 @@ struct GrowContext
   const MCCellList* frameworkCellList{nullptr};
   /// The framework atoms gathered once for a batch of trial sets, or nullptr. Set with 'withFrameworkNeighbourhood'.
   const Interactions::Neighbourhood* frameworkNeighbourhood{nullptr};
+  /// Per-component pretabulated energy-bias insertion grids of the owning system, or nullptr when unused / ideal-gas.
+  const std::vector<std::optional<EnergyBiasGrid>> *energyBiasGrids{nullptr};
   /// Molecule id whose atoms in 'moleculeAtoms' are ignored by every energy evaluation (see the
   /// class comment); std::nullopt skips nothing beyond the same-id rule.
   std::optional<std::size_t> skipBackgroundMolecule{};
@@ -268,6 +271,25 @@ struct GrowContext
     GrowContext copy(*this);
     copy.frameworkNeighbourhood = gathered;
     return copy;
+  }
+
+  /// The same environment with per-component pretabulated energy-bias grids attached.
+  [[nodiscard]] GrowContext withEnergyBiasGrids(const std::vector<std::optional<EnergyBiasGrid>> *grids) const
+  {
+    GrowContext copy(*this);
+    copy.energyBiasGrids = grids;
+    return copy;
+  }
+
+  /// Returns the active energy-bias grid for 'componentId', or nullptr when disabled or unbuilt.
+  [[nodiscard]] const EnergyBiasGrid *energyBiasGridFor(std::size_t componentId) const noexcept
+  {
+    if (energyBiasGrids && componentId < energyBiasGrids->size() && (*energyBiasGrids)[componentId].has_value() &&
+        !(*energyBiasGrids)[componentId]->empty())
+    {
+      return &(*(*energyBiasGrids)[componentId]);
+    }
+    return nullptr;
   }
 
   /// The same environment with the atoms of background molecule 'moleculeId' ignored (identity

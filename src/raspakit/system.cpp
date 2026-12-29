@@ -24,6 +24,7 @@ import component;
 import interactions_bond_dipole;
 import cbmc_statistics;
 import simulationbox;
+import vdwparameters;
 import forcefield;
 import interactions_polarization_energy;
 import interactions_mutual_polarization;
@@ -86,6 +87,7 @@ import interactions_external_field;
 import interactions_external_field_grid;
 import interactions_polarization_derivatives;
 import potential_pair_coulomb;
+import interactions_phast;
 import equation_of_states;
 import thermostat;
 import thermobarostat;
@@ -164,7 +166,9 @@ System::System(ForceField forcefield, std::optional<SimulationBox> box, bool has
       averageRotationalTemperature(numberOfBlocks),
       averagePressure(numberOfBlocks),
       averageSimulationBox(numberOfBlocks),
-      interpolationGrids(forceField.pseudoAtoms.size() + 1, std::nullopt)
+      interpolationGrids(forceField.pseudoAtoms.size() + 1, std::nullopt),
+      componentEnergyBiasEnabled(components.size(), std::nullopt),
+      energyBiasGrids(components.size(), std::nullopt)
 {
   // What a system built in code (the Python interface, the tests) can get wrong and the input reader checks for
   // a file. A temperature of zero made beta infinite; the molecule counts were indexed per component whatever
@@ -194,9 +198,10 @@ System::System(ForceField forcefield, std::optional<SimulationBox> box, bool has
       }
     }
   };
-  for (const Component& component : components)
+  for (std::size_t compIdx = 0; compIdx < components.size(); ++compIdx)
   {
-    checkTypes(component.atoms, std::format("component '{}'", component.name));
+    checkTypes(components[compIdx].atoms, std::format("component '{}'", components[compIdx].name));
+    componentEnergyBiasEnabled[compIdx] = components[compIdx].useEnergyBias;
   }
   if (framework.has_value())
   {
@@ -320,11 +325,6 @@ System::System(ForceField forcefield, std::optional<SimulationBox> box, bool has
     {
       throw std::runtime_error(
           "[System]: ComputeZeroLoadingHeatOfAdsorption requires zero initial guest molecules");
-    }
-    if (framework.has_value() && framework->hasMobileAtoms())
-    {
-      throw std::runtime_error(
-          "[System]: ComputeZeroLoadingHeatOfAdsorption currently requires a rigid framework");
     }
     if (mc_moves_probabilities.getProbability(Move::Types::VolumeChange) > 0.0 ||
         mc_moves_probabilities.getProbability(Move::Types::AnisotropicVolumeChange) > 0.0)
@@ -1395,7 +1395,9 @@ double System::minimumImageCutOff() const
   return std::max(
       {forceField.cutOffMoleculeVDWAutomatic ? 0.0 : forceField.cutOffMoleculeVDW,
        framework.has_value() && !forceField.cutOffFrameworkVDWAutomatic ? forceField.cutOffFrameworkVDW : 0.0,
-       forceField.useCharge && !forceField.cutOffCoulombAutomatic ? forceField.cutOffCoulomb : 0.0,
+       (forceField.useCharge || forceField.phastMutualPolarization) && !forceField.cutOffCoulombAutomatic
+           ? forceField.cutOffCoulomb
+           : 0.0,
        captureRadius,
        // (the cut-offs of MBX are those of its settings; the volume move holds its trial boxes to them)
        usesMBX() ? mbx.engine.largestCutOff(mbx.settings) : 0.0});
@@ -1421,6 +1423,68 @@ void System::checkMinimumImageCutOffs() const
       "[System]: the perpendicular widths {:.5f} {:.5f} {:.5f} of the cell are not all at least twice the cut-off "
       "(or capture radius) {:.5f}; the energies would miss the periodic images within the cut-off (minimum-image convention), {}\n",
       widths.x, widths.y, widths.z, cutOff, remedy));
+}
+
+void System::validatePHASTConfiguration(bool requireMonteCarloMoves, std::string_view prefix) const
+{
+  if (!forceField.phastMBD && !forceField.phastMutualPolarization) return;
+  const auto& ff = forceField;
+  if (usesMBX() || uffHost || ff.computePolarization || (ff.phastMutualPolarization && !framework) ||
+      (framework && framework->hasMobileAtoms()) || hasExternalField || propertyRadialDistributionFunction ||
+      !crossLinks.empty() || !polymerLinks.empty() || !reactions.list.empty())
+    throw std::runtime_error(
+        std::format("{}: PHAST requires one fixed-cell MC or EnergyEvaluation system without MBX, mobile framework, "
+                    "direct polarization, force RDF, external fields or reactions. Mutual induction needs a host",
+                    prefix));
+  if (ff.omitInterInteractions)
+    throw std::runtime_error(std::format("{}: PHAST does not support OmitInterInteractions", prefix));
+  if (ff.phastGPU) Interactions::requirePHASTGPU();
+  if (ff.phastMBD)
+  {
+    if (!(ff.phastMBDDamping > 0.0 && isFiniteValue(ff.phastMBDDamping)))
+      throw std::runtime_error(std::format("{}: PHASTMBDDamping must be finite and positive", prefix));
+    if (ff.truncationMethod != ForceField::TruncationMethod::Truncated ||
+        std::ranges::find(ff.tailCorrections, true) != ff.tailCorrections.end() ||
+        std::ranges::find(ff.shiftPotentials, true) != ff.shiftPotentials.end())
+      throw std::runtime_error(
+          std::format("{}: PHASTMBD needs unshifted truncated PHAST pairs, no tails, interactions enabled and mutual "
+                      "or no induction",
+                      prefix));
+    std::set<std::size_t> types;
+    for (const auto& atom : spanOfFrameworkAtoms()) types.insert(atom.type);
+    for (const auto& c : components)
+      for (const auto& atom : c.atoms) types.insert(atom.type);
+    for (const auto& atom : spanOfMoleculeAtoms()) types.insert(atom.type);
+    for (auto i : types)
+      for (auto j : types)
+        if (i >= ff.numberOfPseudoAtoms || j >= ff.numberOfPseudoAtoms || ff(i, j).type != VDWParameters::Type::PHAST ||
+            !(ff(i, j).parameters.z > 0.0))
+          throw std::runtime_error(std::format("{}: PHASTMBD requires PHAST pairs with positive C6", prefix));
+  }
+  for (const auto& atom : spanOfFrameworkAtoms())
+    if (atom.type >= ff.pseudoAtoms.size() || !(ff.pseudoAtoms[atom.type].polarizability > 0.0) ||
+        !isFiniteValue(ff.pseudoAtoms[atom.type].polarizability))
+      throw std::runtime_error(std::format("{}: PHAST needs positive framework polarizabilities", prefix));
+  for (const Component& c : components)
+  {
+    if (c.atoms.size() != 1 || c.atoms[0].charge != 0.0 || c.hasFractionalMolecule || c.fixedLambdaBin.has_value() ||
+        c.atoms[0].type >= ff.pseudoAtoms.size() || !(ff.pseudoAtoms[c.atoms[0].type].polarizability > 0.0) ||
+        !isFiniteValue(ff.pseudoAtoms[c.atoms[0].type].polarizability))
+      throw std::runtime_error(std::format("{}: PHAST requires neutral polarizable atoms", prefix));
+  }
+  if (!requireMonteCarloMoves) return;
+  for (std::size_t j = 0; j < Move::moveNames.size(); ++j)
+  {
+    const auto move = static_cast<Move::Types>(j);
+    if (move == Move::Types::Translation || move == Move::Types::Swap) continue;
+    const bool enabledOnComponent = std::ranges::any_of(
+        components, [move](const Component& c) { return c.mc_moves_probabilities.getProbability(move) > 0.0; });
+    if (mc_moves_probabilities.getProbability(move) > 0.0 || enabledOnComponent)
+      throw std::runtime_error(
+          std::format("{}: PHAST does not support '{}'. "
+                      "Use TranslationProbability and SwapConventionalProbability",
+                      prefix, Move::moveNames[j]));
+  }
 }
 
 void System::refreshStoredEwaldStructureFactors()
@@ -2015,8 +2079,15 @@ RunningEnergy System::computeClassicalEnergies(bool* overlap)
     Interactions::computeExternalFieldEnergy(hasExternalField, forceField, simulationBox, moleculeAtomPositions,
                                              externalFieldEnergy, externalFieldInterpolationGrid, overlap);
 
-    return frameworkMoleculeEnergy + intermolecularEnergy + tailEnergy + ewaldEnergy + runningIntraEnergy +
-           externalFieldEnergy;
+    RunningEnergy total = frameworkMoleculeEnergy + intermolecularEnergy + tailEnergy + ewaldEnergy +
+                          runningIntraEnergy + externalFieldEnergy;
+    if (forceField.phastMutualPolarization)
+      total.polarization =
+          Interactions::phastInduction(forceField, simulationBox, frameworkAtomPositions, moleculeAtomPositions);
+    if (forceField.phastMBD)
+      total.phastMBD =
+          Interactions::phastDispersion(forceField, simulationBox, frameworkAtomPositions, moleculeAtomPositions);
+    return total;
   }
 }
 
@@ -2547,6 +2618,18 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressureImpl(bool sym
       pressureInfo.second.mm[i / 3][i % 3] += pol.cellGradient[i];
   }
 
+  if (forceField.phastMutualPolarization)
+  {
+    const double energy = Interactions::phastInduction(forceField, simulationBox, spanOfFrameworkAtoms(),
+                                                       spanOfMoleculeAtoms(), &pressureInfo.second);
+    pressureInfo.first.polarizationEnergy = EnergyDuDlambda(energy, 0.0);
+  }
+  if (forceField.phastMBD)
+  {
+    const double energy = Interactions::phastDispersion(forceField, simulationBox, spanOfFrameworkAtoms(),
+                                                        spanOfMoleculeAtoms(), &pressureInfo.second);
+    pressureInfo.first.phastMBD = EnergyDuDlambda(energy, 0.0);
+  }
   if (usesMBX()) addMBXMolecularPressure(pressureInfo, pressureDynamics, separateMBXVirial);
   pressureInfo.first.sumTotal();
 
@@ -3352,6 +3435,14 @@ void System::flushEnergyTermsLog() const
       throw std::runtime_error(std::format("Unable to flush accepted energies to '{}'", energyTermsLogSink.filePath));
   }
   if (energyTermsLogSink.widomStream) std::flush(*energyTermsLogSink.widomStream);
+  if (auto& f = energyTermsLogSink.hostGuestStream; f && !f->flush())
+    throw std::runtime_error("Failed to flush host-guest components");
+  if (auto& f = energyTermsLogSink.uffPerfStream; f && !f->flush())
+    throw std::runtime_error("Failed to flush UFF performance log");
+  if (auto& f = energyTermsLogSink.uffTraceStream; f && !f->flush())
+    throw std::runtime_error("Failed to flush UFF trace log");
+  if (auto& f = energyTermsLogSink.uffXyzStream; f && !f->flush())
+    throw std::runtime_error("Failed to flush UFF coordinates");
 }
 
 void System::writeAcceptedEnergyLog(std::string_view moveType, std::size_t componentId,
@@ -3596,10 +3687,13 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   // they are derived data that can dominate the checkpoint size and are rebuilt deterministically
   // on restart (MonteCarlo/MolecularDynamics::createInterpolationGrids).
 
-  // (version 3)
+  // (version 3 & 4: MBX state and schedules)
   archive << s.writeEnergyLog;
   archive << s.computeZeroLoadingHeatOfAdsorption;
   s.writeMBXArchive(archive);
+
+  // (version 5: energy-biased insertion)
+  if (s.versionNumber >= 5) archive << s.energyBiasSettings << s.componentEnergyBiasEnabled;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -3679,7 +3773,10 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
 
   archive >> s.idealGasEnergiesPerComponent;
 
-  archive >> s.forceField;
+  // System version 5 is this fork's (energy-biased insertion); it tells the force-field reader who wrote an untagged
+  // force-field version 2 in the one case its bytes cannot (see ForceField::readArchive). Re-check when upstream
+  // moves System past version 4 (docs/mbx-upstream-sync.md).
+  ForceField::readArchive(archive, s.forceField, versionNumber >= 5);
   s.forceField.hasPermanentDipoles = s.hasBondDipoles();
   archive >> s.hasExternalField;
 
@@ -3819,6 +3916,15 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
   s.interpolationGrids =
       std::vector<std::optional<InterpolationEnergyGrid>>(s.forceField.pseudoAtoms.size() + 1, std::nullopt);
   s.externalFieldInterpolationGrid = std::nullopt;
+  s.energyBiasSettings = {};
+  s.energyBiasInputSpecified = false;
+  s.componentEnergyBiasEnabled.assign(s.components.size(), std::nullopt);
+  s.energyBiasGrids.assign(s.components.size(), std::nullopt);
+  s.energyBiasReferenceFrameworkPositions.clear();
+  s.energyBiasReferenceBox = {};
+  s.energyBiasFrameworkMovesSinceRebuild = 0;
+  s.energyBiasRebuildCount = 0;
+  s.energyBiasGridsFixed = false;
 
   // Derived quantities: rebuild the aggregated tail-correction counts from the restored atoms, and
   // the temperature-dependent constants of the CBMC growth plans (lookahead-guide tables, base-coupling
@@ -3852,6 +3958,12 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
     archive >> s.computeZeroLoadingHeatOfAdsorption;
   }
   s.readMBXArchive(archive, versionNumber, forMinimization);
+  if (versionNumber >= 5)
+  {
+    archive >> s.energyBiasSettings >> s.componentEnergyBiasEnabled;
+    if (s.componentEnergyBiasEnabled.size() != s.components.size())
+      s.componentEnergyBiasEnabled.resize(s.components.size(), std::nullopt);
+  }
   // The cell lists describe the atoms they were built from, and are current by their count, cut-off and box alone: a
   // system read into one that was in use (with as many atoms in the same box) kept the list of its old positions
   s.invalidateCellList();

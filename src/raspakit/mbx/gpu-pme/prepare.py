@@ -265,7 +265,7 @@ def apply(source, device=True, cuda_framework=False, fetched=None):
             # a copy of a preparation with the hooks of the device is not left behind
             path.unlink(missing_ok=True)
             continue
-        contents = (HERE / local).read_bytes()
+        contents = (HERE / local).read_bytes().replace(b"\r\n", b"\n")
         if name == "guest_pme_cuda.h" and cuda_framework:
             contents = b"#define MBX_HAS_RASPA_GPU_FRAMEWORK_FIELD 1\n" + contents
         if not path.exists() or path.read_bytes() != contents:

@@ -24,15 +24,31 @@ export struct CIFReader
    * \brief Enumeration for specifying the source of atomic charges.
    *
    * UseChargesFrom defines the source from which atomic charges should be obtained.
-   * Options include using charges from pseudo-atoms, the CIF file, or by performing
-   * charge equilibration calculations.
+   * Options include using charges from pseudo-atoms, the CIF file, Wilmer-Snurr
+   * charge equilibration (EQeq), or PACMAN crystal graph convolutional neural networks
+   * (DDEC6, Bader, CM5, and REPEAT).
    */
   enum class UseChargesFrom : std::size_t
   {
-    PseudoAtoms = 0,         ///< Use charges from pseudo-atoms defined in the force field.
-    CIF_File = 1,            ///< Use charges specified in the CIF file.
-    ChargeEquilibration = 2  ///< Compute charges using charge equilibration methods.
+    PseudoAtoms = 0,          ///< Use charges from pseudo-atoms defined in the force field.
+    CIF_File = 1,             ///< Use charges specified in the CIF file.
+    ChargeEquilibration = 2,  ///< Compute charges using charge equilibration methods (EQeq).
+    PACMAN = 3,               ///< Compute charges using PACMAN (default model: DDEC6).
+    PACMAN_DDEC6 = 4,         ///< Compute DDEC6 charges using PACMAN.
+    PACMAN_Bader = 5,         ///< Compute Bader charges using PACMAN.
+    PACMAN_CM5 = 6,           ///< Compute CM5 charges using PACMAN.
+    PACMAN_REPEAT = 7         ///< Compute REPEAT charges using PACMAN.
   };
+
+  static constexpr bool isPACMAN(UseChargesFrom source) noexcept
+  {
+    return source == UseChargesFrom::PACMAN || source == UseChargesFrom::PACMAN_DDEC6 ||
+           source == UseChargesFrom::PACMAN_Bader || source == UseChargesFrom::PACMAN_CM5 ||
+           source == UseChargesFrom::PACMAN_REPEAT;
+  }
+
+  static std::optional<UseChargesFrom> pacmanModelFromString(std::string_view value);
+  static std::string_view useChargesFromName(UseChargesFrom source) noexcept;
 
   enum class ParseError : std::size_t
   {

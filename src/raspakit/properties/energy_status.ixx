@@ -13,7 +13,8 @@ import json;
 
 export struct EnergyStatus
 {
-  EnergyStatus() : totalEnergy(0.0, 0.0), polarizationEnergy(0.0, 0.0), crossLinkEnergy(0.0, 0.0), frameworkEnergy(0.0, 0.0) {};
+  // Empty accumulators also participate in restart I/O and arithmetic.
+  EnergyStatus() : EnergyStatus(0, 0, 0) {}
 
   EnergyStatus(std::size_t numberOfExternalFields, std::size_t numberOfFrameworks, std::size_t numberOfComponents)
       : numberOfExternalFields(numberOfExternalFields),
@@ -82,6 +83,7 @@ export struct EnergyStatus
     totalEnergy = EnergyDuDlambda(0.0, 0.0);
     polarizationEnergy = EnergyDuDlambda(0.0, 0.0);
     mbxEnergy = EnergyDuDlambda(0.0, 0.0);
+    phastMBD = EnergyDuDlambda(0.0, 0.0);
     crossLinkEnergy = EnergyDuDlambda(0.0, 0.0);
     frameworkEnergy = EnergyDuDlambda(0.0, 0.0);
     dUdlambda = 0.0;
@@ -123,9 +125,8 @@ export struct EnergyStatus
       interComponentEnergies[i].sumTotal();
       interEnergy += interComponentEnergies[i];
     }
-    totalEnergy =
-        intraEnergy.total() + externalFieldMoleculeEnergy.total() + frameworkMoleculeEnergy.total() +
-        interEnergy.total() + mbxEnergy + polarizationEnergy + crossLinkEnergy + frameworkEnergy;
+    totalEnergy = intraEnergy.total() + externalFieldMoleculeEnergy.total() + frameworkMoleculeEnergy.total() +
+                  interEnergy.total() + mbxEnergy + phastMBD + polarizationEnergy + crossLinkEnergy + frameworkEnergy;
   }
 
   std::string printEnergyStatus(const std::vector<Component>& components, const std::string& label);
@@ -135,6 +136,7 @@ export struct EnergyStatus
     totalEnergy += b.totalEnergy;
     polarizationEnergy += b.polarizationEnergy;
     mbxEnergy += b.mbxEnergy;
+    phastMBD += b.phastMBD;
     crossLinkEnergy += b.crossLinkEnergy;
     frameworkEnergy += b.frameworkEnergy;
     dUdlambda += b.dUdlambda;
@@ -170,6 +172,7 @@ export struct EnergyStatus
     totalEnergy -= b.totalEnergy;
     polarizationEnergy -= b.polarizationEnergy;
     mbxEnergy -= b.mbxEnergy;
+    phastMBD -= b.phastMBD;
     crossLinkEnergy -= b.crossLinkEnergy;
     frameworkEnergy -= b.frameworkEnergy;
     dUdlambda -= b.dUdlambda;
@@ -206,6 +209,7 @@ export struct EnergyStatus
     v.totalEnergy = -totalEnergy;
     v.polarizationEnergy = -polarizationEnergy;
     v.mbxEnergy = -mbxEnergy;
+    v.phastMBD = -phastMBD;
     v.crossLinkEnergy = -crossLinkEnergy;
     v.frameworkEnergy = -frameworkEnergy;
     v.dUdlambda = -dUdlambda;
@@ -236,7 +240,7 @@ export struct EnergyStatus
     return v;
   }
 
-  std::uint64_t versionNumber{2};  ///< (2: the MBX energy)
+  std::uint64_t versionNumber{3};  ///< v2 adds MBX, v3 adds PHAST-MBD.
   std::size_t numberOfExternalFields{};
   std::size_t numberOfFrameworks{};
   std::size_t numberOfComponents{};
@@ -250,6 +254,7 @@ export struct EnergyStatus
   std::vector<EnergyInter> frameworkComponentEnergies;
   std::vector<EnergyInter> interComponentEnergies;
   EnergyDuDlambda mbxEnergy{0.0, 0.0};
+  EnergyDuDlambda phastMBD{0.0, 0.0};
   EnergyDuDlambda polarizationEnergy;
   /// The cross-link and polymer-link bonds between molecules: their bonded terms and the non-bonded pair
   /// exclusions and intramolecular overrides they bring (RunningEnergy::crossLink with its companions).
@@ -274,6 +279,7 @@ export inline EnergyStatus operator+(const EnergyStatus& a, const EnergyStatus& 
   m.totalEnergy = a.totalEnergy + b.totalEnergy;
   m.polarizationEnergy = a.polarizationEnergy + b.polarizationEnergy;
   m.mbxEnergy = a.mbxEnergy + b.mbxEnergy;
+  m.phastMBD = a.phastMBD + b.phastMBD;
   m.crossLinkEnergy = a.crossLinkEnergy + b.crossLinkEnergy;
   m.frameworkEnergy = a.frameworkEnergy + b.frameworkEnergy;
   m.dUdlambda = a.dUdlambda + b.dUdlambda;
@@ -310,6 +316,7 @@ export inline EnergyStatus operator-(const EnergyStatus& a, const EnergyStatus& 
   m.totalEnergy = a.totalEnergy - b.totalEnergy;
   m.polarizationEnergy = a.polarizationEnergy - b.polarizationEnergy;
   m.mbxEnergy = a.mbxEnergy - b.mbxEnergy;
+  m.phastMBD = a.phastMBD - b.phastMBD;
   m.crossLinkEnergy = a.crossLinkEnergy - b.crossLinkEnergy;
   m.frameworkEnergy = a.frameworkEnergy - b.frameworkEnergy;
   m.dUdlambda = a.dUdlambda - b.dUdlambda;
@@ -346,6 +353,7 @@ export inline EnergyStatus operator*(const EnergyStatus& a, const EnergyStatus& 
   m.totalEnergy = a.totalEnergy * b.totalEnergy;
   m.polarizationEnergy = a.polarizationEnergy * b.polarizationEnergy;
   m.mbxEnergy = a.mbxEnergy * b.mbxEnergy;
+  m.phastMBD = a.phastMBD * b.phastMBD;
   m.crossLinkEnergy = a.crossLinkEnergy * b.crossLinkEnergy;
   m.frameworkEnergy = a.frameworkEnergy * b.frameworkEnergy;
   m.dUdlambda = a.dUdlambda * b.dUdlambda;
@@ -382,6 +390,7 @@ export inline EnergyStatus operator*(const double& a, const EnergyStatus& b)
   m.totalEnergy = a * b.totalEnergy;
   m.polarizationEnergy = a * b.polarizationEnergy;
   m.mbxEnergy = a * b.mbxEnergy;
+  m.phastMBD = a * b.phastMBD;
   m.crossLinkEnergy = a * b.crossLinkEnergy;
   m.frameworkEnergy = a * b.frameworkEnergy;
   m.dUdlambda = a * b.dUdlambda;
@@ -418,6 +427,7 @@ export inline EnergyStatus operator/(const EnergyStatus& a, const double& b)
   m.totalEnergy = a.totalEnergy / b;
   m.polarizationEnergy = a.polarizationEnergy / b;
   m.mbxEnergy = a.mbxEnergy / b;
+  m.phastMBD = a.phastMBD / b;
   m.crossLinkEnergy = a.crossLinkEnergy / b;
   m.frameworkEnergy = a.frameworkEnergy / b;
   m.dUdlambda = a.dUdlambda / b;
@@ -454,6 +464,7 @@ export inline EnergyStatus sqrt(const EnergyStatus& a)
   m.totalEnergy = sqrt(a.totalEnergy);
   m.polarizationEnergy = sqrt(a.polarizationEnergy);
   m.mbxEnergy = sqrt(a.mbxEnergy);
+  m.phastMBD = sqrt(a.phastMBD);
   m.crossLinkEnergy = sqrt(a.crossLinkEnergy);
   m.frameworkEnergy = sqrt(a.frameworkEnergy);
   m.dUdlambda = std::sqrt(a.dUdlambda);

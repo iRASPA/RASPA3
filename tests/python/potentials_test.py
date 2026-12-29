@@ -227,6 +227,13 @@ class PairPotentials(unittest.TestCase):
                 - tang_toennies(8, 3.5 * r) * 3.0e5 / r**8
                 - tang_toennies(10, 3.5 * r) * 4.0e5 / r**10,
             ),
+            types.PHAST: (
+                [3.52894, 4.03477, 130.1, 3981.0, 149225.0],
+                lambda r: (596.725194095 / 3.52894) * math.exp(3.52894 * (4.03477 - r))
+                - tang_toennies(6, 3.52894 * r) * (130.1 * 0.021958709 / 3.166811429e-6) / r**6
+                - tang_toennies(8, 3.52894 * r) * (3981.0 * 0.0061490647 / 3.166811429e-6) / r**8
+                - tang_toennies(10, 3.52894 * r) * (149225.0 * 0.0017219135 / 3.166811429e-6) / r**10,
+            ),
             types.HYDRATED_ION_WATER: (
                 [1.0e7, 3.5, 2.0e3, 2.0e5, 4.0e7],
                 lambda r: 1.0e7 * math.exp(-3.5 * r) - 2.0e3 / r**4 - 2.0e5 / r**6 - 4.0e7 / r**12,

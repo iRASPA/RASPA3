@@ -1,0 +1,52 @@
+{
+  "SimulationType": "MonteCarlo",
+  "NumberOfProductionCycles": 50,
+  "NumberOfInitializationCycles": 10,
+  "NumberOfEquilibrationCycles": 20,
+  "PrintEvery": 5,
+  "WriteRestartEvery": 10,
+  "RandomSeed": 42,
+  "ForceField": ".",
+  "Systems": [
+    {
+      "Type": "Framework",
+      "Name": "IRMOF-1",
+      "FrameworkDefinition": "framework",
+      "FrameworkType": "Flexible",
+      "NumberOfUnitCells": [
+        1,
+        1,
+        1
+      ],
+      "ExternalTemperature": 298.0,
+      "ExternalPressure": 100000.0,
+      "ChargeMethod": "Ewald",
+      "UseChargesFrom": "PseudoAtoms",
+      "UseMBX": true,
+      "MBXSettingsFile": "mbx.json",
+      "MBXDelayedAcceptance": true,
+      "HybridMCProbability": 0.05,
+      "HybridMCMoveNumberOfSteps": 10,
+      "TimeStep": 0.0005,
+      "UseEnergyBias": true,
+      "EnergyBiasMode": "Auto",
+      "EnergyBiasSpacing": 0.50,
+      "EnergyBiasRebuildEvery": 25,
+      "EnergyBiasRebuildDrift": 0.35,
+      "PrintEnergyTerms": true
+    }
+  ],
+  "Components": [
+    {
+      "Name": "co2",
+      "MoleculeDefinition": ".",
+      "UseEnergyBias": true,
+      "TranslationProbability": 1.0,
+      "RotationProbability": 1.0,
+      "CreateNumberOfMolecules": 0,
+      "FugacityCoefficient": 1.0,
+      "ReinsertionProbability": 1.0,
+      "SwapProbability": 4.0
+    }
+  ]
+}

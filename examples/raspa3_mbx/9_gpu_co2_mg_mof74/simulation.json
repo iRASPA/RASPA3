@@ -43,7 +43,7 @@
       "ReinsertionProbability": 1.0,
       "SwapProbability": 4.0,
       "SwapConventionalProbability": 0.0,
-      "CreateNumberofmolecules": 0
+      "CreateNumberOfMolecules": 0
     }
   ],
   "NumberOfProductionCycles": 4,

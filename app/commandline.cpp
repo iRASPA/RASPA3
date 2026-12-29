@@ -135,6 +135,7 @@ void CommandLine::run(int argc, char *argv[])
   std::optional<std::string> molecule_name{};
   std::size_t number_of_orientations{ 128 };
   CIFReader::UseChargesFrom charges_from{CIFReader::UseChargesFrom::CIF_File};
+  std::optional<CIFReader::UseChargesFrom> pacman_charge_type{};
   uint3 gridSize{128, 128, 128};
   std::optional<std::size_t> number_of_slices{ };
   std::optional<std::size_t> number_of_bins{ };
@@ -340,16 +341,49 @@ void CommandLine::run(int argc, char *argv[])
            "them than a barrier does",
            [&](std::string const &arg) { number_of_orientations = positiveCount(arg, "--orientations"); })
       .reg({"--charges-from"}, argparser::required_argument,
-           "Where framework charges come from: 'cif' (default), 'pseudo-atoms' or 'charge-equilibration' (EQeq, "
-           "with the oxidation states of the force field; --mof gives the metals their charge centres). A CIF "
-           "without a charge column leaves every atom neutral, so a charged guest needs one of the other two to "
-           "feel anything",
+           "Where framework charges come from: 'cif' (default), 'pseudo-atoms', 'charge-equilibration' (EQeq, "
+           "with the oxidation states of the force field; --mof gives the metals their charge centres), or "
+           "'pacman' / 'pacman-ddec6' / 'pacman-bader' / 'pacman-cm5' / 'pacman-repeat' (PACMAN neural-network "
+           "partial charges; see also --pacman-charge-type). A CIF without a charge column leaves every atom "
+           "neutral, so a charged guest needs one of the other sources to feel anything",
            [&charges_from](std::string const &arg)
            {
-             if (arg == "cif") charges_from = CIFReader::UseChargesFrom::CIF_File;
-             else if (arg == "pseudo-atoms") charges_from = CIFReader::UseChargesFrom::PseudoAtoms;
-             else if (arg == "charge-equilibration" || arg == "eqeq") charges_from = CIFReader::UseChargesFrom::ChargeEquilibration;
-             else throw std::runtime_error(std::format("Unknown charge source '{}', expected 'cif', 'pseudo-atoms' or 'charge-equilibration'\n", arg));
+             if (caseInSensStringCompare(arg, "cif") || caseInSensStringCompare(arg, "cif_file"))
+               charges_from = CIFReader::UseChargesFrom::CIF_File;
+             else if (caseInSensStringCompare(arg, "pseudo-atoms") || caseInSensStringCompare(arg, "pseudoatoms"))
+               charges_from = CIFReader::UseChargesFrom::PseudoAtoms;
+             else if (caseInSensStringCompare(arg, "charge-equilibration") || caseInSensStringCompare(arg, "eqeq") ||
+                      caseInSensStringCompare(arg, "chargeequilibration"))
+               charges_from = CIFReader::UseChargesFrom::ChargeEquilibration;
+             else if (caseInSensStringCompare(arg, "pacman"))
+               charges_from = CIFReader::UseChargesFrom::PACMAN;
+             else if (caseInSensStringCompare(arg, "pacman-ddec6") || caseInSensStringCompare(arg, "pacman_ddec6") ||
+                      caseInSensStringCompare(arg, "pacman-ddec") || caseInSensStringCompare(arg, "pacman_ddec"))
+               charges_from = CIFReader::UseChargesFrom::PACMAN_DDEC6;
+             else if (caseInSensStringCompare(arg, "pacman-bader") || caseInSensStringCompare(arg, "pacman_bader"))
+               charges_from = CIFReader::UseChargesFrom::PACMAN_Bader;
+             else if (caseInSensStringCompare(arg, "pacman-cm5") || caseInSensStringCompare(arg, "pacman_cm5"))
+               charges_from = CIFReader::UseChargesFrom::PACMAN_CM5;
+             else if (caseInSensStringCompare(arg, "pacman-repeat") || caseInSensStringCompare(arg, "pacman_repeat"))
+               charges_from = CIFReader::UseChargesFrom::PACMAN_REPEAT;
+             else
+               throw std::runtime_error(std::format(
+                   "Unknown charge source '{}', expected 'cif', 'pseudo-atoms', 'charge-equilibration', 'pacman', "
+                   "'pacman-ddec6', 'pacman-bader', 'pacman-cm5' or 'pacman-repeat'\n",
+                   arg));
+           })
+      .reg({"--pacman-charge-type", "--pacman-model"}, argparser::required_argument,
+           "PACMAN partial-charge model to use with '--charges-from pacman': 'ddec6' (default), 'bader', 'cm5' or "
+           "'repeat'",
+           [&pacman_charge_type](std::string const &arg)
+           {
+             const auto parsed = CIFReader::pacmanModelFromString(arg);
+             if (!parsed.has_value())
+             {
+               throw std::runtime_error(std::format(
+                   "Unknown PACMAN charge model '{}', expected 'ddec6', 'bader', 'cm5' or 'repeat'\n", arg));
+             }
+             pacman_charge_type = *parsed;
            })
       .reg({"--voronoi"}, argparser::no_argument,
            "Use the Voronoi (radical) pore network for the geometric analyses",
@@ -753,6 +787,23 @@ void CommandLine::run(int argc, char *argv[])
                  "one of --probe, helium by default): leave out --molecule, or leave out --monte-carlo for the void "
                  "fraction of the molecule from the energy grid\u001b[0m\n";
     std::exit(-1);
+  }
+
+  if (pacman_charge_type.has_value())
+  {
+    if (!CIFReader::isPACMAN(charges_from))
+    {
+      throw std::runtime_error("--pacman-charge-type requires '--charges-from pacman'\n");
+    }
+    if (charges_from == CIFReader::UseChargesFrom::PACMAN)
+    {
+      charges_from = *pacman_charge_type;
+    }
+    else if (charges_from != *pacman_charge_type)
+    {
+      throw std::runtime_error(std::format("Conflicting '--charges-from' ('{}') and '--pacman-charge-type'\n",
+                                           CIFReader::useChargesFromName(charges_from)));
+    }
   }
 
   // No analysis asked for: the structure was read and the program exited as if something had been computed.

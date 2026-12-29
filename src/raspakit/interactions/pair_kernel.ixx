@@ -9,6 +9,9 @@ import double3x3;
 import atom;
 import simulationbox;
 import forcefield;
+import vdwparameters;
+import double4;
+import running_energy;
 import mc_cell_list;
 export import potential_pair_derivatives;
 import potential_pair_vdw;
@@ -16,6 +19,46 @@ import potential_pair_coulomb;
 
 export namespace Interactions
 {
+/// Project a pair already in the radial kernel, never walk the coordinates a second time.
+/// The host role comes from the angular-Morse table. Only full-coupling, unshifted
+/// linker potentials validated by System::beginHostGuestLog reach this routine.
+inline void recordFrameworkPair(RunningEnergy& sum, const ForceField& ff, std::size_t host, std::size_t guest,
+                                double rr, double energy, double sign = 1.0) noexcept
+{
+  if (ff.logMorseSite.empty()) return;
+  using E = RunningEnergy;
+  auto& v = sum.hostGuestValues();
+  if (ff.logMorseSite[host])
+  {
+    v[guest == ff.logCenterType ? E::XWall : E::XCore] += sign * energy;
+    return;
+  }
+  const auto& p = ff(host, guest);
+  const double q = 1.0 / rr;
+  const double q6 = q * q * q;
+  if (p.type == VDWParameters::Type::LennardJones)
+  {
+    const double s2 = p.parameters.y * p.parameters.y;
+    const double attraction = -4.0 * p.parameters.x * (s2 * s2 * s2 * q6);
+    v[E::LinkR6] += sign * attraction;
+    v[E::LinkR12] += sign * (energy - attraction);
+  }
+  else if (p.type == VDWParameters::Type::HydratedIonWater)
+  {
+    const double attraction = -p.parameters.w * q6;
+    const double repulsion = -p.parameters2.x * (q6 * q6);
+    v[E::LinkR6] += sign * attraction;
+    v[E::LinkR12] += sign * repulsion;
+    v[E::LinkExp] += sign * (energy - repulsion - attraction);
+  }
+  else if (p.type == VDWParameters::Type::Potential12_6)
+  {
+    const double attraction = -p.parameters.y * q6;
+    v[E::LinkR6] += sign * attraction;
+    v[E::LinkR12] += sign * (energy - attraction);
+  }
+}
+
 /**
  * \brief Evaluates the VDW and Coulomb interaction of one atom pair at the requested derivative order.
  *

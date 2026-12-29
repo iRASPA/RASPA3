@@ -1,0 +1,104 @@
+{
+  "SimulationType": "ParallelTMMC",
+  "NumberOfInitializationCycles": 20,
+  "NumberOfEquilibrationCycles": 80,
+  "NumberOfProductionCycles": 400,
+  "PrintEvery": 400,
+  "NumberOfWindows": [
+    10,
+    10
+  ],
+  "Systems": [
+    {
+      "Type": "Box",
+      "BoxLengths": [
+        30.0,
+        30.0,
+        30.0
+      ],
+      "ExternalPressure": 4223763.237037038,
+      "ExternalTemperature": 295.0,
+      "ChargeMethod": "None"
+    }
+  ],
+  "Components": [
+    {
+      "Name": "testA",
+      "IdealGasRosenbluthWeight": 1.0,
+      "SwapProbability": 1.0,
+      "TranslationProbability": 0.2,
+      "CreateNumberOfMolecules": 14,
+      "FugacityCoefficient": 1.0,
+      "MolFraction": 0.45,
+      "MinMacrostate": 0,
+      "MaxMacrostate": 29
+    },
+    {
+      "Name": "testB",
+      "IdealGasRosenbluthWeight": 1.0,
+      "SwapProbability": 1.0,
+      "TranslationProbability": 0.2,
+      "CreateNumberOfMolecules": 14,
+      "FugacityCoefficient": 1.0,
+      "MolFraction": 0.55,
+      "MinMacrostate": 0,
+      "MaxMacrostate": 29
+    }
+  ],
+  "JointTMMCOverlap": [
+    2,
+    2
+  ],
+  "JointTMMCWalkers": 1,
+  "JointTMMCMaxWorkers": 6,
+  "NumberOfThreads": 1,
+  "SampleTMMCEvery": 1,
+  "WriteTMMCEvery": 400,
+  "UseTMMCBias": true,
+  "JointTMMCStepsPerCycle": 50,
+  "RandomSeed": 26124400,
+  "WriteBinaryRestartEvery": 0,
+  "JointTMMCFugacityScales": [
+    [
+      0.15,
+      0.35714285714285715,
+      0.5952380952380952,
+      0.8333333333333334,
+      1.0714285714285714,
+      1.3095238095238095,
+      1.5476190476190477,
+      1.7857142857142858,
+      2.0238095238095237,
+      2.261904761904762
+    ],
+    [
+      0.15,
+      0.2922077922077922,
+      0.487012987012987,
+      0.6818181818181818,
+      0.8766233766233766,
+      1.0714285714285714,
+      1.2662337662337662,
+      1.461038961038961,
+      1.655844155844156,
+      1.8506493506493507
+    ]
+  ],
+  "JointTMMCTrackCrossings": true,
+  "JointTMMCCenterBias": true,
+  "JointTMMCAxisBias": {
+    "InitialGain": [
+      0.7,
+      0.85
+    ],
+    "FinalGain": [
+      0.045,
+      0.05
+    ],
+    "SlopeLimit": [
+      2.25,
+      1.65
+    ],
+    "HoldCycles": 20
+  }
+}

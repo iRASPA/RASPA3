@@ -127,10 +127,13 @@ RunningEnergy Interactions::computeFrameworkMoleculeEnergy(
     {
       forEachFrameworkMoleculePair<0>(
           forceField, simulationBox, moleculeAtom, frameworkAtoms,
-          [&](std::size_t, const Atom& frameworkAtom, const Potentials::PairDerivatives<0>& factors, const double3&)
+          [&](std::size_t, const Atom& frameworkAtom, const Potentials::PairDerivatives<0>& factors, const double3& dr)
           {
             if (overlap != nullptr && factors.energy > overlapCriteria) *overlap = true;
             energySum.frameworkMoleculeVDW += factors.energy;
+            if (!forceField.logMorseSite.empty())
+              recordFrameworkPair(energySum, forceField, frameworkAtom.type, moleculeAtom.type, double3::dot(dr, dr),
+                                  factors.energy);
             energySum.addDudlambdaVDW(moleculeAtom.groupId, frameworkAtom.groupId, moleculeAtom.scalingVDW,
                                       frameworkAtom.scalingVDW, factors.dUdlambda);
           },
@@ -359,6 +362,7 @@ RunningEnergy Interactions::computeFrameworkMoleculeTailEnergyAggregated(
           if (energyFactor.energy > overlapCriteria) return std::nullopt;
 
           energySum.frameworkMoleculeVDW += energyFactor.energy;
+          recordFrameworkPair(energySum, forceField, typeA, typeB, rr, energyFactor.energy);
           energySum.addDudlambdaVDW(groupIdA, groupIdB, scalingVDWA, scalingVDWB, energyFactor.dUdlambda);
         }
         if (useCharge && rr < cutOffChargeSquared && chargeA * chargeB != 0.0 &&
@@ -411,6 +415,7 @@ RunningEnergy Interactions::computeFrameworkMoleculeTailEnergyAggregated(
               Potentials::potentialVDW<0>(forceField, scalingVDWA, scalingVDWB, rr, typeA, typeB);
 
           energySum.frameworkMoleculeVDW -= energyFactor.energy;
+          recordFrameworkPair(energySum, forceField, typeA, typeB, rr, energyFactor.energy, -1.0);
           energySum.addDudlambdaVDW(groupIdA, groupIdB, scalingVDWA, scalingVDWB, -energyFactor.dUdlambda);
         }
         if (useCharge && rr < cutOffChargeSquared && chargeA * chargeB != 0.0 &&
@@ -550,6 +555,7 @@ std::optional<RunningEnergy> Interactions::computeFrameworkMoleculeEnergyDiffere
         if (energyFactor.energy > overlapCriteria) return std::nullopt;
 
         energySum.frameworkMoleculeVDW += energyFactor.energy;
+        recordFrameworkPair(energySum, forceField, typeA, typeB, rr, energyFactor.energy);
         energySum.addDudlambdaVDW(groupIdA, groupIdB, scalingVDWA, scalingVDWB, energyFactor.dUdlambda);
       }
       if (useCharge && rr < cutOffChargeSquared)
@@ -591,6 +597,7 @@ std::optional<RunningEnergy> Interactions::computeFrameworkMoleculeEnergyDiffere
             Potentials::potentialVDW<0>(forceField, scalingVDWA, scalingVDWB, rr, typeA, typeB);
 
         energySum.frameworkMoleculeVDW -= energyFactor.energy;
+        recordFrameworkPair(energySum, forceField, typeA, typeB, rr, energyFactor.energy, -1.0);
         energySum.addDudlambdaVDW(groupIdA, groupIdB, scalingVDWA, scalingVDWB, -energyFactor.dUdlambda);
       }
       if (useCharge && rr < cutOffChargeSquared)

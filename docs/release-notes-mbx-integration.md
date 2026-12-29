@@ -15,7 +15,7 @@ The Molecular Thermodynamics and Advanced Processes Lab (MTAP Lab, Chung Researc
 
 Bulk MBX volume moves apply the classical overlap check to both endpoints. Rigid MBX CBMC deletion and whole-molecule reinsertion now reject the move when the guest–guest overlap criterion gives the original configuration zero reverse proposal probability. [Regression test](../tests/mbx-tests/verify_cbmc_retrace_support.py)
 
-See [Citation and credit](../README.md#citation-and-credit) for the integration manuscript and software references.
+See [Citing](../README.md#citing) for the integration manuscript and software references.
 
 ## Optional CUDA paths for Monte Carlo energy evaluations
 

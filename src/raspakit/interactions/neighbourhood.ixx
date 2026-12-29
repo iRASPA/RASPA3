@@ -157,7 +157,8 @@ struct Neighbourhood
  * \brief Whether 'computeNeighbourhoodEnergy' evaluates 'atoms' against 'neighbourhood' with the lane kernel:
  * fully coupled atoms on both sides, plain (possibly shifted) 12-6 Lennard-Jones or no van der
  * Waals interaction between the trial atom types and every type, and Ewald electrostatics read from the force
- * field's real-space table (or no charges). Exposed for the tests and the status report.
+ * field's real-space table (or no charges), and no companion log of the host-guest components (the generic
+ * kernel records them per framework pair). Exposed for the tests and the status report.
  */
 [[nodiscard]] bool neighbourhoodFastKernelApplies(const ForceField& forceField, const Neighbourhood& neighbourhood,
                                                   std::span<const Atom> atoms) noexcept;

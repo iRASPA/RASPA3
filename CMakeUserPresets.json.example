@@ -13,7 +13,7 @@
       "inherits": "mbx-common",
       "binaryDir": "${sourceDir}/build-mbx",
       "cacheVariables": {
-        "BUILD_CLI": true,
+        "BUILD_APP": true,
         "BUILD_TESTING": true,
         "BUILD_TESTING_MBX": true
       }
@@ -34,6 +34,17 @@
       "description": "Portable x86-64 release build without workstation-specific CPU instructions",
       "inherits": "mbx-common",
       "binaryDir": "${sourceDir}/build-mbx-server"
+    },
+    {
+      "name": "mbx-local-macos",
+      "displayName": "RASPA3-MBX validation build (macOS Conda)",
+      "description": "macOS Conda release build with the focused MBX tests enabled",
+      "inherits": "raspa-mbx-macos",
+      "binaryDir": "${sourceDir}/build-mbx",
+      "cacheVariables": {
+        "BUILD_TESTING": true,
+        "BUILD_TESTING_MBX": true
+      }
     }
   ],
   "buildPresets": [
@@ -48,12 +59,23 @@
     {
       "name": "mbx-server",
       "configurePreset": "mbx-server"
+    },
+    {
+      "name": "mbx-local-macos",
+      "configurePreset": "mbx-local-macos"
     }
   ],
   "testPresets": [
     {
       "name": "mbx-local",
       "configurePreset": "mbx-local",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "mbx-local-macos",
+      "configurePreset": "mbx-local-macos",
       "output": {
         "outputOnFailure": true
       }

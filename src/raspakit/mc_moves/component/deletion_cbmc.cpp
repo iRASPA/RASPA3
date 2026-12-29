@@ -101,17 +101,17 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveCBMC(Rand
     }
 
     // Compute acceptance probability factors
-    double fugacity = component.molFraction * component.fugacityCoefficient.value_or(1.0) * system.pressure;
     const double logIdealGasRosenbluthWeight = component.logIdealGasRosenbluthWeight();
-    // (a reservoir of no fugacity takes every deletion: see 'logSwapPrefactor')
-    const double logPreFactor =
-        MC_Moves::logSwapPrefactor(double(system.numberOfIntegerMoleculesPerComponent[selectedComponent]),
-                                   system.beta * fugacity * system.simulationBox.volume);
+    const std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
+    const double logPreFactor = -MC_Moves::logInsertionPrefactor(system.beta, component.molFraction,
+                                                                 component.fugacityCoefficient.value_or(1.0),
+                                                                 system.pressure, system.simulationBox.volume, oldN);
     // Rosenbluth weight through its exact logarithm: the raw weight of a long chain underflows to zero,
     // which would turn this quotient into +inf and unconditionally accept every deletion.
-    double Pacc = MC_Moves::boundedExp(logCorrectionFactorEwald + logPreFactor + logIdealGasRosenbluthWeight -
-                                       retraceData->logRosenbluthWeight);
-    std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
+    double Pacc = logPreFactor >= 1.0e300
+                      ? MC_Moves::boundedExp(1.0e300)
+                      : MC_Moves::boundedExp(logCorrectionFactorEwald + logPreFactor + logIdealGasRosenbluthWeight -
+                                             retraceData->logRosenbluthWeight);
 
     // Check if the new macrostate is within the allowed TMMC range
     if (!system.tmmc.joint && system.tmmcTracks(selectedComponent) && system.tmmc.rejectOutOfBound && oldN <= system.tmmc.minMacrostate)

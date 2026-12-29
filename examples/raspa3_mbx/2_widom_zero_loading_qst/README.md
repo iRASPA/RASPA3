@@ -4,4 +4,4 @@ Widom test-particle insertions sample an empty MFI framework at 298 K. The guest
 
 ## Run
 
-Run `./run.sh` here with MBX-enabled `raspa3` on `PATH`, or set `RASPA3_EXECUTABLE` to its absolute path.
+Run `./run.sh` here with MBX-enabled `raspa3` on `PATH`, or set `RASPA3_EXECUTABLE` to its absolute path. To test pretabulated energy-biased Widom sampling (`UseEnergyBias: true`), copy `cp simulation_energy_bias.json simulation.json` in a fresh copy of this directory before running `./run.sh`.

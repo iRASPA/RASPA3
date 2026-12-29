@@ -205,7 +205,7 @@ bool accumulateFrameworkPair(const ForceField &forceField, const SimulationBox &
   bool overlap = false;
   Interactions::evaluatePair<0>(
       forceField, simulationBox, frameworkAtom, atom, cutOffVDWSquared, cutOffChargeSquared, forceField.useCharge,
-      [&](const Potentials::PairDerivatives<0> &factors, const double3 &)
+      [&](const Potentials::PairDerivatives<0> &factors, const double3 &dr)
       {
         if (factors.energy > forceField.energyOverlapCriteria)
         {
@@ -213,6 +213,9 @@ bool accumulateFrameworkPair(const ForceField &forceField, const SimulationBox &
           return;
         }
         energySum.frameworkMoleculeVDW += factors.energy;
+        if (!forceField.logMorseSite.empty())
+          Interactions::recordFrameworkPair(energySum, forceField, frameworkAtom.type, atom.type, double3::dot(dr, dr),
+                                            factors.energy);
         energySum.addDudlambdaVDW(frameworkAtom.groupId, atom.groupId, frameworkAtom.scalingVDW, atom.scalingVDW,
                                   factors.dUdlambda);
       },

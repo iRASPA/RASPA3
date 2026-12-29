@@ -4,6 +4,7 @@ module transition_matrix_nd;
 
 import std;
 
+import finite_value;
 import archive;
 import double3;
 
@@ -47,6 +48,18 @@ std::size_t TransitionMatrixMultidimensional::getLocalIndex(const std::size_t se
 
 void TransitionMatrixMultidimensional::updateMatrix(double3 Pacc, std::size_t oldRow, std::size_t selectedComponent)
 {
+  auto finite = [](double value) { return isFiniteValue(value) && value > -1.0e300 && value < 1.0e300; };
+  if (!finite(Pacc.x) || !finite(Pacc.y) || !finite(Pacc.z))
+  {
+    auto overflowed = [](double value)
+    {
+      if (isFiniteValue(value)) return value >= 1.0e300;
+      volatile std::uint64_t stored = std::bit_cast<std::uint64_t>(value);
+      return stored == 0x7ff0000000000000ull;
+    };
+    if (!overflowed(Pacc.x) && !overflowed(Pacc.z)) return;
+    Pacc = double3(overflowed(Pacc.x) ? 1.0 : 0.0, 0.0, overflowed(Pacc.z) ? 1.0 : 0.0);
+  }
   numberOfUpdates++;
   Pacc.clamp(0.0, 1.0);
 
@@ -63,11 +76,100 @@ void TransitionMatrixMultidimensional::updateMatrix(double3 Pacc, std::size_t ol
   cmatrix[index + 2 * localComponentIndex + 2] += Pacc.z;
 }
 
+void TransitionMatrixMultidimensional::recordEndpoint(std::size_t axis, std::size_t coordinate)
+{
+  const auto extent = numberOfStates[axis];
+  if (extent <= 1 || (coordinate != 0 && coordinate != extent - 1)) return;
+  if (lastEndpoint[axis] != extent && lastEndpoint[axis] != coordinate) ++traversals[axis];
+  lastEndpoint[axis] = coordinate;
+}
+
+void TransitionMatrixMultidimensional::beginCrossings(const std::vector<std::size_t> &population, std::size_t cycles,
+                                                      std::size_t steps)
+{
+  if (!trackCrossings) return;
+  if (numberOfComponents != 2 || !steps || !cycles || cycles > std::numeric_limits<std::size_t>::max() / steps)
+    throw std::invalid_argument("Crossing diagnostics require a fixed nonempty binary production run");
+  plannedSteps = cycles * steps;
+  startRow = lastRow = collectionRow(population);
+  traversals = {};
+  lastEndpoint = {numberOfStates[0], numberOfStates[1]};
+  recordEndpoint(0, startRow / strides[0]);
+  recordEndpoint(1, startRow % strides[0]);
+  pathSteps = dwell = maxDwell = 0;
+  travel.clear();
+  std::filesystem::create_directories("tmmc");
+  std::ofstream path("tmmc/travel.tmp");
+  path.exceptions(std::ios::failbit | std::ios::badbit);
+  path << "step,from_state,to_state\n";
+  path.close();
+  halfEnergy = {};
+  departed.assign(totalNumberOfStates, {});
+  earlyVisits.assign(totalNumberOfStates, 0);
+}
+
+// Bound event storage during production without adding a stream to this copyable matrix.
+void TransitionMatrixMultidimensional::flushTravel()
+{
+  if (travel.empty()) return;
+  std::ofstream path("tmmc/travel.tmp", std::ios::app);
+  path.exceptions(std::ios::failbit | std::ios::badbit);
+  for (const auto &event : travel) std::print(path, "{},{},{}\n", event[0], event[1], event[2]);
+  path.close();
+  travel.clear();
+}
+
+void TransitionMatrixMultidimensional::writeCrossings()
+{
+  if (!trackCrossings) return;
+  if (pathSteps != plannedSteps) throw std::runtime_error("Joint path and production budget disagree");
+  const std::filesystem::path folder{"tmmc"};
+  std::filesystem::create_directories(folder);
+  std::ofstream out(folder / "crossings.tmp");
+  out.exceptions(std::ios::failbit | std::ios::badbit);
+  std::print(out, "# start={},end={},steps={},max_residence={},traversals0={},traversals1={}\n", startRow, lastRow,
+             pathSteps, maxDwell, traversals[0], traversals[1]);
+  std::print(out, "# energy_sums_internal={:.17g},{:.17g}\n", halfEnergy[0], halfEnergy[1]);
+  std::print(out, "state,n0,n1,out0minus,out0plus,out1minus,out1plus,first_half,second_half\n");
+  for (std::size_t k = 0; k < totalNumberOfStates; ++k)
+  {
+    const auto &q = departed[k];
+    std::print(out, "{},{},{},{},{},{},{},{},{}\n", k, minMacrostate[0] + k / strides[0],
+               minMacrostate[1] + k % strides[0], q[0], q[1], q[2], q[3], earlyVisits[k],
+               overallHistogram[k] - earlyVisits[k]);
+  }
+  out.close();
+  std::filesystem::rename(folder / "crossings.tmp", folder / "crossings.csv");
+  flushTravel();
+  std::filesystem::rename(folder / "travel.tmp", folder / "travel.csv");
+}
+
 void TransitionMatrixMultidimensional::updateHistogram(const std::vector<std::size_t> &particleNumbers,
                                                        double potentialEnergy)
 {
   std::size_t index = collectionRow(particleNumbers);
 
+  if (trackCrossings && !equilibration)
+  {
+    if (pathSteps >= plannedSteps) throw std::runtime_error("Unexpected additional joint sample");
+    if (pathSteps < plannedSteps / 2) ++earlyVisits[index];
+    halfEnergy[pathSteps < plannedSteps / 2 ? 0 : 1] += potentialEnergy;
+    if (index != lastRow)
+    {
+      const bool up = index > lastRow;
+      const auto diff = up ? index - lastRow : lastRow - index;
+      const bool axis0 = index / strides[0] != lastRow / strides[0];
+      if (diff != (axis0 ? strides[0] : 1uz)) throw std::runtime_error("Non-neighbor binary step");
+      travel.push_back({pathSteps + 1, lastRow, index});
+      if (travel.size() >= 4096) flushTravel();
+      ++departed[lastRow][(axis0 ? 0uz : 2uz) + (up ? 1uz : 0uz)];
+      recordEndpoint(axis0 ? 0uz : 1uz, axis0 ? index / strides[0] : index % strides[0]);
+      dwell = 0;
+    }
+    lastRow = index;
+    ++pathSteps;
+    maxDwell = std::max(maxDwell, ++dwell);
+  }
   histogram[index]++;
   overallHistogram[index]++;
   sumPotentialEnergy[index] += potentialEnergy;
@@ -108,10 +210,86 @@ void normalizeLnPi(std::vector<double>& lnpi)
 }
 }  // namespace
 
+void TransitionMatrixMultidimensional::beginAxisLearning(bool rezeroAll)
+{
+  // Initialization also calls updateHistogram(). Clear the interval histogram before
+  // equilibration so initialization visits never leak into the first bias update.
+  std::fill(histogram.begin(), histogram.end(), 0);
+  if (!learningRounds && !rezeroAll) return;
+  std::fill(overallHistogram.begin(), overallHistogram.end(), 0);
+  std::fill(sumPotentialEnergy.begin(), sumPotentialEnergy.end(), 0.);
+  std::fill(cmatrix.begin(), cmatrix.end(), 0.);
+  numberOfUpdates = numberOfComputes = 0;
+  if (rezeroAll)
+  {
+    std::fill(bias.begin(), bias.end(), 0.);
+    std::fill(lnpi.begin(), lnpi.end(), 0.);
+  }
+}
+
+void TransitionMatrixMultidimensional::updateAxisBias(std::size_t round)
+{
+  if (round > learningRounds)
+  {
+    // Keep participating in the same shared-walker barrier while relaxing
+    // under the final weights. No learning samples enter production.
+    std::fill(histogram.begin(), histogram.end(), 0);
+    return;
+  }
+  if (round != numberOfComputes + 1) throw std::runtime_error("Missing marginal update interval");
+  for (std::size_t k = 0; k < 2; ++k)
+  {
+    if (axisBias[k].empty()) axisBias[k].resize(numberOfStates[k], 0.);
+    axisCounts[k].assign(numberOfStates[k], 0);
+  }
+  std::size_t total = 0;
+  for (std::size_t i = 0; i < totalNumberOfStates; ++i)
+  {
+    const auto n = histogram[i];
+    axisCounts[0][i / strides[0]] += n;
+    axisCounts[1][i % strides[0]] += n;
+    total += n;
+  }
+  if (!total) throw std::runtime_error("Empty marginal update interval");
+  const double fraction = learningRounds == 1 ? 0. : double(round - 1) / double(learningRounds - 1);
+  for (std::size_t k = 0; k < 2; ++k)
+  {
+    auto &b = axisBias[k];
+    const auto &counts = axisCounts[k];
+    const double gain = initialGain[k] * std::pow(finalGain[k] / initialGain[k], fraction);
+    // Subtract the observed occupancy fraction. A constant uniform target
+    // cancels in the gauge shift. Relative gains do not depend on walker count.
+    for (std::size_t a = 0; a < b.size(); ++a) b[a] -= gain * (double(counts[a]) / double(total));
+    // Greatest slope-limited minorant, in linear time. This prevents a
+    // scarcely visited count from becoming a very deep isolated trap.
+    const double limit = slopeLimit[k];
+    for (std::size_t a = 1; a < b.size(); ++a) b[a] = std::min(b[a], b[a - 1] + limit);
+    for (std::size_t a = b.size() - 1; a > 0; --a) b[a - 1] = std::min(b[a - 1], b[a] + limit);
+    const double offset = *std::min_element(b.begin(), b.end());
+    for (auto &x : b) x -= offset;
+  }
+  for (std::size_t i = 0; i < totalNumberOfStates; ++i)
+    bias[i] = std::min(maxBias, axisBias[0][i / strides[0]] + axisBias[1][i % strides[0]]);
+  ++numberOfComputes;
+  std::fill(histogram.begin(), histogram.end(), 0);
+}
+
 void TransitionMatrixMultidimensional::adjustBias(std::size_t currentCycle)
 {
-  if (!equilibration || !useBias || currentCycle == 0 || currentCycle % sampleTMMCEvery != 0) return;
+  if (!equilibration || currentCycle == 0 || currentCycle % sampleTMMCEvery != 0) return;
+  // Without a bias the interval histogram is still exchanged between synchronized walkers (and summed by the
+  // coordinator). Start each interval from zero, or the summed counts grow geometrically and wrap around.
+  if (!useBias)
+  {
+    std::fill(histogram.begin(), histogram.end(), 0);
+    return;
+  }
 
+  if (learningRounds)
+  {
+    updateAxisBias(currentCycle / sampleTMMCEvery);
+    return;
+  }
   numberOfComputes++;
 
   for (std::size_t state = 0; state < totalNumberOfStates; ++state)
@@ -123,6 +301,16 @@ void TransitionMatrixMultidimensional::adjustBias(std::size_t currentCycle)
   }
 
   normalizeLnPi(lnpi);
+  if (centerBias)
+  {
+    // Only differences affect exchange. Remove the common offset before the cap
+    // so repeated normalizations do not push every state onto the same ceiling.
+    for (std::size_t i = 0; i < totalNumberOfStates; ++i) bias[i] = (1.0 - gamma) * bias[i] - gamma * lnpi[i];
+    const double floor = *std::min_element(bias.begin(), bias.end());
+    for (auto &b : bias) b = std::min(maxBias, b - floor);
+    std::fill(histogram.begin(), histogram.end(), 0);
+    return;
+  }
   for (std::size_t state = 0; state < totalNumberOfStates; ++state)
   {
     bias[state] = std::min(maxBias, (1.0 - gamma) * bias[state] - gamma * lnpi[state]);
@@ -133,6 +321,8 @@ void TransitionMatrixMultidimensional::adjustBias(std::size_t currentCycle)
 
 void TransitionMatrixMultidimensional::startProduction()
 {
+  if (learningRounds && numberOfComputes != learningRounds)
+    throw std::runtime_error("Incomplete marginal adaptation before production");
   // Physical collection, visits and energy averages in the production file must share a baseline.
   std::fill(cmatrix.begin(), cmatrix.end(), 0.0);
   numberOfUpdates = 0;

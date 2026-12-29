@@ -13,8 +13,13 @@ import archive;
 import finite_double;
 import randomnumbers;
 import double3;
+import skelement;
 import double3x3;
+import simd_quatd;
 import atom;
+import molecule;
+import vdwparameters;
+import double4;
 import framework;
 import component;
 import simulationbox;
@@ -32,9 +37,76 @@ import interactions_framework_molecule;
 import interactions_intermolecular;
 import interactions_ewald;
 import interactions_external_field;
+import interactions_internal;
+import interactions_pair_kernel;
 import json;
 import mbx_engine;
 import mbx_state;
+
+#include "mbx/host_guest_log.inc"
+#include "mbx/host_orientation.inc"
+#include "mbx/uff_host.inc"
+#ifdef RASPA_UFF_CUDA
+extern "C" int raspa_uff_hg_endpoint(int, int, const double*, const int*, const double*, int, double, const double*,
+                                     double*, int*) noexcept;
+namespace
+{
+bool fullJointHG(const ForceField& ff, const SimulationBox& box, std::span<const Atom> host, std::span<const Atom> gas,
+                 double& e, bool& hit)
+{
+  const std::size_t nt = ff.pseudoAtoms.size(), n = host.size() + gas.size();
+  if (host.empty() || gas.empty() || n > 1000000 || nt == 0 || nt > 256 || ff.cutOffFrameworkVDW != 10. ||
+      box.type != SimulationBox::Type::Triclinic)
+    return false;
+  std::vector<double> xyz, pair(4 * nt * nt);
+  std::vector<int> types;
+  std::vector<bool> a(nt), b(nt);
+  xyz.reserve(n * 3);
+  types.reserve(n);
+  auto push = [&](const Atom& atom, std::vector<bool>& active)
+  {
+    if (atom.type >= nt || atom.scalingVDW != 1. || atom.groupId != 0) return false;
+    active[atom.type] = true;
+    types.push_back(int(atom.type));
+    xyz.push_back(atom.position.x);
+    xyz.push_back(atom.position.y);
+    xyz.push_back(atom.position.z);
+    return true;
+  };
+  for (const auto& atom : host)
+    if (!push(atom, a)) return false;
+  for (const auto& atom : gas)
+    if (!push(atom, b)) return false;
+  for (std::size_t i = 0; i < nt; ++i)
+    if (a[i])
+      for (std::size_t j = 0; j < nt; ++j)
+        if (b[j])
+        {
+          const auto& p = ff(j, i);
+          if ((p.type != VDWParameters::Type::LennardJones && p.type != VDWParameters::Type::Morse &&
+               p.type != VDWParameters::Type::None) ||
+              p.shift != 0.)
+            return false;
+          auto t = pair.data() + 4 * (j * nt + i);
+          t[0] = p.parameters.x;
+          t[1] = p.parameters.y;
+          t[2] = p.parameters.z;
+          t[3] = double(int(p.type));
+        }
+  const auto& c = box.cell;
+  const auto& d = box.inverseCell;
+  const double h[18] = {c.ax, c.ay, c.az, c.bx, c.by, c.bz, c.cx, c.cy, c.cz,
+                        d.ax, d.ay, d.az, d.bx, d.by, d.bz, d.cx, d.cy, d.cz};
+  int rejected = 0;
+  const int rc = raspa_uff_hg_endpoint(int(host.size()), int(n), xyz.data(), types.data(), pair.data(), int(nt),
+                                       ff.energyOverlapCriteria, h, &e, &rejected);
+  if (rc == -1 || rc == -2) return false;
+  if (rc || !isFiniteDouble(e)) throw std::runtime_error(std::format("CUDA host-guest evaluation failed {}", rc));
+  hit = rejected != 0;
+  return true;
+}
+}  // namespace
+#endif
 
 // The part of System that evaluates, validates and reports the MBX many-body potential. The members are declared
 // in system.ixx; everything that is not specific to MBX stays in system.cpp and system_output.cpp.
@@ -182,11 +254,17 @@ void System::validateMBX() const
     throw std::invalid_argument("MBXMinimizationBoundary Cluster is supported only by Minimization");
   if (!mbxAvailable()) throw std::runtime_error("This system requires RASPA built with -DBUILD_MBX=ON");
   if (Units::unitSystem == Units::System::ReducedUnits) throw std::runtime_error("MBX requires physical RASPA units");
-  if ((framework && framework->hasMobileAtoms()) || forceField.computePolarization || !crossLinks.empty() ||
-      !polymerLinks.empty() || !reactions.list.empty() || propertyRadialDistributionFunction)
+  if (forceField.computePolarization || !crossLinks.empty() || !polymerLinks.empty() || !reactions.list.empty() ||
+      propertyRadialDistributionFunction)
     throw std::runtime_error(
-        "MBX requires a fixed host and supplies its own polarization. "
+        "MBX supplies its own polarization. "
         "Reactions, cross-links and force-based RDF sampling are unsupported.");
+  if (framework && framework->hasMobileAtoms())
+  {
+    if (mbx.cbmcBlockLength.value_or(0) > 0 || mbx.blockGuestEwald.value_or(false))
+      throw std::runtime_error("MBXCBMCBlockLength and MBXBlockGuestEwald require a rigid framework");
+    if (!mbxPolarizationEnabled()) throw std::runtime_error("MBXPolarization=false requires a rigid framework");
+  }
   // (the overlap screen of the moves is the classical energy of the molecules with each other: without it a
   // molecule reaches the short distances where the polynomials of MBX are not meant to be used)
   if (forceField.omitInterInteractions)
@@ -195,12 +273,13 @@ void System::validateMBX() const
   if (!mbx.mutualInduction)
   {
     // (a block proposes on the energy without mutual induction and decides on the one with it; hybrid Monte Carlo
-    // follows the gradients of the sampled energy and needs the direct-polarization hooks)
+    // follows the gradients of the sampled energy on rigid/bulk systems, whereas flexible frameworks integrate with
+    // the conservative classical guiding force field and decide on the exact MBX Hamiltonian)
     if (mbx.cbmcBlockLength.value_or(0) > 0)
       throw std::runtime_error("'MBXCBMCBlockLength' needs the mutual induction: it is unsupported with "
                                "'MBXMutualInduction' false");
     if (mc_moves_probabilities.getProbability(Move::Types::HybridMC) > 0.0 &&
-        !MBXEngine::gradientsWithoutMutualInduction())
+        !(framework && framework->hasMobileAtoms()) && !MBXEngine::gradientsWithoutMutualInduction())
       throw std::runtime_error(
           "Move 'HybridMC' with 'MBXMutualInduction' false requires direct polarization "
           "gradients from MBX prepared by RASPA");
@@ -326,7 +405,7 @@ void System::validateMBXMinimization() const
   if (mbx.cacheFrameworkField.value_or(false) || mbx.reuseStateEnergy.value_or(false) ||
       mbx.reuseFrameworkSiteFields.value_or(false) || mbx.blockGuestEwald.value_or(false) ||
       mbx.blockDuringEquilibration.value_or(false) || mbx.delayedAcceptanceInput.value_or(false) ||
-      mbx.acceleration.gpuCO2ESP || computeZeroLoadingHeatOfAdsorption)
+      mbx.acceleration.gpuCO2ESP || computeZeroLoadingHeatOfAdsorption || hasCustomEnergyBiasConfig())
     throw std::invalid_argument(
         "MC proposal, scalar cache and surrogate options cannot be used for native MBX minimization");
   for (const auto& [name, enabled] : mbx.acceleration.requested)
@@ -346,6 +425,24 @@ void System::validateMBXMinimization() const
 
 void System::validateMBXComponentDefinitions(bool allowFlexible) const
 {
+  if (!forceField.orientationRows.empty())
+  {
+    if (!usesMBX() || !framework || components.size() != 1 || !components.front().rigid ||
+        components.front().definedAtoms.size() != 3 || mbx.cbmcBlockLength.value_or(0) != 0 || allowFlexible)
+      throw std::invalid_argument(
+          "Orientational host terms require a single rigid triatomic MBX guest, a framework and m=0");
+    const auto& a = components.front().definedAtoms;
+    for (const auto& row : forceField.orientationRows)
+    {
+      const std::size_t nCenter =
+          (a[0].first.type == row.center) + (a[1].first.type == row.center) + (a[2].first.type == row.center);
+      const std::size_t nTerm =
+          (a[0].first.type == row.terminal) + (a[1].first.type == row.terminal) + (a[2].first.type == row.terminal);
+      if (nCenter != 1 || nTerm != 2 || row.p[row.angular ? 9 : 4] > forceField.cutOffFrameworkVDW ||
+          !std::ranges::any_of(spanOfFrameworkAtoms(), [&](const Atom& site) { return site.type == row.host; }))
+        throw std::invalid_argument("Invalid framework angular site mapping or cutoff");
+    }
+  }
   if (!usesMBX()) return;
   if (mbx.flexibleWater && (components.size() != 1 || components.front().name != "h2o" || components.front().rigid))
     throw std::invalid_argument("MBXFlexibleWater requires one flexible h2o component in MBX order O,H,H.");
@@ -534,6 +631,42 @@ RunningEnergy System::mbxTrialDifference(std::size_t component, std::optional<st
   result.externalFieldVDW = shortRange.externalFieldVDW;
   result.externalFieldCharge = shortRange.externalFieldCharge;
   result.frameworkMoleculeVDW = shortRange.frameworkMoleculeVDW;
+  if (!forceField.orientationRows.empty())
+  {
+    const auto old = replacedMolecule ? spanOfMolecule(component, *replacedMolecule) : std::span<const Atom>{};
+    const auto host = spanOfFrameworkAtoms();
+    const bool log = !forceField.logMorseSite.empty();
+    if (log) result.hostGuest = shortRange.hostGuest;
+    RunningEnergy::HGValues removed{};
+    const double addedEnergy = frameworkOrientation(forceField, simulationBox, host, trial, {}, nullptr,
+                                                    log ? &result.hostGuestValues() : nullptr);
+    const double oldEnergy =
+        frameworkOrientation(forceField, simulationBox, host, old, {}, nullptr, log ? &removed : nullptr);
+    const double delta = addedEnergy - oldEnergy;
+    if (log)
+    {
+      auto& v = result.hostGuestValues();
+      for (std::size_t i = RunningEnergy::XMorse; i <= RunningEnergy::LinkP2; ++i) v[i] -= removed[i];
+    }
+    result.frameworkMoleculeVDW += delta;
+    if (const char* trace = std::getenv("RASPA_VERIFY_ORIENTATION"); trace && std::string_view(trace) == "1")
+    {
+      const auto gas = spanOfMoleculeAtoms();
+      std::vector<Atom> next(gas.begin(), gas.end());
+      if (replacedMolecule)
+      {
+        const auto offset = old.data() - gas.data();
+        next.erase(next.begin() + offset, next.begin() + offset + 3);
+      }
+      next.insert(next.end(), trial.begin(), trial.end());
+      const double full = frameworkOrientation(forceField, simulationBox, host, next) -
+                          frameworkOrientation(forceField, simulationBox, host, gas);
+      const double err = std::abs(full - delta) * Units::EnergyToKCalPerMol;
+      std::println(std::cout, "ORIENTATION_CHECK old={} new={} delta_kcal={:.14g} error_kcal={:.12g}", old.size(),
+                   trial.size(), delta * Units::EnergyToKCalPerMol, err);
+      if (!(err < 1.e-8)) throw std::runtime_error("Inconsistent orientation trial energy");
+    }
+  }
   // Translation, rotation and regrowth preserve the number and type of sites in the box.
   if (!replacedMolecule || trial.empty())
   {
@@ -549,6 +682,21 @@ RunningEnergy System::mbxTrialDifference(std::size_t component, std::optional<st
   // another rejected proposal or pressure probe. The live atoms here still represent the parent.
   auto& diagnostics = mbx.engine.statistics;
   auto& sink = energyTermsLogSink;
+  MBXEngine::FieldSplit split;
+  auto* splitOutput = result.hostGuest ? &split : nullptr;
+  std::array<double, 7> loggedTerms{};
+  if (result.hostGuest && !terms) terms = &loggedTerms;
+  const auto recordMBXDifference = [&]
+  {
+    if (!result.hostGuest) return;
+    if (!runningEnergies.hostGuest) throw std::runtime_error("Missing retained host-guest energy breakdown");
+    for (std::size_t i = 1; i < terms->size(); ++i)
+    {
+      const auto k = RunningEnergy::MBX2 + i - 1;
+      (*result.hostGuest)[k] = (*terms)[i] / Units::EnergyToKCalPerMol - (*runningEnergies.hostGuest)[k];
+    }
+    recordFieldComponents(*result.hostGuest, split, &*runningEnergies.hostGuest);
+  };
   const auto trace = [&](std::size_t previousSamples, std::size_t previousSolves)
   {
     // Trace the actual molecular trial, including pinned evaluations, without altering its energy path.
@@ -653,8 +801,8 @@ RunningEnergy System::mbxTrialDifference(std::size_t component, std::optional<st
                              molecule};
     try
     {
-      window.pending =
-          mbxEnergyPrepared(component, replacedMolecule, trial, terms, false, &window.host, &window.kept, &moveKey);
+      window.pending = mbxEnergyPrepared(component, replacedMolecule, trial, terms, false, &window.host, &window.kept,
+                                         &moveKey, splitOutput);
     }
     catch (...)
     {
@@ -664,6 +812,7 @@ RunningEnergy System::mbxTrialDifference(std::size_t component, std::optional<st
     }
     std::copy(saved.begin(), saved.end(), xyz);
     result.mbxEnergy = *window.pending - *window.retained;
+    recordMBXDifference();
     if (mbx.acceleration.espValidationEvery) checkTrial(previousSamples, *window.retained);
     trace(previousPairs, previousSolves);
     return result;
@@ -674,7 +823,10 @@ RunningEnergy System::mbxTrialDifference(std::size_t component, std::optional<st
   const auto previousSamples = diagnostics.espEnergy.samples;
   const auto previousPairs = diagnostics.espDeltaU.samples;
   const auto previousSolves = diagnostics.experimentalPCGSolves;
-  result.mbxEnergy = mbxEnergy(component, replacedMolecule, trial, terms) - oldMBXEnergy;
+  result.mbxEnergy =
+      mbxEnergyPrepared(component, replacedMolecule, trial, terms, false, nullptr, nullptr, nullptr, splitOutput) -
+      oldMBXEnergy;
+  recordMBXDifference();
   if (mbx.acceleration.espValidationEvery) checkTrial(previousSamples, oldMBXEnergy);
   trace(previousPairs, previousSolves);
   return result;
@@ -690,7 +842,6 @@ void System::configureMBX(const std::string& path)
   buffer << input.rdbuf();
   std::string settings = std::move(buffer).str();
   if (!input || !buffer || settings.empty()) throw std::runtime_error("Could not read MBX settings");
-  if (framework && framework->hasMobileAtoms()) throw std::runtime_error("MBX requires a fixed framework");
   mbx.settingsFilePath = path;
   mbx.settings = mbxSettingsWithOverrides(std::move(settings));
   refreshMBXFrameworkEnergy();
@@ -698,7 +849,50 @@ void System::configureMBX(const std::string& path)
 
 void System::refreshMBXFrameworkEnergy()
 {
-  mbx.frameworkPermanentEnergy = framework ? mbx.engine.bareHostEnergy(mbx.settings, mbxHost()) : 0.0;
+  if (!framework)
+  {
+    mbx.frameworkPermanentEnergy = 0.0;
+    mbx.frameworkPermanentEnergyValid = true;
+    mbx.frameworkEnergyHostCell = {};
+    mbx.frameworkEnergyHostXYZ.clear();
+    return;
+  }
+  const MBXEngine::Host currentHost = mbxHost();
+  mbx.frameworkPermanentEnergy = mbx.engine.bareHostEnergy(mbx.settings, currentHost);
+  mbx.frameworkEnergyHostCell = currentHost.cell;
+  mbx.frameworkEnergyHostXYZ = currentHost.xyz;
+  mbx.frameworkPermanentEnergyValid = true;
+}
+
+void System::ensureCurrentMBXFrameworkEnergy(const MBXEngine::Host& currentHost) const
+{
+  if (uffHost)
+  {
+    return;
+  }
+  if (!framework)
+  {
+    mbx.frameworkPermanentEnergy = 0.0;
+    mbx.frameworkPermanentEnergyValid = true;
+    return;
+  }
+  if (mbx.frameworkPermanentEnergyValid && mbx.frameworkEnergyHostCell == currentHost.cell &&
+      mbx.frameworkEnergyHostXYZ == currentHost.xyz)
+  {
+    return;
+  }
+  if (!mbx.frameworkPermanentEnergyValid && !framework->hasMobileAtoms())
+  {
+    // Restored rigid-framework checkpoint: latch current host coordinates without re-evaluating bareHostEnergy.
+    mbx.frameworkEnergyHostCell = currentHost.cell;
+    mbx.frameworkEnergyHostXYZ = currentHost.xyz;
+    mbx.frameworkPermanentEnergyValid = true;
+    return;
+  }
+  mbx.frameworkPermanentEnergy = mbx.engine.bareHostEnergy(mbx.settings, currentHost);
+  mbx.frameworkEnergyHostCell = currentHost.cell;
+  mbx.frameworkEnergyHostXYZ = currentHost.xyz;
+  mbx.frameworkPermanentEnergyValid = true;
 }
 
 MBXEngine::Host System::mbxHost() const
@@ -943,7 +1137,6 @@ MBXGuestEwaldGap System::mbxGuestEwaldGap() const
 double System::mbxEnergy(std::size_t component, std::optional<std::size_t> replacedMolecule,
                          std::span<const Atom> trial, std::array<double, 7>* terms, bool directPolarizationOnly) const
 {
-  Raspa27Scope p27_mbx_call("mbx_call");
   return mbxEnergyPrepared(component, replacedMolecule, trial, terms, directPolarizationOnly, nullptr, nullptr);
 }
 
@@ -1039,9 +1232,12 @@ MBXEngine::Options System::mbxScalarOptions(bool directPolarizationOnly) const
 double System::mbxEnergyPrepared(std::size_t component, std::optional<std::size_t> replacedMolecule,
                                  std::span<const Atom> trial, std::array<double, 7>* terms, bool directPolarizationOnly,
                                  const MBXEngine::Host* preparedHost, const MBXEngine::Configuration* prepared,
-                                 const MBXWarmKey* warm) const
+                                 const MBXWarmKey* warm, MBXEngine::FieldSplit* split) const
 {
+  std::optional<Raspa27Scope> call;
+  if (!prepared) call.emplace("mbx_call");
   auto options = mbxScalarOptions(directPolarizationOnly);
+  options.fieldSplit = split;
   std::optional<MBXEngine::Host> freshHost;
   std::optional<MBXEngine::Configuration> freshConfiguration;
   const auto& host = preparedHost ? *preparedHost : freshHost.emplace(mbxHost());
@@ -1104,23 +1300,23 @@ double System::mbxEnergyPrepared(std::size_t component, std::optional<std::size_
       options.warmAdded = added;
     }
 
+    // An evaluation of the accepted state itself (no trial molecule) starts cold for every topology: seeding it
+    // from its own cached solution would return a value that differs from the accepted energy at the level of
+    // the solver tolerance (for example with MBXReuseStateEnergy off). The cold solve still populates the cache.
+    if (options.warmAdded < 0 && options.warmRemoved < 0)
+    {
+      options.warmParent = 0;
+    }
     // An in-place water trial preserves the site's identity. Reuse its full
     // accepted correction as an initial guess, including the reciprocal field.
     // Keep both content keys and the exact PCG stopping criterion unchanged.
-    if (!framework && !hasExternalField && components.size() == 1 && components.front().name == "h2o" &&
-        (components.front().rigid || mbx.flexibleWater) && options.warmParentMolecules >= 0 &&
-        next.xyz.size() == 9 * static_cast<std::size_t>(options.warmParentMolecules))
+    else if (!framework && !hasExternalField && components.size() == 1 && components.front().name == "h2o" &&
+             (components.front().rigid || mbx.flexibleWater) && options.warmParentMolecules >= 0 &&
+             next.xyz.size() == 9 * static_cast<std::size_t>(options.warmParentMolecules) && options.warmAdded >= 0 &&
+             options.warmAdded == options.warmRemoved)
     {
-      if (options.warmAdded >= 0 && options.warmAdded == options.warmRemoved)
-      {
-        options.warmRemoved = -1;
-        options.warmAdded = -1;
-      }
-      else if (options.warmAdded < 0 && options.warmRemoved < 0)
-      {
-        // Full-state refreshes populate the cache from a cold solve.
-        options.warmParent = 0;
-      }
+      options.warmRemoved = -1;
+      options.warmAdded = -1;
     }
   }
   if (mbx.blockGuestEwaldActive && !directPolarizationOnly)
@@ -1137,6 +1333,7 @@ double System::mbxEnergyPrepared(std::size_t component, std::optional<std::size_
           mbx.engine.guestEwaldTrial(mbxConfiguration(spanOfMoleculeAtoms()), next, replacedMolecule, added);
     }
   }
+  ensureCurrentMBXFrameworkEnergy(host);
   const auto result = mbx.engine.energy(mbx.settings, host, mbx.frameworkPermanentEnergy, next, options);
   if (terms) *terms = result;
   return MBXEngine::retainedEnergy(result, mbx.flexibleWater) / Units::EnergyToKCalPerMol;
@@ -1241,7 +1438,7 @@ std::optional<double> System::waterIsotropicMBXVirial(double logVolumeStep, std:
   std::array endpoints{original, original};
   for (std::size_t side = 0; side < 2; ++side)
     for (double& x : endpoints[side].cell) x *= scales[side];
-  const auto stencil = MBXEngine::pressureStencil(mbx.settings, original, endpoints);
+  const auto stencil = MBXEngine::pressureStencil(mbx.settings, original, endpoints, !mbx.acceleration.gpuWaterESP);
   if (!stencil.fallback.empty())
   {
     backend = stencil.fallback;
@@ -1339,7 +1536,15 @@ void System::addMBXMolecularPressure(std::pair<EnergyStatus, double3x3>& pressur
     entry.CoulombicReal = EnergyDuDlambda(0.0, 0.0);
     entry.CoulombicFourier = EnergyDuDlambda(0.0, 0.0);
   }
-  status.frameworkEnergy = EnergyDuDlambda(0.0, 0.0);
+  if (!(framework && framework->hasMobileAtoms()))
+  {
+    status.frameworkEnergy = EnergyDuDlambda(uffInternalEnergy(), 0.0);
+  }
+  if (!forceField.orientationRows.empty())
+    status.frameworkComponentEnergy(0, 0).VanDerWaals +=
+        EnergyDuDlambda(frameworkOrientation(forceField, simulationBox, spanOfFrameworkAtoms(), spanOfMoleculeAtoms(),
+                                             pressureDynamics, &pressureInfo.second),
+                        0.0);
   // (the gradients take part in the atomic-to-molecular correction of the rigid molecules by the caller)
   // With a rigid framework no pressure is reported: the gradients and virial of MBX (an evaluation of all its
   // terms with the framework as explicit charges, on the CPU) would be made for nothing at every sample. The
@@ -1576,10 +1781,12 @@ RunningEnergy System::mbxGradients(std::span<const Atom> moleculeAtoms, std::spa
     throw std::invalid_argument("[MBX]: the gradients require an entry per atom of the molecules");
 
   const MBXEngine::Configuration configuration = mbxConfiguration(moleculeAtoms);
+  const MBXEngine::Host currentHost = mbxHost();
+  ensureCurrentMBXFrameworkEnergy(currentHost);
   std::vector<double> gradients(configuration.xyz.size());
   std::array<double, 9> virial{};
   const MBXEngine::Terms terms =
-      mbx.engine.energyAndGradients(mbx.settings, mbxHost(), mbx.frameworkPermanentEnergy, configuration, gradients,
+      mbx.engine.energyAndGradients(mbx.settings, currentHost, mbx.frameworkPermanentEnergy, configuration, gradients,
                                     virial, !mbx.mutualInduction, strainDerivative != nullptr, mbx.flexibleWater);
   for (std::size_t i = 0; i < moleculeDynamics.size(); ++i)
   {
@@ -1855,12 +2062,13 @@ std::string System::writeMBXStatistics() const
 
 bool System::mbxBlockUsesHostField() const { return blockUsesHostField(*this); }
 
-RunningEnergy System::computeMBXEnergies(bool* overlap, std::span<double> mbxEnergyTerms)
+RunningEnergy System::computeMBXEnergies(bool* overlap, std::span<double> mbxEnergyTerms, bool deferClassical,
+                                         bool hmcGPU, bool probeHG)
 {
   validateMBXComponentDefinitions();
   if (!mbxEnergyTerms.empty() && mbxEnergyTerms.size() != 7)
     throw std::invalid_argument("MBX energy decomposition requires a configured MBX system and seven terms");
-  if (fixedFrameworkStoredEik.empty())
+  if (!deferClassical && fixedFrameworkStoredEik.empty())
   {
     precomputeTotalRigidEnergy();
   }
@@ -1868,11 +2076,46 @@ RunningEnergy System::computeMBXEnergies(bool* overlap, std::span<double> mbxEne
   const auto host = spanOfFrameworkAtoms();
   const auto guests = spanOfMoleculeAtoms();
   RunningEnergy result;
+  if (uffHost) result.frameworkInternal = uffInternalEnergy();
+  if (framework && framework->hasMobileAtoms())
+  {
+    result += Interactions::computeFrameworkIntraMolecularEnergy(forceField, *framework, simulationBox, host);
+    if (forceField.useCharge)
+    {
+      EwaldStructureFactor frameworkOnlyEik{};
+      result += Interactions::computeEwaldFourierEnergy(
+          eik_x, eik_y, eik_z, eik_xy, fixedFrameworkStoredEik, frameworkOnlyEik, forceField, simulationBox, components,
+          numberOfMoleculesPerComponent, std::span<const Atom>{}, netChargeFramework, framework, host);
+    }
+  }
   Interactions::computeExternalFieldEnergy(hasExternalField, forceField, simulationBox, guests, result,
                                            externalFieldInterpolationGrid, overlap);
-  result.frameworkMoleculeVDW = Interactions::computeFrameworkMoleculeEnergy(
-                                    forceField, simulationBox, interpolationGrids, framework, host, guests, overlap)
-                                    .frameworkMoleculeVDW;
+  bool usedGPU = false, hitHG = false;
+#ifdef RASPA_UFF_CUDA
+  if (hmcGPU && uffHost && framework && !hasExternalField)
+    usedGPU = fullJointHG(forceField, simulationBox, host, guests, result.frameworkMoleculeVDW, hitHG);
+#endif
+  if (!usedGPU || (hmcGPU && probeHG))
+  {
+    bool refHit = false;
+    const auto ref = Interactions::computeFrameworkMoleculeEnergy(forceField, simulationBox, interpolationGrids,
+                                                                  framework, host, guests, &refHit);
+    result.hostGuest = ref.hostGuest;
+    if (usedGPU)
+    {
+      const double diff = std::abs(ref.frameworkMoleculeVDW - result.frameworkMoleculeVDW) * Units::EnergyToKCalPerMol;
+      std::println(std::cout, "ENDPOINT_GPU_CHECK N={} delta_kcal={:.10g} overlap={} cpu={}",
+                   numberOfIntegerMolecules(), diff, hitHG, refHit);
+      if (hitHG != refHit || (!hitHG && !(diff < 1.e-7))) throw std::runtime_error("HMC GPU host-guest mismatch");
+    }
+    else
+    {
+      result.frameworkMoleculeVDW = ref.frameworkMoleculeVDW;
+      hitHG = refHit;
+      if (hmcGPU) std::println(std::cout, "ENDPOINT_CPU_FALLBACK N={}", numberOfIntegerMolecules());
+    }
+  }
+  if (overlap && hitHG) *overlap = true;
   result.tail = Interactions::computeFrameworkMoleculeTailEnergy(forceField, simulationBox, host, guests).tail;
   // The classical overlap between the molecules is no part of the sampled energy, but it is the support of the
   // chain: every move of a molecule refuses a trial with a pair above the overlap criterion, which keeps the
@@ -1890,12 +2133,26 @@ RunningEnergy System::computeMBXEnergies(bool* overlap, std::span<double> mbxEne
   // A configuration with an overlap is refused by the move that asked: MBX is not given it (it can refuse sites
   // that are this close with an exception, which ended the run where the move only had to be rejected).
   if (overlap && *overlap) return result;
+  if (!forceField.orientationRows.empty())
+    result.frameworkMoleculeVDW +=
+        frameworkOrientation(forceField, simulationBox, host, guests, {}, nullptr,
+                             forceField.logMorseSite.empty() ? nullptr : &result.hostGuestValues());
   // The classical force field proposes the next trial with these reciprocal-space structure factors.
-  (void)Interactions::computeEwaldFourierEnergy(eik_x, eik_y, eik_z, eik_xy, fixedFrameworkStoredEik, storedEik,
-                                                forceField, simulationBox, components, numberOfMoleculesPerComponent,
-                                                guests, netChargeFramework, framework, host);
+  if (!deferClassical)
+    (void)Interactions::computeEwaldFourierEnergy(eik_x, eik_y, eik_z, eik_xy, fixedFrameworkStoredEik, storedEik,
+                                                  forceField, simulationBox, components, numberOfMoleculesPerComponent,
+                                                  guests, netChargeFramework, framework, host);
   std::array<double, 7> terms{};
-  result.mbxEnergy = mbxEnergy(0, {}, {}, mbxEnergyTerms.empty() ? nullptr : &terms);
+  MBXEngine::FieldSplit split;
+  auto* logged = mbxEnergyTerms.empty() && !result.hostGuest ? nullptr : &terms;
+  result.mbxEnergy =
+      mbxEnergyPrepared(0, {}, {}, logged, false, nullptr, nullptr, nullptr, result.hostGuest ? &split : nullptr);
+  if (result.hostGuest)
+  {
+    for (std::size_t i = 1; i < terms.size(); ++i)
+      (*result.hostGuest)[RunningEnergy::MBX2 + i - 1] = terms[i] / Units::EnergyToKCalPerMol;
+    recordFieldComponents(*result.hostGuest, split);
+  }
   if (!mbxEnergyTerms.empty()) std::ranges::copy(terms, mbxEnergyTerms.begin());
   return result;
 }
@@ -1926,37 +2183,52 @@ std::string System::writeMBXStatus() const
   };
   forEachMBXSettingOverride(mbx.settingOverrides, listOverride, listOverride);
   if (settingOverrides.empty()) settingOverrides = "none";
-  return std::format(
-      "MBX energy model\n"
-      "===============================================================================\n"
-      "Settings file: {}\n"
-      "PME settings from simulation.json: {}\n"
-      "Guest electrostatic PME device: {}\n"
-      "Accepted-move energy terms: {}\n"
-      "Widom-trial energy terms: {}\n"
-      "Zero-loading Widom heat: {}\n"
-      "Acceptance: {}\n"
-      "Induction: {}\n"
-      "{}Pressure estimator: {}\n"
-      "Current retained MBX guest energy: {: .6e} [{}]\n"
-      "Bare-framework permanent electrostatics removed from MBX: {: .6e} [{}]\n\n",
-      mbx.settingsFilePath, settingOverrides,
-      mbx.gpuFlexibleWaterElectrostatics ? "CUDA (flexible-water permanent and induced energies; native CPU forces)"
-                                         : (mbx.useGPUPME ? "CUDA (supported reciprocal terms)" : "CPU"),
-      energyTermsDestination, widomEnergyTermsDestination, computeZeroLoadingHeatOfAdsorption ? "enabled" : "disabled",
-      mbx.blockClassicalReference.value_or(false) ? "classical block proposals with a full MBX endpoint correction"
-      : mbx.delayedAcceptance ? (mbx.volumeDelayedAcceptance.value_or(false)
-                                     ? "delayed for molecular and isotropic volume moves"
-                                     : "delayed for molecular moves; single MBX test for volume moves")
-                              : "single test on the MBX energy",
-      !mbxPolarizationEnabled() ? "off (permanent charges only, no induced dipoles)"
-      : mbx.mutualInduction ? "full (the induced dipoles polarize each other; solved iteratively)"
-                            : "direct polarization only (MBXMutualInduction false): the dipoles follow the field of "
-                              "the permanent charges, without mutual induction. NOT the full MBX potential",
-      mbx.flexibleWater ? "Flexible water: MB-pol one-body deformation energy included\n" : "",
-      mbxPressureEstimator() + ".", runningEnergies.mbxEnergy * Units::EnergyToKelvin,
-      Units::displayedUnitOfEnergyString, frameworkPermanentInternal * Units::EnergyToKelvin,
-      Units::displayedUnitOfEnergyString);
+  const std::string uffInfo =
+      (uffHost && uffHost->mdSteps)
+          ? std::format(
+                "Joint HMC (UFF + rigid guests) | {} atoms, {} MD steps per attempt, dt {} fs, 1 attempt per "
+                "equilibration cycle, {} attempts per production cycle, backend CUDA\n",
+                uffHost->map.size(), uffHost->mdSteps, uffHost->dtFs, uffHost->steps)
+      : uffHost ? std::format(
+                      "Framework MC (UFF) | {} atoms, 1 attempt per equilibration cycle, {} attempts per production "
+                      "cycle, max displacement per axis {} A, backend {}\n",
+                      uffHost->map.size(), uffHost->steps, uffHost->amplitude, uffHost->gpu ? "CUDA" : "CPU")
+                : "";
+  return uffInfo + std::format(
+                       "MBX energy model\n"
+                       "===============================================================================\n"
+                       "Settings file: {}\n"
+                       "PME settings from simulation.json: {}\n"
+                       "Guest electrostatic PME device: {}\n"
+                       "Accepted-move energy terms: {}\n"
+                       "Widom-trial energy terms: {}\n"
+                       "Zero-loading Widom heat: {}\n"
+                       "Acceptance: {}\n"
+                       "Induction: {}\n"
+                       "{}Pressure estimator: {}\n"
+                       "Current retained MBX guest energy: {: .6e} [{}]\n"
+                       "Bare-framework permanent electrostatics removed from MBX: {: .6e} [{}]\n\n",
+                       mbx.settingsFilePath, settingOverrides,
+                       mbx.gpuFlexibleWaterElectrostatics
+                           ? "CUDA (flexible-water permanent and induced energies; native CPU forces)"
+                           : (mbx.useGPUPME ? "CUDA (supported reciprocal terms)" : "CPU"),
+                       energyTermsDestination, widomEnergyTermsDestination,
+                       computeZeroLoadingHeatOfAdsorption ? "enabled" : "disabled",
+                       mbx.blockClassicalReference.value_or(false)
+                           ? "classical block proposals with a full MBX endpoint correction"
+                       : mbx.delayedAcceptance ? (mbx.volumeDelayedAcceptance.value_or(false)
+                                                      ? "delayed for molecular and isotropic volume moves"
+                                                      : "delayed for molecular moves; single MBX test for volume moves")
+                                               : "single test on the MBX energy",
+                       !mbxPolarizationEnabled() ? "off (permanent charges only, no induced dipoles)"
+                       : mbx.mutualInduction
+                           ? "full (the induced dipoles polarize each other; solved iteratively)"
+                           : "direct polarization only (MBXMutualInduction false): the dipoles follow the field of "
+                             "the permanent charges, without mutual induction. NOT the full MBX potential",
+                       mbx.flexibleWater ? "Flexible water: MB-pol one-body deformation energy included\n" : "",
+                       mbxPressureEstimator() + ".", runningEnergies.mbxEnergy * Units::EnergyToKelvin,
+                       Units::displayedUnitOfEnergyString, frameworkPermanentInternal * Units::EnergyToKelvin,
+                       Units::displayedUnitOfEnergyString);
 }
 
 nlohmann::json System::jsonMBXMCExecution() const
@@ -2203,6 +2475,9 @@ void System::readMBXArchive(Archive<std::ifstream>& archive, std::uint64_t versi
 {
   // Everything that is not in the file starts from its default, also in a system that was in use.
   mbx.acceleration = {};
+  mbx.frameworkPermanentEnergyValid = false;
+  mbx.frameworkEnergyHostCell = {};
+  mbx.frameworkEnergyHostXYZ.clear();
   mbx.blockSurrogate = false;
   mbx.blockGuestEwald.reset();
   mbx.blockGuestEwaldActive = false;

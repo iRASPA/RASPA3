@@ -122,6 +122,12 @@ std::string RunningEnergy::printMC() const
   if (mbxEnergy != 0.0)
     std::print(stream, "    MBX{}                      {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
                conv * mbxEnergy, Units::displayedUnitOfEnergyString);
+  if (phastMBD != 0.0)
+    std::print(stream, "    PHAST-MBD{}             {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
+               conv * phastMBD, Units::displayedUnitOfEnergyString);
+  if (frameworkInternal != 0.0)
+    std::print(stream, "    framework internal{}       {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
+               conv * frameworkInternal, Units::displayedUnitOfEnergyString);
   std::print(stream, "    polarization{}             {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * polarization, Units::displayedUnitOfEnergyString);
   std::print(stream, "    dU/dlambda VDW{}           {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
@@ -222,10 +228,18 @@ std::string RunningEnergy::printMCDiff(RunningEnergy &other) const
   std::print(stream, "    cross-link{}             | {: 10.6e} | {: 10.6e} | {: 10.6e} |\n",
              Units::displayedUnitOfEnergyConversionString, conv * crossLink, conv * other.crossLink,
              conv * drift.crossLink);
+  if (frameworkInternal != 0.0 || other.frameworkInternal != 0.0)
+    std::print(stream, "    framework internal{}     | {: 10.6e} | {: 10.6e} | {: 10.6e} |\n",
+               Units::displayedUnitOfEnergyConversionString, conv * frameworkInternal, conv * other.frameworkInternal,
+               conv * drift.frameworkInternal);
   if (mbxEnergy != 0.0 || other.mbxEnergy != 0.0)
     std::print(stream, "    MBX{}                    | {: 10.6e} | {: 10.6e} | {: 10.6e} |\n",
                Units::displayedUnitOfEnergyConversionString, conv * mbxEnergy, conv * other.mbxEnergy,
                conv * drift.mbxEnergy);
+  if (phastMBD != 0.0 || other.phastMBD != 0.0)
+    std::print(stream, "    PHAST-MBD{}           | {: 10.6e} | {: 10.6e} | {: 10.6e} |\n",
+               Units::displayedUnitOfEnergyConversionString, conv * phastMBD, conv * other.phastMBD,
+               conv * drift.phastMBD);
   std::print(stream, "    polarization{}           | {: 10.6e} | {: 10.6e} | {: 10.6e} |\n",
              Units::displayedUnitOfEnergyConversionString, conv * polarization, conv * other.polarization,
              conv * drift.polarization);
@@ -339,6 +353,9 @@ std::string RunningEnergy::printMD() const
   if (mbxEnergy != 0.0)
     std::print(stream, "    MBX{}                      {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
                conv * mbxEnergy, Units::displayedUnitOfEnergyString);
+  if (frameworkInternal != 0.0)
+    std::print(stream, "    framework internal{}       {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
+               conv * frameworkInternal, Units::displayedUnitOfEnergyString);
   std::print(stream, "    polarization{}             {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * polarization, Units::displayedUnitOfEnergyString);
   std::print(stream, "    dU/dlambda VDW{}           {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
@@ -429,6 +446,12 @@ std::string RunningEnergy::printMC(const std::string &label) const
   if (mbxEnergy != 0.0)
     std::print(stream, "    MBX{}                      {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
                conv * mbxEnergy, Units::displayedUnitOfEnergyString);
+  if (phastMBD != 0.0)
+    std::print(stream, "    PHAST-MBD{}             {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
+               conv * phastMBD, Units::displayedUnitOfEnergyString);
+  if (frameworkInternal != 0.0)
+    std::print(stream, "    framework internal{}       {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
+               conv * frameworkInternal, Units::displayedUnitOfEnergyString);
   std::print(stream, "    polarization{}             {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * polarization, Units::displayedUnitOfEnergyString);
   std::print(stream, "    dU/dlambda VDW{}           {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
@@ -508,8 +531,11 @@ std::string RunningEnergy::printMD(const std::string &label, double referenceEne
   std::print(stream, "    cross-link{}             {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * crossLink, Units::displayedUnitOfEnergyString);
   if (mbxEnergy != 0.0)
-    std::print(stream, "    MBX{}                      {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
+    std::print(stream, "    MBX{}                    {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
                conv * mbxEnergy, Units::displayedUnitOfEnergyString);
+  if (frameworkInternal != 0.0)
+    std::print(stream, "    framework internal{}     {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
+               conv * frameworkInternal, Units::displayedUnitOfEnergyString);
   std::print(stream, "    polarization{}           {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * polarization, Units::displayedUnitOfEnergyString);
   std::print(stream, "    dU/dlambda VDW{}         {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
@@ -565,7 +591,9 @@ nlohmann::json RunningEnergy::jsonMC() const
   status["intra VDW [K]"] = conv * intraVDW;
   status["intra Coulombic [K]"] = conv * intraCoul;
   status["cross-link [K]"] = conv * crossLink;
+  status["framework internal [K]"] = conv * frameworkInternal;
   status["MBX energy [K]"] = conv * mbxEnergy;
+  status["PHAST-MBD correction [K]"] = conv * phastMBD;
   status["polarization [K]"] = conv * polarization;
   status["dU/dlambda VDW [K]"] = conv * totalDudlambdaVDW();
   status["dU/dlambda Real [K]"] = conv * totalDudlambdaCharge();
@@ -653,6 +681,12 @@ std::string RunningEnergy::repr() const
   if (mbxEnergy != 0.0)
     std::print(stream, "    MBX{}                    {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
                conv * mbxEnergy, Units::displayedUnitOfEnergyString);
+  if (phastMBD != 0.0)
+    std::print(stream, "    PHAST-MBD{}           {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
+               conv * phastMBD, Units::displayedUnitOfEnergyString);
+  if (frameworkInternal != 0.0)
+    std::print(stream, "    framework internal{}     {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
+               conv * frameworkInternal, Units::displayedUnitOfEnergyString);
   std::print(stream, "    polarization{}           {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * polarization, Units::displayedUnitOfEnergyString);
   std::print(stream, "    dU/dlambda VDW{}         {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
@@ -678,7 +712,8 @@ std::string RunningEnergy::repr() const
 
 Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const RunningEnergy &e)
 {
-  const std::uint64_t version = e.mbxEnergy != 0.0 ? e.versionNumber : 1;
+  // Keep the previous layouts for runs without a separately evaluated host potential.
+  const std::uint64_t version = e.phastMBD != 0.0 ? 4 : (e.frameworkInternal != 0.0 ? 3 : (e.mbxEnergy != 0.0 ? 2 : 1));
   archive << version;
 
   archive << e.externalFieldVDW;
@@ -716,6 +751,8 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Runnin
   archive << e.thermobarostatEnergy;
   archive << e.cmap;
   if (version >= 2) archive << e.mbxEnergy;
+  if (version >= 3) archive << e.frameworkInternal;
+  if (version >= 4) archive << e.phastMBD;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -735,6 +772,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, RunningEnerg
                                          location.file_name()));
   }
 
+  e.hostGuest.reset();
   archive >> e.externalFieldVDW;
   archive >> e.frameworkMoleculeVDW;
   archive >> e.moleculeMoleculeVDW;
@@ -771,6 +809,10 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, RunningEnerg
   archive >> e.cmap;
   e.mbxEnergy = 0.0;
   if (versionNumber >= 2) archive >> e.mbxEnergy;
+  e.frameworkInternal = 0.0;
+  if (versionNumber >= 3) archive >> e.frameworkInternal;
+  e.phastMBD = 0.0;
+  if (versionNumber >= 4) archive >> e.phastMBD;
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

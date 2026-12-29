@@ -301,6 +301,8 @@ export struct Component
   std::optional<std::size_t> missingChargeType{};
   double netCharge{0.0};                                ///< Net charge of the component [e].
   std::size_t startingBead{0};                          ///< Starting bead index for simulations.
+  /// Optional per-component override of 'UseEnergyBias' from 'Components[]' in simulation.json.
+  std::optional<bool> useEnergyBias{};
 
   // Fraction of pivot-move attempts that randomize the rotation angle completely (uniform in
   // [-pi, pi]) instead of perturbing it within the adaptive window. Sampling both length scales is

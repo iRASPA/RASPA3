@@ -350,6 +350,8 @@ export struct ParallelTMMC
    *        the per-temperature fugacity coefficients with the Peng-Robinson equation of state.
    */
   ParallelTMMC(InputReader& reader);
+  /// Full-grid joint walkers use independent processes so MBX and CUDA state is private.
+  static void runJoint(InputReader& reader);
 
   /**
    * \brief Constructs the driver from a single template system and a temperature ladder, without

@@ -10,7 +10,7 @@ Run `./run.sh` with MBX-enabled `raspa3` on `PATH`, or set `RASPA3_EXECUTABLE` t
 
 ## Longer calculation
 
-The short default has 2 initialization, 2 equilibration and 5 production cycles. In a fresh copy, select `cp simulation.production.json simulation.json` and run `./run.sh` for the manuscript's fitted-Lennard–Jones input (10,000 initialization and 20,000 production cycles). Establish equilibrium and statistical uncertainty independently. [Integration manuscript](../../../README.md#citation-and-credit)
+The short default has 2 initialization, 2 equilibration and 5 production cycles. In a fresh copy, select `cp simulation.production.json simulation.json` and run `./run.sh` for the manuscript's fitted-Lennard–Jones input (10,000 initialization and 20,000 production cycles), or `cp simulation_energy_bias.json simulation.json` to enable pretabulated energy-biased insertions (`UseEnergyBias: true`). Establish equilibrium and statistical uncertainty independently. [Integration manuscript](../../../README.md#citing)
 
 ## Output
 

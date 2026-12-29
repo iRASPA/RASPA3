@@ -69,14 +69,19 @@ def describe(spans, mask):
 
 
 def analyze(path, cells, grid, radius, steps):
-    trace = np.memmap(path, mode="r", dtype=RECORD)
-    # An earlier segment can extend past a restart checkpoint. A reset
-    # record after an accepted window swap consumes no production step.
-    moves = np.flatnonzero(trace["event"])
-    if len(moves) < steps:
-        raise ValueError(f"Missing production steps in {path}")
-    trace = trace[:moves[steps-1] + 1]
-    del moves
+    mapped = np.memmap(path, mode="r", dtype=RECORD)
+    try:
+        # An earlier segment can extend past a restart checkpoint. A reset
+        # record after an accepted window swap consumes no production step.
+        moves = np.flatnonzero(mapped["event"])
+        if len(moves) < steps:
+            raise ValueError(f"Missing production steps in {path}")
+        trace = np.array(mapped[:moves[steps-1] + 1], copy=True)
+        del moves
+    finally:
+        if getattr(mapped, "_mmap", None) is not None:
+            mapped._mmap.close()
+        del mapped
     n, k, event = trace["n"], trace["bin"], trace["event"]
     if event[0] != 0 or event.max() > 5 or k.max() >= len(grid):
         raise ValueError(f"Bad trace format or grid for {path}")
@@ -128,7 +133,9 @@ def analyze(path, cells, grid, radius, steps):
 
 
 def write_csv(path, rows):
-    with path.open("w", newline="") as stream:
+    if not rows:
+        raise ValueError(f"No rows to write for {path}")
+    with path.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=rows[0])
         writer.writeheader()
         writer.writerows(rows)
@@ -145,12 +152,12 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     states, residence = [], []
     for run in args.run:
-        deck = json.loads((run / "simulation.json").read_text())
+        deck = json.loads((run / "simulation.json").read_text(encoding="utf-8"))
         config = deck["Systems"][0]
         if config["Name"] != "MOR" or config.get("NumberOfUnitCells") == "auto":
             parser.error("Expected the MOR framework with explicit replication counts")
         cells = np.array(config["NumberOfUnitCells"])
-        out = json.loads((run / "output/output.parallel_tmmc.json").read_text())
+        out = json.loads((run / "output/output.parallel_tmmc.json").read_text(encoding="utf-8"))
         stats = out["output"]["tmmc"]
         grids = stats["lambdaGrids"]
         per_temp = out["initialization"]["logicalWalkers"] // len(grids)

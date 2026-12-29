@@ -28,20 +28,26 @@ def remote_tip(branch):
     return git("rev-parse", "FETCH_HEAD^{commit}")
 
 
-def readme_entry(tree):
-    # Include the file mode as well as the blob ID. An empty entry means absent.
-    return git("ls-tree", "--full-tree", tree, "--", "README.md")
+DOWNSTREAM_OWNED_FILES = ("README.md", "INSTALLATION.md")
+
+
+def owned_entries(tree):
+    # Include the file mode as well as the blob ID. Missing entries are omitted.
+    return {name: git("ls-tree", "--full-tree", tree, "--", name) for name in DOWNSTREAM_OWNED_FILES}
 
 
 def with_target_readme(tree, target):
-    entry = readme_entry(target)
-    if readme_entry(tree) == entry:
+    target_entries = owned_entries(target)
+    if owned_entries(tree) == target_entries:
         return tree
     # Work on the root tree only; keep every other name and object verbatim.
+    owned_bytes = {name.encode("ascii") for name in DOWNSTREAM_OWNED_FILES}
     entries = subprocess.check_output(["git", "ls-tree", "--full-tree", "-z", tree]).split(b"\0")
-    entries = [item for item in entries if item and item.split(b"\t", 1)[1] != b"README.md"]
-    if entry:
-        entries.append(entry.encode("ascii"))
+    entries = [item for item in entries if item and item.split(b"\t", 1)[1] not in owned_bytes]
+    for name in DOWNSTREAM_OWNED_FILES:
+        entry = target_entries[name]
+        if entry:
+            entries.append(entry.encode("ascii"))
     return subprocess.check_output(
         ["git", "mktree", "-z"], input=b"".join(item + b"\0" for item in entries)
     ).decode("ascii").strip()
@@ -54,15 +60,17 @@ def merge(base, other, message, readme_from):
         tree = with_target_readme(previous, readme_from)
         if tree == previous:
             return base
-        return git("commit-tree", tree, "-p", base, "-m", "Restore the target repository's root README")
+        return git("commit-tree", tree, "-p", base, "-m", "Restore the target repository's root docs")
 
     result = subprocess.run(
         ["git", "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", base, other],
         stdout=subprocess.PIPE,
     )
     tree, *conflicts = result.stdout.rstrip(b"\0").split(b"\0")
-    readme_conflict = result.returncode == 1 and conflicts == [b"README.md"]
-    if result.returncode and not readme_conflict:
+    owned_conflict = result.returncode == 1 and set(conflicts).issubset(
+        {name.encode("ascii") for name in DOWNSTREAM_OWNED_FILES}
+    )
+    if result.returncode and not owned_conflict:
         details = ", ".join(os.fsdecode(path) for path in conflicts)
         raise RuntimeError(f"git merge-tree failed (exit {result.returncode}): {details}")
     tree = with_target_readme(tree.decode("ascii"), readme_from)
@@ -78,7 +86,7 @@ def merge_branch(args):
 
 
 def outputs(**values):
-    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as stream:
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as stream:
         for key, value in values.items():
             print(f"{key}={value}", file=stream)
             print(f"{key}={value}")
@@ -89,7 +97,7 @@ def prepare(args):
     if not base:
         raise RuntimeError("Downstream main does not exist")
     # The backup includes v3.0.30. Older publications predate this workflow.
-    releases = sorted(line.split("\t") for line in args.releases.read_text().splitlines())
+    releases = sorted(line.split("\t") for line in args.releases.read_text(encoding="utf-8").splitlines())
     for date, tag in releases:
         if date < "2026-05-31T07:44:20Z":
             continue
@@ -128,8 +136,8 @@ def promote(args):
         raise RuntimeError("Downstream main or the sync branch changed. Rerun for a fresh validation.")
     if not ancestor(args.base, args.sha) or not ancestor(args.release, args.sha):
         raise RuntimeError("Validated commit must contain the downstream base and the upstream release")
-    if readme_entry(args.sha) != readme_entry(args.base):
-        raise RuntimeError("The sync candidate changes the downstream root README.md")
+    if owned_entries(args.sha) != owned_entries(args.base):
+        raise RuntimeError("The sync candidate changes downstream-owned README.md or INSTALLATION.md")
     # If identified as a release alias, mbx must be advanced with main, never overwritten.
     alias = remote_tip("mbx")
     leases = ["--force-with-lease=refs/heads/main:" + args.base]

@@ -1,4 +1,14 @@
 module;
+#ifdef __linux__
+#include <fcntl.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <cerrno>
+#endif
 
 module parallel_tmmc;
 
@@ -33,6 +43,7 @@ import double3x3;
 import property_lambda_probability_histogram;
 import simulation_schedule;
 import transition_matrix;
+import transition_matrix_nd;
 import mc_moves;
 import mc_moves_move_types;
 import mc_moves_parallel_tempering_swap;
@@ -454,6 +465,9 @@ static bool validProductionTargets(std::optional<double> loading, std::optional<
   return (loading || area) && valid(loading) && valid(area);
 }
 
+// Keep the optional process coordinator separate from the scalar ParallelTMMC driver.
+#include "joint_tmmc_workers.inc"
+
 ParallelTMMC::ParallelTMMC(InputReader& reader)
     : random(reader.randomSeed),
       numberOfProductionCycles(reader.numberOfProductionCycles),
@@ -494,6 +508,7 @@ ParallelTMMC::ParallelTMMC(InputReader& reader)
       temperatures(reader.parallelTemperingTemperatures),
       numberOfWindows(reader.tmmcNumberOfWindows)
 {
+  if (reader.jointTMMCWalkers) throw std::invalid_argument("Joint ParallelTMMC requires ParallelTMMC::runJoint");
   // a single 'ExternalTemperature' gives a one-temperature run
   if (temperatures.empty())
   {

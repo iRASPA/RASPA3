@@ -1,0 +1,41 @@
+# Reproducible macOS (Apple Silicon arm64 & Intel x86_64) build environment for RASPA3-MBX.
+#
+# Create and activate with:
+#   conda env create -f env-mbx-macos.yml
+#   conda activate raspa3-mbx
+name: raspa3-mbx
+
+channels:
+  - conda-forge
+  - nodefaults
+
+dependencies:
+  # Validated C++26 module toolchain for macOS (Clang + matching libc++ std module).
+  - cmake>=4.3.0,<4.6
+  - ninja>=1.12
+  - clang=20.1.6
+  - clangxx=20.1.6
+  - clang-tools=20.1.6
+  - llvm-tools=20.1.6
+  - libcxx=20.1.6
+  - libcxx-devel=20.1.6
+  - lld=20.1.6
+  - llvm-openmp=20.1.6
+
+  # RASPA3-MBX numerical and I/O dependencies (OpenCL & Metal use the macOS system frameworks).
+  - blas=*=openblas
+  - blas-devel=*=*openblas
+  - openblas>=0.3.29
+  - fftw=3.3.10
+  - hdf5=1.14.6=nompi_*
+  - zlib>=1.3
+  - gtest>=1.17
+
+  # Build and repository utilities.
+  - autoconf
+  - automake
+  - libtool
+  - make
+  - pkg-config
+  - git
+  - python=3.12

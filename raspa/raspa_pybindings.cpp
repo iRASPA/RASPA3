@@ -896,6 +896,28 @@ void requireDistinctAtoms(const std::array<std::size_t, N>& identifiers, std::st
         throw std::invalid_argument(std::format("{}: atom {} is named twice", name, identifiers[i]));
 }
 
+CIFReader::UseChargesFrom resolvePythonUseChargesFrom(CIFReader::UseChargesFrom useChargesFrom,
+                                                      const std::optional<std::string>& pacmanChargeType)
+{
+  if (!pacmanChargeType.has_value()) return useChargesFrom;
+  const auto parsed = CIFReader::pacmanModelFromString(*pacmanChargeType);
+  if (!parsed.has_value())
+  {
+    throw std::invalid_argument(std::format(
+        "Framework: unknown pacman_charge_type '{}'; expected 'DDEC6', 'Bader', 'CM5' or 'REPEAT'", *pacmanChargeType));
+  }
+  if (!CIFReader::isPACMAN(useChargesFrom))
+  {
+    throw std::invalid_argument("Framework: pacman_charge_type requires use_charges_from to select PACMAN");
+  }
+  if (useChargesFrom != CIFReader::UseChargesFrom::PACMAN && useChargesFrom != *parsed)
+  {
+    throw std::invalid_argument(std::format("Framework: conflicting use_charges_from ('{}') and pacman_charge_type ('{}')",
+                                            CIFReader::useChargesFromName(useChargesFrom), *pacmanChargeType));
+  }
+  return *parsed;
+}
+
 Framework frameworkFromCIF(const ForceField& forceField, const std::string& content, const std::string& name,
                            std::optional<int3> numberOfUnitCells, CIFReader::UseChargesFrom useChargesFrom,
                            const std::optional<FrameworkDefinition>& definition,
@@ -1789,6 +1811,7 @@ EXPAND_MODULE(MODULE_NAME)
       .value("MATSUOKA_CLEMENTI_YOSHIMINE", VDWParameters::Type::MatsuokaClementiYoshimine)
       .value("GENERIC", VDWParameters::Type::Generic)
       .value("PELLENQ_NICHOLSON", VDWParameters::Type::PellenqNicholson)
+      .value("PHAST", VDWParameters::Type::PHAST)
       .value("HYDRATED_ION_WATER", VDWParameters::Type::HydratedIonWater)
       .value("MIE", VDWParameters::Type::Mie)
       .value("WEEKS_CHANDLER_ANDERSEN", VDWParameters::Type::WeeksChandlerAndersen)
@@ -2168,7 +2191,12 @@ EXPAND_MODULE(MODULE_NAME)
   nanobind::enum_<CIFReader::UseChargesFrom>(framework, "UseChargesFrom", nanobind::is_arithmetic())
       .value("PSEUDO_ATOMS", CIFReader::UseChargesFrom::PseudoAtoms)
       .value("CIF_FILE", CIFReader::UseChargesFrom::CIF_File)
-      .value("CHARGE_EQUILIBRATION", CIFReader::UseChargesFrom::ChargeEquilibration);
+      .value("CHARGE_EQUILIBRATION", CIFReader::UseChargesFrom::ChargeEquilibration)
+      .value("PACMAN", CIFReader::UseChargesFrom::PACMAN)
+      .value("PACMAN_DDEC6", CIFReader::UseChargesFrom::PACMAN_DDEC6)
+      .value("PACMAN_BADER", CIFReader::UseChargesFrom::PACMAN_Bader)
+      .value("PACMAN_CM5", CIFReader::UseChargesFrom::PACMAN_CM5)
+      .value("PACMAN_REPEAT", CIFReader::UseChargesFrom::PACMAN_REPEAT);
 
   framework
       .def_prop_ro("bond_dipoles", [](const Framework& value) { return pythonBonds(value.bondDipoleDefinitions); },
@@ -2233,8 +2261,11 @@ EXPAND_MODULE(MODULE_NAME)
           "from_cif",
           [](const ForceField& force_field, const std::string& file_name, std::optional<int3> number_of_unit_cells,
              CIFReader::UseChargesFrom use_charges_from, std::optional<std::string> component_name,
-             const std::optional<FrameworkDefinition>& definition, const std::optional<std::string>& definition_file)
+             const std::optional<FrameworkDefinition>& definition, const std::optional<std::string>& definition_file,
+             const std::optional<std::string>& pacman_charge_type)
           {
+            const CIFReader::UseChargesFrom resolved_charges_from =
+                resolvePythonUseChargesFrom(use_charges_from, pacman_charge_type);
             std::string content;
             try
             {
@@ -2245,7 +2276,7 @@ EXPAND_MODULE(MODULE_NAME)
               throw std::invalid_argument(std::format("Framework: {}", error.what()));
             }
             const std::string name = component_name.value_or(std::filesystem::path(file_name).stem().string());
-            return frameworkFromCIF(force_field, content, name, number_of_unit_cells, use_charges_from, definition,
+            return frameworkFromCIF(force_field, content, name, number_of_unit_cells, resolved_charges_from, definition,
                                     definition_file);
           },
           nanobind::arg("force_field"), nanobind::arg("file_name"),
@@ -2253,6 +2284,7 @@ EXPAND_MODULE(MODULE_NAME)
           nanobind::arg("use_charges_from") = CIFReader::UseChargesFrom::PseudoAtoms,
           nanobind::arg("component_name") = nanobind::none(), nanobind::arg("definition") = nanobind::none(),
           nanobind::arg("definition_file") = nanobind::none(),
+          nanobind::arg("pacman_charge_type") = nanobind::none(),
           "A framework from a CIF file ('.cif' may be left out; the file is also looked for in RASPA_DIR). Without "
           "a number of unit cells the smallest supercell is taken in which the cutoffs of the force field fit. The "
           "name is that of the file unless one is given.")
@@ -2260,15 +2292,19 @@ EXPAND_MODULE(MODULE_NAME)
           "from_cif_string",
           [](const ForceField& force_field, const std::string& cif, const std::string& component_name,
              std::optional<int3> number_of_unit_cells, CIFReader::UseChargesFrom use_charges_from,
-             const std::optional<FrameworkDefinition>& definition, const std::optional<std::string>& definition_file)
+             const std::optional<FrameworkDefinition>& definition, const std::optional<std::string>& definition_file,
+             const std::optional<std::string>& pacman_charge_type)
           {
-            return frameworkFromCIF(force_field, cif, component_name, number_of_unit_cells, use_charges_from,
+            const CIFReader::UseChargesFrom resolved_charges_from =
+                resolvePythonUseChargesFrom(use_charges_from, pacman_charge_type);
+            return frameworkFromCIF(force_field, cif, component_name, number_of_unit_cells, resolved_charges_from,
                                     definition, definition_file);
           },
           nanobind::arg("force_field"), nanobind::arg("cif"), nanobind::arg("component_name"),
           nanobind::arg("number_of_unit_cells") = nanobind::none(),
           nanobind::arg("use_charges_from") = CIFReader::UseChargesFrom::PseudoAtoms,
           nanobind::arg("definition") = nanobind::none(), nanobind::arg("definition_file") = nanobind::none(),
+          nanobind::arg("pacman_charge_type") = nanobind::none(),
           "A framework from the content of a CIF file, as 'from_cif' makes it from a file.")
       .def_ro("name", &Framework::name)
       .def_ro("rigid", &Framework::rigid, "Whether no atom of the framework moves.")

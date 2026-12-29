@@ -296,11 +296,12 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
         -system.beta * (energyFourierDifference.potentialEnergy() + tailEnergyDifferenceGrow.potentialEnergy() +
                         polarizationDifference.potentialEnergy());
 
-    // Compute acceptance probability
-    double fugacity = component.molFraction * component.fugacityCoefficient.value_or(1.0) * system.pressure;
+    // Compute acceptance probability in log space so subnormal intermediate fugacity products cannot flush to zero
     const double logIdealGasRosenbluthWeight = component.logIdealGasRosenbluthWeight();
-    double preFactor = system.beta * fugacity * system.simulationBox.volume /
-                       static_cast<double>(1 + system.numberOfIntegerMoleculesPerComponent[selectedComponent]);
+    const std::size_t newN = oldN == std::numeric_limits<std::size_t>::max() ? oldN : oldN + 1;
+    const double logPreFactor =
+        MC_Moves::logInsertionPrefactor(system.beta, component.molFraction, component.fugacityCoefficient.value_or(1.0),
+                                        system.pressure, system.simulationBox.volume, newN);
     // On a TMMC (N, lambda) chain the transition matrix biases the whole chain, the endpoint jumps
     // included, and the lambda Wang-Landau bias is off, as it is for the lambda hops.
     double biasTerm = (system.tmmcTracks(selectedComponent) && system.tmmc.lambdaChain())
@@ -308,11 +309,13 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
                           : lambda.biasFactor[newBin] - lambda.biasFactor[oldBin];
     // Rosenbluth weight through its exact logarithm (raw weights of long chains underflow to zero).
     // ln P and the bias are added before the exponential is taken (see 'biasedAcceptance')
-    const MC_Moves::BiasedAcceptance acceptance = MC_Moves::biasedAcceptance(
-        preFactor,
-        logCorrectionFactorEwald + growData->logRosenbluthWeight - logIdealGasRosenbluthWeight -
-            system.beta * energyDifference.potentialEnergy(),
-        biasTerm);
+    const MC_Moves::BiasedAcceptance acceptance =
+        logPreFactor <= -1.0e300
+            ? MC_Moves::BiasedAcceptance{0.0, 0.0}
+            : MC_Moves::biasedAcceptance(logPreFactor + logCorrectionFactorEwald + growData->logRosenbluthWeight -
+                                             logIdealGasRosenbluthWeight -
+                                             system.beta * energyDifference.potentialEnergy(),
+                                         biasTerm);
     const double physicalPacc = acceptance.physical;
     if (trial) trial->probability = std::min(1.0, physicalPacc);
     const double samplingPacc = acceptance.sampling;
@@ -328,7 +331,6 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
       return {std::nullopt, double3(0.0, 1.0 - physicalPacc, physicalPacc)};
     }
 
-    const std::size_t newN = oldN == std::numeric_limits<std::size_t>::max() ? oldN : oldN + 1;
     double biasTransitionMatrix = system.tmmc.joint
           ? system.tmmc.exchangeBias(system.numberOfIntegerMoleculesPerComponent, selectedComponent, newN > oldN)
           : system.tmmcBiasFactor(selectedComponent, newN, oldN);
@@ -553,12 +555,11 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
       }
 
       // Compute acceptance probability
-      double fugacity = component.fugacityCoefficient.value_or(1.0) * system.pressure;
       const double logIdealGasRosenbluthWeight = component.logIdealGasRosenbluthWeight();
-      // (a reservoir of no fugacity takes every deletion: see 'logSwapPrefactor')
-      const double logPreFactor =
-          MC_Moves::logSwapPrefactor(double(system.numberOfIntegerMoleculesPerComponent[selectedComponent]),
-                                     system.beta * component.molFraction * fugacity * system.simulationBox.volume);
+      // (a reservoir of no fugacity takes every deletion: see 'logInsertionPrefactor')
+      const double logPreFactor = -MC_Moves::logInsertionPrefactor(
+          system.beta, component.molFraction, component.fugacityCoefficient.value_or(1.0), system.pressure,
+          system.simulationBox.volume, system.numberOfIntegerMoleculesPerComponent[selectedComponent]);
       // On a TMMC (N, lambda) chain the transition matrix biases the whole chain, the endpoint jumps
       // included, and the lambda Wang-Landau bias is off, as it is for the lambda hops.
       double biasTerm = (system.tmmcTracks(selectedComponent) && system.tmmc.lambdaChain())
@@ -567,11 +568,14 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
       // Rosenbluth weight through its exact logarithm (raw weights of long chains underflow to zero,
       // which would turn this quotient into +inf).
       // ln P and the bias are added before the exponential is taken (see 'biasedAcceptance')
-      const MC_Moves::BiasedAcceptance acceptance = MC_Moves::biasedAcceptance(
-          logPreFactor +
-              (logCorrectionFactorEwald + logIdealGasRosenbluthWeight - retraceData.logRosenbluthWeight -
-               system.beta * (energyDifference.potentialEnergy() + polarizationDifference.potentialEnergy())),
-          biasTerm);
+      const MC_Moves::BiasedAcceptance acceptance =
+          logPreFactor >= 1.0e300
+              ? MC_Moves::BiasedAcceptance{MC_Moves::boundedExp(1.0e300), MC_Moves::boundedExp(1.0e300)}
+              : MC_Moves::biasedAcceptance(
+                    logPreFactor +
+                        (logCorrectionFactorEwald + logIdealGasRosenbluthWeight - retraceData.logRosenbluthWeight -
+                         system.beta * (energyDifference.potentialEnergy() + polarizationDifference.potentialEnergy())),
+                    biasTerm);
       const double physicalPacc = acceptance.physical;
       if (trial) trial->probability = std::min(1.0, physicalPacc);
       const double samplingPacc = acceptance.sampling;

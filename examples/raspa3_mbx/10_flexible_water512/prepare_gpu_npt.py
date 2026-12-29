@@ -107,7 +107,40 @@ def prepare(source, destination, equilibration=1, production=5, disabled=(), dip
     for item in inputs:
         shutil.copy2(item, destination / item.name)
     for name, contents in (("simulation.json", deck), ("force_field.json", ff), ("mbx.json", mbx)):
-        (destination / name).write_text(json.dumps(contents, indent=2) + "\n", encoding="utf-8")
+        (destination / name).write_text(json.dumps(contents, indent=2) + "\n", encoding="utf-8", newline="\n")
+    gpu_elec = 'export MBX_GPU_ELECTROSTATICS=${MBX_GPU_ELECTROSTATICS:-1}\n' if "electrostatics" not in disabled else ""
+    launcher = (
+        "#!/bin/sh\n"
+        "set -eu\n\n"
+        'script_directory=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n'
+        'if [ -n "${RASPA3_EXECUTABLE:-}" ]; then\n'
+        '  case $RASPA3_EXECUTABLE in\n'
+        '    /*) raspa3_executable=$RASPA3_EXECUTABLE ;;\n'
+        '    */*) raspa3_executable=$(CDPATH= cd -- "$(dirname -- "$RASPA3_EXECUTABLE")" && pwd)/$(basename -- "$RASPA3_EXECUTABLE") ;;\n'
+        '    *) raspa3_executable=$(command -v "$RASPA3_EXECUTABLE") || {\n'
+        '         echo "Cannot find RASPA3_EXECUTABLE on PATH: $RASPA3_EXECUTABLE" >&2\n'
+        '         exit 127\n'
+        '       } ;;\n'
+        '  esac\n'
+        'elif command -v raspa3 >/dev/null 2>&1; then\n'
+        '  raspa3_executable=$(command -v raspa3)\n'
+        'else\n'
+        '  echo "Load an MBX-enabled RASPA3 installation or set RASPA3_EXECUTABLE=/absolute/path/to/raspa3." >&2\n'
+        '  exit 127\n'
+        'fi\n'
+        'if [ ! -f "$raspa3_executable" ] || [ ! -x "$raspa3_executable" ]; then\n'
+        '  echo "RASPA3 executable is not a regular executable file: $raspa3_executable" >&2\n'
+        '  exit 126\n'
+        'fi\n'
+        'export RASPA_DIR=$script_directory\n'
+        'export OMP_NUM_THREADS=${OMP_NUM_THREADS:-1}\n'
+        + gpu_elec
+        + 'cd "$script_directory"\n'
+        'exec "$raspa3_executable" "$@"\n'
+    )
+    run_sh = destination / "run.sh"
+    run_sh.write_text(launcher, encoding="utf-8", newline="\n")
+    run_sh.chmod(0o755)
 
 
 if __name__ == "__main__":

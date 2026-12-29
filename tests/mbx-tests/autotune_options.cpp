@@ -399,7 +399,7 @@ TEST(mbx_autotune_options, polarization_defaults_and_restart_model)
   Archive<std::ifstream> archive(in);
   std::uint64_t header = 0;
   archive >> header;
-  EXPECT_EQ(header, 3u);
+  EXPECT_EQ(header, original.versionNumber);
 }
 
 TEST(mbx_autotune_options, unsupported_device_and_loose_tolerance_fallbacks)

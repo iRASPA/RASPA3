@@ -30,6 +30,23 @@ namespace
 constexpr std::string_view systemOptionNames[] = {
     "UseMBX",
     "MBXSettingsFile",
+    "MBXFrameworkTopology",
+    "MBXFrameworkAttempts",
+    "MBXFrameworkEquilibrationAttempts",
+    "MBXFrameworkTrace",
+    "MBXFrameworkWriteEvery",
+    "MBXGPUHMCHostGuest",
+    "MBXHMCReuseEngineSlots",
+    "MBXGPUJointIntegration",
+    "MBXHMCReuseUFFEnergy",
+    "MBXHMCRollback",
+    "MBXHMCDeferEwald",
+    "MBXHMCDeferBareHost",
+    "MBXFrameworkMDSteps",
+    "MBXFrameworkMDTimeStepFs",
+    "MBXFrameworkMaxDisplacement",
+    "MBXGPUFrameworkInternal",
+    "MBXFrameworkVerify",
     "MBXMinimizationBoundary",
     "MinimizationAlgorithm",
     "MBXMinimizationGPUWater",
@@ -164,6 +181,7 @@ constexpr std::string_view systemOptionNames[] = {
     "MBXGPUFlexibleWaterPressureVirial",
     "MBXPolarization",
     "MBXMutualInduction",
+    "PrintHostGuestTerms",
 };
 
 // These kernels take actual O,H,H coordinates and can run independently of the PME device.
@@ -262,9 +280,9 @@ std::optional<std::size_t> integer(const MBXInputJSON& value, const char* name, 
 
 std::span<const std::string_view> mbxSystemOptions() { return systemOptionNames; }
 
-void MBXSystemInput::parse(MBXInputJSON& value, const MBXRunDescription& run,
-                           [[maybe_unused]] const std::filesystem::path& inputDirectory)
+void MBXSystemInput::parse(MBXInputJSON& value, const MBXRunDescription& run, const std::filesystem::path& directory)
 {
+  inputDirectory = directory;
   const auto cacheOption = [&value](const char* key) { return booleanOption(value, key); };
   const auto positiveNumberOption = [&value](const char* key) { return positiveNumber(value, key); };
   const auto integerOption = [&value](const char* key, std::size_t minimum) { return integer(value, key, minimum); };
@@ -430,7 +448,7 @@ void MBXSystemInput::parse(MBXInputJSON& value, const MBXRunDescription& run,
   {
     throw std::runtime_error("[Input reader]: 'MBXSettingsFile' must be a string path");
   }
-
+  hasFrameworkTopology = enabled && value.contains("MBXFrameworkTopology");
   if (enabled)
   {
 #ifndef BUILD_MBX
@@ -487,6 +505,16 @@ void MBXSystemInput::configure(MBXInputJSON& value, System& current, const MBXRu
   if (gpuMinimizationWaterTrimer || gpuPeriodicWater)
     current.mbx.minimizationGPUWaterTrimerCalls = std::make_shared<std::atomic_size_t>(0);
   auto& execution = current.mbx.acceleration;
+  if (value.contains("PrintHostGuestTerms"))
+  {
+    if (!value.at("PrintHostGuestTerms").is_boolean())
+      throw std::invalid_argument("PrintHostGuestTerms must be a boolean");
+    const bool requested = value.at("PrintHostGuestTerms").get<bool>();
+    if (requested && (!ordinaryMC || !enabled) &&
+        std::ranges::any_of(current.forceField.orientationRows, [](const auto& row) { return row.angular; }))
+      throw std::invalid_argument("PrintHostGuestTerms requires an oriented MBX Monte Carlo framework");
+    execution.requested.emplace("PrintHostGuestTerms", requested);
+  }
   if (enabled)
   {
     // Derive the Hamiltonian marker only from Systems[]. Never allow a settings file
@@ -533,6 +561,80 @@ void MBXSystemInput::configure(MBXInputJSON& value, System& current, const MBXRu
       current.mbx.settings = settings.dump();
     }
   }
+  if (value.contains("MBXFrameworkTopology"))
+  {
+    if (!ordinaryMC || run.numberOfSystems != 1 || !current.framework || !current.framework->rigid ||
+        current.components.size() != 1 || !current.components.front().rigid || effectiveBlockLength ||
+        hasExternalField || run.restartFromBinary || run.writeBinaryRestartEvery || plan->tune ||
+        !value.at("MBXFrameworkTopology").is_string() || !polarization.value_or(true) ||
+        !mutualInduction.value_or(true))
+      throw std::invalid_argument(
+          "MBXFrameworkTopology needs one fresh fixed-cell MC system, CIF, one rigid "
+          "species, mutual induction and WriteBinaryRestartEvery=0. No blocks or AutoTune.");
+    for (std::size_t m = 0; m < std::to_underlying(Move::Types::Count); ++m)
+    {
+      const auto mv = static_cast<Move::Types>(m);
+      if (mv == Move::Types::Translation || mv == Move::Types::Rotation || mv == Move::Types::Swap ||
+          mv == Move::Types::SwapCBMC || mv == Move::Types::ReinsertionCBMC)
+        continue;
+      if (current.mc_moves_probabilities.getProbability(mv) > 0.0 ||
+          current.components.front().mc_moves_probabilities.getProbability(mv) > 0.0)
+        throw std::invalid_argument("Unsupported move with MBXFrameworkTopology");
+    }
+    for (const char* key : {"MBXGPUCBMCReusePacking", "MBXGPUCBMCResidentGuests", "MBXGPUCBMCBufferedTransfers",
+                            "MBXGPUInductionWarmStart", "MBXGPUInductionGraphReuse", "MBXGPUFrameworkPairDifference",
+                            "MBXGPUCBMCTrialEnergies"})
+    {
+      if (cacheOption(key).value_or(false)) throw std::invalid_argument(std::string("Disable with host MC: ") + key);
+      value[key] = false;
+    }
+    std::filesystem::path file = value.at("MBXFrameworkTopology").get<std::string>();
+    if (file.is_relative()) file = inputDirectory / file;
+    if ((value.contains("MBXFrameworkAttempts") && !value.at("MBXFrameworkAttempts").is_number_unsigned()) ||
+        (value.contains("MBXFrameworkMaxDisplacement") && !value.at("MBXFrameworkMaxDisplacement").is_number()))
+      throw std::invalid_argument("Invalid MBX framework move parameters");
+    const auto eqAttemptsOpt = integerOption("MBXFrameworkEquilibrationAttempts", 0uz);
+    const auto writeEveryOpt = integerOption("MBXFrameworkWriteEvery", 0uz);
+    const bool traceHost = cacheOption("MBXFrameworkTrace").value_or(true);
+    const bool doMD = value.contains("MBXFrameworkMDSteps");
+    plan->selectFramework(value, current, doMD);
+    current.uffGPUIntegrate = cacheOption("MBXGPUJointIntegration").value_or(false);
+    current.uffReuseEnergy = cacheOption("MBXHMCReuseUFFEnergy").value_or(false);
+    current.uffRollback = cacheOption("MBXHMCRollback").value_or(false);
+    current.uffDeferEwald = cacheOption("MBXHMCDeferEwald").value_or(false);
+    current.uffDeferBare = cacheOption("MBXHMCDeferBareHost").value_or(false);
+    current.uffGPUHostGuest = cacheOption("MBXGPUHMCHostGuest").value_or(false);
+    current.uffKeepSlots = cacheOption("MBXHMCReuseEngineSlots").value_or(false);
+    if (!doMD && (current.uffGPUHostGuest || current.uffKeepSlots || current.uffGPUIntegrate ||
+                  current.uffReuseEnergy || current.uffRollback || current.uffDeferEwald || current.uffDeferBare))
+      throw std::invalid_argument("Joint HMC optimizations require MBXFrameworkMDSteps");
+    if (doMD != value.contains("MBXFrameworkMDTimeStepFs") ||
+        (doMD &&
+         (!value.at("MBXFrameworkMDSteps").is_number_unsigned() ||
+          value.at("MBXFrameworkMDSteps").get<std::size_t>() == 0 ||
+          !value.at("MBXFrameworkMDTimeStepFs").is_number() ||
+          !cacheOption("MBXGPUFrameworkInternal").value_or(false) || value.contains("MBXFrameworkMaxDisplacement"))))
+      throw std::invalid_argument("Use positive MD steps and timestep with GPU UFF, without local MC displacement");
+    const std::size_t prodAttempts =
+        value.contains("MBXFrameworkAttempts") ? value.at("MBXFrameworkAttempts").get<std::size_t>() : 1uz;
+    const std::size_t eqAttempts = eqAttemptsOpt.value_or(doMD ? 1uz : prodAttempts);
+    const double maxDisp =
+        value.contains("MBXFrameworkMaxDisplacement") ? value.at("MBXFrameworkMaxDisplacement").get<double>() : 0.03;
+    current.configureUFFHost(file.string(), cacheOption("MBXGPUFrameworkInternal").value_or(false), prodAttempts,
+                             eqAttempts, maxDisp, cacheOption("MBXFrameworkVerify").value_or(false),
+                             doMD ? value.at("MBXFrameworkMDSteps").get<std::size_t>() : 0uz,
+                             doMD ? value.at("MBXFrameworkMDTimeStepFs").get<double>() : 0.0, traceHost,
+                             writeEveryOpt.value_or(10uz));
+  }
+  else if (value.contains("MBXFrameworkMDSteps") || value.contains("MBXFrameworkEquilibrationAttempts") ||
+           value.contains("MBXFrameworkTrace") || value.contains("MBXFrameworkWriteEvery") ||
+           value.contains("MBXGPUHMCHostGuest") || value.contains("MBXHMCReuseEngineSlots") ||
+           value.contains("MBXGPUJointIntegration") || value.contains("MBXHMCReuseUFFEnergy") ||
+           value.contains("MBXHMCRollback") || value.contains("MBXHMCDeferEwald") ||
+           value.contains("MBXHMCDeferBareHost") || value.contains("MBXFrameworkMDTimeStepFs") ||
+           value.contains("MBXGPUFrameworkInternal") || value.contains("MBXFrameworkAttempts") ||
+           value.contains("MBXFrameworkMaxDisplacement") || value.contains("MBXFrameworkVerify"))
+    throw std::invalid_argument("MBX framework options require MBXFrameworkTopology");
   plan->resolve(value, current, mbxTMMC, useChargesFrom, run.restartFromBinary);
   // The plan can move automatic flexible water back to the CPU after the input system was built.
   // Reread the resolved device choice, so that later checks, defaults and the restart record
@@ -933,6 +1035,14 @@ void MBXSystemInput::configure(MBXInputJSON& value, System& current, const MBXRu
     throw std::invalid_argument(
         "MBXGPUInductionWarmStart requires mutual induction and full CUDA molecular PCG for bulk water, "
         "water in a rigid framework or dedicated CUDA CO2");
+  // Auto and AutoTune select the warm start only for a tight solve. An explicit request is honored, but at a looser
+  // residual the trial energy depends on the accepted state at the level of the solver tolerance.
+  if (execution.gpuInductionWarmStart && value.contains("MBXGPUInductionWarmStart") && !execution.gpuHylleraasEnergy &&
+      !MBXPlan::allowWarmStart(current))
+    execution.planNotes.emplace_back(
+        "MBXGPUInductionWarmStart with MBX.dipole_tolerance above 1e-22: trial energies depend on the accepted "
+        "state at the solver tolerance. Tighten dipole_tolerance or enable MBXGPUHylleraasEnergy for detailed "
+        "balance at that level.");
   if (execution.gpuWaterIncrementalField && !execution.gpuWaterPermanentPairReuse &&
       (!run.restartFromBinary || value.contains("MBXGPUWaterPermanentPairReuse")))
     throw std::invalid_argument("MBXGPUWaterIncrementalField requires MBXGPUWaterPermanentPairReuse");
@@ -1066,4 +1176,20 @@ void MBXSystemInput::configure(MBXInputJSON& value, System& current, const MBXRu
     throw std::runtime_error(
         "UseMBX requires MonteCarlo, EnergyEvaluation, Minimization or single-box "
         "MonteCarloTransitionMatrix");
+}
+
+double MBXSystemInput::minimumImageCutOff() const
+{
+  if (!enabled) return 0.0;
+#ifdef BUILD_MBX
+  if (!settingsPath || settingsPath->empty()) return 0.0;
+  std::ifstream stream(*settingsPath, std::ios::binary);
+  const std::string content((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+  MBXEngine engine{};
+  double cutOff = engine.largestCutOff(content);
+  if (hasFrameworkTopology) cutOff = std::max(cutOff, 10.0);
+  return cutOff > 0.0 ? std::nextafter(cutOff, std::numeric_limits<double>::infinity()) : 0.0;
+#else
+  return 0.0;
+#endif
 }

@@ -263,8 +263,13 @@ TEST(end_to_end_acf, rigid_tumbling_decays_the_vector_function_but_not_the_confo
   // the vector function has tumbled away
   const EndToEndRelaxationTimes times = property.relaxationTimes(0);
   ASSERT_TRUE(times.oneOverE.has_value());
-  EXPECT_LT(times.oneOverE.value(), 500.0);
-  EXPECT_LT(data.back().normalized, 0.3);
+  constexpr double lag = 500.0;
+  EXPECT_LT(times.oneOverE.value(), lag);
+  // The last multi-tau point has only ten time origins. At 500 ps the expected correlation is about 0.024.
+  const auto point = std::ranges::find(data, lag, &EndToEndAutoCorrelationFunctionData::time);
+  ASSERT_NE(point, data.end());
+  ASSERT_GE(point->numberOfSamples, 100.0);
+  EXPECT_LT(std::abs(point->normalized), 0.3);
 
   // the shape has not changed: no conformational relaxation can be measured, the channels are flagged
   EXPECT_FALSE(times.endToEndSquared.available);

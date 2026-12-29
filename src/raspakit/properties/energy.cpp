@@ -773,6 +773,23 @@ std::string PropertyEnergy::writeAveragesStatistics(bool externalField, std::opt
     std::print(stream, "\n");
   }
 
+  if (computedAverage.first.phastMBD.energy != 0.0 || computedAverage.second.phastMBD.energy != 0.0)
+  {
+    std::print(stream, "PHAST-MBD correction:\n");
+    std::print(stream, "-------------------------------------------------------------------------------\n\n");
+    std::print(stream, "    PHAST-MBD correction energy{}\n", Units::displayedUnitOfEnergyConversionString);
+    std::print(stream, "    ---------------------------------------------------------------------------\n");
+    for (std::size_t i = 0; i < numberOfBlocks; ++i)
+    {
+      EnergyStatus blockAverage = averaged(i);
+      std::print(stream, "        Block[ {:2d}] {: .6e}\n", i, prefactor * blockAverage.phastMBD.energy);
+    }
+    std::print(stream, "        -----------------------------------------------------------------------\n");
+    std::print(stream, "        Average  {: .6e} +/- {: .6e} [{}]\n", prefactor * computedAverage.first.phastMBD.energy,
+               prefactor * computedAverage.second.phastMBD.energy, Units::displayedUnitOfEnergyString);
+    std::print(stream, "\n");
+  }
+
   std::print(stream, "Kinetic Energies:\n");
   std::print(stream, "------------------------------------------------------------------------------------------------------------------------\n\n");
   std::print(stream, "    Translational Kinetic energy{}\n", Units::displayedUnitOfEnergyConversionString);
@@ -1085,6 +1102,11 @@ nlohmann::json PropertyEnergy::jsonAveragesStatistics(bool externalField, std::o
         std::ranges::any_of(blockEnergies, [](const EnergyStatus& e) { return e.mbxEnergy.energy != 0.0; }))
     {
       put(status["mbxEnergy"], toKelvin, [](EnergyStatus& e) { return e.mbxEnergy.energy; });
+    }
+    if (computedAverage.first.phastMBD.energy != 0.0 ||
+        std::ranges::any_of(blockEnergies, [](const EnergyStatus &e) { return e.phastMBD.energy != 0.0; }))
+    {
+      put(status["phastMBD"], toKelvin, [](EnergyStatus &e) { return e.phastMBD.energy; });
     }
   }
 

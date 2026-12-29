@@ -116,6 +116,30 @@ export struct TransitionMatrixMultidimensional
   double maxBias{30.0};  ///< Upper cap applied to the bias during equilibration.
   double gamma{0.5};     ///< Relaxation parameter used in histogram-based bias updates.
 
+  // Optional settings for fresh two-component jobs only. No binary restart state.
+  bool centerBias{false};
+  bool trackCrossings{false};
+  // Optional, synchronized marginal feedback for binary grids. All samples in
+  // one update interval share a bias, even when several processes contribute.
+  std::size_t learningRounds{}, frozenRounds{};
+  std::array<double, 2> initialGain{}, finalGain{}, slopeLimit{};
+  std::array<std::vector<double>, 2> axisBias;
+  std::array<std::vector<std::size_t>, 2> axisCounts;
+  void beginAxisLearning(bool rezeroAll = false);
+  void updateAxisBias(std::size_t round);
+  // One event for each actual count change, including its production step.
+  std::vector<std::array<std::size_t, 3>> travel;
+  std::vector<std::array<std::size_t, 4>> departed;
+  std::vector<std::size_t> earlyVisits;
+  std::array<double, 2> halfEnergy{};
+  // Production-only edge-to-edge traversals, counted separately on each walker.
+  std::array<std::size_t, 2> lastEndpoint{}, traversals{};
+  void recordEndpoint(std::size_t axis, std::size_t coordinate);
+  std::size_t startRow{}, lastRow{}, pathSteps{}, plannedSteps{}, dwell{}, maxDwell{};
+  void beginCrossings(const std::vector<std::size_t> &population, std::size_t cycles, std::size_t steps);
+  void flushTravel();
+  void writeCrossings();
+
   std::size_t numberOfUpdates = {0};   ///< Number of recorded matrix/histogram updates.
   std::size_t numberOfComputes = {0};  ///< Number of bias recomputations.
 

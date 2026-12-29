@@ -8,22 +8,25 @@ The `MBXFlexibleWater` system option selects classical nuclear Monte Carlo for f
 
 For scalar GPU electrostatics, set `MBXGPUFlexibleWaterElectrostatics` and `MBXUseGPUPME` to `true` in the system entry and export `MBX_GPU_ELECTROSTATICS=1` before launching. Set `MBXLocalWaterClusters` to `true` for CPU updates of the affected dimers and trimers. The CUDA solver receives the site positions and charges of the current molecular geometry at each evaluation. CG uses the native MBX initial iterate and stopping criterion. With `MBXGPUInductionMolecularPCG`, the same initial dipoles are refined using a molecular block-Jacobi preconditioner built from the current geometry. PCG checks the squared residual of the full polarization equation at convergence. It supports up to 512 waters in an orthorhombic cell with sixth-order PME, standard MB-pol damping and CG mutual induction. Native MBX gradients supply the default pressure estimator. Use a coordinate restart to change electrostatics devices.
 
-The real-space, cluster, and PME parameters in this example follow the MBX 512-water LAMMPS input, with a dipole convergence tolerance of 1e-9. To check flexible energies against an installed MBX shared library, run from the RASPA3 repository root.
+The real-space, cluster, and PME parameters in this example follow the MBX 512-water LAMMPS input, with a dipole convergence tolerance of 1e-9. To check flexible energies against an installed MBX shared library (`libmbx.so` on Linux, `libmbx.dylib` on macOS), run from the RASPA3 repository root.
 
 ~~~sh
 python3 tests/mbx-tests/verify_flexible_water.py /path/to/raspa3 --library /path/to/libmbx.so
 ~~~
 
+<a id="matched-water-electrostatics"></a>
+
 ## GPU NPT input
 
-Generate the input in a new directory. The example uses 298 K, 1 bar, one attempted molecular move per water per cycle on average, and a volume-move weight of 0.002 relative to each of translation, rotation and single-atom displacement.
+Generate the input (including an executable `run.sh`) in a new directory. The example uses 298 K, 1 bar, one attempted molecular move per water per cycle on average, and a volume-move weight of 0.002 relative to each of translation, rotation and single-atom displacement.
 
 ~~~sh
 python3 prepare_gpu_npt.py w512-npt --equilibration 10000 --production 10000
 cd w512-npt
-export RASPA_DIR="$PWD" MBX_GPU_ELECTROSTATICS=1 OMP_NUM_THREADS=32
-raspa3
+OMP_NUM_THREADS=32 ./run.sh
 ~~~
+
+<a id="optional-acceleration"></a>
 
 | Calculation | Systems[] switches enabled in the generated input |
 | --- | --- |

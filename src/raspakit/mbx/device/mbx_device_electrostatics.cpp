@@ -49,6 +49,9 @@ constexpr std::size_t maximumTensorBytes = std::size_t{3} << 30;
 thread_local bool enabled = false;
 thread_local unsigned long long completedCalls = 0;
 thread_local MBXDevice::Backend requestedBackend = MBXDevice::Backend::Automatic;
+// An explicit MBXDevice in simulation.json holds for every thread of the run (the AutoTune pilots, the threads of
+// the energy-bias grid), unlike MBXDevice::select, which is of the thread that calls it.
+std::atomic<MBXDevice::Backend> inputBackend{MBXDevice::Backend::Automatic};
 
 std::uint32_t narrow(std::size_t value, const char* what)
 {
@@ -85,6 +88,7 @@ bool backendAvailable(MBXDevice::Backend backend)
 MBXDevice::Backend resolveBackend()
 {
   MBXDevice::Backend backend = requestedBackend;
+  if (backend == MBXDevice::Backend::Automatic) backend = inputBackend.load(std::memory_order_relaxed);
   if (backend == MBXDevice::Backend::Automatic)
   {
     if (const char* name = std::getenv("RASPA_MBX_GPU_DEVICE"))
@@ -227,6 +231,17 @@ struct Workspace
     }
     else
     {
+      // (Metal and OpenCL without cl_khr_fp64: the fields come in single precision, see mbx_device_electrostatics.ixx)
+      static std::once_flag warned;
+      std::call_once(warned,
+                     [&]
+                     {
+                       std::println(std::cerr,
+                                    "WARNING: MBX device electrostatics on '{}' runs in single precision. Permanent "
+                                    "and induced energies carry float rounding; check MC energy differences "
+                                    "against a CPU run or use a device with double precision.",
+                                    context->deviceName());
+                     });
       source += "#define REAL float\n#define RL(x) x##f\n#define REAL_EPSILON 1.1920929e-7f\n"
                 "#define REAL_HUGE 1.0e30f\n#define REAL_TINY 1.0e-30f\n#define REAL_EXP_RANGE 80.0f\n"
                 "#define REAL_SERIES_LIMIT 1.0f\n"
@@ -1163,6 +1178,13 @@ extern "C"
   int mbx_gpu_pme_library_version() noexcept { return MBX_GPU_PME_ABI_VERSION; }
 
   void mbx_gpu_pme_require_device() { (void)workspace(); }
+
+  // MBXDevice CUDA in simulation.json: this build otherwise takes the first of Metal, CUDA and OpenCL.
+  void raspa_mbx_device_request_cuda() noexcept
+  {
+    inputBackend.store(MBXDevice::Backend::CUDA, std::memory_order_relaxed);
+    if (workspaceOfThread && workspaceOfThread->backend != MBXDevice::Backend::CUDA) workspaceOfThread.reset();
+  }
 
   int mbx_gpu_pme_set_enabled(int value) noexcept
   {

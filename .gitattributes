@@ -1,0 +1,6 @@
+*.sh text eol=lf
+*.ac text eol=lf
+*.am text eol=lf
+examples/run.cmake.in text eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf

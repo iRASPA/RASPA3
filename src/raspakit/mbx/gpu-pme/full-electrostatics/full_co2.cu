@@ -40,11 +40,13 @@ void check(cudaError_t status, const char* context) {
 using full_electrostatics::Buffer;
 
 struct TensorPair { double3 r; double radial, iso; int source; };
-struct Steps { double r2, next_r2, pap, ep, ext, ei, xr; induction_checks::State convergence; };
+struct Steps { double r2, next_r2, pap, ep, ext, ei, xr, fieldDot; induction_checks::State convergence; };
 
 static thread_local bool useESP = false;
 // Scoped by the RASPA CO2 target. An OFF call never reads or publishes a dipole iterate.
 static thread_local bool permanentOnlyRequested = false;
+// Only set during a scalar energy request with field diagnostics.
+static thread_local double* fieldSplit = nullptr;
 static thread_local unsigned long long permanentOnlyCalls = 0;
 static thread_local unsigned long long espEvaluations = 0;
 static thread_local bool useNativeCgStart = false;
@@ -558,6 +560,12 @@ void run_native_cg_update(Work& w,int n,double self,bool graphReady) {
 
 #include "framework_field.cuh"
 
+extern "C" double* mbx_gpu_co2_exchange_field_split(double* output) noexcept {
+    double* previous = co2_full::fieldSplit;
+    co2_full::fieldSplit = output;
+    return previous;
+}
+
 extern "C" int mbx_gpu_co2_set_permanent_only(int enabled) noexcept {
     const int previous = co2_full::permanentOnlyRequested ? 1 : 0;
     co2_full::permanentOnlyRequested = enabled != 0;
@@ -804,12 +812,18 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
                         (mbx_gpu::fp32DefectCorrection || mbx_gpu::hylleraasEnergy);
     const bool variational=trialPCG && mbx_gpu::hylleraasEnergy;
     if(variational) dot(w,dims,w.mu.p,w.residual.p,&s->xr);
+    // Reuse the converged physical dipoles and the original external field on device.
+    // Append the dot product to the same small transfer as the scalar energies.
+    const bool split = fieldSplit && device_field;
+    if(split) dot(w,dims,exact?w.physical.p:w.mu.p,device_field,variational?&s->fieldDot:&s->xr);
     finish_energy<<<1,1>>>(s,coulomb,device_phi!=nullptr);
     // (a kernel above that did not start leaves the energies of an earlier call in its buffers)
     check(cudaGetLastError(),"launch CO2 electrostatic kernels");
     static_assert(offsetof(Steps,xr)==offsetof(Steps,ep)+3*sizeof(double));
-    double result[4];
-    check(cudaMemcpy(result,&s->ep,(variational ? 4 : 3)*sizeof(double),cudaMemcpyDeviceToHost),"CO2 electrostatic energies");
+    static_assert(offsetof(Steps,fieldDot)==offsetof(Steps,ep)+4*sizeof(double));
+    double result[5];
+    check(cudaMemcpy(result,&s->ep,(3+int(variational)+int(split))*sizeof(double),cudaMemcpyDeviceToHost),
+          "CO2 electrostatic energies");
     *eperm=result[0]; *eperm_ext=result[1]; *eind=result[2];
     if(trialPCG) {
         const double correction=variational ? -0.5*coulomb*result[3] : 0.0;
@@ -823,6 +837,12 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
         ++mbx_gpu::completedFullSCFSolves;
         mbx_gpu::completedFullSCFIterations += static_cast<unsigned long long>(*iterations);
         if (mbx_gpu::molecularPCG) ++mbx_gpu::completedMolecularPCGCalls;
+    }
+    if(split) {
+        fieldSplit[0] = -0.5*coulomb*result[variational ? 4 : 3];
+        fieldSplit[1] = variational ? -0.5*coulomb*result[3] : 0.0;
+        if(!std::isfinite(fieldSplit[0]) || !std::isfinite(fieldSplit[1]))
+            throw std::runtime_error("Nonfinite CO2 induction field components");
     }
     if (warm) w.warm.commit();
     if (reuseTensors) w.pairTensorCache.valid = true;

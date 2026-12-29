@@ -113,7 +113,8 @@ CBMC::GrowContext System::makeGrowContext(CBMC::CutOffMode mode) const
                            externalFieldInterpolationGrid, framework, spanOfFrameworkAtoms(), spanOfMoleculeAtoms(),
                            beta, mode)
       .withCellList(&cellList())
-      .withFrameworkCellList(&frameworkCellList());
+      .withFrameworkCellList(&frameworkCellList())
+      .withEnergyBiasGrids(&energyBiasGrids);
 }
 
 CBMC::GrowContext System::makeAcceptedGuestGrowContext() const
@@ -128,7 +129,8 @@ CBMC::GrowContext System::makeGrowContext(std::span<const Atom> background, CBMC
 {
   return CBMC::GrowContext(hasExternalField, forceField, simulationBox, interpolationGrids,
                            externalFieldInterpolationGrid, framework, spanOfFrameworkAtoms(), background, beta, mode)
-      .withFrameworkCellList(&frameworkCellList());
+      .withFrameworkCellList(&frameworkCellList())
+      .withEnergyBiasGrids(&energyBiasGrids);
 }
 
 double System::cellListCutOff() const

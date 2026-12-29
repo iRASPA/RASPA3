@@ -59,6 +59,44 @@ inline double logSwapPrefactor(double numerator, double denominator)
   return std::log(numerator) - std::log(denominator);
 }
 
+/// Log of beta * molFraction * fugacityCoefficient * pressure * volume / N, with N the count on the occupied side.
+/// Split every positive factor into its binary fraction and exponent so intermediate products cannot underflow to
+/// subnormal/zero (flushed under -ffast-math) or overflow numerator / denominator.
+inline double logInsertionPrefactor(double beta, double molFraction, double fugacityCoefficient, double pressure,
+                                    double volume, std::size_t count)
+{
+  constexpr double beyondRange = 1.0e300;
+  // An empty occupied side (a deletion from N = 0, after negation) is never accepted, whatever the reservoir.
+  if (count == 0uz) return beyondRange;
+  // A box without a finite positive volume or temperature, or a reservoir given by a value that is not a number,
+  // is no state of the ensemble: refuse it instead of reading it as a reservoir of no fugacity (which would accept
+  // every deletion).
+  if (!isFiniteValue(beta) || !isFiniteValue(volume) || !(beta > 0.0) || !(volume > 0.0) ||
+      !isFiniteValue(molFraction) || !isFiniteValue(fugacityCoefficient) || !isFiniteValue(pressure))
+    throw std::invalid_argument("swap acceptance: non-finite or non-positive beta, volume, or reservoir state");
+  // A reservoir of no fugacity (no pressure, a mole fraction or fugacity coefficient of zero): no insertion.
+  if (!(molFraction > 0.0) || !(fugacityCoefficient > 0.0) || !(pressure > 0.0)) return -beyondRange;
+  const double fugacity = molFraction * fugacityCoefficient * pressure;
+  const double numerator = beta * fugacity * volume;
+  if (isFiniteValue(numerator) && fugacity >= 1.0e-250 && fugacity <= 1.0e250 && numerator >= 1.0e-250 &&
+      numerator <= 1.0e250)
+  {
+    return std::log(numerator) - std::log(static_cast<double>(count));
+  }
+  int expBeta = 0, expMol = 0, expPhi = 0, expP = 0, expV = 0;
+  const double mantissa = std::frexp(beta, &expBeta) * std::frexp(molFraction, &expMol) *
+                          std::frexp(fugacityCoefficient, &expPhi) * std::frexp(pressure, &expP) *
+                          std::frexp(volume, &expV);
+  const long long totalExponent = static_cast<long long>(expBeta) + expMol + expPhi + expP + expV;
+  return std::log(mantissa / static_cast<double>(count)) + static_cast<double>(totalExponent) * std::numbers::ln2;
+}
+
+/// Log of beta * fugacity * volume / N, with N the count on the occupied side of the swap.
+inline double logInsertionPrefactor(double beta, double fugacity, double volume, std::size_t count)
+{
+  return logInsertionPrefactor(beta, 1.0, 1.0, fugacity, volume, count);
+}
+
 /// The acceptance probability of a move with and without the bias of its sampling.
 struct BiasedAcceptance
 {

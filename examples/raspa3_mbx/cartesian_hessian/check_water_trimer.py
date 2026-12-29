@@ -16,7 +16,7 @@ def main():
     d = args.fixture
     coords = []
     names = []
-    for line in (d / "input.nrg").read_text().splitlines():
+    for line in (d / "input.nrg").read_text(encoding="utf-8").splitlines():
         fields = line.split()
         if fields and fields[0] in {"O", "H"}:
             coords.append([float(x) for x in fields[1:]])

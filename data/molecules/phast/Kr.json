@@ -1,0 +1,6 @@
+{
+  "CriticalTemperature": 209.480,
+  "CriticalPressure": 5525000.0,
+  "AcentricFactor": -0.00089,
+  "pseudoAtoms": [["Kr", [0.0, 0.0, 0.0]]]
+}

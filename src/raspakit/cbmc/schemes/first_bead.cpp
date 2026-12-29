@@ -10,6 +10,7 @@ import randomnumbers;
 import cbmc_results;
 import cbmc_external_energy;
 import cbmc_grow_context;
+import energy_bias_grid;
 import running_energy;
 import component;
 
@@ -47,17 +48,40 @@ double logSumExp(std::span<const double> values)
   return maximum + std::log(sum);
 }
 
-/// The log-Boltzmann factors -beta U of a set of trial positions (overlapping trials are not among them).
-std::vector<double> logBoltzmannFactorsOf(const GrowContext& context, const std::vector<FirstBeadTrial>& trials)
+/// The log-Boltzmann factors -beta U (+ ln(rho_bar / rho(r)) when energy-biased) of a set of trial positions
+/// (overlapping trials are not among them).
+std::vector<double> logBoltzmannFactorsOf(const GrowContext &context, const std::vector<FirstBeadTrial> &trials,
+                                          const EnergyBiasGrid *biasGrid)
 {
   std::vector<double> logFactors(trials.size());
   std::transform(trials.begin(), trials.end(), logFactors.begin(),
-                 [&](const FirstBeadTrial& trial) { return -context.beta * trial.energy.potentialEnergy(); });
+                 [&](const FirstBeadTrial &trial)
+                 {
+                   const double logBias =
+                       biasGrid ? biasGrid->logImportanceWeight(trial.position.position, context.simulationBox) : 0.0;
+                   return -context.beta * trial.energy.potentialEnergy() + logBias;
+                 });
   return logFactors;
 }
 
-/// Rosenbluth selection among random trial positions: the selected trial, the logarithm of the sum of the
-/// Boltzmann factors, and the log-Boltzmann factor of the selected trial. std::nullopt when every trial
+/// When an orientation-averaged whole-molecule / root-fragment energy-bias grid is active for a multi-site component,
+/// drawing a single anchor position (k1 = 1) directly from the alias table and spending the CBMC trial budget on
+/// orientations / chain steps avoids re-ranking multiple first-bead draws by an uncompensated single-bead partial
+/// charge (e.g. C_co2 +0.70e near Mg2+ open-metal sites), guaranteeing exact cancellation of U_1 between the
+/// first-bead and chain stages on both insertion and deletion. Single-site components keep
+/// 'numberOfFirstBeadPositions' unchanged.
+std::size_t effectiveFirstBeadPositions(const GrowContext &context, const Component &component,
+                                        const EnergyBiasGrid *biasGrid) noexcept
+{
+  if (biasGrid != nullptr && component.atoms.size() > 1uz)
+  {
+    return 1uz;
+  }
+  return std::max<std::size_t>(1uz, context.settings.numberOfFirstBeadPositions);
+}
+
+/// Rosenbluth selection among random (or energy-biased) trial positions: the selected trial, the logarithm of the
+/// sum of the effective Boltzmann factors, and the log-sum of the remaining trials. std::nullopt when every trial
 /// overlaps or the weight falls below 'minimumRosenbluthFactor'.
 struct MultipleFirstBeadSelection
 {
@@ -70,13 +94,25 @@ struct MultipleFirstBeadSelection
 std::optional<MultipleFirstBeadSelection> selectAmongRandomPositions(RandomNumber &random, const GrowContext &context,
                                                                      const Component &component, const Atom &atom)
 {
-  std::vector<Atom> trialPositions(context.settings.numberOfFirstBeadPositions, atom);
-  for (Atom &trial : trialPositions) trial.position = context.simulationBox.randomPosition(random);
+  const EnergyBiasGrid *biasGrid = context.energyBiasGridFor(static_cast<std::size_t>(atom.componentId));
+  const std::size_t k1 = effectiveFirstBeadPositions(context, component, biasGrid);
+  std::vector<Atom> trialPositions(k1, atom);
+  if (biasGrid)
+  {
+    for (Atom &trial : trialPositions)
+    {
+      trial.position = biasGrid->samplePosition(random, context.simulationBox).position;
+    }
+  }
+  else
+  {
+    for (Atom &trial : trialPositions) trial.position = context.simulationBox.randomPosition(random);
+  }
 
   const std::vector<FirstBeadTrial> trials = computeExternalNonOverlappingEnergies(context, component, trialPositions);
   if (trials.empty()) return std::nullopt;
 
-  const std::vector<double> logBoltzmannFactors = logBoltzmannFactorsOf(context, trials);
+  const std::vector<double> logBoltzmannFactors = logBoltzmannFactorsOf(context, trials, biasGrid);
 
   const auto [selected, logRosenbluthSum] = selectTrialPosition(random, logBoltzmannFactors);
 
@@ -106,32 +142,45 @@ std::optional<MultipleFirstBeadSelection> selectAmongRandomPositions(RandomNumbe
 std::optional<FirstBeadData> growMultipleFirstBead(RandomNumber &random, const GrowContext &context,
                                                    const Component &component, const Atom &atom)
 {
+  const EnergyBiasGrid *biasGrid = context.energyBiasGridFor(static_cast<std::size_t>(atom.componentId));
+  const std::size_t k1 = effectiveFirstBeadPositions(context, component, biasGrid);
   const std::optional<MultipleFirstBeadSelection> selection = selectAmongRandomPositions(random, context, component, atom);
   if (!selection) return std::nullopt;
 
   return FirstBeadData(selection->selected.position, selection->selected.energy,
-                       selection->logRosenbluthSum - std::log(double(context.settings.numberOfFirstBeadPositions)),
-                       std::nullopt);
+                       selection->logRosenbluthSum - std::log(static_cast<double>(k1)), std::nullopt);
 }
 
 FirstBeadData retraceMultipleFirstBead(RandomNumber &random, const GrowContext &context, const Component &component,
                                        const Atom &atom)
 {
-  // The existing bead is trial 0; the remaining positions are drawn at random.
+  // The existing bead is trial 0; the remaining positions are drawn from the same (uniform or energy-biased) proposal.
   const RunningEnergy oldEnergy = existingFirstBeadEnergy(context, component, atom);
+  const EnergyBiasGrid *biasGrid = context.energyBiasGridFor(static_cast<std::size_t>(atom.componentId));
+  const std::size_t k1 = effectiveFirstBeadPositions(context, component, biasGrid);
 
-  std::vector<Atom> trialPositions(context.settings.numberOfFirstBeadPositions - 1, atom);
-  for (Atom &trial : trialPositions) trial.position = context.simulationBox.randomPosition(random);
+  std::vector<Atom> trialPositions(k1 - 1uz, atom);
+  if (biasGrid)
+  {
+    for (Atom &trial : trialPositions)
+    {
+      trial.position = biasGrid->samplePosition(random, context.simulationBox).position;
+    }
+  }
+  else
+  {
+    for (Atom &trial : trialPositions) trial.position = context.simulationBox.randomPosition(random);
+  }
 
   const std::vector<FirstBeadTrial> trials = computeExternalNonOverlappingEnergies(context, component, trialPositions);
 
   // the existing bead is always among the terms: a sum of Boltzmann factors that underflows (a strongly
   // repulsive existing bead, every random trial overlapping) is kept in log space
-  std::vector<double> logBoltzmannFactors = logBoltzmannFactorsOf(context, trials);
-  logBoltzmannFactors.push_back(-context.beta * oldEnergy.potentialEnergy());
+  std::vector<double> logBoltzmannFactors = logBoltzmannFactorsOf(context, trials, biasGrid);
+  const double oldLogBias = biasGrid ? biasGrid->logImportanceWeight(atom.position, context.simulationBox) : 0.0;
+  logBoltzmannFactors.push_back(-context.beta * oldEnergy.potentialEnergy() + oldLogBias);
 
-  return FirstBeadData(atom, oldEnergy,
-                       logSumExp(logBoltzmannFactors) - std::log(double(context.settings.numberOfFirstBeadPositions)),
+  return FirstBeadData(atom, oldEnergy, logSumExp(logBoltzmannFactors) - std::log(static_cast<double>(k1)),
                        std::nullopt);
 }
 
@@ -140,28 +189,31 @@ FirstBeadData retraceMultipleFirstBead(RandomNumber &random, const GrowContext &
 std::optional<FirstBeadData> growMultipleFirstBeadReinsertion(RandomNumber &random, const GrowContext &context,
                                                               const Component &component, const Atom &atom)
 {
+  const EnergyBiasGrid *biasGrid = context.energyBiasGridFor(static_cast<std::size_t>(atom.componentId));
+  const std::size_t k1 = effectiveFirstBeadPositions(context, component, biasGrid);
   const std::optional<MultipleFirstBeadSelection> selection = selectAmongRandomPositions(random, context, component, atom);
   if (!selection) return std::nullopt;
 
   // r = w(n) - exp(-beta U[h_n]), Eq. 16 of Esselink et al.: the sum over the trials other than the selected one,
   // kept as its logarithm (see FirstBeadData::logStoredR), empty when there are none
   return FirstBeadData(selection->selected.position, selection->selected.energy,
-                       selection->logRosenbluthSum - std::log(double(context.settings.numberOfFirstBeadPositions)),
-                       selection->logRemainingSum);
+                       selection->logRosenbluthSum - std::log(static_cast<double>(k1)), selection->logRemainingSum);
 }
 
 FirstBeadData retraceMultipleFirstBeadReinsertion(const GrowContext& context, const Component& component,
                                                   const Atom& atom, std::optional<double> logStoredR)
 {
   const RunningEnergy oldEnergy = existingFirstBeadEnergy(context, component, atom);
+  const EnergyBiasGrid *biasGrid = context.energyBiasGridFor(static_cast<std::size_t>(atom.componentId));
+  const std::size_t k1 = effectiveFirstBeadPositions(context, component, biasGrid);
+  const double oldLogBias = biasGrid ? biasGrid->logImportanceWeight(atom.position, context.simulationBox) : 0.0;
 
-  // w(o) = exp(-beta u(o)) + r, Eq. 18 of Esselink et al., in log space: the Boltzmann factor of a strongly
+  // w(o) = tilde_w(o) + r, Eq. 18 of Esselink et al., in log space: the Boltzmann factor of a strongly
   // repulsive existing bead is zero in double precision, and with r = 0 (no other trial) the sum was log(0)
-  std::vector<double> logTerms{-context.beta * oldEnergy.potentialEnergy()};
+  std::vector<double> logTerms{-context.beta * oldEnergy.potentialEnergy() + oldLogBias};
   if (logStoredR.has_value()) logTerms.push_back(logStoredR.value());
 
-  return FirstBeadData(atom, oldEnergy,
-                       logSumExp(logTerms) - std::log(double(context.settings.numberOfFirstBeadPositions)));
+  return FirstBeadData(atom, oldEnergy, logSumExp(logTerms) - std::log(static_cast<double>(k1)));
 }
 
 // --- Pinned first bead: a single trial at the given position, its Boltzmann factor as weight --------

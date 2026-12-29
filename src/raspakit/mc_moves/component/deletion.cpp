@@ -26,6 +26,7 @@ import interactions_framework_molecule;
 import interactions_intermolecular;
 import interactions_external_field;
 import mc_moves_electrostatics;
+import interactions_phast;
 import mc_moves_move_types;
 import mc_moves_cputime;
 import mc_moves_acceptance;
@@ -99,8 +100,26 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
                            system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), {}, molecule);
               });
 
+    RunningEnergy polarizationDifference;
+    if (system.forceField.phastMBD)
+    {
+      auto delta = Interactions::phastDispersionDifference(system.forceField, system.simulationBox,
+                                                           system.spanOfFrameworkAtoms(), system.spanOfMoleculeAtoms(),
+                                                           {}, molecule, system.runningEnergies.phastMBD);
+      if (!delta) return {std::nullopt, double3(0.0, 1.0, 0.0)};
+      polarizationDifference.phastMBD = *delta;
+    }
+    if (system.forceField.phastMutualPolarization)
+    {
+      auto delta = Interactions::phastInductionDifference(system.forceField, system.simulationBox,
+                                                          system.spanOfFrameworkAtoms(), system.spanOfMoleculeAtoms(),
+                                                          {}, molecule, system.runningEnergies.polarization);
+      if (!delta) return {std::nullopt, double3(0.0, 1.0, 0.0)};
+      polarizationDifference.polarization = *delta;
+    }
+
     RunningEnergy energyDifference = *externalFieldMolecule + *frameworkMolecule + *interMolecule + correction +
-                                     tailEnergyDifference;
+                                     tailEnergyDifference + polarizationDifference;
     if (mbxTrial.singleTest)
       energyDifference = mbxTrial.singleDifference(selectedMolecule, {}, *externalFieldMolecule + *frameworkMolecule);
 
@@ -116,11 +135,11 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
     component.mc_moves_statistics.addConstructed(move, 1);
 
     // Calculate the acceptance probability
-    double fugacity = component.molFraction * component.fugacityCoefficient.value_or(1.0) * system.pressure;
-    // (a reservoir of no fugacity takes every deletion: see 'logSwapPrefactor')
-    const double logPreFactor =
-        MC_Moves::logSwapPrefactor(double(system.numberOfIntegerMoleculesPerComponent[selectedComponent]),
-                                   system.beta * fugacity * system.simulationBox.volume);
+    const std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
+    // (a reservoir of no fugacity takes every deletion: see 'logInsertionPrefactor')
+    const double logPreFactor = -MC_Moves::logInsertionPrefactor(system.beta, component.molFraction,
+                                                                 component.fugacityCoefficient.value_or(1.0),
+                                                                 system.pressure, system.simulationBox.volume, oldN);
     // the reverse insertion draws the conformation from the molecule's own ideal-gas distribution: the Ewald
     // compensation of its intramolecular pairs is not part of that generation probability (see
     // 'System::intraCoulombScalingEnergy')
@@ -128,9 +147,15 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
     // factor of a strongly bound ion underflowed to zero before the prefactor could bring it back.
     const double intraCorrection = mbxTrial.singleTest ? 0.0 : system.intraCoulombScalingEnergy(molecule);
     const double acceptanceEnergy = energyDifference.potentialEnergy() - intraCorrection;
-    const double logPhysical = logPreFactor - system.beta * acceptanceEnergy;
+    const EnergyBiasGrid* biasGrid = system.energyBiasGridForComponent(selectedComponent);
+    const std::size_t anchorIdx = component.startingBead < molecule.size() ? component.startingBead : 0uz;
+    const double logPositionalBiasOld =
+        (biasGrid && !molecule.empty())
+            ? biasGrid->logImportanceWeight(molecule[anchorIdx].position, system.simulationBox)
+            : 0.0;
+    const double logPhysical =
+        logPreFactor >= 1.0e300 ? logPreFactor : (logPreFactor - system.beta * acceptanceEnergy - logPositionalBiasOld);
     const double Pacc = MC_Moves::biasedAcceptance(logPhysical, 0.0).physical;
-    std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
 
     // Check if TMMC is enabled and if new state is below minimum macrostate
     if (!system.tmmc.joint && system.tmmcTracks(selectedComponent) && system.tmmc.rejectOutOfBound && oldN <= system.tmmc.minMacrostate)

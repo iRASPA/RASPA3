@@ -2455,6 +2455,18 @@ reported separately at the end of the simulation.
         Wilmer and Snurr. The charges are symmetrized over symmetry-equivalent
         atoms.
 
+    -   `"PACMAN"` / `"PACMAN_DDEC6"` / `"PACMAN_Bader"` / `"PACMAN_CM5"` / `"PACMAN_REPEAT"`
+        Computes the framework charges natively using the PACMAN crystal graph
+        convolutional neural network models of Zhao and Chung (*J. Chem. Theory
+        Comput.* 2024, 20, 5368–5380). `"PACMAN"` defaults to `"DDEC6"`, or uses
+        the model selected by `"PACMANChargeType"` (or `"PACMANModel"`). The
+        predicted charges are grouped by chemical similarity, projected to zero
+        net unit-cell charge, and symmetrized over symmetry-equivalent atoms.
+
+-   `"PACMANChargeType" : string` (alias `"PACMANModel"`)\
+    Selects the PACMAN partial-charge model when `"UseChargesFrom"` is set to
+    `"PACMAN"`: `"DDEC6"` (default), `"Bader"`, `"CM5"`, or `"REPEAT"`.
+
 ### Force field definition <a name="force-field-definition"></a>
 
 -   `"ForceField" : string`\

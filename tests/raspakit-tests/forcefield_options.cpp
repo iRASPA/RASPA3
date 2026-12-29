@@ -4,8 +4,14 @@
 
 import std;
 
+import archive;
+import double3;
 import forcefield;
 import simulationbox;
+
+#define ORIENTATION_KERNEL_IMPORT_STD
+#include "../../src/raspakit/mbx/orientation_kernel.hpp"
+#undef ORIENTATION_KERNEL_IMPORT_STD
 
 // Force-field JSON options for the CBMC internal samplers (ring-closure Monte-Carlo tuning knobs).
 
@@ -177,6 +183,213 @@ TEST(forcefield_options, self_interactions_of_the_pseudo_atoms_equal_those_of_th
   ASSERT_EQ(compact->data.size(), 4uz);
   EXPECT_NE(table->data[0].shift, 0.0);
   EXPECT_TRUE(*compact == *table);
+}
+
+namespace
+{
+ForceField angularForceField(std::string_view tail, std::string_view extraFields = "")
+{
+  TemporaryDirectory dir;
+  auto input = forceFieldJson(std::format(R"("FrameworkMoleculeAngularMorse": {{"Terms": [{{"names": ["X", "CH4", "X"],
+        "parameters": [120, 2, 2.4, 1, -0.5, 25, 3, 2.3, 4, 5{}]{}}}]}})",
+                                          tail, extraFields));
+  input.insert(input.find(R"("name": "CH4")"),
+               R"("name": "X", "framework": true, "print_to_output": true,
+                 "element": "Mg", "print_as": "Mg", "mass": 24.3, "charge": 0.0}, {)");
+  input.insert(input.find(R"("name": "CH4", "type")"),
+               R"("name": "X", "type": "lennard-jones", "parameters": [90, 3.1]}, {)");
+  dir.write("force_field.json", input);
+  return ForceField((dir.path() / "force_field.json").string());
+}
+}  // namespace
+
+TEST(forcefield_options, angular_morse_switch_is_distinct_from_distance_shift)
+{
+  const auto ff = angularForceField(", 3.25");
+  ASSERT_EQ(ff.orientationRows.size(), 1uz);
+  EXPECT_DOUBLE_EQ(ff.orientationRows[0].switchOn, 3.25);
+  EXPECT_DOUBLE_EQ(ff.orientationRows[0].p[10], 0.0);
+  EXPECT_THROW(angularForceField(", 0"), std::runtime_error);
+  EXPECT_THROW(angularForceField(", -1"), std::runtime_error);
+  EXPECT_THROW(angularForceField(", 5"), std::runtime_error);
+  EXPECT_THROW(angularForceField(", 6"), std::runtime_error);
+  EXPECT_THROW(angularForceField(", 3.25", R"(, "AngleDependentR0": true)"), std::runtime_error);
+}
+
+TEST(forcefield_options, angular_morse_combines_switch_and_shift_via_14_values_or_named_keys)
+{
+  const auto inline14 = angularForceField(", -0.06, -0.7, 0.08, 3.25");
+  const auto named = angularForceField("", R"(, "ShiftParameters": [-0.06, -0.7, 0.08], "SwitchOn": 3.25)");
+  const auto mixed13 = angularForceField(", -0.06, -0.7, 0.08", R"(, "SwitchOn": 3.25)");
+  const auto mixed11 = angularForceField(", 3.25", R"(, "ShiftParameters": [-0.06, -0.7, 0.08])");
+  ASSERT_EQ(inline14.orientationRows.size(), 1uz);
+  EXPECT_DOUBLE_EQ(inline14.orientationRows[0].switchOn, 3.25);
+  EXPECT_DOUBLE_EQ(inline14.orientationRows[0].p[10], -0.06);
+  EXPECT_DOUBLE_EQ(inline14.orientationRows[0].p[11], -0.7);
+  EXPECT_DOUBLE_EQ(inline14.orientationRows[0].p[12], 0.08);
+  EXPECT_EQ(named.orientationRows, inline14.orientationRows);
+  EXPECT_EQ(mixed13.orientationRows, inline14.orientationRows);
+  EXPECT_EQ(mixed11.orientationRows, inline14.orientationRows);
+  EXPECT_THROW(angularForceField(", 3.25", R"(, "SwitchOn": 3.25)"), std::runtime_error);
+  EXPECT_THROW(angularForceField(", -0.06, -0.7, 0.08", R"(, "ShiftParameters": [-0.06, -0.7, 0.08])"),
+               std::runtime_error);
+  EXPECT_THROW(angularForceField("", R"(, "SwitchOn": 6)"), std::runtime_error);
+  EXPECT_THROW(angularForceField("", R"(, "ShiftParameters": [-0.06, -0.7])"), std::runtime_error);
+}
+
+TEST(forcefield_options, angular_morse_switch_round_trip_preserves_legacy_layouts)
+{
+  TemporaryDirectory tmp;
+  const auto file = tmp.path() / "force-field.bin";
+  auto roundTrip = [&](const ForceField& ff, std::uint64_t version)
+  {
+    {
+      std::ofstream stream(file, std::ios::binary);
+      Archive<std::ofstream> archive(stream);
+      archive << ff;
+    }
+    std::ifstream stream(file, std::ios::binary);
+    Archive<std::ifstream> archive(stream);
+    std::uint64_t actual{};
+    archive >> actual;
+    ASSERT_EQ(actual, version);
+    stream.seekg(0);
+    ForceField restored;
+    archive >> restored;
+    EXPECT_EQ(restored.orientationRows, ff.orientationRows);
+    EXPECT_EQ(restored.useEwaldGuestPolarization, ff.useEwaldGuestPolarization);
+  };
+  // the plain upstream version 1 whenever nothing fork-specific is stored, the fork tag otherwise
+  const std::uint64_t tagged = ForceField::forkArchiveTag | 1u;  // (layout 2 only with PHAST settings)
+  roundTrip(parse("").value(), 1);
+  roundTrip(angularForceField(""), tagged);
+  roundTrip(angularForceField(", -0.06, -0.7, 0.08"), tagged);
+  roundTrip(angularForceField(", 3.25"), tagged);
+  roundTrip(angularForceField(", -0.06, -0.7, 0.08, 3.25"), tagged);
+  ForceField guestField = parse("").value();
+  guestField.useEwaldGuestPolarization = true;
+  roundTrip(guestField, tagged);
+}
+
+namespace
+{
+std::string archiveBytes(const std::filesystem::path& file, const ForceField& ff)
+{
+  {
+    std::ofstream stream(file, std::ios::binary);
+    Archive<std::ofstream> archive(stream);
+    archive << ff;
+  }
+  std::ifstream stream(file, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(stream), {});
+}
+
+ForceField readBytes(const std::filesystem::path& file, const std::string& bytes, std::optional<bool> writtenByFork)
+{
+  {
+    std::ofstream stream(file, std::ios::binary);
+    stream.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  }
+  std::ifstream stream(file, std::ios::binary);
+  Archive<std::ifstream> archive(stream);
+  ForceField restored;
+  if (writtenByFork)
+    ForceField::readArchive(archive, restored, *writtenByFork);
+  else
+    archive >> restored;
+  // nothing may be left over: a misread layout leaves bytes behind or runs past the end
+  EXPECT_TRUE(stream.good());
+  EXPECT_EQ(stream.peek(), std::char_traits<char>::eof());
+  return restored;
+}
+
+std::string withVersion(std::string bytes, std::uint64_t version)
+{
+  std::memcpy(bytes.data(), &version, sizeof(version));
+  return bytes;
+}
+}  // namespace
+
+// Upstream RASPA3 writes version 2 with the guest-field flag and no orientation rows; this fork wrote version 2 for
+// orientation rows with ten parameters and no flag. Both must be read back as written.
+TEST(forcefield_options, plain_version_two_is_read_in_the_layout_of_its_writer)
+{
+  TemporaryDirectory tmp;
+  const auto file = tmp.path() / "force-field.bin";
+
+  for (const auto type : {ForceField::PotentialEnergySurfaceType::ExponentialNonPolynomialTestFunction,
+                          ForceField::PotentialEnergySurfaceType::None})
+  {
+    // upstream: the tagged bytes of a row-less force field with the flag set, less the (empty) row count
+    ForceField upstream = parse("").value();
+    upstream.useEwaldGuestPolarization = true;
+    upstream.potentialEnergySurfaceType = type;
+    std::string bytes = archiveBytes(file, upstream);
+    bytes.resize(bytes.size() - sizeof(std::size_t));
+    const ForceField fromUpstream = readBytes(file, withVersion(bytes, 2), std::nullopt);
+    EXPECT_TRUE(fromUpstream.useEwaldGuestPolarization);
+    EXPECT_EQ(fromUpstream.potentialEnergySurfaceType, type);
+    EXPECT_TRUE(fromUpstream.orientationRows.empty());
+    if (type != ForceField::PotentialEnergySurfaceType::None)
+      EXPECT_TRUE(readBytes(file, withVersion(bytes, 2), true).useEwaldGuestPolarization);
+
+    // fork: plain 2 = the version-1 bytes followed by rows of ten parameters
+    ForceField fork = angularForceField("");
+    fork.potentialEnergySurfaceType = type;
+    ForceField rowless = fork;
+    rowless.orientationRows.clear();
+    std::string legacy = withVersion(archiveBytes(file, rowless), 2);
+    {
+      std::ofstream stream(file, std::ios::binary);
+      Archive<std::ofstream> archive(stream);
+      archive << fork.orientationRows.size();
+      for (const auto& row : fork.orientationRows)
+      {
+        archive << row.host << row.center << row.terminal << row.angular;
+        for (std::size_t i = 0; i < 10u; ++i) archive << row.p[i];
+      }
+    }
+    {
+      std::ifstream stream(file, std::ios::binary);
+      legacy += std::string(std::istreambuf_iterator<char>(stream), {});
+    }
+    // with type None the bytes cannot tell the writers apart: the enclosing (fork) System version decides
+    const ForceField fromFork = readBytes(
+        file, legacy, type == ForceField::PotentialEnergySurfaceType::None ? std::optional<bool>{true} : std::nullopt);
+    EXPECT_FALSE(fromFork.useEwaldGuestPolarization);
+    EXPECT_EQ(fromFork.potentialEnergySurfaceType, type);
+    EXPECT_EQ(fromFork.orientationRows, fork.orientationRows);
+  }
+}
+
+TEST(forcefield_options, angular_morse_switch_energy_components_and_cartesian_derivatives)
+{
+  using OrientationKernel::angular;
+  const OrientationKernel::AngularMorse raw{120, 2, 2.4, 1, -0.5, 25, 3, 2.3, 4, 5};
+  auto p = raw;
+  p.switchOn = 3.25;
+  const double3 v{-0.4, 1.0, 0.3};
+  const double eps = 1e-5;
+  for (double r : {2.4, 3.25, 4.125, 4.9, 5.0, 5.1})
+  {
+    const double3 u{r, 0, 0};
+    double m = 0, l = 0, m0 = 0, l0 = 0;
+    auto trial = angular(u, v, p, &m, &l);
+    auto base = angular(u, v, raw, &m0, &l0);
+    const double t = std::clamp((r - p.switchOn) / (p.cutoff - p.switchOn), 0.0, 1.0);
+    const double s = 1.0 - t * t * t * (10.0 - 15.0 * t + 6.0 * t * t);
+    EXPECT_NEAR(trial.energy, s * base.energy, 1e-12);
+    EXPECT_NEAR(m, s * m0, 1e-12);
+    EXPECT_NEAR(l, s * l0, 1e-12);
+    EXPECT_NEAR(trial.energy, m + l, 1e-12);
+    for (const double3 e : {double3{1, 0, 0}, double3{0, 1, 0}, double3{0, 0, 1}})
+    {
+      double du = (angular(u + e * eps, v, p).energy - angular(u - e * eps, v, p).energy) / (2 * eps);
+      double dv = (angular(u, v + e * eps, p).energy - angular(u, v - e * eps, p).energy) / (2 * eps);
+      EXPECT_NEAR(double3::dot(trial.first, e), du, 1e-6);
+      EXPECT_NEAR(double3::dot(trial.second, e), dv, 1e-6);
+    }
+  }
 }
 
 // A value of the wrong type was passed over without a word, and the run went on with the default: a cut-off given

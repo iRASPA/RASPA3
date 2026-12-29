@@ -531,7 +531,16 @@ Move::Types MC_Moves::performRandomMoveInitialization(RandomNumber& random, Syst
   // pick move type from probabilities object
   Move::Types moveType = selectedSystem.components[selectedComponent].mc_moves_probabilities.sample(random);
   // a component without any move: nothing to do
-  if (moveType == Move::Types::Count) return moveType;
+  if (moveType == Move::Types::Count)
+  {
+    // (a joint macrostate counts one sample per step: the step stays where it is, a diagonal entry)
+    if (selectedSystem.tmmc.joint)
+      selectedSystem.tmmc.recordMove(
+          double3(0.0, 1.0, 0.0),
+          selectedSystem.tmmc.joint->collectionRow(selectedSystem.numberOfIntegerMoleculesPerComponent),
+          selectedComponent);
+    return moveType;
+  }
 
   // save old number of molecules for reference
   std::size_t oldN = selectedSystem.numberOfIntegerMoleculesPerComponent[selectedComponent];
@@ -1578,7 +1587,16 @@ Move::Types MC_Moves::performRandomMoveEquilibration(RandomNumber& random, Syste
   const Move::Types moveType = selectedMove ? *selectedMove
                                              : selectedSystem.components[selectedComponent].mc_moves_probabilities.sample(random);
   // a component without any move: nothing to do
-  if (moveType == Move::Types::Count) return moveType;
+  if (moveType == Move::Types::Count)
+  {
+    // (a joint macrostate counts one sample per step: the step stays where it is, a diagonal entry)
+    if (selectedSystem.tmmc.joint)
+      selectedSystem.tmmc.recordMove(
+          double3(0.0, 1.0, 0.0),
+          selectedSystem.tmmc.joint->collectionRow(selectedSystem.numberOfIntegerMoleculesPerComponent),
+          selectedComponent);
+    return moveType;
+  }
 
   // save old number of molecules for reference
   std::size_t oldN = selectedSystem.numberOfIntegerMoleculesPerComponent[selectedComponent];
@@ -2619,7 +2637,16 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
   const Move::Types moveType = selectedMove ? *selectedMove
                                              : selectedSystem.components[selectedComponent].mc_moves_probabilities.sample(random);
   // a component without any move: nothing to do
-  if (moveType == Move::Types::Count) return moveType;
+  if (moveType == Move::Types::Count)
+  {
+    // (a joint macrostate counts one sample per step: the step stays where it is, a diagonal entry)
+    if (selectedSystem.tmmc.joint)
+      selectedSystem.tmmc.recordMove(
+          double3(0.0, 1.0, 0.0),
+          selectedSystem.tmmc.joint->collectionRow(selectedSystem.numberOfIntegerMoleculesPerComponent),
+          selectedComponent);
+    return moveType;
+  }
   Raspa27Move p27_attempt(Move::moveNames[std::to_underlying(moveType)].c_str());
 
   // save old number of molecules for reference
@@ -3581,9 +3608,15 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
       {
         auto adsorptionEnergy = trial.insertionEnergy;
         if (adsorptionEnergy && selectedSystem.forceField.usesRealSpaceChargeCorrections())
-          *adsorptionEnergy += selectedSystem.logIsolatedChargeWeightOfRigidComponent(selectedComponent) / selectedSystem.beta;
+          *adsorptionEnergy +=
+              selectedSystem.logIsolatedChargeWeightOfRigidComponent(selectedComponent) / selectedSystem.beta;
+        // (a host that moves, by mobile framework atoms or as a flexible UFF host, adds its own fluctuation)
+        const double hostEnergy =
+            (selectedSystem.framework && (selectedSystem.framework->hasMobileAtoms() || selectedSystem.uffHost))
+                ? selectedSystem.runningEnergies.potentialEnergy()
+                : 0.0;
         selectedSystem.components[selectedComponent].averageRosenbluthWeights.addZeroLoadingHeatSample(
-            currentBlock, value, adsorptionEnergy, selectedSystem.weight());
+            currentBlock, value, adsorptionEnergy, selectedSystem.weight(), hostEnergy);
       }
 
       // (the molecules of the sampled state: with the fractional molecules of a parallel reaction that are whole

@@ -21,6 +21,8 @@ import equation_of_states;
 import blocking_pockets;
 import simulationbox;
 import forcefield;
+import vdwparameters;
+import interactions_phast;
 import double3;
 import double4;
 import units;
@@ -1243,6 +1245,8 @@ static void normalizeIntegerValues(nlohmann::basic_json<nlohmann::raspa_map>& no
   }
 }
 
+#include "joint_tmmc_input.inc"
+
 void InputReader::validateElectrostatics(const System& system, SimulationType driver, bool polymerization)
 {
   using enum SimulationType;
@@ -1424,6 +1428,7 @@ InputReader::InputReader(const std::string inputFile)
   if (parsed_data.contains("SimulationType") && parsed_data["SimulationType"].is_string())
   {
     std::string simulationTypeString = parsed_data["SimulationType"].get<std::string>();
+    jointTMMCStepsPerCycle = validateJointOptions(parsed_data, simulationTypeString);
     if (caseInSensStringCompare(simulationTypeString, "MonteCarlo"))
     {
       simulationType = SimulationType::MonteCarlo;
@@ -1503,8 +1508,34 @@ InputReader::InputReader(const std::string inputFile)
     }
     else if (caseInSensStringCompare(simulationTypeString, "ParallelTMMC"))
     {
-      simulationType = SimulationType::ParallelTMMC;
-      parseMolecularSimulations(parsed_data);
+      if (parsed_data.contains("JointTMMCWalkers"))
+      {
+        jointTMMCWalkers = parseJointGridOptions(parsed_data);
+        // The parent owns no restart and launches fresh workers only.
+        parsed_data["WriteBinaryRestartEvery"] = 0uz;
+        // Run the joint parser, including the move and MBX checks, before dispatching the walkers.
+        simulationType = SimulationType::MonteCarloTransitionMatrix;
+        parseMolecularSimulations(parsed_data);
+        if (systems.size() != 1 || restartFromBinary || !systems.front().tmmc.joint ||
+            systems.front().components.size() != 2 || !numberOfProductionCycles || automaticEquilibration)
+          throw std::invalid_argument("Joint ParallelTMMC needs one fresh, fixed-schedule binary system");
+        const auto& matrix = *systems.front().tmmc.joint;
+        if (matrix.numberOfComponents != 2 || !matrix.useBias ||
+            !std::ranges::all_of(systems.front().components, [](const Component& c) { return c.swappable; }))
+          throw std::invalid_argument("Joint ParallelTMMC requires two exchangeable axes and a shared bias");
+        if (std::ranges::any_of(systems.front().components,
+                                [](const Component& c) { return c.chemicalPotential.has_value(); }))
+          throw std::invalid_argument("Joint ParallelTMMC does not implement ChemicalPotential");
+        for (const auto& item : parsed_data.at("Components"))
+          if (!item.contains("MinMacrostate") || !item.contains("MaxMacrostate"))
+            throw std::invalid_argument("Set MinMacrostate and MaxMacrostate on both adsorbates");
+        simulationType = SimulationType::ParallelTMMC;
+      }
+      else
+      {
+        simulationType = SimulationType::ParallelTMMC;
+        parseMolecularSimulations(parsed_data);
+      }
     }
     else if (caseInSensStringCompare(simulationTypeString, "EnergyEvaluation"))
     {
@@ -1540,8 +1571,6 @@ void InputReader::parseBreakthrough([[maybe_unused]] const nlohmann::basic_json<
 
 namespace
 {
-using SimulationInput = nlohmann::basic_json<nlohmann::raspa_map>;
-
 std::size_t unsignedSetting(const SimulationInput& input, const char* key, std::size_t fallback)
 {
   if (!input.contains(key)) return fallback;
@@ -1630,6 +1659,8 @@ void configureComponentMacrostates(System& system, const SimulationInput& input,
                           Move::Types::GibbsIdentityChangeCBMC,
                           Move::Types::SwapCFCMC,
                           Move::Types::SwapCBCFCMC,
+                          Move::Types::VolumeChange,
+                          Move::Types::AnisotropicVolumeChange,
                           Move::Types::GibbsSwapMultiTrialCBMC,
                           Move::Types::GibbsVolume,
                           Move::Types::GibbsSwapCBMC,
@@ -2728,6 +2759,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   // or 'ChargeMethod' has to be known before the 'Components' section is read.
   if (parsed_data.contains("Systems"))
   {
+    phastGPUOverrides.assign(forceFields.size(), std::nullopt);
     for (std::size_t systemId = 0; auto& [key, value] : parsed_data["Systems"].items())
     {
       if (value.contains("ForceField") && value["ForceField"].is_string())
@@ -2752,6 +2784,14 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           throw std::runtime_error(std::format("[Input reader]: No forcefield specified or found'\n"));
         }
         forceFields[systemId]->computePolarization = value["ComputePolarization"].get<bool>();
+      }
+      if (value.contains("PHASTMutualPolarization"))
+      {
+        if (!forceFields[systemId] || !value["PHASTMutualPolarization"].is_boolean())
+          throw std::runtime_error("[Input reader]: PHASTMutualPolarization requires a force field and a boolean");
+        forceFields[systemId]->phastMutualPolarization = value["PHASTMutualPolarization"].get<bool>();
+        if (forceFields[systemId]->phastMutualPolarization && forceFields[systemId]->computePolarization)
+          throw std::runtime_error("[Input reader]: PHASTMutualPolarization and ComputePolarization are exclusive");
       }
 
       if (value.contains("OmitInterPolarization"))
@@ -2803,6 +2843,31 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         auto& ff = *forceFields[systemId];
         ff.useEwaldGuestPolarization = value["UseEwaldGuestPolarization"].get<bool>();
         if (ff.useEwaldGuestPolarization && !value.contains("OmitInterPolarization")) ff.omitInterPolarization = false;
+      }
+      if (value.contains("PHASTMBD") || value.contains("PHASTMBDDamping") || value.contains("PHASTGPU"))
+      {
+        if (!forceFields[systemId]) throw std::runtime_error("[Input reader]: PHAST needs a force field");
+        auto& ff = *forceFields[systemId];
+        for (const auto* key : {"PHASTMBD", "PHASTGPU"})
+          if (value.contains(key) && !value[key].is_boolean())
+            throw std::runtime_error(std::format("[Input reader]: {} requires a boolean", key));
+        if (value.contains("PHASTMBD")) ff.phastMBD = value["PHASTMBD"].get<bool>();
+        if (value.contains("PHASTGPU"))
+        {
+          ff.phastGPU = value["PHASTGPU"].get<bool>();
+          if (systemId < phastGPUOverrides.size()) phastGPUOverrides[systemId] = ff.phastGPU;
+        }
+        if (value.contains("PHASTMBDDamping"))
+        {
+          if (!ff.phastMBD || !value["PHASTMBDDamping"].is_number())
+            throw std::runtime_error("[Input reader]: PHASTMBDDamping needs PHASTMBD and a positive number in 1/A");
+          ff.phastMBDDamping = value["PHASTMBDDamping"].get<double>();
+          if (!isFiniteValue(ff.phastMBDDamping) || ff.phastMBDDamping <= 0.0)
+            throw std::runtime_error("[Input reader]: PHASTMBDDamping must be finite and positive");
+        }
+        if (ff.phastGPU && !restartFromBinary && !(ff.phastMBD || ff.phastMutualPolarization))
+          throw std::runtime_error("[Input reader]: PHASTGPU requires PHASTMBD or PHASTMutualPolarization");
+        if (ff.phastGPU) Interactions::requirePHASTGPU();
       }
 
       if (value.contains("ChargeMethod") && value["ChargeMethod"].is_string())
@@ -3355,6 +3420,20 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         for (std::size_t i = 0; i < move_probabilities.size(); ++i)
         {
           move_probabilities[i].setProbability(Move::Types::GibbsSwapMultiTrialCBMC, probability);
+        }
+      }
+
+      if (item.contains("UseEnergyBias"))
+      {
+        if (!item["UseEnergyBias"].is_boolean())
+        {
+          throw std::runtime_error(std::format("[Input reader]: 'UseEnergyBias' of component '{}' must be a boolean\n",
+                                               jsonComponents[0][componentId].name));
+        }
+        const bool compEnergyBias = item["UseEnergyBias"].get<bool>();
+        for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
+        {
+          jsonComponents[i][componentId].useEnergyBias = compEnergyBias;
         }
       }
 
@@ -4350,6 +4429,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                                    .energyEvaluation = simulationType == SimulationType::EnergyEvaluation,
                                    .minimization = simulationType == SimulationType::Minimization,
                                    .restartFromBinary = restartFromBinary,
+                                   .writeBinaryRestartEvery = writeBinaryRestartEvery,
                                    .numberOfSystems = jsonNumberOfSystems};
     for (std::size_t systemId = 0; auto& [key, supplied] : parsed_data["Systems"].items())
     {
@@ -4360,13 +4440,14 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       CIFReader::UseChargesFrom useChargesFrom{CIFReader::UseChargesFrom::PseudoAtoms};
       if (value.contains("UseChargesFrom"))
       {
-        // a value that is not one of the three used to fall back to the pseudo-atom charges without a word (as did
-        // a value that was not a string), which in a charge-equilibration set-up are all zero
+        // a value that is not one of the known sources used to fall back to the pseudo-atom charges without a word (as
+        // did a value that was not a string), which in a charge-equilibration set-up are all zero
         if (!value["UseChargesFrom"].is_string())
         {
           throw std::runtime_error(
-              std::format("[Input reader]: 'UseChargesFrom' must be a string; expected 'PseudoAtoms', 'CIF_File' or "
-                          "'ChargeEquilibration'\n"));
+              std::format("[Input reader]: 'UseChargesFrom' must be a string; expected 'PseudoAtoms', 'CIF_File', "
+                          "'ChargeEquilibration', 'PACMAN', 'PACMAN_DDEC6', 'PACMAN_Bader', 'PACMAN_CM5' or "
+                          "'PACMAN_REPEAT'\n"));
         }
         std::string useChargesFromString = value["UseChargesFrom"].get<std::string>();
 
@@ -4384,12 +4465,84 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         {
           useChargesFrom = CIFReader::UseChargesFrom::ChargeEquilibration;
         }
+        else if (caseInSensStringCompare(useChargesFromString, "PACMAN"))
+        {
+          useChargesFrom = CIFReader::UseChargesFrom::PACMAN;
+        }
+        else if (caseInSensStringCompare(useChargesFromString, "PACMAN_DDEC6") ||
+                 caseInSensStringCompare(useChargesFromString, "PACMAN-DDEC6") ||
+                 caseInSensStringCompare(useChargesFromString, "PACMAN_DDEC") ||
+                 caseInSensStringCompare(useChargesFromString, "PACMAN-DDEC"))
+        {
+          useChargesFrom = CIFReader::UseChargesFrom::PACMAN_DDEC6;
+        }
+        else if (caseInSensStringCompare(useChargesFromString, "PACMAN_Bader") ||
+                 caseInSensStringCompare(useChargesFromString, "PACMAN-Bader"))
+        {
+          useChargesFrom = CIFReader::UseChargesFrom::PACMAN_Bader;
+        }
+        else if (caseInSensStringCompare(useChargesFromString, "PACMAN_CM5") ||
+                 caseInSensStringCompare(useChargesFromString, "PACMAN-CM5"))
+        {
+          useChargesFrom = CIFReader::UseChargesFrom::PACMAN_CM5;
+        }
+        else if (caseInSensStringCompare(useChargesFromString, "PACMAN_REPEAT") ||
+                 caseInSensStringCompare(useChargesFromString, "PACMAN-REPEAT"))
+        {
+          useChargesFrom = CIFReader::UseChargesFrom::PACMAN_REPEAT;
+        }
         else
         {
           throw std::runtime_error(
-              std::format("[Input reader]: unknown 'UseChargesFrom' '{}'; expected 'PseudoAtoms', 'CIF_File' or "
-                          "'ChargeEquilibration'\n",
+              std::format("[Input reader]: unknown 'UseChargesFrom' '{}'; expected 'PseudoAtoms', 'CIF_File', "
+                          "'ChargeEquilibration', 'PACMAN', 'PACMAN_DDEC6', 'PACMAN_Bader', 'PACMAN_CM5' or "
+                          "'PACMAN_REPEAT'\n",
                           useChargesFromString));
+        }
+      }
+
+      auto parsePACMANModelKey = [&](const char* keyName) -> std::optional<CIFReader::UseChargesFrom>
+      {
+        if (!value.contains(keyName)) return std::nullopt;
+        if (!value[keyName].is_string())
+        {
+          throw std::runtime_error(std::format(
+              "[Input reader]: '{}' must be a string; expected 'DDEC6', 'Bader', 'CM5' or 'REPEAT'\n", keyName));
+        }
+        const std::string modelString = value[keyName].get<std::string>();
+        const auto parsedModel = CIFReader::pacmanModelFromString(modelString);
+        if (!parsedModel.has_value())
+        {
+          throw std::runtime_error(
+              std::format("[Input reader]: unknown '{}' '{}'; expected 'DDEC6', 'Bader', 'CM5' or 'REPEAT'\n", keyName,
+                          modelString));
+        }
+        return parsedModel;
+      };
+
+      const auto pacmanChargeType = parsePACMANModelKey("PACMANChargeType");
+      const auto pacmanModelAlias = parsePACMANModelKey("PACMANModel");
+      if (pacmanChargeType.has_value() && pacmanModelAlias.has_value() && *pacmanChargeType != *pacmanModelAlias)
+      {
+        throw std::runtime_error("[Input reader]: conflicting 'PACMANChargeType' and 'PACMANModel'\n");
+      }
+      if (const auto requestedPACMAN = pacmanChargeType.has_value() ? pacmanChargeType : pacmanModelAlias;
+          requestedPACMAN.has_value())
+      {
+        const char* usedKey = pacmanChargeType.has_value() ? "PACMANChargeType" : "PACMANModel";
+        if (!CIFReader::isPACMAN(useChargesFrom))
+        {
+          throw std::runtime_error(
+              std::format("[Input reader]: '{}' requires 'UseChargesFrom' to select PACMAN\n", usedKey));
+        }
+        if (useChargesFrom == CIFReader::UseChargesFrom::PACMAN)
+        {
+          useChargesFrom = *requestedPACMAN;
+        }
+        else if (useChargesFrom != *requestedPACMAN)
+        {
+          throw std::runtime_error(std::format("[Input reader]: conflicting 'UseChargesFrom' ('{}') and '{}'\n",
+                                               CIFReader::useChargesFromName(useChargesFrom), usedKey));
         }
       }
 
@@ -4712,6 +4865,190 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
               "[Input reader]: 'ComputeZeroLoadingHeatOfAdsorption' must be a boolean");
         }
         computeZeroLoadingHeatOfAdsorption = value["ComputeZeroLoadingHeatOfAdsorption"].get<bool>();
+      }
+
+      EnergyBiasSettings parsedEnergyBias{};
+      bool energyBiasSpecified = false;
+      if (value.contains("UseEnergyBias"))
+      {
+        if (!value["UseEnergyBias"].is_boolean())
+        {
+          throw std::runtime_error("[Input reader]: 'UseEnergyBias' must be a boolean");
+        }
+        parsedEnergyBias.enabled = value["UseEnergyBias"].get<bool>();
+        energyBiasSpecified = true;
+      }
+      if (value.contains("EnergyBiasMode"))
+      {
+        if (!value["EnergyBiasMode"].is_string())
+        {
+          throw std::runtime_error(
+              "[Input reader]: 'EnergyBiasMode' must be a string ('Auto', 'Classical', 'MBX', or 'MBXFull')");
+        }
+        const std::string modeStr = value["EnergyBiasMode"].get<std::string>();
+        if (caseInSensStringCompare(modeStr, "Auto"))
+        {
+          parsedEnergyBias.mode = EnergyBiasMode::Auto;
+        }
+        else if (caseInSensStringCompare(modeStr, "Classical"))
+        {
+          parsedEnergyBias.mode = EnergyBiasMode::Classical;
+        }
+        else if (caseInSensStringCompare(modeStr, "MBX") || caseInSensStringCompare(modeStr, "MBXDirectPolarization") ||
+                 caseInSensStringCompare(modeStr, "DirectPolarization"))
+        {
+          parsedEnergyBias.mode = EnergyBiasMode::MBXDirectPolarization;
+        }
+        else if (caseInSensStringCompare(modeStr, "MBXFull"))
+        {
+          parsedEnergyBias.mode = EnergyBiasMode::MBXFull;
+        }
+        else
+        {
+          throw std::runtime_error(std::format(
+              "[Input reader]: unknown 'EnergyBiasMode' '{}'; expected 'Auto', 'Classical', 'MBX', or 'MBXFull'",
+              modeStr));
+        }
+        if (!mbxInput.enabled && (parsedEnergyBias.mode == EnergyBiasMode::MBXDirectPolarization ||
+                                  parsedEnergyBias.mode == EnergyBiasMode::MBXFull))
+        {
+          throw std::runtime_error(
+              std::format("[Input reader]: 'EnergyBiasMode' '{}' requires 'UseMBX: true' in Systems[]", modeStr));
+        }
+        energyBiasSpecified = true;
+      }
+      if (value.contains("EnergyBiasSpacing"))
+      {
+        if (!value["EnergyBiasSpacing"].is_number())
+        {
+          throw std::runtime_error("[Input reader]: 'EnergyBiasSpacing' must be a positive number [Angstrom]");
+        }
+        const double ebSpacing = value["EnergyBiasSpacing"].get<double>();
+        if (!isFiniteValue(ebSpacing) || !(ebSpacing > 0.0))
+        {
+          throw std::runtime_error("[Input reader]: 'EnergyBiasSpacing' must be positive and finite");
+        }
+        parsedEnergyBias.spacing = ebSpacing;
+        energyBiasSpecified = true;
+      }
+      if (value.contains("EnergyBiasGridSize"))
+      {
+        if (!value["EnergyBiasGridSize"].is_array() || value["EnergyBiasGridSize"].size() != 3)
+        {
+          throw std::runtime_error(
+              "[Input reader]: 'EnergyBiasGridSize' must be an array of 3 positive integers [Nx, Ny, Nz]");
+        }
+        uint3 ebGridSize{};
+        for (int ebAxis = 0; ebAxis < 3; ++ebAxis)
+        {
+          if (!value["EnergyBiasGridSize"][static_cast<std::size_t>(ebAxis)].is_number_integer())
+          {
+            throw std::runtime_error("[Input reader]: 'EnergyBiasGridSize' entries must be positive integers");
+          }
+          const std::int64_t ebGridDim =
+              value["EnergyBiasGridSize"][static_cast<std::size_t>(ebAxis)].get<std::int64_t>();
+          if (ebGridDim < 1)
+          {
+            throw std::runtime_error("[Input reader]: 'EnergyBiasGridSize' entries must be at least 1");
+          }
+          // (a count that does not fit, or a product that overflows the voxel index, would be read silently wrong)
+          if (ebGridDim > (std::int64_t{1} << 16))
+          {
+            throw std::runtime_error("[Input reader]: 'EnergyBiasGridSize' entries must be at most 65536");
+          }
+          ebGridSize[ebAxis] = static_cast<std::size_t>(ebGridDim);
+        }
+        if (static_cast<std::uint64_t>(ebGridSize.x) * static_cast<std::uint64_t>(ebGridSize.y) *
+                static_cast<std::uint64_t>(ebGridSize.z) >
+            (std::uint64_t{1} << 30))
+        {
+          throw std::runtime_error("[Input reader]: 'EnergyBiasGridSize' holds more than 2^30 voxels");
+        }
+        parsedEnergyBias.gridSize = ebGridSize;
+        energyBiasSpecified = true;
+      }
+      if (value.contains("EnergyBiasOrientations"))
+      {
+        if (!value["EnergyBiasOrientations"].is_number_integer())
+        {
+          throw std::runtime_error(
+              "[Input reader]: 'EnergyBiasOrientations' must be a non-negative integer (0 = auto)");
+        }
+        const std::int64_t nOrient = value["EnergyBiasOrientations"].get<std::int64_t>();
+        if (nOrient < 0)
+        {
+          throw std::runtime_error("[Input reader]: 'EnergyBiasOrientations' must be non-negative");
+        }
+        parsedEnergyBias.numberOfOrientations = static_cast<std::size_t>(nOrient);
+        energyBiasSpecified = true;
+      }
+      if (value.contains("EnergyBiasTempering"))
+      {
+        if (!value["EnergyBiasTempering"].is_number())
+        {
+          throw std::runtime_error("[Input reader]: 'EnergyBiasTempering' must be a number in (0, 1]");
+        }
+        const double tempScale = value["EnergyBiasTempering"].get<double>();
+        if (!isFiniteValue(tempScale) || !(tempScale > 0.0) || tempScale > 1.0)
+        {
+          throw std::runtime_error("[Input reader]: 'EnergyBiasTempering' must lie in (0, 1]");
+        }
+        parsedEnergyBias.tempering = tempScale;
+        parsedEnergyBias.temperingSpecified = true;
+        energyBiasSpecified = true;
+      }
+      if (value.contains("EnergyBiasFloor"))
+      {
+        if (!value["EnergyBiasFloor"].is_number())
+        {
+          throw std::runtime_error("[Input reader]: 'EnergyBiasFloor' must be a number in (0, 1]");
+        }
+        const double floorVal = value["EnergyBiasFloor"].get<double>();
+        if (!isFiniteValue(floorVal) || !(floorVal > 0.0) || floorVal > 1.0)
+        {
+          throw std::runtime_error("[Input reader]: 'EnergyBiasFloor' must lie in (0, 1]");
+        }
+        parsedEnergyBias.floorFraction = floorVal;
+        energyBiasSpecified = true;
+      }
+      if (value.contains("EnergyBiasEnvelope"))
+      {
+        if (!value["EnergyBiasEnvelope"].is_boolean())
+        {
+          throw std::runtime_error("[Input reader]: 'EnergyBiasEnvelope' must be a boolean");
+        }
+        parsedEnergyBias.boundaryEnvelope = value["EnergyBiasEnvelope"].get<bool>();
+        energyBiasSpecified = true;
+      }
+      if (value.contains("EnergyBiasRebuildEvery"))
+      {
+        if (!value["EnergyBiasRebuildEvery"].is_number_integer())
+        {
+          throw std::runtime_error(
+              "[Input reader]: 'EnergyBiasRebuildEvery' must be a non-negative integer (0 = static initial grid)");
+        }
+        const std::int64_t ebRebuildEvery = value["EnergyBiasRebuildEvery"].get<std::int64_t>();
+        if (ebRebuildEvery < 0)
+        {
+          throw std::runtime_error("[Input reader]: 'EnergyBiasRebuildEvery' must be non-negative");
+        }
+        parsedEnergyBias.rebuildEveryFrameworkMoves = static_cast<std::size_t>(ebRebuildEvery);
+        energyBiasSpecified = true;
+      }
+      if (value.contains("EnergyBiasRebuildDrift"))
+      {
+        if (!value["EnergyBiasRebuildDrift"].is_number())
+        {
+          throw std::runtime_error(
+              "[Input reader]: 'EnergyBiasRebuildDrift' must be a non-negative number [Angstrom] (0 = disabled)");
+        }
+        const double ebRebuildDrift = value["EnergyBiasRebuildDrift"].get<double>();
+        if (!isFiniteValue(ebRebuildDrift) || ebRebuildDrift < 0.0)
+        {
+          throw std::runtime_error("[Input reader]: 'EnergyBiasRebuildDrift' must be non-negative and finite");
+        }
+        parsedEnergyBias.rebuildRMSDrift = ebRebuildDrift;
+        energyBiasSpecified = true;
       }
       // Parallel tempering / hyper-parallel tempering: the temperature ladder; the single declared
       // system is replicated by the driver into one replica per temperature (each in its own thread)
@@ -5248,9 +5585,19 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             // Minimum supercell so that 2 * cut-off fits in each perpendicular width (MIC).
             // Uses the force-field cut-offs present at read time (defaults or system overrides).
             const ForceField& forceField = forceFields[systemId].value();
-            const double cutOff = std::max({forceField.cutOffFrameworkVDWAutomatic ? 0.0 : forceField.cutOffFrameworkVDW,
-                      forceField.cutOffMoleculeVDWAutomatic ? 0.0 : forceField.cutOffMoleculeVDW,
-                      forceField.useCharge && !forceField.cutOffCoulombAutomatic ? forceField.cutOffCoulomb : 0.0});
+            double cutOff = std::max(
+                {forceField.cutOffFrameworkVDWAutomatic ? 0.0 : forceField.cutOffFrameworkVDW,
+                 forceField.cutOffMoleculeVDWAutomatic ? 0.0 : forceField.cutOffMoleculeVDW,
+                 (forceField.useCharge || forceField.phastMutualPolarization) && !forceField.cutOffCoulombAutomatic
+                     ? forceField.cutOffCoulomb
+                     : 0.0,
+                 mbxInput.minimumImageCutOff()});
+            if (cutOff <= 0.0 &&
+                (forceField.cutOffFrameworkVDWAutomatic || forceField.cutOffMoleculeVDWAutomatic ||
+                 ((forceField.useCharge || forceField.phastMutualPolarization) && forceField.cutOffCoulombAutomatic)))
+            {
+              cutOff = 12.0;
+            }
             jsonNumberOfUnitCells = simulation_box.smallestNumberOfUnitCellsForMinimumImagesConvention(cutOff);
             jsonNumberOfUnitCells.x = std::max(jsonNumberOfUnitCells.x, std::int32_t{1});
             jsonNumberOfUnitCells.y = std::max(jsonNumberOfUnitCells.y, std::int32_t{1});
@@ -5398,6 +5745,12 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             std::format("[Input reader]: system key 'Type' must have value 'Box' or 'Framework'\n"));
       }
       systems[systemId].initialVelocities = std::move(restart_velocities);
+      systems[systemId].energyBiasSettings = parsedEnergyBias;
+      systems[systemId].energyBiasInputSpecified = energyBiasSpecified;
+      if (systems[systemId].hasCustomEnergyBiasConfig() && simulationType == SimulationType::Minimization)
+      {
+        throw std::invalid_argument("[Input reader]: Energy-bias insertion options cannot be used with Minimization");
+      }
       mbxInput.configure(value, systems[systemId], mbxRun, hasExternalField, useChargesFrom);
 
       // the system renormalizes the mole fractions over its swappable components (and copies a pair driver's to
@@ -6829,6 +7182,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     {
       systems[i].tmmc.doTMMC = true;
       configureComponentMacrostates(systems[i], parsed_data, i, restartFromBinary);
+      configureJointDiagnostics(*this, systems[i], parsed_data);
       if (parsed_data.contains("TMMCUpdateEvery")) systems[i].tmmc.updateTMEvery = tmmcUpdateEvery;
       systems[i].tmmc.useTMBias = true;
       // 'TMMCUpdateEvery' reached only ParallelTMMC: here it was read and dropped, and the bias was rebuilt every
@@ -6841,7 +7195,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       }
       // the (N, lambda) chain is that of the tracked component, the adsorbate (a cation beside it is a
       // component too, but not what the matrix is of)
-      if (!systems[i].components.empty())
+      if (!systems[i].tmmc.joint && !systems[i].components.empty())
       {
         const Component& component = systems[i].components[systems[i].tmmcComponent()];
         const bool usesCFCMCSwap =
@@ -8274,6 +8628,20 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   for (std::size_t i = 0; i < systems.size(); ++i)
   {
     const auto& system = systems[i];
+    if (system.forceField.phastMBD || system.forceField.phastMutualPolarization)
+    {
+      if (systems.size() != 1 ||
+          (simulationType != SimulationType::MonteCarlo && simulationType != SimulationType::EnergyEvaluation))
+        throw std::runtime_error(
+            "[Input reader]: PHAST requires one fixed-cell MC or EnergyEvaluation system without "
+            "MBX, mobile framework, direct polarization, force RDF, external fields or reactions. "
+            "Mutual induction needs a host");
+      system.validatePHASTConfiguration(simulationType != SimulationType::EnergyEvaluation, "[Input reader]");
+    }
+    if (!system.forceField.orientationRows.empty() &&
+        (!system.usesMBX() ||
+         (simulationType != SimulationType::MonteCarlo && simulationType != SimulationType::EnergyEvaluation)))
+      throw std::runtime_error("Framework angular terms require MBX MonteCarlo or EnergyEvaluation");
     if (system.usesMBX() && simulationType == SimulationType::Minimization)
       system.validateMBXMinimization();
     else if (system.usesMBX() && simulationType != SimulationType::EnergyEvaluation)
@@ -8360,6 +8728,16 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
 }
 
 const std::set<std::string, InputReader::InsensitiveCompare> InputReader::generalOptions = {
+    "JointTMMCWalkers",
+    "JointTMMCOverlap",
+    "JointTMMCMaxWorkers",
+    "JointTMMCAdaptiveWalkers",
+    "JointTMMCReplicaExchange",
+    "JointTMMCFugacityScales",
+    "JointTMMCAxisBias",
+    "JointTMMCCenterBias",
+    "JointTMMCTrackCrossings",
+    "JointTMMCStepsPerCycle",
     "SampleTMMCEvery",
     "WriteTMMCEvery",
     "UseTMMCBias",
@@ -8466,152 +8844,167 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::genera
 
 const std::set<std::string, InputReader::InsensitiveCompare> InputReader::systemOptions = []
 {
-  std::set<std::string, InputReader::InsensitiveCompare> options{
-    "MinMacrostate",
-    "MaxMacrostate",
-    "ForceField",
-    "OmitEwaldFourier",
-    "ComputePolarization",
-    "OmitInterPolarization",
-    "UseEwaldGuestPolarization",
-    "PolarizationModel",
-    "PolarizationSolver",
-    "PolarizationDamping",
-    "PolarizationTolerance",
-    "PolarizationMaximumIterations",
-    "ChargeMethod",
-    "ModifiedShiftedForceBeta",
-    "VolumeMoveProbability",
-    "AnisotropicVolumeMoveProbability",
-    "GibbsVolumeMoveProbability",
-    "ParallelTemperingSwapProbability",
-    "HybridMCProbability",
-    "HybridMCMoveNumberOfSteps",
-    "HybridMCUseForceEngine",
-    "CrossLinkSwapProbability",
-    "CrossLinkFormationProbability",
-    "CrossLinkExchangeProbability",
-    "CrossLinkBonds",
-    "InitialCrossLinks",
-    "Polymerization",
-    "TranslationSmartMCAllProbability",
-    "ForceBiasTranslationAllProbability",
-    "RotationSmartMCAllProbability",
-    "Type",
-    "ExternalTemperature",
-    "ExternalTemperatures",
-    "SoluteTemperingComponent",
-    "SoluteTemperingTemperatures",
-    "ExternalPressures",
-    "ExternalPressure",
-    "ExternalPressureX",
-    "ExternalPressureY",
-    "ExternalPressureZ",
-    "UseChargesFrom",
-    "Framework",
-    "FrameworkDefinition",
-    "FrameworkType",
-    "CellType",
-    "MonoclinicAngleType",
-    "Name",
-    "FileName",
-    "NumberOfUnitCells",
-    "HeliumVoidFraction",
-    "BoxLengths",
-    "BoxAngles",
-    "ExternalField",
-    "PrintEnergyTerms",
-    "WriteEnergyLog",
-    "ComputeZeroLoadingHeatOfAdsorption",
-    "ComputeEnergyHistogram",
-    "SampleEnergyHistogramEvery",
-    "WriteEnergyHistogramEvery",
-    "NumberOfBinsEnergyHistogram",
-    "LowerLimitEnergyHistogram",
-    "UpperLimitEnergyHistogram",
-    "ComputeNumberOfMoleculesHistogram",
-    "SampleNumberOfMoleculesHistogramEvery",
-    "WriteNumberOfMoleculesHistogramEvery",
-    "LowerLimitNumberOfMoleculesHistogram",
-    "UpperLimitNumberOfMoleculesHistogram",
-    "ComputeElasticConstantsFromFluctuations",
-    "ElasticConstantsSampleEvery",
-    "ComputeRDF",
-    "SampleRDFEvery",
-    "WriteRDFEvery",
-    "NumberOfBinsRDF",
-    "UpperLimitRDF",
-    "ComputeConventionalRDF",
-    "SampleConventionalRDFEvery",
-    "WriteConventionalRDFEvery",
-    "NumberOfBinsConventionalRDF",
-    "RangeConventionalRDF",
-    "ComputeRadicalWaitingTimes",
-    "WriteRadicalWaitingTimesEvery",
-    "BinsPerDecadeRadicalWaitingTimes",
-    "ComputePolymerChains",
-    "SamplePolymerChainsEvery",
-    "WritePolymerChainsEvery",
-    "SamplingPolymerChains",
-    "LagStepsPolymerChains",
-    "ConversionBinsPolymerChains",
-    "MinimumLengthPolymerChains",
-    "MassWeightedPolymerChains",
-    "ComputeMSD",
-    "SampleMSDEvery",
-    "WriteMSDEvery",
-    "SampleNumberOfMoleculesEvolutionEvery",
-    "WriteNumberOfMoleculesEvolutionEvery",
-    "SampleVolumeEvolutionEvery",
-    "WriteVolumeEvolutionEvery",
-    "NumberOfBlockElementsMSD",
-    "ComputeVACF",
-    "SampleVACFEvery",
-    "WriteVACFEvery",
-    "NumberOfBuffersVACF",
-    "BufferLengthVACF",
-    "ComputeDensityGrid",
-    "SampleDensityGridEvery",
-    "WriteDensityGridEvery",
-    "DensityGridSize",
-    "DensityGridPseudoAtomsList",
-    "DensityGridNormalization",
-    "DensityGridBinning",
-    "OutputPDBMovie",
-    "SampleMovieEvery",
-    "RestrictMoviePositionsToBox",
-    "ComputeNumberOfMoleculesEvolution",
-    "ComputeVolumeEvolution",
-    "WriteLammpsData",
-    "WriteLammpsDataEvery",
-    "Ensemble",
-    "ThermostatChainLength",
-    "Thermostat",
-    "LangevinFriction",
-    "BarostatChainLength",
-    "NumberOfRespaSteps",
-    "NumberOfYoshidaSuzukiSteps",
-    "TimeScaleParameterThermostat",
-    "TimeScaleParameterBarostat",
-    "BarostatCoupling",
-    "TimeStep",
-    "MacroStateUseBias",
-    "MacroStateUseWangLandau",
-    "MacroStateRezeroAfterInitialization",
-    "MacroStateMinimumNumberOfMolecules",
-    "MacroStateMaximumNumberOfMolecules",
-    "RestartFileName",
-    "ReactionCBMCProbability",
-    "ReactionConventionalCFCMCProbability",
-    "ReactionConventionalCBCFCMCProbability",
-    "ReactionCFCMCProbability",
-    "ReactionCBCFCMCProbability",
-    "MaximumReactionLambdaChange",
-    "MaximumReactionLambdaChangeProducts",
-    "LambdaSwitchPoint",
-    "Reactions",
-    "ThermochemicalDatabase",
-    "dcTST"};
+  std::set<std::string, InputReader::InsensitiveCompare> options{"MinMacrostate",
+                                                                 "MaxMacrostate",
+                                                                 "ForceField",
+                                                                 "OmitEwaldFourier",
+                                                                 "ComputePolarization",
+                                                                 "OmitInterPolarization",
+                                                                 "UseEwaldGuestPolarization",
+                                                                 "PolarizationModel",
+                                                                 "PolarizationSolver",
+                                                                 "PolarizationDamping",
+                                                                 "PolarizationTolerance",
+                                                                 "PolarizationMaximumIterations",
+                                                                 "PHASTMutualPolarization",
+                                                                 "PHASTMBD",
+                                                                 "PHASTMBDDamping",
+                                                                 "PHASTGPU",
+                                                                 "ChargeMethod",
+                                                                 "ModifiedShiftedForceBeta",
+                                                                 "VolumeMoveProbability",
+                                                                 "AnisotropicVolumeMoveProbability",
+                                                                 "GibbsVolumeMoveProbability",
+                                                                 "ParallelTemperingSwapProbability",
+                                                                 "HybridMCProbability",
+                                                                 "HybridMCMoveNumberOfSteps",
+                                                                 "HybridMCUseForceEngine",
+                                                                 "CrossLinkSwapProbability",
+                                                                 "CrossLinkFormationProbability",
+                                                                 "CrossLinkExchangeProbability",
+                                                                 "CrossLinkBonds",
+                                                                 "InitialCrossLinks",
+                                                                 "Polymerization",
+                                                                 "TranslationSmartMCAllProbability",
+                                                                 "ForceBiasTranslationAllProbability",
+                                                                 "RotationSmartMCAllProbability",
+                                                                 "Type",
+                                                                 "ExternalTemperature",
+                                                                 "ExternalTemperatures",
+                                                                 "SoluteTemperingComponent",
+                                                                 "SoluteTemperingTemperatures",
+                                                                 "ExternalPressures",
+                                                                 "ExternalPressure",
+                                                                 "ExternalPressureX",
+                                                                 "ExternalPressureY",
+                                                                 "ExternalPressureZ",
+                                                                 "UseChargesFrom",
+                                                                 "PACMANChargeType",
+                                                                 "PACMANModel",
+                                                                 "Framework",
+                                                                 "FrameworkDefinition",
+                                                                 "FrameworkType",
+                                                                 "CellType",
+                                                                 "MonoclinicAngleType",
+                                                                 "Name",
+                                                                 "FileName",
+                                                                 "NumberOfUnitCells",
+                                                                 "HeliumVoidFraction",
+                                                                 "BoxLengths",
+                                                                 "BoxAngles",
+                                                                 "ExternalField",
+                                                                 "PrintEnergyTerms",
+                                                                 "WriteEnergyLog",
+                                                                 "ComputeZeroLoadingHeatOfAdsorption",
+                                                                 "UseEnergyBias",
+                                                                 "EnergyBiasMode",
+                                                                 "EnergyBiasSpacing",
+                                                                 "EnergyBiasGridSize",
+                                                                 "EnergyBiasOrientations",
+                                                                 "EnergyBiasTempering",
+                                                                 "EnergyBiasFloor",
+                                                                 "EnergyBiasEnvelope",
+                                                                 "EnergyBiasRebuildEvery",
+                                                                 "EnergyBiasRebuildDrift",
+                                                                 "ComputeEnergyHistogram",
+                                                                 "SampleEnergyHistogramEvery",
+                                                                 "WriteEnergyHistogramEvery",
+                                                                 "NumberOfBinsEnergyHistogram",
+                                                                 "LowerLimitEnergyHistogram",
+                                                                 "UpperLimitEnergyHistogram",
+                                                                 "ComputeNumberOfMoleculesHistogram",
+                                                                 "SampleNumberOfMoleculesHistogramEvery",
+                                                                 "WriteNumberOfMoleculesHistogramEvery",
+                                                                 "LowerLimitNumberOfMoleculesHistogram",
+                                                                 "UpperLimitNumberOfMoleculesHistogram",
+                                                                 "ComputeElasticConstantsFromFluctuations",
+                                                                 "ElasticConstantsSampleEvery",
+                                                                 "ComputeRDF",
+                                                                 "SampleRDFEvery",
+                                                                 "WriteRDFEvery",
+                                                                 "NumberOfBinsRDF",
+                                                                 "UpperLimitRDF",
+                                                                 "ComputeConventionalRDF",
+                                                                 "SampleConventionalRDFEvery",
+                                                                 "WriteConventionalRDFEvery",
+                                                                 "NumberOfBinsConventionalRDF",
+                                                                 "RangeConventionalRDF",
+                                                                 "ComputeRadicalWaitingTimes",
+                                                                 "WriteRadicalWaitingTimesEvery",
+                                                                 "BinsPerDecadeRadicalWaitingTimes",
+                                                                 "ComputePolymerChains",
+                                                                 "SamplePolymerChainsEvery",
+                                                                 "WritePolymerChainsEvery",
+                                                                 "SamplingPolymerChains",
+                                                                 "LagStepsPolymerChains",
+                                                                 "ConversionBinsPolymerChains",
+                                                                 "MinimumLengthPolymerChains",
+                                                                 "MassWeightedPolymerChains",
+                                                                 "ComputeMSD",
+                                                                 "SampleMSDEvery",
+                                                                 "WriteMSDEvery",
+                                                                 "SampleNumberOfMoleculesEvolutionEvery",
+                                                                 "WriteNumberOfMoleculesEvolutionEvery",
+                                                                 "SampleVolumeEvolutionEvery",
+                                                                 "WriteVolumeEvolutionEvery",
+                                                                 "NumberOfBlockElementsMSD",
+                                                                 "ComputeVACF",
+                                                                 "SampleVACFEvery",
+                                                                 "WriteVACFEvery",
+                                                                 "NumberOfBuffersVACF",
+                                                                 "BufferLengthVACF",
+                                                                 "ComputeDensityGrid",
+                                                                 "SampleDensityGridEvery",
+                                                                 "WriteDensityGridEvery",
+                                                                 "DensityGridSize",
+                                                                 "DensityGridPseudoAtomsList",
+                                                                 "DensityGridNormalization",
+                                                                 "DensityGridBinning",
+                                                                 "OutputPDBMovie",
+                                                                 "SampleMovieEvery",
+                                                                 "RestrictMoviePositionsToBox",
+                                                                 "ComputeNumberOfMoleculesEvolution",
+                                                                 "ComputeVolumeEvolution",
+                                                                 "WriteLammpsData",
+                                                                 "WriteLammpsDataEvery",
+                                                                 "Ensemble",
+                                                                 "ThermostatChainLength",
+                                                                 "Thermostat",
+                                                                 "LangevinFriction",
+                                                                 "BarostatChainLength",
+                                                                 "NumberOfRespaSteps",
+                                                                 "NumberOfYoshidaSuzukiSteps",
+                                                                 "TimeScaleParameterThermostat",
+                                                                 "TimeScaleParameterBarostat",
+                                                                 "BarostatCoupling",
+                                                                 "TimeStep",
+                                                                 "MacroStateUseBias",
+                                                                 "MacroStateUseWangLandau",
+                                                                 "MacroStateRezeroAfterInitialization",
+                                                                 "MacroStateMinimumNumberOfMolecules",
+                                                                 "MacroStateMaximumNumberOfMolecules",
+                                                                 "RestartFileName",
+                                                                 "ReactionCBMCProbability",
+                                                                 "ReactionConventionalCFCMCProbability",
+                                                                 "ReactionConventionalCBCFCMCProbability",
+                                                                 "ReactionCFCMCProbability",
+                                                                 "ReactionCBCFCMCProbability",
+                                                                 "MaximumReactionLambdaChange",
+                                                                 "MaximumReactionLambdaChangeProducts",
+                                                                 "LambdaSwitchPoint",
+                                                                 "Reactions",
+                                                                 "ThermochemicalDatabase",
+                                                                 "dcTST"};
   for (const std::string_view option : mbxSystemOptions()) options.emplace(option);
   return options;
 }();
@@ -8686,6 +9079,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::compon
     "WidomProbability",
     "CFCMC_WidomProbability",
     "CFCMC_CBMC_WidomProbability",
+    "UseEnergyBias",
     "CreateNumberOfMolecules",
     "StartingBead",
     "FugacityCoefficient",

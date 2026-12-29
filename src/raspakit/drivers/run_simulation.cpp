@@ -7,6 +7,7 @@ import json;
 import minimization_cell_layout;
 import system;
 import forcefield;
+import interactions_phast;
 import mbx_restart;
 import energy_evaluation;
 
@@ -32,6 +33,9 @@ import polymerization;
 
 void runSimulation(InputReader& inputReader)
 {
+  if (inputReader.simulationType == InputReader::SimulationType::ParallelTMMC && inputReader.jointTMMCWalkers)
+    return ParallelTMMC::runJoint(inputReader);
+
   auto& pool = ThreadPool::ThreadPool<ThreadPool::details::default_function_type>::instance();
   pool.init(inputReader.numberOfThreads, inputReader.threadingType);
 
@@ -40,11 +44,58 @@ void runSimulation(InputReader& inputReader)
   // with the default. The choice of the input the run was started with is put back after reading.
   const std::span<const System> inputSystems =
       inputReader.restartFromBinary ? std::span<const System>(inputReader.systems) : std::span<const System>{};
+  struct EnergyBiasRestartOverride
+  {
+    EnergyBiasSettings settings{};
+    bool specified{false};
+    std::vector<std::optional<bool>> componentEnabled{};
+  };
+  std::vector<EnergyBiasRestartOverride> energyBiasOverrides;
+  energyBiasOverrides.reserve(inputSystems.size());
+  for (const System& system : inputSystems)
+  {
+    energyBiasOverrides.push_back(
+        {system.energyBiasSettings, system.energyBiasInputSpecified, system.componentEnergyBiasEnabled});
+  }
   const MBXRestart mbxRestart(inputSystems, inputReader.simulationType == InputReader::SimulationType::MonteCarlo,
                               inputReader.simulationType == InputReader::SimulationType::MonteCarloTransitionMatrix);
   auto applyInputDevice = [&](std::vector<System>& systems)
   {
-    for (System& system : systems) system.cbmcDevice = inputReader.cbmcDevice;
+    for (std::size_t idx = 0; idx < systems.size(); ++idx)
+    {
+      System& system = systems[idx];
+      if (idx < energyBiasOverrides.size())
+      {
+        const auto& eb = energyBiasOverrides[idx];
+        if (eb.specified)
+        {
+          system.energyBiasSettings = eb.settings;
+          system.energyBiasInputSpecified = true;
+        }
+        for (std::size_t compIdx = 0;
+             compIdx < std::min(system.componentEnergyBiasEnabled.size(), eb.componentEnabled.size()); ++compIdx)
+        {
+          if (eb.componentEnabled[compIdx].has_value())
+          {
+            system.componentEnergyBiasEnabled[compIdx] = eb.componentEnabled[compIdx];
+          }
+        }
+      }
+      system.cbmcDevice = inputReader.cbmcDevice;
+      if (idx < inputReader.phastGPUOverrides.size() && inputReader.phastGPUOverrides[idx].has_value())
+      {
+        system.forceField.phastGPU = *inputReader.phastGPUOverrides[idx];
+        if (system.forceField.phastGPU && !(system.forceField.phastMBD || system.forceField.phastMutualPolarization))
+          throw std::runtime_error("[Input reader]: PHASTGPU requires PHASTMBD or PHASTMutualPolarization");
+      }
+      if (system.forceField.phastMBD || system.forceField.phastMutualPolarization)
+      {
+        if (systems.size() != 1uz || inputReader.simulationType != InputReader::SimulationType::MonteCarlo)
+          throw std::runtime_error("[Input reader]: PHAST binary restart requires a single-system MonteCarlo run");
+        system.validatePHASTConfiguration(true, "[Input reader]");
+        system.checkMinimumImageCutOffs();
+      }
+    }
   };
   auto applyInputDevices = [&](std::vector<System>& systems)
   {

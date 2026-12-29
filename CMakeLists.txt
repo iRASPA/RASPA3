@@ -1,12 +1,46 @@
 # CMakeLists.txt
 cmake_minimum_required(VERSION 4.3.0)
 
-# Gate for experimental `import std` (UUID changes per CMake minor release).
+# Gate for experimental `import std` on CMake 4.3 and 4.4 (graduated in CMake 4.5+).
 # Must be set before project() so the toolchain check can see it.
-if(CMAKE_VERSION VERSION_GREATER_EQUAL "4.4.0")
-  set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "f35a9ac6-8463-4d38-8eec-5d6008153e7d")
-else()
-  set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "451f2fe2-a8a2-47c3-bc32-94786d8fc91b")
+if(CMAKE_VERSION VERSION_LESS "4.5.0")
+  if(CMAKE_VERSION VERSION_GREATER_EQUAL "4.4.0")
+    set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "f35a9ac6-8463-4d38-8eec-5d6008153e7d")
+  else()
+    set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "451f2fe2-a8a2-47c3-bc32-94786d8fc91b")
+  endif()
+endif()
+
+# Auto-detect Homebrew prefix, LLVM toolchain, and libc++ module metadata on macOS before project() probes `import std`.
+if(CMAKE_HOST_APPLE)
+  set(RASPA_HOMEBREW_PREFIX "$ENV{HOMEBREW_PREFIX}")
+  if(CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64" AND EXISTS "/usr/local/opt/llvm")
+    set(RASPA_HOMEBREW_PREFIX "/usr/local")
+  elseif(CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" AND EXISTS "/opt/homebrew/opt/llvm")
+    set(RASPA_HOMEBREW_PREFIX "/opt/homebrew")
+  elseif(NOT RASPA_HOMEBREW_PREFIX)
+    if(CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "x86_64" AND EXISTS "/usr/local/opt/llvm")
+      set(RASPA_HOMEBREW_PREFIX "/usr/local")
+    elseif(EXISTS "/opt/homebrew/opt/llvm")
+      set(RASPA_HOMEBREW_PREFIX "/opt/homebrew")
+    elseif(EXISTS "/usr/local/opt/llvm")
+      set(RASPA_HOMEBREW_PREFIX "/usr/local")
+    endif()
+  endif()
+  if(NOT CONDA AND RASPA_HOMEBREW_PREFIX)
+    if(EXISTS "${RASPA_HOMEBREW_PREFIX}/opt/llvm/bin/clang++" AND NOT DEFINED ENV{CXX})
+      if(NOT CMAKE_C_COMPILER OR CMAKE_C_COMPILER STREQUAL "clang")
+        set(CMAKE_C_COMPILER "${RASPA_HOMEBREW_PREFIX}/opt/llvm/bin/clang" CACHE FILEPATH "" FORCE)
+      endif()
+      if(NOT CMAKE_CXX_COMPILER OR CMAKE_CXX_COMPILER STREQUAL "clang++")
+        set(CMAKE_CXX_COMPILER "${RASPA_HOMEBREW_PREFIX}/opt/llvm/bin/clang++" CACHE FILEPATH "" FORCE)
+      endif()
+    endif()
+    if((NOT CMAKE_CXX_STDLIB_MODULES_JSON OR NOT EXISTS "${CMAKE_CXX_STDLIB_MODULES_JSON}") AND
+       EXISTS "${RASPA_HOMEBREW_PREFIX}/opt/llvm/lib/c++/libc++.modules.json")
+      set(CMAKE_CXX_STDLIB_MODULES_JSON "${RASPA_HOMEBREW_PREFIX}/opt/llvm/lib/c++/libc++.modules.json")
+    endif()
+  endif()
 endif()
 # Keep OFF while FetchContent pulls gtest/hdf5 (they must not inherit CXX_MODULE_STD).
 # Turned on below, just before our own module targets.
@@ -164,9 +198,25 @@ include_directories(${OpenCL_INCLUDE_DIRS})
 # and built here, as a C++17 library without `import std`. An installation is used instead when MBX_ROOT names
 # one (or RASPA_USE_SYSTEM_MBX is set); it must have been built with the same compiler and C++ ABI.
 if(BUILD_MBX)
+  # Homebrew installs libomp keg-only (/opt/homebrew/opt/libomp or /usr/local/opt/libomp) so FindOpenMP needs hints.
+  if(APPLE AND NOT CONDA AND RASPA_HOMEBREW_PREFIX AND EXISTS "${RASPA_HOMEBREW_PREFIX}/opt/libomp")
+    if(NOT OpenMP_omp_LIBRARY AND EXISTS "${RASPA_HOMEBREW_PREFIX}/opt/libomp/lib/libomp.dylib")
+      set(OpenMP_C_FLAGS "-Xclang -fopenmp -I${RASPA_HOMEBREW_PREFIX}/opt/libomp/include" CACHE STRING "" FORCE)
+      set(OpenMP_CXX_FLAGS "-Xclang -fopenmp -I${RASPA_HOMEBREW_PREFIX}/opt/libomp/include" CACHE STRING "" FORCE)
+      set(OpenMP_C_LIB_NAMES "omp" CACHE STRING "" FORCE)
+      set(OpenMP_CXX_LIB_NAMES "omp" CACHE STRING "" FORCE)
+      set(OpenMP_omp_LIBRARY "${RASPA_HOMEBREW_PREFIX}/opt/libomp/lib/libomp.dylib" CACHE FILEPATH "" FORCE)
+    endif()
+  endif()
   find_package(OpenMP REQUIRED COMPONENTS CXX)  # MBX 1.4.0 calls the OpenMP API unguarded
-  find_path(FFTW3_INCLUDE_DIR fftw3.h PATHS /opt/homebrew/include /usr/local/include REQUIRED)
-  find_library(FFTW3_LIBRARY fftw3 PATHS /opt/homebrew/lib /usr/local/lib REQUIRED)
+  set(_raspa_fftw_include_paths /opt/homebrew/include /usr/local/include)
+  set(_raspa_fftw_lib_paths /opt/homebrew/lib /usr/local/lib)
+  if(RASPA_HOMEBREW_PREFIX)
+    list(PREPEND _raspa_fftw_include_paths "${RASPA_HOMEBREW_PREFIX}/include")
+    list(PREPEND _raspa_fftw_lib_paths "${RASPA_HOMEBREW_PREFIX}/lib")
+  endif()
+  find_path(FFTW3_INCLUDE_DIR fftw3.h PATHS ${_raspa_fftw_include_paths} REQUIRED)
+  find_library(FFTW3_LIBRARY fftw3 PATHS ${_raspa_fftw_lib_paths} REQUIRED)
   # (an MBX_ROOT that is set to nothing names no installation)
   if(RASPA_USE_SYSTEM_MBX OR NOT "${MBX_ROOT}" STREQUAL "" OR NOT "$ENV{MBX_ROOT}" STREQUAL "")
     find_path(MBX_INCLUDE_DIR bblock/system.h HINTS "${MBX_ROOT}" ENV MBX_ROOT PATH_SUFFIXES include REQUIRED)
@@ -247,6 +297,7 @@ if(BUILD_MBX)
     set(RASPA_MBX_DIPOLE_SCALE ON)
     set(PACKAGE_VERSION 1.4.0)
     configure_file(${RASPA_MBX_SOURCE_DIR}/mbx_version.h.in ${mbx_BINARY_DIR}/mbx_version.h @ONLY)
+    unset(PACKAGE_VERSION)
     # The sources of libmbx in src/Makefile.am: everything in these directories but the optional NMA potential
     # and the files that are not part of the library.
     file(GLOB MBX_SOURCES
@@ -337,6 +388,7 @@ function(raspa_target_link_libraries target_name)
       -nostdlib++
       ${ZLIB_LIBRARIES})
   elseif(APPLE)
+    set(_raspa_llvm_prefix "${RASPA_HOMEBREW_PREFIX}/opt/llvm")
     target_link_libraries(${target_name}
       PUBLIC
       ${BLAS_LIBRARIES}
@@ -347,9 +399,9 @@ function(raspa_target_link_libraries target_name)
       ${ZLIB_LIBRARIES}
       -static-libstdc++
       -nostdlib++  # Prevent linking system libstdc++ or system libc++
-      $ENV{HOMEBREW_PREFIX}/opt/llvm/lib/c++/libc++.a
-      $ENV{HOMEBREW_PREFIX}/opt/llvm/lib/c++/libc++abi.a
-      $ENV{HOMEBREW_PREFIX}/opt/llvm/lib/unwind/libunwind.a
+      ${_raspa_llvm_prefix}/lib/c++/libc++.a
+      ${_raspa_llvm_prefix}/lib/c++/libc++abi.a
+      ${_raspa_llvm_prefix}/lib/unwind/libunwind.a
       -lpthread)
   endif()
 endfunction()

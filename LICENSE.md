@@ -1,8 +1,11 @@
 The MIT License (MIT)
 
+Copyright (c) 2026 Yongchul G. Chung, David Dubbeldam, and Francesco Paesani.
 Copyright (c) 2023 David Dubbeldam, Sofia Calero, Thijs Vlugt, and Randall Q. Snurr.
 
- D.Dubbeldam@uva.nl      https://www.uva.nl/en/profile/d/u/d.dubbeldam/d.dubbeldam.html
+ drygchung@gmail.com     https://chung-research-group.github.io/
+ D.Dubbeldam@uva.nl      https://www.uva.nl/en/profile/d.dubbeldam
+ fpaesani@ucsd.edu       https://paesanigroup.ucsd.edu/
  S.Calero@tue.nl         https://www.tue.nl/en/research/researchers/sofia-calero/
  t.j.h.vlugt@tudelft.nl  http://homepage.tudelft.nl/v9k6y
  snurr@northwestern.edu  http://zeolites.cqe.northwestern.edu/

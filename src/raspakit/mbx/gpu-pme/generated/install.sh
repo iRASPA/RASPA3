@@ -19,8 +19,7 @@ if [[ $has_arch -eq 0 ]]; then
     if [[ -n ${CUDAARCHS:-} ]]; then
         cuda_archs=$CUDAARCHS
     elif [[ -n ${CUDAARCH:-} ]]; then
-        arch_flags=(-arch "$CUDAARCH")
-        cuda_archs=
+        cuda_archs=$CUDAARCH
     else
         cuda_archs="80;89;90"
     fi

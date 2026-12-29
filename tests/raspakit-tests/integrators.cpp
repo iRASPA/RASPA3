@@ -10,6 +10,7 @@
 import std;
 
 import archive;
+import finite_double;
 import int3;
 import double3;
 import double4;
@@ -1601,26 +1602,33 @@ TEST(hybrid_mc, acceptance_and_returned_energy_are_exact_with_polarization)
   }
   EXPECT_GE(accepted, 1uz);
 
-  System rejected = makeSystem();
-  rejected.mc_moves_statistics.setMaxChange(Move::Types::HybridMC, 0.05);
-  const std::span<const double3> field = rejected.spanOfMoleculeElectricField();
-  const std::vector<double3> initialField(field.begin(), field.end());
-  const std::vector<Atom> initialAtoms(rejected.spanOfMoleculeAtoms().begin(), rejected.spanOfMoleculeAtoms().end());
-  const RunningEnergy exactOld = rejected.runningEnergies;
-  RandomNumber random(3);
-  EXPECT_FALSE(MC_Moves::hybridMCMove(random, rejected).has_value());
-  const std::span<const Atom> atoms = rejected.spanOfMoleculeAtoms();
-  for (std::size_t i = 0; i != initialAtoms.size(); ++i)
+  // A coarse step can still be accepted. Exercise an actual rejection over the same seed range as above.
+  bool sawRejection = false;
+  for (std::size_t seed = 0; seed < 16 && !sawRejection; ++seed)
   {
-    DOUBLE3_EXPECT_NEAR(atoms[i].position, initialAtoms[i].position, 1.0e-14);
+    System system = makeSystem();
+    system.mc_moves_statistics.setMaxChange(Move::Types::HybridMC, 0.05);
+    const std::span<const double3> field = system.spanOfMoleculeElectricField();
+    const std::vector<double3> initialField(field.begin(), field.end());
+    const std::vector<Atom> initialAtoms(system.spanOfMoleculeAtoms().begin(), system.spanOfMoleculeAtoms().end());
+    const RunningEnergy exactOld = system.runningEnergies;
+    RandomNumber random(seed);
+    if (MC_Moves::hybridMCMove(random, system).has_value()) continue;
+    sawRejection = true;
+    const std::span<const Atom> atoms = system.spanOfMoleculeAtoms();
+    for (std::size_t i = 0; i != initialAtoms.size(); ++i)
+    {
+      DOUBLE3_EXPECT_NEAR(atoms[i].position, initialAtoms[i].position, 1.0e-14);
+    }
+    const std::span<const double3> restored = system.spanOfMoleculeElectricField();
+    for (std::size_t i = 0; i != initialField.size(); ++i)
+    {
+      DOUBLE3_EXPECT_NEAR(restored[i], initialField[i], 1.0e-14);
+    }
+    EXPECT_NEAR(system.computeTotalEnergies().potentialEnergy(), exactOld.potentialEnergy(),
+                1.0e-10 * std::max(1.0, std::abs(exactOld.potentialEnergy())));
   }
-  const std::span<const double3> restored = rejected.spanOfMoleculeElectricField();
-  for (std::size_t i = 0; i != initialField.size(); ++i)
-  {
-    DOUBLE3_EXPECT_NEAR(restored[i], initialField[i], 1.0e-14);
-  }
-  EXPECT_NEAR(rejected.computeTotalEnergies().potentialEnergy(), exactOld.potentialEnergy(),
-              1.0e-10 * std::max(1.0, std::abs(exactOld.potentialEnergy())));
+  EXPECT_TRUE(sawRejection);
 }
 
 TEST(integrators, Test_2_CO2_in_ITQ_29_2x2x2_inter)
@@ -2380,9 +2388,12 @@ TEST(integrators, centre_of_mass_of_an_empty_system_is_zero)
 {
   const double3 com = Integrators::computeCenterOfMass({});
   const double3 velocity = Integrators::computeCenterOfMassVelocity({});
-  // (the NaN of 0/0 prints as "nan"; isnan folds away under the fast-math flags of the project)
-  EXPECT_EQ(std::to_string(com.x), "0.000000");
-  EXPECT_EQ(std::to_string(velocity.x), "0.000000");
+  // Check finiteness explicitly because fast-math can optimize away std::isnan.
+  for (const double value : {com.x, com.y, com.z, velocity.x, velocity.y, velocity.z})
+  {
+    EXPECT_TRUE(isFiniteDouble(value));
+    EXPECT_EQ(value, 0.0);
+  }
 }
 
 // Bulk fluid without a thermostat: the centre-of-mass momentum is removed, so its three degrees of freedom are gone

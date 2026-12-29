@@ -154,7 +154,7 @@ def compare(ref, run, args, model, mode):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("binary", type=Path)
+    parser.add_argument("binary", type=Path, nargs="?")
     parser.add_argument("output", type=Path)
     parser.add_argument("--seed", type=int, default=2026120709)
     parser.add_argument("--models", nargs="+", choices=("li", "na", "co2"), default=["li", "na", "co2"])
@@ -170,6 +170,8 @@ def main():
     group.add_argument("--check-only", action="store_true")
     parser.add_argument("--cpu-only", action="store_true")
     args = parser.parse_args()
+    if not (args.prepare_only or args.check_only) and args.binary is None:
+        parser.error("binary is required unless --prepare-only or --check-only is set")
     if args.pcg and args.cpu_only:
         parser.error("--pcg requires the CUDA modes")
     modes = MODES[:2] if args.cpu_only else (MODES if args.pcg else MODES[:-1])

@@ -413,7 +413,10 @@ export struct MBXState
 
   // Settings are captured when the input is read and carried in binary checkpoints.
   std::string settings{};
-  double frameworkPermanentEnergy{};  // kcal/mol
+  mutable double frameworkPermanentEnergy{};  // kcal/mol
+  mutable bool frameworkPermanentEnergyValid{false};
+  mutable std::array<double, 9> frameworkEnergyHostCell{};
+  mutable std::vector<double> frameworkEnergyHostXYZ{};
   std::string settingsFilePath{};
   std::optional<bool> cacheFrameworkField;
   std::optional<bool> reuseStateEnergy;

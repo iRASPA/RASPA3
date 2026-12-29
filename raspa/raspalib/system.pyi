@@ -92,7 +92,6 @@ class System:
 
     @property
     def has_bond_dipoles(self) -> bool: ...
-
     @property
     def guest_bond_dipole_sites(
         self,

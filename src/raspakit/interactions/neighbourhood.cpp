@@ -8,6 +8,7 @@ import double3;
 import double3x3;
 import atom;
 import running_energy;
+import interactions_pair_kernel;
 import simulationbox;
 import forcefield;
 import vdwparameters;
@@ -543,6 +544,9 @@ template <bool ResolvedImages>
             forceField, scalingsVDW[j], scalingVDWB, rr, static_cast<std::size_t>(types[j]), typeB);
         if (checkOverlap && factors.energy > overlapCriteria) return std::nullopt;
         energyVDW += factors.energy;
+        if (!forceField.logMorseSite.empty() &&
+            neighbourhood.background == Interactions::Neighbourhood::Background::Framework)
+          Interactions::recordFrameworkPair(energySum, forceField, types[j], typeB, rr, factors.energy, sign);
         energySum.addDudlambdaVDW(groupIds[j], groupIdB, scalingsVDW[j], scalingVDWB, sign * factors.dUdlambda);
       }
       if (useCharge && rr < cutOffChargeSquared)
@@ -740,6 +744,9 @@ template <Images Mode>
                                      std::span<const Atom> atoms) noexcept
 {
   if (!backgroundFullyCoupled) return false;
+  // the lane kernel sums a neighbourhood without visiting its pairs one by one; the companion log of the host-guest
+  // components (System::beginHostGuestLog) is recorded per framework pair, in the generic kernel
+  if (!forceField.logMorseSite.empty()) return false;
   const std::size_t types = forceField.numberOfPseudoAtoms;
   if (types == 0 || forceField.data.size() < types * types) return false;
 
@@ -918,6 +925,8 @@ std::optional<RunningEnergy> evaluateKeptRecords(const ForceField& forceField, c
             forceField, scalingA, scalingVDWB, rr, static_cast<std::size_t>(slotType[slot]), typeB);
         if (checkOverlap && factors.energy > overlapCriteria) return std::nullopt;
         energyVDW += factors.energy;
+        if (framework && !forceField.logMorseSite.empty())
+          Interactions::recordFrameworkPair(energySum, forceField, slotType[slot], typeB, rr, factors.energy, sign);
         energySum.addDudlambdaVDW(records.groupId[slot], groupIdB, scalingA, scalingVDWB,
                                   sign * factors.dUdlambda);
       }

@@ -14,11 +14,11 @@ import subprocess
 
 
 def write_json(path, value):
-    path.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
+    path.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
 def read_json(path):
-    return json.loads(path.read_text())
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def ideal_gas(work):
@@ -56,7 +56,7 @@ def mbx_gas(work, source):
 def matrix(work, pattern="*statistics*.txt"):
     path, = (work / "tmmc").glob(pattern)
     labels, rows = [], []
-    for line in path.read_text().splitlines():
+    for line in path.read_text(encoding="utf-8").splitlines():
         column = re.match(r"^# column (\d+):\s*(.+)", line)
         if column:
             labels.append(column[2].strip())
@@ -219,7 +219,7 @@ def verify(kind, work):
     result = {str(key): value for key, value in sorted(grid.items())}
     if kind == "adaptive":
         path, = (work / "tmmc").glob("*statistics*.txt")
-        match = re.search(r"^# bias updated: (\d+) times$", path.read_text(), re.M)
+        match = re.search(r"^# bias updated: (\d+) times$", path.read_text(encoding="utf-8"), re.M)
         assert match and int(match[1]) == 10  # 40 equilibration cycles, no updates during production
         biases = [row[labels.index("bias")] for row in rows]
         assert all(map(math.isfinite, biases)) and max(biases) > min(biases)
@@ -252,7 +252,7 @@ def verify(kind, work):
 
 
 def native(binary, work, env):
-    with (work / "console.log").open("w") as stream:
+    with (work / "console.log").open("w", encoding="utf-8") as stream:
         proc = subprocess.run([str(binary)], cwd=work, env=env, stdout=stream, stderr=subprocess.STDOUT)
     if proc.returncode:
         raise RuntimeError(f"{work.name}: native exit {proc.returncode}, see {work / 'console.log'}")
@@ -290,8 +290,9 @@ def reject_extra_coordinate(binary, first, env):
     deck = read_json(bad / "simulation.json")
     deck["Components"][0]["CreateNumberOfMolecules"] = 1
     write_json(bad / "simulation.json", deck)
-    run = subprocess.run([str(binary)], cwd=bad, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    (bad / "console.log").write_text(run.stdout)
+    run = subprocess.run([str(binary)], cwd=bad, env=env, text=True, encoding="utf-8", errors="replace",
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    (bad / "console.log").write_text(run.stdout, encoding="utf-8")
     assert run.returncode != 0 and "component A initial population 2" in run.stdout, run.stdout
 
 
@@ -342,8 +343,9 @@ def parallel_coordinates(binary, source, modern, work, env):
         for path in work.glob("*.json"):
             shutil.copyfile(path, directory / path.name)
         write_json(directory / "simulation.json", deck)
-    proc = subprocess.run([str(binary)], cwd=bad, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    (bad / "console.log").write_text(proc.stdout)
+    proc = subprocess.run([str(binary)], cwd=bad, env=env, text=True, encoding="utf-8", errors="replace",
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    (bad / "console.log").write_text(proc.stdout, encoding="utf-8")
     assert proc.returncode != 0 and "initial number of molecules (3" in proc.stdout, proc.stdout
     shutil.copyfile(work / "restart_data.bin", resumed / "source.bin")
     deck.update(RestartFromBinaryFile=True, BinaryRestartFileName="source.bin", RandomSeed=50235)
@@ -708,7 +710,7 @@ def parallel_grid(binary, source, modern, work, env):
             assert grid == updates[-1]["grid"] and grid != output["initialization"]["lambdaGrid"]
         else:
             assert not stats.get("lambdaUpdates") and all(math.isclose(x, i / 5) for i, x in enumerate(grid))
-        report = (dest / "output/output.parallel_tmmc.txt").read_text()
+        report = (dest / "output/output.parallel_tmmc.txt").read_text(encoding="utf-8")
         drifts = re.findall(r"drift\s+([-+.0-9eE]+)\s+\[K\]", report)
         assert len(drifts) == 4 and max(abs(float(value)) for value in drifts) < 1e-7, drifts
     exchange = check_fractional_exchange(binary, deck, work, env)
@@ -727,7 +729,7 @@ def check_fractional_exchange(binary, deck, work, env):
             shutil.copyfile(full / "restart_data.bin.prev", dest / "source.bin")
         write_json(dest / "simulation.json", dict(options, TMMCTraceFractionalMolecule=True))
         native(binary, dest, env)
-        report = (dest / "output/output.parallel_tmmc.txt").read_text()
+        report = (dest / "output/output.parallel_tmmc.txt").read_text(encoding="utf-8")
         drifts = re.findall(r"drift\s+([-+.0-9eE]+)\s+\[K\]", report)
         assert len(drifts) == 4 and max(abs(float(value)) for value in drifts) < 1e-7, drifts
         return dest, read_json(dest / "output/output.parallel_tmmc.json")["output"]["tmmc"]
@@ -866,7 +868,7 @@ def main():
                         default=cases)
     args = parser.parse_args()
     binary, source = args.binary.resolve(), args.source.resolve()
-    modern = '"NumberOfProductionCycles"' in (source / "src/raspakit/input_reader.cpp").read_text()
+    modern = '"NumberOfProductionCycles"' in (source / "src/raspakit/input_reader.cpp").read_text(encoding="utf-8")
     args.output.mkdir(parents=True, exist_ok=True)
     results = {"binary": str(binary), "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
                "commit": subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip(),

@@ -65,6 +65,7 @@ import thermostat;
 import thermobarostat;
 import json;
 import interpolation_energy_grid;
+export import energy_bias_grid;
 import mc_cell_list;
 import spatial_decomposition_settings;
 import cbmc_grow_context;
@@ -116,7 +117,8 @@ export struct System
          const MCMoveProbabilities& systemProbabilities = MCMoveProbabilities(), bool writeEnergyLog = false,
          bool computeZeroLoadingHeatOfAdsorption = false, const MBXSystemOptions& mbxOptions = {});
 
-  std::uint64_t versionNumber{4};  ///< v4 adds the remaining MBX solver and scheduling flags.
+  std::uint64_t versionNumber{
+      5};  ///< (2: RASPA 3.1.0, 3: energy log, zero-loading heat and MBX, 4: MBX schedules, 5: energy-biased insertion)
 
   /// The MBX settings, options and caches of the system (mbx/mbx_state.ixx). Without MBX they are unused.
   MBXState mbx{};
@@ -130,9 +132,39 @@ export struct System
   bool writeEnergyLog{false};
   bool computeZeroLoadingHeatOfAdsorption{false};
   void refreshMBXFrameworkEnergy();
+  void ensureCurrentMBXFrameworkEnergy(const MBXEngine::Host& currentHost) const;
   void validateMBXMonteCarloConfiguration(bool transitionMatrixDriver = false) const;
   static bool mbxAvailable() { return MBXEngine::available(); }
   bool usesMBX() const { return !mbx.settings.empty(); }
+
+  // The CIF snapshot stays fixed during each guest sweep. Framework MC has a separate
+  // topology and fixed-cell move kernel. This is not a mobile-atom MD system.
+  struct UffHost
+  {
+    std::uint64_t topologyId{};
+    std::array<double, 6> box{};  // {ax, by, cz, bx, cx, cy} of X-aligned cell
+    std::vector<double> sigma, epsilon, coeff;
+    std::vector<int> ids;
+    std::vector<unsigned char> skip;
+    std::vector<std::size_t> map;
+    std::size_t steps{};
+    std::size_t equilibrationSteps{};
+    std::size_t writeEvery{10};
+    double amplitude{};
+    bool gpu{}, verify{}, trace{true};
+    std::size_t mdSteps{};
+    double dtFs{};
+    std::vector<double> mass;
+  };
+  // Fixed-cell, joint HMC experiments. All paths default to the original implementation.
+  bool uffGPUIntegrate{}, uffReuseEnergy{}, uffRollback{}, uffDeferEwald{}, uffDeferBare{}, uffGPUHostGuest{},
+      uffKeepSlots{};
+  std::shared_ptr<const UffHost> uffHost{};
+  static bool uffCudaAvailable() noexcept;
+  void configureUFFHost(const std::string&, bool, std::size_t, std::size_t, double, bool, std::size_t, double,
+                        bool = true, std::size_t = 10);
+  double uffInternalEnergy() const;
+  void sampleUFFHost(RandomNumber&, std::size_t, bool);
   [[nodiscard]] bool mbxPolarizationEnabled() const;
   double waterDeformationDifference(std::span<const Atom> trial, std::span<const Atom> current) const;
   /// Throws when one of 'systems' uses MBX: for the drivers whose exchanges and estimators take the classical
@@ -177,7 +209,7 @@ export struct System
   double mbxEnergyPrepared(std::size_t component, std::optional<std::size_t> replacedMolecule,
                            std::span<const Atom> trial, std::array<double, 7>* terms, bool directPolarizationOnly,
                            const MBXEngine::Host* host, const MBXEngine::Configuration* next,
-                           const MBXWarmKey* warm = nullptr) const;
+                           const MBXWarmKey* warm = nullptr, MBXEngine::FieldSplit* split = nullptr) const;
 
   /// The direct polarization of the configuration in kcal/mol: the induced energy of dipoles that follow the field
   /// of the permanent charges alone. The induced energy of MBX minus this is the mutual induction.
@@ -190,7 +222,7 @@ export struct System
   [[nodiscard]] bool hasMolecularPressure() const
   {
     return !usesMBX() ||
-           (!(framework && framework->rigid) && (mbx.mutualInduction || MBXEngine::gradientsWithoutMutualInduction()));
+           (!framework.has_value() && (mbx.mutualInduction || MBXEngine::gradientsWithoutMutualInduction()));
   }
   [[nodiscard]] std::string mbxPressureEstimator() const;
   [[nodiscard]] std::string mbxEffectiveTwoBodyRoute() const;
@@ -236,7 +268,8 @@ export struct System
   /// The classical energy of the configuration, in full: the state the moves are proposed with.
   RunningEnergy computeClassicalEnergies(bool* overlap = nullptr);
   /// The sampled energy of the configuration, the classical overlap test of the framework included.
-  RunningEnergy computeMBXEnergies(bool* overlap = nullptr, std::span<double> mbxEnergyTerms = {});
+  RunningEnergy computeMBXEnergies(bool* overlap = nullptr, std::span<double> mbxEnergyTerms = {},
+                                   bool deferClassical = false, bool hmcGPU = false, bool probeHG = false);
   std::string writeMBXStatistics() const;
 
   double temperature{300.0};
@@ -328,6 +361,11 @@ export struct System
     std::string filePath{};
     bool headerWritten{false};
     std::unique_ptr<std::ofstream> widomStream{};
+    std::unique_ptr<std::ofstream> hostGuestStream{};
+    std::unique_ptr<std::ofstream> uffTraceStream{};
+    std::unique_ptr<std::ofstream> uffPerfStream{};
+    std::unique_ptr<std::ofstream> uffXyzStream{};
+    std::string hostGuestElement{};
     std::string widomFilePath{};
     bool widomHeaderWritten{false};
 
@@ -343,6 +381,11 @@ export struct System
       filePath.clear();
       headerWritten = false;
       widomStream.reset();
+      hostGuestStream.reset();
+      uffTraceStream.reset();
+      uffPerfStream.reset();
+      uffXyzStream.reset();
+      hostGuestElement.clear();
       widomFilePath.clear();
       widomHeaderWritten = false;
       return *this;
@@ -572,6 +615,46 @@ export struct System
   std::vector<std::optional<InterpolationEnergyGrid>> interpolationGrids;
   std::optional<InterpolationEnergyGrid> externalFieldInterpolationGrid;
 
+  EnergyBiasSettings energyBiasSettings{};
+  bool energyBiasInputSpecified{false};
+  std::vector<std::optional<bool>> componentEnergyBiasEnabled{};
+  std::vector<std::optional<EnergyBiasGrid>> energyBiasGrids{};
+  std::vector<double3> energyBiasReferenceFrameworkPositions{};
+  SimulationBox energyBiasReferenceBox{};
+  std::size_t energyBiasFrameworkMovesSinceRebuild{0};
+  std::size_t energyBiasRebuildCount{0};
+  /// Set at the start of production: the maps then follow the host at every accepted move or not at all.
+  bool energyBiasGridsFixed{false};
+  /// Set by the drivers whose initialization and equilibration are not sampled and that fix the maps when production
+  /// starts (MonteCarlo, MonteCarloTransitionMatrix). Elsewhere the maps never adapt to the visited host.
+  bool energyBiasAdaptationAllowed{false};
+
+  [[nodiscard]] bool hasCustomEnergyBiasConfig() const noexcept
+  {
+    if (!energyBiasSettings.isDefault()) return true;
+    return std::ranges::any_of(componentEnergyBiasEnabled,
+                               [](const std::optional<bool>& flag) { return flag.has_value(); });
+  }
+
+  [[nodiscard]] bool componentUsesEnergyBias(std::size_t componentId) const noexcept
+  {
+    if (componentId < componentEnergyBiasEnabled.size() && componentEnergyBiasEnabled[componentId].has_value())
+    {
+      return *componentEnergyBiasEnabled[componentId];
+    }
+    return energyBiasSettings.enabled;
+  }
+
+  [[nodiscard]] const EnergyBiasGrid* energyBiasGridForComponent(std::size_t componentId) const noexcept
+  {
+    if (componentId < energyBiasGrids.size() && energyBiasGrids[componentId].has_value() &&
+        !energyBiasGrids[componentId]->empty())
+    {
+      return &(*energyBiasGrids[componentId]);
+    }
+    return nullptr;
+  }
+
   // Fractional molecules per component are stored in Move::Types enum order, then integer molecules.
   // Regions: SwapCFCMC (GC) -> SwapCBCFCMC (pair) -> PairSwapCFCMC -> PairSwapCBCFCMC -> GroupSwapCFCMC ->
   //          GroupSwapCBCFCMC -> GibbsSwapCFCMC -> ReactionConventionalCFCMC -> ReactionCFCMC ->
@@ -697,6 +780,8 @@ export struct System
   /// only with charges (their defaults are no demand on a bulk fluid or on an uncharged system). The cell of a
   /// barostat is held to it like the cell the run starts with.
   double minimumImageCutOff() const;
+  /// Validates force-field, host, guest, and move invariants for PHAST mutual induction and PHAST-MBD.
+  void validatePHASTConfiguration(bool requireMonteCarloMoves, std::string_view prefix = "[System]") const;
 
   /// Whether molecular dynamics conserves a total momentum that can be removed from the velocities (with its three
   /// degrees of freedom): more than one mobile entity, no lab-fixed framework atoms and no external field.
@@ -2318,6 +2403,9 @@ export struct System
   std::string writeMBXStatus() const;
   void configureEnergyTermsLog(std::string filePath, bool append);
   void flushEnergyTermsLog() const;
+  void validateHostGuestLog(bool surrogateBlocks = false) const;
+  void beginHostGuestLog(std::size_t systemId, bool resume, std::size_t completed, bool surrogateBlocks = false);
+  void writeHostGuestLog(std::size_t cycle) const;
   void writeAcceptedEnergyLog(std::string_view moveType, std::size_t componentId, const RunningEnergy& totalEnergy,
                               std::span<const double> mbxTerms, double energyDifference,
                               double acceptanceProbability) const;
@@ -2495,6 +2583,11 @@ export struct System
   std::pair<Molecule, std::vector<Atom>> equilibratedIdealGasMoleculeRandomInBox(RandomNumber& random,
                                                                                  std::size_t selectedComponent);
 
+  /// Same as 'equilibratedIdealGasMoleculeRandomInBox', but draws the starting-bead position from the component's
+  /// pretabulated EnergyBiasGrid when active, returning {molecule, atoms, logImportanceWeight}.
+  std::tuple<Molecule, std::vector<Atom>, double> equilibratedIdealGasMoleculeBiasedInBox(
+      RandomNumber& random, std::size_t selectedComponent);
+
   /**
    * \brief Samples an ideal-gas (isolated) internal conformation of a flexible molecule.
    *
@@ -2645,6 +2738,11 @@ export struct System
 
   void createExternalFieldInterpolationGrid(std::ostream& stream, std::size_t systemId);
   void createFrameworkInterpolationGrids(std::ostream& stream);
+  void createEnergyBiasGrids(std::ostream& stream, bool verbose = true);
+  void maybeRebuildEnergyBiasGridsAfterFrameworkMove();
+  /// Ends the adaptation of the maps to a moving host: one last rebuild from the current host, after which
+  /// 'maybeRebuildEnergyBiasGridsAfterFrameworkMove' rebuilds only with 'EnergyBiasRebuildEvery' 1.
+  void fixEnergyBiasGridsForProduction();
 
   /// The number of blocks the averages of the system are kept in.
   std::size_t numberOfBlocks() const { return averageEnergies.numberOfBlocks; }

@@ -40,30 +40,14 @@ jobs:
       - name: Configure runtime
         run: |
           echo "LD_LIBRARY_PATH=$CONDA_PREFIX/lib" >> "$GITHUB_ENV"
-          echo "MBX_ROOT=$RUNNER_TEMP/mbx-install" >> "$GITHUB_ENV"
           cmake --version
           clang++ --version
-      - name: Build pinned public MBX
-        if: matrix.mbx == 'ON'
-        run: |
-          git clone https://github.com/paesanilab/MBX.git "$RUNNER_TEMP/MBX"
-          git -C "$RUNNER_TEMP/MBX" checkout --detach "$MBX_COMMIT"
-          test "$(git -C "$RUNNER_TEMP/MBX" rev-parse HEAD)" = "$MBX_COMMIT"
-          cd "$RUNNER_TEMP/MBX"
-          autoreconf -fi
-          export FFTW_HOME="$CONDA_PREFIX"
-          CC="$CONDA_PREFIX/bin/clang" CXX="$CONDA_PREFIX/bin/clang++" \
-            LDFLAGS="-L$CONDA_PREFIX/lib" ./configure --prefix="$MBX_ROOT"
-          make -j2
-          make check
-          make install
       - name: Configure RASPA3
         run: |
           cp CMakeUserPresets.json.example CMakeUserPresets.json
           cmake --preset mbx-local --fresh \
             -DBUILD_MBX=${{ matrix.mbx }} \
             -DBUILD_TESTING_MBX=${{ matrix.mbx }} \
-            -DBUILD_CLI=OFF \
             -DBUILD_TESTING_RASPAKIT=ON \
             -DBUILD_TESTING_RASPA3=ON
       - name: Build RASPA3 and native tests
@@ -77,10 +61,16 @@ jobs:
           fi
           cmake --build --preset mbx-local --parallel 2 --target "${targets[@]}"
       - name: Package the CTest suite and its runtime fixtures
+        env:
+          MBX_BUILD: ${{ matrix.mbx }}
         run: |
           conda list --explicit --md5 > "$RUNNER_TEMP/dependencies.conda.lock"
           ctest --test-dir build-mbx --show-only=json-v1 > ctest_inventory.json
           find build-mbx -name CTestTestfile.cmake ! -path 'build-mbx/tests/*' -print0 > "$RUNNER_TEMP/testfiles"
+          if [[ "$MBX_BUILD" == ON ]]; then
+            # MBX.InstalledHeadersAreComplete reads Makefile.am and follows includes in the prepared tree.
+            find build-mbx/_deps/mbx-prepared-src/src -type f ! -name '*.cpp' -print0 >> "$RUNNER_TEMP/testfiles"
+          fi
           tar -czf "$RUNNER_TEMP/native-suite.tar.gz" --exclude='*/CMakeFiles' \
             --exclude='*/Testing' build-mbx/app/raspa3 build-mbx/tests --null -T "$RUNNER_TEMP/testfiles"
       - uses: actions/upload-artifact@v4
@@ -98,7 +88,6 @@ jobs:
             --executable "$GITHUB_WORKSPACE/build-mbx/app/raspa3" \
             --output "$RUNNER_TEMP/example-checks" --timeout 600
       - name: Run native 1D and 2D TMMC calculations
-        if: inputs.validation_ref != '' || hashFiles('tests/native_tmmc.py') != ''
         env:
           MBX_BUILD: ${{ matrix.mbx }}
         run: |
@@ -108,6 +97,10 @@ jobs:
           fi
           python tests/native_tmmc.py --binary "$GITHUB_WORKSPACE/build-mbx/app/raspa3" \
             --source "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/tmmc-checks" "${cases[@]}"
+      - name: Run binary ParallelTMMC grid regression
+        if: matrix.mbx == 'ON' && steps.native_build.outcome == 'success'
+        run: |
+          python tests/joint_parallel_tmmc.py --binary "$GITHUB_WORKSPACE/build-mbx/app/raspa3"
       - name: Preserve native evidence
         if: always()
         uses: actions/upload-artifact@v4

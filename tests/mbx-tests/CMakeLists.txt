@@ -5,8 +5,8 @@ target_link_libraries(unit_tests_mbx PRIVATE raspakit GTest::gtest_main)
 target_compile_definitions(unit_tests_mbx PRIVATE
   MBX_SETTINGS_FILE="${CMAKE_SOURCE_DIR}/examples/advanced/8_mbx_co2_in_mfi/mbx.json")
 set_source_files_properties(guest_ewald_mbx.cpp dispersion_mesh.cpp PROPERTIES
-  INCLUDE_DIRECTORIES "${RASPA_MBX_INCLUDE_DIRS};${FFTW3_INCLUDE_DIR}")
-target_link_libraries(unit_tests_mbx PRIVATE ${RASPA_MBX_LIBRARIES})
+  INCLUDE_DIRECTORIES "${RASPA_MBX_INCLUDE_DIRS};${FFTW3_INCLUDE_DIR};${OpenMP_CXX_INCLUDE_DIRS}")
+target_link_libraries(unit_tests_mbx PRIVATE ${RASPA_MBX_LIBRARIES} OpenMP::OpenMP_CXX)
 gtest_add_tests(TARGET unit_tests_mbx)
 
 add_executable(mbx_local_water_clusters local_water_clusters.cpp)
@@ -108,7 +108,7 @@ if(Python3_Interpreter_FOUND)
       potential/electrostatics/framework_field_cuda.h potential/dispersion/dispersion.h)
   endif()
   add_test(NAME MBX.GrandBlockDetailedBalance
-    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/grand_block_balance.py")
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/grand_block_balance.py")
   if(BUILD_APP)
     add_test(NAME MBX.CBMCInverseProposalSupport
       COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/verify_cbmc_retrace_support.py" $<TARGET_FILE:raspa3>)
@@ -230,6 +230,6 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME MBX.FrameworkSiteCache
       COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/verify_framework_site_cache.py" $<TARGET_FILE:raspa3>)
     add_test(NAME MBX.BlockWasteRecycling
-      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verify_block_waste_recycling.py" $<TARGET_FILE:raspa3>)
+      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/verify_block_waste_recycling.py" $<TARGET_FILE:raspa3>)
   endif()
 endif()

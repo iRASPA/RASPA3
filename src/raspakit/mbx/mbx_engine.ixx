@@ -88,6 +88,13 @@ export struct MBXEngine
       throw std::invalid_argument("MBXGPUCompactDimerList requires MBXGPUDimerList");
   }
 
+  // Optional diagnostic in kcal/mol. Splits use one common set of induced dipoles.
+  struct FieldSplit
+  {
+    double permanentHostGuest{}, inducedByHostField{}, solverCorrection{};
+    bool valid{};
+  };
+
   struct Options
   {
     /// Leave the mutual induction out: the dipoles follow the field of the permanent charges alone (the direct
@@ -191,6 +198,7 @@ export struct MBXEngine
     const double* espMeshCell{};
     /// Permanent guest and host energy of the block reference, in kcal/mol. Its MBX electrostatics is skipped.
     std::optional<double> guestEwaldPermanent{};
+    FieldSplit* fieldSplit{};  ///< Caller-owned output for this scalar evaluation only.
     using LocalEnergyModes = std::array<bool, 77>;
     LocalEnergyModes localEnergyModes(bool localWater) const
     {
@@ -373,6 +381,8 @@ export struct MBXEngine
 
   /// Throws unless this build has the CUDA extension of MBX and a device to run it on.
   static void requireGPUPME();
+  /// An explicit MBXDevice CUDA: the portable device backend then uses CUDA only (no effect on other builds).
+  static void requestCUDADevice() noexcept;
 
   /// Check the full CUDA electrostatics route, built-in force field, and periodic cell for the MC cache defaults.
   static bool supportsClusterDefault(const std::string& settings, const Host& host, bool framework,
@@ -408,6 +418,105 @@ export struct MBXEngine
   /// Guest and framework terms rebuilt from all sites, independently of incremental updates (kcal/mol).
   std::array<double, 2> guestEwaldEndpoint(const Configuration& configuration);
 
+  /// Precomputed 1-monomer direct-polarization probe evaluator over a periodic 3D host-(phi, E) table.
+  /// Replaces millions of per-(voxel, orientation) 3D PME FFTs during EnergyBiasGrid construction with O(1)
+  /// trilinear field lookups while self-verifying exact agreement with MBXEngine::energy on a probe pose.
+  struct DirectPolarizationProbe
+  {
+    struct OrientationModel
+    {
+      double selfEnergyKcal{};                   ///< Exact 1-monomer MBX retained energy in empty box [kcal/mol].
+      std::vector<std::array<double, 3>> sites;  ///< Electrostatic site offsets from anchor (incl. virtual sites) [A].
+      std::vector<std::array<double, 3>> mu0;    ///< Empty-box direct dipoles alpha_s * E_self,s [e*A].
+    };
+
+    bool valid{false};
+    bool hasHostCharges{false};
+    std::array<double, 9> unitInverseCell{};  ///< Column-major inverse of unitCellBox.cell: s = inv * pos.
+    std::array<std::size_t, 3> fieldDims{1, 1, 1};
+    std::vector<std::array<double, 4>> fieldMesh{};  ///< Periodic 3D table of (phi, Ex, Ey, Ez) over unitCellBox.
+    std::vector<double> siteCharges{};               ///< Electrostatic site charges q_s [e].
+    std::vector<double> sitePolarizabilities{};      ///< Electrostatic site polarizabilities alpha_s [A^3].
+    std::vector<OrientationModel> orientations{};    ///< Precomputed per-orientation self terms & site offsets.
+
+    [[nodiscard]] double evaluate(std::size_t orientationIndex, double cx, double cy, double cz) const noexcept
+    {
+      const OrientationModel& model = orientations[orientationIndex];
+      double energyKcal = model.selfEnergyKcal;
+      if (!hasHostCharges) return energyKcal;
+
+      constexpr double coulombKcal = 332.06371374127542;
+      const std::size_t gx = fieldDims[0], gy = fieldDims[1], gz = fieldDims[2];
+      const double dgx = static_cast<double>(gx);
+      const double dgy = static_cast<double>(gy);
+      const double dgz = static_cast<double>(gz);
+
+      for (std::size_t s = 0; s < siteCharges.size(); ++s)
+      {
+        const double px = cx + model.sites[s][0];
+        const double py = cy + model.sites[s][1];
+        const double pz = cz + model.sites[s][2];
+
+        double fx = unitInverseCell[0] * px + unitInverseCell[3] * py + unitInverseCell[6] * pz;
+        double fy = unitInverseCell[1] * px + unitInverseCell[4] * py + unitInverseCell[7] * pz;
+        double fz = unitInverseCell[2] * px + unitInverseCell[5] * py + unitInverseCell[8] * pz;
+        fx -= std::floor(fx);
+        fy -= std::floor(fy);
+        fz -= std::floor(fz);
+
+        const double ux = fx * dgx;
+        const double uy = fy * dgy;
+        const double uz = fz * dgz;
+
+        const std::size_t i0 = std::min(static_cast<std::size_t>(ux), gx - 1uz);
+        const std::size_t j0 = std::min(static_cast<std::size_t>(uy), gy - 1uz);
+        const std::size_t k0 = std::min(static_cast<std::size_t>(uz), gz - 1uz);
+        const std::size_t i1 = (i0 + 1uz == gx) ? 0uz : (i0 + 1uz);
+        const std::size_t j1 = (j0 + 1uz == gy) ? 0uz : (j0 + 1uz);
+        const std::size_t k1 = (k0 + 1uz == gz) ? 0uz : (k0 + 1uz);
+
+        const double tx = ux - static_cast<double>(i0);
+        const double ty = uy - static_cast<double>(j0);
+        const double tz = uz - static_cast<double>(k0);
+        const double ox = 1.0 - tx, oy = 1.0 - ty, oz = 1.0 - tz;
+
+        const auto& c000 = fieldMesh[(i0 * gy + j0) * gz + k0];
+        const auto& c001 = fieldMesh[(i0 * gy + j0) * gz + k1];
+        const auto& c010 = fieldMesh[(i0 * gy + j1) * gz + k0];
+        const auto& c011 = fieldMesh[(i0 * gy + j1) * gz + k1];
+        const auto& c100 = fieldMesh[(i1 * gy + j0) * gz + k0];
+        const auto& c101 = fieldMesh[(i1 * gy + j0) * gz + k1];
+        const auto& c110 = fieldMesh[(i1 * gy + j1) * gz + k0];
+        const auto& c111 = fieldMesh[(i1 * gy + j1) * gz + k1];
+
+        const double w000 = ox * oy * oz, w001 = ox * oy * tz;
+        const double w010 = ox * ty * oz, w011 = ox * ty * tz;
+        const double w100 = tx * oy * oz, w101 = tx * oy * tz;
+        const double w110 = tx * ty * oz, w111 = tx * ty * tz;
+
+        std::array<double, 4> f{};
+        for (std::size_t c = 0; c < 4; ++c)
+        {
+          f[c] = w000 * c000[c] + w001 * c001[c] + w010 * c010[c] + w011 * c011[c] + w100 * c100[c] + w101 * c101[c] +
+                 w110 * c110[c] + w111 * c111[c];
+        }
+
+        const double ex = f[1], ey = f[2], ez = f[3];
+        const auto& mu = model.mu0[s];
+        const double e2 = ex * ex + ey * ey + ez * ez;
+        energyKcal += coulombKcal * (siteCharges[s] * f[0] - (mu[0] * ex + mu[1] * ey + mu[2] * ez) -
+                                     0.5 * sitePolarizabilities[s] * e2);
+      }
+      return energyKcal;
+    }
+  };
+
+  [[nodiscard]] static DirectPolarizationProbe buildDirectPolarizationProbe(
+      const std::string& settings, const Host& host, const std::array<double, 9>& unitCell,
+      const std::array<double, 9>& unitInverseCell, const std::string& monomer,
+      const std::vector<std::string>& siteNames, std::span<const double> orientedPhysicalOffsets,
+      std::size_t numberOfOrientations, bool includeOneBody);
+
   /// The same with the derivatives: 'gradients' (three per atom, in the order of the coordinates) and 'virial'
   /// (as MBX defines it; 'bblock::System::GetVirial') are added to. The host always enters as explicit charges
   /// here, and what its charges contribute among themselves is taken out of the virial as well.
@@ -438,11 +547,16 @@ export struct MBXEngine
     std::array<std::array<double, 2>, 2> densities{};  ///< [positive/negative strain][electrostatics/dispersion]
     std::string_view fallback{};
   };
+  /// Fixed PME meshes for the two strained cells. Without 'electrostaticMesh' (water ESP) only the dispersion mesh
+  /// is held fixed.
   [[nodiscard]] static PressureStencil pressureStencil(const std::string& settings, const Host& center,
-                                                       const std::array<Host, 2>& endpoints);
+                                                       const std::array<Host, 2>& endpoints,
+                                                       bool electrostaticMesh = true);
   /// The largest of the real-space, two-, three- and four-body cut-offs of 'settings', in Angstrom: the periodic
   /// cell has to hold a sphere of twice this radius.
   [[nodiscard]] double largestCutOff(const std::string& settings);
+  /// The largest orthorhombic cell length the fixed water ESP mesh resolves for the real-space cut-off of 'settings'.
+  [[nodiscard]] static double waterESPMaximumCellLength(const std::string& settings);
 
   /// Whether the linked native library provides the symmetric real-space dipole virial.
   [[nodiscard]] static bool symmetricDipoleVirial();
@@ -520,6 +634,7 @@ export struct MBXEngine
     bool gpuFramework{false};    ///< Whether CUDA framework sampling was requested for this evaluation.
     bool molecularPCG{false};    ///< Finite solver tolerance makes the SCF energy depend on the Krylov method.
     Options::LocalEnergyModes localModes{};
+    std::optional<FieldSplit> fieldSplit{};
   };
   /// The last configurations of each energy model (full, direct polarization, incremental Ewald), the latest first.
   std::array<std::vector<Memo>, 3> memo{};

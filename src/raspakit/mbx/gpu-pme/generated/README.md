@@ -9,22 +9,24 @@ The pinned models cover 44 dimer and 14 trimer combinations. For the CO₂ dimer
 Run the following from the RASPA source root on a CUDA node. Set `RASPA` to the absolute executable path, `MBX_SRC` to the prepared MBX tree and `PREFIX` to the installation prefix. Use the same FFTW and C++ toolchain used for MBX.
 
 ```bash
-set -eu
-T=$(mktemp -d)
-G=src/raspakit/mbx/gpu-pme
-export LD_LIBRARY_PATH="$PREFIX/lib:${LD_LIBRARY_PATH:-}"
-export OMP_NUM_THREADS=1
-c++ -O2 -std=c++17 -I"$MBX_SRC/src" "$G/generated/test_pip.cpp" \
-  -L"$PREFIX/lib" -lmbx -lmbx_guest_pme_cuda -o "$T/pip"
-"$T/pip"
-c++ -O2 -std=c++17 -fopenmp -DHAVE_FFTWD=1 -I"$MBX_SRC/src" -I"$MBX_SRC" \
-  "$G/tests/check-mixed-pcg-mbx.cpp" -L"$PREFIX/lib" -Wl,--no-as-needed \
-  -lmbx -lmbx_guest_pme_cuda -lfftw3 -o "$T/pcg"
-"$T/pcg" --external --gpu
-python3 tests/mbx-tests/check_mixed_cbmc.py "$RASPA" "$T/trial"
-MBX_VERIFY_NATIVE_CLUSTERS=1 python3 tests/mbx-tests/check_mixed_energy.py "$RASPA" "$T/mix" --pcg
-python3 tests/mbx-tests/check_generated_npt.py "$RASPA" "$T/npt"
-python3 tests/mbx-tests/check_mixed_restart.py "$RASPA" "$T/restart"
+(
+  set -eu
+  T=$(mktemp -d)
+  G=src/raspakit/mbx/gpu-pme
+  export LD_LIBRARY_PATH="$PREFIX/lib:${LD_LIBRARY_PATH:-}"
+  export OMP_NUM_THREADS=1
+  c++ -O2 -std=c++17 -I"$MBX_SRC/src" "$G/generated/test_pip.cpp" \
+    -L"$PREFIX/lib" -lmbx -lmbx_guest_pme_cuda -o "$T/pip"
+  "$T/pip"
+  c++ -O2 -std=c++17 -fopenmp -DHAVE_FFTWD=1 -I"$MBX_SRC/src" -I"$MBX_SRC" \
+    "$G/tests/check-mixed-pcg-mbx.cpp" -L"$PREFIX/lib" -Wl,--no-as-needed \
+    -lmbx -lmbx_guest_pme_cuda -lfftw3 -o "$T/pcg"
+  "$T/pcg" --external --gpu
+  python3 tests/mbx-tests/check_mixed_cbmc.py "$RASPA" "$T/trial"
+  MBX_VERIFY_NATIVE_CLUSTERS=1 python3 tests/mbx-tests/check_mixed_energy.py "$RASPA" "$T/mix" --pcg
+  python3 tests/mbx-tests/check_generated_npt.py "$RASPA" "$T/npt"
+  python3 tests/mbx-tests/check_mixed_restart.py "$RASPA" "$T/restart"
+)
 ```
 
 The native polynomial entry points provide independent energies, derivatives and virials for permuted inputs and cutoff controls. The MC tests compare accepted events, move counts, coordinates and pressure tensors. They use small neutral test boxes with direct MBX acceptance. Their classical ion parameters are for regression only. These cases measure numerical agreement and path selection. Performance and thermodynamic convergence require separate runs.

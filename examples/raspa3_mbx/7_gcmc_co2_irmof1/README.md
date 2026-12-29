@@ -1,6 +1,6 @@
 # CO₂ adsorption in IRMOF-1 with a generic host–guest potential
 
-This short GCMC example samples rigid CO₂ in a fixed IRMOF-1 (MOF-5) cell at 298 K and 100 kPa, with fugacity coefficient 1. The ideal structure has no open metal sites. In a fresh copy of this directory, run `./run.sh` with an MBX-enabled RASPA3 executable on `PATH` or set `RASPA3_EXECUTABLE`. To run the second model, use a separate fresh copy and execute `cp force_field.dreiding.json force_field.json` before `./run.sh`.
+This short GCMC example samples rigid CO₂ in a fixed IRMOF-1 (MOF-5) cell at 298 K and 100 kPa, with fugacity coefficient 1. The ideal structure has no open metal sites. In a fresh copy of this directory, run `./run.sh` with an MBX-enabled RASPA3 executable on `PATH` or set `RASPA3_EXECUTABLE`. To run the second force-field model, use a separate fresh copy and execute `cp force_field.dreiding.json force_field.json` before `./run.sh`. For live flexible-framework MBX sampling with `HybridMC` (`framework.json`) and periodic energy-bias grid rebuilds, run `cp simulation_flexible_energy_bias.json simulation.json` before `./run.sh`.
 
 | Input | Framework LJ self parameters | CO₂ LJ sites used for mixing |
 | --- | --- | --- |

@@ -15,6 +15,7 @@ import double4;
 import atom;
 import atom_dynamics;
 import interactions_ewald;
+import interactions_phast;
 import component;
 import blocking_pockets;
 import molecule;
@@ -909,9 +910,22 @@ void System::createInitialMolecules(const std::vector<std::vector<double3>>& ini
         .forPlacement();
   };
 
-  // A grown molecule is valid when it exists and does not overlap with its environment.
+  // A grown molecule is valid when it exists, does not overlap with its environment, and (under PHAST
+  // mutual induction or PHAST-MBD) keeps the collective dipole/oscillator matrix positive definite.
   auto isValid = [&](const std::optional<CBMC::GrowResult>& growData)
-  { return growData.has_value() && growData->energies.potentialEnergy() <= forceField.energyOverlapCriteria; };
+  {
+    if (!growData.has_value() || growData->energies.potentialEnergy() > forceField.energyOverlapCriteria) return false;
+    if (!growData->atoms.empty() && growData->atoms.front().isFractional != 0) return true;
+    if (forceField.phastMutualPolarization &&
+        !Interactions::phastInductionDifference(forceField, simulationBox, spanOfFrameworkAtoms(),
+                                                spanOfMoleculeAtoms(), growData->atoms, {}, 0.0))
+      return false;
+    if (forceField.phastMBD &&
+        !Interactions::phastDispersionDifference(forceField, simulationBox, spanOfFrameworkAtoms(),
+                                                 spanOfMoleculeAtoms(), growData->atoms, {}, 0.0))
+      return false;
+    return true;
+  };
 
   // The configuration a component is created with. A growth alone samples a conformation with
   // probability prod_i exp(-beta u_i) / w_i, not the Boltzmann distribution: the missing factor is its
@@ -1530,6 +1544,35 @@ std::pair<Molecule, std::vector<Atom>> System::equilibratedIdealGasMoleculeRando
   return {{com, q, component.totalMass, selectedComponent, component.atoms.size()}, trial_atoms};
 }
 
+std::tuple<Molecule, std::vector<Atom>, double> System::equilibratedIdealGasMoleculeBiasedInBox(
+    RandomNumber& random, std::size_t selectedComponent)
+{
+  const EnergyBiasGrid* biasGrid = energyBiasGridForComponent(selectedComponent);
+  if (!biasGrid)
+  {
+    auto [mol, atoms] = equilibratedIdealGasMoleculeRandomInBox(random, selectedComponent);
+    return {std::move(mol), std::move(atoms), 0.0};
+  }
+
+  const Component& component = components[selectedComponent];
+  const std::vector<Atom> bodyAtoms =
+      component.rigid ? component.atoms : equilibratedIdealGasConformation(random, selectedComponent);
+
+  simd_quatd q = random.randomSimdQuatd();
+  double3x3 M = double3x3::buildRotationMatrixInverse(q);
+  const double3 anchorPos = biasGrid->samplePosition(random, simulationBox).position;
+  const std::size_t anchorIdx = component.startingBead < bodyAtoms.size() ? component.startingBead : 0uz;
+  const double3 com = anchorPos - M * bodyAtoms[anchorIdx].position;
+
+  std::vector<Atom> trial_atoms(bodyAtoms);
+  for (std::size_t i = 0; i != bodyAtoms.size(); ++i)
+  {
+    trial_atoms[i].position = com + M * bodyAtoms[i].position;
+  }
+  const double logBias = biasGrid->logImportanceWeight(trial_atoms[anchorIdx].position, simulationBox);
+  return {Molecule{com, q, component.totalMass, selectedComponent, component.atoms.size()}, std::move(trial_atoms),
+          logBias};
+}
 
 std::pair<std::vector<Molecule>, std::vector<Atom>> System::scaledCenterOfMassPositions(double scale) const
 {

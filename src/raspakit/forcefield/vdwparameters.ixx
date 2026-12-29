@@ -54,6 +54,7 @@ export struct VDWParameters
     LennardJonesSecondOrderTaylorShifted = 18,
     LennardJonesSwitched = 19,       ///< Lennard-Jones times the quintic switch S(r) of OpenMM/GROMACS on [r_s, r_c].
     LennardJonesForceSwitched = 20,  ///< CHARMM force-switched Lennard-Jones (Steinbach and Brooks 1994).
+    PHAST = 21,                      ///< PHAST 2.0 / PHAHST damped pair term with Smith mixing.
     RepulsiveHarmonic = 100
   };
 
@@ -80,6 +81,7 @@ export struct VDWParameters
   ///   LennardJonesForceSwitched: x = rc, y = r_switch, z = (r_switch / rc)^3
   ///   Generic:                  x = p4, y = p5
   ///   PellenqNicholson:         x = p4 (C10)
+  ///   PHAST:                    as PellenqNicholson, y = rho [A] for mixing
   ///   HydratedIonWater:         x = p4 (C12)
   ///   BornHugginsMeyer:         x = p4 (C8)
   /// w always holds the soft-core reference diameter to the sixth power (w^6) used in the
@@ -148,12 +150,16 @@ export struct VDWParameters
    * The parameters follow the RASPA2 conventions per potential type (without the trailing shift
    * parameter, which is handled by the 'shift' member). Parameters carrying units of energy are
    * converted from Kelvin to internal energy units; lengths, inverse lengths, exponents, and
-   * masses are taken as-is.
+   * masses are taken as-is. PHAST takes beta [1/A], rho [A], and C6, C8, C10 in atomic units.
+   * It stores the equivalent exponential amplitude and dispersion coefficients in internal units.
    *
    * \param type The type of van der Waals potential.
    * \param values The raw parameter values as given in the force field file.
    */
   VDWParameters(Type type, const std::vector<double> &values);
+
+  /// Mix two PHAST sites using their original repulsion radii and converted dispersion coefficients.
+  static VDWParameters mixPHAST(const VDWParameters &a, const VDWParameters &b);
 
   /**
    * \brief Returns interaction type from given string
@@ -168,7 +174,7 @@ export struct VDWParameters
   static std::string nameOfType(Type type);
 
   /**
-   * \brief Metadata for the input parameters of a potential type.
+   * \brief Metadata for the stored parameters of a potential type.
    */
   struct ParameterMetadata
   {
@@ -323,7 +329,7 @@ export struct VDWParameters
 };
 
 /**
- * \brief Computes the Tang-Toennies damping coefficients for the Pellenq-Nicholson potential.
+ * \brief Computes the Tang-Toennies damping coefficients for the Pellenq-Nicholson and PHAST potentials.
  *
  * \param r The distance.
  * \param b The exponential decay parameter of the Born repulsion.

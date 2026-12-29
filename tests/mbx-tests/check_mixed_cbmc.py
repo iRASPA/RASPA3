@@ -94,10 +94,12 @@ def check(binary, root):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("binary", type=Path)
+    parser.add_argument("binary", type=Path, nargs="?")
     parser.add_argument("output", type=Path)
     parser.add_argument("--prepare-only", action="store_true")
     args = parser.parse_args()
+    if args.output is None or (not args.prepare_only and args.binary is None):
+        parser.error("binary is required unless --prepare-only is set")
     generate(args.output.resolve())
     if not args.prepare_only:
         check(args.binary.resolve(), args.output.resolve())

@@ -557,7 +557,8 @@ TEST(MC_CONCERTED_ROTATION, trappe_torsions_follow_boltzmann_distribution)
   RandomNumber random(31337);
   std::span<Atom> atoms = system.spanOfMolecule(0, 0);
 
-  constexpr std::size_t numberOfMoves = 400000;
+  // The terminal torsions mix slowly across the TraPPE barriers. Keep the same pivot fraction and sample longer.
+  constexpr std::size_t numberOfMoves = 800000;
   constexpr std::size_t burnIn = 20000;
   constexpr std::size_t sampleEvery = 10;
   constexpr std::size_t bins = 12;

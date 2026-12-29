@@ -144,6 +144,8 @@ void MonteCarlo::run()
         InputReader::validateElectrostatics(system, InputReader::SimulationType::MonteCarlo);
   const auto runStart = std::chrono::steady_clock::now();
   validateMBXMonteCarloRun(systems, mbxBlockClock);
+  // (initialization and equilibration are not sampled and production fixes the maps: they may adapt until then)
+  for (System& system : systems) system.energyBiasAdaptationAllowed = true;
   switch (simulationStage)
   {
     case SimulationStage::Uninitialized:
@@ -278,6 +280,12 @@ void MonteCarlo::setup()
 
     // Bond-dipole trials use the current fixed and mobile framework sources.
     InputReader::validateElectrostatics(system, InputReader::SimulationType::MonteCarlo);
+    if (system.forceField.phastMBD || system.forceField.phastMutualPolarization)
+    {
+      if (systems.size() != 1uz) throw std::runtime_error("[Monte Carlo]: PHAST requires one fixed-cell system");
+      system.validatePHASTConfiguration(true, "[Monte Carlo]");
+      system.checkMinimumImageCutOffs();
+    }
 
     // The serial Gibbs swap shares one active fractional molecule between its boxes: on in the first box, off in
     // the others. Every other system (independent boxes with their own CFCMC moves, the conventional Gibbs swap
@@ -341,10 +349,19 @@ void MonteCarlo::setup()
   for (std::size_t i = 0; i < systems.size(); ++i)
   {
     System& system = systems[i];
-    if (!system.mbx.acceleration.autoTune) continue;
-    MBXTuning::tune(system, random.seed, systems.size() == 1, printEvery, numberOfProductionCycles);
-    if (outputToFiles && system.mbx.acceleration.tuneReport)
-      streams.at(i) << "MBX AutoTune " << system.mbx.acceleration.tuneReport->dump() << '\n';
+    if (system.mbx.acceleration.autoTune)
+    {
+      MBXTuning::tune(system, random.seed, systems.size() == 1, printEvery, numberOfProductionCycles);
+      if (outputToFiles && system.mbx.acceleration.tuneReport)
+        streams.at(i) << "MBX AutoTune " << system.mbx.acceleration.tuneReport->dump() << '\n';
+    }
+    if (outputToFiles)
+    {
+      const bool surrogateBlocks = mbxBlockClock.candidate ? !mbxBlockClock.classicalReference
+                                                           : configuredMBXBlockLength(system) > 0 &&
+                                                                 !system.mbx.blockClassicalReference.value_or(false);
+      system.validateHostGuestLog(surrogateBlocks);
+    }
   }
 }
 
@@ -513,6 +530,13 @@ void MonteCarlo::performCycle()
 
   const bool production = simulationStage == SimulationStage::Production;
   const bool equilibration = simulationStage == SimulationStage::Equilibration;
+
+  // One joint-state host update *before* acquiring any pinned guest configuration.
+  if ((equilibration || production) && systems.front().uffHost)
+  {
+    systems.front().sampleUFFHost(random, currentCycle + 1, production);
+    systems.front().maybeRebuildEnergyBiasGridsAfterFrameworkMove();
+  }
 
   // The induction blocks of MBX take the first steps of the cycle. The proposal parameters are fixed until the block
   // acceptance test: a block is completed before the move sizes are adjusted or the production starts.
@@ -1128,6 +1152,18 @@ void MonteCarlo::production(std::function<void()> call_back_function, std::size_
 
   requireOpenedOutput(outputToFiles, streams.size(), systems.size());
   for (auto& system : systems) system.mutualMC = {};
+  if (outputToFiles)
+    for (std::size_t i = 0; i < systems.size(); ++i)
+    {
+      // (a block in flight at a restart carries the reference it started with)
+      const bool surrogateBlocks =
+          mbxBlockClock.candidate
+              ? !mbxBlockClock.classicalReference
+              : configuredMBXBlockLength(systems[i]) > 0 && !systems[i].mbx.blockClassicalReference.value_or(false);
+      systems[i].beginHostGuestLog(i, resumedSegment, resumedSegment ? currentCycle + 1 : 0, surrogateBlocks);
+    }
+  // The energy-bias maps adapt to a moving host until here. The sampled chain uses fixed proposal rules.
+  for (System& system : systems) system.fixEnergyBiasGridsForProduction();
   if (simulationStage == SimulationStage::Production) goto continueProductionStage;
   simulationStage = SimulationStage::Production;
   inductionFraction.startProduction();
@@ -1258,6 +1294,7 @@ void MonteCarlo::production(std::function<void()> call_back_function, std::size_
     {
       if (outputToFiles)
       {
+        system.writeHostGuestLog(currentCycle + 1);
         system.writeSampledPropertiesMC(system_id, currentCycle);
         if (printEvery && (currentCycle + 1uz) % printEvery == 0uz)
           system.writeProductionFrame(system_id, currentCycle + 1uz);

@@ -153,6 +153,19 @@ void System::shareOrCreateInterpolationGrids(const System& reference, std::ostre
   if (canShareInterpolationGridsWith(reference))
   {
     copyInterpolationGridsFrom(reference);
+    if (beta == reference.beta && soluteTemperingLambda == reference.soluteTemperingLambda &&
+        energyBiasSettings == reference.energyBiasSettings &&
+        componentEnergyBiasEnabled == reference.componentEnergyBiasEnabled)
+    {
+      energyBiasGrids = reference.energyBiasGrids;
+      energyBiasReferenceBox = reference.energyBiasReferenceBox;
+      energyBiasReferenceFrameworkPositions = reference.energyBiasReferenceFrameworkPositions;
+      energyBiasFrameworkMovesSinceRebuild = 0uz;
+    }
+    else
+    {
+      createEnergyBiasGrids(stream);
+    }
     return;
   }
   // The grids of the reference hold its Feynman-Hibbs coefficients, at its temperature: copied, every replica of

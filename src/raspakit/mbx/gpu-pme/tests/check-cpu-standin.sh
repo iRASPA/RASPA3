@@ -22,12 +22,43 @@ tools=$(dirname "$here")
 source_dir=$(cd "$1" && pwd)
 mkdir "$2"
 work=$(cd "$2" && pwd)
-cxx=${CXX:-c++}
+is_darwin=0
+if [[ $(uname) == Darwin ]]; then
+    is_darwin=1
+fi
+if [[ -n ${CXX:-} ]]; then
+    cxx=$CXX
+elif [[ $is_darwin -eq 1 && -n ${CONDA_PREFIX:-} && -x "$CONDA_PREFIX/bin/clang++" ]]; then
+    cxx="$CONDA_PREFIX/bin/clang++"
+elif [[ $is_darwin -eq 1 && -x "/opt/homebrew/opt/llvm/bin/clang++" ]]; then
+    cxx="/opt/homebrew/opt/llvm/bin/clang++"
+elif [[ $is_darwin -eq 1 && -x "/usr/local/opt/llvm/bin/clang++" ]]; then
+    cxx="/usr/local/opt/llvm/bin/clang++"
+else
+    cxx=c++
+fi
 fftw_include=()
 fftw_lib=()
 if [[ -n ${FFTW_HOME:-} ]]; then
     fftw_include=(-I"$FFTW_HOME/include")
     fftw_lib=(-L"$FFTW_HOME/lib")
+elif [[ -n ${CONDA_PREFIX:-} && -f "$CONDA_PREFIX/include/fftw3.h" ]]; then
+    fftw_include=(-I"$CONDA_PREFIX/include")
+    fftw_lib=(-L"$CONDA_PREFIX/lib")
+elif [[ $is_darwin -eq 1 && -f "/opt/homebrew/include/fftw3.h" ]]; then
+    fftw_include=(-I"/opt/homebrew/include")
+    fftw_lib=(-L"/opt/homebrew/lib")
+    if [[ -d "/opt/homebrew/opt/libomp" ]]; then
+        fftw_include+=(-I"/opt/homebrew/opt/libomp/include")
+        fftw_lib+=(-L"/opt/homebrew/opt/libomp/lib")
+    fi
+elif [[ $is_darwin -eq 1 && -f "/usr/local/include/fftw3.h" ]]; then
+    fftw_include=(-I"/usr/local/include")
+    fftw_lib=(-L"/usr/local/lib")
+    if [[ -d "/usr/local/opt/libomp" ]]; then
+        fftw_include+=(-I"/usr/local/opt/libomp/include")
+        fftw_lib+=(-L"/usr/local/opt/libomp/lib")
+    fi
 fi
 read -r -a cppflags <<< "${CPPFLAGS:-}"
 read -r -a ldflags <<< "${LDFLAGS:-}"
@@ -44,7 +75,11 @@ mkdir "$work/mbx"
         src/potential/electrostatics/fields.cpp src/potential/dispersion/dispersion.cpp &&
     find src \( -name '*.h' -o -name '*.hpp' -o -name '*.inc' \) -print) |
     tar -C "$source_dir" -cf - -T - | tar -C "$work/mbx" -xf -
-list() { (cd "$1" && find . -type f -exec sha256sum {} + | sort -k2); }
+if command -v sha256sum >/dev/null 2>&1; then
+    list() { (cd "$1" && find . -type f -exec sha256sum {} + | sort -k2); }
+else
+    list() { (cd "$1" && find . -type f -exec shasum -a 256 {} + | sort -k2); }
+fi
 python3 "$tools/prepare.py" --without-device-hooks "$work/mbx"
 python3 "$tools/prepare.py" "$work/mbx"
 list "$work/mbx" > "$work/first.sha256"
@@ -61,7 +96,7 @@ cmp "$work/first.sha256" "$work/third.sha256"
 mkdir "$work/generated"
 echo '#define MBX_VERSION "1.4.0"' > "$work/generated/mbx_version.h"
 for unit in potential/electrostatics/electrostatics potential/dispersion/dispersion; do
-    "$cxx" -std=c++17 -O0 -fopenmp -DHAVE_FFTWD=1 -I"$work/mbx/src" -I"$work/generated" \
+    "$cxx" -std=c++17 -O0 -fopenmp -include algorithm -DHAVE_FFTWD=1 -I"$work/mbx/src" -I"$work/generated" \
         ${compile_flags[@]+"${compile_flags[@]}"} -c "$work/mbx/src/$unit.cpp" -o "$work/${unit##*/}.o"
     if command -v nm > /dev/null; then
         if [[ $(uname) == Darwin ]]; then
@@ -86,9 +121,18 @@ if grep -q '<<<' "$work/guest_pme_host.cpp"; then
     echo "check-cpu-standin.sh: a kernel launch was not translated" >&2
     exit 1
 fi
+if [[ $is_darwin -eq 1 ]]; then
+    shared_output="$work/libmbx_guest_pme_cuda.dylib"
+    shared_flags=(-Wl,-install_name,@rpath/libmbx_guest_pme_cuda.dylib)
+    gc_flags=(-Wl,-dead_strip)
+else
+    shared_output="$work/libmbx_guest_pme_cuda.so"
+    shared_flags=()
+    gc_flags=(-Wl,--gc-sections)
+fi
 "$cxx" -std=c++17 -O2 -Wall -Wextra -fPIC -shared -pthread -I"$here/cpu-standin" -I"$tools" \
-    ${compile_flags[@]+"${compile_flags[@]}"} "$work/guest_pme_host.cpp" \
-    ${link_flags[@]+"${link_flags[@]}"} -lfftw3 -o "$work/libmbx_guest_pme_cuda.so"
+    ${compile_flags[@]+"${compile_flags[@]}"} ${shared_flags[@]+"${shared_flags[@]}"} "$work/guest_pme_host.cpp" \
+    ${link_flags[@]+"${link_flags[@]}"} -lfftw3 -o "$shared_output"
 for program in "$tools/check-reciprocal.cpp" "$here/check-standin-faults.cpp"; do
     "$cxx" -std=c++17 -O2 -fopenmp -pthread -DHAVE_FFTWD=1 -I"$work/mbx/src" \
         ${compile_flags[@]+"${compile_flags[@]}"} "$program" \
@@ -96,6 +140,7 @@ for program in "$tools/check-reciprocal.cpp" "$here/check-standin-faults.cpp"; d
         -o "$work/$(basename "$program" .cpp)"
 done
 export LD_LIBRARY_PATH="$work${FFTW_HOME:+:$FFTW_HOME/lib}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export DYLD_LIBRARY_PATH="$work${FFTW_HOME:+:$FFTW_HOME/lib}${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
 
 # cuFFT does not specify Z2D for input that is not Hermitian on the end planes. The stand-in completes these
 # planes from the lower or from the upper member of each conjugate pair (cpu-standin/cufft.h). Use both.
@@ -106,7 +151,7 @@ OMP_NUM_THREADS=1 "$work/check-standin-faults"
 
 "$cxx" -x c++ -std=c++17 -O2 -I"$here/cpu-standin" "$here/check-full-site-parameters.cu" -o "$work/check-full-parameters"
 MBX_GPU_PME_REUSE_STATS=1 "$work/check-full-parameters"
-"$cxx" -std=c++17 -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections -fopenmp -DHAVE_FFTWD=1 \
+"$cxx" -std=c++17 -O2 -ffunction-sections -fdata-sections "${gc_flags[@]}" -fopenmp -include algorithm -DHAVE_FFTWD=1 \
     -I"$work/mbx/src" -I"$work/generated" ${compile_flags[@]+"${compile_flags[@]}"} "$here/check-full-mesh.cpp" \
     ${link_flags[@]+"${link_flags[@]}"} -lfftw3 -o "$work/check-full-mesh"
 for mode in default 0 1; do

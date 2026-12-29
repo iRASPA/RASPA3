@@ -799,6 +799,7 @@ TEST(TMMC_SHARED_BIAS, dense_scout_can_defer_growth_but_cannot_certify_an_unsafe
   p.automaticWindows = p.automaticEquilibration = true;
   p.numberOfWindows = 1;
   p.numberOfEquilibrationCycles = 1000000;
+  p.randomSeed = 123;
   ParallelTMMC d(makeSystem(Move::Types::SwapCBMC, 5), {300.0}, p);
   d.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
   d.adaptiveCeiling = d.ceilingFinalized = true;

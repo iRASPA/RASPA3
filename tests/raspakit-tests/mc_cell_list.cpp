@@ -1969,6 +1969,106 @@ TEST(mc_cell_list, cbmc_framework_energy_matches_brute_force_and_batches)
   }
 }
 
+// The companion log of the host-guest components (System::beginHostGuestLog) splits each framework pair into its
+// terms in the kernel that evaluates the pair. Every path over the framework has to record them: the terms of a
+// trial sum to its framework Van der Waals energy, also for the atoms the lane kernel would otherwise take.
+TEST(mc_cell_list, host_guest_components_follow_every_framework_path)
+{
+  const auto expectBalanced = [](const std::optional<RunningEnergy>& energy)
+  {
+    if (!energy.has_value()) return;
+    double components = 0.0;
+    if (energy->hostGuest.has_value())
+    {
+      components = std::accumulate(energy->hostGuest->begin(), energy->hostGuest->begin() + RunningEnergy::MBX2, 0.0);
+    }
+    EXPECT_NEAR(components, energy->frameworkMoleculeVDW, 1e-9 * std::max(1.0, std::abs(energy->frameworkMoleculeVDW)));
+  };
+
+  for (bool large : {true, false})
+  {
+    System system = makeFrameworkSystem(large, large ? 40 : 4);
+    // (no angular-Morse site: every framework pair is a linker pair)
+    system.forceField.logMorseSite.assign(system.forceField.pseudoAtoms.size(), false);
+    RandomNumber random(61);
+    const Component& co2 = system.components[0];
+    const CBMC::GrowContext context = system.makeGrowContext();
+    ASSERT_NE(context.frameworkCellList, nullptr);
+    EXPECT_EQ(context.frameworkCellList->enabled, large);
+    const CBMC::GrowContext reference = context.withFrameworkCellList(nullptr);
+
+    std::size_t evaluated = 0;
+    for (std::size_t round = 0; round < 30; ++round)
+    {
+      // a batch of trial orientations around a common first bead, as a rigid regrow produces
+      const double3 anchor = system.simulationBox.cell * double3(random.uniform(), random.uniform(), random.uniform());
+      std::vector<std::vector<Atom>> trialSets;
+      for (std::size_t k = 0; k < 8; ++k)
+      {
+        std::vector<Atom> set(co2.atoms);
+        const double3x3 rotation = double3x3::buildRotationMatrixInverse(random.randomSimdQuatd());
+        for (std::size_t a = 0; a < set.size(); ++a)
+        {
+          set[a].position = anchor + rotation * co2.atoms[a].position;
+          set[a].moleculeId = 7;
+        }
+        trialSets.push_back(std::move(set));
+      }
+      std::vector<std::span<const Atom>> views(trialSets.begin(), trialSets.end());
+
+      Interactions::Neighbourhood frameworkNeighbourhood;
+      ASSERT_TRUE(CBMC::gatherFrameworkNeighbourhood(context, frameworkNeighbourhood, views));
+      // the lane kernel sums a neighbourhood without visiting its pairs one by one
+      EXPECT_FALSE(Interactions::neighbourhoodFastKernelApplies(system.forceField, frameworkNeighbourhood, views[0]));
+      const CBMC::GrowContext batch = context.withFrameworkNeighbourhood(&frameworkNeighbourhood);
+
+      for (std::span<const Atom> set : views)
+      {
+        for (const CBMC::GrowContext* path : {&reference, &context, &batch})
+        {
+          const std::optional<RunningEnergy> molecule = CBMC::computeFrameworkMoleculeEnergy(*path, set);
+          expectBalanced(molecule);
+          if (molecule.has_value() && molecule->frameworkMoleculeVDW != 0.0) ++evaluated;
+        }
+        // a single atom of the set (a first bead)
+        expectBalanced(CBMC::computeFrameworkMoleculeEnergy(reference, set.subspan(0, 1)));
+        expectBalanced(CBMC::computeFrameworkMoleculeEnergy(context, set.subspan(0, 1)));
+      }
+
+      // the first-bead batch (spread over the whole box)
+      std::vector<Atom> firstBeads;
+      for (std::size_t k = 0; k < 10; ++k)
+      {
+        Atom bead = co2.atoms[co2.startingBead];
+        bead.position = system.simulationBox.cell * double3(random.uniform(), random.uniform(), random.uniform());
+        bead.moleculeId = 7;
+        firstBeads.push_back(bead);
+      }
+      for (const CBMC::GrowContext* path : {&reference, &context})
+      {
+        for (const CBMC::FirstBeadTrial& trial : CBMC::computeExternalNonOverlappingEnergies(*path, co2, firstBeads))
+        {
+          expectBalanced(trial.energy);
+        }
+      }
+
+      // the energy difference of a single-molecule move, by the brute-force loop and through the cell list
+      const std::size_t m =
+          static_cast<std::size_t>(random.uniform() * static_cast<double>(system.moleculeData.size()));
+      const Molecule& molecule = system.moleculeData[m];
+      std::span<const Atom> oldAtoms = system.spanOfMoleculeAtoms().subspan(molecule.atomIndex, molecule.numberOfAtoms);
+      const std::vector<Atom> newAtoms = displacedMolecule(system, random, m, 0.5);
+      expectBalanced(Interactions::computeFrameworkMoleculeEnergyDifference(
+          system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
+          system.spanOfFrameworkAtoms(), newAtoms, oldAtoms));
+      expectBalanced(Interactions::computeFrameworkMoleculeEnergyDifference(
+          system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
+          system.frameworkCellList(), system.spanOfFrameworkAtoms(), newAtoms, oldAtoms));
+    }
+    EXPECT_GT(evaluated, 0uz);
+  }
+}
+
 TEST(mc_cell_list, disabled_in_a_small_box_and_moves_still_consistent)
 {
   // the water box of the examples: 24.83 A with a 12 A cut-off, every direction collapses

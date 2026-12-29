@@ -37,7 +37,7 @@ def require(condition, message):
 
 
 def load_rows(path):
-    with path.open(newline="") as handle:
+    with path.open(encoding="utf-8", newline="") as handle:
         return list(csv.DictReader(handle))
 
 
@@ -61,25 +61,29 @@ def verify_inputs(directory):
     require((directory / "run.sh").is_file(), "Missing local run.sh")
     dependencies = set()
     for input_path in sorted(directory.glob("simulation*.json")):
-        data = json.loads(input_path.read_text())
+        data = json.loads(input_path.read_text(encoding="utf-8"))
         ff = local_file(
             directory, str(Path(data.get("ForceField", ".")) / "force_field.json")
         )
         dependencies.add(ff)
-        force_field = json.loads(ff.read_text())
+        force_field = json.loads(ff.read_text(encoding="utf-8"))
         elements = {
             atom["name"]: atom["element"] for atom in force_field["PseudoAtoms"]
         }
+        allow_flexible_water = any(
+            system.get("MBXFlexibleWater") is True for system in data["Systems"]
+        )
         for component in data["Components"]:
             name = component["Name"]
             molecule_path = local_file(directory, name, ".json")
             dependencies.add(molecule_path)
-            model = json.loads(molecule_path.read_text())
+            model = json.loads(molecule_path.read_text(encoding="utf-8"))
             require(
-                model["Type"].lower() == "rigid",
-                "Main-branch MBX examples require rigid guests",
+                model["Type"].lower() == "rigid"
+                or (allow_flexible_water and name == "h2o" and model["Type"].lower() == "flexible"),
+                "Main-branch MBX examples require rigid guests unless MBXFlexibleWater is enabled",
             )
-            atoms = model["pseudoAtoms"]
+            atoms = model.get("pseudoAtoms") or model["PseudoAtoms"]
             order = [elements[atom[0]] for atom in atoms]
             expected = {"co2": ["C", "O", "O"], "h2o": ["O", "H", "H"]}
             require(
@@ -98,32 +102,41 @@ def verify_inputs(directory):
                 )
         for system in data["Systems"]:
             require(system.get("UseMBX") is True, "Example must explicitly enable MBX")
+            if "ForceField" in system:
+                dependencies.add(
+                    local_file(directory, str(Path(system["ForceField"]) / "force_field.json"))
+                )
             settings_path = local_file(directory, system["MBXSettingsFile"])
             dependencies.add(settings_path)
             require(
-                "MBX" in json.loads(settings_path.read_text()), "Malformed MBX settings"
+                "MBX" in json.loads(settings_path.read_text(encoding="utf-8")),
+                "Malformed MBX settings",
             )
             if system["Type"].lower() == "framework":
                 dependencies.add(local_file(directory, system["Name"], ".cif"))
+            if "FrameworkDefinition" in system:
+                dependencies.add(local_file(directory, system["FrameworkDefinition"], ".json"))
             if "RestartFileName" in system:
                 snapshot_path = local_file(directory, system["RestartFileName"])
                 dependencies.add(snapshot_path)
-                positions = json.loads(snapshot_path.read_text())["co2"]
-                require(
-                    len(positions) == 3, "Snapshot example must contain exactly one CO2"
-                )
-                require(
-                    all(
-                        0.8 < math.dist(positions[0], point) < 1.3
-                        for point in positions[1:]
-                    ),
-                    "Snapshot carbon must be central and first, as in the component definition",
-                )
-                require(
-                    math.dist(positions[1], positions[2]) > 2.0,
-                    "Snapshot oxygen endpoints must be distinct",
-                )
-        if data["SimulationType"] == "MonteCarlo":
+                snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+                if directory.name == "3_snapshot_energy_evaluation":
+                    positions = snapshot["co2"]
+                    require(
+                        len(positions) == 3, "Snapshot example must contain exactly one CO2"
+                    )
+                    require(
+                        all(
+                            0.8 < math.dist(positions[0], point) < 1.3
+                            for point in positions[1:]
+                        ),
+                        "Snapshot carbon must be central and first, as in the component definition",
+                    )
+                    require(
+                        math.dist(positions[1], positions[2]) > 2.0,
+                        "Snapshot oxygen endpoints must be distinct",
+                    )
+        if data["SimulationType"] == "MonteCarlo" and directory.name in EXAMPLES:
             require(
                 data.get("NumberOfProductionCycles", 0)
                 >= data.get("NumberOfBlocks", 5),
@@ -201,7 +214,7 @@ def move_counts(report, component, move):
 def verify_output(name, directory):
     output = directory / "output"
     if name == "3_snapshot_energy_evaluation":
-        data = json.loads((output / "energy_evaluation.json").read_text())
+        data = json.loads((output / "energy_evaluation.json").read_text(encoding="utf-8"))
         require(
             data["simulationType"] == "EnergyEvaluation", "Incorrect execution mode"
         )
@@ -231,8 +244,11 @@ def verify_output(name, directory):
         len(text_paths) == len(json_paths) == 1,
         "Expected one native text and JSON report",
     )
-    text, report = text_paths[0].read_text(), json.loads(json_paths[0].read_text())
-    data = json.loads((directory / "simulation.json").read_text())
+    text, report = (
+        text_paths[0].read_text(encoding="utf-8"),
+        json.loads(json_paths[0].read_text(encoding="utf-8")),
+    )
+    data = json.loads((directory / "simulation.json").read_text(encoding="utf-8"))
     cycles = data["NumberOfProductionCycles"]
     require(
         "Simulation finished!" in text
@@ -282,7 +298,7 @@ def verify_output(name, directory):
             "NPT changed its fixed 16-water population",
         )
         for restart in restarts:
-            snapshot = json.loads(restart.read_text())
+            snapshot = json.loads(restart.read_text(encoding="utf-8"))
             require(
                 len(snapshot["h2o"]) == 48,
                 "NPT coordinate restart must contain exactly 16 three-site waters",
@@ -373,7 +389,8 @@ def main():
     for name in args.examples:
         started = time.monotonic()
         directory = examples / name
-        row = {"name": name, "command": ["./run.sh"], "cwd": str(directory)}
+        command = [str(executable)] if sys.platform == "win32" else ["./run.sh"]
+        row = {"name": name, "command": command, "cwd": str(directory)}
         evidence["examples"].append(row)
         try:
             shutil.copytree(
@@ -393,9 +410,9 @@ def main():
             }
             evidence["input_sha256"][name] = hashes
             environment["RASPA_DIR"] = str(directory)
-            with (output / f"{name}.log").open("w") as log:
+            with (output / f"{name}.log").open("w", encoding="utf-8") as log:
                 completed = subprocess.run(
-                    ["./run.sh"],
+                    command,
                     cwd=directory,
                     env=environment,
                     stdout=log,
@@ -425,10 +442,10 @@ def main():
             row.update(status="FAIL", error=str(error))
             print(f"{name}: {error}", file=sys.stderr)
         row["seconds"] = time.monotonic() - started
-        result_path.write_text(json.dumps(evidence, indent=2) + "\n")
+        result_path.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
     passed = sum(row["status"] == "PASS" for row in evidence["examples"])
     evidence["status"] = "PASS" if passed == len(args.examples) else "FAIL"
-    result_path.write_text(json.dumps(evidence, indent=2) + "\n")
+    result_path.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
     print(
         f"{passed}/{len(args.examples)} functional examples passed; evidence: {result_path}"
     )

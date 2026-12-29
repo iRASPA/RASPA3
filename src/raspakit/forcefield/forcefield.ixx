@@ -89,7 +89,33 @@ export struct ForceField
     RectangleZ = 16
   };
 
-  std::uint64_t versionNumber{2};  ///< Version number of the force field format.
+  // Rows address (host, central guest site, equivalent terminal guest sites).
+  // Coefficients are in internal energy units. Empty tables switch off this correction.
+  struct OrientationRow
+  {
+    std::size_t host{}, center{}, terminal{};
+    bool angular{};
+    std::array<double, 13> p{};  // [10..12] optional dr0, cos(theta_c), width in cosine
+    double switchOn{};  // Optional start of the angular taper, independent of the three distance-shift parameters.
+    bool operator==(const OrientationRow &) const = default;
+  };
+  std::vector<OrientationRow> orientationRows{};
+
+  // Output-only lookup installed at production entry for the oriented, fully coupled guest.
+  // Immutable during trial evaluation, including parallel CBMC. No Hamiltonian or archive change.
+  std::vector<bool> logMorseSite{};
+  std::size_t logCenterType{};
+  /// Highest plain (untagged) version this reader accepts. Plain 1 and 2 are the upstream RASPA3 layouts (2 adds
+  /// useEwaldGuestPolarization); this fork wrote plain 2..6 before upstream used 2, so a plain 2 is told apart on
+  /// reading (see ForceField::readArchive). New fork files carry forkArchiveTag | layout instead.
+  std::uint64_t versionNumber{6};
+  /// Fork-owned version tag ('MB' in the top bytes): never collides with an upstream version number, and an upstream
+  /// reader refuses it as a version that is too new instead of misreading it.
+  static constexpr std::uint64_t forkArchiveTag = 0x4D42'0000'0000'0000;
+  static constexpr std::uint64_t forkArchiveTagMask = 0xFFFF'0000'0000'0000;
+  /// Highest fork layout. 1: useEwaldGuestPolarization after omitInterPolarization, orientation rows with 13
+  /// parameters and the switch radius after the mixing rule. 2: layout 1 followed by the PHAST settings.
+  static constexpr std::uint64_t forkArchiveLayout = 2;
 
   std::vector<VDWParameters>
       data{};  ///< Interaction parameters between pseudo-atoms; size is numberOfPseudoAtoms squared.
@@ -179,6 +205,10 @@ export struct ForceField
 
   bool computePolarization{false};   ///< Indicates if polarization effects are computed.
   bool useEwaldGuestPolarization{false};  ///< Include the reciprocal guest field and primary-cell exclusions.
+  bool phastMBD{false};                   ///< Replace pair C6 by collective Drude dispersion.
+  double phastMBDDamping{3.042};          ///< Exponential tensor damping in inverse Angstrom.
+  bool phastGPU{false};                   ///< CUDA linear algebra for PHAST, independent of MBX.
+  bool phastMutualPolarization{false};  ///< Rigid host / neutral adsorbate Thole model, exclusive of direct induction.
   bool omitInterPolarization{true};  ///< If true, omits polarization between molecules.
 
   // The external field: an analytic test surface or a potential read from a cube file. Which one and where it
@@ -477,6 +507,13 @@ export struct ForceField
 
   friend Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const ForceField &f);
   friend Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, ForceField &f);
+  /**
+   * \brief Reads a force field, told whether the enclosing archive was written by this fork.
+   *
+   * Only an untagged version 2 with the external-field type None or GridFile cannot be told apart from its own bytes
+   * (upstream layout vs. this fork's pre-tag layout); the hint decides that case.
+   */
+  static Archive<std::ifstream> &readArchive(Archive<std::ifstream> &archive, ForceField &f, bool writtenByFork);
 
   /**
    * \brief Returns a string representation of the ForceField.

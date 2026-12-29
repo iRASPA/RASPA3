@@ -1389,13 +1389,42 @@ TEST(INPUT_READER, rejects_an_unknown_or_non_string_use_charges_from)
   const std::string numberMessage = refusalOf(std::move(number), "charges_from_number", workspace.path());
   EXPECT_NE(numberMessage.find("'UseChargesFrom' must be a string"), std::string::npos) << numberMessage;
 
-  // the three values, in any case, and the misspelling that was accepted for a while
-  for (const std::string_view accepted : {"CIF_File", "cif_file", "PseudoAtoms", "PsuedoAtoms"})
+  // the accepted values, in any case, including all PACMAN models and the legacy misspelling
+  for (const std::string_view accepted :
+       {"CIF_File", "cif_file", "PseudoAtoms", "PsuedoAtoms", "PACMAN", "pacman", "PACMAN_DDEC6", "PACMAN-DDEC6",
+        "PACMAN_Bader", "PACMAN-Bader", "PACMAN_CM5", "PACMAN-CM5", "PACMAN_REPEAT", "PACMAN-REPEAT"})
   {
     nlohmann::json input = readTMMCExample();
     input["Systems"][0]["UseChargesFrom"] = accepted;
     EXPECT_EQ(refusalOf(std::move(input), "charges_from_accepted", workspace.path()), "") << accepted;
   }
+
+  for (const std::string_view model : {"DDEC6", "Bader", "CM5", "REPEAT", "bader", "repeat"})
+  {
+    nlohmann::json input = readTMMCExample();
+    input["Systems"][0]["UseChargesFrom"] = "PACMAN";
+    input["Systems"][0]["PACMANChargeType"] = model;
+    EXPECT_EQ(refusalOf(std::move(input), "pacman_charge_type_accepted", workspace.path()), "") << model;
+  }
+
+  nlohmann::json orphanModel = readTMMCExample();
+  orphanModel["Systems"][0]["UseChargesFrom"] = "CIF_File";
+  orphanModel["Systems"][0]["PACMANChargeType"] = "DDEC6";
+  const std::string orphanMessage = refusalOf(std::move(orphanModel), "pacman_orphan", workspace.path());
+  EXPECT_NE(orphanMessage.find("requires 'UseChargesFrom' to select PACMAN"), std::string::npos) << orphanMessage;
+
+  nlohmann::json conflictingModel = readTMMCExample();
+  conflictingModel["Systems"][0]["UseChargesFrom"] = "PACMAN_Bader";
+  conflictingModel["Systems"][0]["PACMANChargeType"] = "CM5";
+  const std::string conflictMessage = refusalOf(std::move(conflictingModel), "pacman_conflict", workspace.path());
+  EXPECT_NE(conflictMessage.find("conflicting 'UseChargesFrom'"), std::string::npos) << conflictMessage;
+
+  nlohmann::json unknownModel = readTMMCExample();
+  unknownModel["Systems"][0]["UseChargesFrom"] = "PACMAN";
+  unknownModel["Systems"][0]["PACMANChargeType"] = "Mulliken";
+  const std::string unknownModelMessage = refusalOf(std::move(unknownModel), "pacman_unknown", workspace.path());
+  EXPECT_NE(unknownModelMessage.find("unknown 'PACMANChargeType' 'Mulliken'"), std::string::npos)
+      << unknownModelMessage;
 }
 
 // A per-system 'ForceField' names the directory of that system's force field (there need not be a top-level one),

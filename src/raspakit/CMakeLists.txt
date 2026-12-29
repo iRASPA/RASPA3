@@ -80,6 +80,33 @@ file(GLOB RASPAKIT_IXX_FILES
 add_library(${PROJECT_NAME} STATIC ${PCH_HEADER} ${PCH_SOURCE})
 set_target_properties(${PROJECT_NAME} PROPERTIES POSITION_INDEPENDENT_CODE TRUE)
 target_sources(${PROJECT_NAME} PRIVATE ${RASPAKIT_CPP_FILES})
+option(BUILD_PHAST_CUDA "Use CUDA double-precision linear algebra for PHAST induction and dispersion" OFF)
+if(BUILD_PHAST_CUDA)
+  find_package(CUDAToolkit REQUIRED)
+  # Keep the CUDA headers and include paths out of the C++ module compilation.
+  add_library(phast_cuda STATIC interactions/cuda/phast_cuda.cpp)
+  set_target_properties(phast_cuda PROPERTIES POSITION_INDEPENDENT_CODE TRUE CXX_SCAN_FOR_MODULES OFF)
+  target_link_libraries(phast_cuda PRIVATE CUDA::cudart CUDA::cublas CUDA::cusolver)
+  target_link_libraries(${PROJECT_NAME} PRIVATE phast_cuda)
+  set_property(SOURCE interactions/phast.cpp interactions/phast_mbd.cpp APPEND PROPERTY COMPILE_DEFINITIONS RASPA_PHAST_CUDA)
+endif()
+option(BUILD_MBX_UFF_CUDA "Build the optional CUDA evaluator for fixed-cell UFF framework Monte Carlo" OFF)
+if(BUILD_MBX_UFF_CUDA)
+  if(NOT BUILD_MBX)
+    message(FATAL_ERROR "BUILD_MBX_UFF_CUDA needs BUILD_MBX")
+  endif()
+  find_package(CUDAToolkit REQUIRED)
+  set(RASPA_UFF_ARCH "native" CACHE STRING "CUDA architecture for UFF framework MC")
+  set(uff_obj "${CMAKE_CURRENT_BINARY_DIR}/uff_host_gpu.o")
+  add_custom_command(OUTPUT "${uff_obj}"
+    COMMAND "${CUDAToolkit_NVCC_EXECUTABLE}" -std=c++17 -O3 --fmad=false -Xcompiler=-fPIC
+            -arch=${RASPA_UFF_ARCH} -c "${CMAKE_CURRENT_SOURCE_DIR}/mbx/uff_host_gpu.cu" -o "${uff_obj}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/mbx/uff_host_gpu.cu" "${CMAKE_CURRENT_SOURCE_DIR}/mbx/uff_md_forces.cuh" VERBATIM)
+  set_source_files_properties("${uff_obj}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+  target_sources(${PROJECT_NAME} PRIVATE "${uff_obj}")
+  set_property(SOURCE mbx/system_mbx.cpp APPEND PROPERTY COMPILE_DEFINITIONS RASPA_UFF_CUDA)
+  target_link_libraries(${PROJECT_NAME} PRIVATE CUDA::cudart)
+endif()
 target_sources(${PROJECT_NAME} PUBLIC FILE_SET CXX_MODULES FILES ${RASPAKIT_IXX_FILES})
 
 # The Metal backend of the spatial-decomposition device step (macOS only): the C++ module files of
@@ -132,6 +159,28 @@ if(NOT APPLE AND RASPA_DEVICE_CUDA)
   target_link_libraries(${PROJECT_NAME} PUBLIC ${CMAKE_DL_LIBS})
 endif()
 
+# Embedded PACMAN neural-network model weights (DDEC6, Bader, CM5, REPEAT), converted from binary weight files
+# into plain C data translation units at build time so the library requires no external runtime weight files.
+set(PACMAN_EMBEDDED_C_FILES "")
+foreach(pacman_model IN ITEMS ddec6 bader cm5 repeat)
+  set(pacman_bin "${CMAKE_CURRENT_SOURCE_DIR}/utilities/pacman_${pacman_model}.bin")
+  set(pacman_c "${CMAKE_CURRENT_BINARY_DIR}/pacman_${pacman_model}_data.c")
+  add_custom_command(OUTPUT "${pacman_c}"
+          COMMAND ${CMAKE_COMMAND}
+                  -DINPUT=${pacman_bin}
+                  -DOUTPUT=${pacman_c}
+                  -DSYMBOL=raspa_pacman_${pacman_model}_blob
+                  -P "${CMAKE_CURRENT_SOURCE_DIR}/utilities/embed_binary.cmake"
+          DEPENDS "${pacman_bin}" "${CMAKE_CURRENT_SOURCE_DIR}/utilities/embed_binary.cmake"
+          COMMENT "Embedding PACMAN ${pacman_model} model weights"
+          VERBATIM)
+  list(APPEND PACMAN_EMBEDDED_C_FILES "${pacman_c}")
+endforeach()
+if(NOT CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+  set_source_files_properties(${PACMAN_EMBEDDED_C_FILES} PROPERTIES COMPILE_OPTIONS "-O0")
+endif()
+target_sources(${PROJECT_NAME} PRIVATE ${PACMAN_EMBEDDED_C_FILES})
+
 # The commit and compile date behind the 'build_info' module, shown by --help / --version and written at the
 # top of every output file. The script runs on every build (a git call) and rewrites the file only when the
 # commit or the dirty state changes, so it costs a recompile of this one file and a relink only then.
@@ -156,6 +205,12 @@ target_link_libraries(${PROJECT_NAME} PUBLIC structurekit symmetrykit mathkit fo
 # PUBLIC; only the header location has to be repeated here.
 find_path(FFTW3_INCLUDE_DIR fftw3.h PATHS /opt/homebrew/include /usr/local/include REQUIRED)
 target_include_directories(${PROJECT_NAME} PRIVATE ${FFTW3_INCLUDE_DIR})
+
+# Energy-bias grid tabulation screens out singular / non-finite probe energies with std::isfinite, which Clang/GCC
+# otherwise fold to 'true' under -ffast-math (-ffinite-math-only).
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND NOT MSVC)
+  set_property(SOURCE energy_bias_grid.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-finite-math-only)
+endif()
 
 # The MBX many-body potentials: the 'mbx_engine' module is the only place that touches MBX. Its implementation
 # (mbx/engine.cpp) includes the MBX headers and calls the library the root CMakeLists.txt provides when BUILD_MBX

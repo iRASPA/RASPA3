@@ -86,11 +86,11 @@ def main():
     group.add_argument('--explicit',type=int,nargs=3,metavar=('NA','NB','NC'),help='target a specific mesh; axes may shrink')
     p.add_argument('--alpha',type=float,help='set both Ewald splitting parameters in inverse angstroms')
     opts=p.parse_args()
-    conf=json.loads(opts.input.read_text());s=conf['MBX']
+    conf=json.loads(opts.input.read_text(encoding='utf-8'));s=conf['MBX']
     native=[s.get('grid_fftdim_'+v) or automatic_shape(opts.cell,s.get('grid_density_'+v,2.5)) for v in ('elec','disp')]
     shape=tuple(smooth_up(max(a,b)) for a,b in zip(*native)) if opts.pad_smooth else opts.explicit
     actual=configure(conf,shape,opts.cell,opts.alpha,opts.pad_smooth)
-    with opts.output.open('x') as f:
+    with opts.output.open('x', encoding='utf-8') as f:
         json.dump(conf,f,indent=2);f.write('\n')
     print('fixed-cell mesh:', ' x '.join(map(str,actual)))
 

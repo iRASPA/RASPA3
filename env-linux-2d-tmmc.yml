@@ -21,6 +21,7 @@ dependencies:
   - fftw=3.3.10
   - hdf5=1.14.6=nompi_*
   - zlib=1.3
+  - gtest=1.17
   - opencl-headers=2024.10.24
   - ocl-icd=2.3.3
   - git

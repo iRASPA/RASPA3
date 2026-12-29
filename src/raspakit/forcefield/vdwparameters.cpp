@@ -5,6 +5,7 @@ module vdwparameters;
 import std;
 
 import archive;
+import finite_value;
 import stringutils;
 import units;
 import double4;
@@ -50,6 +51,9 @@ VDWParameters::Type VDWParameters::stringToEnum(const std::string interactionTyp
       {"generic", Type::Generic},
       {"pellenq-nicholson", Type::PellenqNicholson},
       {"pellenqnicholson", Type::PellenqNicholson},
+      {"phast", Type::PHAST},
+      {"phast-2.0", Type::PHAST},
+      {"phahst", Type::PHAST},
       {"hydrated-ion-water", Type::HydratedIonWater},
       {"hydratedionwater", Type::HydratedIonWater},
       {"mie", Type::Mie},
@@ -110,6 +114,8 @@ std::string VDWParameters::nameOfType(VDWParameters::Type type)
       return "Generic";
     case Type::PellenqNicholson:
       return "Pellenq-Nicholson";
+    case Type::PHAST:
+      return "PHAST";
     case Type::HydratedIonWater:
       return "Hydrated-ion-water";
     case Type::Mie:
@@ -175,6 +181,7 @@ VDWParameters::ParameterMetadata VDWParameters::parameterMetadata(VDWParameters:
     case Type::Generic:
       // p0: A [K], p1: b [A^-1], p2: C4 [K A^4], p3: C6 [K A^6], p4: C8 [K A^8], p5: C10 [K A^10]
       return {6, {true, false, true, true, true, true}};
+    case Type::PHAST:  // converted once at input to the same radial form
     case Type::PellenqNicholson:
       // p0: A [K], p1: b [A^-1], p2: C6 [K A^6], p3: C8 [K A^8], p4: C10 [K A^10]
       return {5, {true, false, true, true, true}};
@@ -194,6 +201,30 @@ VDWParameters::ParameterMetadata VDWParameters::parameterMetadata(VDWParameters:
   return {0, {}};
 }
 
+// MPMC src/energy/{pairs,disp_expansion}.c. Keep rho for Smith mixing: mixing the
+// exponential prefactor A itself would give a different unlike pair.
+static void setPHASTRepulsion(VDWParameters &p, double beta, double rho)
+{
+  p.parameters.x = Units::KelvinToEnergy * (596.725194095 / beta) * std::exp(beta * rho);
+  p.parameters.y = beta;
+  p.parameters2.y = rho;
+  if (!isFiniteValue(p.parameters.x) || !(p.parameters.x > 0.0))
+    throw std::invalid_argument("PHAST repulsion coefficient out of range");
+}
+
+VDWParameters VDWParameters::mixPHAST(const VDWParameters &a, const VDWParameters &b)
+{
+  if (a.type != Type::PHAST || b.type != Type::PHAST)
+    throw std::invalid_argument("PHAST mixing requires two PHAST sites");
+  VDWParameters p;
+  p.type = Type::PHAST;
+  setPHASTRepulsion(p, 2.0 / (1.0 / a.parameters.y + 1.0 / b.parameters.y), 0.5 * (a.parameters2.y + b.parameters2.y));
+  p.parameters.z = std::sqrt(a.parameters.z) * std::sqrt(b.parameters.z);
+  p.parameters.w = std::sqrt(a.parameters.w) * std::sqrt(b.parameters.w);
+  p.parameters2.x = std::sqrt(a.parameters2.x) * std::sqrt(b.parameters2.x);
+  return p;
+}
+
 VDWParameters::VDWParameters(VDWParameters::Type type, const std::vector<double> &values)
     : parameters(0.0, 0.0, 0.0, 0.0),
       shift(0.0),
@@ -203,6 +234,21 @@ VDWParameters::VDWParameters(VDWParameters::Type type, const std::vector<double>
       tailCorrectionPressure(0.0)
 {
   if (type == Type::None) parameters.y = 1.0;
+  if (type == Type::PHAST)
+  {
+    if (values.size() != 5 || !std::ranges::all_of(values, [](double x) { return isFiniteValue(x) && x >= 0.0; }) ||
+        values[0] == 0.0 || values[1] == 0.0)
+      throw std::invalid_argument("PHAST requires positive beta [1/A], rho [A] and nonnegative C6, C8, C10 [a.u.]");
+    setPHASTRepulsion(*this, values[0], values[1]);
+    constexpr double hartreePerKelvin = 3.166811429e-6;
+    const double conversion = Units::KelvinToEnergy / hartreePerKelvin;
+    parameters.z = values[2] * (0.021958709 * conversion);
+    parameters.w = values[3] * (0.0061490647 * conversion);
+    parameters2.x = values[4] * (0.0017219135 * conversion);
+    if (!isFiniteValue(parameters.z) || !isFiniteValue(parameters.w) || !isFiniteValue(parameters2.x))
+      throw std::invalid_argument("PHAST dispersion coefficient out of range");
+    return;
+  }
   ParameterMetadata metadata = parameterMetadata(type);
   if (values.size() < metadata.count)
   {
@@ -411,9 +457,11 @@ double VDWParameters::potentialEnergyAtFullCoupling(double rr) const
       return parameters.x * std::exp(-parameters.y * r) - parameters.z * rri4 - parameters.w * rri6 -
              parameters2.x * rri8 - parameters2.y * rri10;
     }
+    case Type::PHAST:
     case Type::PellenqNicholson:
     {
       // p_0*exp(-p_1*r)-f_6*p_2/r^6-f_8*p_3/r^8-f_10*p_4/r^10
+      if (rr == 0.0) return parameters.x;
       double r = std::sqrt(rr);
       double f6, f8, f10;
       computeTangToenniesDampingCoefficients(r, parameters.y, f6, f8, f10);
@@ -597,6 +645,7 @@ void VDWParameters::computeDerivedParameters(double cutOff, double temperature, 
     case Type::BuckingHam:
     case Type::BornHugginsMeyer:
     case Type::Generic:
+    case Type::PHAST:
     case Type::PellenqNicholson:
     case Type::HydratedIonWater:
     case Type::Potential12_6_2_0:

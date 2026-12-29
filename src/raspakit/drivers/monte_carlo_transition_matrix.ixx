@@ -89,6 +89,7 @@ export struct MonteCarloTransitionMatrix
   std::size_t currentCycle{0};                                      ///< Current cycle number.
   SimulationStage simulationStage{SimulationStage::Uninitialized};  ///< Current simulation stage.
   ProductionCycleLength productionCycleLength{};  ///< Fixed number of steps of a production cycle.
+  std::size_t jointTMMCStepsPerCycle{0};          ///< Zero retains native stage lengths.
 
   std::vector<System> systems;              ///< Vector of systems to simulate.
   RandomNumber random;                      ///< Random number generator.

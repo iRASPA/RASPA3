@@ -230,10 +230,13 @@ export struct PropertyWidom
   }
 
   inline void addZeroLoadingHeatSample(std::size_t blockIndex, double RosenbluthValue,
-                                       std::optional<double> insertionEnergy, double weight)
+                                       std::optional<double> insertionEnergy, double weight,
+                                       double hostPotentialEnergy = 0.0)
   {
-    const double weightedInsertionEnergy = insertionEnergy.has_value() ? RosenbluthValue * *insertionEnergy : 0.0;
-    zeroLoadingHeatTerms.addSample(blockIndex, WidomData(RosenbluthValue, weightedInsertionEnergy, 0.0), weight);
+    const double weightedTotalEnergy =
+        insertionEnergy.has_value() ? RosenbluthValue * (*insertionEnergy + hostPotentialEnergy) : 0.0;
+    zeroLoadingHeatTerms.addSample(blockIndex, WidomData(RosenbluthValue, weightedTotalEnergy, hostPotentialEnergy),
+                                   weight);
   }
 
   //====================================================================================================================
@@ -354,7 +357,10 @@ export struct PropertyWidom
   static std::optional<double> zeroLoadingHeatTransform(const WidomData &terms, double beta)
   {
     if (!(terms.total > 0.0)) return std::nullopt;
-    return (1.0 / beta) - terms.excess / terms.total;
+    // Rigid host: terms.idealGas == 0, giving (1/beta) - <W * dU_ads> / <W>.
+    // Flexible host (Vlugt et al., Mol. Phys. 2008, 106, 897): includes host reorganization energy
+    // (<W * (dU_ads + U_host)> / <W> - <U_host>).
+    return (1.0 / beta) - (terms.excess / terms.total - terms.idealGas);
   }
 
   /// (zero where there is no estimate, as the chemical potential is)

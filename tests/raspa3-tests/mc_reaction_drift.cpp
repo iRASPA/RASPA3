@@ -468,9 +468,10 @@ TEST(MC_REACTION_DRIFT, reaction_serial_move_filters_exact_reaction_type)
   system.reactions.list[1].reactionMove = Move::Types::ReactionCBCFCMC;
   system.createReactionFractionalMolecules();
 
+  constexpr double initialLambda = 0.25;
   for (Reaction& reaction : system.reactions.list)
   {
-    reaction.currentLambda = 0.25;
+    reaction.currentLambda = initialLambda;
     // the lambda steps run along the grid of the bias histogram: a maximum change of several grid spacings
     reaction.maximumLambdaChange = 0.2;
     reaction.lambdaSwitchPoint = 2.0;
@@ -479,16 +480,19 @@ TEST(MC_REACTION_DRIFT, reaction_serial_move_filters_exact_reaction_type)
   system.runningEnergies = system.computeTotalEnergies();
 
   RandomNumber random(42);
+  // The selected reaction can return to its starting bin. Check the whole walk for changes to either reaction.
+  bool selectedMoved = false;
   for (int attempt = 0; attempt < 100; ++attempt)
   {
     if (const std::optional<RunningEnergy> delta = MC_Moves::reactionMove_CFCMC(random, system))
     {
       system.runningEnergies += delta.value();
     }
+    if (system.reactions.list[0].currentLambda != initialLambda) selectedMoved = true;
+    EXPECT_DOUBLE_EQ(system.reactions.list[1].currentLambda, initialLambda) << "attempt " << attempt;
   }
 
-  EXPECT_NE(system.reactions.list[0].currentLambda, 0.25);
-  EXPECT_DOUBLE_EQ(system.reactions.list[1].currentLambda, 0.25);
+  EXPECT_TRUE(selectedMoved);
   checkEnergyDrift(system);
 }
 
@@ -516,25 +520,28 @@ TEST(MC_REACTION_DRIFT, reaction_parallel_move_filters_exact_reaction_type)
     EXPECT_GT(closest, 0.5);
   }
 
+  constexpr double initialLambda = 0.5;
   for (Reaction& reaction : system.reactions.list)
   {
-    reaction.currentLambda = 0.5;
+    reaction.currentLambda = initialLambda;
     reaction.maximumLambdaChange = 0.05;
     MC_Moves::ReactionCommon::setReactionFractionalScaling(system, reaction, reaction.currentLambda);
   }
   system.runningEnergies = system.computeTotalEnergies();
 
   RandomNumber random(42);
+  bool selectedMoved = false;
   for (int attempt = 0; attempt < 100; ++attempt)
   {
     if (const std::optional<RunningEnergy> delta = MC_Moves::reactionMove_ConventionalCFCMC(random, system))
     {
       system.runningEnergies += delta.value();
     }
+    if (system.reactions.list[0].currentLambda != initialLambda) selectedMoved = true;
+    EXPECT_DOUBLE_EQ(system.reactions.list[1].currentLambda, initialLambda) << "attempt " << attempt;
   }
 
-  EXPECT_NE(system.reactions.list[0].currentLambda, 0.5);
-  EXPECT_DOUBLE_EQ(system.reactions.list[1].currentLambda, 0.5);
+  EXPECT_TRUE(selectedMoved);
   checkEnergyDrift(system);
 }
 

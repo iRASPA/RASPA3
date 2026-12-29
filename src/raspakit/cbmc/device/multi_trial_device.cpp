@@ -154,6 +154,12 @@ bool CBMC::DeviceMultiTrialGrower::supports(const GrowContext &context, const Co
     reason = "the device grower does not evaluate external fields";
     return false;
   }
+  if (context.energyBiasGrids != nullptr &&
+      std::ranges::any_of(*context.energyBiasGrids, [](const auto &g) { return g.has_value() && !g->empty(); }))
+  {
+    reason = "the device multiple-try grower delegates energy-biased insertions to the CPU grower";
+    return false;
+  }
   if (!context.crossLinkTethers.empty())
   {
     reason = "the device grower does not evaluate cross-link tethers";

@@ -1,11 +1,11 @@
 # MBX integration tests
 
-Enable `BUILD_MBX`, `BUILD_TESTING` and `BUILD_TESTING_MBX` at configure time. From the repository root, use your MBX test build directory in place of `build-mbx`:
+Enable `BUILD_MBX`, `BUILD_TESTING`, `BUILD_TESTING_MBX` and `BUILD_TESTING_RASPAKIT` at configure time, and build `raspa3`, `unit_tests_mbx` and `unit_tests_raspakit`. From the repository root, use your MBX test build directory in place of `build-mbx`:
 
 ```sh
 ctest --test-dir build-mbx -R '^(MBX[.]|mbx_|energy_evaluation|run_control|widom_heat)' --output-on-failure
-python tests/mbx-tests/grand_block_balance.py
-python tests/mbx-tests/verify_cbmc_acceleration.py /path/to/raspa3 /path/to/new-output
+python3 tests/mbx-tests/grand_block_balance.py
+python3 tests/mbx-tests/verify_cbmc_acceleration.py /path/to/raspa3 /path/to/new-output
 ```
 
 | Check | What it measures |
@@ -18,7 +18,7 @@ python tests/mbx-tests/verify_cbmc_acceleration.py /path/to/raspa3 /path/to/new-
 The state-energy reuse is on by default. A test that compares two MBX evaluations of the same configuration sets `MBXReuseStateEnergy` to `false` in the input, or `mbx.reuseStateEnergy` to `false` on the `System` object. To write the input files of `MBX.DefaultReuseAndPMESettings` without a run, use:
 
 ```sh
-python tests/mbx-tests/verify_default_reuse_and_pme_settings.py --inputs-only --output /path/to/new-output
+python3 tests/mbx-tests/verify_default_reuse_and_pme_settings.py --inputs-only --output /path/to/new-output
 ```
 
 Short runs check implementation consistency. Assess equilibrium convergence on production trajectories and test the underlying potentials with the MBX project’s own tests. [Block sampling and diagnostics](../../docs/mbx-cbmc-block.md) · [Run the supplied examples](../../examples/raspa3_mbx/README.md#verify-directory-portability)

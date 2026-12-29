@@ -1266,11 +1266,13 @@ std::string ringJson(std::vector<std::string> atomNames)
                      atoms, connectivity, bonds, bends, torsions);
 }
 
-void expectSameEnergies(const RunningEnergy& linked, const RunningEnergy& reference)
+void expectSameEnergies(const RunningEnergy& linked, const RunningEnergy& reference, double unlinkedVDW = 0.0)
 {
   const double tolerance = 1e-8 * std::max(1.0, std::abs(reference.potentialEnergy()));
   EXPECT_NEAR(linked.potentialEnergy(), reference.potentialEnergy(), tolerance);
-  EXPECT_NEAR(linked.moleculeMoleculeVDW, 0.0, 1e-8);
+  // Exclusions subtract the bare pair energies. Bound cancellation error on the scale of the terms being removed.
+  const double roundoff = 8.0 * std::numeric_limits<double>::epsilon() * std::abs(unlinkedVDW);
+  EXPECT_NEAR(linked.moleculeMoleculeVDW, 0.0, std::max(1e-8, roundoff));
   EXPECT_NEAR(linked.moleculeMoleculeCharge, 0.0, 1e-8);
   EXPECT_NEAR(linked.ewald_exclusion, reference.ewald_exclusion, tolerance);
   EXPECT_NEAR(linked.crossLink + linked.bond, reference.bond + reference.bend, tolerance);
@@ -1597,6 +1599,7 @@ TEST(MC_CROSS_LINKS, two_links_at_one_site_equal_bonded_chain_with_bend)
 {
   const ForceField forceField = makeForceField(100.0, 0.2, -0.4, true);
   System linked = makeValenceTwoChain(forceField, "xl-valence-two");
+  const double unlinkedVDW = linked.runningEnergies.moleculeMoleculeVDW;
   linked.crossLinks.addLink(CrossLink{site(0, 0, 0), site(1, 0, 0), 0});
   linked.crossLinks.addLink(CrossLink{site(0, 1, 0), site(1, 0, 0), 0});
   const RunningEnergy linkedEnergy = linked.computeTotalEnergies();
@@ -1606,7 +1609,7 @@ TEST(MC_CROSS_LINKS, two_links_at_one_site_equal_bonded_chain_with_bend)
   System reference = makeSystem(forceField, {chain}, {{atoms[0].position, atoms[2].position, atoms[1].position}});
   const RunningEnergy referenceEnergy = reference.computeTotalEnergies();
 
-  expectSameEnergies(linkedEnergy, referenceEnergy);
+  expectSameEnergies(linkedEnergy, referenceEnergy, unlinkedVDW);
   EXPECT_NEAR(linkedEnergy.crossLink, referenceEnergy.bond + referenceEnergy.bend, 1e-8);
   EXPECT_GT(referenceEnergy.bend, 1.0);
 }

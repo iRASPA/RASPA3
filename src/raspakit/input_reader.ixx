@@ -274,6 +274,8 @@ export struct InputReader
   std::size_t optimizeMCMovesEvery{5000};       ///< Interval for optimizing Monte Carlo moves.
   std::size_t writeEvery{100};                  ///< Interval for writing simulation data.
 
+  std::size_t jointTMMCWalkers{0};        ///< Independent walkers per rectangular window.
+  std::size_t jointTMMCStepsPerCycle{0};  ///< Optional fixed attempt budget for fresh joint runs.
   std::size_t sampleTMMCEvery{1000};
   std::size_t writeTMMCEvery{1000};
   std::size_t subsampleTMMC{1};
@@ -289,6 +291,8 @@ export struct InputReader
   MinimizationOptions minimizationOptions{};
   SpatialDecompositionSettings spatialDecompositionSettings{};  ///< Settings of the spatial-decomposition MD engine.
   PairDevice cbmcDevice{PairDevice::CPU};  ///< Device of the multiple-try CBMC grower ('CBMCDevice').
+  /// Per-system explicit 'PHASTGPU' override from simulation.json, applied across binary restarts.
+  std::vector<std::optional<bool>> phastGPUOverrides{};
   DcTSTSettings dctstSettings{};  ///< Settings of the dcTST transmission driver ('dcTST' object of the system block).
   DcTSTFreeEnergySettings dctstFreeEnergySettings{};  ///< Settings of the dcTST free-energy driver (same object).
   PolymerizationSettings polymerizationSettings{};  ///< Settings of the 'Polymerization' driver ('Polymerization' object).
