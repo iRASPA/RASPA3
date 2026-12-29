@@ -276,7 +276,14 @@ void TransitionMatrixMultidimensional::updateAxisBias(std::size_t round)
 
 void TransitionMatrixMultidimensional::adjustBias(std::size_t currentCycle)
 {
-  if (!equilibration || !useBias || currentCycle == 0 || currentCycle % sampleTMMCEvery != 0) return;
+  if (!equilibration || currentCycle == 0 || currentCycle % sampleTMMCEvery != 0) return;
+  // Without a bias the interval histogram is still exchanged between synchronized walkers (and summed by the
+  // coordinator). Start each interval from zero, or the summed counts grow geometrically and wrap around.
+  if (!useBias)
+  {
+    std::fill(histogram.begin(), histogram.end(), 0);
+    return;
+  }
 
   if (learningRounds)
   {

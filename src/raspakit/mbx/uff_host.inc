@@ -255,7 +255,7 @@ void System::sampleUFFHost(RandomNumber& rng,std::size_t cycle,bool production)
   const auto was=runningEnergies;
   const double conv=Units::EnergyToKCalPerMol;
   const double initial=was.frameworkInternal*conv;
-  double inner=0.;std::size_t accepted=0;
+  double inner=0.,innerAbs=0.;std::size_t accepted=0;
   // K is a random-scan MH kernel for the UFF host alone. A fixed power K^m is
   // reversible. Correct once for all other terms at the endpoint of K^m.
   UffHmcInfo md{};
@@ -275,7 +275,7 @@ void System::sampleUFFHost(RandomNumber& rng,std::size_t cycle,bool production)
     const double prev=evaluateUFF(u,p,i,u.gpu);
     double save[3];for(int k=0;k<3;k++){save[k]=p[3*i+k];p[3*i+k]+=u.amplitude*(2*rng.uniform()-1);}
     const double du=evaluateUFF(u,p,i,u.gpu)-prev;
-    if(std::log(rng.uniform()) < -beta*du/conv){inner+=du;++accepted;}
+    if(std::log(rng.uniform()) < -beta*du/conv){inner+=du;innerAbs+=std::abs(du);++accepted;}
     else for(int k=0;k<3;k++)p[3*i+k]=save[k];
   }
   auto setPositions=[&](const std::vector<double>& coords)
@@ -304,6 +304,9 @@ void System::sampleUFFHost(RandomNumber& rng,std::size_t cycle,bool production)
   };
   bool overlap=false,keep=false;
   double err=0.,correction=0.,replay=0.;
+  // Bookkeeping check of the summed local differences against a full evaluation: absolute 1e-7 kcal/mol, widened
+  // by the round-off of sums of this size, so that a large host does not stop a long run on rounding alone.
+  const auto uffTolerance=[&](double total){return 1.e-7+1.e-12*(std::abs(initial)+std::abs(total)+innerAbs);};
   try
   {
     auto trial=refresh(p,&overlap);
@@ -311,11 +314,11 @@ void System::sampleUFFHost(RandomNumber& rng,std::size_t cycle,bool production)
     if(hmc && uffReuseEnergy){
       inner=trial.frameworkInternal*conv-initial;
       if(u.verify && sub==0 && (cycle<=3 || cycle%50==0) &&
-         !(std::abs(trial.frameworkInternal*conv-evaluateUFF(u,p,-1,false))<1.e-7))
+         !(std::abs(trial.frameworkInternal*conv-evaluateUFF(u,p,-1,false))<uffTolerance(trial.frameworkInternal*conv)))
         throw std::runtime_error("Joint HMC trial UFF mismatch");
     }
     err=std::abs(trial.frameworkInternal*conv-initial-inner);
-    if(!(err<1.e-7)) throw std::runtime_error("UFF incremental mismatch");
+    if(!(err<uffTolerance(trial.frameworkInternal*conv))) throw std::runtime_error("UFF incremental mismatch");
     if(!overlap){
       correction=(trial.potentialEnergy()-was.potentialEnergy())*conv + (hmc?md.dK:-inner);
       if(!isFiniteDouble(correction)) throw std::runtime_error("Nonfinite UFF correction");

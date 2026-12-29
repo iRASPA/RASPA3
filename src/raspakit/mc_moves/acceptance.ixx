@@ -66,11 +66,16 @@ inline double logInsertionPrefactor(double beta, double molFraction, double fuga
                                     double volume, std::size_t count)
 {
   constexpr double beyondRange = 1.0e300;
-  if (!isFiniteValue(beta) || !isFiniteValue(molFraction) || !isFiniteValue(fugacityCoefficient) ||
-      !isFiniteValue(pressure) || !isFiniteValue(volume) || !(beta > 0.0) || !(molFraction > 0.0) ||
-      !(fugacityCoefficient > 0.0) || !(pressure > 0.0) || !(volume > 0.0))
-    return -beyondRange;
+  // An empty occupied side (a deletion from N = 0, after negation) is never accepted, whatever the reservoir.
   if (count == 0uz) return beyondRange;
+  // A box without a finite positive volume or temperature, or a reservoir given by a value that is not a number,
+  // is no state of the ensemble: refuse it instead of reading it as a reservoir of no fugacity (which would accept
+  // every deletion).
+  if (!isFiniteValue(beta) || !isFiniteValue(volume) || !(beta > 0.0) || !(volume > 0.0) ||
+      !isFiniteValue(molFraction) || !isFiniteValue(fugacityCoefficient) || !isFiniteValue(pressure))
+    throw std::invalid_argument("swap acceptance: non-finite or non-positive beta, volume, or reservoir state");
+  // A reservoir of no fugacity (no pressure, a mole fraction or fugacity coefficient of zero): no insertion.
+  if (!(molFraction > 0.0) || !(fugacityCoefficient > 0.0) || !(pressure > 0.0)) return -beyondRange;
   const double fugacity = molFraction * fugacityCoefficient * pressure;
   const double numerator = beta * fugacity * volume;
   if (isFiniteValue(numerator) && fugacity >= 1.0e-250 && fugacity <= 1.0e250 && numerator >= 1.0e-250 &&

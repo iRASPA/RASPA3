@@ -4842,7 +4842,18 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           {
             throw std::runtime_error("[Input reader]: 'EnergyBiasGridSize' entries must be at least 1");
           }
+          // (a count that does not fit, or a product that overflows the voxel index, would be read silently wrong)
+          if (ebGridDim > (std::int64_t{1} << 16))
+          {
+            throw std::runtime_error("[Input reader]: 'EnergyBiasGridSize' entries must be at most 65536");
+          }
           ebGridSize[ebAxis] = static_cast<std::size_t>(ebGridDim);
+        }
+        if (static_cast<std::uint64_t>(ebGridSize.x) * static_cast<std::uint64_t>(ebGridSize.y) *
+                static_cast<std::uint64_t>(ebGridSize.z) >
+            (std::uint64_t{1} << 30))
+        {
+          throw std::runtime_error("[Input reader]: 'EnergyBiasGridSize' holds more than 2^30 voxels");
         }
         parsedEnergyBias.gridSize = ebGridSize;
         energyBiasSpecified = true;

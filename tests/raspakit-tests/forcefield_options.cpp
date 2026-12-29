@@ -257,12 +257,109 @@ TEST(forcefield_options, angular_morse_switch_round_trip_preserves_legacy_layout
     ForceField restored;
     archive >> restored;
     EXPECT_EQ(restored.orientationRows, ff.orientationRows);
+    EXPECT_EQ(restored.useEwaldGuestPolarization, ff.useEwaldGuestPolarization);
   };
+  // the plain upstream version 1 whenever nothing fork-specific is stored, the fork tag otherwise
+  const std::uint64_t tagged = ForceField::forkArchiveTag | ForceField::forkArchiveLayout;
   roundTrip(parse("").value(), 1);
-  roundTrip(angularForceField(""), 2);
-  roundTrip(angularForceField(", -0.06, -0.7, 0.08"), 3);
-  roundTrip(angularForceField(", 3.25"), 4);
-  roundTrip(angularForceField(", -0.06, -0.7, 0.08, 3.25"), 4);
+  roundTrip(angularForceField(""), tagged);
+  roundTrip(angularForceField(", -0.06, -0.7, 0.08"), tagged);
+  roundTrip(angularForceField(", 3.25"), tagged);
+  roundTrip(angularForceField(", -0.06, -0.7, 0.08, 3.25"), tagged);
+  ForceField guestField = parse("").value();
+  guestField.useEwaldGuestPolarization = true;
+  roundTrip(guestField, tagged);
+}
+
+namespace
+{
+std::string archiveBytes(const std::filesystem::path& file, const ForceField& ff)
+{
+  {
+    std::ofstream stream(file, std::ios::binary);
+    Archive<std::ofstream> archive(stream);
+    archive << ff;
+  }
+  std::ifstream stream(file, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(stream), {});
+}
+
+ForceField readBytes(const std::filesystem::path& file, const std::string& bytes, std::optional<bool> writtenByFork)
+{
+  {
+    std::ofstream stream(file, std::ios::binary);
+    stream.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  }
+  std::ifstream stream(file, std::ios::binary);
+  Archive<std::ifstream> archive(stream);
+  ForceField restored;
+  if (writtenByFork)
+    ForceField::readArchive(archive, restored, *writtenByFork);
+  else
+    archive >> restored;
+  // nothing may be left over: a misread layout leaves bytes behind or runs past the end
+  EXPECT_TRUE(stream.good());
+  EXPECT_EQ(stream.peek(), std::char_traits<char>::eof());
+  return restored;
+}
+
+std::string withVersion(std::string bytes, std::uint64_t version)
+{
+  std::memcpy(bytes.data(), &version, sizeof(version));
+  return bytes;
+}
+}  // namespace
+
+// Upstream RASPA3 writes version 2 with the guest-field flag and no orientation rows; this fork wrote version 2 for
+// orientation rows with ten parameters and no flag. Both must be read back as written.
+TEST(forcefield_options, plain_version_two_is_read_in_the_layout_of_its_writer)
+{
+  TemporaryDirectory tmp;
+  const auto file = tmp.path() / "force-field.bin";
+
+  for (const auto type : {ForceField::PotentialEnergySurfaceType::ExponentialNonPolynomialTestFunction,
+                          ForceField::PotentialEnergySurfaceType::None})
+  {
+    // upstream: the tagged bytes of a row-less force field with the flag set, less the (empty) row count
+    ForceField upstream = parse("").value();
+    upstream.useEwaldGuestPolarization = true;
+    upstream.potentialEnergySurfaceType = type;
+    std::string bytes = archiveBytes(file, upstream);
+    bytes.resize(bytes.size() - sizeof(std::size_t));
+    const ForceField fromUpstream = readBytes(file, withVersion(bytes, 2), std::nullopt);
+    EXPECT_TRUE(fromUpstream.useEwaldGuestPolarization);
+    EXPECT_EQ(fromUpstream.potentialEnergySurfaceType, type);
+    EXPECT_TRUE(fromUpstream.orientationRows.empty());
+    if (type != ForceField::PotentialEnergySurfaceType::None)
+      EXPECT_TRUE(readBytes(file, withVersion(bytes, 2), true).useEwaldGuestPolarization);
+
+    // fork: plain 2 = the version-1 bytes followed by rows of ten parameters
+    ForceField fork = angularForceField("");
+    fork.potentialEnergySurfaceType = type;
+    ForceField rowless = fork;
+    rowless.orientationRows.clear();
+    std::string legacy = withVersion(archiveBytes(file, rowless), 2);
+    {
+      std::ofstream stream(file, std::ios::binary);
+      Archive<std::ofstream> archive(stream);
+      archive << fork.orientationRows.size();
+      for (const auto& row : fork.orientationRows)
+      {
+        archive << row.host << row.center << row.terminal << row.angular;
+        for (std::size_t i = 0; i < 10u; ++i) archive << row.p[i];
+      }
+    }
+    {
+      std::ifstream stream(file, std::ios::binary);
+      legacy += std::string(std::istreambuf_iterator<char>(stream), {});
+    }
+    // with type None the bytes cannot tell the writers apart: the enclosing (fork) System version decides
+    const ForceField fromFork = readBytes(
+        file, legacy, type == ForceField::PotentialEnergySurfaceType::None ? std::optional<bool>{true} : std::nullopt);
+    EXPECT_FALSE(fromFork.useEwaldGuestPolarization);
+    EXPECT_EQ(fromFork.potentialEnergySurfaceType, type);
+    EXPECT_EQ(fromFork.orientationRows, fork.orientationRows);
+  }
 }
 
 TEST(forcefield_options, angular_morse_switch_energy_components_and_cartesian_derivatives)

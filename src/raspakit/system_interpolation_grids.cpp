@@ -992,15 +992,31 @@ void System::maybeRebuildEnergyBiasGridsAfterFrameworkMove()
     }
     return;
   }
-  bool shouldRebuild = (rebuildEvery > 0uz && energyBiasFrameworkMovesSinceRebuild >= rebuildEvery);
+  // Adapting the map from the host it visited is allowed only in a stage that is not sampled: the initialization
+  // and equilibration of the drivers that call 'fixEnergyBiasGridsForProduction' when production starts. In any
+  // other driver (parallel tempering, reweighted histograms, parallel TMMC, ...) every cycle may be sampled, so the
+  // map stays as built unless it follows the current host ('EnergyBiasRebuildEvery' 1).
+  if (!energyBiasAdaptationAllowed)
+  {
+    if (rebuildEvery == 1uz)
+    {
+      std::ostringstream discard;
+      createEnergyBiasGrids(discard, false);
+      ++energyBiasRebuildCount;
+    }
+    return;
+  }
+  // 'EnergyBiasRebuildEvery' 0: the startup map is kept, whatever the host does.
+  if (rebuildEvery == 0uz) return;
+  bool shouldRebuild = energyBiasFrameworkMovesSinceRebuild >= rebuildEvery;
 
   // Also trigger an immediate rebuild if a large structural transition occurred (e.g. gate-opening / linker swing or
-  // >= 5% volume change), unless both periodic and drift rebuilds were explicitly disabled.
+  // >= 5% volume change).
   if (!shouldRebuild && energyBiasReferenceBox.volume > 0.0)
   {
     const double relVolDiff =
         std::abs(simulationBox.volume - energyBiasReferenceBox.volume) / energyBiasReferenceBox.volume;
-    if (rebuildEvery > 0uz && relVolDiff >= 0.05)
+    if (relVolDiff >= 0.05)
     {
       shouldRebuild = true;
     }
@@ -1046,8 +1062,10 @@ void System::fixEnergyBiasGridsForProduction()
   energyBiasGridsFixed = true;
   const bool anyActive = std::ranges::any_of(
       energyBiasGrids, [](const std::optional<EnergyBiasGrid>& g) { return g.has_value() && !g->empty(); });
-  // (a host that moved since the last rebuild: the fixed map starts from the equilibrated host)
-  if (anyActive && framework.has_value() && energyBiasFrameworkMovesSinceRebuild > 0uz)
+  // (a host that moved since the last rebuild: the fixed map starts from the equilibrated host; with
+  // 'EnergyBiasRebuildEvery' 0 the startup map is kept)
+  const bool staticMap = energyBiasSettings.rebuildEveryFrameworkMoves.value_or(25uz) == 0uz;
+  if (anyActive && framework.has_value() && !staticMap && energyBiasFrameworkMovesSinceRebuild > 0uz)
   {
     std::ostringstream discard;
     createEnergyBiasGrids(discard, false);

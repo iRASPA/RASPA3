@@ -144,6 +144,8 @@ void MonteCarlo::run()
         InputReader::validateElectrostatics(system, InputReader::SimulationType::MonteCarlo);
   const auto runStart = std::chrono::steady_clock::now();
   validateMBXMonteCarloRun(systems, mbxBlockClock);
+  // (initialization and equilibration are not sampled and production fixes the maps: they may adapt until then)
+  for (System& system : systems) system.energyBiasAdaptationAllowed = true;
   switch (simulationStage)
   {
     case SimulationStage::Uninitialized:

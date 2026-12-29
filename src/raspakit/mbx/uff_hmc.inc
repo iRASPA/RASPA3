@@ -55,14 +55,21 @@ struct JointBodies {
     for(std::size_t i=0;i<ng;i++){
       const auto& m=s.moleculeData[i];
       com.push_back(m.centerOfMassPosition);
-      const simd_quatd q0=(m.orientation.r==0.&&m.orientation.ix==0.&&m.orientation.iy==0.&&m.orientation.iz==0.)
-                              ?simd_quatd(0.,0.,0.,1.)
-                              :m.orientation.normalized();
+      const bool noOrientation=m.orientation.r==0.&&m.orientation.ix==0.&&m.orientation.iy==0.&&m.orientation.iz==0.;
+      // (a zero quaternion reads as the identity, as in buildRotationMatrixInverse; the check below refuses it when
+      // the atoms are not in that orientation)
+      const simd_quatd q0=noOrientation?simd_quatd(0.,0.,0.,1.):m.orientation.normalized();
       orientation.push_back(q0);
       vel.push_back(g()/std::sqrt(betaHost*mass));
       omega.push_back(ns>1?g()/std::sqrt(betaHost*inertia):double3{0.,0.,0.});
       for(std::size_t j=0;j<ns;j++){
         const double3 pos=com.back()+q0*ref[j];
+        // The trajectory starts from the rigid-body record; it must be the state whose energy is the old energy of
+        // the acceptance test, or the proposal is not the reverse of its own reverse.
+        const double3 atom=gas[ns*i+j].position;
+        const auto d=uffMinImage(u.box,atom.x-pos.x,atom.y-pos.y,atom.z-pos.z);
+        if(!(d.dot(d)<1.e-12))
+          throw std::runtime_error("Joint HMC: guest atoms differ from their centre of mass and orientation");
         auto p=xyz.data()+3*(nh+ns*i+j);
         p[0]=pos.x;p[1]=pos.y;p[2]=pos.z;
       }

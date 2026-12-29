@@ -49,6 +49,18 @@ For Mg-MOF-74 Morse comparisons, check the tail correction in both force fields.
 
 Use the [restart guide](manual/restart.md) for supported coordinate and binary restarts. A binary restart contains the text of the MBX settings of the first run. That text includes the PME values that `simulation.json` gave. The system archive has no new field for the six PME keys and for the default of the state-energy reuse. Checkpoints written by the RASPA3.0.21-MBX fork or by earlier development versions are not read: start those runs again.
 
+### Archive version numbers shared with upstream
+
+The fork stores fields that upstream does not have in archives whose version numbers upstream also increments. Check these at every upstream merge (`git diff upstream/main -- '*.cpp' | grep -n versionNumber`):
+
+| Archive | Upstream | Fork | How the fork tells them apart |
+| :--- | :--- | :--- | :--- |
+| `ForceField` | 1, 2 (guest-field flag) | plain 1; tag `0x4D42…` \| layout 1 (guest-field flag, orientation rows, switch radius); older fork files plain 2..5 | Tagged versions cannot collide. A plain 2 is read in the upstream layout unless its bytes show the fork layout; for the external-field types `None`/`GridFile` the enclosing `System` version (≥ 5 = fork) decides. Upstream moving `ForceField` to 3 or more collides with the old fork files 3..5. |
+| `System` | 4 | 5 (energy-bias settings) | Not yet: upstream moving to 5 collides. Move the fork fields under a tag then, and revisit the `ForceField` plain-2 hint. |
+| `RunningEnergy` | 2 | 3 (`frameworkInternal`) | Not yet: upstream moving to 3 collides. |
+
+Energy-bias maps are not stored in the binary restart. They are rebuilt from the restored host when the run continues, so on a flexible or UFF host a restart in production continues with a map of the host at the restart, not the map fixed at the start of production. Each map gives an exact kernel; the change is one state-dependent switch per restart.
+
 ## Verification performed
 
 The [October validation record](validation-current.md) identifies the tested commit, suite sizes and known exclusions. For the configuration and test commands for a new revision, see the [MBX validation workflow](../.github/workflows/mbx-validation.yml) and [regression suite](../tests/mbx-tests/README.md).

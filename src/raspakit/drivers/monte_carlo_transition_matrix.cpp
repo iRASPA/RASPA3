@@ -223,6 +223,8 @@ void MonteCarloTransitionMatrix::run()
     if (system.usesMBX() && systems.size() != 1) throw std::runtime_error("MBX TMMC requires one simulation box");
     system.validateMBXMonteCarloConfiguration(true);
   }
+  // (initialization and equilibration are not sampled and production fixes the maps: they may adapt until then)
+  for (System& system : systems) system.energyBiasAdaptationAllowed = true;
   switch (simulationStage)
   {
     case SimulationStage::PreInitialization:

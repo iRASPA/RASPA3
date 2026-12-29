@@ -3688,7 +3688,10 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
 
   archive >> s.idealGasEnergiesPerComponent;
 
-  archive >> s.forceField;
+  // System version 5 is this fork's (energy-biased insertion); it tells the force-field reader who wrote an untagged
+  // force-field version 2 in the one case its bytes cannot (see ForceField::readArchive). Re-check when upstream
+  // moves System past version 4 (docs/mbx-upstream-sync.md).
+  ForceField::readArchive(archive, s.forceField, versionNumber >= 5);
   s.forceField.hasPermanentDipoles = s.hasBondDipoles();
   archive >> s.hasExternalField;
 

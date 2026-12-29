@@ -285,3 +285,23 @@ TEST(MC_ACCEPTANCE_LOG_SPACE, prefactors_outside_the_range_of_a_quotient_and_exp
   EXPECT_EQ(MC_Moves::boundedExp(std::bit_cast<double>(static_cast<std::uint64_t>(bits))), std::exp(700.0));
   EXPECT_DOUBLE_EQ(MC_Moves::boundedExp(-1.0), std::exp(-1.0));
 }
+
+// The occupied side of a swap is empty (a deletion from N = 0): never accepted, whatever the reservoir, also one of no
+// fugacity (which accepts every other deletion). A box or temperature that is not finite and positive, or a reservoir
+// state that is no number, is refused instead of being read as a reservoir of no fugacity.
+TEST(MC_ACCEPTANCE_LOG_SPACE, empty_occupied_side_and_states_that_are_no_state)
+{
+  EXPECT_GE(MC_Moves::logInsertionPrefactor(1.0, 1.0, 1.0, 1.0e4, 100.0, 0), 1.0e299);
+  EXPECT_GE(MC_Moves::logInsertionPrefactor(1.0, 1.0, 1.0, 0.0, 100.0, 0), 1.0e299);
+  EXPECT_LE(MC_Moves::logInsertionPrefactor(1.0, 1.0, 1.0, 0.0, 100.0, 3), -1.0e299);
+  EXPECT_LE(MC_Moves::logInsertionPrefactor(1.0, 0.0, 1.0, 1.0e4, 100.0, 3), -1.0e299);
+  EXPECT_NEAR(MC_Moves::logInsertionPrefactor(0.5, 0.25, 2.0, 8.0, 3.0, 2), std::log(0.5 * 0.25 * 2.0 * 8.0 * 3.0 / 2.0),
+              1.0e-14);
+
+  volatile std::uint64_t bits = 0x7FF8'0000'0000'0000u;
+  const double notANumber = std::bit_cast<double>(static_cast<std::uint64_t>(bits));
+  EXPECT_THROW(MC_Moves::logInsertionPrefactor(0.0, 1.0, 1.0, 1.0e4, 100.0, 1), std::invalid_argument);
+  EXPECT_THROW(MC_Moves::logInsertionPrefactor(1.0, 1.0, 1.0, 1.0e4, -1.0, 1), std::invalid_argument);
+  EXPECT_THROW(MC_Moves::logInsertionPrefactor(notANumber, 1.0, 1.0, 1.0e4, 100.0, 1), std::invalid_argument);
+  EXPECT_THROW(MC_Moves::logInsertionPrefactor(1.0, 1.0, 1.0, notANumber, 100.0, 1), std::invalid_argument);
+}

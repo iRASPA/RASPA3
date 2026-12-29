@@ -624,6 +624,9 @@ export struct System
   std::size_t energyBiasRebuildCount{0};
   /// Set at the start of production: the maps then follow the host at every accepted move or not at all.
   bool energyBiasGridsFixed{false};
+  /// Set by the drivers whose initialization and equilibration are not sampled and that fix the maps when production
+  /// starts (MonteCarlo, MonteCarloTransitionMatrix). Elsewhere the maps never adapt to the visited host.
+  bool energyBiasAdaptationAllowed{false};
 
   [[nodiscard]] bool hasCustomEnergyBiasConfig() const noexcept
   {

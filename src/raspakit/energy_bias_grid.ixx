@@ -52,10 +52,12 @@ export struct EnergyBiasSettings
   bool temperingSpecified{false};
   double floorFraction{1.0e-6};
   bool boundaryEnvelope{true};
-  /// Accepted framework/volume moves between automatic dynamic rebuilds on flexible/variable-box hosts (default 25; 0 =
-  /// static).
+  /// Accepted framework/volume moves between automatic rebuilds on flexible/variable-box hosts during initialization
+  /// and equilibration (default 25; 0 = the startup map for the whole run, no drift or volume rebuilds either;
+  /// 1 = rebuilt at every accepted host move, also in production).
   std::optional<std::size_t> rebuildEveryFrameworkMoves{};
-  /// RMS framework atom displacement [Angstrom] triggering an immediate rebuild (e.g. gate-opening; 0.0 = disabled).
+  /// RMS framework atom displacement [Angstrom] triggering an immediate rebuild before 'rebuildEveryFrameworkMoves'
+  /// (e.g. gate-opening; 0.0 = disabled; inactive when 'rebuildEveryFrameworkMoves' is 0).
   double rebuildRMSDrift{0.35};
 
   [[nodiscard]] bool isDefault() const noexcept
