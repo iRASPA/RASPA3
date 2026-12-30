@@ -7436,6 +7436,26 @@ NegligibleIncrements negligibleIncrements(const std::vector<double>& logPi, std:
 }
 }  // namespace
 
+// The increments of a window from the counts of its walker and of its helpers together.
+static std::vector<double> incrementsWithHelpers(const ParallelTMMC& driver, std::size_t temperature, std::size_t id,
+                                                 std::span<const double> shifts,
+                                                 std::span<const double> directShifts)
+{
+  auto window = driver.systems[id].tmmc;
+  for (std::size_t i = 0; i < driver.helperTargets.size(); ++i)
+  {
+    if (driver.helperTargets[i] != id) continue;
+    for (const auto& rows : driver.helperBlocks[i])
+    {
+      std::size_t offset = 0uz;
+      for (auto* part : {&window.cmatrix, &window.directCBMC, &window.lambdaAttempts, &window.localCMatrix,
+                         &window.localDirectCBMC})
+        for (auto& row : *part) row += rows.at(offset++);
+    }
+  }
+  return productionIncrements(driver, temperature, window, window.cmatrix, shifts, directShifts);
+}
+
 // The pooled production counts of a loading on an integer chain, as the estimate of 'pooledLogPi' has them.
 static double3 pooledProductionRow(const ParallelTMMC& driver, std::size_t temperature, std::size_t loading)
 {
@@ -7729,7 +7749,15 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
       const auto g = productionIncrements(*this, t, m, m.cmatrix, shifts, directShifts, &needsMore);
       const bool travelled = windowTravelInProduction(id).travelled(requiredWindowCrossings);
       if (!travelled) untravelled.push_back(id);
-      if (!travelled || !connected(g) || needsMore) extend[id] = 1uz;
+      // A step that the walker of a window has not taken is not waited for when its helpers have: they are
+      // trajectories of their own that crossed the window, their counts are in the pooled estimate, and their
+      // crossings count for the window already. For CBMC of argon in FAU at 87 K two runs in sixteen had a last
+      // window of 128 to 133 atoms whose walker was never at 133 atoms in 650,000 and 690,000 production cycles,
+      // with 1.3 million and 0.4 million attempts at 132. Twelve helpers of each had crossed that window 32 and 28
+      // times, every step was measured in the full sample and without each block, and the BET area had first passed
+      // its test at cycles 600,000 and 440,000. Both runs still waited for that one walker.
+      const bool measured = connected(g) || connected(incrementsWithHelpers(*this, t, id, shifts, directShifts));
+      if (!travelled || !measured || needsMore) extend[id] = 1uz;
       for (std::size_t i = 0; i < g.size(); ++i)
       {
         if (g[i] <= -1e299) continue;

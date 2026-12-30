@@ -2977,6 +2977,92 @@ TEST(PARALLEL_TMMC_BET, the_results_end_below_a_top_step_that_the_walkers_do_not
   }
 }
 
+// The walker of the last window can stay below the top of its window for a whole production, while its helpers cross
+// the window and take the step that it does not take. Their counts measure that step in the full sample and without
+// each block, and production waited for the walker all the same.
+TEST(PARALLEL_TMMC_BET, a_step_that_only_the_helpers_of_a_window_take_is_not_waited_for)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  auto input = betStoppingInput();
+  input["NumberOfWindows"] = 3;
+  input["NumberOfThreads"] = 3;
+  TemporaryInput file(input, "helper_step", workspace.path());
+  InputReader reader(file.path().filename().string());
+  ParallelTMMC driver(reader);
+  driver.setup();
+  ASSERT_EQ(driver.systems.size(), 3uz);
+  ASSERT_EQ(driver.maxMacrostate, 32uz);
+  ASSERT_LT(driver.systems[2].tmmc.minMacrostate, 31uz);
+  ASSERT_LT(driver.systems[1].tmmc.maxMacrostate, 31uz);
+  // The walker of the last window has not crossed it. The two others have.
+  driver.productionTravel.resize(3);
+  for (auto id : {0uz, 1uz}) driver.productionTravel[id].crossings = driver.requiredWindowCrossings;
+  for (const auto& system : driver.systems) driver.productionStartCollectionMatrices.push_back(system.tmmc.cmatrix);
+  // Two helpers of the last window whose samples count. All loadings are equally probable. The walker of the last
+  // window tries the insertion at 31 molecules without an acceptance and is never at 32 molecules. Its helpers are.
+  driver.helperTargets = {2, 2};
+  driver.helperBlocks.resize(2);
+  auto batch = [&]
+  {
+    for (std::size_t id = 0; id < 3; ++id)
+    {
+      auto& m = driver.systems[id].tmmc;
+      const auto local = m.cmatrix.size() + m.directCBMC.size() + m.lambdaAttempts.size();
+      for (std::size_t b = 0; b < driver.numberOfBlocks; ++b)
+      {
+        std::vector<double3> helped(local + m.localCMatrix.size() + m.localDirectCBMC.size());
+        for (std::size_t i = 0; i < m.cmatrix.size(); ++i)
+        {
+          const auto n = m.minMacrostate + i;
+          helped[i] = n == 32 ? double3(1, 199, 0) : double3(1, 198, 1);
+          if (!m.localCMatrix.empty()) helped[local + i] = helped[i];
+          if (id == 2 && n >= 31)
+          {
+            if (n == 31) m.cmatrix[i] += double3(1, 199, 0);
+            continue;
+          }
+          m.cmatrix[i] += n ? double3(1, 198, 1) : double3(0, 100, 100);
+        }
+        driver.blockCollectionMatrices[id].push_back(m.cmatrix);
+        if (id == 2)
+          for (auto& blocks : driver.helperBlocks) blocks.push_back(helped);
+      }
+    }
+  };
+  auto crossed = [&](std::size_t slot)
+  {
+    driver.outputJson["output"]["tmmc"]["helperAssignments"].push_back(
+        {{"event", "ready"}, {"target", 2}, {"slot", slot}, {"crossings", driver.requiredWindowCrossings}});
+  };
+  const auto& check = driver.outputJson["output"]["tmmc"]["productionChecks"][0];
+  const std::vector<std::size_t> all{1, 1, 1}, last{0, 0, 1};
+  std::vector<double> priority(3);
+
+  // One helper that crossed the window does not show that it can be travelled. The window goes on.
+  crossed(0);
+  batch();
+  EXPECT_FALSE(driver.checkProduction(10000, priority));
+  EXPECT_TRUE(check.at("unsupportedIncrements").empty()) << check.dump();
+  EXPECT_EQ(check.at("connected"), true);
+  EXPECT_EQ(check.at("betConsecutivePasses"), 1) << check.dump();
+  EXPECT_EQ(driver.activeWalkers, all);
+  batch();
+  EXPECT_FALSE(driver.checkProduction(20000, priority));
+  EXPECT_EQ(check.at("betConsecutivePasses"), 2) << check.dump();
+  EXPECT_EQ(check.at("walkersWithoutCrossings"), std::vector<std::size_t>{2});
+  EXPECT_EQ(driver.activeWalkers, last);
+
+  // Two of them do, and with them every step of the window is measured: nothing is waited for.
+  crossed(1);
+  batch();
+  EXPECT_TRUE(driver.checkProduction(30000, priority)) << check.dump();
+  EXPECT_TRUE(check.at("walkersWithoutCrossings").empty());
+  EXPECT_TRUE(check.at("walkerIds").empty()) << check.dump();
+  EXPECT_EQ(check.at("betConsecutivePasses"), 2);
+  EXPECT_EQ(driver.productionTop(0), 32uz);
+}
+
 // The windows that the BET area is read from stopped as soon as the area had passed its test, also when the run went
 // on for other windows. The area and its error were then those of that check until the end, and the error of five
 // blocks that happens to be low at one check stayed the error of the result.

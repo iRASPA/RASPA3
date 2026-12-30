@@ -1942,8 +1942,13 @@ their windows running. In each production check, `uncertainIncrements`
 lists these, `negligibleIncrements` the accepted ones, and
 `negligibleLoadingChange` and `negligibleBETAreaChange` give the combined
 relative changes. `walkersWithoutCrossings` lists the windows that still
-need crossings. The final report warns about poorly converged increments
-only if they matter, and otherwise gives their effect on the loading.
+need crossings. A window also keeps running while one of its own
+increments is unmeasured. The counts of its walker and of its helpers
+are taken together for that: the walker of the last window can stay
+below the top of its window for a whole production, and the step that
+only its helpers take is not waited for. The final report warns about
+poorly converged increments only if they matter, and otherwise gives
+their effect on the loading.
 
 Raw pathway differences remain in `pathways`. A mixed-path difference
 can block production when both direct rows have at least 64 trials, both
