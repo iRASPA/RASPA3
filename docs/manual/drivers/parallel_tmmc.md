@@ -1959,6 +1959,41 @@ checks. `unsupportedIncrements` lists the lower molecule counts of those
 gaps. The driver extends their owning windows, subject to the usual
 exchange-neighbour and independent precision checks.
 
+A gap at the top of the range can last. Production holds the range of
+equilibration, and near full pores the walkers may not take a step for the
+rest of the run. With CBMC of argon in FAU at 87 K one run in sixteen had
+kept a range of 133 atoms. In 390,000 production cycles its walkers tried
+the insertion at 131 atoms 938,000 times with summed acceptances of 0.9.
+They were at 132 atoms once and never at 133, and the run had no BET area.
+For integer chains the attempts bound such a step. The insertion is
+accepted at most as often as would have given 16 more counts than were
+found. The deletion from the next loading is the measured one if it has 16
+counts, and otherwise at least as likely as the deletion from the loading
+itself. Every further loading is taken to be less probable by the same
+factor. If all loadings above the lowest gap then change the loading by
+less than the range may miss (0.01 % of the loading by default) at every
+pressure, and no scout from the empty pores reached a higher loading, the
+results end at the loading below that gap. Two checks in a row have to
+find the same end. For that run the limit of the step was 0.12 and that of
+the loading 0.005 %, and the results end at 131 atoms.
+
+The range, the windows and the counts stay as they are. The pooled
+estimates, the BET area and the isotherm files leave out the loadings
+above the end, and a window that holds the end is crossed between its
+lowest loading and the end. `productionEnd` gives the loading, the
+attempts at its step (`trials`), the summed acceptances of the insertions
+(`up`) and the deletions (`down`), the limit of the step at the reference
+fugacity (`logRatioLimit`) and that of the loading (`missingLoading`).
+Each check gives the loading as `resultsEnd` and the limit as
+`maxMissingLoading`, and `productionEndChecks` lists the checks that
+proposed an end. The limit is judged again at every check, and one above
+the allowed change keeps production running. If the walkers take the step
+after all, with summed acceptances of 16 or more, the results cover the
+whole range again (`lifted` in `productionEndChecks`). The crossings of the
+window that held the end then start anew, and that loading is no end again.
+A chain of fractional states has many links to the next loading, and the
+attempts at one of them do not bound the step: its range is left as it is.
+
 Three successive checks with connected full and jackknife estimates
 stop production early if the missing loading exceeds its limit by more
 than three jackknife errors at each check.
@@ -1993,7 +2028,9 @@ the loading by more than the limit, by the same test as in production: an
 estimate that exceeds the limit by less than its own error is not listed.
 `isothermSupport.maxMissingLoading` and `missingLoadingError` give the
 largest estimate over the pressures and its error, as fractions of the
-loading. Longer sampling alone cannot correct a truncated range. For a disconnected
+loading. For results that end below the range, `isothermSupport.resultsEnd`
+gives their last loading and `maxMissingLoading` the limit from the attempts.
+Longer sampling alone cannot correct a truncated range. For a disconnected
 distribution the isotherm files give `nan` for loadings and errors and the
 driver skips BET and coexistence calculations. If only uncertainty is
 unavailable, the files retain the loadings and give `nan` for errors.

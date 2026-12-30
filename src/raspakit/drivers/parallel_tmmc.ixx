@@ -471,6 +471,13 @@ export struct ParallelTMMC
   // Frozen direct CBMC weight per temperature and integer increment.
   std::vector<std::vector<double>> directWeights;
   std::vector<WindowTravelTest> productionTravel;
+  /// Per temperature, the loading at which the results end when production found that the loadings above it add
+  /// nothing (see 'updateProductionEnd' in the implementation), and the largest number for a temperature without one.
+  /// It is not saved: its record in the output, which a restart reads back, restores it.
+  std::vector<std::size_t> productionEnds;
+  /// The last loading of the results of a temperature: the end of the range, or the lower one that production found.
+  [[nodiscard]] std::size_t productionTop(std::size_t temperature) const;
+  void restoreProductionEnds();
   /// Per walker in an automatic production: 0 for one that is paused, 1 for one that the run waits for, and 2 for
   /// one that goes on for the BET area without being waited for.
   std::vector<std::size_t> activeWalkers;
