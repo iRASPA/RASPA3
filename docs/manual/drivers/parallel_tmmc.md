@@ -1190,6 +1190,25 @@ too probable. The extrapolation from 132 atoms then asked for 133, whose
 last step was stalled, and the range was shortened at cycle 950,000 of a
 million, where its counts gave 132 atoms from cycle 520,000 on.
 
+The increments below the new end have to be reliable, and they only become
+so while walkers visit them. A window at the top that cannot reach its last
+loadings is never tested, and the correction that makes a walker cover its
+window holds it and its helpers at the highest loading that they reached.
+For CBMC of argon in FAU two ranges of 140 and 141 atoms, of which 132 were
+needed, had a top window that stayed at 134 to 136 atoms: 60 million trials
+there in 60,000 cycles, and not one at 133 atoms or below. The step from 131
+to 132 atoms kept 4.5 and 14.1 expected insertions, where 16 make it
+reliable, and the runs were still waiting for it at cycle 600,000. Such
+increments are stalled in the same sense as above: the checks have asked
+for the same end of the same range for longer than the longest batch of a
+refinement, and at their rate over that time the increments would not be
+reliable after as long again. Their counts still measure them, with at
+least two expected transitions in each direction, and the range is
+shortened on these counts, which is what brings the walkers back to them.
+`stalledBelow` in `neededCeiling` marks such an estimate with the support of
+the weakest of the three increments below the end, and `neededCeilingWait`
+keeps that support at the checks of the last 40,000 cycles.
+
 A range that was shortened in this way is final. The walkers at the new end
 come from the loadings above it, in packings that take hundreds of
 thousands of cycles to relax, and their first counts make that end look

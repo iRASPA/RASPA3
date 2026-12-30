@@ -1488,6 +1488,107 @@ TEST(TMMC_SHARED_BIAS, a_top_without_reliable_steps_ends_at_the_loading_that_is_
   }
 }
 
+// The steps below the end that the loading needs have to be reliable before the range is cut there, and they only
+// become so while walkers visit them. For CBMC of argon in FAU two ranges of 140 and 141 atoms, of which 132 were
+// needed, had a window at the top that could not reach its last loadings: it was never tested, and its walker and
+// helpers stayed at 134 to 136 atoms, with 60 million trials there in 60,000 cycles and not one at 133 atoms or below.
+// The step from 131 to 132 atoms kept 4.5 and 14.1 expected insertions, where 16 make it reliable, and the runs were
+// still waiting for it at cycle 600,000, on their way to the limit of the equilibration. Steps that are measured and
+// that, at their rate over the longest batch of a refinement, would not be reliable after as long again are stalled:
+// the range ends at the loading that they give, which is what brings the walkers back to them.
+TEST(TMMC_SHARED_BIAS, steps_below_the_needed_end_that_no_walker_visits_any_more_shorten_the_range)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 1;
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.sharedBias = p.hybridTM = true;
+  p.numberOfEquilibrationCycles = 1000000;
+  // As in the test above: the probability falls by exp(-3) per molecule above 5 molecules, and the rows from 6
+  // molecules on have 600 attempts, which gives their steps 3 expected insertions. The loading needs 8 molecules.
+  // 'growth' is the factor by which all counts grow from one check to the next.
+  struct Case
+  {
+    double growth;
+    bool stalled;
+  };
+  for (const auto& [growth, stalled] :
+       {Case{1.0, true},    // no walker comes there any more
+        Case{1.01, true},   // a visit now and then: 3.2 expected insertions after 40,000 cycles
+        Case{1.2, false}})  // on their way: 12.9 expected insertions after 40,000 cycles
+  {
+    SCOPED_TRACE(std::format("counts grow by a factor {} per check", growth));
+    auto system = makeSystem(Move::Types::SwapCBMC);
+    system.tmmc.maxMacrostate = 10;
+    ParallelTMMC d(std::move(system), {300.0}, p);
+    d.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    d.nitrogenBETPressurePlan = makePlan();
+    auto& scout = d.nitrogenBETFillingCeiling.emplace();
+    scout.meanOccupancy = 5.0;
+    scout.peakOccupancy = 6;
+    scout.saturationPressure = d.referencePressure;
+    d.adaptiveCeiling = d.ceilingFinalized = d.denseScoutDone = true;
+    d.ceilingFloor = 9;
+    d.ceilingLimit = 25;
+    // (the window at the top has not had a test, and is not refining)
+    d.windowTravelTests.resize(1);
+    d.walkerJsons.resize(1);
+    auto& stats = d.outputJson["output"]["tmmc"];
+    stats["denseCeilingScout"] = {{"agreement", true}};
+    d.outputJson["initialization"]["ceilingScouts"] = {{"highestScoutPeak", 6uz}};
+    auto& rows = d.systems.front().tmmc.cmatrix;
+    std::ranges::fill(rows, double3{});
+    for (std::size_t n = 0; n <= 10; ++n)
+    {
+      const double up = 1.0e5 * std::exp(n < 5 ? 1.0 : -3.0);
+      rows[n] = double3(1.0e5, 1.0e6 - 1.0e5 - up, up) * (n < 6uz ? 1.0 : 6.0e-4);
+    }
+    ASSERT_EQ(d.maxMacrostate, 10uz);
+    // Checks every 5,000 cycles. As long as the steps are not reliable, the checks ask for 8 molecules and leave the
+    // range as it is: for 40,000 cycles in each case, whatever the counts do.
+    std::size_t cycle = 200000;
+    for (; cycle < 240000; cycle += 5000)
+    {
+      d.refineCeiling(cycle);
+      EXPECT_EQ(d.maxMacrostate, 10uz) << cycle;
+      EXPECT_EQ(stats.at("neededCeiling").at("needed"), 8uz);
+      EXPECT_FALSE(stats.at("neededCeiling").at("retainedReliable"));
+      EXPECT_FALSE(stats.at("neededCeiling").contains("stalledBelow"));
+      for (auto& row : d.systems.front().tmmc.cmatrix) row = row * growth;
+    }
+    // The first check that has one of a longest batch ago judges the gain since then, and a second one has to agree.
+    d.refineCeiling(240000);
+    EXPECT_EQ(d.maxMacrostate, 10uz);
+    EXPECT_FALSE(stats.at("neededCeiling").at("retainedReliable"));
+    EXPECT_EQ(stats.at("neededCeiling").contains("stalledBelow"), stalled);
+    EXPECT_EQ(stats.at("neededCeiling").at("proposal"), stalled ? 8uz : 10uz);
+    for (auto& row : d.systems.front().tmmc.cmatrix) row = row * growth;
+    d.refineCeiling(245000);
+    EXPECT_EQ(d.maxMacrostate, stalled ? 8uz : 10uz);
+    if (!stalled)
+    {
+      // Steps on their way are waited for: 15.4 expected insertions here, and reliable ones at the next check. The
+      // loadings above them are then reliable as well, and such a top is left to its window.
+      EXPECT_FALSE(stats.contains("neededCeilingChecks"));
+      EXPECT_EQ(d.ceilingLimit, 25uz);
+      continue;
+    }
+    // The range that was cut is final, as every range that the loading set.
+    EXPECT_EQ(d.ceilingLimit, 8uz);
+    EXPECT_EQ(d.ceilingFloor, 8uz);
+    EXPECT_EQ(stats.at("neededCeiling").at("final"), 8uz);
+    const auto& cuts = stats.at("neededCeilingChecks");
+    ASSERT_EQ(cuts.size(), 2uz);
+    for (const auto& cut : cuts)
+    {
+      EXPECT_EQ(cut.at("proposal"), 8uz);
+      EXPECT_FALSE(cut.at("retainedReliable"));
+      // (the support of the weakest step below the end, when it was cut)
+      EXPECT_LT(cut.at("stalledBelow").get<double>(), 4.0);
+      EXPECT_GT(cut.at("stalledBelow").get<double>(), 2.0);
+    }
+  }
+}
+
 // A top with reliable steps was left alone for as long as its steps stayed reliable, because its window can pass. The
 // counts do not tell whether it does. For CBMC of argon in FAU a range of 134 atoms, of which 132 were needed, had
 // reliable steps at every check from cycle 235,000 on, while its last window refined without a test until cycle

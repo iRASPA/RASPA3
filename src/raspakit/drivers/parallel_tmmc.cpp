@@ -4968,6 +4968,29 @@ static AwaitedLinks awaitedLinks(const ParallelTMMC& driver, std::span<const Win
   return result;
 }
 
+// Whether the steps below a needed end have stopped on their way to reliable statistics. 'weakest' is the smallest
+// support among them. The checks keep what it was at each of them since they first asked for this end of this range,
+// back to the last check that is a longest batch of a refinement old. The steps are stalled when there is such a
+// check and the gain since then, over as long again, leaves them short of reliable support.
+static bool stalledBelowEnd(nlohmann::json& stats, std::size_t maximum, std::size_t needed, double weakest,
+                            std::size_t cycle)
+{
+  auto& wait = stats["neededCeilingWait"];
+  if (!wait.is_object() || wait.value("maximum", 0uz) != maximum || wait.value("needed", 0uz) != needed)
+    wait = {{"maximum", maximum}, {"needed", needed}, {"points", nlohmann::json::array()}};
+  auto& points = wait["points"];
+  if (points.empty() || points.back().at(0).get<std::size_t>() < cycle) points.push_back({cycle, weakest});
+  // Keep the last point that is old enough, and those after it.
+  const auto old = [&](const nlohmann::json& point)
+  { return point.at(0).get<std::size_t>() + maximumRefinementBatchCycles <= cycle; };
+  while (points.size() > 1uz && old(points[1])) points.erase(points.begin());
+  const auto& first = points.front();
+  if (!old(first)) return false;
+  const double batches = static_cast<double>(cycle - first.at(0).get<std::size_t>()) /
+                         static_cast<double>(maximumRefinementBatchCycles);
+  return weakest + (weakest - first.at(1).get<double>()) / batches < reliableMass;
+}
+
 // A range can hold loadings at its top that hardly collect statistics. In pores that are nearly full an insertion is
 // accepted once in a hundred thousand attempts, and each further loading is ten times worse: CBMC of argon in FAU
 // passed its tests in 400,000 cycles with a range of 132 atoms, and not in a million with 133, 134 or 136. The window
@@ -4993,6 +5016,15 @@ static AwaitedLinks awaitedLinks(const ParallelTMMC& driver, std::span<const Win
 // scout that started from full pores is no equilibrium where molecules are this hard to insert and to remove: in FAU
 // it stayed at 131.5 atoms, with an equilibrium loading of 128.0. Kept are the loadings that a scout reached from the
 // empty pores, and an earlier range with a stable, well-supported bias.
+// The steps below the new end have to be reliable, and they only become so while walkers visit them. A window at the
+// top that cannot reach its last loadings is never tested, and the push that makes a walker cover its window holds it
+// and its helpers at the highest loading that they reached. For CBMC of argon in FAU two ranges of 140 and 141 atoms,
+// of which 132 were needed, had 60 million trials at 134 to 136 atoms in 60,000 cycles and not one at 133 atoms or
+// below: the step from 131 to 132 atoms kept 4.5 and 14.1 expected insertions, where 16 make it reliable, and the
+// runs were still waiting for it at cycle 600,000. Such a step is stalled in the sense of a refinement: the checks
+// have asked for the same end for longer than the longest batch, and at its rate over that time the step would not be
+// reliable after as long again. Its counts still measure the step, and the walkers reach it only once the range ends
+// there, so the range is shortened on them.
 static std::optional<std::size_t> neededCeilingProposal(const ParallelTMMC& driver, nlohmann::json& stats,
     std::span<const PooledLink> links, std::span<const WindowTravelTest> tests, std::span<const double> tail,
     std::size_t bins, std::size_t anchor, double loadingLimit, std::size_t cycle)
@@ -5058,10 +5090,17 @@ static std::optional<std::size_t> neededCeilingProposal(const ParallelTMMC& driv
     if (!needed || *needed >= upper) return;
     const auto last = *needed * bins;
     bool settled = true, sampled = true, waitedBelow = false, waitedAbove = false, stalledAbove = false;
+    // (what 'reliableLink' asks of a step, as one number: the smallest of the three steps below the end)
+    double weakest = std::numeric_limits<double>::max();
     for (auto k = last - std::min(last, 3uz * bins); k < last; ++k)
     {
       settled = settled && reliable(k);
       waitedBelow = waitedBelow || waiting(k);
+      const auto& link = links[k];
+      const double mass = !link.supported() ? 0.0
+                          : bins > 1uz      ? link.support()
+                                            : std::min({link.support(), link.up, link.down});
+      weakest = std::min(weakest, mass);
     }
     for (auto k = last; k < links.size(); ++k)
     {
@@ -5071,12 +5110,23 @@ static std::optional<std::size_t> neededCeilingProposal(const ParallelTMMC& driv
     }
     if ((waitedAbove && !waitedBelow) || stalledAbove) sampled = false;
     const bool overdue = sampled && overdueAbove(*needed);
-    const bool accepted = settled && (!sampled || overdue);
+    // Steps below the end that are measured and no longer become reliable (see above). Judged on all measured steps
+    // only: the second evaluation asks for another end, and must not restart the wait for this one.
+    bool stalledBelow = false;
+    if (steps == measured)
+    {
+      if (settled)
+        stats.erase("neededCeilingWait");
+      else
+        stalledBelow = stalledBelowEnd(stats, upper, *needed, weakest, cycle);
+    }
+    const bool accepted = (settled || stalledBelow) && (!sampled || overdue);
     nlohmann::json check = {{"cycle", cycle}, {"maximum", upper}, {"measured", anchor + steps}, {"floor", floor},
                             {"needed", *needed}, {"retainedReliable", settled}, {"aboveReliable", sampled},
                             {"proposal", accepted ? *needed : upper}};
     if (reached < measured) check["awaited"] = anchor + reached;
     if (stalledAbove) check["stalled"] = true;
+    if (stalledBelow) check["stalledBelow"] = weakest;
     if (overdue) check["overdue"] = true;
     if (counted) check["countedSteps"] = counted;
     stats["neededCeiling"] = check;
