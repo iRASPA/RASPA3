@@ -6694,6 +6694,67 @@ static nlohmann::json helperStop(const ParallelTMMC::ProductionHelper& helper, s
   return event;
 }
 
+// The BET area that has passed its test is judged again at every later check, and a judgement changes only with new
+// samples. The walkers of the windows that the area is read from used to stop with the test, so that for the rest of
+// the run, which other windows can hold for a multiple of that time, the area and its error stayed what they were at
+// that check. The error from a few blocks is a noisy number, the test is passed at one of its low values, and that
+// value was then the error of the result: 0.27 % for argon in FAU at 87 K, after 0.95 % one check earlier, with an
+// area 0.75 % below that of sixteen other seeds. Where a wide window happened to keep its walker, the error came
+// back to 1 % for another 150,000 cycles and the test was withdrawn.
+//
+// These walkers go on, without being waited for. Each takes a thread that a helper of a window in need would have
+// had, so the two are weighed the way the helpers are among themselves: a window in need by its score over the
+// trajectories it has, a paused window by its part of the error of the area over the target. At equal value the
+// walker goes first, since its samples count from the first one and those of a helper after its crossings.
+std::vector<std::size_t> ParallelTMMC::continueWalkers(std::span<const double> claims,
+                                                       std::span<const double> priority)
+{
+  const auto needed = static_cast<std::size_t>(std::ranges::count(activeWalkers, 1uz));
+  auto capacity = workerCount() - std::min(needed, workerCount());
+  // (the condition on which the run schedules helpers)
+  const bool helpersCompete = adaptiveWalkers && (hybridTM || !sharedBias) && !priority.empty();
+  std::vector<std::size_t> demand(numberOfWalkers), spare(numberOfTemperatures), continued;
+  for (std::size_t id = 0; id < numberOfWalkers; ++id)
+    if (!activeWalkers[id]) ++spare[id / walkersPerTemperature()];
+  for (; capacity; --capacity)
+  {
+    double score = 0.0, claim = 0.0;
+    std::size_t target = 0uz, walker = 0uz;
+    for (std::size_t id = 0; id < numberOfWalkers; ++id)
+    {
+      if (activeWalkers[id] == 1uz)
+      {
+        if (!helpersCompete || !spare[id / walkersPerTemperature()]) continue;
+        const double value = priority[id] / static_cast<double>(1uz + demand[id]);
+        if (value > score)
+        {
+          score = value;
+          target = id;
+        }
+      }
+      else if (!activeWalkers[id] && claims[id] > claim)
+      {
+        claim = claims[id];
+        walker = id;
+      }
+    }
+    if (score == 0.0 && claim == 0.0) break;
+    if (claim >= score)
+    {
+      activeWalkers[walker] = 2uz;
+      continued.push_back(walker);
+      --spare[walker / walkersPerTemperature()];
+    }
+    else
+    {
+      ++demand[target];
+      --spare[target / walkersPerTemperature()];
+    }
+  }
+  std::ranges::sort(continued);
+  return continued;
+}
+
 // Lend idle CPU slots to windows whose uncertainty affects the isotherm.
 // Each extra trajectory starts from a configuration in the destination
 // window, with that window's frozen bias and a separate random stream.
@@ -6701,7 +6762,8 @@ static nlohmann::json helperStop(const ParallelTMMC::ProductionHelper& helper, s
 // accumulated counts or credit a helper with its parent's crossings.
 void ParallelTMMC::scheduleHelpers(std::size_t completedCycles, bool canStart, std::span<const double> priority)
 {
-  const auto busy = static_cast<std::size_t>(std::ranges::count(activeWalkers, 1uz));
+  // (a walker that goes on for the BET area has its thread, see 'continueWalkers')
+  const auto busy = numberOfWalkers - static_cast<std::size_t>(std::ranges::count(activeWalkers, 0uz));
   const auto capacity = workerCount() - std::min(busy, workerCount());
   if (!capacity && helpers.empty()) return;
 
@@ -6717,7 +6779,7 @@ void ParallelTMMC::scheduleHelpers(std::size_t completedCycles, bool canStart, s
     std::size_t target = 0;
     for (std::size_t id = 0; id < numberOfWalkers; ++id)
     {
-      if (!activeWalkers[id] || !spare[id / walkersPerTemperature()]) continue;
+      if (activeWalkers[id] != 1uz || !spare[id / walkersPerTemperature()]) continue;
       const double score = priority[id] / static_cast<double>(1uz + demand[id]);
       if (score > best)
       {
@@ -7249,6 +7311,8 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
   bool readyExceptBET = true;
   std::ranges::fill(priority, 0.0);
   std::vector<std::size_t> extend(numberOfWalkers, 0uz);
+  // What a window still adds to the error of a BET area that has passed its test, over the target.
+  std::vector<double> claims(numberOfWalkers, 0.0);
   for (std::size_t t = 0; t < numberOfTemperatures; ++t)
   {
     const auto first = walkerIndex(t, 0uz);
@@ -7329,6 +7393,7 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
     double dominantBETError = 0.0;
     std::size_t dominantBETIncrement = 0uz;
     std::vector<std::size_t> betIncrements;
+    std::vector<std::size_t> betContinuedIncrements;
     bool extendAll = !supported && gaps.empty();
     NegligibleIncrements negligible;
     if (supported)
@@ -7443,10 +7508,21 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
               dominantBETError = contribution;
               dominantBETIncrement = minMacrostate + i;
             }
-            if (bet.passes < 2uz && contribution > share)
+            if (contribution <= share) continue;
+            if (bet.passes < 2uz)
             {
               betIncrements.push_back(minMacrostate + i);
               needed[i] = std::max(needed[i], contribution / *betTarget);
+              continue;
+            }
+            // The test is passed, and the increment is not waited for. Its windows go on while the run lasts: as
+            // long as one increment adds more than its share, the errors of all of them could add up to the target.
+            betContinuedIncrements.push_back(minMacrostate + i);
+            for (std::size_t id = first; id < end; ++id)
+            {
+              const auto& m = systems[id].tmmc;
+              if (m.minMacrostate <= minMacrostate + i && minMacrostate + i < m.maxMacrostate)
+                claims[id] += contribution / *betTarget;
             }
           }
         }
@@ -7527,7 +7603,8 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
               {"maxMissingLoading", nullptr},
               {"missingLoadingLimit", loadingLimit},
               {"walkersToExtend", std::ranges::count(flags, 1uz)},
-              {"walkerIds", nlohmann::json::array()}};
+              {"walkerIds", nlohmann::json::array()},
+              {"continuedWalkerIds", nlohmann::json::array()}};
     if (targetRelativeLoadingError)
     {
       status["targetRelativeLoadingError"] = *targetRelativeLoadingError;
@@ -7544,6 +7621,7 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
       status["betConsecutivePasses"] = bet.passes;
       status["betConverged"] = bet.passes == 2uz;
       status["betErrorIncrements"] = betIncrements;
+      status["betContinuedIncrements"] = betContinuedIncrements;
       for (auto key : {"betArea", "betAreaError", "betRelativeAreaError", "betRelativeChange", "betWindow",
                        "dominantBETIncrement"})
         status[key] = nullptr;
@@ -7596,8 +7674,18 @@ bool ParallelTMMC::checkProduction(std::size_t completedCycles, std::span<double
   }
   activeWalkers = std::move(extend);
   const auto remaining = std::ranges::count(activeWalkers, 1uz);
-  std::print(stream, "Automatic production at cycle {}: {} of {} walkers need more sampling\n", completedCycles,
+  // (a run that ends here has no use for them)
+  const auto continued = remaining ? continueWalkers(claims, priority) : std::vector<std::size_t>{};
+  for (const auto id : continued)
+  {
+    const auto t = id / walkersPerTemperature();
+    output["productionChecks"][t]["continuedWalkerIds"].push_back(id);
+    output["productionCheckHistory"][t].back() = output["productionChecks"][t];
+  }
+  std::print(stream, "Automatic production at cycle {}: {} of {} walkers need more sampling", completedCycles,
              remaining, numberOfWalkers);
+  if (!continued.empty()) std::print(stream, ", {} more go on for the BET area", continued.size());
+  std::print(stream, "\n");
   return remaining == 0;
 }
 

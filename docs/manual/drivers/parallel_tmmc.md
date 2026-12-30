@@ -1800,6 +1800,25 @@ error. The first precise fit still requires a confirmation batch. If the
 driver cannot identify contributing increments, all walkers at that
 temperature resume.
 
+An area that has passed its test is judged again at every later check. If its
+error rises above the target, the test is withdrawn and its windows are
+waited for again. A judgement can change only with new samples, so the
+windows of the area continue while other windows hold the run: every window
+with an increment that still contributes more than its share of the target,
+which is the target divided by the number of increments. Below that share for
+every increment, the errors of all increments together cannot reach the
+target. The run does not wait for these windows, and ends as soon as the
+windows that are needed have passed.
+
+A window that continues uses a thread that a helper could have had. The
+driver compares the two on one scale. A window that needs sampling counts
+with its score divided by the number of trajectories it has. A paused window
+counts with its estimated part of the error of the area, divided by the
+target. The largest values receive the threads, and a walker precedes a
+helper of equal value because its samples count from the first one. The
+windows of the area therefore keep a few threads while the error is close to
+the target, and return them to the helpers as it falls.
+
 At every pressure where the loading misses its precision target, the
 driver estimates how much each increment contributes to the uncertainty.
 Changing the increment from \f$N\f$ to \f$N+1\f$ shifts the log weights
@@ -1915,6 +1934,10 @@ For BET stopping, inspect `betValid`, `betWindow` (relative pressure),
 `betArea` and `betAreaError` (m²/g), `betRelativeAreaError`,
 `betRelativeChange`, `betConsecutivePasses` and `betConverged`.
 `betErrorIncrements` lists the increments selected for more sampling.
+`betContinuedIncrements` lists the increments that still contribute more than
+their share after the area has passed, and `continuedWalkerIds` the walkers
+that continue for them without being waited for. `walkerIds` and
+`walkersToExtend` refer to the walkers that the run waits for.
 `productionCheckHistory` retains the checks across binary restarts.
 Restarts use the saved targets. RASPA 3.1.0 checkpoints resume with fixed
 production lengths.

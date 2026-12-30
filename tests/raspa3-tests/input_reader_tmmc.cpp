@@ -2796,6 +2796,135 @@ TEST(PARALLEL_TMMC_BET, a_lasting_gap_does_not_keep_the_finished_windows_running
   EXPECT_TRUE(driver.checkProduction(70000, priority)) << check.dump();
 }
 
+// The windows that the BET area is read from stopped as soon as the area had passed its test, also when the run went
+// on for other windows. The area and its error were then those of that check until the end, and the error of five
+// blocks that happens to be low at one check stayed the error of the result.
+TEST(PARALLEL_TMMC_BET, the_windows_of_a_passed_area_go_on_while_another_window_holds_the_run)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  auto input = betStoppingInput();
+  input["NumberOfWindows"] = 3;
+  input["NumberOfThreads"] = 3;
+  TemporaryInput file(input, "area_goes_on", workspace.path());
+  InputReader reader(file.path().filename().string());
+  ParallelTMMC driver(reader);
+  driver.setup();
+  ASSERT_EQ(driver.systems.size(), 3uz);
+  driver.productionTravel.resize(3);
+  // The last window is not crossed, and holds the run.
+  for (std::size_t id = 0; id < 2; ++id) driver.productionTravel[id].crossings = driver.requiredWindowCrossings;
+  for (const auto& system : driver.systems) driver.productionStartCollectionMatrices.push_back(system.tmmc.cmatrix);
+  // One block of every batch differs in the increments of the first window, by too little to fail the area.
+  auto batch = [&](double variation)
+  {
+    for (std::size_t id = 0; id < 3; ++id)
+    {
+      auto& m = driver.systems[id].tmmc;
+      for (std::size_t b = 0; b < driver.numberOfBlocks; ++b)
+      {
+        for (std::size_t i = 0; i < m.cmatrix.size(); ++i)
+        {
+          const auto n = m.minMacrostate + i;
+          m.cmatrix[i] += n ? double3(1, 198, 1) : double3(0, 100, 100);
+          if (id == 0uz && b == 0uz && n) m.cmatrix[i] += double3(0, -variation, variation);
+        }
+        driver.blockCollectionMatrices[id].push_back(m.cmatrix);
+      }
+    }
+  };
+  std::vector<double> priority(3);
+  batch(0.02);
+  EXPECT_FALSE(driver.checkProduction(10000, priority));
+  const auto& check = driver.outputJson["output"]["tmmc"]["productionChecks"][0];
+  ASSERT_EQ(check.at("betConsecutivePasses"), 1) << check.dump();
+  // The first pass is confirmed by the windows of the area, and nothing goes on besides what is waited for.
+  EXPECT_TRUE(check.at("continuedWalkerIds").empty()) << check.dump();
+  EXPECT_FALSE(check.at("betErrorIncrements").empty()) << check.dump();
+
+  batch(0.02);
+  EXPECT_FALSE(driver.checkProduction(20000, priority));
+  ASSERT_EQ(check.at("betConsecutivePasses"), 2) << check.dump();
+  EXPECT_EQ(check.at("walkerIds"), std::vector<std::size_t>{2}) << check.dump();
+  EXPECT_TRUE(check.at("betErrorIncrements").empty());
+  ASSERT_FALSE(check.at("betContinuedIncrements").empty()) << check.dump();
+  // The first window has the increments that add more than their share. It goes on, and is not waited for.
+  EXPECT_EQ(check.at("continuedWalkerIds"), std::vector<std::size_t>{0}) << check.dump();
+  EXPECT_EQ(driver.activeWalkers, (std::vector<std::size_t>{2, 0, 1}));
+  const auto& history = driver.outputJson["output"]["tmmc"]["productionCheckHistory"][0];
+  EXPECT_EQ(history.back().at("continuedWalkerIds"), std::vector<std::size_t>{0});
+  // The thread that is left runs a helper of the window in need, in the slot of the paused walker.
+  priority = {0.0, 0.0, 1.0};
+  driver.scheduleHelpers(20000, true, priority);
+  ASSERT_EQ(driver.helpers.size(), 1uz);
+  EXPECT_EQ(driver.helpers.front().slot, 1uz);
+  EXPECT_EQ(driver.helpers.front().target, 2uz);
+
+  // With the last window crossed the run ends, whatever still went on.
+  driver.productionTravel[2].crossings = driver.requiredWindowCrossings;
+  batch(0.02);
+  EXPECT_TRUE(driver.checkProduction(30000, priority)) << check.dump();
+  EXPECT_TRUE(check.at("continuedWalkerIds").empty());
+  EXPECT_EQ(driver.activeWalkers, (std::vector<std::size_t>{0, 0, 0}));
+}
+
+// A walker that goes on takes the thread of a helper. Both are counted on one scale: a window in need by its score
+// over the trajectories that it has, a paused one by its part of the error of the area over the target.
+TEST(PARALLEL_TMMC_BET, walkers_that_go_on_share_the_spare_threads_with_the_helpers)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  auto input = betStoppingInput();
+  input["NumberOfWindows"] = 6;
+  input["NumberOfThreads"] = 6;
+  TemporaryInput file(input, "shared_threads", workspace.path());
+  InputReader reader(file.path().filename().string());
+  ParallelTMMC driver(reader);
+  driver.setup();
+  ASSERT_EQ(driver.systems.size(), 6uz);
+  ASSERT_TRUE(driver.adaptiveWalkers);
+  const std::vector<std::size_t> needed{0, 0, 0, 0, 1, 1};
+  const std::vector<double> claims{0.01, 0.4, 1.5, 0.5, 0.0, 0.0};
+  const std::vector<double> priority{0.0, 0.0, 0.0, 0.0, 1.0, 1.0};
+
+  // Four threads are left: 1.5 and 0.5 go before the first helpers (1/2 each, the walker first at equal value),
+  // and those before 0.4.
+  driver.activeWalkers = needed;
+  EXPECT_EQ(driver.continueWalkers(claims, priority), (std::vector<std::size_t>{2, 3}));
+  EXPECT_EQ(driver.activeWalkers, (std::vector<std::size_t>{0, 0, 2, 2, 1, 1}));
+  driver.scheduleHelpers(10000, true, priority);
+  ASSERT_EQ(driver.helpers.size(), 2uz);
+  EXPECT_EQ(driver.helpers[0].slot, 0uz);
+  EXPECT_EQ(driver.helpers[0].target, 4uz);
+  EXPECT_EQ(driver.helpers[1].slot, 1uz);
+  EXPECT_EQ(driver.helpers[1].target, 5uz);
+  driver.helpers.clear();
+
+  // Without helpers to schedule, every thread that is left goes to a walker, the largest claims first.
+  driver.activeWalkers = needed;
+  EXPECT_EQ(driver.continueWalkers(claims, {}), (std::vector<std::size_t>{0, 1, 2, 3}));
+  driver.adaptiveWalkers = false;
+  driver.activeWalkers = needed;
+  EXPECT_EQ(driver.continueWalkers(claims, priority), (std::vector<std::size_t>{0, 1, 2, 3}));
+  driver.adaptiveWalkers = true;
+
+  // No more walkers run than there are threads.
+  driver.numberOfThreads = 4;
+  driver.activeWalkers = needed;
+  EXPECT_EQ(driver.continueWalkers(claims, {}), (std::vector<std::size_t>{2, 3}));
+  driver.numberOfThreads = 2;
+  driver.activeWalkers = needed;
+  EXPECT_TRUE(driver.continueWalkers(claims, {}).empty());
+  EXPECT_EQ(driver.activeWalkers, needed);
+  driver.numberOfThreads = 6;
+
+  // A window without a part in the area stays paused, and so does every window of a run that ends.
+  driver.activeWalkers = needed;
+  EXPECT_EQ(driver.continueWalkers(std::vector<double>{0.0, 0.0, 0.3, 0.0, 0.0, 0.0}, {}),
+            std::vector<std::size_t>{2});
+  EXPECT_EQ(driver.activeWalkers, (std::vector<std::size_t>{0, 0, 2, 0, 1, 1}));
+}
+
 // Changing just C changes the dilute loading but leaves the fitted monolayer
 // capacity unchanged. The two precision criteria should disagree.
 TEST(PARALLEL_TMMC_BET, combined_targets_keep_sampling_for_dilute_loading)

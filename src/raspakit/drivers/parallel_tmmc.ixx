@@ -471,6 +471,8 @@ export struct ParallelTMMC
   // Frozen direct CBMC weight per temperature and integer increment.
   std::vector<std::vector<double>> directWeights;
   std::vector<WindowTravelTest> productionTravel;
+  /// Per walker in an automatic production: 0 for one that is paused, 1 for one that the run waits for, and 2 for
+  /// one that goes on for the BET area without being waited for.
   std::vector<std::size_t> activeWalkers;
   // A paused slot can run an extra trajectory. The original walker and its
   // production history stay intact, ready to resume in their own window.
@@ -615,6 +617,9 @@ export struct ParallelTMMC
 
   std::size_t workerCount() const { return numberOfThreads ? std::min(numberOfThreads, numberOfWalkers) : numberOfWalkers; }
   void scheduleHelpers(std::size_t completedCycles, bool canStart, std::span<const double> priority);
+  /// Lets paused walkers go on with the threads that the walkers in need of sampling leave, by their claims and
+  /// against the helpers that 'priority' asks for. Returns them, and marks them in 'activeWalkers'.
+  std::vector<std::size_t> continueWalkers(std::span<const double> claims, std::span<const double> priority);
   void collectHelpers(std::size_t block);
   void performHelperCycle(ProductionHelper& helper, std::size_t block);
   /// The crossings of a window in production by its own walker and its helpers, which may have stopped.
