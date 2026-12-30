@@ -1769,27 +1769,32 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, only_increments_that_can_change_the_isotherm_
     }
     return moment / sum;
   };
+  auto gridPressure = [&](std::size_t i)
+  {
+    const auto [low, high] = simulation.reweightingPressureRange;
+    return low * std::pow(high / low, static_cast<double>(i) / 6.0);
+  };
+  auto changeAt = [&](const std::vector<std::size_t>& increments, double pressure)
+  {
+    double total = 0.0;
+    for (auto n : increments)
+    {
+      double change = 0.0;
+      for (double sign : {-1.0, 1.0})
+      {
+        auto shifted = logPi;
+        for (auto k = n + 1uz; k < shifted.size(); ++k) shifted[k] += sign * deviations.at(n);
+        change = std::max(change, std::abs(loading(shifted, pressure) / loading(logPi, pressure) - 1.0));
+      }
+      total += change;
+    }
+    return total;
+  };
   auto largestChange = [&](const std::vector<std::size_t>& increments)
   {
     double largest = 0.0;
-    const auto [low, high] = simulation.reweightingPressureRange;
     for (std::size_t i = 0; i < parameters.reweightingNumberOfPressures; ++i)
-    {
-      const double pressure = low * std::pow(high / low, static_cast<double>(i) / 6.0);
-      double total = 0.0;
-      for (auto n : increments)
-      {
-        double change = 0.0;
-        for (double sign : {-1.0, 1.0})
-        {
-          auto shifted = logPi;
-          for (auto k = n + 1uz; k < shifted.size(); ++k) shifted[k] += sign * deviations.at(n);
-          change = std::max(change, std::abs(loading(shifted, pressure) / loading(logPi, pressure) - 1.0));
-        }
-        total += change;
-      }
-      largest = std::max(largest, total);
-    }
+      largest = std::max(largest, changeAt(increments, gridPressure(i)));
     return largest;
   };
 
@@ -1849,8 +1854,10 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, only_increments_that_can_change_the_isotherm_
     auto text = combinedOutput();
     return text.substr(text.rfind("Collection-matrix support"));
   };
+  const auto& support = simulation.outputJson["output"]["tmmc"]["isothermSupport"][0];
   const auto low = report(2.0e4);
   EXPECT_FALSE(low.contains("WARNING: poorly converged")) << low;
+  EXPECT_FALSE(support.contains("poorlyConvergedIncrements")) << support.dump();
   EXPECT_TRUE(combinedOutput().contains("shared increments differ by more than 0.5."));
   EXPECT_FALSE(combinedOutput().contains("WARNING: window overlap"));
   EXPECT_TRUE(low.contains(std::format("without effect:   N = {}, 6--7:", right.minMacrostate))) << low;
@@ -1858,6 +1865,66 @@ TEST(PARALLEL_TMMC_CONVERGED_BIAS, only_increments_that_can_change_the_isotherm_
   EXPECT_TRUE(high.contains(std::format("poorly converged increments out of N = {}, 6--7:", right.minMacrostate)))
       << high;
   EXPECT_FALSE(high.contains("without effect")) << high;
+
+  // The warning names molecule counts. It also has to tell at which pressures the loading depends on them: those at
+  // which these increments can change it by more than the limit of 1%.
+  const std::vector<std::size_t> poor{right.minMacrostate, 6uz, 7uz};
+  EXPECT_EQ(support.at("poorlyConvergedIncrements"), poor) << support.dump();
+  EXPECT_EQ(support.at("poorlyConvergedLoadingLimit"), 0.01);
+  EXPECT_NEAR(support.at("poorlyConvergedLoadingChange").get<double>(), largestChange(poor), 1.0e-6);
+  std::vector<std::pair<double, double>> expected;
+  bool open = false;
+  for (std::size_t i = 0; i < parameters.reweightingNumberOfPressures; ++i)
+  {
+    const bool above = changeAt(poor, gridPressure(i)) > 0.01;
+    if (above && !open) expected.push_back({gridPressure(i), gridPressure(i)});
+    if (above) expected.back().second = gridPressure(i);
+    open = above;
+  }
+  // (at the lowest of the seven pressures nothing above the first molecules is probable)
+  ASSERT_FALSE(expected.empty());
+  EXPECT_GT(expected.front().first, 1.0e3);
+  const auto bands = support.at("poorlyConvergedPressuresPa").get<std::vector<std::pair<double, double>>>();
+  ASSERT_EQ(bands.size(), expected.size()) << support.dump();
+  EXPECT_TRUE(high.contains("These increments can change the loading by more than 1% at\n")) << high;
+  for (std::size_t i = 0; i < bands.size(); ++i)
+  {
+    EXPECT_NEAR(bands[i].first, expected[i].first, 1.0e-9 * expected[i].first);
+    EXPECT_NEAR(bands[i].second, expected[i].second, 1.0e-9 * expected[i].second);
+    const auto [first, last] = bands[i];
+    EXPECT_TRUE(high.contains(last > first ? std::format("                 {:.4g} -- {:.4g} Pa\n", first, last)
+                                           : std::format("                 {:.4g} Pa\n", first)))
+        << high;
+  }
+  // (no BET area here, so nothing about a BET window)
+  EXPECT_TRUE(high.contains("not\n             reliable; run longer.")) << high;
+  EXPECT_FALSE(high.contains("BET section")) << high;
+
+  // Increments can stay within the limit by themselves and pass it only together with the ones without effect, which
+  // were taken first. The report says so, and gives the pressure at which they change the loading most.
+  std::size_t found = 0;
+  for (double pressure = 2.0e4; pressure < 1.0e6; pressure *= 1.02)
+  {
+    const auto text = report(pressure);
+    if (!support.contains("poorlyConvergedIncrements")) continue;
+    const double change = support.at("poorlyConvergedLoadingChange").get<double>();
+    if (change > 0.01) continue;
+    ++found;
+    SCOPED_TRACE(text);
+    const auto within = support.at("poorlyConvergedIncrements").get<std::vector<std::size_t>>();
+    EXPECT_NEAR(change, largestChange(within), 1.0e-6);
+    const auto single = support.at("poorlyConvergedPressuresPa").get<std::vector<std::pair<double, double>>>();
+    ASSERT_EQ(single.size(), 1uz);
+    EXPECT_EQ(single[0].first, single[0].second);
+    EXPECT_NEAR(changeAt(within, single[0].first), change, 1.0e-6);
+    EXPECT_TRUE(text.contains(std::format("             These increments change the loading by at most {:.2g}% (at "
+                                          "{:.4g} Pa),\n             which is more than 1% only together with the "
+                                          "uncertain increments without effect.\n",
+                                          100.0 * change, single[0].first)));
+    EXPECT_TRUE(text.contains("uncertain increments without effect:   N = "));
+    EXPECT_FALSE(text.contains("can change the loading by more than"));
+  }
+  EXPECT_GT(found, 0uz);
 }
 
 // A production with only a BET target stops the windows that the area does not need. The report has to say where the
@@ -1883,6 +1950,34 @@ TEST(TMMC_HYBRID, loading_errors_are_reported_inside_and_outside_the_BET_window)
   EXPECT_EQ(result.lowestAboveLimit, 1.0);
   EXPECT_EQ(result.highestAboveLimit, 80.0);
   EXPECT_EQ(tmmcLoadingPrecision(points, 300.0, 1000.0, 0.01).above.pressure, 0.0);
+}
+
+// The warning about poorly converged increments names molecule counts. The report gives the pressures at which the
+// loading depends on them, and for a BET area whether those lie below, in or above its window.
+TEST(TMMC_HYBRID, the_pressures_of_poorly_converged_increments_are_placed_to_the_BET_window)
+{
+  const std::vector<double> pressures{1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0};
+  const std::vector<double> changes{0.02, 0.03, 0.01, 0.0, 0.011, 0.0, 0.5, 0.2};
+  // (a change at the limit is not above it)
+  const auto bands = tmmcPressureBands(pressures, changes, 0.01);
+  ASSERT_EQ(bands.size(), 3uz);
+  EXPECT_EQ(bands[0].low, 1.0);
+  EXPECT_EQ(bands[0].high, 2.0);
+  EXPECT_EQ(bands[1].low, 16.0);
+  EXPECT_EQ(bands[1].high, 16.0);
+  EXPECT_EQ(bands[2].low, 64.0);
+  EXPECT_EQ(bands[2].high, 128.0);
+  using Position = TMMCPressureBand::Position;
+  EXPECT_EQ(bands[0].position(4.0, 32.0), Position::Below);
+  EXPECT_EQ(bands[1].position(4.0, 32.0), Position::Inside);
+  EXPECT_EQ(bands[2].position(4.0, 32.0), Position::Above);
+  // A stretch that reaches into the window is in it.
+  EXPECT_EQ(bands[0].position(2.0, 32.0), Position::Inside);
+  EXPECT_EQ(bands[2].position(4.0, 64.0), Position::Inside);
+  EXPECT_EQ(bands[2].position(4.0, 100.0), Position::Inside);
+  EXPECT_EQ(bands[2].position(1.0, 1000.0), Position::Inside);
+  EXPECT_TRUE(tmmcPressureBands(pressures, changes, 0.5).empty());
+  EXPECT_TRUE(tmmcPressureBands({}, {}, 0.0).empty());
 }
 
 // Equilibration qualifies a slow window with the crossings of all test walkers together. Production has to accept the

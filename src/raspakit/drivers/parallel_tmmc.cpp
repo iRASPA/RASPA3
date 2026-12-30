@@ -3363,6 +3363,32 @@ TMMCLoadingPrecision tmmcLoadingPrecision(std::span<const TMMCIsothermPoint> iso
   return result;
 }
 
+TMMCPressureBand::Position TMMCPressureBand::position(double windowLow, double windowHigh) const
+{
+  if (high < windowLow) return Position::Below;
+  if (low > windowHigh) return Position::Above;
+  return Position::Inside;
+}
+
+std::vector<TMMCPressureBand> tmmcPressureBands(std::span<const double> pressures, std::span<const double> values,
+                                                double limit)
+{
+  std::vector<TMMCPressureBand> bands;
+  bool open = false;
+  for (std::size_t i = 0; i < std::min(pressures.size(), values.size()); ++i)
+  {
+    if (!(values[i] > limit))
+    {
+      open = false;
+      continue;
+    }
+    if (!open) bands.push_back({pressures[i], pressures[i]});
+    bands.back().high = pressures[i];
+    open = true;
+  }
+  return bands;
+}
+
 std::optional<TMMCCeilingEstimate> tmmcEstimateCeiling(std::size_t lower, std::size_t floor, std::size_t limit,
                                                        std::span<const double> first, std::span<const double> second,
                                                        double loadingLimit)
@@ -7370,6 +7396,8 @@ struct NegligibleIncrements
   double loadingChange{};         ///< Largest relative change of the loading by all of them together.
   std::size_t pressureIndex{};    ///< Where that is.
   double betChange{};             ///< Their relative change of the BET area.
+  /// Per pressure, the relative change of the loading by the uncertain increments that are not among these.
+  std::vector<double> otherChanges;
 };
 
 // Which poorly known increments cannot change the requested results noticeably? An increment that is off by d scales
@@ -7417,13 +7445,18 @@ NegligibleIncrements negligibleIncrements(const std::vector<double>& logPi, std:
   std::iota(order.begin(), order.end(), 0uz);
   std::ranges::stable_sort(order, {}, [&](std::size_t u) { return std::ranges::max(changes[u]); });
   std::vector<double> total(pressures);
+  result.otherChanges.assign(pressures, 0.0);
   for (const auto u : order)
   {
     const auto j = uncertain[u];
     const double bet = result.betChange + (betGradient.empty() ? 0.0 : std::abs(betGradient[j]) * deviations[j]);
     auto sum = total;
     for (std::size_t i = 0; i < pressures; ++i) sum[i] += changes[u][i];
-    if (std::ranges::max(sum) > loadingTolerance || (!betGradient.empty() && bet > betTolerance)) continue;
+    if (std::ranges::max(sum) > loadingTolerance || (!betGradient.empty() && bet > betTolerance))
+    {
+      for (std::size_t i = 0; i < pressures; ++i) result.otherChanges[i] += changes[u][i];
+      continue;
+    }
     total = std::move(sum);
     result.betChange = bet;
     result.increments.push_back(lowest + j);
@@ -9484,6 +9517,21 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
         incrementError[index] = jackknifeErrorEstimate(leaveOneOutValues, increments[index], availableBlocks);
       }
     }
+    // The poorly converged increments that can change the loading, and where they do: the pressures at which they
+    // can change it by more than the limit, or the one at which they change it most if they stay within the limit
+    // (which they then pass only together with the uncertain increments without effect). The warning named the
+    // molecule counts only. For CBMC of argon at 87 K it was given for 76 to 82 atoms in MRT and for 27 to 36 in MOR,
+    // loadings that the isotherm passes near 2 Pa and 0.1 Pa with BET windows of 1723 to 5711 Pa and 456 to 861 Pa,
+    // and for 395 atoms in ITT, passed near 37 kPa above a window of 3716 to 6837 Pa. Whether the BET window was
+    // concerned had to be worked out from the isotherm.
+    std::vector<std::size_t> poorIncrements;
+    std::vector<TMMCPressureBand> poorBands;
+    double poorLimit = 0.0, poorChange = 0.0;
+    auto bandText = [](const TMMCPressureBand& band)
+    {
+      return band.high > band.low ? std::format("{:.4g} -- {:.4g} Pa", band.low, band.high)
+                                  : std::format("{:.4g} Pa", band.low);
+    };
     {
       // consecutive molecule counts as ranges: "3--7, 12"
       auto ranges = [&](const std::vector<std::size_t>& indices) -> std::string
@@ -9558,12 +9606,27 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
         for (std::size_t i = 0; i < reweightingNumberOfPressures; ++i)
           deltas.push_back(logBetaFugacityToDelta(
               fugacityOfPressure(gridPressure(reweightingPressureRange, reweightingNumberOfPressures, i))));
-        negligible =
-            negligibleIncrements(logPi, minMacrostate, deltas, deviations,
-                                 std::min(negligibleLoadingChange, targetRelativeLoadingError.value_or(1.0)));
+        poorLimit = std::min(negligibleLoadingChange, targetRelativeLoadingError.value_or(1.0));
+        negligible = negligibleIncrements(logPi, minMacrostate, deltas, deviations, poorLimit);
         std::erase_if(poor, [&](std::size_t index)
                       { return std::ranges::binary_search(negligible.increments, minMacrostate + index); });
+        if (!poor.empty())
+        {
+          std::vector<double> pressures;
+          for (std::size_t i = 0; i < deltas.size(); ++i)
+            pressures.push_back(gridPressure(reweightingPressureRange, reweightingNumberOfPressures, i));
+          const auto& changes = negligible.otherChanges;
+          const auto largest = std::ranges::max_element(changes);
+          poorChange = *largest;
+          poorBands = tmmcPressureBands(pressures, changes, poorLimit);
+          if (poorBands.empty())
+          {
+            const auto pressure = pressures[static_cast<std::size_t>(largest - changes.begin())];
+            poorBands.push_back({pressure, pressure});
+          }
+        }
       }
+      for (const auto index : poor) poorIncrements.push_back(minMacrostate + index);
       if (!poor.empty())
       {
         // A production that only had to reach a precise BET area did so. It stops the windows that the area does not
@@ -9572,12 +9635,44 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
                              targetRelativeBETAreaError && !targetRelativeLoadingError;
         std::print(stream,
                    "    WARNING: poorly converged increments out of N = {}: error or difference between windows\n"
-                   "             above {}, or not measured in every block. {}\n",
-                   ranges(poor), poorlyConvergedIncrementError,
-                   onlyBET ? "The BET area reached its target, but the\n"
-                             "             loadings that depend on these increments are not reliable. The BET section\n"
-                             "             lists the loading errors inside and outside the BET window."
-                           : "The isotherms and the BET area are not\n             reliable; run longer.");
+                   "             above {}, or not measured in every block. ",
+                   ranges(poor), poorlyConvergedIncrementError);
+        // (where they matter: see 'poorBands'. Increments that stay within the limit by themselves pass it only
+        // together with the ones without effect, and are no reason to distrust the loadings that depend on them.)
+        const bool located = !poorBands.empty(), within = located && !(poorChange > poorLimit);
+        const auto small =
+            !within ? std::string()
+                    : std::format("increments change the loading by at most {:.2g}% (at {}),\n"
+                                  "             which is more than {:.2g}% only together with the uncertain "
+                                  "increments without effect.\n",
+                                  100.0 * poorChange, bandText(poorBands.front()), 100.0 * poorLimit);
+        if (!onlyBET)
+        {
+          std::print(stream, "The isotherms and the BET area are not\n             reliable; run longer.\n");
+          if (within) std::print(stream, "             These {}", small);
+          if (located && !within)
+            std::print(stream, "             These increments can change the loading by more than {:.2g}% at\n",
+                       100.0 * poorLimit);
+        }
+        else if (!located)
+          std::print(stream,
+                     "The BET area reached its target, but the\n"
+                     "             loadings that depend on these increments are not reliable. The BET section\n"
+                     "             lists the loading errors inside and outside the BET window.\n");
+        else if (within)
+          std::print(stream, "The BET area reached its target. These\n             {}", small);
+        else
+          std::print(stream,
+                     "The BET area reached its target, but the\n"
+                     "             loadings that depend on these increments are not reliable: they can change the\n"
+                     "             loading by more than {:.2g}% at\n",
+                     100.0 * poorLimit);
+        if (located && !within)
+          for (const auto& band : poorBands) std::print(stream, "                 {}\n", bandText(band));
+        if (onlyBET && located)
+          std::print(stream,
+                     "             The BET section tells whether that is below, in or above the BET window, and\n"
+                     "             lists the loading errors inside and outside it.\n");
       }
       if (!negligible.increments.empty())
       {
@@ -9788,6 +9883,17 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
                 {"connected", fullSupport},
                 {"errorsAvailable", errorsAvailable},
                 {"missingLoadingLimit", missingLoadingLimit(*this)}};
+    if (!poorIncrements.empty())
+    {
+      validity["poorlyConvergedIncrements"] = poorIncrements;
+      auto& bands = validity["poorlyConvergedPressuresPa"] = nlohmann::json::array();
+      for (const auto& band : poorBands) bands.push_back({band.low, band.high});
+      if (!poorBands.empty())
+      {
+        validity["poorlyConvergedLoadingChange"] = poorChange;
+        validity["poorlyConvergedLoadingLimit"] = poorLimit;
+      }
+    }
     // The loadings above an end that production found are no part of the results (see updateProductionEnd). The limit
     // of what they could add stands in for the estimate of the missing loading, which needs a measured tail.
     if (top < maxMacrostate)
@@ -10276,6 +10382,28 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
               std::print(stream,
                          "        Only the BET area had a precision target. Set 'TMMCTargetRelativeLoadingError' as\n"
                          "        well for the loadings at every pressure.\n");
+          }
+          if (!poorBands.empty())
+          {
+            if (poorChange > poorLimit)
+              std::print(stream,
+                         "    Pressures at which the poorly converged increments can change the loading by more than "
+                         "{:.2g}%\n",
+                         100.0 * poorLimit);
+            else
+              std::print(stream, "    Pressure at which the poorly converged increments change the loading most\n");
+            for (const auto& band : poorBands)
+            {
+              const auto position = band.position(low, high);
+              const bool below = position == TMMCPressureBand::Position::Below;
+              const bool above = position == TMMCPressureBand::Position::Above;
+              std::print(stream, "        {:<44} {}\n",
+                         below ? "below the BET window:" : above ? "above the BET window:" : "in the BET window:",
+                         bandText(band));
+              report["poorlyConvergedIncrements"].push_back(
+                  {{"pressuresPa", {band.low, band.high}},
+                   {"position", below ? "belowWindow" : above ? "aboveWindow" : "insideWindow"}});
+            }
           }
         }
         outputJson["output"]["tmmc"]["bet"].push_back(std::move(betJson));

@@ -3063,6 +3063,85 @@ TEST(PARALLEL_TMMC_BET, a_step_that_only_the_helpers_of_a_window_take_is_not_wai
   EXPECT_EQ(driver.productionTop(0), 32uz);
 }
 
+// A production that only had to reach a precise BET area can end with poorly converged increments. The warning named
+// their molecule counts, and whether the loadings that depend on them are those of the BET window had to be worked out
+// from the isotherm. The report gives the pressures, and the BET section where they lie to the window.
+TEST(PARALLEL_TMMC_BET, the_report_places_poorly_converged_increments_to_the_BET_window)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  auto input = betStoppingInput();
+  input["NumberOfWindows"] = 3;
+  input["NumberOfThreads"] = 3;
+  TemporaryInput file(input, "poor_increment", workspace.path());
+  InputReader reader(file.path().filename().string());
+  ParallelTMMC driver(reader);
+  driver.setup();
+  ASSERT_EQ(driver.systems.size(), 3uz);
+  driver.productionTravel.resize(3);
+  for (auto& travel : driver.productionTravel) travel.crossings = driver.requiredWindowCrossings;
+  for (const auto& system : driver.systems) driver.productionStartCollectionMatrices.push_back(system.tmmc.cmatrix);
+  // All loadings are equally probable. The insertion at 5 molecules is not accepted in the first block.
+  for (std::size_t id = 0; id < 3; ++id)
+  {
+    auto& m = driver.systems[id].tmmc;
+    for (std::size_t b = 0; b < driver.numberOfBlocks; ++b)
+    {
+      for (std::size_t i = 0; i < m.cmatrix.size(); ++i)
+      {
+        const auto n = m.minMacrostate + i;
+        m.cmatrix[i] += n == 0 ? double3(0, 100, 100) : n == 5 && b == 0 ? double3(1, 199, 0) : double3(1, 198, 1);
+      }
+      driver.blockCollectionMatrices[id].push_back(m.cmatrix);
+    }
+  }
+  driver.productionConverged = true;
+  driver.performTransitionMatrixAnalysis();
+  driver.stream.flush();
+  std::ifstream written("output/output.parallel_tmmc.txt");
+  const std::string text{std::istreambuf_iterator<char>(written), std::istreambuf_iterator<char>()};
+
+  const auto& support = driver.outputJson["output"]["tmmc"]["isothermSupport"][0];
+  ASSERT_TRUE(support.contains("poorlyConvergedIncrements")) << support.dump();
+  EXPECT_EQ(support.at("poorlyConvergedIncrements"), std::vector<std::size_t>{5});
+  EXPECT_EQ(support.at("poorlyConvergedLoadingLimit"), 0.01);
+  EXPECT_GT(support.at("poorlyConvergedLoadingChange").get<double>(), 0.01);
+  const auto bands = support.at("poorlyConvergedPressuresPa").get<std::vector<std::pair<double, double>>>();
+  // The loading reaches these molecule counts least at the low pressures: one stretch, up to the highest pressure.
+  ASSERT_EQ(bands.size(), 1uz) << support.dump();
+  EXPECT_GT(bands[0].first, 1.0);
+  EXPECT_LT(bands[0].first, bands[0].second);
+  EXPECT_DOUBLE_EQ(bands[0].second, 40000.0);
+  const auto stretch = std::format("{:.4g} -- {:.4g} Pa\n", bands[0].first, bands[0].second);
+  EXPECT_TRUE(text.contains("WARNING: poorly converged increments out of N = 5:")) << text;
+  EXPECT_TRUE(text.contains("The BET area reached its target, but the\n"
+                            "             loadings that depend on these increments are not reliable: they can "
+                            "change the\n"
+                            "             loading by more than 1% at\n"
+                            "                 " + stretch +
+                            "             The BET section tells whether that is below, in or above the BET window, "
+                            "and\n"
+                            "             lists the loading errors inside and outside it.\n"))
+      << text;
+
+  // The BET section places that stretch to the window of the fit.
+  const auto& errors = driver.outputJson["output"]["tmmc"]["bet"][0].at("loadingErrors");
+  const auto window = errors.at("windowPa").get<std::pair<double, double>>();
+  ASSERT_EQ(errors.at("poorlyConvergedIncrements").size(), 1uz) << errors.dump();
+  const auto& placed = errors["poorlyConvergedIncrements"][0];
+  EXPECT_EQ((placed.at("pressuresPa").get<std::pair<double, double>>()), bands[0]);
+  const std::string position = bands[0].second < window.first    ? "below"
+                               : bands[0].first > window.second ? "above"
+                                                                : "in";
+  EXPECT_EQ(placed.at("position"), position == "in" ? "insideWindow" : position + "Window") << errors.dump();
+  // (after the largest errors of the loading, which it does not interrupt)
+  EXPECT_TRUE(text.contains("well for the loadings at every pressure.\n"
+                            "    Pressures at which the poorly converged increments can change the loading by more "
+                            "than 1%\n" +
+                            std::format("        {:<44} {}", position + " the BET window:", stretch)))
+      << text;
+}
+
 // The windows that the BET area is read from stopped as soon as the area had passed its test, also when the run went
 // on for other windows. The area and its error were then those of that check until the end, and the error of five
 // blocks that happens to be low at one check stayed the error of the result.

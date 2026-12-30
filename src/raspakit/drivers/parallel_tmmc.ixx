@@ -367,6 +367,21 @@ export struct TMMCLoadingPrecision
 export TMMCLoadingPrecision tmmcLoadingPrecision(std::span<const TMMCIsothermPoint> isotherm, double windowLow,
                                                  double windowHigh, double limit);
 
+/// A stretch of consecutive pressures of an isotherm, and where it lies to a BET window. The warning about poorly
+/// converged increments named the molecule counts only: whether the loadings that depend on them are those of the BET
+/// window, or loadings far below or above it, had to be worked out from the isotherm.
+export struct TMMCPressureBand
+{
+  double low{0.0}, high{0.0};  ///< The first and the last pressure of the stretch [Pa].
+  enum class Position { Below, Inside, Above };
+  /// Below the window, above it, or inside it, which a stretch that only overlaps the window is as well.
+  [[nodiscard]] Position position(double windowLow, double windowHigh) const;
+};
+
+/// The stretches of consecutive pressures at which 'values' is above 'limit'.
+export std::vector<TMMCPressureBand> tmmcPressureBands(std::span<const double> pressures,
+                                                       std::span<const double> values, double limit);
+
 /// The three TMMC isotherm branches at one temperature.
 export struct TMMCIsotherm
 {

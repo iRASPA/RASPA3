@@ -1950,6 +1950,22 @@ only its helpers take is not waited for. The final report warns about
 poorly converged increments only if they matter, and otherwise gives
 their effect on the loading.
 
+The warning names the molecule counts of these increments and the
+pressures at which the loading depends on them: the stretches of the
+isotherm where they can change the loading by more than the limit, each
+in its least favourable direction. Increments that stay within the limit
+by themselves were left over because the accepted ones had used it up.
+For those the warning gives their largest change and its pressure
+instead. With a BET area, the section on the loading errors then tells
+for each stretch whether it lies below, in or above the BET window. In
+argon on MRT at 87 K the increments out of 76 to 82 molecules matter
+between 1.4 and 2.7 Pa, three decades below a BET window of 1723 to
+5711 Pa. `isothermSupport[]` records `poorlyConvergedIncrements`,
+`poorlyConvergedPressuresPa`, `poorlyConvergedLoadingChange` and
+`poorlyConvergedLoadingLimit`, and `bet[].loadingErrors` lists each
+stretch with its `position` (`belowWindow`, `insideWindow` or
+`aboveWindow`) in `poorlyConvergedIncrements`.
+
 Raw pathway differences remain in `pathways`. A mixed-path difference
 can block production when both direct rows have at least 64 trials, both
 direct acceptance sums reach 16, and the difference exceeds both 0.5 and
