@@ -39,7 +39,7 @@ void GridBlockingSpheres::run(const PairInteractions &interactions, const Crysta
     throw std::runtime_error(
         std::format("GridBlockingSpheres: probe atom '{}' not found in the force field\n", probePseudoAtom));
   }
-  this->probeRadius = 0.5 * interactions[probeType.value()].sizeParameter;
+  this->probeRadius = interactions.radius(probeType.value());
   this->gridSeconds = grid.seconds;
 
   // (the pocket fraction is a count of points over the number of points: of no points, 0 / 0)

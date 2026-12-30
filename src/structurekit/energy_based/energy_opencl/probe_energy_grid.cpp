@@ -82,7 +82,7 @@ ProbeEnergyGrid ProbeEnergyGridOpenCL::compute(const PairInteractions &interacti
   for (std::size_t i = 0; i < fractionalPositions.size(); ++i)
   {
     std::size_t atomType = framework.atoms[i].type;
-    double sigma = interactions(probeType.value(), atomType).sizeParameter;
+    double sigma = interactions.lennardJones(probeType.value(), atomType).sizeParameter;
     double epsilon = interactions(probeType.value(), atomType).strengthParameter;
 
     positions[i] = {{cl_float(fractionalPositions[i].x), cl_float(fractionalPositions[i].y),

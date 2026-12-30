@@ -74,7 +74,7 @@ void GridPoreAnalysis::run(const PairInteractions &interactions, const Crystal &
     throw std::runtime_error(std::format("GridPoreAnalysis: probe atom '{}' not found in the force field\n",
                                          probePseudoAtom));
   }
-  this->probeRadius = 0.5 * interactions[probeType.value()].sizeParameter;
+  this->probeRadius = interactions.radius(probeType.value());
 
   // (the report divides the cell among the points of the grid)
   grid.requirePoints("GridPoreAnalysis");

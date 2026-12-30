@@ -4524,3 +4524,158 @@ TEST(INPUT_READER, an_interval_of_zero_is_read_where_zero_switches_it_off)
                     "interval_sample_zero"),
                std::runtime_error);
 }
+
+// A reaction takes molecules and gives molecules, and its lambda settings are in the range of a lambda. A reaction
+// with molecules on one side only was read (only the one with none on both sides was refused), and the three
+// lambda settings were taken as they came, a value that is not a number passed over.
+TEST(INPUT_READER, a_reaction_has_two_sides_and_lambda_settings_in_the_range_of_a_lambda)
+{
+  // what the reader says of the input, nothing where it reads it
+  auto errorOf = [](auto&& change, std::string_view label) -> std::string
+  {
+    TemporaryDirectory workspace = makeTmmcWorkspace();
+    nlohmann::json input = readTMMCExample();
+    change(input);
+    TemporaryInput temporary(std::move(input), label, workspace.path());
+    ScopedCurrentPath currentPath(workspace.path());
+    try
+    {
+      InputReader reader(temporary.path().filename().string());
+    }
+    catch (const std::exception& error)
+    {
+      return error.what();
+    }
+    return {};
+  };
+  const std::size_t numberOfComponents = readTMMCExample()["Components"].size();
+  ASSERT_GE(numberOfComponents, 1uz);
+  const std::vector<std::size_t> one(numberOfComponents, 1uz);
+  const std::vector<std::size_t> none(numberOfComponents, 0uz);
+  auto reaction = [&](const std::vector<std::size_t>& reactants, const std::vector<std::size_t>& products)
+  {
+    nlohmann::json item;
+    item["Reactants"] = reactants;
+    item["Products"] = products;
+    return item;
+  };
+
+  const std::string oneSided = "takes at least one molecule and gives at least one";
+  EXPECT_NE(errorOf([&](nlohmann::json& input) { input["Systems"][0]["Reactions"] = {reaction(one, none)}; },
+                    "reaction_no_products")
+                .find(oneSided),
+            std::string::npos);
+  EXPECT_NE(errorOf([&](nlohmann::json& input) { input["Systems"][0]["Reactions"] = {reaction(none, one)}; },
+                    "reaction_no_reactants")
+                .find(oneSided),
+            std::string::npos);
+  EXPECT_NE(errorOf([&](nlohmann::json& input) { input["Systems"][0]["Reactions"] = {reaction(none, none)}; },
+                    "reaction_nothing")
+                .find(oneSided),
+            std::string::npos);
+  // (a reaction with both sides is not refused for its sides)
+  const std::string twoSided =
+      errorOf([&](nlohmann::json& input) { input["Systems"][0]["Reactions"] = {reaction(one, one)}; }, "reaction_two");
+  EXPECT_EQ(twoSided.find(oneSided), std::string::npos) << twoSided;
+
+  struct Case
+  {
+    const char* key;
+    nlohmann::json value;
+    bool refused;
+  };
+  const std::vector<Case> cases = {
+      {"MaximumReactionLambdaChange", 0.0, true},          {"MaximumReactionLambdaChange", -0.1, true},
+      {"MaximumReactionLambdaChange", 1.5, true},          {"MaximumReactionLambdaChange", 1.0e300, true},
+      {"MaximumReactionLambdaChange", "0.3", true},        {"MaximumReactionLambdaChange", 1.0, false},
+      {"MaximumReactionLambdaChange", 0.25, false},        {"MaximumReactionLambdaChangeProducts", 0.0, true},
+      {"MaximumReactionLambdaChangeProducts", 2.0, true},  {"MaximumReactionLambdaChangeProducts", 0.5, false},
+      {"LambdaSwitchPoint", -0.01, true},                  {"LambdaSwitchPoint", 1.01, true},
+      {"LambdaSwitchPoint", true, true},                   {"LambdaSwitchPoint", 0.0, false},
+      {"LambdaSwitchPoint", 1.0, false},
+  };
+  for (const Case& entry : cases)
+  {
+    const std::string name = std::format("'{}' must be", entry.key);
+    // for all reactions of the system, and for one of them
+    const std::string ofTheSystem = errorOf(
+        [&](nlohmann::json& input)
+        {
+          input["Systems"][0]["Reactions"] = {reaction(one, one)};
+          input["Systems"][0][entry.key] = entry.value;
+        },
+        "reaction_lambda_system");
+    EXPECT_EQ(ofTheSystem.find(name) != std::string::npos, entry.refused)
+        << entry.key << " " << entry.value.dump() << ": " << ofTheSystem;
+    const std::string ofTheReaction = errorOf(
+        [&](nlohmann::json& input)
+        {
+          nlohmann::json item = reaction(one, one);
+          item[entry.key] = entry.value;
+          input["Systems"][0]["Reactions"] = {item};
+        },
+        "reaction_lambda_reaction");
+    EXPECT_EQ(ofTheReaction.find(std::format("reaction 0: {}", name)) != std::string::npos, entry.refused)
+        << entry.key << " " << entry.value.dump() << ": " << ofTheReaction;
+  }
+}
+
+// The 'Type' of a component is "Adsorbate" or "Cation". Anything else was read as an adsorbate without a word: a
+// "cation" in another spelling, a number, a list.
+TEST(INPUT_READER, the_type_of_a_component_is_adsorbate_or_cation)
+{
+  auto read = [](auto&& change, std::string_view label)
+  {
+    TemporaryDirectory workspace = makeTmmcWorkspace();
+    nlohmann::json input = readTMMCExample();
+    change(input);
+    TemporaryInput temporary(std::move(input), label, workspace.path());
+    ScopedCurrentPath currentPath(workspace.path());
+    InputReader reader(temporary.path().filename().string());
+  };
+  EXPECT_NO_THROW(read([](nlohmann::json& input) { input["Components"][0]["Type"] = "Adsorbate"; }, "type_adsorbate"));
+  EXPECT_NO_THROW(read([](nlohmann::json& input) { input["Components"][0]["Type"] = "cation"; }, "type_cation"));
+  EXPECT_THROW(read([](nlohmann::json& input) { input["Components"][0]["Type"] = "Kation"; }, "type_unknown"),
+               std::runtime_error);
+  EXPECT_THROW(read([](nlohmann::json& input) { input["Components"][0]["Type"] = 1; }, "type_number"),
+               std::runtime_error);
+  EXPECT_THROW(read([](nlohmann::json& input) { input["Components"][0]["Type"] = nlohmann::json::array({"Cation"}); },
+                    "type_list"),
+               std::runtime_error);
+}
+
+// The counts of the force-field settings are whole numbers that are not negative. They were converted from
+// whatever number the key held: -1 became the largest unsigned integer, which passed the test for "at least 1".
+TEST(INPUT_READER, the_counts_of_the_force_field_settings_are_not_negative)
+{
+  auto read = [](const char* key, const nlohmann::json& value)
+  {
+    TemporaryDirectory workspace;
+    nlohmann::json forceField = nlohmann::json::parse(input_reader_fixtures::kBoxForceFieldJson);
+    forceField[key] = value;
+    workspace.write("force_field.json", forceField.dump(2));
+    return ForceField::readForceField(workspace.path().string(), "force_field.json").value();
+  };
+  for (const char* key : {"NumberOfTrialDirections", "NumberOfTorsionTrialDirections", "NumberOfFirstBeadPositions",
+                          "NumberOfTrialMovesPerOpenBead", "RecoilGrowthMaximumRecoilLength",
+                          "RecoilGrowthNumberOfTrialDirections", "NumberOfGridTestPoints"})
+  {
+    EXPECT_THROW(read(key, -1), std::runtime_error) << key;
+    EXPECT_THROW(read(key, 2.5), std::runtime_error) << key;
+    EXPECT_THROW(read(key, "2"), std::runtime_error) << key;
+    EXPECT_NO_THROW(read(key, 2)) << key;
+  }
+  EXPECT_EQ(read("NumberOfTrialDirections", 7).settings.numberOfTrialDirections, 7uz);
+  EXPECT_EQ(read("RecoilGrowthMaximumRecoilLength", 2).settings.recoilGrowthMaximumRecoilLength, 2uz);
+  EXPECT_EQ(read("NumberOfGridTestPoints", 500).settings.numberOfGridTestPoints, 500uz);
+  for (const char* key : {"NumberOfVDWGridPoints", "NumberOfCoulombGridPoints", "NumberOfExternalFieldGridPoints"})
+  {
+    EXPECT_THROW(read(key, nlohmann::json::array({8, -8, 8})), std::runtime_error) << key;
+    EXPECT_THROW(read(key, nlohmann::json::array({8, 8.5, 8})), std::runtime_error) << key;
+    EXPECT_NO_THROW(read(key, nlohmann::json::array({8, 9, 10}))) << key;
+  }
+  EXPECT_EQ(read("NumberOfExternalFieldGridPoints", nlohmann::json::array({8, 9, 10})).settings.numberOfExternalFieldGridPoints.y, 9uz);
+  // (the interpolation scheme is one of three numbers, and not a negative one)
+  EXPECT_THROW(read("InterpolationScheme", -3), std::runtime_error);
+  EXPECT_NO_THROW(read("InterpolationScheme", 3));
+}

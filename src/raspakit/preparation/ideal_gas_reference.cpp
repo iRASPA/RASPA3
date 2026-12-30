@@ -12,6 +12,7 @@ import randomnumbers;
 import system;
 import running_energy;
 import forcefield;
+import vdwparameters;
 import simulationbox;
 import mc_moves_move_types;
 import mc_moves_probabilities;
@@ -32,22 +33,36 @@ struct IdealGasGrows
   std::size_t attempts{0};
   std::vector<double> logWeight{};
   std::vector<double> energy{};
+  // dU / dbeta of each grow, for a force field whose energy depends on the temperature (the Feynman-Hibbs pairs:
+  // their quantum term is a constant over the temperature, so that U is linear in beta and U at another beta is
+  // 'energy' + 'energySlope' (beta' - beta), exactly). Empty for an energy that does not depend on it.
+  std::vector<double> energySlope{};
   // ln of the weight of each grow for the molecule with its charges decoupled (lambda = 0): filled on request only
   std::vector<double> logDecoupledWeight{};
   bool converged{false};
 
-  // ln sum_j W_j exp(-betaShift U_j)
+  // ln sum_j W_j exp(-(beta' U'_j - beta U_j)) for beta' = beta + betaShift, with U' the energy at beta': the
+  // sum that takes the grows of this temperature to the Boltzmann distribution of the other one, with the
+  // Hamiltonian of the other one. For an energy that does not depend on the temperature that is
+  // ln sum_j W_j exp(-betaShift U_j), which was used for every force field: with Feynman-Hibbs pairs the ratio of
+  // two partition functions came out as that of one Hamiltonian at two temperatures, which is neither of the two.
+  // (beta' U' - beta U = betaShift (U + beta' dU/dbeta), U being linear in beta.)
   double logSum(double betaShift) const
   {
+    const auto exponent = [&](std::size_t j)
+    {
+      const double shifted = energySlope.empty() ? energy[j] : energy[j] + (beta + betaShift) * energySlope[j];
+      return logWeight[j] - betaShift * shifted;
+    };
     double largest = -1e300;
     for (std::size_t j = 0; j < logWeight.size(); ++j)
     {
-      largest = std::max(largest, logWeight[j] - betaShift * energy[j]);
+      largest = std::max(largest, exponent(j));
     }
     double sum = 0.0;
     for (std::size_t j = 0; j < logWeight.size(); ++j)
     {
-      sum += std::exp(logWeight[j] - betaShift * energy[j] - largest);
+      sum += std::exp(exponent(j) - largest);
     }
     return largest + std::log(sum);
   }
@@ -83,17 +98,21 @@ struct IdealGasGrows
     return std::sqrt(variance / (n - 1.0)) / mean;
   }
 
-  // the spread of the energy in the Boltzmann distribution (the grows weighted with W)
-  double energySpread() const
+  // The spread, in the Boltzmann distribution (the grows weighted with W), of what a step of 'betaShift' is
+  // perturbed by: the energy that 'logSum' has in its exponent, U + beta' dU/dbeta. It was the spread of U for
+  // every force field; with Feynman-Hibbs pairs the second term can spread wider than the first at a low
+  // temperature, and a step that is too wide was then taken in one.
+  double energySpread(double betaShift) const
   {
     const double largest = *std::ranges::max_element(logWeight);
     double norm = 0.0, mean = 0.0, meanSquare = 0.0;
     for (std::size_t j = 0; j < logWeight.size(); ++j)
     {
       const double weight = std::exp(logWeight[j] - largest);
+      const double perturbed = energySlope.empty() ? energy[j] : energy[j] + (beta + betaShift) * energySlope[j];
       norm += weight;
-      mean += weight * energy[j];
-      meanSquare += weight * energy[j] * energy[j];
+      mean += weight * perturbed;
+      meanSquare += weight * perturbed * perturbed;
     }
     mean /= norm;
     return std::sqrt(std::max(0.0, meanSquare / norm - mean * mean));
@@ -192,8 +211,28 @@ IdealGasGrows growIdealGas(const System& system, std::size_t componentId, std::s
   {
     std::vector<double> logWeight{};
     std::vector<double> energy{};
+    std::vector<double> energySlope{};
     std::vector<double> logDecoupledWeight{};
   };
+
+  // A force field with Feynman-Hibbs pairs has an energy that depends on the temperature: the energy of every grow
+  // is taken at twice the temperature as well, which gives its slope in beta (see 'IdealGasGrows::energySlope').
+  // (in either table: the 1-4 pairs can have Feynman-Hibbs parameters of their own where no other pair has, and
+  // only the first table was asked)
+  const auto isFeynmanHibbs = [](const VDWParameters& parameters)
+  { return parameters.type == VDWParameters::Type::FeynmannHibbs; };
+  const bool temperatureDependent = std::ranges::any_of(system.forceField.data, isFeynmanHibbs) ||
+                                    std::ranges::any_of(system.forceField.data14, isFeynmanHibbs);
+  std::optional<ForceField> atTwiceTheTemperature{};
+  if (temperatureDependent)
+  {
+    atTwiceTheTemperature = system.forceField;
+    atTwiceTheTemperature->temperature = 2.0 * system.forceField.temperature;
+    atTwiceTheTemperature->preComputeDerivedParameters();
+    atTwiceTheTemperature->preComputePotentialShift();
+    atTwiceTheTemperature->preComputeTailCorrection();
+  }
+  const double betaOfTheForceField = 1.0 / (Units::KB * system.forceField.temperature);
 
   // the tolerance that was asked for the component ('IdealGasRosenbluthWeightTolerance') comes before the default
   const double relativeTolerance = prototype.idealGasRosenbluthWeightTolerance.value_or(settings.relativeTolerance);
@@ -226,10 +265,20 @@ IdealGasGrows growIdealGas(const System& system, std::size_t componentId, std::s
         // that the growth does not weigh and the box adds ('System::isolatedChargeCorrectionEnergy')
         const double correction = system.isolatedChargeCorrectionEnergy(growData->atoms);
         chunk.logWeight.push_back(growData->logRosenbluthWeight + system.beta * (compensation - correction));
-        chunk.energy.push_back(component.intraMolecularPotentials
-                                   .computeInternalEnergies(system.forceField, system.simulationBox, growData->atoms)
-                                   .potentialEnergy() -
-                               compensation + correction);
+        const double internalEnergy =
+            component.intraMolecularPotentials
+                .computeInternalEnergies(system.forceField, system.simulationBox, growData->atoms)
+                .potentialEnergy();
+        chunk.energy.push_back(internalEnergy - compensation + correction);
+        if (atTwiceTheTemperature)
+        {
+          // U(beta) - U(beta / 2) over beta - beta / 2
+          const double other =
+              component.intraMolecularPotentials
+                  .computeInternalEnergies(*atTwiceTheTemperature, system.simulationBox, growData->atoms)
+                  .potentialEnergy();
+          chunk.energySlope.push_back(2.0 * (internalEnergy - other) / betaOfTheForceField);
+        }
         if (weighDecoupled)
         {
           // The energy at lambda = 0 minus the one at full coupling: the kernel of the non-excluded pairs changes
@@ -245,6 +294,7 @@ IdealGasGrows growIdealGas(const System& system, std::size_t componentId, std::s
     {
       grows.logWeight.insert(grows.logWeight.end(), chunk.logWeight.begin(), chunk.logWeight.end());
       grows.energy.insert(grows.energy.end(), chunk.energy.begin(), chunk.energy.end());
+      grows.energySlope.insert(grows.energySlope.end(), chunk.energySlope.begin(), chunk.energySlope.end());
       grows.logDecoupledWeight.insert(grows.logDecoupledWeight.end(), chunk.logDecoupledWeight.begin(),
                                       chunk.logDecoupledWeight.end());
     }
@@ -269,12 +319,21 @@ IdealGasGrows growIdealGas(const System& system, std::size_t componentId, std::s
 }
 
 // brings 'scratch' to 'temperature': the growth plans and the conformation reservoirs (the seeds of the ring
-// closures) are those of the temperature
+// closures) are those of the temperature, and so are the pairs of the force field that depend on it. The force
+// field was left at the temperature of the system the references were asked of: Feynman-Hibbs pairs were grown
+// and weighed at every other temperature of a ladder with the quantum term of that one.
 void setTemperature(System& scratch, double temperature)
 {
-  if (scratch.temperature == temperature) return;
+  if (scratch.temperature == temperature && scratch.forceField.temperature == temperature) return;
   scratch.temperature = temperature;
   scratch.beta = 1.0 / (Units::KB * temperature);
+  if (scratch.forceField.temperature != temperature)
+  {
+    scratch.forceField.temperature = temperature;
+    scratch.forceField.preComputeDerivedParameters();
+    scratch.forceField.preComputePotentialShift();
+    scratch.forceField.preComputeTailCorrection();
+  }
   scratch.buildConformationReservoirs();
 }
 
@@ -285,7 +344,8 @@ std::pair<double, double> logPartitionFunctionRatio(System& scratch, std::size_t
 {
   const double betaShift = b.beta - a.beta;
   if (depth < idealGasMaximumBisections &&
-      std::abs(betaShift) * std::max(a.energySpread(), b.energySpread()) > idealGasMaximumPerturbation)
+      std::abs(betaShift) * std::max(a.energySpread(betaShift), b.energySpread(-betaShift)) >
+          idealGasMaximumPerturbation)
   {
     setTemperature(scratch, 1.0 / (Units::KB * 0.5 * (a.beta + b.beta)));
     const IdealGasGrows middle = growIdealGas(scratch, componentId, seed++, settings);

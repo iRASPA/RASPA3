@@ -511,6 +511,9 @@ ForceConstants computeRealSpaceForceConstants(const System& system)
   // it. The fully-flexible copy that 'computePhononDispersion' makes of rigid bodies comes through here as well:
   // it keeps the constraint lists of its components, and its framework never listed the terms inside a group.)
   system.requireSupportedMinimizationConstraints();
+  // (nor has a system with an external field or with bonds between molecules: this is where the phonon
+  // dispersion and the density of states come through as well)
+  system.requireSupportedDerivativeTerms("computeRealSpaceForceConstants");
   const bool flexibleFramework = system.framework.has_value() && !system.framework->rigid;
   const std::span<const Atom> frameworkAtoms = system.spanOfFrameworkAtoms();
   const std::span<const Atom> moleculeAtoms = system.spanOfMoleculeAtoms();

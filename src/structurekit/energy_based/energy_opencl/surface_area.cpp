@@ -185,7 +185,7 @@ void EnergyOpenCLSurfaceArea::run(const PairInteractions &interactions, const Cr
     double3 position = correction * positions[i];
 
     std::size_t atomType = framework.atoms[i].type;
-    double size_parameter = interactions(probeType.value(), atomType).sizeParameter;
+    double size_parameter = interactions.lennardJones(probeType.value(), atomType).sizeParameter;
     double strength_parameter = interactions(probeType.value(), atomType).strengthParameter;
 
     // fill in the Cartesian position

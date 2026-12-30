@@ -27,7 +27,7 @@ std::pair<std::vector<double3>, std::vector<double>> frameworkSpheres(const Pair
   {
     fractionalPositions.push_back(framework.unitCell.inverseCell * atom.position);
     std::size_t type = atom.type;
-    radii.push_back(0.5 * interactions(type, type).sizeParameter);
+    radii.push_back(interactions.radius(type));
   }
   return {fractionalPositions, radii};
 }
@@ -397,7 +397,7 @@ void VoronoiPoreSizeDistribution::run(const PairInteractions& interactions, cons
   {
     throw std::runtime_error("VoronoiPoreSizeDistribution: Unknown probe-atom type\n");
   }
-  const double probeRadius = 0.5 * interactions[probeType.value()].sizeParameter;
+  const double probeRadius = interactions.radius(probeType.value());
 
   auto [fractionalPositions, radii] = frameworkSpheres(interactions, framework);
 

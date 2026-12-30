@@ -194,16 +194,38 @@ PointClassification PoreAccessibility::classify(const double3& point) const
   double3 wrappedPoint = unitCell.cell * fractional;
   const int3 pointBin = binOfFractional(fractional, gridSize);
 
-  // The pore of the node that decides the point, and the lift of that pore the point sits next to. The
-  // lift is taken from the nearest node of the pore rather than from the deciding node's own image: the
-  // deciding node is chosen to settle which pore, and the tests below that do that by proximity or by
-  // reach may well pick a node in another copy of it, which is no error in an answer about pores but is
-  // the wrong frame to bring the point into.
-  auto decideFrom = [&](std::size_t nodeIndex)
+  // The pore of the node that decides the point, and the lift of that pore the point sits next to: the copy of
+  // the pore that the deciding copy of the node is in, 'toNode' being the way from the wrapped point to that
+  // copy. Each test below decides by one copy of a node, the one whose ball holds the point, the one the point
+  // sees past its nearest atom, or the one whose ball comes nearest, and what puts the point in the pore of the
+  // node puts it in that copy of the pore.
+  //
+  // The lift was looked for again once the pore was known, as that of the copy with a ball that comes nearest to
+  // holding the point ('nearestLift'). For a point no ball holds, in a corner of a pocket by the wall it shares
+  // with the next copy, that can be a lobe of the next copy across the wall and not the cavity the point was
+  // decided by, and its piece of the surface was carried a lattice vector away from the rest of the pocket.
+  auto decideFrom = [&](std::size_t nodeIndex, const double3& toNode)
   {
     classification.accessible = nodeAccessible[nodeIndex] != 0;
     classification.poreId = channels.nodePoreId[nodeIndex];
-    classification.latticeOffset = -nearestLift(wrappedPoint, classification.poreId) - wrap;
+    // The lift is that of a bounded pore. A channel has none (it runs on into its own copies, and the offset
+    // "says nothing" of it), and nothing reads one.
+    const bool bounded = classification.poreId >= 0 &&
+                         !channels.pores[static_cast<std::size_t>(classification.poreId)].isChannel;
+    int3 lift(0, 0, 0);
+    if (bounded && nodeIndex < channels.nodeLatticeOffset.size())
+    {
+      // where the node sits in the lift the pore is assembled in; the deciding copy is a lattice vector from it
+      // (to the distance that vertices are merged into a node at)
+      const int3& offset = channels.nodeLatticeOffset[nodeIndex];
+      const double3 assembled = network.nodes[nodeIndex].position +
+                                unitCell.cell * double3(static_cast<double>(offset.x), static_cast<double>(offset.y),
+                                                        static_cast<double>(offset.z));
+      const double3 cells = unitCell.inverseCell * (wrappedPoint + toNode - assembled);
+      lift = int3(static_cast<std::int32_t>(std::lround(cells.x)), static_cast<std::int32_t>(std::lround(cells.y)),
+                  static_cast<std::int32_t>(std::lround(cells.z)));
+    }
+    classification.latticeOffset = -lift - wrap;
   };
 
   // With no atoms there is no cell for the point to fall in and no atom for it to be inside, and the walk
@@ -212,8 +234,9 @@ PointClassification PoreAccessibility::classify(const double3& point) const
   // nodes either unless it was made by hand; failing that there is nothing to decide it with.
   if (atomPositions.empty())
   {
-    if (std::optional<std::size_t> holder = containingNode(wrappedPoint); holder.has_value())
-      decideFrom(holder.value());
+    double3 toHolder(0.0, 0.0, 0.0);
+    if (std::optional<std::size_t> holder = containingNode(wrappedPoint, false, &toHolder); holder.has_value())
+      decideFrom(holder.value(), toHolder);
     else
       classification.resample = true;
     return classification;
@@ -273,8 +296,16 @@ PointClassification PoreAccessibility::classify(const double3& point) const
   }
   double3 nearestAtomImage = wrappedPoint + nearestDelta;  // nearest periodic image of the atom
 
-  // A negative distance in either metric means the point lies inside that inflated atom.
-  if (nearestDistance < -1.0e-8)
+  // A negative distance in either metric means the point lies inside that inflated atom, and it is inside where
+  // it is so by more than 1e-8 A. That is a length, and it was held against the distance of the metric, which
+  // for the radical diagram is the square of a length, |x - x_i|^2 - r_i^2: a depth of 1e-8 / (2 r) A for an atom
+  // of radius r, and none at all for a site of a radius below 1e-4 A, whose own centre was outside it. The depth
+  // is asked as a length there, over all atoms (the nearest in the power is not the one a point is deepest in),
+  // as 'clearance' and 'overlapsAtom' have it.
+  const bool insideAnAtom = metric == Metric::Power
+                                ? nearestDistance < 0.0 && clearance(wrappedPoint) < -1.0e-8
+                                : nearestDistance < -1.0e-8;
+  if (insideAnAtom)
   {
     classification.inside = true;
     return classification;
@@ -285,9 +316,10 @@ PointClassification PoreAccessibility::classify(const double3& point) const
   // came to write blocking spheres in the middle of a channel in YFI: a point with over an \si{\angstrom}
   // of room to spare, held by any number of channel nodes, was handed to a pocket because the diagram's
   // account of which nodes surround the nearest atom is incomplete on a strongly degenerate structure.
-  if (std::optional<std::size_t> holder = containingNode(wrappedPoint); holder.has_value())
+  double3 toHolder(0.0, 0.0, 0.0);
+  if (std::optional<std::size_t> holder = containingNode(wrappedPoint, false, &toHolder); holder.has_value())
   {
-    decideFrom(holder.value());
+    decideFrom(holder.value(), toHolder);
     return classification;
   }
 
@@ -305,6 +337,7 @@ PointClassification PoreAccessibility::classify(const double3& point) const
   double bestDistanceSquared = std::numeric_limits<double>::max();
   bool decided = false;
   std::size_t bestNode = 0;
+  double3 toBestNode(0.0, 0.0, 0.0);
   for (const auto& [nodeIndex, vertexRelative] : network.atomNodeVectors[nearestAtom])
   {
     if (channels.nodePoreId[nodeIndex] < 0) continue;
@@ -316,12 +349,13 @@ PointClassification PoreAccessibility::classify(const double3& point) const
     {
       bestDistanceSquared = distanceSquared;
       bestNode = nodeIndex;
+      toBestNode = -otherRay;
       decided = true;
     }
   }
   if (decided)
   {
-    decideFrom(bestNode);
+    decideFrom(bestNode, toBestNode);
     return classification;
   }
 
@@ -345,6 +379,7 @@ PointClassification PoreAccessibility::classify(const double3& point) const
   // does not show in the cost of a sweep.
   double bestReach = std::numeric_limits<double>::max();
   std::size_t reachNode = 0;
+  double3 toReachNode(0.0, 0.0, 0.0);
   for (std::size_t nodeIndex = 0; nodeIndex < network.nodes.size(); ++nodeIndex)
   {
     if (channels.nodePoreId[nodeIndex] < 0) continue;  // too narrow for the probe, so it says nothing
@@ -354,13 +389,14 @@ PointClassification PoreAccessibility::classify(const double3& point) const
     {
       bestReach = reach;
       reachNode = nodeIndex;
+      toReachNode = -delta;
       decided = true;
     }
   }
 
   if (decided)
   {
-    decideFrom(reachNode);
+    decideFrom(reachNode, toReachNode);
     return classification;
   }
 
@@ -369,7 +405,8 @@ PointClassification PoreAccessibility::classify(const double3& point) const
   return classification;
 }
 
-std::optional<std::size_t> PoreAccessibility::containingNode(const double3& point, bool accessibleOnly) const
+std::optional<std::size_t> PoreAccessibility::containingNode(const double3& point, bool accessibleOnly,
+                                                             double3* toNode) const
 {
   // No nodes, no ball to hold the point; and a classifier that was never built has no bins to look in.
   if (network.nodes.empty() || nodeBins.empty()) return std::nullopt;
@@ -377,7 +414,13 @@ std::optional<std::size_t> PoreAccessibility::containingNode(const double3& poin
   if (atomPositions.empty())
   {
     for (std::size_t i = 0; i < network.nodes.size(); ++i)
-      if (channels.nodePoreId[i] >= 0 && (!accessibleOnly || nodeAccessible[i])) return i;
+    {
+      if (channels.nodePoreId[i] >= 0 && (!accessibleOnly || nodeAccessible[i]))
+      {
+        if (toNode) *toNode = unitCell.applyPeriodicBoundaryConditions(network.nodes[i].position - point);
+        return i;
+      }
+    }
     return std::nullopt;
   }
 
@@ -421,6 +464,7 @@ std::optional<std::size_t> PoreAccessibility::containingNode(const double3& poin
             {
               deepest = reach;
               best = nodeIndex;
+              if (toNode) *toNode = delta;
             }
           }
         }
@@ -446,8 +490,16 @@ int3 PoreAccessibility::nearestLift(const double3& point, std::int32_t poreId) c
     double3 assembled = network.nodes[nodeIndex].position +
                         unitCell.cell * double3(static_cast<double>(offset.x), static_cast<double>(offset.y),
                                                      static_cast<double>(offset.z));
+    // The copy of the pore the point is in is the one whose free balls come nearest to holding it: the distance
+    // to a node less the room there, the measure the classifier settles the pore by, which is negative exactly
+    // where the ball holds the point. It was the distance to the centre of the node alone, and a pocket has
+    // nodes of every size: a point in the wide part of a pocket, next to the wall it shares with the next copy,
+    // can be nearer the centre of a small lobe of that copy across the wall than the centre of the cavity it is
+    // in, and its piece of the surface was carried a lattice vector away from the rest, which leaves the
+    // boundary of the pocket open.
     int3 translation(0, 0, 0);
     double distance = unitCell.shortestImage(point - assembled, &translation).length();
+    if (nodeIndex < nodeClearance.size()) distance -= nodeClearance[nodeIndex];
     if (distance < nearest)
     {
       nearest = distance;

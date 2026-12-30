@@ -173,3 +173,17 @@ TEST(special_functions, hypergeometric2F1_at_one_of_a_polynomial_of_a_degree_abo
   // of a degree that the old order had right, as before
   EXPECT_NEAR(hypergeometric2F1(-1.0e6, 2.0, -1.0e6 - 4.0, 1.0) / (1000006.0 * 1000005.0 / 30.0), 1.0, 1.0e-12);
 }
+
+// Both gamma ratios of the logarithmic formula at a pole of their denominators: b - a a whole number, and c - a and
+// c - b minus that whole number are at or below nought and whole as well when c is, or the formula is entered with
+// such numbers after a transformation. The digamma functions of its sum are at their poles there too, and the
+// product was taken for a plain nought: 2F1(1.5, 1.5; -999999.5; -10) came out as 0. The formula gives no estimate
+// there and another one does.
+TEST(special_functions, hypergeometric2F1_with_both_gamma_ratios_of_the_logarithmic_formula_at_a_pole)
+{
+  // (1 - z)^-a 2F1(a, c - b; c; z / (z - 1)), a polynomial of positive terms, summed with 40 digits
+  EXPECT_NEAR(hypergeometric2F1(1.5, 1.5, -999999.5, -10.0), 1.0000225007144051, 1.0e-12);
+  EXPECT_NEAR(hypergeometric(1.5, 1.5, -999999.5, -10.0), 1.0000225007144051, 1.0e-12);
+  // (a c beside it, where neither ratio is at a pole: as before)
+  EXPECT_NEAR(hypergeometric2F1(1.5, 1.5, -999999.25, -10.0) / 1.0000225007144051, 1.0, 1.0e-9);
+}

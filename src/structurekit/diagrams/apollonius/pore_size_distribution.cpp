@@ -25,7 +25,7 @@ void ApolloniusPoreSizeDistribution::run(const PairInteractions& interactions, c
   {
     throw std::runtime_error("ApolloniusPoreSizeDistribution: Unknown probe-atom type\n");
   }
-  const double probeRadius = 0.5 * interactions[probeType.value()].sizeParameter;
+  const double probeRadius = interactions.radius(probeType.value());
 
   std::vector<double3> fractionalPositions;
   std::vector<double> radii;
@@ -35,7 +35,7 @@ void ApolloniusPoreSizeDistribution::run(const PairInteractions& interactions, c
   {
     fractionalPositions.push_back(framework.unitCell.inverseCell * atom.position);
     std::size_t type = atom.type;
-    radii.push_back(0.5 * interactions(type, type).sizeParameter);
+    radii.push_back(interactions.radius(type));
   }
 
   auto build = [&](double inflation)

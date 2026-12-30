@@ -150,15 +150,19 @@ export struct PoreAccessibility
   // What it cannot do is decide a point no ball holds, which is any point closer to an atom than the
   // nearest node has room: on a surface-area sweep that is every sample. Those fall through to the
   // heuristics in `classify`.
-  std::optional<std::size_t> containingNode(const double3& point, bool accessibleOnly = false) const;
+  //
+  // `toNode`, where it is asked for, is the way from the point to the copy of the node whose ball holds it.
+  std::optional<std::size_t> containingNode(const double3& point, bool accessibleOnly = false,
+                                            double3* toNode = nullptr) const;
 
   // Which lift of `poreId` lies nearest `point`: the lattice translation `t` for which some node of the
   // pore, at `nodes[i].position + cell * (nodeLatticeOffset[i] + t)`, comes closest to it.
   //
   // A pore is one connected set of nodes, but it stands for a periodic family of them, and a point next to
   // one member of that family is not next to the others. Which member matters to anything integrating over
-  // a pore's boundary, and the node that `classify` happened to decide the point by need not belong to it:
-  // the fallbacks there are chosen to get the pore right, that being all they were ever asked for.
+  // a pore's boundary. `classify` has it from the copy of the node it decides the point by, which is the copy
+  // the point is in by the same argument that puts it in the pore; this one is for a point that comes with a
+  // pore and no node, and answers by the copy whose free balls come nearest to holding the point.
   int3 nearestLift(const double3& point, std::int32_t poreId) const;
 
   // Whether `point` is provably in a channel, by the above. Its use is to refuse a blocking sphere over

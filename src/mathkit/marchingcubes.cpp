@@ -51,6 +51,7 @@ void MarchingCubes::run(real iso)
   _vertices.clear();
   _gradients.clear();
   _triangles.clear();
+  _triangleCubes.clear();
   std::fill(_x_verts.begin(), _x_verts.end(), -1);
   std::fill(_y_verts.begin(), _y_verts.end(), -1);
   std::fill(_z_verts.begin(), _z_verts.end(), -1);
@@ -779,6 +780,7 @@ void MarchingCubes::add_triangle(const schar *trig, char n, int v12)
     }
 
     _triangles.push_back(Triangle{tv[0], tv[1], tv[2]});
+    _triangleCubes.push_back(int3{_i, _j, _k});
   }
 }
 //_____________________________________________________________________________

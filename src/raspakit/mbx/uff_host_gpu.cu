@@ -134,8 +134,12 @@ template<class T> struct Buffer {
     check(cudaMalloc(reinterpret_cast<void**>(&ptr),count*sizeof(T)));
     capacity=count;
   }
+  // What is on the device after an upload is no longer what the mirror holds: the mirror is emptied, so that
+  // an 'update' that follows does not take the device for unchanged by a mirror of what was there before (a
+  // call with a topology id, which uploads, between two calls without one, which update).
   void upload(const T *src, size_t count) {
     if (!count) return;
+    mirror.clear();
     reserve(count);
     check(cudaMemcpy(ptr,src,count*sizeof(T),cudaMemcpyHostToDevice));
   }

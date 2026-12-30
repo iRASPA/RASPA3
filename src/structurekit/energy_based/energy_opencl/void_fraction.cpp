@@ -231,7 +231,7 @@ void EnergyOpenCLVoidFraction::run(const PairInteractions& interactions, const C
     // Asking the force field for the pair rather than mixing here means its own rule is the one applied,
     // whichever that is, and the probe named on the command line is the one actually used.
     std::size_t atomType = framework.atoms[i].type;
-    double sizeParameter = interactions(probeType.value(), atomType).sizeParameter;
+    double sizeParameter = interactions.lennardJones(probeType.value(), atomType).sizeParameter;
     double strengthParameter = interactions(probeType.value(), atomType).strengthParameter;
 
     pos[i] = {{cl_float(position.x), cl_float(position.y), cl_float(position.z), 0.0f}};

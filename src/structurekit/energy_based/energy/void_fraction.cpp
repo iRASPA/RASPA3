@@ -85,7 +85,7 @@ void EnergyVoidFraction::run(const PairInteractions &interactions, const Crystal
       {
         double3 atomPosition = fractionalPositions[atomIndex];
         std::size_t typeB = framework.atoms[atomIndex].type;
-        const PairParameters &pair = interactions(probe_type.value(), typeB);
+        const PairParameters &pair = interactions.lennardJones(probe_type.value(), typeB);
         double epsilonTimesFour = 4.0 * pair.strengthParameter;
         double sigmaSquared = pair.sizeParameter * pair.sizeParameter;
         // A pair with no strength has no energy and is left out, as on the device: a size of nought with it

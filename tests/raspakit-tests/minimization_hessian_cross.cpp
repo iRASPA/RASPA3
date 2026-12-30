@@ -22,6 +22,8 @@ import out_of_plane_bend_potential;
 import generalized_hessian;
 import minimization_dof_layout;
 import interactions_hessian_intramolecular;
+import running_energy;
+import finite_value;
 
 namespace
 {
@@ -811,6 +813,92 @@ TEST(minimization_hessian_cross, terms_with_a_bond_of_no_length_have_finite_hess
           {0, 1, 2, 3}, type, type == InversionBendType::MM3 ? std::vector<double>{0.5, 25.0}
                                                              : std::vector<double>{60000.0, 25.0})};
       expectFiniteHessian(potentials, &Interactions::computeIntraMolecularInversionBendHessian, positions);
+    }
+  }
+}
+
+namespace
+{
+// whether the Hessian, the gradients and the energy of the one term of 'potentials' are numbers at 'positions'
+void expectFiniteDerivatives(
+    const Potentials::IntraMolecularPotentials& intraMolecularPotentials,
+    const std::function<RunningEnergy(std::span<const Molecule>, std::span<Atom>, std::span<const Component>,
+                                      const MinimizationDofLayout&, GeneralizedHessian&, std::span<AtomDynamics>)>&
+        computeFunction,
+    const std::array<double3, 4>& positions, const std::string& label)
+{
+  ForceField forceField = makeTestForceField();
+  System system = makeChainSystem(forceField, intraMolecularPotentials, positions);
+  const MinimizationDofLayout layout = buildMinimizationDofLayout(system.moleculeData, system.components);
+  ASSERT_EQ(layout.numDofs(), 12u);
+
+  GeneralizedHessian hessian(layout.numDofs(), 1);
+  std::span<Atom> atoms = system.spanOfMoleculeAtoms();
+  std::span<AtomDynamics> dynamics = system.spanOfMoleculeDynamics();
+  const RunningEnergy energy = computeFunction(system.moleculeData, atoms, system.components, layout, hessian, dynamics);
+
+  EXPECT_TRUE(isFiniteValue(energy.potentialEnergy())) << label;
+  for (std::size_t row = 0; row < layout.numDofs(); ++row)
+  {
+    for (std::size_t column = 0; column < layout.numDofs(); ++column)
+    {
+      EXPECT_TRUE(isFiniteValue(hessian(row, column))) << label << ", row " << row << ", column " << column;
+    }
+  }
+  for (const AtomDynamics& atom : dynamics)
+  {
+    EXPECT_TRUE(isFiniteValue(atom.gradient.x) && isFiniteValue(atom.gradient.y) && isFiniteValue(atom.gradient.z))
+        << label;
+  }
+}
+}  // namespace
+
+// The truncated Vessal form at a bend of nought, two arms on each other. Its second derivative has theta to the
+// power p_2 - 2, which for an exponent below two is one over nought there, times a factor that is nought for
+// p_2 = 0 and p_2 = 1: the Hessian was not a number. The powers of a base of nought are taken as their limits
+// where those are finite, and as nought where they are not.
+TEST(minimization_hessian_cross, the_truncated_vessal_hessian_at_a_bend_of_nought_is_finite)
+{
+  for (const double exponent : {0.0, 0.5, 1.0, 1.5, 2.0, 4.0})
+  {
+    Potentials::IntraMolecularPotentials potentials{};
+    potentials.bondBends = {BondBendPotential({0, 1, 2}, BondBendType::TruncatedVessal, {60000.0, 109.5, exponent, 2.6})};
+    expectFiniteDerivatives(potentials, &Interactions::computeIntraMolecularBondBendHessian,
+                            {double3(1.4, 0.0, 0.0), double3(0.0, 0.0, 0.0), double3(1.5, 0.0, 0.0),
+                             double3(2.2, 1.3, 0.4)},
+                            std::format("exponent {}", exponent));
+  }
+}
+
+// An inversion bend with the bond all but along the normal of the plane, where the angle is 90 degrees but for
+// rounding: the square of its sine is within the last digit of one, and what is divided by, one minus that square,
+// is nought or a few times 1e-16 of either sign. The term was left out where the cosine itself is small, which it
+// is not found to be when it is worked out another way: the Hessian was not a number.
+TEST(minimization_hessian_cross, the_inversion_bend_hessian_with_the_bond_along_the_normal_is_finite)
+{
+  const std::vector<std::pair<InversionBendType, std::vector<double>>> types = {
+      {InversionBendType::Harmonic, {60000.0, 25.0}},  {InversionBendType::HarmonicCosine, {60000.0, 25.0}},
+      {InversionBendType::Planar, {60000.0}},          {InversionBendType::Harmonic2, {60000.0, 25.0}},
+      {InversionBendType::HarmonicCosine2, {60000.0, 25.0}}, {InversionBendType::Planar2, {60000.0}}};
+  for (const auto& [type, parameters] : types)
+  {
+    for (const double offset : {1.06e-8, 0.0, 1.0e-9, 3.0e-8, -1.06e-8})
+    {
+      // each of the four atoms as the one off the plane of the other three
+      for (std::size_t apex = 0; apex < 4; ++apex)
+      {
+        std::array<double3, 4> positions{};
+        const std::array<double3, 3> plane{double3(0.0, 0.0, 0.0), double3(1.0, 0.0, 0.0), double3(0.0, 1.0, 0.0)};
+        std::size_t next = 0;
+        for (std::size_t atom = 0; atom < 4; ++atom)
+        {
+          positions[atom] = atom == apex ? double3(offset, 0.0, 1.0) : plane[next++];
+        }
+        Potentials::IntraMolecularPotentials potentials{};
+        potentials.inversionBends = {InversionBendPotential({0, 1, 2, 3}, type, parameters)};
+        expectFiniteDerivatives(potentials, &Interactions::computeIntraMolecularInversionBendHessian, positions,
+                                std::format("type {}, offset {}, apex {}", std::to_underlying(type), offset, apex));
+      }
     }
   }
 }

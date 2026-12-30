@@ -18,7 +18,7 @@ void VoronoiChannels::run(const PairInteractions& interactions, const Crystal& f
   {
     fractionalPositions.push_back(framework.unitCell.inverseCell * atom.position);
     std::size_t type = atom.type;
-    radii.push_back(0.5 * interactions(type, type).sizeParameter);
+    radii.push_back(interactions.radius(type));
   }
 
   run(interactions, framework, probePseudoAtom,
@@ -33,7 +33,7 @@ void VoronoiChannels::run(const PairInteractions& interactions, const Crystal& f
   {
     throw std::runtime_error("VoronoiChannels: Unknown probe-atom type\n");
   }
-  double probeRadius = 0.5 * interactions[probeType.value()].sizeParameter;
+  double probeRadius = interactions.radius(probeType.value());
 
   result = ChannelAnalysis::compute(network, probeRadius);
 

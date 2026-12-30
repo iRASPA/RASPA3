@@ -452,3 +452,54 @@ TEST(minimization_hessian_wolf, field_routine_energy_includes_the_flexible_frame
   EXPECT_NEAR(fieldEnergy.ewald_self, energy.ewald_self, 1e-10 * std::abs(energy.ewald_self));
   EXPECT_NEAR(fieldEnergy.ewald_exclusion, energy.ewald_exclusion, 1e-10 * std::abs(energy.ewald_exclusion));
 }
+
+// The gradients are an output that is asked for by giving a span to put them in. The part of the excluded pairs
+// took the atoms of each molecule out of that span whether it was given or not, and wrote to them: with no span,
+// beyond the end of nothing. The Hessian and the energy are the same with and without.
+TEST(minimization_hessian_wolf, the_excluded_pairs_write_no_gradient_where_none_is_asked_for)
+{
+  ForceField forceField = makeWolfForceField();
+  System system = makeFlexiblePairSystem(forceField);
+  const MinimizationDofLayout layout = buildMinimizationDofLayout(system.moleculeData, system.components);
+
+  GeneralizedHessian withGradients(layout.numDofs(), 1);
+  std::vector<AtomDynamics> dynamics(system.spanOfMoleculeAtoms().size());
+  const RunningEnergy reference = Interactions::computeEwaldFourierHessian(
+      system.forceField, system.simulationBox, system.framework, system.fixedFrameworkStoredEik,
+      system.netChargeFramework, system.moleculeData, system.components, system.spanOfFrameworkAtoms(),
+      system.spanOfMoleculeAtoms(), layout, withGradients, dynamics);
+
+  GeneralizedHessian without(layout.numDofs(), 1);
+  const RunningEnergy energy = Interactions::computeEwaldFourierHessian(
+      system.forceField, system.simulationBox, system.framework, system.fixedFrameworkStoredEik,
+      system.netChargeFramework, system.moleculeData, system.components, system.spanOfFrameworkAtoms(),
+      system.spanOfMoleculeAtoms(), layout, without, std::span<AtomDynamics>{});
+  EXPECT_EQ(energy.ewald_exclusion, reference.ewald_exclusion);
+  ASSERT_NE(reference.ewald_exclusion, 0.0);
+  for (std::size_t row = 0; row < layout.numDofs(); ++row)
+  {
+    for (std::size_t column = 0; column < layout.numDofs(); ++column)
+    {
+      EXPECT_EQ(without(row, column), withGradients(row, column)) << row << " " << column;
+    }
+  }
+}
+
+// A cell that varies has a basis per degree of freedom of the cell, in the layout of the cell that is given along.
+// The shifted charge methods read those bases before the number of them was compared with the degrees of freedom:
+// with the layout left out, beyond the end of an empty list.
+TEST(minimization_hessian_wolf, a_cell_layout_that_does_not_fit_the_degrees_of_freedom_is_refused)
+{
+  ForceField forceField = makeWolfForceField();
+  System system = makeFlexiblePairSystem(forceField);
+  const MinimizationDofLayout layout = buildMinimizationDofLayout(system.moleculeData, system.components, 0, 6);
+  ASSERT_EQ(layout.numberOfCellDofs(), 6uz);
+
+  GeneralizedHessian hessian(layout.numDofs(), 0);
+  std::vector<AtomDynamics> dynamics(system.spanOfMoleculeAtoms().size());
+  EXPECT_THROW(Interactions::computeEwaldFourierHessian(
+                   system.forceField, system.simulationBox, system.framework, system.fixedFrameworkStoredEik,
+                   system.netChargeFramework, system.moleculeData, system.components, system.spanOfFrameworkAtoms(),
+                   system.spanOfMoleculeAtoms(), layout, hessian, dynamics),
+               std::invalid_argument);
+}

@@ -186,6 +186,40 @@ class FrameworksFromFiles(unittest.TestCase):
         self.assertEqual(from_content.name, "MFI")
         self.assertEqual(sorted_positions(from_content.atoms), sorted_positions(from_file.atoms))
 
+    def test_a_site_with_a_partial_occupancy_is_named_as_that(self):
+        # it was "could not be read as a CIF file", the message of a file that is not one
+        cif = """
+data_test
+_cell_length_a 10.0
+_cell_length_b 10.0
+_cell_length_c 10.0
+_cell_angle_alpha 90.0
+_cell_angle_beta 90.0
+_cell_angle_gamma 90.0
+loop_
+_atom_site_type_symbol
+_atom_site_label
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+_atom_site_occupancy
+Si Si1 0.1 0.2 0.3 1.0
+O  O1  0.4 0.5 0.6 {}
+"""
+        force_field = zeolite_force_field()
+        with self.assertRaisesRegex(ValueError, "partial occupancy"):
+            raspalib.Framework.from_cif_string(
+                force_field=force_field, cif=cif.format("0.5"), component_name="disordered", number_of_unit_cells=(1, 1, 1)
+            )
+        whole = raspalib.Framework.from_cif_string(
+            force_field=force_field, cif=cif.format("1.0"), component_name="ordered", number_of_unit_cells=(1, 1, 1)
+        )
+        self.assertEqual(whole.number_of_atoms, 2)
+        with self.assertRaisesRegex(ValueError, "could not be read as a CIF file"):
+            raspalib.Framework.from_cif_string(
+                force_field=force_field, cif="not a structure", component_name="nothing", number_of_unit_cells=(1, 1, 1)
+            )
+
     def test_without_a_number_of_unit_cells_the_cutoffs_fit(self):
         # a cutoff of 12 Angstrom needs 24 Angstrom in every direction: MFI is about 20 by 20 by 13
         framework = raspalib.Framework.from_cif(zeolite_force_field(), str(MFI_CIF))

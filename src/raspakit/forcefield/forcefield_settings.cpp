@@ -14,6 +14,20 @@ import pseudo_atom;
 
 namespace
 {
+// A count: a whole number that is not negative. The counts were converted from whatever number the key held, and
+// the conversion of a negative one to an unsigned integer is a number next to the largest there is: -1 for the
+// recoil length passed the test for "at least 1" and went on to count that many trial placements, and for a
+// number of grid points to allocate that many.
+std::size_t parseCount(const std::string& item, const nlohmann::basic_json<nlohmann::raspa_map>& json)
+{
+  if (!json.is_number_unsigned())
+  {
+    throw std::runtime_error(
+        std::format("[Input reader]: key '{}', value {} should be a non-negative integer\n", item, json.dump()));
+  }
+  return json.template get<std::size_t>();
+}
+
 uint3 parseUint3Setting(const std::string& item, const nlohmann::basic_json<nlohmann::raspa_map>& json)
 {
   if (json.is_array())
@@ -26,9 +40,9 @@ uint3 parseUint3Setting(const std::string& item, const nlohmann::basic_json<nloh
     uint3 value{};
     try
     {
-      value.x = json[0].template get<std::size_t>();
-      value.y = json[1].template get<std::size_t>();
-      value.z = json[2].template get<std::size_t>();
+      value.x = parseCount(item, json[0]);
+      value.y = parseCount(item, json[1]);
+      value.z = parseCount(item, json[2]);
       return value;
     }
     catch (nlohmann::json::exception& ex)
@@ -94,13 +108,13 @@ void ForceFieldSettings::readFromJSON(const nlohmann::basic_json<nlohmann::raspa
   if (parsed_data.contains("RecoilGrowthMaximumRecoilLength"))
   {
     recoilGrowthMaximumRecoilLength =
-        parsed_data.value("RecoilGrowthMaximumRecoilLength", recoilGrowthMaximumRecoilLength);
+        parseCount("RecoilGrowthMaximumRecoilLength", parsed_data["RecoilGrowthMaximumRecoilLength"]);
   }
 
   if (parsed_data.contains("RecoilGrowthNumberOfTrialDirections"))
   {
     recoilGrowthNumberOfTrialDirections =
-        parsed_data.value("RecoilGrowthNumberOfTrialDirections", recoilGrowthNumberOfTrialDirections);
+        parseCount("RecoilGrowthNumberOfTrialDirections", parsed_data["RecoilGrowthNumberOfTrialDirections"]);
   }
 
   if (recoilGrowthMaximumRecoilLength < 1 || recoilGrowthNumberOfTrialDirections < 1)
@@ -132,18 +146,18 @@ void ForceFieldSettings::readFromJSON(const nlohmann::basic_json<nlohmann::raspa
 
   if (parsed_data.contains("NumberOfTrialDirections"))
   {
-    numberOfTrialDirections = parsed_data.value("NumberOfTrialDirections", numberOfTrialDirections);
+    numberOfTrialDirections = parseCount("NumberOfTrialDirections", parsed_data["NumberOfTrialDirections"]);
   }
 
   if (parsed_data.contains("NumberOfTorsionTrialDirections"))
   {
     numberOfTorsionTrialDirections =
-        parsed_data.value("NumberOfTorsionTrialDirections", numberOfTorsionTrialDirections);
+        parseCount("NumberOfTorsionTrialDirections", parsed_data["NumberOfTorsionTrialDirections"]);
   }
 
   if (parsed_data.contains("NumberOfFirstBeadPositions"))
   {
-    numberOfFirstBeadPositions = parsed_data.value("NumberOfFirstBeadPositions", numberOfFirstBeadPositions);
+    numberOfFirstBeadPositions = parseCount("NumberOfFirstBeadPositions", parsed_data["NumberOfFirstBeadPositions"]);
   }
 
   if (numberOfTrialDirections < 1 || numberOfTorsionTrialDirections < 1 || numberOfFirstBeadPositions < 1)
@@ -156,7 +170,8 @@ void ForceFieldSettings::readFromJSON(const nlohmann::basic_json<nlohmann::raspa
 
   if (parsed_data.contains("NumberOfTrialMovesPerOpenBead"))
   {
-    numberOfTrialMovesPerOpenBead = parsed_data.value("NumberOfTrialMovesPerOpenBead", numberOfTrialMovesPerOpenBead);
+    numberOfTrialMovesPerOpenBead =
+        parseCount("NumberOfTrialMovesPerOpenBead", parsed_data["NumberOfTrialMovesPerOpenBead"]);
   }
 
   if (parsed_data.contains("UseDualCutOff"))
@@ -244,7 +259,7 @@ void ForceFieldSettings::readFromJSON(const nlohmann::basic_json<nlohmann::raspa
 
   if (parsed_data.contains("NumberOfGridTestPoints"))
   {
-    numberOfGridTestPoints = parsed_data.value("NumberOfGridTestPoints", parsed_data["NumberOfGridTestPoints"]);
+    numberOfGridTestPoints = parseCount("NumberOfGridTestPoints", parsed_data["NumberOfGridTestPoints"]);
   }
 
   if (parsed_data.contains("WriteExternalFieldInterpolationGrid"))
@@ -254,7 +269,7 @@ void ForceFieldSettings::readFromJSON(const nlohmann::basic_json<nlohmann::raspa
 
   if (parsed_data.contains("InterpolationScheme"))
   {
-    std::size_t scheme = parsed_data.value("InterpolationScheme", parsed_data["InterpolationScheme"]);
+    std::size_t scheme = parseCount("InterpolationScheme", parsed_data["InterpolationScheme"]);
     switch (scheme)
     {
       case 1:

@@ -60,7 +60,7 @@ void GridPoreSizeDistribution::run(const PairInteractions &interactions, const C
     throw std::runtime_error(
         std::format("GridPoreSizeDistribution: probe atom '{}' not found in the force field\n", probePseudoAtom));
   }
-  this->probeRadius = 0.5 * interactions[probeType.value()].sizeParameter;
+  this->probeRadius = interactions.radius(probeType.value());
 
   // (the curve is in shares of the points: of no points, 0 / 0, and the device makes no buffer of no size)
   grid.requirePoints("GridPoreSizeDistribution");

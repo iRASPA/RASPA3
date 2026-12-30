@@ -456,3 +456,175 @@ TEST(brute_force_solvent_excluded, the_planes_of_random_contacts_all_but_in_one_
   }
   EXPECT_GT(patches, 3000uz);
 }
+
+// Four contacts round a ring that is buckled by more than the tolerance of the contacts. A diagonal of the ring has
+// one of the two other contacts 6e-6 in front of its plane and the other 3e-7 behind it, which is within the
+// tolerance the sides were asked at: the diagonal counted as an edge of the hull, and its plane is all but opposite
+// to the planes of the sides of the ring, so that the patch, close to half a sphere, was the sliver between them.
+// The planes are those of the hull: every contact is in front of every plane or in it.
+TEST(brute_force_solvent_excluded, a_diagonal_of_a_buckled_ring_of_contacts_is_no_edge_of_their_hull)
+{
+  const std::vector<std::vector<std::pair<double, double>>> rings = {
+      {{0.843, 3.53e-6}, {87.627, 2.25e-7}, {267.600, 1.30e-7}, {290.327, 6.54e-6}},
+      {{0.843, -3.53e-6}, {87.627, -2.25e-7}, {267.600, -1.30e-7}, {290.327, -6.54e-6}},
+      {{290.327, 6.54e-6}, {267.600, 1.30e-7}, {87.627, 2.25e-7}, {0.843, 3.53e-6}},
+  };
+  for (std::size_t ring = 0; ring < rings.size(); ++ring)
+  {
+    const std::vector<double3> contacts = contactsAt(rings[ring]);
+    std::vector<double3> normals;
+    std::vector<std::pair<std::size_t, std::size_t>> pairs;
+    ASSERT_TRUE(BruteForceSolventExcluded::planesOfManyContacts(contacts, 1.0e-7, normals, pairs)) << "ring " << ring;
+    ASSERT_EQ(normals.size(), pairs.size());
+    ASSERT_GE(normals.size(), 3uz) << "ring " << ring;
+    EXPECT_GT(lowestOverThePlanes(contacts, normals, pairs), -1.0e-12) << "ring " << ring;
+    // no two planes face each other: the patch is not a sliver
+    for (std::size_t a = 0; a < normals.size(); ++a)
+    {
+      for (std::size_t b = a + 1; b < normals.size(); ++b)
+      {
+        EXPECT_GT(double3::dot(normals[a], normals[b]), -0.999) << "ring " << ring << ", planes " << a << " and " << b;
+      }
+    }
+  }
+}
+
+// The same ring with one contact put any small distance behind the plane of a diagonal, or in it: the edges of the
+// hull were the pairs with no contact behind their plane by more than a tolerance, 1e-10 at the finest, and a
+// contact 5e-11 behind a diagonal left that diagonal for an edge as one 3e-7 behind it had. The planes are those of
+// the hull of the contacts, which has no tolerance.
+//
+// The diagonal, its contact and the one moved are all but on one great circle, all the way round it, and the first
+// contact is 1e-5 to one side: with the one moved on the same side the hull is a cone all but as wide as the
+// hemisphere, with it on the circle to the rounding the hemisphere is asked with (1e-10) the hemisphere, and with
+// it on the other side by more the contacts are in no hemisphere and the patch is the whole sphere.
+TEST(brute_force_solvent_excluded, a_contact_a_hair_behind_a_diagonal_of_a_buckled_ring_leaves_the_hull_whole)
+{
+  for (const double behind : {-5.0e-11, 5.0e-11, -1.0e-12, 1.0e-12, 0.0, -3.0e-10, 3.0e-10, -2.0e-9})
+  {
+    // the height of the third contact that puts it 'behind' from the plane of the second and the fourth
+    std::vector<std::pair<double, double>> ring = {{0.843, 3.53e-6}, {87.627, 0.0}, {267.600, 0.0}, {290.327, 6.54e-6}};
+    const auto distance = [&](double height)
+    {
+      ring[2].second = height;
+      const std::vector<double3> contacts = contactsAt(ring);
+      return double3::dot(double3::cross(contacts[1], contacts[3]).normalized(), contacts[2]);
+    };
+    double lower = -1.0e-4, upper = 1.0e-4;
+    const bool rising = distance(upper) > distance(lower);
+    for (std::size_t step = 0; step < 200; ++step)
+    {
+      const double middle = 0.5 * (lower + upper);
+      ((distance(middle) < behind) == rising ? lower : upper) = middle;
+    }
+    ASSERT_NEAR(distance(0.5 * (lower + upper)), behind, 1.0e-15);
+    const std::vector<double3> contacts = contactsAt(ring);
+    const double ofTheFirst = double3::dot(double3::cross(contacts[1], contacts[3]).normalized(), contacts[0]);
+    ASSERT_GT(std::abs(ofTheFirst), 1.0e-6);
+    const bool acrossFromTheFirst = behind * ofTheFirst < 0.0;
+
+    std::vector<double3> normals;
+    std::vector<std::pair<std::size_t, std::size_t>> pairs;
+    ASSERT_TRUE(BruteForceSolventExcluded::planesOfManyContacts(contacts, 1.0e-7, normals, pairs)) << behind;
+    ASSERT_EQ(normals.size(), pairs.size());
+    if (acrossFromTheFirst && std::abs(behind) > 1.0e-10)
+    {
+      EXPECT_TRUE(normals.empty()) << behind;
+      continue;
+    }
+    ASSERT_GE(normals.size(), 3uz) << behind;
+    EXPECT_GT(lowestOverThePlanes(contacts, normals, pairs), acrossFromTheFirst ? -1.0e-10 : -1.0e-12) << behind;
+    std::vector<std::size_t> starts(contacts.size(), 0uz);
+    for (const std::pair<std::size_t, std::size_t>& pair : pairs) ++starts[pair.first];
+    EXPECT_LE(std::ranges::max(starts), 1uz) << behind;
+    for (std::size_t a = 0; a < normals.size(); ++a)
+    {
+      for (std::size_t b = a + 1; b < normals.size(); ++b)
+      {
+        EXPECT_GT(double3::dot(normals[a], normals[b]), -0.999) << behind << ", planes " << a << " and " << b;
+      }
+    }
+  }
+}
+
+// Contacts in an open hemisphere that are in no one plane, drawn at random in a cap, and rings of them buckled by
+// more than the tolerance and leaning to one side: the planes are those of the edges of their hull, once round.
+// Every contact is in front of every plane or in it, no contact is the start of two planes, and the edges are the
+// pairs that have every other contact in front of their plane.
+TEST(brute_force_solvent_excluded, the_planes_of_random_contacts_in_a_hemisphere_are_those_of_their_hull)
+{
+  RandomNumber random(23uz);
+  std::size_t patches = 0;
+  for (std::size_t draw = 0; draw < 4000; ++draw)
+  {
+    const std::size_t count = 4 + static_cast<std::size_t>(6.0 * random.uniform());
+    std::vector<double3> contacts;
+    if (draw % 2 == 0)
+    {
+      // in a cap of up to 85 degrees about an axis
+      const double3 axis = double3(random.uniform() - 0.5, random.uniform() - 0.5, random.uniform() - 0.5).normalized();
+      const double3 u = double3::cross(axis, std::abs(axis.x) < 0.5 ? double3(1.0, 0.0, 0.0) : double3(0.0, 1.0, 0.0))
+                            .normalized();
+      const double3 v = double3::cross(axis, u);
+      const double lowestCosine = std::cos((5.0 + 80.0 * random.uniform()) * std::numbers::pi / 180.0);
+      for (std::size_t i = 0; i < count; ++i)
+      {
+        const double cosine = 1.0 - random.uniform() * (1.0 - lowestCosine);
+        const double sine = std::sqrt(1.0 - cosine * cosine);
+        const double angle = 2.0 * std::numbers::pi * random.uniform();
+        contacts.push_back(cosine * axis + sine * std::cos(angle) * u + sine * std::sin(angle) * v);
+      }
+    }
+    else
+    {
+      // all the way round a ring, at heights between 1e-6 and 1e-4 over its plane
+      std::vector<std::pair<double, double>> anglesAndHeights;
+      for (std::size_t i = 0; i < count; ++i)
+      {
+        const double angle = i < 3 ? 120.0 * (static_cast<double>(i) + 0.8 * random.uniform()) : 360.0 * random.uniform();
+        anglesAndHeights.emplace_back(angle, std::pow(10.0, -6.0 + 2.0 * random.uniform()));
+      }
+      contacts = contactsAt(anglesAndHeights);
+    }
+
+    std::vector<double3> normals;
+    std::vector<std::pair<std::size_t, std::size_t>> pairs;
+    ASSERT_TRUE(BruteForceSolventExcluded::planesOfManyContacts(contacts, 1.0e-7, normals, pairs)) << "draw " << draw;
+    ASSERT_EQ(normals.size(), pairs.size());
+    ASSERT_GE(normals.size(), 3uz) << "draw " << draw;
+    ++patches;
+    std::vector<std::size_t> starts(contacts.size(), 0uz);
+    std::vector<std::size_t> ends(contacts.size(), 0uz);
+    for (const std::pair<std::size_t, std::size_t>& pair : pairs)
+    {
+      ++starts[pair.first];
+      ++ends[pair.second];
+    }
+    EXPECT_LE(std::ranges::max(starts), 1uz) << "draw " << draw;
+    EXPECT_EQ(starts, ends) << "draw " << draw;
+    EXPECT_GT(lowestOverThePlanes(contacts, normals, pairs), -1.0e-12) << "draw " << draw;
+
+    // the pairs with every other contact clear of their plane on one side, and those with every other contact
+    // on one side of it or in it
+    std::size_t clear = 0, atMost = 0;
+    for (std::size_t a = 0; a + 1 < contacts.size(); ++a)
+    {
+      for (std::size_t b = a + 1; b < contacts.size(); ++b)
+      {
+        const double3 normal = double3::cross(contacts[a], contacts[b]).normalized();
+        double lowest = 1.0, highest = -1.0;
+        for (std::size_t c = 0; c < contacts.size(); ++c)
+        {
+          if (c == a || c == b) continue;
+          lowest = std::min(lowest, double3::dot(normal, contacts[c]));
+          highest = std::max(highest, double3::dot(normal, contacts[c]));
+        }
+        if (lowest > 1.0e-12 || highest < -1.0e-12) ++clear;
+        if (lowest > -1.0e-12 || highest < 1.0e-12) ++atMost;
+      }
+    }
+    EXPECT_GE(pairs.size(), clear) << "draw " << draw;
+    EXPECT_LE(pairs.size(), atMost) << "draw " << draw;
+  }
+  EXPECT_EQ(patches, 4000uz);
+}

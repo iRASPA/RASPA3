@@ -914,6 +914,15 @@ Estimate logarithmicFormula(double a, double b, double c, double w, double integ
     }
   }
 
+  // Both ratios at a pole of their denominators: a or b is a non-positive integer at or below -k (or any, for a
+  // negative c - a - b), and then the digamma functions of the logarithmic sum are at their poles as well, in the
+  // term where the Pochhammer symbol next to them first is nought. The product has a limit, which is not nought
+  // and which this form does not work out; with both sums left out it gave nought with an error of nought, the
+  // most certain of answers, and the forms that do have the value were not asked:
+  // 2F1(1.5, 1.5; -999999.5; -10) = 1.0000225, which reaches here from the transformation z -> z / (z - 1) as a
+  // polynomial of a degree above a million, came out as 0. No estimate.
+  if (finiteRatio.pole && logarithmicRatio.pole) return {};
+
   const auto outOfRange = [](const Ratio& ratio)
   {
     return !ratio.pole &&

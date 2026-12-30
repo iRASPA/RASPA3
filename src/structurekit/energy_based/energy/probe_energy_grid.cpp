@@ -60,7 +60,7 @@ ProbeEnergyGrid ProbeEnergyGridCPU::compute(const PairInteractions &interactions
   for (std::size_t i = 0; i < numberOfAtoms; ++i)
   {
     std::size_t atomType = framework.atoms[i].type;
-    double sigma = interactions(probeType.value(), atomType).sizeParameter;
+    double sigma = interactions.lennardJones(probeType.value(), atomType).sizeParameter;
     double epsilon = interactions(probeType.value(), atomType).strengthParameter;
 
     epsilonTimesFour[i] = 4.0 * epsilon;

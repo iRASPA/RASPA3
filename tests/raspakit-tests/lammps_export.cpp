@@ -3201,3 +3201,31 @@ TEST(lammps_export, an_inversion_bend_that_is_not_written_exactly_is_a_warning)
                                   { return warning.contains("inversion bend") && warning.contains("inversion/harmonic"); }))
       << topology.warnings.size();
 }
+
+// A box that is skewed by more than half a box length is written with the tilt factors it has, which LAMMPS before
+// 2023 does not read and later versions run inefficiently. The export said nothing of it.
+TEST(lammps_export, a_box_skewed_by_more_than_half_a_box_length_is_named_in_the_warnings)
+{
+  ForceField forceField = chainForceField();
+  Component chain = readComponent(forceField, chainDefinition(), "chain");
+  const auto warningsOf = [&](double gammaDegrees)
+  {
+    const double rightAngle = 0.5 * std::numbers::pi;
+    const SimulationBox box(20.0, 20.0, 20.0, rightAngle, rightAngle, gammaDegrees * std::numbers::pi / 180.0);
+    System system(forceField, box, false, 300.0, 1e5, 1.0, {}, {chain}, {}, {1}, 5);
+    const LAMMPS::Topology topology = LAMMPS::buildTopology(
+        system.components, system.atomData, system.atomTags, system.atomDynamics, system.moleculeData,
+        system.simulationBox, system.forceField, system.numberOfIntegerMoleculesPerComponent, system.framework);
+    EXPECT_TRUE(topology.triclinic);
+    // the tilt factor is the one of the cell: not reduced
+    EXPECT_NEAR(topology.xy, 20.0 * std::cos(gammaDegrees * std::numbers::pi / 180.0), 1.0e-9);
+    return std::ranges::count_if(topology.warnings, [](const std::string& warning)
+                                 { return warning.contains("skewed by more than half a box length"); });
+  };
+  // xy = 15.3 of lx = 20
+  EXPECT_EQ(warningsOf(40.0), 1);
+  EXPECT_EQ(warningsOf(140.0), 1);
+  // xy = 6.8 of lx = 20
+  EXPECT_EQ(warningsOf(70.0), 0);
+  EXPECT_EQ(warningsOf(110.0), 0);
+}

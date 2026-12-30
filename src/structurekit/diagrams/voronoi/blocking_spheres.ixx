@@ -54,6 +54,11 @@ export std::vector<BlockingSphere> exactBlockingSpheres(const ExactVoidSplit& sp
 // probe radius into the channel above it. A pocket whose two limits cross leaves no sphere at all.
 export std::vector<BlockingSphere> bareBlockingSpheres(const ExactVoidSplit& split, double probeRadius);
 
+// Whether that one sphere holds the whole cavity of the pocket: whether it is taken out to the wall before it is
+// stopped by a channel. Where it is not, part of the cavity is outside it (all of it where the two limits cross),
+// and the hybrid routes add the spheres of the sampled route.
+export bool bareSphereHoldsThePocket(const PocketGeometry& pocket, double probeRadius);
+
 // The radius a simulation blocks a pocket with: the whole cavity, up to the atoms around it.
 //
 // A simulation tests the centres of the atoms of a molecule, not the centre of the probe the pocket was found with.
@@ -72,8 +77,9 @@ export std::vector<BlockingSphere> cavityBlockingSpheres(const PoreAccessibility
 
 // The sites of the blocked structure the hybrid pore-size routes sweep: the framework's atoms, and the bare
 // blocking spheres of the pockets sealed to the probe of `probeAccessibility` -- measured from `split` where
-// that can be, sampled on `numberOfSamples` points where it is refused -- with the balls hidden inside another
-// dropped, as the diagram would refuse them.
+// that can be, sampled on `numberOfSamples` points where it is refused, and both where a measured sphere does
+// not hold the cavity of its pocket -- with the balls hidden inside another dropped, as the diagram would refuse
+// them.
 //
 // With `bare`, the network of the same atoms at a vanishing probe, the rooms the probe cannot touch are filled
 // as well; see `untouchedRoomSpheres`.
@@ -110,9 +116,9 @@ export std::string measuredSpheresRefused(const ExactVoidSplit& split);
 // Why the measured spheres cannot be handed to a simulation as its blocking spheres: the reasons above, and a
 // pocket the one sphere about its centroid does not hold, a channel being nearer the centroid than the far end of
 // the pocket is (`coversPocket`). The sphere is then capped at the channel, and the rest of the pocket, or all of
-// it where the centroid of a bent pocket lies in the wall, stays open to insertion. The hybrid pore-size routes
-// take the capped sphere as it is, since they inflate it by the radius of every row and it holds the rest from
-// there on; a simulation reads it at one size, and is given the several spheres of the sampled route instead.
+// it where the centroid of a bent pocket lies in the wall, stays open to insertion. A simulation is given the
+// several spheres of the sampled route instead; the hybrid pore-size routes take the capped sphere together with
+// those (`bareSphereHoldsThePocket`).
 export std::string blockingSpheresRefused(const ExactVoidSplit& split);
 
 // The balls with nothing of their own to block, dropped. In a sealed, highly symmetric structure a pocket's

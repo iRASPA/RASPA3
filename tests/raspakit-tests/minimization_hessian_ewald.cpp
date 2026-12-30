@@ -643,3 +643,36 @@ TEST(minimization_hessian_ewald, rigid_co2_pair_matches_finite_difference)
   displacement.fill(0.0);
   applyState(0.0);
 }
+
+// The gradients are an output that is asked for by giving a span to put them in. The part of the excluded pairs
+// took the atoms of each molecule out of that span whether it was given or not, and wrote to them: with no span,
+// beyond the end of nothing. The Hessian and the energy are the same with and without.
+TEST(minimization_hessian_ewald, the_excluded_pairs_write_no_gradient_where_none_is_asked_for)
+{
+  ForceField forceField = makeChargedForceField();
+  System system = makeFlexiblePairSystem(forceField);
+  const MinimizationDofLayout layout = buildMinimizationDofLayout(system.moleculeData, system.components);
+
+  GeneralizedHessian withGradients(layout.numDofs(), 1);
+  std::vector<AtomDynamics> dynamics(system.spanOfMoleculeAtoms().size());
+  const RunningEnergy reference = Interactions::computeEwaldFourierHessian(
+      system.forceField, system.simulationBox, system.framework, system.fixedFrameworkStoredEik,
+      system.netChargeFramework, system.moleculeData, system.components, system.spanOfFrameworkAtoms(),
+      system.spanOfMoleculeAtoms(), layout, withGradients, dynamics);
+
+  GeneralizedHessian without(layout.numDofs(), 1);
+  const RunningEnergy energy = Interactions::computeEwaldFourierHessian(
+      system.forceField, system.simulationBox, system.framework, system.fixedFrameworkStoredEik,
+      system.netChargeFramework, system.moleculeData, system.components, system.spanOfFrameworkAtoms(),
+      system.spanOfMoleculeAtoms(), layout, without, std::span<AtomDynamics>{});
+  EXPECT_EQ(energy.ewald_exclusion, reference.ewald_exclusion);
+  EXPECT_EQ(energy.ewald_fourier, reference.ewald_fourier);
+  ASSERT_NE(reference.ewald_exclusion, 0.0);
+  for (std::size_t row = 0; row < layout.numDofs(); ++row)
+  {
+    for (std::size_t column = 0; column < layout.numDofs(); ++column)
+    {
+      EXPECT_EQ(without(row, column), withGradients(row, column)) << row << " " << column;
+    }
+  }
+}

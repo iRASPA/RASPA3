@@ -203,9 +203,18 @@ Dual<N> acosDual(const Dual<N>& u)
 template <std::size_t N>
 Dual<N> powDual(const Dual<N>& u, double p)
 {
+  // The derivatives p u^(p-1) and p (p-1) u^(p-2) with the factor in front asked first: for p = 0 both are nought
+  // and for p = 1 the second is, whatever u is, and at u = 0 they were nought times the infinity of a negative
+  // power of nought, not a number (the truncated Vessal bend with an exponent of 0 or 1 at a bend folded onto
+  // itself, in every block of the Hessian). For an exponent that is no such integer the derivative is truly not
+  // bounded at u = 0, the first below 1 and the second below 2: it is left out there, as the gradient of that
+  // bend leaves out the force it has no direction for ('BondBendPotential::potentialEnergyGradientStrain'),
+  // where it was an infinity that the products with the noughts next to it made not a number.
+  const bool atNought = u.v == 0.0 && p > 0.0;
   const double f = std::pow(u.v, p);
-  const double df = p * std::pow(u.v, p - 1.0);
-  const double ddf = p * (p - 1.0) * std::pow(u.v, p - 2.0);
+  const double df = (p == 0.0 || (atNought && p < 1.0)) ? 0.0 : p * std::pow(u.v, p - 1.0);
+  const double ddf =
+      (p == 0.0 || p == 1.0 || (atNought && p < 2.0)) ? 0.0 : p * (p - 1.0) * std::pow(u.v, p - 2.0);
   return applyUnary(u, f, df, ddf);
 }
 

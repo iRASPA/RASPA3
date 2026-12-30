@@ -6,7 +6,11 @@ import std;
 
 import archive;
 
-Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Potentials::TricubicDerivativeFactor &e)
+// In the namespace of the class, where its friend declarations put the two operators: they were defined in the
+// global namespace, as two other functions, and the ones the class declares had no definition to link to.
+namespace Potentials
+{
+Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const TricubicDerivativeFactor &e)
 {
   archive << e.energy;
   archive << e.firstDerivativeFactor;
@@ -20,7 +24,7 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Potent
   return archive;
 }
 
-Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, Potentials::TricubicDerivativeFactor &e)
+Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, TricubicDerivativeFactor &e)
 {
   archive >> e.energy;
   archive >> e.firstDerivativeFactor;
@@ -38,3 +42,4 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, Potentials::
 
   return archive;
 }
+}  // namespace Potentials

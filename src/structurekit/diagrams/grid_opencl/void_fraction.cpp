@@ -36,7 +36,7 @@ void GridVoidFraction::run(const PairInteractions &interactions, const Crystal &
     throw std::runtime_error(
         std::format("GridVoidFraction: probe atom '{}' not found in the force field\n", probePseudoAtom));
   }
-  this->probeRadius = 0.5 * interactions[probeType.value()].sizeParameter;
+  this->probeRadius = interactions.radius(probeType.value());
 
   // (the fractions are counts of points over the number of points: of no points, 0 / 0)
   grid.requirePoints("GridVoidFraction");

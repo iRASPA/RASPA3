@@ -47,7 +47,7 @@ void GridSurfaceArea::run(const PairInteractions &interactions, const Crystal &f
     throw std::runtime_error(
         std::format("GridSurfaceArea: probe atom '{}' not found in the force field\n", probePseudoAtom));
   }
-  this->probeRadius = 0.5 * interactions[probeType.value()].sizeParameter;
+  this->probeRadius = interactions.radius(probeType.value());
 
   // (a grid of no points has no surface to draw, and its counts are divided by below)
   grid.requirePoints("GridSurfaceArea");
@@ -158,11 +158,16 @@ void GridSurfaceArea::run(const PairInteractions &interactions, const Crystal &f
     // in a narrow neck they can lie past the sheet midway between the walls, where the nearest atom is the one
     // across the channel.
     double3 centre((a.x + b.x + c.x) / 3.0, (a.y + b.y + c.y) / 3.0, (a.z + b.z + c.z) / 3.0);
-    // (a piece lying in the far face of the cell, at a fraction of exactly one, was cut from the last cube along
-    // that axis, nx - 1, and not from the first, which the index nx wrapped to)
-    std::size_t baseI = std::min(static_cast<std::size_t>(centre.x * static_cast<double>(nx)), nx - 1);
-    std::size_t baseJ = std::min(static_cast<std::size_t>(centre.y * static_cast<double>(ny)), ny - 1);
-    std::size_t baseK = std::min(static_cast<std::size_t>(centre.z * static_cast<double>(nz)), nz - 1);
+    // The cube is the one the piece was cut from, which marching cubes keeps with it. It was worked back from the
+    // middle of the piece, and a piece lying in a plane of the grid (where a corner has the level exactly and is
+    // put a hair above it) has its middle in that plane, as has one whose middle comes to a whole number of steps
+    // in the division by the number of points and back: whichever cube the rounding gave was read, the one on the
+    // other side of the plane as often as not, which has other corners: the area went to the atom and the pore
+    // of that cube, a pocket's to a channel, or to no pore at all.
+    const int3 cut = cube.cubeOfTriangle(t);
+    std::size_t baseI = std::min(static_cast<std::size_t>(std::max(cut.x, 0)), nx - 1);
+    std::size_t baseJ = std::min(static_cast<std::size_t>(std::max(cut.y, 0)), ny - 1);
+    std::size_t baseK = std::min(static_cast<std::size_t>(std::max(cut.z, 0)), nz - 1);
 
     std::int32_t pore = -1;
     std::int32_t atom = -1;
@@ -199,11 +204,12 @@ void GridSurfaceArea::run(const PairInteractions &interactions, const Crystal &f
       }
     }
 
-    // A piece lying in a plane of the grid lies in the cubes on either side of that plane, and the one read above is
-    // whichever its middle rounded into. It is cut from the cube on the solid side: a point whose clearance is the
-    // level exactly is open, by a hair, and the wall is drawn in its own plane from the cube below it. Read from the
-    // other, the piece has no solid corner, and its area was in the total and in no atom's share. The solid corner
-    // nearest it is then looked for in the cubes across each plane of the grid that the piece's middle lies in.
+    // A piece lying in a plane of the grid lies in the cubes on either side of that plane. It is cut from the cube
+    // on the solid side: a point whose clearance is the level exactly is open, by a hair, and the wall is drawn
+    // in its own plane from the cube below it. Read from the other, the piece has no solid corner, and its area
+    // was in the total and in no atom's share. (The cube it was cut from is the one read above now, and it has a
+    // solid corner; this is kept for a piece that has none all the same.) The solid corner nearest it is then
+    // looked for in the cubes across each plane of the grid that the piece's middle lies in.
     if (atom < 0)
     {
       const double steps[3] = {centre.x * static_cast<double>(nx), centre.y * static_cast<double>(ny),

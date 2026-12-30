@@ -820,6 +820,9 @@ export struct System
   /// group. Such a term has no energy, gradient or Hessian and is held by nothing where every flexible atom moves
   /// freely: in the minimization, the normal modes, the elastic constants and the force constants of the phonons.
   void requireSupportedMinimizationConstraints() const;
+  /// Throws for a system with an energy term that the analytic derivatives (gradient, Hessian, force constants) do
+  /// not hold: an external field, or bonds between molecules (cross-links, polymer bonds). 'what' names the caller.
+  void requireSupportedDerivativeTerms(std::string_view what) const;
   /// The framework part of 'requireSupportedDynamicsConstraints' (also the limits of a hybrid MC trajectory).
   void requireSupportedFrameworkDynamicsConstraints() const;
   /// Sets the translational centre-of-mass constraint of the system and its thermostat accordingly.

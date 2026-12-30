@@ -3,6 +3,7 @@
 import std;
 
 import marching_cubes;
+import int3;
 
 TEST(marchingcubes, opposite_caps_stay_disconnected_for_both_polarities)
 {
@@ -374,5 +375,52 @@ TEST(marchingcubes, an_ambiguous_face_with_a_corner_on_the_level_is_decided_by_i
     for (int p = 0; p < 8; ++p) cubes.set_data(joined[p], (p ^ (p >> 1)) & 1, (p >> 1) & 1, p >> 2);
     cubes.run(0.0);
     EXPECT_EQ(cubes.ntrigs(), 4uz) << size;
+  }
+}
+
+// Every triangle knows the cube it was cut from. The cube was looked for again afterwards from the centroid of the
+// triangle, which lies on a face of the cube, or on an edge, for a triangle that does: the lookup rounded to
+// either of the cubes that share it.
+TEST(marchingcubes, every_triangle_knows_the_cube_it_was_cut_from)
+{
+  constexpr std::size_t n = 12;
+  MarchingCubes cubes(static_cast<int>(n), static_cast<int>(n), static_cast<int>(n));
+  cubes.init_all();
+  for (std::size_t k = 0; k < n; ++k)
+    for (std::size_t j = 0; j < n; ++j)
+      for (std::size_t i = 0; i < n; ++i)
+      {
+        // a plane on a layer of grid points, where triangles lie in the faces of the cubes, and a sphere
+        const double x = static_cast<double>(i) - 5.5;
+        const double y = static_cast<double>(j) - 5.5;
+        const double z = static_cast<double>(k) - 5.5;
+        cubes.set_data(std::min(std::sqrt(x * x + y * y + z * z), static_cast<double>(k) + 1.0), i, j, k);
+      }
+
+  for (const double level : {3.0, 2.0})
+  {
+    cubes.run(level);
+    ASSERT_GT(cubes.ntrigs(), 0uz);
+    for (std::size_t t = 0; t < cubes.ntrigs(); ++t)
+    {
+      const int3 cube = cubes.cubeOfTriangle(t);
+      ASSERT_GE(cube.x, 0);
+      ASSERT_GE(cube.y, 0);
+      ASSERT_GE(cube.z, 0);
+      ASSERT_LT(cube.x, static_cast<int>(n) - 1);
+      ASSERT_LT(cube.y, static_cast<int>(n) - 1);
+      ASSERT_LT(cube.z, static_cast<int>(n) - 1);
+      // the three corners of the triangle are on edges of that cube
+      for (const auto index : {cubes.triangles()[t].v1, cubes.triangles()[t].v2, cubes.triangles()[t].v3})
+      {
+        const auto& vertex = cubes.vertices()[index];
+        EXPECT_GE(vertex.x, static_cast<double>(cube.x) - 1.0e-9) << "triangle " << t;
+        EXPECT_LE(vertex.x, static_cast<double>(cube.x) + 1.0 + 1.0e-9) << "triangle " << t;
+        EXPECT_GE(vertex.y, static_cast<double>(cube.y) - 1.0e-9) << "triangle " << t;
+        EXPECT_LE(vertex.y, static_cast<double>(cube.y) + 1.0 + 1.0e-9) << "triangle " << t;
+        EXPECT_GE(vertex.z, static_cast<double>(cube.z) - 1.0e-9) << "triangle " << t;
+        EXPECT_LE(vertex.z, static_cast<double>(cube.z) + 1.0 + 1.0e-9) << "triangle " << t;
+      }
+    }
   }
 }

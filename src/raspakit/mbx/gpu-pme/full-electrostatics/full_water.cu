@@ -145,7 +145,9 @@ __global__ void buildDampingTable(const double* factors, double2* table) {
 }
 
 bool prepareDampingTable(DampingTable& table, const double* factors, int n, const double* deviceFactors) {
-    if (n < 4 || n % 4 || std::memcmp(factors, factors + 4, sizeof(double)*(n - 4)) != 0 ||
+    // (one molecule has no second one to compare with: the comparison of no bytes was still handed the pointer
+    // one past the end of the factors, as the same test for CO2 does not)
+    if (n < 4 || n % 4 || (n > 4 && std::memcmp(factors, factors + 4, sizeof(double)*(n - 4)) != 0) ||
         !std::all_of(factors, factors + 4, [](double x) { return std::isfinite(x); })) {
         ++table.fallback;
         return false;

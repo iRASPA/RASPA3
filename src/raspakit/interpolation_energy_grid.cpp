@@ -292,6 +292,31 @@ inline void prefetchCorners(const double* data, const uint3& numberOfGridPoints,
   prefetchLines(node + strideZ, 2 * N);
   prefetchLines(node + strideZ + strideY, 2 * N);
 }
+
+// The number of values of a grid, asked before they are allocated: the test for two points along every axis came
+// after the member that holds the values was made, of a size that is their product. A grid of 0 points along an
+// axis got there with no values and one of a number that does not fit (the product wraps round) with some other
+// number of them, or with an allocation that fails for its size.
+std::size_t numberOfGridValues(const uint3& numberOfGridPoints, std::size_t valuesPerPoint)
+{
+  // a grid is at least one cell (two planes) along every axis
+  if (numberOfGridPoints.x < 2 || numberOfGridPoints.y < 2 || numberOfGridPoints.z < 2)
+  {
+    throw std::runtime_error(std::format("An interpolation grid needs at least 2 points along every axis, got {}x{}x{}",
+                                         numberOfGridPoints.x, numberOfGridPoints.y, numberOfGridPoints.z));
+  }
+  std::size_t values = std::max(valuesPerPoint, 1uz);
+  for (const std::size_t points : {numberOfGridPoints.x, numberOfGridPoints.y, numberOfGridPoints.z})
+  {
+    if (points > std::vector<double>().max_size() / values)
+    {
+      throw std::runtime_error(std::format("An interpolation grid of {}x{}x{} points is larger than can be held",
+                                           numberOfGridPoints.x, numberOfGridPoints.y, numberOfGridPoints.z));
+    }
+    values *= points;
+  }
+  return values;
+}
 }  // namespace
 
 InterpolationEnergyGrid::InterpolationEnergyGrid(const SimulationBox unitCellBox, double3 origin, uint3 numberOfGridPoints, ForceFieldSettings::InterpolationScheme order)
@@ -300,15 +325,8 @@ InterpolationEnergyGrid::InterpolationEnergyGrid(const SimulationBox unitCellBox
         numberOfGridPoints(numberOfGridPoints),
         numberOfCells(numberOfGridPoints.x - 1, numberOfGridPoints.y - 1, numberOfGridPoints.z -1),
         order(order),
-        data(std::to_underlying(order) *
-             (numberOfGridPoints.x * numberOfGridPoints.y * numberOfGridPoints.z))
+        data(numberOfGridValues(numberOfGridPoints, std::to_underlying(order)))
 {
-  // a grid is at least one cell (two planes) along every axis
-  if (numberOfGridPoints.x < 2 || numberOfGridPoints.y < 2 || numberOfGridPoints.z < 2)
-  {
-    throw std::runtime_error(std::format("An interpolation grid needs at least 2 points along every axis, got {}x{}x{}",
-                                         numberOfGridPoints.x, numberOfGridPoints.y, numberOfGridPoints.z));
-  }
 }
 
 namespace

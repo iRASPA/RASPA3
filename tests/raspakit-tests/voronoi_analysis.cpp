@@ -10,6 +10,8 @@ import structure_input;
 import atom;
 import randomnumbers;
 import forcefield;
+import vdwparameters;
+import pair_interactions;
 import framework;
 import voronoi_network;
 import voronoi_pore_diameters;
@@ -967,4 +969,90 @@ TEST(voronoi_analysis, the_free_sphere_window_of_a_zeolite_is_the_one_the_apollo
     EXPECT_EQ(mine.boundingAtoms, zeolites[z].ring) << "zeolite " << z;
     EXPECT_EQ(theirs.boundingAtoms, zeolites[z].ring) << "zeolite " << z;
   }
+}
+
+// The table of pairs that the structural analyses are given holds a size, a strength and a shift per pair, which
+// are the whole of a Lennard-Jones 12-6 pair and of no other. It says which pairs are of another form: a route that
+// works out an energy refuses those, and a route that reads radii refuses the ones that have no size. They went in
+// as three numbers like the others: a Buckingham pair as no interaction (an atom of radius nought), a
+// Weeks-Chandler-Andersen or a switched pair as the plain 12-6 pair.
+TEST(voronoi_analysis, pairs_of_another_form_than_lennard_jones_are_known_as_such)
+{
+  using Type = VDWParameters::Type;
+  const ForceField forceField({{"LJ", false, 16.0, 0.0, 0.0, 8, false},
+                               {"BUCK", false, 16.0, 0.0, 0.0, 8, false},
+                               {"WCA", false, 16.0, 0.0, 0.0, 8, false},
+                               {"SW", false, 16.0, 0.0, 0.0, 8, false},
+                               {"OFF", false, 16.0, 0.0, 0.0, 8, false}},
+                              {VDWParameters(100.0, 3.0), VDWParameters(Type::BuckingHam, {1.0e7, 3.5, 1.0e5}),
+                               VDWParameters(Type::WeeksChandlerAndersen, {80.0, 3.2}),
+                               VDWParameters(Type::LennardJonesSwitched, {90.0, 3.4}), VDWParameters(0.0, 0.0)},
+                              ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, false);
+  ASSERT_EQ(forceField(1, 1).type, Type::BuckingHam);
+  ASSERT_EQ(forceField(2, 2).type, Type::WeeksChandlerAndersen);
+  ASSERT_EQ(forceField(3, 3).type, Type::LennardJonesSwitched);
+
+  PairInteractions interactions = StructureInput::makeInteractions(forceField);
+
+  // the plain pair, and no interaction: as before
+  EXPECT_DOUBLE_EQ(interactions.radius(0), 1.5);
+  EXPECT_DOUBLE_EQ(interactions.lennardJones(0, 0).strengthParameter, forceField(0, 0).strengthParameter());
+  EXPECT_DOUBLE_EQ(interactions.lennardJones(0, 0).shift, forceField(0, 0).shift);
+  EXPECT_EQ(interactions.radius(4), 0.0);
+  EXPECT_NO_THROW(interactions.lennardJones(4, 4));
+  EXPECT_NO_THROW(interactions.lennardJones(0, 4));
+
+  // a form with a size: the radius is read, the energy is not worked out
+  EXPECT_DOUBLE_EQ(interactions.radius(2), 1.6);
+  EXPECT_DOUBLE_EQ(interactions.radius(3), 1.7);
+  EXPECT_THROW(interactions.lennardJones(2, 2), std::runtime_error);
+  EXPECT_THROW(interactions.lennardJones(3, 3), std::runtime_error);
+
+  // a form without a size: neither
+  EXPECT_THROW(interactions.radius(1), std::runtime_error);
+  EXPECT_THROW(interactions.lennardJones(1, 1), std::runtime_error);
+  try
+  {
+    interactions.lennardJones(1, 1);
+  }
+  catch (const std::runtime_error& error)
+  {
+    EXPECT_NE(std::string(error.what()).find("BUCK"), std::string::npos) << error.what();
+  }
+
+  // a probe that is added to the table meets a type of another form in that form
+  const std::size_t probe = interactions.addSphericalProbe("probe", 36.0, 3.31);
+  EXPECT_DOUBLE_EQ(interactions.radius(probe), 0.5 * 3.31);
+  EXPECT_NO_THROW(interactions.lennardJones(probe, probe));
+  EXPECT_NO_THROW(interactions.lennardJones(probe, 0));
+  EXPECT_NO_THROW(interactions.lennardJones(0, probe));
+  EXPECT_THROW(interactions.lennardJones(probe, 1), std::runtime_error);
+  EXPECT_THROW(interactions.lennardJones(1, probe), std::runtime_error);
+  EXPECT_THROW(interactions.lennardJones(probe, 2), std::runtime_error);
+  // (added once more under its name: replaced in place, with the forms kept)
+  EXPECT_EQ(interactions.addSphericalProbe("probe", 36.0, 3.31), probe);
+  EXPECT_THROW(interactions.lennardJones(3, probe), std::runtime_error);
+  EXPECT_NO_THROW(interactions.lennardJones(4, probe));
+
+  // a force field of plain pairs carries no forms at all
+  const ForceField plain({{"A", false, 16.0, 0.0, 0.0, 8, false}, {"B", false, 16.0, 0.0, 0.0, 8, false}},
+                         {VDWParameters(100.0, 3.0), VDWParameters(50.0, 3.4)},
+                         ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, false);
+  EXPECT_TRUE(StructureInput::makeInteractions(plain).otherForms.empty());
+
+  // A probe with a size or a strength that is taken from a pair of another form is of that form: its size is
+  // read, and its energy is worked out with no type, whatever the form of that type's own pair. It was entered
+  // as a 12-6 probe with the numbers of the other potential.
+  PairInteractions withProbe = StructureInput::makeInteractions(plain);
+  const std::size_t switched = withProbe.addSphericalProbe("probe", 36.0, 3.31, "LENNARD_JONES_SWITCHED");
+  ASSERT_EQ(withProbe.otherForms.size(), withProbe.numberOfTypes * withProbe.numberOfTypes);
+  EXPECT_DOUBLE_EQ(withProbe.radius(switched), 0.5 * 3.31);
+  EXPECT_THROW(withProbe.lennardJones(switched, switched), std::runtime_error);
+  EXPECT_THROW(withProbe.lennardJones(switched, 0), std::runtime_error);
+  EXPECT_THROW(withProbe.lennardJones(1, switched), std::runtime_error);
+  EXPECT_NO_THROW(withProbe.lennardJones(0, 1));
+  // (and replaced under its name by a probe that is given whole: a plain pair again)
+  EXPECT_EQ(withProbe.addSphericalProbe("probe", 36.0, 3.31), switched);
+  EXPECT_NO_THROW(withProbe.lennardJones(switched, switched));
+  EXPECT_NO_THROW(withProbe.lennardJones(switched, 0));
 }

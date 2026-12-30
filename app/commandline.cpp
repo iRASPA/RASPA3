@@ -857,6 +857,16 @@ void CommandLine::run(int argc, char *argv[])
     };
     auto invalidInput = [&]()
     { return std::runtime_error(std::format("'{}' could not be read as a CIF file\n", filename)); };
+    // A site with an occupancy below one is said as that. It was the error that is left when the file is not
+    // invalid, "the atom types are not in the force field", and in the search for a force field every candidate
+    // was tried and none found for a file whose atom types are all in the first.
+    auto partialOccupancy = [&]()
+    {
+      return std::runtime_error(std::format(
+          "'{}' has sites with a partial occupancy: a disordered model, which names no one structure; give a file "
+          "with every site fully occupied\n",
+          filename));
+    };
 
     forceField = selectedForceField;
     if (forceField.has_value())
@@ -864,6 +874,7 @@ void CommandLine::run(int argc, char *argv[])
       if (const auto error = readWith(forceField.value()); error.has_value())
       {
         if (error.value() == CIFReader::ParseError::invalidInput) throw invalidInput();
+        if (error.value() == CIFReader::ParseError::partialOccupancy) throw partialOccupancy();
         throw std::runtime_error(std::format("The atom types of '{}' are not in the selected force field\n", filename));
       }
     }
@@ -880,6 +891,7 @@ void CommandLine::run(int argc, char *argv[])
           break;
         }
         if (error.value() == CIFReader::ParseError::invalidInput) throw invalidInput();
+        if (error.value() == CIFReader::ParseError::partialOccupancy) throw partialOccupancy();
       }
     }
 
@@ -930,6 +942,10 @@ void CommandLine::run(int argc, char *argv[])
 
       double sigma = probe_size.value_or(0.0);
       double epsilonKelvin = probe_strength.value_or(0.0);
+      // The form of the pair that a size or a strength of the probe is taken from, where that is not the
+      // Lennard-Jones pair: the probe that is entered is then of that form as well, and no 12-6 probe with the
+      // numbers of another potential.
+      std::string formOfTheProbe{};
       if (!probe_size.has_value() || !probe_strength.has_value())
       {
         // The probe of that name in the force field in hand comes before the table: the force fields do not
@@ -944,7 +960,13 @@ void CommandLine::run(int argc, char *argv[])
           if (known.has_value())
           {
             const PairParameters &self = interactions[known.value()];
-            alias = std::pair{self.strengthParameter * Units::EnergyToKelvin, self.sizeParameter};
+            // (a size that is asked for is refused of a form that has none)
+            alias = std::pair{self.strengthParameter * Units::EnergyToKelvin,
+                              probe_size.has_value() ? self.sizeParameter : 2.0 * interactions.radius(known.value())};
+            if (!interactions.otherForms.empty())
+            {
+              formOfTheProbe = interactions.otherForms[known.value() * interactions.numberOfTypes + known.value()];
+            }
           }
           else
           {
@@ -972,7 +994,7 @@ void CommandLine::run(int argc, char *argv[])
       // probes, and adding a probe under it would overwrite that row, so a name that is taken is told apart.
       std::string typeName = label;
       while (interactions.findType(typeName).has_value()) typeName += "-custom";
-      interactions.addSphericalProbe(typeName, epsilonKelvin * Units::KelvinToEnergy, sigma);
+      interactions.addSphericalProbe(typeName, epsilonKelvin * Units::KelvinToEnergy, sigma, formOfTheProbe);
       ephemeral_probe_type = typeName;
     }
 
@@ -1011,7 +1033,7 @@ void CommandLine::run(int argc, char *argv[])
       std::optional<std::size_t> helium = interactions.findType("probe-He");
       std::optional<std::size_t> surface = interactions.findType(surfaceProbe);
       if (!helium.has_value() || !surface.has_value()) return surfaceProbe;
-      if (interactions[helium.value()].sizeParameter > interactions[surface.value()].sizeParameter)
+      if (interactions.radius(helium.value()) > interactions.radius(surface.value()))
       {
         return surfaceProbe;
       }
@@ -1136,7 +1158,8 @@ void CommandLine::run(int argc, char *argv[])
     {
       const double mixed = interactions(probeType, atomType).sizeParameter;
       if (mixed > 0.0) return mixed;
-      return 0.5 * (interactions[probeType].sizeParameter + interactions[atomType].sizeParameter);
+      // (the two radii, refused for a type whose own interaction is of a form without a size)
+      return interactions.radius(probeType) + interactions.radius(atomType);
     };
 
     // For the routines that measure the wall: a point is in contact when the probe's centre is a mixed
@@ -1158,21 +1181,23 @@ void CommandLine::run(int argc, char *argv[])
       }
 
       SampledProbe probe{.name = probeName,
-                         .sizeParameter = interactions[probeType.value()].sizeParameter,
+                         .sizeParameter = 2.0 * interactions.radius(probeType.value()),
                          .wellDepthFactor = well_depth_factor};
 
       return {sampledStructure(std::move(radii)), probe};
     };
 
     // For the routines that measure the void: the probe is a point there and what it is kept out of is the
-    // atom's own sphere, so the radius is half the atom's own diameter.
+    // atom's own sphere, so the radius is half the atom's own diameter. The radii here and the probe's below are
+    // asked of the table ('radius') and not read off it: an atom whose own pair is of a form without a size, a
+    // Buckingham or a Morse pair, was a point, and the void fraction of its framework one.
     auto sampledVoid = [&]() -> SampledStructure
     {
       std::vector<double> radii;
       radii.reserve(crystal.size());
       for (const CrystalAtom &atom : crystal.atoms)
       {
-        radii.push_back(0.5 * well_depth_factor * interactions[atom.type].sizeParameter);
+        radii.push_back(well_depth_factor * interactions.radius(atom.type));
       }
 
       return sampledStructure(std::move(radii));
@@ -1198,7 +1223,7 @@ void CommandLine::run(int argc, char *argv[])
       }
 
       SampledStructure structure = sampledStructure(std::move(radii));
-      structure.probeRadius = 0.5 * well_depth_factor * interactions[probeType.value()].sizeParameter;
+      structure.probeRadius = well_depth_factor * interactions.radius(probeType.value());
       return structure;
     };
 
@@ -1597,7 +1622,7 @@ void CommandLine::run(int argc, char *argv[])
           throw std::runtime_error(
               std::format("Unknown probe '{}' for --pore-size-distribution-probe-floor\n", floorName));
         }
-        psdFloorRadius = 0.5 * geometry[floorType.value()].sizeParameter;
+        psdFloorRadius = geometry.radius(floorType.value());
       }
       if (use_gridbased_methods && use_gpu)
       {

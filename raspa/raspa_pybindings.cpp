@@ -932,10 +932,15 @@ Framework frameworkFromCIF(const ForceField& forceField, const std::string& cont
     const auto cif = CIFReader::readCIFString(content, forceField, useChargesFrom);
     if (!cif.has_value())
     {
+      // (a site with an occupancy below one is said as that: it was "could not be read as a CIF file")
       throw std::invalid_argument(
           cif.error() == CIFReader::ParseError::invalidForceField
               ? std::format("Framework: '{}' has atoms the force field has no pseudo-atom for", name)
-              : std::format("Framework: '{}' could not be read as a CIF file", name));
+              : cif.error() == CIFReader::ParseError::partialOccupancy
+                    ? std::format("Framework: '{}' has sites with a partial occupancy: a disordered model, which "
+                                  "names no one structure",
+                                  name)
+                    : std::format("Framework: '{}' could not be read as a CIF file", name));
     }
     const auto& [simulationBox, spaceGroupHallNumber, definedAtoms, fractionalAtomsUnitCell] = cif.value();
     if (definedAtoms.empty())

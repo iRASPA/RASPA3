@@ -844,6 +844,20 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
       topology.yz = yz;
       topology.lengths.y = std::sqrt(lengths.y * lengths.y - xy * xy);
       topology.lengths.z = std::sqrt(lengths.z * lengths.z - xz * xz - yz * yz);
+      // The tilt factors are written as the cell has them. LAMMPS takes a box that is skewed by more than half a
+      // box length since the end of 2022, with a warning that it runs inefficiently, and refused to read one
+      // before that. The box is not brought to the equivalent one of a smaller skew here (the positions and the
+      // image flags of every atom would have to follow it): it is said in the warnings of the export, which had
+      // nothing on it.
+      const double slack = 1.0 + 1.0e-10;
+      if (std::abs(xy) > 0.5 * slack * topology.lengths.x || std::abs(xz) > 0.5 * slack * topology.lengths.x ||
+          std::abs(yz) > 0.5 * slack * topology.lengths.y)
+      {
+        topology.warnings.push_back(std::format(
+            "the box is skewed by more than half a box length (xy {:.6f}, xz {:.6f}, yz {:.6f} for lx {:.6f}, ly "
+            "{:.6f}); LAMMPS versions before 2023 do not read such a box, later ones run it inefficiently",
+            xy, xz, yz, topology.lengths.x, topology.lengths.y));
+      }
     }
   }
 

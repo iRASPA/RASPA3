@@ -1668,3 +1668,32 @@ TEST(SYMMETRY_STRUCTURE_FIXES, delaunay_reductions_of_a_cell_sheared_out_of_prec
   ASSERT_TRUE(reducedSlab2D.has_value());
   EXPECT_NEAR(std::fabs(reducedSlab2D->determinant()), 2.0e8, 1.0e2);
 }
+
+// A centring translation is looked for among the differences of pairs of atoms, and a difference of two atoms that
+// are each off their site is off the translation by the sum of the two. Body-centred iron with its two atoms
+// 0.004 A off, towards each other, has (0.4992, 0.5, 0.5) for the difference: it takes the first atom onto the
+// second, and the second 0.016 A short of the first, beyond the precision of 0.01 A, while the centring
+// (0.5, 0.5, 0.5) has both images within 0.008 A. The difference was tested as it came, failed, and the cell was
+// taken for primitive: P 4/n m m. It is refined on the atoms first, to the translation between them.
+TEST(SYMMETRY_STRUCTURE_FIXES, a_centring_translation_between_two_displaced_atoms_is_refined_before_it_is_tested)
+{
+  using Atom = std::tuple<double3, std::size_t, double>;
+  const double3x3 cubic(double3(10.0, 0.0, 0.0), double3(0.0, 10.0, 0.0), double3(0.0, 0.0, 10.0));
+  const std::vector<Atom> atoms{Atom{double3(0.0004, 0.0, 0.0), 26, 1.0}, Atom{double3(0.4996, 0.5, 0.5), 26, 1.0}};
+
+  const std::optional<SKSpaceGroup::FoundSpaceGroupInfo> found = SKSpaceGroup::findSpaceGroup(cubic, atoms, false, 1e-2);
+  ASSERT_TRUE(found.has_value());
+  EXPECT_EQ(SKSpaceGroupDataBase::spaceGroupData[found->HallNumber].number(), 229uz)
+      << SKSpaceGroupDataBase::spaceGroupData[found->HallNumber].HMString();
+
+  const std::optional<SKSpaceGroup::FoundPrimitiveCellInfo> primitive =
+      SKSpaceGroup::SKFindPrimitive(cubic, atoms, false, 1e-2);
+  ASSERT_TRUE(primitive.has_value());
+  EXPECT_EQ(primitive->atoms.size(), 1uz);
+
+  // the atoms on their sites, as before
+  const std::vector<Atom> exact{Atom{double3(0.0, 0.0, 0.0), 26, 1.0}, Atom{double3(0.5, 0.5, 0.5), 26, 1.0}};
+  const std::optional<SKSpaceGroup::FoundSpaceGroupInfo> foundExact = SKSpaceGroup::findSpaceGroup(cubic, exact, false, 1e-2);
+  ASSERT_TRUE(foundExact.has_value());
+  EXPECT_EQ(SKSpaceGroupDataBase::spaceGroupData[foundExact->HallNumber].number(), 229uz);
+}

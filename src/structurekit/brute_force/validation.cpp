@@ -48,7 +48,7 @@ std::vector<double> ownRadii(const PairInteractions &interactions, const Crystal
   for (const CrystalAtom &atom : framework.atoms)
   {
     std::size_t type = atom.type;
-    radii.push_back(0.5 * interactions(type, type).sizeParameter);
+    radii.push_back(interactions.radius(type));
   }
   return radii;
 }
@@ -60,7 +60,7 @@ double probeRadiusOf(const PairInteractions &interactions, const std::string &na
   {
     throw std::runtime_error(std::format("BruteForceValidation: unknown probe atom '{}'\n", name));
   }
-  return 0.5 * interactions[type.value()].sizeParameter;
+  return interactions.radius(type.value());
 }
 
 std::vector<double> inflatedBy(const std::vector<double> &radii, double probeRadius)

@@ -286,6 +286,60 @@ double lowestAlongArc(const double3 &m, const double3 &p, const double3 &q)
   if (opposite <= std::acos(along)) lowest = std::min(lowest, -std::sqrt(a * a + b * b));
   return lowest;
 }
+// The convex hull of contact directions that are all in front of one plane through the centre of the probe, the
+// one that 'middle' is the normal of: the contacts that are its corners, once round, counter-clockwise as seen from
+// outside, so that the plane through the centre and two corners in a row, taken in that order, faces the hull. It
+// is the hull of points in a plane, the one the directions are projected on from the centre, with 'rightwards' and
+// 'upwards' for its axes ('rightwards', 'upwards' and 'middle' a right-handed frame): three directions in front of
+// the plane turn as their three points do. False where a contact is not in front of the plane.
+//
+// The points are sorted by their two coordinates and the turn is that of those same numbers: taken in the order of
+// their angles round a pole with the triple product for a turn, two contacts at one angle and different heights
+// (or at angles that differ in the last digit) came in the order the sort left them in, and the chain then went
+// back on itself, with a contact in it twice and others 1e-7 behind its planes. The turns are taken as the numbers
+// have them, and a contact on a side of the hull is no corner of it.
+bool hullInFrontOf(const std::vector<double3>& t, const double3& rightwards, const double3& upwards,
+                   const double3& middle, std::vector<std::size_t>& hull)
+{
+  struct Point
+  {
+    double x{};
+    double y{};
+    std::size_t contact{};
+  };
+  std::vector<Point> points;
+  points.reserve(t.size());
+  for (std::size_t contact = 0; contact < t.size(); ++contact)
+  {
+    const double depth = double3::dot(t[contact], middle);
+    if (!(depth > 0.0)) return false;
+    points.push_back({double3::dot(t[contact], rightwards) / depth, double3::dot(t[contact], upwards) / depth, contact});
+  }
+  std::ranges::sort(points, [](const Point& a, const Point& b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
+  const auto turn = [](const Point& a, const Point& b, const Point& c)
+  { return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x); };
+
+  std::vector<Point> corners;
+  const auto addSide = [&](const auto& side)
+  {
+    const std::size_t base = corners.size();
+    for (const Point& point : side)
+    {
+      while (corners.size() >= base + 2 && turn(corners[corners.size() - 2], corners.back(), point) <= 0.0)
+      {
+        corners.pop_back();
+      }
+      corners.push_back(point);
+    }
+    corners.pop_back();  // the last one of a side is the first one of the next
+  };
+  addSide(points);
+  addSide(std::views::reverse(points));
+  hull.clear();
+  for (const Point& corner : corners) hull.push_back(corner.contact);
+  return true;
+}
+
 // The planes bounding the concave patch of a probe resting on four atoms or more: the great circles through the
 // pairs of contact directions that are edges of their spherical convex hull, each facing the hull. False where the
 // directions bound no patch; true with no plane at all where they lie in no hemisphere (a probe held between atoms
@@ -300,8 +354,10 @@ double lowestAlongArc(const double3 &m, const double3 &p, const double3 &q)
 // the triples of them that go all the way round, or by all of them against all the planes where none do, see
 // below), as three contacts are taken round their cycle: the patch is the hemisphere where they go all the way
 // round and a sliver where they leave more than half the circle open; contacts that are on both sides of the
-// plane all the same, and all the way round, are in no hemisphere, and are asked for first. The plane through two
-// directions all but parallel or opposite turns with the last digits of them, and is left out.
+// plane all the same, and all the way round, are in no hemisphere, and are asked for first. Contacts that are not
+// within the tolerance of one plane have the hull of their points in the plane they are projected on from the
+// centre, which has no tolerance (see there). The plane through two directions all but parallel or opposite turns
+// with the last digits of them, and is left out.
 bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, std::vector<double3>& normals,
                         std::vector<std::pair<std::size_t, std::size_t>>& pairs)
 {
@@ -454,59 +510,18 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
         // whose hull is a sliver between two half circles from one end to the other. There is no patch to bound.
         if (double3::cross(t[along.front()], t[along.back()]).length() < pairTolerance) return false;
 
-        // The hull is taken of the points themselves, in the plane they are projected on from the centre: the one
-        // that faces the middle of the arc, with one axis along the chord from end to end and the other along the
-        // pole. It was taken of the contacts in the order of their angles with the triple product for a turn, and
-        // the order of a chain has to be that of the coordinates its turns are of: two contacts at one angle and
-        // different heights (or at angles that differ in the last digit, which a pole a little off theirs makes
-        // of one angle) came in the order the sort left them in, and the chain then went back on itself, with a
-        // contact in it twice and others 1e-7 behind its planes. The points are sorted by their two coordinates,
-        // and the turn is that of those same numbers.
+        // The hull is taken of the points themselves, in the plane they are projected on from the centre
+        // ('hullInFrontOf'): the one that faces the middle of the arc, with one axis along the chord from end to
+        // end and the other along the pole.
         const double3 chord = t[along.back()] - t[along.front()];
         const double3 alongTheChord = (chord - double3::dot(chord, pole) * pole).normalized();
         const double3 middle = double3::cross(alongTheChord, pole);
         const double3 upwards = double3::cross(middle, alongTheChord);
-        struct Point
-        {
-          double x{};
-          double y{};
-          std::size_t contact{};
-        };
-        std::vector<Point> points;
-        points.reserve(touching);
-        for (const std::size_t contact : along)
-        {
-          // A contact that is not in front of that plane: the arc is half a circle to the digits its angles are
-          // known to, with ends that the heights alone keep from being opposite. As for opposite ends, the hull
-          // is a sliver of no width, and there is no patch.
-          const double depth = double3::dot(t[contact], middle);
-          if (!(depth > 0.0)) return false;
-          points.push_back({double3::dot(t[contact], alongTheChord) / depth, double3::dot(t[contact], upwards) / depth,
-                            contact});
-        }
-        std::ranges::sort(points, [](const Point& a, const Point& b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
-        const auto turn = [](const Point& a, const Point& b, const Point& c)
-        { return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x); };
+        // A contact that is not in front of that plane: the arc is half a circle to the digits its angles are
+        // known to, with ends that the heights alone keep from being opposite. As for opposite ends, the hull
+        // is a sliver of no width, and there is no patch.
         std::vector<std::size_t> hull;
-        {
-          std::vector<Point> corners;
-          const auto addSide = [&](const auto& side)
-          {
-            const std::size_t base = corners.size();
-            for (const Point& point : side)
-            {
-              while (corners.size() >= base + 2 && turn(corners[corners.size() - 2], corners.back(), point) <= 0.0)
-              {
-                corners.pop_back();
-              }
-              corners.push_back(point);
-            }
-            corners.pop_back();  // the last one of a side is the first one of the next
-          };
-          addSide(points);
-          addSide(std::views::reverse(points));
-          for (const Point& corner : corners) hull.push_back(corner.contact);
-        }
+        if (!hullInFrontOf(t, alongTheChord, upwards, middle, hull)) return false;
 
         for (std::size_t i = 0; i < hull.size(); ++i)
         {
@@ -591,6 +606,157 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
     return !normals.empty();
   }
 
+  // Contacts that are not within the tolerance of one plane, in an open hemisphere: their hull is that of points
+  // in a plane, as the hull of an open arc is above. The plane is the one that faces the middle of the smallest
+  // cap that holds the contacts, which has two of them or three of them on its rim, so the middle is looked for
+  // between every two and behind every three.
+  //
+  // Every pair was asked instead whether the other contacts are on one side of its plane, within the tolerance of
+  // the contacts at first and within 1e-10 after. Of four contacts round a ring that is buckled by more than the
+  // tolerance, a diagonal can have one of the two others 1e-5 in front of its plane and the other 3e-7 behind it,
+  // or 5e-11 behind it. That one counted as in the plane and the diagonal as an edge, and its plane, which faces
+  // the contact in front of it, is all but opposite to the planes of the sides of the ring: the patch, half a
+  // sphere, was the sliver between them, 1e-5 of it, and where two diagonals passed and no side did, there were
+  // two planes and no patch. A contact can be within a tolerance however fine it is. The hull of the points asks
+  // for none: its corners are taken once round, and every contact is in front of every plane or in it.
+  {
+    double3 inside(0.0, 0.0, 0.0);
+    double depth = 0.0;
+    const auto consider = [&](const double3& direction)
+    {
+      const double length = direction.length();
+      if (!(length > 1.0e-12)) return;
+      const double3 unit = direction * (1.0 / length);
+      double lowest = 1.0;
+      for (const double3& contact : t) lowest = std::min(lowest, double3::dot(unit, contact));
+      if (lowest > depth)
+      {
+        depth = lowest;
+        inside = unit;
+      }
+    };
+    double3 all(0.0, 0.0, 0.0);
+    for (const double3& contact : t) all = all + contact;
+    consider(all);
+    for (std::size_t a = 0; a + 1 < touching; ++a)
+    {
+      for (std::size_t b = a + 1; b < touching; ++b)
+      {
+        consider(t[a] + t[b]);
+        for (std::size_t c = b + 1; c < touching; ++c)
+        {
+          const double3 axis = double3::cross(t[b] - t[a], t[c] - t[a]);
+          consider(axis);
+          consider(-axis);
+        }
+      }
+    }
+
+    if (depth > 0.0)
+    {
+      const double3 least = std::abs(inside.x) <= std::abs(inside.y) && std::abs(inside.x) <= std::abs(inside.z)
+                                ? double3(1.0, 0.0, 0.0)
+                                : (std::abs(inside.y) <= std::abs(inside.z) ? double3(0.0, 1.0, 0.0)
+                                                                            : double3(0.0, 0.0, 1.0));
+      const double3 rightwards = double3::cross(least, inside).normalized();
+      const double3 upwards = double3::cross(inside, rightwards);
+      std::vector<std::size_t> hull;
+      if (hullInFrontOf(t, rightwards, upwards, inside, hull))
+      {
+        for (std::size_t i = 0; i < hull.size(); ++i)
+        {
+          const std::size_t a = hull[i];
+          const std::size_t b = hull[(i + 1) % hull.size()];
+          const double3 normal = double3::cross(t[a], t[b]);
+          const double length = normal.length();
+          if (length < pairTolerance) continue;  // (two contacts all but in one direction)
+          normals.push_back(normal * (1.0 / length));
+          pairs.emplace_back(a, b);
+        }
+        // (fewer than three planes: a hull of no width, and no patch)
+        return normals.size() >= 3;
+      }
+    }
+  }
+
+  // Contacts in a hemisphere and in no open one, to the digits they have: some of them go all the way round its
+  // rim, or two of them are opposite each other. There is no plane to project those on.
+  //
+  // The hemisphere is the one of the plane through two contacts that has the others furthest in front of it, or
+  // least behind it: none of them is behind it by more than the rounding the hemisphere was asked with above.
+  // Where the contacts in that plane, to the same rounding, go all the way round it, the hull is the hemisphere,
+  // and that one plane bounds it, given once for every two of those contacts in a row. The planes were those of
+  // the pairs with no contact behind them, each plane worked out from its own two contacts: two contacts on the
+  // rim that are all but opposite, 0.03 degrees from it, have a plane that turns by 1e-7 where one of them is
+  // 5e-11 off the rim, which put a third contact of the rim behind it and left two planes of the three.
+  {
+    double3 rimNormal(0.0, 0.0, 0.0);
+    double leastBehind = -std::numeric_limits<double>::max();
+    for (std::size_t a = 0; a + 1 < touching; ++a)
+    {
+      for (std::size_t b = a + 1; b < touching; ++b)
+      {
+        double3 normal = double3::cross(t[a], t[b]);
+        const double length = normal.length();
+        if (length < pairTolerance) continue;
+        normal = normal * (1.0 / length);
+        double lowest = std::numeric_limits<double>::max();
+        double highest = -std::numeric_limits<double>::max();
+        for (std::size_t c = 0; c < touching; ++c)
+        {
+          if (c == a || c == b) continue;
+          const double side = double3::dot(normal, t[c]);
+          lowest = std::min(lowest, side);
+          highest = std::max(highest, side);
+        }
+        if (lowest > leastBehind)
+        {
+          leastBehind = lowest;
+          rimNormal = normal;
+        }
+        if (-highest > leastBehind)
+        {
+          leastBehind = -highest;
+          rimNormal = -normal;
+        }
+      }
+    }
+
+    std::vector<std::size_t> rim;
+    for (std::size_t c = 0; c < touching; ++c)
+    {
+      if (double3::dot(rimNormal, t[c]) <= strictTolerance) rim.push_back(c);
+    }
+    if (leastBehind >= -strictTolerance && rim.size() >= 3)
+    {
+      const double3 u = (t[rim.front()] - double3::dot(t[rim.front()], rimNormal) * rimNormal).normalized();
+      const double3 v = double3::cross(rimNormal, u);
+      std::vector<double> angle(touching, 0.0);
+      for (const std::size_t c : rim) angle[c] = std::atan2(double3::dot(t[c], v), double3::dot(t[c], u));
+      std::ranges::sort(rim, [&](std::size_t a, std::size_t b) { return angle[a] < angle[b]; });
+      // (an angle is known to the rounding of 'atan2': a gap of half a turn is one within this of it)
+      constexpr double rounding = 1.0e-9;
+      double widest = 0.0;
+      for (std::size_t i = 0; i < rim.size(); ++i)
+      {
+        const std::size_t next = (i + 1) % rim.size();
+        widest = std::max(widest, angle[rim[next]] - angle[rim[i]] + (next == 0 ? 2.0 * std::numbers::pi : 0.0));
+      }
+      if (widest < std::numbers::pi - rounding)
+      {
+        for (std::size_t i = 0; i < rim.size(); ++i)
+        {
+          normals.push_back(rimNormal);
+          pairs.emplace_back(rim[i], rim[(i + 1) % rim.size()]);
+        }
+        return true;
+      }
+    }
+  }
+
+  // What is left has two contacts opposite each other, or all but: the edges of the hull run from the one to the
+  // other by the contacts furthest to either side, and the other contacts are well clear of the planes of those:
+  // the pairs that have no contact behind their plane.
   for (std::size_t a = 0; a + 1 < touching; ++a)
   {
     for (std::size_t b = a + 1; b < touching; ++b)
@@ -600,6 +766,8 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
       if (length < pairTolerance) continue;
       normal = normal * (1.0 / length);
 
+      // (the side of each other contact as the numbers have it, as where it is asked whether the contacts lie in
+      // a hemisphere at all, above)
       bool anyPositive = false;
       bool anyNegative = false;
       double sides = 0.0;
@@ -608,8 +776,8 @@ bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, 
         if (c == a || c == b) continue;
         const double side = double3::dot(normal, t[c]);
         sides += side;
-        if (side > sideTolerance) anyPositive = true;
-        if (side < -sideTolerance) anyNegative = true;
+        if (side > strictTolerance) anyPositive = true;
+        if (side < -strictTolerance) anyNegative = true;
       }
       if (anyPositive && anyNegative) continue;  // not an edge of the hull
       // with every other direction within the tolerance of the plane, the side they lean to as a whole

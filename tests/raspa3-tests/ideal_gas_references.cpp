@@ -9,6 +9,7 @@ import units;
 import atom;
 import double3;
 import forcefield;
+import vdwparameters;
 import component;
 import simulationbox;
 import system;
@@ -1071,4 +1072,158 @@ TEST(IDEAL_GAS_REFERENCES, energies_of_a_ladder_of_one_temperature_are_given_per
     }
     EXPECT_NO_THROW(Preparation::prepareIdealGasEnergies(systems, temperatures));
   }
+}
+
+namespace
+{
+
+constexpr std::string_view kButaneWithItsEndsInteractingJson =
+    R"({
+  "CriticalTemperature" : 425.125,
+  "CriticalPressure" : 3796000.0,
+  "AcentricFactor" : 0.201,
+  "pseudoAtoms" :
+    [
+      ["CH3", [0.0, 0.0, 0.0]],
+      ["CH2", [0.0, 0.0, 0.0]],
+      ["CH2", [0.0, 0.0, 0.0]],
+      ["CH3", [0.0, 0.0, 0.0]]
+    ],
+  "Connectivity" : [
+    [0, 1],
+    [1, 2],
+    [2, 3]
+  ],
+  "Bonds" : [
+    [["CH3", "CH2"], "FIXED", [1.54]],
+    [["CH2", "CH2"], "FIXED", [1.54]]
+  ],
+  "Bends" : [
+    [["CH3", "CH2", "CH2"], "HARMONIC", [62500.0, 114]]
+  ],
+  "Torsions" : [
+    [["CH3", "CH2", "CH2", "CH3"], "TRAPPE", [0.0, 355.03, -68.19, 791.32]]
+  ],
+  "Intra14VanDerWaalsScalingValue" : 1.0
+}
+)";
+
+// the pairs with the Feynman-Hibbs correction of a light particle (a reduced mass of one): at 100 K the two ends
+// of the butane above, in the trans conformation, repel each other by some 35 K more than at 300 K
+ForceField makeFeynmanHibbsForceField()
+{
+  return ForceField({{"CH3", false, 15.0, 0.0, 0.0, 6, false}, {"CH2", false, 14.0, 0.0, 0.0, 6, false}},
+                    {VDWParameters(VDWParameters::Type::FeynmannHibbs, {108.0, 3.76, 1.0}),
+                     VDWParameters(VDWParameters::Type::FeynmannHibbs, {56.0, 3.96, 1.0})},
+                    ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, true, false);
+}
+
+// ln of int sin(theta1) sin(theta2) exp(-beta U) dtheta1 dtheta2 dphi of the butane of 'system', with U the
+// intramolecular energy as the system has it (its force field at its temperature), by the midpoint rule
+double logConfigurationIntegralOfButane(const System& system)
+{
+  const Component& component = system.components[0];
+  std::vector<Atom> atoms(component.atoms.begin(), component.atoms.end());
+  constexpr double bond = 1.54;
+  const double theta0 = 114.0 * std::numbers::pi / 180.0;
+  constexpr std::size_t bendSteps = 60;
+  constexpr std::size_t torsionSteps = 240;
+  constexpr double halfRange = 0.45;
+  const double bendWidth = 2.0 * halfRange / static_cast<double>(bendSteps);
+  const double torsionWidth = 2.0 * std::numbers::pi / static_cast<double>(torsionSteps);
+  atoms[1].position = double3(0.0, 0.0, 0.0);
+  atoms[2].position = double3(bond, 0.0, 0.0);
+  double sum = 0.0;
+  for (std::size_t i = 0; i < bendSteps; ++i)
+  {
+    const double theta1 = theta0 - halfRange + (static_cast<double>(i) + 0.5) * bendWidth;
+    atoms[0].position = bond * double3(std::cos(theta1), std::sin(theta1), 0.0);
+    for (std::size_t j = 0; j < bendSteps; ++j)
+    {
+      const double theta2 = theta0 - halfRange + (static_cast<double>(j) + 0.5) * bendWidth;
+      for (std::size_t k = 0; k < torsionSteps; ++k)
+      {
+        const double phi = (static_cast<double>(k) + 0.5) * torsionWidth;
+        atoms[3].position = atoms[2].position + bond * double3(-std::cos(theta2), std::sin(theta2) * std::cos(phi),
+                                                               std::sin(theta2) * std::sin(phi));
+        const double energy = component.intraMolecularPotentials
+                                  .computeInternalEnergies(system.forceField, system.simulationBox, atoms)
+                                  .potentialEnergy();
+        sum += std::sin(theta1) * std::sin(theta2) * std::exp(-system.beta * energy);
+      }
+    }
+  }
+  return std::log(sum * bendWidth * bendWidth * torsionWidth);
+}
+
+}  // namespace
+
+// The pairs of a Feynman-Hibbs force field are those of the temperature: the references of a ladder are grown and
+// weighed with the pairs of each of its temperatures. The force field was left at the temperature of the system
+// the references were asked of, and the weight at 100 K was that of the pairs of 300 K.
+TEST(IDEAL_GAS_REFERENCES, feynman_hibbs_pairs_are_weighed_at_each_temperature_of_a_ladder)
+{
+  const ForceField forceField = makeFeynmanHibbsForceField();
+  const System warm = makeSystem(forceField, "butane-fh", kButaneWithItsEndsInteractingJson, 300.0);
+  const System cold = makeSystem(forceField, "butane-fh", kButaneWithItsEndsInteractingJson, 100.0);
+  ASSERT_EQ(warm.forceField.temperature, 300.0);
+  ASSERT_EQ(cold.forceField.temperature, 100.0);
+
+  const std::vector<double> ladder{300.0, 100.0};
+  const std::vector<Preparation::IdealGasReference> swept = Preparation::idealGasReferences(warm, 0, ladder);
+  const std::vector<double> one{100.0};
+  const std::vector<Preparation::IdealGasReference> direct = Preparation::idealGasReferences(cold, 0, one);
+  ASSERT_EQ(swept.size(), 2uz);
+  ASSERT_EQ(direct.size(), 1uz);
+  EXPECT_NEAR(swept[1].logRosenbluthWeight, direct[0].logRosenbluthWeight, 0.03);
+  // the system the references were asked of is left as it was
+  EXPECT_EQ(warm.forceField.temperature, 300.0);
+}
+
+// The ratio of the configuration integrals of two temperatures, each with the pairs of its own temperature: the
+// perturbation from one to the other is between two Hamiltonians. It was that of one Hamiltonian at two
+// temperatures.
+TEST(IDEAL_GAS_REFERENCES, feynman_hibbs_pairs_have_the_ratio_of_the_integrals_of_their_own_temperatures)
+{
+  const ForceField forceField = makeFeynmanHibbsForceField();
+  const System warm = makeSystem(forceField, "butane-fh", kButaneWithItsEndsInteractingJson, 300.0);
+  const System cold = makeSystem(forceField, "butane-fh", kButaneWithItsEndsInteractingJson, 100.0);
+
+  const std::vector<double> ladder{100.0, 300.0};
+  const std::vector<Preparation::IdealGasReference> references = Preparation::idealGasReferences(warm, 0, ladder);
+  const double exact = logConfigurationIntegralOfButane(warm) - logConfigurationIntegralOfButane(cold);
+  EXPECT_NEAR(references[1].logPartitionFunction - references[0].logPartitionFunction, exact, 0.03);
+
+  // (the correction is not small here: the ratio of the same molecule with pairs that do not depend on the
+  // temperature is apart from it by more than the tolerance)
+  const ForceField plain = makeForceField();
+  const System plainWarm = makeSystem(plain, "butane-lj", kButaneWithItsEndsInteractingJson, 300.0);
+  const System plainCold = makeSystem(plain, "butane-lj", kButaneWithItsEndsInteractingJson, 100.0);
+  const double plainExact = logConfigurationIntegralOfButane(plainWarm) - logConfigurationIntegralOfButane(plainCold);
+  EXPECT_GT(std::abs(exact - plainExact), 0.1);
+}
+
+// The same where the Feynman-Hibbs pair is in the table of the 1-4 pairs alone, the other pairs being plain: the
+// force field was asked for such pairs in its first table only, and the ratio was that of one Hamiltonian again.
+TEST(IDEAL_GAS_REFERENCES, feynman_hibbs_pairs_of_the_1_4_table_alone_are_weighed_at_their_own_temperatures)
+{
+  ForceField forceField = makeForceField();
+  forceField.setPair14SelfInteraction(0, VDWParameters(VDWParameters::Type::FeynmannHibbs, {108.0, 3.76, 1.0}));
+  ASSERT_TRUE(forceField.hasPair14Parameters());
+  ASSERT_TRUE(std::ranges::none_of(forceField.data, [](const VDWParameters& parameters)
+                                   { return parameters.type == VDWParameters::Type::FeynmannHibbs; }));
+  const System warm = makeSystem(forceField, "butane-fh14", kButaneWithItsEndsInteractingJson, 300.0);
+  const System cold = makeSystem(forceField, "butane-fh14", kButaneWithItsEndsInteractingJson, 100.0);
+
+  const std::vector<double> ladder{100.0, 300.0};
+  const std::vector<Preparation::IdealGasReference> references = Preparation::idealGasReferences(warm, 0, ladder);
+  const double exact = logConfigurationIntegralOfButane(warm) - logConfigurationIntegralOfButane(cold);
+  EXPECT_NEAR(references[1].logPartitionFunction - references[0].logPartitionFunction, exact, 0.03);
+
+  // (the pair is the one the ends of the butane meet in, and the correction is that of the test above)
+  const ForceField plain = makeForceField();
+  const System plainWarm = makeSystem(plain, "butane-lj", kButaneWithItsEndsInteractingJson, 300.0);
+  const System plainCold = makeSystem(plain, "butane-lj", kButaneWithItsEndsInteractingJson, 100.0);
+  const double plainExact = logConfigurationIntegralOfButane(plainWarm) - logConfigurationIntegralOfButane(plainCold);
+  EXPECT_GT(std::abs(exact - plainExact), 0.1);
 }

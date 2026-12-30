@@ -19,6 +19,9 @@ import minimization_options;
 import minimization;
 import normal_modes;
 import phonon_dynamical_matrix;
+import phonon_force_constants;
+import cross_links;
+import polymer_links;
 
 namespace
 {
@@ -234,4 +237,108 @@ TEST(normal_modes, modes_without_a_frequency_are_zero_modes_also_where_there_is_
   ASSERT_EQ(modes.numberOfModes, 6u);
   EXPECT_EQ(modes.negativeModes, 0u);
   EXPECT_EQ(modes.zeroModes, 6u);
+}
+
+// The normal modes and the force constants of the phonons are worked out by the derivative evaluation, which has
+// no term for an external field. The minimization refuses a system with one; these two took it as it came, and
+// gave the modes of the system without its field.
+TEST(normal_modes, an_external_field_is_refused_by_the_modes_and_the_force_constants)
+{
+  const double mass = 12.0;
+  ForceField forceField({{"C", false, mass, 0.0, 0.0, 6, false}}, {{1.0, 3.0}},
+                        ForceField::MixingRule::Lorentz_Berthelot, 10.0, 10.0, 10.0, false, false, false);
+  const SimulationBox box(10.0, 10.0, 10.0);
+  const Atom atomA({0.20, 0.5, 0.5}, 0.0, 1.0, 0, 0, 0, 0, true);
+  const Atom atomB({0.35, 0.5, 0.5}, 0.0, 1.0, 0, 0, 0, 0, true);
+  Framework framework(forceField, "flexible-dimer", box, 1, {atomA, atomB}, {atomA, atomB}, int3(1, 1, 1));
+  framework.rigid = false;
+  framework.intraMolecularPotentials.bonds.emplace_back(std::array<std::size_t, 2>{0, 1}, BondType::Harmonic,
+                                                        std::vector<double>{1000.0, 1.5});
+  framework.intraMolecularImageShifts.bonds.push_back({int3{}, int3{}});
+  System system(forceField, box, false, 300.0, 1.0e4, 1.0, {framework}, {}, {}, {}, 5);
+
+  EXPECT_NO_THROW(computeNormalModes(system));
+  EXPECT_NO_THROW(computeRealSpaceForceConstants(system));
+
+  system.hasExternalField = true;
+  EXPECT_THROW(computeNormalModes(system), std::runtime_error);
+  EXPECT_THROW(computeRealSpaceForceConstants(system), std::runtime_error);
+  try
+  {
+    computeNormalModes(system);
+  }
+  catch (const std::runtime_error& error)
+  {
+    EXPECT_NE(std::string(error.what()).find("external field"), std::string::npos) << error.what();
+  }
+}
+
+// So are bonds between molecules, of either kind: the derivative evaluation has neither their bonded terms nor
+// the removal of the non-bonded pairs they exclude.
+TEST(normal_modes, bonds_between_molecules_are_refused_by_the_modes_and_the_force_constants)
+{
+  const double mass = 12.0;
+  ForceField forceField({{"C", false, mass, 0.0, 0.0, 6, false}}, {{1.0, 3.0}},
+                        ForceField::MixingRule::Lorentz_Berthelot, 10.0, 10.0, 10.0, false, false, false);
+  const SimulationBox box(10.0, 10.0, 10.0);
+  const Atom atomA({0.20, 0.5, 0.5}, 0.0, 1.0, 0, 0, 0, 0, true);
+  const Atom atomB({0.35, 0.5, 0.5}, 0.0, 1.0, 0, 0, 0, 0, true);
+  Framework framework(forceField, "flexible-dimer", box, 1, {atomA, atomB}, {atomA, atomB}, int3(1, 1, 1));
+  framework.rigid = false;
+  framework.intraMolecularPotentials.bonds.emplace_back(std::array<std::size_t, 2>{0, 1}, BondType::Harmonic,
+                                                        std::vector<double>{1000.0, 1.5});
+  framework.intraMolecularImageShifts.bonds.push_back({int3{}, int3{}});
+  const System plain(forceField, box, false, 300.0, 1.0e4, 1.0, {framework}, {}, {}, {}, 5);
+  ASSERT_NO_THROW(computeNormalModes(plain));
+
+  const auto refused = [](const System& system)
+  {
+    EXPECT_THROW(computeNormalModes(system), std::runtime_error);
+    EXPECT_THROW(computeRealSpaceForceConstants(system), std::runtime_error);
+    try
+    {
+      computeRealSpaceForceConstants(system);
+    }
+    catch (const std::runtime_error& error)
+    {
+      EXPECT_NE(std::string(error.what()).find("bonds between molecules"), std::string::npos) << error.what();
+    }
+  };
+
+  System crossLinked = plain;
+  crossLinked.crossLinks.links.push_back(CrossLink{});
+  ASSERT_FALSE(crossLinked.crossLinks.empty());
+  refused(crossLinked);
+
+  System polymerized = plain;
+  polymerized.polymerLinks.bonds.push_back(PolymerBond{});
+  ASSERT_FALSE(polymerized.polymerLinks.empty());
+  refused(polymerized);
+}
+
+// A framework with fixed atoms or rigid groups has no Cartesian site per atom: the masses and the reciprocal part
+// of the dynamical matrix, which are per site, are refused of it, and the dispersion goes by the generalized route.
+TEST(normal_modes, a_mixed_framework_is_refused_by_the_cartesian_parts_of_the_phonons)
+{
+  const double mass = 12.0;
+  ForceField forceField({{"C", false, mass, 0.0, 0.0, 6, false}}, {{1.0, 3.0}},
+                        ForceField::MixingRule::Lorentz_Berthelot, 10.0, 10.0, 10.0, false, false, false);
+  const SimulationBox box(10.0, 10.0, 10.0);
+  const Atom atomA({0.20, 0.5, 0.5}, 0.0, 1.0, 0, 0, 0, 0, true);
+  const Atom atomB({0.35, 0.5, 0.5}, 0.0, 1.0, 0, 0, 0, 0, true);
+  Framework framework(forceField, "flexible-dimer", box, 1, {atomA, atomB}, {atomA, atomB}, int3(1, 1, 1));
+  framework.rigid = false;
+  framework.intraMolecularPotentials.bonds.emplace_back(std::array<std::size_t, 2>{0, 1}, BondType::Harmonic,
+                                                        std::vector<double>{1000.0, 1.5});
+  framework.intraMolecularImageShifts.bonds.push_back({int3{}, int3{}});
+  System system(forceField, box, false, 300.0, 1.0e4, 1.0, {framework}, {}, {}, {}, 5);
+
+  const std::vector<double> weights = phononInverseSqrtMasses(system);
+  ASSERT_EQ(weights.size(), 2uz);
+  EXPECT_NO_THROW(computeEwaldReciprocalDynamicalMatrix(system, weights, double3(0.1, 0.0, 0.0)));
+
+  system.framework->mixed = true;
+  ASSERT_TRUE(system.framework->isMixed());
+  EXPECT_THROW(phononInverseSqrtMasses(system), std::runtime_error);
+  EXPECT_THROW(computeEwaldReciprocalDynamicalMatrix(system, weights, double3(0.1, 0.0, 0.0)), std::runtime_error);
 }

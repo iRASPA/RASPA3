@@ -22,7 +22,7 @@ void VoronoiPoreDiameters::run(const PairInteractions& interactions, const Cryst
   {
     fractionalPositions.push_back(framework.unitCell.inverseCell * atom.position);
     std::size_t type = atom.type;
-    radii.push_back(0.5 * interactions(type, type).sizeParameter);
+    radii.push_back(interactions.radius(type));
   }
 
   network = VoronoiNetwork::create(framework.unitCell, fractionalPositions, radii);

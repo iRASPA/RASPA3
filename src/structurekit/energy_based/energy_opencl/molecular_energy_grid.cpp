@@ -139,7 +139,7 @@ MolecularEnergyGrid MolecularEnergyGridOpenCL::compute(const PairInteractions &i
     std::size_t atomType = framework.atoms[i].type;
     for (std::size_t s = 0; s < numberOfSites; ++s)
     {
-      double sigma = interactions(probe.sites[s].type, atomType).sizeParameter;
+      double sigma = interactions.lennardJones(probe.sites[s].type, atomType).sizeParameter;
       double epsilon = interactions(probe.sites[s].type, atomType).strengthParameter;
       epsilonTimesFour[s * numberOfAtoms + i] = cl_float(4.0 * epsilon);
       sigmaSquared[s * numberOfAtoms + i] = cl_float(sigma * sigma);
@@ -375,7 +375,7 @@ std::vector<std::int32_t> MolecularEnergyGridOpenCL::strongestAtoms(const PairIn
     std::size_t atomType = framework.atoms[i].type;
     for (std::size_t s = 0; s < numberOfSites; ++s)
     {
-      double sigma = interactions(probe.sites[s].type, atomType).sizeParameter;
+      double sigma = interactions.lennardJones(probe.sites[s].type, atomType).sizeParameter;
       double epsilon = interactions(probe.sites[s].type, atomType).strengthParameter;
       epsilonTimesFour[s * numberOfAtoms + i] = cl_float(4.0 * epsilon);
       sigmaSquared[s * numberOfAtoms + i] = cl_float(sigma * sigma);

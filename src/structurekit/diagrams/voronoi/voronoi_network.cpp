@@ -112,6 +112,15 @@ TangentSpheres tangentSpheresOf(const std::array<double3, 4>& centres, const std
   else
   {
     double discriminant = b * b - 4.0 * a * c;
+    // A double root is a discriminant of nought formed as the difference of two equal numbers, and comes out as
+    // their rounding, of either sign: the one tangent sphere of four spheres that have just one was lost
+    // whenever the rounding fell below nought, in about half of the orientations the same four can be given in,
+    // and was two spheres a hair apart in the other half. What is nothing against the terms it is formed of is
+    // taken as nothing, as in the solve of the diagram itself ('skApolloniusTangentSpheres'), by the two squares
+    // that c is the difference of.
+    const double discriminantScale =
+        b * b + 4.0 * std::abs(a) * (double3::dot(offset, offset) + radii[0] * radii[0]);
+    if (std::abs(discriminant) <= 1.0e-11 * discriminantScale) discriminant = 0.0;
     if (discriminant < 0.0) return {};
 
     // The two roots, (-b + root) / 2a first, each from the sum that does not cancel. Written out as
@@ -121,6 +130,11 @@ TangentSpheres tangentSpheresOf(const std::array<double3, 4>& centres, const std
     if (sum == 0.0)
     {
       roots[rootCount++] = 0.0;
+    }
+    else if (discriminant == 0.0)
+    {
+      // (the double root once: it was given twice, two spheres that are one)
+      roots[rootCount++] = sum / a;
     }
     else
     {
@@ -254,11 +268,32 @@ VoronoiNetwork VoronoiNetwork::create(const UnitCell& unitCell,
   double3 perpendicularWidths(volume / double3::cross(cell[1], cell[2]).length(),
                               volume / double3::cross(cell[2], cell[0]).length(),
                               volume / double3::cross(cell[0], cell[1]).length());
-  // Bin width of ~1 Å (always > mergeTolerance) keeps the ±1-bin neighbour search exact
-  // while the bin count stays proportional to the cell volume.
-  int3 binCount(std::max(1, static_cast<std::int32_t>(perpendicularWidths.x)),
-                std::max(1, static_cast<std::int32_t>(perpendicularWidths.y)),
-                std::max(1, static_cast<std::int32_t>(perpendicularWidths.z)));
+  // The number of bins along each axis for bins no narrower than 'width', and no more of them in all than
+  // 'most', which is the number of things that are put in them. The bins of the vertices were 1 A wide whatever
+  // the cell holds, as many as it has cubic Angstroms (a sparse cell of 1000 A has a thousand million of them,
+  // a vector each, for a few thousand vertices), and the widths were converted to integers as they came, which
+  // is not defined for one beyond the range of the integer. The bins are made wider, along the axis that has
+  // the most of them, until there are no more of them than there are things: a bin wider than asked for holds
+  // everything a narrower one would.
+  const auto binsFor = [&](double width, std::size_t most)
+  {
+    constexpr double largest = 1048576.0;
+    const auto along = [&](double extent)
+    { return std::max(1, static_cast<std::int32_t>(std::min(extent / width, largest))); };
+    int3 count(along(perpendicularWidths.x), along(perpendicularWidths.y), along(perpendicularWidths.z));
+    const auto total = [&]()
+    {
+      return static_cast<std::size_t>(count.x) * static_cast<std::size_t>(count.y) *
+             static_cast<std::size_t>(count.z);
+    };
+    while (total() > std::max(most, 1uz))
+    {
+      std::int32_t& widest = count.x >= count.y && count.x >= count.z ? count.x : (count.y >= count.z ? count.y : count.z);
+      if (widest <= 1) break;
+      widest = (widest + 1) / 2;
+    }
+    return count;
+  };
 
   // With one or two bins along an axis the -1 and +1 offsets wrap onto bins that are already
   // covered, so the scan range is narrowed to visit each neighbouring bin exactly once.
@@ -274,6 +309,9 @@ VoronoiNetwork VoronoiNetwork::create(const UnitCell& unitCell,
     firstVertexOfCell[i + 1] = firstVertexOfCell[i] + cells[i].verticesCartesian.size();
   }
   const std::size_t numberOfCellVertices = firstVertexOfCell.back();
+
+  // Bins of 1 Å or wider (always > mergeTolerance), which keeps the ±1-bin neighbour search exact.
+  const int3 binCount = binsFor(1.0, numberOfCellVertices);
 
   std::vector<double3> vertexWrapped(numberOfCellVertices);   // fractional, in the home cell
   std::vector<double> vertexClearance(numberOfCellVertices);  // to the surface of the cell's own atom
@@ -574,9 +612,16 @@ VoronoiNetwork VoronoiNetwork::create(const UnitCell& unitCell,
 
   // Cell list over the atoms, sized for roughly four atoms per bin.
   double atomTargetBinSize = std::cbrt(volume / std::max(1.0, static_cast<double>(numberOfAtoms) / 4.0));
-  int3 atomBinCount(std::max(1, static_cast<std::int32_t>(perpendicularWidths.x / atomTargetBinSize)),
-                    std::max(1, static_cast<std::int32_t>(perpendicularWidths.y / atomTargetBinSize)),
-                    std::max(1, static_cast<std::int32_t>(perpendicularWidths.z / atomTargetBinSize)));
+  // (no more bins than atoms: a cell that is long along one axis and thinner than a bin along the others had
+  // as many bins as its length holds, whatever the number of atoms)
+  const int3 atomBinCount = binsFor(atomTargetBinSize, numberOfAtoms);
+  // (the index of a bin in the type the bins are counted in: it was worked out in 32-bit integers)
+  const auto atomBinIndex = [&](std::int32_t bx, std::int32_t by, std::int32_t bz)
+  {
+    return (static_cast<std::size_t>(bz) * static_cast<std::size_t>(atomBinCount.y) + static_cast<std::size_t>(by)) *
+               static_cast<std::size_t>(atomBinCount.x) +
+           static_cast<std::size_t>(bx);
+  };
   double3 atomBinWidth(perpendicularWidths.x / static_cast<double>(atomBinCount.x),
                        perpendicularWidths.y / static_cast<double>(atomBinCount.y),
                        perpendicularWidths.z / static_cast<double>(atomBinCount.z));
@@ -592,7 +637,7 @@ VoronoiNetwork VoronoiNetwork::create(const UnitCell& unitCell,
     std::int32_t bx = std::min(atomBinCount.x - 1, static_cast<std::int32_t>(fractional.x * atomBinCount.x));
     std::int32_t by = std::min(atomBinCount.y - 1, static_cast<std::int32_t>(fractional.y * atomBinCount.y));
     std::int32_t bz = std::min(atomBinCount.z - 1, static_cast<std::int32_t>(fractional.z * atomBinCount.z));
-    atomBins[static_cast<std::size_t>((bz * atomBinCount.y + by) * atomBinCount.x + bx)].push_back(j);
+    atomBins[atomBinIndex(bx, by, bz)].push_back(j);
   }
 
   // Splits an out-of-range bin coordinate into a wrapped index and the image it came from.
@@ -661,7 +706,7 @@ VoronoiNetwork VoronoiNetwork::create(const UnitCell& unitCell,
           auto [bx, lx] = binAndImage(cx + ox, atomBinCount.x);
           auto [by, ly] = binAndImage(cy + oy, atomBinCount.y);
           auto [bz, lz] = binAndImage(cz + oz, atomBinCount.z);
-          std::size_t bin = static_cast<std::size_t>((bz * atomBinCount.y + by) * atomBinCount.x + bx);
+          std::size_t bin = atomBinIndex(bx, by, bz);
           if (atomBins[bin].empty()) continue;
 
           double3 imageShift =
@@ -700,6 +745,11 @@ VoronoiNetwork VoronoiNetwork::create(const UnitCell& unitCell,
     double3 wrappedMidpoint = cell * double3::fract(inverseCell * midpoint);
     double3 shift = wrappedMidpoint - midpoint;
     double halfLength = 0.5 * (q - p).length();
+    // The length is that of the edge between the two nodes. It was the distance between the two vertices as the
+    // first cell to list the edge had them, before they were gathered into their nodes: off by up to twice the
+    // distance vertices are gathered over, and by which cell came first, which is the order of the atoms.
+    forward.length = 2.0 * halfLength;
+    network.edges[i + 1].length = 2.0 * halfLength;
 
     // Where the edge is narrowest goes with how narrow it is. The radius is the least, over the atoms, of
     // the distance from an atom to the segment less its radius, and the least over the atoms of a least

@@ -598,6 +598,14 @@ void VDWParameters::computeDerivedParameters(double cutOff, double temperature, 
       parameters2.y = cutOff;
       break;
     }
+    case Type::LennardJones:
+      // The plain form has no derived constants. A pair that was switched and is brought back to the plain form
+      // ('ForceField::setTruncationMethod') kept those of the switch, which nothing reads, but which are part
+      // of the comparison of two pairs: a force field switched and set back was not equal to itself.
+      parameters2.x = 0.0;
+      parameters2.y = 0.0;
+      parameters2.z = 0.0;
+      break;
     default:
       break;
   }

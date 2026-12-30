@@ -522,3 +522,36 @@ TEST(vdw_switching, a_volume_move_is_refused_below_twice_the_capture_radius_of_a
   EXPECT_FALSE(MC_Moves::volumeTrialBoxFitsCutOffs(system, SimulationBox(26.0, 26.0, 26.0)));
   EXPECT_FALSE(MC_Moves::volumeTrialBoxFitsCutOffs(system, SimulationBox(40.0, 40.0, 26.0)));
 }
+
+// The plain Lennard-Jones pair has no derived constants. A pair that was switched and is set back to the plain form
+// kept the cut-off, the switching distance and the factor of the switch, which nothing reads but the comparison of
+// two pairs: a force field that was switched and set back was not equal to the one that never was.
+TEST(vdw_switching, a_force_field_that_is_switched_and_set_back_equals_the_one_that_never_was)
+{
+  for (const ForceField::TruncationMethod plainMethod :
+       {ForceField::TruncationMethod::Truncated, ForceField::TruncationMethod::Shifted})
+  {
+    const ForceField plain = makeArgonForceField(plainMethod);
+    for (const ForceField::TruncationMethod method :
+         {ForceField::TruncationMethod::Switched, ForceField::TruncationMethod::ForceSwitched})
+    {
+      ForceField back = makeArgonForceField(method);
+      ASSERT_NE(back(0, 0).type, VDWParameters::Type::LennardJones);
+      ASSERT_NE(back(0, 0).parameters2.x, 0.0);
+      back.setTruncationMethod(plainMethod, switchingDistance);
+      for (std::size_t i = 0; i < 2; ++i)
+      {
+        for (std::size_t j = 0; j < 2; ++j)
+        {
+          ASSERT_EQ(back(i, j).type, VDWParameters::Type::LennardJones);
+          EXPECT_EQ(back(i, j).parameters2.x, 0.0);
+          EXPECT_EQ(back(i, j).parameters2.y, 0.0);
+          EXPECT_EQ(back(i, j).parameters2.z, 0.0);
+          EXPECT_EQ(back(i, j).parameters2.w, plain(i, j).parameters2.w);
+          EXPECT_TRUE(back(i, j) == plain(i, j)) << i << " " << j;
+        }
+      }
+      EXPECT_TRUE(back == plain);
+    }
+  }
+}

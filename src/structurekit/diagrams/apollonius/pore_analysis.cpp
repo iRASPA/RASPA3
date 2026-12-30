@@ -19,7 +19,7 @@ void ApolloniusPoreAnalysis::run(const PairInteractions& interactions, const Cry
   {
     throw std::runtime_error("ApolloniusPoreAnalysis: Unknown probe-atom type\n");
   }
-  double probeRadius = 0.5 * interactions[probeType.value()].sizeParameter;
+  double probeRadius = interactions.radius(probeType.value());
 
   std::chrono::steady_clock::time_point time_begin = std::chrono::steady_clock::now();
 
@@ -31,7 +31,7 @@ void ApolloniusPoreAnalysis::run(const PairInteractions& interactions, const Cry
   {
     fractionalPositions.push_back(framework.unitCell.inverseCell * atom.position);
     std::size_t type = atom.type;
-    radii.push_back(0.5 * interactions(type, type).sizeParameter);
+    radii.push_back(interactions.radius(type));
   }
 
   ApolloniusPoreNetwork pores = ApolloniusPoreNetwork::create(framework.unitCell, fractionalPositions, radii);

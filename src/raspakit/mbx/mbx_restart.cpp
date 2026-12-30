@@ -12,6 +12,7 @@ import mbx_engine;
 import mbx_block_clock;
 import system;
 import mbx_state;
+import mbx_monte_carlo;
 
 namespace
 {
@@ -305,6 +306,9 @@ void MBXRestart::merge(System& system, const InputOptions& options, std::size_t 
   const bool storedWaterCache = system.mbx.acceleration.waterTrimerCache;
   // Buffered transfers are written with the GPU trial scoring enabled only.
   const bool storedBufferedCBMC = system.forceField.mbxCBMC.gpuBufferedTransfers;
+  // (the scoring of the trials on the device, which is archived by itself as well: on without the buffered
+  // transfers, it was taken for off)
+  const bool storedTrialEnergies = system.forceField.mbxCBMC.gpuTrialEnergies || storedBufferedCBMC;
   const bool storedCO2Cache = system.mbx.acceleration.localCO2Clusters;
   MBXMCAcceleration stored = system.mbx.acceleration;
   if ((options.mc.requested.contains("MBXMolecularPCG") && stored.mixedMolecularPCG != options.mc.mixedMolecularPCG) ||
@@ -336,12 +340,16 @@ void MBXRestart::merge(System& system, const InputOptions& options, std::size_t 
         "To change the dipole solver, start from the coordinate restart.");
   // Retained energies, pending block endpoints and accumulated statistics all use the archived solver.
   // Continue on the archived device when the solver or cluster options were active and the input omits it.
-  const bool rigidGPUPressure = !system.mbx.flexibleWater && system.mbx.gpuFlexibleWaterPressureVirial;
+  // (either of the two pressure virials of the device on rigid water: the one named for rigid water was left
+  // out, and a continuation that the input takes to the CPU was not refused below, but left with the virial of
+  // the device asked for and no device)
+  const bool rigidGPUPressure = (!system.mbx.flexibleWater && system.mbx.gpuFlexibleWaterPressureVirial) ||
+                                system.mbx.gpuRigidWaterPressureVirial;
   if (requestedPME != options.mc.requested.end())
     system.mbx.useGPUPME = requestedPME->second;
   else if (!(system.mbx.gpuFlexibleWaterElectrostatics || system.mbx.gpuRigidWaterPressureVirial || storedPCG ||
              stored.mixedMolecularPCG || stored.generatedPIPs || stored.generatedPIPGradients || storedWaterCache ||
-             storedCO2Cache || storedBufferedCBMC || stored.gpuAcceptedDimerCache || rigidGPUPressure ||
+             storedCO2Cache || storedTrialEnergies || stored.gpuAcceptedDimerCache || rigidGPUPressure ||
              stored.gpuWaterTwoBody || stored.gpuWaterTwoBodyRebuilds || stored.gpuWaterPairTensorReuse ||
              stored.gpuInductionStreamOverlap || stored.gpuCO2ESP || stored.gpuBulkCO2Electrostatics ||
              stored.gpuCO2PairTensorReuse || stored.gpuCO2DampingTable || stored.gpuCO2SplineReuse ||
@@ -485,7 +493,8 @@ void MBXRestart::merge(System& system, const InputOptions& options, std::size_t 
       throw std::runtime_error("Rigid GPU water trimers require MBXUseGPUPME on restart.");
   }
   system.forceField.mbxCBMC.gpuTrialEnergies =
-      options.mc.requested.contains("MBXGPUCBMCTrialEnergies") ? options.gpuCBMCTrialEnergies : system.mbx.useGPUPME && storedBufferedCBMC;
+      options.mc.requested.contains("MBXGPUCBMCTrialEnergies") ? options.gpuCBMCTrialEnergies
+                                                                : system.mbx.useGPUPME && storedTrialEnergies;
   system.forceField.mbxCBMC.gpuResidentGuests = options.gpuCBMCResidentGuests;
   system.forceField.mbxCBMC.gpuBufferedTransfers =
       options.mc.requested.contains("MBXGPUCBMCBufferedTransfers")
@@ -645,7 +654,10 @@ void MBXRestart::merge(System& system, const InputOptions& options, std::size_t 
   if (options.blockLength) system.mbx.cbmcBlockLength = options.blockLength;
   if (options.blockLength == 0 && !options.blockClassical.has_value()) system.mbx.blockClassicalReference = false;
   if (system.mbx.blockClassicalReference.value_or(false) &&
-      (!system.mbx.cbmcBlockLength.value_or(0) || system.mbx.blockGuestEwald.value_or(false) || !monteCarlo ||
+      // (the block length the run has, which without 'MBXCBMCBlockLength' in the input is that of
+      // RASPA_MBX_CBMC_BLOCK: by the option alone, a run set up through the environment could not be continued
+      // from its own checkpoint)
+      (!configuredMBXBlockLength(system) || system.mbx.blockGuestEwald.value_or(false) || !monteCarlo ||
        numberOfSystems != 1))
     throw std::runtime_error("Incompatible MBXBlockClassicalReference continuation");
   if (options.reuseSites) system.mbx.reuseFrameworkSiteFields = options.reuseSites;

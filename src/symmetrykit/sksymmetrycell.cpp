@@ -428,17 +428,39 @@ double3x3 SKSymmetryCell::findSmallestPrimitiveCell(
 
   if (reducedAtoms.size() > 0)
   {
-    const AtomGrid grid(atoms, unitCell, symmetryPrecision);
+    // wide enough for the refinement at twice the precision below
+    const AtomGrid grid(atoms, unitCell, 2.0 * symmetryPrecision);
     double3 origin = std::get<0>(reducedAtoms[0]);
 
     for (std::size_t i = 1; i < reducedAtoms.size(); i++)
     {
+      // The translation read off one pair of atoms carries the errors of both positions, and it was tested as it
+      // is: two atoms a centring translation apart, displaced by a quarter to a half of the precision in opposite
+      // directions, give that translation with twice their displacement, and the image of the one under it is
+      // then four times the displacement from the other, more than the precision, while the translation itself
+      // puts every atom within the precision of another. The centring of a body-centred cell with two such atoms
+      // was not found, the conventional cell was taken for primitive, and the group found was a tetragonal
+      // subgroup of the cubic one. The translation is averaged over all atoms first, at the precision and where
+      // the pair misses that by its own error at twice the precision, and then held to the precision, as the
+      // translations of the other operations are ('primitiveTranslationVectors').
       double3 vec = std::get<0>(reducedAtoms[i]) - origin;
-
-      if (everyImageOnAnAtom(
-              grid, [&vec](const double3& position) { return position + vec; }, allowPartialOccupancies,
-              symmetryPrecision))
+      std::optional<double3> refined =
+          refinedTranslationOn(grid, vec, SKRotationMatrix::identity, allowPartialOccupancies, symmetryPrecision);
+      if (!refined)
       {
+        refined = refinedTranslationOn(grid, vec, SKRotationMatrix::identity, allowPartialOccupancies,
+                                       2.0 * symmetryPrecision);
+        if (refined && !everyImageOnAnAtom(
+                           grid, [&](const double3& position) { return position + *refined; },
+                           allowPartialOccupancies, symmetryPrecision))
+        {
+          refined = std::nullopt;
+        }
+      }
+
+      if (refined)
+      {
+        vec = *refined;
         double3 a = double3(vec.x - std::rint(vec.x), vec.y - std::rint(vec.y), vec.z - std::rint(vec.z));
         if (a.x < 0.0 - 1e-10)
         {

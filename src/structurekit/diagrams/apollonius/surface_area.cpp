@@ -27,7 +27,7 @@ void ApolloniusSurfaceArea::run(const PairInteractions& interactions, const Crys
   {
     throw std::runtime_error("ApolloniusSurfaceArea: Unknown probe-atom type\n");
   }
-  double probeRadius = 0.5 * interactions[probeType.value()].sizeParameter;
+  double probeRadius = interactions.radius(probeType.value());
 
   const std::string reachName = reachabilityProbe.empty() ? probePseudoAtom : reachabilityProbe;
   const bool reachGiven = reachName != probePseudoAtom;
@@ -39,7 +39,7 @@ void ApolloniusSurfaceArea::run(const PairInteractions& interactions, const Crys
     {
       throw std::runtime_error("ApolloniusSurfaceArea: Unknown reachability probe-atom type\n");
     }
-    reachRadius = 0.5 * interactions[reachType.value()].sizeParameter;
+    reachRadius = interactions.radius(reachType.value());
     if (reachRadius > probeRadius + 1.0e-12)
     {
       throw std::runtime_error(
@@ -59,7 +59,7 @@ void ApolloniusSurfaceArea::run(const PairInteractions& interactions, const Crys
   {
     fractionalPositions.push_back(framework.unitCell.inverseCell * atom.position);
     std::size_t type = atom.type;
-    radii.push_back(0.5 * interactions(type, type).sizeParameter);
+    radii.push_back(interactions.radius(type));
   }
 
   ApolloniusAccessibility classifier =

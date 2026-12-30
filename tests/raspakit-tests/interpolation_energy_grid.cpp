@@ -7,6 +7,10 @@ import double3;
 import forcefield;
 import simulationbox;
 import interpolation_energy_grid;
+import forcefield_settings;
+import archive;
+import tricubic_derivative_factor;
+import triquintic_derivative_factor;
 
 namespace
 {
@@ -77,4 +81,60 @@ TEST(interpolation_energy_grid, polynomial_stencil_wraps_periodically)
   const double3 sLow(0.0, 0.3, 0.7);
   const double3 sHigh(1.0 - 1e-12, 0.3, 0.7);
   EXPECT_NEAR(grid.interpolate(box.cell * sLow), grid.interpolate(box.cell * sHigh), 1e-8);
+}
+
+// A grid is at least two points along every axis, and no larger than can be held: asked before the values are
+// allocated. The test came after the member that holds them was made, of a size that is the product of the three
+// counts: of no size for a count of nought, and of whatever the product wraps round to for counts that are too
+// large (the size that a count of -1 in the input used to be read as).
+TEST(interpolation_energy_grid, the_size_of_a_grid_is_asked_before_its_values_are_allocated)
+{
+  const SimulationBox box(10.0, 10.0, 10.0);
+  const double3 origin(0.0, 0.0, 0.0);
+  const auto make = [&](uint3 points)
+  { return InterpolationEnergyGrid(box, origin, points, ForceFieldSettings::InterpolationScheme::Tricubic); };
+  EXPECT_THROW(make(uint3(0, 8, 8)), std::runtime_error);
+  EXPECT_THROW(make(uint3(8, 1, 8)), std::runtime_error);
+  const std::size_t largest = std::numeric_limits<std::size_t>::max();
+  EXPECT_THROW(make(uint3(largest, 8, 8)), std::runtime_error);
+  EXPECT_THROW(make(uint3(largest, largest, largest)), std::runtime_error);
+  // (2^22 points along every axis: 2^66 of them, which wraps round to nought)
+  EXPECT_THROW(make(uint3(1uz << 22, 1uz << 22, 1uz << 22)), std::runtime_error);
+  // (2^32 by 2^32 by 2: 2^65, which wraps round to nought as well)
+  EXPECT_THROW(make(uint3(1uz << 32, 1uz << 32, 2)), std::runtime_error);
+  EXPECT_NO_THROW(make(uint3(2, 2, 2)));
+  EXPECT_EQ(make(uint3(4, 5, 6)).data.size(),
+            std::to_underlying(ForceFieldSettings::InterpolationScheme::Tricubic) * 4uz * 5uz * 6uz);
+}
+
+// The values of a derivative factor are written to an archive and read back: the two operators the class declares
+// are defined, in its namespace.
+TEST(interpolation_energy_grid, derivative_factors_are_archived)
+{
+  const std::filesystem::path path = std::filesystem::temp_directory_path() / "raspa3_derivative_factor_round_trip.bin";
+  const Potentials::TricubicDerivativeFactor cubic(1.5, -2.5, 3.5, -4.5);
+  const Potentials::TriquinticDerivativeFactor quintic(1.5, -2.5, 3.5, -4.5, 5.5, -6.5, 7.5);
+  {
+    std::ofstream stream(path, std::ios::binary);
+    Archive<std::ofstream> archive(stream);
+    archive << cubic;
+    archive << quintic;
+  }
+  Potentials::TricubicDerivativeFactor cubicRead(0.0, 0.0, 0.0, 0.0);
+  Potentials::TriquinticDerivativeFactor quinticRead(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+  {
+    std::ifstream stream(path, std::ios::binary);
+    Archive<std::ifstream> archive(stream);
+    archive >> cubicRead;
+    archive >> quinticRead;
+  }
+  std::filesystem::remove(path);
+  EXPECT_EQ(cubicRead.energy, 1.5);
+  EXPECT_EQ(cubicRead.firstDerivativeFactor, -2.5);
+  EXPECT_EQ(cubicRead.secondDerivativeFactor, 3.5);
+  EXPECT_EQ(cubicRead.thirdDerivativeFactor, -4.5);
+  EXPECT_EQ(quinticRead.energy, 1.5);
+  EXPECT_EQ(quinticRead.fourthDerivativeFactor, 5.5);
+  EXPECT_EQ(quinticRead.fifthDerivativeFactor, -6.5);
+  EXPECT_EQ(quinticRead.sixthDerivativeFactor, 7.5);
 }

@@ -48,7 +48,7 @@ void writeFieldCheck(const PairInteractions &interactions, const Crystal &framew
         for (std::size_t atom = 0; atom < fractionalPositions.size(); ++atom)
         {
           std::size_t atomType = framework.atoms[atom].type;
-          double sigma = interactions(probeType.value(), atomType).sizeParameter;
+          double sigma = interactions.lennardJones(probeType.value(), atomType).sizeParameter;
           double epsilon = interactions(probeType.value(), atomType).strengthParameter;
           // What a truncated potential is shifted by, so that it reaches the cutoff at nought. The builders
           // take it off every pair in range and so must this, or a field that is right is reported out by

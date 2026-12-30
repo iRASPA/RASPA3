@@ -713,7 +713,7 @@ Neighbourhood makeNeighbourhood(const PairInteractions &interactions, const Crys
     for (std::size_t i = 0; i < numberOfAtoms; ++i)
     {
       carriesDispersion =
-          carriesDispersion || interactions(site.type, framework.atoms[i].type).strengthParameter != 0.0;
+          carriesDispersion || interactions.lennardJones(site.type, framework.atoms[i].type).strengthParameter != 0.0;
     }
     if (!carriesDispersion && charge == 0.0) continue;
 
@@ -733,7 +733,7 @@ Neighbourhood makeNeighbourhood(const PairInteractions &interactions, const Crys
   {
     for (std::size_t s = 0; s < numberOfSites; ++s)
     {
-      const PairParameters &pair = interactions(probe.sites[kept[s]].type, framework.atoms[i].type);
+      const PairParameters &pair = interactions.lennardJones(probe.sites[kept[s]].type, framework.atoms[i].type);
       neighbourhood.pairs[i * numberOfSites + s] =
           SitePair{.epsilon4 = 4.0 * pair.strengthParameter,
                    .sigma2 = pair.sizeParameter * pair.sizeParameter,

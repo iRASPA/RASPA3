@@ -44,6 +44,9 @@ void NLDFTIsotherm::run(const EnergyBackend &backend, const PairInteractions &in
   std::chrono::steady_clock::time_point time_begin = std::chrono::steady_clock::now();
 
   if (temperature <= 0.0) temperature = nitrogenBETTemperature;
+  // The fluid is modelled with the pair of each site of the probe with itself, as a Lennard-Jones pair (below).
+  // A pair of another form is refused, here, before the field is computed.
+  for (const auto &site : probe.sites) (void)interactions.lennardJones(site.type, site.type);
   const double blockedEnergyPerAngstrom = blockedEnergyPerAngstromInKelvin * Units::KelvinToEnergy;
   const double ceiling = probeEnergyCeilingInKelvin * Units::KelvinToEnergy;
 
@@ -140,9 +143,13 @@ void NLDFTIsotherm::run(const EnergyBackend &backend, const PairInteractions &in
     // and is skipped for both FMT and the attractive mean field. Guest–guest Coulomb is left out of
     // F_att: a cutoff 1/r mean field of the partial charges is monopole-dominated and wrong for a
     // neutral quadrupole; orientation-averaged QQ (~1/r^5) is not implemented.
+    // The pair of a site with itself is asked for as a Lennard-Jones pair, here and for the sphere below: it is
+    // what the fluid is modelled with, and it was read off the table whatever it was the size and the strength of.
+    // The pairs with the framework are refused where the field is made, but the probe's own pair can be of
+    // another form where those are not (a Feynman-Hibbs or a 9-6 pair), and was then taken for the 12-6 pair.
     for (const auto &site : probe.sites)
     {
-      const PairParameters &self = interactions[site.type];
+      const PairParameters &self = interactions.lennardJones(site.type, site.type);
       if (!(self.sizeParameter > 0.0) || !(self.strengthParameter > 0.0)) continue;
       if (options.attractiveSiteOffsets.empty())
       {
@@ -181,7 +188,7 @@ void NLDFTIsotherm::run(const EnergyBackend &backend, const PairInteractions &in
   {
     if (probe.sites.size() != 1)
       throw std::invalid_argument("Spherical NLDFT needs a single effective Lennard-Jones site");
-    const auto& self = interactions[probe.sites.front().type];
+    const auto& self = interactions.lennardJones(probe.sites.front().type, probe.sites.front().type);
     if (!(self.sizeParameter > 0.0 && self.strengthParameter > 0.0))
       throw std::invalid_argument("Spherical NLDFT needs positive Lennard-Jones sigma and epsilon");
     options.sigma = options.hardSphereDiameter = self.sizeParameter;

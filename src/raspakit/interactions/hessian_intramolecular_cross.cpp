@@ -872,7 +872,11 @@ RunningEnergy Interactions::computeIntraMolecularInversionBendHessian(
       // (and the apex within 1e-10 of the centre by the test on r_AB itself, the one of the gradient routine: the
       // last test let it through, its difference being positive, with second derivatives of the order of
       // 1 / r_AB^2, 1e22 and more, next to an energy and a gradient that take the angle as nought there)
-      if (!(c.v > 1.0e-20) || !(rab2.v > 1.0e-20) || !(rab2.v - e.v * e.v / c.v > 0.0))
+      // (and by the sine itself, which is what the arcsine divides by one less the square of: with the apex 1e-8
+      // off the normal the difference of the last test is still a rounding unit above nought while the sine has
+      // rounded to one, and the derivatives were one over nought)
+      if (!(c.v > 1.0e-20) || !(rab2.v > 1.0e-20) || !(rab2.v - e.v * e.v / c.v > 0.0) ||
+          !(1.0 - sinChi.v * sinChi.v > 0.0))
       {
         analyticGradient = {};
         analyticHessian = {};

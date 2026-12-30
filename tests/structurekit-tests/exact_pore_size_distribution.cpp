@@ -867,3 +867,75 @@ TEST(exact_pore_size_distribution, the_largest_pore_of_the_open_network_is_the_b
   // and the probe, which fits in a room and passes no window, has no curve of its own to end anywhere
   EXPECT_EQ(curve.probeAccessibleVolume, 0.0);
 }
+
+// One sphere about the centroid of a pocket holds its cavity among the bare atoms where it reaches the wall before
+// it is stopped by a channel ('bareSphereHoldsThePocket'). The pocket of three cages in a row is stopped first:
+// its sphere, capped at the channel outside the middle cage, leaves the far halves of the two outer cages open, and
+// the hybrid routes took it as it is. They add the spheres of the sampled route, which hold the ends as well.
+TEST(exact_pore_size_distribution, the_hybrid_covers_the_ends_of_a_pocket_its_channel_caps)
+{
+  // the test itself, on numbers
+  PocketGeometry held;
+  held.coveringRadius = 2.0;
+  EXPECT_TRUE(bareSphereHoldsThePocket(held, 0.5)) << "no channel at all";
+  held.channelRadius = 3.0;
+  ASSERT_TRUE(held.hasChannel());
+  EXPECT_TRUE(bareSphereHoldsThePocket(held, 0.5));
+  EXPECT_FALSE(bareSphereHoldsThePocket(held, 0.6));
+  held.channelRadius = 1.5;
+  EXPECT_FALSE(bareSphereHoldsThePocket(held, 0.1));
+
+  const double edge = 24.0;
+  const double probe = 0.5;
+  const double shellRadius = 3.0;
+  const double atomRadius = 1.0;
+  std::vector<double3> centres = {double3(8.0, 12.0, 12.0), double3(12.0, 12.0, 12.0), double3(16.0, 12.0, 12.0)};
+  std::vector<double3> positions;
+  for (std::size_t cage = 0; cage < centres.size(); ++cage)
+  {
+    for (const double3& position : fibonacciShell(centres[cage], shellRadius, 64))
+    {
+      bool insideAnother = false;
+      for (std::size_t other = 0; other < centres.size(); ++other)
+      {
+        if (other != cage && (position - centres[other]).length() < shellRadius - 1.0e-9) insideAnother = true;
+      }
+      if (!insideAnother) positions.push_back(position);
+    }
+  }
+  Lattice chain = latticeOf(edge, positions, atomRadius);
+
+  PoreAccessibility he = PoreAccessibility::create(chain.box, chain.fractionalPositions, chain.radii, probe);
+  ExactVoidSplit split = exactVoidSplitByComponents(he, chain.box.volume, 1);
+  ASSERT_TRUE(split.reliable) << split.rejection;
+  ASSERT_EQ(split.pockets.size(), 1uz);
+  ASSERT_TRUE(measuredSpheresRefused(split).empty());
+  ASSERT_FALSE(bareSphereHoldsThePocket(split.pockets.front(), probe));
+
+  // (20 points per cubic Angstrom, a tenth of what the drivers take: the sampled route writes no sphere thinner
+  // than the spacing of its points)
+  const std::vector<BlockingSphere> balls =
+      hybridBlockedBalls(he, split, chain.fractionalPositions, chain.radii, probe,
+                         static_cast<std::size_t>(20.0 * chain.box.volume));
+  const auto covered = [&](const double3& point)
+  {
+    for (const BlockingSphere& ball : balls)
+    {
+      double3 separation = chain.box.inverseCell * point - ball.centerFractional;
+      separation = separation - double3(std::rint(separation.x), std::rint(separation.y), std::rint(separation.z));
+      if ((chain.box.cell * separation).length() <= ball.radius) return true;
+    }
+    return false;
+  };
+  // positions of the probe's centre in the pocket: in the middle of each cage, and a little more than an Angstrom
+  // out of the middle of the outer ones, away from the centroid
+  const double reach = shellRadius - atomRadius - probe - 0.3;
+  for (const double3& centre : centres) EXPECT_TRUE(covered(centre)) << centre.x;
+  EXPECT_TRUE(covered(centres[0] - double3(reach, 0.0, 0.0)));
+  EXPECT_TRUE(covered(centres[2] + double3(reach, 0.0, 0.0)));
+  EXPECT_TRUE(covered(centres[0] + double3(0.0, reach, 0.0)));
+  EXPECT_TRUE(covered(centres[2] + double3(0.0, 0.0, -reach)));
+  // and none in the channel: a probe's centre well outside the cages
+  EXPECT_FALSE(covered(double3(12.0, 12.0 + shellRadius + atomRadius + probe + 1.0, 12.0)));
+  EXPECT_FALSE(covered(double3(2.0, 2.0, 2.0)));
+}

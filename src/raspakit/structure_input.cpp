@@ -63,6 +63,8 @@ PairInteractions makeInteractions(const ForceField& forceField)
   }
 
   interactions.parameters.resize(numberOfTypes * numberOfTypes);
+  std::vector<std::string> otherForms(numberOfTypes * numberOfTypes);
+  bool anyOtherForm = false;
   for (std::size_t row = 0; row < numberOfTypes; ++row)
   {
     for (std::size_t column = 0; column < numberOfTypes; ++column)
@@ -72,8 +74,25 @@ PairInteractions makeInteractions(const ForceField& forceField)
           PairParameters{.sizeParameter = parameters.sizeParameter(),
                          .strengthParameter = parameters.strengthParameter(),
                          .shift = parameters.shift};
+      // What the three numbers are numbers of goes along: they are the whole pair for the plain Lennard-Jones
+      // form (truncated, or shifted by 'shift') and for A / r^12 - B / r^6 with an attraction, which is that
+      // pair. Of every other form they are a size and a well depth at most (a 9-6, exp-6, repulsive or
+      // Feynman-Hibbs pair, or a Lennard-Jones pair that is switched or force-shifted towards the cut-off, of
+      // which 'shift' is nought), or nothing at all (a Buckingham or a Morse pair): the table says which pairs
+      // those are, so that a route that works out an energy can refuse them and a route that reads radii can
+      // refuse the ones without a size. They went in as three numbers like the others, and were evaluated as
+      // the 12-6 pair they are not, or as no interaction.
+      const bool asEvaluated =
+          parameters.type == VDWParameters::Type::None || parameters.type == VDWParameters::Type::LennardJones ||
+          (parameters.type == VDWParameters::Type::Potential12_6 && parameters.sizeParameter() > 0.0);
+      if (!asEvaluated)
+      {
+        otherForms[row * numberOfTypes + column] = VDWParameters::nameOfType(parameters.type);
+        anyOtherForm = true;
+      }
     }
   }
+  if (anyOtherForm) interactions.otherForms = std::move(otherForms);
 
   interactions.cutOffVDW = forceField.cutOffFrameworkVDW;
   interactions.cutOffCoulomb = forceField.cutOffCoulomb;

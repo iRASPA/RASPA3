@@ -3026,9 +3026,18 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             jsonComponentName));
       }
 
+      // A type that is neither of the two is an error. It was passed over, a value that is no string as well, and
+      // the component was an adsorbate: a cation written as "Cations" was left out of the mass of the framework
+      // that the loadings are per, and was a molecule to count, to exchange and to regrow like the adsorbates.
       Component::Type componentType = Component::Type::Adsorbate;
-      if (item.contains("Type") && item["Type"].is_string())
+      if (item.contains("Type"))
       {
+        if (!item["Type"].is_string())
+        {
+          throw std::runtime_error(std::format(
+              "[Input reader]: component '{}': 'Type' must be a string, \"Adsorbate\" or \"Cation\"\n",
+              jsonComponentName));
+        }
         std::string typeString = item["Type"].get<std::string>();
         if (caseInSensStringCompare(typeString, "Adsorbate"))
         {
@@ -3037,6 +3046,12 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         else if (caseInSensStringCompare(typeString, "Cation"))
         {
           componentType = Component::Type::Cation;
+        }
+        else
+        {
+          throw std::runtime_error(std::format(
+              "[Input reader]: component '{}': unknown 'Type' '{}'; it is \"Adsorbate\" or \"Cation\"\n",
+              jsonComponentName, typeString));
         }
       }
 
@@ -4729,24 +4744,32 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
 
       if (value.contains("Reactions") && value["Reactions"].is_array())
       {
-        double defaultMaximumLambdaChange = 0.3;
-        if (value.contains("MaximumReactionLambdaChange") && value["MaximumReactionLambdaChange"].is_number())
+        // The three lambda settings of the reaction moves, for all reactions here and per reaction below, held to
+        // the ranges the Python interface holds them to: a maximum change in (0, 1] and a switch point in [0, 1].
+        // They were taken as they came (and one that is not a number was passed over): a switch point above one
+        // leaves the serial moves changing lambda for good, with no reaction ever made, and a maximum change that
+        // is huge overflows the integer of the bin the new lambda is drawn in.
+        const auto lambdaSetting = [](const auto& item, const char* key, double fallback, bool zeroAllowed,
+                                      const std::string& where)
         {
-          defaultMaximumLambdaChange = value["MaximumReactionLambdaChange"].get<double>();
-        }
-
-        double defaultMaximumLambdaChangeProducts = 0.3;
-        if (value.contains("MaximumReactionLambdaChangeProducts") &&
-            value["MaximumReactionLambdaChangeProducts"].is_number())
-        {
-          defaultMaximumLambdaChangeProducts = value["MaximumReactionLambdaChangeProducts"].get<double>();
-        }
-
-        double defaultLambdaSwitchPoint = 0.3;
-        if (value.contains("LambdaSwitchPoint") && value["LambdaSwitchPoint"].is_number())
-        {
-          defaultLambdaSwitchPoint = value["LambdaSwitchPoint"].get<double>();
-        }
+          if (!item.contains(key)) return fallback;
+          if (!item[key].is_number())
+          {
+            throw std::runtime_error(std::format("[Input reader]: {}'{}' must be a number\n", where, key));
+          }
+          const double read = item[key].template get<double>();
+          if (!isFiniteValue(read) || !(read <= 1.0) || !(zeroAllowed ? read >= 0.0 : read > 0.0))
+          {
+            throw std::runtime_error(std::format("[Input reader]: {}'{}' must be in {}, got {}\n", where, key,
+                                                 zeroAllowed ? "[0, 1]" : "(0, 1]", read));
+          }
+          return read;
+        };
+        const double defaultMaximumLambdaChange =
+            lambdaSetting(value, "MaximumReactionLambdaChange", 0.3, false, std::string{});
+        const double defaultMaximumLambdaChangeProducts =
+            lambdaSetting(value, "MaximumReactionLambdaChangeProducts", 0.3, false, std::string{});
+        const double defaultLambdaSwitchPoint = lambdaSetting(value, "LambdaSwitchPoint", 0.3, true, std::string{});
 
         // Each reaction is driven by one reaction move, declared per reaction with the "Move" key.
         // The serial moves are ReactionCFCMC and ReactionCBCFCMC, the parallel moves the 'conventional'
@@ -4790,35 +4813,26 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           // coefficient was converted to an unsigned integer without a word)
           std::vector<std::size_t> reactantCounts = parseCountList("Reactants", reactionItem["Reactants"]);
           std::vector<std::size_t> productCounts = parseCountList("Products", reactionItem["Products"]);
-          // (a reaction without a molecule on either side changes nothing, and its moves have no fractional
-          // molecule to act on)
+          // A reaction takes at least one molecule and gives at least one, as the Python interface asks. Only the
+          // reaction with no molecule on both sides was refused: one with molecules on one side only went through,
+          // with fractional molecules of its one side that no reaction ever turns into anything (the moves have
+          // no other side to couple them to), and are counted in the ensemble all the same.
           const auto isZero = [](std::size_t count) { return count == 0; };
-          if (std::ranges::all_of(reactantCounts, isZero) && std::ranges::all_of(productCounts, isZero))
+          if (std::ranges::all_of(reactantCounts, isZero) || std::ranges::all_of(productCounts, isZero))
           {
             throw std::runtime_error(std::format(
-                "[Input reader]: reaction {}: all stoichiometric coefficients of 'Reactants' and 'Products' are "
-                "zero\n",
+                "[Input reader]: reaction {}: a reaction takes at least one molecule and gives at least one (all "
+                "stoichiometric coefficients of 'Reactants' or of 'Products' are zero)\n",
                 reactionId));
           }
           Reaction reaction(reactionId, std::move(reactantCounts), std::move(productCounts));
-          reaction.maximumLambdaChange = defaultMaximumLambdaChange;
-          reaction.maximumLambdaChangeProducts = defaultMaximumLambdaChangeProducts;
-          reaction.lambdaSwitchPoint = defaultLambdaSwitchPoint;
-
-          if (reactionItem.contains("MaximumReactionLambdaChange") &&
-              reactionItem["MaximumReactionLambdaChange"].is_number())
-          {
-            reaction.maximumLambdaChange = reactionItem["MaximumReactionLambdaChange"].get<double>();
-          }
-          if (reactionItem.contains("MaximumReactionLambdaChangeProducts") &&
-              reactionItem["MaximumReactionLambdaChangeProducts"].is_number())
-          {
-            reaction.maximumLambdaChangeProducts = reactionItem["MaximumReactionLambdaChangeProducts"].get<double>();
-          }
-          if (reactionItem.contains("LambdaSwitchPoint") && reactionItem["LambdaSwitchPoint"].is_number())
-          {
-            reaction.lambdaSwitchPoint = reactionItem["LambdaSwitchPoint"].get<double>();
-          }
+          const std::string where = std::format("reaction {}: ", reactionId);
+          reaction.maximumLambdaChange =
+              lambdaSetting(reactionItem, "MaximumReactionLambdaChange", defaultMaximumLambdaChange, false, where);
+          reaction.maximumLambdaChangeProducts = lambdaSetting(reactionItem, "MaximumReactionLambdaChangeProducts",
+                                                               defaultMaximumLambdaChangeProducts, false, where);
+          reaction.lambdaSwitchPoint =
+              lambdaSetting(reactionItem, "LambdaSwitchPoint", defaultLambdaSwitchPoint, true, where);
 
           if (reactionItem.contains("Move"))
           {

@@ -290,6 +290,108 @@ TEST(BINARY_RESTART_ROUND_TRIP, a_cpu_continuation_drops_the_device_options_of_t
   EXPECT_THROW(resume(), std::runtime_error);
 }
 
+// Whether the trials of CBMC are scored on the device is archived by itself. It was not written, and a continuation
+// that does not name it took it from the buffered transfers, which need it: a run with the scoring and without the
+// buffered transfers was continued without the scoring, and on the CPU where no other option held it on the device.
+TEST(BINARY_RESTART_ROUND_TRIP, gpu_cbmc_trial_energies_are_archived_and_kept_by_a_continuation)
+{
+  const std::filesystem::path path = std::filesystem::temp_directory_path() / "raspa3_mbx_trial_energies.bin";
+  System written{};
+  written.forceField.mbxCBMC.gpuTrialEnergies = true;
+  {
+    std::ofstream stream(path, std::ios::binary);
+    Archive<std::ofstream> archive(stream);
+    written.writeMBXArchive(archive);
+  }
+  System read{};
+  {
+    std::ifstream stream(path, std::ios::binary);
+    Archive<std::ifstream> archive(stream);
+    read.readMBXArchive(archive, true, false);
+  }
+  EXPECT_TRUE(read.forceField.mbxCBMC.gpuTrialEnergies);
+  EXPECT_FALSE(read.forceField.mbxCBMC.gpuBufferedTransfers);
+  {
+    // a file without the MBX state: off, also in a system that had it on
+    std::ifstream stream(path, std::ios::binary);
+    Archive<std::ifstream> archive(stream);
+    read.readMBXArchive(archive, false, false);
+  }
+  EXPECT_FALSE(read.forceField.mbxCBMC.gpuTrialEnergies);
+  std::filesystem::remove(path);
+
+  System input{};
+  System checkpoint{};
+  input.mbx.settings = checkpoint.mbx.settings = "{}";
+  checkpoint.mbx.useGPUPME = true;
+  checkpoint.forceField.mbxCBMC.gpuTrialEnergies = true;
+  MBXRestart(std::span(&input, 1), true).apply(std::span(&checkpoint, 1));
+  EXPECT_TRUE(checkpoint.mbx.useGPUPME);
+  EXPECT_TRUE(checkpoint.forceField.mbxCBMC.gpuTrialEnergies);
+  EXPECT_FALSE(checkpoint.forceField.mbxCBMC.gpuBufferedTransfers);
+
+  // taken to the CPU by the input, the scoring on the device goes with it
+  input.mbx.acceleration.requested["MBXUseGPUPME"] = false;
+  checkpoint.mbx.useGPUPME = true;
+  checkpoint.forceField.mbxCBMC.gpuTrialEnergies = true;
+  MBXRestart(std::span(&input, 1), true).apply(std::span(&checkpoint, 1));
+  EXPECT_FALSE(checkpoint.mbx.useGPUPME);
+  EXPECT_FALSE(checkpoint.forceField.mbxCBMC.gpuTrialEnergies);
+}
+
+// The pressure virial of rigid water on the device needs the device, as the virial of flexible water on rigid water
+// does: a continuation that the input takes to the CPU is refused. The option named for rigid water was not asked,
+// and the continuation was left with the virial of the device and no device.
+TEST(BINARY_RESTART_ROUND_TRIP, the_rigid_water_pressure_virial_of_the_device_needs_the_device)
+{
+  const auto resume = [](bool MBXState::* option, bool takenToTheCPU)
+  {
+    System input{};
+    System checkpoint{};
+    input.mbx.settings = checkpoint.mbx.settings = "{}";
+    checkpoint.mbx.useGPUPME = true;
+    checkpoint.mbx.flexibleWater = false;
+    checkpoint.mbx.*option = true;
+    if (takenToTheCPU) input.mbx.acceleration.requested["MBXUseGPUPME"] = false;
+    MBXRestart(std::span(&input, 1), true).apply(std::span(&checkpoint, 1));
+    return checkpoint.mbx.useGPUPME;
+  };
+  for (const auto option : {&MBXState::gpuRigidWaterPressureVirial, &MBXState::gpuFlexibleWaterPressureVirial})
+  {
+    // not named by the input: the continuation stays on the device
+    EXPECT_TRUE(resume(option, false));
+    EXPECT_THROW(resume(option, true), std::runtime_error);
+  }
+}
+
+// The classical reference of the blocks needs blocks, and the length of a block is the option of the input or,
+// without it, RASPA_MBX_CBMC_BLOCK. The continuation asked the option alone: a run with its blocks set through the
+// environment could not be continued from its own checkpoint.
+TEST(BINARY_RESTART_ROUND_TRIP, the_block_reference_of_a_continuation_takes_the_block_length_of_the_environment)
+{
+  const char* variable = "RASPA_MBX_CBMC_BLOCK";
+  const char* before = std::getenv(variable);
+  const std::optional<std::string> saved = before ? std::optional<std::string>(before) : std::nullopt;
+  const auto resume = []
+  {
+    System input{};
+    System checkpoint{};
+    input.mbx.settings = checkpoint.mbx.settings = "{}";
+    checkpoint.mbx.blockClassicalReference = true;
+    MBXRestart(std::span(&input, 1), true).apply(std::span(&checkpoint, 1));
+  };
+  unsetenv(variable);
+  EXPECT_THROW(resume(), std::runtime_error);
+  setenv(variable, "8", 1);
+  EXPECT_NO_THROW(resume());
+  setenv(variable, "0", 1);
+  EXPECT_THROW(resume(), std::runtime_error);
+  if (saved)
+    setenv(variable, saved->c_str(), 1);
+  else
+    unsetenv(variable);
+}
+
 TEST(BondDipoles, RestartRejectsInvalidDefinitionsAndEndpointMaps)
 {
   const auto ff = ForceField::makeZeoliteForceField(10.0, true, false, true);

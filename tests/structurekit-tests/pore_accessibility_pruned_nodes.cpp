@@ -289,3 +289,111 @@ TEST(pore_accessibility, a_node_outside_the_home_cell_holds_the_same_points)
   }
   EXPECT_GT(held, 1000uz);
 }
+
+// The copy of a pocket a point is in is the one whose free balls come nearest to holding the point. It was the one
+// with a node whose centre is nearest, and the nodes of a pocket are of every size: a point in the wide part of a
+// pocket, by the wall it shares with the next copy, is nearer the centre of a small lobe of that copy than the
+// centre of the cavity it is in.
+TEST(pore_accessibility, the_lift_of_a_pocket_is_that_of_the_ball_that_holds_the_point)
+{
+  const UnitCell box{10.0, 10.0, 10.0};
+  PoreAccessibility accessibility = PoreAccessibility::create(box, {double3(0.0, 0.0, 0.0)}, {1.0}, 0.0);
+
+  // one pocket of two nodes: a cavity with 3 A of room in the middle of the cell and a lobe with 0.3 A by the face
+  VoronoiNode cavity{};
+  cavity.position = double3(5.0, 5.0, 5.0);
+  VoronoiNode lobe{};
+  lobe.position = double3(0.4, 5.0, 5.0);
+  accessibility.network.nodes = {cavity, lobe};
+  accessibility.nodeClearance = {3.0, 0.3};
+  VoronoiPore pocket{};
+  pocket.nodeIndices = {0, 1};
+  accessibility.channels.pores = {pocket};
+  accessibility.channels.nodeLatticeOffset = {int3(0, 0, 0), int3(0, 0, 0)};
+
+  // in the ball of the cavity, 2.9 A from its centre and 2.5 A from the centre of the lobe of the next copy
+  const int3 inTheCavity = accessibility.nearestLift(double3(7.9, 5.0, 5.0), 0);
+  EXPECT_EQ(inTheCavity.x, 0);
+  EXPECT_EQ(inTheCavity.y, 0);
+  EXPECT_EQ(inTheCavity.z, 0);
+  // in the ball of the lobe itself
+  const int3 inTheLobe = accessibility.nearestLift(double3(0.5, 5.0, 5.0), 0);
+  EXPECT_EQ(inTheLobe.x, 0);
+  // the same point of the next copy of the cavity is in the next copy
+  const int3 next = accessibility.nearestLift(double3(17.9, 5.0, 5.0), 0);
+  EXPECT_EQ(std::abs(next.x - inTheCavity.x), 1);
+  EXPECT_EQ(next.y, 0);
+  EXPECT_EQ(next.z, 0);
+}
+
+// A point that no ball holds is decided by one copy of a node, and is in the copy of the pocket that copy is in.
+// The lift was looked for again, as that of the copy with a ball that comes nearest to holding the point: for a
+// point in a corner of a pocket, by the wall to the next copy, that is a lobe of the next copy across the wall.
+TEST(pore_accessibility, a_point_no_ball_holds_is_in_the_copy_of_the_pocket_it_is_decided_by)
+{
+  const UnitCell box{10.0, 10.0, 10.0};
+  PoreAccessibility accessibility = PoreAccessibility::create(box, {double3(0.0, 0.0, 0.0)}, {1.0}, 0.0);
+
+  // one pocket of two nodes: a cavity with 3 A of room in the middle of the cell, which the atom has for a vertex
+  // of its cell, and a lobe with 0.3 A of room by the face of the cell
+  VoronoiNode cavity{};
+  cavity.position = double3(5.0, 5.0, 5.0);
+  VoronoiNode lobe{};
+  lobe.position = double3(0.4, 1.5, 1.5);
+  accessibility.network.nodes = {cavity, lobe};
+  accessibility.network.atomNodeVectors = {{{0uz, double3(-5.0, 5.0, 5.0)}}};
+  accessibility.nodeClearance = {3.0, 0.3};
+  accessibility.nodeAccessible = {0, 0};
+  accessibility.nodeBins.clear();  // (no ball is asked: the point is in none)
+  VoronoiPore pocket{};
+  pocket.nodeIndices = {0, 1};
+  accessibility.channels.pores = {pocket};
+  accessibility.channels.nodePoreId = {0, 0};
+  accessibility.channels.nodeLatticeOffset = {int3(0, 0, 0), int3(0, 0, 0)};
+
+  // 1.6 A from the copy of the atom at (10, 0, 0), which it sees the cavity of this cell past; 2 A from the ball
+  // of the lobe of the next cell, at (10.4, 1.5, 1.5), and 4.3 A from that of the cavity
+  const double3 point(8.6, 0.5, 0.5);
+  const int3 nearest = accessibility.nearestLift(point, 0);
+  ASSERT_EQ(nearest.x, 1);
+
+  const PointClassification here = accessibility.classify(point);
+  ASSERT_FALSE(here.inside);
+  ASSERT_FALSE(here.resample);
+  ASSERT_EQ(here.poreId, 0);
+  EXPECT_EQ(here.latticeOffset.x, 0);
+  EXPECT_EQ(here.latticeOffset.y, 0);
+  EXPECT_EQ(here.latticeOffset.z, 0);
+
+  // the same point of another cell is brought back by the lattice vector between them
+  const PointClassification there = accessibility.classify(point + double3(20.0, -10.0, 0.0));
+  ASSERT_EQ(there.poreId, 0);
+  EXPECT_EQ(there.latticeOffset.x, -2);
+  EXPECT_EQ(there.latticeOffset.y, 1);
+  EXPECT_EQ(there.latticeOffset.z, 0);
+}
+
+// A point is inside an atom where it is nearer its centre than the radius, by more than a rounding: 1e-8 A. In
+// the power metric the distance is a difference of squares, r^2 - R^2, and it was compared with the same 1e-8: a
+// point a depth d inside an atom of radius R has -2 R d for it, so that the depth that counts as inside was
+// 5e-9 / R, a tenth of a micro-Angstrom for an atom of 0.05 A and less than the rounding for one of 5 A.
+TEST(pore_accessibility, a_point_is_inside_an_atom_by_a_length_in_the_power_metric)
+{
+  const UnitCell box{10.0, 10.0, 10.0};
+  const std::vector<double3> fractionalPositions{double3(0.2, 0.2, 0.2), double3(0.7, 0.6, 0.5), double3(0.4, 0.8, 0.1)};
+  const std::vector<double> radii{1.0, 1.2, 0.05};
+  const PoreAccessibility accessibility = PoreAccessibility::create(box, fractionalPositions, radii, 0.0);
+  ASSERT_EQ(accessibility.metric, PoreAccessibility::Metric::Power);
+
+  const double3 direction = double3(0.3, -0.5, 0.8).normalized();
+  for (std::size_t atom = 0; atom < 3; ++atom)
+  {
+    const double3 centre = box.cell * fractionalPositions[atom];
+    // well inside, a little inside (more than the rounding), and outside
+    EXPECT_TRUE(accessibility.classify(centre + 0.5 * radii[atom] * direction).inside) << atom;
+    EXPECT_TRUE(accessibility.classify(centre + (radii[atom] - 1.0e-6) * direction).inside) << atom;
+    EXPECT_TRUE(accessibility.classify(centre + (radii[atom] - 1.0e-7) * direction).inside) << atom;
+    EXPECT_FALSE(accessibility.classify(centre + (radii[atom] + 1.0e-6) * direction).inside) << atom;
+    EXPECT_FALSE(accessibility.classify(centre + (radii[atom] + 1.0e-3) * direction).inside) << atom;
+  }
+}

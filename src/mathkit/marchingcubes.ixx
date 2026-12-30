@@ -98,6 +98,9 @@ export class MarchingCubes
     return _triangles.data() + i;
   }
 
+  /** the cube a triangle of the generated mesh was cut from, by the grid point at its lowest corner */
+  inline int3 cubeOfTriangle(const std::size_t i) const { return _triangleCubes[i]; }
+
   /** accesses the vertex buffer of the generated mesh */
   inline Vertex *vertices() { return _vertices.data(); }
   /** accesses the triangle buffer of the generated mesh */
@@ -323,6 +326,7 @@ export class MarchingCubes
   /** the field's gradient at each vertex, per grid step and with its length, which the normal of a vertex drops */
   std::vector<std::array<real, 3>> _gradients;
   std::vector<Triangle> _triangles; /**< triangle buffer */
+  std::vector<int3> _triangleCubes; /**< the cube each triangle was cut from */
 
   int _i; /**< abscisse of the active cube */
   int _j; /**< height of the active cube */

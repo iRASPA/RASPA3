@@ -12,6 +12,24 @@ std::optional<std::size_t> PairInteractions::findType(const std::string& name) c
   return static_cast<std::size_t>(std::distance(this->names.begin(), match));
 }
 
+void PairInteractions::refuseEnergyOf(std::size_t row, std::size_t column) const
+{
+  throw std::runtime_error(
+      std::format("The van der Waals interaction of '{}' with '{}' is of the form '{}'; the energy routes of the "
+                  "structural analyses evaluate the Lennard-Jones 12-6 pair only, truncated or shifted at the "
+                  "cutoff\n",
+                  names[row], names[column], otherForms[row * numberOfTypes + column]));
+}
+
+void PairInteractions::refuseSizeOf(std::size_t type) const
+{
+  throw std::runtime_error(
+      std::format("The van der Waals interaction of '{}' with itself is of the form '{}', which has no size to "
+                  "read the radius of the atom from; the geometric routes of the structural analyses take the "
+                  "atoms for hard spheres\n",
+                  names[type], otherForms[type * numberOfTypes + type]));
+}
+
 PairInteractions PairInteractions::withSizesScaledBy(double factor) const
 {
   PairInteractions scaled = *this;
@@ -31,9 +49,13 @@ double lennardJonesShift(double strength, double size, double cutOff)
 }
 }  // namespace
 
-std::size_t PairInteractions::addSphericalProbe(std::string name, double strength, double size)
+std::size_t PairInteractions::addSphericalProbe(std::string name, double strength, double size, std::string form)
 {
   if (name.empty()) name = "custom";
+  if (!form.empty() && this->otherForms.empty())
+  {
+    this->otherForms.assign(this->numberOfTypes * this->numberOfTypes, std::string{});
+  }
 
   const bool shifted =
       std::ranges::any_of(this->parameters, [](const PairParameters &pair) { return pair.shift != 0.0; });
@@ -50,10 +72,29 @@ std::size_t PairInteractions::addSphericalProbe(std::string name, double strengt
     return pair;
   };
 
+  // The probe is mixed with the pair each type has with itself. A type whose own pair is of another form has no
+  // size and strength to mix with, or those of another potential: the pair with the probe carries the name of
+  // that form, and is refused where its energy is asked for (it was no interaction, or a 12-6 pair, in silence).
+  // A probe that is of another form itself has every pair of its own of that form at the least.
+  const auto formWith = [this, &form](std::size_t types, std::size_t other) -> std::string
+  {
+    if (otherForms.empty()) return {};
+    return otherForms[other * types + other].empty() ? form : otherForms[other * types + other];
+  };
+
   if (std::optional<std::size_t> existing = this->findType(name); existing.has_value())
   {
     const std::size_t probe = existing.value();
     this->charges[probe] = 0.0;
+    if (!this->otherForms.empty())
+    {
+      for (std::size_t other = 0; other < this->numberOfTypes; ++other)
+      {
+        const std::string formOfPair = other == probe ? form : formWith(this->numberOfTypes, other);
+        this->otherForms[probe * this->numberOfTypes + other] = formOfPair;
+        this->otherForms[other * this->numberOfTypes + probe] = formOfPair;
+      }
+    }
     for (std::size_t other = 0; other < this->numberOfTypes; ++other)
     {
       PairParameters pair =
@@ -76,6 +117,25 @@ std::size_t PairInteractions::addSphericalProbe(std::string name, double strengt
     {
       expanded[row * newTypes + column] = this->parameters[row * oldTypes + column];
     }
+  }
+
+  if (!this->otherForms.empty())
+  {
+    std::vector<std::string> forms(newTypes * newTypes);
+    for (std::size_t row = 0; row < oldTypes; ++row)
+    {
+      for (std::size_t column = 0; column < oldTypes; ++column)
+      {
+        forms[row * newTypes + column] = this->otherForms[row * oldTypes + column];
+      }
+    }
+    for (std::size_t other = 0; other < oldTypes; ++other)
+    {
+      forms[oldTypes * newTypes + other] = formWith(oldTypes, other);
+      forms[other * newTypes + oldTypes] = formWith(oldTypes, other);
+    }
+    forms[oldTypes * newTypes + oldTypes] = form;
+    this->otherForms = std::move(forms);
   }
 
   this->names.push_back(name);

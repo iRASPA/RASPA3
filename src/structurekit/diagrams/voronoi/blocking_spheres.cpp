@@ -43,6 +43,11 @@ std::vector<BlockingSphere> bareBlockingSpheres(const ExactVoidSplit& split, dou
   return spheres;
 }
 
+bool bareSphereHoldsThePocket(const PocketGeometry& pocket, double probeRadius)
+{
+  return !pocket.hasChannel() || pocket.channelRadius - probeRadius >= pocket.coveringRadius + probeRadius;
+}
+
 double cavityBlockingRadius(const PocketGeometry& pocket, double probeRadius)
 {
   // The probe's radius is not counted twice here. The framework atoms of the split are already larger by it, so
@@ -215,6 +220,25 @@ std::vector<BlockingSphere> hybridBlockedBalls(const PoreAccessibility& probeAcc
   std::vector<BlockingSphere> spheres = measuredSpheresRefused(split).empty()
                                             ? bareBlockingSpheres(split, probeRadius)
                                             : computeBlockingSpheres(probeAccessibility, numberOfSamples, probeRadius);
+
+  // One sphere about the centroid holds the cavity of a pocket among the bare atoms where it can be taken out to
+  // the wall (the covering radius and the probe's) before it comes within the probe's radius of a position of
+  // the probe in a channel (the channel radius less the probe's). Where it cannot, it is capped at the channel,
+  // or left out altogether where the channel is within the probe's radius of the centroid, and it was taken as
+  // it is, by the argument that the rows inflate it. They do, by their own radius, while the cavity shrinks by
+  // it: a cage of 3 A behind a window that just holds the probe back, with a sphere capped at 2.2 A, is all
+  // inside the sphere from the row of 0.4 A on, and below that row the shell between the two is open, joined to
+  // the channel through the window (which the rows below its width pass) and counted with the void the probe
+  // reaches. A pocket that is long, or beside a channel, has that at both of its ends, and one behind a window
+  // close to its centroid in all of it. Such pockets are covered by the several spheres of the sampled route
+  // as well, which keep the same distance from the channel.
+  if (measuredSpheresRefused(split).empty() &&
+      std::ranges::any_of(split.pockets, [&](const PocketGeometry& pocket)
+                          { return !bareSphereHoldsThePocket(pocket, probeRadius); }))
+  {
+    std::vector<BlockingSphere> sampled = computeBlockingSpheres(probeAccessibility, numberOfSamples, probeRadius);
+    spheres.insert(spheres.end(), sampled.begin(), sampled.end());
+  }
 
   if (bare != nullptr)
   {
@@ -568,10 +592,10 @@ void VoronoiBlockingSpheres::compute(const PairInteractions& interactions, const
   {
     fractionalPositions.push_back(framework.unitCell.inverseCell * atom.position);
     std::size_t type = atom.type;
-    radii.push_back(0.5 * interactions(type, type).sizeParameter);
+    radii.push_back(interactions.radius(type));
   }
 
-  compute(framework.unitCell, fractionalPositions, radii, 0.5 * interactions[probeType.value()].sizeParameter,
+  compute(framework.unitCell, fractionalPositions, radii, interactions.radius(probeType.value()),
           numberOfSamples);
 }
 

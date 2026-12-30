@@ -1366,4 +1366,15 @@ TEST(energy_nldft, a_molecule_the_functional_cannot_be_given_is_refused)
   EXPECT_THROW(isotherm.run(backend, interactions, crystal, probe, uint3(4, 4, 4), 8uz, 77.355),
                std::invalid_argument);
   EXPECT_EQ(fields, 1uz);
+
+  // A site whose pair with itself is of another form than the Lennard-Jones pair the fluid is modelled with: its
+  // size and strength were read off the table as those of a 12-6 pair, for the sphere and for the molecule.
+  interactions.parameters = {PairParameters{.sizeParameter = 3.3, .strengthParameter = 0.3, .shift = 0.0}};
+  interactions.otherForms = {"FEYNMAN_HIBBS"};
+  LinearProbe sphere{};
+  sphere.name = "sphere";
+  sphere.sites = {{.type = 0, .offset = 0.0, .charge = 0.0, .name = "X"}};
+  EXPECT_THROW(isotherm.run(backend, interactions, crystal, sphere, uint3(4, 4, 4), 1uz, 77.355), std::runtime_error);
+  EXPECT_THROW(isotherm.run(backend, interactions, crystal, probe, uint3(4, 4, 4), 8uz, 77.355), std::runtime_error);
+  EXPECT_EQ(fields, 1uz);  // (told before the field is computed)
 }

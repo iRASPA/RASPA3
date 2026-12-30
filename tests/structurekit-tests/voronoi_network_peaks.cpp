@@ -270,3 +270,97 @@ TEST(voronoi_network, nodes_that_symmetry_makes_alike_reach_the_same_peak)
     EXPECT_NEAR(network.largestIncludedSphereDiameter(), 2.0 * atTheCorner, 1.0e-9) << "listing " << listing;
   }
 }
+
+// Four spheres that have just one tangent sphere: the line of the centres that three differences of the four
+// conditions leave touches the cone of the fourth, and the quadratic for the radius has a double root. The
+// discriminant, nought as the difference of two equal numbers, is their rounding: below nought the sphere was
+// lost, and above it there were two of them a hair apart, depending on how the four happen to be turned. It is
+// one sphere however they are turned.
+TEST(voronoi_network, four_spheres_with_one_tangent_sphere_have_it_however_they_are_turned)
+{
+  // A sphere of radius 2 at (3, 0, 0), touching a unit sphere at the origin; the centres that fit three of the
+  // differences move along (-1, 1, 0) per unit of radius, which is in the tangent plane of the cone there. The
+  // other three spheres are those at (p, q, s) with s^2 = 2 q (3 - p) and the radius 1 - p + q.
+  const double root12 = std::sqrt(12.0);
+  const std::array<double3, 4> centres{double3(0.0, 0.0, 0.0), double3(0.0, 2.0, root12), double3(0.0, 2.0, -root12),
+                                       double3(1.0, 1.0, 2.0)};
+  const std::array<double, 4> radii{1.0, 3.0, 3.0, 1.0};
+  const double3 touching(3.0, 0.0, 0.0);
+  for (std::size_t i = 0; i < 4; ++i) ASSERT_NEAR((touching - centres[i]).length(), radii[i] + 2.0, 1.0e-12);
+
+  RandomNumber random(7uz);
+  for (std::size_t turn = 0; turn < 400; ++turn)
+  {
+    // a frame at random, and a shift
+    double3 e1 = double3(random.uniform() - 0.5, random.uniform() - 0.5, random.uniform() - 0.5).normalized();
+    double3 e2 = double3(random.uniform() - 0.5, random.uniform() - 0.5, random.uniform() - 0.5);
+    e2 = (e2 - double3::dot(e2, e1) * e1).normalized();
+    const double3 e3 = double3::cross(e1, e2);
+    const double3 shift = turn == 0 ? double3(0.0, 0.0, 0.0)
+                                    : 5.0 * double3(random.uniform() - 0.5, random.uniform() - 0.5, random.uniform() - 0.5);
+    const auto turned = [&](const double3& point)
+    { return turn == 0 ? point : shift + point.x * e1 + point.y * e2 + point.z * e3; };
+
+    std::array<double3, 4> turnedCentres{};
+    for (std::size_t i = 0; i < 4; ++i) turnedCentres[i] = turned(centres[i]);
+    const std::vector<ApolloniusSphere> spheres = apolloniusTangentSpheres(turnedCentres, radii);
+    ASSERT_EQ(spheres.size(), 1uz) << "turn " << turn;
+    // (a double root is known to the root of the rounding of its discriminant)
+    EXPECT_NEAR(spheres.front().radius, 2.0, 1.0e-5) << "turn " << turn;
+    EXPECT_LT((spheres.front().centre - turned(touching)).length(), 1.0e-5) << "turn " << turn;
+  }
+}
+
+// The length of an edge is the distance between the two nodes it joins. It was the distance between the two
+// vertices the edge was found between, which are not where the nodes are when vertices closer than the merge
+// tolerance have been made one node, at their mean.
+TEST(voronoi_network, the_length_of_an_edge_is_the_distance_between_its_nodes)
+{
+  // atoms of a cubic lattice, each a few thousandths of an Angstrom off its site: the corners of the cells, which
+  // eight cells share on the lattice, are split into several vertices within the tolerance
+  const double a = 8.0;
+  UnitCell box{a, a, a};
+  RandomNumber random(3uz);
+  std::vector<double3> positions;
+  for (std::size_t i = 0; i < 2; ++i)
+    for (std::size_t j = 0; j < 2; ++j)
+      for (std::size_t k = 0; k < 2; ++k)
+      {
+        positions.push_back(double3((static_cast<double>(i) + 0.25) / 2.0 + 5.0e-4 * (random.uniform() - 0.5),
+                                    (static_cast<double>(j) + 0.25) / 2.0 + 5.0e-4 * (random.uniform() - 0.5),
+                                    (static_cast<double>(k) + 0.25) / 2.0 + 5.0e-4 * (random.uniform() - 0.5)));
+      }
+  const VoronoiNetwork network = VoronoiNetwork::create(box, positions, std::vector<double>(positions.size(), 1.0));
+  ASSERT_FALSE(network.edges.empty());
+  for (std::size_t e = 0; e < network.edges.size(); ++e)
+  {
+    const VoronoiEdge& edge = network.edges[e];
+    const double3 to = network.nodes[edge.to].position +
+                       box.cell * double3(static_cast<double>(edge.delta.x), static_cast<double>(edge.delta.y),
+                                          static_cast<double>(edge.delta.z));
+    EXPECT_NEAR(edge.length, (to - network.nodes[edge.from].position).length(), 1.0e-9) << "edge " << e;
+  }
+}
+
+// The vertices and the atoms are put in bins to be found by their place. There were as many bins as the cell has
+// cubic Angstroms, whatever it holds, and a cell of 400 A with a handful of atoms had 64 million of them. There are
+// no more bins than things to put in them, and the network is the one of the same atoms in a small cell, scaled.
+TEST(voronoi_network, a_large_cell_with_few_atoms_has_the_network_of_the_small_one_scaled)
+{
+  const std::vector<double3> positions{double3(0.1, 0.2, 0.3), double3(0.6, 0.4, 0.8), double3(0.3, 0.9, 0.55),
+                                       double3(0.85, 0.7, 0.15)};
+  const double small = 8.0;
+  const double scale = 50.0;
+  UnitCell smallBox{small, small, small};
+  UnitCell largeBox{scale * small, scale * small, scale * small};
+  const VoronoiNetwork reference = VoronoiNetwork::create(smallBox, positions, std::vector<double>(4, 0.5));
+  const VoronoiNetwork network = VoronoiNetwork::create(largeBox, positions, std::vector<double>(4, 0.5 * scale));
+  ASSERT_EQ(network.nodes.size(), reference.nodes.size());
+  ASSERT_EQ(network.edges.size(), reference.edges.size());
+  std::vector<double> radii, referenceRadii;
+  for (const VoronoiNode& node : network.nodes) radii.push_back(node.radius / scale);
+  for (const VoronoiNode& node : reference.nodes) referenceRadii.push_back(node.radius);
+  std::ranges::sort(radii);
+  std::ranges::sort(referenceRadii);
+  for (std::size_t i = 0; i < radii.size(); ++i) EXPECT_NEAR(radii[i], referenceRadii[i], 1.0e-8) << i;
+}

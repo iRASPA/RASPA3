@@ -2449,6 +2449,10 @@ void visitMBXArchive(SystemType& s, Visitor&& visit)
   // CBMC and the tuning
   visit(mc.profileCBMC, mc.gpuFrameworkPairDifference, mc.gpuCBMCReusePacking, mc.mbxGPUCBMCTrialGeometry,
         s.forceField.mbxCBMC.gpuBufferedTransfers, mc.autoTunePressure, mc.tuneSnapshot);
+  // (whether the trials of CBMC are scored on the device. It was not written, and a continuation that does not
+  // name it took it from the buffered transfers, which need it: a run with the scoring and without the buffered
+  // transfers was continued without the scoring, or refused where another option of the input asks for it.)
+  visit(s.forceField.mbxCBMC.gpuTrialEnergies);
   // the schedules
   visit(mc.gpuCO2PCGFusion, mc.gpuCO2DampingTable, mc.gpuCO2SplineReuse, mc.gpuWaterPairTensorReuse,
         mc.gpuWaterPermanentPairReuse, mc.waterOneBodyDA, mc.waterCBMCSharedNeighbors, mc.gpuInductionBlockCache,
@@ -2516,6 +2520,7 @@ void System::readMBXArchive(Archive<std::ifstream>& archive, bool inArchive, boo
     mbx.gpuFlexibleWaterPressureVirial = false;
     mbx.gpuRigidWaterPressureVirial = false;
     forceField.mbxCBMC.gpuBufferedTransfers = false;
+    forceField.mbxCBMC.gpuTrialEnergies = false;
   }
   // (a pressure from volume perturbations is a scalar: the tensor has no values)
   if (usesIsotropicMBXPressure()) currentExcessPressureTensor = PressureData::unavailableTensor();

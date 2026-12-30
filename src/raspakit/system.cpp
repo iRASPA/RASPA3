@@ -1535,6 +1535,27 @@ void System::reconcileDegreesOfFreedom()
   updateCenterOfMassConstraint();
 }
 
+void System::requireSupportedDerivativeTerms(std::string_view what) const
+{
+  // The derivative evaluation and the force constants have no term for an external field, and neither the bonded
+  // terms of the bonds between molecules nor the removal of the non-bonded pairs those bonds exclude. The
+  // minimization driver and the elastic constants refuse such a system; the normal modes and the force constants
+  // of the phonons are public as well and took it as it came: modes of a system without the field, or with two
+  // bonded atoms at their bond length under their full non-bonded repulsion.
+  if (hasExternalField)
+  {
+    throw std::runtime_error(std::format(
+        "{}: an external field is not supported: the derivative evaluation has no external-field term", what));
+  }
+  if (!crossLinks.empty() || !polymerLinks.empty())
+  {
+    throw std::runtime_error(std::format(
+        "{}: bonds between molecules (cross-links or polymer bonds) are not supported: the derivative evaluation "
+        "has no link bonded terms or link exclusions",
+        what));
+  }
+}
+
 void System::requireSupportedMinimizationConstraints() const
 {
   // A FIXED term between flexible atoms has no energy, gradient or Hessian: the dynamics holds it as a constraint

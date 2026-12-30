@@ -125,8 +125,21 @@ struct ChargedSite
  * of freedom and are therefore not sites; their (fixed) charges are returned separately by
  * gatherStaticFrameworkCharges and enter only the molecule self term.
  */
+// A framework with fixed atoms or rigid groups has no Cartesian site per atom, as 'computeRealSpaceForceConstants'
+// says of it: every atom of it was made a site, the fixed ones among them.
+void refuseMixedFramework(const System& system)
+{
+  if (system.framework && system.framework->isMixed())
+  {
+    throw std::runtime_error(
+        "computeEwaldReciprocalDynamicalMatrix: a framework with fixed atoms or rigid groups carries generalized "
+        "degrees of freedom; use computePhononDispersion (generalized route)");
+  }
+}
+
 std::vector<ChargedSite> gatherReciprocalSites(const System& system)
 {
+  refuseMixedFramework(system);
   std::vector<ChargedSite> sites;
 
   const bool flexibleFramework = system.framework.has_value() && !system.framework->rigid;
@@ -229,6 +242,11 @@ struct ReciprocalPhonons
   explicit ReciprocalPhonons(const System& input, const ForceConstants* real = nullptr) : system(input)
   {
     system.validateBondDipoles();
+    // Asked before anything else. It was asked where the sites are gathered, which a system without charges or
+    // without the Ewald sum does not come to: of such a system with a mixed framework the matrix came back, all
+    // zeros, for sites the framework does not have. (The generalized route comes here with the framework made
+    // flexible throughout.)
+    refuseMixedFramework(system);
     const auto& ff = system.forceField;
     if (!ff.useCharge || !ff.usesEwaldFourier()) return;
     if (system.framework && !system.framework->rigid && ff.omitInterInteractions)
@@ -819,6 +837,14 @@ std::vector<PhononModes> computeGeneralizedDispersion(const System& system, std:
 
 std::vector<double> phononInverseSqrtMasses(const System& system)
 {
+  // (as for the rigid molecules below: the fixed atoms and the atoms of the rigid groups of a framework were
+  // given a mass of their own each, for degrees of freedom they do not have)
+  if (system.framework && system.framework->isMixed())
+  {
+    throw std::runtime_error(
+        "phononInverseSqrtMasses: a framework with fixed atoms or rigid groups carries generalized (not per-atom "
+        "Cartesian) degrees of freedom; use computePhononDispersion (generalized route)");
+  }
   std::vector<double> weights;
 
   const bool flexibleFramework = system.framework.has_value() && !system.framework->rigid;

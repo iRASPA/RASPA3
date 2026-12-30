@@ -65,7 +65,7 @@ void VoronoiAccessibleVolume::run(const PairInteractions& interactions, const Cr
   {
     throw std::runtime_error("VoronoiAccessibleVolume: Unknown probe-atom type\n");
   }
-  double probeRadius = 0.5 * interactions[probeType.value()].sizeParameter;
+  double probeRadius = interactions.radius(probeType.value());
 
   std::vector<double3> fractionalPositions;
   std::vector<double> radii;
@@ -73,7 +73,7 @@ void VoronoiAccessibleVolume::run(const PairInteractions& interactions, const Cr
   {
     fractionalPositions.push_back(framework.unitCell.inverseCell * atom.position);
     std::size_t type = atom.type;
-    radii.push_back(0.5 * interactions(type, type).sizeParameter);
+    radii.push_back(interactions.radius(type));
   }
 
   PoreAccessibility accessibility =

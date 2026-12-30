@@ -202,7 +202,7 @@ GpuPack packNeighbourhood(const PairInteractions &interactions, const Crystal &f
     for (std::size_t i = 0; i < numberOfAtoms; ++i)
     {
       carriesDispersion =
-          carriesDispersion || interactions(site.type, framework.atoms[i].type).strengthParameter != 0.0;
+          carriesDispersion || interactions.lennardJones(site.type, framework.atoms[i].type).strengthParameter != 0.0;
     }
     if (!carriesDispersion && charge == 0.0) continue;
     kept.push_back(s);
@@ -238,7 +238,7 @@ GpuPack packNeighbourhood(const PairInteractions &interactions, const Crystal &f
   {
     for (std::size_t i = 0; i < numberOfAtoms; ++i)
     {
-      const PairParameters &pair = interactions(probe.sites[kept[s]].type, framework.atoms[i].type);
+      const PairParameters &pair = interactions.lennardJones(probe.sites[kept[s]].type, framework.atoms[i].type);
       const std::size_t index = s * numberOfAtoms + i;
       pack.epsilonTimesFour[index] = cl_float(4.0 * pair.strengthParameter);
       pack.sigmaSquared[index] = cl_float(pair.sizeParameter * pair.sizeParameter);

@@ -272,7 +272,11 @@ void addShiftedExclusionHessian(RunningEnergy& energySum, const ForceField& forc
     if (molecule.numberOfAtoms < 2) continue;
     const bool wholeRigid = layout.molecules()[moleculeIndex].rigid;
     std::span<const Atom> span = moleculeAtoms.subspan(molecule.atomIndex, molecule.numberOfAtoms);
-    std::span<AtomDynamics> dynamicsSpan = moleculeDynamics.subspan(molecule.atomIndex, molecule.numberOfAtoms);
+    // (the gradients are added only where they are asked for, as 'addGradient' of the Fourier part does it: with
+    // no span given, the part of an empty one was taken and written to)
+    const bool withGradients = moleculeDynamics.size() == moleculeAtoms.size();
+    std::span<AtomDynamics> dynamicsSpan =
+        withGradients ? moleculeDynamics.subspan(molecule.atomIndex, molecule.numberOfAtoms) : std::span<AtomDynamics>{};
 
     // the excluded pairs of the molecule (IntraMolecularExclusions); the other intramolecular pairs are regular
     // pairs evaluated by the intramolecular pair terms of the component
@@ -307,8 +311,11 @@ void addShiftedExclusionHessian(RunningEnergy& energySum, const ForceField& forc
         const double f2 = chargeProduct * factors.secondDerivativeFactor;
 
         const double3 gradientA = f1 * dr;
-        dynamicsSpan[i].gradient += gradientA;
-        dynamicsSpan[j].gradient -= gradientA;
+        if (withGradients)
+        {
+          dynamicsSpan[i].gradient += gradientA;
+          dynamicsSpan[j].gradient -= gradientA;
+        }
 
         // Molecular strain convention: rigid-body atoms follow their body's center of mass, so the
         // virial arm is dr - offsetI + offsetJ with offset = pos - body CoM.
@@ -453,6 +460,13 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
   RunningEnergy energySum{};
 
   if (!forceField.useCharge) return energySum;
+  // (before either branch reads the bases of the cell: the shifted charge methods return from theirs, which reads
+  // them as well, ahead of the place this test was made, and with the layout left at its default and a cell that
+  // varies they were read beyond their end)
+  if (layout.numberOfCellDofs() != cellLayout.size())
+  {
+    throw std::invalid_argument("computeEwaldFourierHessian: cell layout does not match minimization DOFs");
+  }
   if (!forceField.usesEwaldFourier())
   {
     // Finite-cutoff shifted methods (Wolf, DSF, mDSF, zero-dipole) have no reciprocal space. Add the
@@ -1077,7 +1091,11 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
       }
       const bool wholeRigid = layout.molecules()[moleculeIndex].rigid;
       std::span<const Atom> span = atoms.subspan(frameworkOffset + molecule.atomIndex, molecule.numberOfAtoms);
-      std::span<AtomDynamics> dynamicsSpan = moleculeDynamics.subspan(molecule.atomIndex, molecule.numberOfAtoms);
+      // (as in 'addGradient' above: no gradients where no span for them was given)
+      const bool withGradients = moleculeDynamics.size() == moleculeAtoms.size();
+      std::span<AtomDynamics> dynamicsSpan = withGradients
+                                                 ? moleculeDynamics.subspan(molecule.atomIndex, molecule.numberOfAtoms)
+                                                 : std::span<AtomDynamics>{};
 
       // the excluded pairs of the molecule (IntraMolecularExclusions); the other intramolecular pairs are regular
       // pairs evaluated by the intramolecular pair terms of the component
@@ -1119,8 +1137,11 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
           const double f2 = -chargeProduct * exclusion.secondDerivativeFactor;
 
           const double3 gradientA = f1 * dr;
-          dynamicsSpan[i].gradient += gradientA;
-          dynamicsSpan[j].gradient -= gradientA;
+          if (withGradients)
+          {
+            dynamicsSpan[i].gradient += gradientA;
+            dynamicsSpan[j].gradient -= gradientA;
+          }
 
           // Molecular strain convention: rigid-body atoms follow their body's center of mass, so
           // the virial arm is dr - offsetI + offsetJ with offset = pos - body CoM.

@@ -176,7 +176,7 @@ ClearanceGrid ClearanceGrid::compute(const PairInteractions &interactions, const
   for (const CrystalAtom &atom : framework.atoms)
   {
     std::size_t type = atom.type;
-    grid.atomRadii.push_back(0.5 * interactions(type, type).sizeParameter);
+    grid.atomRadii.push_back(interactions.radius(type));
   }
 
   std::size_t numberOfVoxels = static_cast<std::size_t>(gridSize.x) * gridSize.y * gridSize.z;
