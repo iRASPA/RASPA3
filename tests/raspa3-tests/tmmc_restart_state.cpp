@@ -1276,6 +1276,73 @@ TEST(TMMC_SHARED_BIAS, a_loading_that_cbmc_cannot_reach_closes_the_range)
   }
 }
 
+// A scout fills the pores from empty and can visit a loading that full pores do not reach again: 325 atoms of argon in
+// CHA, where 324 fill the cell, for one run in seven. The range of that run could not close at 324 atoms, where its
+// walkers had tried the insertion 62 million times without one acceptance, and its last window was never crossed. The
+// scout from full pores did not run either: it asked for a walker with as many molecules as the first scout had seen.
+TEST(TMMC_SHARED_BIAS, a_loading_that_only_the_scout_reached_does_not_keep_the_range_open)
+{
+  ParallelTMMCParameters p;
+  p.numberOfWindows = 1;
+  p.automaticWindows = p.automaticEquilibration = true;
+  p.sharedBias = p.hybridTM = true;
+  p.numberOfEquilibrationCycles = 1000000;
+  p.randomSeed = 42;
+  p.betScoutMaximumCycles = 100000;
+  // The scout of 11 molecules had 20 steps in a cycle. The walkers try the step from 10 molecules a million times
+  // before the first check and two million times before the second: 16 times the steps of a scout of 1,000 cycles, and
+  // not those of one of 10,000 cycles. A scout without a number of cycles tells nothing about its steps.
+  for (const std::size_t cycles : {1000uz, 10000uz, 0uz})
+  {
+    SCOPED_TRACE(std::format("cycles of the first scout {}", cycles));
+    ParallelTMMC d(makeSystem(Move::Types::SwapCBMC, 10), {300.0}, p);
+    d.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    d.nitrogenBETPressurePlan = makePlan();
+    auto& scout = d.nitrogenBETFillingCeiling.emplace();
+    // (the gas in this box has 0.07 molecules at the pressure of the scout, which the scout from full pores finds)
+    scout.meanOccupancy = 0.1;
+    scout.peakOccupancy = 11;
+    scout.cycles = cycles;
+    scout.saturationPressure = d.referencePressure;
+    auto& component = d.systems.front().components.front();
+    component.crossSection = 16.2;
+    component.liquidVolume = 57.7;
+    component.saturationPressure = d.referencePressure;
+    d.adaptiveCeiling = d.ceilingFinalized = true;
+    ASSERT_FALSE(d.denseScoutDone);
+    d.ceilingFloor = 18;
+    d.ceilingLimit = 25;
+    d.windowTravelTests.resize(1);
+    d.walkerJsons.resize(1);
+    d.windowTravelTests.front().refining = true;
+    auto& stats = d.outputJson["output"]["tmmc"];
+    auto& rows = d.systems.front().tmmc.cmatrix;
+    std::ranges::fill(rows, double3{});
+    for (std::size_t n = 0; n < 10; ++n) rows[n] = double3(20, 1e6, 1000);
+    rows[10] = double3(20, 1e6, 1e-9);
+    d.refineCeiling(200000);
+    EXPECT_EQ(d.maxMacrostate, 20uz);
+    // The walker with 10 molecules is the densest that there is, and the scout from full pores starts from it.
+    EXPECT_EQ(d.denseScoutDone, cycles == 1000uz);
+    for (auto& row : rows) row = row * 2.0;
+    d.refineCeiling(205000);
+    if (cycles != 1000uz)
+    {
+      EXPECT_EQ(d.maxMacrostate, 20uz);
+      EXPECT_FALSE(d.denseScoutDone);
+      EXPECT_FALSE(stats.contains("closedCeilingChecks"));
+      continue;
+    }
+    ASSERT_TRUE(stats.contains("denseCeilingScout"));
+    EXPECT_EQ(stats["denseCeilingScout"].at("start"), 10);
+    EXPECT_TRUE(stats["denseCeilingScout"].at("agreement"));
+    EXPECT_EQ(d.maxMacrostate, 10uz);
+    ASSERT_TRUE(stats.contains("closedCeiling"));
+    EXPECT_EQ(stats["closedCeiling"]["maximum"], 10);
+    EXPECT_EQ(stats["closedCeiling"]["scoutPeak"], 11);
+  }
+}
+
 // The loading where the tail becomes negligible can be a measured one, with the step that integer CBMC cannot make
 // after it. The attempts and the expected counts that were asked for were those of the measured step: a handful of
 // attempts at the loading above it, none of them accepted, then closed the range, and the confirmation needed no

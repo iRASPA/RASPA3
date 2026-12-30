@@ -1286,7 +1286,8 @@ range at the lowest loading for which all of these hold.
   most probable loading at \f$P_0\f$.
 - One of those steps alone lowers the probability by that factor, and every
   measured step beyond the last retained loading goes down.
-- No scout visited a higher loading.
+- No scout visited a higher loading, unless the walkers have tried the step
+  far more often than that scout can have (see below).
 - The dense scout agrees with the saturation scout.
 - No earlier check with a settled bias found a clear probability at this
   loading or a higher one.
@@ -1299,6 +1300,21 @@ insertion over that of the deletion, and a molecule too many is not harder to
 remove than the last one that fits. The bound counts only if the same number
 of attempts with the acceptance of the previous insertion would have given
 ample counts.
+
+A scout fills the pores from empty and can pass through a packing that full
+pores do not reach again. In one CHA run of seven the saturation scout visited
+325 atoms within its first 2,000 cycles and had a mean of 324.0 over its last
+2,000, while the walkers then tried the insertion at 324 atoms 62 million
+times without one acceptance. A loading that the saturation scout visited
+therefore holds the range only for so long. The scout tried a step at most
+once in each of its Monte Carlo steps. Once the walkers have tried the step
+from the closing loading sixteen times as often, an acceptance of once in all
+the steps of the scout would have given them sixteen expected acceptances, the
+number that makes a link reliable everywhere else. Without those the visit of
+the scout was not one of the equilibrium at that loading, and the range closes
+below it. The dense scout then starts from the densest walker that there is,
+at the closing loading. `closedCeiling.scoutPeak` records the loading that the
+scout visited.
 
 The first measured steps between overfilled loadings are much too small,
 because the molecules still have to rearrange. The range can then close a few

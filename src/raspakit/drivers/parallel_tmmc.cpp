@@ -5155,18 +5155,21 @@ static std::optional<std::size_t> neededCeilingProposal(const ParallelTMMC& driv
   return proposal;
 }
 
-static std::optional<NitrogenBETScoutPoint> runDenseCeilingScout(ParallelTMMC& driver, std::size_t completedCycles)
+// 'densest' is the loading that the walker needs to have from which the scout starts. That is the highest loading that
+// the scout from the empty pores visited, unless a range closes below it (see closeCeiling).
+static std::optional<NitrogenBETScoutPoint> runDenseCeilingScout(ParallelTMMC& driver, std::size_t completedCycles,
+                                                                 std::optional<std::size_t> densest = std::nullopt)
 {
   const auto& scout = *driver.nitrogenBETFillingCeiling;
   // Relax a copy of a dense walker at P0 without any window or TMMC
   // weights. Start the scout at the decoupled endpoint.
   auto count = [](const System& s) { return s.numberOfIntegerMoleculesPerComponent[s.tmmcComponent()]; };
   // The walker of the last window visits its dense end only now and then. Its helpers can be there as well.
-  const System* densest = &*std::ranges::max_element(driver.systems, {}, count);
+  const System* walker = &*std::ranges::max_element(driver.systems, {}, count);
   for (const auto& helper : driver.equilibrationHelpers)
-    if (count(helper.system) > count(*densest)) densest = &helper.system;
-  const auto& source = *densest;
-  if (count(source) < scout.peakOccupancy) return std::nullopt;
+    if (count(helper.system) > count(*walker)) walker = &helper.system;
+  const auto& source = *walker;
+  if (count(source) < densest.value_or(scout.peakOccupancy)) return std::nullopt;
   System dense = source;
   if (dense.tmmc.lambdaChain())
   {
@@ -5182,6 +5185,18 @@ static std::optional<NitrogenBETScoutPoint> runDenseCeilingScout(ParallelTMMC& d
                                                 driver.optimizeLambda);
   driver.applyDenseCeilingScout(probe, count(source), completedCycles);
   return probe;
+}
+
+// An upper limit for the Monte Carlo steps of the scout at P0 from the empty pores, and so for its attempts at any one
+// step: each of its cycles has a step for every molecule, and at least twenty, for each component.
+static double saturationScoutSteps(const ParallelTMMC& driver)
+{
+  const auto& scout = *driver.nitrogenBETFillingCeiling;
+  const auto& system = driver.systems.front();
+  // (the molecules that are no whole molecules of the adsorbate: fractional ones, and those of other components)
+  const auto others = system.numberOfMolecules() - system.numberOfIntegerMoleculesPerComponent[system.tmmcComponent()];
+  return static_cast<double>(scout.cycles) *
+         static_cast<double>(std::max(scout.peakOccupancy + others, 20uz) * system.components.size());
 }
 
 // The highest loading that matters is the one where the fugacity of equal probability f*(N) of the step to N + 1 passes
@@ -5278,13 +5293,28 @@ static bool closeCeiling(ParallelTMMC& driver, std::span<const PooledLink> links
   // FAU gave 131 atoms a relative probability of 6e-8, while the settled bias of an earlier, lower ceiling had shown a
   // few percent. Such an earlier check decides, and the ordinary limits of the tail apply.
   if (n < lowestMeasuredCeiling(stats["ceilingSafetyChecks"], missingLoadingLimit(driver))) return false;
-  // Keep every loading that a scout visited, and any denser state behind a barrier.
-  if (n < scout.peakOccupancy || n < driver.numberOfWindows + 2uz || candidate->expected < reliableMass) return false;
+  // Keep every loading that a scout visited, and any denser state behind a barrier. A scout fills the pores from
+  // empty, though, and can pass through a packing that full pores do not reach again. For CBMC of argon in CHA, where
+  // a cage holds six atoms and 324 fill the cell, the scout of one run in seven visited 325 atoms within its first
+  // 2,000 cycles, had a mean of 324.1 over the next 1,000 and of 324.0 over the 2,000 after that. The walkers of that
+  // run then tried the insertion at 324 atoms 62 million times without one acceptance. The range of 330 atoms could
+  // not end below 325, and its last window was not crossed in 465,000 cycles. The six runs whose scouts stopped at 324
+  // atoms closed there before cycle 130,000 and had passed their tests by cycle 157,000.
+  // The scout tried the step at most once in each of its Monte Carlo steps. With an acceptance of once in that many
+  // attempts the walkers would have had reliable counts for the step by now. They found none, or a negligible ratio:
+  // the visit of the scout was no visit of the equilibrium at this loading, and does not hold the range.
+  const bool unreached = n < scout.peakOccupancy;
+  if (unreached && (scout.cycles == 0uz ||
+                    std::min(candidate->trials, steepTrials) < reliableMass * saturationScoutSteps(driver)))
+    return false;
+  if (n < driver.numberOfWindows + 2uz || candidate->expected < reliableMass) return false;
   const auto last = bins > 1uz ? ceilingSupport(links.first(n * bins), bins) : links[n - 1uz].support();
   if (last < reliableMass) return false;
   for (auto m = n + 1uz; m < upper && connected(m); ++m)
     if (increments[m] + delta >= 0.0) return false;
-  if (!driver.denseScoutDone && !runDenseCeilingScout(driver, completedCycles)) return false;
+  // (no walker is denser than the loading at which such a range closes)
+  if (!driver.denseScoutDone && !runDenseCeilingScout(driver, completedCycles, std::min(n, scout.peakOccupancy)))
+    return false;
   if (!stats.contains("denseCeilingScout") || !stats["denseCeilingScout"].value("agreement", false)) return false;
 
   auto& checks = stats["closedCeilingChecks"];
@@ -5296,6 +5326,7 @@ static bool closeCeiling(ParallelTMMC& driver, std::span<const PooledLink> links
                     {"steepTrials", steepTrials},
                     {"measured", connected(n)}, {"expectedCounts", candidate->expected},
                     {"nextLoadingRatio", candidate->relative}, {"confirmed", confirmed}});
+  if (unreached) checks.back()["scoutPeak"] = scout.peakOccupancy;
   if (!confirmed) return false;
   driver.ceilingFloor = std::min(driver.ceilingFloor, n);
   driver.resizeCeiling(n, completedCycles);
@@ -5305,6 +5336,10 @@ static bool closeCeiling(ParallelTMMC& driver, std::span<const PooledLink> links
   std::print(driver.stream,
              "Equilibration cycle {}: closed the range at {} molecules, the next loading has a relative probability "
              "of {:.1g} at P0\n", completedCycles, n, candidate->relative);
+  if (unreached)
+    std::print(driver.stream,
+               "    (the scout from the empty pores visited {} molecules; the walkers tried the step from {} molecules "
+               "{:.0f} times)\n", scout.peakOccupancy, n, candidate->trials);
   return true;
 }
 
