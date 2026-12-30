@@ -4407,9 +4407,20 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
         // direction. A blocked frontier must not wait for unrelated links
         // to stop improving, nor receive repeated pushes on stale evidence.
         const auto [few, many] = std::minmax(fresh[j].forwardTotal, fresh[j].reverseTotal);
-        const bool blocked = refining && test.batchCounts.empty() && few < 64.0 && many >= 1000.0;
+        // A step with trials on both sides can keep its walkers on one of them as well. Below two units of support
+        // the counts do not move the slope any more (see below), and it stays what they made of it before. For CBMC
+        // of argon in FAU the step from 127 to 128 atoms had a slope of 13.9 log units where its counts gave 2.3,
+        // with 1.5 units of support: one insertion in 137,000 carried them. The walker and its helpers stayed above
+        // the step (a million trials at 128 atoms between two snapshots, none at 127), and the refinement waited
+        // 315,000 cycles for it, until the window above had passed and helpers that started below the step took over.
+        // Once a refinement has waited for longer than its longest batch, such a step counts as one that has not
+        // been covered.
+        const bool unsteered = refining && strength < 2.0 && stalledGrowth(test, completedCycles).has_value();
+        const bool blocked = refining && test.batchCounts.empty() && (few < 64.0 || unsteered) && many >= 1000.0;
         bool correct = checkCoverage;
         bool accelerate = false;
+        // (the trials since the snapshot: the totals of such a step say where its walkers were, not where they are)
+        double recent = 0.0;
         if (blocked)
         {
           const auto& totals = test.coverageTrials.empty() ? test.stabilityTotals : test.coverageTrials;
@@ -4422,13 +4433,17 @@ void ParallelTMMC::updateSharedBias(std::size_t completedCycles)
           accelerate = std::min(forward, reverse) == 0.0 && trials >= 1000.0;
           correct = completedCycles >= test.stabilityCycle + qualificationInterval &&
                     (accelerate || (checkCoverage && trials > 0.0));
+          recent = std::log1p(forward) - std::log1p(reverse);
         }
         const bool reopened = test.recoveryLink == j;
-        if (correct && !enterRefinement && !reopened && few < 64.0 && many >= 64.0)
+        const bool uncovered = few < 64.0 && many >= 64.0;
+        const bool kept = !uncovered && unsteered && accelerate;
+        if (correct && !enterRefinement && !reopened && (uncovered || kept))
         {
           // The row totals count swap trials from the two endpoints.
           // Lift the less visited side without changing its internal slopes.
-          const double imbalance = std::log1p(fresh[j].forwardTotal) - std::log1p(fresh[j].reverseTotal);
+          const double imbalance =
+              kept ? recent : std::log1p(fresh[j].forwardTotal) - std::log1p(fresh[j].reverseTotal);
           if (std::abs(imbalance) > std::log(4.0))
           {
             // Accelerate only against an existing adverse slope. Never

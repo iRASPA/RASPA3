@@ -453,6 +453,15 @@ other side at least 1,000 new directional trial units. Against an adverse
 bias slope this correction can reach four log units. The usual support
 and stability requirements still apply.
 
+The same correction applies to a link with trials on both sides whose
+effective support is below two, once the refinement has waited for
+longer than its longest batch of 40,000 cycles. Below two units the
+counts no longer update the slope of the link, so a slope that keeps
+the walkers on one side would stay for the rest of the run. The side
+is taken from the trials since the preceding snapshot, not from the
+cumulative ones. As soon as the walkers cross the link again, or its
+support reaches two units, the correction stops.
+
 Restart format 2 preserves the bias, stability counter, refinement
 tolerances, directional counts and second moments, seed probes, local
 reference adjustments, coverage history, batch comparisons and pinned

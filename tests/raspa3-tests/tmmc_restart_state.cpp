@@ -4837,6 +4837,75 @@ TEST(TMMC_HYBRID, uncovered_endpoints_receive_bounded_corrections_before_the_fir
   EXPECT_FALSE(restored.windowTravelTests[0].batchCounts.empty());
 }
 
+// A step with trials on both sides whose counts no longer move its slope keeps its walkers on one side: for CBMC of
+// argon in FAU a slope of 13.9 log units stood on the step from 127 to 128 atoms, where the counts gave 2.3 with 1.5
+// units of support, and a refinement waited 315,000 cycles for walkers that stayed above the step. Once the refinement
+// has waited for longer than its longest batch, the side without a trial since the last snapshot is lifted, as for a
+// step that was never covered.
+TEST(TMMC_HYBRID, a_step_that_keeps_its_walkers_on_one_side_is_pushed_once_the_refinement_has_stalled)
+{
+  for (const double side : {1.0, -1.0})
+  {
+    SCOPED_TRACE(side);
+    ParallelTMMCParameters p;
+    p.numberOfWindows = 1;
+    p.automaticWindows = p.automaticEquilibration = p.localFugacityRefinement = true;
+    p.numberOfEquilibrationCycles = 1000000;
+    p.windowTestCycles = 10000;
+    ParallelTMMC driver(makeSystem(Move::Types::SwapCBMC), {300.0}, p);
+    driver.simulationStage = ParallelTMMC::SimulationStage::Equilibration;
+    driver.windowTravelTests.resize(1);
+    driver.walkerJsons.resize(1);
+    auto& m = driver.systems.front().tmmc;
+    auto& test = driver.windowTravelTests.front();
+    std::ranges::fill(m.cmatrix, double3(100, 100, 100));
+    driver.updateSharedBias(100);
+    ASSERT_TRUE(test.refining);
+    // One unit of support on the step from 3 to 4 molecules, and a slope of ten log units that holds the walker
+    // above the step (side 1) or below it (side -1).
+    const auto j = 3uz;
+    const auto kept = side > 0.0 ? j + 1uz : j;
+    std::ranges::fill(m.localCMatrix, double3(100, 100, 100));
+    m.localCMatrix[j].z = 1.0;
+    for (std::size_t i = j + 1uz; i < m.bias.size(); ++i) m.bias[i] += side * 10.0;
+    const auto slope = [&] { return m.bias[j + 1uz] - m.bias[j]; };
+    const auto pushes = [&] { return test.lastCoverageCorrection; };
+    driver.updateSharedBias(30100);
+    EXPECT_NEAR(slope(), side * 10.0, 1.e-12);
+    EXPECT_EQ(pushes(), 0uz);
+
+    // The refinement has not yet waited for longer than its longest batch.
+    m.localCMatrix[kept] += double3(0, 3000, 0);
+    driver.updateSharedBias(39000);
+    EXPECT_NEAR(slope(), side * 10.0, 1.e-12);
+    EXPECT_EQ(pushes(), 0uz);
+
+    // It has now: the side without a trial is lifted by the largest step against a slope that is adverse.
+    m.localCMatrix[kept] += double3(0, 3000, 0);
+    driver.updateSharedBias(44000);
+    EXPECT_NEAR(slope(), side * 6.0, 1.e-12);
+    EXPECT_EQ(pushes(), 44000uz);
+    const auto& record = driver.walkerJsons.front()["refinement"]["lastCoverageCorrection"];
+    EXPECT_EQ(record["link"], j);
+    EXPECT_NEAR(record["logBiasShift"].get<double>(), -side * 4.0, 1.e-12);
+    EXPECT_FALSE(test.biasHeld);
+
+    // Trials on both sides: the walkers cross the step again, and it is left alone.
+    m.localCMatrix[j] += double3(0, 3000, 0);
+    m.localCMatrix[j + 1uz] += double3(0, 3000, 0);
+    driver.updateSharedBias(49000);
+    EXPECT_NEAR(slope(), side * 6.0, 1.e-12);
+    EXPECT_EQ(pushes(), 44000uz);
+
+    // With two units of support the counts move the slope themselves.
+    m.localCMatrix[j].z = 3.0;
+    m.localCMatrix[kept] += double3(0, 3000, 0);
+    driver.updateSharedBias(54000);
+    EXPECT_EQ(pushes(), 44000uz);
+    EXPECT_FALSE(test.biasHeld);
+  }
+}
+
 TEST(TMMC_HYBRID, global_refinement_recovers_when_an_overlap_stops_contributing)
 {
   ParallelTMMCParameters p;
